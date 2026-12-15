@@ -39,10 +39,10 @@ def _evaluate(rule, carrier):
             result = emit.immediates["i32_value"]
         elif key == "wasm.i32.and":
             result = operands["lhs"] & operands["rhs"]
-        elif key == "wasm.i32.shl":
-            result = operands["lhs"] << (operands["rhs"] & 31)
-        elif key == "wasm.i32.shr_s":
-            result = _signed_word(operands["lhs"]) >> (operands["rhs"] & 31)
+        elif key in ("wasm.i32.extend8_s", "wasm.i32.extend16_s"):
+            width = 8 if key == "wasm.i32.extend8_s" else 16
+            sign = 1 << (width - 1)
+            result = (operands["input"] & (sign - 1)) - (operands["input"] & sign)
         elif key == "wasm.i64.extend_i32_s":
             result = _signed_word(operands["input"])
         elif key == "wasm.i64.extend_i32_u":
@@ -54,33 +54,15 @@ def _evaluate(rule, carrier):
     return values[ValueRef.result("result")]
 
 
-def test_complete_signed_and_unsigned_family_with_nonnegative_specialization():
-    ordinary = set()
-    nonnegative = set()
-    for rule in _rules():
-        source, result = _widths(rule)
-        signedness = rule.source_op.name.removeprefix("scalar.ext")
-        range_guards = [
-            guard for guard in rule.guards if guard.kind is GuardKind.VALUE_I64_RANGE
-        ]
-        if range_guards:
-            assert signedness == "si"
-            assert rule.priority == 1
-            assert len(range_guards) == 1
-            assert (range_guards[0].minimum, range_guards[0].maximum) == (
-                0,
-                (1 << (source - 1)) - 1,
-            )
-            nonnegative.add((source, result))
-        else:
-            assert rule.priority == 0
-            ordinary.add((source, result, signedness))
+def test_complete_signed_and_unsigned_family():
+    actual = [
+        (*_widths(rule), rule.source_op.name.removeprefix("scalar.ext"))
+        for rule in _rules()
+    ]
     pairs = {(8, 16), (8, 32), (8, 64), (16, 32), (16, 64), (32, 64)}
-    assert ordinary == {
+    assert sorted(actual) == sorted(
         (source, result, sign) for source, result in pairs for sign in ("si", "ui")
-    }
-    assert nonnegative == pairs - {(32, 64)}
-    assert len(_rules()) == len(ordinary) + len(nonnegative)
+    )
 
 
 def test_recipes_ignore_unused_carrier_bits_and_preserve_sign_boundaries():
@@ -107,8 +89,6 @@ def test_recipes_ignore_unused_carrier_bits_and_preserve_sign_boundaries():
             numeric = int.from_bytes(
                 sample.to_bytes(source // 8, "little"), "little", signed=signed
             )
-            if rule.priority and numeric < 0:
-                continue
             expected = numeric & ((1 << result) - 1)
             for upper_bits in (0, 0xA5A5A5A5, 0xFFFFFFFF):
                 carrier = sample | (upper_bits & ~mask)

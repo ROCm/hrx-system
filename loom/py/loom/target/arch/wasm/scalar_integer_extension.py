@@ -16,9 +16,69 @@ from loom.target.contracts import (
     EmitDescriptorOp,
     Guard,
     Scalar,
+    SourceValueKind,
     ValueRef,
 )
 from loom.target.low_descriptors import Descriptor
+
+
+def normalize_i32(
+    descriptor_lookup: Callable[[str], Descriptor],
+    bit_count: int,
+    signedness: str,
+    result: ValueRef,
+) -> tuple[EmitDescriptorOp, ...]:
+    """Extends a narrow input from its low bits, ignoring unused carrier bits."""
+
+    result_types = (
+        {"dst": Scalar("i32")} if result.kind is SourceValueKind.TEMPORARY else None
+    )
+    value = ValueRef.operand("input")
+    if signedness == "s" and bit_count != 1:
+        return (
+            EmitDescriptorOp(
+                descriptor=descriptor_lookup(f"wasm.i32.extend{bit_count}_s"),
+                operands={"input": value},
+                results={"dst": result},
+                result_types=result_types,
+            ),
+        )
+
+    # Signed i1 denotes 0 or -1. Move its single bit to the sign position
+    # before broadcasting it. Unsigned inputs just need their low bits.
+    signed_bit = signedness == "s"
+    constant = ValueRef.temporary("normalization")
+    emits = [
+        EmitDescriptorOp(
+            descriptor=descriptor_lookup("wasm.i32.const"),
+            results={"dst": constant},
+            result_types={"dst": Scalar("i32")},
+            immediates={"i32_value": 31 if signed_bit else (1 << bit_count) - 1},
+            form=DescriptorEmitForm.CONST,
+        )
+    ]
+    if signed_bit:
+        positioned = ValueRef.temporary("positioned")
+        emits.append(
+            EmitDescriptorOp(
+                descriptor=descriptor_lookup("wasm.i32.shl"),
+                operands={"lhs": value, "rhs": constant},
+                results={"dst": positioned},
+                result_types={"dst": Scalar("i32")},
+            )
+        )
+        value = positioned
+    emits.append(
+        EmitDescriptorOp(
+            descriptor=descriptor_lookup(
+                "wasm.i32.shr_s" if signed_bit else "wasm.i32.and"
+            ),
+            operands={"lhs": value, "rhs": constant},
+            results={"dst": result},
+            result_types=result_types,
+        )
+    )
+    return tuple(emits)
 
 
 def _extension_rule(
@@ -27,57 +87,18 @@ def _extension_rule(
     result_bit_count: int,
     source_op: Op,
     signedness: str,
-    guards: tuple[Guard, ...] = (),
 ) -> DescriptorRule:
     current = ValueRef.operand("input")
     emits: list[EmitDescriptorOp] = []
     if source_bit_count < 32:
-        # All destination widths share this same normalization. Keeping it in
-        # Low also keeps the semantic extension available to source analyses.
-        normalized = (
+        current = (
             ValueRef.temporary("normalized")
             if result_bit_count == 64
             else ValueRef.result("result")
         )
-        normalized_type = {"dst": Scalar("i32")} if result_bit_count == 64 else None
-        constant = ValueRef.temporary("normalization")
-        emits.append(
-            EmitDescriptorOp(
-                descriptor=descriptor_lookup("wasm.i32.const"),
-                results={"dst": constant},
-                result_types={"dst": Scalar("i32")},
-                immediates={
-                    "i32_value": (
-                        32 - source_bit_count
-                        if signedness == "s"
-                        else (1 << source_bit_count) - 1
-                    )
-                },
-                form=DescriptorEmitForm.CONST,
-            )
+        emits.extend(
+            normalize_i32(descriptor_lookup, source_bit_count, signedness, current)
         )
-        if signedness == "s":
-            positioned = ValueRef.temporary("positioned")
-            emits.append(
-                EmitDescriptorOp(
-                    descriptor=descriptor_lookup("wasm.i32.shl"),
-                    operands={"lhs": current, "rhs": constant},
-                    results={"dst": positioned},
-                    result_types={"dst": Scalar("i32")},
-                )
-            )
-            current = positioned
-        emits.append(
-            EmitDescriptorOp(
-                descriptor=descriptor_lookup(
-                    "wasm.i32.shr_s" if signedness == "s" else "wasm.i32.and"
-                ),
-                operands={"lhs": current, "rhs": constant},
-                results={"dst": normalized},
-                result_types=normalized_type,
-            )
-        )
-        current = normalized
     if result_bit_count == 64:
         emits.append(
             EmitDescriptorOp(
@@ -92,10 +113,8 @@ def _extension_rule(
         guards=(
             Guard.value_type("input", Scalar(f"i{source_bit_count}")),
             Guard.value_type("result", Scalar(f"i{result_bit_count}")),
-            *guards,
         ),
         emit=tuple(emits),
-        priority=1 if guards else 0,
     )
 
 
@@ -104,39 +123,15 @@ def scalar_integer_extension_rules(
 ) -> tuple[DescriptorRule, ...]:
     """Keeps every non-predicate integer extension semantic until Low emission."""
 
-    rules: list[DescriptorRule] = []
-    for source_bit_count in (8, 16, 32):
-        for result_bit_count in (16, 32, 64):
-            if source_bit_count >= result_bit_count:
-                continue
-            for source_op, signedness in (
-                (conversion.scalar_extsi, "s"),
-                (conversion.scalar_extui, "u"),
-            ):
-                rules.append(
-                    _extension_rule(
-                        descriptor_lookup,
-                        source_bit_count,
-                        result_bit_count,
-                        source_op,
-                        signedness,
-                    )
-                )
-            if source_bit_count < 32:
-                # A proved zero sign bit needs only unsigned normalization;
-                # physical carrier bits above the source width remain arbitrary.
-                rules.append(
-                    _extension_rule(
-                        descriptor_lookup,
-                        source_bit_count,
-                        result_bit_count,
-                        conversion.scalar_extsi,
-                        "u",
-                        (
-                            Guard.value_i64_range(
-                                "input", 0, (1 << (source_bit_count - 1)) - 1
-                            ),
-                        ),
-                    )
-                )
-    return tuple(rules)
+    return tuple(
+        _extension_rule(
+            descriptor_lookup, source_bits, result_bits, source_op, signedness
+        )
+        for source_bits in (8, 16, 32)
+        for result_bits in (16, 32, 64)
+        if source_bits < result_bits
+        for source_op, signedness in (
+            (conversion.scalar_extsi, "s"),
+            (conversion.scalar_extui, "u"),
+        )
+    )

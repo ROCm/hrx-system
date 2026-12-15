@@ -44,16 +44,12 @@ low.func.def target<wasm.core.simd128> abi(wasm_function) @convert_signed_narrow
   %26 = i32.shr_s %25, %24
   %flag_f32 = f32.convert_i32_s %26
   %flag_f64 = f64.convert_i32_s %26
-  %32 = i32.const 24
-  %33 = i32.shl %byte, %32
-  %34 = i32.shr_s %33, %32
-  %byte_f32 = f32.convert_i32_s %34
-  %byte_f64 = f64.convert_i32_s %34
-  %40 = i32.const 16
-  %41 = i32.shl %word, %40
-  %42 = i32.shr_s %41, %40
-  %word_f32 = f32.convert_i32_s %42
-  %word_f64 = f64.convert_i32_s %42
+  %32 = i32.extend8_s %byte
+  %byte_f32 = f32.convert_i32_s %32
+  %byte_f64 = f64.convert_i32_s %32
+  %36 = i32.extend16_s %word
+  %word_f32 = f32.convert_i32_s %36
+  %word_f64 = f64.convert_i32_s %36
   return %flag_f32, %flag_f64, %byte_f32, %byte_f64, %word_f32, %word_f64
 }
 
