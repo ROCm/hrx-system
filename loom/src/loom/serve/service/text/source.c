@@ -17,7 +17,7 @@
 #include "loomc/iree.h"
 
 iree_status_t loom_serve_text_source_resolve_tokenizer(
-    loom_serve_text_source_t* source) {
+    loom_serve_text_source_t* source, iree_string_view_t nonspecial_tokens) {
   iree_const_byte_span_t bytes;
   IREE_RETURN_IF_ERROR(iree_vm_buffer_map_read(
       source->terminal_marker, 0,
@@ -29,7 +29,9 @@ iree_status_t loom_serve_text_source_resolve_tokenizer(
     return iree_make_status(IREE_STATUS_NOT_FOUND,
                             "tokenizer has no source-declared terminal marker");
   }
-  return iree_ok_status();
+  return loom_serve_text_nonspecial_tokens_resolve(
+      loom_runtime_tokenizer_value(source->tokenizer), nonspecial_tokens,
+      source->host_allocator, &source->nonspecial_tokens);
 }
 
 // Bootstrap returns ordinary source-owned references. Its temporary program
@@ -564,6 +566,7 @@ void loom_serve_text_source_deinitialize(loom_serve_text_source_t* source) {
   iree_vm_buffer_release(source->control_state);
   iree_vm_buffer_release(source->options);
   loom_runtime_tokenizer_release(source->tokenizer);
+  loom_serve_text_nonspecial_tokens_deinitialize(&source->nonspecial_tokens);
   iree_vm_buffer_release(source->terminal_marker);
   loom_serve_text_v1_free(source->v1, source->host_allocator);
   iree_vm_environment_free(source->environment);

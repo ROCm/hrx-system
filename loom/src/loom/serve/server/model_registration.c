@@ -957,6 +957,7 @@ static iree_status_t loom_serve_text_registration_create(
                            .structure_size = sizeof(loomc_sanitizer_options_t)},
       .weights_path = text->weights,
       .tokenizer_path = text->tokenizer,
+      .nonspecial_tokens = text->nonspecial_tokens,
       .row_count = text->rows,
       .checkpoint_capacity = text->checkpoint_capacity,
       .cache = {.target_bytes = text->cache_target_bytes == IREE_HOST_SIZE_MAX

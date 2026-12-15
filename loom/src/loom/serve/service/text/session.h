@@ -13,6 +13,7 @@
 #include "loom/serve/service/text/consumer.h"
 #include "loom/serve/service/text/media_projector.h"
 #include "loom/serve/service/text/model.h"
+#include "loom/serve/service/text/nonspecial_tokens.h"
 #include "loom/serve/service/text/prefix_cache.h"
 #include "loom/serve/service/text/sequence.h"
 #include "loom/service/inspection.h"
@@ -74,6 +75,8 @@ typedef struct loom_serve_text_session_t {
   iree_byte_span_t decoder_storage;
   // Active decoder within decoder_storage, or null between requests.
   iree_tokenizer_decode_state_t* decoder;
+  // Special tokens decoded as text, borrowed from the model by begin.
+  const loom_serve_text_nonspecial_tokens_t* nonspecial_tokens;
   // Accumulated decoded response, preserving the original model text.
   iree_string_builder_t response;
   // Active request and its response receipt. A null consumer means idle.
@@ -199,11 +202,14 @@ void loom_serve_text_session_deinitialize(loom_serve_text_session_t* session);
 // Starts output for the request already transferred into session->request.
 // Discards the previous canonical completion, initializes the shared-tokenizer
 // decoder for generation, and starts the consumer with admission metadata.
+// Chat output tokens the tokenizer marks special are dropped before decoding
+// unless |nonspecial_tokens| lists them; the set must outlive the request.
 // Consumer staging failure is recorded on the request for owner cancellation;
 // only shared tokenizer initialization failure is returned.
-iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
-                                            const iree_tokenizer_t* tokenizer,
-                                            iree_string_view_t model_name);
+iree_status_t loom_serve_text_session_begin(
+    loom_serve_text_session_t* session, const iree_tokenizer_t* tokenizer,
+    const loom_serve_text_nonspecial_tokens_t* nonspecial_tokens,
+    iree_string_view_t model_name);
 
 // Consumes a delivery failure on a finite CPU loan. The serialized owner aborts
 // the receipt only after this borrower retires.

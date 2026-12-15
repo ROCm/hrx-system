@@ -371,6 +371,7 @@ Native serving fields are:
 | `draft_depth` | `0` | Maximum proposals after each anchor, from 0 through 15. The model source determines how many it can supply from its predictor or accepted history. |
 | `continuation_epochs` | `1` | Device-fed epochs per scheduling turn, either 1 or 2. |
 | `scheduling_quantum_ms` | `0` | Soft host-observed duration target for one contended scheduling turn, as an integer from 0 through 9,223,372,036,854 milliseconds. Zero disables adaptive bounds. |
+| `nonspecial_tokens` | omitted | JSON array of tokenizer-special token strings that chat output decodes as text, such as chat markers the control program parses. Every other special token stays hidden. Each must exist in the tokenizer vocabulary or the model fails to load. |
 
 Context and prefill capacities fit positive signed 32-bit counts. Packed token capacity may exceed
 an individual context limit: one epoch can combine many short sessions. It must

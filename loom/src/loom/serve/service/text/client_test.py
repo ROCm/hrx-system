@@ -222,6 +222,151 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(result["usage"]["prompt_tokens"], trimmed_count)
         self.assertEqual(result["usage"]["completion_tokens"], 1)
 
+    def check_nonspecial_tokens(self, address, declaration, package, source):
+        # A tokenizer can mark a chat marker special. Here "x" plays that marker:
+        # the control program ends content at it and parses a call after it.
+        tokenizer = json.loads((package / "tokenizer.json").read_text())
+        tokenizer["added_tokens"].insert(
+            0,
+            {
+                "id": 2,
+                "content": "x",
+                "single_word": False,
+                "lstrip": False,
+                "rstrip": False,
+                "normalized": False,
+                "special": True,
+            },
+        )
+        parser = (
+            "func.def public @parse_tools(%schemas: buffer, %response: buffer, "
+            "%truncated: i64) -> (buffer) {\n"
+            '  %empty = buffer.constant utf8("[]") : buffer\n'
+            "  func.return %empty : buffer\n"
+            "}\n"
+        )
+        reusable = "%reusable = scalar.constant 1 : i32"
+        content = "  %count = index.cast %length : offset to i64\n"
+        self.assertEqual(source.count(parser), 1)
+        self.assertEqual(source.count(content), 1)
+        self.assertEqual(source.count(reusable), 1)
+        calls = json.dumps(
+            [
+                {
+                    "type": "function",
+                    "function": {"name": "inspect", "arguments": "{}"},
+                }
+            ]
+        )
+        source = source.replace(
+            parser,
+            parser.split("\n")[0]
+            + f"""
+  %c0 = index.constant 0 : offset
+  %length = buffer.length %response
+  %marked = index.cmp ne, %length, %c0 : offset
+  %none = buffer.constant utf8("[]") : buffer
+  %call = buffer.constant utf8({json.dumps(calls)}) : buffer
+  %result = scf.select %marked, %call, %none : buffer
+  func.return %result : buffer
+}}
+""",
+        )
+        source = source.replace(
+            content,
+            """  %total = index.cast %length : offset to i64
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %marker = scalar.constant 120 : i32
+  %size = index.cast %length : offset to index
+  %count = scf.for %i = [%c0 to %size step %c1](%found = %total : i64) -> (i64) {
+    %at = index.cast %i : index to offset
+    %byte = buffer.load.i8.u %response[%at]
+    %is_marker = scalar.cmpi eq, %byte, %marker : i32
+    %position = index.cast %i : index to i64
+    %earlier = scalar.cmpi ult, %position, %found : i64
+    %first = scalar.andi %is_marker, %earlier : i1
+    %next = scf.select %first, %position, %found : i64
+    scf.yield %next : i64
+  }
+""",
+        )
+        source = source.replace(reusable, "%reusable = scalar.constant 0 : i32")
+        begin = source.index("func.def public @render_tool(")
+        renderer = source[begin : source.index("\n}", begin)]
+        failure = "  func.call @require(%c0, %error) : (i32, buffer)\n"
+        self.assertEqual(renderer.count(failure), 1)
+        source = source.replace(renderer, renderer.replace(failure, ""))
+
+        def register(name, **fields):
+            directory = package.parent / name
+            shutil.copytree(package, directory)
+            (directory / "control.loom").write_text(source)
+            (directory / "marked_tokenizer.json").write_text(json.dumps(tokenizer))
+            control(
+                address,
+                "POST",
+                "/v1/models/register",
+                202,
+                body=json.dumps(
+                    {
+                        **declaration,
+                        "name": name,
+                        "base_directory": str(directory),
+                        "definition": {
+                            **declaration["definition"],
+                            "tokenizer": str(directory / "marked_tokenizer.json"),
+                            **fields,
+                        },
+                    }
+                ),
+            )
+
+        def reply(model, streaming):
+            result = self.request(address, self.body(model=model, stream=streaming))
+            if not streaming:
+                (choice,) = result["choices"]
+                message = choice["message"]
+                return (
+                    message["content"],
+                    message.get("tool_calls", []),
+                    choice["finish_reason"],
+                )
+            choices = [event["choices"][0] for event in result]
+            return (
+                "".join(choice["delta"].get("content") or "" for choice in choices),
+                [
+                    call
+                    for choice in choices
+                    for call in choice["delta"].get("tool_calls", [])
+                ],
+                choices[-1]["finish_reason"],
+            )
+
+        # Without the key every special token stays hidden, as before.
+        register("hidden")
+        for streaming in (False, True):
+            with self.subTest(model="hidden", streaming=streaming):
+                self.assertEqual(reply("hidden", streaming), ("b", [], "length"))
+        register("marked", nonspecial_tokens=["x"])
+        for streaming in (False, True):
+            with self.subTest(model="marked", streaming=streaming):
+                text, returned, finish = reply("marked", streaming)
+                self.assertEqual(
+                    (text, [call["function"] for call in returned], finish),
+                    ("b", [json.loads(calls)[0]["function"]], "length"),
+                )
+        register("absent", nonspecial_tokens=["x", "<|absent|>"])
+        while True:
+            models = control(address, "GET", "/v1/status", 200)["data"]
+            details = next(item for item in models if item["id"] == "absent")["loom"]
+            if "error" in details:
+                break
+        self.assertIn(
+            "nonspecial token '<|absent|>' is not in the tokenizer vocabulary",
+            json.dumps(details),
+        )
+
     def test_output_forms_share_execution_history_and_failure_semantics(self):
         # HTTP response semantics are independent of worker count. This suite
         # owns concurrent response forms, while pressure coverage owns the
@@ -585,6 +730,7 @@ class ClientTest(unittest.TestCase):
                         address, self.body(model="broken", stream=True)
                     )
                     self.assertIn("message", failed[-1]["error"])
+                    self.check_nonspecial_tokens(address, declaration, broken, source)
 
                     # Generated tool records are data, not native permission
                     # decisions. Source owns their translation and history.
