@@ -561,6 +561,10 @@ static iree_status_t loom_target_pipeline_build_structured_source_finalization(
   IREE_RETURN_IF_ERROR(
       loom_target_pipeline_build_view_root_selection_decomposition(builder,
                                                                    user_data));
+  // Legalization can leave scalar lanes at the original vector read while
+  // materializing their arithmetic much later, at the consuming operation.
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
+      builder, IREE_SV("sink-single-use-reads")));
   return loom_target_pipeline_build_run(builder, IREE_SV("licm"));
 }
 

@@ -30,8 +30,8 @@ LOOM_PASS_STATISTICS_DEFINE(loom_sink_single_use_reads_statistics,
 static const loom_pass_info_t loom_sink_single_use_reads_pass_info_storage = {
     .name = IREE_SVL("sink-single-use-reads"),
     .description = IREE_SVL(
-        "Sink single-use multi-lane vector reads toward their sole same-block "
-        "user."),
+        "Shorten the lifetimes of single-use vector reads and scalar reads "
+        "spanning a group of other loads."),
     .kind = LOOM_PASS_FUNCTION,
     .statistic_layout = &loom_sink_single_use_reads_statistics_layout,
 };
@@ -97,36 +97,63 @@ static loom_op_t* loom_sink_single_use_reads_operand(
       loom_module_value_has_type_uses(context->module, id)) {
     return NULL;
   }
-  const loom_type_t type = loom_module_value_type(context->module, id);
-  uint64_t element_count = 0;
-  if (!loom_type_is_vector(type) ||
-      !loom_type_static_element_count(type, &element_count) ||
-      element_count <= 1) {
-    return NULL;
-  }
   ++context->statistics->read_ops_checked;
   return producer;
 }
 
-// Inspect a user's operands once, even when many reads feed the same op.
-// Leave simultaneous inputs together so the scheduler can overlap them.
+// Inspect each operand once. A single wide input is worth sinking on its
+// own, even when the same user takes scalar inputs like a fragment scale.
 static loom_op_t* loom_sink_single_use_reads_select(
     loom_sink_single_use_reads_context_t* context, loom_op_t* user,
-    const loom_op_t* barrier) {
+    const loom_op_t* barrier, const loom_op_t** latest_group_start) {
   const loom_value_id_t* operands = loom_op_const_operands(user);
-  loom_op_t* producer = NULL;
+  loom_op_t* first = NULL;
+  loom_op_t* wide = NULL;
+  uint16_t read_count = 0;
+  uint16_t wide_count = 0;
   for (uint16_t i = 0; i < user->operand_count; ++i) {
     loom_op_t* read =
         loom_sink_single_use_reads_operand(context, operands[i], user, barrier);
     if (!read) {
       continue;
     }
-    if (producer) {
-      return NULL;
+    ++read_count;
+    if (!first || read->block_ordinal < first->block_ordinal) {
+      first = read;
     }
-    producer = read;
+    const loom_type_t type =
+        loom_module_value_type(context->module, operands[i]);
+    uint64_t element_count = 0;
+    if (loom_type_is_vector(type) &&
+        loom_type_static_element_count(type, &element_count) &&
+        element_count > 1) {
+      wide = read;
+      ++wide_count;
+    }
   }
-  return producer;
+  if (wide_count == 1) {
+    return wide;
+  }
+
+  // Otherwise keep simultaneous inputs together. Remember the latest start
+  // of any group consumed so far. An earlier read that is still live spans
+  // that entire group, regardless of the order of the user's operands.
+  if (read_count > 1) {
+    if (!*latest_group_start ||
+        first->block_ordinal > (*latest_group_start)->block_ordinal) {
+      *latest_group_start = first;
+    }
+    return NULL;
+  }
+
+  // Keep the head start on memory latency for a single lane unless moving
+  // it removes a live value from a completed group. This also keeps a
+  // trailing lane alongside the rest of a split vector load.
+  if (first && *latest_group_start &&
+      first->block_ordinal < (*latest_group_start)->block_ordinal) {
+    return first;
+  }
+  return NULL;
 }
 
 static iree_status_t loom_sink_single_use_reads_process_block(
@@ -135,6 +162,7 @@ static iree_status_t loom_sink_single_use_reads_process_block(
   // Insertion can relabel block ordinals. Retain the operation itself as
   // the lower bound of the current read-only interval.
   const loom_op_t* barrier = NULL;
+  const loom_op_t* latest_group_start = NULL;
   bool has_reads = false;
   loom_op_t* op = NULL;
   loom_block_for_each_op(block, op) {
@@ -144,6 +172,7 @@ static iree_status_t loom_sink_single_use_reads_process_block(
     }
     if (!loom_motion_read_can_cross_op(context->module, op)) {
       barrier = op;
+      latest_group_start = NULL;
       has_reads = false;
       continue;
     }
@@ -156,8 +185,8 @@ static iree_status_t loom_sink_single_use_reads_process_block(
     if (!has_reads || !iree_any_bit_set(traits, LOOM_TRAIT_PURE)) {
       continue;
     }
-    loom_op_t* producer =
-        loom_sink_single_use_reads_select(context, op, barrier);
+    loom_op_t* producer = loom_sink_single_use_reads_select(
+        context, op, barrier, &latest_group_start);
     if (!producer || producer->next_op == op) {
       continue;
     }
@@ -204,5 +233,10 @@ iree_status_t loom_sink_single_use_reads_run(loom_pass_t* pass,
     }
   }
   loom_rewriter_deinitialize(&rewriter);
+  if (iree_status_is_ok(status)) {
+    // Moving a load within its block and read-only interval preserves its
+    // memory observation, SSA dependencies, and enclosing predicates.
+    pass->preserved_analyses |= LOOM_PASS_ANALYSIS_VALUE_FACTS;
+  }
   return status;
 }

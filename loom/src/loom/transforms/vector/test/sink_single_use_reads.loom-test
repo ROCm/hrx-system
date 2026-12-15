@@ -1,4 +1,4 @@
-// RUN: pass sink-single-use-reads
+// RUN: pass test.acquire-value-facts{expect=compute},sink-single-use-reads,test.acquire-value-facts{expect=reuse}
 
 func.def @sinks_vector_load_to_single_same_block_use(%input: buffer, %base: offset, %a: i32, %b: i32) -> (f32) {
   %layout = encoding.layout.dense : encoding<layout>
@@ -167,4 +167,168 @@ func.def @overlapping_vector_reads(%input: buffer, %base: offset) -> (vector<4xf
   %a = vector.load %view[0] : view<16xf32> -> vector<4xf32>
   %result = vector.mulf %a, %sum : vector<4xf32>
   func.return %result : vector<4xf32>
+}
+
+// ====
+
+// Only %outer spans the entire three-input group. %partial starts inside
+// the group, and %tail follows its last load. Both retain their head start.
+func.def @nested_scalar_reads(%input: buffer, %base: offset) -> (vector<3xf16>, f32, f32, f32) {
+  %view = buffer.view %input[%base] : buffer -> view<6xf16>
+  %outer = vector.load %view[0] : view<6xf16> -> vector<1xf16>
+  %a = view.load %view[1] : view<6xf16> -> f16
+  %partial = view.load %view[2] : view<6xf16> -> f16
+  %b = view.load %view[3] : view<6xf16> -> f16
+  %c = view.load %view[4] : view<6xf16> -> f16
+  %tail = view.load %view[5] : view<6xf16> -> f16
+  %packed = vector.from_elements %b, %a, %c : vector<3xf16>
+  %x = scalar.extf %partial : f16 to f32
+  %y = scalar.extf %tail : f16 to f32
+  %lane = vector.extract %outer[0] : vector<1xf16> -> f16
+  %z = scalar.extf %lane : f16 to f32
+  func.return %packed, %x, %y, %z : vector<3xf16>, f32, f32, f32
+}
+
+// ----
+func.def @nested_scalar_reads(%input: buffer, %base: offset) -> (vector<3xf16>, f32, f32, f32) {
+  %view = buffer.view %input[%base] : buffer -> view<6xf16>
+  %a = view.load %view[1] : view<6xf16> -> f16
+  %partial = view.load %view[2] : view<6xf16> -> f16
+  %b = view.load %view[3] : view<6xf16> -> f16
+  %c = view.load %view[4] : view<6xf16> -> f16
+  %tail = view.load %view[5] : view<6xf16> -> f16
+  %packed = vector.from_elements %b, %a, %c : vector<3xf16>
+  %x = scalar.extf %partial : f16 to f32
+  %y = scalar.extf %tail : f16 to f32
+  %outer = vector.load %view[0] : view<6xf16> -> vector<1xf16>
+  %lane = vector.extract %outer[0] : vector<1xf16> -> f16
+  %z = scalar.extf %lane : f16 to f32
+  func.return %packed, %x, %y, %z : vector<3xf16>, f32, f32, f32
+}
+
+// ====
+
+// The group's start can move forward but cannot retreat when a later user
+// consumes a read older than %outer.
+func.def @interleaved_groups(%input: buffer, %base: offset) -> (i32, i32) {
+  %view = buffer.view %input[%base] : buffer -> view<5xi32>
+  %prior = view.load %view[0] : view<5xi32> -> i32
+  %outer = view.load %view[1] : view<5xi32> -> i32
+  %a = view.load %view[2] : view<5xi32> -> i32
+  %b = view.load %view[3] : view<5xi32> -> i32
+  %c = view.load %view[4] : view<5xi32> -> i32
+  %pair = scalar.addi %a, %b : i32
+  %other = scalar.addi %c, %prior : i32
+  %result = scalar.addi %pair, %outer : i32
+  func.return %result, %other : i32, i32
+}
+
+// ----
+func.def @interleaved_groups(%input: buffer, %base: offset) -> (i32, i32) {
+  %view = buffer.view %input[%base] : buffer -> view<5xi32>
+  %prior = view.load %view[0] : view<5xi32> -> i32
+  %a = view.load %view[2] : view<5xi32> -> i32
+  %b = view.load %view[3] : view<5xi32> -> i32
+  %c = view.load %view[4] : view<5xi32> -> i32
+  %pair = scalar.addi %a, %b : i32
+  %other = scalar.addi %c, %prior : i32
+  %outer = view.load %view[1] : view<5xi32> -> i32
+  %result = scalar.addi %pair, %outer : i32
+  func.return %result, %other : i32, i32
+}
+
+// ====
+
+// The conditional overwrite separates the old observation from the new one.
+// Only %after can move across the pair of reads that follow the branch.
+func.def @conditional_overwrite(%input: buffer, %base: offset, %condition: i1, %value: i32) -> (i32, i32) {
+  %view = buffer.view %input[%base] : buffer -> view<3xi32>
+  %before = view.load %view[0] : view<3xi32> -> i32
+  scf.if %condition {
+    view.store %value, %view[0] : i32, view<3xi32>
+  } else {
+  }
+  %after = view.load %view[0] : view<3xi32> -> i32
+  %a = view.load %view[1] : view<3xi32> -> i32
+  %b = view.load %view[2] : view<3xi32> -> i32
+  %pair = scalar.addi %a, %b : i32
+  %old = scalar.addi %pair, %before : i32
+  %new = scalar.addi %pair, %after : i32
+  func.return %old, %new : i32, i32
+}
+
+// ----
+func.def @conditional_overwrite(%input: buffer, %base: offset, %condition: i1, %value: i32) -> (i32, i32) {
+  %view = buffer.view %input[%base] : buffer -> view<3xi32>
+  %before = view.load %view[0] : view<3xi32> -> i32
+  scf.if %condition {
+    view.store %value, %view[0] : i32, view<3xi32>
+  } else {
+  }
+  %a = view.load %view[1] : view<3xi32> -> i32
+  %b = view.load %view[2] : view<3xi32> -> i32
+  %pair = scalar.addi %a, %b : i32
+  %old = scalar.addi %pair, %before : i32
+  %after = view.load %view[0] : view<3xi32> -> i32
+  %new = scalar.addi %pair, %after : i32
+  func.return %old, %new : i32, i32
+}
+
+// ====
+
+// The volatile read must remain in place across the first pair. The
+// convergent operation prevents delaying %early across the second pair.
+func.def @ordered_scalar_reads(%input: buffer, %base: offset) -> (i32) {
+  %view = buffer.view %input[%base] : buffer -> view<6xi32>
+  %observed = view.load<volatile> %view[0] : view<6xi32> -> i32
+  %a = view.load %view[1] : view<6xi32> -> i32
+  %b = view.load %view[2] : view<6xi32> -> i32
+  %pair = scalar.addi %a, %b : i32
+  %x = scalar.addi %pair, %observed : i32
+  %early = view.load %view[3] : view<6xi32> -> i32
+  %barrier = test.convergent %x : i32
+  %c = view.load %view[4] : view<6xi32> -> i32
+  %d = view.load %view[5] : view<6xi32> -> i32
+  %other = scalar.addi %c, %d : i32
+  %y = scalar.addi %other, %early : i32
+  %result = scalar.addi %barrier, %y : i32
+  func.return %result : i32
+}
+
+// ----
+func.def @ordered_scalar_reads(%input: buffer, %base: offset) -> (i32) {
+  %view = buffer.view %input[%base] : buffer -> view<6xi32>
+  %observed = view.load<volatile> %view[0] : view<6xi32> -> i32
+  %a = view.load %view[1] : view<6xi32> -> i32
+  %b = view.load %view[2] : view<6xi32> -> i32
+  %pair = scalar.addi %a, %b : i32
+  %x = scalar.addi %pair, %observed : i32
+  %early = view.load %view[3] : view<6xi32> -> i32
+  %barrier = test.convergent %x : i32
+  %c = view.load %view[4] : view<6xi32> -> i32
+  %d = view.load %view[5] : view<6xi32> -> i32
+  %other = scalar.addi %c, %d : i32
+  %y = scalar.addi %other, %early : i32
+  %result = scalar.addi %barrier, %y : i32
+  func.return %result : i32
+}
+
+// ====
+
+// The scalar input must not pin a unique wide read at its original site.
+func.def @mixed_width_inputs(%input: buffer, %base: offset) -> (vector<4xi32>) {
+  %view = buffer.view %input[%base] : buffer -> view<5xi32>
+  %wide = vector.load %view[0] : view<5xi32> -> vector<4xi32>
+  %lane = view.load %view[4] : view<5xi32> -> i32
+  %result = vector.insert %lane into %wide[1] : i32, vector<4xi32>
+  func.return %result : vector<4xi32>
+}
+
+// ----
+func.def @mixed_width_inputs(%input: buffer, %base: offset) -> (vector<4xi32>) {
+  %view = buffer.view %input[%base] : buffer -> view<5xi32>
+  %lane = view.load %view[4] : view<5xi32> -> i32
+  %wide = vector.load %view[0] : view<5xi32> -> vector<4xi32>
+  %result = vector.insert %lane into %wide[1] : i32, vector<4xi32>
+  func.return %result : vector<4xi32>
 }
