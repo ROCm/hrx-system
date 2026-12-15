@@ -1850,6 +1850,12 @@ static bool loom_amdgpu_wait_plan_incoming_producer_target_count(
     return true;
   }
   uint32_t target_count = producer->younger_vmem_result_count;
+  if (builder->classification.vmem_blocks != NULL) {
+    target_count += loom_amdgpu_wait_vmem_intervening_count(
+        builder->classification.vmem_blocks,
+        (uint16_t)builder->schedule->nodes[producer_node].block_index,
+        consumer_block, order_class);
+  }
   const iree_host_size_t frontier_index =
       loom_amdgpu_wait_plan_loop_entry_slot_index(consumer_block, slot);
   const bool has_cyclic_suffix =
@@ -1857,7 +1863,7 @@ static bool loom_amdgpu_wait_plan_incoming_producer_target_count(
       builder->cyclic_frontiers[frontier_index].outstanding_count != 0;
   if (!has_cyclic_suffix && order_class == builder->vmem_epoch_order_class) {
     // These requests are new instances issued after entering the consumer
-    // block, disjoint from the producer block's retained younger requests.
+    // block, disjoint from all younger requests retained up to block entry.
     target_count = iree_math_saturating_add_u32(
         target_count, builder->outstanding_counts[slot]);
   }
@@ -2353,7 +2359,7 @@ static iree_status_t loom_amdgpu_wait_plan_handle_physical_write_range(
         // Use the same completion and partial-count facts as payload
         // consumers, then retire the old storage instance before publishing
         // the new one at block exit. Canonical cycles retain exact positions;
-        // cross-block producers may retain a known younger local suffix.
+        // cross-block producers retain guaranteed younger ordered requests.
         IREE_RETURN_IF_ERROR(
             loom_amdgpu_wait_plan_handle_storage_release_action(builder,
                                                                 &action));

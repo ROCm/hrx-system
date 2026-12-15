@@ -34,6 +34,95 @@ static_assert(sizeof(loom_amdgpu_wait_memory_state_t) ==
               "memory frontier state must not acquire padding");
 static_assert(sizeof(loom_amdgpu_wait_memory_completion_t) == 2,
               "memory completions must retain two compact alias sets");
+
+// Include the adjacent block on this path. Starting the minimum at UINT16_MAX
+// also saturates sums too large to represent.
+static void loom_amdgpu_wait_vmem_minimize_counts(uint16_t* minimum,
+                                                  const uint16_t* issues,
+                                                  const uint16_t* adjacent) {
+  for (uint32_t i = 0; i < LOOM_AMDGPU_WAIT_VMEM_ORDER_COUNT; ++i) {
+    minimum[i] = (uint16_t)iree_min(minimum[i], issues[i] + adjacent[i]);
+  }
+}
+
+void loom_amdgpu_wait_vmem_propagate_counts(
+    const loom_cfg_graph_t* graph, loom_amdgpu_wait_vmem_block_t* blocks) {
+  // Cut DFS backedges to form increasing paths. The entry and every backedge
+  // target can start a path with no preceding issues.
+  const loom_cfg_block_index_span_t order = graph->reverse_postorder;
+  for (iree_host_size_t i = 0; i < order.count; ++i) {
+    const uint16_t block_index = order.values[i];
+    loom_amdgpu_wait_vmem_block_t* block = &blocks[block_index];
+    block->position = (uint16_t)(i + 1);
+    if (i == 0 || graph->blocks[block_index].is_dfs_backedge_target) {
+      continue;
+    }
+    const loom_cfg_block_index_span_t predecessors =
+        loom_cfg_graph_predecessors(graph, block_index);
+    memset(block->preceding_counts, 0xFF, sizeof(block->preceding_counts));
+    for (iree_host_size_t j = 0; j < predecessors.count; ++j) {
+      const loom_amdgpu_wait_vmem_block_t* predecessor =
+          &blocks[predecessors.values[j]];
+      if (predecessor->position == 0) {
+        continue;  // Unreachable predecessor.
+      }
+      loom_amdgpu_wait_vmem_minimize_counts(block->preceding_counts,
+                                            predecessor->issue_counts,
+                                            predecessor->preceding_counts);
+    }
+  }
+  // An exit or any edge back to an earlier position ends a path here.
+  for (iree_host_size_t i = order.count; i > 0; --i) {
+    const uint16_t block_index = order.values[i - 1];
+    loom_amdgpu_wait_vmem_block_t* block = &blocks[block_index];
+    const loom_cfg_block_index_span_t successors =
+        loom_cfg_graph_successors(graph, block_index);
+    if (successors.count == 0) {
+      continue;
+    }
+    memset(block->following_counts, 0xFF, sizeof(block->following_counts));
+    for (iree_host_size_t j = 0; j < successors.count; ++j) {
+      const loom_amdgpu_wait_vmem_block_t* successor =
+          &blocks[successors.values[j]];
+      if (successor->position <= block->position) {
+        memset(block->following_counts, 0, sizeof(block->following_counts));
+        break;
+      }
+      loom_amdgpu_wait_vmem_minimize_counts(block->following_counts,
+                                            successor->issue_counts,
+                                            successor->following_counts);
+    }
+  }
+}
+
+uint32_t loom_amdgpu_wait_vmem_intervening_count(
+    const loom_amdgpu_wait_vmem_block_t* blocks, uint16_t producer_block,
+    uint16_t consumer_block,
+    loom_amdgpu_vmem_result_order_class_t order_class) {
+  const loom_amdgpu_wait_vmem_block_t* producer = &blocks[producer_block];
+  const loom_amdgpu_wait_vmem_block_t* consumer = &blocks[consumer_block];
+  if (producer->position == 0 || consumer->position == 0) {
+    return 0;
+  }
+  const uint32_t i = order_class - LOOM_AMDGPU_VMEM_RESULT_ORDER_NOSAMPLER;
+  const int32_t preceding = consumer->preceding_counts[i];
+  const int32_t following = producer->following_counts[i];
+  if (producer->position > consumer->position) {
+    // Every path crosses a backedge. Work before the first crossing and
+    // after the last crossing is disjoint, even over multiple iterations.
+    return (uint32_t)(following + preceding);
+  }
+  // Any increasing path extends the cheapest prefix through the producer
+  // to a prefix of the consumer. The difference bounds the intervening
+  // issues from below. The symmetric suffix proof can be stronger. Either
+  // difference is also safe on a path crossing a backedge.
+  const int32_t prefix =
+      preceding - producer->preceding_counts[i] - producer->issue_counts[i];
+  const int32_t suffix =
+      following - consumer->following_counts[i] - consumer->issue_counts[i];
+  return (uint32_t)iree_max(0, iree_max(prefix, suffix));
+}
+
 loom_amdgpu_wait_memory_space_flags_t loom_amdgpu_wait_memory_space_flag(
     loom_low_memory_space_t memory_space) {
   const loom_low_memory_space_t normalized_space =

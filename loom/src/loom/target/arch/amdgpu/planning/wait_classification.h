@@ -119,8 +119,9 @@ typedef struct loom_amdgpu_wait_classification_t {
   iree_host_size_t forwarding_node_count;
   // Number of nodes producing tracked transcendental results.
   iree_host_size_t trans_result_node_count;
-  // Number of nodes producing asynchronous VMEM register results.
-  iree_host_size_t vmem_result_node_count;
+  // Ordered VMEM issue bounds by block. Absent when fewer than three blocks
+  // are reachable or fewer than two blocks issue ordered requests.
+  const loom_amdgpu_wait_vmem_block_t* vmem_blocks;
   // Number of MFMA/SMFMAC source records needed by fixed-window planning.
   iree_host_size_t matrix_result_node_count;
   // Union of native descriptor traits established by node classification.

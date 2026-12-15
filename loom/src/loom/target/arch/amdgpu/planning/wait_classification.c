@@ -461,7 +461,8 @@ static void loom_amdgpu_wait_classification_classify_storage_progress(
   }
 }
 
-static void loom_amdgpu_wait_classification_finish_nodes(
+// Returns the number of blocks with ordered VMEM issues.
+static uint32_t loom_amdgpu_wait_classification_finish_nodes(
     const loom_low_schedule_table_t* schedule,
     const loom_low_allocation_table_t* allocation,
     const loom_amdgpu_processor_properties_t* processor_properties,
@@ -482,6 +483,8 @@ static void loom_amdgpu_wait_classification_finish_nodes(
   const bool supports_xcnt =
       wait_packet_target->selections[LOOM_AMDGPU_WAIT_COUNTER_MASK_X]
           .covered_counter_mask == LOOM_AMDGPU_WAIT_COUNTER_MASK_X;
+  uint32_t ordered_vmem_block_count = 0;
+  uint32_t last_ordered_vmem_block = UINT32_MAX;
   for (iree_host_size_t i = 0; i < schedule->node_count; ++i) {
     loom_amdgpu_wait_node_state_t* node_state = &classification->node_states[i];
     loom_amdgpu_wait_frontier_node_t* frontier_node =
@@ -549,10 +552,6 @@ static void loom_amdgpu_wait_classification_finish_nodes(
     frontier_node->vmem_result_order_class =
         loom_amdgpu_descriptor_vmem_result_order_class(descriptor_set,
                                                        node->descriptor);
-    if (node->result_count != 0 && frontier_node->vmem_result_order_class !=
-                                       LOOM_AMDGPU_VMEM_RESULT_ORDER_NONE) {
-      ++classification->vmem_result_node_count;
-    }
     if (node->descriptor != NULL && node->result_count != 0) {
       node_state->flags |= LOOM_AMDGPU_WAIT_NODE_STATE_MATERIALIZES_RESULTS;
     }
@@ -712,13 +711,21 @@ static void loom_amdgpu_wait_classification_finish_nodes(
       IREE_ASSERT_LT(classification->producer_state_count, UINT32_MAX);
       node_state->state.producer_state_ordinal =
           (uint32_t)++classification->producer_state_count;
+      if (last_ordered_vmem_block != node->block_index &&
+          loom_amdgpu_wait_frontier_node_vmem_completion_order(frontier_node) !=
+              LOOM_AMDGPU_VMEM_RESULT_ORDER_UNKNOWN) {
+        last_ordered_vmem_block = node->block_index;
+        ++ordered_vmem_block_count;
+      }
     }
   }
+  return ordered_vmem_block_count;
 }
 
 static void loom_amdgpu_wait_classification_classify_vmem_suffixes(
     const loom_low_schedule_table_t* schedule,
-    loom_amdgpu_wait_frontier_node_t* nodes) {
+    loom_amdgpu_wait_frontier_node_t* nodes,
+    loom_amdgpu_wait_vmem_block_t* vmem_blocks) {
   for (iree_host_size_t block_index = 0; block_index < schedule->block_count;
        ++block_index) {
     const loom_low_schedule_block_t* block = &schedule->blocks[block_index];
@@ -736,6 +743,11 @@ static void loom_amdgpu_wait_classification_classify_vmem_suffixes(
       if (younger_counts[order_class] != UINT16_MAX) {
         ++younger_counts[order_class];
       }
+    }
+    if (vmem_blocks != NULL) {
+      memcpy(vmem_blocks[block_index].issue_counts,
+             &younger_counts[LOOM_AMDGPU_VMEM_RESULT_ORDER_NOSAMPLER],
+             sizeof(vmem_blocks[block_index].issue_counts));
     }
   }
 }
@@ -769,13 +781,25 @@ loom_amdgpu_wait_classification_build(
                                   sizeof(*out_classification->wait_bounds),
                                   (void**)&out_classification->wait_bounds));
   }
-  loom_amdgpu_wait_classification_finish_nodes(
-      schedule, allocation, processor_properties, wait_packet_target,
-      out_classification);
-  if (schedule->block_count > 1 &&
-      out_classification->vmem_result_node_count != 0) {
+  const uint32_t ordered_vmem_block_count =
+      loom_amdgpu_wait_classification_finish_nodes(
+          schedule, allocation, processor_properties, wait_packet_target,
+          out_classification);
+  if (schedule->block_count > 1 && ordered_vmem_block_count != 0) {
+    loom_amdgpu_wait_vmem_block_t* vmem_blocks = NULL;
+    if (ordered_vmem_block_count > 1 &&
+        schedule->cfg_graph.reverse_postorder.count > 2) {
+      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+          arena, schedule->block_count, sizeof(*vmem_blocks),
+          (void**)&vmem_blocks));
+      memset(vmem_blocks, 0, schedule->block_count * sizeof(*vmem_blocks));
+    }
     loom_amdgpu_wait_classification_classify_vmem_suffixes(
-        schedule, out_classification->frontier_nodes);
+        schedule, out_classification->frontier_nodes, vmem_blocks);
+    if (vmem_blocks != NULL) {
+      loom_amdgpu_wait_vmem_propagate_counts(&schedule->cfg_graph, vmem_blocks);
+      out_classification->vmem_blocks = vmem_blocks;
+    }
   }
   return iree_ok_status();
 }

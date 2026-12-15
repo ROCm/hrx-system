@@ -6,6 +6,7 @@
 
 #include "loom/target/arch/amdgpu/planning/wait_frontier.h"
 
+#include <algorithm>
 #include <vector>
 
 #include "iree/testing/gtest.h"
@@ -124,6 +125,106 @@ TEST_F(AmdgpuWaitFrontierTest, OrderingCompletesBothRefinedAccessClasses) {
   for (bool write : {false, true}) {
     ExpectIncoming({Access(write, true), ordering, Access(!write, false)},
                    {{1}, {2}, {2}}, 2, 0);
+  }
+}
+
+TEST(AmdgpuWaitVmemTest, CountsBothSidesOfBackedgeWithoutTheEndpoints) {
+  // A trip from block 3 to block 2 passes through the latch (4) and header
+  // (1). The counts in blocks 3 and 2 belong to the caller's local state.
+  testing::CfgGraph graph({{1}, {2, 5}, {3}, {4}, {1}, {}});
+  loom_amdgpu_wait_vmem_block_t blocks[] = {{},
+                                            {.issue_counts = {3}},
+                                            {.issue_counts = {11}},
+                                            {.issue_counts = {13}},
+                                            {.issue_counts = {5}},
+                                            {}};
+  loom_amdgpu_wait_vmem_propagate_counts(graph.get(), blocks);
+  EXPECT_EQ(loom_amdgpu_wait_vmem_intervening_count(
+                blocks, 3, 2, LOOM_AMDGPU_VMEM_RESULT_ORDER_NOSAMPLER),
+            8u);
+  EXPECT_EQ(loom_amdgpu_wait_vmem_intervening_count(
+                blocks, 2, 3, LOOM_AMDGPU_VMEM_RESULT_ORDER_NOSAMPLER),
+            0u);
+}
+
+TEST(AmdgpuWaitVmemTest, JoinsMinimizeEachCompletionClassIndependently) {
+  testing::CfgGraph graph({{1, 2}, {3}, {3}, {}});
+  loom_amdgpu_wait_vmem_block_t blocks[] = {
+      {}, {.issue_counts = {2, 7, 1}}, {.issue_counts = {3, 1, 0}}, {}};
+  loom_amdgpu_wait_vmem_propagate_counts(graph.get(), blocks);
+  EXPECT_EQ(loom_amdgpu_wait_vmem_intervening_count(
+                blocks, 0, 3, LOOM_AMDGPU_VMEM_RESULT_ORDER_NOSAMPLER),
+            2u);
+  EXPECT_EQ(loom_amdgpu_wait_vmem_intervening_count(
+                blocks, 0, 3, LOOM_AMDGPU_VMEM_RESULT_ORDER_SAMPLER),
+            1u);
+  EXPECT_EQ(loom_amdgpu_wait_vmem_intervening_count(
+                blocks, 0, 3, LOOM_AMDGPU_VMEM_RESULT_ORDER_BVH),
+            0u);
+}
+
+TEST(AmdgpuWaitVmemTest, CountsNeverExceedShortestPath) {
+  // Enumerate every directed graph on four blocks without self edges. Check
+  // the constant-time lower bound against exact, unsaturated shortest paths
+  // that charge only the intermediate blocks. This includes irreducible
+  // loops, unreachable predecessors, and non-topological block layouts.
+  constexpr uint16_t kBlockCount = 4;
+  constexpr uint32_t kEdgeCount = kBlockCount * (kBlockCount - 1);
+  constexpr uint32_t kUnreachable = kBlockCount * UINT16_MAX;
+  for (uint32_t mask = 0; mask < (1u << kEdgeCount); ++mask) {
+    std::vector<std::vector<uint16_t>> successors(kBlockCount);
+    uint32_t edges = mask;
+    for (uint16_t i = 0; i < kBlockCount; ++i) {
+      for (uint16_t j = 0; j < kBlockCount; ++j) {
+        if (i == j) {
+          continue;
+        }
+        if (edges & 1u) {
+          successors[i].push_back(j);
+        }
+        edges >>= 1;
+      }
+    }
+    testing::CfgGraph graph(successors);
+    loom_amdgpu_wait_vmem_block_t blocks[kBlockCount] = {
+        {.issue_counts = {1, 0, UINT16_MAX}},
+        {.issue_counts = {1, 3, UINT16_MAX - 3}},
+        {.issue_counts = {1, 2, 4}},
+        {.issue_counts = {1, 1, 1}},
+    };
+    loom_amdgpu_wait_vmem_propagate_counts(graph.get(), blocks);
+    for (uint32_t slot = 0; slot < LOOM_AMDGPU_WAIT_VMEM_ORDER_COUNT; ++slot) {
+      const auto order = static_cast<loom_amdgpu_vmem_result_order_class_t>(
+          LOOM_AMDGPU_VMEM_RESULT_ORDER_NOSAMPLER + slot);
+      uint32_t distance[kBlockCount][kBlockCount];
+      for (uint16_t i = 0; i < kBlockCount; ++i) {
+        std::fill_n(distance[i], kBlockCount, kUnreachable);
+        for (uint16_t j : successors[i]) {
+          distance[i][j] = 0;
+        }
+      }
+      for (uint16_t k = 0; k < kBlockCount; ++k) {
+        for (uint16_t i = 0; i < kBlockCount; ++i) {
+          for (uint16_t j = 0; j < kBlockCount; ++j) {
+            distance[i][j] = std::min(
+                distance[i][j],
+                distance[i][k] + blocks[k].issue_counts[slot] + distance[k][j]);
+          }
+        }
+      }
+      for (uint16_t i = 0; i < kBlockCount; ++i) {
+        for (uint16_t j = 0; j < kBlockCount; ++j) {
+          if (i == j || distance[i][j] == kUnreachable) {
+            continue;
+          }
+          ASSERT_LE(
+              loom_amdgpu_wait_vmem_intervening_count(blocks, i, j, order),
+              distance[i][j])
+              << "edges " << mask << ", class " << order << ", " << i << " -> "
+              << j;
+        }
+      }
+    }
   }
 }
 

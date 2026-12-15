@@ -324,3 +324,233 @@ low.func.def target<amdgpu.cdna3.core>(@target) @incoming_flat_result_is_not_ord
 // ----
 CHECK: s_waitcnt vmcnt(0)*
 CHECK-NOT: s_waitcnt vmcnt(1)*
+
+// ====
+// RUN: emit amdgpu-assembly @conditional_refill_younger
+
+// The next stream load always follows a possible refill. On re-entry
+// the first add can leave the stream pending even when the refill was skipped.
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @conditional_refill_younger(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %trips: reg<amdgpu.sgpr>, %refills: reg<amdgpu.sgpr>, %seed: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %begin = s_mov_b32 0
+  %first = global_load_b32_saddr %address, %base
+  %second = global_load_b32_saddr %address, %base {offset = 4}
+  low.br ^loop(%begin: reg<amdgpu.sgpr>, %first: reg<amdgpu.vgpr>, %second: reg<amdgpu.vgpr>, %seed: reg<amdgpu.vgpr>)
+^loop(%i: reg<amdgpu.sgpr>, %carried: reg<amdgpu.vgpr>, %stream: reg<amdgpu.vgpr>, %acc: reg<amdgpu.vgpr>):
+  %more = s_cmp_lt_u32 %i, %trips
+  low.cond_br %more, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %partial = v_add_u32 %acc, %carried
+  %total = v_add_u32 %partial, %stream
+  %next = s_add_u32_rhs_inline %i, 1
+  %refill = s_cmp_lt_u32 %i, %refills
+  low.cond_br %refill, ^issue, ^skip : reg<amdgpu.scc>
+^issue:
+  %fresh = global_load_b32_saddr %address, %base {offset = 8}
+  low.br ^latch(%fresh: reg<amdgpu.vgpr>)
+^skip:
+  low.br ^latch(%carried: reg<amdgpu.vgpr>)
+^latch(%chosen: reg<amdgpu.vgpr>):
+  %next_stream = global_load_b32_saddr %address, %base {offset = 12}
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %chosen: reg<amdgpu.vgpr>, %next_stream: reg<amdgpu.vgpr>, %total: reg<amdgpu.vgpr>)
+^exit:
+  return %acc
+}
+
+// ----
+  s_mov_b32 s4, 0
+  global_load_b32 v2, v1, s[0:1] offset:0
+  global_load_b32 v3, v1, s[0:1] offset:4
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+.Lbb1:
+  s_cmp_lt_u32 s4, s2
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb6
+.Lbb2:
+  s_waitcnt vmcnt(1) lgkmcnt(63)
+  v_add_u32 v0, v0, v2
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  s_delay_alu instid0(VALU_DEP_1)
+  v_add_u32 v0, v0, v3
+  s_add_u32 s5, s4, 1
+  s_cmp_lt_u32 s4, s3
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb4
+.Lbb3:
+  global_load_b32 v2, v1, s[0:1] offset:8
+  s_branch .Lbb5
+.Lbb4:
+.Lbb5:
+  global_load_b32 v3, v1, s[0:1] offset:12
+  s_mov_b32 s4, s5
+  s_branch .Lbb1
+.Lbb6:
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @conditional_refill_older
+
+// The stream load now precedes the optional refill. A count of one
+// at the first add could leave the refill in flight on the next iteration.
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @conditional_refill_older(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %trips: reg<amdgpu.sgpr>, %refills: reg<amdgpu.sgpr>, %seed: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %begin = s_mov_b32 0
+  %first = global_load_b32_saddr %address, %base
+  %second = global_load_b32_saddr %address, %base {offset = 4}
+  low.br ^loop(%begin: reg<amdgpu.sgpr>, %first: reg<amdgpu.vgpr>, %second: reg<amdgpu.vgpr>, %seed: reg<amdgpu.vgpr>)
+^loop(%i: reg<amdgpu.sgpr>, %carried: reg<amdgpu.vgpr>, %stream: reg<amdgpu.vgpr>, %acc: reg<amdgpu.vgpr>):
+  %more = s_cmp_lt_u32 %i, %trips
+  low.cond_br %more, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %partial = v_add_u32 %acc, %carried
+  %total = v_add_u32 %partial, %stream
+  %next_stream = global_load_b32_saddr %address, %base {offset = 12}
+  %next = s_add_u32_rhs_inline %i, 1
+  %refill = s_cmp_lt_u32 %i, %refills
+  low.cond_br %refill, ^issue, ^skip : reg<amdgpu.scc>
+^issue:
+  %fresh = global_load_b32_saddr %address, %base {offset = 8}
+  low.br ^latch(%fresh: reg<amdgpu.vgpr>)
+^skip:
+  low.br ^latch(%carried: reg<amdgpu.vgpr>)
+^latch(%chosen: reg<amdgpu.vgpr>):
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %chosen: reg<amdgpu.vgpr>, %next_stream: reg<amdgpu.vgpr>, %total: reg<amdgpu.vgpr>)
+^exit:
+  return %acc
+}
+
+// ----
+  s_mov_b32 s4, 0
+  global_load_b32 v2, v1, s[0:1] offset:0
+  global_load_b32 v3, v1, s[0:1] offset:4
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+.Lbb1:
+  s_cmp_lt_u32 s4, s2
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb6
+.Lbb2:
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  v_add_u32 v0, v0, v2
+  s_delay_alu instid0(VALU_DEP_1)
+  v_add_u32 v0, v0, v3
+  global_load_b32 v3, v1, s[0:1] offset:12
+  s_add_u32 s5, s4, 1
+  s_cmp_lt_u32 s4, s3
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb4
+.Lbb3:
+  global_load_b32 v2, v1, s[0:1] offset:8
+  s_branch .Lbb5
+.Lbb4:
+.Lbb5:
+  s_mov_b32 s4, s5
+  s_branch .Lbb1
+.Lbb6:
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @guarded_intervening_load
+
+// The earlier return issues no new load. Every path to the first add in
+// the other arm has issued one, even when a block boundary separates them.
+amdgpu.target<gfx1250> @target
+
+low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @guarded_intervening_load(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %condition: reg<amdgpu.scc>) -> (reg<amdgpu.vgpr>) asm {
+  %old = global_load_b32_saddr %address, %base
+  low.cond_br %condition, ^skip, ^issue : reg<amdgpu.scc>
+^skip:
+  return %old
+^issue:
+  %younger = global_load_b32_saddr %address, %base {offset = 4}
+  low.br ^consume
+^consume:
+  %first = v_add_u32 %old, %address
+  %result = v_add_u32 %first, %younger
+  return %result
+}
+
+// ----
+  global_load_b32 v1, v0, s[0:1] offset:0
+  s_cbranch_scc0 .Lbb2
+.Lbb1:
+  s_wait_loadcnt loadcnt(0)
+  s_endpgm
+.Lbb2:
+  global_load_b32 v2, v0, s[0:1] offset:4
+.Lbb3:
+  s_wait_loadcnt loadcnt(1)
+  v_add_u32 v1, v1, v0
+  s_wait_loadcnt loadcnt(0)
+  s_delay_alu instid0(VALU_DEP_1)
+  v_add_u32 v1, v1, v2
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @intervening_load_before_overwrite
+
+// Neither incoming load is read before this ALU write. Its destination
+// overlaps only the older load, so the younger result can stay in flight.
+amdgpu.target<gfx942> @target
+
+low.func.def target<amdgpu.cdna3.core>(@target) @intervening_load_before_overwrite(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %old = global_load_dword_saddr %address, %base : reg<amdgpu.vgpr>
+  low.br ^issue
+^issue:
+  %younger = global_load_dword_saddr %address, %base {offset = 4} : reg<amdgpu.vgpr>
+  low.br ^overwrite
+^overwrite:
+  %replacement = v_mov_b32 42
+  %result = v_add_u32 %replacement, %younger
+  return %result
+}
+
+// ----
+  global_load_dword v1, v0, s[0:1] offset:0
+.Lbb1:
+  s_nop 0
+  global_load_dword v0, v0, s[0:1] offset:4
+.Lbb2:
+  s_waitcnt vmcnt(1) lgkmcnt(15)
+  v_mov_b32 v1, 42
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+  v_add_u32 v0, v1, v0
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @mixed_intervening_loads
+
+// Both arms issue a load. A generic-address request may retire through LDS,
+// so the join cannot credit one ordered VMEM issue on every path.
+amdgpu.target<gfx942> @target
+
+low.func.def target<amdgpu.cdna3.core>(@target) @mixed_intervening_loads(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %flat_address: reg<amdgpu.vgpr x2>, %condition: reg<amdgpu.scc>) -> (reg<amdgpu.vgpr>) asm {
+  %old = global_load_dword_saddr %address, %base : reg<amdgpu.vgpr>
+  low.cond_br %condition, ^global, ^generic : reg<amdgpu.scc>
+^global:
+  %younger = global_load_dword_saddr %address, %base {offset = 4} : reg<amdgpu.vgpr>
+  low.br ^consume(%younger: reg<amdgpu.vgpr>)
+^generic:
+  %flat = flat_load_dword %flat_address : reg<amdgpu.vgpr>
+  low.br ^consume(%flat: reg<amdgpu.vgpr>)
+^consume(%incoming: reg<amdgpu.vgpr>):
+  %first = v_add_u32 %old, %address
+  %result = v_add_u32 %first, %incoming
+  return %result
+}
+
+// ----
+  global_load_dword v3, v2, s[0:1] offset:0
+  s_cbranch_scc0 .Lbb2
+.Lbb1:
+  global_load_dword v0, v2, s[0:1] offset:4
+  s_branch .Lbb3
+.Lbb2:
+  flat_load_dword v0, v[0:1] offset:0
+.Lbb3:
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+  v_add_u32 v1, v3, v2
+  s_waitcnt vmcnt(63) lgkmcnt(0)
+  v_add_u32 v0, v1, v0
+  s_endpgm
