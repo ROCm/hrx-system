@@ -66,10 +66,17 @@ of `gfx1250` includes the strict image alongside the generic B0 image.
    numbers and binary compatibility.
 2. Register compiler support in
    [Loom target info](../../loom/py/loom/target/arch/amdgpu/target_info.py)
-   with a new stable target ID and a processor profile. A processor can also
-   be recognized without an emitting target. Instruction descriptors, wave
-   sizes, and resource limits belong to the compiler profile.
-3. Regenerate the three checked-in inputs in order.
+   with the next unused target ID and a processor profile. Existing bytecode
+   IDs stay fixed even if rows move. A processor can also be recognized
+   without an emitting target. Instruction descriptors, wave sizes, and
+   resource limits belong to the compiler profile.
+3. Pin the serialized values in
+   [`PreservesElfFlagsAndBytecodeTargetKinds`](../../loom/src/loom/target/arch/amdgpu/target_info_test.cc).
+   The ELF `e_flags` word includes the machine, feature states, and generic
+   version. The bytecode kind is the assigned target ID, or zero for a
+   processor Loom only recognizes. This expectation is independent of both
+   generators so a profile edit cannot silently renumber an existing target.
+4. Regenerate the three checked-in inputs in order.
 
 ```bash
 python3 build_tools/amdgpu/target_map.py
@@ -78,8 +85,9 @@ python3 loom/build_tools/amdgpu/target_config.py --in-place
 
 The first command exports ABI facts to Loom's `processor_data.py` before
 reading compiler wave sizes to write the shared `target_data.bzl`. The
-second writes Loom's target and descriptor assignments to its local
-`target_data.bzl`. Both commands accept `--check`.
+second writes Loom's instruction, kernel descriptor, and matrix profiles to
+its local [`target_data.bzl`](../../loom/build_tools/amdgpu/target_data.bzl).
+Both commands accept `--check`.
 
 Bazel evaluates the selectors at package load and CMake evaluates the same
 declarations during configuration. Both write the native identity and ELF
@@ -87,6 +95,50 @@ machine tables into the build tree. Legacy ELF machines can be decoded
 without becoming build selectors. Native table generation needs no compiler
 imports, and Loom can generate its dialect and instruction tables from the
 inputs in its own package.
+
+### What a sibling inherits
+
+For example, `gfx1152` has the catalog row `("gfx1152", 0x055, GFX115X)`
+and compiler row `_target(16, gfx115x_processor_info("gfx1152"))`. Its ABI
+test row is `{IREE_SV("gfx1152"), 0x055u, 16}`. The build derives these
+products and test cases from the two catalogs.
+
+| Catalog fact | Build or test consumer |
+| --- | --- |
+| Instruction set | Loom descriptor and encoding libraries, ISA XML inputs, and native implementations of libamdf test kernels |
+| Kernel descriptor | PM4 test eligibility and an additional wave64 fixture on dual-width targets |
+| Matrix operations and packed BF16 support | Applicable Loom lowering tests |
+| Base processor IP | Native queue, packet, and dispatch tests |
+
+The [libamdf conformance tests](../../libamdf/cts/gpu/kernels/BUILD.bazel)
+generate a target definition for each requested wave mode. The `shader_event`
+and `execution_resources` kernels also link handwritten Low code. Each
+directory has one `<generator_target>.loom` file per exact instruction
+representation. A sibling reuses those files. A new representation needs an
+implementation in each directory.
+
+Compiler IP and physical GC revision can differ. Check the
+[hardware mappings](../../docs/reference/amd/gpu/architectures.md) for queue
+and packet differences. Physical aliases, expected register values, and
+revision-specific instructions still need independent evidence.
+
+### Checking the registration
+
+A restricted compiler build exercises selection and linking with only the
+required descriptor sets available. These host tests check the serialized
+ABI, kernel descriptors, embedded conformance images, and which exact and
+generic code objects the HAL accepts.
+
+```bash
+python3 dev.py bazel test --//loom/config/arch/amdgpu:targets=gfx1152 \
+  //loom/src/loom/target/arch/amdgpu:target_info_test \
+  //loom/src/loom/target/emit/native/amdgpu:descriptor_test \
+  //libamdf/cts/gpu/kernels:kernel_test \
+  //runtime/src/iree/hal/driver/amd/gpu/target:code_object_test
+```
+
+Repeat with `loom_defaults` to exercise the full build. Live device tests
+qualify discovery, queues, and execution on the physical processor.
 
 ## Bazel Integration
 
