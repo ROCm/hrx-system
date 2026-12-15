@@ -470,3 +470,27 @@ value %lane1: test.phys -> physical_register[5:1]
 value %lane2: test.phys -> physical_register[6:1]
 value %lane3: test.phys -> physical_register[7:1]
 value %values: test.phys -> physical_register[4:4]
+
+// ====
+
+// RUN: emit low-allocation-query @early_pair spill-count values=%seed,%low,%high,%pair
+
+test.target<low_core> @target
+
+// The last use of %seed hands off to %high. Reserving the pair at %seed
+// overlaps the wide input, even though both halves are computed later.
+low.func.def schedule(locked) target<test.low.core>(@target) @early_pair(%wide: reg<test.i32 x32>) -> (reg<test.explicit32 x2>, reg<test.i32>) asm {
+  %seed = test.const.explicit32 7
+  %lane = slice %wide[0] : reg<test.i32 x32> -> reg<test.i32>
+  %low = test.rematerialize.pair.explicit32 %seed, %seed
+  %high = test.rematerialize.pair.explicit32 %seed, %seed
+  %pair = concat(%low, %high) : (reg<test.explicit32>, reg<test.explicit32>) -> reg<test.explicit32 x2>
+  return %pair, %lane
+}
+
+// ----
+spills: 0
+value %seed: test.explicit32 -> physical_register[2:1]
+value %low: test.explicit32 -> physical_register[0:1]
+value %high: test.explicit32 -> physical_register[2:1]
+value %pair: test.explicit32 -> physical_register[4:2]

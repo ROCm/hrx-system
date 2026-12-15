@@ -126,8 +126,8 @@ class LowAllocationActiveCapacityTest : public ::testing::Test {
     };
     loom_low_allocation_active_capacity_t capacity = {};
     IREE_ASSERT_OK(loom_low_allocation_active_capacity_calculate(
-        &descriptor_set, &liveness, &unit_liveness, &placement, &pool_,
-        &capacity));
+        &descriptor_set, &liveness, &unit_liveness, &placement,
+        /*concat_affinity=*/nullptr, &pool_, &capacity));
     EXPECT_EQ(capacity.unit_count, expected_units);
     EXPECT_EQ(capacity.program_point_count, expected_points);
   }
@@ -190,8 +190,10 @@ TEST_F(LowAllocationActiveCapacityTest, CountsConcurrentAddressableUnits) {
   };
   loom_low_allocation_active_capacity_t capacity = {};
   IREE_ASSERT_OK(loom_low_allocation_active_capacity_calculate(
-      &descriptor_set, &liveness, &unit_liveness, &placement, &pool_,
-      &capacity));
+      &descriptor_set, &liveness, &unit_liveness, &placement,
+      /*concat_affinity=*/nullptr, &pool_, &capacity));
+  // All five assignments overlap at point 4, before the last definition.
+  EXPECT_EQ(capacity.unit_count, 7u);
   iree_arena_allocator_t scratch;
   iree_arena_initialize(&pool_, &scratch);
   auto expect = [&](uint16_t limit, uint16_t expected) {

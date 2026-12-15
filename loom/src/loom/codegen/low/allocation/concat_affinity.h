@@ -43,8 +43,8 @@ iree_status_t loom_low_allocation_concat_affinity_build(
 // Returns the unique concat span retained for |source_ordinal| as a preferred
 // relation. CAN_ALIAS_STORAGE identifies a physical last-use handoff; its
 // absence identifies an early reservation trigger whose source storage remains
-// observable. Callers use this only for values without an authored concat
-// relation so direct placement policy remains authoritative.
+// observable. Coalescing gives authored concat relations precedence. Capacity
+// planning includes both kinds of handoff, even when no alias is possible.
 bool loom_low_allocation_concat_affinity_relation_for_source(
     const loom_low_allocation_concat_affinity_t* affinity,
     loom_value_ordinal_t source_ordinal,

@@ -31,9 +31,12 @@ iree_status_t loom_low_allocation_interval_plan_build(
     const loom_liveness_analysis_t* liveness,
     const loom_low_allocation_unit_liveness_t* unit_liveness,
     const loom_low_placement_table_t* placement,
+    const loom_low_allocation_concat_affinity_t* concat_affinity,
     const uint16_t* forwarded_argument_numbers, iree_arena_allocator_t* arena,
     loom_low_allocation_interval_plan_t* out_plan) {
-  *out_plan = (loom_low_allocation_interval_plan_t){0};
+  *out_plan = (loom_low_allocation_interval_plan_t){
+      .concat_affinity = concat_affinity,
+  };
   IREE_RETURN_IF_ERROR(loom_low_allocation_interval_order_build(
       descriptor_set, liveness, unit_liveness, placement,
       forwarded_argument_numbers, arena, &out_plan->order));
@@ -41,8 +44,8 @@ iree_status_t loom_low_allocation_interval_plan_build(
     return iree_ok_status();
   }
   return loom_low_allocation_active_capacity_calculate(
-      descriptor_set, liveness, unit_liveness, placement, arena->block_pool,
-      &out_plan->active_capacity);
+      descriptor_set, liveness, unit_liveness, placement, concat_affinity,
+      arena->block_pool, &out_plan->active_capacity);
 }
 
 typedef struct loom_low_allocation_spill_decision_t {
@@ -1901,7 +1904,7 @@ static iree_status_t loom_low_allocation_interval_assignment_assign(
         .liveness = context->liveness,
         .schedule = context->schedule,
         .placement = context->placement,
-        .concat_affinity = context->concat_affinity,
+        .concat_affinity = context->interval_plan->concat_affinity,
         .target_constraints = context->target_constraints,
         .assignment_map = &state->result.assignment_map,
         .search_context = &search_context,

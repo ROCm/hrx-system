@@ -151,6 +151,7 @@ loom_cc_library(
     srcs = ["active_capacity.c"],
     hdrs = ["active_capacity.h"],
     deps = [
+        ":concat_affinity",
         ":live_range",
         ":unit_liveness",
         "//loom/src/loom/analysis:liveness",
@@ -928,6 +929,7 @@ loom_cc_library(
         ":assignment",
         ":assignment_map",
         ":coalescing",
+        ":concat_affinity",
         ":interval_order",
         ":live_range",
         ":ordinal_recolor",

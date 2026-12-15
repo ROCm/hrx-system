@@ -10,47 +10,48 @@
 
 #include "loom/codegen/low/allocation/live_range.h"
 
-// Every placement-connected component is visited once. A queued value is
-// marked immediately; the queue then doubles as the component member list.
-static iree_status_t loom_low_allocation_active_capacity_component_starts(
-    const loom_liveness_analysis_t* liveness,
-    const loom_low_placement_table_t* placement, iree_arena_allocator_t* arena,
-    uint32_t** out_starts) {
-  *out_starts = NULL;
+typedef struct loom_low_allocation_active_components_t {
+  // Placement component root by local value ordinal, or NULL without edges.
+  const loom_value_ordinal_t* roots;
+  // Earliest possible reservation point indexed by component root.
+  const uint32_t* starts;
+} loom_low_allocation_active_components_t;
+
+static iree_status_t loom_low_allocation_active_capacity_build_components(
+    const loom_low_placement_table_t* placement,
+    const loom_low_allocation_unit_liveness_t* unit_liveness,
+    const loom_low_allocation_concat_affinity_t* concat_affinity,
+    iree_arena_allocator_t* arena,
+    loom_low_allocation_active_components_t* out_components) {
+  *out_components = (loom_low_allocation_active_components_t){0};
   if (!placement || placement->relation_count == 0) {
     return iree_ok_status();
   }
-  uint32_t* starts = NULL;
+  const loom_value_ordinal_t value_count = placement->value_count;
+  loom_value_ordinal_t* roots = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      arena, liveness->value_count, sizeof(*starts), (void**)&starts));
-  memset(starts, 0xFF, liveness->value_count * sizeof(*starts));
+      arena, value_count, sizeof(*roots), (void**)&roots));
+  memset(roots, 0xFF, value_count * sizeof(*roots));
   loom_value_ordinal_t* members = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      arena, liveness->value_count, sizeof(*members), (void**)&members));
-  for (loom_value_ordinal_t root = 0; root < liveness->value_count; ++root) {
-    if (starts[root] != UINT32_MAX) {
+      arena, value_count, sizeof(*members), (void**)&members));
+  for (loom_value_ordinal_t root = 0; root < value_count; ++root) {
+    if (roots[root] != LOOM_VALUE_ORDINAL_INVALID) {
       continue;
     }
-    starts[root] = 0;
+    roots[root] = root;
     members[0] = root;
     iree_host_size_t member_count = 1;
-    uint32_t first_start = UINT32_MAX;
     for (iree_host_size_t i = 0; i < member_count; ++i) {
       const loom_value_ordinal_t ordinal = members[i];
-      const loom_liveness_interval_t* interval =
-          loom_liveness_interval_for_value_ordinal(liveness, ordinal);
-      if (interval &&
-          loom_low_allocation_live_range_interval_is_allocatable(interval)) {
-        first_start = iree_min(first_start, interval->start_point);
-      }
       const loom_low_placement_relation_range_t result_range =
           loom_low_placement_relation_range_for_value_ordinal(placement,
                                                               ordinal);
       for (uint32_t j = 0; j < result_range.count; ++j) {
         const loom_value_ordinal_t source =
             placement->relations[result_range.start + j].source_ordinal;
-        if (starts[source] == UINT32_MAX) {
-          starts[source] = 0;
+        if (roots[source] == LOOM_VALUE_ORDINAL_INVALID) {
+          roots[source] = root;
           members[member_count++] = source;
         }
       }
@@ -63,21 +64,37 @@ static iree_status_t loom_low_allocation_active_capacity_component_starts(
                 ->relations[placement->relation_indices_by_source_ordinal
                                 [source_range.start + j]]
                 .result_ordinal;
-        if (starts[result] == UINT32_MAX) {
-          starts[result] = 0;
+        if (roots[result] == LOOM_VALUE_ORDINAL_INVALID) {
+          roots[result] = root;
           members[member_count++] = result;
         }
       }
     }
-    // Components without allocatable values still need a completed marker.
-    if (first_start == UINT32_MAX) {
-      first_start = 0;
-    }
-    for (iree_host_size_t i = 0; i < member_count; ++i) {
-      starts[members[i]] = first_start;
+  }
+
+  // Reuse the traversal queue for component minima. A propagated affinity
+  // lets the current producer reserve a later concat or its edge destination.
+  // It never lets the concat reserve the producer, so the two components
+  // remain distinct. Nonallocatable values contribute UINT32_MAX.
+  uint32_t* starts = members;
+  memset(starts, 0xFF, value_count * sizeof(*starts));
+  for (loom_value_ordinal_t ordinal = 0; ordinal < value_count; ++ordinal) {
+    const uint32_t start =
+        unit_liveness->values[ordinal].acquisition_start_point;
+    const loom_value_ordinal_t root = roots[ordinal];
+    starts[root] = iree_min(starts[root], start);
+    loom_low_placement_relation_t relation;
+    if (concat_affinity &&
+        loom_low_allocation_concat_affinity_relation_for_source(
+            concat_affinity, ordinal, &relation)) {
+      const loom_value_ordinal_t destination = roots[relation.result_ordinal];
+      starts[destination] = iree_min(starts[destination], start);
     }
   }
-  *out_starts = starts;
+  *out_components = (loom_low_allocation_active_components_t){
+      .roots = roots,
+      .starts = starts,
+  };
   return iree_ok_status();
 }
 
@@ -156,7 +173,9 @@ static iree_status_t loom_low_allocation_active_capacity_build(
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_liveness_analysis_t* liveness,
     const loom_low_allocation_unit_liveness_t* unit_liveness,
-    const loom_low_placement_table_t* placement, iree_arena_allocator_t* arena,
+    const loom_low_placement_table_t* placement,
+    const loom_low_allocation_concat_affinity_t* concat_affinity,
+    iree_arena_allocator_t* arena,
     loom_low_allocation_active_capacity_t* out_capacity) {
   uint32_t last_point = 0;
   for (iree_host_size_t i = 0; i < liveness->interval_count; ++i) {
@@ -175,9 +194,9 @@ static iree_status_t loom_low_allocation_active_capacity_build(
                             "active assignment calendar exceeds host size");
   }
   const iree_host_size_t point_count = (iree_host_size_t)last_point + 1;
-  uint32_t* component_starts = NULL;
-  IREE_RETURN_IF_ERROR(loom_low_allocation_active_capacity_component_starts(
-      liveness, placement, arena, &component_starts));
+  loom_low_allocation_active_components_t components;
+  IREE_RETURN_IF_ERROR(loom_low_allocation_active_capacity_build_components(
+      placement, unit_liveness, concat_affinity, arena, &components));
   int64_t* deltas = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       arena, point_count, sizeof(*deltas), (void**)&deltas));
@@ -204,7 +223,9 @@ static iree_status_t loom_low_allocation_active_capacity_build(
     }
     total_units += units;
     const uint32_t start =
-        component_starts ? component_starts[ordinal] : interval->start_point;
+        components.roots
+            ? components.starts[components.roots[ordinal]]
+            : unit_liveness->values[ordinal].acquisition_start_point;
     const uint32_t end = loom_low_allocation_active_capacity_storage_end(
         liveness, unit_liveness, ordinal, interval);
     deltas[start] += (int64_t)units;
@@ -228,14 +249,15 @@ iree_status_t loom_low_allocation_active_capacity_calculate(
     const loom_liveness_analysis_t* liveness,
     const loom_low_allocation_unit_liveness_t* unit_liveness,
     const loom_low_placement_table_t* placement,
+    const loom_low_allocation_concat_affinity_t* concat_affinity,
     iree_arena_block_pool_t* block_pool,
     loom_low_allocation_active_capacity_t* out_capacity) {
   *out_capacity = (loom_low_allocation_active_capacity_t){0};
   iree_arena_allocator_t scratch_arena;
   iree_arena_initialize(block_pool, &scratch_arena);
   iree_status_t status = loom_low_allocation_active_capacity_build(
-      descriptor_set, liveness, unit_liveness, placement, &scratch_arena,
-      out_capacity);
+      descriptor_set, liveness, unit_liveness, placement, concat_affinity,
+      &scratch_arena, out_capacity);
   iree_arena_deinitialize(&scratch_arena);
   return status;
 }

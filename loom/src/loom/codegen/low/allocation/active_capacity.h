@@ -12,6 +12,7 @@
 #include "iree/base/api.h"
 #include "iree/base/internal/arena.h"
 #include "loom/analysis/liveness.h"
+#include "loom/codegen/low/allocation/concat_affinity.h"
 #include "loom/codegen/low/allocation/unit_liveness.h"
 #include "loom/codegen/low/descriptors.h"
 #include "loom/codegen/low/placement.h"
@@ -27,10 +28,10 @@ typedef struct loom_low_allocation_active_capacity_t {
   iree_host_size_t unit_count;
 } loom_low_allocation_active_capacity_t;
 
-// Bounds active storage before assignment. Placement-connected values may be
-// reserved from their component's earliest definition; each remains charged
-// through its own storage end. This includes early coalescing reservations
-// without assuming that one physical unit has only one SSA owner.
+// Bounds active storage before assignment. A placement component can reserve
+// storage at its earliest acquisition or when an upstream producer requests
+// a downstream concat via |concat_affinity|. Each assignment remains charged
+// through its own storage end, including aliases of the same physical units.
 //
 // Work is linear in values, placement relations, units, and program points.
 // Temporary storage is released before returning the two scalar bounds.
@@ -39,6 +40,7 @@ iree_status_t loom_low_allocation_active_capacity_calculate(
     const loom_liveness_analysis_t* liveness,
     const loom_low_allocation_unit_liveness_t* unit_liveness,
     const loom_low_placement_table_t* placement,
+    const loom_low_allocation_concat_affinity_t* concat_affinity,
     iree_arena_block_pool_t* block_pool,
     loom_low_allocation_active_capacity_t* out_capacity);
 
