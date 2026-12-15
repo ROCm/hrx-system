@@ -34,6 +34,7 @@ set(_IREE_AMDGPU_EXACT_TARGETS
   "gfx1151"
   "gfx1152"
   "gfx1153"
+  "gfx1154"
   "gfx1170"
   "gfx1171"
   "gfx1172"
@@ -107,6 +108,7 @@ set(_IREE_AMDGPU_TARGET_CODE_OBJECT_gfx1150 "gfx11-generic")
 set(_IREE_AMDGPU_TARGET_CODE_OBJECT_gfx1151 "gfx11-generic")
 set(_IREE_AMDGPU_TARGET_CODE_OBJECT_gfx1152 "gfx11-generic")
 set(_IREE_AMDGPU_TARGET_CODE_OBJECT_gfx1153 "gfx11-generic")
+set(_IREE_AMDGPU_TARGET_CODE_OBJECT_gfx1154 "gfx11-generic")
 set(_IREE_AMDGPU_TARGET_CODE_OBJECT_gfx1170 "gfx1170")
 set(_IREE_AMDGPU_TARGET_CODE_OBJECT_gfx1171 "gfx1171")
 set(_IREE_AMDGPU_TARGET_CODE_OBJECT_gfx1172 "gfx1172")
@@ -264,12 +266,14 @@ set(_IREE_AMDGPU_TARGET_FAMILY_gfx115X_all
   "gfx1151"
   "gfx1152"
   "gfx1153"
+  "gfx1154"
 )
 set(_IREE_AMDGPU_TARGET_FAMILY_gfx115X_igpu
   "gfx1150"
   "gfx1151"
   "gfx1152"
   "gfx1153"
+  "gfx1154"
 )
 set(_IREE_AMDGPU_TARGET_FAMILY_gfx117X_all
   "gfx1170"
@@ -295,4 +299,5 @@ set(_IREE_AMDGPU_TARGET_FAMILY_igpu_all
   "gfx1151"
   "gfx1152"
   "gfx1153"
+  "gfx1154"
 )

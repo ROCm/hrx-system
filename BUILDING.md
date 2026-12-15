@@ -913,7 +913,7 @@ default selector is `loom_defaults`, which includes all of the following:
 | CDNA 4 | `gfx950` |
 | Generic CDNA 3/4 | `gfx9-4-generic` |
 | RDNA 3 | `gfx1100`, `gfx1101`, `gfx1102`, `gfx1103` |
-| RDNA 3.5 | `gfx1150`, `gfx1151`, `gfx1152`, `gfx1153` |
+| RDNA 3.5 | `gfx1150`, `gfx1151`, `gfx1152`, `gfx1153`, `gfx1154` |
 | Generic GFX11 | `gfx11-generic` |
 | RDNA 4m | `gfx1170`, `gfx1171`, `gfx1172` |
 | RDNA 4 | `gfx1200`, `gfx1201` |

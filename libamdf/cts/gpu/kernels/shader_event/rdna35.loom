@@ -38,3 +38,9 @@ template.def<@shader_event_interrupt> target(@shader_event_gfx1153_target) @shad
   low.invoke @shader_event_rdna35(%context) : (i32) -> ()
   template.return
 }
+
+amdgpu.target<gfx1154> @shader_event_gfx1154_target
+template.def<@shader_event_interrupt> target(@shader_event_gfx1154_target) @shader_event_gfx1154_impl(%context: i32) {
+  low.invoke @shader_event_rdna35(%context) : (i32) -> ()
+  template.return
+}

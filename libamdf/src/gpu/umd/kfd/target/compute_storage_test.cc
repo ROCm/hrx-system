@@ -60,7 +60,7 @@ TEST(KfdComputeStorageTest, RdnaUsesNativeSaveSizesForBothPacketLanguages) {
 TEST(KfdComputeStorageTest, OlderRdnaKernelsUseThunkSaveGeometry) {
   for (uint32_t target :
        {110000u, 110001u, 110002u, 110003u, 110500u, 110501u, 110502u, 110503u,
-        110700u, 110701u, 110702u, 120000u, 120001u}) {
+        110504u, 110700u, 110701u, 110702u, 120000u, 120001u}) {
     SCOPED_TRACE(target);
     auto topology =
         MakeTopology(target / 10000, (target / 100) % 100, target % 100);

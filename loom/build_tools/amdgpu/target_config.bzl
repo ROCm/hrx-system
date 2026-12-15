@@ -34,6 +34,7 @@ LOOM_AMDGPU_SUPPORTED_EXACT_PROCESSORS = [
     "gfx1151",
     "gfx1152",
     "gfx1153",
+    "gfx1154",
     "gfx1170",
     "gfx1171",
     "gfx1172",
@@ -65,6 +66,7 @@ LOOM_AMDGPU_SUPPORTED_DESCRIPTOR_BACKED_PROCESSORS = [
     "gfx1151",
     "gfx1152",
     "gfx1153",
+    "gfx1154",
     "gfx1170",
     "gfx1171",
     "gfx1172",
@@ -102,6 +104,7 @@ LOOM_AMDGPU_SUPPORTED_TARGETS = [
     "gfx9-4-generic",
     "gfx1250-strict",
     "gfx90a",
+    "gfx1154",
 ]
 
 # buildifier: disable=unsorted-dict-items
@@ -131,6 +134,7 @@ LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET = {
     "gfx9-4-generic": "descriptor_set_gfx9_4_generic_core",
     "gfx1250-strict": "descriptor_set_rdna4_gfx1250_a0_core",
     "gfx90a": "descriptor_set_cdna2_core",
+    "gfx1154": "descriptor_set_rdna3_5_core",
 }
 
 LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITIES = [
@@ -228,6 +232,7 @@ LOOM_AMDGPU_DESCRIPTOR_SET_EXACT_PROCESSORS = {
         "gfx1151",
         "gfx1152",
         "gfx1153",
+        "gfx1154",
     ],
     "descriptor_set_rdna4m_core": [
         "gfx1170",

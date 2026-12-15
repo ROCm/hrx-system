@@ -46,6 +46,7 @@ IREE_AMDGPU_EXACT_TARGETS = [
     "gfx1151",
     "gfx1152",
     "gfx1153",
+    "gfx1154",
     "gfx1170",
     "gfx1171",
     "gfx1172",
@@ -121,6 +122,7 @@ IREE_AMDGPU_EXACT_TARGET_CODE_OBJECTS = {
     "gfx1151": "gfx11-generic",
     "gfx1152": "gfx11-generic",
     "gfx1153": "gfx11-generic",
+    "gfx1154": "gfx11-generic",
     "gfx1170": "gfx1170",
     "gfx1171": "gfx1171",
     "gfx1172": "gfx1172",
@@ -265,12 +267,14 @@ IREE_AMDGPU_TARGET_FAMILIES = {
         "gfx1151",
         "gfx1152",
         "gfx1153",
+        "gfx1154",
     ],
     "gfx115X-igpu": [
         "gfx1150",
         "gfx1151",
         "gfx1152",
         "gfx1153",
+        "gfx1154",
     ],
     "gfx117X-all": [
         "gfx1170",
@@ -296,5 +300,6 @@ IREE_AMDGPU_TARGET_FAMILIES = {
         "gfx1151",
         "gfx1152",
         "gfx1153",
+        "gfx1154",
     ],
 }

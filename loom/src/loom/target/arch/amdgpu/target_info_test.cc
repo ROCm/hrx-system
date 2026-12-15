@@ -237,6 +237,7 @@ TEST(AmdgpuTargetInfoTest, MatchesAmdhsaGfx9PlusProcessorElfFlags) {
       {IREE_SV("gfx1151"), 0x04Au},
       {IREE_SV("gfx1152"), 0x055u},
       {IREE_SV("gfx1153"), 0x058u},
+      {IREE_SV("gfx1154"), 0x057u},
       {IREE_SV("gfx1170"), 0x05Du},
       {IREE_SV("gfx1171"), 0x05Eu},
       {IREE_SV("gfx1172"), 0x05Cu},

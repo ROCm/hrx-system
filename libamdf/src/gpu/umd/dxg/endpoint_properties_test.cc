@@ -132,9 +132,9 @@ TEST(DxgEndpointPropertiesTest, PublishesExactlyAdmittedNativeQueueFamilies) {
 }
 
 TEST(DxgEndpointPropertiesTest, RdnaExposesPm4AndSdmaPacketFeatures) {
-  for (uint32_t target :
-       {110000u, 110001u, 110002u, 110003u, 110500u, 110501u, 110502u, 110503u,
-        110700u, 110701u, 110702u, 120000u, 120001u, 120500u, 120501u}) {
+  for (uint32_t target : {110000u, 110001u, 110002u, 110003u, 110500u, 110501u,
+                          110502u, 110503u, 110504u, 110700u, 110701u, 110702u,
+                          120000u, 120001u, 120500u, 120501u}) {
     SCOPED_TRACE(target);
     auto provider = MakeProperties();
     provider.gfx_ip_major = target / 10000;

@@ -29,6 +29,7 @@ static constexpr uint32_t kElfMachineGfx906 = 0x02f;
 static constexpr uint32_t kElfMachineGfx1100 = 0x041;
 static constexpr uint32_t kElfMachineGfx942 = 0x04c;
 static constexpr uint32_t kElfMachineGfx11Generic = 0x054;
+static constexpr uint32_t kElfMachineGfx1154 = 0x057;
 static constexpr uint32_t kElfMachineGfx1250Strict = 0x0eb;
 static constexpr uint32_t kElfFeatureXnackUnsupportedV4 = 0x000;
 static constexpr uint32_t kElfFeatureXnackOffV4 = 0x200;
@@ -107,6 +108,26 @@ TEST(CodeObjectTest, ParsesV6GenericVersion) {
   EXPECT_EQ(identity.kind, IREE_HAL_AMD_GPU_TARGET_KIND_GENERIC);
   EXPECT_EQ(identity.generic_version, 1u);
   EXPECT_EQ(FormatIdentity(&identity), "gfx11-generic");
+}
+
+TEST(CodeObjectTest, Gfx1154AcceptsExactAndGfx11GenericImages) {
+  iree_hal_amd_gpu_target_identity_t agent;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_target_identity_parse_hsa_isa_name(
+      IREE_SV("amdgpu11.54-amd-amdhsa--gfx1154"), &agent));
+  const auto generic = ParseCodeObjectIdentity(MakeElf64AmdgpuHsa(
+      kElfAbiVersionV6, kElfMachineAmdgpu,
+      kElfMachineGfx11Generic | (1u << kElfGenericVersionOffset)));
+  EXPECT_EQ(iree_hal_amd_gpu_target_identity_check_compatible(&generic, &agent),
+            IREE_HAL_AMD_GPU_TARGET_COMPATIBILITY_COMPATIBLE);
+
+  const auto elf = MakeElf64AmdgpuHsa(kElfAbiVersionV5, kElfMachineAmdgpu,
+                                      kElfMachineGfx1154);
+  iree_hal_amd_gpu_target_identity_t exact;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_code_object_identity_from_elf(
+      iree_make_const_byte_span(elf.data(), elf.size()), &exact));
+  EXPECT_EQ(FormatIdentity(&exact), "gfx1154");
+  EXPECT_EQ(iree_hal_amd_gpu_target_identity_check_compatible(&exact, &agent),
+            IREE_HAL_AMD_GPU_TARGET_COMPATIBILITY_COMPATIBLE);
 }
 
 TEST(CodeObjectTest, ParsesStrictExactMachine) {
