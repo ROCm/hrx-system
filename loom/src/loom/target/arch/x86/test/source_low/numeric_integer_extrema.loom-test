@@ -60,3 +60,70 @@ low.func.def target<x86.scalar.core> abi(object_function) @index_extrema(%lhs: r
   %maximum = cmp.select.gpr64.gpr64 %lhs, %rhs, %lhs, %16, "sgt"
   return %minimum, %maximum
 }
+
+// ====
+
+// RUN: emit source-low target=x86:avx2 output=low
+
+// An unsigned comparison reverses signed order on lanes whose sign bits
+// differ. The blend observes exactly the corrected bit in each doubleword.
+func.def @pair_bounds(%lhs: vector<2xi64>, %rhs: vector<2xi64>) -> (vector<2xi64>, vector<2xi64>) {
+  %minimum = vector.minui %lhs, %rhs : vector<2xi64>
+  %maximum = vector.maxui %lhs, %rhs : vector<2xi64>
+  func.return %minimum, %maximum : vector<2xi64>, vector<2xi64>
+}
+
+// ----
+low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = (vector<2xi64>, vector<2xi64>) -> (vector<2xi64>, vector<2xi64>)}) @pair_bounds(%lhs: reg<x86.xmm>, %rhs: reg<x86.xmm>) -> (reg<x86.xmm>, reg<x86.xmm>) asm {
+  %10 = vpcmpgtq.xmm %lhs, %rhs
+  %11 = vpxor.xmm %lhs, %rhs
+  %12 = vpxor.xmm %10, %11
+  %minimum = vblendvpd.xmm %lhs, %rhs, %12
+  %maximum = vblendvpd.xmm %rhs, %lhs, %12
+  return %minimum, %maximum
+}
+
+// ====
+
+// RUN: emit source-low target=x86:avx2 output=low
+
+func.def @packet_bounds(%lhs: vector<4xi64>, %rhs: vector<4xi64>) -> (vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>) {
+  %signed_min = vector.minsi %lhs, %rhs : vector<4xi64>
+  %signed_max = vector.maxsi %lhs, %rhs : vector<4xi64>
+  %unsigned_min = vector.minui %lhs, %rhs : vector<4xi64>
+  %unsigned_max = vector.maxui %lhs, %rhs : vector<4xi64>
+  func.return %signed_min, %signed_max, %unsigned_min, %unsigned_max : vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>
+}
+
+// ----
+low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = (vector<4xi64>, vector<4xi64>) -> (vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>)}) @packet_bounds(%lhs: reg<x86.ymm>, %rhs: reg<x86.ymm>) -> (reg<x86.ymm>, reg<x86.ymm>, reg<x86.ymm>, reg<x86.ymm>) asm {
+  %16 = vpcmpgtq.ymm %lhs, %rhs
+  %signed_min = vblendvpd.ymm %lhs, %rhs, %16
+  %signed_max = vblendvpd.ymm %rhs, %lhs, %16
+  %21 = vpxor.ymm %lhs, %rhs
+  %22 = vpxor.ymm %16, %21
+  %unsigned_min = vblendvpd.ymm %lhs, %rhs, %22
+  %unsigned_max = vblendvpd.ymm %rhs, %lhs, %22
+  return %signed_min, %signed_max, %unsigned_min, %unsigned_max
+}
+
+// ====
+
+// RUN: emit source-low target=x86:avx512 output=low
+
+func.def @native_bounds(%lhs: vector<4xi64>, %rhs: vector<4xi64>) -> (vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>) {
+  %signed_min = vector.minsi %lhs, %rhs : vector<4xi64>
+  %signed_max = vector.maxsi %lhs, %rhs : vector<4xi64>
+  %unsigned_min = vector.minui %lhs, %rhs : vector<4xi64>
+  %unsigned_max = vector.maxui %lhs, %rhs : vector<4xi64>
+  func.return %signed_min, %signed_max, %unsigned_min, %unsigned_max : vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>
+}
+
+// ----
+low.func.def target<x86.avx512.core> abi(object_function) abi_layout({signature = (vector<4xi64>, vector<4xi64>) -> (vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>)}) @native_bounds(%lhs: reg<x86.ymm>, %rhs: reg<x86.ymm>) -> (reg<x86.ymm>, reg<x86.ymm>, reg<x86.ymm>, reg<x86.ymm>) asm {
+  %signed_min = vpminsq.ymm %lhs, %rhs
+  %signed_max = vpmaxsq.ymm %lhs, %rhs
+  %unsigned_min = vpminuq.ymm %lhs, %rhs
+  %unsigned_max = vpmaxuq.ymm %lhs, %rhs
+  return %signed_min, %signed_max, %unsigned_min, %unsigned_max
+}

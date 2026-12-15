@@ -1033,6 +1033,48 @@ def _integer_packet(bits: int, width: int):
     return Vector(f"i{bits}", lanes=width // bits)
 
 
+def test_integer_extrema_cover_each_native_or_composed_carrier() -> None:
+    def packet_rule(fragment, operation, packet):
+        (rule,) = (
+            case
+            for case in fragment.cases
+            if isinstance(case, DescriptorRule)
+            and case.source_op is operation
+            and _value_type_guard(case, "result") == packet
+        )
+        return rule
+
+    for operation, mnemonic, unsigned in (
+        (vector.vector_minsi, "vpmins", False),
+        (vector.vector_maxsi, "vpmaxs", False),
+        (vector.vector_minui, "vpminu", True),
+        (vector.vector_maxui, "vpmaxu", True),
+    ):
+        for bits, suffix in ((8, "b"), (16, "w"), (32, "d"), (64, "q")):
+            for width in (128, 256, 512):
+                packet = _integer_packet(bits, width)
+                fragment = (
+                    X86_AVX512_CONTRACT_FRAGMENT
+                    if width == 512
+                    else X86_AVX2_CONTRACT_FRAGMENT
+                )
+                rule = packet_rule(fragment, operation, packet)
+                if bits == 64 and width < 512:
+                    assert [emit.descriptor.mnemonic for emit in rule.emit] == [
+                        "vpcmpgtq",
+                        *(("vpxor", "vpxor") if unsigned else ()),
+                        "vblendvpd",
+                    ]
+                    native = packet_rule(
+                        X86_AVX512_CONTRACT_FRAGMENT, operation, packet
+                    )
+                    assert native.priority > rule.priority
+                    rule = native
+                assert [emit.descriptor.mnemonic for emit in rule.emit] == [
+                    mnemonic + suffix
+                ]
+
+
 def test_uniform_shift_rules_cover_native_types_widths_and_count_forms() -> None:
     operations = {vector.vector_shli, vector.vector_shrsi, vector.vector_shrui}
     origin = ValueRef.uniform_element_origin_operand("rhs")

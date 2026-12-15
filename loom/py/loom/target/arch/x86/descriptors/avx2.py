@@ -91,7 +91,6 @@ from .common import (
     _vector_zero_descriptor,
     _vex_descriptor,
     _xmm_operand,
-    _xmm_result,
 )
 from .float_conversion import float_conversion_descriptors
 from .float_integer import (
@@ -440,68 +439,33 @@ _X86_AVX2_VECTOR_DESCRIPTORS = (
             (native.VMOVMSKPS, 32, 256, "ymm"),
         )
     ),
-    _vex_descriptor(
-        Descriptor(
-            key="x86.avx2.vblendvpd.xmm",
-            mnemonic="vblendvpd",
-            semantic_tag="float.select.f64x2",
-            operands=(
-                _xmm_result(),
-                _xmm_operand("false_value"),
-                _xmm_operand("true_value"),
-                _xmm_operand("mask"),
+    *(
+        _vex_descriptor(
+            Descriptor(
+                key=f"x86.avx2.{instruction.descriptor_mnemonic}.{suffix}",
+                mnemonic=instruction.descriptor_mnemonic,
+                semantic_tag=f"float.select.f{element_width}x{width // element_width}",
+                operands=(
+                    _vector_result(width),
+                    _vector_operand(width, "false_value"),
+                    _vector_operand(width, "true_value"),
+                    _vector_operand(width, "mask"),
+                ),
+                asm_forms=_asm(
+                    mnemonic=f"{instruction.descriptor_mnemonic}.{suffix}",
+                    results=("dst",),
+                    operands=("false_value", "true_value", "mask"),
+                ),
+                schedule_class=_VECTOR_FLOAT_SCHEDULE_CLASSES[width],
+                flags=(DescriptorFlag.DEAD_REMOVABLE,),
             ),
-            asm_forms=_asm(
-                mnemonic="vblendvpd.xmm",
-                results=("dst",),
-                operands=("false_value", "true_value", "mask"),
-            ),
-            schedule_class=_SCHEDULE_VECTOR_F32_XMM,
-            flags=(DescriptorFlag.DEAD_REMOVABLE,),
-        ),
-        native.VBLENDVPD,
-    ),
-    _vex_descriptor(
-        Descriptor(
-            key="x86.avx2.vblendvps.xmm",
-            mnemonic="vblendvps",
-            semantic_tag="float.select.f32x4",
-            operands=(
-                _xmm_result(),
-                _xmm_operand("false_value"),
-                _xmm_operand("true_value"),
-                _xmm_operand("mask"),
-            ),
-            asm_forms=_asm(
-                mnemonic="vblendvps.xmm",
-                results=("dst",),
-                operands=("false_value", "true_value", "mask"),
-            ),
-            schedule_class=_SCHEDULE_VECTOR_F32_XMM,
-            flags=(DescriptorFlag.DEAD_REMOVABLE,),
-        ),
-        native.VBLENDVPS,
-    ),
-    _vex_descriptor(
-        Descriptor(
-            key="x86.avx2.vblendvps.ymm",
-            mnemonic="vblendvps",
-            semantic_tag="float.select.f32x8",
-            operands=(
-                _vector_result(256),
-                _vector_operand(256, "false_value"),
-                _vector_operand(256, "true_value"),
-                _vector_operand(256, "mask"),
-            ),
-            asm_forms=_asm(
-                mnemonic="vblendvps.ymm",
-                results=("dst",),
-                operands=("false_value", "true_value", "mask"),
-            ),
-            schedule_class=_SCHEDULE_VECTOR_F32_YMM,
-            flags=(DescriptorFlag.DEAD_REMOVABLE,),
-        ),
-        native.VBLENDVPS,
+            instruction,
+        )
+        for instruction, element_width in (
+            (native.VBLENDVPD, 64),
+            (native.VBLENDVPS, 32),
+        )
+        for width, suffix in _VECTOR_REGISTER_SUFFIXES.items()
     ),
     *(
         descriptor

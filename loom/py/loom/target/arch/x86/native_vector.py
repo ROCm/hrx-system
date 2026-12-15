@@ -480,7 +480,7 @@ VBLENDVPD = _instruction(
     _VEX_BLENDV,
     _OPERANDS_17,
     _IMMEDIATES_0,
-    _encoding(_VEX, _MAP_3, 1, 0, 0x4B, (128,)),
+    _encoding(_VEX, _MAP_3, 1, 0, 0x4B, (128, 256)),
 )
 VBLENDVPS = _instruction(
     "vblendvps",
