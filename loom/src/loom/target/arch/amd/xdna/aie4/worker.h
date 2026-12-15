@@ -14,6 +14,9 @@
 extern "C" {
 #endif
 
+// Both instruction images and their installation chunks span whole fetches.
+enum { LOOM_AIE4_FETCH_BYTES = 32 };
+
 typedef struct loom_aie4_worker_image_t {
   // Final instructions with core-local storage addresses resolved.
   iree_const_byte_span_t contents;

@@ -25,6 +25,9 @@ enum {
   AIE4_WRITE32 = 0x05,
   AIE4_END_JOB = 0x07,
   AIE4_UC_DMA_WRITE_DES_SYNC = 0x09,
+  AIE4_UC_DMA_BD_BYTES = 16,
+  AIE4_UC_DMA_BD_NEXT = 1u << 16,
+  AIE4_UC_DMA_BD_LOCAL = 1u << 18,
   AIE4_MASK_POLL32 = 0x14,
   AIE4_EOF = 0xff,
   AIE4_CORE_CONTROL = 0xa3000,
@@ -45,6 +48,9 @@ typedef struct loom_aie4_controller_t {
   loom_aie4_page_t* tail;
   // Circuit planner reused after each group of transfers drains.
   loom_xdna_array_route_builder_t routes;
+  // Last image written to each physical core by this straight-line entry.
+  const loom_aie4_worker_image_t* installed[LOOM_AIE4_COLUMN_LIMIT]
+                                           [LOOM_AIE4_COMPUTE_ROWS];
   // Exclusive upper bound on binding indices in the selected ABI.
   uint32_t binding_limit;
   // Capacity of the dense binding table, including inferred slots.
@@ -81,20 +87,35 @@ static void loom_aie4_masked(loom_aie4_controller_t* job, uint32_t opcode,
   loom_aie4_word(job, value);
 }
 
-// Save the referencing instruction alongside each block until the text length
-// is known. At seal, the block becomes a 16-byte UC_DMA_BD and its source.
-static uint8_t* loom_aie4_inline(loom_aie4_controller_t* job, uint32_t address,
-                                 uint32_t length) {
-  const uint32_t size = 16 + (uint32_t)iree_host_align(length, 16);
+// Each UC_DMA_BD addresses the same source relative to itself. Reserve the
+// chain and its payload together so no link crosses a controller page.
+static uint8_t* loom_aie4_inline_chain(loom_aie4_controller_t* job,
+                                       uint32_t count,
+                                       const uint32_t* addresses,
+                                       uint32_t offset, uint32_t length) {
+  const uint32_t prefix = count * AIE4_UC_DMA_BD_BYTES;
+  const uint32_t size = prefix + (uint32_t)iree_host_align(length, 16);
   job->data_size += size;
   uint8_t* block = job->bytes + AIE4_PAGE_BYTES - job->data_size;
-  memset(block, 0, size);
-  iree_unaligned_store_le_u32(block, 0x40000u | (length / 4));
-  iree_unaligned_store_le_u32(block + 4, 16);
-  iree_unaligned_store_le_u32(block + 8, address);
-  iree_unaligned_store_le_u32(block + 12, job->text_size);
+  for (uint32_t i = 0; i < count; ++i) {
+    uint8_t* bd = block + i * AIE4_UC_DMA_BD_BYTES;
+    const uint32_t next = i + 1 < count ? AIE4_UC_DMA_BD_NEXT : 0;
+    iree_unaligned_store_le_u32(bd, AIE4_UC_DMA_BD_LOCAL | next | (length / 4));
+    iree_unaligned_store_le_u32(bd + 4, (count - i) * AIE4_UC_DMA_BD_BYTES);
+    iree_unaligned_store_le_u32(bd + 8, addresses[i] + offset);
+    // Borrow the first high address word for the instruction site until seal.
+    iree_unaligned_store_le_u32(bd + 12, i == 0 ? job->text_size : 0);
+  }
   loom_aie4_word(job, AIE4_UC_DMA_WRITE_DES_SYNC);
-  return block + 16;
+  return block + prefix;
+}
+
+// DMA register images have reserved fields and alignment padding.
+static uint8_t* loom_aie4_inline(loom_aie4_controller_t* job, uint32_t address,
+                                 uint32_t length) {
+  uint8_t* data = loom_aie4_inline_chain(job, 1, &address, 0, length);
+  memset(data, 0, iree_host_align(length, 16));
+  return data;
 }
 
 static iree_status_t loom_aie4_seal(loom_aie4_controller_t* job) {
@@ -129,7 +150,8 @@ static iree_status_t loom_aie4_seal(loom_aie4_controller_t* job) {
        source < AIE4_PAGE_BYTES;) {
     const uint8_t* block = job->bytes + source;
     const uint32_t words = iree_unaligned_load_le_u32(block) & 0xffffu;
-    const uint32_t size = 16 + (uint32_t)iree_host_align(4 * words, 16);
+    const uint32_t prefix = iree_unaligned_load_le_u32(block + 4);
+    const uint32_t size = prefix + (uint32_t)iree_host_align(4 * words, 16);
     destination -= size;
     const uint32_t site = iree_unaligned_load_le_u32(block + 12);
     memcpy(bytes + destination, block, size);
@@ -346,7 +368,7 @@ static void loom_aie4_descriptor(loom_aie4_controller_t* job,
   const uint32_t words = length / 4;
   switch (tile->kind) {
     case LOOM_XDNA_TILE_KIND_SHIM_NOC: {
-      const uint32_t offset = job->data_size + 16;
+      const uint32_t offset = job->data_size + AIE4_UC_DMA_BD_BYTES;
       uint8_t* bd = loom_aie4_inline(job, destination, 9 * 4);
       const loom_aie4_shim_task_t* shim = &transfer->shim;
       iree_unaligned_store_le_u32(bd + 8, words * shim->records_per_issue);
@@ -991,22 +1013,49 @@ static void loom_aie4_reset_core(loom_aie4_controller_t* job, uint32_t base) {
                    AIE4_CORE_RESET, 0);
 }
 
-// Each synchronous descriptor addresses data on its own page. Continue a
-// large image at the corresponding program-memory offset on the next page.
-static iree_status_t loom_aie4_load_core(loom_aie4_controller_t* job,
-                                         uint32_t address,
-                                         iree_const_byte_span_t image) {
-  for (uint32_t offset = 0; offset < image.data_length;) {
-    IREE_RETURN_IF_ERROR(loom_aie4_reserve(job, 4, 16 + 32));
-    const uint32_t start =
-        (uint32_t)iree_host_align(job->text_size + 4 + AIE4_TRAILER_BYTES, 16);
-    const uint32_t available =
-        (AIE4_PAGE_BYTES - start - job->data_size - 16) & ~31u;
-    const uint32_t length =
-        iree_min(available, (uint32_t)image.data_length - offset);
-    memcpy(loom_aie4_inline(job, address + offset, length), image.data + offset,
-           length);
-    offset += length;
+typedef struct loom_aie4_placement_t {
+  // Configuration aperture used to enable, join and reset this core.
+  uint32_t base;
+  // First programmable byte in the core's instruction memory.
+  uint32_t destination;
+  // Immutable image still to install, or NULL when already resident.
+  const loom_aie4_worker_image_t* install;
+} loom_aie4_placement_t;
+
+// Install one copy of each fetch-aligned chunk on all cores that need it.
+// Worker images are interned by symbol and each core has one placement.
+static iree_status_t loom_aie4_install_workers(
+    loom_aie4_controller_t* job, uint32_t count,
+    loom_aie4_placement_t* placements) {
+  for (uint32_t i = 0; i < count; ++i) {
+    const loom_aie4_worker_image_t* image = placements[i].install;
+    if (!image) {
+      continue;
+    }
+    uint32_t addresses[LOOM_AIE4_CORE_LIMIT];
+    uint32_t destinations = 0;
+    for (uint32_t j = i; j < count; ++j) {
+      if (placements[j].install == image) {
+        addresses[destinations++] = placements[j].destination;
+        placements[j].install = NULL;
+      }
+    }
+    const uint32_t prefix = destinations * AIE4_UC_DMA_BD_BYTES;
+    const uint32_t total = (uint32_t)image->contents.data_length;
+    for (uint32_t offset = 0; offset < total;) {
+      IREE_RETURN_IF_ERROR(
+          loom_aie4_reserve(job, 4, prefix + LOOM_AIE4_FETCH_BYTES));
+      const uint32_t start = (uint32_t)iree_host_align(
+          job->text_size + 4 + AIE4_TRAILER_BYTES, 16);
+      const uint32_t available =
+          (AIE4_PAGE_BYTES - start - job->data_size - prefix) &
+          ~(LOOM_AIE4_FETCH_BYTES - 1u);
+      const uint32_t length = iree_min(available, total - offset);
+      memcpy(
+          loom_aie4_inline_chain(job, destinations, addresses, offset, length),
+          image->contents.data + offset, length);
+      offset += length;
+    }
   }
   return iree_ok_status();
 }
@@ -1014,7 +1063,8 @@ static iree_status_t loom_aie4_load_core(loom_aie4_controller_t* job,
 static iree_status_t loom_aie4_prepare_worker(
     const loom_target_emit_request_t* request, loom_aie4_controller_t* job,
     loom_aie4_workers_t* workers, const loom_op_t** command, uint64_t* occupied,
-    loom_aie4_fifos_t* fifos, uint32_t* out_base, bool* out_prepared) {
+    loom_aie4_fifos_t* fifos, loom_aie4_placement_t* placement,
+    bool* out_prepared) {
   const loom_op_t* op = *command;
   const loom_xdna_array_family_t* family = job->routes.family;
   const loom_named_attr_slice_t attributes = loom_low_op_attrs(op);
@@ -1064,10 +1114,19 @@ static iree_status_t loom_aie4_prepare_worker(
     return iree_diagnostic_emit(request->diagnostic_emitter, &error);
   }
   const uint32_t base = loom_xdna_array_tile_address(family, coord, 0);
-  IREE_RETURN_IF_ERROR(loom_aie4_reserve(job, 32, 0));
-  loom_aie4_reset_core(job, base);
-  IREE_RETURN_IF_ERROR(loom_aie4_load_core(
-      job, base + tile->memory.program_configuration_offset, image->contents));
+  const loom_aie4_worker_image_t** installed =
+      &job->installed[column][row - tile->first_row];
+  // Joined groups already reset their cores. A reset restarts execution
+  // without clearing program memory. Only installations modify that memory.
+  if (!*installed) {
+    IREE_RETURN_IF_ERROR(loom_aie4_reserve(job, 32, 0));
+    loom_aie4_reset_core(job, base);
+  }
+  *placement = (loom_aie4_placement_t){
+      .base = base,
+      .destination = base + tile->memory.program_configuration_offset,
+      .install = *installed == image ? NULL : image};
+  *installed = image;
   loom_aie4_core_usage_t usage = {0};
   while (loom_aie4_is_fifo((*command)->next_op)) {
     *command = (*command)->next_op;
@@ -1080,7 +1139,6 @@ static iree_status_t loom_aie4_prepare_worker(
     }
   }
   *occupied |= bit;
-  *out_base = base;
   *out_prepared = true;
   return iree_ok_status();
 }
@@ -1095,7 +1153,7 @@ static iree_status_t loom_aie4_run_workers(
   const loom_op_t* op = first;
   uint32_t count = 1;
   uint64_t occupied = 0;
-  uint32_t bases[LOOM_AIE4_CORE_LIMIT];
+  loom_aie4_placement_t placements[LOOM_AIE4_CORE_LIMIT];
   loom_aie4_fifos_t fifos;
   fifos.count = 0;
   fifos.column_masks[0] = fifos.column_masks[1] = 0;
@@ -1121,14 +1179,16 @@ static iree_status_t loom_aie4_run_workers(
                               IREE_SV("one program.run per group member"));
     }
     bool prepared = false;
-    IREE_RETURN_IF_ERROR(loom_aie4_prepare_worker(
-        request, job, workers, &op, &occupied, &fifos, &bases[i], &prepared));
+    IREE_RETURN_IF_ERROR(loom_aie4_prepare_worker(request, job, workers, &op,
+                                                  &occupied, &fifos,
+                                                  &placements[i], &prepared));
     if (!prepared) {
       return iree_ok_status();
     }
     *command = op;
     op = op->next_op;
   }
+  IREE_RETURN_IF_ERROR(loom_aie4_install_workers(job, count, placements));
   if (fifos.count) {
     if (fifos.column_masks[0]) {
       bool valid = false;
@@ -1160,14 +1220,16 @@ static iree_status_t loom_aie4_run_workers(
     IREE_RETURN_IF_ERROR(loom_aie4_reserve(job, 64 * count, 0));
   }
   for (uint32_t i = 0; i < count; ++i) {
-    loom_aie4_masked(job, AIE4_MASK_WRITE32, bases[i] + AIE4_CORE_CONTROL,
-                     AIE4_CORE_ENABLE, AIE4_CORE_ENABLE);
+    loom_aie4_masked(job, AIE4_MASK_WRITE32,
+                     placements[i].base + AIE4_CORE_CONTROL, AIE4_CORE_ENABLE,
+                     AIE4_CORE_ENABLE);
   }
   for (uint32_t i = 0; i < count; ++i) {
-    loom_aie4_masked(job, AIE4_MASK_POLL32, bases[i] + AIE4_CORE_STATUS,
-                     AIE4_CORE_DONE, AIE4_CORE_DONE);
+    loom_aie4_masked(job, AIE4_MASK_POLL32,
+                     placements[i].base + AIE4_CORE_STATUS, AIE4_CORE_DONE,
+                     AIE4_CORE_DONE);
     if (!fifos.count) {
-      loom_aie4_reset_core(job, bases[i]);
+      loom_aie4_reset_core(job, placements[i].base);
     }
   }
   if (fifos.count) {
@@ -1177,7 +1239,7 @@ static iree_status_t loom_aie4_run_workers(
     }
     loom_aie4_circuits(job, false);
     for (uint32_t i = 0; i < count; ++i) {
-      loom_aie4_reset_core(job, bases[i]);
+      loom_aie4_reset_core(job, placements[i].base);
     }
     if (fifos.column_masks[1]) {
       return loom_aie4_column_transfers(request, job, first, &fifos, 1,

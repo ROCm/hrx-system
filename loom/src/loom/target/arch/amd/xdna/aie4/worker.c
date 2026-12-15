@@ -98,7 +98,6 @@ typedef struct loom_aie4_idle_packet_t {
 #include "loom/target/arch/amd/xdna/aie4/core_encoding.inl"
 
 enum {
-  LOOM_AIE4_FETCH_BYTES = 32,
   LOOM_AIE4_LOOP_SETUP_DISTANCE = 4,
   LOOM_AIE4_JUMP_TO_LOOP_END_BYTES = 192,
 };

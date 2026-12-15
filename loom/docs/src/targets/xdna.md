@@ -402,6 +402,14 @@ three input slots. Row 3 needs different instructions to wrap after
 two slots. Each row has its own storage, credits, and DMA transfers.
 The same source runs on AIE2P, which inlines this channel call.
 
+When several AIE4 tiles need the same worker in a group, the controller
+pages contain one copy of its instructions. The controller writes each
+chunk to every destination before starting the group. Later groups in
+the same invocation can run that worker again on those tiles without
+downloading it again. Each run starts at the entry point. Switching a
+tile to a different worker replaces only that tile's program. The first
+use of each tile in a new invocation always installs its program.
+
 All streams attached to one AIE4 worker run together. They need
 disjoint local storage and independent external writes, including
 across repeated records. A tile can receive two streams and send one.

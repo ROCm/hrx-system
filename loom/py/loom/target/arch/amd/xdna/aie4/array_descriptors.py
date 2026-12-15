@@ -22,8 +22,10 @@ the group. All members complete before the next instruction.
 A program.run completes on one tile. Its optional storage_bytes field reserves
 a leading byte range of tile SRAM for resident data. The core's local
 reservations must fit outside that range. program.group N declares that the next
-N runs are independent and use distinct tiles. All their programs are loaded
-before any core starts. The group joins before the next instruction.
+N runs are independent and use distinct tiles. Every core starts at its entry
+point after all required programs are installed. The group joins before the
+next instruction. Within an invocation, each tile retains its program until
+a run replaces it. Every invocation installs its first program on each tile.
 
 fifo.load and fifo.store extend the immediately preceding run. Each connects
 its own shim engine to a ring on the worker's tile. Both endpoints execute
