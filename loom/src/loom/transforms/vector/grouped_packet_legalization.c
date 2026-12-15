@@ -13,6 +13,7 @@
 #include "loom/ops/vector/ops.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/transforms/vector/packet_plan.h"
+#include "loom/util/fact_vector_partition.h"
 
 static loom_type_t loom_vector_grouped_packet_flat_type(loom_type_t type,
                                                         uint32_t lane_count) {
@@ -172,8 +173,36 @@ static iree_status_t loom_vector_grouped_packetize(
       expanded_lane_count == 0 || expanded_lane_count > UINT32_MAX) {
     return iree_ok_status();
   }
+  // A bitcast can expose or pack a group. Project both directions in
+  // units of the smaller element so that the packet boundaries agree
+  // with those of a contraction consuming the same payload.
+  if (loom_vector_bitcast_isa(op)) {
+    if (expanded_type.encoding_id != 0 || group_type.encoding_id != 0 ||
+        expanded_lane_count == group_lane_count || group_lane_count == 0 ||
+        group_lane_count > UINT32_MAX) {
+      return iree_ok_status();
+    }
+    if (expanded_lane_count < group_lane_count) {
+      const uint64_t source_lane_count = expanded_lane_count;
+      expanded_lane_count = group_lane_count;
+      group_lane_count = source_lane_count;
+    }
+    if (expanded_lane_count % group_lane_count != 0) {
+      return iree_ok_status();
+    }
+    // A legal packet type alone cannot make a slice of an unsplit producer
+    // available. Preserve the original bitcast until its input exposes a
+    // captured partition that the window legalizer can project.
+    const loom_value_fact_vector_partition_t partition =
+        loom_value_fact_table_query_vector_partition(context->fact_table,
+                                                     operands[0]);
+    if (!partition.count && !partition.snapshot_count) {
+      return iree_ok_status();
+    }
+  }
   const uint32_t group_size = expanded_lane_count / group_lane_count;
-  const bool ranked = loom_type_rank(expanded_type) != 1;
+  const bool ranked =
+      loom_type_rank(expanded_type) != 1 || loom_type_rank(group_type) != 1;
   loom_vector_packet_rows_t packet_rows;
   loom_vector_packet_rows_t* rows = NULL;
   if (ranked && axis >= 0) {
@@ -190,23 +219,39 @@ static iree_status_t loom_vector_grouped_packetize(
       policy->maximum_component_expansion_op_count != 0
           ? policy->maximum_component_expansion_op_count
           : 64u;
-  uint32_t packet_lane_count = 0;
-  // Axis-independent groups can also use a single flattened packet. For
-  // interleaves only smaller, row-aligned partitions can change the result.
-  // Validate the whole partition before emitting IR.
-  const uint32_t candidate_count = policy->native_lane_count_count + flatten;
-  for (uint32_t i = 0; i < candidate_count; ++i) {
-    const uint32_t candidate = i < policy->native_lane_count_count
-                                   ? policy->native_lane_counts[i]
-                                   : expanded_lane_count;
-    if (candidate <= packet_lane_count || candidate > expanded_lane_count ||
-        (candidate == expanded_lane_count && !flatten) ||
-        candidate % packet_multiple != 0) {
+  // Each run consumes as many whole packets of one width as will fit.
+  // Query the exact remainder first, including widths absent from the
+  // policy (such as a single group). If it has no recipe, the next smaller
+  // native widths can still cover it without scalarizing the prefix.
+  uint32_t widths[LOOM_TARGET_VECTOR_PACKET_LANE_COUNT_LIMIT + 1];
+  uint32_t width_count = 0;
+  uint32_t packet_op_count = 0;
+  uint32_t remaining = expanded_lane_count;
+  // Only a rank change can make a full-width query legal here.
+  for (int i = flatten ? -1 : 0;
+       remaining && i < policy->native_lane_count_count; ++i) {
+    const uint32_t candidate =
+        i < 0 ? (uint32_t)expanded_lane_count : policy->native_lane_counts[i];
+    if (candidate % packet_multiple != 0 ||
+        (i >= 0 && candidate == remaining)) {
       continue;
     }
-    const uint32_t packet_count = (expanded_lane_count - 1u) / candidate + 1u;
-    if ((uint64_t)packet_count * packet_ops + fixed_ops > operation_limit) {
+    // A non-divisor can tile the original vector differently. For example,
+    // two triples can cover six lanes when a quad leaves an illegal pair.
+    if (width_count && widths[width_count - 1] % candidate != 0) {
+      width_count = 0;
+      packet_op_count = 0;
+      remaining = expanded_lane_count;
+    }
+    if (candidate > remaining) {
       continue;
+    }
+    const uint32_t packet_count = remaining / candidate;
+    const uint32_t tail = remaining % candidate;
+    if ((uint64_t)(packet_op_count + packet_count + (tail != 0)) * packet_ops +
+            fixed_ops >
+        operation_limit) {
+      break;
     }
     bool legal = false;
     IREE_RETURN_IF_ERROR(loom_vector_grouped_packet_is_legal(
@@ -215,22 +260,26 @@ static iree_status_t loom_vector_grouped_packetize(
     if (!legal) {
       continue;
     }
-    const uint32_t tail = expanded_lane_count % candidate;
+    widths[width_count++] = candidate;
+    packet_op_count += packet_count;
+    remaining = tail;
     if (tail != 0) {
       IREE_RETURN_IF_ERROR(loom_vector_grouped_packet_is_legal(
           context, op, expanded_lane_count, group_lane_count, tail, rows,
           &legal));
-    }
-    if (legal) {
-      packet_lane_count = candidate;
+      if (legal) {
+        widths[width_count++] = tail;
+        ++packet_op_count;
+        remaining = 0;
+      }
     }
   }
   // A group with just one pair is a concatenation or two slices. Larger
   // rows can also be routed directly when native packets tile them exactly.
   uint32_t row_packet_lanes = 0;
-  if (rows && packet_lane_count == packet_multiple) {
+  if (!remaining && rows && widths[0] == packet_multiple) {
     row_packet_lanes = rows->row_lane_count;
-  } else if (!packet_lane_count) {
+  } else if (remaining) {
     if (!rows ||
         !loom_vector_packet_maximum_chunk_lane_count(policy, expanded_type,
                                                      &row_packet_lanes) ||
@@ -245,9 +294,9 @@ static iree_status_t loom_vector_grouped_packetize(
     }
   }
 
-  const uint32_t packet_op_count =
-      row_packet_lanes ? 0
-                       : (expanded_lane_count - 1u) / packet_lane_count + 1u;
+  if (row_packet_lanes) {
+    packet_op_count = 0;
+  }
   const uint32_t packets_per_result =
       row_packet_lanes
           ? expanded_lane_count / (op->result_count * row_packet_lanes)
@@ -273,7 +322,7 @@ static iree_status_t loom_vector_grouped_packetize(
     uint64_t source_lane_count = 0;
     (void)loom_type_static_element_count(source_type, &source_lane_count);
     operand_divisors[i] = expanded_lane_count / source_lane_count;
-    if (ranked) {
+    if (loom_type_rank(source_type) != 1) {
       const loom_type_t flat_type =
           loom_vector_grouped_packet_flat_type(source_type, source_lane_count);
       IREE_RETURN_IF_ERROR(loom_vector_grouped_reshape(context, op->location,
@@ -295,11 +344,15 @@ static iree_status_t loom_vector_grouped_packetize(
         rows->row_lane_count / row_packet_lanes,
         group_lane_count / row_packet_lanes, packet_results));
   }
+  uint32_t expanded_offset = 0;
+  uint32_t run = 0;
   for (uint32_t i = 0; i < packet_op_count; ++i) {
-    const uint32_t expanded_offset = i * packet_lane_count;
-    const uint32_t expanded_count =
-        iree_min(expanded_lane_count - expanded_offset, packet_lane_count);
-    if (rows && (i == 0 || expanded_count < packet_lane_count)) {
+    const bool next_width = expanded_lane_count - expanded_offset < widths[run];
+    if (next_width) {
+      ++run;
+    }
+    const uint32_t expanded_count = widths[run];
+    if (rows && (i == 0 || next_width)) {
       loom_vector_packet_rows_resize(rows, expanded_count);
     }
     loom_value_id_t packet_operands[3];
@@ -350,6 +403,7 @@ static iree_status_t loom_vector_grouped_packetize(
             &packet_results[j * packets_per_result + i]));
       }
     }
+    expanded_offset += expanded_count;
   }
   loom_value_id_t replacements[2];
   for (uint16_t i = 0; i < op->result_count; ++i) {
@@ -366,7 +420,7 @@ static iree_status_t loom_vector_grouped_packetize(
           packets_per_result, flat_type, op->location, &concat));
       replacements[i] = loom_vector_concat_result(concat);
     }
-    if (ranked) {
+    if (loom_type_rank(type) != 1) {
       IREE_RETURN_IF_ERROR(loom_vector_grouped_reshape(context, op->location,
                                                        type, &replacements[i]));
     }
@@ -425,6 +479,9 @@ static const loom_target_legalizer_rule_t kGroupedPacketLegalizerRules[] = {
      .legalize = loom_vector_legalize_interleave_packets},
     {.root_kind = LOOM_OP_VECTOR_DEINTERLEAVE,
      .legalize = loom_vector_legalize_interleave_packets},
+    {.root_kind = LOOM_OP_VECTOR_BITCAST,
+     .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
+     .legalize = loom_vector_legalize_lane_groups},
     {.root_kind = LOOM_OP_VECTOR_DOT2F,
      .legalize = loom_vector_legalize_lane_groups},
     {.root_kind = LOOM_OP_VECTOR_DOT4I,

@@ -167,7 +167,7 @@ typedef struct loom_target_vector_packet_policy_t {
   // Native packet widths in bits used by structural memory and carrier
   // legalization. Widths are byte-aligned powers of two.
   const uint16_t* native_bit_counts;
-  // Logical lane counts worth evaluating for decomposable components.
+  // Logical lane counts for decomposable components, widest first.
   const uint16_t* native_lane_counts;
   // Physical target width of index lanes. Zero uses the abstract source width.
   uint8_t index_bit_count;

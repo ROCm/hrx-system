@@ -13,8 +13,8 @@
 extern "C" {
 #endif
 
-// Partitions dot, floating casts, frexp, and interleave/deinterleave
-// operations into packets admitted by the target contract. Each input and
+// Partitions dots, grouping bitcasts, floating casts, frexp, and interleave
+// or deinterleave into packets admitted by the target contract. Each input and
 // result retains its element type, grouping ratio, and lanes below the selected
 // axis. Slices consume the original SSA values, including any captured memory
 // reads. Dynamic shapes and operations without a complete bounded native

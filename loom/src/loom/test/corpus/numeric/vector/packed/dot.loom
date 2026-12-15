@@ -83,8 +83,8 @@ func.def @packed_mixed_nibble_dots(%storage_buffer: buffer) {
   func.return
 }
 
-// With packets of 4, 8, or 16 words, seventeen groups leave one live
-// result in the last packet. The byte dot feeds all four nibble dots.
+// With sixteen-word packets the bitcasts and dots split into 16 + 4 + 2 + 1
+// groups. Keep the byte dot live as the accumulator of all four nibble dots.
 // Compare the whole binding, including the padding after each output.
 func.def @packed_dot_tails(%storage_buffer: buffer) {
   %lhs_origin = index.constant 0 : offset
@@ -92,24 +92,24 @@ func.def @packed_dot_tails(%storage_buffer: buffer) {
   %accumulator_origin = index.constant 256 : offset
   %output_origin = index.constant 384 : offset
   %storage = buffer.assume.alignment %storage_buffer {minimum_alignment = 64} : buffer
-  %lhs_view = buffer.view %storage[%lhs_origin] : buffer -> view<17xi32>
-  %rhs_view = buffer.view %storage[%rhs_origin] : buffer -> view<17xi32>
-  %accumulator_view = buffer.view %storage[%accumulator_origin] : buffer -> view<17xi32>
+  %lhs_view = buffer.view %storage[%lhs_origin] : buffer -> view<23xi32>
+  %rhs_view = buffer.view %storage[%rhs_origin] : buffer -> view<23xi32>
+  %accumulator_view = buffer.view %storage[%accumulator_origin] : buffer -> view<23xi32>
   %outputs = buffer.view %storage[%output_origin] : buffer -> view<128xi32>
-  %lhs = vector.load %lhs_view[0] : view<17xi32> -> vector<17xi32>
-  %rhs = vector.load %rhs_view[0] : view<17xi32> -> vector<17xi32>
-  %accumulator = vector.load %accumulator_view[0] : view<17xi32> -> vector<17xi32>
-  %lhs_bytes = vector.bitcast %lhs : vector<17xi32> to vector<68xi8>
-  %rhs_bytes = vector.bitcast %rhs : vector<17xi32> to vector<68xi8>
-  %partial = vector.dot4i<s8u8> %lhs_bytes, %rhs_bytes, %accumulator : vector<68xi8>, vector<68xi8>, vector<17xi32>
-  %s4s4 = vector.dot8i4<s4s4> %lhs, %rhs, %partial : vector<17xi32>
-  vector.store %s4s4, %outputs[0] : vector<17xi32>, view<128xi32>
-  %u4s4 = vector.dot8i4<u4s4> %lhs, %rhs, %partial : vector<17xi32>
-  vector.store %u4s4, %outputs[32] : vector<17xi32>, view<128xi32>
-  %s4u4 = vector.dot8i4<s4u4> %lhs, %rhs, %partial : vector<17xi32>
-  vector.store %s4u4, %outputs[64] : vector<17xi32>, view<128xi32>
-  %u4u4 = vector.dot8i4<u4u4> %lhs, %rhs, %partial : vector<17xi32>
-  vector.store %u4u4, %outputs[96] : vector<17xi32>, view<128xi32>
+  %lhs = vector.load %lhs_view[0] : view<23xi32> -> vector<23xi32>
+  %rhs = vector.load %rhs_view[0] : view<23xi32> -> vector<23xi32>
+  %accumulator = vector.load %accumulator_view[0] : view<23xi32> -> vector<23xi32>
+  %lhs_bytes = vector.bitcast %lhs : vector<23xi32> to vector<92xi8>
+  %rhs_bytes = vector.bitcast %rhs : vector<23xi32> to vector<92xi8>
+  %partial = vector.dot4i<s8u8> %lhs_bytes, %rhs_bytes, %accumulator : vector<92xi8>, vector<92xi8>, vector<23xi32>
+  %s4s4 = vector.dot8i4<s4s4> %lhs, %rhs, %partial : vector<23xi32>
+  vector.store %s4s4, %outputs[0] : vector<23xi32>, view<128xi32>
+  %u4s4 = vector.dot8i4<u4s4> %lhs, %rhs, %partial : vector<23xi32>
+  vector.store %u4s4, %outputs[32] : vector<23xi32>, view<128xi32>
+  %s4u4 = vector.dot8i4<s4u4> %lhs, %rhs, %partial : vector<23xi32>
+  vector.store %s4u4, %outputs[64] : vector<23xi32>, view<128xi32>
+  %u4u4 = vector.dot8i4<u4u4> %lhs, %rhs, %partial : vector<23xi32>
+  vector.store %u4u4, %outputs[96] : vector<23xi32>, view<128xi32>
   func.return
 }
 
@@ -258,31 +258,31 @@ func.def @packed_dot_tails_oracle(%storage_buffer: buffer) {
   %accumulator_origin = index.constant 256 : offset
   %output_origin = index.constant 384 : offset
   %begin = index.constant 0 : index
-  %end = index.constant 17 : index
+  %end = index.constant 23 : index
   %step = index.constant 1 : index
   %byte_group_width = index.constant 4 : index
   %row_width = index.constant 32 : index
-  %lhs = buffer.view %storage_buffer[%lhs_origin] : buffer -> view<17xi32>
-  %rhs = buffer.view %storage_buffer[%rhs_origin] : buffer -> view<17xi32>
-  %lhs_bytes = buffer.view %storage_buffer[%lhs_origin] : buffer -> view<68xi8>
-  %rhs_bytes = buffer.view %storage_buffer[%rhs_origin] : buffer -> view<68xi8>
-  %accumulators = buffer.view %storage_buffer[%accumulator_origin] : buffer -> view<17xi32>
+  %lhs = buffer.view %storage_buffer[%lhs_origin] : buffer -> view<23xi32>
+  %rhs = buffer.view %storage_buffer[%rhs_origin] : buffer -> view<23xi32>
+  %lhs_bytes = buffer.view %storage_buffer[%lhs_origin] : buffer -> view<92xi8>
+  %rhs_bytes = buffer.view %storage_buffer[%rhs_origin] : buffer -> view<92xi8>
+  %accumulators = buffer.view %storage_buffer[%accumulator_origin] : buffer -> view<23xi32>
   %outputs = buffer.view %storage_buffer[%output_origin] : buffer -> view<128xi32>
   scf.for %group = [%begin to %end step %step] {
     %base = index.mul %group, %byte_group_width : index
-    %initial = view.load %accumulators[%group] : view<17xi32> -> i32
+    %initial = view.load %accumulators[%group] : view<23xi32> -> i32
     %partial = scf.for %lane = [%begin to %byte_group_width step %step](%sum = %initial : i32) -> (i32) {
       %position = index.add %base, %lane : index
-      %left = view.load %lhs_bytes[%position] : view<68xi8> -> i8
-      %right = view.load %rhs_bytes[%position] : view<68xi8> -> i8
+      %left = view.load %lhs_bytes[%position] : view<92xi8> -> i8
+      %right = view.load %rhs_bytes[%position] : view<92xi8> -> i8
       %signed_left = scalar.extsi %left : i8 to i32
       %unsigned_right = scalar.extui %right : i8 to i32
       %product = scalar.muli %signed_left, %unsigned_right : i32
       %next = scalar.addi %sum, %product : i32
       scf.yield %next : i32
     }
-    %lhs_word = view.load %lhs[%group] : view<17xi32> -> i32
-    %rhs_word = view.load %rhs[%group] : view<17xi32> -> i32
+    %lhs_word = view.load %lhs[%group] : view<23xi32> -> i32
+    %rhs_word = view.load %rhs[%group] : view<23xi32> -> i32
     %s4s4, %u4u4, %u4s4, %s4u4, %q4 = func.call @dot8_reference(%lhs_word, %rhs_word, %partial) : (i32, i32, i32) -> (i32, i32, i32, i32, i32)
     view.store %s4s4, %outputs[%group] : i32, view<128xi32>
     %row1 = index.add %group, %row_width : index
