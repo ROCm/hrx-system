@@ -83,7 +83,6 @@ static iree_status_t iree_hal_amd_gpu_dispatch_residency(
   iree_hal_amd_gpu_dispatch_residency_t residency = {
       .wavefront_size = wave32 ? 32u : 64u,
       .compute_units_per_domain = 1,
-      .local_memory_granule = 512,
       .barrier_count = 16,
   };
   if (major == 9) {
@@ -105,6 +104,7 @@ static iree_status_t iree_hal_amd_gpu_dispatch_residency(
     residency.vector_allocation_granule = unified ? 8 : 4;
     residency.local_memory_granule = minor == 5 ? 1280 : 512;
   } else if (major >= 10 && major <= 12) {
+    const bool gfx101 = major == 10 && minor == 1;
     const bool gfx125 = major == 12 && minor == 5;
     const bool wgp = (kernel->compute_pgm_rsrc1 & (1u << 29)) != 0;
     if (gfx125 && (!wave32 || wgp)) {
@@ -127,21 +127,24 @@ static iree_status_t iree_hal_amd_gpu_dispatch_residency(
           "native scheduling resource facts");
     }
     const bool large_register_file =
-        major == 12 || (major == 11 && ((minor == 0 && stepping <= 1) ||
-                                        (minor == 5 && stepping == 1)));
+        (major == 12 && minor == 0) ||
+        (major == 11 &&
+         ((minor == 0 && stepping <= 1) || (minor == 5 && stepping == 1)));
     residency.compute_units_per_domain = wgp ? 2 : 1;
     residency.simds_per_compute_unit = gfx125 ? 4 : 2;
     residency.vector_register_count =
         (large_register_file ? 1536u : 1024u) / (wave32 ? 1u : 2u);
     residency.vector_encoding_granule = gfx125 ? 16 : (wave32 ? 8 : 4);
-    residency.vector_allocation_granule = (major == 10 && minor == 1 ? 8u
-                                           : large_register_file     ? 24u
-                                                                     : 16u) /
-                                          (wave32 ? 1u : 2u);
+    // From GFX10.3 onward a SIMD has 64 static VGPR allocation units.
+    residency.vector_allocation_granule =
+        gfx101 ? residency.vector_encoding_granule
+               : residency.vector_register_count / 64;
     // Subvector registers are shared by both halves of wave64, consuming
     // half a private register each, after rounding the private allocation.
     residency.shared_vector_register_count = shared_registers / 2;
-    residency.local_memory_granule = gfx125 ? 2048 : 512;
+    // GFX10.3 through GFX12.0 encode LDS in 512-byte blocks but reserve
+    // whole KiB per workgroup, in both CU and WGP mode.
+    residency.local_memory_granule = gfx125 ? 2048 : (gfx101 ? 512 : 1024);
     residency.barrier_count = gfx125 ? 16 : (wgp ? 32 : 16);
     residency.dynamic_vector_registers =
         major == 12 && (gfx125 ? (kernel->compute_pgm_rsrc3 & (1u << 17))

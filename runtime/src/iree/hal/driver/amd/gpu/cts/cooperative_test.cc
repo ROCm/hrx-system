@@ -131,10 +131,14 @@ TEST_P(GpuCooperativeTest, QueueStateSurvivesMixedReplaysAndQueueReplacement) {
   auto config = iree_hal_make_static_dispatch_config(kGroups, 1, 1);
   config.workgroup_size[0] = 64;
   config.workgroup_size[1] = config.workgroup_size[2] = 1;
+  // The public query and direct launch must agree even when the requested
+  // LDS lies between physical allocation boundaries.
+  auto oversized = config;
+  oversized.dynamic_workgroup_local_memory = 4608;
   iree_hal_queue_dispatch_concurrency_t concurrency;
   IREE_ASSERT_OK(iree_hal_queue_query_dispatch_concurrency(
-      queue, executable, function, {{64, 1, 1}, 0}, 0, &concurrency));
-  auto oversized = config;
+      queue, executable, function,
+      {{64, 1, 1}, oversized.dynamic_workgroup_local_memory}, 0, &concurrency));
   oversized.workgroup_count[0] = (uint32_t)iree_min(
       iree_hal_queue_dispatch_concurrency_total_workgroup_count(concurrency) +
           1,
