@@ -14,6 +14,7 @@
 // IREE_ARCH_ENUM (IREE_ARCH_ENUM_ARM_32, etc)
 // IREE_ARCH_ARM_32
 // IREE_ARCH_ARM_64
+// IREE_ARCH_ARM_64_SHA2 (the compiler target guarantees SHA-256 instructions)
 // IREE_ARCH_RISCV_32
 // IREE_ARCH_RISCV_64
 // IREE_ARCH_WASM_32
@@ -79,6 +80,9 @@ enum iree_arch_enum_e {
 #define IREE_ARCH "arm_64"
 #define IREE_ARCH_ENUM IREE_ARCH_ENUM_ARM_64
 #define IREE_ARCH_ARM_64 1
+#if defined(__ARM_FEATURE_SHA2)
+#define IREE_ARCH_ARM_64_SHA2 1
+#endif  // __ARM_FEATURE_SHA2
 #elif defined(__arm__) || defined(__thumb__) || defined(__TARGET_ARCH_ARM) || \
     defined(__TARGET_ARCH_THUMB) || defined(_M_ARM)
 #define IREE_ARCH "arm_32"

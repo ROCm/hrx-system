@@ -8,6 +8,12 @@
 
 #include <string.h>
 
+// The Arm transform byte-swaps each input word for little-endian lanes.
+#if defined(IREE_ARCH_ARM_64_SHA2) && defined(IREE_ENDIANNESS_LITTLE)
+#include <arm_neon.h>
+#define LOOM_SHA256_ARM_SHA2 1
+#endif  // IREE_ARCH_ARM_64_SHA2 && IREE_ENDIANNESS_LITTLE
+
 #if defined(IREE_ARCH_X86_64)
 #include <immintrin.h>
 
@@ -35,6 +41,8 @@ static const uint32_t loom_sha256_round_constants[64] = {
 //===----------------------------------------------------------------------===//
 // Portable SHA-256 compression
 //===----------------------------------------------------------------------===//
+
+#if !defined(LOOM_SHA256_ARM_SHA2)
 
 static inline uint32_t loom_sha256_rotate_right(uint32_t value,
                                                 uint32_t count) {
@@ -100,6 +108,8 @@ static void loom_sha256_transform_scalar(uint32_t state[8],
   state[6] += g;
   state[7] += h;
 }
+
+#endif  // !LOOM_SHA256_ARM_SHA2
 
 //===----------------------------------------------------------------------===//
 // x86-64 SHA extensions
@@ -185,6 +195,54 @@ static IREE_ATTRIBUTE_NOINLINE void loom_sha256_transform_x86(
 #endif  // IREE_ARCH_X86_64
 
 //===----------------------------------------------------------------------===//
+// Arm64 SHA2
+//===----------------------------------------------------------------------===//
+
+#if defined(LOOM_SHA256_ARM_SHA2)
+
+// The Arm64 build target guarantees SHA2. The chaining words already have
+// the lane order required by SHA256H and SHA256H2. Share one unrolled round
+// sequence across the block runs in update and finalize.
+static IREE_ATTRIBUTE_NOINLINE void loom_sha256_transform_arm64(
+    uint32_t state[8], const uint8_t* data, iree_host_size_t block_count) {
+  uint32x4_t abcd = vld1q_u32(state);
+  uint32x4_t efgh = vld1q_u32(state + 4);
+  for (iree_host_size_t block = 0; block < block_count; ++block) {
+    const uint32x4_t initial_abcd = abcd;
+    const uint32x4_t initial_efgh = efgh;
+    uint32x4_t schedule[4];
+    for (uint32_t i = 0; i < 4; ++i) {
+      const uint8x16_t input = vld1q_u8(data + block * 64 + i * 16);
+      schedule[i] = vreinterpretq_u32_u8(vrev32q_u8(input));
+    }
+    for (uint32_t round = 0; round < 64; round += 16) {
+      for (uint32_t i = 0; i < 4; ++i) {
+        const uint32x4_t constants =
+            vld1q_u32(loom_sha256_round_constants + round + i * 4);
+        const uint32x4_t message = vaddq_u32(schedule[i], constants);
+        // Both halves use the state from before this group of four rounds.
+        const uint32x4_t previous_abcd = abcd;
+        abcd = vsha256hq_u32(abcd, efgh, message);
+        efgh = vsha256h2q_u32(efgh, previous_abcd, message);
+        if (round < 48) {
+          // Advance the consumed words by one 16-word schedule window.
+          const uint32x4_t next =
+              vsha256su0q_u32(schedule[i], schedule[(i + 1) % 4]);
+          schedule[i] = vsha256su1q_u32(next, schedule[(i + 2) % 4],
+                                        schedule[(i + 3) % 4]);
+        }
+      }
+    }
+    abcd = vaddq_u32(abcd, initial_abcd);
+    efgh = vaddq_u32(efgh, initial_efgh);
+  }
+  vst1q_u32(state, abcd);
+  vst1q_u32(state + 4, efgh);
+}
+
+#endif  // LOOM_SHA256_ARM_SHA2
+
+//===----------------------------------------------------------------------===//
 // Incremental SHA-256
 //===----------------------------------------------------------------------===//
 
@@ -198,9 +256,13 @@ static inline void loom_sha256_transform_blocks(uint32_t state[8],
     return;
   }
 #endif  // IREE_ARCH_X86_64
+#if defined(LOOM_SHA256_ARM_SHA2)
+  loom_sha256_transform_arm64(state, data, block_count);
+#else
   for (iree_host_size_t i = 0; i < block_count; ++i) {
     loom_sha256_transform_scalar(state, data + i * 64);
   }
+#endif  // LOOM_SHA256_ARM_SHA2
 }
 
 static inline void loom_sha256_store_be_u32(uint32_t value, uint8_t* data) {
