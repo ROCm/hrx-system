@@ -17,6 +17,7 @@
 #include "loom/codegen/low/allocation/edge_copy.h"
 #include "loom/codegen/low/allocation/interval_assignment.h"
 #include "loom/codegen/low/allocation/live_range.h"
+#include "loom/codegen/low/allocation/loop_affinity.h"
 #include "loom/codegen/low/allocation/loop_edge_relocation.h"
 #include "loom/codegen/low/allocation/numbering.h"
 #include "loom/codegen/low/allocation/packet_move.h"
@@ -86,6 +87,8 @@ typedef struct loom_low_allocation_build_state_t {
   loom_low_allocation_numbering_anchor_t* boundary_anchors;
   // Number of initialized ranges, including elided identity transfers.
   iree_host_size_t boundary_anchor_count;
+  // Proven reader paths for conditional reloads, indexed by issuing block.
+  const loom_low_loop_reload_readers_t* reload_readers_by_block;
   // Mutable branch edge-copy plan being built.
   loom_low_allocation_edge_copy_plan_t edge_copy_plan;
   // Mutable packet-local final move plan being built.
@@ -855,6 +858,7 @@ static iree_status_t loom_low_allocation_build_moves(
     const loom_low_allocation_edge_copy_context_t edge_copy_context = {
         .flags = state->options->flags,
         .placement = &state->placement,
+        .reload_readers_by_block = state->reload_readers_by_block,
         .move_plan = &state->move_plan,
     };
     status = loom_low_allocation_edge_copy_plan_build(
@@ -1069,6 +1073,12 @@ static iree_status_t loom_low_allocate_function_impl(
         model->context.function_op, value_domain, &state.liveness,
         &state.content_identity, &state.unit_liveness, arena, &decision_arena,
         &state.storage_leases);
+  }
+  if (iree_status_is_ok(status) && state.target_constraints.error_count == 0 &&
+      model->loop_nest.loop_count != 0) {
+    status = loom_low_allocation_mark_loop_updates(
+        &model->loop_nest, &state.liveness, &state.storage_leases,
+        &state.placement, &decision_arena, &state.reload_readers_by_block);
   }
   if (iree_status_is_ok(status) && state.target_constraints.error_count == 0) {
     const loom_low_allocation_search_strategy_t search_strategy =

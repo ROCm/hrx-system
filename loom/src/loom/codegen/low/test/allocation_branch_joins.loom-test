@@ -93,3 +93,167 @@ move test.i32:target_id[3] <- test.i32:target_id[8]
 value %initial: test.i32 -> target_id[5:4]
 value %updated: test.i32 -> target_id[0:4]
 value %selected: test.i32 -> target_id[0:4]
+
+// ====
+// RUN: emit low-allocation-query @conditional_rotation spill-count edge-moves values=%a,%b,%c,%new_a,%new_b,%new_c
+
+test.target<low_core> @target
+
+// The unchanged arm comes first. The other arm defines the three new
+// values out of order. They can use the exact registers already assigned
+// to their loop arguments without rotating the payload at either join.
+low.func.def schedule(locked) target<test.low.core>(@target) @conditional_rotation(%limit: reg<test.i32>, %end: reg<test.i32>, %offset: reg<test.i32>) -> (reg<test.i32>) asm {
+  %begin = test.const.i32 0
+  %one = test.const.i32 1
+  %first = test.const.i32 3
+  %second = test.const.i32 5
+  %third = test.const.i32 7
+  low.br ^loop(%begin: reg<test.i32>, %first: reg<test.i32>, %second: reg<test.i32>, %third: reg<test.i32>, %offset: reg<test.i32>)
+^loop(%index: reg<test.i32>, %a: reg<test.i32>, %b: reg<test.i32>, %c: reg<test.i32>, %sum: reg<test.i32>):
+  %more = test.cmp.slt.i32 %index, %limit
+  low.cond_br %more, ^body, ^exit : reg<test.i32>
+^body:
+  %ab = test.add.i32 %a, %b
+  %panel = test.add.i32 %ab, %c
+  %cursor = test.add.i32 %index, %one
+  %available = test.cmp.slt.i32 %end, %cursor
+  low.cond_br %available, ^keep, ^update : reg<test.i32>
+^keep:
+  low.br ^join(%a: reg<test.i32>, %b: reg<test.i32>, %c: reg<test.i32>)
+^update:
+  %new_b = test.add.i32 %one, %panel
+  %new_c = test.add.i32 %panel, %cursor
+  %new_a = test.add.i32 %cursor, %one
+  low.br ^join(%new_a: reg<test.i32>, %new_b: reg<test.i32>, %new_c: reg<test.i32>)
+^join(%left: reg<test.i32>, %middle: reg<test.i32>, %right: reg<test.i32>):
+  %next_sum = test.add.i32 %sum, %panel
+  low.br ^loop(%cursor: reg<test.i32>, %left: reg<test.i32>, %middle: reg<test.i32>, %right: reg<test.i32>, %next_sum: reg<test.i32>)
+^exit:
+  return %sum
+}
+
+// ----
+spills: 0
+payload edges: 4
+edge <anonymous> -> loop: moves=0
+edge keep -> join: moves=0
+edge update -> join: moves=0
+edge join -> loop: moves=0
+value %a: test.i32 -> target_id[5:1]
+value %b: test.i32 -> target_id[6:1]
+value %c: test.i32 -> target_id[7:1]
+value %new_a: test.i32 -> target_id[5:1]
+value %new_b: test.i32 -> target_id[6:1]
+value %new_c: test.i32 -> target_id[7:1]
+
+// ====
+// RUN: emit low-allocation-query @opposite_updates spill-count edge-moves values=%a,%b,%c,%new_a,%new_b,%new_c
+
+test.target<low_core> @target
+
+// One arm replaces the first value, the other the remaining pair. Neither
+// forwards the whole group, so the join cannot give its incoming sources a
+// common placement preference.
+low.func.def schedule(locked) target<test.low.core>(@target) @opposite_updates(%limit: reg<test.i32>, %end: reg<test.i32>, %offset: reg<test.i32>) -> (reg<test.i32>) asm {
+  %begin = test.const.i32 0
+  %one = test.const.i32 1
+  %first = test.const.i32 3
+  %second = test.const.i32 5
+  %third = test.const.i32 7
+  low.br ^loop(%begin: reg<test.i32>, %first: reg<test.i32>, %second: reg<test.i32>, %third: reg<test.i32>, %offset: reg<test.i32>)
+^loop(%index: reg<test.i32>, %a: reg<test.i32>, %b: reg<test.i32>, %c: reg<test.i32>, %sum: reg<test.i32>):
+  %more = test.cmp.slt.i32 %index, %limit
+  low.cond_br %more, ^body, ^exit : reg<test.i32>
+^body:
+  %ab = test.add.i32 %a, %b
+  %panel = test.add.i32 %ab, %c
+  %cursor = test.add.i32 %index, %one
+  %available = test.cmp.slt.i32 %end, %cursor
+  low.cond_br %available, ^update_first, ^update_pair : reg<test.i32>
+^update_first:
+  %new_a = test.add.i32 %cursor, %one
+  low.br ^join(%new_a: reg<test.i32>, %b: reg<test.i32>, %c: reg<test.i32>)
+^update_pair:
+  %new_c = test.add.i32 %panel, %cursor
+  %new_b = test.add.i32 %one, %panel
+  low.br ^join(%a: reg<test.i32>, %new_b: reg<test.i32>, %new_c: reg<test.i32>)
+^join(%left: reg<test.i32>, %middle: reg<test.i32>, %right: reg<test.i32>):
+  %next_sum = test.add.i32 %sum, %panel
+  low.br ^loop(%cursor: reg<test.i32>, %left: reg<test.i32>, %middle: reg<test.i32>, %right: reg<test.i32>, %next_sum: reg<test.i32>)
+^exit:
+  return %sum
+}
+
+// ----
+spills: 0
+payload edges: 4
+edge <anonymous> -> loop: moves=0
+edge update_first -> join: moves=0
+edge update_pair -> join: moves=3
+move test.i32:target_id[9] <- test.i32:target_id[7]
+move test.i32:target_id[7] <- test.i32:target_id[6]
+move test.i32:target_id[6] <- test.i32:target_id[9]
+edge join -> loop: moves=0
+value %a: test.i32 -> target_id[5:1]
+value %b: test.i32 -> target_id[6:1]
+value %c: test.i32 -> target_id[7:1]
+value %new_a: test.i32 -> target_id[5:1]
+value %new_b: test.i32 -> target_id[7:1]
+value %new_c: test.i32 -> target_id[6:1]
+
+// ====
+// RUN: emit low-allocation-query @retained_loop_input spill-count edge-moves values=%a,%b,%c,%new_a,%new_b,%new_c
+
+test.target<low_core> @target
+
+// An input is still read after the branches merge. Taking its location
+// during the update would destroy the old addend.
+low.func.def schedule(locked) target<test.low.core>(@target) @retained_loop_input(%limit: reg<test.i32>, %end: reg<test.i32>, %offset: reg<test.i32>) -> (reg<test.i32>) asm {
+  %begin = test.const.i32 0
+  %one = test.const.i32 1
+  %first = test.const.i32 3
+  %second = test.const.i32 5
+  %third = test.const.i32 7
+  low.br ^loop(%begin: reg<test.i32>, %first: reg<test.i32>, %second: reg<test.i32>, %third: reg<test.i32>, %offset: reg<test.i32>)
+^loop(%index: reg<test.i32>, %a: reg<test.i32>, %b: reg<test.i32>, %c: reg<test.i32>, %sum: reg<test.i32>):
+  %more = test.cmp.slt.i32 %index, %limit
+  low.cond_br %more, ^body, ^exit : reg<test.i32>
+^body:
+  %ab = test.add.i32 %a, %b
+  %panel = test.add.i32 %ab, %c
+  %cursor = test.add.i32 %index, %one
+  %available = test.cmp.slt.i32 %end, %cursor
+  low.cond_br %available, ^keep, ^update : reg<test.i32>
+^keep:
+  low.br ^join(%a: reg<test.i32>, %b: reg<test.i32>, %c: reg<test.i32>)
+^update:
+  %new_c = test.add.i32 %panel, %cursor
+  %new_b = test.add.i32 %one, %panel
+  %new_a = test.add.i32 %cursor, %one
+  low.br ^join(%new_a: reg<test.i32>, %new_b: reg<test.i32>, %new_c: reg<test.i32>)
+^join(%left: reg<test.i32>, %middle: reg<test.i32>, %right: reg<test.i32>):
+  %next_sum = test.add.i32 %sum, %b
+  low.br ^loop(%cursor: reg<test.i32>, %left: reg<test.i32>, %middle: reg<test.i32>, %right: reg<test.i32>, %next_sum: reg<test.i32>)
+^exit:
+  return %sum
+}
+
+// ----
+spills: 0
+payload edges: 4
+edge <anonymous> -> loop: moves=1
+move test.i32:target_id[8] <- test.i32:target_id[7]
+edge keep -> join: moves=1
+move test.i32:target_id[7] <- test.i32:target_id[6]
+edge update -> join: moves=3
+move test.i32:target_id[9] <- test.i32:target_id[8]
+move test.i32:target_id[8] <- test.i32:target_id[5]
+move test.i32:target_id[5] <- test.i32:target_id[9]
+edge join -> loop: moves=1
+move test.i32:target_id[6] <- test.i32:target_id[7]
+value %a: test.i32 -> target_id[5:1]
+value %b: test.i32 -> target_id[6:1]
+value %c: test.i32 -> target_id[8:1]
+value %new_a: test.i32 -> target_id[8:1]
+value %new_b: test.i32 -> target_id[7:1]
+value %new_c: test.i32 -> target_id[5:1]

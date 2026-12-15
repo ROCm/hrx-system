@@ -91,6 +91,9 @@ enum loom_low_placement_relation_flag_bits_e {
   // Another payload on this branch supplies the same required destination.
   // Retain the observation but issue only the representative transfer.
   LOOM_LOW_PLACEMENT_RELATION_FLAG_SHARED_INPUT = 1u << 9,
+  // The other incoming edge keeps the loop argument to which the join
+  // forwards this replacement. Prefer that argument's exact location.
+  LOOM_LOW_PLACEMENT_RELATION_FLAG_LOOP_UPDATE = 1u << 10,
 };
 
 // Bitset of loom_low_placement_relation_flag_bits_e values.
@@ -212,7 +215,8 @@ static_assert(sizeof(loom_low_placement_relation_t) == 36,
 
 // Composes two retained relations over their overlapping intermediate units.
 // Returns false for different intermediate values or disjoint unit ranges.
-// The result retains the second relation's placement semantics and operation.
+// The result retains the second relation's placement semantics and operation
+// but drops facts that depend on its original branch input.
 bool loom_low_placement_relation_compose(
     const loom_low_placement_relation_t* source_to_intermediate,
     const loom_low_placement_relation_t* intermediate_to_result,

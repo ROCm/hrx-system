@@ -201,6 +201,10 @@ static iree_status_t loom_low_allocation_edge_copy_record_group(
   const iree_host_size_t copy_start = builder->plan.copy_count;
   builder->raw_move_count = 0;
   const loom_low_allocation_edge_copy_context_t* context = builder->context;
+  if (context->reload_readers_by_block) {
+    group->reload_readers =
+        context->reload_readers_by_block[op->parent_block->region_index];
+  }
   for (uint16_t i = 0; i < destination_block->arg_count; ++i) {
     const loom_value_ordinal_t destination =
         loom_low_allocation_edge_copy_value_ordinal(

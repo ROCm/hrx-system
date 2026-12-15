@@ -33,13 +33,13 @@ low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @spare_regist
   s_endpgm
 
 // ====
-// RUN: emit amdgpu-assembly @reuse_pending_result
+// RUN: emit amdgpu-assembly @partially_used_granule
 
-// With only two VGPRs open, the lane ID is still live and the other register
-// holds the pending load. Reusing it for the address requires a wait.
+// Both named VGPRs are occupied at the join. A third fits within the
+// existing wave32 allocation and keeps the first request in flight.
 amdgpu.target<gfx1151> @target
 
-low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @reuse_pending_result(%lane: reg<amdgpu.vgpr>, %address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %condition: reg<amdgpu.scc>) -> (reg<amdgpu.vgpr>) asm {
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @partially_used_granule(%lane: reg<amdgpu.vgpr>, %address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %condition: reg<amdgpu.scc>) -> (reg<amdgpu.vgpr>) asm {
   %first = global_load_b32_saddr %address, %base
   low.cond_br %condition, ^use, ^join : reg<amdgpu.scc>
 ^use:
@@ -59,9 +59,76 @@ low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @reuse_pendin
   s_waitcnt vmcnt(0) lgkmcnt(63)
   ds_write_b32 v1, v0 offset:0
 .Lbb2:
+  v_lshlrev_b32 v2, 2, v1
+  global_load_b32 v2, v2, s[0:1] offset:0
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  v_add_u32 v1, v1, v2
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @full_descriptor_granule
+
+// A ninth VGPR would change the kernel descriptor even though the
+// occupancy model charges blocks of 24. Wait before reusing the result.
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @full_descriptor_granule(%live: reg<amdgpu.vgpr x6>, %lane: reg<amdgpu.vgpr>, %address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %condition: reg<amdgpu.scc>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr x6>) asm {
+  %first = global_load_b32_saddr %address, %base
+  low.cond_br %condition, ^use, ^join : reg<amdgpu.scc>
+^use:
+  ds_write_b32 %lane, %first
+  low.br ^join
+^join:
+  %offset = v_lshlrev_b32_src0_inline %lane, 2
+  %second = global_load_b32_saddr %offset, %base
+  %sum = v_add_u32 %lane, %second
+  return %sum, %live
+}
+
+// ----
+  global_load_b32 v0, v0, s[0:1] offset:0
+  s_cbranch_scc0 .Lbb2
+.Lbb1:
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  ds_write_b32 v1, v0 offset:0
+.Lbb2:
   s_waitcnt vmcnt(0) lgkmcnt(63)
   v_lshlrev_b32 v0, 2, v1
   global_load_b32 v0, v0, s[0:1] offset:0
   s_waitcnt vmcnt(0) lgkmcnt(63)
+  v_add_u32 v0, v1, v0
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @full_vector_partition
+
+// A fifth VGPR fits the descriptor's eight-register block but moves
+// the start of the accumulator bank. Keep the overwrite wait.
+amdgpu.target<gfx942> @target
+
+low.func.def schedule(locked) target<amdgpu.cdna3.core>(@target) @full_vector_partition(%live: reg<amdgpu.vgpr x2>, %lane: reg<amdgpu.vgpr>, %address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %condition: reg<amdgpu.scc>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr x2>) asm {
+  %first = global_load_dword_saddr %address, %base : reg<amdgpu.vgpr>
+  low.cond_br %condition, ^use, ^join : reg<amdgpu.scc>
+^use:
+  ds_write_b32 %lane, %first
+  low.br ^join
+^join:
+  %offset = v_lshlrev_b32_src0_inline %lane, 2
+  %second = global_load_dword_saddr %offset, %base : reg<amdgpu.vgpr>
+  %sum = v_add_u32 %lane, %second
+  return %sum, %live
+}
+
+// ----
+  global_load_dword v0, v0, s[0:1] offset:0
+  s_cbranch_scc0 .Lbb2
+.Lbb1:
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+  ds_write_b32 v1, v0 offset:0
+.Lbb2:
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+  v_lshlrev_b32 v0, 2, v1
+  global_load_dword v0, v0, s[0:1] offset:0
+  s_waitcnt vmcnt(0) lgkmcnt(15)
   v_add_u32 v0, v1, v0
   s_endpgm

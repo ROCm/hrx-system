@@ -4,6 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <optional>
 #include <vector>
 
 #include "iree/base/internal/arena.h"
@@ -581,6 +582,68 @@ TEST_P(FactTableLoopScratchTest, NestedSolvesRefreshStructuralDependencies) {
 
 INSTANTIATE_TEST_SUITE_P(LoopKinds, FactTableLoopScratchTest,
                          ::testing::Bool());
+
+TEST_F(FactTableComputeTest, FinalOutcomeRequiresTheNextHeaderTest) {
+  const auto type = loom_type_scalar(LOOM_SCALAR_TYPE_I8);
+  const auto next = DefineValue(type);
+  const auto bound = DefineValue(type);
+  loom_op_t* header = nullptr;
+  IREE_ASSERT_OK(loom_test_block_args_build(&builder_, &next, 1,
+                                            LOOM_LOCATION_UNKNOWN, &header));
+  auto* region = loom_test_block_args_body(header);
+  loom_builder_enter_region(&builder_, header, region);
+  loom_value_fact_induction_t induction = {
+      .value = loom_region_entry_arg_id(region, 0),
+      .next_value = next,
+      .bound = {.value = bound},
+      .bound_flags = LOOM_LOOP_BOUND_SIGNED,
+  };
+  auto outcome = [&](loom_scalar_cmpi_predicate_t predicate,
+                     loom_value_id_t lhs,
+                     loom_value_id_t rhs) -> std::optional<bool> {
+    loom_op_t* op = nullptr;
+    IREE_CHECK_OK(loom_scalar_cmpi_build(&builder_, predicate, lhs, rhs,
+                                         LOOM_LOCATION_UNKNOWN, &op));
+    bool truth = false;
+    if (!loom_value_fact_induction_final_outcome(&table_, module_, &induction,
+                                                 loom_scalar_cmpi_result(op),
+                                                 &truth)) {
+      return std::nullopt;
+    }
+    return truth;
+  };
+  EXPECT_EQ(outcome(LOOM_SCALAR_CMPI_PREDICATE_SLT, next, bound), false);
+  EXPECT_EQ(outcome(LOOM_SCALAR_CMPI_PREDICATE_SLE, bound, next), true);
+  EXPECT_EQ(outcome(LOOM_SCALAR_CMPI_PREDICATE_SGT, next, bound), true);
+  EXPECT_EQ(outcome(LOOM_SCALAR_CMPI_PREDICATE_NE, next, bound), false);
+  EXPECT_EQ(outcome(LOOM_SCALAR_CMPI_PREDICATE_EQ, bound, next), true);
+  EXPECT_EQ(outcome(LOOM_SCALAR_CMPI_PREDICATE_SLT, induction.value, bound),
+            std::nullopt);
+  induction.flags = LOOM_VALUE_FACT_INDUCTION_GUARD_USES_NEXT;
+  EXPECT_EQ(outcome(LOOM_SCALAR_CMPI_PREDICATE_SLT, next, bound), std::nullopt);
+  induction.flags = LOOM_VALUE_FACT_INDUCTION_NONE;
+
+  // The order agrees only within a single sign partition of the i8 carrier.
+  IREE_ASSERT_OK(loom_value_fact_table_define(
+      &table_, bound, loom_value_facts_make(1, 126, 1)));
+  IREE_ASSERT_OK(loom_value_fact_table_define(
+      &table_, next, loom_value_facts_make(0, 127, 1)));
+  EXPECT_EQ(outcome(LOOM_SCALAR_CMPI_PREDICATE_UGE, next, bound), true);
+  IREE_ASSERT_OK(loom_value_fact_table_define(
+      &table_, next, loom_value_facts_make(0, 128, 1)));
+  EXPECT_EQ(outcome(LOOM_SCALAR_CMPI_PREDICATE_UGE, next, bound), std::nullopt);
+  IREE_ASSERT_OK(loom_value_fact_table_define(
+      &table_, next, loom_value_facts_make(-128, -1, 1)));
+  EXPECT_EQ(outcome(LOOM_SCALAR_CMPI_PREDICATE_UGE, next, bound), std::nullopt);
+  IREE_ASSERT_OK(loom_value_fact_table_define(
+      &table_, bound, loom_value_facts_make(-127, -1, 1)));
+  induction.bound_flags |=
+      LOOM_LOOP_BOUND_INCLUSIVE | LOOM_LOOP_BOUND_DESCENDING;
+  EXPECT_EQ(outcome(LOOM_SCALAR_CMPI_PREDICATE_UGE, next, bound), false);
+  EXPECT_EQ(outcome(LOOM_SCALAR_CMPI_PREDICATE_UGT, bound, next), true);
+  EXPECT_EQ(outcome(LOOM_SCALAR_CMPI_PREDICATE_NE, next, bound), std::nullopt);
+  EXPECT_EQ(outcome(LOOM_SCALAR_CMPI_PREDICATE_SGT, next, bound), std::nullopt);
+}
 
 TEST_F(FactTableComputeTest, InductionStepReadsCurrentFactsAndLiteralBits) {
   loom_value_fact_induction_t induction = {};

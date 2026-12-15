@@ -20,9 +20,18 @@
 typedef struct loom_low_lower_loop_trip_count_t {
   // Maximum body execution count for bounded facts, exact count otherwise.
   uint64_t count;
+  // Natural loop supplying this finite count.
+  uint16_t loop_index;
   // Precision retained from the source recurrence proof.
   loom_loop_trip_count_kind_t kind;
 } loom_low_lower_loop_trip_count_t;
+
+typedef struct loom_low_lower_loop_control_t {
+  // One-based index into the plan's finite loop execution records.
+  uint16_t loop_plus_one;
+  // Zero for the header or the one-based source successor on the final trip.
+  uint8_t final_successor_plus_one;
+} loom_low_lower_loop_control_t;
 
 typedef struct loom_low_lower_control_source_t {
   // Target branch expansion selected at this source block's terminator.
@@ -48,10 +57,10 @@ typedef struct loom_low_lower_control_block_t {
 struct loom_low_lower_control_plan_t {
   // Source-block-indexed branch recipes and edge rewrites.
   loom_low_lower_control_source_t* sources;
-  // One-based trip-count record index per authored source block.
-  uint16_t* loop_trip_count_record_indices;
-  // Known loop trip counts packed independently of non-loop source blocks.
-  loom_low_lower_loop_trip_count_t* loop_trip_count_records;
+  // Optional per-block binding of a source terminator to a counted loop.
+  loom_low_lower_loop_control_t* loop_controls;
+  // One execution record per loop with a finite trip count.
+  loom_low_loop_execution_facts_t* loop_facts;
   // Synthetic block recipes in creation order.
   loom_low_lower_control_block_t* blocks;
   // Number of populated synthetic block recipes.
@@ -369,7 +378,9 @@ static iree_status_t loom_low_lower_control_plan_initialize_sources(
 
 static iree_status_t loom_low_lower_control_plan_loop_trip_counts(
     loom_low_lower_context_t* context, const loom_region_t* body,
-    iree_arena_allocator_t* scratch_arena) {
+    iree_arena_allocator_t* scratch_arena,
+    const loom_value_fact_cfg_region_t** out_counted_cfg) {
+  *out_counted_cfg = NULL;
   if (!iree_any_bit_set(body->flags, LOOM_REGION_INSTANCE_FLAG_CFG)) {
     return iree_ok_status();
   }
@@ -382,7 +393,6 @@ static iree_status_t loom_low_lower_control_plan_loop_trip_counts(
   IREE_RETURN_IF_ERROR(
       iree_arena_allocate_array(scratch_arena, cfg->loops.loop_count,
                                 sizeof(*retained), (void**)&retained));
-  memset(retained, 0, cfg->loops.loop_count * sizeof(*retained));
   iree_host_size_t retained_count = 0;
   for (iree_host_size_t i = 0; i < cfg->loops.loop_count; ++i) {
     const loom_loop_recurrence_facts_t recurrence =
@@ -392,11 +402,11 @@ static iree_status_t loom_low_lower_control_plan_loop_trip_counts(
     if (recurrence.trip_count_kind == LOOM_LOOP_TRIP_COUNT_UNKNOWN) {
       continue;
     }
-    retained[i] = (loom_low_lower_loop_trip_count_t){
+    retained[retained_count++] = (loom_low_lower_loop_trip_count_t){
         .count = recurrence.trip_count,
+        .loop_index = (uint16_t)i,
         .kind = recurrence.trip_count_kind,
     };
-    ++retained_count;
   }
   if (retained_count == 0) {
     return iree_ok_status();
@@ -405,62 +415,97 @@ static iree_status_t loom_low_lower_control_plan_loop_trip_counts(
   IREE_RETURN_IF_ERROR(loom_low_lower_control_plan_initialize(context));
   loom_low_lower_control_plan_t* plan = context->lowering->control_plan;
   IREE_RETURN_IF_ERROR(loom_low_lower_allocate_function_array(
-      context, body->block_count, sizeof(*plan->loop_trip_count_record_indices),
-      (void**)&plan->loop_trip_count_record_indices));
-  memset(plan->loop_trip_count_record_indices, 0,
-         body->block_count * sizeof(*plan->loop_trip_count_record_indices));
+      context, body->block_count, sizeof(*plan->loop_controls),
+      (void**)&plan->loop_controls));
+  memset(plan->loop_controls, 0,
+         body->block_count * sizeof(*plan->loop_controls));
   IREE_RETURN_IF_ERROR(loom_low_lower_allocate_function_array(
-      context, retained_count, sizeof(*plan->loop_trip_count_records),
-      (void**)&plan->loop_trip_count_records));
+      context, retained_count, sizeof(*plan->loop_facts),
+      (void**)&plan->loop_facts));
 
-  uint16_t record_index = 0;
-  for (iree_host_size_t i = 0; i < cfg->loops.loop_count; ++i) {
-    if (retained[i].kind == LOOM_LOOP_TRIP_COUNT_UNKNOWN) {
-      continue;
-    }
-    const uint16_t header_index = cfg->loops.loops[i].header_index;
-    plan->loop_trip_count_record_indices[header_index] = record_index + 1;
-    plan->loop_trip_count_records[record_index++] = retained[i];
+  for (iree_host_size_t i = 0; i < retained_count; ++i) {
+    const uint16_t loop_index = retained[i].loop_index;
+    const uint16_t header_index = cfg->loops.loops[loop_index].header_index;
+    plan->loop_controls[header_index].loop_plus_one = (uint16_t)(i + 1);
+    plan->loop_facts[i] = (loom_low_loop_execution_facts_t){
+        .trip_count = retained[i].count,
+        .count_kind = retained[i].kind == LOOM_LOOP_TRIP_COUNT_EXACT
+                          ? LOOM_LOW_LOOP_EXECUTION_COUNT_EXACT
+                          : LOOM_LOW_LOOP_EXECUTION_COUNT_BOUNDED,
+        .source_induction = cfg->inductions[loop_index].value,
+    };
   }
+  *out_counted_cfg = cfg;
   return iree_ok_status();
 }
 
-static const loom_low_lower_loop_trip_count_t*
-loom_low_lower_control_loop_trip_count(const loom_low_lower_context_t* context,
-                                       const loom_op_t* source_terminator) {
-  const loom_low_lower_control_plan_t* plan = context->lowering->control_plan;
-  if (plan == NULL || plan->loop_trip_count_record_indices == NULL) {
-    return NULL;
+// A uniform body branch can test the value that the header will see on
+// return. Retain the outcome while the source value facts are still live.
+static void loom_low_lower_control_plan_final_edge(
+    loom_low_lower_context_t* context, const loom_value_fact_cfg_region_t* cfg,
+    const loom_op_t* terminator) {
+  const uint16_t block_index = terminator->parent_block->region_index;
+  const uint16_t loop_index =
+      loom_cfg_loop_nest_innermost(&cfg->loops, block_index);
+  if (loop_index == LOOM_CFG_LOOP_NEST_NONE) {
+    return;
   }
-  const uint16_t encoded_index =
-      plan->loop_trip_count_record_indices[source_terminator->parent_block
-                                               ->region_index];
-  return encoded_index ? &plan->loop_trip_count_records[encoded_index - 1]
-                       : NULL;
+  const uint16_t header = cfg->loops.loops[loop_index].header_index;
+  loom_low_lower_loop_control_t* controls =
+      context->lowering->control_plan->loop_controls;
+  if (header == block_index || !controls[header].loop_plus_one) {
+    return;
+  }
+  const loom_value_fact_table_t* table =
+      loom_low_lower_context_fact_table(context);
+  const loom_value_id_t condition = loom_cfg_cond_br_condition(terminator);
+  bool final_truth = false;
+  if (loom_value_facts_is_subgroup_uniform(
+          loom_value_fact_table_lookup(table, condition)) &&
+      loom_value_fact_induction_final_outcome(table, context->module,
+                                              &cfg->inductions[loop_index],
+                                              condition, &final_truth)) {
+    controls[block_index] = (loom_low_lower_loop_control_t){
+        .loop_plus_one = controls[header].loop_plus_one,
+        .final_successor_plus_one = final_truth ? 1 : 2,
+    };
+  }
 }
 
 iree_status_t loom_low_lower_control_attach_cond_branch_facts(
     loom_low_lower_context_t* context, const loom_op_t* source_terminator,
     loom_op_t* low_cond_br_op) {
-  const loom_low_lower_loop_trip_count_t* retained =
-      loom_low_lower_control_loop_trip_count(context, source_terminator);
-  if (retained == NULL) {
+  const loom_low_lower_control_plan_t* plan = context->lowering->control_plan;
+  if (!plan || !plan->loop_controls) {
     return iree_ok_status();
+  }
+  const loom_low_lower_loop_control_t control =
+      plan->loop_controls[source_terminator->parent_block->region_index];
+  if (!control.loop_plus_one) {
+    return iree_ok_status();
+  }
+  loom_low_loop_execution_facts_t facts =
+      plan->loop_facts[control.loop_plus_one - 1];
+  if (control.final_successor_plus_one) {
+    // A target can invert the selector or synthesize other control. Bind
+    // only the unique emitted edge reaching the planned final destination.
+    const loom_block_t* final_dest = loom_low_lower_lookup_successor_dest(
+        context, source_terminator, control.final_successor_plus_one - 1);
+    const bool on_true =
+        loom_op_const_successors(low_cond_br_op)[0] == final_dest;
+    const bool on_false =
+        loom_op_const_successors(low_cond_br_op)[1] == final_dest;
+    if (on_true == on_false) {
+      return iree_ok_status();
+    }
+    facts.final_successor_plus_one = on_true ? 1 : 2;
   }
   loom_low_loop_execution_map_t** map = &context->result->loop_execution;
   if (*map == NULL) {
     IREE_RETURN_IF_ERROR(
         loom_low_loop_execution_map_allocate(&context->module->arena, map));
   }
-  const loom_low_loop_execution_count_kind_t count_kind =
-      retained->kind == LOOM_LOOP_TRIP_COUNT_EXACT
-          ? LOOM_LOW_LOOP_EXECUTION_COUNT_EXACT
-          : LOOM_LOW_LOOP_EXECUTION_COUNT_BOUNDED;
-  return loom_low_loop_execution_map_insert(*map, low_cond_br_op,
-                                            (loom_low_loop_execution_facts_t){
-                                                .trip_count = retained->count,
-                                                .count_kind = count_kind,
-                                            });
+  return loom_low_loop_execution_map_insert(*map, low_cond_br_op, facts);
 }
 
 iree_status_t loom_low_lower_control_emit_cond_branch(
@@ -538,9 +583,11 @@ iree_status_t loom_low_lower_control_plan_build(
   loom_region_t* body = loom_func_like_body(context->source_function);
   iree_arena_allocator_t scratch_arena;
   iree_arena_initialize(context->module->arena.block_pool, &scratch_arena);
+  const loom_value_fact_cfg_region_t* counted_cfg = NULL;
   iree_status_t status = loom_low_lower_control_plan_loop_trip_counts(
-      context, body, &scratch_arena);
-  if (iree_status_is_ok(status) && context->policy->prepare_branch.fn == NULL &&
+      context, body, &scratch_arena, &counted_cfg);
+  if (iree_status_is_ok(status) && !counted_cfg &&
+      context->policy->prepare_branch.fn == NULL &&
       context->policy->control_operand.prepare == NULL) {
     iree_arena_deinitialize(&scratch_arena);
     return iree_ok_status();
@@ -560,6 +607,9 @@ iree_status_t loom_low_lower_control_plan_build(
         loom_block_const_last_op(loom_region_block(body, block_index));
     if (terminator == NULL) {
       continue;
+    }
+    if (counted_cfg && loom_cfg_cond_br_isa(terminator)) {
+      loom_low_lower_control_plan_final_edge(context, counted_cfg, terminator);
     }
     if (terminator->successor_count != 0 &&
         context->policy->prepare_branch.fn != NULL) {

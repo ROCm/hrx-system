@@ -2436,13 +2436,9 @@ static iree_status_t loom_low_verify_storage_lease(
                             " has invalid release scope %u",
                             lease_index, (unsigned)lease->release_scope);
   }
-  IREE_RETURN_IF_ERROR(loom_low_verify_known_flags(
-      lease->flags,
-      LOOM_LOW_STORAGE_LEASE_FLAG_STARTS_AT_ISSUE |
-          LOOM_LOW_STORAGE_LEASE_FLAG_RELEASE_BEFORE_BOUNDARY |
-          LOOM_LOW_STORAGE_LEASE_FLAG_MAY_CARRY_ACROSS_BOUNDARY |
-          LOOM_LOW_STORAGE_LEASE_FLAG_RELEASE_FOR_PRESSURE,
-      "storage lease", lease_index));
+  IREE_RETURN_IF_ERROR(
+      loom_low_verify_known_flags(lease->flags, LOOM_LOW_STORAGE_LEASE_FLAG_ALL,
+                                  "storage lease", lease_index));
   if (iree_all_bits_set(
           lease->flags,
           LOOM_LOW_STORAGE_LEASE_FLAG_RELEASE_BEFORE_BOUNDARY |

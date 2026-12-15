@@ -67,12 +67,7 @@ static bool loom_low_storage_lease_release_scope_is_valid(
 
 static bool loom_low_storage_lease_flags_are_valid(
     loom_low_storage_lease_flags_t flags) {
-  const loom_low_storage_lease_flags_t known_flags =
-      LOOM_LOW_STORAGE_LEASE_FLAG_STARTS_AT_ISSUE |
-      LOOM_LOW_STORAGE_LEASE_FLAG_RELEASE_BEFORE_BOUNDARY |
-      LOOM_LOW_STORAGE_LEASE_FLAG_MAY_CARRY_ACROSS_BOUNDARY |
-      LOOM_LOW_STORAGE_LEASE_FLAG_RELEASE_FOR_PRESSURE;
-  if ((flags & (loom_low_storage_lease_flags_t)~known_flags) != 0) {
+  if ((flags & ~LOOM_LOW_STORAGE_LEASE_FLAG_ALL) != 0) {
     return false;
   }
   const loom_low_storage_lease_flags_t contradictory_boundary_flags =
@@ -327,11 +322,6 @@ static iree_status_t loom_low_storage_lease_run_pass(
   return iree_ok_status();
 }
 
-static uint32_t loom_low_storage_progress_bound_map_key(
-    uint16_t release_class_id, uint16_t release_group_id) {
-  return ((uint32_t)release_class_id << 16) | release_group_id;
-}
-
 static uint32_t loom_low_storage_progress_bound_map_hash(uint32_t key) {
   return key * UINT32_C(2654435761);
 }
@@ -419,9 +409,9 @@ loom_low_storage_lease_resolve_progress_bounds(
              records[record_cursor - 1u].packet_index == packet_index) {
         loom_low_storage_lease_record_t* record = &records[--record_cursor];
         IREE_ASSERT_EQ(record->block_index, active_block_index);
-        const uint32_t group_key = loom_low_storage_progress_bound_map_key(
+        const uint32_t group_key = loom_low_storage_progress_key(
             record->release_class_id, record->release_group_id);
-        const uint32_t all_key = loom_low_storage_progress_bound_map_key(
+        const uint32_t all_key = loom_low_storage_progress_key(
             record->release_class_id, LOOM_LOW_STORAGE_LEASE_RELEASE_GROUP_ALL);
         const uint32_t* group_ordinal =
             loom_low_storage_progress_bound_map_lookup(
@@ -446,7 +436,7 @@ loom_low_storage_lease_resolve_progress_bounds(
           continue;
         }
         IREE_ASSERT_NE(node->scheduled_ordinal, UINT32_MAX);
-        const uint32_t key = loom_low_storage_progress_bound_map_key(
+        const uint32_t key = loom_low_storage_progress_key(
             bound->release_class_id, bound->release_group_id);
         uint32_t* scheduled_ordinal_plus_one =
             loom_low_storage_progress_bound_map_lookup(

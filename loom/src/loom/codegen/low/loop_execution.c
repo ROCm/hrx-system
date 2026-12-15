@@ -15,9 +15,9 @@
 typedef struct loom_low_loop_execution_binding_t {
   // Next sparse binding in insertion order.
   struct loom_low_loop_execution_binding_t* next;
-  // Exact Low control operation emitted for a source loop header.
+  // Exact Low control operation emitted for the source terminator.
   const loom_op_t* control_op;
-  // Producer-proven execution count for the represented loop.
+  // Execution facts for the represented header or final-trip test.
   loom_low_loop_execution_facts_t facts;
 } loom_low_loop_execution_binding_t;
 
@@ -119,15 +119,31 @@ iree_status_t loom_low_loop_execution_index_build(
   return iree_ok_status();
 }
 
+static const loom_low_loop_execution_facts_t* loom_low_loop_execution_header(
+    const loom_low_loop_execution_index_t* index, uint16_t block_index) {
+  const loom_low_loop_execution_facts_t* facts =
+      index->facts_by_block ? index->facts_by_block[block_index] : NULL;
+  return facts && !facts->final_successor_plus_one ? facts : NULL;
+}
+
 const loom_low_loop_execution_facts_t* loom_low_loop_execution_index_lookup(
     const loom_low_loop_execution_index_t* index, const loom_block_t* header) {
-  if (index->facts_by_block == NULL || header == NULL ||
-      header->region_index >= index->block_count || header->last_op == NULL) {
+  if (header == NULL || header->region_index >= index->block_count ||
+      header->last_op == NULL) {
     return NULL;
   }
-  const loom_low_loop_execution_facts_t* facts =
-      index->facts_by_block[header->region_index];
-  return facts;
+  return loom_low_loop_execution_header(index, header->region_index);
+}
+
+bool loom_low_loop_execution_is_final_edge(
+    const loom_low_loop_execution_index_t* index, uint16_t header_index,
+    uint16_t block_index, uint16_t successor_index) {
+  const loom_low_loop_execution_facts_t* header =
+      loom_low_loop_execution_header(index, header_index);
+  const loom_low_loop_execution_facts_t* branch =
+      header ? index->facts_by_block[block_index] : NULL;
+  return branch && branch->source_induction == header->source_induction &&
+         branch->final_successor_plus_one == successor_index + 1;
 }
 
 struct loom_low_loop_execution_clone_t {
@@ -301,9 +317,7 @@ iree_status_t loom_low_loop_execution_path_index_build(
     out_index->factor_flags[i] =
         interval->is_canonical ? LOOM_LOW_LOOP_EXECUTION_FACTOR_FLAG_VALID : 0;
     const loom_low_loop_execution_facts_t* loop_facts =
-        facts->facts_by_block != NULL
-            ? facts->facts_by_block[interval->header_index]
-            : NULL;
+        loom_low_loop_execution_header(facts, interval->header_index);
     if (interval->is_canonical && loop_facts != NULL) {
       out_index->products[i] = loop_facts->trip_count;
       out_index->factor_flags[i] |= LOOM_LOW_LOOP_EXECUTION_FACTOR_FLAG_KNOWN;

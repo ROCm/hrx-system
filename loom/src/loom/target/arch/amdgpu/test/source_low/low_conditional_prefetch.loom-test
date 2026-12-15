@@ -1,0 +1,918 @@
+// RUN: emit amdgpu-assembly @older_bias_first
+
+// The bias fetch precedes the conditional panel loads. Slicing it in the
+// join need not read it. Its first consumer on the next trip precedes both
+// panels, so the four interleaved loads can target the two carried pairs
+// directly and stay in flight through the sum.
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @older_bias_first(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %limit: reg<amdgpu.sgpr>, %tiles: reg<amdgpu.sgpr>, %initial: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %zero = s_mov_b32 0
+  %seed_a = global_load_b64_saddr %address, %base {offset = 16}
+  %seed_b = global_load_b64_saddr %address, %base {offset = 24}
+  %seed_bias = global_load_b32_saddr %address, %base
+  low.br ^loop(%zero: reg<amdgpu.sgpr>, %seed_a: reg<amdgpu.vgpr x2>, %seed_b: reg<amdgpu.vgpr x2>, %seed_bias: reg<amdgpu.vgpr>, %initial: reg<amdgpu.vgpr>)
+^loop(%step: reg<amdgpu.sgpr>, %a: reg<amdgpu.vgpr x2>, %b: reg<amdgpu.vgpr x2>, %bias: reg<amdgpu.vgpr>, %sum: reg<amdgpu.vgpr>):
+  %more = s_cmp_lt_u32 %step, %limit
+  low.cond_br %more, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %biased = v_add_u32 %sum, %bias
+  %first = slice %a[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %last = slice %b[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %panel = v_add_u32 %first, %last
+  %prefetch = global_load_b64_saddr %address, %base {offset = 64}
+  %next = s_add_u32_rhs_inline %step, 1
+  %available = s_cmp_lt_u32 %step, %tiles
+  low.cond_br %available, ^reload, ^keep : reg<amdgpu.scc>
+^reload:
+  %b_high = global_load_b32_saddr %address, %base {offset = 92}
+  %a_high = global_load_b32_saddr %address, %base {offset = 84}
+  %b_low = global_load_b32_saddr %address, %base {offset = 88}
+  %a_low = global_load_b32_saddr %address, %base {offset = 80}
+  %next_a = concat(%a_low, %a_high) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %next_b = concat(%b_low, %b_high) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  low.br ^join(%next_a: reg<amdgpu.vgpr x2>, %next_b: reg<amdgpu.vgpr x2>)
+^keep:
+  low.br ^join(%a: reg<amdgpu.vgpr x2>, %b: reg<amdgpu.vgpr x2>)
+^join(%carry_a: reg<amdgpu.vgpr x2>, %carry_b: reg<amdgpu.vgpr x2>):
+  %next_bias = slice %prefetch[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %updated = v_add_u32 %biased, %panel
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %carry_a: reg<amdgpu.vgpr x2>, %carry_b: reg<amdgpu.vgpr x2>, %next_bias: reg<amdgpu.vgpr>, %updated: reg<amdgpu.vgpr>)
+^exit:
+  return %sum
+}
+
+// ----
+  s_mov_b32 s4, 0
+  global_load_b64 v[2:3], v1, s[0:1] offset:16
+  global_load_b64 v[4:5], v1, s[0:1] offset:24
+  global_load_b32 v6, v1, s[0:1] offset:0
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  v_mov_b32 v8, v6
+.Lbb1:
+  s_cmp_lt_u32 s4, s2
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb6
+.Lbb2:
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  v_add_u32 v0, v0, v8
+  v_add_u32 v6, v2, v5
+  global_load_b64 v[8:9], v1, s[0:1] offset:64
+  s_add_u32 s5, s4, 1
+  s_cmp_lt_u32 s4, s3
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb4
+.Lbb3:
+  global_load_b32 v5, v1, s[0:1] offset:92
+  global_load_b32 v3, v1, s[0:1] offset:84
+  global_load_b32 v4, v1, s[0:1] offset:88
+  global_load_b32 v2, v1, s[0:1] offset:80
+  s_branch .Lbb5
+.Lbb4:
+.Lbb5:
+  v_add_u32 v0, v0, v6
+  s_mov_b32 s4, s5
+  s_branch .Lbb1
+.Lbb6:
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @older_bias_last
+
+// Only the order of the independent reads changes. Keep the panel transfers
+// on the reload arm. On a skipped trip the panel add can now execute while
+// the older bias load is still in flight.
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @older_bias_last(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %limit: reg<amdgpu.sgpr>, %tiles: reg<amdgpu.sgpr>, %initial: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %zero = s_mov_b32 0
+  %seed_a = global_load_b64_saddr %address, %base {offset = 16}
+  %seed_b = global_load_b64_saddr %address, %base {offset = 24}
+  %seed_bias = global_load_b32_saddr %address, %base
+  low.br ^loop(%zero: reg<amdgpu.sgpr>, %seed_a: reg<amdgpu.vgpr x2>, %seed_b: reg<amdgpu.vgpr x2>, %seed_bias: reg<amdgpu.vgpr>, %initial: reg<amdgpu.vgpr>)
+^loop(%step: reg<amdgpu.sgpr>, %a: reg<amdgpu.vgpr x2>, %b: reg<amdgpu.vgpr x2>, %bias: reg<amdgpu.vgpr>, %sum: reg<amdgpu.vgpr>):
+  %more = s_cmp_lt_u32 %step, %limit
+  low.cond_br %more, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %first = slice %a[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %last = slice %b[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %panel = v_add_u32 %first, %last
+  %biased = v_add_u32 %sum, %bias
+  %prefetch = global_load_b64_saddr %address, %base {offset = 64}
+  %next = s_add_u32_rhs_inline %step, 1
+  %available = s_cmp_lt_u32 %step, %tiles
+  low.cond_br %available, ^reload, ^keep : reg<amdgpu.scc>
+^reload:
+  %b_high = global_load_b32_saddr %address, %base {offset = 92}
+  %a_high = global_load_b32_saddr %address, %base {offset = 84}
+  %b_low = global_load_b32_saddr %address, %base {offset = 88}
+  %a_low = global_load_b32_saddr %address, %base {offset = 80}
+  %next_a = concat(%a_low, %a_high) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %next_b = concat(%b_low, %b_high) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  low.br ^join(%next_a: reg<amdgpu.vgpr x2>, %next_b: reg<amdgpu.vgpr x2>)
+^keep:
+  low.br ^join(%a: reg<amdgpu.vgpr x2>, %b: reg<amdgpu.vgpr x2>)
+^join(%carry_a: reg<amdgpu.vgpr x2>, %carry_b: reg<amdgpu.vgpr x2>):
+  %next_bias = slice %prefetch[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %updated = v_add_u32 %biased, %panel
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %carry_a: reg<amdgpu.vgpr x2>, %carry_b: reg<amdgpu.vgpr x2>, %next_bias: reg<amdgpu.vgpr>, %updated: reg<amdgpu.vgpr>)
+^exit:
+  return %sum
+}
+
+// ----
+  s_mov_b32 s4, 0
+  global_load_b64 v[2:3], v1, s[0:1] offset:16
+  global_load_b64 v[4:5], v1, s[0:1] offset:24
+  global_load_b32 v6, v1, s[0:1] offset:0
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  v_mov_b32 v8, v6
+.Lbb1:
+  s_cmp_lt_u32 s4, s2
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb6
+.Lbb2:
+  v_add_u32 v7, v2, v5
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  v_add_u32 v0, v0, v8
+  global_load_b64 v[8:9], v1, s[0:1] offset:64
+  s_add_u32 s5, s4, 1
+  s_cmp_lt_u32 s4, s3
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb4
+.Lbb3:
+  global_load_b32 v3, v1, s[0:1] offset:92
+  global_load_b32 v5, v1, s[0:1] offset:84
+  global_load_b32 v2, v1, s[0:1] offset:88
+  global_load_b32 v4, v1, s[0:1] offset:80
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  v_swap_b32 v4, v2
+  v_swap_b32 v5, v3
+  s_branch .Lbb5
+.Lbb4:
+.Lbb5:
+  v_add_u32 v0, v0, v7
+  s_mov_b32 s4, s5
+  s_branch .Lbb1
+.Lbb6:
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @older_scalar_last
+
+// The same competing fetch can reach the loop directly. Waiting at the
+// first panel read would unnecessarily drain the bias on the bypass.
+amdgpu.target<gfx942> @target
+
+low.func.def schedule(locked) target<amdgpu.cdna3.core>(@target) @older_scalar_last(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %limit: reg<amdgpu.sgpr>, %tiles: reg<amdgpu.sgpr>, %initial: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %zero = s_mov_b32 0
+  %seed_a = global_load_dword_saddr %address, %base {offset = 16} : reg<amdgpu.vgpr>
+  %seed_b = global_load_dword_saddr %address, %base {offset = 24} : reg<amdgpu.vgpr>
+  %seed_bias = global_load_dword_saddr %address, %base : reg<amdgpu.vgpr>
+  low.br ^loop(%zero: reg<amdgpu.sgpr>, %seed_a: reg<amdgpu.vgpr>, %seed_b: reg<amdgpu.vgpr>, %seed_bias: reg<amdgpu.vgpr>, %initial: reg<amdgpu.vgpr>)
+^loop(%step: reg<amdgpu.sgpr>, %a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %bias: reg<amdgpu.vgpr>, %sum: reg<amdgpu.vgpr>):
+  %more = s_cmp_lt_u32 %step, %limit
+  low.cond_br %more, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %panel = v_add_u32 %a, %b
+  %biased = v_add_u32 %sum, %bias
+  %next_bias = global_load_dword_saddr %address, %base {offset = 64} : reg<amdgpu.vgpr>
+  %next = s_add_u32_rhs_inline %step, 1
+  %available = s_cmp_lt_u32 %step, %tiles
+  low.cond_br %available, ^reload, ^keep : reg<amdgpu.scc>
+^reload:
+  %next_b = global_load_dword_saddr %address, %base {offset = 88} : reg<amdgpu.vgpr>
+  %next_a = global_load_dword_saddr %address, %base {offset = 80} : reg<amdgpu.vgpr>
+  low.br ^join(%next_a: reg<amdgpu.vgpr>, %next_b: reg<amdgpu.vgpr>)
+^keep:
+  low.br ^join(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>)
+^join(%carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>):
+  %updated = v_add_u32 %biased, %panel
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>, %next_bias: reg<amdgpu.vgpr>, %updated: reg<amdgpu.vgpr>)
+^exit:
+  return %sum
+}
+
+// ----
+  s_mov_b32 s4, 0
+  global_load_dword v2, v1, s[0:1] offset:16
+  global_load_dword v3, v1, s[0:1] offset:24
+  global_load_dword v4, v1, s[0:1] offset:0
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+.Lbb1:
+  s_cmp_lt_u32 s4, s2
+  s_cbranch_scc0 .Lbb6
+.Lbb2:
+  v_add_u32 v5, v2, v3
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+  v_add_u32 v0, v0, v4
+  global_load_dword v4, v1, s[0:1] offset:64
+  s_add_u32 s5, s4, 1
+  s_cmp_lt_u32 s4, s3
+  s_cbranch_scc0 .Lbb4
+.Lbb3:
+  global_load_dword v2, v1, s[0:1] offset:88
+  global_load_dword v3, v1, s[0:1] offset:80
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+  v_swap_b32 v3, v2
+  s_branch .Lbb5
+.Lbb4:
+.Lbb5:
+  v_add_u32 v0, v0, v5
+  s_mov_b32 s4, s5
+  s_branch .Lbb1
+.Lbb6:
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @younger_scalar_last
+
+// The join issues the bias after either arm. The partial wait at the panel
+// add keeps the bias in flight on both paths, even with reverse issue order.
+amdgpu.target<gfx1250> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.gfx125x.core>(@target) @younger_scalar_last(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %limit: reg<amdgpu.sgpr>, %tiles: reg<amdgpu.sgpr>, %initial: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %zero = s_mov_b32 0
+  %seed_a = global_load_b32_saddr %address, %base {offset = 16}
+  %seed_b = global_load_b32_saddr %address, %base {offset = 24}
+  %seed_bias = global_load_b32_saddr %address, %base
+  low.br ^loop(%zero: reg<amdgpu.sgpr>, %seed_a: reg<amdgpu.vgpr>, %seed_b: reg<amdgpu.vgpr>, %seed_bias: reg<amdgpu.vgpr>, %initial: reg<amdgpu.vgpr>)
+^loop(%step: reg<amdgpu.sgpr>, %a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %bias: reg<amdgpu.vgpr>, %sum: reg<amdgpu.vgpr>):
+  %more = s_cmp_lt_u32 %step, %limit
+  low.cond_br %more, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %panel = v_add_u32 %a, %b
+  %biased = v_add_u32 %sum, %bias
+  %next = s_add_u32_rhs_inline %step, 1
+  %available = s_cmp_lt_u32 %step, %tiles
+  low.cond_br %available, ^reload, ^keep : reg<amdgpu.scc>
+^reload:
+  %next_b = global_load_b32_saddr %address, %base {offset = 88}
+  %next_a = global_load_b32_saddr %address, %base {offset = 80}
+  low.br ^join(%next_a: reg<amdgpu.vgpr>, %next_b: reg<amdgpu.vgpr>)
+^keep:
+  low.br ^join(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>)
+^join(%carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>):
+  %next_bias = global_load_b32_saddr %address, %base {offset = 64}
+  %updated = v_add_u32 %biased, %panel
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>, %next_bias: reg<amdgpu.vgpr>, %updated: reg<amdgpu.vgpr>)
+^exit:
+  return %sum
+}
+
+// ----
+  s_mov_b32 s4, 0
+  global_load_b32 v2, v1, s[0:1] offset:16
+  global_load_b32 v3, v1, s[0:1] offset:24
+  global_load_b32 v4, v1, s[0:1] offset:0
+  s_wait_loadcnt loadcnt(0)
+.Lbb1:
+  s_cmp_lt_u32 s4, s2
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb6
+.Lbb2:
+  s_wait_loadcnt loadcnt(1)
+  v_add_u32 v5, v2, v3
+  s_wait_loadcnt loadcnt(0)
+  v_add_u32 v0, v0, v4
+  s_add_u32 s5, s4, 1
+  s_cmp_lt_u32 s4, s3
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb4
+.Lbb3:
+  global_load_b32 v3, v1, s[0:1] offset:88
+  global_load_b32 v2, v1, s[0:1] offset:80
+  s_branch .Lbb5
+.Lbb4:
+.Lbb5:
+  global_load_b32 v4, v1, s[0:1] offset:64
+  v_add_u32 v0, v0, v5
+  s_mov_b32 s4, s5
+  s_branch .Lbb1
+.Lbb6:
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @consume_lds
+
+// The unconditional LDS read finishes in the latch. Each panel can load
+// into its carried register and stay in flight across that work and its
+// LDS-only wait.
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @consume_lds(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %limit: reg<amdgpu.sgpr>, %tiles: reg<amdgpu.sgpr>, %initial: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %zero = s_mov_b32 0
+  %seed_a = global_load_b32_saddr %address, %base {offset = 16}
+  %seed_b = global_load_b32_saddr %address, %base {offset = 24}
+  low.br ^loop(%zero: reg<amdgpu.sgpr>, %seed_a: reg<amdgpu.vgpr>, %seed_b: reg<amdgpu.vgpr>, %initial: reg<amdgpu.vgpr>)
+^loop(%step: reg<amdgpu.sgpr>, %a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %sum: reg<amdgpu.vgpr>):
+  %more = s_cmp_lt_u32 %step, %limit
+  low.cond_br %more, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %panel = v_add_u32 %a, %b
+  %next = s_add_u32_rhs_inline %step, 1
+  %available = s_cmp_lt_u32 %step, %tiles
+  low.cond_br %available, ^reload, ^keep : reg<amdgpu.scc>
+^reload:
+  %next_b = global_load_b32_saddr %address, %base {offset = 88}
+  %next_a = global_load_b32_saddr %address, %base {offset = 80}
+  low.br ^join(%next_a: reg<amdgpu.vgpr>, %next_b: reg<amdgpu.vgpr>)
+^keep:
+  low.br ^join(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>)
+^join(%carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>):
+  %staged = ds_read_b32 %address {offset = 128}
+  %contribution = v_add_u32 %panel, %staged
+  %updated = v_add_u32 %sum, %contribution
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>, %updated: reg<amdgpu.vgpr>)
+^exit:
+  return %sum
+}
+
+// ----
+  s_mov_b32 s4, 0
+  global_load_b32 v2, v1, s[0:1] offset:16
+  global_load_b32 v3, v1, s[0:1] offset:24
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+.Lbb1:
+  s_cmp_lt_u32 s4, s2
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb6
+.Lbb2:
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  v_add_u32 v4, v2, v3
+  s_add_u32 s5, s4, 1
+  s_cmp_lt_u32 s4, s3
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb4
+.Lbb3:
+  global_load_b32 v3, v1, s[0:1] offset:88
+  global_load_b32 v2, v1, s[0:1] offset:80
+  s_branch .Lbb5
+.Lbb4:
+.Lbb5:
+  ds_read_b32 v5, v1 offset:128
+  s_waitcnt vmcnt(63) lgkmcnt(0)
+  v_add_u32 v4, v4, v5
+  s_delay_alu instid0(VALU_DEP_1)
+  v_add_u32 v0, v0, v4
+  s_mov_b32 s4, s5
+  s_branch .Lbb1
+.Lbb6:
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @register_only_latch
+
+// With purely arithmetic work in the latch, keeping the transfer on the
+// reload arm leaves skipped trips free of wait instructions.
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @register_only_latch(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %limit: reg<amdgpu.sgpr>, %tiles: reg<amdgpu.sgpr>, %initial: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %zero = s_mov_b32 0
+  %seed_a = global_load_b32_saddr %address, %base {offset = 16}
+  %seed_b = global_load_b32_saddr %address, %base {offset = 24}
+  low.br ^loop(%zero: reg<amdgpu.sgpr>, %seed_a: reg<amdgpu.vgpr>, %seed_b: reg<amdgpu.vgpr>, %initial: reg<amdgpu.vgpr>)
+^loop(%step: reg<amdgpu.sgpr>, %a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %sum: reg<amdgpu.vgpr>):
+  %more = s_cmp_lt_u32 %step, %limit
+  low.cond_br %more, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %panel = v_add_u32 %a, %b
+  %next = s_add_u32_rhs_inline %step, 1
+  %available = s_cmp_lt_u32 %step, %tiles
+  low.cond_br %available, ^reload, ^keep : reg<amdgpu.scc>
+^reload:
+  %next_b = global_load_b32_saddr %address, %base {offset = 88}
+  %next_a = global_load_b32_saddr %address, %base {offset = 80}
+  low.br ^join(%next_a: reg<amdgpu.vgpr>, %next_b: reg<amdgpu.vgpr>)
+^keep:
+  low.br ^join(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>)
+^join(%carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>):
+  %updated = v_add_u32 %sum, %panel
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>, %updated: reg<amdgpu.vgpr>)
+^exit:
+  return %sum
+}
+
+// ----
+  s_mov_b32 s4, 0
+  global_load_b32 v2, v1, s[0:1] offset:16
+  global_load_b32 v3, v1, s[0:1] offset:24
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+.Lbb1:
+  s_cmp_lt_u32 s4, s2
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb6
+.Lbb2:
+  v_add_u32 v4, v2, v3
+  s_add_u32 s5, s4, 1
+  s_cmp_lt_u32 s4, s3
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb4
+.Lbb3:
+  global_load_b32 v2, v1, s[0:1] offset:88
+  global_load_b32 v3, v1, s[0:1] offset:80
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  v_swap_b32 v3, v2
+  s_branch .Lbb5
+.Lbb4:
+.Lbb5:
+  v_add_u32 v0, v0, v4
+  s_mov_b32 s4, s5
+  s_branch .Lbb1
+.Lbb6:
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @younger_lds_last
+
+// The independent LDS read issues after both conditional LDS reads. The
+// target cannot credit it in a partial wait. Complete the pair and swap
+// on the reload arm so the skipped trip can add the panels before waiting.
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @younger_lds_last(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %limit: reg<amdgpu.sgpr>, %tiles: reg<amdgpu.sgpr>, %initial: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %zero = s_mov_b32 0
+  %seed_a = global_load_b32_saddr %address, %base {offset = 16}
+  %seed_b = global_load_b32_saddr %address, %base {offset = 24}
+  %seed_bias = global_load_b32_saddr %address, %base
+  low.br ^loop(%zero: reg<amdgpu.sgpr>, %seed_a: reg<amdgpu.vgpr>, %seed_b: reg<amdgpu.vgpr>, %seed_bias: reg<amdgpu.vgpr>, %initial: reg<amdgpu.vgpr>)
+^loop(%step: reg<amdgpu.sgpr>, %a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %bias: reg<amdgpu.vgpr>, %sum: reg<amdgpu.vgpr>):
+  %more = s_cmp_lt_u32 %step, %limit
+  low.cond_br %more, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %panel = v_add_u32 %a, %b
+  %biased = v_add_u32 %sum, %bias
+  %next = s_add_u32_rhs_inline %step, 1
+  %available = s_cmp_lt_u32 %step, %tiles
+  low.cond_br %available, ^reload, ^keep : reg<amdgpu.scc>
+^reload:
+  %next_b = ds_read_b32 %address {offset = 88}
+  %next_a = ds_read_b32 %address {offset = 80}
+  low.br ^join(%next_a: reg<amdgpu.vgpr>, %next_b: reg<amdgpu.vgpr>)
+^keep:
+  low.br ^join(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>)
+^join(%carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>):
+  %next_bias = ds_read_b32 %address {offset = 64}
+  %updated = v_add_u32 %biased, %panel
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>, %next_bias: reg<amdgpu.vgpr>, %updated: reg<amdgpu.vgpr>)
+^exit:
+  return %sum
+}
+
+// ----
+  s_mov_b32 s4, 0
+  global_load_b32 v2, v1, s[0:1] offset:16
+  global_load_b32 v3, v1, s[0:1] offset:24
+  global_load_b32 v4, v1, s[0:1] offset:0
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+.Lbb1:
+  s_cmp_lt_u32 s4, s2
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb6
+.Lbb2:
+  v_add_u32 v5, v2, v3
+  s_waitcnt vmcnt(63) lgkmcnt(0)
+  v_add_u32 v0, v0, v4
+  s_add_u32 s0, s4, 1
+  s_cmp_lt_u32 s4, s3
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb4
+.Lbb3:
+  ds_read_b32 v2, v1 offset:88
+  ds_read_b32 v3, v1 offset:80
+  s_waitcnt vmcnt(63) lgkmcnt(0)
+  v_swap_b32 v3, v2
+  s_branch .Lbb5
+.Lbb4:
+.Lbb5:
+  ds_read_b32 v4, v1 offset:64
+  v_add_u32 v0, v0, v5
+  s_mov_b32 s4, s0
+  s_branch .Lbb1
+.Lbb6:
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @mixed_panel_loads
+
+// One panel component uses a generic address that may resolve to LDS.
+// Even though the independent bias is an ordinary global load, the mixed
+// group cannot use it to justify a partial wait.
+amdgpu.target<gfx942> @target
+
+low.func.def schedule(locked) target<amdgpu.cdna3.core>(@target) @mixed_panel_loads(%address: reg<amdgpu.vgpr>, %pointer: reg<amdgpu.vgpr x2>, %base: reg<amdgpu.sgpr x2>, %limit: reg<amdgpu.sgpr>, %tiles: reg<amdgpu.sgpr>, %initial: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %zero = s_mov_b32 0
+  %seed_a = global_load_dwordx2_saddr %address, %base {offset = 16} : reg<amdgpu.vgpr x2>
+  %seed_b = global_load_dwordx2_saddr %address, %base {offset = 24} : reg<amdgpu.vgpr x2>
+  %seed_bias = global_load_dword_saddr %address, %base : reg<amdgpu.vgpr>
+  low.br ^loop(%zero: reg<amdgpu.sgpr>, %seed_a: reg<amdgpu.vgpr x2>, %seed_b: reg<amdgpu.vgpr x2>, %seed_bias: reg<amdgpu.vgpr>, %initial: reg<amdgpu.vgpr>)
+^loop(%step: reg<amdgpu.sgpr>, %a: reg<amdgpu.vgpr x2>, %b: reg<amdgpu.vgpr x2>, %bias: reg<amdgpu.vgpr>, %sum: reg<amdgpu.vgpr>):
+  %more = s_cmp_lt_u32 %step, %limit
+  low.cond_br %more, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %first = slice %a[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %last = slice %b[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %panel = v_add_u32 %first, %last
+  %biased = v_add_u32 %sum, %bias
+  %next = s_add_u32_rhs_inline %step, 1
+  %available = s_cmp_lt_u32 %step, %tiles
+  low.cond_br %available, ^reload, ^keep : reg<amdgpu.scc>
+^reload:
+  %b_high = global_load_dword_saddr %address, %base {offset = 92} : reg<amdgpu.vgpr>
+  %a_high = global_load_dword_saddr %address, %base {offset = 84} : reg<amdgpu.vgpr>
+  %b_low = global_load_dword_saddr %address, %base {offset = 88} : reg<amdgpu.vgpr>
+  %a_low = flat_load_dword %pointer {offset = 80} : reg<amdgpu.vgpr>
+  %next_a = concat(%a_low, %a_high) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %next_b = concat(%b_low, %b_high) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  low.br ^join(%next_a: reg<amdgpu.vgpr x2>, %next_b: reg<amdgpu.vgpr x2>)
+^keep:
+  low.br ^join(%a: reg<amdgpu.vgpr x2>, %b: reg<amdgpu.vgpr x2>)
+^join(%carry_a: reg<amdgpu.vgpr x2>, %carry_b: reg<amdgpu.vgpr x2>):
+  %next_bias = global_load_dword_saddr %address, %base {offset = 64} : reg<amdgpu.vgpr>
+  %updated = v_add_u32 %biased, %panel
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %carry_a: reg<amdgpu.vgpr x2>, %carry_b: reg<amdgpu.vgpr x2>, %next_bias: reg<amdgpu.vgpr>, %updated: reg<amdgpu.vgpr>)
+^exit:
+  return %sum
+}
+
+// ----
+  s_mov_b32 s4, 0
+  global_load_dwordx2 v[4:5], v1, s[0:1] offset:16
+  global_load_dwordx2 v[6:7], v1, s[0:1] offset:24
+  global_load_dword v8, v1, s[0:1] offset:0
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+.Lbb1:
+  s_cmp_lt_u32 s4, s2
+  s_cbranch_scc0 .Lbb6
+.Lbb2:
+  v_add_u32 v9, v4, v7
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+  v_add_u32 v0, v0, v8
+  s_add_u32 s5, s4, 1
+  s_cmp_lt_u32 s4, s3
+  s_cbranch_scc0 .Lbb4
+.Lbb3:
+  global_load_dword v5, v1, s[0:1] offset:92
+  global_load_dword v7, v1, s[0:1] offset:84
+  global_load_dword v4, v1, s[0:1] offset:88
+  flat_load_dword v6, v[2:3] offset:80
+  s_waitcnt vmcnt(0) lgkmcnt(0)
+  v_swap_b32 v6, v4
+  v_swap_b32 v7, v5
+  s_branch .Lbb5
+.Lbb4:
+.Lbb5:
+  global_load_dword v8, v1, s[0:1] offset:64
+  v_add_u32 v0, v0, v9
+  s_mov_b32 s4, s5
+  s_branch .Lbb1
+.Lbb6:
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @carry_to_exit
+
+// Two independent loads issue after the initial panels and are read only
+// at exit. The entry wait can leave both pending. A common wait for the
+// panels would leave only one outstanding even on the first trip, before
+// any reload. Forwarding the two slices unchanged does not read them.
+amdgpu.target<gfx1200> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @carry_to_exit(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %limit: reg<amdgpu.sgpr>, %tiles: reg<amdgpu.sgpr>, %initial: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %zero = s_mov_b32 0
+  %seed_a = global_load_b32_saddr %address, %base {offset = 16}
+  %seed_b = global_load_b32_saddr %address, %base {offset = 24}
+  %seed_scale = global_load_b32_saddr %address, %base
+  %left_pair = global_load_b64_saddr %address, %base {offset = 200}
+  %left = slice %left_pair[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %right_pair = global_load_b64_saddr %address, %base {offset = 208}
+  %right = slice %right_pair[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  low.br ^loop(%zero: reg<amdgpu.sgpr>, %seed_a: reg<amdgpu.vgpr>, %seed_b: reg<amdgpu.vgpr>, %seed_scale: reg<amdgpu.vgpr>, %initial: reg<amdgpu.vgpr>, %left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>)
+^loop(%step: reg<amdgpu.sgpr>, %a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %scale: reg<amdgpu.vgpr>, %sum: reg<amdgpu.vgpr>, %left_carry: reg<amdgpu.vgpr>, %right_carry: reg<amdgpu.vgpr>):
+  %more = s_cmp_lt_u32 %step, %limit
+  low.cond_br %more, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %panel = v_add_u32 %a, %b
+  %scaled = v_add_u32 %sum, %scale
+  %next = s_add_u32_rhs_inline %step, 1
+  %available = s_cmp_lt_u32 %step, %tiles
+  low.cond_br %available, ^reload, ^keep : reg<amdgpu.scc>
+^reload:
+  %next_b = global_load_b32_saddr %address, %base {offset = 88}
+  %next_a = global_load_b32_saddr %address, %base {offset = 80}
+  low.br ^join(%next_a: reg<amdgpu.vgpr>, %next_b: reg<amdgpu.vgpr>)
+^keep:
+  low.br ^join(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>)
+^join(%carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>):
+  %next_scale = global_load_b32_saddr %address, %base {offset = 64}
+  %updated = v_add_u32 %scaled, %panel
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>, %next_scale: reg<amdgpu.vgpr>, %updated: reg<amdgpu.vgpr>, %left_carry: reg<amdgpu.vgpr>, %right_carry: reg<amdgpu.vgpr>)
+^exit:
+  %with_left = v_add_u32 %sum, %left_carry
+  %with_right = v_add_u32 %with_left, %right_carry
+  return %with_right
+}
+
+// ----
+  s_mov_b32 s4, 0
+  global_load_b32 v2, v1, s[0:1] offset:16
+  global_load_b32 v3, v1, s[0:1] offset:24
+  global_load_b32 v4, v1, s[0:1] offset:0
+  global_load_b64 v[6:7], v1, s[0:1] offset:200
+  global_load_b64 v[8:9], v1, s[0:1] offset:208
+  s_wait_loadcnt loadcnt(2)
+.Lbb1:
+  s_cmp_lt_u32 s4, s2
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb6
+.Lbb2:
+  v_add_u32 v5, v2, v3
+  s_wait_loadcnt loadcnt(0)
+  v_add_u32 v0, v0, v4
+  s_add_u32 s5, s4, 1
+  s_cmp_lt_u32 s4, s3
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb4
+.Lbb3:
+  global_load_b32 v2, v1, s[0:1] offset:88
+  global_load_b32 v3, v1, s[0:1] offset:80
+  s_wait_loadcnt loadcnt(0)
+  v_swap_b32 v3, v2
+  s_branch .Lbb5
+.Lbb4:
+.Lbb5:
+  global_load_b32 v4, v1, s[0:1] offset:64
+  v_add_u32 v0, v0, v5
+  s_mov_b32 s4, s5
+  s_branch .Lbb1
+.Lbb6:
+  s_wait_loadcnt loadcnt(1)
+  v_add_u32 v0, v0, v7
+  s_wait_loadcnt loadcnt(0)
+  s_delay_alu instid0(VALU_DEP_1)
+  v_add_u32 v0, v0, v9
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @staggered_readers
+
+// A wait for B also covers A. Start the sum while C and D are still
+// in flight, then complete both at C. Crossing a block boundary and
+// issuing an unrelated load must not add a wait for A or D. Both the
+// bias from the latch and the new load have their own, later readers.
+// The carried slice forwards the sum, independent of the pending reload.
+amdgpu.target<gfx942> @target
+
+low.func.def schedule(locked) target<amdgpu.cdna3.core>(@target) @staggered_readers(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %limit: reg<amdgpu.sgpr>, %tiles: reg<amdgpu.sgpr>, %initial: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %zero = s_mov_b32 0
+  %seed_a = global_load_dword_saddr %address, %base {offset = 4} : reg<amdgpu.vgpr>
+  %seed_b = global_load_dword_saddr %address, %base {offset = 8} : reg<amdgpu.vgpr>
+  %seed_d = global_load_dword_saddr %address, %base {offset = 16} : reg<amdgpu.vgpr>
+  %seed_c = global_load_dword_saddr %address, %base {offset = 12} : reg<amdgpu.vgpr>
+  %seed_bias = global_load_dword_saddr %address, %base : reg<amdgpu.vgpr>
+  low.br ^loop(%zero: reg<amdgpu.sgpr>, %seed_a: reg<amdgpu.vgpr>, %seed_b: reg<amdgpu.vgpr>, %seed_c: reg<amdgpu.vgpr>, %seed_d: reg<amdgpu.vgpr>, %seed_bias: reg<amdgpu.vgpr>, %initial: reg<amdgpu.vgpr>)
+^loop(%step: reg<amdgpu.sgpr>, %a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %c: reg<amdgpu.vgpr>, %d: reg<amdgpu.vgpr>, %bias: reg<amdgpu.vgpr>, %sum: reg<amdgpu.vgpr>):
+  %more = s_cmp_lt_u32 %step, %limit
+  low.cond_br %more, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %s0 = v_add_u32 %sum, %b
+  low.br ^middle
+^middle:
+  %other = global_load_dword_saddr %address, %base {offset = 128} : reg<amdgpu.vgpr>
+  %s1 = v_add_u32 %s0, %a
+  %s2 = v_add_u32 %s1, %c
+  low.br ^tail
+^tail:
+  %s3 = v_add_u32 %s2, %d
+  %s4 = v_add_u32 %s3, %bias
+  %accumulator = v_add_u32 %s4, %other
+  %updated = slice %accumulator[0] : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %next = s_add_u32_rhs_inline %step, 1
+  %available = s_cmp_lt_u32 %step, %tiles
+  low.cond_br %available, ^reload, ^keep : reg<amdgpu.scc>
+^reload:
+  %next_a = global_load_dword_saddr %address, %base {offset = 68} : reg<amdgpu.vgpr>
+  %next_b = global_load_dword_saddr %address, %base {offset = 72} : reg<amdgpu.vgpr>
+  %next_c = global_load_dword_saddr %address, %base {offset = 76} : reg<amdgpu.vgpr>
+  %next_d = global_load_dword_saddr %address, %base {offset = 80} : reg<amdgpu.vgpr>
+  low.br ^join(%next_a: reg<amdgpu.vgpr>, %next_b: reg<amdgpu.vgpr>, %next_c: reg<amdgpu.vgpr>, %next_d: reg<amdgpu.vgpr>)
+^keep:
+  low.br ^join(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %c: reg<amdgpu.vgpr>, %d: reg<amdgpu.vgpr>)
+^join(%carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>, %carry_c: reg<amdgpu.vgpr>, %carry_d: reg<amdgpu.vgpr>):
+  %next_bias = global_load_dword_saddr %address, %base {offset = 64} : reg<amdgpu.vgpr>
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>, %carry_c: reg<amdgpu.vgpr>, %carry_d: reg<amdgpu.vgpr>, %next_bias: reg<amdgpu.vgpr>, %updated: reg<amdgpu.vgpr>)
+^exit:
+  return %sum
+}
+
+// ----
+  s_mov_b32 s4, 0
+  global_load_dword v2, v1, s[0:1] offset:4
+  global_load_dword v3, v1, s[0:1] offset:8
+  global_load_dword v4, v1, s[0:1] offset:16
+  global_load_dword v5, v1, s[0:1] offset:12
+  global_load_dword v6, v1, s[0:1] offset:0
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+.Lbb1:
+  s_cmp_lt_u32 s4, s2
+  s_cbranch_scc0 .Lbb8
+.Lbb2:
+  s_waitcnt vmcnt(3) lgkmcnt(15)
+  v_add_u32 v0, v0, v3
+.Lbb3:
+  global_load_dword v7, v1, s[0:1] offset:128
+  v_add_u32 v0, v0, v2
+  s_waitcnt vmcnt(2) lgkmcnt(15)
+  v_add_u32 v0, v0, v5
+.Lbb4:
+  v_add_u32 v0, v0, v4
+  s_waitcnt vmcnt(1) lgkmcnt(15)
+  v_add_u32 v0, v0, v6
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+  v_add_u32 v0, v0, v7
+  s_add_u32 s5, s4, 1
+  s_cmp_lt_u32 s4, s3
+  s_cbranch_scc0 .Lbb6
+.Lbb5:
+  global_load_dword v2, v1, s[0:1] offset:68
+  global_load_dword v3, v1, s[0:1] offset:72
+  global_load_dword v5, v1, s[0:1] offset:76
+  global_load_dword v4, v1, s[0:1] offset:80
+  s_branch .Lbb7
+.Lbb6:
+.Lbb7:
+  global_load_dword v6, v1, s[0:1] offset:64
+  s_mov_b32 s4, s5
+  s_branch .Lbb1
+.Lbb8:
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @skippable_reader
+
+// The slices share a block but the packet reading A can be skipped. A
+// wait there cannot cover B. Keep the transfer and its wait on the reload
+// edge so a trip that keeps the registers only pays for the bias.
+amdgpu.target<gfx1200> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @skippable_reader(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %limit: reg<amdgpu.sgpr>, %tiles: reg<amdgpu.sgpr>, %initial: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %zero = s_mov_b32 0
+  %seed_a = global_load_b32_saddr %address, %base {offset = 4}
+  %seed_b = global_load_b32_saddr %address, %base {offset = 8}
+  %seed_bias = global_load_b32_saddr %address, %base
+  low.br ^loop(%zero: reg<amdgpu.sgpr>, %seed_a: reg<amdgpu.vgpr>, %seed_b: reg<amdgpu.vgpr>, %seed_bias: reg<amdgpu.vgpr>, %initial: reg<amdgpu.vgpr>)
+^loop(%step: reg<amdgpu.sgpr>, %a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %bias: reg<amdgpu.vgpr>, %sum: reg<amdgpu.vgpr>):
+  %more = s_cmp_lt_u32 %step, %limit
+  low.cond_br %more, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %x = slice %a[0] : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %y = slice %b[0] : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %use = s_cmp_lt_u32 %tiles, %step
+  low.cond_br %use, ^add, ^skip : reg<amdgpu.scc>
+^add:
+  %s0 = v_add_u32 %sum, %x
+  low.br ^tail(%s0: reg<amdgpu.vgpr>)
+^skip:
+  low.br ^tail(%sum: reg<amdgpu.vgpr>)
+^tail(%subtotal: reg<amdgpu.vgpr>):
+  %s1 = v_add_u32 %subtotal, %y
+  %updated = v_add_u32 %s1, %bias
+  %next = s_add_u32_rhs_inline %step, 1
+  %available = s_cmp_lt_u32 %step, %tiles
+  low.cond_br %available, ^reload, ^keep : reg<amdgpu.scc>
+^reload:
+  %next_b = global_load_b32_saddr %address, %base {offset = 72}
+  %next_a = global_load_b32_saddr %address, %base {offset = 68}
+  low.br ^join(%next_a: reg<amdgpu.vgpr>, %next_b: reg<amdgpu.vgpr>)
+^keep:
+  low.br ^join(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>)
+^join(%carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>):
+  %next_bias = global_load_b32_saddr %address, %base {offset = 64}
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %carry_a: reg<amdgpu.vgpr>, %carry_b: reg<amdgpu.vgpr>, %next_bias: reg<amdgpu.vgpr>, %updated: reg<amdgpu.vgpr>)
+^exit:
+  return %sum
+}
+
+// ----
+  s_mov_b32 s4, 0
+  global_load_b32 v2, v1, s[0:1] offset:4
+  global_load_b32 v3, v1, s[0:1] offset:8
+  global_load_b32 v4, v1, s[0:1] offset:0
+  s_wait_loadcnt loadcnt(0)
+.Lbb1:
+  s_cmp_lt_u32 s4, s2
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb9
+.Lbb2:
+  s_cmp_lt_u32 s3, s4
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb4
+.Lbb3:
+  v_add_u32 v0, v0, v2
+  s_branch .Lbb5
+.Lbb4:
+.Lbb5:
+  v_add_u32 v0, v0, v3
+  s_wait_loadcnt loadcnt(0)
+  s_delay_alu instid0(VALU_DEP_1)
+  v_add_u32 v0, v0, v4
+  s_add_u32 s5, s4, 1
+  s_cmp_lt_u32 s4, s3
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb7
+.Lbb6:
+  global_load_b32 v2, v1, s[0:1] offset:72
+  global_load_b32 v3, v1, s[0:1] offset:68
+  s_wait_loadcnt loadcnt(0)
+  v_swap_b32 v3, v2
+  s_branch .Lbb8
+.Lbb7:
+.Lbb8:
+  global_load_b32 v4, v1, s[0:1] offset:64
+  s_mov_b32 s4, s5
+  s_branch .Lbb1
+.Lbb9:
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @keep_reads_slices
+
+// The test block only projects the three inputs. Their additions run on
+// the keep edge, so leave the wait and swap on the reload edge.
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @keep_reads_slices(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %limit: reg<amdgpu.sgpr>, %tiles: reg<amdgpu.sgpr>, %initial: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %zero = s_mov_b32 0
+  %seed0 = global_load_b32_saddr %address, %base
+  %seed2 = global_load_b32_saddr %address, %base {offset = 8}
+  %seed1 = global_load_b32_saddr %address, %base {offset = 4}
+  %seed_bias = global_load_b32_saddr %address, %base {offset = 768}
+  low.br ^loop(%zero: reg<amdgpu.sgpr>, %seed0: reg<amdgpu.vgpr>, %seed1: reg<amdgpu.vgpr>, %seed2: reg<amdgpu.vgpr>, %seed_bias: reg<amdgpu.vgpr>, %initial: reg<amdgpu.vgpr>)
+^loop(%i: reg<amdgpu.sgpr>, %old0: reg<amdgpu.vgpr>, %old1: reg<amdgpu.vgpr>, %old2: reg<amdgpu.vgpr>, %bias: reg<amdgpu.vgpr>, %total: reg<amdgpu.vgpr>):
+  %more = s_cmp_lt_u32 %i, %limit
+  low.cond_br %more, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %x0 = slice %old0[0] : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %x1 = slice %old1[0] : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %x2 = slice %old2[0] : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %next = s_add_u32_rhs_inline %i, 1
+  %available = s_cmp_lt_u32 %i, %tiles
+  low.cond_br %available, ^reload, ^keep : reg<amdgpu.scc>
+^reload:
+  %fresh0 = global_load_b32_saddr %address, %base {offset = 384}
+  %fresh1 = global_load_b32_saddr %address, %base {offset = 388}
+  %fresh2 = global_load_b32_saddr %address, %base {offset = 392}
+  low.br ^join(%fresh0: reg<amdgpu.vgpr>, %fresh1: reg<amdgpu.vgpr>, %fresh2: reg<amdgpu.vgpr>)
+^keep:
+  %mix0 = v_add_u32 %total, %x0
+  %mix1 = v_add_u32 %mix0, %x1
+  %mix2 = v_add_u32 %mix1, %x2
+  global_store_b32_saddr %address, %mix2, %base {offset = 1024}
+  low.br ^join(%old0: reg<amdgpu.vgpr>, %old1: reg<amdgpu.vgpr>, %old2: reg<amdgpu.vgpr>)
+^join(%carry0: reg<amdgpu.vgpr>, %carry1: reg<amdgpu.vgpr>, %carry2: reg<amdgpu.vgpr>):
+  %updated = v_add_u32 %total, %bias
+  %next_bias = global_load_b32_saddr %address, %base {offset = 772}
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %carry0: reg<amdgpu.vgpr>, %carry1: reg<amdgpu.vgpr>, %carry2: reg<amdgpu.vgpr>, %next_bias: reg<amdgpu.vgpr>, %updated: reg<amdgpu.vgpr>)
+^exit:
+  return %total
+}
+
+// ----
+  s_mov_b32 s4, 0
+  global_load_b32 v2, v1, s[0:1] offset:0
+  global_load_b32 v3, v1, s[0:1] offset:8
+  global_load_b32 v4, v1, s[0:1] offset:4
+  global_load_b32 v5, v1, s[0:1] offset:768
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+.Lbb1:
+  s_cmp_lt_u32 s4, s2
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb6
+.Lbb2:
+  s_add_u32 s5, s4, 1
+  s_cmp_lt_u32 s4, s3
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb4
+.Lbb3:
+  global_load_b32 v2, v1, s[0:1] offset:384
+  global_load_b32 v3, v1, s[0:1] offset:388
+  global_load_b32 v4, v1, s[0:1] offset:392
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  v_swap_b32 v3, v4
+  s_branch .Lbb5
+.Lbb4:
+  v_add_u32 v6, v0, v2
+  s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
+  v_add_u32 v6, v6, v4
+  v_add_u32 v6, v6, v3
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  global_store_b32 v1, v6, s[0:1] offset:1024
+.Lbb5:
+  v_add_u32 v0, v0, v5
+  s_waitcnt_vscnt vscnt(0)
+  global_load_b32 v5, v1, s[0:1] offset:772
+  s_mov_b32 s4, s5
+  s_branch .Lbb1
+.Lbb6:
+  s_waitcnt_vscnt vscnt(0)
+  s_endpgm

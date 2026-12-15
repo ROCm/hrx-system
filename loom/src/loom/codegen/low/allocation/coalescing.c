@@ -499,6 +499,14 @@ static bool loom_low_allocation_coalescing_assignment_unit_span_fits(
          assignment->location_base <= UINT32_MAX - unit_offset;
 }
 
+// An indirect loop preference can only use free storage. Stronger transfer
+// relations may pay for a lease release or move a conflicting assignment.
+typedef enum loom_low_coalescing_policy_e {
+  LOOM_LOW_COALESCE_IF_FREE,
+  LOOM_LOW_COALESCE_ALLOW_RELEASE,
+  LOOM_LOW_COALESCE_ALLOW_RELOCATION,
+} loom_low_coalescing_policy_t;
+
 static iree_status_t loom_low_allocation_coalescing_append_interval_at_location(
     loom_low_allocation_coalescing_context_t* context,
     const loom_liveness_interval_t* interval, uint16_t descriptor_reg_class_id,
@@ -506,7 +514,8 @@ static iree_status_t loom_low_allocation_coalescing_append_interval_at_location(
     uint32_t unit_count, const loom_value_id_t* ignored_value_ids,
     uint16_t ignored_value_count,
     const loom_value_id_t* ignored_storage_lease_value_ids,
-    uint16_t ignored_storage_lease_value_count, bool may_relocate_blocker,
+    uint16_t ignored_storage_lease_value_count,
+    loom_low_coalescing_policy_t policy,
     const loom_low_allocation_content_identity_t* shared_content,
     bool* out_assigned) {
   *out_assigned = false;
@@ -563,8 +572,11 @@ static iree_status_t loom_low_allocation_coalescing_append_interval_at_location(
       context->search_context, interval, descriptor_reg_class_id, location_kind,
       location_base, unit_count, ignored_value_ids, ignored_value_count,
       ignored_storage_lease_value_ids, ignored_storage_lease_value_count,
-      LOOM_LOW_ALLOCATION_STORAGE_RELEASE_ALLOWED, shared_content);
-  if (conflicts && may_relocate_blocker &&
+      policy == LOOM_LOW_COALESCE_IF_FREE
+          ? LOOM_LOW_ALLOCATION_STORAGE_RELEASE_FORBIDDEN
+          : LOOM_LOW_ALLOCATION_STORAGE_RELEASE_ALLOWED,
+      shared_content);
+  if (conflicts && policy == LOOM_LOW_COALESCE_ALLOW_RELOCATION &&
       context->try_relocate_blocker != NULL) {
     bool relocated = false;
     IREE_RETURN_IF_ERROR(context->try_relocate_blocker(
@@ -667,7 +679,7 @@ static iree_status_t loom_low_allocation_coalescing_append_relation_interval(
       source_assignment->location_kind, result_location_base,
       interval->unit_count, ignored_value_ids, ignored_value_count,
       ignored_storage_lease_value_ids, ignored_storage_lease_value_count,
-      /*may_relocate_blocker=*/false, /*shared_content=*/NULL, out_assigned);
+      LOOM_LOW_COALESCE_ALLOW_RELEASE, /*shared_content=*/NULL, out_assigned);
 }
 
 static iree_status_t
@@ -725,8 +737,8 @@ loom_low_allocation_coalescing_append_relation_interval_if_source_assigned(
       source_assignment->location_kind, result_location_base,
       interval->unit_count, ignored_value_ids, ignored_value_count,
       /*ignored_storage_lease_value_ids=*/NULL,
-      /*ignored_storage_lease_value_count=*/0,
-      /*may_relocate_blocker=*/false, /*shared_content=*/NULL, out_assigned);
+      /*ignored_storage_lease_value_count=*/0, LOOM_LOW_COALESCE_ALLOW_RELEASE,
+      /*shared_content=*/NULL, out_assigned);
 }
 
 static iree_status_t loom_low_allocation_coalescing_assign_relation_interval(
@@ -981,7 +993,7 @@ static iree_status_t loom_low_allocation_coalescing_assign_concat_interval(
       context, interval, interval_reg_class_id, first_assignment->location_kind,
       result_assignment.location_base, interval->unit_count, ignored_value_ids,
       ignored_value_count, ignored_value_ids, ignored_storage_lease_value_count,
-      /*may_relocate_blocker=*/false, /*shared_content=*/NULL, out_assigned);
+      LOOM_LOW_COALESCE_ALLOW_RELEASE, /*shared_content=*/NULL, out_assigned);
 }
 
 static bool loom_low_allocation_coalescing_relation_source_matches_interval(
@@ -1100,33 +1112,8 @@ loom_low_allocation_coalescing_assign_concat_source_from_result(
       &result_value_id,
       /*ignored_value_count=*/1, &result_value_id,
       /*ignored_storage_lease_value_count=*/1,
-      /*may_relocate_blocker=*/true,
+      LOOM_LOW_COALESCE_ALLOW_RELOCATION,
       context->search_context->unit_liveness->content_identity, out_assigned);
-}
-
-static bool loom_low_allocation_coalescing_edge_relation_covers_concat_source(
-    const loom_low_placement_relation_t* edge_relation,
-    const loom_low_placement_relation_t* concat_relation) {
-  if (!loom_low_placement_cause_is_edge(edge_relation->cause) ||
-      edge_relation->source_ordinal != concat_relation->result_ordinal) {
-    return false;
-  }
-  if (concat_relation->result_unit_offset < edge_relation->source_unit_offset) {
-    return false;
-  }
-  if (concat_relation->unit_count >
-      UINT32_MAX - concat_relation->result_unit_offset) {
-    return false;
-  }
-  if (edge_relation->unit_count >
-      UINT32_MAX - edge_relation->source_unit_offset) {
-    return false;
-  }
-  const uint32_t concat_source_end =
-      concat_relation->result_unit_offset + concat_relation->unit_count;
-  const uint32_t edge_source_end =
-      edge_relation->source_unit_offset + edge_relation->unit_count;
-  return concat_source_end <= edge_source_end;
 }
 
 static iree_status_t
@@ -1148,14 +1135,34 @@ loom_low_allocation_coalescing_assign_concat_source_from_edge_destination(
             ->relation_indices_by_source_ordinal[source_range.start + i];
     const loom_low_placement_relation_t* edge_relation =
         &context->placement->relations[relation_index];
-    if (!loom_low_allocation_coalescing_edge_relation_covers_concat_source(
-            edge_relation, concat_relation)) {
+    loom_low_placement_relation_t component;
+    if (!loom_low_placement_cause_is_edge(edge_relation->cause) ||
+        !loom_low_placement_relation_compose(concat_relation, edge_relation,
+                                             &component) ||
+        component.unit_count != concat_relation->unit_count) {
       continue;
     }
 
     const loom_low_allocation_assignment_t* destination_assignment =
         loom_low_allocation_coalescing_current_assignment_for_value_ordinal(
             context, edge_relation->result_ordinal);
+    const bool uses_loop_location =
+        !destination_assignment &&
+        iree_any_bit_set(edge_relation->flags,
+                         LOOM_LOW_PLACEMENT_RELATION_FLAG_LOOP_UPDATE);
+    if (uses_loop_location) {
+      // The join has one outgoing edge to the exact tuple on the keep arm.
+      // Try that location without reserving the join or ignoring any owner.
+      const loom_low_placement_table_t* placement = context->placement;
+      const uint32_t outgoing =
+          placement->ranges_by_source_ordinal[edge_relation->result_ordinal]
+              .start;
+      const uint32_t carry =
+          placement->relation_indices_by_source_ordinal[outgoing];
+      destination_assignment =
+          loom_low_allocation_coalescing_current_assignment_for_value_ordinal(
+              context, placement->relations[carry].result_ordinal);
+    }
     if (!destination_assignment ||
         !loom_low_allocation_assignment_is_register_like(
             destination_assignment) ||
@@ -1164,17 +1171,9 @@ loom_low_allocation_coalescing_assign_concat_source_from_edge_destination(
       continue;
     }
 
-    const uint32_t concat_to_edge_unit_offset =
-        concat_relation->result_unit_offset - edge_relation->source_unit_offset;
-    if (edge_relation->result_unit_offset >
-        UINT32_MAX - concat_to_edge_unit_offset) {
-      continue;
-    }
-    const uint32_t destination_unit_offset =
-        edge_relation->result_unit_offset + concat_to_edge_unit_offset;
     if (!loom_low_allocation_coalescing_assignment_unit_span_fits(
-            destination_assignment, destination_unit_offset,
-            concat_relation->unit_count)) {
+            destination_assignment, component.result_unit_offset,
+            component.unit_count)) {
       continue;
     }
     uint16_t interval_reg_class_id = LOOM_LOW_REG_CLASS_NONE;
@@ -1186,8 +1185,8 @@ loom_low_allocation_coalescing_assign_concat_source_from_edge_destination(
     if (!loom_low_allocation_storage_find_corresponding_subrange_location(
             context->search_context->descriptor_set, interval_reg_class_id,
             destination_assignment->location_kind, interval->unit_count,
-            concat_relation->source_unit_offset, destination_assignment,
-            destination_unit_offset, concat_relation->unit_count,
+            component.source_unit_offset, destination_assignment,
+            component.result_unit_offset, component.unit_count,
             &source_location_base)) {
       continue;
     }
@@ -1195,21 +1194,15 @@ loom_low_allocation_coalescing_assign_concat_source_from_edge_destination(
     uint16_t ignored_value_count = 0;
     const loom_value_id_t destination_value_id =
         destination_assignment->value_id;
-    // The edge consumes the aggregate, but this candidate is one of its
-    // components. Prove overlap against that component's observations: the
-    // aggregate may die at the handoff while the component remains live in
-    // the destination, including on the next loop iteration.
-    loom_low_placement_relation_t component_edge = *edge_relation;
-    component_edge.source_ordinal = concat_relation->source_ordinal;
-    component_edge.source_unit_offset = concat_relation->source_unit_offset;
-    component_edge.result_unit_offset = destination_unit_offset;
-    component_edge.unit_count = concat_relation->unit_count;
-    IREE_RETURN_IF_ERROR(
-        loom_low_allocation_coalescing_select_ignored_counterpart_value(
-            context, interval, &component_edge, destination_assignment,
-            &destination_value_id, destination_unit_offset,
-            concat_relation->unit_count, &ignored_value_ids,
-            &ignored_value_count));
+    if (!uses_loop_location) {
+      // The aggregate can die at the handoff while a component remains live
+      // in the destination. Only that component's observations prove overlap.
+      IREE_RETURN_IF_ERROR(
+          loom_low_allocation_coalescing_select_ignored_counterpart_value(
+              context, interval, &component, destination_assignment,
+              &destination_value_id, component.result_unit_offset,
+              component.unit_count, &ignored_value_ids, &ignored_value_count));
+    }
     IREE_RETURN_IF_ERROR(
         loom_low_allocation_coalescing_append_interval_at_location(
             context, interval, interval_reg_class_id,
@@ -1219,7 +1212,9 @@ loom_low_allocation_coalescing_assign_concat_source_from_edge_destination(
             /*ignored_storage_lease_value_count=*/0,
             // A transitive preference must not displace an existing tuple's
             // component and disrupt the packing that already fits it.
-            /*may_relocate_blocker=*/!is_projected,
+            uses_loop_location ? LOOM_LOW_COALESCE_IF_FREE
+            : is_projected     ? LOOM_LOW_COALESCE_ALLOW_RELEASE
+                               : LOOM_LOW_COALESCE_ALLOW_RELOCATION,
             context->search_context->unit_liveness->content_identity,
             out_assigned));
     if (*out_assigned) {
@@ -1286,12 +1281,15 @@ static bool loom_low_allocation_coalescing_is_forward_branch_alias_relation(
     const loom_low_placement_relation_t* relation) {
   // Recurrent destinations are acquired before their backedge handoff and are
   // handled by the loop relocation lifecycle. Sibling anchoring applies only
-  // when destination acquisition follows the branch handoff.
+  // when destination acquisition follows the branch handoff. For a loop
+  // update the sibling and the downstream owner are the same value.
   return relation->cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_BRANCH &&
          loom_low_allocation_coalescing_exact_storage_alias_relation(
              context, relation) &&
-         !loom_low_allocation_coalescing_has_assigned_downstream_edge_destination(
-             context, relation->result_ordinal) &&
+         (iree_any_bit_set(relation->flags,
+                           LOOM_LOW_PLACEMENT_RELATION_FLAG_LOOP_UPDATE) ||
+          !loom_low_allocation_coalescing_has_assigned_downstream_edge_destination(
+              context, relation->result_ordinal)) &&
          loom_low_allocation_coalescing_destination_storage_is_future(context,
                                                                       relation);
 }
@@ -1414,27 +1412,12 @@ loom_low_allocation_coalescing_assign_concat_source_relation(
     }
   }
   bool can_redirect_reservation =
-      reservation_edge != NULL && destination_assignment == NULL;
+      reservation_edge != NULL && destination_assignment == NULL &&
+      !loom_low_allocation_coalescing_has_assigned_downstream_edge_destination(
+          context, reservation_edge->result_ordinal);
   bool can_reserve_destination = reservation_edge != NULL;
   bool has_retained_source = false;
   bool relation_source_retained = false;
-  if (can_redirect_reservation) {
-    const loom_low_placement_relation_range_t destination_uses =
-        loom_low_placement_relation_range_for_source_value_ordinal(
-            context->placement, reservation_edge->result_ordinal);
-    for (uint32_t i = 0; i < destination_uses.count; ++i) {
-      const loom_low_placement_relation_t* downstream =
-          &context->placement->relations
-               [context->placement->relation_indices_by_source_ordinal
-                    [destination_uses.start + i]];
-      if (loom_low_placement_cause_is_edge(downstream->cause) &&
-          loom_low_allocation_coalescing_current_assignment_for_value_ordinal(
-              context, downstream->result_ordinal) != NULL) {
-        can_redirect_reservation = false;
-        break;
-      }
-    }
-  }
   for (uint32_t result_index = 0; result_index < result_range.count;
        ++result_index) {
     const loom_low_placement_relation_t* sibling_relation =
@@ -1522,7 +1505,7 @@ loom_low_allocation_coalescing_assign_concat_source_relation(
               /*ignored_value_count=*/0,
               /*ignored_storage_lease_value_ids=*/NULL,
               /*ignored_storage_lease_value_count=*/0,
-              /*may_relocate_blocker=*/false,
+              LOOM_LOW_COALESCE_ALLOW_RELEASE,
               context->search_context->unit_liveness->content_identity,
               &reserved));
       if (reserved) {
@@ -1589,7 +1572,7 @@ loom_low_allocation_coalescing_assign_concat_source_relation(
             /*ignored_value_count=*/0,
             /*ignored_storage_lease_value_ids=*/NULL,
             /*ignored_storage_lease_value_count=*/0,
-            /*may_relocate_blocker=*/true,
+            LOOM_LOW_COALESCE_ALLOW_RELOCATION,
             context->search_context->unit_liveness->content_identity,
             &assigned));
     if (assigned) {
@@ -1842,6 +1825,7 @@ static iree_status_t loom_low_allocation_coalescing_assign_edge_source_interval(
   const loom_low_allocation_assignment_t* best_sibling_assignment = NULL;
   uint32_t best_assignment_index = UINT32_MAX;
   uint32_t best_location_base = UINT32_MAX;
+  loom_low_coalescing_policy_t sibling_policy = LOOM_LOW_COALESCE_IF_FREE;
   loom_low_allocation_preference_query_t sibling_preferences = {0};
   bool sibling_preferences_prepared = false;
   for (uint32_t source_index = 0; source_index < source_range.count;
@@ -1921,6 +1905,11 @@ static iree_status_t loom_low_allocation_coalescing_assign_edge_source_interval(
              location_base >= best_location_base)) {
           continue;
         }
+        sibling_policy =
+            iree_any_bit_set(relation->flags,
+                             LOOM_LOW_PLACEMENT_RELATION_FLAG_LOOP_UPDATE)
+                ? LOOM_LOW_COALESCE_IF_FREE
+                : LOOM_LOW_COALESCE_ALLOW_RELEASE;
         best_sibling_assignment = sibling_assignment;
         best_assignment_index = sibling_assignment_index;
         best_location_base = location_base;
@@ -1968,7 +1957,7 @@ static iree_status_t loom_low_allocation_coalescing_assign_edge_source_interval(
             interval->unit_count, ignored_value_ids, ignored_value_count,
             /*ignored_storage_lease_value_ids=*/NULL,
             /*ignored_storage_lease_value_count=*/0,
-            /*may_relocate_blocker=*/false,
+            LOOM_LOW_COALESCE_ALLOW_RELEASE,
             /*shared_content=*/NULL, out_assigned));
     if (*out_assigned) {
       return iree_ok_status();
@@ -1988,8 +1977,7 @@ static iree_status_t loom_low_allocation_coalescing_assign_edge_source_interval(
             /*ignored_value_ids=*/NULL,
             /*ignored_value_count=*/0,
             /*ignored_storage_lease_value_ids=*/NULL,
-            /*ignored_storage_lease_value_count=*/0,
-            /*may_relocate_blocker=*/false,
+            /*ignored_storage_lease_value_count=*/0, sibling_policy,
             /*shared_content=*/NULL, out_assigned));
   }
   return iree_ok_status();

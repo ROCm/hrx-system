@@ -738,6 +738,8 @@ typedef struct loom_low_schedule_block_t {
   bool source_registers_fit;
   // A node in this block needs equivalent issue forms priced at scheduling.
   bool has_issue_alternatives;
+  // At least one packet in this block declares asynchronous storage ownership.
+  bool has_storage_leases;
 } loom_low_schedule_block_t;
 
 // Accepted resource-stall block schedules preserved by a scoped IR transform.

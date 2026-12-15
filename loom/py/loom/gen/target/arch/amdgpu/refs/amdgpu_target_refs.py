@@ -52,15 +52,10 @@ from loom.target.arch.amdgpu.descriptors.memory import (  # noqa: E402
 from loom.target.arch.amdgpu.encoding import (  # noqa: E402
     AMDGPU_DPP_ENCODING_FORMAT_IDS,
     AMDGPU_ENCODING_FIELD_IDS,
-    AMDGPU_ENCODING_FORMAT_FLAT,
     AMDGPU_ENCODING_FORMAT_IDS,
-    AMDGPU_ENCODING_FORMAT_MUBUF,
     AMDGPU_ENCODING_FORMAT_SOP2_LITERAL,
-    AMDGPU_ENCODING_FORMAT_VBUFFER,
-    AMDGPU_ENCODING_FORMAT_VFLAT,
-    AMDGPU_ENCODING_FORMAT_VGLOBAL,
     AMDGPU_ENCODING_FORMAT_VOP1_SDWA,
-    AMDGPU_ENCODING_FORMAT_VSCRATCH,
+    AMDGPU_VECTOR_MEMORY_ENCODING_FORMAT_IDS,
 )
 from loom.target.arch.amdgpu.isa_xml import (  # noqa: E402
     parse_amdgpu_isa_xml_paths_for_instructions,
@@ -143,21 +138,6 @@ _SPILL_LOWERING_DESCRIPTOR_SHAPES = {
     "amdgpu.s_mov_b32_m0.imm": (0, 1),
 }
 
-_VECTOR_MEMORY_ENCODING_FORMAT_IDS = frozenset(
-    (
-        AMDGPU_ENCODING_FORMAT_MUBUF,
-        AMDGPU_ENCODING_FORMAT_IDS["ENC_MTBUF"],
-        AMDGPU_ENCODING_FORMAT_VBUFFER,
-        AMDGPU_ENCODING_FORMAT_FLAT,
-        AMDGPU_ENCODING_FORMAT_IDS["ENC_FLAT_GLBL"],
-        AMDGPU_ENCODING_FORMAT_IDS["ENC_FLAT_GLOBAL"],
-        AMDGPU_ENCODING_FORMAT_IDS["ENC_FLAT_SCRATCH"],
-        AMDGPU_ENCODING_FORMAT_VFLAT,
-        AMDGPU_ENCODING_FORMAT_VGLOBAL,
-        AMDGPU_ENCODING_FORMAT_VSCRATCH,
-    )
-)
-
 _IMAGE_MEMORY_ENCODING_FORMAT_IDS = frozenset(
     (
         AMDGPU_ENCODING_FORMAT_IDS["ENC_MIMG"],
@@ -170,7 +150,7 @@ _IMAGE_MEMORY_ENCODING_FORMAT_IDS = frozenset(
 )
 
 _MATRIX_MEMORY_ENCODING_FORMAT_IDS = (
-    _VECTOR_MEMORY_ENCODING_FORMAT_IDS | _IMAGE_MEMORY_ENCODING_FORMAT_IDS | frozenset(AMDGPU_ENCODING_FORMAT_IDS[name] for name in ("ENC_DS", "ENC_VDS", "ENC_EXP", "ENC_VEXPORT"))
+    AMDGPU_VECTOR_MEMORY_ENCODING_FORMAT_IDS | _IMAGE_MEMORY_ENCODING_FORMAT_IDS | frozenset(AMDGPU_ENCODING_FORMAT_IDS[name] for name in ("ENC_DS", "ENC_VDS", "ENC_EXP", "ENC_VEXPORT"))
 )
 
 _READFIRSTLANE_DESCRIPTOR_KEYS = frozenset(
@@ -601,7 +581,7 @@ def _descriptor_trait_names(
                 trait_names.append("LOOM_AMDGPU_DESCRIPTOR_TRAIT_MATRIX_DGEMM")
             elif not semantic.endswith(".f32"):
                 trait_names.append("LOOM_AMDGPU_DESCRIPTOR_TRAIT_MATRIX_XDL")
-    if descriptor.encoding_format_id in _VECTOR_MEMORY_ENCODING_FORMAT_IDS:
+    if descriptor.encoding_format_id in AMDGPU_VECTOR_MEMORY_ENCODING_FORMAT_IDS:
         trait_names.append("LOOM_AMDGPU_DESCRIPTOR_TRAIT_VECTOR_MEMORY")
     if descriptor.encoding_format_id == AMDGPU_ENCODING_FORMAT_IDS["ENC_SMEM"]:
         trait_names.append("LOOM_AMDGPU_DESCRIPTOR_TRAIT_SCALAR_MEMORY")
@@ -663,7 +643,7 @@ def _descriptor_vmem_result_order_class_name(descriptor: Descriptor) -> str:
         return "LOOM_AMDGPU_VMEM_RESULT_ORDER_NONE"
     if descriptor.encoding_format_id in _IMAGE_MEMORY_ENCODING_FORMAT_IDS:
         return "LOOM_AMDGPU_VMEM_RESULT_ORDER_UNKNOWN"
-    if descriptor.encoding_format_id in _VECTOR_MEMORY_ENCODING_FORMAT_IDS:
+    if descriptor.encoding_format_id in AMDGPU_VECTOR_MEMORY_ENCODING_FORMAT_IDS:
         return "LOOM_AMDGPU_VMEM_RESULT_ORDER_NOSAMPLER"
     return "LOOM_AMDGPU_VMEM_RESULT_ORDER_NONE"
 
@@ -672,7 +652,7 @@ def _descriptor_memory_properties(info: AmdgpuDescriptorSetInfo, descriptor: Des
     order_class = _descriptor_vmem_result_order_class_name(descriptor)
     if not info.flags & AMDGPU_DESCRIPTOR_SET_INFO_FLAG_STORE_DATA_WAIT_STATES:
         return order_class
-    if descriptor.encoding_format_id not in _VECTOR_MEMORY_ENCODING_FORMAT_IDS:
+    if descriptor.encoding_format_id not in AMDGPU_VECTOR_MEMORY_ENCODING_FORMAT_IDS:
         return order_class
     # CDNA2 ISA 4.5, table 9 requires one slot before wide-payload reuse;
     # CDNA3/4 table 11 requires a second slot before VALU reuse. SGPR-offset

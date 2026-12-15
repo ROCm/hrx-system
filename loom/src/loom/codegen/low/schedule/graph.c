@@ -139,10 +139,13 @@ static iree_status_t loom_low_schedule_resolve_descriptor(
 
   node->descriptor = packet.descriptor;
   node->source_descriptor_ordinal = packet.descriptor_ordinal;
+  const loom_low_descriptor_layout_t* layout = loom_low_descriptor_layout(
+      state->target.descriptor_set, packet.descriptor);
+  if (layout->storage_lease_count) {
+    state->blocks[node->block_index].has_storage_leases = true;
+  }
   if (state->options->strategy == LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL &&
-      iree_any_bit_set(loom_low_descriptor_layout(state->target.descriptor_set,
-                                                  packet.descriptor)
-                           ->flags,
+      iree_any_bit_set(layout->flags,
                        LOOM_LOW_DESCRIPTOR_LAYOUT_FLAG_SCHEDULE_ALTERNATIVES)) {
     node->flags |= LOOM_LOW_SCHEDULE_NODE_FLAG_ISSUE_ALTERNATIVES;
     state->blocks[node->block_index].has_issue_alternatives = true;

@@ -55,8 +55,12 @@ typedef struct loom_target_residency_direct_resource_table_t {
   iree_host_size_t cliff_count;
   // Dense cliff ranges indexed by direct resource ID.
   const loom_target_residency_cliff_range_t* cliff_ranges;
-  // Number of direct resources and entries in |names| and |cliff_ranges|.
+  // Number of direct resources and entries in each resource-indexed array.
   uint16_t resource_count;
+  // Positive granules by resource ID. Extending use within a granule preserves
+  // the encoded allocation, physical demand, and every shared contribution.
+  // NULL when only the exact extent is known.
+  const uint16_t* reservation_granules;
 } loom_target_residency_direct_resource_table_t;
 
 // One direct-resource contribution to a derived residency resource.
@@ -444,7 +448,7 @@ static inline bool loom_target_residency_model_is_empty(
               &model->derived_resources));
 }
 
-// Rounds one derived-resource member contribution without wrapping.
+// Rounds resource units to a multiple of |granularity| without wrapping.
 uint64_t loom_target_residency_round_resource_units(uint64_t units,
                                                     uint32_t granularity);
 

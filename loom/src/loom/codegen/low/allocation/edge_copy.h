@@ -26,6 +26,8 @@ typedef struct loom_low_allocation_edge_copy_context_t {
   loom_low_allocation_flags_t flags;
   // Function-local placement relations over the move plan's liveness.
   const loom_low_placement_table_t* placement;
+  // Optional reader paths indexed by the issuing block of a loop reload.
+  const loom_low_loop_reload_readers_t* reload_readers_by_block;
   // Allocation-wide finalized move rows and sequencing scratch.
   loom_low_allocation_move_plan_t* move_plan;
 } loom_low_allocation_edge_copy_context_t;

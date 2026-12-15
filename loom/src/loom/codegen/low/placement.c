@@ -71,9 +71,12 @@ bool loom_low_placement_relation_compose(
   }
   const uint32_t overlap_count = (uint32_t)(overlap_end - overlap_offset);
   *out_relation = *intermediate_to_result;
-  // Bit identity belongs to the selected endpoints, not arbitrary storage
-  // composition (which may cross a destructive tie).
-  out_relation->flags &= ~LOOM_LOW_PLACEMENT_RELATION_FLAG_IDENTITY_EDGE;
+  // Composition can narrow the transfer or cross a destructive tie. Facts
+  // about the original edge's endpoints no longer describe the new source.
+  out_relation->flags &= ~(LOOM_LOW_PLACEMENT_RELATION_FLAG_IDENTITY_EDGE |
+                           LOOM_LOW_PLACEMENT_RELATION_FLAG_DECOMPOSE_SOURCE |
+                           LOOM_LOW_PLACEMENT_RELATION_FLAG_SHARED_INPUT |
+                           LOOM_LOW_PLACEMENT_RELATION_FLAG_LOOP_UPDATE);
   out_relation->source_ordinal = source_to_intermediate->source_ordinal;
   out_relation->source_operand_index = LOOM_LOW_PLACEMENT_SOURCE_OPERAND_NONE;
   out_relation->source_unit_offset =

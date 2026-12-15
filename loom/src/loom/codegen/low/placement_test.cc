@@ -109,7 +109,7 @@ TEST(LowPlacementTest, ComposedRelationHasNoDirectSourceOperand) {
             LOOM_LOW_PLACEMENT_SOURCE_OPERAND_NONE);
 }
 
-TEST(LowPlacementTest, StorageCompositionDoesNotImplyBitIdentity) {
+TEST(LowPlacementTest, StorageCompositionDropsWholeEdgeFacts) {
   loom_low_placement_relation_t write = {
       .result_ordinal = 1,
       .source_ordinal = 0,
@@ -124,15 +124,20 @@ TEST(LowPlacementTest, StorageCompositionDoesNotImplyBitIdentity) {
       .source_ordinal = 1,
       .unit_count = 2,
       .cause = LOOM_LOW_PLACEMENT_CAUSE_LOW_BRANCH,
-      .flags = LOOM_LOW_PLACEMENT_RELATION_FLAG_CAN_ALIAS_STORAGE |
-               LOOM_LOW_PLACEMENT_RELATION_FLAG_IDENTITY_EDGE,
   };
 
-  loom_low_placement_relation_t composed = {};
-  ASSERT_TRUE(loom_low_placement_relation_compose(&write, &edge, &composed));
-  EXPECT_EQ(composed.source_ordinal, 0u);
-  EXPECT_EQ(composed.result_ordinal, 2u);
-  EXPECT_EQ(composed.flags, LOOM_LOW_PLACEMENT_RELATION_FLAG_CAN_ALIAS_STORAGE);
+  for (auto flag : {LOOM_LOW_PLACEMENT_RELATION_FLAG_IDENTITY_EDGE,
+                    LOOM_LOW_PLACEMENT_RELATION_FLAG_DECOMPOSE_SOURCE,
+                    LOOM_LOW_PLACEMENT_RELATION_FLAG_SHARED_INPUT,
+                    LOOM_LOW_PLACEMENT_RELATION_FLAG_LOOP_UPDATE}) {
+    edge.flags = LOOM_LOW_PLACEMENT_RELATION_FLAG_CAN_ALIAS_STORAGE | flag;
+    loom_low_placement_relation_t composed = {};
+    ASSERT_TRUE(loom_low_placement_relation_compose(&write, &edge, &composed));
+    EXPECT_EQ(composed.source_ordinal, 0u);
+    EXPECT_EQ(composed.result_ordinal, 2u);
+    EXPECT_EQ(composed.flags,
+              LOOM_LOW_PLACEMENT_RELATION_FLAG_CAN_ALIAS_STORAGE);
+  }
 }
 
 }  // namespace

@@ -361,6 +361,17 @@ enum loom_low_storage_lease_flag_bits_e {
   LOOM_LOW_STORAGE_LEASE_FLAG_MAY_CARRY_ACROSS_BOUNDARY = 1u << 2,
   // The allocator may opportunistically release the lease to reduce pressure.
   LOOM_LOW_STORAGE_LEASE_FLAG_RELEASE_FOR_PRESSURE = 1u << 3,
+  // The progress counter retires marked events in the same release class
+  // and group in issue order. Waiting for one can leave later events pending.
+  // This guides placement and grants no permission to reuse storage.
+  LOOM_LOW_STORAGE_LEASE_FLAG_ORDERED = 1u << 4,
+  // Complete set of declared storage lease flags.
+  LOOM_LOW_STORAGE_LEASE_FLAG_ALL =
+      LOOM_LOW_STORAGE_LEASE_FLAG_STARTS_AT_ISSUE |
+      LOOM_LOW_STORAGE_LEASE_FLAG_RELEASE_BEFORE_BOUNDARY |
+      LOOM_LOW_STORAGE_LEASE_FLAG_MAY_CARRY_ACROSS_BOUNDARY |
+      LOOM_LOW_STORAGE_LEASE_FLAG_RELEASE_FOR_PRESSURE |
+      LOOM_LOW_STORAGE_LEASE_FLAG_ORDERED,
 };
 typedef uint16_t loom_low_storage_lease_flags_t;
 
