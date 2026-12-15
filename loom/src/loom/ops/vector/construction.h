@@ -95,6 +95,13 @@ iree_status_t loom_vector_insert_combine_elements(loom_op_t* op,
 iree_status_t loom_vector_literal_insert_chain_to_elements_rewrite_op(
     loom_op_t* construction_op, loom_rewriter_t* rewriter, bool* out_rewritten);
 
+// Returns the most frequent SSA value in nonempty |elements|. Splatting it
+// minimizes the number of lane replacements needed to build the vector.
+// Ties favor lane zero, then the lowest value ID. |scratch| holds at least
+// elements.count IDs and need not be initialized.
+loom_value_id_t loom_vector_from_elements_splat_seed(
+    loom_value_slice_t elements, loom_value_id_t* scratch);
+
 // Forwards the sole result to an existing value and erases the construction.
 iree_status_t loom_vector_replace_single_result_with_value(
     loom_op_t* op, loom_rewriter_t* rewriter, loom_value_id_t replacement);

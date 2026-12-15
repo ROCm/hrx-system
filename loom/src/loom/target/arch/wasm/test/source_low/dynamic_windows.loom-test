@@ -318,30 +318,30 @@ func.def @from_elements_packet_window(%offset0: index, %v0: i32, %v1: i32, %v2: 
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @from_elements_packet_window(%offset: reg<wasm.i32>, %v0: reg<wasm.i32>, %v1: reg<wasm.i32>, %v2: reg<wasm.i32>, %v3: reg<wasm.i32>, %v4: reg<wasm.i32>, %v5: reg<wasm.i32>, %v6: reg<wasm.i32>, %v7: reg<wasm.i32>, %v8: reg<wasm.i32>, %v9: reg<wasm.i32>, %v10: reg<wasm.i32>, %v11: reg<wasm.i32>, %v12: reg<wasm.i32>, %v13: reg<wasm.i32>, %v14: reg<wasm.i32>, %v15: reg<wasm.i32>) -> (reg<wasm.v128>) asm {
-  %68 = i32x4.splat %v0
-  %69 = i32x4.replace_lane %68, %v1, 1
-  %70 = i32x4.replace_lane %69, %v2, 2
-  %71 = i32x4.replace_lane %70, %v3, 3
-  %72 = i32x4.splat %v4
-  %73 = i32x4.replace_lane %72, %v5, 1
-  %74 = i32x4.replace_lane %73, %v6, 2
-  %75 = i32x4.replace_lane %74, %v7, 3
-  %76 = i32.const 4
-  %77 = i32.eq %offset, %76
-  %78 = v128.select %75, %71, %77
-  %79 = i32x4.splat %v8
-  %80 = i32x4.replace_lane %79, %v9, 1
-  %81 = i32x4.replace_lane %80, %v10, 2
-  %82 = i32x4.replace_lane %81, %v11, 3
-  %83 = i32.const 8
-  %84 = i32.eq %offset, %83
-  %85 = v128.select %82, %78, %84
-  %86 = i32x4.splat %v12
-  %87 = i32x4.replace_lane %86, %v13, 1
-  %88 = i32x4.replace_lane %87, %v14, 2
-  %89 = i32x4.replace_lane %88, %v15, 3
-  %90 = i32.const 12
-  %91 = i32.eq %offset, %90
-  %window = v128.select %89, %85, %91
+  %52 = i32x4.splat %v0
+  %53 = i32x4.replace_lane %52, %v1, 1
+  %54 = i32x4.replace_lane %53, %v2, 2
+  %55 = i32x4.replace_lane %54, %v3, 3
+  %56 = i32x4.splat %v4
+  %57 = i32x4.replace_lane %56, %v5, 1
+  %58 = i32x4.replace_lane %57, %v6, 2
+  %59 = i32x4.replace_lane %58, %v7, 3
+  %60 = i32.const 4
+  %61 = i32.eq %offset, %60
+  %62 = v128.select %59, %55, %61
+  %63 = i32x4.splat %v8
+  %64 = i32x4.replace_lane %63, %v9, 1
+  %65 = i32x4.replace_lane %64, %v10, 2
+  %66 = i32x4.replace_lane %65, %v11, 3
+  %67 = i32.const 8
+  %68 = i32.eq %offset, %67
+  %69 = v128.select %66, %62, %68
+  %70 = i32x4.splat %v12
+  %71 = i32x4.replace_lane %70, %v13, 1
+  %72 = i32x4.replace_lane %71, %v14, 2
+  %73 = i32x4.replace_lane %72, %v15, 3
+  %74 = i32.const 12
+  %75 = i32.eq %offset, %74
+  %window = v128.select %73, %69, %75
   return %window
 }

@@ -14,6 +14,7 @@
 #include "loom/ops/low/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/ops/vector/construction.h"
 #include "loom/ops/vector/interleave.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/target/arch/wasm/descriptors/descriptors.h"
@@ -544,21 +545,6 @@ static bool loom_wasm_from_elements_plan_from_op(
     return false;
   }
 
-  // The generated scalar-to-vector rules already produce the optimal chain
-  // for rank-one integer partials and exact physical vectors. Keep those on
-  // the ordinary descriptor path; this plan owns tuple carriers, logical
-  // shapes, address vectors, and partial floating-point/predicate vectors.
-  if (loom_type_rank(result_type) == 1 && carrier.packet_count == 1) {
-    const loom_scalar_type_t element_type = loom_type_element_type(result_type);
-    if (loom_scalar_type_set_contains(LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD,
-                                      element_type) ||
-        (loom_scalar_type_set_contains(LOOM_SCALAR_TYPE_SET_FLOAT,
-                                       element_type) &&
-         (uint64_t)loom_type_dim_static_size_at(result_type, 0) ==
-             descriptors.lane_count)) {
-      return false;
-    }
-  }
   out_plan->result_carrier = carrier;
   out_plan->descriptors = descriptors;
   out_plan->normalize_predicate_lanes =
@@ -1408,8 +1394,16 @@ static iree_status_t loom_wasm_emit_from_elements(
                           elements.count - element_start);
     IREE_ASSERT_GT(live_lane_count, 0);
 
-    loom_value_id_t scalar =
-        loom_low_lower_lookup_value(context, elements.values[element_start]);
+    // Choose a seed per physical register so partial packets and tuples
+    // need only one replacement for each live lane that differs from it.
+    const loom_value_slice_t lanes = {
+        .values = elements.values + element_start,
+        .count = live_lane_count,
+    };
+    loom_value_id_t scratch[LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT];
+    const loom_value_id_t seed =
+        loom_vector_from_elements_splat_seed(lanes, scratch);
+    loom_value_id_t scalar = loom_low_lower_lookup_value(context, seed);
     if (plan->normalize_predicate_lanes) {
       IREE_RETURN_IF_ERROR(loom_wasm_emit_predicate_lane_mask(
           context, source_op, predicate_zero, scalar,
@@ -1423,9 +1417,11 @@ static iree_status_t loom_wasm_emit_from_elements(
         &low_op));
     packets[packet] = loom_value_slice_get(loom_low_op_results(low_op), 0);
 
-    for (uint8_t lane = 1; lane < live_lane_count; ++lane) {
-      scalar = loom_low_lower_lookup_value(
-          context, elements.values[element_start + lane]);
+    for (uint8_t lane = 0; lane < lanes.count; ++lane) {
+      if (lanes.values[lane] == seed) {
+        continue;
+      }
+      scalar = loom_low_lower_lookup_value(context, lanes.values[lane]);
       if (plan->normalize_predicate_lanes) {
         IREE_RETURN_IF_ERROR(loom_wasm_emit_predicate_lane_mask(
             context, source_op, predicate_zero, scalar,

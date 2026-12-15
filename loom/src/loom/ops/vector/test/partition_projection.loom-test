@@ -88,3 +88,47 @@ func.def @empty_terminal_slice(%head: vector<4xi32>, %tail: vector<2xi32>) -> (v
   %empty = vector.empty : vector<0xi32>
   func.return %empty : vector<0xi32>
 }
+
+// ====
+
+// A packet of an irregular constructor can select the original values even
+// when the full vector has no register representation.
+func.def @constructor_packets(%a: i32, %b: i32, %c: i32, %d: i32, %e: i32, %f: i32, %g: i32) -> (vector<4xi32>, vector<2xi32>, vector<1xi32>) {
+  %words = vector.from_elements %g, %f, %e, %d, %c, %b, %a : vector<7xi32>
+  %head = vector.slice %words[0] : vector<7xi32> -> vector<4xi32>
+  %pair = vector.slice %words[4] : vector<7xi32> -> vector<2xi32>
+  %last = vector.slice %words[6] : vector<7xi32> -> vector<1xi32>
+  func.return %head, %pair, %last : vector<4xi32>, vector<2xi32>, vector<1xi32>
+}
+
+// ----
+func.def @constructor_packets(%a: i32, %b: i32, %c: i32, %d: i32, %e: i32, %f: i32, %g: i32) -> (vector<4xi32>, vector<2xi32>, vector<1xi32>) {
+  %head = vector.from_elements %g, %f, %e, %d : vector<4xi32>
+  %pair = vector.from_elements %c, %b : vector<2xi32>
+  %last = vector.splat %a : vector<1xi32>
+  func.return %head, %pair, %last : vector<4xi32>, vector<2xi32>, vector<1xi32>
+}
+
+// ====
+
+// A full row is contiguous. A column and a runtime origin still need slices.
+func.def @literal_windows(%i: index) -> (vector<1x2xi32>, vector<2x1xi32>, vector<2xf32>, vector<2xf32>) {
+  %words = vector.constanti [1, 2, 3, 4, 5, 6] : vector<3x2xi32>
+  %row = vector.slice %words[1, 0] : vector<3x2xi32> -> vector<1x2xi32>
+  %column = vector.slice %words[0, 1] : vector<3x2xi32> -> vector<2x1xi32>
+  %values = vector.constantf [1.0, -0.0, 2.0, 3.0] : vector<4xf32>
+  %middle = vector.slice %values[1] : vector<4xf32> -> vector<2xf32>
+  %dynamic = vector.slice %values[%i] : vector<4xf32> -> vector<2xf32>
+  func.return %row, %column, %middle, %dynamic : vector<1x2xi32>, vector<2x1xi32>, vector<2xf32>, vector<2xf32>
+}
+
+// ----
+func.def @literal_windows(%i: index) -> (vector<1x2xi32>, vector<2x1xi32>, vector<2xf32>, vector<2xf32>) {
+  %words = vector.constanti [1, 2, 3, 4, 5, 6] : vector<3x2xi32>
+  %row = vector.constanti [3, 4] : vector<1x2xi32>
+  %column = vector.slice %words[0, 1] : vector<3x2xi32> -> vector<2x1xi32>
+  %values = vector.constantf [1.0, -0.0, 2.0, 3.0] : vector<4xf32>
+  %middle = vector.constantf [-0.0, 2.0] : vector<2xf32>
+  %dynamic = vector.slice %values[%i] : vector<4xf32> -> vector<2xf32>
+  func.return %row, %column, %middle, %dynamic : vector<1x2xi32>, vector<2x1xi32>, vector<2xf32>, vector<2xf32>
+}
