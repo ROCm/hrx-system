@@ -16,6 +16,7 @@
 #include "loom/codegen/low/allocation/active_capacity.h"
 #include "loom/codegen/low/allocation/assignment.h"
 #include "loom/codegen/low/allocation/assignment_map.h"
+#include "loom/codegen/low/allocation/concat_affinity.h"
 #include "loom/codegen/low/allocation/interval_order.h"
 #include "loom/codegen/low/allocation/physical_domains.h"
 #include "loom/codegen/low/allocation/spill_plan.h"
@@ -35,7 +36,6 @@ extern "C" {
 #endif
 
 struct loom_low_schedule_table_t;
-struct loom_low_allocation_concat_affinity_t;
 
 // Concrete-location ordering used for one whole-function assignment attempt.
 typedef enum loom_low_allocation_search_strategy_e {
@@ -79,6 +79,8 @@ typedef struct loom_low_allocation_spill_analysis_t {
 typedef struct loom_low_allocation_interval_plan_t {
   // Acquisition chronology over the original liveness intervals.
   loom_low_allocation_interval_order_t order;
+  // Borrowed concat preferences whose early reservations the bound includes.
+  const loom_low_allocation_concat_affinity_t* concat_affinity;
   // Bounds each trial's active set before any private end-point refinements.
   loom_low_allocation_active_capacity_t active_capacity;
 } loom_low_allocation_interval_plan_t;
@@ -90,6 +92,7 @@ iree_status_t loom_low_allocation_interval_plan_build(
     const loom_liveness_analysis_t* liveness,
     const loom_low_allocation_unit_liveness_t* unit_liveness,
     const loom_low_placement_table_t* placement,
+    const loom_low_allocation_concat_affinity_t* concat_affinity,
     const uint16_t* forwarded_argument_numbers, iree_arena_allocator_t* arena,
     loom_low_allocation_interval_plan_t* out_plan);
 
@@ -117,8 +120,6 @@ typedef struct loom_low_allocation_interval_assignment_context_t {
   const loom_low_placement_table_t* placement;
   // Bound instruction preferences owned by the enclosing allocation pass.
   const loom_low_placement_preference_index_t* preferences;
-  // Unique concat-chain spans retained after optional alias refinement.
-  const struct loom_low_allocation_concat_affinity_t* concat_affinity;
   // Physical candidate preferences built from the original liveness,
   // placement, budgets, and reservations; shared across assignment strategies.
   const loom_low_allocation_physical_domains_t* physical_domains;

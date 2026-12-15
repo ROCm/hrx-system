@@ -112,7 +112,8 @@ class LowAllocationIntervalAssignmentTest : public ::testing::Test {
       const loom_low_placement_table_t& placement) {
     loom_low_allocation_interval_plan_t plan = {};
     IREE_CHECK_OK(loom_low_allocation_interval_plan_build(
-        target.descriptor_set, &liveness, &unit_liveness, &placement, nullptr,
+        target.descriptor_set, &liveness, &unit_liveness, &placement,
+        /*concat_affinity=*/nullptr, /*forwarded_argument_numbers=*/nullptr,
         &decision_arena_, &plan));
     return plan;
   }

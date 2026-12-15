@@ -56,8 +56,6 @@ typedef struct loom_low_allocation_build_state_t {
   loom_low_placement_table_t placement;
   // Allocation-only instruction preferences shared by assignment attempts.
   loom_low_placement_preference_index_t preferences;
-  // Unique concat-chain preferences shared by assignment attempts.
-  loom_low_allocation_concat_affinity_t* concat_affinity;
   // Immutable physical candidate preferences shared by assignment attempts.
   loom_low_allocation_physical_domains_t physical_domains;
   // Mutable per-allocation-unit live end points.
@@ -172,7 +170,6 @@ loom_low_allocation_make_interval_assignment_context(
       .schedule = state->options->schedule,
       .placement = &state->placement,
       .preferences = &state->preferences,
-      .concat_affinity = state->concat_affinity,
       .physical_domains = &state->physical_domains,
       .target_constraints = target_constraints,
       .entry_locations = state->options->entry_locations,
@@ -1010,10 +1007,11 @@ static iree_status_t loom_low_allocate_function_impl(
     status = loom_low_allocation_refine_destructive_reuse(
         &state.unit_liveness, &state.liveness, &state.placement, arena);
   }
+  loom_low_allocation_concat_affinity_t* concat_affinity = NULL;
   if (iree_status_is_ok(status) && state.target_constraints.error_count == 0) {
     status = loom_low_allocation_concat_affinity_build(
         state.target.descriptor_set, &state.placement, &state.liveness,
-        &state.unit_liveness, &decision_arena, &state.concat_affinity);
+        &state.unit_liveness, &decision_arena, &concat_affinity);
   }
   if (iree_status_is_ok(status) && state.target_constraints.error_count == 0 &&
       (options->storage_leases.record_count != 0 ||
@@ -1059,8 +1057,9 @@ static iree_status_t loom_low_allocate_function_impl(
   if (iree_status_is_ok(status) && state.target_constraints.error_count == 0) {
     status = loom_low_allocation_interval_plan_build(
         state.target.descriptor_set, &state.liveness, &state.unit_liveness,
-        &state.placement, state.preferences.forwarded_argument_numbers,
-        &decision_arena, &state.interval_plan);
+        &state.placement, concat_affinity,
+        state.preferences.forwarded_argument_numbers, &decision_arena,
+        &state.interval_plan);
   }
   const iree_arena_checkpoint_t interval_assignment_checkpoint =
       iree_arena_checkpoint_save(arena);
