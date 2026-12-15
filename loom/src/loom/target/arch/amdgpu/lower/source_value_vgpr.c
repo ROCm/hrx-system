@@ -87,7 +87,7 @@ static bool loom_amdgpu_source_memory_access_prefers_vgpr(
     const loom_amdgpu_memory_cache_plan_t cache =
         loom_amdgpu_memory_cache_policy_resolve(analysis->descriptor_set,
                                                 &plan);
-    if (cache.action == LOOM_AMDGPU_MEMORY_CACHE_ENCODED) {
+    if (!loom_amdgpu_memory_cache_allows_scalar_load(cache)) {
       return true;
     }
   }

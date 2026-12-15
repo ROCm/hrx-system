@@ -497,8 +497,8 @@ iree_status_t loom_amdgpu_record_memory_cache_policy_diagnostic(
       loom_param_string(
           loom_cache_temporal_name(source->cache_policy.cache_temporal)),
       loom_param_string(
-          loom_amdgpu_memory_cache_decision_key(descriptor_set, cache.action)),
-      loom_param_string(loom_amdgpu_memory_cache_action_name(cache.action)),
+          loom_amdgpu_memory_cache_decision_key(descriptor_set, cache.effect)),
+      loom_param_string(loom_amdgpu_memory_cache_action_name(cache.effect)),
       loom_param_string(
           loom_amdgpu_memory_cache_policy_encoding_key(descriptor_set)),
       loom_param_bool(has_scope),
@@ -507,6 +507,10 @@ iree_status_t loom_amdgpu_record_memory_cache_policy_diagnostic(
       loom_param_i64(cache.th),
       loom_param_bool(has_nt),
       loom_param_i64(has_nt),
+      loom_param_bool(iree_any_bit_set(
+          cache.flags, LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_SLC)),
+      loom_param_bool(iree_any_bit_set(
+          cache.flags, LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_DLC)),
   };
   const loom_diagnostic_emission_t emission = {
       .op = op,

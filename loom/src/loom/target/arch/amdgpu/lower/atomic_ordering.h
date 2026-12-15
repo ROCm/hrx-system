@@ -11,7 +11,6 @@
 #ifndef LOOM_TARGET_ARCH_AMDGPU_LOWER_ATOMIC_ORDERING_H_
 #define LOOM_TARGET_ARCH_AMDGPU_LOWER_ATOMIC_ORDERING_H_
 
-#include "loom/target/arch/amdgpu/lower/memory_coherence.h"
 #include "loom/target/arch/amdgpu/lower/plan.h"
 
 #ifdef __cplusplus
@@ -58,12 +57,6 @@ bool loom_amdgpu_atomic_scope_supported(
 
 // Queries target support for the update's success and failure ordering.
 bool loom_amdgpu_atomic_orderings_supported(
-    const loom_low_descriptor_set_t* descriptor_set,
-    const loom_low_source_memory_access_plan_t* source);
-
-// Selects the atomic packet's single coherence field from the source scope.
-// An empty name indicates that the descriptor needs no coherence attribute.
-loom_amdgpu_memory_coherence_attr_t loom_amdgpu_atomic_select_packet_attr(
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_low_source_memory_access_plan_t* source);
 

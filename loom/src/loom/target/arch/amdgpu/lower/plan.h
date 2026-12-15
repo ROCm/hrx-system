@@ -28,6 +28,7 @@
 #include "loom/target/arch/amdgpu/lower/compare.h"
 #include "loom/target/arch/amdgpu/lower/kinds.h"
 #include "loom/target/arch/amdgpu/lower/mask.h"
+#include "loom/target/arch/amdgpu/lower/memory_coherence.h"
 #include "loom/target/arch/amdgpu/lower/table.h"
 #include "loom/target/arch/amdgpu/matrix/contract.h"
 #include "loom/target/arch/amdgpu/planning/wait_counters.h"
@@ -1026,39 +1027,27 @@ typedef struct loom_amdgpu_memory_dynamic_term_plan_t {
   uint64_t operand_forms;
 } loom_amdgpu_memory_dynamic_term_plan_t;
 
-// One effective cache decision for the entire source access. Packet splitting
-// and address realization copy it together with the access geometry.
-typedef uint8_t loom_amdgpu_memory_cache_action_t;
-enum loom_amdgpu_memory_cache_action_e {
-  // No explicit preference or visibility obligation.
-  LOOM_AMDGPU_MEMORY_CACHE_NONE = 0,
-  // The ordinary packet already implements the requested policy.
-  LOOM_AMDGPU_MEMORY_CACHE_DEFAULT,
-  // The access cannot express this scope and temporal hint together.
-  LOOM_AMDGPU_MEMORY_CACHE_DROPPED,
-  // Advisory fields change the ordinary packet.
-  LOOM_AMDGPU_MEMORY_CACHE_ENCODED,
-  // A prior acquisition or an atomic load requires a scoped observation.
-  LOOM_AMDGPU_MEMORY_CACHE_COHERENT_LOAD,
-  // An atomic store requires scoped publication.
-  LOOM_AMDGPU_MEMORY_CACHE_COHERENT_STORE,
-};
-
+// The low four bits name the physical coherence fields. SCOPE is shared
+// with the locality preference on targets that encode both scope and TH.
 typedef uint8_t loom_amdgpu_memory_cache_policy_attr_flags_t;
 enum loom_amdgpu_memory_cache_policy_attr_bits_e {
-  LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_SCOPE = 1u << 0,
-  LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_TH = 1u << 1,
-  LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_NT = 1u << 2,
+  LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_SCOPE =
+      LOOM_AMDGPU_MEMORY_COHERENCE_ATTR_SCOPE,
+  LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_TH = 1u << 4,
+  LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_NT = 1u << 5,
+  LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_SLC = 1u << 6,
+  LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_DLC = 1u << 7,
 };
 
+// Packet splitting and address realization preserve one decision per access.
 typedef struct loom_amdgpu_memory_cache_plan_t {
-  // Effective packet action, independent of whether diagnostics are enabled.
-  loom_amdgpu_memory_cache_action_t action;
-  // Advisory descriptor fields, empty for defaults and coherent accesses.
+  // How the selected packet implements the optional source preference.
+  loom_cache_policy_effect_t effect;
+  // Physical fields, including mandatory visibility and publication.
   loom_amdgpu_memory_cache_policy_attr_flags_t flags;
   // Hardware scope for a scoped observation, publication, or SCOPE field.
   uint8_t scope;
-  // Encoded temporal hint when the packet has a TH field.
+  // Value of TH, including return control on a streaming update.
   uint8_t th;
 } loom_amdgpu_memory_cache_plan_t;
 
@@ -1670,13 +1659,8 @@ typedef struct loom_amdgpu_atomic_plan_t {
   uint8_t vaddr_realization_mask;
   // Descriptor row selected for the active descriptor set.
   loom_low_lower_resolved_descriptor_t descriptor;
-  // Scope encoding emitted on the atomic; return control is descriptor-owned.
-  struct {
-    // Interned SC1 or SCOPE name, or invalid when no coherence field is needed.
-    loom_string_id_t name_id;
-    // Immediate value for the selected coherence field.
-    uint32_t value;
-  } coherence_attr;
+  // Effective packet fields, independent of pre- and post-ordering.
+  loom_amdgpu_memory_cache_plan_t cache;
   // Explicit packets required to implement source atomic ordering.
   loom_amdgpu_atomic_ordering_plan_t ordering;
 } loom_amdgpu_atomic_plan_t;

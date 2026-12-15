@@ -275,6 +275,24 @@ part refers to the near cache and the second to the outer cache. For example,
 `regular_non_temporal` asks for ordinary caching nearby and low retention
 farther away.
 
+On GFX11, a device-scoped load or store can express both parts separately.
+For a weight tile used once per workgroup, consider which data other
+workgroups will read again.
+
+| Expected reuse | `cache_temporal` | Vector instruction fields |
+| --- | --- | --- |
+| Little reuse at either level | `non_temporal` | `slc dlc` |
+| Little local reuse, possible reuse in the outer cache | `non_temporal_regular` | `slc` |
+| Ordinary local reuse, little reuse in the outer cache | `regular_non_temporal` | `dlc` |
+
+Here `slc` requests streaming through the graphics caches and `dlc` asks
+for low retention in the optional memory-attached cache. A uniform load
+can carry `dlc` on a scalar instruction. Requesting `slc` requires a vector
+instruction and can change register pressure. CDNA2 has a single streaming
+control (`slc`), as do CDNA3 and CDNA4 (`nt`). They can express the first
+row and leave split preferences unencoded. GFX12 uses scoped temporal
+hints and can carry the first row on a scalar or vector load.
+
 The pair is advisory. A non-temporal load promises neither cache bypass nor a
 speedup. A target may use its ordinary instruction if that already implements
 the preference or if the access has no matching controls. A uniform load can

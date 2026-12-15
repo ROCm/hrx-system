@@ -256,14 +256,7 @@ AMDGPU_MEMORY_ORDERING_MODELS = (
     AMDGPU_MEMORY_ORDERING_MODEL_CDNA2,
 )
 
-AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTR_SCOPE = "scope"
-AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTR_TH = "th"
-AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTR_NT = "nt"
-AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTRS = (
-    AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTR_SCOPE,
-    AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTR_TH,
-    AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTR_NT,
-)
+AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTRS = ("scope", "th", "nt", "slc", "dlc")
 
 AMDGPU_PROCESSOR_SCHEDULING_VALU_TRANS_USE_DEPCTR = 1 << 0
 AMDGPU_PROCESSOR_SCHEDULING_VALU_TRANS_USE_WAIT_STATES = 1 << 1
@@ -466,7 +459,8 @@ class AmdgpuVectorMemoryCachePolicyEncodingInfo:
     selected_key: str
     # Each scope admits its own set of temporal hints. Unlisted scopes drop all.
     temporals_by_scope: tuple[tuple[str, tuple[str, ...]], ...]
-    attrs: tuple[str, ...] = ()
+    # Descriptor fields for each supported temporal, empty for ordinary access.
+    attrs_by_temporal: tuple[tuple[str, tuple[str, ...]], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1054,18 +1048,33 @@ def _gfx12_cache_temporals(scope: str) -> tuple[str, ...]:
     )
 
 
+def _device_cache_policy(
+    encoding: str, **fields: tuple[str, ...]
+) -> AmdgpuVectorMemoryCachePolicyEncodingInfo:
+    # These encodings have independent one-bit hints and no advisory scope.
+    # GLC and SC bits belong to coherence and atomic return control.
+    return AmdgpuVectorMemoryCachePolicyEncodingInfo(
+        encoding=encoding,
+        selected_key=f"memory_cache_policy.{encoding}",
+        temporals_by_scope=(("device", ("regular", *fields)),),
+        attrs_by_temporal=(("regular", ()), *fields.items()),
+    )
+
+
 AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_INFOS: tuple[
     AmdgpuVectorMemoryCachePolicyEncodingInfo, ...
 ] = (
-    AmdgpuVectorMemoryCachePolicyEncodingInfo(
-        encoding=AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_CDNA2_GLC_SLC,
-        selected_key="memory_cache_policy.cdna2_glc_slc",
-        temporals_by_scope=(("device", ("regular",)),),
+    _device_cache_policy(
+        AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_CDNA2_GLC_SLC,
+        non_temporal=("slc",),
     ),
-    AmdgpuVectorMemoryCachePolicyEncodingInfo(
-        encoding=AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX11_GLC_SLC_DLC,
-        selected_key="memory_cache_policy.gfx11_glc_slc_dlc",
-        temporals_by_scope=(("device", ("regular",)),),
+    # RDNA3 and RDNA3.5 ISA §4.1.1. SLC streams the graphics caches and DLC
+    # requests low retention in the optional memory-attached last-level cache.
+    _device_cache_policy(
+        AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX11_GLC_SLC_DLC,
+        non_temporal=("slc", "dlc"),
+        non_temporal_regular=("slc",),
+        regular_non_temporal=("dlc",),
     ),
     AmdgpuVectorMemoryCachePolicyEncodingInfo(
         encoding=AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX12_NV_SCOPE_TH,
@@ -1074,16 +1083,13 @@ AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_INFOS: tuple[
             (scope, _gfx12_cache_temporals(scope))
             for scope in AMDGPU_CACHE_SCOPE_KEYWORDS
         ),
-        attrs=(
-            AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTR_SCOPE,
-            AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTR_TH,
+        attrs_by_temporal=tuple(
+            (name, ("scope", "th")) for name in AMDGPU_CACHE_TEMPORAL_KEYWORDS
         ),
     ),
-    AmdgpuVectorMemoryCachePolicyEncodingInfo(
-        encoding=AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX950_NT_SC0_SC1,
-        selected_key="memory_cache_policy.gfx950_nt_sc0_sc1",
-        temporals_by_scope=(("device", ("regular", "non_temporal")),),
-        attrs=(AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTR_NT,),
+    _device_cache_policy(
+        AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX950_NT_SC0_SC1,
+        non_temporal=("nt",),
     ),
 )
 

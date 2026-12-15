@@ -92,8 +92,6 @@ typedef struct loom_amdgpu_atomic_selection_t {
   loom_amdgpu_descriptor_ref_t descriptor_ref;
   // Mixed-bank realizations that fit u32 VADDR and eliminate dynamic SOFFSET.
   uint8_t vaddr_realization_mask;
-  // Selected coherence field before module-local name interning.
-  loom_amdgpu_memory_coherence_attr_t coherence_attr;
   // Explicit packets required to implement source atomic ordering.
   loom_amdgpu_atomic_ordering_selection_t ordering;
 } loom_amdgpu_atomic_selection_t;
@@ -897,8 +895,6 @@ static bool loom_amdgpu_atomic_select(
        ++i) {
     out_selection->dynamic_term_kinds[i] = memory_access.dynamic_term_kinds[i];
   }
-  out_selection->coherence_attr = loom_amdgpu_atomic_select_packet_attr(
-      descriptor_set, &out_selection->source);
   if (!loom_amdgpu_atomic_select_ordering(
           descriptor_set, &out_selection->source, out_selection->operation_kind,
           &out_selection->ordering)) {
@@ -922,11 +918,8 @@ static iree_status_t loom_amdgpu_atomic_resolve_selection(
       .immediate_offset = selection->immediate_offset,
       .scalar_byte_offset = selection->scalar_byte_offset,
       .vaddr_realization_mask = selection->vaddr_realization_mask,
-      .coherence_attr =
-          {
-              .name_id = LOOM_STRING_ID_INVALID,
-              .value = selection->coherence_attr.value,
-          },
+      .cache = loom_amdgpu_memory_cache_policy_resolve(
+          loom_low_lower_context_descriptor_set(context), &selection->source),
   };
   for (iree_host_size_t i = 0; i < LOOM_LOW_SOURCE_MEMORY_DYNAMIC_TERM_CAPACITY;
        ++i) {
@@ -936,11 +929,6 @@ static iree_status_t loom_amdgpu_atomic_resolve_selection(
       context, &out_plan->source, &out_plan->dynamic_term_plans));
   IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref(
       context, selection->descriptor_ref, &out_plan->descriptor));
-  if (!iree_string_view_is_empty(selection->coherence_attr.name)) {
-    IREE_RETURN_IF_ERROR(loom_amdgpu_intern(context,
-                                            selection->coherence_attr.name,
-                                            &out_plan->coherence_attr.name_id));
-  }
   return loom_amdgpu_atomic_resolve_ordering_selection(
       context, &selection->ordering, &out_plan->ordering);
 }
@@ -1124,12 +1112,8 @@ iree_status_t loom_amdgpu_select_atomic_plan(
   }
   IREE_RETURN_IF_ERROR(
       loom_amdgpu_atomic_resolve_selection(context, &selection, out_plan));
-  // RMW cache controls belong to the atomic operation and its return mode.
-  const loom_amdgpu_memory_cache_plan_t cache = {
-      .action = LOOM_AMDGPU_MEMORY_CACHE_DROPPED,
-  };
   IREE_RETURN_IF_ERROR(loom_amdgpu_record_memory_cache_policy_diagnostic(
-      context, source_op, &out_plan->source, cache));
+      context, source_op, &out_plan->source, out_plan->cache));
   IREE_RETURN_IF_ERROR(loom_amdgpu_plan_atomic_constant_payloads(
       context, &atomic_source, &out_plan->constant_payloads));
   if (out_plan->source.memory_space == LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL &&
@@ -1268,18 +1252,13 @@ iree_status_t loom_amdgpu_lower_atomic(loom_low_lower_context_t* context,
         context, source_op, &access, &sequence, low_base_addr, &low_vaddr));
   }
 
-  loom_named_attr_t attrs[2] = {0};
+  loom_named_attr_t attrs[3] = {0};
   iree_host_size_t attr_count = 0;
-  // Atomic coherence owns the packet fields independently of cache hints.
   IREE_RETURN_IF_ERROR(loom_amdgpu_append_i64_attr(
       context, IREE_SV("offset"), access.immediate_offset, attrs,
       IREE_ARRAYSIZE(attrs), &attr_count));
-  if (plan->coherence_attr.name_id != LOOM_STRING_ID_INVALID) {
-    attrs[attr_count++] = (loom_named_attr_t){
-        .name_id = plan->coherence_attr.name_id,
-        .value = loom_attr_i64(plan->coherence_attr.value),
-    };
-  }
+  IREE_RETURN_IF_ERROR(loom_amdgpu_append_memory_cache_attrs(
+      context, plan->cache, attrs, IREE_ARRAYSIZE(attrs), &attr_count));
   const loom_named_attr_slice_t packet_attrs =
       loom_make_named_attr_slice(attrs, attr_count);
 

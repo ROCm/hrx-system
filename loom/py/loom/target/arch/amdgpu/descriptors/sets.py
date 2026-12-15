@@ -117,6 +117,7 @@ _RDNA4_VBUFFER_DWORD_WIDTH_OVERLAY_ROWS = (
     (_buffer_store_128_overlay, _buffer_store_128_vaddr_offset_overlay),
 )
 
+_GFX11_ATOMIC_CACHE_IMMEDIATE_FIELDS = ("SLC", "DLC")
 _GFX11_SCALAR_CACHE_FIELDS = (("DLC", 1),)
 _GFX12_SCALAR_CACHE_FIELDS = (("SCOPE", 2), ("TH", 2))
 
@@ -222,6 +223,10 @@ def _cdna_core_overlays(
 ) -> tuple[AmdgpuDescriptorOverlay, ...]:
     cache_fields = (
         _GFX950_VECTOR_CACHE_FIELDS if isa_generation >= 3 else (("GLC", 1), ("SLC", 1))
+    )
+    atomic_return_field = "SC0" if isa_generation >= 3 else "GLC"
+    atomic_cache_fields = tuple(
+        name for name, _ in cache_fields if name != atomic_return_field
     )
     packed8_source_semantics = {2: None, 3: "fnuz", 4: "ocp"}[isa_generation]
     global_load_lds_variants = (
@@ -783,10 +788,10 @@ def _cdna_core_overlays(
             data_field_name="DATA",
             offset_field_name="OFFSET",
             offset_bit_width=13,
-            return_field_name="SC0" if isa_generation >= 3 else "GLC",
+            return_field_name=atomic_return_field,
             return_field_value=1,
             cache_fields=cache_fields,
-            cache_immediate_field_names=("SC1",) if isa_generation >= 3 else ("SLC",),
+            cache_immediate_field_names=atomic_cache_fields,
             saddr_off=_GLOBAL_GFX950_SADDR_OFF,
             xml_has_m0=True,
         ),
@@ -817,10 +822,10 @@ def _cdna_core_overlays(
             offset_field_name="OFFSET",
             offset_bit_width=12,
             offset_signed=False,
-            return_field_name="SC0" if isa_generation >= 3 else "GLC",
+            return_field_name=atomic_return_field,
             return_field_value=1,
             cache_fields=cache_fields,
-            cache_immediate_field_names=("SC1",) if isa_generation >= 3 else ("SLC",),
+            cache_immediate_field_names=atomic_cache_fields,
             implicit_flat_scratch=True,
             xml_has_m0=True,
         ),
@@ -1258,6 +1263,7 @@ def _gfx11_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
             return_field_name="GLC",
             return_field_value=1,
             cache_fields=_GFX9_11_VECTOR_CACHE_FIELDS,
+            cache_immediate_field_names=_GFX11_ATOMIC_CACHE_IMMEDIATE_FIELDS,
         ),
         *_global_memory_overlays(
             instruction_suffixes=_BYTE_MEMORY_INSTRUCTION_SUFFIXES,
@@ -1376,6 +1382,7 @@ def _gfx11_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
             return_field_name="GLC",
             return_field_value=1,
             cache_fields=_GFX9_11_VECTOR_CACHE_FIELDS,
+            cache_immediate_field_names=_GFX11_ATOMIC_CACHE_IMMEDIATE_FIELDS,
             saddr_off=_GLOBAL_SADDR_OFF,
         ),
         _s_mov_b64_shared_base_overlay(encoding_condition="Nothas_lit_0_Nothas_lit_1"),
@@ -1405,6 +1412,7 @@ def _gfx11_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
             return_field_name="GLC",
             return_field_value=1,
             cache_fields=_GFX9_11_VECTOR_CACHE_FIELDS,
+            cache_immediate_field_names=_GFX11_ATOMIC_CACHE_IMMEDIATE_FIELDS,
             implicit_flat_scratch=True,
             fixed_saddr=_predefined("NULL", "OPR_SREG"),
         ),

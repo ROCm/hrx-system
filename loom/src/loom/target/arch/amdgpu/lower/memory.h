@@ -279,10 +279,10 @@ loom_amdgpu_memory_cache_policy_descriptor_encoding(
 
 // Names the effective outcome and its reason for diagnostics and reports.
 iree_string_view_t loom_amdgpu_memory_cache_action_name(
-    loom_amdgpu_memory_cache_action_t action);
+    loom_cache_policy_effect_t effect);
 iree_string_view_t loom_amdgpu_memory_cache_decision_key(
     const loom_low_descriptor_set_t* descriptor_set,
-    loom_amdgpu_memory_cache_action_t action);
+    loom_cache_policy_effect_t effect);
 
 // Returns the stable diagnostic name for a memory space.
 iree_string_view_t loom_amdgpu_memory_space_name(
@@ -310,6 +310,16 @@ loom_cache_policy_resolution_t loom_amdgpu_memory_cache_policy_report(
 loom_amdgpu_memory_cache_plan_t loom_amdgpu_memory_cache_policy_resolve(
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_low_source_memory_access_plan_t* source);
+
+// Scalar loads expose DLC on GFX11 and two-bit TH with SCOPE on GFX12.
+// SLC, NT and independent near/far TH values require a vector instruction.
+static inline bool loom_amdgpu_memory_cache_allows_scalar_load(
+    loom_amdgpu_memory_cache_plan_t cache) {
+  return !iree_any_bit_set(cache.flags,
+                           LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_SLC |
+                               LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_NT) &&
+         cache.th < 4;
+}
 
 // Returns the stable diagnostic constraint key for target-specific
 // memory-access rejection bits.

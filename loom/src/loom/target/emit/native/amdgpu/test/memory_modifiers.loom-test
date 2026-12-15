@@ -38,10 +38,10 @@ amdgpu.target<gfx950> @target
 
 low.func.def schedule(locked) target<amdgpu.cdna4.core>(@target) @atomic_return_flags(%address: reg<amdgpu.vgpr x2>, %offset: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %value: reg<amdgpu.vgpr>, %pair: reg<amdgpu.vgpr x2>, %wide_pair: reg<amdgpu.vgpr x4>) asm {
   %loaded = flat_load_dword %address {nt = 1, sc0 = 1, sc1 = 1} : reg<amdgpu.vgpr>
-  flat_atomic_add %address, %value {sc1 = 1}
+  flat_atomic_add %address, %value {nt = 1, sc1 = 1}
   %old = flat_atomic_add_rtn %address, %value {sc1 = 1} : reg<amdgpu.vgpr>
   global_atomic_add_saddr %offset, %value, %base
-  %global_old = global_atomic_add_rtn_saddr %offset, %value, %base {sc1 = 1} : reg<amdgpu.vgpr>
+  %global_old = global_atomic_add_rtn_saddr %offset, %value, %base {nt = 1, sc1 = 1} : reg<amdgpu.vgpr>
   %compared = global_atomic_cmpswap_rtn_saddr %offset, %pair, %base : reg<amdgpu.vgpr>
   %wide_compared = global_atomic_cmpswap_x2_rtn_saddr %offset, %wide_pair, %base : reg<amdgpu.vgpr x2>
   return
@@ -49,13 +49,13 @@ low.func.def schedule(locked) target<amdgpu.cdna4.core>(@target) @atomic_return_
 // ----
   flat_load_dword v6, v[0:1] offset:0 nt sc0 sc1
   s_waitcnt vmcnt(0) lgkmcnt(0)
-  flat_atomic_add v[0:1], v2 offset:0 sc1
+  flat_atomic_add v[0:1], v2 offset:0 nt sc1
   s_waitcnt vmcnt(0) lgkmcnt(0)
   flat_atomic_add v0, v[0:1], v2 offset:0 sc0 sc1
   s_waitcnt vmcnt(63) lgkmcnt(0)
   global_atomic_add v3, v2, s[0:1] offset:0
   s_waitcnt vmcnt(0) lgkmcnt(15)
-  global_atomic_add v0, v3, v2, s[0:1] offset:0 sc0 sc1
+  global_atomic_add v0, v3, v2, s[0:1] offset:0 nt sc0 sc1
   s_nop 0
   global_atomic_cmpswap v0, v3, v[4:5], s[0:1] offset:0 sc0
   s_nop 0
@@ -70,16 +70,16 @@ low.func.def schedule(locked) target<amdgpu.cdna4.core>(@target) @atomic_return_
 amdgpu.target<gfx1100> @target
 
 low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @buffer_operands(%resource: reg<amdgpu.sgpr x4>, %offset: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr>, %value: reg<amdgpu.vgpr>, %pair: reg<amdgpu.vgpr x2>, %wide_pair: reg<amdgpu.vgpr x4>) asm {
-  buffer_atomic_add_u32 %value, %resource, %offset, %base {offset = 4}
+  buffer_atomic_add_u32 %value, %resource, %offset, %base {offset = 4, slc = 1, dlc = 1}
   %old = buffer_atomic_add_u32_rtn %value, %resource, %offset, %base {offset = 8}
-  %compared = buffer_atomic_cmpswap_b32_rtn %pair, %resource, %offset, %base
+  %compared = buffer_atomic_cmpswap_b32_rtn %pair, %resource, %offset, %base {slc = 1, dlc = 1}
   %wide_compared = buffer_atomic_cmpswap_b64_rtn %wide_pair, %resource, %offset, %base
   return
 }
 // ----
-  buffer_atomic_add_u32 v0, v1, s[0:3], s4 offen offset:4
+  buffer_atomic_add_u32 v0, v1, s[0:3], s4 offen offset:4 slc dlc
   buffer_atomic_add_u32 v0, v1, s[0:3], s4 offen offset:8 glc
-  buffer_atomic_cmpswap_b32 v[2:3], v1, s[0:3], s4 offen offset:0 glc
+  buffer_atomic_cmpswap_b32 v[2:3], v1, s[0:3], s4 offen offset:0 glc slc dlc
   buffer_atomic_cmpswap_b64 v[4:7], v1, s[0:3], s4 offen offset:0 glc
   s_waitcnt_vscnt vscnt(0)
   s_endpgm

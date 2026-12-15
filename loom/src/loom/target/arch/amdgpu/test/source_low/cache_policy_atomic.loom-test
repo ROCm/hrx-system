@@ -1,0 +1,200 @@
+// RUN: emit source-low target=amdgpu:gfx90a output=low
+
+kernel.def @streaming_updates() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%storage: buffer, %output: buffer) {
+  %block = buffer.assume.alignment %storage {minimum_alignment = 64} : buffer
+  %origin = index.constant 0 : offset
+  %word = buffer.view %block[%origin] : buffer -> view<32xi32>
+  %result = buffer.view %output[%origin] : buffer -> view<32xi32>
+  %row = kernel.workitem.id<x> : index
+  %increment = scalar.constant 1 : i32
+  view.atomic.reduce<addi> %increment, %word[%row] {cache_scope = device, cache_temporal = non_temporal, ordering = release, scope = device} : i32, view<32xi32>
+  %old = view.atomic.rmw<addi> %increment, %word[%row] {cache_scope = device, cache_temporal = non_temporal, ordering = acq_rel, scope = device} : i32, view<32xi32> -> i32
+  %prior = view.atomic.cmpxchg %old, %increment, %word[%row] {cache_scope = device, cache_temporal = non_temporal, failure_ordering = acquire, scope = device, success_ordering = acq_rel} : i32, view<32xi32> -> i32
+  view.store %prior, %result[%row] : i32, view<32xi32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.cdna2.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @streaming_updates() asm {
+  %row = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %word = resource<hal_binding> {extent = 128, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %result = resource<hal_binding> {extent = 128, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %16 = v_lshlrev_b32_src0_inline %row, 2
+  s_waitcnt {lgkmcnt = 0}
+  %17 = v_mov_b32 1
+  global_atomic_add_saddr %16, %17, %word {slc = 1}
+  s_waitcnt {lgkmcnt = 0}
+  %old = global_atomic_add_rtn_saddr %16, %17, %word {slc = 1} : reg<amdgpu.vgpr>
+  s_waitcnt {vmcnt = 0}
+  buffer_wbinvl1_vol
+  s_waitcnt {lgkmcnt = 0}
+  %23 = concat(%17, %old) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %prior = global_atomic_cmpswap_rtn_saddr %16, %23, %word {slc = 1} : reg<amdgpu.vgpr>
+  s_waitcnt {vmcnt = 0}
+  buffer_wbinvl1_vol
+  global_store_dword_saddr %16, %prior, %result
+  return
+}
+
+// ====
+
+// RUN: emit source-low target=amdgpu:gfx942 output=low
+
+kernel.def @streaming_updates() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%storage: buffer, %output: buffer) {
+  %block = buffer.assume.alignment %storage {minimum_alignment = 64} : buffer
+  %origin = index.constant 0 : offset
+  %word = buffer.view %block[%origin] : buffer -> view<32xi64>
+  %result = buffer.view %output[%origin] : buffer -> view<32xi64>
+  %row = kernel.workitem.id<x> : index
+  %increment = scalar.constant 1 : i64
+  view.atomic.reduce<addi> %increment, %word[%row] {cache_scope = device, cache_temporal = non_temporal, ordering = release, scope = system} : i64, view<32xi64>
+  %old = view.atomic.rmw<addi> %increment, %word[%row] {cache_scope = device, cache_temporal = non_temporal, ordering = acq_rel, scope = system} : i64, view<32xi64> -> i64
+  %prior = view.atomic.cmpxchg %old, %increment, %word[%row] {cache_scope = device, cache_temporal = non_temporal, failure_ordering = acquire, scope = system, success_ordering = acq_rel} : i64, view<32xi64> -> i64
+  view.store %prior, %result[%row] : i64, view<32xi64>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.cdna3.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @streaming_updates() asm {
+  %row = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %word = resource<hal_binding> {extent = 256, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %result = resource<hal_binding> {extent = 256, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %18 = v_lshlrev_b32_src0_inline %row, 3
+  s_waitcnt {lgkmcnt = 0}
+  buffer_wbl2 {sc0 = 1, sc1 = 1}
+  s_waitcnt {vmcnt = 0}
+  %19 = v_mov_b32 1
+  %20 = v_mov_b32 0
+  %21 = concat(%19, %20) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  global_atomic_add_x2_saddr %18, %21, %word {nt = 1, sc1 = 1}
+  s_waitcnt {lgkmcnt = 0}
+  buffer_wbl2 {sc0 = 1, sc1 = 1}
+  s_waitcnt {vmcnt = 0}
+  %25 = concat(%19, %20) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %old = global_atomic_add_x2_rtn_saddr %18, %25, %word {nt = 1, sc1 = 1} : reg<amdgpu.vgpr x2>
+  s_waitcnt {vmcnt = 0}
+  buffer_inv {sc0 = 1, sc1 = 1}
+  s_waitcnt {lgkmcnt = 0}
+  buffer_wbl2 {sc0 = 1, sc1 = 1}
+  s_waitcnt {vmcnt = 0}
+  %30 = concat(%19, %20) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %31 = concat(%30, %old) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
+  %prior = global_atomic_cmpswap_x2_rtn_saddr %18, %31, %word {nt = 1, sc1 = 1} : reg<amdgpu.vgpr x2>
+  s_waitcnt {vmcnt = 0}
+  buffer_inv {sc0 = 1, sc1 = 1}
+  global_store_dwordx2_saddr %18, %prior, %result
+  return
+}
+
+// ====
+
+// RUN: emit source-low target=amdgpu:gfx1151 output=low
+
+kernel.def @streaming_updates() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%storage: buffer, %output: buffer) {
+  %block = buffer.assume.alignment %storage {minimum_alignment = 64} : buffer
+  %origin = index.constant 0 : offset
+  %word = buffer.view %block[%origin] : buffer -> view<32xi32>
+  %result = buffer.view %output[%origin] : buffer -> view<32xi32>
+  %row = kernel.workitem.id<x> : index
+  %increment = scalar.constant 1 : i32
+  view.atomic.reduce<addi> %increment, %word[%row] {cache_scope = device, cache_temporal = non_temporal, ordering = release, scope = device} : i32, view<32xi32>
+  %old = view.atomic.rmw<addi> %increment, %word[%row] {cache_scope = device, cache_temporal = non_temporal, ordering = acq_rel, scope = device} : i32, view<32xi32> -> i32
+  %prior = view.atomic.cmpxchg %old, %increment, %word[%row] {cache_scope = device, cache_temporal = non_temporal, failure_ordering = acquire, scope = device, success_ordering = acq_rel} : i32, view<32xi32> -> i32
+  view.store %prior, %result[%row] : i32, view<32xi32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @streaming_updates() asm {
+  %row = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %word = resource<hal_binding> {extent = 128, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %result = resource<hal_binding> {extent = 128, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %16 = v_lshlrev_b32_src0_inline %row, 2
+  %17 = s_mov_b32 0
+  %34 = slice %word[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %35 = slice %word[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %36 = s_mov_b32 65535
+  %37 = s_and_b32 %35, %36
+  %38 = concat(%34, %37) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %39 = s_mov_b32 128
+  %40 = s_mov_b32 822173696
+  %41 = concat(%38, %39, %40) : (reg<amdgpu.sgpr x2>, reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x4>
+  s_waitcnt {vmcnt = 0, lgkmcnt = 0}
+  s_waitcnt_vscnt {vscnt = 0}
+  %19 = v_mov_b32 1
+  buffer_atomic_add_u32 %19, %41, %16, %17 {slc = 1, dlc = 1}
+  s_waitcnt {vmcnt = 0, lgkmcnt = 0}
+  s_waitcnt_vscnt {vscnt = 0}
+  %23 = v_mov_b32 1
+  %old = buffer_atomic_add_u32_rtn %23, %41, %16, %17 {slc = 1, dlc = 1}
+  s_waitcnt {vmcnt = 0}
+  buffer_gl1_inv
+  buffer_gl0_inv
+  s_waitcnt {vmcnt = 0, lgkmcnt = 0}
+  s_waitcnt_vscnt {vscnt = 0}
+  %28 = v_mov_b32_copy %old
+  %30 = concat(%19, %28) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %31 = buffer_atomic_cmpswap_b32_rtn %30, %41, %16, %17 {slc = 1, dlc = 1}
+  %prior = slice %31[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  s_waitcnt {vmcnt = 0}
+  buffer_gl1_inv
+  buffer_gl0_inv
+  global_store_b32_saddr %16, %prior, %result
+  return
+}
+
+// ====
+
+// RUN: emit source-low target=amdgpu:gfx1201 output=low
+
+kernel.def @streaming_updates() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%storage: buffer, %output: buffer) {
+  %block = buffer.assume.alignment %storage {minimum_alignment = 64} : buffer
+  %origin = index.constant 0 : offset
+  %word = buffer.view %block[%origin] : buffer -> view<32xi32>
+  %result = buffer.view %output[%origin] : buffer -> view<32xi32>
+  %row = kernel.workitem.id<x> : index
+  %increment = scalar.constant 1 : i32
+  view.atomic.reduce<addi> %increment, %word[%row] {cache_scope = device, cache_temporal = non_temporal, ordering = release, scope = device} : i32, view<32xi32>
+  %old = view.atomic.rmw<addi> %increment, %word[%row] {cache_scope = device, cache_temporal = non_temporal, ordering = acq_rel, scope = device} : i32, view<32xi32> -> i32
+  %prior = view.atomic.cmpxchg %old, %increment, %word[%row] {cache_scope = device, cache_temporal = non_temporal, failure_ordering = acquire, scope = device, success_ordering = acq_rel} : i32, view<32xi32> -> i32
+  view.store %prior, %result[%row] : i32, view<32xi32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna4.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @streaming_updates() asm {
+  %row = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %word = resource<hal_binding> {extent = 128, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %result = resource<hal_binding> {extent = 128, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %16 = v_lshlrev_b32_src0_inline %row, 2
+  s_wait_dscnt {dscnt = 0}
+  %17 = v_mov_b32 1
+  global_atomic_add_u32_saddr %16, %17, %word {scope = 2, th = 2}
+  s_wait_dscnt {dscnt = 0}
+  %old = global_atomic_add_u32_rtn_saddr %16, %17, %word {scope = 2, th = 3}
+  s_wait_loadcnt {loadcnt = 0}
+  global_inv {scope = 2}
+  s_wait_dscnt {dscnt = 0}
+  %23 = concat(%17, %old) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %prior = global_atomic_cmpswap_b32_rtn_saddr %16, %23, %word {scope = 2, th = 3}
+  s_wait_loadcnt {loadcnt = 0}
+  global_inv {scope = 2}
+  global_store_b32_saddr %16, %prior, %result
+  return
+}

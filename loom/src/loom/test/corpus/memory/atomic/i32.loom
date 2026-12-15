@@ -11,8 +11,8 @@ func.def inline @integer_atomic_i32_cells(%initial: i32, %value: i32, %storage: 
   scf.for %cell = [%begin to %end step %step] {
     view.store %initial, %state[%cell] : i32, view<14xi32>
   }
-  view.atomic.reduce<addi> %value, %state[1] {ordering = relaxed, scope = device} : i32, view<14xi32>
-  %old_add = view.atomic.rmw<addi> %value, %state[1] {ordering = relaxed, scope = device} : i32, view<14xi32> -> i32
+  view.atomic.reduce<addi> %value, %state[1] {cache_scope = device, cache_temporal = non_temporal, ordering = relaxed, scope = device} : i32, view<14xi32>
+  %old_add = view.atomic.rmw<addi> %value, %state[1] {cache_scope = device, cache_temporal = non_temporal, ordering = relaxed, scope = device} : i32, view<14xi32> -> i32
   view.store %old_add, %results[1] : i32, view<26xi32>
   view.atomic.reduce<subi> %value, %state[2] {ordering = relaxed, scope = device} : i32, view<14xi32>
   %old_sub = view.atomic.rmw<subi> %value, %state[2] {ordering = relaxed, scope = device} : i32, view<14xi32> -> i32
@@ -40,10 +40,10 @@ func.def inline @integer_atomic_i32_cells(%initial: i32, %value: i32, %storage: 
   view.store %old_xor, %results[9] : i32, view<26xi32>
   %old_exchange = view.atomic.rmw<xchgi> %value, %state[10] {ordering = relaxed, scope = device} : i32, view<14xi32> -> i32
   view.store %old_exchange, %results[10] : i32, view<26xi32>
-  %old_success = view.atomic.cmpxchg %initial, %value, %state[11] {failure_ordering = relaxed, scope = device, success_ordering = relaxed} : i32, view<14xi32> -> i32
+  %old_success = view.atomic.cmpxchg %initial, %value, %state[11] {cache_scope = device, cache_temporal = non_temporal, failure_ordering = relaxed, scope = device, success_ordering = relaxed} : i32, view<14xi32> -> i32
   view.store %old_success, %results[11] : i32, view<26xi32>
   %wrong = scalar.xori %initial, %inversion_mask : i32
-  %old_failure = view.atomic.cmpxchg %wrong, %value, %state[12] {failure_ordering = relaxed, scope = device, success_ordering = relaxed} : i32, view<14xi32> -> i32
+  %old_failure = view.atomic.cmpxchg %wrong, %value, %state[12] {cache_scope = device, cache_temporal = non_temporal, failure_ordering = relaxed, scope = device, success_ordering = relaxed} : i32, view<14xi32> -> i32
   view.store %old_failure, %results[12] : i32, view<26xi32>
   scf.for %cell = [%begin to %end step %step] {
     %result = index.add %cell, %final_bias : index
