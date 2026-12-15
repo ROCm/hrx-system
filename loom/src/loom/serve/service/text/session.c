@@ -445,12 +445,11 @@ static iree_status_t loom_serve_text_session_decode_tokens(
   loom_serve_text_chat_t* chat = &session->request.chat;
   const bool physical_eos = loom_serve_text_row_is_eos(session->row);
   const bool controls = !raw && chat->policy->has_output_controls;
-  // The final token of an EOS epoch belongs to usage and device history.
-  // Legacy chat policies let the tokenizer skip special tokens. Raw output
-  // and token-aware policies exclude the terminal before exposing spellings.
+  // The model declares its stop token independently of the tokenizer's
+  // special bit. Count the terminal prediction, but never decode it. A
+  // length-limited final prediction still contributes its text or control.
   session->request.output_count += count;
-  const iree_host_size_t body_count =
-      physical_eos && (raw || controls) && count ? count - 1 : count;
+  const iree_host_size_t body_count = physical_eos ? count - 1 : count;
   IREE_RETURN_IF_ERROR(loom_serve_text_decoder_append(
       &session->decoder, body_count, tokens, controls ? chat : NULL,
       &session->response));

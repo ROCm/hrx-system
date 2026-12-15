@@ -213,7 +213,8 @@ void loom_serve_text_session_fail_delivery(loom_serve_text_session_t* session,
 void loom_serve_text_session_release_request(
     loom_serve_text_session_t* session);
 
-// Decodes selected tokens and stages semantic output through the consumer.
+// Decodes a nonempty batch of selected tokens and stages semantic output
+// through the consumer. The last prediction may be the model's stop token.
 // Source VM calls use the request policy; scratch/tool_calls are exclusive
 // shared CPU storage, not per-row caches. scratch_allocator owns call-local
 // VM wrappers and may be reset after return. Translation failures invalidate

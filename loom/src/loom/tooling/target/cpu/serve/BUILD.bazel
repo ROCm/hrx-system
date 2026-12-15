@@ -753,6 +753,33 @@ loom_py_test(
 )
 
 loom_py_test(
+    name = "text_output_controls_test",
+    size = "small",
+    srcs = ["text_output_controls_test.py"],
+    args = [
+        "$(rootpath :loom-serve-test-tool)",
+        "$(rootpath //loom/src/loom/serve/fixture/text:native.card.json)",
+    ],
+    data = [
+        ":loom-serve-test-tool",
+        "//loom/src/loom/serve/fixture/text:native.card.json",
+        "//loom/src/loom/serve/fixture/text:native_source_files",
+    ],
+    tags = ["skip-bazel_to_cmake"],
+    target_compatible_with = loom_config_compatible_with([
+        "//loom/config/execute:x86_task_hal",
+    ]) + ["@platforms//cpu:x86_64"] + select({
+        "@platforms//os:linux": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//loom/py/loom/model:manifest",
+        "//loom/src/loom/serve/testing/loom_serve_testing:chat",
+        "//loom/src/loom/serve/testing/loom_serve_testing:http",
+    ],
+)
+
+loom_py_test(
     name = "native_model_card_source_test",
     size = "small",
     srcs = ["model_card_test.py"],

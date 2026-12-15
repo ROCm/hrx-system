@@ -603,15 +603,22 @@ output_next(response, cursor, state, phase, controls)
 parse_tools(schemas, suffix, controls, truncated, suffix_origin)
 ```
 
-The service decodes text on either side of each special token separately and
-inserts its vocabulary spelling in the response. The read-only `controls`
+The service handles the model's terminal token before decoding for both
+forms. It counts toward usage even when the tokenizer marks it ordinary.
+Its spelling never reaches the parser. The shorter signatures skip all
+other special tokens, preserving the byte-oriented policy contract.
+
+With the extended signatures the service decodes text on either side of
+each nonterminal special token separately and inserts its vocabulary
+spelling in the response. The read-only `controls`
 buffer holds ordered triples of little-endian `i64` values giving the first
 byte, exclusive end byte, and token ID. Offsets are absolute in the response.
 Only controls ending after the current cursor remain. Subtract
-`suffix_origin` (an `i64`) to index the tool suffix. Ordinary tokens produce
-no records, even when they spell a delimiter. The final end-of-sequence token
-counts toward usage and is omitted from both the response and the table.
-The shorter signatures retain the tokenizer's skip-special-tokens behavior.
+`suffix_origin` (an `i64`) to index the tool suffix. The policy decides
+which IDs change channels, begin a tool call, print as text, or stay hidden.
+For example, if ID 128 spells `</think>`, generating it after `why` produces
+the record `(3, 11, 128)`. Ordinary tokens spelling the same eight bytes in
+generated code produce no record.
 
 A source program can import
 `tools.parse_xml(schemas: buffer, text: buffer, truncated: i64) -> buffer` for the
