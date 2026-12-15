@@ -328,9 +328,14 @@ TEST(AmdgpuDescriptorTest, EncodesAccumulatorPartitionIndependentlyOfTotal) {
   };
   const Case cases[] = {{0, 0, 0},  {5, 0, 0},    {9, 0, 1},    {12, 1, 1},
                         {16, 2, 1}, {256, 0, 31}, {512, 63, 63}};
-  for (const char* processor :
-       {"gfx90a", "gfx940", "gfx941", "gfx942", "gfx950", "gfx9-4-generic"}) {
-    SCOPED_TRACE(processor);
+  for (iree_host_size_t i = 0; i < loom_amdgpu_target_info_processor_count();
+       ++i) {
+    const auto* processor = loom_amdgpu_target_info_processor_at(i);
+    if (processor->properties.kernel_descriptor.profile !=
+        LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX9) {
+      continue;
+    }
+    SCOPED_TRACE(processor->name.data);
     for (const auto& test : cases) {
       SCOPED_TRACE(test.total_registers);
       loom_amdgpu_metadata_kernel_t metadata = MinimalMetadataKernel();
@@ -341,7 +346,7 @@ TEST(AmdgpuDescriptorTest, EncodesAccumulatorPartitionIndependentlyOfTotal) {
       };
       std::array<uint8_t, 65> bytes = {};
       IREE_ASSERT_OK(EncodeDescriptor(
-          iree_make_cstring_view(processor), metadata, 0,
+          processor->name, metadata, 0,
           iree_make_byte_span(bytes.data(), bytes.size()), options));
       EXPECT_EQ(Field(LoadLeU32(bytes, 48), kComputePgmRsrc1VgprCountShift,
                       kComputePgmRsrc1VgprCountWidth),
@@ -635,52 +640,29 @@ TEST(AmdgpuDescriptorTest, EncodesGfx1250SixBitUserSgprCount) {
   EXPECT_EQ(LoadLeU32(bytes, 52), 0x00000050u);
 }
 
-TEST(AmdgpuDescriptorTest, SupportsWave64MetadataOnGfx1100AndGfx1200) {
-  static const iree_string_view_t processors[] = {
-      IREE_SVL("gfx1100"),
-      IREE_SVL("gfx1200"),
-  };
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(processors); ++i) {
-    loom_amdgpu_metadata_kernel_t metadata = MinimalMetadataKernel();
-    metadata.wavefront_size = 64;
-    std::array<uint8_t, 64> bytes;
-    IREE_ASSERT_OK(
-        EncodeDescriptor(processors[i], metadata, 0,
-                         iree_make_byte_span(bytes.data(), bytes.size())));
-  }
-}
-
-TEST(AmdgpuDescriptorTest, SupportsGfx11ProcessorVariants) {
-  static const iree_string_view_t processors[] = {
-      IREE_SVL("gfx1100"), IREE_SVL("gfx1101"), IREE_SVL("gfx1102"),
-      IREE_SVL("gfx1103"), IREE_SVL("gfx1150"), IREE_SVL("gfx1151"),
-      IREE_SVL("gfx1152"), IREE_SVL("gfx1153"), IREE_SVL("gfx1154"),
-  };
-  loom_amdgpu_metadata_kernel_t metadata = MinimalMetadataKernel();
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(processors); ++i) {
-    std::array<uint8_t, 64> bytes;
-    IREE_ASSERT_OK(
-        EncodeDescriptor(processors[i], metadata, -64,
-                         iree_make_byte_span(bytes.data(), bytes.size())));
-  }
-}
-
-TEST(AmdgpuDescriptorTest, SupportsEnabledProcessorVariants) {
-  const struct {
-    iree_string_view_t processor;
-    uint32_t wavefront_size;
-  } cases[] = {
-      {IREE_SV("gfx942"), 64},  {IREE_SV("gfx950"), 64},
-      {IREE_SV("gfx1200"), 32}, {IREE_SV("gfx1201"), 32},
-      {IREE_SV("gfx1250"), 32}, {IREE_SV("gfx1251"), 32},
-  };
-  for (const auto& c : cases) {
-    loom_amdgpu_metadata_kernel_t metadata = MinimalMetadataKernel();
-    metadata.wavefront_size = c.wavefront_size;
-    std::array<uint8_t, 64> bytes;
-    IREE_ASSERT_OK(
-        EncodeDescriptor(c.processor, metadata, -64,
-                         iree_make_byte_span(bytes.data(), bytes.size())));
+TEST(AmdgpuDescriptorTest, EncodesEveryTargetAndSupportedWaveSize) {
+  for (iree_host_size_t i = 0; i < loom_amdgpu_target_info_target_count();
+       ++i) {
+    const auto* target = loom_amdgpu_target_info_target_at(i);
+    const auto* processor = loom_amdgpu_target_info_target_processor(target);
+    SCOPED_TRACE(target->name.data);
+    for (uint32_t wavefront_size : {32u, 64u}) {
+      if (!loom_amdgpu_processor_properties_support_wavefront_size(
+              &processor->properties, wavefront_size)) {
+        continue;
+      }
+      SCOPED_TRACE(wavefront_size);
+      loom_amdgpu_metadata_kernel_t metadata = MinimalMetadataKernel();
+      metadata.wavefront_size = wavefront_size;
+      std::array<uint8_t, 65> bytes = {};
+      IREE_ASSERT_OK(
+          EncodeDescriptor(processor->name, metadata, -64,
+                           iree_make_byte_span(bytes.data(), bytes.size())));
+      EXPECT_EQ(LoadLeI64(bytes, 16), -64);
+      EXPECT_EQ(
+          Bit(LoadLeU16(bytes, 56), kKernelCodePropertyWavefrontSize32Shift),
+          wavefront_size == 32);
+    }
   }
 }
 

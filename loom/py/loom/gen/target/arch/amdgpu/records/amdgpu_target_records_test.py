@@ -120,37 +120,6 @@ def test_target_records_materialize_current_rows() -> None:
     assert rows_by_target["gfx1250-strict"].descriptor_set.key == "amdgpu.rdna4.gfx1250_a0.core"
 
 
-def test_target_record_enum_values_are_stable_and_explicit() -> None:
-    assert {info.target: info.enum_value for info in sorted_target_infos()} == {
-        "gfx942": 1,
-        "gfx950": 2,
-        "gfx1100": 3,
-        "gfx1200": 4,
-        "gfx1250": 5,
-        "gfx1150": 6,
-        "gfx11-generic": 7,
-        "gfx12-generic": 8,
-        "gfx12-5-generic": 9,
-        "gfx940": 10,
-        "gfx941": 11,
-        "gfx1101": 12,
-        "gfx1102": 13,
-        "gfx1103": 14,
-        "gfx1151": 15,
-        "gfx1152": 16,
-        "gfx1153": 17,
-        "gfx1170": 18,
-        "gfx1171": 19,
-        "gfx1172": 20,
-        "gfx1201": 21,
-        "gfx1251": 22,
-        "gfx9-4-generic": 23,
-        "gfx1250-strict": 24,
-        "gfx90a": 25,
-        "gfx1154": 26,
-    }
-
-
 def test_target_records_reject_missing_descriptor_backed_processor() -> None:
     processors = sorted_processor_infos()
     rows = amdgpu_target_records._materialize_rows(

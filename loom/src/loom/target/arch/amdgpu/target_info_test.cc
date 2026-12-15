@@ -201,62 +201,70 @@ TEST(AmdgpuTargetInfoTest, RejectsUnsupportedDescriptorSetOrdinal) {
   EXPECT_EQ(descriptor_set, nullptr);
 }
 
-TEST(AmdgpuTargetInfoTest, MatchesAmdhsaGfx9PlusProcessorElfFlags) {
+// These values are serialized independently in AMDHSA ELF and Loom bytecode.
+// Keep expectations independent of both catalog generators.
+TEST(AmdgpuTargetInfoTest, PreservesElfFlagsAndBytecodeTargetKinds) {
   const struct {
+    // Canonical processor or generic code object name.
     iree_string_view_t processor;
+    // AMDHSA e_flags including feature states and generic version.
     uint32_t elf_flags;
+    // Serialized amdgpu.target value, or zero for recognition only.
+    uint32_t target_kind;
   } cases[] = {
-      {IREE_SV("gfx900"), 0x12Cu},
-      {IREE_SV("gfx902"), 0x12Du},
-      {IREE_SV("gfx904"), 0x12Eu},
-      {IREE_SV("gfx906"), 0x52Fu},
-      {IREE_SV("gfx908"), 0x530u},
-      {IREE_SV("gfx909"), 0x131u},
-      {IREE_SV("gfx90a"), 0x53Fu},
-      {IREE_SV("gfx90c"), 0x132u},
-      {IREE_SV("gfx940"), 0x540u},
-      {IREE_SV("gfx941"), 0x54Bu},
-      {IREE_SV("gfx942"), 0x54Cu},
-      {IREE_SV("gfx950"), 0x54Fu},
-      {IREE_SV("gfx1010"), 0x133u},
-      {IREE_SV("gfx1011"), 0x134u},
-      {IREE_SV("gfx1012"), 0x135u},
-      {IREE_SV("gfx1013"), 0x142u},
-      {IREE_SV("gfx1030"), 0x036u},
-      {IREE_SV("gfx1031"), 0x037u},
-      {IREE_SV("gfx1032"), 0x038u},
-      {IREE_SV("gfx1033"), 0x039u},
-      {IREE_SV("gfx1034"), 0x03Eu},
-      {IREE_SV("gfx1035"), 0x03Du},
-      {IREE_SV("gfx1036"), 0x045u},
-      {IREE_SV("gfx1100"), 0x041u},
-      {IREE_SV("gfx1101"), 0x046u},
-      {IREE_SV("gfx1102"), 0x047u},
-      {IREE_SV("gfx1103"), 0x044u},
-      {IREE_SV("gfx1150"), 0x043u},
-      {IREE_SV("gfx1151"), 0x04Au},
-      {IREE_SV("gfx1152"), 0x055u},
-      {IREE_SV("gfx1153"), 0x058u},
-      {IREE_SV("gfx1154"), 0x057u},
-      {IREE_SV("gfx1170"), 0x05Du},
-      {IREE_SV("gfx1171"), 0x05Eu},
-      {IREE_SV("gfx1172"), 0x05Cu},
-      {IREE_SV("gfx1200"), 0x048u},
-      {IREE_SV("gfx1201"), 0x04Eu},
-      {IREE_SV("gfx1250"), 0x549u},
-      {IREE_SV("gfx1250-strict"), 0x5EBu},
-      {IREE_SV("gfx1251"), 0x55Au},
-      {IREE_SV("gfx1310"), 0x050u},
-      {IREE_SV("gfx9-generic"), 0x01000151u},
-      {IREE_SV("gfx10-1-generic"), 0x01000152u},
-      {IREE_SV("gfx10-3-generic"), 0x01000053u},
-      {IREE_SV("gfx11-generic"), 0x01000054u},
-      {IREE_SV("gfx12-generic"), 0x01000059u},
-      {IREE_SV("gfx9-4-generic"), 0x0100055Fu},
-      {IREE_SV("gfx12-5-generic"), 0x0100055Bu},
+      {IREE_SV("gfx900"), 0x12Cu, 0},
+      {IREE_SV("gfx902"), 0x12Du, 0},
+      {IREE_SV("gfx904"), 0x12Eu, 0},
+      {IREE_SV("gfx906"), 0x52Fu, 0},
+      {IREE_SV("gfx908"), 0x530u, 0},
+      {IREE_SV("gfx909"), 0x131u, 0},
+      {IREE_SV("gfx90a"), 0x53Fu, 25},
+      {IREE_SV("gfx90c"), 0x132u, 0},
+      {IREE_SV("gfx940"), 0x540u, 10},
+      {IREE_SV("gfx941"), 0x54Bu, 11},
+      {IREE_SV("gfx942"), 0x54Cu, 1},
+      {IREE_SV("gfx950"), 0x54Fu, 2},
+      {IREE_SV("gfx1010"), 0x133u, 0},
+      {IREE_SV("gfx1011"), 0x134u, 0},
+      {IREE_SV("gfx1012"), 0x135u, 0},
+      {IREE_SV("gfx1013"), 0x142u, 0},
+      {IREE_SV("gfx1030"), 0x036u, 0},
+      {IREE_SV("gfx1031"), 0x037u, 0},
+      {IREE_SV("gfx1032"), 0x038u, 0},
+      {IREE_SV("gfx1033"), 0x039u, 0},
+      {IREE_SV("gfx1034"), 0x03Eu, 0},
+      {IREE_SV("gfx1035"), 0x03Du, 0},
+      {IREE_SV("gfx1036"), 0x045u, 0},
+      {IREE_SV("gfx1100"), 0x041u, 3},
+      {IREE_SV("gfx1101"), 0x046u, 12},
+      {IREE_SV("gfx1102"), 0x047u, 13},
+      {IREE_SV("gfx1103"), 0x044u, 14},
+      {IREE_SV("gfx1150"), 0x043u, 6},
+      {IREE_SV("gfx1151"), 0x04Au, 15},
+      {IREE_SV("gfx1152"), 0x055u, 16},
+      {IREE_SV("gfx1153"), 0x058u, 17},
+      {IREE_SV("gfx1154"), 0x057u, 26},
+      {IREE_SV("gfx1170"), 0x05Du, 18},
+      {IREE_SV("gfx1171"), 0x05Eu, 19},
+      {IREE_SV("gfx1172"), 0x05Cu, 20},
+      {IREE_SV("gfx1200"), 0x048u, 4},
+      {IREE_SV("gfx1201"), 0x04Eu, 21},
+      {IREE_SV("gfx1250"), 0x549u, 5},
+      {IREE_SV("gfx1250-strict"), 0x5EBu, 24},
+      {IREE_SV("gfx1251"), 0x55Au, 22},
+      {IREE_SV("gfx1310"), 0x050u, 0},
+      {IREE_SV("gfx9-generic"), 0x01000151u, 0},
+      {IREE_SV("gfx10-1-generic"), 0x01000152u, 0},
+      {IREE_SV("gfx10-3-generic"), 0x01000053u, 0},
+      {IREE_SV("gfx11-generic"), 0x01000054u, 7},
+      {IREE_SV("gfx12-generic"), 0x01000059u, 8},
+      {IREE_SV("gfx9-4-generic"), 0x0100055Fu, 23},
+      {IREE_SV("gfx12-5-generic"), 0x0100055Bu, 9},
   };
   ASSERT_EQ(IREE_ARRAYSIZE(cases), loom_amdgpu_target_info_processor_count());
+  iree_host_size_t target_count = 0;
   for (const auto& c : cases) {
+    SCOPED_TRACE(c.processor.data);
     const loom_amdgpu_processor_info_t* processor = nullptr;
     IREE_ASSERT_OK(
         loom_amdgpu_target_info_lookup_processor(c.processor, &processor));
@@ -270,7 +278,18 @@ TEST(AmdgpuTargetInfoTest, MatchesAmdhsaGfx9PlusProcessorElfFlags) {
                   (processor->properties.elf.generic_version
                    << LOOM_AMDGPU_ELF_GENERIC_VERSION_OFFSET_V6),
               c.elf_flags);
+
+    const auto* target = loom_amdgpu_target_info_find_target(c.processor);
+    if (c.target_kind == 0) {
+      EXPECT_EQ(target, nullptr);
+    } else {
+      ++target_count;
+      ASSERT_NE(target, nullptr);
+      EXPECT_EQ(target->target_kind, c.target_kind);
+      EXPECT_EQ(loom_amdgpu_target_info_target_processor(target), processor);
+    }
   }
+  EXPECT_EQ(loom_amdgpu_target_info_target_count(), target_count);
 }
 
 TEST(AmdgpuTargetInfoTest, ResolvesPhysicalObservationsToCanonicalTargets) {
