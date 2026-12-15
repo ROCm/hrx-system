@@ -79,23 +79,10 @@ typedef struct hrx_stream_host_operation_t {
   uint64_t signal_value;
 } hrx_stream_host_operation_t;
 
-// Canonical cross-queue visibility boundaries surrounding one stream
-// transition. Recorded and direct operations use the same pair.
-extern const iree_hal_barrier_t hrx_stream_acquire_from_system;
-extern const iree_hal_barrier_t hrx_stream_release_to_system;
-
 // Prepares the next exact-queue transition without changing the stream tail.
 // Returns the sticky terminal status or timeline exhaustion without allocating.
 iree_status_t hrx_stream_submission_prepare(
     hrx_stream_t stream, hrx_stream_submission_t* out_submission);
-
-// Prepares a transition on |queue| while retaining any active lane lock. On
-// publication the transition advances the tail reserving that lane even though
-// execution uses the compatible alternate queue. The alternate queue has
-// already been validated against the immutable primary.
-iree_status_t hrx_stream_submission_prepare_on_queue(
-    hrx_stream_t stream, iree_hal_queue_t* queue,
-    hrx_stream_submission_t* out_submission);
 
 // Reserves timeline capacity and any required progress lane before flushing
 // pending work. The predecessor stays on its original queue. On success the
@@ -103,6 +90,19 @@ iree_status_t hrx_stream_submission_prepare_on_queue(
 iree_status_t hrx_stream_submission_prepare_after_flush(
     hrx_stream_t stream, bool requires_independent_lane,
     hrx_stream_submission_t* out_submission);
+
+// Applies a resolved override only to the successor. Publication extends the
+// lane reservation even when this operation executes on a different queue.
+static inline iree_status_t hrx_stream_submission_prepare_immediate(
+    hrx_stream_t stream, hrx_queue_t queue_override,
+    hrx_stream_submission_t* out_submission) {
+  IREE_RETURN_IF_ERROR(hrx_stream_submission_prepare_after_flush(
+      stream, /*requires_independent_lane=*/false, out_submission));
+  if (queue_override) {
+    out_submission->queue = queue_override->hal_queue;
+  }
+  return iree_ok_status();
+}
 
 // Returns the canonical predecessor wait for a prepared transition.
 static inline iree_hal_semaphore_list_t hrx_stream_submission_waits(

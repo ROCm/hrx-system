@@ -38,6 +38,33 @@ static inline iree_hal_fill_region_t hrx_fill_region_to_hal(
   };
 }
 
+typedef union hrx_transfer_geometry_t {
+  // One-sided fill geometry.
+  iree_hal_fill_region_t fill;
+  // Two-sided transfer geometry.
+  iree_hal_transfer_region_t transfer;
+} hrx_transfer_geometry_t;
+
+// Call-local native views. A single source operation produces one descriptor
+// regardless of its row and slice counts.
+typedef struct hrx_transfer_storage_t {
+  // Native descriptors in inline storage or one owned overflow allocation.
+  iree_hal_transfer_operation_t* operations;
+  // Small batches need no descriptor allocation.
+  iree_hal_transfer_operation_t inline_operations[4];
+  // Regions borrowed by the inline descriptors through enqueue.
+  hrx_transfer_geometry_t inline_regions[4];
+} hrx_transfer_storage_t;
+
+// Translates public operations and checks HRX group and window bounds.
+// With pending work, also checks native family access and linear overlap
+// before the stream publishes its predecessor. Always deinitialize storage.
+iree_status_t hrx_transfer_storage_initialize(
+    hrx_queue_t queue, bool has_pending_work, size_t operation_count,
+    const hrx_transfer_operation_t* operations,
+    hrx_transfer_storage_t* out_storage);
+void hrx_transfer_storage_deinitialize(hrx_transfer_storage_t* storage);
+
 // Submits a native transfer transaction to the caller's selected |queue| and
 // waits for terminal completion. The queue, its device, the operation array,
 // and all borrowed host ranges remain live until the function returns. The
@@ -47,27 +74,21 @@ iree_status_t hrx_queue_transfer_native_and_wait(
     const iree_hal_transfer_operation_t* operations,
     iree_async_wait_flags_t wait_flags);
 
-// Submits one native transfer batch as a canonical stream transition. A NULL
-// |alternate_queue| selects the stream's active lane or immutable primary;
-// otherwise the caller supplies an already qualified compatible exact queue.
-// |completion_semaphore|, when non-NULL, is signaled to 1 by the same accepted
-// batch. The HAL captures accepted descriptors before returning. On return,
-// |out_accepted| distinguishes rejection from a later queue-flush failure so
-// borrowed host storage can remain live until independent completion. A
-// post-accept flush failure makes the stream terminal and waits for the exact
-// canonical point using |failure_wait_flags| before returning.
+// Used after acceptance when publication failed. Only actual borrows need
+// to retire before returning the error to an asynchronous caller.
+bool hrx_transfer_borrows_host_memory(
+    iree_host_size_t operation_count,
+    const iree_hal_transfer_operation_t* operations);
+
+// Submits without waiting. An optional independent completion is signaled
+// to 1 by the same batch. If |out_accepted| is true, callers own completion
+// even on a publication error. Join accepted host borrows outside any
+// frontend lock before returning such an error to the application.
 iree_status_t hrx_stream_transfer_native(
-    hrx_stream_t stream, hrx_queue_t alternate_queue,
+    hrx_stream_t stream, hrx_stream_queue_selection_t selection,
     iree_host_size_t operation_count,
     const iree_hal_transfer_operation_t* operations,
-    hrx_semaphore_t completion_semaphore, hrx_wait_flags_t failure_wait_flags,
-    bool* out_accepted);
-
-// Submits one validated native transfer operation on the canonical stream
-// queue. This is the common implementation of the public async host/device
-// copies and captured updates too large for command-buffer storage.
-hrx_status_t hrx_stream_transfer_operation(
-    hrx_stream_t stream, const iree_hal_transfer_operation_t* operation);
+    hrx_semaphore_t completion_semaphore, bool* out_accepted);
 
 #ifdef __cplusplus
 }

@@ -12,6 +12,7 @@
 #include "iree/base/threading/notification.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "transfer.h"
 
 namespace {
 
@@ -21,22 +22,43 @@ using hrx::runtime::stream_ptr;
 using Event =
     hrx::runtime::hrx_ptr<hrx_event_t, hrx_event_retain, hrx_event_release>;
 
-// Forwards event timestamps to a real lane while observing or rejecting the
-// publication flush. The lane owns the wrapper reference while installed.
-struct EventFlushQueue {
+// Forwards operations to a real queue and distinguishes native rejection
+// from a publication error after the native submission was accepted.
+struct PublicationQueue {
+  // Native entry point installed for the duration of the test.
   iree_hal_queue_t base;
+  // Retained Task queue executing accepted operations.
   iree_hal_queue_t* target = nullptr;
+  // Return a failure instead of forwarding a transfer.
+  bool reject_transfer = false;
+  // Fail publication after a successful enqueue.
   bool reject_flush = false;
+  // Flushes attempted on this exact queue.
   uint32_t flush_count = 0;
 
-  static EventFlushQueue* Cast(iree_hal_queue_t* queue) {
-    return reinterpret_cast<EventFlushQueue*>(queue);
+  static PublicationQueue* Cast(iree_hal_queue_t* queue) {
+    return reinterpret_cast<PublicationQueue*>(queue);
   }
 
   static void Destroy(iree_hal_queue_t* queue) {
-    EventFlushQueue* self = Cast(queue);
+    PublicationQueue* self = Cast(queue);
     iree_hal_queue_release(self->target);
     self->target = nullptr;
+  }
+
+  static iree_status_t Transfer(iree_hal_queue_t* queue,
+                                iree_hal_semaphore_list_t waits,
+                                iree_hal_semaphore_list_t signals,
+                                iree_host_size_t operation_count,
+                                const iree_hal_transfer_operation_t* operations,
+                                const iree_hal_queue_barriers_t* barriers) {
+    PublicationQueue* self = Cast(queue);
+    if (self->reject_transfer) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "injected transfer rejection");
+    }
+    return iree_hal_queue_transfer(self->target, waits, signals,
+                                   operation_count, operations, barriers);
   }
 
   static iree_status_t Timestamp(iree_hal_queue_t* queue,
@@ -52,12 +74,11 @@ struct EventFlushQueue {
   }
 
   static iree_status_t Flush(iree_hal_queue_t* queue) {
-    EventFlushQueue* self = Cast(queue);
+    PublicationQueue* self = Cast(queue);
     ++self->flush_count;
-    return self->reject_flush
-               ? iree_make_status(IREE_STATUS_ABORTED,
-                                  "injected event publication failure")
-               : iree_hal_queue_flush(self->target);
+    return self->reject_flush ? iree_make_status(IREE_STATUS_ABORTED,
+                                                 "injected publication failure")
+                              : iree_hal_queue_flush(self->target);
   }
 
   void Initialize(iree_hal_queue_t* queue, bool reject) {
@@ -65,6 +86,7 @@ struct EventFlushQueue {
         .destroy = Destroy,
         .timestamp = Timestamp,
         .flush = Flush,
+        .transfer = Transfer,
     };
     target = queue;
     reject_flush = reject;
@@ -505,7 +527,7 @@ TEST_F(StreamLaneTest, TimedEventPublishesItsExactIndependentLane) {
   hrx_stream_lane_t* lane = hrx_stream_lane_lock_active(stream_.get());
   ASSERT_NE(lane, nullptr);
 
-  EventFlushQueue queue;
+  PublicationQueue queue;
   queue.Initialize(lane->queue, /*reject=*/false);
   iree_hal_queue_t* previous_queue = lane->queue;
   lane->queue = &queue.base;
@@ -543,7 +565,7 @@ TEST_F(StreamLaneTest, EventFlushFailurePreservesAcceptedPoint) {
   hrx_stream_lane_t* lane = hrx_stream_lane_lock_active(stream_.get());
   ASSERT_NE(lane, nullptr);
 
-  EventFlushQueue queue;
+  PublicationQueue queue;
   queue.Initialize(lane->queue, /*reject=*/true);
   iree_hal_queue_t* previous_queue = lane->queue;
   lane->queue = &queue.base;
@@ -587,6 +609,84 @@ TEST_F(StreamLaneTest, EventFlushFailurePreservesAcceptedPoint) {
   EXPECT_EQ(lane->queue, nullptr);
   EXPECT_EQ(lane->state, HRX_STREAM_LANE_STATE_EMPTY);
   EXPECT_EQ(lane->family->standby, nullptr);
+}
+
+TEST_F(StreamLaneTest, TransferPublicationFailureJoinsTheAcceptedBorrow) {
+  const uint64_t predecessor = stream_.get()->timepoint;
+  const uint32_t pattern = 0x1234ABCDu;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_fill_buffer_linear(
+      stream_.get(), target_.get(), 0, sizeof(pattern), &pattern,
+      sizeof(pattern))));
+  PublicationQueue queue;
+  queue.Initialize(primary_->hal_queue, /*reject=*/true);
+  hrx_queue_s alternate = {.device = device_, .hal_queue = &queue.base};
+  const hrx_transfer_region_t word = {sizeof(pattern), 1, 1, {}, {}};
+  uint32_t result = 0;
+  const hrx_transfer_operation_t download = {
+      .type = HRX_TRANSFER_OPERATION_TYPE_DOWNLOAD,
+      .download = {target_.get(), 0, &result, &word},
+  };
+  auto submit = [&] {
+    return hrx_status_to_iree(hrx_stream_submit_transfer(
+        stream_.get(), hrx_stream_queue_exact(&alternate), 1, &download,
+        nullptr));
+  };
+  queue.reject_transfer = true;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, submit());
+  EXPECT_EQ(stream_.get()->timepoint, predecessor + 1);
+  EXPECT_EQ(queue.flush_count, 0u);
+  EXPECT_EQ(result, 0u);
+
+  queue.reject_transfer = false;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED, submit());
+  EXPECT_EQ(stream_.get()->timepoint, predecessor + 2);
+  EXPECT_EQ(queue.flush_count, 1u);
+  EXPECT_EQ(result, pattern);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED, submit());
+  EXPECT_EQ(stream_.get()->timepoint, predecessor + 2);
+  iree_hal_queue_release(&queue.base);
+}
+
+TEST_F(StreamLaneTest, NativeTransferReturnsAcceptedBorrowBeforeHostDrain) {
+  hrx::runtime::semaphore_ptr gate;
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_semaphore_create(device_, 0, gate.for_output())));
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_wait_on(stream_.get(), {gate.get(), 1})));
+
+  PublicationQueue queue;
+  queue.Initialize(primary_->hal_queue, /*reject=*/true);
+  hrx_queue_s alternate = {.device = device_, .hal_queue = &queue.base};
+  uint32_t result = 0;
+  const iree_hal_transfer_region_t region = {
+      .row_length = sizeof(result),
+      .row_count = 1,
+      .slice_count = 1,
+  };
+  const iree_hal_transfer_operation_t download = {
+      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
+      .download =
+          {
+              .source_buffer = target_.get()->hal_buffer,
+              .target = &result,
+              .region = &region,
+          },
+  };
+
+  // The frontend must be able to release its stream lock before the producer
+  // signals the gate. Publication failure still leaves the download in flight.
+  bool accepted = false;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
+                        hrx_stream_transfer_native(
+                            stream_.get(), hrx_stream_queue_exact(&alternate),
+                            1, &download, nullptr, &accepted));
+  EXPECT_TRUE(accepted);
+  IREE_EXPECT_OK(hrx_status_to_iree(hrx_semaphore_signal(gate.get(), 1)));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_ABORTED,
+      hrx_status_to_iree(hrx_stream_wait(stream_.get(), HRX_WAIT_FLAG_NONE)));
+  EXPECT_EQ(result, initial_values_[0]);
+  iree_hal_queue_release(&queue.base);
 }
 
 TEST_F(StreamLaneTest, BlockedWaitDoesNotCreateAStreamReleaseCycle) {

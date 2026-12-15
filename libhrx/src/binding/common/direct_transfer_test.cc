@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstring>
 #include <thread>
+#include <vector>
 
 #include "common/context.h"
 #include "common/device.h"
@@ -227,6 +228,45 @@ TEST_P(ContextTransferTest, FailedPredecessorPreservesBothEndpoints) {
     EXPECT_EQ(device_bytes[i], 0xCD);
     EXPECT_EQ(output[i], 0x67);
   }
+}
+
+TEST_P(ContextTransferTest, IndependentWaitNeedsNoSharedBulkQueue) {
+  auto* context = contexts_[0];
+  auto* stream = context->default_stream;
+  ASSERT_EQ(hrx_stream_get_queue(stream->hrx_stream), context->hrx_queue);
+  const std::vector<uint8_t> source(
+      IREE_HAL_STREAMING_SMALL_TRANSFER_MAX_LENGTH + 1, 0x57);
+  iree_hal_streaming_buffer_t* target = nullptr;
+  IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_device(
+      context, source.size(), IREE_HAL_STREAMING_MEMORY_FLAG_NONE, &target));
+  const iree_hal_transfer_region_t region = {
+      .row_length = source.size(),
+      .row_count = 1,
+      .slice_count = 1,
+  };
+  const iree_hal_transfer_operation_t upload = {
+      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD,
+      .upload =
+          {
+              .source = source.data(),
+              .target_buffer = target->buffer,
+              .region = &region,
+          },
+  };
+  iree_hal_semaphore_t* gate = nullptr;
+  IREE_ASSERT_OK(iree_hal_semaphore_create(
+      context->device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
+      IREE_HAL_SEMAPHORE_FLAG_NONE, &gate));
+  IREE_EXPECT_OK(hrx_stream_wait_on_native(stream->hrx_stream, gate, 1, true));
+  EXPECT_TRUE(hrx_stream_has_lane(stream->hrx_stream));
+  IREE_EXPECT_OK(
+      iree_hal_streaming_direct_transfer_enqueue(stream, 1, &upload));
+  EXPECT_EQ(context->transfer_queue_lease.pool, nullptr);
+  IREE_EXPECT_OK(iree_hal_semaphore_signal(gate, 1, nullptr));
+  IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream));
+  EXPECT_EQ(std::memcmp(source.data(), target->host_ptr, source.size()), 0);
+  iree_hal_semaphore_release(gate);
+  iree_hal_streaming_memory_release_wrapped_buffer(target);
 }
 
 TEST_P(ContextTransferTest, HostCopyWaitsOnlyForItsPredecessor) {

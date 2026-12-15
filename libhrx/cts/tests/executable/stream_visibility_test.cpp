@@ -93,6 +93,7 @@ class StreamVisibilityTest : public HrxTestFixture {
         hrx().stream_release(stream);
       }
     }
+    hrx().queue_release(transfer_queue_);
     hrx().event_release(event_);
     for (size_t i = 0; i < buffers_.size(); ++i) {
       if (mapped_[i]) {
@@ -112,7 +113,7 @@ class StreamVisibilityTest : public HrxTestFixture {
   }
 
   void Dispatch(hrx_stream_t stream, size_t source, size_t target,
-                uint32_t step) {
+                uint32_t step, bool immediate = false) {
     const hrx_dispatch_config_t config = {
         .workgroup_count = {kElementCount / 256, 1, 1},
         .workgroup_size = {256, 1, 1},
@@ -122,9 +123,17 @@ class StreamVisibilityTest : public HrxTestFixture {
         {buffers_[source], 0, kByteLength},
         {buffers_[target], 0, kByteLength},
     };
-    REQUIRE_OK(hrx().stream_dispatch(stream, executable_, ordinal_, &config,
-                                     constants, sizeof(constants), bindings, 2,
-                                     HRX_DISPATCH_FLAG_NONE));
+    if (immediate) {
+      REQUIRE_OK(hrx().stream_submit_dispatch(
+          stream, hrx_stream_queue_follow(), executable_, ordinal_, &config,
+          constants, sizeof(constants), bindings, 2,
+          hrx().queue_barriers_system_acquire_release(),
+          HRX_DISPATCH_FLAG_NONE));
+    } else {
+      REQUIRE_OK(hrx().stream_dispatch(stream, executable_, ordinal_, &config,
+                                       constants, sizeof(constants), bindings,
+                                       2, HRX_DISPATCH_FLAG_NONE));
+    }
     std::array<uint32_t, kElementCount> next;
     for (uint32_t i = 0; i < kElementCount; ++i) {
       const uint32_t neighbor = expected_[(i + 257) & (kElementCount - 1)];
@@ -206,6 +215,8 @@ class StreamVisibilityTest : public HrxTestFixture {
   uint32_t ordinal_ = 0;
   // Producer and optional independently acquired consumer timelines.
   std::array<hrx_stream_t, 2> streams_ = {};
+  // Acquired only for a transfer family without a provisioned queue.
+  hrx_queue_t transfer_queue_ = nullptr;
   // Coherent input, device-local intermediate, and coherent output allocations.
   std::array<hrx_buffer_t, 3> buffers_ = {};
   // Persistent mappings kept alive through the final public observation.
@@ -254,6 +265,78 @@ TEST_CASE_METHOD(StreamVisibilityTest,
                                              buffers_[1], 0, kByteLength));
   Dispatch(streams_[0], 1, 2, 2);
   Observe(streams_[0], Observation::kQuery);
+}
+
+TEST_CASE_METHOD(StreamVisibilityTest,
+                 "One stream event covers transfers on every copy engine",
+                 "[stream][visibility][event]") {
+  Initialize();
+  hrx_stream_t stream = streams_[0];
+  const auto primary_family =
+      hrx().queue_get_family_ordinal(hrx().stream_get_queue(stream));
+  const auto* barriers = hrx().queue_barriers_system_acquire_release();
+  constexpr uint32_t kPadding = 0x1234ABCDu;
+  constexpr size_t kRowBytes = 256 * sizeof(uint32_t);
+  const hrx_transfer_region_t rows = {
+      .row_length = kRowBytes - sizeof(kPadding),
+      .row_count = kByteLength / kRowBytes,
+      .slice_count = 1,
+      .source_strides = {kRowBytes, 0},
+      .target_strides = {kRowBytes, 0},
+  };
+  const hrx_fill_region_t padding = {
+      .row_length = sizeof(kPadding),
+      .row_count = rows.row_count,
+      .slice_count = 1,
+      .target_strides = rows.target_strides,
+  };
+  const hrx_transfer_operation_t upload[] = {
+      {
+          .type = HRX_TRANSFER_OPERATION_TYPE_COPY,
+          .copy = {buffers_[0], 0, buffers_[1], 0, &rows},
+      },
+      {
+          .type = HRX_TRANSFER_OPERATION_TYPE_FILL,
+          .fill = {buffers_[1], kRowBytes - sizeof(kPadding), &padding,
+                   &kPadding, sizeof(kPadding)},
+      },
+  };
+  const hrx_transfer_region_t linear = {kByteLength, 1, 1, {}, {}};
+  const hrx_transfer_operation_t download = {
+      .type = HRX_TRANSFER_OPERATION_TYPE_COPY,
+      .copy = {buffers_[1], 0, buffers_[2], 0, &linear},
+  };
+  for (uint32_t i = 0; i < hrx().device_queue_family_count(device_); ++i) {
+    CAPTURE(i);
+    hrx_queue_family_info_t family;
+    REQUIRE_OK(hrx().device_query_queue_family(device_, i, &family));
+    if (!(family.roles & HRX_QUEUE_ROLE_TRANSFER)) {
+      continue;
+    }
+    auto selection = hrx_stream_queue_follow();
+    if (i != primary_family) {
+      hrx_queue_t queue = hrx().device_get_queue(device_, i, 0);
+      if (!queue) {
+        REQUIRE_OK(AcquireQueueWaitingForRetirement(device_, i, nullptr,
+                                                    &transfer_queue_));
+        queue = transfer_queue_;
+      }
+      selection = hrx_stream_queue_exact(queue);
+    }
+    InitializeInput(i + 1);
+    for (size_t j = 255; j < kElementCount; j += 256) {
+      expected_[j] = kPadding;
+    }
+    REQUIRE_OK(
+        hrx().stream_submit_transfer(stream, selection, 2, upload, barriers));
+    Dispatch(stream, 1, 2, 1, /*immediate=*/true);
+    Dispatch(stream, 2, 1, 2, /*immediate=*/true);
+    REQUIRE_OK(hrx().stream_submit_transfer(stream, selection, 1, &download,
+                                            barriers));
+    Observe(stream, Observation::kEvent);
+    hrx().queue_release(transfer_queue_);
+    transfer_queue_ = nullptr;
+  }
 }
 
 TEST_CASE_METHOD(StreamVisibilityTest,

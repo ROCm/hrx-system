@@ -3,6 +3,7 @@
 
 #include "atomic_operation.h"
 
+#include "barrier.h"
 #include "buffer.h"
 #include "command_recording.h"
 #include "device.h"
@@ -670,16 +671,9 @@ iree_status_t hrx_stream_submit_atomic_batch(
   const iree_hal_semaphore_list_t signals =
       hrx_stream_submission_signals(&submission);
   if (operation_count == 1) {
-    const iree_hal_barrier_list_t before = {
-        .count = 1, .values = &hrx_stream_acquire_from_system};
-    const iree_hal_barrier_list_t after = {
-        .count = 1, .values = &hrx_stream_release_to_system};
-    const iree_hal_queue_barriers_t barriers = {
-        .before = &before,
-        .after = &after,
-    };
     status = hrx_atomic_submit_resolved(submission.queue, waits, signals,
-                                        &scalar_operation, &barriers);
+                                        &scalar_operation,
+                                        &hrx_hal_system_acquire_release);
   } else {
     status =
         iree_hal_queue_execute(submission.queue, waits, signals, command_buffer,
