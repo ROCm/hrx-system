@@ -19,6 +19,10 @@
   _(RECIPE_ROUND_AWAY, recipe_round_away, "math.recipe.round_away")          \
   _(RECIPE_RSQRT_SQRT_DIV, recipe_rsqrt_sqrt_div,                            \
     "math.recipe.rsqrt_sqrt_div")                                            \
+  _(RECIPE_FIXED_RADIANS_F32, recipe_fixed_radians_f32,                      \
+    "math.recipe.fixed_radians_f32")                                         \
+  _(RADIANS_BINARY32, radians_binary32,                                      \
+    "math.radians.requires_binary32_evaluation")                             \
   _(RECIPE_FOLDED_TURNS, recipe_folded_turns, "math.recipe.folded_turns")    \
   _(RECIPE_RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,          \
     "math.recipe.range_reduced_logarithm")                                   \
@@ -112,6 +116,15 @@ static const loom_target_math_policy_direct_rule_t
         LOOM_WASM_MATH_LOGARITHM_RULE(LOG10F),
         LOOM_WASM_MATH_LOGARITHM_RULE(LOG1PF),
 #undef LOOM_WASM_MATH_LOGARITHM_RULE
+#define LOOM_WASM_MATH_RADIAN_RULE(op_)                           \
+  [LOOM_TARGET_MATH_OP_##op_] = LOOM_WASM_MATH_DIRECT_RULE(       \
+      LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16, \
+      LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32,                  \
+      LOOM_WASM_MATH_EVALUATION_WIDENED_F32,                      \
+      LOOM_WASM_MATH_CONSTRAINT_RECIPE_FIXED_RADIANS_F32)
+        LOOM_WASM_MATH_RADIAN_RULE(SINF),
+        LOOM_WASM_MATH_RADIAN_RULE(COSF),
+#undef LOOM_WASM_MATH_RADIAN_RULE
 #define LOOM_WASM_MATH_PERIODIC_RULE(op_)                                 \
   [LOOM_TARGET_MATH_OP_##op_] = LOOM_WASM_MATH_DIRECT_RULE(               \
       LOOM_WASM_NATIVE_FLOAT_TYPES, LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS, \
@@ -233,6 +246,10 @@ static const loom_target_math_policy_rule_t
 
 static const loom_target_math_policy_rule_span_t
     kWasmMathOperationSpans[LOOM_TARGET_MATH_OP_COUNT] = {
+        [LOOM_TARGET_MATH_OP_SINF] = LOOM_WASM_MATH_SPAN(
+            0, 0, LOOM_WASM_MATH_CONSTRAINT_RADIANS_BINARY32),
+        [LOOM_TARGET_MATH_OP_COSF] = LOOM_WASM_MATH_SPAN(
+            0, 0, LOOM_WASM_MATH_CONSTRAINT_RADIANS_BINARY32),
         [LOOM_TARGET_MATH_OP_SINTURNSF] = LOOM_WASM_MATH_WIDEN_F32_SPAN,
         [LOOM_TARGET_MATH_OP_COSTURNSF] = LOOM_WASM_MATH_WIDEN_F32_SPAN,
         [LOOM_TARGET_MATH_OP_SINPIF] = LOOM_WASM_MATH_WIDEN_F32_SPAN,

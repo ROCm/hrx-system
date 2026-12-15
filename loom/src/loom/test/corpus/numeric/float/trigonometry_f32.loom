@@ -215,5 +215,16 @@ check.scenario @radian_pair_f32_values {
       check.expect.bitwise actual(%vector_special) expected(%special_expected) : tensor<16xi32>
     }
   }
+  // Ordinary radian operations retain the phase over the entire exponent range.
+  check.trial[16](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %angles = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<20xi32>
+    %scalars = check.generate.fill value(-99) : tensor<40xi32>
+    %vectors = check.generate.fill value(-99) : tensor<40xi32>
+    check.compare<@radian_pair_f32>(%angles, %scalars, %vectors) : (tensor<20xi32>, tensor<40xi32>, tensor<40xi32>) -> () {
+      check.expect.close.signed actual(%scalars) expected(%scalars) max_distance(1) : tensor<40xi32>, tensor<40xi32>
+      check.expect.close.signed actual(%vectors) expected(%vectors) max_distance(1) : tensor<40xi32>, tensor<40xi32>
+    }
+  }
   check.return
 }
