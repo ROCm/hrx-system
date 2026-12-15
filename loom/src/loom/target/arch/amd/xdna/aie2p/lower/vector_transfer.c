@@ -99,9 +99,10 @@ static bool loom_aie2p_vector_transfer_carrier(
 
 static bool loom_aie2p_vector_transfer_access(
     const loom_low_source_memory_access_plan_t* access) {
+  // Local SRAM transfers have no cache fields. A locality hint leaves
+  // packet eligibility and the access flags unchanged.
   if (access->minimum_alignment >= 16 ||
       access->vector_offset_kind != LOOM_LOW_SOURCE_MEMORY_VECTOR_OFFSET_NONE ||
-      access->cache_policy.build_flags != 0 ||
       access->vector_lane_byte_stride != access->element_byte_count) {
     return false;
   }

@@ -259,7 +259,6 @@ class SourceMemoryConstraint:
     alignment_diagnostic: GuardDiagnostic | None = None
     byte_offset_diagnostic: GuardDiagnostic | None = None
     address_layout_diagnostic: GuardDiagnostic | None = None
-    cache_policy_build_flags: int | None = 0
     diagnostic: GuardDiagnostic | None = None
 
     def __init__(
@@ -294,7 +293,6 @@ class SourceMemoryConstraint:
         alignment_diagnostic: GuardDiagnostic | None = None,
         byte_offset_diagnostic: GuardDiagnostic | None = None,
         address_layout_diagnostic: GuardDiagnostic | None = None,
-        cache_policy_build_flags: int | None = 0,
         diagnostic: GuardDiagnostic | None = None,
     ) -> None:
         object.__setattr__(self, "operation", operation)
@@ -364,7 +362,6 @@ class SourceMemoryConstraint:
             "address_layout_diagnostic",
             address_layout_diagnostic,
         )
-        object.__setattr__(self, "cache_policy_build_flags", cache_policy_build_flags)
         object.__setattr__(self, "diagnostic", diagnostic)
         self._validate_shape()
 
@@ -483,10 +480,6 @@ class SourceMemoryConstraint:
             raise ValueError(
                 "view-base reuse requires unrestricted dynamic terms and view bases"
             )
-        if self.cache_policy_build_flags is not None and not (
-            0 <= self.cache_policy_build_flags <= _U32_MAX
-        ):
-            raise ValueError("source memory cache policy flags must fit in u32")
 
     def _validate_byte_offsets(self) -> None:
         if self.shared_displacement_bit_count:

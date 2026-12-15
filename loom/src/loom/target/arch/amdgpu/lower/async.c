@@ -1366,7 +1366,7 @@ iree_status_t loom_amdgpu_lower_kernel_async_tensor_load(
 
   loom_named_attr_t attrs[3] = {0};
   iree_host_size_t attr_count = 0;
-  IREE_RETURN_IF_ERROR(loom_amdgpu_make_memory_cache_attrs(
+  IREE_RETURN_IF_ERROR(loom_amdgpu_append_memory_cache_attrs(
       context, plan->cache, attrs, IREE_ARRAYSIZE(attrs), &attr_count));
   loom_op_t* low_op = NULL;
   IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(

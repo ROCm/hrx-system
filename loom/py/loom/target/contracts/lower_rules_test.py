@@ -2566,20 +2566,6 @@ def test_source_memory_constraint_accepts_any_dynamic_stride_value_terms(
     assert constraint.allow_dynamic_stride_values
 
 
-def test_source_memory_constraint_accepts_any_cache_policy() -> None:
-    constraint = SourceMemoryConstraint(
-        operation=SourceMemoryOperation.LOAD,
-        memory_spaces=("global",),
-        element_byte_count=4,
-        vector_lane_count=1,
-        vector_lane_byte_stride=4,
-        static_byte_offset=0,
-        cache_policy_build_flags=None,
-    )
-
-    assert constraint.cache_policy_build_flags is None
-
-
 def test_source_memory_constraint_rejects_stride_values_without_dynamic_terms() -> None:
     _expect_value_error(
         lambda: SourceMemoryConstraint(

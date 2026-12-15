@@ -620,18 +620,15 @@ typedef uint8_t loom_low_lower_source_memory_flags_t;
 // static contribution from it into the source-memory static byte offset.
 #define LOOM_LOW_LOWER_SOURCE_MEMORY_FLAG_PRESERVE_SOURCE_INDEX \
   ((loom_low_lower_source_memory_flags_t)1u << 2)
-// Accept any advisory source cache policy.
-#define LOOM_LOW_LOWER_SOURCE_MEMORY_FLAG_CACHE_POLICY_ANY \
-  ((loom_low_lower_source_memory_flags_t)1u << 3)
 // Reuse a complete SSA view-base offset instead of reconstructing multiple
 // canonical terms. Static projections and range constraints then describe the
 // residual displacement not already embedded in that SSA value.
 #define LOOM_LOW_LOWER_SOURCE_MEMORY_FLAG_REUSE_VIEW_BASE \
-  ((loom_low_lower_source_memory_flags_t)1u << 4)
+  ((loom_low_lower_source_memory_flags_t)1u << 3)
 // Require the complete address and retained view strides to be
 // subgroup-uniform.
 #define LOOM_LOW_LOWER_SOURCE_MEMORY_FLAG_SUBGROUP_UNIFORM \
-  ((loom_low_lower_source_memory_flags_t)1u << 5)
+  ((loom_low_lower_source_memory_flags_t)1u << 4)
 
 // Converts a fixed-width canonical integer term to the address carrier.
 // Symbolic analysis preserves signed numeric values (zero/one for i1), even
@@ -783,8 +780,6 @@ typedef struct loom_low_lower_source_memory_t {
   uint16_t minimum_alignment;
   // Required byte count of one addressed view element.
   uint8_t element_byte_count;
-  // Required source cache-policy build flags unless CACHE_POLICY_ANY is set.
-  uint8_t cache_policy_build_flags;
 } loom_low_lower_source_memory_t;
 static_assert(sizeof(loom_low_lower_source_memory_t) == 24,
               "source-memory rows must remain compact");

@@ -92,8 +92,9 @@ static bool loom_aie4_cursor_access(
       return false;
     }
   }
-  if (access->cache_policy.build_flags ||
-      access->vector_offset_kind != LOOM_LOW_SOURCE_MEMORY_VECTOR_OFFSET_NONE ||
+  // Local SRAM transfers have no cache fields. A locality hint leaves
+  // packet eligibility and the access flags unchanged.
+  if (access->vector_offset_kind != LOOM_LOW_SOURCE_MEMORY_VECTOR_OFFSET_NONE ||
       access->vector_lane_byte_stride != access->element_byte_count) {
     return false;
   }

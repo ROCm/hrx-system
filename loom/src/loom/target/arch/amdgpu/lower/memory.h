@@ -256,12 +256,11 @@ iree_status_t loom_amdgpu_make_memory_attrs(
     const loom_amdgpu_memory_access_t* access, loom_named_attr_t* attrs,
     iree_host_size_t attr_capacity, iree_host_size_t* out_attr_count);
 
-// Builds only the descriptor cache-policy attrs for a memory-like packet that
-// has no address offset immediate.
-iree_status_t loom_amdgpu_make_memory_cache_attrs(
+// Appends the selected cache fields after a packet's addressing attributes.
+iree_status_t loom_amdgpu_append_memory_cache_attrs(
     loom_low_lower_context_t* context, loom_amdgpu_memory_cache_plan_t cache,
     loom_named_attr_t* attrs, iree_host_size_t attr_capacity,
-    iree_host_size_t* out_attr_count);
+    iree_host_size_t* inout_attr_count);
 
 // Returns true when an access carries an explicit cache policy.
 bool loom_amdgpu_memory_cache_policy_is_present(

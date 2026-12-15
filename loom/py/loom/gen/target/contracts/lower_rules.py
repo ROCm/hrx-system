@@ -1177,11 +1177,6 @@ def _validate_c_table_shape(
                 f"{row_subject} {reason.value} diagnostic index",
                 "diagnostic",
             )
-        if constraint.cache_policy_build_flags is not None:
-            _require_u8(
-                constraint.cache_policy_build_flags,
-                f"{row_subject} cache policy build flags",
-            )
     for index, row in enumerate(table.guards):
         row_subject = f"{subject} guard {index}"
         _require_u16(row.value_ref_index, f"{row_subject} value-ref index")

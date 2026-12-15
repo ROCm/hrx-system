@@ -354,8 +354,6 @@ def source_memory_row(
         flags.append("LOOM_LOW_LOWER_SOURCE_MEMORY_FLAG_SUBGROUP_UNIFORM")
     if constraint.reuse_view_base:
         flags.append("LOOM_LOW_LOWER_SOURCE_MEMORY_FLAG_REUSE_VIEW_BASE")
-    if constraint.cache_policy_build_flags is None:
-        flags.append("LOOM_LOW_LOWER_SOURCE_MEMORY_FLAG_CACHE_POLICY_ANY")
     if flags:
         _append_field(fields, "flags", " | ".join(flags))
     _append_field(
@@ -446,12 +444,6 @@ def source_memory_row(
         address_materializer_ordinal,
     )
     _append_field(fields, "diagnostics_index", diagnostics_index, always=True)
-    if constraint.cache_policy_build_flags is not None:
-        _append_field(
-            fields,
-            "cache_policy_build_flags",
-            constraint.cache_policy_build_flags,
-        )
     return fields
 
 

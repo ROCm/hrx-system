@@ -195,7 +195,6 @@ def _address_constraint(
         allow_dynamic_stride_values=dynamic and not unscaled,
         reuse_view_base=dynamic and not unscaled,
         byte_offset_bit_count=32,
-        cache_policy_build_flags=None,
     )
 
 

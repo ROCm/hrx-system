@@ -336,7 +336,7 @@ static iree_status_t loom_amdgpu_emit_memory_address_operands(
       context, source_op, low_resource, access, &out_operands->descriptor);
 }
 
-static iree_status_t loom_amdgpu_append_memory_cache_attrs(
+iree_status_t loom_amdgpu_append_memory_cache_attrs(
     loom_low_lower_context_t* context, loom_amdgpu_memory_cache_plan_t cache,
     loom_named_attr_t* attrs, iree_host_size_t attr_capacity,
     iree_host_size_t* inout_attr_count) {
@@ -372,15 +372,6 @@ static iree_status_t loom_amdgpu_append_memory_cache_attrs(
         context, IREE_SV("nt"), 1, attrs, attr_capacity, inout_attr_count));
   }
   return iree_ok_status();
-}
-
-iree_status_t loom_amdgpu_make_memory_cache_attrs(
-    loom_low_lower_context_t* context, loom_amdgpu_memory_cache_plan_t cache,
-    loom_named_attr_t* attrs, iree_host_size_t attr_capacity,
-    iree_host_size_t* out_attr_count) {
-  *out_attr_count = 0;
-  return loom_amdgpu_append_memory_cache_attrs(context, cache, attrs,
-                                               attr_capacity, out_attr_count);
 }
 
 iree_status_t loom_amdgpu_make_memory_attrs(

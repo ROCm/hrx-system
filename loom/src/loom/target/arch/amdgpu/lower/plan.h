@@ -1376,6 +1376,8 @@ typedef struct loom_amdgpu_fragment_memory_plan_t {
   loom_amdgpu_matrix_fragment_layout_kind_t layout_kind;
   // Target-independent source view access plan.
   loom_low_source_memory_access_plan_t source;
+  // Effective cache fields shared by every physical fragment packet.
+  loom_amdgpu_memory_cache_plan_t cache;
   // Optional view-derived descriptor bound; explicit resource extents win.
   loom_amdgpu_buffer_extent_plan_t* buffer_extent;
   // Retained operand decisions for canonical scalar-base address terms.

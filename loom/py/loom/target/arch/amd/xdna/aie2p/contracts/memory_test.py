@@ -1142,7 +1142,6 @@ def test_wide_vector_memory_rules_preserve_two_native_chunks() -> None:
                     assert constraint.vector_lane_count == vector_lane_count
                     assert constraint.vector_lane_byte_stride == element_byte_count
                     assert constraint.minimum_alignment == 64
-                    assert constraint.cache_policy_build_flags is None
                     assert (
                         constraint.static_byte_offset_minimum,
                         constraint.static_byte_offset_maximum,

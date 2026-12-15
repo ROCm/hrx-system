@@ -19,7 +19,6 @@
 #include "loom/ir/scalar_type.h"
 #include "loom/ir/types.h"
 #include "loom/ops/buffer/ops.h"
-#include "loom/ops/cache.h"
 #include "loom/ops/encoding/storage.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/low/ops.h"
@@ -97,10 +96,6 @@ typedef struct loom_amdgpu_fragment_memory_source_t {
   loom_attribute_t static_indices;
   // Dynamic index operands referenced by the static index sentinel slots.
   loom_value_slice_t dynamic_indices;
-  // Optional cache scope attr on the source op.
-  loom_attribute_t cache_scope;
-  // Optional cache temporal attr on the source op.
-  loom_attribute_t cache_temporal;
 } loom_amdgpu_fragment_memory_source_t;
 
 typedef struct loom_amdgpu_fragment_memory_diagnostic_t {
@@ -1240,11 +1235,9 @@ static bool loom_amdgpu_fragment_memory_query_view_strides(
 }
 
 static void loom_amdgpu_fragment_memory_source_from_op(
-    const loom_module_t* module, const loom_op_t* source_op,
+    const loom_op_t* source_op,
     loom_low_source_memory_operation_kind_t operation_kind,
     loom_amdgpu_fragment_memory_source_t* out_source) {
-  const loom_cache_policy_t cache_policy =
-      loom_cache_policy_cast(module, source_op);
   *out_source = (loom_amdgpu_fragment_memory_source_t){
       .role = LOOM_CONTRACT_OPERAND_ROLE_UNKNOWN,
       .view = LOOM_VALUE_ID_INVALID,
@@ -1254,8 +1247,6 @@ static void loom_amdgpu_fragment_memory_source_from_op(
       .columns = LOOM_VALUE_ID_INVALID,
       .static_indices = loom_attr_absent(),
       .dynamic_indices = {0},
-      .cache_scope = loom_cache_policy_scope(cache_policy),
-      .cache_temporal = loom_cache_policy_temporal(cache_policy),
   };
   if (operation_kind == LOOM_LOW_SOURCE_MEMORY_OPERATION_LOAD) {
     if (loom_vector_fragment_load_isa(source_op)) {
@@ -1357,11 +1348,6 @@ static bool loom_amdgpu_fragment_memory_prepare(
   if (!loom_kernel_def_isa(environment->source_function.op)) {
     return loom_amdgpu_fragment_memory_reject(
         diagnostic, IREE_SV("fragment_memory.kernel_entry"));
-  }
-  if (!loom_attr_is_absent(source->cache_scope) ||
-      !loom_attr_is_absent(source->cache_temporal)) {
-    return loom_amdgpu_fragment_memory_reject(
-        diagnostic, IREE_SV("fragment_memory.cache_policy"));
   }
   out_prepared->role = source->role;
 
@@ -1764,7 +1750,7 @@ static bool loom_amdgpu_analyze_vector_fragment_memory_plan_impl(
       .source_function = source_function,
   };
   loom_amdgpu_fragment_memory_source_t source = {0};
-  loom_amdgpu_fragment_memory_source_from_op(module, source_op, operation_kind,
+  loom_amdgpu_fragment_memory_source_from_op(source_op, operation_kind,
                                              &source);
   loom_amdgpu_fragment_memory_prepared_t prepared = {0};
   if (!loom_amdgpu_fragment_memory_prepare(&environment, &source, source_access,
@@ -1888,7 +1874,7 @@ iree_status_t loom_amdgpu_query_accumulator_fragment_memory_coordinates(
       source_op->kind == LOOM_OP_VECTOR_FRAGMENT_LOAD
           ? LOOM_LOW_SOURCE_MEMORY_OPERATION_LOAD
           : LOOM_LOW_SOURCE_MEMORY_OPERATION_STORE;
-  loom_amdgpu_fragment_memory_source_from_op(module, source_op, operation_kind,
+  loom_amdgpu_fragment_memory_source_from_op(source_op, operation_kind,
                                              &source);
   loom_amdgpu_fragment_memory_prepared_t prepared = {0};
   if (!loom_amdgpu_fragment_memory_prepare(&environment, &source, source_access,
@@ -1965,7 +1951,7 @@ static iree_status_t loom_amdgpu_fragment_memory_select(
   loom_amdgpu_matrix_result_coordinate_id_t required_coordinates =
       LOOM_AMDGPU_MATRIX_RESULT_COORDINATE_NONE;
   loom_amdgpu_fragment_memory_source_t source = {0};
-  loom_amdgpu_fragment_memory_source_from_op(module, source_op, operation_kind,
+  loom_amdgpu_fragment_memory_source_from_op(source_op, operation_kind,
                                              &source);
   loom_low_source_memory_access_diagnostic_t source_diagnostic = {0};
   loom_low_source_memory_access_plan_t observation_access = {0};
@@ -2026,18 +2012,25 @@ static iree_status_t loom_amdgpu_fragment_memory_select(
       loom_low_lower_context_source_function(context), source_op,
       operation_kind, required_coordinates, selection_flags, out_plan,
       /*diagnostic=*/NULL);
-  if (*out_selected && out_plan->scalar_base.dynamic_term_mask != 0) {
+  if (!*out_selected) {
+    return iree_ok_status();
+  }
+  if (out_plan->scalar_base.dynamic_term_mask != 0) {
     IREE_RETURN_IF_ERROR(loom_amdgpu_plan_memory_dynamic_terms(
         context, &out_plan->source, &out_plan->dynamic_term_plans));
   }
-  if (*out_selected &&
-      source_op->kind != LOOM_OP_SANITIZER_RACE_FRAGMENT_ACCESS &&
-      out_plan->source.memory_space ==
-          LOOM_VALUE_FACT_MEMORY_SPACE_DESCRIPTOR) {
+  if (loom_sanitizer_race_fragment_access_isa(source_op)) {
+    return iree_ok_status();
+  }
+  if (out_plan->source.memory_space ==
+      LOOM_VALUE_FACT_MEMORY_SPACE_DESCRIPTOR) {
     IREE_RETURN_IF_ERROR(loom_amdgpu_plan_buffer_extent(
         context, &out_plan->source, &out_plan->buffer_extent));
   }
-  return iree_ok_status();
+  out_plan->cache = loom_amdgpu_memory_cache_policy_resolve(
+      loom_low_lower_context_descriptor_set(context), &out_plan->source);
+  return loom_amdgpu_record_memory_cache_policy_diagnostic(
+      context, source_op, &out_plan->source, out_plan->cache);
 }
 
 iree_status_t loom_amdgpu_select_vector_fragment_load_plan(
@@ -2125,8 +2118,7 @@ iree_status_t loom_amdgpu_low_legality_verify_fragment_memory(
       .source_function = loom_target_low_legality_function(context),
   };
   loom_amdgpu_fragment_memory_source_t source = {0};
-  loom_amdgpu_fragment_memory_source_from_op(module, op, operation_kind,
-                                             &source);
+  loom_amdgpu_fragment_memory_source_from_op(op, operation_kind, &source);
   loom_low_source_memory_access_plan_t source_access = {0};
   loom_low_source_memory_axis_byte_stride_t
       axis_byte_strides[LOOM_ENCODING_ADDRESS_LAYOUT_MAX_RANK];
