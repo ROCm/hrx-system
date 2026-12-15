@@ -591,61 +591,33 @@ IREE_API_EXPORT iree_status_t iree_hal_buffer_calculate_range(
     iree_device_size_t offset, iree_device_size_t length,
     iree_device_size_t* out_adjusted_offset,
     iree_device_size_t* out_adjusted_length) {
-  // Check if the start of the range runs off the end of the buffer.
-  if (IREE_UNLIKELY(offset > max_length)) {
+  // The parent window must be representable and the requested range must
+  // fit in its remaining bytes. Neither check forms an unchecked end offset.
+  if (IREE_UNLIKELY(
+          max_length > IREE_DEVICE_SIZE_MAX - base_offset ||
+          offset > max_length ||
+          (length != IREE_HAL_WHOLE_BUFFER && length > max_length - offset))) {
     *out_adjusted_offset = 0;
     if (out_adjusted_length) {
       *out_adjusted_length = 0;
     }
-    return iree_make_status(
-        IREE_STATUS_OUT_OF_RANGE,
-        "attempted to access an address off the end of the valid buffer "
-        "range (offset=%" PRIdsz ", length=%" PRIdsz
-        ", buffer byte_length=%" PRIdsz ")",
-        offset, length, max_length);
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "invalid buffer range (base_offset=%" PRIdsz
+                            ", byte_length=%" PRIdsz ", offset=%" PRIdsz
+                            ", length=%" PRIdsz ")",
+                            base_offset, max_length, offset, length);
   }
-
-  // Handle length as IREE_HAL_WHOLE_BUFFER by adjusting it (if allowed).
-  if (IREE_UNLIKELY(length == IREE_HAL_WHOLE_BUFFER) &&
-      IREE_UNLIKELY(!out_adjusted_length)) {
+  if (IREE_UNLIKELY(length == IREE_HAL_WHOLE_BUFFER && !out_adjusted_length)) {
     *out_adjusted_offset = 0;
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
-        "IREE_HAL_WHOLE_BUFFER may only be used with buffer "
-        "ranges, not external pointer ranges");
+        "IREE_HAL_WHOLE_BUFFER requires a resolved buffer length");
   }
 
-  // Calculate the real ranges adjusted for our region within the allocation.
-  iree_device_size_t adjusted_offset = base_offset + offset;
-  iree_device_size_t adjusted_length =
-      length == IREE_HAL_WHOLE_BUFFER ? max_length - offset : length;
-  if (adjusted_length == 0) {
-    // Fine to have a zero length.
-    *out_adjusted_offset = adjusted_offset;
-    if (out_adjusted_length) {
-      *out_adjusted_length = adjusted_length;
-    }
-    return iree_ok_status();
-  }
-
-  // Check if the end runs over the allocation.
-  iree_device_size_t end = offset + adjusted_length - 1;
-  if (IREE_UNLIKELY(end >= max_length)) {
-    *out_adjusted_offset = 0;
-    if (out_adjusted_length) {
-      *out_adjusted_length = 0;
-    }
-    return iree_make_status(
-        IREE_STATUS_OUT_OF_RANGE,
-        "attempted to access an address outside of the valid buffer "
-        "range (offset=%" PRIdsz ", adjusted_length=%" PRIdsz ", end=%" PRIdsz
-        ", buffer byte_length=%" PRIdsz ")",
-        offset, adjusted_length, end, max_length);
-  }
-
-  *out_adjusted_offset = adjusted_offset;
+  *out_adjusted_offset = base_offset + offset;
   if (out_adjusted_length) {
-    *out_adjusted_length = adjusted_length;
+    *out_adjusted_length =
+        length == IREE_HAL_WHOLE_BUFFER ? max_length - offset : length;
   }
   return iree_ok_status();
 }
