@@ -650,33 +650,43 @@ static iree_status_t loom_spirv_module_abi_materialize_shader_entry_args(
   return iree_ok_status();
 }
 
+static iree_status_t loom_spirv_module_abi_load_bda_word(
+    loom_spirv_type_context_t* types, uint32_t root_id, const int32_t* indices,
+    uint8_t index_count, uint32_t* out_word_id) {
+  uint32_t u32_type_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_u32(types, &u32_type_id));
+  uint32_t u32_pointer_type_id = 0;
+  IREE_RETURN_IF_ERROR(
+      loom_spirv_emit_type_ptr_push_constant_u32(types, &u32_pointer_type_id));
+  uint32_t index_ids[2];
+  for (uint8_t i = 0; i < index_count; ++i) {
+    IREE_RETURN_IF_ERROR(
+        loom_spirv_emit_i32_constant(types, indices[i], &index_ids[i]));
+  }
+  uint32_t word_pointer_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_module_emit_access_chain(
+      types->builder, u32_pointer_type_id, root_id, index_ids, index_count,
+      &word_pointer_id));
+  return loom_spirv_module_emit_load_aligned(types->builder, u32_type_id,
+                                             word_pointer_id, 4, out_word_id);
+}
+
+iree_status_t loom_spirv_module_abi_load_bda_reserved_zero(
+    loom_spirv_type_context_t* types, uint32_t root_id, uint32_t* out_word_id) {
+  const int32_t indices[] = {LOOM_SPIRV_BDA_ROOT_RESERVED_ZERO_MEMBER_INDEX};
+  return loom_spirv_module_abi_load_bda_word(
+      types, root_id, indices, IREE_ARRAYSIZE(indices), out_word_id);
+}
+
 static iree_status_t loom_spirv_module_abi_materialize_bda_constant_word(
     loom_spirv_module_abi_context_t* context,
     const loom_spirv_module_abi_plan_t* plan, uint16_t word_offset,
     uint32_t* out_word_id) {
-  uint32_t u32_type_id = 0;
-  IREE_RETURN_IF_ERROR(
-      loom_spirv_emit_type_u32(context->type_context, &u32_type_id));
-  uint32_t u32_pointer_type_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_ptr_push_constant_u32(
-      context->type_context, &u32_pointer_type_id));
-  uint32_t constants_member_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_i32_constant(
-      context->type_context, LOOM_SPIRV_BDA_ROOT_CONSTANT_MEMBER_INDEX,
-      &constants_member_id));
-  uint32_t word_index_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_i32_constant(
-      context->type_context, word_offset, &word_index_id));
-  const uint32_t index_ids[] = {
-      constants_member_id,
-      word_index_id,
-  };
-  uint32_t word_pointer_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_module_emit_access_chain(
-      context->builder, u32_pointer_type_id, plan->bda_root.variable_id,
-      index_ids, IREE_ARRAYSIZE(index_ids), &word_pointer_id));
-  return loom_spirv_module_emit_load_aligned(context->builder, u32_type_id,
-                                             word_pointer_id, 4, out_word_id);
+  const int32_t indices[] = {LOOM_SPIRV_BDA_ROOT_CONSTANT_MEMBER_INDEX,
+                             word_offset};
+  return loom_spirv_module_abi_load_bda_word(
+      context->type_context, plan->bda_root.variable_id, indices,
+      IREE_ARRAYSIZE(indices), out_word_id);
 }
 
 static iree_status_t loom_spirv_module_abi_materialize_bda_u64_bits(

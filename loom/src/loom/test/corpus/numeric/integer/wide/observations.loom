@@ -414,3 +414,45 @@ check.scenario @wide_word_values {
   }
   check.return
 }
+
+// The words of 0xfffffffefffffffe are equal, but sign-extending the low
+// word would give -2. The inclusive upper bound can also become a strict
+// comparison against a repeated pair of words (0x0000000100000001).
+func.def @wide_literal_operands(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %values = buffer.view %input[%base] : buffer -> view<2xi64>
+  %results = buffer.view %output[%base] : buffer -> view<4xi64>
+  %x = view.load %values[0] : view<2xi64> -> i64
+  %y = view.load %values[1] : view<2xi64> -> i64
+  %mask = scalar.constant -4294967298 : i64
+  %limit = scalar.constant 4294967296 : i64
+  %equal = scalar.cmpi eq, %x, %mask : i64
+  %within = scalar.cmpi ule, %y, %limit : i64
+  %matched = scf.select %equal, %x, %y : i64
+  %chosen = scf.select %within, %y, %x : i64
+  %mixed = scalar.xori %y, %mask : i64
+  %clamped = scalar.maxsi %x, %mask : i64
+  view.store %matched, %results[0] : i64, view<4xi64>
+  view.store %chosen, %results[1] : i64, view<4xi64>
+  view.store %mixed, %results[2] : i64, view<4xi64>
+  view.store %clamped, %results[3] : i64, view<4xi64>
+  func.return
+}
+
+check.scenario @wide_literal_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-4294967298) step(8589934594) : tensor<2xi64>
+    %output = check.generate.fill value(0) : tensor<4xi64>
+    check.compare<@wide_literal_operands>(%input, %output) : (tensor<2xi64>, tensor<4xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi64>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-4294967299) step(8589934596) : tensor<2xi64>
+    %output = check.generate.fill value(0) : tensor<4xi64>
+    check.compare<@wide_literal_operands>(%input, %output) : (tensor<2xi64>, tensor<4xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi64>
+    }
+  }
+  check.return
+}

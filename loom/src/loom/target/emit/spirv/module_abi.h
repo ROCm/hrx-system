@@ -120,6 +120,10 @@ iree_status_t loom_spirv_module_abi_materialize_entry_args(
     loom_spirv_module_abi_context_t* context,
     loom_spirv_module_abi_plan_t* plan);
 
+// Loads the uniform zero guaranteed by the raw-BDA v1 dispatch header.
+iree_status_t loom_spirv_module_abi_load_bda_reserved_zero(
+    loom_spirv_type_context_t* types, uint32_t root_id, uint32_t* out_word_id);
+
 // Materializes a low.resource operation from the raw-BDA binding table.
 iree_status_t loom_spirv_module_abi_materialize_resource(
     loom_spirv_module_abi_context_t* context,
