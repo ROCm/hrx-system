@@ -1258,6 +1258,10 @@ def test_avx2_memory_covers_every_register_carried_payload() -> None:
         memory_emit = memory_emits[0]
         source_memory = memory_emit.source_memory
         assert source_memory is not None
+        assert "host" in source_memory.memory_spaces
+        assert ("constant" in source_memory.memory_spaces) == (
+            rule.source_op is vector.vector_load
+        )
         vector_bit_width = (
             source_memory.element_byte_count * source_memory.vector_lane_count * 8
         )

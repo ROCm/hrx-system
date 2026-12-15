@@ -49,6 +49,11 @@ _I64_MAX = (2**63) - 1
 _DISP32_MIN = -(2**31)
 _DISP32_MAX = (2**31) - 1
 
+# Host-visible roots use the same pointer and addressing forms as global
+# roots. Constant sources can also participate in fused memory operands.
+_WRITABLE_MEMORY_SPACES = ("unknown", "generic", "global", "host", "private")
+_READABLE_MEMORY_SPACES = (*_WRITABLE_MEMORY_SPACES, "constant")
+
 # Source element formats sharing one physical full-register transfer. Grouping
 # equal-width scalar types in one type pattern keeps the generated rule table
 # proportional to physical memory forms instead of source type spellings.
@@ -160,8 +165,9 @@ def _source_memory_constraint(
     return SourceMemoryConstraint(
         operation=operation,
         root_kind=SourceMemoryRootKind.ANY,
-        memory_spaces=("unknown", "generic", "global", "private")
-        + (("constant",) if operation is SourceMemoryOperation.LOAD else ()),
+        memory_spaces=_READABLE_MEMORY_SPACES
+        if operation is SourceMemoryOperation.LOAD
+        else _WRITABLE_MEMORY_SPACES,
         element_byte_count=element_byte_count,
         vector_lane_count=lane_count,
         vector_lane_byte_stride=element_byte_count,
@@ -455,8 +461,9 @@ def _full_width_memory_rules(
         source_memory = SourceMemoryConstraint(
             operation=operation,
             root_kind=SourceMemoryRootKind.ANY,
-            memory_spaces=("unknown", "generic", "global", "private")
-            + (("constant",) if operation is SourceMemoryOperation.LOAD else ()),
+            memory_spaces=_READABLE_MEMORY_SPACES
+            if operation is SourceMemoryOperation.LOAD
+            else _WRITABLE_MEMORY_SPACES,
             element_byte_count=element_byte_count,
             vector_lane_count=lane_count,
             vector_lane_byte_stride=element_byte_count,
@@ -562,7 +569,7 @@ def _view_carrier_constraint(
     return SourceMemoryConstraint(
         operation=SourceMemoryOperation.VIEW_CARRIER,
         root_kind=SourceMemoryRootKind.ANY,
-        memory_spaces=("unknown", "generic", "global", "private", "constant"),
+        memory_spaces=_READABLE_MEMORY_SPACES,
         element_byte_count=element_byte_count,
         vector_lane_count=1,
         vector_lane_byte_stride=element_byte_count,

@@ -1263,6 +1263,12 @@ def _byte_offset_materializer() -> SourceMemoryByteOffsetMaterializer:
     )
 
 
+# Supplied buffers share one linear address space. A read-only address can
+# cross a view or function boundary but cannot be the target of a store.
+_WRITABLE_LINEAR_SPACES = ("unknown", "generic", "global", "host")
+_READABLE_LINEAR_SPACES = (*_WRITABLE_LINEAR_SPACES, "constant")
+
+
 def _view_carrier_rules() -> Iterable[DescriptorRule]:
     # Views crossing control or callable boundaries carry complete addresses;
     # direct memory accesses continue to consume their planned storage roots.
@@ -1272,7 +1278,7 @@ def _view_carrier_rules() -> Iterable[DescriptorRule]:
             source_memory = SourceMemoryConstraint(
                 operation=SourceMemoryOperation.VIEW_CARRIER,
                 root_kind=SourceMemoryRootKind.ANY,
-                memory_spaces=("unknown", "generic", "global"),
+                memory_spaces=_READABLE_LINEAR_SPACES,
                 element_byte_count=element_byte_count,
                 vector_lane_count=1,
                 vector_lane_byte_stride=element_byte_count,
@@ -1440,12 +1446,13 @@ def _memory_rule(
     address_form: _MemoryAddressForm,
 ) -> DescriptorRule:
     descriptor = _descriptor(descriptor_key)
+    is_load = operation is SourceMemoryOperation.LOAD
     dynamic = address_form is not _MemoryAddressForm.STATIC
     register_bias = address_form is _MemoryAddressForm.REGISTER
     source_memory = SourceMemoryConstraint(
         operation=operation,
         root_kind=SourceMemoryRootKind.ANY,
-        memory_spaces=("unknown", "generic", "global"),
+        memory_spaces=_READABLE_LINEAR_SPACES if is_load else _WRITABLE_LINEAR_SPACES,
         element_byte_count=element_byte_count,
         vector_lane_count=lane_count,
         vector_lane_byte_stride=element_byte_count,
@@ -1490,7 +1497,6 @@ def _memory_rule(
                 source_memory_byte_offset_materializer=materializer,
             )
         )
-    is_load = operation is SourceMemoryOperation.LOAD
     emits.append(
         EmitDescriptorOp(
             descriptor=descriptor,

@@ -17,9 +17,11 @@ from loom.target.contracts import (
     AttrProject,
     DescriptorEmitForm,
     DescriptorRule,
+    EmitDescriptorOp,
     EmitRegisterSlice,
     GuardKind,
     RecipeRule,
+    SourceMemoryOperation,
     UnsupportedRule,
     ValueAliasRule,
     ValueProject,
@@ -48,6 +50,28 @@ _NON_FLOAT_KINDS = frozenset(
         ScalarTypeKind.I64,
     }
 )
+
+
+def test_linear_memory_preserves_host_and_read_only_access() -> None:
+    operations = set()
+    for rule in WASM_CORE_SIMD128_CONTRACT_FRAGMENT.cases:
+        if not isinstance(rule, DescriptorRule):
+            continue
+        for step in rule.emit:
+            if not isinstance(step, EmitDescriptorOp) or step.source_memory is None:
+                continue
+            access = step.source_memory
+            assert "host" in access.memory_spaces
+            assert ("constant" in access.memory_spaces) == (
+                access.operation
+                in (SourceMemoryOperation.LOAD, SourceMemoryOperation.VIEW_CARRIER)
+            )
+            operations.add(access.operation)
+    assert {
+        SourceMemoryOperation.LOAD,
+        SourceMemoryOperation.STORE,
+        SourceMemoryOperation.VIEW_CARRIER,
+    } <= operations
 
 
 def test_narrow_binary_arithmetic_uses_modular_i32_carriers():

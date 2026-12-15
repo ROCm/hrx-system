@@ -129,3 +129,24 @@ low.func.def public target<x86.avx2.core> abi(object_function) @load_view_argume
   %value = mov.load.gpr32 %input {disp32 = 4}
   return %value
 }
+
+// ====
+
+// The host address is carried as a pointer, including both contributions
+// to the byte origin of the selected window.
+func.def public @host_window(%input: buffer, %position: index) -> (view<4xi32>) where [range(%position, 0, 4)] {
+  %host_input = buffer.assume.memory_space<host> %input : buffer
+  %origin = index.constant 8 : offset
+  %source = buffer.view %host_input[%origin] : buffer -> view<8xi32>
+  %window = view.subview %source[%position] : view<8xi32> -> view<4xi32>
+  func.return %window : view<4xi32>
+}
+
+// ----
+low.func.def public target<x86.avx2.core> abi(object_function) @host_window(%host_input: reg<x86.gpr64>, %position: reg<x86.gpr64>) -> (reg<x86.gpr64>) where [range(%position, 0, 4)] asm {
+  %10 = mov.imm64 4
+  %11 = copy %position : reg<x86.gpr64> -> reg<x86.gpr64>
+  %12 = imul.gpr64 %11, %10
+  %window = lea.add_scale %host_input, %12 {disp32 = 8, scale = 1}
+  return %window
+}

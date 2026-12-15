@@ -38,19 +38,21 @@ low.func.def target<x86.scalar.core> abi(object_function) @multiply_dynamic_lhs_
 
 // ====
 
+// A host load can fold into subtraction with both a scale and a displacement.
 func.def @subtract_indexed_rhs(%input: buffer, %position0: index, %accumulator: i32) -> (i32) {
   %base = index.constant 16 : offset
   %position = index.assume %position0 [range(%position0, 0, 7)] : index
-  %source = buffer.view %input[%base] : buffer -> view<8xi32>
+  %host = buffer.assume.memory_space<host> %input : buffer
+  %source = buffer.view %host[%base] : buffer -> view<8xi32>
   %loaded = view.load %source[%position] : view<8xi32> -> i32
   %result = scalar.subi %accumulator, %loaded : i32
   func.return %result : i32
 }
 
 // ----
-low.func.def target<x86.scalar.core> abi(object_function) @subtract_indexed_rhs(%input: reg<x86.gpr64>, %position: reg<x86.gpr64>, %accumulator: reg<x86.gpr32>) -> (reg<x86.gpr32>) asm {
-  %13 = copy %accumulator : reg<x86.gpr32> -> reg<x86.gpr32>
-  %result = sub.load.indexed.gpr32 %13, %input, %position {disp32 = 16, scale = 4}
+low.func.def target<x86.scalar.core> abi(object_function) @subtract_indexed_rhs(%host: reg<x86.gpr64>, %position: reg<x86.gpr64>, %accumulator: reg<x86.gpr32>) -> (reg<x86.gpr32>) asm {
+  %14 = copy %accumulator : reg<x86.gpr32> -> reg<x86.gpr32>
+  %result = sub.load.indexed.gpr32 %14, %host, %position {disp32 = 16, scale = 4}
   return %result
 }
 

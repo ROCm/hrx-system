@@ -492,3 +492,29 @@ low.func.def target<x86.scalar.core>(@target) abi(object_function) @compare(%lhs
 ^_bb12(%order: reg<x86.gpr32>):
   return %order
 }
+
+// ====
+
+x86.target<avx2> @target
+
+// An unaligned host record spans a full YMM register and a one-byte tail.
+func.def target(@target) @copy_host_record(%input: buffer, %output: buffer) {
+  %source = buffer.assume.memory_space<host> %input : buffer
+  %target = buffer.assume.memory_space<host> %output : buffer
+  %header_length = index.constant 1 : offset
+  %prefix_length = index.constant 3 : offset
+  %record_length = index.constant 33 : offset
+  buffer.copy %source[%header_length], %target[%prefix_length], %record_length
+  func.return
+}
+
+// ----
+low.func.def target<x86.avx2.core>(@target) abi(object_function) @copy_host_record(%source: reg<x86.gpr64>, %target: reg<x86.gpr64>) asm {
+  %24 = vmovdqu32.load.ymm %source {disp32 = 1}
+  vmovdqu32.store.ymm %24, %target {disp32 = 3}
+  %25 = mov.imm64 33
+  %26 = movzx.load.indexed.u8.gpr32 %source, %25 {disp32 = 0, scale = 1}
+  %27 = mov.imm64 35
+  mov.store.indexed.u8.gpr32 %26, %target, %27 {disp32 = 0, scale = 1}
+  return
+}
