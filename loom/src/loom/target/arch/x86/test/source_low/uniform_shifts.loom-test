@@ -344,3 +344,38 @@ low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_
   %immediate = vpxor.xmm %21, %13
   return %runtime, %immediate
 }
+
+// ====
+
+// Widening splits the payload into two packets. Both shifts take the same
+// scalar count, even though the signed payload needs sign extension.
+// RUN: emit source-low target=x86:avx2 output=low
+func.def @shared_byte_count(%values: vector<32xi8>, %amount: i8) -> (vector<32xi8>) {
+  %counts = vector.splat %amount : vector<32xi8>
+  %shifted = vector.shrsi %values, %counts : vector<32xi8>
+  func.return %shifted : vector<32xi8>
+}
+
+// ----
+low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = (vector<32xi8>, i8) -> (vector<32xi8>)}) @shared_byte_count(%values: reg<x86.ymm>, %amount: reg<x86.gpr32>) -> (reg<x86.ymm>) asm {
+  %20 = movzx.u8.gpr32 %amount
+  %21 = slice %values[0] : reg<x86.ymm> -> reg<x86.xmm>
+  %22 = vpmovsxbw.ymm %21
+  %23 = movzx.u16.gpr32 %20
+  %24 = vmovd.xmm.gpr32 %23
+  %25 = vpsraw.count.ymm %22, %24
+  %26 = avx2.vmovdqu.rodata.ymm @__low_rodata_eef44b1f
+  %27 = vpshufb.ymm %25, %26
+  %28 = vextractf128.xmm %27, 0
+  %29 = vextractf128.xmm %27, 1
+  %30 = vpunpcklqdq.xmm %28, %29
+  %31 = vextractf128.xmm %values, 1
+  %32 = vpmovsxbw.ymm %31
+  %35 = vpsraw.count.ymm %32, %24
+  %37 = vpshufb.ymm %35, %26
+  %38 = vextractf128.xmm %37, 0
+  %39 = vextractf128.xmm %37, 1
+  %40 = vpunpcklqdq.xmm %38, %39
+  %shifted = vinsertf128.concat.ymm %30, %40
+  return %shifted
+}
