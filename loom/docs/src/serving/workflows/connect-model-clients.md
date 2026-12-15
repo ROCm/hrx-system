@@ -355,7 +355,7 @@ results and output artifacts:
 | Task outcome | Inspect the artifact against the requested content. Successful execution does not prove that an image followed every instruction. |
 
 An image saved before a later chat failure remains a successful tool result.
-For example, a `loom_output_error` while the assistant asks to inspect that
+For example, an output `server_error` while the assistant asks to inspect that
 image does not invalidate the image or authorize another generation. Retaining
 the tool result and artifact path lets the client resume inspection instead of
 repeating completed side effects. The [chat error contract](../http-profiles.md#chat-completions)

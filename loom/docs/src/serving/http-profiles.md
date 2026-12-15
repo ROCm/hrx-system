@@ -487,8 +487,9 @@ otherwise. History with an omitted suffix cannot reuse different retained
 device state.
 
 An output translation failure returns an error object with
-`"type":"loom_output_error"`: HTTP 500 for a nonstreaming completion, or an SSE
-error followed by `[DONE]` after streaming has begun. This is distinct from
+`"type":"server_error"`: HTTP 500 when no response has started, including a
+streaming request whose stream has not begun, or an SSE error followed by
+`[DONE]` after streaming has begun. Clients may retry it. This is distinct from
 `loom_request_error`, which describes a rejected request. Both carry a human
 `message` and a `code` naming the native failure, such as `INVALID_ARGUMENT`,
 `OUT_OF_RANGE`, or `UNAVAILABLE`. Admission and checkpoint failures distinguish

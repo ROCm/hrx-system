@@ -161,7 +161,10 @@ TEST_F(FailedTextDiagnosticsTest, OutputFailureRetainsRequestDiagnostic) {
     const std::string response = Read(client);
     EXPECT_NE(response.find(client_diagnostic + ": generated-private-canary"),
               std::string::npos);
-    EXPECT_NE(response.find("loom_output_error"), std::string::npos);
+    EXPECT_NE(response.find(R"("type":"server_error"}})"
+                            "\n\ndata: [DONE]\n\n"),
+              std::string::npos)
+        << response;
     EXPECT_EQ(interface_.telemetry.counters->failed, i + 1);
     EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
   }

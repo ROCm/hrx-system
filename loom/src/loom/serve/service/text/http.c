@@ -280,14 +280,15 @@ static iree_status_t loom_serve_text_http_fail(
   const bool streaming =
       iree_any_bit_set(flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM);
   consumer->response_status = LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
-  if (!streaming) {
-    return loom_serve_text_http_error(failure, IREE_SV("loom_output_error"),
+  if (!streaming || !consumer->stream) {
+    consumer->event_stream = false;
+    return loom_serve_text_http_error(failure, IREE_SV("server_error"),
                                       &consumer->packet);
   }
   iree_string_builder_t error;
   iree_string_builder_initialize(consumer->host_allocator, &error);
   iree_status_t status =
-      loom_serve_text_http_error(failure, IREE_SV("loom_output_error"), &error);
+      loom_serve_text_http_error(failure, IREE_SV("server_error"), &error);
   if (iree_status_is_ok(status)) {
     status = iree_string_builder_append_cstring(&consumer->packet, "data: ");
   }

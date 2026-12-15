@@ -244,7 +244,7 @@ TEST_P(TextHttpTest, TranslationFailureDiscardsUnpublishedOutput) {
   ASSERT_NO_FATAL_FAILURE(Publish());
   const auto response = Finish(IREE_STATUS_INVALID_ARGUMENT);
   const std::string error =
-      R"({"error":{"message":"invalid \"tool\"","code":"INVALID_ARGUMENT","type":"loom_output_error"}})";
+      R"({"error":{"message":"invalid \"tool\"","code":"INVALID_ARGUMENT","type":"server_error"}})";
   const auto headers_end = response.find("\r\n\r\n");
   ASSERT_NE(headers_end, std::string::npos) << response;
   if (GetParam()) {
@@ -258,6 +258,26 @@ TEST_P(TextHttpTest, TranslationFailureDiscardsUnpublishedOutput) {
     EXPECT_EQ(response.find("HTTP/1.1 500 Internal Server Error\r\n"), 0u);
     EXPECT_EQ(response.substr(headers_end + 4), error);
   }
+}
+
+TEST_F(TextHttpFixture, TranslationFailureBeforeStreamStartsIsServerError) {
+  ASSERT_NO_FATAL_FAILURE(AllocateConsumer());
+  response_.flags = LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM;
+  IREE_ASSERT_OK(consumer_.vtable->begin(consumer_.self, &response_));
+  IREE_ASSERT_OK(consumer_.vtable->fail(
+      consumer_.self, response_.flags,
+      iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid \"tool\"")));
+  ASSERT_NO_FATAL_FAILURE(Publish());
+  const auto response = Finish(IREE_STATUS_INVALID_ARGUMENT);
+  EXPECT_EQ(response.find("HTTP/1.1 500 Internal Server Error\r\n"), 0u)
+      << response;
+  EXPECT_NE(response.find("Content-Type: application/json\r\n"),
+            std::string::npos);
+  const auto headers_end = response.find("\r\n\r\n");
+  ASSERT_NE(headers_end, std::string::npos) << response;
+  EXPECT_EQ(
+      response.substr(headers_end + 4),
+      R"({"error":{"message":"invalid \"tool\"","code":"INVALID_ARGUMENT","type":"server_error"}})");
 }
 
 TEST_P(TextHttpTest, LargeEscapedCallsSurvivePacketAndTransportGrowth) {
