@@ -218,17 +218,15 @@ def target_processor(target: str) -> str | None:
     return None
 
 
-def physical_target_info(
-    processor: str, asic_revision: int
-) -> AmdgpuPhysicalTargetInfo | None:
+def resolve_physical_target(processor: str, asic_revision: int | None) -> str | None:
+    """Returns the exact key, or None for an unknown required ASIC revision."""
+    target = processor
     for info in AMDGPU_PHYSICAL_TARGET_INFOS:
-        if info.processor == processor and info.asic_revision == asic_revision:
-            return info
-    return None
-
-
-def processor_has_physical_target_infos(processor: str) -> bool:
-    return any(info.processor == processor for info in AMDGPU_PHYSICAL_TARGET_INFOS)
+        if info.processor == processor:
+            if info.asic_revision == asic_revision:
+                return info.target
+            target = None
+    return target
 
 
 def generic_code_object_info(

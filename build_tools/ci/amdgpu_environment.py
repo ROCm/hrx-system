@@ -23,7 +23,7 @@ from functools import partial
 from pathlib import Path
 from typing import TextIO
 
-from build_tools.amdgpu import target_map
+from build_tools.amdgpu import target_map, target_map_data
 from build_tools.ci import gpu_assignment
 
 AMDGPU_FENCE_FALLBACK_PATTERN = re.compile(
@@ -300,17 +300,25 @@ def admit_native_gpu(executable: str, target: str, timeout_tool: str) -> str:
             raise ValueError(
                 f"libamdf selected a different render node for {path}: {native}"
             )
-        if endpoint["gpu"]["target"] in processors:
+        gpu = endpoint["gpu"]
+        processor = gpu["target"]
+        revision = gpu.get("asic_revision")
+        exact = target_map_data.resolve_physical_target(processor, revision)
+        if exact is None:
+            print(
+                f"{path} has unknown {processor} ASIC revision {revision}", flush=True
+            )
+        elif exact in processors:
             break
     else:
         raise ValueError(f"No assigned GPU in {list(nodes)} matches {target}")
     identity = gpu_assignment.native_identity(number)
     uri = endpoint["uri"]
-    processor = endpoint["gpu"]["target"]
+    # amdf-info compares --target against the unqualified discovery name.
     probe(
         [executable, "select", f"--device={uri}", f"--target={processor}", "--activate"]
     )
-    print(f"Activated and released {uri}: {processor}, {identity}", flush=True)
+    print(f"Activated and released {uri}: {exact}, {identity}", flush=True)
     return identity
 
 

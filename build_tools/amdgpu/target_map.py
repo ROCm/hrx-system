@@ -101,6 +101,9 @@ def _family_members(selector):
 
 
 TARGET_FAMILIES = {name: _family_members(name) for name in FAMILY_SELECTORS}
+EXACT_TARGET_ARCHITECTURES = {
+    name: profile.architecture for name, _, profile in EXACT_PROCESSORS
+}
 
 
 def find_repo_root():

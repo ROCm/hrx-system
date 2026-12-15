@@ -86,8 +86,11 @@ build_tools/bin/iree-bazel-run --//libamdf/config:enabled=true \
 ```
 
 Set `GPU_ENDPOINT_ID` to the selected endpoint's two hexadecimal words, including
-the colon, and `GPU_TARGET` to its reported GFX target. A qualification invocation
-names that endpoint, its expected target and the required cases explicitly:
+the colon, and `GPU_TARGET` to its exact compiler target. For a device that
+reports `gfx1250`, ASIC revision 0 (A0) selects `gfx1250-strict` and revision
+1 (B0) selects `gfx1250`. An unknown revision matches neither target. The
+following invocation names the endpoint, its expected target, and the required
+cases.
 
 ```sh
 build_tools/bin/iree-bazel-test --config=asan \

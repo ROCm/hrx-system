@@ -16,6 +16,7 @@
 #include "amdf/amdf.h"
 #include "amdf/gpu.h"
 #include "gtest/gtest.h"
+#include "libamdf/cts/gpu/util/target.h"
 #include "util/device_cache.h"
 #include "util/provider.h"
 
@@ -51,10 +52,8 @@ inline void RecordGpuEndpointProperties(
   }
   ::testing::Test::RecordProperty(property_prefix + "_native_identity",
                                   identity);
-  char target[32];
-  std::snprintf(target, sizeof(target), "gfx%u%x%x", gpu_info.gfx_ip.major,
-                gpu_info.gfx_ip.minor, gpu_info.gfx_ip.stepping);
-  ::testing::Test::RecordProperty(property_prefix + "_target", target);
+  ::testing::Test::RecordProperty(property_prefix + "_target",
+                                  amdf::cts::ExactGpuTarget(gpu_info));
   ::testing::Test::RecordProperty(property_prefix + "_asic_revision",
                                   gpu_info.asic_revision);
   ::testing::Test::RecordProperty(property_prefix + "_xcc_count",
@@ -193,13 +192,11 @@ class GpuDeviceFixture : public ::testing::Test {
       gpu_info.structure_size = sizeof(gpu_info);
       ASSERT_EQ(gpu_api_->endpoint_query_info(endpoint_, &gpu_info),
                 AMDF_STATUS_OK);
-      char target[32];
-      std::snprintf(target, sizeof(target), "gfx%u%x%x", gpu_info.gfx_ip.major,
-                    gpu_info.gfx_ip.minor, gpu_info.gfx_ip.stepping);
       const auto& requested_targets = GetCtsDeviceCache().gpu_targets();
       if (!requested_targets.empty() &&
           std::find(requested_targets.begin(), requested_targets.end(),
-                    target) == requested_targets.end()) {
+                    amdf::cts::ExactGpuTarget(gpu_info)) ==
+              requested_targets.end()) {
         endpoint_ = nullptr;
         continue;
       }

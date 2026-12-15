@@ -300,21 +300,26 @@ def amd_cmake_test_env() -> tuple[tuple[str, str | None], ...]:
 def amd_gpu_cts_test_env(target_selector: str) -> tuple[tuple[str, str], ...]:
     # Exclude only HAL backend suffixes. Native AQL/PM4/SDMA tests retain their
     # own capability admission regardless of the selected GPU architecture.
-    selectors = target_selector.split(",")
-    family = next(
-        (
-            name
-            for name, prefixes in ci_config.AMD_GPU_CTS_TARGET_PREFIXES.items()
-            if all(selector.startswith(prefixes) for selector in selectors)
-        ),
-        None,
-    )
-    if family is None:
+    backends = ci_config.AMD_GPU_CTS_BACKENDS
+    families = set()
+    for selector in re.split("[,;]", target_selector):
+        selector = selector.strip()
+        if selector in backends:
+            families.add(selector)
+            continue
+        try:
+            members = target_map.exact_targets_for_selection(selector)
+        except ValueError:
+            # Build flags validate selectors. An unclassified request cannot
+            # justify removing a backend from the test filter.
+            return ()
+        families.update(target_map.EXACT_TARGET_ARCHITECTURES[p] for p in members)
+    if len(families) != 1 or not families.issubset(backends):
         return ()
     positive, _, negative = os.environ.get("GTEST_FILTER", "*").partition("-")
     exclusions = [negative] if negative else []
-    for name in ci_config.AMD_GPU_CTS_TARGET_PREFIXES:
-        if name != family:
+    for name in backends:
+        if name not in families:
             exclusions.extend((f"CTS*/*/{name}", f"CTS*/*/{name}_*"))
     return (("GTEST_FILTER", positive + "-" + ":".join(exclusions)),)
 
