@@ -41,6 +41,12 @@ iree_status_t loom_target_compile_report_record_low_emission_frame(
     loom_target_compile_report_t* report,
     const loom_low_emission_frame_t* frame);
 
+// Records the final schedule and allocation of an accepted function, or the
+// allocator's evidence when a function was rejected during frame construction.
+iree_status_t loom_target_compile_report_record_low_frame_result(
+    loom_target_compile_report_t* report,
+    const loom_low_emission_frame_t* frame, bool accepted);
+
 // Records an emission frame using caller-retained dynamic execution facts.
 //
 // This form lets a target reporting adapter reuse the same facts after native

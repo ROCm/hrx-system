@@ -20,6 +20,7 @@
 #include "loom/target/arch/amd/xdna/aie4/call_abi.h"
 #include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
+#include "loom/target/reporting/low.h"
 #include "loom/util/call_graph.h"
 
 typedef struct loom_aie4_register_domain_t {
@@ -200,11 +201,20 @@ typedef struct loom_aie4_function_t {
   bool entry;
 } loom_aie4_function_t;
 
+typedef struct loom_aie4_function_report_t {
+  // Function-local rows borrow names from the module and target descriptors.
+  loom_target_compile_report_t frame;
+  // Calls per worker execution, accumulated from direct callers.
+  loom_target_compile_report_function_merge_options_t invocations;
+} loom_aie4_function_report_t;
+
 typedef struct loom_aie4_link_t {
   // Callee-first components and direct symbol index for this worker.
   const loom_call_graph_t* graph;
   // One function image per reachable definition in graph node order.
   loom_aie4_function_t* functions;
+  // Per-function evidence in link scratch when a compile report is requested.
+  loom_aie4_function_report_t* reports;
 } loom_aie4_link_t;
 
 static loom_aie4_function_t* loom_aie4_callee(const loom_aie4_link_t* link,
@@ -1188,7 +1198,10 @@ static iree_status_t loom_aie4_prepare_function(
     const loom_target_emit_request_t* request, loom_xdna_sources_t* sources,
     const loom_op_t* run, loom_symbol_id_t symbol,
     const loom_xdna_tile_memory_facts_t* memory, loom_aie4_link_t* link,
-    iree_arena_allocator_t* frame_arena, loom_aie4_function_t* native) {
+    iree_arena_allocator_t* frame_arena, uint16_t index) {
+  loom_aie4_function_t* native = &link->functions[index];
+  loom_target_compile_report_t* report =
+      link->reports ? &link->reports[index].frame : NULL;
   loom_module_t* module = request->module;
   loom_op_t* function = module->symbols.entries[symbol].defining_op;
   if (!function || !loom_low_func_def_isa(function)) {
@@ -1244,6 +1257,7 @@ static iree_status_t loom_aie4_prepare_function(
       }
     }
   }
+  loom_low_planning_statistics_t statistics;
   const loom_low_emission_frame_options_t options = {
       .resolved_target = &target,
       .descriptor_registry = request->low_descriptor_registry,
@@ -1251,7 +1265,10 @@ static iree_status_t loom_aie4_prepare_function(
       .loop_execution = version ? version->loop_execution : NULL,
       .emitter = request->diagnostic_emitter,
       .schedule_strategy = LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL,
-      .schedule_flags = LOOM_LOW_SCHEDULE_FLAG_RETAIN_DEPENDENCY_INDEX,
+      .schedule_flags =
+          LOOM_LOW_SCHEDULE_FLAG_RETAIN_DEPENDENCY_INDEX |
+          loom_target_compile_report_required_schedule_flags(report),
+      .statistics = report ? &statistics : NULL,
       .allocation_entry_locations = native->abi.arguments,
       .allocation_entry_location_count = native->abi.argument_count,
       .allocation_exit_locations = native->abi.results,
@@ -1266,6 +1283,11 @@ static iree_status_t loom_aie4_prepare_function(
   loom_low_emission_frame_t frame;
   IREE_RETURN_IF_ERROR(loom_low_emission_frame_build_spill_free(
       module, function, &options, &repair, frame_arena, &frame, &accepted));
+  if (report) {
+    loom_target_compile_report_record_low_planning(report, &statistics);
+    IREE_RETURN_IF_ERROR(loom_target_compile_report_record_low_frame_result(
+        report, &frame, accepted));
+  }
   if (!accepted) {
     return iree_ok_status();
   }
@@ -1278,6 +1300,114 @@ static iree_status_t loom_aie4_prepare_function(
   return iree_ok_status();
 }
 
+// One compiled image owns one entry row, regardless of how many tiles install
+// it. Its helpers contribute their resident code once and their dynamic mix
+// for each invocation reachable from the entry.
+static iree_status_t loom_aie4_record_worker_report(
+    const loom_aie4_link_t* link, uint16_t count, bool emitted,
+    loom_target_compile_report_t* report) {
+  if (!emitted) {
+    // A later rejection can follow several successful allocations. Their rows
+    // remain useful, but this program has no executable entry or call totals.
+    for (uint16_t i = 0; i < count; ++i) {
+      const loom_target_compile_report_t* frame = &link->reports[i].frame;
+      if (frame->detail_flags) {
+        IREE_RETURN_IF_ERROR(
+            loom_target_compile_report_merge_evidence(report, frame));
+      }
+    }
+    return iree_ok_status();
+  }
+  loom_target_compile_report_t* entry = &link->reports[0].frame;
+  if (count > 1) {
+    const loom_call_graph_t* graph = link->graph;
+    link->reports[0].invocations.invocation_count = 1;
+    for (iree_host_size_t i = graph->components.count; i > 0; --i) {
+      const uint16_t index = graph->components.values[i - 1].nodes[0];
+      loom_aie4_function_report_t* caller = &link->reports[index];
+      for (const loom_target_compile_report_vec_t* vec =
+               caller->frame.call_edge_rows.head;
+           vec; vec = vec->next) {
+        const loom_target_compile_report_call_edge_t* edges =
+            loom_target_compile_report_vec_const_rows(vec);
+        for (iree_host_size_t j = 0; j < vec->count; ++j) {
+          const loom_call_graph_node_t* callee =
+              loom_call_graph_node(graph, edges[j].callee.symbol_id);
+          loom_target_compile_report_accumulate_call_invocations(
+              &caller->invocations, &edges[j],
+              &link->reports[callee - graph->nodes].invocations);
+        }
+      }
+      if (index != 0) {
+        IREE_RETURN_IF_ERROR(loom_target_compile_report_merge_function_evidence(
+            entry, &caller->frame, &caller->invocations));
+      }
+    }
+  }
+  return loom_target_compile_report_record_entry_report(report, entry);
+}
+
+static iree_status_t loom_aie4_emit_linked_worker(
+    const loom_target_emit_request_t* request, loom_xdna_sources_t* sources,
+    const loom_op_t* run, loom_symbol_id_t symbol,
+    const loom_xdna_tile_memory_facts_t* memory, loom_aie4_link_t* link,
+    uint16_t count, iree_arena_allocator_t* image_arena,
+    loom_aie4_worker_image_t* image) {
+  uint32_t length = 0;
+  if (link->graph) {
+    for (iree_host_size_t i = 0; i < link->graph->components.count; ++i) {
+      const loom_scc_t* component = &link->graph->components.values[i];
+      const uint16_t index = component->nodes[0];
+      const loom_symbol_id_t id = link->graph->nodes[index].symbol_id;
+      if (component->is_cycle) {
+        return loom_aie4_bad_worker(
+            request, request->module->symbols.entries[id].defining_op,
+            IREE_SV("an acyclic native helper call graph"));
+      }
+      // Callers only need the emitted layout and the published ABI. Release
+      // each callee's schedule, allocation, and scoreboard before the next.
+      iree_arena_allocator_t frame_arena;
+      iree_arena_initialize(request->scratch_arena->block_pool, &frame_arena);
+      iree_status_t status = loom_aie4_prepare_function(
+          request, sources, run, id, memory, link, &frame_arena, index);
+      iree_arena_deinitialize(&frame_arena);
+      IREE_RETURN_IF_ERROR(status);
+      if (!link->functions[index].length) {
+        return iree_ok_status();
+      }
+    }
+    for (uint16_t i = 0; i < count; ++i) {
+      if (link->functions[i].length > memory->program_capacity - length) {
+        return loom_aie4_bad_worker(
+            request, run,
+            IREE_SV(
+                "a worker and its helpers that fit in tile program memory"));
+      }
+      link->functions[i].address = length;
+      length += link->functions[i].length;
+    }
+  } else {
+    IREE_RETURN_IF_ERROR(loom_aie4_prepare_function(request, sources, run,
+                                                    symbol, memory, link,
+                                                    request->scratch_arena, 0));
+    length = link->functions[0].length;
+    if (!length) {
+      return iree_ok_status();
+    }
+  }
+  uint8_t* data = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(image_arena, length, (void**)&data));
+  memset(data, 0, length);
+  for (uint16_t i = 0; i < count; ++i) {
+    loom_aie4_write_function(link, &link->functions[i],
+                             data + link->functions[i].address);
+  }
+  *image = (loom_aie4_worker_image_t){
+      .contents = iree_make_const_byte_span(data, length),
+      .resident_capacity = link->functions[0].resident_capacity};
+  return iree_ok_status();
+}
+
 static iree_status_t loom_aie4_link_worker(
     const loom_target_emit_request_t* request, loom_xdna_sources_t* sources,
     const loom_op_t* run, loom_symbol_id_t symbol,
@@ -1286,7 +1416,6 @@ static iree_status_t loom_aie4_link_worker(
   loom_aie4_function_t one = {.entry = true};
   loom_aie4_link_t link = {.functions = &one};
   uint16_t count = 1;
-  uint32_t length = 0;
   loom_call_graph_t graph;
   if (loom_module_has_low_internal_calls(request->module)) {
     const loom_call_graph_options_t options = {.roots = &symbol,
@@ -1306,58 +1435,28 @@ static iree_status_t loom_aie4_link_worker(
     }
     link.functions[0].entry = true;
     link.graph = &graph;
-    for (iree_host_size_t i = 0; i < graph.components.count; ++i) {
-      const loom_scc_t* component = &graph.components.values[i];
-      const iree_host_size_t index = component->nodes[0];
-      const loom_symbol_id_t id = graph.nodes[index].symbol_id;
-      if (component->is_cycle) {
-        return loom_aie4_bad_worker(
-            request, request->module->symbols.entries[id].defining_op,
-            IREE_SV("an acyclic native helper call graph"));
-      }
-      // Callers only need the emitted layout and the published ABI. Release
-      // each callee's schedule, allocation, and scoreboard before the next.
-      iree_arena_allocator_t frame_arena;
-      iree_arena_initialize(request->scratch_arena->block_pool, &frame_arena);
-      iree_status_t status =
-          loom_aie4_prepare_function(request, sources, run, id, memory, &link,
-                                     &frame_arena, &link.functions[index]);
-      iree_arena_deinitialize(&frame_arena);
-      IREE_RETURN_IF_ERROR(status);
-      if (!link.functions[index].length) {
-        return iree_ok_status();
-      }
-    }
+  }
+  if (request->compile_report) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(request->scratch_arena,
+                                                   count, sizeof(*link.reports),
+                                                   (void**)&link.reports));
+    const iree_allocator_t allocator =
+        iree_arena_allocator(request->scratch_arena);
     for (uint16_t i = 0; i < count; ++i) {
-      if (link.functions[i].length > memory->program_capacity - length) {
-        return loom_aie4_bad_worker(
-            request, run,
-            IREE_SV(
-                "a worker and its helpers that fit in tile program memory"));
-      }
-      link.functions[i].address = length;
-      length += link.functions[i].length;
-    }
-  } else {
-    IREE_RETURN_IF_ERROR(
-        loom_aie4_prepare_function(request, sources, run, symbol, memory, &link,
-                                   request->scratch_arena, &one));
-    length = one.length;
-    if (!length) {
-      return iree_ok_status();
+      loom_target_compile_report_initialize(allocator, &link.reports[i].frame);
+      link.reports[i].frame.requested_detail_flags =
+          request->compile_report->requested_detail_flags;
+      link.reports[i].invocations =
+          (loom_target_compile_report_function_merge_options_t){
+              .has_exact_invocation_count = true};
     }
   }
-  uint8_t* data = NULL;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate(image_arena, length, (void**)&data));
-  memset(data, 0, length);
-  for (uint16_t i = 0; i < count; ++i) {
-    loom_aie4_write_function(&link, &link.functions[i],
-                             data + link.functions[i].address);
-  }
-  *image = (loom_aie4_worker_image_t){
-      .contents = iree_make_const_byte_span(data, length),
-      .resident_capacity = link.functions[0].resident_capacity};
-  return iree_ok_status();
+  IREE_RETURN_IF_ERROR(loom_aie4_emit_linked_worker(
+      request, sources, run, symbol, memory, &link, count, image_arena, image));
+  return link.reports ? loom_aie4_record_worker_report(
+                            &link, count, image->contents.data_length != 0,
+                            request->compile_report)
+                      : iree_ok_status();
 }
 
 iree_status_t loom_aie4_worker_image(

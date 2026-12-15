@@ -24,6 +24,7 @@
 #include "loom/target/arch/amd/xdna/aie4/worker.h"
 #include "loom/target/arch/amd/xdna/array/artifact_test_base.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
+#include "loom/testing/byte_sequence.h"
 #include "loom/testing/diagnostic_matchers.h"
 
 namespace loom {
@@ -483,6 +484,154 @@ TEST_F(ControllerTest, SplitsTheLastWordOfAStridedBinding) {
     EXPECT_EQ(iree_unaligned_load_le_u32(bd + 24), i ? 0u : 512u);
     EXPECT_EQ(iree_unaligned_load_le_u32(bd + 32), i ? 0u : 4194303u << 10);
   }
+}
+
+// Two controller entries install the same program. In each worker execution
+// the leaf runs once directly and twice through a helper.
+TEST_F(ControllerTest, ReportsOneResidentWorkerAndThreeLeafInvocations) {
+  const std::string source = std::string(kTarget) + R"(@run() asm {
+  program.group 2
+  program.run @worker, 0, 2
+  program.run @worker, 2, 3
+  return
+}
+low.func.def retain target<amd.xdna.aie4.array>(@device) abi(array_program) @again() asm {
+  program.run @worker, 0, 2
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @worker() asm {
+  low.func.call @twice() : ()
+  low.func.call @add_words() : ()
+  return
+}
+low.func.def target<amd.xdna.aie4.core>(@core) @twice() asm {
+  low.func.call @add_words() : ()
+  low.func.call @add_words() : ()
+  return
+}
+low.func.def target<amd.xdna.aie4.core>(@core) @add_words() asm {
+  %ptr = mov.p 917504
+  %left = load.r.32 %ptr, 0
+  %right = load.r.32 %ptr, 4
+  %sum = add.r %left, %right
+  store.r.32 %sum, %ptr, 8
+  return
+}
+)";
+  const auto allocator = iree_allocator_system();
+  const auto text = iree_make_cstring_view(source.c_str());
+  testing::ByteSequenceClone baseline(allocator);
+  bool emitted = false;
+  {
+    ModulePtr module;
+    IREE_ASSERT_OK(ParseModule(text, &module));
+    IREE_ASSERT_OK(Compile(module.get(), {}, nullptr, allocator, &emitted));
+    ASSERT_TRUE(emitted);
+    IREE_ASSERT_OK(baseline.Clone(artifact_.contents));
+    loom_target_emit_artifact_release(&artifact_);
+  }
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(text, &module));
+  loom_target_compile_report_initialize(allocator, &compile_report_);
+  compile_report_.requested_detail_flags =
+      LOOM_TARGET_COMPILE_REPORT_DETAIL_PRESSURE_ROWS |
+      LOOM_TARGET_COMPILE_REPORT_DETAIL_PRESSURE_ORIGIN_ROWS;
+  IREE_ASSERT_OK(
+      Compile(module.get(), {}, &compile_report_, allocator, &emitted));
+  ASSERT_TRUE(emitted);
+  // The returned report and ELF both outlive the worker and its frame arenas.
+  ASSERT_EQ(compile_report_.entry_rows.count, 1u);
+  const auto* entry = static_cast<const loom_target_compile_report_entry_t*>(
+      loom_target_compile_report_vec_const_rows(
+          compile_report_.entry_rows.head));
+  EXPECT_TRUE(iree_string_view_equal(entry->function_name, IREE_SV("worker")));
+  EXPECT_EQ(entry->register_pressure_peak_live_units, 2u);
+  EXPECT_EQ(entry->allocation_assignment_count, 4u);
+  ASSERT_EQ(compile_report_.pressure_rows.count, 2u);  // Pointer and scalar.
+  const auto* pressure =
+      static_cast<const loom_target_compile_report_pressure_row_t*>(
+          loom_target_compile_report_vec_const_rows(
+              compile_report_.pressure_rows.head));
+  EXPECT_TRUE(
+      iree_string_view_equal(pressure->function_name, IREE_SV("add_words")));
+  EXPECT_GT(compile_report_.pressure_origin_rows.count, 0u);
+  EXPECT_EQ(compile_report_.static_instruction_mix.descriptor_count, 5u);
+  EXPECT_EQ(compile_report_.dynamic_instruction_mix.descriptor_count, 15u);
+
+  testing::ByteSequenceClone observed(allocator);
+  IREE_ASSERT_OK(observed.Clone(artifact_.contents));
+  ASSERT_EQ(baseline.contents().data_length, observed.contents().data_length);
+  EXPECT_TRUE(
+      std::equal(baseline.contents().data,
+                 baseline.contents().data + baseline.contents().data_length,
+                 observed.contents().data));
+}
+
+// Both incoming values occupy the sole select register at the same branch.
+TEST_F(ControllerTest, RetainsCompletedAndRejectedAllocationsWithoutAnEntry) {
+  const std::string source = std::string(kTarget) + R"(@run() asm {
+  program.run @worker, 0, 2
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @worker() asm {
+  low.func.call @overlap() : ()
+  return
+}
+low.func.def target<amd.xdna.aie4.core>(@core) @overlap() asm {
+  %ptr = mov.p 917504
+  %left = low.func.call @read(%ptr) : (reg<aie4.p>) -> (reg<aie4.r>)
+  %right = load.r.32 %ptr, 4
+  %a = copy %left : reg<aie4.r> -> reg<aie4.rsel>
+  %b = copy %right : reg<aie4.r> -> reg<aie4.rsel>
+  low.br ^use(%a: reg<aie4.rsel>, %b: reg<aie4.rsel>)
+^use(%first: reg<aie4.rsel>, %second: reg<aie4.rsel>):
+  %x = copy %first : reg<aie4.rsel> -> reg<aie4.r>
+  %y = copy %second : reg<aie4.rsel> -> reg<aie4.r>
+  %sum = add.r %x, %y
+  store.r.32 %sum, %ptr, 8
+  return
+}
+low.func.def target<amd.xdna.aie4.core>(@core) @read(%ptr: reg<aie4.p>) -> (reg<aie4.r>) asm {
+  %value = load.r.32 %ptr, 0
+  return %value
+}
+)";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
+  const auto allocator = iree_allocator_system();
+  loom_target_compile_report_initialize(allocator, &compile_report_);
+  compile_report_.requested_detail_flags =
+      LOOM_TARGET_COMPILE_REPORT_DETAIL_ALLOCATION_FAILURE_ROWS |
+      LOOM_TARGET_COMPILE_REPORT_DETAIL_PRESSURE_ROWS;
+  DiagnosticEmissionCapture capture;
+  bool emitted = false;
+  IREE_ASSERT_OK(Compile(module.get(), capture.emitter(), &compile_report_,
+                         allocator, &emitted));
+  EXPECT_FALSE(emitted);
+  EXPECT_EQ(compile_report_.entry_rows.count, 0u);
+  ASSERT_EQ(compile_report_.allocation_failure_rows.count, 1u);
+  const auto* failure =
+      static_cast<const loom_target_compile_report_allocation_failure_row_t*>(
+          loom_target_compile_report_vec_const_rows(
+              compile_report_.allocation_failure_rows.head));
+  EXPECT_TRUE(
+      iree_string_view_equal(failure->function_name, IREE_SV("overlap")));
+  EXPECT_TRUE(
+      iree_string_view_equal(failure->register_class, IREE_SV("aie4.rsel")));
+  EXPECT_EQ(failure->peak_live_units, 2u);
+  EXPECT_EQ(failure->budget_units, 1u);
+  std::set<std::string> functions;
+  for (auto* vec = compile_report_.pressure_rows.head; vec; vec = vec->next) {
+    const auto* rows =
+        static_cast<const loom_target_compile_report_pressure_row_t*>(
+            loom_target_compile_report_vec_const_rows(vec));
+    for (iree_host_size_t i = 0; i < vec->count; ++i) {
+      functions.emplace(rows[i].function_name.data, rows[i].function_name.size);
+    }
+  }
+  EXPECT_THAT(functions, ::testing::UnorderedElementsAre("read", "overlap"));
 }
 
 // Two nonadjacent placements share a worker larger than a controller page.

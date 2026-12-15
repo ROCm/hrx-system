@@ -111,19 +111,8 @@ static iree_status_t loom_aie2p_leaf_build_frame(
                                                    &planning_statistics);
   }
   if (iree_status_is_ok(status) && options->compile_report != NULL) {
-    if (*out_accepted) {
-      const loom_target_bundle_t* bundle =
-          loom_low_resolved_target_bundle(&out_frame->target);
-      if (bundle != NULL) {
-        loom_target_compile_report_record_target_bundle(options->compile_report,
-                                                        bundle);
-      }
-      status = loom_target_compile_report_record_low_emission_frame(
-          options->compile_report, out_frame);
-    } else if (out_frame->allocation.function_op != NULL) {
-      status = loom_target_compile_report_record_low_allocation(
-          options->compile_report, &out_frame->allocation);
-    }
+    status = loom_target_compile_report_record_low_frame_result(
+        options->compile_report, out_frame, *out_accepted);
   }
   return status;
 }

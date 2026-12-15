@@ -168,14 +168,11 @@ static iree_status_t loom_x86_module_encode_function(
   if (report) {
     loom_target_compile_report_record_low_planning(report,
                                                    &planning_statistics);
+    IREE_RETURN_IF_ERROR(loom_target_compile_report_record_low_frame_result(
+        report, &frame, *out_accepted));
     if (*out_accepted) {
-      IREE_RETURN_IF_ERROR(
-          loom_target_compile_report_record_low_emission_frame(report, &frame));
       loom_target_compile_report_record_low_kernel_workload(report,
                                                             entry->func.op);
-    } else if (frame.allocation.function_op) {
-      IREE_RETURN_IF_ERROR(loom_target_compile_report_record_low_allocation(
-          report, &frame.allocation));
     }
   }
   if (!*out_accepted) {
