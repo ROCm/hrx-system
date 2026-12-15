@@ -971,6 +971,25 @@ TEST(FatBinaryTest, MeasuresProgramSegmentWithoutSectionTable) {
   EXPECT_EQ(elf.size(), measured_size);
 }
 
+TEST(FatBinaryTest, StrictTargetSelectsOnlyItsOwnMachine) {
+  constexpr uint32_t kAnyFeatures = 0x500;
+  auto images = MakeMinimalGenericAmdgpuElf(/*machine=*/0x05b);
+  const auto base = MakeMinimalAmdgpuElf(/*machine=*/0x049, 0, kAnyFeatures);
+  AppendBytes(images, base.data(), base.size());
+  const auto strict = MakeMinimalAmdgpuElf(/*machine=*/0x0eb, 0, kAnyFeatures);
+  AppendBytes(images, strict.data(), strict.size());
+
+  const auto target = MakeExecutableTarget(IREE_SV("gfx1250-strict"));
+  iree_hal_streaming_fat_binary_extract_t extract = {};
+  IREE_ASSERT_OK(iree_hal_streaming_fat_binary_extract_for_targets(
+      iree_make_const_byte_span(images.data(), images.size()), 1, &target,
+      iree_allocator_system(), &extract));
+  ASSERT_EQ(extract.match_count, 1);
+  EXPECT_EQ(extract.matches[0].data.data,
+            images.data() + images.size() - strict.size());
+  iree_hal_streaming_fat_binary_extract_reset(&extract);
+}
+
 TEST(FatBinaryTest, FiltersIncompatibleConcatenatedElfFeatures) {
   constexpr uint32_t kSrameccOn = 0xC00;
   constexpr uint32_t kXnackOff = 0x200;
