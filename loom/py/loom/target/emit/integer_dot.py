@@ -7,12 +7,14 @@
 """Packed integer dot programs shared by SIMD instruction selectors."""
 
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
 from loom.target.contracts import (
     DescriptorRule,
     EmitDescriptorOp,
+    EmitRegisterConcat,
     Guard,
     TypePattern,
     ValueRef,
@@ -36,6 +38,39 @@ def integer_dot_cases() -> Iterator[tuple[int, Op, str, bool, bool]]:
             )
 
 
+def dot_accumulator_rules(rule: DescriptorRule) -> Iterator[DescriptorRule]:
+    """Binds the product directly when a final wrapping add contributes zero.
+
+    Only programs ending in product + acc opt in. A fused or destructive
+    accumulator still needs its seed. Keep the guarded form adjacent to the
+    general rule at the same priority so native instructions keep precedence.
+    """
+    *prefix, product, add = rule.emit
+    if isinstance(product, EmitRegisterConcat):
+        temporary = product.result
+        result = replace(product, result=ValueRef.result("result"), result_type=None)
+    elif isinstance(product, EmitDescriptorOp):
+        ((field, temporary),) = product.results.items()
+        result = replace(
+            product, results={field: ValueRef.result("result")}, result_types=None
+        )
+    else:
+        raise ValueError("expected an integer dot product or joined packets")
+    if (
+        not isinstance(add, EmitDescriptorOp)
+        or tuple(add.operands.values()) != (temporary, ValueRef.operand("acc"))
+        or tuple(add.results.values()) != (ValueRef.result("result"),)
+    ):
+        raise ValueError("expected a terminal add of the dot product and accumulator")
+    yield replace(
+        rule,
+        guards=(*rule.guards, Guard.value_i64_range("acc", 0, 0)),
+        emit=(*prefix, result),
+        target_query=False,
+    )
+    yield rule
+
+
 def halfword_dot_rules(
     product: Descriptor,
     result_type: TypePattern,
@@ -43,14 +78,16 @@ def halfword_dot_rules(
 ) -> Iterator[DescriptorRule]:
     """Selects pairwise signed halfword products on one physical carrier."""
     for bits, source_op, kind, lhs_signed, rhs_signed in integer_dot_cases():
-        yield DescriptorRule(
-            source_op=source_op,
-            descriptor=product,
-            guards=(
-                Guard.enum_attr_equals("kind", kind),
-                Guard.value_type("result", result_type),
-            ),
-            emit=tuple(build(bits, lhs_signed, rhs_signed)),
+        yield from dot_accumulator_rules(
+            DescriptorRule(
+                source_op=source_op,
+                descriptor=product,
+                guards=(
+                    Guard.enum_attr_equals("kind", kind),
+                    Guard.value_type("result", result_type),
+                ),
+                emit=tuple(build(bits, lhs_signed, rhs_signed)),
+            )
         )
 
 

@@ -173,3 +173,72 @@ low.func.def target<x86.avx2_features.core>(@target) abi(object_function) @dot4i
   mov.store.gpr32 %40, %buffer {disp32 = 44}
   return
 }
+
+// ====
+
+x86.target<avx2> @target
+
+func.def target(@target) @pair_product(%lhs: vector<32xi8>, %rhs: vector<32xi8>) -> (vector<8xi32>) {
+  %initial = vector.splati 0 : vector<8xi32>
+  %dot = vector.dot4i<s8u8> %lhs, %rhs, %initial : vector<32xi8>, vector<32xi8>, vector<8xi32>
+  func.return %dot : vector<8xi32>
+}
+
+// ----
+low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (vector<32xi8>, vector<32xi8>) -> (vector<8xi32>)}) @pair_product(%lhs: reg<x86.ymm>, %rhs: reg<x86.ymm>) -> (reg<x86.ymm>) asm {
+  %8 = vpsllw.ymm %lhs, 8
+  %9 = vpsraw.ymm %8, 8
+  %10 = vpsllw.ymm %rhs, 8
+  %11 = vpsrlw.ymm %10, 8
+  %12 = vpmaddwd.ymm %9, %11
+  %13 = vpsraw.ymm %lhs, 8
+  %14 = vpsrlw.ymm %rhs, 8
+  %15 = vpmaddwd.ymm %13, %14
+  %dot = vpaddd.ymm %12, %15
+  return %dot
+}
+
+// ====
+
+x86.target<avx2> @target {features = [avxvnni]}
+
+func.def target(@target) @scaled_product(%lhs: vector<8xi32>, %rhs: vector<8xi32>) -> (vector<8xi32>) {
+  %initial = vector.splati 0 : vector<8xi32>
+  %dot = vector.dot8i4<s4u4> %lhs, %rhs, %initial : vector<8xi32>
+  func.return %dot : vector<8xi32>
+}
+
+// ----
+low.func.def target<x86.avx2_features.core>(@target) abi(object_function) abi_layout({signature = (vector<8xi32>, vector<8xi32>) -> (vector<8xi32>)}) @scaled_product(%lhs: reg<x86.ymm>, %rhs: reg<x86.ymm>) -> (reg<x86.ymm>) asm {
+  %8 = vpslld.ymm %lhs, 4
+  %9 = avx2.vmovdqu.rodata.ymm @__low_rodata_d8684bff
+  %10 = vpand.ymm %8, %9
+  %11 = vpand.ymm %lhs, %9
+  %12 = vpsrld.ymm %rhs, 4
+  %13 = avx2.vmovdqu.rodata.ymm @__low_rodata_bc35c01f
+  %14 = vpand.ymm %rhs, %13
+  %15 = vpand.ymm %12, %13
+  %16 = vxorps.zero.ymm
+  %17 = avx_vnni.vpdpbusd.ymm %16, %14, %10
+  %18 = avx_vnni.vpdpbusd.ymm %17, %15, %11
+  %dot = vpsrad.ymm %18, 4
+  return %dot
+}
+
+// ====
+
+x86.target<avx2> @target {features = [avxvnni]}
+
+func.def target(@target) @tied_accumulator(%lhs: vector<32xi8>, %rhs: vector<32xi8>) -> (vector<8xi32>) {
+  %initial = vector.splati 0 : vector<8xi32>
+  %dot = vector.dot4i<u8s8> %lhs, %rhs, %initial : vector<32xi8>, vector<32xi8>, vector<8xi32>
+  func.return %dot : vector<8xi32>
+}
+
+// ----
+low.func.def target<x86.avx2_features.core>(@target) abi(object_function) abi_layout({signature = (vector<32xi8>, vector<32xi8>) -> (vector<8xi32>)}) @tied_accumulator(%lhs: reg<x86.ymm>, %rhs: reg<x86.ymm>) -> (reg<x86.ymm>) asm {
+  %initial = vxorps.zero.ymm
+  %9 = copy %initial : reg<x86.ymm> -> reg<x86.ymm>
+  %dot = avx_vnni.vpdpbusd.ymm %9, %lhs, %rhs
+  return %dot
+}

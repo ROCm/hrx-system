@@ -133,26 +133,21 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @affine_dot(%lef
   %right_packet1 = OpBitcast.i32.v4i8 %right_word1
   %right_packet2 = OpBitcast.i32.v4i8 %right_word2
   %right_packet3 = OpBitcast.i32.v4i8 %right_word3
-  %114 = OpConstant.i32 0
-  %115 = OpBitcast.v4i8.i32 %left_packet0
-  %116 = OpBitcast.v4i8.i32 %right_packet0
-  %117 = OpSDot.packed4x8 %115, %116
-  %118 = OpIAdd %117, %114
-  %119 = OpBitcast.v4i8.i32 %left_packet1
-  %120 = OpBitcast.v4i8.i32 %right_packet1
-  %121 = OpSDot.packed4x8 %119, %120
-  %122 = OpIAdd %121, %114
-  %123 = OpBitcast.v4i8.i32 %left_packet2
-  %124 = OpBitcast.v4i8.i32 %right_packet2
+  %114 = OpBitcast.v4i8.i32 %left_packet0
+  %115 = OpBitcast.v4i8.i32 %right_packet0
+  %116 = OpSDot.packed4x8 %114, %115
+  %117 = OpBitcast.v4i8.i32 %left_packet1
+  %118 = OpBitcast.v4i8.i32 %right_packet1
+  %119 = OpSDot.packed4x8 %117, %118
+  %120 = OpBitcast.v4i8.i32 %left_packet2
+  %121 = OpBitcast.v4i8.i32 %right_packet2
+  %122 = OpSDot.packed4x8 %120, %121
+  %123 = OpBitcast.v4i8.i32 %left_packet3
+  %124 = OpBitcast.v4i8.i32 %right_packet3
   %125 = OpSDot.packed4x8 %123, %124
-  %126 = OpIAdd %125, %114
-  %127 = OpBitcast.v4i8.i32 %left_packet3
-  %128 = OpBitcast.v4i8.i32 %right_packet3
-  %129 = OpSDot.packed4x8 %127, %128
-  %130 = OpIAdd %129, %114
-  %131 = OpIAdd %118, %122
-  %132 = OpIAdd %131, %126
-  %sum = OpIAdd %132, %130
+  %126 = OpIAdd %116, %119
+  %127 = OpIAdd %126, %122
+  %sum = OpIAdd %127, %125
   return %sum
 }
 
@@ -220,10 +215,8 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @packed_dot_publ
   %word = OpBitcast.v4i8.i32 %bytes
   %23 = OpConstant.i8 1
   %dot_weights = OpCompositeConstruct.v4i8 %23, %23, %23, %23
-  %accumulator = OpConstant.i32 0
-  %27 = OpBitcast.v4i8.i32 %dot_weights
-  %28 = OpSDot.packed4x8 %word, %27
-  %total = OpIAdd %28, %accumulator
+  %26 = OpBitcast.v4i8.i32 %dot_weights
+  %total = OpSDot.packed4x8 %word, %26
   return %word, %total
 }
 

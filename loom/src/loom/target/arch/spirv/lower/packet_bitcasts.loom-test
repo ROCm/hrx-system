@@ -34,11 +34,8 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @computed_bytes(
   %word1 = OpBitcast.v4i8.i32 %74
   %77 = OpConstant.i8 1
   %78 = OpCompositeConstruct.v4i8 %77, %77, %77, %77
-  %79 = OpConstant.i32 0
-  %80 = OpSDot.v4i8 %71, %78
-  %sum0 = OpIAdd %80, %79
-  %82 = OpSDot.v4i8 %74, %78
-  %sum1 = OpIAdd %82, %79
+  %sum0 = OpSDot.v4i8 %71, %78
+  %sum1 = OpSDot.v4i8 %74, %78
   %word_mix = OpBitwiseXor %word0, %word1
   %sum = OpIAdd %sum0, %sum1
   %result = OpBitwiseXor %word_mix, %sum
@@ -95,11 +92,9 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   OpStore.storage_buffer.i32 %43, %word
   %44 = OpConstant.i8 1
   %sum_weights = OpCompositeConstruct.v4i8 %44, %44, %44, %44
-  %sum_initial = OpConstant.i32 0
-  %47 = OpSDot.v4i8 %bytes, %sum_weights
-  %sum = OpIAdd %47, %sum_initial
-  %50 = OpPtrAccessChain.storage_buffer.i32.byte_offset %target, %28
-  OpStore.storage_buffer.i32 %50, %sum
+  %sum = OpSDot.v4i8 %bytes, %sum_weights
+  %48 = OpPtrAccessChain.storage_buffer.i32.byte_offset %target, %28
+  OpStore.storage_buffer.i32 %48, %sum
   return
 }
 

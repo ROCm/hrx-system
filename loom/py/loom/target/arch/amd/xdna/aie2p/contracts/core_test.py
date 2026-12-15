@@ -85,15 +85,18 @@ def test_integer_dots_preserve_each_input_sign() -> None:
             for rule in AIE2P_CORE_CONTRACT_FRAGMENT.cases
             if rule.source_op is source_op
         ]
-        assert len(dots) == 2 * len(kinds.cases)
+        assert len(dots) == 4 * len(kinds.cases)
         for kind in kinds.cases:
             matching = [
                 rule
                 for rule in dots
                 if Guard.enum_attr_equals("kind", kind.keyword) in rule.guards
             ]
-            assert len(matching) == 2
-            for chunks, rule in enumerate(matching, start=1):
+            assert len(matching) == 4
+            for ordinal, rule in enumerate(matching):
+                chunks = 1 + ordinal // 2
+                fresh = ordinal % 2 == 0
+                assert (Guard.value_i64_range("acc", 0, 0) in rule.guards) == fresh
                 assert (
                     Guard.value_type(
                         "result",
@@ -125,7 +128,12 @@ def test_integer_dots_preserve_each_input_sign() -> None:
                     sum(op.descriptor is rule.descriptor for op in instructions)
                     == chunks
                 )
-                assert instructions[-1].descriptor.key == "amd.xdna.aie2p.add.i32x16"
+                adds = [
+                    op
+                    for op in instructions
+                    if op.descriptor.key == "amd.xdna.aie2p.add.i32x16"
+                ]
+                assert adds == ([] if fresh else [instructions[-1]])
 
 
 def test_core_contract_closes_scalar_and_vector_families() -> None:

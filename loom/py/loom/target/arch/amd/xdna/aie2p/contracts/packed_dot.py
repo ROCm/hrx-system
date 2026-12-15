@@ -22,6 +22,7 @@ from loom.target.contracts import (
     Vector,
     descriptor_by_key,
 )
+from loom.target.emit.integer_dot import dot_accumulator_rules
 from loom.target.low_descriptors import Descriptor
 
 # T8_8x4 and T8_8x8 transpose eight groups into parallel coefficient streams.
@@ -164,9 +165,12 @@ def _integer_dot_rule(
 
 
 AIE2P_PACKED_DOT_RULES = tuple(
-    _integer_dot_rule(bits=bits, lhs_signed=lhs, rhs_signed=rhs, chunk_count=count)
+    rule
     for bits in (8, 4)
     for lhs in (False, True)
     for rhs in (False, True)
     for count in (1, 2)
+    for rule in dot_accumulator_rules(
+        _integer_dot_rule(bits=bits, lhs_signed=lhs, rhs_signed=rhs, chunk_count=count)
+    )
 )
