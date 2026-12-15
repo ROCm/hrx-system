@@ -108,97 +108,22 @@ enum gguf_metadata_value_type_e {
   GGUF_METADATA_VALUE_TYPE_FLOAT64 = 12,
 };
 typedef uint32_t gguf_metadata_value_type_t;
-static const iree_host_size_t gguf_metadata_value_type_sizes[] = {
-    [GGUF_METADATA_VALUE_TYPE_UINT8] = sizeof(uint8_t),
-    [GGUF_METADATA_VALUE_TYPE_INT8] = sizeof(int8_t),
-    [GGUF_METADATA_VALUE_TYPE_UINT16] = sizeof(uint16_t),
-    [GGUF_METADATA_VALUE_TYPE_INT16] = sizeof(int16_t),
-    [GGUF_METADATA_VALUE_TYPE_UINT32] = sizeof(uint32_t),
-    [GGUF_METADATA_VALUE_TYPE_INT32] = sizeof(int32_t),
-    [GGUF_METADATA_VALUE_TYPE_FLOAT32] = sizeof(float),
-    [GGUF_METADATA_VALUE_TYPE_BOOL] = sizeof(bool),
-    [GGUF_METADATA_VALUE_TYPE_STRING] = 0,
-    [GGUF_METADATA_VALUE_TYPE_ARRAY] = 0,
-    [GGUF_METADATA_VALUE_TYPE_UINT64] = sizeof(uint64_t),
-    [GGUF_METADATA_VALUE_TYPE_INT64] = sizeof(int64_t),
-    [GGUF_METADATA_VALUE_TYPE_FLOAT64] = sizeof(double),
+
+// Serialized widths of fixed-size metadata values.
+static const uint8_t gguf_metadata_value_type_sizes[] = {
+    [GGUF_METADATA_VALUE_TYPE_UINT8] = 1,
+    [GGUF_METADATA_VALUE_TYPE_INT8] = 1,
+    [GGUF_METADATA_VALUE_TYPE_UINT16] = 2,
+    [GGUF_METADATA_VALUE_TYPE_INT16] = 2,
+    [GGUF_METADATA_VALUE_TYPE_UINT32] = 4,
+    [GGUF_METADATA_VALUE_TYPE_INT32] = 4,
+    [GGUF_METADATA_VALUE_TYPE_FLOAT32] = 4,
+    [GGUF_METADATA_VALUE_TYPE_BOOL] = 1,
+    [GGUF_METADATA_VALUE_TYPE_UINT64] = 8,
+    [GGUF_METADATA_VALUE_TYPE_INT64] = 8,
+    [GGUF_METADATA_VALUE_TYPE_FLOAT64] = 8,
 };
 
-// typedef struct {
-//   uint64_t len;
-//   char string[len];
-// } gguf_string_t;
-
-// NOTE: storage of string/value has interior variable length data (ew).
-// union gguf_metadata_value_t {
-//   uint8_t uint8;
-//   int8_t int8;
-//   uint16_t uint16;
-//   int16_t int16;
-//   uint32_t uint32;
-//   int32_t int32;
-//   float float32;
-//   uint64_t uint64;
-//   int64_t int64;
-//   double float64;
-//   bool bool_;
-//   gguf_string_t string;
-//   struct {
-//     gguf_metadata_value_type_t type;
-//     uint64_t len;
-//     gguf_metadata_value_t array[len];
-//   } array;
-// };
-typedef union {
-  uint8_t uint8;
-  int8_t int8;
-  uint16_t uint16;
-  int16_t int16;
-  uint32_t uint32;
-  int32_t int32;
-  float float32;
-  uint64_t uint64;
-  int64_t int64;
-  double float64;
-  bool bool_;
-  iree_string_view_t string;
-  struct {
-    gguf_metadata_value_type_t type;
-    uint64_t len;
-    // Arrays ignored for now - we just skip them.
-    // gguf_metadata_value_t array[/*len*/];
-  } array;
-} gguf_metadata_value_t;
-
-// NOTE: value.string/value.array has interior variable length data (ew).
-// struct gguf_metadata_kv_t {
-//   gguf_string_t key;
-//   gguf_metadata_value_type_t value_type;
-//   gguf_metadata_value_t value;
-// };
-typedef struct {
-  iree_string_view_t key;
-  gguf_metadata_value_type_t value_type;
-  gguf_metadata_value_t value;
-} gguf_metadata_kv_t;
-
-// NOTE: metadata_kv has interior variable length data (ew).
-// struct gguf_header_t {
-//   uint32_t magic;
-//   uint32_t version;
-//   uint64_t tensor_count;
-//   uint64_t metadata_kv_count;
-//   gguf_metadata_kv_t metadata_kv[metadata_kv_count];
-// };
-
-// NOTE: storage has interior variable length data (ew).
-// struct gguf_tensor_info_t {
-//   gguf_string_t name;
-//   uint32_t n_dimensions;
-//   uint64_t dimensions[n_dimensions];
-//   ggml_type_t type;
-//   uint64_t offset;
-// };
 typedef struct {
   // Tensor name referencing the mapped file contents.
   iree_string_view_t name;
@@ -212,30 +137,16 @@ typedef struct {
   uint64_t offset;
 } gguf_tensor_info_t;
 
-// struct gguf_file_t {
-//   gguf_header_t header;
-//   gguf_tensor_info_t tensor_infos[header.tensor_count];
-//   uint8_t _padding[ALIGNMENT - (sizeof(header + tensor_infos) % ALIGNMENT)];
-//   uint8_t tensor_data[];
-// };
-
 typedef struct iree_io_gguf_parser_t {
   // Handle of the file being parsed.
   iree_io_file_handle_t* file_handle;
   // Index being appended to during parsing.
   iree_io_parameter_index_t* index;
-  // Default value GGUF_DEFAULT_ALIGNMENT or the general.alignment kv value.
-  // The file tensor_data must be aligned to this value as must every tensor
-  // contained within it.
+  // Required byte alignment of the tensor data region and relative offsets.
   uint32_t alignment;
-  // Offset of the tensor_data file field. A 0 value (file offset 0) indicates
-  // the tensor_data offset has not been calculated yet. GGUF is nested variable
-  // length structs and unfortunately is not possible to scan in a single pass.
-  // Based off of the origin of the file.
+  // Absolute file offset of the first byte of the tensor data region.
   uint64_t tensor_data_offset;
-  // Total available tensor data capacity. A 0 value indicates the
-  // tensor_data_size (and the required tensor_data_offset) have not been
-  // calculated yet.
+  // Number of bytes available from the tensor data offset through EOF.
   uint64_t tensor_data_size;
 } iree_io_gguf_parser_t;
 
@@ -294,19 +205,6 @@ static iree_status_t iree_io_gguf_calculate_storage_size(
   return iree_ok_status();
 }
 
-static iree_status_t iree_io_gguf_parse_value(iree_const_byte_span_t* contents,
-                                              iree_host_size_t length,
-                                              void* out_value) {
-  if (contents->data_length < length) {
-    return iree_make_status(
-        IREE_STATUS_OUT_OF_RANGE,
-        "file buffer underrun parsing %" PRIhsz " byte value", length);
-  }
-  memcpy(out_value, contents->data, length);
-  contents->data += length;
-  contents->data_length -= length;
-  return iree_ok_status();
-}
 static iree_status_t iree_io_gguf_parse_uint32(iree_const_byte_span_t* contents,
                                                uint32_t* out_value) {
   if (contents->data_length < sizeof(*out_value)) {
@@ -318,6 +216,7 @@ static iree_status_t iree_io_gguf_parse_uint32(iree_const_byte_span_t* contents,
   contents->data_length -= sizeof(*out_value);
   return iree_ok_status();
 }
+
 static iree_status_t iree_io_gguf_parse_uint64(iree_const_byte_span_t* contents,
                                                uint64_t* out_value) {
   if (contents->data_length < sizeof(*out_value)) {
@@ -358,11 +257,6 @@ static iree_status_t iree_io_gguf_parse_string(iree_const_byte_span_t* contents,
                                                iree_string_view_t* out_value) {
   uint64_t length = 0;
   IREE_RETURN_IF_ERROR(iree_io_gguf_parse_uint64(contents, &length));
-  if (length > IREE_HOST_SIZE_MAX) {
-    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                            "attempting to load a 64-bit file on a 32-bit arch "
-                            "(out of bounds string length)");
-  }
   const uint8_t* value_data = NULL;
   IREE_RETURN_IF_ERROR(
       iree_io_gguf_parse_array(contents, length, sizeof(char), &value_data));
@@ -371,91 +265,70 @@ static iree_status_t iree_io_gguf_parse_string(iree_const_byte_span_t* contents,
   return iree_ok_status();
 }
 
-static iree_status_t iree_io_gguf_skip_metadata_array(
-    iree_const_byte_span_t* contents, gguf_metadata_value_type_t value_type,
-    uint64_t count) {
-  switch (value_type) {
-    default:
+// Scalar and array values share the same element encoding. Only strings
+// require walking the individual elements to find the next key.
+static iree_status_t iree_io_gguf_skip_metadata_value(
+    iree_const_byte_span_t* contents, gguf_metadata_value_type_t value_type) {
+  uint64_t count = 1;
+  if (value_type == GGUF_METADATA_VALUE_TYPE_ARRAY) {
+    IREE_RETURN_IF_ERROR(iree_io_gguf_parse_uint32(contents, &value_type));
+    IREE_RETURN_IF_ERROR(iree_io_gguf_parse_uint64(contents, &count));
+    if (value_type == GGUF_METADATA_VALUE_TYPE_ARRAY) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "unsupported metadata value type %u", value_type);
-    case GGUF_METADATA_VALUE_TYPE_UINT8:
-    case GGUF_METADATA_VALUE_TYPE_INT8:
-    case GGUF_METADATA_VALUE_TYPE_UINT16:
-    case GGUF_METADATA_VALUE_TYPE_INT16:
-    case GGUF_METADATA_VALUE_TYPE_UINT32:
-    case GGUF_METADATA_VALUE_TYPE_INT32:
-    case GGUF_METADATA_VALUE_TYPE_FLOAT32:
-    case GGUF_METADATA_VALUE_TYPE_BOOL:
-    case GGUF_METADATA_VALUE_TYPE_UINT64:
-    case GGUF_METADATA_VALUE_TYPE_INT64:
-    case GGUF_METADATA_VALUE_TYPE_FLOAT64: {
-      const uint8_t* values = NULL;
-      return iree_io_gguf_parse_array(
-          contents, count, gguf_metadata_value_type_sizes[value_type], &values);
-    }
-    case GGUF_METADATA_VALUE_TYPE_STRING: {
-      iree_string_view_t value = iree_string_view_empty();
-      for (uint64_t i = 0; i < count; ++i) {
-        IREE_RETURN_IF_ERROR(iree_io_gguf_parse_string(contents, &value));
-      }
-      return iree_ok_status();
-    }
-    case GGUF_METADATA_VALUE_TYPE_ARRAY:
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "nested arrays not supported in gguf");
-  }
-}
-
-static iree_status_t iree_io_gguf_parse_metadata_value(
-    iree_const_byte_span_t* contents, gguf_metadata_value_type_t value_type,
-    gguf_metadata_value_t* out_value) {
-  switch (value_type) {
-    default:
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "unsupported metadata value type %u", value_type);
-    case GGUF_METADATA_VALUE_TYPE_UINT8:
-    case GGUF_METADATA_VALUE_TYPE_INT8:
-    case GGUF_METADATA_VALUE_TYPE_UINT16:
-    case GGUF_METADATA_VALUE_TYPE_INT16:
-    case GGUF_METADATA_VALUE_TYPE_UINT32:
-    case GGUF_METADATA_VALUE_TYPE_INT32:
-    case GGUF_METADATA_VALUE_TYPE_FLOAT32:
-    case GGUF_METADATA_VALUE_TYPE_BOOL:
-    case GGUF_METADATA_VALUE_TYPE_UINT64:
-    case GGUF_METADATA_VALUE_TYPE_INT64:
-    case GGUF_METADATA_VALUE_TYPE_FLOAT64:
-      return iree_io_gguf_parse_value(
-          contents, gguf_metadata_value_type_sizes[value_type], out_value);
-    case GGUF_METADATA_VALUE_TYPE_STRING:
-      return iree_io_gguf_parse_string(contents, &out_value->string);
-    case GGUF_METADATA_VALUE_TYPE_ARRAY: {
-      IREE_RETURN_IF_ERROR(
-          iree_io_gguf_parse_uint32(contents, &out_value->array.type));
-      IREE_RETURN_IF_ERROR(
-          iree_io_gguf_parse_uint64(contents, &out_value->array.len));
-      // We don't support arrays right now because they require allocation due
-      // to the variable length nature of things. We do still have to calculate
-      // the total size which is annoying due to the nested variable-length
-      // strings.
-      return iree_io_gguf_skip_metadata_array(contents, out_value->array.type,
-                                              out_value->array.len);
+                              "nested GGUF metadata arrays are unsupported");
     }
   }
+  if (value_type == GGUF_METADATA_VALUE_TYPE_STRING) {
+    for (uint64_t i = 0; i < count; ++i) {
+      iree_string_view_t value;
+      IREE_RETURN_IF_ERROR(iree_io_gguf_parse_string(contents, &value));
+    }
+    return iree_ok_status();
+  }
+  if (value_type >= IREE_ARRAYSIZE(gguf_metadata_value_type_sizes)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "unsupported GGUF metadata value type %" PRIu32,
+                            value_type);
+  }
+  const uint8_t* values = NULL;
+  return iree_io_gguf_parse_array(
+      contents, count, gguf_metadata_value_type_sizes[value_type], &values);
 }
 
-typedef iree_status_t(IREE_API_PTR* iree_io_gguf_metadata_kv_callback_fn_t)(
-    void* user_data, const gguf_metadata_kv_t* kv);
-static iree_status_t iree_io_gguf_enumerate_metadata_kv(
-    iree_const_byte_span_t* contents, uint64_t count,
-    iree_io_gguf_metadata_kv_callback_fn_t callback, void* user_data) {
+// Only general.alignment affects tensor byte ranges. Zero denotes an absent
+// key until the complete metadata section has been read.
+static iree_status_t iree_io_gguf_parse_metadata(
+    iree_const_byte_span_t* contents, uint64_t count, uint32_t* out_alignment) {
+  uint32_t alignment = 0;
   for (uint64_t i = 0; i < count; ++i) {
-    gguf_metadata_kv_t kv = {0};
-    IREE_RETURN_IF_ERROR(iree_io_gguf_parse_string(contents, &kv.key));
-    IREE_RETURN_IF_ERROR(iree_io_gguf_parse_uint32(contents, &kv.value_type));
-    IREE_RETURN_IF_ERROR(
-        iree_io_gguf_parse_metadata_value(contents, kv.value_type, &kv.value));
-    IREE_RETURN_IF_ERROR(callback(user_data, &kv));
+    iree_string_view_t key;
+    gguf_metadata_value_type_t value_type = 0;
+    IREE_RETURN_IF_ERROR(iree_io_gguf_parse_string(contents, &key));
+    IREE_RETURN_IF_ERROR(iree_io_gguf_parse_uint32(contents, &value_type));
+    if (!iree_string_view_equal(key, IREE_SV("general.alignment"))) {
+      IREE_RETURN_IF_ERROR(
+          iree_io_gguf_skip_metadata_value(contents, value_type));
+      continue;
+    }
+    if (alignment != 0) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "duplicate general.alignment metadata key");
+    }
+    if (value_type != GGUF_METADATA_VALUE_TYPE_UINT32) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "general.alignment metadata value must be uint32");
+    }
+    IREE_RETURN_IF_ERROR(iree_io_gguf_parse_uint32(contents, &alignment));
+    if (alignment == 0 || alignment % GGUF_ALIGNMENT_MULTIPLE != 0) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "general.alignment must be a nonzero multiple of %u (got %" PRIu32
+          ")",
+          GGUF_ALIGNMENT_MULTIPLE, alignment);
+    }
   }
+  *out_alignment = alignment ? alignment : GGUF_DEFAULT_ALIGNMENT;
   return iree_ok_status();
 }
 
@@ -480,27 +353,6 @@ static iree_status_t iree_io_gguf_enumerate_tensor_info(
     if (callback) {
       IREE_RETURN_IF_ERROR(callback(user_data, &tensor_info));
     }
-  }
-  return iree_ok_status();
-}
-
-static iree_status_t iree_io_gguf_parse_metadata(void* user_data,
-                                                 const gguf_metadata_kv_t* kv) {
-  iree_io_gguf_parser_t* parser = (iree_io_gguf_parser_t*)user_data;
-  if (iree_string_view_equal(kv->key, IREE_SV("general.alignment"))) {
-    if (kv->value_type != GGUF_METADATA_VALUE_TYPE_UINT32) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "general.alignment metadata value must be uint32");
-    }
-    if (kv->value.uint32 == 0 ||
-        kv->value.uint32 % GGUF_ALIGNMENT_MULTIPLE != 0) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "general.alignment must be a nonzero multiple of %u (got %u)",
-          GGUF_ALIGNMENT_MULTIPLE, kv->value.uint32);
-    }
-    parser->alignment = kv->value.uint32;
   }
   return iree_ok_status();
 }
@@ -553,11 +405,6 @@ static iree_status_t iree_io_gguf_append_tensor_info(
 static iree_status_t iree_io_parse_gguf_index_from_memory(
     iree_io_file_handle_t* file_handle, iree_const_byte_span_t file_contents,
     iree_io_parameter_index_t* index) {
-  // Read the header enough to check for file validity and version.
-  // Unfortunately the format has a variable-length header (vs being
-  // table-based) and that means we have to actually parse the header fully
-  // (including all nested variable-length elements) in order to even know if
-  // the whole header is present or where data lives. Yuck.
   iree_const_byte_span_t contents = file_contents;
   uint32_t magic = 0;
   IREE_RETURN_IF_ERROR(iree_io_gguf_parse_uint32(&contents, &magic));
@@ -590,21 +437,12 @@ static iree_status_t iree_io_parse_gguf_index_from_memory(
   iree_io_gguf_parser_t parser = {
       .file_handle = file_handle,
       .index = index,
-      .alignment = GGUF_DEFAULT_ALIGNMENT,  // may be overridden
-      .tensor_data_offset = 0,              // to be calculated
-      .tensor_data_size = 0,                // to be calculated
   };
+  IREE_RETURN_IF_ERROR(iree_io_gguf_parse_metadata(&contents, metadata_kv_count,
+                                                   &parser.alignment));
 
-  // Scope data to the remainder of the file and enumerate all metadata pairs.
-  // Upon return the contents will start immediately after the header and at
-  // the start of tensor info.
-  IREE_RETURN_IF_ERROR(iree_io_gguf_enumerate_metadata_kv(
-      &contents, metadata_kv_count, iree_io_gguf_parse_metadata, &parser));
-
-  // Scan forward through the tensor info to find where the tensor data base
-  // offset is in the file. Unfortunately GGUF was designed without this offset
-  // and because tensor info is variable length we cannot determine absolute
-  // file offsets without doing two scans.
+  // Tensor offsets are relative to the end of the variable-length directory
+  // rounded up to the file alignment. Locate it before indexing the tensors.
   iree_const_byte_span_t tensor_info_contents = contents;
   IREE_RETURN_IF_ERROR(iree_io_gguf_enumerate_tensor_info(
       &tensor_info_contents, tensor_count, NULL, &parser));
