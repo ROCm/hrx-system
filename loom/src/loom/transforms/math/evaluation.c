@@ -8,6 +8,7 @@
 
 #include <math.h>
 
+#include "iree/base/internal/math.h"
 #include "iree/math/float_bits.h"
 #include "loom/ir/attribute.h"
 #include "loom/ir/module.h"
@@ -299,6 +300,76 @@ static iree_status_t loom_math_evaluation_build_cast(
   return iree_ok_status();
 }
 
+iree_status_t loom_math_evaluation_reshape(loom_builder_t* builder,
+                                           loom_value_id_t input,
+                                           loom_type_t input_type,
+                                           loom_type_t result_type,
+                                           loom_location_id_t location,
+                                           loom_value_id_t* out_value) {
+  if (loom_type_equal(input_type, result_type)) {
+    *out_value = input;
+    return iree_ok_status();
+  }
+  loom_op_t* bitcast = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
+      builder, input, input_type, result_type, location, &bitcast));
+  *out_value = loom_vector_bitcast_result(bitcast);
+  return iree_ok_status();
+}
+
+uint32_t loom_math_packet_count(uint32_t count, uint32_t width,
+                                bool power_of_two) {
+  const uint32_t tail = count % width;
+  return count / width +
+         (power_of_two ? iree_math_count_ones_u32(tail) : (tail != 0));
+}
+
+uint32_t loom_math_packet_size(uint32_t remaining, uint32_t width,
+                               bool power_of_two) {
+  if (remaining >= width) {
+    return width;
+  }
+  if (!power_of_two) {
+    return remaining;
+  }
+  return UINT32_C(1) << (31 - iree_math_count_leading_zeros_u32(remaining));
+}
+
+iree_status_t loom_math_packet_operands(loom_builder_t* builder,
+                                        const loom_op_t* op,
+                                        const loom_value_id_t* operands,
+                                        loom_type_t type, int64_t offset,
+                                        loom_value_id_t* out_inputs) {
+  for (uint16_t i = 0; i < op->operand_count; ++i) {
+    if (loom_type_is_scalar(type)) {
+      loom_op_t* extract = NULL;
+      IREE_RETURN_IF_ERROR(loom_vector_extract_build(builder, operands[i], NULL,
+                                                     0, &offset, 1, type,
+                                                     op->location, &extract));
+      out_inputs[i] = loom_vector_extract_result(extract);
+    } else {
+      loom_op_t* slice = NULL;
+      IREE_RETURN_IF_ERROR(loom_vector_slice_build(builder, operands[i], NULL,
+                                                   0, &offset, 1, type,
+                                                   op->location, &slice));
+      out_inputs[i] = loom_vector_slice_result(slice);
+    }
+  }
+  return iree_ok_status();
+}
+
+iree_status_t loom_math_packet_concat(loom_builder_t* builder,
+                                      const loom_op_t* op, loom_type_t type,
+                                      uint32_t packet_count,
+                                      const loom_value_id_t* packets,
+                                      loom_value_id_t* out_result) {
+  loom_op_t* concat = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_concat_build(
+      builder, 0, packets, packet_count, type, op->location, &concat));
+  *out_result = loom_vector_concat_result(concat);
+  return iree_ok_status();
+}
+
 static iree_status_t loom_math_evaluation_import_grouped_product(
     loom_math_evaluation_t* evaluation, loom_value_id_t source,
     loom_math_evaluation_value_t* out_value) {
@@ -322,14 +393,10 @@ static iree_status_t loom_math_evaluation_import_grouped_product(
 
   const loom_type_t flat_source_type = loom_math_evaluation_packet_type(
       source_element, evaluation->source_element_count);
-  loom_value_id_t flat_source = source;
-  if (!loom_type_equal(source_type, flat_source_type)) {
-    loom_op_t* bitcast_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
-        builder, source, source_type, flat_source_type, evaluation->location,
-        &bitcast_op));
-    flat_source = loom_vector_bitcast_result(bitcast_op);
-  }
+  loom_value_id_t flat_source = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_reshape(
+      builder, source, source_type, flat_source_type, evaluation->location,
+      &flat_source));
 
   const loom_type_t flat_accumulator_type = loom_math_evaluation_packet_type(
       evaluation->descriptor.accumulator_element_type,
@@ -384,6 +451,11 @@ static void loom_math_evaluation_begin(
           recipe_fastmath_flags & LOOM_TARGET_MATH_FASTMATH_FLAG_FAST,
       .location = location,
       .descriptor = descriptor,
+      .lane_ops =
+          loom_type_is_scalar(source_result_type) &&
+                  descriptor.kind != LOOM_TARGET_MATH_EVALUATION_GROUPED_PRODUCT
+              ? &kScalarLaneOps
+              : &kVectorLaneOps,
       .rewriter = rewriter,
       .zero_accumulator = LOOM_VALUE_ID_INVALID,
       .zero_product = LOOM_VALUE_ID_INVALID,
@@ -398,7 +470,6 @@ void loom_math_evaluation_initialize_scalar_function(
                              (loom_target_math_evaluation_t){
                                  .kind = LOOM_TARGET_MATH_EVALUATION_SOURCE},
                              location, out_evaluation);
-  out_evaluation->lane_ops = &kScalarLaneOps;
   out_evaluation->input = loom_math_evaluation_value_from_id(lhs);
   out_evaluation->secondary_input = loom_math_evaluation_value_from_id(rhs);
   out_evaluation->scalar_arithmetic = arithmetic;
@@ -421,18 +492,16 @@ const loom_vector_fragment_fact_t* loom_math_evaluation_query_matrix(
 }
 
 iree_status_t loom_math_evaluation_initialize(
-    const loom_module_t* module, const loom_target_math_query_t* query,
-    const loom_target_math_policy_decision_t* decision,
-    const loom_vector_fragment_fact_t* matrix, const loom_op_t* op,
-    loom_rewriter_t* rewriter, loom_math_evaluation_t* out_evaluation) {
+    loom_rewriter_t* rewriter, const loom_op_t* op,
+    const loom_value_id_t* operands, loom_type_t source_result_type,
+    uint8_t fastmath_flags, const loom_target_math_policy_decision_t* decision,
+    const loom_vector_fragment_fact_t* matrix,
+    loom_math_evaluation_t* out_evaluation) {
   IREE_ASSERT(op->operand_count >= 1 && op->result_count == 1);
-  const loom_value_id_t* operands = loom_op_const_operands(op);
-  const loom_type_t source_result_type =
-      loom_module_value_type(module, loom_op_results(op)[0]);
-  loom_math_evaluation_begin(
-      rewriter, operands[0], source_result_type, query->fastmath_flags,
-      decision->recipe_fastmath_flags, decision->evaluation, op->location,
-      out_evaluation);
+  loom_math_evaluation_begin(rewriter, operands[0], source_result_type,
+                             fastmath_flags, decision->recipe_fastmath_flags,
+                             decision->evaluation, op->location,
+                             out_evaluation);
 
   // Scalar recipes and grouped-product packets have their own lane domains.
   // Other vector recipes preserve the source matrix coordinates even when
@@ -459,17 +528,6 @@ iree_status_t loom_math_evaluation_initialize(
 
   switch (decision->evaluation.kind) {
     case LOOM_TARGET_MATH_EVALUATION_SOURCE:
-      switch (query->lane_domain) {
-        case LOOM_TARGET_MATH_LANE_DOMAIN_SCALAR:
-          out_evaluation->lane_ops = &kScalarLaneOps;
-          break;
-        case LOOM_TARGET_MATH_LANE_DOMAIN_VECTOR:
-          out_evaluation->lane_ops = &kVectorLaneOps;
-          break;
-        case LOOM_TARGET_MATH_LANE_DOMAIN_UNKNOWN:
-          IREE_ASSERT_UNREACHABLE("math recipe selected unknown lane domain");
-          IREE_BUILTIN_UNREACHABLE();
-      }
       out_evaluation->input = loom_math_evaluation_value_from_id(operands[0]);
       if (op->operand_count >= 2) {
         out_evaluation->secondary_input =
@@ -478,10 +536,6 @@ iree_status_t loom_math_evaluation_initialize(
       return iree_ok_status();
 
     case LOOM_TARGET_MATH_EVALUATION_WIDENED: {
-      out_evaluation->lane_ops =
-          query->lane_domain == LOOM_TARGET_MATH_LANE_DOMAIN_SCALAR
-              ? &kScalarLaneOps
-              : &kVectorLaneOps;
       out_evaluation->value_type = loom_math_evaluation_type_with_element(
           source_result_type, decision->evaluation.accumulator_element_type);
       loom_value_id_t input = LOOM_VALUE_ID_INVALID;
@@ -508,7 +562,6 @@ iree_status_t loom_math_evaluation_initialize(
                   descriptor->product_element_type == LOOM_SCALAR_TYPE_BF16);
       IREE_ASSERT(descriptor->accumulator_element_type == LOOM_SCALAR_TYPE_F32);
       IREE_ASSERT(descriptor->packet_lane_count > 0);
-      out_evaluation->lane_ops = &kVectorLaneOps;
       out_evaluation->value_type = loom_math_evaluation_packet_type(
           descriptor->accumulator_element_type, descriptor->packet_lane_count);
       out_evaluation->product_type = loom_math_evaluation_packet_type(
@@ -632,17 +685,9 @@ iree_status_t loom_math_evaluation_export(
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_cast(
       builder, evaluation->descriptor.conversion.result_flags, flat_value,
       flat_value_type, flat_source_type, evaluation->location, &flat_source));
-  if (loom_type_equal(flat_source_type, evaluation->source_result_type)) {
-    *out_value = flat_source;
-    return iree_ok_status();
-  }
-
-  loom_op_t* bitcast_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
-      builder, flat_source, flat_source_type, evaluation->source_result_type,
-      evaluation->location, &bitcast_op));
-  *out_value = loom_vector_bitcast_result(bitcast_op);
-  return iree_ok_status();
+  return loom_math_evaluation_reshape(builder, flat_source, flat_source_type,
+                                      evaluation->source_result_type,
+                                      evaluation->location, out_value);
 }
 
 iree_status_t loom_math_evaluation_build_i32_constant(

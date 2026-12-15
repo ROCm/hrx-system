@@ -187,3 +187,26 @@ check.scenario @power_degree_parity {
   }
   check.return
 }
+
+// Both operands vary across the full packets and the singleton remainder.
+func.def @power_distinct_lanes(%bases: buffer, %degrees: buffer) {
+  %origin = index.constant 0 : offset
+  %base_view = buffer.view %bases[%origin] : buffer -> view<17xf32>
+  %degree_view = buffer.view %degrees[%origin] : buffer -> view<17xf32>
+  %base = vector.load %base_view[0] : view<17xf32> -> vector<17xf32>
+  %degree = vector.load %degree_view[0] : view<17xf32> -> vector<17xf32>
+  %result = vector.powf<afn> %base, %degree : vector<17xf32>
+  vector.store %result, %base_view[0] : vector<17xf32>, view<17xf32>
+  func.return
+}
+
+check.scenario @power_uneven_packets {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %bases = check.generate.iota offset(0.5) step(0.125) : tensor<17xf32>
+    %degrees = check.generate.iota offset(-1.75) step(0.25) : tensor<17xf32>
+    check.compare<@power_distinct_lanes>(%bases, %degrees) : (tensor<17xf32>, tensor<17xf32>) -> () {
+      check.expect.approximate actual(%bases) expected(%bases) atol(0.0) rtol(9.9999999999999995e-07) nan(same) : tensor<17xf32>, tensor<17xf32>
+    }
+  }
+  check.return
+}

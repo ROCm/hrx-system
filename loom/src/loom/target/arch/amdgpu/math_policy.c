@@ -466,10 +466,13 @@ static const loom_target_math_policy_table_t kAmdgpuMathPolicyTable = {
     .policy_feature_masks = kAmdgpuMathPolicyFeatureMasks,
 };
 
+// Flatten per-thread math so predicate values can stay in lane order. A wave
+// spans threads, so its width does not partition a thread's vector.
 static const loom_target_math_policy_t kAmdgpuMathPolicy = {
     .name = IREE_SVL("amdgpu-math"),
     .direct_rules = kAmdgpuMathDirectRules,
     .table = &kAmdgpuMathPolicyTable,
+    .recipe_shape = LOOM_TARGET_MATH_RECIPE_SHAPE_FLAT,
 };
 
 static const loom_target_math_policy_t kAmdgpuNativePackedBf16MathPolicy = {
@@ -477,6 +480,7 @@ static const loom_target_math_policy_t kAmdgpuNativePackedBf16MathPolicy = {
     .direct_rules = kAmdgpuMathDirectRules,
     .table = &kAmdgpuMathPolicyTable,
     .feature_bits = LOOM_AMDGPU_MATH_POLICY_FEATURE_NATIVE_PACKED_BF16,
+    .recipe_shape = LOOM_TARGET_MATH_RECIPE_SHAPE_FLAT,
 };
 
 static const loom_target_math_policy_registry_entry_t

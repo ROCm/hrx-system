@@ -48,6 +48,17 @@ loom_check_test(
 )
 
 loom_check_test(
+    name = "recipe_packets",
+    src = "recipe_packets.loom-test",
+    target_compatible_with = loom_config_compatible_with([
+        "//loom/config/arch:amdgpu",
+        "//loom/config/arch:spirv",
+        "//loom/config/arch:wasm",
+        "//loom/config/arch:x86",
+    ]),
+)
+
+loom_check_test(
     name = "source_functions",
     src = "source_functions.loom-test",
     target_compatible_with = loom_config_compatible_with([
@@ -89,6 +100,7 @@ test_suite(
         ":logarithm",
         ":matrix_constants",
         ":power",
+        ":recipe_packets",
         ":source_functions",
         ":trigonometry",
         ":trigonometry_narrow",
