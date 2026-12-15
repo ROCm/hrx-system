@@ -128,6 +128,36 @@ TEST_F(ReplayRecorderBufferTest, ExportsNestedSubspansOfANativeView) {
   EXPECT_EQ(storage_ + 50, mapping.contents.data);
   EXPECT_EQ(8u, mapping.contents.data_length);
   IREE_ASSERT_OK(iree_hal_buffer_unmap_range(&mapping));
+
+  // The capture is relative to the recorded view. The native device uses
+  // its allocation. Both must end at the last byte of the nested subspan.
+  std::array<iree_hal_buffer_ref_t, 12> bindings;
+  bindings.fill(
+      iree_hal_make_buffer_ref(nested_subspan, 2, IREE_HAL_WHOLE_BUFFER));
+  auto config = iree_hal_make_static_dispatch_config(1, 1, 1);
+  iree_hal_replay_recorder_dispatch_refs_t refs;
+  IREE_ASSERT_OK(iree_hal_replay_recorder_prepare_dispatch_refs(
+      recorder_, IREE_HAL_DISPATCH_FLAG_NONE, &config,
+      {bindings.size(), bindings.data()}, iree_allocator_system(), &refs));
+  EXPECT_TRUE(refs.can_record);
+  for (size_t i = 0; i < bindings.size(); ++i) {
+    EXPECT_EQ(native_buffer_, refs.bindings.values[i].buffer);
+    EXPECT_EQ(52u, refs.bindings.values[i].offset);
+    EXPECT_EQ(6u, refs.bindings.values[i].length);
+    iree_hal_replay_buffer_ref_payload_t encoded;
+    memcpy(&encoded, refs.binding_payloads.data + i * sizeof(encoded),
+           sizeof(encoded));
+    EXPECT_EQ(2u, encoded.buffer_id);
+    EXPECT_EQ(20u, encoded.offset);
+    EXPECT_EQ(6u, encoded.length);
+  }
+  iree_allocator_free(iree_allocator_system(), refs.allocation);
+  bindings.back().length = 7;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_hal_replay_recorder_prepare_dispatch_refs(
+          recorder_, IREE_HAL_DISPATCH_FLAG_NONE, &config,
+          {bindings.size(), bindings.data()}, iree_allocator_system(), &refs));
   iree_hal_buffer_release(nested_subspan);
 }
 

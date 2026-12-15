@@ -651,7 +651,7 @@ static iree_status_t iree_hal_replay_recorder_command_buffer_copy_buffer(
 static iree_status_t iree_hal_replay_recorder_command_buffer_dispatch(
     iree_hal_command_buffer_t* base_command_buffer,
     iree_hal_executable_t* executable, iree_hal_executable_function_t function,
-    const iree_hal_dispatch_config_t config, iree_const_byte_span_t constants,
+    iree_hal_dispatch_config_t config, iree_const_byte_span_t constants,
     const iree_hal_buffer_ref_list_t bindings,
     iree_hal_dispatch_flags_t flags) {
   iree_hal_replay_recorder_command_buffer_t* command_buffer =
@@ -662,101 +662,43 @@ static iree_status_t iree_hal_replay_recorder_command_buffer_dispatch(
   uint32_t function_ordinal = 0;
   IREE_RETURN_IF_ERROR(iree_hal_replay_recorder_executable_recorded_ordinal(
       executable, function, &function_ordinal));
-  iree_hal_replay_buffer_ref_payload_t workgroup_count_ref;
-  iree_hal_replay_recorder_buffer_ref_make_payload(config.workgroup_count_ref,
-                                                   &workgroup_count_ref);
-  iree_hal_replay_dispatch_payload_t payload;
-  iree_hal_replay_dispatch_payload_initialize(executable_id, function_ordinal,
-                                              config, workgroup_count_ref,
-                                              flags, &payload);
-  payload.constants_length = constants.data_length;
-  payload.binding_count = bindings.count;
-
-  iree_hal_replay_buffer_ref_payload_t* binding_payloads = NULL;
-  iree_host_size_t binding_payloads_size = 0;
-  iree_hal_buffer_ref_t* base_binding_storage = NULL;
-  iree_hal_buffer_t** temporary_buffers = NULL;
-  iree_hal_buffer_ref_list_t base_bindings = bindings;
-  iree_status_t status = iree_ok_status();
-  if (bindings.count) {
-    iree_host_size_t base_binding_storage_size = 0;
-    iree_host_size_t temporary_buffers_size = 0;
-    if (IREE_UNLIKELY(!iree_host_size_checked_mul(bindings.count,
-                                                  sizeof(*binding_payloads),
-                                                  &binding_payloads_size) ||
-                      !iree_host_size_checked_mul(bindings.count,
-                                                  sizeof(*base_binding_storage),
-                                                  &base_binding_storage_size) ||
-                      !iree_host_size_checked_mul(bindings.count,
-                                                  sizeof(*temporary_buffers),
-                                                  &temporary_buffers_size))) {
-      status = iree_make_status(
-          IREE_STATUS_OUT_OF_RANGE,
-          "replay command buffer dispatch binding count overflow");
-    }
-    if (iree_status_is_ok(status)) {
-      status = iree_allocator_malloc(command_buffer->host_allocator,
-                                     binding_payloads_size,
-                                     (void**)&binding_payloads);
-    }
-    if (iree_status_is_ok(status)) {
-      status = iree_allocator_malloc(command_buffer->host_allocator,
-                                     base_binding_storage_size,
-                                     (void**)&base_binding_storage);
-    }
-    if (iree_status_is_ok(status)) {
-      status = iree_allocator_malloc(command_buffer->host_allocator,
-                                     temporary_buffers_size,
-                                     (void**)&temporary_buffers);
-    }
-    if (iree_status_is_ok(status)) {
-      memset(temporary_buffers, 0, temporary_buffers_size);
-      memcpy(base_binding_storage, bindings.values, base_binding_storage_size);
-      for (iree_host_size_t i = 0;
-           i < bindings.count && iree_status_is_ok(status); ++i) {
-        iree_hal_replay_recorder_buffer_ref_make_payload(bindings.values[i],
-                                                         &binding_payloads[i]);
-        if (base_binding_storage[i].buffer) {
-          status = iree_hal_replay_recorder_buffer_unwrap_for_call(
-              base_binding_storage[i].buffer, command_buffer->host_allocator,
-              &base_binding_storage[i].buffer, &temporary_buffers[i]);
-        }
-      }
-      base_bindings.values = base_binding_storage;
-    }
-  }
-
-  iree_const_byte_span_t iovecs[5] = {
-      iree_make_const_byte_span(&payload, sizeof(payload)),
-      iree_make_const_byte_span(NULL, 0),
-      iree_make_const_byte_span(NULL, 0),
-      constants,
-      iree_make_const_byte_span(binding_payloads, binding_payloads_size),
-  };
+  iree_hal_replay_recorder_dispatch_refs_t refs;
+  IREE_RETURN_IF_ERROR(iree_hal_replay_recorder_prepare_dispatch_refs(
+      command_buffer->recorder, flags, &config, bindings,
+      command_buffer->host_allocator, &refs));
   iree_hal_replay_pending_record_t pending_record;
+  iree_status_t status =
+      iree_hal_replay_recorder_command_buffer_begin_operation(
+          command_buffer,
+          IREE_HAL_REPLAY_OPERATION_CODE_COMMAND_BUFFER_DISPATCH,
+          refs.can_record ? IREE_HAL_REPLAY_PAYLOAD_TYPE_DISPATCH
+                          : IREE_HAL_REPLAY_PAYLOAD_TYPE_NONE,
+          &pending_record);
   if (iree_status_is_ok(status)) {
-    status = iree_hal_replay_recorder_command_buffer_begin_operation(
-        command_buffer, IREE_HAL_REPLAY_OPERATION_CODE_COMMAND_BUFFER_DISPATCH,
-        IREE_HAL_REPLAY_PAYLOAD_TYPE_DISPATCH, &pending_record);
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_replay_recorder_end_operation_with_payload(
-        &pending_record,
-        iree_hal_command_buffer_dispatch(
-            command_buffer->base_command_buffer,
-            iree_hal_replay_recorder_executable_base_or_self(executable),
-            function, config, constants, base_bindings, flags),
-        IREE_ARRAYSIZE(iovecs), iovecs);
-  }
-
-  if (temporary_buffers) {
-    for (iree_host_size_t i = 0; i < bindings.count; ++i) {
-      iree_hal_replay_recorder_buffer_release_temporary(temporary_buffers[i]);
+    status = iree_hal_command_buffer_dispatch(
+        command_buffer->base_command_buffer,
+        iree_hal_replay_recorder_executable_base_or_self(executable), function,
+        config, constants, refs.bindings, flags);
+    if (refs.can_record) {
+      iree_hal_replay_dispatch_payload_t payload;
+      iree_hal_replay_dispatch_payload_initialize(
+          executable_id, function_ordinal, config, refs.workgroup_count_ref,
+          flags, &payload);
+      payload.constants_length = constants.data_length;
+      payload.binding_count = bindings.count;
+      const iree_const_byte_span_t iovecs[] = {
+          iree_make_const_byte_span(&payload, sizeof(payload)),
+          constants,
+          refs.binding_payloads,
+      };
+      status = iree_hal_replay_recorder_end_operation_with_payload(
+          &pending_record, status, IREE_ARRAYSIZE(iovecs), iovecs);
+    } else {
+      iree_hal_replay_recorder_mark_unsupported(&pending_record);
+      status = iree_hal_replay_recorder_end_operation(&pending_record, status);
     }
   }
-  iree_allocator_free(command_buffer->host_allocator, temporary_buffers);
-  iree_allocator_free(command_buffer->host_allocator, base_binding_storage);
-  iree_allocator_free(command_buffer->host_allocator, binding_payloads);
+  iree_allocator_free(command_buffer->host_allocator, refs.allocation);
   return status;
 }
 

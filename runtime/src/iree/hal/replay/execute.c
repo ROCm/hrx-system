@@ -1032,8 +1032,11 @@ static iree_status_t iree_hal_replay_plan_execute_command_buffer_dispatch(
     iree_hal_dispatch_config_t config = dispatch->config;
     iree_hal_executable_function_t function =
         iree_hal_executable_function_invalid();
-    status = iree_hal_replay_executor_make_buffer_ref(
-        executor, &dispatch->workgroup_count_ref, &config.workgroup_count_ref);
+    if (iree_hal_dispatch_uses_indirect_parameters(dispatch->flags)) {
+      status = iree_hal_replay_executor_make_buffer_ref(
+          executor, &dispatch->workgroup_count_ref,
+          &config.workgroup_count_ref);
+    }
     if (iree_status_is_ok(status)) {
       status = iree_hal_replay_executor_resolve_function(
           dispatch->executable_id, &executable_entry->value.executable,

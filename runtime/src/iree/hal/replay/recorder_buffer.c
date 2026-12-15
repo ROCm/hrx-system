@@ -121,25 +121,36 @@ iree_hal_replay_object_id_t iree_hal_replay_recorder_find_buffer_id(
                                              : IREE_HAL_REPLAY_OBJECT_ID_NONE;
 }
 
-void iree_hal_replay_recorder_buffer_ref_make_payload(
+iree_hal_replay_recorder_t* iree_hal_replay_recorder_buffer_ref_make_payload(
     iree_hal_buffer_ref_t buffer_ref,
     iree_hal_replay_buffer_ref_payload_t* out_payload) {
   memset(out_payload, 0, sizeof(*out_payload));
   out_payload->offset = buffer_ref.offset;
   out_payload->length = buffer_ref.length;
-  if (buffer_ref.buffer) {
-    out_payload->buffer_id =
-        iree_hal_replay_recorder_buffer_id_or_none(buffer_ref.buffer);
-    out_payload->offset += iree_hal_buffer_byte_offset(buffer_ref.buffer);
-    iree_hal_buffer_t* root =
-        iree_hal_buffer_allocated_buffer(buffer_ref.buffer);
-    if (iree_hal_replay_recorder_buffer_isa(root)) {
-      out_payload->offset = iree_hal_replay_recorder_buffer_recorded_offset(
-          iree_hal_replay_recorder_buffer_cast(root), out_payload->offset);
-    }
-  } else {
+  if (!buffer_ref.buffer) {
     out_payload->buffer_slot = buffer_ref.buffer_slot;
+    return NULL;
   }
+
+  // A fixed view can cover only part of the captured object. Slot-relative
+  // lengths are resolved against the binding table at execution.
+  const iree_device_size_t length =
+      iree_hal_buffer_byte_length(buffer_ref.buffer);
+  if (buffer_ref.length == IREE_HAL_WHOLE_BUFFER &&
+      buffer_ref.offset <= length) {
+    out_payload->length = length - buffer_ref.offset;
+  }
+  out_payload->offset += iree_hal_buffer_byte_offset(buffer_ref.buffer);
+  iree_hal_buffer_t* root = iree_hal_buffer_allocated_buffer(buffer_ref.buffer);
+  if (!iree_hal_replay_recorder_buffer_isa(root)) {
+    return NULL;
+  }
+  iree_hal_replay_recorder_buffer_t* captured =
+      iree_hal_replay_recorder_buffer_cast(root);
+  out_payload->buffer_id = captured->buffer_id;
+  out_payload->offset = iree_hal_replay_recorder_buffer_recorded_offset(
+      captured, out_payload->offset);
+  return captured->recorder;
 }
 
 iree_status_t iree_hal_replay_recorder_buffer_create_proxy(
@@ -304,19 +315,70 @@ iree_status_t iree_hal_replay_recorder_buffer_ref_unwrap_for_call(
     return iree_ok_status();
   }
 
-  iree_device_size_t base_offset = 0;
-  if (IREE_UNLIKELY(!iree_device_size_checked_add(
-          iree_hal_buffer_byte_offset(inout_ref->buffer), inout_ref->offset,
-          &base_offset))) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "replay buffer reference offset overflow");
-  }
+  // Preserve the original view bounds when replacing a subspan by its root.
+  IREE_RETURN_IF_ERROR(iree_hal_buffer_calculate_range(
+      iree_hal_buffer_byte_offset(inout_ref->buffer),
+      iree_hal_buffer_byte_length(inout_ref->buffer), inout_ref->offset,
+      inout_ref->length, &inout_ref->offset, &inout_ref->length));
   iree_hal_replay_recorder_buffer_t* replay_allocated_buffer =
       iree_hal_replay_recorder_buffer_cast(allocated_buffer);
   inout_ref->buffer = iree_hal_replay_recorder_buffer_unwrap_allocated_buffer(
       replay_allocated_buffer->base_buffer);
-  inout_ref->offset = base_offset;
   return iree_ok_status();
+}
+
+static iree_status_t iree_hal_replay_recorder_prepare_dispatch_ref(
+    iree_hal_replay_recorder_t* recorder, iree_hal_buffer_ref_t* inout_ref,
+    bool* inout_can_record, iree_hal_replay_buffer_ref_payload_t* out_payload) {
+  iree_hal_replay_recorder_t* owner =
+      iree_hal_replay_recorder_buffer_ref_make_payload(*inout_ref, out_payload);
+  if (inout_ref->buffer && owner != recorder) {
+    *inout_can_record = false;
+  }
+  return iree_hal_replay_recorder_buffer_ref_unwrap_for_call(inout_ref);
+}
+
+iree_status_t iree_hal_replay_recorder_prepare_dispatch_refs(
+    iree_hal_replay_recorder_t* recorder, iree_hal_dispatch_flags_t flags,
+    iree_hal_dispatch_config_t* inout_config,
+    iree_hal_buffer_ref_list_t bindings, iree_allocator_t host_allocator,
+    iree_hal_replay_recorder_dispatch_refs_t* out_refs) {
+  out_refs->can_record = true;
+  out_refs->allocation = NULL;
+  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+    IREE_RETURN_IF_ERROR(iree_hal_replay_recorder_prepare_dispatch_ref(
+        recorder, &inout_config->workgroup_count_ref, &out_refs->can_record,
+        &out_refs->workgroup_count_ref));
+  } else {
+    inout_config->workgroup_count_ref = (iree_hal_buffer_ref_t){0};
+    out_refs->workgroup_count_ref = (iree_hal_replay_buffer_ref_payload_t){0};
+  }
+
+  iree_hal_buffer_ref_t* native = out_refs->inline_bindings;
+  iree_hal_replay_buffer_ref_payload_t* payloads = out_refs->inline_payloads;
+  if (bindings.count > IREE_ARRAYSIZE(out_refs->inline_bindings)) {
+    static_assert(sizeof(*payloads) % iree_alignof(iree_hal_buffer_ref_t) == 0,
+                  "native bindings must remain aligned after wire bindings");
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc_array_uninitialized(
+        host_allocator, bindings.count, sizeof(*payloads) + sizeof(*native),
+        &out_refs->allocation));
+    payloads = out_refs->allocation;
+    native = (iree_hal_buffer_ref_t*)(payloads + bindings.count);
+  }
+  out_refs->bindings = (iree_hal_buffer_ref_list_t){bindings.count, native};
+  out_refs->binding_payloads =
+      iree_make_const_byte_span(payloads, bindings.count * sizeof(*payloads));
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0; i < bindings.count && iree_status_is_ok(status);
+       ++i) {
+    native[i] = bindings.values[i];
+    status = iree_hal_replay_recorder_prepare_dispatch_ref(
+        recorder, &native[i], &out_refs->can_record, &payloads[i]);
+  }
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(host_allocator, out_refs->allocation);
+  }
+  return status;
 }
 
 void iree_hal_replay_recorder_buffer_release_temporary(
