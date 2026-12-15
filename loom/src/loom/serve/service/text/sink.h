@@ -73,9 +73,9 @@ typedef struct loom_serve_text_sink_vtable_t {
                                    const int32_t* tokens,
                                    iree_const_byte_span_t bytes, bool final);
   // Borrows the work failure on the CPU loan. Success replaces the partial
-  // stage with a terminal result. Failure leaves no publishable stage.
+  // stage with a terminal result. The owner chooses the wire envelope at
+  // publication. Failure leaves no publishable stage.
   iree_status_t (*stage_error)(loom_serve_text_sink_t* sink,
-                               loom_serve_text_request_flags_t flags,
                                const iree_status_t failure);
   // Owner-only publication after CPU retirement. The result is valid on OK.
   iree_status_t (*publish)(loom_serve_text_sink_t* sink,
@@ -197,13 +197,11 @@ static inline iree_status_t loom_serve_text_sink_append_sequence(
 }
 
 static inline iree_status_t loom_serve_text_sink_stage_error(
-    loom_serve_text_sink_t* sink, loom_serve_text_request_flags_t flags,
-    const iree_status_t failure) {
+    loom_serve_text_sink_t* sink, const iree_status_t failure) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE(loom_serve_text_sink_trace(sink, z0));
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(failure));
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, flags);
-  iree_status_t status = sink->vtable->stage_error(sink, flags, failure);
+  iree_status_t status = sink->vtable->stage_error(sink, failure);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(status));
   IREE_RETURN_AND_END_ZONE(z0, status);
 }

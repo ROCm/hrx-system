@@ -146,8 +146,7 @@ static iree_status_t loom_serve_text_stream_complete(
 }
 
 static iree_status_t loom_serve_text_stream_stage_error(
-    loom_serve_text_sink_t* base, loom_serve_text_request_flags_t flags,
-    const iree_status_t failure) {
+    loom_serve_text_sink_t* base, const iree_status_t failure) {
   loom_serve_text_stream_t* stream = (loom_serve_text_stream_t*)base;
   loom_serve_text_stream_block_reset(&stream->staging);
   stream->staging.complete = true;

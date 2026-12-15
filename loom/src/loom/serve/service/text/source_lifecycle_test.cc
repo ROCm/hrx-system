@@ -224,6 +224,46 @@ TEST_F(FailedTextDiagnosticsTest, OutputFailureRetainsRequestDiagnostic) {
   ExpectFailedEnds(2, telemetry_diagnostic);
 }
 
+TEST_F(FailedTextDiagnosticsTest, UnreadRoleCommitsTheStreamBeforeToolFailure) {
+  ASSERT_NO_FATAL_FAILURE(Prepare(false));
+  StalledClient stalled;
+  ASSERT_NO_FATAL_FAILURE(
+      stalled.Send(server_, Request(Message("user", "ab"), 1)));
+  loom_serve_http_claim_t* claim = nullptr;
+  ASSERT_NO_FATAL_FAILURE(AcceptLoopback(interface_, &claim));
+  // The accepted role holds the only send slot. The worker has already
+  // failed parse_tools when the client first starts reading.
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
+    const auto state = interface_.snapshot(interface_.runtime.self);
+    return !state.queued_requests &&
+           !interface_.runtime.vtable->is_pending(interface_.runtime.self) &&
+           std::string(state.phase) == "idle";
+  }));
+  ASSERT_EQ(interface_.snapshot(interface_.runtime.self).active_requests, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->output_tokens, 1u);
+  EXPECT_EQ(Sample(interface_).at("text").at("backpressured_rows"), 1u);
+  EXPECT_FALSE(stalled.HasSendCredit());
+  std::string response;
+  std::thread reader([&] {
+    response = stalled.Read();
+    stalled.Close();
+  });
+  EXPECT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+  reader.join();
+  EXPECT_EQ(
+      response.find("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"),
+      0u)
+      << response;
+  const auto error = response.find("data: {\"error\":");
+  ASSERT_NE(error, std::string::npos);
+  EXPECT_LT(response.find(R"("role":"assistant")"), error);
+  EXPECT_NE(response.find("parse_tools failed", error), std::string::npos);
+  const auto terminal = response.find("data: ", error + 1);
+  ASSERT_NE(terminal, std::string::npos);
+  EXPECT_EQ(response.substr(terminal), "data: [DONE]\n\n");
+  EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
+}
+
 class FailedTextHistoryTest : public FailedTextDiagnosticsTest,
                               public ::testing::WithParamInterface<History> {};
 

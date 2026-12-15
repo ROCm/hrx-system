@@ -181,8 +181,7 @@ TEST_F(TextStreamTest, FailureDiscardsStageAndPublishesOwnedDiagnostic) {
       Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, "unpublished"));
   iree::Status failure =
       iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid later call");
-  IREE_ASSERT_OK(
-      loom_serve_text_sink_stage_error(sink_, response_.flags, failure.get()));
+  IREE_ASSERT_OK(loom_serve_text_sink_stage_error(sink_, failure.get()));
   ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVE_TEXT_PUBLICATION_BLOCKED));
   IREE_EXPECT_OK(loom_serve_text_stream_status(stream_));
   EXPECT_EQ(held, loom_serve_text_stream_peek(stream_));

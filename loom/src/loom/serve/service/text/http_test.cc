@@ -46,10 +46,10 @@ class TextHttpFixture : public ::testing::Test {
     IREE_ASSERT_OK(http_.TakeRequest(client_.get(), &connection_, &request));
   }
 
-  void AllocateSink() {
+  void AllocateSink(
+      loom_serve_text_protocol_t protocol = LOOM_SERVE_TEXT_PROTOCOL_CHAT) {
     auto status = loom_serve_text_http_sink_allocate(
-        connection_, LOOM_SERVE_TEXT_PROTOCOL_CHAT, iree_allocator_system(),
-        &sink_);
+        connection_, protocol, iree_allocator_system(), &sink_);
     IREE_ASSERT_OK(status);
     connection_ = nullptr;
   }
@@ -229,8 +229,7 @@ TEST_P(TextHttpTest, TranslationFailureDiscardsUnpublishedOutput) {
       Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, IREE_SV("unpublished")));
   iree::Status failure =
       iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid \"tool\"");
-  IREE_ASSERT_OK(
-      loom_serve_text_sink_stage_error(sink_, response_.flags, failure.get()));
+  IREE_ASSERT_OK(loom_serve_text_sink_stage_error(sink_, failure.get()));
   ASSERT_NO_FATAL_FAILURE(Publish());
   const auto response = Finish(failure.release());
   const std::string error =
@@ -248,6 +247,33 @@ TEST_P(TextHttpTest, TranslationFailureDiscardsUnpublishedOutput) {
     EXPECT_EQ(response.find("HTTP/1.1 500 Internal Server Error\r\n"), 0u);
     EXPECT_EQ(response.substr(headers_end + 4), error);
   }
+}
+
+TEST_F(TextHttpFixture, OnlyPublishedRawChoicesPrecedeAnError) {
+  ASSERT_NO_FATAL_FAILURE(AllocateSink(LOOM_SERVE_TEXT_PROTOCOL_COMPLETION));
+  response_.flags = LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM;
+  IREE_ASSERT_OK(loom_serve_text_sink_begin(sink_, &response_));
+  ASSERT_NO_FATAL_FAILURE(Publish());
+  ASSERT_NO_FATAL_FAILURE(
+      Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, IREE_SV("first")));
+  ASSERT_NO_FATAL_FAILURE(Publish());
+  ASSERT_NO_FATAL_FAILURE(
+      Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, IREE_SV("partial")));
+  iree::Status failure =
+      iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED, "encoding failed");
+  IREE_ASSERT_OK(loom_serve_text_sink_stage_error(sink_, failure.get()));
+  ASSERT_NO_FATAL_FAILURE(Publish());
+  const auto response = Finish(failure.release());
+  EXPECT_EQ(response.find("HTTP/1.1 200 OK\r\n"), 0u);
+  const auto headers_end = response.find("\r\n\r\n");
+  ASSERT_NE(headers_end, std::string::npos);
+  EXPECT_EQ(
+      response.substr(headers_end + 4),
+      "data: "
+      R"({"id":"loom-7","object":"text_completion","created":12,"model":"text","choices":[{"index":0,"text":"first","finish_reason":null,"logprobs":null}]})"
+      "\n\ndata: "
+      R"({"error":{"message":"encoding failed","code":"RESOURCE_EXHAUSTED","type":"loom_output_error"}})"
+      "\n\ndata: [DONE]\n\n");
 }
 
 TEST_P(TextHttpTest, LargeEscapedCallsSurvivePacketAndTransportGrowth) {

@@ -487,12 +487,20 @@ otherwise. History with an omitted suffix cannot reuse different retained
 device state.
 
 An output translation failure returns an error object with
-`"type":"loom_output_error"`: HTTP 500 for a nonstreaming completion, or an SSE
-error followed by `[DONE]` after streaming has begun. This is distinct from
-`loom_request_error`, which describes a rejected request. Both carry a human
-`message` and a `code` naming the native failure, such as `INVALID_ARGUMENT`,
-`OUT_OF_RANGE`, or `UNAVAILABLE`. Admission and checkpoint failures distinguish
-temporary unavailability (503) from internal failure (500).
+`"type":"loom_output_error"`. Until Loom commits the final response headers,
+the client receives HTTP 500 and a JSON error body, even with `stream:true`.
+An interim `100 Continue` leaves the final status open.
+
+Once Loom starts a `200 text/event-stream` response, it sends the error as an
+SSE event followed by `[DONE]`. In chat, the initial assistant role starts the
+stream before generation. In a raw completion, the first choice starts the
+stream. A token that produces no decoded text can leave the status open.
+
+`loom_request_error` describes a rejected request. Both error types carry a
+human-readable `message` and a `code` naming the native failure, such as
+`INVALID_ARGUMENT`, `OUT_OF_RANGE`, or `UNAVAILABLE`. Admission and checkpoint
+failures distinguish temporary unavailability (503) from internal failure (500).
+
 Broken model framing, including an unterminated XML parameter at EOS, is a
 translation error. The generic host identifies the source root and the absolute
 start of the response suffix passed to `parse_tools`; that suffix start is not

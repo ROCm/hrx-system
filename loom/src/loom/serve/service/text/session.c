@@ -424,8 +424,7 @@ void loom_serve_text_session_append_tokens(
     session->request.publication.pending = false;
     session->request.finish_reason = "error";
     session->request.publication.failure = loom_serve_text_sink_stage_error(
-        session->request.sink, session->request.chat.flags,
-        session->request.failure);
+        session->request.sink, session->request.failure);
     session->request.phase =
         iree_status_is_ok(session->request.publication.failure)
             ? LOOM_SERVE_TEXT_REQUEST_DRAIN_ERROR

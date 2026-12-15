@@ -349,7 +349,7 @@ results and output artifacts:
 
 | Boundary | Evidence of completion |
 | --- | --- |
-| Chat transport | Complete JSON, or SSE terminal events with no error object. HTTP 200 alone does not prove a stream succeeded; an error can precede `[DONE]`. |
+| Text completion | HTTP 200 with a complete JSON result, or an SSE stream that reaches `[DONE]` without an error event. Even a streaming request can return HTTP 500 with a JSON error before the first event. |
 | Tool execution | A result for each executed call, with no tool error or cancellation. The assistant's prose is not a substitute for that result. |
 | Generated media | Nonempty returned image/audio data or a readable saved artifact. For OMP image generation, check `details.imageCount` and `details.imagePaths`; a zero-image result is not necessarily a tool error. |
 | Task outcome | Inspect the artifact against the requested content. Successful execution does not prove that an image followed every instruction. |
@@ -358,7 +358,7 @@ An image saved before a later chat failure remains a successful tool result.
 For example, a `loom_output_error` while the assistant asks to inspect that
 image does not invalidate the image or authorize another generation. Retaining
 the tool result and artifact path lets the client resume inspection instead of
-repeating completed side effects. The [chat error contract](../http-profiles.md#chat-completions)
+repeating completed side effects. The [text error contract](../http-profiles.md#tools-and-output)
 distinguishes malformed generated output from rejected client input.
 
 ## Diagnose the boundary

@@ -143,6 +143,39 @@ TEST_P(TextReplyServiceTest, BodyAllocationFailureDoesNotDeclineValidInput) {
   EXPECT_EQ(interface_.telemetry.counters->completed, 1u);
 }
 
+TEST_P(TextReplyServiceTest, PredictionWithoutTextDoesNotCommitStreaming) {
+  // The fixture predicts EOS after eleven inputs. Ignoring it advances the
+  // model without emitting a choice. Only the second prediction adds text.
+  const int client =
+      Send(R"({"model":"fixture-text","prompt":"bbbbbbbbbbb","max_tokens":2,)"
+           R"("ignore_eos":true,"stream":true})",
+           "", "/v1/completions");
+  loom_serve_http_claim_t* claim = nullptr;
+  ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &claim));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
+    return std::string(interface_.snapshot(interface_.runtime.self).phase) ==
+           "execute";
+  }));
+  // Admission has retired. Fail the first growth of the decoded content on
+  // the CPU output loan, before the owner has a packet to publish.
+  service_allocator_.FailWorkerAllocation(1);
+  ASSERT_NO_FATAL_FAILURE(Drain());
+  ASSERT_FALSE(service_allocator_.armed());
+  const auto response = Read(client);
+  EXPECT_EQ(response.find("HTTP/1.1 500 Internal Server Error\r\n"
+                          "Content-Type: application/json\r\n"),
+            0u)
+      << response;
+  EXPECT_NE(response.find(
+                R"("code":"RESOURCE_EXHAUSTED","type":"loom_output_error")"),
+            std::string::npos);
+  EXPECT_NE(response.find("response allocation witness"), std::string::npos);
+  EXPECT_EQ(response.find("data: "), std::string::npos);
+  EXPECT_EQ(interface_.telemetry.counters->output_tokens, 2u);
+  EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->rejected, 0u);
+}
+
 TEST_P(TextReplyServiceTest,
        ResponseBeginFailureDoesNotStopPeerOrSubsequentRequests) {
   const std::string first_prompt = "abxa";
