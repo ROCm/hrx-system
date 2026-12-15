@@ -250,7 +250,11 @@ loom_cc_library(
 
 loom_cc_library(
     name = "pipeline",
-    srcs = ["pipeline.c"],
+    srcs = [
+        "pipeline.c",
+        "stream_group.c",
+        "stream_group.h",
+    ],
     hdrs = ["pipeline.h"],
     deps = [
         ":array_descriptors",

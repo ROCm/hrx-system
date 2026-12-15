@@ -23,6 +23,7 @@
 #include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie4/layout.h"
 #include "loom/target/arch/amd/xdna/aie4/profile.h"
+#include "loom/target/arch/amd/xdna/aie4/stream_group.h"
 #include "loom/target/arch/amd/xdna/array/abi_layout.h"
 #include "loom/target/arch/amd/xdna/array/binding.h"
 #include "loom/target/arch/amd/xdna/array/invocation.h"
@@ -30,75 +31,6 @@
 #include "loom/target/arch/amd/xdna/array/worker.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/util/cfg_execution.h"
-
-// A noncontiguous record or a sequence of separated records. Contiguous
-// transfers need only their bounding span.
-typedef struct loom_aie4_binding_pattern_t {
-  // Repeated byte interval covering the binding accesses.
-  loom_storage_geometry_band_t band;
-  // Number of trailing word-dimension immediates for one record.
-  uint32_t field_count;
-  // Inner wrap, outer step pairs in native word units.
-  uint32_t fields[2 * LOOM_AIE4_SHIM_OUTER_AXES];
-} loom_aie4_binding_pattern_t;
-
-typedef struct loom_aie4_action_t {
-  // Selected native instruction.
-  uint16_t descriptor;
-  // Number of joined actions starting here, or zero for an interior action.
-  uint16_t group_size;
-  // Source effect used for diagnostics on the resulting array instruction.
-  loom_location_id_t location;
-  // Worker index or binding index.
-  uint64_t ordinal;
-  // External byte displacement within the caller binding.
-  uint64_t binding_offset;
-  // Extent reached in one external address period, including gaps.
-  uint64_t binding_span;
-  // Word dimensions and disjointness evidence for noncontiguous accesses.
-  const loom_aie4_binding_pattern_t* pattern;
-  // Placement of the worker or SRAM endpoint in the admitted partition.
-  loom_xdna_tile_coordinate_t tile;
-  // Transfer displacement or first free SRAM byte for a worker.
-  uint32_t tile_offset;
-  // Payload bytes per record, contiguous in SRAM.
-  uint32_t length;
-  // Comparable alias scope when the binding itself is the storage root.
-  loom_value_fact_alias_scope_id_t binding_scope;
-} loom_aie4_action_t;
-
-// A transfer can have a stronger binding contract in its own direction.
-enum {
-  LOOM_AIE4_STREAM_ORDINARY,
-  LOOM_AIE4_STREAM_RETAIN_INPUT,
-  LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT,
-};
-
-// One complete transport on the opposite side of a core endpoint. Repetition
-// stays in the worker and DMA task. Receivers of an explicit fanout refer to
-// the very same external phase, even if scheduled in separate groups.
-typedef struct loom_aie4_stream_t {
-  // Selected direction, binding and first record.
-  loom_aie4_action_t transfer;
-  // Exact transfer count and enclosing address progression.
-  const loom_pipeline_transport_phase_t* phase;
-  // Unique instruction worker owning the opposite endpoint.
-  const loom_pipeline_worker_t* owner;
-  // Other concurrent streams of the same worker.
-  struct loom_aie4_stream_t* next;
-  // Complete ring storage before projection onto the transferred bytes.
-  const loom_xdna_channel_storage_t* storage;
-  // Packed records in column SRAM, or UINT32_MAX for a direct stream.
-  uint32_t via_offset;
-  // Number of local records.
-  uint8_t capacity;
-  // Local free-slot semaphore. The next selector counts ready records.
-  uint8_t free_lock;
-  // Selected input retention or output ownership from the invocation proof.
-  uint8_t binding_policy;
-  // Earlier FIFO in the same group, or UINT8_MAX for an independent sender.
-  uint8_t source;
-} loom_aie4_stream_t;
 
 // A finite invocation begins with empty FIFOs. Static admissions consume
 // exactly the credits associated with their completion prefixes.
@@ -120,33 +52,6 @@ typedef struct loom_aie4_channel_t {
   // Prefix of released records.
   uint64_t released;
 } loom_aie4_channel_t;
-
-typedef struct loom_aie4_progress_t {
-  // Next transport step or structural core block.
-  iree_host_size_t next;
-  // Steps including the run of a core worker.
-  iree_host_size_t count;
-  // Completed admissions and credit sites within the current core block.
-  iree_host_size_t within_block;
-  // Record slots by admission ordinal, or NULL when every FIFO is single-slot.
-  uint32_t* slots;
-  // Local address and lock aperture. NULL for controller strands.
-  const loom_xdna_address_window_t* window;
-  // Index of the worker that owns this core's closed instruction body.
-  iree_host_size_t program;
-  // Whether read handles need to carry offsets across control-flow edges.
-  bool reborrows;
-  // A core group starts and joins all transfers of this controller strand.
-  bool streamed;
-  // Both inputs advance one record and return both credits in each round.
-  bool paired_inputs;
-  // Sole shared sender of an unpaired core, or UINT8_MAX if unconstrained.
-  uint8_t multicast_source;
-  // Streams started and joined with this core.
-  loom_aie4_stream_t* streams;
-  // Captured local buffers and views resolved in the same aperture.
-  loom_xdna_worker_storage_t captures;
-} loom_aie4_progress_t;
 
 typedef struct loom_aie4_pipeline_t {
   // Pass owning temporary selection and source diagnostics.
@@ -172,36 +77,6 @@ typedef struct loom_aie4_pipeline_t {
   // Start of the open transfer group, or count at a phase boundary.
   iree_host_size_t first_transfer;
 } loom_aie4_pipeline_t;
-
-// A read may share any other read. Every write must be disjoint from all
-// concurrent accesses in its address space. FIFO offsets are tile-relative.
-// Different caller bindings can still alias unless their roots are disjoint.
-static bool loom_aie4_bindings_independent(const loom_aie4_action_t* a,
-                                           const loom_aie4_action_t* b) {
-  if (a->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD &&
-      b->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD) {
-    return true;
-  }
-  if (a->ordinal == b->ordinal) {
-    if (a->binding_offset > b->binding_offset) {
-      const loom_aie4_action_t* earlier = b;
-      b = a;
-      a = earlier;
-    }
-    const uint64_t distance = b->binding_offset - a->binding_offset;
-    if (distance >= a->binding_span || !b->binding_span) {
-      return true;
-    }
-    if (!a->pattern || !b->pattern) {
-      return false;
-    }
-    loom_storage_geometry_band_t band = a->pattern->band;
-    return loom_storage_geometry_band_append(&band, distance, b->pattern->band);
-  }
-  return a->binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
-         b->binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
-         a->binding_scope != b->binding_scope;
-}
 
 static bool loom_aie4_transfers_independent(const loom_aie4_action_t* a,
                                             const loom_aie4_action_t* b) {
@@ -239,6 +114,7 @@ static void loom_aie4_binding_pattern(
     }
   }
   const uint64_t width = span - (uint64_t)(count - 1) * pitch;
+  pattern->outer_extent = remaining;
   pattern->band = (loom_storage_geometry_band_t){
       .period = pitch, .width = iree_min(width, pitch)};
 }
@@ -623,7 +499,7 @@ static iree_status_t loom_aie4_select_stream(
   loom_aie4_stream_t stream = {.transfer = transfer,
                                .phase = phase,
                                .via_offset = UINT32_MAX,
-                               .source = UINT8_MAX};
+                               .peer = UINT8_MAX};
   if (transfer.descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD) {
     if (copy->cache_policy.cache_temporal ==
             LOOM_CACHE_TEMPORAL_HIGH_TEMPORAL &&
@@ -652,50 +528,6 @@ static iree_status_t loom_aie4_select_stream(
         &pipeline->channels[destination], &stream, true, out_valid));
   }
   return iree_ok_status();
-}
-
-static bool loom_aie4_ingress(const loom_aie4_stream_t* stream) {
-  return stream->transfer.descriptor ==
-         AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD;
-}
-
-// Reserve one packed period for each eligible input of the new worker.
-// Preloads finish before any core runs. Only direct inputs occupy live shim
-// engines. Recompute these offsets if the worker starts a new group.
-static uint32_t loom_aie4_place_inputs(loom_aie4_stream_t* streams,
-                                       bool fresh_group, uint32_t capacity,
-                                       uint32_t* used) {
-  uint32_t direct = 0;
-  for (loom_aie4_stream_t* stream = streams; stream; stream = stream->next) {
-    if (fresh_group) {
-      stream->source = UINT8_MAX;
-    }
-    if (stream->source != UINT8_MAX || !loom_aie4_ingress(stream)) {
-      continue;
-    }
-    stream->via_offset = UINT32_MAX;
-    if (stream->binding_policy == LOOM_AIE4_STREAM_RETAIN_INPUT) {
-      const loom_pipeline_transport_phase_t* phase = stream->phase;
-      const uint64_t period = phase->byte_stride ? phase->period : 1u;
-      const uint64_t bytes = period * stream->transfer.length;
-      if (phase->transfers > period && *used + bytes <= capacity) {
-        stream->via_offset = *used;
-        *used += (uint32_t)bytes;
-      }
-    }
-    direct += stream->via_offset == UINT32_MAX;
-  }
-  return direct;
-}
-
-// Two writes can share an issue group when the invocation proved exclusive
-// ownership in their bindings' coordinates. Otherwise compare the actual
-// transfers that would run together, including any simultaneous reads.
-static bool loom_aie4_streams_independent(const loom_aie4_stream_t* a,
-                                          const loom_aie4_stream_t* b) {
-  return (a->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT &&
-          b->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT) ||
-         loom_aie4_bindings_independent(&a->transfer, &b->transfer);
 }
 
 static uint32_t loom_aie4_ring_end(const loom_aie4_stream_t* stream) {
@@ -751,167 +583,6 @@ static iree_string_view_t loom_aie4_attach_stream(
     --pipeline->unmatched_streams;
   }
   return iree_string_view_empty();
-}
-
-// A core with only a run step has no static slot assignments. One distinct
-// stream per formal rules out other captures and aliased channels. For the
-// same function, first use then fixes which operand owns each pair of locks.
-// Only the local rings and locks enter the body. Each tile keeps its DMA plan.
-static bool loom_aie4_same_stream_program(const loom_aie4_progress_t* prior,
-                                          const loom_aie4_progress_t* added) {
-  const loom_aie4_stream_t* a = prior->streams;
-  const loom_aie4_stream_t* b = added->streams;
-  if (!a || a->owner->function.op != b->owner->function.op ||
-      prior->window != added->window || prior->count != 1 ||
-      added->count != 1) {
-    return false;
-  }
-  uint16_t argument_count;
-  loom_func_like_arg_ids(a->owner->function, &argument_count);
-  if (a->owner->binding_count != argument_count) {
-    return false;
-  }
-  uint32_t stream_count = 0;
-  for (; a && b; a = a->next, b = b->next, ++stream_count) {
-    if (a->capacity != b->capacity || a->free_lock != b->free_lock ||
-        a->storage->offset != b->storage->offset ||
-        a->storage->stride != b->storage->stride ||
-        a->storage->length != b->storage->length ||
-        loom_aie4_ingress(a) != loom_aie4_ingress(b)) {
-      return false;
-    }
-  }
-  return !a && !b && stream_count == argument_count;
-}
-
-// A tree turns onto the receiving core's row. Each sender occupies one lane
-// per directed link regardless of how many receivers use that prefix.
-typedef struct loom_aie4_multicast_row_t {
-  // FIFO ordinals by direction and lower column of the traversed link.
-  uint64_t senders[2][LOOM_AIE4_COLUMN_LIMIT - 1];
-} loom_aie4_multicast_row_t;
-static_assert(LOOM_AIE4_FIFO_LIMIT <= 64, "FIFO ordinals must fit a link mask");
-
-static bool loom_aie4_extend_multicast(const loom_xdna_array_family_t* family,
-                                       loom_aie4_multicast_row_t* row,
-                                       uint16_t sender, uint16_t receiver,
-                                       uint8_t ordinal) {
-  if (sender == receiver) {
-    return true;
-  }
-  const bool east = sender < receiver;
-  const uint16_t first = east ? sender : receiver;
-  const uint16_t limit = east ? receiver : sender;
-  const uint8_t lanes =
-      loom_xdna_array_stream_port_range(
-          family, LOOM_XDNA_TILE_KIND_COMPUTE,
-          LOOM_XDNA_STREAM_DIRECTION_MASTER,
-          east ? LOOM_XDNA_STREAM_PORT_EAST : LOOM_XDNA_STREAM_PORT_WEST)
-          ->count;
-  const uint64_t mask = UINT64_C(1) << ordinal;
-  for (uint16_t i = first; i < limit; ++i) {
-    if (iree_math_count_ones_u64(row->senders[east][i] | mask) > lanes) {
-      return false;
-    }
-  }
-  for (uint16_t i = first; i < limit; ++i) {
-    row->senders[east][i] |= mask;
-  }
-  return true;
-}
-
-// Each core adds at most one writer. When it would exhaust the live shim
-// receivers, stage the smallest exclusive output until the group drains.
-// A failed join closes the group. Only its admission state and the added
-// worker's tentative inputs may change before all placements fit.
-static bool loom_aie4_join_stream_group(loom_aie4_pipeline_t* pipeline,
-                                        iree_host_size_t first,
-                                        loom_aie4_progress_t* added,
-                                        loom_aie4_multicast_row_t* row,
-                                        uint32_t capacity, uint32_t* used) {
-  const uint16_t column = added->streams->transfer.tile.column;
-  const loom_xdna_dma_facts_t* shim =
-      &loom_xdna_array_tile_facts(pipeline->family,
-                                  (loom_xdna_tile_coordinate_t){column, 0})
-           ->dma;
-  uint32_t inputs = 0;
-  uint32_t outputs = 0;
-  uint64_t drain_bytes = UINT64_MAX;
-  loom_aie4_stream_t* drain = NULL;
-  uint8_t ordinal = 0;
-  iree_host_size_t program = added->program;
-  for (iree_host_size_t i = first; i < pipeline->count; ++i) {
-    const loom_aie4_action_t* run = &pipeline->actions[i];
-    loom_aie4_progress_t* worker = &pipeline->workers[run->ordinal];
-    if (worker != added && program == added->program &&
-        loom_aie4_same_stream_program(worker, added)) {
-      program = worker->program;
-    }
-    for (loom_aie4_stream_t* stream = worker->streams; stream;
-         stream = stream->next, ++ordinal) {
-      const bool sender = stream->source == UINT8_MAX;
-      if (sender && run->tile.column == column &&
-          stream->via_offset == UINT32_MAX) {
-        if (loom_aie4_ingress(stream)) {
-          inputs += worker != added;
-        } else {
-          ++outputs;
-          if (stream->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT &&
-              stream->phase->transfers <= UINT32_MAX) {
-            const uint64_t bytes =
-                stream->phase->transfers * stream->transfer.length;
-            if (bytes <= drain_bytes) {
-              drain = stream;
-              drain_bytes = bytes;
-            }
-          }
-        }
-      }
-      if (worker == added) {
-        continue;
-      }
-      for (loom_aie4_stream_t* other = added->streams; other;
-           other = other->next) {
-        if (!loom_aie4_streams_independent(stream, other)) {
-          return false;
-        }
-        // Only explicit fanout shares a phase. A full ring can stall all
-        // siblings. A worker that can run ahead on one input may share only
-        // one sender. Paired workers cannot form a cycle: all have returned
-        // the credits preceding the least advanced worker's next pair.
-        if (sender && stream->phase == other->phase &&
-            other->source == UINT8_MAX &&
-            added->multicast_source == UINT8_MAX &&
-            (worker->multicast_source == UINT8_MAX ||
-             worker->multicast_source == ordinal) &&
-            loom_aie4_extend_multicast(pipeline->family, row, run->tile.column,
-                                       column, ordinal)) {
-          other->source = ordinal;
-          if (!worker->paired_inputs) {
-            worker->multicast_source = ordinal;
-          }
-          if (!added->paired_inputs) {
-            added->multicast_source = ordinal;
-          }
-        }
-      }
-    }
-  }
-  uint32_t next = *used;
-  inputs += loom_aie4_place_inputs(added->streams, false, capacity, &next);
-  if (inputs > shim->channel_counts[0]) {
-    return false;
-  }
-  if (outputs > shim->channel_counts[1]) {
-    if (!drain || next + drain_bytes > capacity) {
-      return false;
-    }
-    drain->via_offset = next;
-    next += (uint32_t)drain_bytes;
-  }
-  *used = next;
-  added->program = program;
-  return true;
 }
 
 // Select a materialized core or a sequence of controller transfers. Count
@@ -1296,10 +967,7 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
     // Core admission only permits storage local to the executing tile.
     // Distinct placements cannot share a record or observe each other's
     // publications. Reusing a tile starts a new, ordered group.
-    uint64_t occupied = 0;
-    uint32_t used[LOOM_AIE4_COLUMN_LIMIT];
-    loom_aie4_multicast_row_t rows[LOOM_AIE4_COMPUTE_ROWS];
-    iree_host_size_t first = pipeline->count;
+    loom_aie4_stream_group_t group = {0};
     for (iree_host_size_t i = 0; i < invocations->worker_count; ++i) {
       loom_aie4_progress_t* cursor = &pipeline->workers[i];
       const iree_host_size_t next = cursor->next;
@@ -1317,25 +985,9 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
       loom_aie4_action_t* run = &pipeline->actions[pipeline->count - 1];
       run->tile_offset = resident_bytes[loom_xdna_array_physical_tile_index(
           pipeline->family, run->tile)];
-      const uint64_t bit = loom_aie4_tile_bit(pipeline->family, run->tile);
-      const uint32_t column_capacity = column_memory->memory.local_capacity;
-      uint32_t* column = &used[run->tile.column];
-      const uint16_t row =
-          run->tile.row -
-          loom_xdna_array_tile_facts(pipeline->family, run->tile)->first_row;
-      if (!occupied || (occupied & bit) ||
-          (cursor->streams &&
-           !loom_aie4_join_stream_group(pipeline, first, cursor, &rows[row],
-                                        column_capacity, column))) {
-        first = pipeline->count - 1;
-        occupied = 0;
-        memcpy(used, column_bytes, sizeof(used));
-        memset(rows, 0, sizeof(rows));
-        cursor->multicast_source = UINT8_MAX;
-        loom_aie4_place_inputs(cursor->streams, true, column_capacity, column);
-      }
-      occupied |= bit;
-      ++pipeline->actions[first].group_size;
+      loom_aie4_stream_group_append(&group, pipeline->family, pipeline->workers,
+                                    column_bytes,
+                                    column_memory->memory.local_capacity, run);
     }
     if (before == remaining) {
       return loom_xdna_worker_reject(
@@ -1710,7 +1362,7 @@ static iree_status_t loom_aie4_emit_instruction(
   const loom_low_descriptor_t* descriptor = &set->descriptors[descriptor_index];
   const loom_low_descriptor_layout_t* fields =
       loom_low_descriptor_layout(set, descriptor);
-  loom_named_attr_t attributes[11 + 2 * LOOM_AIE4_SHIM_OUTER_AXES];
+  loom_named_attr_t attributes[12 + 2 * LOOM_AIE4_SHIM_OUTER_AXES];
   const iree_host_size_t count =
       value_count + (pattern ? pattern->field_count : 0);
   for (iree_host_size_t j = 0; j < count; ++j) {
@@ -1761,18 +1413,25 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
                                            const loom_low_descriptor_set_t* set,
                                            const loom_aie4_stream_t* stream) {
   const loom_aie4_action_t* transfer = &stream->transfer;
-  if (stream->source != UINT8_MAX) {
-    const uint64_t values[] = {stream->source, transfer->tile_offset,
+  const bool ingress = loom_aie4_ingress(stream);
+  if (stream->peer != UINT8_MAX) {
+    const uint64_t values[] = {stream->peer, transfer->tile_offset,
                                stream->capacity, stream->storage->stride,
                                stream->free_lock};
     return loom_aie4_emit_instruction(
-        builder, set, AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_RECEIVE,
+        builder, set,
+        ingress ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_RECEIVE
+                : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_SEND,
         loom_symbol_ref_null(), IREE_ARRAYSIZE(values), values, NULL,
         transfer->location);
   }
   const loom_pipeline_transport_phase_t* phase = stream->phase;
+  const bool second =
+      stream->partner &&
+      stream->partner->transfer.binding_offset < transfer->binding_offset;
   const uint64_t values[] = {transfer->ordinal,
-                             transfer->binding_offset,
+                             second ? stream->partner->transfer.binding_offset
+                                    : transfer->binding_offset,
                              transfer->tile_offset,
                              transfer->length,
                              phase->transfers,
@@ -1781,18 +1440,23 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
                              stream->capacity,
                              stream->storage->stride,
                              stream->free_lock,
-                             stream->via_offset};
+                             stream->via_offset,
+                             second};
   const bool indirect = stream->via_offset != UINT32_MAX;
-  const uint16_t descriptor =
-      loom_aie4_ingress(stream)
-          ? (indirect ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY
-                      : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD)
-          : (indirect ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_DRAIN
-                      : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_STORE);
-  return loom_aie4_emit_instruction(builder, set, descriptor,
-                                    loom_symbol_ref_null(),
-                                    IREE_ARRAYSIZE(values) - !indirect, values,
-                                    transfer->pattern, transfer->location);
+  uint16_t descriptor;
+  if (stream->partner) {
+    descriptor = AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_INTERLEAVE;
+  } else if (ingress) {
+    descriptor = indirect ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY
+                          : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD;
+  } else {
+    descriptor = indirect ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_DRAIN
+                          : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_STORE;
+  }
+  return loom_aie4_emit_instruction(
+      builder, set, descriptor, loom_symbol_ref_null(),
+      IREE_ARRAYSIZE(values) - !indirect - !stream->partner, values,
+      transfer->pattern, transfer->location);
 }
 
 static iree_status_t loom_aie4_entry(

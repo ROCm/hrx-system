@@ -571,7 +571,20 @@ fits in unused column SRAM, the worker can join the group. For example,
 32 records of 32 × 64 BF16 values take 128 KiB, regardless of the
 row stride in the binding. `fifo.drain` sends those packed records to
 the memory tile. After the workers finish, the shim writes them using
-the original destination strides. If no eligible output fits, the
+the original destination strides.
+
+When a complete output cannot be parked, two cores can share one
+receiver throughout the run. For example, two workers produce the top
+and bottom 64 rows of the same 64-column BF16 panel. Each worker sends
+8 KiB at a time. Two slots per worker take 32 KiB of column SRAM for
+any number of panels. The shim writes 128 rows per panel, preserving
+the caller's row stride. The workers can be declared in either order.
+
+Loom pairs workers running the same program with independent writes,
+matching record dimensions, and adjacent destinations along the outer
+record dimension. A pair with two inputs must return both input credits
+in each round. Each worker retains its own FIFO. The column sends one
+record from each in destination order. If neither placement fits, the
 new worker starts the next group.
 
 The fanout example places four writers in one column with this command.

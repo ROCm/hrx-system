@@ -615,6 +615,30 @@ send the packed words once from the memory tile. Join both channels
 before releasing the SRAM or reporting completion. Padding in the
 destination consumes no SRAM. [DMA task fields][aie4-dma-tables]
 
+### Sharing an output channel
+
+Two memory S2MM channels can receive separate worker streams while
+one memory MM2S channel feeds the shim. Give each receiver two slots
+and a free/ready lock pair initialized to 2/0. A receive consumes one
+free credit and publishes one ready credit. On the sender, BD 0 takes
+a ready credit from the first pair, returns a free credit, and links
+to BD 1. BD 1 does the same for the second pair. Each BD advances its
+own slot iterator. One task iteration sends one record from each core.
+The shim's address dimensions apply to the combined record.
+
+The memory tile's own lock selectors begin at 448. Lock value registers
+begin at tile offset `0x10000` with 16 bytes between registers. Memory
+BD words 1 and 2 encode the acquire and release. Word 6 holds the slot
+step in words. Word 10 holds the iteration wrap minus one, the link
+enable at bit 26, and the next selector starting at bit 27.
+[Memory BD encoding][aie4-memory-bd] [Lock registers][aie4-memory-locks]
+
+For a resident stream, self-link each receiver and link sender BD 1
+back to BD 0. The total shim write remains finite. After all workers
+return, wait for the shim to finish before stopping the three memory
+engines and both core senders. This covers the last two records even
+when a producer has returned while its output is still in column SRAM.
+
 ### Sending one stream to several cores
 
 Two destinations on an AIE4 stream switch can select the same source
@@ -795,6 +819,8 @@ observer requirements separately.
 [aie4-bd-sizes]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/dma/xaie_dma_aie4.c#L36-L38
 [aie4-dma-tables]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/global/xaie4gbl_reginit.c#L371-L989
 [aie4-compute-bd]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/dma/xaie_dma_aie4.c#L1275-L1311
+[aie4-memory-bd]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/dma/xaie_dma_aie4.c#L1473-L1730
+[aie4-memory-locks]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/global/xaie4gbl_reginit.c#L4100-L4122
 [aie4-lock-timing]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4InstrInfo.cpp#L3585
 [aie4-ports]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/global/xaie4gbl_reginit.c#L1104-L1724
 [aie4-port-index]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/stream_switch/xaie_ss.c#L227-L304

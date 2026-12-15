@@ -859,3 +859,105 @@ pipeline.def<kernel> public retain @writers() run(%a: buffer, %b: buffer, %c: bu
 // ----
 CHECK: program.group 3
 CHECK: fifo.drain 0, 0, 0, 1024 {records = 3072, period = 3072, binding_stride = 2048, capacity = 1, tile_stride = 1024, free_lock = 0, via_offset = 0}
+
+// ====
+
+// RUN: emit source-low @bands target=amd.xdna.aie4:1x6 output=low
+
+// Four writers fill a [4,6] matrix three times. The top and bottom
+// producers share one receiver per column band. The first pair arrives
+// before receiver pressure, bottom first. The other pair arrives top first.
+func.def @publish_band(%records: channel<tile<2xi32>>) {
+  %begin = index.constant 0 : index
+  %end = index.constant 9 : index
+  %unit = index.constant 1 : index
+  scf.for %i = [%begin to %end step %unit] {
+    %value = index.cast %i : index to i32
+    %write, %slot = channel.reserve %records : channel<tile<2xi32>> -> (write<tile<2xi32>>, view<2xi32>)
+    view.store %value, %slot[0] : i32, view<2xi32>
+    view.store %value, %slot[1] : i32, view<2xi32>
+    channel.publish %write : write<tile<2xi32>>
+  }
+  func.return
+}
+
+pipeline.def<kernel> @band(%row: index, %base: index) run(%output: buffer) {
+  %pool = pipeline.memory<workgroup>[0, %row] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 8 : offset
+  %unit = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%pool) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x2xi32>
+  %records = channel.bind<fifo> %slots, %unit : view<1x2xi32>, index -> channel<tile<2xi32>>
+  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+    func.call @publish_band(%records) : (channel<tile<2xi32>>)
+  }
+  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+    %begin = index.constant 0 : index
+    %end = index.constant 9 : index
+    %period = index.constant 3 : index
+    %word = index.constant 4 : index
+    scf.for %i = [%begin to %end step %unit] {
+      %frame = index.rem %i, %period : index
+      %column = index.add %base, %frame : index
+      %address = index.mul %column, %word : index
+      %offset = index.cast %address : index to offset
+      %dst = buffer.view %output[%offset] : buffer -> view<2xi32, #encoding.layout.strided<strides=[6]>>
+      %r, %src = channel.acquire %records : channel<tile<2xi32>> -> (read<tile<2xi32>>, view<2xi32>)
+      %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<2xi32> to view<2xi32, #encoding.layout.strided<strides=[6]>> -> kernel.async.token
+      %writes = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %writes {newer_groups = 0} : kernel.async.group
+      channel.release %r : read<tile<2xi32>>
+    }
+  }
+}
+
+pipeline.def<kernel> public retain @bands() run(%destination: buffer) {
+  %output = buffer.assume.alignment %destination {minimum_alignment = 4} : buffer
+  %c0 = index.constant 0 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c5 = index.constant 5 : index
+  %c12 = index.constant 12 : index
+  %c15 = index.constant 15 : index
+  pipeline.compose @band[%c2, %c12](%output) : [index, index](buffer)
+  pipeline.compose @band[%c3, %c0](%output) : [index, index](buffer)
+  pipeline.compose @band[%c4, %c3](%output) : [index, index](buffer)
+  pipeline.compose @band[%c5, %c15](%output) : [index, index](buffer)
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core> @__pipeline_worker_0() asm {
+  %243 = mov.p 917504
+  %begin = mov.r 0
+  %end = mov.r 9
+  %unit = mov.r 1
+  low.br ^_bb1(%begin: reg<aie4.r>)
+^_bb1(%value: reg<aie4.r>):
+  %256 = cmp.slt %value, %end
+  low.cond_br %256, ^_bb2, ^_bb3 : reg<aie4.r>
+^_bb2:
+  %257 = mov.r -1
+  acq %257, 48
+  store.r.32 %value, %243, 0
+  store.r.32 %value, %243, 4
+  rel %unit, 49
+  %259 = add.r %value, %unit
+  low.br ^_bb1(%259: reg<aie4.r>)
+^_bb3:
+  return
+}
+
+low.func.def public retain target<amd.xdna.aie4.array> abi(array_program) abi_layout({binding_count = 1}) @bands() asm {
+  program.group 4
+  program.run @__pipeline_worker_0, 0, 2 {storage_bytes = 8}
+  fifo.interleave 0, 0, 0, 8 {records = 9, period = 3, binding_stride = 4, capacity = 1, tile_stride = 8, free_lock = 0, via_offset = 0, via_part = 1, word_d0_wrap = 1, word_d1_step = 6}
+  program.run @__pipeline_worker_0, 0, 3 {storage_bytes = 8}
+  fifo.send 0, 0 {capacity = 1, tile_stride = 8, free_lock = 0}
+  program.run @__pipeline_worker_0, 0, 4 {storage_bytes = 8}
+  fifo.interleave 0, 12, 0, 8 {records = 9, period = 3, binding_stride = 4, capacity = 1, tile_stride = 8, free_lock = 0, via_offset = 32, via_part = 0, word_d0_wrap = 1, word_d1_step = 6}
+  program.run @__pipeline_worker_0, 0, 5 {storage_bytes = 8}
+  fifo.send 2, 0 {capacity = 1, tile_stride = 8, free_lock = 0}
+  return
+}

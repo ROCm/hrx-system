@@ -75,6 +75,32 @@ enum {
   LOOM_AIE4_FIFO_LIMIT = LOOM_AIE4_CORE_LIMIT * LOOM_AIE4_CORE_STREAM_LIMIT,
 };
 
+// Ways to advance successive records after their inner word dimensions.
+typedef enum loom_aie4_period_mode_e {
+  LOOM_AIE4_PERIOD_CONTINUE,
+  LOOM_AIE4_PERIOD_DIMENSION,
+  LOOM_AIE4_PERIOD_ITERATOR,
+  LOOM_AIE4_PERIOD_UNAVAILABLE,
+} loom_aie4_period_mode_t;
+
+// The last axis has no wrap yet. Extending its walk costs no dimension.
+// Otherwise use a free axis, then the iterator between BD executions.
+static inline loom_aie4_period_mode_t loom_aie4_period_mode(
+    const loom_xdna_dma_facts_t* shim, uint32_t axes, uint32_t extent,
+    uint32_t step, uint32_t period, uint32_t record_step) {
+  if (period == 1 || !record_step || (uint64_t)extent * step == record_step) {
+    return LOOM_AIE4_PERIOD_CONTINUE;
+  }
+  if (record_step >= (1u << shim->step_size_bits)) {
+    return LOOM_AIE4_PERIOD_UNAVAILABLE;
+  }
+  if (axes < LOOM_AIE4_SHIM_OUTER_AXES && extent < (1u << shim->wrap_bits)) {
+    return LOOM_AIE4_PERIOD_DIMENSION;
+  }
+  return period <= (1u << shim->iteration_bits) ? LOOM_AIE4_PERIOD_ITERATOR
+                                                : LOOM_AIE4_PERIOD_UNAVAILABLE;
+}
+
 loom_aie4_dma_engine_t loom_aie4_dma_engine(loom_xdna_tile_kind_t kind,
                                             loom_xdna_dma_direction_t direction,
                                             uint8_t channel);
