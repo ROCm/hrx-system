@@ -161,6 +161,7 @@ class HrxLoader {
   decltype(&hrx_stream_wait_on_many) stream_wait_on_many;
   decltype(&hrx_stream_wait_on) stream_wait_on;
   decltype(&hrx_stream_dispatch) stream_dispatch;
+  decltype(&hrx_stream_submit_transfer) stream_submit_transfer;
   decltype(&hrx_stream_submit_dispatch) stream_submit_dispatch;
   decltype(&hrx_stream_barrier) stream_barrier;
   decltype(&hrx_stream_flush_with_barrier) stream_flush_with_barrier;
@@ -214,6 +215,7 @@ class HrxLoader {
   decltype(&hrx_executable_try_lookup_global) executable_try_lookup_global;
 
   // Queue ops.
+  decltype(&hrx_queue_transfer) queue_transfer;
   decltype(&hrx_queue_fill) queue_fill;
   decltype(&hrx_queue_fill_linear) queue_fill_linear;
   decltype(&hrx_queue_copy) queue_copy;

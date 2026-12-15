@@ -991,6 +991,32 @@ hrx_status_t hrx_stream_update_buffer(hrx_stream_t stream,
         z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
                             "stream, host_data, dst, or region is NULL"));
   }
+  uint64_t length = 0;
+  if (region->slice_count &&
+      (!iree_checked_mul_u64(region->row_length, region->row_count, &length) ||
+       !iree_checked_mul_u64(length, region->slice_count, &length))) {
+    HRX_RETURN_AND_END_ZONE(z0,
+                            hrx_make_status(HRX_STATUS_OUT_OF_RANGE,
+                                            "useful update length overflows"));
+  }
+  HRX_TRACE_ZONE_APPEND_BYTES(z0, length);
+  if (length > IREE_HAL_COMMAND_BUFFER_MAX_UPDATE_SIZE) {
+    const hrx_transfer_operation_t operation = {
+        .type = HRX_TRANSFER_OPERATION_TYPE_UPDATE,
+        .update =
+            {
+                .source = host_data,
+                .source_size = host_data_size,
+                .target_buffer = dst,
+                .target_offset = dst_offset,
+                .region = region,
+            },
+    };
+    HRX_RETURN_AND_END_ZONE(
+        z0, hrx_stream_submit_transfer(
+                stream, hrx_stream_queue_follow(), 1, &operation,
+                hrx_queue_barriers_system_acquire_release()));
+  }
   const iree_hal_transfer_region_t hal_region =
       hrx_transfer_region_to_hal(region);
   if (!iree_hal_transfer_range_fits(
@@ -1002,22 +1028,6 @@ hrx_status_t hrx_stream_update_buffer(hrx_stream_t stream,
     HRX_RETURN_AND_END_ZONE(
         z0, hrx_make_status(HRX_STATUS_OUT_OF_RANGE,
                             "update exceeds source or destination size"));
-  }
-  HRX_TRACE_ZONE_APPEND_BYTES(z0, iree_hal_transfer_region_length(&hal_region));
-  if (iree_hal_transfer_region_length(&hal_region) >
-      IREE_HAL_COMMAND_BUFFER_MAX_UPDATE_SIZE) {
-    const iree_hal_transfer_operation_t operation = {
-        .type = IREE_HAL_TRANSFER_OPERATION_TYPE_UPDATE,
-        .update =
-            {
-                .source_buffer = host_data,
-                .target_buffer = dst->hal_buffer,
-                .target_offset = (iree_device_size_t)dst_offset,
-                .region = &hal_region,
-            },
-    };
-    HRX_RETURN_AND_END_ZONE(z0,
-                            hrx_stream_transfer_operation(stream, &operation));
   }
   iree_hal_buffer_ref_t target_ref = iree_hal_make_buffer_ref(
       dst->hal_buffer, dst_offset,

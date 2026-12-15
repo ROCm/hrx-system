@@ -109,6 +109,80 @@ typedef struct hrx_fill_region_t {
   hrx_transfer_strides_t target_strides;
 } hrx_fill_region_t;
 
+typedef enum hrx_transfer_operation_type_t {
+  HRX_TRANSFER_OPERATION_TYPE_FILL = 0,
+  HRX_TRANSFER_OPERATION_TYPE_UPDATE = 1,
+  HRX_TRANSFER_OPERATION_TYPE_COPY = 2,
+  HRX_TRANSFER_OPERATION_TYPE_UPLOAD = 3,
+  HRX_TRANSFER_OPERATION_TYPE_DOWNLOAD = 4,
+} hrx_transfer_operation_type_t;
+
+// One independently executable operation in a transfer transaction.
+// Every operation requires a region. A zero extent ignores all payload
+// fields. Geometry, patterns, and useful update bytes are captured on return.
+typedef struct hrx_transfer_operation_t {
+  // Selects the corresponding member of the union.
+  hrx_transfer_operation_type_t type;
+  union {
+    struct {
+      // Buffer receiving the repeated pattern.
+      hrx_buffer_t target_buffer;
+      // Byte offset of the first row.
+      size_t target_offset;
+      // Destination rows and slices.
+      const hrx_fill_region_t* region;
+      // Pattern restarted at the beginning of each row.
+      const void* pattern;
+      // Pattern length in bytes (1, 2, or 4).
+      size_t pattern_size;
+    } fill;
+    struct {
+      // Host bytes captured before return.
+      const void* source;
+      // Accessible size of the source window in bytes, including padding.
+      size_t source_size;
+      // Buffer receiving the captured bytes.
+      hrx_buffer_t target_buffer;
+      // Byte offset of the first destination row.
+      size_t target_offset;
+      // Source and destination rows and slices.
+      const hrx_transfer_region_t* region;
+    } update;
+    struct {
+      // Buffer read at execution time.
+      hrx_buffer_t source_buffer;
+      // Byte offset of the first source row.
+      size_t source_offset;
+      // Buffer receiving the copied bytes.
+      hrx_buffer_t target_buffer;
+      // Byte offset of the first destination row.
+      size_t target_offset;
+      // Source and destination rows and slices.
+      const hrx_transfer_region_t* region;
+    } copy;
+    struct {
+      // Borrowed host bytes, readable now and immutable until retirement.
+      const void* source;
+      // Buffer receiving the uploaded bytes.
+      hrx_buffer_t target_buffer;
+      // Byte offset of the first destination row.
+      size_t target_offset;
+      // Source and destination rows and slices.
+      const hrx_transfer_region_t* region;
+    } upload;
+    struct {
+      // Buffer read at execution time.
+      hrx_buffer_t source_buffer;
+      // Byte offset of the first source row.
+      size_t source_offset;
+      // Borrowed host bytes, writable now and unavailable until retirement.
+      void* target;
+      // Source and destination rows and slices.
+      const hrx_transfer_region_t* region;
+    } download;
+  };
+} hrx_transfer_operation_t;
+
 // Optional behavior selected while loading a native executable.
 typedef uint32_t hrx_executable_load_flags_t;
 #define HRX_EXECUTABLE_LOAD_FLAG_NONE 0u
@@ -462,7 +536,8 @@ HRX_API void hrx_stream_retain(hrx_stream_t stream);
 // releasing its queue. Failures go to the configured device event sink.
 HRX_API void hrx_stream_release(hrx_stream_t stream);
 
-// Borrows the stream's immutable queue, or returns NULL for a NULL stream.
+// Borrows the stream's immutable primary queue. Returns NULL for a NULL
+// stream. Use hrx_stream_queue_follow() to respect independent waits.
 HRX_API hrx_queue_t hrx_stream_get_queue(hrx_stream_t stream);
 
 typedef enum hrx_stream_queue_mode_t {
@@ -742,7 +817,7 @@ HRX_API hrx_status_t hrx_stream_update_buffer_linear(hrx_stream_t stream,
                                                      size_t dst_offset);
 
 //===----------------------------------------------------------------------===//
-// Direct queue operations (single-op, no command buffer)
+// Direct queue operations
 //
 // Every operation executes on the exact supplied queue. Wait/signal lists
 // establish dependencies; submission order alone does not. These calls do not
@@ -771,6 +846,37 @@ HRX_API hrx_status_t hrx_queue_dealloca(hrx_queue_t queue,
                                         const hrx_semaphore_list_t* signals,
                                         size_t buffer_count,
                                         const hrx_buffer_t* buffers);
+
+// Enqueues one transaction. Operations are unordered siblings. Overlapping
+// useful bytes may only be read. Zero operations or all empty regions still
+// order waits, barriers, and signals. Rejection schedules none of the batch.
+//
+// Waits order buffer accesses. Host ranges of nonempty uploads and downloads
+// are borrowed from the start of the call and require at least one signal.
+// Successful completion of the batch retires all borrows, including download
+// writes. Independently failing a semaphore does not establish retirement.
+HRX_API hrx_status_t
+hrx_queue_transfer(hrx_queue_t queue, const hrx_semaphore_list_t* waits,
+                   const hrx_semaphore_list_t* signals, size_t operation_count,
+                   const hrx_transfer_operation_t* operations,
+                   const hrx_queue_barriers_t* barriers);
+
+// Submits pending work, then one hrx_queue_transfer transaction with the
+// stream's predecessor and next signal. Following events cover the batch.
+// An alternate must match the device and priority and support transfers. Queues
+// in the primary family preserve its execution parameters. A different
+// transfer family has its own placement, features, and execution resources.
+// Every buffer must be accessible to the effective queue family.
+//
+// Invalid transfer handles and ranges leave pending work intact. Backend
+// rejection can leave an earlier batch submitted and consumes no point for
+// this batch.
+// A publication failure after acceptance preserves the point, makes the
+// stream terminal, and joins accepted host borrows before returning.
+HRX_API hrx_status_t hrx_stream_submit_transfer(
+    hrx_stream_t stream, hrx_stream_queue_selection_t selection,
+    size_t operation_count, const hrx_transfer_operation_t* operations,
+    const hrx_queue_barriers_t* barriers);
 
 HRX_API hrx_status_t hrx_queue_fill(
     hrx_queue_t queue, const hrx_semaphore_list_t* wait_semaphores,

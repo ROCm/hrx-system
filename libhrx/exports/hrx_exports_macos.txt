@@ -78,6 +78,7 @@ _hrx_stream_copy_buffer
 _hrx_stream_copy_buffer_linear
 _hrx_stream_update_buffer
 _hrx_stream_update_buffer_linear
+_hrx_queue_transfer
 _hrx_queue_fill
 _hrx_queue_fill_linear
 _hrx_queue_copy
@@ -86,6 +87,7 @@ _hrx_queue_barrier
 _hrx_queue_barriers_system_acquire_release
 _hrx_queue_dispatch
 _hrx_stream_dispatch
+_hrx_stream_submit_transfer
 _hrx_stream_submit_dispatch
 _hrx_stream_atomic_batch
 _hrx_queue_host_call

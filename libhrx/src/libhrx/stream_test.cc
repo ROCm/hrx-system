@@ -274,6 +274,124 @@ TEST_F(StreamTest, SharedQueuePreservesExplicitStreamDependencies) {
   RunProducerConsumer(true);
 }
 
+TEST_F(StreamTest, TransferBatchCapturesUpdatesAndPublishesOnePoint) {
+  hrx_queue_t queue = hrx_device_get_queue(device_, 0, 0);
+  hrx::runtime::stream_ptr stream;
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_create(queue, 0, stream.for_output())));
+  hrx::runtime::buffer_ptr buffer;
+  std::array<uint32_t, 5> result = {1, 2, 3, 4, 5};
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_buffer_allocate(
+      stream.get(), sizeof(result), HRX_MEMORY_TYPE_DEVICE_LOCAL,
+      HRX_BUFFER_USAGE_DEFAULT, buffer.for_output())));
+  const hrx_transfer_region_t all = {sizeof(result), 1, 1, {}, {}};
+  const hrx_transfer_operation_t initialize = {
+      .type = HRX_TRANSFER_OPERATION_TYPE_UPLOAD,
+      .upload = {result.data(), buffer.get(), 0, &all},
+  };
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        hrx_status_to_iree(hrx_queue_transfer(
+                            queue, nullptr, nullptr, 1, &initialize, nullptr)));
+  hrx::runtime::semaphore_ptr ready;
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_semaphore_create(device_, 0, ready.for_output())));
+  hrx_semaphore_t semaphore = ready.get();
+  uint64_t value = 1;
+  const hrx_semaphore_list_t signals = {&semaphore, &value, 1};
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_queue_transfer(queue, nullptr, &signals, 1, &initialize, nullptr)));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_semaphore_wait(semaphore, 1, UINT64_MAX, HRX_WAIT_FLAG_NONE)));
+
+  uint32_t pattern = 19, update = 23, upload = 29, download = 0;
+  hrx_fill_region_t fill = {4, 1, 1, {}};
+  hrx_transfer_region_t word = {4, 1, 1, {}, {}};
+  const hrx_transfer_operation_t operations[] = {
+      {
+          .type = HRX_TRANSFER_OPERATION_TYPE_FILL,
+          .fill = {buffer.get(), 0, &fill, &pattern, 4},
+      },
+      {
+          .type = HRX_TRANSFER_OPERATION_TYPE_UPDATE,
+          .update = {&update, 4, buffer.get(), 4, &word},
+      },
+      {
+          .type = HRX_TRANSFER_OPERATION_TYPE_UPLOAD,
+          .upload = {&upload, buffer.get(), 8, &word},
+      },
+      {
+          .type = HRX_TRANSFER_OPERATION_TYPE_COPY,
+          .copy = {buffer.get(), 16, buffer.get(), 12, &word},
+      },
+      {
+          .type = HRX_TRANSFER_OPERATION_TYPE_DOWNLOAD,
+          .download = {buffer.get(), 16, &download, &word},
+      },
+  };
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_wait_on(stream.get(), {semaphore, 2})));
+  const uint64_t predecessor = stream.get()->timepoint;
+  IREE_EXPECT_OK(hrx_status_to_iree(hrx_stream_submit_transfer(
+      stream.get(), hrx_stream_queue_follow(), IREE_ARRAYSIZE(operations),
+      operations, hrx_queue_barriers_system_acquire_release())));
+  EXPECT_EQ(stream.get()->timepoint, predecessor + 1);
+  // The source of an update, patterns and geometry are captured at enqueue.
+  // The upload and download windows remain borrowed until completion.
+  pattern = update = 0;
+  fill = {};
+  word = {};
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_semaphore_signal(semaphore, 2)));
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_copy_d2h_linear(
+      stream.get(), buffer.get(), 0, result.data(), sizeof(result))));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_synchronize(stream.get(), HRX_WAIT_FLAG_NONE)));
+  EXPECT_EQ(download, 5u);
+  EXPECT_EQ(result, (std::array<uint32_t, 5>{19, 23, 29, 5, 5}));
+}
+
+TEST_F(StreamTest, RejectedTransfersLeavePendingWorkIntact) {
+  hrx::runtime::stream_ptr stream;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_create(
+      hrx_device_get_queue(device_, 0, 0), 0, stream.for_output())));
+  hrx::runtime::buffer_ptr buffer;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_buffer_allocate(stream.get(), 16, HRX_MEMORY_TYPE_DEVICE_LOCAL,
+                          HRX_BUFFER_USAGE_DEFAULT, buffer.for_output())));
+  const uint32_t pattern = 42;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_fill_buffer_linear(
+      stream.get(), buffer.get(), 0, 16, &pattern, 4)));
+  const uint64_t predecessor = stream.get()->timepoint;
+  hrx_transfer_region_t region = {8, 1, 1, {}, {}};
+  hrx_transfer_operation_t copy = {
+      .type = HRX_TRANSFER_OPERATION_TYPE_COPY,
+      .copy = {buffer.get(), 0, buffer.get(), 4, &region},
+  };
+  auto submit = [&](size_t count, const hrx_transfer_operation_t* operations) {
+    return hrx_status_to_iree(hrx_stream_submit_transfer(
+        stream.get(), {}, count, operations, nullptr));
+  };
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, submit(1, nullptr));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, submit(1, &copy));
+  region.row_length = 13;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE, submit(1, &copy));
+  region = {4, UINT64_MAX, 1, {}, {}};
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE, submit(1, &copy));
+  EXPECT_EQ(stream.get()->timepoint, predecessor);
+  EXPECT_NE(stream.get()->pending_cb, nullptr);
+
+  // The bounding windows intersect, but the useful bytes are disjoint.
+  region = {4, 2, 1, {8, 0}, {8, 0}};
+  IREE_ASSERT_OK(submit(1, &copy));
+  EXPECT_EQ(stream.get()->timepoint, predecessor + 2);
+  region.slice_count = 0;
+  copy.copy.source_buffer = copy.copy.target_buffer = nullptr;
+  IREE_ASSERT_OK(submit(1, &copy));
+  IREE_ASSERT_OK(submit(0, nullptr));
+  EXPECT_EQ(stream.get()->timepoint, predecessor + 4);
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_synchronize(stream.get(), HRX_WAIT_FLAG_NONE)));
+}
+
 TEST_F(StreamTest, FullBarrierStaysPendingUntilFlushOrFinalRelease) {
   hrx::runtime::stream_ptr stream;
   IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_create(

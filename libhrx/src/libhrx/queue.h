@@ -43,7 +43,7 @@ iree_status_t hrx_queue_validate_roles(hrx_queue_t queue,
 // The caller serializes stream mutation through submission.
 iree_status_t hrx_stream_resolve_queue_selection(
     hrx_stream_t stream, hrx_stream_queue_selection_t selection,
-    hrx_queue_t* out_override);
+    hrx_queue_role_flags_t role, hrx_queue_t* out_override);
 
 // Validates exact queue features before accepting an operation that requires
 // them. The caller has already established that the queue is non-NULL.
