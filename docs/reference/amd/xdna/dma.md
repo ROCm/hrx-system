@@ -540,8 +540,16 @@ example, nine consecutive 64-byte input records can use one 144-word
 shim transfer. The compute task repeats a 16-word transfer nine times,
 alternating between two SRAM slots.
 
-The task queue's repeat field is the number of executions minus one
-(up to 4,096 executions). For a multi-slot ring, the compute BD's
+Each shim, memory, and compute DMA channel has a 16-entry task queue.
+The repeat field is the number of executions minus one, up to 4,096
+executions per entry. Successive entries can name the same BD. Its
+iterator continues from the previous task, including partway through
+a ring rotation. For example, 8,198 visits to a three-slot ring take
+two full tasks and one task of six visits. They start at slots 0, 1,
+and 2, respectively. Queue all three before enabling the worker.
+One final drain covers the entire queue.
+
+For a multi-slot ring, the compute BD's
 iteration step is the **literal stride in words** and its wrap is
 `capacity - 1`. Initialize the current iteration to zero. For strided
 external records the shim can traverse a period of rows with its

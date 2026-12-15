@@ -192,6 +192,13 @@ typedef struct loom_xdna_dma_facts_t {
   loom_xdna_dma_feature_bits_t feature_bits;
 } loom_xdna_dma_facts_t;
 
+// Number of executions of a single descriptor that fit in an empty queue
+// without a completion wait or a refill from a running worker.
+static inline uint32_t loom_xdna_dma_queued_repetitions(
+    const loom_xdna_dma_facts_t* dma) {
+  return (uint32_t)dma->maximum_task_repeat_count * dma->task_queue_depth;
+}
+
 // Aggregate resources across all physical tiles of one kind.
 typedef struct loom_xdna_tile_resource_totals_t {
   // Number of physical tiles of this kind in the selected partition.

@@ -112,10 +112,11 @@ low.func.def retain target<amd.xdna.aie4.array>(@device) abi(array_program) abi_
 }
 
 // An issue window starts with its first queued DMA and ends with the
-// last endpoint drain. The controller must stay on one page throughout.
+// last endpoint drain. Only preposting can cross a page boundary.
 struct DmaWindow {
-  size_t tasks;    // Concurrent DMA endpoints.
-  size_t workers;  // Cores enabled and joined with those endpoints.
+  size_t endpoints;   // Concurrent DMA endpoints.
+  size_t executions;  // Total descriptor executions on those endpoints.
+  size_t workers;     // Cores enabled and joined with those endpoints.
 };
 
 void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
@@ -155,11 +156,15 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
   const auto& core_memory =
       loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_COMPUTE)
           ->memory;
+  struct Pending {
+    uint32_t address;  // Immutable descriptor used until queue drain.
+    uint32_t tasks;    // Queue entries posted before any completion wait.
+  };
+  std::map<uint32_t, Pending> active;
   std::set<uint32_t> descriptors;
   for (uint32_t page = 0; page < allocation.load_count; ++page) {
     const auto* base = bytes.data() + page * IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
     const uint32_t length = iree_unaligned_load_le_u16(base + 8);
-    std::map<uint32_t, uint32_t> active;
     std::set<uint32_t> running;
     for (uint32_t i = 24; i < length;) {
       const uint32_t command = iree_unaligned_load_le_u32(base + i);
@@ -191,10 +196,17 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
           if (active.empty()) {
             windows->push_back({});
           }
-          EXPECT_EQ(windows->back().tasks, active.size());
-          EXPECT_EQ(windows->back().workers, 0u);
-          ++windows->back().tasks;
-          EXPECT_TRUE(active.emplace(queue.status, address).second);
+          DmaWindow& window = windows->back();
+          EXPECT_EQ(window.endpoints, active.size());
+          EXPECT_EQ(window.workers, 0u);
+          const auto [pending, inserted] =
+              active.emplace(queue.status, Pending{address, 0});
+          EXPECT_EQ(pending->second.address, address);
+          EXPECT_LE(++pending->second.tasks, 16u);
+          const uint32_t count = 1u + iree_unaligned_load_le_u16(base + i + 10);
+          EXPECT_LE(count, 4096u);
+          window.executions += count;
+          window.endpoints += inserted;
         }
         i += 12;
       } else {
@@ -215,15 +227,19 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
           EXPECT_TRUE(running.empty());
           const auto it = active.find(address);
           ASSERT_NE(it, active.end());
-          EXPECT_EQ(descriptors.erase(it->second), 1u);
+          EXPECT_EQ(descriptors.erase(it->second.address), 1u);
           active.erase(it);
         }
         i += 16;
       }
     }
-    EXPECT_TRUE(active.empty());
+    if (!active.empty()) {
+      EXPECT_EQ(windows->back().endpoints, active.size());
+      EXPECT_EQ(windows->back().workers, 0u);
+    }
     EXPECT_TRUE(running.empty());
   }
+  EXPECT_TRUE(active.empty());
   EXPECT_TRUE(descriptors.empty());
 }
 
@@ -267,11 +283,12 @@ TEST_F(ControllerTest, JoinsIndependentTransfersBeforeReusingDescriptors) {
   std::vector<DmaWindow> windows;
   ASSERT_NO_FATAL_FAILURE(ReadDmaWindows(image_, &windows));
   ASSERT_GE(windows.size(), 3u);
-  EXPECT_EQ(windows[0].tasks, 18u * 2);
-  EXPECT_EQ(windows[1].tasks, 12u * 2);
+  EXPECT_EQ(windows[0].endpoints, 18u * 2);
+  EXPECT_EQ(windows[1].endpoints, 12u * 2);
   size_t drains = 0;
   for (const auto& window : windows) {
-    drains += window.tasks;
+    EXPECT_EQ(window.executions, window.endpoints);
+    drains += window.endpoints;
   }
   // Both endpoints drain for each transfer and again for each tail.
   EXPECT_EQ(drains, (18u + 16u + 9u) * 2);
@@ -347,8 +364,9 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   }
 }
 
-// All 12 cores replay two inputs. Half of the outputs use shim receivers
-// during execution and the other half reuse them after all workers finish.
+// All 12 cores replay two inputs through full DMA queues. Posting the tasks
+// spans pages. Half of the outputs use shim receivers during execution and
+// the other half reuse them after all workers finish.
 TEST_F(ControllerTest, JoinsEveryCoreEngineBeforeScatteringHeldOutputs) {
   std::string source =
       std::string(kTarget) + "@sum() asm {\n  program.group 12\n";
@@ -357,22 +375,24 @@ TEST_F(ControllerTest, JoinsEveryCoreEngineBeforeScatteringHeldOutputs) {
   for (int i = 0; i < 12; ++i) {
     const int column = i / 4;
     const int row = 2 + i % 4;
-    const int scratch = 16 * (row - 2);
+    const int scratch = (8 + 65536 * 4) * (row - 2);
     source += "  program.run @tile, " + std::to_string(column) + ", " +
               std::to_string(row) + "\n";
     for (int input = 0; input < 2; ++input) {
-      source += "  fifo.replay 0, " + std::to_string(i * 8 + input * 4) + ", " +
-                std::to_string(input * 4) +
-                ", 4 {capacity = 1, tile_stride = 4, records = 2, period = 1, "
-                "binding_stride = 0, free_lock = " +
-                std::to_string(input * 2) +
-                ", via_offset = " + std::to_string(scratch + input * 4) + "}\n";
+      source +=
+          "  fifo.replay 0, " + std::to_string(i * 8 + input * 4) + ", " +
+          std::to_string(input * 4) +
+          ", 4 {capacity = 1, tile_stride = 4, records = 65536, period = 1, "
+          "binding_stride = 0, free_lock = " +
+          std::to_string(input * 2) +
+          ", via_offset = " + std::to_string(scratch + input * 4) + "}\n";
     }
     const int64_t origin = kOrigin + i * 4;
     destinations.insert(origin);
     source += row < 4 ? "  fifo.store " : "  fifo.drain ";
     source += "1, " + std::to_string(origin) +
-              ", 8, 4 {capacity = 1, tile_stride = 4, records = 2, period = 2, "
+              ", 8, 4 {capacity = 1, tile_stride = 4, records = 65536, period "
+              "= 65536, "
               "binding_stride = 48, free_lock = 4";
     if (row >= 4) {
       source += ", via_offset = " + std::to_string(scratch + 8);
@@ -387,7 +407,7 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   %ptr = mov.p 917504
   %take = mov.r -1
   %give = mov.r 1
-  %start = mov.r 2
+  %start = mov.r.long 65536
   low.br ^loop(%start: reg<aie4.r>)
 ^loop(%remaining: reg<aie4.r>):
   acq %take, 49
@@ -421,7 +441,7 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   const auto& entry = tables->entries[0];
   ASSERT_EQ(entry.binding_count, 2u);
   EXPECT_EQ(tables->bindings[entry.first_binding + 1].minimum_byte_length,
-            kOrigin + 2 * 48);
+            kOrigin + 65536 * 48);
   ASSERT_EQ(entry.dynamic_relocation_count, 36u);
   for (uint32_t i = 0; i < entry.dynamic_relocation_count; ++i) {
     const auto& field = tables->relocations[entry.first_dynamic_relocation + i];
@@ -436,11 +456,14 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   std::vector<DmaWindow> windows;
   ASSERT_NO_FATAL_FAILURE(ReadDmaWindows(image_, &windows));
   ASSERT_EQ(windows.size(), 4u);
-  EXPECT_EQ(windows[0].tasks, 12u * 2);
-  EXPECT_EQ(windows[1].tasks, 12u * 2);
-  EXPECT_EQ(windows[2].tasks, 36u * 2);
+  EXPECT_EQ(windows[0].endpoints, 12u * 2);
+  EXPECT_EQ(windows[1].endpoints, 12u * 2);
+  EXPECT_EQ(windows[2].endpoints, 36u * 2);
+  // Every core engine and both input senders per core visit 65536 slots.
+  // Each result receiver consumes the whole output in one execution.
+  EXPECT_EQ(windows[2].executions, (36u + 24u) * 65536 + 12u);
   EXPECT_EQ(windows[2].workers, 12u);
-  EXPECT_EQ(windows[3].tasks, 6u * 2);
+  EXPECT_EQ(windows[3].endpoints, 6u * 2);
 }
 
 // A full compute tile needs a second descriptor for its last word. That
@@ -1290,7 +1313,7 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            run + load(0) + load(2) + load(4),  // Only two receive engines.
            run + load(15),                     // Missing ready lock.
            run + load(0, 64),                  // Cannot initialize free count.
-           run + load(0, 2, 4097, 1),          // Too many task executions.
+           run + load(0, 2, 65537, 1),         // Would require a queue refill.
            run + load(0, 2, 4, 3),             // Partial external period.
            run + load(0, 2, 4, 2, 8),          // Two live slots overlap.
            run + load(0, 2, 4, 2, 131056),     // Second slot hits private data.

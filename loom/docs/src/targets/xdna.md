@@ -415,6 +415,12 @@ read first leaves its slot occupied until the older read is released.
 The [paired reads example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/streamed_pairs.loom)
 does this across three rows, each with one output slot.
 
+On AIE4 a worker can exchange up to 65,536 records per FIFO in one
+run. Loom splits each endpoint's work into DMA tasks and queues them
+before starting the core. The local ring can be much smaller than the
+stream. Task boundaries preserve its position and require no worker
+instructions or host calls.
+
 To place the same computation on several tiles, put its loop in an
 ordinary function and call it as the whole body of each strand.
 In the paired reads example, each row supplies its own channels.
