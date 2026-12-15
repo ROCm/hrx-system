@@ -85,144 +85,192 @@ jobs:
         shell: powershell
         run: |
           Get-CimInstance Win32_VideoController | Format-Table Name, DriverVersion
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: loom/src/loom/test/corpus/numeric/vector
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          run-id: 49570280287
-          artifact-ids: 16897930437
-          path: ${{ runner.temp }}/replay
-      - name: Replay tagged selections
+      - name: Isolate native Vulkan literals
         shell: python
         run: |
-          from pathlib import Path
-          import hashlib
-          import json
-          import os
-          import subprocess
-
-          root = Path(os.environ["RUNNER_TEMP"]) / "replay"
+          import struct
 
 
-          def artifact(pattern, expected):
-              result, = root.rglob(pattern)
-              assert hashlib.sha256(result.read_bytes()).hexdigest() == expected
-              return result
+          def shader(kind, operation, literal):
+              words = [0x07230203, 0x00010500, 0, 50, 0]
 
+              def op(code, *args):
+                  words.extend([(len(args) + 1) << 16 | code, *args])
 
-          tool = artifact("0007-loom-test.exe", "ea3ada5e9b8ae534d0859c00afca12fcbd6c9184ee269d62bd827b59e79ac955")
-          control = artifact("0006-*.loombc", "a891ad554f0840f59a91ba3f8770a9856a6c8cbd0f893494c09031cd9237dd32")
-          source = Path("loom/src/loom/test/corpus/numeric/vector/integer_selection.loom").read_text()
-          source = source[source.index("func.def @update_tagged_keys"):]
-          failures = []
-
-
-          def replay(name, module=None, *flags):
-              fixture = control
-              if module:
-                  fixture = root / (name + ".loom")
-                  fixture.write_text(module)
-              result = subprocess.run([tool, fixture, "--device=vulkan", "--vulkan_validation_layers=false", "--execution-progress", *flags], capture_output=True, text=True)
-              try:
-                  data = json.loads(result.stdout)
-                  count = data["trial_count"]
-                  if not count or data["planning_issue_count"]:
-                      raise ValueError()
-              except ValueError:
-                  print(name, result.returncode, result.stderr[-900:], result.stdout[:800], flush=True)
-                  failures.append(name)
-                  return
-              errors = [f["detail"] for t in data["trials"] for f in t["expectations"]["failures"]]
-              print(name, count, "trials", result.returncode, errors[:3], flush=True)
-              if result.returncode or errors:
-                  failures.append(name)
-
-
-          replay("control")
+              op(17, 1)                                 # Shader
+              op(17, 11)                                # Int64
+              op(17, 5347)                              # PhysicalStorageBufferAddresses
+              op(14, 5348, 1)                           # PhysicalStorageBuffer64 GLSL450
+              op(15, 5, 20, 0x6e69616d, 0, 9, *([18] if kind == "private" else []))
+              op(16, 20, 17, 1, 1, 1)                  # LocalSize
+              op(71, 5, 2)                              # Block
+              for i in range(2):
+                  op(72, 5, i, 35, 8 * i)              # member Offset
+              op(19, 1)                                 # void
+              op(33, 2, 1)                              # function type
+              op(21, 3, 64, 0)                          # u64
+              op(21, 4, 32, 0)                          # u32
+              op(30, 5, 3, 3)                           # push constants
+              op(32, 6, 9, 5)                           # ptr PushConstant block
+              op(32, 7, 9, 3)                           # ptr PushConstant u64
+              op(32, 8, 5349, 3)                        # ptr PhysicalStorageBuffer u64
+              op(59, 6, 9, 9)                           # push
+              op(43, 4, 10, 0)
+              op(43, 4, 11, 1)
+              op(43, 3, 12, literal & 0xffffffff, literal >> 32)
+              op(43, 3, 13, 0, 0)
+              op(43, 3, 14, 1, 0)
+              op(20, 15)                                # bool
+              if kind == "private":
+                  op(32, 17, 6, 3)                      # ptr Private u64
+                  op(59, 17, 18, 6, 12)
+              op(54, 1, 20, 0, 2)
+              op(248, 21)
+              op(65, 7, 22, 9, 10)                      # output address
+              op(61, 3, 23, 22)
+              op(120, 8, 24, 23)
+              op(65, 7, 25, 9, 11)                      # input integer
+              op(61, 3, 26, 25)
+              if kind == "private":
+                  op(61, 3, 27, 18, 1)                  # volatile
+              rhs = 27 if kind == "private" else 12
+              if operation == "lt":
+                  op(176, 15, 28, 26, rhs)              # ULessThan
+                  op(169, 3, 29, 28, 14, 13)            # Select
+              else:
+                  op(198, 3, 29, 26, rhs)               # BitwiseXor
+              op(62, 24, 29, 2, 8)                      # Store Aligned 8
+              op(253)
+              op(56)
+              return struct.pack("<" + "I" * len(words), *words)
           import ctypes as c
 
           vk = c.WinDLL("vulkan-1.dll")
-          instance = c.c_void_p()
-          create = (c.c_uint64 * 8)(1)
-          assert vk.vkCreateInstance(c.byref(create), None, c.byref(instance)) == 0
-          count = c.c_uint32()
-          assert vk.vkEnumeratePhysicalDevices(instance, c.byref(count), None) == 0
-          devices = (c.c_void_p * count.value)()
-          assert vk.vkEnumeratePhysicalDevices(instance, c.byref(count), devices) == 0
-          for address in devices:
-              properties = (c.c_uint32 * 1024)()
-              vk.vkGetPhysicalDeviceProperties(c.c_void_p(address), c.byref(properties))
-              print("Vulkan api/driver/vendor/device", [hex(i) for i in properties[:4]], flush=True)
-          vk.vkDestroyInstance(instance, None)
-
-          source = source.replace("<64x", "<8x")
-          source = "\n".join(line for line in source.splitlines() if "vector.store %next_key" not in line) + "\n"
-          probes = {}
+          P, I, U, F = c.c_void_p, c.c_uint32, c.c_uint64, c.c_float
+          ptr = c.byref
 
 
-          def add(name, text):
-              probes[name] = text.replace("update_tagged_keys", name)
+          def check(status):
+              if status:
+                  raise RuntimeError("Vulkan result " + str(status))
 
 
-          add("original", source)
-          for word in (-1, -2, -3, -16, -17, 1, 64, 65, 0x3f800000, 0x40000000):
-              number = (word & 0xffffffff) * 4294967297
-              if number >= 1 << 63:
-                  number -= 1 << 64
-              variant = source.replace("4294967297", str(number)).replace("4294967294", str(number - 3))
-              for op in ("ult", "eq"):
-                  add(op + "_w" + str(word).replace("-", "neg"), variant.replace("cmpi ult", "cmpi " + op))
-          for op in ("addi", "subi", "muli", "andi", "ori", "xori", "minui", "maxui", "minsi", "maxsi"):
-              add(op, source[:source.index("  %keep =")] + f"""  %result = vector.{op} %key, %limit : vector<8xi64>
-            vector.store %result, %key_view[0] : vector<8xi64>, view<8xi64>
-          """ + source[source.index("  func.return"):])
-          for pred in ("eq", "ne", "ult", "ugt", "slt", "sgt", "ule", "uge", "sle", "sge"):
-              test = source.replace("cmpi ult", "cmpi " + pred)
-              if pred.endswith("le"):
-                  test = test.replace("4294967297", "4294967296")
-              elif pred.endswith("ge"):
-                  test = test.replace("4294967297", "4294967298")
-              start = test[:test.index("  %keep =")]
-              end = test[test.index("  %next_tag ="):]
-              flip = {"u": "s", "s": "u"}.get(pred[0], pred[0]) + pred[1:]
-              add("bias_" + pred, start + f"""  %sign = vector.splati -9223372036854775808 : vector<8xi64>
-            %biased_key = vector.xori %key, %sign : vector<8xi64>
-            %biased_limit = vector.xori %limit, %sign : vector<8xi64>
-            %keep = vector.cmpi {flip}, %biased_key, %biased_limit : vector<8xi64> -> vector<8xi1>
-          """ + end)
-              high = {"ule":"ult", "uge":"ugt", "sle":"slt", "sge":"sgt"}.get(pred, pred)
-              low = "u" + pred[1:] if pred.startswith("s") else pred
-              add("words_" + pred, start + f"""  %shift = vector.splati 32 : vector<8xi64>
-            %kh = vector.shrui %key, %shift : vector<8xi64>
-            %lh = vector.shrui %limit, %shift : vector<8xi64>
-            %key_high = vector.trunci %kh : vector<8xi64> to vector<8xi32>
-            %lim_high = vector.trunci %lh : vector<8xi64> to vector<8xi32>
-            %key_low = vector.trunci %key : vector<8xi64> to vector<8xi32>
-            %lim_low = vector.trunci %limit : vector<8xi64> to vector<8xi32>
-            %same = vector.cmpi eq, %key_high, %lim_high : vector<8xi32> -> vector<8xi1>
-            %hi = vector.cmpi {high}, %key_high, %lim_high : vector<8xi32> -> vector<8xi1>
-            %lo = vector.cmpi {low}, %key_low, %lim_low : vector<8xi32> -> vector<8xi1>
-            %keep = vector.select %same, %lo, %hi : vector<8xi1>
-          """ + end)
-          fixture = root / "operations.loom"
-          fixture.write_text("\n".join(probes.values()))
-          result = subprocess.run([tool, fixture, "--device=vulkan", "--vulkan_validation_layers=false"], capture_output=True, text=True)
-          print("matrix", len(probes), result.returncode, result.stderr[:800])
-          if not result.stdout.startswith("{"):
-              raise SystemExit(result.stdout[:600])
-          data = json.loads(result.stdout)
-          print("trial count", data["trial_count"], "issues", data.get("planning_issues", [])[:2])
-          for trial in data["trials"]:
-              if trial["trial_index"] == 0:
-                  print(trial["scenario"], [f["detail"][:100] for f in trial["expectations"]["failures"]])
-          if result.returncode or failures:
-              raise SystemExit(1)
+          def info(*values):
+              fields = [(f"field{i}", type(v)) for i, v in enumerate(values)]
+              return type("Info", (c.Structure,), {"_fields_": fields})(*values)
+
+
+          def create(func, *args):
+              handle = P()
+              check(func(*args, None, ptr(handle)))
+              return handle
+
+
+          def address(obj):
+              return P(c.addressof(obj))
+
+
+          def run():
+              app = info(I(0), P(), P(), I(), P(), I(), I(0x402000))
+              entry = info(I(1), P(), I(), address(app), I(), P(), I(), P())
+              instance = create(vk.vkCreateInstance, ptr(entry))
+              count = I()
+              check(vk.vkEnumeratePhysicalDevices(instance, ptr(count), None))
+              devices = (P * count.value)()
+              check(vk.vkEnumeratePhysicalDevices(instance, ptr(count), devices))
+              physical = P(devices[0])
+              properties = (I * 1024)()
+              vk.vkGetPhysicalDeviceProperties(physical, ptr(properties))
+              print("Vulkan", [hex(v) for v in properties[:4]], flush=True)
+              assert properties[2] == 0x1002
+              check(vk.vkEnumerateDeviceExtensionProperties(physical, None, ptr(count), None))
+              extensions = ((c.c_char * 260) * count.value)()
+              check(vk.vkEnumerateDeviceExtensionProperties(physical, None, ptr(count), extensions))
+              amd = b"VK_AMD_shader_info"
+              supported = amd in {e.value for e in extensions}
+              print("AMD shader info", supported, flush=True)
+              names = (c.c_char_p * 1)(amd)
+              core = (I * 55)()
+              core[40] = 1  # shaderInt64
+              bda = info(I(1000257000), P(), I(1), I(), I())
+              priority = F(1)
+              vk.vkGetPhysicalDeviceQueueFamilyProperties(physical, ptr(count), None)
+              families = ((I * 6) * count.value)()
+              vk.vkGetPhysicalDeviceQueueFamilyProperties(physical, ptr(count), families)
+              family = next(i for i, f in enumerate(families) if f[0] & 2)
+              request = info(I(2), P(), I(), I(family), I(1), address(priority))
+              params = info(I(3), address(bda), I(), I(1), address(request), I(), P(), I(supported), address(names), address(core))
+              dev = create(vk.vkCreateDevice, physical, ptr(params))
+              queue = P()
+              vk.vkGetDeviceQueue(dev, family, 0, ptr(queue))
+              if supported:
+                  vk.vkGetDeviceProcAddr.restype = P
+                  fn = vk.vkGetDeviceProcAddr(dev, b"vkGetShaderInfoAMD")
+                  disasm = c.WINFUNCTYPE(I, P, P, I, I, P, P)(fn)
+              buf = create(vk.vkCreateBuffer, dev, ptr(info(I(12), P(), I(), U(8), I(0x20020), I(), I(), P())))
+              memory = (I * 512)()
+              vk.vkGetPhysicalDeviceMemoryProperties(physical, ptr(memory))
+              req = (U * 3)()
+              vk.vkGetBufferMemoryRequirements(dev, buf, ptr(req))
+              index = next(i for i in range(memory[0]) if req[2] & (1 << i) and memory[1 + 2*i] & 6 == 6)
+              alloc = info(I(1000060000), P(), I(2), I())
+              mem = create(vk.vkAllocateMemory, dev, ptr(info(I(5), address(alloc), U(req[0]), I(index))))
+              check(vk.vkBindBufferMemory(dev, buf, mem, U(0)))
+              mapped = P()
+              check(vk.vkMapMemory(dev, mem, U(0), U(8), 0, ptr(mapped)))
+              vk.vkGetBufferDeviceAddress.restype = U
+              base = vk.vkGetBufferDeviceAddress(dev, ptr(info(I(1000244001), P(), buf)))
+              assert base and not base % 8
+              push_range = info(I(32), I(), I(16))
+              layout = create(vk.vkCreatePipelineLayout, dev, ptr(info(I(30), P(), I(), I(), P(), I(1), address(push_range))))
+              pool = create(vk.vkCreateCommandPool, dev, ptr(info(I(39), P(), I(2), I(family))))
+              commands = P()
+              check(vk.vkAllocateCommandBuffers(dev, ptr(info(I(40), P(), pool, I(), I(1))), ptr(commands)))
+              for operation in ("lt", "xor"):
+                  for kind in ("immediate", "private"):
+                      for flags in (0, 1):
+                          for literal in (0x100000001, 0x100000002):
+                              code = c.create_string_buffer(shader(kind, operation, literal))
+                              module = create(vk.vkCreateShaderModule, dev, ptr(info(I(16), P(), I(), U(len(code)-1), address(code))))
+                              stage = info(I(18), P(), I(), I(32), module, c.c_char_p(b"main"), P())
+                              pipeline = create(vk.vkCreateComputePipelines, dev, None, 1, ptr(info(I(29), P(), I(flags), stage, layout, P(), I(-1))))
+                              if supported and literal == 0x100000001:
+                                  size = U()
+                                  if disasm(dev, pipeline, 32, 2, ptr(size), None) == 0:
+                                      data = c.create_string_buffer(size.value)
+                                      if disasm(dev, pipeline, 32, 2, ptr(size), data) == 0:
+                                          print(data.value.decode(errors="replace")[:1900], flush=True)
+                              value = 0xfffffffe
+                              push = (U * 2)(base, value)
+                              U.from_address(mapped.value).value = 0xdeadbeef
+                              check(vk.vkBeginCommandBuffer(commands, ptr(info(I(42), P(), I(1), P()))))
+                              vk.vkCmdBindPipeline(commands, 1, pipeline)
+                              vk.vkCmdPushConstants(commands, layout, 32, 0, 16, ptr(push))
+                              vk.vkCmdDispatch(commands, 1, 1, 1)
+                              barrier = info(I(46), P(), I(0x40), I(0x2000))
+                              vk.vkCmdPipelineBarrier(commands, 0x800, 0x4000, 0, 1, ptr(barrier), 0, None, 0, None)
+                              check(vk.vkEndCommandBuffer(commands))
+                              submit = info(I(4), P(), I(), P(), P(), I(1), address(commands), I(), P())
+                              check(vk.vkQueueSubmit(queue, 1, ptr(submit), None))
+                              check(vk.vkQueueWaitIdle(queue))
+                              actual = U.from_address(mapped.value).value
+                              expected = int(value < literal) if operation == "lt" else value ^ literal
+                              print("result", operation, kind, flags, hex(literal), hex(actual), hex(expected), actual == expected, flush=True)
+                              vk.vkDestroyPipeline(dev, pipeline, None)
+                              vk.vkDestroyShaderModule(dev, module, None)
+              vk.vkDestroyCommandPool(dev, pool, None)
+              vk.vkDestroyPipelineLayout(dev, layout, None)
+              vk.vkUnmapMemory(dev, mem)
+              vk.vkDestroyBuffer(dev, buf, None)
+              vk.vkFreeMemory(dev, mem, None)
+              vk.vkDestroyDevice(dev, None)
+              vk.vkDestroyInstance(instance, None)
+
+
+          run()
 
   bazel_linux:
     if: github.event_name != 'workflow_dispatch'
