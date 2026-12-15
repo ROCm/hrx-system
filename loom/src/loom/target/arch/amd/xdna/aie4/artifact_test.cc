@@ -276,9 +276,9 @@ TEST_F(ControllerTest, JoinsIndependentTransfersBeforeReusingDescriptors) {
   EXPECT_EQ(drains, (18u + 16u + 9u) * 2);
 }
 
-// Each pair consumes 4096 records through unequal rings. One shim reads
-// short strided rows in bulk. The other steps its descriptor once per row.
-// Each binding needs one relocation covering the whole period.
+// Each pair consumes 4096 records across columns through unequal rings.
+// One shim reads short strided rows in bulk. The other steps its descriptor
+// once per row. Each binding needs one relocation covering the whole period.
 TEST_F(ControllerTest, BindsEachStridedPeriodOnceAcrossItsReceivers) {
   const std::string source = std::string(kTarget) + R"(@consume() asm {
   program.group 4
@@ -286,9 +286,9 @@ TEST_F(ControllerTest, BindsEachStridedPeriodOnceAcrossItsReceivers) {
   fifo.load 0, 4294967296, 0, 12 {binding_stride = 24, capacity = 63, free_lock = 14, period = 128, records = 4096, tile_stride = 16}
   program.run @tile, 1, 2
   fifo.load 1, 64, 0, 16384 {binding_stride = 32768, capacity = 1, free_lock = 14, period = 64, records = 4096, tile_stride = 16384}
-  program.run @tile, 0, 5
+  program.run @tile, 2, 2
   fifo.receive 0, 256 {capacity = 1, free_lock = 14, tile_stride = 16}
-  program.run @tile, 1, 4
+  program.run @tile, 0, 4
   fifo.receive 1, 64 {capacity = 3, free_lock = 14, tile_stride = 16384}
   return
 }
@@ -1126,7 +1126,6 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            run + receive,                   // No sender yet.
            run + load(2) + receive,         // Same core.
            run + load(0) + next + receive,  // Sender has already drained.
-           pair + load(0) + "program.run @tile, 1, 3\n" + receive,
            pair + load(0) + next + receive + load(0),  // Credit collision.
            pair + store + next + receive,  // An output has no siblings.
            pair + drain(0) + next + receive,

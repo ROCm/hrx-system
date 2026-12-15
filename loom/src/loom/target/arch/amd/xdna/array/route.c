@@ -579,12 +579,16 @@ bool loom_xdna_array_route_stream(loom_xdna_array_route_builder_t* builder,
                                ->first_row
                          : destination.row;
   }
-  // Completion packets and shim-to-control broadcasts share their upward
-  // prefix at the sender. Branching on the receivers' row lets other rows
-  // use independent horizontal lanes.
+  // Shims with direct DMA ports can feed more concurrent inputs than a
+  // horizontal link can carry. Branch their circuits on the receiver's row,
+  // reusing the vertical prefix just as a control broadcast does. Muxed
+  // DMA payloads keep their horizontal prefix on the shim row.
+  const bool direct_branch = sender.port == LOOM_XDNA_STREAM_PORT_DMA &&
+                             destination_port == LOOM_XDNA_STREAM_PORT_DMA &&
+                             tree->root_index != 0 && !packet;
   if (source.column != destination.column &&
       source_kind == LOOM_XDNA_TILE_KIND_SHIM_NOC &&
-      (source_port == LOOM_XDNA_STREAM_PORT_TILE_CONTROL ||
+      (direct_branch || source_port == LOOM_XDNA_STREAM_PORT_TILE_CONTROL ||
        (source_port == LOOM_XDNA_STREAM_PORT_DMA &&
         destination_port == LOOM_XDNA_STREAM_PORT_TILE_CONTROL && !packet)) &&
       destination_kind == LOOM_XDNA_TILE_KIND_COMPUTE) {

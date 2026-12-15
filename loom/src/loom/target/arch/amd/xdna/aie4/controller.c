@@ -806,14 +806,14 @@ static iree_status_t loom_aie4_prepare_fifo(
         (uint32_t)loom_aie4_array_array_fifo_receive_source(attributes).i64;
     if (source >= fifos->count || fifos->members[source].source != source ||
         !fifos->members[source].ingress ||
-        fifos->members[source].transfer.endpoints[1].tile.column !=
-            coordinate.column ||
-        fifos->members[source].transfer.endpoints[1].tile.row ==
-            coordinate.row) {
+        (fifos->members[source].transfer.endpoints[1].tile.column ==
+             coordinate.column &&
+         fifos->members[source].transfer.endpoints[1].tile.row ==
+             coordinate.row)) {
       return loom_aie4_reject(
           request, op,
           IREE_SV("an earlier fifo.load or fifo.replay on a different "
-                  "core of this column in the same program group"));
+                  "core in the same program group"));
     }
   }
 #define FIELD(name) \
@@ -1289,14 +1289,17 @@ iree_status_t loom_aie4_build_controller(
   IREE_ASSERT_LE(family->column_count * family->dma_channels_per_column[1], 64);
   // Paths from column SRAM to the successive cores cross 2, 3, 4 and 5
   // switches. Each live shim channel adds at most one edge. This bounds a
-  // column at 48 edges and also covers six standalone paths of six edges.
+  // column at 48 local edges and also covers six standalone paths of six
+  // edges. A branched input may additionally cross the whole partition.
   const uint32_t core_switches =
       LOOM_AIE4_COMPUTE_ROWS * (LOOM_AIE4_COMPUTE_ROWS + 3) / 2;
-  const uint32_t column_edges = core_switches * LOOM_AIE4_CORE_STREAM_LIMIT +
-                                LOOM_AIE4_SHIM_SENDERS +
-                                LOOM_AIE4_SHIM_RECEIVERS;
+  const uint32_t span = family->column_count - 1;
+  const uint32_t column_edges =
+      core_switches * LOOM_AIE4_CORE_STREAM_LIMIT + LOOM_AIE4_SHIM_SENDERS +
+      LOOM_AIE4_SHIM_RECEIVERS +
+      LOOM_AIE4_COMPUTE_ROWS * LOOM_AIE4_CORE_RECEIVERS * span;
   const uint32_t edges =
-      (uint32_t)iree_min((uint64_t)block->op_count * family->row_count,
+      (uint32_t)iree_min((uint64_t)block->op_count * (family->row_count + span),
                          family->column_count * column_edges);
   IREE_RETURN_IF_ERROR(loom_xdna_array_route_builder_initialize(
       family, edges, arena, &job.routes));

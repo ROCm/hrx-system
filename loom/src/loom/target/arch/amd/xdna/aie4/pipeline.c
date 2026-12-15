@@ -138,7 +138,9 @@ typedef struct loom_aie4_progress_t {
   bool reborrows;
   // A core group starts and joins all transfers of this controller strand.
   bool streamed;
-  // Only shared sender this core can wait on, or UINT8_MAX if independent.
+  // Both inputs advance one record and return both credits in each round.
+  bool paired_inputs;
+  // Sole shared sender of an unpaired core, or UINT8_MAX if unconstrained.
   uint8_t multicast_source;
   // Streams started and joined with this core.
   loom_aie4_stream_t* streams;
@@ -665,11 +667,14 @@ static bool loom_aie4_ingress(const loom_aie4_stream_t* stream) {
 // Preloads finish before any core runs. Only direct inputs occupy live shim
 // engines. Recompute these offsets if the worker starts a new group.
 static uint32_t loom_aie4_place_inputs(loom_aie4_stream_t* streams,
-                                       const loom_aie4_stream_t* branch,
-                                       uint32_t capacity, uint32_t* used) {
+                                       bool fresh_group, uint32_t capacity,
+                                       uint32_t* used) {
   uint32_t direct = 0;
   for (loom_aie4_stream_t* stream = streams; stream; stream = stream->next) {
-    if (stream == branch || !loom_aie4_ingress(stream)) {
+    if (fresh_group) {
+      stream->source = UINT8_MAX;
+    }
+    if (stream->source != UINT8_MAX || !loom_aie4_ingress(stream)) {
       continue;
     }
     stream->via_offset = UINT32_MAX;
@@ -783,12 +788,50 @@ static bool loom_aie4_same_stream_program(const loom_aie4_progress_t* prior,
   return !a && !b && stream_count == argument_count;
 }
 
+// A tree turns onto the receiving core's row. Each sender occupies one lane
+// per directed link regardless of how many receivers use that prefix.
+typedef struct loom_aie4_multicast_row_t {
+  // FIFO ordinals by direction and lower column of the traversed link.
+  uint64_t senders[2][LOOM_AIE4_COLUMN_LIMIT - 1];
+} loom_aie4_multicast_row_t;
+static_assert(LOOM_AIE4_FIFO_LIMIT <= 64, "FIFO ordinals must fit a link mask");
+
+static bool loom_aie4_extend_multicast(const loom_xdna_array_family_t* family,
+                                       loom_aie4_multicast_row_t* row,
+                                       uint16_t sender, uint16_t receiver,
+                                       uint8_t ordinal) {
+  if (sender == receiver) {
+    return true;
+  }
+  const bool east = sender < receiver;
+  const uint16_t first = east ? sender : receiver;
+  const uint16_t limit = east ? receiver : sender;
+  const uint8_t lanes =
+      loom_xdna_array_stream_port_range(
+          family, LOOM_XDNA_TILE_KIND_COMPUTE,
+          LOOM_XDNA_STREAM_DIRECTION_MASTER,
+          east ? LOOM_XDNA_STREAM_PORT_EAST : LOOM_XDNA_STREAM_PORT_WEST)
+          ->count;
+  const uint64_t mask = UINT64_C(1) << ordinal;
+  for (uint16_t i = first; i < limit; ++i) {
+    if (iree_math_count_ones_u64(row->senders[east][i] | mask) > lanes) {
+      return false;
+    }
+  }
+  for (uint16_t i = first; i < limit; ++i) {
+    row->senders[east][i] |= mask;
+  }
+  return true;
+}
+
 // Each core adds at most one writer. When it would exhaust the live shim
 // receivers, stage the smallest exclusive output until the group drains.
-// Preserve all earlier placements and shared sources on a failed join.
+// A failed join closes the group. Only its admission state and the added
+// worker's tentative inputs may change before all placements fit.
 static bool loom_aie4_join_stream_group(loom_aie4_pipeline_t* pipeline,
                                         iree_host_size_t first,
                                         loom_aie4_progress_t* added,
+                                        loom_aie4_multicast_row_t* row,
                                         uint32_t capacity, uint32_t* used) {
   const uint16_t column = added->streams->transfer.tile.column;
   const loom_xdna_dma_facts_t* shim =
@@ -800,9 +843,6 @@ static bool loom_aie4_join_stream_group(loom_aie4_pipeline_t* pipeline,
   uint64_t drain_bytes = UINT64_MAX;
   loom_aie4_stream_t* drain = NULL;
   uint8_t ordinal = 0;
-  uint8_t source = UINT8_MAX;
-  loom_aie4_stream_t* branch = NULL;
-  loom_aie4_progress_t* owner = NULL;
   iree_host_size_t program = added->program;
   for (iree_host_size_t i = first; i < pipeline->count; ++i) {
     const loom_aie4_action_t* run = &pipeline->actions[i];
@@ -813,9 +853,9 @@ static bool loom_aie4_join_stream_group(loom_aie4_pipeline_t* pipeline,
     }
     for (loom_aie4_stream_t* stream = worker->streams; stream;
          stream = stream->next, ++ordinal) {
-      const bool sender =
-          run->tile.column == column && stream->source == UINT8_MAX;
-      if (sender && stream->via_offset == UINT32_MAX) {
+      const bool sender = stream->source == UINT8_MAX;
+      if (sender && run->tile.column == column &&
+          stream->via_offset == UINT32_MAX) {
         if (loom_aie4_ingress(stream)) {
           inputs += worker != added;
         } else {
@@ -838,22 +878,30 @@ static bool loom_aie4_join_stream_group(loom_aie4_pipeline_t* pipeline,
         if (!loom_aie4_streams_independent(stream, other)) {
           return false;
         }
-        // Only explicit fanout shares a phase. A receiver can stall every
-        // sibling. Let each worker depend on at most one such sender so a
-        // cycle cannot form, even when workers read their inputs in reverse
-        // orders. Keep all other stable inputs independent.
-        if (sender && !branch && stream->phase == other->phase &&
+        // Only explicit fanout shares a phase. A full ring can stall all
+        // siblings. A worker that can run ahead on one input may share only
+        // one sender. Paired workers cannot form a cycle: all have returned
+        // the credits preceding the least advanced worker's next pair.
+        if (sender && stream->phase == other->phase &&
+            other->source == UINT8_MAX &&
+            added->multicast_source == UINT8_MAX &&
             (worker->multicast_source == UINT8_MAX ||
-             worker->multicast_source == ordinal)) {
-          branch = other;
-          source = ordinal;
-          owner = worker;
+             worker->multicast_source == ordinal) &&
+            loom_aie4_extend_multicast(pipeline->family, row, run->tile.column,
+                                       column, ordinal)) {
+          other->source = ordinal;
+          if (!worker->paired_inputs) {
+            worker->multicast_source = ordinal;
+          }
+          if (!added->paired_inputs) {
+            added->multicast_source = ordinal;
+          }
         }
       }
     }
   }
   uint32_t next = *used;
-  inputs += loom_aie4_place_inputs(added->streams, branch, capacity, &next);
+  inputs += loom_aie4_place_inputs(added->streams, false, capacity, &next);
   if (inputs > shim->channel_counts[0]) {
     return false;
   }
@@ -866,10 +914,6 @@ static bool loom_aie4_join_stream_group(loom_aie4_pipeline_t* pipeline,
   }
   *used = next;
   added->program = program;
-  if (branch) {
-    owner->multicast_source = added->multicast_source = source;
-    branch->source = source;
-  }
   return true;
 }
 
@@ -921,6 +965,10 @@ static iree_status_t loom_aie4_select_strand(
   }
   bool needs_slots = false;
   bool static_actions = false;
+  bool paired_inputs = true;
+  uint16_t pair_block = 0;
+  uint32_t acquired = 0;
+  uint32_t released = 0;
   for (iree_host_size_t j = 0; j < worker->channels.action_count; ++j) {
     const loom_channel_plan_action_t* action = &worker->channels.actions[j];
     const uint16_t block = action->op->parent_block->region_index;
@@ -981,7 +1029,29 @@ static iree_status_t loom_aie4_select_strand(
         return loom_xdna_worker_reject(pass, action->op,
                                        IREE_SV("ordinary FIFO admissions"));
     }
+    // Prove whole rounds per basic block. A loop or branch then repeats
+    // only complete pairs, with neither input holding an earlier credit.
+    if (paired_inputs && stream && loom_aie4_ingress(stream)) {
+      const uint32_t bit = 1u << stream->free_lock;
+      if (!acquired) {
+        pair_block = block;
+      }
+      paired_inputs = pair_block == block;
+      if (action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_ACQUIRE) {
+        paired_inputs &= !(acquired & bit);
+        acquired |= bit;
+      } else if (worker->completion.actions[j].credits) {
+        paired_inputs &=
+            worker->completion.actions[j].credits == 1 && (acquired & bit) != 0;
+        released |= bit;
+        if (iree_math_count_ones_u32(released) == LOOM_AIE4_CORE_RECEIVERS) {
+          acquired = 0;
+          released = 0;
+        }
+      }
+    }
   }
+  cursor->paired_inputs = paired_inputs && !acquired;
   iree_host_size_t steps = worker->transport.count;
   if (core) {
     // Only statically admitted FIFOs need a controller-side block visit.
@@ -1231,6 +1301,7 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
     // publications. Reusing a tile starts a new, ordered group.
     uint64_t occupied = 0;
     uint32_t used[LOOM_AIE4_COLUMN_LIMIT];
+    loom_aie4_multicast_row_t rows[LOOM_AIE4_COMPUTE_ROWS];
     iree_host_size_t first = pipeline->count;
     for (iree_host_size_t i = 0; i < invocations->worker_count; ++i) {
       loom_aie4_progress_t* cursor = &pipeline->workers[i];
@@ -1252,14 +1323,19 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
       const uint64_t bit = loom_aie4_tile_bit(pipeline->family, run->tile);
       const uint32_t column_capacity = column_memory->memory.local_capacity;
       uint32_t* column = &used[run->tile.column];
+      const uint16_t row =
+          run->tile.row -
+          loom_xdna_array_tile_facts(pipeline->family, run->tile)->first_row;
       if (!occupied || (occupied & bit) ||
           (cursor->streams &&
-           !loom_aie4_join_stream_group(pipeline, first, cursor,
+           !loom_aie4_join_stream_group(pipeline, first, cursor, &rows[row],
                                         column_capacity, column))) {
         first = pipeline->count - 1;
         occupied = 0;
         memcpy(used, column_bytes, sizeof(used));
-        loom_aie4_place_inputs(cursor->streams, NULL, column_capacity, column);
+        memset(rows, 0, sizeof(rows));
+        cursor->multicast_source = UINT8_MAX;
+        loom_aie4_place_inputs(cursor->streams, true, column_capacity, column);
       }
       occupied |= bit;
       ++pipeline->actions[first].group_size;
