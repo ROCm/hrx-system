@@ -51,6 +51,12 @@ typedef struct loom_serve_text_shard_vtable_t {
                           loom_serve_text_shard_sequence_t sequence,
                           iree_string_view_t body, iree_string_view_t name,
                           iree_string_view_t checkpoint);
+  // Asks every shard except |origin| what mirror asks, queuing nothing. Every
+  // peer is asked even after one defers, so their spill reads overlap. Returns
+  // DEFERRED while any peer's snapshot of |checkpoint| is still being read.
+  iree_status_t (*check)(void* self, iree_host_size_t origin,
+                         iree_string_view_t name,
+                         iree_string_view_t checkpoint);
   // Opens |request| on shard |shard_index| of the ring, including the shard
   // that asks. Acceptance and ownership follow try_open_text_checkpoint in
   // service.h: a NULL control with an OK status means that shard's control slot

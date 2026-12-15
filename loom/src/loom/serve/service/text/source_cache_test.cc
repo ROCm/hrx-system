@@ -379,20 +379,27 @@ class TwoShardRing {
     std::lock_guard<std::mutex> lock(Self(self)->mutex_);
     return ++Self(self)->sequence_;
   }
+  loom_serve_text_service_t* Peer(iree_host_size_t origin) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return services_[1 - origin];
+  }
+
+  static iree_status_t Check(void* self, iree_host_size_t origin,
+                             iree_string_view_t name,
+                             iree_string_view_t checkpoint) {
+    loom_serve_text_service_t* peer = Self(self)->Peer(origin);
+    if (!peer) {
+      return iree_make_status(IREE_STATUS_UNAVAILABLE, "peer shard detached");
+    }
+    return loom_serve_text_service_check_mirror(peer, name, checkpoint);
+  }
   static iree_status_t Mirror(void* self, iree_host_size_t origin,
                               uint64_t sequence, iree_string_view_t body,
                               iree_string_view_t name,
                               iree_string_view_t checkpoint) {
-    loom_serve_text_service_t* peer = nullptr;
-    {
-      std::lock_guard<std::mutex> lock(Self(self)->mutex_);
-      peer = Self(self)->services_[1 - origin];
-    }
-    if (!peer) {
-      return iree_make_status(IREE_STATUS_UNAVAILABLE, "peer shard detached");
-    }
-    return loom_serve_text_service_try_open_mirror(peer, sequence, body, name,
-                                                   checkpoint);
+    IREE_RETURN_IF_ERROR(Check(self, origin, name, checkpoint));
+    return loom_serve_text_service_try_open_mirror(
+        Self(self)->Peer(origin), sequence, body, name, checkpoint);
   }
   static iree_status_t ClaimRow(void* self, uint64_t sequence,
                                 iree_host_size_t shard_index,
@@ -451,6 +458,7 @@ class TwoShardRing {
   static constexpr loom_serve_text_shard_vtable_t kVtable = {
       .mint = Mint,
       .mirror = Mirror,
+      .check = Check,
       .claim_row = ClaimRow,
       .release_row = ReleaseRow,
       .cancel = Cancel,
