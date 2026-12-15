@@ -143,6 +143,24 @@ def test_integer_arithmetic_move_slot(
     assert _packet("I32_MV", _op(form, **fields)) == bytes.fromhex(expected)
 
 
+@pytest.mark.parametrize(
+    ("form", "dst", "port", "expected"),
+    [
+        ("VMOVA_mv_wssa2v", "x11", "p5", "3c 7e 7a b6"),
+        ("VMOVB_mv_wssb2v", "x15", "p3", "bc e6 4b 7e"),
+        ("VMOVX_mv_wssm2v", "x7", "p6", "bc 9a 73 00"),
+        ("VMOVA_mv_ssa2scl", "y5", "p2", "3c 7e 7a 55"),
+        ("VMOVB_mv_ssb2scl", "y3", "p7", "bc e6 4b ef"),
+        ("VMOVX_mv_ss2y", "y7", "p1", "bc 1a cf 00"),
+    ],
+)
+def test_vector_stream_receive(form: str, dst: str, port: str, expected: str) -> None:
+    # Single-instruction packets from the LLVM-AIE assembler. Each issue
+    # slot places the destination and the stream selector differently.
+    packet = f"I32_{_ENCODINGS[form].slot.upper()}"
+    assert _packet(packet, _op(form, dst=dst, bss=port)) == bytes.fromhex(expected)
+
+
 def test_integer_accumulator_slot() -> None:
     # LLVM-AIE BinaryOutput/{vadd,vsub}.mir, with a lane mode in R10.
     add = _op("VADD_vadd_int_Y_Y", dst="y6", src0="y0", src1="y3", c="r10")

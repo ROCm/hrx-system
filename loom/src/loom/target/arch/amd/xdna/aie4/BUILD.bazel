@@ -394,6 +394,7 @@ loom_check_test_suite(
         "locks.loom-test",
         "matrix.loom-test",
         "predicates.loom-test",
+        "receive.loom-test",
         "stream.loom-test",
         "transport.loom-test",
     ],

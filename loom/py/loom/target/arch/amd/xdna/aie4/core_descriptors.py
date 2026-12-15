@@ -190,6 +190,8 @@ class Operation:
     lock: str = ""
     # Transfers a complete register value or replicates it across lanes.
     register_transfer: bool = False
+    # Consumes a record from a slave stream selected by a P register.
+    stream_read: bool = False
 
 
 def _locks() -> Iterator[Operation]:
@@ -213,6 +215,25 @@ def _locks() -> Iterator[Operation]:
                     selector + operands,
                     lock=name,
                 )
+
+
+def _stream_reads() -> Iterator[Operation]:
+    """Plain blocking reads in the LDA, LDB, and ALU issue slots."""
+    for form, bank in (
+        ("VMOVA_mv_wssa2v", "x"),
+        ("VMOVB_mv_wssb2v", "x"),
+        ("VMOVX_mv_wssm2v", "x"),
+        ("VMOVA_mv_ssa2scl", "y"),
+        ("VMOVB_mv_ssb2scl", "y"),
+        ("VMOVX_mv_ss2y", "y"),
+    ):
+        yield Operation(
+            f"{form.split('_', 1)[0].lower()}.ss.{bank}",
+            form,
+            (Register("dst", bank),),
+            (Register("bss", "p"),),
+            stream_read=True,
+        )
 
 
 # eL names an even/odd pair in the same R file used by narrower lanes.
@@ -840,6 +861,7 @@ _OPERATIONS = (
         register_transfer=True,
     ),
     *_locks(),
+    *_stream_reads(),
     *_vector_logic(),
 )
 
@@ -1039,16 +1061,28 @@ def _descriptors():
             )
         effects = ()
         memory_flags = ()
-        if bool(timing.memory) != bool(op.access_bits):
-            raise ValueError(f"{op.form} has an inconsistent memory footprint")
+        if bool(timing.memory) != bool(op.access_bits or op.stream_read):
+            raise ValueError(f"{op.form} has inconsistent transfer timing")
         if timing.memory:
-            # Cursor updates are register writes on both loads and stores.
-            # Subword stores also read SRAM internally to preserve other bytes.
-            load = not has_property(_FORMS[op.form], "mayStore")
+            # Cursor updates write a register and subword stores also read
+            # SRAM. SS reads mutate stream state and carry both native flags.
+            load = op.stream_read or not has_property(_FORMS[op.form], "mayStore")
             prefix = "ld" if load else "st"
             event = f"{prefix}{timing.memory.first_cycle}_{timing.memory.last_cycle}"
             events[event] = timing.memory
             memories[event] = (load, timing.memory)
+        if op.stream_read:
+            # SS consumes a record even when its result is dead. Use the
+            # read stage for ordering with memory and locks. The selector
+            # names a stream, so the operation has no SRAM footprint.
+            effects = (
+                d.Effect(
+                    d.EffectKind.BARRIER,
+                    producer_event=event,
+                    consumer_event=event,
+                ),
+            )
+        elif op.access_bits:
             effects = (
                 d.Effect(
                     d.EffectKind.READ if load else d.EffectKind.WRITE,
@@ -1113,13 +1147,13 @@ def _descriptors():
         elif op.form == _MMAC:
             instruction_classes = (d.InstructionClass.MATRIX,)
         else:
-            instruction_classes = () if effects else (d.InstructionClass.OTHER,)
+            instruction_classes = () if op.access_bits else (d.InstructionClass.OTHER,)
         flags = ()
         if len(op.results) == 1 and d.OperandFlag.STATE_WRITE in operands[0].flags:
             flags = (d.DescriptorFlag.STATE_ASSIGNMENT,)
-        elif op.lock == "acq":
-            # Acquire gates subsequent execution. Release orders memory and
-            # other locks while allowing independent arithmetic to advance.
+        elif op.stream_read or op.lock == "acq":
+            # Blocking receives and acquires gate subsequent execution.
+            # Release allows independent register work to advance.
             flags = (d.DescriptorFlag.BARRIER,)
         elif op_kind is d.DescriptorOpKind.CONST:
             flags = (d.DescriptorFlag.DEAD_REMOVABLE,)
