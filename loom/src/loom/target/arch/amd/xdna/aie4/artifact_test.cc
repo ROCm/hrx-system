@@ -485,21 +485,24 @@ TEST_F(ControllerTest, SplitsTheLastWordOfAStridedBinding) {
   }
 }
 
-// Each four runs start as a pair and two sequential singles. All programs
-// in the pair must be loaded before the first enable and both enabled before
-// either DONE poll. The byte oracle includes delay slots and fetch padding.
-TEST_F(ControllerTest, LoadsScheduledWorkerAcrossPages) {
-  std::string source = std::string(kTarget) + "@many() asm {\n";
-  for (int i = 0; i < 64; ++i) {
-    if (i % 4 == 0) {
-      source += "  program.group 2\n";
-    }
-    source += "  program.run @tile, " + std::to_string(i % 2) + ", 2\n";
-  }
-  source += R"(  return
+// Two nonadjacent placements share a worker larger than a controller page.
+// Only column 0 switches workers and back. All three must start cold again
+// in the second entry, even though the compiled images are shared.
+TEST_F(ControllerTest, SharesWorkerChunksAndReplacesOnlyChangedPlacements) {
+  const std::string group = R"(  program.group 3
+  program.run @large, 0, 2
+  program.run @tile, 1, 2
+  program.run @large, 2, 2
+)";
+  std::string source = std::string(kTarget) + "@many() asm {\n" + group +
+                       "  program.run @tile, 0, 2\n" + group + R"(  return
+}
+low.func.def retain target<amd.xdna.aie4.array>(@device) abi(array_program) @cold() asm {
+)" + group + R"(  return
 }
 aie4.target<core> @core
-low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+)";
+  const std::string body = R"(() asm {
   %base = mov.p 917504
   %left = load.x %base, 0
   %right = load.x %base, 64
@@ -509,9 +512,16 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   %result = mmul.i %left, %control, %active
   store.dm.low %result, %base, 256
   store.dm.high %result, %base, 384
-  return
-}
 )";
+  const std::string definition =
+      "low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) ";
+  source += definition + "@tile" + body + "  return\n}\n";
+  source += definition + "@large" + body;
+  constexpr uint32_t kStores = 2048;
+  for (uint32_t i = 0; i < kStores; ++i) {
+    source += "  store.dm.high %result, %base, 384\n";
+  }
+  source += "  return\n}\n";
   ModulePtr module;
   IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
   bool emitted = false;
@@ -522,12 +532,9 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
       artifact_.contents, &target, iree_allocator_system(), &image_));
   const auto* tables = iree_hal_amd_xdna_image_tables(image_);
-  ASSERT_EQ(tables->header.entry_count, 1u);
-  const auto& allocation = tables->allocations[0];
-  std::vector<uint8_t> bytes(allocation.byte_length);
-  IREE_ASSERT_OK(
-      iree_hal_amd_xdna_image_load_allocation(image_, 0, bytes.data()));
+  ASSERT_EQ(tables->header.entry_count, 2u);
 
+  // Native program including delay slots and fetch padding.
   constexpr uint8_t kWorker[] = {
       0xf8, 0x00, 0x00, 0x30, 0x00, 0x07, 0x00, 0x6a, 0x20, 0x61, 0xbc, 0xe6,
       0x04, 0x84, 0xbc, 0xe6, 0x0c, 0x80, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00,
@@ -541,68 +548,97 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
       0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00,
       0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00,
   };
-  uint32_t loaded = 0, cursor = 0, splits = 0;
-  uint32_t enabled = 0, drained = 0, group_end = 2;
-  for (uint32_t page = 0; page < allocation.load_count; ++page) {
-    const auto* base = bytes.data() + page * IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
-    const uint32_t length = iree_unaligned_load_le_u16(base + 8);
-    for (uint32_t i = 24; i < length;) {
-      const uint32_t command = iree_unaligned_load_le_u32(base + i);
-      if (command == 7) {
-        break;
-      }
-      if ((command & 0xff) == 9) {
-        EXPECT_EQ(enabled, drained);
-        EXPECT_LT(loaded, group_end);
-        const uint32_t descriptor = 16 + (command >> 16);
-        ASSERT_LE(descriptor + 16, length);
-        const uint32_t address =
-            iree_unaligned_load_le_u32(base + descriptor + 8);
-        EXPECT_EQ(address, 0x680000u + (loaded % 2) * 0x2000000u + cursor);
-        const uint32_t size =
-            (iree_unaligned_load_le_u32(base + descriptor) & 0xffff) * 4;
-        ASSERT_LE(descriptor + 16 + size, length);
-        ASSERT_LE(cursor + size, sizeof(kWorker));
-        EXPECT_EQ(memcmp(base + descriptor + 16, kWorker + cursor, size), 0);
-        cursor += size;
-        if (cursor == sizeof(kWorker)) {
-          cursor = 0;
-          ++loaded;
-        } else {
-          ++splits;
-        }
-        i += 4;
-      } else {
-        ASSERT_TRUE(command == 3 || command == 0x14);
-        ASSERT_LE(i + 16, length);
-        const uint32_t address = iree_unaligned_load_le_u32(base + i + 4);
-        const uint32_t mask = iree_unaligned_load_le_u32(base + i + 8);
-        const uint32_t value = iree_unaligned_load_le_u32(base + i + 12);
-        if (command == 3 && mask == 1) {
-          EXPECT_EQ(loaded, group_end);
-          EXPECT_LT(enabled, group_end);
-          EXPECT_EQ(address, 0x6a3000u + (enabled % 2) * 0x2000000u);
-          EXPECT_EQ(value, 1u);
-          ++enabled;
-        } else if (command == 0x14) {
-          EXPECT_EQ(enabled, group_end);
-          EXPECT_EQ(address, 0x6a3004u + (drained % 2) * 0x2000000u);
-          EXPECT_EQ(mask, 1u << 20);
-          EXPECT_EQ(value, mask);
-          if (++drained == group_end) {
-            group_end += drained % 4 == 0 ? 2 : 1;
-          }
-        }
-        i += 16;
-      }
-    }
-    // No page transition can split the enables or waits of a group.
-    EXPECT_EQ(enabled, drained);
+  const std::vector<uint8_t> small(kWorker, kWorker + sizeof(kWorker));
+  std::vector<uint8_t> large(kWorker, kWorker + 56);
+  for (uint32_t i = 0; i < kStores; ++i) {
+    large.insert(large.end(), {0xbc, 0x5c, 0x02, 0x8c});
   }
-  EXPECT_EQ(loaded, 64u);
-  EXPECT_EQ(drained, loaded);
-  EXPECT_EQ(cursor, 0u);
-  EXPECT_GT(splits, 0u);
+  large.insert(large.end(), kWorker + 56, kWorker + sizeof(kWorker));
+
+  for (uint32_t entry = 0; entry < 2; ++entry) {
+    const auto& allocation = tables->allocations[entry];
+    std::vector<uint8_t> bytes(allocation.byte_length);
+    IREE_ASSERT_OK(
+        iree_hal_amd_xdna_image_load_allocation(image_, entry, bytes.data()));
+    std::vector<uint8_t> loaded[3];
+    constexpr uint32_t kColumns[] = {0, 1, 2, 0, 0, 1, 2};
+    const uint32_t runs = entry == 0 ? 7 : 3;
+    uint32_t enabled = 0, drained = 0, group_end = 3;
+    for (uint32_t page = 0; page < allocation.load_count; ++page) {
+      const auto* base =
+          bytes.data() + page * IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
+      const uint32_t length = iree_unaligned_load_le_u16(base + 8);
+      for (uint32_t i = 24; i < length;) {
+        const uint32_t command = iree_unaligned_load_le_u32(base + i);
+        if (command == 7) {
+          break;
+        }
+        if ((command & 0xff) == 9) {
+          EXPECT_EQ(enabled, drained);
+          ASSERT_LT(drained, runs);
+          uint32_t descriptor = 16 + (command >> 16);
+          ASSERT_LE(descriptor + 16, length);
+          const uint32_t first =
+              iree_unaligned_load_le_u32(base + descriptor + 8);
+          const uint32_t copies = drained == 0 && (first >> 25) != 1 ? 2 : 1;
+          const uint32_t payload = descriptor + 16 * copies;
+          const uint32_t size =
+              (iree_unaligned_load_le_u32(base + descriptor) & 0xffff) * 4;
+          ASSERT_LE(payload + size, length);
+          for (uint32_t copy = 0; copy < copies; ++copy, descriptor += 16) {
+            const auto* bd = base + descriptor;
+            const uint32_t flags = copy + 1 < copies ? 0x50000 : 0x40000;
+            EXPECT_EQ(iree_unaligned_load_le_u32(bd), flags | (size / 4));
+            EXPECT_EQ(iree_unaligned_load_le_u32(bd + 4), payload - descriptor);
+            EXPECT_EQ(iree_unaligned_load_le_u32(bd + 12), 0u);
+            const uint32_t address = iree_unaligned_load_le_u32(bd + 8);
+            const uint32_t column = address >> 25;
+            ASSERT_LT(column, 3u);
+            if (drained) {
+              EXPECT_EQ(column, 0u);
+            }
+            EXPECT_EQ(address,
+                      0x680000u + (column << 25) + loaded[column].size());
+            loaded[column].insert(loaded[column].end(), base + payload,
+                                  base + payload + size);
+          }
+          i += 4;
+        } else {
+          ASSERT_TRUE(command == 3 || command == 0x14);
+          ASSERT_LE(i + 16, length);
+          const uint32_t address = iree_unaligned_load_le_u32(base + i + 4);
+          const uint32_t mask = iree_unaligned_load_le_u32(base + i + 8);
+          const uint32_t value = iree_unaligned_load_le_u32(base + i + 12);
+          if (command == 3 && mask == 1) {
+            ASSERT_LT(enabled, group_end);
+            ASSERT_LT(enabled, runs);
+            if (enabled == drained) {
+              EXPECT_EQ(loaded[0], drained == 3 ? small : large);
+              EXPECT_EQ(loaded[1], small);
+              EXPECT_EQ(loaded[2], large);
+            }
+            EXPECT_EQ(address, 0x6a3000u + (kColumns[enabled] << 25));
+            EXPECT_EQ(value, 1u);
+            ++enabled;
+          } else if (command == 0x14) {
+            EXPECT_EQ(enabled, group_end);
+            ASSERT_LT(drained, runs);
+            EXPECT_EQ(address, 0x6a3004u + (kColumns[drained] << 25));
+            EXPECT_EQ(mask, 1u << 20);
+            EXPECT_EQ(value, mask);
+            if (++drained == group_end) {
+              group_end = drained == 3 ? 4 : 7;
+              loaded[0].clear();
+            }
+          }
+          i += 16;
+        }
+      }
+      // No page transition can split the enables or waits of a group.
+      EXPECT_EQ(enabled, drained);
+    }
+    EXPECT_EQ(drained, runs);
+  }
 }
 
 TEST_F(ControllerTest, RejectsUnknownLayoutBeforeEmission) {
