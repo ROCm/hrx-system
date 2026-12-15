@@ -183,6 +183,12 @@ The frame schedules in source order and uses the same report collector as
 native emission. Target emission providers such as `emit amdgpu-assembly`
 exercise the target's production scheduling and register allocation policy.
 
+For a kernel with an authored AMDGPU target,
+`emit amdgpu-kernel-assembly input=source` runs the default compiler pipeline
+through ABI preparation and emission. Omitting `input=source` emits prepared
+Low kernels directly. Checking `.amdhsa_private_segment_fixed_size 0` rules
+out private storage without fixing instruction order or register numbering.
+
 ### Source Target Lowering
 
 `emit source-low` runs the shared source compilation pipeline. For a function

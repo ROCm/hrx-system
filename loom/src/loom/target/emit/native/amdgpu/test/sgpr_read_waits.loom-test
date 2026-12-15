@@ -113,11 +113,11 @@ low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @scalar_vcc_wri
 }
 
 // ----
-  v_cndmask_b32 v0, 0, v0, vcc
+  v_cndmask_b32 v0, 0, v0, vcc_lo
   s_mov_b32 vcc_lo, 1
   s_delay_alu instid0(VALU_DEP_1)
   s_wait_alu depctr(65534)
-  v_cndmask_b32 v0, 0, v0, vcc
+  v_cndmask_b32 v0, 0, v0, vcc_lo
   s_endpgm
 
 // ====
@@ -134,11 +134,11 @@ low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @vector_vcc_wri
 }
 
 // ----
-  v_cndmask_b32 v1, 0, v0, vcc
-  v_cmp_eq_i32 vcc, 0, v0
+  v_cndmask_b32 v1, 0, v0, vcc_lo
+  v_cmp_eq_i32 vcc_lo, 0, v0
   s_delay_alu instid0(VALU_DEP_2)
   s_wait_alu depctr(65533)
-  v_cndmask_b32 v0, 0, v1, vcc
+  v_cndmask_b32 v0, 0, v1, vcc_lo
   s_endpgm
 
 // ====

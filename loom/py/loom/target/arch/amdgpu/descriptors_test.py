@@ -1557,67 +1557,53 @@ def test_trans_descriptors_read_exec_state() -> None:
     assert OperandFlag.SCHEDULE_ONLY_STATE in exec_operand.flags
 
 
-def test_div_fmas_low_asm_preserves_vcc_scale_mask_operand() -> None:
-    for overlays in (
-        _gfx940_core_overlays(),
-        _gfx950_core_overlays(),
-        _gfx11_core_overlays(),
-        _gfx115x_core_overlays(),
-        _gfx12_core_overlays(),
-        _gfx125x_core_overlays(),
+def test_division_tracks_only_live_vcc_masks_and_required_clobbers() -> None:
+    for builder, null_destination in (
+        (_gfx90a_core_overlays, False),
+        (_gfx940_core_overlays, False),
+        (_gfx950_core_overlays, False),
+        (_gfx9_4_generic_core_overlays, False),
+        (_gfx11_core_overlays, True),
+        (_gfx115x_core_overlays, True),
+        (_gfx12_core_overlays, True),
+        (_gfx125x_core_overlays, True),
+        (_gfx12_5_generic_core_overlays, True),
+        (_rdna4m_core_overlays, True),
     ):
-        descriptors = {descriptor.descriptor_key: descriptor for descriptor in overlays}
-        descriptor = descriptors["amdgpu.v_div_fmas_f32"]
-        assert len(descriptor.implicit_operands) == 1
-        scale_mask_operand = descriptor.implicit_operands[0].descriptor_operand
-        assert scale_mask_operand is not None
-        assert scale_mask_operand.field_name == "scale_mask"
-        assert scale_mask_operand.role is OperandRole.PREDICATE
-        assert scale_mask_operand.reg_alts == (
-            RegClassAlt(_REG_VCC, flags=(RegClassAltFlag.PHYSICAL_ONLY,)),
-        )
-        assert OperandFlag.IMPLICIT in scale_mask_operand.flags
-        assert OperandFlag.STATE_READ in scale_mask_operand.flags
-        assert scale_mask_operand.unit_count == 1
-
-        form = descriptor.asm_forms[0]
-        assert form.results == ("dst",)
-        assert form.operands == ("a", "b", "c", "scale_mask")
-
-
-def test_div_scale_low_asm_writes_architectural_vcc_scale_mask() -> None:
-    for overlays in (
-        _gfx940_core_overlays(),
-        _gfx950_core_overlays(),
-        _gfx11_core_overlays(),
-        _gfx115x_core_overlays(),
-        _gfx12_core_overlays(),
-        _gfx125x_core_overlays(),
-    ):
-        descriptors = {descriptor.descriptor_key: descriptor for descriptor in overlays}
-        descriptor = descriptors["amdgpu.v_div_scale_f32"]
-
-        assert len(descriptor.ignored_operands) == 1
-        ignored_operand = descriptor.ignored_operands[0]
-        assert ignored_operand.xml_field_name == "SDST"
-        assert ignored_operand.ignore_reason == "fixed-architectural-vcc-scale-mask"
-        assert ignored_operand.fixed_encoding_value == _predefined("VCC_LO", "OPR_SDST")
-
-        assert len(descriptor.implicit_operands) == 1
-        scale_mask_operand = descriptor.implicit_operands[0].descriptor_operand
-        assert scale_mask_operand is not None
-        assert scale_mask_operand.field_name == "mask"
-        assert scale_mask_operand.role is OperandRole.RESULT
-        assert scale_mask_operand.reg_alts == (
-            RegClassAlt(_REG_VCC, flags=(RegClassAltFlag.PHYSICAL_ONLY,)),
-        )
-        assert OperandFlag.IMPLICIT in scale_mask_operand.flags
-        assert OperandFlag.STATE_WRITE in scale_mask_operand.flags
-        assert scale_mask_operand.unit_count == 1
-
-        form = descriptor.asm_forms[0]
-        assert form.results == ("dst", "mask")
-        assert form.operands == ("value", "denominator", "numerator")
+        descriptors = {overlay.descriptor_key: overlay for overlay in builder()}
+        for width in (32, 64):
+            scale = descriptors[f"amdgpu.v_div_scale_f{width}"]
+            no_mask = descriptors[f"amdgpu.v_div_scale_f{width}.no_mask"]
+            fmas = descriptors[f"amdgpu.v_div_fmas_f{width}"]
+            assert scale.asm_forms[0].results == ("dst", "mask")
+            assert no_mask.asm_forms[0].results == ("dst",)
+            assert fmas.asm_forms[0].operands == ("a", "b", "c", "scale_mask")
+            for descriptor, destination in (
+                (scale, "VCC_LO"),
+                (no_mask, "NULL" if null_destination else "VCC_LO"),
+            ):
+                (sdst,) = descriptor.ignored_operands
+                assert sdst.xml_field_name == "SDST"
+                assert sdst.fixed_encoding_value == _predefined(destination, "OPR_SDST")
+            effects = [
+                (scale, OperandRole.RESULT, OperandFlag.STATE_WRITE),
+                (fmas, OperandRole.PREDICATE, OperandFlag.STATE_READ),
+            ]
+            if null_destination:
+                assert not no_mask.implicit_operands
+            else:
+                effects.append((no_mask, OperandRole.IMPLICIT, OperandFlag.STATE_WRITE))
+            for descriptor, role, effect in effects:
+                (implicit,) = descriptor.implicit_operands
+                operand = implicit.descriptor_operand
+                assert operand is not None
+                assert operand.role == role
+                assert operand.reg_alts == (
+                    RegClassAlt(_REG_VCC, flags=(RegClassAltFlag.PHYSICAL_ONLY,)),
+                )
+                assert OperandFlag.IMPLICIT in operand.flags
+                assert effect in operand.flags
+                assert operand.unit_count == 1
 
 
 def test_scalar_scc_compare_results_are_rematerializable() -> None:
