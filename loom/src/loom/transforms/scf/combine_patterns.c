@@ -6,7 +6,7 @@
 
 #include "loom/transforms/scf/combine_patterns.h"
 
-#include "loom/ops/scf/canonicalize.h"
+#include "loom/ops/elementwise_fold.h"
 #include "loom/ops/scf/ops.h"
 
 static iree_status_t loom_scf_select_combine_pattern(
@@ -14,7 +14,7 @@ static iree_status_t loom_scf_select_combine_pattern(
     loom_rewriter_t* rewriter, bool* out_changed) {
   (void)pattern;
   (void)context;
-  return loom_scf_select_combine_integer_extremum(op, rewriter, out_changed);
+  return loom_select_combine_integer_extremum(op, rewriter, out_changed);
 }
 
 static const loom_rewrite_pattern_t kScfSourceCombinePatterns[] = {

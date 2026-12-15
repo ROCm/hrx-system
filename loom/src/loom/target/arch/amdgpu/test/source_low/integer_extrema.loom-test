@@ -160,3 +160,42 @@ low.func.def target<amdgpu.cdna3.core> abi(hal_kernel) @packed_extrema(%x: reg<a
   %unsigned_max = v_perm_b32 %37, %38, %16
   return %signed_min, %signed_max, %unsigned_min, %unsigned_max
 }
+
+// ====
+// RUN: emit source-low target=amdgpu:gfx1151 output=low
+
+// Each lane shares one full-width comparison across both words and extrema.
+func.def @paired_words(%x: vector<2xi64>, %y: vector<2xi64>) -> (vector<2xi64>, vector<2xi64>) {
+  %minimum = vector.minsi %x, %y : vector<2xi64>
+  %maximum = vector.maxsi %x, %y : vector<2xi64>
+  func.return %minimum, %maximum : vector<2xi64>, vector<2xi64>
+}
+
+// ----
+low.func.def target<amdgpu.rdna3_5.core> abi(hal_kernel) @paired_words(%x: reg<amdgpu.vgpr x4>, %y: reg<amdgpu.vgpr x4>) -> (reg<amdgpu.vgpr x4>, reg<amdgpu.vgpr x4>) asm {
+  %28 = slice %x[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
+  %29 = slice %y[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
+  %30 = v_cmp_lt_i64 %28, %29
+  %31 = slice %x[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
+  %32 = slice %y[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
+  %33 = v_cmp_lt_i64 %31, %32
+  %36 = slice %x[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %37 = slice %y[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %38 = v_cndmask_b32 %37, %36, %30
+  %40 = slice %x[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %41 = slice %y[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %42 = v_cndmask_b32 %41, %40, %30
+  %44 = slice %x[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %45 = slice %y[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %46 = v_cndmask_b32 %45, %44, %33
+  %48 = slice %x[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %49 = slice %y[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %50 = v_cndmask_b32 %49, %48, %33
+  %minimum = concat(%38, %42, %46, %50) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  %55 = v_cndmask_b32 %36, %37, %30
+  %59 = v_cndmask_b32 %40, %41, %30
+  %63 = v_cndmask_b32 %44, %45, %33
+  %67 = v_cndmask_b32 %48, %49, %33
+  %maximum = concat(%55, %59, %63, %67) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  return %minimum, %maximum
+}

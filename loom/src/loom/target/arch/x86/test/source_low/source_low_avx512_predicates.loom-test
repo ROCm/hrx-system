@@ -296,20 +296,20 @@ low.func.def target<x86.avx512.core>(@target) abi(object_function) abi_layout({s
 // full-width comparisons and blends in mask registers.
 x86.target<avx512> @target {features = [-avx512vl]}
 
-func.def target(@target) @integer_selection_without_vl(%a: vector<4xi64>, %b: vector<4xi64>, %x: vector<8xi64>, %y: vector<8xi64>) -> (vector<4xi64>, vector<8xi64>) {
+func.def target(@target) @integer_selection_without_vl(%a: vector<4xi64>, %b: vector<4xi64>, %c: vector<4xi64>, %x: vector<8xi64>, %y: vector<8xi64>, %z: vector<8xi64>) -> (vector<4xi64>, vector<8xi64>) {
   %small_condition = vector.cmpi slt, %a, %b : vector<4xi64> -> vector<4xi1>
-  %small = vector.select %small_condition, %a, %b : vector<4xi64>
+  %small = vector.select %small_condition, %a, %c : vector<4xi64>
   %large_condition = vector.cmpi slt, %x, %y : vector<8xi64> -> vector<8xi1>
-  %large = vector.select %large_condition, %x, %y : vector<8xi64>
+  %large = vector.select %large_condition, %x, %z : vector<8xi64>
   func.return %small, %large : vector<4xi64>, vector<8xi64>
 }
 
 // ----
-low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_layout({signature = (vector<4xi64>, vector<4xi64>, vector<8xi64>, vector<8xi64>) -> (vector<4xi64>, vector<8xi64>)}) @integer_selection_without_vl(%a: reg<x86.ymm>, %b: reg<x86.ymm>, %x: reg<x86.zmm>, %y: reg<x86.zmm>) -> (reg<x86.ymm>, reg<x86.zmm>) asm {
+low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_layout({signature = (vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<8xi64>, vector<8xi64>, vector<8xi64>) -> (vector<4xi64>, vector<8xi64>)}) @integer_selection_without_vl(%a: reg<x86.ymm>, %b: reg<x86.ymm>, %c: reg<x86.ymm>, %x: reg<x86.zmm>, %y: reg<x86.zmm>, %z: reg<x86.zmm>) -> (reg<x86.ymm>, reg<x86.zmm>) asm {
   %small_condition = vpcmpgtq.ymm %b, %a
-  %small = vpblendvb.ymm %b, %a, %small_condition
+  %small = vpblendvb.ymm %c, %a, %small_condition
   %large_condition = vpcmpq %x, %y, 1
-  %large = vpblendmq %large_condition, %x, %y
+  %large = vpblendmq %large_condition, %x, %z
   return %small, %large
 }
 
