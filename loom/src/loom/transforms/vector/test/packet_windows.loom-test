@@ -244,3 +244,34 @@ func.def @ranked_packet_lanes(%head: vector<4xf32>, %tail: vector<2xf32>) -> (f3
   %right = vector.extract %10[1] : vector<2xf32> -> f32
   func.return %left, %right : f32, f32
 }
+
+// ====
+
+// Each row spans one full packet and a singleton. Both packets use the
+// same scalar condition even when the tail has no vector mask carrier.
+func.def @insert_packet_rows(%a: vector<4xf64>, %b: vector<4xf64>, %c: vector<4xf64>, %x: vector<1xf64>, %y: vector<1xf64>, %z: vector<1xf64>, %row: index) -> (vector<4xf64>, vector<1xf64>, vector<4xf64>, vector<1xf64>) {
+  %flat = vector.concat<0> %a, %x, %b, %y : vector<4xf64>, vector<1xf64>, vector<4xf64>, vector<1xf64> -> vector<10xf64>
+  %matrix = vector.bitcast %flat : vector<10xf64> to vector<2x5xf64>
+  %value = vector.concat<0> %c, %z : vector<4xf64>, vector<1xf64> -> vector<5xf64>
+  %updated = vector.insert %value into %matrix[%row] : vector<5xf64>, vector<2x5xf64>
+  %result = vector.bitcast %updated : vector<2x5xf64> to vector<10xf64>
+  %first = vector.slice %result[0] : vector<10xf64> -> vector<4xf64>
+  %first_tail = vector.slice %result[4] : vector<10xf64> -> vector<1xf64>
+  %second = vector.slice %result[5] : vector<10xf64> -> vector<4xf64>
+  %second_tail = vector.slice %result[9] : vector<10xf64> -> vector<1xf64>
+  func.return %first, %first_tail, %second, %second_tail : vector<4xf64>, vector<1xf64>, vector<4xf64>, vector<1xf64>
+}
+
+// ----
+func.def @insert_packet_rows(%a: vector<4xf64>, %b: vector<4xf64>, %c: vector<4xf64>, %x: vector<1xf64>, %y: vector<1xf64>, %z: vector<1xf64>, %row: index) -> (vector<4xf64>, vector<1xf64>, vector<4xf64>, vector<1xf64>) {
+  %20 = index.assume %row [range(%row, 0, 1)] : index
+  %23 = index.constant 0 : index
+  %24 = index.cmp eq, %20, %23 : index
+  %37 = scf.select %24, %c, %a : vector<4xf64>
+  %39 = scf.select %24, %z, %x : vector<1xf64>
+  %27 = index.constant 1 : index
+  %28 = index.cmp eq, %20, %27 : index
+  %42 = scf.select %28, %c, %b : vector<4xf64>
+  %44 = scf.select %28, %z, %y : vector<1xf64>
+  func.return %37, %39, %42, %44 : vector<4xf64>, vector<1xf64>, vector<4xf64>, vector<1xf64>
+}

@@ -12,6 +12,7 @@
 #include "loom/analysis/motion.h"
 #include "loom/ir/module.h"
 #include "loom/ops/index/ops.h"
+#include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/construction.h"
 #include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
@@ -23,7 +24,7 @@
 // Bounds static structural expansion. Broadcast planning counts every new
 // slice, extract, and splat together with its flatten, concat, and restore
 // operations. Dynamic tail-vector insertion selects between strategies that
-// emit about five operations per destination row or three per inserted lane.
+// emit four operations per destination row or three per inserted lane.
 #define LOOM_VECTOR_STATIC_SHAPE_OP_LIMIT 64u
 
 // Bounds the lane walk used to plan static broadcast segments. Current target
@@ -903,11 +904,6 @@ static iree_status_t loom_vector_static_shape_build_tail_rows(
     return iree_ok_status();
   }
 
-  loom_type_t predicate_type = flat_value_type;
-  predicate_type.header =
-      loom_type_make_header(LOOM_TYPE_VECTOR, LOOM_SCALAR_TYPE_I1, /*rank=*/1,
-                            loom_type_flags(flat_value_type));
-
   loom_value_id_t* rows = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(context->arena,
                                                  (iree_host_size_t)row_count,
@@ -939,16 +935,14 @@ static iree_status_t loom_vector_static_shape_build_tail_rows(
         loom_index_cmp_build(builder, LOOM_INDEX_CMP_PREDICATE_EQ, row_ordinal,
                              loom_index_constant_result(expected_ordinal_op),
                              location, &row_condition_op));
-    loom_op_t* row_mask_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_vector_splat_build(
-        builder, loom_index_cmp_result(row_condition_op), predicate_type,
-        location, &row_mask_op));
+    // The same condition selects every packet of a row. A per-lane mask
+    // would also require a predicate carrier for a singleton tail.
     loom_op_t* row_select_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_vector_select_build(
-        builder, loom_vector_splat_result(row_mask_op), flat_value,
+    IREE_RETURN_IF_ERROR(loom_scf_select_build(
+        builder, loom_index_cmp_result(row_condition_op), flat_value,
         loom_vector_slice_result(row_slice_op), flat_value_type, location,
         &row_select_op));
-    rows[row] = loom_vector_select_result(row_select_op);
+    rows[row] = loom_scf_select_result(row_select_op);
   }
 
   loom_op_t* concat_op = NULL;
@@ -988,7 +982,7 @@ static iree_status_t loom_vector_static_shape_insert_rewrite(
   bool use_dynamic_row_select = false;
   if (dynamic_indices.count != 0 && loom_type_is_vector(value_type)) {
     const bool can_select_rows =
-        row_count <= (LOOM_VECTOR_STATIC_SHAPE_OP_LIMIT - 4u) / 5u;
+        row_count <= (LOOM_VECTOR_STATIC_SHAPE_OP_LIMIT - 4u) / 4u;
     const bool can_insert_lanes =
         value_count <= (LOOM_VECTOR_STATIC_SHAPE_OP_LIMIT - 4u) / 3u;
     if (!can_select_rows && !can_insert_lanes) {
@@ -996,7 +990,7 @@ static iree_status_t loom_vector_static_shape_insert_rewrite(
     }
     use_dynamic_row_select =
         can_select_rows &&
-        (!can_insert_lanes || 5u * row_count <= 3u * value_count);
+        (!can_insert_lanes || 4u * row_count <= 3u * value_count);
   }
 
   loom_rewriter_t* rewriter = context->rewriter;
@@ -1096,6 +1090,9 @@ static iree_status_t loom_vector_static_shape_insert_rewrite(
     const loom_type_t flat_value_type =
         loom_vector_static_shape_flat_type(value_type, value_count);
     if (use_dynamic_row_select) {
+      // One row can span multiple native packets. Give its selects to the
+      // component planner before the reference legalizer expands their lanes.
+      loom_target_legalization_record_component_packet_materialization(context);
       IREE_RETURN_IF_ERROR(loom_vector_static_shape_build_tail_rows(
           context, flat_value, flat_value_type, flat_dest, flat_dest_type,
           dynamic_prefix_ordinal, 0, value_count, row_count, op->location,

@@ -60,13 +60,13 @@ func.def target(@target) @matrix_extract(%a: vector<4xi32>, %b: vector<4xi32>, %
   %69 = index.constant 4 : index
   %70 = index.cmp slt, %66, %69 : index
   %value = scf.if %70 -> (i32) {
-    %107 = index.assume %66 [lt(%66, 4)] : index
-    %72 = vector.extract %a[%107] : vector<4xi32> -> i32
+    %105 = index.assume %66 [lt(%66, 4)] : index
+    %72 = vector.extract %a[%105] : vector<4xi32> -> i32
     scf.yield %72 : i32
   } else {
-    %108 = index.assume %66 [ge(%66, 4)] : index
+    %106 = index.assume %66 [ge(%66, 4)] : index
     %75 = index.constant 4 : index
-    %76 = index.sub %108, %75 : index
+    %76 = index.sub %106, %75 : index
     %78 = vector.extract %b[%76] : vector<4xi32> -> i32
     scf.yield %78 : i32
   }
@@ -76,9 +76,9 @@ func.def target(@target) @matrix_extract(%a: vector<4xi32>, %b: vector<4xi32>, %
 func.def target(@target) @tail_extract(%a: vector<4xi32>, %b: vector<4xi32>, %plane: index) -> (vector<4xi32>) {
   %flat = vector.concat<0> %a, %b : vector<4xi32>, vector<4xi32> -> vector<8xi32>
   %80 = index.assume %plane [range(%plane, 0, 1)] : index
-  %110 = index.constant 2 : index
-  %111 = index.shli %80, %110 : index
-  %84 = vector.slice %flat[%111] : vector<8xi32> -> vector<4xi32>
+  %108 = index.constant 2 : index
+  %109 = index.shli %80, %108 : index
+  %84 = vector.slice %flat[%109] : vector<8xi32> -> vector<4xi32>
   func.return %84 : vector<4xi32>
 }
 
@@ -98,11 +98,11 @@ func.def target(@target) @tail_insert(%a: vector<4xi32>, %b: vector<4xi32>, %val
   %93 = index.assume %row [range(%row, 0, 1)] : index
   %96 = index.constant 0 : index
   %97 = index.cmp eq, %93, %96 : index
-  %113 = scf.select %97, %value, %a : vector<4xi32>
-  %101 = index.constant 1 : index
-  %102 = index.cmp eq, %93, %101 : index
-  %112 = scf.select %102, %value, %b : vector<4xi32>
-  func.return %113, %112 : vector<4xi32>, vector<4xi32>
+  %98 = scf.select %97, %value, %a : vector<4xi32>
+  %100 = index.constant 1 : index
+  %101 = index.cmp eq, %93, %100 : index
+  %102 = scf.select %101, %value, %b : vector<4xi32>
+  func.return %98, %102 : vector<4xi32>, vector<4xi32>
 }
 
 func.def target(@target) @rectangle(%a: vector<4xi32>, %b: vector<4xi32>, %row: index, %column: index) -> (vector<4xi32>) {
