@@ -45,8 +45,9 @@ the packed records to the binding. The group joins these writes. The binding
 bytes must be private to the writer until the group completes.
 
 fifo.receive branches an earlier fifo.load or fifo.replay to a different core
-in the same column. The source index counts FIFO instructions from zero in
-the enclosing program group. Each receiver supplies its own ring and locks.
+of the same group. A cross-column circuit turns on the receiving core's row.
+The source index counts FIFO instructions from zero in the enclosing program
+group. Each receiver supplies its own ring and locks.
 """
 
 from pathlib import Path

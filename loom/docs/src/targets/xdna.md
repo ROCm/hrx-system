@@ -450,24 +450,31 @@ memory tile. AIE4 can bypass the intermediate slots when the external
 input is stable, the memory FIFO has private storage, and every
 complete record goes to the same destinations in order.
 
-On AIE4, receivers in the same column and program group can share a
-sender. For example, in the array program below the second core
-receives the stream from FIFO 0. The ordinal counts FIFO instructions
-from the start of the group. Each core has its own slots and credits.
+On AIE4 a single shim or column memory DMA can feed cores across the
+partition. In the array program below, the input rises in column 0
+and branches east along compute row 2. Both cores consume the same
+stream with their own slots and credits. The source ordinal counts
+FIFO instructions from the start of the group.
 
 ```loom
 program.group 2
 program.run @near, 0, 2 {storage_bytes = 16384}
 fifo.load 0, 0, 0, 16384 {records = 64, period = 64, binding_stride = 16384, capacity = 1, tile_stride = 16384, free_lock = 0}
-program.run @far, 0, 5 {storage_bytes = 32768}
+program.run @far, 1, 2 {storage_bytes = 32768}
 fifo.receive 0, 0 {capacity = 2, tile_stride = 16384, free_lock = 0}
 ```
 
-A full ring can stall every receiver of that stream. Loom couples
-each worker to at most one shared sender so that opposite input
-orders cannot create a cycle. Additional inputs and workers in
-other columns or later groups can read the stable binding
-independently. A shared sender can also replay a retained period.
+A matrix worker can consume a weight panel broadcast across columns and
+an activation panel replayed down its column. To share both streams,
+acquire one record of each and release both in the same basic block
+before starting the next pair. Workers can acquire the pair in either
+order. Branches of one sender share a lane along their common path.
+
+A full ring can stall every sibling. If one worker drains all of A
+before B and a second drains B before A, both could fill the peer's
+ring and stop. Loom limits a worker without complete pairs to one
+shared sender. Extra inputs, receivers beyond the available horizontal
+lanes, and later groups can read the stable binding independently.
 
 ### Reuse an input across output panels
 
