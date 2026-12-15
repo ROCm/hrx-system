@@ -7,7 +7,7 @@
 #include <math.h>
 #include <stdio.h>
 
-#if defined(PRIVATE_VALUE) || defined(LATE_VALUE)
+#if defined(TRANSITIVE_VALUE) || defined(PRIVATE_VALUE) || defined(LATE_VALUE)
 #error "Private library requirements must not escape to consumers."
 #endif
 

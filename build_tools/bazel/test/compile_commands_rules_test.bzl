@@ -27,10 +27,18 @@ def _test_compile_commands_collects_c_and_cxx_sources(name, **kwargs):
     )
     util.helper_target(
         iree_cc_library,
+        name = name + "_implementation",
+        defines = ["IMPLEMENTATION_DEFINE"],
+        local_defines = ["IMPLEMENTATION_LOCAL_ONLY"],
+        tags = ["manual"],
+    )
+    util.helper_target(
+        iree_cc_library,
         name = name + "_subject",
         conlyopts = ["-DC_ONLY_FLAG"],
         copts = ["-DCOMMON_FLAG"],
         cxxopts = ["-DCXX_ONLY_FLAG"],
+        implementation_deps = [":" + name + "_implementation"],
         local_defines = ["LOCAL_DEFINE"],
         srcs = [
             ":" + name + "_generated_source",
@@ -68,13 +76,17 @@ def _test_compile_commands_collects_c_and_cxx_sources_impl(env, target):
     for expected in [
         "compile_commands_fixture.c",
         "compile_commands_fixture.cc",
-        "LOCAL_DEFINE",
     ]:
         if not _contains(entries, expected):
             env.fail("expected %r in compile command entries: %r" % (expected, entries))
     for encoded_entry in entries:
         entry = json.decode(encoded_entry)
         arguments = entry["arguments"]
+        for define in ["IMPLEMENTATION_DEFINE", "LOCAL_DEFINE"]:
+            if not _contains(arguments, define):
+                env.fail("missing define %r in %r" % (define, entry))
+        if _contains(arguments, "IMPLEMENTATION_LOCAL_ONLY"):
+            env.fail("dependency-local define leaked into %r" % entry)
         is_c = entry["file"].endswith(".c")
         expected_flags = [
             "-DCONFIG_COMMON_FLAG",

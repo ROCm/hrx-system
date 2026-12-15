@@ -171,11 +171,11 @@ class MediaProjectorTest : public ::testing::Test {
   }
 
   void Offer(size_t index, uint64_t consumer_bytes, size_t consumed = 0) {
-    const auto source = loom_serve_media_image_source_from_data_url(IREE_SV(
+    const auto source = loom_service_media_image_source_from_data_url(IREE_SV(
         "data:image/x-portable-arbitrarymap;base64,"
         "UDcKV0lEVEggMgpIRUlHSFQgMgpERVBUSCAzCk1BWFZBTCAyNTUKVFVQTFRZUEUg"
         "UkdCCkVOREhEUgr/AAAA/wAAAP////8="));
-    const loom_serve_media_image_limits_t limits = {
+    const loom_service_media_image_limits_t limits = {
         .compressed_bytes = 1024,
         .width = 2,
         .height = 2,
@@ -190,7 +190,7 @@ class MediaProjectorTest : public ::testing::Test {
         reinterpret_cast<void**>(&chat.images.values)));
     chat.images.count = chat.images.capacity = chat.projections.count;
     for (size_t i = 0; i < chat.images.count; ++i) {
-      IREE_ASSERT_OK(loom_serve_media_image_input_initialize(
+      IREE_ASSERT_OK(loom_service_media_image_input_initialize(
           source, &limits, host_allocator_, &chat.images.values[i].input));
     }
     IREE_ASSERT_OK(loom_serve_text_media_request_allocate(

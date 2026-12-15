@@ -386,6 +386,7 @@ class BuildFileFunctions:
         name,
         srcs,
         deps,
+        implementation_deps,
         defines,
         includes,
         system_includes,
@@ -400,6 +401,10 @@ class BuildFileFunctions:
         if self._libraries is None:
             return None
         if shared or Option("BUILD_SHARED_LIBS").evaluate(self._configuration):
+            return None
+        # The flattened interface follows public edges. Let CMake carry
+        # private compile requirements and their link-only transitive edges.
+        if implementation_deps:
             return None
         if testonly and not Option("IREE_BUILD_TESTS").evaluate(self._configuration):
             return None
@@ -490,6 +495,7 @@ class BuildFileFunctions:
         defines=None,
         data=None,
         deps=None,
+        implementation_deps=None,
         testonly=None,
         linkopts=None,
         includes=None,
@@ -527,6 +533,12 @@ class BuildFileFunctions:
         )
         data_block = self._convert_target_list_block("DATA", data)
         deps_block, platform_deps_block = self._convert_platform_select_deps(name, deps)
+        if implementation_deps:
+            block, platform = self._convert_platform_select_deps(
+                name, implementation_deps, "IMPLEMENTATION_DEPS"
+            )
+            deps_block += block
+            platform_deps_block += platform
         testonly_block = self._convert_option_block("TESTONLY", testonly)
         alwayslink_block = self._convert_option_block("ALWAYSLINK", alwayslink)
         shared_block = self._convert_option_block("SHARED", shared)
@@ -545,6 +557,7 @@ class BuildFileFunctions:
             name,
             srcs,
             deps,
+            implementation_deps,
             defines,
             includes,
             system_includes,

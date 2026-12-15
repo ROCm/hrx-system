@@ -100,6 +100,8 @@ option(IREE_DEV_MODE
   OFF)
 option(LIBHRX_BUILD
   "Build libhrx and HRX compatibility targets." ON)
+option(LOOM_BUILD
+  "Build Loom compiler libraries, tools, bindings, and tests." ON)
 
 set(IREE_USE_LINKER "" CACHE STRING "")
 cmake_dependent_option(IREE_ENABLE_LLD
@@ -132,6 +134,8 @@ list(APPEND CMAKE_MODULE_PATH
 
 include("${CMAKE_CURRENT_LIST_DIR}/MODULE.cmake.lock")
 
+# Loom requests the optional runtime codecs by default.
+set(_IREE_CODEC_DEFAULTS "${LOOM_BUILD}")
 include("${CMAKE_CURRENT_LIST_DIR}/runtime/build_tools/cmake/iree_runtime_project.cmake")
 if(NOT DEFINED AMDF_BUILD_DEFAULT)
   set(AMDF_BUILD_DEFAULT OFF)

@@ -20,8 +20,8 @@ static iree_status_t loom_serve_speech_voice_request_finish(
         "voice ID must be nonempty UTF-8 without NUL bytes");
   }
   const iree_string_view_t audio = iree_string_builder_view(&request->storage);
-  loom_serve_audio_source_t source;
-  IREE_RETURN_IF_ERROR(loom_serve_audio_source_parse(
+  iree_codec_audio_source_t source;
+  IREE_RETURN_IF_ERROR(iree_codec_audio_source_parse(
       content_type, iree_make_const_byte_span(audio.data, audio.size),
       &source));
   request->audio = source;

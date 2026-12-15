@@ -84,6 +84,48 @@ def iree_cc_source_files(ctx):
                 result.append(src)
     return result
 
+def iree_cc_source_context(ctx, target):
+    """Returns the compile context for this target's own translation units.
+
+    Args:
+      ctx: Aspect context for the rule being inspected.
+      target: Configured C/C++ target whose sources are being analyzed.
+
+    Returns:
+      Header, define, include path, and module map inputs for source analysis.
+    """
+    owner = target[CcInfo].compilation_context
+    implementation_deps = getattr(ctx.rule.attr, "implementation_deps", [])
+    if not implementation_deps:
+        return owner
+
+    # CcInfo exports the public interface. Only the owning rule compiles
+    # against its implementation dependencies. Merging those as direct deps
+    # collects their module maps without replacing the owner's module name.
+    private = cc_common.merge_compilation_contexts(compilation_contexts = [
+        dep[CcInfo].compilation_context
+        for dep in implementation_deps
+    ])
+    return struct(
+        headers = depset(transitive = [owner.headers, private.headers]),
+        direct_headers = owner.direct_headers,
+        direct_textual_headers = owner.direct_textual_headers,
+        includes = depset(transitive = [owner.includes, private.includes]),
+        quote_includes = depset(transitive = [owner.quote_includes, private.quote_includes]),
+        system_includes = depset(transitive = [owner.system_includes, private.system_includes]),
+        framework_includes = depset(transitive = [owner.framework_includes, private.framework_includes]),
+        # rules_cc orders public dependencies, implementation dependencies,
+        # then rule-local defines. owner.defines also includes the public deps.
+        defines = depset(transitive = [
+            dep[CcInfo].compilation_context.defines
+            for dep in ctx.rule.attr.deps
+            if CcInfo in dep
+        ] + [private.defines, owner.defines]),
+        local_defines = owner.local_defines,
+        _module_map = owner._module_map,
+        _direct_module_maps = depset(transitive = [owner._direct_module_maps, private._direct_module_maps]),
+    )
+
 def _string_list_attr(ctx, name):
     if not hasattr(ctx.rule.attr, name):
         return []
@@ -170,12 +212,12 @@ def iree_cc_feature_configuration(ctx, cc_toolchain):
         unsupported_features = ctx.disabled_features,
     )
 
-def iree_cc_compile_command(ctx, target, cc_toolchain, feature_configuration, source):
+def iree_cc_compile_command(ctx, compilation_context, cc_toolchain, feature_configuration, source):
     """Returns compiler, language, and argument metadata for one source file.
 
     Args:
       ctx: Aspect context for the rule being inspected.
-      target: Configured C/C++ target containing the source file.
+      compilation_context: Source inputs returned by iree_cc_source_context.
       cc_toolchain: C/C++ toolchain for the current configuration.
       feature_configuration: Configured C/C++ feature set.
       source: Source file to model.
@@ -186,7 +228,6 @@ def iree_cc_compile_command(ctx, target, cc_toolchain, feature_configuration, so
     """
     language = iree_cc_source_language(source)
     action_name = _compile_action_name(language)
-    compilation_context = target[CcInfo].compilation_context
     variables = cc_common.create_compile_variables(
         cc_toolchain = cc_toolchain,
         feature_configuration = feature_configuration,

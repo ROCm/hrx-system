@@ -337,15 +337,22 @@ test_suite(
 )
 
 cc_library(
+    name = "action_smoke_header",
+    testonly = True,
+    hdrs = ["action_smoke.h"],
+    tags = ["manual"],
+)
+
+cc_library(
     name = "action_smoke_subject",
     testonly = True,
     srcs = [
         "action_smoke.c",
         "action_smoke.cc",
     ],
-    hdrs = ["action_smoke.h"],
     cxxopts = _CXX_OPTIONS.cxxopts,
     features = _CXX_OPTIONS.features + ["layering_check"],
+    implementation_deps = [":action_smoke_header"],
     tags = ["manual"],
 )
 

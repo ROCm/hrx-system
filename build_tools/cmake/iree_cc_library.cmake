@@ -18,6 +18,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/../sanitizer/iree_sanitizer_suppressions.cmak
 # SRCS: List of source files for the library
 # DATA: List of other targets and files required for this binary
 # DEPS: List of other libraries to be linked in to the binary targets
+# IMPLEMENTATION_DEPS: Linked libraries with private compile requirements
 # SANITIZER_SUPPRESSIONS: Sanitizer/name pairs owned by this runtime dependency.
 # COPTS: List of private compile options
 # CXX_STANDARD: Optional C++ standard version, such as 23.
@@ -76,7 +77,7 @@ function(iree_cc_library)
     _RULE
     "PUBLIC;TESTONLY;SHARED;ALWAYSLINK;LINKABLE_MORE_THAN_ONCE"
     "PACKAGE;NAME;WINDOWS_DEF_FILE;CXX_STANDARD"
-    "HDRS;TEXTUAL_HDRS;SRCS;COPTS;CXX_FEATURES;DEFINES;LINKOPTS;DATA;DEPS;INCLUDES;SYSTEM_INCLUDES;SANITIZER_SUPPRESSIONS"
+    "HDRS;TEXTUAL_HDRS;SRCS;COPTS;CXX_FEATURES;DEFINES;LINKOPTS;DATA;DEPS;IMPLEMENTATION_DEPS;INCLUDES;SYSTEM_INCLUDES;SANITIZER_SUPPRESSIONS"
     ${ARGN}
   )
 
@@ -375,6 +376,20 @@ function(iree_cc_library)
       INTERFACE
         ${_RULE_DEFINES}
     )
+  endif()
+
+  if(_RULE_IMPLEMENTATION_DEPS)
+    list(TRANSFORM _RULE_IMPLEMENTATION_DEPS REPLACE "^::" "${_PACKAGE_NS}::")
+    if(NOT _RULE_IS_INTERFACE)
+      target_link_libraries(${_COMPILE_TARGET} PRIVATE ${_RULE_IMPLEMENTATION_DEPS})
+    endif()
+    if(_RULE_IS_INTERFACE OR _RULE_ALWAYSLINK)
+      foreach(_dependency IN LISTS _RULE_IMPLEMENTATION_DEPS)
+        target_link_libraries(${_NAME} INTERFACE "$<LINK_ONLY:${_dependency}>")
+      endforeach()
+    endif()
+    # Final links and shared ownership must see the complete dependency list.
+    list(APPEND _RULE_DEPS ${_RULE_IMPLEMENTATION_DEPS})
   endif()
 
   if(CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm32")

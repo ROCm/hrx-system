@@ -13,6 +13,7 @@ load(
     "iree_cc_compile_command",
     "iree_cc_feature_configuration",
     "iree_cc_sanitize_label",
+    "iree_cc_source_context",
     "iree_cc_source_files",
 )
 
@@ -24,10 +25,10 @@ IreeCompileCommandsInfo = provider(
     },
 )
 
-def _compile_command_entry(ctx, target, cc_toolchain, feature_configuration, source):
+def _compile_command_entry(ctx, compilation_context, cc_toolchain, feature_configuration, source):
     compile_command = iree_cc_compile_command(
         ctx,
-        target,
+        compilation_context,
         cc_toolchain,
         feature_configuration,
         source,
@@ -64,10 +65,11 @@ def _collect_compile_commands_aspect_impl(target, ctx):
     if CcInfo in target:
         cc_toolchain = find_cc_toolchain(ctx)
         feature_configuration = iree_cc_feature_configuration(ctx, cc_toolchain)
+        compilation_context = iree_cc_source_context(ctx, target)
         for source in iree_cc_source_files(ctx):
             local_entries.append(_compile_command_entry(
                 ctx,
-                target,
+                compilation_context,
                 cc_toolchain,
                 feature_configuration,
                 source,

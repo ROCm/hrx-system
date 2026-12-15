@@ -142,9 +142,9 @@ iree_status_t loom_serve_transcription_parse(
     status = iree_byte_sequence_clone(fields[1]->contents,
                                       options->host_allocator, &audio_storage);
   }
-  loom_serve_audio_source_t source = {0};
+  iree_codec_audio_source_t source = {0};
   if (iree_status_is_ok(status)) {
-    status = loom_serve_audio_source_parse(
+    status = iree_codec_audio_source_parse(
         content_type,
         iree_make_const_byte_span(audio_storage.data,
                                   audio_storage.data_length),
@@ -152,14 +152,14 @@ iree_status_t loom_serve_transcription_parse(
   }
   uint64_t normalized_frame_count = 0;
   if (iree_status_is_ok(status) &&
-      source.encoding != LOOM_SERVE_AUDIO_ENCODING_CONTAINER) {
+      source.encoding != IREE_CODEC_AUDIO_ENCODING_CONTAINER) {
     if (source.channels != options->format.channels) {
       status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                 "audio/pcm requires channels=%u",
                                 options->format.channels);
     }
     if (iree_status_is_ok(status)) {
-      status = loom_serve_audio_frame_count(
+      status = iree_codec_audio_frame_count(
           source.frame_count, source.sample_rate, options->format.sample_rate,
           &normalized_frame_count);
     }

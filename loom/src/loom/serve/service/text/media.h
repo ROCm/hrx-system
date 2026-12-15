@@ -9,7 +9,7 @@
 
 #include "iree/base/api.h"
 #include "iree/vm/buffer.h"
-#include "loom/serve/media/image.h"
+#include "loom/service/media/image.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -93,7 +93,7 @@ typedef enum loom_serve_text_media_span_field_e {
 // the corresponding projection.
 typedef struct loom_serve_text_chat_image_t {
   // Checked codec facts and the exact compressed payload through realization.
-  loom_serve_media_image_input_t input;
+  loom_service_media_image_input_t input;
   // Source-visible processing hint participating in semantic identity.
   loom_serve_text_chat_image_detail_t detail;
   // Image or video content kind; all frames in one part have the same kind.
@@ -111,7 +111,7 @@ typedef struct loom_serve_text_chat_image_t {
 // Identity of the features replacing a contiguous range of model inputs.
 typedef struct loom_serve_text_media_projection_identity_t {
   // Digest of the frames, marker, feature count, and preprocessing metadata.
-  loom_serve_media_digest_t digest;
+  loom_service_media_digest_t digest;
   // Absolute first token position, established by input preparation.
   uint32_t position;
 } loom_serve_text_media_projection_identity_t;

@@ -1,0 +1,139 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//runtime/build_tools/bazel:cc.bzl", "iree_runtime_cc_library")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = ["layering_check"],
+    licenses = ["notice"],
+)
+
+iree_runtime_cc_library(
+    name = "image",
+    hdrs = ["image.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//runtime/src/iree/base"],
+)
+
+iree_runtime_cc_library(
+    name = "codec",
+    hdrs = ["codec.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":image",
+        "//runtime/src/iree/base",
+    ],
+)
+
+iree_runtime_cc_library(
+    name = "metadata",
+    srcs = ["metadata.c"],
+    hdrs = ["metadata.h"],
+    deps = ["//runtime/src/iree/base"],
+)
+
+iree_runtime_cc_library(
+    name = "pam",
+    srcs = ["pam.c"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":codec",
+        "//runtime/src/iree/base",
+    ],
+)
+
+iree_runtime_cc_library(
+    name = "png",
+    srcs = ["png.c"],
+    defines = ["IREE_CODEC_IMAGE_HAVE_PNG=1"],
+    implementation_deps = ["//third_party:libpng"],
+    target_compatible_with = select({
+        "//runtime/config/codec:png": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        ":codec",
+        ":metadata",
+        "//runtime/src/iree/base",
+    ],
+)
+
+iree_runtime_cc_library(
+    name = "jpeg",
+    srcs = ["jpeg.c"],
+    defines = ["IREE_CODEC_IMAGE_HAVE_JPEG=1"],
+    implementation_deps = ["//third_party:libjpeg_turbo"],
+    target_compatible_with = select({
+        "//runtime/config/codec:jpeg": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        ":codec",
+        ":metadata",
+        "//runtime/src/iree/base",
+    ],
+)
+
+iree_runtime_cc_library(
+    name = "gif",
+    srcs = ["gif.c"],
+    defines = ["IREE_CODEC_IMAGE_HAVE_GIF=1"],
+    implementation_deps = ["//third_party:giflib"],
+    target_compatible_with = select({
+        "//runtime/config/codec:gif": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        ":codec",
+        ":metadata",
+        "//runtime/src/iree/base",
+    ],
+)
+
+iree_runtime_cc_library(
+    name = "webp",
+    srcs = ["webp.c"],
+    defines = ["IREE_CODEC_IMAGE_HAVE_WEBP=1"],
+    implementation_deps = ["//third_party:libwebp"],
+    target_compatible_with = select({
+        "//runtime/config/codec:webp": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        ":codec",
+        ":metadata",
+        "//runtime/src/iree/base",
+    ],
+)
+
+# Each selected implementation supplies its own presence define to the table.
+# Consumers of the table see only the format-independent interface.
+iree_runtime_cc_library(
+    name = "configured",
+    srcs = ["configured.c"],
+    hdrs = ["configured.h"],
+    defines = ["IREE_CODEC_IMAGE_CONFIGURED=1"],
+    implementation_deps = [":pam"] + select({
+        "//runtime/config/codec:png": [":png"],
+        "//conditions:default": [],
+    }) + select({
+        "//runtime/config/codec:jpeg": [":jpeg"],
+        "//conditions:default": [],
+    }) + select({
+        "//runtime/config/codec:gif": [":gif"],
+        "//conditions:default": [],
+    }) + select({
+        "//runtime/config/codec:webp": [":webp"],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [":codec"],
+)
