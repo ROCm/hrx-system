@@ -895,9 +895,13 @@ curl --fail-with-body \
   -F 'file=@recording.wav;type=audio/wav'
 ```
 
-The default response is `{"text":"Recognized speech."}`. `response_format=text`
-returns UTF-8 plain text. Independent finalized segments appear in input-time
-order, separated by newlines; segment identities break equal-time ties.
+The default JSON response contains the transcript in `text` and request metrics
+in `timings`. Add `-F response_format=text` to the request above for just the
+UTF-8 transcript in the response body. Both formats include the metrics in the
+`Loom-Request-Metrics` response header.
+
+Finalized segments appear in input-time order, separated by newlines. Segment
+identities break equal-time ties.
 
 | Field | Contract |
 | --- | --- |
@@ -960,10 +964,8 @@ preserves revisions and optional alignment/diarization evidence for typed
 consumers. A chunked HTTP upload still completes before recognition begins;
 it is not an appendable microphone session.
 
-Every successful JSON response includes a top-level `timings` object. The
-ordinary `Loom-Request-Metrics` response header contains the identical compact
-JSON object. `response_format=text` leaves the transcript body unchanged and
-provides the record through that header only.
+In a successful JSON response, the `timings` object matches the compact JSON
+object in the `Loom-Request-Metrics` header.
 
 ```json
 {
@@ -976,7 +978,7 @@ provides the record through that header only.
     "input_audio_ms": 10000,
     "event_n": 14,
     "transcript_event_n": 14,
-    "transcript_segment_n": 3,
+    "transcript_segment_n": 1,
     "transcript_bytes": 18,
     "batch_n": 12,
     "batch_size_sum": 18,

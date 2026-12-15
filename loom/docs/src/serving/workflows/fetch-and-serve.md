@@ -312,11 +312,14 @@ curl.exe --fail --location https://raw.githubusercontent.com/ROCm/hrx-loom-libra
 curl.exe --% --fail-with-body http://127.0.0.1:8080/v1/audio/transcriptions -F model=moonshine-ai/moonshine-streaming-tiny -F "file=@short.pcm;headers=\"Content-Type: audio/pcm;rate=16000;channels=1\""
 ```
 
-The response contains:
+Read the `text` field of the JSON response. For the reference recording it
+contains the following transcript.
 
-```json
-{"text":"Good day, streaming speech should remain clear when the listener interrupts."}
-```
+> Good day, streaming speech should remain clear when the listener interrupts.
+
+The `timings` object reports metrics for this request. To get just the
+transcript in the response body, add `-F response_format=text` to the upload
+command. Both formats include metrics in the `Loom-Request-Metrics` header.
 
 Replace `short.pcm` with your recording to transcribe other audio. This raw
 format is signed little-endian PCM16, mono, at 16 kHz. Renaming a WAV or MP3 file
