@@ -231,8 +231,11 @@ static iree_status_t loom_low_rematerialization_facts_initialize(
         .liveness = facts->liveness,
         .region = facts->region,
     };
+    // Allocation repairs can release whole cross-block constant lifetimes.
+    // Schedule-only repairs need just the failing packet and its inputs.
     status = loom_low_rematerialization_facts_build(
-        &scope, facts->reconstruct_constants, arena, &facts->value_flags);
+        &scope, /*reconstruct_constants=*/facts->liveness != NULL, arena,
+        &facts->value_flags);
   }
   if (iree_status_is_ok(status) && facts->content_flags == NULL) {
     status = loom_low_storage_contents_classify(
@@ -744,7 +747,7 @@ static iree_status_t loom_low_rematerialization_clone_for_use(
 }
 
 static iree_status_t loom_low_rematerialization_prepare_value(
-    loom_module_t* module, loom_value_id_t value_id,
+    loom_module_t* module, loom_value_id_t value_id, bool cross_block_pressure,
     const loom_low_schedule_table_t* schedule,
     const loom_low_allocation_table_t* spill_allocation,
     loom_low_rematerialization_state_t* state, iree_arena_allocator_t* arena,
@@ -784,7 +787,14 @@ static iree_status_t loom_low_rematerialization_prepare_value(
   const loom_use_t* observed_uses = loom_value_uses(value);
   const uint32_t unit_count = loom_low_register_type_unit_count(
       loom_module_value_type(module, value_id));
-  bool rebuild_composition = facts->reconstruct_constants;
+  // A closed tuple live through a loop can overflow an unspillable bank.
+  // Recreate its inputs together at each distinct user, including a branch.
+  // These edges cannot forward a spill slot.
+  bool rebuild_composition =
+      facts->reconstruct_constants ||
+      (cross_block_pressure &&
+       iree_any_bit_set(facts->value_flags[ordinal],
+                        LOOM_LOW_REMATERIALIZATION_VALUE_CLOSED));
   bool shortens_live_range = false;
   for (uint32_t i = 0; i < use_count; ++i) {
     if (!loom_low_rematerialization_use_is_eligible(value_id, defining_op,
@@ -1086,8 +1096,8 @@ iree_status_t loom_low_schedule_rematerialize_failure(
   const loom_value_id_t value_id = schedule->failure.state_value_id;
   loom_low_rematerialization_plan_t plan = {0};
   iree_status_t status = loom_low_rematerialization_prepare_value(
-      module, value_id, /*schedule=*/NULL, /*spill_allocation=*/NULL, state,
-      arena, &facts, &plan);
+      module, value_id, /*cross_block_pressure=*/false, /*schedule=*/NULL,
+      /*spill_allocation=*/NULL, state, arena, &facts, &plan);
   if (iree_status_is_ok(status)) {
     status = loom_low_rematerialization_apply_value(module, value_id, &plan,
                                                     state, arena, out_result);
@@ -1445,9 +1455,12 @@ static iree_status_t loom_low_rematerialization_apply_batch(
         iree_arena_checkpoint_save(arena);
     loom_low_value_rematerialization_result_t result = {0};
     loom_low_rematerialization_plan_t plan = {0};
+    const bool cross_block_pressure =
+        !spill_allocation &&
+        candidate->tier == LOOM_LOW_REMATERIALIZATION_TIER_CROSS_BLOCK_PRESSURE;
     status = loom_low_rematerialization_prepare_value(
-        module, candidate->value_id, schedule, spill_allocation, state, arena,
-        facts, &plan);
+        module, candidate->value_id, cross_block_pressure, schedule,
+        spill_allocation, state, arena, facts, &plan);
     if (iree_status_is_ok(status)) {
       const loom_value_id_t first_clone = module->values.count;
       status = loom_low_rematerialization_apply_value(

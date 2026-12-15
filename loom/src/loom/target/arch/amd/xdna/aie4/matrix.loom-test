@@ -359,3 +359,66 @@ func.def target(@core) @change_nibble_sign(%input: buffer, %output: buffer) {
   vector.store %next, %sums[0] : vector<64xi32>, view<64xi32>
   func.return
 }
+
+// ====
+
+// The two live results use the entire accumulator budget. Recreate the
+// closed pair once on the frame edge, even though both arguments need it.
+// RUN: with-low-asm pass low-materialize-allocation{budgets=aie4.cm=4,spill-storage-spaces=none}
+
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @frames(%base: reg<aie4.p>, %count: reg<aie4.r>) asm {
+  %zero = mov.r.long 0
+  %words = vbroadcast.32.y %zero
+  %half = vmov.y %words
+  %seed = concat(%half, %half) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  low.br ^frame(%count: reg<aie4.r>)
+^frame(%remaining: reg<aie4.r>):
+  low.br ^panel(%seed: reg<aie4.cm x2>, %seed: reg<aie4.cm x2>)
+^panel(%a: reg<aie4.cm x2>, %b: reg<aie4.cm x2>):
+  %x = load.x %base, 0
+  %y = load.x %base, 64
+  %w = broadcast.za %x
+  %active = activate.zb %w
+  %mode = mov.rv8 776
+  %first = mmac.i %a, %x, %mode, %active
+  %second = mmac.i %b, %y, %mode, %active
+  store.dm.low %first, %base, 128
+  store.dm.high %second, %base, 256
+  %next = add.r.imm %remaining, -1
+  low.cond_br %next, ^repeat, ^exit : reg<aie4.r>
+^repeat:
+  low.br ^frame(%next: reg<aie4.r>)
+^exit:
+  return
+}
+
+// ----
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @frames(%base: reg<aie4.p>, %count: reg<aie4.r>) asm {
+  low.br ^frame(%count: reg<aie4.r>)
+^frame(%remaining: reg<aie4.r>):
+  %zero_remat = mov.r.long 0
+  %words_remat = vbroadcast.32.y %zero_remat
+  %half_remat = vmov.y %words_remat
+  %seed_remat = concat(%half_remat, %half_remat) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  low.br ^panel(%seed_remat: reg<aie4.cm x2>, %seed_remat: reg<aie4.cm x2>)
+^panel(%a: reg<aie4.cm x2>, %b: reg<aie4.cm x2>):
+  %x = load.x %base, 0
+  %y = load.x %base, 64
+  %w = broadcast.za %x
+  %active = activate.zb %w
+  %mode = mov.rv8 776
+  %first = mmac.i %a, %x, %mode, %active
+  %second = mmac.i %b, %y, %mode, %active
+  store.dm.low %first, %base, 128
+  store.dm.high %second, %base, 256
+  %next = add.r.imm %remaining, -1
+  low.cond_br %next, ^repeat, ^exit : reg<aie4.r>
+^repeat:
+  low.br ^frame(%next: reg<aie4.r>)
+^exit:
+  return
+}
