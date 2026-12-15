@@ -12,6 +12,12 @@
 extern "C" {
 #endif
 
+// Native views of hrx_queue_barriers_system_acquire_release(). Recordings
+// place the individual records at their entry and exit.
+extern const iree_hal_barrier_t hrx_stream_acquire_from_system;
+extern const iree_hal_barrier_t hrx_stream_release_to_system;
+extern const iree_hal_queue_barriers_t hrx_hal_system_acquire_release;
+
 // Call-local translation storage. Ordinary before/after records and short range
 // lists stay on the stack; native enqueue/recording captures them before
 // return. Callers bypass this storage completely when retaining NULL defaults.

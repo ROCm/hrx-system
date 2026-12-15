@@ -47,9 +47,7 @@ iree_status_t hrx_queue_transfer_native_and_wait(
     const iree_hal_transfer_operation_t* operations,
     iree_async_wait_flags_t wait_flags);
 
-// Submits one native transfer batch as a canonical stream transition. A NULL
-// |alternate_queue| selects the stream's active lane or immutable primary;
-// otherwise the caller supplies an already qualified compatible exact queue.
+// Submits one native transfer batch as a canonical stream transition.
 // |completion_semaphore|, when non-NULL, is signaled to 1 by the same accepted
 // batch. The HAL captures accepted descriptors before returning. On return,
 // |out_accepted| distinguishes rejection from a later queue-flush failure so
@@ -57,7 +55,7 @@ iree_status_t hrx_queue_transfer_native_and_wait(
 // post-accept flush failure makes the stream terminal and waits for the exact
 // canonical point using |failure_wait_flags| before returning.
 iree_status_t hrx_stream_transfer_native(
-    hrx_stream_t stream, hrx_queue_t alternate_queue,
+    hrx_stream_t stream, hrx_stream_queue_selection_t selection,
     iree_host_size_t operation_count,
     const iree_hal_transfer_operation_t* operations,
     hrx_semaphore_t completion_semaphore, hrx_wait_flags_t failure_wait_flags,

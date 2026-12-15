@@ -3,6 +3,7 @@
 
 #include "transfer.h"
 
+#include "barrier.h"
 #include "hrx_internal.h"
 #include "queue.h"
 #include "timeline_semaphore.h"
@@ -48,7 +49,7 @@ iree_status_t hrx_queue_transfer_native_and_wait(
 }
 
 iree_status_t hrx_stream_transfer_native(
-    hrx_stream_t stream, hrx_queue_t alternate_queue,
+    hrx_stream_t stream, hrx_stream_queue_selection_t selection,
     iree_host_size_t operation_count,
     const iree_hal_transfer_operation_t* operations,
     hrx_semaphore_t completion_semaphore, hrx_wait_flags_t failure_wait_flags,
@@ -63,16 +64,12 @@ iree_status_t hrx_stream_transfer_native(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "stream queue does not support transfers");
   }
-  if (alternate_queue) {
-    IREE_RETURN_IF_ERROR(
-        hrx_queue_validate_stream_compatible(stream, alternate_queue));
-  }
-  IREE_RETURN_IF_ERROR(hrx_status_to_iree(hrx_stream_flush(stream)));
-  hrx_stream_submission_t submission;
+  hrx_queue_t queue_override = NULL;
   IREE_RETURN_IF_ERROR(
-      alternate_queue ? hrx_stream_submission_prepare_on_queue(
-                            stream, alternate_queue->hal_queue, &submission)
-                      : hrx_stream_submission_prepare(stream, &submission));
+      hrx_stream_resolve_queue_selection(stream, selection, &queue_override));
+  hrx_stream_submission_t submission;
+  IREE_RETURN_IF_ERROR(hrx_stream_submission_prepare_immediate(
+      stream, queue_override, &submission));
 
   iree_hal_semaphore_t* signal_semaphores[2] = {
       submission.timeline,
@@ -83,15 +80,9 @@ iree_status_t hrx_stream_transfer_native(
       .semaphores = signal_semaphores,
       .payload_values = signal_values,
   };
-  const iree_hal_barrier_list_t before = {
-      .count = 1, .values = &hrx_stream_acquire_from_system};
-  const iree_hal_barrier_list_t after = {
-      .count = 1, .values = &hrx_stream_release_to_system};
-  const iree_hal_queue_barriers_t barriers = {.before = &before,
-                                              .after = &after};
   iree_status_t status = iree_hal_queue_transfer(
       submission.queue, hrx_stream_submission_waits(&submission), signals,
-      operation_count, operations, &barriers);
+      operation_count, operations, &hrx_hal_system_acquire_release);
   if (!iree_status_is_ok(status)) {
     hrx_stream_submission_reject(stream, &submission);
     return status;
@@ -113,14 +104,9 @@ iree_status_t hrx_stream_transfer_native(
 
 hrx_status_t hrx_stream_transfer_operation(
     hrx_stream_t stream, const iree_hal_transfer_operation_t* operation) {
-  if (!iree_any_bit_set(stream->command_categories,
-                        IREE_HAL_COMMAND_CATEGORY_TRANSFER)) {
-    return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
-                           "stream queue does not support transfers");
-  }
   bool accepted = false;
   return hrx_status_from_iree(hrx_stream_transfer_native(
-      stream, /*alternate_queue=*/NULL, /*operation_count=*/1, operation,
+      stream, hrx_stream_queue_follow(), /*operation_count=*/1, operation,
       /*completion_semaphore=*/NULL, HRX_WAIT_FLAG_NONE, &accepted));
 }
 

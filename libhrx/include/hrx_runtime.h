@@ -449,8 +449,8 @@ HRX_API hrx_status_t hrx_slab_pool_signal_releases(hrx_mem_pool_t source_pool,
 //===----------------------------------------------------------------------===//
 
 // Retains |queue| and its parent device for the stream's lifetime. Creation
-// acquires no native queue. Operations use this exact primary unless an atomic
-// wait lazily attaches an exact-matching independent lane. Ordinary operations
+// acquires no native queue. A potentially blocking wait can reserve an
+// independent queue matching the primary. Ordinary operations
 // then use that lane until its canonical tail is observed complete. Explicitly
 // compatible alternate-queue operations remain ordered on the same timeline
 // and extend the tail that reserves the lane.
@@ -464,6 +464,43 @@ HRX_API void hrx_stream_release(hrx_stream_t stream);
 
 // Borrows the stream's immutable queue, or returns NULL for a NULL stream.
 HRX_API hrx_queue_t hrx_stream_get_queue(hrx_stream_t stream);
+
+typedef enum hrx_stream_queue_mode_t {
+  // Follow the stream's independent queue while reserved, else its primary.
+  HRX_STREAM_QUEUE_FOLLOW = 0,
+  // Use the specified queue even when the stream has reserved another.
+  HRX_STREAM_QUEUE_EXACT = 1,
+  // Use the specified queue unless the stream needs its independent queue.
+  HRX_STREAM_QUEUE_PREFER = 2,
+} hrx_stream_queue_mode_t;
+
+// Placement of one immediate submission. A zero-initialized selection follows
+// the stream. All modes order the operation on the same stream timeline and
+// leave the primary unchanged. Exact placement makes the caller responsible
+// for progress: a shared queue must remain able to run producers of its waits.
+typedef struct hrx_stream_queue_selection_t {
+  // How to honor the stream's independent queue reservation.
+  hrx_stream_queue_mode_t mode;
+  // Borrowed through submission. NULL for FOLLOW, required otherwise.
+  hrx_queue_t queue;
+} hrx_stream_queue_selection_t;
+
+static inline hrx_stream_queue_selection_t hrx_stream_queue_follow(void) {
+  hrx_stream_queue_selection_t selection = {HRX_STREAM_QUEUE_FOLLOW, NULL};
+  return selection;
+}
+
+static inline hrx_stream_queue_selection_t hrx_stream_queue_exact(
+    hrx_queue_t queue) {
+  hrx_stream_queue_selection_t selection = {HRX_STREAM_QUEUE_EXACT, queue};
+  return selection;
+}
+
+static inline hrx_stream_queue_selection_t hrx_stream_queue_prefer(
+    hrx_queue_t queue) {
+  hrx_stream_queue_selection_t selection = {HRX_STREAM_QUEUE_PREFER, queue};
+  return selection;
+}
 
 // Flushes pending work and waits for the stream to complete using |flags|.
 // The observation policy applies only to this host wait.
@@ -659,6 +696,12 @@ typedef struct hrx_queue_barriers_t {
   const hrx_barrier_list_t* after;
 } hrx_queue_barriers_t;
 
+// Borrows an immutable system acquire at command issue and system release at
+// retirement. Stream recordings and the HIP binding use these boundaries.
+// Copy the pair to replace either boundary independently.
+HRX_API const hrx_queue_barriers_t* hrx_queue_barriers_system_acquire_release(
+    void);
+
 //===----------------------------------------------------------------------===//
 // Stream operations (batched via pending command buffer)
 //===----------------------------------------------------------------------===//
@@ -829,19 +872,18 @@ HRX_API hrx_status_t hrx_stream_dispatch(
     size_t constants_size, const hrx_buffer_ref_t* bindings,
     size_t binding_count, uint32_t flags);
 
-// Immediately dispatches on a selected compatible queue while publishing the
-// operation on |stream|'s canonical timeline. |queue| may be the stream's
-// primary or an alternate from the same exact device and family, and must
-// preserve the stream queue's priority, placement, and execution-resource
-// selection. Additional queue features may satisfy the dispatch requirements.
-// After validation, pending stream work is submitted first. An attached
-// independent lane remains reserved; the canonical timeline orders this
-// dispatch between the preceding and following lane operations.
-HRX_API hrx_status_t hrx_stream_dispatch_on_queue(
-    hrx_stream_t stream, hrx_queue_t queue, hrx_executable_t executable,
-    uint32_t export_ordinal, const hrx_dispatch_config_t* config,
-    const void* constants, size_t constants_size,
-    const hrx_buffer_ref_t* bindings, size_t binding_count, uint32_t flags);
+// Submits pending work, then one direct dispatch on the stream timeline.
+// Arguments and barriers have the same meaning as in hrx_queue_dispatch().
+// A supplied queue must match the primary's device, family, priority, ring
+// placement, and execution resources, and support all its features. The
+// effective queue must satisfy the dispatch even when PREFER follows an
+// independent queue. Use EXACT for features unique to an alternate.
+HRX_API hrx_status_t hrx_stream_submit_dispatch(
+    hrx_stream_t stream, hrx_stream_queue_selection_t selection,
+    hrx_executable_t executable, uint32_t export_ordinal,
+    const hrx_dispatch_config_t* config, const void* constants,
+    size_t constants_size, const hrx_buffer_ref_t* bindings,
+    size_t binding_count, const hrx_queue_barriers_t* barriers, uint32_t flags);
 
 // Host callback in queue execution order.
 typedef hrx_status_t (*hrx_host_call_fn_t)(void* user_data);

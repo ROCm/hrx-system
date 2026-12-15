@@ -18,15 +18,15 @@ typedef struct iree_hal_streaming_context_t iree_hal_streaming_context_t;
 typedef struct iree_hal_streaming_stream_t iree_hal_streaming_stream_t;
 
 // Byte budget for captured uploads and batches using the shared primary queue.
-// Larger uncaptured batches use the context's compatible bulk-transfer queue.
+// Larger uncaptured batches prefer the context's compatible transfer queue.
 #define IREE_HAL_STREAMING_SMALL_TRANSFER_MAX_LENGTH (256 * 1024)
 
 // Submits uncaptured transfers after the stream's preceding work, preserving
 // explicit queue choices and execution leases, and publishing one new timeline
-// point. Bulk batches on the shared primary queue use the context's transfer
-// queue; small batches remain on the primary queue. Descriptors are borrowed
-// for this call; the HAL captures accepted operations. Default
-// queue barriers publish system-visible results before stream completion.
+// point. Bulk batches on the shared primary prefer the context's transfer
+// queue. Every batch follows an outstanding independent wait. The HAL
+// captures accepted descriptors and publishes system-visible results before
+// stream completion.
 // Success is asynchronous. A post-accept flush failure drains the accepted
 // transfer before returning ownership of borrowed host storage.
 iree_status_t iree_hal_streaming_direct_transfer_enqueue(

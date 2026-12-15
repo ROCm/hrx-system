@@ -10,6 +10,7 @@
 #include "common/device.h"
 #include "common/hrx_bridge.h"
 #include "common/stream.h"
+#include "libhrx/src/libhrx/stream.h"
 #include "queue.h"
 #include "transfer.h"
 
@@ -60,31 +61,45 @@ iree_status_t iree_hal_streaming_direct_transfer_context_and_wait(
       iree_hal_streaming_context_wait_flags(context));
 }
 
+// Construct a bulk queue outside the stream lock: queue construction can join
+// completion callbacks. A leased primary already has its own placement. On a
+// shared primary, HRX resolves the preference under stream serialization so
+// an outstanding independent wait never returns to a shared FIFO.
+static iree_status_t iree_hal_streaming_direct_transfer_select(
+    iree_hal_streaming_stream_t* stream, iree_hal_streaming_context_t* context,
+    iree_host_size_t operation_count,
+    const iree_hal_transfer_operation_t* operations,
+    hrx_stream_queue_selection_t* out_selection) {
+  *out_selection = hrx_stream_queue_follow();
+  hrx_queue_t primary_queue =
+      iree_hal_streaming_queue_lease_queue(&stream->queue_lease);
+  if (primary_queue == context->hrx_queue &&
+      iree_hal_streaming_direct_transfer_is_bulk(operation_count, operations) &&
+      !hrx_stream_has_lane(stream->hrx_stream)) {
+    hrx_queue_t alternate_queue = NULL;
+    IREE_RETURN_IF_ERROR(
+        iree_hal_streaming_direct_transfer_queue(context, &alternate_queue));
+    *out_selection = hrx_stream_queue_prefer(alternate_queue);
+  }
+  return iree_ok_status();
+}
+
 // Accepts the native batch before exposing its stream dependency to another
-// caller. HRX joins accepted work after an ambiguous publication failure before
-// returning ownership of borrowed descriptors.
+// caller. HRX drains borrowed ranges on a post-accept publication failure.
 static iree_status_t iree_hal_streaming_direct_transfer_submit(
     iree_hal_streaming_stream_t* stream, iree_hal_streaming_context_t* context,
     iree_host_size_t operation_count,
     const iree_hal_transfer_operation_t* operations) {
-  hrx_queue_t alternate_queue = NULL;
-  hrx_queue_t primary_queue =
-      iree_hal_streaming_queue_lease_queue(&stream->queue_lease);
-  if (primary_queue == context->hrx_queue &&
-      iree_hal_streaming_direct_transfer_is_bulk(operation_count, operations)) {
-    // Native queue construction can join completion callbacks. Keep it outside
-    // the stream lock; HRX reconciles any active correctness lane while
-    // preparing the canonical alternate-queue transition below.
-    IREE_RETURN_IF_ERROR(
-        iree_hal_streaming_direct_transfer_queue(context, &alternate_queue));
-  }
+  hrx_stream_queue_selection_t selection;
+  IREE_RETURN_IF_ERROR(iree_hal_streaming_direct_transfer_select(
+      stream, context, operation_count, operations, &selection));
   iree_slim_mutex_lock(&stream->mutex);
   bool accepted = false;
   iree_status_t status =
       stream->context == context
           ? hrx_stream_transfer_native(
-                stream->hrx_stream, alternate_queue, operation_count,
-                operations, /*completion_semaphore=*/NULL,
+                stream->hrx_stream, selection, operation_count, operations,
+                /*completion_semaphore=*/NULL,
                 (hrx_wait_flags_t)iree_hal_streaming_context_wait_flags(
                     context),
                 &accepted)
@@ -181,15 +196,9 @@ iree_status_t iree_hal_streaming_direct_transfer_and_wait(
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "stream execution context has been destroyed");
   }
-  hrx_queue_t alternate_queue = NULL;
-  hrx_queue_t primary_queue =
-      iree_hal_streaming_queue_lease_queue(&stream->queue_lease);
-  iree_status_t status = iree_ok_status();
-  if (primary_queue == context->hrx_queue &&
-      iree_hal_streaming_direct_transfer_is_bulk(operation_count, operations)) {
-    status =
-        iree_hal_streaming_direct_transfer_queue(context, &alternate_queue);
-  }
+  hrx_stream_queue_selection_t selection;
+  iree_status_t status = iree_hal_streaming_direct_transfer_select(
+      stream, context, operation_count, operations, &selection);
   hrx_semaphore_t completion_semaphore = NULL;
   if (iree_status_is_ok(status)) {
     status = HRX_CALL(hrx_semaphore_create(context->device_entry->hrx_device,
@@ -202,8 +211,8 @@ iree_status_t iree_hal_streaming_direct_transfer_and_wait(
     status =
         stream->context == context
             ? hrx_stream_transfer_native(
-                  stream->hrx_stream, alternate_queue, operation_count,
-                  operations, completion_semaphore,
+                  stream->hrx_stream, selection, operation_count, operations,
+                  completion_semaphore,
                   (hrx_wait_flags_t)iree_hal_streaming_context_wait_flags(
                       context),
                   &accepted)

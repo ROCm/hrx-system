@@ -552,55 +552,57 @@ hrx_status_t hrx_queue_dispatch(
   HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
 }
 
-hrx_status_t hrx_stream_dispatch_on_queue(
-    hrx_stream_t stream, hrx_queue_t queue, hrx_executable_t executable,
-    uint32_t export_ordinal, const hrx_dispatch_config_t* config,
-    const void* constants, size_t constants_size,
-    const hrx_buffer_ref_t* bindings, size_t binding_count, uint32_t flags) {
-  HRX_TRACE_ZONE_BEGIN(z0, "hrx_stream_dispatch_on_queue");
+hrx_status_t hrx_stream_submit_dispatch(
+    hrx_stream_t stream, hrx_stream_queue_selection_t selection,
+    hrx_executable_t executable, uint32_t export_ordinal,
+    const hrx_dispatch_config_t* config, const void* constants,
+    size_t constants_size, const hrx_buffer_ref_t* bindings,
+    size_t binding_count, const hrx_queue_barriers_t* barriers,
+    uint32_t flags) {
+  HRX_TRACE_ZONE_BEGIN(z0, "hrx_stream_submit_dispatch");
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, export_ordinal);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, binding_count);
-  if (!stream || !queue || !executable || !config ||
-      (binding_count > 0 && !bindings) || (constants_size > 0 && !constants)) {
+  if (!stream || !executable || !config || (binding_count > 0 && !bindings) ||
+      (constants_size > 0 && !constants)) {
     HRX_RETURN_AND_END_ZONE(
         z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
-                            "invalid selected stream dispatch arguments"));
+                            "invalid stream dispatch arguments"));
   }
 
-  iree_status_t status = hrx_queue_validate_stream_compatible(stream, queue);
+  hrx_queue_t queue_override = NULL;
+  iree_status_t status =
+      hrx_stream_resolve_queue_selection(stream, selection, &queue_override);
+  if (!iree_status_is_ok(status)) {
+    HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
+  }
+
   hrx_dispatch_storage_t dispatch_storage;
-  dispatch_storage.heap_bindings = NULL;
-  if (iree_status_is_ok(status)) {
-    status = hrx_dispatch_storage_initialize(
-        queue, executable, export_ordinal, config, constants, constants_size,
-        bindings, binding_count, flags, &dispatch_storage);
+  status = hrx_dispatch_storage_initialize(
+      queue_override ? queue_override : stream->queue, executable,
+      export_ordinal, config, constants, constants_size, bindings,
+      binding_count, flags, &dispatch_storage);
+  hrx_barrier_storage_t barrier_storage;
+  barrier_storage.allocation = NULL;
+  if (iree_status_is_ok(status) && barriers) {
+    status = hrx_barrier_storage_initialize(barriers, &barrier_storage);
   }
-  if (iree_status_is_ok(status)) {
-    status = hrx_status_to_iree(hrx_stream_flush(stream));
-  }
-
   hrx_stream_submission_t submission;
   if (iree_status_is_ok(status)) {
-    status = hrx_stream_submission_prepare_on_queue(stream, queue->hal_queue,
-                                                    &submission);
+    status = hrx_stream_submission_prepare_immediate(stream, queue_override,
+                                                     &submission);
   }
   if (iree_status_is_ok(status)) {
-    const iree_hal_barrier_list_t before = {
-        .count = 1, .values = &hrx_stream_acquire_from_system};
-    const iree_hal_barrier_list_t after = {
-        .count = 1, .values = &hrx_stream_release_to_system};
-    const iree_hal_queue_barriers_t barriers = {.before = &before,
-                                                .after = &after};
     status = hrx_dispatch_storage_submit(
-        queue->hal_queue, hrx_stream_submission_waits(&submission),
+        submission.queue, hrx_stream_submission_waits(&submission),
         hrx_stream_submission_signals(&submission), &dispatch_storage,
-        &barriers);
+        barriers ? &barrier_storage.barriers : NULL);
     if (iree_status_is_ok(status)) {
       status = hrx_stream_submission_publish_and_flush(stream, &submission);
     } else {
       hrx_stream_submission_reject(stream, &submission);
     }
   }
+  hrx_barrier_storage_deinitialize(&barrier_storage);
   hrx_dispatch_storage_deinitialize(&dispatch_storage);
   HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
 }

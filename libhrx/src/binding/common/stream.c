@@ -1335,18 +1335,23 @@ iree_status_t iree_hal_streaming_launch_kernel(
       }
 
       if (iree_status_is_ok(status)) {
-        hrx_queue_t dispatch_queue =
-            iree_hal_streaming_queue_lease_queue(&stream->queue_lease);
+        hrx_stream_queue_selection_t selection = hrx_stream_queue_follow();
         if (cooperative_dispatch) {
+          hrx_queue_t dispatch_queue = NULL;
           status = iree_hal_streaming_stream_select_cooperative_queue_locked(
               stream, &dispatch_queue);
+          if (iree_status_is_ok(status) &&
+              dispatch_queue != hrx_stream_get_queue(stream->hrx_stream)) {
+            selection = hrx_stream_queue_exact(dispatch_queue);
+          }
         }
         if (iree_status_is_ok(status)) {
-          status = HRX_CALL(hrx_stream_dispatch_on_queue(
-              stream->hrx_stream, dispatch_queue, symbol->executable,
+          status = HRX_CALL(hrx_stream_submit_dispatch(
+              stream->hrx_stream, selection, symbol->executable,
               symbol->export_ordinal, &config, arguments.constants,
               arguments.constants_size, arguments.bindings,
-              arguments.binding_count, flags));
+              arguments.binding_count,
+              hrx_queue_barriers_system_acquire_release(), flags));
         }
       }
       iree_slim_mutex_unlock(&stream->mutex);

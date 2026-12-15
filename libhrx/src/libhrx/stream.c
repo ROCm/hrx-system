@@ -27,18 +27,6 @@ typedef struct hrx_stream_storage_t {
 static_assert(offsetof(hrx_stream_storage_t, semaphore) == 0,
               "stream semaphore must be the allocation base");
 
-// Acquire the preceding stream point before the device sequence and release
-// its writes before signaling the next point. Both submission paths use the
-// same descriptors.
-const iree_hal_barrier_t hrx_stream_acquire_from_system = {
-    .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
-    .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
-    .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
-};
-const iree_hal_barrier_t hrx_stream_release_to_system = {
-    .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
-    .flags = IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
-};
 static const iree_hal_memory_barrier_t hrx_stream_full_access = {
     .source_scope =
         IREE_HAL_ACCESS_SCOPE_MEMORY_READ | IREE_HAL_ACCESS_SCOPE_MEMORY_WRITE,
@@ -149,14 +137,6 @@ iree_status_t hrx_stream_submission_prepare(
   IREE_RETURN_IF_ERROR(hrx_stream_check_timeline(stream, 1));
   hrx_stream_submission_initialize(stream, hrx_stream_lane_lock_active(stream),
                                    /*attaches_lane=*/false, out_submission);
-  return iree_ok_status();
-}
-
-iree_status_t hrx_stream_submission_prepare_on_queue(
-    hrx_stream_t stream, iree_hal_queue_t* queue,
-    hrx_stream_submission_t* out_submission) {
-  IREE_RETURN_IF_ERROR(hrx_stream_submission_prepare(stream, out_submission));
-  out_submission->queue = queue;
   return iree_ok_status();
 }
 

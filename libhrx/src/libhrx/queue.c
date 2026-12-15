@@ -347,8 +347,11 @@ static bool hrx_queue_execution_resources_equal(
                                    lhs.count * sizeof(lhs.ordinals[0])) == 0);
 }
 
-iree_status_t hrx_queue_validate_stream_compatible(hrx_stream_t stream,
-                                                   hrx_queue_t queue) {
+static iree_status_t hrx_queue_validate_stream_compatible(hrx_stream_t stream,
+                                                          hrx_queue_t queue) {
+  if (queue == stream->queue) {
+    return iree_ok_status();
+  }
   iree_hal_queue_t* primary_queue = stream->queue->hal_queue;
   iree_hal_queue_t* selected_queue = queue->hal_queue;
   if (queue->device != stream->queue->device ||
@@ -370,6 +373,29 @@ iree_status_t hrx_queue_validate_stream_compatible(hrx_stream_t stream,
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "selected stream queue changes immutable execution parameters");
+  }
+  return iree_ok_status();
+}
+
+iree_status_t hrx_stream_resolve_queue_selection(
+    hrx_stream_t stream, hrx_stream_queue_selection_t selection,
+    hrx_queue_t* out_override) {
+  *out_override = NULL;
+  if (selection.mode == HRX_STREAM_QUEUE_FOLLOW && !selection.queue) {
+    return iree_ok_status();
+  }
+  if (!selection.queue || (selection.mode != HRX_STREAM_QUEUE_EXACT &&
+                           selection.mode != HRX_STREAM_QUEUE_PREFER)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "invalid stream queue selection");
+  }
+  IREE_RETURN_IF_ERROR(
+      hrx_queue_validate_stream_compatible(stream, selection.queue));
+  // Stream mutation is serialized. Only retirement of an already completed
+  // lane may race selection. In that case following the stream remains safe.
+  if (selection.mode == HRX_STREAM_QUEUE_EXACT ||
+      !hrx_stream_has_lane(stream)) {
+    *out_override = selection.queue;
   }
   return iree_ok_status();
 }

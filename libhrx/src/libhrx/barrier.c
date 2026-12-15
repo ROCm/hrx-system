@@ -32,9 +32,49 @@ HRX_CHECK_BARRIER_ENUM(BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE);
 HRX_CHECK_BARRIER_ENUM(BARRIER_FLAG_RELEASE_SYSTEM_SCOPE);
 #undef HRX_CHECK_BARRIER_ENUM
 
+// Build both views from the same records. The canonical pair can be passed
+// directly to HAL without translating two lists on every stream submission.
+#define HRX_SYSTEM_ACQUIRE                                    \
+  {                                                           \
+      .source_stage_mask = HRX_EXECUTION_STAGE_COMMAND_ISSUE, \
+      .target_stage_mask = HRX_EXECUTION_STAGE_COMMAND_ISSUE, \
+      .flags = HRX_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,         \
+  }
+#define HRX_SYSTEM_RELEASE                                     \
+  {                                                            \
+      .source_stage_mask = HRX_EXECUTION_STAGE_COMMAND_RETIRE, \
+      .flags = HRX_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,          \
+  }
+
+static const hrx_barrier_t hrx_system_acquire = HRX_SYSTEM_ACQUIRE;
+static const hrx_barrier_t hrx_system_release = HRX_SYSTEM_RELEASE;
+static const hrx_barrier_list_t hrx_acquire_list = {1, &hrx_system_acquire};
+static const hrx_barrier_list_t hrx_release_list = {1, &hrx_system_release};
+static const hrx_queue_barriers_t hrx_system_acquire_release = {
+    &hrx_acquire_list, &hrx_release_list};
+
+const iree_hal_barrier_t hrx_stream_acquire_from_system = HRX_SYSTEM_ACQUIRE;
+const iree_hal_barrier_t hrx_stream_release_to_system = HRX_SYSTEM_RELEASE;
+static const iree_hal_barrier_list_t hrx_hal_acquire_list = {
+    1, &hrx_stream_acquire_from_system};
+static const iree_hal_barrier_list_t hrx_hal_release_list = {
+    1, &hrx_stream_release_to_system};
+const iree_hal_queue_barriers_t hrx_hal_system_acquire_release = {
+    &hrx_hal_acquire_list, &hrx_hal_release_list};
+#undef HRX_SYSTEM_ACQUIRE
+#undef HRX_SYSTEM_RELEASE
+
+const hrx_queue_barriers_t* hrx_queue_barriers_system_acquire_release(void) {
+  return &hrx_system_acquire_release;
+}
+
 iree_status_t hrx_barrier_storage_initialize(
     const hrx_queue_barriers_t* barriers, hrx_barrier_storage_t* out_storage) {
   out_storage->allocation = NULL;
+  if (barriers == &hrx_system_acquire_release) {
+    out_storage->barriers = hrx_hal_system_acquire_release;
+    return iree_ok_status();
+  }
   const hrx_barrier_list_t* lists[2] = {barriers->before, barriers->after};
   size_t barrier_count = 0;
   size_t memory_count = 0;
