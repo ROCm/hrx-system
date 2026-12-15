@@ -7,6 +7,7 @@
 #include <inttypes.h>
 #include <stdint.h>
 
+#include "loom/ops/cache.h"
 #include "loom/target/math_policy.h"
 #include "loom/target/reporting/format_text.h"
 #include "loom/target/reporting/schema.h"
@@ -641,6 +642,18 @@ static iree_status_t loom_target_compile_report_format_source_low_rows(
               row, builder));
       IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
           builder, " emitted_ops=%u", row->emitted_low_op_count));
+      if (row->cache_policy.effect) {
+        const iree_string_view_t scope =
+            loom_cache_scope_name(row->cache_policy.scope);
+        const iree_string_view_t temporal =
+            loom_cache_temporal_name(row->cache_policy.temporal);
+        const iree_string_view_t effect =
+            loom_cache_policy_effect_name(row->cache_policy.effect);
+        IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+            builder, " cache_policy=%.*s/%.*s cache_effect=%.*s",
+            (int)scope.size, scope.data, (int)temporal.size, temporal.data,
+            (int)effect.size, effect.data));
+      }
       if (row->execution_count_plus_one !=
               LOOM_TARGET_COMPILE_REPORT_SOURCE_LOW_EXECUTION_COUNT_PLUS_ONE_UNKNOWN &&
           row->execution_count_plus_one != 2) {

@@ -10,6 +10,7 @@
 #include "loom/codegen/low/source_memory_plan.h"
 #include "loom/error/error_catalog.h"
 #include "loom/ir/context.h"
+#include "loom/ops/cache.h"
 #include "loom/target/arch/amdgpu/error_catalog.h"
 #include "loom/target/arch/amdgpu/lower/constants.h"
 #include "loom/target/arch/amdgpu/lower/legality.h"
@@ -492,9 +493,9 @@ iree_status_t loom_amdgpu_record_memory_cache_policy_diagnostic(
       loom_param_string(
           loom_amdgpu_memory_operation_name(source->operation_kind)),
       loom_param_string(
-          loom_amdgpu_cache_scope_name(source->cache_policy.cache_scope)),
+          loom_cache_scope_name(source->cache_policy.cache_scope)),
       loom_param_string(
-          loom_amdgpu_cache_temporal_name(source->cache_policy.cache_temporal)),
+          loom_cache_temporal_name(source->cache_policy.cache_temporal)),
       loom_param_string(
           loom_amdgpu_memory_cache_decision_key(descriptor_set, cache.action)),
       loom_param_string(loom_amdgpu_memory_cache_action_name(cache.action)),

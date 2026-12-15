@@ -590,13 +590,13 @@ def _async_cache_attrs() -> list[AttrDef]:
             "cache_scope",
             ATTR_TYPE_ENUM,
             enum_def=CacheScope,
-            doc="Required cache/coherency scope for the transfer.",
+            doc="Required scope for the locality preference of the transfer. It adds no synchronization.",
         ),
         AttrDef(
             "cache_temporal",
             ATTR_TYPE_ENUM,
             enum_def=CacheTemporal,
-            doc="Required temporal cache hint for the transfer.",
+            doc="Required reuse preference for the transfer. The target chooses how to implement it.",
         ),
     ]
 

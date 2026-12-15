@@ -106,14 +106,14 @@ def _cache_policy_attrs() -> list[AttrDef]:
             ATTR_TYPE_ENUM,
             optional=True,
             enum_def=CacheScope,
-            doc="Optional cache/coherency scope required by target lowering.",
+            doc="Advisory locality scope paired with cache_temporal. It adds no synchronization.",
         ),
         AttrDef(
             "cache_temporal",
             ATTR_TYPE_ENUM,
             optional=True,
             enum_def=CacheTemporal,
-            doc="Optional temporal cache policy required by target lowering.",
+            doc="Reuse preference paired with cache_scope. Targets can omit an unsupported pair.",
         ),
     ]
 

@@ -885,6 +885,8 @@ iree_status_t loom_amdgpu_select_kernel_async_tensor_load_plan(
   };
   out_plan->cache = loom_amdgpu_memory_cache_policy_resolve(
       loom_low_lower_context_descriptor_set(context), &cache_source);
+  out_plan->cache_policy = loom_amdgpu_memory_cache_policy_report(
+      selection.cache_policy, out_plan->cache);
   IREE_RETURN_IF_ERROR(loom_amdgpu_record_memory_cache_policy_diagnostic(
       context, source_op, &cache_source, out_plan->cache));
   for (uint8_t i = 0; i < selection.dgroup_count; ++i) {

@@ -22,6 +22,7 @@
 #include "loom/codegen/low/source_memory_layout.h"
 #include "loom/ir/attribute.h"
 #include "loom/ir/ir.h"
+#include "loom/ops/cache.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/vector/memory.h"
 #include "loom/util/fact_table.h"
@@ -333,6 +334,21 @@ typedef struct loom_low_source_memory_access_plan_t {
   // Callers must separately establish the memory contract at that entry.
   bool reads_entry_contents;
 } loom_low_source_memory_access_plan_t;
+
+// Ordinary address recipes carry no advisory cache fields. Retain the
+// request in detail reports even when the instruction cannot encode it.
+static inline loom_cache_policy_resolution_t
+loom_low_source_memory_unencoded_cache_policy(
+    const loom_low_source_memory_access_plan_t* access) {
+  if (!access->cache_policy.build_flags) {
+    return (loom_cache_policy_resolution_t){0};
+  }
+  return (loom_cache_policy_resolution_t){
+      .scope = access->cache_policy.cache_scope,
+      .temporal = access->cache_policy.cache_temporal,
+      .effect = LOOM_CACHE_POLICY_EFFECT_UNSUPPORTED,
+  };
+}
 
 static_assert(
     offsetof(loom_low_source_memory_access_plan_t, alias_type) +

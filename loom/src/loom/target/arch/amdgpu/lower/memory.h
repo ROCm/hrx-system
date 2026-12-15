@@ -17,6 +17,7 @@
 #include "loom/codegen/low/source_memory_plan.h"
 #include "loom/ir/facts.h"
 #include "loom/ir/ir.h"
+#include "loom/ops/cache.h"
 #include "loom/target/arch/amdgpu/lower/memory_address.h"
 #include "loom/target/arch/amdgpu/lower/plan.h"
 #include "loom/target/arch/amdgpu/target_info_defs.h"
@@ -299,11 +300,10 @@ iree_string_view_t loom_amdgpu_memory_address_form_name(
 iree_string_view_t loom_amdgpu_memory_access_dynamic_term_kind_name(
     const loom_amdgpu_memory_access_t* access);
 
-// Returns the stable diagnostic name for a cache scope.
-iree_string_view_t loom_amdgpu_cache_scope_name(uint8_t scope);
-
-// Returns the stable diagnostic name for a cache temporal policy.
-iree_string_view_t loom_amdgpu_cache_temporal_name(uint8_t temporal);
+// Projects the selected packet decision into a portable report row.
+loom_cache_policy_resolution_t loom_amdgpu_memory_cache_policy_report(
+    loom_vector_memory_cache_policy_t policy,
+    loom_amdgpu_memory_cache_plan_t cache);
 
 // Resolves visibility requirements and advisory locality before packet
 // selection. A hint alone cannot introduce a coherence obligation.

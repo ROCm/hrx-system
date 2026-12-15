@@ -20,6 +20,7 @@
 #include "loom/codegen/low/source_memory_plan.h"
 #include "loom/ir/ir.h"
 #include "loom/ir/scalar_type.h"
+#include "loom/ops/cache.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/vector/interleave.h"
 #include "loom/target/arch/amdgpu/lower/byte_permute.h"
@@ -1756,6 +1757,8 @@ typedef struct loom_amdgpu_tensor_load_plan_t {
   loom_value_id_t dgroups[LOOM_AMDGPU_TENSOR_DGROUP_CAPACITY];
   // Number of populated D-group source values.
   uint8_t dgroup_count;
+  // Source preference and its effective treatment on the tensor load.
+  loom_cache_policy_resolution_t cache_policy;
   // Resolved cache fields for the global side of the transfer.
   loom_amdgpu_memory_cache_plan_t cache;
 } loom_amdgpu_tensor_load_plan_t;

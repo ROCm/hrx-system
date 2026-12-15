@@ -214,6 +214,7 @@ void loom_aie2p_describe_vector_transfer_plan(
           access->operation_kind == LOOM_LOW_SOURCE_MEMORY_OPERATION_LOAD
               ? IREE_SV("memory.load.underaligned.scalar-packets")
               : IREE_SV("memory.store.underaligned.scalar-packets"),
+      .cache_policy = loom_low_source_memory_unencoded_cache_policy(access),
   };
 }
 

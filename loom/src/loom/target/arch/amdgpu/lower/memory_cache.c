@@ -20,46 +20,6 @@ bool loom_amdgpu_memory_cache_policy_is_present(
           LOOM_VECTOR_MEMORY_CACHE_POLICY_BUILD_FLAG_TEMPORAL);
 }
 
-iree_string_view_t loom_amdgpu_cache_scope_name(uint8_t scope) {
-  switch (scope) {
-    case LOOM_CACHE_SCOPE_WORKGROUP:
-      return IREE_SV("workgroup");
-    case LOOM_CACHE_SCOPE_CLUSTER:
-      return IREE_SV("cluster");
-    case LOOM_CACHE_SCOPE_DEVICE:
-      return IREE_SV("device");
-    case LOOM_CACHE_SCOPE_SYSTEM:
-      return IREE_SV("system");
-  }
-  return IREE_SV("invalid");
-}
-
-iree_string_view_t loom_amdgpu_cache_temporal_name(uint8_t temporal) {
-  switch (temporal) {
-    case LOOM_CACHE_TEMPORAL_REGULAR:
-      return IREE_SV("regular");
-    case LOOM_CACHE_TEMPORAL_NON_TEMPORAL:
-      return IREE_SV("non_temporal");
-    case LOOM_CACHE_TEMPORAL_HIGH_TEMPORAL:
-      return IREE_SV("high_temporal");
-    case LOOM_CACHE_TEMPORAL_LAST_USE:
-      return IREE_SV("last_use");
-    case LOOM_CACHE_TEMPORAL_WRITEBACK:
-      return IREE_SV("writeback");
-    case LOOM_CACHE_TEMPORAL_NON_TEMPORAL_REGULAR:
-      return IREE_SV("non_temporal_regular");
-    case LOOM_CACHE_TEMPORAL_REGULAR_NON_TEMPORAL:
-      return IREE_SV("regular_non_temporal");
-    case LOOM_CACHE_TEMPORAL_NON_TEMPORAL_HIGH_TEMPORAL:
-      return IREE_SV("non_temporal_high_temporal");
-    case LOOM_CACHE_TEMPORAL_NON_TEMPORAL_WRITEBACK:
-      return IREE_SV("non_temporal_writeback");
-    case LOOM_CACHE_TEMPORAL_BYPASS:
-      return IREE_SV("bypass");
-  }
-  return IREE_SV("invalid");
-}
-
 typedef struct loom_amdgpu_memory_cache_policy_encoding_row_t {
   // Stable key naming the encoding.
   iree_string_view_t encoding_key;
@@ -101,6 +61,28 @@ iree_string_view_t loom_amdgpu_memory_cache_policy_encoding_key(
     const loom_low_descriptor_set_t* descriptor_set) {
   return loom_amdgpu_memory_cache_policy_encoding_row(descriptor_set)
       ->encoding_key;
+}
+
+loom_cache_policy_resolution_t loom_amdgpu_memory_cache_policy_report(
+    loom_vector_memory_cache_policy_t policy,
+    loom_amdgpu_memory_cache_plan_t cache) {
+  if (!loom_amdgpu_memory_cache_policy_is_present(&policy)) {
+    return (loom_cache_policy_resolution_t){0};
+  }
+  static const loom_cache_policy_effect_t effects[] = {
+      [LOOM_AMDGPU_MEMORY_CACHE_DEFAULT] = LOOM_CACHE_POLICY_EFFECT_DEFAULT,
+      [LOOM_AMDGPU_MEMORY_CACHE_DROPPED] = LOOM_CACHE_POLICY_EFFECT_UNSUPPORTED,
+      [LOOM_AMDGPU_MEMORY_CACHE_ENCODED] = LOOM_CACHE_POLICY_EFFECT_ENCODED,
+      [LOOM_AMDGPU_MEMORY_CACHE_COHERENT_LOAD] =
+          LOOM_CACHE_POLICY_EFFECT_COHERENCE,
+      [LOOM_AMDGPU_MEMORY_CACHE_COHERENT_STORE] =
+          LOOM_CACHE_POLICY_EFFECT_COHERENCE,
+  };
+  return (loom_cache_policy_resolution_t){
+      .scope = policy.cache_scope,
+      .temporal = policy.cache_temporal,
+      .effect = effects[cache.action],
+  };
 }
 
 iree_string_view_t loom_amdgpu_memory_cache_action_name(

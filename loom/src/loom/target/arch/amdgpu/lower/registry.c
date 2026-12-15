@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "loom/codegen/low/source_memory_plan.h"
 #include "loom/ops/buffer/ops.h"
 #include "loom/ops/global/ops.h"
 #include "loom/ops/index/ops.h"
@@ -188,8 +189,12 @@ enum loom_amdgpu_report_kind_e {
   LOOM_AMDGPU_REPORT_KERNEL_BARRIER_STRATEGY = 10,
   // Report the exact direct-memory instructions selected by the plan.
   LOOM_AMDGPU_REPORT_MEMORY_PACKETS = 11,
+  // Report advisory hints on read-modify-write, gather, and cluster packets.
+  LOOM_AMDGPU_REPORT_ATOMIC_MEMORY = 12,
+  LOOM_AMDGPU_REPORT_ASYNC_GATHER = 13,
+  LOOM_AMDGPU_REPORT_CLUSTER_GATHER = 14,
   // Maximum report kind accepted by dispatch rows.
-  LOOM_AMDGPU_REPORT_MAX = LOOM_AMDGPU_REPORT_MEMORY_PACKETS,
+  LOOM_AMDGPU_REPORT_MAX = LOOM_AMDGPU_REPORT_CLUSTER_GATHER,
 };
 
 // Packing constants bridge the storage and preselection enum domains into the
@@ -1775,16 +1780,54 @@ static iree_status_t loom_amdgpu_describe_plan(
   const loom_amdgpu_lower_dispatch_row_t* row =
       loom_amdgpu_find_lower_dispatch_row(plan.id);
   switch (loom_amdgpu_dispatch_row_report_kind(row)) {
-    case LOOM_AMDGPU_REPORT_MEMORY_PACKETS:
-      return is_elided ? iree_ok_status()
-                       : loom_amdgpu_report_memory_plan(
-                             context, source_op, plan.target_data,
-                             execution_count_plus_one);
-    case LOOM_AMDGPU_REPORT_FRAGMENT_MEMORY_STRATEGY:
-      return is_elided ? iree_ok_status()
-                       : loom_amdgpu_report_fragment_memory_plan(
-                             context, source_op, plan.target_data,
-                             execution_count_plus_one);
+    case LOOM_AMDGPU_REPORT_MEMORY_PACKETS: {
+      if (is_elided) {
+        return iree_ok_status();
+      }
+      const loom_amdgpu_memory_access_plan_t* memory = plan.target_data;
+      out_report->cache_policy = loom_amdgpu_memory_cache_policy_report(
+          memory->source.cache_policy, memory->packets[0].access.cache);
+      return loom_amdgpu_report_memory_plan(context, source_op, memory,
+                                            execution_count_plus_one);
+    }
+    case LOOM_AMDGPU_REPORT_FRAGMENT_MEMORY_STRATEGY: {
+      if (is_elided) {
+        return iree_ok_status();
+      }
+      const loom_amdgpu_fragment_memory_plan_t* fragment = plan.target_data;
+      out_report->cache_policy = loom_amdgpu_memory_cache_policy_report(
+          fragment->source.cache_policy, fragment->cache);
+      return loom_amdgpu_report_fragment_memory_plan(
+          context, source_op, fragment, execution_count_plus_one);
+    }
+    case LOOM_AMDGPU_REPORT_ATOMIC_MEMORY: {
+      const loom_amdgpu_atomic_plan_t* atomic = plan.target_data;
+      out_report->cache_policy =
+          loom_low_source_memory_unencoded_cache_policy(&atomic->source);
+      break;
+    }
+    case LOOM_AMDGPU_REPORT_ASYNC_GATHER: {
+      const loom_amdgpu_async_gather_plan_t* gather = plan.target_data;
+      out_report->cache_policy = loom_amdgpu_memory_cache_policy_report(
+          gather->source.cache_policy, gather->cache);
+      break;
+    }
+#if LOOM_AMDGPU_LOWER_CAPABILITY_ASYNC_CLUSTER_GATHER
+    case LOOM_AMDGPU_REPORT_CLUSTER_GATHER: {
+      const loom_amdgpu_cluster_gather_plan_t* cluster = plan.target_data;
+      out_report->cache_policy = loom_amdgpu_memory_cache_policy_report(
+          cluster->source_address.source->cache_policy,
+          cluster->source_address.cache);
+      break;
+    }
+#endif  // LOOM_AMDGPU_LOWER_CAPABILITY_ASYNC_CLUSTER_GATHER
+#if LOOM_AMDGPU_LOWER_CAPABILITY_ASYNC_TENSOR_LOAD_TO_LDS
+    case LOOM_AMDGPU_REPORT_TENSOR_MEMORY_PACKET: {
+      const loom_amdgpu_tensor_load_plan_t* tensor = plan.target_data;
+      out_report->cache_policy = tensor->cache_policy;
+      break;
+    }
+#endif  // LOOM_AMDGPU_LOWER_CAPABILITY_ASYNC_TENSOR_LOAD_TO_LDS
     case LOOM_AMDGPU_REPORT_FRAGMENT_REPACK_STRATEGY: {
       const loom_amdgpu_fragment_repack_plan_t* repack_plan = plan.target_data;
       out_report->native_contraction_facts =

@@ -14,6 +14,7 @@
 #include "loom/codegen/low/planning_statistics.h"
 #include "loom/ir/scalar_type.h"
 #include "loom/ir/types.h"
+#include "loom/ops/cache.h"
 #include "loom/target/reporting/command_plan.h"
 #include "loom/target/reporting/loop_pipeline.h"
 #include "loom/target/reporting/pipeline_plan.h"
@@ -1201,6 +1202,8 @@ typedef struct loom_target_compile_report_source_low_row_t {
   iree_string_view_t descriptor_semantic_tag;
   // Number of low operations emitted for this source operation.
   uint32_t emitted_low_op_count;
+  // Explicit locality request and the effect of this selection.
+  loom_cache_policy_resolution_t cache_policy;
   // Exact source execution count plus one, or zero when unknown.
   uint64_t execution_count_plus_one;
 } loom_target_compile_report_source_low_row_t;

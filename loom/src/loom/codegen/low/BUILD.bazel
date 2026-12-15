@@ -1199,6 +1199,7 @@ loom_cc_library(
         "//loom/src/loom/analysis:view_regions",
         "//loom/src/loom/ir",
         "//loom/src/loom/ir:facts",
+        "//loom/src/loom/ops:cache",
         "//loom/src/loom/ops/buffer",
         "//loom/src/loom/ops/kernel",
         "//loom/src/loom/ops/vector",
