@@ -8,52 +8,11 @@
 #include "loom/codegen/low/source_memory_plan.h"
 #include "loom/ir/context.h"
 #include "loom/ops/op_defs.h"
-#include "loom/target/arch/amdgpu/error_catalog.h"
 #include "loom/target/arch/amdgpu/facts.h"
 #include "loom/target/arch/amdgpu/lower/legality.h"
 #include "loom/target/arch/amdgpu/lower/memory.h"
 #include "loom/target/arch/amdgpu/lower/source_alloca_layout.h"
 #include "loom/target/arch/amdgpu/lower/source_value_analysis.h"
-
-static iree_string_view_t loom_amdgpu_cache_policy_scope_param(
-    const loom_vector_memory_cache_policy_t* policy) {
-  return iree_all_bits_set(policy->build_flags,
-                           LOOM_VECTOR_MEMORY_CACHE_POLICY_BUILD_FLAG_SCOPE)
-             ? loom_amdgpu_cache_scope_name(policy->cache_scope)
-             : IREE_SV("<missing>");
-}
-
-static iree_string_view_t loom_amdgpu_cache_policy_temporal_param(
-    const loom_vector_memory_cache_policy_t* policy) {
-  return iree_all_bits_set(policy->build_flags,
-                           LOOM_VECTOR_MEMORY_CACHE_POLICY_BUILD_FLAG_TEMPORAL)
-             ? loom_amdgpu_cache_temporal_name(policy->cache_temporal)
-             : IREE_SV("<missing>");
-}
-
-static iree_status_t loom_amdgpu_emit_memory_cache_policy_rejection(
-    loom_target_low_legality_context_t* context, const loom_op_t* op,
-    const loom_low_descriptor_set_t* descriptor_set,
-    const loom_amdgpu_memory_access_t* access) {
-  const loom_vector_memory_cache_policy_t* policy =
-      &access->source->cache_policy;
-  loom_diagnostic_param_t
-      params[LOOM_AMDGPU_LOW_LEGALITY_CONTEXT_PARAM_COUNT + 5];
-  loom_amdgpu_low_legality_make_context_params(context, op, params);
-  params[LOOM_AMDGPU_LOW_LEGALITY_CONTEXT_PARAM_COUNT] = loom_param_string(
-      loom_amdgpu_memory_cache_policy_rejection_key(descriptor_set, policy));
-  params[LOOM_AMDGPU_LOW_LEGALITY_CONTEXT_PARAM_COUNT + 1] = loom_param_string(
-      loom_amdgpu_memory_space_name(access->source->memory_space));
-  params[LOOM_AMDGPU_LOW_LEGALITY_CONTEXT_PARAM_COUNT + 2] =
-      loom_param_string(loom_amdgpu_cache_policy_scope_param(policy));
-  params[LOOM_AMDGPU_LOW_LEGALITY_CONTEXT_PARAM_COUNT + 3] =
-      loom_param_string(loom_amdgpu_cache_policy_temporal_param(policy));
-  params[LOOM_AMDGPU_LOW_LEGALITY_CONTEXT_PARAM_COUNT + 4] =
-      loom_param_string(loom_low_descriptor_set_string(
-          descriptor_set, descriptor_set->key_string_ref));
-  return loom_target_low_legality_emit_error_ref(
-      context, op, LOOM_ERR_AMDGPU_024_REF, params, IREE_ARRAYSIZE(params));
-}
 
 iree_status_t loom_amdgpu_low_legality_verify_memory(
     const loom_target_low_legality_provider_t* provider,
@@ -139,21 +98,6 @@ iree_status_t loom_amdgpu_low_legality_verify_memory(
   }
   for (uint32_t i = 0; i < selection.packet_count; ++i) {
     const loom_amdgpu_memory_access_t* access = &selection.packets[i].access;
-    loom_amdgpu_memory_cache_policy_attrs_t cache_attrs;
-    const loom_amdgpu_memory_cache_policy_resolution_t resolution =
-        loom_amdgpu_memory_cache_policy_resolve(descriptor_set, access,
-                                                &cache_attrs);
-    if (resolution == LOOM_AMDGPU_MEMORY_CACHE_POLICY_RESOLUTION_REJECTED) {
-      IREE_RETURN_IF_ERROR(
-          loom_amdgpu_record_memory_cache_policy_rejection_diagnostic(
-              context, op, descriptor_set, access));
-      return loom_amdgpu_emit_memory_cache_policy_rejection(
-          context, op, descriptor_set, access);
-    }
-    if (i == 0) {
-      IREE_RETURN_IF_ERROR(loom_amdgpu_record_memory_cache_policy_diagnostic(
-          context, op, descriptor_set, access, resolution, &cache_attrs));
-    }
     IREE_RETURN_IF_ERROR(loom_amdgpu_record_memory_access_diagnostic(
         context, op, descriptor_set, access, access->source->operation_kind));
   }

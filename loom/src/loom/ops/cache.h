@@ -62,6 +62,41 @@ typedef enum loom_cache_temporal_e {
   LOOM_CACHE_TEMPORAL_COUNT_,
 } loom_cache_temporal_t;
 
+// How a selected access implements an explicit locality preference. Required
+// memory ordering is independent of this advisory request.
+typedef uint8_t loom_cache_policy_effect_t;
+enum loom_cache_policy_effect_e {
+  // No explicit policy on the selected access.
+  LOOM_CACHE_POLICY_EFFECT_NONE = 0,
+  // The preference contributes cache controls to the instruction.
+  LOOM_CACHE_POLICY_EFFECT_ENCODED,
+  // The ordinary instruction already implements the requested policy.
+  LOOM_CACHE_POLICY_EFFECT_DEFAULT,
+  // The selected access cannot represent the preference.
+  LOOM_CACHE_POLICY_EFFECT_UNSUPPORTED,
+  // Required visibility or publication supersedes the preference.
+  LOOM_CACHE_POLICY_EFFECT_COHERENCE,
+};
+
+typedef struct loom_cache_policy_resolution_t {
+  // Requested logical cache scope.
+  uint8_t scope;
+  // Requested temporal locality.
+  uint8_t temporal;
+  // Selected effect, or NONE when there is no request to report.
+  loom_cache_policy_effect_t effect;
+} loom_cache_policy_resolution_t;
+
+// Returns the source spelling of a logical cache scope.
+iree_string_view_t loom_cache_scope_name(uint8_t scope);
+
+// Returns the source spelling of a temporal preference.
+iree_string_view_t loom_cache_temporal_name(uint8_t temporal);
+
+// Returns the stable report spelling of an effective cache decision.
+iree_string_view_t loom_cache_policy_effect_name(
+    loom_cache_policy_effect_t effect);
+
 // Memory operation kind used for cache-policy compatibility checks.
 typedef enum loom_cache_policy_access_e {
   // Memory operation reads without writing.

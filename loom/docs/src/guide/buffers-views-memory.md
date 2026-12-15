@@ -256,6 +256,36 @@ Gather and scatter operations add per-lane logical offsets to the final view
 axis. Fragment loads and stores add a structured matrix-operand role. These are
 variations of the same view contract rather than separate pointer models.
 
+### Describe reuse on individual accesses
+
+A kernel may read a table repeatedly while streaming through input tiles once.
+The useful hint belongs on the access with that reuse pattern. For example,
+this load predicts little reuse of its input. The store leaves the output to
+the target's normal policy because the next stage may read it immediately.
+
+```loom
+%tile = vector.load %tiles[%row, 0] {cache_scope = device, cache_temporal = non_temporal} : view<32x4xi32> -> vector<4xi32>
+vector.store %tile, %result[%row, 0] : vector<4xi32>, view<32x4xi32>
+```
+
+On view and vector accesses, supply both attributes or omit both.
+`cache_scope` names the logical domain of the locality preference.
+`cache_temporal` describes expected reuse. For split preferences the first
+part refers to the near cache and the second to the outer cache. For example,
+`regular_non_temporal` asks for ordinary caching nearby and low retention
+farther away.
+
+The pair is advisory. A non-temporal load promises neither cache bypass nor a
+speedup. A target may use its ordinary instruction if that already implements
+the preference or if the access has no matching controls. A uniform load can
+still use a scalar instruction in either case. Required visibility takes
+precedence over locality. Use [synchronization](#synchronization-names-both-rendezvous-and-memory)
+to order accesses and publish data. Even `cache_scope = system` establishes
+no ordering or visibility.
+
+[Inspect the selected cache policy](../workflows/compile-report-queries.md#inspect-cache-preferences)
+to distinguish these cases before measuring the workload.
+
 ## Allocate scratch by physical extent
 
 [`buffer.alloca`](../reference/dialects/buffer/ops/alloca.md) creates a fresh

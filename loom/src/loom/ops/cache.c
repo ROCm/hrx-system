@@ -22,6 +22,62 @@ loom_cache_policy_t loom_cache_policy_cast(const loom_module_t* module,
   };
 }
 
+iree_string_view_t loom_cache_scope_name(uint8_t scope) {
+  switch (scope) {
+    case LOOM_CACHE_SCOPE_WORKGROUP:
+      return IREE_SV("workgroup");
+    case LOOM_CACHE_SCOPE_CLUSTER:
+      return IREE_SV("cluster");
+    case LOOM_CACHE_SCOPE_DEVICE:
+      return IREE_SV("device");
+    case LOOM_CACHE_SCOPE_SYSTEM:
+      return IREE_SV("system");
+  }
+  return IREE_SV("invalid");
+}
+
+iree_string_view_t loom_cache_temporal_name(uint8_t temporal) {
+  switch (temporal) {
+    case LOOM_CACHE_TEMPORAL_REGULAR:
+      return IREE_SV("regular");
+    case LOOM_CACHE_TEMPORAL_NON_TEMPORAL:
+      return IREE_SV("non_temporal");
+    case LOOM_CACHE_TEMPORAL_HIGH_TEMPORAL:
+      return IREE_SV("high_temporal");
+    case LOOM_CACHE_TEMPORAL_LAST_USE:
+      return IREE_SV("last_use");
+    case LOOM_CACHE_TEMPORAL_WRITEBACK:
+      return IREE_SV("writeback");
+    case LOOM_CACHE_TEMPORAL_NON_TEMPORAL_REGULAR:
+      return IREE_SV("non_temporal_regular");
+    case LOOM_CACHE_TEMPORAL_REGULAR_NON_TEMPORAL:
+      return IREE_SV("regular_non_temporal");
+    case LOOM_CACHE_TEMPORAL_NON_TEMPORAL_HIGH_TEMPORAL:
+      return IREE_SV("non_temporal_high_temporal");
+    case LOOM_CACHE_TEMPORAL_NON_TEMPORAL_WRITEBACK:
+      return IREE_SV("non_temporal_writeback");
+    case LOOM_CACHE_TEMPORAL_BYPASS:
+      return IREE_SV("bypass");
+  }
+  return IREE_SV("invalid");
+}
+
+iree_string_view_t loom_cache_policy_effect_name(
+    loom_cache_policy_effect_t effect) {
+  switch (effect) {
+    case LOOM_CACHE_POLICY_EFFECT_ENCODED:
+      return IREE_SV("encoded");
+    case LOOM_CACHE_POLICY_EFFECT_DEFAULT:
+      return IREE_SV("default");
+    case LOOM_CACHE_POLICY_EFFECT_UNSUPPORTED:
+      return IREE_SV("unsupported");
+    case LOOM_CACHE_POLICY_EFFECT_COHERENCE:
+      return IREE_SV("overridden_by_coherence");
+    default:
+      return iree_string_view_empty();
+  }
+}
+
 bool loom_cache_scope_is_valid(uint8_t scope) {
   return scope < LOOM_CACHE_SCOPE_COUNT_;
 }

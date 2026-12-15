@@ -427,26 +427,29 @@ static const loom_amdgpu_lower_dispatch_row_t
                 LOOM_AMDGPU_STORAGE_MEMORY_PLAN,
                 LOOM_AMDGPU_REPORT_MEMORY_PACKETS),
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_VIEW_ATOMIC_REDUCE)] =
-            LOOM_AMDGPU_MEMORY_DATA_STORAGE_ROW(
+            LOOM_AMDGPU_MEMORY_DATA_STORAGE_REPORT_ROW(
                 LOOM_OP_VIEW_ATOMIC_REDUCE, loom_amdgpu_atomic_plan_t,
                 loom_amdgpu_select_atomic_dispatch,
                 loom_amdgpu_emit_atomic_dispatch,
                 loom_amdgpu_low_legality_verify_atomic,
-                LOOM_AMDGPU_STORAGE_ATOMIC),
+                LOOM_AMDGPU_STORAGE_ATOMIC,
+                LOOM_AMDGPU_REPORT_ATOMIC_MEMORY),
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_VIEW_ATOMIC_RMW)] =
-            LOOM_AMDGPU_MEMORY_DATA_STORAGE_ROW(
+            LOOM_AMDGPU_MEMORY_DATA_STORAGE_REPORT_ROW(
                 LOOM_OP_VIEW_ATOMIC_RMW, loom_amdgpu_atomic_plan_t,
                 loom_amdgpu_select_atomic_dispatch,
                 loom_amdgpu_emit_atomic_dispatch,
                 loom_amdgpu_low_legality_verify_atomic,
-                LOOM_AMDGPU_STORAGE_ATOMIC),
+                LOOM_AMDGPU_STORAGE_ATOMIC,
+                LOOM_AMDGPU_REPORT_ATOMIC_MEMORY),
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_VIEW_ATOMIC_CMPXCHG)] =
-            LOOM_AMDGPU_MEMORY_DATA_STORAGE_ROW(
+            LOOM_AMDGPU_MEMORY_DATA_STORAGE_REPORT_ROW(
                 LOOM_OP_VIEW_ATOMIC_CMPXCHG, loom_amdgpu_atomic_plan_t,
                 loom_amdgpu_select_atomic_dispatch,
                 loom_amdgpu_emit_atomic_dispatch,
                 loom_amdgpu_low_legality_verify_atomic,
-                LOOM_AMDGPU_STORAGE_ATOMIC),
+                LOOM_AMDGPU_STORAGE_ATOMIC,
+                LOOM_AMDGPU_REPORT_ATOMIC_MEMORY),
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_VIEW_PREFETCH)] =
             LOOM_AMDGPU_MEMORY_DATA_STORAGE_ROW(
                 LOOM_OP_VIEW_PREFETCH, loom_amdgpu_prefetch_plan_t,
@@ -610,19 +613,21 @@ static const loom_amdgpu_lower_dispatch_row_t
                 loom_amdgpu_emit_vector_fragment_repack_dispatch, NULL, 1,
                 LOOM_AMDGPU_REPORT_FRAGMENT_REPACK_STRATEGY),
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_VECTOR_ATOMIC_REDUCE)] =
-            LOOM_AMDGPU_MEMORY_DATA_STORAGE_ROW(
+            LOOM_AMDGPU_MEMORY_DATA_STORAGE_REPORT_ROW(
                 LOOM_OP_VECTOR_ATOMIC_REDUCE, loom_amdgpu_atomic_plan_t,
                 loom_amdgpu_select_atomic_dispatch,
                 loom_amdgpu_emit_atomic_dispatch,
                 loom_amdgpu_low_legality_verify_atomic,
-                LOOM_AMDGPU_STORAGE_ATOMIC),
+                LOOM_AMDGPU_STORAGE_ATOMIC,
+                LOOM_AMDGPU_REPORT_ATOMIC_MEMORY),
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_VECTOR_ATOMIC_RMW)] =
-            LOOM_AMDGPU_MEMORY_DATA_STORAGE_ROW(
+            LOOM_AMDGPU_MEMORY_DATA_STORAGE_REPORT_ROW(
                 LOOM_OP_VECTOR_ATOMIC_RMW, loom_amdgpu_atomic_plan_t,
                 loom_amdgpu_select_atomic_dispatch,
                 loom_amdgpu_emit_atomic_dispatch,
                 loom_amdgpu_low_legality_verify_atomic,
-                LOOM_AMDGPU_STORAGE_ATOMIC),
+                LOOM_AMDGPU_STORAGE_ATOMIC,
+                LOOM_AMDGPU_REPORT_ATOMIC_MEMORY),
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_VECTOR_SELECT)] =
             LOOM_AMDGPU_GENERATED_PRESELECT_DATA_SOURCE_POLICY_ROW(
                 LOOM_OP_VECTOR_SELECT, loom_amdgpu_vector_select_plan_t,
@@ -1031,13 +1036,14 @@ static const loom_amdgpu_lower_dispatch_row_t
                 LOOM_OP_KERNEL_TENSOR_LDS_DESCRIPTOR,
                 loom_amdgpu_low_legality_verify_kernel_async),
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_KERNEL_ASYNC_CLUSTER_GATHER)] =
-            LOOM_AMDGPU_RECIPE_CAPABILITY_DATA_STORAGE_ROW(
+            LOOM_AMDGPU_RECIPE_CAPABILITY_DATA_STORAGE_REPORT_ROW(
                 LOOM_OP_KERNEL_ASYNC_CLUSTER_GATHER,
                 loom_amdgpu_cluster_gather_plan_t,
                 loom_amdgpu_select_kernel_async_cluster_gather_dispatch,
                 loom_amdgpu_emit_kernel_async_cluster_gather_dispatch,
                 loom_amdgpu_low_legality_verify_kernel_async,
                 LOOM_AMDGPU_STORAGE_ASYNC_CLUSTER,
+                LOOM_AMDGPU_REPORT_CLUSTER_GATHER,
                 LOOM_AMDGPU_LOWER_CAPABILITY_ASYNC_CLUSTER_GATHER),
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_KERNEL_ASYNC_CLUSTER_GATHER_MASK)] =
             LOOM_AMDGPU_LEGALITY_ROW(
@@ -1052,20 +1058,22 @@ static const loom_amdgpu_lower_dispatch_row_t
                 LOOM_OP_KERNEL_ASYNC_COPY_MASK,
                 loom_amdgpu_low_legality_verify_kernel_async),
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_KERNEL_ASYNC_GATHER)] =
-            LOOM_AMDGPU_RECIPE_DATA_STORAGE_ROW(
+            LOOM_AMDGPU_RECIPE_DATA_STORAGE_REPORT_ROW(
                 LOOM_OP_KERNEL_ASYNC_GATHER, loom_amdgpu_async_gather_plan_t,
                 loom_amdgpu_select_kernel_async_gather_dispatch,
                 loom_amdgpu_emit_kernel_async_gather_dispatch,
                 loom_amdgpu_low_legality_verify_kernel_async,
-                LOOM_AMDGPU_STORAGE_ASYNC_GATHER),
+                LOOM_AMDGPU_STORAGE_ASYNC_GATHER,
+                LOOM_AMDGPU_REPORT_ASYNC_GATHER),
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_KERNEL_ASYNC_GATHER_MASK)] =
-            LOOM_AMDGPU_RECIPE_DATA_STORAGE_ROW(
+            LOOM_AMDGPU_RECIPE_DATA_STORAGE_REPORT_ROW(
                 LOOM_OP_KERNEL_ASYNC_GATHER_MASK,
                 loom_amdgpu_async_gather_plan_t,
                 loom_amdgpu_select_kernel_async_gather_dispatch,
                 loom_amdgpu_emit_kernel_async_gather_dispatch,
                 loom_amdgpu_low_legality_verify_kernel_async,
-                LOOM_AMDGPU_STORAGE_ASYNC_GATHER),
+                LOOM_AMDGPU_STORAGE_ASYNC_GATHER,
+                LOOM_AMDGPU_REPORT_ASYNC_GATHER),
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_KERNEL_ASYNC_GROUP)] =
             LOOM_AMDGPU_LEGALITY_ROW(
                 LOOM_OP_KERNEL_ASYNC_GROUP,

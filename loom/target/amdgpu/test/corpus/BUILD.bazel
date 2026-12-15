@@ -60,6 +60,7 @@ _ADAPTER_ONLY_SCENARIOS = [
     "memory/view/bitcast.loom",
     "memory/view/borrowed_transport.loom",
     "memory/view/boundary_transport.loom",
+    "memory/view/cache_policy.loom",
     "memory/view/nested_selection.loom",
     "memory/view/offset_recurrence.loom",
     "memory/view/rotation.loom",

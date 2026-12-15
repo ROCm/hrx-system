@@ -10,6 +10,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "loom/ir/types.h"
+#include "loom/ops/cache.h"
 #include "loom/target/math_policy.h"
 #include "loom/target/reporting/format.h"
 #include "loom/target/reporting/memory_summary_test_util.h"
@@ -168,6 +169,22 @@ TEST(CompileReportFormatTest, FormatsSourceToLowSelectionAndMemory) {
   IREE_ASSERT_OK(
       loom_target_compile_report_record_source_low_row(&report, &selection));
 
+  loom_target_compile_report_source_low_row_t load_selection = {
+      .function_name = IREE_SVL("branchy"),
+      .source_op_name = IREE_SVL("vector.load"),
+      .source_op_kind = 43,
+      .selection_kind = LOOM_TARGET_COMPILE_REPORT_SOURCE_LOW_SELECTION_PLAN,
+      .emitted_low_op_count = 2,
+      .cache_policy =
+          {
+              .scope = LOOM_CACHE_SCOPE_DEVICE,
+              .temporal = LOOM_CACHE_TEMPORAL_NON_TEMPORAL,
+              .effect = LOOM_CACHE_POLICY_EFFECT_UNSUPPORTED,
+          },
+  };
+  IREE_ASSERT_OK(loom_target_compile_report_record_source_low_row(
+      &report, &load_selection));
+
   loom_target_compile_report_source_low_memory_row_t memory = {
       .function_name = IREE_SVL("branchy"),
       .source_op_name = IREE_SVL("vector.load"),
@@ -260,6 +277,12 @@ TEST(CompileReportFormatTest, FormatsSourceToLowSelectionAndMemory) {
   EXPECT_NE(iree_string_view_find(
                 text, IREE_SV("plan_key=test.scalar_addi.strategy.native"), 0),
             IREE_STRING_VIEW_NPOS);
+  EXPECT_NE(
+      iree_string_view_find(
+          text,
+          IREE_SV("cache_policy=device/non_temporal cache_effect=unsupported"),
+          0),
+      IREE_STRING_VIEW_NPOS);
   EXPECT_NE(iree_string_view_find(
                 text, IREE_SV("native_contraction={tile:1x16x16x16"), 0),
             IREE_STRING_VIEW_NPOS);
@@ -354,6 +377,15 @@ TEST(CompileReportFormatTest, FormatsSourceToLowSelectionAndMemory) {
                            1992);
   const iree_string_view_t selection_row = LookupArrayElement(
       LookupObject(source_low, IREE_SV("rows")), /*index=*/0);
+  EXPECT_EQ(iree_string_view_find(selection_row, IREE_SV("cache_policy"), 0),
+            IREE_STRING_VIEW_NPOS);
+  const iree_string_view_t load_row = LookupArrayElement(
+      LookupObject(source_low, IREE_SV("rows")), /*index=*/1);
+  const iree_string_view_t cache =
+      LookupObject(load_row, IREE_SV("cache_policy"));
+  ExpectObjectValueEquals(cache, IREE_SV("scope"), IREE_SV("device"));
+  ExpectObjectValueEquals(cache, IREE_SV("temporal"), IREE_SV("non_temporal"));
+  ExpectObjectValueEquals(cache, IREE_SV("effect"), IREE_SV("unsupported"));
   ExpectObjectValueEquals(selection_row, IREE_SV("plan_key"),
                           IREE_SV("test.scalar_addi.strategy.native"));
   ExpectObjectValueEquals(selection_row, IREE_SV("descriptor_semantic_tag"),

@@ -17,6 +17,7 @@
 #include "loom/codegen/low/source_memory_plan.h"
 #include "loom/ir/facts.h"
 #include "loom/ir/ir.h"
+#include "loom/ops/cache.h"
 #include "loom/target/arch/amdgpu/lower/memory_address.h"
 #include "loom/target/arch/amdgpu/lower/plan.h"
 #include "loom/target/arch/amdgpu/target_info_defs.h"
@@ -181,35 +182,6 @@ loom_amdgpu_memory_access_signed_narrow_lds_repair_bit_count(
   }
 }
 
-typedef uint32_t loom_amdgpu_memory_cache_policy_attr_flags_t;
-
-#define LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_SCOPE ((uint32_t)1u << 0)
-#define LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_TH ((uint32_t)1u << 1)
-#define LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_NT ((uint32_t)1u << 2)
-
-typedef struct loom_amdgpu_memory_cache_policy_attrs_t {
-  // Encoded attribute bits present for the selected descriptor-set encoding.
-  loom_amdgpu_memory_cache_policy_attr_flags_t flags;
-  // SCOPE immediate value for GFX12 vector memory packets.
-  int64_t scope;
-  // TH immediate value for GFX12 vector memory packets.
-  int64_t th;
-  // NT immediate value for GFX950 vector memory packets.
-  int64_t nt;
-} loom_amdgpu_memory_cache_policy_attrs_t;
-
-// Result of resolving an advisory source cache policy for a descriptor set.
-typedef enum loom_amdgpu_memory_cache_policy_resolution_e {
-  // The source memory operation has no cache policy.
-  LOOM_AMDGPU_MEMORY_CACHE_POLICY_RESOLUTION_ABSENT = 0,
-  // The selected descriptor set can encode the source cache policy.
-  LOOM_AMDGPU_MEMORY_CACHE_POLICY_RESOLUTION_ENCODED = 1,
-  // The policy is valid but unsupported and must be omitted from the packet.
-  LOOM_AMDGPU_MEMORY_CACHE_POLICY_RESOLUTION_DROPPED = 2,
-  // The policy is invalid for the selected memory access or descriptor set.
-  LOOM_AMDGPU_MEMORY_CACHE_POLICY_RESOLUTION_REJECTED = 3,
-} loom_amdgpu_memory_cache_policy_resolution_t;
-
 // Returns true when the source memory byte offset selected for a 32-bit AMDGPU
 // packet operand is fully proven non-negative and u32 after adding the static
 // byte contribution named by the selected address form.
@@ -285,12 +257,11 @@ iree_status_t loom_amdgpu_make_memory_attrs(
     const loom_amdgpu_memory_access_t* access, loom_named_attr_t* attrs,
     iree_host_size_t attr_capacity, iree_host_size_t* out_attr_count);
 
-// Builds only the descriptor cache-policy attrs for a memory-like packet that
-// has no address offset immediate.
-iree_status_t loom_amdgpu_make_memory_cache_attrs(
-    loom_low_lower_context_t* context,
-    const loom_amdgpu_memory_access_t* access, loom_named_attr_t* attrs,
-    iree_host_size_t attr_capacity, iree_host_size_t* out_attr_count);
+// Appends the selected cache fields after a packet's addressing attributes.
+iree_status_t loom_amdgpu_append_memory_cache_attrs(
+    loom_low_lower_context_t* context, loom_amdgpu_memory_cache_plan_t cache,
+    loom_named_attr_t* attrs, iree_host_size_t attr_capacity,
+    iree_host_size_t* inout_attr_count);
 
 // Returns true when an access carries an explicit cache policy.
 bool loom_amdgpu_memory_cache_policy_is_present(
@@ -306,16 +277,12 @@ loom_amdgpu_vector_memory_cache_policy_encoding_t
 loom_amdgpu_memory_cache_policy_descriptor_encoding(
     const loom_low_descriptor_set_t* descriptor_set);
 
-// Returns the stable diagnostic decision key for a selected cache-policy
-// encoding.
-iree_string_view_t loom_amdgpu_memory_cache_policy_selected_key(
-    const loom_low_descriptor_set_t* descriptor_set);
-
-// Returns true when the cache policy can be encoded or safely omitted for the
-// selected descriptor set and memory access plan.
-bool loom_amdgpu_memory_cache_policy_can_lower(
+// Names the effective outcome and its reason for diagnostics and reports.
+iree_string_view_t loom_amdgpu_memory_cache_action_name(
+    loom_amdgpu_memory_cache_action_t action);
+iree_string_view_t loom_amdgpu_memory_cache_decision_key(
     const loom_low_descriptor_set_t* descriptor_set,
-    const loom_amdgpu_memory_access_t* access);
+    loom_amdgpu_memory_cache_action_t action);
 
 // Returns the stable diagnostic name for a memory space.
 iree_string_view_t loom_amdgpu_memory_space_name(
@@ -333,25 +300,16 @@ iree_string_view_t loom_amdgpu_memory_address_form_name(
 iree_string_view_t loom_amdgpu_memory_access_dynamic_term_kind_name(
     const loom_amdgpu_memory_access_t* access);
 
-// Returns the stable diagnostic name for a cache scope.
-iree_string_view_t loom_amdgpu_cache_scope_name(uint8_t scope);
+// Projects the selected packet decision into a portable report row.
+loom_cache_policy_resolution_t loom_amdgpu_memory_cache_policy_report(
+    loom_vector_memory_cache_policy_t policy,
+    loom_amdgpu_memory_cache_plan_t cache);
 
-// Returns the stable diagnostic name for a cache temporal policy.
-iree_string_view_t loom_amdgpu_cache_temporal_name(uint8_t temporal);
-
-// Resolves target-specific cache-policy attributes for a selected memory
-// access plan. Absent and dropped policies produce an empty attrs struct.
-loom_amdgpu_memory_cache_policy_resolution_t
-loom_amdgpu_memory_cache_policy_resolve(
+// Resolves visibility requirements and advisory locality before packet
+// selection. A hint alone cannot introduce a coherence obligation.
+loom_amdgpu_memory_cache_plan_t loom_amdgpu_memory_cache_policy_resolve(
     const loom_low_descriptor_set_t* descriptor_set,
-    const loom_amdgpu_memory_access_t* access,
-    loom_amdgpu_memory_cache_policy_attrs_t* out_attrs);
-
-// Returns a stable diagnostic constraint key for the cache policy selected by
-// the memory access.
-iree_string_view_t loom_amdgpu_memory_cache_policy_rejection_key(
-    const loom_low_descriptor_set_t* descriptor_set,
-    const loom_vector_memory_cache_policy_t* policy);
+    const loom_low_source_memory_access_plan_t* source);
 
 // Returns the stable diagnostic constraint key for target-specific
 // memory-access rejection bits.
@@ -373,19 +331,11 @@ iree_status_t loom_amdgpu_record_memory_access_diagnostic(
     const loom_amdgpu_memory_access_t* access,
     loom_low_source_memory_operation_kind_t kind);
 
-// Records optional cache-policy diagnostics for a selected memory access plan.
+// Reports the final cache decision after read visibility has been planned.
 iree_status_t loom_amdgpu_record_memory_cache_policy_diagnostic(
-    loom_target_low_legality_context_t* context, const loom_op_t* op,
-    const loom_low_descriptor_set_t* descriptor_set,
-    const loom_amdgpu_memory_access_t* access,
-    loom_amdgpu_memory_cache_policy_resolution_t resolution,
-    const loom_amdgpu_memory_cache_policy_attrs_t* cache_attrs);
-
-// Records optional cache-policy diagnostics for a rejected memory access plan.
-iree_status_t loom_amdgpu_record_memory_cache_policy_rejection_diagnostic(
-    loom_target_low_legality_context_t* context, const loom_op_t* op,
-    const loom_low_descriptor_set_t* descriptor_set,
-    const loom_amdgpu_memory_access_t* access);
+    loom_low_lower_context_t* context, const loom_op_t* op,
+    const loom_low_source_memory_access_plan_t* source,
+    loom_amdgpu_memory_cache_plan_t cache);
 
 // Selects and retains an exact-sized AMDGPU source memory-load packet plan.
 iree_status_t loom_amdgpu_select_memory_load_plan(

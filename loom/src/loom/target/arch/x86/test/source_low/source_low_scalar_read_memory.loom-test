@@ -172,3 +172,19 @@ low.func.def target<x86.scalar.core> abi(object_function) @volatile_cannot_move(
   %result = add.gpr32 %16, %loaded
   return %result
 }
+
+// ====
+
+// RUN: with-checks compile-report target=x86:scalar source-to-low,low-dce
+
+// The fused add retains the load's policy even without a standalone load.
+func.def @add_hinted_rhs(%input: buffer, %accumulator: i32) -> (i32) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<8xi32>
+  %loaded = view.load %source[3] {cache_scope = device, cache_temporal = non_temporal} : view<8xi32> -> i32
+  %result = scalar.addi %accumulator, %loaded : i32
+  func.return %result : i32
+}
+
+// ----
+CHECK: COMPILE-REPORT: source_low[*] function=add_hinted_rhs source_op=view.load selection=rule plan_key=native_memory_integer_add_i32_rhs *cache_policy=device/non_temporal cache_effect=unsupported*

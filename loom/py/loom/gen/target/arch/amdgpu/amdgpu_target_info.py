@@ -619,19 +619,18 @@ def _descriptor_ref_expr(descriptor_key: str) -> str:
     return "LOOM_AMDGPU_DESCRIPTOR_REF_" + _c_ident(descriptor_key.removeprefix(prefix))
 
 
-def _ordinal_bit_expr(owner: str, values: Sequence[str], vocabulary: Sequence[str]) -> str:
-    if not values:
-        raise ValueError(f"{owner} must have at least one accepted value")
-    missing = tuple(value for value in values if value not in vocabulary)
-    if missing:
-        raise ValueError(f"{owner} references unknown values: {', '.join(missing)}")
+def _cache_temporal_bits(owner: str, temporals: Sequence[str]) -> int:
+    if not temporals:
+        raise ValueError(f"{owner} must have at least one temporal hint")
     bits = 0
-    for value in values:
-        ordinal = vocabulary.index(value)
-        if ordinal >= 32:
-            raise ValueError(f"{owner} value '{value}' has ordinal {ordinal}, expected 0..31")
-        bits |= 1 << ordinal
-    return f"UINT32_C(0x{bits:08x})"
+    for temporal in temporals:
+        if temporal not in AMDGPU_CACHE_TEMPORAL_KEYWORDS:
+            raise ValueError(f"{owner} references unknown temporal '{temporal}'")
+        bit = 1 << AMDGPU_CACHE_TEMPORAL_KEYWORDS.index(temporal)
+        if bit > 0xFFFF or bits & bit:
+            raise ValueError(f"{owner} needs a unique 16-bit mask entry for '{temporal}'")
+        bits |= bit
+    return bits
 
 
 def _memory_cache_policy_attr_flags_expr(owner: str, attrs: Sequence[str]) -> str:
@@ -650,6 +649,8 @@ def _validate_memory_cache_policy_encoding_infos(
     expected_encodings = set(AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODINGS)
     row_encodings = {row.encoding for row in rows}
     expected_row_encodings = expected_encodings - {"none"}
+    if len(rows) != len(row_encodings):
+        raise ValueError("duplicate AMDGPU memory cache-policy encoding row")
     if row_encodings != expected_row_encodings:
         missing = sorted(expected_row_encodings - row_encodings)
         extra = sorted(row_encodings - expected_row_encodings)
@@ -664,8 +665,14 @@ def _validate_memory_cache_policy_encoding_infos(
     for row in rows:
         owner = f"AMDGPU memory cache-policy encoding '{row.encoding}'"
         _vector_memory_cache_policy_encoding_expr(row.encoding)
-        _ordinal_bit_expr(owner, row.cache_scopes, AMDGPU_CACHE_SCOPE_KEYWORDS)
-        _ordinal_bit_expr(owner, row.cache_temporals, AMDGPU_CACHE_TEMPORAL_KEYWORDS)
+        if not row.temporals_by_scope:
+            raise ValueError(f"{owner} must support at least one scope")
+        scopes: set[str] = set()
+        for scope, temporals in row.temporals_by_scope:
+            if scope not in AMDGPU_CACHE_SCOPE_KEYWORDS or scope in scopes:
+                raise ValueError(f"{owner} has unknown or repeated scope '{scope}'")
+            scopes.add(scope)
+            _cache_temporal_bits(owner, temporals)
         _memory_cache_policy_attr_flags_expr(owner, row.attrs)
         if row.selected_key in selected_keys:
             raise ValueError(f"{owner} has duplicate selected key '{row.selected_key}'")
@@ -727,17 +734,16 @@ def _memory_cache_policy_encoding_info_initializer(
     row: AmdgpuVectorMemoryCachePolicyEncodingInfo,
 ) -> str:
     owner = f"AMDGPU memory cache-policy encoding '{row.encoding}'"
-    scope_bits = _ordinal_bit_expr(owner, row.cache_scopes, AMDGPU_CACHE_SCOPE_KEYWORDS)
-    temporal_bits = _ordinal_bit_expr(owner, row.cache_temporals, AMDGPU_CACHE_TEMPORAL_KEYWORDS)
+    masks = [f"        [LOOM_CACHE_SCOPE_{_c_ident(scope)}] = UINT16_C(0x{_cache_temporal_bits(owner, temporals):04x})," for scope, temporals in row.temporals_by_scope]
     attr_flags = _memory_cache_policy_attr_flags_expr(owner, row.attrs)
     return "\n".join(
         [
-            "{",
-            f"    .encoding = {_vector_memory_cache_policy_encoding_expr(row.encoding)},",
+            f"[{_vector_memory_cache_policy_encoding_expr(row.encoding)} - 1] = {{",
             f'    .encoding_key = IREE_SVL("{row.encoding}"),',
             f'    .selected_key = IREE_SVL("{row.selected_key}"),',
-            f"    .scope_bits = {scope_bits},",
-            f"    .temporal_bits = {temporal_bits},",
+            "    .temporal_bits = {",
+            *masks,
+            "    },",
             f"    .attr_flags = {attr_flags},",
             "},",
         ]

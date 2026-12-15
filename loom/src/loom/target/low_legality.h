@@ -306,16 +306,6 @@ iree_status_t loom_target_low_legality_record_memory_access(
     uint32_t element_bytes, uint32_t vector_lanes,
     uint32_t dynamic_stride_bytes, uint32_t vector_lane_stride_bytes);
 
-// Emits ERR_BACKEND_040 for a source memory cache-policy decision.
-iree_status_t loom_target_low_legality_record_memory_cache_policy(
-    loom_target_low_legality_context_t* context, const loom_op_t* op,
-    iree_string_view_t memory_space, iree_string_view_t operation_kind,
-    iree_string_view_t cache_scope, iree_string_view_t cache_temporal,
-    iree_string_view_t decision_key, iree_string_view_t decision,
-    iree_string_view_t encoding_key, bool scope_attr_present,
-    int64_t scope_attr, bool th_attr_present, int64_t th_attr,
-    bool nt_attr_present, int64_t nt_attr);
-
 // Emits ERR_BACKEND_041 for a source memory prefetch decision.
 iree_status_t loom_target_low_legality_record_memory_prefetch(
     loom_target_low_legality_context_t* context, const loom_op_t* op,

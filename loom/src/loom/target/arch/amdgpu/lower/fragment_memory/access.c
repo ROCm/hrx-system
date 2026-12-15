@@ -101,13 +101,15 @@ static iree_status_t loom_amdgpu_record_fragment_memory_packet(
 }
 
 static iree_status_t loom_amdgpu_make_fragment_memory_attrs(
-    loom_low_lower_context_t* context, loom_named_attr_t* attrs,
-    iree_host_size_t attr_capacity, int64_t immediate_offset,
-    iree_host_size_t* out_attr_count) {
+    loom_low_lower_context_t* context, loom_amdgpu_memory_cache_plan_t cache,
+    loom_named_attr_t* attrs, iree_host_size_t attr_capacity,
+    int64_t immediate_offset, iree_host_size_t* out_attr_count) {
   *out_attr_count = 0;
-  return loom_amdgpu_append_i64_attr(context, IREE_SV("offset"),
-                                     immediate_offset, attrs, attr_capacity,
-                                     out_attr_count);
+  IREE_RETURN_IF_ERROR(
+      loom_amdgpu_append_i64_attr(context, IREE_SV("offset"), immediate_offset,
+                                  attrs, attr_capacity, out_attr_count));
+  return loom_amdgpu_append_memory_cache_attrs(context, cache, attrs,
+                                               attr_capacity, out_attr_count);
 }
 
 static iree_status_t loom_amdgpu_emit_fragment_load_packet_with_descriptor(
@@ -121,11 +123,11 @@ static iree_status_t loom_amdgpu_emit_fragment_load_packet_with_descriptor(
     loom_value_id_t low_resource, loom_value_id_t low_soffset,
     loom_value_id_t* out_low_packet) {
   *out_low_packet = LOOM_VALUE_ID_INVALID;
-  loom_named_attr_t attrs[1] = {0};
+  loom_named_attr_t attrs[4] = {0};
   iree_host_size_t attr_count = 0;
   IREE_RETURN_IF_ERROR(loom_amdgpu_make_fragment_memory_attrs(
-      context, attrs, IREE_ARRAYSIZE(attrs), address->immediate_offset,
-      &attr_count));
+      context, plan->cache, attrs, IREE_ARRAYSIZE(attrs),
+      address->immediate_offset, &attr_count));
 
   loom_low_lower_resolved_descriptor_t descriptor = {0};
   IREE_RETURN_IF_ERROR(
@@ -222,11 +224,11 @@ iree_status_t loom_amdgpu_emit_fragment_store_packet(
     const loom_amdgpu_fragment_memory_address_t* address,
     loom_value_id_t low_payload_register, loom_value_id_t low_resource,
     loom_value_id_t low_soffset) {
-  loom_named_attr_t attrs[1] = {0};
+  loom_named_attr_t attrs[4] = {0};
   iree_host_size_t attr_count = 0;
   IREE_RETURN_IF_ERROR(loom_amdgpu_make_fragment_memory_attrs(
-      context, attrs, IREE_ARRAYSIZE(attrs), address->immediate_offset,
-      &attr_count));
+      context, plan->cache, attrs, IREE_ARRAYSIZE(attrs),
+      address->immediate_offset, &attr_count));
 
   loom_low_lower_resolved_descriptor_t descriptor = {0};
   IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref(

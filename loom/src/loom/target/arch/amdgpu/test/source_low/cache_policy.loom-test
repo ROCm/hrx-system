@@ -54,3 +54,144 @@ low.kernel.def target<amdgpu.rdna4.core> abi_layout({constant_count = 0, direct_
   global_store_b32_saddr %12, %loaded, %output_view
   return
 }
+
+// ====
+
+// TH=3 encodes writeback at device scope and bypass at system
+// scope. TH=7 still requests writeback in the far cache.
+kernel.def @cache_store_scope() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%output: buffer) {
+  %base = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %rows = buffer.view %output[%base] : buffer -> view<32x4xi32>
+  %value = scalar.constant 42 : i32
+  // REMARK@+1: BACKEND/040 "dropped cache policy 'system/writeback'" "decision 'memory_cache_policy.unsupported'"
+  view.store %value, %rows[%lane, 0] {cache_scope = system, cache_temporal = writeback} : i32, view<32x4xi32>
+  // REMARK@+1: BACKEND/040 "selected cache policy 'system/bypass'" "scope_attr present true value 3" "th_attr present true value 3"
+  view.store %value, %rows[%lane, 1] {cache_scope = system, cache_temporal = bypass} : i32, view<32x4xi32>
+  // REMARK@+1: BACKEND/040 "selected cache policy 'device/writeback'" "scope_attr present true value 2" "th_attr present true value 3"
+  view.store %value, %rows[%lane, 2] {cache_scope = device, cache_temporal = writeback} : i32, view<32x4xi32>
+  // REMARK@+1: BACKEND/040 "selected cache policy 'system/non_temporal_writeback'" "scope_attr present true value 3" "th_attr present true value 7"
+  view.store %value, %rows[%lane, 3] {cache_scope = system, cache_temporal = non_temporal_writeback} : i32, view<32x4xi32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna4.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 1, resource_count = 1, resource_offsets = [0], resource_parameter_indices = [0], uses_kernarg_segment_ptr = true}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @cache_store_scope() asm {
+  %lane = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %rows = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %18 = v_mov_b32 42
+  %19 = v_lshlrev_b32_src0_inline %lane, 4
+  global_store_b32_saddr %19, %18, %rows
+  global_store_b32_saddr %19, %18, %rows {offset = 4, scope = 3, th = 3}
+  global_store_b32_saddr %19, %18, %rows {offset = 8, scope = 2, th = 3}
+  global_store_b32_saddr %19, %18, %rows {offset = 12, scope = 3, th = 7}
+  return
+}
+
+// ====
+
+kernel.def @cache_hints_after_acquire() {
+  %unit = index.constant 1 : index
+  %width = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %lane = kernel.workitem.id<x> : index
+  %base = index.constant 0 : offset
+  %values = buffer.view %input[%base] : buffer -> view<64xi32>
+  %result = buffer.view %output[%base] : buffer -> view<64xi32>
+  // REMARK@+1: BACKEND/040 "overridden cache policy 'device/non_temporal'" "decision 'memory_cache_policy.coherence'"
+  %ready = view.atomic.load %values[0] {cache_scope = device, cache_temporal = non_temporal, ordering = acquire, scope = device} : view<64xi32> -> i32
+  // REMARK@+1: BACKEND/040 "overridden cache policy 'device/non_temporal'" "decision 'memory_cache_policy.coherence'"
+  %value = view.load %values[%lane] {cache_scope = device, cache_temporal = non_temporal} : view<64xi32> -> i32
+  %sum = scalar.addi %ready, %value : i32
+  // REMARK@+1: BACKEND/040 "selected cache policy 'device/non_temporal'" "th_attr present true value 1"
+  view.store %sum, %result[%lane] {cache_scope = device, cache_temporal = non_temporal} : i32, view<64xi32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna4.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(64, 1, 1) workgroup_count(1, 1, 1) @cache_hints_after_acquire() asm {
+  %lane = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %values = resource<hal_binding> {extent = 256, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %result = resource<hal_binding> {extent = 256, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %14 = v_mov_b32 0
+  %ready = global_load_b32_saddr<atomic> %14, %values {scope = 2}
+  s_wait_loadcnt {loadcnt = 0}
+  %16 = v_lshlrev_b32_src0_inline %lane, 2
+  %value = global_load_b32_saddr %16, %values {scope = 2}
+  %sum = v_add_u32 %ready, %value
+  global_store_b32_saddr %16, %sum, %result {scope = 2, th = 1}
+  return
+}
+
+// ====
+
+kernel.def @fragment_cache_hint() {
+  %unit = index.constant 1 : index
+  %workgroup_size = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%workgroup_size, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %buffer_base = index.constant 0 : offset
+  %m = index.constant 16 : index
+  %n = index.constant 16 : index
+  %input_view = buffer.view %input[%buffer_base] : buffer -> view<16x16xbf16>
+  %output_view = buffer.view %output[%buffer_base] : buffer -> view<16x16xbf16>
+  // REMARK@+1: BACKEND/040 "selected cache policy 'device/non_temporal'" "th_attr present true value 1"
+  %packed = vector.fragment.load<result> %input_view[0, 0] shape [%m, %n] {cache_scope = device, cache_temporal = non_temporal} : view<16x16xbf16> -> vector<8xbf16>
+  %wide = vector.extf %packed : vector<8xbf16> to vector<8xf32>
+  // REMARK@+1: BACKEND/040 "selected cache policy 'device/non_temporal'" "th_attr present true value 1"
+  vector.fragment.store<result> %wide, %output_view[0, 0] shape [%m, %n] {cache_scope = device, cache_temporal = non_temporal} : vector<8xf32>, view<16x16xbf16>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna4.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @fragment_cache_hint() asm {
+  %11 = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %input_view = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %output_view = resource<hal_binding> {extent = 512, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %14 = v_and_b32_src0_inline %11, 15
+  %15 = v_lshlrev_b32_src0_inline %14, 1
+  %16 = v_lshrrev_b32_src0_inline %11, 4
+  %17 = v_lshl_add_u32_shift_imm %16, %15, 8
+  %18 = global_load_d16_b16_saddr %17, %input_view {scope = 2, th = 1}
+  %19 = v_bfe_u32_offset_0_width_inline_low16 %18
+  %20 = global_load_d16_b16_saddr %17, %input_view {offset = 32, scope = 2, th = 1}
+  %21 = v_bfe_u32_offset_0_width_inline_low16 %20
+  %22 = v_lshlrev_b32_src0_inline %21, 16
+  %23 = v_or_b32 %19, %22
+  %24 = global_load_d16_b16_saddr %17, %input_view {offset = 64, scope = 2, th = 1}
+  %25 = v_bfe_u32_offset_0_width_inline_low16 %24
+  %26 = global_load_d16_b16_saddr %17, %input_view {offset = 96, scope = 2, th = 1}
+  %27 = v_bfe_u32_offset_0_width_inline_low16 %26
+  %28 = v_lshlrev_b32_src0_inline %27, 16
+  %29 = v_or_b32 %25, %28
+  %30 = global_load_d16_b16_saddr %17, %input_view {offset = 128, scope = 2, th = 1}
+  %31 = v_bfe_u32_offset_0_width_inline_low16 %30
+  %32 = global_load_d16_b16_saddr %17, %input_view {offset = 160, scope = 2, th = 1}
+  %33 = v_bfe_u32_offset_0_width_inline_low16 %32
+  %34 = v_lshlrev_b32_src0_inline %33, 16
+  %35 = v_or_b32 %31, %34
+  %36 = global_load_d16_b16_saddr %17, %input_view {offset = 192, scope = 2, th = 1}
+  %37 = v_bfe_u32_offset_0_width_inline_low16 %36
+  %38 = global_load_d16_b16_saddr %17, %input_view {offset = 224, scope = 2, th = 1}
+  %39 = v_bfe_u32_offset_0_width_inline_low16 %38
+  %40 = v_lshlrev_b32_src0_inline %39, 16
+  %41 = v_or_b32 %37, %40
+  global_store_short_saddr %17, %23, %output_view {scope = 2, th = 1}
+  %45 = v_lshrrev_b32_src0_inline %23, 16
+  global_store_short_saddr %17, %45, %output_view {offset = 32, scope = 2, th = 1}
+  global_store_short_saddr %17, %29, %output_view {offset = 64, scope = 2, th = 1}
+  %48 = v_lshrrev_b32_src0_inline %29, 16
+  global_store_short_saddr %17, %48, %output_view {offset = 96, scope = 2, th = 1}
+  global_store_short_saddr %17, %35, %output_view {offset = 128, scope = 2, th = 1}
+  %51 = v_lshrrev_b32_src0_inline %35, 16
+  global_store_short_saddr %17, %51, %output_view {offset = 160, scope = 2, th = 1}
+  global_store_short_saddr %17, %41, %output_view {offset = 192, scope = 2, th = 1}
+  %54 = v_lshrrev_b32_src0_inline %41, 16
+  global_store_short_saddr %17, %54, %output_view {offset = 224, scope = 2, th = 1}
+  return
+}

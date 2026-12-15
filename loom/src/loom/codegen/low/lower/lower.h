@@ -35,6 +35,7 @@
 #include "loom/error/emitter.h"
 #include "loom/error/parameter.h"
 #include "loom/ir/ir.h"
+#include "loom/ops/cache.h"
 #include "loom/ops/low/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/signature_flags.h"
@@ -622,6 +623,8 @@ typedef struct loom_low_lower_report_row_t {
   iree_string_view_t descriptor_semantic_tag;
   // Number of low operations emitted for this source operation.
   uint32_t emitted_low_op_count;
+  // Explicit locality request and the effect of this selection.
+  loom_cache_policy_resolution_t cache_policy;
   // Exact source execution count plus one, or zero when unknown.
   uint64_t execution_count_plus_one;
 } loom_low_lower_report_row_t;
@@ -921,6 +924,8 @@ typedef struct loom_low_lower_plan_report_t {
   loom_scalar_type_t native_transition_source_type;
   // Destination scalar type for |native_transition_facts| when present.
   loom_scalar_type_t native_transition_destination_type;
+  // Explicit locality request and the effect of this selection.
+  loom_cache_policy_resolution_t cache_policy;
 } loom_low_lower_plan_report_t;
 
 typedef iree_status_t (*loom_low_lower_describe_plan_fn_t)(

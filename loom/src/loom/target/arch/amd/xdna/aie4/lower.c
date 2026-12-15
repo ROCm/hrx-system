@@ -6,6 +6,7 @@
 
 #include "loom/target/arch/amd/xdna/aie4/lower.h"
 
+#include "loom/codegen/low/source_memory_plan.h"
 #include "loom/ops/low/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/ops.h"
@@ -380,7 +381,10 @@ static iree_status_t loom_aie4_describe_plan(
     loom_low_lower_plan_report_t* out_report) {
   if (plan.id == LOOM_AIE4_PLAN_VECTOR_TRANSFER) {
     *out_report = (loom_low_lower_plan_report_t){
-        .plan_key = IREE_SV("memory.vector.cursor")};
+        .plan_key = IREE_SV("memory.vector.cursor"),
+        .cache_policy =
+            loom_low_source_memory_unencoded_cache_policy(plan.target_data),
+    };
     return iree_ok_status();
   }
   if (plan.id == LOOM_AIE4_PLAN_INTERLEAVE) {

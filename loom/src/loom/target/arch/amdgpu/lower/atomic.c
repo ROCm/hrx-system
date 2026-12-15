@@ -1124,6 +1124,12 @@ iree_status_t loom_amdgpu_select_atomic_plan(
   }
   IREE_RETURN_IF_ERROR(
       loom_amdgpu_atomic_resolve_selection(context, &selection, out_plan));
+  // RMW cache controls belong to the atomic operation and its return mode.
+  const loom_amdgpu_memory_cache_plan_t cache = {
+      .action = LOOM_AMDGPU_MEMORY_CACHE_DROPPED,
+  };
+  IREE_RETURN_IF_ERROR(loom_amdgpu_record_memory_cache_policy_diagnostic(
+      context, source_op, &out_plan->source, cache));
   IREE_RETURN_IF_ERROR(loom_amdgpu_plan_atomic_constant_payloads(
       context, &atomic_source, &out_plan->constant_payloads));
   if (out_plan->source.memory_space == LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL &&
@@ -1510,18 +1516,6 @@ iree_status_t loom_amdgpu_low_legality_verify_atomic(
       alloca_layout, &atomic_source, &selection, &source_diagnostic,
       &memory_diagnostic, &diagnostic);
   if (selected) {
-    // Atomic coherence takes priority over advisory locality hints.
-    if (iree_any_bit_set(loom_target_low_legality_diagnostic_flags(context),
-                         LOOM_TARGET_LOW_LEGALITY_DIAGNOSTIC_MEMORY_ACCESS) &&
-        loom_amdgpu_memory_cache_policy_is_present(
-            &selection.source.cache_policy)) {
-      const loom_amdgpu_memory_access_t access =
-          loom_amdgpu_memory_access_from_source(&selection.source);
-      return loom_amdgpu_record_memory_cache_policy_diagnostic(
-          context, op, loom_target_low_legality_descriptor_set(context),
-          &access, LOOM_AMDGPU_MEMORY_CACHE_POLICY_RESOLUTION_DROPPED,
-          /*cache_attrs=*/NULL);
-    }
     return iree_ok_status();
   }
 

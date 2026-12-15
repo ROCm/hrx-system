@@ -553,12 +553,6 @@ loom_low_lower_rule_source_memory_rejection_reason(
       (static_byte_offset & source_memory->static_byte_offset_mask) != 0) {
     return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_STATIC_OFFSET;
   }
-  if (!iree_any_bit_set(source_memory->flags,
-                        LOOM_LOW_LOWER_SOURCE_MEMORY_FLAG_CACHE_POLICY_ANY) &&
-      access->cache_policy.build_flags !=
-          source_memory->cache_policy_build_flags) {
-    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_CACHE_POLICY;
-  }
   if (iree_any_bit_set(
           source_memory->flags,
           LOOM_LOW_LOWER_SOURCE_MEMORY_FLAG_PRESERVE_SOURCE_INDEX) &&

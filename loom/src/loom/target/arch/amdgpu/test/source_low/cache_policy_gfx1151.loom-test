@@ -54,3 +54,50 @@ low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 0, direc
   global_store_b32_saddr %12, %loaded, %output_view
   return
 }
+
+// ====
+
+kernel.def @uniform_cache_hints_keep_scalar_loads() {
+  %unit = index.constant 1 : index
+  %width = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %lane = kernel.workitem.id<x> : index
+  %base = index.constant 0 : offset
+  %aligned = buffer.assume.alignment %input {minimum_alignment = 64} : buffer
+  %tiles = buffer.view %aligned[%base] : buffer -> view<64x4xi32>
+  %values = buffer.view %aligned[%base] : buffer -> view<256xi32>
+  %result = buffer.view %output[%base] : buffer -> view<64x5xi32>
+  // REMARK@+1: BACKEND/040 "dropped cache policy 'device/regular_non_temporal'" "decision 'memory_cache_policy.unsupported'"
+  %tile = vector.load %tiles[0, 0] {cache_scope = device, cache_temporal = regular_non_temporal} : view<64x4xi32> -> vector<4xi32>
+  // REMARK@+1: BACKEND/040 "defaulted cache policy 'device/regular'" "decision 'memory_cache_policy.default'"
+  %value = view.load %values[4] {cache_scope = device, cache_temporal = regular} : view<256xi32> -> i32
+  vector.store %tile, %result[%lane, 0] : vector<4xi32>, view<64x5xi32>
+  view.store %value, %result[%lane, 4] : i32, view<64x5xi32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(64, 1, 1) workgroup_count(1, 1, 1) @uniform_cache_hints_keep_scalar_loads() asm {
+  %lane = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %tiles = resource<hal_binding> {extent = 1024, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %result = resource<hal_binding> {extent = 1280, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %22 = s_mov_b32 0
+  %tile = s_load_dwordx4 %tiles, %22
+  %value = s_load_dword %tiles, %22 {offset = 16}
+  %26 = slice %tile[0] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %27 = v_mov_b32_copy %26
+  %28 = slice %tile[1] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %29 = v_mov_b32_copy %28
+  %30 = slice %tile[2] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %31 = v_mov_b32_copy %30
+  %32 = slice %tile[3] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %33 = v_mov_b32_copy %32
+  %34 = concat(%27, %29, %31, %33) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  %35 = v_mov_b32 20
+  %36 = v_mul_lo_u32 %lane, %35
+  global_store_b128_saddr %36, %34, %result
+  %37 = v_mov_b32_copy %value
+  global_store_b32_saddr %36, %37, %result {offset = 16}
+  return
+}

@@ -84,6 +84,7 @@ MEMORY_CORPUS = loom_corpus_manifest(
         "view/bitcast.loom",
         "view/borrowed_transport.loom",
         "view/boundary_transport.loom",
+        "view/cache_policy.loom",
         "view/nested_selection.loom",
         "view/offset_recurrence.loom",
         "view/rotation.loom",

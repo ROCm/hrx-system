@@ -14,6 +14,7 @@
 #include "loom/codegen/low/lower/execution.h"
 #include "loom/codegen/low/lower/rule_emit.h"
 #include "loom/codegen/low/lower/source_plan.h"
+#include "loom/codegen/low/source_memory_plan.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/util/fact_cfg.h"
@@ -217,6 +218,13 @@ static iree_status_t loom_low_lower_report_prepare_selected_plan(
     row.plan_id = target_plan.id;
   }
   if (rule != NULL) {
+    const loom_low_lower_selected_source_memory_t* memory =
+        loom_low_lower_selected_plan_source_memory(selected_plan);
+    if (memory && !iree_any_bit_set(selected_plan->flags,
+                                    LOOM_LOW_LOWER_SELECTED_PLAN_ELIDED)) {
+      row.cache_policy =
+          loom_low_source_memory_unencoded_cache_policy(&memory->access);
+    }
     row.selection_kind = LOOM_LOW_LOWER_REPORT_SELECTION_RULE;
     row.rule_set_index = selected_plan->selection.rule.rule_set_index;
     row.rule_index = selected_plan->selection.rule.rule_index;
@@ -271,6 +279,7 @@ static iree_status_t loom_low_lower_report_prepare_selected_plan(
                          LOOM_LOW_LOWER_SELECTED_PLAN_ELIDED),
         row.execution_count_plus_one, &plan_report));
     row.plan_key = plan_report.plan_key;
+    row.cache_policy = plan_report.cache_policy;
     if (plan_report.native_contraction_facts != NULL) {
       row.native_contraction_facts = plan_report.native_contraction_facts;
     }

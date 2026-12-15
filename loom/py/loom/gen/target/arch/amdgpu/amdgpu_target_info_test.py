@@ -84,8 +84,25 @@ def test_memory_cache_policy_fragments_are_data_only() -> None:
 
     assert "LOOM_AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX12_NV_SCOPE_TH" in policy_rows
     assert 'IREE_SVL("memory_cache_policy.gfx12_nv_scope_th")' in policy_rows
-    assert "UINT32_C(0x000003ff)" in policy_rows
+    assert "[LOOM_CACHE_SCOPE_SYSTEM] = UINT16_C(0x03e7)" in policy_rows
+    assert "[LOOM_CACHE_SCOPE_DEVICE] = UINT16_C(0x01ff)" in policy_rows
     assert "[LOOM_CACHE_TEMPORAL_BYPASS] = 3" in temporal_th
+
+
+def test_memory_cache_policy_scope_and_temporal_pairs() -> None:
+    data = amdgpu_target_info_data
+    for row in data.AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_INFOS:
+        by_scope = dict(row.temporals_by_scope)
+        for scope in data.AMDGPU_CACHE_SCOPE_KEYWORDS:
+            for temporal in data.AMDGPU_CACHE_TEMPORAL_KEYWORDS:
+                if row.encoding == data.AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX12_NV_SCOPE_TH:
+                    unavailable = {"last_use", "writeback"} if scope == "system" else {"bypass"}
+                    supported = temporal not in unavailable
+                elif row.encoding == data.AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX950_NT_SC0_SC1:
+                    supported = scope == "device" and temporal in ("regular", "non_temporal")
+                else:
+                    supported = scope == "device" and temporal == "regular"
+                assert (temporal in by_scope.get(scope, ())) == supported, (row.encoding, scope, temporal)
 
 
 def test_lds_bank_service_fragment_is_data_only() -> None:

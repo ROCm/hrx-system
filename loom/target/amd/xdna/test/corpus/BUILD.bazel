@@ -60,6 +60,7 @@ loom_corpus_test(
             "memory/packed/transport.loom",
             "memory/storage/load_snapshot.loom",
             "memory/storage/private_reuse.loom",
+            "memory/view/cache_policy.loom",
             "numeric/conversion/bfloat_rounding.loom",
             "numeric/float/clamp.loom",
             "numeric/float/trigonometry_f32.loom",

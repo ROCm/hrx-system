@@ -752,12 +752,6 @@ def test_validate_c_table_shape_rejects_oversized_source_memory_fields() -> None
         ("element_byte_count", 0x100, "element byte count", "uint8_t"),
         ("vector_lane_count", 0x10000, "vector lane count", "uint16_t"),
         ("minimum_alignment", 0x10000, "minimum alignment", "uint16_t"),
-        (
-            "cache_policy_build_flags",
-            0x100,
-            "cache policy build flags",
-            "uint8_t",
-        ),
     ):
         row = LowerSourceMemory(
             constraint=replace(constraint, **{field_name: value}),
@@ -2782,35 +2776,6 @@ def test_source_memory_row_emits_dynamic_byte_stride_any_flag() -> None:
     assert ".dynamic_term_count = 1" in fields
     assert ".dynamic_view_base_term_count = 0" in fields
     assert ".dynamic_byte_stride = " not in "\n".join(fields)
-
-
-def test_source_memory_row_emits_cache_policy_any_flag() -> None:
-    row = LowerSourceMemory(
-        constraint=SourceMemoryConstraint(
-            operation=SourceMemoryOperation.LOAD,
-            memory_spaces=("global",),
-            element_byte_count=4,
-            vector_lane_count=1,
-            vector_lane_byte_stride=4,
-            static_byte_offset=0,
-            cache_policy_build_flags=None,
-        ),
-        rejection_diagnostic_indices=_rejection_diagnostic_indices(
-            3,
-            {SourceMemoryRejectionReason.BYTE_OFFSET_WIDTH: 4},
-        ),
-    )
-
-    fields = source_memory_row(
-        row,
-        shape_index=0,
-        byte_offset_materializer_ordinal=0,
-        address_materializer_ordinal=0,
-        diagnostics_index=0,
-    )
-
-    assert ".flags = LOOM_LOW_LOWER_SOURCE_MEMORY_FLAG_CACHE_POLICY_ANY" in fields
-    assert ".cache_policy_build_flags" not in "\n".join(fields)
 
 
 def test_source_memory_row_emits_compact_address_layout() -> None:

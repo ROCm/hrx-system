@@ -1,0 +1,46 @@
+// RUN: with-checks compile-report target=amdgpu:gfx1151 source-to-low,low-dce
+
+// A split access has one locality decision per source operation.
+kernel.def @copy_tiles() {
+  %groups = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%groups, %groups, %groups) workgroup_size(%width, %groups, %groups) : index
+} launch(%storage: buffer) {
+  %block = buffer.assume.alignment %storage {minimum_alignment = 64} : buffer
+  %origin = index.constant 0 : offset
+  %second = index.constant 4096 : offset
+  %tiles = buffer.view %block[%origin] : buffer -> view<32x32xi32>
+  %result = buffer.view %block[%second] : buffer -> view<32x32xi32>
+  %row = kernel.workitem.id<x> : index
+  %tile = vector.load %tiles[%row, 0] {cache_scope = device, cache_temporal = non_temporal} : view<32x32xi32> -> vector<32xi32>
+  vector.store %tile, %result[%row, 0] {cache_scope = device, cache_temporal = regular} : vector<32xi32>, view<32x32xi32>
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-1: COMPILE-REPORT: source_low[*] function=copy_tiles source_op=vector.load *cache_policy=device/non_temporal cache_effect=unsupported*
+CHECK-COUNT-1: COMPILE-REPORT: source_low[*] function=copy_tiles source_op=vector.store *cache_policy=device/regular cache_effect=default*
+
+// ====
+
+// RUN: with-checks compile-report target=amdgpu:gfx1201 source-to-low,low-dce
+
+kernel.def @cache_hints_after_acquire() {
+  %unit = index.constant 1 : index
+  %width = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %lane = kernel.workitem.id<x> : index
+  %base = index.constant 0 : offset
+  %values = buffer.view %input[%base] : buffer -> view<64xi32>
+  %result = buffer.view %output[%base] : buffer -> view<64xi32>
+  %ready = view.atomic.load %values[0] {cache_scope = device, cache_temporal = non_temporal, ordering = acquire, scope = device} : view<64xi32> -> i32
+  %value = view.load %values[%lane] {cache_scope = device, cache_temporal = non_temporal} : view<64xi32> -> i32
+  %sum = scalar.addi %ready, %value : i32
+  view.store %sum, %result[%lane] {cache_scope = device, cache_temporal = non_temporal} : i32, view<64xi32>
+  kernel.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: source_low[*] function=cache_hints_after_acquire source_op=view.load *cache_policy=device/non_temporal cache_effect=overridden_by_coherence*
+CHECK: COMPILE-REPORT: source_low[*] function=cache_hints_after_acquire source_op=view.store *cache_policy=device/non_temporal cache_effect=encoded*

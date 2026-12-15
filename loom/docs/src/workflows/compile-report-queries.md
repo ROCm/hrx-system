@@ -264,6 +264,59 @@ jq '.source_low.selection_summaries.rows[]? |
     with_entries(select(.value != null))' report.json
 ```
 
+## Inspect cache preferences
+
+A valid [cache preference](../guide/buffers-views-memory.md#describe-reuse-on-individual-accesses)
+can produce different instructions on different targets. Save this kernel as
+`copy.loom`. It copies between two disjoint 512-byte regions of a 64-byte-aligned
+buffer. Only the load carries a preference.
+
+```loom
+kernel.def @copy_tiles() {
+  %groups = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%groups, %groups, %groups) workgroup_size(%width, %groups, %groups) : index
+} launch(%storage: buffer) {
+  %block = buffer.assume.alignment %storage {minimum_alignment = 64} : buffer
+  %origin = index.constant 0 : offset
+  %second = index.constant 512 : offset
+  %tiles = buffer.view %block[%origin] : buffer -> view<32x4xi32>
+  %result = buffer.view %block[%second] : buffer -> view<32x4xi32>
+  %row = kernel.workitem.id<x> : index
+  %tile = vector.load %tiles[%row, 0] {cache_scope = device, cache_temporal = non_temporal} : view<32x4xi32> -> vector<4xi32>
+  vector.store %tile, %result[%row, 0] : vector<4xi32>, view<32x4xi32>
+  kernel.return
+}
+```
+
+Compile for the intended target and inspect the source selections in the
+detailed report.
+
+```sh
+loom-compile copy.loom --target=amdgpu:gfx1151 --format=amdgpu-hsaco \
+  --output=copy.hsaco --compile-report=details --compile-report-output=report.json
+jq '.source_low.rows[]? | select(.cache_policy) | {function, source_op, cache_policy}' report.json
+```
+
+The load reports `scope = device`, `temporal = non_temporal`, and
+`effect = unsupported` on this target. The unhinted store has no
+`cache_policy` field. Each selection carries its decision once, even when
+it emits several memory packets. If an earlier legalization splits the
+operation into narrower accesses, each one has its own selection row.
+
+| `effect` | Meaning |
+| --- | --- |
+| `encoded` | The selected instruction uses explicit cache controls for this preference. |
+| `default` | The ordinary instruction already implements the preference. |
+| `unsupported` | This target and access have no matching encoding for the requested pair. |
+| `overridden_by_coherence` | Required read visibility or write publication took precedence. |
+
+Interpret scope and temporal policy together. On GFX12, a store with temporal
+field 3 requests writeback at device scope but bypass at system scope.
+Loom therefore reports `system/writeback` as `unsupported` and omits the
+hint. An `encoded` result describes the selected controls. Actual cache
+retention and throughput depend on the workload.
+
 ## Inspect an applied loop pipeline
 
 The source policy rows retain each explicit depth and queue shape. Detail mode

@@ -1397,8 +1397,7 @@ static bool loom_amdgpu_memory_access_try_select_global_smem(
       (candidate.source->memory_space != LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL &&
        candidate.source->memory_space !=
            LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT) ||
-      loom_amdgpu_memory_cache_policy_is_present(
-          &candidate.source->cache_policy) ||
+      candidate.cache.action == LOOM_AMDGPU_MEMORY_CACHE_ENCODED ||
       candidate.source->read_visibility_scope != LOOM_ATOMIC_SCOPE_THREAD ||
       !loom_amdgpu_memory_access_promote_scalar_materializable_terms_to_soffset(
           selection_context->materialization_plan, &candidate) ||

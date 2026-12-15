@@ -6,6 +6,7 @@
 
 #include <stdint.h>
 
+#include "loom/ops/cache.h"
 #include "loom/target/math_policy.h"
 #include "loom/target/reporting/format_json.h"
 #include "loom/target/reporting/format_loop_pipeline.h"
@@ -364,6 +365,22 @@ static iree_status_t loom_target_compile_report_format_source_low_row_json(
   IREE_RETURN_IF_ERROR(
       loom_target_compile_report_json_write_optional_string_field(
           &object, IREE_SV("plan_key"), row->plan_key));
+  if (row->cache_policy.effect) {
+    IREE_RETURN_IF_ERROR(
+        loom_json_object_begin_field(&object, IREE_SV("cache_policy")));
+    loom_json_object_writer_t policy;
+    IREE_RETURN_IF_ERROR(loom_json_object_begin(object.stream, &policy));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+        &policy, IREE_SV("scope"),
+        loom_cache_scope_name(row->cache_policy.scope)));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+        &policy, IREE_SV("temporal"),
+        loom_cache_temporal_name(row->cache_policy.temporal)));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+        &policy, IREE_SV("effect"),
+        loom_cache_policy_effect_name(row->cache_policy.effect)));
+    IREE_RETURN_IF_ERROR(loom_json_object_end(&policy));
+  }
   IREE_RETURN_IF_ERROR(
       loom_target_compile_report_format_native_contraction_json(
           row->native_contraction_facts, &object));
