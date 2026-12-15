@@ -1,10 +1,10 @@
 # loom-serve
 
-`loom-serve` runs source-defined text, image, embedding, decision and speech
-models over HTTP. One process owns its listeners, shared CPU workers and a device group;
-models can be registered, drained and removed independently. Numerical programs
-and parameter files are external inputs. Adding a compatible model package does
-not require rebuilding the server.
+`loom-serve` runs source-defined text, image, embedding, decision, speech, and
+recognition models over HTTP. One process owns its listeners, shared CPU workers,
+and a device group. Models can be registered, drained, and removed independently.
+Model packages supply numerical programs and parameter files at runtime, so
+adding a compatible model requires no server rebuild.
 
 The website owns the [installed-user walkthrough](../../../../docs/src/serving/workflows/serve-models.md),
 [command reference](../../../../docs/src/serving/index.md) and
@@ -105,8 +105,11 @@ HTTP has no built-in authentication. Clients and source packages must be
 trusted; deployment-owned tunnels and isolation supply any required boundary.
 
 `--help` shows serving flags and `--help=all` includes linked runtime controls.
-`--agents_md` describes the model-registration workflow without initializing
-devices. `/metrics`, `/logz` and `/logz/stream` expose counters and telemetry;
+`--agents_md` prints launch and administration instructions you can append to
+your project's `AGENTS.md`. It runs without opening a device. The
+[HTTP profiles](../../../../docs/src/serving/http-profiles.md) cover each service.
+
+`/metrics`, `/logz` and `/logz/stream` expose counters and telemetry;
 slow observers do not retain model resources or backpressure record producers.
 
 `/dashboard/conversation` opens Conversation using the prepared model catalog.
