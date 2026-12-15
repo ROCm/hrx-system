@@ -242,6 +242,8 @@ struct HipApi {
     HRX_RESOLVE_HIP_API(register_variable, HipRegisterVarFn,
                         "__hipRegisterVar");
     HRX_RESOLVE_HIP_API(get_last_error, HipGetLastErrorFn, "hipGetLastError");
+    HRX_RESOLVE_HIP_API(ext_get_last_error, HipGetLastErrorFn,
+                        "hipExtGetLastError");
     HRX_RESOLVE_HIP_API(peek_at_last_error, HipPeekAtLastErrorFn,
                         "hipPeekAtLastError");
     HRX_RESOLVE_HIP_API(malloc, HipMallocFn, "hipMalloc");
@@ -365,7 +367,7 @@ struct HipApi {
            get_symbol_size && memcpy_to_symbol && memcpy_to_symbol_async &&
            memcpy_from_symbol && memcpy_from_symbol_async &&
            get_func_by_symbol && register_fat_binary && unregister_fat_binary &&
-           register_function && register_managed_variable;
+           register_function && register_managed_variable && ext_get_last_error;
   }
 
   HipInitFn init = nullptr;
@@ -383,6 +385,8 @@ struct HipApi {
       nullptr;
   HipRegisterVarFn register_variable = nullptr;
   HipGetLastErrorFn get_last_error = nullptr;
+  // Reports the most recent command result independently of the sticky error.
+  HipGetLastErrorFn ext_get_last_error = nullptr;
   HipPeekAtLastErrorFn peek_at_last_error = nullptr;
   HipMallocFn malloc = nullptr;
   HipFreeFn free = nullptr;
@@ -446,6 +450,7 @@ void ExpectPublishedError(const HipApi& api, const char* operation_name,
   SCOPED_TRACE(operation_name);
   EXPECT_EQ(hipSuccess, api.get_last_error());
   EXPECT_EQ(expected_error, operation());
+  EXPECT_EQ(expected_error, api.ext_get_last_error());
   EXPECT_EQ(expected_error, api.peek_at_last_error());
   EXPECT_EQ(expected_error, api.get_last_error());
   EXPECT_EQ(hipSuccess, api.peek_at_last_error());
@@ -610,7 +615,11 @@ TEST_F(HipModuleLibraryExecutionTest,
   ASSERT_GT(block_size, 0);
   EXPECT_LE(block_size, attributes.maxThreadsPerBlock);
 
+  EXPECT_EQ(hipErrorInvalidDeviceFunction,
+            api_.get_func_by_symbol(&function, unreachable));
   ASSERT_EQ(hipSuccess, api_.get_func_by_symbol(&function, host_function));
+  EXPECT_EQ(hipSuccess, api_.ext_get_last_error());
+  EXPECT_EQ(hipErrorInvalidDeviceFunction, api_.get_last_error());
   hipDeviceptr_t output = nullptr;
   ASSERT_EQ(hipSuccess, api_.malloc(&output, sizeof(uint32_t)));
   uint32_t index = 1;
@@ -674,7 +683,11 @@ TEST_F(HipModuleLibraryExecutionTest, EnumeratesOnlyBackedModuleFunctions) {
                                      /*option_count=*/0, /*options=*/nullptr,
                                      /*option_values=*/nullptr));
   unsigned int count = 0;
+  EXPECT_EQ(hipErrorInvalidValue,
+            api_.module_get_function_count(nullptr, module));
   ASSERT_EQ(hipSuccess, api_.module_get_function_count(&count, module));
+  EXPECT_EQ(hipSuccess, api_.ext_get_last_error());
+  EXPECT_EQ(hipErrorInvalidValue, api_.get_last_error());
   EXPECT_EQ(4u, count);
   hipFunction_t function = nullptr;
   ASSERT_EQ(hipSuccess, api_.module_get_function(
@@ -1103,6 +1116,68 @@ TEST_F(HipModuleLibraryExecutionTest,
     EXPECT_EQ(hipSuccess, api_.library_unload(selected_library));
     ASSERT_EQ(hipSuccess, api_.set_device(device_));
   }
+}
+
+TEST_F(HipModuleLibraryExecutionTest, LaunchErrorsSurviveSuccessfulRetries) {
+  hipModule_t module = nullptr;
+  ASSERT_EQ(hipSuccess,
+            api_.module_load_data_ex(&module, executable_image_.file->data, 0,
+                                     nullptr, nullptr));
+  hipFunction_t function = nullptr;
+  ASSERT_EQ(hipSuccess,
+            api_.module_get_function(&function, module, "hrx_store_output"));
+  hipDeviceptr_t output = nullptr;
+  const uint32_t initial = 0;
+  ASSERT_EQ(hipSuccess, api_.malloc(&output, sizeof(initial)));
+  ASSERT_EQ(hipSuccess, api_.memcpy(output, &initial, sizeof(initial),
+                                    hipMemcpyHostToDevice));
+  const auto expect_output = [&](uint32_t expected) {
+    ASSERT_EQ(hipSuccess, api_.device_synchronize());
+    uint32_t observed = 0;
+    ASSERT_EQ(hipSuccess, api_.memcpy(&observed, output, sizeof(observed),
+                                      hipMemcpyDeviceToHost));
+    EXPECT_EQ(expected, observed);
+  };
+  uint32_t value = 17;
+  void* arguments[] = {&output, &value};
+
+  // Supplying both argument forms must fail before the store can execute.
+  void* extra[] = {HIP_LAUNCH_PARAM_END};
+  const auto launch_module = [&](void** packed) {
+    return api_.module_launch_kernel(function, 1, 1, 1, 1, 1, 1, 0, nullptr,
+                                     arguments, packed);
+  };
+  ExpectPublishedError(api_, "conflicting kernel arguments",
+                       hipErrorInvalidValue,
+                       [&] { return launch_module(extra); });
+  expect_output(initial);
+  EXPECT_EQ(hipErrorInvalidValue, launch_module(extra));
+  ASSERT_EQ(hipSuccess, launch_module(nullptr));
+  EXPECT_EQ(hipSuccess, api_.ext_get_last_error());
+  EXPECT_EQ(hipErrorInvalidValue, api_.get_last_error());
+  expect_output(value);
+
+  const dim3 one = {1, 1, 1};
+  for (const char* name : {"hipLaunchKernel", "hipLaunchKernel_spt"}) {
+    SCOPED_TRACE(name);
+    const auto launch =
+        ResolveHipSymbol<decltype(&hipLaunchKernel)>(library_, name);
+    ASSERT_NE(nullptr, launch);
+    ExpectPublishedError(
+        api_, "null function", hipErrorInvalidDeviceFunction,
+        [&] { return launch(nullptr, one, one, nullptr, 0, nullptr); });
+    // A compiler-generated stub discards the launch result. A later valid
+    // launch updates the command result but must leave the failure observable.
+    (void)launch(function, {0, 1, 1}, one, arguments, 0, nullptr);
+    ++value;
+    ASSERT_EQ(hipSuccess, launch(function, one, one, arguments, 0, nullptr));
+    EXPECT_EQ(hipSuccess, api_.ext_get_last_error());
+    EXPECT_EQ(hipErrorInvalidConfiguration, api_.get_last_error());
+    EXPECT_EQ(hipSuccess, api_.get_last_error());
+    expect_output(value);
+  }
+  EXPECT_EQ(hipSuccess, api_.free(output));
+  EXPECT_EQ(hipSuccess, api_.module_unload(module));
 }
 
 TEST_F(HipModuleLibraryExecutionTest, DirectAndCapturedKernargBaseAlignment) {

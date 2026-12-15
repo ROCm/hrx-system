@@ -14412,7 +14412,7 @@ HIPAPI hipError_t hipModuleGetFunctionCount(unsigned int* count,
   }
   *count = (unsigned int)function_count;
   iree_hal_streaming_module_release(stream_module);
-  return hipSuccess;
+  HIP_RETURN_ERROR(hipSuccess);
 }
 
 HIPAPI hipError_t hipGetFuncBySymbol(hipFunction_t* functionPtr,
@@ -14448,7 +14448,7 @@ HIPAPI hipError_t hipGetFuncBySymbol(hipFunction_t* functionPtr,
   // domain for the same compiler registration.
   *functionPtr = (hipFunction_t)symbolPtr;
   iree_hal_streaming_module_release(module);
-  return hipSuccess;
+  HIP_RETURN_ERROR(hipSuccess);
 }
 
 //===----------------------------------------------------------------------===//
@@ -15147,8 +15147,9 @@ HIPAPI hipError_t hipLaunchKernel(const void* function_address, dim3 numBlocks,
                                   dim3 dimBlocks, void** args,
                                   size_t sharedMemBytes, hipStream_t stream) {
   HIP_API_BEGIN();
-  return iree_hip_launch_kernel(function_address, numBlocks, dimBlocks, args,
-                                sharedMemBytes, stream, NULL, NULL);
+  HIP_RETURN_ERROR(iree_hip_launch_kernel(function_address, numBlocks,
+                                          dimBlocks, args, sharedMemBytes,
+                                          stream, NULL, NULL));
 }
 
 // Enqueues one matching registered kernel launch on each participating device.
@@ -15646,11 +15647,11 @@ HIPAPI hipError_t hipModuleLaunchKernel(
     unsigned int blockDimZ, unsigned int sharedMemBytes, hipStream_t stream,
     void** kernelParams, void** extra) {
   HIP_API_BEGIN();
-  return iree_hip_module_launch_kernel(
+  HIP_RETURN_ERROR(iree_hip_module_launch_kernel(
       f, gridDimX, gridDimY, gridDimZ, blockDimX, blockDimY, blockDimZ,
       sharedMemBytes, stream, kernelParams, extra, NULL, NULL,
       /*exact_workitem_count=*/NULL, /*validation_block_dim=*/NULL,
-      IREE_HAL_STREAMING_DISPATCH_FLAG_NONE);
+      IREE_HAL_STREAMING_DISPATCH_FLAG_NONE));
 }
 
 // Launches a kernel function with specified dimensions and parameters.
