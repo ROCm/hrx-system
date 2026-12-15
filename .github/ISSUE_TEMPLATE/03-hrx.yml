@@ -1,0 +1,31 @@
+name: HRX and HIP
+description: Problems in applications using libhrx or the HIP bindings, including launches, streams, and memory.
+title: "[HRX] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please focus on one problem and share only public code and data.
+        [Report security vulnerabilities privately.](https://github.com/ROCm/hrx-system/blob/main/SECURITY.md)
+  - type: textarea
+    id: report
+    attributes:
+      label: What happened?
+      description: >-
+        Share the call sequence, expected result, and first error or wrong result.
+        For launches, include the kernel and how you pass arguments.
+        For timings, where did you start and stop the clock?
+      placeholder: |
+        The kernel returns the right values on its own. After another launch on the same
+        stream it reads the wrong arguments. Here's the sequence that triggers it.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: >-
+        Which HRX version or commit did you use? Include the backend, exact
+        CPU/GPU/NPU models, OS version and kernel or build number, and driver
+        name and version where relevant.

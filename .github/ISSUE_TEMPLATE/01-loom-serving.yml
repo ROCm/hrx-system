@@ -1,0 +1,32 @@
+name: Loom serving and model loading
+description: Startup failures, model packages, unexpected responses, hangs, or slow requests in loom-serve.
+title: "[Loom] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please focus on one problem and leave out private prompts and credentials.
+        For a crash, the first error you already have is enough.
+        [Report security vulnerabilities privately.](https://github.com/ROCm/hrx-system/blob/main/SECURITY.md)
+  - type: textarea
+    id: report
+    attributes:
+      label: What happened?
+      description: >-
+        What did you expect, and what did you see? Share the launch command,
+        model package link and revision, and a sample request or first error.
+        Mention any request ordering or overlap that matters.
+      placeholder: |
+        A short request and a long one both hang when they overlap with draft_depth set to 1.
+        The same pair finishes with draft_depth set to 0.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: >-
+        Which `hrx-loom` version or commit ran the server? Include the backend,
+        exact CPU/GPU/NPU models, OS version and kernel or build number, and
+        driver name and version where relevant.

@@ -1,0 +1,24 @@
+name: Feature suggestion
+description: Describe something you want to build or a workload the project could support better.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If you know the area, start the title with a tag like `[Loom]`, `[HRX]`, or `[HAL]`.
+        If [an existing issue](https://github.com/ROCm/hrx-system/issues?q=is%3Aissue)
+        covers the same need, your example is welcome there.
+        [How we use suggestions and prototypes](https://github.com/ROCm/hrx-system/blob/main/CONTRIBUTING.md#issues-pull-requests-and-credit)
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: >-
+        Where do you get stuck today? What would a good result look like for your
+        application? If you've tried a workaround or built a prototype, share
+        what you learned or link to your fork.
+      placeholder: |
+        My client needs to show tokens per second. Counting streamed chunks gives the
+        wrong rate when one chunk contains several tokens.
+    validations:
+      required: true

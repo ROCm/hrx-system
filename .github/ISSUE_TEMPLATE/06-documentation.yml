@@ -1,0 +1,20 @@
+name: Documentation
+description: Flag a missing step, a confusing explanation, or an example that no longer works.
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If you know the area, start the title with a tag like `[Loom]`, `[HRX]`, or `[HAL]`.
+  - type: textarea
+    id: passage
+    attributes:
+      label: What was missing or unclear?
+      description: >-
+        Link the page or quote the passage and tell us what you were trying to
+        do. If you found a missing step or a correction, please share it.
+      placeholder: |
+        The model settings table lists 2 as a valid value for continuation_epochs.
+        I only learned at startup that it also requires a nonzero draft_depth.
+    validations:
+      required: true
