@@ -6,6 +6,8 @@
 
 #include "loom/serve/service/text/http.h"
 
+#include <string.h>
+
 #include "loom/serve/http/json_error.h"
 #include "loom/serve/service/text/completion.h"
 #include "loom/serve/service/text/sequence.h"
@@ -23,15 +25,6 @@ static iree_status_t loom_serve_text_http_quote(iree_string_builder_t* output,
 static const iree_string_pair_t loom_serve_text_http_no_cache[] = {
     {.key = IREE_SVL("Cache-Control"), .value = IREE_SVL("no-cache")},
 };
-
-static loom_serve_http_response_head_t loom_serve_text_http_event_head(void) {
-  return (loom_serve_http_response_head_t){
-      .status = LOOM_SERVE_HTTP_STATUS_OK,
-      .content_type = IREE_SV("text/event-stream"),
-      .fields = {IREE_ARRAYSIZE(loom_serve_text_http_no_cache),
-                 loom_serve_text_http_no_cache},
-  };
-}
 
 static loom_serve_http_response_head_t loom_serve_text_http_json_head(
     loom_serve_http_status_t status) {
@@ -132,6 +125,14 @@ iree_status_t loom_serve_text_http_unavailable(loom_serve_http_claim_t* claim,
       iree_string_builder_view(&error), &delivered);
 }
 
+// A stage describes its contents. Only the owner knows whether a previous
+// publication committed the response to an event stream.
+typedef enum loom_serve_text_http_stage_e {
+  LOOM_SERVE_TEXT_HTTP_STAGE_JSON = 0,
+  LOOM_SERVE_TEXT_HTTP_STAGE_EVENTS,
+  LOOM_SERVE_TEXT_HTTP_STAGE_ERROR,
+} loom_serve_text_http_stage_t;
+
 typedef struct loom_serve_text_http_consumer_t {
   // Typed output dispatch for the service's ownership of this receipt.
   loom_serve_text_sink_t base;
@@ -143,13 +144,50 @@ typedef struct loom_serve_text_http_consumer_t {
   loom_serve_http_stream_t* stream;
   // Immutable output protocol selected from the accepted request route.
   loom_serve_text_protocol_t protocol;
-  // True when published packets end on SSE event boundaries.
-  bool event_stream;
-  // Finite response status selected before its one consuming publication.
-  loom_serve_http_status_t response_status;
+  // Encoding of the staged packet, replaced with JSON on translation failure.
+  loom_serve_text_http_stage_t stage;
   // CPU-written stage, published only after its finite borrower retires.
   iree_string_builder_t packet;
 } loom_serve_text_http_consumer_t;
+
+static loom_serve_http_response_head_t loom_serve_text_http_initial_head(
+    loom_serve_text_http_stage_t stage) {
+  if (stage == LOOM_SERVE_TEXT_HTTP_STAGE_EVENTS) {
+    return (loom_serve_http_response_head_t){
+        .status = LOOM_SERVE_HTTP_STATUS_OK,
+        .content_type = IREE_SV("text/event-stream"),
+        .fields = {IREE_ARRAYSIZE(loom_serve_text_http_no_cache),
+                   loom_serve_text_http_no_cache},
+    };
+  }
+  return loom_serve_text_http_json_head(
+      stage == LOOM_SERVE_TEXT_HTTP_STAGE_ERROR
+          ? LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR
+          : LOOM_SERVE_HTTP_STATUS_OK);
+}
+
+static const iree_string_view_t loom_serve_text_http_error_prefix =
+    IREE_SVL("data: ");
+static const iree_string_view_t loom_serve_text_http_error_suffix =
+    IREE_SVL("\n\ndata: [DONE]\n\n");
+
+static iree_host_size_t loom_serve_text_http_error_event_size(
+    iree_host_size_t json_size) {
+  return loom_serve_text_http_error_prefix.size + json_size +
+         loom_serve_text_http_error_suffix.size;
+}
+
+// Frame directly in transport storage. A blocked submission leaves the JSON
+// intact for the next credit check and publication.
+static void loom_serve_text_http_write_error_event(void* self,
+                                                   iree_byte_span_t target) {
+  const iree_string_view_t json = iree_string_builder_view(self);
+  const iree_string_view_t prefix = loom_serve_text_http_error_prefix;
+  const iree_string_view_t suffix = loom_serve_text_http_error_suffix;
+  memcpy(target.data, prefix.data, prefix.size);
+  memcpy(target.data + prefix.size, json.data, json.size);
+  memcpy(target.data + prefix.size + json.size, suffix.data, suffix.size);
+}
 
 static bool loom_serve_text_http_open(const loom_serve_text_sink_t* base) {
   const loom_serve_text_http_consumer_t* consumer =
@@ -168,19 +206,22 @@ static bool loom_serve_text_http_blocked(const loom_serve_text_sink_t* base) {
     return false;
   }
   if (consumer->stream) {
-    return !loom_serve_http_stream_can_send(consumer->stream, packet_length);
+    const iree_host_size_t length =
+        consumer->stage == LOOM_SERVE_TEXT_HTTP_STAGE_ERROR
+            ? loom_serve_text_http_error_event_size(packet_length)
+            : packet_length;
+    return !loom_serve_http_stream_can_send(consumer->stream, length);
   }
   if (!consumer->claim) {
     return true;
   }
   const loom_serve_http_response_head_t head =
-      consumer->event_stream
-          ? loom_serve_text_http_event_head()
-          : loom_serve_text_http_json_head(consumer->response_status);
-  return consumer->event_stream ? !loom_serve_http_claim_can_start_stream(
-                                      consumer->claim, &head, packet_length)
-                                : !loom_serve_http_claim_can_reply(
-                                      consumer->claim, &head, packet_length);
+      loom_serve_text_http_initial_head(consumer->stage);
+  return consumer->stage == LOOM_SERVE_TEXT_HTTP_STAGE_EVENTS
+             ? !loom_serve_http_claim_can_start_stream(consumer->claim, &head,
+                                                       packet_length)
+             : !loom_serve_http_claim_can_reply(consumer->claim, &head,
+                                                packet_length);
 }
 
 static iree_status_t loom_serve_text_http_begin(
@@ -189,7 +230,7 @@ static iree_status_t loom_serve_text_http_begin(
       (loom_serve_text_http_consumer_t*)base;
   IREE_RETURN_IF_ERROR(iree_string_builder_reserve(&consumer->packet, 16384));
   if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM)) {
-    consumer->event_stream = true;
+    consumer->stage = LOOM_SERVE_TEXT_HTTP_STAGE_EVENTS;
     if (consumer->protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION) {
       return iree_ok_status();
     }
@@ -275,35 +316,12 @@ static iree_status_t loom_serve_text_http_complete(
 }
 
 static iree_status_t loom_serve_text_http_stage_error(
-    loom_serve_text_sink_t* base, loom_serve_text_request_flags_t flags,
-    const iree_status_t failure) {
+    loom_serve_text_sink_t* base, const iree_status_t failure) {
   loom_serve_text_http_consumer_t* consumer =
       (loom_serve_text_http_consumer_t*)base;
-  iree_string_builder_reset(&consumer->packet);
-  const bool streaming =
-      iree_any_bit_set(flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM);
-  consumer->response_status = LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
-  if (!streaming) {
-    return loom_serve_text_http_error(failure, IREE_SV("loom_output_error"),
-                                      &consumer->packet);
-  }
-  iree_string_builder_t error;
-  iree_string_builder_initialize(consumer->host_allocator, &error);
-  iree_status_t status =
-      loom_serve_text_http_error(failure, IREE_SV("loom_output_error"), &error);
-  if (iree_status_is_ok(status)) {
-    status = iree_string_builder_append_cstring(&consumer->packet, "data: ");
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_string_builder_append_string(
-        &consumer->packet, iree_string_builder_view(&error));
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_string_builder_append_cstring(&consumer->packet,
-                                                "\n\ndata: [DONE]\n\n");
-  }
-  iree_string_builder_deinitialize(&error);
-  return status;
+  consumer->stage = LOOM_SERVE_TEXT_HTTP_STAGE_ERROR;
+  return loom_serve_text_http_error(failure, IREE_SV("loom_output_error"),
+                                    &consumer->packet);
 }
 
 static iree_status_t loom_serve_text_http_begin_sequence(
@@ -312,7 +330,7 @@ static iree_status_t loom_serve_text_http_begin_sequence(
   loom_serve_text_http_consumer_t* consumer =
       (loom_serve_text_http_consumer_t*)base;
   IREE_RETURN_IF_ERROR(iree_string_builder_reserve(&consumer->packet, 16384));
-  consumer->event_stream = true;
+  consumer->stage = LOOM_SERVE_TEXT_HTTP_STAGE_EVENTS;
   return iree_string_builder_append_format(
       &consumer->packet,
       "event: attached\ndata: {\"session\":\"%.*s\",\"position\":%zu}\n\n",
@@ -340,15 +358,22 @@ static iree_status_t loom_serve_text_http_publish(
   }
 
   const loom_serve_http_packet_t body =
-      loom_serve_http_packet_from_bytes(packet);
+      consumer->stream && consumer->stage == LOOM_SERVE_TEXT_HTTP_STAGE_ERROR
+          ? (loom_serve_http_packet_t){
+                .generated_length =
+                    loom_serve_text_http_error_event_size(packet.size),
+                .write = loom_serve_text_http_write_error_event,
+                .write_self = &consumer->packet,
+            }
+          : loom_serve_http_packet_from_bytes(packet);
   loom_serve_transport_delivery_t delivery =
       LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED;
   iree_status_t status = iree_ok_status();
   if (consumer->stream) {
     status = loom_serve_http_stream_send(consumer->stream, &body, &delivery);
-  } else if (consumer->event_stream) {
+  } else if (consumer->stage == LOOM_SERVE_TEXT_HTTP_STAGE_EVENTS) {
     const loom_serve_http_response_head_t head =
-        loom_serve_text_http_event_head();
+        loom_serve_text_http_initial_head(consumer->stage);
     loom_serve_http_stream_t* stream = NULL;
     status = loom_serve_http_claim_start_event_stream(
         consumer->claim, &head, &body, &stream, &delivery);
@@ -359,7 +384,7 @@ static iree_status_t loom_serve_text_http_publish(
     }
   } else {
     const loom_serve_http_response_head_t head =
-        loom_serve_text_http_json_head(consumer->response_status);
+        loom_serve_text_http_initial_head(consumer->stage);
     bool delivered = false;
     loom_serve_http_claim_t* claim = consumer->claim;
     consumer->claim = NULL;
@@ -530,8 +555,6 @@ iree_status_t loom_serve_text_http_sink_allocate(
       .host_allocator = host_allocator,
       .claim = claim,
       .protocol = protocol,
-      .event_stream = protocol == LOOM_SERVE_TEXT_PROTOCOL_SEQUENCE,
-      .response_status = LOOM_SERVE_HTTP_STATUS_OK,
   };
   iree_string_builder_initialize(host_allocator, &consumer->packet);
   consumer->base.vtable = protocol == LOOM_SERVE_TEXT_PROTOCOL_SEQUENCE

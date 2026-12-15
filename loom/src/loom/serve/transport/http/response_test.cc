@@ -11,6 +11,7 @@
 
 #include "iree/async/proactor.h"
 #include "iree/async/proactor_platform.h"
+#include "iree/async/semaphore.h"
 #include "iree/net/carrier/loopback/carrier.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -236,12 +237,12 @@ class HttpResponseTest : public ::testing::Test {
     server_pool_ = nullptr;
   }
 
-  void SendRequest(const std::string& body = {}) {
-    request_ = "POST /response HTTP/1.1\r\nHost: local\r\nContent-Length: " +
-               std::to_string(body.size()) + "\r\n\r\n" + body;
+  iree_status_t SubmitRequest(iree_string_view_t prefix,
+                              iree_async_span_list_t data) {
     const iree_net_send_params_t params = {
         .generated_prefix = iree_net_send_prefix_from_bytes(
-            iree_make_const_byte_span(request_.data(), request_.size())),
+            iree_make_const_byte_span(prefix.data, prefix.size)),
+        .data = data,
         .completion_callback =
             {
                 [](void* self, iree_status_t status, iree_host_size_t) {
@@ -253,12 +254,40 @@ class HttpResponseTest : public ::testing::Test {
                 this,
             },
     };
-    IREE_ASSERT_OK(iree_net_carrier_send(client_, &params));
+    return iree_net_carrier_send(client_, &params);
+  }
+
+  void SendRequest(const std::string& body = {}) {
+    request_ = "POST /response HTTP/1.1\r\nHost: local\r\nContent-Length: " +
+               std::to_string(body.size()) + "\r\n\r\n" + body;
+    IREE_ASSERT_OK(
+        SubmitRequest(iree_make_string_view(request_.data(), request_.size()),
+                      iree_async_span_list_empty()));
     IREE_ASSERT_OK(iree_net_carrier_shutdown(client_));
     while (!send_complete_) {
       PollClient();
     }
     ASSERT_EQ(send_status_, IREE_STATUS_OK);
+  }
+
+  // Separate receives let HTTP send 100 before parsing the chunk. Only the
+  // completed request or parser rejection can wake the server while the
+  // client holds the interim response unpolled.
+  void SendWithContinue(const std::string& chunks) {
+    request_ = chunks;
+    auto span = iree_async_span_from_ptr(request_.data(), request_.size());
+    auto* notification = loom_serve_http_server_notification(server_);
+    const auto ticket = iree_notification_prepare_wait(notification);
+    iree_status_t status = SubmitRequest(
+        IREE_SV("POST /response HTTP/1.1\r\nHost: local\r\n"
+                "Expect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n"),
+        iree_async_span_list_make(&span, 1));
+    if (!iree_status_is_ok(status)) {
+      iree_notification_cancel_wait(notification);
+      IREE_ASSERT_OK(status);
+    }
+    iree_notification_commit_wait(notification, ticket, IREE_DURATION_ZERO,
+                                  IREE_TIME_INFINITE_FUTURE);
   }
 
   loom_serve_http_claim_t* Take() {
@@ -462,6 +491,80 @@ TEST_F(HttpResponseAdmissionTest, LocalResourceFailureIsNotBackpressure) {
   EXPECT_FALSE(delivered);
   EXPECT_EQ(carrier_.query_count, 1);
   EXPECT_EQ(carrier_.send_count, 1);
+}
+
+TEST_F(HttpResponseTest, ContinueReturnsTheOnlySlotBeforeHandoff) {
+  Initialize(/*max_send_operations=*/1);
+  ASSERT_NO_FATAL_FAILURE(SendWithContinue("1\r\nx\r\n0\r\n\r\n"));
+  ASSERT_EQ(loom_serve_http_server_take_request(server_), nullptr);
+  while (response_.empty() && !departed_) {
+    PollClient();
+  }
+  ASSERT_FALSE(departed_);
+  auto* claim = Take();
+  const loom_serve_http_response_head_t head = {
+      .status = LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+  };
+  const auto body = loom_serve_http_packet_from_bytes(IREE_SV("error"));
+  bool delivered = false;
+  IREE_ASSERT_OK(loom_serve_http_claim_reply(claim, &head, &body, &delivered));
+  EXPECT_TRUE(delivered);
+  EXPECT_EQ(FinishResponse(),
+            "HTTP/1.1 100 Continue\r\n\r\n"
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 5\r\n"
+            "Connection: close\r\n\r\nerror");
+}
+
+TEST_F(HttpResponseTest, ContinueLeavesSpareCreditUsableImmediately) {
+  Initialize(/*max_send_operations=*/2);
+  ASSERT_NO_FATAL_FAILURE(SendWithContinue("0\r\n\r\n"));
+  auto* claim = loom_serve_http_server_take_request(server_);
+  ASSERT_NE(claim, nullptr);
+  const loom_serve_http_response_head_t head = {
+      .status = LOOM_SERVE_HTTP_STATUS_OK,
+  };
+  const auto body = loom_serve_http_packet_from_bytes(IREE_SV("ok"));
+  bool delivered = false;
+  IREE_ASSERT_OK(loom_serve_http_claim_reply(claim, &head, &body, &delivered));
+  EXPECT_TRUE(delivered);
+  EXPECT_EQ(
+      FinishResponse(),
+      "HTTP/1.1 100 Continue\r\n\r\n"
+      "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+}
+
+TEST_F(HttpResponseTest, ParserRejectionFollowsContinueWithoutAClaim) {
+  Initialize(/*max_send_operations=*/1);
+  ASSERT_NO_FATAL_FAILURE(SendWithContinue("invalid\r\n"));
+  EXPECT_EQ(loom_serve_http_server_take_request(server_), nullptr);
+  EXPECT_TRUE(loom_serve_http_server_has_pending_responses(server_));
+  loom_serve_http_server_request_stop(server_);
+  const auto response = FinishResponse();
+  EXPECT_EQ(response.find("HTTP/1.1 100 Continue\r\n\r\n"
+                          "HTTP/1.1 400 Bad Request\r\n"),
+            0u)
+      << response;
+  EXPECT_NE(response.find(R"("type":"http_request_error")"), std::string::npos);
+}
+
+TEST_F(HttpResponseTest, FailedContinueRetiresWithoutHandingOffTheRequest) {
+  Initialize(/*max_send_operations=*/1);
+  ASSERT_NO_FATAL_FAILURE(SendWithContinue("0\r\n\r\n"));
+  auto* capacity = loom_serve_http_server_capacity_semaphore(server_);
+  const uint64_t initial = iree_async_semaphore_query(capacity);
+  DeactivateClient();
+  auto* notification = loom_serve_http_server_notification(server_);
+  for (;;) {
+    const auto ticket = iree_notification_prepare_wait(notification);
+    auto* claim = loom_serve_http_server_take_request(server_);
+    if (claim || iree_async_semaphore_query(capacity) != initial) {
+      iree_notification_cancel_wait(notification);
+      ASSERT_EQ(claim, nullptr);
+      break;
+    }
+    iree_notification_commit_wait(notification, ticket, IREE_DURATION_ZERO,
+                                  IREE_TIME_INFINITE_FUTURE);
+  }
 }
 
 TEST_F(HttpResponseTest, StructuredFinalReplyOwnsExactFraming) {

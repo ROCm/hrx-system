@@ -231,8 +231,9 @@ bool loom_serve_http_server_try_accept(loom_serve_http_server_t* server,
                                        uint64_t* out_wait_value);
 
 // Collects retired connections, advances half-closed response detection, and
-// claims one complete request. Taking a request always establishes pending
-// response ownership; no application opt-in is required.
+// claims one complete request. A 100 Continue occupying the last send slot
+// defers only that connection until completion wakes the owner. Taking a
+// request always establishes pending response ownership.
 loom_serve_http_claim_t* loom_serve_http_server_take_request(
     loom_serve_http_server_t* server);
 
