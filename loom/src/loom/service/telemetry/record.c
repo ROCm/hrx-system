@@ -15,25 +15,6 @@ const char* loom_service_telemetry_outcome_name(
   return outcomes[outcome];
 }
 
-void loom_service_telemetry_count_outcome(
-    loom_service_telemetry_counters_t* counters,
-    loom_service_telemetry_outcome_t outcome) {
-  switch (outcome) {
-    case LOOM_SERVICE_TELEMETRY_COMPLETED:
-      ++counters->completed;
-      break;
-    case LOOM_SERVICE_TELEMETRY_REJECTED:
-      ++counters->rejected;
-      break;
-    case LOOM_SERVICE_TELEMETRY_CANCELLED:
-      ++counters->cancelled;
-      break;
-    case LOOM_SERVICE_TELEMETRY_FAILED:
-      ++counters->failed;
-      break;
-  }
-}
-
 static void loom_service_telemetry_diagnostic_append(
     loom_service_telemetry_diagnostic_t* diagnostic, iree_string_view_t text) {
   const iree_host_size_t available =

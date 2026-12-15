@@ -9,8 +9,6 @@
 #include <string.h>
 
 #include "loom/serve/service/text/session.h"
-#include "loom/serve/service/text/telemetry.h"
-#include "loom/service/telemetry/record.h"
 
 struct loom_serve_text_checkpoint_control_t {
   // Allocator owning this receipt and its trailing identifier bytes.
@@ -66,30 +64,34 @@ static bool loom_serve_text_checkpoint_control_open(void* self) {
 }
 
 static void loom_serve_text_checkpoint_control_retire(
-    void* self, loom_service_telemetry_outcome_t outcome,
-    const iree_status_t status, loom_serve_text_telemetry_t* telemetry,
-    const loom_serve_text_receipt_t* receipt) {
-  loom_serve_text_checkpoint_control_t* control = self;
-  loom_serve_text_telemetry_end(telemetry, *receipt, outcome, 0, status);
-  control->status = iree_status_clone(status);
+    loom_serve_text_checkpoint_control_t* control, iree_status_t status) {
+  control->status = status;
   control->service_open = false;
   loom_serve_text_checkpoint_control_release(control);
 }
 
-static void loom_serve_text_checkpoint_control_end(
-    void* self, const loom_serve_text_checkpoint_request_t* request,
-    const loom_serve_text_checkpoint_result_t* result,
-    const iree_status_t failure, loom_serve_text_telemetry_t* telemetry,
-    const loom_serve_text_receipt_t* receipt, iree_string_builder_t* scratch) {
+static iree_status_t loom_serve_text_checkpoint_control_abort(
+    void* self, const iree_status_t model_failure) {
   loom_serve_text_checkpoint_control_t* control = self;
+  iree_status_t status = iree_status_from_code(IREE_STATUS_CANCELLED);
+  if (control->caller_open && !iree_status_is_ok(model_failure)) {
+    status = iree_status_clone(model_failure);
+  }
+  loom_serve_text_checkpoint_control_retire(control, status);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_serve_text_checkpoint_control_end(
+    void* self, const loom_serve_text_checkpoint_request_t* request,
+    const loom_serve_text_checkpoint_result_t* result, iree_status_t failure,
+    iree_string_builder_t* scratch, bool* out_delivered) {
+  loom_serve_text_checkpoint_control_t* control = self;
+  *out_delivered = control->caller_open;
   if (result) {
     control->result = *result;
   }
-  loom_serve_text_checkpoint_control_retire(
-      self,
-      result ? LOOM_SERVICE_TELEMETRY_COMPLETED
-             : LOOM_SERVICE_TELEMETRY_REJECTED,
-      failure, telemetry, receipt);
+  loom_serve_text_checkpoint_control_retire(control, failure);
+  return iree_ok_status();
 }
 
 iree_status_t loom_serve_text_checkpoint_control_allocate(
@@ -123,7 +125,7 @@ iree_status_t loom_serve_text_checkpoint_control_allocate(
       .self = control,
       .is_open = loom_serve_text_checkpoint_control_open,
       .end = loom_serve_text_checkpoint_control_end,
-      .abort = loom_serve_text_checkpoint_control_retire};
+      .abort = loom_serve_text_checkpoint_control_abort};
   return iree_ok_status();
 }
 

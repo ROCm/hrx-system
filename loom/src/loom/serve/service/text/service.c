@@ -21,12 +21,12 @@
 #include "loom/serve/service/text/checkpoint_http.h"
 #include "loom/serve/service/text/checkpoint_registry.h"
 #include "loom/serve/service/text/checkpoint_request.h"
-#include "loom/serve/service/text/consumer.h"
 #include "loom/serve/service/text/epoch.h"
 #include "loom/serve/service/text/heartbeat.h"
 #include "loom/serve/service/text/http.h"
 #include "loom/serve/service/text/input.h"
 #include "loom/serve/service/text/input_count.h"
+#include "loom/serve/service/text/lifecycle.h"
 #include "loom/serve/service/text/media_projector.h"
 #include "loom/serve/service/text/packing.h"
 #include "loom/serve/service/text/pending_continuation.h"
@@ -39,10 +39,11 @@
 #include "loom/serve/service/text/service_owner.h"
 #include "loom/serve/service/text/session.h"
 #include "loom/serve/service/text/session_cache.h"
-#include "loom/serve/service/text/telemetry.h"
+#include "loom/serve/service/text/sink.h"
 #include "loom/service/execution_reconfiguration.h"
 #include "loom/service/kind.h"
 #include "loom/service/media/image_codecs.h"
+#include "loom/service/outcome.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/service/telemetry/tracing.h"
 
@@ -51,7 +52,7 @@ static iree_status_t loom_serve_text_count_input(void* user_data) {
   return loom_serve_text_input_count_run(
       &service->input_counts, loom_serve_text_model_chat_policy(service->model),
       service->name, service->default_max_tokens,
-      service->scheduling.context_capacity, &service->cpu_rejection);
+      service->scheduling.context_capacity, &service->preparation);
 }
 
 // Ready inference has first use of the owner turn; a query can borrow the
@@ -69,49 +70,41 @@ static bool loom_serve_text_begin_input_count(
   return true;
 }
 
-static void loom_serve_text_request_release(
-    loom_serve_text_service_t* service, loom_serve_text_session_t* session) {
-  service->pool.trim.pending = true;
-  loom_serve_text_session_release_request(session);
-}
-
-static void loom_serve_text_request_cancel(loom_serve_text_service_t* service,
-                                           loom_serve_text_session_t* session) {
-  const iree_status_code_t failure_code =
-      iree_status_code(service->telemetry.failure);
-  const iree_status_code_t request_code =
-      session->request.publication.diagnostic.code
-          ? session->request.publication.diagnostic.code
-          : session->request.diagnostic.code;
-  loom_serve_text_telemetry_request_end(&service->telemetry, session,
-                                        failure_code || request_code
-                                            ? LOOM_SERVICE_TELEMETRY_FAILED
-                                            : LOOM_SERVICE_TELEMETRY_CANCELLED);
-  const loom_serve_text_consumer_t consumer = session->request.consumer;
-  loom_serve_text_chat_completion_deinitialize(&session->completion);
-  if (session->mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
-    // A partially committed append cannot be retried under its old identity.
-    loom_serve_text_telemetry_session_end(&service->telemetry,
-                                          &session->lifetime);
+// After all borrowers retire, settle delivery exactly once. A failed work
+// result survives loss of interest, failure of the replacement, or shutdown.
+static void loom_serve_text_request_end(
+    loom_serve_text_service_t* service, loom_serve_text_session_t* session,
+    loom_service_delivery_result_t delivery) {
+  const bool unavailable = !iree_status_is_ok(service->lifecycle.failure);
+  const loom_service_work_result_t work =
+      unavailable || !iree_status_is_ok(session->request.failure)
+          ? LOOM_SERVICE_WORK_FAILED
+          : LOOM_SERVICE_WORK_COMPLETED;
+  loom_serve_text_lifecycle_request_end(
+      &service->lifecycle, session,
+      loom_service_request_outcome(work, delivery));
+  const uint64_t serial = session->lifetime.serial;
+  loom_serve_text_sink_t* sink = session->request.sink;
+  const bool published = delivery == LOOM_SERVICE_DELIVERY_ACCEPTED;
+  if (!published) {
+    loom_serve_text_chat_completion_deinitialize(&session->completion);
+    if (session->mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
+      // A partially committed append cannot be retried under its old identity.
+      loom_serve_text_lifecycle_session_end(&service->lifecycle,
+                                            &session->lifetime);
+    }
   }
-  loom_serve_text_request_release(service, session);
-  consumer.vtable->end(
-      consumer.self, false,
-      failure_code ? service->telemetry.failure
-                   : iree_status_from_code(
-                         request_code ? request_code : IREE_STATUS_CANCELLED));
-}
-
-static void loom_serve_text_request_finish(loom_serve_text_service_t* service,
-                                           loom_serve_text_session_t* session) {
-  loom_serve_text_telemetry_request_end(&service->telemetry, session,
-                                        session->request.diagnostic.code
-                                            ? LOOM_SERVICE_TELEMETRY_FAILED
-                                            : LOOM_SERVICE_TELEMETRY_COMPLETED);
-  const loom_serve_text_consumer_t consumer = session->request.consumer;
-  const iree_status_code_t code = session->request.diagnostic.code;
-  loom_serve_text_request_release(service, session);
-  consumer.vtable->end(consumer.self, true, iree_status_from_code(code));
+  service->pool.trim.pending = true;
+  iree_status_t status = loom_serve_text_session_release_request(session);
+  if (unavailable) {
+    status = loom_serve_text_sink_unavailable(sink, status,
+                                              service->lifecycle.failure);
+    if (!iree_status_is_ok(status)) {
+      loom_serve_text_lifecycle_diagnose(&service->lifecycle, serial, status);
+    }
+  } else {
+    loom_serve_text_sink_end(sink, published, status);
+  }
 }
 
 // The admission owner resolves information the checkpoint handler cannot know:
@@ -133,8 +126,8 @@ static iree_status_t loom_serve_text_submit_checkpoint(
     const loom_serve_text_session_cache_entry_t* cached =
         loom_serve_text_session_cache_find(&service->cache, session_name);
     source.cached = cached ? &cached->endpoint : NULL;
-    source.busy = source.session && (source.session->request.consumer.self ||
-                                     source.session->preparing);
+    source.busy = source.session &&
+                  (source.session->request.sink || source.session->preparing);
     for (iree_host_size_t i = 0; i < service->pending.count; ++i) {
       source.busy |= iree_string_view_equal(session_name,
                                             service->pending.values[i]->name);
@@ -146,7 +139,7 @@ static iree_status_t loom_serve_text_submit_checkpoint(
               LOOM_SERVE_TEXT_CHECKPOINT_ACTION_SUSPEND &&
           loom_serve_text_model_memory_statistics(service->model)
                   .reserved_bytes != 0,
-      &service->telemetry, &service->scratch, &service->pool.trim.pending,
+      &service->lifecycle, &service->scratch, &service->pool.trim.pending,
       &service->completion.frontier));
   if (!service->control.checkpoint) {
     return iree_ok_status();
@@ -186,7 +179,7 @@ iree_status_t loom_serve_text_service_try_open(
       service->name, request, service->host_allocator, out_stream,
       &submission));
   const loom_serve_text_receipt_t receipt =
-      loom_serve_text_telemetry_begin(&service->telemetry);
+      loom_serve_text_lifecycle_begin(&service->lifecycle);
   loom_serve_text_pending_push(service, submission,
                                LOOM_SERVE_TEXT_PROTOCOL_CHAT, checkpoint, NULL,
                                receipt);
@@ -212,7 +205,7 @@ iree_status_t loom_serve_text_service_try_open_checkpoint(
   service->control = (loom_serve_text_checkpoint_operation_t){
       .consumer = consumer,
       .request = *loom_serve_text_checkpoint_control_request(*out_control),
-      .receipt = loom_serve_text_telemetry_begin(&service->telemetry)};
+      .receipt = loom_serve_text_lifecycle_begin(&service->lifecycle)};
   return iree_ok_status();
 }
 
@@ -223,8 +216,8 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
   if (iree_string_view_starts_with(request->path,
                                    IREE_SV("/v1/checkpoints/"))) {
     if (service->control.consumer.self) {
-      loom_serve_text_http_reject(
-          &service->telemetry, claim, receipt,
+      loom_serve_text_http_answer_error(
+          &service->lifecycle, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
           LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
           iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                            "model control queue is full"),
@@ -235,9 +228,9 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
     iree_status_t status =
         loom_serve_text_checkpoint_http_parse(request, &input);
     if (!iree_status_is_ok(status)) {
-      loom_serve_text_http_reject(&service->telemetry, claim, receipt,
-                                  LOOM_SERVE_HTTP_STATUS_BAD_REQUEST, status,
-                                  service->host_allocator);
+      loom_serve_text_http_answer_error(
+          &service->lifecycle, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+          LOOM_SERVE_HTTP_STATUS_BAD_REQUEST, status, service->host_allocator);
       return;
     }
     service->control = (loom_serve_text_checkpoint_operation_t){
@@ -263,8 +256,9 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
                : (!input_count && !completion &&
                   !iree_string_view_equal(request->path,
                                           IREE_SV("/v1/chat/completions"))))) {
-    loom_serve_text_http_reject(
-        &service->telemetry, claim, receipt, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
+    loom_serve_text_http_answer_error(
+        &service->lifecycle, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+        LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
         iree_make_status(
             IREE_STATUS_NOT_FOUND,
             "use the model's declared endpoint or /v1/checkpoints/NAME; "
@@ -275,8 +269,8 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
   }
   if (!iree_string_view_equal_case(loom_serve_http_request_media_type(request),
                                    IREE_SV("application/json"))) {
-    loom_serve_text_http_reject(
-        &service->telemetry, claim, receipt,
+    loom_serve_text_http_answer_error(
+        &service->lifecycle, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
         LOOM_SERVE_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE,
         iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                          "Content-Type must be application/json"),
@@ -285,7 +279,7 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
   }
   if (input_count) {
     loom_serve_text_input_count_enqueue(&service->input_counts, claim, receipt,
-                                        &service->telemetry);
+                                        &service->lifecycle);
     loom_serve_text_pending_observe(service);
     return;
   }
@@ -301,9 +295,9 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
               : loom_serve_text_sequence_parse(
                     loom_serve_http_request_body_text(request), &sequence);
     if (!iree_status_is_ok(status)) {
-      loom_serve_text_http_reject(&service->telemetry, claim, receipt,
-                                  LOOM_SERVE_HTTP_STATUS_BAD_REQUEST, status,
-                                  service->host_allocator);
+      loom_serve_text_http_answer_error(
+          &service->lifecycle, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+          LOOM_SERVE_HTTP_STATUS_BAD_REQUEST, status, service->host_allocator);
       return;
     }
     name = iree_make_cstring_view(sequence.handle);
@@ -312,8 +306,9 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
   const bool checkpointed = loom_serve_http_request_lookup_header(
       request, IREE_SV("X-Loom-Checkpoint"), &checkpoint_name);
   if (completion && (named || checkpointed)) {
-    loom_serve_text_http_reject(
-        &service->telemetry, claim, receipt, LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
+    loom_serve_text_http_answer_error(
+        &service->lifecycle, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+        LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
         iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                          "raw completions are stateless; omit X-Loom-Session "
                          "and X-Loom-Checkpoint"),
@@ -321,16 +316,18 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
     return;
   }
   if (checkpointed && !checkpoint_name.size) {
-    loom_serve_text_http_reject(
-        &service->telemetry, claim, receipt, LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
+    loom_serve_text_http_answer_error(
+        &service->lifecycle, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+        LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
         iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                          "X-Loom-Checkpoint requires a nonempty identifier"),
         service->host_allocator);
     return;
   }
   if (encodes && sequence.append && checkpoint_name.size) {
-    loom_serve_text_http_reject(
-        &service->telemetry, claim, receipt, LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
+    loom_serve_text_http_answer_error(
+        &service->lifecycle, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+        LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
         iree_make_status(
             IREE_STATUS_INVALID_ARGUMENT,
             "checkpoint forks create a new sequence; omit session"),
@@ -344,16 +341,17 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
   if (!iree_status_is_ok(status)) {
     const bool missing = iree_status_is_not_found(status);
     const bool conflict = iree_status_is_already_exists(status);
-    loom_serve_text_http_reject(&service->telemetry, claim, receipt,
-                                missing    ? LOOM_SERVE_HTTP_STATUS_NOT_FOUND
-                                : conflict ? LOOM_SERVE_HTTP_STATUS_CONFLICT
-                                           : LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
-                                status, service->host_allocator);
+    loom_serve_text_http_answer_error(
+        &service->lifecycle, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+        missing    ? LOOM_SERVE_HTTP_STATUS_NOT_FOUND
+        : conflict ? LOOM_SERVE_HTTP_STATUS_CONFLICT
+                   : LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
+        status, service->host_allocator);
     return;
   }
   if (service->pending.count == service->pending.capacity) {
-    loom_serve_text_http_reject(
-        &service->telemetry, claim, receipt,
+    loom_serve_text_http_answer_error(
+        &service->lifecycle, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
         LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
         iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                          "pending request queue is full"),
@@ -361,13 +359,13 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
     return;
   }
   loom_serve_text_submission_t submission = {.name = name};
-  status = loom_serve_text_http_consumer_allocate(
-      claim, &service->telemetry, receipt, protocol, service->host_allocator,
-      &submission.consumer);
+  status = loom_serve_text_http_sink_allocate(
+      claim, protocol, service->host_allocator, &submission.sink);
   if (!iree_status_is_ok(status)) {
-    loom_serve_text_http_reject(&service->telemetry, claim, receipt,
-                                LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
-                                status, service->host_allocator);
+    loom_serve_text_http_answer_error(
+        &service->lifecycle, claim, receipt, LOOM_SERVICE_WORK_FAILED,
+        LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE, status,
+        service->host_allocator);
     return;
   }
   submission.body = loom_serve_http_claim_take_body(claim);
@@ -377,56 +375,54 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
 
 // Delivery owns a published slot and a staging slot. An empty stage permits
 // another epoch even while the preceding output is unread. A full stage behind
-// a stalled consumer pauses only that row; cancellation waits for retirement.
-static iree_status_t loom_serve_text_prepare_ready(
-    loom_serve_text_service_t* service, loom_serve_text_session_t* session,
-    bool* out_progress, loom_serve_ready_span_t* out_ready) {
+// a stalled sink pauses only that row; cancellation waits for retirement.
+static void loom_serve_text_prepare_ready(loom_serve_text_service_t* service,
+                                          loom_serve_text_session_t* session,
+                                          bool* out_progress,
+                                          loom_serve_ready_span_t* out_ready) {
   *out_ready = (loom_serve_ready_span_t){0};
-  const loom_serve_text_consumer_t consumer = session->request.consumer;
-  if (!consumer.self) {
-    return iree_ok_status();
+  loom_serve_text_sink_t* sink = session->request.sink;
+  if (!sink) {
+    return;
   }
-  if (session->request.publication.diagnostic.code) {
-    loom_serve_text_request_cancel(service, session);
+  loom_serve_text_publication_t publication =
+      LOOM_SERVE_TEXT_PUBLICATION_CLOSED;
+  if (session->request.phase != LOOM_SERVE_TEXT_REQUEST_DISCARD &&
+      loom_serve_text_sink_is_open(sink)) {
+    iree_status_t status = loom_serve_text_sink_publish(sink, &publication);
+    if (!iree_status_is_ok(status)) {
+      loom_serve_text_session_fail_delivery(session, status);
+    }
+  }
+  if (session->request.phase == LOOM_SERVE_TEXT_REQUEST_DISCARD ||
+      publication == LOOM_SERVE_TEXT_PUBLICATION_CLOSED) {
+    loom_serve_text_request_end(
+        service, session,
+        session->request.phase == LOOM_SERVE_TEXT_REQUEST_DISCARD
+            ? LOOM_SERVICE_DELIVERY_FAILED
+            : LOOM_SERVICE_DELIVERY_WITHDRAWN);
     *out_progress = true;
     loom_serve_text_row_reset_retired(session->row);
-    return iree_ok_status();
+    return;
   }
-  if (!consumer.vtable->is_open(consumer.self)) {
-    loom_serve_text_request_cancel(service, session);
-    *out_progress = true;
-    loom_serve_text_row_reset_retired(session->row);
-    return iree_ok_status();
+  if (publication == LOOM_SERVE_TEXT_PUBLICATION_BLOCKED) {
+    return;
   }
-  bool ready = false;
-  bool progress = false;
-  iree_status_t status =
-      consumer.vtable->publish(consumer.self, &ready, &progress);
-  if (!iree_status_is_ok(status)) {
-    loom_serve_text_telemetry_diagnose(&service->telemetry,
-                                       session->lifetime.serial, status);
-    loom_serve_text_request_cancel(service, session);
-    *out_progress = true;
-    loom_serve_text_row_reset_retired(session->row);
-    return iree_ok_status();
-  }
-  *out_progress |= progress;
-  if (!ready) {
-    return iree_ok_status();
-  }
+  *out_progress |= publication == LOOM_SERVE_TEXT_PUBLICATION_MOVED;
   if (session->request.publication.pending &&
       !session->request.publication.recorded) {
     loom_service_telemetry_latency_publish_output(
-        &service->telemetry.latency, service->telemetry.stream,
+        &service->lifecycle.latency, service->lifecycle.stream,
         session->lifetime.serial,
         session->request.start_time - session->request.queue_duration);
     session->request.publication.recorded = true;
   }
   session->request.publication.pending = false;
-  if (session->request.phase == LOOM_SERVE_TEXT_REQUEST_FINISHING) {
-    loom_serve_text_request_finish(service, session);
+  if (loom_serve_text_request_is_terminal(session->request.phase)) {
+    loom_serve_text_request_end(service, session,
+                                LOOM_SERVICE_DELIVERY_ACCEPTED);
     *out_progress = true;
-    return iree_ok_status();
+    return;
   }
   if (session->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL) {
     *out_ready = (loom_serve_ready_span_t){
@@ -444,7 +440,6 @@ static iree_status_t loom_serve_text_prepare_ready(
     *out_ready = verify ? (loom_serve_ready_span_t){width, width}
                         : (loom_serve_ready_span_t){1, 1};
   }
-  return iree_ok_status();
 }
 
 // The first credited row chooses the phase, including one-token prompt tails.
@@ -544,9 +539,7 @@ static iree_status_t loom_serve_text_submit_epoch(
   *out_submitted = false;
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(
-      z0, loom_runtime_telemetry_stream_identity(service->telemetry.stream)
-              .ordinal);
+  IREE_TRACE(loom_serve_text_lifecycle_trace(&service->lifecycle, z0));
   loom_serve_text_epoch_row_t* rows = service->epoch.planning.rows;
   const iree_host_size_t count = admission->first.span_count;
   loom_serve_text_continuation_t continuation;
@@ -620,8 +613,8 @@ static void loom_serve_text_publish_epoch(loom_serve_text_service_t* service,
     loom_serve_text_scheduling_quantum_observe(
         &service->scheduling_quantum.policy, &observation);
   }
-  loom_serve_text_telemetry_epoch(
-      &service->telemetry, &service->heartbeat,
+  loom_serve_text_lifecycle_epoch(
+      &service->lifecycle, &service->heartbeat,
       service->scheduling.schedule_mode, service->scheduling.packing_mode,
       service->scheduling_quantum.policy.target, publication, &service->epoch,
       service->sessions, completed);
@@ -648,9 +641,7 @@ static iree_status_t loom_serve_text_process_output(void* user_data) {
   loom_serve_text_service_t* service = user_data;
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(
-      z0, loom_runtime_telemetry_stream_identity(service->telemetry.stream)
-              .ordinal);
+  IREE_TRACE(loom_serve_text_lifecycle_trace(&service->lifecycle, z0));
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, service->epoch.start.serial);
   iree_arena_allocator_t arena;
   iree_arena_initialize(loom_runtime_host_block_pool(loom_runtime_device_host(
@@ -663,9 +654,9 @@ static iree_status_t loom_serve_text_process_output(void* user_data) {
     if (session->mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
       const bool final =
           session->request.input.offset == session->request.input.count;
-      const loom_serve_text_consumer_t consumer = session->request.consumer;
-      iree_status_t status = consumer.vtable->append_sequence(
-          consumer.self, iree_make_cstring_view(session->lifetime.name),
+      loom_serve_text_sink_t* sink = session->request.sink;
+      iree_status_t status = loom_serve_text_sink_append_sequence(
+          sink, iree_make_cstring_view(session->lifetime.name),
           service->epoch.positions[i], output->known_count,
           service->epoch.spans[i].token_ids,
           loom_serve_text_capture_snapshot_span(service->capture, i), final);
@@ -676,7 +667,7 @@ static iree_status_t loom_serve_text_process_output(void* user_data) {
         session->request.publication.pending = true;
       }
       if (delivered && final) {
-        session->request.phase = LOOM_SERVE_TEXT_REQUEST_FINISHING;
+        session->request.phase = LOOM_SERVE_TEXT_REQUEST_DRAIN_SUCCESS;
         session->request.finish_reason = "stop";
       }
     } else if (output->output_count) {
@@ -691,20 +682,6 @@ static iree_status_t loom_serve_text_process_output(void* user_data) {
   return iree_ok_status();
 }
 
-static void loom_serve_text_record_request_diagnostic(
-    loom_serve_text_service_t* service, uint64_t request,
-    const loom_service_telemetry_diagnostic_t* diagnostic) {
-  if (!diagnostic->code) {
-    return;
-  }
-  loom_runtime_telemetry_record_t record = {
-      .time_ns = iree_time_now(),
-      .request = request,
-      .event = &LOOM_SERVICE_TELEMETRY_ERROR};
-  memcpy(record.data.words, diagnostic, sizeof(*diagnostic));
-  loom_runtime_telemetry_stream_append(service->telemetry.stream, &record);
-}
-
 static void loom_serve_text_complete_output(
     loom_serve_text_service_t* service) {
   loom_serve_text_capture_snapshot_release(service->capture);
@@ -712,12 +689,7 @@ static void loom_serve_text_complete_output(
   for (iree_host_size_t i = 0; i < service->epoch.count; ++i) {
     loom_serve_text_session_t* session =
         service->sessions[service->epoch.spans[i].row_index];
-    loom_serve_text_record_request_diagnostic(service, session->lifetime.serial,
-                                              &session->request.diagnostic);
-    loom_serve_text_record_request_diagnostic(
-        service, session->lifetime.serial,
-        &session->request.publication.diagnostic);
-    if (session->request.phase == LOOM_SERVE_TEXT_REQUEST_FINISHING) {
+    if (loom_serve_text_request_is_terminal(session->request.phase)) {
       loom_serve_text_row_release_reservation(session->row);
       service->pool.trim.pending = true;
     }
@@ -762,8 +734,7 @@ static iree_status_t loom_serve_text_capture_prefix(
         (session->request.retained_count &&
          !session->request.prefix.restored.entry) ||
         count < service->pool.geometry.block_size ||
-        !session->request.consumer.vtable->is_open(
-            session->request.consumer.self)) {
+        !loom_serve_text_sink_is_open(session->request.sink)) {
       continue;
     }
     // Stable semantic thresholds choose naturally retired frontiers without
@@ -799,9 +770,7 @@ static iree_status_t loom_serve_text_complete_epoch(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(
-      z0, loom_runtime_telemetry_stream_identity(service->telemetry.stream)
-              .ordinal);
+  IREE_TRACE(loom_serve_text_lifecycle_trace(&service->lifecycle, z0));
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, service->epoch.start.serial);
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0,
@@ -841,13 +810,10 @@ static iree_status_t loom_serve_text_complete_epoch(
 }
 
 static iree_status_t loom_serve_text_service_initialize(
-    loom_serve_text_service_t* service, iree_host_size_t initial_count,
-    loom_runtime_telemetry_stream_t* stream) {
+    loom_serve_text_service_t* service, iree_host_size_t initial_count) {
   IREE_RETURN_IF_ERROR(loom_serve_text_epoch_initialize(
       service->scheduling.span_capacity, service->host_allocator,
       &service->epoch));
-  IREE_RETURN_IF_ERROR(loom_serve_text_telemetry_initialize(
-      stream, service->host_allocator, &service->telemetry));
   IREE_RETURN_IF_ERROR(loom_serve_text_input_count_initialize(
       service->pending.capacity, service->host_allocator,
       &service->input_counts));
@@ -861,7 +827,7 @@ static iree_status_t loom_serve_text_service_initialize(
   IREE_RETURN_IF_ERROR(loom_serve_text_prefix_cache_initialize(
       service->prefixes.capacity, service->host_allocator, &service->prefixes));
   IREE_RETURN_IF_ERROR(loom_serve_text_pending_queue_initialize(
-      service->model, &service->telemetry, service->pending.capacity,
+      service->model, &service->lifecycle, service->pending.capacity,
       service->pending.admission.budget, service->host_allocator,
       &service->pending));
   iree_status_t status = iree_ok_status();
@@ -892,28 +858,32 @@ static void loom_serve_text_stop(loom_serve_text_service_t* service,
       loom_serve_text_model_residency(service->model));
   for (iree_host_size_t i = 0; i < service->row_count; ++i) {
     loom_serve_text_session_t* session = service->sessions[i];
-    if (session->request.consumer.self) {
+    if (session->request.sink) {
       // Failed device readiness keeps pins and reserved views until model
       // destruction actually retires accepted work. Normal shutdown is at a
       // completed model boundary and can release unused completion capacity.
       if (terminal_code == IREE_STATUS_OK) {
         loom_serve_text_row_release_reservation(session->row);
       }
-      loom_serve_text_request_cancel(service, session);
+      loom_serve_text_request_end(
+          service, session,
+          session->request.phase == LOOM_SERVE_TEXT_REQUEST_DISCARD
+              ? LOOM_SERVICE_DELIVERY_FAILED
+              : LOOM_SERVICE_DELIVERY_WITHDRAWN);
     }
-    loom_serve_text_telemetry_session_end(&service->telemetry,
+    loom_serve_text_lifecycle_session_end(&service->lifecycle,
                                           &session->lifetime);
   }
   while (service->pending.count) {
     loom_serve_text_pending_cancel(service, 0);
   }
   loom_serve_text_input_count_cancel(&service->input_counts, false, true,
-                                     &service->telemetry);
+                                     &service->lifecycle);
   loom_serve_text_checkpoint_request_abort(&service->control,
-                                           &service->telemetry);
+                                           &service->lifecycle);
   loom_serve_text_checkpoint_registry_reset(&service->checkpoints,
                                             terminal_code);
-  loom_serve_text_session_cache_reset(&service->cache, &service->telemetry,
+  loom_serve_text_session_cache_reset(&service->cache, &service->lifecycle,
                                       terminal_code);
   loom_serve_text_prefix_cache_reset(&service->prefixes, terminal_code);
   service->pool.trim.pending = false;
@@ -938,8 +908,8 @@ void loom_serve_text_service_free(loom_serve_text_service_t* service,
   loom_runtime_residency_set_reclaimer(
       loom_serve_text_model_residency(service->model),
       (loom_runtime_residency_reclaimer_t){0});
-  if (!iree_status_is_ok(service->telemetry.failure)) {
-    terminal_code = iree_status_code(service->telemetry.failure);
+  if (!iree_status_is_ok(service->lifecycle.failure)) {
+    terminal_code = iree_status_code(service->lifecycle.failure);
   }
   loom_serve_text_stop(service, terminal_code);
   loom_serve_text_capture_snapshot_release(service->capture);
@@ -954,7 +924,7 @@ void loom_serve_text_service_free(loom_serve_text_service_t* service,
   iree_allocator_free(host_allocator, service->sessions);
   iree_allocator_free(host_allocator, service->ready);
   loom_runtime_readiness_deinitialize(&service->readiness);
-  iree_status_free(service->cpu_rejection);
+  iree_status_free(service->preparation.status);
   loom_serve_text_tool_calls_deinitialize(&service->tool_calls);
   loom_serve_text_chat_scratch_deinitialize(&service->completion_scratch);
   iree_string_builder_deinitialize(&service->scratch);
@@ -965,7 +935,7 @@ void loom_serve_text_service_free(loom_serve_text_service_t* service,
   loom_serve_text_prefix_cache_deinitialize(&service->prefixes);
   loom_serve_text_epoch_deinitialize(&service->epoch);
   loom_serve_text_heartbeat_deinitialize(&service->heartbeat);
-  loom_serve_text_telemetry_deinitialize(&service->telemetry);
+  loom_serve_text_lifecycle_deinitialize(&service->lifecycle);
   iree_allocator_free_aligned(host_allocator, service);
 }
 
@@ -975,6 +945,16 @@ iree_status_t loom_serve_text_service_allocate(
     loom_runtime_telemetry_stream_t* stream, iree_allocator_t host_allocator,
     loom_serve_text_service_t** out_service) {
   *out_service = NULL;
+  if (options->history_mode == LOOM_SERVE_TEXT_HISTORY_DISABLED) {
+    if (stream || options->heartbeat_interval) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "disabled text history requires a null stream and no heartbeat");
+    }
+  } else if (options->history_mode != LOOM_SERVE_TEXT_HISTORY_DEFAULT) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "unknown text history mode");
+  }
   if (options->row_count != loom_serve_text_model_row_count(model)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "initial service capacity must match its model");
@@ -1087,9 +1067,13 @@ iree_status_t loom_serve_text_service_allocate(
                                          sizeof(*service->ready),
                                          (void**)&service->ready);
   }
+  if (iree_status_is_ok(status) &&
+      options->history_mode == LOOM_SERVE_TEXT_HISTORY_DEFAULT) {
+    status = loom_serve_text_lifecycle_open_history(stream, host_allocator,
+                                                    &service->lifecycle);
+  }
   if (iree_status_is_ok(status)) {
-    status =
-        loom_serve_text_service_initialize(service, options->row_count, stream);
+    status = loom_serve_text_service_initialize(service, options->row_count);
   }
   if (iree_status_is_ok(status)) {
     status = loom_service_execution_reconfiguration_allocate(
@@ -1103,8 +1087,8 @@ iree_status_t loom_serve_text_service_allocate(
             service->reconfiguration),
         &service->scheduling_quantum.policy);
     loom_serve_text_heartbeat_configure(
-        &service->heartbeat, proactor, service->telemetry.stream,
-        &service->telemetry.counters, options->heartbeat_interval);
+        &service->heartbeat, proactor, service->lifecycle.stream,
+        &service->lifecycle.counters, options->heartbeat_interval);
     *out_service = service;
   } else {
     loom_serve_text_service_free(service, iree_status_code(status));
@@ -1167,7 +1151,7 @@ static bool loom_serve_text_is_active(void* self) {
     return true;
   }
   for (iree_host_size_t i = 0; i < service->row_count; ++i) {
-    if (service->sessions[i]->request.consumer.self) {
+    if (service->sessions[i]->request.sink) {
       return true;
     }
   }
@@ -1182,7 +1166,7 @@ static iree_status_t loom_serve_text_advance_work(
   const bool cancelled_counts = loom_serve_text_input_count_cancel(
       &service->input_counts, service->cpu_work == TEXT_CPU_WORK_INPUT_COUNT,
       iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING),
-      &service->telemetry);
+      &service->lifecycle);
   if (cancelled_counts) {
     *out_progress = true;
     loom_serve_text_pending_observe(service);
@@ -1210,12 +1194,12 @@ static iree_status_t loom_serve_text_advance_work(
     }
     const loom_serve_text_cpu_work_t work = service->cpu_work;
     service->cpu_work = TEXT_CPU_WORK_NONE;
-    iree_status_t rejection = service->cpu_rejection;
-    service->cpu_rejection = iree_ok_status();
+    const loom_serve_text_preparation_result_t result = service->preparation;
+    service->preparation = (loom_serve_text_preparation_result_t){0};
     *out_progress = true;
     if (work == TEXT_CPU_WORK_PREPARE) {
-      status = loom_serve_text_complete_preparation(service, flags, status,
-                                                    rejection);
+      status =
+          loom_serve_text_complete_preparation(service, flags, status, result);
       // Rejected/cancelled input leaves no prepared row. Offer already-ready
       // rows an epoch before another CPU borrower can delay their submission.
       yield_preparation = !service->pending.prepared.session;
@@ -1223,11 +1207,9 @@ static iree_status_t loom_serve_text_advance_work(
       status = loom_serve_text_input_count_complete(
           &service->input_counts,
           iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING), status,
-          rejection, &service->telemetry, &service->scratch);
+          result, &service->lifecycle, &service->scratch);
       loom_serve_text_pending_observe(service);
       yield_preparation = true;
-    } else {
-      iree_status_free(rejection);
     }
     IREE_RETURN_IF_ERROR(status);
     if (work == TEXT_CPU_WORK_OUTPUT) {
@@ -1280,7 +1262,7 @@ static iree_status_t loom_serve_text_advance_work(
         loom_serve_text_checkpoint_request_complete(
             &service->control, &service->checkpoints,
             iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING),
-            &service->telemetry, &service->scratch,
+            &service->lifecycle, &service->scratch,
             &service->pool.trim.pending);
         break;
       case TEXT_WORK_TRIM:
@@ -1296,13 +1278,15 @@ static iree_status_t loom_serve_text_advance_work(
         loom_serve_text_complete_retention(service);
         break;
       case TEXT_WORK_PREFIX: {
-        const loom_service_text_prefix_record_t record = {
-            .readiness_ns = iree_time_now() - service->completion.start_time,
-            .capacity = service->prefixes.capacity,
-            .endpoints = service->prefixes.count};
-        loom_service_text_record(service->telemetry.stream,
-                                 &LOOM_SERVICE_TEXT_PREFIX_CAPTURE, 0, &record,
-                                 sizeof(record));
+        if (service->lifecycle.stream) {
+          const loom_service_text_prefix_record_t record = {
+              .readiness_ns = iree_time_now() - service->completion.start_time,
+              .capacity = service->prefixes.capacity,
+              .endpoints = service->prefixes.count};
+          loom_service_text_record(service->lifecycle.stream,
+                                   &LOOM_SERVICE_TEXT_PREFIX_CAPTURE, 0,
+                                   &record, sizeof(record));
+        }
         if (iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING)) {
           service->epoch.count = 0;
         } else {
@@ -1324,9 +1308,9 @@ static iree_status_t loom_serve_text_advance_work(
     }
     *out_progress |= service->pending.count || service->control.consumer.self;
     for (iree_host_size_t i = 0; i < service->row_count; ++i) {
-      *out_progress |= service->sessions[i]->request.consumer.self != NULL;
+      *out_progress |= service->sessions[i]->request.sink != NULL;
     }
-    loom_serve_text_stop(service, iree_status_code(service->telemetry.failure));
+    loom_serve_text_stop(service, iree_status_code(service->lifecycle.failure));
     return iree_ok_status();
   }
   *out_progress |= loom_service_execution_reconfiguration_advance(
@@ -1342,7 +1326,7 @@ static iree_status_t loom_serve_text_advance_work(
     *out_progress = true;
     if (!service->control.consumer.is_open(service->control.consumer.self)) {
       loom_serve_text_checkpoint_request_abort(&service->control,
-                                               &service->telemetry);
+                                               &service->lifecycle);
     } else {
       IREE_RETURN_IF_ERROR(loom_serve_text_submit_checkpoint(service));
     }
@@ -1353,8 +1337,7 @@ static iree_status_t loom_serve_text_advance_work(
   // Collection may have returned the selected candidate's last loan. Retire it
   // before another reservation without rescanning the unborrowed tails.
   if (service->pending.prepared.session &&
-      !service->pending.prepared.request->consumer.vtable->is_open(
-          service->pending.prepared.request->consumer.self)) {
+      !loom_serve_text_sink_is_open(service->pending.prepared.request->sink)) {
     loom_serve_text_pending_cancel(service, service->pending.prepared.index);
     *out_progress = true;
   }
@@ -1375,9 +1358,9 @@ static iree_status_t loom_serve_text_advance_work(
   bool ready_generation = false;
   for (iree_host_size_t i = 0;
        i < service->row_count && iree_status_is_ok(status); ++i) {
-    status = loom_serve_text_prepare_ready(service, service->sessions[i],
-                                           out_progress, &ready[i]);
-    if (iree_status_is_ok(status) && ready[i].token_count) {
+    loom_serve_text_prepare_ready(service, service->sessions[i], out_progress,
+                                  &ready[i]);
+    if (ready[i].token_count) {
       const bool prefill = service->sessions[i]->request.phase ==
                            LOOM_SERVE_TEXT_REQUEST_PREFILL;
       ready_prefill |= prefill;
@@ -1471,7 +1454,7 @@ static iree_status_t loom_serve_text_advance(void* self,
     // Retain the cause before STOPPING can retire delivery receipts.
     flags |= LOOM_RUNTIME_SERVICE_FLAG_STOPPING;
     service->stopping = true;
-    loom_serve_text_telemetry_fail(&service->telemetry, status);
+    loom_serve_text_lifecycle_fail(&service->lifecycle, status);
   }
   bool projection_progress = false;
   iree_status_t projection_status = loom_serve_text_media_projector_advance(
@@ -1479,7 +1462,7 @@ static iree_status_t loom_serve_text_advance(void* self,
   if (!iree_status_is_ok(projection_status)) {
     flags |= LOOM_RUNTIME_SERVICE_FLAG_STOPPING;
     service->stopping = true;
-    loom_serve_text_telemetry_fail(&service->telemetry, projection_status);
+    loom_serve_text_lifecycle_fail(&service->lifecycle, projection_status);
   }
   status = iree_status_join(status, projection_status);
   bool work_progress = false;
@@ -1496,7 +1479,7 @@ static iree_status_t loom_serve_text_advance(void* self,
                    !iree_status_is_ok(work_status);
   if (!iree_status_is_ok(work_status)) {
     service->stopping = true;
-    loom_serve_text_telemetry_fail(&service->telemetry, work_status);
+    loom_serve_text_lifecycle_fail(&service->lifecycle, work_status);
   }
   return iree_status_join(status, work_status);
 }
@@ -1507,12 +1490,12 @@ static void loom_serve_text_accept(void* self, loom_serve_http_claim_t* claim,
   const loom_serve_http_request_t* request =
       loom_serve_http_claim_request(claim);
   const loom_serve_text_receipt_t receipt =
-      loom_serve_text_telemetry_begin(&service->telemetry);
+      loom_serve_text_lifecycle_begin(&service->lifecycle);
   if (service->stopping ||
       iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING)) {
     service->stopping = true;
-    loom_serve_text_http_reject(
-        &service->telemetry, claim, receipt,
+    loom_serve_text_http_answer_error(
+        &service->lifecycle, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
         LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
         iree_make_status(IREE_STATUS_UNAVAILABLE, "text service is stopping"),
         service->host_allocator);
@@ -1692,8 +1675,8 @@ loom_serve_service_t loom_serve_text_service_interface(
                      .session_at = loom_serve_text_session_at},
       .reconfiguration = loom_service_execution_reconfiguration_interface(
           service->reconfiguration),
-      .telemetry = {.stream = service->telemetry.stream,
-                    .counters = &service->telemetry.counters,
-                    .latency = &service->telemetry.latency,
+      .telemetry = {.stream = service->lifecycle.stream,
+                    .counters = &service->lifecycle.counters,
+                    .latency = &service->lifecycle.latency,
                     .sample = loom_serve_text_sample}};
 }

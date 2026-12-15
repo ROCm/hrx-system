@@ -147,15 +147,14 @@ void loom_serve_text_observe(loom_serve_text_service_t* service,
   iree_time_t oldest_active_arrival = IREE_TIME_INFINITE_FUTURE;
   for (iree_host_size_t i = 0; i < service->row_count; ++i) {
     const loom_serve_text_session_t* session = service->sessions[i];
-    if (session->request.consumer.self) {
+    if (session->request.sink) {
       ++active;
       const iree_time_t arrival =
           session->request.start_time - session->request.queue_duration;
       oldest_active_arrival = iree_min(oldest_active_arrival, arrival);
       prefill += session->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL;
       decode += session->request.phase == LOOM_SERVE_TEXT_REQUEST_DECODE;
-      backpressured += session->request.consumer.vtable->is_blocked(
-          session->request.consumer.self);
+      backpressured += loom_serve_text_sink_is_blocked(session->request.sink);
     }
   }
   iree_slim_mutex_lock(&service->heartbeat.mutex);

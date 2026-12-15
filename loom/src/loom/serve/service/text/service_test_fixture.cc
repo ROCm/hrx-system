@@ -136,6 +136,13 @@ void SourceTextServiceTest::ResetWorkspaceBacking() {
 }
 
 void SourceTextServiceTest::SetUp() {
+  SetUpWithListener(loom_serve_http_listener_options_default(),
+                    host_allocator_);
+}
+
+void SourceTextServiceTest::SetUpWithListener(
+    loom_serve_http_listener_options_t listener_options,
+    iree_allocator_t listener_allocator) {
   auto application_options = loom_runtime_test_application_options_default();
   application_options.worker_count = WorkerCount();
   application_options.device_count = DeviceCount();
@@ -167,10 +174,9 @@ void SourceTextServiceTest::SetUp() {
   IREE_ASSERT_OK(loom_serve_http_server_allocate(
       loom_runtime_host_proactor_pool(host_), &server_options, host_allocator_,
       &server_));
-  auto listener_options = loom_serve_http_listener_options_default();
   listener_options.address = IREE_SV("127.0.0.1:0");
   IREE_ASSERT_OK(loom_serve_http_listener_allocate(
-      server_, &listener_options, host_allocator_, &listener_));
+      server_, &listener_options, listener_allocator, &listener_));
   IREE_ASSERT_OK(http_.Initialize(server_, listener_));
 }
 

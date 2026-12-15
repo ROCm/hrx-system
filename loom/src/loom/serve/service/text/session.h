@@ -10,14 +10,14 @@
 #include "iree/tokenizer/tokenizer.h"
 #include "iree/vm/buffer.h"
 #include "loom/serve/service/text/chat.h"
-#include "loom/serve/service/text/consumer.h"
 #include "loom/serve/service/text/decoder.h"
 #include "loom/serve/service/text/media_projector.h"
 #include "loom/serve/service/text/model.h"
 #include "loom/serve/service/text/prefix_cache.h"
 #include "loom/serve/service/text/sequence.h"
+#include "loom/serve/service/text/sink.h"
 #include "loom/service/inspection.h"
-#include "loom/service/telemetry/record.h"
+#include "loom/service/outcome.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -32,8 +32,19 @@ bool loom_serve_text_session_name_valid(iree_string_view_t name);
 typedef enum loom_serve_text_request_phase_e {
   LOOM_SERVE_TEXT_REQUEST_PREFILL,
   LOOM_SERVE_TEXT_REQUEST_DECODE,
-  LOOM_SERVE_TEXT_REQUEST_FINISHING,
+  // A valid final stage remains subject to ordinary output credit.
+  LOOM_SERVE_TEXT_REQUEST_DRAIN_SUCCESS,
+  LOOM_SERVE_TEXT_REQUEST_DRAIN_ERROR,
+  // Encoding failed. Publishing the partial stage would corrupt the response.
+  LOOM_SERVE_TEXT_REQUEST_DISCARD,
 } loom_serve_text_request_phase_t;
+
+static inline bool loom_serve_text_request_is_terminal(
+    loom_serve_text_request_phase_t phase) {
+  return phase == LOOM_SERVE_TEXT_REQUEST_DRAIN_SUCCESS ||
+         phase == LOOM_SERVE_TEXT_REQUEST_DRAIN_ERROR ||
+         phase == LOOM_SERVE_TEXT_REQUEST_DISCARD;
+}
 
 // Logical identity and accounting owned by the serialized model service. This
 // value contains no row, decoder, request or device borrow. Moving it transfers
@@ -75,10 +86,10 @@ typedef struct loom_serve_text_session_t {
   loom_serve_text_decoder_t decoder;
   // Accumulated decoded response, preserving the original model text.
   iree_string_builder_t response;
-  // Active request and its response receipt. A null consumer means idle.
+  // Active request and its response receipt. A null sink means idle.
   struct {
     // Output delivery, consumed after request borrowers retire.
-    loom_serve_text_consumer_t consumer;
+    loom_serve_text_sink_t* sink;
     // Immutable request protocol selected before queue admission.
     loom_serve_text_protocol_t protocol;
     // Validated chat or raw completion owning its rendered input and tools.
@@ -147,18 +158,19 @@ typedef struct loom_serve_text_session_t {
     // CPU-produced publication metadata consumed after its borrow returns.
     struct {
       // The staged output contains content, reasoning, or tool calls. Cleared
-      // after successful consumer publication or translation failure.
+      // after successful sink publication or translation failure.
       bool pending;
       // The owner already recorded this request's first accepted output.
       bool recorded;
-      // Nonzero delivery failure; the owner aborts after the borrower retires.
-      loom_service_telemetry_diagnostic_t diagnostic;
+      // Owned encoding or submission failure, independent of the work cause.
+      iree_status_t failure;
     } publication;
     // Owner-only completed work, independent of client output translation.
     loom_service_telemetry_counters_t counters;
-    // CPU output failure copied before consuming its status; owner publishes
-    // only after the CPU job releases the session.
-    loom_service_telemetry_diagnostic_t diagnostic;
+    // Original translation failure, transferred to the owner on CPU retirement.
+    iree_status_t failure;
+    // Content-free coordinates for an authored completion failure.
+    loom_serve_text_chat_completion_failure_t completion_failure;
   } request;
 } loom_serve_text_session_t;
 
@@ -191,35 +203,36 @@ iree_status_t loom_serve_text_session_initialize(
     iree_allocator_t host_allocator, loom_serve_text_session_t* out_session);
 
 // Releases host storage only. The caller has retired CPU borrowers and released
-// every consumer receipt; native row/reservation ownership remains with the
+// every sink receipt; native row/reservation ownership remains with the
 // service. Zero-initialized or partially initialized state is accepted.
 void loom_serve_text_session_deinitialize(loom_serve_text_session_t* session);
 
 // Starts output for the request already transferred into session->request.
 // Discards the previous canonical completion, initializes the shared-tokenizer
-// decoder for generation, and starts the consumer with admission metadata.
+// decoder for generation, and starts the sink with admission metadata.
 // Consumer staging failure is recorded on the request for owner cancellation;
 // only shared tokenizer initialization failure is returned.
 iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
                                             iree_string_view_t model_name);
 
-// Consumes a delivery failure on a finite CPU loan. The serialized owner aborts
-// the receipt only after this borrower retires.
+// Takes an encoding or submission failure. The serialized owner discards the
+// stage once every caller borrowing the request has returned.
 void loom_serve_text_session_fail_delivery(loom_serve_text_session_t* session,
                                            iree_status_t status);
 
-// Releases request-owned host state before the owner ends the consumer receipt.
+// Releases request-owned host state before the owner ends the sink receipt.
 // Canonical completion and reusable host buffers survive retained continuation.
-void loom_serve_text_session_release_request(
+// Returns the owned terminal status, with any delivery failure joined last.
+iree_status_t loom_serve_text_session_release_request(
     loom_serve_text_session_t* session);
 
 // Decodes a nonempty batch of selected tokens and stages semantic output
-// through the consumer. The last prediction may be the model's stop token.
+// through the sink. The last prediction may be the model's stop token.
 // Source VM calls use the request policy; scratch/tool_calls are exclusive
 // shared CPU storage, not per-row caches. scratch_allocator owns call-local
 // VM wrappers and may be reset after return. Translation failures invalidate
-// the continuation and stage a terminal consumer error. Failure to encode that
-// error is recorded for owner cancellation. No transport send or receipt
+// the continuation and stage a terminal sink error. Failure to encode that
+// error leaves the stage unpublishable. No transport send or receipt
 // release occurs on this CPU loan.
 void loom_serve_text_session_append_tokens(
     loom_serve_text_session_t* session, iree_string_view_t model_name,

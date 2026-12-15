@@ -1083,18 +1083,8 @@ static iree_status_t loom_serve_text_chat_tool_limit(
 }
 
 static iree_status_t loom_serve_text_chat_request_render(
-    iree_string_view_t body, loom_serve_text_chat_history_t* history) {
-  if (!iree_unicode_utf8_validate(body)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "chat JSON must be UTF-8");
-  }
-  iree_string_view_t cursor = body;
-  iree_string_view_t object;
-  IREE_RETURN_IF_ERROR(iree_json_consume_object(&cursor, &object));
-  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
-  if (cursor.size) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "trailing chat JSON");
-  }
+    loom_serve_text_request_document_t document,
+    loom_serve_text_chat_history_t* history) {
   loom_serve_text_chat_field_t fields[] = {
       {"model", LOOM_SERVE_TEXT_CHAT_STRING},
       {"messages", LOOM_SERVE_TEXT_CHAT_ARRAY},
@@ -1110,7 +1100,7 @@ static iree_status_t loom_serve_text_chat_request_render(
   // Only native transport and resource controls are decoded here. Source
   // receives the complete request and owns its model-specific options.
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
-      object, IREE_ARRAYSIZE(fields), fields));
+      document.object, IREE_ARRAYSIZE(fields), fields));
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[1]));
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[0]));
   iree_string_view_t messages =
@@ -1165,6 +1155,9 @@ static iree_status_t loom_serve_text_chat_request_render(
   bool has_tools = false;
   IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
       tools, loom_serve_text_chat_tool_limit, &has_tools));
+  const iree_string_view_t body = iree_make_string_view(
+      (const char*)iree_vm_buffer_const_data(document.body),
+      iree_vm_buffer_length(document.body));
   const iree_string_view_t inputs[] = {body, tools};
   IREE_TRACE_ZONE_BEGIN_NAMED(z_begin, "loom_serve_text_chat_begin");
   iree_status_t status = loom_serve_text_chat_render(
@@ -1245,14 +1238,11 @@ void loom_serve_text_chat_initialize_storage(
 
 iree_status_t loom_serve_text_chat_initialize(
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t model_name,
-    iree_vm_buffer_t* body, uint64_t request_id,
+    loom_serve_text_request_document_t document, uint64_t request_id,
     loom_serve_text_request_flags_t flags, iree_host_size_t default_max_tokens,
     iree_allocator_t host_allocator, loom_serve_text_chat_t* out_chat) {
   IREE_TRACE_ZONE_BEGIN(z0);
-  const iree_string_view_t json =
-      iree_make_string_view((const char*)iree_vm_buffer_const_data(body),
-                            iree_vm_buffer_length(body));
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, json.size);
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_vm_buffer_length(document.body));
   loom_serve_text_chat_initialize_storage(policy, default_max_tokens,
                                           host_allocator, out_chat);
   out_chat->flags = flags;
@@ -1266,13 +1256,15 @@ iree_status_t loom_serve_text_chat_initialize(
   iree_string_builder_initialize(host_allocator, &history.reasoning);
   iree_string_builder_initialize(host_allocator, &history.calls);
   IREE_TRACE_ZONE_BEGIN_NAMED(z_render, "loom_serve_text_chat_request_render");
-  iree_status_t status = loom_serve_text_chat_request_render(json, &history);
+  iree_status_t status =
+      loom_serve_text_chat_request_render(document, &history);
   iree_vm_buffer_release(history.context);
   IREE_TRACE_ZONE_END(z_render);
   if (iree_status_is_ok(status)) {
     IREE_TRACE_ZONE_BEGIN_NAMED(z_options,
                                 "loom_serve_text_chat_resolve_options");
-    status = loom_serve_text_chat_resolve_options(out_chat, body, request_id);
+    status = loom_serve_text_chat_resolve_options(out_chat, document.body,
+                                                  request_id);
     IREE_TRACE_ZONE_END(z_options);
   }
   iree_string_builder_deinitialize(&history.calls);

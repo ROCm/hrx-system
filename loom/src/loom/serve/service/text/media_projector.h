@@ -12,6 +12,7 @@
 #include "loom/serve/service/service.h"
 #include "loom/serve/service/text/input.h"
 #include "loom/serve/service/text/media_input.h"
+#include "loom/serve/service/text/request.h"
 #include "loom/service/finite/model.h"
 
 #ifdef __cplusplus
@@ -46,8 +47,9 @@ bool loom_serve_text_media_request_bind(
 void loom_serve_text_media_request_begin(
     loom_serve_text_media_request_t* request);
 
-// Transfers any request-scoped preparation error to the response owner.
-iree_status_t loom_serve_text_media_request_take_status(
+// Transfers the preparation result after the CPU borrower retires. A null
+// request has no media work and returns success.
+loom_serve_text_preparation_result_t loom_serve_text_media_request_take_result(
     loom_serve_text_media_request_t* request);
 
 // Borrowed through epoch submission, after bind reports complete. NULL is an

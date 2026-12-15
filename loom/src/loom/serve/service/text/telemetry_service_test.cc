@@ -9,11 +9,39 @@
 #include "iree/base/internal/json.h"
 #include "loom/runtime/telemetry/field.h"
 #include "loom/serve/server/http/logs.h"
+#include "loom/serve/service/text/lifecycle.h"
 #include "loom/serve/service/text/service_test_fixture.h"
-#include "loom/serve/service/text/telemetry.h"
 #include "loom/serve/telemetry/record.h"
+#include "loom/service/outcome.h"
 
 namespace {
+
+TEST(RequestOutcomeTest, WorkAndDeliverySettleOnce) {
+  using Outcome = loom_service_telemetry_outcome_t;
+  const Outcome expected[3][3] = {
+      {LOOM_SERVICE_TELEMETRY_COMPLETED, LOOM_SERVICE_TELEMETRY_CANCELLED,
+       LOOM_SERVICE_TELEMETRY_FAILED},
+      {LOOM_SERVICE_TELEMETRY_REJECTED, LOOM_SERVICE_TELEMETRY_CANCELLED,
+       LOOM_SERVICE_TELEMETRY_FAILED},
+      {LOOM_SERVICE_TELEMETRY_FAILED, LOOM_SERVICE_TELEMETRY_FAILED,
+       LOOM_SERVICE_TELEMETRY_FAILED},
+  };
+  loom_service_telemetry_counters_t counters = {};
+  for (auto work : {LOOM_SERVICE_WORK_COMPLETED, LOOM_SERVICE_WORK_DECLINED,
+                    LOOM_SERVICE_WORK_FAILED}) {
+    for (auto delivery :
+         {LOOM_SERVICE_DELIVERY_ACCEPTED, LOOM_SERVICE_DELIVERY_WITHDRAWN,
+          LOOM_SERVICE_DELIVERY_FAILED}) {
+      const auto outcome = loom_service_request_outcome(work, delivery);
+      EXPECT_EQ(expected[work][delivery], outcome);
+      loom_service_telemetry_count_outcome(&counters, outcome);
+    }
+  }
+  EXPECT_EQ(1u, counters.completed);
+  EXPECT_EQ(1u, counters.rejected);
+  EXPECT_EQ(2u, counters.cancelled);
+  EXPECT_EQ(5u, counters.failed);
+}
 
 using loom_serve::testing::text::Oracle;
 using loom_serve::testing::text::RegisteredSourceTextServiceTest;
@@ -76,9 +104,9 @@ void ExpectEpochFields(const loom_service_text_epoch_record_t& expected,
 }
 
 TEST_F(SourceTextServiceTest, ActualDraftCountsReachSpansEpochAndHeartbeat) {
-  loom_serve_text_telemetry_t telemetry = {};
-  IREE_ASSERT_OK(loom_serve_text_telemetry_initialize(nullptr, host_allocator_,
-                                                      &telemetry));
+  loom_serve_text_lifecycle_t lifecycle = {};
+  IREE_ASSERT_OK(loom_serve_text_lifecycle_open_history(
+      nullptr, host_allocator_, &lifecycle));
   loom_serve_text_heartbeat_t heartbeat;
   loom_serve_text_heartbeat_initialize(&heartbeat);
   loom_serve_text_session_t sessions[3] = {};
@@ -140,15 +168,15 @@ TEST_F(SourceTextServiceTest, ActualDraftCountsReachSpansEpochAndHeartbeat) {
               .growth_eligible = true,
           },
   };
-  uint64_t cursor = loom_runtime_telemetry_stream_head(telemetry.stream);
-  loom_serve_text_telemetry_epoch(&telemetry, &heartbeat,
+  uint64_t cursor = loom_runtime_telemetry_stream_head(lifecycle.stream);
+  loom_serve_text_lifecycle_epoch(&lifecycle, &heartbeat,
                                   LOOM_SERVICE_TEXT_SCHEDULE_PACKED,
                                   LOOM_SERVICE_TEXT_PACKING_MIXED, 4000,
                                   &publication, &cohort, session_table, 2000);
   for (size_t i = 0; i < IREE_ARRAYSIZE(spans); ++i) {
     loom_runtime_telemetry_record_t record;
     ASSERT_EQ(
-        loom_runtime_telemetry_stream_read(telemetry.stream, &cursor, &record),
+        loom_runtime_telemetry_stream_read(lifecycle.stream, &cursor, &record),
         LOOM_RUNTIME_TELEMETRY_READ_RECORD);
     ASSERT_EQ(record.event, &LOOM_SERVICE_TEXT_SPAN);
     loom_service_text_span_record_t span;
@@ -158,7 +186,7 @@ TEST_F(SourceTextServiceTest, ActualDraftCountsReachSpansEpochAndHeartbeat) {
   }
   loom_runtime_telemetry_record_t record;
   ASSERT_EQ(
-      loom_runtime_telemetry_stream_read(telemetry.stream, &cursor, &record),
+      loom_runtime_telemetry_stream_read(lifecycle.stream, &cursor, &record),
       LOOM_RUNTIME_TELEMETRY_READ_RECORD);
   ASSERT_EQ(record.event, &LOOM_SERVICE_TEXT_EPOCH);
   loom_service_text_epoch_record_t epoch;
@@ -186,13 +214,13 @@ TEST_F(SourceTextServiceTest, ActualDraftCountsReachSpansEpochAndHeartbeat) {
   // An older publisher supplies progress for a verification but no proposed
   // count. Accepted inputs remain exact even across the reporting boundary.
   results[0].proposal_count = UINT32_MAX;
-  loom_serve_text_telemetry_epoch(&telemetry, &heartbeat,
+  loom_serve_text_lifecycle_epoch(&lifecycle, &heartbeat,
                                   LOOM_SERVICE_TEXT_SCHEDULE_PACKED,
                                   LOOM_SERVICE_TEXT_PACKING_MIXED, 4000,
                                   &publication, &cohort, session_table, 2100);
   for (size_t i = 0; i <= IREE_ARRAYSIZE(spans); ++i) {
     ASSERT_EQ(
-        loom_runtime_telemetry_stream_read(telemetry.stream, &cursor, &record),
+        loom_runtime_telemetry_stream_read(lifecycle.stream, &cursor, &record),
         LOOM_RUNTIME_TELEMETRY_READ_RECORD);
   }
   ASSERT_EQ(record.event, &LOOM_SERVICE_TEXT_EPOCH);
@@ -210,7 +238,7 @@ TEST_F(SourceTextServiceTest, ActualDraftCountsReachSpansEpochAndHeartbeat) {
   EXPECT_TRUE(sessions[2].request.completed.draft_counts_unknown);
 
   results[0].proposal_count = 3;
-  loom_serve_text_telemetry_epoch(&telemetry, &heartbeat,
+  loom_serve_text_lifecycle_epoch(&lifecycle, &heartbeat,
                                   LOOM_SERVICE_TEXT_SCHEDULE_PACKED,
                                   LOOM_SERVICE_TEXT_PACKING_MIXED, 4000,
                                   &publication, &cohort, session_table, 2200);
@@ -231,7 +259,7 @@ TEST_F(SourceTextServiceTest, ActualDraftCountsReachSpansEpochAndHeartbeat) {
          return iree_ok_status();
        }}));
   loom_serve_text_heartbeat_deinitialize(&heartbeat);
-  loom_serve_text_telemetry_deinitialize(&telemetry);
+  loom_serve_text_lifecycle_deinitialize(&lifecycle);
 }
 
 TEST_F(SourceTextServiceTest, CopiedTelemetryOutlivesOwnersAndNameReuse) {

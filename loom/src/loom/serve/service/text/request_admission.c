@@ -62,6 +62,9 @@ void loom_serve_text_pending_cancel_failed(loom_serve_text_service_t* service,
 }
 
 static void loom_serve_text_record_trim(loom_serve_text_service_t* service) {
+  if (!service->lifecycle.stream) {
+    return;
+  }
   const loom_runtime_storage_statistics_t memory =
       loom_serve_text_model_memory_statistics(service->model);
   const loom_service_text_trim_record_t value = {
@@ -70,7 +73,7 @@ static void loom_serve_text_record_trim(loom_serve_text_service_t* service) {
       .copied_bytes = service->pool.trim.result.copied_bytes,
       .released_bytes = service->pool.trim.result.released_bytes,
       .committed_bytes = memory.committed_bytes};
-  loom_service_text_record(service->telemetry.stream, &LOOM_SERVICE_TEXT_TRIM,
+  loom_service_text_record(service->lifecycle.stream, &LOOM_SERVICE_TEXT_TRIM,
                            0, &value, sizeof(value));
 }
 
@@ -155,7 +158,7 @@ iree_status_t loom_serve_text_complete_trim(
 
 static void loom_serve_text_reset_session(loom_serve_text_service_t* service,
                                           loom_serve_text_session_t* session) {
-  loom_serve_text_telemetry_session_end(&service->telemetry,
+  loom_serve_text_lifecycle_session_end(&service->lifecycle,
                                         &session->lifetime);
   loom_serve_text_row_reset_retired(session->row);
   service->pool.trim.pending = true;
@@ -207,7 +210,7 @@ bool loom_serve_text_cache_reclaim_request(void* self) {
       !loom_serve_text_session_cache_evict(
           &service->cache, service->row_count, service->sessions,
           service->pending.prepared.session, service->pending.prepared.cached,
-          &service->telemetry)) {
+          &service->lifecycle)) {
     return false;
   }
   service->pool.trim.pending = true;
@@ -303,7 +306,7 @@ static iree_status_t loom_serve_text_reclaim_idle(
                                             service->pending.prepared.prefix) &&
         !loom_serve_text_session_cache_evict(
             &service->cache, service->row_count, service->sessions, selected,
-            service->pending.prepared.cached, &service->telemetry)) {
+            service->pending.prepared.cached, &service->lifecycle)) {
       break;
     }
     service->pool.trim.pending = true;
@@ -316,7 +319,7 @@ static iree_status_t loom_serve_text_prepare_admission(void* user_data) {
   return loom_serve_text_pending_queue_prepare(
       &service->pending, service->name, service->default_max_tokens,
       service->row_count, service->sessions, &service->pool.geometry,
-      &service->cpu_rejection);
+      &service->preparation);
 }
 
 // The owner lends idle rows and the selected request's host storage. A running
@@ -411,7 +414,7 @@ static iree_status_t loom_serve_text_retain_selected(
       return iree_ok_status();
     }
     loom_serve_text_session_cache_release(&service->cache, oldest,
-                                          &service->telemetry);
+                                          &service->lifecycle);
     service->pool.trim.pending = true;
   }
   loom_serve_text_observe(service, "retain");
@@ -439,12 +442,10 @@ static bool loom_serve_text_can_defer_prefix(
 
 static bool loom_serve_text_prefill_is_runnable(
     const loom_serve_text_session_t* session) {
-  const loom_serve_text_consumer_t consumer = session->request.consumer;
-  return consumer.self &&
-         session->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL &&
-         !session->request.publication.diagnostic.code &&
-         consumer.vtable->is_open(consumer.self) &&
-         !consumer.vtable->is_blocked(consumer.self);
+  loom_serve_text_sink_t* sink = session->request.sink;
+  return sink && session->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL &&
+         loom_serve_text_sink_is_open(sink) &&
+         !loom_serve_text_sink_is_blocked(sink);
 }
 
 // A cold miss may follow one older prefill. Verify enough common input for
@@ -540,10 +541,41 @@ static bool loom_serve_text_defer_for_prefix(
          loom_serve_text_follow_prefill(service, pending);
 }
 
+// A broken optional image component fails its consumers. Shared language
+// model retention and execution remain independent of its availability.
+static iree_status_t loom_serve_text_prepare_projector(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_pending_request_t* pending) {
+  loom_service_finite_model_t* model = NULL;
+  iree_status_t status =
+      loom_service_finite_component_prepare(service->image, &model);
+  if (!iree_status_is_ok(status)) {
+    return iree_status_join(iree_make_status(IREE_STATUS_UNAVAILABLE,
+                                             "image component is unavailable"),
+                            status);
+  }
+  if (!model) {
+    return iree_ok_status();
+  }
+  iree_host_size_t capacity = 0;
+  if (!iree_host_size_checked_mul(service->pending.capacity,
+                                  pending->chat.policy->images.maximum_count,
+                                  &capacity)) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "image queue extent overflow");
+  }
+  return loom_serve_text_media_projector_allocate(
+      model, capacity, service->readiness.executor, service->readiness.proactor,
+      service->readiness.observer, service->host_allocator,
+      &service->projector);
+}
+
 // Prepare only the media that remains after prefix elision.
 static iree_status_t loom_serve_text_prepare_media(
     loom_serve_text_service_t* service, bool* out_ready,
-    bool* out_state_capacity) {
+    bool* out_state_capacity,
+    loom_serve_text_preparation_result_t* out_result) {
+  *out_result = (loom_serve_text_preparation_result_t){0};
   *out_ready = true;
   *out_state_capacity = false;
   if (service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
@@ -564,14 +596,24 @@ static iree_status_t loom_serve_text_prepare_media(
       return iree_ok_status();
     }
     if (!service->image) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "model does not accept image input");
+      *out_result = (loom_serve_text_preparation_result_t){
+          LOOM_SERVICE_WORK_DECLINED,
+          iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                           "model does not accept image input")};
+      return iree_ok_status();
     }
-    IREE_RETURN_IF_ERROR(loom_serve_text_media_request_allocate(
-        &pending->chat, service->host_allocator, &pending->media));
+    iree_status_t status = loom_serve_text_media_request_allocate(
+        &pending->chat, service->host_allocator, &pending->media);
+    if (!iree_status_is_ok(status)) {
+      loom_serve_text_preparation_join(out_result, LOOM_SERVICE_WORK_FAILED,
+                                       status);
+      return iree_ok_status();
+    }
   }
-  IREE_RETURN_IF_ERROR(
-      loom_serve_text_media_request_take_status(pending->media));
+  *out_result = loom_serve_text_media_request_take_result(pending->media);
+  if (out_result->work != LOOM_SERVICE_WORK_COMPLETED) {
+    return iree_ok_status();
+  }
   *out_ready = loom_serve_text_media_request_bind(pending->media,
                                                   &pending->input, consumed);
   if (*out_ready) {
@@ -620,86 +662,68 @@ static iree_status_t loom_serve_text_prepare_media(
         service->pending.values[service->pending.count - 1]->receipt.serial;
   }
   if (!service->projector) {
-    loom_service_finite_model_t* model = NULL;
-    iree_status_t status =
-        loom_service_finite_component_prepare(service->image, &model);
+    iree_status_t status = loom_serve_text_prepare_projector(service, pending);
     if (!iree_status_is_ok(status)) {
-      // Registration/source preparation is service availability, not a defect
-      // in this HTTP payload. Preserve the component's original diagnostic.
-      return iree_status_join(
-          iree_make_status(IREE_STATUS_UNAVAILABLE,
-                           "image component is unavailable"),
-          status);
-    }
-    if (!model) {
+      loom_serve_text_preparation_join(out_result, LOOM_SERVICE_WORK_FAILED,
+                                       status);
       return iree_ok_status();
     }
-    iree_host_size_t capacity = 0;
-    if (!iree_host_size_checked_mul(service->pending.capacity,
-                                    pending->chat.policy->images.maximum_count,
-                                    &capacity)) {
-      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "image queue extent overflow");
+    if (!service->projector) {
+      return iree_ok_status();
     }
-    IREE_RETURN_IF_ERROR(loom_serve_text_media_projector_allocate(
-        model, capacity, service->readiness.executor,
-        service->readiness.proactor, service->readiness.observer,
-        service->host_allocator, &service->projector));
   }
   uint64_t consumer_bytes = 0;
   IREE_RETURN_IF_ERROR(loom_serve_text_reservation_memory_footprint(
       &pending->continuation.reservation, &consumer_bytes));
   loom_serve_text_media_projector_offer(service->projector, pending->media,
                                         consumer_bytes);
-  return loom_serve_text_media_request_take_status(pending->media);
+  *out_result = loom_serve_text_media_request_take_result(pending->media);
+  return iree_ok_status();
 }
 
-static void loom_serve_text_reject_prepared(loom_serve_text_service_t* service,
-                                            iree_status_t rejection) {
+static void loom_serve_text_end_prepared(
+    loom_serve_text_service_t* service,
+    loom_serve_text_preparation_result_t result, bool withdrawn) {
   loom_serve_text_pending_request_t* pending =
       service->pending.prepared.request;
   const iree_host_size_t index = service->pending.prepared.index;
   loom_serve_text_media_projector_cancel(service->projector, pending->media);
-  loom_serve_text_pending_request_reject(pending, &service->telemetry,
-                                         rejection, service->host_allocator);
+  loom_serve_text_pending_request_end(pending, &service->lifecycle, result,
+                                      withdrawn, service->host_allocator);
   loom_serve_text_pending_remove(service, index);
 }
 
 iree_status_t loom_serve_text_complete_preparation(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags,
-    iree_status_t task_status, iree_status_t rejection) {
-  loom_serve_text_pending_request_t* pending =
-      service->pending.prepared.request;
-  const iree_host_size_t index = service->pending.prepared.index;
-  const bool cancelled =
-      iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING) ||
-      !pending->consumer.vtable->is_open(pending->consumer.self);
+    iree_status_t task_status, loom_serve_text_preparation_result_t result) {
   if (!iree_status_is_ok(task_status)) {
-    iree_status_free(rejection);
+    iree_status_free(result.status);
     return task_status;
   }
-  if (cancelled) {
-    if (!iree_status_is_ok(rejection)) {
-      loom_serve_text_telemetry_diagnose(&service->telemetry,
-                                         pending->receipt.serial, rejection);
-    }
-    loom_serve_text_pending_cancel(service, index);
-  } else if (!iree_status_is_ok(rejection)) {
-    loom_serve_text_reject_prepared(service, rejection);
+  loom_serve_text_pending_request_t* pending =
+      service->pending.prepared.request;
+  const bool withdrawn =
+      iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING) ||
+      !loom_serve_text_sink_is_open(pending->sink);
+  if (withdrawn || result.work != LOOM_SERVICE_WORK_COMPLETED) {
+    loom_serve_text_end_prepared(service, result, withdrawn);
   } else {
     service->pending.prepared.session =
         service->pending.prepared.resolved_session;
-    const loom_service_text_admission_record_t value = {
-        .row =
-            loom_serve_text_row_index(service->pending.prepared.session->row),
-        .retained_tokens = loom_serve_text_pending_session_position(pending),
-        .appended_tokens = pending->input.count - pending->session_prefix_count,
-        .reservation_tokens = pending->reservation,
-        .max_tokens = pending->input.max_tokens,
-        .prepare_ns = pending->prepare_duration};
-    loom_service_text_record(service->telemetry.stream,
-                             &LOOM_SERVICE_TEXT_PREPARED,
-                             pending->receipt.serial, &value, sizeof(value));
+    if (service->lifecycle.stream) {
+      const loom_service_text_admission_record_t value = {
+          .row =
+              loom_serve_text_row_index(service->pending.prepared.session->row),
+          .retained_tokens = loom_serve_text_pending_session_position(pending),
+          .appended_tokens =
+              pending->input.count - pending->session_prefix_count,
+          .reservation_tokens = pending->reservation,
+          .max_tokens = pending->input.max_tokens,
+          .prepare_ns = pending->prepare_duration};
+      loom_service_text_record(service->lifecycle.stream,
+                               &LOOM_SERVICE_TEXT_PREPARED,
+                               pending->receipt.serial, &value, sizeof(value));
+    }
   }
   return iree_ok_status();
 }
@@ -709,7 +733,7 @@ static iree_status_t loom_serve_text_admit_request(
   loom_serve_text_pending_request_t* pending =
       service->pending.prepared.request;
   if (iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING) ||
-      !pending->consumer.vtable->is_open(pending->consumer.self)) {
+      !loom_serve_text_sink_is_open(pending->sink)) {
     loom_serve_text_reset_session(service, service->pending.prepared.session);
     loom_serve_text_pending_cancel(service, service->pending.prepared.index);
     return iree_ok_status();
@@ -766,7 +790,7 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                  : loom_serve_text_session_cache_oldest(&service->cache, NULL);
     if (oldest) {
       loom_serve_text_session_cache_release(&service->cache, oldest,
-                                            &service->telemetry);
+                                            &service->lifecycle);
       service->pool.trim.pending = true;
     }
   }
@@ -805,10 +829,14 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
     const iree_host_size_t reservation = pending->reservation;
     bool media_ready = true;
     bool state_capacity = false;
-    const iree_status_t media_status =
-        loom_serve_text_prepare_media(service, &media_ready, &state_capacity);
-    if (!iree_status_is_ok(media_status)) {
-      loom_serve_text_reject_prepared(service, media_status);
+    loom_serve_text_preparation_result_t media;
+    status = loom_serve_text_prepare_media(service, &media_ready,
+                                           &state_capacity, &media);
+    if (!iree_status_is_ok(status)) {
+      break;
+    }
+    if (media.work != LOOM_SERVICE_WORK_COMPLETED) {
+      loom_serve_text_end_prepared(service, media, /*withdrawn=*/false);
       continue;
     }
     if (service->completion.work != TEXT_WORK_NONE) {
@@ -890,7 +918,7 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
           (loom_serve_text_prefix_cache_evict(&service->prefixes, NULL) ||
            loom_serve_text_session_cache_evict(
                &service->cache, service->row_count, service->sessions, session,
-               service->pending.prepared.cached, &service->telemetry))) {
+               service->pending.prepared.cached, &service->lifecycle))) {
         service->pool.trim.pending = true;
         continue;
       }
@@ -905,7 +933,7 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                   service->pending.values[i]->continuation.session != NULL;
       }
       for (iree_host_size_t i = 0; i < service->row_count; ++i) {
-        active |= service->sessions[i]->request.consumer.self != NULL;
+        active |= service->sessions[i]->request.sink != NULL;
       }
       if (active) {
         if (admission == TEXT_ADMISSION_CAPACITY) {
@@ -925,13 +953,17 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
         }
         break;
       }
-      loom_serve_text_reject_prepared(
+      loom_serve_text_end_prepared(
           service,
-          iree_make_status(
-              IREE_STATUS_RESOURCE_EXHAUSTED,
-              "retained state leaves insufficient completion capacity; "
-              "release a checkpoint, lower max_tokens, or use elastic backing "
-              "with a larger memory budget"));
+          (loom_serve_text_preparation_result_t){
+              LOOM_SERVICE_WORK_DECLINED,
+              iree_make_status(
+                  IREE_STATUS_RESOURCE_EXHAUSTED,
+                  "retained state leaves insufficient completion capacity; "
+                  "release a checkpoint, lower max_tokens, or use elastic "
+                  "backing "
+                  "with a larger memory budget")},
+          /*withdrawn=*/false);
       continue;
     }
     status = loom_serve_text_admit_request(service, flags);
@@ -945,6 +977,8 @@ void loom_serve_text_pending_push(
     loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
     loom_serve_text_receipt_t receipt) {
+  IREE_TRACE(submission.sink->model_name = service->name);
+  IREE_TRACE(submission.sink->request_serial = receipt.serial);
   loom_serve_text_pending_queue_push(&service->pending, submission, protocol,
                                      checkpoint, sequence, receipt);
   loom_serve_text_pending_observe(service);

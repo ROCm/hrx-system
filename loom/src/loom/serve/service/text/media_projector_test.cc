@@ -10,13 +10,41 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/vm/test_allocator.h"
 #include "loom/runtime/testing/application.h"
 #include "loom/serve/testing/model.h"
 
 namespace {
+
+TEST(MediaRequestTest, SiblingFailureKeepsBothCausesInEitherOrder) {
+  for (bool declined_first : {false, true}) {
+    loom_serve_text_preparation_result_t result = {};
+    for (bool declined : {declined_first, !declined_first}) {
+      if (declined) {
+        loom_serve_text_preparation_join(
+            &result, LOOM_SERVICE_WORK_DECLINED,
+            iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid image"));
+      } else {
+        loom_serve_text_preparation_join(
+            &result, LOOM_SERVICE_WORK_FAILED,
+            iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                             "pixel allocation failed"));
+      }
+    }
+    EXPECT_EQ(result.work, LOOM_SERVICE_WORK_FAILED);
+    EXPECT_EQ(iree_status_code(result.status), IREE_STATUS_RESOURCE_EXHAUSTED);
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+    const auto message = iree::Status::ToString(result.status);
+    EXPECT_NE(message.find("pixel allocation failed"), std::string::npos);
+    EXPECT_NE(message.find("invalid image"), std::string::npos);
+#endif
+    iree_status_free(result.status);
+  }
+}
 
 TEST(MediaRequestTest, BindsOptionalMetadataAtItsProjectionOffset) {
   const auto host_allocator = iree_allocator_system();
@@ -114,7 +142,8 @@ class MediaProjectorTest : public ::testing::Test {
       for (auto* request : requests_) {
         EXPECT_TRUE(
             loom_serve_text_media_projector_cancel(projector_, request));
-        iree_status_ignore(loom_serve_text_media_request_take_status(request));
+        iree_status_ignore(
+            loom_serve_text_media_request_take_result(request).status);
         loom_serve_text_media_request_free(request);
       }
       loom_serve_text_media_projector_free(projector_);
@@ -170,7 +199,8 @@ class MediaProjectorTest : public ::testing::Test {
     input_.media_span_count = rows.size();
   }
 
-  void Offer(size_t index, uint64_t consumer_bytes, size_t consumed = 0) {
+  void Offer(size_t index, uint64_t consumer_bytes, size_t consumed = 0,
+             iree_allocator_t request_allocator = iree_allocator_system()) {
     const auto source = loom_service_media_image_source_from_data_url(IREE_SV(
         "data:image/x-portable-arbitrarymap;base64,"
         "UDcKV0lEVEggMgpIRUlHSFQgMgpERVBUSCAzCk1BWFZBTCAyNTUKVFVQTFRZUEUg"
@@ -194,13 +224,15 @@ class MediaProjectorTest : public ::testing::Test {
           source, &limits, host_allocator_, &chat.images.values[i].input));
     }
     IREE_ASSERT_OK(loom_serve_text_media_request_allocate(
-        &chat, host_allocator_, &requests_[index]));
+        &chat, request_allocator, &requests_[index]));
     EXPECT_FALSE(loom_serve_text_media_request_bind(requests_[index], &input_,
                                                     consumed));
     EXPECT_TRUE(loom_serve_text_media_projector_offer(
         projector_, requests_[index], consumer_bytes));
   }
 
+  // The media request owns the first allocation. Its forecast needs the next.
+  iree::vm::testing::CountingAllocator forecast_allocator_{2};
   // Allocator for per-case model and request ownership.
   const iree_allocator_t host_allocator_ = iree_allocator_system();
   // Source ownership encloses every asynchronous compile and invocation.
@@ -281,15 +313,20 @@ TEST_F(MediaProjectorTest, PublishesAccordingToPhaseFootprintAndKeepsOrdinals) {
   loom_service_finite_snapshot_release(snapshot);
 }
 
-TEST_F(MediaProjectorTest, RejectsImpossibleContinuationBeforeSubmission) {
+TEST_F(MediaProjectorTest, CapacityAndForecastAllocationHaveDistinctOutcomes) {
   ASSERT_NO_FATAL_FAILURE(Offer(0, 16 * 1024));
+  ASSERT_NO_FATAL_FAILURE(Offer(1, 0, 0, forecast_allocator_.allocator()));
   ASSERT_TRUE(loom_serve_text_media_projector_start(projector_));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
     return loom_serve_text_media_projector_is_collecting(projector_);
   }));
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_RESOURCE_EXHAUSTED,
-      loom_serve_text_media_request_take_status(requests_[0]));
+  auto result = loom_serve_text_media_request_take_result(requests_[0]);
+  EXPECT_EQ(result.work, LOOM_SERVICE_WORK_DECLINED);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, result.status);
+  auto failure = loom_serve_text_media_request_take_result(requests_[1]);
+  EXPECT_EQ(forecast_allocator_.allocation_count(), 2u);
+  EXPECT_EQ(failure.work, LOOM_SERVICE_WORK_FAILED);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, failure.status);
   EXPECT_FALSE(loom_serve_text_media_request_bind(requests_[0], &input_, 0));
   EXPECT_EQ(loom_service_finite_model_parameters(model_).pin_count, 0u);
 }
@@ -313,7 +350,7 @@ TEST_F(MediaProjectorTest, PrefixReplayConsumesOnlyPreviouslySkippedImages) {
     return loom_serve_text_media_projector_is_collecting(projector_);
   }));
   auto* images = chats_[0].images.values;
-  IREE_ASSERT_OK(loom_serve_text_media_request_take_status(request));
+  IREE_ASSERT_OK(loom_serve_text_media_request_take_result(request).status);
   ASSERT_TRUE(loom_serve_text_media_request_bind(request, &input_, 2));
   auto* second = loom_serve_text_media_request_input(request)->spans[0].result;
   ASSERT_NE(images[0].input.compressed_data, nullptr);
@@ -330,7 +367,7 @@ TEST_F(MediaProjectorTest, PrefixReplayConsumesOnlyPreviouslySkippedImages) {
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
     return loom_serve_text_media_projector_is_collecting(projector_);
   }));
-  IREE_ASSERT_OK(loom_serve_text_media_request_take_status(request));
+  IREE_ASSERT_OK(loom_serve_text_media_request_take_result(request).status);
   ASSERT_TRUE(loom_serve_text_media_request_bind(request, &input_, 0));
   EXPECT_EQ(images[0].input.compressed_data, nullptr);
   EXPECT_EQ(loom_serve_text_media_request_input(request)->spans[1].result,
@@ -354,7 +391,8 @@ TEST_F(MediaProjectorTest, SharesOneCohortAndBatchesRemainingOwnerProjections) {
   }));
   std::array<const loom_serve_text_media_input_t*, 3> inputs = {};
   for (size_t i = 0; i < requests_.size(); ++i) {
-    IREE_ASSERT_OK(loom_serve_text_media_request_take_status(requests_[i]));
+    IREE_ASSERT_OK(
+        loom_serve_text_media_request_take_result(requests_[i]).status);
     ASSERT_TRUE(loom_serve_text_media_request_bind(requests_[i], &input_, 0));
     inputs[i] = loom_serve_text_media_request_input(requests_[i]);
   }

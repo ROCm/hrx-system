@@ -20,7 +20,7 @@ extern "C" {
 // added. The caller may release its read-only body after this call.
 iree_status_t loom_serve_text_completion_initialize(
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t model_name,
-    iree_vm_buffer_t* body, uint64_t request_id,
+    loom_serve_text_request_document_t document, uint64_t request_id,
     iree_host_size_t default_max_tokens, iree_allocator_t host_allocator,
     loom_serve_text_chat_t* out_request);
 

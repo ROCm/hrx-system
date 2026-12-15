@@ -9,6 +9,7 @@
 
 #include "iree/base/api.h"
 #include "iree/vm/buffer.h"
+#include "loom/service/outcome.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,12 +36,52 @@ enum loom_serve_text_request_flag_bits_e {
 };
 typedef uint32_t loom_serve_text_request_flags_t;
 
-// Moves a contiguous JSON body into a read-only VM buffer without copying.
-// A source that retains the buffer or returns a subspan retains its backing.
-// Failure leaves the sequence with the caller.
-iree_status_t loom_serve_text_request_take_body(
-    iree_byte_sequence_t** inout_body, iree_allocator_t host_allocator,
-    iree_vm_buffer_t** out_buffer);
+// Request preparation publishes its result independently of any shared
+// source or execution failure. The owner consumes the result after all
+// borrowers return. Zero initialization denotes successful preparation.
+typedef struct loom_serve_text_preparation_result_t {
+  // Completed preparation, deliberate decline, or failed request-local work.
+  loom_service_work_result_t work;
+  // Owned reason for a decline or failure. Empty after successful preparation.
+  iree_status_t status;
+} loom_serve_text_preparation_result_t;
+
+// Appends a producer's outcome and consumes its status. Sibling image
+// projections can fail independently. An operational failure takes precedence
+// over a validation decline.
+void loom_serve_text_preparation_join(
+    loom_serve_text_preparation_result_t* result,
+    loom_service_work_result_t work, iree_status_t status);
+
+// Takes an error after document validation. Request-local failures transfer to
+// |out_result|. A shared failure stays with the caller of advance.
+iree_status_t loom_serve_text_preparation_finish(
+    iree_status_t status, loom_serve_text_preparation_result_t* out_result);
+
+// Source options can retain the original input independently of the protocol's
+// view of the root object. Both views use the same backing storage.
+typedef struct loom_serve_text_request_document_t {
+  // Original read-only VM buffer, including insignificant bytes.
+  iree_vm_buffer_t* body;
+  // Validated root borrowing |body|. Sequence admission already parsed its
+  // fields before queueing and needs only the original buffer.
+  iree_string_view_t object;
+} loom_serve_text_request_document_t;
+
+// Borrows |body| and locates the root object for chat and completions.
+// Sequence requests have already passed validation during admission.
+iree_status_t loom_serve_text_request_parse_document(
+    loom_serve_text_protocol_t protocol, iree_vm_buffer_t* body,
+    loom_serve_text_request_document_t* out_document);
+
+// Moves the contiguous sequence into an owning document. A failure to wrap it
+// leaves the sequence with the caller. A declined document releases the body.
+// On success the caller releases out_document->body after preparation.
+void loom_serve_text_request_take_body(
+    loom_serve_text_protocol_t protocol, iree_byte_sequence_t** inout_body,
+    iree_allocator_t host_allocator,
+    loom_serve_text_request_document_t* out_document,
+    loom_serve_text_preparation_result_t* out_result);
 
 #ifdef __cplusplus
 }  // extern "C"

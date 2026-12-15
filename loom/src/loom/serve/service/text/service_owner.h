@@ -15,7 +15,9 @@
 #include "loom/serve/service/text/epoch.h"
 #include "loom/serve/service/text/heartbeat.h"
 #include "loom/serve/service/text/input_count.h"
+#include "loom/serve/service/text/lifecycle.h"
 #include "loom/serve/service/text/pending_queue.h"
+#include "loom/serve/service/text/request.h"
 #include "loom/serve/service/text/scheduling_quantum.h"
 #include "loom/serve/service/text/service.h"
 #include "loom/serve/service/text/service_capacity.h"
@@ -108,8 +110,8 @@ struct loom_serve_text_service_t {
   // preparation selects among idle rows and may overlap device epoch work on
   // active rows; the owner leaves all idle completions unchanged until release.
   loom_serve_text_cpu_work_t cpu_work;
-  // Owned request rejection published separately from terminal CPU failure.
-  iree_status_t cpu_rejection;
+  // Request disposition and cause handed off at CPU readiness.
+  loom_serve_text_preparation_result_t preparation;
   // Retained cohort inputs and feedback through response CPU release.
   loom_serve_text_epoch_t epoch;
   // Independent known-input output bytes retained through response CPU release.
@@ -118,8 +120,8 @@ struct loom_serve_text_service_t {
   loom_serve_text_checkpoint_operation_t control;
   // Stateless CPU input queries, independent of generation rows and capacity.
   loom_serve_text_input_count_t input_counts;
-  // Single-owner observation; CPU jobs never publish into this stream.
-  loom_serve_text_telemetry_t telemetry;
+  // Receipts, lifetime totals, the first service failure, and optional history.
+  loom_serve_text_lifecycle_t lifecycle;
   // Stable queued claims and selected-attempt bookkeeping, not device rows.
   loom_serve_text_pending_queue_t pending;
   // Request policy over the logical pool, not a second block allocator.

@@ -8,10 +8,12 @@
 #define LOOM_SERVE_SERVICE_TEXT_PENDING_QUEUE_H_
 
 #include "loom/serve/service/text/admission.h"
-#include "loom/serve/service/text/consumer.h"
+#include "loom/serve/service/text/lifecycle.h"
 #include "loom/serve/service/text/pending_request.h"
 #include "loom/serve/service/text/prefix_cache.h"
+#include "loom/serve/service/text/request.h"
 #include "loom/serve/service/text/session_cache.h"
+#include "loom/serve/service/text/sink.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,8 +27,8 @@ typedef struct loom_serve_text_pending_queue_t {
   iree_allocator_t host_allocator;
   // Borrowed model whose selected admission intent is cleared on removal.
   loom_serve_text_model_t* model;
-  // Borrowed owner-only counters and terminal request reporting.
-  loom_serve_text_telemetry_t* telemetry;
+  // Serialized request owner, borrowed through queue deinitialization.
+  loom_serve_text_lifecycle_t* lifecycle;
   // One allocation holding stable request slots and their pointer order.
   uint8_t* storage;
   // Live FIFO prefix followed by reusable free slots. Removing another entry
@@ -60,10 +62,10 @@ typedef struct loom_serve_text_pending_queue_t {
   } prepared;
 } loom_serve_text_pending_queue_t;
 
-// Allocates host records only. The model and telemetry outlive the queue.
+// Allocates host records only. The model and lifecycle outlive the queue.
 // Partial initialization supports deinitialization without accepting work.
 iree_status_t loom_serve_text_pending_queue_initialize(
-    loom_serve_text_model_t* model, loom_serve_text_telemetry_t* telemetry,
+    loom_serve_text_model_t* model, loom_serve_text_lifecycle_t* lifecycle,
     iree_host_size_t capacity, iree_host_size_t overtake_budget,
     iree_allocator_t host_allocator,
     loom_serve_text_pending_queue_t* out_queue);
@@ -117,30 +119,30 @@ static inline iree_host_size_t loom_serve_text_pending_queue_input_origin(
 // loan. Renders once and publishes the selected idle row only after release.
 // The supplied rows and logical geometry remain immutable during this loan;
 // no concurrent physical-pool usage or admission state is read. Request
-// rejection returns OK with an owned diagnostic in out_rejection; terminal
-// source/host failure returns through the function result.
+// outcomes move to out_result. Only shared failures escape through the task.
 iree_status_t loom_serve_text_pending_queue_prepare(
     loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
     iree_host_size_t default_max_tokens, iree_host_size_t row_count,
     loom_serve_text_session_t* const* sessions,
-    const loom_serve_text_pool_usage_t* geometry, iree_status_t* out_rejection);
+    const loom_serve_text_pool_usage_t* geometry,
+    loom_serve_text_preparation_result_t* out_result);
 
 // Transfers the prepared request and any cached logical history into its row
 // after successful native reservation. CPU/device/media loans have retired;
 // the scheduler settles cancellation and prefix recency before this call.
-// Removes the stable queue slot and begins the row's consumer output.
+// Removes the stable queue slot and begins the row's sink output.
 iree_status_t loom_serve_text_pending_queue_admit(
     loom_serve_text_pending_queue_t* queue,
     loom_serve_text_session_cache_t* cache, iree_string_view_t model_name);
 
-// The caller has released or transferred request payloads and the consumer.
+// The caller has released or transferred request payloads and the sink.
 // Returns the stable slot to the free suffix, releases checkpoint accounting,
 // and preserves other borrowers while adjusting selection/policy positions.
 void loom_serve_text_pending_queue_remove(
     loom_serve_text_pending_queue_t* queue, iree_host_size_t index);
 
 // Terminal cancellation after CPU/device loans have retired and the projector
-// can detach. Releases request payloads, the consumer receipt, and the queue
+// can detach. Releases request payloads, the sink receipt, and the queue
 // slot.
 void loom_serve_text_pending_queue_cancel(
     loom_serve_text_pending_queue_t* queue, iree_host_size_t index,

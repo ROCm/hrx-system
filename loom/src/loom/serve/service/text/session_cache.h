@@ -8,8 +8,8 @@
 #define LOOM_SERVE_SERVICE_TEXT_SESSION_CACHE_H_
 
 #include "loom/serve/service/text/checkpoint_registry.h"
+#include "loom/serve/service/text/lifecycle.h"
 #include "loom/serve/service/text/session.h"
-#include "loom/serve/service/text/telemetry.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,7 +55,7 @@ iree_status_t loom_serve_text_session_cache_initialize(
 // Ends logical lifetimes after all borrowers retire. Failed readiness leaves
 // accepted native handles to outer model destruction, as with explicit pins.
 void loom_serve_text_session_cache_reset(loom_serve_text_session_cache_t* cache,
-                                         loom_serve_text_telemetry_t* telemetry,
+                                         loom_serve_text_lifecycle_t* lifecycle,
                                          iree_status_code_t terminal_code);
 void loom_serve_text_session_cache_deinitialize(
     loom_serve_text_session_cache_t* cache);
@@ -95,7 +95,7 @@ void loom_serve_text_session_cache_publish(
 void loom_serve_text_session_cache_release(
     loom_serve_text_session_cache_t* cache,
     loom_serve_text_session_cache_entry_t* entry,
-    loom_serve_text_telemetry_t* telemetry);
+    loom_serve_text_lifecycle_t* lifecycle);
 
 // Releases the least-recent idle logical owner across resident rows and the
 // detached cache. Explicit checkpoint references survive. The caller excludes
@@ -107,7 +107,7 @@ bool loom_serve_text_session_cache_evict(
     loom_serve_text_session_t* const* rows,
     const loom_serve_text_session_t* protected_row,
     const loom_serve_text_session_cache_entry_t* protected_entry,
-    loom_serve_text_telemetry_t* telemetry);
+    loom_serve_text_lifecycle_t* lifecycle);
 
 // Marks exactly the logical references eviction could release. The serialized
 // caller queries source retention once, then clears all marks even on failure.

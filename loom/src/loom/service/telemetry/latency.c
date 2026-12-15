@@ -46,14 +46,18 @@ void loom_service_telemetry_latency_publish_output(
     loom_service_telemetry_latency_t* latency,
     loom_runtime_telemetry_stream_t* stream, uint64_t request,
     iree_time_t arrival_time) {
+  const iree_time_t now = iree_time_now();
+  const iree_duration_t duration = now - arrival_time;
+  loom_service_telemetry_latency_observe(&latency->first_output, duration);
+  if (!stream) {
+    return;
+  }
   loom_runtime_telemetry_record_t record = {
-      .time_ns = iree_time_now(),
+      .time_ns = now,
       .request = request,
       .event = &LOOM_SERVICE_TELEMETRY_FIRST_OUTPUT};
-  loom_service_telemetry_first_output_record_t telemetry_payload = {0};
-  telemetry_payload.duration_ns = record.time_ns - arrival_time;
-  loom_service_telemetry_latency_observe(&latency->first_output,
-                                         telemetry_payload.duration_ns);
+  const loom_service_telemetry_first_output_record_t telemetry_payload = {
+      .duration_ns = duration};
   memcpy(record.data.words, &telemetry_payload, sizeof(telemetry_payload));
   loom_runtime_telemetry_stream_append(stream, &record);
 }

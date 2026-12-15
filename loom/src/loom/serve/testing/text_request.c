@@ -294,12 +294,17 @@ static iree_status_t loom_serve_text_request_check_run(
   if (iree_status_is_ok(status)) {
     const loom_serve_text_chat_policy_t* policy =
         loom_serve_test_text_policy_chat(policy_owner);
-    status = loom_serve_text_chat_initialize(
-        policy, policy->name, body, 1,
-        FLAG_count_only && !response_path[0]
-            ? LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT
-            : 0,
-        128, host_allocator, &chat);
+    loom_serve_text_request_document_t document;
+    status = loom_serve_text_request_parse_document(
+        LOOM_SERVE_TEXT_PROTOCOL_CHAT, body, &document);
+    if (iree_status_is_ok(status)) {
+      status = loom_serve_text_chat_initialize(
+          policy, policy->name, document, 1,
+          FLAG_count_only && !response_path[0]
+              ? LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT
+              : 0,
+          128, host_allocator, &chat);
+    }
     iree_vm_buffer_release(body);
     chat_initialized = iree_status_is_ok(status);
   }

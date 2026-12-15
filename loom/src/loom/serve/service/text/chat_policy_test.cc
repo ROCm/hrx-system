@@ -69,15 +69,31 @@ class SourceChatPolicyTest : public ::testing::Test {
   void TearDown() override { iree_arena_block_pool_deinitialize(&pool_); }
 
   // The VM input's caller reference retires at the end of the initializer.
-  static auto Body(std::string_view json) {
-    iree_vm_buffer_t* body = nullptr;
-    IREE_CHECK_OK(iree_vm_buffer_clone(
-        IREE_VM_BUFFER_ACCESS_FLAG_READ,
-        iree_make_const_byte_span(json.data(), json.size()), 1,
-        iree_allocator_system(), &body));
-    return std::unique_ptr<iree_vm_buffer_t, decltype(&iree_vm_buffer_release)>(
-        body, iree_vm_buffer_release);
-  }
+  class Body {
+   public:
+    explicit Body(std::string_view json) {
+      iree_vm_buffer_t* buffer = nullptr;
+      IREE_CHECK_OK(iree_vm_buffer_clone(
+          IREE_VM_BUFFER_ACCESS_FLAG_READ,
+          iree_make_const_byte_span(json.data(), json.size()), 1,
+          iree_allocator_system(), &buffer));
+      buffer_.reset(buffer);
+    }
+
+    loom_serve_text_request_document_t get(
+        loom_serve_text_protocol_t protocol =
+            LOOM_SERVE_TEXT_PROTOCOL_CHAT) const {
+      loom_serve_text_request_document_t document;
+      IREE_CHECK_OK(loom_serve_text_request_parse_document(
+          protocol, buffer_.get(), &document));
+      return document;
+    }
+
+   private:
+    // Owns the document's bytes until the initializer returns.
+    std::unique_ptr<iree_vm_buffer_t, decltype(&iree_vm_buffer_release)>
+        buffer_{nullptr, iree_vm_buffer_release};
+  };
 
   static std::string Message(const std::string& role,
                              const std::string& content) {
@@ -175,15 +191,17 @@ TEST_F(SourceChatPolicyTest, RenderContextAndAliasedOptionsBelongToOneRequest) {
     iree_byte_sequence_t* sequence = nullptr;
     IREE_ASSERT_OK(iree_byte_sequence_create_from_span_move(
         &span, storage.allocator(), &sequence));
-    iree_vm_buffer_t* document = nullptr;
-    IREE_ASSERT_OK(loom_serve_text_request_take_body(&sequence, host_allocator_,
-                                                     &document));
+    loom_serve_text_request_document_t document = {};
+    loom_serve_text_preparation_result_t result = {};
+    loom_serve_text_request_take_body(LOOM_SERVE_TEXT_PROTOCOL_CHAT, &sequence,
+                                      host_allocator_, &document, &result);
+    IREE_ASSERT_OK(result.status);
     EXPECT_EQ(sequence, nullptr);
     loom_serve_text_chat_t chat = {};
     iree_status_t status = loom_serve_text_chat_initialize(
         policy, IREE_SV("portable-chat"), document, 1, 0, 32, host_allocator_,
         &chat);
-    iree_vm_buffer_release(document);
+    iree_vm_buffer_release(document.body);
     if (expected) {
       IREE_ASSERT_OK(status);
       // This source returns the request itself as its opaque options.
@@ -298,8 +316,8 @@ TEST_F(SourceChatPolicyTest, RawCompletionPreservesExactPromptAndOptions) {
       R"({"model":"fixture-text","prompt":"ab\nx","stream":true,"stream_options":{"include_usage":true},"max_tokens":7,"ignore_eos":true,"temperature":0,"seed":42})";
   loom_serve_text_chat_t request = {};
   IREE_ASSERT_OK(loom_serve_text_completion_initialize(
-      policy, policy->name, Body(body).get(), 9, 32, host_allocator_,
-      &request));
+      policy, policy->name, Body(body).get(LOOM_SERVE_TEXT_PROTOCOL_COMPLETION),
+      9, 32, host_allocator_, &request));
   EXPECT_TRUE(iree_string_view_equal(iree_string_builder_view(&request.prompt),
                                      IREE_SV("ab\nx")));
   EXPECT_EQ(request.max_tokens, 7u);
@@ -324,10 +342,12 @@ TEST_F(SourceChatPolicyTest, RawCompletionRejectsAmbiguousInputContracts) {
        }) {
     SCOPED_TRACE(body);
     loom_serve_text_chat_t request = {};
-    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                          loom_serve_text_completion_initialize(
-                              policy, policy->name, Body(body).get(), 9, 32,
-                              host_allocator_, &request));
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        loom_serve_text_completion_initialize(
+            policy, policy->name,
+            Body(body).get(LOOM_SERVE_TEXT_PROTOCOL_COMPLETION), 9, 32,
+            host_allocator_, &request));
   }
 }
 

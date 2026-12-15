@@ -31,6 +31,8 @@ struct loom_serve_text_stream_block_t {
 };
 
 struct loom_serve_text_stream_t {
+  // Typed output dispatch for the service's ownership of this receipt.
+  loom_serve_text_sink_t base;
   // Allocator owning this receipt, its name tail, and output blocks.
   iree_allocator_t host_allocator;
   // Caller ownership, consumed only by close on the serialized owner.
@@ -41,8 +43,6 @@ struct loom_serve_text_stream_t {
   bool published;
   // Terminal status visible to the caller, written only on the owner.
   iree_status_t status;
-  // Translation failure written by the CPU loan, moved on owner retirement.
-  iree_status_t staged_status;
   // CPU-written output, exchanged with delivery only after its loan retires.
   loom_serve_text_stream_block_t staging;
   // Caller-visible block, independently consumable during CPU collection.
@@ -73,7 +73,6 @@ static void loom_serve_text_stream_block_deinitialize(
 static void loom_serve_text_stream_release(loom_serve_text_stream_t* stream) {
   if (!stream->caller_open && !stream->service_open) {
     iree_status_free(stream->status);
-    iree_status_free(stream->staged_status);
     loom_serve_text_stream_block_deinitialize(&stream->staging);
     loom_serve_text_stream_block_deinitialize(&stream->delivery);
     iree_string_builder_deinitialize(&stream->content);
@@ -83,27 +82,29 @@ static void loom_serve_text_stream_release(loom_serve_text_stream_t* stream) {
   }
 }
 
-static bool loom_serve_text_stream_open(void* self) {
-  const loom_serve_text_stream_t* stream = self;
+static bool loom_serve_text_stream_open(const loom_serve_text_sink_t* base) {
+  const loom_serve_text_stream_t* stream =
+      (const loom_serve_text_stream_t*)base;
   return stream->caller_open;
 }
 
-static bool loom_serve_text_stream_blocked(void* self) {
-  const loom_serve_text_stream_t* stream = self;
+static bool loom_serve_text_stream_blocked(const loom_serve_text_sink_t* base) {
+  const loom_serve_text_stream_t* stream =
+      (const loom_serve_text_stream_t*)base;
   return stream->published &&
          (stream->staging.count || stream->staging.complete);
 }
 
 static iree_status_t loom_serve_text_stream_begin(
-    void* self, const loom_serve_text_response_t* response) {
+    loom_serve_text_sink_t* base, const loom_serve_text_response_t* response) {
   return iree_ok_status();
 }
 
 static iree_status_t loom_serve_text_stream_append(
-    void* self, const loom_serve_text_response_t* response,
+    loom_serve_text_sink_t* base, const loom_serve_text_response_t* response,
     const loom_serve_text_chat_output_t* output,
     iree_string_builder_t* scratch) {
-  loom_serve_text_stream_t* stream = self;
+  loom_serve_text_stream_t* stream = (loom_serve_text_stream_t*)base;
   loom_serve_text_stream_block_t* block = &stream->staging;
   if (block->count == block->capacity) {
     IREE_RETURN_IF_ERROR(iree_allocator_grow_array(
@@ -121,11 +122,11 @@ static iree_status_t loom_serve_text_stream_append(
 }
 
 static iree_status_t loom_serve_text_stream_complete(
-    void* self, const loom_serve_text_response_t* response,
+    loom_serve_text_sink_t* base, const loom_serve_text_response_t* response,
     iree_string_builder_t* content, iree_string_builder_t* reasoning,
     loom_serve_text_tool_calls_t* calls, iree_string_view_t finish_reason,
     iree_string_builder_t* scratch) {
-  loom_serve_text_stream_t* stream = self;
+  loom_serve_text_stream_t* stream = (loom_serve_text_stream_t*)base;
   const iree_string_view_t model_name = stream->result.response.model_name;
   stream->content = *content;
   iree_string_builder_initialize(content->allocator, content);
@@ -144,52 +145,65 @@ static iree_status_t loom_serve_text_stream_complete(
   return iree_ok_status();
 }
 
-static iree_status_t loom_serve_text_stream_fail(
-    void* self, loom_serve_text_request_flags_t flags, iree_status_t failure) {
-  loom_serve_text_stream_t* stream = self;
+static iree_status_t loom_serve_text_stream_stage_error(
+    loom_serve_text_sink_t* base, loom_serve_text_request_flags_t flags,
+    const iree_status_t failure) {
+  loom_serve_text_stream_t* stream = (loom_serve_text_stream_t*)base;
   loom_serve_text_stream_block_reset(&stream->staging);
-  stream->staged_status = failure;
   stream->staging.complete = true;
   return iree_ok_status();
 }
 
-static iree_status_t loom_serve_text_stream_publish(void* self, bool* out_ready,
-                                                    bool* out_progress) {
-  loom_serve_text_stream_t* stream = self;
-  *out_progress = false;
-  *out_ready = !(stream->staging.count || stream->staging.complete);
-  if (!*out_ready && !stream->published) {
+static iree_status_t loom_serve_text_stream_publish(
+    loom_serve_text_sink_t* base, loom_serve_text_publication_t* out_result) {
+  loom_serve_text_stream_t* stream = (loom_serve_text_stream_t*)base;
+  if (!stream->staging.count && !stream->staging.complete) {
+    *out_result = LOOM_SERVE_TEXT_PUBLICATION_EMPTY;
+  } else if (stream->published) {
+    *out_result = LOOM_SERVE_TEXT_PUBLICATION_BLOCKED;
+  } else {
     const loom_serve_text_stream_block_t reusable = stream->delivery;
     stream->delivery = stream->staging;
     stream->staging = reusable;
     stream->published = true;
-    *out_ready = true;
-    *out_progress = true;
+    *out_result = LOOM_SERVE_TEXT_PUBLICATION_MOVED;
   }
   return iree_ok_status();
 }
 
-static void loom_serve_text_stream_reject(void* self, iree_status_t failure) {
-  loom_serve_text_stream_t* stream = self;
-  stream->status = failure;
+static iree_status_t loom_serve_text_stream_reply_error(
+    loom_serve_text_sink_t* base, iree_status_t cause, bool* out_delivered) {
+  loom_serve_text_stream_t* stream = (loom_serve_text_stream_t*)base;
+  *out_delivered = stream->caller_open;
+  stream->status = cause;
+  stream->service_open = false;
+  loom_serve_text_stream_release(stream);
+  return iree_ok_status();
+}
+
+static void loom_serve_text_stream_end(loom_serve_text_sink_t* base,
+                                       bool published,
+                                       iree_status_t request_status) {
+  loom_serve_text_stream_t* stream = (loom_serve_text_stream_t*)base;
+  if (!published) {
+    stream->published = false;
+    if (iree_status_is_ok(request_status)) {
+      request_status = iree_status_from_code(IREE_STATUS_CANCELLED);
+    }
+  }
+  stream->status = request_status;
   stream->service_open = false;
   loom_serve_text_stream_release(stream);
 }
 
-static void loom_serve_text_stream_end(void* self, bool complete,
-                                       const iree_status_t status) {
-  loom_serve_text_stream_t* stream = self;
-  if (complete && !iree_status_is_ok(stream->staged_status)) {
-    stream->status = stream->staged_status;
-    stream->staged_status = iree_ok_status();
-  } else if (!iree_status_is_ok(status)) {
-    stream->status = iree_status_clone(status);
+static iree_status_t loom_serve_text_stream_unavailable(
+    loom_serve_text_sink_t* base, iree_status_t request_status,
+    const iree_status_t model_failure) {
+  if (loom_serve_text_stream_open(base) && iree_status_is_ok(request_status)) {
+    request_status = iree_status_clone(model_failure);
   }
-  if (!complete) {
-    stream->published = false;
-  }
-  stream->service_open = false;
-  loom_serve_text_stream_release(stream);
+  loom_serve_text_stream_end(base, false, request_status);
+  return iree_ok_status();
 }
 
 iree_status_t loom_serve_text_stream_allocate(
@@ -239,18 +253,19 @@ iree_status_t loom_serve_text_stream_allocate(
   loom_serve_text_tool_calls_initialize(host_allocator, &stream->calls);
   *request = (loom_serve_text_request_t){0};
   *out_stream = stream;
-  static const loom_serve_text_consumer_vtable_t vtable = {
+  static const loom_serve_text_sink_vtable_t vtable = {
       .is_open = loom_serve_text_stream_open,
       .is_blocked = loom_serve_text_stream_blocked,
       .begin = loom_serve_text_stream_begin,
       .append = loom_serve_text_stream_append,
       .complete = loom_serve_text_stream_complete,
-      .fail = loom_serve_text_stream_fail,
+      .stage_error = loom_serve_text_stream_stage_error,
       .publish = loom_serve_text_stream_publish,
-      .reject = loom_serve_text_stream_reject,
-      .end = loom_serve_text_stream_end};
-  out_submission->consumer =
-      (loom_serve_text_consumer_t){.self = stream, .vtable = &vtable};
+      .reply_error = loom_serve_text_stream_reply_error,
+      .end = loom_serve_text_stream_end,
+      .unavailable = loom_serve_text_stream_unavailable};
+  stream->base.vtable = &vtable;
+  out_submission->sink = &stream->base;
   return iree_ok_status();
 }
 

@@ -5,8 +5,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "loom/runtime/testing/worker_gate.h"
+#include "loom/serve/service/text/lifecycle.h"
 #include "loom/serve/service/text/service_test_fixture.h"
-#include "loom/serve/service/text/telemetry.h"
 
 namespace {
 

@@ -7,7 +7,7 @@
 #ifndef LOOM_SERVE_SERVICE_TEXT_STREAM_H_
 #define LOOM_SERVE_SERVICE_TEXT_STREAM_H_
 
-#include "loom/serve/service/text/consumer.h"
+#include "loom/serve/service/text/sink.h"
 
 #ifdef __cplusplus
 extern "C" {

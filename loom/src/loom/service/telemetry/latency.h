@@ -53,7 +53,8 @@ void loom_service_telemetry_latency_observe(
     uint64_t duration_ns);
 
 // Records the first meaningful output accepted by the service consumer, using
-// one timestamp for the histogram and event. The serialized owner calls this
+// one timestamp for the histogram and optional event. A null stream still
+// updates the histogram. The serialized owner calls this
 // once after a successful payload copy; framing, empty deltas, errors, and
 // control responses are not model output. For HTTP this is carrier acceptance,
 // not peer receipt. A later failure does not undo this milestone.

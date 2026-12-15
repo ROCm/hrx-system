@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -30,10 +31,10 @@
 #include "loom/serve/server/model_registration.h"
 #include "loom/serve/server/router.h"
 #include "loom/serve/service/text/input.h"
+#include "loom/serve/service/text/lifecycle.h"
 #include "loom/serve/service/text/owner_turn_test_util.h"
 #include "loom/serve/service/text/service.h"
 #include "loom/serve/service/text/source_test_oracle.h"
-#include "loom/serve/service/text/telemetry.h"
 #include "loom/serve/testing/http_harness.h"
 #include "loom/serve/testing/model.h"
 #include "loom/serve/testing/model_wait.h"
@@ -76,6 +77,9 @@ class SourceTextServiceTest : public ::testing::Test {
   loom_serve::testing::ModelDocument document_;
 
   void SetUp() override;
+
+  void SetUpWithListener(loom_serve_http_listener_options_t listener_options,
+                         iree_allocator_t listener_allocator);
 
   void TearDown() override;
 
@@ -766,6 +770,127 @@ class SourceTextServiceTest : public ::testing::Test {
   loom_serve_http_listener_t* listener_ = nullptr;
   // HTTP readiness and optional outer owner, joined before model destruction.
   loom_serve::testing::HttpHarness http_;
+};
+
+class TextFailingAllocator {
+ public:
+  TextFailingAllocator() : owner_(std::this_thread::get_id()) {}
+
+  iree_allocator_t allocator() { return {this, Control}; }
+
+  void FailNextOwnerAllocation() { fail_owner_ = true; }
+  size_t worker_allocations() const { return worker_allocations_.load(); }
+  void FailWorkerAllocation(size_t ordinal) {
+    fail_worker_at_ = worker_allocations() + ordinal;
+  }
+  bool armed() const {
+    return fail_owner_ || fail_worker_at_.load() > worker_allocations();
+  }
+
+ private:
+  bool ShouldFail() {
+    if (std::this_thread::get_id() == owner_) {
+      return std::exchange(fail_owner_, false);
+    }
+    return ++worker_allocations_ == fail_worker_at_.load();
+  }
+
+  static iree_status_t Control(void* self, iree_allocator_command_t command,
+                               const void* parameters, void** inout_pointer) {
+    auto* allocator = static_cast<TextFailingAllocator*>(self);
+    const bool allocating = command == IREE_ALLOCATOR_COMMAND_MALLOC ||
+                            command == IREE_ALLOCATOR_COMMAND_CALLOC ||
+                            command == IREE_ALLOCATOR_COMMAND_REALLOC;
+    if (allocating && allocator->ShouldFail()) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "text response allocation witness");
+    }
+    return allocator->delegate_.ctl(allocator->delegate_.self, command,
+                                    parameters, inout_pointer);
+  }
+
+  // Serialized service owner selected by the test fixture.
+  std::thread::id owner_;
+  // Touched only on the serialized owner thread.
+  bool fail_owner_ = false;
+  // Cumulative allocation attempts outside that owner.
+  std::atomic<size_t> worker_allocations_{0};
+  // Absolute worker allocation to refuse once, or zero for none.
+  std::atomic<size_t> fail_worker_at_{0};
+  // Real storage owner for every allocation not selected by the witness.
+  iree_allocator_t delegate_ = iree_allocator_system();
+};
+
+// With no preallocated prefix slab, the serialized reply submission makes
+// exactly one carrier allocation. The listener and its accepted connections
+// use a separate allocator from the model, encoder, and service.
+class TextSendFailureServiceTest : public SourceTextServiceTest {
+ protected:
+  void SetUp() override {
+    auto options = loom_serve_http_listener_options_default();
+    options.send.generated_prefix_capacity = 0;
+    SetUpWithListener(options, send_allocator_.allocator());
+  }
+
+  // Remains live until the base fixture joins all carrier callbacks.
+  TextFailingAllocator send_allocator_;
+};
+
+class TextReplyServiceTest
+    : public TextSendFailureServiceTest,
+      public ::testing::WithParamInterface<loom_serve_text_history_mode_t> {
+ protected:
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(TextSendFailureServiceTest::SetUp());
+    auto options = ServiceOptions();
+    options.history_mode = GetParam();
+    IREE_ASSERT_OK(loom_serve_text_service_allocate(
+        model_, &options, nullptr, service_allocator_.allocator(), &service_));
+    interface_ = loom_serve_text_service_interface(service_);
+    Observe(interface_);
+  }
+
+  void TearDown() override {
+    if (service_) {
+      interface_.runtime.vtable->set_observer(interface_.runtime.self, {});
+      loom_serve_text_service_free(service_, IREE_STATUS_OK);
+    }
+    TextSendFailureServiceTest::TearDown();
+  }
+
+  void Drain() {
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
+      return !interface_.runtime.vtable->is_pending(interface_.runtime.self) &&
+             !interface_.runtime.vtable->is_active(interface_.runtime.self) &&
+             !interface_.snapshot(interface_.runtime.self).queued_requests;
+    }));
+  }
+
+  void Dispatch(int client, bool refuse_send = false) {
+    loom_serve_http_claim_t* claim = nullptr;
+    const auto before = *interface_.telemetry.counters;
+    if (refuse_send) {
+      send_allocator_.FailNextOwnerAllocation();
+    }
+    ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &claim));
+    ASSERT_NO_FATAL_FAILURE(Drain());
+    EXPECT_EQ(interface_.telemetry.counters->requests, before.requests + 1);
+    if (refuse_send) {
+      ASSERT_FALSE(send_allocator_.armed());
+      EXPECT_TRUE(Read(client, /*allow_empty=*/true).empty());
+      EXPECT_EQ(interface_.telemetry.counters->failed, before.failed + 1);
+      EXPECT_EQ(interface_.telemetry.counters->rejected, before.rejected);
+      EXPECT_EQ(interface_.telemetry.counters->cancelled, before.cancelled);
+      EXPECT_EQ(interface_.telemetry.counters->completed, before.completed);
+    }
+  }
+
+  // Separate from both the model and the listener's send allocations.
+  TextFailingAllocator service_allocator_;
+  // The service owner serializes admission and the actual send.
+  loom_serve_text_service_t* service_ = nullptr;
+  // The observer and counters are borrowed through service retirement.
+  loom_serve_service_t interface_ = {};
 };
 
 // Source-service fixture whose model is created by the registration owner.

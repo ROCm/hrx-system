@@ -207,8 +207,8 @@ and completed suspension request asynchronous pool trim.
 
 [Chat policy](chat.h) calls the model's source VM to render input, classify output
 and retain canonical conversation state. [Session output](session.h) owns
-incremental decoding and source classification. A request's [consumer
-receipt](consumer.h) owns bounded output delivery independently of the model
+incremental decoding and source classification. A request's [output
+sink](sink.h) owns bounded output delivery independently of the model
 row. The [HTTP adapter](http.h) encodes JSON/SSE in the existing CPU output
 task, then publishes its staged packet on the serving owner. An empty stage
 permits another epoch while the previous copied send is in flight. A full
