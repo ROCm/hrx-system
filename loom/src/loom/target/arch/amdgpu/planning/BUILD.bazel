@@ -537,6 +537,7 @@ loom_cc_test(
         ":storage_lease",
         ":structural_packet",
         ":wait_frontier",
+        ":wait_loop",
         ":wait_packets",
         ":wait_plan",
         ":wait_states",

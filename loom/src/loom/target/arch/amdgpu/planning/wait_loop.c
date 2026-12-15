@@ -22,6 +22,31 @@ struct loom_amdgpu_wait_loop_t {
   bool is_valid;
 };
 
+uint32_t loom_amdgpu_wait_loop_reload_consumer(
+    loom_amdgpu_wait_loop_reload_t* reload, uint32_t producer_ordinal,
+    uint32_t consumer_block, uint32_t consumer_node) {
+  if (consumer_block < reload->first_block ||
+      consumer_block >= reload->block_limit) {
+    return consumer_node;
+  }
+  if (reload->first_reader == LOOM_LOW_SCHEDULE_NODE_NONE ||
+      consumer_node == reload->first_reader) {
+    reload->first_reader = consumer_node;
+    reload->first_wait_ordinal =
+        iree_max(reload->first_wait_ordinal, producer_ordinal);
+  }
+  if (producer_ordinal <= reload->first_wait_ordinal) {
+    return reload->first_reader;
+  }
+  // Let the first reader run while younger inputs are in flight. At the
+  // next required wait, include every remaining real demand along the path.
+  // A skipped reload then never pays a wait per input.
+  if (reload->later_reader == LOOM_LOW_SCHEDULE_NODE_NONE) {
+    reload->later_reader = consumer_node;
+  }
+  return reload->later_reader;
+}
+
 static bool loom_amdgpu_wait_loop_interval_is_supported(
     const loom_low_schedule_table_t* schedule,
     const loom_cfg_loop_interval_t* interval) {

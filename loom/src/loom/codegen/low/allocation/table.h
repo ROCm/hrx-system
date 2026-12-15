@@ -164,12 +164,23 @@ typedef struct loom_low_allocation_edge_copy_t {
 static_assert(sizeof(loom_low_allocation_edge_copy_t) == 32,
               "edge-copy segments must retain their compact allocation shape");
 
+// Consecutive straight-line blocks reading an optional loop reload. Every
+// traversal reaches all of them in order before it can issue another reload.
+typedef struct loom_low_loop_reload_readers_t {
+  // First block in the guaranteed path.
+  uint16_t first_block;
+  // Exclusive block limit, or zero when no pending reload was identified.
+  uint16_t block_limit;
+} loom_low_loop_reload_readers_t;
+
 // Contiguous edge-copy group for one Low direct-branch terminator.
 typedef struct loom_low_allocation_edge_copy_group_t {
   // Low direct-branch terminator that owns this outgoing edge.
   const loom_op_t* terminator_op;
   // Source-order ordinal of |terminator_op| in its low function body.
   uint32_t source_ordinal;
+  // Shared readers of pending loop inputs issued on this edge.
+  loom_low_loop_reload_readers_t reload_readers;
   // First edge-copy record for |terminator_op|.
   iree_host_size_t copy_start;
   // Number of edge-copy records for |terminator_op|.

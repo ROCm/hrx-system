@@ -115,6 +115,8 @@ typedef struct loom_amdgpu_wait_plan_builder_t {
   const loom_low_allocation_edge_copy_t* edge_copies;
   // First SSA dependency indexed by loop-entry block and counter.
   uint32_t* loop_entry_dependency_links;
+  // Optional shared reload reader sites indexed by issuing block.
+  loom_amdgpu_wait_loop_reload_t* reloads;
   // Counter classes fully drained at each planned loop-entry block.
   uint32_t* loop_entry_drain_counter_masks;
   // Derived incoming counter epochs indexed by loop block and counter.
@@ -770,6 +772,22 @@ static iree_status_t loom_amdgpu_wait_plan_build_edge_copy_dependency_links(
     }
     return iree_ok_status();
   }
+  if (group->reload_readers.block_limit) {
+    if (!builder->reloads) {
+      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+          builder->transient_arena, builder->schedule->block_count,
+          sizeof(*builder->reloads), (void**)&builder->reloads));
+      memset(builder->reloads, 0,
+             builder->schedule->block_count * sizeof(*builder->reloads));
+    }
+    builder->reloads[builder->schedule->nodes[consumer_node].block_index] =
+        (loom_amdgpu_wait_loop_reload_t){
+            .first_block = group->reload_readers.first_block,
+            .block_limit = group->reload_readers.block_limit,
+            .first_reader = LOOM_LOW_SCHEDULE_NODE_NONE,
+            .later_reader = LOOM_LOW_SCHEDULE_NODE_NONE,
+        };
+  }
   const loom_low_allocation_table_t* allocation = builder->allocation;
   IREE_ASSERT_LE(group->copy_start, allocation->edge_copy_count);
   IREE_ASSERT_LE(group->copy_count,
@@ -1393,7 +1411,7 @@ static iree_status_t loom_amdgpu_wait_plan_allocate_loop_entry_tables(
   return iree_ok_status();
 }
 
-static iree_status_t loom_amdgpu_wait_plan_relocate_loop_entry_dependencies(
+static iree_status_t loom_amdgpu_wait_plan_relocate_loop_dependencies(
     loom_amdgpu_wait_plan_builder_t* builder) {
   const loom_low_schedule_table_t* schedule = builder->schedule;
   IREE_RETURN_IF_ERROR(loom_amdgpu_wait_loop_analysis_initialize(
@@ -1402,7 +1420,7 @@ static iree_status_t loom_amdgpu_wait_plan_relocate_loop_entry_dependencies(
       schedule->cfg_graph.blocks == NULL) {
     return iree_ok_status();
   }
-  if (builder->loop_analysis.loop_count == 0) {
+  if (builder->loop_analysis.loop_count == 0 && !builder->reloads) {
     return iree_ok_status();
   }
 
@@ -1410,8 +1428,8 @@ static iree_status_t loom_amdgpu_wait_plan_relocate_loop_entry_dependencies(
   // loop therefore takes O(N+16D) for N nodes and D dependency links: it visits
   // each node and link once, then performs at most 16 ancestor probes per link.
   // It never rescans links or loop bodies for each natural loop.
-  for (uint32_t consumer_node = 0; consumer_node < schedule->node_count;
-       ++consumer_node) {
+  for (iree_host_size_t i = 0; i < schedule->scheduled_node_count; ++i) {
+    const uint32_t consumer_node = schedule->scheduled_node_indices[i];
     uint32_t* link_index_ptr =
         &builder->first_dependency_link_by_consumer[consumer_node];
     while (*link_index_ptr != LOOM_LOW_SCHEDULE_NODE_NONE) {
@@ -1428,6 +1446,28 @@ static iree_status_t loom_amdgpu_wait_plan_relocate_loop_entry_dependencies(
       const uint16_t preheader_index = loom_amdgpu_wait_loop_analysis_preheader(
           &builder->loop_analysis, link->producer_node, consumer_node);
       if (preheader_index == UINT16_MAX) {
+        if (builder->reloads &&
+            link->counter_mask == LOOM_AMDGPU_WAIT_COUNTER_MASK_VMEM_LOAD &&
+            loom_amdgpu_wait_frontier_node_vmem_completion_order(
+                &builder->classification.frontier_nodes[link->producer_node]) ==
+                LOOM_AMDGPU_VMEM_RESULT_ORDER_NOSAMPLER) {
+          const loom_low_schedule_node_t* producer =
+              &schedule->nodes[link->producer_node];
+          const uint32_t reader = loom_amdgpu_wait_loop_reload_consumer(
+              &builder->reloads[producer->block_index],
+              producer->scheduled_ordinal,
+              schedule->nodes[consumer_node].block_index, consumer_node);
+          if (reader != consumer_node) {
+            // The earlier reader dominates this one. Move the actual link so
+            // result completion and physical register reuse see the same wait.
+            *link_index_ptr = next_dependency;
+            link->consumer_node = reader;
+            link->next_dependency =
+                builder->first_dependency_link_by_consumer[reader];
+            builder->first_dependency_link_by_consumer[reader] = link_index;
+            continue;
+          }
+        }
         link_index_ptr = &link->next_dependency;
         continue;
       }
@@ -3453,7 +3493,7 @@ iree_status_t loom_amdgpu_wait_plan_build(
     status = loom_amdgpu_wait_plan_build_dependency_links(&builder);
   }
   if (iree_status_is_ok(status)) {
-    status = loom_amdgpu_wait_plan_relocate_loop_entry_dependencies(&builder);
+    status = loom_amdgpu_wait_plan_relocate_loop_dependencies(&builder);
   }
   if (iree_status_is_ok(status)) {
     status = loom_amdgpu_wait_plan_allocate_physical_state(&builder);

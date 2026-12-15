@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Canonical loop-interval analysis for AMDGPU wait placement.
+// Placement of AMDGPU waits on loop entry and for loop-carried loads.
 
 #ifndef LOOM_TARGET_ARCH_AMDGPU_PLANNING_WAIT_LOOP_H_
 #define LOOM_TARGET_ARCH_AMDGPU_PLANNING_WAIT_LOOP_H_
@@ -19,6 +19,28 @@ extern "C" {
 #endif
 
 typedef struct loom_amdgpu_wait_loop_t loom_amdgpu_wait_loop_t;
+
+// Reader sites of ordered inputs reloaded on one arm of a loop. No reload
+// or control-flow merge can intervene within the proven reader path.
+typedef struct loom_amdgpu_wait_loop_reload_t {
+  // First block on the guaranteed path.
+  uint16_t first_block;
+  // Exclusive block limit, or zero when this block issues no such reload.
+  uint16_t block_limit;
+  // First actual reader, or LOOM_LOW_SCHEDULE_NODE_NONE.
+  uint32_t first_reader;
+  // Last producer in issue order needed by the first reader.
+  uint32_t first_wait_ordinal;
+  // First reader needing a later issue, or LOOM_LOW_SCHEDULE_NODE_NONE.
+  uint32_t later_reader;
+} loom_amdgpu_wait_loop_reload_t;
+
+// Visits real result dependencies in consumer schedule order. Keeps the
+// first reader's partial wait and collects the remaining reload demands at
+// the next reader requiring progress. All sites retain the true producers.
+uint32_t loom_amdgpu_wait_loop_reload_consumer(
+    loom_amdgpu_wait_loop_reload_t* reload, uint32_t producer_ordinal,
+    uint32_t consumer_block, uint32_t consumer_node);
 
 typedef enum loom_amdgpu_wait_loop_cyclic_frontier_flag_bits_e {
   // The block has a proven upper bound on its incoming pending suffix.

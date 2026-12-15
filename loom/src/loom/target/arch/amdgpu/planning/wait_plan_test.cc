@@ -24,6 +24,7 @@
 #include "loom/target/arch/amdgpu/planning/storage_lease.h"
 #include "loom/target/arch/amdgpu/planning/structural_packet.h"
 #include "loom/target/arch/amdgpu/planning/wait_frontier.h"
+#include "loom/target/arch/amdgpu/planning/wait_loop.h"
 #include "loom/target/arch/amdgpu/planning/wait_packets.h"
 #include "loom/target/arch/amdgpu/planning/wait_states.h"
 #include "loom/target/arch/amdgpu/refs/target_refs.h"
@@ -88,6 +89,39 @@ TEST(AmdgpuWaitPlan, ResultLeaseOrderMatchesPartialCounterWaits) {
     }
     EXPECT_TRUE(has_ordered);
     EXPECT_TRUE(has_unordered);
+  }
+}
+
+TEST(AmdgpuWaitPlan, OrderedReloadHasAtMostTwoWaitSitesAcrossBlocks) {
+  // Schedule order can differ from node order. Both operands of the first
+  // packet contribute to its wait, even if the stronger one is visited last.
+  for (uint32_t count : {3u, 8u, 62u}) {
+    for (uint32_t last = 0; last < count; ++last) {
+      loom_amdgpu_wait_loop_reload_t reload = {
+          .first_block = 2,
+          .block_limit = 5,
+          .first_reader = LOOM_LOW_SCHEDULE_NODE_NONE,
+          .later_reader = LOOM_LOW_SCHEDULE_NODE_NONE,
+      };
+      auto read = [&](uint32_t issue, uint32_t block, uint32_t node) {
+        return loom_amdgpu_wait_loop_reload_consumer(&reload, issue, block,
+                                                     node);
+      };
+      EXPECT_EQ(read(count - 1, 1, 1), 1u);
+      EXPECT_EQ(read(0, 2, 7), 7u);
+      EXPECT_EQ(read(last, 2, 7), 7u);
+      EXPECT_EQ(read(last, 2, 5), 7u);
+      // Demanding an already-covered result never cuts short the work
+      // between this packet and the first demand for a younger result.
+      for (uint32_t issue = 0; issue < count; ++issue) {
+        EXPECT_EQ(read(issue, 3, 10 + issue), issue <= last ? 7u : 11 + last);
+      }
+      for (uint32_t issue = count; issue > 0; --issue) {
+        EXPECT_EQ(read(issue - 1, 4, 10 + 2 * count - issue),
+                  issue - 1 <= last ? 7u : 11 + last);
+      }
+      EXPECT_EQ(read(0, 5, 10 + 2 * count), 10 + 2 * count);
+    }
   }
 }
 
