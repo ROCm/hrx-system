@@ -1,0 +1,31 @@
+name: HAL and libamdf
+description: Device discovery, driver errors, queue stalls, memory problems, or GPU resets.
+title: "[HAL] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please focus on one problem and keep crash dumps private.
+        [Report security vulnerabilities privately.](https://github.com/ROCm/hrx-system/blob/main/SECURITY.md)
+  - type: textarea
+    id: report
+    attributes:
+      label: What happened?
+      description: >-
+        What were you running, and what went wrong? For a hang or reset, share
+        the last successful step, the first error, and what else stopped responding.
+        No need to risk another crash.
+      placeholder: |
+        Removing a busy PM4 queue stalls work in other processes on the same GPU.
+        The same workload finishes on an AQL queue.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: >-
+        Which release or commit did you use? Include the backend, exact CPU/GPU/NPU
+        models, OS version and kernel or build number, and driver name and version.
+        Is the device driving a display or in a VM?
