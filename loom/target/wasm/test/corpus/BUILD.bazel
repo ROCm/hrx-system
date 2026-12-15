@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-load("//loom/build_tools/bazel:defs.bzl", "loom_corpus_build", "loom_scenario_test")
+load("//loom/build_tools/bazel:defs.bzl", "loom_corpus_build", "loom_scenario_test", "loom_test")
 load("//loom/src/loom/test/corpus:catalog.bzl", "LOOM_CORPUS")
 load("//loom/target/wasm:execution_profiles.bzl", "WASM_HOSTED_PROFILE")
 
@@ -285,8 +285,6 @@ loom_corpus_build(
             "numeric/float/inverse_trigonometry.loom",
             "numeric/float/trigonometry.loom",
             "numeric/float/selectors.loom",
-            "numeric/float/inverse_hyperbolic.loom",
-            "numeric/float/inverse_hyperbolic_narrow.loom",
             "numeric/conversion/float8_schema_conversion.loom",
             "numeric/float/trigonometry_f64.loom",
             "numeric/matrix/nvfp4.loom",
@@ -350,11 +348,6 @@ loom_corpus_build(
             "numeric/float/fused_arithmetic.loom:@fma_nan_f64": "TARGET/001",
             "numeric/float/fused_arithmetic.loom:@scalar_fma_f16_bits": "TARGET/001",
             "numeric/float/hyperbolic.loom:@hyperbolic_observations": "LOWERING/036",
-            "numeric/float/inverse_hyperbolic.loom:@inverse_f32_observations": "LOWERING/036",
-            "numeric/float/inverse_hyperbolic_narrow.loom:@inverse_bf16_observations": "LOWERING/036",
-            "numeric/float/inverse_hyperbolic_narrow.loom:@inverse_f16_observations": "LOWERING/036",
-            "numeric/float/inverse_hyperbolic_narrow.loom:@inverse_f8e4m3_observations": "LOWERING/036",
-            "numeric/float/inverse_hyperbolic_narrow.loom:@inverse_f8e5m2_observations": "LOWERING/036",
             "numeric/float/inverse_trigonometry.loom:@inverse_trigonometry_observations": "LOWERING/036",
             "numeric/float/roots.loom:@cube_root_observations": "LOWERING/036",
             "numeric/float/scalar_f32.loom:@scalar_f32_denormal_fma_observations": "TARGET/001",
@@ -439,12 +432,6 @@ loom_scenario_test(
             "numeric/float/fused_arithmetic.loom:@fma_nan_f32_values": "TARGET/001",
             "numeric/float/fused_arithmetic.loom:@fma_nan_f64_values": "TARGET/001",
             "numeric/float/hyperbolic.loom:@ordinary_hyperbolic": "LOWERING/036",
-            "numeric/float/inverse_hyperbolic.loom:@inverse_f32_boundaries": "LOWERING/036",
-            "numeric/float/inverse_hyperbolic.loom:@inverse_f32_entropy": "LOWERING/036",
-            "numeric/float/inverse_hyperbolic_narrow.loom:@inverse_bf16_values": "LOWERING/036",
-            "numeric/float/inverse_hyperbolic_narrow.loom:@inverse_f16_values": "LOWERING/036",
-            "numeric/float/inverse_hyperbolic_narrow.loom:@inverse_f8e4m3_values": "LOWERING/036",
-            "numeric/float/inverse_hyperbolic_narrow.loom:@inverse_f8e5m2_values": "LOWERING/036",
             "numeric/float/inverse_trigonometry.loom:@ordinary_inverse_trigonometry": "LOWERING/036",
             "numeric/float/roots.loom:@cube_root_values": "LOWERING/036",
             "numeric/float/scalar_f32.loom:@scalar_f32_denormal_fma_values": "TARGET/001",
@@ -470,4 +457,17 @@ loom_scenario_test(
             "numeric/vector/reductions.loom:@vector_bfloat_dot_reduction_values": "TARGET/001",
         },
     },
+)
+
+# Exercise every narrow encoding with the same subjects as the bounded scenarios.
+loom_test(
+    name = "inverse_hyperbolic_stress",
+    srcs = ["//loom/src/loom/test/stress/numeric:inverse_hyperbolic.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [WASM_HOSTED_PROFILE],
+    tags = [
+        "manual",
+        "stress",
+    ],
+    deps = ["//loom/src/loom/test/corpus/numeric/float:inverse_hyperbolic_narrow"],
 )

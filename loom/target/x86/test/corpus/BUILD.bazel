@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-load("//loom/build_tools/bazel:defs.bzl", "loom_corpus_test")
+load("//loom/build_tools/bazel:defs.bzl", "loom_corpus_test", "loom_test")
 load("//loom/src/loom/test/corpus:catalog.bzl", "LOOM_CORPUS")
 load("//loom/target/x86:execution_profiles.bzl", "X86_TASK_HARDWARE_PROFILE")
 
@@ -68,6 +68,8 @@ loom_corpus_test(
             "numeric/float/power_f32.loom",
             "numeric/float/fused_arithmetic.loom",
             "numeric/float/half_extrema.loom",
+            "numeric/float/inverse_hyperbolic.loom",
+            "numeric/float/inverse_hyperbolic_narrow.loom",
             "numeric/float/trigonometry_f32.loom",
             "numeric/float/trigonometry_f64.loom",
             "numeric/float/logarithm.loom",
@@ -127,4 +129,17 @@ loom_corpus_test(
             "numeric/float/roots.loom:@cube_root_values": "LOWERING/036",
         },
     },
+)
+
+# Exercise every narrow encoding with the same subjects as the bounded scenarios.
+loom_test(
+    name = "inverse_hyperbolic_stress",
+    srcs = ["//loom/src/loom/test/stress/numeric:inverse_hyperbolic.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [X86_TASK_HARDWARE_PROFILE],
+    tags = [
+        "manual",
+        "stress",
+    ],
+    deps = ["//loom/src/loom/test/corpus/numeric/float:inverse_hyperbolic_narrow"],
 )

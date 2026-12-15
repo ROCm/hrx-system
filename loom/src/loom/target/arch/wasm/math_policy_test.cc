@@ -15,7 +15,7 @@
 
 namespace {
 
-TEST(MathPolicyTest, ExponentialAndRadianFamilies) {
+TEST(MathPolicyTest, ElementaryFamilies) {
   loom_target_math_policy_registry_t registry = {};
   loom_wasm_math_policy_registry_initialize(&registry);
   const auto* policy = loom_target_math_policy_registry_lookup(
@@ -23,10 +23,15 @@ TEST(MathPolicyTest, ExponentialAndRadianFamilies) {
   ASSERT_NE(policy, nullptr);
   const loom_target_config_t config = {};
   const loom_target_bundle_t bundle = {.config = &config};
-  for (auto operation : {LOOM_TARGET_MATH_OP_EXPF, LOOM_TARGET_MATH_OP_EXP2F,
-                         LOOM_TARGET_MATH_OP_EXPM1F, LOOM_TARGET_MATH_OP_SINF,
-                         LOOM_TARGET_MATH_OP_COSF}) {
+  for (auto operation :
+       {LOOM_TARGET_MATH_OP_EXPF, LOOM_TARGET_MATH_OP_EXP2F,
+        LOOM_TARGET_MATH_OP_EXPM1F, LOOM_TARGET_MATH_OP_SINF,
+        LOOM_TARGET_MATH_OP_COSF, LOOM_TARGET_MATH_OP_ASINHF,
+        LOOM_TARGET_MATH_OP_ACOSHF, LOOM_TARGET_MATH_OP_ATANHF}) {
     SCOPED_TRACE(operation);
+    const bool inverse = operation == LOOM_TARGET_MATH_OP_ASINHF ||
+                         operation == LOOM_TARGET_MATH_OP_ACOSHF ||
+                         operation == LOOM_TARGET_MATH_OP_ATANHF;
     const bool radians = operation == LOOM_TARGET_MATH_OP_SINF ||
                          operation == LOOM_TARGET_MATH_OP_COSF;
     for (auto element : {LOOM_SCALAR_TYPE_F8E4M3, LOOM_SCALAR_TYPE_F8E5M2,
@@ -36,6 +41,7 @@ TEST(MathPolicyTest, ExponentialAndRadianFamilies) {
       for (int lanes : {0, 1, 2, 3, 4, 8, 16, 32, 65}) {
         SCOPED_TRACE(lanes);
         for (auto flags : {LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
+                           LOOM_TARGET_MATH_FASTMATH_FLAG_CONTRACT,
                            LOOM_TARGET_MATH_FASTMATH_FLAG_AFN,
                            LOOM_TARGET_MATH_FASTMATH_FLAG_FAST}) {
           SCOPED_TRACE(flags);
@@ -54,6 +60,33 @@ TEST(MathPolicyTest, ExponentialAndRadianFamilies) {
           };
           loom_target_math_policy_decision_t decision = {};
           loom_target_math_policy_query(policy, &query, &decision);
+          if (inverse) {
+            if (element == LOOM_SCALAR_TYPE_F64 ||
+                !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)) {
+              EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
+              const auto key = loom_target_math_policy_constraint_key(
+                  policy, decision.constraint);
+              EXPECT_EQ(std::string_view(key.data, key.size),
+                        element == LOOM_SCALAR_TYPE_F64
+                            ? "math.inverse_hyperbolic.f32_evaluation"
+                            : "math.inverse_hyperbolic.afn");
+              continue;
+            }
+            EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
+            EXPECT_EQ(decision.recipe,
+                      LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32);
+            EXPECT_EQ(decision.recipe_fastmath_flags, 0);
+            if (element == LOOM_SCALAR_TYPE_F32) {
+              EXPECT_EQ(decision.evaluation.kind,
+                        LOOM_TARGET_MATH_EVALUATION_SOURCE);
+            } else {
+              EXPECT_EQ(decision.evaluation.kind,
+                        LOOM_TARGET_MATH_EVALUATION_WIDENED);
+              EXPECT_EQ(decision.evaluation.accumulator_element_type,
+                        LOOM_SCALAR_TYPE_F32);
+            }
+            continue;
+          }
           if (radians && element == LOOM_SCALAR_TYPE_F64) {
             EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
             const auto key = loom_target_math_policy_constraint_key(
