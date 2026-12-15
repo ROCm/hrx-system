@@ -52,6 +52,10 @@ typedef struct loom_cmd_program_root_build_t {
   loom_cmd_schedule_plan_t schedule;
   // Scratch-backed physical count placement in schedule command order.
   const loom_cmd_dispatch_count_t* dispatch_counts;
+  // Scratch-backed values of host launch-count slots in slot order.
+  loom_cmd_dispatch_count_host_slots_t host_slots;
+  // Owned host issue function transferred to the final root.
+  loom_cmd_issue_program_t issue;
   // Scratch class-specific requirement by schedule command, or NULL.
   const uint32_t* command_requirement_indices;
   // Scratch-backed facts consumed by closed command lowering.
@@ -389,41 +393,147 @@ static bool loom_cmd_program_plan_exact_scalar_bits(
   return true;
 }
 
+// Source values of a root's issue-time scalar kernel arguments, indexed by
+// dense issue value ordinal.
+typedef struct loom_cmd_program_issue_values_t {
+  // Root-local issue analysis, or NULL when issue scalars are disabled.
+  loom_cmd_issue_analysis_t* analysis;
+  // Scratch-backed source values in first-use order.
+  loom_value_id_t* values;
+  // Number of populated entries in |values|.
+  iree_host_size_t count;
+  // Number of allocated entries in |values|.
+  iree_host_size_t capacity;
+  // Scratch-backed map from module value to its ordinal plus one; zero marks
+  // a value without an ordinal. Allocated on first use.
+  uint32_t* ordinal_by_value;
+} loom_cmd_program_issue_values_t;
+
+// Returns the dense ordinal of |value|, appending it on first use.
+static iree_status_t loom_cmd_program_issue_values_ordinal(
+    loom_cmd_program_issue_values_t* issue_values, loom_value_id_t value,
+    iree_arena_allocator_t* scratch_arena, uint32_t* out_ordinal) {
+  const iree_host_size_t value_count = issue_values->analysis->state_count;
+  IREE_ASSERT_LT(value, value_count);
+  if (issue_values->ordinal_by_value == NULL) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        scratch_arena, value_count, sizeof(*issue_values->ordinal_by_value),
+        (void**)&issue_values->ordinal_by_value));
+    memset(issue_values->ordinal_by_value, 0,
+           value_count * sizeof(*issue_values->ordinal_by_value));
+  }
+  if (issue_values->ordinal_by_value[value] != 0) {
+    *out_ordinal = issue_values->ordinal_by_value[value] - 1;
+    return iree_ok_status();
+  }
+  if (issue_values->count >= UINT16_MAX) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "command root has too many issue-time arguments");
+  }
+  if (issue_values->count == issue_values->capacity) {
+    IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+        scratch_arena, issue_values->count,
+        iree_max(issue_values->count + 1, 8u), sizeof(*issue_values->values),
+        &issue_values->capacity, (void**)&issue_values->values));
+  }
+  *out_ordinal = (uint32_t)issue_values->count;
+  issue_values->values[issue_values->count++] = value;
+  issue_values->ordinal_by_value[value] = *out_ordinal + 1;
+  return iree_ok_status();
+}
+
 typedef enum loom_cmd_program_argument_classification_e {
   LOOM_CMD_PROGRAM_ARGUMENT_CLASSIFICATION_OK = 0,
   LOOM_CMD_PROGRAM_ARGUMENT_CLASSIFICATION_NON_EXACT_SCALAR = 1,
   LOOM_CMD_PROGRAM_ARGUMENT_CLASSIFICATION_UNSUPPORTED_TYPE = 2,
 } loom_cmd_program_argument_classification_t;
 
-static loom_cmd_program_argument_classification_t
-loom_cmd_program_plan_classify_argument(
+// Returns the portable kind of an integer scalar argument evaluated at issue.
+static bool loom_cmd_program_plan_issue_argument_kind(
+    loom_type_t type, loom_cmd_lower_dispatch_argument_kind_t* out_kind) {
+  const loom_scalar_type_t scalar_type = loom_type_element_type(type);
+  switch (scalar_type) {
+    case LOOM_SCALAR_TYPE_INDEX:
+      *out_kind = LOOM_CMD_LOWER_DISPATCH_ARGUMENT_KIND_INDEX;
+      return true;
+    case LOOM_SCALAR_TYPE_OFFSET:
+      *out_kind = LOOM_CMD_LOWER_DISPATCH_ARGUMENT_KIND_OFFSET;
+      return true;
+    case LOOM_SCALAR_TYPE_I1:
+    case LOOM_SCALAR_TYPE_I8:
+      *out_kind = LOOM_CMD_LOWER_DISPATCH_ARGUMENT_KIND_B8;
+      return true;
+    case LOOM_SCALAR_TYPE_I16:
+      *out_kind = LOOM_CMD_LOWER_DISPATCH_ARGUMENT_KIND_B16;
+      return true;
+    case LOOM_SCALAR_TYPE_I32:
+      *out_kind = LOOM_CMD_LOWER_DISPATCH_ARGUMENT_KIND_B32;
+      return true;
+    case LOOM_SCALAR_TYPE_I64:
+      *out_kind = LOOM_CMD_LOWER_DISPATCH_ARGUMENT_KIND_B64;
+      return true;
+    default:
+      return false;
+  }
+}
+
+static iree_status_t loom_cmd_program_plan_classify_argument(
     const loom_module_t* module, const loom_value_fact_table_t* facts,
-    loom_value_id_t source_value,
-    loom_cmd_lower_dispatch_argument_t* out_argument) {
+    loom_value_id_t source_value, loom_cmd_program_issue_values_t* issue_values,
+    iree_arena_allocator_t* scratch_arena,
+    loom_cmd_lower_dispatch_argument_t* out_argument,
+    loom_cmd_program_argument_classification_t* out_classification) {
+  *out_classification = LOOM_CMD_PROGRAM_ARGUMENT_CLASSIFICATION_OK;
   const loom_type_t type = loom_module_value_type(module, source_value);
   if (loom_type_is_buffer(type) || loom_type_is_view(type)) {
     *out_argument = (loom_cmd_lower_dispatch_argument_t){
         .kind = LOOM_CMD_LOWER_DISPATCH_ARGUMENT_KIND_BUFFER,
         .source_value = source_value,
+        .issue_value_ordinal = UINT32_MAX,
     };
-    return LOOM_CMD_PROGRAM_ARGUMENT_CLASSIFICATION_OK;
+    return iree_ok_status();
   }
-  if (loom_type_is_scalar(type)) {
-    loom_cmd_lower_dispatch_argument_kind_t kind = 0;
-    uint64_t scalar_bits = 0;
-    if (loom_cmd_program_plan_exact_scalar_bits(
-            type, loom_value_fact_table_lookup(facts, source_value), &kind,
-            &scalar_bits)) {
-      *out_argument = (loom_cmd_lower_dispatch_argument_t){
-          .kind = kind,
-          .source_value = source_value,
-          .scalar_bits = scalar_bits,
-      };
-      return LOOM_CMD_PROGRAM_ARGUMENT_CLASSIFICATION_OK;
-    }
-    return LOOM_CMD_PROGRAM_ARGUMENT_CLASSIFICATION_NON_EXACT_SCALAR;
+  if (!loom_type_is_scalar(type)) {
+    *out_classification =
+        LOOM_CMD_PROGRAM_ARGUMENT_CLASSIFICATION_UNSUPPORTED_TYPE;
+    return iree_ok_status();
   }
-  return LOOM_CMD_PROGRAM_ARGUMENT_CLASSIFICATION_UNSUPPORTED_TYPE;
+  loom_cmd_lower_dispatch_argument_kind_t kind = 0;
+  uint64_t scalar_bits = 0;
+  if (loom_cmd_program_plan_exact_scalar_bits(
+          type, loom_value_fact_table_lookup(facts, source_value), &kind,
+          &scalar_bits)) {
+    *out_argument = (loom_cmd_lower_dispatch_argument_t){
+        .kind = kind,
+        .source_value = source_value,
+        .scalar_bits = scalar_bits,
+        .issue_value_ordinal = UINT32_MAX,
+    };
+    return iree_ok_status();
+  }
+
+  // A non-exact integer computed only from issue scalars is evaluated by the
+  // root's host issue function and patched into the payload at issue.
+  bool is_issue_value = false;
+  if (issue_values->analysis != NULL &&
+      loom_cmd_program_plan_issue_argument_kind(type, &kind)) {
+    IREE_RETURN_IF_ERROR(loom_cmd_issue_analysis_is_issue_value(
+        issue_values->analysis, source_value, &is_issue_value));
+  }
+  if (!is_issue_value) {
+    *out_classification =
+        LOOM_CMD_PROGRAM_ARGUMENT_CLASSIFICATION_NON_EXACT_SCALAR;
+    return iree_ok_status();
+  }
+  uint32_t ordinal = 0;
+  IREE_RETURN_IF_ERROR(loom_cmd_program_issue_values_ordinal(
+      issue_values, source_value, scratch_arena, &ordinal));
+  *out_argument = (loom_cmd_lower_dispatch_argument_t){
+      .kind = kind,
+      .source_value = source_value,
+      .issue_value_ordinal = ordinal,
+  };
+  return iree_ok_status();
 }
 
 static iree_status_t loom_cmd_program_plan_emit_argument_error(
@@ -564,9 +674,10 @@ static iree_status_t loom_cmd_program_plan_build_lower_plan(
     loom_cmd_program_plan_t* plan, loom_module_t* plan_module,
     loom_op_t* root_program_op, const loom_cmd_schedule_plan_t* schedule,
     const loom_value_fact_table_t* source_facts,
-    const loom_cmd_dispatch_count_t* dispatch_counts,
+    const loom_cmd_dispatch_count_t* dispatch_counts, uint32_t host_slot_count,
     const uint32_t* command_requirement_indices,
     loom_cmd_program_symbol_index_t* symbol_index,
+    loom_cmd_program_issue_values_t* issue_values,
     iree_arena_allocator_t* scratch_arena,
     iree_diagnostic_emitter_t diagnostic_emitter, bool* out_valid,
     loom_cmd_parameter_requirement_table_t* out_parameters,
@@ -643,10 +754,11 @@ static iree_status_t loom_cmd_program_plan_build_lower_plan(
       const loom_value_id_t source_argument = source_arguments[argument_index];
       const loom_type_t source_type =
           loom_module_value_type(plan_module, source_argument);
-      const loom_cmd_program_argument_classification_t classification =
-          loom_cmd_program_plan_classify_argument(
-              plan_module, source_facts, source_argument,
-              &dispatch_arguments[argument_index]);
+      loom_cmd_program_argument_classification_t classification =
+          LOOM_CMD_PROGRAM_ARGUMENT_CLASSIFICATION_OK;
+      IREE_RETURN_IF_ERROR(loom_cmd_program_plan_classify_argument(
+          plan_module, source_facts, source_argument, issue_values,
+          scratch_arena, &dispatch_arguments[argument_index], &classification));
       if (classification != LOOM_CMD_PROGRAM_ARGUMENT_CLASSIFICATION_OK) {
         return loom_cmd_program_plan_emit_argument_error(
             plan_module, command, argument_index, source_type, classification,
@@ -750,6 +862,11 @@ static iree_status_t loom_cmd_program_plan_build_lower_plan(
 
   const bool has_transient =
       transient_layout.requirement.binding_index != UINT32_MAX;
+  // The host launch-count table follows every authored and transient root.
+  const uint32_t launch_count_binding_index =
+      host_slot_count == 0 ? UINT32_MAX
+                           : parameter_layout.rebindable_binding_count +
+                                 (has_transient ? 1u : 0u);
   *out_lower_plan = (loom_cmd_lower_plan_t){
       .bindings = bindings,
       .binding_count = binding_count,
@@ -760,12 +877,14 @@ static iree_status_t loom_cmd_program_plan_build_lower_plan(
               .fixed_buffer_count = parameter_layout.fixed_buffer_count,
               .rebindable_binding_count =
                   parameter_layout.rebindable_binding_count +
-                  (has_transient ? 1u : 0u),
+                  (has_transient ? 1u : 0u) + (host_slot_count != 0 ? 1u : 0u),
               .executable_count = entry_requirement_count,
               .entry_count = entry_requirement_count,
+              .issue_value_count = (uint32_t)issue_values->count,
           },
       .schedule = schedule,
       .dispatch_counts = dispatch_counts,
+      .launch_count_binding_index = launch_count_binding_index,
       .dispatches = dispatches,
   };
   *out_entry_requirement_indices = owned_entry_requirement_indices;
@@ -780,7 +899,7 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
     const loom_cmd_program_kernel_source_t* kernel_source,
     const loom_cmd_program_live_kernel_entry_validator_t*
         live_kernel_entry_validator,
-    const loom_pass_registry_t* pass_registry,
+    bool issue_scalars, const loom_pass_registry_t* pass_registry,
     const loom_cleanup_pattern_provider_set_t* cleanup_pattern_provider_set,
     iree_diagnostic_emitter_t diagnostic_emitter,
     iree_arena_block_pool_t* block_pool, iree_allocator_t host_allocator,
@@ -879,7 +998,7 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
     }
     if (iree_status_is_ok(status)) {
       status = loom_cmd_launch_count_realize(
-          plan_module, root_ops, program_count, &source_facts,
+          plan_module, root_ops, program_count, &source_facts, issue_scalars,
           diagnostic_emitter, block_pool, &scratch_arena, &valid,
           &launch_count_realization);
     }
@@ -923,9 +1042,28 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
   for (iree_host_size_t i = 0;
        valid && i < program_count && iree_status_is_ok(status); ++i) {
     loom_cmd_program_root_build_t* root = &root_builds[i];
+    loom_cmd_issue_analysis_t issue_analysis;
+    loom_cmd_issue_analysis_initialize(plan_module, root->program,
+                                       &source_facts, &scratch_arena,
+                                       &issue_analysis);
     status = loom_cmd_dispatch_count_table_build(
-        plan_module, &root->schedule, &source_facts, diagnostic_emitter,
-        &scratch_arena, &valid, &root->dispatch_counts);
+        plan_module, &root->schedule, &source_facts,
+        issue_scalars ? &issue_analysis : NULL, diagnostic_emitter,
+        &scratch_arena, &valid, &root->dispatch_counts, &root->host_slots);
+    // Build the host function while the root facts still describe the
+    // unlowered source; lowering replaces the counted SSA values.
+    if (valid && iree_status_is_ok(status) &&
+        root->host_slots.slot_count != 0) {
+      status = loom_cmd_issue_program_initialize(&issue_analysis, block_pool,
+                                                 host_allocator, &root->issue);
+      if (iree_status_is_ok(status)) {
+        status = loom_cmd_issue_program_add_function(
+            &root->issue, &issue_analysis,
+            IREE_SV(LOOM_CMD_ISSUE_PROGRAM_LAUNCH_COUNTS_FUNCTION),
+            root->host_slots.values,
+            (iree_host_size_t)root->host_slots.slot_count * 3);
+      }
+    }
   }
 
   loom_cmd_program_kernel_source_t projected_kernel_source = {0};
@@ -1073,12 +1211,34 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
        valid && i < program_count && iree_status_is_ok(status); ++i) {
     loom_cmd_program_root_build_t* root = &root_builds[i];
     symbol_index.root_generation = i + 1;
+    loom_cmd_issue_analysis_t issue_analysis;
+    loom_cmd_issue_analysis_initialize(plan_module, root->program,
+                                       &source_facts, &scratch_arena,
+                                       &issue_analysis);
+    loom_cmd_program_issue_values_t issue_values = {
+        .analysis = issue_scalars ? &issue_analysis : NULL,
+    };
     status = loom_cmd_program_plan_build_lower_plan(
         &plan, plan_module, root->program_op, &root->schedule, &source_facts,
-        root->dispatch_counts, root->command_requirement_indices, &symbol_index,
+        root->dispatch_counts, root->host_slots.slot_count,
+        root->command_requirement_indices, &symbol_index, &issue_values,
         &scratch_arena, diagnostic_emitter, &valid, &root->parameters,
         &root->transient, &root->lower_plan, &root->entry_requirement_indices,
         &root->entry_requirement_count);
+    // Scalar kernel arguments derived from issue scalars join the root's host
+    // issue program while the source facts still describe them.
+    if (valid && iree_status_is_ok(status) && issue_values.count != 0) {
+      if (root->issue.module == NULL) {
+        status = loom_cmd_issue_program_initialize(
+            &issue_analysis, block_pool, host_allocator, &root->issue);
+      }
+      if (iree_status_is_ok(status)) {
+        status = loom_cmd_issue_program_add_function(
+            &root->issue, &issue_analysis,
+            IREE_SV(LOOM_CMD_ISSUE_PROGRAM_ARGUMENTS_FUNCTION),
+            issue_values.values, issue_values.count);
+      }
+    }
   }
   for (iree_host_size_t i = 0;
        valid && i < program_count && iree_status_is_ok(status); ++i) {
@@ -1138,6 +1298,17 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
       root->launch_counts = (loom_cmd_program_launch_count_requirement_t){
           .binding_index = UINT32_MAX,
       };
+      if (build->host_slots.slot_count != 0) {
+        root->launch_counts = (loom_cmd_program_launch_count_requirement_t){
+            .binding_index = build->lower_plan.launch_count_binding_index,
+            .required_byte_length =
+                (uint64_t)build->host_slots.slot_count *
+                LOOM_CMD_PROGRAM_LAUNCH_COUNT_TUPLE_BYTE_LENGTH,
+            .minimum_alignment = LOOM_CMD_PROGRAM_LAUNCH_COUNT_TUPLE_ALIGNMENT,
+        };
+      }
+      root->issue = build->issue;
+      build->issue = (loom_cmd_issue_program_t){0};
       build->entry_requirement_indices = NULL;
       build->entry_requirement_count = 0;
       memset(&build->parameters, 0, sizeof(build->parameters));
@@ -1146,6 +1317,7 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
 
   if (root_builds) {
     for (iree_host_size_t i = 0; i < program_count; ++i) {
+      loom_cmd_issue_program_deinitialize(&root_builds[i].issue);
       loom_cmd_parameter_requirement_table_deinitialize(
           &root_builds[i].parameters, host_allocator);
       iree_allocator_free(host_allocator,
@@ -1171,6 +1343,7 @@ void loom_cmd_program_plan_deinitialize(loom_cmd_program_plan_t* plan) {
     return;
   }
   for (iree_host_size_t i = 0; i < plan->root_count; ++i) {
+    loom_cmd_issue_program_deinitialize(&plan->roots[i].issue);
     loom_cmd_parameter_requirement_table_deinitialize(
         &plan->roots[i].parameters, plan->host_allocator);
     iree_allocator_free(plan->host_allocator, plan->roots[i].launch_bindings);

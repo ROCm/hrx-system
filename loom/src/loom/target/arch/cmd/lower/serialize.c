@@ -57,6 +57,8 @@ typedef enum loom_cmd_serialize_value_kind_e {
   LOOM_CMD_SERIALIZE_VALUE_KIND_INDEX = 12,
   // Exact logical byte-offset argument.
   LOOM_CMD_SERIALIZE_VALUE_KIND_OFFSET = 13,
+  // Scalar kernel argument supplied by the issuer.
+  LOOM_CMD_SERIALIZE_VALUE_KIND_ISSUE_ARGUMENT = 14,
 } loom_cmd_serialize_value_kind_t;
 
 typedef struct loom_cmd_serialize_value_t {
@@ -68,6 +70,13 @@ typedef struct loom_cmd_serialize_value_t {
     uint64_t scalar;
     // Dense resource or serialized table index.
     uint32_t index;
+    // Issue-time scalar argument.
+    struct {
+      // Portable payload kind of the argument.
+      loom_cmd_program_argument_kind_t kind;
+      // Dense issue value ordinal.
+      uint32_t value_ordinal;
+    } issue_argument;
   } payload;
 } loom_cmd_serialize_value_t;
 
@@ -97,6 +106,15 @@ typedef struct loom_cmd_serialize_entry_schema_table_t {
   // Number of allocated rows.
   iree_host_size_t capacity;
 } loom_cmd_serialize_entry_schema_table_t;
+
+typedef struct loom_cmd_serialize_issue_argument_table_t {
+  // Arena-owned issue-argument placeholder rows.
+  loom_cmd_program_issue_argument_t* values;
+  // Number of populated rows.
+  iree_host_size_t count;
+  // Number of allocated rows.
+  iree_host_size_t capacity;
+} loom_cmd_serialize_issue_argument_table_t;
 
 typedef struct loom_cmd_serialize_command_table_t {
   // Arena-owned decoded command rows.
@@ -134,6 +152,10 @@ typedef struct loom_cmd_serialize_build_t {
   uint32_t* entry_schema_indices;
   // Ordered command rows.
   loom_cmd_serialize_command_table_t commands;
+  // Number of issue-time scalar values declared by the function ABI.
+  uint32_t issue_value_count;
+  // Issue-time scalar argument placeholders in payload order.
+  loom_cmd_serialize_issue_argument_table_t issue_arguments;
 } loom_cmd_serialize_build_t;
 
 static bool loom_cmd_serialize_packet_is(
@@ -244,6 +266,46 @@ static iree_status_t loom_cmd_serialize_append_command(
   return iree_ok_status();
 }
 
+static loom_cmd_program_argument_kind_t loom_cmd_serialize_issue_argument_kind(
+    uint16_t register_class_id) {
+  switch (register_class_id) {
+    case CMD_CORE_REG_CLASS_ID_B8:
+      return LOOM_CMD_PROGRAM_ARGUMENT_KIND_B8;
+    case CMD_CORE_REG_CLASS_ID_B16:
+      return LOOM_CMD_PROGRAM_ARGUMENT_KIND_B16;
+    case CMD_CORE_REG_CLASS_ID_B32:
+      return LOOM_CMD_PROGRAM_ARGUMENT_KIND_B32;
+    case CMD_CORE_REG_CLASS_ID_B64:
+      return LOOM_CMD_PROGRAM_ARGUMENT_KIND_B64;
+    case CMD_CORE_REG_CLASS_ID_INDEX:
+      return LOOM_CMD_PROGRAM_ARGUMENT_KIND_INDEX;
+    case CMD_CORE_REG_CLASS_ID_OFFSET:
+      return LOOM_CMD_PROGRAM_ARGUMENT_KIND_OFFSET;
+    default:
+      IREE_ASSERT_UNREACHABLE("scalar command register class");
+      return LOOM_CMD_PROGRAM_ARGUMENT_KIND_B8;
+  }
+}
+
+static iree_status_t loom_cmd_serialize_append_issue_argument(
+    loom_cmd_serialize_build_t* build,
+    loom_cmd_program_issue_argument_t argument) {
+  loom_cmd_serialize_issue_argument_table_t* table = &build->issue_arguments;
+  if (table->count >= UINT32_MAX) {
+    return iree_make_status(
+        IREE_STATUS_OUT_OF_RANGE,
+        "command program exceeds the issue-argument table limit");
+  }
+  if (table->count == table->capacity) {
+    IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+        build->arena, table->count,
+        iree_max(table->count + 1, LOOM_CMD_SERIALIZE_INITIAL_CAPACITY),
+        sizeof(*table->values), &table->capacity, (void**)&table->values));
+  }
+  table->values[table->count++] = argument;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_cmd_serialize_import_resource(
     loom_cmd_serialize_build_t* build, const loom_op_t* op) {
   const loom_value_id_t result_id = loom_low_resource_result(op);
@@ -277,6 +339,24 @@ static iree_status_t loom_cmd_serialize_import_resource(
       IREE_ASSERT_LT(resource_index, build->requirements.entry_count);
       result->kind = LOOM_CMD_SERIALIZE_VALUE_KIND_ENTRY;
       break;
+    }
+    case CMD_CORE_REG_CLASS_ID_B8:
+    case CMD_CORE_REG_CLASS_ID_B16:
+    case CMD_CORE_REG_CLASS_ID_B32:
+    case CMD_CORE_REG_CLASS_ID_B64:
+    case CMD_CORE_REG_CLASS_ID_INDEX:
+    case CMD_CORE_REG_CLASS_ID_OFFSET: {
+      if (resource_index >= build->issue_value_count) {
+        return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                                "command_input scalar %" PRIu64
+                                " is outside the declared issue values",
+                                resource_index);
+      }
+      result->kind = LOOM_CMD_SERIALIZE_VALUE_KIND_ISSUE_ARGUMENT;
+      result->payload.issue_argument.kind =
+          loom_cmd_serialize_issue_argument_kind(register_class_id);
+      result->payload.issue_argument.value_ordinal = (uint32_t)resource_index;
+      return iree_ok_status();
     }
     default:
       return iree_make_status(
@@ -492,6 +572,17 @@ static iree_status_t loom_cmd_serialize_flatten_arguments(
       case LOOM_CMD_SERIALIZE_VALUE_KIND_OFFSET:
         kind = LOOM_CMD_PROGRAM_ARGUMENT_KIND_OFFSET;
         break;
+      case LOOM_CMD_SERIALIZE_VALUE_KIND_ISSUE_ARGUMENT:
+        // The zero payload below is the placeholder the issuer patches.
+        kind = value->payload.issue_argument.kind;
+        IREE_RETURN_IF_ERROR(loom_cmd_serialize_append_issue_argument(
+            build,
+            (loom_cmd_program_issue_argument_t){
+                .argument_offset = (uint32_t)build->argument_data.count,
+                .kind = kind,
+                .value_ordinal = value->payload.issue_argument.value_ordinal,
+            }));
+        break;
       case LOOM_CMD_SERIALIZE_VALUE_KIND_FIXED_BUFFER:
       case LOOM_CMD_SERIALIZE_VALUE_KIND_BINDING: {
         if ((iree_host_size_t)operand_index + 3 > operands.count) {
@@ -532,8 +623,12 @@ static iree_status_t loom_cmd_serialize_flatten_arguments(
                                 logical_index);
     }
     if (kind != LOOM_CMD_PROGRAM_ARGUMENT_KIND_BUFFER) {
+      const uint64_t payload =
+          value->kind == LOOM_CMD_SERIALIZE_VALUE_KIND_ISSUE_ARGUMENT
+              ? 0
+              : value->payload.scalar;
       IREE_RETURN_IF_ERROR(loom_cmd_serialize_append_scalar_argument(
-          build, kind, value->payload.scalar, &byte_length));
+          build, kind, payload, &byte_length));
       ++operand_index;
     }
 
@@ -926,6 +1021,7 @@ iree_status_t loom_cmd_program_plan_serialize_root(
               .transient = root->transient,
               .launch_counts = root->launch_counts,
           },
+      .issue_value_count = root->abi_layout.issue_value_count,
   };
   if (iree_status_is_ok(status) && build.value_count != 0) {
     status =
@@ -984,6 +1080,8 @@ iree_status_t loom_cmd_program_plan_serialize_root(
         .parameter_count = (uint32_t)parameter_requirements->count,
         .parameter_key_length =
             (uint32_t)parameter_requirements->key_storage_length,
+        .issue_arguments = build.issue_arguments.values,
+        .issue_argument_count = (uint32_t)build.issue_arguments.count,
     };
     if (report != NULL) {
       status = loom_cmd_program_record_report(plan, root_index, &tables, &arena,

@@ -19,6 +19,14 @@ typedef struct loom_cmd_dispatch_count_build_t {
   const loom_module_t* module;
   // Facts already computed for the command root.
   const loom_value_fact_table_t* facts;
+  // Issue-value analysis, or NULL when issue scalars are disabled.
+  loom_cmd_issue_analysis_t* issue_analysis;
+  // Host slots assigned in schedule order.
+  loom_cmd_dispatch_count_host_slots_t* host_slots;
+  // Scratch arena owning |host_slots| values.
+  iree_arena_allocator_t* arena;
+  // Allocated value capacity in |host_slots|.
+  iree_host_size_t host_slot_value_capacity;
   // Diagnostic sink for authored placement failures.
   iree_diagnostic_emitter_t diagnostic_emitter;
   // Cleared after the first authored placement failure.
@@ -78,6 +86,45 @@ static iree_status_t loom_cmd_dispatch_count_emit_direct_error(
   return iree_diagnostic_emit(build->diagnostic_emitter, &emission);
 }
 
+// Assigns a host slot when every non-exact count is an issue value.
+static iree_status_t loom_cmd_dispatch_count_try_record_host(
+    loom_cmd_dispatch_count_build_t* build,
+    const loom_cmd_schedule_command_t* command, bool* out_recorded,
+    loom_cmd_dispatch_count_t* out_count) {
+  *out_recorded = false;
+  if (build->issue_analysis == NULL) {
+    return iree_ok_status();
+  }
+  const loom_cmd_schedule_value_slice_t counts = command->workgroup_counts;
+  for (uint16_t i = 0; i < counts.count; ++i) {
+    if (loom_value_facts_is_exact(
+            loom_value_fact_table_lookup(build->facts, counts.values[i]))) {
+      continue;
+    }
+    bool is_issue_value = false;
+    IREE_RETURN_IF_ERROR(loom_cmd_issue_analysis_is_issue_value(
+        build->issue_analysis, counts.values[i], &is_issue_value));
+    if (!is_issue_value) {
+      return iree_ok_status();
+    }
+  }
+  loom_cmd_dispatch_count_host_slots_t* slots = build->host_slots;
+  const iree_host_size_t value_count = (iree_host_size_t)slots->slot_count * 3;
+  IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+      build->arena, value_count, value_count + 3, sizeof(*slots->values),
+      &build->host_slot_value_capacity, (void**)&slots->values));
+  for (uint16_t i = 0; i < 3; ++i) {
+    slots->values[value_count + i] =
+        i < counts.count ? counts.values[i] : LOOM_VALUE_ID_INVALID;
+  }
+  *out_count = (loom_cmd_dispatch_count_t){
+      .kind = LOOM_CMD_DISPATCH_COUNT_KIND_HOST,
+      .payload.host_slot = slots->slot_count++,
+  };
+  *out_recorded = true;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_cmd_dispatch_count_record_direct(
     loom_cmd_dispatch_count_build_t* build,
     const loom_cmd_schedule_command_t* command,
@@ -101,6 +148,12 @@ static iree_status_t loom_cmd_dispatch_count_record_direct(
           build, command, i, IREE_SV("within the unsigned 32-bit range"));
     }
     if (!is_exact) {
+      bool recorded = false;
+      IREE_RETURN_IF_ERROR(loom_cmd_dispatch_count_try_record_host(
+          build, command, &recorded, out_count));
+      if (recorded) {
+        return iree_ok_status();
+      }
       return loom_cmd_dispatch_count_emit_direct_error(
           build, command, i, IREE_SV("an exact unsigned 32-bit value"));
     }
@@ -246,16 +299,20 @@ static iree_status_t loom_cmd_dispatch_count_emit_override_error(
 iree_status_t loom_cmd_dispatch_count_table_build(
     const loom_module_t* module, const loom_cmd_schedule_plan_t* schedule,
     const loom_value_fact_table_t* facts,
+    loom_cmd_issue_analysis_t* issue_analysis,
     iree_diagnostic_emitter_t diagnostic_emitter, iree_arena_allocator_t* arena,
-    bool* out_valid, const loom_cmd_dispatch_count_t** out_counts) {
+    bool* out_valid, const loom_cmd_dispatch_count_t** out_counts,
+    loom_cmd_dispatch_count_host_slots_t* out_host_slots) {
   IREE_ASSERT_ARGUMENT(module);
   IREE_ASSERT_ARGUMENT(schedule);
   IREE_ASSERT_ARGUMENT(facts);
   IREE_ASSERT_ARGUMENT(arena);
   IREE_ASSERT_ARGUMENT(out_valid);
   IREE_ASSERT_ARGUMENT(out_counts);
+  IREE_ASSERT_ARGUMENT(out_host_slots);
   *out_valid = false;
   *out_counts = NULL;
+  *out_host_slots = (loom_cmd_dispatch_count_host_slots_t){0};
 
   loom_cmd_dispatch_count_t* counts = NULL;
   if (schedule->command_count != 0) {
@@ -265,6 +322,9 @@ iree_status_t loom_cmd_dispatch_count_table_build(
   loom_cmd_dispatch_count_build_t build = {
       .module = module,
       .facts = facts,
+      .issue_analysis = issue_analysis,
+      .host_slots = out_host_slots,
+      .arena = arena,
       .diagnostic_emitter = diagnostic_emitter,
       .valid = true,
   };

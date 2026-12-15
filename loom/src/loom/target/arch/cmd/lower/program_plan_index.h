@@ -53,6 +53,11 @@ typedef struct loom_cmd_program_plan_index_options_t {
 
   // Bounded kernel semantic class collection policy.
   loom_kernel_class_collection_options_t kernel_class_collection;
+
+  // Leaves bounded scalar specialization arguments open until issue and
+  // computes counts derived only from them with each root's host issue
+  // function. See loom_cmd_program_plan_build_from_materialization.
+  bool issue_scalars;
 } loom_cmd_program_plan_index_options_t;
 
 // Initializes command-plan index options to body-blind planning defaults.
@@ -65,6 +70,7 @@ static inline void loom_cmd_program_plan_index_options_initialize(
       /*.kernel_request_provider=*/{},
       /*.kernel_class_collection=*/
       loom_kernel_class_collection_options_default(),
+      /*.issue_scalars=*/false,
   };
 }
 

@@ -21,6 +21,8 @@ typedef struct loom_cmd_program_plan_check_options_t {
   iree_host_size_t root_count;
   // Include the independently published device programs in the exact output.
   bool include_kernel_sources;
+  // Leave bounded scalar specialization arguments open until issue.
+  bool issue_scalars;
   // Optional diagnostic artifact requested through the public product API.
   loomc_compile_report_options_t report;
 } loom_cmd_program_plan_check_options_t;
@@ -96,25 +98,35 @@ static iree_status_t loom_cmd_program_plan_check_parse_options(
   IREE_RETURN_IF_ERROR(loom_cmd_program_plan_check_parse_roots(
       roots_text, request->case_arena, out_options));
 
-  if (iree_string_view_equal(option_text, IREE_SV("kernels"))) {
-    out_options->include_kernel_sources = true;
-  } else if (iree_string_view_equal(option_text, IREE_SV("report")) ||
-             iree_string_view_equal(option_text, IREE_SV("report-summary")) ||
-             iree_string_view_equal(option_text, IREE_SV("report-json"))) {
-    out_options->report = (loomc_compile_report_options_t){
-        .type = LOOMC_STRUCTURE_TYPE_COMPILE_REPORT_OPTIONS,
-        .structure_size = sizeof(out_options->report),
-        .mode = iree_string_view_equal(option_text, IREE_SV("report-summary"))
-                    ? LOOMC_COMPILE_REPORT_MODE_SUMMARY
-                    : LOOMC_COMPILE_REPORT_MODE_DETAILS,
-        .format = iree_string_view_equal(option_text, IREE_SV("report-json"))
-                      ? LOOMC_COMPILE_REPORT_FORMAT_JSON
-                      : LOOMC_COMPILE_REPORT_FORMAT_TEXT,
-    };
-  } else if (!iree_string_view_is_empty(option_text)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "unexpected command program emit option '%.*s'",
-                            (int)option_text.size, option_text.data);
+  // Options are space-separated: `issue-scalars` combines with `kernels` or
+  // one report form.
+  while (!iree_string_view_is_empty(option_text)) {
+    iree_string_view_t option = iree_string_view_empty();
+    iree_string_view_split(option_text, ' ', &option, &option_text);
+    option = iree_string_view_trim(option);
+    option_text = iree_string_view_trim(option_text);
+    if (iree_string_view_equal(option, IREE_SV("issue-scalars"))) {
+      out_options->issue_scalars = true;
+    } else if (iree_string_view_equal(option, IREE_SV("kernels"))) {
+      out_options->include_kernel_sources = true;
+    } else if (iree_string_view_equal(option, IREE_SV("report")) ||
+               iree_string_view_equal(option, IREE_SV("report-summary")) ||
+               iree_string_view_equal(option, IREE_SV("report-json"))) {
+      out_options->report = (loomc_compile_report_options_t){
+          .type = LOOMC_STRUCTURE_TYPE_COMPILE_REPORT_OPTIONS,
+          .structure_size = sizeof(out_options->report),
+          .mode = iree_string_view_equal(option, IREE_SV("report-summary"))
+                      ? LOOMC_COMPILE_REPORT_MODE_SUMMARY
+                      : LOOMC_COMPILE_REPORT_MODE_DETAILS,
+          .format = iree_string_view_equal(option, IREE_SV("report-json"))
+                        ? LOOMC_COMPILE_REPORT_FORMAT_JSON
+                        : LOOMC_COMPILE_REPORT_FORMAT_TEXT,
+      };
+    } else {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "unexpected command program emit option '%.*s'",
+                              (int)option.size, option.data);
+    }
   }
   return iree_ok_status();
 }
@@ -230,6 +242,9 @@ static iree_status_t loom_cmd_program_plan_check_emit_provider_execute(
       .provider_name = loomc_make_cstring_view("command_program_check"),
       .root_symbols = options.root_names,
       .root_symbol_count = options.root_count,
+      .flags = options.issue_scalars
+                   ? LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS
+                   : 0,
       .artifact_flags = options.report.mode == LOOMC_COMPILE_REPORT_MODE_NONE
                             ? LOOMC_EMIT_ARTIFACT_FLAG_TARGET_LISTING
                             : 0,

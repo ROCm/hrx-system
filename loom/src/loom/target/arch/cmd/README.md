@@ -37,8 +37,9 @@ These boundaries keep the feature composable:
   values whose facts participate in staged specialization. Uses that control
   program topology, allocation, or executable selection must resolve before
   materialization. Direct dispatch counts and scalar device-ABI arguments must
-  likewise become exact before portable command lowering; values intended to
-  remain dynamic use explicit buffer or view storage.
+  likewise become exact before portable command lowering, unless the product
+  opts into issue scalars (see [Issue Scalars](#issue-scalars)); other values
+  intended to remain dynamic use explicit buffer or view storage.
 - Buffer bindings follow `launch`. They occupy stable slots whose concrete
   buffers may be supplied each time the materialized program is issued.
 
@@ -198,6 +199,32 @@ observation. If one count expression combines incompatible observation epochs,
 retain those values in explicit device storage before consuming them together.
 All count clusters are planned and validated before any source root is rewritten.
 
+## Issue Scalars
+
+With `LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS`, bounded integer
+specialization arguments may stay open until each issue, for example a row
+count known only at launch. A value is an issue value when it is such an
+argument, or a pure region-free scalar operation over issue values and exact
+constants. Values that read memory are never issue values.
+
+- A dispatch whose non-exact counts are all issue values takes a host slot. It
+  lowers to a static indirect dispatch reading three `u32` counts from a
+  rebindable launch-count binding, declared as the program's launch-count
+  requirement. A candidate selected away by the command evaluates to zero
+  workgroups.
+- A non-exact integer scalar argument that is an issue value takes a dense
+  issue value ordinal. Its payload bytes are a zero placeholder, and an
+  issue-argument record names the placeholder's offset, kind, and ordinal.
+
+Both are computed by the root's host issue module, published next to the
+command artifact. It holds pure public functions named `launch_counts` and
+`arguments`, each taking every specialization argument and keeping the root's
+argument predicates. Evaluation rejects values outside the compiled domain, so
+an issuer can fall back before writing anything. The issuer writes the counts
+into the launch-count binding and patches each placeholder before recording
+the dispatch. The HAL command-buffer materializer records payloads once and
+returns UNIMPLEMENTED for programs with issue arguments.
+
 ## Storage
 
 Command-program buffers have two materialization roles:
@@ -298,6 +325,9 @@ The artifact records:
 - fixed buffers, rebindable bindings, executables, and entry requirements;
 - operational buffer ranges and logical entry argument schemas;
 - exact dispatch argument bytes and ordered command records;
+- issue-argument placeholders patched at issue. Only programs that have them
+  use format version 3 and its 8-byte header extension; all other programs
+  remain byte-identical version 2 artifacts;
 - parameter roots, keys, and concrete placements;
 - transient slab and optional launch-count storage requirements.
 
@@ -324,6 +354,8 @@ valid only while its source byte span remains live.
 | `loom/src/loom/transforms/kernel/resolve_launches.*` | Caller-owned launch-to-call-and-dispatch rewriting |
 | `loom/src/loom/target/arch/cmd/lower/program_plan.*` | Multi-root ownership and plan construction |
 | `loom/src/loom/target/arch/cmd/lower/dispatch_counts.*` | Direct and explicit indirect count placement |
+| `loom/src/loom/target/arch/cmd/lower/issue_program.*` | Issue-value analysis and host issue functions |
+| `loom/binding/c/target/cmd/issue_function.c` | Public loading and evaluation of host issue functions |
 | `loom/src/loom/target/arch/cmd/lower/schedule.*` | Structured schedules and execution waves |
 | `loom/src/loom/target/arch/cmd/lower/parameters.*` | Immutable parameter enumeration and placement |
 | `loom/src/loom/target/arch/cmd/lower/transients.*` | Transient live ranges and slab packing |

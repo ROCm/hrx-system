@@ -252,6 +252,22 @@ loom_cmd_program_parameter_t loom_cmd_program_parameter_at(
   };
 }
 
+loom_cmd_program_issue_argument_t loom_cmd_program_issue_argument_at(
+    const loom_cmd_program_t* program, uint32_t index) {
+  IREE_ASSERT_ARGUMENT(program);
+  IREE_ASSERT_LT(index, program->issue_arguments.count);
+  const uint8_t* record = program->issue_arguments.data +
+                          index * LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_SIZE;
+  return (loom_cmd_program_issue_argument_t){
+      .argument_offset = iree_unaligned_load_le_u32(
+          record + LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_ARGUMENT_OFFSET_OFFSET),
+      .kind = (loom_cmd_program_argument_kind_t)iree_unaligned_load_le_u32(
+          record + LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_KIND_OFFSET),
+      .value_ordinal = iree_unaligned_load_le_u32(
+          record + LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_VALUE_ORDINAL_OFFSET),
+  };
+}
+
 static iree_status_t loom_cmd_program_validate_launch_bindings(
     const loom_cmd_program_t* program) {
   uint32_t next_fixed_index = 0;
@@ -445,10 +461,38 @@ static iree_status_t loom_cmd_program_validate_argument_buffer(
                           command_index, argument_index, buffer_ref.root_index);
 }
 
+// Consumes issue-argument records naming the scalar argument at
+// |argument_offset|. Records are ascending, so a record before the argument
+// names no argument boundary and a record inside it is misaligned.
+static iree_status_t loom_cmd_program_validate_argument_issue_records(
+    const loom_cmd_program_t* program, uint32_t command_index,
+    uint32_t argument_index, loom_cmd_program_argument_kind_t kind,
+    uint32_t argument_offset, uint32_t* next_issue_argument) {
+  const uint32_t argument_end =
+      argument_offset + loom_cmd_program_argument_byte_length(kind);
+  while (*next_issue_argument < program->issue_arguments.count) {
+    const loom_cmd_program_issue_argument_t record =
+        loom_cmd_program_issue_argument_at(program, *next_issue_argument);
+    if (record.argument_offset >= argument_end) {
+      return iree_ok_status();
+    }
+    if (record.argument_offset != argument_offset ||
+        kind == LOOM_CMD_PROGRAM_ARGUMENT_KIND_BUFFER || record.kind != kind) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "issue argument %" PRIu32 " does not match scalar argument %" PRIu32
+          " of command dispatch %" PRIu32,
+          *next_issue_argument, argument_index, command_index);
+    }
+    ++*next_issue_argument;
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_cmd_program_validate_dispatch(
     const loom_cmd_program_t* program, uint32_t command_index,
     const loom_cmd_program_command_t* command,
-    uint32_t* expected_argument_offset) {
+    uint32_t* expected_argument_offset, uint32_t* next_issue_argument) {
   const bool is_direct = loom_cmd_program_command_kind_base(command->kind) ==
                          LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT;
   const uint32_t executable_index =
@@ -512,6 +556,10 @@ static iree_status_t loom_cmd_program_validate_dispatch(
         IREE_RETURN_IF_ERROR(loom_cmd_program_validate_argument_buffer(
             program, command_index, argument_index, cursor));
       }
+      IREE_RETURN_IF_ERROR(loom_cmd_program_validate_argument_issue_records(
+          program, command_index, argument_index, kind,
+          (uint32_t)(cursor - program->argument_data.data),
+          next_issue_argument));
       cursor += loom_cmd_program_argument_byte_length(kind);
     }
     *expected_argument_offset += schema.argument_byte_length;
@@ -533,6 +581,7 @@ static iree_status_t loom_cmd_program_validate_dispatch(
 static iree_status_t loom_cmd_program_validate_commands(
     const loom_cmd_program_t* program) {
   uint32_t expected_argument_offset = 0;
+  uint32_t next_issue_argument = 0;
   for (uint32_t i = 0; i < program->commands.count; ++i) {
     const uint8_t* record =
         program->commands.data + i * LOOM_CMD_PROGRAM_COMMAND_SIZE;
@@ -612,7 +661,8 @@ static iree_status_t loom_cmd_program_validate_commands(
         break;
       case LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT: {
         IREE_RETURN_IF_ERROR(loom_cmd_program_validate_dispatch(
-            program, i, &command, &expected_argument_offset));
+            program, i, &command, &expected_argument_offset,
+            &next_issue_argument));
         break;
       }
       case LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC:
@@ -624,7 +674,8 @@ static iree_status_t loom_cmd_program_validate_commands(
                                   i);
         }
         IREE_RETURN_IF_ERROR(loom_cmd_program_validate_dispatch(
-            program, i, &command, &expected_argument_offset));
+            program, i, &command, &expected_argument_offset,
+            &next_issue_argument));
         break;
       case LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_EXECUTION:
         if (command.argument_offset != 0 ||
@@ -653,6 +704,12 @@ static iree_status_t loom_cmd_program_validate_commands(
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "command argument storage has unreferenced trailing bytes");
+  }
+  if (next_issue_argument != program->issue_arguments.count) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "issue argument %" PRIu32
+                            " does not name a scalar dispatch argument",
+                            next_issue_argument);
   }
   return iree_ok_status();
 }
@@ -877,6 +934,68 @@ static iree_status_t loom_cmd_program_validate_launch_counts(
   return iree_ok_status();
 }
 
+// Validates record-local issue-argument invariants and counts issue values.
+// Dispatch validation separately checks that each record names one scalar
+// argument of the matching kind.
+static iree_status_t loom_cmd_program_validate_issue_arguments(
+    loom_cmd_program_t* program) {
+  uint32_t previous_end = 0;
+  uint32_t value_count = 0;
+  for (uint32_t i = 0; i < program->issue_arguments.count; ++i) {
+    const loom_cmd_program_issue_argument_t record =
+        loom_cmd_program_issue_argument_at(program, i);
+    const uint32_t byte_length =
+        record.kind == LOOM_CMD_PROGRAM_ARGUMENT_KIND_BUFFER
+            ? 0
+            : loom_cmd_program_argument_byte_length(record.kind);
+    if (byte_length == 0) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "issue argument %" PRIu32
+                              " has unsupported kind %u",
+                              i, (unsigned)record.kind);
+    }
+    if (record.argument_offset < previous_end ||
+        byte_length > program->argument_data.data_length ||
+        record.argument_offset >
+            program->argument_data.data_length - byte_length) {
+      return iree_make_status(
+          IREE_STATUS_OUT_OF_RANGE,
+          "issue argument %" PRIu32 " has a noncanonical payload placement", i);
+    }
+    for (uint32_t j = 0; j < byte_length; ++j) {
+      if (program->argument_data.data[record.argument_offset + j] != 0) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "issue argument %" PRIu32 " placeholder is not zero", i);
+      }
+    }
+    if (record.value_ordinal >= program->issue_arguments.count) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "issue argument %" PRIu32
+                              " selects value %" PRIu32
+                              " outside the dense value range",
+                              i, record.value_ordinal);
+    }
+    // Values are numbered in first-use order: each record reuses an earlier
+    // value or introduces the next one. The values are then dense from zero,
+    // and one pass checks this without allocating.
+    if (record.value_ordinal > value_count) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "issue argument %" PRIu32
+                              " selects value %" PRIu32 " before value %" PRIu32
+                              "; issue values must be numbered in first-use "
+                              "order",
+                              i, record.value_ordinal, value_count);
+    }
+    if (record.value_ordinal == value_count) {
+      ++value_count;
+    }
+    previous_end = record.argument_offset + byte_length;
+  }
+  program->issue_value_count = value_count;
+  return iree_ok_status();
+}
+
 iree_status_t loom_cmd_program_parse(iree_const_byte_span_t data,
                                      loom_cmd_program_t* out_program) {
   IREE_ASSERT_ARGUMENT(out_program);
@@ -892,18 +1011,36 @@ iree_status_t loom_cmd_program_parse(iree_const_byte_span_t data,
   }
   const uint16_t version = iree_unaligned_load_le_u16(
       data.data + LOOM_CMD_PROGRAM_HEADER_VERSION_OFFSET);
-  if (version != LOOM_CMD_PROGRAM_FORMAT_VERSION) {
+  if (version != LOOM_CMD_PROGRAM_FORMAT_VERSION &&
+      version != LOOM_CMD_PROGRAM_FORMAT_VERSION_ISSUE_ARGUMENTS) {
     return iree_make_status(
         IREE_STATUS_UNIMPLEMENTED,
         "command program format version %" PRIu16 " is unsupported", version);
   }
+  const bool has_issue_arguments =
+      version == LOOM_CMD_PROGRAM_FORMAT_VERSION_ISSUE_ARGUMENTS;
+  const uint16_t canonical_header_size =
+      has_issue_arguments ? LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_HEADER_SIZE
+                          : LOOM_CMD_PROGRAM_HEADER_SIZE;
   const uint16_t header_size = iree_unaligned_load_le_u16(
       data.data + LOOM_CMD_PROGRAM_HEADER_SIZE_OFFSET);
-  if (header_size != LOOM_CMD_PROGRAM_HEADER_SIZE) {
+  if (header_size != canonical_header_size ||
+      data.data_length < canonical_header_size) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "command program header size %" PRIu16
                             " is not canonical",
                             header_size);
+  }
+  // Version 3 exists only to carry issue arguments, so its table is nonempty.
+  const uint32_t issue_argument_count =
+      has_issue_arguments
+          ? iree_unaligned_load_le_u32(
+                data.data + LOOM_CMD_PROGRAM_HEADER_ISSUE_ARGUMENT_COUNT_OFFSET)
+          : 0;
+  if (has_issue_arguments && issue_argument_count == 0) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "command program version %" PRIu16 " has no issue arguments", version);
   }
   const uint32_t total_length = iree_unaligned_load_le_u32(
       data.data + LOOM_CMD_PROGRAM_HEADER_TOTAL_LENGTH_OFFSET);
@@ -1000,6 +1137,10 @@ iree_status_t loom_cmd_program_parse(iree_const_byte_span_t data,
               .count = iree_unaligned_load_le_u32(
                   data.data + LOOM_CMD_PROGRAM_HEADER_PARAMETER_COUNT_OFFSET),
           },
+      .issue_arguments =
+          {
+              .count = issue_argument_count,
+          },
   };
   const uint32_t parameter_key_length = iree_unaligned_load_le_u32(
       data.data + LOOM_CMD_PROGRAM_HEADER_PARAMETER_KEY_LENGTH_OFFSET);
@@ -1011,7 +1152,7 @@ iree_status_t loom_cmd_program_parse(iree_const_byte_span_t data,
       program.entry_schemas.count, program.entry_schema_kinds.count,
       argument_data_length, program.commands.count,
       program.parameter_roots.count, program.parameters.count,
-      parameter_key_length, &layout));
+      parameter_key_length, program.issue_arguments.count, &layout));
   if (layout.total_length != total_length ||
       layout.launch_binding_offset !=
           iree_unaligned_load_le_u32(
@@ -1042,7 +1183,12 @@ iree_status_t loom_cmd_program_parse(iree_const_byte_span_t data,
               data.data + LOOM_CMD_PROGRAM_HEADER_PARAMETER_TABLE_OFFSET) ||
       layout.parameter_key_offset !=
           iree_unaligned_load_le_u32(
-              data.data + LOOM_CMD_PROGRAM_HEADER_PARAMETER_KEY_TABLE_OFFSET)) {
+              data.data + LOOM_CMD_PROGRAM_HEADER_PARAMETER_KEY_TABLE_OFFSET) ||
+      (has_issue_arguments &&
+       layout.issue_argument_offset !=
+           iree_unaligned_load_le_u32(
+               data.data +
+               LOOM_CMD_PROGRAM_HEADER_ISSUE_ARGUMENT_TABLE_OFFSET))) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "command program table layout is not canonical");
   }
@@ -1057,11 +1203,13 @@ iree_status_t loom_cmd_program_parse(iree_const_byte_span_t data,
   program.parameters.data = data.data + layout.parameter_offset;
   program.parameter_keys = iree_make_const_byte_span(
       data.data + layout.parameter_key_offset, parameter_key_length);
+  program.issue_arguments.data = data.data + layout.issue_argument_offset;
 
   IREE_RETURN_IF_ERROR(loom_cmd_program_validate_launch_bindings(&program));
   IREE_RETURN_IF_ERROR(loom_cmd_program_validate_transient(&program));
   IREE_RETURN_IF_ERROR(loom_cmd_program_validate_buffer_refs(&program));
   IREE_RETURN_IF_ERROR(loom_cmd_program_validate_entry_schemas(&program));
+  IREE_RETURN_IF_ERROR(loom_cmd_program_validate_issue_arguments(&program));
   IREE_RETURN_IF_ERROR(loom_cmd_program_validate_commands(&program));
   IREE_RETURN_IF_ERROR(loom_cmd_program_validate_launch_counts(&program));
   IREE_RETURN_IF_ERROR(loom_cmd_program_validate_parameter_roots(&program));

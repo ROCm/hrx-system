@@ -43,8 +43,11 @@ typedef struct loom_cmd_lower_dispatch_argument_t {
   loom_cmd_lower_dispatch_argument_kind_t kind;
   // Source value used to reuse its materialized low representation.
   loom_value_id_t source_value;
-  // Exact logical scalar bit pattern; ignored for buffer arguments.
+  // Exact logical scalar bit pattern; ignored for buffer and issue arguments.
   uint64_t scalar_bits;
+  // Dense issue value ordinal supplying this scalar at issue time, or
+  // UINT32_MAX when |scalar_bits| is exact.
+  uint32_t issue_value_ordinal;
 } loom_cmd_lower_dispatch_argument_t;
 
 // Resolved executable placement for one classified dispatch row.
@@ -83,6 +86,9 @@ typedef struct loom_cmd_lower_plan_t {
   // Physical workgroup-count placement in schedule order; unused for
   // timestamps.
   const loom_cmd_dispatch_count_t* dispatch_counts;
+  // Rebindable root holding host-computed XYZ tuples for HOST counts, or
+  // UINT32_MAX when the root has none.
+  uint32_t launch_count_binding_index;
   // Executable placements in schedule order; unused for timestamps.
   const loom_cmd_lower_dispatch_t* dispatches;
 } loom_cmd_lower_plan_t;

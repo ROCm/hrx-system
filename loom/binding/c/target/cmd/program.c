@@ -21,6 +21,7 @@
 #include "loom/binding/c/src/product.h"
 #include "loom/binding/c/src/request_index_overlay.h"
 #include "loom/binding/c/src/result.h"
+#include "loom/binding/c/src/source.h"
 #include "loom/binding/c/src/target.h"
 #include "loom/binding/c/src/workspace.h"
 #include "loom/binding/c/target/cmd/compiler.h"
@@ -36,7 +37,8 @@
 
 enum {
   LOOMC_CMD_PROGRAM_PRODUCT_KNOWN_FLAGS =
-      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_INCLUDE_INPUT_EXPORTS,
+      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_INCLUDE_INPUT_EXPORTS |
+      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS,
 };
 
 typedef struct loomc_cmd_program_product_impl_t {
@@ -48,12 +50,19 @@ typedef struct loomc_cmd_program_product_impl_t {
 
   // Owned serialized programs and copied requirement metadata.
   loom_cmd_program_artifact_set_t artifact_set;
+
+  // Host issue artifacts by program ordinal. An entry's contents are NULL when
+  // that program has no issue function.
+  loomc_artifact_t* issue_artifacts;
 } loomc_cmd_program_product_impl_t;
 
 static void loomc_cmd_program_product_destroy(loomc_product_t* base_product) {
   loomc_cmd_program_product_impl_t* product =
       (loomc_cmd_program_product_impl_t*)base_product;
   loomc_allocator_t allocator = product->allocator;
+  for (iree_host_size_t i = 0; i < product->artifact_set.programs.count; ++i) {
+    loomc_byte_sequence_release(product->issue_artifacts[i].contents);
+  }
   loom_cmd_program_artifact_set_deinitialize(&product->artifact_set);
   loomc_allocator_free(allocator, product);
 }
@@ -613,14 +622,52 @@ static loomc_status_t loomc_cmd_program_product_translate_plan_status(
   return loomc_status_from_iree(plan_status);
 }
 
+// Serializes each root's host issue module as Loom bytecode. Roots without an
+// issue function keep a NULL entry in |out_issue_data|, which holds one entry
+// per plan root.
+static loomc_status_t loomc_cmd_program_serialize_issue_programs(
+    const loomc_context_t* context, const loom_cmd_program_plan_t* plan,
+    loomc_allocator_t allocator, loomc_byte_sequence_t** out_issue_data) {
+  loomc_status_t status = loomc_ok_status();
+  for (iree_host_size_t i = 0;
+       i < plan->root_count && loomc_status_is_ok(status); ++i) {
+    const loom_module_t* issue_module = plan->roots[i].issue.module;
+    if (issue_module == NULL) {
+      continue;
+    }
+    loomc_source_t* source = NULL;
+    status = loomc_module_serialize_internal_bytecode_to_source(
+        context, issue_module, loomc_make_cstring_view("issue.loombc"),
+        LOOMC_MODULE_BYTECODE_FLAG_STRIP_DEBUG, /*projection=*/NULL, allocator,
+        &source);
+    loomc_byte_span_t contents = loomc_byte_span_empty();
+    if (loomc_status_is_ok(status)) {
+      status = loomc_source_take_contents(source, &contents);
+    }
+    if (loomc_status_is_ok(status)) {
+      iree_byte_span_t owned_contents =
+          iree_make_byte_span((uint8_t*)contents.data, contents.data_length);
+      iree_byte_sequence_t* sequence = NULL;
+      status = loomc_status_from_iree(iree_byte_sequence_create_from_span_move(
+          &owned_contents, iree_allocator_from_loomc(allocator), &sequence));
+      iree_allocator_free(iree_allocator_from_loomc(allocator),
+                          owned_contents.data);
+      out_issue_data[i] = loomc_byte_sequence_from_iree(sequence);
+    }
+    loomc_source_release(source);
+  }
+  return status;
+}
+
 static loomc_status_t loomc_cmd_program_product_create(
-    loom_cmd_program_artifact_set_t* artifact_set, loomc_allocator_t allocator,
+    loom_cmd_program_artifact_set_t* artifact_set,
+    loomc_byte_sequence_t** issue_data, loomc_allocator_t allocator,
     loomc_product_t** out_product) {
   *out_product = NULL;
   iree_host_size_t artifact_storage_size = 0;
   iree_host_size_t allocation_size = sizeof(loomc_cmd_program_product_impl_t);
   if (!iree_host_size_checked_mul(artifact_set->programs.count,
-                                  sizeof(loomc_artifact_t),
+                                  2 * sizeof(loomc_artifact_t),
                                   &artifact_storage_size) ||
       !iree_host_size_checked_add(allocation_size, artifact_storage_size,
                                   &allocation_size)) {
@@ -636,8 +683,10 @@ static loomc_status_t loomc_cmd_program_product_create(
   product->artifact_set = *artifact_set;
   *artifact_set = (loom_cmd_program_artifact_set_t){0};
 
+  const iree_host_size_t program_count = product->artifact_set.programs.count;
   loomc_artifact_t* artifacts = (loomc_artifact_t*)(product + 1);
-  for (iree_host_size_t i = 0; i < product->artifact_set.programs.count; ++i) {
+  product->issue_artifacts = artifacts + program_count;
+  for (iree_host_size_t i = 0; i < program_count; ++i) {
     const loom_cmd_program_artifact_t* program =
         &product->artifact_set.programs.values[i];
     const loomc_string_view_t symbol =
@@ -648,6 +697,14 @@ static loomc_status_t loomc_cmd_program_product_create(
         .identifier = symbol,
         .contents = loomc_byte_sequence_from_iree(program->data),
     };
+    // The product takes ownership of each issue sequence.
+    product->issue_artifacts[i] = (loomc_artifact_t){
+        .kind = LOOMC_ARTIFACT_KIND_MODULE,
+        .format = loomc_make_cstring_view(LOOMC_ARTIFACT_FORMAT_LOOM_BYTECODE),
+        .identifier = symbol,
+        .contents = issue_data[i],
+    };
+    issue_data[i] = NULL;
   }
   loomc_product_initialize(&loomc_cmd_program_product_descriptor_, artifacts,
                            product->artifact_set.programs.count,
@@ -704,7 +761,7 @@ static loomc_status_t loomc_cmd_program_product_build_indexed(
     iree_host_size_t root_symbol_count,
     const loom_link_plan_materialization_environment_t*
         materialization_environment,
-    loomc_request_sink_t request_sink,
+    loomc_request_sink_t request_sink, bool issue_scalars,
     loomc_emit_artifact_flags_t artifact_flags,
     const loomc_compile_report_options_t* report_options,
     iree_arena_allocator_t* scratch_arena, loomc_result_t* result,
@@ -727,6 +784,7 @@ static loomc_status_t loomc_cmd_program_product_build_indexed(
   }
   loom_cmd_program_plan_t plan = {0};
   loom_cmd_program_artifact_set_t artifact_set = {0};
+  loomc_byte_sequence_t** issue_data = NULL;
   loomc_product_t* product = NULL;
   loomc_cmd_program_product_invocation_t invocation = {
       .request =
@@ -740,6 +798,7 @@ static loomc_status_t loomc_cmd_program_product_build_indexed(
   };
   loom_cmd_program_plan_index_options_t plan_options;
   loom_cmd_program_plan_index_options_initialize(&plan_options);
+  plan_options.issue_scalars = issue_scalars;
   plan_options.verification.fn = loomc_cmd_program_product_verify_module;
   plan_options.verification.user_data = &invocation;
   loomc_link_materialization_state_t* materialization_state =
@@ -797,6 +856,16 @@ static loomc_status_t loomc_cmd_program_product_build_indexed(
       (artifact_flags & LOOMC_EMIT_ARTIFACT_FLAG_TARGET_LISTING)) {
     status = loomc_cmd_program_capture_listing(&plan, result);
   }
+  if (loomc_status_is_ok(status) && loomc_result_succeeded(result)) {
+    status = loomc_status_from_iree(
+        iree_arena_allocate_array(scratch_arena, artifact_set.programs.count,
+                                  sizeof(*issue_data), (void**)&issue_data));
+    if (loomc_status_is_ok(status)) {
+      memset(issue_data, 0, artifact_set.programs.count * sizeof(*issue_data));
+      status = loomc_cmd_program_serialize_issue_programs(
+          context, &plan, allocator, issue_data);
+    }
+  }
   if (report_state != NULL) {
     if (loomc_status_is_ok(status)) {
       report_state->report.status_code =
@@ -828,8 +897,8 @@ static loomc_status_t loomc_cmd_program_product_build_indexed(
   }
   loom_cmd_program_plan_deinitialize(&plan);
   if (loomc_status_is_ok(status) && loomc_result_succeeded(result)) {
-    status =
-        loomc_cmd_program_product_create(&artifact_set, allocator, &product);
+    status = loomc_cmd_program_product_create(&artifact_set, issue_data,
+                                              allocator, &product);
   }
   if (loomc_status_is_ok(status) && loomc_result_succeeded(result)) {
     *out_product = product;
@@ -837,6 +906,11 @@ static loomc_status_t loomc_cmd_program_product_build_indexed(
   }
 
   loomc_product_release(product);
+  if (issue_data != NULL) {
+    for (iree_host_size_t i = 0; i < artifact_set.programs.count; ++i) {
+      loomc_byte_sequence_release(issue_data[i]);
+    }
+  }
   loom_cmd_program_artifact_set_deinitialize(&artifact_set);
   return status;
 }
@@ -901,9 +975,11 @@ loomc_status_t loomc_cmd_program_product_build(
               loomc_cmd_compiler_index(options->compiler)),
           loomc_cmd_compiler_sources(options->compiler), root_symbol_ordinals,
           root_symbol_count, &materialization_environment,
-          options->request_sink, options->artifact_flags,
-          option_chain.compile_report_options, &scratch_arena, result,
-          allocator, &product);
+          options->request_sink,
+          loomc_cmd_program_product_any_flag_set(
+              options->flags, LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS),
+          options->artifact_flags, option_chain.compile_report_options,
+          &scratch_arena, result, allocator, &product);
     }
     loomc_link_materialization_state_deinitialize(&materialization_state);
   }
@@ -999,9 +1075,11 @@ loomc_status_t loomc_cmd_program_product_build_module(
       status = loomc_cmd_program_product_build_indexed(
           context, workspace, module_index, /*native_sources=*/NULL,
           root_symbol_ordinals, root_symbol_count, &materialization_environment,
-          options->request_sink, options->artifact_flags,
-          option_chain.compile_report_options, &scratch_arena, result,
-          allocator, &product);
+          options->request_sink,
+          loomc_cmd_program_product_any_flag_set(
+              options->flags, LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS),
+          options->artifact_flags, option_chain.compile_report_options,
+          &scratch_arena, result, allocator, &product);
     }
     loomc_link_materialization_state_deinitialize(&materialization_state);
   }
@@ -1072,9 +1150,9 @@ loomc_status_t loomc_cmd_program_product_build_request(
           context, workspace, request_overlay.module_index,
           /*native_sources=*/NULL, request_overlay.root_symbol_ordinals,
           request_overlay.root_symbol_count, &materialization_environment,
-          options->request_sink, options->artifact_flags,
-          option_chain.compile_report_options, &scratch_arena, result,
-          allocator, &product);
+          options->request_sink, /*issue_scalars=*/false,
+          options->artifact_flags, option_chain.compile_report_options,
+          &scratch_arena, result, allocator, &product);
     }
     loomc_link_materialization_state_deinitialize(&materialization_state);
   }
@@ -1146,5 +1224,19 @@ bool loomc_cmd_program_product_entry_requirement_at(
   *out_requirement = (loomc_cmd_entry_requirement_t){
       .symbol = loomc_string_view_from_iree(entry->symbol),
   };
+  return true;
+}
+
+bool loomc_cmd_program_product_issue_artifact_at(
+    const loomc_product_t* base_product, loomc_host_size_t ordinal,
+    loomc_artifact_t* out_artifact) {
+  const loomc_cmd_program_product_impl_t* product =
+      loomc_cmd_program_product_const_cast(base_product);
+  if (product == NULL || out_artifact == NULL ||
+      ordinal >= product->artifact_set.programs.count ||
+      product->issue_artifacts[ordinal].contents == NULL) {
+    return false;
+  }
+  *out_artifact = product->issue_artifacts[ordinal];
   return true;
 }

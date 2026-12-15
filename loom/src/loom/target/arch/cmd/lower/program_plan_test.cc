@@ -292,7 +292,7 @@ command.def public @root() launch(%storage: buffer) {
   IREE_ASSERT_OK(loom_cmd_program_plan_build_from_materialization(
       &materialization, &root_ref, /*program_count=*/1,
       /*kernel_source=*/nullptr, /*live_kernel_entry_validator=*/nullptr,
-      loom_pass_builtin_registry(),
+      /*issue_scalars=*/false, loom_pass_builtin_registry(),
       loom_cleanup_configured_pattern_provider_set(),
       /*diagnostic_emitter=*/{}, &block_pool_, iree_allocator_system(), &valid,
       &plan));
@@ -606,7 +606,8 @@ command.def public @root() launch(%control: view<2xi32>) {
   bool valid = false;
   IREE_ASSERT_OK(loom_cmd_program_plan_build_from_materialization(
       &materialization, &root_ref, /*program_count=*/1, &kernel_source,
-      /*live_kernel_entry_validator=*/nullptr, loom_pass_builtin_registry(),
+      /*live_kernel_entry_validator=*/nullptr, /*issue_scalars=*/false,
+      loom_pass_builtin_registry(),
       loom_cleanup_configured_pattern_provider_set(),
       /*diagnostic_emitter=*/{}, &block_pool_, iree_allocator_system(), &valid,
       &plan));
@@ -775,7 +776,7 @@ command.def public @root() launch() {
   IREE_ASSERT_OK(loom_cmd_program_plan_build_from_materialization(
       &materialization, &root_ref, /*program_count=*/1,
       /*kernel_source=*/nullptr, /*live_kernel_entry_validator=*/nullptr,
-      loom_pass_builtin_registry(), &provider_set,
+      /*issue_scalars=*/false, loom_pass_builtin_registry(), &provider_set,
       /*diagnostic_emitter=*/{}, &block_pool_, iree_allocator_system(), &valid,
       &plan));
 
@@ -817,7 +818,7 @@ command.def public @increment_twice() launch(%source: buffer, %scratch: buffer, 
   IREE_ASSERT_OK(loom_cmd_program_plan_build_from_materialization(
       &materialization, program_refs, IREE_ARRAYSIZE(program_refs),
       /*kernel_source=*/nullptr, /*live_kernel_entry_validator=*/nullptr,
-      loom_pass_builtin_registry(),
+      /*issue_scalars=*/false, loom_pass_builtin_registry(),
       loom_cleanup_configured_pattern_provider_set(),
       /*diagnostic_emitter=*/{}, &block_pool_, iree_allocator_system(), &valid,
       &plan));
@@ -1379,7 +1380,7 @@ command.def public @parameterized() launch(%parameters: buffer, %target: buffer)
   IREE_ASSERT_OK(loom_cmd_program_plan_build_from_materialization(
       &materialization, program_refs, IREE_ARRAYSIZE(program_refs),
       /*kernel_source=*/nullptr, /*live_kernel_entry_validator=*/nullptr,
-      loom_pass_builtin_registry(),
+      /*issue_scalars=*/false, loom_pass_builtin_registry(),
       loom_cleanup_configured_pattern_provider_set(),
       /*diagnostic_emitter=*/{}, &block_pool_, iree_allocator_system(), &valid,
       &plan));
@@ -1473,7 +1474,7 @@ command.def public @bodyless() launch(%output: buffer) {
   IREE_ASSERT_OK(loom_cmd_program_plan_build_from_materialization(
       &materialization, program_refs, IREE_ARRAYSIZE(program_refs),
       /*kernel_source=*/nullptr, /*live_kernel_entry_validator=*/nullptr,
-      loom_pass_builtin_registry(),
+      /*issue_scalars=*/false, loom_pass_builtin_registry(),
       loom_cleanup_configured_pattern_provider_set(),
       /*diagnostic_emitter=*/{}, &block_pool_, iree_allocator_system(), &valid,
       &plan));
@@ -1594,7 +1595,7 @@ command.def public @dynamic_root() launch() {
   IREE_ASSERT_OK(loom_cmd_program_plan_build_from_materialization(
       &materialization, program_refs, IREE_ARRAYSIZE(program_refs),
       /*kernel_source=*/nullptr, /*live_kernel_entry_validator=*/nullptr,
-      loom_pass_builtin_registry(),
+      /*issue_scalars=*/false, loom_pass_builtin_registry(),
       loom_cleanup_configured_pattern_provider_set(),
       /*diagnostic_emitter=*/{}, &block_pool_, iree_allocator_system(), &valid,
       &plan));
