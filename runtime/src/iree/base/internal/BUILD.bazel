@@ -253,10 +253,18 @@ iree_runtime_cc_library(
 )
 
 iree_runtime_cc_library(
+    name = "cpu_x86_64_cpuid",
+    srcs = ["cpu_x86_64_cpuid.c"],
+    hdrs = ["cpu_x86_64_cpuid.h"],
+    deps = ["//runtime/src/iree/base:core_headers"],
+)
+
+iree_runtime_cc_library(
     name = "cpu_x86_64",
     srcs = ["cpu_x86_64.c"],
     hdrs = ["cpu_x86_64.h"],
     deps = [
+        ":cpu_x86_64_cpuid",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base:cpu_data",
     ],

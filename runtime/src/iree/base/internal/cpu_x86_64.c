@@ -130,57 +130,27 @@ void iree_cpu_x86_64_decode_data(
 
 #if defined(IREE_ARCH_X86_64)
 
-#if defined(__GNUC__)
-#include <cpuid.h>
-#elif defined(_MSC_VER)
+#if defined(IREE_COMPILER_MSVC)
 #include <intrin.h>
-#endif
+#endif  // IREE_COMPILER_MSVC
 
 #if defined(IREE_PLATFORM_ANDROID) || defined(IREE_PLATFORM_LINUX)
 #include <sys/syscall.h>
 #include <unistd.h>
 #elif defined(IREE_PLATFORM_APPLE)
 #include <sys/sysctl.h>
-#endif
-
-#if defined(__GNUC__)
-static iree_cpu_x86_64_registers_t iree_cpu_x86_64_cpuid(uint32_t eax,
-                                                         uint32_t ecx) {
-  iree_cpu_x86_64_registers_t registers;
-  __cpuid_count(eax, ecx, registers.eax, registers.ebx, registers.ecx,
-                registers.edx);
-  return registers;
-}
-#elif defined(_MSC_VER)
-// The noinline is a tentative work-around for what might be a MSVC miscompile.
-// The symptom is that MSVC builds incorrectly report some CPU features as
-// supported. This only happens for CPU feature bits in the EDX output register.
-__declspec(noinline) static iree_cpu_x86_64_registers_t iree_cpu_x86_64_cpuid(
-    uint32_t eax, uint32_t ecx) {
-  int eax_int;
-  int ecx_int;
-  memcpy(&eax_int, &eax, sizeof eax);
-  memcpy(&ecx_int, &ecx, sizeof ecx);
-  int register_values[4];
-  __cpuidex(register_values, eax_int, ecx_int);
-  iree_cpu_x86_64_registers_t registers;
-  memcpy(&registers, register_values, sizeof registers);
-  return registers;
-}
-#else
-#error What is the __cpuidex built-in for this compiler?
-#endif
+#endif  // IREE_PLATFORM_ANDROID || IREE_PLATFORM_LINUX || IREE_PLATFORM_APPLE
 
 // The caller establishes XSAVE and OSXSAVE before executing XGETBV.
 static uint64_t iree_cpu_x86_64_read_xcr0(void) {
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(IREE_COMPILER_MSVC)
+  return _xgetbv(0);
+#else
   uint32_t eax;
   uint32_t edx;
   __asm__ volatile("xgetbv" : "=a"(eax), "=d"(edx) : "c"(0));
   return ((uint64_t)edx << 32) | eax;
-#else
-  return _xgetbv(0);
-#endif
+#endif  // IREE_COMPILER_MSVC
 }
 
 void iree_cpu_x86_64_query_data(
@@ -214,7 +184,7 @@ void iree_cpu_x86_64_query_data(
         avx512_available) {
       capabilities.enabled_xstate |= 0xE0;
     }
-#endif
+#endif  // IREE_PLATFORM_APPLE
 // AMX needs process-wide permission. Windows optional state can be enabled for
 // individual threads; querying the caller cannot establish permission for
 // runtime workers. Platforms without a process query leave permissions unset.
@@ -229,7 +199,7 @@ void iree_cpu_x86_64_query_data(
         capabilities.permitted_xstate = permitted_xstate;
       }
     }
-#endif
+#endif  // IREE_PLATFORM_ANDROID || IREE_PLATFORM_LINUX
   }
   iree_cpu_x86_64_decode_data(&capabilities, out_fields);
 }

@@ -8,22 +8,11 @@
 #define IREE_BASE_INTERNAL_CPU_X86_64_H_
 
 #include "iree/base/cpu_data.h"
+#include "iree/base/internal/cpu_x86_64_cpuid.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif  // __cplusplus
-
-// Register outputs from one CPUID leaf and subleaf.
-typedef struct iree_cpu_x86_64_registers_t {
-  // EAX output.
-  uint32_t eax;
-  // EBX output.
-  uint32_t ebx;
-  // ECX output.
-  uint32_t ecx;
-  // EDX output.
-  uint32_t edx;
-} iree_cpu_x86_64_registers_t;
 
 // Hardware and OS facts used to admit executable x86 features. Unsupported
 // CPUID leaves are zero. Hardware-supported XSTATE components alone never
