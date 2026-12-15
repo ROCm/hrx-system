@@ -187,3 +187,35 @@ iree_runtime_cc_test(
         "//runtime/src/iree/testing:gtest_main",
     ],
 )
+
+# Cross-device coverage: the producer and consumer are different physical GPUs.
+# Two queues of one device do not satisfy that condition, so this target also
+# declares the peers resource and is not admitted by single-GPU profiles.
+iree_runtime_cc_test(
+    name = "peer_test",
+    srcs = ["peer_test.cc"],
+    tags = [
+        "iree-build-requirement=libamdf.gpu",
+        "iree-run-requirement=libamdf.resource.amd_gpu",
+        "iree-run-requirement=libamdf.resource.amd_gpu_peers",
+        "runtime-resource=amd-gpu",
+        "runtime-resource=amd-gpu-peers",
+    ],
+    target_compatible_with = ["@platforms//cpu:x86_64"] + select({
+        "//runtime/config/hal:driver_amd_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }) + select({
+        "//libamdf/config/family:gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//runtime/src/iree/async",
+        "//runtime/src/iree/async/util:proactor_pool",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/cts/util:test_base",
+        "//runtime/src/iree/hal/driver/amd/registration",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
