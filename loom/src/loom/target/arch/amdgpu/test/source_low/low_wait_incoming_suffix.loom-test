@@ -554,3 +554,365 @@ low.func.def target<amdgpu.cdna3.core>(@target) @mixed_intervening_loads(%addres
   s_waitcnt vmcnt(63) lgkmcnt(0)
   v_add_u32 v0, v1, v0
   s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @ordered_incoming_readers
+
+// The first arm has already waited for everything. The other still needs
+// the old input and all eight ordered results. Keep the first read partial
+// and cover two adjacent reduction inputs at each following wait. The
+// scratch store has its own counter and must still complete before exit.
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @ordered_incoming_readers(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %condition: reg<amdgpu.scc>) -> (reg<amdgpu.vgpr>) asm {
+  %old = global_load_b32_saddr %address, %base
+  low.cond_br %condition, ^left, ^right : reg<amdgpu.scc>
+^left:
+  %l0 = global_load_b32_saddr %address, %base {offset = 4}
+  %l1 = global_load_b32_saddr %address, %base {offset = 8}
+  %l2 = global_load_b32_saddr %address, %base {offset = 12}
+  %l3 = global_load_b32_saddr %address, %base {offset = 16}
+  %l4 = global_load_b32_saddr %address, %base {offset = 20}
+  %l5 = global_load_b32_saddr %address, %base {offset = 24}
+  %l6 = global_load_b32_saddr %address, %base {offset = 28}
+  %l7 = global_load_b32_saddr %address, %base {offset = 32}
+  %adjusted = v_add_u32 %l7, %address
+  low.br ^read(%l0: reg<amdgpu.vgpr>, %l1: reg<amdgpu.vgpr>, %l2: reg<amdgpu.vgpr>, %l3: reg<amdgpu.vgpr>, %l4: reg<amdgpu.vgpr>, %l5: reg<amdgpu.vgpr>, %l6: reg<amdgpu.vgpr>, %adjusted: reg<amdgpu.vgpr>)
+^right:
+  %r0 = global_load_b32_saddr %address, %base {offset = 36}
+  %r1 = global_load_b32_saddr %address, %base {offset = 40}
+  %r2 = global_load_b32_saddr %address, %base {offset = 44}
+  %r3 = global_load_b32_saddr %address, %base {offset = 48}
+  %r4 = global_load_b32_saddr %address, %base {offset = 52}
+  %r5 = global_load_b32_saddr %address, %base {offset = 56}
+  %r6 = global_load_b32_saddr %address, %base {offset = 60}
+  %r7 = global_load_b32_saddr %address, %base {offset = 64}
+  low.br ^read(%r0: reg<amdgpu.vgpr>, %r1: reg<amdgpu.vgpr>, %r2: reg<amdgpu.vgpr>, %r3: reg<amdgpu.vgpr>, %r4: reg<amdgpu.vgpr>, %r5: reg<amdgpu.vgpr>, %r6: reg<amdgpu.vgpr>, %r7: reg<amdgpu.vgpr>)
+^read(%input0: reg<amdgpu.vgpr>, %input1: reg<amdgpu.vgpr>, %input2: reg<amdgpu.vgpr>, %input3: reg<amdgpu.vgpr>, %input4: reg<amdgpu.vgpr>, %input5: reg<amdgpu.vgpr>, %input6: reg<amdgpu.vgpr>, %input7: reg<amdgpu.vgpr>):
+  %seed = v_add_u32 %old, %address
+  %sum0 = v_add_u32 %seed, %input0
+  %sum1 = v_add_u32 %sum0, %input1
+  %sum2 = v_add_u32 %sum1, %input2
+  %sum3 = v_add_u32 %sum2, %input3
+  %sum4 = v_add_u32 %sum3, %input4
+  %sum5 = v_add_u32 %sum4, %input5
+  %sum6 = v_add_u32 %sum5, %input6
+  scratch_store_b32_offset_only %sum6
+  %sum7 = v_add_u32 %sum6, %input7
+  return %sum7
+}
+
+// ----
+  global_load_b32 v1, v0, s[0:1] offset:0
+  s_cbranch_scc0 .Lbb2
+.Lbb1:
+  global_load_b32 v2, v0, s[0:1] offset:4
+  global_load_b32 v3, v0, s[0:1] offset:8
+  global_load_b32 v4, v0, s[0:1] offset:12
+  global_load_b32 v5, v0, s[0:1] offset:16
+  global_load_b32 v6, v0, s[0:1] offset:20
+  global_load_b32 v7, v0, s[0:1] offset:24
+  global_load_b32 v8, v0, s[0:1] offset:28
+  global_load_b32 v9, v0, s[0:1] offset:32
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  v_add_u32 v9, v9, v0
+  s_branch .Lbb3
+.Lbb2:
+  global_load_b32 v2, v0, s[0:1] offset:36
+  global_load_b32 v3, v0, s[0:1] offset:40
+  global_load_b32 v4, v0, s[0:1] offset:44
+  global_load_b32 v5, v0, s[0:1] offset:48
+  global_load_b32 v6, v0, s[0:1] offset:52
+  global_load_b32 v7, v0, s[0:1] offset:56
+  global_load_b32 v8, v0, s[0:1] offset:60
+  global_load_b32 v9, v0, s[0:1] offset:64
+.Lbb3:
+  s_waitcnt vmcnt(8) lgkmcnt(63)
+  v_add_u32 v0, v1, v0
+  s_waitcnt vmcnt(6) lgkmcnt(63)
+  s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
+  v_add_u32 v0, v0, v2
+  v_add_u32 v0, v0, v3
+  s_waitcnt vmcnt(4) lgkmcnt(63)
+  s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
+  v_add_u32 v0, v0, v4
+  v_add_u32 v0, v0, v5
+  s_waitcnt vmcnt(2) lgkmcnt(63)
+  s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
+  v_add_u32 v0, v0, v6
+  v_add_u32 v0, v0, v7
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  s_delay_alu instid0(VALU_DEP_1)
+  v_add_u32 v0, v0, v8
+  scratch_store_b32 off, v0, off offset:0
+  v_add_u32 v0, v0, v9
+  s_waitcnt_vscnt vscnt(0)
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @incoming_readers_after_arithmetic_join
+
+// Both paths retain the same ordered inputs. The extra issue between
+// the first two reads must remain pending through the whole reduction.
+amdgpu.target<gfx942> @target
+
+low.func.def schedule(locked) target<amdgpu.cdna3.core>(@target) @incoming_readers_after_arithmetic_join(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %condition: reg<amdgpu.scc>) -> (reg<amdgpu.vgpr>) asm {
+  %old = global_load_dword_saddr %address, %base : reg<amdgpu.vgpr>
+  low.br ^prefetch
+^prefetch:
+  %input0 = global_load_dword_saddr %address, %base {offset = 4} : reg<amdgpu.vgpr>
+  %input1 = global_load_dword_saddr %address, %base {offset = 8} : reg<amdgpu.vgpr>
+  %input2 = global_load_dword_saddr %address, %base {offset = 12} : reg<amdgpu.vgpr>
+  %input3 = global_load_dword_saddr %address, %base {offset = 16} : reg<amdgpu.vgpr>
+  %input4 = global_load_dword_saddr %address, %base {offset = 20} : reg<amdgpu.vgpr>
+  %input5 = global_load_dword_saddr %address, %base {offset = 24} : reg<amdgpu.vgpr>
+  low.br ^choose
+^choose:
+  %seed = v_add_u32 %old, %address
+  low.cond_br %condition, ^adjust, ^keep : reg<amdgpu.scc>
+^adjust:
+  %adjusted = v_add_u32 %seed, %address
+  low.br ^read(%adjusted: reg<amdgpu.vgpr>)
+^keep:
+  low.br ^read(%seed: reg<amdgpu.vgpr>)
+^read(%initial: reg<amdgpu.vgpr>):
+  %sum0 = v_add_u32 %initial, %input0
+  %next = global_load_dword_saddr %address, %base {offset = 28} : reg<amdgpu.vgpr>
+  %sum1 = v_add_u32 %sum0, %input1
+  %sum2 = v_add_u32 %sum1, %input2
+  %sum3 = v_add_u32 %sum2, %input3
+  %sum4 = v_add_u32 %sum3, %input4
+  %sum5 = v_add_u32 %sum4, %input5
+  %result = v_add_u32 %sum5, %next
+  return %result
+}
+
+// ----
+  global_load_dword v1, v0, s[0:1] offset:0
+.Lbb1:
+  global_load_dword v2, v0, s[0:1] offset:4
+  global_load_dword v3, v0, s[0:1] offset:8
+  global_load_dword v4, v0, s[0:1] offset:12
+  global_load_dword v5, v0, s[0:1] offset:16
+  global_load_dword v6, v0, s[0:1] offset:20
+  global_load_dword v7, v0, s[0:1] offset:24
+.Lbb2:
+  s_waitcnt vmcnt(6) lgkmcnt(15)
+  v_add_u32 v1, v1, v0
+  s_cbranch_scc0 .Lbb4
+.Lbb3:
+  v_add_u32 v1, v1, v0
+  s_branch .Lbb5
+.Lbb4:
+.Lbb5:
+  s_waitcnt vmcnt(4) lgkmcnt(15)
+  v_add_u32 v1, v1, v2
+  global_load_dword v0, v0, s[0:1] offset:28
+  v_add_u32 v1, v1, v3
+  s_waitcnt vmcnt(3) lgkmcnt(15)
+  v_add_u32 v1, v1, v4
+  v_add_u32 v1, v1, v5
+  s_waitcnt vmcnt(1) lgkmcnt(15)
+  v_add_u32 v1, v1, v6
+  v_add_u32 v1, v1, v7
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+  v_add_u32 v0, v1, v0
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @conditional_incoming_readers
+
+// The common reader needs only the first input. None of the grouped
+// waits for the remaining inputs may move before the decision.
+amdgpu.target<gfx1200> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @conditional_incoming_readers(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %condition: reg<amdgpu.scc>) -> (reg<amdgpu.vgpr>) asm {
+  %old = global_load_b32_saddr %address, %base
+  low.br ^prefetch
+^prefetch:
+  %input0 = global_load_b32_saddr %address, %base {offset = 4}
+  %input1 = global_load_b32_saddr %address, %base {offset = 8}
+  %input2 = global_load_b32_saddr %address, %base {offset = 12}
+  %input3 = global_load_b32_saddr %address, %base {offset = 16}
+  %input4 = global_load_b32_saddr %address, %base {offset = 20}
+  %input5 = global_load_b32_saddr %address, %base {offset = 24}
+  %input6 = global_load_b32_saddr %address, %base {offset = 28}
+  low.br ^choose
+^choose:
+  %seed = v_add_u32 %old, %address
+  %sum0 = v_add_u32 %seed, %input0
+  low.cond_br %condition, ^read, ^skip : reg<amdgpu.scc>
+^read:
+  %sum1 = v_add_u32 %sum0, %input1
+  %sum2 = v_add_u32 %sum1, %input2
+  %sum3 = v_add_u32 %sum2, %input3
+  %sum4 = v_add_u32 %sum3, %input4
+  %sum5 = v_add_u32 %sum4, %input5
+  %sum6 = v_add_u32 %sum5, %input6
+  return %sum6
+^skip:
+  return %sum0
+}
+
+// ----
+  global_load_b32 v1, v0, s[0:1] offset:0
+.Lbb1:
+  global_load_b32 v2, v0, s[0:1] offset:4
+  global_load_b32 v3, v0, s[0:1] offset:8
+  global_load_b32 v4, v0, s[0:1] offset:12
+  global_load_b32 v5, v0, s[0:1] offset:16
+  global_load_b32 v6, v0, s[0:1] offset:20
+  global_load_b32 v7, v0, s[0:1] offset:24
+  global_load_b32 v8, v0, s[0:1] offset:28
+.Lbb2:
+  s_wait_loadcnt loadcnt(7)
+  v_add_u32 v0, v1, v0
+  s_wait_loadcnt loadcnt(6)
+  s_delay_alu instid0(VALU_DEP_1)
+  v_add_u32 v0, v0, v2
+  s_cbranch_scc0 .Lbb4
+.Lbb3:
+  s_wait_loadcnt loadcnt(4)
+  v_add_u32 v0, v0, v3
+  s_delay_alu instid0(VALU_DEP_1) | instskip(SKIP_1) | instid1(VALU_DEP_1)
+  v_add_u32 v0, v0, v4
+  s_wait_loadcnt loadcnt(2)
+  v_add_u32 v0, v0, v5
+  s_delay_alu instid0(VALU_DEP_1) | instskip(SKIP_1) | instid1(VALU_DEP_1)
+  v_add_u32 v0, v0, v6
+  s_wait_loadcnt loadcnt(0)
+  v_add_u32 v0, v0, v7
+  s_delay_alu instid0(VALU_DEP_1)
+  v_add_u32 v0, v0, v8
+  s_endpgm
+.Lbb4:
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @reuse_incoming_result
+
+// The overwrite and the read of the same register both require completion
+// of the old load. Only the overwrite path consumes the prefetched results.
+// The last pair can share a wait even though the new load in between also
+// starts an address translation. Its result still needs a wait at its use.
+amdgpu.target<gfx1250> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.gfx125x.core>(@target) @reuse_incoming_result(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %condition: reg<amdgpu.scc>) -> (reg<amdgpu.vgpr>) asm {
+  %old = global_load_b32_saddr %address, %base
+  low.br ^prefetch
+^prefetch:
+  %a = global_load_b32_saddr %address, %base {offset = 4}
+  %b = global_load_b32_saddr %address, %base {offset = 8}
+  %c = global_load_b32_saddr %address, %base {offset = 12}
+  %d = global_load_b32_saddr %address, %base {offset = 16}
+  %e = global_load_b32_saddr %address, %base {offset = 20}
+  %f = global_load_b32_saddr %address, %base {offset = 24}
+  low.cond_br %condition, ^replace, ^read : reg<amdgpu.scc>
+^replace:
+  %seed = v_mov_b32 42
+  %sum0 = v_add_u32 %seed, %a
+  %sum1 = v_add_u32 %sum0, %b
+  %sum2 = v_add_u32 %sum1, %c
+  %sum3 = v_add_u32 %sum2, %d
+  %sum4 = v_add_u32 %sum3, %e
+  %next = global_load_b32_saddr %address, %base {offset = 28}
+  %sum5 = v_add_u32 %sum4, %f
+  %total = v_add_u32 %sum5, %next
+  return %total
+^read:
+  %result = v_add_u32 %old, %old
+  return %result
+}
+
+// ----
+  global_load_b32 v1, v0, s[0:1] offset:0
+.Lbb1:
+  global_load_b32 v2, v0, s[0:1] offset:4
+  global_load_b32 v3, v0, s[0:1] offset:8
+  global_load_b32 v4, v0, s[0:1] offset:12
+  global_load_b32 v5, v0, s[0:1] offset:16
+  global_load_b32 v6, v0, s[0:1] offset:20
+  global_load_b32 v7, v0, s[0:1] offset:24
+  s_cbranch_scc0 .Lbb3
+.Lbb2:
+  s_wait_loadcnt loadcnt(6)
+  v_mov_b32 v1, 42
+  s_wait_loadcnt loadcnt(4)
+  s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
+  v_add_u32 v1, v1, v2
+  v_add_u32 v1, v1, v3
+  s_wait_loadcnt loadcnt(2)
+  s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
+  v_add_u32 v1, v1, v4
+  v_add_u32 v1, v1, v5
+  s_wait_loadcnt loadcnt(0)
+  s_delay_alu instid0(VALU_DEP_1) | instskip(SKIP_3) | instid1(VALU_DEP_1)
+  v_add_u32 v1, v1, v6
+  global_load_b32 v2, v0, s[0:1] offset:28
+  v_add_u32 v1, v1, v7
+  s_wait_loadcnt loadcnt(0)
+  v_add_u32 v1, v1, v2
+  s_endpgm
+.Lbb3:
+  s_wait_loadcnt loadcnt(6)
+  v_add_u32 v1, v1, v1
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @incoming_readers_with_shared_store_counter
+
+// Partial load waits can cover readers on both sides of a scratch store.
+// Here the final vmcnt(0) also proves store completion at program exit, so
+// it must follow the second store even though the last two inputs share a
+// count range.
+amdgpu.target<gfx942> @target
+
+low.func.def schedule(locked) target<amdgpu.cdna3.core>(@target) @incoming_readers_with_shared_store_counter(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %old = global_load_dword_saddr %address, %base : reg<amdgpu.vgpr>
+  low.br ^prefetch
+^prefetch:
+  %a = global_load_dword_saddr %address, %base {offset = 4} : reg<amdgpu.vgpr>
+  %b = global_load_dword_saddr %address, %base {offset = 8} : reg<amdgpu.vgpr>
+  %c = global_load_dword_saddr %address, %base {offset = 12} : reg<amdgpu.vgpr>
+  %d = global_load_dword_saddr %address, %base {offset = 16} : reg<amdgpu.vgpr>
+  %e = global_load_dword_saddr %address, %base {offset = 20} : reg<amdgpu.vgpr>
+  %f = global_load_dword_saddr %address, %base {offset = 24} : reg<amdgpu.vgpr>
+  low.br ^read
+^read:
+  %seed = v_add_u32 %old, %address
+  %sum0 = v_add_u32 %seed, %a
+  scratch_store_b32_offset_only %sum0
+  %sum1 = v_add_u32 %sum0, %b
+  %sum2 = v_add_u32 %sum1, %c
+  %sum3 = v_add_u32 %sum2, %d
+  %sum4 = v_add_u32 %sum3, %e
+  scratch_store_b32_offset_only %sum4 {offset = 4}
+  %sum5 = v_add_u32 %sum4, %f
+  return %sum5
+}
+
+// ----
+  global_load_dword v1, v0, s[0:1] offset:0
+.Lbb1:
+  global_load_dword v2, v0, s[0:1] offset:4
+  global_load_dword v3, v0, s[0:1] offset:8
+  global_load_dword v4, v0, s[0:1] offset:12
+  global_load_dword v5, v0, s[0:1] offset:16
+  global_load_dword v6, v0, s[0:1] offset:20
+  global_load_dword v7, v0, s[0:1] offset:24
+.Lbb2:
+  s_waitcnt vmcnt(6) lgkmcnt(15)
+  v_add_u32 v0, v1, v0
+  s_waitcnt vmcnt(4) lgkmcnt(15)
+  v_add_u32 v0, v0, v2
+  scratch_store_dword off, v0, off offset:0
+  v_add_u32 v0, v0, v3
+  s_waitcnt vmcnt(2) lgkmcnt(15)
+  v_add_u32 v0, v0, v4
+  v_add_u32 v0, v0, v5
+  s_waitcnt vmcnt(1) lgkmcnt(15)
+  v_add_u32 v0, v0, v6
+  scratch_store_dword off, v0, off offset:4
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+  v_add_u32 v0, v0, v7
+  s_endpgm
