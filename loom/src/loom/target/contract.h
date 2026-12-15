@@ -76,13 +76,15 @@ typedef struct loom_target_bitstream_policy_t {
 typedef loom_scalar_type_t (*loom_target_predicate_storage_type_fn_t)(
     const loom_target_facts_t* target_facts);
 
-// Doubleword division when neither operand fits a native word. Targets with
-// cheap word division estimate quotient digits; serial dividers with limited
-// registers can visit the significant quotient bits in a bounded loop.
+// Doubleword division after native instruction selection declines an operation.
 typedef uint8_t loom_target_wide_division_strategy_t;
 enum loom_target_wide_division_strategy_e {
+  // Normalize the divisor to one word and correct the quotient estimate.
   LOOM_TARGET_WIDE_DIVISION_NORMALIZED_ESTIMATE = 0,
+  // Visit significant quotient bits for runtime divisors on serial dividers.
   LOOM_TARGET_WIDE_DIVISION_SHIFT_SUBTRACT,
+  // Retain exact divisors for target Low plans, estimate runtime quotients.
+  LOOM_TARGET_WIDE_DIVISION_CONSTANT_PLAN,
 };
 
 // Preferred exact transfers for shared bulk-buffer decomposition. Each bit

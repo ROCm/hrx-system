@@ -340,3 +340,108 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @trailing_ze
   %trailing = concat(%67, %57) : (reg<aie4.r>, reg<aie4.r>) -> reg<aie4.r x2>
   return %trailing
 }
+
+// ====
+
+// RUN: pass target-legalize{mode=final},canonicalize,cse,dce
+
+aie4.target<core> @core
+
+// Signed division uses the native unsigned word operation on the magnitude.
+func.def target(@core) @signed_word(%n: i64) -> (i64) {
+  %d = scalar.constant 3 : i64
+  %q = scalar.divsi %n, %d : i64
+  func.return %q : i64
+}
+
+// The exact divisor comes from a fact. At 2^32+1 the reciprocal error is
+// one, so rounding the numerator down to a word still permits one correction.
+func.def target(@core) @high_word(%n: i64, %input: i64) -> (i64) {
+  %d = scalar.assume %input [range(%input, 4294967297, 4294967297)] : i64
+  %q = scalar.divui %n, %d : i64
+  func.return %q : i64
+}
+
+// With this reciprocal the low product must contribute its carry. Only
+// the corrected residual is needed.
+func.def target(@core) @carry(%n: i64) -> (i64) {
+  %d = scalar.constant 5000000000 : i64
+  %r = scalar.remui %n, %d : i64
+  func.return %r : i64
+}
+
+// A divisor above the signed maximum needs a single unsigned comparison.
+func.def target(@core) @one_bit(%n: i64) -> (i64) {
+  %d = scalar.constant -3 : i64
+  %q = scalar.divui %n, %d : i64
+  func.return %q : i64
+}
+
+// ----
+aie4.target<core> @core
+
+func.def target(@core) @signed_word(%n: i64) -> (i64) {
+  %17 = scalar.constant 63 : i64
+  %18 = scalar.shrsi %n, %17 : i64
+  %19 = scalar.xori %n, %18 : i64
+  %20 = scalar.subi %19, %18 : i64
+  %69 = scalar.constant 3 : i64
+  %25 = scalar.divui %20, %69 : i64
+  %26 = scalar.assume %25 [ule(%25, %20)] : i64
+  %28 = scalar.xori %26, %18 : i64
+  %q = scalar.subi %28, %18 : i64
+  func.return %q : i64
+}
+
+func.def target(@core) @high_word(%n: i64, %input: i64) -> (i64) {
+  %d = scalar.constant 4294967297 : i64
+  %30 = scalar.constant 4294967295 : i64
+  %31 = scalar.constant 32 : i64
+  %32 = scalar.shrui %n, %31 : i64
+  %33 = scalar.muli %32, %30 : i64
+  %34 = scalar.shrui %33, %31 : i64
+  %35 = scalar.muli %34, %d : i64
+  %36 = scalar.subi %n, %35 : i64
+  %37 = scalar.cmpi uge, %36, %d : i64
+  %42 = scalar.constant 1 : i64
+  %43 = scalar.constant 0 : i64
+  %44 = scf.select %37, %42, %43 : i64
+  %39 = scalar.addi %34, %44 : i64
+  %40 = scalar.assume %39 [ule(%39, %n)] : i64
+  %q = scalar.assume %40 [range(%40, 0, 4294967295)] : i64
+  func.return %q : i64
+}
+
+func.def target(@core) @carry(%n: i64) -> (i64) {
+  %d = scalar.constant 5000000000 : i64
+  %45 = scalar.constant 3689348814 : i64
+  %46 = scalar.constant 32 : i64
+  %47 = scalar.shrui %n, %46 : i64
+  %48 = scalar.muli %47, %45 : i64
+  %49 = scalar.constant 4294967295 : i64
+  %50 = scalar.andi %n, %49 : i64
+  %51 = scalar.muli %50, %45 : i64
+  %52 = scalar.shrui %51, %46 : i64
+  %53 = scalar.addi %48, %52 : i64
+  %54 = scalar.shrui %53, %46 : i64
+  %55 = scalar.muli %54, %d : i64
+  %56 = scalar.subi %n, %55 : i64
+  %57 = scalar.cmpi uge, %56, %d : i64
+  %71 = scalar.constant -5000000000 : i64
+  %72 = scalar.addi %56, %71 : i64
+  %59 = scf.select %57, %72, %56 : i64
+  %60 = scalar.assume %59 [ult(%59, %d)] : i64
+  %r = scalar.assume %60 [range(%60, 0, 4999999999)] : i64
+  func.return %r : i64
+}
+
+func.def target(@core) @one_bit(%n: i64) -> (i64) {
+  %d = scalar.constant -3 : i64
+  %62 = scalar.cmpi uge, %n, %d : i64
+  %66 = scalar.constant 1 : i64
+  %67 = scalar.constant 0 : i64
+  %68 = scf.select %62, %66, %67 : i64
+  %64 = scalar.assume %68 [ule(%68, %n)] : i64
+  %q = scalar.assume %64 [range(%64, 0, 1)] : i64
+  func.return %q : i64
+}

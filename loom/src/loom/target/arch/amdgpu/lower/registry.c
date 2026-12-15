@@ -2024,6 +2024,7 @@ static const loom_low_lower_policy_t kAmdgpuLowLowerPolicy = {
     .name = IREE_SVL("amdgpu-register-lower"),
     .error_catalog = &loom_amdgpu_error_catalog,
     .vector_packet_policy = &kAmdgpuVectorPacketPolicy,
+    .wide_division_strategy = LOOM_TARGET_WIDE_DIVISION_CONSTANT_PLAN,
     .bitstream_policy = &kAmdgpuBitstreamPolicy,
     .source_vector_carrier_supported =
         {
