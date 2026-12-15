@@ -51,7 +51,7 @@ class IntegerRecipe:
         key: str,
         operands: dict[str, ValueRef],
         *,
-        immediates: dict[str, int] | None = None,
+        immediates: dict[str, AttrProject | int] | None = None,
         result: ValueRef | None = None,
         form: DescriptorEmitForm = DescriptorEmitForm.OP,
     ) -> ValueRef:
