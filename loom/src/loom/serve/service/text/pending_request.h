@@ -8,11 +8,11 @@
 #define LOOM_SERVE_SERVICE_TEXT_PENDING_REQUEST_H_
 
 #include "loom/serve/service/text/checkpoint_registry.h"
-#include "loom/serve/service/text/consumer.h"
 #include "loom/serve/service/text/input.h"
 #include "loom/serve/service/text/media_projector.h"
 #include "loom/serve/service/text/pending_continuation.h"
 #include "loom/serve/service/text/sequence.h"
+#include "loom/serve/service/text/sink.h"
 #include "loom/serve/service/text/telemetry.h"
 
 #ifdef __cplusplus
@@ -32,7 +32,7 @@ typedef enum loom_serve_text_pending_prefix_mode_e {
 // no text parameter pin or submitted text work.
 typedef struct loom_serve_text_pending_request_t {
   // Output delivery, moved at admission or consumed on end.
-  loom_serve_text_consumer_t consumer;
+  loom_serve_text_sink_t* sink;
   // Immutable request protocol selected by native or HTTP admission.
   loom_serve_text_protocol_t protocol;
   // Contiguous JSON moved to the source VM during the first preparation.
@@ -48,7 +48,7 @@ typedef struct loom_serve_text_pending_request_t {
   iree_host_size_t session_prefix_count;
   // Owned projected image occurrences, transferred to the admitted session.
   loom_serve_text_media_request_t* media;
-  // Exact consumer state protected before producing independent image output.
+  // Continuation state protected before producing independent image output.
   loom_serve_text_pending_continuation_t continuation;
   // Following an active prefill borrows no endpoint or execution row.
   struct {
@@ -91,7 +91,7 @@ iree_status_t loom_serve_text_pending_request_prepare(
     iree_allocator_t host_allocator);
 
 // Terminal request ownership, after CPU borrows retire and projector jobs have
-// detached. Both paths release host/image state before the consumer receipt.
+// detached. Both paths release host/image state before the sink receipt.
 // Queue ordering and checkpoint pending counts remain with the pending queue.
 void loom_serve_text_pending_request_cancel(
     loom_serve_text_pending_request_t* request,

@@ -7,7 +7,7 @@
 #ifndef LOOM_SERVE_SERVICE_TEXT_HTTP_H_
 #define LOOM_SERVE_SERVICE_TEXT_HTTP_H_
 
-#include "loom/serve/service/text/consumer.h"
+#include "loom/serve/service/text/sink.h"
 #include "loom/serve/service/text/telemetry.h"
 #include "loom/serve/transport/http/server.h"
 
@@ -18,10 +18,10 @@ extern "C" {
 // Takes the claim only on success. The owner moves its body into the queue.
 // The receipt preserves the headers and stages output after row admission.
 // Telemetry outlives the receipt and is touched only by its owner.
-iree_status_t loom_serve_text_http_consumer_allocate(
+iree_status_t loom_serve_text_http_sink_allocate(
     loom_serve_http_claim_t* claim, loom_serve_text_telemetry_t* telemetry,
     loom_serve_text_receipt_t receipt, loom_serve_text_protocol_t protocol,
-    iree_allocator_t host_allocator, loom_serve_text_consumer_t* out_consumer);
+    iree_allocator_t host_allocator, loom_serve_text_sink_t** out_sink);
 
 // Ends a rejected protocol receipt, consumes failure, and relinquishes its
 // request claim. Independent scratch permits rejection during CPU output;

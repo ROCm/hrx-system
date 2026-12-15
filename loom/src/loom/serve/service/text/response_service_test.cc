@@ -192,11 +192,11 @@ class TextResponseServiceTest : public SourceTextServiceTest,
   }
 
   void TearDown() override {
-    const auto consumer = session_.request.consumer;
+    auto* sink = session_.request.sink;
     loom_serve_text_session_deinitialize(&session_);
-    if (consumer.self) {
-      consumer.vtable->end(consumer.self, false,
-                           iree_status_from_code(IREE_STATUS_CANCELLED));
+    if (sink) {
+      loom_serve_text_sink_end(sink, false,
+                               iree_status_from_code(IREE_STATUS_CANCELLED));
     }
     if (stream_) {
       loom_serve_text_stream_close(stream_);
@@ -338,7 +338,7 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
                                       host_allocator_, &stream_, &submission);
   iree_string_builder_deinitialize(&request.body);
   IREE_ASSERT_OK(status);
-  session_.request.consumer = submission.consumer;
+  session_.request.sink = submission.sink;
   iree_vm_buffer_t* body = nullptr;
   IREE_ASSERT_OK(loom_serve_text_request_take_body(&submission.body,
                                                    host_allocator_, &body));
@@ -360,7 +360,7 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
             input_allocator_.allocation_count());
   IREE_ASSERT_OK(
       loom_serve_text_session_begin(&session_, IREE_SV("fixture-text")));
-  // Only the output storage allocator fails. The source policy and consumer
+  // Only the output storage allocator fails. The source policy and sink
   // remain usable to translate and publish the actual terminal failure.
   session_.response.allocator = response_allocator_.allocator();
   const int32_t tokens[9] = {};
@@ -372,13 +372,14 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
   EXPECT_FALSE(session_.completion.reusable);
   EXPECT_FALSE(session_.request.publication.pending);
   EXPECT_STREQ(session_.request.finish_reason, "error");
-  bool ready = false, progress = false;
-  const auto consumer = session_.request.consumer;
-  IREE_ASSERT_OK(consumer.vtable->publish(consumer.self, &ready, &progress));
+  loom_serve_text_publication_t publication;
+  auto* sink = session_.request.sink;
+  IREE_ASSERT_OK(loom_serve_text_sink_publish(sink, &publication));
+  EXPECT_EQ(publication, LOOM_SERVE_TEXT_PUBLICATION_MOVED);
   loom_serve_text_session_release_request(&session_);
   EXPECT_EQ(session_.request.input.storage, nullptr);
   EXPECT_EQ(input_allocator_.free_count(), input_allocator_.allocation_count());
-  consumer.vtable->end(consumer.self, true, iree_ok_status());
+  loom_serve_text_sink_end(sink, true, iree_ok_status());
   const auto* block = loom_serve_text_stream_peek(stream_);
   ASSERT_NE(block, nullptr);
   EXPECT_EQ(loom_serve_text_stream_block_count(block), 0u);

@@ -20,7 +20,7 @@ bool loom_serve_text_session_cache_inspect(
     const loom_serve_text_session_t* row = rows[index];
     lifetime = &row->lifetime;
     out_snapshot->storage = "row";
-    if (row->request.consumer.self) {
+    if (row->request.sink) {
       out_snapshot->request = lifetime->serial;
       out_snapshot->reserved_tokens = row->request.reserved_tokens;
     }
@@ -95,8 +95,8 @@ static bool loom_serve_text_session_cache_entry_eligible(
 static bool loom_serve_text_session_cache_row_eligible(
     const loom_serve_text_session_t* row,
     const loom_serve_text_session_t* protected_row) {
-  return row != protected_row && !row->request.consumer.self &&
-         !row->preparing && loom_serve_text_row_position(row->row);
+  return row != protected_row && !row->request.sink && !row->preparing &&
+         loom_serve_text_row_position(row->row);
 }
 
 void loom_serve_text_session_cache_select_reclaimable(

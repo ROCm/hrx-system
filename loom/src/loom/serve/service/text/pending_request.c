@@ -89,10 +89,10 @@ void loom_serve_text_pending_request_cancel(
       telemetry, request->receipt,
       failed ? LOOM_SERVICE_TELEMETRY_FAILED : LOOM_SERVICE_TELEMETRY_CANCELLED,
       0, telemetry->failure);
-  request->consumer.vtable->end(
-      request->consumer.self, false,
-      failed ? telemetry->failure
-             : iree_status_from_code(IREE_STATUS_CANCELLED));
+  loom_serve_text_sink_end(request->sink, false,
+                           failed
+                               ? telemetry->failure
+                               : iree_status_from_code(IREE_STATUS_CANCELLED));
 }
 
 void loom_serve_text_pending_request_reject(
@@ -103,5 +103,5 @@ void loom_serve_text_pending_request_reject(
                                           request, host_allocator));
   loom_serve_text_telemetry_end(telemetry, request->receipt,
                                 LOOM_SERVICE_TELEMETRY_REJECTED, 0, failure);
-  request->consumer.vtable->reject(request->consumer.self, failure);
+  loom_serve_text_sink_reject(request->sink, failure);
 }

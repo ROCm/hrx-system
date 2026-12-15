@@ -10,12 +10,12 @@
 #include "iree/tokenizer/tokenizer.h"
 #include "iree/vm/buffer.h"
 #include "loom/serve/service/text/chat.h"
-#include "loom/serve/service/text/consumer.h"
 #include "loom/serve/service/text/decoder.h"
 #include "loom/serve/service/text/media_projector.h"
 #include "loom/serve/service/text/model.h"
 #include "loom/serve/service/text/prefix_cache.h"
 #include "loom/serve/service/text/sequence.h"
+#include "loom/serve/service/text/sink.h"
 #include "loom/service/inspection.h"
 #include "loom/service/telemetry/record.h"
 
@@ -75,10 +75,10 @@ typedef struct loom_serve_text_session_t {
   loom_serve_text_decoder_t decoder;
   // Accumulated decoded response, preserving the original model text.
   iree_string_builder_t response;
-  // Active request and its response receipt. A null consumer means idle.
+  // Active request and its response receipt. A null sink means idle.
   struct {
     // Output delivery, consumed after request borrowers retire.
-    loom_serve_text_consumer_t consumer;
+    loom_serve_text_sink_t* sink;
     // Immutable request protocol selected before queue admission.
     loom_serve_text_protocol_t protocol;
     // Validated chat or raw completion owning its rendered input and tools.
@@ -147,7 +147,7 @@ typedef struct loom_serve_text_session_t {
     // CPU-produced publication metadata consumed after its borrow returns.
     struct {
       // The staged output contains content, reasoning, or tool calls. Cleared
-      // after successful consumer publication or translation failure.
+      // after successful sink publication or translation failure.
       bool pending;
       // The owner already recorded this request's first accepted output.
       bool recorded;
@@ -191,13 +191,13 @@ iree_status_t loom_serve_text_session_initialize(
     iree_allocator_t host_allocator, loom_serve_text_session_t* out_session);
 
 // Releases host storage only. The caller has retired CPU borrowers and released
-// every consumer receipt; native row/reservation ownership remains with the
+// every sink receipt; native row/reservation ownership remains with the
 // service. Zero-initialized or partially initialized state is accepted.
 void loom_serve_text_session_deinitialize(loom_serve_text_session_t* session);
 
 // Starts output for the request already transferred into session->request.
 // Discards the previous canonical completion, initializes the shared-tokenizer
-// decoder for generation, and starts the consumer with admission metadata.
+// decoder for generation, and starts the sink with admission metadata.
 // Consumer staging failure is recorded on the request for owner cancellation;
 // only shared tokenizer initialization failure is returned.
 iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
@@ -208,17 +208,17 @@ iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
 void loom_serve_text_session_fail_delivery(loom_serve_text_session_t* session,
                                            iree_status_t status);
 
-// Releases request-owned host state before the owner ends the consumer receipt.
+// Releases request-owned host state before the owner ends the sink receipt.
 // Canonical completion and reusable host buffers survive retained continuation.
 void loom_serve_text_session_release_request(
     loom_serve_text_session_t* session);
 
 // Decodes a nonempty batch of selected tokens and stages semantic output
-// through the consumer. The last prediction may be the model's stop token.
+// through the sink. The last prediction may be the model's stop token.
 // Source VM calls use the request policy; scratch/tool_calls are exclusive
 // shared CPU storage, not per-row caches. scratch_allocator owns call-local
 // VM wrappers and may be reset after return. Translation failures invalidate
-// the continuation and stage a terminal consumer error. Failure to encode that
+// the continuation and stage a terminal sink error. Failure to encode that
 // error is recorded for owner cancellation. No transport send or receipt
 // release occurs on this CPU loan.
 void loom_serve_text_session_append_tokens(

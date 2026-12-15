@@ -439,12 +439,11 @@ static bool loom_serve_text_can_defer_prefix(
 
 static bool loom_serve_text_prefill_is_runnable(
     const loom_serve_text_session_t* session) {
-  const loom_serve_text_consumer_t consumer = session->request.consumer;
-  return consumer.self &&
-         session->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL &&
+  loom_serve_text_sink_t* sink = session->request.sink;
+  return sink && session->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL &&
          !session->request.publication.diagnostic.code &&
-         consumer.vtable->is_open(consumer.self) &&
-         !consumer.vtable->is_blocked(consumer.self);
+         loom_serve_text_sink_is_open(sink) &&
+         !loom_serve_text_sink_is_blocked(sink);
 }
 
 // A cold miss may follow one older prefill. Verify enough common input for
@@ -673,7 +672,7 @@ iree_status_t loom_serve_text_complete_preparation(
   const iree_host_size_t index = service->pending.prepared.index;
   const bool cancelled =
       iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING) ||
-      !pending->consumer.vtable->is_open(pending->consumer.self);
+      !loom_serve_text_sink_is_open(pending->sink);
   if (!iree_status_is_ok(task_status)) {
     iree_status_free(rejection);
     return task_status;
@@ -709,7 +708,7 @@ static iree_status_t loom_serve_text_admit_request(
   loom_serve_text_pending_request_t* pending =
       service->pending.prepared.request;
   if (iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING) ||
-      !pending->consumer.vtable->is_open(pending->consumer.self)) {
+      !loom_serve_text_sink_is_open(pending->sink)) {
     loom_serve_text_reset_session(service, service->pending.prepared.session);
     loom_serve_text_pending_cancel(service, service->pending.prepared.index);
     return iree_ok_status();
@@ -905,7 +904,7 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                   service->pending.values[i]->continuation.session != NULL;
       }
       for (iree_host_size_t i = 0; i < service->row_count; ++i) {
-        active |= service->sessions[i]->request.consumer.self != NULL;
+        active |= service->sessions[i]->request.sink != NULL;
       }
       if (active) {
         if (admission == TEXT_ADMISSION_CAPACITY) {
@@ -945,6 +944,8 @@ void loom_serve_text_pending_push(
     loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
     loom_serve_text_receipt_t receipt) {
+  IREE_TRACE(submission.sink->model_name = service->name);
+  IREE_TRACE(submission.sink->request_serial = receipt.serial);
   loom_serve_text_pending_queue_push(&service->pending, submission, protocol,
                                      checkpoint, sequence, receipt);
   loom_serve_text_pending_observe(service);

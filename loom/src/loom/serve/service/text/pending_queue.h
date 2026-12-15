@@ -8,10 +8,10 @@
 #define LOOM_SERVE_SERVICE_TEXT_PENDING_QUEUE_H_
 
 #include "loom/serve/service/text/admission.h"
-#include "loom/serve/service/text/consumer.h"
 #include "loom/serve/service/text/pending_request.h"
 #include "loom/serve/service/text/prefix_cache.h"
 #include "loom/serve/service/text/session_cache.h"
+#include "loom/serve/service/text/sink.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -128,19 +128,19 @@ iree_status_t loom_serve_text_pending_queue_prepare(
 // Transfers the prepared request and any cached logical history into its row
 // after successful native reservation. CPU/device/media loans have retired;
 // the scheduler settles cancellation and prefix recency before this call.
-// Removes the stable queue slot and begins the row's consumer output.
+// Removes the stable queue slot and begins the row's sink output.
 iree_status_t loom_serve_text_pending_queue_admit(
     loom_serve_text_pending_queue_t* queue,
     loom_serve_text_session_cache_t* cache, iree_string_view_t model_name);
 
-// The caller has released or transferred request payloads and the consumer.
+// The caller has released or transferred request payloads and the sink.
 // Returns the stable slot to the free suffix, releases checkpoint accounting,
 // and preserves other borrowers while adjusting selection/policy positions.
 void loom_serve_text_pending_queue_remove(
     loom_serve_text_pending_queue_t* queue, iree_host_size_t index);
 
 // Terminal cancellation after CPU/device loans have retired and the projector
-// can detach. Releases request payloads, the consumer receipt, and the queue
+// can detach. Releases request payloads, the sink receipt, and the queue
 // slot.
 void loom_serve_text_pending_queue_cancel(
     loom_serve_text_pending_queue_t* queue, iree_host_size_t index,

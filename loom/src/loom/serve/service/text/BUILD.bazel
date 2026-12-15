@@ -1019,8 +1019,8 @@ loom_cc_test(
 )
 
 loom_cc_library(
-    name = "consumer",
-    hdrs = ["consumer.h"],
+    name = "sink",
+    hdrs = ["sink.h"],
     visibility = ["//visibility:private"],
     deps = [
         ":chat",
@@ -1034,7 +1034,7 @@ loom_cc_library(
     hdrs = ["stream.h"],
     deps = [
         ":chat",
-        ":consumer",
+        ":sink",
         "//runtime/src/iree/base",
     ],
 )
@@ -1044,7 +1044,7 @@ loom_cc_test(
     srcs = ["stream_test.cc"],
     deps = [
         ":chat",
-        ":consumer",
+        ":sink",
         ":stream",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
@@ -1058,12 +1058,12 @@ loom_cc_library(
     hdrs = ["session.h"],
     deps = [
         ":chat",
-        ":consumer",
         ":decoder",
         ":media_projector",
         ":model",
         ":prefix_cache",
         ":sequence",
+        ":sink",
         "//loom/src/loom/runtime/host:clock",
         "//loom/src/loom/service:inspection",
         "//loom/src/loom/service/telemetry:record",
@@ -1168,8 +1168,8 @@ loom_cc_library(
     visibility = ["//visibility:private"],
     deps = [
         ":chat",
-        ":consumer",
         ":sequence",
+        ":sink",
         ":telemetry",
         "//loom/src/loom/serve/http:json_error",
         "//loom/src/loom/serve/transport/http:server",
@@ -1187,8 +1187,8 @@ loom_cc_test(
     deps = [
         ":chat",
         ":checkpoint_http",
-        ":consumer",
         ":http",
+        ":sink",
         ":telemetry",
         "//loom/src/loom/runtime/telemetry:stream",
         "//loom/src/loom/serve/testing:http_harness",
@@ -1335,13 +1335,13 @@ loom_cc_library(
     deps = [
         ":chat",
         ":checkpoint_registry",
-        ":consumer",
         ":input",
         ":media_projector",
         ":model",
         ":pending_continuation",
         ":schedule",
         ":sequence",
+        ":sink",
         ":telemetry",
         "//loom/src/loom/runtime/telemetry:stream",
         "//loom/src/loom/service/telemetry:record",
@@ -1358,7 +1358,6 @@ loom_cc_library(
         ":admission",
         ":chat",
         ":checkpoint_registry",
-        ":consumer",
         ":input",
         ":media_projector",
         ":model",
@@ -1368,6 +1367,7 @@ loom_cc_library(
         ":sequence",
         ":session",
         ":session_cache",
+        ":sink",
         ":telemetry",
         "//loom/src/loom/runtime/parameter:residency",
         "//loom/src/loom/runtime/telemetry:stream",
@@ -1412,7 +1412,6 @@ loom_cc_library(
         ":checkpoint_http",
         ":checkpoint_registry",
         ":checkpoint_request",
-        ":consumer",
         ":epoch",
         ":heartbeat",
         ":http",
@@ -1430,6 +1429,7 @@ loom_cc_library(
         ":sequence",
         ":session",
         ":session_cache",
+        ":sink",
         ":stream",
         ":telemetry",
         "//loom/src/loom/runtime:wake",

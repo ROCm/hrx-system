@@ -75,7 +75,7 @@ iree_status_t loom_serve_text_pending_queue_select_request(
   }
   const loom_serve_text_session_t* session =
       loom_serve_text_session_select(row_count, sessions, name);
-  bool busy = session && session->request.consumer.self;
+  bool busy = session && session->request.sink;
   for (iree_host_size_t i = 0; name.size && i < queue->count; ++i) {
     busy |= iree_string_view_equal(name, queue->values[i]->name);
   }
@@ -98,7 +98,7 @@ void loom_serve_text_pending_queue_push(
   }
   loom_serve_text_pending_request_t* pending = queue->values[queue->count++];
   *pending = (loom_serve_text_pending_request_t){
-      .consumer = submission.consumer,
+      .sink = submission.sink,
       .protocol = protocol,
       .body = submission.body,
       .name = submission.name,
@@ -165,7 +165,7 @@ loom_serve_text_session_t* loom_serve_text_pending_queue_match(
   request->session_prefix_count = 0;
   for (iree_host_size_t i = 0; i < row_count; ++i) {
     loom_serve_text_session_t* session = sessions[i];
-    if (session->request.consumer.self || session->preparing ||
+    if (session->request.sink || session->preparing ||
         session->lifetime.name[0] ||
         loom_serve_text_row_position(session->row) <=
             request->session_prefix_count) {
@@ -307,7 +307,7 @@ iree_status_t loom_serve_text_pending_queue_admit(
   }
   ++session->lifetime.counters.requests;
   session->request.counters.requests = 1;
-  session->request.consumer = request.consumer;
+  session->request.sink = request.sink;
   session->request.protocol = request.protocol;
   session->request.chat = request.chat;
   session->request.sequence = request.sequence;
@@ -397,7 +397,7 @@ bool loom_serve_text_pending_queue_cancel_failed(
     // continuation changes its row lease; host-only queue removal does not.
     if (request != borrowed &&
         (!rows_borrowed || !request->continuation.session) &&
-        !request->consumer.vtable->is_open(request->consumer.self) &&
+        !loom_serve_text_sink_is_open(request->sink) &&
         loom_serve_text_media_projector_cancel(projector, request->media)) {
       loom_serve_text_pending_queue_cancel(queue, i, projector);
       progress = true;

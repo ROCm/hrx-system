@@ -135,6 +135,8 @@ void loom_serve_text_http_unavailable(loom_serve_text_telemetry_t* telemetry,
 }
 
 typedef struct loom_serve_text_http_consumer_t {
+  // Typed output dispatch for the service's ownership of this receipt.
+  loom_serve_text_sink_t base;
   // Allocator owning this receipt and its staged encoded packet.
   iree_allocator_t host_allocator;
   // Claimed headers and owner-only delivery state.
@@ -155,15 +157,17 @@ typedef struct loom_serve_text_http_consumer_t {
   iree_string_builder_t packet;
 } loom_serve_text_http_consumer_t;
 
-static bool loom_serve_text_http_open(void* self) {
-  const loom_serve_text_http_consumer_t* consumer = self;
+static bool loom_serve_text_http_open(const loom_serve_text_sink_t* base) {
+  const loom_serve_text_http_consumer_t* consumer =
+      (const loom_serve_text_http_consumer_t*)base;
   return consumer->stream ? loom_serve_http_stream_is_open(consumer->stream)
                           : consumer->claim &&
                                 loom_serve_http_claim_is_open(consumer->claim);
 }
 
-static bool loom_serve_text_http_blocked(void* self) {
-  const loom_serve_text_http_consumer_t* consumer = self;
+static bool loom_serve_text_http_blocked(const loom_serve_text_sink_t* base) {
+  const loom_serve_text_http_consumer_t* consumer =
+      (const loom_serve_text_http_consumer_t*)base;
   const iree_host_size_t packet_length =
       iree_string_builder_size(&consumer->packet);
   if (!packet_length) {
@@ -186,8 +190,9 @@ static bool loom_serve_text_http_blocked(void* self) {
 }
 
 static iree_status_t loom_serve_text_http_begin(
-    void* self, const loom_serve_text_response_t* response) {
-  loom_serve_text_http_consumer_t* consumer = self;
+    loom_serve_text_sink_t* base, const loom_serve_text_response_t* response) {
+  loom_serve_text_http_consumer_t* consumer =
+      (loom_serve_text_http_consumer_t*)base;
   IREE_RETURN_IF_ERROR(iree_string_builder_reserve(&consumer->packet, 16384));
   if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM)) {
     consumer->event_stream = true;
@@ -202,10 +207,11 @@ static iree_status_t loom_serve_text_http_begin(
 }
 
 static iree_status_t loom_serve_text_http_append(
-    void* self, const loom_serve_text_response_t* response,
+    loom_serve_text_sink_t* base, const loom_serve_text_response_t* response,
     const loom_serve_text_chat_output_t* output,
     iree_string_builder_t* scratch) {
-  loom_serve_text_http_consumer_t* consumer = self;
+  loom_serve_text_http_consumer_t* consumer =
+      (loom_serve_text_http_consumer_t*)base;
   if (consumer->protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION) {
     return loom_serve_text_completion_event(
         response, output->text, iree_string_view_empty(), &consumer->packet);
@@ -223,11 +229,12 @@ static iree_status_t loom_serve_text_http_append(
 }
 
 static iree_status_t loom_serve_text_http_complete(
-    void* self, const loom_serve_text_response_t* response,
+    loom_serve_text_sink_t* base, const loom_serve_text_response_t* response,
     iree_string_builder_t* content, iree_string_builder_t* reasoning,
     loom_serve_text_tool_calls_t* calls, iree_string_view_t finish_reason,
     iree_string_builder_t* scratch) {
-  loom_serve_text_http_consumer_t* consumer = self;
+  loom_serve_text_http_consumer_t* consumer =
+      (loom_serve_text_http_consumer_t*)base;
   if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM)) {
     if (consumer->protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION) {
       IREE_RETURN_IF_ERROR(
@@ -274,8 +281,10 @@ static iree_status_t loom_serve_text_http_complete(
 }
 
 static iree_status_t loom_serve_text_http_fail(
-    void* self, loom_serve_text_request_flags_t flags, iree_status_t failure) {
-  loom_serve_text_http_consumer_t* consumer = self;
+    loom_serve_text_sink_t* base, loom_serve_text_request_flags_t flags,
+    iree_status_t failure) {
+  loom_serve_text_http_consumer_t* consumer =
+      (loom_serve_text_http_consumer_t*)base;
   iree_string_builder_reset(&consumer->packet);
   const bool streaming =
       iree_any_bit_set(flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM);
@@ -304,8 +313,10 @@ static iree_status_t loom_serve_text_http_fail(
 }
 
 static iree_status_t loom_serve_text_http_begin_sequence(
-    void* self, iree_string_view_t handle, iree_host_size_t position) {
-  loom_serve_text_http_consumer_t* consumer = self;
+    loom_serve_text_sink_t* base, iree_string_view_t handle,
+    iree_host_size_t position) {
+  loom_serve_text_http_consumer_t* consumer =
+      (loom_serve_text_http_consumer_t*)base;
   IREE_RETURN_IF_ERROR(iree_string_builder_reserve(&consumer->packet, 16384));
   consumer->event_stream = true;
   return iree_string_builder_append_format(
@@ -315,73 +326,75 @@ static iree_status_t loom_serve_text_http_begin_sequence(
 }
 
 static iree_status_t loom_serve_text_http_append_sequence(
-    void* self, iree_string_view_t handle, iree_host_size_t position,
-    iree_host_size_t count, const int32_t* tokens, iree_const_byte_span_t bytes,
-    bool final) {
-  loom_serve_text_http_consumer_t* consumer = self;
+    loom_serve_text_sink_t* base, iree_string_view_t handle,
+    iree_host_size_t position, iree_host_size_t count, const int32_t* tokens,
+    iree_const_byte_span_t bytes, bool final) {
+  loom_serve_text_http_consumer_t* consumer =
+      (loom_serve_text_http_consumer_t*)base;
   return loom_serve_text_sequence_chunk(handle, position, count, tokens, bytes,
                                         final, &consumer->packet);
 }
 
-static iree_status_t loom_serve_text_http_publish(void* self, bool* out_ready,
-                                                  bool* out_progress) {
-  loom_serve_text_http_consumer_t* consumer = self;
-  *out_ready = false;
-  *out_progress = false;
+static iree_status_t loom_serve_text_http_publish(
+    loom_serve_text_sink_t* base, loom_serve_text_publication_t* out_result) {
+  loom_serve_text_http_consumer_t* consumer =
+      (loom_serve_text_http_consumer_t*)base;
   const iree_string_view_t packet = iree_string_builder_view(&consumer->packet);
-  if (packet.size) {
-    const loom_serve_http_packet_t body =
-        loom_serve_http_packet_from_bytes(packet);
-    loom_serve_transport_delivery_t delivery =
-        LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED;
-    iree_status_t status = iree_ok_status();
-    if (consumer->stream) {
-      status = loom_serve_http_stream_send(consumer->stream, &body, &delivery);
-    } else if (consumer->event_stream) {
-      const loom_serve_http_response_head_t head =
-          loom_serve_text_http_event_head();
-      loom_serve_http_stream_t* stream = NULL;
-      status = loom_serve_http_claim_start_event_stream(
-          consumer->claim, &head, &body, &stream, &delivery);
-      if (iree_status_is_ok(status) &&
-          delivery == LOOM_SERVE_TRANSPORT_DELIVERY_ACCEPTED) {
-        consumer->claim = NULL;
-        consumer->stream = stream;
-      }
-    } else {
-      const loom_serve_http_response_head_t head =
-          loom_serve_text_http_json_head(consumer->response_status);
-      bool delivered = false;
-      loom_serve_http_claim_t* claim = consumer->claim;
-      consumer->claim = NULL;
-      status = loom_serve_http_claim_reply(claim, &head, &body, &delivered);
-      if (iree_status_is_ok(status)) {
-        delivery = delivered ? LOOM_SERVE_TRANSPORT_DELIVERY_ACCEPTED
-                             : LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED;
-      }
-    }
-    if (!iree_status_is_ok(status)) {
-      return status;
-    }
-    if (delivery == LOOM_SERVE_TRANSPORT_DELIVERY_BACKPRESSURED) {
-      return iree_ok_status();
-    }
-    if (delivery == LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED) {
-      if (consumer->stream) {
-        loom_serve_http_stream_abort(consumer->stream);
-        consumer->stream = NULL;
-      } else if (consumer->claim) {
-        loom_serve_http_claim_abort(consumer->claim);
-        consumer->claim = NULL;
-      }
-      iree_string_builder_reset(&consumer->packet);
-      *out_progress = true;
-      return iree_ok_status();
-    }
-    iree_string_builder_reset(&consumer->packet);
-    *out_progress = true;
+  if (!packet.size) {
+    *out_result = LOOM_SERVE_TEXT_PUBLICATION_EMPTY;
+    return iree_ok_status();
   }
-  *out_ready = true;
+
+  const loom_serve_http_packet_t body =
+      loom_serve_http_packet_from_bytes(packet);
+  loom_serve_transport_delivery_t delivery =
+      LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED;
+  iree_status_t status = iree_ok_status();
+  if (consumer->stream) {
+    status = loom_serve_http_stream_send(consumer->stream, &body, &delivery);
+  } else if (consumer->event_stream) {
+    const loom_serve_http_response_head_t head =
+        loom_serve_text_http_event_head();
+    loom_serve_http_stream_t* stream = NULL;
+    status = loom_serve_http_claim_start_event_stream(
+        consumer->claim, &head, &body, &stream, &delivery);
+    if (iree_status_is_ok(status) &&
+        delivery == LOOM_SERVE_TRANSPORT_DELIVERY_ACCEPTED) {
+      consumer->claim = NULL;
+      consumer->stream = stream;
+    }
+  } else {
+    const loom_serve_http_response_head_t head =
+        loom_serve_text_http_json_head(consumer->response_status);
+    bool delivered = false;
+    loom_serve_http_claim_t* claim = consumer->claim;
+    consumer->claim = NULL;
+    status = loom_serve_http_claim_reply(claim, &head, &body, &delivered);
+    if (iree_status_is_ok(status)) {
+      delivery = delivered ? LOOM_SERVE_TRANSPORT_DELIVERY_ACCEPTED
+                           : LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED;
+    }
+  }
+  if (!iree_status_is_ok(status)) {
+    return status;
+  }
+  if (delivery == LOOM_SERVE_TRANSPORT_DELIVERY_BACKPRESSURED) {
+    *out_result = LOOM_SERVE_TEXT_PUBLICATION_BLOCKED;
+    return iree_ok_status();
+  }
+  if (delivery == LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED) {
+    if (consumer->stream) {
+      loom_serve_http_stream_abort(consumer->stream);
+      consumer->stream = NULL;
+    } else if (consumer->claim) {
+      loom_serve_http_claim_abort(consumer->claim);
+      consumer->claim = NULL;
+    }
+    *out_result = LOOM_SERVE_TEXT_PUBLICATION_CLOSED;
+  } else {
+    *out_result = LOOM_SERVE_TEXT_PUBLICATION_MOVED;
+  }
+  iree_string_builder_reset(&consumer->packet);
   return iree_ok_status();
 }
 
@@ -391,9 +404,10 @@ static void loom_serve_text_http_release(
   iree_allocator_free(consumer->host_allocator, consumer);
 }
 
-static void loom_serve_text_http_reject_consumer(void* self,
+static void loom_serve_text_http_reject_consumer(loom_serve_text_sink_t* base,
                                                  iree_status_t failure) {
-  loom_serve_text_http_consumer_t* consumer = self;
+  loom_serve_text_http_consumer_t* consumer =
+      (loom_serve_text_http_consumer_t*)base;
   loom_serve_http_status_t response_status =
       LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
   if (iree_status_is_invalid_argument(failure) ||
@@ -461,9 +475,11 @@ static void loom_serve_text_http_fail_stream(
   }
 }
 
-static void loom_serve_text_http_end(void* self, bool complete,
+static void loom_serve_text_http_end(loom_serve_text_sink_t* base,
+                                     bool complete,
                                      const iree_status_t status) {
-  loom_serve_text_http_consumer_t* consumer = self;
+  loom_serve_text_http_consumer_t* consumer =
+      (loom_serve_text_http_consumer_t*)base;
   const bool failed =
       !complete && !iree_status_is_ok(consumer->telemetry->failure);
   if (consumer->stream) {
@@ -488,7 +504,7 @@ static void loom_serve_text_http_end(void* self, bool complete,
   loom_serve_text_http_release(consumer);
 }
 
-static const loom_serve_text_consumer_vtable_t loom_serve_text_http_vtable = {
+static const loom_serve_text_sink_vtable_t loom_serve_text_http_vtable = {
     .is_open = loom_serve_text_http_open,
     .is_blocked = loom_serve_text_http_blocked,
     .begin = loom_serve_text_http_begin,
@@ -500,7 +516,7 @@ static const loom_serve_text_consumer_vtable_t loom_serve_text_http_vtable = {
     .end = loom_serve_text_http_end,
 };
 
-static const loom_serve_text_consumer_vtable_t
+static const loom_serve_text_sink_vtable_t
     loom_serve_text_http_sequence_vtable = {
         .is_open = loom_serve_text_http_open,
         .is_blocked = loom_serve_text_http_blocked,
@@ -511,11 +527,11 @@ static const loom_serve_text_consumer_vtable_t
         .end = loom_serve_text_http_end,
 };
 
-iree_status_t loom_serve_text_http_consumer_allocate(
+iree_status_t loom_serve_text_http_sink_allocate(
     loom_serve_http_claim_t* claim, loom_serve_text_telemetry_t* telemetry,
     loom_serve_text_receipt_t receipt, loom_serve_text_protocol_t protocol,
-    iree_allocator_t host_allocator, loom_serve_text_consumer_t* out_consumer) {
-  *out_consumer = (loom_serve_text_consumer_t){0};
+    iree_allocator_t host_allocator, loom_serve_text_sink_t** out_sink) {
+  *out_sink = NULL;
   loom_serve_text_http_consumer_t* consumer = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(host_allocator, sizeof(*consumer),
                                              (void**)&consumer));
@@ -529,11 +545,9 @@ iree_status_t loom_serve_text_http_consumer_allocate(
       .response_status = LOOM_SERVE_HTTP_STATUS_OK,
   };
   iree_string_builder_initialize(host_allocator, &consumer->packet);
-  *out_consumer = (loom_serve_text_consumer_t){
-      .self = consumer,
-      .vtable = protocol == LOOM_SERVE_TEXT_PROTOCOL_SEQUENCE
-                    ? &loom_serve_text_http_sequence_vtable
-                    : &loom_serve_text_http_vtable,
-  };
+  consumer->base.vtable = protocol == LOOM_SERVE_TEXT_PROTOCOL_SEQUENCE
+                              ? &loom_serve_text_http_sequence_vtable
+                              : &loom_serve_text_http_vtable;
+  *out_sink = &consumer->base;
   return iree_ok_status();
 }
