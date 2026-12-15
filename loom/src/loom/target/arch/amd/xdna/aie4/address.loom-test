@@ -506,3 +506,15 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @shift_row(%
   store.x.128 %39, %32, 48
   return
 }
+
+// ====
+
+aie4.target<core> @core
+
+func.def target(@core) @unrepresentable_coordinates() -> (index, offset) {
+  // ERROR@+1: TARGET/005 {op_name="index.constant", subject_name="value", minimum="-2147483648", maximum="2147483647"}
+  %coordinate = index.constant -8589934592 : index
+  // ERROR@+1: TARGET/005 {op_name="index.constant", subject_name="value", minimum="0", maximum="4294967295"}
+  %offset = index.constant 4294967296 : offset
+  func.return %coordinate, %offset : index, offset
+}

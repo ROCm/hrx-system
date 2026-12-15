@@ -14,7 +14,6 @@ from loom.error.target import (
     ERR_TARGET_002,
     ERR_TARGET_003,
     ERR_TARGET_004,
-    ERR_TARGET_005,
     ERR_TARGET_006,
     ERR_TARGET_007,
     ERR_TARGET_098,
@@ -22,6 +21,7 @@ from loom.error.target import (
 from loom.target.contracts.diagnostics import (
     DiagnosticRef,
     i64_param,
+    range_constraint_diagnostic,
     string_param,
     target_diagnostic,
     u32_param,
@@ -107,16 +107,6 @@ def _enum_attr_set_diagnostic(
         "field",
         field,
         "enum_set." + ".".join(enum_keywords),
-    )
-
-
-def _i64_attr_range_diagnostic(
-    field: str,
-    minimum: int,
-    maximum: int,
-) -> DiagnosticRef:
-    return _range_constraint_diagnostic(
-        "field", field, "i64_attr_range", minimum, maximum
     )
 
 
@@ -232,7 +222,7 @@ def _i64_array_elements_range_diagnostic(
     minimum: int,
     maximum: int,
 ) -> DiagnosticRef:
-    return _range_constraint_diagnostic(
+    return range_constraint_diagnostic(
         "i64_array",
         field,
         "elements_range",
@@ -307,7 +297,7 @@ def _exact_power_of_two_float_diagnostic(
     minimum_exponent: int,
     maximum_exponent: int,
 ) -> DiagnosticRef:
-    return _range_constraint_diagnostic(
+    return range_constraint_diagnostic(
         "value_fact",
         field,
         "exact_power_of_two_float_exponent",
@@ -332,7 +322,7 @@ def _integer_range_diagnostic(
     minimum: int,
     maximum: int,
 ) -> DiagnosticRef:
-    return _range_constraint_diagnostic(
+    return range_constraint_diagnostic(
         "value_fact", field, "i64_range", minimum, maximum
     )
 
@@ -456,24 +446,6 @@ def _count_constraint_diagnostic(
         string_param("subject_name", subject_name),
         string_param("constraint_key", constraint_key),
         u32_param("expected_count", expected_count),
-    )
-
-
-@cache
-def _range_constraint_diagnostic(
-    subject_role: str,
-    subject_name: str,
-    constraint_key: str,
-    minimum: int,
-    maximum: int,
-) -> DiagnosticRef:
-    return target_diagnostic(
-        ERR_TARGET_005,
-        string_param("subject_role", subject_role),
-        string_param("subject_name", subject_name),
-        string_param("constraint_key", constraint_key),
-        i64_param("minimum", minimum),
-        i64_param("maximum", maximum),
     )
 
 

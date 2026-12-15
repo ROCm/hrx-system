@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum, unique
+from functools import cache
 
+from loom.error.target import ERR_TARGET_005
 from loom.errors import ErrorDef, ParamKind
 from loom.target.contracts.patterns import CTypeExpression
 
@@ -231,4 +233,34 @@ def target_diagnostic(error: ErrorDef, *params: DiagnosticParam) -> DiagnosticRe
             *params,
         ),
         target_context_param_count=TARGET_CONTEXT_DIAGNOSTIC_PARAM_COUNT,
+    )
+
+
+@cache
+def range_constraint_diagnostic(
+    subject_role: str,
+    subject_name: str,
+    constraint_key: str,
+    minimum: int,
+    maximum: int,
+) -> DiagnosticRef:
+    """Reports the target-supported integer interval for a named constraint."""
+    return target_diagnostic(
+        ERR_TARGET_005,
+        string_param("subject_role", subject_role),
+        string_param("subject_name", subject_name),
+        string_param("constraint_key", constraint_key),
+        i64_param("minimum", minimum),
+        i64_param("maximum", maximum),
+    )
+
+
+def i64_attr_range_diagnostic(
+    field: str,
+    minimum: int,
+    maximum: int,
+) -> DiagnosticRef:
+    """Describes the full range supported across an attribute's encodings."""
+    return range_constraint_diagnostic(
+        "field", field, "i64_attr_range", minimum, maximum
     )
