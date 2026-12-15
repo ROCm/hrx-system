@@ -61,14 +61,16 @@ typedef struct loom_vector_to_scalar_rematerialization_entry_t {
 typedef struct loom_vector_to_scalar_shared_lane_t {
   // Pure vector SSA result.
   loom_value_id_t source;
-  // Scalar result available at the root consumer.
+  // Scalar result available to later lane expressions in this block.
   loom_value_id_t scalar;
+  // Insertion block that owns this materialization of the lane.
+  const loom_block_t* block;
   // Static coordinates or dynamic index SSA values, in logical axis order.
   iree_const_byte_span_t coordinates;
 } loom_vector_to_scalar_shared_lane_t;
 
 typedef struct loom_vector_to_scalar_shared_lanes_t {
-  // Index from source value and coordinates to a stable row ordinal.
+  // Index from source, insertion block, and coordinates to a stable row.
   loom_intern_table_t index;
   // Source keys and their materialized results in insertion order.
   loom_vector_to_scalar_shared_lane_t* rows;
@@ -1227,7 +1229,7 @@ loom_vector_to_scalar_try_physical_result_fragment_load_lane(
 typedef struct loom_vector_to_scalar_shared_lane_query_t {
   // Rows borrowed for this probe.
   const loom_vector_to_scalar_shared_lane_t* rows;
-  // Desired source and coordinates; the scalar result is unused.
+  // Desired source, insertion block, and coordinates.
   loom_vector_to_scalar_shared_lane_t key;
 } loom_vector_to_scalar_shared_lane_query_t;
 
@@ -1235,7 +1237,7 @@ static bool loom_vector_to_scalar_shared_lane_equal(const void* context,
                                                     uint32_t index) {
   const loom_vector_to_scalar_shared_lane_query_t* query = context;
   const loom_vector_to_scalar_shared_lane_t* row = &query->rows[index];
-  return row->source == query->key.source &&
+  return row->source == query->key.source && row->block == query->key.block &&
          row->coordinates.data_length == query->key.coordinates.data_length &&
          (row->coordinates.data_length == 0 ||
           memcmp(row->coordinates.data, query->key.coordinates.data,
@@ -1266,12 +1268,14 @@ static iree_status_t loom_vector_to_scalar_build_shared_lane(
                                       indices.rank * sizeof(loom_value_id_t))
           : iree_make_const_byte_span(indices.static_indices,
                                       indices.rank * sizeof(int64_t));
+  const loom_block_t* block = state->rewriter->builder.ip.block;
   const loom_vector_to_scalar_shared_lane_query_t query = {
       .rows = lanes->rows,
-      .key = {.source = source, .coordinates = coordinates},
+      .key = {.source = source, .block = block, .coordinates = coordinates},
   };
-  const uint32_t hash = loom_structural_hash_mix_bytes(source, coordinates.data,
-                                                       coordinates.data_length);
+  const uint32_t hash = loom_structural_hash_mix_bytes(
+      loom_structural_hash_mix_u64(source, (uintptr_t)block), coordinates.data,
+      coordinates.data_length);
   loom_intern_probe_t probe = loom_intern_table_probe(
       &lanes->index, hash, loom_vector_to_scalar_shared_lane_equal, &query);
   if (probe.index != UINT32_MAX) {
@@ -1296,6 +1300,7 @@ static iree_status_t loom_vector_to_scalar_build_shared_lane(
   lanes->rows[row] = (loom_vector_to_scalar_shared_lane_t){
       .source = source,
       .scalar = LOOM_VALUE_ID_INVALID,
+      .block = block,
       .coordinates = iree_make_const_byte_span(stored, coordinates.data_length),
   };
   loom_intern_table_insert(&lanes->index, probe.slot, hash, row);
@@ -1475,13 +1480,12 @@ iree_status_t loom_vector_to_scalar_try_materialize_def_lane(
           LOOM_CONTRACT_REJECTION_NONE) {
     return iree_ok_status();
   }
-  // All uses of this source already refer to one SSA result. Preserve that
-  // sharing when emitting lanes at the root insertion point. A value emitted
-  // in a nested region cannot dominate its siblings.
+  // Lane expressions are built in order within each block. A static store
+  // moves the insertion point to just before its first write, still after
+  // all previously prepared operands. Nested blocks get their own results
+  // so a value computed in one branch cannot escape to a sibling.
   if (value_record->use_count > 1 &&
       iree_any_bit_set(traits, LOOM_TRAIT_PURE) &&
-      state->rewriter->builder.ip.before_op ==
-          state->rematerialization->consumer_op &&
       indices.rank == loom_type_rank(vector_type)) {
     IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_shared_lane(
         &def_state, value, indices, out_lane));

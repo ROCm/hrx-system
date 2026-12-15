@@ -219,3 +219,95 @@ func.def @transposed_lane_expression(%a: vector<2x2xf32>, %b: vector<2x2xf32>, %
   %lane = scalar.subf %11, %14 : f32
   func.return %lane : f32
 }
+
+// ====
+// RUN: pass vector-to-scalar,dce
+
+// A static store prepares later lanes before the first write. Both lanes
+// must still use one sum per coordinate.
+func.def @shared_store_lanes(%x: vector<2xi32>, %y: vector<2xi32>, %dest: view<2xi32>) {
+  %sum = vector.addi %x, %y : vector<2xi32>
+  %square = vector.muli %sum, %sum : vector<2xi32>
+  vector.store %square, %dest[0] : vector<2xi32>, view<2xi32>
+  func.return
+}
+
+// ----
+func.def @shared_store_lanes(%x: vector<2xi32>, %y: vector<2xi32>, %dest: view<2xi32>) {
+  %5 = vector.extract %x[0] : vector<2xi32> -> i32
+  %6 = vector.extract %y[0] : vector<2xi32> -> i32
+  %7 = scalar.addi %5, %6 : i32
+  %8 = scalar.muli %7, %7 : i32
+  %9 = vector.extract %x[1] : vector<2xi32> -> i32
+  %10 = vector.extract %y[1] : vector<2xi32> -> i32
+  %11 = scalar.addi %9, %10 : i32
+  %12 = scalar.muli %11, %11 : i32
+  view.store %8, %dest[0] : i32, view<2xi32>
+  view.store %12, %dest[1] : i32, view<2xi32>
+  func.return
+}
+
+// ====
+// RUN: pass vector-to-scalar,dce
+
+// The loop body owns the lane expression for its induction variable.
+func.def @shared_store_loop(%n: index, %x: vector<[%n]xi32>, %y: vector<[%n]xi32>, %dest: buffer) {
+  %offset = index.constant 0 : offset
+  %layout = encoding.layout.dense : encoding<layout>
+  %view = buffer.view %dest[%offset] : buffer -> view<[%n]xi32, %layout>
+  %sum = vector.addi %x, %y : vector<[%n]xi32>
+  %square = vector.muli %sum, %sum : vector<[%n]xi32>
+  vector.store %square, %view[0] : vector<[%n]xi32>, view<[%n]xi32, %layout>
+  func.return
+}
+
+// ----
+func.def @shared_store_loop(%n: index, %x: vector<[%n]xi32>, %y: vector<[%n]xi32>, %dest: buffer) {
+  %offset = index.constant 0 : offset
+  %layout = encoding.layout.dense : encoding<layout>
+  %view = buffer.view %dest[%offset] : buffer -> view<[%n]xi32, %layout>
+  %9 = index.constant 0 : index
+  %10 = index.constant 1 : index
+  scf.for %11 = [%9 to %n step %10] {
+    %12 = vector.extract %x[%11] : vector<[%n]xi32> -> i32
+    %13 = vector.extract %y[%11] : vector<[%n]xi32> -> i32
+    %14 = scalar.addi %12, %13 : i32
+    %15 = scalar.muli %14, %14 : i32
+    view.store %15, %view[%11] : i32, view<[%n]xi32, %layout>
+  }
+  func.return
+}
+
+// ====
+// RUN: pass vector-memory-to-scalar,dce
+
+// The active lane uses the square as an offset and the inactive lane
+// returns it. Each branch needs its own definition with one shared sum.
+func.def @shared_gather_branches(%x: vector<1xi32>, %y: vector<1xi32>, %mask: vector<1xi1>, %source: view<64xi32>) -> (vector<1xi32>) {
+  %sum = vector.addi %x, %y : vector<1xi32>
+  %square = vector.muli %sum, %sum : vector<1xi32>
+  %value = vector.gather.mask %source[0][%square], %mask, %square : view<64xi32>, vector<1xi32>, vector<1xi1>, vector<1xi32>
+  func.return %value : vector<1xi32>
+}
+
+// ----
+func.def @shared_gather_branches(%x: vector<1xi32>, %y: vector<1xi32>, %mask: vector<1xi1>, %source: view<64xi32>) -> (vector<1xi32>) {
+  %8 = vector.extract %mask[0] : vector<1xi1> -> i1
+  %9 = scf.if %8 -> (i32) {
+    %10 = vector.extract %x[0] : vector<1xi32> -> i32
+    %11 = vector.extract %y[0] : vector<1xi32> -> i32
+    %12 = scalar.addi %10, %11 : i32
+    %13 = scalar.muli %12, %12 : i32
+    %14 = index.cast %13 : i32 to index
+    %15 = view.load %source[%14] : view<64xi32> -> i32
+    scf.yield %15 : i32
+  } else {
+    %16 = vector.extract %x[0] : vector<1xi32> -> i32
+    %17 = vector.extract %y[0] : vector<1xi32> -> i32
+    %18 = scalar.addi %16, %17 : i32
+    %19 = scalar.muli %18, %18 : i32
+    scf.yield %19 : i32
+  }
+  %value = vector.from_elements %9 : vector<1xi32>
+  func.return %value : vector<1xi32>
+}
