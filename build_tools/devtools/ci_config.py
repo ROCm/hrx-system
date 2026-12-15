@@ -50,13 +50,14 @@ CMAKE_SANITIZER_SMOKE_CTEST_REGEXES = (
     "^iree/base/status_test$",
     "^loom/format/bytecode/varint_test$",
 )
-# Full repository builds execute one smoke at each shipping product boundary:
-# Loom source compilation and execution through the runtime, and LibAMDF public
-# API negotiation through a dynamically loaded provider. The external-tool
-# configuration check keeps compiler instrumentation out of helper processes;
-# generated-package checks cover build-time tools and their dependency inputs.
+# Repository builds exercise Loom source execution and LibAMDF API negotiation
+# through a dynamically loaded provider. The digest vectors cover host SHA
+# instructions, including SHA2 on macOS arm64. The external-tool check keeps
+# compiler instrumentation out of helper processes. Generated-package checks
+# cover build-time tools and their dependency inputs.
 CMAKE_REPOSITORY_SMOKE_CTEST_REGEXES = (
     "^loom/tools/loom-run/execution_test$",
+    "^loom/util/digest_test$",
     "^libamdf/cts/core/query_dynamic$",
     "^build_tools/cmake/cmake_spirv_tools_test$",
     "^build_tools/cmake/cmake_generated_packages_test$",
