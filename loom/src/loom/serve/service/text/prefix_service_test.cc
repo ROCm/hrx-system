@@ -196,17 +196,16 @@ TEST_F(ColdPrefixServiceTest, ClosedProducerLeavesItsAcceptedCaptureUsable) {
   ExpectResponse(Read(sibling), prompt, 3, 4);
 }
 
-TEST_F(ColdPrefixServiceTest, BlockedStreamDoesNotHoldMatchingInput) {
+TEST_F(ColdPrefixServiceTest, PendingContinueDoesNotHoldMatchingInput) {
   ASSERT_NO_FATAL_FAILURE(Allocate(/*overtakes=*/1, /*entries=*/2));
   loom_serve::testing::StalledHttpClient stalled;
   stalled.Send(server_, "/v1/chat/completions",
                Request(Message("user", "abxabbxaxabbax"), 3), "POST",
                "Expect: 100-continue\r\n");
-  loom_serve_http_claim_t* connection = nullptr;
-  ASSERT_NO_FATAL_FAILURE(AcceptLoopback(interface_, &connection));
-  // The interim response occupies the only slot. The initial streaming
-  // response cannot publish and this row cannot start its first epoch.
-  ASSERT_FALSE(stalled.HasSendCredit());
+  // The interim response occupies the only slot. This connection must not
+  // acquire a row or hold a matching prompt behind a prefix capture.
+  stalled.WaitUntilSendCreditExhausted();
+  ASSERT_EQ(loom_serve_http_server_take_request(server_), nullptr);
   const std::string prompt = "abxabbxaxabbbx";
   const int sibling = Enqueue(prompt, 3);
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
@@ -216,7 +215,7 @@ TEST_F(ColdPrefixServiceTest, BlockedStreamDoesNotHoldMatchingInput) {
   ExpectResponse(Read(sibling), prompt, 3, 0);
   stalled.Close();
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
-  EXPECT_EQ(interface_.telemetry.counters->cancelled, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
 }
 
 class BoundedColdPrefixTest : public ColdPrefixServiceTest {

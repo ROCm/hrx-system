@@ -24,6 +24,8 @@ typedef enum loom_serve_http_connection_flag_bits_e {
   HTTP_CONNECTION_DRAINED = 1u << 5,
   HTTP_CONNECTION_INITIALIZING = 1u << 6,
   HTTP_CONNECTION_EOF_PENDING = 1u << 7,
+  // The interim response owns capacity needed for the final response.
+  HTTP_CONNECTION_CONTINUE_BLOCKED = 1u << 8,
 } loom_serve_http_connection_flag_bits_t;
 typedef uint32_t loom_serve_http_connection_flags_t;
 
@@ -59,8 +61,8 @@ struct loom_serve_http_claim_t {
   bool receive_eof;
   // Completed request may transfer to a protocol; owned by receive_mutex.
   bool protocol_candidate;
-  // Parser rejection response owns the connection until its send retires.
-  bool request_rejected;
+  // Set once by ordered receive, published to completion under server->mutex.
+  loom_serve_http_request_rejection_t rejection;
   // Reply framing owned by the serialized application producer.
   loom_serve_http_response_phase_t response_phase;
   // Ordered chunked trailer names borrowed through terminal stream ownership.
@@ -162,13 +164,10 @@ static void loom_serve_http_connection_error(void* user_data,
   loom_serve_http_connection_close(connection);
 }
 
-static iree_status_t loom_serve_http_connection_reject_request(
+static iree_status_t loom_serve_http_connection_send_rejection(
     loom_serve_http_connection_t* connection,
-    loom_serve_http_request_rejection_t rejection, iree_status_t status) {
+    loom_serve_http_request_rejection_t rejection) {
   loom_serve_http_server_t* server = connection->server;
-  loom_serve_http_server_record_error(server, status);
-  iree_status_free(status);
-
   int code = 400;
   const char* reason = "Bad Request";
   const char* body =
@@ -250,7 +249,7 @@ static iree_status_t loom_serve_http_connection_receive(
   const bool upgraded = connection->protocol.receive != NULL;
   const bool awaiting_upgrade = !upgraded && connection->protocol_candidate;
   iree_status_t status;
-  if (connection->request_rejected) {
+  if (connection->rejection != LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE) {
     status = iree_ok_status();
   } else if (upgraded) {
     status = connection->protocol.receive(connection->protocol.self,
@@ -282,18 +281,37 @@ static iree_status_t loom_serve_http_connection_receive(
   }
   if (!iree_status_is_ok(status) && !upgraded) {
     rejection = loom_serve_http_request_parser_rejection(connection->parser);
-    connection->request_rejected =
-        rejection != LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE;
   }
   iree_slim_mutex_unlock(&connection->receive_mutex);
   if (!iree_status_is_ok(status)) {
-    if (rejection != LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE) {
-      return loom_serve_http_connection_reject_request(connection, rejection,
-                                                       status);
+    if (rejection == LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE) {
+      return status;
     }
-    return status;
+    // The parser owns this final reply. Either the receive or the interim
+    // completion submits it, whichever publishes its result last.
+    loom_serve_http_server_t* server = connection->server;
+    iree_slim_mutex_lock(&server->mutex);
+    connection->rejection = rejection;
+    const bool deferred =
+        iree_any_bit_set(connection->flags, HTTP_CONNECTION_CONTINUE_BLOCKED);
+    iree_slim_mutex_unlock(&server->mutex);
+    loom_serve_http_server_record_error(server, status);
+    iree_status_free(status);
+    return deferred ? iree_ok_status()
+                    : loom_serve_http_connection_send_rejection(connection,
+                                                                rejection);
   }
   if (send_continue) {
+    // This is the first send and ordered receive is still the only producer.
+    // A consuming reply needs a spare slot and its length is not yet known.
+    // Publish the dependency before submission can run the completion.
+    const iree_net_carrier_send_budget_t budget =
+        iree_net_carrier_query_send_budget(connection->carrier);
+    if (budget.slots < 2 || budget.bytes != IREE_HOST_SIZE_MAX) {
+      iree_slim_mutex_lock(&connection->server->mutex);
+      connection->flags |= HTTP_CONNECTION_CONTINUE_BLOCKED;
+      iree_slim_mutex_unlock(&connection->server->mutex);
+    }
     return loom_serve_http_connection_send(
         connection, IREE_SV("HTTP/1.1 100 Continue\r\n\r\n"));
   }
@@ -336,6 +354,12 @@ static void loom_serve_http_connection_send_completed(
   iree_slim_mutex_lock(&server->mutex);
   --connection->pending_sends;
   connection->failure = iree_status_join(connection->failure, status);
+  loom_serve_http_request_rejection_t rejection =
+      LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE;
+  if (iree_any_bit_set(connection->flags, HTTP_CONNECTION_CONTINUE_BLOCKED)) {
+    connection->flags &= ~HTTP_CONNECTION_CONTINUE_BLOCKED;
+    rejection = connection->rejection;
+  }
   const bool close =
       !iree_status_is_ok(connection->failure) ||
       (iree_any_bit_set(connection->flags, HTTP_CONNECTION_FINISHED) &&
@@ -344,6 +368,12 @@ static void loom_serve_http_connection_send_completed(
   iree_slim_mutex_unlock(&server->mutex);
   if (close) {
     loom_serve_http_connection_close(connection);
+  } else if (rejection != LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE) {
+    iree_status_t send_status =
+        loom_serve_http_connection_send_rejection(connection, rejection);
+    if (!iree_status_is_ok(send_status)) {
+      loom_serve_http_connection_error(connection, send_status);
+    }
   }
 }
 
@@ -645,10 +675,12 @@ bool loom_serve_http_server_has_pending_responses(
   bool pending = false;
   for (iree_host_size_t i = 0;
        i < server->options.connection_capacity && !pending; ++i) {
-    const loom_serve_http_connection_flags_t flags =
-        server->connections[i].flags;
-    pending = iree_any_bit_set(flags, HTTP_CONNECTION_FINISHED) &&
-              !iree_any_bit_set(flags, HTTP_CONNECTION_DRAINED);
+    const loom_serve_http_connection_t* connection = &server->connections[i];
+    // A parser rejection is final even while it awaits interim send credit.
+    pending =
+        (iree_any_bit_set(connection->flags, HTTP_CONNECTION_FINISHED) ||
+         connection->rejection != LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE) &&
+        !iree_any_bit_set(connection->flags, HTTP_CONNECTION_DRAINED);
   }
   iree_slim_mutex_unlock(&server->mutex);
   return pending;
@@ -709,7 +741,8 @@ loom_serve_http_claim_t* loom_serve_http_server_take_request(
         !iree_any_bit_set(
             flags, HTTP_CONNECTION_CLAIMED | HTTP_CONNECTION_FINISHED |
                        HTTP_CONNECTION_DEACTIVATING | HTTP_CONNECTION_DRAINED |
-                       HTTP_CONNECTION_INITIALIZING) &&
+                       HTTP_CONNECTION_INITIALIZING |
+                       HTTP_CONNECTION_CONTINUE_BLOCKED) &&
         iree_status_is_ok(connection->failure)) {
       connection->flags |= HTTP_CONNECTION_CLAIMED;
       connection->response_phase = HTTP_RESPONSE_PENDING;
