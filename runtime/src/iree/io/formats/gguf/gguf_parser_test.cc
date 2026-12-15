@@ -20,6 +20,7 @@ static constexpr uint32_t kMetadataValueTypeUint32 = 4;
 static constexpr uint32_t kMetadataValueTypeString = 8;
 static constexpr uint32_t kMetadataValueTypeArray = 9;
 static constexpr uint32_t kMetadataValueTypeUint64 = 10;
+static constexpr char kAlignmentKey[] = "general.alignment";
 
 static const struct iree_file_toc_t* FindTestFile(const char* name) {
   const struct iree_file_toc_t* files = iree_io_gguf_files_create();
@@ -55,6 +56,19 @@ static std::vector<uint8_t> CopyTestFile(const char* name) {
   return std::vector<uint8_t>(file->data, file->data + file->size);
 }
 
+static iree_status_t ParseTestContents(std::vector<uint8_t>& contents) {
+  iree_io_parameter_index_t* index = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_io_parameter_index_create(iree_allocator_system(), &index));
+  iree_io_file_handle_t* file = OpenTestFileContents(
+      iree_make_byte_span(contents.data(), contents.size()));
+  iree_status_t status =
+      iree_io_parse_gguf_index(file, index, iree_allocator_system());
+  iree_io_file_handle_release(file);
+  iree_io_parameter_index_release(index);
+  return status;
+}
+
 template <size_t N>
 static size_t FindTextOffset(const std::vector<uint8_t>& file_contents,
                              const char (&text)[N]) {
@@ -66,11 +80,10 @@ static size_t FindTextOffset(const std::vector<uint8_t>& file_contents,
 
 static void SetGeneralAlignment(uint32_t alignment,
                                 std::vector<uint8_t>* file_contents) {
-  static constexpr char kMetadataKey[] = "general.alignment";
   const size_t metadata_key_offset =
-      FindTextOffset(*file_contents, kMetadataKey);
+      FindTextOffset(*file_contents, kAlignmentKey);
   const size_t value_type_offset =
-      metadata_key_offset + sizeof(kMetadataKey) - 1;
+      metadata_key_offset + sizeof(kAlignmentKey) - 1;
   const size_t alignment_offset = value_type_offset + sizeof(uint32_t);
   IREE_ASSERT(alignment_offset + sizeof(uint32_t) <= file_contents->size());
   IREE_ASSERT(
@@ -80,12 +93,11 @@ static void SetGeneralAlignment(uint32_t alignment,
                               alignment);
 }
 
-static size_t FindFirstTensorTypeOffset(
-    const std::vector<uint8_t>& file_contents) {
-  static constexpr char kTensorName[] = "tensor0";
-  const size_t tensor_name_offset = FindTextOffset(file_contents, kTensorName);
-  const size_t dimension_count_offset =
-      tensor_name_offset + sizeof(kTensorName) - 1;
+template <size_t N>
+static size_t FindTensorTypeOffset(const std::vector<uint8_t>& file_contents,
+                                   const char (&name)[N]) {
+  const size_t tensor_name_offset = FindTextOffset(file_contents, name);
+  const size_t dimension_count_offset = tensor_name_offset + N - 1;
   IREE_ASSERT(dimension_count_offset + sizeof(uint32_t) <=
               file_contents.size());
   const uint32_t dimension_count =
@@ -100,7 +112,7 @@ static size_t FindFirstTensorTypeOffset(
 static void SetFirstTensorOffset(uint64_t offset,
                                  std::vector<uint8_t>* file_contents) {
   const size_t tensor_offset_offset =
-      FindFirstTensorTypeOffset(*file_contents) + sizeof(uint32_t);
+      FindTensorTypeOffset(*file_contents, "tensor0") + sizeof(uint32_t);
   IREE_ASSERT(tensor_offset_offset + sizeof(uint64_t) <= file_contents->size());
   iree_unaligned_store_le_u64(file_contents->data() + tensor_offset_offset,
                               offset);
@@ -111,7 +123,7 @@ static iree_io_file_handle_t* OpenTestFileWithFirstTensorType(
     std::vector<uint8_t>* out_file_contents) {
   *out_file_contents = CopyTestFile(name);
   const size_t tensor_type_offset =
-      FindFirstTensorTypeOffset(*out_file_contents);
+      FindTensorTypeOffset(*out_file_contents, "tensor0");
   iree_unaligned_store_le_u32(out_file_contents->data() + tensor_type_offset,
                               tensor_type);
 
@@ -129,7 +141,31 @@ TEST(GgufFormatTest, Empty) {
       iree_io_parse_gguf_index(file_handle, index, iree_allocator_system()));
   iree_io_file_handle_release(file_handle);
 
+  EXPECT_EQ(iree_io_parameter_index_count(index), 0u);
   iree_io_parameter_index_release(index);
+}
+
+TEST(GgufFormatTest, MetadataOnlyShardRequiresCompleteValues) {
+  std::vector<uint8_t> contents = CopyTestFile("empty.gguf");
+  // The last string in metadata_strs ends at byte 283. All remaining bytes
+  // are optional alignment padding.
+  contents.resize(283);
+  IREE_ASSERT_OK(ParseTestContents(contents));
+  contents.pop_back();
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE, ParseTestContents(contents));
+
+  // The fixed header still declares metadata even if all of it is missing.
+  contents.resize(24);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE, ParseTestContents(contents));
+  iree_unaligned_store_le_u64(contents.data() + 16, /*metadata_count=*/0);
+  IREE_EXPECT_OK(ParseTestContents(contents));
+}
+
+TEST(GgufFormatTest, MetadataOnlyShardRejectsInvalidAlignment) {
+  std::vector<uint8_t> contents = CopyTestFile("empty.gguf");
+  SetGeneralAlignment(0, &contents);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        ParseTestContents(contents));
 }
 
 TEST(GgufFormatTest, SingleTensor) {
@@ -191,16 +227,8 @@ TEST(GgufFormatTest, RejectsOverflowingMetadataArrayLength) {
   file_contents.erase(file_contents.begin() + array_data_offset,
                       file_contents.begin() + tensor_info_offset);
 
-  iree_io_parameter_index_t* index = NULL;
-  IREE_ASSERT_OK(
-      iree_io_parameter_index_create(iree_allocator_system(), &index));
-  iree_io_file_handle_t* file_handle = OpenTestFileContents(
-      iree_make_byte_span(file_contents.data(), file_contents.size()));
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      iree_io_parse_gguf_index(file_handle, index, iree_allocator_system()));
-  iree_io_file_handle_release(file_handle);
-  iree_io_parameter_index_release(index);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        ParseTestContents(file_contents));
 }
 
 TEST(GgufFormatTest, RejectsTruncatedTensorData) {
@@ -210,81 +238,117 @@ TEST(GgufFormatTest, RejectsTruncatedTensorData) {
   ASSERT_GT(file_contents.size(), kTensorDataOffset);
   file_contents.resize(kTensorDataOffset - 1);
 
-  iree_io_parameter_index_t* index = NULL;
-  IREE_ASSERT_OK(
-      iree_io_parameter_index_create(iree_allocator_system(), &index));
-  iree_io_file_handle_t* file_handle = OpenTestFileContents(
-      iree_make_byte_span(file_contents.data(), file_contents.size()));
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_OUT_OF_RANGE,
-      iree_io_parse_gguf_index(file_handle, index, iree_allocator_system()));
-  iree_io_file_handle_release(file_handle);
-  iree_io_parameter_index_release(index);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        ParseTestContents(file_contents));
+}
+
+TEST(GgufFormatTest, RejectsRepeatedAlignment) {
+  std::vector<uint8_t> contents = CopyTestFile("single.gguf");
+  const size_t key_offset = FindTextOffset(contents, kAlignmentKey);
+  const std::vector<uint8_t> record(
+      contents.begin() + key_offset - sizeof(uint64_t),
+      contents.begin() + key_offset + sizeof(kAlignmentKey) - 1 +
+          2 * sizeof(uint32_t));
+  // Prepend a second declaration before the original 64-byte alignment.
+  uint8_t* metadata_count = contents.data() + 16;
+  iree_unaligned_store_le_u64(metadata_count,
+                              iree_unaligned_load_le_u64(metadata_count) + 1);
+  contents.insert(contents.begin() + 24, record.begin(), record.end());
+  for (uint32_t alignment : {32u, 64u}) {
+    SCOPED_TRACE(alignment);
+    SetGeneralAlignment(alignment, &contents);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          ParseTestContents(contents));
+  }
+}
+
+TEST(GgufFormatTest, RejectsSignedAlignment) {
+  std::vector<uint8_t> contents = CopyTestFile("single.gguf");
+  const size_t type_offset =
+      FindTextOffset(contents, kAlignmentKey) + sizeof(kAlignmentKey) - 1;
+  iree_unaligned_store_le_u32(contents.data() + type_offset, /*INT32=*/5);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        ParseTestContents(contents));
 }
 
 TEST(GgufFormatTest, RejectsInvalidTensorAlignments) {
-  static constexpr uint32_t kInvalidAlignments[] = {0, 10};
+  static constexpr uint32_t kInvalidAlignments[] = {0, 3,  5,  6,
+                                                    7, 10, 12, UINT32_MAX};
   for (uint32_t alignment : kInvalidAlignments) {
     SCOPED_TRACE(alignment);
     std::vector<uint8_t> file_contents = CopyTestFile("single.gguf");
     SetGeneralAlignment(alignment, &file_contents);
 
-    iree_io_parameter_index_t* index = NULL;
-    IREE_ASSERT_OK(
-        iree_io_parameter_index_create(iree_allocator_system(), &index));
-    iree_io_file_handle_t* file_handle = OpenTestFileContents(
-        iree_make_byte_span(file_contents.data(), file_contents.size()));
-    IREE_EXPECT_STATUS_IS(
-        IREE_STATUS_INVALID_ARGUMENT,
-        iree_io_parse_gguf_index(file_handle, index, iree_allocator_system()));
-    iree_io_file_handle_release(file_handle);
-    iree_io_parameter_index_release(index);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          ParseTestContents(file_contents));
   }
 }
 
-TEST(GgufFormatTest, SupportsNonPowerOfTwoTensorAlignment) {
-  std::vector<uint8_t> file_contents = CopyTestFile("single.gguf");
-  SetGeneralAlignment(24, &file_contents);
+TEST(GgufFormatTest, TensorDataAlignment) {
+  static constexpr size_t kOriginalDataOffset = 384;
+  static constexpr size_t kNameLength = sizeof("tensor") - 1;
+  static constexpr struct {
+    // Value of general.alignment, or zero to omit the key.
+    uint32_t alignment;
+    // Expected byte offset of the tensor data in the file.
+    size_t data_offset;
+    // Power-of-two byte alignment guaranteed to index consumers.
+    uint32_t minimum_alignment;
+  } kLayouts[] = {
+      {0, 352, 32}, {1, 329, 1},  {2, 330, 2},   {4, 332, 4},
+      {8, 336, 8},  {24, 336, 8}, {48, 336, 16},
+  };
+  for (const auto& layout : kLayouts) {
+    SCOPED_TRACE(layout.alignment);
+    std::vector<uint8_t> contents = CopyTestFile("single.gguf");
+    ASSERT_GE(contents.size(), kOriginalDataOffset);
+    if (layout.alignment) {
+      SetGeneralAlignment(layout.alignment, &contents);
+    } else {
+      // Rename the key to exercise the default with the same directory size.
+      contents[FindTextOffset(contents, kAlignmentKey)] = 'x';
+    }
 
-  static constexpr size_t kAlignedTensorDataOffset = 336;
-  static constexpr size_t kOriginalTensorDataOffset = 384;
-  ASSERT_LE(kOriginalTensorDataOffset, file_contents.size());
-  file_contents.erase(file_contents.begin() + kAlignedTensorDataOffset,
-                      file_contents.begin() + kOriginalTensorDataOffset);
+    // Shortening "tensor0" to "tensor" leaves a 329-byte directory. The
+    // three compact alignments then give three distinct data offsets.
+    const size_t name_offset = FindTextOffset(contents, "tensor0");
+    iree_unaligned_store_le_u64(
+        contents.data() + name_offset - sizeof(uint64_t), kNameLength);
+    contents.erase(contents.begin() + name_offset + kNameLength);
+    contents.erase(contents.begin() + layout.data_offset,
+                   contents.begin() + (kOriginalDataOffset - 1));
 
-  iree_io_parameter_index_t* index = NULL;
-  IREE_ASSERT_OK(
-      iree_io_parameter_index_create(iree_allocator_system(), &index));
-  iree_io_file_handle_t* file_handle = OpenTestFileContents(
-      iree_make_byte_span(file_contents.data(), file_contents.size()));
-  IREE_ASSERT_OK(
-      iree_io_parse_gguf_index(file_handle, index, iree_allocator_system()));
-  iree_io_file_handle_release(file_handle);
+    iree_io_parameter_index_t* index = NULL;
+    IREE_ASSERT_OK(
+        iree_io_parameter_index_create(iree_allocator_system(), &index));
+    iree_io_file_handle_t* file = OpenTestFileContents(
+        iree_make_byte_span(contents.data(), contents.size()));
+    IREE_ASSERT_OK(
+        iree_io_parse_gguf_index(file, index, iree_allocator_system()));
+    iree_io_file_handle_release(file);
 
-  const iree_io_parameter_index_entry_t* entry = NULL;
-  IREE_ASSERT_OK(
-      iree_io_parameter_index_lookup(index, IREE_SV("tensor0"), &entry));
-  EXPECT_EQ(entry->storage.file.offset, kAlignedTensorDataOffset);
-  EXPECT_EQ(entry->storage.file.minimum_alignment, 8);
-  EXPECT_EQ(entry->length, 16);
-
-  iree_io_parameter_index_release(index);
+    const iree_io_parameter_index_entry_t* entry = NULL;
+    IREE_ASSERT_OK(
+        iree_io_parameter_index_lookup(index, IREE_SV("tensor"), &entry));
+    EXPECT_EQ(entry->storage.file.offset, layout.data_offset);
+    EXPECT_EQ(entry->storage.file.minimum_alignment, layout.minimum_alignment);
+    EXPECT_EQ(entry->length, 16u);
+    iree_io_parameter_index_release(index);
+  }
 }
 
 TEST(GgufFormatTest, RejectsMisalignedTensorOffset) {
   std::vector<uint8_t> file_contents = CopyTestFile("single.gguf");
   SetFirstTensorOffset(1, &file_contents);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        ParseTestContents(file_contents));
 
-  iree_io_parameter_index_t* index = NULL;
-  IREE_ASSERT_OK(
-      iree_io_parameter_index_create(iree_allocator_system(), &index));
-  iree_io_file_handle_t* file_handle = OpenTestFileContents(
-      iree_make_byte_span(file_contents.data(), file_contents.size()));
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      iree_io_parse_gguf_index(file_handle, index, iree_allocator_system()));
-  iree_io_file_handle_release(file_handle);
-  iree_io_parameter_index_release(index);
+  // Relative offsets must satisfy the full file alignment even when the
+  // index can only report a weaker power-of-two guarantee.
+  SetGeneralAlignment(24, &file_contents);
+  SetFirstTensorOffset(8, &file_contents);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        ParseTestContents(file_contents));
 }
 
 // Tests that GGUF version 2 parses. Other tests use version 3.
@@ -401,8 +465,20 @@ static constexpr struct {
     {30, 1, 2, "BF16"},       {34, 256, 54, "TQ1_0"},
     {35, 256, 66, "TQ2_0"},   {39, 32, 17, "MXFP4"},
     {40, 64, 36, "NVFP4"},    {41, 128, 18, "Q1_0"},
-    {42, 64, 18, "Q2_0"},
+    {42, 64, 18, "Q2_0"},     {43, 1, 1, "F8_E4M3"},
+    {143, 128, 28, "PTQ1_0"},
 };
+
+// Replaces the dimensions and encoding of the first matrix in a writer fixture.
+static void SetFirstTensorEncoding(uint32_t type, uint64_t row_length,
+                                   uint64_t row_count,
+                                   std::vector<uint8_t>* contents) {
+  uint8_t* type_data =
+      contents->data() + FindTensorTypeOffset(*contents, "tensor0");
+  iree_unaligned_store_le_u64(type_data - 2 * sizeof(uint64_t), row_length);
+  iree_unaligned_store_le_u64(type_data - sizeof(uint64_t), row_count);
+  iree_unaligned_store_le_u32(type_data, type);
+}
 
 // Keeps the real writer's metadata and two-dimensional tensor header while
 // replacing its element representation and payload extent.
@@ -411,15 +487,37 @@ static std::vector<uint8_t> MakeEncodedTensor(uint32_t type,
                                               uint64_t row_count,
                                               size_t payload_bytes) {
   std::vector<uint8_t> contents = CopyTestFile("single.gguf");
-  const size_t dimensions_offset =
-      FindTextOffset(contents, "tensor0") + 7 + sizeof(uint32_t);
-  iree_unaligned_store_le_u64(contents.data() + dimensions_offset, row_length);
-  iree_unaligned_store_le_u64(
-      contents.data() + dimensions_offset + sizeof(uint64_t), row_count);
-  iree_unaligned_store_le_u32(
-      contents.data() + FindFirstTensorTypeOffset(contents), type);
+  SetFirstTensorEncoding(type, row_length, row_count, &contents);
   contents.resize(384 + payload_bytes, 0xA5);
   return contents;
+}
+
+TEST(GgufFormatTest, MixedEncodingsExcludePadding) {
+  std::vector<uint8_t> contents = CopyTestFile("multiple.gguf");
+  SetFirstTensorEncoding(/*PTQ1_0=*/143, 128, 2, &contents);
+  iree_unaligned_store_le_u32(
+      contents.data() + FindTensorTypeOffset(contents, "tensor1"),
+      /*F8_E4M3=*/43);
+
+  iree_io_parameter_index_t* index = NULL;
+  IREE_ASSERT_OK(
+      iree_io_parameter_index_create(iree_allocator_system(), &index));
+  iree_io_file_handle_t* file = OpenTestFileContents(
+      iree_make_byte_span(contents.data(), contents.size()));
+  IREE_ASSERT_OK(
+      iree_io_parse_gguf_index(file, index, iree_allocator_system()));
+  iree_io_file_handle_release(file);
+
+  const iree_io_parameter_index_entry_t* entry = NULL;
+  IREE_ASSERT_OK(
+      iree_io_parameter_index_lookup(index, IREE_SV("tensor0"), &entry));
+  EXPECT_EQ(entry->storage.file.offset, 448u);
+  EXPECT_EQ(entry->length, 56u);
+  IREE_ASSERT_OK(
+      iree_io_parameter_index_lookup(index, IREE_SV("tensor1"), &entry));
+  EXPECT_EQ(entry->storage.file.offset, 512u);
+  EXPECT_EQ(entry->length, 2u);
+  iree_io_parameter_index_release(index);
 }
 
 TEST(GgufFormatTest, EncodedTensorExtents) {
@@ -446,15 +544,8 @@ TEST(GgufFormatTest, EncodedTensorExtents) {
     // The same complete header with its final payload byte missing must fail,
     // including scalar types and formats with odd encoded block lengths.
     contents.pop_back();
-    IREE_ASSERT_OK(
-        iree_io_parameter_index_create(iree_allocator_system(), &index));
-    file = OpenTestFileContents(
-        iree_make_byte_span(contents.data(), contents.size()));
-    IREE_EXPECT_STATUS_IS(
-        IREE_STATUS_INVALID_ARGUMENT,
-        iree_io_parse_gguf_index(file, index, iree_allocator_system()));
-    iree_io_file_handle_release(file);
-    iree_io_parameter_index_release(index);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          ParseTestContents(contents));
   }
 }
 
@@ -468,34 +559,18 @@ TEST(GgufFormatTest, RejectsPartialQuantizedRows) {
     // legal encoded row. Checking only the tensor's element count misses this.
     std::vector<uint8_t> contents = MakeEncodedTensor(
         type.type, type.block_elements / 2, 2, type.block_bytes);
-    iree_io_parameter_index_t* index = NULL;
-    IREE_ASSERT_OK(
-        iree_io_parameter_index_create(iree_allocator_system(), &index));
-    iree_io_file_handle_t* file = OpenTestFileContents(
-        iree_make_byte_span(contents.data(), contents.size()));
-    IREE_EXPECT_STATUS_IS(
-        IREE_STATUS_INVALID_ARGUMENT,
-        iree_io_parse_gguf_index(file, index, iree_allocator_system()));
-    iree_io_file_handle_release(file);
-    iree_io_parameter_index_release(index);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          ParseTestContents(contents));
   }
 }
 
 TEST(GgufFormatTest, RejectsRemovedAndUnknownTypes) {
   for (uint32_t type :
-       {4u, 5u, 31u, 32u, 33u, 36u, 37u, 38u, 43u, UINT32_MAX}) {
+       {4u, 5u, 31u, 32u, 33u, 36u, 37u, 38u, 44u, 142u, 144u, UINT32_MAX}) {
     SCOPED_TRACE(type);
     std::vector<uint8_t> contents = MakeEncodedTensor(type, 256, 2, 1024);
-    iree_io_parameter_index_t* index = NULL;
-    IREE_ASSERT_OK(
-        iree_io_parameter_index_create(iree_allocator_system(), &index));
-    iree_io_file_handle_t* file = OpenTestFileContents(
-        iree_make_byte_span(contents.data(), contents.size()));
-    IREE_EXPECT_STATUS_IS(
-        IREE_STATUS_UNIMPLEMENTED,
-        iree_io_parse_gguf_index(file, index, iree_allocator_system()));
-    iree_io_file_handle_release(file);
-    iree_io_parameter_index_release(index);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED,
+                          ParseTestContents(contents));
   }
 }
 

@@ -15,10 +15,16 @@
 extern "C" {
 #endif  // __cplusplus
 
-// Parses a .gguf file and merges its contained resources into |index|.
+// Appends named tensors from a little-endian GGUF v2 or v3 file to |index|.
+// Each entry retains |file_handle| and references the original encoded bytes
+// without padding. Model metadata is not attached to the entries. Entries
+// already appended remain in the index if a later tensor fails to parse.
 //
-// Specification:
-// https://github.com/ggerganov/ggml/blob/master/docs/gguf.md
+// A file may specify general.alignment once as a uint32. Valid alignments
+// are 1, 2, 4, and positive multiples of 8 bytes. The default is 32 bytes.
+// Each entry reports the largest power of two dividing the file alignment.
+// A shard without tensors may end immediately after its declared metadata.
+// https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
 //
 // The provided |host_allocator| may be used for allocations during parsing and
 // is allowed to be an arena.
