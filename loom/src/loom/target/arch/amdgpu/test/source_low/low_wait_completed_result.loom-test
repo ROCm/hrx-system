@@ -217,7 +217,8 @@ low.func.def target<amdgpu.rdna3.core>(@target) @both_paths_complete_result(%bas
 // ====
 // RUN: emit amdgpu-assembly @bypass_retains_pending_result
 
-// The bypass leaves the old result pending. The join must still wait.
+// The bypass leaves the old result pending. Both arms issue a younger
+// load, so the join can leave that load in flight across the multiply.
 amdgpu.target<gfx1100> @target
 
 low.func.def target<amdgpu.rdna3.core>(@target) @bypass_retains_pending_result(%base: reg<amdgpu.sgpr x2>, %offset: reg<amdgpu.vgpr>, %condition: reg<amdgpu.scc>) -> (reg<amdgpu.vgpr>) asm {
@@ -249,8 +250,9 @@ low.func.def target<amdgpu.rdna3.core>(@target) @bypass_retains_pending_result(%
 .Lbb2:
   global_load_b32 v1, v0, s[0:1] offset:12
 .Lbb3:
-  s_waitcnt vmcnt(0) lgkmcnt(63)
+  s_waitcnt vmcnt(1) lgkmcnt(63)
   v_mul_f32 v0, v3, v0
+  s_waitcnt vmcnt(0) lgkmcnt(63)
   s_delay_alu instid0(VALU_DEP_1)
   v_add_u32 v0, v1, v0
   s_endpgm

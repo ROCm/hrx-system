@@ -17,6 +17,7 @@
 #include "loom/target/arch/amdgpu/planning/wait_completion.h"
 #include "loom/target/arch/amdgpu/planning/wait_counters.h"
 #include "loom/target/arch/amdgpu/refs/target_refs.h"
+#include "loom/util/cfg_graph.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -87,6 +88,36 @@ typedef struct loom_amdgpu_wait_frontier_node_t {
 
 static_assert(sizeof(loom_amdgpu_wait_frontier_node_t) == 10,
               "wait frontier node facts must remain compact");
+
+// Only known completion classes provide issue-order bounds.
+enum {
+  LOOM_AMDGPU_WAIT_VMEM_ORDER_COUNT =
+      LOOM_AMDGPU_VMEM_RESULT_ORDER_CLASS_COUNT -
+      LOOM_AMDGPU_VMEM_RESULT_ORDER_NOSAMPLER,
+};
+
+// Ordered VMEM issues on paths increasing in CFG reverse postorder. Each
+// array starts at NOSAMPLER and saturates independently at UINT16_MAX.
+typedef struct loom_amdgpu_wait_vmem_block_t {
+  // One-based reverse postorder position, or zero for an unreachable block.
+  uint16_t position;
+  // Issues in this block, counted during producer suffix classification.
+  uint16_t issue_counts[LOOM_AMDGPU_WAIT_VMEM_ORDER_COUNT];
+  // Minimum issues before this block since entry or the last backedge.
+  uint16_t preceding_counts[LOOM_AMDGPU_WAIT_VMEM_ORDER_COUNT];
+  // Minimum issues after this block before exit or the next backedge.
+  uint16_t following_counts[LOOM_AMDGPU_WAIT_VMEM_ORDER_COUNT];
+} loom_amdgpu_wait_vmem_block_t;
+
+// Propagates the local issue counts in otherwise zero-initialized |blocks|.
+void loom_amdgpu_wait_vmem_propagate_counts(
+    const loom_cfg_graph_t* graph, loom_amdgpu_wait_vmem_block_t* blocks);
+
+// For a known |order_class|, returns a lower bound on ordered issues in whole
+// blocks between the endpoints, excluding their separate suffix and prefix.
+uint32_t loom_amdgpu_wait_vmem_intervening_count(
+    const loom_amdgpu_wait_vmem_block_t* blocks, uint16_t producer_block,
+    uint16_t consumer_block, loom_amdgpu_vmem_result_order_class_t order_class);
 
 // Outstanding counter masks indexed by aliasing consumer memory space.
 typedef struct loom_amdgpu_wait_memory_state_t {

@@ -340,3 +340,102 @@ low.func.def target<amdgpu.cdna3.core>(@target) @cdna_diamond(%address: reg<amdg
   s_waitcnt vmcnt(0) lgkmcnt(15)
   v_add_u32 v0, v0, v2
   s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @incoming_progress_across_issue
+
+// Completing B also completes A. The later issue of D leaves C pending, so
+// reading C still needs a second wait at the same bound of one.
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @incoming_progress_across_issue(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %a = global_load_b32_saddr %address, %base
+  %b = global_load_b32_saddr %address, %base {offset = 4}
+  %c = global_load_b32_saddr %address, %base {offset = 8}
+  low.br ^consume
+^consume:
+  %first = v_add_u32 %b, %address
+  %d = global_load_b32_saddr %address, %base {offset = 12}
+  %second = v_add_u32 %first, %a
+  %third = v_add_u32 %second, %c
+  %result = v_add_u32 %third, %d
+  return %result
+}
+
+// ----
+  global_load_b32 v1, v0, s[0:1] offset:0
+  global_load_b32 v2, v0, s[0:1] offset:4
+  global_load_b32 v3, v0, s[0:1] offset:8
+.Lbb1:
+  s_waitcnt vmcnt(1) lgkmcnt(63)
+  v_add_u32 v2, v2, v0
+  global_load_b32 v0, v0, s[0:1] offset:12
+  v_add_u32 v1, v2, v1
+  s_waitcnt vmcnt(1) lgkmcnt(63)
+  s_delay_alu instid0(VALU_DEP_1) | instskip(SKIP_1) | instid1(VALU_DEP_1)
+  v_add_u32 v1, v1, v3
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  v_add_u32 v0, v1, v0
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @authored_incoming_progress
+
+// A weaker authored wait leaves the earlier proof intact. Both instructions
+// are part of the input. Only the last read needs another wait.
+amdgpu.target<gfx1250> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.gfx125x.core>(@target) @authored_incoming_progress(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %a = global_load_b32_saddr %address, %base
+  %b = global_load_b32_saddr %address, %base {offset = 4}
+  %c = global_load_b32_saddr %address, %base {offset = 8}
+  low.br ^consume
+^consume:
+  s_wait_loadcnt {loadcnt = 1}
+  s_wait_loadcnt {loadcnt = 2}
+  %first = v_add_u32 %b, %a
+  %result = v_add_u32 %first, %c
+  return %result
+}
+
+// ----
+  global_load_b32 v1, v0, s[0:1] offset:0
+  global_load_b32 v2, v0, s[0:1] offset:4
+  global_load_b32 v3, v0, s[0:1] offset:8
+.Lbb1:
+  s_wait_loadcnt loadcnt(1)
+  s_wait_loadcnt loadcnt(2)
+  v_add_u32 v1, v2, v1
+  s_wait_loadcnt loadcnt(0)
+  s_delay_alu instid0(VALU_DEP_1)
+  v_add_u32 v1, v1, v3
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @authored_incoming_release
+
+// The older load is dead. The authored partial wait releases its destination
+// for an ALU write while the younger load can still be in flight.
+amdgpu.target<gfx942> @target
+
+low.func.def schedule(locked) target<amdgpu.cdna3.core>(@target) @authored_incoming_release(%address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %old = global_load_dword_saddr %address, %base : reg<amdgpu.vgpr>
+  low.br ^overwrite
+^overwrite:
+  %younger = global_load_dword_saddr %address, %base {offset = 4} : reg<amdgpu.vgpr>
+  s_waitcnt {vmcnt = 1}
+  %replacement = v_mov_b32 42
+  %result = v_add_u32 %replacement, %younger
+  return %result
+}
+
+// ----
+  global_load_dword v1, v0, s[0:1] offset:0
+.Lbb1:
+  s_nop 0
+  global_load_dword v0, v0, s[0:1] offset:4
+  s_waitcnt vmcnt(1) lgkmcnt(15)
+  v_mov_b32 v1, 42
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+  v_add_u32 v0, v1, v0
+  s_endpgm
