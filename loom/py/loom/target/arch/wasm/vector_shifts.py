@@ -11,9 +11,9 @@ from collections.abc import Callable, Iterable
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
 from loom.target.arch.wasm.descriptors import WASM_CORE_SIMD128_DESCRIPTOR_SET
+from loom.target.arch.wasm.simd_program import SimdProgram
 from loom.target.contracts import (
     DescriptorEmitForm,
-    DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
     Guard,
@@ -69,9 +69,13 @@ def uniform_shift_rules() -> Iterable[DescriptorRule]:
                 WASM_CORE_SIMD128_DESCRIPTOR_SET,
                 f"wasm.{shape_name}.{operation}",
             )
-            for count_guard, count_value, setup, priority in (
+            for count_guards, count_value, setup, priority in (
                 (
-                    Guard.value_exact_i64("rhs"),
+                    # Project the exact count into a scalar i32 immediate.
+                    (
+                        Guard.value_exact_i64("rhs"),
+                        Guard.value_i64_range("rhs", 0, bit_count - 1),
+                    ),
                     count,
                     (
                         EmitDescriptorOp(
@@ -85,7 +89,10 @@ def uniform_shift_rules() -> Iterable[DescriptorRule]:
                     1,
                 ),
                 (
-                    Guard.uniform_element_origin_type("rhs", scalar_type),
+                    # Native shifts mask the scalar count to the lane width,
+                    # just as the varying paths do. Wrapping i64 to i32
+                    # preserves every count bit the instruction consumes.
+                    (Guard.uniform_element_origin_type("rhs", scalar_type),),
                     count if runtime_setup else origin,
                     runtime_setup,
                     2,
@@ -94,18 +101,7 @@ def uniform_shift_rules() -> Iterable[DescriptorRule]:
                 yield DescriptorRule(
                     source_op=source_op,
                     descriptor=descriptor,
-                    guards=(
-                        # Reject varying counts before testing packet shapes.
-                        count_guard,
-                        *(
-                            Guard.value_type(field, vector_type)
-                            for field in ("lhs", "rhs", "result")
-                        ),
-                        # SIMD masks counts to the element width, while narrow
-                        # scalar legalization uses an I32 carrier. Restrict the
-                        # native selection to their common valid count domain.
-                        Guard.value_i64_range("rhs", 0, bit_count - 1),
-                    ),
+                    guards=(*count_guards, Guard.value_type("result", vector_type)),
                     emit=(
                         *setup,
                         EmitDescriptorOp(
@@ -123,146 +119,95 @@ def uniform_shift_rules() -> Iterable[DescriptorRule]:
                 )
 
 
-def _repeated_lane_word(element_bit_count: int, lane_value: int) -> int:
-    """Packs one integer lane value across a 64-bit v128.const word."""
+def _barrel_shift(program: SimdProgram, bits: int, shape: str, operation: str) -> None:
+    """Applies one packed shift and select per bit of the lane count."""
 
-    lane_mask = (1 << element_bit_count) - 1
-    lane_bits = lane_value & lane_mask
-    word = 0
-    for bit_offset in range(0, 64, element_bit_count):
-        word |= lane_bits << bit_offset
-    return word
-
-
-def _typed_guards(
-    type_guard: Callable[[str, TypePattern], Guard],
-    vector_type: TypePattern,
-) -> tuple[Guard, ...]:
-    return tuple(type_guard(field, vector_type) for field in ("lhs", "rhs", "result"))
-
-
-def _varying_shift_rule(
-    descriptor_lookup: Callable[[str], Descriptor],
-    type_guard: Callable[[str, TypePattern], Guard],
-    source_op: Op,
-    operation: str,
-    vector_type: TypePattern,
-    shape_name: str,
-    element_bit_count: int,
-) -> DescriptorRule:
-    native_shift = descriptor_lookup(f"wasm.{shape_name}.{operation}")
-    v128_const = descriptor_lookup("wasm.v128.const")
-    v128_and = descriptor_lookup("wasm.v128.and")
-    lane_equal = descriptor_lookup(f"wasm.{shape_name}.eq")
-    i32_const = descriptor_lookup("wasm.i32.const")
-    bitselect = descriptor_lookup("wasm.v128.bitselect")
-
-    setup_emits: list[EmitDescriptorOp] = []
-    sequence_emits: list[EmitDescriptorOp] = []
+    # Keep independent constants together so the same masks and scalar
+    # counts can be reused by any other shift of this shape.
+    stages = [
+        (
+            program.constant(f"mask{index}", 1 << index, lane_bits=bits),
+            program.scalar_constant(f"count{index}", 1 << index),
+        )
+        for index in range(bits.bit_length() - 1)
+    ]
     current = ValueRef.operand("lhs")
-    stage_count = element_bit_count.bit_length() - 1
-    for stage in range(stage_count):
-        shift_amount = 1 << stage
-        lane_mask_word = _repeated_lane_word(element_bit_count, shift_amount)
-        mask = ValueRef.temporary(f"stage{stage}_mask")
-        selected_bit = ValueRef.temporary(f"stage{stage}_selected_bit")
-        active_lanes = ValueRef.temporary(f"stage{stage}_active_lanes")
-        scalar_count = ValueRef.temporary(f"stage{stage}_scalar_count")
-        candidate = ValueRef.temporary(f"stage{stage}_candidate")
-        next_value = (
-            ValueRef.result("result")
-            if stage + 1 == stage_count
-            else ValueRef.temporary(f"stage{stage}_result")
+    counts = ValueRef.operand("rhs")
+    for index, (mask, count) in enumerate(stages):
+        selected = program.binary(f"bit{index}", "wasm.v128.and", counts, mask)
+        active = program.binary(f"active{index}", f"wasm.{shape}.eq", selected, mask)
+        shifted = program.shift(
+            f"shifted{index}", f"wasm.{shape}.{operation}", current, count
         )
-        setup_emits.extend(
-            (
-                EmitDescriptorOp(
-                    descriptor=v128_const,
-                    results={"dst": mask},
-                    result_types={"dst": DescriptorResultType()},
-                    immediates={"lo64": lane_mask_word, "hi64": lane_mask_word},
-                    form=DescriptorEmitForm.CONST,
-                ),
-                EmitDescriptorOp(
-                    descriptor=i32_const,
-                    results={"dst": scalar_count},
-                    result_types={"dst": _I32},
-                    immediates={"i32_value": shift_amount},
-                    form=DescriptorEmitForm.CONST,
-                ),
-            )
-        )
-        sequence_emits.extend(
-            (
-                EmitDescriptorOp(
-                    descriptor=v128_and,
-                    operands={"lhs": ValueRef.operand("rhs"), "rhs": mask},
-                    results={"dst": selected_bit},
-                    result_types={"dst": DescriptorResultType()},
-                    form=DescriptorEmitForm.OP,
-                ),
-                EmitDescriptorOp(
-                    descriptor=lane_equal,
-                    operands={"lhs": selected_bit, "rhs": mask},
-                    results={"dst": active_lanes},
-                    result_types={"dst": DescriptorResultType()},
-                    form=DescriptorEmitForm.OP,
-                ),
-                EmitDescriptorOp(
-                    descriptor=native_shift,
-                    operands={"value": current, "count": scalar_count},
-                    results={"dst": candidate},
-                    result_types={"dst": DescriptorResultType()},
-                    form=DescriptorEmitForm.OP,
-                ),
-                EmitDescriptorOp(
-                    descriptor=bitselect,
-                    operands={
-                        "true_value": candidate,
-                        "false_value": current,
-                        "condition": active_lanes,
-                    },
-                    results={"dst": next_value},
-                    result_types=(
-                        None
-                        if next_value == ValueRef.result("result")
-                        else {"dst": DescriptorResultType()}
-                    ),
-                    form=DescriptorEmitForm.OP,
-                ),
-            )
-        )
-        current = next_value
+        result = None if index + 1 == len(stages) else f"result{index}"
+        current = program.select(result, shifted, current, active)
 
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=bitselect,
-        guards=_typed_guards(type_guard, vector_type),
-        emit=(*setup_emits, *sequence_emits),
-        report_key="wasm.integer_shift.varying.barrel",
-    )
+
+def _lane_shift(
+    program: SimdProgram, bits: int, shape: str, operation: str, lanes: int
+) -> None:
+    """Shifts only the live lanes, keeping both operands packed until Low."""
+
+    extract = f"wasm.{shape}.extract_lane" + ("_u" if bits < 32 else "")
+    scalar_shift = f"wasm.i{max(bits, 32)}.{operation}"
+    # i32 shifts only mask the low five bits. Restore narrower count
+    # domains explicitly, and only restore a sign for arithmetic shifts.
+    mask = program.scalar_constant("mask", bits - 1) if bits < 32 else None
+    for lane in range(lanes):
+        value = program.operation(
+            f"value{lane}", extract, {"source": ValueRef.operand("lhs")}, lane=lane
+        )
+        if bits < 32 and operation == "shr_s":
+            value = program.operation(
+                f"signed{lane}", f"wasm.i32.extend{bits}_s", {"input": value}
+            )
+        count = program.operation(
+            f"count{lane}", extract, {"source": ValueRef.operand("rhs")}, lane=lane
+        )
+        if mask is not None:
+            count = program.binary(f"masked{lane}", "wasm.i32.and", count, mask)
+        shifted = program.binary(f"shifted{lane}", scalar_shift, value, count)
+        result = None if lane + 1 == lanes else f"packet{lane}"
+        if lane == 0:
+            packet = program.operation(
+                result, f"wasm.{shape}.splat", {"value": shifted}
+            )
+        else:
+            packet = program.operation(
+                result,
+                f"wasm.{shape}.replace_lane",
+                {"dest": packet, "value": shifted},
+                lane=lane,
+            )
 
 
 def varying_shift_rules(
     descriptor_lookup: Callable[[str], Descriptor],
     type_guard: Callable[[str, TypePattern], Guard],
-) -> tuple[DescriptorRule, ...]:
-    """Returns packed logarithmic barrel shifts for every integer lane width."""
+) -> Iterable[DescriptorRule]:
+    """Chooses an independent-count sequence from the logical packet shape."""
 
-    return tuple(
-        _varying_shift_rule(
-            descriptor_lookup,
-            type_guard,
-            source_op,
-            operation,
-            Vector(
-                f"i{element_bit_count}",
-                minimum_lanes=1,
-                maximum_lanes=128 // element_bit_count,
-            ),
-            shape_name,
-            element_bit_count,
-        )
-        for element_bit_count, shape_name, _ in _INTEGER_SHIFT_SHAPES
-        for source_op, operation in _INTEGER_SHIFT_OPERATIONS
-    )
+    for bits, shape, _ in _INTEGER_SHIFT_SHAPES:
+        capacity = 128 // bits
+        # Four narrow lanes amortize the fixed three or four packed stages.
+        # Word and doubleword packets never amortize five or six stages.
+        for source_op, operation in _INTEGER_SHIFT_OPERATIONS:
+            for first in range(1, min(capacity, 4) + 1):
+                program = SimdProgram(descriptor_lookup)
+                if bits < 32 and first == 4:
+                    last = capacity
+                    mechanism = "barrel"
+                    _barrel_shift(program, bits, shape, operation)
+                else:
+                    last = first
+                    mechanism = "lanes"
+                    _lane_shift(program, bits, shape, operation, first)
+                # The verifier establishes SameType(lhs, rhs, result).
+                packet = Vector(f"i{bits}", minimum_lanes=first, maximum_lanes=last)
+                yield DescriptorRule(
+                    source_op=source_op,
+                    descriptor=program.emits[-1].descriptor,
+                    guards=(type_guard("result", packet),),
+                    emit=program.emits,
+                    report_key=f"wasm.integer_shift.varying.{mechanism}",
+                )

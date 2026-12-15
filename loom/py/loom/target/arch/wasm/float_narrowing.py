@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 from loom.dialect.scalar import conversion as scalar_conversion
 from loom.dialect.vector import defs as vector
-from loom.target.arch.wasm.packed_i32 import PackedI32Program
+from loom.target.arch.wasm.simd_program import SimdProgram
 from loom.target.contracts import (
     DescriptorResultType,
     DescriptorRule,
@@ -53,7 +53,7 @@ _F64 = Scalar("f64")
 _F32_PACKET = Vector("f32", minimum_lanes=1, maximum_lanes=4)
 
 
-class _PackedNarrowingRecipe(PackedI32Program):
+class _PackedNarrowingRecipe(SimdProgram):
     """Builds exact narrowing payloads in four parallel i32 lanes."""
 
     def __init__(self, descriptor_lookup: Callable[[str], Descriptor]) -> None:

@@ -85,13 +85,11 @@ func.def @narrow_exact_i8_to_bf16(%input: i8) -> (bf16) {
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @narrow_exact_i8_to_bf16(%input: reg<wasm.i32>) -> (reg<wasm.i32>) asm {
-  %9 = i32.const 24
-  %10 = i32.shl %input, %9
-  %11 = i32.shr_s %10, %9
-  %12 = f32.convert_i32_s %11
-  %13 = i32.reinterpret_f32 %12
-  %14 = i32.const 16
-  %result = i32.shr_u %13, %14
+  %9 = i32.extend8_s %input
+  %10 = f32.convert_i32_s %9
+  %11 = i32.reinterpret_f32 %10
+  %12 = i32.const 16
+  %result = i32.shr_u %11, %12
   return %result
 }
 

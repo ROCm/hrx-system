@@ -47,6 +47,7 @@ from loom.target.arch.wasm.predicate import (
     predicate_rules,
 )
 from loom.target.arch.wasm.scalar_integer_extension import (
+    normalize_i32,
     scalar_integer_extension_rules,
 )
 from loom.target.arch.wasm.vector_integer_arithmetic import (
@@ -622,59 +623,7 @@ def _narrow_integer_to_float_rule(
     signedness: str,
 ) -> DescriptorRule:
     convert = _descriptor(f"wasm.{result_type_name}.convert_i32_{signedness}")
-    constant = _descriptor("wasm.i32.const")
-    if signedness == "s":
-        shift = _descriptor("wasm.i32.shl")
-        normalize = _descriptor("wasm.i32.shr_s")
-        shift_amount = 32 - source_bit_count
-        normalization = (
-            EmitDescriptorOp(
-                descriptor=constant,
-                results={"dst": ValueRef.temporary("shift_amount")},
-                result_types={"dst": _I32},
-                immediates={"i32_value": shift_amount},
-                form=DescriptorEmitForm.CONST,
-            ),
-            EmitDescriptorOp(
-                descriptor=shift,
-                operands={
-                    "lhs": ValueRef.operand("input"),
-                    "rhs": ValueRef.temporary("shift_amount"),
-                },
-                results={"dst": ValueRef.temporary("shifted")},
-                result_types={"dst": _I32},
-            ),
-            EmitDescriptorOp(
-                descriptor=normalize,
-                operands={
-                    "lhs": ValueRef.temporary("shifted"),
-                    "rhs": ValueRef.temporary("shift_amount"),
-                },
-                results={"dst": ValueRef.temporary("normalized")},
-                result_types={"dst": _I32},
-            ),
-        )
-    else:
-        normalize = _descriptor("wasm.i32.and")
-        mask = (1 << source_bit_count) - 1
-        normalization = (
-            EmitDescriptorOp(
-                descriptor=constant,
-                results={"dst": ValueRef.temporary("mask")},
-                result_types={"dst": _I32},
-                immediates={"i32_value": mask},
-                form=DescriptorEmitForm.CONST,
-            ),
-            EmitDescriptorOp(
-                descriptor=normalize,
-                operands={
-                    "lhs": ValueRef.operand("input"),
-                    "rhs": ValueRef.temporary("mask"),
-                },
-                results={"dst": ValueRef.temporary("normalized")},
-                result_types={"dst": _I32},
-            ),
-        )
+    normalized = ValueRef.temporary("normalized")
     return DescriptorRule(
         source_op=(
             scalar_conversion.scalar_sitofp
@@ -687,10 +636,10 @@ def _narrow_integer_to_float_rule(
             _value_type("result", result_type),
         ),
         emit=(
-            *normalization,
+            *normalize_i32(_descriptor, source_bit_count, signedness, normalized),
             EmitDescriptorOp(
                 descriptor=convert,
-                operands={"input": ValueRef.temporary("normalized")},
+                operands={"input": normalized},
                 results={"dst": ValueRef.result("result")},
             ),
         ),

@@ -319,6 +319,8 @@ _OP_I32_REINTERPRET_F32 = 0xBC
 _OP_I64_REINTERPRET_F64 = 0xBD
 _OP_F32_REINTERPRET_I32 = 0xBE
 _OP_F64_REINTERPRET_I64 = 0xBF
+_OP_I32_EXTEND8_S = 0xC0
+_OP_I32_EXTEND16_S = 0xC1
 _OP_SIMD_PREFIX = 0xFD
 
 
@@ -1256,6 +1258,8 @@ WASM_CORE_SIMD128_DESCRIPTOR_SET = DescriptorSet(
             flags=(DescriptorFlag.DEAD_REMOVABLE,),
         ),
         _scalar_unary_descriptor("i32", "eqz", "cmp.eqz", _OP_I32_EQZ),
+        _scalar_unary_descriptor("i32", "extend8_s", "extend8.s", _OP_I32_EXTEND8_S),
+        _scalar_unary_descriptor("i32", "extend16_s", "extend16.s", _OP_I32_EXTEND16_S),
         *(
             _scalar_binary_descriptor(
                 "i32", operation, f"integer.{semantic}.i32", encoding

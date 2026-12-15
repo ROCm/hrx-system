@@ -57,18 +57,14 @@ func.def @narrow_integer_extensions(%byte: i8, %halfword: i16) -> (i16, i16, i32
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @narrow_integer_extensions(%byte: reg<wasm.i32>, %halfword: reg<wasm.i32>) -> (reg<wasm.i32>, reg<wasm.i32>, reg<wasm.i32>, reg<wasm.i32>, reg<wasm.i64>, reg<wasm.i64>, reg<wasm.i32>, reg<wasm.i32>, reg<wasm.i64>, reg<wasm.i64>) asm {
-  %34 = i32.const 24
-  %35 = i32.shl %byte, %34
-  %byte_signed_halfword = i32.shr_s %35, %34
-  %37 = i32.const 255
-  %byte_unsigned_halfword = i32.and %byte, %37
+  %byte_signed_halfword = i32.extend8_s %byte
+  %35 = i32.const 255
+  %byte_unsigned_halfword = i32.and %byte, %35
   %byte_signed_wide = i64.extend_i32_s %byte_signed_halfword
   %byte_unsigned_wide = i64.extend_i32_u %byte_unsigned_halfword
-  %51 = i32.const 16
-  %52 = i32.shl %halfword, %51
-  %halfword_signed_word = i32.shr_s %52, %51
-  %54 = i32.const 65535
-  %halfword_unsigned_word = i32.and %halfword, %54
+  %halfword_signed_word = i32.extend16_s %halfword
+  %46 = i32.const 65535
+  %halfword_unsigned_word = i32.and %halfword, %46
   %halfword_signed_wide = i64.extend_i32_s %halfword_signed_word
   %halfword_unsigned_wide = i64.extend_i32_u %halfword_unsigned_word
   return %byte_signed_halfword, %byte_unsigned_halfword, %byte_signed_halfword, %byte_unsigned_halfword, %byte_signed_wide, %byte_unsigned_wide, %halfword_signed_word, %halfword_unsigned_word, %halfword_signed_wide, %halfword_unsigned_wide
@@ -209,28 +205,20 @@ low.func.def target<wasm.core.simd128> abi(wasm_function) @partial_float_bitcast
 
 // ====
 
-// Nonnegative source ranges avoid sign restoration. Different destination
-// widths share the same normalization without assuming clean upper carrier bits.
-func.def @nonnegative_integer_extensions(%byte_input: i8, %halfword_input: i16) -> (i16, i32, i64, i32, i64) {
-  %byte = scalar.assume %byte_input [range(%byte_input, 0, 127)] : i8
-  %halfword = scalar.assume %halfword_input [range(%halfword_input, 0, 32767)] : i16
-  %byte_halfword = scalar.extsi %byte : i8 to i16
-  %byte_word = scalar.extsi %byte : i8 to i32
-  %byte_wide = scalar.extsi %byte : i8 to i64
-  %halfword_word = scalar.extsi %halfword : i16 to i32
-  %halfword_wide = scalar.extsi %halfword : i16 to i64
-  func.return %byte_halfword, %byte_word, %byte_wide, %halfword_word, %halfword_wide : i16, i32, i64, i32, i64
+// A sign extension can serve both integer widening and float conversion,
+// including inputs with a known zero sign bit.
+func.def @shared_sign_extension(%input: i8) -> (i32, f64) {
+  %byte = scalar.assume %input [range(%input, 0, 127)] : i8
+  %integer = scalar.extsi %byte : i8 to i32
+  %real = scalar.sitofp %byte : i8 to f64
+  func.return %integer, %real : i32, f64
 }
 
 // ----
-low.func.def target<wasm.core.simd128> abi(wasm_function) @nonnegative_integer_extensions(%byte: reg<wasm.i32>, %halfword: reg<wasm.i32>) -> (reg<wasm.i32>, reg<wasm.i32>, reg<wasm.i64>, reg<wasm.i32>, reg<wasm.i64>) asm {
-  %21 = i32.const 255
-  %byte_halfword = i32.and %byte, %21
-  %byte_wide = i64.extend_i32_u %byte_halfword
-  %28 = i32.const 65535
-  %halfword_word = i32.and %halfword, %28
-  %halfword_wide = i64.extend_i32_u %halfword_word
-  return %byte_halfword, %byte_halfword, %byte_wide, %halfword_word, %halfword_wide
+low.func.def target<wasm.core.simd128> abi(wasm_function) @shared_sign_extension(%byte: reg<wasm.i32>) -> (reg<wasm.i32>, reg<wasm.f64>) asm {
+  %integer = i32.extend8_s %byte
+  %real = f64.convert_i32_s %integer
+  return %integer, %real
 }
 
 // ====
