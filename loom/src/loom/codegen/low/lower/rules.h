@@ -100,7 +100,7 @@ enum loom_low_lower_value_ref_kind_e {
   LOOM_LOW_LOWER_VALUE_REF_TEMPORARY = 3,
   // Dynamic source-memory term at |index|.
   LOOM_LOW_LOWER_VALUE_REF_SOURCE_MEMORY_DYNAMIC_TERM = 4,
-  // Dynamic byte offset materialized from all selected source-memory terms.
+  // Complete byte offset minus the selected instruction's displacement.
   LOOM_LOW_LOWER_VALUE_REF_SOURCE_MEMORY_DYNAMIC_BYTE_OFFSET = 5,
   // Complete target address materialized from one source-memory plan.
   LOOM_LOW_LOWER_VALUE_REF_SOURCE_MEMORY_ADDRESS = 6,
@@ -749,7 +749,10 @@ typedef struct loom_low_lower_source_memory_t {
   // Required number of dynamic view-base terms, or ANY if unconstrained.
   uint8_t dynamic_view_base_term_count;
   // Required provenance for each dynamic address term.
-  uint8_t dynamic_index_source;
+  uint8_t dynamic_index_source : 3;
+  // Signed byte displacement width when this recipe can share a base with
+  // nearby accesses. Zero leaves the static bias intact.
+  uint8_t shared_displacement_bit_count : 5;
   // Register width of the complete byte displacement, or zero if unconstrained.
   // Forms narrower than the target's address carriers require a range proof;
   // complete carriers permit native arithmetic overflow.
@@ -1478,6 +1481,8 @@ typedef struct loom_low_lower_rule_set_t {
       source_memory_byte_offset_materializers;
   // Number of rows in source_memory_byte_offset_materializers.
   uint8_t source_memory_byte_offset_materializer_count;
+  // A memory recipe can fold displacements from neighboring affine accesses.
+  bool uses_shared_displacements;
   // Interned complete-address materializers referenced by source memories.
   const loom_low_lower_source_memory_address_materializer_t*
       source_memory_address_materializers;

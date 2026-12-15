@@ -255,21 +255,16 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @selected_under_al
   %source_offset = sel.nez %first_origin, %second_origin, %29
   %31 = copy %write_first : reg<aie2p.er> -> reg<aie2p.mr27_select>
   %destination_offset = sel.nez %first_origin, %second_origin, %31
-  %33 = mov.address-index %source_offset
-  %34 = lda.i32.index %storage, %33
-  %35 = add.address-index.immediate %source_offset, 4
-  %36 = lda.i32.index %storage, %35
-  %37 = add.address-index.immediate %source_offset, 8
-  %38 = lda.i32.index %storage, %37
-  %39 = add.address-index.immediate %source_offset, 12
-  %40 = lda.i32.index %storage, %39
-  %41 = mov.address-index %destination_offset
-  st.i32.index %34, %storage, %41
-  %42 = add.address-index.immediate %destination_offset, 4
-  st.i32.index %36, %storage, %42
-  %43 = add.address-index.immediate %destination_offset, 8
-  st.i32.index %38, %storage, %43
-  %44 = add.address-index.immediate %destination_offset, 12
-  st.i32.index %40, %storage, %44
+  %33 = mov.address-to-scalar %storage
+  %34 = add.pointer %33, %source_offset
+  %35 = lda %34, 0
+  %38 = lda %34, 4
+  %41 = lda %34, 8
+  %44 = lda %34, 12
+  %46 = add.pointer %33, %destination_offset
+  st %35, %46, 0
+  st %38, %46, 4
+  st %41, %46, 8
+  st %44, %46, 12
   return
 }

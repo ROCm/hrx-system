@@ -317,6 +317,10 @@ typedef struct loom_low_source_memory_access_plan_t {
       dynamic_realizations[LOOM_LOW_SOURCE_MEMORY_DYNAMIC_REALIZATION_CAPACITY];
   // Number of populated dynamic realization entries.
   uint8_t dynamic_realization_count;
+  // Smallest observed aligned window (log2 bytes) containing this access
+  // and two other displacements on the same dynamic origin, or zero if none.
+  // A cost hint for materialization only. Memory effects remain canonical.
+  uint8_t minimum_shared_displacement_bits;
   // Shared lowering's selected cross-access source realization. This only
   // changes materialization; canonical terms and correlated bounds stay intact.
   loom_low_source_memory_dynamic_component_t retained_component;

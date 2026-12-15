@@ -53,3 +53,65 @@ check.scenario @gaps {
   }
   check.return
 }
+
+// Exchange two groups of three X registers in place. The middle of each
+// row crosses a 1 KiB addressing window. Every overwritten word belongs
+// to the other group, and the unused portions of each row stay live.
+kernel.def @exchange() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%buffer: buffer) {
+  %storage = buffer.assume.alignment %buffer {minimum_alignment = 64} : buffer
+  %origin = index.constant 0 : offset
+  %rows = buffer.view %storage[%origin] : buffer -> view<3x512xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 3 : index
+  %step = index.constant 1 : index
+  scf.for %row = [%begin to %end step %step] {
+    %a = vector.load %rows[%row, 208] : view<3x512xi32> -> vector<16xi32>
+    %b = vector.load %rows[%row, 224] : view<3x512xi32> -> vector<16xi32>
+    %c = vector.load %rows[%row, 240] : view<3x512xi32> -> vector<16xi32>
+    %d = vector.load %rows[%row, 256] : view<3x512xi32> -> vector<16xi32>
+    %e = vector.load %rows[%row, 272] : view<3x512xi32> -> vector<16xi32>
+    %f = vector.load %rows[%row, 288] : view<3x512xi32> -> vector<16xi32>
+    vector.store %d, %rows[%row, 208] : vector<16xi32>, view<3x512xi32>
+    vector.store %e, %rows[%row, 224] : vector<16xi32>, view<3x512xi32>
+    vector.store %f, %rows[%row, 240] : vector<16xi32>, view<3x512xi32>
+    vector.store %a, %rows[%row, 256] : vector<16xi32>, view<3x512xi32>
+    vector.store %b, %rows[%row, 272] : vector<16xi32>, view<3x512xi32>
+    vector.store %c, %rows[%row, 288] : vector<16xi32>, view<3x512xi32>
+  }
+  kernel.return
+}
+
+func.def @exchange_words(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %rows = buffer.view %storage[%origin] : buffer -> view<3x512xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 3 : index
+  %step = index.constant 1 : index
+  %middle = index.constant 256 : index
+  %count = index.constant 48 : index
+  %start = index.sub %middle, %count : index
+  scf.for %row = [%begin to %end step %step] {
+    scf.for %i = [%start to %middle step %step] {
+      %j = index.add %i, %count : index
+      %left = view.load %rows[%row, %i] : view<3x512xi32> -> i32
+      %right = view.load %rows[%row, %j] : view<3x512xi32> -> i32
+      view.store %right, %rows[%row, %i] : i32, view<3x512xi32>
+      view.store %left, %rows[%row, %j] : i32, view<3x512xi32>
+    }
+  }
+  func.return
+}
+
+check.scenario @adjacent_windows {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %data = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<1536xi32>
+    check.compare<@exchange, @exchange_words>(%data) : (tensor<1536xi32>) -> () {
+      check.expect.bitwise actual(%data) expected(%data) : tensor<1536xi32>
+    }
+  }
+  check.return
+}

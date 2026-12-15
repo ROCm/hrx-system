@@ -173,6 +173,17 @@ def _address_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
     """Selects modifier setup and native post-increment pointer updates."""
 
     result = list(_dimension_descriptor_specs())
+    result.append(
+        _DescriptorSpec(
+            "ADD_NC_mv_add_rr",
+            f"{_TARGET_KEY}.address.pointer.add",
+            "address.pointer.add.i20",
+            storage_overrides=(("dst", "eP"),),
+            asm_mnemonic="add.pointer",
+            flags=(DescriptorFlag.SAFE_TO_SPECULATE,),
+            rematerializable=True,
+        )
+    )
     for form, addressing, mnemonic in (
         ("ADD_NC_mv_add_rr", "register", "add.address-index"),
         ("ADD_NC_mv_add_ri", "immediate", "add.address-index.immediate"),

@@ -101,6 +101,38 @@ def test_view_base_reuse_preserves_one_decomposition_across_memory_emits():
         replace(rule, emit=(unrelated, emit)).validate(TEST_LOW_CORE_DESCRIPTOR_SET)
 
 
+def test_shared_displacement_requires_one_dynamic_offset_split():
+    emit = _validate(())
+    memory = replace(
+        emit.source_memory,
+        static_byte_offset_minimum=-512,
+        static_byte_offset_maximum=448,
+        shared_displacement_bit_count=10,
+        byte_offset_bit_count=32,
+    )
+    with pytest.raises(ValueError, match="must fit its address recipe"):
+        replace(memory, static_byte_offset_maximum=512)
+    with pytest.raises(ValueError, match="requires dynamic byte terms"):
+        replace(memory, dynamic_term_count_minimum=0)
+    complete = _validate((), index_ref=ValueRef.source_memory_byte_offset())
+    rule = DescriptorRule(
+        source_op=vector.vector_load,
+        descriptor=emit.descriptor,
+        emit=(replace(complete, source_memory=memory),),
+    )
+    with pytest.raises(ValueError, match="requires a dynamic byte offset"):
+        rule.validate(TEST_LOW_CORE_DESCRIPTOR_SET)
+    other = replace(
+        emit,
+        results={"dst": ValueRef.temporary("other")},
+        result_types={"dst": Vector("i32", lanes=4)},
+    )
+    with pytest.raises(ValueError, match="must agree on displacement width"):
+        replace(rule, emit=(other, replace(emit, source_memory=memory))).validate(
+            TEST_LOW_CORE_DESCRIPTOR_SET
+        )
+
+
 def test_complete_byte_offset_validates_fused_arithmetic_descriptors():
     multiply_add = replace(
         TEST_LOW_ADD_I32_DESCRIPTOR,

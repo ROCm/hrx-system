@@ -34,30 +34,30 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @identity_permutat
   %54 = lt %row, %end
   low.cond_br %54, ^_bb2, ^_bb3 : reg<aie2p.er>
 ^_bb2:
-  %55 = mov.i32 4
-  %56 = lshl %row, %55
-  %57 = mov.address-index %56
-  %58 = lda.i32.index %source, %57
-  %59 = add.address-index.immediate %56, 4
-  %60 = lda.i32.index %source, %59
-  %61 = add.address-index.immediate %56, 8
-  %62 = lda.i32.index %source, %61
-  %63 = add.address-index.immediate %56, 12
-  %64 = lda.i32.index %source, %63
-  %65 = vbcst.32 %64
-  %66 = vpush.lo.32 %62, %65
-  %67 = vpush.lo.32 %60, %66
-  %result = vpush.lo.32 %58, %67
-  %69 = vextract.32.imm %result, 0
-  %70 = vextract.32.imm %result, 1
-  %71 = vextract.32.imm %result, 2
-  %72 = vextract.32.imm %result, 3
-  st.i32.index %69, %destination, %57
-  st.i32.index %70, %destination, %59
-  st.i32.index %71, %destination, %61
-  st.i32.index %72, %destination, %63
-  %77 = add.nc %row, %step
-  low.br ^_bb1(%77: reg<aie2p.er>)
+  %55 = mov.address-to-scalar %source
+  %56 = mov.i32 4
+  %57 = lshl %row, %56
+  %58 = add.pointer %55, %57
+  %59 = lda %58, 0
+  %62 = lda %58, 4
+  %65 = lda %58, 8
+  %68 = lda %58, 12
+  %69 = vbcst.32 %68
+  %70 = vpush.lo.32 %65, %69
+  %71 = vpush.lo.32 %62, %70
+  %result = vpush.lo.32 %59, %71
+  %73 = vextract.32.imm %result, 0
+  %74 = vextract.32.imm %result, 1
+  %75 = vextract.32.imm %result, 2
+  %76 = vextract.32.imm %result, 3
+  %77 = mov.address-to-scalar %destination
+  %78 = add.pointer %77, %57
+  st %73, %78, 0
+  st %74, %78, 4
+  st %75, %78, 8
+  st %76, %78, 12
+  %85 = add.nc %row, %step
+  low.br ^_bb1(%85: reg<aie2p.er>)
 ^_bb3:
   return
 }

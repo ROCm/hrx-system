@@ -570,7 +570,7 @@ loom_low_lower_rule_source_memory_select_materialized_term(
   return term;
 }
 
-iree_status_t loom_low_lower_rule_materialize_source_memory_byte_offset(
+static iree_status_t loom_low_lower_rule_materialize_source_memory_terms(
     loom_low_lower_context_t* context,
     const loom_low_lower_rule_set_t* rule_set, const loom_op_t* source_op,
     const loom_low_lower_source_memory_t* source_memory,
@@ -660,22 +660,31 @@ iree_status_t loom_low_lower_rule_materialize_source_memory_byte_offset(
   return iree_ok_status();
 }
 
-iree_status_t
-loom_low_lower_rule_materialize_source_memory_complete_byte_offset(
+iree_status_t loom_low_lower_rule_materialize_source_memory_byte_offset(
     loom_low_lower_context_t* context,
     const loom_low_lower_rule_set_t* rule_set, const loom_op_t* source_op,
     const loom_low_lower_source_memory_t* source_memory,
     const loom_low_source_memory_access_plan_t* source_memory_access,
+    bool complete,
     const loom_low_lower_source_memory_term_replacement_t* replacement,
     loom_value_id_t* out_value_id) {
   *out_value_id = LOOM_VALUE_ID_INVALID;
   IREE_ASSERT(source_memory_access != NULL);
+  if (!complete && !source_memory->shared_displacement_bit_count) {
+    return loom_low_lower_rule_materialize_source_memory_terms(
+        context, rule_set, source_op, source_memory, source_memory_access,
+        replacement, out_value_id);
+  }
   const loom_low_lower_source_memory_byte_offset_materializer_t* materializer =
       loom_low_lower_rule_set_source_memory_byte_offset_materializer(
           rule_set, source_memory);
-  const int64_t static_byte_offset =
-      loom_low_lower_rule_source_memory_static_byte_offset(
+  int64_t static_byte_offset =
+      loom_low_lower_rule_source_memory_residual_byte_offset(
           source_memory, source_memory_access);
+  if (!complete) {
+    static_byte_offset -= loom_low_lower_rule_source_memory_static_byte_offset(
+        source_memory, source_memory_access);
+  }
   if (source_memory_access->dynamic_term_count == 0) {
     return loom_low_lower_rule_source_memory_emit_static_bias(
         context, rule_set, materializer, static_byte_offset,
@@ -710,10 +719,9 @@ loom_low_lower_rule_materialize_source_memory_complete_byte_offset(
   }
 
   loom_value_id_t dynamic_byte_offset = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(
-      loom_low_lower_rule_materialize_source_memory_byte_offset(
-          context, rule_set, source_op, source_memory, source_memory_access,
-          replacement, &dynamic_byte_offset));
+  IREE_RETURN_IF_ERROR(loom_low_lower_rule_materialize_source_memory_terms(
+      context, rule_set, source_op, source_memory, source_memory_access,
+      replacement, &dynamic_byte_offset));
   if (static_byte_offset == 0) {
     *out_value_id = dynamic_byte_offset;
     return iree_ok_status();
@@ -742,9 +750,9 @@ iree_status_t loom_low_lower_materialize_source_memory_complete_byte_offset(
       .byte_offset_materializer_ordinal = (uint8_t)(materializer_index + 1),
       .flags = LOOM_LOW_LOWER_SOURCE_MEMORY_FLAG_REUSE_VIEW_BASE,
   };
-  return loom_low_lower_rule_materialize_source_memory_complete_byte_offset(
+  return loom_low_lower_rule_materialize_source_memory_byte_offset(
       context, rule_set, source_op, &source_memory, access,
-      /*replacement=*/NULL, out_value_id);
+      /*complete=*/true, /*replacement=*/NULL, out_value_id);
 }
 
 static iree_status_t

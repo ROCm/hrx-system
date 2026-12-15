@@ -34,9 +34,8 @@ static inline bool loom_low_lower_rule_source_memory_reuses_view_base(
          access->dynamic_view_base_value_id != LOOM_VALUE_ID_INVALID;
 }
 
-// Returns the displacement consumed by the selected recipe. The canonical
-// static offset remains unchanged for address facts and memory effects.
-static inline int64_t loom_low_lower_rule_source_memory_static_byte_offset(
+// Returns the static contribution outside the selected SSA view base.
+static inline int64_t loom_low_lower_rule_source_memory_residual_byte_offset(
     const loom_low_lower_source_memory_t* source_memory,
     const loom_low_source_memory_access_plan_t* access) {
   return access->static_byte_offset -
@@ -44,6 +43,28 @@ static inline int64_t loom_low_lower_rule_source_memory_static_byte_offset(
                                                              access)
               ? access->dynamic_view_base_value_static_byte_offset
               : 0);
+}
+
+// Keep a group that fits around zero free of a base adjustment. Otherwise
+// center the base in an aligned window so the instruction uses its whole
+// signed range. Memory effects and range proofs use the canonical offset.
+static inline int64_t loom_low_lower_rule_source_memory_static_byte_offset(
+    const loom_low_lower_source_memory_t* source_memory,
+    const loom_low_source_memory_access_plan_t* access) {
+  const int64_t residual =
+      loom_low_lower_rule_source_memory_residual_byte_offset(source_memory,
+                                                             access);
+  if (!source_memory->shared_displacement_bit_count) {
+    return residual;
+  }
+  const int64_t window = INT64_C(1)
+                         << source_memory->shared_displacement_bit_count;
+  if (residual >= -window / 2 && residual < window / 2 &&
+      access->minimum_shared_displacement_bits <
+          source_memory->shared_displacement_bit_count) {
+    return residual;
+  }
+  return (residual & (window - 1)) - window / 2;
 }
 
 typedef struct loom_low_lower_rule_source_memory_state_t {
@@ -150,15 +171,15 @@ iree_status_t loom_low_lower_rule_materialize_source_memory_term_stride(
     const loom_low_source_memory_dynamic_term_t* term, loom_type_t offset_type,
     loom_value_id_t* out_value_id);
 
-// Materializes the recipe's dynamic byte offset in its declared carrier. When
-// reusing a complete view base this includes its embedded static contribution;
-// static_byte_offset above returns the matching residual displacement. Wider
-// source terms are projected before arithmetic; matching owns the range proof.
+// Materializes the byte offset in the declared carrier. Unless |complete|,
+// the selected instruction's static displacement is excluded. This preserves
+// both the bias of a retained view base and any shared window adjustment.
 iree_status_t loom_low_lower_rule_materialize_source_memory_byte_offset(
     loom_low_lower_context_t* context,
     const loom_low_lower_rule_set_t* rule_set, const loom_op_t* source_op,
     const loom_low_lower_source_memory_t* source_memory,
     const loom_low_source_memory_access_plan_t* source_memory_access,
+    bool complete,
     const loom_low_lower_source_memory_term_replacement_t* replacement,
     loom_value_id_t* out_value_id);
 
@@ -179,17 +200,6 @@ iree_status_t loom_low_lower_rule_source_memory_emit_resolved_op(
     loom_value_id_t* operands, uint16_t operand_count,
     uint16_t consumable_operand_mask, loom_type_t result_type,
     loom_named_attr_slice_t attributes, loom_location_id_t location,
-    loom_value_id_t* out_value_id);
-
-// Materializes the complete byte offset, including the static bias selected by
-// the source-memory plan, in the descriptor-declared carrier.
-iree_status_t
-loom_low_lower_rule_materialize_source_memory_complete_byte_offset(
-    loom_low_lower_context_t* context,
-    const loom_low_lower_rule_set_t* rule_set, const loom_op_t* source_op,
-    const loom_low_lower_source_memory_t* source_memory,
-    const loom_low_source_memory_access_plan_t* source_memory_access,
-    const loom_low_lower_source_memory_term_replacement_t* replacement,
     loom_value_id_t* out_value_id);
 
 // Materializes the complete target address using its planned semantic

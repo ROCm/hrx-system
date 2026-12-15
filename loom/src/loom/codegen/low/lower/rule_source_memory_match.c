@@ -528,6 +528,23 @@ loom_low_lower_rule_source_memory_rejection_reason(
       access->minimum_alignment < source_memory->minimum_alignment) {
     return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_MINIMUM_ALIGNMENT;
   }
+  if (source_memory->shared_displacement_bit_count) {
+    if (!access->minimum_shared_displacement_bits ||
+        access->minimum_shared_displacement_bits >
+            source_memory->shared_displacement_bit_count) {
+      return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_STATIC_OFFSET;
+    }
+    // The center of an aligned window fits the same signed carrier as
+    // its members. Complete-address range checks still apply independently.
+    const int64_t residual =
+        loom_low_lower_rule_source_memory_residual_byte_offset(source_memory,
+                                                               access);
+    const int64_t maximum =
+        (int64_t)(INT64_MAX >> (64 - source_memory->byte_offset_bit_count));
+    if (residual < -maximum - 1 || residual > maximum) {
+      return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_BYTE_OFFSET_WIDTH;
+    }
+  }
   const int64_t static_byte_offset =
       loom_low_lower_rule_source_memory_static_byte_offset(source_memory,
                                                            access);
