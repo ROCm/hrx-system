@@ -15,9 +15,9 @@
 extern "C" {
 #endif  // __cplusplus
 
-// Parses the numeric architecture from a gfx target identifier. Feature
-// suffixes beginning with ':' are accepted. Returns false without modifying
-// |out_architecture| when the identifier is malformed or out of range.
+// Parses the numeric architecture from an exact gfx target identifier.
+// Returns false without modifying |out_architecture| when the identifier is
+// malformed or out of range.
 bool iree_hip_parse_gcn_arch_name(const char* name, int* out_architecture);
 
 // Writes a physical device's UUID in HIP's 16-byte representation. AMD stores

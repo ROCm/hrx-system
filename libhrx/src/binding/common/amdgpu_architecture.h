@@ -24,7 +24,8 @@ typedef struct iree_hal_streaming_amdgpu_architecture_t {
   uint32_t stepping;
 } iree_hal_streaming_amdgpu_architecture_t;
 
-// Decodes an exact target such as `gfx942` or `gfx90a:xnack+`.
+// Decodes the numeric IP of an exact target such as `gfx90a:xnack+` or
+// `gfx1250-strict`. Executable selection requires the full target identifier.
 //
 // Feature suffixes use AMDHSA target-ID syntax. The output is left unchanged
 // when |value| is malformed or names an unsupported target-ID feature.

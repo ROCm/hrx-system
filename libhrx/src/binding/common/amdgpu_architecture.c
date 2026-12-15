@@ -72,9 +72,7 @@ bool iree_hal_streaming_parse_amdgpu_architecture(
   }
 
   const char* processor = value + 3;
-  const char* suffix = strchr(processor, ':');
-  const size_t processor_length =
-      suffix ? (size_t)(suffix - processor) : strlen(processor);
+  const size_t processor_length = strcspn(processor, "-:");
   iree_hal_streaming_amdgpu_architecture_t architecture = {0};
   uint32_t major_digit = 0;
   if (processor_length == 3 &&
@@ -95,7 +93,12 @@ bool iree_hal_streaming_parse_amdgpu_architecture(
   } else {
     return false;
   }
-  if (suffix && !iree_hal_streaming_validate_target_features(suffix)) {
+  // The strict variant has the same numeric IP as its base processor.
+  const char* suffix = processor + processor_length;
+  if (strncmp(suffix, "-strict", strlen("-strict")) == 0) {
+    suffix += strlen("-strict");
+  }
+  if (!iree_hal_streaming_validate_target_features(suffix)) {
     return false;
   }
 

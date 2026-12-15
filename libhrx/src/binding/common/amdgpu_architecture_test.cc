@@ -29,13 +29,33 @@ TEST(AmdgpuArchitectureTest, DecodesNumericAndAlphabeticSteppings) {
   EXPECT_EQ(11u, architecture.major);
   EXPECT_EQ(0u, architecture.minor);
   EXPECT_EQ(0u, architecture.stepping);
+
+  EXPECT_TRUE(iree_hal_streaming_parse_amdgpu_architecture("gfx1250-strict",
+                                                           &architecture));
+  EXPECT_EQ(12u, architecture.major);
+  EXPECT_EQ(5u, architecture.minor);
+  EXPECT_EQ(0u, architecture.stepping);
 }
 
 TEST(AmdgpuArchitectureTest, RejectsMalformedTargetsWithoutChangingOutput) {
   const char* values[] = {
-      "",         "gfx",           "gfx90",          "gfx99000",
-      "gfx9a0",   "gfx90z",        "gfx942:",        "gfx942:xnack",
-      "gfx942:+", "gfx942:other+", "gfx942:xnack+x", "gfx942::xnack+",
+      "",
+      "gfx",
+      "gfx90",
+      "gfx99000",
+      "gfx9a0",
+      "gfx90z",
+      "gfx942:",
+      "gfx942:xnack",
+      "gfx942:+",
+      "gfx942:other+",
+      "gfx942:xnack+x",
+      "gfx942::xnack+",
+      "gfx12-5-generic",
+      "gfx1250-other",
+      "gfx1250-strict-strict",
+      "gfx1250-stricter",
+      "gfx1250-strict:xnack",
   };
   for (const char* value : values) {
     SCOPED_TRACE(value);

@@ -23,6 +23,8 @@ TEST(HipDevicePropertiesTest, ParsesThreeAndFourDigitTargets) {
   EXPECT_EQ(1100, architecture);
   EXPECT_TRUE(iree_hip_parse_gcn_arch_name("gfx90a:xnack+", &architecture));
   EXPECT_EQ(910, architecture);
+  EXPECT_TRUE(iree_hip_parse_gcn_arch_name("gfx1250-strict", &architecture));
+  EXPECT_EQ(1250, architecture);
 }
 
 TEST(HipDevicePropertiesTest, RejectsMalformedAndOutOfRangeTargets) {
