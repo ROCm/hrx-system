@@ -59,8 +59,10 @@ python dev.py cmake fix
 `fix` applies staged hygiene repairs and stages files owned by those fixers.
 Loom artifact maintenance updates only families whose owned outputs
 were selected; the read-only retry detects source changes that require an
-explicit regeneration. `precommit` checks the current local change set, with
-autofix enabled for staged and explicit-path test-bearing runs. `presubmit` is
+explicit regeneration. `precommit` checks the current local change set (staged,
+unstaged, and untracked files), with autofix enabled for staged and
+explicit-path test-bearing runs. Pass `--base <git-ref>` to check the branch
+diff from the merge base through `HEAD` plus local changes. `presubmit` is
 non-mutating and runs the full-tree CI-shaped profile.
 
 Whole-file tools cannot faithfully consume a candidate file that also contains
@@ -428,3 +430,22 @@ This keeps root policy focused on repository-wide hygiene while preserving
 project ownership of cheap invariant checks, tests, expensive checks, and
 future project-specific static analysis. `--no-project-tests` suppresses only
 the project test phase; project hygiene still runs in CI.
+
+## Verification
+
+Core developer-tool tests:
+
+```bash
+bazel test --config=presubmit //build_tools/bazel:configure_test //build_tools/devtools:cli_test //build_tools/devtools:command_plan_test //build_tools/devtools:setup_test
+```
+
+Smoke test for the command router and checked-in wrappers:
+
+```bash
+python build_tools/devtools/cli_smoke_test.py
+```
+
+The smoke test runs one direct command, one checked-in wrapper per build-system
+lane, and one CI command against the live repository. All commands are dry runs,
+and the harness verifies that repository and ignored local configuration state
+remain unchanged.

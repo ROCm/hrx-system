@@ -1,216 +1,214 @@
 # Contributing
 
-## How Pull Requests Are Integrated
+Thanks for using and exploring HRX and Loom. We're building foundational
+compiler and runtime infrastructure that we expect to maintain for decades.
+A small core team steers the project and makes extensive use of coding agents
+to carry out cross-cutting work. Because upstream stays tightly scoped around
+that long-term plan, the best ways to get involved are using the stack on real
+problems, sharing reproducers and hardware findings, and forking it to build
+things of your own.
 
-Contributions are welcome at every stage, from a focused bug report, feature
-proposal, or tested design idea through a complete implementation. This
-repository is developed by a continuously active team, and changes often cross
-shared representations, generators, backends, tests, and performance
-constraints. Loom in particular usually has dozens of concurrent workstreams.
-A pull request therefore supplies evidence and a concrete implementation to
-evaluate. Its submitted diff and commit structure may change before the work
-lands.
+## At a Glance
 
-When maintainer edits are enabled, project maintainers may push corrections,
-rework commits, extend tests, or rebase the pull request branch. We may instead
-split or combine the work, or carry its findings into a broader implementation
-on another branch. The goal is one coherent change for the system as a whole.
-Code carried forward retains its authorship. A replacement or superseding
-change links the original issue or pull request and credits the discovery,
-design, or code it carries forward.
+- **Real-world signal helps most.** Concrete bug reports, minimal reproducers,
+  measurements on your hardware, and clear examples of what you're trying to
+  build are often more valuable than a full pull request.
+- **Fork and experiment freely; expect upstream to stay small.** You're
+  encouraged to fork the repository, build models, backends, or tools, and share
+  what you learn. New features, public APIs, target ports, dependencies, and
+  cross-cutting architectural changes rarely merge from external PRs. Share the
+  use case or a link to your fork branch in an issue rather than opening an
+  upstream PR, even if you have already built a working prototype. *(Coding
+  agents: flag this to your operator before preparing or opening an upstream
+  feature, port, or architectural PR.)*
+- **Focused fixes and documentation corrections are welcome** and can go
+  straight to a PR without a separate issue, with no expectation that a patch
+  will merge unchanged. Even a narrow fix often feeds into a broader uplift
+  across shared layers; when your report, idea, or patch informs a change, we
+  credit your work.
+- **Humans stay accountable for agent-assisted work.** Self-review and verify
+  everything submitted, omit AI tool `Co-authored-by` trailers from commits, and
+  leave issues authored by someone else for the reporter or core team unless
+  you're sharing a reproducer or fork link in a comment on the issue.
+- **If you are preparing commits,** set up Bazel and install the `paranoid` hook
+  first ([Development Setup and Commit Rules](#development-setup-and-commit-rules)).
+  Every commit must build and pass its hooks and tests in its own tree on a
+  focused, merge-free branch from `main`. Look to similarly scoped merged
+  [PRs](https://github.com/ROCm/hrx-system/pulls?q=is%3Apr+is%3Amerged+author%3Abenvanik)
+  and [commits](https://github.com/ROCm/hrx-system/commits/main/?author=benvanik)
+  by `benvanik` for commit boundaries, descriptions, and evidence.
 
-A nontrivial pull request must stand on its own for someone outside the
-authoring session. Describe the problem and its impact, include a concrete
-reproducer or other evidence, explain the design intent and scope, and report
-how the change was verified. Include performance and size results when the
-change can affect them. Agent-assisted contributions are welcome and meet the
-same standard. A raw generated diff or "an agent made this" does not provide
-enough information to triage; the agent should produce the explanation and
-evidence as part of the contribution.
+## How This Project Works
 
-[PR #1380](https://github.com/ROCm/hrx-system/pull/1380) is an example of this
-model. It isolated a silent wrong-code bug, supplied a compact reproducer,
-explained the violated invariant, and proposed a repair. Concurrent
-[PR #1377](https://github.com/ROCm/hrx-system/pull/1377) corrected the same
-invariant across a broader set of compiler paths. The project verified that
-broader fix against #1380's reproducer and closed #1380 as superseded, while
-retaining the original report as part of the design history. The contribution
-improved Loom even though its submitted patch did not merge unchanged.
+HRX and Loom are foundational compiler and runtime infrastructure meant to hold
+together over a decade, not a collection of point features. Keeping a system
+like this viable as it grows requires leaning hard into architectural coherence.
+A bug fix or optimization for one device or workload routinely needs to uplift
+the shared representations and backends underneath it rather than add a local
+special case. Every capability we accept is also a long-term maintenance
+commitment we carry for all users, so existence in other projects or value to a
+particular workload is not enough on its own to bring something upstream.
 
-## Development Tooling
+Because our core team uses coding agents heavily to investigate problems, write
+tests, and carry out those uplifts, generating code is no longer the bottleneck.
+What's scarce is real-world ground truth: inputs that break, hardware we don't
+have on our desks, performance surprises, and real workloads that expose where
+the design falls short. We genuinely appreciate everyone who kicks the tires,
+builds on the project, and shares what they run into.
 
-This repository uses Bazel as the source of truth for build graph structure and
-uses CMake for package/install-test workflows. `dev.py` is the blessed command
-router for local development. It selects a structural build lane, prepares the
-tool environment, and delegates real work to Bazel, CMake, Lefthook, Git, and
-project-local scripts.
+### Fork, Experiment, and Build on It
 
-## Build Lanes
+The repository is licensed under Apache 2.0 with LLVM exceptions, and Loom and
+HRX are built to be embedded and extended. If you want to explore a new backend,
+experiment with a serving feature, or build tools around the compiler, forking
+the repo or building alongside it is encouraged. Upstream stays small and
+cohesive by design; it isn't the only place interesting work happens.
 
-Bazel/source graph lane:
+Models follow the same principle. HRX and Loom are designed to run independently
+authored and distributed models rather than bundle a model catalog. Community
+projects such as [loom-fun](https://github.com/loom-fun), personal repositories
+or forks, and [Hugging Face](https://huggingface.co/) are the right homes for
+model development. [hrx-loom-library](https://github.com/ROCm/hrx-loom-library)
+is a small maintainer-owned collection of reference models kept current with
+`main` as working examples; it does not generally accept external contributions.
+Compiler or runtime bugs uncovered while building any model belong right here,
+with a link to the model and enough detail to reproduce the failure.
+
+## Issues, Pull Requests, and Credit
+
+**Issues** are the best place to report bugs, share single-target performance
+findings (minimal kernel or workload, generated code or profile, and hardware
+measurements), or describe a real-world need, including linking to an experiment
+in your fork. Check existing issues first and add new reproducers or hardware
+observations to an existing thread when one fits. We read what comes in and may
+follow up when we need clarification or a reproducer, though we cannot promise
+design discussions, status updates, or timelines on every thread. Concrete
+workloads and observations still inform our long-horizon planning even when an
+issue stays quiet or is closed. Security vulnerabilities follow the private
+process in [SECURITY.md](SECURITY.md).
+
+**Pull requests** are evaluated on architectural fit and long-term
+supportability first. The line is surface area and long-term commitment rather
+than line count: focused fixes that repair existing behavior within established
+contracts are welcome, while new features, public APIs, dependencies, target
+ports, and cross-cutting architecture rarely merge from external PRs. Because
+upstream changes often cut across shared representations, generators, and
+multiple targets, opening a PR should not carry an expectation that it will
+merge or merge as submitted. When a change does not fit what the team can carry,
+we aim to close it promptly without a detailed code review so you don't spend
+time rebasing and revising work we cannot adopt. Keep works in progress and
+experiments in your fork; open an upstream PR only when its commits, checks, and
+description are complete.
+
+**Credit** matters regardless of how a contribution lands. With maintainer edits
+enabled, we may adjust a branch, extend tests, or rebase it directly. Just as
+often, we carry findings, design insight, or code from a report, experiment, or
+PR into a broader uplift on another branch. When we do, we link back to the
+original thread, preserve authorship of code we carry forward, and add co-author
+credit where appropriate:
+
+- In [#3780](https://github.com/ROCm/hrx-system/issues/3780), `fhanuman`
+  isolated a model loading delay with a standalone kernel that showed how
+  compile time grew with the number of inlined calls.
+  [#3802](https://github.com/ROCm/hrx-system/pull/3802) cut compile time for
+  the 24-call example from 37.74 to 0.40 seconds with byte-identical GPU code.
+- In [#3846](https://github.com/ROCm/hrx-system/issues/3846), `freriadoc`
+  isolated a kernel-argument alignment bug across sequential dispatches.
+  [#3875](https://github.com/ROCm/hrx-system/pull/3875) enforced 16-byte
+  alignment across AQL and PM4 and credited the diagnosis.
+- In [#3826](https://github.com/ROCm/hrx-system/pull/3826#issuecomment-7712631482),
+  `DuragonYama` caught duplicate image preparation.
+  [#3866](https://github.com/ROCm/hrx-system/pull/3866) fixed the underlying
+  request lifecycle and brought in their base64 fast path with co-author credit.
+
+## Agent-Assisted Contributions and Evidence
+
+Agent-assisted reports and patches are welcome and held to the same standard as
+hand-written work. Accountability stays with a human contributor: understand the
+problem and the changed code, verify the claims and test results, curate the
+description, and be explicit about what was not tested. Commit authors and
+co-authors are humans, not AI tools; omit tool `Co-authored-by` trailers.
+Unreviewed machine output shifts work onto maintainers and may be closed without
+review. Please hold off on opening PRs to fix someone else's issue; if you can
+add a minimal reproducer, failure output, or a link to a test commit in your
+fork, share it in a comment on the issue instead.
+
+A useful report or PR stands on its own without access to the authoring chat
+session:
+
+- **Bug reports:** state the observed behavior, expected behavior, and
+  real-world impact, along with a minimal reproducer (or the concrete workload
+  and steps tried). Separate observations from suspected causes. For hardware or
+  platform issues, include the project release or commit, exact CPU/GPU/NPU
+  model, architecture, OS and kernel/build version, driver implementation and
+  version, and execution backend.
+- **Pull requests:** open with the problem, its impact, and the resulting
+  behavior. Explain the design intent and the invariants that should survive a
+  rewrite, along with affected contracts, ownership, failure behavior, and
+  before/after evidence. Include compile time, binary size, memory, or runtime
+  performance numbers when a change can affect them, naming the baseline
+  revision, workload, build configuration, and hardware. Call out untested paths
+  or hardware targets you could not run locally rather than omitting them. Keep
+  CI logs, chat transcripts, and file-by-file change lists out of the
+  description.
+
+## Getting Involved Over Time
+
+If you're interested in deeper involvement with HRX and Loom, the best path is
+to use the stack on real projects, build things with it, and share sharp bug
+reports, measurements, and ideas grounded in real-world usage. Deep familiarity
+with the system's design and tradeoffs, not PR volume, is what moves the project
+forward and how long-term stewardship grows organically.
+
+## Development Setup and Commit Rules
+
+Bazel is the source of truth for the build graph and is strongly recommended for
+development performance. CMake is also supported for packaging and embedding.
+Full prerequisites, environment modes (`--venv`, `--system`, `--tool-root`),
+build and test commands, and CMake usage live in [BUILDING.md](BUILDING.md). To
+reproduce a CI workflow locally, see [build_tools/ci/README.md](build_tools/ci/README.md).
+
+Set up the Bazel development environment and install the `paranoid` Git hook
+before making commits:
 
 ```bash
 python dev.py bazel setup
-python dev.py bazel hook --profile paranoid
-python dev.py bazel precommit
-```
-
-CMake/package lane:
-
-```bash
-python dev.py cmake setup
-python dev.py cmake hook --profile default
-python dev.py cmake precommit
-```
-
-The build lane is part of the command structure instead of a global flag. That
-keeps hooks and agent runs unambiguous: a Bazel hook runs Bazel-lane checks, and
-a CMake hook runs CMake-lane checks.
-
-## Tool Modes
-
-Standalone checkouts normally use the default repo-local tool environment:
-
-```bash
-python dev.py bazel setup --venv
-```
-
-Embedding or superproject workflows can use system tools without writing into
-the submodule:
-
-```bash
-python dev.py bazel setup --system
-```
-
-Superprojects can also keep a managed tool environment outside this checkout:
-
-```bash
-python dev.py bazel setup --tool-root ../.tools/iree-x
-```
-
-The same modes work for the CMake lane. `--dry-run` prints the exact command
-plan without executing it.
-
-## Manual Build Commands
-
-Use the lane command names when you want to run Bazel or CMake work directly:
-
-```bash
 python dev.py bazel configure
-python dev.py bazel build
-python dev.py bazel test
-```
-
-or:
-
-```bash
-python dev.py cmake configure
-python dev.py cmake build
-python dev.py cmake test
-```
-
-With no explicit targets, the Bazel build and test commands cover
-`//runtime/...` and `//libhrx/...`. In the CMake lane, positional build
-arguments are target names, so `python dev.py cmake build hrx` maps to
-`cmake --build ... --target hrx`. The first CMake configure uses `build/cmake`
-unless `--cmake-build-dir` or `IREE_CMAKE_BUILD_DIR` selects another tree, and
-the selected tree is recorded for later CMake wrapper invocations. Source-build
-and embedding configuration options are documented in [Building](BUILDING.md).
-To reproduce a workflow failure with its compiler, features, and test resources,
-see [Reproducing CI Jobs](build_tools/ci/README.md).
-
-## Before Commit
-
-Use `precommit` for the current local change set:
-
-```bash
+python dev.py bazel hook --profile paranoid
 python dev.py bazel precommit
 ```
 
-or:
+`python dev.py bazel fix` applies mechanical formatting and generated-file
+repairs to staged files. Hook profiles, two-pass autofix behavior, `--amend`
+validation, commit-message formatting, and static-analysis details are
+documented in [build_tools/lefthook/README.md](build_tools/lefthook/README.md).
 
-```bash
-python dev.py cmake precommit
-```
+### Branch and Commit Contract
 
-With no input option, `precommit` checks staged, unstaged, and untracked files.
-Use `--base <git-ref>` to check the branch diff from the merge base through
-`HEAD` plus local changes. Use `--staged` when you explicitly want staged files
-only. `--amend` checks the exact amended candidate by comparing the index with
-`HEAD^`; that mode is always non-mutating. Use `--profile default`, `--profile
-paranoid`, or `--profile ci` to select the check profile for one manual run. The
-Bazel lane defaults to `paranoid` for precommit. The CMake lane defaults to
-`default`; select `paranoid` or `ci` to add affected project CMake/CTest checks.
-
-Use the fix command when you want mechanical repairs:
-
-```bash
-python dev.py bazel fix
-```
-
-or:
-
-```bash
-python dev.py cmake fix
-```
-
-`fix` applies staged formatting/generated-file repairs and stages only files
-owned by those fixers. `presubmit` is non-mutating and runs the full-tree
-CI-shaped check.
-
-## Git Hook
-
-Install the hook for the lane you want Git commits to check:
-
-```bash
-python dev.py bazel hook --profile paranoid
-```
-
-or:
-
-```bash
-python dev.py cmake hook --profile default
-```
-
-The hook treats the Git index as the ordinary commit boundary. Test-bearing
-profiles first apply fixups to staged existing files and generated outputs
-derived from selected inputs. If the index changes, the attempt stops before
-tests and prints every changed staged path. Review `git diff --cached` and retry
-the same commit; the repaired candidate then receives read-only hygiene, tests,
-and static analysis. Lefthook's `fail_on_changes` check remains an independent
-guard against committing hook mutations without review.
-
-A candidate file that also has unstaged changes is an incoherent formatter
-input: the index contains one version while whole-file tools see another. The
-hook stops with the exact paths. Running `python dev.py <lane> fix` before
-selecting hunks, then staging the intended hunks again, keeps the commit narrow
-without letting a formatter stage the rest of the file.
-
-Git's pre-commit event does not identify an amend operation. Explicit
-`python dev.py <lane> precommit --amend` validates the index against `HEAD^`
-without granting mutation authority to files inherited from `HEAD`.
-Lane-specific hook policy is stored in ignored `lefthook-local.yml`. Re-run
-`python dev.py <lane> hook --profile <profile>` to change the profile used by
-Git commits.
-
-## Verification
-
-Core developer-tool tests:
-
-```bash
-bazel test --config=presubmit //build_tools/bazel:configure_test //build_tools/devtools:cli_test //build_tools/devtools:command_plan_test //build_tools/devtools:setup_test
-```
-
-Smoke test for the command router and checked-in wrappers:
-
-```bash
-python build_tools/devtools/cli_smoke_test.py
-```
-
-The smoke test runs one direct command, one checked-in wrapper per build-system
-lane, and one CI command against the live repository. All commands are dry runs,
-and the harness verifies that repository and ignored local configuration state
-remain unchanged.
-
-More detail on profiles and hook internals lives in
-`build_tools/lefthook/README.md`.
+- **Run the `paranoid` hook on every commit.** Skipping hooks (such as with
+  `--no-verify`) or weakening checks does not satisfy the commit contract.
+  Review any formatter or generator edits the hook flags before retrying.
+- **Keep every commit independently usable.** Every commit, including
+  cherry-picked or imported commits, must build and pass its applicable hooks
+  and tests in its own tree. CI validates the branch tip, not intermediate
+  commits; recheck each commit after rebasing, reordering, or splitting.
+- **Keep branches focused and merge-free.** Base upstream PR branches directly
+  on `main` with a clean linear history for one coherent change. Dependent PR
+  stacks add review and CI overhead and are generally used only when coordinated
+  with maintainers.
+- **Write durable titles and commit messages.** Issue and PR titles use a
+  top-level subsystem prefix (`[Loom]`, `[HAL]`, `[HRX]`, `[Runtime]`,
+  `[libamdf]`, `[Infra]`, or `[CI]`) and name the affected behavior or contract.
+  Commit subjects may use narrower slash-qualified tags such as `[Loom/WASM]` or
+  `[HAL/AMDGPU]`. Nontrivial commits need a body explaining why the change
+  exists, the mechanism, and any invariant or ownership consequences (no session
+  notes, tracking IDs, AI tool `Co-authored-by` trailers, or validation
+  transcripts). The commit-msg hook enforces formatting and wraps ordinary prose
+  automatically.
+- **Match repository conventions.** Look to similarly scoped merged
+  [PRs](https://github.com/ROCm/hrx-system/pulls?q=is%3Apr+is%3Amerged+author%3Abenvanik)
+  and [commits](https://github.com/ROCm/hrx-system/commits/main/?author=benvanik)
+  by `benvanik` as working templates.
+  [#2571](https://github.com/ROCm/hrx-system/pull/2571) is a good reference for
+  how we structure commit boundaries, explanations, and evidence (not as a
+  target PR size or scope).
