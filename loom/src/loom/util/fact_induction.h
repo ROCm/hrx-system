@@ -53,6 +53,8 @@ typedef uint8_t loom_value_fact_induction_update_t;
 typedef struct loom_value_fact_induction_t {
   // Header argument, or INVALID for an unrecognized or literal exit guard.
   loom_value_id_t value;
+  // Exact backedge operand for the recognized header argument.
+  loom_value_id_t next_value;
   // Value entering the header from outside the loop.
   loom_value_fact_recurrence_operand_t initial_value;
   // Invariant operand tested by the header guard. Logical-shift recurrences
@@ -68,6 +70,13 @@ typedef struct loom_value_fact_induction_t {
   // Backedge update family governing numeric evaluation.
   loom_value_fact_induction_update_t update;
 } loom_value_fact_induction_t;
+
+// Identifies the outcome of |condition| that precludes another body execution.
+// The condition must test the exact backedge value against the header bound.
+bool loom_value_fact_induction_final_outcome(
+    const loom_value_fact_table_t* table, const loom_module_t* module,
+    const loom_value_fact_induction_t* induction, loom_value_id_t condition,
+    bool* out_truth);
 
 // Returns the current additive delta, interpreting the retained backedge sign.
 // The induction must use the additive update family. Exact deltas retain

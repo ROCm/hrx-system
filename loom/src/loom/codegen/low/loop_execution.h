@@ -31,19 +31,23 @@ enum loom_low_loop_execution_count_kind_e {
 };
 typedef uint8_t loom_low_loop_execution_count_kind_t;
 
-// Producer-proven body execution count for one natural loop.
+// Producer-proven execution facts for one natural loop control.
 typedef struct loom_low_loop_execution_facts_t {
   // Inclusive maximum for BOUNDED, or exact count for EXACT.
   uint64_t trip_count;
   // Precision of |trip_count|. Retained records are BOUNDED or EXACT.
   loom_low_loop_execution_count_kind_t count_kind;
+  // Zero on the header, otherwise the one-based final-trip successor.
+  uint8_t final_successor_plus_one;
+  // Opaque source induction identity pairing a final-trip test with its header.
+  uint32_t source_induction;
 } loom_low_loop_execution_facts_t;
 
 static_assert(sizeof(loom_low_loop_execution_facts_t) == 16,
               "Low loop execution facts must remain compact");
 
 // Compilation-local facts bound to the exact Low control operations produced
-// for source loop headers. Operation identity follows block fusion and motion;
+// for source loop controls. Operation identity follows block fusion and motion;
 // erased controls leave inert records that indexed consumers ignore.
 typedef struct loom_low_loop_execution_map_t loom_low_loop_execution_map_t;
 
@@ -75,9 +79,15 @@ iree_status_t loom_low_loop_execution_index_build(
     const loom_low_loop_execution_map_t* map, const loom_region_t* body,
     iree_arena_allocator_t* arena, loom_low_loop_execution_index_t* out_index);
 
-// Returns facts bound to |header|'s current terminator, or NULL.
+// Returns header facts bound to |header|'s current terminator, or NULL.
 const loom_low_loop_execution_facts_t* loom_low_loop_execution_index_lookup(
     const loom_low_loop_execution_index_t* index, const loom_block_t* header);
+
+// Returns true if the edge precludes another execution of this loop body.
+// Block indices refer to the current order of the indexed function.
+bool loom_low_loop_execution_is_final_edge(
+    const loom_low_loop_execution_index_t* index, uint16_t header_index,
+    uint16_t block_index, uint16_t successor_index);
 
 // Binary-lifted execution products over a retained loop forest. Each row spans
 // 2^level ancestors. Missing or overflowing counts remain unknown so a zero on

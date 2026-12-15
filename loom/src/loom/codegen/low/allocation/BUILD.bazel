@@ -83,6 +83,7 @@ loom_cc_library(
         ":unit_liveness",
         "//loom/src/loom/analysis:liveness",
         "//loom/src/loom/codegen/low:function",
+        "//loom/src/loom/codegen/low:loop_execution",
         "//loom/src/loom/codegen/low:placement",
         "//loom/src/loom/codegen/low/schedule",
         "//loom/src/loom/ir",

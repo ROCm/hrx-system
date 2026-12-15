@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "loom/analysis/condition_facts.h"
+#include "loom/analysis/integer_relation.h"
 #include "loom/ir/module.h"
 #include "loom/ops/cfg/ops.h"
 #include "loom/ops/index/ops.h"
@@ -42,6 +43,7 @@ static bool loom_value_fact_induction_is_invariant(
 }
 
 typedef struct loom_value_fact_induction_guard_t {
+  // Header argument controlling the recurrence.
   loom_value_id_t counter;
   // Invariant update operand when the guard observes the next state.
   loom_value_id_t step;
@@ -112,20 +114,26 @@ static bool loom_value_fact_induction_guard_match(
   return true;
 }
 
+static bool loom_value_fact_induction_relation(
+    const loom_module_t* module, const loom_op_t* compare,
+    loom_condition_integer_comparison_t* out_comparison,
+    loom_symbolic_integer_relation_t* out_relation, bool* out_unsigned_order) {
+  return loom_condition_integer_comparison_describe(module, compare,
+                                                    out_comparison) &&
+         loom_condition_integer_comparison_relation(
+             out_comparison, out_relation, out_unsigned_order);
+}
+
 static bool loom_value_fact_induction_comparison(
     const loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_op_t* compare, const loom_block_t* header,
     loom_value_fact_induction_guard_t* out_guard, loom_value_id_t* out_bound,
     loom_loop_bound_flags_t* out_flags) {
   loom_condition_integer_comparison_t comparison;
-  if (!loom_condition_integer_comparison_describe(module, compare,
-                                                  &comparison)) {
-    return false;
-  }
   loom_symbolic_integer_relation_t relation;
-  bool unsigned_order = false;
-  if (!loom_condition_integer_comparison_relation(&comparison, &relation,
-                                                  &unsigned_order)) {
+  bool unsigned_order;
+  if (!loom_value_fact_induction_relation(module, compare, &comparison,
+                                          &relation, &unsigned_order)) {
     return false;
   }
   loom_loop_bound_flags_t bound_flags =
@@ -167,14 +175,10 @@ static bool loom_value_fact_induction_nonzero_comparison(
     const loom_op_t* compare, const loom_block_t* header, bool compare_truth,
     loom_value_fact_induction_guard_t* out_guard, loom_value_id_t* out_zero) {
   loom_condition_integer_comparison_t comparison;
-  if (!loom_condition_integer_comparison_describe(module, compare,
-                                                  &comparison)) {
-    return false;
-  }
   loom_symbolic_integer_relation_t relation;
-  bool unsigned_order = false;
-  if (!loom_condition_integer_comparison_relation(&comparison, &relation,
-                                                  &unsigned_order)) {
+  bool unsigned_order;
+  if (!loom_value_fact_induction_relation(module, compare, &comparison,
+                                          &relation, &unsigned_order)) {
     return false;
   }
   if (!compare_truth) {
@@ -343,6 +347,7 @@ static loom_value_fact_induction_t loom_value_fact_induction_recognize(
   }
   loom_value_fact_induction_t induction = {
       .value = counter,
+      .next_value = loom_cfg_br_args(backedge_branch).values[argument_index],
       .initial_value =
           loom_value_fact_recurrence_operand_make(table, module, initial_value),
       .bound = loom_value_fact_recurrence_operand_make(table, module, bound),
@@ -354,8 +359,8 @@ static loom_value_fact_induction_t loom_value_fact_induction_recognize(
   };
   // A false entry guard proves an empty loop even when its dead increment has
   // folded away. Retain the guard equation independently of the backedge form.
-  const loom_value_id_t next = loom_value_fact_table_query_identity(
-      table, loom_cfg_br_args(backedge_branch).values[argument_index]);
+  const loom_value_id_t next =
+      loom_value_fact_table_query_identity(table, induction.next_value);
   const loom_op_t* update = loom_value_fact_induction_defining_op(module, next);
   bool subtract_step = false;
   if (!update || !loom_value_fact_induction_update(update, &subtract_step)) {
@@ -524,6 +529,7 @@ loom_value_fact_induction_t loom_value_fact_condition_loop_induction(
   }
   loom_value_fact_induction_t induction = {
       .value = counter,
+      .next_value = loom_op_const_operands(yield)[index],
       .initial_value = loom_value_fact_recurrence_operand_make(
           table, module, initial.values[index]),
       .bound = loom_value_fact_recurrence_operand_make(table, module, bound),
@@ -534,8 +540,8 @@ loom_value_fact_induction_t loom_value_fact_condition_loop_induction(
                    : LOOM_VALUE_FACT_INDUCTION_NONE,
       .update = LOOM_VALUE_FACT_INDUCTION_UPDATE_ADDITIVE,
   };
-  const loom_value_id_t next = loom_value_fact_table_query_identity(
-      table, loom_op_const_operands(yield)[index]);
+  const loom_value_id_t next =
+      loom_value_fact_table_query_identity(table, induction.next_value);
   const loom_op_t* update = loom_value_fact_induction_defining_op(module, next);
   bool subtract_step = false;
   if (!update || !loom_value_fact_induction_update(update, &subtract_step)) {
@@ -747,6 +753,102 @@ loom_value_facts_t loom_value_fact_induction_step_facts(
   return step;
 }
 
+static uint8_t loom_value_fact_induction_bitwidth(
+    const loom_value_fact_table_t* table, const loom_module_t* module,
+    const loom_value_fact_induction_t* induction) {
+  const loom_scalar_type_t scalar_type =
+      loom_type_element_type(loom_module_value_type(module, induction->value));
+  uint8_t bitwidth = (uint8_t)loom_scalar_type_bitwidth(scalar_type);
+  const loom_value_t* induction_value =
+      loom_module_value(module, induction->value);
+  const loom_target_facts_t* target_facts =
+      loom_value_fact_table_block_target_facts(
+          table, loom_value_def_block(induction_value));
+  if (target_facts) {
+    const loom_target_snapshot_t* target = &target_facts->storage.snapshot;
+    if (scalar_type == LOOM_SCALAR_TYPE_INDEX) {
+      bitwidth = target->index_bitwidth;
+    } else if (scalar_type == LOOM_SCALAR_TYPE_OFFSET) {
+      bitwidth = target->offset_bitwidth;
+    }
+  }
+  return bitwidth;
+}
+
+bool loom_value_fact_induction_final_outcome(
+    const loom_value_fact_table_t* table, const loom_module_t* module,
+    const loom_value_fact_induction_t* induction, loom_value_id_t condition,
+    bool* out_truth) {
+  if (induction->value == LOOM_VALUE_ID_INVALID ||
+      induction->update != LOOM_VALUE_FACT_INDUCTION_UPDATE_ADDITIVE ||
+      iree_any_bit_set(induction->flags,
+                       LOOM_VALUE_FACT_INDUCTION_GUARD_USES_NEXT)) {
+    return false;
+  }
+  const loom_op_t* compare = loom_value_fact_induction_defining_op(
+      module, loom_value_fact_table_query_identity(table, condition));
+  loom_condition_integer_comparison_t comparison;
+  loom_symbolic_integer_relation_t relation;
+  bool unsigned_order;
+  if (!compare ||
+      !loom_value_fact_induction_relation(module, compare, &comparison,
+                                          &relation, &unsigned_order)) {
+    return false;
+  }
+  // The backedge substitutes the next value into the header's test. Strip
+  // declared aliases such as an index.assume on just one of the two bounds.
+  const loom_value_id_t next =
+      loom_value_fact_table_query_identity(table, induction->next_value);
+  const loom_value_id_t bound =
+      loom_value_fact_table_query_identity(table, induction->bound.value);
+  const loom_value_id_t lhs =
+      loom_value_fact_table_query_identity(table, comparison.lhs);
+  const loom_value_id_t rhs =
+      loom_value_fact_table_query_identity(table, comparison.rhs);
+  if (lhs == bound && rhs == next) {
+    relation = loom_symbolic_integer_relation_swap(relation);
+  } else if (lhs != next || rhs != bound) {
+    return false;
+  }
+  const bool header_unsigned =
+      !iree_any_bit_set(induction->bound_flags, LOOM_LOOP_BOUND_SIGNED);
+  if (unsigned_order != header_unsigned &&
+      relation != LOOM_SYMBOLIC_INTEGER_RELATION_EQ &&
+      relation != LOOM_SYMBOLIC_INTEGER_RELATION_NE) {
+    // Signed and unsigned order agree within one carrier sign partition.
+    const uint8_t width =
+        loom_value_fact_induction_bitwidth(table, module, induction);
+    const loom_value_facts_t values =
+        loom_value_fact_table_lookup(table, induction->next_value);
+    const loom_value_facts_t bounds =
+        loom_value_fact_recurrence_operand_facts(table, induction->bound);
+    if (!loom_value_facts_fit_signed_bit_count(values, width) ||
+        !loom_value_facts_fit_signed_bit_count(bounds, width) ||
+        !((values.range_lo >= 0 && bounds.range_lo >= 0) ||
+          (values.range_hi < 0 && bounds.range_hi < 0))) {
+      return false;
+    }
+  }
+
+  // If every continuing state selects one outcome, the other outcome
+  // precludes another trip. For example, equality alone proves that a
+  // strict header test will fail, but cannot exclude an inclusive guard.
+  loom_integer_order_outcome_bits_t continuing =
+      iree_any_bit_set(induction->bound_flags, LOOM_LOOP_BOUND_DESCENDING)
+          ? LOOM_INTEGER_ORDER_OUTCOME_BIT_GREATER
+          : LOOM_INTEGER_ORDER_OUTCOME_BIT_LESS;
+  if (iree_any_bit_set(induction->bound_flags, LOOM_LOOP_BOUND_INCLUSIVE)) {
+    continuing |= LOOM_INTEGER_ORDER_OUTCOME_BIT_EQUAL;
+  }
+  bool continuing_truth;
+  if (!loom_symbolic_integer_relation_resolve(continuing, relation,
+                                              &continuing_truth)) {
+    return false;
+  }
+  *out_truth = !continuing_truth;
+  return true;
+}
+
 loom_loop_recurrence_facts_t loom_value_fact_induction_facts(
     const loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_value_fact_induction_t* induction) {
@@ -769,22 +871,8 @@ loom_loop_recurrence_facts_t loom_value_fact_induction_facts(
   }
   const loom_value_facts_t initial =
       loom_value_fact_recurrence_operand_facts(table, induction->initial_value);
-  const loom_scalar_type_t scalar_type =
-      loom_type_element_type(loom_module_value_type(module, induction->value));
-  uint8_t bitwidth = (uint8_t)loom_scalar_type_bitwidth(scalar_type);
-  const loom_value_t* induction_value =
-      loom_module_value(module, induction->value);
-  const loom_target_facts_t* target_facts =
-      loom_value_fact_table_block_target_facts(
-          table, loom_value_def_block(induction_value));
-  if (target_facts) {
-    const loom_target_snapshot_t* target = &target_facts->storage.snapshot;
-    if (scalar_type == LOOM_SCALAR_TYPE_INDEX) {
-      bitwidth = target->index_bitwidth;
-    } else if (scalar_type == LOOM_SCALAR_TYPE_OFFSET) {
-      bitwidth = target->offset_bitwidth;
-    }
-  }
+  const uint8_t bitwidth =
+      loom_value_fact_induction_bitwidth(table, module, induction);
   loom_loop_recurrence_facts_t result;
   if (induction->update == LOOM_VALUE_FACT_INDUCTION_UPDATE_SHRUI_TO_ZERO) {
     const loom_value_facts_t shift =

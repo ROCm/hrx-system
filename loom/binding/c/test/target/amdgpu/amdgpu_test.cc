@@ -779,6 +779,126 @@ kernel.def target(@gfx1151) @live_reference_launch(%counts: buffer) {
   EXPECT_EQ(launch_result, nullptr);
 }
 
+// C issues first but the next iteration reads A and B before C. If a skip can
+// reach that reader, moving the reload wait there could also stall C on a
+// trip that issued neither A nor B. With a final skip and no exit reader
+// only the entry transfer of C remains, even when B issues before A. A
+// separate VMEM input read only at exit would stall on the first trip. An
+// input on the scalar memory counter cannot be caught by the panel wait.
+TEST(AmdgpuTargetTest, FinalSkipAvoidsAnExtraReloadTransfer) {
+  auto environment = CreateAmdgpuTargetEnvironment();
+  auto context = CreateAmdgpuContext(environment.get());
+  auto workspace = CreateWorkspace();
+  auto compiler = CreateCompiler(context.get());
+  const loomc_string_view_t root = loomc_make_cstring_view("panels");
+  const loomc_compile_report_options_t report_options = {
+      .type = LOOMC_STRUCTURE_TYPE_COMPILE_REPORT_OPTIONS,
+      .mode = LOOMC_COMPILE_REPORT_MODE_DETAILS,
+      .format = LOOMC_COMPILE_REPORT_FORMAT_TEXT,
+  };
+  const loomc_emit_options_t emit_options = {
+      .next = &report_options,
+      .artifact_format =
+          loomc_make_cstring_view(LOOMC_ARTIFACT_FORMAT_AMDGPU_HSACO),
+  };
+  const struct {
+    // Uniform predicate selecting the reload arm.
+    const char* comparison;
+    // Panel or invariant read after exit, folded away for the zero seed.
+    const char* exit_value;
+    // Total edge transfers, including the entry transfer of C.
+    const char* transfers;
+    // A real read used to initialize the sum completes the retained load.
+    const char* seed = "scalar.constant 0";
+  } cases[] = {
+      {"ult, %next, %count", "%seed", "packets=1 units=1"},
+      {"ult, %next, %n", "%seed", "packets=1 units=1"},
+      {"ugt, %count, %next", "%seed", "packets=1 units=1"},
+      {"ne, %next, %count", "%seed", "packets=1 units=1"},
+      {"uge, %next, %count", "%seed", "packets=2 units=2"},
+      {"ult, %next, %limit", "%seed", "packets=2 units=2"},
+      {"ult, %next, %count", "%last_a", "packets=2 units=2"},
+      {"ult, %next, %count", "%retained", "packets=2 units=2"},
+      {"ult, %next, %count", "%retained", "packets=1 units=1",
+       "scalar.addi %retained, %a0"},
+      {"ult, %next, %count", "%uniform", "packets=1 units=1"},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(test.comparison);
+    SCOPED_TRACE(test.exit_value);
+    SCOPED_TRACE(test.seed);
+    const std::string text = std::string(R"(
+kernel.def @panels() {
+  %one = index.constant 1 : index
+  %wave = index.constant 32 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%wave, %one, %one) : index
+} launch(%n: index, %limit: index, %src: buffer, %dst: buffer) {
+  %count = index.assume %n [range(%n, 0, 16)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %offset = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %input = buffer.view %src[%offset] : buffer -> view<17x3x32xi32>
+  %output = buffer.view %dst[%offset] : buffer -> view<32xi32>
+  %a0 = view.load %input[%zero, %zero, %lane] : view<17x3x32xi32> -> i32
+  %b0 = view.load %input[%zero, %one, %lane] : view<17x3x32xi32> -> i32
+  %c0 = view.load %input[%zero, %two, %lane] : view<17x3x32xi32> -> i32
+  %retained = view.load %input[%one, %zero, %lane] : view<17x3x32xi32> -> i32
+  %uniform = view.load %input[%one, %zero, %zero] : view<17x3x32xi32> -> i32
+  %seed = )") + test.seed + R"( : i32
+  %last_a, %last_b, %last_c, %result = scf.for %i = [%zero to %count step %one](%a = %a0 : i32, %b = %b0 : i32, %c = %c0 : i32, %sum = %seed : i32) -> (i32, i32, i32, i32) {
+    %next = index.add %i, %one : index
+    %x = scalar.xori %sum, %a : i32
+    %y = scalar.addi %x, %b : i32
+    %z = scalar.xori %y, %c : i32
+    %carry = view.load %input[%next, %two, %lane] : view<17x3x32xi32> -> i32
+    %reload = index.cmp )" + test.comparison +
+                             R"( : index
+    %next_a, %next_b = scf.if %reload -> (i32, i32) {
+      %rb = view.load %input[%next, %one, %lane] : view<17x3x32xi32> -> i32
+      %ra = view.load %input[%next, %zero, %lane] : view<17x3x32xi32> -> i32
+      scf.yield %ra, %rb : i32, i32
+    } else {
+      scf.yield %a, %b : i32, i32
+    }
+    scf.yield %next_a, %next_b, %carry, %z : i32, i32, i32, i32
+  }
+  %output_value = scalar.xori %result, )" +
+                             test.exit_value + R"( : i32
+  view.store %output_value, %output[%lane] : i32, view<32xi32>
+  kernel.return
+}
+)";
+    auto source = CreateTextSource("panels.loom", text.c_str());
+    for (const char* target : {"gfx942", "gfx1151", "gfx1200"}) {
+      SCOPED_TRACE(target);
+      auto module =
+          DeserializeModule(context.get(), workspace.get(), source.get());
+      auto profile = CreateTargetProfile(environment.get(), target);
+      const loomc_compile_artifact_options_t options = {
+          .roots = &root,
+          .root_count = 1,
+          .target_profile = profile.get(),
+          .emit_options = &emit_options,
+      };
+      loomc_result_t* raw_result = nullptr;
+      LOOMC_ASSERT_OK(loomc_compile_artifact(
+          compiler.get(), workspace.get(), nullptr, module.get(), &options,
+          loomc_allocator_system(), &raw_result));
+      ResultPtr result(raw_result);
+      ExpectSucceededResult(result.get());
+      const auto* report =
+          FindArtifact(result.get(), LOOMC_ARTIFACT_KIND_REPORT,
+                       LOOMC_ARTIFACT_FORMAT_COMPILE_REPORT_TEXT);
+      ASSERT_NE(report, nullptr);
+      EXPECT_THAT(ToString(report->contents),
+                  ::testing::HasSubstr(std::string("move_cause[branch_edge] ") +
+                                       test.transfers + "\n"));
+    }
+  }
+}
+
 TEST(AmdgpuTargetTest,
      CompileArtifactReturnsExecutableLaunchConfigAndTargetListing) {
   TargetEnvironmentPtr target_environment = CreateAmdgpuTargetEnvironment();

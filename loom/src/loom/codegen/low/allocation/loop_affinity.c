@@ -8,6 +8,7 @@
 
 #include "loom/codegen/low/allocation/unit_liveness.h"
 #include "loom/codegen/low/function.h"
+#include "loom/codegen/low/loop_execution.h"
 #include "loom/codegen/low/schedule/types.h"
 #include "loom/ir/module.h"
 #include "loom/ops/low/ops.h"
@@ -23,6 +24,8 @@
 typedef struct loom_low_loop_issue_scope_t {
   // Block establishing issue order, or UINT16_MAX for incoming invariants.
   uint16_t issue_block;
+  // Additional block proven to precede a reload, or UINT16_MAX.
+  uint16_t earlier_issue_block;
   // Restrict competing events to one counter, or NONE to include all.
   uint16_t release_class_id;
 } loom_low_loop_issue_scope_t;
@@ -70,7 +73,8 @@ static uint32_t loom_low_loop_packet_result_order(
          record->release_class_id != scope.release_class_id)) {
       continue;
     }
-    if (record->block_index != scope.issue_block ||
+    if ((record->block_index != scope.issue_block &&
+         record->block_index != scope.earlier_issue_block) ||
         !iree_any_bit_set(record->flags, LOOM_LOW_STORAGE_LEASE_FLAG_ORDERED)) {
       return LOOM_LOW_LOOP_RESULT_UNKNOWN;
     }
@@ -158,6 +162,27 @@ static bool loom_low_loop_input_read_by(
   return false;
 }
 
+// A final-trip test must be the only entrance to the arm keeping the panels.
+// All observations must occur in the test block, before this edge. A reader
+// in the header or after loop exit can still execute after a final skip.
+static bool loom_low_loop_keep_precludes_reader(
+    const loom_cfg_loop_nest_t* loops,
+    const loom_low_loop_execution_index_t* execution, uint16_t header_index,
+    uint32_t reader_block, const loom_op_t* keep) {
+  const loom_cfg_edge_index_span_t incoming = loom_cfg_graph_predecessor_edges(
+      loops->graph, keep->parent_block->region_index);
+  if (incoming.count != 1) {
+    return false;
+  }
+  const loom_cfg_edge_info_t* edge = &loops->graph->edges[incoming.values[0]];
+  return edge->source_block_index == reader_block &&
+         loom_cfg_loop_nest_innermost(loops, edge->source_block_index) ==
+             loom_cfg_loop_nest_innermost(loops, header_index) &&
+         loom_low_loop_execution_is_final_edge(execution, header_index,
+                                               edge->source_block_index,
+                                               edge->successor_index);
+}
+
 // An input retained from outside the loop can still be pending on the first
 // trip. Its defining block has executed before entry. Any packet that reads
 // it there also establishes completion, even if it is used again after exit.
@@ -169,6 +194,7 @@ static bool loom_low_loop_entry_input_ready(
       loom_module_value_ordinal_scratch_lookup(placement->module, id);
   const loom_low_loop_issue_scope_t scope = {
       .issue_block = UINT16_MAX,
+      .earlier_issue_block = UINT16_MAX,
       .release_class_id = loom_low_storage_progress_key_class(update_order),
   };
   if (loom_low_loop_payload_order(leases, placement, source, scope) ==
@@ -185,7 +211,9 @@ static bool loom_low_loop_entry_input_ready(
 
 // Removing a transfer can move its wait to a common reader, even on trips
 // that skip the reload. A younger issue in the same ordered group can stay
-// pending. Other pending inputs need an actual packet reader by that point.
+// pending. An older issue in that group already had to complete on a reload,
+// so it also qualifies if the skip cannot reach the reader. Other pending
+// inputs need an actual packet reader by that point.
 static bool loom_low_loop_update_preserves_overlap(
     const loom_cfg_loop_nest_t* loops, const loom_liveness_analysis_t* liveness,
     const loom_low_allocation_storage_lease_state_t* leases,
@@ -204,8 +232,15 @@ static bool loom_low_loop_update_preserves_overlap(
       !(first && schedule->blocks[first->block_index].has_storage_leases)) {
     return false;
   }
+  const bool final_skip = update_order != LOOM_LOW_LOOP_RESULT_UNKNOWN &&
+                          first && schedule->loop_execution.facts_by_block &&
+                          loom_low_loop_keep_precludes_reader(
+                              loops, &schedule->loop_execution,
+                              header->region_index, first->block_index, keep);
   const loom_low_loop_issue_scope_t scope = {
       .issue_block = latch->region_index,
+      .earlier_issue_block =
+          final_skip ? (uint16_t)first->block_index : UINT16_MAX,
       .release_class_id = LOOM_LOW_STORAGE_LEASE_RELEASE_CLASS_NONE,
   };
   const loom_cfg_natural_loop_t* loop =
@@ -326,6 +361,7 @@ static void loom_low_loop_mark_agreeing_updates(
               leases, placement, update->source_ordinal,
               (loom_low_loop_issue_scope_t){
                   .issue_block = update->op->parent_block->region_index,
+                  .earlier_issue_block = UINT16_MAX,
                   .release_class_id = LOOM_LOW_STORAGE_LEASE_RELEASE_CLASS_NONE,
               }));
     }

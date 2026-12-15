@@ -185,6 +185,33 @@ TEST_F(LoopExecutionPathTest, UnknownCountsArePathLocal) {
   EXPECT_EQ(multiplier, 11u);
 }
 
+TEST_F(LoopExecutionPathTest, FinalEdgeBelongsOnlyToItsLiveHeader) {
+  facts_[0].source_induction = 10;
+  facts_[1].source_induction = 20;
+  auto guard = facts_[1];
+  guard.final_successor_plus_one = 2;
+  facts_by_block_[4] = &guard;
+  const loom_low_loop_execution_index_t index = {
+      .facts_by_block = facts_by_block_,
+      .block_count = IREE_ARRAYSIZE(facts_by_block_),
+  };
+  EXPECT_TRUE(loom_low_loop_execution_is_final_edge(&index, 3, 4, 1));
+  EXPECT_FALSE(loom_low_loop_execution_is_final_edge(&index, 3, 4, 0));
+  EXPECT_FALSE(loom_low_loop_execution_is_final_edge(&index, 1, 4, 1));
+  guard.final_successor_plus_one = 1;
+  EXPECT_TRUE(loom_low_loop_execution_is_final_edge(&index, 3, 4, 0));
+  facts_by_block_[3] = nullptr;
+  EXPECT_FALSE(loom_low_loop_execution_is_final_edge(&index, 3, 4, 0));
+
+  // A relocated body test cannot supply a missing header's trip count.
+  facts_by_block_[3] = &guard;
+  facts_by_block_[4] = nullptr;
+  const auto paths = Build();
+  uint64_t multiplier = 0;
+  EXPECT_FALSE(
+      loom_low_loop_execution_path_multiplier(&paths, 2, 4, &multiplier));
+}
+
 TEST_F(LoopExecutionPathTest, ZeroAbsorbsOverflowButNotNoncanonicalStructure) {
   facts_[0].trip_count = 0;
   facts_[1].trip_count = UINT64_MAX;
