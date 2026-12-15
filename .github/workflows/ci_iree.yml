@@ -200,6 +200,15 @@ jobs:
               else:
                   raise RuntimeError("An AMD Vulkan 1.2 or later device is required")
               print("Vulkan", [hex(v) for v in properties[:4]], flush=True)
+              uuid = c.c_ubyte * 16
+              text = c.c_ubyte * 256
+              ids = info(I(1000071004), P(), uuid(), uuid(), (c.c_ubyte * 8)(), I(), I())
+              driver = info(I(1000196000), address(ids), I(), text(), text(), (c.c_ubyte * 4)())
+              props = info(I(1000059001), address(driver), (I * 1024)())
+              vk.vkGetPhysicalDeviceProperties2(physical, ptr(props))
+              print("Driver ID/name/info/conformance", driver.field2, c.string_at(driver.field3, 256).split(bytes(1))[0],
+                    c.string_at(driver.field4, 256).split(bytes(1))[0], list(driver.field5), flush=True)
+              print("Driver UUID", bytes(ids.field3).hex(), flush=True)
               check(vk.vkEnumerateDeviceExtensionProperties(physical, None, ptr(count), None))
               extensions = ((c.c_char * 260) * count.value)()
               check(vk.vkEnumerateDeviceExtensionProperties(physical, None, ptr(count), extensions))
