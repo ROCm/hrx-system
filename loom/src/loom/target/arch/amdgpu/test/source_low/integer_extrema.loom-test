@@ -126,3 +126,37 @@ low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 1, direc
   global_store_b128_saddr %30, %unsigned_max, %outputs {offset = 1536}
   return
 }
+
+// ====
+
+// RUN: emit source-low target=amdgpu:gfx942 output=low
+
+// Even bytes move to the high half of each comparison lane. Odd bytes
+// can use the original words, including ties with differing low bytes.
+func.def @packed_extrema(%x: vector<4xi8>, %y: vector<4xi8>) -> (vector<4xi8>, vector<4xi8>, vector<4xi8>, vector<4xi8>) {
+  %signed_min = vector.minsi %x, %y : vector<4xi8>
+  %signed_max = vector.maxsi %y, %x : vector<4xi8>
+  %unsigned_min = vector.minui %y, %x : vector<4xi8>
+  %unsigned_max = vector.maxui %x, %y : vector<4xi8>
+  func.return %signed_min, %signed_max, %unsigned_min, %unsigned_max : vector<4xi8>, vector<4xi8>, vector<4xi8>, vector<4xi8>
+}
+
+// ----
+low.func.def target<amdgpu.cdna3.core> abi(hal_kernel) @packed_extrema(%x: reg<amdgpu.vgpr>, %y: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %16 = s_mov_b32 50790661
+  %17 = v_lshlrev_b32_src0_inline %x, 8
+  %18 = v_lshlrev_b32_src0_inline %y, 8
+  %19 = v_pk_min_i16 %17, %18
+  %20 = v_pk_min_i16 %x, %y
+  %signed_min = v_perm_b32 %19, %20, %16
+  %25 = v_pk_max_i16 %18, %17
+  %26 = v_pk_max_i16 %y, %x
+  %signed_max = v_perm_b32 %25, %26, %16
+  %31 = v_pk_min_u16 %18, %17
+  %32 = v_pk_min_u16 %y, %x
+  %unsigned_min = v_perm_b32 %31, %32, %16
+  %37 = v_pk_max_u16 %17, %18
+  %38 = v_pk_max_u16 %x, %y
+  %unsigned_max = v_perm_b32 %37, %38, %16
+  return %signed_min, %signed_max, %unsigned_min, %unsigned_max
+}

@@ -40,6 +40,7 @@ from loom.target.arch.amdgpu.contracts.packed_i8 import (
 )
 from loom.target.arch.amdgpu.contracts.packed_i8 import (
     packed_i8_add_rules,
+    packed_i8_halfword_rules,
     packed_i8_shift_rules,
     packed_i8_sub_rules,
 )
@@ -4928,6 +4929,7 @@ def _rules() -> tuple[ContractCase, ...]:
         rules.extend(_vector_shift_rules(source_op, word, _I32))
         rules.extend(_vector_shift_rules(source_op, pair, _I64))
     rules.extend(packed_i8_shift_rules(_DESCRIPTOR_SET))
+    rules.extend(packed_i8_halfword_rules(_DESCRIPTOR_SET))
     rules.extend(_vector_bitfield_rules())
     rules.extend(_vector_packed_integer_recipe_rules())
     for source_op, descriptor_key in (
