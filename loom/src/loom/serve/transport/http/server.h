@@ -183,6 +183,12 @@ const loom_runtime_telemetry_stream_t* loom_serve_http_server_diagnostics(
 void loom_serve_http_server_record_error(loom_serve_http_server_t* server,
                                          const iree_status_t status);
 
+// Identifies a failed operation sharing the server diagnostic stream even
+// when the platform supplied only an error code. Both inputs are borrowed.
+void loom_serve_http_server_record_error_scoped(
+    loom_serve_http_server_t* server, iree_string_view_t operation,
+    const iree_status_t status);
+
 // Single application wakeup target. The callback only publishes a task wake;
 // it never calls back into the transport or waits. Registration immediately
 // wakes the observer so requests published before registration are consumed.

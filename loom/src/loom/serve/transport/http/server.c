@@ -450,12 +450,20 @@ static bool loom_serve_http_server_drained(void* user_data) {
 
 void loom_serve_http_server_record_error(loom_serve_http_server_t* server,
                                          const iree_status_t status) {
+  loom_serve_http_server_record_error_scoped(server, iree_string_view_empty(),
+                                             status);
+}
+
+void loom_serve_http_server_record_error_scoped(
+    loom_serve_http_server_t* server, iree_string_view_t operation,
+    const iree_status_t status) {
   loom_runtime_telemetry_record_t record = {
       .time_ns = iree_time_now(), .event = &LOOM_SERVICE_TELEMETRY_ERROR};
-  loom_service_telemetry_diagnostic_t telemetry_payload = {0};
-  loom_service_telemetry_diagnostic_capture(status, &telemetry_payload);
+  loom_service_telemetry_diagnostic_t diagnostic;
+  loom_service_telemetry_diagnostic_capture_scoped(operation, status,
+                                                   &diagnostic);
+  memcpy(record.data.words, &diagnostic, sizeof(diagnostic));
   iree_slim_mutex_lock(&server->mutex);
-  memcpy(record.data.words, &telemetry_payload, sizeof(telemetry_payload));
   loom_runtime_telemetry_stream_append(server->diagnostics, &record);
   loom_serve_http_notify_locked(server);
   iree_slim_mutex_unlock(&server->mutex);
