@@ -186,8 +186,5 @@ PROJECT_CONFIG = bazel_to_cmake_config.ProjectConfig(
     name="libhrx",
     package_prefixes=["libhrx"],
     build_file_functions=HrxBuildFileFunctions,
-    target_mappings={
-        "//build_tools/amdgpu:target_map_h": [],
-    },
     convert_unmatched_target=convert_unmatched_target,
 )

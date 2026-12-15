@@ -1,9 +1,7 @@
 # Shared AMDGPU Build Tools
 
-This package owns the AMDGPU target catalog and the small Bazel/CMake helpers
-used by runtime, libhrx, and future runtime-side consumers that need AMDGPU
-code objects. The center of gravity is target selection, not any one runtime
-package:
+This package supplies AMDGPU build selectors and code-object compatibility
+to the runtime, libhrx, and Loom.
 
 - `target_map_data.py` is the source of truth for exact GPU architectures,
   code-object targets, target-ID feature support, and qualified device-binary
@@ -37,66 +35,58 @@ There are three expansion modes:
 - `exact` expands selectors to exact HSA ISA targets. This mode is for tools or
   tests that must name precise device architectures.
 
-The current generic-family map is:
+Compatibility profiles assign these code objects to the registered processors.
 
-| Family | Exact targets | Code-object target |
-| --- | --- | --- |
-| `gfx9` GCN | `gfx900`, `gfx902`, `gfx904`, `gfx906`, `gfx909`, `gfx90c` | `gfx9-generic` |
-| `gfx9-4` CDNA | `gfx940`, `gfx941`, `gfx942`, `gfx950` | `gfx9-4-generic` |
-| `gfx10.1` RDNA | `gfx1010`, `gfx1011`, `gfx1012`, `gfx1013` | `gfx10-1-generic` |
-| `gfx10.3` RDNA | `gfx1030`, `gfx1031`, `gfx1032`, `gfx1033`, `gfx1034`, `gfx1035`, `gfx1036` | `gfx10-3-generic` |
-| `gfx11` RDNA/APU | `gfx1100`, `gfx1101`, `gfx1102`, `gfx1103`, `gfx1150`, `gfx1151`, `gfx1152`, `gfx1153`, `gfx1154` | `gfx11-generic` |
-| `gfx11.7` RDNA 4m | `gfx1170`, `gfx1171`, `gfx1172` | exact target only |
-| `gfx12` RDNA | `gfx1200`, `gfx1201` | `gfx12-generic` |
-| `gfx12.5` RDNA B0+ | `gfx1250`, `gfx1251` | `gfx12-5-generic` |
-| `gfx12.5` RDNA A0 strict | `gfx1250-strict` | exact target only |
-
-`gfx11.7` processors are not folded into `gfx11-generic` because LLVM models
-them as a separate compatible family that the pinned device toolchain does not
-yet expose. `gfx12-5-generic` is
-available as an explicit selector, but consumers decide whether it belongs in
-their default checked-in artifact sets. The `device-binary` expansion also
-includes `gfx1250-strict` because the generic gfx12.5 artifact is B0-qualified
-and cannot safely serve that physical revision.
-
-## Generated Files
-
-Running `target_map.py` emits generated fragments consumed by multiple layers:
-
-| Generated file | Consumer |
+| Processor group | Preferred code object |
 | --- | --- |
-| `build_tools/amdgpu/target_map.bzl` | Bazel selector helpers. |
-| `build_tools/amdgpu/target_map.cmake` | CMake selector helpers. |
-| `build_tools/amdgpu/elf_machine_map.inl` | C/C++ ELF machine decode tables for runtime, libhrx, and Loom. |
-| `build_tools/amdgpu/target_map.h` | C/C++ tests that need exact-to-code-object lookup. |
-| `runtime/src/iree/hal/driver/amd/gpu/target/identity_catalog.inl` | AMD GPU HAL target-ID mappings and processor facts. |
+| GFX9 GCN | `gfx9-generic` |
+| `gfx908` and `gfx90a` | Exact target only |
+| GFX9.4 and `gfx950` CDNA | `gfx9-4-generic` |
+| GFX10.1 RDNA | `gfx10-1-generic` |
+| GFX10.3 RDNA | `gfx10-3-generic` |
+| GFX11.0 and GFX11.5 RDNA | `gfx11-generic` |
+| GFX11.7 RDNA | Exact target only |
+| GFX12.0 RDNA | `gfx12-generic` |
+| `gfx1250` B0 and `gfx1251` wave32 CDNA | `gfx12-5-generic` |
+| `gfx1250` A0 wave32 CDNA | `gfx1250-strict` only |
 
-The generated files are checked in. The presubmit check runs:
+The [processor catalog](target_map_data.py) lists each exact key and the
+minimum version of its generic code object. For physical `gfx1250`,
+ASIC revision 0 selects `gfx1250-strict` and revision 1 selects `gfx1250`.
+Other revisions have no established contract. A `device-binary` expansion
+of `gfx1250` includes the strict image alongside the generic B0 image.
 
-```bash
-python3 build_tools/amdgpu/target_map.py --check
-```
+## Adding a processor
 
-Architecture updates start in `AMDGPU_EXACT_TARGET_INFOS`,
-`AMDGPU_GENERIC_CODE_OBJECT_INFOS`, or `AMDGPU_PHYSICAL_TARGET_INFOS` in
-`target_map_data.py`, and in `TARGET_FAMILIES` in `target_map.py`. The evidence
-to check before changing the map is TheRock's
-`cmake/therock_amdgpu_targets.cmake` for selector and family membership, and
-LLVM AMDGPU generic processor documentation/tablegen data for generic
-code-object compatibility and variant codegen options.
-
-After editing the map:
+1. Assign the ELF machine number and a compatibility profile in
+   [`EXACT_PROCESSORS`](target_map_data.py). The profile names the generic
+   code object and version floor, ISA, selector groups, and target-ID features.
+   TheRock's `cmake/therock_amdgpu_targets.cmake` describes product groups.
+   LLVM's AMDGPU ELF definitions and processor tables describe machine
+   numbers and binary compatibility.
+2. Register compiler support in
+   [Loom target info](../../loom/py/loom/target/arch/amdgpu/target_info.py)
+   with a new stable target ID and a processor profile. A processor can also
+   be recognized without an emitting target. Instruction descriptors, wave
+   sizes, and resource limits belong to the compiler profile.
+3. Regenerate the three checked-in inputs in order.
 
 ```bash
 python3 build_tools/amdgpu/target_map.py
-buildifier build_tools/amdgpu/BUILD.bazel build_tools/amdgpu/*.bzl
+python3 loom/build_tools/amdgpu/target_config.py --in-place
 ```
 
-The runtime `identity_catalog.inl` is generated from the same map so the loader
-and build rules agree about exact-to-code-object compatibility. The
-`elf_machine_map.inl` fragment is generated from a separate ELF decode table:
-it may recognize legacy AMDGPU machine values that are not exposed as build
-selectors.
+The first command exports ABI facts to Loom's `processor_data.py` before
+reading compiler wave sizes to write the shared `target_data.bzl`. The
+second writes Loom's target and descriptor assignments to its local
+`target_data.bzl`. Both commands accept `--check`.
+
+Bazel evaluates the selectors at package load and CMake evaluates the same
+declarations during configuration. Both write the native identity and ELF
+machine tables into the build tree. Legacy ELF machines can be decoded
+without becoming build selectors. Native table generation needs no compiler
+imports, and Loom can generate its dialect and instruction tables from the
+inputs in its own package.
 
 ## Bazel Integration
 

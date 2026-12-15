@@ -17,7 +17,7 @@ iree_runtime_cc_library(
     name = "identity",
     srcs = ["identity.c"],
     hdrs = ["identity.h"],
-    textual_hdrs = ["identity_catalog.inl"],
+    textual_hdrs = ["//build_tools/amdgpu:identity_catalog.inl"],
     deps = [
         "//runtime/src/iree/base",
     ],

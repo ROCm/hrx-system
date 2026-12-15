@@ -16,8 +16,6 @@ typedef uint32_t iree_hal_amd_gpu_target_feature_support_flags_t;
 typedef struct iree_hal_amd_gpu_target_mapping_t {
   // Canonical exact or generic target selector.
   iree_string_view_t target;
-  // Backend processor selected by |target|.
-  iree_string_view_t processor;
   // Code-object processor selected for an exact target.
   iree_string_view_t code_object_processor;
   // First generic code-object version supporting an exact target.
@@ -39,17 +37,16 @@ typedef struct iree_hal_amd_gpu_physical_target_mapping_t {
 
 static const iree_hal_amd_gpu_target_mapping_t
     iree_hal_amd_gpu_target_mappings[] = {
-#define IREE_AMDGPU_TARGET_MAPPING(target, processor, code_object_processor,   \
+#define IREE_AMDGPU_TARGET_MAPPING(target, code_object_processor,              \
                                    generic_introduction_version,               \
                                    supported_features, default_wavefront_size, \
                                    explicit_supported_wavefront_sizes)         \
   {IREE_SVL(target),                                                           \
-   IREE_SVL(processor),                                                        \
    IREE_SVL(code_object_processor),                                            \
    generic_introduction_version,                                               \
    supported_features,                                                         \
    {default_wavefront_size, explicit_supported_wavefront_sizes}},
-#include "iree/hal/driver/amd/gpu/target/identity_catalog.inl"
+#include "build_tools/amdgpu/identity_catalog.inl"
 #undef IREE_AMDGPU_TARGET_MAPPING
 };
 
@@ -57,7 +54,7 @@ static const iree_hal_amd_gpu_physical_target_mapping_t
     iree_hal_amd_gpu_physical_target_mappings[] = {
 #define IREE_AMDGPU_PHYSICAL_TARGET(processor, asic_revision, target) \
   {IREE_SVL(processor), asic_revision, IREE_SVL(target)},
-#include "iree/hal/driver/amd/gpu/target/identity_catalog.inl"
+#include "build_tools/amdgpu/identity_catalog.inl"
 #undef IREE_AMDGPU_PHYSICAL_TARGET
 };
 
@@ -281,14 +278,8 @@ static iree_status_t iree_hal_amd_gpu_target_identity_parse_target_name(
     iree_hal_amd_gpu_target_identity_t* out_identity) {
   const iree_hal_amd_gpu_target_mapping_t* mapping =
       iree_hal_amd_gpu_target_lookup_mapping(target);
-  if (mapping == NULL) {
-    return iree_hal_amd_gpu_target_identity_parse_processor_name(target,
-                                                                 out_identity);
-  }
-  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_target_identity_parse_processor_name(
-      mapping->processor, out_identity));
-  out_identity->target = mapping->target;
-  return iree_ok_status();
+  return iree_hal_amd_gpu_target_identity_parse_processor_name(
+      mapping ? mapping->target : target, out_identity);
 }
 
 static iree_status_t iree_hal_amd_gpu_target_identity_parse_feature(
@@ -515,18 +506,9 @@ iree_hal_amd_gpu_target_identity_resolve_physical_target(
         (int)identity->target.size, identity->target.data,
         (int)mapping->target.size, mapping->target.data);
   }
-  const iree_hal_amd_gpu_target_mapping_t* target_mapping =
-      iree_hal_amd_gpu_target_lookup_mapping(mapping->target);
-  IREE_ASSERT(target_mapping != NULL);
-  iree_hal_amd_gpu_gfxip_version_t version;
-  const bool parsed_processor = iree_hal_amd_gpu_parse_exact_processor(
-      target_mapping->processor, &version);
-  IREE_ASSERT(parsed_processor);
-  identity->kind = IREE_HAL_AMD_GPU_TARGET_KIND_EXACT;
-  identity->version = version;
-  identity->generic_version = 0;
-  identity->target = target_mapping->target;
-  identity->processor = target_mapping->processor;
+  // A revision qualifies an exact processor without changing its numeric IP.
+  identity->target = mapping->target;
+  identity->processor = mapping->target;
   iree_hal_amd_gpu_target_identity_apply_known_feature_support(identity);
   return iree_ok_status();
 }

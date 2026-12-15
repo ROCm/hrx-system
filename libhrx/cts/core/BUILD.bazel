@@ -43,12 +43,18 @@ hrx_cc_library(
     ],
 )
 
+hrx_cc_library(
+    name = "amdgpu_test_data",
+    testonly = True,
+    hdrs = ["amdgpu_test_data.hpp"],
+    textual_hdrs = ["//build_tools/amdgpu:identity_catalog.inl"],
+)
+
 exports_files(
     [
         "amdgpu_executable_test_data.hpp",
         "amdgpu_hip_cooperative_test_data.hpp",
         "amdgpu_hip_module_library_test_data.hpp",
         "amdgpu_hip_printf_test_data.hpp",
-        "amdgpu_test_data.hpp",
     ],
 )

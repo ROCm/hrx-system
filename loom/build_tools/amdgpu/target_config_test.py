@@ -33,29 +33,11 @@ class TargetConfigMaintenanceTest(unittest.TestCase):
     def setUpClass(cls):
         cls.target_config = load_target_config_module()
 
-    def test_checked_in_file_set_owns_bazel_and_cmake_fragments(self):
-        with (
-            mock.patch.object(
-                self.target_config,
-                "render_bzl",
-                return_value="bzl contents\n",
-            ),
-            mock.patch.object(
-                self.target_config,
-                "render_cmake",
-                return_value="cmake contents\n",
-            ),
-        ):
-            generated_file_set = self.target_config.checked_in_file_set(
-                SimpleNamespace()
-            )
-
+    def test_checked_in_file_set_owns_the_compiler_build_input(self):
+        generated_file_set = self.target_config.checked_in_file_set()
         self.assertEqual(
             generated_file_set.output_paths,
-            (
-                "loom/build_tools/amdgpu/target_config.bzl",
-                "loom/build_tools/amdgpu/target_config.cmake",
-            ),
+            ("loom/build_tools/amdgpu/target_data.bzl",),
         )
         self.assertEqual(generated_file_set.obsolete_paths, ())
 

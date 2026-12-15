@@ -6,12 +6,12 @@
 
 # Loom AMDGPU target selector helpers.
 #
-# This file is the Loom-specific facade over the shared AMDGPU selector map.
-# Keep target facts in target_config.cmake and build_tools/amdgpu; keep Loom
-# target policy here.
+# target_config.bzl supplies compiler capabilities. Loom selector policy is
+# layered over the shared AMDGPU selector map.
 
+include_guard()
 include("${CMAKE_CURRENT_LIST_DIR}/../../../build_tools/amdgpu/selectors.cmake")
-include("${CMAKE_CURRENT_LIST_DIR}/target_config.cmake")
+iree_amdgpu_load_selectors("${CMAKE_CURRENT_LIST_DIR}/target_config.bzl")
 
 function(_loom_amdgpu_unknown_selector selector)
   string(JOIN " " _source_selectors ${_LOOM_AMDGPU_TARGET_SOURCE_SELECTORS})
@@ -79,9 +79,9 @@ endfunction()
 function(loom_amdgpu_expand_target_selectors out_targets)
   set(_expanded_targets)
   foreach(_selector ${ARGN})
-    if("${_selector}" STREQUAL "${LOOM_AMDGPU_TARGET_SOURCE_LOOM_DEFAULTS}")
+    if("${_selector}" STREQUAL "${_LOOM_AMDGPU_TARGET_SOURCE_LOOM_DEFAULTS}")
       list(APPEND _expanded_targets ${_LOOM_AMDGPU_SUPPORTED_EXACT_PROCESSORS})
-    elseif("${_selector}" STREQUAL "${LOOM_AMDGPU_TARGET_SOURCE_IREE_HAL}")
+    elseif("${_selector}" STREQUAL "${_LOOM_AMDGPU_TARGET_SOURCE_IREE_HAL}")
       _loom_amdgpu_expand_iree_hal_target_selectors(
         _iree_hal_exact_targets
       )
@@ -134,10 +134,10 @@ function(loom_amdgpu_configure_target_selectors)
   )
   set(_loom_amdgpu_generic_targets)
   foreach(_selector ${LOOM_ARCH_AMDGPU_TARGETS})
-    if("${_selector}" STREQUAL "${LOOM_AMDGPU_TARGET_SOURCE_LOOM_DEFAULTS}")
+    if("${_selector}" STREQUAL "${_LOOM_AMDGPU_TARGET_SOURCE_LOOM_DEFAULTS}")
       list(APPEND _loom_amdgpu_generic_targets
         ${_LOOM_AMDGPU_SUPPORTED_CODE_OBJECT_PROCESSORS})
-    elseif("${_selector}" STREQUAL "${LOOM_AMDGPU_TARGET_SOURCE_IREE_HAL}")
+    elseif("${_selector}" STREQUAL "${_LOOM_AMDGPU_TARGET_SOURCE_IREE_HAL}")
       foreach(_iree_hal_selector ${IREE_HAL_AMD_GPU_TARGETS})
         if("${_iree_hal_selector}" IN_LIST
             _LOOM_AMDGPU_SUPPORTED_CODE_OBJECT_PROCESSORS)

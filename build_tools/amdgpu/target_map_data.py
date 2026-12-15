@@ -50,14 +50,6 @@ class AmdgpuPhysicalTargetInfo:
     target: str
 
 
-@dataclass(frozen=True, slots=True)
-class AmdgpuDeviceBinaryTarget:
-    """One derived builtin device-library artifact target."""
-
-    name: str
-    processor: str
-
-
 TARGET_ID_FEATURE_SRAMECC = "sramecc"
 TARGET_ID_FEATURE_XNACK = "xnack"
 AMDGPU_TARGET_ID_FEATURE_ORDER = (

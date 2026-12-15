@@ -8,9 +8,15 @@
 #include <string>
 #include <utility>
 
-#include "build_tools/amdgpu/target_map.h"
-
 namespace hrx_cts {
+
+// Embedded fixtures use the same exact-to-generic mapping as the loader.
+inline constexpr std::pair<const char*, const char*> kAmdgpuCodeObjects[] = {
+#define IREE_AMDGPU_TARGET_MAPPING(target, code_object, ...) \
+  {target, code_object},
+#include "build_tools/amdgpu/identity_catalog.inl"
+#undef IREE_AMDGPU_TARGET_MAPPING
+};
 
 // One embedded fixture compatible with an AMDGPU architecture.
 template <typename File>
@@ -25,12 +31,11 @@ template <typename File>
 inline const File* FindAmdgpuTestImageForTarget(
     const std::string& target_key, const std::string& filename_prefix,
     const File* files, size_t file_count) {
-  char fragment[64] = {};
-  if (!iree_amdgpu_target_label_fragment(target_key.c_str(), fragment,
-                                         sizeof(fragment))) {
-    return nullptr;
+  std::string filename = filename_prefix;
+  for (char c : target_key) {
+    filename += (c == '-' || c == '.') ? '_' : c;
   }
-  const std::string filename = filename_prefix + fragment + ".so";
+  filename += ".so";
   for (size_t i = 0; i < file_count; ++i) {
     if (filename == files[i].name) {
       return &files[i];
@@ -52,13 +57,15 @@ inline AmdgpuTestImage<File> FindAmdgpuTestImage(
           architecture, filename_prefix, files, file_count)) {
     return AmdgpuTestImage<File>{file, architecture};
   }
-  const char* code_object_target =
-      iree_amdgpu_code_object_target_for_exact(architecture.c_str());
-  if (code_object_target && architecture != code_object_target) {
-    if (const File* file = FindAmdgpuTestImageForTarget(
-            code_object_target, filename_prefix, files, file_count)) {
-      return AmdgpuTestImage<File>{file, code_object_target};
+  for (const auto& [target, code_object] : kAmdgpuCodeObjects) {
+    if (architecture != target || architecture == code_object) {
+      continue;
     }
+    if (const File* file = FindAmdgpuTestImageForTarget(
+            code_object, filename_prefix, files, file_count)) {
+      return AmdgpuTestImage<File>{file, code_object};
+    }
+    break;
   }
   return {};
 }

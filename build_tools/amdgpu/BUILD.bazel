@@ -6,12 +6,13 @@
 #
 # bazel-to-cmake: skip
 
-load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//build_tools/bazel:python.bzl", "iree_py_library", "iree_py_test")
 load(
     ":device_toolchain_repository_test.bzl",
     "device_toolchain_repository_test_suite",
 )
+load(":native_tables.bzl", "iree_amdgpu_native_tables")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -25,9 +26,7 @@ device_toolchain_repository_test_suite(
 exports_files([
     "binary.cmake",
     "device_toolchain_repository.bzl",
-    "elf_machine_map.inl",
     "selectors.cmake",
-    "target_map.cmake",
     "target_map.py",
     "target_map_data.py",
 ])
@@ -49,8 +48,11 @@ iree_py_test(
     deps = [":target_map_data"],
 )
 
-cc_library(
-    name = "target_map_h",
-    hdrs = ["target_map.h"],
-    include_prefix = "build_tools/amdgpu",
-)
+[
+    write_file(
+        name = filename.replace(".", "_"),
+        out = filename,
+        content = lines,
+    )
+    for filename, lines in iree_amdgpu_native_tables().items()
+]

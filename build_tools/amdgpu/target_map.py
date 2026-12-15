@@ -13,21 +13,17 @@ build and runtime projections. Only regeneration requires both source trees.
 
 import argparse
 import difflib
-import re
+import json
 import sys
 from pathlib import Path
 
 if __package__:
     from .target_map_data import (
         AMDGPU_EXACT_TARGET_INFOS,
-        AMDGPU_GENERIC_CODE_OBJECT_INFOS,
         AMDGPU_PHYSICAL_TARGET_INFOS,
         DECODE_ONLY_PROCESSORS,
         EXACT_PROCESSORS,
         GENERIC_PROCESSORS,
-        TARGET_ID_FEATURE_SRAMECC,
-        TARGET_ID_FEATURE_XNACK,
-        AmdgpuDeviceBinaryTarget,
         validate_target_map_data,
     )
     from .target_map_data import (
@@ -36,14 +32,10 @@ if __package__:
 else:
     from target_map_data import (
         AMDGPU_EXACT_TARGET_INFOS,
-        AMDGPU_GENERIC_CODE_OBJECT_INFOS,
         AMDGPU_PHYSICAL_TARGET_INFOS,
         DECODE_ONLY_PROCESSORS,
         EXACT_PROCESSORS,
         GENERIC_PROCESSORS,
-        TARGET_ID_FEATURE_SRAMECC,
-        TARGET_ID_FEATURE_XNACK,
-        AmdgpuDeviceBinaryTarget,
         validate_target_map_data,
     )
     from target_map_data import (
@@ -100,16 +92,15 @@ def _family_members(selector):
     return tuple(
         name
         for name, _, profile in EXACT_PROCESSORS
-        if group in (name, profile.group, profile.product)
-        and product in ("all", profile.product)
+        if selector == "all"
+        or (
+            group in (name, profile.group, profile.product)
+            and product in ("all", profile.product)
+        )
     )
 
 
-ALL_EXACT_TARGETS = object()
-TARGET_FAMILIES = tuple(
-    (name, ALL_EXACT_TARGETS if name == "all" else _family_members(name))
-    for name in FAMILY_SELECTORS
-)
+TARGET_FAMILIES = {name: _family_members(name) for name in FAMILY_SELECTORS}
 
 
 def find_repo_root():
@@ -122,12 +113,6 @@ def find_repo_root():
     sys.exit(1)
 
 
-def append_unique(values, new_values):
-    for value in new_values:
-        if value not in values:
-            values.append(value)
-
-
 def exact_targets():
     return [info.exact_processor for info in AMDGPU_EXACT_TARGET_INFOS]
 
@@ -138,53 +123,9 @@ def target_processor(target):
 
 
 def code_object_targets():
-    values = []
-    for info in AMDGPU_EXACT_TARGET_INFOS:
-        append_unique(values, [info.code_object_processor])
-    return values
-
-
-def device_binary_targets():
-    values = []
-    names = set()
-    for info in AMDGPU_EXACT_TARGET_INFOS:
-        for variant in device_binary_variants_for_exact(info.exact_processor):
-            if variant.name not in names:
-                values.append(variant)
-                names.add(variant.name)
-        if info.code_object_processor not in names:
-            values.append(
-                AmdgpuDeviceBinaryTarget(
-                    name=info.code_object_processor,
-                    processor=info.code_object_processor,
-                )
-            )
-            names.add(info.code_object_processor)
-    return values
-
-
-def device_binary_target_names():
-    return [target.name for target in device_binary_targets()]
-
-
-def device_binary_target(name):
-    for target in device_binary_targets():
-        if target.name == name:
-            return target
-    return None
-
-
-def device_binary_variants_for_exact(exact_target):
-    """Returns exact physical variants required before a family fallback."""
-    return [
-        AmdgpuDeviceBinaryTarget(
-            name=physical_target.target,
-            processor=physical_target.target,
-        )
-        for physical_target in AMDGPU_PHYSICAL_TARGET_INFOS
-        if physical_target.processor == exact_target
-        and physical_target.target != exact_target
-    ]
+    return list(
+        dict.fromkeys(info.code_object_processor for info in AMDGPU_EXACT_TARGET_INFOS)
+    )
 
 
 def exact_targets_for_code_object(code_object_target):
@@ -199,14 +140,13 @@ def exact_targets_for_selection(selection):
     """Expands one public target selector to compatible physical processors."""
     exact = set(exact_targets())
     code_objects = set(code_object_targets())
-    families = {family: family_targets(targets) for family, targets in TARGET_FAMILIES}
     if selection in code_objects:
         return exact_targets_for_code_object(selection)
     if selection in exact:
         return [selection]
-    if selection in families:
-        return families[selection]
-    available = sorted(code_objects | exact | set(families))
+    if selection in TARGET_FAMILIES:
+        return list(TARGET_FAMILIES[selection])
+    available = sorted(code_objects | exact | set(TARGET_FAMILIES))
     raise ValueError(
         "unknown AMDGPU target selector '{}'. Available selectors include: {}".format(
             selection, ", ".join(available)
@@ -216,51 +156,22 @@ def exact_targets_for_selection(selection):
 
 def expand_device_binary_target_selections(selections):
     """Expands public target selectors to ordered device-binary target names."""
-    exact = set(exact_targets())
-    code_objects = set(code_object_targets())
-    exact_to_code_object = {
+    by_exact = {
         info.exact_processor: info.code_object_processor
         for info in AMDGPU_EXACT_TARGET_INFOS
     }
-    families = {family: family_targets(targets) for family, targets in TARGET_FAMILIES}
-    expanded_targets = []
-
-    def append_exact(exact_target):
-        append_unique(
-            expanded_targets,
-            [
-                variant.name
-                for variant in device_binary_variants_for_exact(exact_target)
-            ],
-        )
-        append_unique(expanded_targets, [exact_to_code_object[exact_target]])
-
+    targets = {}
     for selection in selections:
-        if selection in code_objects:
-            for exact_target in exact_targets_for_code_object(selection):
-                append_exact(exact_target)
-        elif selection in exact:
-            append_exact(selection)
-        elif selection in families:
-            for exact_target in families[selection]:
-                append_exact(exact_target)
-        else:
-            available = sorted(code_objects | exact | set(families))
-            raise ValueError(
-                "unknown AMDGPU target selector '{}'. Available selectors "
-                "include: {}".format(selection, ", ".join(available))
-            )
-    return expanded_targets
-
-
-def family_targets(targets):
-    if targets is ALL_EXACT_TARGETS:
-        return exact_targets()
+        for name in exact_targets_for_selection(selection):
+            for variant in AMDGPU_PHYSICAL_TARGET_INFOS:
+                if variant.processor == name and variant.target != name:
+                    targets[variant.target] = None
+            targets[by_exact[name]] = None
     return list(targets)
 
 
 def target_family_names():
-    return [family for family, _ in TARGET_FAMILIES]
+    return list(TARGET_FAMILIES)
 
 
 def elf_machine_targets():
@@ -284,7 +195,7 @@ def validate_target_map():
     validate_target_map_data()
     if len(set(FAMILY_SELECTORS)) != len(FAMILY_SELECTORS):
         raise ValueError("duplicate AMDGPU target family")
-    for family, targets in TARGET_FAMILIES:
+    for family, targets in TARGET_FAMILIES.items():
         if not targets:
             raise ValueError(f"empty AMDGPU target family: {family}")
 
@@ -312,48 +223,6 @@ def import_loom_target_info(repo_root):
     )
 
     return AMDGPU_PROCESSOR_INFOS, kernel_descriptor_profile_supports_wavefront_size
-
-
-def amdgpu_processor_infos(repo_root):
-    processor_infos, _ = import_loom_target_info(repo_root)
-    return {info.processor: info for info in processor_infos}
-
-
-def wavefront_size_flags_expr(supports_wavefront_size, processor_info, symbol_prefix):
-    flags = []
-    if supports_wavefront_size(processor_info.kernel_descriptor.profile, 32):
-        flags.append(f"{symbol_prefix}_WAVEFRONT_SIZE_FLAG_32")
-    if supports_wavefront_size(processor_info.kernel_descriptor.profile, 64):
-        flags.append(f"{symbol_prefix}_WAVEFRONT_SIZE_FLAG_64")
-    if not flags:
-        return f"{symbol_prefix}_WAVEFRONT_SIZE_FLAG_NONE"
-    return " | ".join(flags)
-
-
-def validate_processor_table_coverage(repo_root):
-    processor_infos = amdgpu_processor_infos(repo_root)
-    unknown_targets = sorted(
-        exact_target
-        for exact_target in exact_targets()
-        if exact_target not in processor_infos
-    )
-    if unknown_targets:
-        raise ValueError(
-            "AMDGPU target map references exact targets missing from the "
-            "processor info table: {}".format(", ".join(unknown_targets))
-        )
-
-
-def generated_header(comment_prefix, output_path):
-    return "\n".join(
-        [
-            "{} Generated by build_tools/amdgpu/target_map.py.".format(comment_prefix),
-            "{} Do not edit directly; edit the Python source tables and regenerate.".format(
-                comment_prefix
-            ),
-            "{} Output: {}".format(comment_prefix, output_path),
-        ]
-    )
 
 
 def render_processor_data():
@@ -399,340 +268,74 @@ def render_processor_data():
     return "\n".join(lines)
 
 
-def bzl_list(name, values):
-    lines = ["{} = [".format(name)]
-    lines.extend(['    "{}",'.format(value) for value in values])
-    lines.append("]")
-    return "\n".join(lines)
-
-
-def bzl_string_dict(name, values):
-    lines = [
-        "# buildifier: disable=unsorted-dict-items",
-        "{} = {{".format(name),
-    ]
-    for key, value in values:
-        lines.append('    "{}": "{}",'.format(key, value))
-    lines.append("}")
-    return "\n".join(lines)
-
-
-def bzl_string_list_dict(name, values):
-    lines = [
-        "# buildifier: disable=unsorted-dict-items",
-        "{} = {{".format(name),
-    ]
-    for key, entries in values:
-        if len(entries) == 1:
-            lines.append('    "{}": ["{}"],'.format(key, entries[0]))
-        else:
-            lines.append('    "{}": ['.format(key))
-            lines.extend(['        "{}",'.format(entry) for entry in entries])
-            lines.append("    ],")
-    lines.append("}")
-    return "\n".join(lines)
-
-
-def bzl_family_dict(name):
-    lines = [
-        "# buildifier: disable=unsorted-dict-items",
-        "{} = {{".format(name),
-    ]
-    for family, targets in TARGET_FAMILIES:
-        values = family_targets(targets)
-        if targets is ALL_EXACT_TARGETS:
-            lines.append('    "{}": IREE_AMDGPU_EXACT_TARGETS,'.format(family))
-        elif len(values) == 1:
-            lines.append('    "{}": ["{}"],'.format(family, values[0]))
-        else:
-            lines.append('    "{}": ['.format(family))
-            lines.extend(['        "{}",'.format(value) for value in values])
-            lines.append("    ],")
-    lines.append("}")
-    return "\n".join(lines)
-
-
-def render_bzl():
-    output_path = "build_tools/amdgpu/target_map.bzl"
-    return (
-        "\n\n".join(
-            [
-                generated_header("#", output_path),
-                '"""Generated AMDGPU target map data."""',
-                bzl_list(
-                    "IREE_AMDGPU_DEFAULT_TARGET_SELECTORS",
-                    DEFAULT_TARGET_SELECTIONS,
-                ),
-                bzl_list("IREE_AMDGPU_EXACT_TARGETS", exact_targets()),
-                bzl_list("IREE_AMDGPU_CODE_OBJECT_TARGETS", code_object_targets()),
-                bzl_list(
-                    "IREE_AMDGPU_DEVICE_BINARY_TARGETS",
-                    device_binary_target_names(),
-                ),
-                bzl_string_dict(
-                    "IREE_AMDGPU_EXACT_TARGET_CODE_OBJECTS",
-                    (
-                        (info.exact_processor, info.code_object_processor)
-                        for info in AMDGPU_EXACT_TARGET_INFOS
-                    ),
-                ),
-                bzl_string_list_dict(
-                    "IREE_AMDGPU_EXACT_TARGET_DEVICE_BINARY_VARIANTS",
-                    [
-                        (
-                            exact_target,
-                            [
-                                variant.name
-                                for variant in device_binary_variants_for_exact(
-                                    exact_target
-                                )
-                            ],
-                        )
-                        for exact_target in exact_targets()
-                        if device_binary_variants_for_exact(exact_target)
-                    ],
-                ),
-                bzl_list("IREE_AMDGPU_TARGET_FAMILY_NAMES", target_family_names()),
-                bzl_family_dict("IREE_AMDGPU_TARGET_FAMILIES"),
-            ]
+def render_build_data(repo_root):
+    """Publishes everything needed at package load without a Loom dependency."""
+    processors, supports_width = import_loom_target_info(repo_root)
+    widths = {
+        info.processor: (
+            info.wavefront.default_size,
+            [w for w in (32, 64) if supports_width(info.kernel_descriptor.profile, w)],
         )
-        + "\n"
-    )
-
-
-def cmake_list(name, values):
-    lines = ["set({}".format(name)]
-    lines.extend(['  "{}"'.format(value) for value in values])
-    lines.append(")")
-    return "\n".join(lines)
-
-
-def cmake_identifier(value):
-    return re.sub(r"[^A-Za-z0-9_]", "_", value)
-
-
-def render_cmake():
-    output_path = "build_tools/amdgpu/target_map.cmake"
-    lines = [
-        generated_header("#", output_path),
-        "",
-        cmake_list("_IREE_AMDGPU_EXACT_TARGETS", exact_targets()),
-        "",
-        cmake_list("_IREE_AMDGPU_CODE_OBJECT_TARGETS", code_object_targets()),
-        "",
-        cmake_list("_IREE_AMDGPU_DEVICE_BINARY_TARGETS", device_binary_target_names()),
-        "",
-    ]
-    for info in AMDGPU_EXACT_TARGET_INFOS:
-        lines.append(
-            'set(_IREE_AMDGPU_TARGET_CODE_OBJECT_{} "{}")'.format(
-                info.exact_processor, info.code_object_processor
-            )
-        )
-    for exact_target in exact_targets():
-        variants = device_binary_variants_for_exact(exact_target)
-        if not variants:
-            continue
-        lines.append(
-            cmake_list(
-                "_IREE_AMDGPU_TARGET_DEVICE_BINARY_VARIANTS_{}".format(exact_target),
-                [variant.name for variant in variants],
-            )
-        )
-    lines.extend(
-        [
-            "",
-            cmake_list("_IREE_AMDGPU_TARGET_FAMILIES", target_family_names()),
-            "",
-        ]
-    )
-    for family, targets in TARGET_FAMILIES:
-        var_name = "_IREE_AMDGPU_TARGET_FAMILY_{}".format(cmake_identifier(family))
-        if targets is ALL_EXACT_TARGETS:
-            lines.append("set({}".format(var_name))
-            lines.append("  ${_IREE_AMDGPU_EXACT_TARGETS}")
-            lines.append(")")
-        else:
-            lines.append(cmake_list(var_name, family_targets(targets)))
-    lines.append("")
-    return "\n".join(lines)
-
-
-def render_runtime_identity_catalog_inl(repo_root, output_path, symbol_prefix):
-    lines = [
-        generated_header("//", output_path),
-        "//",
-        "// Define IREE_AMDGPU_TARGET_MAPPING and/or",
-        "// IREE_AMDGPU_PHYSICAL_TARGET before including this file.",
-        "",
-        "// clang-format off",
-        "#if defined(IREE_AMDGPU_TARGET_MAPPING)",
-    ]
-    feature_flag_names = {
-        TARGET_ID_FEATURE_SRAMECC: f"{symbol_prefix}_TARGET_FEATURE_SUPPORT_SRAMECC",
-        TARGET_ID_FEATURE_XNACK: f"{symbol_prefix}_TARGET_FEATURE_SUPPORT_XNACK",
+        for info in processors
     }
-    processor_info_rows, supports_wavefront_size = import_loom_target_info(repo_root)
-    processor_infos = {info.processor: info for info in processor_info_rows}
-    target_rows = [
-        (
-            info.exact_processor,
-            info.exact_processor,
-            info.code_object_processor,
-            info.generic_introduction_version,
-            info.target_id_features,
+
+    def native_fields(name, machine, version, features):
+        if name not in widths:
+            raise ValueError(f"AMDGPU processor {name} needs a Loom wavefront profile")
+        default, explicit = widths[name]
+        return (
+            f'("0x{machine:03x}", {version}, {json.dumps(features)}, '
+            f"{default}, {explicit})"
         )
-        for info in AMDGPU_EXACT_TARGET_INFOS
-    ] + [
-        (
-            info.processor,
-            info.processor,
-            info.processor,
-            0,
-            info.target_id_features,
+
+    def bzl_list(name, values):
+        return [f"{name} = [", *(f"    {value}," for value in values), "]", ""]
+
+    exact = []
+    for name, machine, profile in EXACT_PROCESSORS:
+        families = [
+            key
+            for key, members in TARGET_FAMILIES.items()
+            if key != "all" and name in members
+        ]
+        fields = native_fields(
+            name, machine, profile.introduction_version, profile.features
         )
-        for info in AMDGPU_GENERIC_CODE_OBJECT_INFOS
+        exact.append(
+            f'("{name}", "{profile.generic or name}", {json.dumps(families)}, {fields})'
+        )
+
+    generic = [
+        f'("{name}", {native_fields(name, machine, 0, features)})'
+        for name, machine, _, features in GENERIC_PROCESSORS
     ]
-    for (
-        target,
-        processor,
-        code_object_processor,
-        generic_introduction_version,
-        features,
-    ) in target_rows:
-        processor_info = processor_infos[processor]
-        feature_flags = " | ".join(feature_flag_names[feature] for feature in features)
-        if not feature_flags:
-            feature_flags = f"{symbol_prefix}_TARGET_FEATURE_SUPPORT_NONE"
-        lines.append(
-            'IREE_AMDGPU_TARGET_MAPPING("{}", "{}", "{}", {}, {}, {}, {})'.format(
-                target,
-                processor,
-                code_object_processor,
-                generic_introduction_version,
-                feature_flags,
-                processor_info.wavefront.default_size,
-                wavefront_size_flags_expr(
-                    supports_wavefront_size, processor_info, symbol_prefix
-                ),
-            )
-        )
-    lines.extend(
+    others = [
+        f'("{name}", "0x{machine:03x}", {json.dumps(features)})'
+        for name, machine, features in DECODE_ONLY_PROCESSORS
+    ]
+    revisions = [
+        f'("{info.processor}", {info.asic_revision}, "{info.target}")'
+        for info in AMDGPU_PHYSICAL_TARGET_INFOS
+    ]
+    return "\n".join(
         [
-            "#endif  // IREE_AMDGPU_TARGET_MAPPING",
+            "# Generated by build_tools/amdgpu/target_map.py.",
+            '"""AMDGPU build selectors and native code-object facts."""',
             "",
-            "#if defined(IREE_AMDGPU_PHYSICAL_TARGET)",
+            *bzl_list("DEFAULT_SELECTORS", map(json.dumps, DEFAULT_TARGET_SELECTIONS)),
+            *bzl_list("FAMILY_SELECTORS", map(json.dumps, FAMILY_SELECTORS)),
+            "# Native fields are ELF machine, generic version floor, features,",
+            "# default wavefront size, and explicitly supported wavefront sizes.",
+            "# Exact key, preferred code object, selector families, native fields.",
+            *bzl_list("EXACT_PROCESSORS", exact),
+            "# Generic key and native fields.",
+            *bzl_list("GENERIC_PROCESSORS", generic),
+            "# Processor, ELF machine, and V3 feature support.",
+            *bzl_list("DECODE_ONLY_PROCESSORS", others),
+            "# Physical processor, ASIC revision, and exact key.",
+            *bzl_list("PHYSICAL_TARGETS", revisions),
         ]
     )
-    for info in AMDGPU_PHYSICAL_TARGET_INFOS:
-        lines.append(
-            'IREE_AMDGPU_PHYSICAL_TARGET("{}", {}, "{}")'.format(
-                info.processor,
-                info.asic_revision,
-                info.target,
-            )
-        )
-    lines.extend(["#endif  // IREE_AMDGPU_PHYSICAL_TARGET", ""])
-    return "\n".join(lines)
-
-
-def render_elf_machine_map_inl():
-    output_path = "build_tools/amdgpu/elf_machine_map.inl"
-    lines = [
-        generated_header("//", output_path),
-        "//",
-        "// Define IREE_AMDGPU_ELF_MACHINE_TARGET(machine, processor, "
-        "sramecc_supported, xnack_supported)",
-        "// before including this file.",
-        "",
-        "// clang-format off",
-        "#if defined(IREE_AMDGPU_ELF_MACHINE_TARGET)",
-    ]
-    for machine, processor, features in elf_machine_targets():
-        sramecc = "true" if TARGET_ID_FEATURE_SRAMECC in features else "false"
-        xnack = "true" if TARGET_ID_FEATURE_XNACK in features else "false"
-        lines.append(
-            'IREE_AMDGPU_ELF_MACHINE_TARGET(0x{:03x}u, "{}", {}, {})'.format(
-                machine, processor, sramecc, xnack
-            )
-        )
-    lines.extend(
-        [
-            "#endif  // IREE_AMDGPU_ELF_MACHINE_TARGET",
-            "",
-        ]
-    )
-    return "\n".join(lines)
-
-
-def render_header():
-    output_path = "build_tools/amdgpu/target_map.h"
-    lines = [
-        generated_header("//", output_path),
-        "",
-        "#ifndef IREE_BUILD_TOOLS_AMDGPU_TARGET_MAP_H_",
-        "#define IREE_BUILD_TOOLS_AMDGPU_TARGET_MAP_H_",
-        "",
-        "#include <stddef.h>",
-        "#include <string.h>",
-        "",
-        "static inline const char* iree_amdgpu_code_object_target_for_exact(",
-        "    const char* exact_target) {",
-        "  if (!exact_target) {",
-        "    return NULL;",
-        "  }",
-    ]
-    for info in AMDGPU_EXACT_TARGET_INFOS:
-        lines.extend(
-            [
-                f'  if (strcmp(exact_target, "{info.exact_processor}") == 0) {{',
-                f'    return "{info.code_object_processor}";',
-                "  }",
-            ]
-        )
-    lines.extend(
-        [
-            "  return NULL;",
-            "}",
-            "",
-            "static inline int iree_amdgpu_target_label_fragment(const char* target,",
-            "                                                    char* buffer,",
-            "                                                    size_t capacity) {",
-            "  if (!target || !buffer || capacity == 0) {",
-            "    return 0;",
-            "  }",
-            "  size_t i = 0;",
-            "  for (; target[i] != '\\0'; ++i) {",
-            "    if (i + 1 >= capacity) {",
-            "      buffer[0] = '\\0';",
-            "      return 0;",
-            "    }",
-            "    const char c = target[i];",
-            "    buffer[i] = (c == '-' || c == '.') ? '_' : c;",
-            "  }",
-            "  buffer[i] = '\\0';",
-            "  return 1;",
-            "}",
-            "",
-            "#endif  // IREE_BUILD_TOOLS_AMDGPU_TARGET_MAP_H_",
-            "",
-        ]
-    )
-    return "\n".join(lines)
-
-
-def generated_outputs(repo_root):
-    build_tools_output_dir = repo_root / "build_tools/amdgpu"
-    gpu_catalog_path = "runtime/src/iree/hal/driver/amd/gpu/target/identity_catalog.inl"
-    return {
-        build_tools_output_dir / "target_map.bzl": render_bzl(),
-        build_tools_output_dir / "target_map.cmake": render_cmake(),
-        build_tools_output_dir / "elf_machine_map.inl": render_elf_machine_map_inl(),
-        build_tools_output_dir / "target_map.h": render_header(),
-        repo_root / gpu_catalog_path: render_runtime_identity_catalog_inl(
-            repo_root, gpu_catalog_path, "IREE_HAL_AMD_GPU"
-        ),
-    }
 
 
 def check_outputs(repo_root, outputs):
@@ -761,7 +364,6 @@ def check_outputs(repo_root, outputs):
             file=sys.stderr,
         )
         return 1
-    print("AMDGPU target map generated files are up to date.")
     return 0
 
 
@@ -794,8 +396,9 @@ def main():
             return 1
     else:
         write_outputs(processor_data)
-    validate_processor_table_coverage(repo_root)
-    outputs = generated_outputs(repo_root)
+    outputs = {
+        repo_root / "build_tools/amdgpu/target_data.bzl": render_build_data(repo_root)
+    }
     if args.check:
         return check_outputs(repo_root, outputs)
     return write_outputs(outputs)

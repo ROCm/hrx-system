@@ -13,7 +13,10 @@ package(
     licenses = ["notice"],
 )
 
-exports_files(["target_config.bzl"])
+exports_files([
+    "target_config.bzl",
+    "target_data.bzl",
+])
 
 py_library(
     name = "target_config",

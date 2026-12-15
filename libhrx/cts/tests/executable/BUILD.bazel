@@ -124,7 +124,6 @@ hrx_cts_test(
     srcs = [
         "executable_test.cpp",
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     args = ["--hrx-device=gpu:0"],
     resource_group = AMD_GPU_CTS_RESOURCE_GROUP,
@@ -132,7 +131,7 @@ hrx_cts_test(
     target_compatible_with = _AMDGPU_CTS_COMPATIBILITY,
     deps = [
         ":amdgpu_executable_test_kernels",
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
     ],
 )
 
@@ -141,14 +140,13 @@ hrx_cc_benchmark(
     srcs = [
         "queue_benchmark.cpp",
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     resource_group = AMD_GPU_CTS_RESOURCE_GROUP,
     tags = AMD_GPU_CTS_TAGS,
     target_compatible_with = _AMDGPU_CTS_COMPATIBILITY,
     deps = [
         ":amdgpu_executable_test_kernels",
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/tooling:flags",
@@ -162,7 +160,6 @@ hrx_cc_benchmark(
     srcs = [
         "graph_benchmark.cpp",
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     data = ["//libhrx/src/libhrx:hrx"] + select({
         "@platforms//os:linux": ["//libhrx/src/binding/hip:amdhip64"],
@@ -174,7 +171,7 @@ hrx_cc_benchmark(
     target_compatible_with = _AMDGPU_CTS_COMPATIBILITY,
     deps = [
         ":amdgpu_executable_test_kernels",
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/cts/core:loader",
         "//libhrx/src/binding/hip:launch_params",
         "//runtime/src/iree/base/tooling:flags",

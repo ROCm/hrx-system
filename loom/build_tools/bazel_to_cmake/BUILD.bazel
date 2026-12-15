@@ -21,6 +21,7 @@ py_test(
         "//build_tools/vulkan/requirements:defs.bzl",
         "//loom:.bazel_to_cmake.cfg.py",
         "//loom/build_tools/amdgpu:target_config.bzl",
+        "//loom/build_tools/amdgpu:target_data.bzl",
         "//loom/build_tools/bazel:build_defs.bzl",
         "//loom/build_tools/bazel_to_cmake/testdata:configured_corpus.bzl",
         "//loom/requirements:defs.bzl",

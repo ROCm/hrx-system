@@ -159,13 +159,13 @@ option(IREE_HAL_EXECUTABLE_LOADER_SYSTEM_LIBRARY
   "Enables the system dynamic library loader for the task HAL driver."
   ${IREE_HAL_EXECUTABLE_LOADER_SYSTEM_LIBRARY_DEFAULT})
 
+include(selectors)
 set(IREE_HAL_AMD_GPU_TARGETS
-  "gfx9-generic;gfx90a;gfx9-4-generic;gfx10-1-generic;gfx10-3-generic;gfx11-generic;gfx12-generic"
+  "${_IREE_AMDGPU_DEFAULT_TARGET_SELECTORS}"
   CACHE STRING
   "AMD GPU target selectors supported by the libamdf-backed runtime build.")
 
 include(binary)
-include(selectors)
 include(iree_cli_test)
 include(iree_external_hal_driver)
 include(iree_runtime_amdgpu_toolchain)
