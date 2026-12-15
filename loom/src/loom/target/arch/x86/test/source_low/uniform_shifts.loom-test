@@ -2,8 +2,7 @@
 // native uniform shift reads 64 count bits and therefore needs normalization.
 // RUN: emit source-low target=x86:avx2 output=low
 func.def @word_counts(%values: vector<16xi16>, %raw_count: i32) -> (vector<16xi16>, vector<16xi16>, vector<16xi16>) {
-  %narrow = scalar.trunci %raw_count : i32 to i16
-  %count = scalar.assume %narrow [range(%narrow, 0, 15)] : i16
+  %count = scalar.trunci %raw_count : i32 to i16
   %counts = vector.splat %count : vector<16xi16>
   %left = vector.shli %values, %counts : vector<16xi16>
   %signed = vector.shrsi %values, %counts : vector<16xi16>
@@ -13,11 +12,11 @@ func.def @word_counts(%values: vector<16xi16>, %raw_count: i32) -> (vector<16xi1
 
 // ----
 low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = (vector<16xi16>, i32) -> (vector<16xi16>, vector<16xi16>, vector<16xi16>)}) @word_counts(%values: reg<x86.ymm>, %count: reg<x86.gpr32>) -> (reg<x86.ymm>, reg<x86.ymm>, reg<x86.ymm>) asm {
-  %16 = movzx.u16.gpr32 %count
-  %17 = vmovd.xmm.gpr32 %16
-  %left = vpsllw.count.ymm %values, %17
-  %signed = vpsraw.count.ymm %values, %17
-  %unsigned = vpsrlw.count.ymm %values, %17
+  %15 = movzx.u16.gpr32 %count
+  %16 = vmovd.xmm.gpr32 %15
+  %left = vpsllw.count.ymm %values, %16
+  %signed = vpsraw.count.ymm %values, %16
+  %unsigned = vpsrlw.count.ymm %values, %16
   return %left, %signed, %unsigned
 }
 
@@ -49,8 +48,7 @@ low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = 
 
 // The I64 origin crosses into XMM with VMOVQ, without truncating its count.
 // RUN: emit source-low target=x86:avx2 output=low
-func.def @qword_counts(%values: vector<2xi64>, %raw_count: i64) -> (vector<2xi64>, vector<2xi64>) {
-  %count = scalar.assume %raw_count [range(%raw_count, 0, 63)] : i64
+func.def @qword_counts(%values: vector<2xi64>, %count: i64) -> (vector<2xi64>, vector<2xi64>) {
   %counts = vector.splat %count : vector<2xi64>
   %fixed_counts = vector.splati 63 : vector<2xi64>
   %left = vector.shli %values, %counts : vector<2xi64>
@@ -60,8 +58,8 @@ func.def @qword_counts(%values: vector<2xi64>, %raw_count: i64) -> (vector<2xi64
 
 // ----
 low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = (vector<2xi64>, i64) -> (vector<2xi64>, vector<2xi64>)}) @qword_counts(%values: reg<x86.xmm>, %count: reg<x86.gpr64>) -> (reg<x86.xmm>, reg<x86.xmm>) asm {
-  %13 = vmovq.xmm.gpr64 %count
-  %left = vpsllq.count.xmm %values, %13
+  %12 = vmovq.xmm.gpr64 %count
+  %left = vpsllq.count.xmm %values, %12
   %unsigned = vpsrlq.xmm %values, 63
   return %left, %unsigned
 }
@@ -131,19 +129,59 @@ low.func.def target<x86.avx512.core> abi(object_function) abi_layout({signature 
 
 // ====
 
-// Uniformity alone cannot select a bounded-count rule.
+// A short packet uses the same XMM shift forms as a full register. Only
+// the low four words of the result are observable.
 // RUN: emit source-low target=x86:avx2 output=low
-func.def @unproven_count(%values: vector<4xi32>, %count: i32) -> (vector<4xi32>) {
+func.def @word_tail(%values: vector<4xi16>, %count: i16) -> (vector<4xi16>, vector<4xi16>) {
+  %counts = vector.splat %count : vector<4xi16>
+  %fixed_counts = vector.splati 15 : vector<4xi16>
+  %left = vector.shli %values, %counts : vector<4xi16>
+  %signed = vector.shrsi %values, %fixed_counts : vector<4xi16>
+  func.return %left, %signed : vector<4xi16>, vector<4xi16>
+}
+
+// ----
+low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = (vector<4xi16>, i16) -> (vector<4xi16>, vector<4xi16>)}) @word_tail(%values: reg<x86.xmm>, %count: reg<x86.gpr32>) -> (reg<x86.xmm>, reg<x86.xmm>) asm {
+  %12 = movzx.u16.gpr32 %count
+  %13 = vmovd.xmm.gpr32 %12
+  %left = vpsllw.count.xmm %values, %13
+  %signed = vpsraw.xmm %values, 15
+  return %left, %signed
+}
+
+// ====
+
+// AVX512VL can also shift the live words of a tail by distinct amounts.
+// RUN: emit source-low target=x86:avx512 output=low
+func.def @varying_tail(%values: vector<4xi16>, %counts: vector<4xi16>) -> (vector<4xi16>, vector<4xi16>, vector<4xi16>) {
+  %left = vector.shli %values, %counts : vector<4xi16>
+  %signed = vector.shrsi %values, %counts : vector<4xi16>
+  %unsigned = vector.shrui %values, %counts : vector<4xi16>
+  func.return %left, %signed, %unsigned : vector<4xi16>, vector<4xi16>, vector<4xi16>
+}
+
+// ----
+low.func.def target<x86.avx512.core> abi(object_function) abi_layout({signature = (vector<4xi16>, vector<4xi16>) -> (vector<4xi16>, vector<4xi16>, vector<4xi16>)}) @varying_tail(%values: reg<x86.xmm>, %counts: reg<x86.xmm>) -> (reg<x86.xmm>, reg<x86.xmm>, reg<x86.xmm>) asm {
+  %left = vpsllvw.xmm %values, %counts
+  %signed = vpsravw.xmm %values, %counts
+  %unsigned = vpsrlvw.xmm %values, %counts
+  return %left, %signed, %unsigned
+}
+
+// ====
+
+// A runtime splat can feed the XMM count directly without a range annotation.
+// RUN: emit source-low target=x86:avx2 output=low
+func.def @runtime_count(%values: vector<4xi32>, %count: i32) -> (vector<4xi32>) {
   %counts = vector.splat %count : vector<4xi32>
   %result = vector.shrui %values, %counts : vector<4xi32>
   func.return %result : vector<4xi32>
 }
 
 // ----
-low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = (vector<4xi32>, i32) -> (vector<4xi32>)}) @unproven_count(%values: reg<x86.xmm>, %count: reg<x86.gpr32>) -> (reg<x86.xmm>) asm {
+low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = (vector<4xi32>, i32) -> (vector<4xi32>)}) @runtime_count(%values: reg<x86.xmm>, %count: reg<x86.gpr32>) -> (reg<x86.xmm>) asm {
   %8 = vmovd.xmm.gpr32 %count
-  %counts = avx2.vpbroadcastd.xmm %8
-  %result = vpsrlvd.xmm %values, %counts
+  %result = vpsrld.count.xmm %values, %8
   return %result
 }
 

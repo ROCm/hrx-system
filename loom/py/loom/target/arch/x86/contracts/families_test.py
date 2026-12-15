@@ -1027,8 +1027,16 @@ def test_scalar_storage_float_constants_share_one_bit_preserving_rule() -> None:
     assert rule.emit[0].immediates == {"imm32": ValueProject.float_bits("result")}
 
 
+def _integer_packet(bits: int, width: int):
+    if width == 128:
+        return Vector(f"i{bits}", minimum_lanes=1, maximum_lanes=128 // bits)
+    return Vector(f"i{bits}", lanes=width // bits)
+
+
 def test_uniform_shift_rules_cover_native_types_widths_and_count_forms() -> None:
     operations = {vector.vector_shli, vector.vector_shrsi, vector.vector_shrui}
+    origin = ValueRef.uniform_element_origin_operand("rhs")
+
     for fragment, widths in (
         (X86_AVX2_CONTRACT_FRAGMENT, (128, 256)),
         (X86_AVX512_CONTRACT_FRAGMENT, (512,)),
@@ -1038,55 +1046,45 @@ def test_uniform_shift_rules_cover_native_types_widths_and_count_forms() -> None
             for case in fragment.cases
             if isinstance(case, DescriptorRule)
             and case.source_op in operations
-            and any(guard.kind == GuardKind.VALUE_I64_RANGE for guard in case.guards)
+            and any(
+                guard.kind is GuardKind.VALUE_EXACT_I64 or guard.value_ref == origin
+                for guard in case.guards
+            )
         )
         actual = set()
         for rule in rules:
-            count_range = next(
-                guard
-                for guard in rule.guards
-                if guard.kind == GuardKind.VALUE_I64_RANGE
-            )
-            immediate = any(
-                guard.kind == GuardKind.VALUE_EXACT_I64 for guard in rule.guards
-            )
-            actual.add(
-                (
-                    rule.source_op,
-                    _value_type_guard(rule, "result"),
-                    count_range.minimum,
-                    count_range.maximum,
-                    immediate,
-                )
-            )
+            result = _value_type_guard(rule, "result")
+            immediate = rule.guards[0].kind is GuardKind.VALUE_EXACT_I64
+            actual.add((rule.source_op, result, immediate))
             if immediate:
-                assert rule.guards[0].kind == GuardKind.VALUE_EXACT_I64
+                bits = int(result.element[1:])
+                assert Guard.value_i64_range("rhs", 0, bits - 1) in rule.guards
+                if rule.descriptor.feature_mask_words:
+                    assert Guard.descriptor_available(rule.descriptor) in rule.guards
                 assert len(rule.emit) == 1
                 assert rule.priority == 2
             else:
-                origin = ValueRef.uniform_element_origin_operand("rhs")
-                origin_guard = next(
-                    guard for guard in rule.guards if guard.value_ref == origin
+                assert rule.guards[0] == Guard.uniform_element_origin_type(
+                    "rhs", Scalar(result.element)
                 )
-                assert rule.guards[0] == origin_guard
-                assert origin_guard.type_pattern == Scalar(
-                    f"i{count_range.maximum + 1}"
+                assert all(
+                    guard.kind is not GuardKind.VALUE_I64_RANGE for guard in rule.guards
                 )
                 first = rule.emit[0]
-                if count_range.maximum == 15:
+                if result.element == "i16":
                     assert first.descriptor.key == "x86.scalar.movzx.u16.gpr32"
                     assert first.operands == {"src": origin}
                     assert len(rule.emit) == 3
                 else:
                     assert first.descriptor.key == (
                         "x86.avx2.vmovq.xmm.gpr64"
-                        if count_range.maximum == 63
+                        if result.element == "i64"
                         else "x86.avx2.vmovd.xmm.gpr32"
                     )
                     assert first.operands == {"input": origin}
                     assert len(rule.emit) == 2
         expected = {
-            (operation, Vector(f"i{bits}", lanes=width // bits), 0, bits - 1, immediate)
+            (operation, _integer_packet(bits, width), immediate)
             for operation in operations
             for bits in (16, 32, 64)
             for width in widths
@@ -1101,7 +1099,7 @@ def test_uniform_shift_rules_cover_native_types_widths_and_count_forms() -> None
         }
         if fragment is X86_AVX512_CONTRACT_FRAGMENT:
             expected.update(
-                (vector.vector_shrsi, Vector("i64", lanes=width // 64), 0, 63, True)
+                (vector.vector_shrsi, _integer_packet(64, width), True)
                 for width in (128, 256)
             )
         assert actual == expected
@@ -1581,10 +1579,7 @@ def test_avx512_arithmetic_covers_every_native_family() -> None:
     } | {
         (
             f"x86.avx512.{family.mnemonic}.{register_suffixes[vector_bit_width]}",
-            Vector(
-                family.element.name,
-                lanes=vector_bit_width // family.element.bit_width,
-            ),
+            _integer_packet(family.element.bit_width, vector_bit_width),
         )
         for family in AVX512VL_INTEGER_BINARY_FAMILIES
         for vector_bit_width in AVX512VL_VECTOR_BIT_WIDTHS
