@@ -15,7 +15,7 @@ using loom_serve::testing::text::Oracle;
 using loom_serve::testing::text::SourceTextServiceTest;
 using loom_serve::testing::text::TextReplyServiceTest;
 
-TEST_F(TextReplyServiceTest, FailedSendSettlesOnlyItsOwnRequest) {
+TEST_P(TextReplyServiceTest, FailedSendSettlesOnlyItsOwnRequest) {
   for (bool streaming : {false, true}) {
     SCOPED_TRACE(streaming);
     const int client = Send(
@@ -30,7 +30,7 @@ TEST_F(TextReplyServiceTest, FailedSendSettlesOnlyItsOwnRequest) {
   EXPECT_EQ(interface_.telemetry.counters->completed, 2u);
 }
 
-TEST_F(TextReplyServiceTest, DeclineRequiresAnAcceptedReply) {
+TEST_P(TextReplyServiceTest, DeclineRequiresAnAcceptedReply) {
   for (const auto& path :
        {"/invalid", "/v1/chat/completions", "/v1/checkpoints/missing"}) {
     SCOPED_TRACE(path);
@@ -48,7 +48,7 @@ TEST_F(TextReplyServiceTest, DeclineRequiresAnAcceptedReply) {
   EXPECT_EQ(interface_.telemetry.counters->failed, 3u);
 }
 
-TEST_F(TextReplyServiceTest, InputCountRemainsAvailableAfterSendFailure) {
+TEST_P(TextReplyServiceTest, InputCountRemainsAvailableAfterSendFailure) {
   const auto body = Request(Message("user", "ab"), 2);
   const char* query = "/v1/chat/completions/input_tokens";
   ASSERT_NO_FATAL_FAILURE(Dispatch(Send(body, "", query), true));
@@ -59,7 +59,19 @@ TEST_F(TextReplyServiceTest, InputCountRemainsAvailableAfterSendFailure) {
   EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
 }
 
-TEST_F(TextReplyServiceTest, BodyAllocationFailureDoesNotDeclineValidInput) {
+TEST_P(TextReplyServiceTest, SinkAllocationFailureDoesNotAdmitARequest) {
+  const int client = Send(Request(Message("user", "ab"), 2));
+  service_allocator_.FailNextOwnerAllocation();
+  loom_serve_http_claim_t* claim = nullptr;
+  ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &claim));
+  EXPECT_FALSE(service_allocator_.armed());
+  EXPECT_EQ(interface_.snapshot(interface_.runtime.self).queued_requests, 0u);
+  EXPECT_EQ(Read(client).find("HTTP/1.1 503"), 0u);
+  EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->rejected, 0u);
+}
+
+TEST_P(TextReplyServiceTest, BodyAllocationFailureDoesNotDeclineValidInput) {
   const auto body = Request(Message("user", "ab"), 2);
   for (const auto* path :
        {"/v1/chat/completions", "/v1/chat/completions/input_tokens"}) {
@@ -84,7 +96,7 @@ TEST_F(TextReplyServiceTest, BodyAllocationFailureDoesNotDeclineValidInput) {
   EXPECT_EQ(interface_.telemetry.counters->completed, 1u);
 }
 
-TEST_F(TextReplyServiceTest,
+TEST_P(TextReplyServiceTest,
        ResponseBeginFailureDoesNotStopPeerOrSubsequentRequests) {
   const std::string first_prompt = "abxa";
   const std::string peer_prompt = "bax";
@@ -111,7 +123,7 @@ TEST_F(TextReplyServiceTest,
   EXPECT_EQ(interface_.telemetry.counters->completed, 2u);
 }
 
-TEST_F(TextReplyServiceTest,
+TEST_P(TextReplyServiceTest,
        RejectionEncodingFailuresDoNotStopPeerOrSubsequentRequests) {
   const std::string peer_prompt = "bax";
   const int rejected = Send("{");
@@ -147,6 +159,10 @@ TEST_F(TextReplyServiceTest,
   EXPECT_EQ(interface_.telemetry.counters->rejected, 0u);
   EXPECT_EQ(interface_.telemetry.counters->completed, 2u);
 }
+
+INSTANTIATE_TEST_SUITE_P(Recording, TextReplyServiceTest,
+                         ::testing::Values(LOOM_SERVE_TEXT_HISTORY_DEFAULT,
+                                           LOOM_SERVE_TEXT_HISTORY_DISABLED));
 
 class TextResponseServiceTest : public SourceTextServiceTest,
                                 public ::testing::WithParamInterface<size_t> {

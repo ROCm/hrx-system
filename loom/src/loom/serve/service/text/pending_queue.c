@@ -11,14 +11,14 @@
 #include "loom/serve/service/text/completion.h"
 
 iree_status_t loom_serve_text_pending_queue_initialize(
-    loom_serve_text_model_t* model, loom_serve_text_telemetry_t* telemetry,
+    loom_serve_text_model_t* model, loom_serve_text_lifecycle_t* lifecycle,
     iree_host_size_t capacity, iree_host_size_t overtake_budget,
     iree_allocator_t host_allocator,
     loom_serve_text_pending_queue_t* out_queue) {
   *out_queue = (loom_serve_text_pending_queue_t){
       .host_allocator = host_allocator,
       .model = model,
-      .telemetry = telemetry,
+      .lifecycle = lifecycle,
       .capacity = capacity,
       .admission = {.budget = overtake_budget}};
   iree_host_size_t storage_length = 0, slots_offset = 0, values_offset = 0;
@@ -190,9 +190,7 @@ iree_status_t loom_serve_text_pending_queue_prepare(
   IREE_TRACE_ZONE_BEGIN(z0);
   *out_result = (loom_serve_text_preparation_result_t){0};
   IREE_TRACE_ZONE_APPEND_TEXT(z0, name.data, name.size);
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(
-      z0,
-      loom_runtime_telemetry_stream_identity(queue->telemetry->stream).ordinal);
+  IREE_TRACE(loom_serve_text_lifecycle_trace(queue->lifecycle, z0));
   loom_serve_text_pending_request_t* pending = queue->prepared.request;
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, pending->receipt.serial);
   const iree_time_t start = iree_time_now();
@@ -279,10 +277,10 @@ iree_status_t loom_serve_text_pending_queue_admit(
   loom_serve_text_session_cache_entry_t* cached = queue->prepared.cached;
   loom_serve_text_pending_continuation_deinitialize(&pending->continuation);
   if (cached) {
-    loom_serve_text_telemetry_session_end(queue->telemetry, &session->lifetime);
+    loom_serve_text_lifecycle_session_end(queue->lifecycle, &session->lifetime);
     session->lifetime = cached->lifetime;
     memset(&cached->lifetime, 0, sizeof(cached->lifetime));
-    loom_serve_text_session_cache_release(cache, cached, queue->telemetry);
+    loom_serve_text_session_cache_release(cache, cached, queue->lifecycle);
   }
   session->request.input.storage = pending->input.token_storage;
   if (pending->checkpoint) {
@@ -296,7 +294,7 @@ iree_status_t loom_serve_text_pending_queue_admit(
   if (!request.name.size ||
       !iree_string_view_equal(request.name,
                               iree_make_cstring_view(session->lifetime.name))) {
-    loom_serve_text_telemetry_session_end(queue->telemetry, &session->lifetime);
+    loom_serve_text_lifecycle_session_end(queue->lifecycle, &session->lifetime);
   }
   if (request.name.size) {
     memcpy(session->lifetime.name, request.name.data, request.name.size);
@@ -305,13 +303,15 @@ iree_status_t loom_serve_text_pending_queue_admit(
   session->lifetime.serial = request.receipt.serial;
   if (!session->lifetime.id) {
     session->lifetime.id = session->lifetime.serial;
-    loom_service_text_session_record_t value = {
-        .session = session->lifetime.id,
-        .row = loom_serve_text_row_index(session->row)};
-    memcpy(value.name, session->lifetime.name, sizeof(value.name));
-    loom_service_text_record(queue->telemetry->stream,
-                             &LOOM_SERVICE_TEXT_SESSION_BEGIN,
-                             session->lifetime.serial, &value, sizeof(value));
+    if (queue->lifecycle->stream) {
+      loom_service_text_session_record_t value = {
+          .session = session->lifetime.id,
+          .row = loom_serve_text_row_index(session->row)};
+      memcpy(value.name, session->lifetime.name, sizeof(value.name));
+      loom_service_text_record(queue->lifecycle->stream,
+                               &LOOM_SERVICE_TEXT_SESSION_BEGIN,
+                               session->lifetime.serial, &value, sizeof(value));
+    }
   }
   ++session->lifetime.counters.requests;
   session->request.counters.requests = 1;
@@ -339,7 +339,7 @@ iree_status_t loom_serve_text_pending_queue_admit(
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_session_begin(session, model_name);
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && queue->lifecycle->stream) {
     const loom_serve_text_pool_usage_t pool =
         loom_serve_text_model_pool_usage(queue->model);
     const loom_service_text_admission_record_t value = {
@@ -357,7 +357,7 @@ iree_status_t loom_serve_text_pending_queue_admit(
         .queue_ns = session->request.queue_duration,
         .pool_reserved_tokens = pool.pending,
         .pool_resident_tokens = pool.capacity - pool.available - pool.pending};
-    loom_service_text_record(queue->telemetry->stream, &LOOM_SERVICE_TEXT_ADMIT,
+    loom_service_text_record(queue->lifecycle->stream, &LOOM_SERVICE_TEXT_ADMIT,
                              session->lifetime.serial, &value, sizeof(value));
   }
   return status;
@@ -390,7 +390,7 @@ void loom_serve_text_pending_queue_cancel(
   loom_serve_text_pending_request_t* request = queue->values[index];
   loom_serve_text_media_projector_cancel(projector, request->media);
   loom_serve_text_pending_request_end(
-      request, queue->telemetry, (loom_serve_text_preparation_result_t){0},
+      request, queue->lifecycle, (loom_serve_text_preparation_result_t){0},
       /*withdrawn=*/true, queue->host_allocator);
   loom_serve_text_pending_queue_remove(queue, index);
 }

@@ -10,9 +10,11 @@ namespace {
 
 using loom_serve::testing::text::Oracle;
 using loom_serve::testing::text::SourceTextServiceTest;
-using loom_serve::testing::text::TextReplyServiceTest;
 
-TEST_F(TextReplyServiceTest, FailedRepliesDoNotRollBackCheckpointMutations) {
+class CheckpointReplyTest
+    : public loom_serve::testing::text::TextReplyServiceTest {};
+
+TEST_P(CheckpointReplyTest, FailedRepliesDoNotRollBackCheckpointMutations) {
   const std::string session = "X-Loom-Session: base\r\n";
   const int chat = Send(Request(Message("user", "ab"), 2), session);
   ASSERT_NO_FATAL_FAILURE(Dispatch(chat));
@@ -40,6 +42,10 @@ TEST_F(TextReplyServiceTest, FailedRepliesDoNotRollBackCheckpointMutations) {
   EXPECT_EQ(interface_.telemetry.counters->rejected, 2u);
   EXPECT_EQ(interface_.telemetry.counters->failed, elastic ? 3u : 2u);
 }
+
+INSTANTIATE_TEST_SUITE_P(Recording, CheckpointReplyTest,
+                         ::testing::Values(LOOM_SERVE_TEXT_HISTORY_DEFAULT,
+                                           LOOM_SERVE_TEXT_HISTORY_DISABLED));
 
 TEST_F(SourceTextServiceTest,
        ActivePrefixPinsPreserveReservationAndIndependentContinuation) {

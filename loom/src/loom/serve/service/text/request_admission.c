@@ -62,6 +62,9 @@ void loom_serve_text_pending_cancel_failed(loom_serve_text_service_t* service,
 }
 
 static void loom_serve_text_record_trim(loom_serve_text_service_t* service) {
+  if (!service->lifecycle.stream) {
+    return;
+  }
   const loom_runtime_storage_statistics_t memory =
       loom_serve_text_model_memory_statistics(service->model);
   const loom_service_text_trim_record_t value = {
@@ -70,7 +73,7 @@ static void loom_serve_text_record_trim(loom_serve_text_service_t* service) {
       .copied_bytes = service->pool.trim.result.copied_bytes,
       .released_bytes = service->pool.trim.result.released_bytes,
       .committed_bytes = memory.committed_bytes};
-  loom_service_text_record(service->telemetry.stream, &LOOM_SERVICE_TEXT_TRIM,
+  loom_service_text_record(service->lifecycle.stream, &LOOM_SERVICE_TEXT_TRIM,
                            0, &value, sizeof(value));
 }
 
@@ -155,7 +158,7 @@ iree_status_t loom_serve_text_complete_trim(
 
 static void loom_serve_text_reset_session(loom_serve_text_service_t* service,
                                           loom_serve_text_session_t* session) {
-  loom_serve_text_telemetry_session_end(&service->telemetry,
+  loom_serve_text_lifecycle_session_end(&service->lifecycle,
                                         &session->lifetime);
   loom_serve_text_row_reset_retired(session->row);
   service->pool.trim.pending = true;
@@ -207,7 +210,7 @@ bool loom_serve_text_cache_reclaim_request(void* self) {
       !loom_serve_text_session_cache_evict(
           &service->cache, service->row_count, service->sessions,
           service->pending.prepared.session, service->pending.prepared.cached,
-          &service->telemetry)) {
+          &service->lifecycle)) {
     return false;
   }
   service->pool.trim.pending = true;
@@ -303,7 +306,7 @@ static iree_status_t loom_serve_text_reclaim_idle(
                                             service->pending.prepared.prefix) &&
         !loom_serve_text_session_cache_evict(
             &service->cache, service->row_count, service->sessions, selected,
-            service->pending.prepared.cached, &service->telemetry)) {
+            service->pending.prepared.cached, &service->lifecycle)) {
       break;
     }
     service->pool.trim.pending = true;
@@ -411,7 +414,7 @@ static iree_status_t loom_serve_text_retain_selected(
       return iree_ok_status();
     }
     loom_serve_text_session_cache_release(&service->cache, oldest,
-                                          &service->telemetry);
+                                          &service->lifecycle);
     service->pool.trim.pending = true;
   }
   loom_serve_text_observe(service, "retain");
@@ -685,7 +688,7 @@ static void loom_serve_text_end_prepared(
       service->pending.prepared.request;
   const iree_host_size_t index = service->pending.prepared.index;
   loom_serve_text_media_projector_cancel(service->projector, pending->media);
-  loom_serve_text_pending_request_end(pending, &service->telemetry, result,
+  loom_serve_text_pending_request_end(pending, &service->lifecycle, result,
                                       withdrawn, service->host_allocator);
   loom_serve_text_pending_remove(service, index);
 }
@@ -707,17 +710,20 @@ iree_status_t loom_serve_text_complete_preparation(
   } else {
     service->pending.prepared.session =
         service->pending.prepared.resolved_session;
-    const loom_service_text_admission_record_t value = {
-        .row =
-            loom_serve_text_row_index(service->pending.prepared.session->row),
-        .retained_tokens = loom_serve_text_pending_session_position(pending),
-        .appended_tokens = pending->input.count - pending->session_prefix_count,
-        .reservation_tokens = pending->reservation,
-        .max_tokens = pending->input.max_tokens,
-        .prepare_ns = pending->prepare_duration};
-    loom_service_text_record(service->telemetry.stream,
-                             &LOOM_SERVICE_TEXT_PREPARED,
-                             pending->receipt.serial, &value, sizeof(value));
+    if (service->lifecycle.stream) {
+      const loom_service_text_admission_record_t value = {
+          .row =
+              loom_serve_text_row_index(service->pending.prepared.session->row),
+          .retained_tokens = loom_serve_text_pending_session_position(pending),
+          .appended_tokens =
+              pending->input.count - pending->session_prefix_count,
+          .reservation_tokens = pending->reservation,
+          .max_tokens = pending->input.max_tokens,
+          .prepare_ns = pending->prepare_duration};
+      loom_service_text_record(service->lifecycle.stream,
+                               &LOOM_SERVICE_TEXT_PREPARED,
+                               pending->receipt.serial, &value, sizeof(value));
+    }
   }
   return iree_ok_status();
 }
@@ -784,7 +790,7 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                  : loom_serve_text_session_cache_oldest(&service->cache, NULL);
     if (oldest) {
       loom_serve_text_session_cache_release(&service->cache, oldest,
-                                            &service->telemetry);
+                                            &service->lifecycle);
       service->pool.trim.pending = true;
     }
   }
@@ -912,7 +918,7 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
           (loom_serve_text_prefix_cache_evict(&service->prefixes, NULL) ||
            loom_serve_text_session_cache_evict(
                &service->cache, service->row_count, service->sessions, session,
-               service->pending.prepared.cached, &service->telemetry))) {
+               service->pending.prepared.cached, &service->lifecycle))) {
         service->pool.trim.pending = true;
         continue;
       }

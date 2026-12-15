@@ -7,8 +7,8 @@
 #ifndef LOOM_SERVE_SERVICE_TEXT_HTTP_H_
 #define LOOM_SERVE_SERVICE_TEXT_HTTP_H_
 
+#include "loom/serve/service/text/lifecycle.h"
 #include "loom/serve/service/text/sink.h"
-#include "loom/serve/service/text/telemetry.h"
 #include "loom/serve/transport/http/server.h"
 #include "loom/service/outcome.h"
 
@@ -24,7 +24,7 @@ iree_status_t loom_serve_text_http_sink_allocate(
 
 // Ends an immediate HTTP receipt after consuming its cause and claim. The
 // owner specifies the work disposition independently of the wire status.
-void loom_serve_text_http_answer_error(loom_serve_text_telemetry_t* telemetry,
+void loom_serve_text_http_answer_error(loom_serve_text_lifecycle_t* lifecycle,
                                        loom_serve_http_claim_t* claim,
                                        loom_serve_text_receipt_t receipt,
                                        loom_service_work_result_t work,

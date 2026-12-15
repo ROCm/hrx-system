@@ -52,11 +52,11 @@ iree_status_t loom_serve_text_session_cache_initialize(
 }
 
 void loom_serve_text_session_cache_reset(loom_serve_text_session_cache_t* cache,
-                                         loom_serve_text_telemetry_t* telemetry,
+                                         loom_serve_text_lifecycle_t* lifecycle,
                                          iree_status_code_t terminal_code) {
   for (iree_host_size_t i = 0; i < cache->entry_extent; ++i) {
     loom_serve_text_session_cache_entry_t* entry = &cache->entries[i];
-    loom_serve_text_telemetry_session_end(telemetry, &entry->lifetime);
+    loom_serve_text_lifecycle_session_end(lifecycle, &entry->lifetime);
     if (terminal_code == IREE_STATUS_OK) {
       loom_serve_text_checkpoint_entry_release(&entry->endpoint);
     } else {
@@ -166,9 +166,9 @@ void loom_serve_text_session_cache_publish(
 void loom_serve_text_session_cache_release(
     loom_serve_text_session_cache_t* cache,
     loom_serve_text_session_cache_entry_t* entry,
-    loom_serve_text_telemetry_t* telemetry) {
+    loom_serve_text_lifecycle_t* lifecycle) {
   const iree_host_size_t index = (iree_host_size_t)(entry - cache->entries);
-  loom_serve_text_telemetry_session_end(telemetry, &entry->lifetime);
+  loom_serve_text_lifecycle_session_end(lifecycle, &entry->lifetime);
   loom_serve_text_checkpoint_entry_release(&entry->endpoint);
   --cache->count;
   if (index + 1 == cache->entry_extent) {
@@ -184,7 +184,7 @@ bool loom_serve_text_session_cache_evict(
     loom_serve_text_session_t* const* rows,
     const loom_serve_text_session_t* protected_row,
     const loom_serve_text_session_cache_entry_t* protected_entry,
-    loom_serve_text_telemetry_t* telemetry) {
+    loom_serve_text_lifecycle_t* lifecycle) {
   loom_serve_text_session_t* oldest = NULL;
   for (iree_host_size_t i = 0; i < row_count; ++i) {
     loom_serve_text_session_t* row = rows[i];
@@ -197,9 +197,9 @@ bool loom_serve_text_session_cache_evict(
       loom_serve_text_session_cache_oldest(cache, protected_entry);
   if (cached &&
       (!oldest || cached->lifetime.serial < oldest->lifetime.serial)) {
-    loom_serve_text_session_cache_release(cache, cached, telemetry);
+    loom_serve_text_session_cache_release(cache, cached, lifecycle);
   } else if (oldest) {
-    loom_serve_text_telemetry_session_end(telemetry, &oldest->lifetime);
+    loom_serve_text_lifecycle_session_end(lifecycle, &oldest->lifetime);
     loom_serve_text_row_reset_retired(oldest->row);
     loom_serve_text_chat_completion_deinitialize(&oldest->completion);
   } else {

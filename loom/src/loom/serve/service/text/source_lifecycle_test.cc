@@ -22,12 +22,56 @@ using loom_serve::testing::text::RegisteredSourceTextServiceTest;
 using loom_serve::testing::text::SourceTextServiceTest;
 using loom_serve::testing::text::StalledClient;
 
-uint64_t FirstOutputCount(const loom_serve_service_t& interface) {
+enum class History { kPrivate, kBorrowed, kOverwritten, kDisabled };
+const auto kHistories =
+    ::testing::Values(History::kPrivate, History::kBorrowed,
+                      History::kOverwritten, History::kDisabled);
+
+void ConfigureHistory(History history, iree_allocator_t allocator,
+                      loom_serve_text_service_options_t* options,
+                      loom_runtime_telemetry_stream_t** out_stream) {
+  *out_stream = nullptr;
+  switch (history) {
+    case History::kPrivate:
+      break;
+    case History::kBorrowed:
+    case History::kOverwritten:
+      IREE_ASSERT_OK(loom_runtime_telemetry_stream_allocate(
+          history == History::kBorrowed ? 256 : 1, allocator, out_stream));
+      break;
+    case History::kDisabled:
+      options->history_mode = LOOM_SERVE_TEXT_HISTORY_DISABLED;
+      break;
+  }
+}
+
+void CheckHistory(History history, loom_runtime_telemetry_stream_t* stream,
+                  const loom_serve_service_t& interface) {
+  EXPECT_EQ(interface.telemetry.stream == nullptr,
+            history == History::kDisabled);
+  if (stream) {
+    EXPECT_EQ(interface.telemetry.stream, stream);
+  }
+  if (history == History::kOverwritten) {
+    uint64_t cursor = 0;
+    loom_runtime_telemetry_record_t record;
+    EXPECT_EQ(loom_runtime_telemetry_stream_read(stream, &cursor, &record),
+              LOOM_RUNTIME_TELEMETRY_READ_GAP);
+    EXPECT_GT(cursor, 0u);
+  }
+}
+
+uint64_t SampleCount(
+    const loom_service_telemetry_latency_histogram_t& histogram) {
   uint64_t count = 0;
-  for (const auto bucket : interface.telemetry.latency->first_output.buckets) {
+  for (const auto bucket : histogram.buckets) {
     count += bucket;
   }
   return count;
+}
+
+uint64_t FirstOutputCount(const loom_serve_service_t& interface) {
+  return SampleCount(interface.telemetry.latency->first_output);
 }
 
 // Real source failures at two distinct ownership boundaries: request-local
@@ -37,7 +81,7 @@ class FailedTextDiagnosticsTest
  protected:
   bool NeedsStandaloneModel() const override { return false; }
 
-  void Prepare(bool publication) {
+  void Prepare(bool publication, History history = History::kBorrowed) {
     const auto control =
         iree::testing::MakeTempFilePath("text_failure_control", ".loom");
     const std::string original =
@@ -59,9 +103,9 @@ class FailedTextDiagnosticsTest
     model_options.sources.control = iree_make_cstring_view(control.c_str());
     IREE_ASSERT_OK(loom_serve_text_model_allocate(
         device_, storage_owner_, &model_options, host_allocator_, &model_));
-    IREE_ASSERT_OK(
-        loom_runtime_telemetry_stream_allocate(256, host_allocator_, &stream_));
     auto options = ServiceOptions();
+    ASSERT_NO_FATAL_FAILURE(
+        ConfigureHistory(history, host_allocator_, &options, &stream_));
     options.row_count = 1;
     options.max_sessions = 1;
     IREE_ASSERT_OK(loom_serve_text_service_allocate(
@@ -180,8 +224,11 @@ TEST_F(FailedTextDiagnosticsTest, OutputFailureRetainsRequestDiagnostic) {
   ExpectFailedEnds(2, telemetry_diagnostic);
 }
 
-TEST_F(FailedTextDiagnosticsTest, FailedErrorSendRetainsTranslationCause) {
-  ASSERT_NO_FATAL_FAILURE(Prepare(false));
+class FailedTextHistoryTest : public FailedTextDiagnosticsTest,
+                              public ::testing::WithParamInterface<History> {};
+
+TEST_P(FailedTextHistoryTest, FailedErrorSendRetainsTranslationCause) {
+  ASSERT_NO_FATAL_FAILURE(Prepare(false, GetParam()));
   const int client = Send(
       R"({"model":"fixture-text","max_tokens":16,"messages":[{"role":"user","content":"ab"}]})");
   loom_serve_http_claim_t* claim = nullptr;
@@ -192,15 +239,18 @@ TEST_F(FailedTextDiagnosticsTest, FailedErrorSendRetainsTranslationCause) {
   EXPECT_TRUE(Read(client, /*allow_empty=*/true).empty());
   EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
   EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
-  ExpectFailedEnds(1, "parse_tools failed; response suffix begins at byte " +
-                          std::to_string(Oracle::Complete("ab", 16).size()));
-  const auto logs = Logs();
-  EXPECT_NE(logs.find("text response allocation witness"), std::string::npos);
-  EXPECT_EQ(logs.find("generated-private-canary"), std::string::npos);
+  CheckHistory(GetParam(), stream_, interface_);
+  if (GetParam() == History::kBorrowed) {
+    ExpectFailedEnds(1, "parse_tools failed; response suffix begins at byte " +
+                            std::to_string(Oracle::Complete("ab", 16).size()));
+    const auto logs = Logs();
+    EXPECT_NE(logs.find("text response allocation witness"), std::string::npos);
+    EXPECT_EQ(logs.find("generated-private-canary"), std::string::npos);
+  }
 }
 
-TEST_F(FailedTextDiagnosticsTest, NativeCauseOutlivesModelAndHistory) {
-  ASSERT_NO_FATAL_FAILURE(Prepare(false));
+TEST_P(FailedTextHistoryTest, NativeCauseOutlivesModelAndHistory) {
+  ASSERT_NO_FATAL_FAILURE(Prepare(false, GetParam()));
   loom_serve_text_request_t request = {};
   iree_string_builder_initialize(host_allocator_, &request.body);
   IREE_ASSERT_OK(iree_string_builder_append_cstring(
@@ -220,7 +270,10 @@ TEST_F(FailedTextDiagnosticsTest, NativeCauseOutlivesModelAndHistory) {
     return loom_serve_text_stream_is_complete(stream.get());
   }));
   EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
-  EXPECT_EQ(Logs().find("generated-private-canary"), std::string::npos);
+  CheckHistory(GetParam(), stream_, interface_);
+  if (stream_) {
+    EXPECT_EQ(Logs().find("generated-private-canary"), std::string::npos);
+  }
   loom_serve_text_service_free(service_, IREE_STATUS_OK);
   service_ = nullptr;
   IREE_ASSERT_OK(loom_serve_text_model_free(model_));
@@ -240,8 +293,8 @@ TEST_F(FailedTextDiagnosticsTest, NativeCauseOutlivesModelAndHistory) {
   }
 }
 
-TEST_F(FailedTextDiagnosticsTest, ModelFailureReachesActiveQueuedAndControl) {
-  ASSERT_NO_FATAL_FAILURE(Prepare(true));
+TEST_P(FailedTextHistoryTest, ModelFailureReachesActiveQueuedAndControl) {
+  ASSERT_NO_FATAL_FAILURE(Prepare(true, GetParam()));
   loom_serve_http_claim_t* connection = nullptr;
   const int active =
       Send(Request(Message("user", "ab")), "X-Loom-Session: active\r\n");
@@ -267,6 +320,8 @@ TEST_F(FailedTextDiagnosticsTest, ModelFailureReachesActiveQueuedAndControl) {
   EXPECT_EQ(interface_.snapshot(interface_.runtime.self).active_requests, 1u);
   EXPECT_EQ(interface_.snapshot(interface_.runtime.self).queued_requests, 2u);
 
+  const auto pending = loom_serve_text_model_pool_usage(model_).pending;
+  ASSERT_GT(pending, 0u);
   auto* notification = loom_serve_http_server_notification(server_);
   size_t failures = 0;
   while (!Idle()) {
@@ -304,9 +359,18 @@ TEST_F(FailedTextDiagnosticsTest, ModelFailureReachesActiveQueuedAndControl) {
     EXPECT_EQ(body->find("source boundary failed"), std::string::npos);
   }
   EXPECT_TRUE(loom_serve_text_checkpoint_control_is_complete(control));
+  CheckHistory(GetParam(), stream_, interface_);
+  EXPECT_EQ(SampleCount(interface_.telemetry.latency
+                            ->outcomes[LOOM_SERVICE_TELEMETRY_FAILED]),
+            3u);
   loom_serve_text_service_free(service_, IREE_STATUS_OK);
   service_ = nullptr;
-  ExpectFailedEnds(3, "source boundary failed");
+  // Retiring every receipt does not prove that the failed epoch released
+  // device storage. Only the model can retire this reservation.
+  EXPECT_EQ(loom_serve_text_model_pool_usage(model_).pending, pending);
+  if (GetParam() == History::kBorrowed) {
+    ExpectFailedEnds(3, "source boundary failed");
+  }
   iree_status_t status = loom_serve_text_checkpoint_control_status(control);
   EXPECT_EQ(iree_status_code(status), IREE_STATUS_INVALID_ARGUMENT);
   EXPECT_TRUE(iree_string_view_equal(iree_status_message(status),
@@ -314,13 +378,54 @@ TEST_F(FailedTextDiagnosticsTest, ModelFailureReachesActiveQueuedAndControl) {
   iree_status_free(status);
 }
 
-TEST_F(SourceTextServiceTest, FirstOutputExcludesFramingAndEmptyCompletions) {
+INSTANTIATE_TEST_SUITE_P(Recording, FailedTextHistoryTest, kHistories);
+
+TEST_F(SourceTextServiceTest, DisabledHistoryRejectsStreamOrHeartbeat) {
+  auto options = ServiceOptions();
+  options.history_mode = LOOM_SERVE_TEXT_HISTORY_DISABLED;
+  loom_runtime_telemetry_stream_t* stream = nullptr;
+  IREE_ASSERT_OK(
+      loom_runtime_telemetry_stream_allocate(1, host_allocator_, &stream));
+  loom_serve_text_service_t* service = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_serve_text_service_allocate(model_, &options, stream,
+                                       host_allocator_, &service));
+  EXPECT_EQ(service, nullptr);
+  loom_runtime_telemetry_stream_free(stream);
+  options.heartbeat_interval = iree_make_duration_ms(1);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_serve_text_service_allocate(model_, &options, nullptr,
+                                       host_allocator_, &service));
+  EXPECT_EQ(service, nullptr);
+}
+
+class TextHistoryTest : public SourceTextServiceTest,
+                        public ::testing::WithParamInterface<History> {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = SourceTextServiceTest::ModelOptions();
+    options.row_count = 1;
+    return options;
+  }
+};
+
+TEST_P(TextHistoryTest, FirstOutputExcludesFramingAndEmptyCompletions) {
   for (const bool streaming : {false, true}) {
     SCOPED_TRACE(streaming ? "streaming" : "nonstreaming");
-    const auto options = ServiceOptions();
+    auto options = ServiceOptions();
+    options.row_count = 1;
+    options.max_sessions = 1;
+    loom_runtime_telemetry_stream_t* stream = nullptr;
+    ASSERT_NO_FATAL_FAILURE(
+        ConfigureHistory(GetParam(), host_allocator_, &options, &stream));
+    std::unique_ptr<loom_runtime_telemetry_stream_t,
+                    decltype(&loom_runtime_telemetry_stream_free)>
+        history(stream, loom_runtime_telemetry_stream_free);
     loom_serve_text_service_t* value = nullptr;
-    IREE_ASSERT_OK(loom_serve_text_service_allocate(model_, &options, nullptr,
-                                                    host_allocator_, &value));
+    IREE_ASSERT_OK(loom_serve_text_service_allocate(
+        model_, &options, history.get(), host_allocator_, &value));
     auto destroy = [](loom_serve_text_service_t* service) {
       loom_serve_text_service_free(service, IREE_STATUS_OK);
     };
@@ -349,6 +454,7 @@ TEST_F(SourceTextServiceTest, FirstOutputExcludesFramingAndEmptyCompletions) {
     // Streaming headers and the assistant-role event have carrier acceptance,
     // but the owner has not consumed any model result yet.
     EXPECT_EQ(FirstOutputCount(interface), 0u);
+    EXPECT_EQ(interface.snapshot(interface.runtime.self).active_requests, 1u);
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
         interface, [&] { return FirstOutputCount(interface) == 1; }));
     if (streaming) {
@@ -356,6 +462,11 @@ TEST_F(SourceTextServiceTest, FirstOutputExcludesFramingAndEmptyCompletions) {
     }
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, idle));
     const auto first_response = Read(first);
+    EXPECT_NE(first_response.find(R"("id":"loom-1")"), std::string::npos);
+    if (!streaming) {
+      EXPECT_NE(first_response.find(R"("prompt_n":4,)"), std::string::npos)
+          << first_response;
+    }
     if (streaming) {
       EXPECT_EQ(Content(first_response), Oracle::Complete("abxa", 4));
     } else {
@@ -369,8 +480,22 @@ TEST_F(SourceTextServiceTest, FirstOutputExcludesFramingAndEmptyCompletions) {
     // empty response. Neither its stop event nor usage is meaningful output.
     const int empty = Send(request("aaaaaaaaaaa"));
     ASSERT_NO_FATAL_FAILURE(Accept(empty, interface, &connection));
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
+      return std::string(interface.snapshot(interface.runtime.self).phase) ==
+             "execute";
+    }));
+    // This second anonymous request has reused the only row. Its lifetime
+    // starts with its own receipt and no completed work from the first.
+    loom_service_session_snapshot_t session = {};
+    ASSERT_TRUE(
+        interface.inspection.session_at(interface.runtime.self, 0, &session));
+    EXPECT_EQ(session.id, 2u);
+    EXPECT_EQ(session.request, 2u);
+    EXPECT_EQ(session.counters.requests, 1u);
+    EXPECT_EQ(session.counters.completed, 0u);
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, idle));
     const auto empty_response = Read(empty);
+    EXPECT_NE(empty_response.find(R"("id":"loom-2")"), std::string::npos);
     if (streaming) {
       EXPECT_TRUE(Content(empty_response).empty());
     } else {
@@ -401,9 +526,18 @@ TEST_F(SourceTextServiceTest, FirstOutputExcludesFramingAndEmptyCompletions) {
       // cancels; it cannot become a completed-only latency sample.
       EXPECT_EQ(FirstOutputCount(interface), 2u);
     }
+    CheckHistory(GetParam(), history.get(), interface);
+    EXPECT_EQ(SampleCount(interface.telemetry.latency
+                              ->outcomes[LOOM_SERVICE_TELEMETRY_COMPLETED]),
+              2u);
+    EXPECT_EQ(SampleCount(interface.telemetry.latency
+                              ->outcomes[LOOM_SERVICE_TELEMETRY_CANCELLED]),
+              streaming ? 1u : 0u);
     interface.runtime.vtable->set_observer(interface.runtime.self, {});
   }
 }
+
+INSTANTIATE_TEST_SUITE_P(Recording, TextHistoryTest, kHistories);
 
 TEST_F(SourceTextServiceTest, DiscoveryReportsConfiguredSessionCapacity) {
   Start();

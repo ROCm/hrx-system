@@ -23,7 +23,7 @@ typedef struct loom_serve_text_heartbeat_t {
   iree_slim_mutex_t mutex;
   // Periodic readiness and callback lifetime, independent of model counters.
   loom_runtime_timer_t timer;
-  // Borrowed owner-only stream, alive through deinitialization.
+  // Optional stream borrowed through the final report at deinitialization.
   loom_runtime_telemetry_stream_t* stream;
   // Borrowed owner counters independent of reporting interval and readers.
   const loom_service_telemetry_counters_t* counters;

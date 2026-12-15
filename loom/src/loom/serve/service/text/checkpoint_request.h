@@ -9,8 +9,8 @@
 
 #include "loom/serve/service/text/checkpoint_control.h"
 #include "loom/serve/service/text/checkpoint_registry.h"
+#include "loom/serve/service/text/lifecycle.h"
 #include "loom/serve/service/text/session.h"
-#include "loom/serve/service/text/telemetry.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -54,7 +54,7 @@ iree_status_t loom_serve_text_checkpoint_request_submit(
     loom_serve_text_checkpoint_operation_t* control,
     loom_serve_text_checkpoint_registry_t* registry,
     loom_serve_text_checkpoint_source_t source, bool suspension_supported,
-    loom_serve_text_telemetry_t* telemetry, iree_string_builder_t* scratch,
+    loom_serve_text_lifecycle_t* lifecycle, iree_string_builder_t* scratch,
     bool* trim_pending, loom_runtime_execution_frontier_t* out_frontier);
 
 // Publishes successfully completed native state before replying or cancelling
@@ -64,7 +64,7 @@ iree_status_t loom_serve_text_checkpoint_request_submit(
 void loom_serve_text_checkpoint_request_complete(
     loom_serve_text_checkpoint_operation_t* control,
     loom_serve_text_checkpoint_registry_t* registry, bool stopping,
-    loom_serve_text_telemetry_t* telemetry, iree_string_builder_t* scratch,
+    loom_serve_text_lifecycle_t* lifecycle, iree_string_builder_t* scratch,
     bool* trim_pending);
 
 // Relinquishes a queued or retired control claim with terminal accounting.
@@ -72,7 +72,7 @@ void loom_serve_text_checkpoint_request_complete(
 // owner, retains native storage after failed device readiness.
 void loom_serve_text_checkpoint_request_abort(
     loom_serve_text_checkpoint_operation_t* control,
-    loom_serve_text_telemetry_t* telemetry);
+    loom_serve_text_lifecycle_t* lifecycle);
 
 #ifdef __cplusplus
 }  // extern "C"

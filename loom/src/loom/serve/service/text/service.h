@@ -18,6 +18,14 @@
 extern "C" {
 #endif
 
+// Request ownership, progress, and inspection are independent of history.
+typedef enum loom_serve_text_history_mode_e {
+  // Borrow the supplied stream or create a private bounded history.
+  LOOM_SERVE_TEXT_HISTORY_DEFAULT = 0,
+  // Retain no events. Requires a null stream and zero heartbeat interval.
+  LOOM_SERVE_TEXT_HISTORY_DISABLED,
+} loom_serve_text_history_mode_t;
+
 typedef struct loom_serve_text_service_options_t {
   // Borrowed deployment route name, outliving the service. Source identity and
   // chat policy remain owned by the model, independently of this route name.
@@ -63,6 +71,8 @@ typedef struct loom_serve_text_service_options_t {
   // One or two device-fed epochs between transport/admission observations.
   // Two requires drafting; output credit and speculative residency cover both.
   iree_host_size_t continuation_epochs;
+  // Controls only event retention and sampling for this service.
+  loom_serve_text_history_mode_t history_mode;
 } loom_serve_text_service_options_t;
 
 typedef struct loom_serve_text_service_t loom_serve_text_service_t;
@@ -71,8 +81,8 @@ typedef struct loom_serve_text_service_t loom_serve_text_service_t;
 // the host executor; reporting shares its proactor. No per-model thread is
 // created. Initial capacity matches the model; subsequent growth retains the
 // same programs and parameters. Calls use its one serialized host owner.
-// A non-null stream lends registration history through destruction; NULL
-// creates a service-owned history for a borrowed single-model deployment.
+// With default history a non-null stream lends registration history through
+// destruction. NULL creates a private history unless disabled explicitly.
 iree_status_t loom_serve_text_service_allocate(
     loom_serve_text_model_t* model,
     const loom_serve_text_service_options_t* options,

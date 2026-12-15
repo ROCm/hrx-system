@@ -8,6 +8,7 @@
 #define LOOM_SERVE_SERVICE_TEXT_PENDING_QUEUE_H_
 
 #include "loom/serve/service/text/admission.h"
+#include "loom/serve/service/text/lifecycle.h"
 #include "loom/serve/service/text/pending_request.h"
 #include "loom/serve/service/text/prefix_cache.h"
 #include "loom/serve/service/text/request.h"
@@ -26,8 +27,8 @@ typedef struct loom_serve_text_pending_queue_t {
   iree_allocator_t host_allocator;
   // Borrowed model whose selected admission intent is cleared on removal.
   loom_serve_text_model_t* model;
-  // Borrowed owner-only counters and terminal request reporting.
-  loom_serve_text_telemetry_t* telemetry;
+  // Serialized request owner, borrowed through queue deinitialization.
+  loom_serve_text_lifecycle_t* lifecycle;
   // One allocation holding stable request slots and their pointer order.
   uint8_t* storage;
   // Live FIFO prefix followed by reusable free slots. Removing another entry
@@ -61,10 +62,10 @@ typedef struct loom_serve_text_pending_queue_t {
   } prepared;
 } loom_serve_text_pending_queue_t;
 
-// Allocates host records only. The model and telemetry outlive the queue.
+// Allocates host records only. The model and lifecycle outlive the queue.
 // Partial initialization supports deinitialization without accepting work.
 iree_status_t loom_serve_text_pending_queue_initialize(
-    loom_serve_text_model_t* model, loom_serve_text_telemetry_t* telemetry,
+    loom_serve_text_model_t* model, loom_serve_text_lifecycle_t* lifecycle,
     iree_host_size_t capacity, iree_host_size_t overtake_budget,
     iree_allocator_t host_allocator,
     loom_serve_text_pending_queue_t* out_queue);

@@ -92,7 +92,7 @@ iree_status_t loom_serve_text_http_reply_error(
   return status;
 }
 
-void loom_serve_text_http_answer_error(loom_serve_text_telemetry_t* telemetry,
+void loom_serve_text_http_answer_error(loom_serve_text_lifecycle_t* lifecycle,
                                        loom_serve_http_claim_t* claim,
                                        loom_serve_text_receipt_t receipt,
                                        loom_service_work_result_t work,
@@ -100,11 +100,11 @@ void loom_serve_text_http_answer_error(loom_serve_text_telemetry_t* telemetry,
                                        iree_status_t failure,
                                        iree_allocator_t host_allocator) {
   loom_service_telemetry_diagnostic_t reason;
-  loom_serve_text_telemetry_capture_reason(telemetry, failure, &reason);
+  loom_serve_text_lifecycle_capture_reason(lifecycle, failure, &reason);
   bool delivered = false;
   iree_status_t status = loom_serve_text_http_reply_error(
       claim, response_status, failure, host_allocator, &delivered);
-  loom_serve_text_telemetry_reply(telemetry, receipt, work, &reason, status,
+  loom_serve_text_lifecycle_reply(lifecycle, receipt, work, &reason, status,
                                   delivered);
 }
 

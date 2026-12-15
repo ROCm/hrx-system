@@ -38,7 +38,7 @@ static void loom_serve_text_input_count_remove(
 
 void loom_serve_text_input_count_enqueue(
     loom_serve_text_input_count_t* queue, loom_serve_http_claim_t* claim,
-    loom_serve_text_receipt_t receipt, loom_serve_text_telemetry_t* telemetry) {
+    loom_serve_text_receipt_t receipt, loom_serve_text_lifecycle_t* lifecycle) {
   const loom_serve_http_request_t* request =
       loom_serve_http_claim_request(claim);
   iree_string_view_t header;
@@ -47,7 +47,7 @@ void loom_serve_text_input_count_enqueue(
       loom_serve_http_request_lookup_header(
           request, IREE_SV("X-Loom-Checkpoint"), &header)) {
     loom_serve_text_http_answer_error(
-        telemetry, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+        lifecycle, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
         LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
         iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                          "input counting is stateless; omit X-Loom-Session "
@@ -57,7 +57,7 @@ void loom_serve_text_input_count_enqueue(
   }
   if (queue->count == queue->capacity) {
     loom_serve_text_http_answer_error(
-        telemetry, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+        lifecycle, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
         LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
         iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                          "input counting queue is full"),
@@ -117,11 +117,11 @@ iree_status_t loom_serve_text_input_count_run(
 
 static void loom_serve_text_input_count_abort(
     const loom_serve_text_input_count_request_t* request,
-    loom_serve_text_telemetry_t* telemetry, const iree_status_t failure,
+    loom_serve_text_lifecycle_t* lifecycle, const iree_status_t failure,
     loom_serve_text_preparation_result_t result) {
   const bool failed = !iree_status_is_ok(failure);
-  loom_serve_text_telemetry_end(
-      telemetry, request->receipt,
+  loom_serve_text_lifecycle_end(
+      lifecycle, request->receipt,
       loom_service_request_outcome(
           failed ? LOOM_SERVICE_WORK_FAILED : result.work,
           LOOM_SERVICE_DELIVERY_WITHDRAWN),
@@ -133,7 +133,7 @@ static void loom_serve_text_input_count_abort(
     iree_status_t notice = loom_serve_text_http_unavailable(
         request->claim, iree_status_code(failure));
     if (!iree_status_is_ok(notice)) {
-      loom_serve_text_telemetry_diagnose(telemetry, request->receipt.serial,
+      loom_serve_text_lifecycle_diagnose(lifecycle, request->receipt.serial,
                                          notice);
     }
   } else {
@@ -144,16 +144,16 @@ static void loom_serve_text_input_count_abort(
 iree_status_t loom_serve_text_input_count_complete(
     loom_serve_text_input_count_t* queue, bool stopping,
     iree_status_t task_status, loom_serve_text_preparation_result_t result,
-    loom_serve_text_telemetry_t* telemetry, iree_string_builder_t* scratch) {
+    loom_serve_text_lifecycle_t* lifecycle, iree_string_builder_t* scratch) {
   const loom_serve_text_input_count_request_t request = queue->requests[0];
   loom_serve_text_input_count_remove(queue, 0);
   if (!iree_status_is_ok(task_status) || stopping ||
       !loom_serve_http_claim_is_open(request.claim)) {
     // A disconnected client cannot hide a source failure from the model owner.
-    loom_serve_text_input_count_abort(&request, telemetry,
-                                      iree_status_is_ok(telemetry->failure)
+    loom_serve_text_input_count_abort(&request, lifecycle,
+                                      iree_status_is_ok(lifecycle->failure)
                                           ? task_status
-                                          : telemetry->failure,
+                                          : lifecycle->failure,
                                       result);
     return task_status;
   }
@@ -161,7 +161,7 @@ iree_status_t loom_serve_text_input_count_complete(
     const bool unsupported = iree_status_is_unimplemented(result.status);
     const bool exhausted = iree_status_is_resource_exhausted(result.status);
     loom_serve_text_http_answer_error(
-        telemetry, request.claim, request.receipt, result.work,
+        lifecycle, request.claim, request.receipt, result.work,
         unsupported ? LOOM_SERVE_HTTP_STATUS_NOT_IMPLEMENTED
         : exhausted ? LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE
                     : LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
@@ -176,7 +176,7 @@ iree_status_t loom_serve_text_input_count_complete(
   status = loom_serve_text_http_reply_json(
       request.claim, LOOM_SERVE_HTTP_STATUS_OK, status,
       iree_string_builder_view(scratch), &delivered);
-  loom_serve_text_telemetry_reply(telemetry, request.receipt,
+  loom_serve_text_lifecycle_reply(lifecycle, request.receipt,
                                   LOOM_SERVICE_WORK_COMPLETED, NULL, status,
                                   delivered);
   return iree_ok_status();
@@ -184,13 +184,13 @@ iree_status_t loom_serve_text_input_count_complete(
 
 bool loom_serve_text_input_count_cancel(
     loom_serve_text_input_count_t* queue, bool borrowed, bool stopping,
-    loom_serve_text_telemetry_t* telemetry) {
+    loom_serve_text_lifecycle_t* lifecycle) {
   bool progress = false;
   for (iree_host_size_t i = borrowed ? 1 : 0; i < queue->count;) {
     const loom_serve_text_input_count_request_t request = queue->requests[i];
     if (stopping || !loom_serve_http_claim_is_open(request.claim)) {
       loom_serve_text_input_count_abort(
-          &request, telemetry, telemetry->failure,
+          &request, lifecycle, lifecycle->failure,
           (loom_serve_text_preparation_result_t){0});
       loom_serve_text_input_count_remove(queue, i);
       progress = true;

@@ -9,12 +9,12 @@
 
 #include "loom/serve/service/text/checkpoint_registry.h"
 #include "loom/serve/service/text/input.h"
+#include "loom/serve/service/text/lifecycle.h"
 #include "loom/serve/service/text/media_projector.h"
 #include "loom/serve/service/text/pending_continuation.h"
 #include "loom/serve/service/text/request.h"
 #include "loom/serve/service/text/sequence.h"
 #include "loom/serve/service/text/sink.h"
-#include "loom/serve/service/text/telemetry.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -97,7 +97,7 @@ iree_status_t loom_serve_text_pending_request_prepare(
 // until removal after this call. Consumes the result and sink.
 void loom_serve_text_pending_request_end(
     loom_serve_text_pending_request_t* request,
-    loom_serve_text_telemetry_t* telemetry,
+    loom_serve_text_lifecycle_t* lifecycle,
     loom_serve_text_preparation_result_t result, bool withdrawn,
     iree_allocator_t host_allocator);
 

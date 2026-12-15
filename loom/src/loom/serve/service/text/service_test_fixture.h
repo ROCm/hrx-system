@@ -31,10 +31,10 @@
 #include "loom/serve/server/model_registration.h"
 #include "loom/serve/server/router.h"
 #include "loom/serve/service/text/input.h"
+#include "loom/serve/service/text/lifecycle.h"
 #include "loom/serve/service/text/owner_turn_test_util.h"
 #include "loom/serve/service/text/service.h"
 #include "loom/serve/service/text/source_test_oracle.h"
-#include "loom/serve/service/text/telemetry.h"
 #include "loom/serve/testing/http_harness.h"
 #include "loom/serve/testing/model.h"
 #include "loom/serve/testing/model_wait.h"
@@ -826,11 +826,14 @@ class TextSendFailureServiceTest : public SourceTextServiceTest {
   TextFailingAllocator send_allocator_;
 };
 
-class TextReplyServiceTest : public TextSendFailureServiceTest {
+class TextReplyServiceTest
+    : public TextSendFailureServiceTest,
+      public ::testing::WithParamInterface<loom_serve_text_history_mode_t> {
  protected:
   void SetUp() override {
     ASSERT_NO_FATAL_FAILURE(TextSendFailureServiceTest::SetUp());
-    const auto options = ServiceOptions();
+    auto options = ServiceOptions();
+    options.history_mode = GetParam();
     IREE_ASSERT_OK(loom_serve_text_service_allocate(
         model_, &options, nullptr, service_allocator_.allocator(), &service_));
     interface_ = loom_serve_text_service_interface(service_);
