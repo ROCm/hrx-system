@@ -13,6 +13,13 @@
 extern "C" {
 #endif
 
+// Keeps an unsupported integer extremum in vector form when the target
+// uses native packets. Scalar targets still receive the direct lane program.
+iree_status_t loom_vector_legalize_integer_extrema(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result);
+
 // Composes wrapping negation, absolute value, and sign from lane-wise vector
 // arithmetic. Predicate elements are identities; larger shapes retain their
 // vector domain for the shared shape and packet legalizers.

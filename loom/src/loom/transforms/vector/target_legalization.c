@@ -1776,22 +1776,22 @@ static const loom_target_legalizer_rule_t kVectorLegalizerRules[] = {
     {
         .root_kind = LOOM_OP_VECTOR_MINSI,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
-        .legalize = loom_vector_legalize_descriptor,
+        .legalize = loom_vector_legalize_integer_extrema,
     },
     {
         .root_kind = LOOM_OP_VECTOR_MAXSI,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
-        .legalize = loom_vector_legalize_descriptor,
+        .legalize = loom_vector_legalize_integer_extrema,
     },
     {
         .root_kind = LOOM_OP_VECTOR_MINUI,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
-        .legalize = loom_vector_legalize_descriptor,
+        .legalize = loom_vector_legalize_integer_extrema,
     },
     {
         .root_kind = LOOM_OP_VECTOR_MAXUI,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
-        .legalize = loom_vector_legalize_descriptor,
+        .legalize = loom_vector_legalize_integer_extrema,
     },
     {
         .root_kind = LOOM_OP_VECTOR_ANDI,

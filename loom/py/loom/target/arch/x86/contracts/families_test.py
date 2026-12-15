@@ -695,6 +695,46 @@ def test_scalar_compare_branches_cover_native_carrier_matrix() -> None:
     assert len(rules) == len(actual_cells)
 
 
+def test_scalar_integer_bounds_tie_the_constant_in_both_orders() -> None:
+    for operation, predicate in (
+        (scalar_arithmetic.scalar_minsi, "slt"),
+        (scalar_arithmetic.scalar_maxsi, "sgt"),
+        (scalar_arithmetic.scalar_minui, "ult"),
+        (scalar_arithmetic.scalar_maxui, "ugt"),
+    ):
+        for width in (8, 16, 32, 64):
+            bits = min(width, 32)
+            for bound, value in (("lhs", "rhs"), ("rhs", "lhs")):
+                (rule,) = (
+                    case
+                    for case in X86_SCALAR_CONTRACT_FRAGMENT.cases
+                    if isinstance(case, DescriptorRule)
+                    and case.source_op is operation
+                    and _value_type_guard(case, "result") == Scalar(f"i{width}")
+                    and Guard.value_exact_i64(bound) in case.guards
+                )
+                assert (
+                    Guard.value_i64_range(
+                        bound, -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+                    )
+                    in rule.guards
+                )
+                (emit,) = rule.emit
+                assert isinstance(emit, EmitDescriptorOp)
+                assert emit.descriptor.key == (
+                    f"x86.scalar.cmp.select.imm.gpr{width}.gpr{max(width, 32)}"
+                )
+                assert emit.operands == {
+                    "lhs": ValueRef.operand(value),
+                    "true_value": ValueRef.operand(value),
+                    "false_value": ValueRef.operand(bound),
+                }
+                assert emit.immediates == {
+                    f"imm{bits}": ValueProject.exact_i64(bound),
+                    "predicate": dict(X86_INTEGER_CONDITION_CODES)[predicate],
+                }
+
+
 def test_scalar_compare_select_rules_cover_native_carrier_matrix() -> None:
     gpr32_result_types = Scalar(
         ("i1", "i8", "i16", "i32", "f8E4M3", "f8E5M2", "f16", "bf16")
@@ -1031,6 +1071,48 @@ def _integer_packet(bits: int, width: int):
     if width == 128:
         return Vector(f"i{bits}", minimum_lanes=1, maximum_lanes=128 // bits)
     return Vector(f"i{bits}", lanes=width // bits)
+
+
+def test_integer_extrema_cover_each_native_or_composed_carrier() -> None:
+    def packet_rule(fragment, operation, packet):
+        (rule,) = (
+            case
+            for case in fragment.cases
+            if isinstance(case, DescriptorRule)
+            and case.source_op is operation
+            and _value_type_guard(case, "result") == packet
+        )
+        return rule
+
+    for operation, mnemonic, unsigned in (
+        (vector.vector_minsi, "vpmins", False),
+        (vector.vector_maxsi, "vpmaxs", False),
+        (vector.vector_minui, "vpminu", True),
+        (vector.vector_maxui, "vpmaxu", True),
+    ):
+        for bits, suffix in ((8, "b"), (16, "w"), (32, "d"), (64, "q")):
+            for width in (128, 256, 512):
+                packet = _integer_packet(bits, width)
+                fragment = (
+                    X86_AVX512_CONTRACT_FRAGMENT
+                    if width == 512
+                    else X86_AVX2_CONTRACT_FRAGMENT
+                )
+                rule = packet_rule(fragment, operation, packet)
+                if bits == 64 and width < 512:
+                    assert [emit.descriptor.mnemonic for emit in rule.emit] == [
+                        "vpcmpgtq",
+                        *(("vpxor", "vpxor") if unsigned else ()),
+                        "vblendvpd",
+                    ]
+                    native = packet_rule(
+                        X86_AVX512_CONTRACT_FRAGMENT, operation, packet
+                    )
+                    assert native.priority > rule.priority
+                    rule = native
+                assert [emit.descriptor.mnemonic for emit in rule.emit] == [
+                    mnemonic + suffix
+                ]
 
 
 def test_uniform_shift_rules_cover_native_types_widths_and_count_forms() -> None:

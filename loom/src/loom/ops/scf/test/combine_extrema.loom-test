@@ -134,3 +134,57 @@ func.def @refined_extremum(%left: i16, %right: i16) -> (i16, i16) {
   %reverse = scalar.maxsi %b, %a : i16
   func.return %forward, %reverse : i16, i16
 }
+
+// ====
+
+// RUN: pass combine
+
+// A coordinate can use signed extrema in either arm order. Keep the
+// comparison when it also supplies an observable predicate.
+func.def @coordinate_bounds(%x: index, %y: index) -> (index, index, index, index, i1) {
+  %lt = index.cmp slt, %x, %y : index
+  %le = index.cmp sle, %y, %x : index
+  %gt = index.cmp sgt, %y, %x : index
+  %ge = index.cmp sge, %x, %y : index
+  %a = scf.select %lt, %x, %y : index
+  %b = scf.select %le, %x, %y : index
+  %c = scf.select %gt, %y, %x : index
+  %d = scf.select %ge, %y, %x : index
+  func.return %a, %b, %c, %d, %lt : index, index, index, index, i1
+}
+
+// ----
+func.def @coordinate_bounds(%x: index, %y: index) -> (index, index, index, index, i1) {
+  %lt = index.cmp slt, %x, %y : index
+  %a = scf.select %lt, %x, %y : index
+  %b = index.max %x, %y : index
+  %c = index.max %y, %x : index
+  %d = index.min %y, %x : index
+  func.return %a, %b, %c, %d, %lt : index, index, index, index, i1
+}
+
+// ====
+
+// RUN: pass combine
+
+// Unsigned coordinate order and both offset orders have distinct semantics.
+func.def @other_address_orders(%x: index, %y: index, %a: offset, %b: offset) -> (index, offset, offset) {
+  %below = index.cmp ult, %x, %y : index
+  %less = index.cmp sle, %a, %b : offset
+  %above = index.cmp uge, %a, %b : offset
+  %first = scf.select %below, %x, %y : index
+  %second = scf.select %less, %b, %a : offset
+  %third = scf.select %above, %a, %b : offset
+  func.return %first, %second, %third : index, offset, offset
+}
+
+// ----
+func.def @other_address_orders(%x: index, %y: index, %a: offset, %b: offset) -> (index, offset, offset) {
+  %below = index.cmp ult, %x, %y : index
+  %less = index.cmp sle, %a, %b : offset
+  %above = index.cmp uge, %a, %b : offset
+  %first = scf.select %below, %x, %y : index
+  %second = scf.select %less, %b, %a : offset
+  %third = scf.select %above, %a, %b : offset
+  func.return %first, %second, %third : index, offset, offset
+}

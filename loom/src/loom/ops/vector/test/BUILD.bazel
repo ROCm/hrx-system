@@ -21,6 +21,7 @@ loom_check_test_suite(
         "boolean_extension.loom-test",
         "bytecode.loom-test",
         "canonicalize.loom-test",
+        "combine_extrema.loom-test",
         "comparisonf.loom-test",
         "construction_combine.loom-test",
         "coordinate_facts.loom-test",

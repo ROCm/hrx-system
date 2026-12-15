@@ -82,9 +82,8 @@ func.def @i32x16_compare_select(%lhs: vector<16xi32>, %rhs: vector<16xi32>, %fal
 
 // ----
 low.func.def target<x86.avx512.core> abi(object_function) abi_layout({signature = (vector<16xi32>, vector<16xi32>, vector<16xi32>) -> (vector<16xi32>)}) @i32x16_compare_select(%lhs: reg<x86.zmm>, %rhs: reg<x86.zmm>, %fallback: reg<x86.zmm>) -> (reg<x86.zmm>) asm {
-  %signed = vpcmpd %lhs, %rhs, 6
   %unsigned = vpcmpud %lhs, %rhs, 6
-  %selected = vpblendmd %signed, %lhs, %rhs
+  %selected = vpmaxsd %lhs, %rhs
   %result = vpblendmd %unsigned, %selected, %fallback
   return %result
 }

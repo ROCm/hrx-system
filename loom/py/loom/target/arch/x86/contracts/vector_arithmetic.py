@@ -16,6 +16,7 @@ from loom.target.arch.x86.contracts.integer_unary import integer_unary_rules
 from loom.target.arch.x86.contracts.rule_builders import (
     DescriptorLookup as _DescriptorLookup,
 )
+from loom.target.arch.x86.contracts.rule_builders import SimdProgram, vector_carriers
 from loom.target.arch.x86.contracts.rule_builders import (
     emit_descriptor_op as _op_emit,
 )
@@ -25,7 +26,6 @@ from loom.target.arch.x86.contracts.rule_builders import (
 from loom.target.arch.x86.contracts.rule_builders import (
     value_type_guards as _typed_guards,
 )
-from loom.target.arch.x86.contracts.rule_builders import vector_carriers
 from loom.target.arch.x86.vector_families import (
     AVX2_BITWISE_FAMILIES,
     AVX2_CARRIER_VECTOR_BIT_WIDTHS,
@@ -45,6 +45,7 @@ from loom.target.arch.x86.vector_families import (
     AVX512VL_INTEGER_BINARY_FAMILIES,
     AVX512VL_UNIFORM_SHIFT_FAMILIES,
     FLOAT_ELEMENTS,
+    INTEGER_ELEMENTS,
     VectorBinaryFamily,
     VectorElement,
 )
@@ -362,6 +363,42 @@ def _xmm_count_shift_rules(
     return tuple(rules)
 
 
+def _avx2_qword_extrema_rules(
+    descriptor_lookup: _DescriptorLookup,
+) -> tuple[DescriptorRule, ...]:
+    # VBLENDVPD tests just the sign bit of each 64-bit lane. Unsigned
+    # ordering reverses signed ordering exactly when the signs differ,
+    # so the other 63 bits of the corrected mask can remain arbitrary.
+    lhs = ValueRef.operand("lhs")
+    rhs = ValueRef.operand("rhs")
+    rules = []
+    for carrier in vector_carriers(INTEGER_ELEMENTS[3], AVX2_CARRIER_VECTOR_BIT_WIDTHS):
+        for source_op, on_true, on_false, unsigned in (
+            (vector.vector_minsi, rhs, lhs, False),
+            (vector.vector_maxsi, lhs, rhs, False),
+            (vector.vector_minui, rhs, lhs, True),
+            (vector.vector_maxui, lhs, rhs, True),
+        ):
+            program = SimdProgram(descriptor_lookup, carrier.register_bit_width)
+            mask = program.binary("greater", "vpcmpgtq", lhs, rhs)
+            if unsigned:
+                signs = program.binary("signs", "vpxor", lhs, rhs)
+                mask = program.binary("unsigned_greater", "vpxor", mask, signs)
+            program.emit(
+                None,
+                program.instruction("vblendvpd"),
+                {"false_value": on_false, "true_value": on_true, "mask": mask},
+            )
+            rules.append(
+                DescriptorRule(
+                    source_op=source_op,
+                    guards=_typed_guards(("lhs", "rhs", "result"), carrier.value_type),
+                    emit=program.emits,
+                )
+            )
+    return tuple(rules)
+
+
 def avx2_vector_arithmetic_rules(
     descriptor_lookup: _DescriptorLookup,
 ) -> tuple[ContractCase, ...]:
@@ -389,6 +426,7 @@ def avx2_vector_arithmetic_rules(
             integer_families=(),
             float_families=AVX2_FLOAT_BINARY_FAMILIES,
         ),
+        *_avx2_qword_extrema_rules(descriptor_lookup),
         *avx2_composed_shift_rules(descriptor_lookup),
         *_bitwise_vector_family_rules(
             descriptor_lookup,

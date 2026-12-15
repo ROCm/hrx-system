@@ -59,6 +59,7 @@ X86_ZNVER5_FLOAT_SCHEDULE_GROUPS: tuple[X86ScheduleBehaviorGroup, ...] = (
         1,
         (
             "x86.avx2.vblendvpd.xmm",
+            "x86.avx2.vblendvpd.ymm",
             "x86.avx2.vblendvps.xmm",
             "x86.avx2.vblendvps.ymm",
             "x86.avx2.vbroadcastss.xmm",

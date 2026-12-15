@@ -48,7 +48,6 @@ from loom.target.arch.amd.xdna.aie2p.contracts.structural import (
 from loom.target.arch.amd.xdna.aie2p.contracts.table import AIE2P_TABLE_RULES
 from loom.target.contracts import (
     Buffer,
-    DescriptorEmitForm,
     DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
@@ -656,30 +655,17 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
         )
     ]
     assert [rule.descriptor.key for rule in vector_minmax_rules] == [
-        "amd.xdna.aie2p.min.signed.i8x64",
-        "amd.xdna.aie2p.max.signed.i8x64",
-        "amd.xdna.aie2p.min.unsigned.i8x64",
-        "amd.xdna.aie2p.max.unsigned.i8x64",
-        "amd.xdna.aie2p.min.signed.i16x32",
-        "amd.xdna.aie2p.max.signed.i16x32",
-        "amd.xdna.aie2p.min.unsigned.i16x32",
-        "amd.xdna.aie2p.max.unsigned.i16x32",
-        "amd.xdna.aie2p.min.signed.i32x16",
-        "amd.xdna.aie2p.max.signed.i32x16",
-        "amd.xdna.aie2p.min.unsigned.i32x16",
-        "amd.xdna.aie2p.max.unsigned.i32x16",
-        "amd.xdna.aie2p.min.signed.i8x64",
-        "amd.xdna.aie2p.max.signed.i8x64",
+        *(["amd.xdna.aie2p.select.i32x16"] * 4),
+        *(
+            f"amd.xdna.aie2p.{operation}.{order}.{packet}"
+            for packet in ("i8x64", "i16x32", "i32x16")
+            for order in ("signed", "unsigned")
+            for operation in ("min", "max")
+        ),
     ]
     assert all(
-        tuple(rule.emit[0].results) == ("d",)
-        and rule.emit[0].results["d"].field == "result"
+        tuple(rule.emit[-1].results.values()) == (ValueRef.result("result"),)
         for rule in vector_minmax_rules
-    )
-    assert all(
-        rule.emit[0].form is DescriptorEmitForm.PER_LANE
-        and rule.guards[0].type_pattern == Vector("i8", lanes=128)
-        for rule in vector_minmax_rules[-2:]
     )
 
     vector_multiply_rules = [

@@ -9,6 +9,7 @@
 #include "loom/ir/module.h"
 #include "loom/ops/vector/combining.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/transforms/vector/target_legalization.h"
 
 static iree_status_t loom_vector_replace_integer_results(
     loom_rewriter_t* rewriter, loom_op_t* op, loom_value_id_t checkpoint,
@@ -22,6 +23,57 @@ static iree_status_t loom_vector_replace_integer_results(
       .action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN,
   };
   return iree_ok_status();
+}
+
+static loom_type_t loom_vector_integer_predicate_type(loom_type_t type) {
+  type.header =
+      loom_type_make_header(loom_type_kind(type), LOOM_SCALAR_TYPE_I1,
+                            loom_type_rank(type), loom_type_flags(type));
+  return type;
+}
+
+// Keep the ordering decision in the target's predicate representation. Both
+// extrema of a pair use the same comparison and exchange the selected arms.
+iree_status_t loom_vector_legalize_integer_extrema(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  (void)entry;
+  if (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL ||
+      context->policy == LOOM_TARGET_LEGALIZATION_POLICY_REFERENCE_ONLY ||
+      context->source_function_has_unsupported_vector_carrier ||
+      context->vector_packet_policy == NULL ||
+      context->vector_packet_policy->native_lane_count_count == 0) {
+    return loom_vector_legalize_bounded_lanes(UINT32_MAX, context, op,
+                                              out_result);
+  }
+  const bool is_minimum =
+      loom_vector_minsi_isa(op) || loom_vector_minui_isa(op);
+  const bool is_signed = loom_vector_minsi_isa(op) || loom_vector_maxsi_isa(op);
+  // Use one predicate for the unordered pair, including min(a, b) and
+  // max(b, a). The SSA numbers only break the symmetry between the inputs.
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  const loom_value_id_t lhs = iree_min(operands[0], operands[1]);
+  const loom_value_id_t rhs = iree_max(operands[0], operands[1]);
+  const loom_type_t type = loom_module_value_type(context->module, lhs);
+  const loom_type_t predicate_type = loom_vector_integer_predicate_type(type);
+  loom_rewriter_t* rewriter = context->rewriter;
+  loom_builder_t* builder = &rewriter->builder;
+  loom_builder_set_before(builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  loom_op_t* comparison = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_cmpi_build(
+      builder,
+      is_signed ? LOOM_VECTOR_CMPI_PREDICATE_SLT
+                : LOOM_VECTOR_CMPI_PREDICATE_ULT,
+      lhs, rhs, type, predicate_type, op->location, &comparison));
+  loom_op_t* selection = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_select_build(
+      builder, loom_vector_cmpi_result(comparison), is_minimum ? lhs : rhs,
+      is_minimum ? rhs : lhs, type, op->location, &selection));
+  loom_value_id_t replacement = loom_vector_select_result(selection);
+  return loom_vector_replace_integer_results(rewriter, op, checkpoint,
+                                             &replacement, out_result);
 }
 
 iree_status_t loom_vector_legalize_signed_unary(
@@ -52,10 +104,8 @@ iree_status_t loom_vector_legalize_signed_unary(
     }
 
     if (!loom_vector_negi_isa(op)) {
-      loom_type_t predicate_type = type;
-      predicate_type.header =
-          loom_type_make_header(loom_type_kind(type), LOOM_SCALAR_TYPE_I1,
-                                loom_type_rank(type), loom_type_flags(type));
+      const loom_type_t predicate_type =
+          loom_vector_integer_predicate_type(type);
       loom_op_t* negative_op = NULL;
       IREE_RETURN_IF_ERROR(loom_vector_cmpi_build(
           builder, LOOM_VECTOR_CMPI_PREDICATE_SLT, input, zero, type,

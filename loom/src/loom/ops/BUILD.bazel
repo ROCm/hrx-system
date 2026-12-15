@@ -110,9 +110,12 @@ loom_cc_library(
     srcs = ["elementwise_fold.c"],
     hdrs = ["elementwise_fold.h"],
     deps = [
+        ":builders",
         ":op_defs",
         "//loom/src/loom/ir",
+        "//loom/src/loom/ops/index:op_defs",
         "//loom/src/loom/ops/scalar:builders",
+        "//loom/src/loom/ops/scalar:comparison",
         "//loom/src/loom/ops/scf:op_defs",
         "//loom/src/loom/ops/vector:builders",
         "//loom/src/loom/rewrite:rewriter",

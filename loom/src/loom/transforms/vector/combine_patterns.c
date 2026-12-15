@@ -11,6 +11,7 @@
 #include "loom/ir/attribute.h"
 #include "loom/ir/float_facts.h"
 #include "loom/ir/module.h"
+#include "loom/ops/elementwise_fold.h"
 #include "loom/ops/index/carrier.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/construction.h"
@@ -421,7 +422,19 @@ static iree_status_t loom_vector_mask_range_relations_pattern(
   return iree_ok_status();
 }
 
+static iree_status_t loom_vector_select_combine_pattern(
+    const loom_rewrite_pattern_t* pattern, void* context, loom_op_t* op,
+    loom_rewriter_t* rewriter, bool* out_changed) {
+  (void)pattern;
+  (void)context;
+  return loom_select_combine_integer_extremum(op, rewriter, out_changed);
+}
+
 static const loom_rewrite_pattern_t kVectorSourceCombinePatterns[] = {
+    {
+        .root_kind = LOOM_OP_VECTOR_SELECT,
+        .match_and_rewrite = loom_vector_select_combine_pattern,
+    },
     {
         .root_kind = LOOM_OP_VECTOR_MASK_RANGE,
         .match_and_rewrite = loom_vector_mask_range_relations_pattern,

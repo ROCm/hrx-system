@@ -19,6 +19,13 @@ iree_status_t loom_addf_build_contraction(loom_op_t* op,
                                           loom_rewriter_t* rewriter,
                                           loom_value_id_t* out_value);
 
+// Combines ordered integer comparisons selecting their own operands into
+// scalar, index, or vector extrema. Runs only in source combine, before
+// legalization can decompose extrema back into comparisons and selections.
+iree_status_t loom_select_combine_integer_extremum(loom_op_t* op,
+                                                   loom_rewriter_t* rewriter,
+                                                   bool* out_changed);
+
 // Forwards a selected input when the arms coincide or the scalar predicate or
 // complete lane mask proves one arm.
 loom_value_id_t loom_select_forwarded_value(const loom_op_t* op,

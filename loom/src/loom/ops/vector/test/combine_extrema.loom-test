@@ -1,0 +1,75 @@
+// RUN: pass combine
+
+// The same mask can drive complementary extrema and remain observable.
+func.def @signed_bounds(%x: vector<8xi16>, %y: vector<8xi16>) -> (vector<8xi16>, vector<8xi16>, vector<8xi16>, vector<8xi16>, vector<8xi1>) {
+  %lt = vector.cmpi slt, %x, %y : vector<8xi16> -> vector<8xi1>
+  %le = vector.cmpi sle, %y, %x : vector<8xi16> -> vector<8xi1>
+  %gt = vector.cmpi sgt, %x, %y : vector<8xi16> -> vector<8xi1>
+  %a = vector.select %lt, %x, %y : vector<8xi16>
+  %b = vector.select %lt, %y, %x : vector<8xi16>
+  %c = vector.select %le, %x, %y : vector<8xi16>
+  %d = vector.select %gt, %y, %x : vector<8xi16>
+  func.return %a, %b, %c, %d, %lt : vector<8xi16>, vector<8xi16>, vector<8xi16>, vector<8xi16>, vector<8xi1>
+}
+
+// ----
+func.def @signed_bounds(%x: vector<8xi16>, %y: vector<8xi16>) -> (vector<8xi16>, vector<8xi16>, vector<8xi16>, vector<8xi16>, vector<8xi1>) {
+  %lt = vector.cmpi slt, %x, %y : vector<8xi16> -> vector<8xi1>
+  %a = vector.select %lt, %x, %y : vector<8xi16>
+  %b = vector.select %lt, %y, %x : vector<8xi16>
+  %c = vector.maxsi %x, %y : vector<8xi16>
+  %d = vector.minsi %y, %x : vector<8xi16>
+  func.return %a, %b, %c, %d, %lt : vector<8xi16>, vector<8xi16>, vector<8xi16>, vector<8xi16>, vector<8xi1>
+}
+
+// ====
+
+func.def @unsigned_bounds(%x: vector<3xi64>, %y: vector<3xi64>) -> (vector<3xi64>, vector<3xi64>, vector<3xi64>, vector<3xi64>) {
+  %lt = vector.cmpi ult, %x, %y : vector<3xi64> -> vector<3xi1>
+  %le = vector.cmpi ule, %y, %x : vector<3xi64> -> vector<3xi1>
+  %gt = vector.cmpi ugt, %y, %x : vector<3xi64> -> vector<3xi1>
+  %ge = vector.cmpi uge, %x, %y : vector<3xi64> -> vector<3xi1>
+  %a = vector.select %lt, %x, %y : vector<3xi64>
+  %b = vector.select %le, %x, %y : vector<3xi64>
+  %c = vector.select %gt, %y, %x : vector<3xi64>
+  %d = vector.select %ge, %y, %x : vector<3xi64>
+  func.return %a, %b, %c, %d : vector<3xi64>, vector<3xi64>, vector<3xi64>, vector<3xi64>
+}
+
+// ----
+func.def @unsigned_bounds(%x: vector<3xi64>, %y: vector<3xi64>) -> (vector<3xi64>, vector<3xi64>, vector<3xi64>, vector<3xi64>) {
+  %a = vector.minui %x, %y : vector<3xi64>
+  %b = vector.maxui %x, %y : vector<3xi64>
+  %c = vector.maxui %y, %x : vector<3xi64>
+  %d = vector.minui %y, %x : vector<3xi64>
+  func.return %a, %b, %c, %d : vector<3xi64>, vector<3xi64>, vector<3xi64>, vector<3xi64>
+}
+
+// ====
+
+// A mask with the right shape can select unrelated lanes or a different
+// element type. Floating comparisons also have distinct tie semantics.
+func.def @other_lanes(%x: vector<4xi32>, %y: vector<4xi32>, %z: vector<4xi32>, %a: vector<4xf32>, %b: vector<4xf32>) -> (vector<4xi32>, vector<4xi32>, vector<4xf32>, vector<4xf32>) {
+  %eq = vector.cmpi eq, %x, %y : vector<4xi32> -> vector<4xi1>
+  %ge = vector.cmpi sge, %x, %y : vector<4xi32> -> vector<4xi1>
+  %gt = vector.cmpi sgt, %y, %z : vector<4xi32> -> vector<4xi1>
+  %lt = vector.cmpf olt, %a, %b : vector<4xf32> -> vector<4xi1>
+  %equal = vector.select %eq, %x, %y : vector<4xi32>
+  %other = vector.select %ge, %x, %z : vector<4xi32>
+  %payload = vector.select %gt, %a, %b : vector<4xf32>
+  %ordered = vector.select %lt, %a, %b : vector<4xf32>
+  func.return %equal, %other, %payload, %ordered : vector<4xi32>, vector<4xi32>, vector<4xf32>, vector<4xf32>
+}
+
+// ----
+func.def @other_lanes(%x: vector<4xi32>, %y: vector<4xi32>, %z: vector<4xi32>, %a: vector<4xf32>, %b: vector<4xf32>) -> (vector<4xi32>, vector<4xi32>, vector<4xf32>, vector<4xf32>) {
+  %eq = vector.cmpi eq, %x, %y : vector<4xi32> -> vector<4xi1>
+  %ge = vector.cmpi sge, %x, %y : vector<4xi32> -> vector<4xi1>
+  %gt = vector.cmpi sgt, %y, %z : vector<4xi32> -> vector<4xi1>
+  %lt = vector.cmpf olt, %a, %b : vector<4xf32> -> vector<4xi1>
+  %equal = vector.select %eq, %x, %y : vector<4xi32>
+  %other = vector.select %ge, %x, %z : vector<4xi32>
+  %payload = vector.select %gt, %a, %b : vector<4xf32>
+  %ordered = vector.select %lt, %a, %b : vector<4xf32>
+  func.return %equal, %other, %payload, %ordered : vector<4xi32>, vector<4xi32>, vector<4xf32>, vector<4xf32>
+}

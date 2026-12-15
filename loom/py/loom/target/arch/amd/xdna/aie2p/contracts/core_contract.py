@@ -107,7 +107,6 @@ from loom.target.contracts import (
     Buffer,
     ContractCase,
     ContractFragment,
-    DescriptorEmitForm,
     DescriptorMatrixRule,
     Guard,
     RecipeRule,
@@ -562,18 +561,6 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
             )
             for descriptor_key in (
                 f"amd.xdna.aie2p.{operation}.{signedness}.i{width}x{512 // width}",
-            )
-        ),
-        *(
-            core_rules._vector_binary_rule(
-                source_op,
-                core_rules._I8X128_VECTOR,
-                f"amd.xdna.aie2p.{operation}.signed.i8x64",
-                form=DescriptorEmitForm.PER_LANE,
-            )
-            for source_op, operation in (
-                (vector.vector_minsi, "min"),
-                (vector.vector_maxsi, "max"),
             )
         ),
         core_rules._vector_multiply_i16_rule(),

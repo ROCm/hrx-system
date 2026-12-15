@@ -168,3 +168,83 @@ check.scenario @integer_comparison_packet_boundary_values {
   }
   check.return
 }
+
+// Reversing the arms of an ordered comparison reverses the extremum.
+// The word comparisons observe the chosen extensions of both halfwords.
+func.def @selected_bounds(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %base = index.constant 0 : offset
+  %left = buffer.view %lhs[%base] : buffer -> view<16xi16>
+  %right = buffer.view %rhs[%base] : buffer -> view<16xi16>
+  %results = buffer.view %out[%base] : buffer -> view<4x16xi32>
+  %x = vector.load %left[0] : view<16xi16> -> vector<16xi16>
+  %y = vector.load %right[0] : view<16xi16> -> vector<16xi16>
+  %less = vector.cmpi slt, %x, %y : vector<16xi16> -> vector<16xi1>
+  %at_most = vector.cmpi ule, %y, %x : vector<16xi16> -> vector<16xi1>
+  %minimum = vector.select %less, %x, %y : vector<16xi16>
+  %maximum = vector.select %at_most, %x, %y : vector<16xi16>
+  %lower = vector.extsi %minimum : vector<16xi16> to vector<16xi32>
+  %upper = vector.extui %maximum : vector<16xi16> to vector<16xi32>
+  %signed = vector.extsi %x : vector<16xi16> to vector<16xi32>
+  %unsigned = vector.extui %y : vector<16xi16> to vector<16xi32>
+  %at_least = vector.cmpi sge, %unsigned, %signed : vector<16xi32> -> vector<16xi1>
+  %greater = vector.cmpi ugt, %signed, %unsigned : vector<16xi32> -> vector<16xi1>
+  %wide_max = vector.select %at_least, %unsigned, %signed : vector<16xi32>
+  %wide_min = vector.select %greater, %unsigned, %signed : vector<16xi32>
+  vector.store %lower, %results[0, 0] : vector<16xi32>, view<4x16xi32>
+  vector.store %upper, %results[1, 0] : vector<16xi32>, view<4x16xi32>
+  vector.store %wide_max, %results[2, 0] : vector<16xi32>, view<4x16xi32>
+  vector.store %wide_min, %results[3, 0] : vector<16xi32>, view<4x16xi32>
+  func.return
+}
+
+// Widen before every comparison, including the halfword extrema.
+func.def @selected_bounds_reference(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %base = index.constant 0 : offset
+  %left = buffer.view %lhs[%base] : buffer -> view<16xi16>
+  %right = buffer.view %rhs[%base] : buffer -> view<16xi16>
+  %results = buffer.view %out[%base] : buffer -> view<4x16xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  scf.for %lane = [%begin to %end step %step] {
+    %x = view.load %left[%lane] : view<16xi16> -> i16
+    %y = view.load %right[%lane] : view<16xi16> -> i16
+    %sx = scalar.extsi %x : i16 to i32
+    %sy = scalar.extsi %y : i16 to i32
+    %ux = scalar.extui %x : i16 to i32
+    %uy = scalar.extui %y : i16 to i32
+    %minimum = scalar.minsi %sx, %sy : i32
+    %maximum = scalar.maxsi %ux, %uy : i32
+    %wide_max = scalar.maxsi %sx, %uy : i32
+    %wide_min = scalar.minui %sx, %uy : i32
+    view.store %minimum, %results[0, %lane] : i32, view<4x16xi32>
+    view.store %maximum, %results[1, %lane] : i32, view<4x16xi32>
+    view.store %wide_max, %results[2, %lane] : i32, view<4x16xi32>
+    view.store %wide_min, %results[3, %lane] : i32, view<4x16xi32>
+  }
+  func.return
+}
+
+check.scenario @selected_bounds_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(-32768) step(8192) period(8) : tensor<16xi16>
+    %rhs = check.generate.iota offset(16384) step(-8192) period(7) : tensor<16xi16>
+    %out = check.generate.fill value(-1) : tensor<4x16xi32>
+    check.compare<@selected_bounds, @selected_bounds_reference>(%lhs, %rhs, %out) : (tensor<16xi16>, tensor<16xi16>, tensor<4x16xi32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<4x16xi32>
+    }
+  }
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %left = check.entropy.fork %entropy name("left") : check.entropy
+    %right = check.entropy.fork %entropy name("right") : check.entropy
+    %left_seed = check.entropy.read %left[%trial] : check.entropy -> i64
+    %right_seed = check.entropy.read %right[%trial] : check.entropy -> i64
+    %lhs = check.generate.random.uniform seed(%left_seed) range(-32768 to 32767) : tensor<16xi16>
+    %rhs = check.generate.random.uniform seed(%right_seed) range(-32768 to 32767) : tensor<16xi16>
+    %out = check.generate.fill value(-1) : tensor<4x16xi32>
+    check.compare<@selected_bounds, @selected_bounds_reference>(%lhs, %rhs, %out) : (tensor<16xi16>, tensor<16xi16>, tensor<4x16xi32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<4x16xi32>
+    }
+  }
+  check.return
+}

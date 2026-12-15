@@ -318,6 +318,51 @@ def _select_rule(
     )
 
 
+def _integer_bound_rules(
+    descriptor_lookup: _DescriptorLookup,
+) -> Iterable[DescriptorRule]:
+    # CMOV overwrites the false arm. Initialize it from the bound so each
+    # extremum can reuse a live input without first making a destructive copy.
+    # Equal operands have identical bits, so either input order uses the same
+    # strict predicate.
+    for type_pattern, width in ((_I8, 8), (_I16, 16), (_I32, 32), (_I64, 64)):
+        immediate, minimum, maximum = _integer_compare_immediate(width)
+        descriptor = descriptor_lookup(
+            f"x86.scalar.cmp.select.imm.gpr{width}.gpr{max(32, width)}"
+        )
+        for source_op, predicate in (
+            (scalar_arithmetic.scalar_minsi, "slt"),
+            (scalar_arithmetic.scalar_maxsi, "sgt"),
+            (scalar_arithmetic.scalar_minui, "ult"),
+            (scalar_arithmetic.scalar_maxui, "ugt"),
+        ):
+            for value, bound in (("lhs", "rhs"), ("rhs", "lhs")):
+                yield DescriptorRule(
+                    source_op=source_op,
+                    descriptor=descriptor,
+                    guards=(
+                        Guard.value_type("result", type_pattern),
+                        Guard.value_exact_i64(bound),
+                        Guard.value_i64_range(bound, minimum, maximum),
+                    ),
+                    emit=(
+                        _op_emit(
+                            descriptor=descriptor,
+                            operands={
+                                "lhs": ValueRef.operand(value),
+                                "true_value": ValueRef.operand(value),
+                                "false_value": ValueRef.operand(bound),
+                            },
+                            results={"dst": ValueRef.result("result")},
+                            immediates={
+                                immediate: ValueProject.exact_i64(bound),
+                                "predicate": _INTEGER_CONDITION_CODE_MAP[predicate],
+                            },
+                        ),
+                    ),
+                )
+
+
 def _integer_compare_select_rules(
     compare_op: Op,
     compare_type: TypePattern,
@@ -1430,6 +1475,7 @@ def _cases() -> Sequence[ContractCase]:
                 source_op, _INDEX, operation, 64, descriptor_lookup
             )
         ),
+        *_integer_bound_rules(descriptor_lookup),
         *(
             rule
             for source_op, compare_type, compare_width in (

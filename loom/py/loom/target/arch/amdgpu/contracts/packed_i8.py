@@ -24,7 +24,7 @@ from loom.target.contracts import (
     Vector,
     descriptor_by_key,
 )
-from loom.target.low_descriptors import DescriptorSet
+from loom.target.low_descriptors import Descriptor, DescriptorSet
 
 PACKED_I8_TYPE = Vector(
     "i8",
@@ -402,96 +402,95 @@ def _shared_logical_shift_rules(
     return tuple(rules)
 
 
-def _independent_byte_shift_rules(
+def packed_i8_halfword_rules(
     descriptors: DescriptorSet,
 ) -> tuple[DescriptorRule, ...]:
-    # A packed halfword shift takes the low four bits of each count.
-    # On defined byte shifts the low byte already supplies a count in 0..7.
-    # Shifting the count word right by eight exposes the odd byte counts.
+    """Operate on even and odd bytes in separate packed halfword operations."""
     align_right = descriptor_by_key(descriptors, "amdgpu.v_lshrrev_b32.src0_inline")
     align_left = descriptor_by_key(descriptors, "amdgpu.v_lshlrev_b32.src0_inline")
     permute = descriptor_by_key(descriptors, "amdgpu.v_perm_b32")
     move = descriptor_by_key(descriptors, "amdgpu.s_mov_b32")
-    values = ValueRef.operand("lhs")
-    counts = ValueRef.operand("rhs")
-    aligned = ValueRef.temporary("aligned")
-    odd_counts = ValueRef.temporary("odd_counts")
-    even_values = ValueRef.temporary("even")
-    odd_values = ValueRef.temporary("odd")
+    lhs, rhs = ValueRef.operand("lhs"), ValueRef.operand("rhs")
+    aligned_lhs = ValueRef.temporary("aligned_lhs")
+    aligned_rhs = ValueRef.temporary("aligned_rhs")
+    even = ValueRef.temporary("even")
+    odd = ValueRef.temporary("odd")
     selectors = ValueRef.temporary("selectors")
-    result_type = {"dst": ValueRef.result("result")}
     packet = DescriptorEmitForm.PER_LANE_SEQUENCE
+
+    def align(
+        descriptor: Descriptor, source: ValueRef, result: ValueRef
+    ) -> EmitDescriptorOp:
+        return EmitDescriptorOp(
+            descriptor=descriptor,
+            operands={"value": source},
+            results={"dst": result},
+            result_types={"dst": ValueRef.result("result")},
+            immediates={"imm32": 8},
+            form=packet,
+        )
+
     rules = []
-    for source_op, shift_key in (
+    for source_op, key in (
         (vector.vector_shli, "amdgpu.v_pk_lshlrev_b16"),
         (vector.vector_shrui, "amdgpu.v_pk_lshrrev_b16"),
         (vector.vector_shrsi, "amdgpu.v_pk_ashrrev_i16"),
+        (vector.vector_minsi, "amdgpu.v_pk_min_i16"),
+        (vector.vector_maxsi, "amdgpu.v_pk_max_i16"),
+        (vector.vector_minui, "amdgpu.v_pk_min_u16"),
+        (vector.vector_maxui, "amdgpu.v_pk_max_u16"),
     ):
-        shift = descriptor_by_key(descriptors, shift_key)
+        operation = descriptor_by_key(descriptors, key)
         left = source_op is vector.vector_shli
-        align = align_right if left else align_left
-        # Place each byte at the edge that provides the zero or sign fill:
-        # the low byte for left shifts and the high byte for right shifts.
-        # This also puts the byte sign in the halfword sign bit for ASHR.
-        # V_PERM byte IDs 4..7 address src0; IDs 0..3 address src1.
-        selector = 0x02060004 if left else 0x03070105
+        lhs_align = align_right if left else align_left
+        if source_op in (vector.vector_shli, vector.vector_shrui, vector.vector_shrsi):
+            # Put the value at the edge that supplies the zero or sign fill.
+            # The low four bits of each halfword hold the byte count in 0..7.
+            rhs_align = align_right
+            even_operands = {"shift": rhs, "value": lhs if left else aligned_lhs}
+            odd_operands = {"shift": aligned_rhs, "value": aligned_lhs if left else lhs}
+        else:
+            # The high byte decides signed and unsigned halfword order.
+            # Low bytes only break ties, when either high byte is correct.
+            rhs_align = align_left
+            even_operands = {"lhs": aligned_lhs, "rhs": aligned_rhs}
+            odd_operands = {"lhs": lhs, "rhs": rhs}
+
+        # V_PERM byte IDs 4..7 address src0 and IDs 0..3 address src1.
         selector_op = EmitDescriptorOp(
             descriptor=move,
             results={"dst": selectors},
             result_types={"dst": DescriptorResultType()},
-            immediates={"imm32": selector},
+            immediates={"imm32": 0x02060004 if left else 0x03070105},
         )
         rule = DescriptorRule(
             source_op=source_op,
-            descriptor=shift,
+            descriptor=operation,
             guards=(
                 *_TYPE_GUARDS,
                 *(
                     Guard.descriptor_available(op)
-                    for op in (align, align_right, shift, permute, move)
+                    for op in dict.fromkeys(
+                        (lhs_align, rhs_align, operation, permute, move)
+                    )
                 ),
             ),
             emit=(
-                EmitDescriptorOp(
-                    descriptor=align,
-                    operands={"value": values},
-                    results={"dst": aligned},
-                    result_types=result_type,
-                    immediates={"imm32": 8},
-                    form=packet,
-                ),
-                EmitDescriptorOp(
-                    descriptor=align_right,
-                    operands={"value": counts},
-                    results={"dst": odd_counts},
-                    result_types=result_type,
-                    immediates={"imm32": 8},
-                    form=packet,
-                ),
-                EmitDescriptorOp(
-                    descriptor=shift,
-                    operands={"shift": counts, "value": values if left else aligned},
-                    results={"dst": even_values},
-                    result_types=result_type,
-                    form=packet,
-                ),
-                EmitDescriptorOp(
-                    descriptor=shift,
-                    operands={
-                        "shift": odd_counts,
-                        "value": aligned if left else values,
-                    },
-                    results={"dst": odd_values},
-                    result_types=result_type,
-                    form=packet,
+                align(lhs_align, lhs, aligned_lhs),
+                align(rhs_align, rhs, aligned_rhs),
+                *(
+                    EmitDescriptorOp(
+                        descriptor=operation,
+                        operands=operands,
+                        results={"dst": result},
+                        result_types={"dst": ValueRef.result("result")},
+                        form=packet,
+                    )
+                    for operands, result in ((even_operands, even), (odd_operands, odd))
                 ),
                 EmitDescriptorOp(
                     descriptor=permute,
-                    operands={
-                        "src0": even_values,
-                        "src1": odd_values,
-                        "selectors": selectors,
-                    },
+                    operands={"src0": even, "src1": odd, "selectors": selectors},
                     results={"dst": ValueRef.result("result")},
                     form=packet,
                 ),
@@ -508,9 +507,8 @@ def _independent_byte_shift_rules(
 def packed_i8_shift_rules(
     descriptors: DescriptorSet,
 ) -> tuple[DescriptorRule | ValueAliasRule, ...]:
-    """Selects the narrowest lowering proved by the shift-count operand."""
+    """Prefer word shifts when the count is shared by every byte."""
     return (
         *_constant_logical_shift_rules(descriptors),
         *_shared_logical_shift_rules(descriptors),
-        *_independent_byte_shift_rules(descriptors),
     )

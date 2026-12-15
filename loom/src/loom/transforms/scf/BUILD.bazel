@@ -38,7 +38,8 @@ loom_cc_library(
     srcs = ["combine_patterns.c"],
     hdrs = ["combine_patterns.h"],
     deps = [
-        "//loom/src/loom/ops/scf",
+        "//loom/src/loom/ops:elementwise_fold",
+        "//loom/src/loom/ops/scf:op_defs",
         "//loom/src/loom/rewrite:pattern_registry",
         "//runtime/src/iree/base",
     ],

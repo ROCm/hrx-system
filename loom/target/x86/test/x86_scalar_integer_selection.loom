@@ -1,0 +1,36 @@
+// Each input byte feeds four extrema. The bound can initialize every tied
+// destination while the input stays live for the other conditional moves.
+x86.target<scalar> @scalar
+
+func.def inline @bound_bytes(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %values = buffer.view %input[%base] : buffer -> view<64xi8>
+  %results = buffer.view %output[%base] : buffer -> view<4x64xi8>
+  %x = vector.load %values[0] : view<64xi8> -> vector<63xi8>
+  %bound = vector.splati 64 : vector<63xi8>
+  %low = vector.minsi %bound, %x : vector<63xi8>
+  vector.store %low, %results[0, 0] : vector<63xi8>, view<4x64xi8>
+  %high = vector.maxsi %bound, %x : vector<63xi8>
+  vector.store %high, %results[1, 0] : vector<63xi8>, view<4x64xi8>
+  %unsigned_low = vector.minui %bound, %x : vector<63xi8>
+  vector.store %unsigned_low, %results[2, 0] : vector<63xi8>, view<4x64xi8>
+  %unsigned_high = vector.maxui %bound, %x : vector<63xi8>
+  vector.store %unsigned_high, %results[3, 0] : vector<63xi8>, view<4x64xi8>
+  func.return
+}
+
+func.def target(@scalar) @scalar_bound_bytes(%input: buffer, %output: buffer) {
+  func.call @bound_bytes(%input, %output) : (buffer, buffer)
+  func.return
+}
+
+check.scenario @constant_bound {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-128) step(4) : tensor<64xi8>
+    %output = check.generate.fill value(-1) : tensor<4x64xi8>
+    check.compare<@scalar_bound_bytes, @bound_bytes>(%input, %output) : (tensor<64xi8>, tensor<4x64xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4x64xi8>
+    }
+  }
+  check.return
+}
