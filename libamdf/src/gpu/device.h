@@ -24,6 +24,10 @@ amdf_status_t AMDF_CALL amdf_gpu_device_create(
 amdf_status_t AMDF_CALL amdf_gpu_device_query_info(
     amdf_device_t* device, amdf_gpu_device_info_t* out_info);
 
+// Samples the fault record available on the live native device.
+amdf_status_t AMDF_CALL amdf_gpu_device_query_fault_info(
+    amdf_device_t* device, amdf_gpu_device_fault_info_t* out_info);
+
 // Returns the UMD device borrowed from one GPU device.
 amdf_gpu_umd_device_t* amdf_gpu_device_get_umd(amdf_device_t* device);
 

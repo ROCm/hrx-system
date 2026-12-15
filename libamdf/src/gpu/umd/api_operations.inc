@@ -39,6 +39,10 @@ AMDF_GPU_UMD_PLATFORM_OPERATION(amdf_status_t, device_create,
 // Releases one native execution device.
 AMDF_GPU_UMD_PLATFORM_OPERATION(amdf_status_t, device_destroy,
                                 (amdf_gpu_umd_device_t * device))
+// Samples fault information on a live logical device.
+AMDF_GPU_UMD_PLATFORM_OPERATION(amdf_status_t, device_query_fault_info,
+                                (amdf_gpu_umd_device_t * device,
+                                 amdf_gpu_device_fault_info_t* out_info))
 // Copies one native memory profile.
 AMDF_GPU_UMD_PLATFORM_OPERATION(amdf_status_t, device_query_memory_profile,
                                 (amdf_gpu_umd_device_t * device,

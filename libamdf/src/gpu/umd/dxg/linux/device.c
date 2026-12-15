@@ -7,6 +7,7 @@
 #include "libamdf/src/gpu/umd/dxg/linux/device.h"
 
 #include "libamdf/src/allocator.h"
+#include "libamdf/src/gpu/umd/dxg/device_fault.h"
 #include "libamdf/src/gpu/umd/dxg/linux/api.h"
 #include "libamdf/src/gpu/umd/dxg/linux/memory.h"
 #include "libamdf/src/gpu/umd/dxg/linux/memory_profile.h"
@@ -105,7 +106,8 @@ amdf_status_t amdf_gpu_linux_dxg_device_create(
             },
     };
     result.reset_epoch = 1;
-    result.features = AMDF_GPU_DEVICE_FEATURE_HOST_REGISTRATION |
+    result.features = AMDF_GPU_DEVICE_FEATURE_FAULT_INFO |
+                      AMDF_GPU_DEVICE_FEATURE_HOST_REGISTRATION |
                       AMDF_GPU_DEVICE_FEATURE_DEVICE_RECREATION |
                       AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY;
     *out_result = result;
@@ -134,4 +136,10 @@ amdf_status_t amdf_gpu_linux_dxg_device_destroy(amdf_gpu_umd_device_t* device) {
     amdf_free(host_allocator, device);
   }
   return status;
+}
+
+amdf_status_t amdf_gpu_linux_dxg_device_query_fault_info(
+    amdf_gpu_umd_device_t* device, amdf_gpu_device_fault_info_t* out_info) {
+  return amdf_gpu_dxg_query_device_fault_info(
+      device->logical_device.kmt, device->logical_device.native, out_info);
 }

@@ -56,6 +56,12 @@ struct FakeState {
   uint32_t live_allocation_count = 0;
   // Monotonic paging progress returned with the native queue.
   volatile uint64_t paging_progress = 0;
+  // Page-fault result returned even when the native query fails.
+  D3DKMT_DEVICEPAGEFAULT_STATE fault = {};
+  // Completion status of the next page-fault query.
+  NTSTATUS fault_status = 0;
+  // Native page-fault reads on the logical device.
+  uint32_t fault_queries = 0;
   // Ordered native and provider operations.
   std::vector<Operation> operations;
 };
@@ -120,6 +126,19 @@ extern "C" uint32_t __wrap_amdf_linux_dxg_connection_invoke(void* context,
       create->FenceValueCPUVirtualAddress =
           const_cast<uint64_t*>(&current_state->paging_progress);
       return 0;
+    }
+    case 0x0E: {
+      EXPECT_EQ(_IOC_SIZE(request), sizeof(D3DKMT_GETDEVICESTATE));
+      auto* query = static_cast<D3DKMT_GETDEVICESTATE*>(arguments);
+      EXPECT_EQ(query->hDevice, 0x10u);
+      if (query->StateType == D3DKMT_DEVICESTATE_EXECUTION) {
+        query->ExecutionState = D3DKMT_DEVICEEXECUTION_HUNG;
+        return 0;
+      }
+      EXPECT_EQ(query->StateType, D3DKMT_DEVICESTATE_PAGE_FAULT);
+      ++current_state->fault_queries;
+      query->PageFaultState = current_state->fault;
+      return static_cast<uint32_t>(current_state->fault_status);
     }
     case 0x09: {
       auto* query = static_cast<D3DKMT_QUERYADAPTERINFO*>(arguments);
@@ -304,7 +323,8 @@ TEST_F(LinuxDxgDeviceTest, OwnsCompleteLogicalAndPagingDevice) {
                                      AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES);
   EXPECT_EQ(result.features, AMDF_GPU_DEVICE_FEATURE_HOST_REGISTRATION |
                                  AMDF_GPU_DEVICE_FEATURE_DEVICE_RECREATION |
-                                 AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY);
+                                 AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY |
+                                 AMDF_GPU_DEVICE_FEATURE_FAULT_INFO);
   EXPECT_EQ(state_.operations,
             (std::vector<Operation>{
                 Operation::kQueryMemoryCapabilities,
@@ -320,6 +340,83 @@ TEST_F(LinuxDxgDeviceTest, OwnsCompleteLogicalAndPagingDevice) {
                 Operation::kCreateDevice, Operation::kOpenBridgeAdapter,
                 Operation::kCreatePagingQueue, Operation::kDestroyPagingQueue,
                 Operation::kCloseBridgeAdapter, Operation::kDestroyDevice}));
+}
+
+TEST_F(LinuxDxgDeviceTest, FaultSamplesAreIndependentOfLatchedExecutionError) {
+  amdf_gpu_umd_device_t* device = nullptr;
+  amdf_gpu_umd_device_result_t result = {};
+  ASSERT_EQ(amdf_gpu_linux_dxg_device_create(
+                nullptr, &endpoint_, instance_.host_allocator,
+                AMDF_NATIVE_LIFETIME_INSTANCE, &device, &result),
+            AMDF_STATUS_OK);
+  amdf_gpu_linux_dxg_device_status_record_reset(&device->status,
+                                                device->logical_device.kmt,
+                                                device->logical_device.native);
+  const amdf_status_t hung = amdf_make_status(
+      AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, D3DKMT_DEVICEEXECUTION_HUNG);
+  ASSERT_EQ(amdf_gpu_linux_dxg_device_status_query(&device->status), hung);
+
+  amdf_gpu_device_fault_info_t info = {
+      .type = AMDF_STRUCTURE_TYPE_GPU_DEVICE_FAULT_INFO,
+      .structure_size = sizeof(info),
+      .kind = UINT32_MAX,
+      .flags = UINT32_MAX,
+      .virtual_address = UINT64_MAX,
+  };
+  const auto sample = [&]() {
+    return amdf_gpu_linux_dxg_device_query_fault_info(device, &info);
+  };
+  const auto initial = info;
+  auto& fault = state_.fault;
+  EXPECT_EQ(sample(), amdf_make_api_status(AMDF_STATUS_CODE_NOT_FOUND));
+  EXPECT_EQ(std::memcmp(&info, &initial, sizeof(info)), 0);
+  fault.FaultedPrimitiveAPISequenceNumber = UINT64_MAX;
+  fault.FaultedBindTableEntry = UINT32_MAX;
+  EXPECT_EQ(sample(), amdf_make_api_status(AMDF_STATUS_CODE_NOT_FOUND));
+  EXPECT_EQ(std::memcmp(&info, &initial, sizeof(info)), 0);
+
+  fault.PageFaultFlags = static_cast<DXGK_PAGE_FAULT_FLAGS>(
+      DXGK_PAGE_FAULT_WRITE | DXGK_PAGE_FAULT_ENGINE_RESET_REQUIRED);
+  EXPECT_EQ(sample(), AMDF_STATUS_OK);
+  EXPECT_EQ(info.kind, AMDF_GPU_FAULT_KIND_PAGE_FAULT);
+  EXPECT_EQ(info.flags, AMDF_GPU_FAULT_FLAG_WRITE |
+                            AMDF_GPU_FAULT_FLAG_ENGINE_RESET_REQUIRED);
+  EXPECT_EQ(info.virtual_address, 0u);
+
+  fault = {};
+  fault.FaultedVirtualAddress = UINT64_C(0x12345678000);
+  EXPECT_EQ(sample(), AMDF_STATUS_OK);
+  EXPECT_EQ(info.kind, AMDF_GPU_FAULT_KIND_PAGE_FAULT);
+  EXPECT_EQ(info.flags, AMDF_GPU_FAULT_FLAG_ADDRESS_VALID);
+  EXPECT_EQ(info.virtual_address, fault.FaultedVirtualAddress);
+
+  fault = {};
+  fault.FaultErrorCode.GeneralErrorCode =
+      DXGK_GENERAL_ERROR_INVALID_INSTRUCTION;
+  EXPECT_EQ(sample(), AMDF_STATUS_OK);
+  EXPECT_EQ(info.kind, AMDF_GPU_FAULT_KIND_INVALID_INSTRUCTION);
+  EXPECT_EQ(info.flags, 0u);
+  EXPECT_EQ(info.virtual_address, 0u);
+
+  fault = {};
+  fault.FaultErrorCode.IsDeviceSpecificCode = 1;
+  EXPECT_EQ(sample(), AMDF_STATUS_OK);
+  EXPECT_EQ(info.kind, AMDF_GPU_FAULT_KIND_DEVICE_SPECIFIC);
+  fault.FaultErrorCode = {};
+  // Preserve a future general code without constructing an invalid C++ enum.
+  fault.FaultErrorCode.DeviceSpecificCode = 37;
+  EXPECT_EQ(sample(), AMDF_STATUS_OK);
+  EXPECT_EQ(info.kind, AMDF_GPU_FAULT_KIND_UNKNOWN);
+
+  const auto last = info;
+  fault.FaultedVirtualAddress = UINT64_MAX;
+  state_.fault_status = static_cast<NTSTATUS>(0xC00002B6u);
+  EXPECT_EQ(sample(),
+            amdf_make_status(AMDF_STATUS_DOMAIN_NTSTATUS, 0xC00002B6u));
+  EXPECT_EQ(std::memcmp(&info, &last, sizeof(info)), 0);
+  EXPECT_EQ(state_.fault_queries, 8u);
+  EXPECT_EQ(amdf_gpu_linux_dxg_device_status_query(&device->status), hung);
+  EXPECT_EQ(amdf_gpu_linux_dxg_device_destroy(device), AMDF_STATUS_OK);
 }
 
 class LinuxDxgDeviceConstructionFailureTest

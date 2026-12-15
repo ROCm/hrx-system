@@ -37,8 +37,11 @@ typedef struct amdf_gpu_event_t amdf_gpu_event_t;
 /// Adds synchronous native queue inactivation without consuming queue objects.
 #define AMDF_GPU_EXTENSION_VERSION_6 6u
 
+/// Adds synchronous device fault information queries.
+#define AMDF_GPU_EXTENSION_VERSION_7 7u
+
 /// The most recent GPU extension version described by this header.
-#define AMDF_GPU_EXTENSION_VERSION_LATEST AMDF_GPU_EXTENSION_VERSION_6
+#define AMDF_GPU_EXTENSION_VERSION_LATEST AMDF_GPU_EXTENSION_VERSION_7
 
 /// An `amdf_gpu_endpoint_info_t` output structure.
 #define AMDF_STRUCTURE_TYPE_GPU_ENDPOINT_INFO \
@@ -86,6 +89,10 @@ typedef struct amdf_gpu_event_t amdf_gpu_event_t;
 #define AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO \
   ((amdf_structure_type_t)0x0002000du)
 
+/// An `amdf_gpu_device_fault_info_t` output structure.
+#define AMDF_STRUCTURE_TYPE_GPU_DEVICE_FAULT_INFO \
+  ((amdf_structure_type_t)0x0002000eu)
+
 /// Features available on a live device under its instance's lifetime policy.
 typedef uint64_t amdf_gpu_device_features_t;
 enum amdf_gpu_device_feature_bits_e {
@@ -102,6 +109,9 @@ enum amdf_gpu_device_feature_bits_e {
   /// Native GPU events provide device producer operands, CPU signaling and
   /// blocking host observation without a library-owned worker.
   AMDF_GPU_DEVICE_FEATURE_NATIVE_EVENTS = UINT64_C(1) << 4,
+  /// device_query_fault_info can sample this logical device. The operating
+  /// system may have no record or may have lost access during recovery.
+  AMDF_GPU_DEVICE_FEATURE_FAULT_INFO = UINT64_C(1) << 5,
 };
 
 /// Immutable geometry of the endpoint's independently selectable resources.
@@ -267,6 +277,53 @@ typedef struct amdf_gpu_device_info_t {
   /// These may refine the expected endpoint capabilities without changing them.
   amdf_gpu_device_features_t features;
 } amdf_gpu_device_info_t;
+
+/// Classification of a native fault record on a live GPU device.
+typedef uint32_t amdf_gpu_fault_kind_t;
+enum amdf_gpu_fault_kind_e {
+  /// The provider supplied evidence with an unrecognized fault code.
+  AMDF_GPU_FAULT_KIND_UNKNOWN = 0,
+  /// A GPU virtual memory access faulted.
+  AMDF_GPU_FAULT_KIND_PAGE_FAULT = 1,
+  /// The GPU encountered an invalid instruction.
+  AMDF_GPU_FAULT_KIND_INVALID_INSTRUCTION = 2,
+  /// The native record carries a device-specific error code.
+  AMDF_GPU_FAULT_KIND_DEVICE_SPECIFIC = 3,
+};
+
+/// Independent facts reported for one GPU fault.
+typedef uint32_t amdf_gpu_fault_flags_t;
+enum amdf_gpu_fault_flag_bits_e {
+  /// The record identifies a faulting GPU virtual address.
+  AMDF_GPU_FAULT_FLAG_ADDRESS_VALID = 1u << 0,
+  /// A write fault was reported. Absence gives no access direction.
+  AMDF_GPU_FAULT_FLAG_WRITE = 1u << 1,
+  /// Recovery requires an engine reset.
+  AMDF_GPU_FAULT_FLAG_ENGINE_RESET_REQUIRED = 1u << 2,
+  /// Recovery requires an adapter reset.
+  AMDF_GPU_FAULT_FLAG_ADAPTER_RESET_REQUIRED = 1u << 3,
+  /// The system reported a fatal hardware error.
+  AMDF_GPU_FAULT_FLAG_FATAL_HARDWARE_ERROR = 1u << 4,
+};
+
+/// Caller-owned sample of the fault information available on one device.
+/// The record has no guaranteed association with a particular queue, command,
+/// or previously observed device error.
+typedef struct amdf_gpu_device_fault_info_t {
+  /// Must be `AMDF_STRUCTURE_TYPE_GPU_DEVICE_FAULT_INFO`.
+  amdf_structure_type_t type;
+  /// Must be at least `sizeof(amdf_gpu_device_fault_info_t)`.
+  uint32_t structure_size;
+  /// Optional output extension chain. No extensions are currently defined.
+  void* next;
+  /// Native fault classification.
+  amdf_gpu_fault_kind_t kind;
+  /// Reported `AMDF_GPU_FAULT_FLAG_*` facts.
+  amdf_gpu_fault_flags_t flags;
+  /// Sensitive GPU address when ADDRESS_VALID is set, otherwise zero. This
+  /// value conveys no ownership or guarantee that a mapping still exists.
+  uint64_t virtual_address;
+} amdf_gpu_device_fault_info_t;
 
 /// First directly published PM4 queue format.
 ///
@@ -1277,6 +1334,20 @@ typedef struct amdf_gpu_api_t {
   /// counters retain only independently completed work. Successful
   /// inactivation permits kernel_queue_destroy despite unretired submissions.
   amdf_status_t(AMDF_CALL* kernel_queue_inactivate)(amdf_kernel_queue_t* queue);
+
+  /// Samples native fault information on a live device. Requires version 7.
+  ///
+  /// Each call is independent. A record can change or disappear during
+  /// recovery even when the observed execution error remains the same.
+  /// NOT_FOUND means no usable information was available at the time of the
+  /// query and cannot exclude a fault. Devices without the FAULT_INFO feature
+  /// return UNSUPPORTED. Any failure preserves the entire caller output.
+  ///
+  /// This synchronous diagnostic may block in the operating system. Callers
+  /// may query concurrently and must keep the device live through return.
+  /// Querying neither submits work nor changes terminal status or retirement.
+  amdf_status_t(AMDF_CALL* device_query_fault_info)(
+      amdf_device_t* device, amdf_gpu_device_fault_info_t* out_info);
 } amdf_gpu_api_t;
 
 #ifdef __cplusplus

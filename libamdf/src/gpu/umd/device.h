@@ -48,6 +48,11 @@ amdf_status_t amdf_gpu_umd_device_create(
     amdf_gpu_umd_device_t** out_device,
     amdf_gpu_umd_device_result_t* out_result);
 
+// Samples native fault information without refreshing the execution status.
+// Publishes only the result fields of the validated output on success.
+amdf_status_t amdf_gpu_umd_device_query_fault_info(
+    amdf_gpu_umd_device_t* device, amdf_gpu_device_fault_info_t* out_info);
+
 // Releases native GPU device state in reverse ownership order.
 amdf_status_t amdf_gpu_umd_device_destroy(amdf_gpu_umd_device_t* device);
 
