@@ -185,6 +185,24 @@ amdf_status_t AMDF_CALL amdf_gpu_device_query_info(
   return AMDF_STATUS_OK;
 }
 
+amdf_status_t AMDF_CALL amdf_gpu_device_query_fault_info(
+    amdf_device_t* device, amdf_gpu_device_fault_info_t* out_info) {
+  if (!amdf_device_is_engine(device, AMDF_ENGINE_KIND_GPU)) {
+    return device == NULL
+               ? amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT)
+               : amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  }
+  const amdf_status_t status = amdf_structure_validate_output(
+      out_info, AMDF_STRUCTURE_TYPE_GPU_DEVICE_FAULT_INFO, sizeof(*out_info));
+  if (!amdf_status_is_ok(status)) {
+    return status;
+  }
+
+  const amdf_gpu_device_t* gpu_device = (const amdf_gpu_device_t*)device;
+  return gpu_device->umd_api->device_query_fault_info(gpu_device->umd,
+                                                      out_info);
+}
+
 amdf_gpu_umd_device_t* amdf_gpu_device_get_umd(amdf_device_t* device) {
   return ((amdf_gpu_device_t*)device)->umd;
 }

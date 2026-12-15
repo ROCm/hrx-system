@@ -35,6 +35,10 @@ enum class Operation {
 };
 
 struct FakeKmtState {
+  // Page-fault result for explicitly requested diagnostic calls.
+  const D3DKMT_DEVICEPAGEFAULT_STATE* fault = nullptr;
+  // Status returned after populating the native output.
+  NTSTATUS fault_status = kSuccess;
   // Native result returned by physical-local capacity admission.
   NTSTATUS local_capacity_status = kSuccess;
   // Native result returned by the GPU memory-capability query.
@@ -135,9 +139,15 @@ NTSTATUS APIENTRY FakeDestroyDevice(const D3DKMT_DESTROYDEVICE* destroy) {
   return kSuccess;
 }
 
-NTSTATUS APIENTRY FakeGetDeviceState(D3DKMT_GETDEVICESTATE*) {
-  ADD_FAILURE() << "device-state query is not part of this construction path";
-  return kFailure;
+NTSTATUS APIENTRY FakeGetDeviceState(D3DKMT_GETDEVICESTATE* query) {
+  if (!current_state->fault) {
+    ADD_FAILURE() << "unexpected device-state query";
+    return kFailure;
+  }
+  EXPECT_EQ(query->hDevice, 0x10u);
+  EXPECT_EQ(query->StateType, D3DKMT_DEVICESTATE_PAGE_FAULT);
+  query->PageFaultState = *current_state->fault;
+  return current_state->fault_status;
 }
 
 NTSTATUS APIENTRY FakeCreatePagingQueue(D3DKMT_CREATEPAGINGQUEUE* create) {
@@ -379,6 +389,49 @@ TEST_P(WindowsGpuDeviceRollbackTest,
   EXPECT_EQ(state_.paging_queue_destroy_success_count, 0u);
   EXPECT_EQ(state_.device_destroy_success_count, 0u);
   EXPECT_EQ(state_.live_allocation_count, 0u);
+}
+
+TEST_P(WindowsGpuDeviceRollbackTest, SamplesFaultOnOwnedLogicalDevice) {
+  amdf_test_wddm_provider_set_adapter_close_failures(0);
+  state_.paging_queue_destroy_failures_remaining = 0;
+  state_.paging_sync_object = 0x30;
+  amdf_gpu_umd_device_t* device = nullptr;
+  amdf_gpu_umd_device_result_t result = {};
+  ASSERT_EQ(
+      amdf_gpu_umd_device_create(nullptr, endpoint_, instance_.host_allocator,
+                                 GetParam(), &device, &result),
+      AMDF_STATUS_OK);
+  EXPECT_NE(result.features & AMDF_GPU_DEVICE_FEATURE_FAULT_INFO, 0u);
+
+  D3DKMT_DEVICEPAGEFAULT_STATE fault = {};
+  state_.fault = &fault;
+  amdf_gpu_device_fault_info_t info = {
+      .type = AMDF_STRUCTURE_TYPE_GPU_DEVICE_FAULT_INFO,
+      .structure_size = sizeof(info),
+  };
+  EXPECT_EQ(amdf_gpu_umd_device_query_fault_info(device, &info),
+            amdf_make_api_status(AMDF_STATUS_CODE_NOT_FOUND));
+  fault.PageFaultFlags = static_cast<DXGK_PAGE_FAULT_FLAGS>(
+      DXGK_PAGE_FAULT_ADAPTER_RESET_REQUIRED |
+      DXGK_PAGE_FAULT_FATAL_HARDWARE_ERROR);
+  fault.FaultedVirtualAddress = UINT64_C(0x12345678000);
+  EXPECT_EQ(amdf_gpu_umd_device_query_fault_info(device, &info),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(info.kind, AMDF_GPU_FAULT_KIND_PAGE_FAULT);
+  EXPECT_EQ(info.flags, AMDF_GPU_FAULT_FLAG_ADDRESS_VALID |
+                            AMDF_GPU_FAULT_FLAG_ADAPTER_RESET_REQUIRED |
+                            AMDF_GPU_FAULT_FLAG_FATAL_HARDWARE_ERROR);
+  EXPECT_EQ(info.virtual_address, fault.FaultedVirtualAddress);
+  const auto saved = info;
+  fault = {};
+  fault.FaultErrorCode.GeneralErrorCode =
+      DXGK_GENERAL_ERROR_INVALID_INSTRUCTION;
+  state_.fault_status = kFailure;
+  EXPECT_EQ(amdf_gpu_umd_device_query_fault_info(device, &info),
+            amdf_kmt_make_status(kFailure));
+  EXPECT_EQ(std::memcmp(&info, &saved, sizeof(info)), 0);
+  state_.fault = nullptr;
+  EXPECT_EQ(amdf_gpu_umd_device_destroy(device), AMDF_STATUS_OK);
 }
 
 TEST_P(WindowsGpuDeviceRollbackTest,

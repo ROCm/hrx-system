@@ -60,34 +60,96 @@ bool iree_hal_amd_gpu_failure_begin(iree_hal_amd_gpu_failure_t* failure,
   return first;
 }
 
+static const char* iree_hal_amd_gpu_fault_description(
+    amdf_gpu_fault_kind_t kind) {
+  switch (kind) {
+    case AMDF_GPU_FAULT_KIND_PAGE_FAULT:
+      return "a GPU page fault";
+    case AMDF_GPU_FAULT_KIND_INVALID_INSTRUCTION:
+      return "an invalid GPU instruction";
+    case AMDF_GPU_FAULT_KIND_DEVICE_SPECIFIC:
+      return "a device-specific GPU fault";
+    default:
+      return "an unrecognized GPU fault";
+  }
+}
+
+// Only the redacted summary leaves this call. A sample describes the device
+// at query time and never replaces the original execution status.
+static const char* iree_hal_amd_gpu_failure_sample_fault(
+    const iree_hal_amd_gpu_context_t* context, amdf_status_t status,
+    char* buffer, iree_host_size_t capacity) {
+  if (!amdf_status_is_device_lost(status) ||
+      context->gpu->extension_version < AMDF_GPU_EXTENSION_VERSION_7 ||
+      !iree_any_bit_set(context->device_info.features,
+                        AMDF_GPU_DEVICE_FEATURE_FAULT_INFO)) {
+    return "";
+  }
+  amdf_gpu_device_fault_info_t info = {
+      .type = AMDF_STRUCTURE_TYPE_GPU_DEVICE_FAULT_INFO,
+      .structure_size = sizeof(info),
+  };
+  const amdf_status_t result =
+      context->gpu->device_query_fault_info(context->device, &info);
+  if (result == amdf_make_api_status(AMDF_STATUS_CODE_NOT_FOUND)) {
+    return "; no device fault information available";
+  }
+  if (!amdf_status_is_ok(result)) {
+    iree_snprintf(buffer, capacity,
+                  "; device fault query failed (%s 0x%08" PRIX32 ")",
+                  iree_hal_amd_status_domain_string(amdf_status_domain(result)),
+                  amdf_status_code(result));
+    return buffer;
+  }
+  const amdf_gpu_fault_flags_t flags = info.flags;
+  iree_snprintf(buffer, capacity, "; device reported %s%s%s%s%s%s",
+                iree_hal_amd_gpu_fault_description(info.kind),
+                flags & AMDF_GPU_FAULT_FLAG_WRITE ? ", write access" : "",
+                flags & AMDF_GPU_FAULT_FLAG_ENGINE_RESET_REQUIRED
+                    ? ", engine reset required"
+                    : "",
+                flags & AMDF_GPU_FAULT_FLAG_ADAPTER_RESET_REQUIRED
+                    ? ", adapter reset required"
+                    : "",
+                flags & AMDF_GPU_FAULT_FLAG_FATAL_HARDWARE_ERROR
+                    ? ", fatal hardware error"
+                    : "",
+                flags & AMDF_GPU_FAULT_FLAG_ADDRESS_VALID
+                    ? ", GPU address available"
+                    : "");
+  return buffer;
+}
+
 void iree_hal_amd_gpu_failure_report(
-    const iree_hal_amd_gpu_failure_t* failure, amdf_status_t status,
-    const char* operation,
+    const iree_hal_amd_gpu_failure_t* failure,
+    const iree_hal_amd_gpu_context_t* context,
     const iree_hal_amd_gpu_execution_failure_observation_t* observation) {
-  const amdf_endpoint_info_t* endpoint = failure->endpoint;
-  char message[4608];
+  const amdf_status_t status = (amdf_status_t)iree_atomic_load(
+      &failure->status, iree_memory_order_acquire);
+  char fault_storage[192];
+  const char* fault = iree_hal_amd_gpu_failure_sample_fault(
+      context, status, fault_storage, sizeof(fault_storage));
   iree_hal_device_event_source_t source = failure->source;
   iree_const_byte_span_t implementation_payload = iree_const_byte_span_empty();
+  iree_string_view_t details = IREE_SV(
+      "originating endpoint, queue, and dispatch are not identified "
+      "at this terminal boundary");
   if (observation) {
     source.queue_ordinal = observation->queue_ordinal;
     implementation_payload = observation->implementation_payload;
-    const int detail_length =
-        (int)iree_min(observation->details.size, (iree_host_size_t)INT32_MAX);
-    iree_snprintf(message, sizeof(message),
-                  "GPU execution failure observed by %s; observing endpoint "
-                  "%s (id/%016" PRIx64 "%016" PRIx64 "); %.*s",
-                  operation, endpoint->name, endpoint->id.words[0],
-                  endpoint->id.words[1], detail_length,
-                  observation->details.data);
-  } else {
-    iree_snprintf(message, sizeof(message),
-                  "GPU execution failure observed by %s; observing endpoint "
-                  "%s (id/%016" PRIx64 "%016" PRIx64
-                  "); originating endpoint, queue, and dispatch are not "
-                  "identified at this terminal boundary",
-                  operation, endpoint->name, endpoint->id.words[0],
-                  endpoint->id.words[1]);
+    details = observation->details;
   }
+  // Preserve the queue's full observation budget even for a verbose sample.
+  char message[4608 + sizeof(fault_storage)];
+  const amdf_endpoint_info_t* endpoint = failure->endpoint;
+  const int detail_length =
+      (int)iree_min(details.size, (iree_host_size_t)INT32_MAX);
+  iree_snprintf(message, sizeof(message),
+                "GPU execution failure observed by %s; observing endpoint "
+                "%s (id/%016" PRIx64 "%016" PRIx64 ")%s; %.*s",
+                failure->operation, endpoint->name, endpoint->id.words[0],
+                endpoint->id.words[1], fault, detail_length,
+                details.data ? details.data : "");
   iree_hal_amd_report_failure_event(failure->event_sink, &source, status,
                                     iree_make_cstring_view(message),
                                     implementation_payload);

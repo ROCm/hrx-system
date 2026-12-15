@@ -199,7 +199,7 @@ typedef struct iree_hal_amd_gpu_completion_t {
   iree_hal_amd_gpu_completion_source_t* sources;
   // Maximum active observation after progress, in ns; zero parks immediately.
   iree_duration_t spin_ns;
-  // Owned thread, or NULL after failed initialization or a successful join.
+  // Private join handle of the device owner. Observers use state for liveness.
   iree_thread_t* thread;
   // Stop/replacement requests and the worker's unlocked source borrow.
   iree_atomic_int32_t state;
@@ -333,11 +333,10 @@ void iree_hal_amd_gpu_completion_request_failure(
     iree_hal_amd_gpu_completion_t* completion, amdf_status_t status);
 
 // Requests exit after the current source round and wakes a parked worker.
-// Called only after accepted work and producers have joined. This does not
-// join or release any ownership; deinitialization joins final worker access.
-// Native wake failure preserves the request and permits retry. The raw status
-// lets a void device destructor diagnose failure without constructing and
-// discarding an IREE status.
+// Normal shutdown joins producers and accepted work first. A terminal failure
+// observer can issue its wake concurrently with the device owner joining the
+// worker. The initialized completion state and context must remain live until
+// both return. A failed native wake preserves the request and permits retry.
 amdf_status_t iree_hal_amd_gpu_completion_request_stop(
     iree_hal_amd_gpu_completion_t* completion);
 

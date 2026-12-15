@@ -16,6 +16,7 @@ static const amdf_info_name_t amdf_info_gpu_features[] = {
     {AMDF_GPU_DEVICE_FEATURE_HOST_VISIBLE_LOCAL_MEMORY,
      "host_visible_local_memory"},
     {AMDF_GPU_DEVICE_FEATURE_NATIVE_EVENTS, "native_events"},
+    {AMDF_GPU_DEVICE_FEATURE_FAULT_INFO, "fault_info"},
     {0, NULL},
 };
 

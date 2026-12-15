@@ -194,6 +194,19 @@ execution order used to prove reuse; HAL submissions still express their
 dependencies with semaphores. Unresolved host dependencies park their captured
 operation without blocking independent ready work.
 
+When the first terminal error indicates device loss, the observer samples the
+live device if it exposes fault information through libamdf GPU v7. It does so
+as soon as it publishes the terminal status and releases the failure mutex.
+Recovery can replace the record or make it unavailable. The synchronous query
+can delay the observer during recovery. Other observers see the original
+failure without waiting for it.
+
+The driver failure event keeps its native result and queue observation. Its
+message includes the sampled fault kind and reported flags, an empty result,
+or the query error. It reports whether an address was available and omits the
+address itself. This device-wide sample cannot identify a responsible dispatch,
+exclude a fault, or establish that native access has stopped.
+
 Direct AQL dispatches write complete packet bodies and publish the header last.
 Device-written indirect counts use the same rule: the target packet remains
 INVALID until the patch dispatch publishes it. Neither producer reads or

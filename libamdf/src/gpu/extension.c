@@ -143,7 +143,7 @@ static const amdf_gpu_api_t amdf_gpu_api_v5 = {
 };
 
 static const amdf_gpu_api_t amdf_gpu_api_v6 = {
-    .structure_size = sizeof(amdf_gpu_api_t),
+    .structure_size = offsetof(amdf_gpu_api_t, device_query_fault_info),
     .extension_version = AMDF_GPU_EXTENSION_VERSION_6,
     .endpoint_query_info = amdf_gpu_endpoint_query_info,
     .device_create = amdf_gpu_device_create,
@@ -165,6 +165,32 @@ static const amdf_gpu_api_t amdf_gpu_api_v6 = {
         amdf_gpu_user_queue_set_dispatch_timestamps,
     .user_queue_inactivate = amdf_gpu_user_queue_inactivate,
     .kernel_queue_inactivate = amdf_gpu_kernel_queue_inactivate,
+};
+
+static const amdf_gpu_api_t amdf_gpu_api_v7 = {
+    .structure_size = sizeof(amdf_gpu_api_t),
+    .extension_version = AMDF_GPU_EXTENSION_VERSION_7,
+    .endpoint_query_info = amdf_gpu_endpoint_query_info,
+    .device_create = amdf_gpu_device_create,
+    .device_query_info = amdf_gpu_device_query_info,
+    .kernel_queue_create = amdf_gpu_kernel_queue_create,
+    .kernel_queue_submit = amdf_gpu_kernel_queue_submit,
+    .user_queue_create = amdf_gpu_user_queue_create,
+    .device_query_queue_clock_info = amdf_gpu_device_query_queue_clock_info,
+    .device_query_clock_sample = amdf_gpu_device_query_clock_sample,
+    .event_create = amdf_gpu_event_create,
+    .event_query_info = amdf_gpu_event_query_info,
+    .event_signal = amdf_gpu_event_signal,
+    .event_wait = amdf_gpu_event_wait,
+    .event_destroy = amdf_gpu_event_destroy,
+    .user_queue_query_scratch = amdf_gpu_user_queue_query_scratch,
+    .user_queue_resume_scratch = amdf_gpu_user_queue_resume_scratch,
+    .user_queue_trim_scratch = amdf_gpu_user_queue_trim_scratch,
+    .user_queue_set_dispatch_timestamps =
+        amdf_gpu_user_queue_set_dispatch_timestamps,
+    .user_queue_inactivate = amdf_gpu_user_queue_inactivate,
+    .kernel_queue_inactivate = amdf_gpu_kernel_queue_inactivate,
+    .device_query_fault_info = amdf_gpu_device_query_fault_info,
 };
 
 void amdf_gpu_extension_initialize_endpoint(amdf_endpoint_t* endpoint) {
@@ -204,6 +230,11 @@ uint32_t amdf_gpu_extension_query_endpoint_queue_families(
 amdf_status_t amdf_gpu_extension_query(uint32_t minimum_version,
                                        uint32_t maximum_version,
                                        const void** out_extension_api) {
+  if (minimum_version <= AMDF_GPU_EXTENSION_VERSION_7 &&
+      maximum_version >= AMDF_GPU_EXTENSION_VERSION_7) {
+    *out_extension_api = &amdf_gpu_api_v7;
+    return AMDF_STATUS_OK;
+  }
   if (minimum_version <= AMDF_GPU_EXTENSION_VERSION_6 &&
       maximum_version >= AMDF_GPU_EXTENSION_VERSION_6) {
     *out_extension_api = &amdf_gpu_api_v6;

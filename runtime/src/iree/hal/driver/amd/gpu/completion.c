@@ -703,9 +703,8 @@ void iree_hal_amd_gpu_completion_request_failure(
 
 amdf_status_t iree_hal_amd_gpu_completion_request_stop(
     iree_hal_amd_gpu_completion_t* completion) {
-  if (!completion->thread) {
-    return AMDF_STATUS_OK;
-  }
+  // A failure observer may finish reporting after another wake allowed the
+  // worker to exit. Check STOPPED without reading the owner's join handle.
   const int32_t previous = iree_atomic_fetch_or(
       &completion->state, IREE_HAL_AMD_GPU_COMPLETION_STOP_REQUESTED,
       iree_memory_order_acq_rel);

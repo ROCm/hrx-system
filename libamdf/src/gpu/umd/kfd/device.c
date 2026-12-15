@@ -109,3 +109,12 @@ amdf_status_t amdf_gpu_umd_device_create(
   }
   return status;
 }
+
+amdf_status_t amdf_gpu_umd_device_query_fault_info(
+    amdf_gpu_umd_device_t* device, amdf_gpu_device_fault_info_t* out_info) {
+  // KFD delivers exceptions to the instance event waiter. A device query
+  // cannot recover a consumed event or safely consume another waiter's event.
+  (void)device;
+  (void)out_info;
+  return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+}

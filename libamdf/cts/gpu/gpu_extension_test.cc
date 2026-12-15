@@ -254,6 +254,7 @@ TEST(GpuExtensionTest, ReportsCompiledAvailabilityBeforeCreatingInstance) {
   EXPECT_NE(gpu_api->user_queue_set_dispatch_timestamps, nullptr);
   EXPECT_NE(gpu_api->user_queue_inactivate, nullptr);
   EXPECT_NE(gpu_api->kernel_queue_inactivate, nullptr);
+  EXPECT_NE(gpu_api->device_query_fault_info, nullptr);
 }
 
 TEST(GpuExtensionTest, NegotiatesOriginalTableExtent) {
@@ -301,6 +302,22 @@ TEST(GpuExtensionTest, PreservesVersionThreeTableBoundary) {
   EXPECT_EQ(gpu->structure_size,
             offsetof(amdf_gpu_api_t, user_queue_query_scratch));
   EXPECT_NE(gpu->event_destroy, nullptr);
+}
+
+TEST(GpuExtensionTest, PreservesVersionSixTableBoundary) {
+  const amdf_api_t* api = QueryApi();
+  ASSERT_NE(api, nullptr);
+  const void* extension = nullptr;
+  ASSERT_EQ(
+      api->query_extension(AMDF_EXTENSION_GPU, AMDF_GPU_EXTENSION_VERSION_6,
+                           AMDF_GPU_EXTENSION_VERSION_6, &extension),
+      AMDF_STATUS_OK);
+  const auto* gpu = static_cast<const amdf_gpu_api_t*>(extension);
+  ASSERT_NE(gpu, nullptr);
+  EXPECT_EQ(gpu->extension_version, AMDF_GPU_EXTENSION_VERSION_6);
+  EXPECT_EQ(gpu->structure_size,
+            offsetof(amdf_gpu_api_t, device_query_fault_info));
+  EXPECT_NE(gpu->kernel_queue_inactivate, nullptr);
 }
 
 TEST(GpuExtensionTest, PreservesVersionFiveTableBoundary) {
@@ -681,6 +698,55 @@ TEST_F(GpuEndpointTest, MaterializesProgramIndependentDevice) {
 
   EXPECT_EQ(amdf_status_code(api_->endpoint_close(endpoint_)),
             AMDF_STATUS_CODE_BUSY);
+}
+
+TEST_F(GpuEndpointTest, FaultQueryPreservesOutputWithoutEvidence) {
+  bool engine_found = false;
+  ASSERT_EQ(OpenEngine(AMDF_ENGINE_KIND_GPU, &engine_found), AMDF_STATUS_OK);
+  if (!engine_found) {
+    GTEST_SKIP() << "no GPU endpoint present";
+  }
+  ASSERT_NO_FATAL_FAILURE(SetUpDevice());
+  if (IsSkipped()) {
+    return;
+  }
+  amdf_gpu_device_info_t device_info = {
+      .type = AMDF_STRUCTURE_TYPE_GPU_DEVICE_INFO,
+      .structure_size = sizeof(device_info),
+  };
+  ASSERT_EQ(gpu_api_->device_query_info(device_, &device_info), AMDF_STATUS_OK);
+  const auto query = gpu_api_->device_query_fault_info;
+  ASSERT_NE(query, nullptr);
+  const amdf_status_t invalid =
+      amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
+  const amdf_status_t unsupported =
+      amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  EXPECT_EQ(query(device_, nullptr), invalid);
+  amdf_gpu_device_fault_info_t info = {
+      .type = AMDF_STRUCTURE_TYPE_GPU_DEVICE_FAULT_INFO,
+      .structure_size = sizeof(info),
+      .kind = UINT32_MAX,
+      .flags = UINT32_MAX,
+      .virtual_address = UINT64_MAX,
+  };
+  const auto check = [&](amdf_device_t* device, amdf_status_t expected) {
+    const auto saved = info;
+    EXPECT_EQ(query(device, &info), expected);
+    EXPECT_EQ(std::memcmp(&info, &saved, sizeof(info)), 0);
+  };
+  check(nullptr, invalid);
+  info.type = AMDF_STRUCTURE_TYPE_GPU_DEVICE_INFO;
+  check(device_, invalid);
+  info.type = AMDF_STRUCTURE_TYPE_GPU_DEVICE_FAULT_INFO;
+  --info.structure_size;
+  check(device_, invalid);
+  ++info.structure_size;
+  info.next = &info;
+  check(device_, unsupported);
+  info.next = nullptr;
+  check(device_, (device_info.features & AMDF_GPU_DEVICE_FEATURE_FAULT_INFO)
+                     ? amdf_make_api_status(AMDF_STATUS_CODE_NOT_FOUND)
+                     : unsupported);
 }
 
 TEST_F(GpuEndpointTest, RejectsClockQueryArgumentsWithoutPublishingOutput) {

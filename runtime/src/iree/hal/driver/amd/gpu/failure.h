@@ -15,6 +15,7 @@
 extern "C" {
 #endif
 
+typedef struct iree_hal_amd_gpu_context_t iree_hal_amd_gpu_context_t;
 typedef struct iree_hal_amd_gpu_execution_failure_observation_t
     iree_hal_amd_gpu_execution_failure_observation_t;
 
@@ -73,13 +74,12 @@ bool iree_hal_amd_gpu_failure_begin(iree_hal_amd_gpu_failure_t* failure,
                                     amdf_status_t status, const char* operation,
                                     iree_time_t now);
 
-// Reports the first execution failure at its device-terminal observation
-// boundary. The observing physical endpoint is exact. An optional exact queue
-// observation remains explicitly observational and does not classify any
-// listed work as the failure origin.
+// Reports the latched failure once, after the first observer releases its
+// mutex. Sampling the live device can block during recovery. Neither the
+// sample nor the optional queue observation establishes the fault origin.
 void iree_hal_amd_gpu_failure_report(
-    const iree_hal_amd_gpu_failure_t* failure, amdf_status_t status,
-    const char* operation,
+    const iree_hal_amd_gpu_failure_t* failure,
+    const iree_hal_amd_gpu_context_t* context,
     const iree_hal_amd_gpu_execution_failure_observation_t* observation);
 
 // Updates cached diagnostics before a native call or software ownership join.

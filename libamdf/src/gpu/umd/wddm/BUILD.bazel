@@ -113,6 +113,7 @@ amdf_cc_library(
         ":memory",
         ":memory_profile",
         "//libamdf/src:allocator",
+        "//libamdf/src/gpu/umd/dxg:device_fault",
         "//libamdf/src/gpu/umd/wddm/provider:api",
         "//libamdf/src/platform/windows:endpoint",
         "//libamdf/src/platform/windows:endpoint_properties",

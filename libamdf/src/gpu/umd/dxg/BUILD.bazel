@@ -73,6 +73,17 @@ amdf_cc_test(
 )
 
 amdf_cc_library(
+    name = "device_fault",
+    srcs = ["device_fault.c"],
+    hdrs = ["device_fault.h"],
+    visibility = [
+        "//libamdf/src/gpu/umd/dxg/linux:__pkg__",
+        "//libamdf/src/gpu/umd/wddm:__pkg__",
+    ],
+    deps = ["//libamdf/src/platform/dxg:kmt"],
+)
+
+amdf_cc_library(
     name = "event",
     srcs = ["event.c"],
     visibility = ["//libamdf/src/gpu/umd:__subpackages__"],

@@ -9,6 +9,7 @@
 #include <stddef.h>
 
 #include "libamdf/src/allocator.h"
+#include "libamdf/src/gpu/umd/dxg/device_fault.h"
 #include "libamdf/src/gpu/umd/wddm/device.h"
 #include "libamdf/src/gpu/umd/wddm/memory.h"
 #include "libamdf/src/gpu/umd/wddm/memory_profile.h"
@@ -178,7 +179,8 @@ amdf_status_t amdf_gpu_umd_device_create(
     result.id.words[1] =
         ((uint64_t)device->paging_queue << 32) | device->device;
     result.reset_epoch = 1;
-    result.features = AMDF_GPU_DEVICE_FEATURE_DEVICE_RECREATION;
+    result.features = AMDF_GPU_DEVICE_FEATURE_FAULT_INFO |
+                      AMDF_GPU_DEVICE_FEATURE_DEVICE_RECREATION;
     if (amdf_kmt_api_supports_gpu_memory(device->kmt)) {
       result.features |= AMDF_GPU_DEVICE_FEATURE_HOST_REGISTRATION |
                          AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY;
@@ -204,4 +206,10 @@ amdf_status_t amdf_gpu_umd_device_destroy(amdf_gpu_umd_device_t* device) {
     amdf_free(host_allocator, device);
   }
   return status;
+}
+
+amdf_status_t amdf_gpu_umd_device_query_fault_info(
+    amdf_gpu_umd_device_t* device, amdf_gpu_device_fault_info_t* out_info) {
+  return amdf_gpu_dxg_query_device_fault_info(device->kmt, device->device,
+                                              out_info);
 }

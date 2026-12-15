@@ -639,6 +639,29 @@ The native driver may allocate wait state. Synchronous `kernel_queue_wait` retai
 its separate private event and serialization, so it can coexist with caller-event
 registration without stealing a wake.
 
+### Device fault information
+
+After observing device loss, the caller can sample the operating system's
+fault record while it still owns the logical device. GPU extension version 7
+adds `device_query_fault_info`. Windows and Linux DXG advertise
+`AMDF_GPU_DEVICE_FEATURE_FAULT_INFO` on devices that support the query.
+The synchronous call can block during recovery. It requires no queue handle
+and leaves the device's original execution error and retirement state intact.
+
+Sample promptly. A second fault can replace the record, and recovery can
+make it inaccessible while the execution error remains unchanged. A
+successful query describes the device at sampling time. It cannot identify
+which submission failed. `NOT_FOUND` means the provider returned no usable
+evidence. An empty record and a native query failure both leave the original
+error authoritative.
+
+The record distinguishes page faults, invalid instructions, device-specific
+errors, and unrecognized errors. Independent flags identify reported writes,
+required resets, fatal hardware errors, and address availability. A missing
+write flag leaves the access direction unknown. Treat the optional GPU
+virtual address as sensitive. A current mapping at that address may belong
+to a different allocation by the time the caller inspects it.
+
 ## Native GPU wake events
 
 GPU extension version 3 exposes an explicitly owned native event for observing
