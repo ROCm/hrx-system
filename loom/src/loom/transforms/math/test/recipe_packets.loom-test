@@ -74,9 +74,9 @@ CHECK: * = vector.concat<0> * : vector<4xf32>, vector<3xf32> -> vector<7xf32>
 
 // ====
 
-// A wave distributes work across threads. Flatten each thread's arithmetic
-// without cutting its vector at a wave or register tuple boundary.
-// RUN: with-checks pass target=amdgpu:gfx942 legalize-math
+// A wave distributes work across threads. A wave32 mask uses one register
+// per predicate, so this thread keeps its full arithmetic width.
+// RUN: with-checks pass target=amdgpu:gfx1151 legalize-math
 
 func.def @per_thread_math(%values: vector<3x11xf32>) -> (vector<3x11xf32>) {
   %result = vector.asinhf<afn> %values : vector<3x11xf32>
@@ -86,6 +86,51 @@ func.def @per_thread_math(%values: vector<3x11xf32>) -> (vector<3x11xf32>) {
 // ----
 CHECK: * = vector.sqrtf* : vector<33xf32>
 CHECK: * = vector.bitcast * : vector<33xf32> to vector<3x11xf32>
+
+// ====
+
+// Each wave64 predicate occupies a register pair. Bound independent
+// arithmetic on a captured matrix and retain its final scalar lane.
+// RUN: with-checks pass target=amdgpu:gfx942 legalize-math
+
+func.def @shaped_capture(%values: vector<5x13xf32>) -> (vector<5x13xf32>) {
+  %result = vector.acoshf<afn> %values : vector<5x13xf32>
+  func.return %result : vector<5x13xf32>
+}
+
+// ----
+CHECK: * = vector.sqrtf* : vector<4xf32>
+CHECK: * = scalar.sqrtf* : f32
+
+// ====
+
+// A flat 64-lane BF16 input fits the register tuple before widening.
+// The inner ratio inherits reciprocal permission from approximate atanh.
+// RUN: with-checks pass target=amdgpu:gfx942 legalize-math
+
+func.def @widened_capture(%values: vector<64xbf16>) -> (vector<64xbf16>) {
+  %result = vector.atanhf<afn> %values : vector<64xbf16>
+  func.return %result : vector<64xbf16>
+}
+
+// ----
+CHECK: * = vector.divf<arcp|afn> * : vector<4xf32>
+
+// ====
+
+// The flat input exceeds the per-thread capture limit. The shaped input
+// exceeds the static transfer budget. Keep both available to stream.
+// RUN: with-checks pass target=amdgpu:gfx942 legalize-math
+
+func.def @wide_streams(%flat: vector<33xf32>, %shaped: vector<3x43xf32>) -> (vector<33xf32>, vector<3x43xf32>) {
+  %flat_result = vector.asinhf<afn> %flat : vector<33xf32>
+  %shaped_result = vector.acoshf<afn> %shaped : vector<3x43xf32>
+  func.return %flat_result, %shaped_result : vector<33xf32>, vector<3x43xf32>
+}
+
+// ----
+CHECK: * = vector.sqrtf* : vector<33xf32>
+CHECK: * = vector.sqrtf* : vector<129xf32>
 
 // ====
 
