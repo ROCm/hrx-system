@@ -2752,6 +2752,43 @@ def _v_perm_b32_src2_literal_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
+def _v_perm_b32_pack_low16_overlay() -> AmdgpuDescriptorOverlay:
+    """Concatenate two raw low halfwords without FP16 NaN processing."""
+    literal = _v_perm_b32_src2_literal_overlay()
+    # Selector bytes 4, 5 address SRC0 and 0, 1 address SRC1.
+    selector = 0x01000504
+    return replace(
+        literal,
+        descriptor_key="amdgpu.v_perm_b32.pack_low16",
+        mnemonic="v_perm_b32_pack_low16",
+        semantic_tag="integer.pack.low16.b32",
+        operands=(
+            literal.operands[0],
+            *(
+                AmdgpuOperandOverlay(
+                    f"SRC{index}",
+                    _vgpr_operand(field, register_part=_REG_PART_VGPR_LOW16),
+                    size_exception_reason=_D16_PARTIAL_REGISTER_SIZE_REASON,
+                )
+                for index, field in enumerate(("low", "high"))
+            ),
+        ),
+        immediates=(),
+        fixed_encoding_fields=(*literal.fixed_encoding_fields, ("LITERAL", selector)),
+        asm_forms=_asm(
+            results=("dst",),
+            operands=("low", "high"),
+            native_assembly_mnemonic="v_perm_b32",
+            native_assembly_values=(
+                _native_result("dst"),
+                _native_operand("low"),
+                _native_operand("high"),
+                _native_literal(hex(selector)),
+            ),
+        ),
+    )
+
+
 def _v_perm_b32_src1_zero_src2_literal_overlay() -> AmdgpuDescriptorOverlay:
     return AmdgpuDescriptorOverlay(
         descriptor_key="amdgpu.v_perm_b32.src1_zero_src2_lit",
@@ -3028,6 +3065,7 @@ def _integer_bitwise_permute_overlays(
         *(
             (
                 _v_perm_b32_src2_literal_overlay(),
+                _v_perm_b32_pack_low16_overlay(),
                 _v_perm_b32_src1_zero_src2_literal_overlay(),
             )
             if include_vop3_literal_forms

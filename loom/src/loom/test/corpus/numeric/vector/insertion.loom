@@ -949,3 +949,48 @@ check.scenario @nested_row_update_values {
   }
   check.return
 }
+
+// A floating conversion can define only the low half of a register. Bitcasting
+// its result leaves the upper bits undefined. Pack it next to an opaque tag
+// (0x7c01 is a signaling F16 NaN), then replace each position in turn.
+func.def @insert_converted_bits(%input: buffer, %tag_input: buffer, %words: buffer, %bytes: buffer, %position: index) {
+  %origin = index.constant 0 : offset
+  %lane = index.assume %position [range(%position, 0, 4)] : index
+  %numbers = buffer.view %input[%origin] : buffer -> view<2xf32>
+  %tags = buffer.view %tag_input[%origin] : buffer -> view<1xi16>
+  %word_output = buffer.view %words[%origin] : buffer -> view<6xi16>
+  %byte_output = buffer.view %bytes[%origin] : buffer -> view<8xi8>
+  %left = view.load %numbers[0] : view<2xf32> -> f32
+  %right = view.load %numbers[1] : view<2xf32> -> f32
+  %word_tag = view.load %tags[0] : view<1xi16> -> i16
+  %byte_tag = scalar.trunci %word_tag : i16 to i8
+  %left_half = scalar.fptrunc %left : f32 to f16
+  %right_half = scalar.fptrunc %right : f32 to f16
+  %left_word = scalar.bitcast %left_half : f16 to i16
+  %right_word = scalar.bitcast %right_half : f16 to i16
+  %word_values = vector.from_elements %left_word, %right_word, %word_tag, %word_tag, %left_word : vector<5xi16>
+  %changed_words = vector.insert %right_word into %word_values[%lane] : i16, vector<5xi16>
+  vector.store %changed_words, %word_output[0] : vector<5xi16>, view<6xi16>
+  %left_float8 = scalar.fptrunc %left : f32 to f8E5M2
+  %right_float8 = scalar.fptrunc %right : f32 to f8E5M2
+  %left_byte = scalar.bitcast %left_float8 : f8E5M2 to i8
+  %right_byte = scalar.bitcast %right_float8 : f8E5M2 to i8
+  %byte_values = vector.from_elements %left_byte, %right_byte, %byte_tag, %byte_tag, %left_byte : vector<5xi8>
+  %changed_bytes = vector.insert %right_byte into %byte_values[%lane] : i8, vector<5xi8>
+  vector.store %changed_bytes, %byte_output[0] : vector<5xi8>, view<8xi8>
+  func.return
+}
+
+check.scenario @insert_converted_payloads {
+  check.trial[5](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-1.5) step(5.0) : tensor<2xf32>
+    %tag = check.generate.fill value(31745) : tensor<1xi16>
+    %words = check.generate.fill value(-5) : tensor<6xi16>
+    %bytes = check.generate.fill value(-5) : tensor<8xi8>
+    check.compare<@insert_converted_bits>(%input, %tag, %words, %bytes, %trial) : (tensor<2xf32>, tensor<1xi16>, tensor<6xi16>, tensor<8xi8>, index) -> () {
+      check.expect.bitwise actual(%words) expected(%words) : tensor<6xi16>
+      check.expect.bitwise actual(%bytes) expected(%bytes) : tensor<8xi8>
+    }
+  }
+  check.return
+}

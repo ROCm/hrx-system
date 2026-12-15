@@ -289,3 +289,14 @@ low.func.def target<amdgpu.rdna4.gfx125x.core> abi(hal_kernel) @brain_subtract(%
   %right = concat(%17, %19) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %left, %right
 }
+
+// ====
+
+// RUN: emit source-low target=amdgpu:gfx1100 output=none
+
+// Both the splat and FMA need 32 packed words for 63 lanes.
+func.def @wide_odd_half_fma(%values: vector<63xf16>, %factor: f16) -> (vector<63xf16>, vector<63xf16>) {
+  %factors = vector.splat %factor : vector<63xf16>
+  %result = vector.fmaf %values, %factors, %values : vector<63xf16>
+  func.return %factors, %result : vector<63xf16>, vector<63xf16>
+}

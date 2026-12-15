@@ -19,6 +19,7 @@
 #include "loom/target/arch/amdgpu/error_catalog.h"
 #include "loom/target/arch/amdgpu/lower/arithmetic.h"
 #include "loom/target/arch/amdgpu/lower/bitpack.h"
+#include "loom/target/arch/amdgpu/lower/byte_permute.h"
 #include "loom/target/arch/amdgpu/lower/constants.h"
 #include "loom/target/arch/amdgpu/lower/descriptor_ref.h"
 #include "loom/target/arch/amdgpu/lower/emit.h"
@@ -1354,145 +1355,82 @@ static iree_status_t loom_amdgpu_lower_vector_iota(
                                              lanes, plan->lane_count);
 }
 
-static iree_status_t loom_amdgpu_compose_vgpr_16bit_float_lane_bits(
+static iree_status_t loom_amdgpu_emit_vector_halfword_pair(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
-    loom_value_id_t low_value, uint32_t register_bit_offset,
-    loom_type_t lane_type, loom_value_id_t* out_low_value) {
-  *out_low_value = low_value;
-  if (loom_amdgpu_low_value_defines_vgpr_low16(context, low_value)) {
-    if (register_bit_offset == 0) {
-      return loom_amdgpu_emit_vgpr_unary(
-          context, source_op,
-          LOOM_AMDGPU_DESCRIPTOR_REF_V_BFE_U32_OFFSET_0_WIDTH_INLINE_LOW16,
-          low_value, lane_type, out_low_value);
-    }
-    if (register_bit_offset == 16) {
-      return loom_amdgpu_emit_vgpr_unary(
-          context, source_op,
-          LOOM_AMDGPU_DESCRIPTOR_REF_V_LSHLREV_B32_SRC0_16_LOW16, low_value,
-          lane_type, out_low_value);
-    }
-  }
-
-  IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_low_vgpr_b32(
-      context, source_op, low_value, out_low_value));
-  IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_binary_immediate(
-      context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_AND_B32_LIT,
-      *out_low_value, UINT32_C(0xFFFF), lane_type, out_low_value));
-  return loom_amdgpu_emit_vgpr_shift(
-      context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_LSHLREV_B32_LIT,
-      register_bit_offset, *out_low_value, lane_type, out_low_value);
-}
-
-static iree_status_t loom_amdgpu_lookup_or_compose_vgpr_16bit_float(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    loom_value_id_t source_value, uint32_t register_bit_offset,
-    loom_type_t lane_type, loom_value_id_t* out_low_value) {
-  *out_low_value = LOOM_VALUE_ID_INVALID;
-  *out_low_value = loom_low_lower_lookup_value(context, source_value);
-  return loom_amdgpu_compose_vgpr_16bit_float_lane_bits(
-      context, source_op, *out_low_value, register_bit_offset, lane_type,
-      out_low_value);
-}
-
-static iree_status_t loom_amdgpu_lookup_or_materialize_vgpr_16bit_float(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    loom_value_id_t source_value, loom_type_t lane_type,
-    loom_value_id_t* out_low_value) {
-  return loom_amdgpu_lookup_or_compose_vgpr_16bit_float(
-      context, source_op, source_value, 0, lane_type, out_low_value);
-}
-
-static iree_status_t loom_amdgpu_lower_vector_from_16bit_element_lane(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    const loom_amdgpu_vector_from_elements_plan_t* plan, uint32_t lane_index,
-    uint32_t bit_offset, loom_type_t lane_type, loom_value_id_t* out_lane) {
-  return loom_amdgpu_lookup_or_compose_vgpr_16bit_float(
-      context, source_op, plan->payload.elements[lane_index], bit_offset,
-      lane_type, out_lane);
-}
-
-static iree_status_t loom_amdgpu_emit_zero_vgpr_register(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    loom_type_t lane_type, loom_value_id_t* out_register) {
-  return loom_amdgpu_emit_const_u32(context, source_op,
-                                    LOOM_AMDGPU_DESCRIPTOR_REF_V_MOV_B32, 0,
-                                    lane_type, out_register);
-}
-
-static iree_status_t loom_amdgpu_emit_vector_from_elements_fma_mix_lane(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    const loom_amdgpu_vector_from_elements_plan_t* plan, uint32_t lane_index,
-    loom_value_id_t accumulator, loom_type_t lane_type,
+    const loom_amdgpu_vector_from_elements_plan_t* plan, uint32_t first,
+    bool has_literal_permute, loom_type_t register_type,
     loom_value_id_t* out_register) {
-  IREE_ASSERT_ARGUMENT(plan->fma_mix_half_results);
-  return loom_amdgpu_emit_tied_fma_mix_packet(
-      context, source_op, &plan->fma_mix_half_results[lane_index], accumulator,
-      lane_type, out_register);
-}
-
-static iree_status_t loom_amdgpu_lower_vector_from_16bit_elements(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    const loom_amdgpu_vector_from_elements_plan_t* plan) {
-  loom_type_t lane_type = loom_type_none();
-  IREE_RETURN_IF_ERROR(loom_amdgpu_make_vgpr_type(context, &lane_type));
-
-  loom_value_id_t registers[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES];
-  for (uint32_t register_index = 0; register_index < plan->register_count;
-       ++register_index) {
-    const uint32_t lane_base = register_index * 2u;
-    const bool low_lane_uses_fma_mix =
-        loom_amdgpu_vector_from_elements_uses_fma_mix_half_result(plan,
-                                                                  lane_base);
-    const bool high_lane_exists = lane_base + 1u < plan->element_count;
-    const bool high_lane_uses_fma_mix =
-        high_lane_exists &&
-        loom_amdgpu_vector_from_elements_uses_fma_mix_half_result(
-            plan, lane_base + 1u);
-    loom_value_id_t packed = LOOM_VALUE_ID_INVALID;
-
-    if (low_lane_uses_fma_mix) {
-      if (high_lane_exists && !high_lane_uses_fma_mix) {
-        IREE_RETURN_IF_ERROR(loom_amdgpu_lower_vector_from_16bit_element_lane(
-            context, source_op, plan, lane_base + 1u, 16, lane_type, &packed));
-      } else {
-        IREE_RETURN_IF_ERROR(loom_amdgpu_emit_zero_vgpr_register(
-            context, source_op, lane_type, &packed));
-      }
-      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vector_from_elements_fma_mix_lane(
-          context, source_op, plan, lane_base, packed, lane_type, &packed));
-    } else {
-      IREE_RETURN_IF_ERROR(loom_amdgpu_lower_vector_from_16bit_element_lane(
-          context, source_op, plan, lane_base, 0, lane_type, &packed));
+  const bool has_high = first + 1u < plan->element_count;
+  const bool mix_low =
+      loom_amdgpu_vector_from_elements_uses_fma_mix_half_result(plan, first);
+  const bool mix_high =
+      has_high && loom_amdgpu_vector_from_elements_uses_fma_mix_half_result(
+                      plan, first + 1u);
+  const loom_value_id_t* elements = &plan->payload.elements[first];
+  if (has_high && !mix_low && !mix_high && has_literal_permute) {
+    // A fixed V_PERM selector consumes only the low half of each operand.
+    // V_PACK_B32_F16 can quiet a signaling NaN and corrupt raw payloads.
+    loom_value_id_t low = loom_low_lower_lookup_value(context, elements[0]);
+    IREE_RETURN_IF_ERROR(
+        loom_amdgpu_materialize_low_vgpr_b32(context, source_op, low, &low));
+    loom_value_id_t high = low;
+    if (elements[0] != elements[1]) {
+      high = loom_low_lower_lookup_value(context, elements[1]);
+      IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_low_vgpr_b32(
+          context, source_op, high, &high));
     }
-
-    if (high_lane_exists && high_lane_uses_fma_mix) {
-      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vector_from_elements_fma_mix_lane(
-          context, source_op, plan, lane_base + 1u, packed, lane_type,
-          &packed));
-    } else if (high_lane_exists && !low_lane_uses_fma_mix) {
-      loom_value_id_t high_lane = LOOM_VALUE_ID_INVALID;
-      IREE_RETURN_IF_ERROR(loom_amdgpu_lower_vector_from_16bit_element_lane(
-          context, source_op, plan, lane_base + 1u, 16, lane_type, &high_lane));
-      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_binary(
-          context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_OR_B32, packed,
-          high_lane, lane_type, &packed));
-    }
-    registers[register_index] = packed;
+    return loom_amdgpu_emit_binary(
+        context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_PERM_B32_PACK_LOW16,
+        low, high, register_type, out_register);
   }
 
-  return loom_amdgpu_bind_low_register_range(context, source_op, plan->result,
-                                             registers, plan->register_count);
+  // With a register selector, V_PERM requires full inputs and a selector
+  // register. Position just the bits that contribute to the result instead.
+  // A tied mixed FMA writes one half after its partner is in place.
+  loom_value_id_t high = LOOM_VALUE_ID_INVALID;
+  if (has_high && !mix_high) {
+    high = loom_low_lower_lookup_value(context, elements[1]);
+    IREE_RETURN_IF_ERROR(
+        loom_amdgpu_materialize_low_vgpr_b32(context, source_op, high, &high));
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_unary(
+        context, source_op,
+        LOOM_AMDGPU_DESCRIPTOR_REF_V_LSHLREV_B32_SRC0_16_LOW16, high,
+        register_type, &high));
+  }
+  loom_value_id_t packed = high;
+  if (mix_low) {
+    if (packed == LOOM_VALUE_ID_INVALID) {
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_const_u32(
+          context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_MOV_B32, 0,
+          register_type, &packed));
+    }
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_tied_fma_mix_packet(
+        context, source_op, &plan->fma_mix_half_results[first], packed,
+        register_type, &packed));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_unary(
+        context, source_op,
+        LOOM_AMDGPU_DESCRIPTOR_REF_V_BFE_U32_OFFSET_0_WIDTH_INLINE_LOW16,
+        loom_low_lower_lookup_value(context, elements[0]), register_type,
+        &packed));
+    if (high != LOOM_VALUE_ID_INVALID) {
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_binary(
+          context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_OR_B32, packed, high,
+          register_type, &packed));
+    }
+  }
+  if (mix_high) {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_tied_fma_mix_packet(
+        context, source_op, &plan->fma_mix_half_results[first + 1u], packed,
+        register_type, &packed));
+  }
+  *out_register = packed;
+  return iree_ok_status();
 }
 
-static iree_status_t loom_amdgpu_lower_vector_from_packed_integer_elements(
+static iree_status_t loom_amdgpu_lower_vector_from_packed_elements(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_vector_from_elements_plan_t* plan) {
-  const uint32_t element_bit_count = plan->element_bit_count;
-  IREE_ASSERT_TRUE(element_bit_count == 8 || element_bit_count == 16);
-  const uint32_t element_mask = (UINT32_C(1) << element_bit_count) - 1u;
-  const uint32_t elements_per_register = 32u / element_bit_count;
-
   loom_type_t lane_type = loom_type_none();
   IREE_RETURN_IF_ERROR(loom_amdgpu_make_vgpr_type(context, &lane_type));
 
@@ -1518,42 +1456,56 @@ static iree_status_t loom_amdgpu_lower_vector_from_packed_integer_elements(
         plan->register_count);
   }
 
-  loom_value_id_t registers[LOOM_AMDGPU_MAX_PACKED_32BIT_REGISTERS];
-  for (uint32_t register_index = 0; register_index < plan->register_count;
-       ++register_index) {
-    loom_value_id_t packed = LOOM_VALUE_ID_INVALID;
-    const uint32_t lane_base = register_index * elements_per_register;
-    for (uint32_t lane_index = 0; lane_index < elements_per_register;
-         ++lane_index) {
-      const uint32_t element_index = lane_base + lane_index;
-      if (element_index >= plan->element_count) {
-        break;
-      }
-
-      loom_value_id_t low_element = loom_low_lower_lookup_value(
-          context, plan->payload.elements[element_index]);
-      IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_low_vgpr_b32(
-          context, source_op, low_element, &low_element));
-
-      loom_value_id_t low_bits = LOOM_VALUE_ID_INVALID;
-      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_binary_immediate(
-          context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_AND_B32_LIT,
-          low_element, element_mask, lane_type, &low_bits));
-      loom_value_id_t shifted = LOOM_VALUE_ID_INVALID;
-      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_shift(
-          context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_LSHLREV_B32_LIT,
-          lane_index * element_bit_count, low_bits, lane_type, &shifted));
-      if (packed == LOOM_VALUE_ID_INVALID) {
-        packed = shifted;
+  const bool splat = plan->header.kind ==
+                     LOOM_AMDGPU_VECTOR_CONSTRUCT_SOURCE_KIND_VECTOR_SPLAT;
+  loom_value_id_t registers[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES];
+  if (plan->element_bit_count == 16) {
+    const bool has_literal_permute = loom_amdgpu_descriptor_set_has_ref(
+        loom_low_lower_context_descriptor_set(context),
+        LOOM_AMDGPU_DESCRIPTOR_REF_V_PERM_B32_PACK_LOW16);
+    for (uint32_t i = 0; i < plan->register_count; ++i) {
+      if (splat && i > 0 && 2u * i + 1u < plan->element_count) {
+        registers[i] = registers[0];
         continue;
       }
-      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_binary(
-          context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_OR_B32, packed,
-          shifted, lane_type, &packed));
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vector_halfword_pair(
+          context, source_op, plan, 2u * i, has_literal_permute, lane_type,
+          &registers[i]));
     }
-    registers[register_index] = packed;
+    return loom_amdgpu_bind_low_register_range(context, source_op, plan->result,
+                                               registers, plan->register_count);
   }
 
+  loom_amdgpu_byte_permute_plan_t permute_plan;
+  loom_amdgpu_select_byte_permute_plan(
+      loom_low_lower_context_descriptor_set(context), &permute_plan);
+  if (splat && plan->element_count > 1) {
+    loom_amdgpu_byte_permute_emitter_t emitter;
+    IREE_RETURN_IF_ERROR(loom_amdgpu_byte_permute_emitter_initialize(
+        context, &permute_plan, &emitter));
+    loom_value_id_t value =
+        loom_low_lower_lookup_value(context, plan->payload.elements[0]);
+    IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_full_low_vgpr_b32(
+        context, source_op, value, &value));
+    // Repeat the low byte of SRC1 throughout the word.
+    IREE_RETURN_IF_ERROR(loom_amdgpu_byte_permute_emitter_emit(
+        context, source_op, &emitter, value, value, 0, lane_type,
+        &registers[0]));
+    for (uint32_t i = 1; i < plan->register_count; ++i) {
+      registers[i] = registers[0];
+    }
+  } else {
+    loom_value_id_t bytes[IREE_ARRAYSIZE(plan->payload.elements)];
+    for (uint32_t i = 0; i < plan->element_count; ++i) {
+      loom_value_id_t value =
+          loom_low_lower_lookup_value(context, plan->payload.elements[i]);
+      IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_full_low_vgpr_b32(
+          context, source_op, value, &bytes[i]));
+    }
+    IREE_RETURN_IF_ERROR(loom_amdgpu_pack_i8_lanes_with_permute(
+        context, source_op, &permute_plan, bytes, plan->element_count,
+        lane_type, registers));
+  }
   return loom_amdgpu_bind_low_register_range(context, source_op, plan->result,
                                              registers, plan->register_count);
 }
@@ -1599,12 +1551,10 @@ static iree_status_t loom_amdgpu_lower_vector_from_elements(
       return loom_amdgpu_lower_vector_from_register_elements(context, source_op,
                                                              plan);
     case LOOM_AMDGPU_VECTOR_STORAGE_KIND_PACKED_16BIT_FLOAT:
-      return loom_amdgpu_lower_vector_from_16bit_elements(context, source_op,
-                                                          plan);
     case LOOM_AMDGPU_VECTOR_STORAGE_KIND_PACKED_8BIT_FLOAT:
     case LOOM_AMDGPU_VECTOR_STORAGE_KIND_PACKED_INTEGER:
-      return loom_amdgpu_lower_vector_from_packed_integer_elements(
-          context, source_op, plan);
+      return loom_amdgpu_lower_vector_from_packed_elements(context, source_op,
+                                                           plan);
     case LOOM_AMDGPU_VECTOR_STORAGE_KIND_NONE:
     default:
       IREE_ASSERT_UNREACHABLE("unsupported vector element plan");
@@ -1636,27 +1586,20 @@ static iree_status_t loom_amdgpu_lookup_vector_insert_value(
                                                   *out_value, out_value);
     }
     case LOOM_SCALAR_TYPE_F16:
-    case LOOM_SCALAR_TYPE_BF16: {
-      IREE_RETURN_IF_ERROR(loom_amdgpu_make_vgpr_type(context, &lane_type));
-      return loom_amdgpu_lookup_or_materialize_vgpr_16bit_float(
-          context, source_op, plan->value, lane_type, out_value);
-    }
-    case LOOM_SCALAR_TYPE_I8:
+    case LOOM_SCALAR_TYPE_BF16:
     case LOOM_SCALAR_TYPE_I16:
+    case LOOM_SCALAR_TYPE_I8:
     case LOOM_SCALAR_TYPE_F8E4M3:
     case LOOM_SCALAR_TYPE_F8E5M2: {
-      IREE_RETURN_IF_ERROR(loom_amdgpu_make_vgpr_type(context, &lane_type));
       *out_value = loom_low_lower_lookup_value(context, plan->value);
-      IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_low_vgpr_b32(
-          context, source_op, *out_value, out_value));
-      // Bitcasts and narrow integers can retain upper carrier bits. Normalize
-      // once before any single-lane or packed insertion consumes the payload.
-      return loom_amdgpu_emit_vgpr_binary_immediate(
-          context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_AND_B32_LIT,
-          *out_value,
-          iree_math_mask_low_bits_u32(UINT32_MAX,
-                                      (int32_t)plan->lane_bit_count),
-          lane_type, out_value);
+      if (plan->lane_count > 1) {
+        return loom_amdgpu_materialize_full_low_vgpr_b32(context, source_op,
+                                                         *out_value, out_value);
+      }
+      IREE_RETURN_IF_ERROR(loom_amdgpu_make_vgpr_type(context, &lane_type));
+      return loom_amdgpu_extract_register_bitfield(
+          context, source_op, *out_value, 0, plan->lane_bit_count,
+          LOOM_AMDGPU_BITFIELD_EXTRACT_MODE_ZERO_EXTEND, lane_type, out_value);
     }
     default:
       IREE_ASSERT_UNREACHABLE("unsupported vector insert element plan");
@@ -1711,35 +1654,15 @@ static iree_status_t loom_amdgpu_lower_predicate_vector_insert(
                                              masks, plan->lane_count);
 }
 
-static iree_status_t loom_amdgpu_replace_packed_vector_register_lane(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    loom_value_id_t old_register, loom_value_id_t low_value,
-    uint32_t lane_ordinal, uint32_t lane_bit_count, loom_type_t register_type,
-    loom_value_id_t* out_register) {
-  *out_register = LOOM_VALUE_ID_INVALID;
-  IREE_ASSERT(lane_bit_count == 8 || lane_bit_count == 16);
-  const uint32_t lanes_per_register = 32u / lane_bit_count;
-  const uint32_t register_lane = lane_ordinal % lanes_per_register;
-  const uint32_t lane_bit_offset = register_lane * lane_bit_count;
-  const uint32_t lane_mask =
-      iree_math_mask_low_bits_u32(UINT32_MAX, (int32_t)lane_bit_count)
-      << lane_bit_offset;
-  const uint32_t preserved_mask = ~lane_mask;
-
-  loom_value_id_t preserved = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_binary_immediate(
-      context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_AND_B32_LIT,
-      old_register, preserved_mask, register_type, &preserved));
-
-  loom_value_id_t inserted = low_value;
-  if (lane_bit_offset != 0) {
-    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_shift(
-        context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_LSHLREV_B32_LIT,
-        lane_bit_offset, inserted, register_type, &inserted));
-  }
-  return loom_amdgpu_emit_binary(context, source_op,
-                                 LOOM_AMDGPU_DESCRIPTOR_REF_V_OR_B32, preserved,
-                                 inserted, register_type, out_register);
+// Byte indices 0..3 retain SRC1 (the old word). Byte indices 4..5
+// supply just the replacement from SRC0.
+static uint32_t loom_amdgpu_vector_insert_selector(uint32_t lane_bit_count,
+                                                   uint32_t register_lane) {
+  const uint32_t bit_offset = register_lane * lane_bit_count;
+  const uint32_t mask = lane_bit_count == 16 ? UINT16_MAX : UINT8_MAX;
+  const uint32_t replacement = UINT32_C(0x0504) & mask;
+  return (UINT32_C(0x03020100) & ~(mask << bit_offset)) |
+         (replacement << bit_offset);
 }
 
 static iree_status_t loom_amdgpu_lower_packed_vector_insert(
@@ -1767,6 +1690,15 @@ static iree_status_t loom_amdgpu_lower_packed_vector_insert(
 
   loom_value_id_t registers[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES];
   const uint32_t lanes_per_register = 32u / plan->lane_bit_count;
+  loom_amdgpu_byte_permute_emitter_t emitter;
+  if (plan->value_kind !=
+      LOOM_AMDGPU_VECTOR_INSERT_VALUE_KIND_FMA_MIX_HALF_RESULT) {
+    loom_amdgpu_byte_permute_plan_t permute_plan;
+    loom_amdgpu_select_byte_permute_plan(
+        loom_low_lower_context_descriptor_set(context), &permute_plan);
+    IREE_RETURN_IF_ERROR(loom_amdgpu_byte_permute_emitter_initialize(
+        context, &permute_plan, &emitter));
+  }
   for (uint32_t register_index = 0; register_index < plan->register_count;
        ++register_index) {
     loom_value_id_t old_register = LOOM_VALUE_ID_INVALID;
@@ -1792,10 +1724,15 @@ static iree_status_t loom_amdgpu_lower_packed_vector_insert(
         IREE_RETURN_IF_ERROR(loom_amdgpu_emit_tied_fma_mix_packet(
             context, source_op, &plan->fma_mix, old_register, register_type,
             &replacement_register));
+      } else if (first_lane + 1u == end_lane) {
+        // Replacing the last live lane consumes none of the old padding.
+        replacement_register = low_value;
       } else {
-        IREE_RETURN_IF_ERROR(loom_amdgpu_replace_packed_vector_register_lane(
-            context, source_op, old_register, low_value, lane_ordinal,
-            plan->lane_bit_count, register_type, &replacement_register));
+        const uint32_t selector = loom_amdgpu_vector_insert_selector(
+            plan->lane_bit_count, lane_ordinal - first_lane);
+        IREE_RETURN_IF_ERROR(loom_amdgpu_byte_permute_emitter_emit(
+            context, source_op, &emitter, low_value, old_register, selector,
+            register_type, &replacement_register));
       }
       if (!plan->is_dynamic) {
         selected_register = replacement_register;

@@ -39,15 +39,13 @@ low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @finite_e4_to_bfl
   %30 = v_cndmask_b32 %21, %28, %29
   %31 = v_lshlrev_b32_src0_inline %19, 8
   %32 = v_bfi_b32_src0_lit %31, %30, 32768
-  %33 = v_and_b32_lit %32, 65535
-  %35 = v_lshlrev_b32_src0_inline %33, 16
-  %converted = v_or_b32 %33, %35
-  %37 = slice %result[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %38 = slice %result[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %39 = v_mov_b32_copy %37
-  %40 = v_mov_b32_copy %38
-  %41 = concat(%39, %40) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  global_store_b32_vaddr %41, %converted
+  %converted = v_perm_b32_pack_low16 %32, %32
+  %34 = slice %result[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %35 = slice %result[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %36 = v_mov_b32_copy %34
+  %37 = v_mov_b32_copy %35
+  %38 = concat(%36, %37) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  global_store_b32_vaddr %38, %converted
   return
 }
 
@@ -89,15 +87,13 @@ low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @finite_e5_to_bfl
   %30 = v_cndmask_b32 %21, %28, %29
   %31 = v_lshlrev_b32_src0_inline %19, 8
   %32 = v_bfi_b32_src0_lit %31, %30, 32768
-  %33 = v_and_b32_lit %32, 65535
-  %35 = v_lshlrev_b32_src0_inline %33, 16
-  %converted = v_or_b32 %33, %35
-  %37 = slice %result[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %38 = slice %result[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %39 = v_mov_b32_copy %37
-  %40 = v_mov_b32_copy %38
-  %41 = concat(%39, %40) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  global_store_b32_vaddr %41, %converted
+  %converted = v_perm_b32_pack_low16 %32, %32
+  %34 = slice %result[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %35 = slice %result[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %36 = v_mov_b32_copy %34
+  %37 = v_mov_b32_copy %35
+  %38 = concat(%36, %37) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  global_store_b32_vaddr %38, %converted
   return
 }
 
@@ -144,15 +140,13 @@ low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @not_nan_e5_to_bf
   %35 = v_mov_b32 124
   %36 = v_cmp_eq_i32 %22, %35
   %37 = v_cndmask_b32 %33, %34, %36
-  %38 = v_and_b32_lit %37, 65535
-  %40 = v_lshlrev_b32_src0_inline %38, 16
-  %converted = v_or_b32 %38, %40
-  %42 = slice %result[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %43 = slice %result[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %44 = v_mov_b32_copy %42
-  %45 = v_mov_b32_copy %43
-  %46 = concat(%44, %45) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  global_store_b32_vaddr %46, %converted
+  %converted = v_perm_b32_pack_low16 %37, %37
+  %39 = slice %result[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %40 = slice %result[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %41 = v_mov_b32_copy %39
+  %42 = v_mov_b32_copy %40
+  %43 = concat(%41, %42) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  global_store_b32_vaddr %43, %converted
   return
 }
 
@@ -199,14 +193,12 @@ low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @not_inf_e5_to_bf
   %35 = v_mov_b32 124
   %36 = v_cmp_ge_u32 %22, %35
   %37 = v_cndmask_b32 %33, %34, %36
-  %38 = v_and_b32_lit %37, 65535
-  %40 = v_lshlrev_b32_src0_inline %38, 16
-  %converted = v_or_b32 %38, %40
-  %42 = slice %result[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %43 = slice %result[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %44 = v_mov_b32_copy %42
-  %45 = v_mov_b32_copy %43
-  %46 = concat(%44, %45) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  global_store_b32_vaddr %46, %converted
+  %converted = v_perm_b32_pack_low16 %37, %37
+  %39 = slice %result[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %40 = slice %result[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %41 = v_mov_b32_copy %39
+  %42 = v_mov_b32_copy %40
+  %43 = concat(%41, %42) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  global_store_b32_vaddr %43, %converted
   return
 }

@@ -163,25 +163,20 @@ low.func.def target<amdgpu.gfx11.generic.core>(@target) @packed_identity(%value:
 low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_count = 1, direct_arg_count = 1, direct_arg_names = {arg0 = "input"}, direct_arg_offsets = [0], direct_arg_parameter_indices = [0], direct_arg_payload_sizes = [2], direct_arg_sizes = [4], parameter_count = 2, resource_count = 1, resource_offsets = [8], resource_parameter_indices = [1], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @packed_native_argument(%input: reg<amdgpu.sgpr>) asm {
   %view = resource<hal_binding> {extent = 6, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %11 = v_mov_b32_copy %input
-  %12 = v_and_b32_lit %11, 65535
-  %13 = v_mov_b32_copy %input
-  %14 = v_and_b32_lit %13, 65535
-  %15 = v_lshlrev_b32_src0_inline %14, 16
-  %16 = v_or_b32 %12, %15
-  %17 = v_mov_b32_copy %input
-  %18 = v_and_b32_lit %17, 65535
-  %packet = concat(%16, %18) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %20 = slice %packet[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %21 = v_readfirstlane_b32 %20
-  %22 = slice %packet[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %23 = v_readfirstlane_b32 %22
-  %24 = concat(%21, %23) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
-  %result = low.func.call @packed_identity(%24) : (reg<amdgpu.sgpr x2>) -> (reg<amdgpu.sgpr x2>)
-  %26 = slice %result[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.vgpr>
-  %27 = v_mov_b32 0
-  global_store_b32_saddr %27, %26, %view
-  %28 = slice %result[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.vgpr>
-  global_store_short_saddr %27, %28, %view {offset = 4}
+  %12 = v_perm_b32_pack_low16 %11, %11
+  %13 = v_bfe_u32_offset_0_width_inline_low16 %input
+  %packet = concat(%12, %13) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %15 = slice %packet[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %16 = v_readfirstlane_b32 %15
+  %17 = slice %packet[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %18 = v_readfirstlane_b32 %17
+  %19 = concat(%16, %18) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %result = low.func.call @packed_identity(%19) : (reg<amdgpu.sgpr x2>) -> (reg<amdgpu.sgpr x2>)
+  %21 = slice %result[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.vgpr>
+  %22 = v_mov_b32 0
+  global_store_b32_saddr %22, %21, %view
+  %23 = slice %result[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.vgpr>
+  global_store_short_saddr %22, %23, %view {offset = 4}
   return
 }
 

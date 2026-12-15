@@ -226,3 +226,47 @@ low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @unsigned_byte_t
   %half = v_pk_add_f16 %23, %11
   return %halves, %half
 }
+
+// ====
+
+amdgpu.target<gfx1100> @target
+
+func.def target(@target) @pack_truncated_payloads(%left: f32, %right: f32) -> (vector<2xi16>) {
+  %low = scalar.fptrunc %left : f32 to f16
+  %high = scalar.fptrunc %right : f32 to f16
+  %low_bits = scalar.bitcast %low : f16 to i16
+  %high_bits = scalar.bitcast %high : f16 to i16
+  %packed = vector.from_elements %low_bits, %high_bits : vector<2xi16>
+  func.return %packed : vector<2xi16>
+}
+
+// ----
+low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @pack_truncated_payloads(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %low_bits = v_cvt_f16_f32 %left
+  %high_bits = v_cvt_f16_f32 %right
+  %packed = v_perm_b32_pack_low16 %low_bits, %high_bits
+  return %packed
+}
+
+// ====
+
+amdgpu.target<gfx942> @target
+
+func.def target(@target) @pack_truncated_payloads_without_literal_permute(%left: f32, %right: f32) -> (vector<2xi16>) {
+  %low = scalar.fptrunc %left : f32 to f16
+  %high = scalar.fptrunc %right : f32 to f16
+  %low_bits = scalar.bitcast %low : f16 to i16
+  %high_bits = scalar.bitcast %high : f16 to i16
+  %packed = vector.from_elements %low_bits, %high_bits : vector<2xi16>
+  func.return %packed : vector<2xi16>
+}
+
+// ----
+low.func.def target<amdgpu.cdna3.core>(@target) abi(hal_kernel) @pack_truncated_payloads_without_literal_permute(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %low_bits = v_cvt_f16_f32 %left
+  %high_bits = v_cvt_f16_f32 %right
+  %13 = v_lshlrev_b32_src0_16_low16 %high_bits
+  %14 = v_bfe_u32_offset_0_width_inline_low16 %low_bits
+  %packed = v_or_b32 %14, %13
+  return %packed
+}

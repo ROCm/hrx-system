@@ -3851,6 +3851,31 @@ def test_integer_bitwise_publish_inline_and_literal_forms() -> None:
                 assert literal.immediate_fields == ("LITERAL",)
 
 
+@pytest.mark.parametrize("target", _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS)
+def test_raw_halfword_pack_reads_only_the_bytes_selected_by_its_literal(target) -> None:
+    descriptors = {
+        descriptor.descriptor_key: descriptor
+        for descriptor in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].overlay_rows()
+    }
+    # Byte construction and insertion can always use a register selector.
+    assert "amdgpu.v_perm_b32" in descriptors
+    pair = descriptors.get("amdgpu.v_perm_b32.pack_low16")
+    if "amdgpu.v_perm_b32.src2_lit" not in descriptors:
+        assert pair is None
+        return
+    assert pair is not None
+    assert not pair.immediates
+    selector = dict(pair.fixed_encoding_fields)["LITERAL"]
+    assert isinstance(selector, int)
+    assert selector.to_bytes(4, "little") == bytes((4, 5, 0, 1))
+    result, low, high = pair.operands
+    assert not result.descriptor_operand.reg_alts[0].register_part
+    for source in (low, high):
+        assert (
+            source.descriptor_operand.reg_alts[0].register_part == _REG_PART_VGPR_LOW16
+        )
+
+
 def test_v_perm_b32_literal_forms_cover_selector_and_zero_source() -> None:
     descriptors = {
         descriptor.descriptor_key: descriptor for descriptor in _gfx11_core_overlays()

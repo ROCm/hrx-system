@@ -306,10 +306,10 @@ def _encoding_format_id(overlay: AmdgpuDescriptorOverlay) -> int:
         ) from exc
 
 
-def _immediate_field_is_synthetic_literal(
-    overlay: AmdgpuDescriptorOverlay, immediate_field: str
+def _encoding_field_is_synthetic_literal(
+    overlay: AmdgpuDescriptorOverlay, field_name: str
 ) -> bool:
-    if immediate_field != "LITERAL":
+    if field_name != "LITERAL":
         return False
     format_name = AMDGPU_ENCODING_FORMAT_XML_NAMES_BY_ID.get(
         _encoding_format_id(overlay)
@@ -530,7 +530,7 @@ def _validate_fixed_encoding_field_width(
     field_name: str,
     value: int,
 ) -> None:
-    bit_count = _encoding_field_bit_count(encoding_fields, field_name)
+    bit_count = _encoding_field_bit_count(overlay, encoding_fields, field_name)
     if bit_count is None:
         return
     if value < 0 or value >= (1 << bit_count):
@@ -552,7 +552,7 @@ def _resolve_fixed_encoding_value(
         return value
 
     if isinstance(value, AmdgpuEncodingFieldAllOnes):
-        bit_count = _encoding_field_bit_count(encoding_fields, field_name)
+        bit_count = _encoding_field_bit_count(overlay, encoding_fields, field_name)
         if bit_count is None:
             raise AmdgpuDescriptorOverlayError(
                 f"descriptor overlay '{overlay.descriptor_key}' fixed field "
@@ -582,12 +582,14 @@ def _resolve_fixed_encoding_value(
 
 
 def _encoding_field_bit_count(
+    overlay: AmdgpuDescriptorOverlay,
     encoding_fields: dict[str, AmdgpuIsaEncodingField],
     field_name: str,
 ) -> int | None:
     encoding_field = encoding_fields.get(field_name)
     if encoding_field is None:
-        return None
+        # Literal formats can append one word absent from the base XML layout.
+        return 32 if _encoding_field_is_synthetic_literal(overlay, field_name) else None
     return sum(bit_range.bit_count for bit_range in encoding_field.ranges)
 
 
@@ -722,14 +724,14 @@ def _validate_operand_overlay(
         elif immediate_field in partition_carriers:
             covered_fields.add(partition_carriers[immediate_field])
         elif immediate_field not in encoding_fields:
-            if _immediate_field_is_synthetic_literal(overlay, immediate_field):
+            if _encoding_field_is_synthetic_literal(overlay, immediate_field):
                 continue
             raise AmdgpuDescriptorOverlayError(
                 f"descriptor overlay '{overlay.descriptor_key}' references "
                 f"missing immediate encoding field '{immediate_field}' on instruction "
                 f"'{instruction.name}' encoding '{encoding.encoding_name}'"
             )
-        bit_count = _encoding_field_bit_count(encoding_fields, immediate_field)
+        bit_count = _encoding_field_bit_count(overlay, encoding_fields, immediate_field)
         if bit_count is None and xml_operand is not None:
             bit_count = xml_operand.size_bits
         if encoding_slice is not None:
@@ -762,6 +764,8 @@ def _validate_operand_overlay(
     for field_name, _value in overlay.fixed_encoding_fields:
         xml_operand = xml_operands.get(field_name)
         if field_name not in encoding_fields and xml_operand is None:
+            if _encoding_field_is_synthetic_literal(overlay, field_name):
+                continue
             raise AmdgpuDescriptorOverlayError(
                 f"descriptor overlay '{overlay.descriptor_key}' references "
                 f"missing fixed encoding field '{field_name}' on instruction "
