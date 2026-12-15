@@ -806,7 +806,24 @@ TEST_F(MemoryBackendTest, NativeImportsQualifyExactTransportAndPrivateCpuUses) {
       pool, import_class.storage_class, &requirements));
   EXPECT_EQ(requirements.host_properties, 0u);
   EXPECT_EQ(requirements.byte_length_granularity, 12288u);
+  iree_hal_pool_capabilities_t capabilities;
+  iree_hal_pool_query_capabilities(pool, &capabilities);
+  EXPECT_FALSE(iree_all_bits_set(capabilities.memory_type,
+                                 IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL));
   iree_hal_pool_release(pool);
+
+  // An import profile for a named physical domain can guarantee locality.
+  backends_[1].native.storage_count = 2;
+  pool_options_.placement = {IREE_HAL_POOL_PLACEMENT_REQUIRED, PhysicalNode(1)};
+  IREE_ASSERT_OK(CreatePool(IREE_HAL_BUFFER_USAGE_STORAGE, /*interfaces=*/0,
+                            IREE_HAL_MEMORY_ACCESS_NONE, &pool));
+  iree_hal_pool_query_capabilities(pool, &capabilities);
+  EXPECT_TRUE(iree_all_bits_set(capabilities.memory_type,
+                                IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL));
+  EXPECT_EQ(capabilities.placement.node, PhysicalNode(1));
+  iree_hal_pool_release(pool);
+  backends_[1].native.storage_count = 1;
+  pool_options_.placement = {};
   pool = nullptr;
 
   native_.required_flags = AMDF_MEMORY_FLAG_HOST_VISIBLE;
@@ -836,6 +853,7 @@ TEST_F(MemoryBackendTest, NativeImportsQualifyExactTransportAndPrivateCpuUses) {
 }
 
 TEST_F(MemoryBackendTest, NativeExportsCaptureShareableConstructionAndExtent) {
+  SetSystemLocalDevices(3);
   native_.native_transport_enabled = true;
   native_.required_flags = AMDF_MEMORY_FLAG_SHAREABLE;
   const iree_hal_external_storage_class_t storage_class = {
@@ -849,6 +867,8 @@ TEST_F(MemoryBackendTest, NativeExportsCaptureShareableConstructionAndExtent) {
       pool, iree_hal_make_pool_reservation_request(64, 1),
       iree_infinite_timeout(), &buffer));
   EXPECT_EQ(iree_hal_buffer_byte_length(buffer), 64u);
+  EXPECT_TRUE(iree_all_bits_set(iree_hal_buffer_memory_type(buffer),
+                                IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL));
   EXPECT_EQ(native_.map_count, 0);
   iree_hal_buffer_release(buffer);
   iree_hal_pool_release(pool);
@@ -1125,6 +1145,7 @@ TEST_F(MemoryBackendTest, IndependentNativeInstancesCannotShareBacking) {
 }
 
 TEST_F(MemoryBackendTest, PrivateTransferViewsFollowEachStorageRoute) {
+  SetSystemLocalDevices(3);
   for (auto& family : native_families_) {
     family.host_usage = 0;
   }
@@ -1147,6 +1168,10 @@ TEST_F(MemoryBackendTest, PrivateTransferViewsFollowEachStorageRoute) {
     IREE_ASSERT_OK(CreatePool(IREE_HAL_BUFFER_USAGE_TRANSFER, /*interfaces=*/0,
                               IREE_HAL_MEMORY_ACCESS_NONE, &pool));
     EXPECT_EQ(iree_hal_pool_query_host_access(pool).access, 0u);
+    iree_hal_pool_capabilities_t capabilities;
+    iree_hal_pool_query_capabilities(pool, &capabilities);
+    EXPECT_FALSE(iree_all_bits_set(capabilities.memory_type,
+                                   IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL));
     iree_hal_buffer_t* owned = nullptr;
     IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
         pool, iree_hal_make_pool_reservation_request(4096, 64),
@@ -1165,6 +1190,10 @@ TEST_F(MemoryBackendTest, PrivateTransferViewsFollowEachStorageRoute) {
         pool, &storage, iree_hal_make_buffer_range(256, 128), &imported));
     EXPECT_EQ(native_.map_count, map_count + int(host_visible) + 1);
 
+    EXPECT_TRUE(iree_all_bits_set(iree_hal_buffer_memory_type(owned),
+                                  IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL));
+    EXPECT_FALSE(iree_all_bits_set(iree_hal_buffer_memory_type(imported),
+                                   IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL));
     for (auto* buffer : {owned, imported}) {
       const auto memory = iree_hal_buffer_memory_view(buffer);
       const auto* facts =
@@ -1206,15 +1235,14 @@ TEST_F(MemoryBackendTest, PrivateTransferViewsFollowEachStorageRoute) {
 }
 
 TEST_F(MemoryBackendTest, UnifiedSystemDefaultSurvivesLocalAdmission) {
-  for (uint32_t i = 0; i < backends_.size(); ++i) {
-    backends_[i].native.storage_count = 2;
-    storage_[i][0].memory_type = IREE_HAL_MEMORY_TYPE_HOST_LOCAL;
+  for (auto& backend : backends_) {
+    backend.native.storage_count = 2;
   }
   // A mixed integrated/discrete consumer set cannot inherit the integrated
   // device's SYSTEM locality. Explicit LOCAL remains independent of this rank.
-  for (uint32_t local_devices : {0u, 1u, 3u}) {
+  for (uint32_t local_devices : {0u, 1u, 2u, 3u}) {
     SCOPED_TRACE(local_devices);
-    native_.system_local_devices = local_devices;
+    SetSystemLocalDevices(local_devices);
     for (bool required_local : {false, true}) {
       SCOPED_TRACE(required_local);
       pool_options_.placement =
@@ -1242,6 +1270,12 @@ TEST_F(MemoryBackendTest, UnifiedSystemDefaultSurvivesLocalAdmission) {
       EXPECT_EQ(
           native_.created_scope,
           system ? native_.scope() : storage_[required_local ? 1 : 0][1].scope);
+      EXPECT_TRUE(iree_all_bits_set(capabilities.memory_type,
+                                    IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL));
+      EXPECT_EQ(iree_all_bits_set(capabilities.memory_type,
+                                  IREE_HAL_MEMORY_TYPE_HOST_LOCAL),
+                system);
+      EXPECT_EQ(iree_hal_buffer_memory_type(buffer), capabilities.memory_type);
       iree_hal_buffer_release(buffer);
       iree_hal_pool_release(pool);
       native_.AwaitEmpty();
@@ -1309,6 +1343,7 @@ TEST_F(MemoryBackendTest, RequiredPlacementRejectsUnavailablePeerRoute) {
 }
 
 TEST_F(MemoryBackendTest, HostNumaPlacementPreservesAllConsumerBindings) {
+  native_.system_local_devices = 3;
   native_.host_placement_enabled = true;
   const auto* cpu_family = iree_hal_device_queue_family(cpu_device_, 0);
   for (const auto mode :
@@ -1426,14 +1461,28 @@ TEST_F(MemoryBackendTest, HostPlacementDoesNotChangeAutomaticSelection) {
 }
 
 TEST_F(MemoryBackendTest, CpuOnlyHostPlacementNeedsNoNativeAttachment) {
+  SetSystemLocalDevices(3);
   native_.host_placement_enabled = true;
-  pool_options_.placement = {IREE_HAL_POOL_PLACEMENT_REQUIRED, HostNode()};
   const auto* cpu_family = iree_hal_device_queue_family(cpu_device_, 0);
   const iree_hal_pool_family_access_t family = {
       .family = cpu_family,
       .usage = IREE_HAL_BUFFER_USAGE_TRANSFER,
   };
   iree_hal_pool_t* pool = nullptr;
+  // A private GPU attachment would qualify locality to a device outside
+  // the scope. Automatic placement should keep the zero-attachment route.
+  IREE_ASSERT_OK(iree_hal_slab_pool_create(group_, {1, &family, {}},
+                                           &pool_options_, allocator_, &pool));
+  iree_hal_buffer_t* automatic = nullptr;
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      pool, iree_hal_make_pool_reservation_request(64, 64),
+      iree_infinite_timeout(), &automatic));
+  EXPECT_TRUE(native_.created_accesses.empty());
+  iree_hal_buffer_release(automatic);
+  iree_hal_pool_release(pool);
+  native_.AwaitEmpty();
+
+  pool_options_.placement = {IREE_HAL_POOL_PLACEMENT_REQUIRED, HostNode()};
   IREE_ASSERT_OK(iree_hal_slab_pool_create(group_, {1, &family, {}},
                                            &pool_options_, allocator_, &pool));
   iree_hal_buffer_t* buffer = nullptr;
@@ -1738,6 +1787,7 @@ TEST_F(MemoryBackendTest,
 }
 
 TEST_F(MemoryBackendTest, SystemScopeCannotPromisePhysicalPlacement) {
+  SetSystemLocalDevices(3);
   pool_options_.placement = {IREE_HAL_POOL_PLACEMENT_REQUIRED, PhysicalNode(0)};
   iree_hal_pool_t* pool = nullptr;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_UNAVAILABLE,
@@ -1768,6 +1818,7 @@ TEST_F(MemoryBackendTest, SharedSystemLocalityRequiresEveryNativeConsumer) {
 }
 
 TEST_F(MemoryBackendTest, PreferredPlacementReportsAchievedBacking) {
+  SetSystemLocalDevices(3);
   for (auto& backend : backends_) {
     backend.native.storage_count = 2;
   }
@@ -1795,6 +1846,12 @@ TEST_F(MemoryBackendTest, PreferredPlacementReportsAchievedBacking) {
     EXPECT_EQ(native_.created_scope, native_status == AMDF_STATUS_OK
                                          ? storage_[1][1].scope
                                          : native_.scope());
+    EXPECT_TRUE(iree_all_bits_set(capabilities.memory_type,
+                                  IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL));
+    EXPECT_EQ(iree_all_bits_set(capabilities.memory_type,
+                                IREE_HAL_MEMORY_TYPE_HOST_LOCAL),
+              native_status != AMDF_STATUS_OK);
+    EXPECT_EQ(iree_hal_buffer_memory_type(buffer), capabilities.memory_type);
     iree_hal_buffer_release(buffer);
     iree_hal_pool_release(pool);
   }

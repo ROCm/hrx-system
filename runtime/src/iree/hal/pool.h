@@ -264,7 +264,8 @@ typedef struct iree_hal_pool_capabilities_t {
   // keeps its own placement and is not relocated by this guarantee.
   iree_hal_pool_placement_t placement;
 
-  // Memory type properties provided by this pool's backing storage.
+  // Properties common to every admitted allocation and import source.
+  // iree_hal_buffer_memory_type may report additional properties per buffer.
   iree_hal_memory_type_t memory_type;
 
   // Access permissions available to views materialized from this pool.

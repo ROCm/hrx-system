@@ -42,6 +42,8 @@ typedef struct iree_hal_amd_fabric_import_route_t {
   amdf_memory_flags_t required_flags;
   // Qualified persistent host permissions for this exact import route.
   amdf_memory_map_flags_t host_access;
+  // HAL properties of imported slabs, resolved when constructing the provider.
+  iree_hal_memory_type_t memory_type;
 } iree_hal_amd_fabric_import_route_t;
 
 // Cold native construction contract copied into one slab provider.
@@ -71,7 +73,7 @@ typedef struct iree_hal_amd_fabric_slab_provider_options_t {
   uint32_t scope_count;
   // Exact native access facts per scope, copied into provider-owned storage.
   const iree_hal_amd_fabric_memory_scope_facts_t* scope_facts;
-  // HAL memory properties promised by every materialized buffer.
+  // HAL memory properties. Device locality here applies to owned slabs.
   iree_hal_memory_type_t memory_type;
   // HAL usages implemented by every materialized buffer.
   iree_hal_buffer_usage_t supported_usage;

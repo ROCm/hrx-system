@@ -174,8 +174,12 @@ struct FakeNative {
       return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
     }
     CheckAccesses(storage, access_count, accesses);
+    bool local_system = storage->memory_class == AMDF_MEMORY_CLASS_SYSTEM &&
+                        profile_ordinal == 0 && access_count != 0;
     for (uint32_t i = 0; i < access_count; ++i) {
       const auto* device = reinterpret_cast<const Device*>(accesses[i].device);
+      local_system &=
+          (self->system_local_devices & (1u << device->ordinal)) != 0;
       out_capabilities[i].guaranteed_access = self->minimum_access;
       out_capabilities[i].supported_access =
           AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE;
@@ -183,10 +187,6 @@ struct FakeNative {
       out_capabilities[i].supported_flags =
           AMDF_MEMORY_FLAG_DEVICE_ADDRESS |
           self->access_flags[device->ordinal] |
-          (storage->memory_class == AMDF_MEMORY_CLASS_SYSTEM &&
-                   (self->system_local_devices & (1u << device->ordinal))
-               ? AMDF_MEMORY_FLAG_DEVICE_LOCAL
-               : 0) |
           (self->mapping_enabled ? AMDF_MEMORY_FLAG_MAPPING_SOURCE : 0);
       out_capabilities[i].address_kinds = self->address_kinds[device->ordinal];
       const auto& atomics = profile_ordinal == 1 && self->registration_enabled
@@ -215,11 +215,11 @@ struct FakeNative {
         (self->host_mappable && self->host_visibility_guaranteed
              ? AMDF_MEMORY_FLAG_HOST_VISIBLE
              : 0) |
-        (storage->memory_class == AMDF_MEMORY_CLASS_LOCAL
+        (storage->memory_class == AMDF_MEMORY_CLASS_LOCAL || local_system
              ? AMDF_MEMORY_FLAG_DEVICE_LOCAL
              : 0);
     out_profile->supported_flags =
-        out_profile->guaranteed_flags | AMDF_MEMORY_FLAG_DEVICE_ADDRESS |
+        out_profile->guaranteed_flags |
         (self->host_mappable ? AMDF_MEMORY_FLAG_HOST_VISIBLE : 0) |
         (self->file_io_enabled ? AMDF_MEMORY_FLAG_HOST_FILE_IO : 0) |
         (self->host_source_enabled ? AMDF_MEMORY_FLAG_HOST_MAPPING_SOURCE : 0);
@@ -1216,6 +1216,14 @@ class MemoryBackendTest : public ::testing::Test {
                            iree_hal_pool_t** out_pool) {
     return CreatePool(usage, interfaces, host_access, cpu_usage, atomics,
                       UINT64_C(1) << IREE_HAL_BUFFER_INTERFACE_HOST, out_pool);
+  }
+
+  // Model GPU consumers that qualify locality through the backing profile.
+  void SetSystemLocalDevices(uint32_t mask) {
+    for (auto& device_storage : storage_) {
+      device_storage[0].memory_type = IREE_HAL_MEMORY_TYPE_HOST_LOCAL;
+    }
+    native_.system_local_devices = mask;
   }
 
   uint32_t PhysicalNode(uint32_t device_ordinal) {
