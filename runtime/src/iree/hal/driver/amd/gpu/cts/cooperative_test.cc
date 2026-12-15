@@ -74,11 +74,13 @@ TEST_P(GpuCooperativeTest, QueueStateSurvivesMixedReplaysAndQueueReplacement) {
         IREE_STATUS_UNAVAILABLE,
         iree_hal_queue_acquire(family, &params, conflicting.out()));
   }
-  // No work has been submitted: trim must return the sole cached admission,
-  // including its immutable placement, without draining unrelated queues.
+  // Trim evicts the idle cache entry. Replacement waits for the completion
+  // owner to return native capacity without draining other queues.
   queue.reset();
   IREE_ASSERT_OK(iree_hal_device_trim(device_));
-  IREE_ASSERT_OK(iree_hal_queue_acquire(family, &params, queue.out()));
+  IREE_ASSERT_OK(iree_hal_queue_acquire_with_flags(
+      family, &params, IREE_HAL_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY,
+      queue.out()));
   if (params.placement != IREE_HAL_QUEUE_PLACEMENT_DEFAULT) {
     EXPECT_EQ(iree_hal_queue_placement(queue), params.placement);
   }
@@ -356,7 +358,9 @@ TEST_P(GpuCooperativeTest, QueueStateSurvivesMixedReplaysAndQueueReplacement) {
     }
     queue.reset();
     IREE_ASSERT_OK(iree_hal_device_trim(device_));
-    IREE_ASSERT_OK(iree_hal_queue_acquire(family, &params, queue.out()));
+    IREE_ASSERT_OK(iree_hal_queue_acquire_with_flags(
+        family, &params, IREE_HAL_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY,
+        queue.out()));
     if (params.placement != IREE_HAL_QUEUE_PLACEMENT_DEFAULT) {
       EXPECT_EQ(iree_hal_queue_placement(queue), params.placement);
     }
