@@ -189,6 +189,8 @@ def test_compare_rules_cover_every_type_predicate_and_result_representation():
                 assert rule.priority == 0
             descriptor_keys = [emit.descriptor.key for emit in rule.emit]
             native_width = int(element[1:])
+            assert _type_guard(rule, "lhs").maximum_lanes == 128 // native_width
+            assert _type_guard(rule, "result").maximum_lanes == 128 // representation
             assert descriptor_keys.count("wasm.i8x16.shuffle") == (
                 representation != native_width
             )

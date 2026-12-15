@@ -421,8 +421,10 @@ static void loom_wasm_predicate_observe_compare(
   const uint16_t element_bit_count = loom_wasm_scalar_type_physical_bit_count(
       loom_type_element_type(operand_type));
   if (element_bit_count != 0) {
-    loom_wasm_predicate_constrain_value(module, result, element_bit_count,
-                                        recorder);
+    // A SIMD compare and its optional lane shuffle each produce one v128.
+    // Slices may feed wider payloads without widening this producer's mask.
+    loom_wasm_predicate_constrain_packet_value(
+        module, result, element_bit_count, /*packet_count=*/1, recorder);
   }
 }
 

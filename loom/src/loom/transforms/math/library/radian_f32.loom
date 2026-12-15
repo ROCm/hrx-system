@@ -1,0 +1,170 @@
+// Reduces a binary32 radian magnitude modulo four quadrants in Q62.
+// For a 24-bit significand m and unbiased exponent e, the low 64 bits of
+// m * floor((2/pi)*2^(e+71)) >> 32 carry the quadrant and its fraction.
+// Only 96 consecutive reciprocal bits affect those 64 result bits.
+func.def inline @funnel(%upper: i64, %lower: i64, %left: i64, %right: i64) -> (i64) {
+  %c1 = scalar.constant 1 : i64
+  %hi = scalar.shli %upper, %left : i64
+  %half = scalar.shrui %lower, %c1 : i64
+  %lo = scalar.shrui %half, %right : i64
+  %result = scalar.ori %hi, %lo : i64
+  func.return %result : i64
+}
+
+func.def inline @phase(%magnitude: i32) -> (i64) {
+  %c0 = scalar.constant 0 : i32
+  %width = scalar.constant 23 : i32
+  %field = scalar.shrui %magnitude, %width : i32
+  %bias = scalar.constant 56 : i32
+  %position = scalar.subi %field, %bias : i32
+  %b6 = scalar.constant 64 : i32
+  %b7 = scalar.constant 128 : i32
+  %bit6 = scalar.andi %position, %b6 : i32
+  %bit7 = scalar.andi %position, %b7 : i32
+  %odd = scalar.cmpi ne, %bit6, %c0 : i32
+  %upper = scalar.cmpi ne, %bit7, %c0 : i32
+  %z = scalar.constant 0 : i64
+  // Leading hexadecimal digits of 2/pi, most significant word first.
+  %a = scalar.constant -6703182060581546711 : i64
+  %b = scalar.constant -277156292786332224 : i64
+  %c = scalar.constant -2638381946312093631 : i64
+  // The largest finite exponent uses only the six leading ones of this limb.
+  %last_limb = scalar.constant -1 : i64
+  %ab = scf.select %odd, %b, %a : i64
+  %bc = scf.select %odd, %c, %b : i64
+  %za = scf.select %odd, %a, %z : i64
+  %cd = scf.select %odd, %last_limb, %c : i64
+  %before = scf.select %upper, %ab, %z : i64
+  %current = scf.select %upper, %bc, %za : i64
+  %after = scf.select %upper, %cd, %ab : i64
+  %mask = scalar.constant 63 : i32
+  %s = scalar.andi %position, %mask : i32
+  %inv = scalar.xori %s, %mask : i32
+  %left = scalar.extui %s : i32 to i64
+  %right = scalar.extui %inv : i32 to i64
+  %low = func.call @funnel(%current, %after, %left, %right) : (i64, i64, i64, i64) -> (i64)
+  %high = func.call @funnel(%before, %current, %left, %right) : (i64, i64, i64, i64) -> (i64)
+  %word = scalar.constant 32 : i64
+  %word_mask = scalar.constant 4294967295 : i64
+  %d0 = scalar.andi %low, %word_mask : i64
+  %d1 = scalar.shrui %low, %word : i64
+  %fraction_mask = scalar.constant 8388607 : i32
+  %hidden = scalar.constant 8388608 : i32
+  %fraction = scalar.andi %magnitude, %fraction_mask : i32
+  %mantissa = scalar.ori %fraction, %hidden : i32
+  %m = scalar.extui %mantissa : i32 to i64
+  %p0 = scalar.muli %m, %d0 : i64
+  %p1 = scalar.muli %m, %d1 : i64
+  %p2 = scalar.muli %m, %high : i64
+  %carry = scalar.shrui %p0, %word : i64
+  %top = scalar.shli %p2, %word : i64
+  %partial = scalar.addi %p1, %carry : i64
+  %result = scalar.addi %top, %partial : i64
+  func.return %result : i64
+}
+
+// Q31 Horner coefficient times the Q32 squared distance.
+func.def inline @step(%coefficient: i64, %tail: i64, %square: i64) -> (i64) {
+  %width = scalar.constant 32 : i64
+  %p = scalar.muli %tail, %square : i64
+  %scaled = scalar.shrui %p, %width : i64
+  %next = scalar.subi %coefficient, %scaled : i64
+  func.return %next : i64
+}
+
+func.def inline @radian_f32(%angle: f32, %cosine: i32) -> (f32) {
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %word = scalar.constant 32 : i64
+  %bits = scalar.bitcast %angle : f32 to i32
+  %positive = scalar.constant 2147483647 : i32
+  %magnitude = scalar.andi %bits, %positive : i32
+  %raw = func.call @phase(%magnitude) : (i32) -> (i64)
+  // A cosine is a quarter turn from sine. Reflect the common phase around
+  // its peak while retaining every bit near a sine or cosine zero.
+  %sine = scalar.cmpi eq, %cosine, %c0 : i32
+  %z = scalar.constant 0 : i64
+  %quarter = scalar.constant 4611686018427387904 : i64
+  %origin = scf.select %sine, %z, %quarter : i64
+  %phase = scalar.addi %raw, %origin : i64
+  %mask = scalar.constant 9223372036854775807 : i64
+  %within = scalar.andi %phase, %mask : i64
+  %opposite = scalar.subi %z, %phase : i64
+  %mirror = scalar.andi %opposite, %mask : i64
+  %distance = scalar.minui %within, %mirror : i64
+
+  // The distance in quadrants u is in [0,1]. Compute sin(pi*u/2)/u
+  // with seven alternating Q31 Taylor coefficients. The leading u is
+  // applied at its own exponent, retaining precision across quadrant zeros.
+  // The first omitted term is below 6.7e-10. Coefficient and high-word
+  // rounding together contribute less than 1e-8 before the final f32 round.
+  %s30 = scalar.constant 30 : i64
+  %word_mask = scalar.constant 4294967295 : i64
+  %q = scalar.shrui %distance, %s30 : i64
+  %u = scalar.minui %q, %word_mask : i64
+  %squared = scalar.muli %u, %u : i64
+  %square = scalar.shrui %squared, %word : i64
+  %k6 = scalar.constant 122 : i64
+  %k5 = scalar.constant 7728 : i64
+  %p5 = func.call @step(%k5, %k6, %square) : (i64, i64, i64) -> (i64)
+  %k4 = scalar.constant 344545 : i64
+  %p4 = func.call @step(%k4, %p5, %square) : (i64, i64, i64) -> (i64)
+  %k3 = scalar.constant 10053990 : i64
+  %p3 = func.call @step(%k3, %p4, %square) : (i64, i64, i64) -> (i64)
+  %k2 = scalar.constant 171138612 : i64
+  %p2 = func.call @step(%k2, %p3, %square) : (i64, i64, i64) -> (i64)
+  %k1 = scalar.constant 1387197337 : i64
+  %p1 = func.call @step(%k1, %p2, %square) : (i64, i64, i64) -> (i64)
+  %k0 = scalar.constant 3373259426 : i64
+  %p0 = func.call @step(%k0, %p1, %square) : (i64, i64, i64) -> (i64)
+  %high = scalar.shrui %distance, %word : i64
+  %hi = scalar.trunci %high : i64 to i32
+  %lo = scalar.trunci %distance : i64 to i32
+  %use_lo = scalar.cmpi eq, %hi, %c0 : i32
+  %top = scf.select %use_lo, %lo, %hi : i32
+  %nonzero = scalar.ori %top, %c1 : i32
+  %leading = scalar.ctlzi %nonzero : i32
+  %w32 = scalar.constant 32 : i32
+  %extra = scf.select %use_lo, %w32, %c0 : i32
+  %zeros = scalar.addi %leading, %extra : i32
+  %shift = scalar.extui %zeros : i32 to i64
+  %normalized = scalar.shli %distance, %shift : i64
+  %significand = scalar.shrui %normalized, %word : i64
+  %product = scalar.muli %significand, %p0 : i64
+  %upper = scalar.shrui %product, %word : i64
+  %head = scalar.trunci %upper : i64 to i32
+  %s31 = scalar.constant 31 : i32
+  %carry = scalar.shrui %head, %s31 : i32
+  %guard_offset = scalar.constant 6 : i32
+  %discard = scalar.addi %carry, %guard_offset : i32
+  %kept = scalar.shrui %head, %discard : i32
+  %biased = scalar.addi %kept, %c1 : i32
+  // Round the normalized product to 24 bits at its own exponent.
+  %rounded = scalar.shrui %biased, %c1 : i32
+  %bias = scalar.constant 127 : i32
+  %exp = scalar.subi %bias, %zeros : i32
+  %exp_carried = scalar.addi %exp, %carry : i32
+  %fraction = scalar.constant 23 : i32
+  %field = scalar.shli %exp_carried, %fraction : i32
+  %absolute = scalar.addi %field, %rounded : i32
+
+  %phase_hi = scalar.shrui %phase, %word : i64
+  %hi_bits = scalar.trunci %phase_hi : i64 to i32
+  %sign_bit = scalar.constant -2147483648 : i32
+  %input = scf.select %sine, %bits, %c0 : i32
+  %signs = scalar.xori %hi_bits, %input : i32
+  %sign = scalar.andi %signs, %sign_bit : i32
+  %normal = scalar.ori %absolute, %sign : i32
+  // At |x| <= 2^-12 sine rounds to x and cosine to one, including denormals.
+  %small_limit = scalar.constant 964689920 : i32
+  %tiny = scalar.cmpi ule, %magnitude, %small_limit : i32
+  %unit_bits = scalar.constant 1065353216 : i32
+  %small_result = scf.select %sine, %bits, %unit_bits : i32
+  %finite = scf.select %tiny, %small_result, %normal : i32
+  %inf = scalar.constant 2139095040 : i32
+  %is_finite = scalar.cmpi ult, %magnitude, %inf : i32
+  %nan = scalar.constant 2143289344 : i32
+  %answer = scf.select %is_finite, %finite, %nan : i32
+  %result = scalar.bitcast %answer : i32 to f32
+  func.return %result : f32
+}

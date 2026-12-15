@@ -875,9 +875,10 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
     case LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32:
       return loom_math_build_inverse_hyperbolic(context->query.math_op, source,
                                                 out_value);
+    case LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32:
     case LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32:
-      return loom_math_build_fixed_turns(context->query.math_op, source,
-                                         out_value);
+      return loom_math_build_fixed_trigonometry(context->query.math_op, source,
+                                                out_value);
     case LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS:
       return loom_math_build_folded_turns(context->query.math_op, source,
                                           out_value);
@@ -988,8 +989,8 @@ static iree_status_t loom_math_legalize_build_recipe(
 
   loom_math_legalize_source_t source;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_initialize(
-      context->module, &context->query, &context->decision, op, rewriter,
-      &source));
+      context->module, &context->query, &context->decision, context->matrix, op,
+      rewriter, &source));
   loom_math_legalize_value_t value = loom_math_evaluation_value_invalid();
   IREE_RETURN_IF_ERROR(loom_math_legalize_build_evaluated_recipe(
       context, op, rewriter, &source, &value));
@@ -1006,6 +1007,7 @@ static bool loom_math_legalize_elementwise_recipe_is_supported(
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM:
     case LOOM_TARGET_MATH_RECIPE_PRESERVE_TRIGONOMETRIC_ZEROS:
     case LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32:
+    case LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32:
     case LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32:
     case LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS:
     case LOOM_TARGET_MATH_RECIPE_TRIGONOMETRIC_F32:

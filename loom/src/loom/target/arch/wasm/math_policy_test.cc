@@ -6,6 +6,8 @@
 
 #include "loom/target/arch/wasm/math_policy.h"
 
+#include <string_view>
+
 #include "iree/testing/gtest.h"
 #include "loom/ir/types.h"
 #include "loom/target/math_policy.h"
@@ -13,7 +15,7 @@
 
 namespace {
 
-TEST(MathPolicyTest, ExponentialFamily) {
+TEST(MathPolicyTest, ExponentialAndRadianFamilies) {
   loom_target_math_policy_registry_t registry = {};
   loom_wasm_math_policy_registry_initialize(&registry);
   const auto* policy = loom_target_math_policy_registry_lookup(
@@ -22,8 +24,11 @@ TEST(MathPolicyTest, ExponentialFamily) {
   const loom_target_config_t config = {};
   const loom_target_bundle_t bundle = {.config = &config};
   for (auto operation : {LOOM_TARGET_MATH_OP_EXPF, LOOM_TARGET_MATH_OP_EXP2F,
-                         LOOM_TARGET_MATH_OP_EXPM1F}) {
+                         LOOM_TARGET_MATH_OP_EXPM1F, LOOM_TARGET_MATH_OP_SINF,
+                         LOOM_TARGET_MATH_OP_COSF}) {
     SCOPED_TRACE(operation);
+    const bool radians = operation == LOOM_TARGET_MATH_OP_SINF ||
+                         operation == LOOM_TARGET_MATH_OP_COSF;
     for (auto element : {LOOM_SCALAR_TYPE_F8E4M3, LOOM_SCALAR_TYPE_F8E5M2,
                          LOOM_SCALAR_TYPE_F16, LOOM_SCALAR_TYPE_BF16,
                          LOOM_SCALAR_TYPE_F32, LOOM_SCALAR_TYPE_F64}) {
@@ -49,12 +54,22 @@ TEST(MathPolicyTest, ExponentialFamily) {
           };
           loom_target_math_policy_decision_t decision = {};
           loom_target_math_policy_query(policy, &query, &decision);
+          if (radians && element == LOOM_SCALAR_TYPE_F64) {
+            EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
+            const auto key = loom_target_math_policy_constraint_key(
+                policy, decision.constraint);
+            EXPECT_EQ(std::string_view(key.data, key.size),
+                      "math.radians.requires_binary32_evaluation");
+            continue;
+          }
           EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
-          EXPECT_EQ(
-              decision.recipe,
+          const auto exponential =
               element == LOOM_SCALAR_TYPE_F32 || element == LOOM_SCALAR_TYPE_F64
                   ? LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL
-                  : LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND);
+                  : LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND;
+          EXPECT_EQ(decision.recipe,
+                    radians ? LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32
+                            : exponential);
           EXPECT_EQ(decision.recipe_fastmath_flags, 0);
         }
       }

@@ -48,7 +48,8 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
 
 // RUN: emit spirv-low target=spirv:vulkan1.3+bda+hal features=COOPERATIVE_MATRIX_KHR
 
-// Opaque matrix math requires the same approximation permission as scalar math.
+// The integer radian reducer needs addressable lanes. An opaque matrix
+// component has an implementation-defined per-invocation representation.
 kernel.def @strict_sine() {
   %unit = index.constant 1 : index
   %width = target.subgroup.size : index
@@ -61,7 +62,7 @@ kernel.def @strict_sine() {
   %in = buffer.view %source[%origin] : buffer -> view<16x16xf32>
   %out = buffer.view %destination[%origin] : buffer -> view<16x16xf32>
   %matrix = vector.fragment.load<init> %in[0, 0] shape [%tile, %tile] : view<16x16xf32> -> vector<8xf32>
-  // ERROR@+1: LOWERING/036 "math.transcendental.afn"
+  // ERROR@+1: LOWERING/036 "math.radians.requires_independent_lanes"
   %result = vector.sinf %matrix : vector<8xf32>
   vector.fragment.store<result> %result, %out[0, 0] shape [%tile, %tile] : vector<8xf32>, view<16x16xf32>
   kernel.return

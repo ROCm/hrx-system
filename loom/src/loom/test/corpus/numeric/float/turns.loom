@@ -96,13 +96,12 @@ func.def inline @turn_approximate_boundary_observations(%ordinal: index, %output
   func.return
 }
 
-func.def @radian_observations(%even_entropy: i64, %odd_entropy: i64, %angle_entropy: i64, %output: buffer) {
-  %even_bits = scalar.trunci %even_entropy : i64 to i32
-  %odd_bits = scalar.trunci %odd_entropy : i64 to i32
-  %angle_bits = scalar.trunci %angle_entropy : i64 to i32
-  %even = scalar.bitcast %even_bits : i32 to f32
-  %odd = scalar.bitcast %odd_bits : i32 to f32
-  %angle = scalar.bitcast %angle_bits : i32 to f32
+func.def @radian_observations(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %inputs = buffer.view %input[%origin] : buffer -> view<3xf32>
+  %angle = view.load %inputs[0] : view<3xf32> -> f32
+  %even = view.load %inputs[1] : view<3xf32> -> f32
+  %odd = view.load %inputs[2] : view<3xf32> -> f32
   %sin = scalar.sinf<afn> %angle : f32
   %cos = scalar.cosf<afn> %angle : f32
   %even_cos = scalar.mulf %even, %cos : f32
@@ -112,7 +111,6 @@ func.def @radian_observations(%even_entropy: i64, %odd_entropy: i64, %angle_entr
   %odd_cos = scalar.mulf %odd, %cos : f32
   %rotated_odd = scalar.addf %even_sin, %odd_cos : f32
   %results = vector.from_elements %sin, %cos, %rotated_even, %rotated_odd : vector<4xf32>
-  %origin = index.constant 0 : offset
   %result_view = buffer.view %output[%origin] : buffer -> view<4xf32>
   vector.store %results, %result_view[0] : vector<4xf32>, view<4xf32>
   func.return
@@ -195,23 +193,19 @@ check.scenario @radian_approximate_values {
     }
   }
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %even = check.literal value(1073741824) : i64
-    %odd = check.literal value(1077936128) : i64
-    %angle = check.literal value(1065353216) : i64
+    %input = check.generate.iota offset(1.0) step(1.0) : tensor<3xf32>
     %output = check.generate.fill value(0.0) : tensor<4xf32>
-    check.compare<@radian_observations>(%even, %odd, %angle, %output) : (i64, i64, i64, tensor<4xf32>) -> () {
+    check.compare<@radian_observations>(%input, %output) : (tensor<3xf32>, tensor<4xf32>) -> () {
       check.expect.approximate actual(%output) expected(%output) atol(9.9999999999999995e-07) rtol(1.0000000000000001e-05) nan(same) : tensor<4xf32>, tensor<4xf32>
     }
   }
   check.trial[256](%trial: index, %entropy: check.entropy) {
-    %even_source = check.entropy.fork %entropy name("even") : check.entropy
-    %odd_source = check.entropy.fork %entropy name("odd") : check.entropy
-    %angle_source = check.entropy.fork %entropy name("angle") : check.entropy
-    %even = check.entropy.read %even_source[%trial] : check.entropy -> i64
-    %odd = check.entropy.read %odd_source[%trial] : check.entropy -> i64
-    %angle = check.entropy.read %angle_source[%trial] : check.entropy -> i64
+    // Compare native approximations over a full rotation. Large angles can
+    // lose phase on targets that convert radians to turns in binary32.
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-3.1415926535897931 to 3.1415926535897931) : tensor<3xf32>
     %output = check.generate.fill value(0.0) : tensor<4xf32>
-    check.compare<@radian_observations>(%even, %odd, %angle, %output) : (i64, i64, i64, tensor<4xf32>) -> () {
+    check.compare<@radian_observations>(%input, %output) : (tensor<3xf32>, tensor<4xf32>) -> () {
       check.expect.approximate actual(%output) expected(%output) atol(9.9999999999999995e-07) rtol(1.0000000000000001e-05) nan(same) : tensor<4xf32>, tensor<4xf32>
     }
   }

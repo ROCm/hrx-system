@@ -32,9 +32,9 @@ iree_status_t loom_math_approximate_f32_build(
     loom_math_evaluation_t* evaluation, loom_math_approximate_f32_op_t op,
     loom_math_evaluation_value_t* out_value);
 
-// Evaluates binary32 periodic sine and cosine in integer lanes of the source
-// shape.
-iree_status_t loom_math_build_fixed_turns(
+// Evaluates binary32 sine and cosine in radians, turns, or half-turns using
+// integer lanes of the source shape.
+iree_status_t loom_math_build_fixed_trigonometry(
     loom_target_math_op_t math_op, loom_math_evaluation_t* evaluation,
     loom_math_evaluation_value_t* out_value);
 

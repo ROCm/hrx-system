@@ -61,7 +61,35 @@ TEST(MathPolicyTest, TrigonometryFamily) {
           loom_target_math_policy_query(policy, &query, &decision);
           const bool radians = operation == LOOM_TARGET_MATH_OP_SINF ||
                                operation == LOOM_TARGET_MATH_OP_COSF;
-          if (radians && (!approximate || element == LOOM_SCALAR_TYPE_F64)) {
+          if (radians && !approximate && element != LOOM_SCALAR_TYPE_F64) {
+            for (uint64_t features :
+                 {UINT64_C(0),
+                  static_cast<uint64_t>(LOOM_SPIRV_FEATURE_INT64)}) {
+              SCOPED_TRACE(features);
+              const loom_target_config_t word_config = {
+                  .contract_feature_bits = features,
+              };
+              const loom_target_bundle_t word_bundle = {.config = &word_config};
+              auto word_query = query;
+              word_query.target_bundle = &word_bundle;
+              loom_target_math_policy_decision_t word_decision = {};
+              loom_target_math_policy_query(policy, &word_query,
+                                            &word_decision);
+              if (features) {
+                EXPECT_EQ(word_decision.recipe,
+                          LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32);
+              } else {
+                EXPECT_EQ(word_decision.action,
+                          LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
+                const auto key = loom_target_math_policy_constraint_key(
+                    policy, word_decision.constraint);
+                EXPECT_EQ(std::string_view(key.data, key.size),
+                          "math.radians.requires_int64");
+              }
+            }
+            continue;
+          }
+          if (radians && element == LOOM_SCALAR_TYPE_F64) {
             EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
             continue;
           }

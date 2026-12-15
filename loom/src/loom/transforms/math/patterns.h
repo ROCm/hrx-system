@@ -11,6 +11,7 @@
 
 #include "iree/base/api.h"
 #include "loom/ops/power.h"
+#include "loom/ops/vector/fragment.h"
 #include "loom/pass/types.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/target/math_policy.h"
@@ -28,6 +29,8 @@ typedef struct loom_math_legalize_recipe_context_t {
   loom_target_math_query_t query;
   // Target-policy decision that selected this recipe.
   loom_target_math_policy_decision_t decision;
+  // Borrowed source matrix coordinates, or NULL for scalar and vector lanes.
+  const loom_vector_fragment_fact_t* matrix;
   // Reduced constant exponent selected for the fixed-power recipe.
   loom_power_degree_t power_degree;
 } loom_math_legalize_recipe_context_t;

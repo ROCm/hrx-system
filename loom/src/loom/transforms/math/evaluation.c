@@ -404,9 +404,26 @@ void loom_math_evaluation_initialize_scalar_function(
   out_evaluation->scalar_arithmetic = arithmetic;
 }
 
+const loom_vector_fragment_fact_t* loom_math_evaluation_query_matrix(
+    const loom_rewriter_t* rewriter, loom_target_math_lane_domain_t lane_domain,
+    const loom_op_t* op, loom_vector_fragment_fact_t* storage) {
+  if (lane_domain != LOOM_TARGET_MATH_LANE_DOMAIN_VECTOR ||
+      !rewriter->fact_table) {
+    return NULL;
+  }
+  const loom_value_facts_t facts =
+      loom_rewriter_value_facts(rewriter, loom_op_const_operands(op)[0]);
+  return loom_vector_fragment_fact_query_value_facts(
+             &rewriter->fact_table->context, facts, storage) &&
+                 loom_vector_fragment_fact_has_matrix_shape(*storage)
+             ? storage
+             : NULL;
+}
+
 iree_status_t loom_math_evaluation_initialize(
     const loom_module_t* module, const loom_target_math_query_t* query,
-    const loom_target_math_policy_decision_t* decision, const loom_op_t* op,
+    const loom_target_math_policy_decision_t* decision,
+    const loom_vector_fragment_fact_t* matrix, const loom_op_t* op,
     loom_rewriter_t* rewriter, loom_math_evaluation_t* out_evaluation) {
   IREE_ASSERT(op->operand_count >= 1 && op->result_count == 1);
   const loom_value_id_t* operands = loom_op_const_operands(op);
@@ -421,30 +438,23 @@ iree_status_t loom_math_evaluation_initialize(
   // Other vector recipes preserve the source matrix coordinates even when
   // their arithmetic widens the component type. Constants must name that same
   // logical matrix; an ordinary splat alone only describes a thread's payload.
-  if (query->lane_domain == LOOM_TARGET_MATH_LANE_DOMAIN_VECTOR &&
+  if (matrix &&
       decision->evaluation.kind !=
-          LOOM_TARGET_MATH_EVALUATION_GROUPED_PRODUCT) {
-    loom_vector_fragment_fact_t fragment;
-    if (loom_vector_fragment_fact_query_value_facts(
-            &rewriter->fact_table->context,
-            loom_rewriter_value_facts(rewriter, operands[0]), &fragment) &&
-        loom_vector_fragment_fact_has_matrix_shape(fragment) &&
-        (fragment.role_flags == LOOM_VECTOR_FRAGMENT_ROLE_FLAG_LHS ||
-         fragment.role_flags == LOOM_VECTOR_FRAGMENT_ROLE_FLAG_RHS ||
-         loom_vector_fragment_fact_is_accumulator_like(fragment))) {
-      out_evaluation->matrix.blocks =
-          loom_vector_fragment_fact_block_value(fragment);
-      out_evaluation->matrix.rows =
-          loom_vector_fragment_fact_row_value(fragment);
-      out_evaluation->matrix.columns =
-          loom_vector_fragment_fact_column_value(fragment);
-      out_evaluation->matrix.role =
-          fragment.role_flags == LOOM_VECTOR_FRAGMENT_ROLE_FLAG_LHS
-              ? LOOM_VECTOR_ROLE_LHS
-          : fragment.role_flags == LOOM_VECTOR_FRAGMENT_ROLE_FLAG_RHS
-              ? LOOM_VECTOR_ROLE_RHS
-              : LOOM_VECTOR_ROLE_INIT;
-    }
+          LOOM_TARGET_MATH_EVALUATION_GROUPED_PRODUCT &&
+      (matrix->role_flags == LOOM_VECTOR_FRAGMENT_ROLE_FLAG_LHS ||
+       matrix->role_flags == LOOM_VECTOR_FRAGMENT_ROLE_FLAG_RHS ||
+       loom_vector_fragment_fact_is_accumulator_like(*matrix))) {
+    out_evaluation->matrix.blocks =
+        loom_vector_fragment_fact_block_value(*matrix);
+    out_evaluation->matrix.rows = loom_vector_fragment_fact_row_value(*matrix);
+    out_evaluation->matrix.columns =
+        loom_vector_fragment_fact_column_value(*matrix);
+    out_evaluation->matrix.role =
+        matrix->role_flags == LOOM_VECTOR_FRAGMENT_ROLE_FLAG_LHS
+            ? LOOM_VECTOR_ROLE_LHS
+        : matrix->role_flags == LOOM_VECTOR_FRAGMENT_ROLE_FLAG_RHS
+            ? LOOM_VECTOR_ROLE_RHS
+            : LOOM_VECTOR_ROLE_INIT;
   }
 
   switch (decision->evaluation.kind) {

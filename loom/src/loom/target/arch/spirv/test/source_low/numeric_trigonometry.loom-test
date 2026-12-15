@@ -427,15 +427,6 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @widened_radians
 // ====
 // RUN: emit spirv-low target=spirv:vulkan1.3+bda+extended-types
 
-func.def @strict_sine(%value: f32) -> (f32) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.sinf", phase_name="legalize-math", policy_name="spirv-math", math_op="sinf", lane_domain="scalar", element_type="f32", constraint_key="math.transcendental.afn"}
-  %result = scalar.sinf %value : f32
-  func.return %result : f32
-}
-
-// ====
-// RUN: emit spirv-low target=spirv:vulkan1.3+bda+extended-types
-
 func.def @binary64_cosine(%value: f64) -> (f64) {
   // ERROR@+1: LOWERING/036 {op_name="scalar.cosf", phase_name="legalize-math", policy_name="spirv-math", math_op="cosf", lane_domain="scalar", element_type="f64", constraint_key="math.trigonometric.f16_f32"}
   %result = scalar.cosf<afn> %value : f64
