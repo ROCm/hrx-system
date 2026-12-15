@@ -118,7 +118,11 @@ an error report. Linux's generic kernel HDP path also uses a remapped register,
 but writes 0 and performs an NBIO memory-size read when available; NBIO 7.9's
 callback reads `RCC_DEV0_EPF0_RCC_CONFIG_MEMSIZE`. Those are distinct sequences,
 not evidence that arbitrary raw-register variants are interchangeable.
-[Kernel flush][linux-flush] [Readback callback][linux-readback]
+Linux documents failures on some platforms when reading the remapped
+address. The [host aperture sequence](../gpu/host-aperture.md#linux-hdp-register-access)
+explains why Linux uses a separate posting read and which IP and
+virtualization modes change the operation.
+[Kernel flush][linux-flush] · [Readback callback][linux-readback]
 
 HDP and shader caches remain separate parts of the memory path. Linux's
 host-aperture handling and the shader/DMA recipes distinguish HDP maintenance

@@ -56,6 +56,7 @@ provide exact search terms within the tree.
 | Interpret SVM prefetch completion and reuse its resources | [Page residency and native results](gpu/recipes/host-device.md#prefetch-completion-and-page-residency), [accepted work and signal reuse](gpu/recipes/host-device.md#accepted-work-and-signal-reuse). |
 | Make a producer's writes visible to its consumer | [GPU cache controls](gpu/pm4/cache.md), [CPU/GPU handoffs](gpu/recipes/host-device.md), [all six CPU/GPU/NPU directions](interop/README.md). |
 | Retain repeatedly used GPU data in cache | [Temporal hints, persisting-size requests, native admission and HIP access windows](gpu/cache-residency.md). |
+| Publish CPU writes to mapped VRAM | [Host data path (HDP), posting reads and the first GPU fetch](gpu/host-aperture.md). |
 | Consume inbound RDMA writes | [Host visibility, `hipDeviceFlushGPUDirectRDMAWrites`, HDP mapping and independent GPU acquisition](interop/rdma.md). |
 | Copy or fill memory and wait for completion | [SDMA packet index](gpu/sdma/README.md), [PM4 `DMA_DATA`](gpu/pm4/dma.md), [SDMA upload → AQL dispatch → SDMA download](gpu/recipes/README.md#sdma-upload-aql-dispatch-and-sdma-download). |
 | Decode images/video into model input or encode generated frames | [Media engines and compute handoff](gpu/media.md), [JPEG packets](gpu/media/jpeg.md), [video decode](gpu/media/video-decode.md), [video encode](gpu/media/video-encode.md), and [Windows media](gpu/media/windows.md). |

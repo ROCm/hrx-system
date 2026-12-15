@@ -236,13 +236,31 @@ Linux's route selection distinguishes these cases:
 
 [Native route selection][linux-route]
 
-The code's strict `GC > 9.0.0` APU predicate is more specific than its adjacent
-“gfx9 onwards” comment. KFD can also accept devices without the route when the
-selected firmware acknowledges that absence: its GFX11 RS64 predicate uses
-MEC firmware version at least 509, while F32 retains the route requirement.
-Successful device/queue availability therefore does not prove host-atomic
-reach, and a route flag is not a per-operation support table.
-[Firmware predicate][linux-firmware] [KFD route check][linux-admission]
+KFD also decides whether the device can run **without** that atomic route.
+When the route is absent and `needs_pci_atomics` is set, the threshold
+`no_atomic_fw_version` must be nonzero and the MEC firmware version must
+reach it. The cited driver uses the following physical GC predicates in its
+SoC15-and-later branch. [Firmware thresholds][linux-firmware] ·
+[KFD admission][linux-admission]
+
+| Native GC or firmware mode | Minimum MEC version for admission without the route |
+| --- | ---: |
+| GC 9 | This branch leaves the route requirement unset |
+| GC 10.1.1 up to, but excluding, 10.3.0 | 145 |
+| GC 10.3.6 | 14 |
+| GC 10.3.7 | 3 |
+| Other GC 10 from 10.3.0 | 92 |
+| GC 11 with RS64 firmware | 509 |
+| GC 11 with F32 firmware | Route required |
+| GC 12 | 2090 |
+
+A queue can poll a word with `WAIT_REG_MEM` and report completion with a
+store. Neither operation requests an atomic read-modify-write. A shader
+that exchanges or adds to a word shared with the CPU still needs a supported
+operation, width, scope and route for that allocation. Device admission
+alone cannot establish those properties.
+[Wait](wait.md) · [Completion stores](release.md) ·
+[Host writes through the GPU aperture](../host-aperture.md)
 
 ### GFX11 APU exchange composition
 
@@ -459,7 +477,7 @@ header enumeration alone supplies no portable arithmetic recipe.
 [rocr-carrier]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_aql_queue.cpp#L1613-L1646
 [rocr-publication]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_aql_queue.cpp#L1729-L1759
 [linux-route]: https://github.com/torvalds/linux/blob/50d05c7c76c96b90462f24debacca971d2e86713/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c#L4006-L4028
-[linux-firmware]: https://github.com/torvalds/linux/blob/50d05c7c76c96b90462f24debacca971d2e86713/drivers/gpu/drm/amd/amdkfd/kfd_device.c#L227-L237
+[linux-firmware]: https://github.com/torvalds/linux/blob/50d05c7c76c96b90462f24debacca971d2e86713/drivers/gpu/drm/amd/amdkfd/kfd_device.c#L204-L240
 [linux-admission]: https://github.com/torvalds/linux/blob/50d05c7c76c96b90462f24debacca971d2e86713/drivers/gpu/drm/amd/amdkfd/kfd_device.c#L772-L786
 [amd-memory]: https://github.com/ROCm/legacy-rocm-build/blob/85a16825737e43a14ff431754b359380e78062a7/docs/reference/gpu-atomics-operation.rst#L157-L171
 [amd-context]: https://github.com/ROCm/legacy-rocm-build/blob/85a16825737e43a14ff431754b359380e78062a7/docs/conf.py#L206-L210

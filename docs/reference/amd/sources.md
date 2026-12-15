@@ -11,6 +11,8 @@ specific definition, builder, caller, or resource owner that supports a claim.
 | [Mesa][mesa] | `0ba4b08edc65075e9346d20d5310261939aaaf48` | RADV/radeonsi command composition, memory policy, synchronization, MEC predicate normalization and guarded command extents, native submission, JPEG packets, VCN decode messages and encode tasks, reference/scratch ownership, firmware-gated events, capability reconciliation, and the D3D12 encoder caller. |
 | [Mesa counter, barrier and shader policy][mesa-counter-barriers] | `44cc4ca677a4752a10c14194289bde5a6468675e` | GFX12 performance-query admission, event selection and SQG sample ordering; consumer-stage selection for graphics PWS waits; compiler-selected MEM_ORDERED mode, linked-program requirements and per-SA compute affinity. |
 | [ROCm systems][rocm] | `8d57824901ffa7d961c00a37d055a108723b93ca` | ROCr queue/signal/copy protocols, HIP/CLR consumers, native queue construction, and profiling. |
+| [ROCm 7.2 kernel arguments][clr72-kernargs] | `fc0010cf6a5a972d42b276df946510f30343d493` | Device argument selection, optional HDP workaround and final-byte readback. |
+| [CLR argument publication][clr-kernargs] | `a6ba9949a5403be8ca1c48b0314fbc8f5af9774d` | Device arguments, transport predicates and ordering through the local AQL packet header. |
 | [ROCm media and memory interop][rocm-media] | `b679bae80581b21a864a858fb0c85c3fb991991a` | rocJPEG parser admission, surface export, cached HIP imports, and completion/copy/conversion; rocDecode sequence/decode/display callbacks, Linux plane mapping, and Windows tiled-to-linear staging and synchronization. |
 | [AMD Advanced Media Framework][amf] | `57ee0cfb0e1a08d9041f77435653794c1b012be0` | Decoder/encoder component lifecycle, retained-surface policy, asynchronous input/output and drain, native D3D resource wrapping, and D3D12 resource-state/fence metadata. |
 | [DirectX video interfaces][directx-video] | `461ef5138bd30922b44fbad77c4e47662812d2d5` | Video/JPEG profile GUIDs, configuration/resource queries, decode references and heaps, encode controls and feedback resolution, processing/motion-estimation resources, and shared resource/fence declarations; distinct from an AMD native packet ABI. |
@@ -26,6 +28,8 @@ specific definition, builder, caller, or resource owner that supports a claim.
 | [ROCm copy, cache and visibility policy][rocm-runtime-policy] | `105dd4ff35798f95646353bc08f6c885416ae17e` | HIP admission of device-to-device swap and indirect copies, operand-based executor selection, batch counts and descriptor-control propagation, CLR's indirect-copy ISA predicate, inbound RDMA visibility and the HDP mapping owner, SVM dependency publication, asynchronous results and accepted-work ownership, SYSTEM-scoped batch-memory dispatch, persisting-cache requests and HIP access-window admission. |
 | [ROCm compiler and device libraries][rocm-device-libs] | `8cd9ac8c8f12ab07e92229ea9d690b49e866b8ec` | OCKL hidden grid state, GWS versus atomic barrier selection, split arrival/wait, workgroup/agent/system fence composition, stream-memory polling and masked predicates, OpenCL child handles and device scheduler, and target-selected shader-cycle versus steady-time reads. |
 | [Linux][linux] | `50d05c7c76c96b90462f24debacca971d2e86713` | Native UAPI, queue descriptors, memory mappings, engine emitters, and driver resource lifetimes; JPEG user-IB validation, VCN session/instance routing, media power ownership, and kernel-scheduled versus user-queue dependencies. |
+| [Linux 6.15][linux615] | `0ff41df1cb268fc69e703a08a57ee14ae967d0ca` | Revision-dependent KFD names for GC 9.4.3. |
+| [Linux HDP and clock access][linux-hdp] | `741be8d29b7ed4f9410ff8e70589e93b816f150a` | SoC selection, HDP register remapping and HDP 8.0.1 dispatch, SMUIO clock readers, and PCI error recovery. |
 | [Linux profiling resume correction][linux-profile-resume] | `f931c54b241ce2f36bfc34955aec43a188276b8d` | Restoring native stable-pstate controls after runtime power transitions while the software profile level remains selected. |
 | [Linux memory transports][linux-memory-transports] | `fe2ec83746e501645709761605c2464a44fd2929` | Exporter runtime PM references and their relation to P2P eligibility and memory placement; KFD's noncached HDP remap, native availability and host flush sequence; SVM prefetch placement, partial migration and native completion; VM ioctl and cache-topology counterparts to runtime size requests. |
 | [ROCm AMDGPU native driver][rocm-amdgpu] | `820212794d184710298efcecce42c0215bfc9c6a` | Render-node VM ioctl, cache-topology publication, GC12.1 PTE coherence and bus-atomic policy, MES V12.1 partition-level scheduler coordination, native SPM buffer rotation, PC-sampling source control, and firmware dispatch-log streams. Compared with [the `releases/therock-7.14` revision][rocm-amdgpu-therock] `5081d704e60e807e9541c355c53df57d88ea8cde` for persisting-cache admission and GC12.1 remote MTYPE overrides. |
@@ -36,6 +40,7 @@ specific definition, builder, caller, or resource owner that supports a claim.
 | [Triton CDNA5 transfer lowering][triton-cdna5] | `8262c9a91a1d6828ad4f36437fa0046daa67720d` | Asynchronous and tensor transfer counts, descriptor notification, LDS split barriers and a workgroup producer/consumer reuse protocol. |
 | [Composable Kernel tensor descriptors][ck-tdm] | `b51e8921db0e11a0a727032d7adcad94aabd8bdd` | Raw padding fields, iteration representation and gather-index packing. |
 | [aiter Opus tensor descriptors][aiter-tdm] | `42c7e4a817e62bdb2052664c0aa8e6d78b176755` | Gather-mode encoding, index packing and element-based padding configuration with an explicit caller. |
+| [rocWMMA GPU architectures][rocwmma-targets] | `3f5c34a183f9eea709881ed63a5f953c128af55e` | Wave32 CDNA classification of gfx1250 and gfx1251. |
 | [ROCm target identities][therock-targets] | `1cc8ec570e9f5c720de9ce52dc485228c2df0274` | CDNA5 product-to-compiler-target mapping, kept separate from native GC and SDMA IP. |
 | [AMD atomic-operation tables][legacy-rocm] | `85a16825737e43a14ff431754b359380e78062a7` | Architecture-specific atomic operation tables and their separate PCIe-route interpretations. |
 | [Windows DDI][windows-ddi] | `7515063cea4c9e98db6a92986c5b4ddb0463fd16` | Native submission, monitored fences, mapping, residency, and destruction contracts. |
@@ -138,6 +143,10 @@ executes. The corresponding chapter identifies those boundaries.
 [rocm-native]: https://github.com/ROCm/rocm-systems/tree/f9ba16bbe70e365b2f59b268e847bef19ad9db6e
 [rocm-runtime-policy]: https://github.com/ROCm/rocm-systems/tree/105dd4ff35798f95646353bc08f6c885416ae17e
 [rocm-device-libs]: https://github.com/ROCm/llvm-project/tree/8cd9ac8c8f12ab07e92229ea9d690b49e866b8ec
+[linux615]: https://github.com/torvalds/linux/tree/0ff41df1cb268fc69e703a08a57ee14ae967d0ca
+[linux-hdp]: https://github.com/torvalds/linux/tree/741be8d29b7ed4f9410ff8e70589e93b816f150a
+[clr72-kernargs]: https://github.com/ROCm/rocm-systems/tree/fc0010cf6a5a972d42b276df946510f30343d493
+[clr-kernargs]: https://github.com/ROCm/rocm-systems/tree/a6ba9949a5403be8ca1c48b0314fbc8f5af9774d
 [linux]: https://github.com/torvalds/linux/tree/50d05c7c76c96b90462f24debacca971d2e86713
 [linux-profile-resume]: https://github.com/torvalds/linux/commit/f931c54b241ce2f36bfc34955aec43a188276b8d
 [linux-memory-transports]: https://github.com/torvalds/linux/tree/fe2ec83746e501645709761605c2464a44fd2929
@@ -150,6 +159,7 @@ executes. The corresponding chapter identifies those boundaries.
 [triton-cdna5]: https://github.com/triton-lang/triton/tree/8262c9a91a1d6828ad4f36437fa0046daa67720d
 [ck-tdm]: https://github.com/ROCm/composable_kernel/tree/b51e8921db0e11a0a727032d7adcad94aabd8bdd
 [aiter-tdm]: https://github.com/ROCm/aiter/tree/42c7e4a817e62bdb2052664c0aa8e6d78b176755
+[rocwmma-targets]: https://github.com/ROCm/rocm-libraries/blob/3f5c34a183f9eea709881ed63a5f953c128af55e/projects/rocwmma/docs/api-reference/api-reference-guide.rst#L22-L32
 [therock-targets]: https://github.com/ROCm/TheRock/tree/1cc8ec570e9f5c720de9ce52dc485228c2df0274
 [legacy-rocm]: https://github.com/ROCm/legacy-rocm-build/tree/85a16825737e43a14ff431754b359380e78062a7
 [windows-ddi]: https://github.com/MicrosoftDocs/windows-driver-docs-ddi/tree/7515063cea4c9e98db6a92986c5b4ddb0463fd16
