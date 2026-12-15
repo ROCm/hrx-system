@@ -548,9 +548,9 @@ typedef struct iree_hal_profile_command_operation_record_t {
   // Profile-local executable function ordinal, or UINT32_MAX when not
   // applicable.
   uint32_t function_ordinal;
-  // Number of binding slots used by the operation, or 0 when not applicable.
+  // Number of argument bindings, excluding the grid. Zero for other operations.
   uint32_t binding_count;
-  // Static workgroup counts for dispatch operations, or zero when dynamic.
+  // Inline workgroup counts, or zero for a buffer-backed grid.
   uint32_t workgroup_count[3];
   // Workgroup sizes for dispatch operations, or zero when not applicable.
   uint32_t workgroup_size[3];

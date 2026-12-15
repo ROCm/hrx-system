@@ -6,6 +6,7 @@
 
 #include <array>
 
+#include "iree/hal/cts/util/profile_test_util.h"
 #include "iree/hal/cts/util/test_base.h"
 #include "iree/hal/slab_pool.h"
 
@@ -200,6 +201,69 @@ TEST_P(TaskBufferAccessTest, DirectionalStorageBindings) {
                                                 IREE_ASYNC_WAIT_FLAG_NONE));
     EXPECT_THAT(values[2],
                 ::testing::ElementsAre(100.0f, 400.0f, 900.0f, 1600.0f));
+  }
+}
+
+TEST_P(TaskBufferAccessTest, CommandProfileIncludesGridBinding) {
+  const iree_hal_dispatch_indirect_parameters_t counts = {{1, 1, 1}};
+  const float values[16] = {1, 2, 3, 4, 5, 6, 7, 8};
+  Ref<iree_hal_buffer_t> grid;
+  Ref<iree_hal_buffer_t> data;
+  IREE_ASSERT_OK(
+      CreateDeviceBufferWithData(&counts, sizeof(counts), grid.out()));
+  IREE_ASSERT_OK(
+      CreateDeviceBufferWithData(values, sizeof(values), data.out()));
+
+  Ref<iree_hal_command_buffer_t> commands;
+  IREE_ASSERT_OK(
+      CreateCommandBuffer(IREE_HAL_COMMAND_BUFFER_MODE_RETAIN_PROFILE_METADATA,
+                          IREE_HAL_COMMAND_CATEGORY_DISPATCH,
+                          /*binding_capacity=*/2, commands.out()));
+  IREE_ASSERT_OK(iree_hal_command_buffer_begin(commands));
+  // The grid is the only table reference in the first launch and the only
+  // fixed reference in the second. The two products occupy disjoint rows.
+  for (bool bind_grid : {true, false}) {
+    auto config = iree_hal_make_static_dispatch_config(1, 1, 1);
+    config.workgroup_count_ref =
+        bind_grid ? iree_hal_make_indirect_buffer_ref(0, 0, sizeof(counts))
+                  : iree_hal_make_buffer_ref(grid, 0, sizeof(counts));
+    auto row = [&](uint32_t index) {
+      constexpr iree_device_size_t kRowBytes = 4 * sizeof(float);
+      return bind_grid
+                 ? iree_hal_make_buffer_ref(data, index * kRowBytes, kRowBytes)
+                 : iree_hal_make_indirect_buffer_ref(1, index * kRowBytes,
+                                                     kRowBytes);
+    };
+    const iree_hal_buffer_ref_t refs[] = {row(0), row(1),
+                                          row(bind_grid ? 2 : 3)};
+    IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
+        commands, executable_, iree_hal_executable_function_from_index(0),
+        config, iree_const_byte_span_empty(), {IREE_ARRAYSIZE(refs), refs},
+        IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS));
+  }
+  IREE_ASSERT_OK(iree_hal_command_buffer_end(commands));
+
+  TestProfileSink sink = {};
+  TestProfileSinkInitialize(&sink);
+  DeviceProfilingScope profiling(device_);
+  IREE_ASSERT_OK(
+      profiling.Begin(IREE_HAL_DEVICE_PROFILING_DATA_EXECUTABLE_METADATA,
+                      TestProfileSinkAsBase(&sink)));
+  iree_hal_buffer_binding_t entries[] = {{grid, 0, sizeof(counts)},
+                                         {data, 0, sizeof(values)}};
+  IREE_ASSERT_OK(SubmitCommandBufferAndWait(commands, {2, entries}));
+  IREE_ASSERT_OK(profiling.End());
+  EXPECT_THAT(ReadBufferData<float>(data),
+              ::testing::ElementsAre(1, 2, 3, 4, 5, 6, 7, 8, 5, 12, 21, 32, 5,
+                                     12, 21, 32));
+  ASSERT_EQ(2u, sink.command_operations.size());
+  for (const auto& operation : sink.command_operations) {
+    EXPECT_EQ(IREE_HAL_PROFILE_COMMAND_OPERATION_FLAG_INDIRECT_PARAMETERS |
+                  IREE_HAL_PROFILE_COMMAND_OPERATION_FLAG_STATIC_BINDINGS |
+                  IREE_HAL_PROFILE_COMMAND_OPERATION_FLAG_DYNAMIC_BINDINGS,
+              operation.flags);
+    EXPECT_EQ(3u, operation.binding_count);
+    EXPECT_THAT(operation.workgroup_count, ::testing::ElementsAre(0, 0, 0));
   }
 }
 

@@ -346,7 +346,9 @@ static void iree_hal_block_command_buffer_profile_append_dispatch(
   dispatch->profile.command_index = record->command_index;
   if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     record->flags |=
-        IREE_HAL_PROFILE_COMMAND_OPERATION_FLAG_INDIRECT_PARAMETERS;
+        IREE_HAL_PROFILE_COMMAND_OPERATION_FLAG_INDIRECT_PARAMETERS |
+        iree_hal_block_command_buffer_profile_binding_flags(
+            1, &config.workgroup_count_ref);
   } else {
     memcpy(record->workgroup_count, config.workgroup_count,
            sizeof(record->workgroup_count));
