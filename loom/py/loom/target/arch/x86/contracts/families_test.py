@@ -695,6 +695,46 @@ def test_scalar_compare_branches_cover_native_carrier_matrix() -> None:
     assert len(rules) == len(actual_cells)
 
 
+def test_scalar_integer_bounds_tie_the_constant_in_both_orders() -> None:
+    for operation, predicate in (
+        (scalar_arithmetic.scalar_minsi, "slt"),
+        (scalar_arithmetic.scalar_maxsi, "sgt"),
+        (scalar_arithmetic.scalar_minui, "ult"),
+        (scalar_arithmetic.scalar_maxui, "ugt"),
+    ):
+        for width in (8, 16, 32, 64):
+            bits = min(width, 32)
+            for bound, value in (("lhs", "rhs"), ("rhs", "lhs")):
+                (rule,) = (
+                    case
+                    for case in X86_SCALAR_CONTRACT_FRAGMENT.cases
+                    if isinstance(case, DescriptorRule)
+                    and case.source_op is operation
+                    and _value_type_guard(case, "result") == Scalar(f"i{width}")
+                    and Guard.value_exact_i64(bound) in case.guards
+                )
+                assert (
+                    Guard.value_i64_range(
+                        bound, -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+                    )
+                    in rule.guards
+                )
+                (emit,) = rule.emit
+                assert isinstance(emit, EmitDescriptorOp)
+                assert emit.descriptor.key == (
+                    f"x86.scalar.cmp.select.imm.gpr{width}.gpr{max(width, 32)}"
+                )
+                assert emit.operands == {
+                    "lhs": ValueRef.operand(value),
+                    "true_value": ValueRef.operand(value),
+                    "false_value": ValueRef.operand(bound),
+                }
+                assert emit.immediates == {
+                    f"imm{bits}": ValueProject.exact_i64(bound),
+                    "predicate": dict(X86_INTEGER_CONDITION_CODES)[predicate],
+                }
+
+
 def test_scalar_compare_select_rules_cover_native_carrier_matrix() -> None:
     gpr32_result_types = Scalar(
         ("i1", "i8", "i16", "i32", "f8E4M3", "f8E5M2", "f16", "bf16")

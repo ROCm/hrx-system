@@ -46,6 +46,54 @@ low.func.def target<x86.scalar.core> abi(object_function) @integer_extrema_i64(%
 
 // ====
 
+// A shared bound can initialize all four tied destinations.
+func.def @byte_limits(%input: i8) -> (i8, i8, i8, i8) {
+  %bound = scalar.constant 64 : i8
+  %low = scalar.minsi %bound, %input : i8
+  %high = scalar.maxsi %input, %bound : i8
+  %unsigned_low = scalar.minui %input, %bound : i8
+  %unsigned_high = scalar.maxui %bound, %input : i8
+  func.return %low, %high, %unsigned_low, %unsigned_high : i8, i8, i8, i8
+}
+
+// ----
+low.func.def target<x86.scalar.core> abi(object_function) abi_layout({signature = (i8) -> (i8, i8, i8, i8)}) @byte_limits(%input: reg<x86.gpr32>) -> (reg<x86.gpr32>, reg<x86.gpr32>, reg<x86.gpr32>, reg<x86.gpr32>) asm {
+  %bound = mov.imm32 64
+  %16 = copy %bound : reg<x86.gpr32> -> reg<x86.gpr32>
+  %low = cmp.select.imm.gpr8.gpr32 %input, %input, %16, 64, "slt"
+  %18 = copy %bound : reg<x86.gpr32> -> reg<x86.gpr32>
+  %high = cmp.select.imm.gpr8.gpr32 %input, %input, %18, 64, "sgt"
+  %20 = copy %bound : reg<x86.gpr32> -> reg<x86.gpr32>
+  %unsigned_low = cmp.select.imm.gpr8.gpr32 %input, %input, %20, 64, "ult"
+  %22 = copy %bound : reg<x86.gpr32> -> reg<x86.gpr32>
+  %unsigned_high = cmp.select.imm.gpr8.gpr32 %input, %input, %22, 64, "ugt"
+  return %low, %high, %unsigned_low, %unsigned_high
+}
+
+// ====
+
+// CMP sign-extends its 32-bit immediate for a 64-bit comparison.
+func.def @wide_limits(%input: i64) -> (i64, i64) {
+  %edge = scalar.constant -2147483648 : i64
+  %outside = scalar.constant 2147483648 : i64
+  %low = scalar.minsi %edge, %input : i64
+  %high = scalar.maxui %outside, %input : i64
+  func.return %low, %high : i64, i64
+}
+
+// ----
+low.func.def target<x86.scalar.core> abi(object_function) @wide_limits(%input: reg<x86.gpr64>) -> (reg<x86.gpr64>, reg<x86.gpr64>) asm {
+  %edge = mov.imm64 -2147483648
+  %outside = mov.imm64 2147483648
+  %15 = copy %edge : reg<x86.gpr64> -> reg<x86.gpr64>
+  %low = cmp.select.imm.gpr64.gpr64 %input, %input, %15, -2147483648, "slt"
+  %17 = copy %input : reg<x86.gpr64> -> reg<x86.gpr64>
+  %high = cmp.select.gpr64.gpr64 %input, %outside, %outside, %17, "ult"
+  return %low, %high
+}
+
+// ====
+
 func.def @index_extrema(%lhs: index, %rhs: index) -> (index, index) {
   %minimum = index.min %lhs, %rhs : index
   %maximum = index.max %lhs, %rhs : index
