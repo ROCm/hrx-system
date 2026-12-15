@@ -632,3 +632,16 @@ iree_status_t loom_target_compile_report_record_low_emission_frame(
   loom_target_compile_report_low_dynamic_context_deinitialize(&dynamic_context);
   return status;
 }
+
+iree_status_t loom_target_compile_report_record_low_frame_result(
+    loom_target_compile_report_t* report,
+    const loom_low_emission_frame_t* frame, bool accepted) {
+  if (accepted) {
+    return loom_target_compile_report_record_low_emission_frame(report, frame);
+  }
+  if (frame->allocation.function_op) {
+    return loom_target_compile_report_record_low_allocation(report,
+                                                            &frame->allocation);
+  }
+  return iree_ok_status();
+}
