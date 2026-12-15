@@ -9,7 +9,6 @@
 #include "loom/analysis/read_motion.h"
 #include "loom/ir/module.h"
 #include "loom/ops/op_defs.h"
-#include "loom/rewrite/rewriter.h"
 
 //===----------------------------------------------------------------------===//
 // Statistics
@@ -49,8 +48,6 @@ typedef struct loom_sink_single_use_reads_context_t {
   loom_pass_t* pass;
   // Module being transformed.
   loom_module_t* module;
-  // Rewriter used for IR movement.
-  loom_rewriter_t* rewriter;
   // Typed statistics storage for this pass invocation.
   loom_sink_single_use_reads_statistics_t* statistics;
   // Pending regions with reads, initially backed by the caller's inline array.
@@ -187,15 +184,12 @@ static iree_status_t loom_sink_single_use_reads_process_block(
     }
     loom_op_t* producer = loom_sink_single_use_reads_select(
         context, op, barrier, &latest_group_start);
-    if (!producer || producer->next_op == op) {
-      continue;
-    }
     // Both positions precede the cursor. Its successor remains the next
     // unvisited operation and the single-use read cannot be selected again.
-    IREE_RETURN_IF_ERROR(
-        loom_rewriter_move_before(context->rewriter, producer, op));
-    ++context->statistics->read_ops_sunk;
-    loom_pass_mark_changed(context->pass);
+    if (producer && loom_block_move_before(producer, op)) {
+      ++context->statistics->read_ops_sunk;
+      loom_pass_mark_changed(context->pass);
+    }
   }
   return iree_ok_status();
 }
@@ -208,13 +202,10 @@ iree_status_t loom_sink_single_use_reads_run(loom_pass_t* pass,
     return iree_ok_status();
   }
 
-  loom_rewriter_t rewriter;
-  loom_rewriter_initialize(&rewriter, module, pass->arena);
   loom_region_t* regions[8] = {body};
   loom_sink_single_use_reads_context_t context = {
       .pass = pass,
       .module = module,
-      .rewriter = &rewriter,
       .statistics = loom_sink_single_use_reads_statistics(pass),
       .regions = regions,
       .region_count = 1,
@@ -232,7 +223,6 @@ iree_status_t loom_sink_single_use_reads_run(loom_pass_t* pass,
       }
     }
   }
-  loom_rewriter_deinitialize(&rewriter);
   if (iree_status_is_ok(status)) {
     // Moving a load within its block and read-only interval preserves its
     // memory observation, SSA dependencies, and enclosing predicates.

@@ -101,6 +101,58 @@ TEST_F(ModuleBlockOrderTest, TracksResultOperationsAcrossRelinking) {
   EXPECT_EQ(middle->next_op, first);
 }
 
+TEST_F(ModuleBlockOrderTest, MoveWithinBlockPreservesMembership) {
+  loom_op_t* read = AppendOp(/*result_count=*/1);
+  read->traits = LOOM_TRAIT_READS_MEMORY;
+  loom_module_record_op_summaries(module_, read);
+  loom_op_t* middle = AppendOp();
+  loom_op_t* last = AppendOp(/*result_count=*/2);
+  EXPECT_TRUE(loom_block_move_before(read, last));
+  CheckOrder();
+  EXPECT_EQ(block_->first_op, middle);
+  EXPECT_EQ(read->next_op, last);
+  EXPECT_FALSE(loom_block_move_before(read, last));
+  EXPECT_FALSE(loom_block_move_before(read, read));
+
+  EXPECT_TRUE(loom_block_move_before(last, middle));
+  CheckOrder();
+  EXPECT_EQ(block_->first_op, last);
+  EXPECT_EQ(block_->last_op, read);
+  EXPECT_EQ(block_->parent_region->read_effect_count, 1u);
+  loom_block_unlink_op(module_, read);
+  EXPECT_EQ(block_->parent_region->read_effect_count, 0u);
+  CheckOrder();
+}
+
+TEST_F(ModuleBlockOrderTest, ForwardMovesRepairDenseDestinationsOnce) {
+  constexpr uint32_t kCount = 128;
+  loom_op_t* reads[kCount];
+  loom_op_t* users[kCount];
+  for (auto& read : reads) {
+    read = AppendOp(/*result_count=*/1);
+  }
+  for (auto& user : users) {
+    user = AppendOp();
+  }
+  // Pack the high end of the ordinal space. Repairing each individual gap
+  // backwards would repeatedly relabel the already visited prefix.
+  uint64_t ordinal = UINT64_MAX - block_->op_count;
+  loom_op_t* op = nullptr;
+  loom_block_for_each_op(block_, op) { op->block_ordinal = ordinal++; }
+
+  ASSERT_TRUE(loom_block_move_before(reads[0], users[0]));
+  for (uint32_t i = 1; i < kCount; ++i) {
+    const uint64_t previous = users[i - 1]->block_ordinal;
+    const uint64_t destination = users[i]->block_ordinal;
+    ASSERT_GT(destination - previous, 1u);
+    ASSERT_TRUE(loom_block_move_before(reads[i], users[i]));
+    EXPECT_EQ(users[i - 1]->block_ordinal, previous);
+    EXPECT_EQ(users[i]->block_ordinal, destination);
+    EXPECT_EQ(users[i]->prev_op, reads[i]);
+  }
+  CheckOrder();
+}
+
 TEST_F(ModuleBlockOrderTest, RepeatedAfterStableOpRetainsSparseCapacity) {
   constexpr uint32_t kInsertionCount = 4096;
   loom_op_t* anchor = AppendOp();

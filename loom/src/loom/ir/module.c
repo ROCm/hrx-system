@@ -4977,6 +4977,60 @@ static uint64_t loom_block_insert_ordinal(loom_block_t* block,
   return loom_block_repair_ordinal_gap(block, prev_op, next_op);
 }
 
+// A change of position within one block affects only the ordered list. The
+// callers that change membership also maintain counts and region summaries.
+static void loom_block_link_position(loom_block_t* block, loom_op_t* prev_op,
+                                     loom_op_t* next_op, loom_op_t* op) {
+  op->prev_op = prev_op;
+  op->next_op = next_op;
+  if (prev_op) {
+    prev_op->next_op = op;
+  } else {
+    block->first_op = op;
+  }
+  if (next_op) {
+    next_op->prev_op = op;
+  } else {
+    block->last_op = op;
+  }
+}
+
+static void loom_block_unlink_position(loom_block_t* block, loom_op_t* op) {
+  if (op->prev_op) {
+    op->prev_op->next_op = op->next_op;
+  } else if (block->first_op == op) {
+    block->first_op = op->next_op;
+  }
+  if (op->next_op) {
+    op->next_op->prev_op = op->prev_op;
+  } else if (block->last_op == op) {
+    block->last_op = op->prev_op;
+  }
+}
+
+bool loom_block_move_before(loom_op_t* op, loom_op_t* before_op) {
+  loom_block_t* block = op->parent_block;
+  IREE_ASSERT(block && block == before_op->parent_block);
+  if (op == before_op || op->next_op == before_op) {
+    return false;
+  }
+  loom_block_unlink_position(block, op);
+  loom_block_link_position(block, before_op->prev_op, before_op, op);
+  const uint64_t lower = op->prev_op ? op->prev_op->block_ordinal : 0;
+  const uint64_t upper = before_op->block_ordinal;
+  if (IREE_LIKELY(upper - lower > 1)) {
+    op->block_ordinal =
+        loom_block_choose_ordinal(op->prev_op, before_op, lower, upper);
+  } else {
+    // A forward sweep can encounter a whole run of consecutive ordinals.
+    // Restore slack at every remaining destination in one pass. Moving at
+    // most one op to each cursor cannot exhaust the new gaps again.
+    loom_block_redistribute_ordinals_forward(
+        block->first_op, block->op_count, 0, UINT64_MAX, block->op_count + 1);
+  }
+  return true;
+}
+
 static iree_status_t loom_block_link_op_between(loom_module_t* module,
                                                 loom_block_t* block,
                                                 loom_op_t* prev_op,
@@ -5000,26 +5054,13 @@ static iree_status_t loom_block_link_op_between(loom_module_t* module,
                             "cannot insert op already linked into a block");
   }
 
-  const uint64_t ordinal = loom_block_insert_ordinal(block, prev_op, next_op);
-
   op->parent_block = block;
-  op->block_ordinal = ordinal;
-  op->prev_op = prev_op;
-  op->next_op = next_op;
+  op->block_ordinal = loom_block_insert_ordinal(block, prev_op, next_op);
+  loom_block_link_position(block, prev_op, next_op, op);
   if (op->successor_count > 0 && block->parent_region) {
     block->parent_region->flags |= LOOM_REGION_INSTANCE_FLAG_CFG;
   }
 
-  if (prev_op) {
-    prev_op->next_op = op;
-  } else {
-    block->first_op = op;
-  }
-  if (next_op) {
-    next_op->prev_op = op;
-  } else {
-    block->last_op = op;
-  }
   ++block->op_count;
   block->result_operation_count += op->result_count != 0;
   return iree_ok_status();
@@ -5064,19 +5105,7 @@ void loom_block_unlink_op(loom_module_t* module, loom_op_t* op) {
     return;
   }
   loom_module_drop_op_summaries(module, op);
-
-  if (op->prev_op) {
-    op->prev_op->next_op = op->next_op;
-  } else if (block->first_op == op) {
-    block->first_op = op->next_op;
-  }
-
-  if (op->next_op) {
-    op->next_op->prev_op = op->prev_op;
-  } else if (block->last_op == op) {
-    block->last_op = op->prev_op;
-  }
-
+  loom_block_unlink_position(block, op);
   op->prev_op = NULL;
   op->next_op = NULL;
   op->block_ordinal = 0;
