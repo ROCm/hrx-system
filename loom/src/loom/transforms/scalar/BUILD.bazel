@@ -111,6 +111,7 @@ loom_cc_library(
     deps = [
         ":division_refinement",
         "//loom/src/loom/ir",
+        "//loom/src/loom/ops:builders",
         "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/scalar",
         "//loom/src/loom/ops/scf",
