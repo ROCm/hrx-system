@@ -48,46 +48,21 @@ loom_cc_library(
     ],
 )
 
+_IMAGE_CODEC_DEPS = iree_select({
+    "//loom/config/media:image_input_enabled": ["//runtime/src/iree/codec/image:configured"],
+    "//conditions:default": [],
+})
+
 loom_cc_library(
     name = "image_codecs",
     srcs = ["image_codecs.c"],
     hdrs = ["image_codecs.h"],
-    defines = iree_select({
-        "//loom/config/media:image_input_enabled": ["LOOM_MEDIA_IMAGE_INPUT=1"],
-        "//conditions:default": ["LOOM_MEDIA_IMAGE_INPUT=0"],
-    }) + iree_select({
-        "//loom/config/media:png": ["LOOM_MEDIA_IMAGE_CODEC_PNG=1"],
-        "//conditions:default": ["LOOM_MEDIA_IMAGE_CODEC_PNG=0"],
-    }) + iree_select({
-        "//loom/config/media:jpeg": ["LOOM_MEDIA_IMAGE_CODEC_JPEG=1"],
-        "//conditions:default": ["LOOM_MEDIA_IMAGE_CODEC_JPEG=0"],
-    }) + iree_select({
-        "//loom/config/media:gif": ["LOOM_MEDIA_IMAGE_CODEC_GIF=1"],
-        "//conditions:default": ["LOOM_MEDIA_IMAGE_CODEC_GIF=0"],
-    }) + iree_select({
-        "//loom/config/media:webp": ["LOOM_MEDIA_IMAGE_CODEC_WEBP=1"],
-        "//conditions:default": ["LOOM_MEDIA_IMAGE_CODEC_WEBP=0"],
-    }),
+    implementation_deps = _IMAGE_CODEC_DEPS,
     visibility = ["//visibility:public"],
     deps = [
         "//runtime/src/iree/base",
         "//runtime/src/iree/codec/image:codec",
-    ] + iree_select({
-        "//loom/config/media:image_input_enabled": ["//runtime/src/iree/codec/image:pam"],
-        "//conditions:default": [],
-    }) + iree_select({
-        "//loom/config/media:png": ["//runtime/src/iree/codec/image:png"],
-        "//conditions:default": [],
-    }) + iree_select({
-        "//loom/config/media:jpeg": ["//runtime/src/iree/codec/image:jpeg"],
-        "//conditions:default": [],
-    }) + iree_select({
-        "//loom/config/media:gif": ["//runtime/src/iree/codec/image:gif"],
-        "//conditions:default": [],
-    }) + iree_select({
-        "//loom/config/media:webp": ["//runtime/src/iree/codec/image:webp"],
-        "//conditions:default": [],
-    }),
+    ],
 )
 
 loom_cc_library(
@@ -117,7 +92,7 @@ loom_cc_test(
         "//runtime/src/iree/codec/image:codec",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
-    ],
+    ] + _IMAGE_CODEC_DEPS,
 )
 
 loom_cc_library(

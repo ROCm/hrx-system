@@ -59,8 +59,9 @@ typedef struct iree_codec_image_codec_t {
                              iree_codec_image_decoding_t* images);
 } iree_codec_image_codec_t;
 
-// Immutable implementations with process lifetime. Each implementation has
-// its own link target; applications choose which implementations to include.
+// Statically linked callers can reference a descriptor by linking its
+// individual codec target. Shared library callers obtain the same descriptors
+// through iree_codec_image_configured_codecs in configured.h.
 IREE_API_EXPORT_VARIABLE const iree_codec_image_codec_t
     iree_codec_image_codec_pam;
 IREE_API_EXPORT_VARIABLE const iree_codec_image_codec_t

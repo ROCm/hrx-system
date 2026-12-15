@@ -29,19 +29,3 @@ selects.config_setting_group(
         "//loom/config/emit:vm_binary",
     ],
 )
-
-[
-    selects.config_setting_group(
-        name = codec,
-        match_all = [
-            ":image_input_enabled",
-            "//runtime/config/codec:" + codec,
-        ],
-    )
-    for codec in [
-        "png",
-        "jpeg",
-        "gif",
-        "webp",
-    ]
-]

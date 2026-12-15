@@ -138,13 +138,9 @@ _LOOM_CONFIG_CMAKE_OPTIONS = {
     "//loom/config/execute:x86_task_hal": "LOOM_ROUTE_X86_TASK_HAL",
     "//loom/config/import/cxx:embed_includes_enabled": "LOOM_IMPORT_CXX_EMBED_INCLUDES",
     "//loom/config/import:cxx": "LOOM_IMPORT_CXX",
-    "//loom/config/media:gif": "LOOM_MEDIA_IMAGE_CODEC_GIF",
     "//loom/config/media:image_input_enabled": all_of(
         "LOOM_ARTIFACT_VM_BINARY", "LOOM_MEDIA_IMAGE_INPUT", "IREE_CODEC_HOST"
     ),
-    "//loom/config/media:jpeg": "LOOM_MEDIA_IMAGE_CODEC_JPEG",
-    "//loom/config/media:png": "LOOM_MEDIA_IMAGE_CODEC_PNG",
-    "//loom/config/media:webp": "LOOM_MEDIA_IMAGE_CODEC_WEBP",
 }
 _LOOM_CONFIG_CMAKE_OPTIONS.update(_loom_amdgpu_config_cmake_options())
 

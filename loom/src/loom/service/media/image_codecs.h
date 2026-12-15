@@ -13,9 +13,8 @@
 extern "C" {
 #endif
 
-// Returns the immutable, build-selected provider table. An empty table means
-// image input is unavailable. Table storage has process lifetime; there is no
-// mutable global registration or per-request registry allocation.
+// Borrows the runtime's immutable image codec table and returns its length.
+// If service image input is disabled, sets |out_codecs| to NULL and returns 0.
 iree_host_size_t loom_service_media_image_codecs(
     const iree_codec_image_codec_t* const** out_codecs);
 

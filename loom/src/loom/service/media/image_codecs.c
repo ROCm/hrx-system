@@ -6,34 +6,25 @@
 
 #include "loom/service/media/image_codecs.h"
 
-static const iree_codec_image_codec_t* const codecs[] = {
-#if LOOM_MEDIA_IMAGE_INPUT
-    &iree_codec_image_codec_pam,
+#if defined(IREE_CODEC_IMAGE_CONFIGURED)
+#include "iree/codec/image/configured.h"
 #endif
-#if LOOM_MEDIA_IMAGE_CODEC_PNG
-    &iree_codec_image_codec_png,
-#endif
-#if LOOM_MEDIA_IMAGE_CODEC_JPEG
-    &iree_codec_image_codec_jpeg,
-#endif
-#if LOOM_MEDIA_IMAGE_CODEC_GIF
-    &iree_codec_image_codec_gif,
-#endif
-#if LOOM_MEDIA_IMAGE_CODEC_WEBP
-    &iree_codec_image_codec_webp,
-#endif
-    NULL,
-};
 
 iree_host_size_t loom_service_media_image_codecs(
     const iree_codec_image_codec_t* const** out_codecs) {
-  *out_codecs = codecs;
-  return IREE_ARRAYSIZE(codecs) - 1;
+#if defined(IREE_CODEC_IMAGE_CONFIGURED)
+  return iree_codec_image_configured_codecs(out_codecs);
+#else
+  *out_codecs = NULL;
+  return 0;
+#endif
 }
 
 const iree_codec_image_codec_t* loom_service_media_image_codec(
     iree_codec_image_format_t format) {
-  for (iree_host_size_t i = 0; i + 1 < IREE_ARRAYSIZE(codecs); ++i) {
+  const iree_codec_image_codec_t* const* codecs = NULL;
+  iree_host_size_t count = loom_service_media_image_codecs(&codecs);
+  for (iree_host_size_t i = 0; i < count; ++i) {
     if (codecs[i]->format == format) {
       return codecs[i];
     }

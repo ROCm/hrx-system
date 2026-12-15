@@ -996,6 +996,15 @@ On Linux, macOS, and Windows, the default Loom build enables image input with
 PNG, JPEG, GIF, and WebP. PAM decoding is built in. These runtime codecs can
 be used without Loom or its VM emitter.
 
+The public `//runtime/src/iree/codec/image:configured` target
+(`iree::codec::image::configured` in CMake) provides
+[`iree_codec_image_configured_codecs`](runtime/src/iree/codec/image/configured.h).
+It returns a borrowed table of the selected implementations. A static
+application that only needs JPEG can link `//runtime/src/iree/codec/image:jpeg`
+and use `&iree_codec_image_codec_jpeg` without linking the table or any other
+image codec. The shared SDK exports the table accessor and the audio codec
+APIs from its IREE runtime library.
+
 With `-DLOOM_BUILD=OFF`, CMake defaults both optional codec lists to empty
 and skips their third-party dependencies. Explicit `IREE_CODEC_IMAGE_CODECS`
 and `IREE_CODEC_AUDIO_CODECS` selections take precedence, even without Loom.
@@ -1015,11 +1024,11 @@ iree-cmake-configure -DLOOM_MEDIA_IMAGE_INPUT=OFF
 ```
 
 The native Bazel options are `--//loom/config/media:image_input=false` and
-`--//runtime/config/codec:image_codecs=png,jpeg`; an empty codec list retains PAM.
-Only selected optional providers enter the source-fetch and link graphs.
-Disabled formats return an explicit error; other serving modalities do not
-depend on codec availability. Other operating systems exclude image providers
-by default.
+`--//runtime/config/codec:image_codecs=png,jpeg`. An empty image codec list
+retains PAM. Turning off Loom image input removes the service's dependency on
+the table. Runtime callers can still use the selected codecs. Requests for
+disabled formats return an explicit error. Other operating systems exclude
+optional image codecs by default.
 
 ### Audio codecs and serving inputs
 

@@ -205,7 +205,7 @@ loom_generated_file(
                 self.assertIn(f'"--input={path}"', output)
                 self.assertIn(f'INPUTS\n    "{path}"\n', output)
 
-    def test_loom_image_provider_selection_survives_conversion(self):
+    def test_loom_image_input_depends_on_the_configured_runtime_table(self):
         converter = SimpleNamespace(body="")
         functions = bazel_to_cmake_converter.BuildFileFunctions(
             converter=converter,
@@ -217,15 +217,17 @@ loom_generated_file(
         functions.cc_library(
             name="image_codecs",
             srcs=["image_codecs.c"],
-            deps=functions.select(
+            implementation_deps=functions.select(
                 {
-                    "//loom/config/media:png": ["//runtime/src/iree/codec/image:png"],
+                    "//loom/config/media:image_input_enabled": [
+                        "//runtime/src/iree/codec/image:configured"
+                    ],
                     "//conditions:default": [],
                 }
             ),
         )
-        self.assertIn("if(LOOM_MEDIA_IMAGE_CODEC_PNG)", converter.body)
-        self.assertIn("iree::codec::image::png", converter.body)
+        self.assertIn("LOOM_MEDIA_IMAGE_INPUT", converter.body)
+        self.assertIn("iree::codec::image::configured", converter.body)
 
     def test_runtime_audio_decoder_selection_survives_conversion(self):
         runtime_project = bazel_to_cmake_config.include_project(

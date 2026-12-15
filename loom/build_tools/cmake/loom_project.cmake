@@ -119,14 +119,6 @@ if(LOOM_ARTIFACT_VM_BINARY AND LOOM_MEDIA_IMAGE_INPUT AND NOT IREE_CODEC_HOST)
   message(FATAL_ERROR
     "Loom image input requires Linux, macOS, or Windows. Set LOOM_MEDIA_IMAGE_INPUT=OFF to build other serving modalities.")
 endif()
-foreach(_codec png jpeg gif webp)
-  string(TOUPPER "${_codec}" _codec_upper)
-  set(LOOM_MEDIA_IMAGE_CODEC_${_codec_upper} OFF)
-  if(LOOM_ARTIFACT_VM_BINARY AND LOOM_MEDIA_IMAGE_INPUT AND
-      IREE_CODEC_IMAGE_CODEC_${_codec_upper})
-    set(LOOM_MEDIA_IMAGE_CODEC_${_codec_upper} ON)
-  endif()
-endforeach()
 
 function(loom_configure_project)
   if(LOOM_ARCH_AMDGPU)

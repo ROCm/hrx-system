@@ -15,6 +15,10 @@
 #include "iree/testing/status_matchers.h"
 #include "loom/service/media/image_codecs.h"
 
+#if defined(IREE_CODEC_IMAGE_CONFIGURED)
+#include "iree/codec/image/configured.h"
+#endif
+
 namespace {
 
 constexpr char kPam[] =
@@ -123,13 +127,19 @@ bool Available(iree_codec_image_format_t format, const std::string& url) {
   return false;
 }
 
-TEST(ImageTest, RegistryMatchesBuildConfiguration) {
+TEST(ImageTest, ImageInputBorrowsConfiguredCodecs) {
   const iree_codec_image_codec_t* const* codecs = nullptr;
   const size_t count = loom_service_media_image_codecs(&codecs);
-  EXPECT_EQ(count, LOOM_MEDIA_IMAGE_INPUT + LOOM_MEDIA_IMAGE_CODEC_PNG +
-                       LOOM_MEDIA_IMAGE_CODEC_JPEG +
-                       LOOM_MEDIA_IMAGE_CODEC_GIF +
-                       LOOM_MEDIA_IMAGE_CODEC_WEBP);
+#if defined(IREE_CODEC_IMAGE_CONFIGURED)
+  const iree_codec_image_codec_t* const* configured = nullptr;
+  ASSERT_EQ(count, iree_codec_image_configured_codecs(&configured));
+  ASSERT_EQ(codecs, configured);
+  EXPECT_NE(loom_service_media_image_codec(IREE_CODEC_IMAGE_FORMAT_PAM),
+            nullptr);
+#else
+  ASSERT_EQ(count, 0u);
+  EXPECT_EQ(codecs, nullptr);
+#endif
   for (size_t i = 0; i < count; ++i) {
     EXPECT_EQ(loom_service_media_image_codec(codecs[i]->format), codecs[i]);
     EXPECT_TRUE(
