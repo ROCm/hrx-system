@@ -311,6 +311,12 @@ iree_status_t loom_low_allocation_target_constraints_emit_fixed_value_conflict(
     loom_low_allocation_target_constraints_t* constraints,
     const loom_low_allocation_assignment_t* assignment);
 
+// Reports competing inputs at their shared branch or, when their requirements
+// arise from different branches, at the second value's definition.
+iree_status_t loom_low_allocation_target_constraints_emit_input_conflict(
+    loom_low_allocation_target_constraints_t* constraints,
+    const loom_op_t* branch, loom_value_id_t first, loom_value_id_t second);
+
 // Resolves |value_class| to a descriptor-set-local register class.
 iree_status_t loom_low_allocation_target_constraints_resolve_reg_class(
     const loom_low_allocation_target_constraints_t* constraints,

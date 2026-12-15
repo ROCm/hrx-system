@@ -139,9 +139,13 @@ class DestructiveReuseTest : public ::testing::Test {
         .value_count = IREE_ARRAYSIZE(ranges),
         .relations = relations_,
         .relation_count = IREE_ARRAYSIZE(relations_),
-        .storage = {write_relations, IREE_ARRAYSIZE(write_relations),
-                    LOOM_LOW_PLACEMENT_STORAGE_FLAG_OPTIONAL_ALIASES |
-                        LOOM_LOW_PLACEMENT_STORAGE_FLAG_IDENTITY_ALIASES},
+        .storage =
+            {
+                .write_relation_indices = write_relations,
+                .write_relation_count = IREE_ARRAYSIZE(write_relations),
+                .flags = LOOM_LOW_PLACEMENT_STORAGE_FLAG_OPTIONAL_ALIASES |
+                         LOOM_LOW_PLACEMENT_STORAGE_FLAG_IDENTITY_ALIASES,
+            },
         .ranges_by_result_ordinal = ranges,
         .storage_value_order = storage_order,
         .storage_value_order_count = IREE_ARRAYSIZE(storage_order),
@@ -246,9 +250,13 @@ TEST_F(DestructiveReuseTest, PreservesRequiredTiedFamilyObservations) {
       .value_count = IREE_ARRAYSIZE(ranges),
       .relations = relations,
       .relation_count = IREE_ARRAYSIZE(relations),
-      .storage = {write_relations, IREE_ARRAYSIZE(write_relations),
-                  LOOM_LOW_PLACEMENT_STORAGE_FLAG_OPTIONAL_ALIASES |
-                      LOOM_LOW_PLACEMENT_STORAGE_FLAG_IDENTITY_ALIASES},
+      .storage =
+          {
+              .write_relation_indices = write_relations,
+              .write_relation_count = IREE_ARRAYSIZE(write_relations),
+              .flags = LOOM_LOW_PLACEMENT_STORAGE_FLAG_OPTIONAL_ALIASES |
+                       LOOM_LOW_PLACEMENT_STORAGE_FLAG_IDENTITY_ALIASES,
+          },
       .ranges_by_result_ordinal = ranges,
       .storage_value_order = storage_order,
       .storage_value_order_count = IREE_ARRAYSIZE(storage_order),
@@ -319,9 +327,13 @@ TEST_F(DestructiveReuseTest, PreservesMappedResultUnitAcrossSourceWrite) {
       .value_count = IREE_ARRAYSIZE(ranges),
       .relations = relations,
       .relation_count = IREE_ARRAYSIZE(relations),
-      .storage = {write_relations, IREE_ARRAYSIZE(write_relations),
-                  LOOM_LOW_PLACEMENT_STORAGE_FLAG_OPTIONAL_ALIASES |
-                      LOOM_LOW_PLACEMENT_STORAGE_FLAG_IDENTITY_ALIASES},
+      .storage =
+          {
+              .write_relation_indices = write_relations,
+              .write_relation_count = IREE_ARRAYSIZE(write_relations),
+              .flags = LOOM_LOW_PLACEMENT_STORAGE_FLAG_OPTIONAL_ALIASES |
+                       LOOM_LOW_PLACEMENT_STORAGE_FLAG_IDENTITY_ALIASES,
+          },
       .ranges_by_result_ordinal = ranges,
       .storage_value_order = storage_order,
       .storage_value_order_count = IREE_ARRAYSIZE(storage_order),

@@ -672,3 +672,163 @@ low.func.def target<amdgpu.rdna3.core>(@target) @reconstruct_pair_after_half(%wi
   %pair_remat = concat(%a_remat, %b_remat) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %wide, %pair_remat, %rounded
 }
+
+// ====
+
+// The branch runs with fewer active lanes than the product or the final sum.
+// Every lane must save its product before EXEC changes. The fact alias after
+// the mask change observes the same bits and cannot initialize the slot.
+// RUN: with-low-asm pass low-materialize-allocation{budgets=amdgpu.vgpr=2}
+
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @masked_spill(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>, %mask: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %outer = s_mov_b64_exec_read
+  %local = v_mul_lo_u32 %left, %right
+  s_mov_b64_exec %mask
+  %alias = low.assume %local [range(%local, 0, 4096)] : reg<amdgpu.vgpr>
+  low.br.identity(0, 1) ^join(%alias: reg<amdgpu.vgpr>)
+^join(%state: reg<amdgpu.vgpr>):
+  s_mov_b64_exec %outer
+  %pair = v_add_u32 %left, %right
+  %sum = v_add_u32 %pair, %state
+  return %sum
+}
+
+// ----
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @masked_spill(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>, %mask: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %masked_spill_spill_storage_0 = storage {byte_alignment = 4, byte_length = 4} : low.storage<scratch>
+  %masked_spill_spill_storage_1 = storage {byte_alignment = 4, byte_length = 4} : low.storage<scratch>
+  low.spill %left, %masked_spill_spill_storage_1 : reg<amdgpu.vgpr>, low.storage<scratch>
+  %outer = s_mov_b64_exec_read
+  %12 = low.reload %masked_spill_spill_storage_1 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %local = v_mul_lo_u32 %12, %right
+  low.spill %local, %masked_spill_spill_storage_0 : reg<amdgpu.vgpr>, low.storage<scratch>
+  s_mov_b64_exec %mask
+  %alias = low.assume %local [range(%local, 0, 4096)] : reg<amdgpu.vgpr>
+  low.br ^join
+^join:
+  s_mov_b64_exec %outer
+  %13 = low.reload %masked_spill_spill_storage_1 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %pair = v_add_u32 %13, %right
+  %14 = low.reload %masked_spill_spill_storage_0 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %sum = v_add_u32 %pair, %14
+  return %sum
+}
+
+// ====
+
+// Even a cheap constant cannot be replayed at a required branch. Lanes
+// outside its EXEC mask still need the original seed after reconvergence.
+// RUN: with-low-asm pass low-materialize-allocation{budgets=amdgpu.vgpr=2}
+
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @masked_seed(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>, %mask: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %outer = s_mov_b64_exec_read
+  %local = v_mov_b32 17
+  s_mov_b64_exec %mask
+  low.br.identity(0, 1) ^join(%local: reg<amdgpu.vgpr>)
+^join(%state: reg<amdgpu.vgpr>):
+  s_mov_b64_exec %outer
+  %pair = v_add_u32 %left, %right
+  %sum = v_add_u32 %pair, %state
+  return %sum
+}
+
+// ----
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @masked_seed(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>, %mask: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %masked_seed_spill_storage_0 = storage {byte_alignment = 4, byte_length = 4} : low.storage<scratch>
+  %masked_seed_spill_storage_1 = storage {byte_alignment = 4, byte_length = 4} : low.storage<scratch>
+  low.spill %left, %masked_seed_spill_storage_1 : reg<amdgpu.vgpr>, low.storage<scratch>
+  %outer = s_mov_b64_exec_read
+  %local = v_mov_b32 17
+  low.spill %local, %masked_seed_spill_storage_0 : reg<amdgpu.vgpr>, low.storage<scratch>
+  s_mov_b64_exec %mask
+  low.br ^join
+^join:
+  s_mov_b64_exec %outer
+  %12 = low.reload %masked_seed_spill_storage_1 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %pair = v_add_u32 %12, %right
+  %10 = low.reload %masked_seed_spill_storage_0 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %sum = v_add_u32 %pair, %10
+  return %sum
+}
+
+// ====
+
+// Work-items that resume outside the mask need both words of the broadcast.
+// RUN: emit amdgpu-assembly @broadcast_before_mask
+
+amdgpu.target<gfx1151> @target {subgroup_size = 32}
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @broadcast_before_mask(%address: reg<amdgpu.vgpr>, %word: reg<amdgpu.vgpr>, %mask: reg<amdgpu.sgpr x2>) asm {
+  %saved = s_mov_b64_exec_read
+  %pair = concat(%word, %word) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  s_mov_b64_exec %mask
+  low.br.identity(0, 1) ^resume(%pair: reg<amdgpu.vgpr x2>)
+^resume(%state: reg<amdgpu.vgpr x2>):
+  s_mov_b64_exec %saved
+  ds_write_b64 %address, %state
+  return
+}
+
+// ----
+  v_mov_b32 v1, v0
+  s_mov_b64_exec_read s[2:3]
+  s_mov_b64 exec, s[0:1]
+.Lbb1:
+  s_mov_b64 exec, s[2:3]
+  ds_write_b64 v2, v[0:1] offset:0
+  s_endpgm
+
+// ====
+
+// Reverse both words before narrowing EXEC. The other arm can copy the
+// original pair at the branch. The address and the original pair survive.
+// RUN: emit amdgpu-assembly @reverse_before_mask
+
+amdgpu.target<gfx942> @target {subgroup_size = 64}
+
+low.func.def target<amdgpu.cdna3.core>(@target) @reverse_before_mask(%address: reg<amdgpu.vgpr>, %pair: reg<amdgpu.vgpr x2>, %mask: reg<amdgpu.sgpr x2>, %flag: reg<amdgpu.sgpr>) asm {
+  %saved = s_mov_b64_exec_read
+  %zero = s_mov_b32 0
+  %swap = s_cmp_eq_i32 %flag, %zero
+  low.cond_br %swap, ^reverse, ^plain : reg<amdgpu.scc>
+^reverse:
+  %lo = slice %pair[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %hi = slice %pair[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %reversed = concat(%hi, %lo) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  s_mov_b64_exec %mask
+  low.br.identity(0, 1) ^resume(%reversed: reg<amdgpu.vgpr x2>)
+^plain:
+  low.br ^resume(%pair: reg<amdgpu.vgpr x2>)
+^resume(%state: reg<amdgpu.vgpr x2>):
+  s_mov_b64_exec %saved
+  ds_write_b64 %address, %pair
+  ds_write_b64 %address, %state {offset = 8}
+  return
+}
+
+// ----
+  s_mov_b32 s1, 0
+  s_cmp_eq_i32 s0, s1
+  s_mov_b64_exec_read s[0:1]
+  s_cbranch_scc0 .Lbb2
+.Lbb1:
+  v_mov_b32 v4, v1
+  v_mov_b32 v5, v0
+  s_mov_b64 exec, s[2:3]
+  s_branch .Lbb3
+.Lbb2:
+  v_mov_b32 v4, v0
+  v_mov_b32 v5, v1
+.Lbb3:
+  s_mov_b64 exec, s[0:1]
+  ds_write_b64 v2, v[0:1] offset:0
+  ds_write_b64 v2, v[4:5] offset:8
+  s_endpgm

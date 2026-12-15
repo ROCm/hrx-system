@@ -167,7 +167,8 @@ static loom_value_ordinal_t loom_low_storage_forwarded_input(
 iree_status_t loom_low_storage_contents_classify(
     const loom_cfg_graph_t* graph, const loom_value_id_t* value_ids,
     loom_value_ordinal_t value_count,
-    const loom_value_ordinal_t* storage_origins, iree_arena_allocator_t* arena,
+    const loom_value_ordinal_t* storage_origins, loom_value_ordinal_t* versions,
+    iree_arena_allocator_t* arena,
     const loom_low_storage_content_flags_t** out_flags) {
   *out_flags = NULL;
   if (storage_origins == NULL) {
@@ -179,9 +180,11 @@ iree_status_t loom_low_storage_contents_classify(
   memset(flags, 0, value_count * sizeof(*flags));
 
   const iree_arena_checkpoint_t checkpoint = iree_arena_checkpoint_save(arena);
-  loom_value_ordinal_t* contents = NULL;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      arena, value_count, sizeof(*contents), (void**)&contents));
+  loom_value_ordinal_t* contents = versions;
+  if (!contents) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, value_count, sizeof(*contents), (void**)&contents));
+  }
   memset(contents, 0xFF, value_count * sizeof(*contents));
   for (loom_value_ordinal_t i = 0; i < value_count; ++i) {
     const loom_value_ordinal_t storage = storage_origins[i];

@@ -122,12 +122,14 @@ iree_status_t loom_low_move_sequence_scratch_initialize(
     loom_low_move_sequence_scratch_t* out_scratch);
 
 // Resolves the first |move_count| caller-populated rows in |scratch->moves| to
-// an ordered move list in |out_moves|. Identity moves are elided. Homogeneous
-// exchange-capable cycles use one fewer exchange than their input move count;
-// other cycles add one scratch-save move. Transfers retain their source
-// and destination register views; aliased views need not have the same width.
-// Scratch saves use the source view whose contents must survive the cycle.
-// Consuming reference inputs transfer only on their source's final read;
+// an ordered move list in |out_moves|. Each destination has one source.
+// Repeated observations of that transfer share its register views and emit
+// once. Identity observations may use aliased views and emit nothing.
+// Homogeneous exchange-capable cycles use one fewer exchange than their input
+// move count; other cycles add one scratch-save move. Transfers retain their
+// source and destination register views; aliased views need not have the same
+// width. Scratch saves use the source view whose contents must survive the
+// cycle. Consuming reference inputs transfer only on their source's final read;
 // identities and source-preserving inputs keep that carrier live. Reference
 // cycles transfer their carriers through scratch without retaining a spare
 // owner after the group. Borrow rows retain their kind and keep their source

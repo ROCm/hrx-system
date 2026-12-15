@@ -659,6 +659,18 @@ static iree_status_t loom_boundary_projection_rebuild_edge(
   IREE_RETURN_IF_ERROR(loom_boundary_projection_initialize_remap(plan, &remap));
   IREE_RETURN_IF_ERROR(
       loom_boundary_projection_copy_attributes(&remap, source, target));
+  // Required arguments remain whole and contiguous. The retained first
+  // argument already has its final position in the rewritten signature.
+  const uint8_t start_index =
+      loom_op_vtable(plan->module, source)->branch_identity.start_attr_index;
+  if (start_index != LOOM_ATTR_INDEX_NONE) {
+    const uint16_t start =
+        (uint16_t)loom_attr_as_i64(loom_op_const_attrs(source)[start_index]);
+    const loom_value_t* first =
+        loom_module_value(plan->module, block_plan->original_arguments[start]);
+    loom_op_attrs(target)[start_index] =
+        loom_attr_i64(loom_value_def_index(first));
+  }
   IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, target));
   IREE_RETURN_IF_ERROR(
       loom_boundary_projection_copy_comments(plan, source, target));

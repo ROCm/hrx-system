@@ -244,3 +244,426 @@ value %current1: test.i32 -> target_id[9:4]
 value %temporary: test.i32 -> target_id[12:4]
 value %next0: test.i32 -> target_id[0:4]
 value %next1: test.i32 -> target_id[9:4]
+
+// ====
+
+// The arms require different result positions. Their defining blocks are
+// disjoint, but both results occupy distinct registers at the join.
+// RUN: emit low-allocation-query @crossed_identity edge-moves values=%left0,%left1,%right0,%right1,%first,%second lifetimes=%left0,%right1,%first,%second
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @crossed_identity(%condition: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>) asm {
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  %left0 = test.const.i32 17
+  %left1 = test.const.i32 31
+  low.br.identity(0, 1) ^join(%left0: reg<test.i32>, %left1: reg<test.i32>)
+^right:
+  %right1 = test.const.i32 53
+  %right0 = test.const.i32 43
+  low.br.identity(1, 1) ^join(%right0: reg<test.i32>, %right1: reg<test.i32>)
+^join(%first: reg<test.i32>, %second: reg<test.i32>):
+  return %first, %second
+}
+
+// ----
+payload edges: 2
+edge left -> join: moves=0
+edge right -> join: moves=0
+value %left0: test.i32 -> target_id[0:1]
+value %left1: test.i32 -> target_id[1:1]
+value %right0: test.i32 -> target_id[0:1]
+value %right1: test.i32 -> target_id[1:1]
+value %first: test.i32 -> target_id[0:1]
+value %second: test.i32 -> target_id[1:1]
+lifetime %left0[0]: [3, 11)
+lifetime %right1[0]: [7, 11)
+lifetime %first[0]: [10, 11)
+lifetime %second[0]: [10, 11)
+
+// ====
+
+// One predecessor assembles the pair before the branch. The other
+// broadcasts a single word into that same register at the branch.
+// RUN: emit low-allocation-query @pass_pair spill-count edge-moves values=%preserved,%a,%b,%pair,%out lifetimes=%pair,%out
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @pass_pair(%preserved: reg<test.i32>, %flag: reg<test.i32>) -> (reg<test.i32>, reg<test.i32 x2>) asm {
+  %a = test.const.i32 17
+  %b = test.const.i32 31
+  low.cond_br %flag, ^keep, ^replace : reg<test.i32>
+^keep:
+  %pair = concat(%a, %b) : (reg<test.i32>, reg<test.i32>) -> reg<test.i32 x2>
+  low.br.identity(0, 1) ^join(%pair: reg<test.i32 x2>)
+^replace:
+  %different = concat(%b, %b) : (reg<test.i32>, reg<test.i32>) -> reg<test.i32 x2>
+  low.br ^join(%different: reg<test.i32 x2>)
+^join(%out: reg<test.i32 x2>):
+  return %preserved, %out
+}
+
+// ----
+spills: 0
+payload edges: 2
+edge keep -> join: moves=0
+edge replace -> join: moves=2
+move test.i32:target_id[4] <- test.i32:target_id[3]
+move test.i32:target_id[5] <- test.i32:target_id[3]
+value %preserved: test.i32 -> target_id[1:1]
+value %a: test.i32 -> target_id[2:1]
+value %b: test.i32 -> target_id[3:1]
+value %pair: test.i32 -> target_id[4:2]
+value %out: test.i32 -> target_id[4:2]
+lifetime %pair[0]: [5, 11)
+lifetime %pair[1]: [5, 11)
+lifetime %out[0]: [10, 11)
+lifetime %out[1]: [10, 11)
+
+// ====
+
+// The first two arguments observe the snapshot taken before the update.
+// The last argument needs active moves while both observations are retained.
+// RUN: emit low-allocation-query @forward_snapshot spill-count edge-moves values=%changed,%snapshot,%forwarded,%other lifetimes=%snapshot
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @forward_snapshot(%seed: reg<test.i32>) -> (reg<test.i32>, reg<test.i32 x2>, reg<test.i32 x2>, reg<test.i32 x4>) asm {
+  %snapshot = concat(%seed, %seed) : (reg<test.i32>, reg<test.i32>) -> reg<test.i32 x2>
+  %changed = test.tied.any %seed
+  %repeated = concat(%changed, %changed, %changed, %changed) : (reg<test.i32>, reg<test.i32>, reg<test.i32>, reg<test.i32>) -> reg<test.i32 x4>
+  low.br.identity(1, 1) ^join(%snapshot: reg<test.i32 x2>, %snapshot: reg<test.i32 x2>, %repeated: reg<test.i32 x4>)
+^join(%other: reg<test.i32 x2>, %forwarded: reg<test.i32 x2>, %extra: reg<test.i32 x4>):
+  return %changed, %forwarded, %other, %extra
+}
+
+// ----
+spills: 0
+payload edges: 1
+edge <anonymous> -> join: moves=4
+move test.i32:target_id[0] <- test.i32:target_id[4]
+move test.i32:target_id[1] <- test.i32:target_id[4]
+move test.i32:target_id[2] <- test.i32:target_id[4]
+move test.i32:target_id[3] <- test.i32:target_id[4]
+value %changed: test.i32 -> target_id[4:1]
+value %snapshot: test.i32 -> target_id[5:2]
+value %forwarded: test.i32 -> target_id[5:2]
+value %other: test.i32 -> target_id[5:2]
+lifetime %snapshot[0]: [1, 6)
+lifetime %snapshot[1]: [1, 6)
+
+// ====
+
+// One predecessor requires a shared destination. On the other, a
+// reconstructed pair and its original require only one ordered transfer.
+// RUN: emit low-allocation-query @shared_pair edge-moves values=%a,%b,%first,%second
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @shared_pair(%condition: reg<test.i32>, %a: reg<test.i32 x2>, %b: reg<test.i32 x2>) -> (reg<test.i32 x2>, reg<test.i32 x2>) asm {
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  low.br.identity(0, 2) ^join(%a: reg<test.i32 x2>, %a: reg<test.i32 x2>)
+^right:
+  %hi = slice %b[1] : reg<test.i32 x2> -> reg<test.i32>
+  %lo = slice %b[0] : reg<test.i32 x2> -> reg<test.i32>
+  %pair = concat(%lo, %hi) : (reg<test.i32>, reg<test.i32>) -> reg<test.i32 x2>
+  low.br ^join(%pair: reg<test.i32 x2>, %b: reg<test.i32 x2>)
+^join(%first: reg<test.i32 x2>, %second: reg<test.i32 x2>):
+  return %first, %second
+}
+
+// ----
+payload edges: 2
+edge left -> join: moves=0
+edge right -> join: moves=2
+move test.i32:target_id[2] <- test.i32:target_id[1]
+move test.i32:target_id[1] <- test.i32:target_id[0]
+value %a: test.i32 -> target_id[1:2]
+value %b: test.i32 -> target_id[3:2]
+value %first: test.i32 -> target_id[1:2]
+value %second: test.i32 -> target_id[1:2]
+
+// ====
+
+// A relay preserves its input. A backedge can forward the shared
+// arguments by different names even when the join can change their value.
+// RUN: emit low-allocation-query @shared_loop edge-moves values=%a,%b,%first,%second
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @shared_loop(%condition: reg<test.i32>, %a: reg<test.i32 x2>, %b: reg<test.i32 x2>) -> (reg<test.i32 x2>, reg<test.i32 x2>) asm {
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  low.br.identity(0, 2) ^join(%a: reg<test.i32 x2>, %a: reg<test.i32 x2>)
+^right:
+  low.br.identity(0, 1) ^relay(%b: reg<test.i32 x2>)
+^relay(%alias: reg<test.i32 x2>):
+  low.br ^join(%b: reg<test.i32 x2>, %alias: reg<test.i32 x2>)
+^join(%first: reg<test.i32 x2>, %second: reg<test.i32 x2>):
+  low.cond_br %condition, ^back, ^exit : reg<test.i32>
+^back:
+  low.br.identity(0, 2) ^join(%second: reg<test.i32 x2>, %first: reg<test.i32 x2>)
+^exit:
+  return %first, %second
+}
+
+// ----
+payload edges: 4
+edge left -> join: moves=0
+edge right -> relay: moves=0
+edge relay -> join: moves=2
+move test.i32:target_id[0] <- test.i32:target_id[2]
+move test.i32:target_id[1] <- test.i32:target_id[3]
+edge back -> join: moves=0
+value %a: test.i32 -> target_id[0:2]
+value %b: test.i32 -> target_id[2:2]
+value %first: test.i32 -> target_id[0:2]
+value %second: test.i32 -> target_id[0:2]
+
+// ====
+
+// The second predecessor cannot overwrite one name and preserve the other.
+// RUN: emit low-allocation-query @conflicting_scalar spill-free
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @conflicting_scalar(%condition: reg<test.i32>, %a: reg<test.i32>, %b: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>) asm {
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  low.br.identity(0, 2) ^join(%a: reg<test.i32>, %a: reg<test.i32>)
+^right:
+  // ERROR@+1: BACKEND/064 {first_value_name="a", second_value_name="b"}
+  low.br ^join(%a: reg<test.i32>, %b: reg<test.i32>)
+^join(%first: reg<test.i32>, %second: reg<test.i32>):
+  return %first, %second
+}
+
+// ====
+
+// Requiring both transfers does not make their independent inputs equal.
+// RUN: emit low-allocation-query @conflicting_identities
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @conflicting_identities(%condition: reg<test.i32>, %a: reg<test.i32>, %b: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>) asm {
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  low.br.identity(0, 2) ^join(%a: reg<test.i32>, %a: reg<test.i32>)
+^right:
+  // ERROR@+1: BACKEND/064 {first_value_name="a", second_value_name="b"}
+  low.br.identity(0, 2) ^join(%a: reg<test.i32>, %b: reg<test.i32>)
+^join(%first: reg<test.i32>, %second: reg<test.i32>):
+  return %first, %second
+}
+
+// ====
+
+// A tuple with the right components in the wrong order is a different input.
+// RUN: emit low-allocation-query @reversed_pair
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @reversed_pair(%condition: reg<test.i32>, %a: reg<test.i32 x2>, %b: reg<test.i32 x2>) -> (reg<test.i32 x2>, reg<test.i32 x2>) asm {
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  low.br.identity(0, 2) ^join(%a: reg<test.i32 x2>, %a: reg<test.i32 x2>)
+^right:
+  %hi = slice %b[1] : reg<test.i32 x2> -> reg<test.i32>
+  %lo = slice %b[0] : reg<test.i32 x2> -> reg<test.i32>
+  %pair = concat(%hi, %lo) : (reg<test.i32>, reg<test.i32>) -> reg<test.i32 x2>
+  // ERROR@+1: BACKEND/064 {first_value_name="b", second_value_name="pair"}
+  low.br ^join(%b: reg<test.i32 x2>, %pair: reg<test.i32 x2>)
+^join(%first: reg<test.i32 x2>, %second: reg<test.i32 x2>):
+  return %first, %second
+}
+
+// ====
+
+// Independent inputs arrive together even when the branches are exclusive.
+// RUN: emit low-allocation-query @conflicting_entry
+
+test.target<low_core> @target
+
+// ERROR@+1: BACKEND/064 {first_value_name="a", second_value_name="b"}
+low.func.def schedule(locked) target<test.low.core>(@target) @conflicting_entry(%condition: reg<test.i32>, %a: reg<test.i32>, %b: reg<test.i32>) -> (reg<test.i32>) asm {
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  low.br.identity(0, 1) ^join(%a: reg<test.i32>)
+^right:
+  low.br.identity(0, 1) ^join(%b: reg<test.i32>)
+^join(%value: reg<test.i32>):
+  return %value
+}
+
+// ====
+
+// Definitions before the fork overlap despite their disjoint uses.
+// RUN: emit low-allocation-query @overlapping_inputs
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @overlapping_inputs(%condition: reg<test.i32>) -> (reg<test.i32>) asm {
+  %a = test.const.i32 17
+  // ERROR@+1: BACKEND/064 {first_value_name="a", second_value_name="b"}
+  %b = test.const.i32 31
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  low.br.identity(0, 1) ^join(%a: reg<test.i32>)
+^right:
+  low.br.identity(0, 1) ^join(%b: reg<test.i32>)
+^join(%value: reg<test.i32>):
+  return %value
+}
+
+// ====
+
+// Definitions inside the two arms occupy disjoint lifetimes.
+// RUN: emit low-allocation-query @disjoint_inputs edge-moves values=%a,%b,%value
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @disjoint_inputs(%condition: reg<test.i32>) -> (reg<test.i32>) asm {
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  %a = test.const.i32 17
+  low.br.identity(0, 1) ^join(%a: reg<test.i32>)
+^right:
+  %b = test.const.i32 31
+  low.br.identity(0, 1) ^join(%b: reg<test.i32>)
+^join(%value: reg<test.i32>):
+  return %value
+}
+
+// ----
+payload edges: 2
+edge left -> join: moves=0
+edge right -> join: moves=0
+value %a: test.i32 -> target_id[0:1]
+value %b: test.i32 -> target_id[0:1]
+value %value: test.i32 -> target_id[0:1]
+
+// ====
+
+// Both incoming names and the original observe the same bits after the join.
+// RUN: emit low-allocation-query @overlapping_copy edge-moves values=%a,%b,%value
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @overlapping_copy(%condition: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>) asm {
+  %a = test.const.i32 17
+  %b = copy %a : reg<test.i32> -> reg<test.i32>
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  low.br.identity(0, 1) ^join(%a: reg<test.i32>)
+^right:
+  low.br.identity(0, 1) ^join(%b: reg<test.i32>)
+^join(%value: reg<test.i32>):
+  return %value, %a
+}
+
+// ----
+payload edges: 2
+edge left -> join: moves=0
+edge right -> join: moves=0
+value %a: test.i32 -> target_id[1:1]
+value %b: test.i32 -> target_id[1:1]
+value %value: test.i32 -> target_id[1:1]
+
+// ====
+
+// The required source dies on the left, but another name for its storage
+// stays live. The ordinary right edge cannot replace the original value.
+// RUN: emit low-allocation-query @live_through_alias
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @live_through_alias(%condition: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>) asm {
+  %saved = test.const.i32 17
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  %alias = low.assume %saved [range(%saved, 0, 64)] : reg<test.i32>
+  low.br.identity(0, 1) ^join(%alias: reg<test.i32>)
+^right:
+  %other = test.const.i32 43
+  // ERROR@+1: BACKEND/064 {first_value_name="saved", second_value_name="other"}
+  low.br ^join(%other: reg<test.i32>)
+^join(%value: reg<test.i32>):
+  return %value, %saved
+}
+
+// ====
+
+// A later exit still observes the entry value after an ordinary backedge.
+// RUN: emit low-allocation-query @live_through_loop
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @live_through_loop(%condition: reg<test.i32>, %saved: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>) asm {
+  low.br.identity(0, 1) ^loop(%saved: reg<test.i32>)
+^loop(%current: reg<test.i32>):
+  low.cond_br %condition, ^back, ^exit : reg<test.i32>
+^back:
+  %next = test.add.i32 %current, %current
+  // ERROR@+1: BACKEND/064 {first_value_name="saved", second_value_name="next"}
+  low.br ^loop(%next: reg<test.i32>)
+^exit:
+  return %current, %saved
+}
+
+// ====
+
+// The ordinary operand and the live-through name contain the same two words.
+// RUN: emit low-allocation-query @live_through_copy edge-moves values=%saved,%value
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @live_through_copy(%condition: reg<test.i32>, %saved: reg<test.i32 x2>) -> (reg<test.i32 x2>, reg<test.i32 x2>) asm {
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  low.br.identity(0, 1) ^join(%saved: reg<test.i32 x2>)
+^right:
+  %same = copy %saved : reg<test.i32 x2> -> reg<test.i32 x2>
+  low.br ^join(%same: reg<test.i32 x2>)
+^join(%value: reg<test.i32 x2>):
+  return %value, %saved
+}
+
+// ----
+payload edges: 2
+edge left -> join: moves=0
+edge right -> join: moves=2
+move test.i32:target_id[1] <- test.i32:target_id[3]
+move test.i32:target_id[2] <- test.i32:target_id[4]
+value %saved: test.i32 -> target_id[1:2]
+value %value: test.i32 -> target_id[1:2]
+
+// ====
+
+// The relay only acquires the shared storage requirement on its outgoing
+// edge. Its ordinary incoming edge preserves the still-observable source.
+// RUN: emit low-allocation-query @live_through_relay edge-moves values=%saved,%relayed,%value
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @live_through_relay(%condition: reg<test.i32>, %saved: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>) asm {
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  low.br.identity(0, 1) ^join(%saved: reg<test.i32>)
+^right:
+  low.br ^relay(%saved: reg<test.i32>)
+^relay(%relayed: reg<test.i32>):
+  low.br.identity(0, 1) ^join(%relayed: reg<test.i32>)
+^join(%value: reg<test.i32>):
+  return %value, %saved
+}
+
+// ----
+payload edges: 3
+edge left -> join: moves=0
+edge right -> relay: moves=0
+edge relay -> join: moves=0
+value %saved: test.i32 -> target_id[1:1]
+value %relayed: test.i32 -> target_id[1:1]
+value %value: test.i32 -> target_id[1:1]

@@ -504,6 +504,9 @@ def test_lane_storage_is_execution_masked(target) -> None:
         assert (RegClassFlag.LANE_MASKED in register_class.flags) == (
             register_class.name in (_REG_VGPR, _REG_AGPR)
         )
+        assert (RegClassFlag.EXECUTION_MASK in register_class.flags) == (
+            register_class.name == _REG_EXEC
+        )
 
 
 @pytest.mark.parametrize("target", _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS)

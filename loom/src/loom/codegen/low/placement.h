@@ -85,6 +85,12 @@ enum loom_low_placement_relation_flag_bits_e {
   // physical carrier, and this relation does not establish transitive content
   // identity. Nonoverlapping lifetimes may still coalesce.
   LOOM_LOW_PLACEMENT_RELATION_FLAG_INDEPENDENT_LIFETIMES = 1u << 7,
+  // This edge reads the retained sources of a concat's parts. All other
+  // edges read the payload's own assignment, including required identities.
+  LOOM_LOW_PLACEMENT_RELATION_FLAG_DECOMPOSE_SOURCE = 1u << 8,
+  // Another payload on this branch supplies the same required destination.
+  // Retain the observation but issue only the representative transfer.
+  LOOM_LOW_PLACEMENT_RELATION_FLAG_SHARED_INPUT = 1u << 9,
 };
 
 // Bitset of loom_low_placement_relation_flag_bits_e values.
@@ -161,9 +167,8 @@ loom_low_placement_pair_use_list_empty(void) {
 #define LOOM_LOW_PLACEMENT_SOURCE_OPERAND_NONE UINT16_MAX
 
 // One directional placement relation between SSA storage providers.
-// Construction may select a bit-equivalent source for a decomposed concat
-// before indexing; the operation and result still identify the authored
-// transfer.
+// Construction may select an equivalent concat part or branch input before
+// indexing. The operation and result still identify the authored transfer.
 typedef struct loom_low_placement_relation_t {
   // Operation that introduced this relation.
   const loom_op_t* op;
@@ -292,6 +297,8 @@ enum loom_low_placement_storage_flag_bits_e {
   LOOM_LOW_PLACEMENT_STORAGE_FLAG_IDENTITY_ALIASES = 1u << 1,
   // Concat components need packet-versus-edge transport planning.
   LOOM_LOW_PLACEMENT_STORAGE_FLAG_CONCAT = 1u << 2,
+  // A branch requires a payload and its argument to share storage.
+  LOOM_LOW_PLACEMENT_STORAGE_FLAG_REQUIRED_EDGES = 1u << 3,
 };
 typedef uint8_t loom_low_placement_storage_flags_t;
 
@@ -319,6 +326,8 @@ typedef struct loom_low_placement_table_t {
   const uint32_t* edge_relation_indices;
   // Number of entries in |edge_relation_indices|.
   uint32_t edge_relation_count;
+  // Branch payloads that use a sibling's selected operand.
+  uint32_t shared_input_count;
   // Storage facts retained while collecting relations, before alias refinement.
   struct {
     // Mandatory writing relation indices in nondecreasing write-point order.

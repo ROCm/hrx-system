@@ -1287,6 +1287,27 @@ loom_low_allocation_target_constraints_emit_conflicting_tied_fixed_values(
       LOOM_ERR_BACKEND_049, params, IREE_ARRAYSIZE(params));
 }
 
+iree_status_t loom_low_allocation_target_constraints_emit_input_conflict(
+    loom_low_allocation_target_constraints_t* constraints,
+    const loom_op_t* branch, loom_value_id_t first, loom_value_id_t second) {
+  const loom_diagnostic_param_t params[] = {
+      loom_param_string(loom_low_diagnostic_function_name(
+          constraints->module, constraints->function_op)),
+      loom_param_string(
+          loom_low_diagnostic_value_name(constraints->module, first)),
+      loom_param_u32(first),
+      loom_param_string(
+          loom_low_diagnostic_value_name(constraints->module, second)),
+      loom_param_u32(second),
+  };
+  const loom_op_t* op =
+      branch ? branch
+             : loom_low_diagnostic_value_origin_op(constraints->module, second,
+                                                   constraints->function_op);
+  return loom_low_allocation_target_constraints_emit(
+      constraints, op, LOOM_ERR_BACKEND_064, params, IREE_ARRAYSIZE(params));
+}
+
 // Fixed bindings constrain every member of the required storage component
 // retained by placement. Optional transfers remain independent assignments.
 static iree_status_t

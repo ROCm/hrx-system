@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "iree/base/internal/math.h"
+#include "loom/codegen/low/allocation/branch_inputs.h"
 #include "loom/codegen/low/allocation/edge_affinity.h"
 #include "loom/codegen/low/allocation/ordinal_component.h"
 #include "loom/codegen/low/allocation/unit_location.h"
@@ -97,6 +98,8 @@ typedef struct loom_low_placement_build_state_t {
   uint32_t* edge_relation_indices;
   // Lazily allocated parameter-order preferences indexed by liveness interval.
   uint16_t* forwarded_argument_numbers;
+  // First change of participating lanes per block, when storage is shared.
+  loom_low_branch_mask_t* branch_masks;
   // Storage summary populated during collection and indexed during append.
   struct {
     // Final mandatory writing relation indices in liveness operation order.
@@ -109,17 +112,14 @@ typedef struct loom_low_placement_build_state_t {
     uint32_t appended_write_relation_count;
     // Alias families present before optional storage refinement.
     loom_low_placement_storage_flags_t flags;
-    // Whether a branch requires a payload and argument to share storage.
-    bool has_required_edges;
   } storage;
   // Relation ranges indexed by result ordinal or hard-location storage owner.
-  // Before prefixing, start marks a reserved defining-transfer first slot.
+  // Branch selection borrows the zeroed starts for live-through inputs.
   loom_low_placement_relation_range_t* ranges_by_result_ordinal;
   // Relation indices grouped by source ordinal or hard-location storage owner.
   uint32_t* relation_indices_by_source_ordinal;
   // Relation ranges indexed by source ordinal or hard-location storage owner.
-  // Before prefixing, start records a unique edge destination plus one;
-  // UINT32_MAX means destinations disagree, and zero means none.
+  // Collection and source selection borrow these rows until prefixing.
   loom_low_placement_relation_range_t* ranges_by_source_ordinal;
   // Users-before-sources order for structural SSA storage relations.
   loom_value_ordinal_t* storage_value_order;
@@ -133,6 +133,8 @@ typedef struct loom_low_placement_build_state_t {
   uint32_t relation_count;
   // Number of whole-value edge relations counted during collection.
   uint32_t edge_relation_count;
+  // Branch payloads that use a sibling's selected operand.
+  uint32_t shared_input_count;
   // Number of collected concrete-location relations.
   iree_host_size_t location_relation_count;
   // Number of collected hard concrete-location relations.
@@ -144,6 +146,8 @@ typedef struct loom_low_placement_build_state_t {
   iree_host_size_t packet_move_unit_count;
   // Number of Low direct branches that may require edge copies.
   uint32_t edge_copy_group_count;
+  // Explicit or live-through branch inputs can name the same storage.
+  bool has_shared_bindings;
   // Total units covered by Low direct-branch relations.
   iree_host_size_t branch_unit_count;
   // Maximum raw move units contributed by one operation during collection.
@@ -258,8 +262,30 @@ static iree_status_t loom_low_placement_collect_relation(
   if (loom_low_placement_relation_is_edge_payload(relation)) {
     IREE_ASSERT_LT(state->edge_relation_count, UINT32_MAX);
     ++state->edge_relation_count;
-    state->storage.has_required_edges |= iree_any_bit_set(
-        relation->flags, LOOM_LOW_PLACEMENT_RELATION_FLAG_HARD);
+    if (relation->cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_BRANCH &&
+        state->tied_storage_origins_by_value_ordinal) {
+      // Borrow the unprefixed range for the last branch and the last
+      // mandatory input. Different inputs on separate branches can share
+      // the same register only when their live contents agree.
+      const loom_value_ordinal_t owner =
+          state
+              ->tied_storage_origins_by_value_ordinal[relation->result_ordinal];
+      loom_low_placement_relation_range_t* range =
+          &state->ranges_by_source_ordinal[owner];
+      state->has_shared_bindings |=
+          range->start == state->edge_copy_group_count;
+      range->start = state->edge_copy_group_count;
+      if (iree_any_bit_set(relation->flags,
+                           LOOM_LOW_PLACEMENT_RELATION_FLAG_HARD)) {
+        const uint32_t source = relation->source_ordinal + 1;
+        state->has_shared_bindings |= range->count && range->count != source;
+        range->count = source;
+      }
+    }
+    if (iree_any_bit_set(relation->flags,
+                         LOOM_LOW_PLACEMENT_RELATION_FLAG_HARD)) {
+      state->storage.flags |= LOOM_LOW_PLACEMENT_STORAGE_FLAG_REQUIRED_EDGES;
+    }
     if (relation->source_ordinal == relation->result_ordinal &&
         relation->source_unit_offset == relation->result_unit_offset) {
       collected_relation->flags |=
@@ -818,12 +844,15 @@ static iree_status_t loom_low_placement_collect_preference(
   return iree_ok_status();
 }
 
-static bool loom_low_placement_concat_has_packet_uses(
+static bool loom_low_placement_concat_requires_register(
     const loom_low_placement_build_state_t* state, loom_value_id_t value_id) {
   const loom_value_t* result = loom_module_value(state->module, value_id);
   const loom_use_t* use = NULL;
   loom_value_for_each_use(result, use) {
-    if (!loom_direct_branch_isa(loom_use_user_op(*use))) {
+    // A required edge can execute under a different lane mask. Its
+    // destination must already hold the complete value at the branch.
+    if (!loom_direct_branch_isa(loom_use_user_op(*use)) ||
+        iree_any_bit_set(loom_use_flags(*use), LOOM_USE_FLAG_IDENTITY)) {
       return true;
     }
   }
@@ -977,7 +1006,7 @@ static iree_status_t loom_low_placement_collect_op_relations(
     }
     if (placement_relation.cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_CONCAT) {
       if (placement_relation.result_unit_offset == 0) {
-        materialize_concat = loom_low_placement_concat_has_packet_uses(
+        materialize_concat = loom_low_placement_concat_requires_register(
             state, storage_relation.destination_value_id);
       }
       if (materialize_concat) {
@@ -1029,6 +1058,21 @@ static iree_status_t loom_low_placement_collect_op_relations(
   for (uint16_t i = 0; i < descriptor->operand_count; ++i) {
     const loom_low_operand_t* operand =
         loom_low_descriptor_operand(state->descriptor_set, descriptor, i);
+    if (iree_any_bit_set(operand->flags, LOOM_LOW_OPERAND_FLAG_STATE_WRITE) &&
+        !iree_any_bit_set(operand->flags,
+                          LOOM_LOW_OPERAND_FLAG_NARROWS_EXECUTION_MASK) &&
+        state->tied_storage_origins_by_value_ordinal &&
+        state->liveness->block_count > 1) {
+      const uint16_t reg_class =
+          state->descriptor_set->reg_class_alts[operand->reg_class_alt_start]
+              .reg_class_id;
+      if (iree_any_bit_set(state->descriptor_set->reg_classes[reg_class].flags,
+                           LOOM_LOW_REG_CLASS_FLAG_EXECUTION_MASK)) {
+        IREE_RETURN_IF_ERROR(loom_low_branch_mask_record_replacement(
+            state->loop_nest->graph, op, state->scratch_arena,
+            &state->branch_masks));
+      }
+    }
     if (operand->source_value_index == LOOM_LOW_ID_NONE) {
       continue;
     }
@@ -1338,22 +1382,6 @@ static iree_status_t loom_low_placement_index_preferences(
   return iree_ok_status();
 }
 
-// Resolves the identity forest and compresses every visited link. Units that
-// never participate in an edge or available-copy query need no canonical root.
-static uint32_t loom_low_placement_unit_origin(uint32_t* origins,
-                                               uint32_t unit) {
-  uint32_t origin = unit;
-  while (origins[origin] != origin) {
-    origin = origins[origin];
-  }
-  while (origins[unit] != unit) {
-    const uint32_t next = origins[unit];
-    origins[unit] = origin;
-    unit = next;
-  }
-  return origin;
-}
-
 // Inverts the value-prefix index only for a candidate provider. The per-unit
 // availability map stores flat offsets instead of another owner/offset pair.
 static loom_value_ordinal_t loom_low_placement_unit_value(
@@ -1383,25 +1411,54 @@ static bool loom_low_placement_edge_contents_can_change(
                                       LOOM_LOW_STORAGE_CONTENT_CONSUMED);
 }
 
+static void loom_low_placement_link_units(
+    const loom_low_placement_relation_t* relation, const uint32_t* starts,
+    uint32_t* origins) {
+  const uint32_t result =
+      starts[relation->result_ordinal] + relation->result_unit_offset;
+  const uint32_t source =
+      starts[relation->source_ordinal] + relation->source_unit_offset;
+  for (uint32_t u = 0; u < relation->unit_count; ++u) {
+    origins[result + u] = source + u;
+  }
+}
+
 // Storage equality and bit identity are different facts: a tied result writes
 // new bits, while slice/concat/copy paths forward existing bits. Compose those
 // paths once, then retain only edge identity and selected transport sources.
 // No per-unit identity or availability table survives construction.
 static iree_status_t loom_low_placement_select_copy_sources(
     loom_low_placement_build_state_t* state) {
+  const bool has_live_through =
+      iree_any_bit_set(state->storage.flags,
+                       LOOM_LOW_PLACEMENT_STORAGE_FLAG_REQUIRED_EDGES) &&
+      loom_low_branch_inputs_index_live_through(
+          state->liveness, state->loop_nest->graph, state->descriptor_set,
+          state->branch_masks, state->tied_storage_origins_by_value_ordinal,
+          state->ranges_by_source_ordinal, state->ranges_by_result_ordinal);
+  state->has_shared_bindings |= has_live_through;
   if (state->edge_relation_count == 0 ||
-      !iree_any_bit_set(state->storage.flags,
-                        LOOM_LOW_PLACEMENT_STORAGE_FLAG_OPTIONAL_ALIASES |
-                            LOOM_LOW_PLACEMENT_STORAGE_FLAG_IDENTITY_ALIASES)) {
+      (!state->has_shared_bindings &&
+       !iree_any_bit_set(
+           state->storage.flags,
+           LOOM_LOW_PLACEMENT_STORAGE_FLAG_OPTIONAL_ALIASES |
+               LOOM_LOW_PLACEMENT_STORAGE_FLAG_IDENTITY_ALIASES))) {
     return iree_ok_status();
   }
   const loom_value_ordinal_t value_count = state->value_domain->value_count;
-  if (state->storage.has_required_edges &&
-      iree_any_bit_set(state->storage.flags,
-                       LOOM_LOW_PLACEMENT_STORAGE_FLAG_OPTIONAL_ALIASES)) {
+  loom_value_ordinal_t* versions = NULL;
+  if (state->has_shared_bindings) {
+    IREE_RETURN_IF_ERROR(
+        iree_arena_allocate_array(state->scratch_arena, value_count,
+                                  sizeof(*versions), (void**)&versions));
+  }
+  if (versions ||
+      iree_all_bits_set(state->storage.flags,
+                        LOOM_LOW_PLACEMENT_STORAGE_FLAG_REQUIRED_EDGES |
+                            LOOM_LOW_PLACEMENT_STORAGE_FLAG_OPTIONAL_ALIASES)) {
     IREE_RETURN_IF_ERROR(loom_low_storage_contents_classify(
         state->loop_nest->graph, state->liveness->value_ids, value_count,
-        state->tied_storage_origins_by_value_ordinal, state->arena,
+        state->tied_storage_origins_by_value_ordinal, versions, state->arena,
         &state->storage.content_flags));
   }
   const loom_low_storage_content_flags_t* contents =
@@ -1424,6 +1481,9 @@ static iree_status_t loom_low_placement_select_copy_sources(
   }
   uint64_t total_unit_count = 0;
   for (loom_value_ordinal_t v = 0; v < value_count; ++v) {
+    if (select_sources) {
+      state->ranges_by_source_ordinal[v].start = 0;
+    }
     starts[v] = (uint32_t)total_unit_count;
     const loom_liveness_interval_t* interval =
         loom_liveness_interval_for_value_ordinal(state->liveness, v);
@@ -1445,6 +1505,7 @@ static iree_status_t loom_low_placement_select_copy_sources(
     origins[u] = u;
   }
   bool has_fixed_destination = false;
+  uint32_t snapshot_count = 0;
   for (loom_low_placement_relation_chunk_t* chunk =
            state->collected_relations.head;
        chunk != NULL; chunk = chunk->next) {
@@ -1487,23 +1548,30 @@ static iree_status_t loom_low_placement_select_copy_sources(
                contents[relation->source_ordinal]) ||
            loom_low_placement_edge_contents_can_change(
                contents[relation->result_ordinal]))) {
-        // Keep the placement preference for disjoint lifetimes. This
-        // transfer cannot justify overlap or a transitive bit identity.
+        // The source register can change after this snapshot. Keep the
+        // storage preference only for disjoint lifetimes. Until indexing,
+        // borrow the output rows for the corresponding SSA bit identities.
+        if (state->has_shared_bindings) {
+          state->relations[snapshot_count++] = *relation;
+        }
         relation->flags &= ~LOOM_LOW_PLACEMENT_RELATION_FLAG_CAN_ALIAS_STORAGE;
         relation->flags |=
             LOOM_LOW_PLACEMENT_RELATION_FLAG_INDEPENDENT_LIFETIMES;
         continue;
       }
-      for (uint32_t u = 0; u < relation->unit_count; ++u) {
-        origins[starts[relation->result_ordinal] +
-                relation->result_unit_offset + u] =
-            starts[relation->source_ordinal] + relation->source_unit_offset + u;
-      }
+      loom_low_placement_link_units(relation, starts, origins);
     }
   }
   uint32_t* available = has_fixed_destination ? origins + unit_count : NULL;
   if (available != NULL) {
     memset(available, 0xFF, unit_count * sizeof(*available));
+  }
+  loom_low_placement_relation_t** shared_inputs = NULL;
+  uint32_t input_count = 0;
+  if (state->has_shared_bindings) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        state->scratch_arena, state->edge_relation_count,
+        sizeof(*shared_inputs), (void**)&shared_inputs));
   }
   for (loom_low_placement_relation_chunk_t* chunk =
            state->collected_relations.head;
@@ -1519,11 +1587,15 @@ static iree_status_t loom_low_placement_select_copy_sources(
       const uint32_t result_start =
           starts[relation->result_ordinal] + relation->result_unit_offset;
       if (loom_low_placement_relation_is_edge_payload(relation)) {
+        if (shared_inputs &&
+            relation->cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_BRANCH) {
+          shared_inputs[input_count++] = relation;
+        }
         bool identity = true;
         for (uint32_t u = 0; u < relation->unit_count && identity; ++u) {
           identity =
-              loom_low_placement_unit_origin(origins, result_start + u) ==
-              loom_low_placement_unit_origin(origins, source_start + u);
+              loom_low_storage_identity_origin(origins, result_start + u) ==
+              loom_low_storage_identity_origin(origins, source_start + u);
         }
         if (identity) {
           relation->flags |= LOOM_LOW_PLACEMENT_RELATION_FLAG_IDENTITY_EDGE;
@@ -1549,8 +1621,8 @@ static iree_status_t loom_low_placement_select_copy_sources(
           continue;
         }
         for (uint32_t u = 0; u < relation->unit_count; ++u) {
-          available[loom_low_placement_unit_origin(origins, result_start + u)] =
-              result_start + u;
+          available[loom_low_storage_identity_origin(
+              origins, result_start + u)] = result_start + u;
         }
         continue;
       }
@@ -1597,7 +1669,7 @@ static iree_status_t loom_low_placement_select_copy_sources(
         continue;
       }
       const uint32_t saved_start =
-          available[loom_low_placement_unit_origin(origins, source_start)];
+          available[loom_low_storage_identity_origin(origins, source_start)];
       if (saved_start == UINT32_MAX) {
         continue;
       }
@@ -1618,7 +1690,7 @@ static iree_status_t loom_low_placement_select_copy_sources(
       }
       bool contiguous = true;
       for (uint32_t u = 1; u < relation->unit_count && contiguous; ++u) {
-        contiguous = available[loom_low_placement_unit_origin(
+        contiguous = available[loom_low_storage_identity_origin(
                          origins, source_start + u)] == saved_start + u;
       }
       if (!contiguous) {
@@ -1627,6 +1699,30 @@ static iree_status_t loom_low_placement_select_copy_sources(
       relation->source_ordinal = saved_value;
       relation->source_unit_offset = saved_start - starts[saved_value];
       relation->source_operand_index = LOOM_LOW_PLACEMENT_SOURCE_OPERAND_NONE;
+    }
+  }
+  if (shared_inputs) {
+    // Physical alias decisions are final. Simultaneous observations of a
+    // snapshot and its original SSA value can still prove equal inputs.
+    for (uint32_t i = 0; i < snapshot_count; ++i) {
+      loom_low_placement_link_units(&state->relations[i], starts, origins);
+    }
+    const loom_low_branch_inputs_t inputs = {
+        .rows = shared_inputs,
+        .count = input_count,
+        .owners = state->tied_storage_origins_by_value_ordinal,
+        .arguments = state->ranges_by_result_ordinal,
+        .versions = versions,
+        .unit_starts = starts,
+        .unit_origins = origins,
+    };
+    IREE_RETURN_IF_ERROR(loom_low_branch_inputs_select(
+        &inputs, state->liveness, state->target_constraints,
+        state->ranges_by_source_ordinal, state->scratch_arena,
+        &state->shared_input_count));
+    if (has_live_through) {
+      memset(state->ranges_by_result_ordinal, 0,
+             value_count * sizeof(*state->ranges_by_result_ordinal));
     }
   }
   return iree_ok_status();
@@ -1726,6 +1822,15 @@ static iree_status_t loom_low_placement_build(
   iree_status_t identity_status = loom_low_placement_select_copy_sources(state);
   iree_arena_checkpoint_restore(&identity_checkpoint);
   IREE_RETURN_IF_ERROR(identity_status);
+  if (state->target_constraints->error_count != 0) {
+    return iree_ok_status();
+  }
+  if (iree_any_bit_set(state->storage.flags,
+                       LOOM_LOW_PLACEMENT_STORAGE_FLAG_REQUIRED_EDGES)) {
+    // Discard the input markers before counting selected endpoints.
+    memset(state->ranges_by_source_ordinal, 0,
+           value_count * sizeof(*state->ranges_by_source_ordinal));
+  }
   loom_low_placement_prefix_ranges(state);
   // The prefixed ranges partition both output arrays. Each collected row
   // initializes its complete record and source index at its reserved slot.
@@ -1766,6 +1871,7 @@ static iree_status_t loom_low_placement_build(
       .relation_count = relation_count,
       .edge_relation_indices = state->edge_relation_indices,
       .edge_relation_count = state->edge_relation_count,
+      .shared_input_count = state->shared_input_count,
       .storage =
           {
               .write_relation_indices = state->storage.write_relation_indices,

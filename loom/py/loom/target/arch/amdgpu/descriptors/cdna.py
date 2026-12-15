@@ -53,11 +53,7 @@ def _cdna_register_classes(sgpr_count: int) -> tuple[RegClass, ...]:
         replace(_SGPR_CLASS, allocatable_count=sgpr_count),
         replace(
             _VGPR_CLASS,
-            flags=(
-                RegClassFlag.PHYSICAL,
-                RegClassFlag.EVEN_ALIGNED_TUPLES,
-                RegClassFlag.EXCHANGE,
-            ),
+            flags=(*_VGPR_CLASS.flags, RegClassFlag.EVEN_ALIGNED_TUPLES),
         ),
         *_COMMON_STATE_CLASSES,
         RegClass(
@@ -66,7 +62,11 @@ def _cdna_register_classes(sgpr_count: int) -> tuple[RegClass, ...]:
             SpillSlotSpace.SCRATCH,
             class_id=5,
             full_register_part_mask=_REG_PART_AGPR_FULL32_MASK,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.EVEN_ALIGNED_TUPLES),
+            flags=(
+                RegClassFlag.PHYSICAL,
+                RegClassFlag.EVEN_ALIGNED_TUPLES,
+                RegClassFlag.LANE_MASKED,
+            ),
             allocatable_count=256,
         ),
         _state_reg_class(6, _REG_M0, 32),

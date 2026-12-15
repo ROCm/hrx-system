@@ -463,17 +463,17 @@ test.target<low_core> @target
 low.func.def target<test.low.core>(@target) @spill_shrinks_identity_range(%left: reg<test.i32>, %right: reg<test.i32>, %address: reg<test.ptr>) -> (reg<test.i32>, reg<test.ptr>) asm {
   %spill_shrinks_identity_range_spill_storage_0 = storage {byte_alignment = 4, byte_length = 4} : low.storage<private>
   %spill_shrinks_identity_range_spill_storage_1 = storage {byte_alignment = 4, byte_length = 4} : low.storage<private>
-  low.spill %left, %spill_shrinks_identity_range_spill_storage_0 : reg<test.i32>, low.storage<private>
+  low.spill %left, %spill_shrinks_identity_range_spill_storage_1 : reg<test.i32>, low.storage<private>
   low.br ^late
 ^late:
   %local = test.const.i32 7
-  low.spill %local, %spill_shrinks_identity_range_spill_storage_1 : reg<test.i32>, low.storage<private>
+  low.spill %local, %spill_shrinks_identity_range_spill_storage_0 : reg<test.i32>, low.storage<private>
   low.br.identity(0, 1) ^join(%address: reg<test.ptr>)
 ^join(%pointer: reg<test.ptr>):
-  %11 = low.reload %spill_shrinks_identity_range_spill_storage_0 : low.storage<private> -> reg<test.i32>
-  %pair = test.add.i32 %11, %right
   %13 = low.reload %spill_shrinks_identity_range_spill_storage_1 : low.storage<private> -> reg<test.i32>
-  %sum = test.add.i32 %pair, %13
+  %pair = test.add.i32 %13, %right
+  %11 = low.reload %spill_shrinks_identity_range_spill_storage_0 : low.storage<private> -> reg<test.i32>
+  %sum = test.add.i32 %pair, %11
   return %sum, %pointer
 }
 
@@ -502,17 +502,17 @@ test.target<low_core> @target
 low.func.def target<test.low.core>(@target) @spill_removes_identity_range(%left: reg<test.i32>, %right: reg<test.i32>, %address: reg<test.ptr>) -> (reg<test.i32>, reg<test.ptr>) asm {
   %spill_removes_identity_range_spill_storage_0 = storage {byte_alignment = 4, byte_length = 4} : low.storage<private>
   %spill_removes_identity_range_spill_storage_1 = storage {byte_alignment = 4, byte_length = 4} : low.storage<private>
-  low.spill %left, %spill_removes_identity_range_spill_storage_0 : reg<test.i32>, low.storage<private>
+  low.spill %left, %spill_removes_identity_range_spill_storage_1 : reg<test.i32>, low.storage<private>
   low.br ^late
 ^late:
   %local = test.const.i32 7
-  low.spill %local, %spill_removes_identity_range_spill_storage_1 : reg<test.i32>, low.storage<private>
+  low.spill %local, %spill_removes_identity_range_spill_storage_0 : reg<test.i32>, low.storage<private>
   low.br ^join(%address: reg<test.ptr>)
 ^join(%pointer: reg<test.ptr>):
-  %11 = low.reload %spill_removes_identity_range_spill_storage_0 : low.storage<private> -> reg<test.i32>
-  %pair = test.add.i32 %11, %right
   %13 = low.reload %spill_removes_identity_range_spill_storage_1 : low.storage<private> -> reg<test.i32>
-  %sum = test.add.i32 %pair, %13
+  %pair = test.add.i32 %13, %right
+  %11 = low.reload %spill_removes_identity_range_spill_storage_0 : low.storage<private> -> reg<test.i32>
+  %sum = test.add.i32 %pair, %11
   return %sum, %pointer
 }
 

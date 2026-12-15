@@ -15,6 +15,19 @@
 extern "C" {
 #endif
 
+// Records a physical obligation that survives materializing decomposed reads.
+static inline void
+loom_low_allocation_unit_liveness_mark_independent_storage_extension(
+    loom_low_allocation_unit_liveness_t* unit_liveness,
+    loom_value_ordinal_t value_ordinal) {
+  iree_bitmap_set(unit_liveness->values_with_incomplete_storage_segments,
+                  value_ordinal);
+  if (unit_liveness->values_with_independent_storage_extensions.words != NULL) {
+    iree_bitmap_set(unit_liveness->values_with_independent_storage_extensions,
+                    value_ordinal);
+  }
+}
+
 // Completes mandatory storage-component lifetimes and merges their semantic
 // segments with decomposed edge reads and the retained CFG predecessor closure.
 // Reservations remain sparse across blocks where no component is needed.

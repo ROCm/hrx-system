@@ -657,3 +657,85 @@ low.func.def target<amdgpu.cdna3.core>(@target) @matrix_fragment_cycle(%conditio
 ^exit:
   return %19
 }
+
+// ====
+
+// A partial observation does not permit splitting storage required by any
+// predecessor. Expanding the prefix relocates each edge's own range.
+// RUN: pass low-decompose-cfg-tuples,low-decompose-cfg-tuples
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @project_around_identity(%flag: reg<test.i32>, %a: reg<test.i32 x2>, %b: reg<test.i32 x2>) -> (reg<test.i32>, reg<test.i32>, reg<test.i32>, reg<test.i32>) asm {
+  low.cond_br %flag, ^left, ^right : reg<test.i32>
+^left:
+  low.br.identity(1, 2) ^join(%a: reg<test.i32 x2>, %b: reg<test.i32 x2>, %flag: reg<test.i32>, %a: reg<test.i32 x2>)
+^right:
+  low.br.identity(2, 1) ^join(%b: reg<test.i32 x2>, %a: reg<test.i32 x2>, %flag: reg<test.i32>, %b: reg<test.i32 x2>)
+^join(%prefix: reg<test.i32 x2>, %pair: reg<test.i32 x2>, %word: reg<test.i32>, %suffix: reg<test.i32 x2>):
+  %first = slice %prefix[1] : reg<test.i32 x2> -> reg<test.i32>
+  %middle = slice %pair[0] : reg<test.i32 x2> -> reg<test.i32>
+  %last = slice %suffix[0] : reg<test.i32 x2> -> reg<test.i32>
+  return %first, %middle, %word, %last
+}
+
+// ----
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @project_around_identity(%flag: reg<test.i32>, %a: reg<test.i32 x2>, %b: reg<test.i32 x2>) -> (reg<test.i32>, reg<test.i32>, reg<test.i32>, reg<test.i32>) asm {
+  low.cond_br %flag, ^left, ^right : reg<test.i32>
+^left:
+  %18 = slice %a[0] : reg<test.i32 x2> -> reg<test.i32>
+  %19 = slice %a[1] : reg<test.i32 x2> -> reg<test.i32>
+  %20 = slice %a[0] : reg<test.i32 x2> -> reg<test.i32>
+  %21 = slice %a[1] : reg<test.i32 x2> -> reg<test.i32>
+  low.br.identity(2, 2) ^join(%18: reg<test.i32>, %19: reg<test.i32>, %b: reg<test.i32 x2>, %flag: reg<test.i32>, %20: reg<test.i32>, %21: reg<test.i32>)
+^right:
+  %22 = slice %b[0] : reg<test.i32 x2> -> reg<test.i32>
+  %23 = slice %b[1] : reg<test.i32 x2> -> reg<test.i32>
+  %24 = slice %b[0] : reg<test.i32 x2> -> reg<test.i32>
+  %25 = slice %b[1] : reg<test.i32 x2> -> reg<test.i32>
+  low.br.identity(3, 1) ^join(%22: reg<test.i32>, %23: reg<test.i32>, %a: reg<test.i32 x2>, %flag: reg<test.i32>, %24: reg<test.i32>, %25: reg<test.i32>)
+^join(%14: reg<test.i32>, %15: reg<test.i32>, %pair: reg<test.i32 x2>, %word: reg<test.i32>, %16: reg<test.i32>, %17: reg<test.i32>):
+  %first = slice %15[0] : reg<test.i32> -> reg<test.i32>
+  %middle = slice %pair[0] : reg<test.i32 x2> -> reg<test.i32>
+  return %first, %middle, %word, %16
+}
+
+// ====
+
+// The identity at the start survives a suffix rewrite. The ordinary
+// predecessor must use the same argument shape.
+// RUN: pass low-decompose-cfg-tuples
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @project_suffix(%flag: reg<test.i32>, %a: reg<test.i32 x2>, %b: reg<test.i32 x2>) -> (reg<test.i32>, reg<test.i32>) asm {
+  low.cond_br %flag, ^left, ^right : reg<test.i32>
+^left:
+  low.br.identity(0, 1) ^join(%a: reg<test.i32 x2>, %b: reg<test.i32 x2>)
+^right:
+  low.br ^join(%b: reg<test.i32 x2>, %a: reg<test.i32 x2>)
+^join(%pair: reg<test.i32 x2>, %suffix: reg<test.i32 x2>):
+  %first = slice %pair[1] : reg<test.i32 x2> -> reg<test.i32>
+  %last = slice %suffix[0] : reg<test.i32 x2> -> reg<test.i32>
+  return %first, %last
+}
+
+// ----
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @project_suffix(%flag: reg<test.i32>, %a: reg<test.i32 x2>, %b: reg<test.i32 x2>) -> (reg<test.i32>, reg<test.i32>) asm {
+  low.cond_br %flag, ^left, ^right : reg<test.i32>
+^left:
+  %11 = slice %b[0] : reg<test.i32 x2> -> reg<test.i32>
+  %12 = slice %b[1] : reg<test.i32 x2> -> reg<test.i32>
+  low.br.identity(0, 1) ^join(%a: reg<test.i32 x2>, %11: reg<test.i32>, %12: reg<test.i32>)
+^right:
+  %13 = slice %a[0] : reg<test.i32 x2> -> reg<test.i32>
+  %14 = slice %a[1] : reg<test.i32 x2> -> reg<test.i32>
+  low.br ^join(%b: reg<test.i32 x2>, %13: reg<test.i32>, %14: reg<test.i32>)
+^join(%pair: reg<test.i32 x2>, %9: reg<test.i32>, %10: reg<test.i32>):
+  %first = slice %pair[1] : reg<test.i32 x2> -> reg<test.i32>
+  return %first, %9
+}

@@ -1,3 +1,119 @@
+// A second branch and a narrower EXEC still let incoming lanes read both
+// values. A later mask restoration cannot make that overwrite safe.
+// RUN: emit amdgpu-assembly @rebind_active_lanes
+
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @rebind_active_lanes(%side: reg<amdgpu.sgpr>, %mask: reg<amdgpu.sgpr x2>, %address: reg<amdgpu.vgpr>, %output: reg<amdgpu.sgpr x2>) asm {
+  %saved = v_mov_b32 17
+  %zero = s_mov_b32 0
+  %flag = s_cmp_eq_i32 %side, %zero
+  low.cond_br %flag, ^left, ^right : reg<amdgpu.scc>
+^left:
+  low.br.identity(0, 1) ^join(%saved: reg<amdgpu.vgpr>)
+^right:
+  %other = v_mov_b32 43
+  // ERROR@+1: BACKEND/064 {first_value_name="saved", second_value_name="other"}
+  low.br ^join(%other: reg<amdgpu.vgpr>)
+^join(%joined: reg<amdgpu.vgpr>):
+  %outer, %active = s_and_saveexec_b64 %mask
+  low.br ^observe
+^observe:
+  global_store_b32_saddr %address, %joined, %output
+  global_store_b32_saddr %address, %saved, %output {offset = 256}
+  s_mov_b64_exec %outer
+  return
+}
+
+// ====
+
+// Only lanes taking the right arm write 43. The complementary lanes still
+// own 17 in the same register when they resume at the second store.
+// RUN: emit amdgpu-assembly @rebind_disjoint_lanes
+
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @rebind_disjoint_lanes(%mask: reg<amdgpu.sgpr x2>, %address: reg<amdgpu.vgpr>, %output: reg<amdgpu.sgpr x2>) asm {
+  %saved = v_mov_b32 17
+  %outer, %active = s_and_saveexec_b64 %mask
+  low.cond_br %active, ^right, ^left : reg<amdgpu.scc>
+^left:
+  low.br.identity(0, 1) ^join(%saved: reg<amdgpu.vgpr>)
+^right:
+  %other = v_mov_b32 43
+  low.br ^join(%other: reg<amdgpu.vgpr>)
+^join(%joined: reg<amdgpu.vgpr>):
+  global_store_b32_saddr %address, %joined, %output
+  %current = s_mov_b64_exec_read
+  %rest = s_xor_b64 %outer, %current
+  s_mov_b64_exec %rest
+  global_store_b32_saddr %address, %saved, %output
+  return
+}
+
+// ----
+  v_mov_b32 v1, 17
+  s_and_saveexec_b64 s[0:1], s[0:1]
+  s_cbranch_scc1 .Lbb2
+.Lbb1:
+  s_branch .Lbb3
+.Lbb2:
+  v_mov_b32 v2, 43
+  s_delay_alu instid0(VALU_DEP_1)
+  v_mov_b32 v1, v2
+.Lbb3:
+  global_store_b32 v0, v1, s[2:3] offset:0
+  s_mov_b64_exec_read s[4:5]
+  s_xor_b64 s[0:1], s[0:1], s[4:5]
+  s_mov_b64 exec, s[0:1]
+  global_store_b32 v0, v1, s[2:3] offset:0
+  s_waitcnt_vscnt vscnt(0)
+  s_endpgm
+
+// ====
+
+// An independent copy preserves the old word even on the arm that writes
+// another value to the required destination.
+// RUN: emit amdgpu-assembly @snapshot_before_rebind
+
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @snapshot_before_rebind(%side: reg<amdgpu.sgpr>, %address: reg<amdgpu.vgpr>, %output: reg<amdgpu.sgpr x2>) asm {
+  %saved = v_mov_b32 17
+  %snapshot = copy %saved : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %zero = s_mov_b32 0
+  %flag = s_cmp_eq_i32 %side, %zero
+  low.cond_br %flag, ^left, ^right : reg<amdgpu.scc>
+^left:
+  low.br.identity(0, 1) ^join(%saved: reg<amdgpu.vgpr>)
+^right:
+  %other = v_mov_b32 43
+  low.br ^join(%other: reg<amdgpu.vgpr>)
+^join(%joined: reg<amdgpu.vgpr>):
+  global_store_b32_saddr %address, %joined, %output
+  global_store_b32_saddr %address, %snapshot, %output {offset = 256}
+  return
+}
+
+// ----
+  v_mov_b32 v1, 17
+  s_mov_b32 s1, 0
+  s_cmp_eq_i32 s0, s1
+  s_delay_alu instid0(VALU_DEP_1)
+  v_mov_b32 v2, v1
+  s_cbranch_scc0 .Lbb2
+.Lbb1:
+  s_branch .Lbb3
+.Lbb2:
+  v_mov_b32 v1, 43
+.Lbb3:
+  global_store_b32 v0, v1, s[2:3] offset:0
+  global_store_b32 v0, v2, s[2:3] offset:256
+  s_waitcnt_vscnt vscnt(0)
+  s_endpgm
+
+// ====
+
 // A non-writing alias shares the source's current contents. The branch keeps
 // the old value observable after the destructive write through that alias.
 // RUN: emit amdgpu-assembly @original_read_alias_write

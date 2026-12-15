@@ -176,6 +176,85 @@ check.scenario @loop_edge_exact_extent_values {
   check.return
 }
 
+// The strided loop completes for some lanes while others need another
+// iteration. Preserve both selected register pairs for the continuing lanes
+// and the original work-item index for every store after reconvergence.
+kernel.def @loop_carried_extrema() {
+  %unit = index.constant 1 : index
+  %width = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%bound: index, %delta: f64, %lower: buffer, %upper: buffer) {
+  %lane = kernel.workitem.id<x> : index
+  %mask = index.constant 3 : index
+  %start = index.andi %lane, %mask : index
+  %step = index.constant 2 : index
+  %begin = index.mul %start, %step : index
+  %initial_min = scalar.constant 20.00000000000006 : f64
+  %initial_max = scalar.constant 26.00000000000011 : f64
+  %minimum, %maximum = scf.for %i = [%begin to %bound step %step](%lo = %initial_min : f64, %hi = %initial_max : f64) -> (f64, f64) {
+    %x = scalar.subf %lo, %delta : f64
+    %y = scalar.addf %hi, %delta : f64
+    %is_lower = scalar.cmpf olt, %x, %lo : f64
+    %is_upper = scalar.cmpf ogt, %y, %hi : f64
+    %next_min = scf.select %is_lower, %x, %lo : f64
+    %next_max = scf.select %is_upper, %y, %hi : f64
+    scf.yield %next_min, %next_max : f64, f64
+  }
+  %base = index.constant 0 : offset
+  %lower_view = buffer.view %lower[%base] : buffer -> view<64xf64>
+  %upper_view = buffer.view %upper[%base] : buffer -> view<64xf64>
+  view.store %minimum, %lower_view[%lane] : f64, view<64xf64>
+  view.store %maximum, %upper_view[%lane] : f64, view<64xf64>
+  kernel.return
+}
+
+// Lane j executes max(0, ceil(bound / 2) - (j mod 4)) iterations.
+// In [16, 32) an f64 unit in the last place is 2^-48. The seeds have
+// low words 17 and 31. The positive step 0.5 + 2 * 2^-48 changes both
+// words of both results. The closed form and recurrence are exact.
+func.def @loop_carried_extrema_oracle(%bound: index, %delta: f64, %lower: buffer, %upper: buffer) {
+  %base = index.constant 0 : offset
+  %lower_view = buffer.view %lower[%base] : buffer -> view<64xf64>
+  %upper_view = buffer.view %upper[%base] : buffer -> view<64xf64>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %stride = index.constant 2 : index
+  %period = index.constant 4 : index
+  %width = index.constant 64 : index
+  %padded = index.add %bound, %c1 : index
+  %rounds = index.div %padded, %stride : index
+  %initial_min = scalar.constant 20.00000000000006 : f64
+  %initial_max = scalar.constant 26.00000000000011 : f64
+  scf.for %lane = [%c0 to %width step %c1] {
+    %start = index.rem %lane, %period : index
+    %remaining = index.sub %rounds, %start : index
+    %trips = index.max %remaining, %c0 : index
+    %count = index.cast %trips : index to i32
+    %factor = scalar.sitofp %count : i32 to f64
+    %change = scalar.mulf %delta, %factor : f64
+    %lo = scalar.subf %initial_min, %change : f64
+    %hi = scalar.addf %initial_max, %change : f64
+    view.store %lo, %lower_view[%lane] : f64, view<64xf64>
+    view.store %hi, %upper_view[%lane] : f64, view<64xf64>
+  }
+  func.return
+}
+
+check.scenario @loop_carried_extrema_values {
+  check.trial[9](%bound: index, %entropy: check.entropy) {
+    %delta = check.literal value(0.50000000000000711) : f64
+    %lower_storage = check.generate.fill value(-1.0) : tensor<68xf64>
+    %upper_storage = check.generate.fill value(-2.0) : tensor<68xf64>
+    %lower = check.tensor.view %lower_storage offset(16) : tensor<68xf64> -> tensor<64xf64>
+    %upper = check.tensor.view %upper_storage offset(16) : tensor<68xf64> -> tensor<64xf64>
+    check.compare<@loop_carried_extrema, @loop_carried_extrema_oracle>(%bound, %delta, %lower, %upper) : (index, f64, tensor<64xf64>, tensor<64xf64>) -> () {
+      check.expect.bitwise actual(%lower_storage) expected(%lower_storage) : tensor<68xf64>
+      check.expect.bitwise actual(%upper_storage) expected(%upper_storage) : tensor<68xf64>
+    }
+  }
+  check.return
+}
+
 check.benchmark<@loop_carried_lane_liveness_values> @loop_carried_lane_liveness_benchmark
 
 check.benchmark<@loop_carried_lane_store_after_loop_values> @loop_carried_lane_store_after_loop_benchmark

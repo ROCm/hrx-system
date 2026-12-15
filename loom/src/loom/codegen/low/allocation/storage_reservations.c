@@ -26,10 +26,8 @@ typedef struct loom_low_allocation_storage_segment_chain_t {
   uint32_t tail;
   // Number of merged segments.
   uint32_t count;
-  // True when this storage origin has tied or decomposed-read obligations.
+  // True for shared storage or a retained decomposed read.
   bool needs_reservation;
-  // True when the component contains a required control-flow edge identity.
-  bool has_required_edge_identity;
 } loom_low_allocation_storage_segment_chain_t;
 
 static bool loom_low_allocation_unit_liveness_can_refine_tie(
@@ -161,33 +159,6 @@ static iree_status_t loom_low_allocation_unit_liveness_build_storage_segments(
         placement
             ->tied_storage_origins_by_value_ordinal[relation->source_ordinal];
     chains[origin].needs_reservation = true;
-    chains[origin].has_required_edge_identity |= edge_identity;
-  }
-  // Edge identities can be cyclic, with a canonical representative defined by
-  // a later backedge. Make that origin available with the earliest member;
-  // sparse segment publication below retains every path-local lifetime end.
-  for (loom_value_ordinal_t i = 0; i < liveness->value_count; ++i) {
-    const loom_value_ordinal_t origin =
-        loom_low_allocation_unit_liveness_storage_origin(placement, i);
-    const loom_low_allocation_unit_liveness_value_t* member =
-        &unit_liveness->values[i];
-    if (!chains[origin].has_required_edge_identity || origin == i ||
-        member->unit_point_start == UINT32_MAX) {
-      continue;
-    }
-    loom_low_allocation_unit_liveness_value_t* root =
-        &unit_liveness->values[origin];
-    root->acquisition_start_point = iree_min(root->acquisition_start_point,
-                                             member->acquisition_start_point);
-    const loom_liveness_interval_t* interval =
-        loom_liveness_interval_for_value_ordinal(liveness, i);
-    for (uint32_t unit = 0; unit < interval->unit_count; ++unit) {
-      const uint32_t root_point = root->unit_point_start + unit;
-      const uint32_t member_point = member->unit_point_start + unit;
-      unit_liveness->start_points[root_point] =
-          iree_min(unit_liveness->start_points[root_point],
-                   unit_liveness->start_points[member_point]);
-    }
   }
 
   for (iree_host_size_t i = 0; i < unit_liveness->storage_segments.demand_count;
@@ -371,10 +342,9 @@ static iree_status_t loom_low_allocation_unit_liveness_refine_storage_segments(
   return status;
 }
 
-// Acquisition starts flow from users to sources in the retained storage order.
-// Only ancestors needed earlier move; ordinary forward aliases keep their own
-// starts. The origin alone retains the component's complete physical lifetime.
-static void loom_low_allocation_unit_liveness_retain_tied_component_lifetimes(
+// Acquisition starts flow from tied results to their sources in storage order.
+// Intermediate aliases need to acquire earlier only for their own descendants.
+static void loom_low_allocation_unit_liveness_retain_tied_acquisitions(
     loom_low_allocation_unit_liveness_t* unit_liveness,
     const loom_low_placement_table_t* placement) {
   for (loom_value_ordinal_t cursor = 0;
@@ -396,26 +366,44 @@ static void loom_low_allocation_unit_liveness_retain_tied_component_lifetimes(
           &unit_liveness->values[result_ordinal];
       source->acquisition_start_point = iree_min(
           source->acquisition_start_point, result->acquisition_start_point);
-      const loom_value_ordinal_t origin_ordinal =
-          placement
-              ->tied_storage_origins_by_value_ordinal[relation->source_ordinal];
-      const uint32_t origin_unit_point_start =
-          unit_liveness->values[origin_ordinal].unit_point_start;
-      for (uint32_t unit_index = 0; unit_index < relation->unit_count;
-           ++unit_index) {
-        const uint32_t origin_point_index =
-            origin_unit_point_start + relation->source_unit_offset + unit_index;
-        const uint32_t result_point_index = result->unit_point_start +
-                                            relation->result_unit_offset +
-                                            unit_index;
-        unit_liveness->start_points[origin_point_index] =
-            iree_min(unit_liveness->start_points[origin_point_index],
-                     unit_liveness->start_points[result_point_index]);
-        unit_liveness->end_points[origin_point_index] =
-            iree_max(unit_liveness->end_points[origin_point_index],
-                     unit_liveness->end_points[result_point_index]);
-      }
+      loom_low_allocation_unit_liveness_mark_independent_storage_extension(
+          unit_liveness, relation->source_ordinal);
     }
+  }
+}
+
+// Allocation clips the component's sparse segments to the origin's per-unit
+// bounds. Tied results and required branch arguments share whole registers.
+// In a cyclic CFG the origin can precede or follow any other member.
+static void loom_low_allocation_unit_liveness_retain_component_bounds(
+    loom_low_allocation_unit_liveness_t* unit_liveness,
+    const loom_liveness_analysis_t* liveness,
+    const loom_value_ordinal_t* origins) {
+  for (loom_value_ordinal_t i = 0; i < liveness->value_count; ++i) {
+    const loom_value_ordinal_t origin = origins[i];
+    const loom_low_allocation_unit_liveness_value_t* member =
+        &unit_liveness->values[i];
+    if (origin == i || member->unit_point_start == UINT32_MAX) {
+      continue;
+    }
+    loom_low_allocation_unit_liveness_value_t* root =
+        &unit_liveness->values[origin];
+    root->acquisition_start_point = iree_min(root->acquisition_start_point,
+                                             member->acquisition_start_point);
+    const loom_liveness_interval_t* interval =
+        loom_liveness_interval_for_value_ordinal(liveness, i);
+    for (uint32_t unit = 0; unit < interval->unit_count; ++unit) {
+      const uint32_t root_point = root->unit_point_start + unit;
+      const uint32_t member_point = member->unit_point_start + unit;
+      unit_liveness->start_points[root_point] =
+          iree_min(unit_liveness->start_points[root_point],
+                   unit_liveness->start_points[member_point]);
+      unit_liveness->end_points[root_point] =
+          iree_max(unit_liveness->end_points[root_point],
+                   unit_liveness->end_points[member_point]);
+    }
+    loom_low_allocation_unit_liveness_mark_independent_storage_extension(
+        unit_liveness, origin);
   }
 }
 
@@ -425,8 +413,17 @@ iree_status_t loom_low_allocation_storage_reservations_build(
     const loom_low_placement_table_t* placement,
     iree_arena_allocator_t* result_arena,
     iree_arena_allocator_t* decision_arena) {
-  loom_low_allocation_unit_liveness_retain_tied_component_lifetimes(
-      unit_liveness, placement);
-  return loom_low_allocation_unit_liveness_refine_storage_segments(
-      unit_liveness, liveness, placement, result_arena, decision_arena);
+  // A member without semantic segments contributes its original physical
+  // interval. Expanding that interval first would fill gaps between members.
+  IREE_RETURN_IF_ERROR(
+      loom_low_allocation_unit_liveness_refine_storage_segments(
+          unit_liveness, liveness, placement, result_arena, decision_arena));
+  if (placement->tied_storage_origins_by_value_ordinal != NULL) {
+    loom_low_allocation_unit_liveness_retain_tied_acquisitions(unit_liveness,
+                                                               placement);
+    loom_low_allocation_unit_liveness_retain_component_bounds(
+        unit_liveness, liveness,
+        placement->tied_storage_origins_by_value_ordinal);
+  }
+  return iree_ok_status();
 }

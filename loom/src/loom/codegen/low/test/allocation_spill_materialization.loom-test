@@ -86,3 +86,179 @@ low.func.def schedule(locked) target<test.low.core>(@target) @spillable_singleto
 // ----
 spills: 0
 materialized traffic: stores=1 reloads=1
+
+// ====
+
+// The explicit stack store occupies the entire bank. Each required chain
+// needs one cell, shared across both edges. The ordinary backedge swaps
+// the cells and must read both old values before writing either one.
+// RUN: emit low-allocation-query @slot_swap strategy=source materialize-spills
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @slot_swap(%a: reg<test.pressure.alias32 x4>, %b: reg<test.pressure.alias32 x4>, %payload: reg<test.i32 x8>, %test: reg<test.i32>) -> (reg<test.pressure.alias32>, reg<test.pressure.alias32>, reg<test.pressure.alias32>) asm {
+  %stack = storage {byte_alignment = 16, byte_length = 32} : low.storage<stack>
+  low.br.identity(0, 2) ^relay(%a: reg<test.pressure.alias32 x4>, %b: reg<test.pressure.alias32 x4>)
+^relay(%a0: reg<test.pressure.alias32 x4>, %b0: reg<test.pressure.alias32 x4>):
+  low.br.identity(1, 2) ^loop(%test: reg<test.i32>, %a0: reg<test.pressure.alias32 x4>, %b0: reg<test.pressure.alias32 x4>)
+^loop(%remaining: reg<test.i32>, %first: reg<test.pressure.alias32 x4>, %second: reg<test.pressure.alias32 x4>):
+  %other = copy %payload : reg<test.i32 x8> -> reg<test.pressure.alias32 x8>
+  low.spill %other, %stack : reg<test.pressure.alias32 x8>, low.storage<stack>
+  %z = slice %other[3] : reg<test.pressure.alias32 x8> -> reg<test.pressure.alias32>
+  low.cond_br %remaining, ^swap, ^exit : reg<test.i32>
+^swap:
+  %decrement = test.const.i32 -1
+  %next = test.add.i32 %remaining, %decrement
+  low.br ^loop(%next: reg<test.i32>, %second: reg<test.pressure.alias32 x4>, %first: reg<test.pressure.alias32 x4>)
+^exit:
+  %x = slice %first[0] : reg<test.pressure.alias32 x4> -> reg<test.pressure.alias32>
+  %y = slice %second[1] : reg<test.pressure.alias32 x4> -> reg<test.pressure.alias32>
+  return %x, %y, %z
+}
+
+// ----
+storage: 2 reservations, 32 bytes
+traffic: 4 stores, 4 reloads
+errors: 0
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @slot_swap(%a: reg<test.pressure.alias32 x4>, %b: reg<test.pressure.alias32 x4>, %payload: reg<test.i32 x8>, %test: reg<test.i32>) -> (reg<test.pressure.alias32>, reg<test.pressure.alias32>, reg<test.pressure.alias32>) asm {
+  %stack = storage {byte_alignment = 16, byte_length = 32} : low.storage<stack>
+  %slot_swap_spill_storage_1 = storage {byte_alignment = 16, byte_length = 16} : low.storage<stack>
+  %slot_swap_spill_storage_2 = storage {byte_alignment = 16, byte_length = 16} : low.storage<stack>
+  low.spill %b, %slot_swap_spill_storage_2 : reg<test.pressure.alias32 x4>, low.storage<stack>
+  low.spill %a, %slot_swap_spill_storage_1 : reg<test.pressure.alias32 x4>, low.storage<stack>
+  low.br ^relay
+^relay:
+  low.br ^loop(%test: reg<test.i32>)
+^loop(%remaining: reg<test.i32>):
+  %other = copy %payload : reg<test.i32 x8> -> reg<test.pressure.alias32 x8>
+  low.spill %other, %stack : reg<test.pressure.alias32 x8>, low.storage<stack>
+  %z = slice %other[3] : reg<test.pressure.alias32 x8> -> reg<test.pressure.alias32>
+  low.cond_br %remaining, ^swap, ^exit : reg<test.i32>
+^swap:
+  %decrement = test.const.i32 -1
+  %next = test.add.i32 %remaining, %decrement
+  %21 = low.reload %slot_swap_spill_storage_2 : low.storage<stack> -> reg<test.pressure.alias32 x4>
+  %22 = low.reload %slot_swap_spill_storage_1 : low.storage<stack> -> reg<test.pressure.alias32 x4>
+  low.spill %21, %slot_swap_spill_storage_1 : reg<test.pressure.alias32 x4>, low.storage<stack>
+  low.spill %22, %slot_swap_spill_storage_2 : reg<test.pressure.alias32 x4>, low.storage<stack>
+  low.br ^loop(%next: reg<test.i32>)
+^exit:
+  %23 = low.reload %slot_swap_spill_storage_1 : low.storage<stack> -> reg<test.pressure.alias32>
+  %24 = low.reload %slot_swap_spill_storage_2 {offset = 4} : low.storage<stack> -> reg<test.pressure.alias32>
+  return %23, %24, %z
+}
+
+// ====
+
+// The two removed arguments need only one write to the destination slot.
+// RUN: emit low-allocation-query @spill_destination strategy=source spill-free spill-count edge-moves
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @spill_destination(%a: reg<test.pressure.alias32 x4>, %payload: reg<test.i32 x8>, %test: reg<test.i32>) -> (reg<test.pressure.alias32>, reg<test.pressure.alias32>, reg<test.pressure.alias32>) asm {
+  %stack = storage {byte_alignment = 16, byte_length = 32} : low.storage<stack>
+  %other = copy %payload : reg<test.i32 x8> -> reg<test.pressure.alias32 x8>
+  low.spill %other, %stack : reg<test.pressure.alias32 x8>, low.storage<stack>
+  low.cond_br %test, ^keep, ^replace : reg<test.i32>
+^keep:
+  low.br.identity(0, 2) ^join(%a: reg<test.pressure.alias32 x4>, %a: reg<test.pressure.alias32 x4>)
+^replace:
+  %b = slice %other[0] : reg<test.pressure.alias32 x8> -> reg<test.pressure.alias32 x4>
+  low.br ^join(%b: reg<test.pressure.alias32 x4>, %b: reg<test.pressure.alias32 x4>)
+^join(%first: reg<test.pressure.alias32 x4>, %second: reg<test.pressure.alias32 x4>):
+  %z = slice %other[3] : reg<test.pressure.alias32 x8> -> reg<test.pressure.alias32>
+  %x = slice %first[0] : reg<test.pressure.alias32 x4> -> reg<test.pressure.alias32>
+  %y = slice %second[1] : reg<test.pressure.alias32 x4> -> reg<test.pressure.alias32>
+  return %x, %y, %z
+}
+
+// ----
+spills: 0
+materialized traffic: stores=2 reloads=2
+payload edges: 0
+
+// ====
+
+// A single reload must supply both register arguments on reallocation.
+// RUN: emit low-allocation-query @spill_input spill-free strategy=source spill-count edge-moves
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @spill_input(%b: reg<test.pressure.alias32 x4>, %payload: reg<test.i32 x8>, %test: reg<test.i32>) -> (reg<test.pressure.alias32>, reg<test.pressure.alias32>, reg<test.pressure.alias32>) asm {
+  %stack = storage {byte_alignment = 16, byte_length = 32} : low.storage<stack>
+  %other = copy %payload : reg<test.i32 x8> -> reg<test.pressure.alias32 x8>
+  low.spill %other, %stack : reg<test.pressure.alias32 x8>, low.storage<stack>
+  low.cond_br %test, ^keep, ^replace : reg<test.i32>
+^keep:
+  %a = slice %other[0] : reg<test.pressure.alias32 x8> -> reg<test.pressure.alias32 x4>
+  low.br.identity(0, 2) ^join(%a: reg<test.pressure.alias32 x4>, %a: reg<test.pressure.alias32 x4>)
+^replace:
+  low.br ^join(%b: reg<test.pressure.alias32 x4>, %b: reg<test.pressure.alias32 x4>)
+^join(%first: reg<test.pressure.alias32 x4>, %second: reg<test.pressure.alias32 x4>):
+  %z = slice %other[3] : reg<test.pressure.alias32 x8> -> reg<test.pressure.alias32>
+  %x = slice %first[0] : reg<test.pressure.alias32 x4> -> reg<test.pressure.alias32>
+  %y = slice %second[1] : reg<test.pressure.alias32 x4> -> reg<test.pressure.alias32>
+  return %x, %y, %z
+}
+
+// ----
+spills: 0
+materialized traffic: stores=1 reloads=1
+payload edges: 2
+edge keep -> join: moves=0
+edge replace -> join: moves=0
+
+// ====
+
+// When both sides spill, one reload and one store change the shared slot.
+// RUN: emit low-allocation-query @spill_both strategy=source materialize-spills
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @spill_both(%a: reg<test.pressure.alias32 x4>, %b: reg<test.pressure.alias32 x4>, %payload: reg<test.i32 x8>, %test: reg<test.i32>) -> (reg<test.pressure.alias32>, reg<test.pressure.alias32>, reg<test.pressure.alias32>) asm {
+  %stack = storage {byte_alignment = 16, byte_length = 32} : low.storage<stack>
+  %other = copy %payload : reg<test.i32 x8> -> reg<test.pressure.alias32 x8>
+  low.spill %other, %stack : reg<test.pressure.alias32 x8>, low.storage<stack>
+  low.cond_br %test, ^keep, ^replace : reg<test.i32>
+^keep:
+  low.br.identity(0, 2) ^join(%a: reg<test.pressure.alias32 x4>, %a: reg<test.pressure.alias32 x4>)
+^replace:
+  low.br ^join(%b: reg<test.pressure.alias32 x4>, %b: reg<test.pressure.alias32 x4>)
+^join(%first: reg<test.pressure.alias32 x4>, %second: reg<test.pressure.alias32 x4>):
+  %z = slice %other[3] : reg<test.pressure.alias32 x8> -> reg<test.pressure.alias32>
+  %x = slice %first[0] : reg<test.pressure.alias32 x4> -> reg<test.pressure.alias32>
+  %y = slice %second[1] : reg<test.pressure.alias32 x4> -> reg<test.pressure.alias32>
+  return %x, %y, %z
+}
+
+// ----
+storage: 2 reservations, 32 bytes
+traffic: 3 stores, 3 reloads
+errors: 0
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @spill_both(%a: reg<test.pressure.alias32 x4>, %b: reg<test.pressure.alias32 x4>, %payload: reg<test.i32 x8>, %test: reg<test.i32>) -> (reg<test.pressure.alias32>, reg<test.pressure.alias32>, reg<test.pressure.alias32>) asm {
+  %stack = storage {byte_alignment = 16, byte_length = 32} : low.storage<stack>
+  %spill_both_spill_storage_1 = storage {byte_alignment = 16, byte_length = 16} : low.storage<stack>
+  %spill_both_spill_storage_2 = storage {byte_alignment = 16, byte_length = 16} : low.storage<stack>
+  low.spill %b, %spill_both_spill_storage_2 : reg<test.pressure.alias32 x4>, low.storage<stack>
+  low.spill %a, %spill_both_spill_storage_1 : reg<test.pressure.alias32 x4>, low.storage<stack>
+  %other = copy %payload : reg<test.i32 x8> -> reg<test.pressure.alias32 x8>
+  low.spill %other, %stack : reg<test.pressure.alias32 x8>, low.storage<stack>
+  low.cond_br %test, ^keep, ^replace : reg<test.i32>
+^keep:
+  low.br ^join
+^replace:
+  %16 = low.reload %spill_both_spill_storage_2 : low.storage<stack> -> reg<test.pressure.alias32 x4>
+  low.spill %16, %spill_both_spill_storage_1 : reg<test.pressure.alias32 x4>, low.storage<stack>
+  low.br ^join
+^join:
+  %z = slice %other[3] : reg<test.pressure.alias32 x8> -> reg<test.pressure.alias32>
+  %17 = low.reload %spill_both_spill_storage_1 : low.storage<stack> -> reg<test.pressure.alias32>
+  %18 = low.reload %spill_both_spill_storage_1 {offset = 4} : low.storage<stack> -> reg<test.pressure.alias32>
+  return %17, %18, %z
+}

@@ -274,8 +274,9 @@ bool loom_low_allocation_unit_liveness_storage_component_live_at_point(
           unit_liveness, liveness, storage_ordinal);
   IREE_ASSERT_NE(point_start, UINT32_MAX);
   for (uint32_t i = 0; i < unit_count; ++i) {
-    if (unit_liveness->end_points[point_start + unit_offset + i] >
-        program_point) {
+    const uint32_t unit = point_start + unit_offset + i;
+    if (program_point < unit_liveness->end_points[unit] &&
+        unit_liveness->start_points[unit] <= program_point) {
       return true;
     }
   }
