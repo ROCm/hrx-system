@@ -410,6 +410,17 @@ unsupported values reject before admission. The server carries the validated
 policy to the model program without reading logits back to the host. Supported
 sampling algorithms and value ranges belong to the model package.
 
+`logit_bias` has the same ownership. A package that supports it validates the
+OpenAI map with the shared `sampling.logit_bias` codec: keys are canonical
+decimal token IDs below the model's logit width, values are numbers from -100
+through 100, and the package declares how many entries it accepts. Null and
+`{}` select no bias. Malformed keys, out-of-range values, unknown or repeated
+IDs, and excess entries return HTTP 400 before admission, for chat and raw
+completions alike. The package adds each bias to its token's raw logit before
+candidate selection, so -100 effectively bans a token and a large positive bias
+can select a token outside the unbiased top-k. Packages that do not consume the
+field keep their documented behavior.
+
 Sampling is separate from thinking: the boolean `enable_thinking`, string
 `reasoning_effort`, and `model_options` object are passed to source chat policy,
 which validates their meaning and renders the model's framing. Supported effort
@@ -443,6 +454,7 @@ template options use the model package's defaults and validation rules.
 | `model`, `messages`, `stream`, output limits, `stream_options.include_usage` | Native routing, input preparation, response framing, and resource limits. |
 | `tools`, `tool_choice`, `parallel_tool_calls`, template and sampling options | Passed to the model program; supported behavior belongs to its package. |
 | `stop`, `presence_penalty`, `frequency_penalty`, `response_format` | Passed to the model program. Native acceptance does not promise stop-string matching, penalties, or constrained output. A policy that does not consume them ignores them. |
+| `logit_bias` | Passed to the model program. A supporting package validates it with `sampling.logit_bias` and biases raw logits; other packages ignore or reject it as they document. |
 | `n`, `logprobs`, `top_logprobs` | Accepted and passed through. The native chat response currently contains one choice and `logprobs:null`. |
 | `user`, `metadata`, `store`, and other unconsumed extensions | Accepted without a native effect; available to model policy. `store` does not create a retrievable completion archive or control session/prefix caching. |
 

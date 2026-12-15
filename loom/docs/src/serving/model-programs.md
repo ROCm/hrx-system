@@ -565,6 +565,28 @@ level, and its default must be in the bitmap. Non-reasoning models return
 For example, `(1, 45, 0)` advertises none/low/medium/xhigh with reasoning off by
 default. The [HTTP profile](http-profiles.md) describes the discovery fields.
 
+### Bias token selection
+
+A text control program can import
+`sampling.logit_bias(request: buffer, vocabulary: i64, capacity: i64) -> (buffer, i64)`
+from `request_options` to read the OpenAI `logit_bias` member of a complete
+chat or raw-completion request. `vocabulary` is the program's logit width, from
+1 through 2^31, and `capacity` is the largest map it accepts, from zero through
+`vocabulary`. Absent, null and empty maps return an empty buffer and count zero.
+Otherwise the result holds `count` records of a little-endian u32 token ID
+followed by its little-endian F32 bias, sorted by ID without repeats. Keys must
+be canonical decimal token IDs below `vocabulary`; values must be numbers from
+-100 through 100. Any other map, a repeated ID, or more than `capacity` entries
+fails the request with `INVALID_ARGUMENT` before admission.
+
+This is an optional codec, not a change to the versioned text roles. Native
+admission does not interpret the field, and a package that does not import the
+codec keeps its existing behavior. A supporting package retains the records in
+its options buffer, binds them to the row in `bind_request`, and adds each bias
+to its token's raw logit before temperature scaling and top-k, top-p or min-p
+candidate selection. A bias of -100 then effectively bans a token, and a large
+positive bias can select a token outside the unbiased top-k candidates.
+
 ### Tool-call translation
 
 Text policy owns the generated grammar and canonical history. Its

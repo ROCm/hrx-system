@@ -261,6 +261,30 @@ class RequestTest(unittest.TestCase):
         self.assertIn("input exceeds the available context size", result.stderr)
         self.assertEqual(result.stdout, "")
 
+    def test_logit_bias_reaches_source_validation(self):
+        for logit_bias in (None, {}):
+            with self.subTest(logit_bias=logit_bias):
+                result = self.execute(self.request(logit_bias=logit_bias))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["prompt"], "abxa")
+        for logit_bias, message in (
+            ({"1": 100}, "supports only an empty logit_bias"),
+            ({"3": -100}, "supports only an empty logit_bias"),
+            ({"4": 1}, "outside the model vocabulary of 4 tokens"),
+            ({"-1": 1}, "canonical decimal token ID"),
+            ({"1.5": 1}, "canonical decimal token ID"),
+            ({"1": 100.5}, "from -100 through 100"),
+            ({"1": "1"}, "from -100 through 100"),
+            ({str(token): 0 for token in range(5)}, "at most 4 entries"),
+            ([], "logit_bias"),
+        ):
+            with self.subTest(logit_bias=logit_bias):
+                result = self.execute(self.request(logit_bias=logit_bias))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("INVALID_ARGUMENT", result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(result.stdout, "")
+
     def test_deterministic_sampling_options(self):
         result = self.execute(
             self.request(temperature=0, top_p=1, top_k=1, seed=9007199254740993)

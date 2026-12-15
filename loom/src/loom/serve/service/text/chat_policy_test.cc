@@ -331,6 +331,51 @@ TEST_F(SourceChatPolicyTest, RawCompletionRejectsAmbiguousInputContracts) {
   }
 }
 
+TEST_F(SourceChatPolicyTest, LogitBiasReachesSourceForChatAndRawCompletion) {
+  const auto* policy = loom_serve_test_text_policy_chat(policy_owner_);
+  const auto initialize = [&](bool chat, const std::string& value) {
+    const std::string body =
+        (chat
+             ? R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}])"
+             : R"({"model":"fixture-text","prompt":"a")") +
+        std::string(R"(,"logit_bias":)") + value + "}";
+    loom_serve_text_chat_t request = {};
+    iree_status_t status = chat ? loom_serve_text_chat_initialize(
+                                      policy, policy->name, Body(body).get(), 1,
+                                      0, 32, host_allocator_, &request)
+                                : loom_serve_text_completion_initialize(
+                                      policy, policy->name, Body(body).get(), 1,
+                                      32, host_allocator_, &request);
+    if (iree_status_is_ok(status)) {
+      EXPECT_NE(request.options, nullptr);
+      loom_serve_text_chat_deinitialize(&request);
+    }
+    return status;
+  };
+  for (const bool chat : {true, false}) {
+    SCOPED_TRACE(chat);
+    for (const char* value : {"null", "{}"}) {
+      IREE_EXPECT_OK(initialize(chat, value));
+    }
+    for (const char* value : {
+             R"({"1":1})",
+             R"({"4":1})",
+             R"({"-1":1})",
+             R"({"1.0":1})",
+             R"({"1":101})",
+             R"({"1":"1"})",
+             R"({"1":0,"1":0})",
+             R"({"0":0,"1":0,"2":0,"3":0,"4":0})",
+             "[]",
+             "1",
+         }) {
+      SCOPED_TRACE(value);
+      IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                            initialize(chat, value));
+    }
+  }
+}
+
 TEST_F(SourceChatPolicyTest, StreamingBatchesReuseScratchWithoutHeapChurn) {
   const auto* policy = loom_serve_test_text_policy_chat(policy_owner_);
   const std::string body = Request(Message("user", "a"), 32);

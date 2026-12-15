@@ -335,6 +335,7 @@ class ClientTest(unittest.TestCase):
                         stop=None,
                         logprobs=False,
                         top_logprobs=None,
+                        logit_bias={},
                         presence_penalty=0,
                         frequency_penalty=0,
                         response_format={"type": "text"},
@@ -529,6 +530,8 @@ class ClientTest(unittest.TestCase):
                             ]
                         },
                         {"temperature": 0.7},
+                        {"logit_bias": {"1": -100}},
+                        {"logit_bias": {"4": 1}},
                     ):
                         error = self.request(
                             address, self.body(**options), expected=400

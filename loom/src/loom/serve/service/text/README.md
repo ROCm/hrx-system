@@ -321,7 +321,9 @@ an owned opaque buffer retained through row binding. Both inputs have owned
 backing. If source returns the request or a subspan of it, the original
 allocation lives until the last VM reference retires. The receipt serial
 supplies a distinct nonce when source needs an implicit seed. Native code
-does not decode the packet or implement sampling.
+does not decode the packet or implement sampling. Source can import
+[`sampling.logit_bias`](sampling.h) here to validate an OpenAI `logit_bias` map
+against its logit width and receive sorted token/bias records.
 
 Known-input sequences use `prepare_request(defaults, request, nonce, tokens)`
 instead of the chat-only `request_options` role. Its immutable parsed token

@@ -145,6 +145,63 @@ TEST_F(SourceTextServiceTest, IgnoreEosIsBoundedAndRequestLocal) {
   EXPECT_NE(after.find(R"("completion_tokens":1)"), std::string::npos) << after;
 }
 
+TEST_F(SourceTextServiceTest, LogitBiasReachesSourcePolicyForBothProtocols) {
+  Start();
+  const std::string prompt = "abxa";
+  const std::string expected = Oracle::Complete(prompt, 2);
+  const auto with_bias = [](std::string body, const std::string& value) {
+    body.insert(body.size() - 1, ",\"logit_bias\":" + value);
+    return body;
+  };
+  const struct {
+    // Request member value.
+    const char* value;
+    // Diagnostic fragment returned with HTTP 400.
+    const char* message;
+  } rejected[] = {
+      {R"({"1":100})", "supports only an empty logit_bias"},
+      {R"({"3":-100})", "supports only an empty logit_bias"},
+      {R"({"4":1})", "outside the model vocabulary of 4 tokens"},
+      {R"({"-1":1})", "canonical decimal token ID"},
+      {R"({"1":-100.5})", "from -100 through 100"},
+      {R"({"0":0,"1":0,"2":0,"3":0,"4":0})", "at most 4 entries"},
+      {"[]", "logit_bias"},
+  };
+  for (const bool stream : {true, false}) {
+    SCOPED_TRACE(stream);
+    std::string chat = Request(Message("user", prompt), 2);
+    if (!stream) {
+      chat.replace(chat.find("\"stream\":true"), 13, "\"stream\":false");
+    }
+    const std::string completion = CompletionRequest(prompt, 2, stream);
+    for (const char* value : {"null", "{}"}) {
+      SCOPED_TRACE(value);
+      const auto completed =
+          Read(Send(with_bias(completion, value), "", "/v1/completions"));
+      EXPECT_EQ(CompletionContent(completed, stream), expected);
+      const auto chatted = Read(Send(with_bias(chat, value)));
+      if (stream) {
+        EXPECT_EQ(Content(chatted), expected);
+      } else {
+        EXPECT_EQ(chatted.find("HTTP/1.1 200"), 0u) << chatted;
+        EXPECT_NE(chatted.find("\"content\":\"" + expected + "\""),
+                  std::string::npos)
+            << chatted;
+      }
+    }
+    for (const auto& entry : rejected) {
+      SCOPED_TRACE(entry.value);
+      for (const auto& response : {Read(Send(with_bias(completion, entry.value),
+                                             "", "/v1/completions")),
+                                   Read(Send(with_bias(chat, entry.value)))}) {
+        EXPECT_EQ(response.find("HTTP/1.1 400"), 0u) << response;
+        EXPECT_NE(response.find(entry.message), std::string::npos) << response;
+      }
+    }
+  }
+  EXPECT_EQ(Content(Read(Send(Request(Message("user", prompt), 2)))), expected);
+}
+
 TEST_F(SourceTextServiceTest, RawCompletionsRejectStatefulHeaders) {
   Start();
   const std::string body = CompletionRequest("abxa", 2);
