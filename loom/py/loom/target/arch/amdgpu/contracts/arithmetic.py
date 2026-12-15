@@ -360,6 +360,7 @@ _VEC_INDEX_STATIC = Vector(
     minimum_static_elements=1,
     maximum_static_elements="LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES",
 )
+_VEC_F16_SINGLE = Vector("f16", lanes=1)
 _VEC_F16_PACKED_STORAGE = Vector(
     "f16",
     minimum_lanes=1,
@@ -419,20 +420,16 @@ _SIGN_BIT_CLEAR_MASK = 0x7FFFFFFF
 _F32_ONE_BITS = 0x3F800000
 _F32_SIGN_MASK = 0x80000000
 
-_VEC_F16_PACKED_EVEN_LANES_DIAGNOSTIC = GuardDiagnostic(
-    subject_role="lane-count",
-    subject_name="vector<f16>",
-    constraint_key="amdgpu.arithmetic.vector_f16_packed_even_lanes",
-)
-_VEC_BF16_PACKED_EVEN_LANES_DIAGNOSTIC = GuardDiagnostic(
-    subject_role="lane-count",
-    subject_name="vector<bf16>",
-    constraint_key="amdgpu.arithmetic.vector_bf16_packed_even_lanes",
-)
-_VEC_F32_PACKED_EVEN_LANES_DIAGNOSTIC = GuardDiagnostic(
-    subject_role="lane-count",
-    subject_name="vector<f32>",
-    constraint_key="amdgpu.arithmetic.vector_f32_packed_even_lanes",
+# Packed F32 consumes pairs of registers. Packed F16/BF16 consumes one
+# register at a time, including the padded last word of an odd vector.
+_F32_REGISTER_PAIR = Guard.value_static_dim0_multiple(
+    "result",
+    2,
+    diagnostic=GuardDiagnostic(
+        subject_role="lane-count",
+        subject_name="vector<f32>",
+        constraint_key="amdgpu.arithmetic.vector_f32_packed_even_lanes",
+    ),
 )
 _ADDRESS_U32_DIAGNOSTIC = GuardDiagnostic(
     subject_role="address-width",
@@ -2220,11 +2217,6 @@ def _packed_f16_clampf_rule(
         guards=(
             Guard.enum_attr_equals("mode", mode),
             *_typed_guards(("value", "lower", "upper", "result"), _VEC_F16_PACKED),
-            Guard.value_static_dim0_multiple(
-                "result",
-                2,
-                diagnostic=_VEC_F16_PACKED_EVEN_LANES_DIAGNOSTIC,
-            ),
             Guard.descriptor_available(maximum_descriptor),
             Guard.descriptor_available(minimum_descriptor),
             *(
@@ -3931,11 +3923,6 @@ def _packed_f16_vector_fma_rule(
         descriptor=descriptor,
         guards=(
             *_typed_guards(("a", "b", "c", "result"), _VEC_F16_PACKED),
-            Guard.value_static_dim0_multiple(
-                "result",
-                2,
-                diagnostic=_VEC_F16_PACKED_EVEN_LANES_DIAGNOSTIC,
-            ),
             Guard.descriptor_available(descriptor),
         ),
         emit=(
@@ -3977,11 +3964,6 @@ def _packed_bf16_vector_fma_rule() -> DescriptorRule:
         descriptor=descriptor,
         guards=(
             *_typed_guards(("a", "b", "c", "result"), _VEC_BF16_PACKED),
-            Guard.value_static_dim0_multiple(
-                "result",
-                2,
-                diagnostic=_VEC_BF16_PACKED_EVEN_LANES_DIAGNOSTIC,
-            ),
             Guard.descriptor_available(descriptor),
         ),
         emit=(
@@ -4055,7 +4037,6 @@ def _packed_float_binary_rules(
     source_op: Op,
     descriptor_key: str,
     type_pattern: TypePattern,
-    diagnostic: GuardDiagnostic,
     *,
     negate_rhs: bool = False,
 ) -> tuple[DescriptorRule, ...]:
@@ -4066,11 +4047,7 @@ def _packed_float_binary_rules(
         guards=(
             _value_type("result", type_pattern),
             Guard.descriptor_available(descriptor),
-            Guard.value_static_dim0_multiple(
-                "result",
-                2,
-                diagnostic=diagnostic,
-            ),
+            *((_F32_REGISTER_PAIR,) if type_pattern == _VEC_F32_RANK1 else ()),
         ),
         emit=(
             EmitDescriptorOp(
@@ -4095,11 +4072,7 @@ def _packed_f32_vector_fma_rule() -> DescriptorRule:
         descriptor=descriptor,
         guards=(
             *_typed_guards(("a", "b", "c", "result"), _VEC_F32_RANK1),
-            Guard.value_static_dim0_multiple(
-                "result",
-                2,
-                diagnostic=_VEC_F32_PACKED_EVEN_LANES_DIAGNOSTIC,
-            ),
+            _F32_REGISTER_PAIR,
             Guard.descriptor_available(descriptor),
         ),
         emit=(
@@ -4350,7 +4323,6 @@ def _packed_number_extrema_rules() -> tuple[DescriptorRule, ...]:
             source_op,
             f"amdgpu.v_pk_{operation}num_f16",
             _VEC_F16_PACKED,
-            _VEC_F16_PACKED_EVEN_LANES_DIAGNOSTIC,
         ):
             rules.extend(
                 _direct_number_extrema_rules(native, "amdgpu.v_pk_minimum_f16")
@@ -4431,7 +4403,7 @@ def _minmax_family_rules() -> tuple[DescriptorRule | RecipeRule, ...]:
         (vector.vector_maximumf, "maximum"),
     ):
         for type_pattern, type_suffix in (
-            (_VEC_F16_PACKED_STORAGE, "f16"),
+            (_VEC_F16_SINGLE, "f16"),
             (_VEC_F32_STATIC, "f32"),
             (_VEC_F64_STATIC, "f64"),
         ):
@@ -4634,69 +4606,59 @@ def _rules() -> tuple[ContractCase, ...]:
                 vector.vector_addf,
                 "amdgpu.v_pk_add_f16",
                 _VEC_F16_PACKED,
-                _VEC_F16_PACKED_EVEN_LANES_DIAGNOSTIC,
             ),
             *_packed_float_binary_rules(
                 vector.vector_subf,
                 "amdgpu.v_pk_add_f16",
                 _VEC_F16_PACKED,
-                _VEC_F16_PACKED_EVEN_LANES_DIAGNOSTIC,
                 negate_rhs=True,
             ),
             *_packed_float_binary_rules(
                 vector.vector_mulf,
                 "amdgpu.v_pk_mul_f16",
                 _VEC_F16_PACKED,
-                _VEC_F16_PACKED_EVEN_LANES_DIAGNOSTIC,
             ),
             *_packed_float_binary_rules(
                 vector.vector_minimumf,
                 "amdgpu.v_pk_minimum_f16",
                 _VEC_F16_PACKED,
-                _VEC_F16_PACKED_EVEN_LANES_DIAGNOSTIC,
             ),
             *_packed_float_binary_rules(
                 vector.vector_maximumf,
                 "amdgpu.v_pk_maximum_f16",
                 _VEC_F16_PACKED,
-                _VEC_F16_PACKED_EVEN_LANES_DIAGNOSTIC,
             ),
             *_packed_float_binary_rules(
                 vector.vector_addf,
                 "amdgpu.v_pk_add_f32",
                 _VEC_F32_RANK1,
-                _VEC_F32_PACKED_EVEN_LANES_DIAGNOSTIC,
             ),
             *_packed_float_binary_rules(
                 vector.vector_mulf,
                 "amdgpu.v_pk_mul_f32",
                 _VEC_F32_RANK1,
-                _VEC_F32_PACKED_EVEN_LANES_DIAGNOSTIC,
             ),
             *_packed_float_binary_rules(
                 vector.vector_addf,
                 "amdgpu.v_pk_add_bf16",
                 _VEC_BF16_PACKED,
-                _VEC_BF16_PACKED_EVEN_LANES_DIAGNOSTIC,
             ),
             *_packed_float_binary_rules(
                 vector.vector_subf,
                 "amdgpu.v_pk_add_bf16",
                 _VEC_BF16_PACKED,
-                _VEC_BF16_PACKED_EVEN_LANES_DIAGNOSTIC,
                 negate_rhs=True,
             ),
             *_packed_float_binary_rules(
                 vector.vector_mulf,
                 "amdgpu.v_pk_mul_bf16",
                 _VEC_BF16_PACKED,
-                _VEC_BF16_PACKED_EVEN_LANES_DIAGNOSTIC,
             ),
         )
     )
     rules.extend(_packed_number_extrema_rules())
     rules.extend(_minmax_family_rules())
-    rules.extend(_number_extrema_rules("f16", _F16, _VEC_F16_PACKED_STORAGE))
+    rules.extend(_number_extrema_rules("f16", _F16, _VEC_F16_SINGLE))
     rules.extend(_number_extrema_rules("f32", _F32, _VEC_F32_STATIC))
     rules.extend(_number_extrema_rules("f64", _F64, _VEC_F64_STATIC))
     rules.append(

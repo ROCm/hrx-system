@@ -52,11 +52,12 @@ low.func.def target<amdgpu.cdna3.core> abi(hal_kernel) @integer_mad(%factor: reg
 
 // RUN: emit source-low target=amdgpu:gfx1250 output=low
 
-func.def @brain_fma(%factor: bf16, %values: vector<8xbf16>, %addend: bf16) -> (vector<8xbf16>) {
-  %factors = vector.splat %factor : vector<8xbf16>
-  %addends = vector.splat %addend : vector<8xbf16>
-  %result = vector.fmaf %factors, %values, %addends : vector<8xbf16>
-  func.return %result : vector<8xbf16>
+// Seven BF16 lanes share four registers. Both splats stay scalar.
+func.def @brain_fma(%factor: bf16, %values: vector<7xbf16>, %addend: bf16) -> (vector<7xbf16>) {
+  %factors = vector.splat %factor : vector<7xbf16>
+  %addends = vector.splat %addend : vector<7xbf16>
+  %result = vector.fmaf %factors, %values, %addends : vector<7xbf16>
+  func.return %result : vector<7xbf16>
 }
 
 // ----

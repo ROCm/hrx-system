@@ -338,3 +338,25 @@ low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @non_nan_number_
   %known_clamped = v_min_f32_src0_inline %10, "f32_2_0"
   return %known_clamped
 }
+
+// ====
+
+amdgpu.target<gfx11-generic> @target
+
+// Pairwise min must compare lane 1 even when the last register has one lane.
+func.def target(@target) @half_triplet_min(%lhs: vector<3xf16>, %rhs: vector<3xf16>) -> (vector<3xf16>) {
+  %result = vector.minnumf<nnan> %lhs, %rhs : vector<3xf16>
+  func.return %result : vector<3xf16>
+}
+
+// ----
+low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @half_triplet_min(%lhs: reg<amdgpu.vgpr x2>, %rhs: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
+  %7 = slice %lhs[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %8 = slice %rhs[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %9 = v_pk_min_f16 %7, %8
+  %10 = slice %lhs[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %11 = slice %rhs[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %12 = v_pk_min_f16 %10, %11
+  %result = concat(%9, %12) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  return %result
+}
