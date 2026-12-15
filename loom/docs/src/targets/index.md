@@ -31,16 +31,22 @@ Linux. The [driver requirements](https://github.com/ROCm/hrx-system/tree/main/li
 describe the platform prerequisites. Select `--device=amdgpu`, or use
 `--device=rdna` and `--device=cdna` to select one family.
 
+The tables give an example processor in each family. For offline compilation,
+choose an exact or generic profile from the
+[compiler catalog](https://github.com/ROCm/hrx-system/blob/main/loom/build_tools/amdgpu/target_data.bzl),
+such as `--target=amdgpu:gfx1151`. Build selectors such as `gfx115X-all`
+enable a group of these profiles when building the compiler.
+
 ### RDNA
 
 <div class="loom-target-matrix" markdown>
 
 | Target family | Compilation | Execution | Kernels | Pipelines | Correctness | Performance |
 | --- | --- | --- | --- | --- | --- | --- |
-| **RDNA 3**<br>`gfx1100`–`gfx1103` | HSACO | Native | Yes | — | Broad | Tuned |
-| **RDNA 3.5**<br>`gfx1150`–`gfx1154` | HSACO | Native | Yes | — | Broad | Tuned |
-| **RDNA 4**<br>`gfx1200`, `gfx1201` | HSACO | Native | Yes | — | Broad | Tuned |
-| **GFX11.7 / RDNA 4m**<br>`gfx1170`–`gfx1172` | HSACO | Native | Yes | — | Focused | Baseline |
+| **RDNA 3**<br>`gfx1100` | HSACO | Native | Yes | — | Broad | Tuned |
+| **RDNA 3.5**<br>`gfx1151` | HSACO | Native | Yes | — | Broad | Tuned |
+| **RDNA 4**<br>`gfx1201` | HSACO | Native | Yes | — | Broad | Tuned |
+| **GFX11.7 / RDNA 4m**<br>`gfx1170` | HSACO | Native | Yes | — | Focused | Baseline |
 
 </div>
 
@@ -51,20 +57,21 @@ describe the platform prerequisites. Select `--device=amdgpu`, or use
 | Target family | Compilation | Execution | Kernels | Pipelines | Correctness | Performance |
 | --- | --- | --- | --- | --- | --- | --- |
 | **CDNA 2**<br>`gfx90a` | HSACO | Native | Yes | — | Focused | Baseline |
-| **CDNA 3**<br>`gfx940`, `gfx941`, `gfx942` | HSACO | Native | Yes | — | Broad | Tuned |
+| **CDNA 3**<br>`gfx942` | HSACO | Native | Yes | — | Broad | Tuned |
 | **CDNA 4**<br>`gfx950` | HSACO | Native | Yes | — | Broad | Tuned |
-| **CDNA 5 / GFX12.5**<br>`gfx1250`, `gfx1250-strict`, `gfx1251` | HSACO | Native | Yes | — | Focused | Baseline |
+| **CDNA 5 / GFX12.5**<br>`gfx1250` | HSACO | Native | Yes | — | Focused | Baseline |
 
 </div>
 
 The MI450 generation uses [CDNA 5](https://rocm.blogs.amd.com/ecosystems-and-partners/cdna5-helios/README.html).
-For `gfx1250`, revision A0 selects `gfx1250-strict`; live device selection
-preserves that distinction. An offline compile must name the appropriate
-profile.
+Live device selection reads the ASIC revision of `gfx1250`. For offline
+compilation, A0 requires `--target=amdgpu:gfx1250-strict`. B0 uses
+`--target=amdgpu:gfx1250` and also accepts `gfx12-5-generic`.
 
-Generic profiles retain the common capabilities of a family:
-`gfx11-generic` for RDNA 3/3.5, `gfx12-generic` for RDNA 4,
-`gfx9-4-generic` for CDNA 3/4, and `gfx12-5-generic` for GFX12.5.
+Generic profiles retain capabilities common to compatible processors.
+RDNA 3/3.5 share `gfx11-generic`, RDNA 4 uses `gfx12-generic`, and
+CDNA 3/4 share `gfx9-4-generic`. CDNA 5 supports `gfx12-5-generic` on
+`gfx1250` B0 and `gfx1251`. RDNA 4m and CDNA 2 require exact profiles.
 An exact profile can expose additional instructions and scheduling facts.
 
 GCN, CDNA 1, and RDNA 1/2 do not currently have native Loom compilation paths.

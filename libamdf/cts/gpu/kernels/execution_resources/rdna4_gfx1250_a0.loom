@@ -7,16 +7,15 @@
 // Physical execution identity excludes transient wave and SIMD slots.
 template.decl @execution_resource_id() -> (i32)
 
-low.func.def target<amdgpu.rdna4.gfx125x.core> @execution_resource_gfx1250() -> (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) asm {
+low.func.def target<amdgpu.rdna4.gfx1250_a0.core> @execution_resource_gfx1250_a0() -> (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) asm {
   %hardware = s_getreg_b32 {hwreg = 63511}
   %domain = s_sendmsg_rtn_b32 {message = 135}
   s_wait_kmcnt {kmcnt = 0}
   return %hardware, %domain
 }
 
-amdgpu.target<gfx1250> @resource_gfx1250_target
-template.def<@execution_resource_id> target(@resource_gfx1250_target) @resource_gfx1250() -> (i32) {
-  %hardware, %domain = low.invoke @execution_resource_gfx1250() : () -> (i32, i32)
+template.def<@execution_resource_id> @execution_resources_implementation() -> (i32) {
+  %hardware, %domain = low.invoke @execution_resource_gfx1250_a0() : () -> (i32, i32)
   %mask = scalar.constant 80896 : i32
   %unit = scalar.andi %hardware, %mask : i32
   %domain_mask = scalar.constant 983055 : i32

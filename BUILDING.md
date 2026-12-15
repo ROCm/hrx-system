@@ -902,45 +902,38 @@ presets; setting a leaf to `OFF` does not subtract it. A custom CMake matrix
 therefore starts with `LOOM_TARGET_DEFAULT=OFF` and leaves every family preset
 off.
 
-AMDGPU has an additional architecture selector list.
-`LOOM_ARCH_AMDGPU_TARGETS` selects which processors the compiler supports. The
-default selector is `loom_defaults`, which includes all of the following:
+`--//loom/config/arch/amdgpu:targets` in Bazel and `LOOM_ARCH_AMDGPU_TARGETS`
+in CMake select the compiler's AMDGPU profiles. The default, `loom_defaults`,
+includes every exact and generic target in the
+[compiler catalog](loom/build_tools/amdgpu/target_data.bzl).
 
-| Architecture family | Processor targets |
-| --- | --- |
-| CDNA 2 | `gfx90a` |
-| CDNA 3 | `gfx940`, `gfx941`, `gfx942` |
-| CDNA 4 | `gfx950` |
-| Generic CDNA 3/4 | `gfx9-4-generic` |
-| RDNA 3 | `gfx1100`, `gfx1101`, `gfx1102`, `gfx1103` |
-| RDNA 3.5 | `gfx1150`, `gfx1151`, `gfx1152`, `gfx1153`, `gfx1154` |
-| Generic GFX11 | `gfx11-generic` |
-| RDNA 4m | `gfx1170`, `gfx1171`, `gfx1172` |
-| RDNA 4 | `gfx1200`, `gfx1201` |
-| Generic GFX12 | `gfx12-generic` |
-| GFX12.5 | `gfx1250`, `gfx1251` |
-| Generic GFX12.5 | `gfx12-5-generic` |
+| Architecture | Family selector | Example exact target | Generic target |
+| --- | --- | --- | --- |
+| CDNA 2 | `gfx90a-dcgpu` | `gfx90a` | — |
+| CDNA 3 | `gfx94X-all` | `gfx942` | `gfx9-4-generic` |
+| CDNA 4 | `gfx950-all` | `gfx950` | `gfx9-4-generic` |
+| CDNA 5 (GFX12.5) | `gfx125X-all` | `gfx1250` | `gfx12-5-generic` except A0 |
+| RDNA 3 | `gfx110X-all` | `gfx1100` | `gfx11-generic` |
+| RDNA 3.5 | `gfx115X-all` | `gfx1151` | `gfx11-generic` |
+| RDNA 4m | `gfx117X-all` | `gfx1170` | — |
+| RDNA 4 | `gfx120X-all` | `gfx1201` | `gfx12-generic` |
 
-Generic targets compile code for a compatible group of processors. Exact
-processors allow target-specific features. `gfx1170`–`gfx1172` require exact
-target selection; no generic selector covers them in the pinned toolchain.
+A family selector enables the exact profiles for its members. Loom accepts
+any [shared selector group](build_tools/amdgpu/target_data.bzl) whose members
+all have compiler profiles, including product subsets such as `gfx110X-igpu`.
+A generic target selects a single profile for emitting code that runs on
+compatible members of the group.
 
-The Loom AMDGPU selector accepts:
-
-- Source selectors: `loom_defaults`, `iree_hal`.
-- Exact processors listed in the table above.
-- Generic compiler targets: `gfx9-4-generic`, `gfx11-generic`,
-  `gfx12-generic`, `gfx12-5-generic`.
-- Fully covered family selectors: `gfx90a-dcgpu`, `gfx94X-all`, `gfx94X-dcgpu`,
-  `gfx950-all`, `gfx950-dcgpu`, `gfx110X-all`, `gfx110X-dgpu`,
-  `gfx110X-igpu`, `gfx115X-all`, `gfx115X-igpu`, `gfx117X-all`,
-  `gfx120X-all`, `gfx125X-all`.
+`gfx125X-all` includes `gfx1250-strict` (A0), `gfx1250` (B0), and `gfx1251`.
+A0 requires the strict profile. B0 and `gfx1251` also accept
+`gfx12-5-generic`. See the [processor registration guide](build_tools/amdgpu/README.md#adding-a-processor)
+for how to extend these groups.
 
 Runtime AMDGPU selectors such as `gfx9-generic`, `gfx908`,
 `gfx10-1-generic`, and `gfx10-3-generic` are not supported by the Loom compiler.
 The `iree_hal` selector narrows Loom to the supported subset requested by
 `IREE_HAL_AMD_GPU_TARGETS`. Use it for a JIT build targeting the same processors
-as the runtime; `loom_defaults` keeps the compiler's full target set.
+as the runtime.
 
 AMDGPU compiler target selection is also a complete list. Bazel uses
 comma-separated list values; CMake uses normal semicolon-separated CMake lists:

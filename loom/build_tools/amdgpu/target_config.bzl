@@ -6,16 +6,38 @@
 
 """Ordered AMDGPU compiler selections shared by Bazel and CMake."""
 
-load(":target_data.bzl", "DESCRIPTOR_SETS", "GENERIC_PROCESSORS", "PROCESSOR_CAPABILITY_OVERRIDES", "TARGET_CAPABILITIES")
+load(
+    ":target_data.bzl",
+    "DESCRIPTOR_SETS",
+    "DUAL_WAVE_KERNEL_PROFILES",
+    "GENERIC_PROCESSORS",
+    "ISA_XML_BY_CAPABILITY",
+    "NATIVE_PACKED_BF16_CAPABILITIES",
+    "PROCESSOR_CAPABILITY_OVERRIDES",
+    "TARGET_PROFILES",
+)
 
 LOOM_AMDGPU_TARGET_SOURCE_LOOM_DEFAULTS = "loom_defaults"
 LOOM_AMDGPU_TARGET_SOURCE_IREE_HAL = "iree_hal"
 LOOM_AMDGPU_TARGET_SOURCE_SELECTORS = [LOOM_AMDGPU_TARGET_SOURCE_LOOM_DEFAULTS, LOOM_AMDGPU_TARGET_SOURCE_IREE_HAL]
 LOOM_AMDGPU_DEFAULT_TARGET_SELECTORS = [LOOM_AMDGPU_TARGET_SOURCE_LOOM_DEFAULTS]
 
-LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET = TARGET_CAPABILITIES
-LOOM_AMDGPU_SUPPORTED_TARGETS = list(TARGET_CAPABILITIES)
+LOOM_AMDGPU_SUPPORTED_TARGETS = list(TARGET_PROFILES)
 LOOM_AMDGPU_SUPPORTED_CODE_OBJECT_PROCESSORS = GENERIC_PROCESSORS
+LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET = {
+    name: capability
+    for name, (capability, _, _) in TARGET_PROFILES.items()
+}
+LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_BY_TARGET = {
+    name: kernel
+    for name, (_, kernel, _) in TARGET_PROFILES.items()
+}
+LOOM_AMDGPU_MATRIX_PROFILE_BY_TARGET = {
+    name: matrix
+    for name, (_, _, matrix) in TARGET_PROFILES.items()
+}
+LOOM_AMDGPU_DUAL_WAVE_KERNEL_PROFILES = DUAL_WAVE_KERNEL_PROFILES
+LOOM_AMDGPU_NATIVE_PACKED_BF16_CAPABILITIES = NATIVE_PACKED_BF16_CAPABILITIES
 
 LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY = {
     key: capability
@@ -51,10 +73,30 @@ def _storage_capabilities():
 
 LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITIES_BY_STORAGE_GENERATOR_TARGET = _storage_capabilities()
 
+# A descriptor view reuses the source and encoding tables of its storage.
+LOOM_AMDGPU_DESCRIPTOR_VIEWS = {
+    generator: (capability, storage)
+    for _, capability, generator, storage, _ in DESCRIPTOR_SETS
+    if generator != storage
+}
+
+def _storage_isa_xml():
+    # A shared representation contributes instructions to each storage family
+    # that can provide it, including those outside its default storage.
+    storage_by_set = {cap: storage for _, cap, _, storage, _ in DESCRIPTOR_SETS}
+    inputs = {storage: {} for storage in LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITIES_BY_STORAGE_GENERATOR_TARGET}
+    for representation, contracts in LOOM_AMDGPU_TARGET_CAPABILITIES_BY_REPRESENTATION_CAPABILITY.items():
+        for contract in contracts:
+            for key in ISA_XML_BY_CAPABILITY[representation]:
+                inputs[storage_by_set[contract]][key] = True
+    return {storage: sorted(keys) for storage, keys in inputs.items()}
+
+LOOM_AMDGPU_STORAGE_ISA_XML = _storage_isa_xml()
+
 def _processor_selections():
     # Keep each processor in its primary descriptor set when enumerating
     # processors. Selecting a qualified target also enables its own contract.
-    primary = dict(TARGET_CAPABILITIES)
+    primary = dict(LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET)
     primary.update(PROCESSOR_CAPABILITY_OVERRIDES)
     grouped = {cap: [] for cap in LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITIES}
     for name in sorted(primary):
@@ -67,7 +109,7 @@ def _processor_selections():
         exact_by_set[primary[name]].append(name)
     for name in GENERIC_PROCESSORS:
         generic_by_set[primary[name]].append(name)
-    for name, capability in TARGET_CAPABILITIES.items():
+    for name, capability in LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET.items():
         if name in PROCESSOR_CAPABILITY_OVERRIDES and name not in GENERIC_PROCESSORS:
             exact_by_set[capability].append(name)
     return processors, exact, exact_by_set, generic_by_set

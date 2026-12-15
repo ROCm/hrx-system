@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include <functional>
+#include <string>
 
 #include "iree/base/api.h"
 #include "iree/hal/api.h"
@@ -44,8 +45,8 @@ struct IreeHalKernelExecutionTarget {
   // Source identifier reported in parse diagnostics.
   loomc_string_view_t source_identifier;
 
-  // Borrowed `.loom` source contents for the target-specific kernel.
-  loomc_string_view_t source_text;
+  // Builds the kernel source once its live target profile is known.
+  std::function<std::string(const loomc_target_profile_t*)> make_source;
 
   // Public kernel export compiled and dispatched by the test.
   loomc_string_view_t kernel_export_name;

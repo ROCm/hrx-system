@@ -56,3 +56,44 @@ def iree_amdgpu_native_tables():
         "elf_machine_map.inl": sorted(machines) + [""],
         "identity_catalog.inl": identities,
     }
+
+_PROCESSOR_TEST_DATA = """\
+#ifndef IREE_BUILD_TOOLS_AMDGPU_PROCESSOR_TEST_DATA_H_
+#define IREE_BUILD_TOOLS_AMDGPU_PROCESSOR_TEST_DATA_H_
+
+#include <stdint.h>
+
+namespace amdgpu::testing {
+
+struct Processor {
+  // Unqualified compiler target name.
+  const char* name;
+  // GFX IP major version.
+  uint32_t major;
+  // GFX IP minor version.
+  uint32_t minor;
+  // GFX IP stepping, spelled in hexadecimal in the target name.
+  uint32_t stepping;
+};
+
+inline constexpr Processor kProcessors[] = {
+%s
+};
+
+}  // namespace amdgpu::testing
+
+#endif  // IREE_BUILD_TOOLS_AMDGPU_PROCESSOR_TEST_DATA_H_
+"""
+
+def iree_amdgpu_processor_test_data():
+    """Returns named compiler IPs for native tests, one per base processor."""
+
+    # A revision-specific artifact has its base processor's compiler IP.
+    # Physical GC revisions and their aliases are independent hardware facts.
+    variants = [target for processor, _, target in PHYSICAL_TARGETS if processor != target]
+    rows = [
+        '  {"%s", %d, %d, %d},' % (name, int(name[3:-2]), int(name[-2]), int(name[-1], 16))
+        for name, _, _, _ in EXACT_PROCESSORS
+        if name not in variants
+    ]
+    return (_PROCESSOR_TEST_DATA % "\n".join(rows)).split("\n")

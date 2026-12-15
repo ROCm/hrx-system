@@ -13,24 +13,7 @@ low.func.def target<amdgpu.rdna4m.core> @execution_resource_rdna4m() -> (reg<amd
   return %hardware, %domain
 }
 
-amdgpu.target<gfx1170> @resource_gfx1170_target
-template.def<@execution_resource_id> target(@resource_gfx1170_target) @resource_gfx1170() -> (i32) {
-  %hardware, %domain = low.invoke @execution_resource_rdna4m() : () -> (i32, i32)
-  %mask = scalar.constant 1915904 : i32
-  %id = scalar.andi %hardware, %mask : i32
-  template.return %id : i32
-}
-
-amdgpu.target<gfx1171> @resource_gfx1171_target
-template.def<@execution_resource_id> target(@resource_gfx1171_target) @resource_gfx1171() -> (i32) {
-  %hardware, %domain = low.invoke @execution_resource_rdna4m() : () -> (i32, i32)
-  %mask = scalar.constant 1915904 : i32
-  %id = scalar.andi %hardware, %mask : i32
-  template.return %id : i32
-}
-
-amdgpu.target<gfx1172> @resource_gfx1172_target
-template.def<@execution_resource_id> target(@resource_gfx1172_target) @resource_gfx1172() -> (i32) {
+template.def<@execution_resource_id> @execution_resources_implementation() -> (i32) {
   %hardware, %domain = low.invoke @execution_resource_rdna4m() : () -> (i32, i32)
   %mask = scalar.constant 1915904 : i32
   %id = scalar.andi %hardware, %mask : i32

@@ -22,7 +22,10 @@ amdf_cc_library(
 
 amdf_cc_test(
     name = "packets_test",
-    srcs = ["packets_test.cc"],
+    srcs = [
+        "packets_test.cc",
+        "//build_tools/amdgpu:processor_test_data.h",
+    ],
     deps = [
         ":packets",
         "//third_party:google_test",

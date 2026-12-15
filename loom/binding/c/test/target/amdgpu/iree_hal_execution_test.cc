@@ -7,11 +7,14 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <string>
 
 #include "iree/base/api.h"
 #include "iree/hal/api.h"
 #include "iree/testing/gtest.h"
 #include "loom/binding/c/test/target/amdgpu/vector_arguments_testdata.h"
+#include "loom/target/profile.h"
+#include "loomc/interop.h"
 #include "loomc/loomc.h"
 #include "loomc/target/amdgpu.h"
 #include "loomc/target/amdgpu/iree_hal.h"
@@ -20,7 +23,8 @@
 
 namespace {
 
-constexpr char kSourceText[] = R"(
+std::string MakeByteOffsetSource(const loomc_target_profile_t*) {
+  return R"(
 kernel.def @double_i32_at_byte_offset() {
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
@@ -36,99 +40,27 @@ kernel.def @double_i32_at_byte_offset() {
   kernel.return
 }
 )";
+}
 
-// Parsing resolves every Low representation contract before template selection.
-// Include providers only for compiled descriptor sets, with exact target
-// witnesses matching the live HAL profile. A generic-family contract need not
-// be compiled into a binary that supports only one physical processor.
-#define AMDGPU_SPILL_OFFSET_PROVIDER(symbol, processor, representation)        \
-  "amdgpu.target<" processor "> @" #symbol                                     \
-  "\n"                                                                         \
-  "low.func.def target<" representation ">(@" #symbol ") @" #symbol            \
-  "_spill(%value: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {\n"       \
-  "  %storage = storage {byte_alignment = 8, byte_length = 8} : "              \
-  "low.storage<private>\n"                                                     \
-  "  low.spill %value, %storage : reg<amdgpu.vgpr x2>, low.storage<private>\n" \
-  "  %reloaded = low.reload %storage : low.storage<private> -> "               \
-  "reg<amdgpu.vgpr x2>\n"                                                      \
-  "  return %reloaded\n"                                                       \
-  "}\n"                                                                        \
-  "template.def<@spill_offset> target(@" #symbol ") @" #symbol                 \
-  "_spill_provider(%words: vector<2xi32>) -> (vector<2xi32>) {\n"              \
-  "  %reloaded = low.invoke @" #symbol                                         \
-  "_spill(%words) : (vector<2xi32>) -> (vector<2xi32>)\n"                      \
-  "  template.return %reloaded : vector<2xi32>\n"                              \
-  "}\n"
+std::string MakeVectorArgumentsSource(const loomc_target_profile_t*) {
+  const auto& file = loomc_amdgpu_vector_arguments_testdata_create()[0];
+  return std::string(file.data, file.size);
+}
 
-// Keep these concatenated source literals aligned as a target table.
-// clang-format off
-constexpr char kWideScaledSourceText[] =
-    "template.decl @spill_offset(%words: vector<2xi32>) -> (vector<2xi32>)\n"
-#if defined(LOOM_AMDGPU_DESCRIPTOR_SET_CDNA2_CORE)
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx90a, "gfx90a",
-                                "amdgpu.cdna2.core")
-#endif
-#if defined(LOOM_AMDGPU_DESCRIPTOR_SET_CDNA3_CORE)
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx940, "gfx940",
-                                "amdgpu.cdna3.core")
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx941, "gfx941",
-                                "amdgpu.cdna3.core")
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx942, "gfx942",
-                                "amdgpu.cdna3.core")
-#endif
-#if defined(LOOM_AMDGPU_DESCRIPTOR_SET_CDNA4_CORE)
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx950, "gfx950",
-                                "amdgpu.cdna4.core")
-#endif
-#if defined(LOOM_AMDGPU_DESCRIPTOR_SET_RDNA3_CORE)
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1100, "gfx1100",
-                                "amdgpu.rdna3.core")
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1101, "gfx1101",
-                                "amdgpu.rdna3.core")
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1102, "gfx1102",
-                                "amdgpu.rdna3.core")
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1103, "gfx1103",
-                                "amdgpu.rdna3.core")
-#endif
-#if defined(LOOM_AMDGPU_DESCRIPTOR_SET_RDNA3_5_CORE)
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1150, "gfx1150",
-                                "amdgpu.rdna3_5.core")
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1151, "gfx1151",
-                                "amdgpu.rdna3_5.core")
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1152, "gfx1152",
-                                "amdgpu.rdna3_5.core")
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1153, "gfx1153",
-                                "amdgpu.rdna3_5.core")
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1154, "gfx1154",
-                                "amdgpu.rdna3_5.core")
-#endif
-#if defined(LOOM_AMDGPU_DESCRIPTOR_SET_RDNA4M_CORE)
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1170, "gfx1170",
-                                "amdgpu.rdna4m.core")
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1171, "gfx1171",
-                                "amdgpu.rdna4m.core")
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1172, "gfx1172",
-                                "amdgpu.rdna4m.core")
-#endif
-#if defined(LOOM_AMDGPU_DESCRIPTOR_SET_RDNA4_CORE)
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1200, "gfx1200",
-                                "amdgpu.rdna4.core")
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1201, "gfx1201",
-                                "amdgpu.rdna4.core")
-#endif
-#if defined(LOOM_AMDGPU_DESCRIPTOR_SET_RDNA4_GFX125X_CORE)
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1250, "gfx1250",
-                                "amdgpu.rdna4.gfx125x.core")
-#endif
-#if defined(LOOM_AMDGPU_DESCRIPTOR_SET_RDNA4_GFX1250_A0_CORE)
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1250_a0, "gfx1250-strict",
-                                "amdgpu.rdna4.gfx1250_a0.core")
-#endif
-#if defined(LOOM_AMDGPU_DESCRIPTOR_SET_RDNA4_GFX1251_CORE)
-    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1251, "gfx1251",
-                                "amdgpu.rdna4.gfx1251.core")
-#endif
-    R"(
+// Low representations resolve at parse time. Use the contract already selected
+// for this device so a single-target build can parse the entire fixture.
+std::string MakeWideScaledSource(const loomc_target_profile_t* profile) {
+  const auto* bundle = loom_target_profile_bundle(
+      loomc_target_profile_get_interop_view(profile));
+  const auto key = bundle->config->contract_set.spelling;
+  return "low.func.def target<" + std::string(key.data, key.size) +
+         R"(> @spill_offset(%value: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
+  %storage = storage {byte_alignment = 8, byte_length = 8} : low.storage<private>
+  low.spill %value, %storage : reg<amdgpu.vgpr x2>, low.storage<private>
+  %reloaded = low.reload %storage : low.storage<private> -> reg<amdgpu.vgpr x2>
+  return %reloaded
+}
+
 kernel.def @double_i32_at_scaled_offset() {
   %unit = index.constant 1 : index
   %lanes = index.constant 2 : index
@@ -146,7 +78,7 @@ kernel.def @double_i32_at_scaled_offset() {
   %offset_bits = index.cast %scaled_offset : offset to i64
   %offset_value = vector.splat %offset_bits : vector<1xi64>
   %offset_words = vector.bitcast %offset_value : vector<1xi64> to vector<2xi32>
-  %reloaded_words = template.apply<@spill_offset>(%offset_words) : (vector<2xi32>) -> (vector<2xi32>)
+  %reloaded_words = low.invoke @spill_offset(%offset_words) : (vector<2xi32>) -> (vector<2xi32>)
   %reloaded_value = vector.bitcast %reloaded_words : vector<2xi32> to vector<1xi64>
   %reloaded_bits = vector.extract %reloaded_value[0] : vector<1xi64> -> i64
   // The opaque spill provider preserves the scaled unsigned i32 payload.
@@ -160,9 +92,7 @@ kernel.def @double_i32_at_scaled_offset() {
   kernel.return
 }
 )";
-// clang-format on
-
-#undef AMDGPU_SPILL_OFFSET_PROVIDER
+}
 
 loomc_status_t CreateAmdgpuTargetEnvironment(
     loomc_allocator_t host_allocator,
@@ -179,7 +109,8 @@ loomc_status_t ValidateAmdgpuProfile(loomc_target_profile_t* target_profile,
 }
 
 loomc::testing::target::IreeHalKernelExecutionTarget MakeExecutionTarget(
-    const char* source_text, const char* kernel_export_name) {
+    std::string (*make_source)(const loomc_target_profile_t*),
+    const char* kernel_export_name) {
   static const loomc_iree_hal_target_provider_t* const target_providers[] = {
       loomc_amdgpu_iree_hal_target_provider(),
   };
@@ -189,7 +120,7 @@ loomc::testing::target::IreeHalKernelExecutionTarget MakeExecutionTarget(
       .device_uri = IREE_SV("amdgpu"),
       .target_profile_identifier = loomc_make_cstring_view("live-amdgpu"),
       .source_identifier = loomc_make_cstring_view("live_amdgpu.loom"),
-      .source_text = loomc_make_cstring_view(source_text),
+      .make_source = make_source,
       .kernel_export_name = loomc_make_cstring_view(kernel_export_name),
       .target_pipeline_identifier =
           loomc_make_cstring_view("live-amdgpu-prepared-low"),
@@ -449,15 +380,14 @@ using LoomcAmdgpuIreeHalExecutionTest =
 
 TEST_F(LoomcAmdgpuIreeHalExecutionTest,
        SpecializesEmitsAndExecutesOnLiveAmdgpuHalDevice) {
-  RunKernel(MakeExecutionTarget(kSourceText, "double_i32_at_byte_offset"),
-            loomc::testing::target::RunIreeHalByteOffsetExecution);
+  RunKernel(
+      MakeExecutionTarget(MakeByteOffsetSource, "double_i32_at_byte_offset"),
+      loomc::testing::target::RunIreeHalByteOffsetExecution);
 }
 
 TEST_F(LoomcAmdgpuIreeHalExecutionTest, VectorArgumentsCrossNativeKernarg) {
   RunKernel(
-      MakeExecutionTarget(
-          loomc_amdgpu_vector_arguments_testdata_create()[0].data,
-          "select_vector_arguments"),
+      MakeExecutionTarget(MakeVectorArgumentsSource, "select_vector_arguments"),
       [](const loomc::testing::target::IreeHalKernelExecution& execution) {
         EXPECT_EQ(execution.launch_config.workgroup_size.x, 1u);
         EXPECT_EQ(execution.launch_config.workgroup_size.y, 1u);
@@ -515,7 +445,7 @@ TEST_F(LoomcAmdgpuIreeHalExecutionTest, VectorArgumentsCrossNativeKernarg) {
 
 TEST_F(LoomcAmdgpuIreeHalExecutionTest, UniformByteOffsetBeyond4GiB) {
   RunKernel(
-      MakeExecutionTarget(kSourceText, "double_i32_at_byte_offset"),
+      MakeExecutionTarget(MakeByteOffsetSource, "double_i32_at_byte_offset"),
       [](const loomc::testing::target::IreeHalKernelExecution& execution) {
         const uint64_t constants[] = {SparseTestBuffer::kHighPageOffset + 4};
         RunSparseByteOffsetExecution(
@@ -526,7 +456,7 @@ TEST_F(LoomcAmdgpuIreeHalExecutionTest, UniformByteOffsetBeyond4GiB) {
 
 TEST_F(LoomcAmdgpuIreeHalExecutionTest, SpilledVaryingScaledOffsetBeyond4GiB) {
   RunKernel(
-      MakeExecutionTarget(kWideScaledSourceText, "double_i32_at_scaled_offset"),
+      MakeExecutionTarget(MakeWideScaledSource, "double_i32_at_scaled_offset"),
       [](const loomc::testing::target::IreeHalKernelExecution& execution) {
         const uint32_t constants[] = {0x40000001};
         RunSparseByteOffsetExecution(

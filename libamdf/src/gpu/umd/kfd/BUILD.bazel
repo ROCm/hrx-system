@@ -577,6 +577,7 @@ amdf_cc_test(
         "user_queue_publication_test.cc",
         "user_queue_test.cc",
         "user_queue_test_fixture.h",
+        "//build_tools/amdgpu:processor_test_data.h",
     ],
     target_compatible_with = KFD_COMPATIBILITY,
     deps = [

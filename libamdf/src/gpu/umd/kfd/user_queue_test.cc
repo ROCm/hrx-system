@@ -4,6 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "build_tools/amdgpu/processor_test_data.h"
 #include "libamdf/src/gpu/umd/kfd/user_queue_test_fixture.h"
 
 namespace {
@@ -1191,20 +1192,24 @@ TEST_F(KfdUserQueueTest, AqlEncodesCallerOwnedRetainedScratchPerXcc) {
 }
 
 TEST_F(KfdUserQueueTest, AqlSelectsDispatchTimestampsBeforeNativeActivation) {
-  for (const uint32_t target :
-       {90400u,  90401u,  90402u,  90500u,  110000u, 110001u, 110002u,
-        110003u, 110500u, 110501u, 110502u, 110503u, 110504u, 110700u,
-        110701u, 110702u, 120000u, 120001u, 120500u, 120501u}) {
-    SCOPED_TRACE(target);
+  for (const auto& target : amdgpu::testing::kProcessors) {
+    const bool gfx9 =
+        target.major == 9 && ((target.minor == 0 && target.stepping == 10) ||
+                              target.minor == 4 || target.minor == 5);
+    if (!gfx9 && target.major != 11 && target.major != 12) {
+      continue;
+    }
+    SCOPED_TRACE(target.name);
     SelectAqlTopology();
-    const bool cdna = target < 100000;
-    device_.topology.properties.gfx_ip = {target / 10000, (target / 100) % 100,
-                                          target % 100};
-    device_.topology.properties.compute.wavefront_size = cdna ? 64 : 32;
-    device_.topology.properties.topology.xcc_count = cdna ? 8 : 1;
-    device_.topology.gc_ip = target >= 120500
-                                 ? amdf_gpu_kfd_ip_version_t{12, 1, 0, true}
-                                 : amdf_gpu_kfd_ip_version_t{};
+    device_.topology.properties.gfx_ip = {target.major, target.minor,
+                                          target.stepping};
+    device_.topology.properties.compute.wavefront_size = gfx9 ? 64 : 32;
+    device_.topology.properties.topology.xcc_count =
+        gfx9 && target.minor >= 4 ? 8 : 1;
+    device_.topology.gc_ip =
+        target.major == 12 && target.minor == 5
+            ? amdf_gpu_kfd_ip_version_t{12, 1, target.stepping, true}
+            : amdf_gpu_kfd_ip_version_t{};
     for (const bool enabled : {false, true}) {
       SCOPED_TRACE(enabled);
       native_state_.Reset();
@@ -1228,16 +1233,19 @@ TEST_F(KfdUserQueueTest, AqlSelectsDispatchTimestampsBeforeNativeActivation) {
 }
 
 TEST_F(KfdUserQueueTest,
-       RdnaAqlDescriptorUsesNativeAperturesAndScratchEncoding) {
-  for (uint32_t target : {110000u, 110501u, 110700u, 120000u, 120500u}) {
-    SCOPED_TRACE(target);
+       Wave32AqlDescriptorUsesNativeAperturesAndScratchEncoding) {
+  for (const auto& target : amdgpu::testing::kProcessors) {
+    if (target.major != 11 && target.major != 12) {
+      continue;
+    }
+    SCOPED_TRACE(target.name);
     native_state_.Reset();
-    device_.topology.properties.gfx_ip = {target / 10000, (target / 100) % 100,
-                                          target % 100};
-    const bool multiple_xccs = target == 120500;
-    device_.topology.gc_ip = multiple_xccs
-                                 ? amdf_gpu_kfd_ip_version_t{12, 1, 0, true}
-                                 : amdf_gpu_kfd_ip_version_t{};
+    device_.topology.properties.gfx_ip = {target.major, target.minor,
+                                          target.stepping};
+    const bool multiple_xccs = target.major == 12 && target.minor == 5;
+    device_.topology.gc_ip =
+        multiple_xccs ? amdf_gpu_kfd_ip_version_t{12, 1, target.stepping, true}
+                      : amdf_gpu_kfd_ip_version_t{};
     device_.topology.properties.compute.compute_unit_count =
         multiple_xccs ? 76 : 38;
     device_.topology.properties.topology.xcc_count = multiple_xccs ? 2 : 1;

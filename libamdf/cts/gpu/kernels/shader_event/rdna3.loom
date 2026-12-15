@@ -15,26 +15,7 @@ low.func.def target<amdgpu.rdna3.core> @shader_event_rdna3(%context: reg<amdgpu.
   return
 }
 
-amdgpu.target<gfx1100> @shader_event_gfx1100_target
-template.def<@shader_event_interrupt> target(@shader_event_gfx1100_target) @shader_event_gfx1100_impl(%context: i32) {
-  low.invoke @shader_event_rdna3(%context) : (i32) -> ()
-  template.return
-}
-
-amdgpu.target<gfx1101> @shader_event_gfx1101_target
-template.def<@shader_event_interrupt> target(@shader_event_gfx1101_target) @shader_event_gfx1101_impl(%context: i32) {
-  low.invoke @shader_event_rdna3(%context) : (i32) -> ()
-  template.return
-}
-
-amdgpu.target<gfx1102> @shader_event_gfx1102_target
-template.def<@shader_event_interrupt> target(@shader_event_gfx1102_target) @shader_event_gfx1102_impl(%context: i32) {
-  low.invoke @shader_event_rdna3(%context) : (i32) -> ()
-  template.return
-}
-
-amdgpu.target<gfx1103> @shader_event_gfx1103_target
-template.def<@shader_event_interrupt> target(@shader_event_gfx1103_target) @shader_event_gfx1103_impl(%context: i32) {
+template.def<@shader_event_interrupt> @shader_event_implementation(%context: i32) {
   low.invoke @shader_event_rdna3(%context) : (i32) -> ()
   template.return
 }

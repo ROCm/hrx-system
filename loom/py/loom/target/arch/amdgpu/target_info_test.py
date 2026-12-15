@@ -38,6 +38,11 @@ from loom.target.arch.amdgpu.target_info import (
     AMDGPU_INSTRUCTION_CONSTRAINT_DS_PAIRED_ADDRESS_ALIGNMENT,
     AMDGPU_INSTRUCTION_CONSTRAINT_DS_PERMUTE_HALF_WAVE,
     AMDGPU_INSTRUCTION_CONSTRAINT_KNOWN_BITS,
+    AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX9,
+    AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX11,
+    AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX12,
+    AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX125,
+    AMDGPU_KERNEL_DESCRIPTOR_PROFILE_NONE,
     AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX9_4_GENERIC,
     AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX940,
     AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX950,
@@ -242,20 +247,6 @@ def test_native_processors_match_hardware_wave_scratch_limits() -> None:
         assert info.wavefront.max_scratch_bytes == expected, info.processor
 
 
-def test_rdna4m_processors_publish_gfx12_matrix_contracts() -> None:
-    processors = {
-        info.processor: info
-        for info in AMDGPU_PROCESSOR_INFOS
-        if info.processor in ("gfx1170", "gfx1171", "gfx1172")
-    }
-
-    assert set(processors) == {"gfx1170", "gfx1171", "gfx1172"}
-    assert all(
-        info.features.matrix == AMDGPU_MATRIX_FEATURE_PROFILE_WMMA_GFX12
-        for info in processors.values()
-    )
-
-
 def test_mask_write_hazard_covers_gfx11_processors() -> None:
     for info in AMDGPU_PROCESSOR_INFOS:
         assert bool(
@@ -264,29 +255,17 @@ def test_mask_write_hazard_covers_gfx11_processors() -> None:
         ) == info.processor.startswith("gfx11"), info.processor
 
 
-def test_vmem_replay_clauses_cover_cdna_and_exclude_always_on_gfx125x() -> None:
+def test_vmem_replay_clauses_cover_gfx9_and_exclude_always_on_gfx125x() -> None:
     # LLVM checks SMEM before the NoDataDepHazard early return, and VMEM
     # afterward. Always-on XNACK on gfx125x therefore does not imply VMEM
     # software clauses.
-    assert {
-        info.processor
-        for info in AMDGPU_PROCESSOR_INFOS
-        if info.features.scheduling & AMDGPU_PROCESSOR_SCHEDULING_VMEM_REPLAY_CLAUSES
-    } == {"gfx90a", "gfx940", "gfx941", "gfx942", "gfx950", "gfx9-4-generic"}
-
-
-def test_rdna4m_processors_publish_delay_alu_scheduling() -> None:
-    processors = {
-        info.processor: info
-        for info in AMDGPU_PROCESSOR_INFOS
-        if info.processor in ("gfx1170", "gfx1171", "gfx1172")
-    }
-
-    assert set(processors) == {"gfx1170", "gfx1171", "gfx1172"}
-    assert all(
-        info.features.scheduling & AMDGPU_PROCESSOR_SCHEDULING_DELAY_ALU
-        for info in processors.values()
-    )
+    for info in AMDGPU_PROCESSOR_INFOS:
+        profile = info.kernel_descriptor.profile
+        flags = info.features.scheduling
+        actual = bool(flags & AMDGPU_PROCESSOR_SCHEDULING_VMEM_REPLAY_CLAUSES)
+        assert actual == (profile == AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX9), (
+            info.processor
+        )
 
 
 def test_descriptor_set_generator_target_lookup_rejects_unknown_target() -> None:
@@ -338,148 +317,53 @@ def test_descriptor_set_storage_target_lookup_classifies_storage_targets() -> No
 
 
 def test_tensor_issue_drain_covers_exact_and_generic_gfx125x() -> None:
-    assert {
-        info.processor
-        for info in AMDGPU_PROCESSOR_INFOS
-        if info.features.scheduling & AMDGPU_PROCESSOR_SCHEDULING_TENSOR_ISSUE_DRAIN
-    } == {"gfx1250", "gfx1250-strict", "gfx1251", "gfx12-5-generic"}
+    for info in AMDGPU_PROCESSOR_INFOS:
+        profile = info.kernel_descriptor.profile
+        flags = info.features.scheduling
+        actual = bool(flags & AMDGPU_PROCESSOR_SCHEDULING_TENSOR_ISSUE_DRAIN)
+        assert actual == (profile == AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX125), (
+            info.processor
+        )
     assert amdgpu_target_info_by_name("gfx1250-strict").processor == "gfx1250-strict"
 
 
-def test_wave64_valu_mask_write_hazard_covers_gfx11_processors() -> None:
-    assert {
-        info.processor
-        for info in AMDGPU_PROCESSOR_INFOS
-        if info.features.scheduling & AMDGPU_PROCESSOR_SCHEDULING_VALU_MASK_WRITE_DEPCTR
-    } == {
-        "gfx1100",
-        "gfx1101",
-        "gfx1102",
-        "gfx1103",
-        "gfx1150",
-        "gfx1151",
-        "gfx1152",
-        "gfx1153",
-        "gfx1154",
-        "gfx1170",
-        "gfx1171",
-        "gfx1172",
-        "gfx11-generic",
+def test_occupancy_contracts_cover_each_supported_wave_size() -> None:
+    # GFX12.5 is CDNA but uses the GFX10+ SGPR allocation model.
+    wave_sizes_and_lds_granules = {
+        AMDGPU_KERNEL_DESCRIPTOR_PROFILE_NONE: ((), 0),
+        AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX9: ((64,), 512),
+        AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX11: ((32, 64), 1024),
+        AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX12: ((32, 64), 1024),
+        AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX125: ((32,), 2048),
     }
-
-
-def test_occupancy_local_memory_granularity_matches_physical_families() -> None:
-    expected_processors_by_granularity = {
-        512: {"gfx90a", "gfx940", "gfx941", "gfx942", "gfx9-4-generic"},
-        1024: {
-            "gfx1100",
-            "gfx1101",
-            "gfx1102",
-            "gfx1103",
-            "gfx1150",
-            "gfx1151",
-            "gfx1152",
-            "gfx1153",
-            "gfx1154",
-            "gfx1170",
-            "gfx1171",
-            "gfx1172",
-            "gfx1200",
-            "gfx1201",
-            "gfx11-generic",
-            "gfx12-generic",
-        },
-        1280: {"gfx950"},
-        2048: {"gfx1250", "gfx1250-strict", "gfx1251", "gfx12-5-generic"},
-    }
-    actual_processors_by_granularity: dict[int, set[str]] = {}
-    for processor in AMDGPU_PROCESSOR_INFOS:
-        models = tuple(
-            model
-            for model in (processor.occupancy.wave32, processor.occupancy.wave64)
-            if model is not None
+    for info in AMDGPU_PROCESSOR_INFOS:
+        profile = info.kernel_descriptor.profile
+        sizes, lds_granule = wave_sizes_and_lds_granules[profile]
+        emits = bool(info.flags & AMDGPU_PROCESSOR_INFO_FLAG_HSACO_EMISSION)
+        assert emits == bool(sizes), info.processor
+        if info.descriptor_set.key == "amdgpu.cdna4.core":
+            lds_granule = 1280
+        registers = (
+            {"amdgpu.sgpr": (800, 16, True), "amdgpu.agpr": (256, 4, False)}
+            if profile == AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX9
+            else {"amdgpu.sgpr": (2048, 128, False)}
         )
-        if not models:
-            continue
-        granularities = {
-            model.domain.local_memory_allocation_granularity for model in models
-        }
-        assert len(granularities) == 1
-        granularity = next(iter(granularities))
-        actual_processors_by_granularity.setdefault(granularity, set()).add(
-            processor.processor
-        )
-
-    assert actual_processors_by_granularity == expected_processors_by_granularity
-
-
-def test_occupancy_register_classes_match_physical_families() -> None:
-    actual_processors_by_sgpr_contract: dict[tuple[int, int, bool], set[str]] = {}
-    actual_processors_by_agpr_contract: dict[tuple[int, int, bool], set[str]] = {}
-    for processor in AMDGPU_PROCESSOR_INFOS:
-        models = tuple(
-            model
-            for model in (processor.occupancy.wave32, processor.occupancy.wave64)
-            if model is not None
-        )
-        if not models:
-            continue
-        for register_class, contracts in (
-            ("amdgpu.sgpr", actual_processors_by_sgpr_contract),
-            ("amdgpu.agpr", actual_processors_by_agpr_contract),
-        ):
-            rows = tuple(
-                row
-                for model in models
-                for row in model.register_classes
-                if row.register_class == register_class
-            )
-            if not rows:
+        for size, model in ((32, info.occupancy.wave32), (64, info.occupancy.wave64)):
+            case = (info.processor, size)
+            if size not in sizes:
+                assert model is None, case
                 continue
-            contract = {
-                (row.pool_units, row.allocation_granularity, row.limits_occupancy)
-                for row in rows
-            }
-            assert len(contract) == 1, processor.processor
-            contracts.setdefault(next(iter(contract)), set()).add(processor.processor)
-
-    cdna_processors = {
-        "gfx90a",
-        "gfx940",
-        "gfx941",
-        "gfx942",
-        "gfx950",
-        "gfx9-4-generic",
-    }
-    rdna_processors = {
-        "gfx1100",
-        "gfx1101",
-        "gfx1102",
-        "gfx1103",
-        "gfx1150",
-        "gfx1151",
-        "gfx1152",
-        "gfx1153",
-        "gfx1154",
-        "gfx1170",
-        "gfx1171",
-        "gfx1172",
-        "gfx1200",
-        "gfx1201",
-        "gfx1250",
-        "gfx1250-strict",
-        "gfx1251",
-        "gfx11-generic",
-        "gfx12-generic",
-        "gfx12-5-generic",
-    }
-    assert actual_processors_by_sgpr_contract == {
-        (800, 16, True): cdna_processors,
-        (2048, 128, False): rdna_processors,
-    }
-    assert actual_processors_by_agpr_contract == {
-        (256, 4, False): cdna_processors,
-    }
+            assert model is not None, case
+            assert model.domain.local_memory_allocation_granularity == lds_granule, case
+            assert {
+                row.register_class: (
+                    row.pool_units,
+                    row.allocation_granularity,
+                    row.limits_occupancy,
+                )
+                for row in model.register_classes
+                if row.register_class in ("amdgpu.sgpr", "amdgpu.agpr")
+            } == registers, case
 
 
 def test_generic_descriptor_sets_have_independent_contracts() -> None:
@@ -930,32 +814,22 @@ def test_generic_models_reject_nonportable_member_model() -> None:
         validate_amdgpu_generic_contracts(processors, AMDGPU_DESCRIPTOR_SET_INFOS)
 
 
-def test_rdna3_5_processors_use_gfx11_matrix_shapes() -> None:
-    descriptor_set = amdgpu_descriptor_set_info_by_generator_target("rdna3_5")
-    processors = tuple(
-        info
-        for info in AMDGPU_PROCESSOR_INFOS
-        if info.descriptor_set.key == descriptor_set.key
-    )
-    assert {processor.processor for processor in processors} == {
-        "gfx1150",
-        "gfx1151",
-        "gfx1152",
-        "gfx1153",
-        "gfx1154",
-    }
-    for processor in processors:
-        assert processor.features.matrix == AMDGPU_MATRIX_FEATURE_PROFILE_WMMA_GFX11
-
-
-def test_rdna4m_processors_use_distinct_descriptor_contract() -> None:
-    descriptor_set = amdgpu_descriptor_set_info_by_generator_target("rdna4m")
-    processors = {
-        info.processor
-        for info in AMDGPU_PROCESSOR_INFOS
-        if info.descriptor_set.key == descriptor_set.key
-    }
-    assert processors == {"gfx1170", "gfx1171", "gfx1172"}
+def test_gfx11_5_and_gfx11_7_use_distinct_instruction_and_matrix_profiles() -> None:
+    for prefix, generator, matrix in (
+        ("gfx115", "rdna3_5", AMDGPU_MATRIX_FEATURE_PROFILE_WMMA_GFX11),
+        ("gfx117", "rdna4m", AMDGPU_MATRIX_FEATURE_PROFILE_WMMA_GFX12),
+    ):
+        key = amdgpu_descriptor_set_info_by_generator_target(generator).key
+        for info in AMDGPU_PROCESSOR_INFOS:
+            member = info.processor.startswith(prefix)
+            assert (info.descriptor_set.key == key) == member, info.processor
+            if member:
+                assert info.features.matrix == matrix, info.processor
+                assert (
+                    info.kernel_descriptor.profile
+                    == AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX11
+                )
+                assert info.features.scheduling & AMDGPU_PROCESSOR_SCHEDULING_DELAY_ALU
 
 
 def test_processor_rows_cover_canonical_code_object_relation() -> None:
