@@ -14,6 +14,7 @@ from loom.target.arch.spirv.contracts.descriptor_rule import (
     descriptor_feature_guards,
 )
 from loom.target.contracts import (
+    AttrProject,
     ContractCase,
     DescriptorEmitForm,
     DescriptorRule,
@@ -85,6 +86,45 @@ def leading_zeros(
     return recipe.emit(
         f"s_convert.{word_suffix}.{suffix}", {"input": count}, result=result
     )
+
+
+def bit_field_extract_rules() -> tuple[DescriptorRule, ...]:
+    """Maps fixed i32 fields to the native scalar and vector operations."""
+    rules = []
+    for lanes in (0, 1, 2, 3, 4):
+        pattern = Vector("i32", lanes=lanes) if lanes else Scalar("i32")
+        for mode in ("s", "u"):
+            source = (
+                getattr(vector, f"vector_bitfield_extract{mode}")
+                if lanes
+                else getattr(scalar, f"scalar_bitfield_extract{mode}")
+            )
+            recipe = IntegerRecipe(32, max(1, lanes))
+            operands = {"base": ValueRef.operand("source")}
+            for name, attribute in (("offset", "offset"), ("count", "width")):
+                operands[name] = recipe.emit(
+                    "constant.i32",
+                    {},
+                    immediates={"i32_value": AttrProject.direct(attribute)},
+                    form=DescriptorEmitForm.CONST,
+                )
+            recipe.emit(
+                f"bit_field_{mode}_extract.{recipe.integer_suffix}",
+                operands,
+                result=ValueRef.result("result"),
+            )
+            rules.append(
+                DescriptorRule(
+                    source_op=source,
+                    descriptor=recipe.emits[-1].descriptor,
+                    guards=(
+                        Guard.value_type("source", pattern),
+                        Guard.value_type("result", pattern),
+                    ),
+                    emit=recipe.emits,
+                )
+            )
+    return tuple(rules)
 
 
 def bit_count_rule(

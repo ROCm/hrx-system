@@ -10,6 +10,7 @@
 #include "loom/ir/scalar_type.h"
 #include "loom/ops/encoding/auxiliary.h"
 #include "loom/ops/vector/fragment.h"
+#include "loom/ops/vector/integer_dot.h"
 #include "loom/ops/vector/ops.h"
 
 //===----------------------------------------------------------------------===//
@@ -129,34 +130,6 @@ static loom_contract_operand_t loom_contract_vector_operand(
       .role = role,
       .numeric_type = numeric_type,
   };
-}
-
-static bool loom_contract_vector_dot4i_numeric_types(
-    loom_vector_dot4i_kind_t kind, loom_contract_numeric_type_t* out_lhs_type,
-    loom_contract_numeric_type_t* out_rhs_type) {
-  *out_lhs_type = LOOM_CONTRACT_NUMERIC_UNKNOWN;
-  *out_rhs_type = LOOM_CONTRACT_NUMERIC_UNKNOWN;
-  switch (kind) {
-    case LOOM_VECTOR_DOT4I_KIND_S8S8:
-      *out_lhs_type = LOOM_CONTRACT_NUMERIC_I8;
-      *out_rhs_type = LOOM_CONTRACT_NUMERIC_I8;
-      return true;
-    case LOOM_VECTOR_DOT4I_KIND_U8S8:
-      *out_lhs_type = LOOM_CONTRACT_NUMERIC_U8;
-      *out_rhs_type = LOOM_CONTRACT_NUMERIC_I8;
-      return true;
-    case LOOM_VECTOR_DOT4I_KIND_S8U8:
-      *out_lhs_type = LOOM_CONTRACT_NUMERIC_I8;
-      *out_rhs_type = LOOM_CONTRACT_NUMERIC_U8;
-      return true;
-    case LOOM_VECTOR_DOT4I_KIND_U8U8:
-      *out_lhs_type = LOOM_CONTRACT_NUMERIC_U8;
-      *out_rhs_type = LOOM_CONTRACT_NUMERIC_U8;
-      return true;
-    case LOOM_VECTOR_DOT4I_KIND_COUNT_:
-    default:
-      return false;
-  }
 }
 
 static bool loom_contract_vector_populate_fragment(
@@ -703,18 +676,13 @@ static bool loom_contract_request_from_dot4i_op(
     const loom_module_t* module, const loom_op_t* op,
     loom_lowering_policy_t policy, loom_contract_request_t* request,
     loom_contract_diagnostic_t* out_diagnostic) {
-  if (!loom_vector_dot4i_isa(op)) {
-    return false;
-  }
-
-  loom_contract_numeric_type_t lhs_numeric_type = LOOM_CONTRACT_NUMERIC_UNKNOWN;
-  loom_contract_numeric_type_t rhs_numeric_type = LOOM_CONTRACT_NUMERIC_UNKNOWN;
-  if (!loom_contract_vector_dot4i_numeric_types(
-          (loom_vector_dot4i_kind_t)loom_vector_dot4i_kind(op),
-          &lhs_numeric_type, &rhs_numeric_type)) {
-    return loom_contract_vector_fail(LOOM_CONTRACT_REJECTION_NUMERIC,
-                                     out_diagnostic);
-  }
+  const uint8_t kind = loom_vector_dot4i_kind(op);
+  const loom_contract_numeric_type_t lhs_numeric_type =
+      loom_vector_integer_dot_lhs_is_signed(kind) ? LOOM_CONTRACT_NUMERIC_I8
+                                                  : LOOM_CONTRACT_NUMERIC_U8;
+  const loom_contract_numeric_type_t rhs_numeric_type =
+      loom_vector_integer_dot_rhs_is_signed(kind) ? LOOM_CONTRACT_NUMERIC_I8
+                                                  : LOOM_CONTRACT_NUMERIC_U8;
 
   loom_type_t lhs_type = loom_type_none();
   loom_type_t rhs_type = loom_type_none();

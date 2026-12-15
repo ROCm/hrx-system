@@ -56,6 +56,7 @@ from loom.target.arch.x86.contracts.memory import (
     x86_scalar_float_memory_rules,
     x86_vector_memory_rules,
 )
+from loom.target.arch.x86.contracts.packed_dot import integer_dot_pair_rules
 from loom.target.arch.x86.contracts.predicate_bitstream import (
     avx512_predicate_bitpack_rules,
 )
@@ -183,6 +184,7 @@ def _cases() -> Sequence[ContractCase]:
         *avx512_integer_reduction_rules(_descriptor),
         *avx512_float_reduction_rules(_descriptor),
         *avx512_float_dot_rules(_descriptor),
+        *integer_dot_pair_rules(_descriptor, 512),
         *avx512_lane_movement_rules(_descriptor),
         *avx512_shuffle_rules(_descriptor),
         *_memory_rules(),

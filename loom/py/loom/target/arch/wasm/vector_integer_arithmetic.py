@@ -6,7 +6,7 @@
 
 """Packed Wasm SIMD128 integer arithmetic contract rules."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
@@ -14,6 +14,7 @@ from loom.target.arch.wasm.descriptors import (
     WASM_INTEGER_ARITHMETIC_INSTRUCTIONS,
     WasmIntegerArithmeticInstruction,
 )
+from loom.target.arch.wasm.packed_i32 import PackedI32Program
 from loom.target.contracts import (
     DescriptorEmitForm,
     DescriptorResultType,
@@ -24,6 +25,7 @@ from loom.target.contracts import (
     ValueRef,
     Vector,
 )
+from loom.target.emit.integer_dot import emit_halfword_dot, halfword_dot_rules
 from loom.target.low_descriptors import Descriptor
 
 _DIRECT_SOURCE_OPS: dict[str, Op] = {
@@ -266,6 +268,31 @@ def _fma_rule(
         ),
         report_key="wasm.integer_arithmetic.fma",
     )
+
+
+def integer_dot_rules(
+    descriptor_lookup: Callable[[str], Descriptor],
+) -> Iterator[DescriptorRule]:
+    dot = descriptor_lookup("wasm.i32x4.dot_i16x8_s")
+
+    def build(bits: int, lhs_signed: bool, rhs_signed: bool) -> list[EmitDescriptorOp]:
+        program = PackedI32Program(descriptor_lookup)
+
+        def shift(name: str, op: str, value: ValueRef, amount: int) -> ValueRef:
+            count = program.scalar_constant(f"shift_{amount}", amount)
+            return program.shift(name, f"wasm.i16x8.{op}", value, count)
+
+        emit_halfword_dot(
+            bits,
+            lhs_signed,
+            rhs_signed,
+            shift=shift,
+            product=lambda name, x, y: program.binary(name, dot.key, x, y),
+            add=lambda name, x, y: program.binary(name, "wasm.i32x4.add", x, y),
+        )
+        return program.emits
+
+    return halfword_dot_rules(dot, _vector_type(32), build)
 
 
 def integer_arithmetic_rules(

@@ -24,11 +24,10 @@ func.def target(@target) @insert_tail(%input: buffer, %output: buffer, %value: i
   %14 = view.load %source[2] : view<5xi32> -> i32
   %15 = view.load %source[3] : view<5xi32> -> i32
   %16 = view.load %source[4] : view<5xi32> -> i32
-  %values = vector.from_elements %12, %13, %14, %15, %16 : vector<5xi32>
-  %8 = vector.slice %values[0] : vector<5xi32> -> vector<4xi32>
-  %9 = vector.slice %values[4] : vector<5xi32> -> vector<1xi32>
-  %10 = vector.insert %value into %9[0] : i32, vector<1xi32>
-  %result = vector.concat<0> %8, %10 : vector<4xi32>, vector<1xi32> -> vector<5xi32>
+  %19 = vector.from_elements %12, %13, %14, %15 : vector<4xi32>
+  %20 = vector.splat %16 : vector<1xi32>
+  %10 = vector.insert %value into %20[0] : i32, vector<1xi32>
+  %result = vector.concat<0> %19, %10 : vector<4xi32>, vector<1xi32> -> vector<5xi32>
   vector.store %result, %destination[0] : vector<5xi32>, view<5xi32>
   func.return
 }
@@ -59,19 +58,18 @@ func.def target(@target) @insert_dynamic(%input: buffer, %output: buffer, %value
   %30 = view.load %source[2] : view<5xi64> -> i64
   %31 = view.load %source[3] : view<5xi64> -> i64
   %32 = view.load %source[4] : view<5xi64> -> i64
-  %values = vector.from_elements %28, %29, %30, %31, %32 : vector<5xi64>
   %9 = index.constant 0 : index
   %10 = index.constant 4 : index
   %11 = index.cmp ult, %position, %10 : index
   %14 = index.cmp uge, %position, %10 : index
-  %16 = vector.slice %values[0] : vector<5xi64> -> vector<4xi64>
+  %35 = vector.from_elements %28, %29, %30, %31 : vector<4xi64>
   %17 = scf.select %11, %position, %9 : index
   %18 = index.assume %17 [range(%17, 0, 3)] : index
-  %19 = vector.insert %value into %16[%18] : i64, vector<4xi64>
-  %20 = scf.select %11, %19, %16 : vector<4xi64>
-  %21 = vector.slice %values[4] : vector<5xi64> -> vector<1xi64>
-  %34 = vector.insert %value into %21[0] : i64, vector<1xi64>
-  %26 = scf.select %14, %34, %21 : vector<1xi64>
+  %19 = vector.insert %value into %35[%18] : i64, vector<4xi64>
+  %20 = scf.select %11, %19, %35 : vector<4xi64>
+  %37 = vector.splat %32 : vector<1xi64>
+  %34 = vector.insert %value into %37[0] : i64, vector<1xi64>
+  %26 = scf.select %14, %34, %37 : vector<1xi64>
   vector.store %20, %destination[0] : vector<4xi64>, view<5xi64>
   vector.store %26, %destination[4] : vector<1xi64>, view<5xi64>
   func.return
@@ -126,29 +124,29 @@ func.def target(@target) @insert_tail(%input: buffer, %output: buffer, %value: i
 
 // ----
 low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @insert_tail(%input: reg<spirv.ptr.storage_buffer>, %output: reg<spirv.ptr.storage_buffer>, %value: reg<spirv.id : i32>) asm {
-  %21 = OpConstant.offset64 0
-  %22 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input, %21
-  %23 = OpLoad.storage_buffer.i32 %22
-  %24 = OpConstant.offset64 4
+  %24 = OpConstant.offset64 0
   %25 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input, %24
   %26 = OpLoad.storage_buffer.i32 %25
-  %27 = OpConstant.offset64 8
+  %27 = OpConstant.offset64 4
   %28 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input, %27
   %29 = OpLoad.storage_buffer.i32 %28
-  %30 = OpConstant.offset64 12
+  %30 = OpConstant.offset64 8
   %31 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input, %30
   %32 = OpLoad.storage_buffer.i32 %31
-  %34 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %21
-  OpStore.storage_buffer.i32 %34, %23
-  %36 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %24
-  OpStore.storage_buffer.i32 %36, %26
-  %38 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %27
-  OpStore.storage_buffer.i32 %38, %29
-  %40 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %30
-  OpStore.storage_buffer.i32 %40, %32
-  %41 = OpConstant.offset64 16
-  %42 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %41
-  OpStore.storage_buffer.i32 %42, %value
+  %33 = OpConstant.offset64 12
+  %34 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input, %33
+  %35 = OpLoad.storage_buffer.i32 %34
+  %37 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %24
+  OpStore.storage_buffer.i32 %37, %26
+  %39 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %27
+  OpStore.storage_buffer.i32 %39, %29
+  %41 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %30
+  OpStore.storage_buffer.i32 %41, %32
+  %43 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %33
+  OpStore.storage_buffer.i32 %43, %35
+  %44 = OpConstant.offset64 16
+  %45 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %44
+  OpStore.storage_buffer.i32 %45, %value
   return
 }
 

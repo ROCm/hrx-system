@@ -10,12 +10,12 @@ func.def @store_packetized_elements(%output: buffer, %a: i64, %b: i64, %c: i64, 
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @store_packetized_elements(%output: reg<wasm.i32>, %a: reg<wasm.i64>, %b: reg<wasm.i64>, %c: reg<wasm.i64>, %d: reg<wasm.i64>, %e: reg<wasm.i64>) asm {
-  %22 = i64x2.splat %a
-  %23 = i64x2.replace_lane %22, %b, 1
-  %24 = i64x2.splat %c
-  %25 = i64x2.replace_lane %24, %d, 1
-  v128.store %output, %23
-  v128.store %output, %25 {offset = 16}
+  %18 = i64x2.splat %a
+  %19 = i64x2.replace_lane %18, %b, 1
+  %20 = i64x2.splat %c
+  %21 = i64x2.replace_lane %20, %d, 1
+  v128.store %output, %19
+  v128.store %output, %21 {offset = 16}
   i64.store %output, %e {offset = 32}
   return
 }
@@ -47,25 +47,51 @@ func.def @construct_shaped_elements(%byte0: f8E4M3, %byte1: f8E4M3, %word0: bf16
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @construct_shaped_elements(%byte0: reg<wasm.i32>, %byte1: reg<wasm.i32>, %word0: reg<wasm.i32>, %word1: reg<wasm.i32>, %predicate0: reg<wasm.i32>, %predicate1: reg<wasm.i32>, %float0: reg<wasm.f32>, %float1: reg<wasm.f32>, %double0: reg<wasm.f64>, %double1: reg<wasm.f64>) -> (reg<wasm.v128>, reg<wasm.v128>, reg<wasm.v128>, reg<wasm.v128>, reg<wasm.v128>) asm {
-  %49 = i8x16.splat %byte0
-  %byte_shaped = i8x16.replace_lane %49, %byte1, 1
+  %47 = i8x16.splat %byte0
+  %byte_shaped = i8x16.replace_lane %47, %byte1, 1
   %byte4 = i8x16.shuffle %byte_shaped, %byte_shaped, 0, 16, 1, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
   %byte8 = i8x16.shuffle %byte4, %byte4, 0, 16, 1, 17, 2, 18, 3, 19, 0, 0, 0, 0, 0, 0, 0, 0
   %bytes = i8x16.shuffle %byte8, %byte8, 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23
-  %54 = i16x8.splat %word0
-  %word_shaped = i16x8.replace_lane %54, %word1, 1
+  %52 = i16x8.splat %word0
+  %word_shaped = i16x8.replace_lane %52, %word1, 1
   %word4 = i8x16.shuffle %word_shaped, %word_shaped, 0, 1, 16, 17, 2, 3, 18, 19, 0, 0, 0, 0, 0, 0, 0, 0
   %words = i8x16.shuffle %word4, %word4, 0, 1, 16, 17, 2, 3, 18, 19, 4, 5, 20, 21, 6, 7, 22, 23
-  %58 = i32.const 0
-  %59 = i32.sub %58, %predicate0
-  %60 = i32x4.splat %59
-  %61 = i32.sub %58, %predicate1
-  %predicate_shaped = i32x4.replace_lane %60, %61, 1
+  %56 = i32.const 0
+  %57 = i32.sub %56, %predicate0
+  %58 = i32x4.splat %57
+  %59 = i32.sub %56, %predicate1
+  %predicate_shaped = i32x4.replace_lane %58, %59, 1
   %predicates = i8x16.shuffle %predicate_shaped, %predicate_shaped, 0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23
-  %64 = f32x4.splat %float0
-  %float_shaped = f32x4.replace_lane %64, %float1, 1
+  %62 = f32x4.splat %float0
+  %float_shaped = f32x4.replace_lane %62, %float1, 1
   %floats = i8x16.shuffle %float_shaped, %float_shaped, 0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23
-  %67 = f64x2.splat %double0
-  %double_shaped = f64x2.replace_lane %67, %double1, 1
+  %65 = f64x2.splat %double0
+  %double_shaped = f64x2.replace_lane %65, %double1, 1
   return %bytes, %words, %predicates, %floats, %double_shaped
+}
+
+// ====
+
+// The full packet needs one replacement when seeded with %b. The tail
+// stores an independent pair followed by the final scalar.
+func.def @store_constructed_window(%output: buffer, %a: i32, %b: i32, %c: i32, %d: i32) {
+  %base = index.constant 0 : offset
+  %view = buffer.view %output[%base] : buffer -> view<7xi32>
+  %all = vector.from_elements %d, %a, %b, %b, %b, %c, %d, %d, %a : vector<9xi32>
+  %window = vector.slice %all[1] : vector<9xi32> -> vector<7xi32>
+  vector.store %window, %view[0] : vector<7xi32>, view<7xi32>
+  func.return
+}
+
+// ----
+low.func.def target<wasm.core.simd128> abi(wasm_function) @store_constructed_window(%output: reg<wasm.i32>, %a: reg<wasm.i32>, %b: reg<wasm.i32>, %c: reg<wasm.i32>, %d: reg<wasm.i32>) asm {
+  %29 = i32x4.splat %b
+  %30 = i32x4.replace_lane %29, %a, 0
+  v128.store %output, %30
+  %31 = i32x4.splat %c
+  %32 = i32x4.replace_lane %31, %d, 1
+  %33 = i64x2.extract_lane %32, 0
+  i64.store %output, %33 {offset = 16}
+  i32.store %output, %d {offset = 24}
+  return
 }

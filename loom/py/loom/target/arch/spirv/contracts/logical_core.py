@@ -79,6 +79,7 @@ from loom.target.arch.spirv.contracts.index import (
 )
 from loom.target.arch.spirv.contracts.integer_bits import (
     bit_count_rules,
+    bit_field_extract_rules,
     rotation_rules,
 )
 from loom.target.arch.spirv.contracts.integer_dot import integer_dot_rules
@@ -1491,6 +1492,7 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *root_rules(),
         *rounding_rules(),
         *bit_count_rules(),
+        *bit_field_extract_rules(),
         *rotation_rules(),
         *integer_dot_rules(),
         *SPIRV_ORDINARY_VECTOR_CONTRACT_CASES,

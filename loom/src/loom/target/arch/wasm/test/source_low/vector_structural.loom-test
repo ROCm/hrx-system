@@ -187,12 +187,11 @@ func.def @partial_f32_carriers(%input: vector<4xf32>, %fallback: vector<4xf32>, 
 low.func.def target<wasm.core.simd128> abi(wasm_function) @partial_f32_carriers(%partial: reg<wasm.v128>, %other: reg<wasm.v128>, %mask: reg<wasm.v128>, %value: reg<wasm.f32>, %condition: reg<wasm.i32>, %lane: reg<wasm.i32>) -> (reg<wasm.v128>) asm {
   %last = f32x4.extract_lane %partial, 2
   %32 = f32x4.splat %value
-  %33 = f32x4.replace_lane %32, %last, 1
-  %static = f32x4.replace_lane %33, %value, 2
-  %35 = v128.const 72340172821233664, 217020518497387010
-  %36 = i8x16.splat %lane
-  %37 = i8x16.eq %35, %36
-  %dynamic = v128.bitselect %32, %static, %37
+  %static = f32x4.replace_lane %32, %last, 1
+  %34 = v128.const 72340172821233664, 217020518497387010
+  %35 = i8x16.splat %lane
+  %36 = i8x16.eq %34, %35
+  %dynamic = v128.bitselect %32, %static, %36
   %whole = v128.select %dynamic, %other, %condition
   %lanes = v128.bitselect %whole, %partial, %mask
   %reversed = i8x16.shuffle %lanes, %lanes, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3, 0, 0, 0, 0

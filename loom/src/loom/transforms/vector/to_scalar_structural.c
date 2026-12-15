@@ -178,58 +178,50 @@ iree_status_t loom_vector_to_scalar_build_slice_lane(
       state, loom_vector_slice_source(state->op), source_indices, out_lane);
 }
 
-static bool loom_vector_to_scalar_concat_axis_extents_are_static(
-    const loom_module_t* module, loom_value_slice_t inputs, uint8_t axis) {
-  for (uint16_t i = 0; i < inputs.count; ++i) {
-    loom_type_t input_type =
-        loom_module_value_type(module, loom_value_slice_get(inputs, i));
-    if (loom_type_dim_is_dynamic_at(input_type, axis)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-static iree_status_t loom_vector_to_scalar_build_concat_dynamic_lane(
+// A coordinate carried by an SSA value can already be exact. Resolve the
+// concat axis independently of the other axes before building either arm.
+// Even a dead arm must never contain a statically out-of-bounds extraction.
+static iree_status_t loom_vector_to_scalar_select_concat_input(
     loom_vector_to_scalar_state_t* state, loom_value_slice_t inputs,
     uint16_t input_ordinal, loom_vector_to_scalar_index_term_t prefix,
-    uint8_t axis, loom_vector_to_scalar_index_list_t indices,
+    uint8_t axis, loom_vector_to_scalar_index_term_t axis_index,
+    loom_vector_to_scalar_index_term_t* source_terms, uint8_t rank,
     loom_value_id_t* out_lane) {
-  if (input_ordinal >= inputs.count) {
+  loom_vector_to_scalar_index_term_t end = {0};
+  for (; input_ordinal < inputs.count; ++input_ordinal) {
+    const loom_type_t input_type = loom_module_value_type(
+        state->rewriter->module, inputs.values[input_ordinal]);
+    const loom_vector_to_scalar_index_term_t extent =
+        loom_vector_to_scalar_dim_bound_term(state, input_type, axis);
+    IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_term_binary(
+        state, LOOM_VECTOR_TO_SCALAR_INDEX_BINARY_ADD, prefix, extent, &end));
+    if (axis_index.is_dynamic || end.is_dynamic ||
+        axis_index.static_value < end.static_value) {
+      break;
+    }
+    prefix = end;
+  }
+  if (input_ordinal == inputs.count) {
     return loom_vector_to_scalar_build_poison_lane(state, out_lane);
   }
 
-  loom_value_id_t input = loom_value_slice_get(inputs, input_ordinal);
-  loom_type_t input_type =
-      loom_module_value_type(state->rewriter->module, input);
-  loom_vector_to_scalar_index_term_t axis_index =
-      loom_vector_to_scalar_lane_term(state, indices, axis);
-  loom_vector_to_scalar_index_term_t extent =
-      loom_vector_to_scalar_dim_bound_term(state, input_type, axis);
-  loom_vector_to_scalar_index_term_t end = {0};
-  IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_term_binary(
-      state, LOOM_VECTOR_TO_SCALAR_INDEX_BINARY_ADD, prefix, extent, &end));
+  const loom_value_id_t input = inputs.values[input_ordinal];
+  const bool dynamic = axis_index.is_dynamic || end.is_dynamic;
   loom_value_id_t within_input = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_index_term_cmp(
-      state, LOOM_INDEX_CMP_PREDICATE_SLT, axis_index, end, &within_input));
-
-  loom_vector_to_scalar_index_term_t source_axis = {0};
+  if (dynamic) {
+    IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_index_term_cmp(
+        state, LOOM_INDEX_CMP_PREDICATE_SLT, axis_index, end, &within_input));
+  }
   IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_term_binary(
       state, LOOM_VECTOR_TO_SCALAR_INDEX_BINARY_SUB, axis_index, prefix,
-      &source_axis));
-  loom_vector_to_scalar_index_term_t* source_terms = NULL;
-  if (indices.rank > 0) {
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        state->rewriter->arena, indices.rank,
-        sizeof(loom_vector_to_scalar_index_term_t), (void**)&source_terms));
-  }
-  for (uint8_t i = 0; i < indices.rank; ++i) {
-    source_terms[i] = loom_vector_to_scalar_lane_term(state, indices, i);
-  }
-  source_terms[axis] = source_axis;
+      &source_terms[axis]));
   loom_vector_to_scalar_index_list_t source_indices = {0};
   IREE_RETURN_IF_ERROR(loom_vector_to_scalar_terms_to_index_list(
-      state, source_terms, indices.rank, &source_indices));
+      state, source_terms, rank, &source_indices));
+  if (!dynamic) {
+    return loom_vector_to_scalar_materialize_lane(state, input, source_indices,
+                                                  out_lane);
+  }
 
   loom_op_t* if_op = NULL;
   IREE_RETURN_IF_ERROR(loom_scf_if_build(
@@ -250,9 +242,9 @@ static iree_status_t loom_vector_to_scalar_build_concat_dynamic_lane(
   saved = loom_builder_enter_region(&state->rewriter->builder, if_op,
                                     loom_scf_if_else_region(if_op));
   loom_value_id_t else_lane = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_concat_dynamic_lane(
-      state, inputs, (uint16_t)(input_ordinal + 1), end, axis, indices,
-      &else_lane));
+  IREE_RETURN_IF_ERROR(loom_vector_to_scalar_select_concat_input(
+      state, inputs, (uint16_t)(input_ordinal + 1), end, axis, axis_index,
+      source_terms, rank, &else_lane));
   loom_op_t* else_yield = NULL;
   IREE_RETURN_IF_ERROR(loom_scf_yield_build(
       &state->rewriter->builder, &else_lane, 1, state->location, &else_yield));
@@ -265,49 +257,22 @@ static iree_status_t loom_vector_to_scalar_build_concat_dynamic_lane(
 iree_status_t loom_vector_to_scalar_build_concat_lane(
     loom_vector_to_scalar_state_t* state,
     loom_vector_to_scalar_index_list_t indices, loom_value_id_t* out_lane) {
-  int64_t axis = loom_vector_concat_axis(state->op);
-  uint8_t axis_u8 = (uint8_t)axis;
-  loom_value_slice_t inputs = loom_vector_concat_inputs(state->op);
-  if (loom_vector_to_scalar_indices_are_dynamic(indices) ||
-      !loom_vector_to_scalar_concat_axis_extents_are_static(
-          state->rewriter->module, inputs, axis_u8)) {
-    return loom_vector_to_scalar_build_concat_dynamic_lane(
-        state, inputs, 0, loom_vector_to_scalar_static_term(0), axis_u8,
-        indices, out_lane);
+  const uint8_t axis = (uint8_t)loom_vector_concat_axis(state->op);
+  loom_vector_to_scalar_index_term_t* source_terms = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate_array(state->rewriter->arena, indices.rank,
+                                sizeof(*source_terms), (void**)&source_terms));
+  for (uint8_t i = 0; i < indices.rank; ++i) {
+    source_terms[i] = loom_vector_to_scalar_lane_term(state, indices, i);
   }
-
-  int64_t axis_index = indices.static_indices[axis_u8];
-  int64_t prefix = 0;
-  for (uint16_t input_ordinal = 0; input_ordinal < inputs.count;
-       ++input_ordinal) {
-    loom_value_id_t input = loom_value_slice_get(inputs, input_ordinal);
-    loom_type_t input_type =
-        loom_module_value_type(state->rewriter->module, input);
-    int64_t extent = (int64_t)loom_type_dim_static_size_at(input_type, axis_u8);
-    if (input_ordinal + 1 < inputs.count && axis_index >= prefix + extent) {
-      prefix += extent;
-      continue;
-    }
-
-    loom_vector_to_scalar_index_term_t* source_terms = NULL;
-    if (indices.rank > 0) {
-      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-          state->rewriter->arena, indices.rank,
-          sizeof(loom_vector_to_scalar_index_term_t), (void**)&source_terms));
-    }
-    for (uint8_t i = 0; i < indices.rank; ++i) {
-      source_terms[i] =
-          loom_vector_to_scalar_static_term(indices.static_indices[i]);
-    }
-    source_terms[axis_u8] =
-        loom_vector_to_scalar_static_term(axis_index - prefix);
-    loom_vector_to_scalar_index_list_t source_indices = {0};
-    IREE_RETURN_IF_ERROR(loom_vector_to_scalar_terms_to_index_list(
-        state, source_terms, indices.rank, &source_indices));
-    return loom_vector_to_scalar_materialize_lane(state, input, source_indices,
-                                                  out_lane);
+  const loom_vector_to_scalar_index_term_t axis_index = source_terms[axis];
+  if (!axis_index.is_dynamic && axis_index.static_value < 0) {
+    return loom_vector_to_scalar_build_poison_lane(state, out_lane);
   }
-  return iree_ok_status();
+  return loom_vector_to_scalar_select_concat_input(
+      state, loom_vector_concat_inputs(state->op), 0,
+      loom_vector_to_scalar_static_term(0), axis, axis_index, source_terms,
+      indices.rank, out_lane);
 }
 
 iree_status_t loom_vector_to_scalar_build_transpose_lane(

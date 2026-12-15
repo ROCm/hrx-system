@@ -236,7 +236,6 @@ loom_corpus_test(
         AMD_GPU_HARDWARE_PROFILE.name: {
             "numeric/matrix/epilogue.loom:@matrix_half_subnormal_values": "AMDGPU/023",
             "numeric/matrix/publication.loom:@matrix_publication_values": "AMDGPU/023",
-            "numeric/vector/packed/dot.loom:@packed_mixed_nibble_dot_values": "TARGET/003",
         },
     },
     args = ["--execution-progress"],

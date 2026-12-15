@@ -72,6 +72,7 @@ from loom.target.arch.spirv.ordinary_vector_float import (
 )
 from loom.target.arch.spirv.ordinary_vector_integer import (
     INTEGER_BIT_COUNT_INSTRUCTIONS,
+    INTEGER_BIT_FIELD_EXTRACT_INSTRUCTIONS,
     INTEGER_DOT_INSTRUCTIONS,
     ORDINARY_VECTOR_INTEGER_INSTRUCTIONS,
 )
@@ -1271,3 +1272,10 @@ def test_generation_emits_atomic_packet_forms_and_immediates() -> None:
     assert float_cmpxchg.atomic_success_ordering == release.ordinal
     assert "LOOM_SPIRV_SCALAR_TYPE_S64" in float_cmpxchg.operand_types[0]
     assert all("LOOM_SPIRV_SCALAR_TYPE_F64" in operand_type for operand_type in float_cmpxchg.operand_types[1:])
+
+
+def test_bit_field_extracts_keep_offsets_and_counts_scalar() -> None:
+    assert {row.result_type.suffix for row in INTEGER_BIT_FIELD_EXTRACT_INSTRUCTIONS} == {"i32", "v2i32", "v3i32", "v4i32"}
+    for row in INTEGER_BIT_FIELD_EXTRACT_INSTRUCTIONS:
+        assert tuple(t.suffix for t in row.operand_types) == (row.result_type.suffix, "i32", "i32")
+    _assert_generated_ordinary_vector_instructions(INTEGER_BIT_FIELD_EXTRACT_INSTRUCTIONS)

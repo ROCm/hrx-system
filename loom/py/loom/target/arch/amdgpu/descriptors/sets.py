@@ -968,10 +968,7 @@ def _cdna_core_overlays(
         *_ds_crosslane_overlays(),
         _v_dot2_f32_f16_overlay(),
         *((_v_dot2_f32_bf16_overlay(),) if (isa_generation >= 4) else ()),
-        _v_dot4_i32_i8_overlay(signedness_modifiers=False),
-        _v_dot4_u32_u8_overlay(),
-        _v_dot8_i32_i4_overlay(signedness_modifiers=False),
-        _v_dot8_u32_u4_overlay(),
+        *_v_integer_dot_overlays(signedness_modifiers=False),
         *(_gfx950_ds_transpose_read_overlays() if (isa_generation >= 4) else ()),
         *matrix_overlays,
         _s_barrier_overlay(),
@@ -1548,14 +1545,7 @@ def _gfx11_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
         *_ds_crosslane_overlays(),
         _v_dot2_f32_f16_overlay(),
         _v_dot2_f32_bf16_overlay(),
-        _v_dot4_i32_i8_overlay(signedness_modifiers=True),
-        _v_dot4_i32_iu8_overlay(lhs_signed=True, rhs_signed=False),
-        _v_dot4_i32_iu8_overlay(lhs_signed=False, rhs_signed=True),
-        _v_dot4_u32_u8_overlay(),
-        _v_dot8_i32_i4_overlay(signedness_modifiers=True),
-        _v_dot8_i32_iu4_overlay(lhs_signed=True, rhs_signed=False),
-        _v_dot8_i32_iu4_overlay(lhs_signed=False, rhs_signed=True),
-        _v_dot8_u32_u4_overlay(),
+        *_v_integer_dot_overlays(signedness_modifiers=True),
         *_with_zero_accumulator_form(_v_wmma_f32_16x16x16_f16_overlay(input_units=8)),
         *_with_zero_accumulator_form(
             _v_wmma_f32_16x16x16_f16_overlay(
@@ -2361,22 +2351,7 @@ def _rdna4_core_overlays(
         ),
         _v_dot2_f32_f16_overlay(op_sel_hi_field="OPSEL_HI"),
         _v_dot2_f32_bf16_overlay(op_sel_hi_field="OPSEL_HI"),
-        _v_dot4_i32_i8_overlay(op_sel_hi_field="OPSEL_HI", signedness_modifiers=True),
-        _v_dot4_i32_iu8_overlay(
-            op_sel_hi_field="OPSEL_HI", lhs_signed=True, rhs_signed=False
-        ),
-        _v_dot4_i32_iu8_overlay(
-            op_sel_hi_field="OPSEL_HI", lhs_signed=False, rhs_signed=True
-        ),
-        _v_dot4_u32_u8_overlay(op_sel_hi_field="OPSEL_HI"),
-        _v_dot8_i32_i4_overlay(op_sel_hi_field="OPSEL_HI", signedness_modifiers=True),
-        _v_dot8_i32_iu4_overlay(
-            op_sel_hi_field="OPSEL_HI", lhs_signed=True, rhs_signed=False
-        ),
-        _v_dot8_i32_iu4_overlay(
-            op_sel_hi_field="OPSEL_HI", lhs_signed=False, rhs_signed=True
-        ),
-        _v_dot8_u32_u4_overlay(op_sel_hi_field="OPSEL_HI"),
+        *_v_integer_dot_overlays(signedness_modifiers=True, op_sel_hi_field="OPSEL_HI"),
         _v_dot4_f32_packed8_overlay(
             lhs_type="fp8", rhs_type="bf8", op_sel_hi_field="OPSEL_HI"
         ),

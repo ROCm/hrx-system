@@ -699,11 +699,12 @@ _OPERATIONS = (
     ),
     *(
         Operation(
-            f"vunpack.2x.{sign}",
-            f"VUNPACK_2x_ldb_or1_mv_unpack_x_unpackSign{bit}",
-            (Register("dst", "y"),),
+            f"vunpack.2x.{sign}{suffix}",
+            f"VUNPACK_2x_ldb_or1_mv_unpack_{src}_unpackSign{bit}",
+            (Register("dst", dst),),
             (Register("src", "x"), Register("crUnpackSize", "unpack")),
         )
+        for src, dst, suffix in (("x", "y", ""), ("w", "x", ".x"))
         for bit, sign in enumerate(("unsigned", "signed"))
     ),
     Operation(
@@ -772,6 +773,21 @@ _OPERATIONS = (
             ("f16", "VCONV_fp8_fp16"),
             ("f32", "VCONV_fp8_fp32_mv_w_srs_fp8_y"),
         )
+    ),
+    *(
+        Operation(
+            f"{name}.i",
+            f"{name.upper()}_{name}_X_X_Y",
+            (Register("dst", "y"),),
+            (
+                *seed,
+                Register("srcx", "x"),
+                Register("srcy", "x"),
+                Register("c", "rv8"),
+                Register("crVecSat", "vecsat"),
+            ),
+        )
+        for name, seed in (("vmul", ()), ("vmac", (Register("srca", "y"),)))
     ),
     *(
         Operation(

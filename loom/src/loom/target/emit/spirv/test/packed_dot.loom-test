@@ -91,3 +91,179 @@ func.def @packed_dot_formats(%left_word: i32, %right_word: i32) -> (i32) {
                OpStore %32 %result Aligned 4
                OpReturn
                OpFunctionEnd
+
+// ====
+// RUN: emit spirv-dis input=source-low target=spirv:vulkan1.3+bda @packed_nibble_dots features=INTEGER_DOT_PRODUCT,INTEGER_DOT_PRODUCT_INPUT4X8_BIT_PACKED validate
+// REQUIRES: spirv-dis, spirv-val
+
+// Both packed operands stay in i32. The accumulator must bypass each
+// arithmetic shift even when it would overflow a scaled intermediate.
+func.def @packed_nibble_dots(%left_word: i32, %right_word: i32, %initial: i32) -> (i32) {
+  %lhs = vector.from_elements %left_word : vector<1xi32>
+  %rhs = vector.from_elements %right_word : vector<1xi32>
+  %acc = vector.from_elements %initial : vector<1xi32>
+  %s4s4 = vector.dot8i4<s4s4> %lhs, %rhs, %acc : vector<1xi32>
+  %u4s4 = vector.dot8i4<u4s4> %lhs, %rhs, %s4s4 : vector<1xi32>
+  %u4u4 = vector.dot8i4<u4u4> %lhs, %rhs, %u4s4 : vector<1xi32>
+  %result = vector.extract %u4u4[0] : vector<1xi32> -> i32
+  func.return %result : i32
+}
+
+// ----
+               OpCapability Shader
+               OpCapability VulkanMemoryModel
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability Int64
+               OpCapability DotProduct
+               OpCapability DotProductInput4x8BitPacked
+               OpExtension "SPV_KHR_vulkan_memory_model"
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpExtension "SPV_KHR_integer_dot_product"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %packed_nibble_dots "packed_nibble_dots"
+               OpExecutionMode %packed_nibble_dots LocalSize 1 1 1
+               OpName %packed_nibble_dots "packed_nibble_dots"
+               OpName %lhs "lhs"
+               OpName %rhs "rhs"
+               OpName %acc "acc"
+               OpName %s4s4 "s4s4"
+               OpName %u4s4 "u4s4"
+               OpName %result "result"
+               OpMemberDecorate %_struct_5 0 Offset 0
+               OpDecorate %_struct_5 Block
+               OpDecorate %4 DescriptorSet 0
+               OpDecorate %4 Binding 0
+               OpDecorate %8 DescriptorSet 0
+               OpDecorate %8 Binding 1
+               OpDecorate %9 DescriptorSet 0
+               OpDecorate %9 Binding 2
+               OpDecorate %10 DescriptorSet 0
+               OpDecorate %10 Binding 3
+        %int = OpTypeInt 32 1
+      %int_0 = OpConstant %int 0
+  %_struct_5 = OpTypeStruct %int
+%_ptr_StorageBuffer__struct_5 = OpTypePointer StorageBuffer %_struct_5
+%_ptr_StorageBuffer_int = OpTypePointer StorageBuffer %int
+          %4 = OpVariable %_ptr_StorageBuffer__struct_5 StorageBuffer
+          %8 = OpVariable %_ptr_StorageBuffer__struct_5 StorageBuffer
+          %9 = OpVariable %_ptr_StorageBuffer__struct_5 StorageBuffer
+         %10 = OpVariable %_ptr_StorageBuffer__struct_5 StorageBuffer
+       %void = OpTypeVoid
+         %12 = OpTypeFunction %void
+      %int_4 = OpConstant %int 4
+%int_n252645136 = OpConstant %int -252645136
+      %int_8 = OpConstant %int 8
+%int_252645135 = OpConstant %int 252645135
+%packed_nibble_dots = OpFunction %void None %12
+         %13 = OpLabel
+         %14 = OpAccessChain %_ptr_StorageBuffer_int %4 %int_0
+        %lhs = OpLoad %int %14 Aligned 4
+         %16 = OpAccessChain %_ptr_StorageBuffer_int %8 %int_0
+        %rhs = OpLoad %int %16 Aligned 4
+         %18 = OpAccessChain %_ptr_StorageBuffer_int %9 %int_0
+        %acc = OpLoad %int %18 Aligned 4
+         %21 = OpShiftLeftLogical %int %lhs %int_4
+         %23 = OpBitwiseAnd %int %21 %int_n252645136
+         %24 = OpBitwiseAnd %int %lhs %int_n252645136
+         %25 = OpShiftLeftLogical %int %rhs %int_4
+         %26 = OpBitwiseAnd %int %25 %int_n252645136
+         %27 = OpBitwiseAnd %int %rhs %int_n252645136
+         %28 = OpSDot %int %23 %26 PackedVectorFormat4x8Bit
+         %29 = OpSDot %int %24 %27 PackedVectorFormat4x8Bit
+         %30 = OpIAdd %int %28 %29
+         %32 = OpShiftRightArithmetic %int %30 %int_8
+       %s4s4 = OpIAdd %int %32 %acc
+         %34 = OpShiftRightLogical %int %lhs %int_4
+         %36 = OpBitwiseAnd %int %lhs %int_252645135
+         %37 = OpBitwiseAnd %int %34 %int_252645135
+         %38 = OpSDot %int %36 %26 PackedVectorFormat4x8Bit
+         %39 = OpSDot %int %37 %27 PackedVectorFormat4x8Bit
+         %40 = OpIAdd %int %38 %39
+         %41 = OpShiftRightArithmetic %int %40 %int_4
+       %u4s4 = OpIAdd %int %41 %s4s4
+         %43 = OpShiftRightLogical %int %rhs %int_4
+         %44 = OpBitwiseAnd %int %rhs %int_252645135
+         %45 = OpBitwiseAnd %int %43 %int_252645135
+         %46 = OpSDot %int %36 %44 PackedVectorFormat4x8Bit
+         %47 = OpSDot %int %37 %45 PackedVectorFormat4x8Bit
+         %48 = OpIAdd %int %46 %47
+     %result = OpIAdd %int %48 %u4s4
+         %50 = OpAccessChain %_ptr_StorageBuffer_int %10 %int_0
+               OpStore %50 %result Aligned 4
+               OpReturn
+               OpFunctionEnd
+
+// ====
+// RUN: emit spirv-dis input=source-low target=spirv:vulkan1.3+bda @word_fields validate
+// REQUIRES: spirv-dis, spirv-val
+
+func.def @word_fields(%scalar: i32, %a: i32, %b: i32) -> (i32) {
+  %words = vector.from_elements %scalar, %a, %b : vector<3xi32>
+  %signed = scalar.bitfield.extracts %scalar {offset = 20, width = 4} : i32 -> i32
+  %unsigned = vector.bitfield.extractu %words {offset = 8, width = 8} : vector<3xi32> -> vector<3xi32>
+  %lane = vector.extract %unsigned[2] : vector<3xi32> -> i32
+  %sum = scalar.addi %signed, %lane : i32
+  func.return %sum : i32
+}
+
+// ----
+               OpCapability Shader
+               OpCapability VulkanMemoryModel
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability Int64
+               OpExtension "SPV_KHR_vulkan_memory_model"
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %word_fields "word_fields"
+               OpExecutionMode %word_fields LocalSize 1 1 1
+               OpName %word_fields "word_fields"
+               OpName %scalar "scalar"
+               OpName %a "a"
+               OpName %b "b"
+               OpName %words "words"
+               OpName %signed "signed"
+               OpName %unsigned "unsigned"
+               OpName %lane "lane"
+               OpName %sum "sum"
+               OpMemberDecorate %_struct_5 0 Offset 0
+               OpDecorate %_struct_5 Block
+               OpDecorate %4 DescriptorSet 0
+               OpDecorate %4 Binding 0
+               OpDecorate %8 DescriptorSet 0
+               OpDecorate %8 Binding 1
+               OpDecorate %9 DescriptorSet 0
+               OpDecorate %9 Binding 2
+               OpDecorate %10 DescriptorSet 0
+               OpDecorate %10 Binding 3
+        %int = OpTypeInt 32 1
+      %int_0 = OpConstant %int 0
+  %_struct_5 = OpTypeStruct %int
+%_ptr_StorageBuffer__struct_5 = OpTypePointer StorageBuffer %_struct_5
+%_ptr_StorageBuffer_int = OpTypePointer StorageBuffer %int
+          %4 = OpVariable %_ptr_StorageBuffer__struct_5 StorageBuffer
+          %8 = OpVariable %_ptr_StorageBuffer__struct_5 StorageBuffer
+          %9 = OpVariable %_ptr_StorageBuffer__struct_5 StorageBuffer
+         %10 = OpVariable %_ptr_StorageBuffer__struct_5 StorageBuffer
+       %void = OpTypeVoid
+         %12 = OpTypeFunction %void
+      %v3int = OpTypeVector %int 3
+     %int_20 = OpConstant %int 20
+      %int_4 = OpConstant %int 4
+      %int_8 = OpConstant %int 8
+%word_fields = OpFunction %void None %12
+         %13 = OpLabel
+         %14 = OpAccessChain %_ptr_StorageBuffer_int %4 %int_0
+     %scalar = OpLoad %int %14 Aligned 4
+         %16 = OpAccessChain %_ptr_StorageBuffer_int %8 %int_0
+          %a = OpLoad %int %16 Aligned 4
+         %18 = OpAccessChain %_ptr_StorageBuffer_int %9 %int_0
+          %b = OpLoad %int %18 Aligned 4
+      %words = OpCompositeConstruct %v3int %scalar %a %b
+     %signed = OpBitFieldSExtract %int %scalar %int_20 %int_4
+   %unsigned = OpBitFieldUExtract %v3int %words %int_8 %int_8
+       %lane = OpCompositeExtract %int %unsigned 2
+        %sum = OpIAdd %int %signed %lane
+         %29 = OpAccessChain %_ptr_StorageBuffer_int %10 %int_0
+               OpStore %29 %sum Aligned 4
+               OpReturn
+               OpFunctionEnd

@@ -28,8 +28,8 @@ func.def @shaped_merge(%first: vector<4xi32>, %second: vector<4xi32>, %condition
 
 // ====
 
-// This native-width result straddles two native packets. Its four equal
-// fragments avoid introducing a vector<12xi16> intermediate with no carrier.
+// The first two fragments form a pair. Keep the remaining eight lanes
+// together without introducing a vector<12xi16> intermediate.
 func.def @spanning_window(%first: vector<16xi16>, %second: vector<16xi16>) -> (vector<16xi16>) {
   %source = vector.concat<0> %first, %second : vector<16xi16>, vector<16xi16> -> vector<32xi16>
   %window = vector.slice %source[12] : vector<32xi16> -> vector<16xi16>
@@ -40,12 +40,54 @@ func.def @spanning_window(%first: vector<16xi16>, %second: vector<16xi16>) -> (v
 func.def @spanning_window(%first: vector<16xi16>, %second: vector<16xi16>) -> (vector<16xi16>) {
   %5 = vector.slice %first[12] : vector<16xi16> -> vector<4xi16>
   %6 = vector.slice %second[0] : vector<16xi16> -> vector<4xi16>
-  %7 = vector.slice %second[4] : vector<16xi16> -> vector<4xi16>
-  %8 = vector.slice %second[8] : vector<16xi16> -> vector<4xi16>
-  %9 = vector.concat<0> %5, %6 : vector<4xi16>, vector<4xi16> -> vector<8xi16>
-  %10 = vector.concat<0> %7, %8 : vector<4xi16>, vector<4xi16> -> vector<8xi16>
-  %window = vector.concat<0> %9, %10 : vector<8xi16>, vector<8xi16> -> vector<16xi16>
+  %7 = vector.concat<0> %5, %6 : vector<4xi16>, vector<4xi16> -> vector<8xi16>
+  %8 = vector.slice %second[4] : vector<16xi16> -> vector<8xi16>
+  %window = vector.concat<0> %7, %8 : vector<8xi16>, vector<8xi16> -> vector<16xi16>
   func.return %window : vector<16xi16>
+}
+
+// ====
+
+// The requested word crosses both boundaries of a two-byte packet.
+// Joining whole fragments in order would create an unsupported triple.
+func.def @middle_pair(%a: vector<2xi8>, %b: vector<2xi8>, %c: vector<2xi8>) -> (vector<4xi8>) {
+  %source = vector.concat<0> %a, %b, %c : vector<2xi8>, vector<2xi8>, vector<2xi8> -> vector<6xi8>
+  %window = vector.slice %source[1] : vector<6xi8> -> vector<4xi8>
+  func.return %window : vector<4xi8>
+}
+
+// ----
+func.def @middle_pair(%a: vector<2xi8>, %b: vector<2xi8>, %c: vector<2xi8>) -> (vector<4xi8>) {
+  %6 = vector.slice %a[1] : vector<2xi8> -> vector<1xi8>
+  %7 = vector.slice %b[0] : vector<2xi8> -> vector<1xi8>
+  %8 = vector.concat<0> %6, %7 : vector<1xi8>, vector<1xi8> -> vector<2xi8>
+  %9 = vector.slice %b[1] : vector<2xi8> -> vector<1xi8>
+  %10 = vector.slice %c[0] : vector<2xi8> -> vector<1xi8>
+  %11 = vector.concat<0> %9, %10 : vector<1xi8>, vector<1xi8> -> vector<2xi8>
+  %window = vector.concat<0> %8, %11 : vector<2xi8>, vector<2xi8> -> vector<4xi8>
+  func.return %window : vector<4xi8>
+}
+
+// ====
+
+// A captured scalar followed by an irregular suffix has no regular stride.
+// The first packet of four takes the scalar and three lanes of the suffix.
+func.def @irregular_window(%first: i32, %second: vector<4xi32>, %third: vector<2xi32>) -> (vector<4xi32>) {
+  %head = vector.from_elements %first : vector<1xi32>
+  %tail = vector.concat<0> %second, %third : vector<4xi32>, vector<2xi32> -> vector<6xi32>
+  %source = vector.concat<0> %head, %tail : vector<1xi32>, vector<6xi32> -> vector<7xi32>
+  %window = vector.slice %source[0] : vector<7xi32> -> vector<4xi32>
+  func.return %window : vector<4xi32>
+}
+
+// ----
+func.def @irregular_window(%first: i32, %second: vector<4xi32>, %third: vector<2xi32>) -> (vector<4xi32>) {
+  %8 = vector.splat %first : vector<1xi32>
+  %9 = vector.slice %second[0] : vector<4xi32> -> vector<1xi32>
+  %10 = vector.concat<0> %8, %9 : vector<1xi32>, vector<1xi32> -> vector<2xi32>
+  %11 = vector.slice %second[1] : vector<4xi32> -> vector<2xi32>
+  %window = vector.concat<0> %10, %11 : vector<2xi32>, vector<2xi32> -> vector<4xi32>
+  func.return %window : vector<4xi32>
 }
 
 // ====
@@ -68,8 +110,8 @@ func.def @partial_tail(%first: vector<8xi32>, %tail: vector<4xi32>) -> (vector<4
 
 // ====
 
-// An unaligned byte window requires single-lane fragments, including the
-// final lane of the first packet. The concat tree preserves their lane order.
+// An unaligned byte window starts with a pair straddling the packet boundary.
+// The next two bytes can come from a single slice.
 func.def @byte_window(%first: vector<32xi8>, %second: vector<32xi8>) -> (vector<4xi8>) {
   %source = vector.concat<0> %first, %second : vector<32xi8>, vector<32xi8> -> vector<64xi8>
   %window = vector.slice %source[31] : vector<64xi8> -> vector<4xi8>
@@ -80,11 +122,9 @@ func.def @byte_window(%first: vector<32xi8>, %second: vector<32xi8>) -> (vector<
 func.def @byte_window(%first: vector<32xi8>, %second: vector<32xi8>) -> (vector<4xi8>) {
   %5 = vector.slice %first[31] : vector<32xi8> -> vector<1xi8>
   %6 = vector.slice %second[0] : vector<32xi8> -> vector<1xi8>
-  %7 = vector.slice %second[1] : vector<32xi8> -> vector<1xi8>
-  %8 = vector.slice %second[2] : vector<32xi8> -> vector<1xi8>
-  %9 = vector.concat<0> %5, %6 : vector<1xi8>, vector<1xi8> -> vector<2xi8>
-  %10 = vector.concat<0> %7, %8 : vector<1xi8>, vector<1xi8> -> vector<2xi8>
-  %window = vector.concat<0> %9, %10 : vector<2xi8>, vector<2xi8> -> vector<4xi8>
+  %7 = vector.concat<0> %5, %6 : vector<1xi8>, vector<1xi8> -> vector<2xi8>
+  %8 = vector.slice %second[1] : vector<32xi8> -> vector<2xi8>
+  %window = vector.concat<0> %7, %8 : vector<2xi8>, vector<2xi8> -> vector<4xi8>
   func.return %window : vector<4xi8>
 }
 
@@ -243,4 +283,35 @@ func.def @ranked_packet_lanes(%head: vector<4xf32>, %tail: vector<2xf32>) -> (f3
   %left = vector.extract %9[3] : vector<4xf32> -> f32
   %right = vector.extract %10[1] : vector<2xf32> -> f32
   func.return %left, %right : f32, f32
+}
+
+// ====
+
+// Each row spans one full packet and a singleton. Both packets use the
+// same scalar condition even when the tail has no vector mask carrier.
+func.def @insert_packet_rows(%a: vector<4xf64>, %b: vector<4xf64>, %c: vector<4xf64>, %x: vector<1xf64>, %y: vector<1xf64>, %z: vector<1xf64>, %row: index) -> (vector<4xf64>, vector<1xf64>, vector<4xf64>, vector<1xf64>) {
+  %flat = vector.concat<0> %a, %x, %b, %y : vector<4xf64>, vector<1xf64>, vector<4xf64>, vector<1xf64> -> vector<10xf64>
+  %matrix = vector.bitcast %flat : vector<10xf64> to vector<2x5xf64>
+  %value = vector.concat<0> %c, %z : vector<4xf64>, vector<1xf64> -> vector<5xf64>
+  %updated = vector.insert %value into %matrix[%row] : vector<5xf64>, vector<2x5xf64>
+  %result = vector.bitcast %updated : vector<2x5xf64> to vector<10xf64>
+  %first = vector.slice %result[0] : vector<10xf64> -> vector<4xf64>
+  %first_tail = vector.slice %result[4] : vector<10xf64> -> vector<1xf64>
+  %second = vector.slice %result[5] : vector<10xf64> -> vector<4xf64>
+  %second_tail = vector.slice %result[9] : vector<10xf64> -> vector<1xf64>
+  func.return %first, %first_tail, %second, %second_tail : vector<4xf64>, vector<1xf64>, vector<4xf64>, vector<1xf64>
+}
+
+// ----
+func.def @insert_packet_rows(%a: vector<4xf64>, %b: vector<4xf64>, %c: vector<4xf64>, %x: vector<1xf64>, %y: vector<1xf64>, %z: vector<1xf64>, %row: index) -> (vector<4xf64>, vector<1xf64>, vector<4xf64>, vector<1xf64>) {
+  %20 = index.assume %row [range(%row, 0, 1)] : index
+  %23 = index.constant 0 : index
+  %24 = index.cmp eq, %20, %23 : index
+  %38 = scf.select %24, %c, %a : vector<4xf64>
+  %39 = scf.select %24, %z, %x : vector<1xf64>
+  %27 = index.constant 1 : index
+  %28 = index.cmp eq, %20, %27 : index
+  %41 = scf.select %28, %c, %b : vector<4xf64>
+  %42 = scf.select %28, %z, %y : vector<1xf64>
+  func.return %38, %39, %41, %42 : vector<4xf64>, vector<1xf64>, vector<4xf64>, vector<1xf64>
 }

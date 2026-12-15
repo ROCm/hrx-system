@@ -114,6 +114,93 @@ func.def target(@target) @byte_dot_with_tail(%left_head: vector<64xi8>, %left_ta
 }
 
 // ====
+// RUN: pass target-legalize{mode=eager},canonicalize,dce
+
+x86.target<avx512> @target {features = [avx512vnni]}
+
+// No single packet covers the 15 remaining groups. Both bitcast directions
+// and the dependent dots must agree on every boundary, including the last
+// singleton. Observe the last lane of each packet.
+func.def target(@target) @packed_dots_with_multiple_tails(%left16: vector<16xi32>, %left8: vector<8xi32>, %left4: vector<4xi32>, %left2: vector<2xi32>, %left1: vector<1xi32>, %right16: vector<64xi8>, %right8: vector<32xi8>, %right4: vector<16xi8>, %right2: vector<8xi8>, %right1: vector<4xi8>, %acc16: vector<16xi32>, %acc8: vector<8xi32>, %acc4: vector<4xi32>, %acc2: vector<2xi32>, %acc1: vector<1xi32>) -> (i32, i32, i32, i32, i32) {
+  %words = vector.concat<0> %left16, %left8, %left4, %left2, %left1 : vector<16xi32>, vector<8xi32>, vector<4xi32>, vector<2xi32>, vector<1xi32> -> vector<31xi32>
+  %bytes = vector.bitcast %words : vector<31xi32> to vector<31x4xi8>
+  %left = vector.bitcast %bytes : vector<31x4xi8> to vector<124xi8>
+  %right = vector.concat<0> %right16, %right8, %right4, %right2, %right1 : vector<64xi8>, vector<32xi8>, vector<16xi8>, vector<8xi8>, vector<4xi8> -> vector<124xi8>
+  %acc = vector.concat<0> %acc16, %acc8, %acc4, %acc2, %acc1 : vector<16xi32>, vector<8xi32>, vector<4xi32>, vector<2xi32>, vector<1xi32> -> vector<31xi32>
+  %partial = vector.dot4i<u8s8> %left, %right, %acc : vector<124xi8>, vector<124xi8>, vector<31xi32>
+  %packed = vector.bitcast %right : vector<124xi8> to vector<31xi32>
+  %dot = vector.dot8i4<s4u4> %words, %packed, %partial : vector<31xi32>
+  %group0 = vector.extract %dot[15] : vector<31xi32> -> i32
+  %group1 = vector.extract %dot[23] : vector<31xi32> -> i32
+  %group2 = vector.extract %dot[27] : vector<31xi32> -> i32
+  %group3 = vector.extract %dot[29] : vector<31xi32> -> i32
+  %group4 = vector.extract %dot[30] : vector<31xi32> -> i32
+  func.return %group0, %group1, %group2, %group3, %group4 : i32, i32, i32, i32, i32
+}
+
+// ----
+x86.target<avx512> @target {features = [avx512vnni]}
+
+func.def target(@target) @packed_dots_with_multiple_tails(%left16: vector<16xi32>, %left8: vector<8xi32>, %left4: vector<4xi32>, %left2: vector<2xi32>, %left1: vector<1xi32>, %right16: vector<64xi8>, %right8: vector<32xi8>, %right4: vector<16xi8>, %right2: vector<8xi8>, %right1: vector<4xi8>, %acc16: vector<16xi32>, %acc8: vector<8xi32>, %acc4: vector<4xi32>, %acc2: vector<2xi32>, %acc1: vector<1xi32>) -> (i32, i32, i32, i32, i32) {
+  %87 = vector.bitcast %left16 : vector<16xi32> to vector<64xi8>
+  %89 = vector.bitcast %left8 : vector<8xi32> to vector<32xi8>
+  %91 = vector.bitcast %left4 : vector<4xi32> to vector<16xi8>
+  %93 = vector.bitcast %left2 : vector<2xi32> to vector<8xi8>
+  %95 = vector.bitcast %left1 : vector<1xi32> to vector<4xi8>
+  %68 = vector.dot4i<u8s8> %87, %right16, %acc16 : vector<64xi8>, vector<64xi8>, vector<16xi32>
+  %72 = vector.dot4i<u8s8> %89, %right8, %acc8 : vector<32xi8>, vector<32xi8>, vector<8xi32>
+  %76 = vector.dot4i<u8s8> %91, %right4, %acc4 : vector<16xi8>, vector<16xi8>, vector<4xi32>
+  %80 = vector.dot4i<u8s8> %93, %right2, %acc2 : vector<8xi8>, vector<8xi8>, vector<2xi32>
+  %84 = vector.dot4i<u8s8> %95, %right1, %acc1 : vector<4xi8>, vector<4xi8>, vector<1xi32>
+  %55 = vector.bitcast %right16 : vector<64xi8> to vector<16xi32>
+  %57 = vector.bitcast %right8 : vector<32xi8> to vector<8xi32>
+  %59 = vector.bitcast %right4 : vector<16xi8> to vector<4xi32>
+  %61 = vector.bitcast %right2 : vector<8xi8> to vector<2xi32>
+  %63 = vector.bitcast %right1 : vector<4xi8> to vector<1xi32>
+  %36 = vector.dot8i4<s4u4> %left16, %55, %68 : vector<16xi32>
+  %40 = vector.dot8i4<s4u4> %left8, %57, %72 : vector<8xi32>
+  %44 = vector.dot8i4<s4u4> %left4, %59, %76 : vector<4xi32>
+  %48 = vector.dot8i4<s4u4> %left2, %61, %80 : vector<2xi32>
+  %52 = vector.dot8i4<s4u4> %left1, %63, %84 : vector<1xi32>
+  %group0 = vector.extract %36[15] : vector<16xi32> -> i32
+  %group1 = vector.extract %40[7] : vector<8xi32> -> i32
+  %group2 = vector.extract %44[3] : vector<4xi32> -> i32
+  %group3 = vector.extract %48[1] : vector<2xi32> -> i32
+  %group4 = vector.extract %52[0] : vector<1xi32> -> i32
+  func.return %group0, %group1, %group2, %group3, %group4 : i32, i32, i32, i32, i32
+}
+
+// ====
+// RUN: pass target=x86:avx2 target-legalize{mode=eager},canonicalize,dce
+
+// The dynamic row insertion has no captured partition. Cutting the byte
+// view at a native width here would force a slice across two unsplit rows.
+func.def @row_bytes(%input: buffer, %values: vector<4xi16>, %last: i16, %row: index) -> (i8) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<3x5xi16>
+  %matrix = vector.load %source[0, 0] : view<3x5xi16> -> vector<3x5xi16>
+  %tail = vector.from_elements %last : vector<1xi16>
+  %replacement = vector.concat<0> %values, %tail : vector<4xi16>, vector<1xi16> -> vector<5xi16>
+  %update = vector.insert %replacement into %matrix[%row] : vector<5xi16>, vector<3x5xi16>
+  %bytes = vector.bitcast %update : vector<3x5xi16> to vector<30xi8>
+  %byte = vector.extract %bytes[12] : vector<30xi8> -> i8
+  func.return %byte : i8
+}
+
+// ----
+func.def @row_bytes(%input: buffer, %values: vector<4xi16>, %last: i16, %row: index) -> (i8) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<3x5xi16>
+  %matrix = vector.load %source[0, 0] : view<3x5xi16> -> vector<3x5xi16>
+  %tail = vector.splat %last : vector<1xi16>
+  %replacement = vector.concat<0> %values, %tail : vector<4xi16>, vector<1xi16> -> vector<5xi16>
+  %update = vector.insert %replacement into %matrix[%row] : vector<5xi16>, vector<3x5xi16>
+  %bytes = vector.bitcast %update : vector<3x5xi16> to vector<30xi8>
+  %byte = vector.extract %bytes[12] : vector<30xi8> -> i8
+  func.return %byte : i8
+}
+
+// ====
 // RUN: pass target-legalize{mode=final},canonicalize,dce
 
 x86.target<avx2> @target

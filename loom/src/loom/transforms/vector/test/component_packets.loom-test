@@ -22,21 +22,18 @@ func.def target(@target) @interleaved_components(%a: f32, %b: f32, %c: f32, %d: 
 test.target<native_vectors> @target
 
 func.def target(@target) @interleaved_components(%a: f32, %b: f32, %c: f32, %d: f32) -> (f32, f32) {
-  %lhs = vector.from_elements %a, %b, %c, %d, %c, %d, %a, %b : vector<8xf32>
-  %rhs = vector.from_elements %d, %c, %b, %a, %b, %a, %d, %c : vector<8xf32>
-  %bias = vector.from_elements %b, %c, %d, %a, %a, %d, %c, %b : vector<8xf32>
-  %15 = vector.slice %lhs[0] : vector<8xf32> -> vector<4xf32>
-  %16 = vector.slice %rhs[0] : vector<8xf32> -> vector<4xf32>
-  %17 = vector.mulf %15, %16 : vector<4xf32>
-  %18 = vector.slice %lhs[4] : vector<8xf32> -> vector<4xf32>
-  %19 = vector.slice %rhs[4] : vector<8xf32> -> vector<4xf32>
-  %20 = vector.mulf %18, %19 : vector<4xf32>
+  %43 = vector.from_elements %a, %b, %c, %d : vector<4xf32>
+  %42 = vector.from_elements %d, %c, %b, %a : vector<4xf32>
+  %17 = vector.mulf %43, %42 : vector<4xf32>
+  %41 = vector.from_elements %c, %d, %a, %b : vector<4xf32>
+  %40 = vector.from_elements %b, %a, %d, %c : vector<4xf32>
+  %20 = vector.mulf %41, %40 : vector<4xf32>
   %observed = vector.extract %17[0] : vector<4xf32> -> f32
-  %28 = vector.slice %lhs[4] : vector<8xf32> -> vector<4xf32>
-  %29 = vector.slice %rhs[4] : vector<8xf32> -> vector<4xf32>
-  %30 = vector.addf %28, %29 : vector<4xf32>
-  %31 = vector.slice %bias[4] : vector<8xf32> -> vector<4xf32>
-  %32 = vector.addf %20, %31 : vector<4xf32>
+  %39 = vector.from_elements %c, %d, %a, %b : vector<4xf32>
+  %38 = vector.from_elements %b, %a, %d, %c : vector<4xf32>
+  %30 = vector.addf %39, %38 : vector<4xf32>
+  %37 = vector.from_elements %a, %d, %c, %b : vector<4xf32>
+  %32 = vector.addf %20, %37 : vector<4xf32>
   %33 = vector.mulf %32, %30 : vector<4xf32>
   %tail = vector.extract %33[3] : vector<4xf32> -> f32
   func.return %observed, %tail : f32, f32

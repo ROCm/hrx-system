@@ -18,11 +18,10 @@ kernel.def @native_packet_reduction() {
   %width = index.constant 32 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
 } launch(%left: i64, %right: i64) {
-  %values = vector.from_elements %left, %right, %left, %right, %left, %right : vector<6xi64>
-  %6 = vector.slice %values[0] : vector<6xi64> -> vector<4xi64>
-  %7 = kernel.subgroup.reduce<addi> %6 {cluster_size = 8, cluster_stride = 1} : vector<4xi64>
-  %8 = vector.slice %values[4] : vector<6xi64> -> vector<2xi64>
-  %9 = kernel.subgroup.reduce<addi> %8 {cluster_size = 8, cluster_stride = 1} : vector<2xi64>
+  %12 = vector.from_elements %left, %right, %left, %right : vector<4xi64>
+  %7 = kernel.subgroup.reduce<addi> %12 {cluster_size = 8, cluster_stride = 1} : vector<4xi64>
+  %11 = vector.from_elements %left, %right : vector<2xi64>
+  %9 = kernel.subgroup.reduce<addi> %11 {cluster_size = 8, cluster_stride = 1} : vector<2xi64>
   %result = vector.concat<0> %7, %9 : vector<4xi64>, vector<2xi64> -> vector<6xi64>
   test.use %result : vector<6xi64>
   kernel.return
@@ -50,11 +49,10 @@ kernel.def @native_packet_scan() {
   %width = index.constant 32 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
 } launch(%left: i16, %right: i16) {
-  %values = vector.from_elements %left, %right, %left, %right, %left : vector<5xi16>
-  %6 = vector.slice %values[0] : vector<5xi16> -> vector<4xi16>
-  %7 = kernel.subgroup.scan<addi> %6 {direction = forward, mode = exclusive} : vector<4xi16>
-  %8 = vector.slice %values[4] : vector<5xi16> -> vector<1xi16>
-  %9 = kernel.subgroup.scan<addi> %8 {direction = forward, mode = exclusive} : vector<1xi16>
+  %12 = vector.from_elements %left, %right, %left, %right : vector<4xi16>
+  %7 = kernel.subgroup.scan<addi> %12 {direction = forward, mode = exclusive} : vector<4xi16>
+  %13 = vector.splat %left : vector<1xi16>
+  %9 = kernel.subgroup.scan<addi> %13 {direction = forward, mode = exclusive} : vector<1xi16>
   %result = vector.concat<0> %7, %9 : vector<4xi16>, vector<1xi16> -> vector<5xi16>
   test.use %result : vector<5xi16>
   kernel.return
@@ -106,7 +104,6 @@ kernel.def @packet_shuffle_validity() {
   %56 = view.load %source[%item, %55] : view<32x7xi32> -> i32
   %57 = index.constant 6 : index
   %58 = view.load %source[%item, %57] : view<32x7xi32> -> i32
-  %captured = vector.from_elements %46, %48, %50, %52, %54, %56, %58 : vector<7xi32>
   %replacement_values = vector.splat %replacement : vector<7xi32>
   vector.store %replacement_values, %source[%item, 0] : vector<7xi32>, view<32x7xi32>
   %13 = scalar.constant 0 : i32
@@ -130,12 +127,12 @@ kernel.def @packet_shuffle_validity() {
   %31 = scalar.andi %21, %29 : i1
   %32 = scalar.andi %31, %30 : i1
   %33 = scf.select %32, %27, %24 : i32
-  %60 = scalar.constant 31 : i32
-  %61 = scalar.andi %33, %60 : i32
-  %38 = vector.slice %captured[0] : vector<7xi32> -> vector<4xi32>
-  %39, %40 = kernel.subgroup.shuffle<index> %38, %61, %15 : vector<4xi32>, i32, i32
-  %41 = vector.slice %captured[4] : vector<7xi32> -> vector<3xi32>
-  %42, %43 = kernel.subgroup.shuffle<index> %41, %61, %15 : vector<3xi32>, i32, i32
+  %62 = scalar.constant 31 : i32
+  %63 = scalar.andi %33, %62 : i32
+  %61 = vector.from_elements %46, %48, %50, %52 : vector<4xi32>
+  %39, %40 = kernel.subgroup.shuffle<index> %61, %63, %15 : vector<4xi32>, i32, i32
+  %60 = vector.from_elements %54, %56, %58 : vector<3xi32>
+  %42, %43 = kernel.subgroup.shuffle<index> %60, %63, %15 : vector<3xi32>, i32, i32
   %result = vector.concat<0> %39, %42 : vector<4xi32>, vector<3xi32> -> vector<7xi32>
   %valid = scalar.andi %32, %40 : i1
   test.use %result, %valid : vector<7xi32>, i1
@@ -182,11 +179,10 @@ kernel.def @preserved_packet_extremum() {
   %width = index.constant 32 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
 } launch(%left: f32, %right: f32) {
-  %values = vector.from_elements %left, %right, %left, %right, %left, %right, %left : vector<7xf32>
-  %6 = vector.slice %values[0] : vector<7xf32> -> vector<4xf32>
-  %7 = kernel.subgroup.reduce<minnumf, preserve> %6 {cluster_size = 8, cluster_stride = 1} : vector<4xf32>
-  %8 = vector.slice %values[4] : vector<7xf32> -> vector<3xf32>
-  %9 = kernel.subgroup.reduce<minnumf, preserve> %8 {cluster_size = 8, cluster_stride = 1} : vector<3xf32>
+  %12 = vector.from_elements %left, %right, %left, %right : vector<4xf32>
+  %7 = kernel.subgroup.reduce<minnumf, preserve> %12 {cluster_size = 8, cluster_stride = 1} : vector<4xf32>
+  %11 = vector.from_elements %left, %right, %left : vector<3xf32>
+  %9 = kernel.subgroup.reduce<minnumf, preserve> %11 {cluster_size = 8, cluster_stride = 1} : vector<3xf32>
   %result = vector.concat<0> %7, %9 : vector<4xf32>, vector<3xf32> -> vector<7xf32>
   test.use %result : vector<7xf32>
   kernel.return
@@ -341,47 +337,38 @@ kernel.def @packed_bfloat_shuffle() {
 } launch(%values: vector<3xbf16>, %source_lane: i32) {
   %width = scalar.constant 32 : i32
   %7 = vector.extract %values[0] : vector<3xbf16> -> bf16
-  %62 = vector.extract %values[0] : vector<3xbf16> -> bf16
-  %41 = scalar.bitcast %62 : bf16 to i16
-  %42 = scalar.extui %41 : i16 to i32
-  %61 = vector.extract %values[1] : vector<3xbf16> -> bf16
-  %44 = scalar.bitcast %61 : bf16 to i16
-  %45 = scalar.extui %44 : i16 to i32
-  %46 = scalar.constant 16 : i32
-  %47 = scalar.shli %45, %46 : i32
-  %48 = scalar.ori %42, %47 : i32
-  %60 = vector.extract %values[2] : vector<3xbf16> -> bf16
-  %50 = scalar.bitcast %60 : bf16 to i16
-  %51 = scalar.extui %50 : i16 to i32
-  %53 = scalar.bitcast %7 : bf16 to i16
-  %54 = scalar.extui %53 : i16 to i32
-  %55 = scalar.constant 16 : i32
-  %56 = scalar.shli %54, %55 : i32
-  %57 = scalar.ori %51, %56 : i32
-  %58 = vector.from_elements %48, %57 : vector<2xi32>
-  %11, %valid = kernel.subgroup.shuffle<index> %58, %source_lane, %width : vector<2xi32>, i32, i32
+  %55 = vector.extract %values[0] : vector<3xbf16> -> bf16
+  %33 = scalar.bitcast %55 : bf16 to i16
+  %34 = scalar.extui %33 : i16 to i32
+  %54 = vector.extract %values[1] : vector<3xbf16> -> bf16
+  %36 = scalar.bitcast %54 : bf16 to i16
+  %37 = scalar.extui %36 : i16 to i32
+  %38 = scalar.constant 16 : i32
+  %39 = scalar.shli %37, %38 : i32
+  %40 = scalar.ori %34, %39 : i32
+  %53 = vector.extract %values[2] : vector<3xbf16> -> bf16
+  %42 = scalar.bitcast %53 : bf16 to i16
+  %43 = scalar.extui %42 : i16 to i32
+  %45 = scalar.bitcast %7 : bf16 to i16
+  %46 = scalar.extui %45 : i16 to i32
+  %47 = scalar.constant 16 : i32
+  %48 = scalar.shli %46, %47 : i32
+  %49 = scalar.ori %43, %48 : i32
+  %50 = vector.from_elements %40, %49 : vector<2xi32>
+  %11, %valid = kernel.subgroup.shuffle<index> %50, %source_lane, %width : vector<2xi32>, i32, i32
   %15 = vector.extract %11[0] : vector<2xi32> -> i32
-  %38 = scalar.constant 65535 : i32
-  %39 = scalar.andi %15, %38 : i32
-  %17 = scalar.trunci %39 : i32 to i16
+  %16 = scalar.bitfield.extractu %15 {offset = 0, width = 16} : i32 -> i32
+  %17 = scalar.trunci %16 : i32 to i16
   %18 = scalar.bitcast %17 : i16 to bf16
   %19 = vector.extract %11[0] : vector<2xi32> -> i32
-  %36 = scalar.constant 16 : i32
-  %37 = scalar.shrui %19, %36 : i32
-  %21 = scalar.trunci %37 : i32 to i16
+  %20 = scalar.bitfield.extractu %19 {offset = 16, width = 16} : i32 -> i32
+  %21 = scalar.trunci %20 : i32 to i16
   %22 = scalar.bitcast %21 : i16 to bf16
   %23 = vector.extract %11[1] : vector<2xi32> -> i32
-  %34 = scalar.constant 65535 : i32
-  %35 = scalar.andi %23, %34 : i32
-  %25 = scalar.trunci %35 : i32 to i16
+  %24 = scalar.bitfield.extractu %23 {offset = 0, width = 16} : i32 -> i32
+  %25 = scalar.trunci %24 : i32 to i16
   %26 = scalar.bitcast %25 : i16 to bf16
-  %27 = vector.extract %11[1] : vector<2xi32> -> i32
-  %32 = scalar.constant 16 : i32
-  %33 = scalar.shrui %27, %32 : i32
-  %29 = scalar.trunci %33 : i32 to i16
-  %30 = scalar.bitcast %29 : i16 to bf16
-  %31 = vector.from_elements %18, %22, %26, %30 : vector<4xbf16>
-  %result = vector.slice %31[0] : vector<4xbf16> -> vector<3xbf16>
+  %result = vector.from_elements %18, %22, %26 : vector<3xbf16>
   test.use %result, %valid : vector<3xbf16>, i1
   kernel.return
 }

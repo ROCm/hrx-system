@@ -32,12 +32,12 @@ from loom.target.low_descriptors import Descriptor
 
 _DESCRIPTOR_KEYS = (
     "amdgpu.v_and_b32.lit",
-    "amdgpu.v_add_u32",
     "amdgpu.v_fma_f32",
     "amdgpu.v_lshlrev_b32.lit",
     "amdgpu.v_mov_b32",
     "amdgpu.v_mul_f32",
-    "amdgpu.v_xor_b32.lit",
+    "amdgpu.v_sub_u32",
+    "amdgpu.v_xor_b32",
     "amdgpu.v_dot2_f32_f16",
     "amdgpu.v_dot2_f32_bf16",
     "amdgpu.v_dot4_i32_i8",
@@ -89,9 +89,6 @@ _VEC_BF16_PACKED = Vector(
 
 _VGPR = "amdgpu.vgpr"
 _BF16_HIGH_MASK = 0xFFFF0000
-_DOT4I_UNSIGNED_BIAS = 0x80808080
-_DOT4I_ONE_BYTES = 0x01010101
-_DOT4I_SIGN_CORRECTION_SHIFT = 7
 
 _KIND_DIAGNOSTIC = GuardDiagnostic(
     subject_role="kind",
@@ -102,21 +99,6 @@ _PACKED_DESCRIPTOR_DIAGNOSTIC = GuardDiagnostic(
     subject_role="descriptor",
     subject_name="amdgpu.packed_dot",
     constraint_key="amdgpu.dot.packed_descriptor",
-)
-_DOT4I_MIXED_DESCRIPTOR_DIAGNOSTIC = GuardDiagnostic(
-    subject_role="descriptor",
-    subject_name="amdgpu.v_dot4_i32_iu8",
-    constraint_key="amdgpu.dot4i.mixed_descriptor",
-)
-_DOT4I_MIXED_FALLBACK_DESCRIPTOR_DIAGNOSTIC = GuardDiagnostic(
-    subject_role="descriptor",
-    subject_name="amdgpu.mixed_dot4i_fallback",
-    constraint_key="amdgpu.dot4i.mixed_fallback_descriptors",
-)
-_DOT8I4_MIXED_DESCRIPTOR_DIAGNOSTIC = GuardDiagnostic(
-    subject_role="descriptor",
-    subject_name="amdgpu.v_dot8_i32_iu4",
-    constraint_key="amdgpu.dot8i4.mixed_descriptor",
 )
 _DOT2F_F16_DESCRIPTOR_DIAGNOSTIC = GuardDiagnostic(
     subject_role="descriptor",
@@ -429,10 +411,13 @@ def _dot2f_rule(
 
 def _packed_dot_register_copies() -> tuple[EmitRegisterCopy, ...]:
     # Each packed input occupies the same number of words as the F32/I32 result.
-    # Prepare complete register carriers once before entering the lane sequence.
+    # Materialize the complete carrier once so native and composed dots
+    # can share the VGPR copy of a uniform vector.
     return tuple(
         EmitRegisterCopy(
-            source=ValueRef.operand(field),
+            source=ValueRef.operand(
+                field, materializer=REGISTERS_VGPR_MATERIALIZER.name
+            ),
             result=ValueRef.temporary(f"{field}_registers"),
             result_type=ValueRef.result("result"),
         )
@@ -541,36 +526,32 @@ def _dot2f_bf16_fallback_rule() -> DescriptorRule:
     )
 
 
-def _dot4i_shape_guards(kind: str) -> tuple[Guard, ...]:
+def _integer_dot_shape_guards(bits: int, kind: str) -> tuple[Guard, ...]:
+    if bits == 8:
+        inputs = (
+            _value_type("lhs", _VEC_I8, _DOT4I_LHS_DIAGNOSTIC),
+            Guard.value_static_dim0_multiple(
+                "lhs", 4, diagnostic=_DOT4I_LHS_DIAGNOSTIC
+            ),
+            _value_type("rhs", _VEC_I8, _DOT4I_RHS_DIAGNOSTIC),
+            Guard.value_static_dim0_multiple(
+                "rhs", 4, diagnostic=_DOT4I_RHS_DIAGNOSTIC
+            ),
+            _unit_count_eq("lhs", "rhs", _DOT4I_RHS_DIAGNOSTIC),
+        )
+    else:
+        inputs = (
+            _value_type("lhs", _VEC_I32_PACKED, _DOT8I4_LHS_DIAGNOSTIC),
+            _value_type("rhs", _VEC_I32_PACKED, _DOT8I4_RHS_DIAGNOSTIC),
+            _unit_count_eq("lhs", "rhs", _DOT8I4_RHS_DIAGNOSTIC),
+        )
     return (
         Guard.enum_attr_equals("kind", kind, diagnostic=_KIND_DIAGNOSTIC),
-        _value_type("lhs", _VEC_I8, _DOT4I_LHS_DIAGNOSTIC),
-        Guard.value_static_dim0_multiple(
-            "lhs",
-            4,
-            diagnostic=_DOT4I_LHS_DIAGNOSTIC,
-        ),
-        _value_type("rhs", _VEC_I8, _DOT4I_RHS_DIAGNOSTIC),
-        Guard.value_static_dim0_multiple(
-            "rhs",
-            4,
-            diagnostic=_DOT4I_RHS_DIAGNOSTIC,
-        ),
-        _unit_count_eq("lhs", "rhs", _DOT4I_RHS_DIAGNOSTIC),
+        *inputs,
         _value_type("acc", _VEC_I32_PACKED, _PACKED_I32_ACC_DIAGNOSTIC),
         _unit_count_eq("lhs", "acc", _PACKED_I32_ACC_DIAGNOSTIC),
         _value_type("result", _VEC_I32_PACKED, _PACKED_I32_RESULT_DIAGNOSTIC),
         _unit_count_eq("lhs", "result", _PACKED_I32_RESULT_DIAGNOSTIC),
-    )
-
-
-def _dot4i_guards(kind: str) -> tuple[Guard, ...]:
-    return (
-        *_dot4i_shape_guards(kind),
-        _vgpr_input("lhs", _LHS_REGISTERS_DIAGNOSTIC),
-        _vgpr_input("rhs", _RHS_REGISTERS_DIAGNOSTIC),
-        _vgpr_input("acc", _PACKED_ACC_REGISTERS_DIAGNOSTIC),
-        _vgpr("result", _PACKED_RESULT_VGPR_DIAGNOSTIC),
     )
 
 
@@ -586,7 +567,7 @@ def _dot4i_unit_rule(unit_field: str, data_field: str) -> DescriptorRule:
         source_op=vector.vector_dot4i,
         descriptor=descriptor,
         guards=(
-            *_dot4i_shape_guards("u8u8"),
+            *_integer_dot_shape_guards(8, "u8u8"),
             Guard.value_i64_range(unit_field, 1, 1),
             _vgpr_input(data_field, data_diagnostic),
             _vgpr_input("acc", _PACKED_ACC_REGISTERS_DIAGNOSTIC),
@@ -617,49 +598,41 @@ def _dot4i_unit_rule(unit_field: str, data_field: str) -> DescriptorRule:
     )
 
 
-def _dot4i_rule(
-    kind: str,
-    descriptor_key: str,
+def _mixed_integer_dot_fallback(
+    source_op: Op,
+    guards: tuple[Guard, ...],
+    dot: Descriptor,
     *,
-    descriptor_diagnostic: GuardDiagnostic = _PACKED_DESCRIPTOR_DIAGNOSTIC,
+    bias: int,
+    lhs_signed: bool,
 ) -> DescriptorRule:
-    return _packed_dot_rule(
-        source_op=vector.vector_dot4i,
-        descriptor_key=descriptor_key,
-        guards=_dot4i_guards(kind),
-        descriptor_diagnostic=descriptor_diagnostic,
-    )
-
-
-def _dot4i_mixed_fallback_rule(kind: str) -> DescriptorRule:
-    unsigned_field, signed_field = {
-        "u8s8": ("lhs", "rhs"),
-        "s8u8": ("rhs", "lhs"),
-    }[kind]
+    # The unsigned field u equals signed(u ^ H) - signed(H), where H
+    # is the high bit of each field. Both terms use the same signed dot
+    # instruction. Keeping the correction independent of the accumulator
+    # also lets different rows reuse it when they share a signed input.
+    signed = ValueRef.temporary("lhs_registers" if lhs_signed else "rhs_registers")
+    unsigned = ValueRef.temporary("rhs_registers" if lhs_signed else "lhs_registers")
     move = _descriptor("amdgpu.v_mov_b32")
-    xor = _descriptor("amdgpu.v_xor_b32.lit")
-    dot = _descriptor("amdgpu.v_dot4_i32_i8")
-    shift = _descriptor("amdgpu.v_lshlrev_b32.lit")
-    add = _descriptor("amdgpu.v_add_u32")
-    descriptor_guard = _DOT4I_MIXED_FALLBACK_DESCRIPTOR_DIAGNOSTIC
+    xor = _descriptor("amdgpu.v_xor_b32")
+    subtract = _descriptor("amdgpu.v_sub_u32")
+    result_type = {"dst": ValueRef.result("result")}
     return DescriptorRule(
-        source_op=vector.vector_dot4i,
+        source_op=source_op,
         descriptor=dot,
         guards=(
-            *_dot4i_guards(kind),
-            Guard.descriptor_available(move, diagnostic=descriptor_guard),
-            Guard.descriptor_available(xor, diagnostic=descriptor_guard),
-            Guard.descriptor_available(dot, diagnostic=descriptor_guard),
-            Guard.descriptor_available(shift, diagnostic=descriptor_guard),
-            Guard.descriptor_available(add, diagnostic=descriptor_guard),
+            *guards,
+            *(
+                Guard.descriptor_available(d, diagnostic=_PACKED_DESCRIPTOR_DIAGNOSTIC)
+                for d in (move, xor, dot, subtract)
+            ),
         ),
         emit=(
             *_packed_dot_register_copies(),
             EmitDescriptorOp(
                 descriptor=move,
-                results={"dst": ValueRef.temporary("one_bytes")},
+                results={"dst": ValueRef.temporary("bias")},
                 result_types={"dst": DescriptorResultType()},
-                immediates={"imm32": _DOT4I_ONE_BYTES},
+                immediates={"imm32": bias},
                 form=DescriptorEmitForm.CONST,
             ),
             EmitDescriptorOp(
@@ -671,55 +644,38 @@ def _dot4i_mixed_fallback_rule(kind: str) -> DescriptorRule:
             ),
             EmitDescriptorOp(
                 descriptor=xor,
-                operands={"rhs": ValueRef.temporary(f"{unsigned_field}_registers")},
-                results={"dst": ValueRef.temporary("biased_unsigned")},
-                result_types={"dst": ValueRef.result("result")},
-                immediates={"imm32": _DOT4I_UNSIGNED_BIAS},
+                operands={"lhs": unsigned, "rhs": ValueRef.temporary("bias")},
+                results={"dst": ValueRef.temporary("biased")},
+                result_types=result_type,
                 form=DescriptorEmitForm.PER_LANE_SEQUENCE,
             ),
             EmitDescriptorOp(
                 descriptor=dot,
                 operands={
-                    "lhs": ValueRef.temporary("one_bytes"),
-                    "rhs": ValueRef.temporary(f"{signed_field}_registers"),
+                    "lhs": signed,
+                    "rhs": ValueRef.temporary("bias"),
                     "acc": ValueRef.temporary("zero"),
                 },
-                results={"dst": ValueRef.temporary("signed_sum")},
-                result_types={"dst": ValueRef.result("result")},
-                form=DescriptorEmitForm.PER_LANE_SEQUENCE,
-            ),
-            EmitDescriptorOp(
-                descriptor=shift,
-                operands={"value": ValueRef.temporary("signed_sum")},
                 results={"dst": ValueRef.temporary("correction")},
-                result_types={"dst": ValueRef.result("result")},
-                immediates={"imm32": _DOT4I_SIGN_CORRECTION_SHIFT},
-                form=DescriptorEmitForm.PER_LANE_SEQUENCE,
-            ),
-            EmitDescriptorOp(
-                descriptor=add,
-                operands={
-                    "lhs": ValueRef.temporary("acc_registers"),
-                    "rhs": ValueRef.temporary("correction"),
-                },
-                results={"dst": ValueRef.temporary("corrected_acc")},
-                result_types={"dst": ValueRef.result("result")},
+                result_types=result_type,
                 form=DescriptorEmitForm.PER_LANE_SEQUENCE,
             ),
             EmitDescriptorOp(
                 descriptor=dot,
                 operands={
-                    "lhs": (
-                        ValueRef.temporary("biased_unsigned")
-                        if unsigned_field == "lhs"
-                        else ValueRef.temporary("lhs_registers")
-                    ),
-                    "rhs": (
-                        ValueRef.temporary("biased_unsigned")
-                        if unsigned_field == "rhs"
-                        else ValueRef.temporary("rhs_registers")
-                    ),
-                    "acc": ValueRef.temporary("corrected_acc"),
+                    "lhs": signed,
+                    "rhs": ValueRef.temporary("biased"),
+                    "acc": ValueRef.temporary("acc_registers"),
+                },
+                results={"dst": ValueRef.temporary("sum")},
+                result_types=result_type,
+                form=DescriptorEmitForm.PER_LANE_SEQUENCE,
+            ),
+            EmitDescriptorOp(
+                descriptor=subtract,
+                operands={
+                    "lhs": ValueRef.temporary("sum"),
+                    "rhs": ValueRef.temporary("correction"),
                 },
                 results={"dst": ValueRef.result("result")},
                 form=DescriptorEmitForm.PER_LANE_SEQUENCE,
@@ -728,31 +684,45 @@ def _dot4i_mixed_fallback_rule(kind: str) -> DescriptorRule:
     )
 
 
-def _dot8i4_rule(
-    kind: str,
-    descriptor_key: str,
-    *,
-    descriptor_diagnostic: GuardDiagnostic = _PACKED_DESCRIPTOR_DIAGNOSTIC,
-) -> DescriptorRule:
-    return _packed_dot_rule(
-        source_op=vector.vector_dot8i4,
-        descriptor_key=descriptor_key,
-        guards=(
-            Guard.enum_attr_equals("kind", kind, diagnostic=_KIND_DIAGNOSTIC),
-            _value_type("lhs", _VEC_I32_PACKED, _DOT8I4_LHS_DIAGNOSTIC),
-            _value_type("rhs", _VEC_I32_PACKED, _DOT8I4_RHS_DIAGNOSTIC),
-            _unit_count_eq("lhs", "rhs", _DOT8I4_RHS_DIAGNOSTIC),
-            _value_type("acc", _VEC_I32_PACKED, _PACKED_I32_ACC_DIAGNOSTIC),
-            _unit_count_eq("lhs", "acc", _PACKED_I32_ACC_DIAGNOSTIC),
-            _value_type("result", _VEC_I32_PACKED, _PACKED_I32_RESULT_DIAGNOSTIC),
-            _unit_count_eq("lhs", "result", _PACKED_I32_RESULT_DIAGNOSTIC),
+def _integer_dot_rules(bits: int) -> tuple[DescriptorRule, ...]:
+    source_op = vector.vector_dot4i if bits == 8 else vector.vector_dot8i4
+    prefix = f"amdgpu.v_dot{32 // bits}"
+    signed_key = f"{prefix}_i32_i{bits}"
+    rules = []
+    for lhs, rhs in (("s", "s"), ("u", "u"), ("u", "s"), ("s", "u")):
+        kind = f"{lhs}{bits}{rhs}{bits}"
+        guards = (
+            *_integer_dot_shape_guards(bits, kind),
             _vgpr_input("lhs", _LHS_REGISTERS_DIAGNOSTIC),
             _vgpr_input("rhs", _RHS_REGISTERS_DIAGNOSTIC),
             _vgpr_input("acc", _PACKED_ACC_REGISTERS_DIAGNOSTIC),
             _vgpr("result", _PACKED_RESULT_VGPR_DIAGNOSTIC),
-        ),
-        descriptor_diagnostic=descriptor_diagnostic,
-    )
+        )
+        if lhs != rhs:
+            native_key = f"{prefix}_i32_iu{bits}.{kind}"
+        elif lhs == "s":
+            native_key = signed_key
+        else:
+            native_key = f"{prefix}_u32_u{bits}"
+        rules.append(
+            _packed_dot_rule(
+                source_op=source_op,
+                descriptor_key=native_key,
+                guards=guards,
+                descriptor_diagnostic=_PACKED_DESCRIPTOR_DIAGNOSTIC,
+            )
+        )
+        if lhs != rhs:
+            rules.append(
+                _mixed_integer_dot_fallback(
+                    source_op,
+                    guards,
+                    _descriptor(signed_key),
+                    bias=0x80808080 if bits == 8 else 0x88888888,
+                    lhs_signed=lhs == "s",
+                )
+            )
+    return tuple(rules)
 
 
 def _dot4f8_rule(kind: str, descriptor_key: str) -> DescriptorRule:
@@ -844,34 +814,10 @@ AMDGPU_DOT_CONTRACT_FRAGMENT = ContractFragment(
             descriptor_diagnostic=_DOT2F_BF16_DESCRIPTOR_DIAGNOSTIC,
         ),
         _dot2f_bf16_fallback_rule(),
-        _dot4i_rule("s8s8", "amdgpu.v_dot4_i32_i8"),
         _dot4i_unit_rule("rhs", "lhs"),
         _dot4i_unit_rule("lhs", "rhs"),
-        _dot4i_rule("u8u8", "amdgpu.v_dot4_u32_u8"),
-        _dot4i_rule(
-            "u8s8",
-            "amdgpu.v_dot4_i32_iu8.u8s8",
-            descriptor_diagnostic=_DOT4I_MIXED_DESCRIPTOR_DIAGNOSTIC,
-        ),
-        _dot4i_rule(
-            "s8u8",
-            "amdgpu.v_dot4_i32_iu8.s8u8",
-            descriptor_diagnostic=_DOT4I_MIXED_DESCRIPTOR_DIAGNOSTIC,
-        ),
-        _dot4i_mixed_fallback_rule("u8s8"),
-        _dot4i_mixed_fallback_rule("s8u8"),
-        _dot8i4_rule("s4s4", "amdgpu.v_dot8_i32_i4"),
-        _dot8i4_rule(
-            "s4u4",
-            "amdgpu.v_dot8_i32_iu4.s4u4",
-            descriptor_diagnostic=_DOT8I4_MIXED_DESCRIPTOR_DIAGNOSTIC,
-        ),
-        _dot8i4_rule(
-            "u4s4",
-            "amdgpu.v_dot8_i32_iu4.u4s4",
-            descriptor_diagnostic=_DOT8I4_MIXED_DESCRIPTOR_DIAGNOSTIC,
-        ),
-        _dot8i4_rule("u4u4", "amdgpu.v_dot8_u32_u4"),
+        *_integer_dot_rules(8),
+        *_integer_dot_rules(4),
         _dot4f8_rule("fp8bf8", "amdgpu.v_dot4_f32_fp8_bf8"),
         _dot4f8_rule("bf8fp8", "amdgpu.v_dot4_f32_bf8_fp8"),
         _dot4f8_rule("fp8fp8", "amdgpu.v_dot4_f32_fp8_fp8"),

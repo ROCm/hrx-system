@@ -44,6 +44,7 @@ loom_corpus_test(
             "numeric/integer/index_carriers.loom",
             "numeric/vector/bfloat_extrema_reductions.loom",
             "numeric/vector/integer_selection.loom",
+            "numeric/vector/packed/dot.loom",
         ],
         XDNA_HARDWARE_PROFILE.name: [
             "control/branch/convergence.loom",
@@ -77,7 +78,6 @@ loom_corpus_test(
             "numeric/vector/integer_shifts.loom",
             "numeric/vector/lanes.loom",
             "numeric/vector/packed/arithmetic.loom",
-            "numeric/vector/packed/dot.loom",
             "numeric/vector/packed/narrowing.loom",
             "numeric/vector/reductions.loom",
         ],

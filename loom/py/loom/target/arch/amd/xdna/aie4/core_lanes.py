@@ -58,6 +58,10 @@ def packed_halves(field, wide, emits):
     source = ValueRef.operand(field)
     if not wide:
         return source, source
+    return _split_pair(source, field, emits)
+
+
+def _split_pair(source, field, emits):
     low = ValueRef.temporary(f"{field}_low")
     high = ValueRef.temporary(f"{field}_high")
     for offset, half in enumerate((low, high)):
@@ -278,6 +282,88 @@ class _LaneProgram:
         move = "mov.r" if fits else "mov.r.long"
         word = self.literal(f"{name}_word", move, bits)
         return self.op(name, f"vbroadcast.{width}.{bank}", word)
+
+
+def _packed_integer_dot(descriptor, bits, lhs_signed, rhs_signed, *, narrow):
+    program = _LaneProgram(descriptor)
+
+    # Sixteen words transpose to four streams of bytes (T8_16x4).
+    # VUNPACK expands each byte to adjacent low/high nibbles. Up to
+    # eight nibble groups fit in one X if we unpack first, then
+    # transpose to eight streams of bytes (T8_8x8).
+    # T256_2x2_hi exposes the high 32 bytes at the multiply input.
+    wide_nibbles = bits == 4 and not narrow
+    transpose = program.literal("transpose", "mov.rv8", 72 if narrow else 86)
+    upper = program.literal("upper", "mov.rv8", 19)
+    if bits == 4:
+        unpack = program.literal("unpack", "mov.unpack", 0)
+    operands = []
+    for field, signed in (("lhs", lhs_signed), ("rhs", rhs_signed)):
+        packed = ValueRef.operand(field)
+        sign = "signed" if signed else "unsigned"
+        if narrow:
+            packed = program.op(
+                f"{field}_bytes", f"vunpack.2x.{sign}.x", packed, unpack
+            )
+        rows = program.op(f"{field}_rows", "vshuffle.x", packed, packed, transpose)
+        if wide_nibbles:
+            wide = program.op(f"{field}_bytes", f"vunpack.2x.{sign}", rows, unpack)
+            packets = _split_pair(wide, field, program.emits)
+        else:
+            packets = (rows,)
+        streams = []
+        for i, low in enumerate(packets):
+            high = program.op(f"{field}_upper_{i}", "vshuffle.x", low, low, upper)
+            streams.extend((low, high))
+        operands.append(streams)
+
+    # Unpacked nibbles fit signed bytes. Full bytes retain their independent
+    # signs on the two ports of the 32-way multiply.
+    signs = 0x300 if bits == 4 else (lhs_signed << 9) | (rhs_signed << 8)
+    mode = program.literal("mode", "mov.rv8", signs)
+    saturation = program.literal("saturation", "mov.vecsat", 0)
+    first, *rest = zip(*operands, strict=True)
+    pairs = program.op("product", "vmul.i", *first, mode, saturation)
+    for i, factors in enumerate(rest):
+        pairs = program.op(f"sum_{i}", "vmac.i", pairs, *factors, mode, saturation)
+
+    # For bytes the two halves hold positions 0 + 2 and 1 + 3. For
+    # wide nibbles T32_16x2_lo/hi separate interleaved even and odd
+    # sums. The short transpose groups four partial sums per result,
+    # so it folds once across the two X halves, then within one X.
+    partials = _split_pair(pairs, "pairs", program.emits)
+    if wide_nibbles:
+        partials = tuple(
+            program.op(
+                name,
+                "vshuffle.x",
+                *partials,
+                program.literal(name + "_mode", "mov.rv8", control),
+            )
+            for name, control in (("even", 24), ("odd", 25))
+        )
+    dot = program.op("sum", "vadd.32.x", *partials)
+    if narrow:
+        odd = program.op("odd", "vshuffle.x", dot, dot, upper)
+        dot = program.op("dot", "vadd.32.x", dot, odd)
+    program.op(_RESULT, "vadd.32.x", dot, ValueRef.operand("acc"))
+    kind = f"{'s' if lhs_signed else 'u'}{bits}{'s' if rhs_signed else 'u'}{bits}"
+    return DescriptorRule(
+        source_op=vector.vector_dot4i if bits == 8 else vector.vector_dot8i4,
+        descriptor=descriptor("vmac.i"),
+        guards=(
+            Guard.enum_attr_equals("kind", kind),
+            Guard.value_type(
+                "result",
+                Vector(
+                    "i32",
+                    minimum_static_elements=9 if wide_nibbles else 1,
+                    maximum_static_elements=8 if narrow else 16,
+                ),
+            ),
+        ),
+        emit=tuple(program.emits),
+    )
 
 
 def _nibble_unpacks(descriptor):
@@ -1084,6 +1170,10 @@ def lane_rules(descriptor, payloads):
     )
     yield from _packed_bitcasts(descriptor, payloads)
     yield from _nibble_unpacks(descriptor)
+    for bits, left, right in product((8, 4), (False, True), (False, True)):
+        yield _packed_integer_dot(descriptor, bits, left, right, narrow=False)
+        if bits == 4:
+            yield _packed_integer_dot(descriptor, bits, left, right, narrow=True)
     for size, elements in payloads:
         width = 8 * size
         lanes = 512 // width

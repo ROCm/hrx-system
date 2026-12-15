@@ -47,7 +47,6 @@ kernel.def target(@target) @project_payloads() {
   %49 = view.load %source[%item, %48] : view<67x14xf32> -> f32
   %50 = index.constant 5 : index
   %51 = view.load %source[%item, %50] : view<67x14xf32> -> f32
-  %left = vector.from_elements %41, %43, %45, %47, %49, %51 : vector<6xf32>
   %scalar = view.load %source[%item, 6] : view<67x14xf32> -> f32
   %25 = index.constant 7 : index
   %26 = view.load %source[%item, %25] : view<67x14xf32> -> f32
@@ -63,12 +62,11 @@ kernel.def target(@target) @project_payloads() {
   %36 = view.load %source[%item, %35] : view<67x14xf32> -> f32
   %37 = index.constant 13 : index
   %38 = view.load %source[%item, %37] : view<67x14xf32> -> f32
-  %right = vector.from_elements %26, %28, %30, %32, %34, %36, %38 : vector<7xf32>
-  %14 = vector.slice %left[0] : vector<6xf32> -> vector<4xf32>
-  %15 = vector.slice %left[4] : vector<6xf32> -> vector<2xf32>
-  %16 = vector.slice %right[0] : vector<7xf32> -> vector<4xf32>
-  %17 = vector.slice %right[4] : vector<7xf32> -> vector<3xf32>
-  %18, %19, %scalar_sum, %21, %22 = kernel.workgroup.reduce<addf> %14, %15, %scalar, %16, %17 : vector<4xf32>, vector<2xf32>, f32, vector<4xf32>, vector<3xf32>
+  %56 = vector.from_elements %41, %43, %45, %47 : vector<4xf32>
+  %55 = vector.from_elements %49, %51 : vector<2xf32>
+  %54 = vector.from_elements %26, %28, %30, %32 : vector<4xf32>
+  %53 = vector.from_elements %34, %36, %38 : vector<3xf32>
+  %18, %19, %scalar_sum, %21, %22 = kernel.workgroup.reduce<addf> %56, %55, %scalar, %54, %53 : vector<4xf32>, vector<2xf32>, f32, vector<4xf32>, vector<3xf32>
   %left_sum = vector.concat<0> %18, %19 : vector<4xf32>, vector<2xf32> -> vector<6xf32>
   %right_sum = vector.concat<0> %21, %22 : vector<4xf32>, vector<3xf32> -> vector<7xf32>
   vector.store %left_sum, %destination[%item, 0] : vector<6xf32>, view<67x14xf32>

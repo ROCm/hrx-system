@@ -226,3 +226,91 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @packed_dot_publ
   %total = OpIAdd %28, %accumulator
   return %word, %total
 }
+
+// ====
+// RUN: emit spirv-low target=spirv:vulkan1.3+bda+extended-types features=INTEGER_DOT_PRODUCT,INTEGER_DOT_PRODUCT_INPUT4X8_BIT control-flow=structured-low
+
+func.def @vector_nibble_dots(%left_word: i32, %right_word: i32, %initial: i32) -> (i32) {
+  %lhs = vector.from_elements %left_word : vector<1xi32>
+  %rhs = vector.from_elements %right_word : vector<1xi32>
+  %acc = vector.from_elements %initial : vector<1xi32>
+  %s4u4 = vector.dot8i4<s4u4> %lhs, %rhs, %acc : vector<1xi32>
+  %u4u4 = vector.dot8i4<u4u4> %lhs, %rhs, %s4u4 : vector<1xi32>
+  %result = vector.extract %u4u4[0] : vector<1xi32> -> i32
+  func.return %result : i32
+}
+
+// ----
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @vector_nibble_dots(%lhs: reg<spirv.id : i32>, %rhs: reg<spirv.id : i32>, %acc: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
+  %17 = OpConstant.i32 4
+  %18 = OpShiftLeftLogical %lhs, %17
+  %19 = OpConstant.i32 -252645136
+  %20 = OpBitwiseAnd %18, %19
+  %21 = OpBitwiseAnd %lhs, %19
+  %22 = OpShiftRightLogical %rhs, %17
+  %23 = OpConstant.i32 252645135
+  %24 = OpBitwiseAnd %rhs, %23
+  %25 = OpBitwiseAnd %22, %23
+  %26 = OpBitcast.i32.v4i8 %20
+  %27 = OpBitcast.i32.v4i8 %24
+  %28 = OpSDot.v4i8 %26, %27
+  %29 = OpBitcast.i32.v4i8 %21
+  %30 = OpBitcast.i32.v4i8 %25
+  %31 = OpSDot.v4i8 %29, %30
+  %32 = OpIAdd %28, %31
+  %33 = OpShiftRightArithmetic %32, %17
+  %s4u4 = OpIAdd %33, %acc
+  %36 = OpShiftRightLogical %lhs, %17
+  %38 = OpBitwiseAnd %lhs, %23
+  %39 = OpBitwiseAnd %36, %23
+  %43 = OpBitcast.i32.v4i8 %38
+  %45 = OpSDot.v4i8 %43, %27
+  %46 = OpBitcast.i32.v4i8 %39
+  %48 = OpSDot.v4i8 %46, %30
+  %49 = OpIAdd %45, %48
+  %result = OpIAdd %49, %s4u4
+  return %result
+}
+
+// ====
+// RUN: emit spirv-low target=spirv:vulkan1.3+bda+extended-types control-flow=structured-low
+
+func.def @byte_fields(%lhs: i32, %rhs: i32, %accumulator: i32) -> (i32) {
+  %left_word = vector.from_elements %lhs : vector<1xi32>
+  %right_word = vector.from_elements %rhs : vector<1xi32>
+  %left = vector.bitcast %left_word : vector<1xi32> to vector<4xi8>
+  %right = vector.bitcast %right_word : vector<1xi32> to vector<4xi8>
+  %acc = vector.from_elements %accumulator : vector<1xi32>
+  %dot = vector.dot4i<u8s8> %left, %right, %acc : vector<4xi8>, vector<4xi8>, vector<1xi32>
+  %result = vector.extract %dot[0] : vector<1xi32> -> i32
+  func.return %result : i32
+}
+
+// ----
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @byte_fields(%left_word: reg<spirv.id : i32>, %right_word: reg<spirv.id : i32>, %acc: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
+  %left = OpBitcast.i32.v4i8 %left_word
+  %right = OpBitcast.i32.v4i8 %right_word
+  %20 = OpBitcast.v4i8.i32 %left
+  %21 = OpBitcast.v4i8.i32 %right
+  %22 = OpConstant.i32 0
+  %23 = OpConstant.i32 8
+  %24 = OpBitFieldUExtract.i32 %20, %22, %23
+  %25 = OpBitFieldSExtract.i32 %21, %22, %23
+  %26 = OpIMul %24, %25
+  %27 = OpBitFieldUExtract.i32 %20, %23, %23
+  %28 = OpBitFieldSExtract.i32 %21, %23, %23
+  %29 = OpIMul %27, %28
+  %30 = OpConstant.i32 16
+  %31 = OpBitFieldUExtract.i32 %20, %30, %23
+  %32 = OpBitFieldSExtract.i32 %21, %30, %23
+  %33 = OpIMul %31, %32
+  %34 = OpConstant.i32 24
+  %35 = OpBitFieldUExtract.i32 %20, %34, %23
+  %36 = OpBitFieldSExtract.i32 %21, %34, %23
+  %37 = OpIMul %35, %36
+  %38 = OpIAdd %26, %29
+  %39 = OpIAdd %33, %37
+  %40 = OpIAdd %38, %39
+  %result = OpIAdd %40, %acc
+  return %result
+}

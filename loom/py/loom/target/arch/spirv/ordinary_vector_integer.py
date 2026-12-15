@@ -310,3 +310,27 @@ INTEGER_BIT_COUNT_INSTRUCTIONS = tuple(
         *(pair.signed for pair in ORDINARY_VECTOR_INTEGER_TYPE_PAIRS),
     )
 )
+
+# Vulkan's core bitfield operations consume scalar offsets and counts even
+# for vector bases. Only 32-bit components are portable without maintenance9.
+INTEGER_BIT_FIELD_EXTRACT_INSTRUCTIONS = tuple(
+    OrdinaryVectorInstruction(
+        key=f"spirv.op_bit_field_{mode.lower()}_extract.{value_type.suffix}",
+        mnemonic=f"OpBitField{mode}Extract.{value_type.suffix}",
+        opcode=f"LOOM_SPIRV_OP_BIT_FIELD_{mode}_EXTRACT",
+        packet_form="LOOM_SPIRV_PACKET_FORM_TYPED",
+        result_type=value_type,
+        operand_names=("base", "offset", "count"),
+        operand_types=(value_type, word, word),
+    )
+    for word in SIGNED_INTEGER_ORDINARY_VECTOR_COMPONENT_TYPES
+    if word.bit_width == 32
+    for value_type in (
+        word,
+        *(
+            OrdinaryVectorType(word, count)
+            for count in NATIVE_ORDINARY_VECTOR_LANE_COUNTS
+        ),
+    )
+    for mode in ("S", "U")
+)

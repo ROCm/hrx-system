@@ -397,6 +397,7 @@ loom_check_test_suite(
         "lanes.loom-test",
         "locks.loom-test",
         "matrix.loom-test",
+        "packed_dot.loom-test",
         "predicates.loom-test",
         "receive.loom-test",
         "stream.loom-test",

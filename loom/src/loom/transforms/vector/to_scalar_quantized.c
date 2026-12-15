@@ -13,6 +13,7 @@
 #include "loom/ops/index/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/ops/vector/integer_dot.h"
 #include "loom/ops/vector/ops.h"
 
 //===----------------------------------------------------------------------===//
@@ -82,26 +83,6 @@ iree_status_t loom_vector_to_scalar_build_bitfield_insert_lane(
   return loom_vector_to_scalar_build_scalar_binary(state, LOOM_OP_SCALAR_ORI,
                                                    cleared_base, shifted_field,
                                                    base_scalar_type, out_lane);
-}
-
-static bool loom_vector_to_scalar_dot4i_lhs_is_signed(uint8_t kind) {
-  return kind == LOOM_VECTOR_DOT4I_KIND_S8S8 ||
-         kind == LOOM_VECTOR_DOT4I_KIND_S8U8;
-}
-
-static bool loom_vector_to_scalar_dot4i_rhs_is_signed(uint8_t kind) {
-  return kind == LOOM_VECTOR_DOT4I_KIND_S8S8 ||
-         kind == LOOM_VECTOR_DOT4I_KIND_U8S8;
-}
-
-static bool loom_vector_to_scalar_dot8i4_lhs_is_signed(uint8_t kind) {
-  return kind == LOOM_VECTOR_DOT8I4_KIND_S4S4 ||
-         kind == LOOM_VECTOR_DOT8I4_KIND_S4U4;
-}
-
-static bool loom_vector_to_scalar_dot8i4_rhs_is_signed(uint8_t kind) {
-  return kind == LOOM_VECTOR_DOT8I4_KIND_S4S4 ||
-         kind == LOOM_VECTOR_DOT8I4_KIND_U4S4;
 }
 
 static bool loom_vector_to_scalar_dot4f8_lhs_is_fp8(uint8_t kind) {
@@ -189,7 +170,9 @@ iree_status_t loom_vector_to_scalar_build_dot2f_lane(
 iree_status_t loom_vector_to_scalar_build_dot4i_lane(
     loom_vector_to_scalar_state_t* state,
     loom_vector_to_scalar_index_list_t indices, loom_value_id_t* out_lane) {
-  uint8_t kind = loom_vector_dot4i_kind(state->op);
+  const uint8_t kind = loom_vector_dot4i_kind(state->op);
+  const bool lhs_is_signed = loom_vector_integer_dot_lhs_is_signed(kind);
+  const bool rhs_is_signed = loom_vector_integer_dot_rhs_is_signed(kind);
 
   loom_value_id_t accumulator = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_vector_to_scalar_materialize_lane(
@@ -217,12 +200,10 @@ iree_status_t loom_vector_to_scalar_build_dot4i_lane(
 
     loom_value_id_t lhs_i32 = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_vector_to_scalar_cast_integer_lane(
-        state, lhs_lane, i8_type, i32_type,
-        loom_vector_to_scalar_dot4i_lhs_is_signed(kind), &lhs_i32));
+        state, lhs_lane, i8_type, i32_type, lhs_is_signed, &lhs_i32));
     loom_value_id_t rhs_i32 = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_vector_to_scalar_cast_integer_lane(
-        state, rhs_lane, i8_type, i32_type,
-        loom_vector_to_scalar_dot4i_rhs_is_signed(kind), &rhs_i32));
+        state, rhs_lane, i8_type, i32_type, rhs_is_signed, &rhs_i32));
 
     IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_generic_lane_op(
         state, LOOM_OP_SCALAR_FMAI, 0,
@@ -231,39 +212,6 @@ iree_status_t loom_vector_to_scalar_build_dot4i_lane(
   }
   *out_lane = accumulator;
   return iree_ok_status();
-}
-
-static iree_status_t loom_vector_to_scalar_build_packed_i4_lane(
-    loom_vector_to_scalar_state_t* state, loom_value_id_t storage_lane,
-    loom_value_id_t nibble_mask, loom_value_id_t field_shift,
-    loom_value_id_t sign_extend_shift, bool signed_field,
-    loom_value_id_t* out_lane) {
-  loom_type_t i32_type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
-  loom_value_id_t shifted_storage = storage_lane;
-  if (field_shift != LOOM_VALUE_ID_INVALID) {
-    IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_generic_lane_op(
-        state, LOOM_OP_SCALAR_SHRUI, 0,
-        (loom_value_id_t[]){storage_lane, field_shift}, 2, NULL, 0, i32_type,
-        &shifted_storage));
-  }
-  loom_value_id_t unsigned_lane = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_scalar_binary(
-      state, LOOM_OP_SCALAR_ANDI, shifted_storage, nibble_mask, i32_type,
-      &unsigned_lane));
-  if (!signed_field) {
-    *out_lane = unsigned_lane;
-    return iree_ok_status();
-  }
-
-  loom_value_id_t shifted_left = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_generic_lane_op(
-      state, LOOM_OP_SCALAR_SHLI, 0,
-      (loom_value_id_t[]){unsigned_lane, sign_extend_shift}, 2, NULL, 0,
-      i32_type, &shifted_left));
-  return loom_vector_to_scalar_build_generic_lane_op(
-      state, LOOM_OP_SCALAR_SHRSI, 0,
-      (loom_value_id_t[]){shifted_left, sign_extend_shift}, 2, NULL, 0,
-      i32_type, out_lane);
 }
 
 iree_status_t loom_vector_to_scalar_build_dot8i4_lane(
@@ -282,36 +230,25 @@ iree_status_t loom_vector_to_scalar_build_dot8i4_lane(
   IREE_RETURN_IF_ERROR(loom_vector_to_scalar_materialize_lane(
       state, loom_vector_dot8i4_acc(state->op), indices, &accumulator));
 
-  loom_value_id_t nibble_mask = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_integer_mask(
-      state, i32_type, 4, &nibble_mask));
-  bool lhs_is_signed = loom_vector_to_scalar_dot8i4_lhs_is_signed(kind);
-  bool rhs_is_signed = loom_vector_to_scalar_dot8i4_rhs_is_signed(kind);
-  loom_value_id_t field_shifts[8] = {
-      LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID,
-      LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID,
-      LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID};
-  for (uint8_t field_ordinal = 1; field_ordinal < 8; ++field_ordinal) {
-    IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_scalar_constant(
-        &state->rewriter->builder, i32_type, state->location,
-        4 * (int64_t)field_ordinal, &field_shifts[field_ordinal]));
-  }
-  loom_value_id_t sign_extend_shift =
-      lhs_is_signed || rhs_is_signed ? field_shifts[7] : LOOM_VALUE_ID_INVALID;
-  for (uint8_t field_ordinal = 0; field_ordinal < 8; ++field_ordinal) {
-    loom_value_id_t lhs_i32 = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_packed_i4_lane(
-        state, lhs_storage, nibble_mask, field_shifts[field_ordinal],
-        sign_extend_shift, lhs_is_signed, &lhs_i32));
-    loom_value_id_t rhs_i32 = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_packed_i4_lane(
-        state, rhs_storage, nibble_mask, field_shifts[field_ordinal],
-        sign_extend_shift, rhs_is_signed, &rhs_i32));
-
-    IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_generic_lane_op(
-        state, LOOM_OP_SCALAR_FMAI, 0,
-        (loom_value_id_t[]){lhs_i32, rhs_i32, accumulator}, 3, NULL, 0,
-        i32_type, &accumulator));
+  // Keep field location and sign explicit until the target selects a native
+  // extract or legalizes it into shifts and a mask.
+  const bool lhs_is_signed = loom_vector_integer_dot_lhs_is_signed(kind);
+  const bool rhs_is_signed = loom_vector_integer_dot_rhs_is_signed(kind);
+  loom_builder_t* builder = &state->rewriter->builder;
+  for (int32_t offset = 0; offset < 32; offset += 4) {
+    loom_op_t* lhs = NULL;
+    IREE_RETURN_IF_ERROR((lhs_is_signed ? loom_scalar_bitfield_extracts_build
+                                        : loom_scalar_bitfield_extractu_build)(
+        builder, lhs_storage, offset, 4, i32_type, state->location, &lhs));
+    loom_op_t* rhs = NULL;
+    IREE_RETURN_IF_ERROR((rhs_is_signed ? loom_scalar_bitfield_extracts_build
+                                        : loom_scalar_bitfield_extractu_build)(
+        builder, rhs_storage, offset, 4, i32_type, state->location, &rhs));
+    loom_op_t* sum = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_fmai_build(
+        builder, 0, loom_op_results(lhs)[0], loom_op_results(rhs)[0],
+        accumulator, i32_type, state->location, &sum));
+    accumulator = loom_scalar_fmai_result(sum);
   }
   *out_lane = accumulator;
   return iree_ok_status();

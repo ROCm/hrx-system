@@ -7,324 +7,166 @@
 """AMD XDNA AIE2P packed integer dot-product selection rules."""
 
 from loom.dialect.vector import defs as vector
-from loom.target.arch.amd.xdna.aie2p.contracts.data_path import (
-    vector_data_path_control,
+from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
+from loom.target.arch.amd.xdna.aie2p.contracts.data_path import vector_data_path_control
+from loom.target.arch.amd.xdna.aie2p.contracts.packet_conversion import (
+    integer_unpack_state_emits,
 )
-from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
-    AIE2P_CORE_DESCRIPTOR_SET,
-)
+from loom.target.arch.amd.xdna.aie2p.core_descriptors import AIE2P_CORE_DESCRIPTOR_SET
 from loom.target.contracts import (
-    ContractEmit,
-    DescriptorEmitForm,
-    DescriptorResultType,
     DescriptorRule,
-    EmitDescriptorOp,
     EmitRegisterConcat,
     EmitRegisterSlice,
     Guard,
-    TypePattern,
     ValueRef,
     Vector,
     descriptor_by_key,
 )
 from loom.target.low_descriptors import Descriptor
 
-_I8X64_VECTOR = Vector("i8", lanes=64)
-_I8X128_VECTOR = Vector("i8", lanes=128)
-# Each 256-bit chunk feeds eight independent four-lane channels. The source op
-# verifier requires complete groups of four, so physical padding can affect only
-# discarded result channels when a logical vector occupies part of a chunk.
-_I8_DOT4_LOW_VECTOR = Vector(
-    "i8", minimum_static_elements=4, maximum_static_elements=32
-)
-_I8_DOT4_HIGH_VECTOR = Vector(
-    "i8", minimum_static_elements=36, maximum_static_elements=64
-)
-_I32_DOT4_LOW_VECTOR = Vector(
-    "i32", minimum_static_elements=1, maximum_static_elements=8
-)
-_I32_DOT4_HIGH_VECTOR = Vector(
-    "i32", minimum_static_elements=9, maximum_static_elements=16
-)
-_I32X16_VECTOR = Vector("i32", lanes=16)
-
-# Transposes eight consecutive four-byte rows into four eight-byte channel
-# rows. The channel multiply consumes replicated data in a Y register and
-# zero-padded coefficients in an X register to produce eight dot4 results.
+# T8_8x4 and T8_8x8 transpose eight groups into parallel coefficient streams.
 _DOT4_TRANSPOSE_CONTROL = 46
-_DOT4_GROW_CONTROL = 10
+_DOT8_TRANSPOSE_CONTROL = 35
 
 
 def _descriptor(key: str) -> Descriptor:
-    return descriptor_by_key(AIE2P_CORE_DESCRIPTOR_SET, key)
+    return descriptor_by_key(AIE2P_CORE_DESCRIPTOR_SET, f"amd.xdna.aie2p.{key}")
 
 
-def _constant_emit(
-    descriptor: Descriptor, result: ValueRef, value: int
-) -> EmitDescriptorOp:
-    return EmitDescriptorOp(
-        descriptor=descriptor,
-        results={"dst": result},
-        result_types={"dst": DescriptorResultType()},
-        immediates={"i": value},
-        form=DescriptorEmitForm.CONST,
-    )
-
-
-def _op_emit(
-    descriptor: Descriptor,
-    *,
-    operands: dict[str, ValueRef],
-    results: dict[str, ValueRef],
-    descriptor_result_type: bool = False,
-) -> EmitDescriptorOp:
-    return EmitDescriptorOp(
-        descriptor=descriptor,
-        operands=operands,
-        results=results,
-        result_types=(
-            {name: DescriptorResultType() for name in results}
-            if descriptor_result_type
-            else None
-        ),
-        form=DescriptorEmitForm.OP,
-    )
-
-
-def _dot4_chunk_emits(
-    chunk_index: int,
-    *,
-    zero_vector: ValueRef,
-    zero_vector_unit: ValueRef,
-    transpose_control: ValueRef,
-    grow_control: ValueRef,
-    multiply_control: ValueRef,
-) -> tuple[ContractEmit, ...]:
-    chunk_name = "low" if chunk_index == 0 else "high"
-    emits: list[ContractEmit] = []
-
-    for operand_name in ("lhs", "rhs"):
-        chunk = ValueRef.temporary(f"{operand_name}_{chunk_name}_chunk")
-        carrier = ValueRef.temporary(f"{operand_name}_{chunk_name}_carrier")
-        transpose = ValueRef.temporary(f"{operand_name}_{chunk_name}_transpose")
-        emits.extend(
-            (
-                EmitRegisterSlice(
-                    source=ValueRef.operand(operand_name),
-                    result=chunk,
-                    unit_offset=chunk_index,
-                    unit_count=1,
-                ),
-                EmitRegisterConcat(
-                    sources=(chunk, zero_vector_unit),
-                    result=carrier,
-                    result_type=_I8X64_VECTOR,
-                ),
-                _op_emit(
-                    _descriptor("amd.xdna.aie2p.shuffle.x.configured"),
-                    operands={
-                        "s1": carrier,
-                        "s2": zero_vector,
-                        "mod": transpose_control,
-                    },
-                    results={"dst": transpose},
-                    descriptor_result_type=True,
-                ),
-            )
-        )
-
-    coefficient_transpose = ValueRef.temporary(f"lhs_{chunk_name}_transpose")
-    coefficient_unit = ValueRef.temporary(f"lhs_{chunk_name}_transpose_unit")
-    coefficients = ValueRef.temporary(f"lhs_{chunk_name}_coefficients")
-    data_transpose = ValueRef.temporary(f"rhs_{chunk_name}_transpose")
-    data_grown = ValueRef.temporary(f"rhs_{chunk_name}_data_grown")
-    data_copy = ValueRef.temporary(f"rhs_{chunk_name}_data_copy")
-    data = ValueRef.temporary(f"rhs_{chunk_name}_data")
-    emits.extend(
-        (
-            EmitRegisterSlice(
-                source=coefficient_transpose,
-                result=coefficient_unit,
-                unit_count=1,
-            ),
-            EmitRegisterConcat(
-                sources=(coefficient_unit, zero_vector_unit),
-                result=coefficients,
-                result_type=_I8X64_VECTOR,
-            ),
-            _op_emit(
-                _descriptor("amd.xdna.aie2p.shuffle.x.configured"),
-                operands={
-                    "s1": data_transpose,
-                    "s2": data_transpose,
-                    "mod": grow_control,
-                },
-                results={"dst": data_grown},
-                descriptor_result_type=True,
-            ),
-            _op_emit(
-                _descriptor("amd.xdna.aie2p.move.vector512"),
-                operands={"src": data_grown},
-                results={"dst": data_copy},
-                descriptor_result_type=True,
-            ),
-            EmitRegisterConcat(
-                sources=(data_grown, data_copy),
-                result=data,
-                result_type=_I8X128_VECTOR,
-            ),
-        )
-    )
-
-    product_accumulator = ValueRef.temporary(f"product_{chunk_name}_accumulator")
-    product_accumulator_unit = ValueRef.temporary(
-        f"product_{chunk_name}_accumulator_unit"
-    )
-    product_vector = ValueRef.temporary(f"product_{chunk_name}_vector")
-    product_chunk = ValueRef.temporary(f"product_{chunk_name}_chunk")
-    emits.extend(
-        (
-            _op_emit(
-                _descriptor("amd.xdna.aie2p.dot4i.i8x64.configured"),
-                operands={
-                    "s1": data,
-                    "s2": coefficients,
-                    "acc": multiply_control,
-                },
-                results={"dst": product_accumulator},
-                descriptor_result_type=True,
-            ),
-            EmitRegisterSlice(
-                source=product_accumulator,
-                result=product_accumulator_unit,
-                unit_count=1,
-            ),
-            _op_emit(
-                _descriptor("amd.xdna.aie2p.move.accumulator512.to.vector512"),
-                operands={"src": product_accumulator_unit},
-                results={"dst": product_vector},
-                descriptor_result_type=True,
-            ),
-            EmitRegisterSlice(
-                source=product_vector,
-                result=product_chunk,
-                unit_count=1,
-            ),
-        )
-    )
-    return tuple(emits)
-
-
-def _dot4i_i8_rule(
-    kind: str,
-    input_type: TypePattern,
-    result_type: TypePattern,
-    chunk_count: int,
-    *,
-    lhs_signed: bool,
-    rhs_signed: bool,
+def _integer_dot_rule(
+    *, bits: int, lhs_signed: bool, rhs_signed: bool, chunk_count: int
 ) -> DescriptorRule:
-    constant = _descriptor("amd.xdna.aie2p.constant.i32.mova")
-    splat = _descriptor("amd.xdna.aie2p.splat.i8x64")
-    add = _descriptor("amd.xdna.aie2p.add.i32x16")
-    zero_scalar = ValueRef.temporary("zero_scalar")
-    zero_vector = ValueRef.temporary("zero_vector")
-    zero_vector_unit = ValueRef.temporary("zero_vector_unit")
-    transpose_control = ValueRef.temporary("transpose_control")
-    grow_control = ValueRef.temporary("grow_control")
-    multiply_control = ValueRef.temporary("multiply_control")
+    # Each 256-bit input chunk holds eight groups of four bytes or eight
+    # nibbles. The channel multiply sees eight columns per channel either
+    # way. Byte groups zero the high four coefficients. Nibble groups
+    # expand into all eight columns with one VUNPACK per input.
+    nibbles = bits == 4
+    dot = _descriptor("dot4i.i8x64.configured")
+    move = _descriptor("constant.i32.mova")
+    shuffle = _descriptor("shuffle.x.configured")
+    emits = []
 
-    multiply_control_value = vector_data_path_control(
-        sign_x=rhs_signed,
-        sign_y=lhs_signed,
-        accumulator_mode=0,
-        multiplication_mode=1,
-        compute_mode=2,
-    )
-    emits: list[ContractEmit] = [
-        _constant_emit(constant, zero_scalar, 0),
-        _op_emit(
-            splat,
-            operands={"src": zero_scalar},
-            results={"dst": zero_vector},
-            descriptor_result_type=True,
-        ),
-        EmitRegisterSlice(
-            source=zero_vector,
-            result=zero_vector_unit,
-            unit_count=1,
-        ),
-        _constant_emit(constant, transpose_control, _DOT4_TRANSPOSE_CONTROL),
-        _constant_emit(constant, grow_control, _DOT4_GROW_CONTROL),
-        _constant_emit(constant, multiply_control, multiply_control_value),
-    ]
-    for chunk_index in range(chunk_count):
-        emits.extend(
-            _dot4_chunk_emits(
-                chunk_index,
-                zero_vector=zero_vector,
-                zero_vector_unit=zero_vector_unit,
-                transpose_control=transpose_control,
-                grow_control=grow_control,
-                multiply_control=multiply_control,
+    def literal(name, value):
+        dest = ValueRef.temporary(name)
+        emits.append(constant(move, dest, value))
+        return dest
+
+    def op(name, instruction, *args):
+        dest = ValueRef.temporary(name)
+        emits.append(register_op(instruction, dest, *args))
+        return dest
+
+    def part(name, source, offset=0, units=1):
+        dest = ValueRef.temporary(name)
+        emits.append(
+            EmitRegisterSlice(source, dest, unit_offset=offset, unit_count=units)
+        )
+        return dest
+
+    def join(name, low, high, output_type):
+        dest = ValueRef.temporary(name)
+        emits.append(
+            EmitRegisterConcat(
+                sources=(low, high), result=dest, result_type=output_type
             )
         )
-    product_chunks = tuple(
-        ValueRef.temporary(f"product_{'low' if chunk_index == 0 else 'high'}_chunk")
-        for chunk_index in range(chunk_count)
+        return dest
+
+    signs = {"lhs": lhs_signed, "rhs": rhs_signed}
+    factors = {field: ValueRef.operand(field) for field in signs}
+    if nibbles:
+        emits.extend(integer_unpack_state_emits())
+        lanes = 64 * chunk_count
+        for field, signed in signs.items():
+            tag = "s" if signed else "u"
+            unpack = _descriptor(f"unpack.{tag}4x{lanes}.to.{tag}8x{lanes}.configured")
+            source = factors[field]
+            if chunk_count == 1:
+                source = part(f"{field}_packed", source)
+            factors[field] = op(f"{field}_bytes", unpack, source)
+        transpose = literal("transpose", _DOT8_TRANSPOSE_CONTROL)
+    else:
+        zero = op("zero_vector", _descriptor("splat.i8x64"), literal("zero", 0))
+        padding = part("padding", zero)
+        transpose = literal("transpose", _DOT4_TRANSPOSE_CONTROL)
+
+    # The sign_x bit controls the data port (RHS) and sign_y controls
+    # the coefficient port (LHS). Unpacked u4 also fits in a signed byte.
+    control = literal(
+        "multiply",
+        vector_data_path_control(
+            sign_x=nibbles or rhs_signed,
+            sign_y=nibbles or lhs_signed,
+            accumulator_mode=0,
+            multiplication_mode=1,
+            compute_mode=2,
+        ),
     )
-    if chunk_count == 1:
-        product_chunks += (zero_vector_unit,)
-    emits.extend(
-        (
-            EmitRegisterConcat(
-                sources=product_chunks,
-                result=ValueRef.temporary("product"),
-                result_type=_I32X16_VECTOR,
-            ),
-            _op_emit(
-                add,
-                operands={
-                    "s1": ValueRef.temporary("product"),
-                    "s2": ValueRef.operand("acc"),
-                },
-                results={"d": ValueRef.result("result")},
-            ),
+    products = []
+    for i in range(chunk_count):
+        rows = []
+        for field, source in factors.items():
+            prefix = f"{field}_{i}"
+            if nibbles:
+                carrier = part(prefix, source, 2 * i, 2) if chunk_count == 2 else source
+                other = carrier
+            else:
+                chunk = part(prefix, source, i)
+                carrier = join(
+                    f"{prefix}_carrier", chunk, padding, Vector("i8", lanes=64)
+                )
+                other = zero
+            rows.append(op(f"{prefix}_rows", shuffle, carrier, other, transpose))
+        coefficients, data = rows
+        # The first eight channels only read the low half of the data
+        # port. Placing the coefficients next to the data fills the native
+        # Y operand without replicating the same data in another register.
+        wide = join(f"wide_{i}", data, coefficients, Vector("i8", lanes=128))
+        product = op(f"product_{i}", dot, wide, coefficients, control)
+        accumulator = part(f"accumulator_{i}", product)
+        lanes = op(
+            f"lanes_{i}", _descriptor("move.accumulator512.to.vector512"), accumulator
+        )
+        # Discard the higher windows of the channel convolution.
+        products.append(lanes if chunk_count == 1 else part(f"results_{i}", lanes))
+
+    result = products[0]
+    if chunk_count == 2:
+        result = join("product", *products, Vector("i32", lanes=16))
+    emits.append(
+        register_op(
+            _descriptor("add.i32x16"),
+            ValueRef.result("result"),
+            result,
+            ValueRef.operand("acc"),
         )
     )
 
+    # Verification ties both inputs and the accumulator to the result
+    # group count, including a short final packet.
+    minimum = 1 if chunk_count == 1 else 9
+    maximum = 8 * chunk_count
+    result_type = Vector(
+        "i32", minimum_static_elements=minimum, maximum_static_elements=maximum
+    )
+    source_op = vector.vector_dot8i4 if nibbles else vector.vector_dot4i
+    kind = f"{'s' if lhs_signed else 'u'}{bits}{'s' if rhs_signed else 'u'}{bits}"
     return DescriptorRule(
-        source_op=vector.vector_dot4i,
-        descriptor=_descriptor("amd.xdna.aie2p.dot4i.i8x64.configured"),
+        source_op=source_op,
+        descriptor=dot,
         guards=(
             Guard.enum_attr_equals("kind", kind),
-            Guard.value_type("lhs", input_type),
-            Guard.value_type("rhs", input_type),
-            Guard.value_type("acc", result_type),
             Guard.value_type("result", result_type),
         ),
         emit=tuple(emits),
-        report_key=f"dot4i_{kind}_{chunk_count}x256",
+        report_key=f"{'dot8i4' if nibbles else 'dot4i'}_{kind}_{chunk_count}x256",
     )
 
 
 AIE2P_PACKED_DOT_RULES = tuple(
-    _dot4i_i8_rule(
-        kind,
-        input_type,
-        result_type,
-        chunk_count,
-        lhs_signed=lhs_signed,
-        rhs_signed=rhs_signed,
-    )
-    for kind, lhs_signed, rhs_signed in (
-        ("u8u8", False, False),
-        ("u8s8", False, True),
-        ("s8u8", True, False),
-        ("s8s8", True, True),
-    )
-    for input_type, result_type, chunk_count in (
-        (_I8_DOT4_LOW_VECTOR, _I32_DOT4_LOW_VECTOR, 1),
-        (_I8_DOT4_HIGH_VECTOR, _I32_DOT4_HIGH_VECTOR, 2),
-    )
+    _integer_dot_rule(bits=bits, lhs_signed=lhs, rhs_signed=rhs, chunk_count=count)
+    for bits in (8, 4)
+    for lhs in (False, True)
+    for rhs in (False, True)
+    for count in (1, 2)
 )

@@ -38,6 +38,7 @@ loom_check_test_suite(
         "function.loom-test",
         "integer_unary.loom-test",
         "operand_ties.loom-test",
+        "packed_dot_native_bytes.loom-test",
         "predicate_bitstream.loom-test",
         "reference_storage.loom-test",
         "root_native_bytes.loom-test",

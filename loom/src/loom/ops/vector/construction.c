@@ -6,6 +6,7 @@
 
 #include "loom/ops/vector/construction.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "loom/ir/float_facts.h"
@@ -15,6 +16,39 @@
 #include "loom/ops/vector/ops.h"
 #include "loom/util/fact_table.h"
 #include "loom/util/fact_vector_partition.h"
+
+static int loom_vector_compare_value_ids(const void* lhs, const void* rhs) {
+  const loom_value_id_t a = *(const loom_value_id_t*)lhs;
+  const loom_value_id_t b = *(const loom_value_id_t*)rhs;
+  return (a > b) - (a < b);
+}
+
+loom_value_id_t loom_vector_from_elements_splat_seed(
+    loom_value_slice_t elements, loom_value_id_t* scratch) {
+  loom_value_id_t seed = elements.values[0];
+  if (elements.count <= 2) {
+    return seed;
+  }
+
+  memcpy(scratch, elements.values, elements.count * sizeof(*scratch));
+  qsort(scratch, elements.count, sizeof(*scratch),
+        loom_vector_compare_value_ids);
+  iree_host_size_t best_count = 0;
+  for (iree_host_size_t i = 0; i < elements.count;) {
+    const iree_host_size_t start = i;
+    const loom_value_id_t value = scratch[i++];
+    while (i < elements.count && scratch[i] == value) {
+      ++i;
+    }
+    const iree_host_size_t count = i - start;
+    if (count > best_count ||
+        (count == best_count && value == elements.values[0])) {
+      best_count = count;
+      seed = value;
+    }
+  }
+  return seed;
+}
 
 iree_status_t loom_vector_replace_single_result_with_value(
     loom_op_t* op, loom_rewriter_t* rewriter, loom_value_id_t replacement) {
@@ -123,100 +157,89 @@ static iree_status_t loom_vector_canonicalize_extract_from_broadcast(
   return iree_ok_status();
 }
 
-static iree_status_t loom_vector_canonicalize_extract_from_elements(
-    loom_op_t* op, loom_rewriter_t* rewriter, loom_op_t* source_def_op,
-    loom_type_t source_type, loom_type_t result_type, bool* out_changed) {
-  *out_changed = false;
-  const loom_attribute_t static_indices =
-      loom_vector_extract_static_indices(op);
-  if (!loom_vector_static_indices_are_proven_in_bounds(source_type,
-                                                       static_indices)) {
-    return iree_ok_status();
-  }
-  const loom_value_slice_t elements =
-      loom_vector_from_elements_elements(source_def_op);
-  iree_host_size_t offset = 0;
-  iree_host_size_t count = elements.count;
-  // A static leading prefix selects a contiguous row-major operand range.
-  // In-bounds coordinates imply nonzero indexed extents; the verified
-  // constructor's operand count bounds every intermediate offset and count.
-  for (uint16_t axis = 0; axis < static_indices.count; ++axis) {
-    count /= (iree_host_size_t)loom_type_dim_static_size_at(source_type, axis);
-    offset += (iree_host_size_t)static_indices.i64_array[axis] * count;
-  }
-  if (loom_type_is_scalar(result_type)) {
-    IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_value(
-        op, rewriter, elements.values[offset]));
-  } else {
-    loom_builder_set_before(&rewriter->builder, op);
-    const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
-    loom_op_t* construction = NULL;
-    IREE_RETURN_IF_ERROR(loom_vector_from_elements_build(
-        &rewriter->builder, count ? elements.values + offset : NULL, count,
-        result_type, op->location, &construction));
-    IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_new_op(
-        op, rewriter, construction, checkpoint));
-  }
-  *out_changed = true;
-  return iree_ok_status();
+static bool loom_vector_is_dense_constructor(const loom_op_t* op) {
+  return loom_vector_from_elements_isa(op) || loom_vector_constanti_isa(op) ||
+         loom_vector_constantf_isa(op);
 }
 
-static iree_status_t loom_vector_canonicalize_extract_from_literal(
+// A leading extraction and a contiguous slice select a single row-major
+// interval in the original constructor. Project the operands directly so
+// the complete aggregate never needs a register of its own.
+static iree_status_t loom_vector_project_constructor(
     loom_op_t* op, loom_rewriter_t* rewriter, loom_op_t* source_def_op,
     loom_type_t source_type, loom_type_t result_type, bool* out_changed) {
-  *out_changed = false;
-  const loom_attribute_t static_indices =
-      loom_vector_extract_static_indices(op);
-  if (!loom_vector_static_indices_are_proven_in_bounds(source_type,
-                                                       static_indices)) {
+  const bool is_slice = loom_vector_slice_isa(op);
+  const loom_attribute_t indices = is_slice
+                                       ? loom_vector_slice_static_offsets(op)
+                                       : loom_vector_extract_static_indices(op);
+  if (!loom_type_is_all_static(source_type) ||
+      (is_slice && !loom_type_is_all_static(result_type))) {
     return iree_ok_status();
   }
-
   iree_host_size_t offset = 0;
-  iree_host_size_t count = 0;
-  if (loom_vector_constanti_isa(source_def_op)) {
-    count = loom_vector_constanti_values(source_def_op).count;
-  } else {
-    count = loom_vector_constantf_values(source_def_op).count;
-  }
-  for (uint16_t axis = 0; axis < static_indices.count; ++axis) {
-    count /= (iree_host_size_t)loom_type_dim_static_size_at(source_type, axis);
-    offset += (iree_host_size_t)static_indices.i64_array[axis] * count;
+  iree_host_size_t count = 1;
+  for (uint8_t axis = 0; axis < loom_type_rank(source_type); ++axis) {
+    const iree_host_size_t extent =
+        loom_type_dim_static_size_at(source_type, axis);
+    const bool indexed = axis < indices.count;
+    const iree_host_size_t selected =
+        is_slice ? loom_type_dim_static_size_at(result_type, axis)
+                 : (indexed ? 1 : extent);
+    // Folding reads the constructor immediately, even in guarded regions.
+    // Require a concrete in-bounds interval. After selecting multiple rows,
+    // a partial trailing dimension would leave holes in that interval.
+    const uint64_t origin = indexed ? indices.i64_array[axis] : 0;
+    if (origin > extent || selected > extent - origin ||
+        (count > 1 && selected != extent)) {
+      return iree_ok_status();
+    }
+    offset = offset * extent + origin;
+    count *= selected;
   }
 
   loom_builder_set_before(&rewriter->builder, op);
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
   if (loom_type_is_scalar(result_type)) {
-    loom_value_facts_t facts = loom_value_facts_unknown();
-    if (loom_vector_constanti_isa(source_def_op)) {
-      facts = loom_value_facts_exact_i64(
-          loom_vector_constanti_values(source_def_op).i64_array[offset]);
-    } else {
-      facts = loom_value_facts_exact_float(
-          loom_type_element_type(result_type),
-          loom_vector_constantf_values(source_def_op).values[offset]);
-    }
     loom_value_id_t replacement = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_rewriter_build_constant(
-        rewriter, facts, result_type, op->location, &replacement));
-    IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
-        rewriter, op, &replacement, 1, checkpoint));
+    if (loom_vector_from_elements_isa(source_def_op)) {
+      replacement =
+          loom_vector_from_elements_elements(source_def_op).values[offset];
+    } else {
+      const loom_value_facts_t facts =
+          loom_vector_constanti_isa(source_def_op)
+              ? loom_value_facts_exact_i64(
+                    loom_vector_constanti_values(source_def_op)
+                        .i64_array[offset])
+              : loom_value_facts_exact_float(
+                    loom_type_element_type(result_type),
+                    loom_vector_constantf_values(source_def_op).values[offset]);
+      IREE_RETURN_IF_ERROR(loom_rewriter_build_constant(
+          rewriter, facts, result_type, op->location, &replacement));
+      IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+          rewriter, op, &replacement, 1, checkpoint));
+    }
     IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_value(
         op, rewriter, replacement));
   } else {
     loom_op_t* replacement = NULL;
-    if (loom_vector_constanti_isa(source_def_op)) {
+    if (loom_vector_from_elements_isa(source_def_op)) {
+      const loom_value_slice_t elements =
+          loom_vector_from_elements_elements(source_def_op);
+      IREE_RETURN_IF_ERROR(loom_vector_from_elements_build(
+          &rewriter->builder, count ? elements.values + offset : NULL, count,
+          result_type, op->location, &replacement));
+    } else if (loom_vector_constanti_isa(source_def_op)) {
       const loom_attribute_t values =
           loom_vector_constanti_values(source_def_op);
       IREE_RETURN_IF_ERROR(loom_vector_constanti_build(
-          &rewriter->builder, values.i64_array + offset, count, result_type,
-          op->location, &replacement));
+          &rewriter->builder, count ? values.i64_array + offset : NULL, count,
+          result_type, op->location, &replacement));
     } else {
       const loom_f64_array_t values =
           loom_vector_constantf_values(source_def_op);
       IREE_RETURN_IF_ERROR(loom_vector_constantf_build(
-          &rewriter->builder, values.values + offset, count, result_type,
-          op->location, &replacement));
+          &rewriter->builder, count ? values.values + offset : NULL, count,
+          result_type, op->location, &replacement));
     }
     IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_new_op(
         op, rewriter, replacement, checkpoint));
@@ -394,6 +417,10 @@ static iree_status_t loom_vector_project_slice_structure(
   const loom_type_t result_type =
       loom_module_value_type(rewriter->module, loom_vector_slice_result(op));
   loom_op_t* source_def_op = loom_rewriter_value_defining_op(rewriter, source);
+  if (source_def_op && loom_vector_is_dense_constructor(source_def_op)) {
+    return loom_vector_project_constructor(
+        op, rewriter, source_def_op, source_type, result_type, out_changed);
+  }
   if (!source_def_op || !loom_vector_concat_isa(source_def_op)) {
     return iree_ok_status();
   }
@@ -1964,14 +1991,9 @@ iree_status_t loom_vector_project_structure(loom_op_t* op,
     return loom_vector_canonicalize_extract_from_splat(
         op, rewriter, producer, source_type, result_type, out_changed);
   }
-  if (loom_vector_from_elements_isa(producer)) {
-    return loom_vector_canonicalize_extract_from_elements(
-        op, rewriter, producer, source_type, result_type, out_changed);
-  }
-  if (loom_vector_constanti_isa(producer) ||
-      loom_vector_constantf_isa(producer)) {
-    return loom_vector_canonicalize_extract_from_literal(
-        op, rewriter, producer, source_type, result_type, out_changed);
+  if (loom_vector_is_dense_constructor(producer)) {
+    return loom_vector_project_constructor(op, rewriter, producer, source_type,
+                                           result_type, out_changed);
   }
   if (loom_vector_slice_isa(producer)) {
     return loom_vector_canonicalize_extract_from_slice(

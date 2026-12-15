@@ -26,6 +26,17 @@ iree_py_library(
     ],
 )
 
+iree_py_library(
+    name = "integer_dot",
+    srcs = ["integer_dot.py"],
+    deps = [
+        "//loom/py/loom:core",
+        "//loom/py/loom/dialect/vector",
+        "//loom/py/loom/target:low_descriptors",
+        "//loom/py/loom/target/contracts",
+    ],
+)
+
 iree_py_test(
     name = "float_narrowing_test",
     srcs = [

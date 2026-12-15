@@ -15,13 +15,161 @@ low.func.def target<x86.avx2_features.core>(@target) abi(object_function) abi_la
 }
 
 // ====
-// RUN: pass source-to-low
 
+x86.target<avx2> @target {features = [avxvnni]}
+
+func.def target(@target) @dot4i_s8u8_32(%lhs: vector<4xi8>, %rhs: vector<4xi8>, %acc: vector<1xi32>) -> (vector<1xi32>) {
+  %dot = vector.dot4i<s8u8> %lhs, %rhs, %acc : vector<4xi8>, vector<4xi8>, vector<1xi32>
+  func.return %dot : vector<1xi32>
+}
+
+// ----
+low.func.def target<x86.avx2_features.core>(@target) abi(object_function) abi_layout({signature = (vector<4xi8>, vector<4xi8>, vector<1xi32>) -> (vector<1xi32>)}) @dot4i_s8u8_32(%lhs: reg<x86.xmm>, %rhs: reg<x86.xmm>, %acc: reg<x86.xmm>) -> (reg<x86.xmm>) asm {
+  %9 = copy %acc : reg<x86.xmm> -> reg<x86.xmm>
+  %dot = avx_vnni.vpdpbusd.xmm %9, %rhs, %lhs
+  return %dot
+}
+
+// ====
+
+x86.target<avx2> @target {features = [avxvnni]}
+
+func.def target(@target) @dot4i_u8u8_256(%lhs: vector<32xi8>, %rhs: vector<32xi8>, %acc: vector<8xi32>) -> (vector<8xi32>) {
+  %dot = vector.dot4i<u8u8> %lhs, %rhs, %acc : vector<32xi8>, vector<32xi8>, vector<8xi32>
+  func.return %dot : vector<8xi32>
+}
+
+// ----
+low.func.def target<x86.avx2_features.core>(@target) abi(object_function) abi_layout({signature = (vector<32xi8>, vector<32xi8>, vector<8xi32>) -> (vector<8xi32>)}) @dot4i_u8u8_256(%lhs: reg<x86.ymm>, %rhs: reg<x86.ymm>, %acc: reg<x86.ymm>) -> (reg<x86.ymm>) asm {
+  %9 = avx2.vmovdqu.rodata.ymm @__low_rodata_aa9771ff
+  %10 = vpxor.ymm %rhs, %9
+  %11 = copy %acc : reg<x86.ymm> -> reg<x86.ymm>
+  %12 = avx_vnni.vpdpbusd.ymm %11, %lhs, %10
+  %13 = vxorps.zero.ymm
+  %14 = avx_vnni.vpdpbusd.ymm %13, %lhs, %9
+  %dot = vpsubd.ymm %12, %14
+  return %dot
+}
+
+// ====
 
 x86.target<avx2> @target {features = [avxvnniint8]}
 
-func.def target(@target) @dot8i4_u4s4_rejected(%lhs: vector<8xi32>, %rhs: vector<8xi32>, %acc: vector<8xi32>) -> (vector<8xi32>) {
-  // ERROR@+1: TARGET/001 {op_name="vector.dot8i4"}
+func.def target(@target) @dot8i4_u4s4_256(%lhs: vector<8xi32>, %rhs: vector<8xi32>, %acc: vector<8xi32>) -> (vector<8xi32>) {
   %dot = vector.dot8i4<u4s4> %lhs, %rhs, %acc : vector<8xi32>
   func.return %dot : vector<8xi32>
+}
+
+// ----
+low.func.def target<x86.avx2_features.core>(@target) abi(object_function) abi_layout({signature = (vector<8xi32>, vector<8xi32>, vector<8xi32>) -> (vector<8xi32>)}) @dot8i4_u4s4_256(%lhs: reg<x86.ymm>, %rhs: reg<x86.ymm>, %acc: reg<x86.ymm>) -> (reg<x86.ymm>) asm {
+  %9 = vpsrld.ymm %lhs, 4
+  %10 = avx2.vmovdqu.rodata.ymm @__low_rodata_bc35c01f
+  %11 = vpand.ymm %lhs, %10
+  %12 = vpand.ymm %9, %10
+  %13 = vpslld.ymm %rhs, 4
+  %14 = avx2.vmovdqu.rodata.ymm @__low_rodata_d8684bff
+  %15 = vpand.ymm %13, %14
+  %16 = vpand.ymm %rhs, %14
+  %17 = vxorps.zero.ymm
+  %18 = avx_vnni_int8.vpdpbssd.ymm %17, %11, %15
+  %19 = avx_vnni_int8.vpdpbssd.ymm %18, %12, %16
+  %20 = vpsrad.ymm %19, 4
+  %dot = vpaddd.ymm %20, %acc
+  return %dot
+}
+
+// ====
+
+x86.target<avx2> @target
+
+func.def target(@target) @dot4i_s8u8_128(%lhs: vector<16xi8>, %rhs: vector<16xi8>, %acc: vector<4xi32>) -> (vector<4xi32>) {
+  %dot = vector.dot4i<s8u8> %lhs, %rhs, %acc : vector<16xi8>, vector<16xi8>, vector<4xi32>
+  func.return %dot : vector<4xi32>
+}
+
+// ----
+low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (vector<16xi8>, vector<16xi8>, vector<4xi32>) -> (vector<4xi32>)}) @dot4i_s8u8_128(%lhs: reg<x86.xmm>, %rhs: reg<x86.xmm>, %acc: reg<x86.xmm>) -> (reg<x86.xmm>) asm {
+  %9 = vpsllw.xmm %lhs, 8
+  %10 = vpsraw.xmm %9, 8
+  %11 = vpsllw.xmm %rhs, 8
+  %12 = vpsrlw.xmm %11, 8
+  %13 = vpmaddwd.xmm %10, %12
+  %14 = vpsraw.xmm %lhs, 8
+  %15 = vpsrlw.xmm %rhs, 8
+  %16 = vpmaddwd.xmm %14, %15
+  %17 = vpaddd.xmm %13, %16
+  %dot = vpaddd.xmm %17, %acc
+  return %dot
+}
+
+// ====
+
+x86.target<avx2> @target
+
+func.def target(@target) @dot8i4_u4s4_256(%lhs: vector<8xi32>, %rhs: vector<8xi32>, %acc: vector<8xi32>) -> (vector<8xi32>) {
+  %dot = vector.dot8i4<u4s4> %lhs, %rhs, %acc : vector<8xi32>
+  func.return %dot : vector<8xi32>
+}
+
+// ----
+low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (vector<8xi32>, vector<8xi32>, vector<8xi32>) -> (vector<8xi32>)}) @dot8i4_u4s4_256(%lhs: reg<x86.ymm>, %rhs: reg<x86.ymm>, %acc: reg<x86.ymm>) -> (reg<x86.ymm>) asm {
+  %9 = vpsllw.ymm %lhs, 12
+  %10 = vpsrlw.ymm %9, 12
+  %11 = vpsllw.ymm %rhs, 12
+  %12 = vpsraw.ymm %11, 12
+  %13 = vpmaddwd.ymm %10, %12
+  %14 = vpsllw.ymm %lhs, 8
+  %15 = vpsrlw.ymm %14, 12
+  %16 = vpsllw.ymm %rhs, 8
+  %17 = vpsraw.ymm %16, 12
+  %18 = vpmaddwd.ymm %15, %17
+  %19 = vpsllw.ymm %lhs, 4
+  %20 = vpsrlw.ymm %19, 12
+  %21 = vpsllw.ymm %rhs, 4
+  %22 = vpsraw.ymm %21, 12
+  %23 = vpmaddwd.ymm %20, %22
+  %24 = vpsrlw.ymm %lhs, 12
+  %25 = vpsraw.ymm %rhs, 12
+  %26 = vpmaddwd.ymm %24, %25
+  %27 = vpaddd.ymm %13, %18
+  %28 = vpaddd.ymm %23, %26
+  %29 = vpaddd.ymm %27, %28
+  %dot = vpaddd.ymm %29, %acc
+  return %dot
+}
+
+// ====
+
+// The x86 packet policy has no 96-bit carrier. Preserve the two
+// matching input slices and the final word instead of widening the loads.
+x86.target<avx2> @target {features = [avxvnni]}
+
+func.def target(@target) @dot4i_three_groups(%buffer: buffer) {
+  %origin = index.constant 0 : offset
+  %inputs = buffer.view %buffer[%origin] : buffer -> view<24xi8>
+  %words = buffer.view %buffer[%origin] : buffer -> view<12xi32>
+  %lhs = vector.load %inputs[0] : view<24xi8> -> vector<12xi8>
+  %rhs = vector.load %inputs[12] : view<24xi8> -> vector<12xi8>
+  %acc = vector.load %words[6] : view<12xi32> -> vector<3xi32>
+  %dot = vector.dot4i<s8u8> %lhs, %rhs, %acc : vector<12xi8>, vector<12xi8>, vector<3xi32>
+  vector.store %dot, %words[9] : vector<3xi32>, view<12xi32>
+  func.return
+}
+
+// ----
+low.func.def target<x86.avx2_features.core>(@target) abi(object_function) @dot4i_three_groups(%buffer: reg<x86.gpr64>) asm {
+  %30 = vmovsd.load.xmm %buffer {disp32 = 0}
+  %31 = vmovss.load.xmm %buffer {disp32 = 8}
+  %32 = vmovsd.load.xmm %buffer {disp32 = 12}
+  %33 = vmovss.load.xmm %buffer {disp32 = 20}
+  %34 = vmovsd.load.xmm %buffer {disp32 = 24}
+  %35 = vpbroadcastd.load.xmm %buffer {disp32 = 32}
+  %36 = copy %34 : reg<x86.xmm> -> reg<x86.xmm>
+  %37 = avx_vnni.vpdpbusd.xmm %36, %32, %30
+  %38 = copy %35 : reg<x86.xmm> -> reg<x86.xmm>
+  %39 = avx_vnni.vpdpbusd.xmm %38, %33, %31
+  vmovsd.store.xmm %37, %buffer {disp32 = 36}
+  %40 = vpextrd.xmm %39, 0
+  mov.store.gpr32 %40, %buffer {disp32 = 44}
+  return
 }

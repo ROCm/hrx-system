@@ -471,3 +471,31 @@ low.func.def target<wasm.core.simd128>(@target) @reject_invalid_shuffle(%value: 
   %invalid = i8x16.shuffle %value, %value, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 32
   return
 }
+
+// ====
+
+// RUN: emit wasm-dis
+// REQUIRES: wasm-objdump
+
+wasm.target<simd128> @target
+
+low.func.def public target<wasm.core.simd128>(@target) abi(wasm_function) @halfword_dot(%lhs: reg<wasm.v128>, %rhs: reg<wasm.v128>) -> (reg<wasm.v128>) asm {
+  %sum = i32x4.dot_i16x8_s %lhs, %rhs
+  return %sum
+}
+
+// ----
+Disassembly of section CODE:
+
+<CODE>:
+        # 1 functions in section.
+
+<halfword_dot>:
+
+  local.get  0
+  local.get  1
+  i32x4.dot_i16x8_s
+  local.set  0
+  local.get  0
+  return
+  end
