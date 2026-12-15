@@ -6,38 +6,23 @@ Bytecode is untrusted at the public `loom_bytecode_read_*` boundary. Successful
 reads produce verified bounds and table relationships that downstream reader
 stages consume directly.
 
-## Diagnosed-error unwinding
+## Low register types
 
-The public reader distinguishes user-authored format errors from failures of
-the compiler process. Malformed bytecode emits a structured `BYTECODE`
-diagnostic and is reported through `loom_bytecode_read_result_t::error_count`;
-the public read returns OK after the diagnostic is accepted. Allocation,
-diagnostic-sink, and other infrastructure failures return their original
-non-OK status.
+A register type carries a descriptor-set ID, a 16-bit class ID in that set,
+a unit count, and an optional value type. The class ID directly indexes the
+target's register table. Each assignment is permanent. Retiring a class leaves
+its slot empty, and a feature subset can leave classes unavailable.
 
-Private reader functions use `IREE_STATUS_DEFERRED` to unwind after an error
-diagnostic has been emitted. This is a bytecode-local exception to the normal
-rule that `iree_status_t` is not a control-flow token:
+Indexing and signature comparisons use the numeric pair without loading a
+target. When materializing a module or selected symbols with a Low environment,
+the reader checks that each reached class is available. An unused provider can
+refer to classes the compiler does not support.
 
-- `loom_bytecode_reader_emit_error` increments the error count, emits the
-  structured diagnostic, and returns code-only `IREE_STATUS_DEFERRED` when the
-  sink accepts it.
-- The marker is created with `iree_status_from_code`; it has no allocation,
-  message, payload, or captured backtrace.
-- Private functions propagate it with ordinary status handling, including
-  `IREE_RETURN_IF_ERROR` and `IREE_RETURN_AND_END_ZONE_IF_ERROR`. Outputs from a
-  call returning non-OK are never consumed.
-- The metadata, retained-index, and shared module public boundaries are the
-  only places that consume the exact code-only marker, and only when an error
-  was counted by the bytecode decoder. IR semantic verification is a separate
-  caller-owned step after materialization. The boundaries publish the
-  diagnostic result, withhold invalid output objects, and return OK.
-- Every other non-OK status propagates unchanged. `IREE_STATUS_DEFERRED` is
-  reserved within the private bytecode-reader call graph, so a diagnostic sink
-  returning it is rejected as an invalid callback result.
+## Input diagnostics
 
-This contract keeps malformed-input diagnostics structured while preserving a
-single internal unwind channel. Internal parsing never polls the cumulative
-error count after a call; that count belongs to public result publication, not
-private control flow. A new public reader entry point includes the same terminal
-normalization so the private marker cannot escape the bytecode API.
+Private readers return a Boolean indicating whether decoding can continue.
+An input error increments `loom_bytecode_read_result_t::error_count` and
+emits a structured `BYTECODE` diagnostic if the caller supplied a sink.
+The public read returns OK and withholds the rejected output. Allocation,
+diagnostic-sink, and other infrastructure failures transfer their original
+status to the caller. Semantic IR verification follows materialization.

@@ -311,10 +311,9 @@ def test_compile_structural_register_emits() -> None:
     assert slice_emits[0].structural_offset == 1
     assert slice_emits[0].structural_unit_count == 1
     assert slice_emits[0].flags == LOWER_EMIT_FLAG_BIND_RESULTS_TO_REFS
-    assert slice_emits[0].result_register_class_id == next(
-        index
-        for index, register_class in enumerate(TEST_LOW_CORE_DESCRIPTOR_SET.reg_classes)
-        if register_class.name == "test.i32"
+    assert (
+        slice_emits[0].result_register_class_id
+        == TEST_LOW_CORE_DESCRIPTOR_SET.reg_class_ids["test.i32"]
     )
     temporary_type_ref = compiled.value_refs[slice_emits[1].result_ref_start]
     assert temporary_type_ref.kind is SourceValueKind.TEMPORARY

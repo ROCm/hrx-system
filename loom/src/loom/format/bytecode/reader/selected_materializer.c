@@ -89,6 +89,8 @@ static bool loom_bytecode_selected_module_materialize_prepared_into(
     iree_host_size_t selected_symbol_count,
     loom_bytecode_selected_symbol_resolver_t symbol_resolver,
     loom_module_t* output_module) {
+  materializer->decoder->low_repr_environment =
+      &materializer->low_repr_environment;
   loom_bytecode_selected_table_materializer_t tables;
   loom_bytecode_selected_table_materializer_initialize(
       materializer->decoder, materializer->bytecode, materializer->context,

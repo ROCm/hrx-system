@@ -47,8 +47,10 @@ from loom.target.low_descriptors import (
     OperandRole,
     RegClass,
     RegClassAlt,
+    RegClassFlag,
     Resource,
     ScheduleClass,
+    SpillSlotSpace,
 )
 
 from .encoding import Flag
@@ -364,6 +366,27 @@ def _zmm_result(field_name: str = "dst") -> Operand:
 
 def _zmm_operand(field_name: str) -> Operand:
     return Operand(field_name, OperandRole.OPERAND, _ZMM_ALT)
+
+
+# Every x86 feature view shares these register class IDs.
+_VECTOR_REGISTER_CLASSES = {
+    128: (9, _REG_XMM),
+    256: (10, _REG_YMM),
+    512: (11, _REG_ZMM),
+}
+
+
+def _vector_reg_class(vector_bit_width: int, allocatable_count: int) -> RegClass:
+    class_id, name = _VECTOR_REGISTER_CLASSES[vector_bit_width]
+    return RegClass(
+        name,
+        vector_bit_width,
+        SpillSlotSpace.STACK,
+        class_id=class_id,
+        flags=(RegClassFlag.PHYSICAL,),
+        allocatable_count=allocatable_count,
+        alias_set_id=1,
+    )
 
 
 def _vector_reg_alt(vector_bit_width: int) -> tuple[RegClassAlt, ...]:

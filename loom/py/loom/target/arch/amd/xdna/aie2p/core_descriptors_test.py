@@ -598,6 +598,16 @@ def test_cascade_matrix_preserves_native_operand_ownership() -> None:
                             assert operands[name] == operand
 
 
+def test_loop_counter_unification_preserves_serialized_fifo_classes() -> None:
+    # Compiled FIFO providers use these class IDs in signatures and results.
+    spec = AIE2P_CORE_DESCRIPTOR_SET
+    assert spec.reg_class_ids["aie2p.mpfs"] == 36
+    assert spec.reg_class_ids["aie2p.mr26_fifo_st"] == 38
+    assert spec.reg_class_ids["aie2p.mstfifo"] == 51
+    assert spec.reg_class_slots[31:33] == (None, None)
+    assert spec.reg_class_ids["aie2p.mlcm"] == 81
+
+
 def test_low_register_classes_retain_machine_candidate_order() -> None:
     machine_classes = {
         _low_register_class_name(row.name): row

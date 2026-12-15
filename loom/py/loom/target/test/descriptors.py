@@ -2803,31 +2803,37 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_I32,
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=0,
             flags=(RegClassFlag.VIRTUAL_ONLY,),
             full_register_part_mask=0x3,
         ),
-        RegClass(
-            _REG_I8, 8, SpillSlotSpace.PRIVATE, flags=(RegClassFlag.VIRTUAL_ONLY,)
-        ),
-        RegClass(
-            _REG_F32, 32, SpillSlotSpace.PRIVATE, flags=(RegClassFlag.VIRTUAL_ONLY,)
-        ),
-        RegClass(
-            _REG_I64, 64, SpillSlotSpace.PRIVATE, flags=(RegClassFlag.VIRTUAL_ONLY,)
-        ),
-        RegClass(
-            _REG_PTR, 64, SpillSlotSpace.PRIVATE, flags=(RegClassFlag.VIRTUAL_ONLY,)
+        *(
+            RegClass(
+                name,
+                width,
+                SpillSlotSpace.PRIVATE,
+                class_id=class_id,
+                flags=(RegClassFlag.VIRTUAL_ONLY,),
+            )
+            for class_id, name, width in (
+                (1, _REG_I8, 8),
+                (2, _REG_F32, 32),
+                (3, _REG_I64, 64),
+                (4, _REG_PTR, 64),
+            )
         ),
         RegClass(
             _REG_REF,
             128,
             SpillSlotSpace.PRIVATE,
+            class_id=5,
             flags=(RegClassFlag.VIRTUAL_ONLY, RegClassFlag.REFERENCE),
         ),
         RegClass(
             _REG_PHYS,
             512,
             SpillSlotSpace.STACK,
+            class_id=6,
             flags=(RegClassFlag.PHYSICAL,),
             allocatable_count=32,
             fixed_location_base=32,
@@ -2837,6 +2843,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_SPECIAL,
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=7,
             flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
             allocatable_count=1,
         ),
@@ -2844,6 +2851,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_ALIAS32,
             32,
             SpillSlotSpace.STACK,
+            class_id=8,
             flags=(RegClassFlag.PHYSICAL,),
             allocatable_count=1,
             alias_set_id=1,
@@ -2852,6 +2860,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_ALIAS64,
             64,
             SpillSlotSpace.STACK,
+            class_id=9,
             flags=(RegClassFlag.PHYSICAL,),
             allocatable_count=1,
             alias_set_id=1,
@@ -2860,6 +2869,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_ALIAS_STATE,
             32,
             SpillSlotSpace.STACK,
+            class_id=10,
             flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
             allocatable_count=1,
             alias_set_id=1,
@@ -2868,6 +2878,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_PRESSURE_ALIAS32,
             32,
             SpillSlotSpace.STACK,
+            class_id=11,
             flags=(RegClassFlag.PHYSICAL,),
             allocatable_count=8,
             alias_set_id=2,
@@ -2876,6 +2887,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_PRESSURE_ALIAS64,
             64,
             SpillSlotSpace.STACK,
+            class_id=12,
             flags=(RegClassFlag.PHYSICAL,),
             allocatable_count=8,
             alias_set_id=2,
@@ -2884,12 +2896,14 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_SCHEDULE_STATE,
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=13,
             flags=(RegClassFlag.VIRTUAL_ONLY,),
         ),
         RegClass(
             _REG_EXPLICIT32,
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=14,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.UNSPILLABLE,
@@ -2906,6 +2920,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_RECOLOR32,
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=15,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.UNSPILLABLE,
@@ -2917,6 +2932,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_RECOLOR_STATE,
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=16,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.UNSPILLABLE,
@@ -2928,6 +2944,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_SPILLABLE_EXPLICIT32,
             32,
             SpillSlotSpace.STACK,
+            class_id=17,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,
@@ -2943,6 +2960,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_FIXED_R0,
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=18,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.UNSPILLABLE,
@@ -2954,6 +2972,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_PACKED_NARROW,
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=19,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.UNSPILLABLE,
@@ -2965,6 +2984,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_PACKED_WIDE,
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=20,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.UNSPILLABLE,
@@ -2981,6 +3001,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_COINDEXED_PARTNER,
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=21,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.UNSPILLABLE,
@@ -2993,18 +3014,20 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
                 name,
                 32,
                 SpillSlotSpace.STACK,
+                class_id=class_id,
                 flags=(RegClassFlag.PHYSICAL, RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS),
                 physical_registers=registers,
             )
-            for name, registers in (
-                (_REG_SPILLABLE_PRIMARY, ("test.r0", "test.r1")),
-                (_REG_SPILLABLE_PARTNER, ("test.r2", "test.r3")),
+            for class_id, name, registers in (
+                (22, _REG_SPILLABLE_PRIMARY, ("test.r0", "test.r1")),
+                (23, _REG_SPILLABLE_PARTNER, ("test.r2", "test.r3")),
             )
         ),
         RegClass(
             _REG_ATOMIC_NARROW,
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=24,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.UNSPILLABLE,
@@ -3016,6 +3039,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_ALIAS_NARROW,
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=25,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.UNSPILLABLE,
@@ -3027,6 +3051,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_FIXED_R2,
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=26,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.UNSPILLABLE,
@@ -3039,6 +3064,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_EXPLICIT_RANGE32,
             32,
             SpillSlotSpace.STACK,
+            class_id=27,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,
@@ -3055,6 +3081,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             "test.fixed.pair",
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=28,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.UNSPILLABLE,
@@ -3067,6 +3094,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_SPILLABLE_FIXED_R0,
             32,
             SpillSlotSpace.STACK,
+            class_id=29,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,
@@ -3538,7 +3566,11 @@ TEST_LOW_ALT_DESCRIPTOR_SET = DescriptorSet(
     supports_native_scheduling=True,
     reg_classes=(
         RegClass(
-            _REG_I32, 32, SpillSlotSpace.PRIVATE, flags=(RegClassFlag.VIRTUAL_ONLY,)
+            _REG_I32,
+            32,
+            SpillSlotSpace.PRIVATE,
+            class_id=0,
+            flags=(RegClassFlag.VIRTUAL_ONLY,),
         ),
     ),
     resources=(

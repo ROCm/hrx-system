@@ -46,6 +46,14 @@ typedef const loom_low_repr_descriptor_set_t* (
     *loom_low_repr_lookup_descriptor_set_fn_t)(
     const loom_low_repr_environment_state_t* state, iree_string_view_t key);
 
+// Tests a serialized register class against its descriptor set. The reader
+// keeps |inout_set| across type records to reuse the environment-owned set.
+// On failure |out_set_key| names the set, or is empty if it is unavailable.
+typedef bool (*loom_low_repr_has_register_class_fn_t)(
+    const loom_low_repr_environment_state_t* state, uint64_t set_id,
+    uint16_t class_id, const loom_low_repr_descriptor_set_t** inout_set,
+    iree_string_view_t* out_set_key);
+
 // Resolves a stable descriptor key within |descriptor_set|. Returns false when
 // the key is not present. Successful results are complete canonical packet
 // values; there is no unresolved ordinal.
@@ -84,6 +92,8 @@ typedef struct loom_low_repr_environment_vtable_t {
   // its descriptor-scoped signature types even when it has no body.
   // Resolves the one representation contract active for a Low wrapper.
   loom_low_repr_lookup_descriptor_set_fn_t lookup_descriptor_set;
+  // Checks external numeric classes when materializing register types.
+  loom_low_repr_has_register_class_fn_t has_register_class;
   // Resolves stable packet keys while constructing canonical in-memory IR.
   loom_low_repr_resolve_descriptor_fn_t resolve_descriptor;
   // Recovers stable packet keys while printing or serializing canonical IR.

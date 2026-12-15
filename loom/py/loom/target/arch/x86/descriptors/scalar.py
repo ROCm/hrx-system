@@ -196,14 +196,14 @@ _REG_ECX = "x86.ecx"
 _REG_RCX = "x86.rcx"
 
 _FIXED_GPR_REGISTER_CLASSES = (
-    (_REG_EAX, 32, "rax"),
-    (_REG_RAX, 64, "rax"),
-    (_REG_EDX, 32, "rdx"),
-    (_REG_RDX, 64, "rdx"),
+    (_REG_EAX, 2, 32, "rax"),
+    (_REG_RAX, 3, 64, "rax"),
+    (_REG_EDX, 4, 32, "rdx"),
+    (_REG_RDX, 5, 64, "rdx"),
     # Count carriers preserve the source width while both classes occupy RCX.
     # The shift instruction reads CL; ordinary copies use ECX/RCX.
-    (_REG_ECX, 32, "rcx"),
-    (_REG_RCX, 64, "rcx"),
+    (_REG_ECX, 6, 32, "rcx"),
+    (_REG_RCX, 7, 64, "rcx"),
 )
 _GPR_PACKING_REGISTER_CLASSES = (
     _REG_GPR32,
@@ -1709,6 +1709,7 @@ X86_SCALAR_DESCRIPTOR_SET = DescriptorSet(
             _REG_GPR32,
             32,
             SpillSlotSpace.STACK,
+            class_id=0,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,
@@ -1720,6 +1721,7 @@ X86_SCALAR_DESCRIPTOR_SET = DescriptorSet(
             _REG_GPR64,
             64,
             SpillSlotSpace.STACK,
+            class_id=1,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,
@@ -1729,9 +1731,10 @@ X86_SCALAR_DESCRIPTOR_SET = DescriptorSet(
         ),
         *(
             RegClass(
-                register_class,
+                name,
                 bit_count,
                 SpillSlotSpace.STACK,
+                class_id=class_id,
                 flags=(
                     RegClassFlag.PHYSICAL,
                     RegClassFlag.UNSPILLABLE,
@@ -1739,12 +1742,13 @@ X86_SCALAR_DESCRIPTOR_SET = DescriptorSet(
                 ),
                 physical_registers=(register,),
             )
-            for register_class, bit_count, register in _FIXED_GPR_REGISTER_CLASSES
+            for name, class_id, bit_count, register in _FIXED_GPR_REGISTER_CLASSES
         ),
         RegClass(
             "x86.ref",
             128,
             SpillSlotSpace.PRIVATE,
+            class_id=8,
             flags=(RegClassFlag.REFERENCE,),
             spill_min_alignment=8,
         ),

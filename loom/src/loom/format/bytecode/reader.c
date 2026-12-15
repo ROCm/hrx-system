@@ -43,6 +43,8 @@ static iree_status_t loom_bytecode_read_module_impl(
   loom_bytecode_reader_module_view_t module_view = {0};
   loom_module_t* output_module = NULL;
   if (accepted) {
+    reader.decoder.low_repr_environment =
+        options ? &options->low_repr_environment : NULL;
     accepted = loom_bytecode_module_validate(
         &reader, &reader.modules[module_ordinal],
         LOOM_BYTECODE_MODULE_VALIDATION_PREPARE_MATERIALIZATION, &module_view);

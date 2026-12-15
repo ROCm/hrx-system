@@ -253,6 +253,22 @@ ERR_BYTECODE_017 = ErrorDef(
     ),
 )
 
+# ERR_BYTECODE_018: Unavailable register class.
+ERR_BYTECODE_018 = ErrorDef(
+    domain=ErrorDomain.BYTECODE,
+    code=18,
+    severity=Severity.ERROR,
+    summary="Unavailable register class.",
+    message="register class {class_id} in '{descriptor_set}' at offset "
+    "{offset} is unavailable. Rebuild the module from Loom source or use "
+    "a compiler that supports this class.",
+    params=(
+        ErrorParam("class_id", ParamKind.U64),
+        ErrorParam("descriptor_set", ParamKind.STRING),
+        ErrorParam("offset", ParamKind.U64),
+    ),
+)
+
 ALL_BYTECODE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_BYTECODE_001,
     ERR_BYTECODE_002,
@@ -271,4 +287,5 @@ ALL_BYTECODE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_BYTECODE_015,
     ERR_BYTECODE_016,
     ERR_BYTECODE_017,
+    ERR_BYTECODE_018,
 )

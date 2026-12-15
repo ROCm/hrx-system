@@ -108,7 +108,7 @@ def _derive_register_class_aliases(
 
 
 def _derive_reg_class_pressure_set_ids(
-    register_classes: Sequence[RegClass],
+    register_classes: Sequence[RegClass | None],
     physical_register_views: Sequence[PhysicalRegisterView],
 ) -> list[int]:
     """Assigns shared pressure sets for equivalent allocation domains."""
@@ -120,7 +120,7 @@ def _derive_reg_class_pressure_set_ids(
     keys: list[Hashable | None] = []
     key_counts: dict[Hashable, int] = {}
     for register_class in register_classes:
-        if RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS not in register_class.flags:
+        if register_class is None or RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS not in register_class.flags:
             keys.append(None)
             continue
         key = (
@@ -133,15 +133,9 @@ def _derive_reg_class_pressure_set_ids(
         keys.append(key)
         key_counts[key] = key_counts.get(key, 0) + 1
 
-    next_pressure_set_id = (
-        max(
-            (register_class.alias_set_id for register_class in register_classes),
-            default=0,
-        )
-        + 1
-    )
+    pressure_set_ids = [row.alias_set_id if row is not None else 0 for row in register_classes]
+    next_pressure_set_id = max(pressure_set_ids, default=0) + 1
     pressure_set_ids_by_key: dict[Hashable, int] = {}
-    pressure_set_ids = [register_class.alias_set_id for register_class in register_classes]
     for register_class_index, key in enumerate(keys):
         if key is None or key_counts[key] == 1:
             continue
@@ -987,7 +981,11 @@ def compile_descriptor_set(
 ) -> CompiledDescriptorSet:
     if spec.generator_version == 0:
         raise ValueError(f"descriptor set '{spec.key}' has zero generator version")
-    reg_class_inputs = _dedupe_by_name(spec.reg_classes, lambda item: item.name)
+    # Complete storage accounts for every ID. Feature views may omit rows.
+    if len(spec.reg_class_slots) != len(spec.reg_classes) + len(spec.reserved_reg_class_ids):
+        missing = next(i for i, row in enumerate(spec.reg_class_slots) if row is None and i not in spec.reserved_reg_class_ids)
+        raise ValueError(f"descriptor set '{spec.key}' has unassigned register class ID {missing}")
+    reg_class_inputs = {row.name: row for row in spec.reg_classes}
     physical_register_inputs = _dedupe_by_name(spec.physical_registers, lambda item: item.name)
     validation.validate_register_classes(
         spec.key,
@@ -1093,10 +1091,6 @@ def compile_descriptor_set(
         if reg_class.full_register_part_mask < 0 or reg_class.full_register_part_mask > (2**32) - 1:
             raise ValueError(f"register class '{reg_class.name}' full register-part mask does not fit u32")
 
-    # Register classes are target vocabulary, not just descriptor closure:
-    # low function signatures and allocation diagnostics may reference classes
-    # that a tiny allowlisted descriptor slice does not happen to use.
-    used_reg_class_names: set[str] = set(reg_class_inputs)
     used_register_part_names: set[str] = set()
     used_resource_names = set(required_resource_names)
     used_schedule_names = set(required_schedule_class_names)
@@ -1193,7 +1187,6 @@ def compile_descriptor_set(
                     raise ValueError(f"descriptor '{descriptor.key}' operand '{operand.field_name}' has ambiguous register parts for register class '{reg_alt.reg_class}'")
                 if reg_alt.unit_alignment != 1 and RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS in reg_class_inputs[reg_alt.reg_class].flags:
                     raise ValueError(f"descriptor '{descriptor.key}' operand '{operand.field_name}' explicit physical alternative cannot require numeric register alignment")
-                used_reg_class_names.add(reg_alt.reg_class)
                 if reg_alt.register_part is None:
                     continue
                 if reg_alt.register_part not in register_part_inputs:
@@ -1209,7 +1202,6 @@ def compile_descriptor_set(
                         f"descriptor '{descriptor.key}' operand '{operand.field_name}' alternative for register class '{reg_alt.reg_class}' uses register part '{register_part.name}' for register class '{register_part.reg_class}'"
                     )
                 used_register_part_names.add(reg_alt.register_part)
-                used_reg_class_names.add(register_part.reg_class)
             if operand.read_event is not None:
                 used_timing_event_names.add(operand.read_event)
             if operand.write_event is not None:
@@ -1242,8 +1234,6 @@ def compile_descriptor_set(
         for hazard in schedule_class.hazards:
             if hazard.resource is not None:
                 used_resource_names.add(hazard.resource)
-        for pressure_delta in schedule_class.pressure_deltas:
-            used_reg_class_names.add(pressure_delta.reg_class)
 
     instruction_classes = [
         derive_instruction_classes(
@@ -1264,7 +1254,7 @@ def compile_descriptor_set(
         if register_part.mask & ~reg_class.full_register_part_mask:
             raise ValueError(f"register part '{part_name}' mask 0x{register_part.mask:x} exceeds full mask 0x{reg_class.full_register_part_mask:x} for register class '{reg_class.name}'")
 
-    reg_classes = [reg_class for reg_class in spec.reg_classes if reg_class.name in used_reg_class_names]
+    reg_classes = spec.reg_class_slots
     physical_registers = list(spec.physical_registers)
     register_parts = [part for part in spec.register_parts if part.name in used_register_part_names]
     resources = [resource for resource in spec.resources if resource.name in used_resource_names]
@@ -1276,13 +1266,12 @@ def compile_descriptor_set(
     timing_events = [timing_event for timing_event in spec.timing_events if timing_event.name in used_timing_event_names]
     enum_domains = [domain for domain in spec.enum_domains if domain.name in used_enum_domain_names]
 
-    validation.validate_u16_table_count(len(reg_classes), f"descriptor set '{spec.key}' register class")
     validation.validate_u16_table_count(
         len(physical_registers),
         f"descriptor set '{spec.key}' physical register",
     )
     validation.validate_u16_table_count(len(register_parts), f"descriptor set '{spec.key}' register part")
-    reg_class_ids = {reg_class.name: i for i, reg_class in enumerate(reg_classes)}
+    reg_class_ids = spec.reg_class_ids
     reg_class_pressure_set_ids = _derive_reg_class_pressure_set_ids(
         reg_classes,
         spec.physical_register_views,
@@ -1308,7 +1297,7 @@ def compile_descriptor_set(
         string_pool.intern("target_key", spec.target_key)
     if spec.feature_key is not None:
         string_pool.intern("feature_key", spec.feature_key)
-    for reg_class in reg_classes:
+    for reg_class in spec.reg_classes:
         string_pool.intern(f"reg_{reg_class.name}", reg_class.name)
     for physical_register in physical_registers:
         string_pool.intern(
@@ -1425,6 +1414,10 @@ def compile_descriptor_set(
     physical_register_allocation_ordinals: list[int] = []
     physical_register_packing_ranks: dict[str, dict[str, int]] = {}
     for reg_class in reg_classes:
+        if reg_class is None:
+            physical_register_candidate_starts.append(0)
+            physical_register_candidate_lookups.append(CompiledPhysicalRegisterCandidateLookup(0, 0, 0))
+            continue
         physical_register_candidate_starts.append(len(physical_register_candidate_ids))
         candidate_ids = [physical_register_ids[name] for name in reg_class.physical_registers]
         physical_register_candidate_ids.extend(candidate_ids)

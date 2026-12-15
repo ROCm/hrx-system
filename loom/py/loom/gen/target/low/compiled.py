@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from loom.gen.support.string_pool import CStringPool
@@ -200,7 +200,8 @@ class CompiledDescriptorSet:
     # Runtime projections paired positionally with `source_descriptors`.
     descriptors: list[Descriptor]
     instruction_classes: list[tuple[InstructionClass, ...]]
-    reg_classes: list[RegClass]
+    # Class ID is the storage index, including reserved slots.
+    reg_classes: tuple[RegClass | None, ...]
     # Shared pressure sets derived from linear aliases and explicit domains.
     reg_class_pressure_set_ids: list[int]
     physical_registers: list[PhysicalRegister]
@@ -236,7 +237,7 @@ class CompiledDescriptorSet:
     timing_events: list[TimingEvent]
     event_separations: list[EventSeparation]
     enum_domains: list[EnumDomain]
-    reg_class_ids: dict[str, int]
+    reg_class_ids: Mapping[str, int]
     register_part_ids: dict[str, int]
     resource_ids: dict[str, int]
     schedule_class_ids: dict[str, int]

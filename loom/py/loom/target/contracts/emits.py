@@ -172,8 +172,9 @@ class EmitRegisterSlice:
             ),
             source_ops=source_ops,
         )
-        if self.result_register_class is not None and all(
-            row.name != self.result_register_class for row in descriptor_set.reg_classes
+        if (
+            self.result_register_class is not None
+            and self.result_register_class not in descriptor_set.reg_class_ids
         ):
             raise ValueError(
                 f"{source_op.name}: register slice result register class "

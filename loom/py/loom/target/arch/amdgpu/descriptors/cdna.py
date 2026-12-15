@@ -48,66 +48,34 @@ def _with_matrix_timings(
     )
 
 
-_AMDGPU_CDNA4_CORE_DESCRIPTOR_SET_BASE = _amdgpu_core_descriptor_set(
-    key="amdgpu.cdna4.core",
-    reg_classes=(
-        RegClass(
-            _REG_SGPR,
-            32,
-            SpillSlotSpace.SCRATCH,
-            flags=(RegClassFlag.PHYSICAL,),
-            allocatable_count=106,
-            full_register_part_mask=_REG_PART_SGPR_FULL32_MASK,
-        ),
-        RegClass(
-            _REG_VGPR,
-            32,
-            SpillSlotSpace.SCRATCH,
+def _cdna_register_classes(sgpr_count: int) -> tuple[RegClass, ...]:
+    return (
+        replace(_SGPR_CLASS, allocatable_count=sgpr_count),
+        replace(
+            _VGPR_CLASS,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.EVEN_ALIGNED_TUPLES,
                 RegClassFlag.EXCHANGE,
             ),
-            allocatable_count=256,
-            full_register_part_mask=_REG_PART_VGPR_FULL32_MASK,
         ),
-        RegClass(
-            _REG_SCC,
-            1,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
-        RegClass(
-            _REG_EXEC,
-            64,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
-        RegClass(
-            _REG_VCC,
-            64,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
+        *_COMMON_STATE_CLASSES,
         RegClass(
             _REG_AGPR,
             32,
             SpillSlotSpace.SCRATCH,
+            class_id=5,
             full_register_part_mask=_REG_PART_AGPR_FULL32_MASK,
             flags=(RegClassFlag.PHYSICAL, RegClassFlag.EVEN_ALIGNED_TUPLES),
             allocatable_count=256,
         ),
-        RegClass(
-            _REG_M0,
-            32,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
-    ),
+        _state_reg_class(6, _REG_M0, 32),
+    )
+
+
+_AMDGPU_CDNA4_CORE_DESCRIPTOR_SET_BASE = _amdgpu_core_descriptor_set(
+    key="amdgpu.cdna4.core",
+    reg_classes=_cdna_register_classes(106),
     register_parts=(*_AMDGPU_REGISTER_PARTS, *_AGPR_REGISTER_PARTS),
     enum_domains=(
         _AMDGPU_SOURCE_INLINE_F32_ENUM_DOMAIN,
@@ -181,64 +149,7 @@ _AMDGPU_CDNA4_CORE_DESCRIPTOR_SET_BASE = _with_matrix_timings(
 
 _AMDGPU_CDNA3_CORE_DESCRIPTOR_SET_BASE = _amdgpu_core_descriptor_set(
     key="amdgpu.cdna3.core",
-    reg_classes=(
-        RegClass(
-            _REG_SGPR,
-            32,
-            SpillSlotSpace.SCRATCH,
-            flags=(RegClassFlag.PHYSICAL,),
-            allocatable_count=102,
-            full_register_part_mask=_REG_PART_SGPR_FULL32_MASK,
-        ),
-        RegClass(
-            _REG_VGPR,
-            32,
-            SpillSlotSpace.SCRATCH,
-            flags=(
-                RegClassFlag.PHYSICAL,
-                RegClassFlag.EVEN_ALIGNED_TUPLES,
-                RegClassFlag.EXCHANGE,
-            ),
-            allocatable_count=256,
-            full_register_part_mask=_REG_PART_VGPR_FULL32_MASK,
-        ),
-        RegClass(
-            _REG_SCC,
-            1,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
-        RegClass(
-            _REG_EXEC,
-            64,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
-        RegClass(
-            _REG_VCC,
-            64,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
-        RegClass(
-            _REG_AGPR,
-            32,
-            SpillSlotSpace.SCRATCH,
-            full_register_part_mask=_REG_PART_AGPR_FULL32_MASK,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.EVEN_ALIGNED_TUPLES),
-            allocatable_count=256,
-        ),
-        RegClass(
-            _REG_M0,
-            32,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
-    ),
+    reg_classes=_cdna_register_classes(102),
     register_parts=_AMDGPU_CDNA4_CORE_DESCRIPTOR_SET_BASE.register_parts,
     resources=_AMDGPU_CDNA4_CORE_DESCRIPTOR_SET_BASE.resources,
     schedule_classes=_AMDGPU_CDNA4_CORE_DESCRIPTOR_SET_BASE.schedule_classes,

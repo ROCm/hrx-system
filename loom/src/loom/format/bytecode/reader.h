@@ -26,7 +26,7 @@ typedef struct loom_bytecode_read_options_t {
   // Sink for structured malformed-bytecode diagnostics.
   loom_diagnostic_sink_t diagnostic_sink;
 
-  // Stable-key codec required when materializing Low function bodies.
+  // Resolves packet keys and checks registers in materialized Low IR.
   loom_low_repr_environment_t low_repr_environment;
 } loom_bytecode_read_options_t;
 

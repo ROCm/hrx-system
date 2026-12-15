@@ -232,7 +232,7 @@ def _compile_view_schedule_model(
             raise ValueError(f"descriptor set view '{view_spec.key}' schedule model '{model_spec.key}' must define the canonical family timing-event namespace")
         schedule_view_spec = replace(
             schedule_view_spec,
-            reg_classes=compiled.reg_classes,
+            reg_classes=compiled.spec.reg_classes,
         )
     disjoint_schedule_classes, minimum_issue_cycles_by_class = validation.validate_schedule_model(schedule_view_spec)
     schedule_inputs = {schedule_class.name: schedule_class for schedule_class in schedule_view_spec.schedule_classes}
@@ -567,20 +567,22 @@ def _view_register_classes(
     view_spec: DescriptorSet,
     schedule_model: CompiledScheduleModel,
 ) -> tuple[RegClass | None, ...]:
-    classes_by_name = {reg_class.name: reg_class for reg_class in view_spec.reg_classes}
-    if len(classes_by_name) != len(view_spec.reg_classes):
-        raise ValueError(f"descriptor set view '{view_spec.key}' has duplicate register classes")
+    if not set(view_spec.reserved_reg_class_ids).issubset(compiled.spec.reserved_reg_class_ids):
+        raise ValueError(f"descriptor set view '{view_spec.key}' reserves register class IDs not retired by storage")
+    classes_by_name = view_spec.reg_class_ids
     validation.validate_register_classes(
         view_spec.key,
         view_spec.reg_classes,
         compiled.physical_registers,
         tuple(view for view in compiled.spec.physical_register_views if view.reg_class in classes_by_name),
-        alias_set_count=max((reg_class.alias_set_id for reg_class in compiled.reg_classes), default=0),
+        alias_set_count=max((reg_class.alias_set_id for reg_class in compiled.spec.reg_classes), default=0),
     )
     for reg_class in view_spec.reg_classes:
         storage_id = compiled.reg_class_ids.get(reg_class.name)
         if storage_id is None:
             raise ValueError(f"descriptor set view '{view_spec.key}' register class '{reg_class.name}' is missing from storage")
+        if reg_class.class_id != storage_id:
+            raise ValueError(f"descriptor set view '{view_spec.key}' renumbers register class '{reg_class.name}' from {storage_id} to {reg_class.class_id}")
         storage_class = compiled.reg_classes[storage_id]
         if (
             replace(
@@ -605,7 +607,7 @@ def _view_register_classes(
         if missing_classes:
             raise ValueError(f"descriptor set view '{view_spec.key}' descriptor '{descriptor.key}' references absent register classes: {', '.join(sorted(missing_classes))}")
     validation.validate_physical_descriptor_set(view_spec)
-    return tuple(classes_by_name.get(reg_class.name) for reg_class in compiled.reg_classes)
+    return view_spec.reg_class_slots + (None,) * (len(compiled.reg_classes) - len(view_spec.reg_class_slots))
 
 
 def _descriptor_set_view_for_spec(

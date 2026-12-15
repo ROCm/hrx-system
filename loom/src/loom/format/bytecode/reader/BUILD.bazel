@@ -37,6 +37,7 @@ loom_cc_library(
         ":module_view",
         ":type_plan",
         "//loom/src/loom/error:error_defs",
+        "//loom/src/loom/format:low_repr",
         "//loom/src/loom/format/bytecode:format",
         "//loom/src/loom/ir",
         "//loom/src/loom/ir:symbol_map",

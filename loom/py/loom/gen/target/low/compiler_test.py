@@ -57,6 +57,40 @@ from loom.target.test.descriptors import (
 )
 
 
+def test_register_class_ids_survive_reordering_and_instruction_removal() -> None:
+    spec = TEST_LOW_CORE_DESCRIPTOR_SET
+    extra = replace(spec.reg_classes[0], name="test.extra", class_id=len(spec.reg_class_slots))
+    extended = replace(spec, reg_classes=(extra, *reversed(spec.reg_classes)), descriptors=(TEST_LOW_CONST_I32_DESCRIPTOR,))
+    compiled = compiler.compile_descriptor_set(extended)
+    assert compiled.reg_classes == (*spec.reg_class_slots, extra)
+    assert compiled.reg_class_ids == {**spec.reg_class_ids, extra.name: extra.class_id}
+
+
+def test_retired_register_class_keeps_its_slot_at_the_end_of_storage() -> None:
+    spec = TEST_LOW_CORE_DESCRIPTOR_SET
+    retired_id = len(spec.reg_class_slots)
+    retired = compiler.compile_descriptor_set(replace(spec, reserved_reg_class_ids=(retired_id,)))
+    assert retired.reg_classes == (*spec.reg_class_slots, None)
+    with pytest.raises(ValueError, match="already reserved"):
+        replace(retired.spec, reg_classes=(*spec.reg_classes, replace(spec.reg_classes[0], name="test.extra", class_id=retired_id)))
+
+
+@pytest.mark.parametrize(
+    ("class_id", "message"),
+    [
+        (-1, "invalid register class ID"),
+        (0xFFFF, "invalid register class ID"),
+        (0, "already assigned"),
+        (len(TEST_LOW_CORE_DESCRIPTOR_SET.reg_class_slots) + 1, "unassigned register class ID"),
+    ],
+)
+def test_register_class_assignments_are_checked_at_generation(class_id: int, message: str) -> None:
+    spec = TEST_LOW_CORE_DESCRIPTOR_SET
+    extra = replace(spec.reg_classes[0], name="test.extra", class_id=class_id)
+    with pytest.raises(ValueError, match=message):
+        compiler.compile_descriptor_set(replace(spec, reg_classes=(*spec.reg_classes, extra)))
+
+
 @pytest.mark.parametrize("descriptors", permutations((TEST_LOW_CONST_I32_DESCRIPTOR, TEST_LOW_ADD_I32_DESCRIPTOR, TEST_LOW_LOAD_V4I32_DESCRIPTOR)))
 def test_descriptor_lookup_orders_identities_without_reordering_storage(descriptors) -> None:
     compiled = compiler.compile_descriptor_set(replace(TEST_LOW_CORE_DESCRIPTOR_SET, descriptors=descriptors))
@@ -634,7 +668,8 @@ def test_physical_packing_order_is_independent_of_view_declaration_order() -> No
     assert compiled.physical_register_views == reversed_views.physical_register_views
     assert compiled.physical_register_view_lookups == reversed_views.physical_register_view_lookups
     assert compiled.physical_register_view_ordinals == reversed_views.physical_register_view_ordinals
-    for class_id, reg_class in enumerate(compiled.reg_classes):
+    for reg_class in compiled.spec.reg_classes:
+        class_id = reg_class.class_id
         start = compiled.physical_register_candidate_starts[class_id]
         count = len(reg_class.physical_registers)
         order = compiled.physical_register_allocation_ordinals[start : start + count]
@@ -911,4 +946,4 @@ def test_physical_view_lookup_preserves_exact_class_and_unit_relations() -> None
 )
 def test_register_spill_layout_rejects_invalid_machine_facts(options) -> None:
     with pytest.raises(ValueError, match="spill"):
-        RegClass("test.words", 32, SpillSlotSpace.STACK, **options)
+        RegClass("test.words", 32, SpillSlotSpace.STACK, class_id=0, **options)

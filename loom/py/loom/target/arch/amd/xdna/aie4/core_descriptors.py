@@ -89,47 +89,58 @@ _HALVES = {
 
 AIE4_ADDRESS_INDEX_BITS = _CLASSES["eDJ"].layout.register_size_bits
 
+
+@dataclass(frozen=True)
+class _RegisterBank:
+    # Permanent Low class number shared by text and bytecode.
+    class_id: int
+    # Width of one allocation unit in bits.
+    unit_bits: int
+    # Physical registers in allocation order.
+    candidates: tuple[str, ...]
+
+
 # Arithmetic and control fields name overlapping subsets of the R and S
 # files. Address and loop values can still use the full R bank.
 _SCALAR_BANKS = {
-    "r": (32, _candidates("eR")),
-    "rv8": (32, _candidates("mRv8")),
-    "rs8": (32, _candidates("mRS8a")),
-    "rcmp": (32, _candidates("mRS16m")),
-    "rmask32": (32, _candidates("mR16m")),
-    "rmask64": (32, _HALVES["rmask64"]),
-    "rsel": (32, _candidates("mR27_select")),
-    "rinsert": (32, _candidates("mR29_insert")),
-    "rdiv": (32, _candidates("mR31_divs")),
-    "racq": (32, _candidates("mR_acq")),
-    "rrel": (32, _candidates("mR_rel")),
-    "s": (32, _candidates("eS")),
-    "s2": (32, _candidates("mS2")),
+    "r": _RegisterBank(0, 32, _candidates("eR")),
+    "rv8": _RegisterBank(1, 32, _candidates("mRv8")),
+    "rs8": _RegisterBank(2, 32, _candidates("mRS8a")),
+    "rcmp": _RegisterBank(3, 32, _candidates("mRS16m")),
+    "rmask32": _RegisterBank(4, 32, _candidates("mR16m")),
+    "rmask64": _RegisterBank(5, 32, _HALVES["rmask64"]),
+    "rsel": _RegisterBank(6, 32, _candidates("mR27_select")),
+    "rinsert": _RegisterBank(7, 32, _candidates("mR29_insert")),
+    "rdiv": _RegisterBank(8, 32, _candidates("mR31_divs")),
+    "racq": _RegisterBank(9, 32, _candidates("mR_acq")),
+    "rrel": _RegisterBank(10, 32, _candidates("mR_rel")),
+    "s": _RegisterBank(11, 32, _candidates("eS")),
+    "s2": _RegisterBank(12, 32, _candidates("mS2")),
 }
 
 _CONTROL_REGISTERS = {
-    "rnd": "crRnd",
-    "ups": "crUPSMode",
-    "srs": "crSRSMode",
-    "sat": "crSat",
-    "fpconv": "crFPConvSat",
-    "vecsat": "crVecSat",
-    "intmode": "crIntMMode",
-    "unpack": "crUnpackSize",
+    "rnd": _RegisterBank(21, 32, ("crRnd",)),
+    "ups": _RegisterBank(22, 32, ("crUPSMode",)),
+    "srs": _RegisterBank(23, 32, ("crSRSMode",)),
+    "sat": _RegisterBank(24, 32, ("crSat",)),
+    "fpconv": _RegisterBank(25, 32, ("crFPConvSat",)),
+    "vecsat": _RegisterBank(26, 32, ("crVecSat",)),
+    "intmode": _RegisterBank(27, 32, ("crIntMMode",)),
+    "unpack": _RegisterBank(28, 32, ("crUnpackSize",)),
 }
 
 _BANKS = {
     **_SCALAR_BANKS,
-    "p": (32, _candidates("eP")),
-    "x": (512, _HALVES["x"]),
-    "x0": (512, _candidates("mX0")),
-    "cm": (1024, _HALVES["cm"]),
-    "za": (32768, ("za",)),
-    "zb": (32768, ("zb",)),
-    "dj": (AIE4_ADDRESS_INDEX_BITS, _candidates("eDJ")),
-    "i": (32, _candidates("eI")),
-    **{bank: (32, (name,)) for bank, name in _CONTROL_REGISTERS.items()},
-    "carry": (32, _candidates("mSRCarry")),
+    "p": _RegisterBank(13, 32, _candidates("eP")),
+    "x": _RegisterBank(14, 512, _HALVES["x"]),
+    "x0": _RegisterBank(15, 512, _candidates("mX0")),
+    "cm": _RegisterBank(16, 1024, _HALVES["cm"]),
+    "za": _RegisterBank(17, 32768, ("za",)),
+    "zb": _RegisterBank(18, 32768, ("zb",)),
+    "dj": _RegisterBank(19, AIE4_ADDRESS_INDEX_BITS, _candidates("eDJ")),
+    "i": _RegisterBank(20, 32, _candidates("eI")),
+    **_CONTROL_REGISTERS,
+    "carry": _RegisterBank(29, 32, _candidates("mSRCarry")),
 }
 
 # A state class names one physical register. R31 is also an ordinary
@@ -153,7 +164,7 @@ class Register:
     def candidates(self) -> tuple[str, ...]:
         if self.bank in _PAIRS:
             return tuple(_PAIRS[self.bank][1])
-        return _BANKS[self.bank][1]
+        return _BANKS[self.bank].candidates
 
 
 @dataclass(frozen=True)
@@ -213,7 +224,7 @@ _VECTOR_TRANSFERS = (
 )
 
 
-AIE4_X_BYTES = _BANKS["x"][0] // 8
+AIE4_X_BYTES = _BANKS["x"].unit_bits // 8
 AIE4_VECTOR_TRANSFER_BYTES = tuple(bits // 8 for bits, _, _ in _VECTOR_TRANSFERS)
 
 
@@ -1119,16 +1130,14 @@ def _descriptors():
                 ),
             )
         )
-    names = list(
-        dict.fromkeys(n for _, candidates in _BANKS.values() for n in candidates)
-    )
+    names = list(dict.fromkeys(n for bank in _BANKS.values() for n in bank.candidates))
     # Every native pair aliases its two disjoint storage registers.
     units = [u for n in names for u in _REGISTERS[n].atomic_units]
     if len(set(units)) != len(units):
         raise ValueError("overlapping AIE4 classes need shared allocation units")
     ids = {name: i for i, name in enumerate(names)}
     for bank in _EXPLICIT_BANKS:
-        _, candidates = _BANKS[bank]
+        candidates = _BANKS[bank].candidates
         first = ids[candidates[0]]
         if any(ids[n] != first + i for i, n in enumerate(candidates)):
             raise ValueError(f"{bank} must be contiguous in physical ID order")
@@ -1160,8 +1169,9 @@ def _descriptors():
         reg_classes=tuple(
             d.RegClass(
                 f"aie4.{bank}",
-                width,
+                layout.unit_bits,
                 d.SpillSlotSpace.PRIVATE,
+                class_id=layout.class_id,
                 flags=(
                     d.RegClassFlag.PHYSICAL,
                     d.RegClassFlag.UNSPILLABLE,
@@ -1175,11 +1185,13 @@ def _descriptors():
                     ),
                     *((d.RegClassFlag.EVEN_ALIGNED_TUPLES,) if bank in _HALVES else ()),
                 ),
-                target_bank_id=i + 1,
-                allocatable_count=0 if bank in _EXPLICIT_BANKS else len(candidates),
-                physical_registers=candidates if bank in _EXPLICIT_BANKS else (),
+                target_bank_id=layout.class_id + 1,
+                allocatable_count=0
+                if bank in _EXPLICIT_BANKS
+                else len(layout.candidates),
+                physical_registers=layout.candidates if bank in _EXPLICIT_BANKS else (),
             )
-            for i, (bank, (width, candidates)) in enumerate(_BANKS.items())
+            for bank, layout in _BANKS.items()
         ),
         resources=tuple(d.Resource(n, 1, d.ResourceKind.PIPELINE) for n in resources),
         schedule_classes=tuple(classes.values()),

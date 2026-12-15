@@ -151,6 +151,7 @@ def _explicit_physical_descriptor_set():
         physical_register_views=(PhysicalRegisterView("test.pair", "test.phys", ("test.r2", "test.r0")),),
         register_packing_resources=(),
         reg_classes=register_classes,
+        reserved_reg_class_ids=tuple(sorted(set(TEST_LOW_CORE_DESCRIPTOR_SET.reg_class_ids.values()) - {row.class_id for row in register_classes})),
         descriptors=(TEST_LOW_ADD_PHYS_DESCRIPTOR,),
     )
 
@@ -440,7 +441,7 @@ def test_allowlist_closes_over_referenced_descriptor_tables() -> None:
     )
 
     assert [descriptor.key for descriptor in compiled.descriptors] == ["test.add.i32"]
-    assert "test.i32" in {reg_class.name for reg_class in compiled.reg_classes}
+    assert "test.i32" in compiled.reg_class_ids
     assert [schedule.name for schedule in compiled.schedule_classes] == ["test.scalar.alu"]
     assert [resource.name for resource in compiled.resources] == ["test.scalar"]
     emitted_references = (
@@ -691,7 +692,7 @@ def test_compiler_emits_explicit_physical_register_candidates() -> None:
     compiled = compiler.compile_descriptor_set(descriptor_set)
     generated = generate_descriptor_set(descriptor_set)
 
-    physical_class_index = next(index for index, register_class in enumerate(compiled.reg_classes) if register_class.name == "test.phys")
+    physical_class_index = compiled.reg_class_ids["test.phys"]
     candidate_start = compiled.physical_register_candidate_starts[physical_class_index]
     candidate_count = len(compiled.reg_classes[physical_class_index].physical_registers)
     assert compiled.physical_register_candidate_ids[candidate_start : candidate_start + candidate_count] == [2, 0]

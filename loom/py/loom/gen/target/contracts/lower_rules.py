@@ -1372,8 +1372,8 @@ def _validate_c_table_shape(
         if row.flags & LOWER_EMIT_FLAG_RESULT_TYPE_PATTERN and row.result_ref_count != 0 and not row.flags & LOWER_EMIT_FLAG_BIND_RESULTS_TO_REFS:
             raise ValueError(f"{row_subject} result type-pattern requires an explicit result bind range")
         if row.kind == LowerEmitKind.REGISTER_SLICE_CLASS:
-            if row.result_register_class_id >= len(source_contract.descriptor_set.reg_classes):
-                raise ValueError(f"{row_subject} result register class id is outside the descriptor-set range: {row.result_register_class_id}")
+            if source_contract.descriptor_set.reg_class_by_id(row.result_register_class_id) is None:
+                raise ValueError(f"{row_subject} result register class ID {row.result_register_class_id} is unavailable in '{source_contract.descriptor_set.key}'")
         elif row.flags & LOWER_EMIT_FLAG_RESULT_TYPE_PATTERN:
             _require_table_range(
                 row.result_type_pattern_start,

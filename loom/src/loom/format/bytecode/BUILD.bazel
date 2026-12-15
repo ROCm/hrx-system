@@ -276,7 +276,9 @@ loom_cc_test(
     name = "reader_corpus_test",
     srcs = ["reader_corpus_test.cc"],
     deps = [
+        ":index",
         ":reader",
+        ":selected_reader",
         ":writer",
         "//loom/src/loom/codegen/low:repr",
         "//loom/src/loom/codegen/low:text_asm",

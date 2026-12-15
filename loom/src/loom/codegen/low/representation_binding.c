@@ -25,17 +25,15 @@ bool loom_low_register_type_resolver_try_resolve(
   }
   const uint16_t descriptor_register_class_id =
       loom_low_register_type_class_id(type);
-  if (descriptor_register_class_id == LOOM_LOW_REG_CLASS_NONE ||
-      descriptor_register_class_id >=
-          resolver->descriptor_set->reg_class_count ||
-      resolver->descriptor_set->reg_classes[descriptor_register_class_id]
-              .name_string_ref == LOOM_STRING_REF_NONE) {
+  const loom_low_reg_class_t* register_class =
+      loom_low_descriptor_set_register_class_at(resolver->descriptor_set,
+                                                descriptor_register_class_id);
+  if (!register_class) {
     return false;
   }
   *out_descriptor_register_class_id = descriptor_register_class_id;
   if (out_descriptor_register_class) {
-    *out_descriptor_register_class =
-        &resolver->descriptor_set->reg_classes[descriptor_register_class_id];
+    *out_descriptor_register_class = register_class;
   }
   return true;
 }

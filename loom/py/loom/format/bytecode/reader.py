@@ -174,9 +174,13 @@ def _register_name_for_payload(
         if stable_id_from_string(registration.key) != descriptor_set_stable_id:
             continue
         descriptor_set = registration.load()
-        if register_class_id >= len(descriptor_set.reg_classes):
-            return None
-        return descriptor_set.reg_classes[register_class_id].name
+        register_class = descriptor_set.reg_class_by_id(register_class_id)
+        if register_class is None:
+            raise BytecodeError(
+                f"register class {register_class_id} in '{descriptor_set.key}' "
+                "is unavailable"
+            )
+        return register_class.name
     return None
 
 

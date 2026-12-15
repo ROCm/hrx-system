@@ -52,9 +52,9 @@ class _AmdgpuOccupancyModelRow:
 class _AmdgpuOccupancyDescriptorSchema:
     # Canonical descriptor-set ordinal used by generated runtime tables.
     ordinal: int
-    # Register classes in their descriptor-set ordinal order.
-    reg_classes: tuple[RegClass, ...]
-    # Register-class ordinals indexed by semantic register-class name.
+    # Indexed by permanent class ID, including any retired IDs.
+    reg_class_slots: tuple[RegClass | None, ...]
+    # Active class IDs indexed by name.
     reg_class_ids: Mapping[str, int]
     # Register-class definitions indexed by semantic register-class name.
     reg_classes_by_name: Mapping[str, RegClass]
@@ -181,8 +181,8 @@ def _descriptor_schemas_by_key(
             raise ValueError(f"AMDGPU descriptor set {descriptor_set.key} has no representable ordinal")
         descriptor_schemas_by_key[descriptor_set.key] = _AmdgpuOccupancyDescriptorSchema(
             ordinal=ordinal,
-            reg_classes=descriptor_set.reg_classes,
-            reg_class_ids={reg_class.name: index for index, reg_class in enumerate(descriptor_set.reg_classes)},
+            reg_class_slots=descriptor_set.reg_class_slots,
+            reg_class_ids=descriptor_set.reg_class_ids,
             reg_classes_by_name={reg_class.name: reg_class for reg_class in descriptor_set.reg_classes},
         )
     missing_descriptor_sets = sorted(descriptor_set_keys - descriptor_schemas_by_key.keys())
@@ -286,8 +286,6 @@ def _validate_models(
             raise ValueError(f"AMDGPU occupancy model for {descriptor_set_key} is missing base register classes: {missing}")
         descriptor_reg_classes = descriptor_schema.reg_class_ids
         descriptor_reg_class_rows = descriptor_schema.reg_classes_by_name
-        if len(descriptor_reg_class_rows) > 0xFFFF:
-            raise ValueError(f"AMDGPU descriptor set {descriptor_set_key} has too many register classes for pressure-resource indexes")
         pressure_cliff_count = 0
         for row in model.register_classes:
             if row.register_class not in descriptor_reg_classes:
@@ -325,7 +323,7 @@ def _validate_models(
                 raise ValueError(f"AMDGPU occupancy model for {descriptor_set_key} has too many register-class pressure cliffs")
         modeled_register_classes = set(register_classes)
         missing_spillable_classes = sorted(
-            reg_class.name for reg_class in descriptor_schema.reg_classes if RegClassFlag.UNSPILLABLE not in reg_class.flags and reg_class.name not in modeled_register_classes
+            reg_class.name for reg_class in descriptor_reg_class_rows.values() if RegClassFlag.UNSPILLABLE not in reg_class.flags and reg_class.name not in modeled_register_classes
         )
         if missing_spillable_classes:
             missing = ", ".join(missing_spillable_classes)
@@ -417,7 +415,8 @@ def _emit_source(
         model = model_row.model
         suffix = _model_c_suffix(model_row)
         descriptor_schema = descriptor_schemas_by_key[model_row.descriptor_set_key]
-        descriptor_reg_class_rows = descriptor_schema.reg_classes
+        descriptor_reg_class_rows = descriptor_schema.reg_classes_by_name.values()
+        class_count = len(descriptor_schema.reg_class_slots)
         descriptor_reg_classes = descriptor_schema.reg_class_ids
         register_class_indices = {row.register_class: index for index, row in enumerate(model.register_classes)}
         pressure_cliffs_by_register_class = {
@@ -437,7 +436,7 @@ def _emit_source(
         for descriptor_reg_class in descriptor_reg_class_rows:
             cliffs = pressure_cliffs_by_register_class.get(descriptor_reg_class.name, ())
             pressure_cliff_ranges[descriptor_reg_class.name] = (len(pressure_cliff_rows), len(cliffs))
-            pressure_cliff_rows.extend((descriptor_reg_classes[descriptor_reg_class.name], cliff_units, tier_before, tier_after) for cliff_units, tier_before, tier_after in cliffs)
+            pressure_cliff_rows.extend((descriptor_reg_class.class_id, cliff_units, tier_before, tier_after) for cliff_units, tier_before, tier_after in cliffs)
         if pressure_cliff_rows:
             lines.extend(
                 [
@@ -465,22 +464,22 @@ def _emit_source(
         lines.extend(
             [
                 "",
-                f"static const loom_target_residency_cliff_range_t kAmdgpu{suffix}PressureCliffRanges[] = {{",
+                f"static const loom_target_residency_cliff_range_t kAmdgpu{suffix}PressureCliffRanges[{class_count}] = {{",
             ]
         )
         for descriptor_reg_class in descriptor_reg_class_rows:
             start, count = pressure_cliff_ranges.get(descriptor_reg_class.name, (0, 0))
-            descriptor_reg_class_id = descriptor_reg_classes[descriptor_reg_class.name]
+            descriptor_reg_class_id = descriptor_reg_class.class_id
             lines.append(f"  [{_u16_expr(descriptor_reg_class_id)}] = {{.start = {_u32_expr(start)}, .count = {_u32_expr(count)}}},")
         lines.append("};")
         lines.extend(
             [
                 "",
-                f"static const iree_string_view_t kAmdgpu{suffix}ResidencyDirectResourceNames[] = {{",
+                f"static const iree_string_view_t kAmdgpu{suffix}ResidencyDirectResourceNames[{class_count}] = {{",
             ]
         )
         for descriptor_reg_class in descriptor_reg_class_rows:
-            descriptor_reg_class_id = descriptor_reg_classes[descriptor_reg_class.name]
+            descriptor_reg_class_id = descriptor_reg_class.class_id
             lines.append(f'  [{_u16_expr(descriptor_reg_class_id)}] = IREE_SVL("{_c_string_literal(descriptor_reg_class.name)}"),')
         lines.append("};")
         lines.extend(
@@ -508,10 +507,10 @@ def _emit_source(
                 f"static const uint16_t kAmdgpu{suffix}RegisterClassIndexByDescriptorRegClassId[] = {{",
             ]
         )
-        for descriptor_reg_class in descriptor_reg_class_rows:
-            register_class_index = register_class_indices.get(descriptor_reg_class.name)
+        for class_id, descriptor_reg_class in enumerate(descriptor_schema.reg_class_slots):
+            register_class_index = register_class_indices.get(descriptor_reg_class.name) if descriptor_reg_class is not None else None
             index_expr = "UINT16_MAX" if register_class_index is None else _u16_expr(register_class_index)
-            lines.append(f"  [{_u16_expr(descriptor_reg_classes[descriptor_reg_class.name])}] = {index_expr},")
+            lines.append(f"  [{_u16_expr(class_id)}] = {index_expr},")
         lines.append("};")
 
         resource_member_rows: list[tuple[int, int, int]] = []
@@ -627,12 +626,12 @@ def _emit_source(
             lines.extend(
                 [
                     "",
-                    f"static const loom_target_residency_derived_member_range_t kAmdgpu{suffix}PressureResourceMemberRangesByRegClass[] = {{",
+                    f"static const loom_target_residency_derived_member_range_t kAmdgpu{suffix}PressureResourceMemberRangesByRegClass[{class_count}] = {{",
                 ]
             )
             for descriptor_reg_class in descriptor_reg_class_rows:
                 start, count = resource_member_ranges[descriptor_reg_class.name]
-                descriptor_reg_class_id = descriptor_reg_classes[descriptor_reg_class.name]
+                descriptor_reg_class_id = descriptor_reg_class.class_id
                 lines.append(f"  [{_u16_expr(descriptor_reg_class_id)}] = {{.start = {_u16_expr(start)}, .count = {_u16_expr(count)}}},")
             lines.append("};")
             resource_initializer = f"kAmdgpu{suffix}PressureResources"

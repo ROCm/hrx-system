@@ -1142,6 +1142,20 @@ def test_validate_c_table_shape_requires_type_pattern_bind_range() -> None:
     )
 
 
+def test_register_slice_uses_the_assigned_class_in_a_sparse_view() -> None:
+    base = TEST_LOW_CORE_DESCRIPTOR_SET
+    floating = tuple(row for row in base.reg_classes if row.name == "test.f32")
+    view = replace(base, reg_classes=floating, descriptors=(TEST_LOW_ADD_F32_DESCRIPTOR,))
+    contract = replace(_c_shape_contract(), descriptor_set=view)
+    emit = LowerEmit(kind=LowerEmitKind.REGISTER_SLICE_CLASS, result_register_class_id=base.reg_class_ids["test.f32"], structural_unit_count=1)
+    _validate_c_table_shape(_compiled_lower_rule_set(emits=(emit,)), contract, ())
+    missing = replace(emit, result_register_class_id=base.reg_class_ids["test.i32"])
+    _expect_value_error(
+        lambda: _validate_c_table_shape(_compiled_lower_rule_set(emits=(missing,)), contract, ()),
+        f"lower-rule set '{contract.name}' emit 0 result register class ID {missing.result_register_class_id} is unavailable in '{view.key}'",
+    )
+
+
 def test_emit_row_overlays_register_slice_payload() -> None:
     row = emit_row(
         LowerEmit(

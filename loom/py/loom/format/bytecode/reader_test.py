@@ -122,11 +122,7 @@ from loom.target.test.descriptors import TEST_LOW_CORE_DESCRIPTOR_SET
 _SYMBOL_FLAG_PREDICATES = 1 << 6
 
 _TEST_LOW_CORE_STABLE_ID = stable_id_from_string(TEST_LOW_CORE_DESCRIPTOR_SET.key)
-_TEST_PTR_REGISTER_CLASS_ID = next(
-    i
-    for i, register_class in enumerate(TEST_LOW_CORE_DESCRIPTOR_SET.reg_classes)
-    if register_class.name == "test.ptr"
-)
+_TEST_PTR_REGISTER_CLASS_ID = TEST_LOW_CORE_DESCRIPTOR_SET.reg_class_ids["test.ptr"]
 
 # ============================================================================
 # Helpers
@@ -1437,6 +1433,14 @@ class TestTypeRoundTrips:
     def test_register_type(self) -> None:
         t = _test_ptr_register_type(4)
         assert self._roundtrip_type(t) == t
+
+    def test_unavailable_register_class(self) -> None:
+        class_id = len(TEST_LOW_CORE_DESCRIPTOR_SET.reg_class_slots)
+        with pytest.raises(
+            BytecodeError,
+            match=rf"register class {class_id} in 'test\.low\.core' is unavailable",
+        ):
+            self._roundtrip_type(RegisterType(_TEST_LOW_CORE_STABLE_ID, class_id))
 
     def test_register_scalar_value_type(self) -> None:
         t = _test_ptr_register_type(value_type=I32)

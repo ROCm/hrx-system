@@ -813,10 +813,10 @@ def _materialize_descriptor_ref_tables(
             )
             for descriptor, trait_names in zip(descriptor_set.descriptors, descriptor_traits, strict=True)
         ]
-        agpr_reg_class_ids = [index for index, reg_class in enumerate(descriptor_set.reg_classes) if reg_class.name == "amdgpu.agpr"]
-        if len(agpr_reg_class_ids) > 1 or (agpr_reg_class_ids and agpr_reg_class_ids[0] >= 255):
-            raise ValueError(f"AMDGPU accumulator class must have a unique byte-sized ID: {descriptor_set.key}")
-        if descriptor_set.key in AMDGPU_MFMA_TIMINGS_BY_DESCRIPTOR_SET and not agpr_reg_class_ids:
+        agpr_reg_class_id = descriptor_set.reg_class_ids.get("amdgpu.agpr")
+        if agpr_reg_class_id is not None and agpr_reg_class_id >= 255:
+            raise ValueError(f"AMDGPU accumulator class must have a byte-sized ID: {descriptor_set.key}")
+        if descriptor_set.key in AMDGPU_MFMA_TIMINGS_BY_DESCRIPTOR_SET and agpr_reg_class_id is None:
             raise ValueError(f"MFMA descriptor set requires an accumulator register class: {descriptor_set.key}")
         descriptor_set_tables.append(
             _DescriptorSetRefTable(
@@ -826,8 +826,8 @@ def _materialize_descriptor_ref_tables(
                 descriptor_traits=descriptor_traits,
                 memory_properties=memory_properties,
                 immediate_slots=immediate_slots,
-                reg_class_traits=[_reg_class_trait_names(reg_class.name) for reg_class in descriptor_set.reg_classes],
-                agpr_reg_class_id=agpr_reg_class_ids[0] if agpr_reg_class_ids else 255,
+                reg_class_traits=[_reg_class_trait_names(row.name) if row is not None else () for row in descriptor_set.reg_class_slots],
+                agpr_reg_class_id=agpr_reg_class_id if agpr_reg_class_id is not None else 255,
             )
         )
     descriptor_set_tables.sort(key=lambda table: table.descriptor_set_ordinal)

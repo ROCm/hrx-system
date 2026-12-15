@@ -79,52 +79,10 @@ def _s_getreg_b32_cluster_workgroup_flat_id_overlay() -> AmdgpuDescriptorOverlay
 _AMDGPU_RDNA4_CORE_DESCRIPTOR_SET_BASE = _amdgpu_core_descriptor_set(
     key="amdgpu.rdna4.core",
     reg_classes=(
-        RegClass(
-            _REG_SGPR,
-            32,
-            SpillSlotSpace.SCRATCH,
-            flags=(RegClassFlag.PHYSICAL,),
-            allocatable_count=106,
-            fixed_location_base=108,
-            fixed_location_count=16,
-            full_register_part_mask=_REG_PART_SGPR_FULL32_MASK,
-        ),
-        RegClass(
-            _REG_VGPR,
-            32,
-            SpillSlotSpace.SCRATCH,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.EXCHANGE),
-            allocatable_count=256,
-            full_register_part_mask=_REG_PART_VGPR_FULL32_MASK,
-        ),
-        RegClass(
-            _REG_SCC,
-            1,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
-        RegClass(
-            _REG_EXEC,
-            64,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
-        RegClass(
-            _REG_VCC,
-            64,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
-        RegClass(
-            _REG_M0,
-            32,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
+        replace(_SGPR_CLASS, fixed_location_base=108, fixed_location_count=16),
+        _VGPR_CLASS,
+        *_COMMON_STATE_CLASSES,
+        _RDNA_M0_CLASS,
     ),
     register_parts=_AMDGPU_REGISTER_PARTS,
     resources=(
@@ -996,13 +954,7 @@ def _gfx125x_reg_classes() -> tuple[RegClass, ...]:
             else reg_class
             for reg_class in _AMDGPU_RDNA4_CORE_DESCRIPTOR_SET_BASE.reg_classes
         ),
-        RegClass(
-            _REG_MODE,
-            32,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
+        _state_reg_class(6, _REG_MODE, 32),
     )
 
 
