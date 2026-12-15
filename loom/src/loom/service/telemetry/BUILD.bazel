@@ -25,6 +25,19 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "heartbeat",
+    srcs = ["heartbeat.c"],
+    hdrs = ["heartbeat.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":record",
+        "//loom/src/loom/runtime/host:timer",
+        "//loom/src/loom/runtime/telemetry:stream",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
     name = "latency",
     srcs = ["latency.c"],
     hdrs = ["latency.h"],

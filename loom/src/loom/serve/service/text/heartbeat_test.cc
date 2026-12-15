@@ -8,7 +8,9 @@
 
 #include <atomic>
 #include <string>
+#include <utility>
 
+#include "iree/async/proactor.h"
 #include "iree/async/util/proactor_pool.h"
 #include "iree/base/threading/notification.h"
 #include "iree/testing/gtest.h"
@@ -17,6 +19,44 @@
 #include "loom/serve/telemetry/sample.h"
 
 namespace {
+
+// Drives only the timer's native dependency. The real arm callback submits
+// the deadline and the real owner consumes its completion on a later turn.
+struct TimerSubmissions : iree_async_proactor_t {
+  TimerSubmissions() {
+    static const iree_async_proactor_vtable_t operations = {.submit = Submit};
+    iree_async_proactor_initialize(&operations, IREE_SV("heartbeat"),
+                                   iree_allocator_system(), this);
+  }
+
+  static iree_status_t Submit(iree_async_proactor_t* proactor,
+                              iree_async_operation_list_t operations,
+                              iree_host_size_t* out_retry_batch_size) {
+    auto* self = static_cast<TimerSubmissions*>(proactor);
+    EXPECT_EQ(operations.count, 1u);
+    if (++self->attempts > self->capacity) {
+      return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+    }
+    EXPECT_EQ(self->pending, nullptr);
+    self->pending = operations.values[0];
+    return iree_ok_status();
+  }
+
+  void Complete(iree_async_operation_type_t type, iree_status_t status) {
+    auto* operation = std::exchange(pending, nullptr);
+    ASSERT_NE(operation, nullptr);
+    EXPECT_EQ(operation->type, type);
+    operation->completion_fn(operation->user_data, operation, status,
+                             IREE_ASYNC_COMPLETION_FLAG_NONE);
+  }
+
+  // Number of accepted submissions before the next operation is refused.
+  size_t capacity = 0;
+  // Includes rejected submissions so a rearm after failure is observable.
+  size_t attempts = 0;
+  // Owned operation until its callback, which can submit the next operation.
+  iree_async_operation_t* pending = nullptr;
+};
 
 class TextHeartbeatTest : public ::testing::Test {
  protected:
@@ -32,7 +72,7 @@ class TextHeartbeatTest : public ::testing::Test {
   }
 
   void TearDown() override {
-    IREE_EXPECT_OK(Stop());
+    Stop();
     loom_serve_text_heartbeat_deinitialize(&heartbeat_);
     loom_runtime_telemetry_stream_free(stream_);
     iree_async_proactor_pool_release(pool_);
@@ -82,16 +122,14 @@ class TextHeartbeatTest : public ::testing::Test {
     }
   }
 
-  iree_status_t Stop() {
-    iree_status_t status = iree_ok_status();
+  void Stop() {
     for (;;) {
       const auto token = iree_notification_prepare_wait(&notification_);
-      bool progress = false;
-      status = iree_status_join(status, loom_serve_text_heartbeat_advance(
-                                            &heartbeat_, true, &progress));
+      const bool progress =
+          loom_serve_text_heartbeat_advance(&heartbeat_, /*stopping=*/true);
       if (!loom_serve_text_heartbeat_is_pending(&heartbeat_)) {
         iree_notification_cancel_wait(&notification_);
-        return status;
+        return;
       }
       if (progress) {
         iree_notification_cancel_wait(&notification_);
@@ -102,6 +140,27 @@ class TextHeartbeatTest : public ::testing::Test {
     }
   }
 
+  void ConfigureSubmissions(size_t capacity) {
+    submissions_.capacity = capacity;
+    loom_serve_text_heartbeat_configure(&heartbeat_, &submissions_, stream_,
+                                        &counters_, iree_make_duration_ms(1));
+  }
+
+  void ExpectFailure(uint64_t cursor, size_t attempts,
+                     iree_status_code_t code) {
+    EXPECT_FALSE(loom_serve_text_heartbeat_is_pending(&heartbeat_));
+    EXPECT_FALSE(loom_serve_text_heartbeat_advance(&heartbeat_, false));
+    EXPECT_EQ(submissions_.attempts, attempts);
+    EXPECT_EQ(loom_runtime_telemetry_stream_head(stream_), cursor + 1);
+    const auto error = ReadRecords(&cursor);
+    EXPECT_NE(error.find("\"event\":\"error\""), std::string::npos);
+    EXPECT_NE(error.find("\"status\":" + std::to_string(code) + ","),
+              std::string::npos);
+    EXPECT_NE(error.find("service heartbeat stopped"), std::string::npos);
+  }
+
+  // Submission dependency for deterministic failure paths.
+  TimerSubmissions submissions_;
   // Production reporter with real intrusive proactor operations.
   loom_serve_text_heartbeat_t heartbeat_ = {};
   // Shared I/O pool, released only after reporter callback retirement.
@@ -117,6 +176,49 @@ class TextHeartbeatTest : public ::testing::Test {
   // Serialized model-owner counters borrowed by heartbeat publication.
   loom_service_telemetry_counters_t counters_ = {};
 };
+
+TEST_F(TextHeartbeatTest, RefusedArmNeverBorrowsOrReportsASnapshot) {
+  ConfigureSubmissions(0);
+  EXPECT_TRUE(loom_serve_text_heartbeat_advance(&heartbeat_, false));
+  EXPECT_EQ(wake_count_.load(), 0u);
+  ExpectFailure(0, 1, IREE_STATUS_RESOURCE_EXHAUSTED);
+}
+
+TEST_F(TextHeartbeatTest, RefusedDeadlineWakesOwnerAndStopsOnlyReporting) {
+  ConfigureSubmissions(1);
+  EXPECT_TRUE(loom_serve_text_heartbeat_advance(&heartbeat_, false));
+  const uint64_t cursor = loom_runtime_telemetry_stream_head(stream_);
+  submissions_.Complete(IREE_ASYNC_OPERATION_TYPE_NOP, iree_ok_status());
+  EXPECT_EQ(wake_count_.load(), 1u);
+  EXPECT_TRUE(loom_serve_text_heartbeat_is_pending(&heartbeat_));
+  EXPECT_TRUE(loom_serve_text_heartbeat_advance(&heartbeat_, false));
+  ExpectFailure(cursor, 2, IREE_STATUS_RESOURCE_EXHAUSTED);
+}
+
+TEST_F(TextHeartbeatTest, FailedDeadlineCompletionCannotTriggerAnotherTick) {
+  ConfigureSubmissions(2);
+  EXPECT_TRUE(loom_serve_text_heartbeat_advance(&heartbeat_, false));
+  const uint64_t cursor = loom_runtime_telemetry_stream_head(stream_);
+  submissions_.Complete(IREE_ASYNC_OPERATION_TYPE_NOP, iree_ok_status());
+  submissions_.Complete(
+      IREE_ASYNC_OPERATION_TYPE_TIMER,
+      iree_make_status(IREE_STATUS_DATA_LOSS, "deadline completion failed"));
+  EXPECT_TRUE(loom_serve_text_heartbeat_advance(&heartbeat_, false));
+  ExpectFailure(cursor, 2, IREE_STATUS_DATA_LOSS);
+}
+
+TEST_F(TextHeartbeatTest, RefusedStopHandoffStillOwesTheAcceptedDeadline) {
+  ConfigureSubmissions(2);
+  EXPECT_TRUE(loom_serve_text_heartbeat_advance(&heartbeat_, false));
+  const uint64_t cursor = loom_runtime_telemetry_stream_head(stream_);
+  submissions_.Complete(IREE_ASYNC_OPERATION_TYPE_NOP, iree_ok_status());
+  EXPECT_TRUE(loom_serve_text_heartbeat_advance(&heartbeat_, true));
+  EXPECT_TRUE(loom_serve_text_heartbeat_is_pending(&heartbeat_));
+  EXPECT_FALSE(loom_serve_text_heartbeat_advance(&heartbeat_, true));
+  submissions_.Complete(IREE_ASYNC_OPERATION_TYPE_TIMER, iree_ok_status());
+  EXPECT_TRUE(loom_serve_text_heartbeat_advance(&heartbeat_, true));
+  ExpectFailure(cursor, 3, IREE_STATUS_RESOURCE_EXHAUSTED);
+}
 
 TEST_F(TextHeartbeatTest, TimerReadinessPublishesCopiedCounters) {
   Configure(iree_make_duration_ms(1));
@@ -139,10 +241,7 @@ TEST_F(TextHeartbeatTest, TimerReadinessPublishesCopiedCounters) {
   heartbeat_.snapshot.parameter_memory = {200, 90, 30, 15, 50};
   heartbeat_.snapshot.pool_memory.workspace_committed_bytes = 1234;
   const uint32_t previous_count = wake_count_.load(std::memory_order_acquire);
-  bool progress = false;
-  IREE_ASSERT_OK(
-      loom_serve_text_heartbeat_advance(&heartbeat_, false, &progress));
-  EXPECT_TRUE(progress);
+  EXPECT_TRUE(loom_serve_text_heartbeat_advance(&heartbeat_, false));
   uint64_t cursor = 0;
   const std::string first = ReadRecords(&cursor);
   EXPECT_NE(first.find("\"prefill_tokens\":42"), std::string::npos);
@@ -176,9 +275,7 @@ TEST_F(TextHeartbeatTest, TimerReadinessPublishesCopiedCounters) {
   heartbeat_.snapshot.prefill_tokens = 49;
   counters_.input_tokens = 49;
   iree_slim_mutex_unlock(&heartbeat_.mutex);
-  IREE_ASSERT_OK(
-      loom_serve_text_heartbeat_advance(&heartbeat_, false, &progress));
-  EXPECT_TRUE(progress);
+  EXPECT_TRUE(loom_serve_text_heartbeat_advance(&heartbeat_, false));
   const std::string second = ReadRecords(&cursor);
   EXPECT_NE(second.find("\"prefill_tokens\":49"), std::string::npos);
   EXPECT_EQ(cursor, 14u);

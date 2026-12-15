@@ -34,18 +34,38 @@ void loom_service_telemetry_count_outcome(
   }
 }
 
+static void loom_service_telemetry_diagnostic_append(
+    loom_service_telemetry_diagnostic_t* diagnostic, iree_string_view_t text) {
+  const iree_host_size_t available =
+      sizeof(diagnostic->message) - diagnostic->length;
+  const iree_host_size_t length = iree_min(text.size, available);
+  if (length) {
+    memcpy(diagnostic->message + diagnostic->length, text.data, length);
+    diagnostic->length += length;
+  }
+  diagnostic->truncated |= length < text.size;
+}
+
+void loom_service_telemetry_diagnostic_capture_scoped(
+    iree_string_view_t operation, const iree_status_t status,
+    loom_service_telemetry_diagnostic_t* out_diagnostic) {
+  *out_diagnostic =
+      (loom_service_telemetry_diagnostic_t){.code = iree_status_code(status)};
+  const iree_string_view_t message = iree_status_message(status);
+  if (operation.size) {
+    loom_service_telemetry_diagnostic_append(out_diagnostic, operation);
+    if (message.size) {
+      loom_service_telemetry_diagnostic_append(out_diagnostic, IREE_SV(": "));
+    }
+  }
+  loom_service_telemetry_diagnostic_append(out_diagnostic, message);
+}
+
 void loom_service_telemetry_diagnostic_capture(
     const iree_status_t status,
     loom_service_telemetry_diagnostic_t* out_diagnostic) {
-  memset(out_diagnostic, 0, sizeof(*out_diagnostic));
-  out_diagnostic->code = iree_status_code(status);
-  const iree_string_view_t message = iree_status_message(status);
-  out_diagnostic->length =
-      iree_min(message.size, sizeof(out_diagnostic->message));
-  out_diagnostic->truncated = message.size > out_diagnostic->length;
-  if (out_diagnostic->length) {
-    memcpy(out_diagnostic->message, message.data, out_diagnostic->length);
-  }
+  loom_service_telemetry_diagnostic_capture_scoped(iree_string_view_empty(),
+                                                   status, out_diagnostic);
 }
 
 void loom_service_telemetry_counters_read_fields(

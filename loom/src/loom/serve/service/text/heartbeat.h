@@ -63,12 +63,11 @@ void loom_serve_text_heartbeat_configure(
 bool loom_serve_text_heartbeat_is_pending(
     loom_serve_text_heartbeat_t* heartbeat);
 
-// Consumes readiness, reports copied statistics and arms the next deadline.
-// Stopping is sticky and cancels the timer through the poll owner. Continue
-// advancing through pending work before clearing the observer or destroying
-// storage; no task worker or callback waits for another operation.
-iree_status_t loom_serve_text_heartbeat_advance(
-    loom_serve_text_heartbeat_t* heartbeat, bool stopping, bool* out_progress);
+// Returns whether reporting made progress. Stop and timer failure both end
+// periodic reporting. Advance through pending callbacks before clearing the
+// observer or destroying storage. Copied statistics remain available.
+bool loom_serve_text_heartbeat_advance(loom_serve_text_heartbeat_t* heartbeat,
+                                       bool stopping);
 
 // Publishes final copied statistics and releases synchronization. All accepted
 // work and callback outcomes have already been consumed; this never waits.

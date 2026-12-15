@@ -18,6 +18,7 @@
 #include "loom/service/execution_reconfiguration.h"
 #include "loom/service/image/telemetry.h"
 #include "loom/service/kind.h"
+#include "loom/service/telemetry/heartbeat.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/service/telemetry/tracing.h"
 
@@ -1158,15 +1159,9 @@ static iree_status_t loom_serve_image_advance(
     }
     *out_progress = true;
   }
-  bool timer_progress = false;
-  bool tick = false;
-  service->status = iree_status_join(
-      service->status,
-      loom_runtime_timer_advance(&service->timer,
-                                 service->stopping && !service->cohort.count,
-                                 true, &timer_progress, &tick));
-  *out_progress |= timer_progress;
-  if (tick) {
+  if (loom_service_telemetry_heartbeat_advance(
+          &service->timer, service->telemetry.stream,
+          service->stopping && !service->cohort.count, out_progress)) {
     loom_serve_image_heartbeat(service);
   }
   if (!service->stopping && !iree_status_is_ok(service->status)) {

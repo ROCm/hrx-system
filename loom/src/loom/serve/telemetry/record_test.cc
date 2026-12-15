@@ -41,17 +41,25 @@ TEST(TelemetryRecord, DiagnosticsOutliveTheirBorrowedStatus) {
       iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "%s", message.c_str());
   loom_service_telemetry_diagnostic_t diagnostic;
   loom_service_telemetry_diagnostic_capture(status, &diagnostic);
+  loom_service_telemetry_diagnostic_t scoped;
+  loom_service_telemetry_diagnostic_capture_scoped(IREE_SV("timer"), status,
+                                                   &scoped);
 #if (IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS)
   const auto original_message = iree_status_message(status);
   EXPECT_EQ(std::string(original_message.data, original_message.size), message);
 #endif
   iree_status_free(status);
   EXPECT_EQ(diagnostic.code, IREE_STATUS_INVALID_ARGUMENT);
+  EXPECT_EQ(scoped.code, IREE_STATUS_INVALID_ARGUMENT);
 #if (IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS)
   EXPECT_EQ(diagnostic.length, sizeof(diagnostic.message));
   EXPECT_EQ(diagnostic.truncated, 1u);
   EXPECT_EQ(std::string(diagnostic.message, diagnostic.length),
             message.substr(0, diagnostic.length));
+  EXPECT_EQ(scoped.length, sizeof(scoped.message));
+  EXPECT_EQ(scoped.truncated, 1u);
+  EXPECT_EQ(std::string(scoped.message, scoped.length),
+            ("timer: " + message).substr(0, scoped.length));
 #endif
   loom_service_telemetry_diagnostic_capture(iree_ok_status(), &diagnostic);
   EXPECT_EQ(diagnostic.code, 0u);

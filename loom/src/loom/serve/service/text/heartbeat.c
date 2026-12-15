@@ -10,6 +10,7 @@
 
 #include "loom/runtime/parameter/telemetry.h"
 #include "loom/runtime/storage/telemetry.h"
+#include "loom/service/telemetry/heartbeat.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/service/text/telemetry.h"
 
@@ -126,15 +127,14 @@ bool loom_serve_text_heartbeat_is_pending(
   return loom_runtime_timer_is_pending(&heartbeat->timer);
 }
 
-iree_status_t loom_serve_text_heartbeat_advance(
-    loom_serve_text_heartbeat_t* heartbeat, bool stopping, bool* out_progress) {
-  bool tick = false;
-  iree_status_t status = loom_runtime_timer_advance(&heartbeat->timer, stopping,
-                                                    true, out_progress, &tick);
-  if (tick) {
+bool loom_serve_text_heartbeat_advance(loom_serve_text_heartbeat_t* heartbeat,
+                                       bool stopping) {
+  bool progress = false;
+  if (loom_service_telemetry_heartbeat_advance(
+          &heartbeat->timer, heartbeat->stream, stopping, &progress)) {
     loom_serve_text_heartbeat_report(heartbeat);
   }
-  return status;
+  return progress;
 }
 
 void loom_serve_text_heartbeat_deinitialize(

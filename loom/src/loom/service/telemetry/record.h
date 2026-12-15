@@ -119,6 +119,13 @@ typedef struct loom_service_telemetry_batch_record_t {
   uint64_t requests;
 } loom_service_telemetry_batch_record_t;
 
+// Prefixes the primary message with the failed operation so a code-only
+// status still identifies which part of the service failed. The bounded copy
+// includes the prefix in truncation accounting and borrows both inputs.
+void loom_service_telemetry_diagnostic_capture_scoped(
+    iree_string_view_t operation, const iree_status_t status,
+    loom_service_telemetry_diagnostic_t* out_diagnostic);
+
 // Copies the primary message without allocating or consuming the status.
 void loom_service_telemetry_diagnostic_capture(
     const iree_status_t status,

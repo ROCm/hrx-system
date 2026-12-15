@@ -1459,16 +1459,14 @@ static iree_status_t loom_serve_text_advance(void* self,
       loom_service_execution_reconfiguration_advance(
           service->reconfiguration, /*quiescent=*/false,
           iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING));
-  iree_status_t status = loom_serve_text_heartbeat_advance(
-      &service->heartbeat,
-      iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING),
-      out_progress);
+  *out_progress =
+      loom_serve_text_heartbeat_advance(&service->heartbeat, service->stopping);
   loom_serve_text_warmup_t* warmup =
       loom_serve_text_model_warmup(service->model);
   const bool was_loading = loom_serve_text_warmup_is_pending(warmup);
   loom_serve_text_warmup_poll(warmup);
   *out_progress |= was_loading && !loom_serve_text_warmup_is_pending(warmup);
-  status = iree_status_join(status, loom_serve_text_warmup_status(warmup));
+  iree_status_t status = loom_serve_text_warmup_status(warmup);
   if (!iree_status_is_ok(status)) {
     // Retain the cause before STOPPING can retire delivery receipts.
     flags |= LOOM_RUNTIME_SERVICE_FLAG_STOPPING;
