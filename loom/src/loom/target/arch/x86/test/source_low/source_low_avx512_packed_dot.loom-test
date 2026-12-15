@@ -61,3 +61,105 @@ low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_
   %dot = avx10_2.vpdpbssd %9, %lhs, %rhs
   return %dot
 }
+
+// ====
+
+x86.target<avx512> @target {features = [avx512vnni]}
+
+func.def target(@target) @dot4i_s8s8_512(%lhs: vector<64xi8>, %rhs: vector<64xi8>, %acc: vector<16xi32>) -> (vector<16xi32>) {
+  %dot = vector.dot4i<s8s8> %lhs, %rhs, %acc : vector<64xi8>, vector<64xi8>, vector<16xi32>
+  func.return %dot : vector<16xi32>
+}
+
+// ----
+low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_layout({signature = (vector<64xi8>, vector<64xi8>, vector<16xi32>) -> (vector<16xi32>)}) @dot4i_s8s8_512(%lhs: reg<x86.zmm>, %rhs: reg<x86.zmm>, %acc: reg<x86.zmm>) -> (reg<x86.zmm>) asm {
+  %9 = avx512.vmovdqu64.rodata.zmm @__low_rodata_955a6f5f
+  %10 = vpxord %lhs, %9
+  %11 = copy %acc : reg<x86.zmm> -> reg<x86.zmm>
+  %12 = avx512_vnni.vpdpbusd %11, %10, %rhs
+  %13 = vxorps.zero
+  %14 = avx512_vnni.vpdpbusd %13, %9, %rhs
+  %dot = vpsubd %12, %14
+  return %dot
+}
+
+// ====
+
+x86.target<avx512> @target {features = [avx512vnni]}
+
+func.def target(@target) @dot8i4_s4s4_512(%lhs: vector<16xi32>, %rhs: vector<16xi32>, %acc: vector<16xi32>) -> (vector<16xi32>) {
+  %dot = vector.dot8i4<s4s4> %lhs, %rhs, %acc : vector<16xi32>
+  func.return %dot : vector<16xi32>
+}
+
+// ----
+low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_layout({signature = (vector<16xi32>, vector<16xi32>, vector<16xi32>) -> (vector<16xi32>)}) @dot8i4_s4s4_512(%lhs: reg<x86.zmm>, %rhs: reg<x86.zmm>, %acc: reg<x86.zmm>) -> (reg<x86.zmm>) asm {
+  %9 = avx512.vpslld.zmm %lhs, 4
+  %10 = avx512.vmovdqu64.rodata.zmm @__low_rodata_2594ff5f
+  %11 = vpandd %9, %10
+  %12 = vpandd %lhs, %10
+  %13 = avx512.vpslld.zmm %rhs, 4
+  %14 = vpandd %13, %10
+  %15 = vpandd %rhs, %10
+  %16 = vxorps.zero
+  %17 = avx512.vmovdqu64.rodata.zmm @__low_rodata_955a6f5f
+  %18 = vpxord %11, %17
+  %19 = vpxord %12, %17
+  %20 = copy %16 : reg<x86.zmm> -> reg<x86.zmm>
+  %21 = avx512_vnni.vpdpbusd %20, %18, %14
+  %22 = avx512_vnni.vpdpbusd %21, %19, %15
+  %23 = avx512_vnni.vpdpbusd %16, %17, %14
+  %24 = avx512_vnni.vpdpbusd %23, %17, %15
+  %25 = vpsubd %22, %24
+  %26 = avx512.vpsrad.zmm %25, 8
+  %dot = vpaddd %26, %acc
+  return %dot
+}
+
+// ====
+
+x86.target<avx512> @target {features = [avx512vnni]}
+
+func.def target(@target) @dot8i4_u4u4_512(%lhs: vector<16xi32>, %rhs: vector<16xi32>, %acc: vector<16xi32>) -> (vector<16xi32>) {
+  %dot = vector.dot8i4<u4u4> %lhs, %rhs, %acc : vector<16xi32>
+  func.return %dot : vector<16xi32>
+}
+
+// ----
+low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_layout({signature = (vector<16xi32>, vector<16xi32>, vector<16xi32>) -> (vector<16xi32>)}) @dot8i4_u4u4_512(%lhs: reg<x86.zmm>, %rhs: reg<x86.zmm>, %acc: reg<x86.zmm>) -> (reg<x86.zmm>) asm {
+  %9 = avx512.vpsrld.zmm %lhs, 4
+  %10 = avx512.vmovdqu64.rodata.zmm @__low_rodata_b7c7099f
+  %11 = vpandd %lhs, %10
+  %12 = vpandd %9, %10
+  %13 = avx512.vpsrld.zmm %rhs, 4
+  %14 = vpandd %rhs, %10
+  %15 = vpandd %13, %10
+  %16 = copy %acc : reg<x86.zmm> -> reg<x86.zmm>
+  %17 = avx512_vnni.vpdpbusd %16, %11, %14
+  %dot = avx512_vnni.vpdpbusd %17, %12, %15
+  return %dot
+}
+
+// ====
+
+x86.target<avx512> @target
+
+func.def target(@target) @dot4i_s8s8_512(%lhs: vector<64xi8>, %rhs: vector<64xi8>, %acc: vector<16xi32>) -> (vector<16xi32>) {
+  %dot = vector.dot4i<s8s8> %lhs, %rhs, %acc : vector<64xi8>, vector<64xi8>, vector<16xi32>
+  func.return %dot : vector<16xi32>
+}
+
+// ----
+low.func.def target<x86.avx512.core>(@target) abi(object_function) abi_layout({signature = (vector<64xi8>, vector<64xi8>, vector<16xi32>) -> (vector<16xi32>)}) @dot4i_s8s8_512(%lhs: reg<x86.zmm>, %rhs: reg<x86.zmm>, %acc: reg<x86.zmm>) -> (reg<x86.zmm>) asm {
+  %9 = avx512.vpsllw.zmm %lhs, 8
+  %10 = avx512.vpsraw.zmm %9, 8
+  %11 = avx512.vpsllw.zmm %rhs, 8
+  %12 = avx512.vpsraw.zmm %11, 8
+  %13 = vpmaddwd %10, %12
+  %14 = avx512.vpsraw.zmm %lhs, 8
+  %15 = avx512.vpsraw.zmm %rhs, 8
+  %16 = vpmaddwd %14, %15
+  %17 = vpaddd %13, %16
+  %dot = vpaddd %17, %acc
+  return %dot
+}

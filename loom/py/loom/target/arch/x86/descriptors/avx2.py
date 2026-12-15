@@ -993,6 +993,16 @@ _X86_AVX2_VECTOR_DESCRIPTORS = (
     *(
         _vector_binary_descriptor(
             vector_bit_width=vector_bit_width,
+            mnemonic="vpmaddwd",
+            semantic_tag=f"integer.dot.s16x{vector_bit_width // 16}",
+            schedule_class=_VECTOR_INTEGER_SCHEDULE_CLASSES[vector_bit_width],
+            instruction=native.VPMADDWD,
+        )
+        for vector_bit_width in AVX2_VECTOR_BIT_WIDTHS
+    ),
+    *(
+        _vector_binary_descriptor(
+            vector_bit_width=vector_bit_width,
             mnemonic="vpshufb",
             semantic_tag=f"bits.shuffle.bytes.v{vector_bit_width}",
             schedule_class=_VECTOR_INTEGER_SCHEDULE_CLASSES[vector_bit_width],

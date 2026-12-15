@@ -1605,6 +1605,11 @@ WASM_CORE_SIMD128_DESCRIPTOR_SET = DescriptorSet(
             _integer_simd_arithmetic_descriptor(instruction)
             for instruction in WASM_INTEGER_ARITHMETIC_INSTRUCTIONS
         ),
+        _integer_simd_arithmetic_descriptor(
+            WasmIntegerArithmeticInstruction(
+                "i32x4", 32, "dot_i16x8_s", "dot.signed.i16", 0xBA, 2
+            )
+        ),
         *(
             _integer_simd_extension_descriptor(instruction)
             for instruction in WASM_INTEGER_EXTENSION_INSTRUCTIONS

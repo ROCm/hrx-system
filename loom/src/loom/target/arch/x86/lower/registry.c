@@ -473,7 +473,7 @@ static iree_status_t loom_x86_map_packed_dot_type(
     loom_type_t* out_low_type) {
   loom_x86_register_class_t register_class = 0;
   if (loom_x86_static_vector_register_class_for_source_type(
-          source_type, /*minimum_vector_bit_width=*/128,
+          source_type, /*minimum_vector_bit_width=*/32,
           /*maximum_vector_bit_width=*/512, &register_class)) {
     return loom_x86_make_register_type(context, register_class, source_type,
                                        out_low_type);

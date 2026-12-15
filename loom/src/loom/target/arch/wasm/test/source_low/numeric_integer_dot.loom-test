@@ -1,0 +1,59 @@
+// RUN: emit source-low target=wasm:simd128 output=low
+
+func.def @dot4i_s8u8_128(%lhs: vector<16xi8>, %rhs: vector<16xi8>, %acc: vector<4xi32>) -> (vector<4xi32>) {
+  %dot = vector.dot4i<s8u8> %lhs, %rhs, %acc : vector<16xi8>, vector<16xi8>, vector<4xi32>
+  func.return %dot : vector<4xi32>
+}
+
+// ----
+low.func.def target<wasm.core.simd128> abi(wasm_function) @dot4i_s8u8_128(%lhs: reg<wasm.v128>, %rhs: reg<wasm.v128>, %acc: reg<wasm.v128>) -> (reg<wasm.v128>) asm {
+  %9 = i32.const 8
+  %10 = i16x8.shl %lhs, %9
+  %11 = i16x8.shr_s %10, %9
+  %12 = i16x8.shl %rhs, %9
+  %13 = i16x8.shr_u %12, %9
+  %14 = i32x4.dot_i16x8_s %11, %13
+  %15 = i16x8.shr_s %lhs, %9
+  %16 = i16x8.shr_u %rhs, %9
+  %17 = i32x4.dot_i16x8_s %15, %16
+  %18 = i32x4.add %14, %17
+  %dot = i32x4.add %18, %acc
+  return %dot
+}
+
+// ====
+
+func.def @dot8i4_u4s4_128(%lhs: vector<4xi32>, %rhs: vector<4xi32>, %acc: vector<4xi32>) -> (vector<4xi32>) {
+  %dot = vector.dot8i4<u4s4> %lhs, %rhs, %acc : vector<4xi32>
+  func.return %dot : vector<4xi32>
+}
+
+// ----
+low.func.def target<wasm.core.simd128> abi(wasm_function) @dot8i4_u4s4_128(%lhs: reg<wasm.v128>, %rhs: reg<wasm.v128>, %acc: reg<wasm.v128>) -> (reg<wasm.v128>) asm {
+  %9 = i32.const 12
+  %10 = i16x8.shl %lhs, %9
+  %11 = i16x8.shr_u %10, %9
+  %12 = i16x8.shl %rhs, %9
+  %13 = i16x8.shr_s %12, %9
+  %14 = i32x4.dot_i16x8_s %11, %13
+  %15 = i32.const 8
+  %16 = i16x8.shl %lhs, %15
+  %17 = i16x8.shr_u %16, %9
+  %18 = i16x8.shl %rhs, %15
+  %19 = i16x8.shr_s %18, %9
+  %20 = i32x4.dot_i16x8_s %17, %19
+  %21 = i32.const 4
+  %22 = i16x8.shl %lhs, %21
+  %23 = i16x8.shr_u %22, %9
+  %24 = i16x8.shl %rhs, %21
+  %25 = i16x8.shr_s %24, %9
+  %26 = i32x4.dot_i16x8_s %23, %25
+  %27 = i16x8.shr_u %lhs, %9
+  %28 = i16x8.shr_s %rhs, %9
+  %29 = i32x4.dot_i16x8_s %27, %28
+  %30 = i32x4.add %14, %20
+  %31 = i32x4.add %26, %29
+  %32 = i32x4.add %30, %31
+  %dot = i32x4.add %32, %acc
+  return %dot
+}

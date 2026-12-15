@@ -1,0 +1,36 @@
+// RUN: emit x86-native-bytes @halfword_dot_xmm
+x86.target<avx2> @target
+
+low.func.def target<x86.avx2.core>(@target) @halfword_dot_xmm(%lhs: reg<x86.xmm>, %rhs: reg<x86.xmm>) -> (reg<x86.xmm>) asm {
+  %sum = vpmaddwd.xmm %lhs, %rhs
+  return %sum
+}
+
+// ----
+code: c5 f9 f5 c1 c3
+
+// ====
+
+// RUN: emit x86-native-bytes @halfword_dot_ymm
+x86.target<avx2> @target
+
+low.func.def target<x86.avx2.core>(@target) @halfword_dot_ymm(%lhs: reg<x86.ymm>, %rhs: reg<x86.ymm>) -> (reg<x86.ymm>) asm {
+  %sum = vpmaddwd.ymm %lhs, %rhs
+  return %sum
+}
+
+// ----
+code: c5 fd f5 c1 c3
+
+// ====
+
+// RUN: emit x86-native-bytes @halfword_dot_zmm
+x86.target<avx512> @target
+
+low.func.def target<x86.avx512.core>(@target) @halfword_dot_zmm(%lhs: reg<x86.zmm>, %rhs: reg<x86.zmm>) -> (reg<x86.zmm>) asm {
+  %sum = vpmaddwd %lhs, %rhs
+  return %sum
+}
+
+// ----
+code: 62 f1 7d 48 f5 c1 c3

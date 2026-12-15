@@ -51,6 +51,7 @@ from loom.target.arch.wasm.scalar_integer_extension import (
 )
 from loom.target.arch.wasm.vector_integer_arithmetic import (
     integer_arithmetic_rules,
+    integer_dot_rules,
 )
 from loom.target.arch.wasm.vector_integer_extension import integer_extension_rules
 from loom.target.arch.wasm.vector_shifts import (
@@ -1888,6 +1889,7 @@ WASM_CORE_SIMD128_CONTRACT_FRAGMENT = ContractFragment(
         *_vector_float_extrema_recipe_rules(),
         *float_extension_rules(_descriptor, _value_type),
         *integer_arithmetic_rules(_descriptor, _value_type),
+        *integer_dot_rules(_descriptor),
         *integer_extension_rules(_descriptor, _value_type),
         _const_i32_rule(index.index_constant, _INDEX),
         _const_i32_rule(index.index_constant, _OFFSET),

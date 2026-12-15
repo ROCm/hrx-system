@@ -1763,6 +1763,14 @@ VPMULLQ = _instruction(
     _IMMEDIATES_0,
     _encoding(_EVEX, _MAP_2, 1, 1, 0x40, (128, 256, 512)),
 )
+VPMADDWD = _instruction(
+    "vpmaddwd",
+    _NDS,
+    _OPERANDS_16,
+    _IMMEDIATES_0,
+    _encoding(_EVEX, _MAP_1, 1, 0, 0xF5, (512,)),
+    _encoding(_VEX, _MAP_1, 1, 0, 0xF5, (128, 256)),
+)
 VPMULLW = _instruction(
     "vpmullw",
     _NDS,

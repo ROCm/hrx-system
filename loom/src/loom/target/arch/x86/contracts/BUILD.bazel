@@ -177,6 +177,7 @@ loom_target_contract_cc_libraries(
     name = "packed_dot",
     contract_deps = ["//loom/src/loom/target:contract"],
     lower_rule_deps = [
+        ":instruction_strings",
         "//loom/src/loom/codegen/low/lower",
         "//loom/src/loom/ops/vector",
     ],

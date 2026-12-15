@@ -916,6 +916,16 @@ X86_AVX512_CORE_DESCRIPTOR_SET = DescriptorSet(
             native.VPSHUFB,
             scalar=False,
         ),
+        _avx512_descriptor(
+            _vector_i32_binary_descriptor(
+                vector_bit_width=512,
+                key="x86.avx512.vpmaddwd.zmm",
+                mnemonic="vpmaddwd",
+                semantic_tag="integer.dot.s16x32",
+            ),
+            native.VPMADDWD,
+            scalar=False,
+        ),
         *(
             _avx512_descriptor(
                 Descriptor(
