@@ -153,3 +153,44 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @i64x2x3_varying_s
   %result = vshuffle %94, %95, %96
   return %result
 }
+
+// ====
+
+// One scalar count feeds each word. A count of 32 crosses the word
+// boundary, and 60 through 63 would alias negative SRS distances.
+func.def @shared_right(%values: vector<3xi64>, %amount: i64) -> (vector<3xi64>) {
+  %counts = vector.splat %amount : vector<3xi64>
+  %shifted = vector.shrui %values, %counts : vector<3xi64>
+  func.return %shifted : vector<3xi64>
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @shared_right(%values: reg<aie2p.vec256 x2>, %amount: reg<aie2p.er x2>) -> (reg<aie2p.vec256 x2>) asm {
+  %8 = slice %amount[0] : reg<aie2p.er x2> -> reg<aie2p.er>
+  %9 = mova.i32 4
+  %10 = mova.i32 5
+  %11 = vshuffle %values, %values, %9
+  %12 = vshuffle %values, %values, %10
+  %13 = mov.short 32
+  %14 = and %8, %13
+  %15 = copy %14 : reg<aie2p.er> -> reg<aie2p.mr27_select>
+  %16 = sel.nez %13, %8, %15
+  %17 = add.shift %16, 0
+  %18 = mov.shift 0
+  set.saturation 0
+  set.ups-mode 1
+  set.srs-mode 1
+  set.rounding 0
+  %19 = vups.2x.x-to-c.unsigned %11, %18
+  %20 = vsrs.2x.c-to-x.unsigned %19, %17
+  %21 = add.shift %8, -4
+  %22 = mov.shift 28
+  %23 = vups.2x.x-to-c.unsigned %12, %22
+  %24 = vsrs.2x.c-to-x.unsigned %23, %21
+  %25 = vups.2x.x-to-c.unsigned %12, %18
+  %26 = vsrs.2x.c-to-x.unsigned %25, %17
+  %27 = vbor %20, %24
+  %28 = mova.i32 16
+  %shifted = vshuffle %27, %26, %28
+  return %shifted
+}

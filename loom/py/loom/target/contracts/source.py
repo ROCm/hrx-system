@@ -26,6 +26,16 @@ class ValueRef:
     materializer: str | None = None
     element: int = 0
 
+    @property
+    def is_operand(self) -> bool:
+        """Whether this reference reads a source operand or its recorded origin."""
+        return self.kind in (
+            SourceValueKind.OPERAND,
+            SourceValueKind.EXACT_LANE_ORIGIN_OPERAND,
+            SourceValueKind.EXACT_UNIFORM_ELEMENT_ORIGIN_OPERAND,
+            SourceValueKind.UNIFORM_ELEMENT_ORIGIN_OPERAND,
+        )
+
     @classmethod
     def operand(
         cls,
@@ -170,12 +180,8 @@ class ValueRef:
         *,
         defined_temporaries: Iterable[str] = (),
     ) -> None:
-        if self.source_node and self.kind not in (
-            SourceValueKind.OPERAND,
-            SourceValueKind.RESULT,
-            SourceValueKind.EXACT_LANE_ORIGIN_OPERAND,
-            SourceValueKind.EXACT_UNIFORM_ELEMENT_ORIGIN_OPERAND,
-            SourceValueKind.UNIFORM_ELEMENT_ORIGIN_OPERAND,
+        if self.source_node and not (
+            self.is_operand or self.kind is SourceValueKind.RESULT
         ):
             raise ValueError(
                 f"{source_op.name}: {subject} source node requires an operand or result"
@@ -185,21 +191,11 @@ class ValueRef:
                 raise ValueError(
                     f"{source_op.name}: {subject} materializer must be non-empty"
                 )
-            if self.kind not in (
-                SourceValueKind.OPERAND,
-                SourceValueKind.EXACT_LANE_ORIGIN_OPERAND,
-                SourceValueKind.EXACT_UNIFORM_ELEMENT_ORIGIN_OPERAND,
-                SourceValueKind.UNIFORM_ELEMENT_ORIGIN_OPERAND,
-            ):
+            if not self.is_operand:
                 raise ValueError(
                     f"{source_op.name}: {subject} materializer requires an operand"
                 )
-        if self.kind in (
-            SourceValueKind.OPERAND,
-            SourceValueKind.EXACT_LANE_ORIGIN_OPERAND,
-            SourceValueKind.EXACT_UNIFORM_ELEMENT_ORIGIN_OPERAND,
-            SourceValueKind.UNIFORM_ELEMENT_ORIGIN_OPERAND,
-        ):
+        if self.is_operand:
             if not self.field:
                 raise ValueError(f"{source_op.name}: {subject} field must be non-empty")
             operand = _require_operand(source_op, self.field, subject)

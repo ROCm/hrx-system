@@ -995,12 +995,12 @@ def _validate_structural_source(
     *,
     allow_source_memory_root: bool = False,
 ) -> None:
-    allowed_kinds = (SourceValueKind.OPERAND, SourceValueKind.TEMPORARY)
+    allowed_kinds = (SourceValueKind.TEMPORARY,)
     allowed_sources = "an operand or temporary"
     if allow_source_memory_root:
         allowed_kinds = (*allowed_kinds, SourceValueKind.SOURCE_MEMORY_ROOT)
         allowed_sources += " or a selected source-memory root"
-    if source.kind not in allowed_kinds:
+    if not source.is_operand and source.kind not in allowed_kinds:
         raise ValueError(f"{source_op.name}: {subject} must bind {allowed_sources}")
     _validate_value_ref(
         source_op,
