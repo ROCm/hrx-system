@@ -14,7 +14,7 @@ from loom.target.arch.wasm.descriptors import (
     WASM_INTEGER_ARITHMETIC_INSTRUCTIONS,
     WasmIntegerArithmeticInstruction,
 )
-from loom.target.arch.wasm.packed_i32 import PackedI32Program
+from loom.target.arch.wasm.simd_program import SimdProgram
 from loom.target.contracts import (
     DescriptorEmitForm,
     DescriptorResultType,
@@ -276,7 +276,7 @@ def integer_dot_rules(
     dot = descriptor_lookup("wasm.i32x4.dot_i16x8_s")
 
     def build(bits: int, lhs_signed: bool, rhs_signed: bool) -> list[EmitDescriptorOp]:
-        program = PackedI32Program(descriptor_lookup)
+        program = SimdProgram(descriptor_lookup)
 
         def shift(name: str, op: str, value: ValueRef, amount: int) -> ValueRef:
             count = program.scalar_constant(f"shift_{amount}", amount)
