@@ -316,13 +316,14 @@ static iree_status_t loom_aie4_project_copy(
       return loom_xdna_worker_reject(pipeline->pass, copy->op, reason);
     }
   }
-  const uint64_t reach =
-      (uint64_t)(period - 1) * stride + record.span_byte_length;
-  if (address + reach > shim->address_maximum) {
+  const uint64_t advance = (uint64_t)(period - 1) * stride;
+  if (advance > shim->address_maximum ||
+      address + record.span_byte_length > shim->address_maximum - advance) {
     return loom_xdna_worker_reject(
         pipeline->pass, copy->op,
         IREE_SV("a complete period in the shim address domain"));
   }
+  const uint64_t reach = record.span_byte_length + advance;
   loom_aie4_binding_pattern_t* pattern = NULL;
   if (record.dimension_count > 1 || (period > 1 && stride > length)) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate(
@@ -589,20 +590,14 @@ static iree_status_t loom_aie4_select_stream(
     bool* out_valid) {
   *out_valid = false;
   if (!phase || worker->channel_repeat || phase->capture_count ||
-      phase->byte_stride < 0 || phase->byte_stride > UINT32_MAX) {
+      phase->byte_stride < 0 || phase->byte_stride > UINT32_MAX ||
+      (phase->byte_stride && phase->period > UINT32_MAX)) {
     return loom_xdna_worker_reject(
         pipeline->pass, worker->source->declaration,
         IREE_SV("one finite, independently repeated FIFO transfer with a "
                 "static binding progression"));
   }
   const loom_movement_request_t* copy = &phase->transfer->request;
-  const loom_xdna_tile_facts_t* tile = loom_xdna_array_tile_kind_facts(
-      pipeline->family, LOOM_XDNA_TILE_KIND_COMPUTE);
-  if (phase->transfers > loom_xdna_dma_queued_repetitions(&tile->dma)) {
-    return loom_xdna_worker_reject(
-        pipeline->pass, copy->op,
-        IREE_SV("a record count that fits in the core DMA task queue"));
-  }
   loom_aie4_channel_t* channel = &pipeline->channels[index];
   const loom_pipeline_transport_batch_t* batch =
       channel->reader ? channel->reader->transport.batches : NULL;
@@ -619,8 +614,9 @@ static iree_status_t loom_aie4_select_stream(
   loom_aie4_action_t transfer;
   IREE_RETURN_IF_ERROR(loom_aie4_project_copy(
       pipeline, module, source, worker, copy, phase->base_byte_offset,
-      (uint32_t)phase->period, (uint32_t)phase->byte_stride,
-      phase->record_byte_offset, channel->storage, 0, &transfer, out_valid));
+      phase->byte_stride ? (uint32_t)phase->period : 1u,
+      (uint32_t)phase->byte_stride, phase->record_byte_offset, channel->storage,
+      0, &transfer, out_valid));
   if (!*out_valid) {
     return iree_ok_status();
   }
@@ -860,7 +856,8 @@ static bool loom_aie4_join_stream_group(loom_aie4_pipeline_t* pipeline,
           inputs += worker != added;
         } else {
           ++outputs;
-          if (stream->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT) {
+          if (stream->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT &&
+              stream->phase->transfers <= UINT32_MAX) {
             const uint64_t bytes =
                 stream->phase->transfers * stream->transfer.length;
             if (bytes <= drain_bytes) {
@@ -1773,13 +1770,14 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
         loom_symbol_ref_null(), IREE_ARRAYSIZE(values), values, NULL,
         transfer->location);
   }
+  const loom_pipeline_transport_phase_t* phase = stream->phase;
   const uint64_t values[] = {transfer->ordinal,
                              transfer->binding_offset,
                              transfer->tile_offset,
                              transfer->length,
-                             stream->phase->transfers,
-                             stream->phase->period,
-                             (uint64_t)stream->phase->byte_stride,
+                             phase->transfers,
+                             phase->byte_stride ? phase->period : 1u,
+                             (uint64_t)phase->byte_stride,
                              stream->capacity,
                              stream->storage->stride,
                              stream->free_lock,

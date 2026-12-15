@@ -549,6 +549,14 @@ two full tasks and one task of six visits. They start at slots 0, 1,
 and 2, respectively. Queue all three before enabling the worker.
 One final drain covers the entire queue.
 
+For a longer stream, the compute BD can link back to itself.
+Set `Use_Next_BD` in bit 26 of word 5 and `Next_BD` in bits
+30:27 to the BD's own selector. Queue it once. Each visit still
+advances the slot iterator and exchanges one pair of credits. The
+other end of the circuit can transfer a whole period per execution.
+For example, a memory tile sending 4,099 packed words 34 times
+supplies 139,366 visits to the same three-slot ring.
+
 For a multi-slot ring, the compute BD's
 iteration step is the **literal stride in words** and its wrap is
 `capacity - 1`. Initialize the current iteration to zero. For strided
@@ -632,6 +640,16 @@ After core DONE, join each sender once and every receiver before
 disconnecting any shared part of the circuit. Returning
 a free output credit permits local slot reuse. Completion of the shim
 write is still required before the controller job can finish.
+
+A self-linked compute BD needs an explicit stop. Each worker consumes
+exactly the admitted input records and publishes exactly the admitted
+outputs. Wait for all workers to return and the finite peer of the
+ring to drain. A receiving core DMA can now be waiting for a word that
+will never arrive. A sending core DMA can be waiting for a ready
+credit that will never be published. Assert and clear bit 1, `Reset`,
+in that compute DMA channel's control register and wait for the
+channel to become idle. Its locks and descriptor can then be
+reinitialized. Leave the routes in place until every branch is idle.
 
 For finite tasks without completion tokens, the controller can poll each
 channel's status for `(status & 0x01f8003c) == 0`. This checks the queued

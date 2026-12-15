@@ -72,6 +72,7 @@ from loom.target.low_descriptors import (
 )
 
 _KEY = "amd.xdna.aie4.array"
+_WIDE_FIELDS = {"binding_offset": 57, "records": 64}
 _SCHEDULE = f"{_KEY}.schedule"
 _CONTROL = f"{_KEY}.control"
 
@@ -107,7 +108,7 @@ def _operation(
                 flags=(ImmediateFlag.DEFAULT_VALUE,)
                 if field == "storage_bytes" or field in _WORD_DIMENSIONS
                 else (),
-                unsigned_max=(1 << 57) - 1 if field == "binding_offset" else 2**32 - 1,
+                unsigned_max=(1 << _WIDE_FIELDS.get(field, 32)) - 1,
             )
             for field in fields + attributes
         ),

@@ -464,9 +464,9 @@ low.func.def public retain target<amd.xdna.aie4.array> abi(array_program) abi_la
   program.run @__pipeline_worker_1, 0, 4 {storage_bytes = 8192}
   fifo.replay 1, 0, 0, 8192 {records = 512, period = 256, binding_stride = 12288, capacity = 1, tile_stride = 8192, free_lock = 0, via_offset = 1048576, word_d0_wrap = 1024, word_d1_step = 1280}
   program.run @__pipeline_worker_7, 0, 5 {storage_bytes = 8256}
-  fifo.load 0, 0, 64, 8192 {records = 512, period = 512, binding_stride = 0, capacity = 1, tile_stride = 8192, free_lock = 0, word_d0_wrap = 1024, word_d1_step = 1280}
+  fifo.load 0, 0, 64, 8192 {records = 512, period = 1, binding_stride = 0, capacity = 1, tile_stride = 8192, free_lock = 0, word_d0_wrap = 1024, word_d1_step = 1280}
   program.run @__pipeline_worker_9, 0, 2 {storage_bytes = 16384}
-  fifo.replay 1, 0, 8192, 8192 {records = 512, period = 512, binding_stride = 0, capacity = 1, tile_stride = 8192, free_lock = 0, via_offset = 0, word_d0_wrap = 1024, word_d1_step = 1280}
+  fifo.replay 1, 0, 8192, 8192 {records = 512, period = 1, binding_stride = 0, capacity = 1, tile_stride = 8192, free_lock = 0, via_offset = 0, word_d0_wrap = 1024, word_d1_step = 1280}
   return
 }
 
