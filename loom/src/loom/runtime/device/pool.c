@@ -173,6 +173,11 @@ iree_status_t loom_runtime_pool_options_validate(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "a physical budget requires elastic backing");
   }
+  if (options->uncached && (options->elastic || options->memory_limit)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "uncached pools require fixed backing and no physical budget");
+  }
   if (!options->elastic && options->memory_prewarm_bytes) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "prewarming requires elastic backing");

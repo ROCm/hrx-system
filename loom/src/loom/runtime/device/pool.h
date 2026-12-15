@@ -72,6 +72,9 @@ typedef struct loom_runtime_pool_options_t {
   iree_hal_asan_pool_options_t asan;
   // Required backing domain for both ordinary and elastic physical sources.
   loom_runtime_pool_placement_t placement;
+  // Requires uncached memory for dispatch access, so system-scope releases
+  // publish without an L2 write-back. Needs fixed backing and no budget.
+  bool uncached;
 } loom_runtime_pool_options_t;
 
 // Checks backing policies that can be resolved before opening the device.
