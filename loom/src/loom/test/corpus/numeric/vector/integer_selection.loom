@@ -702,3 +702,37 @@ check.scenario @select_word_pair_values {
   }
   check.return
 }
+
+// A byte decides whether both words of a key are replaced. Independently,
+// the original 64-bit key decides whether the byte is kept. Repartitioning
+// either mask must preserve all 64 decisions in order.
+func.def @update_tagged_keys(%tags: buffer, %keys: buffer) {
+  %tag_storage, %key_storage = buffer.assume.noalias %tags, %keys : buffer, buffer
+  %origin = index.constant 0 : offset
+  %tag_view = buffer.view %tag_storage[%origin] : buffer -> view<64xi8>
+  %key_view = buffer.view %key_storage[%origin] : buffer -> view<64xi64>
+  %tag = vector.load %tag_view[0] : view<64xi8> -> vector<64xi8>
+  %key = vector.load %key_view[0] : view<64xi64> -> vector<64xi64>
+  %empty = vector.splati 0 : vector<64xi8>
+  %limit = vector.splati 4294967297 : vector<64xi64>
+  %replace = vector.cmpi slt, %tag, %empty : vector<64xi8> -> vector<64xi1>
+  %keep = vector.cmpi ult, %key, %limit : vector<64xi64> -> vector<64xi1>
+  %next_key = vector.select %replace, %limit, %key : vector<64xi64>
+  %next_tag = vector.select %keep, %tag, %empty : vector<64xi8>
+  vector.store %next_key, %key_view[0] : vector<64xi64>, view<64xi64>
+  vector.store %next_tag, %tag_view[0] : vector<64xi8>, view<64xi8>
+  func.return
+}
+
+check.scenario @update_tagged_keys_values {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %tags = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<64xi8>
+    %keys = check.generate.iota offset(4294967294) step(1) period(7) : tensor<64xi64>
+    check.compare<@update_tagged_keys>(%tags, %keys) : (tensor<64xi8>, tensor<64xi64>) -> () {
+      check.expect.bitwise actual(%tags) expected(%tags) : tensor<64xi8>
+      check.expect.bitwise actual(%keys) expected(%keys) : tensor<64xi64>
+    }
+  }
+  check.return
+}

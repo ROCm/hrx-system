@@ -129,3 +129,98 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @uniform_mas
   %wide = vbroadcast.32.x %12
   return %narrow, %pair, %wide
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// A byte comparison holds two halfword masks in the low 128 bits of X.
+func.def target(@core) @replace_low_mask(%mask: vector<128xi1>, %low: vector<64xi1>) -> (vector<128xi1>) {
+  %high = vector.slice %mask[64] : vector<128xi1> -> vector<64xi1>
+  %next = vector.concat<0> %low, %high : vector<64xi1>, vector<64xi1> -> vector<128xi1>
+  func.return %next : vector<128xi1>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @replace_low_mask(%mask: reg<aie4.x>, %low: reg<aie4.r x2>) -> (reg<aie4.x>) asm {
+  %high = vextract.64 %mask, 1
+  %9 = vbroadcast.64.x %high
+  %next = vinsert.64.zero %9, %low
+  return %next
+}
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// A partial doubleword packet uses the high half of a comparison word.
+// Inactive bits of the low mask must be cleared when rejoining the halves.
+func.def target(@core) @replace_low_half(%mask: vector<27xi1>, %low: vector<16xi1>) -> (vector<27xi1>) {
+  %high = vector.slice %mask[16] : vector<27xi1> -> vector<11xi1>
+  %next = vector.concat<0> %low, %high : vector<16xi1>, vector<11xi1> -> vector<27xi1>
+  func.return %next : vector<27xi1>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @replace_low_half(%mask: reg<aie4.rcmp>, %low: reg<aie4.rcmp>) -> (reg<aie4.rcmp>) asm {
+  %8 = copy %mask : reg<aie4.rcmp> -> reg<aie4.r>
+  %9 = mov.r -16
+  %10 = lshl.r %8, %9
+  %high = copy %10 : reg<aie4.r> -> reg<aie4.rcmp>
+  %12 = copy %low : reg<aie4.rcmp> -> reg<aie4.r>
+  %13 = extend.u16 %12
+  %14 = mov.r 16
+  %15 = copy %high : reg<aie4.rcmp> -> reg<aie4.r>
+  %16 = lshl.r %15, %14
+  %17 = or.r %13, %16
+  %next = copy %17 : reg<aie4.r> -> reg<aie4.rcmp>
+  return %next
+}
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Nine low-word decisions and 23 high-word decisions form one comparison.
+func.def target(@core) @cross_word(%mask: vector<64xi1>) -> (vector<32xi1>) {
+  %window = vector.slice %mask[23] : vector<64xi1> -> vector<32xi1>
+  func.return %window : vector<32xi1>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @cross_word(%mask: reg<aie4.r x2>) -> (reg<aie4.rcmp>) asm {
+  %5 = slice %mask[0] : reg<aie4.r x2> -> reg<aie4.r>
+  %6 = slice %mask[1] : reg<aie4.r x2> -> reg<aie4.r>
+  %7 = mov.r -23
+  %8 = mov.r 9
+  %9 = lshl.r %5, %7
+  %10 = lshl.r %6, %8
+  %11 = or.r %9, %10
+  %window = copy %11 : reg<aie4.r> -> reg<aie4.rcmp>
+  return %window
+}
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// A byte-aligned window starting inside a mask word stays packed in X.
+func.def target(@core) @byte_window(%mask: vector<128xi1>) -> (vector<96xi1>) {
+  %window = vector.slice %mask[24] : vector<128xi1> -> vector<96xi1>
+  func.return %window : vector<96xi1>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @byte_window(%mask: reg<aie4.x>) -> (reg<aie4.x>) asm {
+  %5 = mov.r 3
+  %window = vshift.x %mask, %mask, %5
+  return %window
+}
