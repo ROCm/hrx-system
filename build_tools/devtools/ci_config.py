@@ -235,12 +235,7 @@ AMD_GPU_WINDOWS_TEST_TAG_FILTERS = (
 # complete compile-target visibility there; dedicated hardware lanes scope Loom
 # to their selected physical target.
 AMD_CLIENT_GPU_LOOM_TARGETS = ("loom_defaults",)
-# Single-family hardware jobs select only that family's HAL CTS instances.
-# Multi-family selectors retain both; queue transport tests are independent.
-AMD_GPU_CTS_TARGET_PREFIXES = {
-    "rdna": ("rdna", "gfx10", "gfx11", "gfx12"),
-    "cdna": ("cdna", "gfx9"),
-}
+AMD_GPU_CTS_BACKENDS = ("rdna", "cdna")
 AMD_CLIENT_GPU_BAZEL_OPTIONS = (
     "--//loom/config/arch/amdgpu:targets=" + ",".join(AMD_CLIENT_GPU_LOOM_TARGETS),
 )

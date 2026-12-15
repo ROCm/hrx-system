@@ -264,6 +264,7 @@ py_test(
     deps = [
         ":gpu_assignment",
         "//build_tools/amdgpu:target_map",
+        "//build_tools/amdgpu:target_map_data",
     ],
 )
 

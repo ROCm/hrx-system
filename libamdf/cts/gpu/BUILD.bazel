@@ -22,6 +22,7 @@ amdf_cc_library(
         "//libamdf/cts/interop/gpu:__subpackages__",
     ],
     deps = [
+        "//libamdf/cts/gpu/util:target",
         "//libamdf/cts/util:device_cache",
         "//libamdf/cts/util:provider_headers",
         "//third_party:google_test",

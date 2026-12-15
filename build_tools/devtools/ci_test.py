@@ -105,39 +105,45 @@ class CiTest(unittest.TestCase):
                     ci.steps_from_args(args)
 
     def test_cts_family_filter_composes_with_requested_cases(self):
-        with (
-            mock.patch.object(
-                ci_config,
-                "AMD_GPU_CTS_TARGET_PREFIXES",
-                {"alpha": ("chip-a",), "beta": ("chip-b",)},
-            ),
-            mock.patch.dict(os.environ, {"GTEST_FILTER": "Selected.*-Ignored.*"}),
-        ):
-            self.assertEqual(
-                ci.amd_gpu_cts_test_env("chip-a0,chip-a1"),
-                (("GTEST_FILTER", "Selected.*-Ignored.*:CTS*/*/beta:CTS*/*/beta_*"),),
-            )
-            self.assertEqual(
-                ci.amd_gpu_cts_test_env("chip-b0"),
-                (("GTEST_FILTER", "Selected.*-Ignored.*:CTS*/*/alpha:CTS*/*/alpha_*"),),
-            )
-            for selector in ("chip-a0,chip-b0", "all", "unknown", ""):
+        with mock.patch.dict(os.environ, {"GTEST_FILTER": "Selected.*-Ignored.*"}):
+            for selector in (
+                "gfx1250",
+                "gfx1250-strict",
+                "gfx1251",
+                "gfx125X-all",
+                "gfx12-5-generic",
+                "gfx942,gfx1250-strict",
+                "dcgpu-all",
+            ):
+                with self.subTest(selector=selector):
+                    self.assertEqual(
+                        ci.amd_gpu_cts_test_env(selector),
+                        (
+                            (
+                                "GTEST_FILTER",
+                                "Selected.*-Ignored.*:CTS*/*/rdna:CTS*/*/rdna_*",
+                            ),
+                        ),
+                    )
+            for selector in (
+                "gfx1201,gfx1250",
+                "dgpu-all",
+                "all",
+                "gfx900",
+                "gfx1299",
+                "",
+            ):
                 with self.subTest(selector=selector):
                     self.assertEqual(ci.amd_gpu_cts_test_env(selector), ())
 
     def test_cts_family_filter_defaults_to_all_other_cases(self):
-        with (
-            mock.patch.object(
-                ci_config,
-                "AMD_GPU_CTS_TARGET_PREFIXES",
-                {"alpha": ("chip-a",), "beta": ("chip-b",)},
-            ),
-            mock.patch.dict(os.environ, {}, clear=True),
-        ):
-            self.assertEqual(
-                ci.amd_gpu_cts_test_env("chip-a0"),
-                (("GTEST_FILTER", "*-CTS*/*/beta:CTS*/*/beta_*"),),
-            )
+        with mock.patch.dict(os.environ, {}, clear=True):
+            for selector in ("rdna", "gfx11-generic;gfx120X-all"):
+                with self.subTest(selector=selector):
+                    self.assertEqual(
+                        ci.amd_gpu_cts_test_env(selector),
+                        (("GTEST_FILTER", "*-CTS*/*/cdna:CTS*/*/cdna_*"),),
+                    )
 
     def test_sanitizer_uses_explicit_symbolizer_before_toolchain_discovery(self):
         with (
@@ -1014,20 +1020,10 @@ class CiTest(unittest.TestCase):
         plan.assert_called_once_with(("//example:custom",), "gfx1201", "asan")
 
     def test_native_gpu_ci_expands_family_and_exact_target_selections(self):
-        with (
-            mock.patch.object(
-                ci.target_map,
-                "exact_targets_for_selection",
-                side_effect=[["TARGET_A", "TARGET_B"], ["TARGET_C"]],
-            ) as expand,
-            mock.patch.object(ci.shutil, "which", return_value=None),
-        ):
+        with mock.patch.object(ci.shutil, "which", return_value=None):
             steps = ci.amdgpu_windows_steps(
-                ("//example:custom",), "FAMILY_A,TARGET_C", "asan"
+                ("//example:custom",), "gfx125X-all,gfx942", "asan"
             )
-        self.assertEqual(
-            expand.call_args_list, [mock.call("FAMILY_A"), mock.call("TARGET_C")]
-        )
         prefix = "--test_arg=--amdf_gpu_target="
         qualification = []
         for step in steps:
@@ -1038,18 +1034,14 @@ class CiTest(unittest.TestCase):
                 qualification.append(targets)
         self.assertTrue(qualification)
         for targets in qualification:
-            self.assertEqual(targets, ["TARGET_A", "TARGET_B", "TARGET_C"])
+            self.assertIn("gfx1250-strict", targets)
+            self.assertEqual(
+                targets, [*ci.target_map.TARGET_FAMILIES["gfx125X-all"], "gfx942"]
+            )
 
     def test_native_gpu_ci_rejects_unknown_target_before_configuring(self):
-        with (
-            mock.patch.object(
-                ci.target_map,
-                "exact_targets_for_selection",
-                side_effect=ValueError("unknown target selector"),
-            ),
-            mock.patch.object(ci, "bazel_configure_step") as configure,
-        ):
-            with self.assertRaisesRegex(ValueError, "unknown target selector"):
+        with mock.patch.object(ci, "bazel_configure_step") as configure:
+            with self.assertRaisesRegex(ValueError, "unknown AMDGPU target selector"):
                 ci.amdgpu_windows_steps((), "UNKNOWN_FAMILY", "asan")
         configure.assert_not_called()
 
@@ -1420,24 +1412,17 @@ class CiTest(unittest.TestCase):
             with (
                 self.subTest(platform=platform),
                 mock.patch.object(ci.sys, "platform", platform),
-                mock.patch.object(
-                    ci.target_map,
-                    "exact_targets_for_selection",
-                    return_value=["TARGET_A", "TARGET_B"],
-                ),
             ):
                 steps = ci.steps_from_args(
-                    ci.parse_arguments(
-                        [command, "--amdgpu-target", "selected-hardware"]
-                    )
+                    ci.parse_arguments([command, "--amdgpu-target", "gfx1250-strict"])
                 )
                 test_step = next(step for step in steps if "test" in step.argv)
                 self.assertIn(
-                    "--//runtime/src/iree/hal/driver/amd/gpu:targets=selected-hardware",
+                    "--//runtime/src/iree/hal/driver/amd/gpu:targets=gfx1250-strict",
                     test_step.argv,
                 )
                 self.assertIn(
-                    "--//loom/config/arch/amdgpu:targets=selected-hardware",
+                    "--//loom/config/arch/amdgpu:targets=gfx1250-strict",
                     test_step.argv,
                 )
 

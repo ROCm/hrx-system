@@ -50,14 +50,6 @@ class AmdgpuPhysicalTargetInfo:
     target: str
 
 
-@dataclass(frozen=True, slots=True)
-class AmdgpuDeviceBinaryTarget:
-    """One derived builtin device-library artifact target."""
-
-    name: str
-    processor: str
-
-
 TARGET_ID_FEATURE_SRAMECC = "sramecc"
 TARGET_ID_FEATURE_XNACK = "xnack"
 AMDGPU_TARGET_ID_FEATURE_ORDER = (
@@ -66,109 +58,126 @@ AMDGPU_TARGET_ID_FEATURE_ORDER = (
 )
 
 
-AMDGPU_GENERIC_CODE_OBJECT_INFOS = (
-    AmdgpuGenericCodeObjectInfo(
-        "gfx9-generic",
-        1,
-        (TARGET_ID_FEATURE_SRAMECC, TARGET_ID_FEATURE_XNACK),
-    ),
-    AmdgpuGenericCodeObjectInfo(
-        "gfx9-4-generic",
-        1,
-        (TARGET_ID_FEATURE_SRAMECC, TARGET_ID_FEATURE_XNACK),
-    ),
-    AmdgpuGenericCodeObjectInfo(
-        "gfx10-1-generic",
-        1,
-        (TARGET_ID_FEATURE_XNACK,),
-    ),
-    AmdgpuGenericCodeObjectInfo("gfx10-3-generic", 1),
-    AmdgpuGenericCodeObjectInfo("gfx11-generic", 1),
-    AmdgpuGenericCodeObjectInfo("gfx12-generic", 1),
-    AmdgpuGenericCodeObjectInfo("gfx12-5-generic", 1),
+@dataclass(frozen=True, slots=True)
+class ExactProfile:
+    """Generic compatibility, ISA family, and public build selector tags."""
+
+    generic: str | None
+    introduction_version: int
+    architecture: str
+    group: str
+    product: str
+    features: tuple[str, ...] = ()
+
+
+XNACK = (TARGET_ID_FEATURE_XNACK,)
+ECC_XNACK = (TARGET_ID_FEATURE_SRAMECC, TARGET_ID_FEATURE_XNACK)
+
+# The build product tags and the native instruction family are independent.
+# A GFX12.5 processor is wave32 CDNA and belongs to the dgpu-all selector.
+GFX9 = ExactProfile("gfx9-generic", 1, "gcn", "", "dgpu", XNACK)
+GFX9_APU = ExactProfile("gfx9-generic", 1, "gcn", "", "igpu", XNACK)
+GFX9_ECC = ExactProfile("gfx9-generic", 1, "gcn", "", "dgpu", ECC_XNACK)
+GFX9_EXACT = ExactProfile(None, 0, "cdna", "", "dcgpu", ECC_XNACK)
+GFX94X = ExactProfile("gfx9-4-generic", 1, "cdna", "gfx94X", "dcgpu", ECC_XNACK)
+GFX950 = ExactProfile("gfx9-4-generic", 1, "cdna", "", "dcgpu", ECC_XNACK)
+GFX101X = ExactProfile("gfx10-1-generic", 1, "rdna", "gfx101X", "dgpu", XNACK)
+GFX103X = ExactProfile("gfx10-3-generic", 1, "rdna", "gfx103X", "dgpu")
+GFX103X_APU = ExactProfile("gfx10-3-generic", 1, "rdna", "gfx103X", "igpu")
+GFX110X = ExactProfile("gfx11-generic", 1, "rdna", "gfx110X", "dgpu")
+GFX110X_APU = ExactProfile("gfx11-generic", 1, "rdna", "gfx110X", "igpu")
+GFX115X = ExactProfile("gfx11-generic", 1, "rdna", "gfx115X", "igpu")
+GFX117X = ExactProfile(None, 0, "rdna", "gfx117X", "")
+GFX120X = ExactProfile("gfx12-generic", 1, "rdna", "gfx120X", "dgpu")
+GFX125X = ExactProfile("gfx12-5-generic", 1, "cdna", "gfx125X", "dgpu")
+GFX1250_A0 = ExactProfile(None, 0, "cdna", "gfx125X", "dgpu")
+
+# Exact processor, ELF machine, and compatibility profile in selector order.
+# Generic membership is explicit. A shared numeric prefix need not imply
+# binary compatibility, even between two revisions of the same processor.
+EXACT_PROCESSORS = (
+    ("gfx900", 0x02C, GFX9),
+    ("gfx902", 0x02D, GFX9),
+    ("gfx904", 0x02E, GFX9),
+    ("gfx90c", 0x032, GFX9_APU),
+    ("gfx906", 0x02F, GFX9_ECC),
+    ("gfx908", 0x030, GFX9_EXACT),
+    ("gfx909", 0x031, GFX9),
+    ("gfx90a", 0x03F, GFX9_EXACT),
+    ("gfx940", 0x040, GFX94X),
+    ("gfx941", 0x04B, GFX94X),
+    ("gfx942", 0x04C, GFX94X),
+    ("gfx950", 0x04F, GFX950),
+    ("gfx1010", 0x033, GFX101X),
+    ("gfx1011", 0x034, GFX101X),
+    ("gfx1012", 0x035, GFX101X),
+    ("gfx1013", 0x042, GFX101X),
+    ("gfx1030", 0x036, GFX103X),
+    ("gfx1031", 0x037, GFX103X),
+    ("gfx1032", 0x038, GFX103X),
+    ("gfx1033", 0x039, GFX103X_APU),
+    ("gfx1034", 0x03E, GFX103X),
+    ("gfx1035", 0x03D, GFX103X_APU),
+    ("gfx1036", 0x045, GFX103X_APU),
+    ("gfx1100", 0x041, GFX110X),
+    ("gfx1101", 0x046, GFX110X),
+    ("gfx1102", 0x047, GFX110X),
+    ("gfx1103", 0x044, GFX110X_APU),
+    ("gfx1150", 0x043, GFX115X),
+    ("gfx1151", 0x04A, GFX115X),
+    ("gfx1152", 0x055, GFX115X),
+    ("gfx1153", 0x058, GFX115X),
+    ("gfx1154", 0x057, GFX115X),
+    ("gfx1170", 0x05D, GFX117X),
+    ("gfx1171", 0x05E, GFX117X),
+    ("gfx1172", 0x05C, GFX117X),
+    ("gfx1200", 0x048, GFX120X),
+    ("gfx1201", 0x04E, GFX120X),
+    ("gfx1250", 0x049, GFX125X),
+    ("gfx1250-strict", 0x0EB, GFX1250_A0),
+    ("gfx1251", 0x05A, GFX125X),
 )
 
+# Generic processor, ELF machine, current ABI version, and target-ID features.
+GENERIC_PROCESSORS = (
+    ("gfx9-generic", 0x051, 1, ECC_XNACK),
+    ("gfx9-4-generic", 0x05F, 1, ECC_XNACK),
+    ("gfx10-1-generic", 0x052, 1, XNACK),
+    ("gfx10-3-generic", 0x053, 1, ()),
+    ("gfx11-generic", 0x054, 1, ()),
+    ("gfx12-generic", 0x059, 1, ()),
+    ("gfx12-5-generic", 0x05B, 1, ()),
+)
 
-# Each exact processor must match an HSA ISA architecture suffix. Each
-# code-object processor must be accepted by LLVM clang/lld as an AMDGPU -march
-# value. Generic membership and introduction versions follow LLVM's generic
-# processor definitions for the toolchain version supported by this tree.
-AMDGPU_EXACT_TARGET_INFOS = (
-    AmdgpuExactTargetInfo("gfx900", "gfx9-generic", 1, (TARGET_ID_FEATURE_XNACK,)),
-    AmdgpuExactTargetInfo("gfx902", "gfx9-generic", 1, (TARGET_ID_FEATURE_XNACK,)),
-    AmdgpuExactTargetInfo("gfx904", "gfx9-generic", 1, (TARGET_ID_FEATURE_XNACK,)),
-    AmdgpuExactTargetInfo("gfx90c", "gfx9-generic", 1, (TARGET_ID_FEATURE_XNACK,)),
+# The loader also recognizes these machines. They have no build selector.
+DECODE_ONLY_PROCESSORS = (
+    ("gfx600", 0x020, ()),
+    ("gfx601", 0x021, ()),
+    ("gfx602", 0x03A, ()),
+    ("gfx700", 0x022, ()),
+    ("gfx701", 0x023, ()),
+    ("gfx702", 0x024, ()),
+    ("gfx703", 0x025, ()),
+    ("gfx704", 0x026, ()),
+    ("gfx705", 0x03B, ()),
+    ("gfx801", 0x028, XNACK),
+    ("gfx802", 0x029, ()),
+    ("gfx803", 0x02A, ()),
+    ("gfx805", 0x03C, ()),
+    ("gfx810", 0x02B, XNACK),
+    ("gfx1310", 0x050, ()),
+    ("gfx11-7-generic", 0x062, ()),
+)
+
+AMDGPU_GENERIC_CODE_OBJECT_INFOS = tuple(
+    AmdgpuGenericCodeObjectInfo(name, version, features)
+    for name, _, version, features in GENERIC_PROCESSORS
+)
+AMDGPU_EXACT_TARGET_INFOS = tuple(
     AmdgpuExactTargetInfo(
-        "gfx906",
-        "gfx9-generic",
-        1,
-        (TARGET_ID_FEATURE_SRAMECC, TARGET_ID_FEATURE_XNACK),
-    ),
-    AmdgpuExactTargetInfo(
-        "gfx908",
-        "gfx908",
-        0,
-        (TARGET_ID_FEATURE_SRAMECC, TARGET_ID_FEATURE_XNACK),
-    ),
-    AmdgpuExactTargetInfo("gfx909", "gfx9-generic", 1, (TARGET_ID_FEATURE_XNACK,)),
-    AmdgpuExactTargetInfo(
-        "gfx90a",
-        "gfx90a",
-        0,
-        (TARGET_ID_FEATURE_SRAMECC, TARGET_ID_FEATURE_XNACK),
-    ),
-    AmdgpuExactTargetInfo(
-        "gfx940",
-        "gfx9-4-generic",
-        1,
-        (TARGET_ID_FEATURE_SRAMECC, TARGET_ID_FEATURE_XNACK),
-    ),
-    AmdgpuExactTargetInfo(
-        "gfx941",
-        "gfx9-4-generic",
-        1,
-        (TARGET_ID_FEATURE_SRAMECC, TARGET_ID_FEATURE_XNACK),
-    ),
-    AmdgpuExactTargetInfo(
-        "gfx942",
-        "gfx9-4-generic",
-        1,
-        (TARGET_ID_FEATURE_SRAMECC, TARGET_ID_FEATURE_XNACK),
-    ),
-    AmdgpuExactTargetInfo(
-        "gfx950",
-        "gfx9-4-generic",
-        1,
-        (TARGET_ID_FEATURE_SRAMECC, TARGET_ID_FEATURE_XNACK),
-    ),
-    AmdgpuExactTargetInfo("gfx1010", "gfx10-1-generic", 1, (TARGET_ID_FEATURE_XNACK,)),
-    AmdgpuExactTargetInfo("gfx1011", "gfx10-1-generic", 1, (TARGET_ID_FEATURE_XNACK,)),
-    AmdgpuExactTargetInfo("gfx1012", "gfx10-1-generic", 1, (TARGET_ID_FEATURE_XNACK,)),
-    AmdgpuExactTargetInfo("gfx1013", "gfx10-1-generic", 1, (TARGET_ID_FEATURE_XNACK,)),
-    AmdgpuExactTargetInfo("gfx1030", "gfx10-3-generic", 1),
-    AmdgpuExactTargetInfo("gfx1031", "gfx10-3-generic", 1),
-    AmdgpuExactTargetInfo("gfx1032", "gfx10-3-generic", 1),
-    AmdgpuExactTargetInfo("gfx1033", "gfx10-3-generic", 1),
-    AmdgpuExactTargetInfo("gfx1034", "gfx10-3-generic", 1),
-    AmdgpuExactTargetInfo("gfx1035", "gfx10-3-generic", 1),
-    AmdgpuExactTargetInfo("gfx1036", "gfx10-3-generic", 1),
-    AmdgpuExactTargetInfo("gfx1100", "gfx11-generic", 1),
-    AmdgpuExactTargetInfo("gfx1101", "gfx11-generic", 1),
-    AmdgpuExactTargetInfo("gfx1102", "gfx11-generic", 1),
-    AmdgpuExactTargetInfo("gfx1103", "gfx11-generic", 1),
-    AmdgpuExactTargetInfo("gfx1150", "gfx11-generic", 1),
-    AmdgpuExactTargetInfo("gfx1151", "gfx11-generic", 1),
-    AmdgpuExactTargetInfo("gfx1152", "gfx11-generic", 1),
-    AmdgpuExactTargetInfo("gfx1153", "gfx11-generic", 1),
-    AmdgpuExactTargetInfo("gfx1154", "gfx11-generic", 1),
-    AmdgpuExactTargetInfo("gfx1170", "gfx1170", 0),
-    AmdgpuExactTargetInfo("gfx1171", "gfx1171", 0),
-    AmdgpuExactTargetInfo("gfx1172", "gfx1172", 0),
-    AmdgpuExactTargetInfo("gfx1200", "gfx12-generic", 1),
-    AmdgpuExactTargetInfo("gfx1201", "gfx12-generic", 1),
-    AmdgpuExactTargetInfo("gfx1250", "gfx12-5-generic", 1),
-    AmdgpuExactTargetInfo("gfx1250-strict", "gfx1250-strict", 0),
-    AmdgpuExactTargetInfo("gfx1251", "gfx12-5-generic", 1),
+        name, profile.generic or name, profile.introduction_version, profile.features
+    )
+    for name, _, profile in EXACT_PROCESSORS
 )
 
 # Physical discovery resolves directly to a canonical target. Processors absent
@@ -209,17 +218,15 @@ def target_processor(target: str) -> str | None:
     return None
 
 
-def physical_target_info(
-    processor: str, asic_revision: int
-) -> AmdgpuPhysicalTargetInfo | None:
+def resolve_physical_target(processor: str, asic_revision: int | None) -> str | None:
+    """Returns the exact key, or None for an unknown required ASIC revision."""
+    target = processor
     for info in AMDGPU_PHYSICAL_TARGET_INFOS:
-        if info.processor == processor and info.asic_revision == asic_revision:
-            return info
-    return None
-
-
-def processor_has_physical_target_infos(processor: str) -> bool:
-    return any(info.processor == processor for info in AMDGPU_PHYSICAL_TARGET_INFOS)
+        if info.processor == processor:
+            if info.asic_revision == asic_revision:
+                return info.target
+            target = None
+    return target
 
 
 def generic_code_object_info(

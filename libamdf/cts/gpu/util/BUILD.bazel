@@ -12,6 +12,13 @@ package(
     licenses = ["notice"],
 )
 
+amdf_cc_library(
+    name = "target",
+    testonly = True,
+    hdrs = ["target.h"],
+    textual_hdrs = ["//build_tools/amdgpu:identity_catalog.inl"],
+)
+
 # The native witnesses and public CTS consume the same application layout and
 # byte oracle. This fixture has no provider access or implementation dependency.
 amdf_cc_library(

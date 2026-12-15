@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import bazel_to_cmake_config
 import bazel_to_cmake_converter
+import bazel_to_cmake_loads
 import bazel_to_cmake_requirements
 from conditions import Option, all_of, any_of
 from loom_binary import LoomBinaryBuildFileFunctions
@@ -55,20 +56,11 @@ class _LoomExecutionProfile:
     tags: list[str]
 
 
-def _load_generated_amdgpu_target_config():
-    config_path = os.path.join(
-        os.path.dirname(__file__),
-        "build_tools",
-        "amdgpu",
-        "target_config.bzl",
-    )
-    env = {}
-    with open(config_path, encoding="utf-8") as config_file:
-        exec(compile(config_file.read(), config_path, "exec"), env)
-    return env
-
-
-_LOOM_AMDGPU_TARGET_CONFIG = _load_generated_amdgpu_target_config()
+_LOOM_AMDGPU_TARGET_CONFIG = bazel_to_cmake_loads.ModuleLoader(
+    os.path.dirname(os.path.dirname(__file__)), bindings={}
+).load_file(
+    os.path.join(os.path.dirname(__file__), "build_tools/amdgpu/target_config.bzl")
+)
 
 
 def _loom_amdgpu_config_cmake_options():

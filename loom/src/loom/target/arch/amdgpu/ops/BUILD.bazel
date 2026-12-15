@@ -56,7 +56,6 @@ loom_generated_cc_library(
         "target.c",
     ],
     hdrs = [
-        "ops.h",
         "registry.h",
         "target.h",
     ],
@@ -69,6 +68,8 @@ loom_generated_cc_library(
         "ops.inc",
         "builders.c",
     ],
+    generated_hdr_flags = ["--ops-header"],
+    generated_hdrs = ["ops.h"],
     generated_src_flags = ["--tables"],
     generated_srcs = ["tables.c"],
     generator = "//loom/py/loom/gen/ops:c_tables_amdgpu_generator",

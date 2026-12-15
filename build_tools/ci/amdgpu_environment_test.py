@@ -89,6 +89,8 @@ class NativeGpuAdmissionTest(unittest.TestCase):
                 if arg.startswith("--device=")
             )
             if "--activate" in command:
+                processor = self.endpoints[self.queries[-1]]["gpu"]["target"]
+                self.assertIn(f"--target={processor}", command)
                 self.activations.append(selector)
                 self.assertFalse(self.exports.exists())
                 return activation
@@ -154,6 +156,32 @@ class NativeGpuAdmissionTest(unittest.TestCase):
         self.assertEqual(self.run_job(target="gfx110X-all"), 0)
         self.assertEqual(self.queries, [older, supported])
         self.assert_admitted(supported)
+
+    def test_revision_controls_admission_before_native_activation(self):
+        a0 = self.gpu("/dev/null", "gfx1250", 1)
+        b0 = self.gpu("/dev/zero", "gfx1250", 2)
+        self.endpoints[a0]["gpu"]["asic_revision"] = 0
+        self.endpoints[b0]["gpu"]["asic_revision"] = 1
+        os.environ["PARENT_GPU_DEVICES"] = f"{a0},{b0}"
+        for selector, selected in (
+            ("gfx1250-strict", a0),
+            ("gfx1250", b0),
+            ("gfx12-5-generic", b0),
+            ("gfx125X-all", a0),
+        ):
+            with self.subTest(selector=selector):
+                self.assertEqual(self.run_job(target=selector), 0)
+                self.assert_admitted(selected)
+                self.exports.unlink()
+
+    def test_missing_and_unknown_qualified_revisions_do_not_activate(self):
+        missing = self.gpu("/dev/null", "gfx1250", 1)
+        unknown = self.gpu("/dev/zero", "gfx1250", 2)
+        self.endpoints[unknown]["gpu"]["asic_revision"] = 2
+        os.environ["PARENT_GPU_DEVICES"] = f"{missing},{unknown}"
+        self.assertNotEqual(self.run_job(target="gfx125X-all"), 0)
+        self.assertFalse(self.activations)
+        self.assertFalse(self.exports.exists())
 
     def test_legacy_rank_selects_the_partition_without_a_unique_uuid(self):
         cpu = self.topology / "0"

@@ -32,6 +32,7 @@ from loom.target.arch.amdgpu.target_catalog import (
     AMDGPU_GENERIC_CODE_OBJECT_INFOS,
     AMDGPU_PHYSICAL_TARGET_INFOS,
     AMDGPU_TARGET_ID_FEATURE_ORDER,
+    ELF_MACHINES,
     TARGET_ID_FEATURE_SRAMECC,
     TARGET_ID_FEATURE_XNACK,
     AmdgpuExactTargetInfo,
@@ -513,6 +514,8 @@ class AmdgpuDescriptorSetInfo:
     key: str
     isa_infos: tuple[AmdgpuDescriptorSetIsaInfo, ...]
     flags: int
+    # Product family when the source ISA XML describes another architecture.
+    processor_family: str | None = None
     storage_generator_target: str | None = None
     member_generator_targets: tuple[str, ...] = ()
     buffer_resource: AmdgpuDescriptorSetBufferResourceInfo = (
@@ -1118,10 +1121,8 @@ def amdgpu_processor_target_id_info(
 
 def processor_info(
     processor: str,
-    elf_machine_flags: int,
     *,
     elf_feature_flags: int = 0,
-    elf_generic_version: int = 0,
     default_wavefront_size: int = 64,
     max_wave_scratch_bytes: int = 0,
     descriptor_set_key: str = "",
@@ -1151,9 +1152,13 @@ def processor_info(
         flags=flags,
         descriptor_set=AmdgpuProcessorDescriptorSetInfo(key=descriptor_set_key),
         elf=AmdgpuProcessorElfInfo(
-            machine_flags=elf_machine_flags,
+            machine_flags=ELF_MACHINES[processor],
             feature_flags=elf_feature_flags,
-            generic_version=elf_generic_version,
+            generic_version=(
+                generic_code_object_current_version(processor)
+                if processor.endswith("-generic")
+                else 0
+            ),
         ),
         target_id=amdgpu_processor_target_id_info(processor),
         wavefront=AmdgpuProcessorWavefrontInfo(
@@ -1178,10 +1183,8 @@ def processor_info(
 
 def gfx9_10_processor_info(
     processor: str,
-    elf_machine_flags: int,
     *,
     elf_feature_flags: int = 0,
-    elf_generic_version: int = 0,
     default_wavefront_size: int = 64,
     matrix_feature_profile: str = AMDGPU_MATRIX_FEATURE_PROFILE_NONE,
     kernel_descriptor: AmdgpuProcessorKernelDescriptorInfo = (
@@ -1190,9 +1193,7 @@ def gfx9_10_processor_info(
 ) -> AmdgpuProcessorInfo:
     return processor_info(
         processor,
-        elf_machine_flags,
         elf_feature_flags=elf_feature_flags,
-        elf_generic_version=elf_generic_version,
         default_wavefront_size=default_wavefront_size,
         matrix_feature_profile=matrix_feature_profile,
         kernel_descriptor=kernel_descriptor,
@@ -1202,14 +1203,12 @@ def gfx9_10_processor_info(
 
 def gfx10_processor_info(
     processor: str,
-    elf_machine_flags: int,
     *,
     elf_feature_flags: int = 0,
 ) -> AmdgpuProcessorInfo:
     return replace(
         gfx9_10_processor_info(
             processor,
-            elf_machine_flags,
             elf_feature_flags=elf_feature_flags,
             default_wavefront_size=32,
         ),
@@ -1219,29 +1218,24 @@ def gfx10_processor_info(
 
 def rdna3_processor_info(
     processor: str,
-    elf_machine_flags: int,
     *,
     descriptor_set_key: str = "amdgpu.rdna3.core",
     elf_feature_flags: int = 0,
-    elf_generic_version: int = 0,
-    scheduling_bits: int = 0,
     occupancy: AmdgpuProcessorOccupancyInfo = AMDGPU_OCCUPANCY_RDNA_1024,
     lds_bank_service_models: tuple[str, ...] = (),
 ) -> AmdgpuProcessorInfo:
     return processor_info(
         processor=processor,
-        elf_machine_flags=elf_machine_flags,
         flags=AMDGPU_PROCESSOR_INFO_FLAG_HSACO_EMISSION,
         descriptor_set_key=descriptor_set_key,
         elf_feature_flags=elf_feature_flags,
-        elf_generic_version=elf_generic_version,
         default_wavefront_size=32,
         instructions=AMDGPU_PROCESSOR_INSTRUCTION_INFO_HALF_WAVE_PERMUTE,
         kernel_descriptor=AMDGPU_KERNEL_DESCRIPTOR_INFO_RDNA3_GFX11,
         max_wave_scratch_bytes=AMDGPU_GFX11_MAX_WAVE_SCRATCH_BYTES,
         matrix_feature_profile=AMDGPU_MATRIX_FEATURE_PROFILE_WMMA_GFX11,
         scheduling_bits=(
-            scheduling_bits
+            AMDGPU_PROCESSOR_SCHEDULING_VALU_TRANS_USE_DEPCTR
             | AMDGPU_PROCESSOR_SCHEDULING_VALU_MASK_WRITE_DEPCTR
             | AMDGPU_PROCESSOR_SCHEDULING_DELAY_ALU
             | AMDGPU_PROCESSOR_SCHEDULING_FLAT_COUNTERS_IN_ORDER
@@ -1254,7 +1248,6 @@ def rdna3_processor_info(
 
 def cdna3_processor_info(
     processor: str,
-    elf_machine_flags: int,
     *,
     flags: int = AMDGPU_PROCESSOR_INFO_FLAG_HSACO_EMISSION,
     matrix_feature_profile: str = AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX940,
@@ -1262,7 +1255,6 @@ def cdna3_processor_info(
 ) -> AmdgpuProcessorInfo:
     return processor_info(
         processor,
-        elf_machine_flags,
         flags=flags,
         descriptor_set_key="amdgpu.cdna3.core",
         elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4,
@@ -1278,7 +1270,6 @@ def cdna3_processor_info(
 
 def gfx115x_processor_info(
     processor: str,
-    elf_machine_flags: int,
     *,
     occupancy: AmdgpuProcessorOccupancyInfo = AMDGPU_OCCUPANCY_RDNA_1024,
     lds_bank_service_models: tuple[str, ...] = (),
@@ -1287,7 +1278,6 @@ def gfx115x_processor_info(
         processor=processor,
         flags=AMDGPU_PROCESSOR_INFO_FLAG_HSACO_EMISSION,
         descriptor_set_key="amdgpu.rdna3_5.core",
-        elf_machine_flags=elf_machine_flags,
         default_wavefront_size=32,
         instructions=AMDGPU_PROCESSOR_INSTRUCTION_INFO_HALF_WAVE_PERMUTE,
         kernel_descriptor=AMDGPU_KERNEL_DESCRIPTOR_INFO_RDNA3_GFX11,
@@ -1307,13 +1297,11 @@ def gfx115x_processor_info(
 
 def rdna4m_processor_info(
     processor: str,
-    elf_machine_flags: int,
 ) -> AmdgpuProcessorInfo:
     return processor_info(
         processor=processor,
         flags=AMDGPU_PROCESSOR_INFO_FLAG_HSACO_EMISSION,
         descriptor_set_key="amdgpu.rdna4m.core",
-        elf_machine_flags=elf_machine_flags,
         default_wavefront_size=32,
         instructions=AMDGPU_PROCESSOR_INSTRUCTION_INFO_HALF_WAVE_PERMUTE,
         kernel_descriptor=AMDGPU_KERNEL_DESCRIPTOR_INFO_RDNA3_GFX11,
@@ -1330,11 +1318,9 @@ def rdna4m_processor_info(
 
 def rdna4_processor_info(
     processor: str,
-    elf_machine_flags: int,
     *,
     descriptor_set_key: str = "amdgpu.rdna4.core",
     elf_feature_flags: int = 0,
-    elf_generic_version: int = 0,
 ) -> AmdgpuProcessorInfo:
     return processor_info(
         processor=processor,
@@ -1343,9 +1329,7 @@ def rdna4_processor_info(
             | AMDGPU_PROCESSOR_INFO_FLAG_ARCHITECTED_WORKGROUP_IDS
         ),
         descriptor_set_key=descriptor_set_key,
-        elf_machine_flags=elf_machine_flags,
         elf_feature_flags=elf_feature_flags,
-        elf_generic_version=elf_generic_version,
         default_wavefront_size=32,
         kernel_descriptor=AMDGPU_KERNEL_DESCRIPTOR_INFO_RDNA4_GFX12,
         max_wave_scratch_bytes=AMDGPU_GFX12_MAX_WAVE_SCRATCH_BYTES,
@@ -1361,11 +1345,8 @@ def rdna4_processor_info(
 
 def gfx125x_processor_info(
     processor: str,
-    elf_machine_flags: int,
     *,
     descriptor_set_key: str = "amdgpu.rdna4.gfx125x.core",
-    elf_feature_flags: int = 0,
-    elf_generic_version: int = 0,
     processor_flags: int = 0,
     instructions: AmdgpuProcessorInstructionInfo = (
         AMDGPU_PROCESSOR_INSTRUCTION_INFO_NONE
@@ -1382,9 +1363,7 @@ def gfx125x_processor_info(
             | processor_flags
         ),
         descriptor_set_key=descriptor_set_key,
-        elf_machine_flags=elf_machine_flags,
-        elf_feature_flags=elf_feature_flags,
-        elf_generic_version=elf_generic_version,
+        elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4,
         default_wavefront_size=32,
         kernel_descriptor=AMDGPU_KERNEL_DESCRIPTOR_INFO_RDNA4_GFX125,
         max_wave_scratch_bytes=AMDGPU_GFX12_MAX_WAVE_SCRATCH_BYTES,
@@ -1462,6 +1441,7 @@ AMDGPU_DESCRIPTOR_SET_INFOS: tuple[AmdgpuDescriptorSetInfo, ...] = (
     ),
     AmdgpuDescriptorSetInfo(
         generator_target="rdna4_gfx125x",
+        processor_family="CDNA 5",
         key="amdgpu.rdna4.gfx125x.core",
         isa_infos=(AMDGPU_DESCRIPTOR_SET_ISA_RDNA4,),
         flags=(
@@ -1480,6 +1460,7 @@ AMDGPU_DESCRIPTOR_SET_INFOS: tuple[AmdgpuDescriptorSetInfo, ...] = (
     ),
     AmdgpuDescriptorSetInfo(
         generator_target="rdna4_gfx1251",
+        processor_family="Wave32 CDNA",
         key="amdgpu.rdna4.gfx1251.core",
         isa_infos=(AMDGPU_DESCRIPTOR_SET_ISA_RDNA4,),
         flags=(
@@ -1523,6 +1504,7 @@ AMDGPU_DESCRIPTOR_SET_INFOS: tuple[AmdgpuDescriptorSetInfo, ...] = (
     ),
     AmdgpuDescriptorSetInfo(
         generator_target="rdna4m",
+        processor_family="RDNA 4m",
         key="amdgpu.rdna4m.core",
         isa_infos=(AMDGPU_DESCRIPTOR_SET_ISA_RDNA3_5,),
         flags=AMDGPU_DESCRIPTOR_SET_INFO_FLAGS_RDNA4_VOPD_NONCANONICAL_FP8,
@@ -1646,387 +1628,181 @@ AMDGPU_DESCRIPTOR_SET_INFOS: tuple[AmdgpuDescriptorSetInfo, ...] = (
 )
 
 
-AMDGPU_PROCESSOR_INFOS: tuple[AmdgpuProcessorInfo, ...] = (
+# Recognition also covers processors without an emission contract. A catalog
+# entry by itself grants neither compiler support nor a bytecode ID.
+_RECOGNIZED_PROCESSORS = (
+    gfx9_10_processor_info("gfx900", elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4),
+    gfx9_10_processor_info("gfx902", elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4),
+    gfx9_10_processor_info("gfx904", elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4),
     gfx9_10_processor_info(
-        "gfx900", 0x02C, elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4
-    ),
-    gfx9_10_processor_info(
-        "gfx902", 0x02D, elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4
-    ),
-    gfx9_10_processor_info(
-        "gfx904", 0x02E, elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4
-    ),
-    gfx9_10_processor_info(
-        "gfx906", 0x02F, elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4
+        "gfx906", elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4
     ),
     gfx9_10_processor_info(
         "gfx908",
-        0x030,
         elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4,
         matrix_feature_profile=AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX908,
     ),
-    gfx9_10_processor_info(
-        "gfx909", 0x031, elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4
-    ),
-    processor_info(
-        "gfx90a",
-        0x03F,
-        flags=AMDGPU_PROCESSOR_INFO_FLAG_HSACO_EMISSION,
-        descriptor_set_key="amdgpu.cdna2.core",
-        elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4,
-        matrix_feature_profile=AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX90A,
-        kernel_descriptor=AMDGPU_KERNEL_DESCRIPTOR_INFO_CDNA2,
-        max_wave_scratch_bytes=AMDGPU_GFX9_MAX_WAVE_SCRATCH_BYTES,
-        scheduling_bits=(
-            AMDGPU_PROCESSOR_SCHEDULING_FIXED_DATA_WAIT_STATES
-            | AMDGPU_PROCESSOR_SCHEDULING_VMEM_RESULT_WRITES_IN_ORDER
-            | AMDGPU_PROCESSOR_SCHEDULING_DGEMM_MEMORY_INTERLOCK
-            | AMDGPU_PROCESSOR_SCHEDULING_VMEM_REPLAY_CLAUSES
-        ),
-        occupancy=AMDGPU_OCCUPANCY_CDNA3,
-    ),
-    gfx9_10_processor_info(
-        "gfx90c", 0x032, elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4
-    ),
-    cdna3_processor_info("gfx940", 0x040),
-    cdna3_processor_info("gfx941", 0x04B),
-    cdna3_processor_info(
-        "gfx942", 0x04C, lds_bank_service_models=AMDGPU_LDS_BANK_SERVICE_MODELS_GFX942
-    ),
-    processor_info(
-        "gfx950",
-        0x04F,
-        flags=AMDGPU_PROCESSOR_INFO_FLAG_HSACO_EMISSION,
-        descriptor_set_key="amdgpu.cdna4.core",
-        elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4,
-        kernel_descriptor=AMDGPU_KERNEL_DESCRIPTOR_INFO_CDNA_GFX9,
-        max_wave_scratch_bytes=AMDGPU_GFX9_MAX_WAVE_SCRATCH_BYTES,
-        matrix_feature_profile=AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX950,
-        scheduling_bits=AMDGPU_PROCESSOR_SCHEDULING_CDNA_FIXED_WAIT_STATES,
-        max_workgroup_storage_bytes=AMDGPU_CDNA4_MAX_WORKGROUP_STORAGE_BYTES,
-        occupancy=AMDGPU_OCCUPANCY_CDNA4,
-    ),
-    gfx10_processor_info(
-        "gfx1010",
-        0x033,
-        elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4,
-    ),
-    gfx10_processor_info(
-        "gfx1011",
-        0x034,
-        elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4,
-    ),
-    gfx10_processor_info(
-        "gfx1012",
-        0x035,
-        elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4,
-    ),
-    gfx10_processor_info(
-        "gfx1013",
-        0x042,
-        elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4,
-    ),
-    gfx10_processor_info("gfx1030", 0x036),
-    gfx10_processor_info("gfx1031", 0x037),
-    gfx10_processor_info("gfx1032", 0x038),
-    gfx10_processor_info("gfx1033", 0x039),
-    gfx10_processor_info("gfx1034", 0x03E),
-    gfx10_processor_info("gfx1035", 0x03D),
-    gfx10_processor_info("gfx1036", 0x045),
-    rdna3_processor_info(
-        processor="gfx1100",
-        elf_machine_flags=0x041,
-        scheduling_bits=AMDGPU_PROCESSOR_SCHEDULING_VALU_TRANS_USE_DEPCTR,
-        occupancy=AMDGPU_OCCUPANCY_RDNA_1536,
-        lds_bank_service_models=AMDGPU_LDS_BANK_SERVICE_MODELS_GFX1100,
-    ),
-    rdna3_processor_info(
-        processor="gfx1101",
-        elf_machine_flags=0x046,
-        scheduling_bits=AMDGPU_PROCESSOR_SCHEDULING_VALU_TRANS_USE_DEPCTR,
-        occupancy=AMDGPU_OCCUPANCY_RDNA_1536,
-    ),
-    rdna3_processor_info(
-        processor="gfx1102",
-        elf_machine_flags=0x047,
-        scheduling_bits=AMDGPU_PROCESSOR_SCHEDULING_VALU_TRANS_USE_DEPCTR,
-    ),
-    rdna3_processor_info(
-        processor="gfx1103",
-        elf_machine_flags=0x044,
-        scheduling_bits=AMDGPU_PROCESSOR_SCHEDULING_VALU_TRANS_USE_DEPCTR,
-    ),
-    gfx115x_processor_info("gfx1150", 0x043),
-    gfx115x_processor_info(
-        "gfx1151",
-        0x04A,
-        occupancy=AMDGPU_OCCUPANCY_RDNA_1536,
-        lds_bank_service_models=AMDGPU_LDS_BANK_SERVICE_MODELS_GFX1151,
-    ),
-    gfx115x_processor_info("gfx1152", 0x055),
-    gfx115x_processor_info("gfx1153", 0x058),
-    gfx115x_processor_info("gfx1154", 0x057),
-    rdna4m_processor_info("gfx1170", 0x05D),
-    rdna4m_processor_info("gfx1171", 0x05E),
-    rdna4m_processor_info("gfx1172", 0x05C),
-    rdna4_processor_info("gfx1200", 0x048),
-    rdna4_processor_info("gfx1201", 0x04E),
-    gfx125x_processor_info(
-        "gfx1250",
-        0x049,
-        elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4,
-        processor_flags=AMDGPU_PROCESSOR_INFO_FLAG_CLUSTER_LAUNCH_STATE,
-        lds_bank_service_models=(
-            AMDGPU_LDS_BANK_SERVICE_MODELS_WAVE32_B128_QUAD_PHASES
-        ),
-        matrix_coexecution_profile=(
-            AMDGPU_MATRIX_COEXECUTION_PROFILE_XDL_LATENCY_4_8_16
-        ),
-    ),
-    gfx125x_processor_info(
-        "gfx1250-strict",
-        0x0EB,
-        elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4,
-        processor_flags=AMDGPU_PROCESSOR_INFO_FLAG_CLUSTER_LAUNCH_STATE,
-        lds_bank_service_models=(
-            AMDGPU_LDS_BANK_SERVICE_MODELS_WAVE32_B128_QUAD_PHASES
-        ),
-        matrix_coexecution_profile=(
-            AMDGPU_MATRIX_COEXECUTION_PROFILE_XDL_LATENCY_4_8_16
-        ),
-    ),
-    gfx125x_processor_info(
-        "gfx1251",
-        0x05A,
-        descriptor_set_key="amdgpu.rdna4.gfx1251.core",
-        elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4,
-        matrix_coexecution_profile=AMDGPU_MATRIX_COEXECUTION_PROFILE_XDL_LATENCY_16_32,
-    ),
+    gfx9_10_processor_info("gfx909", elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4),
+    gfx9_10_processor_info("gfx90c", elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4),
+    gfx10_processor_info("gfx1010", elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4),
+    gfx10_processor_info("gfx1011", elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4),
+    gfx10_processor_info("gfx1012", elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4),
+    gfx10_processor_info("gfx1013", elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4),
+    gfx10_processor_info("gfx1030"),
+    gfx10_processor_info("gfx1031"),
+    gfx10_processor_info("gfx1032"),
+    gfx10_processor_info("gfx1033"),
+    gfx10_processor_info("gfx1034"),
+    gfx10_processor_info("gfx1035"),
+    gfx10_processor_info("gfx1036"),
     processor_info(
         "gfx1310",
-        0x050,
         flags=AMDGPU_PROCESSOR_INFO_FLAG_ARCHITECTED_WORKGROUP_IDS,
         default_wavefront_size=32,
         kernel_descriptor=AMDGPU_KERNEL_DESCRIPTOR_INFO_PACKED_WORKITEM_ID,
     ),
     gfx9_10_processor_info(
-        "gfx9-generic",
-        0x051,
-        elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4,
-        elf_generic_version=generic_code_object_current_version("gfx9-generic"),
+        "gfx9-generic", elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4
     ),
     gfx9_10_processor_info(
         "gfx10-1-generic",
-        0x052,
         elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4,
-        elf_generic_version=generic_code_object_current_version("gfx10-1-generic"),
         default_wavefront_size=32,
     ),
-    gfx9_10_processor_info(
-        "gfx10-3-generic",
-        0x053,
-        elf_generic_version=generic_code_object_current_version("gfx10-3-generic"),
-        default_wavefront_size=32,
-    ),
-    rdna3_processor_info(
-        "gfx11-generic",
-        0x054,
-        descriptor_set_key="amdgpu.gfx11.generic.core",
-        elf_generic_version=generic_code_object_current_version("gfx11-generic"),
-        scheduling_bits=AMDGPU_PROCESSOR_SCHEDULING_VALU_TRANS_USE_DEPCTR,
-    ),
-    rdna4_processor_info(
-        "gfx12-generic",
-        0x059,
-        descriptor_set_key="amdgpu.gfx12.generic.core",
-        elf_generic_version=generic_code_object_current_version("gfx12-generic"),
-    ),
-    processor_info(
-        "gfx9-4-generic",
-        0x05F,
-        flags=AMDGPU_PROCESSOR_INFO_FLAG_HSACO_EMISSION,
-        descriptor_set_key="amdgpu.gfx9_4.generic.core",
-        elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4,
-        elf_generic_version=generic_code_object_current_version("gfx9-4-generic"),
-        kernel_descriptor=AMDGPU_KERNEL_DESCRIPTOR_INFO_CDNA_GFX9,
-        max_wave_scratch_bytes=AMDGPU_GFX9_MAX_WAVE_SCRATCH_BYTES,
-        matrix_feature_profile=AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX9_4_GENERIC,
-        scheduling_bits=AMDGPU_PROCESSOR_SCHEDULING_CDNA_FIXED_WAIT_STATES,
-        max_workgroup_storage_bytes=AMDGPU_DEFAULT_MAX_WORKGROUP_STORAGE_BYTES,
-        occupancy=AMDGPU_OCCUPANCY_GFX9_4_GENERIC,
-    ),
-    gfx125x_processor_info(
-        "gfx12-5-generic",
-        0x05B,
-        descriptor_set_key="amdgpu.gfx12_5.generic.core",
-        elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4,
-        elf_generic_version=generic_code_object_current_version("gfx12-5-generic"),
-        matrix_feature_profile=AMDGPU_MATRIX_FEATURE_PROFILE_WMMA_GFX12_5_GENERIC,
-        matrix_coexecution_profile=AMDGPU_MATRIX_COEXECUTION_PROFILE_XDL_LATENCY_16_32,
-    ),
+    gfx9_10_processor_info("gfx10-3-generic", default_wavefront_size=32),
 )
 
 
-AMDGPU_TARGET_INFOS: tuple[AmdgpuTargetInfo, ...] = (
-    AmdgpuTargetInfo(
-        target="gfx942",
-        processor="gfx942",
-        enum_value=1,
-        doc="CDNA 3 gfx942 target row.",
-        default_for_descriptor_set=True,
+def _gfx1250_processor_info(processor: str) -> AmdgpuProcessorInfo:
+    return gfx125x_processor_info(
+        processor,
+        processor_flags=AMDGPU_PROCESSOR_INFO_FLAG_CLUSTER_LAUNCH_STATE,
+        lds_bank_service_models=AMDGPU_LDS_BANK_SERVICE_MODELS_WAVE32_B128_QUAD_PHASES,
+        matrix_coexecution_profile=AMDGPU_MATRIX_COEXECUTION_PROFILE_XDL_LATENCY_4_8_16,
+    )
+
+
+_DEFAULT_TARGET_SEMANTICS = AmdgpuTargetSemantics()
+
+
+def _target(
+    ordinal: int,
+    processor: AmdgpuProcessorInfo,
+    *,
+    default: bool = False,
+    semantics: AmdgpuTargetSemantics = _DEFAULT_TARGET_SEMANTICS,
+) -> tuple[AmdgpuProcessorInfo, AmdgpuTargetInfo]:
+    name = processor.processor
+    if processor.elf.generic_version:
+        family = name.removesuffix("-generic").replace("-", ".").upper()
+        doc = f"{family} generic code-object target row."
+    else:
+        descriptor = next(
+            info
+            for info in AMDGPU_DESCRIPTOR_SET_INFOS
+            if info.key == processor.descriptor_set.key
+        )
+        family = descriptor.processor_family or (
+            descriptor.isa_infos[0].isa_architecture_name.removeprefix("AMD ")
+        )
+        doc = f"{family} {name} target row."
+    return processor, AmdgpuTargetInfo(
+        target=name,
+        processor=name,
+        enum_value=ordinal,
+        doc=doc,
+        default_for_descriptor_set=default,
+        semantics=semantics,
+    )
+
+
+# Ordinals are serialized in bytecode. Group registrations by profile while
+# keeping each assigned number stable across insertions and reorderings.
+_TARGETS = (
+    _target(
+        25,
+        processor_info(
+            "gfx90a",
+            flags=AMDGPU_PROCESSOR_INFO_FLAG_HSACO_EMISSION,
+            descriptor_set_key="amdgpu.cdna2.core",
+            elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4,
+            matrix_feature_profile=AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX90A,
+            kernel_descriptor=AMDGPU_KERNEL_DESCRIPTOR_INFO_CDNA2,
+            max_wave_scratch_bytes=AMDGPU_GFX9_MAX_WAVE_SCRATCH_BYTES,
+            scheduling_bits=AMDGPU_PROCESSOR_SCHEDULING_FIXED_DATA_WAIT_STATES
+            | AMDGPU_PROCESSOR_SCHEDULING_VMEM_RESULT_WRITES_IN_ORDER
+            | AMDGPU_PROCESSOR_SCHEDULING_DGEMM_MEMORY_INTERLOCK
+            | AMDGPU_PROCESSOR_SCHEDULING_VMEM_REPLAY_CLAUSES,
+            occupancy=AMDGPU_OCCUPANCY_CDNA3,
+        ),
+        default=True,
     ),
-    AmdgpuTargetInfo(
-        target="gfx950",
-        processor="gfx950",
-        enum_value=2,
-        doc="CDNA 4 gfx950 target row.",
-        default_for_descriptor_set=True,
+    _target(10, cdna3_processor_info("gfx940")),
+    _target(11, cdna3_processor_info("gfx941")),
+    _target(
+        1,
+        cdna3_processor_info(
+            "gfx942", lds_bank_service_models=AMDGPU_LDS_BANK_SERVICE_MODELS_GFX942
+        ),
+        default=True,
     ),
-    AmdgpuTargetInfo(
-        target="gfx1100",
-        processor="gfx1100",
-        enum_value=3,
-        doc="RDNA 3 gfx1100 target row.",
-        default_for_descriptor_set=True,
+    _target(
+        2,
+        processor_info(
+            "gfx950",
+            flags=AMDGPU_PROCESSOR_INFO_FLAG_HSACO_EMISSION,
+            descriptor_set_key="amdgpu.cdna4.core",
+            elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4,
+            kernel_descriptor=AMDGPU_KERNEL_DESCRIPTOR_INFO_CDNA_GFX9,
+            max_wave_scratch_bytes=AMDGPU_GFX9_MAX_WAVE_SCRATCH_BYTES,
+            matrix_feature_profile=AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX950,
+            scheduling_bits=AMDGPU_PROCESSOR_SCHEDULING_CDNA_FIXED_WAIT_STATES,
+            max_workgroup_storage_bytes=AMDGPU_CDNA4_MAX_WORKGROUP_STORAGE_BYTES,
+            occupancy=AMDGPU_OCCUPANCY_CDNA4,
+        ),
+        default=True,
     ),
-    AmdgpuTargetInfo(
-        target="gfx1200",
-        processor="gfx1200",
-        enum_value=4,
-        doc="RDNA 4 gfx1200 target row.",
-        default_for_descriptor_set=True,
+    _target(
+        3,
+        rdna3_processor_info(
+            "gfx1100",
+            occupancy=AMDGPU_OCCUPANCY_RDNA_1536,
+            lds_bank_service_models=AMDGPU_LDS_BANK_SERVICE_MODELS_GFX1100,
+        ),
+        default=True,
     ),
-    AmdgpuTargetInfo(
-        target="gfx1250",
-        processor="gfx1250",
-        enum_value=5,
-        doc="RDNA 4 gfx1250 target row.",
-        default_for_descriptor_set=True,
+    _target(12, rdna3_processor_info("gfx1101", occupancy=AMDGPU_OCCUPANCY_RDNA_1536)),
+    _target(13, rdna3_processor_info("gfx1102")),
+    _target(14, rdna3_processor_info("gfx1103")),
+    _target(6, gfx115x_processor_info("gfx1150"), default=True),
+    _target(
+        15,
+        gfx115x_processor_info(
+            "gfx1151",
+            occupancy=AMDGPU_OCCUPANCY_RDNA_1536,
+            lds_bank_service_models=AMDGPU_LDS_BANK_SERVICE_MODELS_GFX1151,
+        ),
+    ),
+    _target(16, gfx115x_processor_info("gfx1152")),
+    _target(17, gfx115x_processor_info("gfx1153")),
+    _target(26, gfx115x_processor_info("gfx1154")),
+    _target(18, rdna4m_processor_info("gfx1170"), default=True),
+    _target(19, rdna4m_processor_info("gfx1171")),
+    _target(20, rdna4m_processor_info("gfx1172")),
+    _target(4, rdna4_processor_info("gfx1200"), default=True),
+    _target(21, rdna4_processor_info("gfx1201")),
+    _target(
+        5,
+        _gfx1250_processor_info("gfx1250"),
+        default=True,
         semantics=AmdgpuTargetSemantics(
             kernel_metadata_extensions=((".gfx1250_revision", "B0"),),
         ),
     ),
-    AmdgpuTargetInfo(
-        target="gfx1150",
-        processor="gfx1150",
-        enum_value=6,
-        doc="RDNA 3.5 gfx1150 target row.",
-        default_for_descriptor_set=True,
-    ),
-    AmdgpuTargetInfo(
-        target="gfx11-generic",
-        processor="gfx11-generic",
-        enum_value=7,
-        doc="GFX11 generic code-object target row.",
-        default_for_descriptor_set=True,
-    ),
-    AmdgpuTargetInfo(
-        target="gfx12-generic",
-        processor="gfx12-generic",
-        enum_value=8,
-        doc="GFX12 generic code-object target row.",
-        default_for_descriptor_set=True,
-    ),
-    AmdgpuTargetInfo(
-        target="gfx12-5-generic",
-        processor="gfx12-5-generic",
-        enum_value=9,
-        doc="GFX12.5 generic code-object target row.",
-        default_for_descriptor_set=True,
-    ),
-    AmdgpuTargetInfo(
-        target="gfx940",
-        processor="gfx940",
-        enum_value=10,
-        doc="CDNA 3 gfx940 target row.",
-    ),
-    AmdgpuTargetInfo(
-        target="gfx941",
-        processor="gfx941",
-        enum_value=11,
-        doc="CDNA 3 gfx941 target row.",
-    ),
-    AmdgpuTargetInfo(
-        target="gfx1101",
-        processor="gfx1101",
-        enum_value=12,
-        doc="RDNA 3 gfx1101 target row.",
-    ),
-    AmdgpuTargetInfo(
-        target="gfx1102",
-        processor="gfx1102",
-        enum_value=13,
-        doc="RDNA 3 gfx1102 target row.",
-    ),
-    AmdgpuTargetInfo(
-        target="gfx1103",
-        processor="gfx1103",
-        enum_value=14,
-        doc="RDNA 3 gfx1103 target row.",
-    ),
-    AmdgpuTargetInfo(
-        target="gfx1151",
-        processor="gfx1151",
-        enum_value=15,
-        doc="RDNA 3.5 gfx1151 target row.",
-    ),
-    AmdgpuTargetInfo(
-        target="gfx1152",
-        processor="gfx1152",
-        enum_value=16,
-        doc="RDNA 3.5 gfx1152 target row.",
-    ),
-    AmdgpuTargetInfo(
-        target="gfx1153",
-        processor="gfx1153",
-        enum_value=17,
-        doc="RDNA 3.5 gfx1153 target row.",
-    ),
-    AmdgpuTargetInfo(
-        target="gfx1170",
-        processor="gfx1170",
-        enum_value=18,
-        doc="RDNA 4m gfx1170 target row.",
-        default_for_descriptor_set=True,
-    ),
-    AmdgpuTargetInfo(
-        target="gfx1171",
-        processor="gfx1171",
-        enum_value=19,
-        doc="RDNA 4m gfx1171 target row.",
-    ),
-    AmdgpuTargetInfo(
-        target="gfx1172",
-        processor="gfx1172",
-        enum_value=20,
-        doc="RDNA 4m gfx1172 target row.",
-    ),
-    AmdgpuTargetInfo(
-        target="gfx1201",
-        processor="gfx1201",
-        enum_value=21,
-        doc="RDNA 4 gfx1201 target row.",
-    ),
-    AmdgpuTargetInfo(
-        target="gfx1251",
-        processor="gfx1251",
-        enum_value=22,
-        doc="RDNA 4 gfx1251 target row.",
-        default_for_descriptor_set=True,
-    ),
-    AmdgpuTargetInfo(
-        target="gfx9-4-generic",
-        processor="gfx9-4-generic",
-        enum_value=23,
-        doc="GFX9.4 generic code-object target row.",
-        default_for_descriptor_set=True,
-    ),
-    AmdgpuTargetInfo(
-        target="gfx1250-strict",
-        processor="gfx1250-strict",
-        enum_value=24,
-        doc="RDNA 4 gfx1250 A0 strict target row.",
-        default_for_descriptor_set=True,
+    _target(
+        24,
+        _gfx1250_processor_info("gfx1250-strict"),
+        default=True,
         semantics=AmdgpuTargetSemantics(
             descriptor_set_key="amdgpu.rdna4.gfx1250_a0.core",
             instruction_constraints=(
@@ -2044,19 +1820,63 @@ AMDGPU_TARGET_INFOS: tuple[AmdgpuTargetInfo, ...] = (
             kernel_metadata_extensions=((".gfx1250_revision", "A0"),),
         ),
     ),
-    AmdgpuTargetInfo(
-        target="gfx90a",
-        processor="gfx90a",
-        enum_value=25,
-        doc="CDNA 2 gfx90a target row.",
-        default_for_descriptor_set=True,
+    _target(
+        22,
+        gfx125x_processor_info(
+            "gfx1251",
+            descriptor_set_key="amdgpu.rdna4.gfx1251.core",
+            matrix_coexecution_profile=AMDGPU_MATRIX_COEXECUTION_PROFILE_XDL_LATENCY_16_32,
+        ),
+        default=True,
     ),
-    AmdgpuTargetInfo(
-        target="gfx1154",
-        processor="gfx1154",
-        enum_value=26,
-        doc="RDNA 3.5 gfx1154 target row.",
+    _target(
+        7,
+        rdna3_processor_info(
+            "gfx11-generic", descriptor_set_key="amdgpu.gfx11.generic.core"
+        ),
+        default=True,
     ),
+    _target(
+        8,
+        rdna4_processor_info(
+            "gfx12-generic", descriptor_set_key="amdgpu.gfx12.generic.core"
+        ),
+        default=True,
+    ),
+    _target(
+        23,
+        processor_info(
+            "gfx9-4-generic",
+            flags=AMDGPU_PROCESSOR_INFO_FLAG_HSACO_EMISSION,
+            descriptor_set_key="amdgpu.gfx9_4.generic.core",
+            elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4,
+            kernel_descriptor=AMDGPU_KERNEL_DESCRIPTOR_INFO_CDNA_GFX9,
+            max_wave_scratch_bytes=AMDGPU_GFX9_MAX_WAVE_SCRATCH_BYTES,
+            matrix_feature_profile=AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX9_4_GENERIC,
+            scheduling_bits=AMDGPU_PROCESSOR_SCHEDULING_CDNA_FIXED_WAIT_STATES,
+            max_workgroup_storage_bytes=AMDGPU_DEFAULT_MAX_WORKGROUP_STORAGE_BYTES,
+            occupancy=AMDGPU_OCCUPANCY_GFX9_4_GENERIC,
+        ),
+        default=True,
+    ),
+    _target(
+        9,
+        gfx125x_processor_info(
+            "gfx12-5-generic",
+            descriptor_set_key="amdgpu.gfx12_5.generic.core",
+            matrix_feature_profile=AMDGPU_MATRIX_FEATURE_PROFILE_WMMA_GFX12_5_GENERIC,
+            matrix_coexecution_profile=AMDGPU_MATRIX_COEXECUTION_PROFILE_XDL_LATENCY_16_32,
+        ),
+        default=True,
+    ),
+)
+
+AMDGPU_PROCESSOR_INFOS = (
+    *_RECOGNIZED_PROCESSORS,
+    *(processor for processor, _ in _TARGETS),
+)
+AMDGPU_TARGET_INFOS = tuple(
+    sorted((target for _, target in _TARGETS), key=lambda target: target.enum_value)
 )
 
 
@@ -2093,7 +1913,7 @@ def amdgpu_processor_occupancy_model(
 
 
 def sorted_target_infos() -> tuple[AmdgpuTargetInfo, ...]:
-    return tuple(sorted(AMDGPU_TARGET_INFOS, key=lambda info: info.enum_value))
+    return AMDGPU_TARGET_INFOS
 
 
 def amdgpu_processor_info_by_name(processor: str) -> AmdgpuProcessorInfo | None:

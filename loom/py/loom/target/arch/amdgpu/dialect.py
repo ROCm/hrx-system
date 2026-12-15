@@ -29,6 +29,7 @@ amdgpu_ops = Dialect(
     doc="AMDGPU processor target records.",
     default_phase=OpPhase.MODULE_METADATA,
     c_path="target/arch/amdgpu/ops",
+    checked_in_headers=False,
     register_by_default=False,
 )
 

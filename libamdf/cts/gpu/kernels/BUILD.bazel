@@ -118,7 +118,10 @@ amdf_cc_library(
     testonly = True,
     srcs = ["kernel.cc"],
     hdrs = ["kernel.h"],
-    deps = [":image"],
+    deps = [
+        ":image",
+        "//libamdf/cts/gpu/util:target",
+    ],
 )
 
 amdf_cc_library(

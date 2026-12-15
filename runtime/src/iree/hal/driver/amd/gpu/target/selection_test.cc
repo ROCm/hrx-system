@@ -57,7 +57,7 @@ class SelectionTest : public ::testing::Test {
 TEST_F(SelectionTest, CanonicalTargetsAcceptExactAndProjectedArtifacts) {
   static const char* const targets[] = {
 #define IREE_AMDGPU_TARGET_MAPPING(target, ...) target,
-#include "iree/hal/driver/amd/gpu/target/identity_catalog.inl"
+#include "build_tools/amdgpu/identity_catalog.inl"
 #undef IREE_AMDGPU_TARGET_MAPPING
   };
   for (const char* target : targets) {

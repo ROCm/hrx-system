@@ -78,7 +78,6 @@ hrx_cc_benchmark(
     srcs = [
         "transfer_benchmark.cpp",
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     data = [_HIP_RUNTIME],
     env = _HIP_RUNTIME_ENV,
@@ -86,7 +85,7 @@ hrx_cc_benchmark(
     tags = AMD_GPU_CTS_TAGS,
     target_compatible_with = _HIP_GPU_CTS_COMPATIBILITY,
     deps = [
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/cts/tests/executable:amdgpu_executable_test_kernels",
         "//libhrx/src/binding/hip:hip_dso_test_util",
         "//libhrx/src/binding/hip:launch_params",
@@ -100,7 +99,6 @@ hrx_cc_benchmark(
     srcs = [
         "dispatch_benchmark.cpp",
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     data = [_HIP_RUNTIME],
     env = _HIP_RUNTIME_ENV,
@@ -108,7 +106,7 @@ hrx_cc_benchmark(
     tags = AMD_GPU_CTS_TAGS,
     target_compatible_with = _HIP_GPU_CTS_COMPATIBILITY,
     deps = [
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/cts/tests/executable:amdgpu_executable_test_kernels",
         "//libhrx/src/binding/hip:hip_dso_test_util",
         "//libhrx/src/binding/hip:launch_params",
@@ -152,7 +150,6 @@ hrx_cc_test(
     srcs = [
         "device_selection_test.cpp",
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     data = [_HIP_RUNTIME],
     env = {
@@ -165,7 +162,7 @@ hrx_cc_test(
     tags = AMD_GPU_CTS_TAGS,
     target_compatible_with = _HIP_GPU_CTS_COMPATIBILITY,
     deps = [
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/cts/tests/executable:amdgpu_executable_test_kernels",
         "//libhrx/src/binding/hip:hip_dso_test_util",
     ] + _HIP_TEST_DEPS,
@@ -247,7 +244,6 @@ hrx_cc_test(
     srcs = [
         "profile_test.cpp",
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     data = [_HIP_RUNTIME],
     env = _HIP_RUNTIME_ENV,
@@ -256,7 +252,7 @@ hrx_cc_test(
     tags = AMD_GPU_CTS_TAGS,
     target_compatible_with = _HIP_GPU_CTS_COMPATIBILITY,
     deps = [
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/cts/tests/executable:amdgpu_executable_test_kernels",
         "//libhrx/src/binding/hip:hip_dso_test_util",
         "//runtime/src/iree/base",
@@ -271,7 +267,6 @@ hrx_cc_test(
     srcs = [
         "event_timing_test.cpp",
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     copts = ["-Wno-attributes"],
     data = [_HIP_RUNTIME],
@@ -281,7 +276,7 @@ hrx_cc_test(
     tags = AMD_GPU_CTS_TAGS,
     target_compatible_with = _HIP_GPU_CTS_COMPATIBILITY,
     deps = [
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/cts/tests/executable:amdgpu_executable_test_kernels",
         "//libhrx/src/binding/hip:hip_dso_test_util",
     ] + _HIP_TEST_DEPS,
@@ -292,7 +287,6 @@ hrx_cc_test(
     srcs = [
         "launch_validation_api_test.cc",
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     # The test loads the built runtime through its public ABI and resolves
     # production function handles from an embedded executable image.
@@ -303,8 +297,8 @@ hrx_cc_test(
     tags = AMD_GPU_CTS_TAGS,
     target_compatible_with = _HIP_GPU_CTS_COMPATIBILITY,
     deps = [
-        "//build_tools/amdgpu:target_map_h",
         "//build_tools/bazel:pthreads",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/cts/tests/executable:amdgpu_executable_test_kernels",
         "//libhrx/src/binding/hip:hip_dso_test_util",
     ] + _HIP_TEST_DEPS,
@@ -315,7 +309,6 @@ hrx_cc_test(
     srcs = [
         "stream_progress_test.cpp",
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     data = [_HIP_RUNTIME],
     env = _HIP_RUNTIME_ENV,
@@ -324,7 +317,7 @@ hrx_cc_test(
     tags = AMD_GPU_CTS_TAGS,
     target_compatible_with = _HIP_GPU_CTS_COMPATIBILITY,
     deps = [
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/cts/tests/executable:amdgpu_executable_test_kernels",
         "//libhrx/src/binding/hip:hip_dso_test_util",
     ] + _HIP_TEST_DEPS,
@@ -335,7 +328,6 @@ hrx_cc_test(
     srcs = [
         "stream_overlap_test.cpp",
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     data = [_HIP_RUNTIME],
     env = _HIP_RUNTIME_ENV,
@@ -344,7 +336,7 @@ hrx_cc_test(
     tags = AMD_GPU_CTS_TAGS,
     target_compatible_with = _HIP_GPU_CTS_COMPATIBILITY,
     deps = [
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/cts/tests/executable:amdgpu_executable_test_kernels",
         "//libhrx/src/binding/hip:hip_dso_test_util",
     ] + _HIP_TEST_DEPS,
@@ -357,7 +349,6 @@ hrx_cc_test(
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
         "//libhrx/cts/core:amdgpu_hip_cooperative_test_data.hpp",
         "//libhrx/cts/core:amdgpu_hip_printf_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     copts = ["-Wno-attributes"],
     data = [_HIP_RUNTIME],
@@ -368,7 +359,7 @@ hrx_cc_test(
     target_compatible_with = _HIP_GPU_CTS_COMPATIBILITY,
     deps = [
         ":amdgpu_hip_printf_test_kernels",
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/cts/tests/executable:amdgpu_executable_test_kernels",
         "//libhrx/src/binding/hip:hip_dso_test_util",
         "//runtime/src/iree/hal/driver/amd/gpu/image:cooperative_images",
@@ -380,7 +371,6 @@ hrx_cc_test(
     srcs = [
         "graph_memory_execution_test.cpp",
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     data = [_HIP_RUNTIME],
     env = _HIP_RUNTIME_ENV | {"HRX_GPU_DRIVER": "amdgpu"},
@@ -391,7 +381,7 @@ hrx_cc_test(
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/cts/tests/executable:amdgpu_executable_test_kernels",
         "//libhrx/src/binding/hip:hip_dso_test_util",
     ] + _HIP_TEST_DEPS,
@@ -403,7 +393,6 @@ hrx_cc_test(
         "module_library_execution_test.cpp",
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
         "//libhrx/cts/core:amdgpu_hip_module_library_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     copts = ["-Wno-attributes"],
     data = [_HIP_RUNTIME],
@@ -420,7 +409,7 @@ hrx_cc_test(
     target_compatible_with = _HIP_GPU_CTS_COMPATIBILITY,
     deps = [
         ":amdgpu_hip_module_library_test_kernels",
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/cts/tests/executable:amdgpu_executable_test_kernels",
         "//runtime/src/iree/testing:temp_file",
     ] + _HIP_TEST_DEPS,
@@ -431,7 +420,6 @@ hrx_cc_test(
     srcs = [
         "occupancy_test.cpp",
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     copts = ["-Wno-attributes"],
     data = [_HIP_RUNTIME],
@@ -441,7 +429,7 @@ hrx_cc_test(
     tags = AMD_GPU_CTS_TAGS,
     target_compatible_with = _HIP_GPU_CTS_COMPATIBILITY,
     deps = [
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/cts/tests/executable:amdgpu_executable_test_kernels",
         "//libhrx/src/binding/hip:hip_dso_test_util",
     ] + _HIP_TEST_DEPS,
@@ -452,7 +440,6 @@ hrx_cc_test(
     srcs = [
         "execution_resources_test.cpp",
         "//libhrx/cts/core:amdgpu_executable_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     data = [_HIP_RUNTIME],
     env = _HIP_RUNTIME_ENV,
@@ -461,7 +448,7 @@ hrx_cc_test(
     tags = AMD_GPU_CTS_TAGS,
     target_compatible_with = _HIP_GPU_CTS_COMPATIBILITY,
     deps = [
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/cts/tests/executable:amdgpu_executable_test_kernels",
         "//libhrx/src/binding/hip:hip_dso_test_util",
     ] + _HIP_TEST_DEPS,
@@ -472,7 +459,6 @@ hrx_cc_test(
     srcs = [
         "device_event_sink_test.cpp",
         "//libhrx/cts/core:amdgpu_hip_printf_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     copts = ["-Wno-attributes"],
     data = [_HIP_RUNTIME],
@@ -483,7 +469,7 @@ hrx_cc_test(
     target_compatible_with = _HIP_GPU_CTS_COMPATIBILITY,
     deps = [
         ":amdgpu_hip_printf_test_kernels",
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/src/binding/hip:hip_dso_test_util",
     ] + _HIP_TEST_DEPS,
 )
@@ -493,7 +479,6 @@ hrx_cc_test(
     srcs = [
         "blocking_printf_stress_test.cpp",
         "//libhrx/cts/core:amdgpu_hip_printf_test_data.hpp",
-        "//libhrx/cts/core:amdgpu_test_data.hpp",
     ],
     copts = ["-Wno-attributes"],
     data = [_HIP_RUNTIME],
@@ -507,7 +492,7 @@ hrx_cc_test(
     target_compatible_with = _HIP_GPU_CTS_COMPATIBILITY,
     deps = [
         ":amdgpu_hip_printf_test_kernels",
-        "//build_tools/amdgpu:target_map_h",
+        "//libhrx/cts/core:amdgpu_test_data",
         "//libhrx/src/binding/hip:hip_dso_test_util",
     ] + _HIP_TEST_DEPS,
 )

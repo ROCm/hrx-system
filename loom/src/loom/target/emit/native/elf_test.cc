@@ -412,7 +412,7 @@ TEST(NativeElfTest, WritesAmdgpuNoteElfEnvelope) {
       .machine = LOOM_NATIVE_ELF_MACHINE_AMDGPU,
       .os_abi = LOOM_NATIVE_ELF_OS_ABI_AMDGPU_HSA,
       .abi_version = LOOM_NATIVE_ELF_ABI_VERSION_AMDGPU_HSA_V5,
-      .flags = LOOM_NATIVE_ELF_AMDGPU_FLAG_MACH_GFX1100,
+      .flags = 0x041,  // gfx1100
       .entry = 0,
       .sections = sections,
       .section_count = IREE_ARRAYSIZE(sections),
@@ -448,7 +448,7 @@ TEST(NativeElfTest, WritesAmdgpuNoteElfEnvelope) {
   EXPECT_EQ(LoadLeU64(bytes, 24), 0u);
   EXPECT_EQ(LoadLeU64(bytes, 32), 64u);
   EXPECT_EQ(LoadLeU64(bytes, 40), section_header_offset);
-  EXPECT_EQ(LoadLeU32(bytes, 48), LOOM_NATIVE_ELF_AMDGPU_FLAG_MACH_GFX1100);
+  EXPECT_EQ(LoadLeU32(bytes, 48), file.flags);
   EXPECT_EQ(LoadLeU16(bytes, 52), 64u);
   EXPECT_EQ(LoadLeU16(bytes, 54), 56u);
   EXPECT_EQ(LoadLeU16(bytes, 56), 1u);

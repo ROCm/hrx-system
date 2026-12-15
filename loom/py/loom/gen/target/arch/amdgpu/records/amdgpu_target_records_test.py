@@ -64,7 +64,6 @@ def _row(
     descriptor_set = _descriptor_set_info()
     processor = processor_info(
         processor_name,
-        0x001,
         descriptor_set_key=descriptor_set.key,
         max_workgroup_storage_bytes=max_workgroup_storage_bytes,
     )
@@ -184,42 +183,42 @@ def test_target_records_reject_unknown_processor() -> None:
 
 def test_target_records_reject_sparse_enum_values() -> None:
     with _raises_value_error("dense one-based range"):
-        amdgpu_target_records._validate_target_record_infos((_row("gfx-test", enum_value=2),))
+        amdgpu_target_records._validate_target_record_infos((_row("gfx1100", enum_value=2),))
 
 
 def test_target_records_reject_duplicate_identities() -> None:
     with _raises_value_error("identities must be unique"):
         amdgpu_target_records._validate_target_record_infos(
             (
-                _row("gfx-test", enum_value=1),
-                _row("gfx-test", enum_value=2, default_for_descriptor_set=False),
+                _row("gfx1100", enum_value=1),
+                _row("gfx1100", enum_value=2, default_for_descriptor_set=False),
             )
         )
 
 
 def test_target_records_require_one_default_per_descriptor_set() -> None:
     with _raises_value_error("requires exactly one default target record, found 0"):
-        amdgpu_target_records._validate_target_record_infos((_row("gfx-test", default_for_descriptor_set=False),))
+        amdgpu_target_records._validate_target_record_infos((_row("gfx1100", default_for_descriptor_set=False),))
 
     with _raises_value_error("requires exactly one default target record, found 2"):
         amdgpu_target_records._validate_target_record_infos(
             (
-                _row("gfx-test-a", enum_value=1),
-                _row("gfx-test-b", enum_value=2),
+                _row("gfx1100", enum_value=1),
+                _row("gfx1101", enum_value=2),
             )
         )
 
 
 def test_target_records_require_consistent_descriptor_set_storage_limits() -> None:
     with _raises_value_error("requires a max workgroup storage limit"):
-        amdgpu_target_records._validate_target_record_infos((_row("gfx-test", max_workgroup_storage_bytes=0),))
+        amdgpu_target_records._validate_target_record_infos((_row("gfx1100", max_workgroup_storage_bytes=0),))
 
     with _raises_value_error("inconsistent max workgroup storage limits"):
         amdgpu_target_records._validate_target_record_infos(
             (
-                _row("gfx-test-a", enum_value=1),
+                _row("gfx1100", enum_value=1),
                 _row(
-                    "gfx-test-b",
+                    "gfx1101",
                     enum_value=2,
                     default_for_descriptor_set=False,
                     max_workgroup_storage_bytes=32 * 1024,

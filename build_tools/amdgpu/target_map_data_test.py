@@ -16,8 +16,7 @@ from build_tools.amdgpu.target_map_data import (
     AmdgpuGenericCodeObjectInfo,
     AmdgpuPhysicalTargetInfo,
     generic_code_object_current_version,
-    physical_target_info,
-    processor_has_physical_target_infos,
+    resolve_physical_target,
     target_id_features_for_processor,
     target_processor,
     validate_target_map_data,
@@ -87,18 +86,11 @@ class TargetMapDataTest(unittest.TestCase):
         self.assertIsNone(target_processor("gfx-future"))
 
     def test_physical_revision_resolves_to_a_canonical_target(self):
-        self.assertTrue(processor_has_physical_target_infos("gfx1250"))
-        self.assertFalse(processor_has_physical_target_infos("gfx1100"))
-        self.assertEqual(
-            physical_target_info("gfx1250", 0),
-            AmdgpuPhysicalTargetInfo("gfx1250", 0, "gfx1250-strict"),
-        )
-        self.assertEqual(
-            physical_target_info("gfx1250", 1),
-            AmdgpuPhysicalTargetInfo("gfx1250", 1, "gfx1250"),
-        )
-        self.assertIsNone(physical_target_info("gfx1250", 2))
-        self.assertIsNone(physical_target_info("gfx1100", 4))
+        self.assertEqual(resolve_physical_target("gfx1250", 0), "gfx1250-strict")
+        self.assertEqual(resolve_physical_target("gfx1250", 1), "gfx1250")
+        self.assertIsNone(resolve_physical_target("gfx1250", 2))
+        self.assertIsNone(resolve_physical_target("gfx1250", None))
+        self.assertEqual(resolve_physical_target("gfx1100", 4), "gfx1100")
 
     def test_rejects_out_of_range_asic_revision(self):
         with self.assertRaisesRegex(ValueError, "outside the uint32 range"):

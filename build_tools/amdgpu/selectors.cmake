@@ -4,7 +4,25 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-include("${CMAKE_CURRENT_LIST_DIR}/target_map.cmake")
+include_guard()
+
+# Selectors are needed before the BUILD package conversion. Evaluate the
+# same declarations and register their transitive inputs for reconfiguration.
+set(_IREE_AMDGPU_CONFIGURE_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/configure.py")
+macro(iree_amdgpu_load_selectors source)
+  if(NOT Python3_EXECUTABLE)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  endif()
+  execute_process(
+    COMMAND "${Python3_EXECUTABLE}" -B "${_IREE_AMDGPU_CONFIGURE_SCRIPT}" "${source}"
+    OUTPUT_VARIABLE _amdgpu_config
+    COMMAND_ERROR_IS_FATAL ANY
+  )
+  cmake_language(EVAL CODE "${_amdgpu_config}")
+  unset(_amdgpu_config)
+endmacro()
+
+iree_amdgpu_load_selectors("${CMAKE_CURRENT_LIST_DIR}/target_map.bzl")
 
 set(IREE_AMDGPU_TARGET_EXPANSION_CODE_OBJECT "code-object")
 set(IREE_AMDGPU_TARGET_EXPANSION_DEVICE_BINARY "device-binary")
@@ -16,20 +34,15 @@ function(iree_amdgpu_target_label_fragment out_var target)
   set(${out_var} "${_fragment}" PARENT_SCOPE)
 endfunction()
 
-function(iree_amdgpu_target_family_var out_var family)
-  string(MAKE_C_IDENTIFIER "${family}" _family_identifier)
-  set(${out_var} "_IREE_AMDGPU_TARGET_FAMILY_${_family_identifier}" PARENT_SCOPE)
-endfunction()
-
 function(iree_amdgpu_target_code_object out_var target)
-  set(${out_var} "${_IREE_AMDGPU_TARGET_CODE_OBJECT_${target}}" PARENT_SCOPE)
+  set(${out_var} "${_IREE_AMDGPU_EXACT_TARGET_CODE_OBJECTS_${target}}" PARENT_SCOPE)
 endfunction()
 
 function(_iree_amdgpu_available_selectors out_var)
   set(_available_selectors
     ${_IREE_AMDGPU_EXACT_TARGETS}
     ${_IREE_AMDGPU_CODE_OBJECT_TARGETS}
-    ${_IREE_AMDGPU_TARGET_FAMILIES}
+    ${_IREE_AMDGPU_TARGET_FAMILY_NAMES}
   )
   list(REMOVE_DUPLICATES _available_selectors)
   list(SORT _available_selectors)
@@ -50,9 +63,8 @@ function(_iree_amdgpu_append_code_object_selector out_targets selector)
   elseif("${selector}" IN_LIST _IREE_AMDGPU_EXACT_TARGETS)
     iree_amdgpu_target_code_object(_code_object_target "${selector}")
     list(APPEND _expanded_targets "${_code_object_target}")
-  elseif("${selector}" IN_LIST _IREE_AMDGPU_TARGET_FAMILIES)
-    iree_amdgpu_target_family_var(_family_var "${selector}")
-    foreach(_exact_target ${${_family_var}})
+  elseif("${selector}" IN_LIST _IREE_AMDGPU_TARGET_FAMILY_NAMES)
+    foreach(_exact_target ${_IREE_AMDGPU_TARGET_FAMILIES_${selector}})
       iree_amdgpu_target_code_object(_code_object_target "${_exact_target}")
       list(APPEND _expanded_targets "${_code_object_target}")
     endforeach()
@@ -73,9 +85,8 @@ function(_iree_amdgpu_append_exact_selector out_targets selector)
         list(APPEND _expanded_targets "${_exact_target}")
       endif()
     endforeach()
-  elseif("${selector}" IN_LIST _IREE_AMDGPU_TARGET_FAMILIES)
-    iree_amdgpu_target_family_var(_family_var "${selector}")
-    list(APPEND _expanded_targets ${${_family_var}})
+  elseif("${selector}" IN_LIST _IREE_AMDGPU_TARGET_FAMILY_NAMES)
+    list(APPEND _expanded_targets ${_IREE_AMDGPU_TARGET_FAMILIES_${selector}})
   else()
     _iree_amdgpu_unknown_selector("${selector}")
   endif()
@@ -88,7 +99,7 @@ function(_iree_amdgpu_append_device_binary_selector out_targets selector)
   _iree_amdgpu_append_exact_selector(_exact_targets "${selector}")
   foreach(_exact_target ${_exact_targets})
     list(APPEND _expanded_targets
-      ${_IREE_AMDGPU_TARGET_DEVICE_BINARY_VARIANTS_${_exact_target}}
+      ${_IREE_AMDGPU_EXACT_TARGET_DEVICE_BINARY_VARIANTS_${_exact_target}}
     )
     iree_amdgpu_target_code_object(_code_object_target "${_exact_target}")
     list(APPEND _expanded_targets "${_code_object_target}")
