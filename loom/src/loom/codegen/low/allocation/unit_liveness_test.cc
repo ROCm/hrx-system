@@ -1490,7 +1490,7 @@ TEST_F(LowAllocationUnitLivenessTest,
       }
       // The origin contributes its own contiguous physical interval. Widening
       // it before collecting the other members would fill the gap [7, 10).
-      uint64_t incomplete_words[] = {1u << origin};
+      uint64_t incomplete_words[] = {UINT64_C(1) << origin};
       loom_low_allocation_unit_liveness_t unit_liveness = {
           .values = values,
           .start_points = starts.data(),
@@ -1690,7 +1690,7 @@ TEST_F(LowAllocationUnitLivenessTest, RetainsSparseTiedStorageReservations) {
       {0, 0}, {1, 4}, {2, 8}, {3, 13}, {4, 15}, {5, 17}};
   uint32_t starts[] = {0, 4, 8, 13, 15, 17};
   uint32_t ends[] = {13, 5, 11, 14, 17, 19};
-  uint64_t incomplete[] = {(1u << 2) | (1u << 4)};
+  uint64_t incomplete[] = {(UINT64_C(1) << 2) | (UINT64_C(1) << 4)};
   std::array<loom_liveness_segment_t, IREE_ARRAYSIZE(segments)>
       storage_segments;
   for (iree_host_size_t i = 0; i < storage_segments.size(); ++i) {
