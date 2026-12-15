@@ -1839,7 +1839,8 @@ iree_status_t loom_serve_text_chat_complete(
     status = loom_serve_text_chat_output_next(
         chat, response, LOOM_SERVE_TEXT_CHAT_OUTPUT_COMPLETE, scratch_allocator,
         &output);
-  } while (iree_status_is_ok(status) && output.advanced);
+  } while (iree_status_is_ok(status) && output.advanced &&
+           chat->output.cursor < response.size);
   if (!iree_status_is_ok(status)) {
     status = loom_serve_text_chat_completion_fail(
         status, LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_OUTPUT_NEXT, 0, 0,
