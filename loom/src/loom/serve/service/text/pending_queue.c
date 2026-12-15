@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "loom/serve/service/text/completion.h"
+#include "loom/serve/service/text/mirror.h"
 
 iree_status_t loom_serve_text_pending_queue_initialize(
     loom_serve_text_model_t* model, loom_serve_text_telemetry_t* telemetry,
@@ -92,6 +93,7 @@ void loom_serve_text_pending_queue_push(
     loom_serve_text_protocol_t protocol,
     loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
+    loom_serve_text_shard_sequence_t ring_sequence,
     loom_serve_text_receipt_t receipt) {
   if (checkpoint) {
     ++checkpoint->pending;
@@ -103,6 +105,7 @@ void loom_serve_text_pending_queue_push(
       .body = submission.body,
       .name = submission.name,
       .checkpoint = checkpoint,
+      .ring_sequence = ring_sequence,
       .receipt = receipt,
   };
   if (sequence) {
@@ -181,6 +184,29 @@ loom_serve_text_session_t* loom_serve_text_pending_queue_match(
   return selected;
 }
 
+loom_serve_text_session_t* loom_serve_text_pending_queue_match_session(
+    loom_serve_text_pending_queue_t* queue,
+    loom_serve_text_session_t* session) {
+  loom_serve_text_pending_request_t* request = queue->prepared.request;
+  if (request->protocol != LOOM_SERVE_TEXT_PROTOCOL_CHAT ||
+      request->checkpoint) {
+    return session;
+  }
+  request->session_prefix_count = 0;
+  if (request->name.size) {
+    const loom_serve_text_input_prefix_t prefix =
+        loom_serve_text_pending_queue_prefix(queue, session);
+    request->session_prefix_count = loom_serve_text_input_match(
+        &request->input, &request->chat, prefix.completion);
+  } else if (!session->request.consumer.self && !session->preparing &&
+             !session->lifetime.name[0] &&
+             loom_serve_text_row_position(session->row)) {
+    request->session_prefix_count = loom_serve_text_input_match(
+        &request->input, &request->chat, &session->completion);
+  }
+  return session;
+}
+
 iree_status_t loom_serve_text_pending_queue_prepare(
     loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
     iree_host_size_t default_max_tokens, iree_host_size_t row_count,
@@ -202,18 +228,29 @@ iree_status_t loom_serve_text_pending_queue_prepare(
   if (!encodes && pending->body) {
     const loom_serve_text_chat_policy_t* policy =
         loom_serve_text_model_chat_policy(queue->model);
+    // A mirrored request carries the body of the shard that accepted it, which
+    // names that shard's model. It has already been routed, so there is no
+    // model left to select here and an empty name tells the parser to skip the
+    // check rather than reject a correctly delivered request.
+    const iree_string_view_t selecting =
+        loom_serve_text_mirror_owns(pending->consumer)
+            ? iree_string_view_empty()
+            : name;
+    // Every card of a ring samples its own copy of an unseeded request, so
+    // its nonce has to be the same on each.
+    const uint64_t nonce = pending->ring_sequence ? pending->ring_sequence
+                                                  : pending->receipt.serial;
     iree_vm_buffer_t* body = NULL;
     status = loom_serve_text_request_take_body(&pending->body,
                                                queue->host_allocator, &body);
     if (iree_status_is_ok(status)) {
-      status =
-          pending->protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION
-              ? loom_serve_text_completion_initialize(
-                    policy, name, body, pending->receipt.serial,
-                    default_max_tokens, queue->host_allocator, &pending->chat)
-              : loom_serve_text_chat_initialize(
-                    policy, name, body, pending->receipt.serial, 0,
-                    default_max_tokens, queue->host_allocator, &pending->chat);
+      status = pending->protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION
+                   ? loom_serve_text_completion_initialize(
+                         policy, selecting, body, nonce, default_max_tokens,
+                         queue->host_allocator, &pending->chat)
+                   : loom_serve_text_chat_initialize(
+                         policy, selecting, body, nonce, 0, default_max_tokens,
+                         queue->host_allocator, &pending->chat);
       iree_vm_buffer_release(body);
     }
   }
@@ -313,6 +350,7 @@ iree_status_t loom_serve_text_pending_queue_admit(
   session->request.sequence = request.sequence;
   session->request.media = request.media;
   session->request.phase = LOOM_SERVE_TEXT_REQUEST_PREFILL;
+  session->request.ring_sequence = request.ring_sequence;
   session->request.input.count = input_count;
   session->request.input.origin = input_origin;
   loom_serve_text_prefix_request_initialize(prefix, &session->request.prefix);
@@ -390,7 +428,10 @@ void loom_serve_text_pending_queue_cancel(
 bool loom_serve_text_pending_queue_cancel_failed(
     loom_serve_text_pending_queue_t* queue,
     const loom_serve_text_pending_request_t* borrowed, bool rows_borrowed,
-    loom_serve_text_media_projector_t* projector) {
+    loom_serve_text_media_projector_t* projector,
+    void (*release)(void* self,
+                    const loom_serve_text_pending_request_t* request),
+    void* release_self) {
   bool progress = false;
   for (iree_host_size_t i = 0; i < queue->count;) {
     loom_serve_text_pending_request_t* request = queue->values[i];
@@ -400,6 +441,9 @@ bool loom_serve_text_pending_queue_cancel_failed(
         (!rows_borrowed || !request->continuation.session) &&
         !request->consumer.vtable->is_open(request->consumer.self) &&
         loom_serve_text_media_projector_cancel(projector, request->media)) {
+      if (release) {
+        release(release_self, request);
+      }
       loom_serve_text_pending_queue_cancel(queue, i, projector);
       progress = true;
     } else {

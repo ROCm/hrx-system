@@ -6,6 +6,8 @@
 
 #include "loom/serve/service/text/epoch_plan.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "loom/serve/service/text/state.h"

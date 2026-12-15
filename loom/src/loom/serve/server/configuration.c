@@ -178,7 +178,7 @@ typedef struct loom_serve_model_configuration_options_scan_t {
 // bug rather than a missing tolerance. Adding a member here therefore means
 // checking the model package's prepare parser and its chat policy together.
 static const char* const loom_serve_model_configuration_shard_keys[] = {
-    "inkling.shards", "inkling.shard", "inkling.sampling_decomposable"};
+    "loom.shards", "loom.shard", "loom.sampling_decomposable"};
 
 static iree_status_t loom_serve_model_configuration_options_member(
     void* self, iree_string_view_t key, iree_json_value_type_t type,
@@ -237,7 +237,7 @@ static iree_status_t loom_serve_model_configuration_shards(
   // Every deployment is scanned, sharded or not, and before the whole-model
   // return below. The reserved keys are refused on the strength of the service
   // owning them rather than on this deployment having declared a ring: a
-  // deployment that omits 'shards' and authors 'inkling.shards' in its options
+  // deployment that omits 'shards' and authors 'loom.shards' in its options
   // instead reaches the model program with a shard count the service never
   // qualified a ring for, so the program enables its reduce points while no
   // ordering words exist and no partial regions were reserved. Its first
@@ -268,10 +268,9 @@ static iree_status_t loom_serve_model_configuration_shards(
   char identity[160];
   const int length = snprintf(
       identity, sizeof(identity),
-      "{\"inkling.shards\":%" PRIhsz ",\"inkling.shard\":%" PRIhsz "%s%s",
+      "{\"loom.shards\":%" PRIhsz ",\"loom.shard\":%" PRIhsz "%s%s",
       model->shard_count, model->shard_index,
-      model->sampling_decomposable ? ",\"inkling.sampling_decomposable\":1"
-                                   : "",
+      model->sampling_decomposable ? ",\"loom.sampling_decomposable\":1" : "",
       scan.count ? "," : "");
   if (length < 0 || (size_t)length >= sizeof(identity)) {
     return iree_make_status(IREE_STATUS_INTERNAL,
@@ -1095,6 +1094,13 @@ static iree_status_t loom_serve_model_configuration_model_parse(
   if (out_model->ring_pool.size && out_model->shard_count < 2) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "model field 'ring_pool' requires 'shards'");
+  }
+  // Each shard would bound its publications by its own clock, and the peer
+  // reduce needs every shard to plan the same packet.
+  if (out_model->scheduling_quantum && out_model->shard_count > 1) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "model field 'scheduling_quantum_ms' cannot apply to 'shards'");
   }
   if (resolved_sources) {
     // Resolution changes the source namespace to the card's directory. The

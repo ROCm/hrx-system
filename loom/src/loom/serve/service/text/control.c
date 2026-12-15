@@ -112,9 +112,16 @@ iree_status_t loom_serve_text_control_initialize(
       control->host.bytes[TEXT_HOST_RESULTS],
       control->host.bytes[TEXT_HOST_NEXT_RESULTS],
   };
+  // Largest typed execute_N the source may import. Six buffers carry an
+  // ordinary epoch; a tensor-parallel source threads its three ring roots -
+  // its published partial, the peer partial it consumes, and the ordering
+  // reservation - into the same stage invocation, which needs nine. The spare
+  // arity is deliberate headroom: this contract has already been extended
+  // once, and every arity from zero through the capacity is available, so
+  // over-provisioning exposes unused imports and costs nothing else.
   const loom_runtime_module_options_t options = {
       .owned_hal_arguments = owned_hal_arguments,
-      .binding_capacity = 7,
+      .binding_capacity = 10,
       .stages = {stage_count, stages},
       .feedback = {IREE_ARRAYSIZE(feedback), feedback},
   };
@@ -145,7 +152,24 @@ iree_status_t loom_serve_text_control_initialize(
     status = loom_serve_text_tool_xml_module_create(
         source->environment, host_allocator, &libraries[library_count++]);
   }
-  if (iree_status_is_ok(status) && state->declared_storage.count) {
+  // Constructed whether or not the source declared a root. The capability is
+  // resolved at link, so a program importing storage.buffer to reach its ring
+  // roots fails to link without it even on a path that never calls it, and a
+  // source cannot declare a root conditionally because a zero extent is
+  // rejected.
+  //
+  // This is necessary and not sufficient, and the second half is why a sharded
+  // source still declares its ring roots at every shard count. Resolving the
+  // import does not make the call succeed: a control program fetches its
+  // ordinals on every step, before anything has established whether this card
+  // is sharded, and against an empty table every one of those fetches fails
+  // with an ordinal beyond the declared capacity. The fetch cannot be made
+  // conditional either, because the control program has no channel through
+  // which to learn the shard count. So the roots have to exist; what this
+  // earns is that a source which does declare them links at all, and that a
+  // mismatch is reported as the ordinal it asked for rather than as a missing
+  // capability.
+  if (iree_status_is_ok(status)) {
     status = loom_runtime_storage_module_create(
         &source->types, &source->vm_types,
         (loom_runtime_storage_module_options_t){

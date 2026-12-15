@@ -161,3 +161,12 @@ iree_host_size_t loom_serve_text_model_row_count(
     const loom_serve_text_model_t* model) {
   return model->row_count;
 }
+
+iree_hal_buffer_t* loom_serve_text_model_shard_root(
+    const loom_serve_text_model_t* model, iree_host_size_t ordinal) {
+  if (model->shards < 2 || ordinal > LOOM_SERVE_TEXT_SHARD_RECEIVED_ROOT ||
+      model->state.declared_storage.count <= ordinal) {
+    return NULL;
+  }
+  return model->state.declared_storage.buffers[ordinal];
+}

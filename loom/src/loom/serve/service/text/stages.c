@@ -74,14 +74,49 @@ static iree_status_t loom_serve_text_check_layouts(
     const uint32_t binding_count =
         program->requirements.rebindable_binding_count;
     const uint32_t roots = program->requirements.fixed_buffer_count;
+    // Eleven is the runner's reach, not a property of this service: the
+    // control module exposes execute_N up to its binding capacity of ten, and
+    // the runner inserts the compiler's private transient binding after
+    // whatever the program passes, so a stage can declare ten program-supplied
+    // bindings plus that one. The transient must remain LAST - the check below
+    // pins its index to binding_count - 1 - so bindings may be added ahead of
+    // it and never after.
+    // Checked one condition at a time. These are six independent facts about a
+    // stage and a single message for all of them cannot say which one failed,
+    // which costs whoever is changing a model program a bisect to learn what
+    // this already knows.
     if (program->parameter_roots.count != roots ||
-        declaration->parameter_count != roots || binding_count < 1 ||
-        binding_count > 8 ||
-        (program->requirements.transient.binding_index != UINT32_MAX &&
-         program->requirements.transient.binding_index != binding_count - 1) ||
-        program->requirements.launch_counts.required_byte_length != 0) {
+        declaration->parameter_count != roots) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "stage %" PRIhsz
+          " reflects %u fixed roots, its program names %" PRIhsz
+          " and its declaration %" PRIhsz,
+          i, roots, (iree_host_size_t)program->parameter_roots.count,
+          (iree_host_size_t)declaration->parameter_count);
+    }
+    if (binding_count < 1 || binding_count > 11) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "stage does not match the token runner bindings");
+                              "stage %" PRIhsz
+                              " declares %u rebindable "
+                              "bindings; the runner reaches 1 to 11",
+                              i, binding_count);
+    }
+    if (program->requirements.transient.binding_index != UINT32_MAX &&
+        program->requirements.transient.binding_index != binding_count - 1) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "stage %" PRIhsz
+          " places its private transient at binding %u of %u; "
+          "it must be last, so added bindings go ahead of it and never after",
+          i, program->requirements.transient.binding_index, binding_count);
+    }
+    if (program->requirements.launch_counts.required_byte_length != 0) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "stage %" PRIhsz
+                              " requires a launch-count buffer, which the "
+                              "token runner does not supply",
+                              i);
     }
     for (uint32_t root = 0; root < roots; ++root) {
       const loom_runtime_preparation_parameter_t* parameter =
@@ -99,10 +134,20 @@ static iree_status_t loom_serve_text_check_layouts(
     }
     const bool has_workspace =
         program->requirements.transient.required_byte_length != 0;
-    if (roots != 1 || binding_count - has_workspace != TEXT_BINDING_COUNT) {
+    // A shared stage binds at least the row state this service owns and may
+    // bind more that the model program supplies itself. TEXT_BINDING_COUNT is
+    // the service's own set - the buffers it passes to the control entry from
+    // row->state->buffers - and it stays six because it sizes that storage. A
+    // tensor-parallel source reaches its ring roots through storage.buffer and
+    // passes them to execute_N alongside those six, so its stage declares more
+    // bindings than this service knows the names of. Nothing downstream needs
+    // this to be exact: stage_binding reports the stage's true count to the
+    // runner, and the runner checks the program's call against that arity, so
+    // a program passing the wrong number is caught there rather than here.
+    if (roots != 1 || binding_count - has_workspace < TEXT_BINDING_COUNT) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
-          "shared stages must implement the target bindings");
+          "shared stages must implement at least the target bindings");
     }
     if (!loom_runtime_preparation_parameter_equal(&declaration->parameters[0],
                                                   checkpoint)) {

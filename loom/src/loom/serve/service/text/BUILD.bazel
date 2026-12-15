@@ -1017,6 +1017,44 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "shard",
+    hdrs = ["shard.h"],
+    deps = [
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "mirror",
+    srcs = ["mirror.c"],
+    hdrs = ["mirror.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":chat",
+        ":consumer",
+        ":shard",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "ring_plan",
+    srcs = ["ring_plan.c"],
+    hdrs = ["ring_plan.h"],
+    deps = ["//runtime/src/iree/base"],
+)
+
+loom_cc_test(
+    name = "ring_plan_test",
+    srcs = ["ring_plan_test.cc"],
+    deps = [
+        ":ring_plan",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
     name = "stream",
     srcs = ["stream.c"],
     hdrs = ["stream.h"],
@@ -1051,6 +1089,7 @@ loom_cc_library(
         ":model",
         ":prefix_cache",
         ":sequence",
+        ":shard",
         "//loom/src/loom/runtime/host:clock",
         "//loom/src/loom/service:inspection",
         "//loom/src/loom/service/telemetry:record",
@@ -1329,6 +1368,7 @@ loom_cc_library(
         ":pending_continuation",
         ":schedule",
         ":sequence",
+        ":shard",
         ":telemetry",
         "//loom/src/loom/runtime/telemetry:stream",
         "//loom/src/loom/service/telemetry:record",
@@ -1348,6 +1388,7 @@ loom_cc_library(
         ":consumer",
         ":input",
         ":media_projector",
+        ":mirror",
         ":model",
         ":pending_continuation",
         ":pending_request",
@@ -1355,6 +1396,7 @@ loom_cc_library(
         ":sequence",
         ":session",
         ":session_cache",
+        ":shard",
         ":telemetry",
         "//loom/src/loom/runtime/parameter:residency",
         "//loom/src/loom/runtime/telemetry:stream",
@@ -1406,6 +1448,7 @@ loom_cc_library(
         ":input",
         ":input_count",
         ":media_projector",
+        ":mirror",
         ":model",
         ":packing",
         ":pending_continuation",
@@ -1417,6 +1460,7 @@ loom_cc_library(
         ":sequence",
         ":session",
         ":session_cache",
+        ":shard",
         ":stream",
         ":telemetry",
         "//loom/src/loom/runtime:wake",

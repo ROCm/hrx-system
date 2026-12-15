@@ -79,6 +79,20 @@ struct loom_serve_text_model_t {
   iree_host_size_t draft_depth;
   // Number of published retained-state handles.
   iree_host_size_t row_count;
+  // Tensor-parallel card count this residency computes one shard of; one is a
+  // whole-model residency with no adopted roots.
+  iree_host_size_t shards;
+  // Zero-based index of this residency's shard, below shards.
+  iree_host_size_t shard;
+  // Borrowed ring predecessor's published partial, retained by the owner that
+  // allocated it through every dispatch binding the adopted root.
+  iree_hal_buffer_t* peer_published_root;
+  // Borrowed region satisfying this shard's own published declaration, or NULL
+  // when that root is materialized from this residency's storage owner.
+  iree_hal_buffer_t* published_root;
+  // Borrowed whole flag reservation of this residency's ring, shared by every
+  // shard and retained by the application past every dispatch binding it.
+  iree_hal_buffer_t* flag_root;
   // Owned identity directory; handle addresses never depend on this allocation.
   loom_serve_text_row_t** rows;
   // Stable public handles allocated from the shared application block pool.

@@ -91,6 +91,7 @@ void loom_serve_text_pending_queue_push(
     loom_serve_text_protocol_t protocol,
     loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
+    loom_serve_text_shard_sequence_t ring_sequence,
     loom_serve_text_receipt_t receipt);
 
 // Resolves the selected request's exact completed frontier without acquiring
@@ -105,6 +106,12 @@ loom_serve_text_input_prefix_t loom_serve_text_pending_queue_prefix(
 loom_serve_text_session_t* loom_serve_text_pending_queue_match(
     loom_serve_text_pending_queue_t* queue, iree_host_size_t row_count,
     loom_serve_text_session_t* const* sessions);
+
+// Matches the prepared chat against exactly |session| and returns it. A ring
+// places a request in the row its peers agreed on, which need not be the row
+// matching would have ranked first.
+loom_serve_text_session_t* loom_serve_text_pending_queue_match_session(
+    loom_serve_text_pending_queue_t* queue, loom_serve_text_session_t* session);
 
 // First prepared ID still needed by the model and its media projector.
 static inline iree_host_size_t loom_serve_text_pending_queue_input_origin(
@@ -151,10 +158,14 @@ void loom_serve_text_pending_queue_cancel(
 // rows_borrowed protects prepared row leases during CPU selection; unrelated
 // host-only requests can still release their queue credit and session names.
 // Returns whether any request retired; it never waits for a borrower.
+// |release|, when set, runs on each request before it is cancelled.
 bool loom_serve_text_pending_queue_cancel_failed(
     loom_serve_text_pending_queue_t* queue,
     const loom_serve_text_pending_request_t* borrowed, bool rows_borrowed,
-    loom_serve_text_media_projector_t* projector);
+    loom_serve_text_media_projector_t* projector,
+    void (*release)(void* self,
+                    const loom_serve_text_pending_request_t* request),
+    void* release_self);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -110,6 +110,16 @@ loom_serve_text_session_t* loom_serve_text_session_select(
   return oldest;
 }
 
+loom_serve_text_session_t* loom_serve_text_session_select_row(
+    iree_host_size_t count, loom_serve_text_session_t* const* sessions,
+    iree_host_size_t row) {
+  if (row >= count) {
+    return NULL;
+  }
+  loom_serve_text_session_t* session = sessions[row];
+  return session->request.consumer.self || session->preparing ? NULL : session;
+}
+
 bool loom_serve_text_session_has_history(
     const loom_serve_text_session_t* session) {
   return session->mode == LOOM_SERVE_TEXT_MODE_ENCODE

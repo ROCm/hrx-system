@@ -119,6 +119,20 @@ static loom_serve_packing_plan_t loom_serve_text_epoch_expand_first(
   return plan;
 }
 
+// A sharded model's packet order must be identical on every card. The
+// cross-card reduce pairs partials by packet POSITION, so a cursor each
+// shard advances on its own epochs can seat the same row at different
+// positions and sum one request's partial into another's hidden state -
+// correct at one active row, silently wrong at two. Ascending row order is
+// the one order every shard derives identically without communicating, and
+// the rotation it replaces only exists for fairness between rows, so the pin
+// is gated and an unsharded model keeps rotating exactly as before.
+static iree_host_size_t loom_serve_text_epoch_continuation_cursor(
+    const loom_serve_text_epoch_options_t* options,
+    iree_host_size_t next_span) {
+  return options->shards > 1 ? 0 : next_span;
+}
+
 // Derives the exact following readiness from an immutable first packet. Only
 // the leased first cohort can contribute to its device-fed continuation. The
 // device still resolves speculative acceptance and EOS.
@@ -330,16 +344,18 @@ loom_serve_text_publication_admission_t loom_serve_text_epoch_admit(
           row_count, ready, first,
           options->token_capacity - first->minimum_token_count,
           options->chunk_size, next, epoch);
+  const iree_host_size_t wide_cursor =
+      loom_serve_text_epoch_continuation_cursor(options, wide_first.next_span);
   const bool has_wide_continuation =
       loom_serve_text_epoch_prepare_continuation_ready(
-          options, rows, &wide_first, next, wide_first.next_span, ready);
+          options, rows, &wide_first, next, wide_cursor, ready);
   loom_serve_text_epoch_prepare_first(options, rows, &wide_first, next,
                                       /*compact_rows=*/true, epoch);
   loom_serve_packing_plan_t wide_next = {0};
   if (has_wide_continuation) {
-    wide_next = loom_serve_pack_spans(
-        count, ready, options->token_capacity, options->span_capacity,
-        options->chunk_size, wide_first.next_span, next);
+    wide_next = loom_serve_pack_spans(count, ready, options->token_capacity,
+                                      options->span_capacity,
+                                      options->chunk_size, wide_cursor, next);
   }
   loom_serve_text_continuation_t wide_continuation;
   const iree_host_size_t wide_next_row =
@@ -365,7 +381,8 @@ loom_serve_text_publication_admission_t loom_serve_text_epoch_admit(
           row_count, ready, first,
           options->token_capacity - first->minimum_token_count,
           options->chunk_size, next, epoch);
-  admission.continuation_cursor = reduced_endpoint.next_span;
+  admission.continuation_cursor = loom_serve_text_epoch_continuation_cursor(
+      options, reduced_endpoint.next_span);
   loom_serve_packing_plan_t reduced_floor = reduced_endpoint;
   reduced_floor.token_count = first->minimum_token_count;
   const bool has_reduced_continuation =
@@ -445,16 +462,17 @@ iree_host_size_t loom_serve_text_epoch_prepare(
   loom_serve_text_epoch_prepare_first(options, rows, plan, scheduled,
                                       /*compact_rows=*/false, epoch);
   loom_serve_ready_span_t* ready = epoch->planning.ready;
+  const iree_host_size_t cursor =
+      loom_serve_text_epoch_continuation_cursor(options, plan->next_span);
   const bool has_continuation =
       loom_serve_text_epoch_prepare_continuation_ready(
-          options, rows, plan, scheduled, plan->next_span, ready);
+          options, rows, plan, scheduled, cursor, ready);
   loom_serve_packing_plan_t next = {0};
   loom_serve_packed_span_t* next_spans = epoch->planning.continuation;
   if (has_continuation) {
-    next =
-        loom_serve_pack_spans(plan->span_count, ready, options->token_capacity,
-                              options->span_capacity, options->chunk_size,
-                              plan->next_span, next_spans);
+    next = loom_serve_pack_spans(
+        plan->span_count, ready, options->token_capacity,
+        options->span_capacity, options->chunk_size, cursor, next_spans);
   }
   const iree_host_size_t next_row = loom_serve_text_epoch_prepare_continuation(
       options, rows, row_count, plan, &next, next_spans, epoch, continuation);
