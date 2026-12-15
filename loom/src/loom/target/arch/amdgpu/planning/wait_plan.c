@@ -363,29 +363,59 @@ static iree_status_t loom_amdgpu_wait_plan_allocate_physical_state(
       builder->transient_arena, &builder->trans_result_window);
 }
 
+// Places a logical requirement and returns the progress it proves. An
+// emitted wait must fit |maximum|, excluding the reserved no-wait encoding.
+static iree_status_t loom_amdgpu_wait_plan_place_action(
+    loom_amdgpu_wait_plan_builder_t* builder,
+    loom_amdgpu_wait_plan_action_t* action, uint16_t maximum,
+    bool intervening_only) {
+  // Logical progress and producer/consumer provenance retain their original
+  // nodes. Only concrete insertion shares the boundary before a zero-work run.
+  if (action->kind == LOOM_AMDGPU_WAIT_PLAN_ACTION_PLANNED) {
+    if (builder->insertion.anchor_node == LOOM_LOW_SCHEDULE_NODE_NONE) {
+      builder->insertion.anchor_node = action->node_index;
+    }
+    action->node_index = builder->insertion.anchor_node;
+    action->scheduled_ordinal =
+        builder->schedule->nodes[action->node_index].scheduled_ordinal;
+  }
+  const bool load = action->counter_id == LOOM_AMDGPU_WAIT_COUNTER_VMEM_LOAD;
+  if (load &&
+      (action->reason == LOOM_AMDGPU_WAIT_PLAN_REASON_SSA_USE ||
+       action->reason == LOOM_AMDGPU_WAIT_PLAN_REASON_READ_RESULT_REUSE) &&
+      (intervening_only || builder->actions.loads.prefix.order_class)) {
+    const loom_amdgpu_vmem_result_order_class_t order_class =
+        loom_amdgpu_wait_frontier_node_vmem_completion_order(
+            &builder->classification.frontier_nodes[action->producer_node]);
+    IREE_RETURN_IF_ERROR(loom_amdgpu_wait_actions_append_load(
+        &builder->actions, action, maximum, order_class, intervening_only,
+        builder->transient_arena));
+  } else {
+    // Authored waits and other hazards keep their own placement.
+    if (load) {
+      builder->actions.loads.prefix.order_class =
+          LOOM_AMDGPU_VMEM_RESULT_ORDER_NONE;
+    }
+    action->target_count = iree_min(action->target_count, maximum);
+    IREE_RETURN_IF_ERROR(loom_amdgpu_wait_actions_append(
+        &builder->actions, action, builder->transient_arena));
+  }
+  if (load) {
+    builder->pending_vmem_load_bound = iree_min(
+        builder->pending_vmem_load_bound, (uint32_t)action->target_count);
+  } else if (action->counter_id == LOOM_AMDGPU_WAIT_COUNTER_TENSOR &&
+             action->target_count <= LOOM_AMDGPU_TENSOR_ISSUE_MAXIMUM_PENDING) {
+    builder->tensor_issue_requires_drain = false;
+  }
+  return iree_ok_status();
+}
+
+// An authored packet or a tensor issue guard already has a hardware bound.
 static iree_status_t loom_amdgpu_wait_plan_append_action(
     loom_amdgpu_wait_plan_builder_t* builder,
     loom_amdgpu_wait_plan_action_t action) {
-  if (action.counter_id == LOOM_AMDGPU_WAIT_COUNTER_TENSOR &&
-      action.target_count <= LOOM_AMDGPU_TENSOR_ISSUE_MAXIMUM_PENDING) {
-    builder->tensor_issue_requires_drain = false;
-  }
-  if (action.counter_id == LOOM_AMDGPU_WAIT_COUNTER_VMEM_LOAD) {
-    builder->pending_vmem_load_bound = iree_min(
-        builder->pending_vmem_load_bound, (uint32_t)action.target_count);
-  }
-  // Logical progress and producer/consumer provenance retain their original
-  // nodes. Only concrete insertion shares the boundary before a zero-work run.
-  if (action.kind == LOOM_AMDGPU_WAIT_PLAN_ACTION_PLANNED) {
-    if (builder->insertion.anchor_node == LOOM_LOW_SCHEDULE_NODE_NONE) {
-      builder->insertion.anchor_node = action.node_index;
-    }
-    action.node_index = builder->insertion.anchor_node;
-    action.scheduled_ordinal =
-        builder->schedule->nodes[action.node_index].scheduled_ordinal;
-  }
-  return loom_amdgpu_wait_actions_append(&builder->actions, &action,
-                                         builder->transient_arena);
+  return loom_amdgpu_wait_plan_place_action(builder, &action, UINT16_MAX,
+                                            /*intervening_only=*/false);
 }
 
 static iree_status_t loom_amdgpu_wait_plan_allocate_dependency_heads(
@@ -1717,6 +1747,8 @@ static void loom_amdgpu_wait_plan_apply_counter_progress(
   }
   if (counter_id == LOOM_AMDGPU_WAIT_COUNTER_VMEM_LOAD && target_count == 0) {
     builder->vmem_epoch_order_class = LOOM_AMDGPU_VMEM_RESULT_ORDER_NONE;
+    builder->actions.loads.prefix.order_class =
+        LOOM_AMDGPU_VMEM_RESULT_ORDER_NONE;
   }
 }
 
@@ -1732,12 +1764,20 @@ static void loom_amdgpu_wait_plan_note_vmem_order(
   }
 }
 
+// Other logical counters guaranteed to drain with a zero hardware bound.
+static uint32_t loom_amdgpu_wait_plan_coupled_counter_mask(
+    const loom_amdgpu_wait_plan_builder_t* builder, uint16_t counter_id) {
+  const uint32_t mask = loom_amdgpu_wait_counter_mask(counter_id);
+  return builder->wait_packet_target.selections[mask].full_drain_counter_mask &
+         ~mask;
+}
+
 static iree_status_t loom_amdgpu_wait_plan_wait_counter_at(
     loom_amdgpu_wait_plan_builder_t* builder,
     loom_amdgpu_wait_plan_action_kind_t kind,
     loom_amdgpu_wait_plan_reason_t reason, uint32_t insertion_node,
     uint32_t producer_node, uint32_t consumer_node, uint16_t counter_id,
-    uint16_t target_count) {
+    uint16_t target_count, bool intervening_only) {
   const loom_low_schedule_node_t* node =
       &builder->schedule->nodes[insertion_node];
   IREE_ASSERT(loom_amdgpu_wait_counter_id_is_valid(counter_id));
@@ -1745,31 +1785,29 @@ static iree_status_t loom_amdgpu_wait_plan_wait_counter_at(
   const uint32_t outstanding_before = builder->outstanding_counts[slot];
   target_count = loom_amdgpu_wait_plan_normalize_target_count(
       builder, counter_id, target_count);
-  // A planned completion bound must never encode the reserved no-wait value.
-  // Record the effective bound before publishing completion or report counts.
-  target_count = iree_min(
-      target_count, builder->wait_packet_target.maximum_target_counts[slot]);
-  IREE_RETURN_IF_ERROR(loom_amdgpu_wait_plan_append_action(
-      builder, (loom_amdgpu_wait_plan_action_t){
-                   .kind = kind,
-                   .reason = reason,
-                   .counter_id = counter_id,
-                   .target_count = target_count,
-                   .block_index = node->block_index,
-                   .node_index = insertion_node,
-                   .scheduled_ordinal = node->scheduled_ordinal,
-                   .producer_node = producer_node,
-                   .consumer_node = consumer_node,
-                   .outstanding_before = outstanding_before,
-               }));
+  loom_amdgpu_wait_plan_action_t action = {
+      .kind = kind,
+      .reason = reason,
+      .counter_id = counter_id,
+      .target_count = target_count,
+      .block_index = node->block_index,
+      .node_index = insertion_node,
+      .scheduled_ordinal = node->scheduled_ordinal,
+      .producer_node = producer_node,
+      .consumer_node = consumer_node,
+      .outstanding_before = outstanding_before,
+  };
+  IREE_RETURN_IF_ERROR(loom_amdgpu_wait_plan_place_action(
+      builder, &action, builder->wait_packet_target.maximum_target_counts[slot],
+      intervening_only));
+  // Publish only the progress proven at this logical reader. Its producer
+  // may have been covered by strengthening an earlier physical wait.
+  target_count = action.target_count;
   loom_amdgpu_wait_plan_apply_counter_progress(
       builder, insertion_node, producer_node, counter_id, target_count);
   if (kind == LOOM_AMDGPU_WAIT_PLAN_ACTION_PLANNED && target_count == 0) {
-    const uint32_t counter_mask = loom_amdgpu_wait_counter_mask(counter_id);
     uint32_t coupled_counter_mask =
-        builder->wait_packet_target.selections[counter_mask]
-            .full_drain_counter_mask &
-        ~counter_mask;
+        loom_amdgpu_wait_plan_coupled_counter_mask(builder, counter_id);
     while (coupled_counter_mask != 0) {
       const uint32_t coupled_slot =
           (uint32_t)iree_math_count_trailing_zeros_u32(coupled_counter_mask);
@@ -1794,7 +1832,7 @@ static iree_status_t loom_amdgpu_wait_plan_wait_counter(
           : LOOM_LOW_SCHEDULE_NODE_NONE;
   return loom_amdgpu_wait_plan_wait_counter_at(
       builder, kind, reason, node_index, producer_node, consumer_node,
-      counter_id, target_count);
+      counter_id, target_count, /*intervening_only=*/false);
 }
 
 static iree_status_t loom_amdgpu_wait_plan_drain_counter(
@@ -1873,29 +1911,40 @@ static bool loom_amdgpu_wait_plan_producer_is_complete_in_current_epoch(
          produced_position <= builder->completed_position_counts[slot];
 }
 
-// Returns false if earlier progress also retired this incoming producer.
-static bool loom_amdgpu_wait_plan_incoming_producer_target_count(
+typedef enum loom_amdgpu_wait_incoming_t {
+  // An earlier wait already retired this producer.
+  LOOM_AMDGPU_WAIT_INCOMING_COMPLETE,
+  // The producer needs an ordinary full or partial wait.
+  LOOM_AMDGPU_WAIT_INCOMING_REQUIRED,
+  // Only issues in intervening blocks allow this wait to remain partial.
+  LOOM_AMDGPU_WAIT_INCOMING_INTERVENING,
+} loom_amdgpu_wait_incoming_t;
+
+static loom_amdgpu_wait_incoming_t
+loom_amdgpu_wait_plan_incoming_producer_target_count(
     loom_amdgpu_wait_plan_builder_t* builder, uint32_t producer_node,
     uint16_t consumer_block, uint32_t slot, uint16_t* out_target_count) {
   *out_target_count = 0;
   if (loom_amdgpu_wait_counter_id_from_slot(slot) !=
       LOOM_AMDGPU_WAIT_COUNTER_VMEM_LOAD) {
-    return true;
+    return LOOM_AMDGPU_WAIT_INCOMING_REQUIRED;
   }
   const loom_amdgpu_wait_frontier_node_t* producer =
       &builder->classification.frontier_nodes[producer_node];
   const loom_amdgpu_vmem_result_order_class_t order_class =
       loom_amdgpu_wait_frontier_node_vmem_completion_order(producer);
   if (order_class == LOOM_AMDGPU_VMEM_RESULT_ORDER_UNKNOWN) {
-    return true;
+    return LOOM_AMDGPU_WAIT_INCOMING_REQUIRED;
   }
-  uint32_t target_count = producer->younger_vmem_result_count;
+  uint32_t intervening_count = 0;
   if (builder->classification.vmem_blocks != NULL) {
-    target_count += loom_amdgpu_wait_vmem_intervening_count(
+    intervening_count = loom_amdgpu_wait_vmem_intervening_count(
         builder->classification.vmem_blocks,
         (uint16_t)builder->schedule->nodes[producer_node].block_index,
         consumer_block, order_class);
   }
+  uint32_t target_count =
+      intervening_count + producer->younger_vmem_result_count;
   const iree_host_size_t frontier_index =
       loom_amdgpu_wait_plan_loop_entry_slot_index(consumer_block, slot);
   const bool has_cyclic_suffix =
@@ -1913,9 +1962,11 @@ static bool loom_amdgpu_wait_plan_incoming_producer_target_count(
     // loads pending. The bound rules that out even on a shared counter.
     loom_amdgpu_wait_plan_record_current_block_drained_producer(
         builder, producer_node, LOOM_AMDGPU_WAIT_COUNTER_MASK_VMEM_LOAD);
-    return false;
+    return LOOM_AMDGPU_WAIT_INCOMING_COMPLETE;
   }
-  return true;
+  return intervening_count && target_count == intervening_count
+             ? LOOM_AMDGPU_WAIT_INCOMING_INTERVENING
+             : LOOM_AMDGPU_WAIT_INCOMING_REQUIRED;
 }
 
 static iree_status_t loom_amdgpu_wait_plan_handle_loop_entry_dependencies(
@@ -1993,7 +2044,7 @@ static iree_status_t loom_amdgpu_wait_plan_handle_loop_entry_dependencies(
     IREE_RETURN_IF_ERROR(loom_amdgpu_wait_plan_wait_counter_at(
         builder, LOOM_AMDGPU_WAIT_PLAN_ACTION_PLANNED, reason, node_index,
         strictest_producer, strictest_consumer, counter_id,
-        strictest_target_count));
+        strictest_target_count, /*intervening_only=*/false));
   }
   return iree_ok_status();
 }
@@ -2212,15 +2263,19 @@ static iree_status_t loom_amdgpu_wait_plan_handle_storage_release_action(
       builder->schedule->nodes[lease_record->node_index].block_index;
   const uint32_t slot =
       loom_amdgpu_wait_counter_slot_from_id(action->release_class_id);
+  loom_amdgpu_wait_incoming_t incoming = LOOM_AMDGPU_WAIT_INCOMING_REQUIRED;
   if (producer_block == action->block_index) {
     if (!loom_amdgpu_wait_plan_producer_target_count(
             builder, lease_record->node_index, slot, &target_count)) {
       target_count = 0;
     }
-  } else if (!loom_amdgpu_wait_plan_incoming_producer_target_count(
-                 builder, lease_record->node_index,
-                 (uint16_t)action->block_index, slot, &target_count)) {
-    return iree_ok_status();
+  } else {
+    incoming = loom_amdgpu_wait_plan_incoming_producer_target_count(
+        builder, lease_record->node_index, (uint16_t)action->block_index, slot,
+        &target_count);
+    if (incoming == LOOM_AMDGPU_WAIT_INCOMING_COMPLETE) {
+      return iree_ok_status();
+    }
   }
   if (action->release_class_id == LOOM_AMDGPU_WAIT_COUNTER_X &&
       loom_amdgpu_wait_plan_node_xcnt_group(
@@ -2249,10 +2304,11 @@ static iree_status_t loom_amdgpu_wait_plan_handle_storage_release_action(
     }
     return iree_ok_status();
   }
-  return loom_amdgpu_wait_plan_wait_counter(
+  return loom_amdgpu_wait_plan_wait_counter_at(
       builder, LOOM_AMDGPU_WAIT_PLAN_ACTION_PLANNED, reason,
       action->insertion_node_index, lease_record->node_index,
-      action->release_class_id, target_count);
+      action->insertion_node_index, action->release_class_id, target_count,
+      incoming == LOOM_AMDGPU_WAIT_INCOMING_INTERVENING);
 }
 
 static iree_status_t loom_amdgpu_wait_plan_handle_storage_release_actions(
@@ -2609,6 +2665,7 @@ loom_amdgpu_wait_plan_handle_cross_block_memory_dependencies(
 static iree_status_t loom_amdgpu_wait_plan_handle_consumer(
     loom_amdgpu_wait_plan_builder_t* builder, uint32_t node_index) {
   uint32_t active_counter_mask = 0;
+  bool retains_intervening_loads = false;
   uint32_t active_producers[LOOM_AMDGPU_WAIT_COUNTER_SLOT_COUNT];
   loom_amdgpu_wait_plan_reason_t
       active_reasons[LOOM_AMDGPU_WAIT_COUNTER_SLOT_COUNT];
@@ -2721,9 +2778,11 @@ static iree_status_t loom_amdgpu_wait_plan_handle_consumer(
                 &builder->frontier, link->producer_node, counter_mask)) {
           continue;
         }
-        if (!loom_amdgpu_wait_plan_incoming_producer_target_count(
+        const loom_amdgpu_wait_incoming_t incoming =
+            loom_amdgpu_wait_plan_incoming_producer_target_count(
                 builder, link->producer_node, (uint16_t)consumer_block, slot,
-                &target_count)) {
+                &target_count);
+        if (incoming == LOOM_AMDGPU_WAIT_INCOMING_COMPLETE) {
           continue;
         }
         if (loom_amdgpu_wait_loop_analysis_cyclic_interval(
@@ -2733,6 +2792,10 @@ static iree_status_t loom_amdgpu_wait_plan_handle_consumer(
               target_count != 0
                   ? LOOM_AMDGPU_WAIT_PLAN_REASON_LOOP_CARRIED_DERIVED_SSA_USE
                   : LOOM_AMDGPU_WAIT_PLAN_REASON_LOOP_CARRIED_CONSERVATIVE_SSA_USE;
+        } else if (incoming == LOOM_AMDGPU_WAIT_INCOMING_INTERVENING) {
+          // Another operand can require a stricter partial bound here. Either
+          // way, this one would require a full wait without those issues.
+          retains_intervening_loads = true;
         }
       }
       active_counter_mask |= counter_mask;
@@ -2754,10 +2817,11 @@ static iree_status_t loom_amdgpu_wait_plan_handle_consumer(
     if ((active_counter_mask & counter_mask) == 0) {
       continue;
     }
-    IREE_RETURN_IF_ERROR(loom_amdgpu_wait_plan_wait_counter(
+    IREE_RETURN_IF_ERROR(loom_amdgpu_wait_plan_wait_counter_at(
         builder, LOOM_AMDGPU_WAIT_PLAN_ACTION_PLANNED, active_reasons[slot],
-        node_index, active_producers[slot],
-        loom_amdgpu_wait_counter_id_from_slot(slot), target_counts[slot]));
+        node_index, active_producers[slot], node_index,
+        loom_amdgpu_wait_counter_id_from_slot(slot), target_counts[slot],
+        retains_intervening_loads));
   }
   return iree_ok_status();
 }
@@ -3035,6 +3099,24 @@ static iree_status_t loom_amdgpu_wait_plan_note_producer(
   const loom_amdgpu_wait_completion_node_t* completion_node =
       &builder->classification.completion_nodes[node_index];
   const uint32_t counter_mask = completion_node->producer_counter_mask;
+  loom_amdgpu_wait_load_groups_t* loads = &builder->actions.loads;
+  if (loads->prefix.order_class) {
+    if (node_state->barrier_counter_mask ||
+        iree_any_bit_set(node_state->flags, LOOM_AMDGPU_WAIT_NODE_STATE_CALL)) {
+      // Opaque work can issue an unknown number of requests.
+      loads->prefix.order_class = LOOM_AMDGPU_VMEM_RESULT_ORDER_NONE;
+    } else if (completion_node->workgroup_barrier_counter_mask) {
+      // Keep waits for subsequent readers on their side of the barrier.
+      loads->site = NULL;
+    } else if (iree_any_bit_set(
+                   counter_mask,
+                   loom_amdgpu_wait_plan_coupled_counter_mask(
+                       builder, LOOM_AMDGPU_WAIT_COUNTER_VMEM_LOAD))) {
+      // A partial bound proves progress on loads alone. A full drain also
+      // retires coupled work, so it must follow this issue.
+      loads->site_can_drain = false;
+    }
+  }
   if (iree_any_bit_set(counter_mask, LOOM_AMDGPU_WAIT_COUNTER_MASK_TENSOR)) {
     builder->tensor_issue_requires_drain = true;
   }
@@ -3055,6 +3137,10 @@ static iree_status_t loom_amdgpu_wait_plan_note_producer(
   }
   if (iree_any_bit_set(counter_mask, LOOM_AMDGPU_WAIT_COUNTER_MASK_VMEM_LOAD)) {
     loom_amdgpu_wait_plan_note_vmem_order(builder, frontier_node);
+    if (loads->prefix.order_class) {
+      loom_amdgpu_wait_load_prefix_issue(&loads->prefix,
+                                         builder->vmem_epoch_order_class);
+    }
     builder->pending_vmem_load_bound =
         iree_math_saturating_add_u32(builder->pending_vmem_load_bound, 1);
   }
@@ -3341,6 +3427,12 @@ static iree_status_t loom_amdgpu_wait_plan_build_actions(
                                                         (uint16_t)block_index);
     }
     builder->insertion.anchor_node = LOOM_LOW_SCHEDULE_NODE_NONE;
+    if (builder->actions.loads.prefix.order_class ||
+        builder->actions.loads.outgoing) {
+      IREE_RETURN_IF_ERROR(loom_amdgpu_wait_actions_begin_block(
+          &builder->actions, &schedule->cfg_graph, (uint16_t)block_index,
+          builder->transient_arena));
+    }
     ++builder->block_epoch;
     builder->current_block_full_drain_counter_mask = 0;
     builder->known_empty_counter_mask = 0;

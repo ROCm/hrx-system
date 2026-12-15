@@ -80,6 +80,115 @@ iree_status_t loom_amdgpu_wait_actions_append(
   return iree_ok_status();
 }
 
+iree_status_t loom_amdgpu_wait_actions_begin_block(
+    loom_amdgpu_wait_actions_t* actions, const loom_cfg_graph_t* graph,
+    uint16_t block_index, iree_arena_allocator_t* transient_arena) {
+  loom_amdgpu_wait_load_groups_t* loads = &actions->loads;
+  const uint16_t previous = block_index - 1;
+  const loom_cfg_block_index_span_t predecessors =
+      loom_cfg_graph_predecessors(graph, block_index);
+  if (predecessors.count == 1 && predecessors.values[0] == previous &&
+      graph->blocks[previous].successor_count == 1) {
+    return iree_ok_status();
+  }
+
+  // Never strengthen a shared action for a reader on just one arm.
+  if (loads->prefix.order_class && graph->blocks[previous].successor_count) {
+    if (!loads->outgoing) {
+      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+          transient_arena, graph->block_count, sizeof(*loads->outgoing),
+          (void**)&loads->outgoing));
+      memset(loads->outgoing, 0, graph->block_count * sizeof(*loads->outgoing));
+    }
+    loads->outgoing[previous] = loads->prefix;
+  }
+  loads->site = NULL;
+  loads->width = 0;
+  loads->prefix = (loom_amdgpu_wait_load_prefix_t){0};
+  if (loads->outgoing && predecessors.count) {
+    // An unvisited predecessor has no active prefix. If every path retained
+    // the same class, protect the largest possible set of younger issues.
+    loads->prefix = loads->outgoing[predecessors.values[0]];
+    for (iree_host_size_t i = 1;
+         i < predecessors.count && loads->prefix.order_class; ++i) {
+      const loom_amdgpu_wait_load_prefix_t incoming =
+          loads->outgoing[predecessors.values[i]];
+      if (incoming.order_class != loads->prefix.order_class) {
+        loads->prefix.order_class = LOOM_AMDGPU_VMEM_RESULT_ORDER_NONE;
+      } else {
+        loads->prefix.younger_count =
+            iree_max(loads->prefix.younger_count, incoming.younger_count);
+      }
+    }
+  }
+  return iree_ok_status();
+}
+
+// Spending one instruction per result can dominate a short parallel
+// reduction. A few groups retain overlap with serial readers while bounding
+// instruction growth independently of the number of loads on each arm.
+enum { LOOM_AMDGPU_WAIT_LOAD_GROUP_COUNT = 4 };
+
+iree_status_t loom_amdgpu_wait_actions_append_load(
+    loom_amdgpu_wait_actions_t* actions, loom_amdgpu_wait_plan_action_t* action,
+    uint16_t maximum, loom_amdgpu_vmem_result_order_class_t order_class,
+    bool intervening_only, iree_arena_allocator_t* transient_arena) {
+  loom_amdgpu_wait_load_groups_t* loads = &actions->loads;
+  const uint16_t younger = loads->prefix.younger_count;
+  const bool retained = loads->prefix.order_class == order_class &&
+                        action->target_count >= younger;
+  if (retained && loads->site &&
+      (action->target_count != 0 || loads->site_can_drain)) {
+    // With d issues since the partial wait, a bound T requires at most T-d
+    // of the original requests to remain. At a site with e such issues a
+    // wait for (T-d)+e proves T here, even if none of the d-e new requests
+    // complete. Use an earlier site if d itself no longer fits the encoding.
+    const uint16_t remaining = action->target_count - younger;
+    if (remaining >= loads->lower_bound || younger > maximum) {
+      const uint16_t earlier = remaining + loads->site_younger_count;
+      if (earlier < loads->site->target_count) {
+        loads->site->target_count = earlier;
+        loads->site->reason = action->reason;
+        loads->site->producer_node = action->producer_node;
+        loads->site->consumer_node = action->consumer_node;
+      }
+      return iree_ok_status();
+    }
+  }
+
+  // Only an emitted wait is subject to the hardware encoding limit.
+  action->target_count = iree_min(action->target_count, maximum);
+  IREE_RETURN_IF_ERROR(
+      loom_amdgpu_wait_actions_append(actions, action, transient_arena));
+  loom_amdgpu_wait_action_segment_t* tail =
+      (loom_amdgpu_wait_action_segment_t*)actions->tail;
+  loads->site = &tail->actions[actions->tail_count - 1];
+  loads->site_can_drain = true;
+  if (retained && action->target_count >= younger) {
+    const uint16_t remaining = action->target_count - younger;
+    if (!loads->width) {
+      // Partition the inclusive range [0, remaining]. A stricter demand in
+      // the same range as the current site needs no new instruction.
+      loads->width = (remaining + LOOM_AMDGPU_WAIT_LOAD_GROUP_COUNT) /
+                     LOOM_AMDGPU_WAIT_LOAD_GROUP_COUNT;
+    }
+    loads->site_younger_count = younger;
+    loads->lower_bound = remaining - remaining % loads->width;
+  } else if (intervening_only &&
+             action->target_count > LOOM_AMDGPU_WAIT_LOAD_GROUP_COUNT) {
+    // Preserve the partial wait for this reader. Only a later dependency
+    // can require more of the intervening loads to complete.
+    loads->prefix =
+        (loom_amdgpu_wait_load_prefix_t){.order_class = order_class};
+    loads->site_younger_count = 0;
+    loads->lower_bound = action->target_count;
+    loads->width = 0;
+  } else {
+    loads->prefix.order_class = LOOM_AMDGPU_VMEM_RESULT_ORDER_NONE;
+  }
+  return iree_ok_status();
+}
+
 // Finalization has one hot caller. Preserve its caller specialization while
 // retaining an external definition for ordinary non-LTO builds.
 extern IREE_ATTRIBUTE_ALWAYS_INLINE iree_status_t
