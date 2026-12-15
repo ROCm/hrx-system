@@ -25,6 +25,8 @@ from loom.target.arch.amd.xdna.aie.memory import (
     static_displacement,
     static_index,
     transfer_bytes,
+    view_carrier_constraint,
+    view_carrier_zero_rule,
 )
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import AIE2P_CORE_DESCRIPTOR_SET
 from loom.target.contracts import (
@@ -46,14 +48,12 @@ from loom.target.contracts import (
     SourceMemoryIntegerConversion,
     SourceMemoryOperation,
     SourceMemoryProject,
-    SourceMemoryRootKind,
     TypePattern,
     ValueRef,
     Vector,
     View,
     descriptor_by_key,
 )
-from loom.target.contracts.memory_spaces import MEMORY_SPACE_NAMES
 from loom.target.low_descriptors import Descriptor
 
 _I1 = Scalar("i1")
@@ -249,55 +249,10 @@ def _byte_offset_materializer() -> SourceMemoryByteOffsetMaterializer:
     )
 
 
-def _view_carrier_constraint(
-    *,
-    static_byte_offset_minimum: int,
-    static_byte_offset_maximum: int,
-    dynamic: bool,
-    minimum_alignment: int = 0,
-) -> SourceMemoryConstraint:
-    return SourceMemoryConstraint(
-        operation=SourceMemoryOperation.VIEW_CARRIER,
-        root_kind=SourceMemoryRootKind.ANY,
-        memory_spaces=tuple(sorted(MEMORY_SPACE_NAMES)),
-        element_byte_count=1,
-        vector_lane_count=1,
-        vector_lane_byte_stride=1,
-        static_byte_offset_minimum=static_byte_offset_minimum,
-        static_byte_offset_maximum=static_byte_offset_maximum,
-        minimum_alignment=minimum_alignment,
-        dynamic_term_count=None if dynamic else 0,
-        dynamic_term_count_minimum=1 if dynamic else 0,
-        allow_dynamic_stride_values=dynamic,
-        reuse_view_base=dynamic,
-        byte_offset_bit_count=32,
-    )
-
-
-def _view_carrier_zero_rule(source_op: Op) -> DescriptorRule:
-    source_memory = _view_carrier_constraint(
-        static_byte_offset_minimum=0,
-        static_byte_offset_maximum=0,
-        dynamic=False,
-    )
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=None,
-        guards=(Guard.value_type("result", _VIEW_TYPE),),
-        emit=(
-            EmitRegisterCopy(
-                source=ValueRef.source_memory_root(),
-                result=ValueRef.result("result"),
-                source_memory=source_memory,
-            ),
-        ),
-    )
-
-
 def _view_carrier_immediate_rule(source_op: Op) -> DescriptorRule:
     descriptor = _descriptor("amd.xdna.aie2p.address.add.b.immediate")
     (immediate,) = descriptor.immediates
-    source_memory = _view_carrier_constraint(
+    source_memory = view_carrier_constraint(
         static_byte_offset_minimum=immediate.signed_min,
         static_byte_offset_maximum=immediate.unsigned_max,
         dynamic=False,
@@ -408,7 +363,7 @@ def _view_carrier_register_rule(
     if static_modifier is not None:
         (immediate,) = static_modifier.immediates
         minimum, maximum = immediate.signed_min, immediate.unsigned_max
-    source_memory = _view_carrier_constraint(
+    source_memory = view_carrier_constraint(
         static_byte_offset_minimum=minimum,
         static_byte_offset_maximum=maximum,
         dynamic=static_modifier is None,
@@ -431,7 +386,9 @@ def _view_carrier_rules() -> tuple[DescriptorRule, ...]:
         rule
         for source_op in (buffer.buffer_view, view.view_subview)
         for rule in (
-            _view_carrier_zero_rule(source_op),
+            view_carrier_zero_rule(
+                source_op, (Guard.value_type("result", _VIEW_TYPE),)
+            ),
             _view_carrier_immediate_rule(source_op),
             *(
                 _view_carrier_register_rule(

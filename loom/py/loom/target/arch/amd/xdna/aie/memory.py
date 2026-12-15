@@ -6,12 +6,15 @@
 
 """Local, indexed memory operations shared by the AIE core contracts."""
 
+from loom.dsl import Op
 from loom.target.contracts import (
     ContractEmit,
     DescriptorEmitForm,
     DescriptorResultType,
+    DescriptorRule,
     EmitDescriptorOp,
     EmitRegisterConcat,
+    EmitRegisterCopy,
     EmitRegisterSlice,
     Guard,
     ResultTypeBinding,
@@ -19,12 +22,61 @@ from loom.target.contracts import (
     SourceMemoryConstraint,
     SourceMemoryOperation,
     SourceMemoryProject,
+    SourceMemoryRootKind,
     TypePattern,
     ValueRef,
 )
+from loom.target.contracts.memory_spaces import MEMORY_SPACE_NAMES
 from loom.target.low_descriptors import Descriptor
 
 _SOURCE_ROOT = ValueRef.source_memory_root()
+
+
+def view_carrier_constraint(
+    *,
+    static_byte_offset_minimum: int,
+    static_byte_offset_maximum: int,
+    dynamic: bool,
+    minimum_alignment: int = 0,
+) -> SourceMemoryConstraint:
+    return SourceMemoryConstraint(
+        operation=SourceMemoryOperation.VIEW_CARRIER,
+        root_kind=SourceMemoryRootKind.ANY,
+        memory_spaces=tuple(sorted(MEMORY_SPACE_NAMES)),
+        element_byte_count=1,
+        vector_lane_count=1,
+        vector_lane_byte_stride=1,
+        static_byte_offset_minimum=static_byte_offset_minimum,
+        static_byte_offset_maximum=static_byte_offset_maximum,
+        minimum_alignment=minimum_alignment,
+        dynamic_term_count=None if dynamic else 0,
+        dynamic_term_count_minimum=1 if dynamic else 0,
+        allow_dynamic_stride_values=dynamic,
+        reuse_view_base=dynamic,
+        byte_offset_bit_count=32,
+    )
+
+
+def view_carrier_zero_rule(
+    source_op: Op, guards: tuple[Guard, ...] = ()
+) -> DescriptorRule:
+    source_memory = view_carrier_constraint(
+        static_byte_offset_minimum=0,
+        static_byte_offset_maximum=0,
+        dynamic=False,
+    )
+    return DescriptorRule(
+        source_op=source_op,
+        descriptor=None,
+        guards=guards,
+        emit=(
+            EmitRegisterCopy(
+                source=ValueRef.source_memory_root(),
+                result=ValueRef.result("result"),
+                source_memory=source_memory,
+            ),
+        ),
+    )
 
 
 def local_memory_spaces(operation: SourceMemoryOperation) -> tuple[str, ...]:

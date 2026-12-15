@@ -982,6 +982,37 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   }
 }
 
+// Each reachable helper has one statically placed frame. A recursive helper
+// would overwrite its own saved link and private storage on its second entry.
+TEST_F(ControllerTest, DiagnosesRecursiveHelperAtItsDefinition) {
+  const std::string source = std::string(kTarget) + R"(@execute() asm {
+  program.run @tile, 0, 2
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) @tile() asm {
+  low.func.call @recur() : ()
+  return
+}
+low.func.def target<amd.xdna.aie4.core>(@core) @recur() asm {
+  low.func.call @recur() : ()
+  return
+}
+)";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
+  const auto id = loom_module_find_symbol(
+      module.get(), loom_module_lookup_string(module.get(), IREE_SV("recur")));
+  DiagnosticEmissionCapture capture;
+  bool emitted = false;
+  IREE_ASSERT_OK(Compile(module.get(), capture.emitter(), nullptr,
+                         iree_allocator_system(), &emitted));
+  EXPECT_FALSE(emitted);
+  ASSERT_EQ(capture.emissions.size(), 1u);
+  EXPECT_EQ(capture.emissions[0].error, LOOM_ERR_XDNA_051);
+  EXPECT_EQ(capture.emissions[0].op, module->symbols.entries[id].defining_op);
+}
+
 TEST_F(ControllerTest, RejectsIncompatiblePhysicalOperands) {
   for (const char* body : {
            R"(  low.cond_br %value, ^store, ^exit : reg<aie4.x>

@@ -17,9 +17,10 @@
 #include "loom/target/arch/amd/xdna/aie/bundle.h"
 #include "loom/target/arch/amd/xdna/aie/instruction.h"
 #include "loom/target/arch/amd/xdna/aie/loop_issue.h"
+#include "loom/target/arch/amd/xdna/aie4/call_abi.h"
 #include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
-#include "loom/target/arch/amd/xdna/aie4/core_encoding_types.inl"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
+#include "loom/util/call_graph.h"
 
 typedef struct loom_aie4_register_domain_t {
   // Physical ID of the native register at Low allocation ordinal zero.
@@ -41,6 +42,8 @@ typedef struct loom_aie4_form_t {
   uint8_t slot;
   // Architectural delay positions following a control transfer.
   uint8_t delay_slots;
+  // Operand positions whose atomic register units are externally clobbered.
+  uint8_t write_mask;
   // Per-operand projections from Low allocation ordinals to physical IDs.
   loom_aie4_register_domain_t registers[LOOM_AIE4_MAX_REGISTERS];
 } loom_aie4_form_t;
@@ -103,9 +106,11 @@ enum {
 };
 
 // A short packet can touch the next packet's empty storage. The reserved tail
-// provides the same space for the last packet before DONE.
+// provides the same space for the last packet before DONE or RET.
 static_assert(sizeof(kTail) >= LOOM_AIE4_PACKET_FIXED_BYTES &&
-                  sizeof(kTail) >= sizeof(uint64_t),
+                  sizeof(kTail) >= sizeof(uint64_t) &&
+                  sizeof(kReturn) >= LOOM_AIE4_PACKET_FIXED_BYTES &&
+                  sizeof(kReturn) >= sizeof(uint64_t),
               "the worker tail must back the final packet's prefix and window");
 
 typedef struct loom_aie4_cycle_t {
@@ -115,6 +120,8 @@ typedef struct loom_aie4_cycle_t {
   uint32_t mask;
   // Selected compact or full packet. Format zero has the width of one NOP.
   uint16_t format;
+  // Extra bytes distributed over a call's delay slots to align its return PC.
+  uint8_t return_padding;
 } loom_aie4_cycle_t;
 
 static iree_status_t loom_aie4_bad_worker(
@@ -153,6 +160,98 @@ typedef struct loom_aie4_block_t {
   bool aligned;
 } loom_aie4_block_t;
 
+typedef struct loom_aie4_call_site_t {
+  // Source callee, resolved after the entry and helpers have final addresses.
+  loom_symbol_id_t symbol;
+  // Issue cycle of the jump-and-link packet.
+  uint32_t cycle;
+} loom_aie4_call_site_t;
+
+typedef struct loom_aie4_function_t {
+  // Arguments, results and transitive writes visible at a native call.
+  loom_low_call_contract_t abi;
+  // Physical storage units written by this function and its callees.
+  loom_aie4_register_set_t writes;
+  // Placed instruction and control packets, retained until final serialization.
+  loom_aie4_cycle_t* cycles;
+  // Number of allocated cycles, excluding trailing idle time.
+  uint32_t cycle_count;
+  // Control flow and final local addresses; includes the common exit.
+  loom_aie4_block_t* blocks;
+  // Inline layout for the common single-block worker.
+  loom_aie4_block_t small_blocks[2];
+  // Number of source blocks before the common exit.
+  uint32_t block_count;
+  // End of the common epilogue, before the terminal instruction.
+  uint32_t end_cycle;
+  // Final local byte address of the terminal instruction.
+  uint32_t tail_address;
+  // Call-site fixups in native issue order.
+  loom_aie4_call_site_t* calls;
+  // Number of emitted call sites.
+  uint32_t call_count;
+  // Byte address of this function's first packet in core program memory.
+  uint32_t address;
+  // Complete extent including the terminal sequence and fetch padding.
+  uint32_t length;
+  // Bytes below this function and its largest callee's local storage.
+  uint32_t resident_capacity;
+  // The worker entry ends in DONE. Internal helpers return through LR.
+  bool entry;
+} loom_aie4_function_t;
+
+typedef struct loom_aie4_link_t {
+  // Callee-first components and direct symbol index for this worker.
+  const loom_call_graph_t* graph;
+  // One function image per reachable definition in graph node order.
+  loom_aie4_function_t* functions;
+} loom_aie4_link_t;
+
+static loom_aie4_function_t* loom_aie4_callee(const loom_aie4_link_t* link,
+                                              loom_symbol_id_t symbol) {
+  const loom_call_graph_node_t* node =
+      loom_call_graph_node(link->graph, symbol);
+  return node ? &link->functions[node - link->graph->nodes] : NULL;
+}
+
+static const loom_low_call_contract_t* loom_aie4_call_contract(
+    void* user_data, loom_symbol_ref_t symbol) {
+  const loom_aie4_function_t* function =
+      loom_aie4_callee(user_data, symbol.symbol_id);
+  return function ? &function->abi : NULL;
+}
+
+static iree_status_t loom_aie4_prepare_abi(
+    const loom_target_emit_request_t* request, loom_op_t* function,
+    loom_aie4_function_t* native, bool saves_link, bool* accepted) {
+  const loom_block_t* entry =
+      loom_region_const_entry_block(loom_low_func_def_body(function));
+  const uint16_t inputs = entry->arg_count, outputs = function->result_count;
+  const uint32_t count = (uint32_t)inputs + outputs;
+  loom_low_allocation_abi_location_t* locations = NULL;
+  if (count) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        request->scratch_arena, count, sizeof(*locations), (void**)&locations));
+    if (!loom_aie4_call_bind_values(request->module, entry->arg_ids, inputs,
+                                    saves_link, locations, &native->writes) ||
+        !loom_aie4_call_bind_values(request->module, loom_op_results(function),
+                                    outputs, saves_link, locations + inputs,
+                                    &native->writes)) {
+      *accepted = false;
+      return loom_aie4_bad_worker(
+          request, function,
+          IREE_SV("a helper signature that fits the core register banks"));
+    }
+  }
+  native->abi = (loom_low_call_contract_t){
+      .argument_count = inputs,
+      .arguments = locations,
+      .result_count = outputs,
+      .results = outputs ? locations + inputs : NULL,
+  };
+  return iree_ok_status();
+}
+
 // After packet formation the core retains only instruction bits. Carry the
 // selected bindings across the backedge for the few cycles that can overlap.
 typedef struct loom_aie4_loop_access_t {
@@ -183,6 +282,8 @@ typedef struct loom_aie4_core_program_t {
   const loom_low_emission_frame_t* frame;
   // Holds the native packets until all block addresses are final.
   iree_arena_allocator_t* arena;
+  // Caller-visible register writes when emitting a callable helper.
+  loom_aie4_register_set_t* writes;
   // Source and physical dependencies of the current block.
   loom_low_physical_issue_t issue;
   // Borrowed during issue of a counted body only.
@@ -252,6 +353,10 @@ static iree_status_t loom_aie4_issue(loom_aie4_core_program_t* program,
   }
   IREE_RETURN_IF_ERROR(
       loom_low_physical_issue_commit(&program->issue, &instruction, 1, cycle));
+  if (program->writes && form->write_mask) {
+    loom_aie4_call_record_writes(program->frame->target.descriptor_set,
+                                 form->write_mask, registers, program->writes);
+  }
   loom_aie4_cycle_t* bundle = &program->cycles[cycle];
   loom_aie4_loop_issue_t* loop = program->loop;
   if (loop) {
@@ -441,14 +546,54 @@ static uint32_t loom_aie4_resolve_move(const loom_low_move_t* move,
   return ordinal;
 }
 
+static iree_status_t loom_aie4_issue_moves(
+    const loom_target_emit_request_t* request, const loom_op_t* op,
+    loom_aie4_core_program_t* program, loom_low_move_range_t moves,
+    uint32_t* cycle, bool* accepted) {
+  for (iree_host_size_t m = 0; m < moves.count; ++m) {
+    uint16_t registers[2];
+    const uint32_t ordinal = loom_aie4_resolve_move(
+        &program->frame->allocation.moves[moves.start + m], registers);
+    if (ordinal == LOOM_LOW_DESCRIPTOR_ORDINAL_NONE) {
+      *accepted = false;
+      return loom_aie4_bad_worker(
+          request, op, IREE_SV("a physical copy within one register bank"));
+    }
+    IREE_RETURN_IF_ERROR(
+        loom_aie4_issue(program, ordinal, registers, 0, cycle));
+  }
+  return iree_ok_status();
+}
+
+// P7 is a transient address carrier at function boundaries. Saving LR in the
+// function's statically placed local frame lets nested helpers use JL freely.
+static iree_status_t loom_aie4_transfer_link(loom_aie4_core_program_t* program,
+                                             uint32_t address, bool restore) {
+  const loom_low_descriptor_set_t* set = program->frame->target.descriptor_set;
+  const uint32_t mov = AIE4_CORE_DESCRIPTOR_REF_CORE_MOV_P;
+  const loom_low_descriptor_layout_t* layout =
+      loom_low_descriptor_layout(set, &set->descriptors[mov]);
+  const uint16_t registers[] = {LOOM_AIE4_LINK_REGISTER,
+                                LOOM_AIE4_LINK_POINTER};
+  uint32_t cycle = program->end;
+  const uint64_t bits = loom_aie_instruction_immediate_bits(
+      set, &set->immediates[layout->immediate_start], address);
+  IREE_RETURN_IF_ERROR(
+      loom_aie4_issue(program, mov, &registers[1], bits, &cycle));
+  return loom_aie4_issue(program,
+                         restore ? AIE4_CORE_DESCRIPTOR_REF_CORE_LOAD_LINK
+                                 : AIE4_CORE_DESCRIPTOR_REF_CORE_STORE_LINK,
+                         registers, 0, &cycle);
+}
+
 static const loom_aie_branch_forms_t kBranches = {
     .direct = AIE4_CORE_DESCRIPTOR_REF_CORE_JUMP,
     .zero = AIE4_CORE_DESCRIPTOR_REF_CORE_JZ,
     .nonzero = AIE4_CORE_DESCRIPTOR_REF_CORE_JNZ,
 };
 
-// The extra block after the scheduled body contains DONE. An early
-// return jumps there while the last block falls through to it.
+// Early returns jump to the common epilogue after the scheduled body; the
+// last block falls through to it.
 static const loom_op_t* loom_aie4_select_edges(
     const loom_low_schedule_table_t* schedule, loom_aie4_block_t* blocks) {
   for (uint32_t b = 0; b < schedule->block_count; ++b) {
@@ -638,9 +783,10 @@ static void loom_aie4_end_loop(loom_aie4_core_program_t* program,
   program->loop = NULL;
 }
 
-static void loom_aie4_write_loop(uint8_t* data,
-                                 const loom_aie4_block_t* header) {
-  const uint32_t values[] = {header[1].address, header[1].loop_end_address,
+static void loom_aie4_write_loop(uint8_t* data, const loom_aie4_block_t* header,
+                                 uint32_t base) {
+  const uint32_t values[] = {base + header[1].address,
+                             base + header[1].loop_end_address,
                              header->trip_count};
   uint64_t packets[IREE_ARRAYSIZE(kLoopSetup)];
   memcpy(packets, kLoopSetup, sizeof(packets));
@@ -673,7 +819,8 @@ static void loom_aie4_write_padding(uint8_t* start, uint8_t* end,
 
 static void loom_aie4_resolve_jumps(const loom_low_descriptor_set_t* set,
                                     const loom_aie4_block_t* blocks,
-                                    uint32_t count, loom_aie4_cycle_t* cycles) {
+                                    uint32_t count, uint32_t base,
+                                    loom_aie4_cycle_t* cycles) {
   for (uint32_t b = 0; b < count; ++b) {
     const loom_aie4_block_t* block = &blocks[b];
     for (uint8_t i = 0; i < block->branches.count; ++i) {
@@ -684,23 +831,38 @@ static void loom_aie4_resolve_jumps(const loom_low_descriptor_set_t* set,
       cycles[block->jump_cycles[i]].slots[kForms[ordinal].slot] |=
           loom_aie_instruction_immediate_bits(
               set, &set->immediates[layout->immediate_start],
-              blocks[branch.target_block_index].address);
+              base + blocks[branch.target_block_index].address);
     }
   }
 }
 
 // Preserve the Low dependency graph while replacing the provisional resource
 // reservations with the exact ports selected by physical allocation.
-static iree_status_t loom_aie4_encode(
+static iree_status_t loom_aie4_layout_function(
     const loom_target_emit_request_t* request, const loom_op_t* function,
     const loom_low_emission_frame_t* frame,
     const loom_xdna_tile_memory_facts_t* memory, bool allow_counted_loops,
-    loom_aie4_worker_image_t* image) {
+    iree_arena_allocator_t* frame_arena, loom_aie4_function_t* native) {
   const uint32_t capacity = memory->program_capacity;
   uint32_t bases[LOOM_STORAGE_SPACE_COUNT_];
-  if (!loom_aie4_place_storage(memory,
+  const iree_host_size_t calls =
+      frame->schedule.requirements.call_boundaries.count;
+  const bool save_link = !native->entry && calls != 0;
+  loom_xdna_tile_memory_facts_t storage = *memory;
+  if (save_link) {
+    if (storage.local_capacity < sizeof(uint32_t)) {
+      return loom_aie4_bad_worker(
+          request, function,
+          IREE_SV("space for a saved call link in tile SRAM"));
+    }
+    storage.local_capacity =
+        (storage.local_capacity - sizeof(uint32_t)) & ~UINT32_C(3);
+  }
+  const uint32_t link_address =
+      storage.local_load_base + storage.local_capacity;
+  if (!loom_aie4_place_storage(&storage,
                                &frame->schedule.requirements.storage_layout,
-                               bases, &image->resident_capacity)) {
+                               bases, &native->resident_capacity)) {
     return loom_aie4_bad_worker(
         request, function, IREE_SV("local reservations that fit in tile SRAM"));
   }
@@ -712,19 +874,36 @@ static iree_status_t loom_aie4_encode(
   }
   const loom_low_descriptor_set_t* set = frame->target.descriptor_set;
   const uint32_t block_count = (uint32_t)frame->schedule.block_count;
-  loom_aie4_block_t one[2] = {0};
-  loom_aie4_block_t* blocks = one;
+  loom_aie4_block_t* blocks = native->small_blocks;
+  memset(blocks, 0, sizeof(native->small_blocks));
   if (block_count > 1) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
         arena, block_count + 1, sizeof(*blocks), (void**)&blocks));
     memset(blocks, 0, (block_count + 1) * sizeof(*blocks));
   }
+  if (calls) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, calls, sizeof(*native->calls), (void**)&native->calls));
+  }
+  native->call_count = 0;
   bool has_counted_loop = false;
   if (allow_counted_loops) {
+    uint8_t* calls_in_block = NULL;
+    if (calls && nest->loop_count) {
+      IREE_RETURN_IF_ERROR(iree_arena_allocate(frame_arena, block_count,
+                                               (void**)&calls_in_block));
+      memset(calls_in_block, 0, block_count);
+      for (iree_host_size_t i = 0; i < calls; ++i) {
+        const loom_op_t* call =
+            frame->schedule.requirements.call_boundaries.calls[i];
+        calls_in_block[call->parent_block->region_index] = 1;
+      }
+    }
     for (iree_host_size_t i = 0; i < nest->loop_count; ++i) {
       const loom_aie_counted_loop_t loop =
           loom_aie_select_counted_loop(&frame->schedule, &nest->loops[i]);
-      if (loop.trip_count) {
+      if (loop.trip_count &&
+          !(calls_in_block && calls_in_block[loop.body_block_index])) {
         blocks[loop.header_block_index].trip_count = loop.trip_count;
         has_counted_loop = true;
       }
@@ -738,10 +917,24 @@ static iree_status_t loom_aie4_encode(
         IREE_SV("a direct branch, conditional branch or return"));
   }
   loom_aie4_loop_issue_t loop;
-  loom_aie4_core_program_t program = {.frame = frame, .arena = arena};
+  loom_aie4_core_program_t program = {
+      .frame = frame,
+      .arena = arena,
+      .writes = native->entry ? NULL : &native->writes};
   IREE_RETURN_IF_ERROR(loom_low_physical_issue_initialize(
-      &frame->schedule, arena, &program.issue));
-  uint32_t first = 0;
+      &frame->schedule, frame_arena, &program.issue));
+  if (save_link) {
+    IREE_RETURN_IF_ERROR(
+        loom_aie4_transfer_link(&program, link_address, false));
+  }
+  bool accepted = true;
+  uint32_t first = program.end;
+  IREE_RETURN_IF_ERROR(loom_aie4_issue_moves(
+      request, function, &program, frame->allocation.entry_moves.moves, &first,
+      &accepted));
+  if (!accepted) {
+    return iree_ok_status();
+  }
   uint32_t minimum_loop_end =
       blocks[0].aligned ? LOOM_AIE4_JUMP_TO_LOOP_END_BYTES : 0;
   const uint32_t packets = loom_low_packet_count(&frame->schedule);
@@ -783,20 +976,69 @@ static iree_status_t loom_aie4_encode(
     if (view || loom_low_br_isa(op)) {
       const loom_low_move_range_t moves =
           loom_aie4_moves(&frame->allocation, &packet);
-      for (iree_host_size_t m = 0; m < moves.count; ++m) {
-        uint16_t registers[2];
-        const uint32_t ordinal = loom_aie4_resolve_move(
-            &frame->allocation.moves[moves.start + m], registers);
-        if (ordinal == LOOM_LOW_DESCRIPTOR_ORDINAL_NONE) {
-          return loom_aie4_bad_worker(
-              request, op, IREE_SV("a physical copy within one register bank"));
-        }
-        IREE_RETURN_IF_ERROR(
-            loom_aie4_issue(&program, ordinal, registers, 0, &cycle));
+      IREE_RETURN_IF_ERROR(loom_aie4_issue_moves(request, op, &program, moves,
+                                                 &cycle, &accepted));
+      if (!accepted) {
+        return iree_ok_status();
       }
       if (view) {
         loom_low_physical_issue_commit_source(&program.issue, i, cycle);
         continue;
+      }
+    }
+    if (loom_low_func_call_isa(op)) {
+      const loom_low_allocation_call_moves_t* transport =
+          loom_low_allocation_find_call_moves_by_source_ordinal(
+              &frame->allocation, packet.node_index);
+      IREE_RETURN_IF_ERROR(loom_aie4_issue_moves(request, op, &program,
+                                                 transport->arguments.moves,
+                                                 &cycle, &accepted));
+      if (!accepted) {
+        return iree_ok_status();
+      }
+      // A callee owns the tile until RET. End all caller work before transfer,
+      // then start a new register/resource timeline for its continuation.
+      cycle = iree_max(
+          program.end,
+          (uint32_t)loom_low_physical_issue_quiescent_cycle(&program.issue));
+      const uint16_t lr = LOOM_AIE4_LINK_REGISTER;
+      IREE_RETURN_IF_ERROR(loom_aie4_issue(
+          &program, AIE4_CORE_DESCRIPTOR_REF_CORE_JUMP_LINK, &lr, 0, &cycle));
+      // The return PC is captured after five delay slots and must start a
+      // fetch group. Widen those idle packets while keeping their cycle count.
+      const uint32_t continuation_cycle =
+          cycle + 1 +
+          kForms[AIE4_CORE_DESCRIPTOR_REF_CORE_JUMP_LINK].delay_slots;
+      const uint32_t continuation_address =
+          loom_aie4_position(&program) -
+          (program.end - continuation_cycle) * sizeof(kNop);
+      const uint8_t padding =
+          (uint8_t)((0u - continuation_address) & (LOOM_AIE4_FETCH_BYTES - 1));
+      program.cycles[cycle].return_padding = padding;
+      program.extra_bytes += padding;
+      native->calls[native->call_count++] = (loom_aie4_call_site_t){
+          .symbol = loom_low_func_call_callee(op).symbol_id, .cycle = cycle};
+      loom_low_physical_issue_reset_execution_state(&program.issue);
+      first = cycle = program.end;
+      IREE_RETURN_IF_ERROR(loom_aie4_issue_moves(
+          request, op, &program, transport->results.moves, &cycle, &accepted));
+      if (!accepted) {
+        return iree_ok_status();
+      }
+      loom_low_physical_issue_commit_source(&program.issue, i, cycle);
+      continue;
+    }
+    if (loom_low_return_isa(op)) {
+      const loom_low_allocation_exit_moves_t* transport =
+          loom_low_allocation_find_exit_moves_by_source_ordinal(
+              &frame->allocation, packet.node_index);
+      if (transport) {
+        IREE_RETURN_IF_ERROR(loom_aie4_issue_moves(request, op, &program,
+                                                   transport->results.moves,
+                                                   &cycle, &accepted));
+        if (!accepted) {
+          return iree_ok_status();
+        }
       }
     }
     uint16_t predicate = 0;
@@ -836,38 +1078,69 @@ static iree_status_t loom_aie4_encode(
     }
     first = program.end;
   }
-  // Drain pending results and transfers before DONE. The core may continue
-  // fetching through RET's delay slots until the controller resets it.
-  const iree_host_size_t size = iree_host_align(
-      loom_aie4_position(&program) + sizeof(kTail), LOOM_AIE4_FETCH_BYTES);
+  if (save_link) {
+    IREE_RETURN_IF_ERROR(loom_aie4_transfer_link(&program, link_address, true));
+    program.end = iree_max(
+        program.end,
+        (uint32_t)loom_low_physical_issue_quiescent_cycle(&program.issue));
+  }
+  const iree_host_size_t size =
+      iree_host_align(loom_aie4_position(&program) +
+                          (native->entry ? sizeof(kTail) : sizeof(kReturn)),
+                      LOOM_AIE4_FETCH_BYTES);
   if (size > capacity) {
     // Fetch-group padding can make a counted loop larger than its branches.
     // Discard this layout and use the same Low schedule and register
     // allocation for a single layout with ordinary branches.
     if (has_counted_loop) {
       iree_arena_checkpoint_restore(&checkpoint);
-      return loom_aie4_encode(request, function, frame, memory, false, image);
+      return loom_aie4_layout_function(request, function, frame, memory, false,
+                                       frame_arena, native);
     }
     return loom_aie4_bad_worker(
         request, function,
         IREE_SV("a worker that fits in tile program memory"));
   }
-  loom_aie4_resolve_jumps(set, blocks, block_count, program.cycles);
-  const loom_aie4_cycle_t* cycles = program.cycles;
-  uint8_t* data;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate(arena, size, (void**)&data));
-  memset(data, 0, size);
+  native->blocks = blocks;
+  native->block_count = block_count;
+  native->cycles = program.cycles;
+  native->cycle_count = program.count;
+  native->end_cycle = program.end;
+  native->tail_address = loom_aie4_position(&program);
+  native->length = (uint32_t)size;
+  return iree_ok_status();
+}
+
+static void loom_aie4_write_function(const loom_aie4_link_t* link,
+                                     const loom_aie4_function_t* native,
+                                     uint8_t* data) {
+  const loom_low_descriptor_set_t* set = loom_aie4_core_descriptor_set();
+  const loom_aie4_block_t* blocks = native->blocks;
+  const uint32_t block_count = native->block_count;
+  loom_aie4_cycle_t* cycles = native->cycles;
+  loom_aie4_resolve_jumps(set, blocks, block_count, native->address, cycles);
+  for (uint32_t i = 0; i < native->call_count; ++i) {
+    const loom_aie4_call_site_t site = native->calls[i];
+    const uint32_t ordinal = AIE4_CORE_DESCRIPTOR_REF_CORE_JUMP_LINK;
+    const loom_low_descriptor_layout_t* layout =
+        loom_low_descriptor_layout(set, &set->descriptors[ordinal]);
+    cycles[site.cycle].slots[kForms[ordinal].slot] |=
+        loom_aie_instruction_immediate_bits(
+            set, &set->immediates[layout->immediate_start],
+            loom_aie4_callee(link, site.symbol)->address);
+  }
   uint8_t* cursor = data;
-  for (uint32_t b = 0; b < block_count; ++b) {
+  for (uint32_t b = 0; b <= block_count; ++b) {
     if (blocks[b].trip_count) {
-      loom_aie4_write_loop(cursor, &blocks[b]);
+      loom_aie4_write_loop(cursor, &blocks[b], native->address);
       cursor += sizeof(kLoopSetup);
     }
     const uint32_t end_cycle =
-        blocks[b + 1].first_cycle - blocks[b].drain_cycles;
+        b == block_count ? native->end_cycle
+                         : blocks[b + 1].first_cycle - blocks[b].drain_cycles;
     uint32_t padding = blocks[b].idle_padding;
     for (uint32_t i = blocks[b].first_cycle; i < end_cycle; ++i) {
-      if (i >= program.count || !cycles[i].mask) {
+      if (i >= native->cycle_count || !cycles[i].mask) {
         if (padding) {
           const loom_aie4_idle_packet_t packet = loom_aie4_widen_idle(&padding);
           memcpy(cursor, kPadding + packet.offset, packet.length);
@@ -883,19 +1156,207 @@ static iree_status_t loom_aie4_encode(
                            &kWindows[format.start], format.count,
                            cycles[i].slots, cursor);
       cursor += format.length;
+      if (cycles[i].return_padding) {
+        uint32_t delay_padding = cycles[i].return_padding;
+        const uint8_t delay =
+            kForms[AIE4_CORE_DESCRIPTOR_REF_CORE_JUMP_LINK].delay_slots;
+        for (uint8_t j = 0; j < delay; ++j) {
+          const loom_aie4_idle_packet_t idle =
+              loom_aie4_widen_idle(&delay_padding);
+          memcpy(cursor, kPadding + idle.offset, idle.length);
+          cursor += idle.length;
+        }
+        i += delay;
+      }
     }
-    uint8_t* next = data + blocks[b + 1].address;
+    uint8_t* next = data + (b == block_count ? native->tail_address
+                                             : blocks[b + 1].address);
     if (cursor != next) {
       loom_aie4_write_padding(cursor, next, blocks[b].drain_cycles);
       cursor = next;
     }
   }
-  memcpy(cursor, kTail, sizeof(kTail));
-  cursor += sizeof(kTail);
-  for (; cursor < data + size; cursor += sizeof(kNop)) {
+  const uint32_t tail_length = native->entry ? sizeof(kTail) : sizeof(kReturn);
+  memcpy(cursor, native->entry ? kTail : kReturn, tail_length);
+  cursor += tail_length;
+  for (; cursor < data + native->length; cursor += sizeof(kNop)) {
     memcpy(cursor, kNop, sizeof(kNop));
   }
-  image->contents = iree_make_const_byte_span(data, size);
+}
+
+static iree_status_t loom_aie4_prepare_function(
+    const loom_target_emit_request_t* request, loom_xdna_sources_t* sources,
+    const loom_op_t* run, loom_symbol_id_t symbol,
+    const loom_xdna_tile_memory_facts_t* memory, loom_aie4_link_t* link,
+    iree_arena_allocator_t* frame_arena, loom_aie4_function_t* native) {
+  loom_module_t* module = request->module;
+  loom_op_t* function = module->symbols.entries[symbol].defining_op;
+  if (!function || !loom_low_func_def_isa(function)) {
+    return loom_aie4_bad_worker(request, run,
+                                IREE_SV("a defined Low core function"));
+  }
+  const loom_target_function_version_t* version =
+      loom_target_function_version_snapshot_at(&sources->versions, symbol);
+  loom_low_resolved_target_t target;
+  IREE_RETURN_IF_ERROR(loom_low_resolve_function_target(
+      module, &sources->symbols, function,
+      version ? version->function_target_facts : NULL,
+      request->low_descriptor_registry, request->diagnostic_emitter, &target));
+  if (!target.descriptor_set) {
+    return iree_ok_status();
+  }
+  const loom_block_t* entry =
+      loom_region_const_entry_block(loom_low_func_def_body(function));
+  if (target.descriptor_set->stable_id != AIE4_CORE_DESCRIPTOR_SET_ID ||
+      (loom_low_func_def_has_abi(function) &&
+       loom_low_func_def_abi(function) != LOOM_TARGET_ABI_OBJECT_FUNCTION) ||
+      (native->entry && (entry->arg_count || function->result_count))) {
+    return loom_aie4_bad_worker(request, function,
+                                IREE_SV("a module-local AIE4 core function and "
+                                        "a parameterless worker entry"));
+  }
+  bool accepted = true;
+  const loom_call_graph_node_t* node =
+      link->graph ? loom_call_graph_node(link->graph, symbol) : NULL;
+  if (!native->entry) {
+    IREE_RETURN_IF_ERROR(loom_aie4_prepare_abi(
+        request, function, native, node->callee_count != 0, &accepted));
+    if (!accepted) {
+      return iree_ok_status();
+    }
+  }
+  loom_xdna_tile_memory_facts_t storage = *memory;
+  if (node) {
+    for (uint16_t i = 0; i < node->callee_count; ++i) {
+      const loom_aie4_function_t* child =
+          loom_aie4_callee(link, node->callees[i]);
+      if (!child) {
+        return loom_aie4_bad_worker(
+            request, function, IREE_SV("defined module-local helper calls"));
+      }
+      storage.local_capacity =
+          iree_min(storage.local_capacity, child->resident_capacity);
+      if (!native->entry) {
+        for (iree_host_size_t j = 0; j < IREE_ARRAYSIZE(native->writes.words);
+             ++j) {
+          native->writes.words[j] |= child->writes.words[j];
+        }
+      }
+    }
+  }
+  const loom_low_emission_frame_options_t options = {
+      .resolved_target = &target,
+      .descriptor_registry = request->low_descriptor_registry,
+      .memory_accesses = version ? version->memory_accesses : NULL,
+      .loop_execution = version ? version->loop_execution : NULL,
+      .emitter = request->diagnostic_emitter,
+      .schedule_strategy = LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL,
+      .schedule_flags = LOOM_LOW_SCHEDULE_FLAG_RETAIN_DEPENDENCY_INDEX,
+      .allocation_entry_locations = native->abi.arguments,
+      .allocation_entry_location_count = native->abi.argument_count,
+      .allocation_exit_locations = native->abi.results,
+      .allocation_exit_location_count = native->abi.result_count,
+      .call_contracts = {.query = link->graph ? loom_aie4_call_contract : NULL,
+                         .user_data = link},
+  };
+  const loom_low_emission_frame_spill_free_options_t repair = {
+      .schedule_policy = LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC,
+      .materialization_options = {.has_supported_storage_spaces = true},
+  };
+  loom_low_emission_frame_t frame;
+  IREE_RETURN_IF_ERROR(loom_low_emission_frame_build_spill_free(
+      module, function, &options, &repair, frame_arena, &frame, &accepted));
+  if (!accepted) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(loom_aie4_layout_function(
+      request, function, &frame, &storage, true, frame_arena, native));
+  if (!native->entry && native->length) {
+    IREE_RETURN_IF_ERROR(loom_aie4_call_clobbers(
+        &native->writes, request->scratch_arena, &native->abi.clobbers));
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_aie4_link_worker(
+    const loom_target_emit_request_t* request, loom_xdna_sources_t* sources,
+    const loom_op_t* run, loom_symbol_id_t symbol,
+    const loom_xdna_tile_memory_facts_t* memory,
+    iree_arena_allocator_t* image_arena, loom_aie4_worker_image_t* image) {
+  loom_aie4_function_t one = {.entry = true};
+  loom_aie4_link_t link = {.functions = &one};
+  uint16_t count = 1;
+  uint32_t length = 0;
+  loom_call_graph_t graph;
+  if (loom_module_has_low_internal_calls(request->module)) {
+    const loom_call_graph_options_t options = {.roots = &symbol,
+                                               .root_count = 1};
+    IREE_RETURN_IF_ERROR(loom_call_graph_build(request->module, &options,
+                                               request->scratch_arena, &graph));
+    count = graph.node_count;
+    if (!count) {
+      return loom_aie4_bad_worker(request, run,
+                                  IREE_SV("a defined Low core worker"));
+    }
+    if (count > 1) {
+      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+          request->scratch_arena, count, sizeof(*link.functions),
+          (void**)&link.functions));
+      memset(link.functions, 0, count * sizeof(*link.functions));
+    }
+    link.functions[0].entry = true;
+    link.graph = &graph;
+    for (iree_host_size_t i = 0; i < graph.components.count; ++i) {
+      const loom_scc_t* component = &graph.components.values[i];
+      const iree_host_size_t index = component->nodes[0];
+      const loom_symbol_id_t id = graph.nodes[index].symbol_id;
+      if (component->is_cycle) {
+        return loom_aie4_bad_worker(
+            request, request->module->symbols.entries[id].defining_op,
+            IREE_SV("an acyclic native helper call graph"));
+      }
+      // Callers only need the emitted layout and the published ABI. Release
+      // each callee's schedule, allocation, and scoreboard before the next.
+      iree_arena_allocator_t frame_arena;
+      iree_arena_initialize(request->scratch_arena->block_pool, &frame_arena);
+      iree_status_t status =
+          loom_aie4_prepare_function(request, sources, run, id, memory, &link,
+                                     &frame_arena, &link.functions[index]);
+      iree_arena_deinitialize(&frame_arena);
+      IREE_RETURN_IF_ERROR(status);
+      if (!link.functions[index].length) {
+        return iree_ok_status();
+      }
+    }
+    for (uint16_t i = 0; i < count; ++i) {
+      if (link.functions[i].length > memory->program_capacity - length) {
+        return loom_aie4_bad_worker(
+            request, run,
+            IREE_SV(
+                "a worker and its helpers that fit in tile program memory"));
+      }
+      link.functions[i].address = length;
+      length += link.functions[i].length;
+    }
+  } else {
+    IREE_RETURN_IF_ERROR(
+        loom_aie4_prepare_function(request, sources, run, symbol, memory, &link,
+                                   request->scratch_arena, &one));
+    length = one.length;
+    if (!length) {
+      return iree_ok_status();
+    }
+  }
+  uint8_t* data = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(image_arena, length, (void**)&data));
+  memset(data, 0, length);
+  for (uint16_t i = 0; i < count; ++i) {
+    loom_aie4_write_function(&link, &link.functions[i],
+                             data + link.functions[i].address);
+  }
+  *image = (loom_aie4_worker_image_t){
+      .contents = iree_make_const_byte_span(data, length),
+      .resident_capacity = link.functions[0].resident_capacity};
   return iree_ok_status();
 }
 
@@ -919,59 +1380,16 @@ iree_status_t loom_aie4_worker_image(
   }
   loom_aie4_worker_image_t* image = &workers->images[symbol.symbol_id];
   if (!image->contents.data_length) {
-    loom_op_t* function = module->symbols.entries[symbol.symbol_id].defining_op;
-    if (!function || !loom_low_func_def_isa(function)) {
-      return loom_aie4_bad_worker(request, run,
-                                  IREE_SV("a defined Low core worker"));
-    }
-    const loom_target_function_version_t* version =
-        loom_target_function_version_snapshot_at(&workers->sources->versions,
-                                                 symbol.symbol_id);
-    loom_low_resolved_target_t target;
-    IREE_RETURN_IF_ERROR(loom_low_resolve_function_target(
-        module, &workers->sources->symbols, function,
-        version ? version->function_target_facts : NULL,
-        request->low_descriptor_registry, request->diagnostic_emitter,
-        &target));
-    if (!target.descriptor_set) {
-      return iree_ok_status();
-    }
-    const loom_region_t* body = loom_low_func_def_body(function);
-    // Outlined core workers have no export ABI. Explicitly exported Low
-    // functions must use the core object ABI and the same empty signature.
-    if (target.descriptor_set->stable_id != AIE4_CORE_DESCRIPTOR_SET_ID ||
-        (loom_low_func_def_has_abi(function) &&
-         loom_low_func_def_abi(function) != LOOM_TARGET_ABI_OBJECT_FUNCTION) ||
-        loom_region_const_entry_block(body)->arg_count ||
-        function->result_count) {
-      return loom_aie4_bad_worker(request, run,
-                                  IREE_SV("a closed AIE4 core worker"));
-    }
-    const loom_low_emission_frame_options_t options = {
-        .resolved_target = &target,
-        .descriptor_registry = request->low_descriptor_registry,
-        .memory_accesses = version ? version->memory_accesses : NULL,
-        .loop_execution = version ? version->loop_execution : NULL,
-        .emitter = request->diagnostic_emitter,
-        .schedule_strategy = LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL,
-        .schedule_flags = LOOM_LOW_SCHEDULE_FLAG_RETAIN_DEPENDENCY_INDEX,
-    };
-    // Core workers reserve no memory for spills. Compare a pressure order
-    // before cloning shared producers across their consumers.
-    const loom_low_emission_frame_spill_free_options_t repair = {
-        .schedule_policy = LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC,
-        .materialization_options = {.has_supported_storage_spaces = true},
-    };
-    loom_low_emission_frame_t frame;
-    bool accepted = false;
-    IREE_RETURN_IF_ERROR(loom_low_emission_frame_build_spill_free(
-        module, function, &options, &repair, request->scratch_arena, &frame,
-        &accepted));
-    if (!accepted) {
-      return iree_ok_status();
-    }
-    IREE_RETURN_IF_ERROR(
-        loom_aie4_encode(request, function, &frame, memory, true, image));
+    // Only the final packed image lives as long as the worker cache.
+    iree_arena_allocator_t scratch;
+    iree_arena_initialize(request->scratch_arena->block_pool, &scratch);
+    loom_target_emit_request_t layout_request = *request;
+    layout_request.scratch_arena = &scratch;
+    iree_status_t status = loom_aie4_link_worker(
+        &layout_request, workers->sources, run, symbol.symbol_id, memory,
+        request->scratch_arena, image);
+    iree_arena_deinitialize(&scratch);
+    IREE_RETURN_IF_ERROR(status);
     if (!image->contents.data_length) {
       return iree_ok_status();
     }

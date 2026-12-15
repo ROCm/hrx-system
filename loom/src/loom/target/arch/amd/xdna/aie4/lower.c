@@ -167,7 +167,7 @@ static iree_status_t loom_aie4_map_type(void* user_data,
                                         loom_type_t* out_type) {
   uint16_t units = 1;
   uint16_t reg_class;
-  if (loom_type_is_buffer(type)) {
+  if (loom_type_is_buffer(type) || loom_type_is_view(type)) {
     reg_class = AIE4_CORE_REG_CLASS_ID_AIE4_P;
   } else if (loom_type_is_scalar(type)) {
     const loom_scalar_type_t element = loom_type_element_type(type);
