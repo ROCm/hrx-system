@@ -39,6 +39,7 @@
 #include "loom/serve/testing/model_wait.h"
 #include "loom/serve/testing/stalled_http_client.h"
 #include "loom/serve/transport/http/listener.h"
+#include "loom/service/telemetry/lifecycle.h"
 
 namespace loom_serve::testing::text {
 
@@ -788,7 +789,7 @@ class TextSendFailureServiceTest : public SourceTextServiceTest {
 
 class TextReplyServiceTest
     : public TextSendFailureServiceTest,
-      public ::testing::WithParamInterface<loom_serve_text_history_mode_t> {
+      public ::testing::WithParamInterface<loom_service_history_mode_t> {
  protected:
   void SetUp() override {
     ASSERT_NO_FATAL_FAILURE(TextSendFailureServiceTest::SetUp());

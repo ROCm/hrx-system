@@ -35,10 +35,15 @@ class PoolBindingTest : public SourceEmbeddingServiceTest {
         package, loom_runtime_device_group_at(group_, 0), shared_, &producer_));
     ASSERT_NO_FATAL_FAILURE(Load(package, device_, shared_, &peer_));
     ASSERT_NO_FATAL_FAILURE(Load(package, device_, isolated_, &model_));
+    const loom_service_finite_service_options_t service_options = {
+        .protocol = loom_service_embedding_protocol(),
+        .name = IREE_SV("fixture"),
+        .capacity = 16,
+        .variant_capacity = 16,
+    };
     IREE_ASSERT_OK(loom_service_finite_service_allocate(
-        host_, loom_service_finite_model_generator(model_),
-        loom_service_embedding_protocol(), IREE_SV("fixture"), 16, 16, 0,
-        nullptr, host_allocator_, &service_));
+        host_, loom_service_finite_model_generator(model_), &service_options,
+        host_allocator_, &service_));
     interface_ = loom_serve_finite_http_interface(service_);
   }
 

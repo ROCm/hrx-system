@@ -146,9 +146,13 @@ class NativeMediaHandoffTest : public MediaExecutionTest {
  protected:
   void SetUp() override {
     ASSERT_NO_FATAL_FAILURE(MediaExecutionTest::SetUp());
+    const loom_service_finite_service_options_t service_options = {
+        .protocol = loom_service_embedding_protocol(),
+        .name = IREE_SV("media"),
+        .capacity = 3,
+    };
     IREE_ASSERT_OK(loom_service_finite_service_allocate(
-        host_, loom_service_finite_model_generator(producer_),
-        loom_service_embedding_protocol(), IREE_SV("media"), 3, 0, 0, nullptr,
+        host_, loom_service_finite_model_generator(producer_), &service_options,
         host_allocator_, &native_service_));
     interface_.runtime =
         loom_service_finite_service_interface(native_service_).runtime;

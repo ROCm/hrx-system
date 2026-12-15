@@ -13,7 +13,9 @@
 #include "loom/serve/service/text/service_test_fixture.h"
 #include "loom/serve/service/text/stream.h"
 #include "loom/service/telemetry/latency.h"
+#include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/telemetry/record.h"
+#include "loom/service/telemetry/testing.h"
 
 namespace {
 
@@ -22,53 +24,11 @@ using loom_serve::testing::text::RegisteredSourceTextServiceTest;
 using loom_serve::testing::text::SourceTextServiceTest;
 using loom_serve::testing::text::StalledClient;
 
-enum class History { kPrivate, kBorrowed, kOverwritten, kDisabled };
-const auto kHistories =
-    ::testing::Values(History::kPrivate, History::kBorrowed,
-                      History::kOverwritten, History::kDisabled);
-
-void ConfigureHistory(History history, iree_allocator_t allocator,
-                      loom_serve_text_service_options_t* options,
-                      loom_runtime_telemetry_stream_t** out_stream) {
-  *out_stream = nullptr;
-  switch (history) {
-    case History::kPrivate:
-      break;
-    case History::kBorrowed:
-    case History::kOverwritten:
-      IREE_ASSERT_OK(loom_runtime_telemetry_stream_allocate(
-          history == History::kBorrowed ? 256 : 1, allocator, out_stream));
-      break;
-    case History::kDisabled:
-      options->history_mode = LOOM_SERVE_TEXT_HISTORY_DISABLED;
-      break;
-  }
-}
-
-void CheckHistory(History history, loom_runtime_telemetry_stream_t* stream,
-                  const loom_serve_service_t& interface) {
-  EXPECT_EQ(interface.telemetry.stream == nullptr,
-            history == History::kDisabled);
-  if (stream) {
-    EXPECT_EQ(interface.telemetry.stream, stream);
-  }
-  if (history == History::kOverwritten) {
-    uint64_t cursor = 0;
-    loom_runtime_telemetry_record_t record;
-    EXPECT_EQ(loom_runtime_telemetry_stream_read(stream, &cursor, &record),
-              LOOM_RUNTIME_TELEMETRY_READ_GAP);
-    EXPECT_GT(cursor, 0u);
-  }
-}
-
-uint64_t SampleCount(
-    const loom_service_telemetry_latency_histogram_t& histogram) {
-  uint64_t count = 0;
-  for (const auto bucket : histogram.buckets) {
-    count += bucket;
-  }
-  return count;
-}
+using loom_service::testing::CheckHistory;
+using loom_service::testing::ConfigureHistory;
+using loom_service::testing::History;
+using loom_service::testing::kHistories;
+using loom_service::testing::SampleCount;
 
 uint64_t FirstOutputCount(const loom_serve_service_t& interface) {
   return SampleCount(interface.telemetry.latency->first_output);
@@ -104,8 +64,8 @@ class FailedTextDiagnosticsTest
     IREE_ASSERT_OK(loom_serve_text_model_allocate(
         device_, storage_owner_, &model_options, host_allocator_, &model_));
     auto options = ServiceOptions();
-    ASSERT_NO_FATAL_FAILURE(
-        ConfigureHistory(history, host_allocator_, &options, &stream_));
+    IREE_ASSERT_OK(ConfigureHistory(history, host_allocator_,
+                                    &options.history_mode, &stream_));
     options.row_count = 1;
     options.max_sessions = 1;
     IREE_ASSERT_OK(loom_serve_text_service_allocate(
@@ -279,7 +239,7 @@ TEST_P(FailedTextHistoryTest, FailedErrorSendRetainsTranslationCause) {
   EXPECT_TRUE(Read(client, /*allow_empty=*/true).empty());
   EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
   EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
-  CheckHistory(GetParam(), stream_, interface_);
+  CheckHistory(GetParam(), stream_, interface_.telemetry.stream);
   if (GetParam() == History::kBorrowed) {
     ExpectFailedEnds(1, "parse_tools failed; response suffix begins at byte " +
                             std::to_string(Oracle::Complete("ab", 16).size()));
@@ -310,7 +270,7 @@ TEST_P(FailedTextHistoryTest, NativeCauseOutlivesModelAndHistory) {
     return loom_serve_text_stream_is_complete(stream.get());
   }));
   EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
-  CheckHistory(GetParam(), stream_, interface_);
+  CheckHistory(GetParam(), stream_, interface_.telemetry.stream);
   if (stream_) {
     EXPECT_EQ(Logs().find("generated-private-canary"), std::string::npos);
   }
@@ -399,7 +359,7 @@ TEST_P(FailedTextHistoryTest, ModelFailureReachesActiveQueuedAndControl) {
     EXPECT_EQ(body->find("source boundary failed"), std::string::npos);
   }
   EXPECT_TRUE(loom_serve_text_checkpoint_control_is_complete(control));
-  CheckHistory(GetParam(), stream_, interface_);
+  CheckHistory(GetParam(), stream_, interface_.telemetry.stream);
   EXPECT_EQ(SampleCount(interface_.telemetry.latency
                             ->outcomes[LOOM_SERVICE_TELEMETRY_FAILED]),
             3u);
@@ -422,7 +382,7 @@ INSTANTIATE_TEST_SUITE_P(Recording, FailedTextHistoryTest, kHistories);
 
 TEST_F(SourceTextServiceTest, DisabledHistoryRejectsStreamOrHeartbeat) {
   auto options = ServiceOptions();
-  options.history_mode = LOOM_SERVE_TEXT_HISTORY_DISABLED;
+  options.history_mode = LOOM_SERVICE_HISTORY_DISABLED;
   loom_runtime_telemetry_stream_t* stream = nullptr;
   IREE_ASSERT_OK(
       loom_runtime_telemetry_stream_allocate(1, host_allocator_, &stream));
@@ -458,8 +418,8 @@ TEST_P(TextHistoryTest, FirstOutputExcludesFramingAndEmptyCompletions) {
     options.row_count = 1;
     options.max_sessions = 1;
     loom_runtime_telemetry_stream_t* stream = nullptr;
-    ASSERT_NO_FATAL_FAILURE(
-        ConfigureHistory(GetParam(), host_allocator_, &options, &stream));
+    IREE_ASSERT_OK(ConfigureHistory(GetParam(), host_allocator_,
+                                    &options.history_mode, &stream));
     std::unique_ptr<loom_runtime_telemetry_stream_t,
                     decltype(&loom_runtime_telemetry_stream_free)>
         history(stream, loom_runtime_telemetry_stream_free);
@@ -566,7 +526,7 @@ TEST_P(TextHistoryTest, FirstOutputExcludesFramingAndEmptyCompletions) {
       // cancels; it cannot become a completed-only latency sample.
       EXPECT_EQ(FirstOutputCount(interface), 2u);
     }
-    CheckHistory(GetParam(), history.get(), interface);
+    CheckHistory(GetParam(), history.get(), interface.telemetry.stream);
     EXPECT_EQ(SampleCount(interface.telemetry.latency
                               ->outcomes[LOOM_SERVICE_TELEMETRY_COMPLETED]),
               2u);

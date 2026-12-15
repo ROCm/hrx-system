@@ -4,19 +4,72 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#ifndef LOOM_SERVE_TESTING_REQUEST_HISTORY_H_
-#define LOOM_SERVE_TESTING_REQUEST_HISTORY_H_
+#ifndef LOOM_SERVICE_TELEMETRY_TESTING_H_
+#define LOOM_SERVICE_TELEMETRY_TESTING_H_
 
 #include <cstdint>
 #include <cstring>
 #include <vector>
 
+#include "iree/base/api.h"
 #include "iree/testing/gtest.h"
 #include "loom/runtime/telemetry/stream.h"
 #include "loom/service/outcome.h"
+#include "loom/service/telemetry/latency.h"
+#include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/telemetry/record.h"
 
-namespace loom_serve::testing {
+namespace loom_service::testing {
+
+enum class History { kPrivate, kBorrowed, kOverwritten, kDisabled };
+inline const auto kHistories =
+    ::testing::Values(History::kPrivate, History::kBorrowed,
+                      History::kOverwritten, History::kDisabled);
+
+inline iree_status_t ConfigureHistory(
+    History history, iree_allocator_t allocator,
+    loom_service_history_mode_t* out_mode,
+    loom_runtime_telemetry_stream_t** out_stream) {
+  *out_mode = LOOM_SERVICE_HISTORY_DEFAULT;
+  *out_stream = nullptr;
+  switch (history) {
+    case History::kPrivate:
+      break;
+    case History::kBorrowed:
+    case History::kOverwritten:
+      return loom_runtime_telemetry_stream_allocate(
+          history == History::kBorrowed ? 256 : 1, allocator, out_stream);
+    case History::kDisabled:
+      *out_mode = LOOM_SERVICE_HISTORY_DISABLED;
+      break;
+  }
+  return iree_ok_status();
+}
+
+inline void CheckHistory(History history,
+                         loom_runtime_telemetry_stream_t* stream,
+                         const loom_runtime_telemetry_stream_t* actual) {
+  EXPECT_EQ(actual == nullptr, history == History::kDisabled);
+  if (stream) {
+    EXPECT_EQ(actual, stream);
+  }
+  if (history == History::kOverwritten) {
+    uint64_t cursor = 0;
+    loom_runtime_telemetry_record_t record;
+    EXPECT_EQ(loom_runtime_telemetry_stream_read(stream, &cursor, &record),
+              LOOM_RUNTIME_TELEMETRY_READ_GAP);
+    EXPECT_GT(cursor, 0u);
+  }
+}
+
+inline uint64_t SampleCount(
+    const loom_service_telemetry_latency_histogram_t& histogram) {
+  uint64_t count = 0;
+  for (const auto bucket : histogram.buckets) {
+    count += bucket;
+  }
+  return count;
+}
 
 // Checks a quiescent request whose entire lifetime fits in the retained
 // history. Every diagnostic belongs between a single begin and end.
@@ -61,6 +114,6 @@ inline void ExpectRequestHistory(const loom_runtime_telemetry_stream_t* stream,
   EXPECT_EQ(observed, causes);
 }
 
-}  // namespace loom_serve::testing
+}  // namespace loom_service::testing
 
-#endif  // LOOM_SERVE_TESTING_REQUEST_HISTORY_H_
+#endif  // LOOM_SERVICE_TELEMETRY_TESTING_H_

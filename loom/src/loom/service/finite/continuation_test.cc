@@ -36,9 +36,12 @@
 #include "loom/service/finite/generator.h"
 #include "loom/service/finite/service.h"
 #include "loom/service/outcome.h"
-#include "loom/service/telemetry/record.h"
+#include "loom/service/telemetry/lifecycle.h"
+#include "loom/service/telemetry/testing.h"
 
 namespace {
+
+using loom_service::testing::History;
 
 class ContinuingSource {
  public:
@@ -571,7 +574,8 @@ class ContinuingSource {
 
 class FiniteContinuation : public ::testing::Test {
  protected:
-  void SetUp() override {
+  void SetUp() override { Initialize(History::kPrivate); }
+  void Initialize(History history) {
     iree_notification_initialize(&notification_);
     auto options = loom_runtime_test_application_options_default();
     loom_runtime_test_application_t* application = nullptr;
@@ -584,10 +588,19 @@ class FiniteContinuation : public ::testing::Test {
     ASSERT_NE(source_path, nullptr);
     IREE_ASSERT_OK(source_.Initialize(device_, pool, source_path));
     service_allocator_ = {this, Allocate};
+    loom_service_history_mode_t history_mode;
+    IREE_ASSERT_OK(loom_service::testing::ConfigureHistory(
+        history, iree_allocator_system(), &history_mode, &history_));
+    const loom_service_finite_service_options_t service_options = {
+        .protocol = loom_service_embedding_protocol(),
+        .name = IREE_SV("sum"),
+        .capacity = 4,
+        .history_mode = history_mode,
+        .stream = history_,
+    };
     IREE_ASSERT_OK(loom_service_finite_service_allocate(
         loom_runtime_device_host(device_), source_.generator(),
-        loom_service_embedding_protocol(), IREE_SV("sum"), 4, 0, 0, nullptr,
-        service_allocator_, &service_));
+        &service_options, service_allocator_, &service_));
     interface_ = loom_service_finite_service_interface(service_);
     loom_runtime_driver_initialize(1, &interface_.runtime, &driver_);
     loom_runtime_driver_set_observer(&driver_, {Wake, this});
@@ -614,6 +627,7 @@ class FiniteContinuation : public ::testing::Test {
     if (group_) {
       loom_runtime_device_group_set_observer(group_, {});
     }
+    loom_runtime_telemetry_stream_free(history_);
     IREE_EXPECT_OK(source_.Retire());
     iree_hal_semaphore_release(source_.gate);
     iree_status_free(driver_.status);
@@ -719,6 +733,8 @@ class FiniteContinuation : public ::testing::Test {
     EXPECT_EQ(values.size(), 1u);
     return values.empty() ? 0 : values[0];
   }
+  // Registration history outliving the service, when supplied.
+  loom_runtime_telemetry_stream_t* history_ = nullptr;
   // Wake publication for the fixture owner, without polling sleeps.
   iree_notification_t notification_ = {};
   // Borrowed application device group, outliving retained results.
@@ -861,12 +877,15 @@ TEST_F(FiniteContinuation, MixedJsonAndDeviceWithSourceRejection) {
 
 enum class CollectionExit { kReceive, kClose, kStop };
 
-class FiniteCollection
-    : public FiniteContinuation,
-      public ::testing::WithParamInterface<std::tuple<CollectionExit, bool>> {};
+class FiniteCollection : public FiniteContinuation,
+                         public ::testing::WithParamInterface<
+                             std::tuple<CollectionExit, bool, History>> {
+ protected:
+  void SetUp() override { Initialize(std::get<2>(GetParam())); }
+};
 
 TEST_P(FiniteCollection, WorkSurvivesWithdrawalAndStop) {
-  const auto [action, fail] = GetParam();
+  const auto [action, fail, history] = GetParam();
   Open(0, R"({"model":"sum","input":[1,2]})", LOOM_SERVICE_FINITE_OUTPUT_JSON);
   Open(1, R"({"model":"sum","input":[20,21]})",
        LOOM_SERVICE_FINITE_OUTPUT_JSON);
@@ -906,22 +925,15 @@ TEST_P(FiniteCollection, WorkSurvivesWithdrawalAndStop) {
                     : cancelled ? IREE_STATUS_CANCELLED
                                 : IREE_STATUS_OK;
   const auto* stream = interface_.telemetry.stream;
-  uint64_t cursor = 0;
-  size_t ends = 0;
-  while (cursor < loom_runtime_telemetry_stream_head(stream)) {
-    loom_runtime_telemetry_record_t record;
-    ASSERT_EQ(loom_runtime_telemetry_stream_read(stream, &cursor, &record),
-              LOOM_RUNTIME_TELEMETRY_READ_RECORD);
-    if (record.request == 1 &&
-        record.event == &LOOM_SERVICE_TELEMETRY_REQUEST_END) {
-      loom_service_telemetry_end_record_t end;
-      std::memcpy(&end, record.data.words, sizeof(end));
-      EXPECT_EQ(end.outcome, static_cast<uint64_t>(outcome));
-      EXPECT_EQ(end.diagnostic.code, static_cast<uint64_t>(code));
-      ++ends;
+  loom_service::testing::CheckHistory(history, history_, stream);
+  if (history == History::kPrivate || history == History::kBorrowed) {
+    std::vector<uint64_t> causes;
+    if (fail) {
+      causes.push_back(IREE_STATUS_RESOURCE_EXHAUSTED);
     }
+    loom_service::testing::ExpectRequestHistory(stream, 1, outcome, code,
+                                                causes);
   }
-  EXPECT_EQ(ends, 1u);
   if (!stop) {
     Open(2, R"({"model":"sum","input":[40,41]})",
          LOOM_SERVICE_FINITE_OUTPUT_JSON);
@@ -931,6 +943,15 @@ TEST_P(FiniteCollection, WorkSurvivesWithdrawalAndStop) {
   const auto& counters = *interface_.telemetry.counters;
   EXPECT_EQ(counters.failed, fail ? 1u : 0u);
   EXPECT_EQ(counters.cancelled, size_t(cancelled) + size_t(stop));
+  const auto& latency = *interface_.telemetry.latency;
+  EXPECT_EQ(loom_service::testing::SampleCount(
+                latency.outcomes[LOOM_SERVICE_TELEMETRY_FAILED]),
+            counters.failed);
+  EXPECT_EQ(loom_service::testing::SampleCount(
+                latency.outcomes[LOOM_SERVICE_TELEMETRY_CANCELLED]),
+            counters.cancelled);
+  EXPECT_EQ(loom_service::testing::SampleCount(latency.first_output),
+            counters.completed);
   EXPECT_EQ(counters.completed, stop ? 0u : (fail || cancelled) ? 2u : 3u);
   ASSERT_NO_FATAL_FAILURE(RemoveService());
   if (calls_[0]) {
@@ -957,7 +978,7 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Combine(::testing::Values(CollectionExit::kReceive,
                                          CollectionExit::kClose,
                                          CollectionExit::kStop),
-                       ::testing::Bool()));
+                       ::testing::Bool(), loom_service::testing::kHistories));
 
 TEST_F(FiniteContinuation, RequestStorageFailureLeavesPeerRunnable) {
   Open(0, R"({"model":"sum","input":[1,2]})", LOOM_SERVICE_FINITE_OUTPUT_JSON);

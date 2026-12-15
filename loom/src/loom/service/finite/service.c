@@ -19,6 +19,7 @@
 #include "loom/service/kind.h"
 #include "loom/service/outcome.h"
 #include "loom/service/telemetry/heartbeat.h"
+#include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/service/telemetry/tracing.h"
 
@@ -143,76 +144,15 @@ struct loom_service_finite_service_t {
   // Independent heartbeat readiness, drained before service destruction.
   loom_runtime_timer_t timer;
   // Producer-owned observation; neither counters nor publication wait on sinks.
-  struct {
-    // Bounded typed event storage with independent reader cursors.
-    loom_runtime_telemetry_stream_t* stream;
-    // The service allocated this stream instead of borrowing its
-    // registration's.
-    bool owns_stream;
-    // Cumulative work retained even when every event has been overwritten.
-    loom_service_telemetry_counters_t counters;
-    // Request latency distributions retained independently of log readers.
-    loom_service_telemetry_latency_t latency;
-  } telemetry;
+  loom_service_telemetry_t telemetry;
 };
-
-static uint64_t loom_service_finite_request_begin(
-    loom_service_finite_service_t* service, iree_time_t time_ns) {
-  const uint64_t id = ++service->telemetry.counters.requests;
-  const loom_runtime_telemetry_record_t record = {
-      .time_ns = time_ns,
-      .request = id,
-      .event = &LOOM_SERVICE_TELEMETRY_REQUEST_BEGIN};
-  loom_runtime_telemetry_stream_append(service->telemetry.stream, &record);
-  return id;
-}
-
-static void loom_service_finite_request_end(
-    loom_service_finite_service_t* service, uint64_t id,
-    iree_time_t arrival_time, uint64_t input_tokens,
-    loom_service_telemetry_outcome_t outcome, const iree_status_t status) {
-  loom_service_telemetry_count_outcome(&service->telemetry.counters, outcome);
-  const iree_time_t now = iree_time_now();
-  loom_runtime_telemetry_record_t record = {
-      .time_ns = now,
-      .request = id,
-      .event = &LOOM_SERVICE_TELEMETRY_REQUEST_END};
-  loom_service_telemetry_end_record_t telemetry_payload = {
-      .outcome = outcome,
-      .duration_ns = now - arrival_time,
-      .input_tokens = input_tokens};
-  loom_service_telemetry_latency_observe(
-      &service->telemetry.latency.outcomes[outcome],
-      telemetry_payload.duration_ns);
-  loom_service_telemetry_diagnostic_capture(status,
-                                            &telemetry_payload.diagnostic);
-  memcpy(record.data.words, &telemetry_payload, sizeof(telemetry_payload));
-  loom_runtime_telemetry_stream_append(service->telemetry.stream, &record);
-}
-
-static void loom_service_finite_error_scoped(
-    loom_service_finite_service_t* service, uint64_t id,
-    iree_string_view_t reason, const iree_status_t status) {
-  loom_runtime_telemetry_record_t record = {
-      .time_ns = iree_time_now(),
-      .request = id,
-      .event = &LOOM_SERVICE_TELEMETRY_ERROR};
-  loom_service_telemetry_diagnostic_t telemetry_payload = {0};
-  loom_service_telemetry_diagnostic_capture_scoped(reason, status,
-                                                   &telemetry_payload);
-  memcpy(record.data.words, &telemetry_payload, sizeof(telemetry_payload));
-  loom_runtime_telemetry_stream_append(service->telemetry.stream, &record);
-}
-
-static void loom_service_finite_error(loom_service_finite_service_t* service,
-                                      uint64_t id, const iree_status_t status) {
-  loom_service_finite_error_scoped(service, id, iree_string_view_empty(),
-                                   status);
-}
 
 static void loom_service_finite_batch_event(
     loom_service_finite_service_t* service,
     const loom_runtime_telemetry_event_t* event, uint64_t id) {
+  if (!service->telemetry.stream) {
+    return;
+  }
   loom_runtime_telemetry_record_t record = {.time_ns = iree_time_now(),
                                             .event = event};
   loom_service_telemetry_batch_record_t telemetry_payload = {
@@ -225,17 +165,21 @@ void loom_service_finite_service_record_admission(
     loom_service_finite_service_t* service, iree_time_t arrival_time,
     loom_service_work_result_t work, iree_string_view_t reason, bool delivered,
     const iree_status_t status) {
-  const uint64_t id = loom_service_finite_request_begin(service, arrival_time);
+  const uint64_t id =
+      loom_service_telemetry_request_begin(&service->telemetry, arrival_time);
   if (!iree_status_is_ok(status)) {
-    loom_service_finite_error_scoped(service, id, reason, status);
+    loom_service_telemetry_error_scoped(&service->telemetry, id, reason,
+                                        status);
   }
   const loom_service_delivery_result_t delivery =
       work == LOOM_SERVICE_WORK_FAILED
           ? LOOM_SERVICE_DELIVERY_WITHDRAWN
           : loom_service_delivery_result(delivered, status);
-  loom_service_finite_request_end(service, id, arrival_time, 0,
-                                  loom_service_request_outcome(work, delivery),
-                                  status);
+  const loom_service_telemetry_completion_t completion = {
+      .request = id,
+      .arrival_time = arrival_time,
+      .outcome = loom_service_request_outcome(work, delivery)};
+  loom_service_telemetry_request_end(&service->telemetry, &completion, status);
 }
 
 static void loom_service_finite_job_fail(loom_service_finite_job_t* job,
@@ -291,17 +235,21 @@ static void loom_service_finite_job_destroy(
       (job->work == LOOM_SERVICE_WORK_FAILED && !shared_failure) ||
       (job->work == LOOM_SERVICE_WORK_DECLINED &&
        !iree_status_is_ok(delivery_status))) {
-    loom_service_finite_error(service, job->id, job->status);
+    loom_service_telemetry_error(&service->telemetry, job->id, job->status);
   }
   if (!iree_status_is_ok(delivery_status)) {
-    loom_service_finite_error(service, job->id, delivery_status);
+    loom_service_telemetry_error(&service->telemetry, job->id, delivery_status);
   }
-  loom_service_finite_request_end(service, job->id, job->arrival_time,
-                                  job->statistics.input_tokens, outcome,
-                                  job->work == LOOM_SERVICE_WORK_FAILED ||
-                                          iree_status_is_ok(delivery_status)
-                                      ? job->status
-                                      : delivery_status);
+  const loom_service_telemetry_completion_t completion = {
+      .request = job->id,
+      .arrival_time = job->arrival_time,
+      .input_tokens = job->statistics.input_tokens,
+      .outcome = outcome};
+  loom_service_telemetry_request_end(&service->telemetry, &completion,
+                                     job->work == LOOM_SERVICE_WORK_FAILED ||
+                                             iree_status_is_ok(delivery_status)
+                                         ? job->status
+                                         : delivery_status);
   iree_status_free(delivery_status);
   iree_status_free(job->status);
   iree_string_builder_deinitialize(&job->response);
@@ -345,9 +293,7 @@ static iree_status_t loom_service_finite_cpu_run(void* user_data) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, finite_phases[service->phase]);
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(
-      z0, loom_runtime_telemetry_stream_identity(service->telemetry.stream)
-              .ordinal);
+  IREE_TRACE(loom_service_telemetry_trace(&service->telemetry, z0));
   if (service->phase == FINITE_COLLECTING) {
     const iree_time_t collect_begin = iree_time_now();
     iree_status_t status = service->generator.vtable->collect(
@@ -489,9 +435,7 @@ static iree_status_t loom_service_finite_submit(
     loom_service_finite_service_t* service) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(
-      z0, loom_runtime_telemetry_stream_identity(service->telemetry.stream)
-              .ordinal);
+  IREE_TRACE(loom_service_telemetry_trace(&service->telemetry, z0));
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, service->telemetry.counters.batches + 1);
   const iree_time_t begin = iree_time_now();
   loom_runtime_execution_frontier_t frontier;
@@ -711,9 +655,7 @@ static void loom_service_finite_complete_execution(
     loom_service_finite_service_t* service) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(
-      z0, loom_runtime_telemetry_stream_identity(service->telemetry.stream)
-              .ordinal);
+  IREE_TRACE(loom_service_telemetry_trace(&service->telemetry, z0));
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, service->telemetry.counters.batches + 1);
   service->generator.vtable->complete(service->generator.self);
   loom_service_finite_batch_event(service, &LOOM_SERVICE_TELEMETRY_BATCH_END,
@@ -774,7 +716,7 @@ static iree_status_t loom_service_finite_collect(
   IREE_TRACE(service->device.section = 0);
   if (!iree_status_is_ok(status)) {
     // Model-owned payload/pin survives partial enqueue or failed readiness.
-    loom_service_finite_error(service, 0, status);
+    loom_service_telemetry_error(&service->telemetry, 0, status);
     loom_service_finite_finish(service, status);
     return status;
   }
@@ -829,13 +771,13 @@ static iree_status_t loom_service_finite_advance(
     status = service->generator.vtable->advance_batch(
         service->generator.self, specialization_flags, &result);
     if (iree_status_is_ok(status) && !iree_status_is_ok(result.rejection)) {
-      loom_service_finite_error(service, 0, result.rejection);
+      loom_service_telemetry_error(&service->telemetry, 0, result.rejection);
       loom_service_finite_reject_cohort(service, result.rejection);
       iree_status_free(result.rejection);
       *out_progress = true;
     } else if (!iree_status_is_ok(status)) {
       service->generator.vtable->release_batch(service->generator.self);
-      loom_service_finite_error(service, 0, status);
+      loom_service_telemetry_error(&service->telemetry, 0, status);
       loom_service_finite_finish(service, status);
     } else if (result.complete) {
       if (cancel) {
@@ -888,7 +830,7 @@ static iree_status_t loom_service_finite_advance(
         *out_progress = true;
       }
       if (!iree_status_is_ok(status)) {
-        loom_service_finite_error(service, 0, status);
+        loom_service_telemetry_error(&service->telemetry, 0, status);
         loom_service_finite_finish(service, status);
       }
     }
@@ -953,7 +895,8 @@ static void loom_service_finite_job_admit(
     iree_string_view_t body, iree_time_t arrival_time) {
   job->arrival_time = arrival_time;
   job->queue_start = iree_time_now();
-  job->id = loom_service_finite_request_begin(service, arrival_time);
+  job->id =
+      loom_service_telemetry_request_begin(&service->telemetry, arrival_time);
   job->body = body;
   service->pending[service->pending_count++] = job;
   ++service->count;
@@ -1068,21 +1011,18 @@ void loom_service_finite_service_free(loom_service_finite_service_t* service) {
   iree_allocator_free(service->host_allocator, service->cohort);
   iree_allocator_free(service->host_allocator, service->prepared);
   iree_allocator_free(service->host_allocator, service->rows);
-  if (service->telemetry.owns_stream) {
-    loom_runtime_telemetry_stream_free(service->telemetry.stream);
-  }
+  loom_service_telemetry_deinitialize(&service->telemetry);
   iree_allocator_free_aligned(service->host_allocator, service);
 }
 
 iree_status_t loom_service_finite_service_allocate(
     loom_runtime_host_t* host, loom_service_finite_generator_t generator,
-    const loom_service_finite_protocol_t* protocol, iree_string_view_t name,
-    iree_host_size_t capacity, iree_host_size_t variant_capacity,
-    iree_duration_t heartbeat_interval, loom_runtime_telemetry_stream_t* stream,
+    const loom_service_finite_service_options_t* options,
     iree_allocator_t host_allocator,
     loom_service_finite_service_t** out_service) {
   *out_service = NULL;
-  if (!name.size || !capacity || heartbeat_interval < 0 ||
+  const iree_host_size_t capacity = options->capacity;
+  if (!options->name.size || !capacity ||
       capacity > SIZE_MAX / sizeof(loom_service_prepared_request_t)) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
@@ -1097,11 +1037,9 @@ iree_status_t loom_service_finite_service_allocate(
       iree_alignof(loom_service_finite_service_t), 0, (void**)&service));
   service->host_allocator = host_allocator;
   service->generator = generator;
-  service->protocol = protocol;
-  service->name = name;
+  service->protocol = options->protocol;
+  service->name = options->name;
   service->capacity = capacity;
-  service->telemetry.stream = stream;
-  service->telemetry.owns_stream = !stream;
   loom_runtime_readiness_initialize(loom_runtime_host_executor(host), proactor,
                                     &service->readiness);
   loom_runtime_timer_initialize(&service->timer);
@@ -1125,23 +1063,20 @@ iree_status_t loom_service_finite_service_allocate(
   }
   if (iree_status_is_ok(status)) {
     status = loom_service_execution_reconfiguration_allocate(
-        generator.vtable->execution_update(generator.self), variant_capacity,
-        host_allocator, &service->reconfiguration);
-  }
-  if (iree_status_is_ok(status) && !stream) {
-    status = loom_runtime_telemetry_stream_allocate(128, host_allocator,
-                                                    &service->telemetry.stream);
+        generator.vtable->execution_update(generator.self),
+        options->variant_capacity, host_allocator, &service->reconfiguration);
   }
   if (iree_status_is_ok(status)) {
-    loom_runtime_timer_configure(&service->timer, proactor, heartbeat_interval);
-    loom_runtime_telemetry_record_t record = {
-        .time_ns = iree_time_now(),
-        .event = stream ? &LOOM_SERVICE_TELEMETRY_SNAPSHOT
-                        : &LOOM_SERVICE_TELEMETRY_STREAM_BEGIN};
-    loom_service_telemetry_snapshot_record_t telemetry_payload = {.phase =
-                                                                      "idle"};
-    memcpy(record.data.words, &telemetry_payload, sizeof(telemetry_payload));
-    loom_runtime_telemetry_stream_append(service->telemetry.stream, &record);
+    status = loom_service_telemetry_initialize(
+        options->history_mode, options->stream, 128,
+        options->heartbeat_interval, host_allocator, &service->telemetry);
+  }
+  if (iree_status_is_ok(status)) {
+    loom_runtime_timer_configure(&service->timer, proactor,
+                                 options->heartbeat_interval);
+    if (options->stream) {
+      loom_service_finite_heartbeat(service);
+    }
     *out_service = service;
   } else {
     loom_service_finite_service_free(service);

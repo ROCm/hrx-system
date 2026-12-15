@@ -20,21 +20,6 @@ extern "C" {
 typedef struct loom_service_finite_registration_t
     loom_service_finite_registration_t;
 
-typedef struct loom_service_finite_registration_options_t {
-  // Immutable modality contract, borrowed through retirement.
-  const loom_service_finite_protocol_t* protocol;
-  // Deployment identifier, borrowed through retirement.
-  iree_string_view_t name;
-  // Maximum outstanding requests, including the active cohort.
-  iree_host_size_t capacity;
-  // Retained execution choices; zero disables reconfiguration.
-  iree_host_size_t variant_capacity;
-  // Nonnegative observation interval; zero disables periodic samples.
-  iree_duration_t heartbeat_interval;
-  // Borrowed registration history, or NULL for service-owned history.
-  loom_runtime_telemetry_stream_t* stream;
-} loom_service_finite_registration_options_t;
-
 // Creates an unstarted owner without source I/O, device allocation, or work
 // submission. Copies option values; model option views remain borrowed through
 // terminal preparation. Device, pool, protocol, name, stream, and observer
@@ -42,7 +27,7 @@ typedef struct loom_service_finite_registration_options_t {
 iree_status_t loom_service_finite_registration_allocate(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
     const loom_service_finite_model_options_t* model_options,
-    const loom_service_finite_registration_options_t* options,
+    const loom_service_finite_service_options_t* options,
     loom_runtime_wake_callback_t observer, iree_allocator_t host_allocator,
     loom_service_finite_registration_t** out_registration);
 

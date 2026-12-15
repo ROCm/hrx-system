@@ -17,6 +17,7 @@
 #include "loom/service/outcome.h"
 #include "loom/service/reconfiguration.h"
 #include "loom/service/telemetry/latency.h"
+#include "loom/service/telemetry/lifecycle.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,6 +56,23 @@ typedef struct loom_service_finite_service_interface_t {
   } telemetry;
 } loom_service_finite_service_interface_t;
 
+typedef struct loom_service_finite_service_options_t {
+  // Immutable modality contract, borrowed through retirement.
+  const loom_service_finite_protocol_t* protocol;
+  // Deployment identifier, borrowed through retirement.
+  iree_string_view_t name;
+  // Maximum outstanding requests, including the active cohort.
+  iree_host_size_t capacity;
+  // Retained execution choices; zero disables reconfiguration.
+  iree_host_size_t variant_capacity;
+  // Nonnegative observation interval; zero disables periodic samples.
+  iree_duration_t heartbeat_interval;
+  // Controls retention independently of execution, counters and latency.
+  loom_service_history_mode_t history_mode;
+  // Borrowed registration history. NULL creates private history by default.
+  loom_runtime_telemetry_stream_t* stream;
+} loom_service_finite_service_options_t;
+
 // Bounded finite-vector admission. The borrowed generator, protocol and
 // route name outlive the service. CPU parsing, source preparation, batch
 // assembly and encoding share the host executor. Device ALL readiness uses the
@@ -62,19 +80,11 @@ typedef struct loom_service_finite_service_interface_t {
 // oldest request's cohort up to its source-defined limit, without an arrival
 // delay. After successful collection, unfinished members rejoin behind late
 // arrivals. Accepted ordinals remain stable through cancellation and
-// collection. capacity bounds all outstanding host requests, including the live
-// cohort. variant_capacity bounds retained execution choices; zero disables
-// reconfiguration. A nonnegative heartbeat_interval controls periodic
-// snapshots; zero disables periodic samples, not counters or lifecycle events.
-// Observation is a bounded overwriting stream, never a synchronous sink write
-// on a worker. A non-NULL stream is borrowed through service destruction and
-// shares the serialized owner's publication order. NULL creates a service-owned
-// stream.
+// collection. Observation runs on the serialized owner, independently of
+// whether the optional history stream retains any records.
 iree_status_t loom_service_finite_service_allocate(
     loom_runtime_host_t* host, loom_service_finite_generator_t generator,
-    const loom_service_finite_protocol_t* protocol, iree_string_view_t name,
-    iree_host_size_t capacity, iree_host_size_t variant_capacity,
-    iree_duration_t heartbeat_interval, loom_runtime_telemetry_stream_t* stream,
+    const loom_service_finite_service_options_t* options,
     iree_allocator_t host_allocator,
     loom_service_finite_service_t** out_service);
 

@@ -49,19 +49,6 @@ loom_cc_library(
 )
 
 loom_cc_library(
-    name = "request_history",
-    testonly = True,
-    hdrs = ["request_history.h"],
-    visibility = ["//loom/src/loom/serve:implementation"],
-    deps = [
-        "//loom/src/loom/runtime/telemetry:stream",
-        "//loom/src/loom/service:outcome",
-        "//loom/src/loom/service/telemetry:record",
-        "//runtime/src/iree/testing:gtest",
-    ],
-)
-
-loom_cc_library(
     name = "model_wait",
     testonly = True,
     hdrs = ["model_wait.h"],

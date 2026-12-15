@@ -20,6 +20,7 @@
 #include "loom/service/outcome.h"
 #include "loom/service/telemetry/heartbeat.h"
 #include "loom/service/telemetry/latency.h"
+#include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/service/telemetry/tracing.h"
 
@@ -222,16 +223,7 @@ struct loom_serve_speech_service_t {
   // Occupied queue entries in arrival order.
   iree_host_size_t pending_count;
   // Owner-only counters and bounded immutable observation history.
-  struct {
-    // Registration-borrowed or standalone-owned record stream.
-    loom_runtime_telemetry_stream_t* stream;
-    // Standalone construction owns stream destruction.
-    bool owns_stream;
-    // Request outcomes and completed numerical cohorts.
-    loom_service_telemetry_counters_t counters;
-    // Request latency distributions retained independently of log readers.
-    loom_service_telemetry_latency_t latency;
-  } telemetry;
+  loom_service_telemetry_t telemetry;
 };
 
 static loom_serve_speech_voice_slot_t* loom_serve_speech_voice_find(
@@ -342,58 +334,14 @@ iree_status_t loom_serve_speech_service_remove_voice(
   return iree_ok_status();
 }
 
-static void loom_serve_speech_event(loom_serve_speech_service_t* service,
-                                    const loom_runtime_telemetry_event_t* event,
-                                    uint64_t request) {
-  const loom_runtime_telemetry_record_t record = {
-      .time_ns = iree_time_now(), .request = request, .event = event};
-  loom_runtime_telemetry_stream_append(service->telemetry.stream, &record);
-}
-
 static void loom_serve_speech_record_weights(
     loom_serve_speech_service_t* service, iree_time_t time_ns) {
-  if (service->generator.parameter_activity) {
+  if (service->telemetry.stream && service->generator.parameter_activity) {
     const loom_runtime_parameter_activity_t activity =
         service->generator.parameter_activity(service->generator.self);
     loom_runtime_parameter_record_activity(service->telemetry.stream, time_ns,
                                            &activity);
   }
-}
-
-// Copies a borrowed status before it propagates or is consumed at a boundary.
-static void loom_serve_speech_diagnose(loom_serve_speech_service_t* service,
-                                       uint64_t request,
-                                       const iree_status_t failure) {
-  loom_runtime_telemetry_record_t record = {
-      .time_ns = iree_time_now(),
-      .request = request,
-      .event = &LOOM_SERVICE_TELEMETRY_ERROR};
-  loom_service_telemetry_diagnostic_t telemetry_payload = {0};
-  loom_service_telemetry_diagnostic_capture(failure, &telemetry_payload);
-  memcpy(record.data.words, &telemetry_payload, sizeof(telemetry_payload));
-  loom_runtime_telemetry_stream_append(service->telemetry.stream, &record);
-}
-
-static void loom_serve_speech_request_end(
-    loom_serve_speech_service_t* service, const loom_serve_speech_job_t* job,
-    loom_service_telemetry_outcome_t outcome,
-    const iree_status_t borrowed_status) {
-  loom_service_telemetry_count_outcome(&service->telemetry.counters, outcome);
-  loom_runtime_telemetry_record_t record = {
-      .time_ns = iree_time_now(),
-      .request = job->id,
-      .event = &LOOM_SERVICE_TELEMETRY_REQUEST_END};
-  loom_service_telemetry_end_record_t telemetry_payload = {0};
-  telemetry_payload.outcome = outcome;
-  telemetry_payload.duration_ns = record.time_ns - job->arrival_time;
-  loom_service_telemetry_latency_observe(
-      &service->telemetry.latency.outcomes[outcome],
-      telemetry_payload.duration_ns);
-  loom_service_telemetry_diagnostic_capture(borrowed_status,
-                                            &telemetry_payload.diagnostic);
-  memcpy(record.data.words, &telemetry_payload, sizeof(telemetry_payload));
-  loom_runtime_telemetry_stream_append(service->telemetry.stream, &record);
-  loom_serve_speech_record_weights(service, record.time_ns);
 }
 
 static void loom_serve_speech_settle(loom_serve_speech_service_t* service,
@@ -405,13 +353,18 @@ static void loom_serve_speech_settle(loom_serve_speech_service_t* service,
   const loom_service_telemetry_outcome_t outcome = loom_service_request_outcome(
       work, loom_service_delivery_result(delivered, delivery_status));
   if (!iree_status_is_ok(delivery_status)) {
-    loom_serve_speech_diagnose(service, job->id, delivery_status);
+    loom_service_telemetry_error(&service->telemetry, job->id, delivery_status);
   }
-  if (work == LOOM_SERVICE_WORK_FAILED || iree_status_is_ok(delivery_status)) {
-    loom_serve_speech_request_end(service, job, outcome, work_status);
-  } else {
-    loom_serve_speech_request_end(service, job, outcome, delivery_status);
-  }
+  const loom_service_telemetry_completion_t completion = {
+      .request = job->id,
+      .arrival_time = job->arrival_time,
+      .outcome = outcome};
+  const iree_time_t now = loom_service_telemetry_request_end(
+      &service->telemetry, &completion,
+      work == LOOM_SERVICE_WORK_FAILED || iree_status_is_ok(delivery_status)
+          ? work_status
+          : delivery_status);
+  loom_serve_speech_record_weights(service, now);
   iree_status_free(delivery_status);
 }
 
@@ -468,9 +421,7 @@ static iree_status_t loom_serve_speech_cpu_run(
   IREE_TRACE_ZONE_APPEND_TEXT(z0, service->options.name.data,
                               service->options.name.size);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, speech_phases[service->cpu.phase]);
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(
-      z0, loom_runtime_telemetry_stream_identity(service->telemetry.stream)
-              .ordinal);
+  IREE_TRACE(loom_service_telemetry_trace(&service->telemetry, z0));
   result->completed = true;
   result->did_work = true;
   if (service->cpu.phase == SPEECH_PHASE_PREPARING) {
@@ -658,6 +609,9 @@ static iree_status_t loom_serve_speech_wait(
 static void loom_serve_speech_batch_event(
     loom_serve_speech_service_t* service,
     const loom_runtime_telemetry_event_t* event, uint64_t id) {
+  if (!service->telemetry.stream) {
+    return;
+  }
   loom_runtime_telemetry_record_t record = {.time_ns = iree_time_now(),
                                             .event = event};
   loom_service_telemetry_batch_record_t telemetry_payload = {
@@ -847,7 +801,7 @@ static void loom_serve_speech_prepared(loom_serve_speech_service_t* service,
     iree_status_t status = iree_make_status(
         IREE_STATUS_RESOURCE_EXHAUSTED,
         "model parameters and request state exceed available capacity");
-    loom_serve_speech_diagnose(service, row->job.id, status);
+    loom_service_telemetry_error(&service->telemetry, row->job.id, status);
     loom_serve_speech_finish(service, row, LOOM_SERVICE_WORK_DECLINED, status);
     iree_status_free(status);
   }
@@ -879,7 +833,7 @@ static void loom_serve_speech_collect(loom_serve_speech_service_t* service,
       service->admission->work == LOOM_SERVICE_WORK_DECLINED &&
       iree_status_is_ok(service->status)) {
     loom_serve_speech_row_t* row = service->admission;
-    loom_serve_speech_diagnose(service, row->job.id, row->status);
+    loom_service_telemetry_error(&service->telemetry, row->job.id, row->status);
     loom_serve_speech_finish(service, row, row->work, row->status);
     return;
   }
@@ -972,7 +926,8 @@ static void loom_serve_speech_collect(loom_serve_speech_service_t* service,
     for (iree_host_size_t i = 0; i < service->batch.count; ++i) {
       loom_serve_speech_row_t* row = service->batch.rows[i];
       if (row->work == LOOM_SERVICE_WORK_FAILED) {
-        loom_serve_speech_diagnose(service, row->job.id, row->status);
+        loom_service_telemetry_error(&service->telemetry, row->job.id,
+                                     row->status);
         row->phase = SPEECH_ROW_COMPLETE;
       } else {
         row->phase = SPEECH_ROW_DELIVERING;
@@ -1016,7 +971,7 @@ static void loom_serve_speech_deliver(loom_serve_speech_service_t* service,
     iree_status_t status =
         loom_serve_speech_consumer_publish(service, row, &publication);
     if (!iree_status_is_ok(status)) {
-      loom_serve_speech_diagnose(service, row->job.id, status);
+      loom_service_telemetry_error(&service->telemetry, row->job.id, status);
       row->status = status;
       row->work = LOOM_SERVICE_WORK_FAILED;
       row->consumer->vtable->cancel(row->consumer);
@@ -1137,15 +1092,14 @@ iree_status_t loom_serve_speech_service_try_open(
     return status;
   }
   pending.job = (loom_serve_speech_job_t){
-      .id = ++service->telemetry.counters.requests,
       .arrival_time = iree_time_now(),
       .voice = pending.job.voice,
       .request = *request,
       .statistics = {.sample_rate = service->generator.format.sample_rate,
                      .channels = service->generator.format.channels}};
   *request = (loom_serve_speech_request_t){0};
-  loom_serve_speech_event(service, &LOOM_SERVICE_TELEMETRY_REQUEST_BEGIN,
-                          pending.job.id);
+  pending.job.id = loom_service_telemetry_request_begin(
+      &service->telemetry, pending.job.arrival_time);
   if (row) {
     loom_serve_speech_assign(service, row, pending);
   } else {
@@ -1182,12 +1136,11 @@ iree_status_t loom_serve_speech_service_try_upload_voice(
     loom_serve_speech_job_deinitialize(service, &pending.job);
     return status;
   }
-  pending.job.id = ++service->telemetry.counters.requests;
   pending.job.arrival_time = iree_time_now();
   pending.job.upload = *request;
   *request = (loom_serve_speech_voice_request_t){0};
-  loom_serve_speech_event(service, &LOOM_SERVICE_TELEMETRY_REQUEST_BEGIN,
-                          pending.job.id);
+  pending.job.id = loom_service_telemetry_request_begin(
+      &service->telemetry, pending.job.arrival_time);
   if (row) {
     loom_serve_speech_assign(service, row, pending);
   } else {
@@ -1223,7 +1176,7 @@ static void loom_serve_speech_admission_error(
                             : LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
       break;
   }
-  loom_serve_speech_diagnose(service, job->id, status);
+  loom_service_telemetry_error(&service->telemetry, job->id, status);
   iree_string_view_t message = iree_status_message(status);
   if (!message.size) {
     message = iree_make_cstring_view(
@@ -1312,10 +1265,9 @@ static void loom_serve_speech_accept(void* self, loom_serve_http_claim_t* claim,
   const loom_serve_http_request_t* request =
       loom_serve_http_claim_request(claim);
   loom_serve_speech_pending_t pending = {
-      .job = {.id = ++service->telemetry.counters.requests,
-              .arrival_time = iree_time_now()}};
-  loom_serve_speech_event(service, &LOOM_SERVICE_TELEMETRY_REQUEST_BEGIN,
-                          pending.job.id);
+      .job = {.arrival_time = iree_time_now()}};
+  pending.job.id = loom_service_telemetry_request_begin(
+      &service->telemetry, pending.job.arrival_time);
   if (service->stopping ||
       iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING)) {
     loom_serve_speech_decline(service, claim, &pending.job,
@@ -1628,7 +1580,7 @@ static iree_status_t loom_serve_speech_advance(
   }
   if (!iree_status_is_ok(service->status)) {
     loom_serve_speech_stop(service);
-    loom_serve_speech_diagnose(service, 0, service->status);
+    loom_service_telemetry_error(&service->telemetry, 0, service->status);
   }
   iree_status_t status = service->status;
   service->status = iree_ok_status();
@@ -1720,9 +1672,7 @@ void loom_serve_speech_service_free(loom_serve_speech_service_t* service) {
   iree_allocator_free(host_allocator, service->batch.invocations);
   iree_allocator_free(host_allocator, service->pending);
   iree_slim_mutex_deinitialize(&service->events.mutex);
-  if (service->telemetry.owns_stream) {
-    loom_runtime_telemetry_stream_free(service->telemetry.stream);
-  }
+  loom_service_telemetry_deinitialize(&service->telemetry);
   iree_allocator_free_aligned(host_allocator, service);
 }
 
@@ -1745,8 +1695,7 @@ iree_status_t loom_serve_speech_service_allocate(
       generator.request_capacity > SIZE_MAX / sizeof(void*) ||
       !options->name.size || !options->pending_capacity ||
       options->pending_capacity >
-          SIZE_MAX / sizeof(loom_serve_speech_pending_t) ||
-      options->heartbeat_interval < 0) {
+          SIZE_MAX / sizeof(loom_serve_speech_pending_t)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "speech service requires a complete generator, "
                             "bounded blocks, name and queue capacity");
@@ -1758,7 +1707,6 @@ iree_status_t loom_serve_speech_service_allocate(
   service->host_allocator = host_allocator;
   service->generator = generator;
   service->options = *options;
-  service->telemetry.stream = stream;
   service->executor = loom_runtime_host_executor(host);
   service->admit_next = true;
   iree_slim_mutex_initialize(&service->events.mutex);
@@ -1790,16 +1738,14 @@ iree_status_t loom_serve_speech_service_allocate(
         host_allocator, generator.voice_capacity, sizeof(*service->voices),
         (void**)&service->voices);
   }
-  if (iree_status_is_ok(status) && !stream) {
-    status = loom_runtime_telemetry_stream_allocate(128, host_allocator,
-                                                    &service->telemetry.stream);
-    service->telemetry.owns_stream = iree_status_is_ok(status);
+  if (iree_status_is_ok(status)) {
+    status = loom_service_telemetry_initialize(
+        options->history_mode, stream, 128, options->heartbeat_interval,
+        host_allocator, &service->telemetry);
   }
   if (iree_status_is_ok(status)) {
     if (stream) {
       loom_serve_speech_heartbeat(service);
-    } else {
-      loom_serve_speech_event(service, &LOOM_SERVICE_TELEMETRY_STREAM_BEGIN, 0);
     }
     status = iree_async_proactor_pool_get(loom_runtime_host_proactor_pool(host),
                                           0, &service->proactor);

@@ -7,6 +7,7 @@
 #ifndef LOOM_SERVE_SERVICE_RECOGNITION_SERVICE_H_
 #define LOOM_SERVE_SERVICE_RECOGNITION_SERVICE_H_
 
+#include "loom/runtime/telemetry/stream.h"
 #include "loom/serve/service/recognition/consumer.h"
 #include "loom/serve/service/recognition/stream.h"
 #include "loom/serve/service/recognition/transcription.h"

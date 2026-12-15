@@ -20,6 +20,7 @@
 #include "iree/testing/status_matchers.h"
 #include "loom/runtime/device/device.h"
 #include "loom/runtime/execution/execution.h"
+#include "loom/runtime/telemetry/stream.h"
 #include "loom/runtime/testing/worker_gate.h"
 #include "loom/serve/server/registry.h"
 #include "loom/serve/server/router.h"
@@ -33,9 +34,13 @@
 #include "loom/serve/transport/http/listener.h"
 #include "loom/serve/transport/http/server.h"
 #include "loom/service/telemetry/latency.h"
+#include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/telemetry/record.h"
+#include "loom/service/telemetry/testing.h"
 
 namespace {
+
+using loom_service::testing::History;
 
 using loom_serve::testing::AcquireApplication;
 using loom_serve::testing::ObservationCount;
@@ -67,7 +72,8 @@ class SpeechReadinessTest : public ::testing::Test {
   void Initialize(size_t frames = 3, uint64_t blocks = 4,
                   uint64_t held_block = 1, size_t capacity = 1,
                   size_t held_members = 1, bool start = true,
-                  loom_serve_speech_format_t format = {24000, 1}) {
+                  loom_serve_speech_format_t format = {24000, 1},
+                  History history = History::kPrivate) {
     frames_ = frames;
     format_ = format;
     blocks_ = blocks;
@@ -232,13 +238,17 @@ class SpeechReadinessTest : public ::testing::Test {
               return iree_ok_status();
             },
     };
+    loom_service_history_mode_t history_mode;
+    IREE_ASSERT_OK(loom_service::testing::ConfigureHistory(
+        history, allocator_, &history_mode, &history_));
     const loom_serve_speech_service_options_t service_options = {
         .name = IREE_SV("speech"),
         .pending_capacity = 1,
         .heartbeat_interval = 0,
+        .history_mode = history_mode,
     };
     IREE_ASSERT_OK(loom_serve_speech_service_allocate(
-        host_, generator, &service_options, nullptr,
+        host_, generator, &service_options, history_,
         service_allocator_.allocator(), &service_));
     actual_ = loom_serve_speech_service_interface(service_);
     // Observe completed owner turns without replacing any service behavior.
@@ -501,6 +511,7 @@ class SpeechReadinessTest : public ::testing::Test {
       actual_.runtime.vtable->set_observer(actual_.runtime.self, {});
     }
     loom_serve_speech_service_free(service_);
+    loom_runtime_telemetry_stream_free(history_);
     // Failed readiness transfers request ownership to the model. Release its
     // views, join actual queue retirement, then release borrowed host bytes.
     for (auto& invocation : invocations_) {
@@ -588,6 +599,8 @@ class SpeechReadinessTest : public ::testing::Test {
 
   // Model and service use the same application resource owners.
   iree_allocator_t allocator_ = iree_allocator_system();
+  // Optional registration history, retained through service retirement.
+  loom_runtime_telemetry_stream_t* history_ = nullptr;
   // Only the speech service uses this allocator. The listener owns framing.
   loom_serve::testing::FailingAllocator service_allocator_;
   // Listener/carrier allocator with one explicitly armed delivery failure.
@@ -841,9 +854,13 @@ TEST_F(SpeechReadinessTest,
   EXPECT_EQ(owner_completed_.load(std::memory_order_acquire), 1u);
 }
 
-TEST_F(SpeechReadinessTest, FailedRefusalAndAdmissionPreserveTheNextRequest) {
+class SpeechHistoryTest : public SpeechReadinessTest,
+                          public ::testing::WithParamInterface<History> {};
+
+TEST_P(SpeechHistoryTest, FailedRefusalAndAdmissionPreserveTheNextRequest) {
   generated_prefix_capacity_ = 0;
-  ASSERT_NO_FATAL_FAILURE(Initialize(3, 1, UINT64_MAX, 1, 1, false));
+  ASSERT_NO_FATAL_FAILURE(
+      Initialize(3, 1, UINT64_MAX, 1, 1, false, {24000, 1}, GetParam()));
   auto accept = [&](const char* voice, bool fail_reply, bool fail_storage,
                     std::string* response) {
     loom_serve::testing::HttpClient client;
@@ -882,6 +899,22 @@ TEST_F(SpeechReadinessTest, FailedRefusalAndAdmissionPreserveTheNextRequest) {
   EXPECT_EQ(actual_.telemetry.counters->failed, 2u);
   EXPECT_EQ(actual_.telemetry.counters->rejected, 1u);
   EXPECT_EQ(actual_.telemetry.counters->cancelled, 0u);
+  loom_service::testing::CheckHistory(GetParam(), history_,
+                                      actual_.telemetry.stream);
+  EXPECT_EQ(ObservationCount(actual_.telemetry.latency->first_output), 1u);
+  EXPECT_EQ(
+      ObservationCount(
+          actual_.telemetry.latency->outcomes[LOOM_SERVICE_TELEMETRY_FAILED]),
+      2u);
+  if (GetParam() == History::kBorrowed || GetParam() == History::kPrivate) {
+    loom_service::testing::ExpectRequestHistory(
+        actual_.telemetry.stream, 1, LOOM_SERVICE_TELEMETRY_FAILED,
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        {IREE_STATUS_INVALID_ARGUMENT, IREE_STATUS_RESOURCE_EXHAUSTED});
+    loom_service::testing::ExpectRequestHistory(
+        actual_.telemetry.stream, 4, LOOM_SERVICE_TELEMETRY_COMPLETED,
+        IREE_STATUS_OK, {});
+  }
 }
 
 TEST_F(SpeechReadinessTest,
@@ -1045,8 +1078,9 @@ TEST_F(SpeechReadinessTest, ClosedNativeHandleRetainsAcceptedEncodingStorage) {
   EXPECT_EQ(actual_.telemetry.counters->cancelled, 1u);
 }
 
-TEST_F(SpeechReadinessTest, NativeResultRetainsCollectionAndReleaseFailures) {
-  ASSERT_NO_FATAL_FAILURE(Initialize(3, 1, UINT64_MAX, 1, 1, false));
+TEST_P(SpeechHistoryTest, NativeResultRetainsCollectionAndReleaseFailures) {
+  ASSERT_NO_FATAL_FAILURE(
+      Initialize(3, 1, UINT64_MAX, 1, 1, false, {24000, 1}, GetParam()));
   fail_collection_ = true;
   fail_release_ = true;
   output_failure_block_ = 0;
@@ -1061,6 +1095,8 @@ TEST_F(SpeechReadinessTest, NativeResultRetainsCollectionAndReleaseFailures) {
   EXPECT_EQ(actual_.telemetry.counters->failed, 1u);
   EXPECT_NE(invocations_[0], nullptr);
   actual_.runtime.vtable->set_observer(actual_.runtime.self, {});
+  loom_service::testing::CheckHistory(GetParam(), history_,
+                                      actual_.telemetry.stream);
   loom_serve_speech_service_free(service_);
   service_ = nullptr;
 
@@ -1081,6 +1117,9 @@ TEST_F(SpeechReadinessTest, NativeResultRetainsCollectionAndReleaseFailures) {
 #endif
   iree_status_free(status);
 }
+
+INSTANTIATE_TEST_SUITE_P(Recording, SpeechHistoryTest,
+                         loom_service::testing::kHistories);
 
 TEST_F(SpeechReadinessTest,
        NativeFailureAfterShutdownSurvivesServiceDestruction) {

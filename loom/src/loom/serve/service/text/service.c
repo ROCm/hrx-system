@@ -44,6 +44,7 @@
 #include "loom/service/kind.h"
 #include "loom/service/media/image_codecs.h"
 #include "loom/service/outcome.h"
+#include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/service/telemetry/tracing.h"
 
@@ -411,8 +412,8 @@ static void loom_serve_text_prepare_ready(loom_serve_text_service_t* service,
   if (session->request.publication.pending &&
       !session->request.publication.recorded) {
     loom_service_telemetry_latency_publish_output(
-        &service->lifecycle.latency, service->lifecycle.stream,
-        session->lifetime.serial,
+        &service->lifecycle.telemetry.latency,
+        service->lifecycle.telemetry.stream, session->lifetime.serial,
         session->request.start_time - session->request.queue_duration);
     session->request.publication.recorded = true;
   }
@@ -538,7 +539,7 @@ static iree_status_t loom_serve_text_submit_epoch(
   *out_submitted = false;
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
-  IREE_TRACE(loom_serve_text_lifecycle_trace(&service->lifecycle, z0));
+  IREE_TRACE(loom_service_telemetry_trace(&service->lifecycle.telemetry, z0));
   loom_serve_text_epoch_row_t* rows = service->epoch.planning.rows;
   const iree_host_size_t count = admission->first.span_count;
   loom_serve_text_continuation_t continuation;
@@ -640,7 +641,7 @@ static iree_status_t loom_serve_text_process_output(void* user_data) {
   loom_serve_text_service_t* service = user_data;
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
-  IREE_TRACE(loom_serve_text_lifecycle_trace(&service->lifecycle, z0));
+  IREE_TRACE(loom_service_telemetry_trace(&service->lifecycle.telemetry, z0));
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, service->epoch.start.serial);
   iree_arena_allocator_t arena;
   iree_arena_initialize(loom_runtime_host_block_pool(loom_runtime_device_host(
@@ -769,7 +770,7 @@ static iree_status_t loom_serve_text_complete_epoch(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
-  IREE_TRACE(loom_serve_text_lifecycle_trace(&service->lifecycle, z0));
+  IREE_TRACE(loom_service_telemetry_trace(&service->lifecycle.telemetry, z0));
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, service->epoch.start.serial);
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0,
@@ -944,16 +945,6 @@ iree_status_t loom_serve_text_service_allocate(
     loom_runtime_telemetry_stream_t* stream, iree_allocator_t host_allocator,
     loom_serve_text_service_t** out_service) {
   *out_service = NULL;
-  if (options->history_mode == LOOM_SERVE_TEXT_HISTORY_DISABLED) {
-    if (stream || options->heartbeat_interval) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "disabled text history requires a null stream and no heartbeat");
-    }
-  } else if (options->history_mode != LOOM_SERVE_TEXT_HISTORY_DEFAULT) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "unknown text history mode");
-  }
   if (options->row_count != loom_serve_text_model_row_count(model)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "initial service capacity must match its model");
@@ -1066,10 +1057,10 @@ iree_status_t loom_serve_text_service_allocate(
                                          sizeof(*service->ready),
                                          (void**)&service->ready);
   }
-  if (iree_status_is_ok(status) &&
-      options->history_mode == LOOM_SERVE_TEXT_HISTORY_DEFAULT) {
-    status = loom_serve_text_lifecycle_open_history(stream, host_allocator,
-                                                    &service->lifecycle);
+  if (iree_status_is_ok(status)) {
+    status = loom_service_telemetry_initialize(
+        options->history_mode, stream, 256, options->heartbeat_interval,
+        host_allocator, &service->lifecycle.telemetry);
   }
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_service_initialize(service, options->row_count);
@@ -1086,8 +1077,8 @@ iree_status_t loom_serve_text_service_allocate(
             service->reconfiguration),
         &service->scheduling_quantum.policy);
     loom_serve_text_heartbeat_configure(
-        &service->heartbeat, proactor, service->lifecycle.stream,
-        &service->lifecycle.counters, options->heartbeat_interval);
+        &service->heartbeat, proactor, service->lifecycle.telemetry.stream,
+        &service->lifecycle.telemetry.counters, options->heartbeat_interval);
     *out_service = service;
   } else {
     loom_serve_text_service_free(service, iree_status_code(status));
@@ -1277,12 +1268,12 @@ static iree_status_t loom_serve_text_advance_work(
         loom_serve_text_complete_retention(service);
         break;
       case TEXT_WORK_PREFIX: {
-        if (service->lifecycle.stream) {
+        if (service->lifecycle.telemetry.stream) {
           const loom_service_text_prefix_record_t record = {
               .readiness_ns = iree_time_now() - service->completion.start_time,
               .capacity = service->prefixes.capacity,
               .endpoints = service->prefixes.count};
-          loom_service_text_record(service->lifecycle.stream,
+          loom_service_text_record(service->lifecycle.telemetry.stream,
                                    &LOOM_SERVICE_TEXT_PREFIX_CAPTURE, 0,
                                    &record, sizeof(record));
         }
@@ -1674,8 +1665,8 @@ loom_serve_service_t loom_serve_text_service_interface(
                      .session_at = loom_serve_text_session_at},
       .reconfiguration = loom_service_execution_reconfiguration_interface(
           service->reconfiguration),
-      .telemetry = {.stream = service->lifecycle.stream,
-                    .counters = &service->lifecycle.counters,
-                    .latency = &service->lifecycle.latency,
+      .telemetry = {.stream = service->lifecycle.telemetry.stream,
+                    .counters = &service->lifecycle.telemetry.counters,
+                    .latency = &service->lifecycle.telemetry.latency,
                     .sample = loom_serve_text_sample}};
 }

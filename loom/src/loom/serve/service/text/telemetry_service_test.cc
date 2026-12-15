@@ -12,6 +12,7 @@
 #include "loom/serve/service/text/lifecycle.h"
 #include "loom/serve/service/text/service_test_fixture.h"
 #include "loom/serve/telemetry/record.h"
+#include "loom/service/telemetry/lifecycle.h"
 
 namespace {
 
@@ -77,8 +78,9 @@ void ExpectEpochFields(const loom_service_text_epoch_record_t& expected,
 
 TEST_F(SourceTextServiceTest, ActualDraftCountsReachSpansEpochAndHeartbeat) {
   loom_serve_text_lifecycle_t lifecycle = {};
-  IREE_ASSERT_OK(loom_serve_text_lifecycle_open_history(
-      nullptr, host_allocator_, &lifecycle));
+  IREE_ASSERT_OK(loom_service_telemetry_initialize(
+      LOOM_SERVICE_HISTORY_DEFAULT, nullptr, 256, 0, host_allocator_,
+      &lifecycle.telemetry));
   loom_serve_text_heartbeat_t heartbeat;
   loom_serve_text_heartbeat_initialize(&heartbeat);
   loom_serve_text_session_t sessions[3] = {};
@@ -140,16 +142,17 @@ TEST_F(SourceTextServiceTest, ActualDraftCountsReachSpansEpochAndHeartbeat) {
               .growth_eligible = true,
           },
   };
-  uint64_t cursor = loom_runtime_telemetry_stream_head(lifecycle.stream);
+  uint64_t cursor =
+      loom_runtime_telemetry_stream_head(lifecycle.telemetry.stream);
   loom_serve_text_lifecycle_epoch(&lifecycle, &heartbeat,
                                   LOOM_SERVICE_TEXT_SCHEDULE_PACKED,
                                   LOOM_SERVICE_TEXT_PACKING_MIXED, 4000,
                                   &publication, &cohort, session_table, 2000);
   for (size_t i = 0; i < IREE_ARRAYSIZE(spans); ++i) {
     loom_runtime_telemetry_record_t record;
-    ASSERT_EQ(
-        loom_runtime_telemetry_stream_read(lifecycle.stream, &cursor, &record),
-        LOOM_RUNTIME_TELEMETRY_READ_RECORD);
+    ASSERT_EQ(loom_runtime_telemetry_stream_read(lifecycle.telemetry.stream,
+                                                 &cursor, &record),
+              LOOM_RUNTIME_TELEMETRY_READ_RECORD);
     ASSERT_EQ(record.event, &LOOM_SERVICE_TEXT_SPAN);
     loom_service_text_span_record_t span;
     std::memcpy(&span, record.data.words, sizeof(span));
@@ -157,9 +160,9 @@ TEST_F(SourceTextServiceTest, ActualDraftCountsReachSpansEpochAndHeartbeat) {
     EXPECT_EQ(span.proposed_tokens, results[i].proposal_count);
   }
   loom_runtime_telemetry_record_t record;
-  ASSERT_EQ(
-      loom_runtime_telemetry_stream_read(lifecycle.stream, &cursor, &record),
-      LOOM_RUNTIME_TELEMETRY_READ_RECORD);
+  ASSERT_EQ(loom_runtime_telemetry_stream_read(lifecycle.telemetry.stream,
+                                               &cursor, &record),
+            LOOM_RUNTIME_TELEMETRY_READ_RECORD);
   ASSERT_EQ(record.event, &LOOM_SERVICE_TEXT_EPOCH);
   loom_service_text_epoch_record_t epoch;
   std::memcpy(&epoch, record.data.words, sizeof(epoch));
@@ -191,9 +194,9 @@ TEST_F(SourceTextServiceTest, ActualDraftCountsReachSpansEpochAndHeartbeat) {
                                   LOOM_SERVICE_TEXT_PACKING_MIXED, 4000,
                                   &publication, &cohort, session_table, 2100);
   for (size_t i = 0; i <= IREE_ARRAYSIZE(spans); ++i) {
-    ASSERT_EQ(
-        loom_runtime_telemetry_stream_read(lifecycle.stream, &cursor, &record),
-        LOOM_RUNTIME_TELEMETRY_READ_RECORD);
+    ASSERT_EQ(loom_runtime_telemetry_stream_read(lifecycle.telemetry.stream,
+                                                 &cursor, &record),
+              LOOM_RUNTIME_TELEMETRY_READ_RECORD);
   }
   ASSERT_EQ(record.event, &LOOM_SERVICE_TEXT_EPOCH);
   iree_string_builder_t output;

@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "loom/serve/service/text/completion.h"
+#include "loom/service/telemetry/lifecycle.h"
 
 iree_status_t loom_serve_text_pending_queue_initialize(
     loom_serve_text_model_t* model, loom_serve_text_lifecycle_t* lifecycle,
@@ -190,7 +191,7 @@ iree_status_t loom_serve_text_pending_queue_prepare(
   IREE_TRACE_ZONE_BEGIN(z0);
   *out_result = (loom_serve_text_preparation_result_t){0};
   IREE_TRACE_ZONE_APPEND_TEXT(z0, name.data, name.size);
-  IREE_TRACE(loom_serve_text_lifecycle_trace(queue->lifecycle, z0));
+  IREE_TRACE(loom_service_telemetry_trace(&queue->lifecycle->telemetry, z0));
   loom_serve_text_pending_request_t* pending = queue->prepared.request;
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, pending->receipt.serial);
   const iree_time_t start = iree_time_now();
@@ -303,12 +304,12 @@ iree_status_t loom_serve_text_pending_queue_admit(
   session->lifetime.serial = request.receipt.serial;
   if (!session->lifetime.id) {
     session->lifetime.id = session->lifetime.serial;
-    if (queue->lifecycle->stream) {
+    if (queue->lifecycle->telemetry.stream) {
       loom_service_text_session_record_t value = {
           .session = session->lifetime.id,
           .row = loom_serve_text_row_index(session->row)};
       memcpy(value.name, session->lifetime.name, sizeof(value.name));
-      loom_service_text_record(queue->lifecycle->stream,
+      loom_service_text_record(queue->lifecycle->telemetry.stream,
                                &LOOM_SERVICE_TEXT_SESSION_BEGIN,
                                session->lifetime.serial, &value, sizeof(value));
     }
@@ -339,7 +340,7 @@ iree_status_t loom_serve_text_pending_queue_admit(
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_session_begin(session, model_name);
   }
-  if (iree_status_is_ok(status) && queue->lifecycle->stream) {
+  if (iree_status_is_ok(status) && queue->lifecycle->telemetry.stream) {
     const loom_serve_text_pool_usage_t pool =
         loom_serve_text_model_pool_usage(queue->model);
     const loom_service_text_admission_record_t value = {
@@ -357,8 +358,9 @@ iree_status_t loom_serve_text_pending_queue_admit(
         .queue_ns = session->request.queue_duration,
         .pool_reserved_tokens = pool.pending,
         .pool_resident_tokens = pool.capacity - pool.available - pool.pending};
-    loom_service_text_record(queue->lifecycle->stream, &LOOM_SERVICE_TEXT_ADMIT,
-                             session->lifetime.serial, &value, sizeof(value));
+    loom_service_text_record(queue->lifecycle->telemetry.stream,
+                             &LOOM_SERVICE_TEXT_ADMIT, session->lifetime.serial,
+                             &value, sizeof(value));
   }
   return status;
 }

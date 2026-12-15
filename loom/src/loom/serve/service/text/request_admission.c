@@ -62,7 +62,7 @@ void loom_serve_text_pending_cancel_failed(loom_serve_text_service_t* service,
 }
 
 static void loom_serve_text_record_trim(loom_serve_text_service_t* service) {
-  if (!service->lifecycle.stream) {
+  if (!service->lifecycle.telemetry.stream) {
     return;
   }
   const loom_runtime_storage_statistics_t memory =
@@ -73,8 +73,8 @@ static void loom_serve_text_record_trim(loom_serve_text_service_t* service) {
       .copied_bytes = service->pool.trim.result.copied_bytes,
       .released_bytes = service->pool.trim.result.released_bytes,
       .committed_bytes = memory.committed_bytes};
-  loom_service_text_record(service->lifecycle.stream, &LOOM_SERVICE_TEXT_TRIM,
-                           0, &value, sizeof(value));
+  loom_service_text_record(service->lifecycle.telemetry.stream,
+                           &LOOM_SERVICE_TEXT_TRIM, 0, &value, sizeof(value));
 }
 
 iree_status_t loom_serve_text_collect_reclaim(
@@ -710,7 +710,7 @@ iree_status_t loom_serve_text_complete_preparation(
   } else {
     service->pending.prepared.session =
         service->pending.prepared.resolved_session;
-    if (service->lifecycle.stream) {
+    if (service->lifecycle.telemetry.stream) {
       const loom_service_text_admission_record_t value = {
           .row =
               loom_serve_text_row_index(service->pending.prepared.session->row),
@@ -720,7 +720,7 @@ iree_status_t loom_serve_text_complete_preparation(
           .reservation_tokens = pending->reservation,
           .max_tokens = pending->input.max_tokens,
           .prepare_ns = pending->prepare_duration};
-      loom_service_text_record(service->lifecycle.stream,
+      loom_service_text_record(service->lifecycle.telemetry.stream,
                                &LOOM_SERVICE_TEXT_PREPARED,
                                pending->receipt.serial, &value, sizeof(value));
     }

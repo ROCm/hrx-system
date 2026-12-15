@@ -15,7 +15,7 @@
 #include "loom/runtime/parameter/telemetry.h"
 #include "loom/service/kind.h"
 #include "loom/service/outcome.h"
-#include "loom/service/telemetry/record.h"
+#include "loom/service/telemetry/lifecycle.h"
 
 typedef struct loom_serve_recognition_job_t {
   // Common owner retained through native stream completion.
@@ -89,12 +89,8 @@ struct loom_serve_recognition_service_t {
   iree_status_t failure;
   // Reused owner-side delivery storage, borrowed only by one consumer call.
   loom_serve_transcription_consumer_scratch_t delivery_scratch;
-  // Borrowed registration-wide history, or NULL when observation is omitted.
-  loom_runtime_telemetry_stream_t* telemetry;
-  // Cumulative outcomes independent of bounded history retention.
-  loom_service_telemetry_counters_t counters;
-  // Receipt-to-completion observations independent of event history.
-  loom_service_telemetry_latency_t latency;
+  // Counters and latency remain available without registration history.
+  loom_service_telemetry_t telemetry;
   // One accepted conversion operation, separate from the typed model CPU owner.
   struct {
     // Intrusive storage reused only after the task's final release callback.
@@ -116,64 +112,29 @@ struct loom_serve_recognition_service_t {
   } events;
 };
 
-static void loom_serve_recognition_diagnose(
-    loom_serve_recognition_service_t* service, uint64_t request,
-    const iree_status_t failure) {
-  if (!service->telemetry) {
-    return;
-  }
-  loom_runtime_telemetry_record_t record = {
-      .time_ns = iree_time_now(),
-      .request = request,
-      .event = &LOOM_SERVICE_TELEMETRY_ERROR};
-  loom_service_telemetry_diagnostic_t telemetry_payload = {0};
-  loom_service_telemetry_diagnostic_capture(failure, &telemetry_payload);
-  memcpy(record.data.words, &telemetry_payload, sizeof(telemetry_payload));
-  loom_runtime_telemetry_stream_append(service->telemetry, &record);
-}
-
 static void loom_serve_recognition_request_end(
     loom_serve_recognition_service_t* service,
     const loom_serve_recognition_job_t* row,
     loom_service_telemetry_outcome_t outcome,
     const iree_status_t borrowed_status) {
-  const iree_time_t now = iree_time_now();
-  loom_service_telemetry_count_outcome(&service->counters, outcome);
-  loom_service_telemetry_latency_observe(&service->latency.outcomes[outcome],
-                                         now - row->arrival);
-  if (service->telemetry) {
-    loom_runtime_telemetry_record_t record = {
-        .time_ns = now,
-        .request = row->id,
-        .event = &LOOM_SERVICE_TELEMETRY_REQUEST_END};
-    loom_service_telemetry_end_record_t telemetry_payload = {0};
-    telemetry_payload.outcome = outcome;
-    telemetry_payload.duration_ns = now - row->arrival;
-    loom_service_telemetry_diagnostic_capture(borrowed_status,
-                                              &telemetry_payload.diagnostic);
-    memcpy(record.data.words, &telemetry_payload, sizeof(telemetry_payload));
-    loom_runtime_telemetry_stream_append(service->telemetry, &record);
-    if (service->generator.parameter_activity) {
-      const loom_runtime_parameter_activity_t activity =
-          service->generator.parameter_activity(service->generator.self);
-      loom_runtime_parameter_record_activity(service->telemetry, now,
-                                             &activity);
-    }
+  const loom_service_telemetry_completion_t completion = {
+      .request = row->id, .arrival_time = row->arrival, .outcome = outcome};
+  const iree_time_t now = loom_service_telemetry_request_end(
+      &service->telemetry, &completion, borrowed_status);
+  if (service->telemetry.stream && service->generator.parameter_activity) {
+    const loom_runtime_parameter_activity_t activity =
+        service->generator.parameter_activity(service->generator.self);
+    loom_runtime_parameter_record_activity(service->telemetry.stream, now,
+                                           &activity);
   }
 }
 
 static loom_serve_recognition_job_t loom_serve_recognition_request_begin(
     loom_serve_recognition_service_t* service, iree_time_t arrival) {
-  const loom_serve_recognition_job_t job = {
-      .owner = service, .id = ++service->counters.requests, .arrival = arrival};
-  if (service->telemetry) {
-    const loom_runtime_telemetry_record_t record = {
-        .time_ns = job.arrival,
-        .request = job.id,
-        .event = &LOOM_SERVICE_TELEMETRY_REQUEST_BEGIN};
-    loom_runtime_telemetry_stream_append(service->telemetry, &record);
-  }
-  return job;
+  return (loom_serve_recognition_job_t){
+      .owner = service,
+      .id = loom_service_telemetry_request_begin(&service->telemetry, arrival),
+      .arrival = arrival};
 }
 
 static void loom_serve_transcription_end_input_backpressure(
@@ -192,7 +153,7 @@ static void loom_serve_recognition_native_end(
   loom_serve_recognition_job_t* job = self;
   (void)statistics;
   if (work == LOOM_SERVICE_WORK_FAILED) {
-    loom_serve_recognition_diagnose(job->owner, job->id, status);
+    loom_service_telemetry_error(&job->owner->telemetry, job->id, status);
   }
   loom_serve_recognition_request_end(
       job->owner, job,
@@ -307,10 +268,10 @@ static void loom_serve_transcription_end(
   if (work == LOOM_SERVICE_WORK_FAILED ||
       (!iree_status_is_ok(delivery_status) &&
        !iree_status_is_ok(work_status))) {
-    loom_serve_recognition_diagnose(service, row->id, work_status);
+    loom_service_telemetry_error(&service->telemetry, row->id, work_status);
   }
   if (!iree_status_is_ok(delivery_status)) {
-    loom_serve_recognition_diagnose(service, row->id, delivery_status);
+    loom_service_telemetry_error(&service->telemetry, row->id, delivery_status);
   }
   loom_serve_recognition_request_end(
       service, row, outcome,
@@ -786,9 +747,9 @@ loom_serve_service_t loom_serve_recognition_service_interface(
                        .output_modalities =
                            outputs[service->generator.outputs]},
       .snapshot = loom_serve_recognition_snapshot,
-      .telemetry = {.stream = service->telemetry,
-                    .counters = &service->counters,
-                    .latency = &service->latency}};
+      .telemetry = {.stream = service->telemetry.stream,
+                    .counters = &service->telemetry.counters,
+                    .latency = &service->telemetry.latency}};
 }
 
 void loom_serve_recognition_service_free(
@@ -855,7 +816,7 @@ iree_status_t loom_serve_recognition_service_allocate(
   service->options = *options;
   service->generator = generator;
   service->executor = loom_runtime_host_executor(host);
-  service->telemetry = telemetry;
+  service->telemetry.stream = telemetry;
   service->capacity = generator.request_capacity + options->pending_capacity;
   iree_slim_mutex_initialize(&service->events.mutex);
   iree_string_builder_initialize(host_allocator,

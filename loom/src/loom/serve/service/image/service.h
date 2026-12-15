@@ -11,6 +11,7 @@
 #include "loom/serve/service/image/consumer.h"
 #include "loom/serve/service/image/generator.h"
 #include "loom/serve/service/service.h"
+#include "loom/service/telemetry/lifecycle.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,6 +34,8 @@ typedef struct loom_serve_image_service_options_t {
   // Periodic telemetry snapshot interval; zero disables periodic records,
   // not counters or lifecycle records. Consumers pull JSONL through /logz.
   iree_duration_t heartbeat_interval;
+  // History storage is optional and independent of execution and counters.
+  loom_service_history_mode_t history_mode;
 } loom_serve_image_service_options_t;
 
 typedef struct loom_serve_image_service_t loom_serve_image_service_t;
@@ -41,7 +44,8 @@ typedef struct loom_serve_image_service_t loom_serve_image_service_t;
 // Model calls are serialized by the router; request/cohort preparation and
 // encoding share the host executor. The generator and deployment name outlive
 // this object. A supplied telemetry stream is borrowed through destruction and
-// preserves the registration's history; NULL creates a service-owned stream.
+// preserves the registration's history. NULL creates private history by
+// default.
 iree_status_t loom_serve_image_service_allocate(
     loom_runtime_host_t* host, loom_serve_image_generator_t generator,
     const loom_serve_image_service_options_t* options,

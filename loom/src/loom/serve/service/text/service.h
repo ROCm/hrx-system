@@ -12,19 +12,12 @@
 #include "loom/serve/service/text/model.h"
 #include "loom/serve/service/text/stream.h"
 #include "loom/service/finite/component.h"
+#include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/text/schedule.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-// Request ownership, progress, and inspection are independent of history.
-typedef enum loom_serve_text_history_mode_e {
-  // Borrow the supplied stream or create a private bounded history.
-  LOOM_SERVE_TEXT_HISTORY_DEFAULT = 0,
-  // Retain no events. Requires a null stream and zero heartbeat interval.
-  LOOM_SERVE_TEXT_HISTORY_DISABLED,
-} loom_serve_text_history_mode_t;
 
 typedef struct loom_serve_text_service_options_t {
   // Borrowed deployment route name, outliving the service. Source identity and
@@ -72,7 +65,7 @@ typedef struct loom_serve_text_service_options_t {
   // Two requires drafting; output credit and speculative residency cover both.
   iree_host_size_t continuation_epochs;
   // Controls only event retention and sampling for this service.
-  loom_serve_text_history_mode_t history_mode;
+  loom_service_history_mode_t history_mode;
 } loom_serve_text_service_options_t;
 
 typedef struct loom_serve_text_service_t loom_serve_text_service_t;

@@ -11,7 +11,7 @@ struct loom_service_finite_registration_t {
   // Borrowed execution device, alive through retirement.
   loom_runtime_device_t* device;
   // Copied service configuration; its views retain their original ownership.
-  loom_service_finite_registration_options_t options;
+  loom_service_finite_service_options_t options;
   // Nonblocking notification target, alive through retirement.
   loom_runtime_wake_callback_t observer;
   // Owned source load, consumed after successful preparation or during retire.
@@ -29,7 +29,7 @@ struct loom_service_finite_registration_t {
 iree_status_t loom_service_finite_registration_allocate(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
     const loom_service_finite_model_options_t* model_options,
-    const loom_service_finite_registration_options_t* options,
+    const loom_service_finite_service_options_t* options,
     loom_runtime_wake_callback_t observer, iree_allocator_t host_allocator,
     loom_service_finite_registration_t** out_registration) {
   *out_registration = NULL;
@@ -72,14 +72,11 @@ iree_status_t loom_service_finite_registration_prepare(
     }
   }
   if (iree_status_is_ok(status)) {
-    const loom_service_finite_registration_options_t* options =
-        &registration->options;
     status = loom_service_finite_service_allocate(
         loom_runtime_device_host(registration->device),
         loom_service_finite_model_generator(registration->model),
-        options->protocol, options->name, options->capacity,
-        options->variant_capacity, options->heartbeat_interval, options->stream,
-        registration->host_allocator, &registration->service);
+        &registration->options, registration->host_allocator,
+        &registration->service);
   }
   if (iree_status_is_ok(status)) {
     *out_service = registration->service;

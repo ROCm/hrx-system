@@ -14,6 +14,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "iree/async/proactor.h"
 #include "iree/base/threading/notification.h"
@@ -28,8 +29,12 @@
 #include "loom/serve/telemetry/record.h"
 #include "loom/serve/testing/http_harness.h"
 #include "loom/serve/transport/http/listener.h"
+#include "loom/service/telemetry/lifecycle.h"
+#include "loom/service/telemetry/testing.h"
 
 namespace {
+
+using loom_service::testing::History;
 
 using loom_serve::testing::HttpClient;
 using loom_serve::testing::HttpHarness;
@@ -314,8 +319,10 @@ class ImageServiceFixture : public ::testing::Test {
     }
   }
 
-  void AddImage(size_t index, iree_string_view_t name,
-                iree_duration_t heartbeat_interval) {
+  void AddImage(
+      size_t index, iree_string_view_t name, iree_duration_t heartbeat_interval,
+      loom_service_history_mode_t history_mode = LOOM_SERVICE_HISTORY_DEFAULT,
+      loom_runtime_telemetry_stream_t* stream = nullptr) {
     gates_[index].http = &http_;
     const loom_serve_image_generator_t generator = {
         .self = &gates_[index],
@@ -344,10 +351,11 @@ class ImageServiceFixture : public ::testing::Test {
         .height = 1,
         .pending_capacity = 1,
         .heartbeat_interval = heartbeat_interval,
+        .history_mode = history_mode,
     };
-    IREE_ASSERT_OK(
-        loom_serve_image_service_allocate(host_, generator, &options, nullptr,
-                                          service_allocator_, &images_[index]));
+    IREE_ASSERT_OK(loom_serve_image_service_allocate(host_, generator, &options,
+                                                     stream, service_allocator_,
+                                                     &images_[index]));
     services_[index] = loom_serve_image_http_interface(images_[index]);
   }
 
@@ -760,13 +768,18 @@ TEST_F(ImageParallelServiceTest, ResponseCompletesWithFourWorkers) {
   ExerciseCompletion(CompletionMode::kResponse);
 }
 
-class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1> {
+class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1>,
+                                 public ::testing::WithParamInterface<History> {
  protected:
   void SetUp() override {
     iree_notification_initialize(&notification_);
     ASSERT_NO_FATAL_FAILURE(InitializeSharedGroup());
     gates_[0].execution = executions_[0];
-    ASSERT_NO_FATAL_FAILURE(AddImage(0, IREE_SV("image-native"), 0));
+    loom_service_history_mode_t mode;
+    IREE_ASSERT_OK(loom_service::testing::ConfigureHistory(
+        GetParam(), iree_allocator_system(), &mode, &history_));
+    ASSERT_NO_FATAL_FAILURE(
+        AddImage(0, IREE_SV("image-native"), 0, mode, history_));
     const loom_runtime_wake_callback_t observer = {
         [](void* self) {
           iree_notification_post(static_cast<iree_notification_t*>(self),
@@ -804,7 +817,10 @@ class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1> {
     }
     services_[0].runtime.vtable->set_observer(services_[0].runtime.self, {});
     loom_runtime_device_group_set_observer(group_, {});
+    loom_service::testing::CheckHistory(GetParam(), history_,
+                                        services_[0].telemetry.stream);
     ImageServiceFixture::TearDown();
+    loom_runtime_telemetry_stream_free(history_);
     iree_notification_deinitialize(&notification_);
   }
 
@@ -885,41 +901,30 @@ class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1> {
     EXPECT_EQ(service.telemetry.counters->failed, 1u);
     EXPECT_EQ(service.telemetry.counters->cancelled, 0u);
 
-    uint64_t cursor = 0;
-    size_t failures = 0, ends = 0;
-    const auto* stream = service.telemetry.stream;
-    while (cursor < loom_runtime_telemetry_stream_head(stream)) {
-      loom_runtime_telemetry_record_t record;
-      ASSERT_EQ(loom_runtime_telemetry_stream_read(stream, &cursor, &record),
-                LOOM_RUNTIME_TELEMETRY_READ_RECORD);
-      if (record.event == &LOOM_SERVICE_TELEMETRY_ERROR) {
-        loom_service_telemetry_diagnostic_t cause;
-        std::memcpy(&cause, record.data.words, sizeof(cause));
-        if (cause.code == IREE_STATUS_RESOURCE_EXHAUSTED) {
-          EXPECT_EQ(record.request, 1u);
-          ++failures;
-        }
-      } else if (record.event == &LOOM_SERVICE_TELEMETRY_REQUEST_END) {
-        loom_service_telemetry_end_record_t end;
-        std::memcpy(&end, record.data.words, sizeof(end));
-        EXPECT_EQ(record.request, 1u);
-        EXPECT_EQ(end.outcome, uint64_t{LOOM_SERVICE_TELEMETRY_FAILED});
-        EXPECT_EQ(
-            end.diagnostic.code,
-            static_cast<uint64_t>(fail_work ? IREE_STATUS_ABORTED
-                                            : IREE_STATUS_RESOURCE_EXHAUSTED));
-        ++ends;
+    EXPECT_EQ(
+        loom_service::testing::SampleCount(
+            service.telemetry.latency->outcomes[LOOM_SERVICE_TELEMETRY_FAILED]),
+        1u);
+    if (GetParam() == History::kPrivate || GetParam() == History::kBorrowed) {
+      std::vector<uint64_t> causes;
+      if (fail_work) {
+        causes.push_back(IREE_STATUS_ABORTED);
       }
+      causes.push_back(IREE_STATUS_RESOURCE_EXHAUSTED);
+      loom_service::testing::ExpectRequestHistory(
+          service.telemetry.stream, 1, LOOM_SERVICE_TELEMETRY_FAILED,
+          fail_work ? IREE_STATUS_ABORTED : IREE_STATUS_RESOURCE_EXHAUSTED,
+          causes);
     }
-    EXPECT_EQ(failures, 1u);
-    EXPECT_EQ(ends, 1u);
   }
 
+  // Registration-owned events retained until after service teardown.
+  loom_runtime_telemetry_stream_t* history_ = nullptr;
   // Native owner wake joined before fixture resources retire.
   iree_notification_t notification_;
 };
 
-TEST_F(ImageNativeOwnershipTest,
+TEST_P(ImageNativeOwnershipTest,
        NativeProjectionAndPressurePreserveCallerOwnership) {
   const auto native = loom_serve_image_service_interface(images_[0]);
   EXPECT_EQ(native.http.accept, nullptr);
@@ -975,15 +980,15 @@ TEST_F(ImageNativeOwnershipTest,
   }
 }
 
-TEST_F(ImageNativeOwnershipTest, FailedStopReplySurvivesDeviceRetirement) {
+TEST_P(ImageNativeOwnershipTest, FailedStopReplySurvivesDeviceRetirement) {
   CheckFailedStop(/*fail_work=*/false);
 }
 
-TEST_F(ImageNativeOwnershipTest, WorkFailureRemainsPrimaryAfterFailedReply) {
+TEST_P(ImageNativeOwnershipTest, WorkFailureRemainsPrimaryAfterFailedReply) {
   CheckFailedStop(/*fail_work=*/true);
 }
 
-TEST_F(ImageNativeOwnershipTest, WorkFailureSurvivesEarlierDeliveryRetirement) {
+TEST_P(ImageNativeOwnershipTest, WorkFailureSurvivesEarlierDeliveryRetirement) {
   ImageConsumerProbe probe;
   ASSERT_NO_FATAL_FAILURE(Submit(&probe));
   probe.open = false;
@@ -1006,6 +1011,9 @@ TEST_F(ImageNativeOwnershipTest, WorkFailureSurvivesEarlierDeliveryRetirement) {
   EXPECT_EQ(probe.ends, 0u);
   EXPECT_EQ(gates_[0].completed, 1u);
 }
+
+INSTANTIATE_TEST_SUITE_P(Recording, ImageNativeOwnershipTest,
+                         loom_service::testing::kHistories);
 
 enum class AdmissionMode { kResponse, kCancel, kShutdown, kIndependent };
 

@@ -42,6 +42,7 @@
 #include "loom/serve/testing/speech_response.h"
 #include "loom/serve/testing/stalled_http_client.h"
 #include "loom/service/telemetry/latency.h"
+#include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/telemetry/record.h"
 
 IREE_FLAG(string, model_source, "", "Speech fixture bootstrap source.");
@@ -189,12 +190,14 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
     });
   }
 
-  void StartManual() {
+  void StartManual(
+      loom_service_history_mode_t history_mode = LOOM_SERVICE_HISTORY_DEFAULT) {
     ASSERT_NO_FATAL_FAILURE(CreateServer());
     const loom_serve_speech_service_options_t options = {
         .name = IREE_SV("speech"),
         .pending_capacity = 4,
         .heartbeat_interval = 0,
+        .history_mode = history_mode,
     };
     IREE_ASSERT_OK(loom_serve_speech_service_allocate(
         host_, generator_, &options, nullptr, allocator_, &service_));
@@ -224,9 +227,10 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
       }
       IREE_ASSERT_OK(status);
       loom_runtime_telemetry_record_t record;
-      while (loom_runtime_telemetry_stream_read(interface_.telemetry.stream,
+      while (interface_.telemetry.stream &&
+             loom_runtime_telemetry_stream_read(interface_.telemetry.stream,
                                                 &telemetry_cursor_, &record) ==
-             LOOM_RUNTIME_TELEMETRY_READ_RECORD) {
+                 LOOM_RUNTIME_TELEMETRY_READ_RECORD) {
         if (record.event == &LOOM_SERVICE_TELEMETRY_BATCH_SUBMIT) {
           loom_service_telemetry_batch_record_t batch;
           std::memcpy(&batch, record.data.words, sizeof(batch));
@@ -1215,7 +1219,8 @@ class SourceVoiceServiceTest : public SourceSpeechServiceTest {
     IREE_ASSERT_OK(status);
     generator_ = loom_serve_speech_model_generator(model_);
     EXPECT_EQ(generator_.voice_capacity, 2u);
-    ASSERT_NO_FATAL_FAILURE(StartManual());
+    ASSERT_NO_FATAL_FAILURE(StartManual(LOOM_SERVICE_HISTORY_DISABLED));
+    ASSERT_EQ(interface_.telemetry.stream, nullptr);
   }
 
   iree_status_t Upload(const char* id, float value, VoiceUpload* upload,

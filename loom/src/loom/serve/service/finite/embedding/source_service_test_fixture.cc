@@ -229,10 +229,16 @@ void SourceEmbeddingServiceTest::CreateModel(const std::string& directory) {
 
 void SourceEmbeddingServiceTest::CreateService(
     iree_duration_t heartbeat_interval) {
+  const loom_service_finite_service_options_t service_options = {
+      .protocol = loom_service_embedding_protocol(),
+      .name = IREE_SV("fixture"),
+      .capacity = 16,
+      .variant_capacity = 16,
+      .heartbeat_interval = heartbeat_interval,
+  };
   IREE_ASSERT_OK(loom_service_finite_service_allocate(
-      host_, loom_service_finite_model_generator(model_),
-      loom_service_embedding_protocol(), IREE_SV("fixture"), 16, 16,
-      heartbeat_interval, nullptr, host_allocator_, &service_));
+      host_, loom_service_finite_model_generator(model_), &service_options,
+      host_allocator_, &service_));
   interface_ = loom_serve_finite_http_interface(service_);
   const loom_runtime_wake_callback_t observer = {
       [](void* self) {

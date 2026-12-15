@@ -13,6 +13,7 @@
 #include "iree/testing/status_matchers.h"
 #include "loom/runtime/telemetry/stream.h"
 #include "loom/service/outcome.h"
+#include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/telemetry/record.h"
 
 namespace {
@@ -97,6 +98,48 @@ TEST(TelemetryLatency, MergePreservesIndependentOutcomesAndExactSums) {
   }
   EXPECT_EQ(accumulated.first_output.buckets[2], 8u);
   EXPECT_EQ(accumulated.first_output.sum_ns, 20000008u);
+}
+
+TEST(TelemetryLatency, RetirementPreservesTokenWorkAndOutcomeIndependently) {
+  loom_service_telemetry_t owner = {};
+  IREE_ASSERT_OK(
+      loom_service_telemetry_initialize(LOOM_SERVICE_HISTORY_DEFAULT, nullptr,
+                                        4, 0, iree_allocator_system(), &owner));
+  const iree_time_t arrival = iree_time_now();
+  const loom_service_telemetry_completion_t completion = {
+      .request = loom_service_telemetry_request_begin(&owner, arrival),
+      .arrival_time = arrival,
+      .input_tokens = (uint64_t{1} << 33) + 7,
+      .outcome = LOOM_SERVICE_TELEMETRY_FAILED,
+  };
+  iree_status_t failure =
+      iree_make_status(IREE_STATUS_DATA_LOSS, "collection failed");
+  const iree_time_t end =
+      loom_service_telemetry_request_end(&owner, &completion, failure);
+  iree_status_free(failure);
+  EXPECT_EQ(owner.counters.requests, 1u);
+  EXPECT_EQ(owner.counters.failed, 1u);
+  EXPECT_EQ(owner.latency.outcomes[LOOM_SERVICE_TELEMETRY_FAILED].sum_ns,
+            end - arrival);
+  uint64_t cursor = 0;
+  loom_runtime_telemetry_record_t record;
+  for (const auto* event : {&LOOM_SERVICE_TELEMETRY_STREAM_BEGIN,
+                            &LOOM_SERVICE_TELEMETRY_REQUEST_BEGIN,
+                            &LOOM_SERVICE_TELEMETRY_REQUEST_END}) {
+    ASSERT_EQ(
+        loom_runtime_telemetry_stream_read(owner.stream, &cursor, &record),
+        LOOM_RUNTIME_TELEMETRY_READ_RECORD);
+    EXPECT_EQ(record.event, event);
+  }
+  loom_service_telemetry_deinitialize(&owner);
+  EXPECT_EQ(record.time_ns, end);
+  EXPECT_EQ(record.request, completion.request);
+  loom_service_telemetry_end_record_t result;
+  std::memcpy(&result, record.data.words, sizeof(result));
+  EXPECT_EQ(result.outcome, uint64_t{LOOM_SERVICE_TELEMETRY_FAILED});
+  EXPECT_EQ(result.duration_ns, end - arrival);
+  EXPECT_EQ(result.input_tokens, completion.input_tokens);
+  EXPECT_EQ(result.diagnostic.code, uint64_t{IREE_STATUS_DATA_LOSS});
 }
 
 TEST(TelemetryLatency, FirstOutputEventAndHistogramShareOneObservation) {

@@ -9,6 +9,7 @@
 #include "loom/serve/service/text/session.h"
 #include "loom/serve/service/text/stream.h"
 #include "loom/service/outcome.h"
+#include "loom/service/telemetry/lifecycle.h"
 
 namespace {
 
@@ -240,8 +241,8 @@ TEST_P(TextReplyServiceTest,
 }
 
 INSTANTIATE_TEST_SUITE_P(Recording, TextReplyServiceTest,
-                         ::testing::Values(LOOM_SERVE_TEXT_HISTORY_DEFAULT,
-                                           LOOM_SERVE_TEXT_HISTORY_DISABLED));
+                         ::testing::Values(LOOM_SERVICE_HISTORY_DEFAULT,
+                                           LOOM_SERVICE_HISTORY_DISABLED));
 
 class TextResponseServiceTest : public SourceTextServiceTest,
                                 public ::testing::WithParamInterface<size_t> {
