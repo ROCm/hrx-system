@@ -18,6 +18,7 @@ load(
     "iree_cc_compile_command",
     "iree_cc_feature_configuration",
     "iree_cc_sanitize_label",
+    "iree_cc_source_context",
     "iree_cc_source_files",
 )
 
@@ -193,17 +194,17 @@ def _recursion_summary_path(target_label, source):
         _sanitize_path(source.path),
     )
 
-def _run_clang_tidy_action(ctx, target, cc_toolchain, feature_configuration, source, resource_overlay):
+def _run_clang_tidy_action(ctx, compilation_context, cc_toolchain, feature_configuration, source, resource_overlay):
     compile_command = iree_cc_compile_command(
         ctx,
-        target,
+        compilation_context,
         cc_toolchain,
         feature_configuration,
         source,
     )
     emit_fixes = ctx.attr.emit_fixes == "true"
     report_path = (
-        _clang_tidy_fixes_report_path(target.label, source) if emit_fixes else _clang_tidy_report_path(target.label, source)
+        _clang_tidy_fixes_report_path(ctx.label, source) if emit_fixes else _clang_tidy_report_path(ctx.label, source)
     )
     report = ctx.actions.declare_file(report_path)
     fixes = None
@@ -217,7 +218,7 @@ def _run_clang_tidy_action(ctx, target, cc_toolchain, feature_configuration, sou
     args.add("--config-file", ctx.file._config)
     args.add("--vfsoverlay", resource_overlay)
     if emit_fixes:
-        fixes = ctx.actions.declare_file(_clang_tidy_fixes_path(target.label, source))
+        fixes = ctx.actions.declare_file(_clang_tidy_fixes_path(ctx.label, source))
         outputs.append(fixes)
         args.add("--export-fixes", fixes)
         args.add("--allow-diagnostics")
@@ -226,7 +227,6 @@ def _run_clang_tidy_action(ctx, target, cc_toolchain, feature_configuration, sou
     args.add("--")
     args.add_all(_clang_tidy_compile_args(compile_command.compile_args, cc_toolchain.compiler))
 
-    compilation_context = target[CcInfo].compilation_context
     inputs = depset(
         direct = [source, ctx.file._config, resource_overlay],
         transitive = _compilation_input_depsets(compilation_context, cc_toolchain) + [
@@ -247,16 +247,16 @@ def _run_clang_tidy_action(ctx, target, cc_toolchain, feature_configuration, sou
     )
     return report, fixes
 
-def _run_recursion_summary_action(ctx, target, cc_toolchain, feature_configuration, source, resource_overlay):
+def _run_recursion_summary_action(ctx, compilation_context, cc_toolchain, feature_configuration, source, resource_overlay):
     compile_command = iree_cc_compile_command(
         ctx,
-        target,
+        compilation_context,
         cc_toolchain,
         feature_configuration,
         source,
     )
-    report = ctx.actions.declare_file(_recursion_report_path(target.label, source))
-    summary = ctx.actions.declare_file(_recursion_summary_path(target.label, source))
+    report = ctx.actions.declare_file(_recursion_report_path(ctx.label, source))
+    summary = ctx.actions.declare_file(_recursion_summary_path(ctx.label, source))
     args = ctx.actions.args()
     args.add("--clang-tidy", ctx.executable._clang_tidy)
     args.add("--compiler", compile_command.compiler)
@@ -271,7 +271,6 @@ def _run_recursion_summary_action(ctx, target, cc_toolchain, feature_configurati
     args.add("--")
     args.add_all(_clang_tidy_compile_args(compile_command.compile_args, cc_toolchain.compiler))
 
-    compilation_context = target[CcInfo].compilation_context
     inputs = depset(
         direct = [source, ctx.file._config, resource_overlay],
         transitive = _compilation_input_depsets(compilation_context, cc_toolchain) + [
@@ -292,7 +291,7 @@ def _run_recursion_summary_action(ctx, target, cc_toolchain, feature_configurati
     )
     return report, summary
 
-def _selected_clang_tidy_sources(target, ctx):
+def _selected_clang_tidy_sources(ctx, compilation_context):
     sources = iree_cc_source_files(ctx)
     encoded_files = ctx.attr.selected_files
     if not encoded_files:
@@ -306,7 +305,7 @@ def _selected_clang_tidy_sources(target, ctx):
         return []
     selected_header = any([
         header.path in selected_files or header.short_path in selected_files
-        for header in target[CcInfo].compilation_context.headers.to_list()
+        for header in compilation_context.headers.to_list()
     ])
     if selected_header:
         return sources
@@ -341,7 +340,8 @@ def _collect_clang_tidy_aspect_impl(target, ctx):
     local_fixes = []
     local_reports = []
     if CcInfo in target:
-        selected_sources = _selected_clang_tidy_sources(target, ctx)
+        compilation_context = iree_cc_source_context(ctx, target)
+        selected_sources = _selected_clang_tidy_sources(ctx, compilation_context)
         if selected_sources:
             cc_toolchain = find_cc_toolchain(ctx)
             feature_configuration = iree_cc_feature_configuration(ctx, cc_toolchain)
@@ -349,7 +349,7 @@ def _collect_clang_tidy_aspect_impl(target, ctx):
             for source in selected_sources:
                 report, fixes = _run_clang_tidy_action(
                     ctx,
-                    target,
+                    compilation_context,
                     cc_toolchain,
                     feature_configuration,
                     source,
@@ -476,10 +476,11 @@ def _collect_recursion_aspect_impl(target, ctx):
         cc_toolchain = find_cc_toolchain(ctx)
         feature_configuration = iree_cc_feature_configuration(ctx, cc_toolchain)
         resource_overlay = _clang_resource_overlay(ctx, cc_toolchain, "recursion")
+        compilation_context = iree_cc_source_context(ctx, target)
         for source in iree_cc_source_files(ctx):
             report, summary = _run_recursion_summary_action(
                 ctx,
-                target,
+                compilation_context,
                 cc_toolchain,
                 feature_configuration,
                 source,

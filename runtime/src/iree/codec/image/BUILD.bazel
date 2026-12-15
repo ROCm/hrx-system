@@ -49,6 +49,7 @@ iree_runtime_cc_library(
 iree_runtime_cc_library(
     name = "png",
     srcs = ["png.c"],
+    implementation_deps = ["//third_party:libpng"],
     target_compatible_with = select({
         "//runtime/config/codec:png": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -58,13 +59,13 @@ iree_runtime_cc_library(
         ":codec",
         ":metadata",
         "//runtime/src/iree/base",
-        "//third_party:libpng",
     ],
 )
 
 iree_runtime_cc_library(
     name = "jpeg",
     srcs = ["jpeg.c"],
+    implementation_deps = ["//third_party:libjpeg_turbo"],
     target_compatible_with = select({
         "//runtime/config/codec:jpeg": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -74,13 +75,13 @@ iree_runtime_cc_library(
         ":codec",
         ":metadata",
         "//runtime/src/iree/base",
-        "//third_party:libjpeg_turbo",
     ],
 )
 
 iree_runtime_cc_library(
     name = "gif",
     srcs = ["gif.c"],
+    implementation_deps = ["//third_party:giflib"],
     target_compatible_with = select({
         "//runtime/config/codec:gif": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -90,13 +91,13 @@ iree_runtime_cc_library(
         ":codec",
         ":metadata",
         "//runtime/src/iree/base",
-        "//third_party:giflib",
     ],
 )
 
 iree_runtime_cc_library(
     name = "webp",
     srcs = ["webp.c"],
+    implementation_deps = ["//third_party:libwebp"],
     target_compatible_with = select({
         "//runtime/config/codec:webp": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -106,6 +107,5 @@ iree_runtime_cc_library(
         ":codec",
         ":metadata",
         "//runtime/src/iree/base",
-        "//third_party:libwebp",
     ],
 )

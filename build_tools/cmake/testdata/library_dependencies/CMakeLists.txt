@@ -60,7 +60,7 @@ if(FIXTURE_ALWAYS_LINK)
 endif()
 iree_cc_library(NAME library
   ${_LIBRARY_OPTIONS}
-  SRCS library.c producer/generated.c DEPS ::leaf ::headers
+  SRCS library.c producer/generated.c DEPS ::headers IMPLEMENTATION_DEPS ::leaf
   INCLUDES "$<0:${CMAKE_CURRENT_BINARY_DIR}/unused;${CMAKE_CURRENT_SOURCE_DIR}/inactive>"
   SYSTEM_INCLUDES "$<1:${CMAKE_CURRENT_BINARY_DIR}/producer;${CMAKE_CURRENT_SOURCE_DIR}/inactive>")
 

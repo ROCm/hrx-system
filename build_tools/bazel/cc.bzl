@@ -138,6 +138,9 @@ iree_cc_library = macro(
             "alwayslink": attr.bool(
                 doc = "Whether to force this library into binaries that depend on it.",
             ),
+            "implementation_deps": attr.label_list(
+                doc = "Linked dependencies whose compile requirements are private to this library.",
+            ),
             "linkstamp": attr.label(
                 allow_single_file = True,
                 doc = "Source compiled at each final binary or shared-library link.",

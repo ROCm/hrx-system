@@ -71,13 +71,12 @@ iree_runtime_cc_library(
         "//conditions:default": ["decoder_disabled.c"],
     }),
     hdrs = ["decoder.h"],
-    visibility = ["//visibility:public"],
-    deps = [
-        "//runtime/src/iree/base",
-    ] + select({
+    implementation_deps = select({
         "//runtime/config/codec:audio_decoding": ["//third_party:miniaudio"],
         "//conditions:default": [],
     }),
+    visibility = ["//visibility:public"],
+    deps = ["//runtime/src/iree/base"],
 )
 
 iree_runtime_cc_library(

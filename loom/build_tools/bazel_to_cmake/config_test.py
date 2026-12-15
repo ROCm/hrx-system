@@ -247,7 +247,7 @@ loom_generated_file(
                     "//conditions:default": ["decoder_disabled.c"],
                 }
             ),
-            deps=functions.select(
+            implementation_deps=functions.select(
                 {
                     "//runtime/config/codec:audio_decoding": [
                         "//third_party:miniaudio"
@@ -257,6 +257,7 @@ loom_generated_file(
             ),
         )
         self.assertIn("if(IREE_CODEC_AUDIO_DECODING)", converter.body)
+        self.assertIn("IMPLEMENTATION_DEPS", converter.body)
         self.assertIn("iree::third_party::miniaudio", converter.body)
         self.assertIn('"decoder.c"', converter.body)
         self.assertIn('"decoder_disabled.c"', converter.body)
