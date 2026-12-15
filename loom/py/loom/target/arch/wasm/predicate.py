@@ -824,13 +824,11 @@ def _compare_rules(
             minimum_lanes=1,
             maximum_lanes=128 // element_bit_count,
         )
-        result_type = Vector(
-            "i1",
-            minimum_lanes=1,
-            maximum_lanes=128 // element_bit_count,
-        )
         for predicate in predicates:
             for result_element_bit_count in PREDICATE_REPRESENTATIONS:
+                result_type = Vector(
+                    "i1", minimum_lanes=1, maximum_lanes=128 // result_element_bit_count
+                )
                 requires_conversion = result_element_bit_count != element_bit_count
                 native_result = (
                     ValueRef.temporary("native_mask")

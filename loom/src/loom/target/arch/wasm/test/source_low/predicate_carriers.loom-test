@@ -79,6 +79,27 @@ low.func.def target<wasm.core.simd128> abi(wasm_function) @converted_word_select
 
 // ====
 
+// One four-lane comparison feeds two qword selects. Each payload packet
+// widens its own two mask lanes from the single dword comparison result.
+func.def @split_qword_select(%lhs: vector<4xi32>, %rhs: vector<4xi32>, %a: vector<4xi64>, %b: vector<4xi64>) -> (vector<4xi64>) {
+  %condition = vector.cmpi slt, %lhs, %rhs : vector<4xi32> -> vector<4xi1>
+  %selected = vector.select %condition, %a, %b : vector<4xi64>
+  func.return %selected : vector<4xi64>
+}
+
+// ----
+low.func.def target<wasm.core.simd128> abi(wasm_function) @split_qword_select(%lhs: reg<wasm.v128>, %rhs: reg<wasm.v128>, %30: reg<wasm.v128>, %31: reg<wasm.v128>, %32: reg<wasm.v128>, %33: reg<wasm.v128>) -> (reg<wasm.v128>, reg<wasm.v128>) asm {
+  %condition = i32x4.lt_s %lhs, %rhs
+  %37 = i8x16.shuffle %condition, %condition, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4
+  %38 = v128.bitselect %30, %32, %37
+  %39 = i8x16.shuffle %condition, %condition, 8, 9, 10, 11, 12, 13, 14, 15, 0, 0, 0, 0, 0, 0, 0, 0
+  %40 = i8x16.shuffle %39, %39, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4
+  %41 = v128.bitselect %31, %33, %40
+  return %38, %41
+}
+
+// ====
+
 // Wasm has no unsigned i64x2 relation, so sign-bit biasing maps the comparison
 // to the signed instruction while retaining a native qword mask for selection.
 func.def @unsigned_qword_select(%lhs: vector<2xi64>, %rhs: vector<2xi64>, %true_value: vector<2xi64>, %false_value: vector<2xi64>) -> (vector<2xi64>) {
