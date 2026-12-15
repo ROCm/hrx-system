@@ -23,6 +23,7 @@
 #include "loom/target/arch/amdgpu/facts.h"
 #include "loom/target/arch/amdgpu/planning/storage_lease.h"
 #include "loom/target/arch/amdgpu/planning/structural_packet.h"
+#include "loom/target/arch/amdgpu/planning/wait_frontier.h"
 #include "loom/target/arch/amdgpu/planning/wait_packets.h"
 #include "loom/target/arch/amdgpu/planning/wait_states.h"
 #include "loom/target/arch/amdgpu/refs/target_refs.h"
@@ -30,6 +31,65 @@
 
 namespace loom {
 namespace {
+
+// Allocation sees the declared results before final packet planning. Check
+// its ordering fact against the planner with no address-space refinement.
+TEST(AmdgpuWaitPlan, ResultLeaseOrderMatchesPartialCounterWaits) {
+  loom_target_low_descriptor_registry_t registry;
+  loom_amdgpu_low_descriptor_registry_initialize(&registry);
+  const auto count =
+      loom_low_descriptor_registry_descriptor_set_count(&registry.registry);
+  ASSERT_NE(count, 0u);
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    const auto* set =
+        loom_low_descriptor_registry_descriptor_set_at(&registry.registry, i);
+    bool has_ordered = false;
+    bool has_unordered = false;
+    for (uint32_t j = 0; j < set->descriptor_ordinal_count; ++j) {
+      const auto* descriptor = loom_low_descriptor_set_descriptor_at(set, j);
+      if (!descriptor) {
+        continue;
+      }
+      const auto* layout = loom_low_descriptor_layout(set, descriptor);
+      if (!layout->storage_lease_count) {
+        continue;
+      }
+      loom_amdgpu_wait_frontier_node_t node = {};
+      node.vmem_result_order_class =
+          loom_amdgpu_descriptor_vmem_result_order_class(set, descriptor);
+      for (uint32_t k = 0; k < layout->effect_count; ++k) {
+        const auto& effect = set->effects[layout->effect_start + k];
+        if (effect.kind == LOOM_LOW_EFFECT_KIND_READ &&
+            loom_low_effect_is_memory_access(&effect)) {
+          node.read_space_flags |=
+              loom_amdgpu_wait_memory_space_flag(effect.memory_space);
+        }
+      }
+      const auto* leases = set->storage_leases + layout->storage_lease_start;
+      for (uint32_t k = 0; k < layout->storage_lease_count; ++k) {
+        if (leases[k].kind == LOOM_LOW_STORAGE_LEASE_RESULT_WRITE) {
+          node.read_counter_mask |=
+              loom_amdgpu_wait_counter_mask(leases[k].release_class_id);
+        }
+      }
+      const bool ordered =
+          loom_amdgpu_wait_frontier_node_vmem_completion_order(&node) ==
+          LOOM_AMDGPU_VMEM_RESULT_ORDER_NOSAMPLER;
+      for (uint32_t k = 0; k < layout->storage_lease_count; ++k) {
+        const bool result =
+            leases[k].kind == LOOM_LOW_STORAGE_LEASE_RESULT_WRITE;
+        EXPECT_EQ(iree_any_bit_set(leases[k].flags,
+                                   LOOM_LOW_STORAGE_LEASE_FLAG_ORDERED),
+                  result && ordered)
+            << "set " << i << ", descriptor " << j;
+        has_ordered |= result && ordered;
+        has_unordered |= result && !ordered;
+      }
+    }
+    EXPECT_TRUE(has_ordered);
+    EXPECT_TRUE(has_unordered);
+  }
+}
 
 // The planner consumes scheduled descriptor facts and dependency edges, not
 // source IR or assembly. These compact fixtures keep the independent

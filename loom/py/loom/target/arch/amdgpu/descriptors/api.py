@@ -20,6 +20,7 @@ from loom.target.arch.amdgpu.encoding import (
     AMDGPU_ENCODING_FORMAT_XML_NAMES_BY_ID,
     AMDGPU_GFX125X_VGPR_MSB_BANK_COUNT,
     AMDGPU_GFX125X_VGPR_MSB_WINDOW_SIZE,
+    AMDGPU_VECTOR_MEMORY_ENCODING_FORMAT_IDS,
     AmdgpuVgprMsbSlot,
     amdgpu_dpp_control_is_valid,
     amdgpu_encoding_field_id,
@@ -1293,6 +1294,18 @@ def _amdgpu_descriptor_storage_leases(
     read_counter_mask = _amdgpu_storage_lease_result_counter_mask(
         schedule_classes, descriptor
     )
+    # Only the non-sampler VMEM stream admits ordered load-counter waits.
+    # Generic addresses can complete through LDS even with a VMEM encoding.
+    result_flags = _AMDGPU_RESULT_STORAGE_LEASE_FLAGS
+    if (
+        read_counter_mask == _AMDGPU_WAIT_COUNTER_MASKS[_COUNTER_VMEM_LOAD]
+        and descriptor.encoding_format_id in AMDGPU_VECTOR_MEMORY_ENCODING_FORMAT_IDS
+        and all(
+            effect.memory_space is not MemorySpace.GENERIC
+            for effect in descriptor.effects
+        )
+    ):
+        result_flags = (*result_flags, StorageLeaseFlag.ORDERED)
     storage_leases: list[StorageLease] = []
     for result_index, result in enumerate(
         descriptor.operands[: _descriptor_result_count(descriptor)]
@@ -1313,7 +1326,7 @@ def _amdgpu_descriptor_storage_leases(
                     release_reason_name=(
                         _AMDGPU_WAIT_PLAN_REASON_READ_RESULT_REUSE_NAME
                     ),
-                    flags=_AMDGPU_RESULT_STORAGE_LEASE_FLAGS,
+                    flags=result_flags,
                 )
             )
     # Memory completion owns result storage, not address inputs. Supported native

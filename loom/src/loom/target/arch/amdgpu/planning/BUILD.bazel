@@ -536,6 +536,7 @@ loom_cc_test(
     deps = [
         ":storage_lease",
         ":structural_packet",
+        ":wait_frontier",
         ":wait_packets",
         ":wait_plan",
         ":wait_states",

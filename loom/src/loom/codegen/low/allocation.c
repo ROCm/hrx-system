@@ -17,6 +17,7 @@
 #include "loom/codegen/low/allocation/edge_copy.h"
 #include "loom/codegen/low/allocation/interval_assignment.h"
 #include "loom/codegen/low/allocation/live_range.h"
+#include "loom/codegen/low/allocation/loop_affinity.h"
 #include "loom/codegen/low/allocation/loop_edge_relocation.h"
 #include "loom/codegen/low/allocation/numbering.h"
 #include "loom/codegen/low/allocation/packet_move.h"
@@ -1072,6 +1073,11 @@ static iree_status_t loom_low_allocate_function_impl(
         &state.storage_leases);
   }
   if (iree_status_is_ok(status) && state.target_constraints.error_count == 0) {
+    if (model->loop_nest.loop_count != 0) {
+      loom_low_allocation_mark_loop_updates(&model->loop_nest, &state.liveness,
+                                            &state.storage_leases,
+                                            &state.placement);
+    }
     const loom_low_allocation_search_strategy_t search_strategy =
         retained_location_table != NULL
             ? LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_RETAINED_LOCATIONS

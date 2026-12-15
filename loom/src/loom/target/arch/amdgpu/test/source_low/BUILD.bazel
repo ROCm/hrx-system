@@ -21,6 +21,7 @@ _AMDGPU_ARTIFACT_CHECK_TESTS = [
     "low_buffer_scalar_capture.loom-test",
     "low_cluster_gfx1250.loom-test",
     "low_completion_schedule.loom-test",
+    "low_conditional_prefetch.loom-test",
     "low_conversion_gfx1200.loom-test",
     "low_conversion_gfx1250.loom-test",
     "low_conversion_gfx950.loom-test",

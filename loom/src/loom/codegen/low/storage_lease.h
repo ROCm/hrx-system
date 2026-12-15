@@ -45,6 +45,17 @@ extern "C" {
 // Sentinel for absent storage-lease scheduled ordinals.
 #define LOOM_LOW_STORAGE_LEASE_ORDINAL_NONE UINT32_MAX
 
+// Identifies one partition of a target's progress model.
+static inline uint32_t loom_low_storage_progress_key(
+    uint16_t release_class_id, uint16_t release_group_id) {
+  return ((uint32_t)release_class_id << 16) | release_group_id;
+}
+
+// Counter class shared by all partitions with this key prefix.
+static inline uint16_t loom_low_storage_progress_key_class(uint32_t key) {
+  return (uint16_t)(key >> 16);
+}
+
 typedef enum loom_low_storage_progress_bound_kind_e {
   // Unknown or uninitialized progress bound.
   LOOM_LOW_STORAGE_PROGRESS_BOUND_UNKNOWN = 0,
