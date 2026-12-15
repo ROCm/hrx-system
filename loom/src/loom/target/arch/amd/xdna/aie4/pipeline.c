@@ -598,10 +598,10 @@ static iree_status_t loom_aie4_select_stream(
   const loom_movement_request_t* copy = &phase->transfer->request;
   const loom_xdna_tile_facts_t* tile = loom_xdna_array_tile_kind_facts(
       pipeline->family, LOOM_XDNA_TILE_KIND_COMPUTE);
-  if (phase->transfers > tile->dma.maximum_task_repeat_count) {
+  if (phase->transfers > loom_xdna_dma_queued_repetitions(&tile->dma)) {
     return loom_xdna_worker_reject(
         pipeline->pass, copy->op,
-        IREE_SV("a record count within the native DMA task limit"));
+        IREE_SV("a record count that fits in the core DMA task queue"));
   }
   loom_aie4_channel_t* channel = &pipeline->channels[index];
   const loom_pipeline_transport_batch_t* batch =

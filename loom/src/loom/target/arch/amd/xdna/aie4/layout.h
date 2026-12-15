@@ -56,6 +56,9 @@ typedef struct loom_aie4_dma_engine_t {
 enum {
   LOOM_AIE4_COLUMN_LIMIT = 3,
   LOOM_AIE4_COMPUTE_ROWS = 4,
+  // All three DMA modules use a 12-bit repeat field and 16 queue entries.
+  LOOM_AIE4_TASK_REPEAT_LIMIT = 1 << 12,
+  LOOM_AIE4_TASK_QUEUE_DEPTH = 16,
   // The shim has a unit inner step and three programmable outer steps.
   LOOM_AIE4_SHIM_OUTER_AXES = 3,
   LOOM_AIE4_SHIM_SENDERS = 4,
