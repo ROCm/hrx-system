@@ -78,16 +78,16 @@ typedef struct loom_math_program_instruction_t {
 static_assert(sizeof(loom_math_program_instruction_t) == 4,
               "math program instructions must remain compact");
 
-typedef struct loom_math_approximate_f32_program_t {
+typedef struct loom_math_program_t {
   // First instruction in the shared instruction table.
   uint16_t instruction_offset;
   // Number of instructions in this program.
   uint8_t instruction_count;
   // Input slots precede instruction results. The last result is returned.
   uint8_t input_count;
-} loom_math_approximate_f32_program_t;
-static_assert(sizeof(loom_math_approximate_f32_program_t) == 4,
-              "approximate F32 programs must remain compact");
+} loom_math_program_t;
+static_assert(sizeof(loom_math_program_t) == 4,
+              "math program spans must remain compact");
 
 // Shared exact bit patterns referenced by the recipe programs.
 #define LOOM_MATH_APPROXIMATE_F32_CONSTANTS(_) \
@@ -476,7 +476,7 @@ static_assert(IREE_ARRAYSIZE(kApproximateF32Instructions) ==
                   LOOM_MATH_APPROXIMATE_F32_INSTRUCTION_COUNT,
               "approximate F32 instruction table must cover every recipe");
 
-static const loom_math_approximate_f32_program_t
+static const loom_math_program_t
     kApproximateF32Programs[LOOM_MATH_APPROXIMATE_F32_OP_COUNT_] = {
         [LOOM_MATH_APPROXIMATE_F32_OP_EXP2] =
             {
@@ -620,37 +620,46 @@ static iree_status_t loom_math_program_emit_instruction(
       instruction, NULL, values, out_result);
 }
 
-#include "loom/transforms/math/library/periodic_f32.inl"
+#include "loom/transforms/math/library/fixed_f32.inl"
 
-iree_status_t loom_math_build_fixed_turns(
+iree_status_t loom_math_build_fixed_trigonometry(
     loom_target_math_op_t math_op, loom_math_evaluation_t* evaluation,
     loom_math_evaluation_value_t* out_value) {
-  const bool whole_turns = math_op == LOOM_TARGET_MATH_OP_SINTURNSF ||
-                           math_op == LOOM_TARGET_MATH_OP_COSTURNSF;
-  const bool cosine = math_op == LOOM_TARGET_MATH_OP_COSTURNSF ||
+  const bool radians = math_op == LOOM_TARGET_MATH_OP_SINF ||
+                       math_op == LOOM_TARGET_MATH_OP_COSF;
+  const bool cosine = math_op == LOOM_TARGET_MATH_OP_COSF ||
+                      math_op == LOOM_TARGET_MATH_OP_COSTURNSF ||
                       math_op == LOOM_TARGET_MATH_OP_COSPIF;
-  loom_value_id_t values[kPeriodicF32ValueCount];
+  const loom_math_program_t* program = radians ? &kRadianF32 : &kPeriodicF32;
+  loom_value_id_t values[kFixedF32ValueCapacity];
   values[0] = evaluation->input.accumulator;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_i32_constant(
-      evaluation, whole_turns ? 1 : 0, &values[1]));
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_i32_constant(
-      evaluation, cosine ? (1 << 24) : 0, &values[2]));
-  for (size_t i = 0; i < IREE_ARRAYSIZE(kPeriodicF32Instructions); ++i) {
-    const loom_math_program_instruction_t* instruction =
-        &kPeriodicF32Instructions[i];
-    IREE_RETURN_IF_ERROR(loom_math_program_emit(
-        evaluation, &kPeriodicF32Descriptors[instruction->opcode], instruction,
-        kPeriodicF32Literals, values, &values[kPeriodicF32InputCount + i]));
+  if (radians) {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_i32_constant(
+        evaluation, cosine, &values[1]));
+  } else {
+    const bool whole_turns = math_op == LOOM_TARGET_MATH_OP_SINTURNSF ||
+                             math_op == LOOM_TARGET_MATH_OP_COSTURNSF;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_i32_constant(
+        evaluation, whole_turns, &values[1]));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_i32_constant(
+        evaluation, cosine ? (1 << 24) : 0, &values[2]));
   }
-  *out_value = loom_math_evaluation_value_from_id(values[kPeriodicF32Result]);
+  for (uint8_t i = 0; i < program->instruction_count; ++i) {
+    const loom_math_program_instruction_t* instruction =
+        &kFixedF32Instructions[program->instruction_offset + i];
+    IREE_RETURN_IF_ERROR(loom_math_program_emit(
+        evaluation, &kFixedF32Descriptors[instruction->opcode], instruction,
+        kFixedF32Literals, values, &values[program->input_count + i]));
+  }
+  *out_value = loom_math_evaluation_value_from_id(
+      values[program->input_count + program->instruction_count - 1]);
   return iree_ok_status();
 }
 
 iree_status_t loom_math_approximate_f32_build(
     loom_math_evaluation_t* evaluation, loom_math_approximate_f32_op_t op,
     loom_math_evaluation_value_t* out_value) {
-  const loom_math_approximate_f32_program_t* program =
-      &kApproximateF32Programs[op];
+  const loom_math_program_t* program = &kApproximateF32Programs[op];
   loom_value_id_t values[LOOM_MATH_APPROXIMATE_F32_VALUE_CAPACITY];
   values[0] = evaluation->input.accumulator;
   for (uint8_t i = 0; i < program->instruction_count; ++i) {

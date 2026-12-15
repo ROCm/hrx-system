@@ -320,8 +320,11 @@ static iree_status_t loom_math_materialize_power(
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
   loom_builder_set_before(&rewriter->builder, op);
   loom_math_evaluation_t evaluation;
+  loom_vector_fragment_fact_t matrix_storage;
+  const loom_vector_fragment_fact_t* matrix = loom_math_evaluation_query_matrix(
+      rewriter, query.lane_domain, op, &matrix_storage);
   IREE_RETURN_IF_ERROR(loom_math_evaluation_initialize(
-      rewriter->module, &query, &decision, op, rewriter, &evaluation));
+      rewriter->module, &query, &decision, matrix, op, rewriter, &evaluation));
   const double magnitude = fabs(base_value);
   loom_math_power_call_t call = {
       .functions = functions,

@@ -37,15 +37,17 @@ iree_py_binary(
 )
 
 loom_generated_source(
-    name = "periodic_f32_program",
+    name = "fixed_f32_programs",
     args = [
         "$(rootpath periodic_f32.loom)",
-        "--entry",
-        "periodic_f32",
+        "$(rootpath radian_f32.loom)",
     ],
     generator = ":elementwise_program",
-    inputs = ["periodic_f32.loom"],
-    output = "periodic_f32.inl",
+    inputs = [
+        "periodic_f32.loom",
+        "radian_f32.loom",
+    ],
+    output = "fixed_f32.inl",
     output_flag = "--output",
 )
 

@@ -125,11 +125,13 @@ typedef enum loom_target_math_fastmath_flag_bits_e {
 } loom_target_math_fastmath_flag_bits_t;
 typedef uint8_t loom_target_math_fastmath_flags_t;
 
-// Positive source requirements, independent of fast-math permissions. The bit
-// layout matches scalar/vector TrigonometryMathFlags in the existing flag byte.
+// Positive source requirements, independent of fast-math permissions.
 typedef uint8_t loom_target_math_requirement_flags_t;
 enum loom_target_math_requirement_flag_bits_e {
-  // Preserve the source-defined signs of trigonometric zero results.
+  // The operation preserves the logical coordinates of a matrix fragment.
+  LOOM_TARGET_MATH_REQUIREMENT_FLAG_MATRIX_COMPONENTS = 1u << 0,
+  // Preserve trigonometric zero signs. Matches the source TrigonometryMathFlags
+  // bit.
   LOOM_TARGET_MATH_REQUIREMENT_FLAG_PRESERVE = 1u << 7,
 };
 
@@ -205,11 +207,13 @@ enum loom_target_math_recipe_e {
   // Reduce periodic f32 phases exactly and evaluate their first octant in
   // integer lanes.
   LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32 = 40,
+  // Reduce radians in Q62 and evaluate one quarter wave in integer lanes.
+  LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32 = 41,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
 #define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32 + 1)
+  ((int)LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32 + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX
@@ -298,6 +302,8 @@ enum loom_target_math_policy_shape_e {
   LOOM_TARGET_MATH_POLICY_SHAPE_STATIC_ELEMENTS = 2,
   // Match a static rank-one vector with an even lane count.
   LOOM_TARGET_MATH_POLICY_SHAPE_RANK_ONE_EVEN = 3,
+  // Match a vector whose elements carry logical matrix coordinates.
+  LOOM_TARGET_MATH_POLICY_SHAPE_MATRIX_COMPONENTS = 4,
 };
 
 typedef uint8_t loom_target_math_policy_feature_bits_t;

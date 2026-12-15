@@ -11,6 +11,7 @@
 
 #include "iree/base/api.h"
 #include "loom/ir/module.h"
+#include "loom/ops/vector/fragment.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/target/math_policy.h"
@@ -127,12 +128,19 @@ void loom_math_evaluation_initialize_scalar_function(
     loom_value_id_t rhs, const loom_math_scalar_arithmetic_t* arithmetic,
     loom_location_id_t location, loom_math_evaluation_t* out_evaluation);
 
+// Copies the first operand's matrix interpretation into |storage| for policy
+// selection and evaluation. Returns NULL for ordinary scalar and vector lanes.
+const loom_vector_fragment_fact_t* loom_math_evaluation_query_matrix(
+    const loom_rewriter_t* rewriter, loom_target_math_lane_domain_t lane_domain,
+    const loom_op_t* op, loom_vector_fragment_fact_t* storage);
+
 // Imports the source operands into the representation selected by the policy
 // decision. The source representation is preserved when no alternate
 // evaluation was selected.
 iree_status_t loom_math_evaluation_initialize(
     const loom_module_t* module, const loom_target_math_query_t* query,
-    const loom_target_math_policy_decision_t* decision, const loom_op_t* op,
+    const loom_target_math_policy_decision_t* decision,
+    const loom_vector_fragment_fact_t* matrix, const loom_op_t* op,
     loom_rewriter_t* rewriter, loom_math_evaluation_t* out_evaluation);
 
 // Restores |value| to the authored source result type and shape.

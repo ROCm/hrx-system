@@ -604,6 +604,13 @@ static iree_status_t loom_math_legalize_build_value(
     return loom_math_legalize_emit_missing_policy(state, op);
   }
 
+  loom_vector_fragment_fact_t matrix_storage;
+  const loom_vector_fragment_fact_t* matrix = loom_math_evaluation_query_matrix(
+      rewriter, query.lane_domain, op, &matrix_storage);
+  if (matrix) {
+    query.requirement_flags |=
+        LOOM_TARGET_MATH_REQUIREMENT_FLAG_MATRIX_COMPONENTS;
+  }
   loom_target_math_policy_decision_t decision = {0};
   loom_target_math_policy_query(state->policy, &query, &decision);
   if (!loom_math_legalize_policy_action_is_known(decision.action)) {
@@ -676,6 +683,7 @@ static iree_status_t loom_math_legalize_build_value(
       .module = state->module,
       .query = query,
       .decision = decision,
+      .matrix = matrix,
       .power_degree = degree,
   };
   const uint64_t created_op_count_before = rewriter->created_op_count;

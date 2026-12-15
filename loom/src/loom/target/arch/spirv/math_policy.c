@@ -45,6 +45,8 @@
     "math.recipe.tanh_logistic_f32")                                         \
   _(RECIPE_TRIGONOMETRIC_F32, recipe_trigonometric_f32,                      \
     "math.recipe.trigonometric_f32")                                         \
+  _(RECIPE_FIXED_RADIANS_F32, recipe_fixed_radians_f32,                      \
+    "math.recipe.fixed_radians_f32")                                         \
   _(RECIPE_FIXED_TURNS_F32, recipe_fixed_turns_f32,                          \
     "math.recipe.fixed_turns_f32")                                           \
   _(RECIPE_FOLDED_TURNS, recipe_folded_turns, "math.recipe.folded_turns")    \
@@ -65,6 +67,9 @@
     "math.trigonometric.f32_evaluation")                                     \
   _(TRIGONOMETRIC_F16_F32, trigonometric_f16_f32,                            \
     "math.trigonometric.f16_f32")                                            \
+  _(MATRIX_ELEMENTWISE, matrix_elementwise,                                  \
+    "math.radians.requires_independent_lanes")                               \
+  _(RADIANS_F32_WORD, radians_f32_word, "math.radians.requires_int64")       \
   _(TURNS_F32_WORD, turns_f32_word, "math.turns.requires_float64_or_int64")  \
   _(TURNS_REQUIRES_FLOAT64, turns_requires_float64,                          \
     "math.turns.requires_float64")
@@ -197,7 +202,7 @@ static const loom_target_math_policy_direct_rule_t
       LOOM_TARGET_MATH_FASTMATH_FLAG_AFN, LOOM_TARGET_MATH_RECIPE_UNKNOWN, \
       LOOM_SPIRV_MATH_EVALUATION_NONE,                                     \
       LOOM_SPIRV_MATH_CONSTRAINT_TRIGONOMETRIC_F16_F32,                    \
-      LOOM_SPIRV_MATH_CONSTRAINT_TRANSCENDENTAL_AFN)
+      LOOM_SPIRV_MATH_CONSTRAINT_NONE)
         LOOM_SPIRV_MATH_TRIGONOMETRIC_RULE(SINF),
         LOOM_SPIRV_MATH_TRIGONOMETRIC_RULE(COSF),
 #undef LOOM_SPIRV_MATH_TRIGONOMETRIC_RULE
@@ -337,6 +342,9 @@ enum loom_spirv_math_rule_e {
   LOOM_SPIRV_MATH_RULE_ROUNDED_ROOT_NARROW,
   LOOM_SPIRV_MATH_RULE_INVERSE_NARROW,
   LOOM_SPIRV_MATH_RULE_TRIGONOMETRIC_NARROW,
+  LOOM_SPIRV_MATH_RULE_RADIANS_MATRIX,
+  LOOM_SPIRV_MATH_RULE_FIXED_RADIANS_F32,
+  LOOM_SPIRV_MATH_RULE_RADIANS_F32_WORD,
 #define LOOM_SPIRV_MATH_ACTIVATION_RULE_ENUM(op_, recipe_, required_fastmath_, \
                                              permission_constraint_)           \
   LOOM_SPIRV_MATH_RULE_ACTIVATION_##op_,
@@ -416,6 +424,34 @@ static const loom_target_math_policy_rule_t
                 .decision_constraint =
                     LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_FOLDED_TURNS,
             },
+        [LOOM_SPIRV_MATH_RULE_RADIANS_MATRIX] =
+            {
+                .match =
+                    {
+                        .element_types = LOOM_SCALAR_TYPE_SET_F32 |
+                                         LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
+                        .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_VECTOR,
+                        .shape =
+                            LOOM_TARGET_MATH_POLICY_SHAPE_MATRIX_COMPONENTS,
+                    },
+                .recipe = LOOM_TARGET_MATH_POLICY_RECIPE_REJECT,
+                .decision_constraint =
+                    LOOM_SPIRV_MATH_CONSTRAINT_MATRIX_ELEMENTWISE,
+            },
+        [LOOM_SPIRV_MATH_RULE_FIXED_RADIANS_F32] =
+            {
+                .match =
+                    {
+                        .element_types = LOOM_SCALAR_TYPE_SET_F32 |
+                                         LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
+                        .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
+                        .feature_class = LOOM_SPIRV_MATH_FEATURE_CLASS_INT64,
+                    },
+                .recipe = LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32,
+                .evaluation = LOOM_SPIRV_MATH_EVALUATION_WIDENED_F32,
+                .decision_constraint =
+                    LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_FIXED_RADIANS_F32,
+            },
         [LOOM_SPIRV_MATH_RULE_FIXED_TURNS_F32] =
             {
                 .match =
@@ -427,6 +463,15 @@ static const loom_target_math_policy_rule_t
                 .recipe = LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32,
                 .decision_constraint =
                     LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_FIXED_TURNS_F32,
+            },
+        [LOOM_SPIRV_MATH_RULE_RADIANS_F32_WORD] =
+            {
+                .match = LOOM_SPIRV_MATH_MATCH(
+                    LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
+                    0),
+                .recipe = LOOM_TARGET_MATH_POLICY_RECIPE_REJECT,
+                .decision_constraint =
+                    LOOM_SPIRV_MATH_CONSTRAINT_RADIANS_F32_WORD,
             },
         [LOOM_SPIRV_MATH_RULE_TURNS_F32_WORD] =
             {
@@ -485,8 +530,6 @@ static const loom_target_math_policy_rule_t
                 .evaluation = LOOM_SPIRV_MATH_EVALUATION_WIDENED_F32,
                 .decision_constraint =
                     LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_TRIGONOMETRIC_F32,
-                .permission_constraint =
-                    LOOM_SPIRV_MATH_CONSTRAINT_TRANSCENDENTAL_AFN,
             },
 #define LOOM_SPIRV_MATH_ACTIVATION_RULE(op_, recipe_, required_fastmath_,  \
                                         permission_constraint_)            \
@@ -553,13 +596,10 @@ static const loom_target_math_policy_rule_span_t
             ROUNDED_ROOT_F32, ROUNDED_ROOT_NARROW, ROOT_F64_WORD),
         [LOOM_TARGET_MATH_OP_RSQRTF] = LOOM_SPIRV_MATH_RANGE(
             ROUNDED_ROOT_F32, ROUNDED_ROOT_NARROW, ROOT_F64_WORD),
-#define LOOM_SPIRV_MATH_TRIGONOMETRIC_SPAN(op_, constraint_)             \
-  [LOOM_TARGET_MATH_OP_##op_] =                                          \
-      LOOM_SPIRV_MATH_SPAN(LOOM_SPIRV_MATH_RULE_TRIGONOMETRIC_NARROW, 1, \
-                           LOOM_SPIRV_MATH_CONSTRAINT_##constraint_)
-        LOOM_SPIRV_MATH_TRIGONOMETRIC_SPAN(SINF, TRIGONOMETRIC_F16_F32),
-        LOOM_SPIRV_MATH_TRIGONOMETRIC_SPAN(COSF, TRIGONOMETRIC_F16_F32),
-#undef LOOM_SPIRV_MATH_TRIGONOMETRIC_SPAN
+        [LOOM_TARGET_MATH_OP_SINF] = LOOM_SPIRV_MATH_RANGE(
+            TRIGONOMETRIC_NARROW, RADIANS_F32_WORD, TRIGONOMETRIC_F16_F32),
+        [LOOM_TARGET_MATH_OP_COSF] = LOOM_SPIRV_MATH_RANGE(
+            TRIGONOMETRIC_NARROW, RADIANS_F32_WORD, TRIGONOMETRIC_F16_F32),
 #define LOOM_SPIRV_MATH_PERIODIC_SPAN(op_)             \
   [LOOM_TARGET_MATH_OP_##op_] = LOOM_SPIRV_MATH_RANGE( \
       TURNS_NARROW, TURNS_F32_WORD, TURNS_REQUIRES_FLOAT64)

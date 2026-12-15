@@ -19,7 +19,9 @@ _INTEGER_OPS = frozenset(
 )
 
 
-def encode(module: Module, entry: str) -> str:
+def lower_program(
+    module: Module, entry: str, literals: dict[int, int], descriptors: dict[tuple, int]
+) -> tuple[int, list[tuple[int, tuple]]]:
     functions = {}
     for symbol in module.symbols:
         if symbol.op is None or symbol.op.name != "func.def":
@@ -28,8 +30,6 @@ def encode(module: Module, entry: str) -> str:
         (block,) = region.blocks
         functions[symbol.name] = block
     input_count = len(functions[entry].arg_ids)
-    literals: dict[int, int] = {}
-    descriptors: dict[tuple, int] = {}
     instructions: dict[tuple[int, tuple], int] = {}
 
     def lower(block: Block, arguments: tuple[int, ...]) -> int:
@@ -73,17 +73,43 @@ def encode(module: Module, entry: str) -> str:
         raise ValueError("missing scalar return in elementwise program")
 
     result = lower(functions[entry], tuple(range(input_count)))
-    value_count = input_count + len(instructions)
-    if max(value_count, len(literals), len(descriptors)) > 256:
-        raise ValueError(f"@{entry} exceeds the byte-sized program indices")
+    # Each recipe returns its final slot. Pure instructions after the return
+    # value (and trailing arguments for an identity) can be omitted.
+    input_count = min(input_count, result + 1)
+    return input_count, list(instructions)[: result + 1 - input_count]
 
-    prefix = "k" + "".join(word.capitalize() for word in entry.split("_"))
+
+def encode(sources: list[Path]) -> str:
+    literals: dict[int, int] = {}
+    descriptors: dict[tuple, int] = {}
+    instructions = []
+    programs = []
+    capacity = 0
+    for source in sources:
+        entry = source.stem
+        module = load_module(source.read_bytes(), filename=str(source))
+        inputs, body = lower_program(module, entry, literals, descriptors)
+        capacity = max(capacity, inputs + len(body))
+        if (
+            max(capacity, len(literals), len(descriptors)) > 256
+            or max(inputs, len(body)) > 255
+        ):
+            raise ValueError(f"@{entry} exceeds the byte-sized program indices")
+        if len(instructions) > 65535:
+            raise ValueError(f"@{entry} exceeds the 16-bit instruction offset")
+        name = "k" + "".join(word.capitalize() for word in entry.split("_"))
+        programs.append(
+            f"static const loom_math_program_t {name} = "
+            f"{{{len(instructions)}, {len(body)}, {inputs}}};"
+        )
+        instructions.extend(body)
     lines = [
-        f"enum {{ {prefix}InputCount = {input_count}, {prefix}ValueCount = {value_count}, {prefix}Result = {result} }};",
-        f"static const int64_t {prefix}Literals[] = {{",
+        f"enum {{ kFixedF32ValueCapacity = {capacity} }};",
+        *programs,
+        "static const int64_t kFixedF32Literals[] = {",
         *(f"    {value}," for value in literals),
         "};",
-        f"static const loom_math_program_descriptor_t {prefix}Descriptors[] = {{",
+        "static const loom_math_program_descriptor_t kFixedF32Descriptors[] = {",
     ]
     for scalar, vector, arity, element, attribute in descriptors:
         lines.append(
@@ -91,7 +117,7 @@ def encode(module: Module, entry: str) -> str:
         )
     lines += [
         "};",
-        f"static const loom_math_program_instruction_t {prefix}Instructions[] = {{",
+        "static const loom_math_program_instruction_t kFixedF32Instructions[] = {",
     ]
     for opcode, payload in instructions:
         args = ", ".join(map(str, (*payload, *((0,) * (3 - len(payload))))))
@@ -101,12 +127,10 @@ def encode(module: Module, entry: str) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path)
-    parser.add_argument("--entry", required=True)
+    parser.add_argument("sources", nargs="+", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    module = load_module(args.source.read_bytes(), filename=str(args.source))
-    args.output.write_text(encode(module, args.entry), encoding="utf-8")
+    args.output.write_text(encode(args.sources), encoding="utf-8")
 
 
 if __name__ == "__main__":
