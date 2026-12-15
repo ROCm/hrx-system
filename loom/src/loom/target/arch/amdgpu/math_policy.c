@@ -134,11 +134,13 @@ enum loom_amdgpu_math_evaluation_e {
 static const loom_target_math_evaluation_t kAmdgpuMathEvaluations[] = {
     [LOOM_AMDGPU_MATH_EVALUATION_SOURCE_F32 - 1] =
         {
+            .packet_lane_count = LOOM_AMDGPU_MAX_MEMORY_32BIT_LANES,
             .kind = LOOM_TARGET_MATH_EVALUATION_SOURCE,
             .accumulator_element_type = LOOM_SCALAR_TYPE_F32,
         },
     [LOOM_AMDGPU_MATH_EVALUATION_WIDENED_F32 - 1] =
         {
+            .packet_lane_count = LOOM_AMDGPU_MAX_MEMORY_32BIT_LANES,
             .kind = LOOM_TARGET_MATH_EVALUATION_WIDENED,
             .accumulator_element_type = LOOM_SCALAR_TYPE_F32,
         },
@@ -215,7 +217,7 @@ static const loom_target_math_evaluation_t kAmdgpuMathEvaluations[] = {
     ANY, 0, 0, NONE, NONE, ROUND_AWAY, NONE, AFN, NONE, RECIPE_ROUND_AWAY,     \
     NONE)                                                                      \
   _(INVERSE_HYPERBOLIC_WIDENED_F32, LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, \
-    0, 0, AFN, NONE, INVERSE_HYPERBOLIC_F32, NONE, NONE, WIDENED_F32,          \
+    0, 0, AFN, NONE, INVERSE_HYPERBOLIC_F32, ARCP, NONE, WIDENED_F32,          \
     RECIPE_INVERSE_HYPERBOLIC_F32, INVERSE_HYPERBOLIC_AFN)
 
 enum loom_amdgpu_math_rule_e {
@@ -343,7 +345,7 @@ static const loom_target_math_policy_rule_t
     SOURCE_F32, RECIPE_INVERSE_HYPERBOLIC_F32, INVERSE_HYPERBOLIC_AFN)         \
   _(ACOSHF, LOOM_SCALAR_TYPE_SET_F32, AFN, INVERSE_HYPERBOLIC_F32, NONE,       \
     SOURCE_F32, RECIPE_INVERSE_HYPERBOLIC_F32, INVERSE_HYPERBOLIC_AFN)         \
-  _(ATANHF, LOOM_SCALAR_TYPE_SET_F32, AFN, INVERSE_HYPERBOLIC_F32, NONE,       \
+  _(ATANHF, LOOM_SCALAR_TYPE_SET_F32, AFN, INVERSE_HYPERBOLIC_F32, ARCP,       \
     SOURCE_F32, RECIPE_INVERSE_HYPERBOLIC_F32, INVERSE_HYPERBOLIC_AFN)
 
 static const loom_target_math_policy_direct_rule_t
@@ -475,6 +477,18 @@ static const loom_target_math_policy_t kAmdgpuMathPolicy = {
     .recipe_shape = LOOM_TARGET_MATH_RECIPE_SHAPE_FLAT,
 };
 
+// A wave64 predicate occupies a pair of scalar registers per lane. Keep
+// the independent memory transfers, and evaluate expensive recipes a few
+// lanes at a time before their masks and temporaries exhaust the registers.
+static const loom_target_math_policy_t kAmdgpuWave64MathPolicy = {
+    .name = IREE_SVL("amdgpu-math"),
+    .direct_rules = kAmdgpuMathDirectRules,
+    .table = &kAmdgpuMathPolicyTable,
+    .recipe_shape = LOOM_TARGET_MATH_RECIPE_SHAPE_FLAT,
+    .captured_source_lanes = LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES,
+    .captured_widened_lanes = LOOM_AMDGPU_MAX_VECTOR_STORAGE_ELEMENTS,
+};
+
 static const loom_target_math_policy_t kAmdgpuNativePackedBf16MathPolicy = {
     .name = IREE_SVL("amdgpu-native-packed-bf16-math"),
     .direct_rules = kAmdgpuMathDirectRules,
@@ -494,7 +508,8 @@ static const loom_target_math_policy_registry_entry_t
           ((descriptor_set_flags &                                              \
             LOOM_AMDGPU_DESCRIPTOR_SET_INFO_FLAG_NATIVE_PACKED_BF16_ARITHMETIC) \
                ? &kAmdgpuNativePackedBf16MathPolicy                             \
-               : &kAmdgpuMathPolicy),                                           \
+           : wavefront_size == 64 ? &kAmdgpuWave64MathPolicy                    \
+                                  : &kAmdgpuMathPolicy),                        \
   },
 #include "loom/target/arch/amdgpu/target_records_tables.inl"
 #undef LOOM_AMDGPU_TARGET_DESCRIPTOR_SET

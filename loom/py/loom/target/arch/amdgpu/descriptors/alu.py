@@ -4272,7 +4272,7 @@ def _v_fmac_f32_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
-def _v_fmaak_f32_overlay() -> AmdgpuDescriptorOverlay:
+def _v_fmaak_f32_overlay(*, allow_sgpr: bool = True) -> AmdgpuDescriptorOverlay:
     return AmdgpuDescriptorOverlay(
         descriptor_key="amdgpu.v_fmaak_f32",
         instruction_name="V_FMAAK_F32",
@@ -4283,7 +4283,9 @@ def _v_fmaak_f32_overlay() -> AmdgpuDescriptorOverlay:
         schedule_class=_SCHEDULE_VALU,
         operands=(
             AmdgpuOperandOverlay("VDST", _vgpr_result()),
-            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("a")),
+            AmdgpuOperandOverlay(
+                "SRC0", _sgpr_vgpr_operand("a") if allow_sgpr else _vgpr_operand("a")
+            ),
             AmdgpuOperandOverlay("VSRC1", _vgpr_operand("b")),
         ),
         asm_forms=_asm(
@@ -4304,7 +4306,7 @@ def _v_fmaak_f32_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
-def _v_fmamk_f32_overlay() -> AmdgpuDescriptorOverlay:
+def _v_fmamk_f32_overlay(*, allow_sgpr: bool = True) -> AmdgpuDescriptorOverlay:
     return AmdgpuDescriptorOverlay(
         descriptor_key="amdgpu.v_fmamk_f32",
         instruction_name="V_FMAMK_F32",
@@ -4315,7 +4317,9 @@ def _v_fmamk_f32_overlay() -> AmdgpuDescriptorOverlay:
         schedule_class=_SCHEDULE_VALU,
         operands=(
             AmdgpuOperandOverlay("VDST", _vgpr_result()),
-            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("a")),
+            AmdgpuOperandOverlay(
+                "SRC0", _sgpr_vgpr_operand("a") if allow_sgpr else _vgpr_operand("a")
+            ),
             AmdgpuOperandOverlay("VSRC1", _vgpr_operand("c")),
         ),
         asm_forms=_asm(
@@ -4337,7 +4341,7 @@ def _v_fmamk_f32_overlay() -> AmdgpuDescriptorOverlay:
 
 def _v_fmamk_f32_product_flushing_overlay() -> AmdgpuDescriptorOverlay:
     return replace(
-        _v_fmamk_f32_overlay(),
+        _v_fmamk_f32_overlay(allow_sgpr=False),
         descriptor_key="amdgpu.v_fmamk_f32.flush_product",
         semantic_tag="float.fmamk.flush_product.f32",
     )

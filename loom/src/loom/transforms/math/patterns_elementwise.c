@@ -1040,12 +1040,15 @@ static iree_status_t loom_math_legalize_evaluate_packets(
   const loom_target_math_policy_t* policy = rewriter->math_policy;
   const loom_target_math_evaluation_t evaluation = context->decision.evaluation;
   const loom_type_t type = context->query.value_type;
+  const bool widened = evaluation.kind == LOOM_TARGET_MATH_EVALUATION_WIDENED;
   const loom_scalar_type_t accumulator =
-      evaluation.kind == LOOM_TARGET_MATH_EVALUATION_WIDENED
-          ? evaluation.accumulator_element_type
-          : context->query.element_type;
-  const uint32_t width =
-      accumulator == LOOM_SCALAR_TYPE_F32   ? policy->f32_recipe_lanes
+      widened ? evaluation.accumulator_element_type
+              : context->query.element_type;
+  const uint32_t capture_limit =
+      widened ? policy->captured_widened_lanes : policy->captured_source_lanes;
+  uint32_t width =
+      capture_limit                         ? evaluation.packet_lane_count
+      : accumulator == LOOM_SCALAR_TYPE_F32 ? policy->f32_recipe_lanes
       : accumulator == LOOM_SCALAR_TYPE_F64 ? policy->f64_recipe_lanes
                                             : 0;
   const bool power_of_two =
@@ -1060,6 +1063,19 @@ static iree_status_t loom_math_legalize_evaluate_packets(
       count > UINT32_MAX) {
     return loom_math_legalize_evaluate(context, op, rewriter, operands, type,
                                        out_value);
+  }
+  // A scalarized target bounds the arithmetic of selected recipes while
+  // their inputs are captured in registers. An oversized flat vector can
+  // stream through its store. Across a reshape, a static store consumes
+  // one slice and one transfer per packet. Preserve loops beyond that budget.
+  if (capture_limit) {
+    const uint32_t limit =
+        loom_type_rank(type) == 1
+            ? capture_limit
+            : width * (LOOM_VECTOR_PACKET_STATIC_OP_LIMIT / 2);
+    if (count > limit) {
+      width = 0;
+    }
   }
   if (loom_type_rank(type) == 1) {
     return loom_math_legalize_evaluate_flat(context, op, rewriter, operands,

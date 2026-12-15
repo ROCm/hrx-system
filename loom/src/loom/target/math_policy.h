@@ -247,7 +247,8 @@ typedef struct loom_target_math_evaluation_conversion_t {
 } loom_target_math_evaluation_conversion_t;
 
 typedef struct loom_target_math_evaluation_t {
-  // Physical accumulator lanes carried by one evaluation packet.
+  // Physical lanes of a grouped product, or the preferred width of an
+  // ordinary recipe when the policy limits captured per-thread inputs.
   uint16_t packet_lane_count;
   // Evaluation mechanism selected for the recipe.
   loom_target_math_evaluation_kind_t kind;
@@ -477,6 +478,11 @@ struct loom_target_math_policy_t {
   uint8_t f32_recipe_lanes;
   // Preferred F64 accumulator width in lanes. Zero keeps all lanes together.
   uint8_t f64_recipe_lanes;
+  // Maximum flat source lanes captured per thread. With a capture limit,
+  // the evaluation descriptor supplies the width. Zero uses the SIMD widths.
+  uint8_t captured_source_lanes;
+  // Flat narrow input lanes captured per thread before widening.
+  uint8_t captured_widened_lanes;
 };
 
 typedef struct loom_target_math_policy_registry_entry_t {

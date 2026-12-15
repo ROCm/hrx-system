@@ -4243,6 +4243,25 @@ def test_fmamk_f32_descriptor_pins_literal_multiply_slot() -> None:
         )
 
 
+def test_cdna_vop2_literals_reserve_the_constant_bus() -> None:
+    for overlays in (
+        _gfx90a_core_overlays(),
+        _gfx940_core_overlays(),
+        _gfx950_core_overlays(),
+        _gfx9_4_generic_core_overlays(),
+    ):
+        for overlay in overlays:
+            if overlay.encoding_name != "VOP2_INST_LITERAL":
+                continue
+            for field in overlay.operands:
+                operand = field.descriptor_operand
+                if operand.role is OperandRole.OPERAND:
+                    assert {alt.reg_class for alt in operand.reg_alts} == {_REG_VGPR}, (
+                        overlay.descriptor_key,
+                        operand.field_name,
+                    )
+
+
 def test_f32_literal_fma_descriptors_follow_target_denormal_semantics() -> None:
     fmaak = "amdgpu.v_fmaak_f32"
     exact_fmamk = "amdgpu.v_fmamk_f32"
@@ -4276,6 +4295,9 @@ def test_f32_literal_fma_descriptors_follow_target_denormal_semantics() -> None:
         assert fmaak in descriptors
         assert exact_fmamk in descriptors
         assert product_flushing_fmamk not in descriptors
+        for key in (fmaak, exact_fmamk):
+            src0 = descriptors[key].operands[1].descriptor_operand
+            assert {alt.reg_class for alt in src0.reg_alts} == {_REG_SGPR, _REG_VGPR}
 
 
 def test_scalar_f16_fma_descriptor_families_are_arch_specific() -> None:

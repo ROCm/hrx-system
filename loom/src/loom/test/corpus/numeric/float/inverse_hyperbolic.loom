@@ -6,13 +6,13 @@ func.def @inverse_f32_inputs(%input: buffer, %expected: buffer) {
   %origin = index.constant 0 : offset
   %inputs = buffer.view %input[%origin] : buffer -> view<32xi32>
   %expectations = buffer.view %expected[%origin] : buffer -> view<3x32xf32>
-  %input_values = vector.constanti [0, -2147483648, 1, 2, 8388607, 8388608, 8388609, 2139095039, 2139095040, -8388608, 2143289344, 2139095041, 1056964607, 1056964608, 1056964609, -1090519040, 1065353215, 1065353216, 1065353217, -1082130433, -1082130432, -1082130431, 1069547519, 1069547520, 1069547521, 1166016511, 1166016512, 1166016513, 1040187392, 1061158912, 1073741824, -1073741824] : vector<32xi32>
+  %input_values = vector.constanti [0, -2147483648, 1, -2147483646, 8388607, 8388608, 8388609, 2139095039, 2139095040, -8388608, 2143289344, 2139095041, 1056964607, 1056964608, 1056964609, -1090519040, 1065353215, 1065353216, 1065353217, -1082130433, -1082130432, -1082130431, 1069547519, 1069547520, 1069547521, 1166016511, 1166016512, 1166016513, 1040187392, 1061158912, 1073741824, -1073741824] : vector<32xi32>
   vector.store %input_values, %inputs[0] : vector<32xi32>, view<32xi32>
-  %asinh_values = vector.constantf [0.0, -0.0, 1.4012984643248171e-45, 2.8025969286496341e-45, 1.1754942106924411e-38, 1.1754943508222875e-38, 1.1754944909521339e-38, 89.415985107421875, inf, -inf, nan, nan, 0.48121181130409241, 0.48121181130409241, 0.48121187090873718, -0.48121181130409241, 0.88137352466583252, 0.88137358427047729, 0.88137364387512207, -0.88137352466583252, -0.88137358427047729, -0.88137364387512207, 1.19476318359375, 1.19476318359375, 1.1947633028030396, 9.0109128952026367, 9.0109128952026367, 9.0109138488769531, 0.12467674911022186, 0.69314718246459961, 1.4436354637145996, -1.4436354637145996] : vector<32xf32>
+  %asinh_values = vector.constantf [0.0, -0.0, 1.4012984643248171e-45, -2.8025969286496341e-45, 1.1754942106924411e-38, 1.1754943508222875e-38, 1.1754944909521339e-38, 89.415985107421875, inf, -inf, nan, nan, 0.48121181130409241, 0.48121181130409241, 0.48121187090873718, -0.48121181130409241, 0.88137352466583252, 0.88137358427047729, 0.88137364387512207, -0.88137352466583252, -0.88137358427047729, -0.88137364387512207, 1.19476318359375, 1.19476318359375, 1.1947633028030396, 9.0109128952026367, 9.0109128952026367, 9.0109138488769531, 0.12467674911022186, 0.69314718246459961, 1.4436354637145996, -1.4436354637145996] : vector<32xf32>
   vector.store %asinh_values, %expectations[0, 0] : vector<32xf32>, view<3x32xf32>
   %acosh_values = vector.constantf [nan, nan, nan, nan, nan, nan, nan, 89.415985107421875, inf, nan, nan, nan, nan, nan, nan, nan, nan, 0.0, 0.00048828125, nan, nan, nan, 0.96242356300354004, 0.96242362260818481, 0.96242374181747437, 9.0109128952026367, 9.0109128952026367, 9.0109138488769531, nan, nan, 1.316957950592041, nan] : vector<32xf32>
   vector.store %acosh_values, %expectations[1, 0] : vector<32xf32>, view<3x32xf32>
-  %atanh_values = vector.constantf [0.0, -0.0, 1.4012984643248171e-45, 2.8025969286496341e-45, 1.1754942106924411e-38, 1.1754943508222875e-38, 1.1754944909521339e-38, nan, nan, nan, nan, nan, 0.54930609464645386, 0.54930615425109863, 0.54930621385574341, -0.54930615425109863, 8.6643400192260742, inf, nan, -8.6643400192260742, -inf, nan, nan, nan, nan, nan, nan, nan, 0.12565721571445465, 0.97295504808425903, nan, nan] : vector<32xf32>
+  %atanh_values = vector.constantf [0.0, -0.0, 1.4012984643248171e-45, -2.8025969286496341e-45, 1.1754942106924411e-38, 1.1754943508222875e-38, 1.1754944909521339e-38, nan, nan, nan, nan, nan, 0.54930609464645386, 0.54930615425109863, 0.54930621385574341, -0.54930615425109863, 8.6643400192260742, inf, nan, -8.6643400192260742, -inf, nan, nan, nan, nan, nan, nan, nan, 0.12565721571445465, 0.97295504808425903, nan, nan] : vector<32xf32>
   vector.store %atanh_values, %expectations[2, 0] : vector<32xf32>, view<3x32xf32>
   func.return
 }
@@ -55,24 +55,25 @@ check.scenario @inverse_f32_boundaries {
     check.generate<@inverse_f32_inputs>(%input, %expected) : (tensor<32xi32>, tensor<3x32xf32>) -> ()
     %vector_results = check.tensor.view %output offset(0) : tensor<6x32xf32> -> tensor<3x32xf32>
     %scalar_results = check.tensor.view %output offset(384) : tensor<6x32xf32> -> tensor<3x32xf32>
-    // Relative error does not distinguish +0 and -0. Check those lanes as bits.
+    // The odd functions round back to the input throughout these first
+    // seven lanes, including both signs of zero and the subnormal range.
     %positive_zero = check.tensor.view %input offset(0) : tensor<32xi32> -> tensor<1xi32>
     %vector_acosh_one = check.tensor.view %output offset(196) : tensor<6x32xf32> -> tensor<1xi32>
     %scalar_acosh_one = check.tensor.view %output offset(580) : tensor<6x32xf32> -> tensor<1xi32>
-    %zero_bits = check.tensor.view %input offset(0) : tensor<32xi32> -> tensor<2xi32>
-    %vector_asinh_zeros = check.tensor.view %output offset(0) : tensor<6x32xf32> -> tensor<2xi32>
-    %vector_atanh_zeros = check.tensor.view %output offset(256) : tensor<6x32xf32> -> tensor<2xi32>
-    %scalar_asinh_zeros = check.tensor.view %output offset(384) : tensor<6x32xf32> -> tensor<2xi32>
-    %scalar_atanh_zeros = check.tensor.view %output offset(640) : tensor<6x32xf32> -> tensor<2xi32>
+    %tiny_bits = check.tensor.view %input offset(0) : tensor<32xi32> -> tensor<7xi32>
+    %vector_asinh_tiny = check.tensor.view %output offset(0) : tensor<6x32xf32> -> tensor<7xi32>
+    %vector_atanh_tiny = check.tensor.view %output offset(256) : tensor<6x32xf32> -> tensor<7xi32>
+    %scalar_asinh_tiny = check.tensor.view %output offset(384) : tensor<6x32xf32> -> tensor<7xi32>
+    %scalar_atanh_tiny = check.tensor.view %output offset(640) : tensor<6x32xf32> -> tensor<7xi32>
     check.compare<@inverse_f32_observations>(%input, %output) : (tensor<32xi32>, tensor<6x32xf32>) -> () {
       check.expect.approximate actual(%vector_results) expected(%expected) atol(1.4012984643248171e-45) rtol(9.9999999999999995e-07) nan(same) : tensor<3x32xf32>, tensor<3x32xf32>
       check.expect.approximate actual(%scalar_results) expected(%expected) atol(1.4012984643248171e-45) rtol(9.9999999999999995e-07) nan(same) : tensor<3x32xf32>, tensor<3x32xf32>
       check.expect.bitwise actual(%vector_acosh_one) expected(%positive_zero) : tensor<1xi32>
       check.expect.bitwise actual(%scalar_acosh_one) expected(%positive_zero) : tensor<1xi32>
-      check.expect.bitwise actual(%vector_asinh_zeros) expected(%zero_bits) : tensor<2xi32>
-      check.expect.bitwise actual(%vector_atanh_zeros) expected(%zero_bits) : tensor<2xi32>
-      check.expect.bitwise actual(%scalar_asinh_zeros) expected(%zero_bits) : tensor<2xi32>
-      check.expect.bitwise actual(%scalar_atanh_zeros) expected(%zero_bits) : tensor<2xi32>
+      check.expect.bitwise actual(%vector_asinh_tiny) expected(%tiny_bits) : tensor<7xi32>
+      check.expect.bitwise actual(%vector_atanh_tiny) expected(%tiny_bits) : tensor<7xi32>
+      check.expect.bitwise actual(%scalar_asinh_tiny) expected(%tiny_bits) : tensor<7xi32>
+      check.expect.bitwise actual(%scalar_atanh_tiny) expected(%tiny_bits) : tensor<7xi32>
     }
   }
   check.return
@@ -128,6 +129,27 @@ check.scenario @inverse_f32_shaped_packets {
     %state = check.generate.iota offset(-1.75) step(0.25) : tensor<3x5xf32>
     check.compare<@inverse_shaped_values>(%state) : (tensor<3x5xf32>) -> () {
       check.expect.approximate actual(%state) expected(%state) atol(0.0) rtol(9.9999999999999995e-07) nan(same) : tensor<3x5xf32>, tensor<3x5xf32>
+    }
+  }
+  check.return
+}
+
+// A large in-place capture crosses both the domain and the approximation
+// boundary. Its final lane must survive partitioning of the arithmetic.
+func.def @acosh_shaped_capture(%state: buffer) {
+  %origin = index.constant 0 : offset
+  %grid = buffer.view %state[%origin] : buffer -> view<5x13xf32>
+  %values = vector.load %grid[0, 0] : view<5x13xf32> -> vector<5x13xf32>
+  %result = vector.acoshf<afn> %values : vector<5x13xf32>
+  vector.store %result, %grid[0, 0] : vector<5x13xf32>, view<5x13xf32>
+  func.return
+}
+
+check.scenario @acosh_f32_shaped_capture {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %state = check.generate.iota offset(0.984375) step(0.015625) : tensor<5x13xf32>
+    check.compare<@acosh_shaped_capture>(%state) : (tensor<5x13xf32>) -> () {
+      check.expect.approximate actual(%state) expected(%state) atol(0.0) rtol(9.9999999999999995e-07) nan(same) : tensor<5x13xf32>, tensor<5x13xf32>
     }
   }
   check.return
