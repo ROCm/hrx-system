@@ -1110,14 +1110,17 @@ iree_status_t loom_serve_text_chat_prepare_input(
 
 // Function records have the same decoded name/argument semantics in client
 // history and generated output. The scratch owner retains both through the
-// synchronous source formatter call.
+// synchronous source formatter call. Client history may also give the
+// arguments as a JSON object, which reaches source as its original text.
 static iree_status_t loom_serve_text_chat_function_decode(
     iree_string_view_t value, loom_serve_text_chat_field_flags_t flags,
-    iree_string_builder_t* scratch, iree_string_view_t* out_name,
-    iree_string_view_t* out_arguments) {
+    bool allow_object_arguments, iree_string_builder_t* scratch,
+    iree_string_view_t* out_name, iree_string_view_t* out_arguments) {
   loom_serve_text_chat_field_t fields[] = {
       {"name", LOOM_SERVE_TEXT_CHAT_STRING},
-      {"arguments", LOOM_SERVE_TEXT_CHAT_STRING}};
+      {"arguments",
+       LOOM_SERVE_TEXT_CHAT_STRING |
+           (allow_object_arguments ? LOOM_SERVE_TEXT_CHAT_OBJECT : 0)}};
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_fields_read(
       value, IREE_ARRAYSIZE(fields), fields, flags));
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[0]));
@@ -1126,8 +1129,13 @@ static iree_status_t loom_serve_text_chat_function_decode(
   IREE_RETURN_IF_ERROR(
       loom_serve_text_chat_append_decoded(scratch, fields[0].value));
   const iree_host_size_t name_length = iree_string_builder_size(scratch);
-  IREE_RETURN_IF_ERROR(
-      loom_serve_text_chat_append_decoded(scratch, fields[1].value));
+  if (fields[1].type == IREE_JSON_VALUE_TYPE_OBJECT) {
+    IREE_RETURN_IF_ERROR(
+        iree_string_builder_append_string(scratch, fields[1].value));
+  } else {
+    IREE_RETURN_IF_ERROR(
+        loom_serve_text_chat_append_decoded(scratch, fields[1].value));
+  }
   const iree_string_view_t decoded = iree_string_builder_view(scratch);
   *out_name = iree_string_view_substr(decoded, 0, name_length);
   *out_arguments =
@@ -1195,11 +1203,93 @@ typedef struct loom_serve_text_chat_history_t {
   iree_string_builder_t reasoning;
   // Canonical tool calls for one message.
   iree_string_builder_t calls;
+  // Decoded id and function name of every earlier assistant tool call, as
+  // records of two sizes followed by the id and name bytes.
+  iree_string_builder_t call_names;
+  // Decoded tool_call_id for one message.
+  iree_string_builder_t call_id;
+  // One tool message with its resolved function name added.
+  iree_string_builder_t named_message;
   // Source-owned rendering state, with no native interpretation.
   int64_t state;
   // Optional read-only source context owned from chat_begin through chat_end.
   iree_vm_buffer_t* context;
 } loom_serve_text_chat_history_t;
+
+static iree_status_t loom_serve_text_chat_call_name_record(
+    loom_serve_text_chat_history_t* history, iree_string_view_t raw_id,
+    iree_string_view_t name) {
+  iree_string_builder_reset(&history->call_id);
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_chat_append_decoded(&history->call_id, raw_id));
+  const iree_string_view_t id = iree_string_builder_view(&history->call_id);
+  const iree_host_size_t sizes[2] = {id.size, name.size};
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_string(
+      &history->call_names,
+      iree_make_string_view((const char*)sizes, sizeof(sizes))));
+  IREE_RETURN_IF_ERROR(
+      iree_string_builder_append_string(&history->call_names, id));
+  return iree_string_builder_append_string(&history->call_names, name);
+}
+
+// Finds the function name of the latest earlier call with this id.
+static bool loom_serve_text_chat_call_name_find(
+    const loom_serve_text_chat_history_t* history, iree_string_view_t id,
+    iree_string_view_t* out_name) {
+  const iree_string_view_t records =
+      iree_string_builder_view(&history->call_names);
+  bool found = false;
+  iree_host_size_t offset = 0;
+  while (offset < records.size) {
+    iree_host_size_t sizes[2];
+    memcpy(sizes, records.data + offset, sizeof(sizes));
+    offset += sizeof(sizes);
+    if (iree_string_view_equal(
+            id, iree_make_string_view(records.data + offset, sizes[0]))) {
+      *out_name =
+          iree_make_string_view(records.data + offset + sizes[0], sizes[1]);
+      found = true;
+    }
+    offset += sizes[0] + sizes[1];
+  }
+  return found;
+}
+
+// A tool message that has only tool_call_id reaches source as if the client
+// had also sent the function name of the call it answers. A message that has
+// a name key, even a null one, and a call id that is unknown pass unchanged.
+static iree_status_t loom_serve_text_chat_tool_message(
+    loom_serve_text_chat_history_t* history, iree_string_view_t message,
+    iree_string_view_t raw_id, iree_string_view_t* out_message) {
+  loom_serve_text_chat_field_t name[] = {
+      {"name", LOOM_SERVE_TEXT_CHAT_STRING | LOOM_SERVE_TEXT_CHAT_NULL}};
+  IREE_RETURN_IF_ERROR(loom_serve_text_chat_fields_read(
+      message, IREE_ARRAYSIZE(name), name,
+      LOOM_SERVE_TEXT_CHAT_FIELDS_IGNORE_UNKNOWN));
+  if (name[0].value.data) {
+    return iree_ok_status();
+  }
+  iree_string_builder_reset(&history->call_id);
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_chat_append_decoded(&history->call_id, raw_id));
+  iree_string_view_t function_name;
+  if (!loom_serve_text_chat_call_name_find(
+          history, iree_string_builder_view(&history->call_id),
+          &function_name)) {
+    return iree_ok_status();
+  }
+  iree_string_builder_reset(&history->named_message);
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
+      &history->named_message, "{\"name\":"));
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_chat_quote(&history->named_message, function_name));
+  IREE_RETURN_IF_ERROR(
+      iree_string_builder_append_cstring(&history->named_message, ","));
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_string(
+      &history->named_message, iree_string_view_remove_prefix(message, 1)));
+  *out_message = iree_string_builder_view(&history->named_message);
+  return iree_ok_status();
+}
 
 static iree_status_t loom_serve_text_chat_history_tool(
     void* user_data, iree_host_size_t index, iree_json_value_type_t type,
@@ -1214,22 +1304,29 @@ static iree_status_t loom_serve_text_chat_history_tool(
   }
   loom_serve_text_chat_field_t fields[] = {
       {"id", LOOM_SERVE_TEXT_CHAT_STRING | LOOM_SERVE_TEXT_CHAT_NULL},
-      {"type", LOOM_SERVE_TEXT_CHAT_STRING},
+      {"type", LOOM_SERVE_TEXT_CHAT_STRING | LOOM_SERVE_TEXT_CHAT_NULL},
       {"function", LOOM_SERVE_TEXT_CHAT_OBJECT}};
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
       value, IREE_ARRAYSIZE(fields), fields));
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[2]));
-  if (!iree_string_view_equal(fields[1].value, IREE_SV("function"))) {
+  // A missing or null type defaults to function, the only defined type.
+  if (fields[1].value.data &&
+      !iree_string_view_equal(fields[1].value, IREE_SV("function"))) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "assistant tool_calls must be functions");
   }
   iree_string_view_t name, arguments;
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_function_decode(
       fields[2].value, LOOM_SERVE_TEXT_CHAT_FIELDS_IGNORE_UNKNOWN,
-      &history->arguments, &name, &arguments));
-  return loom_serve_text_chat_function_render(history->chat->policy, name,
-                                              arguments, index, &history->calls,
-                                              history->chat->host_allocator);
+      /*allow_object_arguments=*/true, &history->arguments, &name, &arguments));
+  IREE_RETURN_IF_ERROR(loom_serve_text_chat_function_render(
+      history->chat->policy, name, arguments, index, &history->calls,
+      history->chat->host_allocator));
+  if (fields[0].value.data) {
+    IREE_RETURN_IF_ERROR(
+        loom_serve_text_chat_call_name_record(history, fields[0].value, name));
+  }
+  return iree_ok_status();
 }
 
 static iree_status_t loom_serve_text_chat_history_message(
@@ -1264,8 +1361,14 @@ static iree_status_t loom_serve_text_chat_history_message(
     IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
         fields[3].value, loom_serve_text_chat_history_tool, history));
   }
+  iree_string_view_t message = value;
+  if (fields[4].value.data &&
+      iree_string_view_equal(fields[0].value, IREE_SV("tool"))) {
+    IREE_RETURN_IF_ERROR(loom_serve_text_chat_tool_message(
+        history, value, fields[4].value, &message));
+  }
   const iree_string_view_t inputs[] = {
-      value,
+      message,
       fields[0].value,
       iree_string_builder_view(&history->scratch),
       iree_string_builder_view(&history->content_records),
@@ -1477,6 +1580,9 @@ iree_status_t loom_serve_text_chat_initialize(
   iree_string_builder_initialize(host_allocator, &history.arguments);
   iree_string_builder_initialize(host_allocator, &history.reasoning);
   iree_string_builder_initialize(host_allocator, &history.calls);
+  iree_string_builder_initialize(host_allocator, &history.call_names);
+  iree_string_builder_initialize(host_allocator, &history.call_id);
+  iree_string_builder_initialize(host_allocator, &history.named_message);
   IREE_TRACE_ZONE_BEGIN_NAMED(z_render, "loom_serve_text_chat_request_render");
   iree_status_t status = loom_serve_text_chat_request_render(json, &history);
   iree_vm_buffer_release(history.context);
@@ -1487,6 +1593,9 @@ iree_status_t loom_serve_text_chat_initialize(
     status = loom_serve_text_chat_resolve_options(out_chat, body, request_id);
     IREE_TRACE_ZONE_END(z_options);
   }
+  iree_string_builder_deinitialize(&history.named_message);
+  iree_string_builder_deinitialize(&history.call_id);
+  iree_string_builder_deinitialize(&history.call_names);
   iree_string_builder_deinitialize(&history.calls);
   iree_string_builder_deinitialize(&history.reasoning);
   iree_string_builder_deinitialize(&history.arguments);
@@ -1782,7 +1891,8 @@ static iree_status_t loom_serve_text_chat_completion_tool(
   iree_string_view_t name, arguments;
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_chat_function_decode(
-        call[1].value, 0, &tools->scratch->arguments, &name, &arguments);
+        call[1].value, 0, /*allow_object_arguments=*/false,
+        &tools->scratch->arguments, &name, &arguments);
   }
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_tool_calls_append(tools->calls, tools->request_id,

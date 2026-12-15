@@ -222,6 +222,165 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(result["usage"]["prompt_tokens"], trimmed_count)
         self.assertEqual(result["usage"]["completion_tokens"], 1)
 
+    def check_tool_history(self, address, declaration, package):
+        # Agent clients return a call in their own shape, and a tool result
+        # often carries only the id of the call it answers.
+        control_path = package / "control.loom"
+        source = control_path.read_text()
+        plain = (
+            "  %plain = scalar.cmpi eq, %fields, %c0_i64 : i64\n"
+            "  func.call @check(%plain) : (i1)\n"
+        )
+        roles = "  %supported = scalar.ori %ordinary, %assistant : i1\n"
+        self.assertEqual(source.count(plain), 1)
+        self.assertEqual(source.count(roles), 1)
+        source = source.replace(
+            plain,
+            """  %tool_role = buffer.constant utf8("tool") : buffer
+  %tool = func.call @equal(%role, %tool_role) : (buffer, buffer) -> (i1)
+  %function = buffer.constant utf8("inspect") : buffer
+  %named = func.call @names(%raw, %function) : (buffer, buffer) -> (i1)
+  %true = scalar.constant true : i1
+  %answered = scf.select %tool, %named, %true : i1
+  %answered32 = scalar.extui %answered : i1 to i32
+  %unnamed = buffer.constant utf8("tool message does not name its function") : buffer
+  func.call @require(%answered32, %unnamed) : (i32, buffer)
+""",
+        ).replace(
+            roles,
+            "  %conversational = scalar.ori %ordinary, %assistant : i1\n"
+            "  %supported = scalar.ori %conversational, %tool : i1\n",
+        )
+        source += """
+func.def @decoded(%json: buffer, %begin: i64, %length: i64, %storage: buffer) -> (buffer) {
+  %origin = index.constant 0 : offset
+  %zero = scalar.constant 0 : i64
+  %used = func.call @unescape(%json, %begin, %length, %storage, %zero) : (buffer, i64, i64, buffer, i64) -> (i64)
+  %bounded = scalar.assume %used [range(%used, 0, 9223372036854775807)] : i64
+  %size = index.cast %bounded : i64 to offset
+  %value = buffer.alloca<private> align(1) %size : buffer
+  buffer.copy %storage[%origin], %value[%origin], %size
+  func.return %value : buffer
+}
+
+func.def @names(%raw: buffer, %expected: buffer) -> (i1) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %false = scalar.constant false : i1
+  %name = buffer.constant utf8("name") : buffer
+  %fields, %type, %count = func.call @members(%raw) : (buffer) -> (buffer, i32, i64)
+  %bounded = scalar.assume %count [range(%count, 0, 2147483647)] : i64
+  %extent = index.cast %bounded : i64 to index
+  %records = buffer.view %fields[%origin] : buffer -> view<[%extent]x5xi64>
+  %capacity = buffer.length %raw
+  %storage = buffer.alloca<private> align(1) %capacity : buffer
+  %found = scf.for %i = [%c0 to %extent step %c1](%matched = %false : i1) -> (i1) {
+    %key_begin = view.load %records[%i, 0] : view<[%extent]x5xi64> -> i64
+    %key_length = view.load %records[%i, 1] : view<[%extent]x5xi64> -> i64
+    %value_begin = view.load %records[%i, 2] : view<[%extent]x5xi64> -> i64
+    %value_length = view.load %records[%i, 3] : view<[%extent]x5xi64> -> i64
+    %key = func.call @decoded(%raw, %key_begin, %key_length, %storage) : (buffer, i64, i64, buffer) -> (buffer)
+    %value = func.call @decoded(%raw, %value_begin, %value_length, %storage) : (buffer, i64, i64, buffer) -> (buffer)
+    %is_name = func.call @equal(%key, %name) : (buffer, buffer) -> (i1)
+    %is_expected = func.call @equal(%value, %expected) : (buffer, buffer) -> (i1)
+    %both = scalar.andi %is_name, %is_expected : i1
+    %next = scalar.ori %matched, %both : i1
+    scf.yield %next : i1
+  }
+  func.return %found : i1
+}
+"""
+        control_path.write_text(source)
+        control(
+            address,
+            "POST",
+            "/v1/models/register",
+            202,
+            body=json.dumps(
+                {**declaration, "name": "history", "base_directory": str(package)}
+            ),
+        )
+        first = self.request(address, self.body(model="history", max_tokens=16))
+        self.assertEqual(first["choices"][0]["finish_reason"], "tool_calls")
+        assistant = first["choices"][0]["message"]
+        (call,) = assistant["tool_calls"]
+        self.assertEqual(call["type"], "function")
+        function = call["function"]
+        untyped = {key: value for key, value in call.items() if key != "type"}
+
+        def history(call, **fields):
+            tool = {"role": "tool", "tool_call_id": call["id"], "content": "ab"}
+            return self.body(
+                model="history",
+                max_tokens=16,
+                messages=[
+                    {"role": "user", "content": "abxa"},
+                    {**assistant, "tool_calls": [call]},
+                    {**tool, **fields},
+                    {"role": "user", "content": "b"},
+                ],
+            )
+
+        accepted = {
+            "string arguments, typed call, named result": history(call, name="inspect"),
+            "object arguments": history(
+                {
+                    **call,
+                    "function": {
+                        **function,
+                        "arguments": json.loads(function["arguments"]),
+                    },
+                },
+                name="inspect",
+            ),
+            "missing type": history(untyped, name="inspect"),
+            "null type": history({**untyped, "type": None}, name="inspect"),
+            "result without name": history(call),
+        }
+        prompts = set()
+        for label, body in accepted.items():
+            for streaming in (False, True):
+                with self.subTest(history=label, streaming=streaming):
+                    if streaming:
+                        body = {
+                            **body,
+                            "stream": True,
+                            "stream_options": {"include_usage": True},
+                        }
+                    result = self.request(address, body)
+                    if streaming:
+                        usage = result[-1]["usage"]
+                        finish = result[-2]["choices"][0]["finish_reason"]
+                    else:
+                        usage = result["usage"]
+                        finish = result["choices"][0]["finish_reason"]
+                    self.assertEqual(finish, "tool_calls")
+                    prompts.add(usage["prompt_tokens"])
+        self.assertEqual(len(prompts), 1, prompts)
+
+        rejected = {
+            "number arguments": (
+                history(
+                    {**call, "function": {**function, "arguments": 7}},
+                    name="inspect",
+                ),
+                "chat field 'arguments' expects JSON type",
+            ),
+            "custom type": (
+                history({**call, "type": "custom"}, name="inspect"),
+                "assistant tool_calls must be functions",
+            ),
+            "result for an unknown call": (
+                history(call, tool_call_id="call_unknown"),
+                "tool message does not name its function",
+            ),
+        }
+        for label, (body, message) in rejected.items():
+            with self.subTest(history=label):
+                error = self.request(address, body, expected=400)["error"]
+                self.assertIn(message, error["message"])
+
     def test_output_forms_share_execution_history_and_failure_semantics(self):
         # HTTP response semantics are independent of worker count. This suite
         # owns concurrent response forms, while pressure coverage owns the
@@ -721,6 +880,9 @@ class ClientTest(unittest.TestCase):
                                 self.assertEqual(usage["completion_tokens"], outputs)
                                 self.assertEqual(usage["total_tokens"], 5 + outputs)
                                 self.check_timings(timings, usage)
+                    history = directory / "history"
+                    shutil.copytree(broken, history)
+                    self.check_tool_history(address, declaration, history)
                     result = self.request(address, self.body())
                     self.check_completion(result, "bx", "length", 4, 2)
                 self.assertEqual(process.returncode, 0, log.read_text())

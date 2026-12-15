@@ -464,6 +464,115 @@ func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64, b
                 self.assertIn('read: {"q":"styles.css"}', value["prompt"])
                 self.assertIn("missing required property path", value["prompt"])
 
+    def test_history_arguments_accept_a_json_object(self):
+        arguments = {"path": "a b", "nested": {"keep": [1, 2]}}
+        text = json.dumps(arguments)
+
+        def history(value):
+            call = {"id": "call_1_0", **self.call(arguments=value)}
+            return [
+                {"role": "assistant", "content": None, "tool_calls": [call]},
+                {"role": "user", "content": "hello"},
+            ]
+
+        as_string = self.execute("[]", messages=history(text))
+        as_object = self.execute("[]", messages=history(arguments))
+        self.assertEqual(as_string.returncode, 0, as_string.stderr)
+        self.assertEqual(as_object.returncode, 0, as_object.stderr)
+        prompt = json.loads(as_object.stdout)["prompt"]
+        self.assertIn("read: " + text + "\n", prompt)
+        self.assertEqual(prompt, json.loads(as_string.stdout)["prompt"])
+        for value in (7, [], None, True):
+            with self.subTest(value=value):
+                result = self.execute("[]", messages=history(value))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("chat field 'arguments' expects", result.stderr)
+
+    def test_history_call_type_defaults_to_function(self):
+        def history(**fields):
+            call = {"id": "call_1_0", "function": self.call()["function"], **fields}
+            return [
+                {"role": "assistant", "content": None, "tool_calls": [call]},
+                {"role": "user", "content": "hello"},
+            ]
+
+        for fields in ({}, {"type": None}, {"type": "function"}):
+            with self.subTest(fields=fields):
+                result = self.execute("[]", messages=history(**fields))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('read: {"path":"a"}', json.loads(result.stdout)["prompt"])
+        for fields in ({"type": "custom"}, {"type": ""}, {"type": 7}):
+            with self.subTest(fields=fields):
+                result = self.execute("[]", messages=history(**fields))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("INVALID_ARGUMENT", result.stderr)
+
+    def test_tool_message_reaches_source_with_the_name_of_its_call(self):
+        source = CONTROL.read_text(encoding="utf-8")
+        needle = "%text = func.call @join(%prefix, %content)"
+        self.assertIn(needle, source)
+        # This copy renders the raw message JSON instead of its content.
+        control_source = source.replace(
+            needle, "%text = func.call @join(%prefix, %raw)"
+        )
+
+        def call(call_id, name):
+            return {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": "{}"},
+            }
+
+        def render(*tool_messages, calls=()):
+            messages = [
+                {"role": "assistant", "content": None, "tool_calls": list(calls)},
+                *tool_messages,
+                {"role": "user", "content": "hello"},
+            ]
+            result = self.execute(
+                "[]", messages=messages, control_source=control_source
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)["prompt"]
+
+        def tool(call_id, **fields):
+            return {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": "ok",
+                **fields,
+            }
+
+        def named(message, name):
+            return '{"name":' + json.dumps(name) + "," + json.dumps(message)[1:]
+
+        message = tool("call_2")
+        prompt = render(
+            tool("call_1"),
+            message,
+            calls=[call("call_1", "read"), call("call_2", 'li"st')],
+        )
+        self.assertIn(named(tool("call_1"), "read"), prompt)
+        self.assertIn(named(message, 'li"st'), prompt)
+        # The latest earlier call with an id supplies the name.
+        repeated = [call("call_1", "read"), call("call_1", "list")]
+        self.assertIn(
+            named(tool("call_1"), "list"), render(tool("call_1"), calls=repeated)
+        )
+        # A client name, a null name, an unknown id and a missing id stay as sent.
+        for message in (
+            tool("call_1", name="other"),
+            tool("call_1", name=None),
+            tool("call_9"),
+            {"role": "tool", "content": "ok"},
+        ):
+            with self.subTest(message=message):
+                prompt = render(message, calls=[call("call_1", "read")])
+                self.assertIn(json.dumps(message), prompt)
+                self.assertNotIn('{"name":"read"', prompt)
+
     def test_history_and_generated_calls_share_decoded_function_fields(self):
         call = {"id": "call_1_0", **self.call(arguments="{}")}
         call["function"]["name"] = "r\\u0065ad"
