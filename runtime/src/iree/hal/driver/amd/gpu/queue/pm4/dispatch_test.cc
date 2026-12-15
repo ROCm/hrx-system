@@ -79,10 +79,7 @@ TEST_F(DispatchTest, UnprovisionedRuntimeServicesFailBeforeCapture) {
 }
 
 TEST_F(DispatchTest, PacketGeometryIncludesExactItemsAndRejectsOverflow) {
-  const iree_hal_amd_gpu_pm4_dispatch_packet_info_t packet_info = {
-      .kernel_object = UINT64_C(0x123456780040),
-  };
-  function_.packet = &packet_info;
+  function_.packet_kernel_object = UINT64_C(0x123456780040);
   function_.launch.requirements =
       IREE_HAL_AMD_GPU_PM4_LAUNCH_REQUIREMENT_DISPATCH_POINTER;
   metadata_.group_segment_fixed_size = 128;
@@ -126,10 +123,9 @@ TEST_F(DispatchTest, PacketGeometryIncludesExactItemsAndRejectsOverflow) {
 }
 
 TEST_F(DispatchTest, InvocationStoragePreservesArgumentAlignmentAndOwnership) {
-  const iree_hal_amd_gpu_pm4_dispatch_packet_info_t packet_info = {};
   layout_.byte_length = 257;
   for (bool packet : {false, true}) {
-    function_.packet = packet ? &packet_info : nullptr;
+    function_.packet_kernel_object = packet ? 1024 : 0;
     for (uint32_t alignment : {8u, 64u, 256u}) {
       layout_.alignment = alignment;
       for (auto parameters : std::array<iree_hal_dispatch_flags_t, 2>{
@@ -149,9 +145,10 @@ TEST_F(DispatchTest, InvocationStoragePreservesArgumentAlignmentAndOwnership) {
           EXPECT_EQ(storage.alignment, prepare
                                            ? std::max(argument_alignment, 8u)
                                            : argument_alignment);
-          EXPECT_EQ(storage.prepare_offset, prepare && !external ? 264u : 0u);
+          EXPECT_EQ(storage.prepare_offset,
+                    prepare ? (external ? 0u : 264u) : UINT32_MAX);
           EXPECT_EQ(storage.length,
-                    prepare ? storage.prepare_offset + 16 : kernarg_length);
+                    prepare ? storage.prepare_offset + 48 : kernarg_length);
         }
       }
     }
@@ -159,10 +156,7 @@ TEST_F(DispatchTest, InvocationStoragePreservesArgumentAlignmentAndOwnership) {
 }
 
 TEST_F(DispatchTest, PreparationArgumentsExcludeShaderPackets) {
-  const iree_hal_amd_gpu_pm4_dispatch_packet_info_t packet_info = {
-      .kernel_object = UINT64_C(0x123456780040),
-  };
-  function_.packet = &packet_info;
+  function_.packet_kernel_object = UINT64_C(0x123456780040);
   layout_.byte_length = layout_.native_byte_length = 17;
   std::array<uint8_t, 17> constants;
   constants.fill(0x42);
@@ -180,16 +174,28 @@ TEST_F(DispatchTest, PreparationArgumentsExcludeShaderPackets) {
         iree_hal_amd_gpu_pm4_dispatch_storage(&function_, flags);
     alignas(64) std::array<uint8_t, 192> bytes;
     bytes.fill(0xCD);
-    iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
-        &function_, &dispatch_,
+    iree_hal_amd_gpu_dispatch_emplace_arguments(
+        &function_.base, &dispatch_.geometry,
         iree_make_const_byte_span(constants.data(), constants.size()), nullptr,
-        flags, &storage, bytes.data());
+        flags, bytes.data());
+    ASSERT_NE(storage.prepare_offset, UINT32_MAX);
+    const uint64_t base = 0x60000;
+    const uint64_t writer = base + storage.prepare_offset;
+    auto* inputs = reinterpret_cast<iree_hal_amd_gpu_pm4_grid_arguments_t*>(
+        bytes.data() + storage.prepare_offset);
+    iree_hal_amd_gpu_pm4_grid_emplace(writer, 0x40000, external ? 0 : base,
+                                      0x80000, {}, inputs);
     if (!external) {
       EXPECT_EQ(memcmp(bytes.data(), constants.data(), constants.size()), 0);
     }
-    for (size_t i = external ? 0 : constants.size(); i < storage.length; ++i) {
-      EXPECT_EQ(bytes[i], 0u) << i;
-    }
+    EXPECT_EQ(inputs->rows, writer + sizeof(*inputs));
+    EXPECT_EQ(inputs->arguments, external ? 0 : base);
+    EXPECT_EQ(inputs->packets, 0x80000u);
+    const auto* row =
+        reinterpret_cast<const iree_hal_amd_gpu_pm4_grid_row_t*>(inputs + 1);
+    EXPECT_EQ(row->counts, 0x40000u);
+    EXPECT_EQ(row->packet_offset, 0u);
+    EXPECT_FALSE(iree_hal_amd_gpu_kernarg_grid_present(row->grid));
     for (size_t i = storage.length; i < bytes.size(); ++i) {
       EXPECT_EQ(bytes[i], 0xCD) << i;
     }
@@ -197,7 +203,7 @@ TEST_F(DispatchTest, PreparationArgumentsExcludeShaderPackets) {
     std::memset(&packet, 0xCD, sizeof(packet));
     iree_hal_amd_gpu_pm4_dispatch_emplace_packet(&function_, &dispatch_, flags,
                                                  &packet);
-    EXPECT_EQ(packet.kernel_object, packet_info.kernel_object);
+    EXPECT_EQ(packet.kernel_object, function_.packet_kernel_object);
     EXPECT_EQ(packet.kernarg_address, 0u);
     EXPECT_EQ(packet.completion_signal, 0u);
   }
@@ -209,51 +215,59 @@ TEST_F(DispatchTest, PreparationProgramEmitsCompleteOrderedLaunch) {
                      {11, 7, 0},
                      {12, 0, 1},
                      {12, 5, 0}}) {
-    iree_hal_amd_gpu_pm4_dispatch_program_t program;
+    iree_const_byte_span_t code;
+    iree_hal_amd_gpu_image_kernel_t kernel;
     IREE_ASSERT_OK(
-        iree_hal_amd_gpu_pm4_dispatch_program_query(gfxip, &program));
-    EXPECT_GT(program.code.data_length, 0u);
-    EXPECT_LE(program.code.data_length + 192,
-              IREE_HAL_AMD_GPU_PM4_DISPATCH_PROGRAM_LENGTH);
+        iree_hal_amd_gpu_pm4_grid_program_query(gfxip, &code, &kernel));
+    EXPECT_GT(code.data_length, 0u);
     iree_hal_amd_gpu_pm4_launch_t launch;
     IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
-        gfxip, 0, &program.kernel, UINT64_C(0x123456780000), &launch));
+        gfxip, 0, &kernel, UINT64_C(0x123456780000), &launch));
     EXPECT_EQ(launch.requirements, 0u);
     EXPECT_EQ(launch.user_data_count, 2u);
     EXPECT_EQ(launch.user_data.kernarg_pointer, 0u);
-    std::array<uint32_t, IREE_HAL_AMD_GPU_PM4_DISPATCH_PREPARE_LAUNCH_WORDS +
-                             IREE_HAL_AMD_GPU_PM4_DISPATCH_PREPARE_JOIN_WORDS +
-                             2>
-        words;
+    std::array<uint32_t, IREE_HAL_AMD_GPU_PM4_DISPATCH_PREPARE_WORDS + 2> words;
     words.fill(0xCAFEBABE);
     auto* end = iree_hal_amd_gpu_pm4_dispatch_emit_prepare(
-        words.data() + 1, &launch, UINT64_C(0x56789ABCDEF0), nullptr, 0,
-        0x103E0);
-    const uint32_t resource1 = gfxip.major == 11  ? 0xE0AF0000
-                               : gfxip.minor == 0 ? 0xE00F0000
-                                                  : 0xC00F0000;
+        words.data() + 1, &launch, UINT64_C(0x56789ABCDEF0), 0x103E0);
+    const uint32_t resource1 = kernel.compute_pgm_rsrc1;
     const uint32_t resource3_register =
         gfxip.major == 12 && gfxip.minor == 5 ? 0x223 : 0x228;
     const std::vector<uint32_t> expected = {
-        0xC0027602, 0x20C,      0x34567800, 0x12,       0xC0027602,
-        0x212,      resource1,  4,          0xC0017602, resource3_register,
-        0,          0xC0017602, 0x215,      0,          0xC0067602,
-        0x204,      0,          0,          0,          1,
-        1,          1,          0xC0027602, 0x240,      0x9ABCDEF0,
-        0x5678,     0xC0031502, 1,          1,          1,
-        0x8005,     0xC0004600, 0x80000407, 0xC0065800, 0,
-        UINT32_MAX, 0xFF,       0,          0,          0xA,
+        0xC0027602, 0x20C,
+        0x34567800, 0x12,
+        0xC0027602, 0x212,
+        resource1,  kernel.compute_pgm_rsrc2,
+        0xC0017602, resource3_register,
+        0,          0xC0017602,
+        0x215,      0,
+        0xC0067602, 0x204,
+        0,          0,
+        0,          3,
+        1,          1,
+        0xC0027602, 0x240,
+        0x9ABCDEF0, 0x5678,
+        0xC0031502, 1,
+        1,          1,
+        0x8005,     0xC0004600,
+        0x80000407, 0xC0065800,
+        0,          UINT32_MAX,
+        0xFF,       0,
+        0,          0xA,
         0x103E0};
     EXPECT_EQ(end - words.data() - 1,
-              iree_hal_amd_gpu_pm4_dispatch_prepare_word_count(true, false));
+              IREE_HAL_AMD_GPU_PM4_DISPATCH_PREPARE_WORDS);
     EXPECT_EQ(std::vector<uint32_t>(words.data() + 1, end), expected);
+    EXPECT_EQ(words[1 + IREE_HAL_AMD_GPU_PM4_GRID_ARGUMENT_WORD], 0x9ABCDEF0u);
+    EXPECT_EQ(words[1 + IREE_HAL_AMD_GPU_PM4_GRID_COUNT_WORD], 1u);
     EXPECT_EQ(words.front(), 0xCAFEBABEu);
     EXPECT_EQ(words.back(), 0xCAFEBABEu);
   }
-  iree_hal_amd_gpu_pm4_dispatch_program_t program;
+  iree_const_byte_span_t code;
+  iree_hal_amd_gpu_image_kernel_t kernel;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_UNIMPLEMENTED,
-      iree_hal_amd_gpu_pm4_dispatch_program_query({9, 4, 2}, &program));
+      iree_hal_amd_gpu_pm4_grid_program_query({9, 4, 2}, &code, &kernel));
 }
 
 TEST_F(DispatchTest, IndirectGeometryIgnoresHostCountsAndRejectsExactItems) {
@@ -292,19 +306,23 @@ TEST_F(DispatchTest, IndirectCountsDescribeOnlyNativeDestinationFields) {
   function_.base.kernarg = layout;
   const auto flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
   const auto storage = iree_hal_amd_gpu_pm4_dispatch_storage(&function_, flags);
-  EXPECT_EQ(storage.count_offset, 24u);
-  EXPECT_EQ(storage.length, 56u);
-  alignas(8) std::array<uint32_t, 15> words;
-  words.fill(0xCAFEBABE);
-  iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
-      &function_, &dispatch_, iree_const_byte_span_empty(), nullptr, flags,
-      &storage, words.data());
-  // X is a separate field; Y and Z share the next interval after a gap.
-  EXPECT_EQ(words[10], 48u);
-  EXPECT_EQ(words[11], 2u);
-  EXPECT_EQ(words[12], (1u << 18) | 4u);
-  EXPECT_EQ(words[13], (2u << 18) | (1u << 16) | 12u);
-  EXPECT_EQ(words[14], 0xCAFEBABEu);
+  ASSERT_EQ(storage.prepare_offset, 24u);
+  EXPECT_EQ(storage.length, 72u);
+  alignas(8) std::array<uint8_t, 73> bytes;
+  bytes.fill(0xCD);
+  auto* inputs = reinterpret_cast<iree_hal_amd_gpu_pm4_grid_arguments_t*>(
+      bytes.data() + storage.prepare_offset);
+  iree_hal_amd_gpu_pm4_grid_emplace(0x60018, 0x40000, 0x60000, 0, layout->grid,
+                                    inputs);
+  const auto* row =
+      reinterpret_cast<const iree_hal_amd_gpu_pm4_grid_row_t*>(inputs + 1);
+  EXPECT_EQ(row->packet_offset, UINT32_MAX);
+  EXPECT_EQ(row->argument_offset, 0u);
+  EXPECT_EQ(row->grid.end, 0u);
+  for (uint32_t i = 0; i < 3; ++i) {
+    EXPECT_EQ(row->grid.axes[i], offsets[i] + 1);
+  }
+  EXPECT_EQ(bytes.back(), 0xCD);
   for (auto external : {IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_ARGUMENTS,
                         IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS}) {
     EXPECT_EQ(

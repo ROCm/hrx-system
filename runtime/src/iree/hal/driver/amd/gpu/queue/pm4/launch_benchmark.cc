@@ -92,12 +92,9 @@ static void BM_EmplaceDispatchArguments(benchmark::State& state) {
       .alignment = 8,
       .native_byte_length = 32,
   };
-  const iree_hal_amd_gpu_pm4_dispatch_packet_info_t packet = {
-      .kernel_object = UINT64_C(0x1234000040),
-  };
   iree_hal_amd_gpu_pm4_function_t function = {
       .base = {.metadata = &metadata, .kernarg = &layout},
-      .packet = state.range(0) ? &packet : nullptr,
+      .packet_kernel_object = state.range(0) ? UINT64_C(0x1234000040) : 0,
   };
   iree_hal_amd_gpu_pm4_dispatch_t dispatch = {
       .geometry = {.workgroup_size = {32, 1, 1}, .workgroup_count = {64, 1, 1}},
@@ -114,10 +111,15 @@ static void BM_EmplaceDispatchArguments(benchmark::State& state) {
   for (auto _ : state) {
     auto storage = iree_hal_amd_gpu_pm4_dispatch_storage(&function, flags);
     if (storage.length) {
-      iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
-          &function, &dispatch,
+      iree_hal_amd_gpu_dispatch_emplace_arguments(
+          &function.base, &dispatch.geometry,
           iree_make_const_byte_span(constants.data(), sizeof(constants)),
-          nullptr, flags, &storage, bytes.data());
+          nullptr, flags, bytes.data());
+      if (storage.prepare_offset != UINT32_MAX) {
+        iree_hal_amd_gpu_pm4_grid_emplace(
+            0x80000 + storage.prepare_offset, 0x60000, 0x80000, 0x90000,
+            layout.grid, bytes.data() + storage.prepare_offset);
+      }
     }
     benchmark::DoNotOptimize(storage);
     benchmark::ClobberMemory();

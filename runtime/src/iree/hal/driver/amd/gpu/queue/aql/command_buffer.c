@@ -414,13 +414,8 @@ static iree_status_t iree_hal_amd_gpu_aql_command_end(
   }
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_flush_barrier(buffer));
   iree_hal_amd_gpu_aql_command_end_span(buffer);
-  uint64_t length = iree_align_uint64(buffer->recording.commands.length,
-                                      buffer->recording.alignment) +
-                    buffer->recording.data.length;
-  if (buffer->recording.command_data.length) {
-    length =
-        iree_align_uint64(length, 4) + buffer->recording.command_data.length;
-  }
+  const uint64_t length =
+      iree_hal_amd_gpu_recording_byte_length(&buffer->recording);
   if (length > UINT32_MAX - 15) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "command/data placement exceeds 4 GiB");
@@ -728,8 +723,9 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
   if (!external_arguments && layout->byte_length) {
     void* arguments = NULL;
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_recording_data(
-        &buffer->recording, layout->byte_length, layout->alignment,
-        &argument_offset, &arguments));
+        &buffer->recording,
+        iree_hal_amd_gpu_dispatch_private_argument_length(layout, flags),
+        layout->alignment, &argument_offset, &arguments));
     iree_hal_amd_gpu_dispatch_emplace_arguments(
         &function->base, &geometry, constants, NULL, flags, arguments);
     if (cooperative && (layout->requirements &
@@ -833,8 +829,8 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
   }
   if (ordinary) {
     target->words[0] |= IREE_HAL_AMD_GPU_AQL_TEMPLATE_GRID;
-    iree_hal_amd_gpu_aql_indirect_count_offsets(layout, flags,
-                                                &target->words[3]);
+    iree_hal_amd_gpu_aql_indirect_count_destinations(layout, flags,
+                                                     &target->words[3]);
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_pointer(
         buffer, target_offset + 48, counts_value,
         config.workgroup_count_ref.offset, 0));
@@ -854,7 +850,8 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
             offsetof(iree_hal_amd_gpu_aql_indirect_arguments_t, counts),
         counts_value, config.workgroup_count_ref.offset,
         IREE_HAL_AMD_GPU_RECORDING_FIXUP_TARGET_DATA));
-    if (!external_arguments && layout->indirect_copy_count) {
+    if (!external_arguments &&
+        iree_hal_amd_gpu_kernarg_grid_present(layout->grid)) {
       IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_pointer(
           buffer,
           patch_offset +

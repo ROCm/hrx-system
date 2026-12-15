@@ -1,0 +1,110 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+// One present hidden count. Ordinary destinations are byte offsets. When
+// the native ABI repeats an axis, the high and low halfwords give the end
+// and start of its private list of uint16 byte offsets.
+func.def linkonce inline @store_native_count(%storage: buffer, %base: offset, %destination: i32, %count: i32) {
+  %sixteen = scalar.constant 16 : i32
+  %end_word = scalar.shrui %destination, %sixteen : i32
+  %zero = scalar.constant 0 : i32
+  %single = scalar.cmpi eq, %end_word, %zero : i32
+  scf.if %single {
+    %offset = index.cast %destination : i32 to offset
+    %byte = index.add %base, %offset : offset
+    %field = buffer.view %storage[%byte] : buffer -> view<1xi32, align(1)>
+    view.store %count, %field[0] : i32, view<1xi32, align(1)>
+  } else {
+    %mask = scalar.constant 65535 : i32
+    %begin_word = scalar.andi %destination, %mask : i32
+    %begin = index.cast %begin_word : i32 to index
+    %end = index.cast %end_word : i32 to index
+    %one = index.constant 1 : index
+    %table = buffer.view %storage[%base] : buffer -> view<[%end]xi16>
+    scf.for %i = [%begin to %end step %one] {
+      %narrow = view.load %table[%i] : view<[%end]xi16> -> i16
+      %word = scalar.extui %narrow : i16 to i32
+      %offset = index.cast %word : i32 to offset
+      %byte = index.add %base, %offset : offset
+      %field = buffer.view %storage[%byte] : buffer -> view<1xi32, align(1)>
+      view.store %count, %field[0] : i32, view<1xi32, align(1)>
+    }
+  }
+  func.return
+}
+
+// The caller's grid may be outside the private allocation. Each active
+// dimension reads exactly one DWORD, including the final word of a view.
+func.def linkonce inline @load_grid_count(%counts: i64, %axis: i32) -> (i32) {
+  %two = scalar.constant 2 : i32
+  %axis_bytes = scalar.shli %axis, %two : i32
+  %delta = scalar.extui %axis_bytes : i32 to i64
+  %address = scalar.addi %counts, %delta : i64
+  %count = template.apply<@load_native_word>(%address) : (i64) -> (i32)
+  func.return %count : i32
+}
+
+template.decl @load_native_word(%address: i64) -> (i32)
+
+amdgpu.target<gfx90a> @native_cdna2
+low.func.def target<amdgpu.cdna2.core>(@native_cdna2) @load_word_cdna2(%address: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %value = global_load_dword_vaddr %address : reg<amdgpu.vgpr>
+  return %value
+}
+template.def<@load_native_word> target(@native_cdna2) @native_word_cdna2(%address: i64) -> (i32) {
+  %value = low.invoke readonly inline @load_word_cdna2(%address) : (i64) -> (i32)
+  template.return %value : i32
+}
+
+amdgpu.target<gfx9-4-generic> @native_cdna
+low.func.def target<amdgpu.gfx9_4.generic.core>(@native_cdna) @load_word_cdna(%address: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %value = global_load_dword_vaddr %address : reg<amdgpu.vgpr>
+  return %value
+}
+template.def<@load_native_word> target(@native_cdna) @native_word_cdna(%address: i64) -> (i32) {
+  %value = low.invoke readonly inline @load_word_cdna(%address) : (i64) -> (i32)
+  template.return %value : i32
+}
+
+amdgpu.target<gfx11-generic> @native_rdna3
+low.func.def target<amdgpu.gfx11.generic.core>(@native_rdna3) @load_word_rdna3(%address: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %value = global_load_b32_vaddr %address : reg<amdgpu.vgpr>
+  return %value
+}
+template.def<@load_native_word> target(@native_rdna3) @native_word_rdna3(%address: i64) -> (i32) {
+  %value = low.invoke readonly inline @load_word_rdna3(%address) : (i64) -> (i32)
+  template.return %value : i32
+}
+
+amdgpu.target<gfx1170> @native_rdna4m
+low.func.def target<amdgpu.rdna4m.core>(@native_rdna4m) @load_word_rdna4m(%address: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %value = global_load_b32_vaddr %address : reg<amdgpu.vgpr>
+  return %value
+}
+template.def<@load_native_word> target(@native_rdna4m) @native_word_rdna4m(%address: i64) -> (i32) {
+  %value = low.invoke readonly inline @load_word_rdna4m(%address) : (i64) -> (i32)
+  template.return %value : i32
+}
+
+amdgpu.target<gfx12-generic> @native_rdna4
+low.func.def target<amdgpu.gfx12.generic.core>(@native_rdna4) @load_word_rdna4(%address: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %value = global_load_b32_vaddr %address : reg<amdgpu.vgpr>
+  return %value
+}
+template.def<@load_native_word> target(@native_rdna4) @native_word_rdna4(%address: i64) -> (i32) {
+  %value = low.invoke readonly inline @load_word_rdna4(%address) : (i64) -> (i32)
+  template.return %value : i32
+}
+
+amdgpu.target<gfx12-5-generic> @native_rdna4_5
+low.func.def target<amdgpu.gfx12_5.generic.core>(@native_rdna4_5) @load_word_rdna4_5(%address: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %value = global_load_b32_vaddr %address : reg<amdgpu.vgpr>
+  return %value
+}
+template.def<@load_native_word> target(@native_rdna4_5) @native_word_rdna4_5(%address: i64) -> (i32) {
+  %value = low.invoke readonly inline @load_word_rdna4_5(%address) : (i64) -> (i32)
+  template.return %value : i32
+}

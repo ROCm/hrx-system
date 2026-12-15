@@ -40,8 +40,6 @@ typedef struct iree_hal_amd_gpu_executable_variant_t {
   iree_hal_memory_type_t memory_type;
   // Dense protocol-specific functions in metadata ordinal order.
   void* functions;
-  // Inline prepared conversion program, or NULL when no function needs packets.
-  iree_hal_amd_gpu_pm4_launch_t* packet_program;
 } iree_hal_amd_gpu_executable_variant_t;
 
 // One added queue placement carries everything needed to release its backing
@@ -66,8 +64,6 @@ typedef struct iree_hal_amd_gpu_executable_tsan_t {
   iree_hal_amd_gpu_executable_options_t options;
   // Owned placement policy for later queue acquisitions.
   iree_hal_amd_fabric_memory_options_t memory;
-  // Packet descriptors per placement, calculated once from the admitted image.
-  iree_host_size_t packet_count;
   // Stable function arrays indexed by native queue coordinate.
   void* functions[256];
   // Added placements only; initial variants remain in the executable batch.
@@ -704,21 +700,6 @@ static iree_status_t iree_hal_amd_gpu_executable_load_image(
     }
     byte_length = iree_max(byte_length, end);
   }
-  iree_hal_amd_gpu_pm4_dispatch_program_t packet_program = {0};
-  uint64_t packet_program_offset = 0;
-  if (variant->packet_program) {
-    IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_dispatch_program_query(
-        options->target->version, &packet_program));
-    if (!iree_checked_add_u64(
-            byte_length, 255 + IREE_HAL_AMD_GPU_PM4_DISPATCH_PROGRAM_LENGTH,
-            &byte_length)) {
-      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                              "GPU dispatch preparation extent overflows");
-    }
-    byte_length &= ~UINT64_C(255);
-    packet_program_offset =
-        byte_length - IREE_HAL_AMD_GPU_PM4_DISPATCH_PROGRAM_LENGTH;
-  }
   iree_byte_span_t contents;
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_code_allocate(
       executable->context, options->memory, byte_length, image->alignment,
@@ -810,14 +791,6 @@ static iree_status_t iree_hal_amd_gpu_executable_load_image(
   const amdf_queue_format_features_t format_features =
       executable->context->families[options->native_family_ordinal]
           .format_features;
-  if (variant->packet_program && iree_status_is_ok(status)) {
-    memcpy(contents.data + packet_program_offset, packet_program.code.data,
-           packet_program.code.data_length);
-    packet_program.kernel.entry_offset = packet_program_offset;
-    status = iree_hal_amd_gpu_pm4_launch_initialize(
-        options->target->version, format_features, &packet_program.kernel,
-        variant->bindings[1].device_address, variant->packet_program);
-  }
   for (iree_host_size_t i = 0;
        i < image->metadata.kernel_count && iree_status_is_ok(status); ++i) {
     iree_hal_amd_gpu_function_t* base =
@@ -840,13 +813,12 @@ static iree_status_t iree_hal_amd_gpu_executable_load_image(
         function->launch.requirements |=
             IREE_HAL_AMD_GPU_PM4_LAUNCH_REQUIREMENT_TSAN;
       }
-      if (function->packet) {
-        iree_hal_amd_gpu_pm4_dispatch_packet_info_t* packet =
-            (iree_hal_amd_gpu_pm4_dispatch_packet_info_t*)function->packet;
-        packet->kernel_object = variant->bindings[1].device_address +
-                                image->kernels[i].descriptor_offset;
-        packet->prepare = variant->packet_program;
-      }
+      function->packet_kernel_object =
+          function->launch.requirements &
+                  IREE_HAL_AMD_GPU_PM4_LAUNCH_REQUIREMENT_DISPATCH_POINTER
+              ? variant->bindings[1].device_address +
+                    image->kernels[i].descriptor_offset
+              : 0;
     } else if (iree_status_is_ok(status)) {
       iree_hal_amd_gpu_aql_function_t* function = (void*)base;
       function->kernel_object = variant->bindings[1].device_address +
@@ -897,17 +869,11 @@ static iree_status_t iree_hal_amd_gpu_executable_prepare_queue(
   iree_hal_amd_gpu_executable_tsan_t* tsan = executable->tsan;
   const iree_host_size_t function_count =
       executable->image.metadata.kernel_count;
-  iree_host_size_t size = 0, functions_offset = 0, packets_offset = 0;
-  iree_host_size_t program_offset = 0;
+  iree_host_size_t size = 0, functions_offset = 0;
   IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
       sizeof(iree_hal_amd_gpu_executable_placement_t), &size,
       IREE_STRUCT_ARRAY_FIELD_ALIGNED(function_count, executable->function_size,
-                                      uint8_t, 64, &functions_offset),
-      IREE_STRUCT_FIELD(tsan->packet_count,
-                        iree_hal_amd_gpu_pm4_dispatch_packet_info_t,
-                        &packets_offset),
-      IREE_STRUCT_FIELD(tsan->packet_count ? 1 : 0,
-                        iree_hal_amd_gpu_pm4_launch_t, &program_offset)));
+                                      uint8_t, 64, &functions_offset)));
   iree_hal_amd_gpu_executable_placement_t* placement = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc_aligned(
       executable->host_allocator, size, 64, 0, (void**)&placement));
@@ -917,17 +883,6 @@ static iree_status_t iree_hal_amd_gpu_executable_prepare_queue(
   variant->binding_facts = executable->variants[0].binding_facts;
   variant->binding_facts.memory = variant->memory;
   variant->functions = (uint8_t*)placement + functions_offset;
-  if (tsan->packet_count) {
-    variant->packet_program = (void*)((uint8_t*)placement + program_offset);
-    iree_hal_amd_gpu_pm4_dispatch_packet_info_t* packet =
-        (void*)((uint8_t*)placement + packets_offset);
-    for (iree_host_size_t i = 0; i < function_count; ++i) {
-      if (executable->image.kernels[i].code_properties & 2u) {
-        ((iree_hal_amd_gpu_pm4_function_t*)variant->functions)[i].packet =
-            packet++;
-      }
-    }
-  }
   iree_status_t status = iree_hal_amd_gpu_executable_load_image(
       executable, &tsan->options, ordinal, variant, config);
   if (iree_status_is_ok(status)) {
@@ -1008,18 +963,10 @@ iree_status_t iree_hal_amd_gpu_executable_create(
   iree_host_size_t exports_offset = 0, variants_offset = 0, memories_offset = 0,
                    addresses_offset = 0, scope_facts_offset = 0,
                    tsan_offset = 0;
-  iree_host_size_t function_count = 0, total_packet_count = 0;
-  iree_host_size_t packet_count = 0, packets_offset = 0, program_offset = 0;
-  if (command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_PM4) {
-    for (iree_host_size_t i = 0; i < image.metadata.kernel_count; ++i) {
-      packet_count += (image.kernels[i].code_properties >> 1) & 1u;
-    }
-  }
+  iree_host_size_t function_count = 0;
   if (iree_status_is_ok(status) &&
-      (!iree_host_size_checked_mul_add(0, image.metadata.kernel_count,
-                                       variant_count, &function_count) ||
-       !iree_host_size_checked_mul_add(0, packet_count, variant_count,
-                                       &total_packet_count))) {
+      !iree_host_size_checked_mul_add(0, image.metadata.kernel_count,
+                                      variant_count, &function_count)) {
     status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                               "GPU executable variant tables overflow");
   }
@@ -1038,13 +985,6 @@ iree_status_t iree_hal_amd_gpu_executable_create(
         IREE_STRUCT_FIELD(tsan_enabled ? 256 : 0, uint64_t, &addresses_offset),
         IREE_STRUCT_ARRAY_FIELD_ALIGNED(function_count, function_size, uint8_t,
                                         64, &functions_offset),
-        IREE_STRUCT_FIELD_ALIGNED(
-            total_packet_count, iree_hal_amd_gpu_pm4_dispatch_packet_info_t,
-            iree_alignof(iree_hal_amd_gpu_pm4_dispatch_packet_info_t),
-            &packets_offset),
-        IREE_STRUCT_FIELD_ALIGNED(
-            packet_count ? variant_count : 0, iree_hal_amd_gpu_pm4_launch_t,
-            iree_alignof(iree_hal_amd_gpu_pm4_launch_t), &program_offset),
         IREE_STRUCT_FIELD_ALIGNED(image.symbol_count, iree_hal_buffer_t*,
                                   iree_alignof(iree_hal_buffer_t*),
                                   &globals_offset),
@@ -1091,7 +1031,6 @@ iree_status_t iree_hal_amd_gpu_executable_create(
       executable->tsan->options = *options;
       executable->tsan->memory = *options->memory;
       executable->tsan->options.memory = &executable->tsan->memory;
-      executable->tsan->packet_count = packet_count;
       executable->tsan->client = (iree_hal_amd_gpu_tsan_client_t){
           .resource = (iree_hal_resource_t*)executable,
           .prepare = iree_hal_amd_gpu_executable_prepare_queue,
@@ -1116,24 +1055,6 @@ iree_status_t iree_hal_amd_gpu_executable_create(
                            (iree_host_size_t)v *
                                executable->image.metadata.kernel_count *
                                function_size;
-      if (packet_count) {
-        variant->packet_program =
-            (iree_hal_amd_gpu_pm4_launch_t*)((uint8_t*)executable +
-                                             program_offset) +
-            v;
-        iree_hal_amd_gpu_pm4_dispatch_packet_info_t* packet =
-            (iree_hal_amd_gpu_pm4_dispatch_packet_info_t*)((uint8_t*)
-                                                               executable +
-                                                           packets_offset) +
-            (iree_host_size_t)v * packet_count;
-        for (iree_host_size_t i = 0;
-             i < executable->image.metadata.kernel_count; ++i) {
-          if (executable->image.kernels[i].code_properties & 2u) {
-            ((iree_hal_amd_gpu_pm4_function_t*)variant->functions)[i].packet =
-                packet++;
-          }
-        }
-      }
     }
     executable->globals =
         (iree_hal_buffer_t**)((uint8_t*)executable + globals_offset);

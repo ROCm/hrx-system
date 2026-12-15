@@ -479,6 +479,10 @@ void iree_hal_amd_gpu_dispatch_emplace_arguments(
                                               binding_addresses, &inputs,
                                               target);
     }
+    if ((flags & IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS) &&
+        function->kernarg->grid.end) {
+      iree_hal_amd_gpu_kernarg_emplace_grid_table(function->kernarg, target);
+    }
   }
 }
 
@@ -505,6 +509,10 @@ void iree_hal_amd_gpu_dispatch_emplace_arguments_stream(
       iree_hal_amd_gpu_kernarg_layout_emplace_stream(
           function->kernarg, constants.data, binding_addresses, input_values,
           target);
+    }
+    if ((flags & IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS) &&
+        function->kernarg->grid.end) {
+      iree_hal_amd_gpu_kernarg_emplace_grid_table(function->kernarg, target);
     }
   }
 }

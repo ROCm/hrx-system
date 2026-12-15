@@ -15,14 +15,6 @@
 extern "C" {
 #endif  // __cplusplus
 
-// Executable-owned packet inputs for a function requesting the dispatch ABI.
-typedef struct iree_hal_amd_gpu_pm4_dispatch_packet_info_t {
-  // Placed AMDHSA descriptor address, independent of its instruction entry.
-  uint64_t kernel_object;
-  // Borrowed executable-owned program converting indirect groups to items.
-  const iree_hal_amd_gpu_pm4_launch_t* prepare;
-} iree_hal_amd_gpu_pm4_dispatch_packet_info_t;
-
 // One placed PM4 function. The executable dominates every borrowed pointer;
 // captured dispatches keep that executable alive through native completion.
 typedef struct iree_hal_amd_gpu_pm4_function_t {
@@ -30,8 +22,8 @@ typedef struct iree_hal_amd_gpu_pm4_function_t {
   iree_hal_amd_gpu_function_t base;
   // Placed register/SGPR state prepared once for this exact family.
   iree_hal_amd_gpu_pm4_launch_t launch;
-  // Borrowed executable-owned packet inputs, or NULL when unused by the ABI.
-  const iree_hal_amd_gpu_pm4_dispatch_packet_info_t* packet;
+  // Placed AMDHSA descriptor for a shader-visible packet, or zero if unused.
+  uint64_t packet_kernel_object;
 } iree_hal_amd_gpu_pm4_function_t;
 static_assert(sizeof(void*) != 8 ||
                   sizeof(iree_hal_amd_gpu_pm4_function_t) == 64,
@@ -66,55 +58,63 @@ typedef struct iree_hal_amd_gpu_pm4_dispatch_packet_t {
 static_assert(sizeof(iree_hal_amd_gpu_pm4_dispatch_packet_t) == 64,
               "AMDHSA dispatch packets must match the 64-byte ABI");
 
-// Kernarg geometry, independent of the invocation's native addresses. The
-// shader-readable dispatch packet has separate retirement or invocation
-// storage.
+// One target in an ordered batch. The only user address is a read-only
+// 12-byte row. Both destinations are relative to invocation-private roots.
+typedef struct iree_hal_amd_gpu_pm4_grid_row_t {
+  // Native address of the public XYZ workgroup counts.
+  uint64_t counts;
+  // Byte offset of private native kernargs, ignored when grid is empty.
+  uint32_t argument_offset;
+  // Byte offset of a shader-readable packet, or UINT32_MAX when absent.
+  uint32_t packet_offset;
+  // Hidden XYZ field locations, empty for caller-owned arguments.
+  iree_hal_amd_gpu_kernarg_grid_t grid;
+} iree_hal_amd_gpu_pm4_grid_row_t;
+static_assert(sizeof(iree_hal_amd_gpu_pm4_grid_row_t) == 24,
+              "grid rows must match the resident kernel");
+
+// A dispatch on the resident writer prepares one row per workgroup.
+typedef struct iree_hal_amd_gpu_pm4_grid_arguments_t {
+  // First contiguous target row in this batch.
+  uint64_t rows;
+  // Base of private native kernargs for all targets.
+  uint64_t arguments;
+  // Base of private packet storage, possibly a separate retirement pool.
+  uint64_t packets;
+} iree_hal_amd_gpu_pm4_grid_arguments_t;
+static_assert(sizeof(iree_hal_amd_gpu_pm4_grid_arguments_t) == 24,
+              "grid kernargs must match the resident kernel");
+
+// PM4 reads groups natively. A writer is only needed for shader-visible ABI
+// inputs that the runtime owns.
+static inline bool iree_hal_amd_gpu_pm4_dispatch_needs_grid(
+    const iree_hal_amd_gpu_pm4_function_t* function,
+    iree_hal_dispatch_flags_t flags) {
+  return (flags & IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS) &&
+         (function->packet_kernel_object ||
+          (!iree_hal_dispatch_uses_indirect_arguments(flags) &&
+           iree_hal_amd_gpu_kernarg_grid_present(
+               function->base.kernarg->grid)));
+}
+
+// Immediate submissions append one writer's arguments and row when needed.
 typedef struct iree_hal_amd_gpu_pm4_dispatch_storage_t {
-  // Native kernargs, optional preparation arguments, and their count-copy
-  // table.
+  // Total byte extent of the immediate argument reservation.
   uint32_t length;
-  // Power-of-two alignment of the complete allocation.
+  // Power-of-two alignment of the reservation.
   uint32_t alignment;
-  // Helper argument offset; unused without indirect packet preparation.
+  // Byte offset of writer arguments and row, or UINT32_MAX if absent.
   uint32_t prepare_offset;
-  // Private packing program arguments, or zero when it has no writes.
-  uint32_t count_offset;
 } iree_hal_amd_gpu_pm4_dispatch_storage_t;
 
-// Native arguments for the resident count program. The private copy ranges
-// follow this record in the same allocation as their destination kernargs.
-typedef struct iree_hal_amd_gpu_pm4_count_arguments_t {
-  // Source of the three device-produced workgroup counts.
-  uint64_t counts;
-  // Invocation-private native kernarg address.
-  uint64_t target;
-  // Byte displacement of the packed ranges relative to target.
-  uint32_t table_offset;
-  // Number of ranges copied by one workgroup.
-  uint32_t range_count;
-} iree_hal_amd_gpu_pm4_count_arguments_t;
-static_assert(sizeof(iree_hal_amd_gpu_pm4_count_arguments_t) == 24,
-              "count kernargs match the resident program");
-
-// Queries bounded argument storage for an admitted function/argument mode.
 iree_hal_amd_gpu_pm4_dispatch_storage_t iree_hal_amd_gpu_pm4_dispatch_storage(
     const iree_hal_amd_gpu_pm4_function_t* function,
     iree_hal_dispatch_flags_t flags);
 
-// Native program bytes and descriptor facts; both have static lifetime.
-typedef struct iree_hal_amd_gpu_pm4_dispatch_program_t {
-  // Relocation-free instructions; the owner appends speculative fetch padding.
-  iree_const_byte_span_t code;
-  // Descriptor register facts, with entry_offset zero before placement.
-  iree_hal_amd_gpu_image_kernel_t kernel;
-} iree_hal_amd_gpu_pm4_dispatch_program_t;
-
-// Selects the indirect packet preparation program for a physical instruction
-// set. Its two native arguments are the count tuple and destination packet
-// addresses. One workitem writes exactly the three packet grid fields.
-iree_status_t iree_hal_amd_gpu_pm4_dispatch_program_query(
-    iree_hal_amd_gpu_gfxip_version_t gfxip,
-    iree_hal_amd_gpu_pm4_dispatch_program_t* out_program);
+// Returns relocation-free grid writer instructions and descriptor facts.
+iree_status_t iree_hal_amd_gpu_pm4_grid_program_query(
+    iree_hal_amd_gpu_gfxip_version_t gfxip, iree_const_byte_span_t* out_code,
+    iree_hal_amd_gpu_image_kernel_t* out_kernel);
 
 // Admitted dispatch geometry, independent of packet publication mode.
 typedef struct iree_hal_amd_gpu_pm4_dispatch_t {
@@ -128,27 +128,12 @@ typedef struct iree_hal_amd_gpu_pm4_dispatch_t {
 // bounded publication window alongside its dependencies and retirement tail.
 enum {
   IREE_HAL_AMD_GPU_PM4_DISPATCH_MAX_WORDS = 160,
-  // Each geometry writer has two user SGPRs and one direct workgroup.
-  IREE_HAL_AMD_GPU_PM4_DISPATCH_PREPARE_LAUNCH_WORDS = 26 + 5,
-  // All geometry writers precede one shared compute join and cache acquire.
-  IREE_HAL_AMD_GPU_PM4_DISPATCH_PREPARE_JOIN_WORDS = 2 + 8,
-  // Instruction extent, including alignment and speculative fetch padding.
-  IREE_HAL_AMD_GPU_PM4_DISPATCH_PROGRAM_LENGTH = 512,
+  // Program binding with two user SGPRs, direct launch, join, and acquire.
+  IREE_HAL_AMD_GPU_PM4_DISPATCH_PREPARE_WORDS = 26 + 5 + 2 + 8,
+  // Word offsets in this fixed launch contract used by command recording.
+  IREE_HAL_AMD_GPU_PM4_GRID_ARGUMENT_WORD = 24,
+  IREE_HAL_AMD_GPU_PM4_GRID_COUNT_WORD = 27,
 };
-
-static inline uint32_t iree_hal_amd_gpu_pm4_dispatch_prepare_word_count(
-    bool packet, bool counts) {
-  const uint32_t writers = (uint32_t)packet + (uint32_t)counts;
-  return writers
-             ? writers * IREE_HAL_AMD_GPU_PM4_DISPATCH_PREPARE_LAUNCH_WORDS +
-                   IREE_HAL_AMD_GPU_PM4_DISPATCH_PREPARE_JOIN_WORDS
-             : 0;
-}
-
-// Selects the resident program that writes the requested native block counts.
-iree_status_t iree_hal_amd_gpu_pm4_count_program_query(
-    iree_hal_amd_gpu_gfxip_version_t gfxip,
-    iree_hal_amd_gpu_pm4_dispatch_program_t* out_program);
 
 // Admits public launch geometry and argument representation against a prepared
 // executable. Does not access buffers, capture caller storage, or resolve
@@ -163,18 +148,13 @@ iree_status_t iree_hal_amd_gpu_pm4_dispatch_prepare(
     iree_host_size_t binding_count, iree_hal_dispatch_flags_t flags,
     iree_hal_amd_gpu_pm4_dispatch_t* out_dispatch);
 
-// Writes admitted native kernargs from captured or recording-time inputs. Dense
-// arguments consume one resolved address per binding; custom direct arguments
-// preserve native explicit offsets. Hidden geometry, helper arguments, and
-// padding are initialized here. Shader-readable packets are initialized
-// separately. Target covers dispatch_storage().length and does not overlap the
-// inputs. This transform cannot fail.
-void iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
-    const iree_hal_amd_gpu_pm4_function_t* function,
-    const iree_hal_amd_gpu_pm4_dispatch_t* dispatch,
-    iree_const_byte_span_t constants, const uint64_t* binding_addresses,
-    iree_hal_dispatch_flags_t flags,
-    const iree_hal_amd_gpu_pm4_dispatch_storage_t* storage, void* target);
+// Writes one immediate grid writer's arguments and row at |target|. Its
+// device address is |address|. |packet| and |arguments| name independently
+// reserved destinations and the shader always reads one exact XYZ tuple.
+void iree_hal_amd_gpu_pm4_grid_emplace(uint64_t address, uint64_t counts,
+                                       uint64_t arguments, uint64_t packet,
+                                       iree_hal_amd_gpu_kernarg_grid_t grid,
+                                       void* target);
 
 // Initializes the immutable packet fields. Device preparation fills indirect
 // grid counts; publication binds the invocation's actual kernarg address. The
@@ -186,12 +166,10 @@ void iree_hal_amd_gpu_pm4_dispatch_emplace_packet(
     iree_hal_dispatch_flags_t flags,
     iree_hal_amd_gpu_pm4_dispatch_packet_t* target);
 
-// Emits each selected geometry writer, then joins their independent writes
-// before the consuming launch is bound. At least one program is selected.
+// Launches one grid batch, then joins its private writes before consumption.
 uint32_t* iree_hal_amd_gpu_pm4_dispatch_emit_prepare(
-    uint32_t* words, const iree_hal_amd_gpu_pm4_launch_t* packet,
-    uint64_t packet_arguments, const iree_hal_amd_gpu_pm4_launch_t* counts,
-    uint64_t count_arguments, uint32_t cache_control);
+    uint32_t* words, const iree_hal_amd_gpu_pm4_launch_t* program,
+    uint64_t arguments, uint32_t cache_control);
 
 #ifdef __cplusplus
 }  // extern "C"

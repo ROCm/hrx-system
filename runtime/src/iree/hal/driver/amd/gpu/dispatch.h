@@ -116,9 +116,23 @@ iree_status_t iree_hal_amd_gpu_dispatch_validate_direct_bindings(
     iree_hal_buffer_ref_t parameters, iree_hal_buffer_ref_list_t bindings,
     iree_hal_dispatch_flags_t flags);
 
+// Private segment extent before packet-specific preparation arguments.
+// Caller-owned segments never receive a count table or hidden-field writes.
+static inline uint32_t iree_hal_amd_gpu_dispatch_private_argument_length(
+    const iree_hal_amd_gpu_kernarg_layout_t* layout,
+    iree_hal_dispatch_flags_t flags) {
+  if (iree_hal_dispatch_uses_indirect_arguments(flags)) {
+    return 0;
+  }
+  return (flags & IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS) &&
+                 layout->grid.end
+             ? (uint32_t)layout->grid.end * sizeof(uint16_t)
+             : layout->byte_length;
+}
+
 // Writes admitted dense or native explicit arguments, hidden geometry, and
 // padding. External native arguments bypass host writes. target covers the
-// layout's complete byte length and does not overlap inputs. No allocation,
+// private argument length and does not overlap inputs. No allocation,
 // validation, native call, or packet access occurs.
 void iree_hal_amd_gpu_dispatch_emplace_arguments(
     const iree_hal_amd_gpu_function_t* function,

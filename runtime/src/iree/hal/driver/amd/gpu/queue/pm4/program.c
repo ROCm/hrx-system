@@ -33,11 +33,8 @@ iree_status_t iree_hal_amd_gpu_pm4_program_pool_initialize(
       iree_hal_amd_gpu_fixup_program_query(gfxip, &code[0], &kernels[0]));
   IREE_RETURN_IF_ERROR(
       iree_hal_amd_gpu_blit_program_query(gfxip, &code[1], &kernels[1]));
-  iree_hal_amd_gpu_pm4_dispatch_program_t counts;
   IREE_RETURN_IF_ERROR(
-      iree_hal_amd_gpu_pm4_count_program_query(gfxip, &counts));
-  code[2] = counts.code;
-  kernels[2] = counts.kernel;
+      iree_hal_amd_gpu_pm4_grid_program_query(gfxip, &code[2], &kernels[2]));
   iree_status_t status = iree_ok_status();
   for (uint32_t i = 0;
        i < IREE_HAL_AMD_GPU_CONTROL_PROGRAM_COUNT && iree_status_is_ok(status);
@@ -64,7 +61,7 @@ iree_status_t iree_hal_amd_gpu_pm4_program_pool_initialize(
       context->families[native_family_ordinal].format_features;
   memset(contents.data, 0, byte_length);
   iree_hal_amd_gpu_pm4_launch_t* fixed[] = {&out_pool->fixup, &out_pool->blit,
-                                            &out_pool->counts};
+                                            &out_pool->grids};
   uint64_t offset = 0;
   for (uint32_t i = 0; i < IREE_ARRAYSIZE(code) && iree_status_is_ok(status);
        ++i) {

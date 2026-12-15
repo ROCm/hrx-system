@@ -145,6 +145,16 @@ iree_status_t iree_hal_amd_gpu_recording_fixup(
   return iree_ok_status();
 }
 
+uint64_t iree_hal_amd_gpu_recording_byte_length(
+    const iree_hal_amd_gpu_recording_t* recording) {
+  const uint64_t length =
+      iree_align_uint64(recording->commands.length, recording->alignment) +
+      recording->data.length;
+  return recording->command_data.length
+             ? iree_align_uint64(length, 4) + recording->command_data.length
+             : length;
+}
+
 uint32_t iree_hal_amd_gpu_recording_data_offset(
     const iree_hal_amd_gpu_recording_t* recording) {
   return iree_host_align(recording->commands.length, recording->alignment);
@@ -157,9 +167,8 @@ uint32_t iree_hal_amd_gpu_recording_fixup_count(
 
 uint32_t iree_hal_amd_gpu_recording_command_data_offset(
     const iree_hal_amd_gpu_recording_t* recording) {
-  const uint32_t offset = iree_hal_amd_gpu_recording_data_offset(recording) +
-                          recording->data.length;
-  return recording->command_data.length ? iree_host_align(offset, 4) : offset;
+  return (uint32_t)(iree_hal_amd_gpu_recording_byte_length(recording) -
+                    recording->command_data.length);
 }
 
 static void iree_hal_amd_gpu_recording_copy(

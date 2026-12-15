@@ -4,6 +4,9 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+func.decl @load_grid_count(%counts: i64, %axis: i32) -> (i32)
+func.decl @store_native_count(%storage: buffer, %base: offset, %destination: i32, %count: i32)
+
 // One workgroup prepares a span of the host's exclusively reserved ring slots.
 // The first header gates all successor headers, native arguments, and grids.
 // The last packet may dispatch a continuation after a count-producing wave.
@@ -180,26 +183,19 @@ func.def inline @materialize_span(%ring: buffer, %packets: buffer, %ring_address
 }
 
 // An ordinary target carries its counts address in the reserved pair and
-// per-axis hidden byte offsets in place of the three grid DWORDs.
-func.def inline @materialize_grid(%packets: buffer, %packet_address: i64, %base: offset, %axis: i32, %hidden_offset: i32) -> (i32) {
+// per-axis hidden destinations in place of the three grid DWORDs.
+func.def inline @materialize_grid(%packets: buffer, %packet_address: i64, %base: offset, %axis: i32, %destination: i32) -> (i32) {
   %packet = buffer.view %packets[%base] : buffer -> view<8xi64>
   %counts = view.load %packet[6] : view<8xi64> -> i64
-  %two = scalar.constant 2 : i32
-  %axis_bytes = scalar.shli %axis, %two : i32
-  %delta = scalar.extui %axis_bytes : i32 to i64
-  %address = scalar.addi %counts, %delta : i64
-  %count = template.apply<@load_native_word>(%address) : (i64) -> (i32)
+  %count = func.call @load_grid_count(%counts, %axis) : (i64, i32) -> (i32)
   %absent = scalar.constant -1 : i32
-  %has_hidden = scalar.cmpi ne, %hidden_offset, %absent : i32
+  %has_hidden = scalar.cmpi ne, %destination, %absent : i32
   scf.if %has_hidden {
     %arguments = view.load %packet[5] : view<8xi64> -> i64
     %relative = scalar.subi %arguments, %packet_address : i64
     %private_offset = scalar.assume %relative [range(%relative, 0, 4294967295)] : i64
     %argument_base = index.cast %private_offset : i64 to offset
-    %bytes = index.cast %hidden_offset : i32 to offset
-    %field_offset = index.add %argument_base, %bytes : offset
-    %field = buffer.view %packets[%field_offset] : buffer -> view<1xi32, align(1)>
-    view.store %count, %field[0] : i32, view<1xi32, align(1)>
+    func.call @store_native_count(%packets, %argument_base, %destination, %count) : (buffer, offset, i32, i32) -> ()
   }
   %four = index.constant 4 : offset
   %size_offset = index.add %base, %four : offset
@@ -239,68 +235,4 @@ func.def inline @prepare_continuation(%packets: buffer, %base: offset, %ring_add
     view.store %signal_address, %profile[7] : i64, view<8xi64>
   }
   func.return
-}
-
-// The caller's grid may be outside the private allocation. Each active
-// dimension reads exactly one DWORD, including the final word of a view.
-template.decl @load_native_word(%address: i64) -> (i32)
-
-amdgpu.target<gfx90a> @native_cdna2
-low.func.def target<amdgpu.cdna2.core>(@native_cdna2) @load_word_cdna2(%address: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {
-  %value = global_load_dword_vaddr %address : reg<amdgpu.vgpr>
-  return %value
-}
-template.def<@load_native_word> target(@native_cdna2) @native_word_cdna2(%address: i64) -> (i32) {
-  %value = low.invoke readonly inline @load_word_cdna2(%address) : (i64) -> (i32)
-  template.return %value : i32
-}
-
-amdgpu.target<gfx9-4-generic> @native_cdna
-low.func.def target<amdgpu.gfx9_4.generic.core>(@native_cdna) @load_word_cdna(%address: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {
-  %value = global_load_dword_vaddr %address : reg<amdgpu.vgpr>
-  return %value
-}
-template.def<@load_native_word> target(@native_cdna) @native_word_cdna(%address: i64) -> (i32) {
-  %value = low.invoke readonly inline @load_word_cdna(%address) : (i64) -> (i32)
-  template.return %value : i32
-}
-
-amdgpu.target<gfx11-generic> @native_rdna3
-low.func.def target<amdgpu.gfx11.generic.core>(@native_rdna3) @load_word_rdna3(%address: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {
-  %value = global_load_b32_vaddr %address : reg<amdgpu.vgpr>
-  return %value
-}
-template.def<@load_native_word> target(@native_rdna3) @native_word_rdna3(%address: i64) -> (i32) {
-  %value = low.invoke readonly inline @load_word_rdna3(%address) : (i64) -> (i32)
-  template.return %value : i32
-}
-
-amdgpu.target<gfx1170> @native_rdna4m
-low.func.def target<amdgpu.rdna4m.core>(@native_rdna4m) @load_word_rdna4m(%address: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {
-  %value = global_load_b32_vaddr %address : reg<amdgpu.vgpr>
-  return %value
-}
-template.def<@load_native_word> target(@native_rdna4m) @native_word_rdna4m(%address: i64) -> (i32) {
-  %value = low.invoke readonly inline @load_word_rdna4m(%address) : (i64) -> (i32)
-  template.return %value : i32
-}
-
-amdgpu.target<gfx12-generic> @native_rdna4
-low.func.def target<amdgpu.gfx12.generic.core>(@native_rdna4) @load_word_rdna4(%address: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {
-  %value = global_load_b32_vaddr %address : reg<amdgpu.vgpr>
-  return %value
-}
-template.def<@load_native_word> target(@native_rdna4) @native_word_rdna4(%address: i64) -> (i32) {
-  %value = low.invoke readonly inline @load_word_rdna4(%address) : (i64) -> (i32)
-  template.return %value : i32
-}
-
-amdgpu.target<gfx12-5-generic> @native_rdna4_5
-low.func.def target<amdgpu.gfx12_5.generic.core>(@native_rdna4_5) @load_word_rdna4_5(%address: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {
-  %value = global_load_b32_vaddr %address : reg<amdgpu.vgpr>
-  return %value
-}
-template.def<@load_native_word> target(@native_rdna4_5) @native_word_rdna4_5(%address: i64) -> (i32) {
-  %value = low.invoke readonly inline @load_word_rdna4_5(%address) : (i64) -> (i32)
-  template.return %value : i32
 }

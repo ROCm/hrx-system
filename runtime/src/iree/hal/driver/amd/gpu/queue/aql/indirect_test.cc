@@ -144,7 +144,7 @@ TEST(IndirectTest, HiddenCountsUsePreparedOffsetsAndRespectNativeOwnership) {
           EXPECT_EQ(arguments.reserved, 0u);
           for (size_t i = 0; i < 3; ++i) {
             EXPECT_EQ(arguments.workgroup_size[i], geometry.workgroup_size[i]);
-            EXPECT_EQ(arguments.count_offsets[i],
+            EXPECT_EQ(arguments.count_destinations[i],
                       iree_hal_dispatch_uses_indirect_arguments(flags)
                           ? UINT32_MAX
                           : expected[i]);

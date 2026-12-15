@@ -298,11 +298,10 @@ TEST_F(KernargTest, V5GeometryUsesThreeCopiesWithoutTouchingAbiHoles) {
        Arg(IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_HIDDEN_GRID_DIMS, 64, 2)},
       256));
   EXPECT_EQ(layout_->runtime_copy_count, 3u);
-  ASSERT_EQ(layout_->indirect_copy_count, 1u);
-  const auto* counts = iree_hal_amd_gpu_kernarg_layout_indirect_copies(layout_);
-  EXPECT_EQ(counts[0].target_offset, 0u);
-  EXPECT_EQ(counts[0].source_offset, 0u);
-  EXPECT_EQ(counts[0].length, 12u);
+  EXPECT_EQ(layout_->grid.end, 0u);
+  EXPECT_EQ(layout_->grid.axes[0], 1u);
+  EXPECT_EQ(layout_->grid.axes[1], 5u);
+  EXPECT_EQ(layout_->grid.axes[2], 9u);
   const iree_hal_amd_gpu_kernarg_inputs_t inputs = {
       .global_offset = {11, 12, 13},
       .block_count = {21, 22, 23},
@@ -581,7 +580,7 @@ TEST(KernargCorpusTest, RealHipReflectionReconstructsNativeArguments) {
   }
 }
 
-TEST_F(KernargTest, IndirectCountsRetainCoalescedNativeDestinations) {
+TEST_F(KernargTest, IndirectCountsRetainRepeatedNativeDestinations) {
   IREE_ASSERT_OK(Build(
       {Arg(IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_HIDDEN_BLOCK_COUNT_X, 8, 4),
        Arg(IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_HIDDEN_BLOCK_COUNT_Y, 12, 4),
@@ -589,16 +588,17 @@ TEST_F(KernargTest, IndirectCountsRetainCoalescedNativeDestinations) {
        Arg(IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_HIDDEN_BLOCK_COUNT_X, 32, 4),
        Arg(IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_HIDDEN_BLOCK_COUNT_Z, 40,
            4)},
-      64));
-  ASSERT_EQ(layout_->indirect_copy_count, 3u);
+      65));
   arguments_.clear();
-  const auto* copies = iree_hal_amd_gpu_kernarg_layout_indirect_copies(layout_);
-  const std::array<std::array<uint16_t, 3>, 3> expected = {
-      {{8, 0, 12}, {32, 0, 4}, {40, 8, 4}}};
+  ASSERT_EQ(layout_->grid.end, 39u);
+  EXPECT_EQ(layout_->grid.axes[0], 34u);
+  EXPECT_EQ(layout_->grid.axes[1], 36u);
+  EXPECT_EQ(layout_->grid.axes[2], 37u);
+  std::array<uint16_t, 40> storage = {};
+  iree_hal_amd_gpu_kernarg_emplace_grid_table(layout_, storage.data());
+  const std::array<uint16_t, 7> expected = {0, 8, 32, 12, 16, 40, 0};
   for (size_t i = 0; i < expected.size(); ++i) {
-    EXPECT_EQ(copies[i].target_offset, expected[i][0]);
-    EXPECT_EQ(copies[i].source_offset, expected[i][1]);
-    EXPECT_EQ(copies[i].length, expected[i][2]);
+    EXPECT_EQ(storage[33 + i], expected[i]);
   }
 }
 

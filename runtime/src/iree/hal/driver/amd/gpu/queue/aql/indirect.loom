@@ -4,6 +4,8 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+func.decl @store_native_count(%storage: buffer, %base: offset, %destination: i32, %count: i32)
+
 // Executes after the producer of the indirect counts. The host or an earlier
 // materializer has completed the target body while leaving its header INVALID.
 // All target accesses are stores. The final complete header publishes both
@@ -11,7 +13,7 @@
 kernel.def export("patch_indirect") @patch_indirect() {
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
-} launch(%packet: buffer, %counts: buffer, %arguments: buffer, %grid_sync: buffer, %header: i32, %size_x: i32, %size_y: i32, %size_z: i32, %offset_x: i32, %offset_y: i32, %offset_z: i32) {
+} launch(%packet: buffer, %counts: buffer, %arguments: buffer, %grid_sync: buffer, %header: i32, %size_x: i32, %size_y: i32, %size_z: i32, %destination_x: i32, %destination_y: i32, %destination_z: i32) {
   %origin = index.constant 0 : offset
   %absent = scalar.constant -1 : i32
   %packet_global = buffer.assume.memory_space<global> %packet : buffer
@@ -49,23 +51,17 @@ kernel.def export("patch_indirect") @patch_indirect() {
     view.store %flat_count, %state[10] : i32, view<12xi32>
     view.store %zero, %state[11] : i32, view<12xi32>
   }
-  %has_x = scalar.cmpi ne, %offset_x, %absent : i32
+  %has_x = scalar.cmpi ne, %destination_x, %absent : i32
   scf.if %has_x {
-    %offset = index.cast %offset_x : i32 to offset
-    %hidden = buffer.view %arguments[%offset] : buffer -> view<1xi32, align(1)>
-    view.store %x, %hidden[0] : i32, view<1xi32, align(1)>
+    func.call @store_native_count(%arguments, %origin, %destination_x, %x) : (buffer, offset, i32, i32) -> ()
   }
-  %has_y = scalar.cmpi ne, %offset_y, %absent : i32
+  %has_y = scalar.cmpi ne, %destination_y, %absent : i32
   scf.if %has_y {
-    %offset = index.cast %offset_y : i32 to offset
-    %hidden = buffer.view %arguments[%offset] : buffer -> view<1xi32, align(1)>
-    view.store %y, %hidden[0] : i32, view<1xi32, align(1)>
+    func.call @store_native_count(%arguments, %origin, %destination_y, %y) : (buffer, offset, i32, i32) -> ()
   }
-  %has_z = scalar.cmpi ne, %offset_z, %absent : i32
+  %has_z = scalar.cmpi ne, %destination_z, %absent : i32
   scf.if %has_z {
-    %offset = index.cast %offset_z : i32 to offset
-    %hidden = buffer.view %arguments[%offset] : buffer -> view<1xi32, align(1)>
-    view.store %z, %hidden[0] : i32, view<1xi32, align(1)>
+    func.call @store_native_count(%arguments, %origin, %destination_z, %z) : (buffer, offset, i32, i32) -> ()
   }
   view.atomic.store %header, %target[0] {ordering = release, scope = system} : i32, view<16xi32>
   kernel.return

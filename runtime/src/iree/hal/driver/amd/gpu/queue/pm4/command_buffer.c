@@ -283,9 +283,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_seal_resident(
       sizeof(iree_hal_amd_gpu_pm4_program_arguments_t);
   buffer->program->argument_alignment = 8;
   const uint64_t length =
-      iree_align_uint64(buffer->recording.storage.commands.length,
-                        buffer->recording.storage.alignment) +
-      buffer->recording.storage.data.length;
+      iree_hal_amd_gpu_recording_byte_length(&buffer->recording.storage);
   if (length > UINT32_MAX - 15) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "resident command/data placement exceeds 4 GiB");
@@ -341,7 +339,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_seal(
   const iree_hal_amd_gpu_recording_t* storage = &buffer->recording.storage;
   const uint64_t data_offset =
       iree_align_uint64(storage->commands.length, storage->alignment);
-  const uint64_t byte_length = data_offset + storage->data.length;
+  const uint64_t byte_length = iree_hal_amd_gpu_recording_byte_length(storage);
   const uint32_t fixup_count = iree_hal_amd_gpu_recording_fixup_count(storage);
   if (!(buffer->base.mode & IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT) ||
       byte_length > IREE_HAL_AMD_GPU_PM4_INLINE_BYTE_CAPACITY ||
@@ -364,9 +362,9 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_seal(
   buffer->program->inline_program = program;
   buffer->program->entry.word_count =
       storage->commands.length / sizeof(uint32_t);
-  buffer->program->argument_length = (uint16_t)storage->data.length;
+  buffer->program->argument_length = (uint16_t)(byte_length - data_offset);
   buffer->program->argument_alignment =
-      storage->data.length ? (uint16_t)storage->alignment : 1;
+      buffer->program->argument_length ? (uint16_t)storage->alignment : 1;
   return iree_ok_status();
 }
 
@@ -901,6 +899,65 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_image(
           IREE_HAL_AMD_GPU_RECORDING_FIXUP_WIDE);
 }
 
+// Grid rows are contiguous command data. Only the public source needs a
+// relocation per row. The writer addresses all private destinations relative
+// to the same invocation data section, including when inlined into the ring.
+static iree_status_t iree_hal_amd_gpu_pm4_command_prepare_grid(
+    iree_hal_amd_gpu_pm4_command_buffer_t* buffer, uint32_t parameters_value,
+    uint64_t parameters_offset, uint32_t argument_offset,
+    uint32_t packet_offset, iree_hal_amd_gpu_kernarg_grid_t grid) {
+  iree_hal_amd_gpu_recording_t* storage = &buffer->recording.storage;
+  const iree_hal_amd_gpu_pm4_grid_row_t row = {
+      .argument_offset = argument_offset,
+      .packet_offset = packet_offset,
+      .grid = grid,
+  };
+  uint32_t row_offset;
+  void* row_storage;
+  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_recording_command_data(
+      storage, sizeof(row), &row_offset, &row_storage));
+  memcpy(row_storage, &row, sizeof(row));
+  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_recording_fixup(
+      storage, row_offset, parameters_value, parameters_offset, 0,
+      IREE_HAL_AMD_GPU_RECORDING_FIXUP_TARGET_COMMAND_DATA |
+          IREE_HAL_AMD_GPU_RECORDING_FIXUP_WIDE));
+
+  // Even invariant addresses require a join before overwriting private
+  // geometry that an earlier invocation might still be reading.
+  buffer->program->writes_private_data = true;
+  buffer->program->invariant_fixups = false;
+  uint32_t batch_offset;
+  void* batch;
+  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_recording_data(
+      storage, sizeof(iree_hal_amd_gpu_pm4_grid_arguments_t), 8, &batch_offset,
+      &batch));
+  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_recording_fixup(
+      storage, batch_offset, IREE_HAL_AMD_GPU_PM4_VALUE_INSTANCE, row_offset, 0,
+      IREE_HAL_AMD_GPU_RECORDING_FIXUP_TARGET_DATA |
+          IREE_HAL_AMD_GPU_RECORDING_FIXUP_ADDEND_COMMAND_DATA |
+          IREE_HAL_AMD_GPU_RECORDING_FIXUP_WIDE));
+  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
+      buffer, true,
+      batch_offset + offsetof(iree_hal_amd_gpu_pm4_grid_arguments_t, arguments),
+      IREE_HAL_AMD_GPU_PM4_VALUE_INSTANCE, 0, true));
+  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
+      buffer, true,
+      batch_offset + offsetof(iree_hal_amd_gpu_pm4_grid_arguments_t, packets),
+      IREE_HAL_AMD_GPU_PM4_VALUE_INSTANCE, 0, true));
+
+  uint32_t command_offset;
+  uint32_t* words;
+  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_recording_commands(
+      &buffer->recording, IREE_HAL_AMD_GPU_PM4_DISPATCH_PREPARE_WORDS,
+      &command_offset, &words));
+  iree_hal_amd_gpu_pm4_dispatch_emit_prepare(words, &buffer->pool->grids, 0,
+                                             buffer->profile.shader);
+  return iree_hal_amd_gpu_pm4_command_pointer(
+      buffer, false,
+      command_offset + IREE_HAL_AMD_GPU_PM4_GRID_ARGUMENT_WORD * 4,
+      IREE_HAL_AMD_GPU_PM4_VALUE_INSTANCE, batch_offset, true);
+}
+
 static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
     iree_hal_command_buffer_t* base, iree_hal_executable_t* executable,
     iree_hal_executable_function_t token, iree_hal_dispatch_config_t config,
@@ -934,9 +991,8 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
     IREE_RETURN_IF_ERROR(
         iree_hal_resource_set_insert(buffer->resources, 1, &executable));
   }
-  const iree_hal_amd_gpu_pm4_dispatch_storage_t storage =
-      iree_hal_amd_gpu_pm4_dispatch_storage(function, flags);
-  const bool prepare_packet = function->packet && indirect_parameters;
+  const bool prepare_grid =
+      iree_hal_amd_gpu_pm4_dispatch_needs_grid(function, flags);
   uint32_t parameters_value = 0;
   if (indirect_parameters) {
     const uint32_t parameter_length =
@@ -950,7 +1006,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
         IREE_HAL_AMD_GPU_PM4_SITE_QUEUE, parameter_length, parameter_alignment,
         false, &parameters_value));
   }
-  if (prepare_packet || storage.count_offset) {
+  if (prepare_grid) {
     buffer->pending_barrier.acquire_cache_control |=
         buffer->profile.command_processor_bypasses_l2 ? buffer->profile.acquire
                                                       : buffer->profile.shader;
@@ -1023,12 +1079,15 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_flush_barrier(buffer));
   uint32_t argument_offset = 0;
   void* arguments = NULL;
-  if (storage.length) {
+  const uint32_t argument_length =
+      iree_hal_amd_gpu_dispatch_private_argument_length(function->base.kernarg,
+                                                        flags);
+  if (argument_length) {
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_recording_data(
-        &buffer->recording.storage, storage.length, storage.alignment,
-        &argument_offset, &arguments));
-    iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
-        function, &dispatch, constants, NULL, flags, &storage, arguments);
+        &buffer->recording.storage, argument_length,
+        function->base.kernarg->alignment, &argument_offset, &arguments));
+    iree_hal_amd_gpu_dispatch_emplace_arguments(
+        &function->base, &dispatch.geometry, constants, NULL, flags, arguments);
     if ((flags & IREE_HAL_DISPATCH_FLAG_COOPERATIVE) &&
         (function->base.kernarg->requirements &
          IREE_HAL_AMD_GPU_KERNARG_REQUIREMENT_GRID_SYNC)) {
@@ -1038,8 +1097,8 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
           grid_value, 0, false));
     }
   }
-  uint32_t packet_offset = 0;
-  if (function->packet) {
+  uint32_t packet_offset = UINT32_MAX;
+  if (function->packet_kernel_object) {
     void* packet = NULL;
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_recording_data(
         &buffer->recording.storage,
@@ -1048,34 +1107,24 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
     iree_hal_amd_gpu_pm4_dispatch_emplace_packet(function, &dispatch, flags,
                                                  packet);
   }
-  const uint32_t prepare_words =
-      iree_hal_amd_gpu_pm4_dispatch_prepare_word_count(
-          prepare_packet, storage.count_offset != 0);
+  if (prepare_grid) {
+    IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_prepare_grid(
+        buffer, parameters_value, config.workgroup_count_ref.offset,
+        argument_offset, packet_offset,
+        indirect ? (iree_hal_amd_gpu_kernarg_grid_t){0}
+                 : function->base.kernarg->grid));
+  }
   const uint32_t launch_words = function->launch.user_data_count
                                     ? 24 + function->launch.user_data_count
                                     : 22;
-  if (prepare_words) {
-    // The body rewrites private geometry/arguments. Even fixed address repairs
-    // cannot remove the join protecting a prior invocation's shader readers.
-    buffer->program->writes_private_data = true;
-    buffer->program->invariant_fixups = false;
-  }
   const uint32_t dispatch_words = indirect_parameters ? 4 : 5;
   const uint32_t profile_words = buffer->program->profile ? 8 : 0;
-  const uint32_t word_count =
-      prepare_words + launch_words + dispatch_words + 2 * profile_words;
+  const uint32_t word_count = launch_words + dispatch_words + 2 * profile_words;
   uint32_t command_offset = 0;
   uint32_t* words = NULL;
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_recording_commands(
       &buffer->recording, word_count, &command_offset, &words));
   uint32_t* cursor = words;
-  if (prepare_words) {
-    cursor = iree_hal_amd_gpu_pm4_dispatch_emit_prepare(
-        cursor, prepare_packet ? function->packet->prepare : NULL, 0,
-        storage.count_offset ? &buffer->pool->counts : NULL, 0,
-        buffer->profile.shader);
-  }
-  const uint32_t launch_offset = command_offset + prepare_words * 4;
   const iree_hal_amd_gpu_pm4_launch_inputs_t inputs = {
       .private_segment_size =
           (function->base.metadata->private_segment_fixed_size + 3u) & ~3u};
@@ -1130,7 +1179,8 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
           function->launch.user_data.kernarg_pointer);
   uint32_t kernarg_value = IREE_HAL_AMD_GPU_PM4_VALUE_INSTANCE;
   uint64_t kernarg_displacement = argument_offset;
-  if (indirect && (kernarg_word != UINT16_MAX || function->packet)) {
+  if (indirect &&
+      (kernarg_word != UINT16_MAX || function->packet_kernel_object)) {
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_command_inputs_add_binding(
         &buffer->inputs, bindings.values[0], IREE_HAL_AMD_GPU_PM4_SITE_PROGRAM,
         function->base.kernarg->byte_length, function->base.kernarg->alignment,
@@ -1156,7 +1206,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
   }
   if (kernarg_word != UINT16_MAX) {
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
-        buffer, false, launch_offset + kernarg_word * 4, kernarg_value,
+        buffer, false, command_offset + kernarg_word * 4, kernarg_value,
         kernarg_displacement, !indirect));
   }
   const uint16_t dispatch_id_word =
@@ -1164,16 +1214,16 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
           function->launch.user_data.dispatch_id);
   if (dispatch_id_word != UINT16_MAX) {
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
-        buffer, false, launch_offset + dispatch_id_word * 4,
+        buffer, false, command_offset + dispatch_id_word * 4,
         IREE_HAL_AMD_GPU_PM4_VALUE_DISPATCH_ID, buffer->program->dispatch_count,
         false));
   }
-  if (function->packet) {
+  if (function->packet_kernel_object) {
     const uint16_t packet_word =
         iree_hal_amd_gpu_pm4_launch_user_data_word_offset(
             function->launch.user_data.dispatch_pointer);
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
-        buffer, false, launch_offset + packet_word * 4,
+        buffer, false, command_offset + packet_word * 4,
         IREE_HAL_AMD_GPU_PM4_VALUE_INSTANCE, packet_offset, true));
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
         buffer, true,
@@ -1185,35 +1235,6 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
         buffer, false, command_offset + (word_count - profile_words - 3) * 4,
         parameters_value, config.workgroup_count_ref.offset, false));
-    if (storage.count_offset) {
-      const uint32_t count_offset = argument_offset + storage.count_offset;
-      const uint32_t count_launch_offset =
-          command_offset +
-          (prepare_packet
-               ? IREE_HAL_AMD_GPU_PM4_DISPATCH_PREPARE_LAUNCH_WORDS * 4
-               : 0);
-      IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
-          buffer, true, count_offset, parameters_value,
-          config.workgroup_count_ref.offset, false));
-      IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
-          buffer, true, count_offset + 8, IREE_HAL_AMD_GPU_PM4_VALUE_INSTANCE,
-          argument_offset, true));
-      IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
-          buffer, false, count_launch_offset + 24 * 4,
-          IREE_HAL_AMD_GPU_PM4_VALUE_INSTANCE, count_offset, true));
-    }
-    if (prepare_packet) {
-      const uint32_t prepare_offset = argument_offset + storage.prepare_offset;
-      IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
-          buffer, true, prepare_offset, parameters_value,
-          config.workgroup_count_ref.offset, false));
-      IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
-          buffer, true, prepare_offset + 8, IREE_HAL_AMD_GPU_PM4_VALUE_INSTANCE,
-          packet_offset, true));
-      IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
-          buffer, false, command_offset + 24 * 4,
-          IREE_HAL_AMD_GPU_PM4_VALUE_INSTANCE, prepare_offset, true));
-    }
   }
   const uint64_t* image_addresses =
       iree_hal_amd_gpu_executable_queue_image_addresses(executable);
@@ -1221,22 +1242,13 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
     const uint64_t address = ((uint64_t)function->launch.program[0] << 8) |
                              ((uint64_t)function->launch.program[1] << 40);
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_image(
-        buffer, image_addresses, false, launch_offset + 8, address, 8));
-    if (function->packet) {
+        buffer, image_addresses, false, command_offset + 8, address, 8));
+    if (function->packet_kernel_object) {
       IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_image(
           buffer, image_addresses, true,
           packet_offset +
               offsetof(iree_hal_amd_gpu_pm4_dispatch_packet_t, kernel_object),
-          function->packet->kernel_object, 0));
-      if (prepare_packet) {
-        const iree_hal_amd_gpu_pm4_launch_t* prepare =
-            function->packet->prepare;
-        const uint64_t prepare_address = ((uint64_t)prepare->program[0] << 8) |
-                                         ((uint64_t)prepare->program[1] << 40);
-        IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_image(
-            buffer, image_addresses, false, command_offset + 8, prepare_address,
-            8));
-      }
+          function->packet_kernel_object, 0));
     }
   }
   buffer->program->scratch_wave_byte_length =

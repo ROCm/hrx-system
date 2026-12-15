@@ -68,10 +68,8 @@ uint64_t iree_hal_amd_gpu_aql_argument_length(
   if (!request->function) {
     return 0;
   }
-  const uint64_t length =
-      iree_hal_dispatch_uses_indirect_arguments(request->flags)
-          ? 0
-          : request->function->base.kernarg->byte_length;
+  const uint64_t length = iree_hal_amd_gpu_dispatch_private_argument_length(
+      request->function->base.kernarg, request->flags);
   const uint64_t arguments =
       iree_any_bit_set(request->flags,
                        IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)
@@ -246,7 +244,9 @@ iree_hal_amd_gpu_aql_publish_result_t iree_hal_amd_gpu_aql_publish(
   const iree_hal_amd_gpu_kernarg_layout_t* layout =
       dispatch ? request->function->base.kernarg : NULL;
   const uint64_t kernarg_length =
-      dispatch && !indirect_arguments ? layout->byte_length : 0;
+      dispatch ? iree_hal_amd_gpu_dispatch_private_argument_length(
+                     layout, request->flags)
+               : 0;
   const iree_hal_amd_gpu_profile_operation_t* operation =
       *inout_submission
           ? iree_hal_amd_gpu_aql_submission_profile(*inout_submission)

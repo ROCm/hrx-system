@@ -17,6 +17,11 @@ package(
     licenses = ["notice"],
 )
 
+exports_files(
+    ["grid.loom"],
+    visibility = [":__subpackages__"],
+)
+
 iree_runtime_cc_library(
     name = "barrier",
     hdrs = ["barrier.h"],

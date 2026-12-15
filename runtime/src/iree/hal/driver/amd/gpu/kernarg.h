@@ -74,8 +74,8 @@ typedef struct iree_hal_amd_gpu_kernarg_inputs_t {
 } iree_hal_amd_gpu_kernarg_inputs_t;
 
 // One admitted copy into native argument storage. Source offsets name either
-// dense constants, typed host inputs, or the three indirect workgroup counts,
-// according to the owning table. Destinations may have arbitrary ABI spacing.
+// dense constants or typed host inputs according to the owning table.
+// Destinations may have arbitrary ABI spacing.
 typedef struct iree_hal_amd_gpu_kernarg_copy_t {
   // Byte offset in the native kernarg segment.
   uint16_t target_offset;
@@ -85,20 +85,35 @@ typedef struct iree_hal_amd_gpu_kernarg_copy_t {
   uint16_t length;
 } iree_hal_amd_gpu_kernarg_copy_t;
 
-// One immutable kernel argument layout. Its allocation contains a 56-byte
-// header on 64-bit hosts, then binding offsets, constant copies, runtime
-// copies, indirect geometry copies, ordered input selectors, and cold HAL
-// parameter reflection. No packet protocol or native allocation is owned here.
-// Strings in reflection borrow from the enclosing image.
+// Prepared hidden workgroup count destinations. A native segment is at most
+// UINT16_MAX bytes. Each count occupies four bytes, so its offset plus one
+// fits in a halfword. If an axis occurs more than once, all destinations
+// instead occupy a contiguous halfword table after the private segment.
+typedef struct iree_hal_amd_gpu_kernarg_grid_t {
+  // Byte offsets plus one, or halfword table starts when |end| is nonzero.
+  uint16_t axes[3];
+  // Exclusive table end in halfwords from the segment base, or zero.
+  uint16_t end;
+} iree_hal_amd_gpu_kernarg_grid_t;
+
+static inline bool iree_hal_amd_gpu_kernarg_grid_present(
+    iree_hal_amd_gpu_kernarg_grid_t grid) {
+  return (grid.axes[0] | grid.axes[1] | grid.axes[2]) != 0;
+}
+
+// Immutable native argument layout. One 56-byte header on 64-bit hosts owns
+// binding offsets, constant and runtime copies, ordered input selectors, cold
+// HAL reflection, and any repeated hidden destinations. Reflection strings
+// borrow from the enclosing image.
 typedef struct iree_hal_amd_gpu_kernarg_layout_t {
   // Complete native kernarg extent, including hidden arguments and padding.
   uint32_t byte_length;
   // Required power-of-two native storage alignment.
   uint32_t alignment;
   // Bytes consumed from the dense HAL dispatch constant stream.
-  uint32_t constant_byte_length;
+  uint16_t constant_byte_length;
   // Extent through the last explicit argument, including native ABI holes.
-  uint32_t native_byte_length;
+  uint16_t native_byte_length;
   // Runtime services that executable/queue admission must provide.
   iree_hal_amd_gpu_kernarg_requirements_t requirements;
   // Number of dense HAL bindings and inline uint16_t destination offsets.
@@ -107,8 +122,8 @@ typedef struct iree_hal_amd_gpu_kernarg_layout_t {
   uint16_t constant_copy_count;
   // Number of coalesced runtime input copies following the constant copies.
   uint16_t runtime_copy_count;
-  // Number of coalesced device-count copies following the runtime copies.
-  uint16_t indirect_copy_count;
+  // Hidden XYZ count destinations for device-prepared launches.
+  iree_hal_amd_gpu_kernarg_grid_t grid;
   // Number of HAL-visible parameters; hidden arguments are excluded.
   uint16_t parameter_count;
   // Hidden grid-state pointer offset, present only with GRID_SYNC requirements.
@@ -127,19 +142,6 @@ typedef struct iree_hal_amd_gpu_kernarg_layout_t {
 static inline const uint16_t* iree_hal_amd_gpu_kernarg_layout_binding_offsets(
     const iree_hal_amd_gpu_kernarg_layout_t* layout) {
   return (const uint16_t*)(layout + 1);
-}
-
-// Borrows the prepared hidden-count copies for an indirect launch. Only this
-// compact table is consumed during emission; metadata is never revisited.
-static inline const iree_hal_amd_gpu_kernarg_copy_t*
-iree_hal_amd_gpu_kernarg_layout_indirect_copies(
-    const iree_hal_amd_gpu_kernarg_layout_t* layout) {
-  const uint16_t* binding_offsets =
-      iree_hal_amd_gpu_kernarg_layout_binding_offsets(layout);
-  const iree_hal_amd_gpu_kernarg_copy_t* copies =
-      (const iree_hal_amd_gpu_kernarg_copy_t*)(binding_offsets +
-                                               layout->binding_count);
-  return copies + layout->constant_copy_count + layout->runtime_copy_count;
 }
 
 // Constructs a layout from trusted, range-checked image metadata. This cold
@@ -166,6 +168,11 @@ iree_hal_amd_gpu_kernarg_layout_parameters(
                                                        layout
                                                            ->parameters_offset);
 }
+
+// Appends the destination table for a grid with repeated hidden fields.
+// |target| is private argument storage of at least grid.end * 2 bytes.
+void iree_hal_amd_gpu_kernarg_emplace_grid_table(
+    const iree_hal_amd_gpu_kernarg_layout_t* layout, void* target);
 
 // Writes a complete native argument segment from admitted HAL inputs. Source
 // constants cover constant_byte_length bytes; binding_addresses contains

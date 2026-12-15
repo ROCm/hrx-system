@@ -825,7 +825,7 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
                                         IREE_HAL_DISPATCH_FLAG_COOPERATIVE);
   const bool indirect =
       iree_hal_dispatch_uses_indirect_arguments(dispatch_request->flags);
-  if (dispatch && function->packet && !queue->packets) {
+  if (dispatch && function->packet_kernel_object && !queue->packets) {
     return IREE_HAL_AMD_GPU_PM4_PUBLICATION_GROW_PACKETS;
   }
   const iree_hal_amd_gpu_pm4_dispatch_storage_t argument_storage =
@@ -884,11 +884,10 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
       before.acquire_cache_control |= queue->options.barriers.shader;
     }
   }
-  const bool prepare_packet =
-      dispatch && function->packet && indirect_parameters;
   const uint32_t prepare_words =
-      iree_hal_amd_gpu_pm4_dispatch_prepare_word_count(
-          prepare_packet, argument_storage.count_offset != 0);
+      dispatch && argument_storage.prepare_offset != UINT32_MAX
+          ? IREE_HAL_AMD_GPU_PM4_DISPATCH_PREPARE_WORDS
+          : 0u;
   // The helper-to-kernel dependency can leave hidden counts or dispatch
   // packet geometry dirty in L2. Write them back before retirement lets the
   // host overwrite those slots, even when it never reads the old contents.
@@ -1022,21 +1021,14 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
   arguments->end = argument_end;
   // Reservation commits only the advancing position; ring geometry is fixed.
   queue->producer.ring.reserved_words = candidate.reserved_words;
-  if (argument_storage.length) {
-    iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
-        function, &dispatch_request->launch, dispatch_request->constants,
-        addresses, dispatch_request->flags, &argument_storage,
+  if (argument_storage.length && !indirect) {
+    iree_hal_amd_gpu_dispatch_emplace_arguments(
+        &function->base, &dispatch_request->launch.geometry,
+        dispatch_request->constants, addresses, dispatch_request->flags,
         arguments->memory.contents.data + argument_offset);
   }
-  if (argument_storage.count_offset) {
-    iree_hal_amd_gpu_pm4_count_arguments_t* inputs =
-        (void*)(arguments->memory.contents.data + argument_offset +
-                argument_storage.count_offset);
-    inputs->counts = parameters_address;
-    inputs->target = argument_address;
-  }
   uint64_t packet_address = 0;
-  if (dispatch && function->packet) {
+  if (dispatch && function->packet_kernel_object) {
     const uint64_t packet_offset =
         (position & queue->retirement.capacity_mask) *
         queue->options.barriers.shader_input_granule;
@@ -1046,13 +1038,6 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
     iree_hal_amd_gpu_pm4_dispatch_emplace_packet(
         function, &dispatch_request->launch, dispatch_request->flags, packet);
     packet->kernarg_address = argument_address;
-    if (prepare_packet) {
-      uint64_t* inputs =
-          (void*)(arguments->memory.contents.data + argument_offset +
-                  argument_storage.prepare_offset);
-      inputs[0] = parameters_address;
-      inputs[1] = packet_address;
-    }
   }
   uint32_t* words = iree_hal_amd_gpu_pm4_wait_emit(
       reservation.words, joined_pool, request->wait_count, request->waits);
@@ -1086,13 +1071,16 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
                                             scratch_words);
   if (dispatch) {
     if (prepare_words) {
-      const uint64_t origin = arguments->address + argument_offset;
+      const uint64_t offset = argument_offset + argument_storage.prepare_offset;
+      const uint64_t address = arguments->address + offset;
+      iree_hal_amd_gpu_pm4_grid_emplace(
+          address, parameters_address, indirect ? 0 : argument_address,
+          packet_address,
+          indirect ? (iree_hal_amd_gpu_kernarg_grid_t){0}
+                   : function->base.kernarg->grid,
+          arguments->memory.contents.data + offset);
       words = iree_hal_amd_gpu_pm4_dispatch_emit_prepare(
-          words, prepare_packet ? function->packet->prepare : NULL,
-          origin + argument_storage.prepare_offset,
-          argument_storage.count_offset ? &queue->options.programs->counts
-                                        : NULL,
-          origin + argument_storage.count_offset,
+          words, &queue->options.programs->grids, address,
           queue->options.barriers.shader);
     }
     const iree_hal_amd_gpu_pm4_launch_inputs_t inputs = {
