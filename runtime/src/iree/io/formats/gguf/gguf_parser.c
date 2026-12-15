@@ -6,42 +6,10 @@
 
 #include "iree/io/formats/gguf/gguf_parser.h"
 
-#include <ctype.h>
-
-// File format:
-// https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
-//
-// References:
-// https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h
+// GGUF stores relative tensor offsets but omits byte lengths. Derive each
+// unpadded length from the tensor dimensions and serialized GGML block layout.
+// https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-common.h
 // https://github.com/ggml-org/llama.cpp/blob/master/gguf-py/gguf/constants.py
-//
-// Unfortunately they don't encode tensor sizes so we need to carry a ton of
-// logic/tables for calculating it. We could avoid this by just saying every
-// tensor is the remaining length in the file but that'd be really confusing.
-//
-// Things that would improve the format:
-// - alignment of all fields in the header so that they can be directly accessed
-//   (since strings and such are stored inline and have byte-length alignment
-//   a single string early in the header ensures all other fields in all other
-//   header data are unaligned, preventing us from directly overlaying structs)
-// - all variable-length header data should be in tables as with most other
-//   formats designed for easy parsing/high performance I/O (ELF, etc) - strings
-//   and dimensions as well as embedded metadata arrays should be offsets to
-//   the data in the file instead of inlined
-// - tensor total size should be stored to allow for quickly partitioning files
-//   without relying on the various data type/block structures (some of which
-//   are only conditionally available and will change frequently)
-// - header total size (offset to tensor_data) should be stored to allow
-//   skipping the header or quickly checking for truncated files (currently need
-//   to correctly parse the entire header in order to find the tensor_data)
-// - metadata arrays should have a total length to make it easy to skip them;
-//   since they can contain strings it's not possible given an array type and
-//   element count to know how long it is without parsing all elements and
-//   arrays of strings are even worse - fixed size header fields with externally
-//   referenced variable-length data would make this easy
-//
-// The parser reads serialized fields independently of host structure layout.
-// Tensor storage sizes come from the file ABI, not native decoder structs.
 
 #define GGUF_MAGIC 0x46554747
 #define GGUF_MIN_VERSION 2
@@ -87,21 +55,22 @@ enum ggml_type_e {
   GGML_TYPE_NVFP4 = 40,
   GGML_TYPE_Q1_0 = 41,
   GGML_TYPE_Q2_0 = 42,
-  GGML_TYPE_COUNT = 43,
+  GGML_TYPE_F8_E4M3 = 43,
+  GGML_TYPE_PTQ1_0 = 143,
 };
 typedef uint32_t ggml_type_t;
 
 // Encoded geometry for the current GGML file types. A block includes its scales
-// and quantized payload. Removed file type IDs retain zero entries and fail
-// before size arithmetic. Q8_1 uses two F16 fields, and K blocks have 256
-// values; neither depends on host compiler options or structure padding.
+// and quantized payload. Q8_1 uses two F16 fields, K blocks have 256 values,
+// and PTQ1_0 stores 26 packed bytes and an F16 scale per 128 values.
+// Removed and unassigned IDs have zero block elements.
 typedef struct {
   // Number of logical tensor elements represented by one encoded block.
   uint16_t block_elements;
   // Number of serialized bytes in one complete block, including metadata.
   uint16_t block_bytes;
 } ggml_type_traits_t;
-static const ggml_type_traits_t ggml_type_traits[GGML_TYPE_COUNT] = {
+static const ggml_type_traits_t ggml_type_traits[] = {
     [GGML_TYPE_F32] = {1, 4},        [GGML_TYPE_F16] = {1, 2},
     [GGML_TYPE_Q4_0] = {32, 18},     [GGML_TYPE_Q4_1] = {32, 20},
     [GGML_TYPE_Q5_0] = {32, 22},     [GGML_TYPE_Q5_1] = {32, 24},
@@ -119,7 +88,8 @@ static const ggml_type_traits_t ggml_type_traits[GGML_TYPE_COUNT] = {
     [GGML_TYPE_BF16] = {1, 2},       [GGML_TYPE_TQ1_0] = {256, 54},
     [GGML_TYPE_TQ2_0] = {256, 66},   [GGML_TYPE_MXFP4] = {32, 17},
     [GGML_TYPE_NVFP4] = {64, 36},    [GGML_TYPE_Q1_0] = {128, 18},
-    [GGML_TYPE_Q2_0] = {64, 18},
+    [GGML_TYPE_Q2_0] = {64, 18},     [GGML_TYPE_F8_E4M3] = {1, 1},
+    [GGML_TYPE_PTQ1_0] = {128, 28},
 };
 
 enum gguf_metadata_value_type_e {
@@ -286,17 +256,13 @@ static uint64_t iree_io_gguf_power_of_two_alignment(uint32_t alignment) {
 static iree_status_t iree_io_gguf_calculate_storage_size(
     const gguf_tensor_info_t* tensor_info, uint64_t* out_storage_size) {
   *out_storage_size = 0;
-  if (tensor_info->type >= GGML_TYPE_COUNT) {
+  if (tensor_info->type >= IREE_ARRAYSIZE(ggml_type_traits) ||
+      ggml_type_traits[tensor_info->type].block_elements == 0) {
     return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                            "GGML tensor type %d not supported",
-                            (int)tensor_info->type);
+                            "GGML tensor type %" PRIu32 " not supported",
+                            tensor_info->type);
   }
   const ggml_type_traits_t type_traits = ggml_type_traits[tensor_info->type];
-  if (type_traits.block_elements == 0 || type_traits.block_bytes == 0) {
-    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                            "GGML tensor type %d not supported",
-                            (int)tensor_info->type);
-  }
 
   uint64_t row_length = 1;
   uint64_t element_count = 1;
@@ -312,11 +278,11 @@ static iree_status_t iree_io_gguf_calculate_storage_size(
     }
   }
   if (row_length % (uint64_t)type_traits.block_elements != 0) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "GGML tensor row length %" PRIu64
-                            " is not divisible by type %d block size %u",
-                            row_length, (int)tensor_info->type,
-                            (unsigned)type_traits.block_elements);
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "GGML tensor row length %" PRIu64 " is not divisible by type %" PRIu32
+        " block size %u",
+        row_length, tensor_info->type, (unsigned)type_traits.block_elements);
   }
   const uint64_t block_count =
       element_count / (uint64_t)type_traits.block_elements;
@@ -549,11 +515,6 @@ static iree_status_t iree_io_gguf_append_tensor_info(
                             tensor_info->offset, parser->alignment);
   }
 
-  // Unfortunately (I've said that a lot here?) the total size of the tensor is
-  // not stored and as such we need to calculate it based on the metadata we
-  // have. If they just included the size we wouldn't even have to care about
-  // data type or tensor dimensions and not need to handle the ever-growing list
-  // of hard-coded format types.
   uint64_t storage_size = 0;
   IREE_RETURN_IF_ERROR(
       iree_io_gguf_calculate_storage_size(tensor_info, &storage_size));
