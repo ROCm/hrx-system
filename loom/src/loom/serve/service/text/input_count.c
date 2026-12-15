@@ -76,28 +76,26 @@ iree_status_t loom_serve_text_input_count_run(
     iree_host_size_t default_max_tokens, iree_host_size_t context_capacity,
     loom_serve_text_preparation_result_t* out_result) {
   IREE_TRACE_ZONE_BEGIN(z0);
-  *out_result = (loom_serve_text_preparation_result_t){0};
   IREE_TRACE_ZONE_APPEND_TEXT(z0, name.data, name.size);
   loom_serve_text_input_count_request_t* request = &queue->requests[0];
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, request->receipt.serial);
   queue->input_tokens = 0;
   loom_serve_text_chat_t chat = {0};
-  iree_vm_buffer_t* body = NULL;
-  iree_status_t status = loom_serve_text_request_take_body(
-      &request->body, queue->host_allocator, &body);
-  if (!iree_status_is_ok(status)) {
-    loom_serve_text_preparation_join(out_result, LOOM_SERVICE_WORK_FAILED,
-                                     status);
+  loom_serve_text_request_document_t document;
+  loom_serve_text_request_take_body(LOOM_SERVE_TEXT_PROTOCOL_CHAT,
+                                    &request->body, queue->host_allocator,
+                                    &document, out_result);
+  if (out_result->work != LOOM_SERVICE_WORK_COMPLETED) {
     IREE_RETURN_AND_END_ZONE(z0, iree_ok_status());
   }
-  status = loom_serve_text_chat_initialize(
-      policy, name, body, request->receipt.serial,
+  iree_status_t status = loom_serve_text_chat_initialize(
+      policy, name, document, request->receipt.serial,
       LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT, default_max_tokens,
       queue->host_allocator, &chat);
   // Counting validates options but never binds them to a row.
   iree_vm_buffer_release(chat.options);
   chat.options = NULL;
-  iree_vm_buffer_release(body);
+  iree_vm_buffer_release(document.body);
   loom_serve_text_media_span_t* media_spans = NULL;
   iree_host_size_t media_span_count = 0;
   if (iree_status_is_ok(status)) {
@@ -110,7 +108,7 @@ iree_status_t loom_serve_text_input_count_run(
   iree_allocator_free(queue->host_allocator, media_spans);
   loom_serve_text_chat_deinitialize(&chat);
   if (!iree_status_is_ok(status)) {
-    status = loom_serve_text_preparation_source_result(status, out_result);
+    status = loom_serve_text_preparation_finish(status, out_result);
   }
   IREE_RETURN_AND_END_ZONE(z0, status);
 }

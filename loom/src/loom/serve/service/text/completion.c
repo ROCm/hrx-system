@@ -9,7 +9,6 @@
 #include <limits.h>
 
 #include "iree/base/internal/json.h"
-#include "iree/base/internal/unicode.h"
 #include "loom/serve/service/text/chat_fields.h"
 #include "loom/util/json.h"
 #include "loom/util/stream.h"
@@ -40,20 +39,8 @@ static iree_status_t loom_serve_text_completion_decode(
 }
 
 static iree_status_t loom_serve_text_completion_parse(
-    iree_string_view_t model_name, iree_string_view_t body,
+    iree_string_view_t model_name, iree_string_view_t object,
     loom_serve_text_chat_t* request) {
-  if (!iree_unicode_utf8_validate(body)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "completion JSON must be UTF-8");
-  }
-  iree_string_view_t cursor = body;
-  iree_string_view_t object;
-  IREE_RETURN_IF_ERROR(iree_json_consume_object(&cursor, &object));
-  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
-  if (cursor.size) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "trailing completion JSON");
-  }
   loom_serve_text_chat_field_t fields[] = {
       {"model", LOOM_SERVE_TEXT_CHAT_STRING},
       {"prompt", LOOM_SERVE_TEXT_CHAT_STRING},
@@ -120,19 +107,16 @@ static iree_status_t loom_serve_text_completion_parse(
 
 iree_status_t loom_serve_text_completion_initialize(
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t model_name,
-    iree_vm_buffer_t* body, uint64_t request_id,
+    loom_serve_text_request_document_t document, uint64_t request_id,
     iree_host_size_t default_max_tokens, iree_allocator_t host_allocator,
     loom_serve_text_chat_t* out_request) {
   loom_serve_text_chat_initialize_storage(policy, default_max_tokens,
                                           host_allocator, out_request);
-  const iree_string_view_t json =
-      iree_make_string_view((const char*)iree_vm_buffer_const_data(body),
-                            iree_vm_buffer_length(body));
-  iree_status_t status =
-      loom_serve_text_completion_parse(model_name, json, out_request);
+  iree_status_t status = loom_serve_text_completion_parse(
+      model_name, document.object, out_request);
   if (iree_status_is_ok(status)) {
-    status =
-        loom_serve_text_chat_resolve_options(out_request, body, request_id);
+    status = loom_serve_text_chat_resolve_options(out_request, document.body,
+                                                  request_id);
   }
   if (!iree_status_is_ok(status)) {
     loom_serve_text_chat_deinitialize(out_request);

@@ -778,12 +778,22 @@ class TextFailingAllocator {
 
   iree_allocator_t allocator() { return {this, Control}; }
 
-  void FailNextOwnerAllocation() { target_.store(Target::kOwner); }
-  void FailNextWorkerAllocation() { target_.store(Target::kWorker); }
-  bool armed() const { return target_.load() != Target::kNone; }
+  void FailNextOwnerAllocation() { fail_owner_ = true; }
+  size_t worker_allocations() const { return worker_allocations_.load(); }
+  void FailWorkerAllocation(size_t ordinal) {
+    fail_worker_at_ = worker_allocations() + ordinal;
+  }
+  bool armed() const {
+    return fail_owner_ || fail_worker_at_.load() > worker_allocations();
+  }
 
  private:
-  enum class Target { kNone, kOwner, kWorker };
+  bool ShouldFail() {
+    if (std::this_thread::get_id() == owner_) {
+      return std::exchange(fail_owner_, false);
+    }
+    return ++worker_allocations_ == fail_worker_at_.load();
+  }
 
   static iree_status_t Control(void* self, iree_allocator_command_t command,
                                const void* parameters, void** inout_pointer) {
@@ -791,11 +801,7 @@ class TextFailingAllocator {
     const bool allocating = command == IREE_ALLOCATOR_COMMAND_MALLOC ||
                             command == IREE_ALLOCATOR_COMMAND_CALLOC ||
                             command == IREE_ALLOCATOR_COMMAND_REALLOC;
-    Target target = std::this_thread::get_id() == allocator->owner_
-                        ? Target::kOwner
-                        : Target::kWorker;
-    if (allocating &&
-        allocator->target_.compare_exchange_strong(target, Target::kNone)) {
+    if (allocating && allocator->ShouldFail()) {
       return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                               "text response allocation witness");
     }
@@ -805,8 +811,12 @@ class TextFailingAllocator {
 
   // Serialized service owner selected by the test fixture.
   std::thread::id owner_;
-  // Arm exactly one allocation on the selected side of the CPU handoff.
-  std::atomic<Target> target_{Target::kNone};
+  // Touched only on the serialized owner thread.
+  bool fail_owner_ = false;
+  // Cumulative allocation attempts outside that owner.
+  std::atomic<size_t> worker_allocations_{0};
+  // Absolute worker allocation to refuse once, or zero for none.
+  std::atomic<size_t> fail_worker_at_{0};
   // Real storage owner for every allocation not selected by the witness.
   iree_allocator_t delegate_ = iree_allocator_system();
 };

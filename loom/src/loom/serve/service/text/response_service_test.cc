@@ -71,6 +71,53 @@ TEST_P(TextReplyServiceTest, SinkAllocationFailureDoesNotAdmitARequest) {
   EXPECT_EQ(interface_.telemetry.counters->rejected, 0u);
 }
 
+TEST_P(TextReplyServiceTest, DocumentDepthIsAnInputLimit) {
+  const auto body = R"({"model":"fixture-text","extra":)" +
+                    std::string(256, '[') + "0" + std::string(256, ']') + "}";
+  for (const auto* path :
+       {"/v1/chat/completions", "/v1/chat/completions/input_tokens",
+        "/v1/completions"}) {
+    SCOPED_TRACE(path);
+    const int client = Send(body, "", path);
+    ASSERT_NO_FATAL_FAILURE(Dispatch(client));
+    const auto response = Read(client);
+    EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
+    EXPECT_NE(response.find("JSON nesting depth"), std::string::npos);
+  }
+  EXPECT_EQ(interface_.telemetry.counters->rejected, 3u);
+  EXPECT_EQ(interface_.telemetry.counters->failed, 0u);
+}
+
+TEST_P(TextReplyServiceTest, InputCountAllocationFailuresAreNotDeclines) {
+  // Counting runs the same request renderer and input policy as generation
+  // but has no subsequent device work or output loans. Sweep the complete
+  // preparation without depending on an allocator order or VM buffer size.
+  const auto body = Request(Message("user", "ab"), 2);
+  const auto* path = "/v1/chat/completions/input_tokens";
+  const size_t before = service_allocator_.worker_allocations();
+  const int control = Send(body, "", path);
+  ASSERT_NO_FATAL_FAILURE(Dispatch(control));
+  ExpectInputTokens(Read(control), 2);
+  const size_t count = service_allocator_.worker_allocations() - before;
+  ASSERT_GT(count, 1u);
+  for (size_t ordinal = 1; ordinal <= count; ++ordinal) {
+    SCOPED_TRACE(ordinal);
+    const int client = Send(body, "", path);
+    service_allocator_.FailWorkerAllocation(ordinal);
+    ASSERT_NO_FATAL_FAILURE(Dispatch(client));
+    ASSERT_FALSE(service_allocator_.armed());
+    const auto response = Read(client);
+    EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
+    EXPECT_NE(response.find("text response allocation witness"),
+              std::string::npos);
+    EXPECT_EQ(interface_.telemetry.counters->failed, ordinal);
+    EXPECT_EQ(interface_.telemetry.counters->rejected, 0u);
+  }
+  const int peer = Send(body);
+  ASSERT_NO_FATAL_FAILURE(Dispatch(peer));
+  EXPECT_EQ(Content(Read(peer)), Oracle::Complete("ab", 2));
+}
+
 TEST_P(TextReplyServiceTest, BodyAllocationFailureDoesNotDeclineValidInput) {
   const auto body = Request(Message("user", "ab"), 2);
   for (const auto* path :
@@ -80,7 +127,7 @@ TEST_P(TextReplyServiceTest, BodyAllocationFailureDoesNotDeclineValidInput) {
     loom_serve_http_claim_t* claim = nullptr;
     ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &claim));
     // The CPU loan starts by wrapping the contiguous body for the source VM.
-    service_allocator_.FailNextWorkerAllocation();
+    service_allocator_.FailWorkerAllocation(1);
     ASSERT_NO_FATAL_FAILURE(Drain());
     ASSERT_FALSE(service_allocator_.armed());
     const auto response = Read(client);
@@ -351,13 +398,16 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
   iree_string_builder_deinitialize(&request.body);
   IREE_ASSERT_OK(status);
   session_.request.sink = submission.sink;
-  iree_vm_buffer_t* body = nullptr;
-  IREE_ASSERT_OK(loom_serve_text_request_take_body(&submission.body,
-                                                   host_allocator_, &body));
+  loom_serve_text_request_document_t document = {};
+  loom_serve_text_preparation_result_t result = {};
+  loom_serve_text_request_take_body(LOOM_SERVE_TEXT_PROTOCOL_CHAT,
+                                    &submission.body, host_allocator_,
+                                    &document, &result);
+  IREE_ASSERT_OK(result.status);
   status = loom_serve_text_chat_initialize(
-      loom_serve_text_model_chat_policy(model_), IREE_SV("fixture-text"), body,
-      1, 0, 9, host_allocator_, &session_.request.chat);
-  iree_vm_buffer_release(body);
+      loom_serve_text_model_chat_policy(model_), IREE_SV("fixture-text"),
+      document, 1, 0, 9, host_allocator_, &session_.request.chat);
+  iree_vm_buffer_release(document.body);
   IREE_ASSERT_OK(status);
   loom_serve_text_input_t input = {};
   IREE_ASSERT_OK(loom_serve_text_input_prepare(

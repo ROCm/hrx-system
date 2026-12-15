@@ -6,6 +6,9 @@
 
 #include "loom/serve/service/text/request.h"
 
+#include "iree/base/internal/json.h"
+#include "iree/base/internal/unicode.h"
+
 void loom_serve_text_preparation_join(
     loom_serve_text_preparation_result_t* result,
     loom_service_work_result_t work, iree_status_t status) {
@@ -21,20 +24,50 @@ void loom_serve_text_preparation_join(
   }
 }
 
-iree_status_t loom_serve_text_preparation_source_result(
+iree_status_t loom_serve_text_preparation_finish(
     iree_status_t status, loom_serve_text_preparation_result_t* out_result) {
-  // Authored validation and nested VM calls share one status channel. Keep
-  // that policy local to input preparation. Explicit capacity decisions and
-  // host allocations use their own producer's result.
-  if (iree_status_is_invalid_argument(status) ||
-      iree_status_is_out_of_range(status) ||
-      iree_status_is_unimplemented(status) ||
-      iree_status_is_resource_exhausted(status)) {
+  // The JSON depth limit and explicit admission limits have already been
+  // resolved by their producers. Exhaustion while rendering or materializing
+  // the source input is a failure of this request's work. Authored
+  // input.require reports INVALID_ARGUMENT.
+  if (iree_status_is_resource_exhausted(status)) {
+    loom_serve_text_preparation_join(out_result, LOOM_SERVICE_WORK_FAILED,
+                                     status);
+  } else if (iree_status_is_invalid_argument(status) ||
+             iree_status_is_out_of_range(status) ||
+             iree_status_is_unimplemented(status)) {
     loom_serve_text_preparation_join(out_result, LOOM_SERVICE_WORK_DECLINED,
                                      status);
-    return iree_ok_status();
+  } else {
+    return status;
   }
-  return status;
+  return iree_ok_status();
+}
+
+iree_status_t loom_serve_text_request_parse_document(
+    loom_serve_text_protocol_t protocol, iree_vm_buffer_t* body,
+    loom_serve_text_request_document_t* out_document) {
+  *out_document = (loom_serve_text_request_document_t){0};
+  iree_string_view_t object = iree_string_view_empty();
+  if (protocol != LOOM_SERVE_TEXT_PROTOCOL_SEQUENCE) {
+    const char* kind =
+        protocol == LOOM_SERVE_TEXT_PROTOCOL_CHAT ? "chat" : "completion";
+    iree_string_view_t cursor =
+        iree_make_string_view((const char*)iree_vm_buffer_const_data(body),
+                              iree_vm_buffer_length(body));
+    if (!iree_unicode_utf8_validate(cursor)) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "%s JSON must be UTF-8", kind);
+    }
+    IREE_RETURN_IF_ERROR(iree_json_consume_object(&cursor, &object));
+    IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
+    if (cursor.size) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "trailing %s JSON",
+                              kind);
+    }
+  }
+  *out_document = (loom_serve_text_request_document_t){body, object};
+  return iree_ok_status();
 }
 
 static void loom_serve_text_request_release_body(void* user_data,
@@ -42,9 +75,13 @@ static void loom_serve_text_request_release_body(void* user_data,
   iree_byte_sequence_release((iree_byte_sequence_t*)user_data);
 }
 
-iree_status_t loom_serve_text_request_take_body(
-    iree_byte_sequence_t** inout_body, iree_allocator_t host_allocator,
-    iree_vm_buffer_t** out_buffer) {
+void loom_serve_text_request_take_body(
+    loom_serve_text_protocol_t protocol, iree_byte_sequence_t** inout_body,
+    iree_allocator_t host_allocator,
+    loom_serve_text_request_document_t* out_document,
+    loom_serve_text_preparation_result_t* out_result) {
+  *out_document = (loom_serve_text_request_document_t){0};
+  *out_result = (loom_serve_text_preparation_result_t){0};
   iree_const_byte_span_t span;
   const bool contiguous =
       iree_byte_sequence_try_get_contiguous_span(*inout_body, &span);
@@ -53,10 +90,21 @@ iree_status_t loom_serve_text_request_take_body(
       .function = loom_serve_text_request_release_body,
       .user_data = *inout_body,
   };
-  IREE_RETURN_IF_ERROR(iree_vm_buffer_wrap(
+  iree_vm_buffer_t* body = NULL;
+  iree_status_t status = iree_vm_buffer_wrap(
       IREE_VM_BUFFER_ACCESS_FLAG_READ,
       iree_make_byte_span((void*)span.data, span.data_length), release,
-      host_allocator, out_buffer));
+      host_allocator, &body);
+  if (!iree_status_is_ok(status)) {
+    loom_serve_text_preparation_join(out_result, LOOM_SERVICE_WORK_FAILED,
+                                     status);
+    return;
+  }
   *inout_body = NULL;
-  return iree_ok_status();
+  status = loom_serve_text_request_parse_document(protocol, body, out_document);
+  if (!iree_status_is_ok(status)) {
+    iree_vm_buffer_release(body);
+    loom_serve_text_preparation_join(out_result, LOOM_SERVICE_WORK_DECLINED,
+                                     status);
+  }
 }
