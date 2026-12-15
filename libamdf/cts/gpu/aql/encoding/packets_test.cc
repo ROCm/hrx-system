@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstring>
 
+#include "build_tools/amdgpu/processor_test_data.h"
 #include "gtest/gtest.h"
 
 namespace {
@@ -235,19 +236,22 @@ TEST(AqlEncodingTest, Gfx9CodeCacheInvalidateUsesBounded256ByteRange) {
   EXPECT_EQ(commands, expected);
 }
 
-TEST(AqlEncodingTest, RdnaCodePublicationSelectsGenerationSpecificGcr) {
-  for (uint32_t target : {110501u, 120000u, 120500u}) {
-    SCOPED_TRACE(target);
+TEST(AqlEncodingTest, CodePublicationSelectsGenerationSpecificGcr) {
+  for (const auto& target : amdgpu::testing::kProcessors) {
+    if (target.major != 11 && target.major != 12) {
+      continue;
+    }
+    SCOPED_TRACE(target.name);
     amdf_gpu_endpoint_info_t endpoint = {
-        .gfx_ip = {target / 10000, (target / 100) % 100, target % 100},
+        .gfx_ip = {target.major, target.minor, target.stepping},
     };
     const auto commands =
         aql::CodeCacheInvalidate(endpoint, UINT64_C(0x1234567887654300), 1408);
-    // RDNA's eight-dword ACQUIRE_MEM appends GCR instead of COHER_CNTL.
+    // GFX11 and GFX12 use the eight-dword ACQUIRE_MEM with GCR.
     // Reserved fields and the GFX125x system scope follow the PM4 profile.
-    const uint32_t gcr = target == 110501   ? 0xc3a1u
-                         : target == 120000 ? 0xc181u
-                                            : 0x1c1e1u;
+    const uint32_t gcr = target.major == 11  ? 0xc3a1u
+                         : target.minor == 0 ? 0xc181u
+                                             : 0x1c1e1u;
     const std::vector<uint32_t> expected = {0xc0065800, 0,          6, 0,
                                             0x78876543, 0x00123456, 0, gcr};
     EXPECT_EQ(commands, expected);

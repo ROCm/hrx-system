@@ -43,6 +43,7 @@ amdf_cc_test(
     srcs = [
         "commands_test.cc",
         "profile_test.cc",
+        "//build_tools/amdgpu:processor_test_data.h",
     ],
     deps = [
         ":commands",

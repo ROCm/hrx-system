@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "amdf/gpu.h"
+#include "build_tools/amdgpu/processor_test_data.h"
 #include "gtest/gtest.h"
 
 namespace {
@@ -131,15 +132,16 @@ TEST(DxgEndpointPropertiesTest, PublishesExactlyAdmittedNativeQueueFamilies) {
   }
 }
 
-TEST(DxgEndpointPropertiesTest, RdnaExposesPm4AndSdmaPacketFeatures) {
-  for (uint32_t target : {110000u, 110001u, 110002u, 110003u, 110500u, 110501u,
-                          110502u, 110503u, 110504u, 110700u, 110701u, 110702u,
-                          120000u, 120001u, 120500u, 120501u}) {
-    SCOPED_TRACE(target);
+TEST(DxgEndpointPropertiesTest, Gfx11AndGfx12ExposePm4AndSdmaPacketFeatures) {
+  for (const auto& target : amdgpu::testing::kProcessors) {
+    if (target.major != 11 && target.major != 12) {
+      continue;
+    }
+    SCOPED_TRACE(target.name);
     auto provider = MakeProperties();
-    provider.gfx_ip_major = target / 10000;
-    provider.gfx_ip_minor = (target / 100) % 100;
-    provider.gfx_ip_stepping = target % 100;
+    provider.gfx_ip_major = target.major;
+    provider.gfx_ip_minor = target.minor;
+    provider.gfx_ip_stepping = target.stepping;
     provider.xcc_count = 1;
     provider.shader_engine_count = 4;
     amdf_gpu_endpoint_properties_t properties = {};
@@ -154,13 +156,15 @@ TEST(DxgEndpointPropertiesTest, RdnaExposesPm4AndSdmaPacketFeatures) {
     const auto& sdma = properties.queue_families[1];
     EXPECT_EQ(sdma.command_type, AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA);
     const amdf_queue_format_features_t fence =
-        target >= 120000 ? AMDF_GPU_SDMA_FORMAT_FEATURE_FENCE_SYSTEM
-                         : AMDF_GPU_SDMA_FORMAT_FEATURE_FENCE_MEMORY_TYPE;
+        target.major == 12 ? AMDF_GPU_SDMA_FORMAT_FEATURE_FENCE_SYSTEM
+                           : AMDF_GPU_SDMA_FORMAT_FEATURE_FENCE_MEMORY_TYPE;
     const amdf_queue_format_features_t scope =
-        target >= 120500 ? AMDF_GPU_SDMA_FORMAT_FEATURE_MEMORY_SCOPE : 0;
+        target.major == 12 && target.minor == 5
+            ? AMDF_GPU_SDMA_FORMAT_FEATURE_MEMORY_SCOPE
+            : 0;
     const amdf_queue_format_features_t rectangle =
         AMDF_GPU_SDMA_FORMAT_FEATURE_COPY_LINEAR_RECT |
-        (target >= 120000
+        (target.major == 12
              ? AMDF_GPU_SDMA_FORMAT_FEATURE_COPY_LINEAR_RECT_WIDE
              : AMDF_GPU_SDMA_FORMAT_FEATURE_COPY_LINEAR_RECT_EXTENDED_Z);
     EXPECT_EQ(sdma.format_features,

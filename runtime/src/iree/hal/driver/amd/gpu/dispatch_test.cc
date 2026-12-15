@@ -9,6 +9,7 @@
 #include <array>
 #include <cstring>
 
+#include "build_tools/amdgpu/processor_test_data.h"
 #include "iree/base/internal/memory_copy.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -409,58 +410,38 @@ class DispatchConcurrencyTest : public ::testing::Test {
 };
 
 TEST_F(DispatchConcurrencyTest, EncodedVectorAllocationsAcrossArchitectures) {
-  struct Case {
-    // Native GFX IP major version.
-    uint32_t major;
-    // Native GFX IP minor version.
-    uint32_t minor;
-    // Native GFX IP stepping.
-    uint32_t stepping;
-    // Encoded vector-register block count minus one.
-    uint32_t encoded_registers;
-    // Work-items in the queried group.
-    uint32_t workitems;
-    // Hardware scheduling domains in the 16-CU fixture.
-    uint32_t domains;
-    // Independently calculated whole workgroups per domain.
-    uint32_t groups;
-  };
-  const Case cases[] = {
-      {9, 0, 0, 19, 64, 16, 12},  // 256 / 80 = 3 waves/SIMD.
-      {9, 0, 8, 19, 64, 16, 12},
-      {9, 0, 10, 19, 64, 16, 12},  // 512 / 160 = 3 waves/SIMD.
-      {9, 4, 2, 19, 64, 16, 12},
-      {9, 5, 0, 19, 64, 16, 12},
-      {10, 1, 0, 12, 64, 16, 9},   // 1024 / 104 = 9 waves/SIMD.
-      {10, 3, 0, 12, 64, 16, 9},   // 1024 / 112 = 9 waves/SIMD.
-      {11, 0, 0, 12, 64, 16, 12},  // 1536 / 120 = 12 waves/SIMD.
-      {11, 0, 1, 12, 64, 16, 12},
-      {11, 0, 2, 12, 64, 16, 9},
-      {11, 0, 3, 12, 64, 16, 9},
-      {11, 5, 0, 12, 64, 16, 9},
-      {11, 5, 1, 12, 64, 16, 12},
-      {11, 5, 2, 12, 64, 16, 9},
-      {11, 5, 3, 12, 64, 16, 9},
-      {11, 5, 4, 12, 64, 16, 9},
-      {11, 7, 0, 12, 64, 16, 9},
-      {12, 0, 0, 12, 64, 16, 12},
-      {12, 0, 1, 12, 64, 16, 12},
-      {12, 5, 0, 6, 128, 16, 12},  // 1536 / round(112, 24) = 12.
-      {12, 5, 1, 6, 128, 16, 12},
-  };
-  for (const auto& test : cases) {
-    SCOPED_TRACE(::testing::Message()
-                 << test.major << '.' << test.minor << '.' << test.stepping);
-    SetTarget(test.major, test.minor, test.stepping);
-    kernel_.compute_pgm_rsrc1 = test.encoded_registers;
-    IREE_ASSERT_OK(Query(test.workitems));
-    EXPECT_EQ(concurrency_.scheduling_domain_count, test.domains);
+  for (const auto& target : amdgpu::testing::kProcessors) {
+    SCOPED_TRACE(target.name);
+    SetTarget(target.major, target.minor, target.stepping);
+    uint32_t workitems = 64;
+    uint32_t groups = 0;
+    if (target.major == 9) {
+      // 256 / 80 or 512 / 160 = 3 waves/SIMD.
+      kernel_.compute_pgm_rsrc1 = 19;
+      groups = 12;
+    } else if (target.major == 12 && target.minor == 5) {
+      // Four waves per group. 1536 / round(112, 24) = 12 waves/SIMD.
+      kernel_.compute_pgm_rsrc1 = 6;
+      workitems = 128;
+      groups = 12;
+    } else {
+      // 1024 / 104 or 1024 / 112 = 9 waves/SIMD. Larger register files
+      // hold 1536 / 120 = 12 waves/SIMD.
+      kernel_.compute_pgm_rsrc1 = 12;
+      const bool large_register_file =
+          target.major == 12 || std::strcmp(target.name, "gfx1100") == 0 ||
+          std::strcmp(target.name, "gfx1101") == 0 ||
+          std::strcmp(target.name, "gfx1151") == 0;
+      groups = large_register_file ? 12 : 9;
+    }
+    IREE_ASSERT_OK(Query(workitems));
+    EXPECT_EQ(concurrency_.scheduling_domain_count, 16u);
     EXPECT_EQ(concurrency_.maximum_concurrent_workgroup_count_per_domain,
-              test.groups);
-    IREE_ASSERT_OK(Query(test.workitems, 0, 4));
+              groups);
+    IREE_ASSERT_OK(Query(workitems, 0, 4));
     EXPECT_EQ(concurrency_.scheduling_domain_count, 4u);
     EXPECT_EQ(concurrency_.maximum_concurrent_workgroup_count_per_domain,
-              test.groups);
+              groups);
   }
 }
 

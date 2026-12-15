@@ -230,7 +230,10 @@ amdf_cc_test(
 
 amdf_cc_test(
     name = "endpoint_properties_test",
-    srcs = ["endpoint_properties_test.cc"],
+    srcs = [
+        "endpoint_properties_test.cc",
+        "//build_tools/amdgpu:processor_test_data.h",
+    ],
     deps = [
         ":endpoint_properties",
         "//third_party:google_test",

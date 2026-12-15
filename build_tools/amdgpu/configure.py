@@ -24,6 +24,11 @@ def emit_variable(name, value):
         print(f'set(_{name} "{";".join(values)}")')
 
 
+def emit_file(filename, lines):
+    print(f'file(CONFIGURE OUTPUT "build_tools/amdgpu/{filename}"')
+    print("  CONTENT [=[" + "\n".join(lines) + "]=] @ONLY)")
+
+
 def configure(module):
     loader = bazel_to_cmake_loads.ModuleLoader(_ROOT, bindings={})
     for name, value in loader.load_file(module).items():
@@ -33,8 +38,10 @@ def configure(module):
     if module == _PACKAGE / "target_map.bzl":
         native = loader.load_file(_PACKAGE / "native_tables.bzl")
         for filename, lines in native["iree_amdgpu_native_tables"]().items():
-            print(f'file(CONFIGURE OUTPUT "build_tools/amdgpu/{filename}"')
-            print("  CONTENT [=[" + "\n".join(lines) + "]=] @ONLY)")
+            emit_file(filename, lines)
+        print("if(IREE_BUILD_TESTS)")
+        emit_file("processor_test_data.h", native["iree_amdgpu_processor_test_data"]())
+        print("endif()")
 
     inputs = loader.inputs | {Path(__file__), Path(bazel_to_cmake_loads.__file__)}
     print("set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS")

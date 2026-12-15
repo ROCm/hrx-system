@@ -12,7 +12,7 @@ load(
     ":device_toolchain_repository_test.bzl",
     "device_toolchain_repository_test_suite",
 )
-load(":native_tables.bzl", "iree_amdgpu_native_tables")
+load(":native_tables.bzl", "iree_amdgpu_native_tables", "iree_amdgpu_processor_test_data")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -56,3 +56,10 @@ iree_py_test(
     )
     for filename, lines in iree_amdgpu_native_tables().items()
 ]
+
+write_file(
+    name = "processor_test_data",
+    testonly = True,
+    out = "processor_test_data.h",
+    content = iree_amdgpu_processor_test_data(),
+)

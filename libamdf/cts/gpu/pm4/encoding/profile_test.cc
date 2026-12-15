@@ -8,39 +8,25 @@
 
 #include <array>
 
+#include "build_tools/amdgpu/processor_test_data.h"
 #include "gtest/gtest.h"
 
 namespace {
 
 TEST(Pm4ProfileTest, CoversThePm4PhysicalTargetFamilies) {
-  constexpr std::array<std::array<uint32_t, 3>, 15> targets = {{
-      {11, 0, 0},
-      {11, 0, 1},
-      {11, 0, 2},
-      {11, 0, 3},
-      {11, 5, 0},
-      {11, 5, 1},
-      {11, 5, 2},
-      {11, 5, 3},
-      {11, 7, 0},
-      {11, 7, 1},
-      {11, 7, 2},
-      {12, 0, 0},
-      {12, 0, 1},
-      {12, 5, 0},
-      {12, 5, 1},
-  }};
-  for (const auto& target : targets) {
-    SCOPED_TRACE(::testing::Message()
-                 << target[0] << '.' << target[1] << '.' << target[2]);
+  for (const auto& target : amdgpu::testing::kProcessors) {
+    if (target.major != 11 && target.major != 12) {
+      continue;
+    }
+    SCOPED_TRACE(target.name);
     amdf_gpu_endpoint_info_t endpoint = {
-        .gfx_ip = {target[0], target[1], target[2]},
+        .gfx_ip = {target.major, target.minor, target.stepping},
     };
     const auto* profile = Pm4CommandProfile::Find(endpoint);
     ASSERT_NE(profile, nullptr);
-    EXPECT_EQ(profile->supports_wave64, target[0] != 12 || target[1] != 5);
-    EXPECT_EQ(profile->group_segment_unit_byte_length,
-              target[0] == 12 && target[1] == 5 ? 2048u : 512u);
+    const bool gfx125 = target.major == 12 && target.minor == 5;
+    EXPECT_EQ(profile->supports_wave64, !gfx125);
+    EXPECT_EQ(profile->group_segment_unit_byte_length, gfx125 ? 2048u : 512u);
     // The strict gfx1250 instruction set does not change these PM4 registers.
     endpoint.asic_revision = 1;
     EXPECT_EQ(Pm4CommandProfile::Find(endpoint), profile);

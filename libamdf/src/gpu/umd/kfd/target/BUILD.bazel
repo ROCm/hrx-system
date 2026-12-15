@@ -32,7 +32,10 @@ amdf_cc_library(
 
 amdf_cc_test(
     name = "compute_storage_test",
-    srcs = ["compute_storage_test.cc"],
+    srcs = [
+        "compute_storage_test.cc",
+        "//build_tools/amdgpu:processor_test_data.h",
+    ],
     target_compatible_with = KFD_COMPATIBILITY,
     deps = [
         ":compute_storage",

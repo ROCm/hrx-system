@@ -579,7 +579,10 @@ iree_runtime_cc_library(
 
 iree_runtime_cc_test(
     name = "dispatch_test",
-    srcs = ["dispatch_test.cc"],
+    srcs = [
+        "dispatch_test.cc",
+        "//build_tools/amdgpu:processor_test_data.h",
+    ],
     target_compatible_with = _NATIVE_DEVICE_COMPATIBLE_WITH,
     deps = [
         ":dispatch",
