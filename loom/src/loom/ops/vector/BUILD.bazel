@@ -71,6 +71,7 @@ loom_generated_cc_library(
         "combining.h",
         "construction.h",
         "fragment.h",
+        "integer_dot.h",
         "interleave.h",
         "memory.h",
         "ops.h",

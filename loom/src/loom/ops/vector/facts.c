@@ -40,6 +40,7 @@
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/compare.h"
 #include "loom/ops/vector/fragment.h"
+#include "loom/ops/vector/integer_dot.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/util/fact_table.h"
 #include "loom/util/fact_vector_partition.h"
@@ -1582,26 +1583,6 @@ static iree_status_t loom_vector_transform_hadamard_facts(
                                                   result_facts);
 }
 
-static bool loom_vector_dot4i_lhs_is_signed(uint8_t kind) {
-  return kind == LOOM_VECTOR_DOT4I_KIND_S8S8 ||
-         kind == LOOM_VECTOR_DOT4I_KIND_S8U8;
-}
-
-static bool loom_vector_dot4i_rhs_is_signed(uint8_t kind) {
-  return kind == LOOM_VECTOR_DOT4I_KIND_S8S8 ||
-         kind == LOOM_VECTOR_DOT4I_KIND_U8S8;
-}
-
-static bool loom_vector_dot8i4_lhs_is_signed(uint8_t kind) {
-  return kind == LOOM_VECTOR_DOT8I4_KIND_S4S4 ||
-         kind == LOOM_VECTOR_DOT8I4_KIND_S4U4;
-}
-
-static bool loom_vector_dot8i4_rhs_is_signed(uint8_t kind) {
-  return kind == LOOM_VECTOR_DOT8I4_KIND_S4S4 ||
-         kind == LOOM_VECTOR_DOT8I4_KIND_U4S4;
-}
-
 typedef enum loom_vector_dot4f8_format_e {
   LOOM_VECTOR_DOT4F8_FORMAT_FP8,
   LOOM_VECTOR_DOT4F8_FORMAT_BF8,
@@ -1652,44 +1633,37 @@ static float loom_vector_dot4f8_decode_field(loom_vector_dot4f8_format_t format,
   return NAN;
 }
 
-static int32_t loom_vector_dot_wrapping_mul_add_i32(int32_t accumulator,
-                                                    int32_t lhs, int32_t rhs) {
-  const uint32_t raw_result =
-      (uint32_t)accumulator + (uint32_t)((int64_t)lhs * rhs);
+// Each group fits in signed i32. Only the sum with the accumulator wraps.
+static int32_t loom_vector_dot_accumulate_i32(int32_t accumulator,
+                                              int32_t product) {
+  const uint32_t raw_result = (uint32_t)accumulator + (uint32_t)product;
   int32_t result = 0;
   memcpy(&result, &raw_result, sizeof(result));
   return result;
 }
 
-static bool loom_vector_dot4i_apply(uint8_t kind, int64_t lhs_raw,
-                                    int64_t rhs_raw, int32_t* accumulator) {
-  if (kind >= LOOM_VECTOR_DOT4I_KIND_COUNT_) {
-    return false;
-  }
+static int32_t loom_vector_dot4i_product(uint8_t kind, int64_t lhs_raw,
+                                         int64_t rhs_raw) {
   int32_t lhs = loom_vector_extend_integer_field_i32(
-      lhs_raw, 8, loom_vector_dot4i_lhs_is_signed(kind));
+      lhs_raw, 8, loom_vector_integer_dot_lhs_is_signed(kind));
   int32_t rhs = loom_vector_extend_integer_field_i32(
-      rhs_raw, 8, loom_vector_dot4i_rhs_is_signed(kind));
-  *accumulator = loom_vector_dot_wrapping_mul_add_i32(*accumulator, lhs, rhs);
-  return true;
+      rhs_raw, 8, loom_vector_integer_dot_rhs_is_signed(kind));
+  return lhs * rhs;
 }
 
-static bool loom_vector_dot8i4_apply(uint8_t kind, uint32_t lhs_raw,
-                                     uint32_t rhs_raw, int32_t* accumulator) {
-  if (kind >= LOOM_VECTOR_DOT8I4_KIND_COUNT_) {
-    return false;
-  }
-  bool lhs_is_signed = loom_vector_dot8i4_lhs_is_signed(kind);
-  bool rhs_is_signed = loom_vector_dot8i4_rhs_is_signed(kind);
-  for (uint8_t field_ordinal = 0; field_ordinal < 8; ++field_ordinal) {
-    uint8_t shift = (uint8_t)(4 * field_ordinal);
+static int32_t loom_vector_dot8i4_product(uint8_t kind, uint32_t lhs_raw,
+                                          uint32_t rhs_raw) {
+  bool lhs_is_signed = loom_vector_integer_dot_lhs_is_signed(kind);
+  bool rhs_is_signed = loom_vector_integer_dot_rhs_is_signed(kind);
+  int32_t product = 0;
+  for (uint8_t shift = 0; shift < 32; shift += 4) {
     int32_t lhs = loom_vector_extend_integer_field_i32(lhs_raw >> shift, 4,
                                                        lhs_is_signed);
     int32_t rhs = loom_vector_extend_integer_field_i32(rhs_raw >> shift, 4,
                                                        rhs_is_signed);
-    *accumulator = loom_vector_dot_wrapping_mul_add_i32(*accumulator, lhs, rhs);
+    product += lhs * rhs;
   }
-  return true;
+  return product;
 }
 
 static bool loom_vector_dot4f8_apply(uint8_t kind, uint32_t lhs_raw,
@@ -6229,11 +6203,8 @@ iree_status_t loom_vector_dot4i_facts(loom_fact_context_t* context,
         !loom_vector_facts_query_exact_i32(acc_element, &accumulator)) {
       return loom_vector_make_unknown_facts(result_facts);
     }
-    for (uint8_t group_lane = 0; group_lane < 4; ++group_lane) {
-      if (!loom_vector_dot4i_apply(kind, lhs_value, rhs_value, &accumulator)) {
-        return loom_vector_make_unknown_facts(result_facts);
-      }
-    }
+    accumulator = loom_vector_dot_accumulate_i32(
+        accumulator, 4 * loom_vector_dot4i_product(kind, lhs_value, rhs_value));
     return loom_value_facts_make_uniform_element(
         context, loom_value_facts_exact_i64(accumulator), &result_facts[0]);
   }
@@ -6258,6 +6229,7 @@ iree_status_t loom_vector_dot4i_facts(loom_fact_context_t* context,
         !loom_vector_facts_query_exact_i32(acc, &accumulator)) {
       return loom_vector_make_unknown_facts(result_facts);
     }
+    int32_t product = 0;
     for (uint8_t group_lane = 0; group_lane < 4; ++group_lane) {
       iree_host_size_t source_lane = 0;
       loom_value_facts_t lhs = {0};
@@ -6271,12 +6243,13 @@ iree_status_t loom_vector_dot4i_facts(loom_fact_context_t* context,
           !loom_vector_facts_query_lane(context, operand_facts[1], source_lane,
                                         &rhs) ||
           !loom_vector_facts_query_exact_i64(lhs, &lhs_value) ||
-          !loom_vector_facts_query_exact_i64(rhs, &rhs_value) ||
-          !loom_vector_dot4i_apply(kind, lhs_value, rhs_value, &accumulator)) {
+          !loom_vector_facts_query_exact_i64(rhs, &rhs_value)) {
         return loom_vector_make_unknown_facts(result_facts);
       }
+      product += loom_vector_dot4i_product(kind, lhs_value, rhs_value);
     }
-    lanes[result_lane] = loom_value_facts_exact_i64(accumulator);
+    lanes[result_lane] = loom_value_facts_exact_i64(
+        loom_vector_dot_accumulate_i32(accumulator, product));
   }
 
   loom_value_fact_small_static_lanes_t lane_slice = {
@@ -6307,10 +6280,11 @@ iree_status_t loom_vector_dot8i4_facts(loom_fact_context_t* context,
     int32_t accumulator = 0;
     if (!loom_vector_facts_query_exact_u32_bits(lhs_element, &lhs_bits) ||
         !loom_vector_facts_query_exact_u32_bits(rhs_element, &rhs_bits) ||
-        !loom_vector_facts_query_exact_i32(acc_element, &accumulator) ||
-        !loom_vector_dot8i4_apply(kind, lhs_bits, rhs_bits, &accumulator)) {
+        !loom_vector_facts_query_exact_i32(acc_element, &accumulator)) {
       return loom_vector_make_unknown_facts(result_facts);
     }
+    accumulator = loom_vector_dot_accumulate_i32(
+        accumulator, loom_vector_dot8i4_product(kind, lhs_bits, rhs_bits));
     return loom_value_facts_make_uniform_element(
         context, loom_value_facts_exact_i64(accumulator), &result_facts[0]);
   }
@@ -6340,10 +6314,11 @@ iree_status_t loom_vector_dot8i4_facts(loom_fact_context_t* context,
                                       &acc) ||
         !loom_vector_facts_query_exact_u32_bits(lhs, &lhs_bits) ||
         !loom_vector_facts_query_exact_u32_bits(rhs, &rhs_bits) ||
-        !loom_vector_facts_query_exact_i32(acc, &accumulator) ||
-        !loom_vector_dot8i4_apply(kind, lhs_bits, rhs_bits, &accumulator)) {
+        !loom_vector_facts_query_exact_i32(acc, &accumulator)) {
       return loom_vector_make_unknown_facts(result_facts);
     }
+    accumulator = loom_vector_dot_accumulate_i32(
+        accumulator, loom_vector_dot8i4_product(kind, lhs_bits, rhs_bits));
     lanes[result_lane] = loom_value_facts_exact_i64(accumulator);
   }
 

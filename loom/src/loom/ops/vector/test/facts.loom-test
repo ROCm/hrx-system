@@ -1264,6 +1264,58 @@ func.def @integer_dot_facts_wrap_i32() -> (i32, i32) {
 
 // ====
 
+// The mixed byte products are negative and wrap across INT_MIN.
+func.def @dot4i_signs() -> (i32, i32, i32, i32) {
+  %lhs = vector.splati -128 : vector<4xi8>
+  %rhs = vector.splati -1 : vector<4xi8>
+  %acc = vector.splati -2147483648 : vector<1xi32>
+  %s8s8 = vector.dot4i<s8s8> %lhs, %rhs, %acc : vector<4xi8>, vector<4xi8>, vector<1xi32>
+  %ss = vector.extract %s8s8[0] : vector<1xi32> -> i32
+  %u8s8 = vector.dot4i<u8s8> %lhs, %rhs, %acc : vector<4xi8>, vector<4xi8>, vector<1xi32>
+  %us = vector.extract %u8s8[0] : vector<1xi32> -> i32
+  %s8u8 = vector.dot4i<s8u8> %lhs, %rhs, %acc : vector<4xi8>, vector<4xi8>, vector<1xi32>
+  %su = vector.extract %s8u8[0] : vector<1xi32> -> i32
+  %u8u8 = vector.dot4i<u8u8> %lhs, %rhs, %acc : vector<4xi8>, vector<4xi8>, vector<1xi32>
+  %uu = vector.extract %u8u8[0] : vector<1xi32> -> i32
+  func.return %ss, %us, %su, %uu : i32, i32, i32, i32
+}
+// ----
+func.def @dot4i_signs() -> (i32, i32, i32, i32) {
+  %ss = scalar.constant -2147483136 : i32
+  %us = scalar.constant 2147483136 : i32
+  %su = scalar.constant 2147353088 : i32
+  %uu = scalar.constant -2147353088 : i32
+  func.return %ss, %us, %su, %uu : i32, i32, i32, i32
+}
+
+// ====
+
+// The end fields of 0x8000000F and 0xF0000002 distinguish all four signs.
+func.def @dot8i4_signs() -> (i32, i32, i32, i32) {
+  %lhs = vector.constanti [-2147483633] : vector<1xi32>
+  %rhs = vector.constanti [-268435454] : vector<1xi32>
+  %acc = vector.splati -2147483648 : vector<1xi32>
+  %s4s4 = vector.dot8i4<s4s4> %lhs, %rhs, %acc : vector<1xi32>
+  %ss = vector.extract %s4s4[0] : vector<1xi32> -> i32
+  %u4s4 = vector.dot8i4<u4s4> %lhs, %rhs, %acc : vector<1xi32>
+  %us = vector.extract %u4s4[0] : vector<1xi32> -> i32
+  %s4u4 = vector.dot8i4<s4u4> %lhs, %rhs, %acc : vector<1xi32>
+  %su = vector.extract %s4u4[0] : vector<1xi32> -> i32
+  %u4u4 = vector.dot8i4<u4u4> %lhs, %rhs, %acc : vector<1xi32>
+  %uu = vector.extract %u4u4[0] : vector<1xi32> -> i32
+  func.return %ss, %us, %su, %uu : i32, i32, i32, i32
+}
+// ----
+func.def @dot8i4_signs() -> (i32, i32, i32, i32) {
+  %ss = scalar.constant -2147483642 : i32
+  %us = scalar.constant -2147483626 : i32
+  %su = scalar.constant 2147483526 : i32
+  %uu = scalar.constant -2147483498 : i32
+  func.return %ss, %us, %su, %uu : i32, i32, i32, i32
+}
+
+// ====
+
 // Uniform packed-dot facts remain useful for dynamic vectors when a later
 // consumer can exploit a shape-independent identity.
 func.def @dot8i4_uniform_dynamic_identity(%n: index) -> (i32) {
