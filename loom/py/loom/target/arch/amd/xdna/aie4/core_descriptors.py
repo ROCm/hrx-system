@@ -180,8 +180,8 @@ class Operation:
     access_bits: int = 0
     # Synchronization event shared by the encodings of one lock operation.
     lock: str = ""
-    # Moves a scalar between register banks or replicates it across lanes.
-    scalar_transfer: bool = False
+    # Transfers a complete register value or replicates it across lanes.
+    register_transfer: bool = False
 
 
 def _locks() -> Iterator[Operation]:
@@ -414,13 +414,14 @@ _OPERATIONS = (
         "MOV_alu_mv_mv_mv_scl",
         (Register("dst", "dj"),),
         (Register("src", "r"),),
+        register_transfer=True,
     ),
     Operation(
         "mov.r.p",
         "MOV_alu_mv_mv_mv_scl",
         (Register("dst", "r"),),
         (Register("src", "p"),),
-        scalar_transfer=True,
+        register_transfer=True,
     ),
     *(
         Operation(
@@ -533,7 +534,11 @@ _OPERATIONS = (
     Operation("jnz", "JNZ_lng_jumpc_imm", (), (Register("s0", "r"),)),
     *(
         Operation(
-            f"copy.{bank}", form, (Register("dst", bank),), (Register("src", bank),)
+            f"copy.{bank}",
+            form,
+            (Register("dst", bank),),
+            (Register("src", bank),),
+            register_transfer=True,
         )
         for bank, form in (
             ("r", "MOV_alu_mv_mv_mv_scl"),
@@ -588,7 +593,7 @@ _OPERATIONS = (
             f"VBCST_{width}_vec_broadcast_{bank}",
             (Register("dst", bank),),
             (Register("src", scalar_bank),),
-            scalar_transfer=True,
+            register_transfer=True,
         )
         for width, scalar_bank, _, _ in _SCALAR_TRANSFERS
         for bank in ("x", "y")
@@ -630,6 +635,7 @@ _OPERATIONS = (
         "MOV_alu_mv_mv_mv_scl",
         (Register("dst", "s2"),),
         (Register("src", "r"),),
+        register_transfer=True,
     ),
     Operation(
         "fx2flt",
@@ -808,6 +814,7 @@ _OPERATIONS = (
         "VMOV_alu_mv_mv_mv_1024_mv_1024_cm_fy_imm_mCM_imm",
         (Register("dst", "cm"),),
         (Register("src", "y"),),
+        register_transfer=True,
     ),
     *_locks(),
     *_vector_logic(),
@@ -1091,9 +1098,9 @@ def _descriptors():
         elif op_kind is d.DescriptorOpKind.CONST:
             flags = (d.DescriptorFlag.DEAD_REMOVABLE,)
             constraints += (d.Constraint(d.ConstraintKind.REMATERIALIZABLE, 0),)
-        elif op.scalar_transfer:
-            # A transfer can retain its scalar source or reconstruct a
-            # constant source along with the destination.
+        elif op.register_transfer:
+            # Reuse a stable source or reconstruct a closed literal chain
+            # through the transfer.
             flags = (d.DescriptorFlag.DEAD_REMOVABLE,)
             instruction_classes = (d.InstructionClass.REGISTER_MOVE,)
             constraints += (d.Constraint(d.ConstraintKind.REMATERIALIZABLE, 0, 1),)
