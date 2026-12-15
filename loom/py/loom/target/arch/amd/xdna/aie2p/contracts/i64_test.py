@@ -20,6 +20,7 @@ from loom.target.contracts import (
     DescriptorRule,
     EmitDescriptorOp,
     EmitRegisterConcat,
+    EmitRegisterCopy,
     EmitRegisterSlice,
     GuardKind,
     ValueRef,
@@ -196,6 +197,9 @@ def _evaluate_pair_vector_rule(rule: DescriptorRule, **inputs: int) -> int:
     """Interpret register bits so every instruction chooses its own lane width."""
     values = {ValueRef.operand(field): value for field, value in inputs.items()}
     for emit in rule.emit:
+        if isinstance(emit, EmitRegisterCopy):
+            values[emit.result] = values[emit.source]
+            continue
         if isinstance(emit, EmitRegisterConcat):
             values[emit.result] = _pack((values[v] for v in emit.sources), 32)
             continue
@@ -203,6 +207,14 @@ def _evaluate_pair_vector_rule(rule: DescriptorRule, **inputs: int) -> int:
         tag = emit.descriptor.semantic_tag
         if tag == "integer.const.i32":
             result = _u32(emit.immediates["i"])
+        elif tag == "integer.add.i32":
+            result = _u32(operands["s0"] + operands["s1"])
+        elif tag == "integer.and.i32":
+            result = operands["s0"] & operands["s1"]
+        elif tag == "integer.or.i32":
+            result = operands["s0"] | operands["s1"]
+        elif tag == "integer.lshl.i32":
+            result = _logical_shift(operands["s0"], operands["s1"])
         elif tag == "integer.and.bits512":
             result = operands["s1"] & operands["s2"]
         elif tag == "integer.or.bits512":
@@ -221,13 +233,19 @@ def _evaluate_pair_vector_rule(rule: DescriptorRule, **inputs: int) -> int:
             width = 16 if "i16" in tag else 32
             result = _pack((x == 0 for x in _unpack(operands["s2"], width)), 1)
         elif tag in (
+            "integer.cmp.lt.signed.i32x16.native",
+            "integer.cmp.ge.signed.i32x16.native",
+            "integer.cmp.ge.unsigned.i32x16.native",
             "integer.cmp.lt.unsigned.i32x16.native",
             "integer.cmp.lt.unsigned.i32x16.low32",
             "integer.cmp.ge.unsigned.i32x16.low32",
         ):
             a, b = (_unpack(operands[k], 32) for k in ("s1", "s2"))
             relation = int.__ge__ if ".ge." in tag else int.__lt__
-            result = _pack((relation(x, y) for x, y in zip(a, b, strict=True)), 1)
+            convert = _s32 if ".signed." in tag else int
+            result = _pack(
+                (relation(convert(x), convert(y)) for x, y in zip(a, b, strict=True)), 1
+            )
         elif tag in (
             "integer.select.i16x32.native",
             "integer.select.i32x16.mask64",
@@ -607,6 +625,27 @@ def test_i64_vector_bitwise_recipes_are_exact() -> None:
             result = _evaluate_pair_vector_rule(rule, lhs=lhs, rhs=rhs)
             expected = _pack(
                 operation(a, b) for a, b in zip(lhs_lanes, rhs_lanes, strict=True)
+            )
+            assert result == expected
+
+
+def test_i64_vector_extrema_keep_both_words_of_each_winner() -> None:
+    def signed_key(value: int) -> int:
+        return value ^ (1 << 63)
+
+    rules = (
+        (_rule(vector.vector_minsi), min, signed_key),
+        (_rule(vector.vector_maxsi), max, signed_key),
+        (_rule(vector.vector_minui), min, int),
+        (_rule(vector.vector_maxui), max, int),
+    )
+    for lhs_lanes, rhs_lanes in _pair_vector_samples():
+        lhs, rhs = _pack(lhs_lanes), _pack(rhs_lanes)
+        for rule, operation, key in rules:
+            result = _evaluate_pair_vector_rule(rule, lhs=lhs, rhs=rhs)
+            expected = _pack(
+                operation(a, b, key=key)
+                for a, b in zip(lhs_lanes, rhs_lanes, strict=True)
             )
             assert result == expected
 

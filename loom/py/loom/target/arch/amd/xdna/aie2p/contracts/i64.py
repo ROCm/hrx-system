@@ -385,6 +385,21 @@ AIE2P_I64_RULES = (
     ),
     # AIE2P exposes logical predicates as register pairs. Intermediate
     # word masks never leave a packet and fit in one scalar register.
+    *word_pairs.vector_extrema(
+        1,
+        8,
+        unsigned_lt=_descriptor("amd.xdna.aie2p.cmp.lt.unsigned.i32x16.native"),
+        signed_lt=_descriptor("amd.xdna.aie2p.cmp.lt.signed.i32x16.native"),
+        unsigned_ge=_descriptor("amd.xdna.aie2p.cmp.ge.unsigned.i32x16.native"),
+        signed_ge=_descriptor("amd.xdna.aie2p.cmp.ge.signed.i32x16.native"),
+        select=_descriptor("amd.xdna.aie2p.select.i32x16"),
+        move=_descriptor("amd.xdna.aie2p.constant.i32.short"),
+        move_long=_descriptor("amd.xdna.aie2p.constant.i32"),
+        add=_descriptor("amd.xdna.aie2p.add.no-carry.i32"),
+        bit_or=_descriptor("amd.xdna.aie2p.or.i32"),
+        bit_and=_descriptor("amd.xdna.aie2p.and.i32"),
+        shift=_descriptor("amd.xdna.aie2p.lshl.i32"),
+    ),
     *word_pairs.vector_rules(
         1,
         8,

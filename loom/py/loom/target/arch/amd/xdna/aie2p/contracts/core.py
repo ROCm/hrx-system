@@ -74,7 +74,6 @@ _F32 = Scalar("f32")
 _INDEX = Scalar("index")
 _OFFSET = Scalar("offset")
 _I8_VECTOR = Vector("i8", minimum_static_elements=1, maximum_static_elements=64)
-_I8X128_VECTOR = Vector("i8", lanes=128)
 _I8X16_VECTOR = Vector("i8", lanes=16)
 _F8E4M3_VECTOR = Vector("f8E4M3", minimum_static_elements=1, maximum_static_elements=64)
 _F8E5M2_VECTOR = Vector("f8E5M2", minimum_static_elements=1, maximum_static_elements=64)
@@ -280,8 +279,6 @@ def _vector_binary_rule(
     source_op: Op,
     type_pattern: TypePattern,
     descriptor_key: str,
-    *,
-    form: DescriptorEmitForm = DescriptorEmitForm.OP,
 ) -> DescriptorRule:
     descriptor = _descriptor(descriptor_key)
     return DescriptorRule(
@@ -296,7 +293,7 @@ def _vector_binary_rule(
                     "s2": ValueRef.operand("rhs"),
                 },
                 results={"d": ValueRef.result("result")},
-                form=form,
+                form=DescriptorEmitForm.OP,
             ),
         ),
     )

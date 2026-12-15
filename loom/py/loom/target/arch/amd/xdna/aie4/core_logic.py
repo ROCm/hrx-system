@@ -18,7 +18,6 @@ from loom.target.contracts import (
     EmitRegisterCopy,
     EmitRegisterSlice,
     Guard,
-    Scalar,
     ValueProject,
     ValueRef,
     Vector,
@@ -250,45 +249,6 @@ def _doubleword_sum(descriptor, op, bank):
         yield EmitRegisterSlice(wide, _RESULT)
 
 
-def _doubleword_extremum(descriptor, select, bank, order, minimum):
-    # Each doubleword occupies two adjacent 32-bit lanes. Odd bits
-    # describe high words. Low words break ties using unsigned order.
-    unsigned_lt = ValueRef.temporary("unsigned_lt")
-    low_lt = ValueRef.temporary("low_lt")
-    high_le = ValueRef.temporary("high_le")
-    yield register_op(descriptor(f"vlt.u32.{bank}"), unsigned_lt, _LHS, _RHS)
-    yield EmitRegisterCopy(unsigned_lt, low_lt, result_type=Scalar("i32"))
-    high_lt = low_lt
-    if order == "s":
-        high_lt = ValueRef.temporary("high_lt")
-        yield register_op(descriptor(f"vlt.s32.{bank}"), high_lt, _LHS, _RHS)
-    yield register_op(descriptor(f"vge.{order}32.{bank}"), high_le, _RHS, _LHS)
-
-    # At each odd bit, (high_lt | (low_lt << 1)) & high_le takes the
-    # low word into account only when the high words match. Replicate
-    # each winning odd bit to its even neighbor so both words move together.
-    odd = ValueRef.temporary("odd")
-    right = ValueRef.temporary("right")
-    aligned = ValueRef.temporary("aligned")
-    either = ValueRef.temporary("either")
-    allowed = ValueRef.temporary("allowed")
-    high = ValueRef.temporary("high")
-    low = ValueRef.temporary("low")
-    both = ValueRef.temporary("both")
-    yield constant(descriptor("mov.r.long"), odd, ~0x55555555)
-    yield constant(descriptor("mov.r"), right, -1)
-    yield register_op(descriptor("add.r"), aligned, low_lt, low_lt)
-    yield register_op(
-        descriptor("or.r"), either, high_lt, aligned, copy_operands=("s0",)
-    )
-    yield register_op(descriptor("and.r"), allowed, high_le, odd, copy_operands=("s0",))
-    yield register_op(descriptor("and.r"), high, either, allowed)
-    yield register_op(descriptor("lshl.r"), low, high, right)
-    yield register_op(descriptor("or.r"), both, high, low)
-    less, other = (_LHS, _RHS) if minimum else (_RHS, _LHS)
-    yield register_op(select, _RESULT, other, less, both, copy_operands=("sel",))
-
-
 def _arithmetic(descriptor, width):
     lanes = 512 // width
     for bank, first, last in (("x", 1, lanes), ("y", lanes + 1, 2 * lanes)):
@@ -303,20 +263,31 @@ def _arithmetic(descriptor, width):
                 op = descriptor(f"{name}.{width}.{bank}")
                 emit = (register_op(op, _RESULT, _LHS, _RHS),)
             yield _result_rule(source, width, first, last, op, emit)
+        if width == 64:
+            yield from word_pairs.vector_extrema(
+                first,
+                last,
+                unsigned_lt=descriptor(f"vlt.u32.{bank}"),
+                signed_lt=descriptor(f"vlt.s32.{bank}"),
+                unsigned_ge=descriptor(f"vge.u32.{bank}"),
+                signed_ge=descriptor(f"vge.s32.{bank}"),
+                select=descriptor(f"vsel.32.{bank}"),
+                move=descriptor("mov.r"),
+                move_long=descriptor("mov.r.long"),
+                add=descriptor("add.r"),
+                bit_or=descriptor("or.r"),
+                bit_and=descriptor("and.r"),
+                shift=descriptor("lshl.r"),
+            )
+            continue
         for source, name, order in (
             (vector.vector_maxsi, "max", "s"),
             (vector.vector_maxui, "max", "u"),
             (vector.vector_minsi, "min", "s"),
             (vector.vector_minui, "min", "u"),
         ):
-            if width == 64:
-                op = descriptor(f"vsel.32.{bank}")
-                emit = tuple(
-                    _doubleword_extremum(descriptor, op, bank, order, name == "min")
-                )
-            else:
-                op = descriptor(f"v{name}.{order}{width}.{bank}")
-                emit = (_extremum(op),)
+            op = descriptor(f"v{name}.{order}{width}.{bank}")
+            emit = (_extremum(op),)
             yield _result_rule(source, width, first, last, op, emit)
 
 

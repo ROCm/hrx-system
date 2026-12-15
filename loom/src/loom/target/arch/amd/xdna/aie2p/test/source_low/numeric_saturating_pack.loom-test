@@ -82,20 +82,20 @@ func.def @saturating_pack_wide(%values: vector<128xi8>, %noncanonical_values: ve
 
 // ----
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @saturating_pack_wide(%values: reg<aie2p.vec256 x4>, %noncanonical_values: reg<aie2p.vec256 x4>) -> (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) asm {
-  %17 = mov.short -7
-  %18 = vbcst.8 %17
-  %20 = mov.short 7
-  %21 = vbcst.8 %20
   set.saturation 1
   set.pack-size 0
   %packed = vpack.x.signed %values
-  %24 = slice %noncanonical_values[0] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %26 = max.s8x64 %24, %18
-  %27 = slice %noncanonical_values[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %29 = max.s8x64 %27, %18
-  %33 = min.s8x64 %26, %21
-  %36 = min.s8x64 %29, %21
-  %noncanonical_outer = concat(%33, %36) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
+  %33 = slice %noncanonical_values[0] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
+  %34 = mov.short -7
+  %35 = vbcst.8 %34
+  %36 = max.s8x64 %33, %35
+  %37 = mov.short 7
+  %38 = vbcst.8 %37
+  %39 = min.s8x64 %36, %38
+  %40 = slice %noncanonical_values[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
+  %41 = max.s8x64 %40, %35
+  %42 = min.s8x64 %41, %38
+  %noncanonical_outer = concat(%39, %42) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
   set.saturation 0
   %noncanonical_packed = vpack.x.trunc %noncanonical_outer
   return %packed, %noncanonical_packed

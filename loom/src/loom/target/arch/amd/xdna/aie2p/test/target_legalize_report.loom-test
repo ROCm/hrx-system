@@ -167,8 +167,8 @@ CHECK: COMPILE-REPORT: target_legalization[0] function=attributes_descendant_sca
 
 // RUN: with-checks compile-report target=amd.xdna.aie2p:core target-legalize{mode=final}
 
-// The core bounds scalar products. Sums and extrema use reference lanes,
-// while native bitwise operations require no legalization row.
+// Addition and multiplication still use scalar lanes. Extrema and bitwise
+// operations work on the complete packet, so neither needs a rewrite.
 func.def @i64_combining_reference_fallback(%lhs: vector<4xi64>, %rhs: vector<4xi64>) -> (vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>) {
   %sum = vector.addi %lhs, %rhs : vector<4xi64>
   %product = vector.muli %lhs, %rhs : vector<4xi64>
@@ -183,13 +183,9 @@ func.def @i64_combining_reference_fallback(%lhs: vector<4xi64>, %rhs: vector<4xi
 }
 
 // ----
-CHECK: COMPILE-REPORT: target_legalization legal=0 rewritten=6 scalarized=6 target_rewritten=1 reference_rewritten=5 deferred=0 invalid_ir=0 unsupported=0 unhandled=0 rows=6 *
+CHECK: COMPILE-REPORT: target_legalization legal=0 rewritten=2 scalarized=2 target_rewritten=1 reference_rewritten=1 deferred=0 invalid_ir=0 unsupported=0 unhandled=0 rows=2 *
 CHECK: COMPILE-REPORT: target_legalization[*] function=i64_combining_reference_fallback source_op=vector.addi * action=rewritten * legalizer=vector strategy=reference * scalarized=true *
 CHECK: COMPILE-REPORT: target_legalization[*] function=i64_combining_reference_fallback source_op=vector.muli * action=rewritten * legalizer=aie2p strategy=target * scalarized=true *
-CHECK: COMPILE-REPORT: target_legalization[*] function=i64_combining_reference_fallback source_op=vector.minsi * action=rewritten * legalizer=vector strategy=reference * scalarized=true *
-CHECK: COMPILE-REPORT: target_legalization[*] function=i64_combining_reference_fallback source_op=vector.maxsi * action=rewritten * legalizer=vector strategy=reference * scalarized=true *
-CHECK: COMPILE-REPORT: target_legalization[*] function=i64_combining_reference_fallback source_op=vector.minui * action=rewritten * legalizer=vector strategy=reference * scalarized=true *
-CHECK: COMPILE-REPORT: target_legalization[*] function=i64_combining_reference_fallback source_op=vector.maxui * action=rewritten * legalizer=vector strategy=reference * scalarized=true *
 
 // ====
 

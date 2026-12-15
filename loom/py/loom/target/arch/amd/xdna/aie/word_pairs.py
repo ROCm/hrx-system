@@ -24,6 +24,7 @@ from loom.target.contracts import (
     DescriptorRule,
     EmitDescriptorOp,
     EmitRegisterConcat,
+    EmitRegisterCopy,
     EmitRegisterSlice,
     Guard,
     Scalar,
@@ -534,6 +535,85 @@ def rules(
                     register_op(compare(low_order), low, *lows),
                     register_op(compare("eq"), tied, left_high, right_high),
                     *select_words(select, 1, _RESULT, low, high, tied),
+                ),
+            )
+
+
+def vector_extrema(
+    first: int,
+    last: int,
+    *,
+    unsigned_lt: Descriptor,
+    signed_lt: Descriptor,
+    unsigned_ge: Descriptor,
+    signed_ge: Descriptor,
+    select: Descriptor,
+    move: Descriptor,
+    move_long: Descriptor,
+    add: Descriptor,
+    bit_or: Descriptor,
+    bit_and: Descriptor,
+    shift: Descriptor,
+) -> Iterator[DescriptorRule]:
+    """Select both words of a winning lane directly with a native word mask."""
+    integer = Vector("i64", minimum_static_elements=first, maximum_static_elements=last)
+    lhs, rhs = ValueRef.operand("lhs"), ValueRef.operand("rhs")
+    word_lt = ValueRef.temporary("unsigned_lt")
+    low_lt = ValueRef.temporary("low_lt")
+    high_le = ValueRef.temporary("high_le")
+    odd = ValueRef.temporary("odd")
+    right = ValueRef.temporary("right")
+    aligned = ValueRef.temporary("aligned")
+    either = ValueRef.temporary("either")
+    allowed = ValueRef.temporary("allowed")
+    high = ValueRef.temporary("high")
+    low = ValueRef.temporary("low")
+    both = ValueRef.temporary("both")
+    for minimum, maximum, less, at_least in (
+        (vector.vector_minsi, vector.vector_maxsi, signed_lt, signed_ge),
+        (vector.vector_minui, vector.vector_maxui, None, unsigned_ge),
+    ):
+        # Odd mask bits describe high words. Low words always compare
+        # unsigned and only break ties between equal high words.
+        steps = [
+            register_op(unsigned_lt, word_lt, lhs, rhs),
+            EmitRegisterCopy(word_lt, low_lt, result_type=Scalar("i32")),
+        ]
+        high_lt = low_lt
+        if less is not None:
+            high_lt = ValueRef.temporary("high_lt")
+            steps.append(register_op(less, high_lt, lhs, rhs))
+        # (high_lt | (low_lt << 1)) & high_le decides each odd bit.
+        # Copy it down to its even neighbor so both words move together.
+        steps.extend(
+            (
+                register_op(at_least, high_le, rhs, lhs),
+                constant(move_long, odd, ~0x55555555),
+                constant(move, right, -1),
+                register_op(add, aligned, low_lt, low_lt),
+                register_op(
+                    bit_or,
+                    either,
+                    high_lt,
+                    aligned,
+                    copy_operands=("s0",) if less is not None else (),
+                ),
+                register_op(bit_and, allowed, high_le, odd, copy_operands=("s0",)),
+                register_op(bit_and, high, either, allowed),
+                register_op(shift, low, high, right),
+                register_op(bit_or, both, high, low),
+            )
+        )
+        for source, on_true, on_false in ((minimum, lhs, rhs), (maximum, rhs, lhs)):
+            yield DescriptorRule(
+                source_op=source,
+                descriptor=select,
+                guards=(Guard.value_type("result", integer),),
+                emit=(
+                    *steps,
+                    register_op(
+                        select, _RESULT, on_false, on_true, both, copy_operands=("sel",)
+                    ),
                 ),
             )
 

@@ -1,24 +1,32 @@
 // RUN: emit source-low target=amd.xdna.aie2p:core output=low
 
-func.def @signed_minmax_i8x128(%lhs: vector<128xi8>, %rhs: vector<128xi8>) -> (vector<128xi8>, vector<128xi8>) {
-  %minimum = vector.minsi %lhs, %rhs : vector<128xi8>
-  %maximum = vector.maxsi %lhs, %rhs : vector<128xi8>
-  func.return %minimum, %maximum : vector<128xi8>, vector<128xi8>
+func.def @minmax_i8x128(%lhs: vector<128xi8>, %rhs: vector<128xi8>) -> (vector<128xi8>, vector<128xi8>, vector<128xi8>, vector<128xi8>) {
+  %signed_min = vector.minsi %lhs, %rhs : vector<128xi8>
+  %signed_max = vector.maxsi %rhs, %lhs : vector<128xi8>
+  %unsigned_min = vector.minui %rhs, %lhs : vector<128xi8>
+  %unsigned_max = vector.maxui %lhs, %rhs : vector<128xi8>
+  func.return %signed_min, %signed_max, %unsigned_min, %unsigned_max : vector<128xi8>, vector<128xi8>, vector<128xi8>, vector<128xi8>
 }
 
 // ----
-low.func.def target<amd.xdna.aie2p.core> abi(object_function) @signed_minmax_i8x128(%lhs: reg<aie2p.vec256 x4>, %rhs: reg<aie2p.vec256 x4>) -> (reg<aie2p.vec256 x4>, reg<aie2p.vec256 x4>) asm {
-  %10 = slice %lhs[0] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %11 = slice %rhs[0] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %12 = min.s8x64 %10, %11
-  %13 = slice %lhs[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %14 = slice %rhs[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %15 = min.s8x64 %13, %14
-  %minimum = concat(%12, %15) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
-  %19 = max.s8x64 %10, %11
-  %22 = max.s8x64 %13, %14
-  %maximum = concat(%19, %22) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
-  return %minimum, %maximum
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @minmax_i8x128(%lhs: reg<aie2p.vec256 x4>, %rhs: reg<aie2p.vec256 x4>) -> (reg<aie2p.vec256 x4>, reg<aie2p.vec256 x4>, reg<aie2p.vec256 x4>, reg<aie2p.vec256 x4>) asm {
+  %44 = slice %lhs[0] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
+  %45 = slice %rhs[0] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
+  %46 = min.s8x64 %44, %45
+  %47 = slice %lhs[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
+  %48 = slice %rhs[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
+  %49 = min.s8x64 %47, %48
+  %signed_min = concat(%46, %49) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
+  %51 = max.s8x64 %45, %44
+  %52 = max.s8x64 %48, %47
+  %signed_max = concat(%51, %52) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
+  %54 = min.u8x64 %45, %44
+  %55 = min.u8x64 %48, %47
+  %unsigned_min = concat(%54, %55) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
+  %57 = max.u8x64 %44, %45
+  %58 = max.u8x64 %47, %48
+  %unsigned_max = concat(%57, %58) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
+  return %signed_min, %signed_max, %unsigned_min, %unsigned_max
 }
 
 // ====
@@ -38,4 +46,69 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @constant_i8x128()
   %10 = vbcst.8 %9
   %maximum = concat(%10, %10) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
   return %minimum, %maximum
+}
+
+// ====
+
+// All four results fit in one packet each. Both words of a lane must
+// see the same decision, including low-word ties across sign changes.
+func.def @minmax_i64x4(%lhs: vector<4xi64>, %rhs: vector<4xi64>) -> (vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>) {
+  %signed_min = vector.minsi %lhs, %rhs : vector<4xi64>
+  %signed_max = vector.maxsi %lhs, %rhs : vector<4xi64>
+  %unsigned_min = vector.minui %lhs, %rhs : vector<4xi64>
+  %unsigned_max = vector.maxui %lhs, %rhs : vector<4xi64>
+  func.return %signed_min, %signed_max, %unsigned_min, %unsigned_max : vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @minmax_i64x4(%lhs: reg<aie2p.vec256 x2>, %rhs: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) asm {
+  %16 = vlt.u32x16.native %lhs, %rhs
+  %17 = copy %16 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %18 = vlt.s32x16.native %lhs, %rhs
+  %19 = vge.s32x16.native %rhs, %lhs
+  %20 = mov.i32 -1431655766
+  %21 = mov.short -1
+  %22 = add.nc %17, %17
+  %23 = copy %18 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %24 = or %23, %22
+  %25 = copy %19 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %26 = and %25, %20
+  %27 = and %24, %26
+  %28 = lshl %27, %21
+  %29 = or %27, %28
+  %30 = copy %29 : reg<aie2p.er> -> reg<aie2p.ers16>
+  %signed_min = vsel.32 %rhs, %lhs, %30
+  %33 = copy %16 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %38 = add.nc %33, %33
+  %39 = copy %18 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %40 = or %39, %38
+  %41 = copy %19 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %42 = and %41, %20
+  %43 = and %40, %42
+  %44 = lshl %43, %21
+  %45 = or %43, %44
+  %46 = copy %45 : reg<aie2p.er> -> reg<aie2p.ers16>
+  %signed_max = vsel.32 %lhs, %rhs, %46
+  %49 = copy %16 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %50 = vge.u32x16.native %rhs, %lhs
+  %53 = add.nc %49, %49
+  %54 = or %49, %53
+  %55 = copy %50 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %56 = and %55, %20
+  %57 = and %54, %56
+  %58 = lshl %57, %21
+  %59 = or %57, %58
+  %60 = copy %59 : reg<aie2p.er> -> reg<aie2p.ers16>
+  %unsigned_min = vsel.32 %rhs, %lhs, %60
+  %63 = copy %16 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %67 = add.nc %63, %63
+  %68 = or %63, %67
+  %69 = copy %50 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %70 = and %69, %20
+  %71 = and %68, %70
+  %72 = lshl %71, %21
+  %73 = or %71, %72
+  %74 = copy %73 : reg<aie2p.er> -> reg<aie2p.ers16>
+  %unsigned_max = vsel.32 %lhs, %rhs, %74
+  return %signed_min, %signed_max, %unsigned_min, %unsigned_max
 }
