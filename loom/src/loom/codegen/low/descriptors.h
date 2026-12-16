@@ -242,6 +242,12 @@ typedef uint32_t loom_low_register_part_mask_t;
 // exchanges when no temporary is available. The target preserves all other
 // storage and restores any live exchange condition before the next transfer.
 #define LOOM_LOW_REG_CLASS_FLAG_COMPOSED_EXCHANGE ((uint16_t)1u << 10)
+// Keep this class in registers through scheduling and allocation repair.
+// Native transfers are available if those repairs exhaust the class.
+#define LOOM_LOW_REG_CLASS_FLAG_DEFERRED_SPILL ((uint16_t)1u << 11)
+// Classes whose capacity constrains scheduling even when spills are possible.
+#define LOOM_LOW_REG_CLASS_FLAGS_REGISTER_FIRST \
+  (LOOM_LOW_REG_CLASS_FLAG_UNSPILLABLE | LOOM_LOW_REG_CLASS_FLAG_DEFERRED_SPILL)
 
 typedef enum loom_low_spill_slot_space_e {
   // Unknown or uninitialized spill storage space.

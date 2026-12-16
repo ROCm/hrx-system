@@ -832,12 +832,18 @@ def test_compiler_derives_register_packing_flags(spillable_members: tuple[str, .
         capacity_register_class=member_names[0],
         members=tuple(member for member in resource.members if member.register_class in member_names),
     )
+
+    # Scheduling protects both a fixed member and one with deferred spills.
+    def member_flags(bank):
+        if bank.name in spillable_members:
+            return tuple(flag for flag in bank.flags if flag != RegClassFlag.UNSPILLABLE)
+        if bank.name == "test.packed.wide":
+            return tuple(RegClassFlag.DEFERRED_SPILL if flag == RegClassFlag.UNSPILLABLE else flag for flag in bank.flags)
+        return bank.flags
+
     source = replace(
         source,
-        reg_classes=tuple(
-            replace(register_class, flags=tuple(flag for flag in register_class.flags if flag != RegClassFlag.UNSPILLABLE)) if register_class.name in spillable_members else register_class
-            for register_class in source.reg_classes
-        ),
+        reg_classes=tuple(replace(bank, flags=member_flags(bank)) for bank in source.reg_classes),
         register_packing_resources=(resource,),
     )
     compiled = compiler.compile_descriptor_set(source)

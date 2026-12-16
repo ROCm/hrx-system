@@ -160,6 +160,20 @@ AIE4_CORE_REGISTER_BANKS = {
     layout.class_id: layout.candidates for layout in _BANKS.values()
 }
 
+# Ordinary data and restricted views of the same registers share transfers.
+# A singleton like the select input is a fixed physical constraint. Spilling
+# it would need that very same location to reload the value.
+_SPILL_VIEWS = {"r": ("r.32", "r.64"), "x": ("x", "y"), "cm": ("cm",)}
+AIE4_CORE_SPILL_VIEWS = {
+    layout.class_id: views
+    for bank, layout in _BANKS.items()
+    for carrier, views in _SPILL_VIEWS.items()
+    if bank not in _STATE_BANKS
+    and len(layout.candidates) > 1
+    and layout.unit_bits == _BANKS[carrier].unit_bits
+    and set(layout.candidates) <= set(_BANKS[carrier].candidates)
+}
+
 
 @dataclass(frozen=True)
 class Register:
@@ -894,6 +908,13 @@ _OPERATIONS = (
     *_locks(),
     *_stream_reads(),
     *_vector_logic(),
+    Operation(
+        "store.cm",
+        "VST_dmy_sts_cm_st_idx_imm_mCM_imm",
+        (),
+        (Register("src", "cm"), Register("ptr", "p")),
+        access_bits=1024,
+    ),
 )
 
 
@@ -1034,6 +1055,35 @@ def _lock_separations(
                 lock, event, resume - memory.first_cycle + 1, d.ModelQuality.EXACT
             )
             yield d.EventSeparation(event, lock, stall, d.ModelQuality.EXACT)
+
+
+def _reg_class(bank: str, layout: _RegisterBank) -> d.RegClass:
+    views = AIE4_CORE_SPILL_VIEWS.get(layout.class_id)
+    unit_bytes = layout.unit_bits // 8
+    return d.RegClass(
+        f"aie4.{bank}",
+        layout.unit_bits,
+        d.SpillSlotSpace.PRIVATE,
+        class_id=layout.class_id,
+        spill_min_alignment=unit_bytes if views else 1,
+        spill_max_alignment=unit_bytes * len(views) if views else 16,
+        flags=(
+            d.RegClassFlag.PHYSICAL,
+            d.RegClassFlag.DEFERRED_SPILL if views else d.RegClassFlag.UNSPILLABLE,
+            *(
+                (
+                    d.RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,
+                    d.RegClassFlag.CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES,
+                )
+                if bank in _EXPLICIT_BANKS
+                else ()
+            ),
+            *((d.RegClassFlag.EVEN_ALIGNED_TUPLES,) if bank in _HALVES else ()),
+        ),
+        target_bank_id=layout.class_id + 1,
+        allocatable_count=0 if bank in _EXPLICIT_BANKS else len(layout.candidates),
+        physical_registers=layout.candidates if bank in _EXPLICIT_BANKS else (),
+    )
 
 
 def _descriptors():
@@ -1264,33 +1314,7 @@ def _descriptors():
                 for name, parts in _PHYSICAL_PAIRS.items()
             ),
         ),
-        reg_classes=tuple(
-            d.RegClass(
-                f"aie4.{bank}",
-                layout.unit_bits,
-                d.SpillSlotSpace.PRIVATE,
-                class_id=layout.class_id,
-                flags=(
-                    d.RegClassFlag.PHYSICAL,
-                    d.RegClassFlag.UNSPILLABLE,
-                    *(
-                        (
-                            d.RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,
-                            d.RegClassFlag.CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES,
-                        )
-                        if bank in _EXPLICIT_BANKS
-                        else ()
-                    ),
-                    *((d.RegClassFlag.EVEN_ALIGNED_TUPLES,) if bank in _HALVES else ()),
-                ),
-                target_bank_id=layout.class_id + 1,
-                allocatable_count=0
-                if bank in _EXPLICIT_BANKS
-                else len(layout.candidates),
-                physical_registers=layout.candidates if bank in _EXPLICIT_BANKS else (),
-            )
-            for bank, layout in _BANKS.items()
-        ),
+        reg_classes=tuple(_reg_class(bank, layout) for bank, layout in _BANKS.items()),
         resources=tuple(d.Resource(n, 1, d.ResourceKind.PIPELINE) for n in resources),
         schedule_classes=tuple(classes.values()),
         descriptors=tuple(descriptors),

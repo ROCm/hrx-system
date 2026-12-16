@@ -122,7 +122,7 @@ check.scenario public @returned_values_survive_peer_call {
 }
 
 // Returning the wide packet first reorders overlapping register views.
-// Pass the smaller packets back in swapped order and observe both calls.
+// Keep both original inputs and reordered results live across the calls.
 func.def noinline @reorder_packets(%left: vector<16xi32>, %wide: vector<32xi32>, %right: vector<16xi32>, %accumulator: vector<32xf32>) -> (vector<32xi32>, vector<16xi32>, vector<16xi32>, vector<32xf32>) {
   func.return %wide, %right, %left, %accumulator : vector<32xi32>, vector<16xi32>, vector<16xi32>, vector<32xf32>
 }
@@ -137,7 +137,7 @@ func.def @store_reordered_packets(%input: buffer, %output: buffer) {
   %tail = vector.load %source[64] : view<96xi32> -> vector<32xi32>
   %accumulator = vector.bitcast %tail : vector<32xi32> to vector<32xf32>
   %first, %second, %third, %last = func.call @reorder_packets(%left, %wide, %right, %accumulator) : (vector<16xi32>, vector<32xi32>, vector<16xi32>, vector<32xf32>) -> (vector<32xi32>, vector<16xi32>, vector<16xi32>, vector<32xf32>)
-  %next, %next_left, %next_right, %unused = func.call @reorder_packets(%second, %tail, %third, %last) : (vector<16xi32>, vector<32xi32>, vector<16xi32>, vector<32xf32>) -> (vector<32xi32>, vector<16xi32>, vector<16xi32>, vector<32xf32>)
+  %next, %next_left, %next_right, %unused = func.call @reorder_packets(%right, %tail, %left, %accumulator) : (vector<16xi32>, vector<32xi32>, vector<16xi32>, vector<32xf32>) -> (vector<32xi32>, vector<16xi32>, vector<16xi32>, vector<32xf32>)
   %bits = vector.bitcast %last : vector<32xf32> to vector<32xi32>
   vector.store %first, %destination[0] : vector<32xi32>, view<160xi32>
   vector.store %second, %destination[32] : vector<16xi32>, view<160xi32>

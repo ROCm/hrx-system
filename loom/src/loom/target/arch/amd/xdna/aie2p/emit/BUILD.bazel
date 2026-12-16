@@ -262,12 +262,8 @@ loom_cc_library(
     deps = [
         ":stack_frame",
         "//loom/src/loom/codegen/low:allocation_materialization",
-        "//loom/src/loom/codegen/low:builder",
-        "//loom/src/loom/codegen/low:descriptors",
         "//loom/src/loom/codegen/low/allocation:spill_plan",
-        "//loom/src/loom/ir",
-        "//loom/src/loom/ops/low",
-        "//loom/src/loom/target:registers",
+        "//loom/src/loom/target/arch/amd/xdna/aie:spill",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/descriptors:core",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:arena",

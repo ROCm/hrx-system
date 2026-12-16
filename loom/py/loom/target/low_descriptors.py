@@ -131,6 +131,7 @@ class RegClassFlag(CEnum):
     PHYSICAL = "LOOM_LOW_REG_CLASS_FLAG_PHYSICAL"
     REFERENCE = "LOOM_LOW_REG_CLASS_FLAG_REFERENCE"
     UNSPILLABLE = "LOOM_LOW_REG_CLASS_FLAG_UNSPILLABLE"
+    DEFERRED_SPILL = "LOOM_LOW_REG_CLASS_FLAG_DEFERRED_SPILL"
     EXPLICIT_PHYSICAL_REGISTERS = "LOOM_LOW_REG_CLASS_FLAG_EXPLICIT_PHYSICAL_REGISTERS"
     EVEN_ALIGNED_TUPLES = "LOOM_LOW_REG_CLASS_FLAG_EVEN_ALIGNED_TUPLES"
     CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES = (
@@ -452,6 +453,13 @@ class RegClass:
     exchange_condition: str | None = None
 
     def __post_init__(self) -> None:
+        if (
+            RegClassFlag.UNSPILLABLE in self.flags
+            and RegClassFlag.DEFERRED_SPILL in self.flags
+        ):
+            raise ValueError(
+                f"register class '{self.name}' has conflicting spill policies"
+            )
         if self.spill_unit_bits is None:
             object.__setattr__(self, "spill_unit_bits", self.alloc_unit_bits)
         if not 0 < self.spill_unit_bits <= 0xFFFF:

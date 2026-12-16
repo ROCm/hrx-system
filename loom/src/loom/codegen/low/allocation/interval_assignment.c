@@ -1299,8 +1299,8 @@ loom_low_allocation_interval_assignment_try_relocate_required_blocker(
     if ((!iree_any_bit_set(
              active->flags,
              LOOM_LOW_ALLOCATION_ASSIGNMENT_FLAG_REQUIRES_REGISTER) &&
-         !iree_any_bit_set(active_class->flags,
-                           LOOM_LOW_REG_CLASS_FLAG_UNSPILLABLE)) ||
+         !loom_low_allocation_requires_register_class(
+             state->context->target_constraints, active_class)) ||
         !loom_low_allocation_storage_reg_classes_share(
             descriptors, active->descriptor_reg_class_id,
             capacity->descriptor_reg_class_id)) {

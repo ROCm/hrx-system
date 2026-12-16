@@ -974,6 +974,11 @@ static iree_status_t loom_low_allocate_function_impl(
         retained_location_table == NULL ? options->emitter
                                         : (iree_diagnostic_emitter_t){0},
         arena, &state.target_constraints);
+    if (iree_any_bit_set(options->flags,
+                         LOOM_LOW_ALLOCATION_FLAG_ALLOW_DEFERRED_SPILLS)) {
+      state.target_constraints.relaxed_flags =
+          LOOM_LOW_REG_CLASS_FLAG_DEFERRED_SPILL;
+    }
   }
 
   const loom_local_value_domain_t* value_domain = &model->context.value_domain;

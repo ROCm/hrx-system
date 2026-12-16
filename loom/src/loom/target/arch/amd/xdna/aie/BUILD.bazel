@@ -128,3 +128,21 @@ loom_cc_library(
         "//loom/src/loom/transforms/vector:target_legalization",
     ],
 )
+
+loom_cc_library(
+    name = "spill",
+    srcs = ["spill.c"],
+    hdrs = ["spill.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        "//loom/src/loom/codegen/low:allocation_materialization",
+        "//loom/src/loom/codegen/low:builder",
+        "//loom/src/loom/codegen/low:descriptors",
+        "//loom/src/loom/codegen/low/allocation:spill_plan",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/target:registers",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)

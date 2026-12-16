@@ -122,7 +122,8 @@ static iree_status_t loom_low_rematerialization_classify(
         &register_class_id, &register_class);
     const loom_low_reg_class_flags_t register_flags =
         register_class ? register_class->flags : 0;
-    if (iree_any_bit_set(register_flags, LOOM_LOW_REG_CLASS_FLAG_UNSPILLABLE)) {
+    if (iree_any_bit_set(register_flags,
+                         LOOM_LOW_REG_CLASS_FLAGS_REGISTER_FIRST)) {
       flags |= LOOM_LOW_REMATERIALIZATION_VALUE_UNSPILLABLE;
     }
     loom_op_t* op = NULL;

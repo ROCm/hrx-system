@@ -260,7 +260,7 @@ loom_low_allocation_target_constraints_valid_reg_class_capacity(
   }
 
   const bool is_spillable =
-      !iree_any_bit_set(reg_class->flags, LOOM_LOW_REG_CLASS_FLAG_UNSPILLABLE);
+      !loom_low_allocation_requires_register_class(constraints, reg_class);
   return (loom_low_allocation_class_capacity_t){
       .descriptor_reg_class_id = reg_class_id,
       .location_kind =
@@ -1411,14 +1411,13 @@ loom_low_allocation_target_constraints_resolve_tied_fixed_values(
 // ordinal zero. Classes with declared aggregate views may offer several
 // layouts of the same width.
 static bool loom_low_allocation_target_constraints_has_unique_physical_location(
+    const loom_low_allocation_target_constraints_t* constraints,
     const loom_liveness_interval_t* interval,
     const loom_low_reg_class_t* reg_class) {
   return loom_low_allocation_live_range_interval_is_allocatable(interval) &&
-         iree_all_bits_set(
-             reg_class->flags,
-             LOOM_LOW_REG_CLASS_FLAG_UNSPILLABLE |
-                 LOOM_LOW_REG_CLASS_FLAG_EXPLICIT_PHYSICAL_REGISTERS) &&
+         loom_low_reg_class_uses_explicit_physical_registers(reg_class) &&
          reg_class->allocatable_count == interval->unit_count &&
+         loom_low_allocation_requires_register_class(constraints, reg_class) &&
          (interval->unit_count == 1 ||
           loom_low_reg_class_uses_contiguous_physical_register_candidates(
               reg_class));
@@ -1449,7 +1448,7 @@ iree_status_t loom_low_allocation_target_constraints_resolve_fixed_locations(
         loom_low_allocation_target_constraints_resolve_reg_class(
             constraints, interval->value_class, NULL, &reg_class));
     if (loom_low_allocation_target_constraints_has_unique_physical_location(
-            interval, reg_class)) {
+            constraints, interval, reg_class)) {
       ++implied_fixed_value_count;
     }
   }
@@ -1600,7 +1599,7 @@ iree_status_t loom_low_allocation_target_constraints_resolve_fixed_locations(
         loom_low_allocation_target_constraints_resolve_reg_class(
             constraints, interval->value_class, &reg_class_id, &reg_class));
     if (!loom_low_allocation_target_constraints_has_unique_physical_location(
-            interval, reg_class)) {
+            constraints, interval, reg_class)) {
       continue;
     }
     const loom_value_ordinal_t value_ordinal =

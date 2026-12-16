@@ -234,6 +234,8 @@ typedef struct loom_low_allocation_target_constraints_t {
   iree_diagnostic_emitter_t emitter;
   // Number of error diagnostics emitted while resolving target constraints.
   uint32_t error_count;
+  // Register-first policies relaxed for this allocation attempt.
+  loom_low_reg_class_flags_t relaxed_flags;
   // Terminal allocation or move failure retained for table consumers.
   loom_low_allocation_failure_t failure;
   // Resolved explicit per-class register budgets.
@@ -270,6 +272,14 @@ typedef struct loom_low_allocation_target_constraints_t {
   // register class ID.
   uint32_t* max_constrained_location_end_by_reg_class;
 } loom_low_allocation_target_constraints_t;
+
+static inline bool loom_low_allocation_requires_register_class(
+    const loom_low_allocation_target_constraints_t* constraints,
+    const loom_low_reg_class_t* reg_class) {
+  return iree_any_bit_set(
+      reg_class->flags,
+      LOOM_LOW_REG_CLASS_FLAGS_REGISTER_FIRST & ~constraints->relaxed_flags);
+}
 
 // Resolves budgets and reserved ranges and initializes assignment search
 // bounds for |target|.

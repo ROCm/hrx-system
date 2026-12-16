@@ -17,6 +17,7 @@
 #include "loom/target/arch/amd/xdna/aie/bundle.h"
 #include "loom/target/arch/amd/xdna/aie/instruction.h"
 #include "loom/target/arch/amd/xdna/aie/loop_issue.h"
+#include "loom/target/arch/amd/xdna/aie/spill.h"
 #include "loom/target/arch/amd/xdna/aie4/call_abi.h"
 #include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
@@ -1194,6 +1195,30 @@ static void loom_aie4_write_function(const loom_aie4_link_t* link,
   }
 }
 
+// The worker layout assigns ordinary private reservations, including spills,
+// disjoint SRAM below its callees. No stack adjustment is needed at calls.
+static iree_status_t loom_aie4_plan_spills(
+    void* user_data, const loom_low_allocation_table_t* table,
+    const loom_low_allocation_spill_plan_t* spill_plans,
+    iree_host_size_t spill_plan_count,
+    const loom_low_spill_materialization_plan_t* materialization_plan,
+    iree_arena_allocator_t* arena, iree_diagnostic_emitter_t emitter,
+    bool* out_accepted,
+    loom_low_spill_materialization_traffic_plan_t* out_plan) {
+  (void)user_data;
+  (void)spill_plan_count;
+  (void)emitter;
+  static const loom_aie_spill_set_t kPrivate = {
+      .class_recipes = kSpillClassRecipes,
+      .recipes = kSpillRecipes,
+      .pieces = kSpillPieces,
+      .pointer_class = AIE4_CORE_REG_CLASS_ID_AIE4_P,
+  };
+  *out_accepted = true;
+  return loom_aie_spill_plan_native(&kPrivate, NULL, table, spill_plans,
+                                    materialization_plan, arena, out_plan);
+}
+
 static iree_status_t loom_aie4_prepare_function(
     const loom_target_emit_request_t* request, loom_xdna_sources_t* sources,
     const loom_op_t* run, loom_symbol_id_t symbol,
@@ -1278,7 +1303,15 @@ static iree_status_t loom_aie4_prepare_function(
   };
   const loom_low_emission_frame_spill_free_options_t repair = {
       .schedule_policy = LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC,
-      .materialization_options = {.has_supported_storage_spaces = true},
+      .materialization_options =
+          {
+              .has_supported_storage_spaces = true,
+              .supported_storage_spaces = LOOM_LOW_STORAGE_SPACE_SET_PRIVATE,
+              .plan_traffic = loom_aie4_plan_spills,
+              .record_materialized_spills =
+                  loom_target_compile_report_wants_details(
+                      report, LOOM_TARGET_COMPILE_REPORT_DETAIL_SPILL_ROWS),
+          },
   };
   loom_low_emission_frame_t frame;
   IREE_RETURN_IF_ERROR(loom_low_emission_frame_build_spill_free(

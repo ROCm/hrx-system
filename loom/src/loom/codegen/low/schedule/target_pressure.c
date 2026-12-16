@@ -481,9 +481,9 @@ static void loom_low_schedule_score_candidate_pressure_limit_for_class(
       delta_units, transient_added_units,
       pressure_state->packing_reserve_units_by_reg_class[reg_class_id],
       constrained_activation_units,
-      iree_all_bits_set(
+      iree_any_bit_set(
           state->target.descriptor_set->reg_classes[reg_class_id].flags,
-          LOOM_LOW_REG_CLASS_FLAG_UNSPILLABLE),
+          LOOM_LOW_REG_CLASS_FLAGS_REGISTER_FIRST),
       completion_domain_id != UINT16_MAX &&
           pressure_state->completion_pressure[completion_domain_id]
               .candidate_opens_lifetime);
