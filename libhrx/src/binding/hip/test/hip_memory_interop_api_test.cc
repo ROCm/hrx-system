@@ -14,10 +14,24 @@
 #include "binding/common/stream.h"
 #include "binding/hip/api.h"
 #include "binding/hip/hip_dso_test_util.h"
+#include "binding/hip/stream.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
 namespace {
+
+// Fail only this stream's timeline. No GPU fault or outstanding device wait
+// is needed to tell exactly which producers a public HIP operation observes.
+void FailProducer(iree_hal_streaming_stream_t* stream) {
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_hal_streaming_execute_host_operation(
+          stream,
+          +[](void*) {
+            return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+          },
+          nullptr));
+}
 
 class HipMemoryInteropApiTest : public testing::Test {
  protected:
@@ -308,14 +322,7 @@ TEST_F(HipMemoryInteropApiTest,
   ASSERT_NE(nullptr, context);
   auto* stream = context->default_stream;
   ASSERT_NE(nullptr, stream);
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_RESOURCE_EXHAUSTED,
-      iree_hal_streaming_execute_host_operation(
-          stream,
-          +[](void*) {
-            return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
-          },
-          nullptr));
+  FailProducer(stream);
   EXPECT_EQ(hipErrorOutOfMemory,
             copy_(target, input.data(), kLength, hipMemcpyHostToDevice));
   EXPECT_EQ(hipErrorOutOfMemory,
@@ -326,10 +333,8 @@ TEST_F(HipMemoryInteropApiTest,
   untouched_output.fill(0xA3);
   EXPECT_EQ(untouched_output, output);
 
-  // Host access to mapped device memory joins every live context because
-  // native kernel arguments can hide cross-context uses. Retire the failed
-  // context before inspecting the destination from its owning context. A
-  // successful teardown and inspection do not clear the ordinary last error.
+  // Inspect the destination from its owning context. Successful teardown and
+  // inspection must preserve the originating thread's last error.
   ASSERT_EQ(hipSuccess, set_context_(allocation_context_));
   ASSERT_EQ(hipSuccess, destroy_context_(copy_context_));
   copy_context_ = nullptr;
@@ -337,6 +342,164 @@ TEST_F(HipMemoryInteropApiTest,
             copy_(output.data(), target, kLength, hipMemcpyDeviceToHost));
   EXPECT_EQ(initial_target, output);
   EXPECT_EQ(hipErrorOutOfMemory, get_last_error());
+}
+
+TEST_F(HipMemoryInteropApiTest, LegacyCopiesObserveOnlyBlockingProducers) {
+  const auto create_stream = dso_.Resolve<decltype(&hipStreamCreateWithFlags)>(
+      "hipStreamCreateWithFlags");
+  const auto rectangle = dso_.Resolve<decltype(&hipMemcpy2D)>("hipMemcpy2D");
+  const auto peer = dso_.Resolve<decltype(&hipMemcpyPeer)>("hipMemcpyPeer");
+  const auto get_device = dso_.Resolve<decltype(&hipGetDevice)>("hipGetDevice");
+  const auto volume_spt =
+      dso_.Resolve<decltype(&hipMemcpy3D)>("hipMemcpy3D_spt");
+  const auto get_last_error =
+      dso_.Resolve<decltype(&hipGetLastError)>("hipGetLastError");
+  ASSERT_NE(nullptr, create_stream);
+  ASSERT_TRUE(rectangle && peer && get_device && volume_spt);
+  ASSERT_NE(nullptr, get_last_error);
+  int device = -1;
+  ASSERT_EQ(hipSuccess, get_device(&device));
+  ASSERT_EQ(hipSuccess, allocate_(&device_memory_, 2 * sizeof(int)));
+  auto* second = static_cast<int*>(device_memory_) + 1;
+  for (unsigned flags : {hipStreamDefault, hipStreamNonBlocking}) {
+    SCOPED_TRACE(flags);
+    const int original = 17;
+    const int replacement = 91;
+    ASSERT_EQ(hipSuccess, copy_(device_memory_, &original, sizeof(original),
+                                hipMemcpyHostToDevice));
+    hipStream_t producer = nullptr;
+    ASSERT_EQ(hipSuccess, create_stream(&producer, flags));
+    FailProducer(iree_hip_stream_handle_stream(producer));
+
+    const bool independent = flags == hipStreamNonBlocking;
+    const hipError_t expected = independent ? hipSuccess : hipErrorOutOfMemory;
+    EXPECT_EQ(expected, copy_(device_memory_, &replacement, sizeof(replacement),
+                              hipMemcpyHostToDevice));
+    int output = -1;
+    EXPECT_EQ(expected, copy_(&output, device_memory_, sizeof(output),
+                              hipMemcpyDeviceToHost));
+    EXPECT_EQ(independent ? replacement : -1, output);
+    EXPECT_EQ(expected,
+              peer(second, device, device_memory_, device, sizeof(int)));
+    std::array<int, 3> pitched = {-1, -2, -3};
+    EXPECT_EQ(expected,
+              rectangle(pitched.data(), 2 * sizeof(int), device_memory_,
+                        sizeof(int), sizeof(int), 2, hipMemcpyDeviceToHost));
+    EXPECT_EQ(independent ? replacement : -1, pitched[0]);
+    EXPECT_EQ(-2, pitched[1]);
+    EXPECT_EQ(independent ? replacement : -3, pitched[2]);
+
+    // The per-thread default follows the legacy stream but has no direct
+    // dependency on another ordinary stream.
+    const hipMemcpy3DParms params = {
+        .srcPtr = {device_memory_, sizeof(int), sizeof(int), 1},
+        .dstPtr = {&output, sizeof(int), sizeof(int), 1},
+        .extent = {sizeof(int), 1, 1},
+        .kind = hipMemcpyDeviceToHost,
+    };
+    EXPECT_EQ(hipSuccess, volume_spt(&params));
+    EXPECT_EQ(independent ? replacement : original, output);
+    EXPECT_EQ(hipErrorOutOfMemory, synchronize_());
+    EXPECT_EQ(hipErrorOutOfMemory, stream_destroy_(producer));
+    EXPECT_EQ(hipErrorOutOfMemory, get_last_error());
+    ASSERT_EQ(hipSuccess, copy_(&output, device_memory_, sizeof(output),
+                                hipMemcpyDeviceToHost));
+    EXPECT_EQ(independent ? replacement : original, output);
+  }
+}
+
+TEST_F(HipMemoryInteropApiTest, ForeignCopiesKeepCallerAndOwnerScopes) {
+  const auto create = dso_.Resolve<decltype(&hipStreamCreateWithFlags)>(
+      "hipStreamCreateWithFlags");
+  const auto copy_on =
+      dso_.Resolve<decltype(&hipMemcpyWithStream)>("hipMemcpyWithStream");
+  ASSERT_TRUE(create && copy_on);
+  constexpr int input = 42;
+  ASSERT_EQ(hipSuccess, allocate_(&device_memory_, sizeof(input)));
+  ASSERT_EQ(hipSuccess, copy_(device_memory_, &input, sizeof(input),
+                              hipMemcpyHostToDevice));
+  ASSERT_NO_FATAL_FAILURE(CreateCopyContext());
+  ASSERT_EQ(hipSuccess, create(&copy_stream_, hipStreamNonBlocking));
+  for (unsigned flags : {hipStreamDefault, hipStreamNonBlocking}) {
+    SCOPED_TRACE(flags);
+    ASSERT_EQ(hipSuccess, set_context_(allocation_context_));
+    hipStream_t producer = nullptr;
+    ASSERT_EQ(hipSuccess, create(&producer, flags));
+    FailProducer(iree_hip_stream_handle_stream(producer));
+    EXPECT_EQ(hipSuccess, set_context_(copy_context_));
+    const bool independent = flags == hipStreamNonBlocking;
+    int output = -1;
+    EXPECT_EQ(
+        independent ? hipSuccess : hipErrorOutOfMemory,
+        copy_(&output, device_memory_, sizeof(output), hipMemcpyDeviceToHost));
+    EXPECT_EQ(independent ? input : -1, output);
+    EXPECT_EQ(hipSuccess, copy_on(&output, device_memory_, sizeof(output),
+                                  hipMemcpyDeviceToHost, copy_stream_));
+    EXPECT_EQ(input, output);
+    EXPECT_EQ(hipErrorOutOfMemory, stream_destroy_(producer));
+  }
+}
+
+TEST_F(HipMemoryInteropApiTest, LegacyCopyProgressesPastNonBlockingWork) {
+  const auto create_stream =
+      dso_.Resolve<decltype(&hipStreamCreateWithPriority)>(
+          "hipStreamCreateWithPriority");
+  const auto launch_callback =
+      dso_.Resolve<decltype(&hipLaunchHostFunc)>("hipLaunchHostFunc");
+  ASSERT_NE(nullptr, create_stream);
+  ASSERT_NE(nullptr, launch_callback);
+  constexpr size_t kLength = 32 * 1024;
+  ASSERT_EQ(hipSuccess, allocate_(&device_memory_, kLength));
+  ASSERT_EQ(hipSuccess,
+            create_stream(&callback_stream_, hipStreamNonBlocking, -1));
+  std::array<uint8_t, kLength> input;
+  std::array<uint8_t, kLength> output = {};
+  for (size_t i = 0; i < input.size(); ++i) {
+    input[i] = static_cast<uint8_t>(i ^ (i >> 8));
+  }
+
+  ASSERT_EQ(hipSuccess, launch_callback(callback_stream_, HoldCallback, this));
+  callback_.entered.acquire();
+  ASSERT_EQ(hipSuccess, copy_(device_memory_, input.data(), input.size(),
+                              hipMemcpyHostToDevice));
+  ASSERT_EQ(hipSuccess, copy_(output.data(), device_memory_, output.size(),
+                              hipMemcpyDeviceToHost));
+  EXPECT_EQ(input, output);
+  EXPECT_FALSE(callback_.returned.load(std::memory_order_acquire));
+}
+
+TEST_F(HipMemoryInteropApiTest, ManagedCopiesStayOnTheNonBlockingStream) {
+  const auto create = dso_.Resolve<decltype(&hipStreamCreateWithFlags)>(
+      "hipStreamCreateWithFlags");
+  const auto managed =
+      dso_.Resolve<decltype(&hipMallocManaged)>("hipMallocManaged");
+  const auto enqueue =
+      dso_.Resolve<decltype(&hipMemcpyAsync)>("hipMemcpyAsync");
+  const auto copy_on =
+      dso_.Resolve<decltype(&hipMemcpyWithStream)>("hipMemcpyWithStream");
+  ASSERT_TRUE(create && managed && enqueue && copy_on);
+  ASSERT_EQ(hipSuccess, create(&copy_stream_, hipStreamNonBlocking));
+  ASSERT_EQ(hipSuccess, create(&callback_stream_, hipStreamDefault));
+  ASSERT_EQ(hipSuccess, allocate_(&device_memory_, sizeof(int)));
+  void* allocation = nullptr;
+  ASSERT_EQ(hipSuccess,
+            managed(&allocation, 3 * sizeof(int), hipMemAttachGlobal));
+  auto* words = static_cast<int*>(allocation);
+  words[0] = 123;
+  words[1] = words[2] = 0;
+  FailProducer(iree_hip_stream_handle_stream(callback_stream_));
+
+  EXPECT_EQ(hipSuccess, enqueue(device_memory_, words, sizeof(int),
+                                hipMemcpyDefault, copy_stream_));
+  EXPECT_EQ(hipSuccess, enqueue(words + 1, device_memory_, sizeof(int),
+                                hipMemcpyDefault, copy_stream_));
+  // The final host copy must observe both queued device copies.
+  EXPECT_EQ(hipSuccess, copy_on(words + 2, words + 1, sizeof(int),
+                                hipMemcpyDefault, copy_stream_));
+  EXPECT_EQ(123, words[2]);
+  EXPECT_EQ(hipErrorOutOfMemory, stream_destroy_(callback_stream_));
+  callback_stream_ = nullptr;
+  EXPECT_EQ(hipSuccess, free_(allocation));
 }
 
 TEST_F(HipMemoryInteropApiTest, RegisteredHostRangePreservesBytesAndOwnership) {

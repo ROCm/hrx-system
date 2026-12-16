@@ -2063,26 +2063,6 @@ HIPAPI hipError_t hipMemcpy2DAsync_spt(void* dst, size_t dpitch,
                                     kind, resolved_stream));
 }
 
-HIPAPI hipError_t hipMemcpy2D_spt(void* dst, size_t dpitch, const void* src,
-                                  size_t spitch, size_t width, size_t height,
-                                  hipMemcpyKind kind) {
-  HIP_API_BEGIN();
-  hipStream_t stream = NULL;
-  hipError_t result = hrx_hip_spt_default_stream(&stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  result =
-      hipMemcpy2DAsync(dst, dpitch, src, spitch, width, height, kind, stream);
-  HIP_RETURN_ERROR(result == hipSuccess ? hipStreamSynchronize(stream)
-                                        : result);
-}
-
-HIPAPI hipError_t hipMemcpy3D_spt(const struct hipMemcpy3DParms* p) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(hipMemcpy3D(p));
-}
-
 HIPAPI hipError_t hipMemcpy3DAsync_spt(const struct hipMemcpy3DParms* p,
                                        hipStream_t stream) {
   HIP_API_BEGIN();
@@ -2106,21 +2086,6 @@ HIPAPI hipError_t hipMemcpyAsync_spt(void* dst, const void* src,
   HIP_RETURN_ERROR(hipMemcpyAsync(dst, src, size_bytes, kind, resolved_stream));
 }
 
-HIPAPI hipError_t hipMemcpyFromSymbol_spt(void* dst, const void* symbol,
-                                          size_t size_bytes, size_t offset,
-                                          hipMemcpyKind kind) {
-  HIP_API_BEGIN();
-  hipStream_t stream = NULL;
-  hipError_t result = hrx_hip_spt_default_stream(&stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  result =
-      hipMemcpyFromSymbolAsync(dst, symbol, size_bytes, offset, kind, stream);
-  HIP_RETURN_ERROR(result == hipSuccess ? hipStreamSynchronize(stream)
-                                        : result);
-}
-
 HIPAPI hipError_t hipMemcpyFromSymbolAsync_spt(void* dst, const void* symbol,
                                                size_t size_bytes, size_t offset,
                                                hipMemcpyKind kind,
@@ -2132,21 +2097,6 @@ HIPAPI hipError_t hipMemcpyFromSymbolAsync_spt(void* dst, const void* symbol,
   }
   return hipMemcpyFromSymbolAsync(dst, symbol, size_bytes, offset, kind,
                                   resolved_stream);
-}
-
-HIPAPI hipError_t hipMemcpyToSymbol_spt(const void* symbol, const void* src,
-                                        size_t size_bytes, size_t offset,
-                                        hipMemcpyKind kind) {
-  HIP_API_BEGIN();
-  hipStream_t stream = NULL;
-  hipError_t result = hrx_hip_spt_default_stream(&stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  result =
-      hipMemcpyToSymbolAsync(symbol, src, size_bytes, offset, kind, stream);
-  HIP_RETURN_ERROR(result == hipSuccess ? hipStreamSynchronize(stream)
-                                        : result);
 }
 
 HIPAPI hipError_t hipMemcpyToSymbolAsync_spt(const void* symbol,
@@ -2161,19 +2111,6 @@ HIPAPI hipError_t hipMemcpyToSymbolAsync_spt(const void* symbol,
   }
   HIP_RETURN_ERROR(hipMemcpyToSymbolAsync(symbol, src, size_bytes, offset, kind,
                                           resolved_stream));
-}
-
-HIPAPI hipError_t hipMemcpy_spt(void* dst, const void* src, size_t size_bytes,
-                                hipMemcpyKind kind) {
-  HIP_API_BEGIN();
-  hipStream_t stream = NULL;
-  hipError_t result = hrx_hip_spt_default_stream(&stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  result = hipMemcpyAsync(dst, src, size_bytes, kind, stream);
-  HIP_RETURN_ERROR(result == hipSuccess ? hipStreamSynchronize(stream)
-                                        : result);
 }
 
 HIPAPI hipError_t hipMemset2DAsync_spt(void* dst, size_t pitch, int value,

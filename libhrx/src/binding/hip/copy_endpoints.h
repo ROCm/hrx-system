@@ -24,6 +24,14 @@ typedef struct iree_hip_copy_endpoint_t {
   iree_hal_streaming_context_t* context;
 } iree_hip_copy_endpoint_t;
 
+// Device and managed allocations select device copy directions.
+static inline bool iree_hip_copy_endpoint_is_device(
+    const iree_hip_copy_endpoint_t* endpoint) {
+  return endpoint->reference.buffer &&
+         endpoint->reference.buffer->memory_kind !=
+             IREE_HAL_STREAMING_MEMORY_KIND_HOST;
+}
+
 // Resolves one pointer, borrowing local ownership and optionally retaining its
 // foreign context. Unknown pointers remain pageable host memory. Release the
 // result with the same preferred context after consuming it.

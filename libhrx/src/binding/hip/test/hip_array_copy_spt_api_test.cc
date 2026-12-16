@@ -1102,6 +1102,9 @@ TEST_F(HipArrayCopySptApiTest, RectanglesAndVolumesShareOneOrderedCopyPath) {
 }
 
 TEST_F(HipArrayCopySptApiTest, PageableCopiesWaitOnlyForTheirSelectedStream) {
+  const auto from_array =
+      dso_.Resolve<decltype(&hipMemcpyFromArray)>("hipMemcpyFromArray");
+  ASSERT_NE(nullptr, from_array);
   constexpr size_t kWidth = 8;
   constexpr size_t kHeight = 3;
   constexpr size_t kPitchedWidth = kWidth + 3;
@@ -1150,6 +1153,16 @@ TEST_F(HipArrayCopySptApiTest, PageableCopiesWaitOnlyForTheirSelectedStream) {
             api_.memcpy_2d_from_array_async_spt(
                 array_destination.data(), kPitchedWidth, array_, 0, 0, kWidth,
                 kHeight, hipMemcpyDeviceToHost, hipStreamLegacy));
+
+  // Start and end inside different rows, spanning one complete middle row.
+  std::array<uint8_t, kSize> packed = {};
+  EXPECT_EQ(hipSuccess, api_.memcpy_to_array(array_, 1, 0, source, kSize - 2,
+                                             hipMemcpyHostToDevice));
+  EXPECT_EQ(hipSuccess, from_array(packed.data(), array_, 0, 0, kSize,
+                                   hipMemcpyDeviceToHost));
+  EXPECT_EQ(source[0], packed.front());
+  EXPECT_EQ(0, std::memcmp(source, packed.data() + 1, kSize - 2));
+  EXPECT_EQ(source[kSize - 1], packed.back());
 
   gate.release.Post();
   ASSERT_EQ(hipSuccess, api_.stream_synchronize(stream_));

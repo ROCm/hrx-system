@@ -31,13 +31,6 @@ void iree_hip_copy_endpoint_deinitialize(iree_hal_streaming_context_t* context,
   }
 }
 
-static bool iree_hip_copy_endpoint_is_device(
-    const iree_hip_copy_endpoint_t* endpoint) {
-  return endpoint->reference.buffer &&
-         endpoint->reference.buffer->memory_kind !=
-             IREE_HAL_STREAMING_MEMORY_KIND_HOST;
-}
-
 bool iree_hip_copy_endpoint_contains(const iree_hip_copy_endpoint_t* endpoint,
                                      iree_host_size_t span,
                                      bool device_operand) {
