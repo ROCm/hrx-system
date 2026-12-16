@@ -377,6 +377,101 @@ TEST_F(HipMemoryInteropApiTest, ObservationsAndDestructionRespectStreamScope) {
   }
 }
 
+TEST_F(HipMemoryInteropApiTest, LegacyEventsCallbacksAndGraphsOrderProducers) {
+  const auto create = dso_.Resolve<decltype(&hipStreamCreateWithFlags)>(
+      "hipStreamCreateWithFlags");
+  const auto event = dso_.Resolve<decltype(&hipEventCreateWithFlags)>(
+      "hipEventCreateWithFlags");
+  const auto record = dso_.Resolve<decltype(&hipEventRecord)>("hipEventRecord");
+  const auto wait =
+      dso_.Resolve<decltype(&hipStreamWaitEvent)>("hipStreamWaitEvent");
+  const auto host_fn =
+      dso_.Resolve<decltype(&hipLaunchHostFunc)>("hipLaunchHostFunc");
+  const auto begin =
+      dso_.Resolve<decltype(&hipStreamBeginCapture)>("hipStreamBeginCapture");
+  const auto end =
+      dso_.Resolve<decltype(&hipStreamEndCapture)>("hipStreamEndCapture");
+  const auto instantiate =
+      dso_.Resolve<decltype(&hipGraphInstantiate)>("hipGraphInstantiate");
+  const auto launch = dso_.Resolve<decltype(&hipGraphLaunch)>("hipGraphLaunch");
+  ASSERT_TRUE(create && event && record && wait && host_fn && begin && end &&
+              instantiate && launch);
+  ASSERT_EQ(hipSuccess, create(&copy_stream_, hipStreamNonBlocking));
+  ASSERT_EQ(hipSuccess, event(&copy_event_, hipEventDisableTiming));
+  const auto increment =
+      +[](void* data) { ++*static_cast<std::atomic<int>*>(data); };
+  std::atomic<int> immediate_calls{0};
+  std::atomic<int> graph_calls{0};
+  ASSERT_EQ(hipSuccess, begin(copy_stream_, hipStreamCaptureModeThreadLocal));
+  EXPECT_EQ(hipSuccess, host_fn(copy_stream_, increment, &graph_calls));
+  ASSERT_EQ(hipSuccess, end(copy_stream_, &graph_));
+  ASSERT_EQ(hipSuccess,
+            instantiate(&graph_executable_, graph_, nullptr, nullptr, 0));
+
+  for (unsigned flags : {hipStreamDefault, hipStreamNonBlocking}) {
+    SCOPED_TRACE(flags);
+    hipStream_t producer = nullptr;
+    ASSERT_EQ(hipSuccess, create(&producer, flags));
+    FailProducer(iree_hip_stream_handle_stream(producer));
+    const bool independent = flags == hipStreamNonBlocking;
+    const hipError_t expected = independent ? hipSuccess : hipErrorOutOfMemory;
+    // An unrecorded event contributes no point to order.
+    if (!independent) {
+      EXPECT_EQ(hipSuccess, wait(nullptr, copy_event_, 0));
+    }
+    EXPECT_EQ(hipSuccess, record(copy_event_, copy_stream_));
+    EXPECT_EQ(expected, wait(nullptr, copy_event_, 0));
+    EXPECT_EQ(expected, record(copy_event_, nullptr));
+    EXPECT_EQ(expected, host_fn(nullptr, increment, &immediate_calls));
+    EXPECT_EQ(expected, launch(graph_executable_, nullptr));
+    EXPECT_EQ(hipErrorOutOfMemory, stream_destroy_(producer));
+    EXPECT_EQ(hipSuccess, synchronize_());
+    EXPECT_EQ(independent ? 1 : 0, immediate_calls.exchange(0));
+    EXPECT_EQ(independent ? 1 : 0, graph_calls.exchange(0));
+  }
+}
+
+TEST_F(HipMemoryInteropApiTest, LegacyAllocationAndFreeOrderProducers) {
+  const auto create = dso_.Resolve<decltype(&hipStreamCreateWithFlags)>(
+      "hipStreamCreateWithFlags");
+  const auto allocate_from =
+      dso_.Resolve<decltype(&hipMallocFromPoolAsync)>("hipMallocFromPoolAsync");
+  const auto release = dso_.Resolve<decltype(&hipFreeAsync)>("hipFreeAsync");
+  const auto get_device = dso_.Resolve<decltype(&hipGetDevice)>("hipGetDevice");
+  const auto get_pool = dso_.Resolve<decltype(&hipDeviceGetDefaultMemPool)>(
+      "hipDeviceGetDefaultMemPool");
+  ASSERT_TRUE(create && allocate_from && release && get_device && get_pool);
+  int device = -1;
+  hipMemPool_t pool = nullptr;
+  ASSERT_EQ(hipSuccess, get_device(&device));
+  ASSERT_EQ(hipSuccess, get_pool(&pool, device));
+  for (unsigned flags : {hipStreamDefault, hipStreamNonBlocking}) {
+    SCOPED_TRACE(flags);
+    void* live = nullptr;
+    ASSERT_EQ(hipSuccess, allocate_async_(&live, 16, nullptr));
+    hipStream_t producer = nullptr;
+    ASSERT_EQ(hipSuccess, create(&producer, flags));
+    FailProducer(iree_hip_stream_handle_stream(producer));
+    const bool independent = flags == hipStreamNonBlocking;
+    const hipError_t expected = independent ? hipSuccess : hipErrorOutOfMemory;
+    void* implicit_pool = nullptr;
+    void* explicit_pool = nullptr;
+    EXPECT_EQ(expected, allocate_async_(&implicit_pool, 16, nullptr));
+    EXPECT_EQ(expected, allocate_from(&explicit_pool, 16, pool, nullptr));
+    EXPECT_EQ(independent, implicit_pool != nullptr);
+    EXPECT_EQ(independent, explicit_pool != nullptr);
+    const hipError_t released = release(live, nullptr);
+    EXPECT_EQ(expected, released);
+    EXPECT_EQ(hipErrorOutOfMemory, stream_destroy_(producer));
+    // Rejection must leave ownership with the caller.
+    if (released != hipSuccess) {
+      EXPECT_EQ(hipSuccess, free_(live));
+    }
+    EXPECT_EQ(hipSuccess, free_(implicit_pool));
+    EXPECT_EQ(hipSuccess, free_(explicit_pool));
+  }
+}
+
 TEST_F(HipMemoryInteropApiTest, LegacyCopiesObserveOnlyBlockingProducers) {
   const auto create_stream = dso_.Resolve<decltype(&hipStreamCreateWithFlags)>(
       "hipStreamCreateWithFlags");
@@ -551,6 +646,59 @@ TEST_F(HipMemoryInteropApiTest, ForeignCopiesKeepCallerAndOwnerScopes) {
                                   hipMemcpyDeviceToHost, copy_stream_));
     EXPECT_EQ(input, output);
     EXPECT_EQ(hipErrorOutOfMemory, stream_destroy_(producer));
+  }
+}
+
+TEST_F(HipMemoryInteropApiTest, ExplicitEventOrdersANonBlockingProducer) {
+  const auto create = dso_.Resolve<decltype(&hipStreamCreateWithPriority)>(
+      "hipStreamCreateWithPriority");
+  const auto host_fn =
+      dso_.Resolve<decltype(&hipLaunchHostFunc)>("hipLaunchHostFunc");
+  const auto event = dso_.Resolve<decltype(&hipEventCreateWithFlags)>(
+      "hipEventCreateWithFlags");
+  const auto record = dso_.Resolve<decltype(&hipEventRecord)>("hipEventRecord");
+  const auto wait =
+      dso_.Resolve<decltype(&hipStreamWaitEvent)>("hipStreamWaitEvent");
+  const auto query = dso_.Resolve<decltype(&hipEventQuery)>("hipEventQuery");
+  const auto finish =
+      dso_.Resolve<decltype(&hipEventSynchronize)>("hipEventSynchronize");
+  const auto enqueue =
+      dso_.Resolve<decltype(&hipMemcpyAsync)>("hipMemcpyAsync");
+  const auto copy_on =
+      dso_.Resolve<decltype(&hipMemcpyWithStream)>("hipMemcpyWithStream");
+  ASSERT_TRUE(create && host_fn && event && record && wait && query && finish &&
+              enqueue && copy_on);
+  constexpr size_t kLength = 64;
+  ASSERT_EQ(hipSuccess, allocate_(&device_memory_, kLength));
+  ASSERT_EQ(hipSuccess,
+            allocate_host_(&host_memory_, kLength, hipHostMallocMapped));
+  std::memset(host_memory_, 0, kLength);
+  ASSERT_EQ(hipSuccess, create(&callback_stream_, hipStreamNonBlocking, -1));
+  ASSERT_EQ(hipSuccess, create(&copy_stream_, hipStreamDefault, 0));
+  ASSERT_EQ(hipSuccess, event(&copy_event_, hipEventDisableTiming));
+
+  // All four submissions must return while the registered input is still
+  // unwritten. The first edge is explicit. The last event inherits the
+  // legacy upload because it is recorded on an ordinary blocking stream.
+  callback_.initialize_size = kLength;
+  ASSERT_EQ(hipSuccess, host_fn(callback_stream_, HoldCallback, this));
+  callback_.entered.acquire();
+  ASSERT_EQ(hipSuccess, record(copy_event_, callback_stream_));
+  ASSERT_EQ(hipSuccess, wait(hipStreamLegacy, copy_event_, 0));
+  ASSERT_EQ(hipSuccess, enqueue(device_memory_, host_memory_, kLength,
+                                hipMemcpyHostToDevice, hipStreamLegacy));
+  ASSERT_EQ(hipSuccess, record(copy_event_, copy_stream_));
+  EXPECT_EQ(hipErrorNotReady, query(copy_event_));
+  ReleaseCallback();
+  ASSERT_EQ(hipSuccess, finish(copy_event_));
+
+  // Download on the independent stream. A second legacy join here could
+  // conceal a missing edge at event record.
+  std::array<uint8_t, kLength> output = {};
+  ASSERT_EQ(hipSuccess, copy_on(output.data(), device_memory_, kLength,
+                                hipMemcpyDeviceToHost, callback_stream_));
+  for (uint8_t byte : output) {
+    EXPECT_EQ(0x7B, byte);
   }
 }
 

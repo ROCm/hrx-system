@@ -974,10 +974,18 @@ iree_status_t iree_hal_streaming_stream_wait_event(
   // True once the canonical wait has established the ordering or observed the
   // producer point complete.
   bool ordered = false;
-  iree_status_t status = iree_ok_status();
-  if (files_memory_reuse_dependency) {
+  // Only a submitted wait has implicit predecessors. A captured event may
+  // have joined a graph above, and an unrecorded event is a no-op. This
+  // selection never filters out an explicitly named non-blocking source.
+  iree_status_t status =
+      recorded_point.semaphore
+          ? iree_hal_streaming_context_order_stream(context, stream)
+          : iree_ok_status();
+  bool reserved = false;
+  if (iree_status_is_ok(status) && files_memory_reuse_dependency) {
     status = iree_hal_streaming_stream_reserve_memory_reuse_dependency(
         stream, source_stream_id);
+    reserved = iree_status_is_ok(status);
   }
 
   if (iree_status_is_ok(status)) {
@@ -1012,7 +1020,7 @@ iree_status_t iree_hal_streaming_stream_wait_event(
   // concurrent reservation for the same source stream cannot displace it. It
   // carries no value until the submission that establishes the ordering is
   // accepted, and is withdrawn when that submission is not.
-  if (files_memory_reuse_dependency) {
+  if (reserved) {
     iree_hal_streaming_stream_finalize_memory_reuse_dependency(
         stream, source_stream_id, source_timeline_value, ordered);
   }

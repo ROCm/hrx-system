@@ -1903,11 +1903,12 @@ static bool iree_hip_event_unregister(hipEvent_t event) {
                                          (uintptr_t)event);
 }
 
-static hipError_t iree_hip_order_legacy_stream_dependencies(
-    iree_hal_streaming_context_t* context,
-    iree_hal_streaming_stream_t* stream) {
-  return iree_status_to_hip_result(
-      iree_hal_streaming_context_order_stream(context, stream));
+// Establish implicit stream dependencies at submission, after validation.
+// Resolving a handle for inspection must not advance its stream.
+static hipError_t iree_hip_order_stream(
+    const iree_hip_resolved_stream_t* execution) {
+  return iree_status_to_hip_result(iree_hal_streaming_context_order_stream(
+      execution->context, execution->stream));
 }
 
 //===----------------------------------------------------------------------===//
@@ -5472,7 +5473,7 @@ static hipError_t iree_hip_context_total_memory_from_spec(
 
 static hipError_t iree_hip_malloc_from_pool(
     iree_hal_streaming_context_t* context, iree_hal_streaming_mem_pool_t* pool,
-    size_t size, iree_hal_streaming_stream_t* stream, void** out_ptr) {
+    size_t size, const iree_hip_resolved_stream_t* execution, void** out_ptr) {
   if (!pool) {
     return hipErrorInvalidValue;
   }
@@ -5492,12 +5493,19 @@ static hipError_t iree_hip_malloc_from_pool(
     }
   }
 
+  // Order before deciding which pending frees are reusable. A foreign pool
+  // cannot reuse a pending free from the executing stream's context.
+  hipError_t order_result = iree_hip_order_stream(execution);
+  if (order_result != hipSuccess) {
+    return order_result;
+  }
   iree_hal_streaming_buffer_t* buffer = NULL;
   iree_status_t status =
-      stream ? iree_hal_streaming_memory_allocate_device_from_pool_async(
-                   context, pool, size, /*flags=*/0, stream, &buffer)
-             : iree_hal_streaming_memory_allocate_device_from_pool(
-                   context, pool, size, /*flags=*/0, &buffer);
+      execution->context == context
+          ? iree_hal_streaming_memory_allocate_device_from_pool_async(
+                context, pool, size, /*flags=*/0, execution->stream, &buffer)
+          : iree_hal_streaming_memory_allocate_device_from_pool(
+                context, pool, size, /*flags=*/0, &buffer);
   if (!iree_status_is_ok(status)) {
     return iree_status_to_hip_result(status);
   }
@@ -7116,8 +7124,7 @@ static hipError_t iree_hip_submit_memcpy(
     const iree_hip_resolved_stream_t* execution,
     const iree_hip_copy_endpoints_t* endpoints, void* dst, const void* src,
     const iree_hal_transfer_region_t* region, bool wait) {
-  hipError_t result = iree_hip_order_legacy_stream_dependencies(
-      execution->context, execution->stream);
+  hipError_t result = iree_hip_order_stream(execution);
   if (result != hipSuccess) {
     return result;
   }
@@ -10033,8 +10040,7 @@ static hipError_t iree_hip_memset_region(void* dst, const void* pattern,
     }
   }
   if (result == hipSuccess) {
-    result = iree_hip_order_legacy_stream_dependencies(execution.context,
-                                                       execution.stream);
+    result = iree_hip_order_stream(&execution);
   }
   if (result == hipSuccess && wait &&
       execution.stream == execution.context->default_stream &&
@@ -11283,8 +11289,7 @@ static hipError_t iree_hip_enqueue_stream_value_write(
     result = iree_status_to_hip_result(status);
   }
   if (result == hipSuccess) {
-    result = iree_hip_order_legacy_stream_dependencies(resolved_stream.context,
-                                                       resolved_stream.stream);
+    result = iree_hip_order_stream(&resolved_stream);
   }
   if (result == hipSuccess) {
     bool captured = false;
@@ -11348,8 +11353,7 @@ static hipError_t iree_hip_enqueue_stream_value_wait(
     result = iree_hip_stream_value_reject_capture(resolved_stream.stream);
   }
   if (result == hipSuccess) {
-    result = iree_hip_order_legacy_stream_dependencies(resolved_stream.context,
-                                                       resolved_stream.stream);
+    result = iree_hip_order_stream(&resolved_stream);
   }
   if (result == hipSuccess) {
     status = iree_hal_streaming_queue_value_operations(
@@ -11687,8 +11691,7 @@ HIPAPI hipError_t hipStreamBatchMemOp(hipStream_t stream, unsigned int count,
     result = iree_status_to_hip_result(status);
   }
   if (result == hipSuccess) {
-    result = iree_hip_order_legacy_stream_dependencies(resolved_stream.context,
-                                                       resolved_stream.stream);
+    result = iree_hip_order_stream(&resolved_stream);
   }
   if (result == hipSuccess) {
     bool captured = false;
@@ -12087,11 +12090,13 @@ static hipError_t iree_hip_event_record(hipEvent_t event, hipStream_t stream,
     return hipErrorInvalidHandle;
   }
 
-  iree_status_t status = iree_hal_streaming_event_record(
-      event_object, resolved_stream.stream, flags == hipEventRecordExternal);
+  hipError_t result = iree_hip_order_stream(&resolved_stream);
+  if (result == hipSuccess) {
+    result = iree_status_to_hip_result(iree_hal_streaming_event_record(
+        event_object, resolved_stream.stream, flags == hipEventRecordExternal));
+  }
   iree_hip_resolved_stream_release(&resolved_stream);
   iree_hal_streaming_event_release(event_object);
-  hipError_t result = iree_status_to_hip_result(status);
   IREE_TRACE_ZONE_END(z0);
   return result;
 }
@@ -13593,6 +13598,10 @@ static hipError_t iree_hip_validate_launch_arguments_before_events(
 
 // Validate before publishing any launch event. Without events the stream
 // checks the arguments as it packs or captures them.
+#ifndef IREE_HIP_SYNC_AFTER_EVERY_LAUNCH
+#define IREE_HIP_SYNC_AFTER_EVERY_LAUNCH 0
+#endif
+
 static hipError_t iree_hip_launch_prepared_kernel(
     const iree_hip_resolved_stream_t* resolved_stream,
     iree_hal_streaming_symbol_t* symbol,
@@ -13602,8 +13611,7 @@ static hipError_t iree_hip_launch_prepared_kernel(
   hipError_t result =
       iree_hip_validate_launch_arguments_before_events(symbol, params, events);
   if (result == hipSuccess) {
-    result = iree_hip_order_legacy_stream_dependencies(resolved_stream->context,
-                                                       stream);
+    result = iree_hip_order_stream(resolved_stream);
   }
   if (result == hipSuccess) {
     result = iree_hip_launch_event_record(events->start, stream);
@@ -13614,6 +13622,12 @@ static hipError_t iree_hip_launch_prepared_kernel(
   }
   if (result == hipSuccess) {
     result = iree_hip_launch_event_record(events->stop, stream);
+  }
+  if (IREE_HIP_SYNC_AFTER_EVERY_LAUNCH && result == hipSuccess &&
+      iree_hip_stream_capture_status(stream) ==
+          IREE_HAL_STREAMING_CAPTURE_STATUS_NONE) {
+    result = iree_status_to_hip_result(
+        iree_hal_streaming_stream_synchronize(stream));
   }
   return result;
 }
@@ -13647,9 +13661,6 @@ static hipError_t iree_hip_launch_prepared_kernel(
 // - Graph capture: Supported. Creates kernel node when capturing.
 //
 // Thread safety: Thread-safe.
-#ifndef IREE_HIP_SYNC_AFTER_EVERY_LAUNCH
-#define IREE_HIP_SYNC_AFTER_EVERY_LAUNCH 0
-#endif
 static hipError_t iree_hip_launch_kernel_on_stream(
     const void* function_address, dim3 numBlocks, dim3 dimBlocks, void** args,
     size_t sharedMemBytes, const iree_hip_resolved_stream_t* resolved_stream,
@@ -13716,18 +13727,6 @@ static hipError_t iree_hip_launch_kernel_on_resolved_stream(
                                               dimBlocks, args, sharedMemBytes,
                                               resolved_stream, &events);
   }
-
-#if IREE_HIP_SYNC_AFTER_EVERY_LAUNCH
-  if (result == hipSuccess) {
-    iree_status_t sync_status =
-        iree_hal_streaming_context_synchronize(resolved_stream->context);
-    if (!iree_status_is_ok(sync_status)) {
-      HIP_DEBUG_LOG(
-          "[HIP_API] Warning: device sync after hipLaunchKernel failed\n");
-      iree_status_ignore(sync_status);
-    }
-  }
-#endif
 
   iree_hip_launch_events_release(&events);
   return result;
@@ -13974,8 +13973,7 @@ HIPAPI hipError_t hipExtLaunchMultiKernelMultiDevice(
   }
 
   for (iree_host_size_t i = 0; i < launch_count && result == hipSuccess; ++i) {
-    result = iree_hip_order_legacy_stream_dependencies(
-        resolved_streams[i].context, resolved_streams[i].stream);
+    result = iree_hip_order_stream(&resolved_streams[i]);
   }
   if (result == hipSuccess &&
       (flags & hipCooperativeLaunchMultiDeviceNoPreSync) == 0) {
@@ -14226,16 +14224,6 @@ static hipError_t iree_hip_module_launch_kernel_on_resolved_stream(
   HIP_DEBUG_LOG("[HIP_API] hipModuleLaunchKernel: returned result=%d\n",
                 result);
 
-#if IREE_HIP_SYNC_AFTER_EVERY_LAUNCH
-  if (result == hipSuccess) {
-    iree_status_t sync_status = iree_hal_streaming_context_synchronize(context);
-    if (!iree_status_is_ok(sync_status)) {
-      HIP_DEBUG_LOG("[HIP_API] Warning: device sync after launch failed\n");
-      iree_status_ignore(sync_status);
-    }
-  }
-#endif
-
   iree_hal_streaming_module_release(module);
   iree_hip_launch_events_release(&events);
   IREE_TRACE_ZONE_END(z0);
@@ -14400,12 +14388,14 @@ HIPAPI hipError_t hipHccModuleLaunchKernel(
 }
 
 static hipError_t iree_hip_launch_cooperative_symbol(
-    iree_hal_streaming_context_t* context, iree_hal_streaming_stream_t* stream,
+    const iree_hip_resolved_stream_t* execution,
     iree_hal_streaming_symbol_t* symbol, const void* binding_function,
     unsigned int grid_dim_x, unsigned int grid_dim_y, unsigned int grid_dim_z,
     unsigned int block_dim_x, unsigned int block_dim_y,
     unsigned int block_dim_z, unsigned int shared_memory_bytes,
     void** kernel_params) {
+  iree_hal_streaming_context_t* context = execution->context;
+  iree_hal_streaming_stream_t* stream = execution->stream;
   iree_hal_streaming_device_t* device = context->device_entry;
   hipError_t result = iree_hip_validate_launch_configuration(
       device, symbol, grid_dim_x, grid_dim_y, grid_dim_z, block_dim_x,
@@ -14430,7 +14420,7 @@ static hipError_t iree_hip_launch_cooperative_symbol(
   if (result != hipSuccess) {
     return result;
   }
-  result = iree_hip_order_legacy_stream_dependencies(context, stream);
+  result = iree_hip_order_stream(execution);
   if (result != hipSuccess) {
     return result;
   }
@@ -14448,9 +14438,9 @@ static hipError_t iree_hip_launch_cooperative_kernel_on_resolved_stream(
       resolved_stream->context, function_address, &symbol, &module);
   if (result == hipSuccess) {
     result = iree_hip_launch_cooperative_symbol(
-        resolved_stream->context, resolved_stream->stream, symbol,
-        function_address, grid_dim.x, grid_dim.y, grid_dim.z, block_dim.x,
-        block_dim.y, block_dim.z, shared_memory_bytes, kernel_params);
+        resolved_stream, symbol, function_address, grid_dim.x, grid_dim.y,
+        grid_dim.z, block_dim.x, block_dim.y, block_dim.z, shared_memory_bytes,
+        kernel_params);
   }
   iree_hal_streaming_module_release(module);
   return result;
@@ -14605,7 +14595,6 @@ HIPAPI hipError_t hipModuleLaunchCooperativeKernel(
     HIP_RETURN_ERROR(resolve_result);
   }
   iree_hal_streaming_context_t* context = resolved_stream.context;
-  iree_hal_streaming_stream_t* stream_obj = resolved_stream.stream;
 
   iree_hal_streaming_context_t* current_context =
       iree_hal_streaming_context_current();
@@ -14629,7 +14618,7 @@ HIPAPI hipError_t hipModuleLaunchCooperativeKernel(
   }
 
   result = iree_hip_launch_cooperative_symbol(
-      context, stream_obj, symbol, f, gridDimX, gridDimY, gridDimZ, blockDimX,
+      &resolved_stream, symbol, f, gridDimX, gridDimY, gridDimZ, blockDimX,
       blockDimY, blockDimZ, sharedMemBytes, kernelParams);
   iree_hal_streaming_module_release(module);
   iree_hip_resolved_stream_release(&resolved_stream);
@@ -14743,10 +14732,11 @@ HIPAPI hipError_t hipLaunchHostFunc(hipStream_t stream, hipHostFn_t fn,
     HIP_RETURN_ERROR(resolve_result);
   }
 
-  iree_status_t status = iree_hal_streaming_launch_host_function(
-      resolved_stream.stream, fn, userData);
-
-  hipError_t result = iree_status_to_hip_result(status);
+  hipError_t result = iree_hip_order_stream(&resolved_stream);
+  if (result == hipSuccess) {
+    result = iree_status_to_hip_result(iree_hal_streaming_launch_host_function(
+        resolved_stream.stream, fn, userData));
+  }
   iree_hip_resolved_stream_release(&resolved_stream);
   IREE_TRACE_ZONE_END(z0);
   HIP_RETURN_ERROR(result);
@@ -17335,25 +17325,21 @@ HIPAPI hipError_t hipGraphLaunch(hipGraphExec_t graphExec, hipStream_t stream) {
     HIP_RETURN_ERROR(init_result);
   }
 
-  iree_hal_streaming_graph_exec_launch_result_t launch_result =
-      IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_ERROR;
-  iree_status_t launch_status = iree_hal_streaming_graph_exec_launch(
-      exec, resolved_stream.stream, &launch_result);
+  hipError_t result = iree_hip_order_stream(&resolved_stream);
+  if (result == hipSuccess) {
+    iree_hal_streaming_graph_exec_launch_result_t launch_result;
+    iree_status_t status = iree_hal_streaming_graph_exec_launch(
+        exec, resolved_stream.stream, &launch_result);
+    result = launch_result ==
+                     IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_COOPERATIVE_TOO_LARGE
+                 ? iree_status_to_fixed_hip_result(
+                       status, hipErrorCooperativeLaunchTooLarge)
+                 : iree_status_to_hip_result(status);
+  }
   iree_hal_streaming_graph_exec_release(exec);
   iree_hip_resolved_stream_release(&resolved_stream);
-  if (!iree_status_is_ok(launch_status)) {
-    hipError_t result =
-        launch_result ==
-                IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_COOPERATIVE_TOO_LARGE
-            ? iree_status_to_fixed_hip_result(launch_status,
-                                              hipErrorCooperativeLaunchTooLarge)
-            : iree_status_to_hip_result(launch_status);
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(result);
-  }
-
   IREE_TRACE_ZONE_END(z0);
-  HIP_RETURN_ERROR(hipSuccess);
+  HIP_RETURN_ERROR(result);
 }
 
 static hipGraphExecUpdateResult iree_hip_graph_exec_update_result(
@@ -23322,7 +23308,7 @@ HIPAPI hipError_t hipMallocAsync(void** ptr, size_t size, hipStream_t stream) {
         result = iree_hip_current_mem_pool(resolved_stream.context, &pool);
         if (result == hipSuccess) {
           result = iree_hip_malloc_from_pool(resolved_stream.context, pool,
-                                             size, stream_obj, ptr);
+                                             size, &resolved_stream, ptr);
         }
         iree_hal_streaming_mem_pool_release(pool);
       }
@@ -23339,7 +23325,7 @@ HIPAPI hipError_t hipMallocAsync(void** ptr, size_t size, hipStream_t stream) {
     result = iree_hip_current_mem_pool(resolved_stream.context, &pool);
     if (result == hipSuccess) {
       result = iree_hip_malloc_from_pool(resolved_stream.context, pool, size,
-                                         stream_obj, ptr);
+                                         &resolved_stream, ptr);
     }
     iree_hal_streaming_mem_pool_release(pool);
   }
@@ -23419,7 +23405,6 @@ HIPAPI hipError_t hipMallocFromPoolAsync(void** ptr, size_t size,
   // make the returned address available, but it cannot reuse a free cached by
   // that stream's context.
   iree_hal_streaming_context_t* allocation_context = resolved_stream.context;
-  iree_hal_streaming_stream_t* allocation_stream = stream_obj;
   if (pool_handle->device_ordinal !=
       (int)resolved_stream.context->device_ordinal) {
     iree_hal_streaming_device_t* pool_device =
@@ -23432,8 +23417,6 @@ HIPAPI hipError_t hipMallocFromPoolAsync(void** ptr, size_t size,
               pool_device, &allocation_context);
       if (!iree_status_is_ok(status)) {
         pool_result = iree_status_to_hip_result(status);
-      } else {
-        allocation_stream = NULL;
       }
     }
   }
@@ -23444,7 +23427,7 @@ HIPAPI hipError_t hipMallocFromPoolAsync(void** ptr, size_t size,
   }
   if (pool_result == hipSuccess) {
     pool_result = iree_hip_malloc_from_pool(allocation_context, memory_pool,
-                                            size, allocation_stream, ptr);
+                                            size, &resolved_stream, ptr);
   }
   iree_hal_streaming_mem_pool_release(memory_pool);
   iree_hip_mem_pool_release(pool_handle);
@@ -23502,16 +23485,15 @@ HIPAPI hipError_t hipFreeAsync(void* ptr, hipStream_t stream) {
     HIP_RETURN_ERROR(result);
   }
 
-  status = iree_hal_streaming_memory_free_device_async(
-      resolved_stream.context, (iree_hal_streaming_deviceptr_t)ptr, stream_obj);
-  hipError_t result;
-  if (iree_status_is_ok(status)) {
-    result = hipSuccess;
-  } else if (iree_status_code(status) == IREE_STATUS_NOT_FOUND) {
-    iree_status_free(status);
-    result = hipErrorInvalidValue;
-  } else {
-    result = iree_status_to_hip_result(status);
+  hipError_t result =
+      ptr ? iree_hip_order_stream(&resolved_stream) : hipSuccess;
+  if (result == hipSuccess && ptr) {
+    status = iree_hal_streaming_memory_free_device_async(
+        resolved_stream.context, (iree_hal_streaming_deviceptr_t)ptr,
+        stream_obj);
+    result = iree_status_is_not_found(status)
+                 ? iree_status_to_fixed_hip_result(status, hipErrorInvalidValue)
+                 : iree_status_to_hip_result(status);
   }
   iree_hip_resolved_stream_release(&resolved_stream);
   IREE_TRACE_ZONE_END(z0);
