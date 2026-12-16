@@ -1322,6 +1322,9 @@ void loom_vector_packetization_initialize(
   *out_packetization = (loom_vector_packetization_t){
       .context = context,
       .policy = policy,
+      .can_stage_snapshots = !iree_any_bit_set(
+          policy->flags,
+          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING),
   };
 }
 
@@ -1696,6 +1699,7 @@ iree_status_t loom_vector_packet_select_value_shape(
             (producer && loom_vector_literal_splat_isa(producer))) {
           return iree_ok_status();
         }
+        packetization->contains_lane_bitcast = true;
       } else if (!iree_all_bits_set(
                      loom_op_effective_traits(context->module, op),
                      LOOM_TRAIT_DECOMPOSABLE)) {
@@ -1753,6 +1757,11 @@ iree_status_t loom_vector_packet_select_value_shape(
         loom_vector_packet_find(packetization, source);
     IREE_ASSERT(packetized_value != NULL);
     if (source_partition.snapshot_count != 0) {
+      // Static consumers can slice predicate registers directly. Private
+      // staging of the original lanes requires byte-addressable elements.
+      const int32_t element_bits = loom_vector_packet_element_bit_count(
+          packetization->policy, loom_type_element_type(source_type));
+      packetization->can_stage_snapshots &= element_bits % 8 == 0;
       packetized_value->source_mode = LOOM_VECTOR_PACKET_SOURCE_MODE_SNAPSHOT;
       packetized_value->source_partition = source_partition;
     }

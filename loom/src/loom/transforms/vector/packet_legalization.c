@@ -31,6 +31,32 @@ static bool loom_vector_packet_private_staging_allowed(
       policy->flags, LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING);
 }
 
+// Select one native packet from a window starting at a dynamic origin.
+// The first packet uses the origin directly and only the last can be short.
+static iree_status_t loom_vector_packet_build_dynamic_slice(
+    loom_builder_t* builder, const loom_vector_packet_shape_t* shape,
+    loom_value_id_t origin, uint32_t chunk_index, loom_location_id_t location,
+    loom_vector_packet_slice_t* out_slice) {
+  const uint32_t offset = chunk_index * shape->chunk_lane_count;
+  if (offset) {
+    const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
+    loom_op_t* constant_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_index_constant_build(
+        builder, loom_attr_i64(offset), index_type, location, &constant_op));
+    loom_op_t* add_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_index_add_build(
+        builder, origin, loom_index_constant_result(constant_op), index_type,
+        location, &add_op));
+    origin = loom_index_add_result(add_op);
+  }
+  *out_slice = (loom_vector_packet_slice_t){
+      .dynamic_lane_offset = origin,
+      .lane_count =
+          iree_min(shape->lane_count - offset, shape->chunk_lane_count),
+  };
+  return iree_ok_status();
+}
+
 static bool loom_vector_packet_dynamic_window_expansion_is_bounded(
     const loom_vector_packetization_t* packetization,
     loom_value_id_t dynamic_offset,
@@ -742,27 +768,12 @@ static iree_status_t loom_vector_packet_legalize_dynamic_snapshot(
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       context->arena, result_packet_count, sizeof(*result_packets),
       (void**)&result_packets));
-  const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
   for (uint32_t chunk_index = 0; chunk_index < result_shape->chunk_count;
        ++chunk_index) {
-    const uint32_t packet_offset = chunk_index * result_shape->chunk_lane_count;
-    loom_value_id_t packet_offset_value = dynamic_offset;
-    if (packet_offset != 0) {
-      loom_op_t* constant_op = NULL;
-      IREE_RETURN_IF_ERROR(loom_index_constant_build(
-          builder, loom_attr_i64(packet_offset), index_type, slice_op->location,
-          &constant_op));
-      loom_op_t* add_op = NULL;
-      IREE_RETURN_IF_ERROR(loom_index_add_build(
-          builder, dynamic_offset, loom_index_constant_result(constant_op),
-          index_type, slice_op->location, &add_op));
-      packet_offset_value = loom_index_add_result(add_op);
-    }
-    const loom_vector_packet_slice_t packet_slice = {
-        .dynamic_lane_offset = packet_offset_value,
-        .lane_count = iree_min(result_shape->lane_count - packet_offset,
-                               result_shape->chunk_lane_count),
-    };
+    loom_vector_packet_slice_t packet_slice;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_build_dynamic_slice(
+        builder, result_shape, dynamic_offset, chunk_index, slice_op->location,
+        &packet_slice));
     for (uint32_t group_index = 0; group_index < group_count; ++group_index) {
       loom_vector_packet_value_t result_packet = {0};
       IREE_RETURN_IF_ERROR(loom_vector_packet_staging_load(
@@ -992,27 +1003,12 @@ iree_status_t loom_vector_packet_legalize_dynamic_slice(
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       context->arena, result_packet_count, sizeof(*result_packets),
       (void**)&result_packets));
-  const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
   for (uint32_t chunk_index = 0; chunk_index < result_shape.chunk_count;
        ++chunk_index) {
-    const uint32_t packet_offset = chunk_index * result_shape.chunk_lane_count;
-    loom_value_id_t dynamic_offset = window.dynamic_offset;
-    if (packet_offset != 0) {
-      loom_op_t* packet_offset_op = NULL;
-      IREE_RETURN_IF_ERROR(loom_index_constant_build(
-          builder, loom_attr_i64(packet_offset), index_type, op->location,
-          &packet_offset_op));
-      loom_op_t* adjusted_offset_op = NULL;
-      IREE_RETURN_IF_ERROR(loom_index_add_build(
-          builder, dynamic_offset, loom_index_constant_result(packet_offset_op),
-          index_type, op->location, &adjusted_offset_op));
-      dynamic_offset = loom_index_add_result(adjusted_offset_op);
-    }
-    const loom_vector_packet_slice_t packet_slice = {
-        .dynamic_lane_offset = dynamic_offset,
-        .lane_count = iree_min(result_lane_count - packet_offset,
-                               result_shape.chunk_lane_count),
-    };
+    loom_vector_packet_slice_t packet_slice;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_build_dynamic_slice(
+        builder, &result_shape, window.dynamic_offset, chunk_index,
+        op->location, &packet_slice));
     loom_vector_packetized_value_t* packetized_source = NULL;
     IREE_RETURN_IF_ERROR(loom_vector_packet_materialize(
         &packetization, source, &packet_slice, &packetized_source));
@@ -1078,9 +1074,9 @@ iree_status_t loom_vector_packet_legalize_table_lookup(
       *out_rewritten = true;
       return iree_ok_status();
     }
-    if (loom_vector_packet_shared_snapshot_requires_staging(&packetization,
-                                                            &shape, op) &&
-        loom_vector_packet_private_staging_allowed(policy)) {
+    if (packetization.can_stage_snapshots &&
+        loom_vector_packet_shared_snapshot_requires_staging(&packetization,
+                                                            &shape, op)) {
       IREE_RETURN_IF_ERROR(loom_vector_packet_canonicalize_snapshots(
           &packetization, &shape, /*dynamic_windows_only=*/false));
       *out_rewritten = true;
@@ -1591,14 +1587,13 @@ iree_status_t loom_vector_packet_legalize_store(
     *out_rewritten = true;
     return iree_ok_status();
   }
-  // A target can expose independent stores either through scalar memory
-  // legalization or through one slice and one store per native packet. Beyond
-  // the static transfer budget, replay can still realize a streaming loop.
-  if (iree_any_bit_set(
-          policy->flags,
-          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_STATIC_BITCAST_STORES) &&
-      (scalar_memory_for_compute ||
-       loom_vector_packet_static_operation_count_is_bounded(2, &shape))) {
+  // Scalar memory legalization can consume the original register tuple.
+  // For packet transfers the producer graph determines the cost of a
+  // static store, including arithmetic on either side of a lane bitcast.
+  const bool prefer_static_bitcasts = iree_any_bit_set(
+      policy->flags,
+      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_STATIC_BITCAST_STORES);
+  if (prefer_static_bitcasts && scalar_memory_for_compute) {
     packetization.selection_flags |=
         LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_BITCASTS;
   }
@@ -1667,9 +1662,9 @@ iree_status_t loom_vector_packet_legalize_store(
     *out_rewritten = true;
     return iree_ok_status();
   }
-  if (loom_vector_packet_shared_snapshot_requires_staging(&packetization,
-                                                          &shape, op) &&
-      loom_vector_packet_private_staging_allowed(policy)) {
+  if (packetization.can_stage_snapshots &&
+      loom_vector_packet_shared_snapshot_requires_staging(&packetization,
+                                                          &shape, op)) {
     IREE_RETURN_IF_ERROR(loom_vector_packet_canonicalize_snapshots(
         &packetization, &shape, /*dynamic_windows_only=*/false));
     *out_rewritten = true;
@@ -1701,10 +1696,11 @@ iree_status_t loom_vector_packet_legalize_store(
       loom_vector_packet_has_captured_values(&packetization);
   const bool requires_static_slices =
       loom_vector_packet_requires_static_slices(&packetization);
-  const bool static_store_required = !can_interleave || has_snapshots ||
-                                     has_captured_values ||
-                                     requires_static_slices;
-  if (static_store_required && static_expansion_is_bounded) {
+  const bool overlap_bitcasts =
+      prefer_static_bitcasts && packetization.contains_lane_bitcast;
+  if (static_expansion_is_bounded &&
+      (!can_interleave || has_snapshots || has_captured_values ||
+       requires_static_slices || overlap_bitcasts)) {
     if (can_interleave && (has_snapshots || has_captured_values)) {
       IREE_RETURN_IF_ERROR(loom_vector_packet_static_interleaved_store(
           &packetization, &store_footprint, &shape, store_cache_policy, op));
@@ -1722,7 +1718,7 @@ iree_status_t loom_vector_packet_legalize_store(
     return iree_ok_status();
   }
   if (has_snapshots) {
-    if (!loom_vector_packet_private_staging_allowed(policy)) {
+    if (!packetization.can_stage_snapshots) {
       return iree_ok_status();
     }
     // This rewrite owns both the private snapshot and its consuming loop.
@@ -1745,8 +1741,23 @@ iree_status_t loom_vector_packet_legalize_store(
   }
 
   const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
-  const uint32_t loop_lane_count =
-      (shape.lane_count / shape.chunk_lane_count) * shape.chunk_lane_count;
+  const uint32_t full_chunks = shape.lane_count / shape.chunk_lane_count;
+  const uint32_t loop_lane_count = full_chunks * shape.chunk_lane_count;
+  // Keep up to four independent transfers in a scheduling region. Each
+  // packet adds a graph and a store, and each after the first also needs
+  // a constant/add pair. Stay within the dynamic window budget and divide
+  // the full packets evenly so the short suffix is unchanged.
+  uint32_t loop_chunks = 1;
+  if (overlap_bitcasts && !has_snapshots) {
+    for (uint32_t group = 4; group > 1; group >>= 1) {
+      if (full_chunks % group == 0 &&
+          packetization.value_count <=
+              (LOOM_VECTOR_PACKET_DYNAMIC_WINDOW_OP_LIMIT + 2u) / group - 3u) {
+        loop_chunks = group;
+        break;
+      }
+    }
+  }
   loom_op_t* lower_bound_op = NULL;
   IREE_RETURN_IF_ERROR(loom_index_constant_build(
       builder, loom_attr_i64(0), index_type, op->location, &lower_bound_op));
@@ -1755,9 +1766,9 @@ iree_status_t loom_vector_packet_legalize_store(
       loom_index_constant_build(builder, loom_attr_i64(loop_lane_count),
                                 index_type, op->location, &upper_bound_op));
   loom_op_t* step_op = NULL;
-  IREE_RETURN_IF_ERROR(
-      loom_index_constant_build(builder, loom_attr_i64(shape.chunk_lane_count),
-                                index_type, op->location, &step_op));
+  IREE_RETURN_IF_ERROR(loom_index_constant_build(
+      builder, loom_attr_i64(loop_chunks * shape.chunk_lane_count), index_type,
+      op->location, &step_op));
   loom_op_t* loop_op = NULL;
   IREE_RETURN_IF_ERROR(loom_scf_for_build(
       builder, /*build_flags=*/0, loom_index_constant_result(lower_bound_op),
@@ -1770,17 +1781,19 @@ iree_status_t loom_vector_packet_legalize_store(
 
   loom_builder_ip_t saved_ip =
       loom_builder_enter_region(builder, loop_op, loom_scf_for_body(loop_op));
-  const loom_vector_packet_slice_t loop_slice = {
-      .dynamic_lane_offset =
-          loom_region_entry_arg_id(loom_scf_for_body(loop_op), 0),
-      .lane_count = shape.chunk_lane_count,
-  };
-  loom_vector_packetized_value_t* packetized_value = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_packet_materialize(
-      &packetization, store_footprint.value, &loop_slice, &packetized_value));
-  IREE_RETURN_IF_ERROR(loom_vector_packet_store(
-      &packetization, &store_footprint, &loop_slice, packetized_value->packet,
-      store_cache_policy, op));
+  const loom_value_id_t origin =
+      loom_region_entry_arg_id(loom_scf_for_body(loop_op), 0);
+  for (uint32_t chunk = 0; chunk < loop_chunks; ++chunk) {
+    loom_vector_packet_slice_t loop_slice;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_build_dynamic_slice(
+        builder, &shape, origin, chunk, op->location, &loop_slice));
+    loom_vector_packetized_value_t* packetized_value = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_materialize(
+        &packetization, store_footprint.value, &loop_slice, &packetized_value));
+    IREE_RETURN_IF_ERROR(loom_vector_packet_store(
+        &packetization, &store_footprint, &loop_slice, packetized_value->packet,
+        store_cache_policy, op));
+  }
   loom_op_t* yield_op = NULL;
   IREE_RETURN_IF_ERROR(
       loom_scf_yield_build(builder, NULL, 0, op->location, &yield_op));
@@ -1792,6 +1805,7 @@ iree_status_t loom_vector_packet_legalize_store(
         .static_lane_offset = loop_lane_count,
         .lane_count = shape.lane_count - loop_lane_count,
     };
+    loom_vector_packetized_value_t* packetized_value = NULL;
     IREE_RETURN_IF_ERROR(loom_vector_packet_materialize(
         &packetization, store_footprint.value, &tail_slice, &packetized_value));
     IREE_RETURN_IF_ERROR(loom_vector_packet_store(
@@ -1952,9 +1966,9 @@ iree_status_t loom_vector_packet_legalize_reduce(
     *out_result = LOOM_VECTOR_PACKET_REDUCE_RESULT_REWRITTEN;
     return iree_ok_status();
   }
-  if (loom_vector_packet_shared_snapshot_requires_staging(&packetization,
-                                                          &shape, op) &&
-      loom_vector_packet_private_staging_allowed(policy)) {
+  if (packetization.can_stage_snapshots &&
+      loom_vector_packet_shared_snapshot_requires_staging(&packetization,
+                                                          &shape, op)) {
     IREE_RETURN_IF_ERROR(loom_vector_packet_canonicalize_snapshots(
         &packetization, &shape, /*dynamic_windows_only=*/false));
     *out_result = LOOM_VECTOR_PACKET_REDUCE_RESULT_REWRITTEN;
@@ -1991,7 +2005,7 @@ iree_status_t loom_vector_packet_legalize_reduce(
     return iree_ok_status();
   }
   if (has_snapshots) {
-    if (!loom_vector_packet_private_staging_allowed(policy)) {
+    if (!packetization.can_stage_snapshots) {
       return iree_ok_status();
     }
     // This rewrite owns both the private snapshot and its consuming loop.

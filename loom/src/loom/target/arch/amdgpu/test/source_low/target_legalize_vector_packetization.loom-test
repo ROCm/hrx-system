@@ -284,3 +284,53 @@ kernel.def target(@target) @sqrt_payloads() {
 // ----
 CHECK-COUNT-8: * = vector.load * -> vector<2xi64>
 CHECK-NOT: *scf.for *
+
+// ====
+
+// RUN: with-checks pass legalize-math,target-legalize{mode=final}
+
+// The 32 slices and stores fit the static budget by themselves. Exponential
+// range reduction also reinterprets the lanes, and its whole producer graph
+// must stream. Keep four independent loads in the loop for scheduling.
+amdgpu.target<gfx11-generic> @target
+
+kernel.def target(@target) @streaming_exponential() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %source_buffer, %destination_buffer = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %source_buffer[%base] : buffer -> view<128xf32>
+  %destination = buffer.view %destination_buffer[%base] : buffer -> view<128xf32>
+  %values = vector.load %source[0] : view<128xf32> -> vector<128xf32>
+  %exponentials = vector.expf %values : vector<128xf32>
+  vector.store %exponentials, %destination[0] : vector<128xf32>, view<128xf32>
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-1: *scf.for *
+CHECK-COUNT-4: * = vector.load * -> vector<4xf32>
+
+// ====
+
+// RUN: with-checks pass target-legalize{mode=final}
+
+// Two consumers of the same register tuple can normally share a private
+// snapshot. Individual mask bits have no such byte-addressable storage.
+amdgpu.target<gfx11-generic> @target
+
+func.def target(@target) @shared_predicates(%first: vector<32xi1>, %second: vector<32xi1>, %output: buffer) {
+  %base = index.constant 0 : offset
+  %destination = buffer.view %output[%base] : buffer -> view<128xi64>
+  %mask = vector.concat<0> %first, %second : vector<32xi1>, vector<32xi1> -> vector<64xi1>
+  %flags = vector.extui %mask : vector<64xi1> to vector<64xi64>
+  %bits = vector.extsi %mask : vector<64xi1> to vector<64xi64>
+  vector.store %flags, %destination[0] : vector<64xi64>, view<128xi64>
+  vector.store %bits, %destination[64] : vector<64xi64>, view<128xi64>
+  func.return
+}
+
+// ----
+CHECK: *vector.store *
+CHECK-NOT: *buffer.alloca*
