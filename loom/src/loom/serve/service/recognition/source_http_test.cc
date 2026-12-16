@@ -223,6 +223,8 @@ class SourceRecognitionHttpTest : public ::testing::Test {
         .document_limit = 4096,
         .decode_frames = 5,
         .conversion_limit = 8 * 1024 * 1024,
+        .diagnostic_sink =
+            loom_service::testing::CollectDiagnostics(&diagnostics_),
     };
     IREE_ASSERT_OK(loom_serve_recognition_service_allocate(
         host_, loom_serve_recognition_model_generator(model_), &service_options,
@@ -300,6 +302,8 @@ class SourceRecognitionHttpTest : public ::testing::Test {
   loom_serve_http_server_t* server_ = nullptr;
   // Optional registration history borrowed by the semantic owner.
   loom_runtime_telemetry_stream_t* history_ = nullptr;
+  // Private request reports collected on the serialized service owner.
+  std::vector<loom_service::testing::RequestDiagnostic> diagnostics_;
   // Isolates upload storage from transport reply storage.
   loom_serve::testing::FailingAllocator owner_allocator_;
   // Fails only the listener's next owner-thread allocation when armed.
@@ -474,6 +478,7 @@ TEST_F(SourceRecognitionHttpTest, PressureRejectsWithoutTakingOwnedInput) {
       },
       true));
   EXPECT_EQ(interface_.telemetry.counters->cancelled, accepted_count);
+  EXPECT_TRUE(diagnostics_.empty());
   for (size_t i = 0; i < accepted_count; ++i) {
     EXPECT_EQ(discards[i], 1u);
   }
@@ -688,6 +693,12 @@ TEST_F(SourceRecognitionHttpTest, DecodeFailureSurvivesRetiredDelivery) {
   }));
   EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
   EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_EQ(diagnostics_[0].work, LOOM_SERVICE_WORK_FAILED);
+  EXPECT_EQ(diagnostics_[0].delivery, LOOM_SERVICE_DELIVERY_WITHDRAWN);
+  EXPECT_NE(
+      diagnostics_[0].work_status.find("F32 audio must contain finite samples"),
+      std::string::npos);
 
   loom_serve::testing::HttpClient successor;
   IREE_ASSERT_OK(http_.Send(Request(16000), successor.put()));
@@ -804,6 +815,27 @@ TEST_P(SourceRecognitionHistoryTest, ReplyFailureRetainsTheOriginalDecision) {
   EXPECT_EQ(interface_.telemetry.counters->failed, 3u);
   EXPECT_EQ(interface_.telemetry.counters->completed, 1u);
   EXPECT_EQ(interface_.telemetry.counters->rejected, 0u);
+  ASSERT_EQ(diagnostics_.size(), 3u);
+  const auto& refusal = diagnostics_[0];
+  EXPECT_EQ(refusal.model, "recognition");
+  EXPECT_EQ(
+      refusal.stream_ordinal,
+      history_ ? loom_runtime_telemetry_stream_identity(history_).ordinal : 0u);
+  EXPECT_EQ(refusal.request, 1u);
+  EXPECT_EQ(refusal.work, LOOM_SERVICE_WORK_DECLINED);
+  EXPECT_TRUE(refusal.delivery_is_primary());
+  EXPECT_NE(refusal.work_status.find(
+                "PCM upload exceeds the model input frame limit"),
+            std::string::npos);
+  EXPECT_NE(refusal.delivery_status.find("response allocation witness"),
+            std::string::npos);
+  EXPECT_EQ(diagnostics_[1].work, LOOM_SERVICE_WORK_COMPLETED);
+  EXPECT_TRUE(diagnostics_[1].delivery_is_primary());
+  EXPECT_EQ(diagnostics_[1].work_status, "OK");
+  EXPECT_EQ(diagnostics_[2].work, LOOM_SERVICE_WORK_FAILED);
+  EXPECT_EQ(diagnostics_[2].delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
+  EXPECT_NE(diagnostics_[2].work_status.find("response allocation witness"),
+            std::string::npos);
 }
 
 // Recognition borrows registration history. A standalone service retains

@@ -10,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "iree/base/status_cc.h"
 #include "iree/base/threading/notification.h"
 #include "iree/base/tooling/flags.h"
 #include "iree/io/file_contents.h"
@@ -17,6 +18,7 @@
 #include "iree/testing/status_matchers.h"
 #include "loom/runtime/device/device.h"
 #include "loom/runtime/host/host.h"
+#include "loom/runtime/telemetry/stream.h"
 #include "loom/runtime/testing/application.h"
 #include "loom/serve/server/configuration.h"
 #include "loom/serve/server/model_registration.h"
@@ -27,6 +29,7 @@
 #include "loom/serve/transport/http/listener.h"
 #include "loom/serve/transport/http/server.h"
 #include "loom/service/telemetry/record.h"
+#include "loom/service/telemetry/testing.h"
 
 IREE_FLAG(string, model, "", "Recognition model document for qualification.");
 IREE_FLAG(string, input, "", "Optional 16-kHz mono PCM16LE recording.");
@@ -109,6 +112,8 @@ class RegistryRecognitionTest : public ::testing::Test {
                                                          &application_));
     registration_options_.device_group =
         loom_runtime_test_application_device_group(application_);
+    registration_options_.diagnostic_sink =
+        loom_service::testing::CollectDiagnostics(&diagnostics_);
     const auto transport = loom_serve_http_server_options_default();
     IREE_ASSERT_OK(loom_serve_http_server_allocate(
         loom_runtime_host_proactor_pool(
@@ -214,8 +219,10 @@ class RegistryRecognitionTest : public ::testing::Test {
 
   iree_status_t Open(loom_serve_recognition_test_input_t* input,
                      loom_serve_recognition_output_flags_t outputs =
-                         LOOM_SERVE_RECOGNITION_OUTPUT_TRANSCRIPT) {
+                         LOOM_SERVE_RECOGNITION_OUTPUT_TRANSCRIPT,
+                     iree_string_view_t prompt = iree_string_view_empty()) {
     const loom_serve_recognition_request_t request = {
+        .prompt = prompt,
         .outputs = outputs,
     };
     loom_serve_recognition_stream_t* stream = nullptr;
@@ -223,6 +230,39 @@ class RegistryRecognitionTest : public ::testing::Test {
         registry_, iree_make_cstring_view(name_.c_str()), &request, &stream);
     input->stream.reset(stream);
     return status;
+  }
+
+  void CheckSourceRefusal(loom_serve_recognition_output_flags_t outputs) {
+    ASSERT_NO_FATAL_FAILURE(Prepare());
+    const auto identity = loom_runtime_telemetry_stream_identity(
+        Model()->service.telemetry.stream);
+    loom_serve_recognition_test_input_t input;
+    IREE_ASSERT_OK(Open(&input, outputs, IREE_SV("too-long-prompt")));
+    auto* stream = input.stream.get();
+    ASSERT_NE(stream, nullptr);
+    loom_serve_recognition_stream_finish(stream);
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+      return loom_serve_recognition_stream_is_complete(stream) ||
+             loom_serve_recognition_stream_peek(stream);
+    }));
+    ASSERT_TRUE(loom_serve_recognition_stream_is_complete(stream));
+    IREE_ASSERT_OK(
+        loom_serve_registry_remove(Model(), LOOM_SERVE_REMOVAL_DRAIN));
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
+        [&] { return loom_serve_registry_count(registry_) == 0; }));
+    const iree::Status status = loom_serve_recognition_stream_status(stream);
+    ASSERT_EQ(status.code(), iree::StatusCode::kInvalidArgument);
+    ASSERT_EQ(diagnostics_.size(), 1u);
+    const auto& diagnostic = diagnostics_.front();
+    EXPECT_EQ(diagnostic.model, name_);
+    EXPECT_EQ(diagnostic.stream_ordinal, identity.ordinal);
+    EXPECT_EQ(diagnostic.request, 1u);
+    EXPECT_EQ(diagnostic.work, LOOM_SERVICE_WORK_DECLINED);
+    EXPECT_EQ(diagnostic.delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
+    EXPECT_EQ(diagnostic.work_status, status.ToString());
+    EXPECT_NE(diagnostic.work_status.find(
+                  "recognition fixture prompt exceeds source capacity"),
+              std::string::npos);
   }
 
   void Feed(loom_serve_recognition_test_input_t* input) {
@@ -325,6 +365,8 @@ class RegistryRecognitionTest : public ::testing::Test {
   iree_allocator_t allocator_ = iree_allocator_system();
   // Physical model factory borrowed through registry destruction.
   loom_serve_model_registration_options_t registration_options_ = {};
+  // Private reports for the lifetime of the managed model.
+  std::vector<loom_service::testing::RequestDiagnostic> diagnostics_;
   // Managed model slot with production preparation, admission, and retirement.
   loom_serve_registry_t* registry_ = nullptr;
   // Slot index independent of the registration incarnation.
@@ -485,6 +527,11 @@ TEST_F(RegistryRecognitionTest, InvalidOptionsLeaveAdmissionAvailable) {
   EXPECT_EQ(counters.requests, 1u);
   EXPECT_EQ(counters.completed, 1u);
   EXPECT_EQ(counters.rejected, 0u);
+  EXPECT_TRUE(diagnostics_.empty());
+}
+
+TEST_F(RegistryRecognitionTest, SourceRefusalSurvivesRemoval) {
+  CheckSourceRefusal(LOOM_SERVE_RECOGNITION_OUTPUT_TRANSCRIPT);
 }
 
 // The compound source has both output families. Its deployment role controls
@@ -495,6 +542,10 @@ class RegistryActivityTest : public RegistryRecognitionTest {
     configuration->kind = LOOM_SERVICE_KIND_ACTIVITY;
   }
 };
+
+TEST_F(RegistryActivityTest, SourceRefusalSurvivesRemoval) {
+  CheckSourceRefusal(LOOM_SERVE_RECOGNITION_OUTPUT_ACTIVITY);
+}
 
 TEST_F(RegistryActivityTest, CompoundOutputSurvivesDrainAndReplacement) {
   EXPECT_EQ(Model()->service.kind, LOOM_SERVICE_KIND_ACTIVITY);

@@ -12,6 +12,7 @@
 #include "loom/serve/service/recognition/stream.h"
 #include "loom/serve/service/recognition/transcription.h"
 #include "loom/serve/service/service.h"
+#include "loom/service/diagnostic.h"
 #include "loom/service/outcome.h"
 
 #ifdef __cplusplus
@@ -37,6 +38,8 @@ typedef struct loom_serve_recognition_service_options_t {
   iree_host_size_t decode_frames;
   // Per-upload bytes for rate-conversion coefficients, history, and scratch.
   iree_host_size_t conversion_limit;
+  // Optional trusted host observation of settled request failures.
+  loom_service_request_diagnostic_sink_t diagnostic_sink;
 } loom_serve_recognition_service_options_t;
 
 // Common semantic owner over continuing-input stream execution. Its bounded
@@ -69,14 +72,15 @@ iree_status_t loom_serve_recognition_service_try_accept_transcription(
     loom_serve_transcription_t* transcription, iree_time_t arrival_time,
     loom_serve_transcription_consumer_t* consumer, bool* out_accepted);
 
-// Delivers and records a frontend refusal or failure that did not transfer
-// either owning value to the service. Consumes |consumer| and leaves it empty.
-// The borrowed request status selects the frontend response and diagnostic.
-// Delivery failures are request-local and recorded before this returns.
+// Settles a refusal or request failure before admission transfers ownership.
+// Consumes and clears the delivery receipt. A fixed refusal supplies a reply
+// code and public explanation with no work cause. A preparation error lends
+// its original status and an explanation for this caller only.
 void loom_serve_recognition_service_decline_transcription(
     loom_serve_recognition_service_t* service, iree_time_t arrival_time,
     loom_serve_transcription_consumer_t* consumer,
-    loom_service_work_result_t work, const iree_status_t request_status);
+    loom_service_work_result_t work, iree_status_code_t code,
+    iree_string_view_t explanation, const iree_status_t work_status);
 
 // Releases after STOPPING has drained accepted CPU/device callbacks and every
 // consumer receipt. Never waits for model execution. NULL is accepted.

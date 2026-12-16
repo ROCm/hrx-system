@@ -507,11 +507,9 @@ static void loom_serve_transcription_http_decline(
   loom_serve_transcription_consumer_t consumer =
       loom_serve_transcription_http_consumer(
           claim, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON);
-  iree_status_t request_status = iree_make_status(code, "%s", message);
   loom_serve_recognition_service_decline_transcription(
-      service, arrival_time, &consumer, LOOM_SERVICE_WORK_DECLINED,
-      request_status);
-  iree_status_free(request_status);
+      service, arrival_time, &consumer, LOOM_SERVICE_WORK_DECLINED, code,
+      iree_make_cstring_view(message), iree_ok_status());
 }
 
 static void loom_serve_transcription_http_accept(
@@ -569,12 +567,17 @@ static void loom_serve_transcription_http_accept(
     iree_status_free(request_status);
     return;
   }
+  iree_status_code_t code = iree_status_code(request_status);
+  iree_string_view_t explanation = iree_string_view_empty();
   if (iree_status_is_ok(request_status)) {
-    request_status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                      "transcription admission queue is full");
+    code = IREE_STATUS_RESOURCE_EXHAUSTED;
+    explanation = IREE_SV("transcription admission queue is full");
+  } else if (work == LOOM_SERVICE_WORK_DECLINED) {
+    explanation = iree_status_message(request_status);
   }
   loom_serve_recognition_service_decline_transcription(
-      service, arrival_time, &consumer, work, request_status);
+      service, arrival_time, &consumer, work, code, explanation,
+      request_status);
   loom_serve_transcription_deinitialize(&transcription);
   iree_status_free(request_status);
 }

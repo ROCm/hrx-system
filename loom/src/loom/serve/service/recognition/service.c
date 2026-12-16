@@ -114,19 +114,49 @@ struct loom_serve_recognition_service_t {
 
 static void loom_serve_recognition_request_end(
     loom_serve_recognition_service_t* service,
-    const loom_serve_recognition_job_t* row,
-    loom_service_telemetry_outcome_t outcome,
-    const iree_status_t borrowed_status) {
+    const loom_serve_recognition_job_t* row, loom_service_work_result_t work,
+    const iree_status_t work_status, iree_status_code_t code,
+    iree_string_view_t reason, bool delivered, iree_status_t delivery_status) {
+  const loom_service_request_result_t request_result =
+      loom_service_request_result(work, work_status, delivered,
+                                  delivery_status);
+  if (work == LOOM_SERVICE_WORK_FAILED) {
+    loom_service_telemetry_error(&service->telemetry, row->id,
+                                 IREE_SV("recognition failed"), code);
+  } else if (work == LOOM_SERVICE_WORK_DECLINED &&
+             request_result.delivery == LOOM_SERVICE_DELIVERY_FAILED) {
+    loom_service_telemetry_error(
+        &service->telemetry, row->id,
+        reason.size ? reason : IREE_SV("request declined"), code);
+  }
+  if (request_result.delivery == LOOM_SERVICE_DELIVERY_FAILED) {
+    loom_service_telemetry_error(&service->telemetry, row->id,
+                                 IREE_SV("response delivery failed"),
+                                 iree_status_code(delivery_status));
+  }
   const loom_service_telemetry_completion_t completion = {
-      .request = row->id, .arrival_time = row->arrival, .outcome = outcome};
+      .request = row->id,
+      .arrival_time = row->arrival,
+      .outcome = request_result.outcome};
   const iree_time_t now = loom_service_telemetry_request_end(
-      &service->telemetry, &completion, iree_status_code(borrowed_status));
+      &service->telemetry, &completion,
+      loom_service_delivery_is_primary(work, request_result.delivery)
+          ? iree_status_code(delivery_status)
+          : code);
   if (service->telemetry.stream && service->generator.parameter_activity) {
     const loom_runtime_parameter_activity_t activity =
         service->generator.parameter_activity(service->generator.self);
     loom_runtime_parameter_record_activity(service->telemetry.stream, now,
                                            &activity);
   }
+  if (loom_service_request_has_diagnostic(work, work_status,
+                                          request_result.delivery)) {
+    loom_service_request_report(
+        service->options.diagnostic_sink, service->options.name,
+        service->telemetry.stream, row->id, work, reason, work_status,
+        request_result.delivery, delivery_status);
+  }
+  iree_status_free(delivery_status);
 }
 
 static loom_serve_recognition_job_t loom_serve_recognition_request_begin(
@@ -152,16 +182,10 @@ static void loom_serve_recognition_native_end(
     const iree_status_t status) {
   loom_serve_recognition_job_t* job = self;
   (void)statistics;
-  if (work == LOOM_SERVICE_WORK_FAILED) {
-    loom_service_telemetry_error(&job->owner->telemetry, job->id,
-                                 IREE_SV("recognition failed"),
-                                 iree_status_code(status));
-  }
-  loom_serve_recognition_request_end(
-      job->owner, job,
-      loom_service_request_outcome(
-          work, loom_service_delivery_result(delivered, iree_ok_status())),
-      status);
+  const iree_status_code_t code = iree_status_code(status);
+  loom_serve_recognition_request_end(job->owner, job, work, status, code,
+                                     iree_string_view_empty(), delivered,
+                                     iree_ok_status());
   memset(job, 0, sizeof(*job));
 }
 
@@ -263,29 +287,11 @@ static void loom_serve_transcription_end(
   bool delivered = false;
   iree_status_t delivery_status = loom_serve_transcription_consumer_end(
       service, row, document, work, work_status, explanation, &delivered);
-  const loom_service_request_result_t request_result =
-      loom_service_request_result(work, work_status, delivered,
-                                  delivery_status);
-  if (work == LOOM_SERVICE_WORK_FAILED ||
-      (!iree_status_is_ok(delivery_status) &&
-       !iree_status_is_ok(work_status))) {
-    loom_service_telemetry_error(&service->telemetry, row->id,
-                                 work == LOOM_SERVICE_WORK_DECLINED
-                                     ? IREE_SV("request declined")
-                                     : IREE_SV("recognition failed"),
-                                 iree_status_code(work_status));
-  }
-  if (!iree_status_is_ok(delivery_status)) {
-    loom_service_telemetry_error(&service->telemetry, row->id,
-                                 IREE_SV("response delivery failed"),
-                                 iree_status_code(delivery_status));
-  }
-  loom_serve_recognition_request_end(service, row, request_result.outcome,
-                                     request_result.primary_status);
-  iree_status_free(delivery_status);
-  if (row->owns_transcription) {
-    loom_serve_transcription_release(service, row);
-  }
+  const iree_status_code_t code = iree_status_code(work_status);
+  loom_serve_recognition_request_end(service, row, work, work_status, code,
+                                     iree_string_view_empty(), delivered,
+                                     delivery_status);
+  loom_serve_transcription_release(service, row);
 }
 
 static iree_status_t loom_serve_transcription_read_pcm(
@@ -467,15 +473,22 @@ iree_status_t loom_serve_recognition_service_try_accept_transcription(
 void loom_serve_recognition_service_decline_transcription(
     loom_serve_recognition_service_t* service, iree_time_t arrival_time,
     loom_serve_transcription_consumer_t* consumer,
-    loom_service_work_result_t work, const iree_status_t request_status) {
+    loom_service_work_result_t work, iree_status_code_t code,
+    iree_string_view_t explanation, const iree_status_t work_status) {
   loom_serve_recognition_job_t row =
       loom_serve_recognition_request_begin(service, arrival_time);
   row.consumer = *consumer;
   *consumer = (loom_serve_transcription_consumer_t){0};
-  loom_serve_transcription_end(service, &row, NULL, work, request_status,
-                               work == LOOM_SERVICE_WORK_DECLINED
-                                   ? iree_status_message(request_status)
-                                   : iree_string_view_empty());
+  const bool fixed = iree_status_is_ok(work_status);
+  bool delivered = false;
+  iree_status_t delivery_status = loom_serve_transcription_consumer_end(
+      service, &row, NULL, work,
+      fixed ? iree_status_from_code(code) : work_status, explanation,
+      &delivered);
+  loom_serve_recognition_request_end(
+      service, &row, work, work_status, code,
+      fixed ? explanation : iree_string_view_empty(), delivered,
+      delivery_status);
 }
 
 // Stops new input without losing the result of a pending device or release
