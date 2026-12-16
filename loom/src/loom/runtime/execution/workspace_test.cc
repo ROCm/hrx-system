@@ -322,10 +322,10 @@ TEST_P(WorkspaceTest, BatchReusesInputWhileOutputRemainsLive) {
       .requests = requests,
       .output = &requests[1],
   };
-  uint64_t private_bytes = 0, output_bytes = 0;
-  IREE_ASSERT_OK(loom_runtime_workspace_prepare(workspace_, plan,
-                                                &private_bytes, &output_bytes));
-  EXPECT_EQ(private_bytes, kSlabBytes);
+  uint64_t invocation_bytes = 0, output_bytes = 0;
+  IREE_ASSERT_OK(loom_runtime_workspace_prepare(
+      workspace_, plan, &invocation_bytes, &output_bytes));
+  EXPECT_EQ(invocation_bytes, 2 * kSlabBytes);
   EXPECT_EQ(output_bytes, kSlabBytes);
   iree_hal_buffer_t* buffers[IREE_ARRAYSIZE(requests)] = {};
   const auto before = loom_runtime_execution_frontier(producer_.execution);

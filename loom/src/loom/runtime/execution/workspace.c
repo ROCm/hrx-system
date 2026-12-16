@@ -331,7 +331,7 @@ uint64_t loom_runtime_workspace_prepend(
 
 iree_status_t loom_runtime_workspace_prepare(
     loom_runtime_workspace_t* workspace, loom_runtime_workspace_plan_t plan,
-    uint64_t* out_private_bytes, uint64_t* out_output_bytes) {
+    uint64_t* out_invocation_bytes, uint64_t* out_output_bytes) {
   uint64_t total = 0, output = 0;
   iree_device_size_t alignment = 0;
   const bool elastic = workspace && workspace->virtual_pool;
@@ -386,7 +386,7 @@ iree_status_t loom_runtime_workspace_prepare(
     IREE_RETURN_IF_ERROR(
         loom_runtime_workspace_reserve(workspace, length, alignment));
   }
-  *out_private_bytes = total - output;
+  *out_invocation_bytes = total;
   *out_output_bytes = output;
   return iree_ok_status();
 }

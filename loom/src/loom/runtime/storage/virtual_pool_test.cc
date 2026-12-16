@@ -52,12 +52,12 @@ TEST_F(DeviceMemoryTest, WorkspacePlanChargesIndivisibleReservations) {
       .output = &requests[1],
       .scratch = requests[0],
   };
-  uint64_t private_bytes = 0, output_bytes = 0;
-  IREE_ASSERT_OK(loom_runtime_workspace_prepare(owner, plan, &private_bytes,
+  uint64_t invocation_bytes = 0, output_bytes = 0;
+  IREE_ASSERT_OK(loom_runtime_workspace_prepare(owner, plan, &invocation_bytes,
                                                 &output_bytes));
-  EXPECT_EQ(loom_runtime_workspace_headroom(owner, private_bytes + output_bytes)
-                .minimum_bytes,
-            3 * page);
+  EXPECT_EQ(
+      loom_runtime_workspace_headroom(owner, invocation_bytes).minimum_bytes,
+      3 * page);
   EXPECT_EQ(loom_runtime_workspace_headroom(owner, output_bytes).minimum_bytes,
             page);
 
@@ -69,9 +69,9 @@ TEST_F(DeviceMemoryTest, WorkspacePlanChargesIndivisibleReservations) {
       .requests = mixed,
       .output = &mixed[1],
   };
-  IREE_ASSERT_OK(loom_runtime_workspace_prepare(owner, plan, &private_bytes,
+  IREE_ASSERT_OK(loom_runtime_workspace_prepare(owner, plan, &invocation_bytes,
                                                 &output_bytes));
-  EXPECT_EQ(private_bytes, page);
+  EXPECT_EQ(invocation_bytes, page + 256);
   EXPECT_EQ(output_bytes, 256u);
   EXPECT_EQ(
       loom_runtime_workspace_headroom(owner, output_bytes * 2).minimum_bytes,

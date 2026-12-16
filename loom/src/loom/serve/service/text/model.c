@@ -1560,10 +1560,17 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
   const iree_hal_pool_reservation_request_t input =
       loom_serve_text_media_packet(media.device_length);
   if (iree_status_is_ok(status)) {
-    status = media.plan ? loom_runtime_residency_try_acquire_input(
-                              model->residency, &input, out_admission)
-                        : loom_runtime_residency_try_acquire(model->residency,
-                                                             out_admission);
+    if (media.plan) {
+      status = loom_runtime_residency_try_acquire_input(model->residency,
+                                                        &input, out_admission);
+    } else if (out_capture) {
+      status = loom_runtime_residency_try_acquire_capture(
+          model->residency, loom_serve_text_capture_request(capture),
+          out_admission);
+    } else {
+      status =
+          loom_runtime_residency_try_acquire(model->residency, out_admission);
+    }
   }
   if (!iree_status_is_ok(status) ||
       *out_admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
@@ -1728,8 +1735,8 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
     status = loom_serve_text_capture_submit_snapshot(
         capture, model->execution, model->state.residual, out_snapshot);
   } else if (iree_status_is_ok(status) && out_capture) {
-    status = loom_serve_text_capture_submit(capture, model->execution,
-                                            model->state.residual);
+    status = loom_serve_text_capture_submit(
+        capture, model->execution, model->residency, model->state.residual);
   }
   if (iree_status_is_ok(status) && dynamic_input) {
     status = loom_runtime_execution_dealloca(model->execution, dynamic_input,
@@ -1898,6 +1905,9 @@ iree_status_t loom_serve_text_model_complete_epoch(
   model->invocation.span_count = 0;
   if (model->invocation.media.plan && !model->media_row_count) {
     loom_runtime_residency_release_input(model->residency);
+  }
+  if (model->source.mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
+    loom_runtime_residency_release_capture(model->residency);
   }
   loom_serve_text_media_epoch_deinitialize(&model->invocation.media);
   loom_runtime_residency_release(model->residency);

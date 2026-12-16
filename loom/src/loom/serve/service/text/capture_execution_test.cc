@@ -100,6 +100,9 @@ TEST_F(SourceEncodingExecutionTest, KnownInputOutputOutlivesEpochAndModel) {
   // a model pointer or a live row, and the first epoch was not overwritten.
   IREE_ASSERT_OK(loom_serve_text_model_free(model_));
   model_ = nullptr;
+  auto* cache = loom_runtime_pool_residency_cache(storage_owner_);
+  EXPECT_EQ(loom_runtime_residency_cache_is_pending(cache),
+            loom_runtime_pool_memory(storage_owner_) != nullptr);
   for (size_t i = 0; i < 2; ++i) {
     IREE_ASSERT_OK(
         loom_serve_text_capture_download(captures_[i], &snapshots_[i], &ready));
@@ -112,6 +115,64 @@ TEST_F(SourceEncodingExecutionTest, KnownInputOutputOutlivesEpochAndModel) {
   ASSERT_NO_FATAL_FAILURE(Check(snapshots_[0], 0, Hidden(prefix)));
   ASSERT_NO_FATAL_FAILURE(Check(snapshots_[1], 0, Hidden(peer)));
   ASSERT_NO_FATAL_FAILURE(Check(snapshots_[1], 1, Hidden(full)));
+}
+
+TEST_F(SourceEncodingExecutionTest, ReservedRowAdmitsOnlyItsChosenDestination) {
+  auto* row = loom_serve_text_model_row(model_, 0);
+  bool reserved = false;
+  IREE_ASSERT_OK(loom_serve_text_row_try_reserve(
+      row, LOOM_SERVE_TEXT_RESERVE_FRESH, nullptr, 3, &reserved));
+  ASSERT_TRUE(reserved);
+  const int32_t token = 1;
+  const loom_serve_text_span_t span = {0, 1, &token, 0};
+  loom_runtime_execution_frontier_t ready;
+  loom_runtime_residency_admission_t admission;
+  auto* pool = loom_runtime_pool_memory(storage_owner_);
+  loom_runtime_storage_statistics_t statistics = {};
+  auto release = [](loom_runtime_virtual_buffer_t* buffer) {
+    IREE_EXPECT_OK(loom_runtime_virtual_buffer_free(buffer));
+  };
+  std::unique_ptr<loom_runtime_virtual_buffer_t, decltype(release)> peer(
+      nullptr, release);
+  if (pool) {
+    ASSERT_NO_FATAL_FAILURE(ResetWorkspaceBacking());
+    const uint64_t remaining = loom_runtime_memory_pool_limit(pool) -
+                               loom_runtime_memory_pool_live_bytes(pool);
+    loom_runtime_virtual_buffer_t* buffer = nullptr;
+    IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(
+        pool, loom_runtime_pool_state_geometry(storage_owner_), remaining, 16,
+        &statistics, &buffer));
+    peer.reset(buffer);
+    IREE_ASSERT_OK(loom_runtime_virtual_buffer_commit(buffer, 0, remaining));
+    IREE_ASSERT_OK(loom_serve_text_model_try_submit_epoch(
+        model_, 1, &span, nullptr, nullptr, &admission, &captures_[0], &ready));
+    ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
+    EXPECT_EQ(captures_[0], nullptr);
+    EXPECT_EQ(loom_serve_text_row_position(row), 0u);
+  }
+  IREE_ASSERT_OK(loom_serve_text_model_try_submit_snapshot(
+      model_, 1, &span, &admission, &snapshots_[0], &ready));
+  ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
+  ASSERT_NO_FATAL_FAILURE(Wait(ready));
+  IREE_ASSERT_OK(loom_serve_text_model_complete_epoch(model_, nullptr));
+  if (pool) {
+    peer.reset();
+    IREE_ASSERT_OK(loom_runtime_memory_pool_await(pool));
+  }
+
+  // Retire two independent producers under the same live row pin.
+  for (auto& capture : captures_) {
+    IREE_ASSERT_OK(loom_serve_text_model_submit_epoch(
+        model_, 1, &span, nullptr, nullptr, &capture, &ready));
+    ASSERT_NO_FATAL_FAILURE(Wait(ready));
+    IREE_ASSERT_OK(loom_serve_text_model_complete_epoch(model_, nullptr));
+    loom_serve_text_capture_release(capture);
+    capture = nullptr;
+    EXPECT_FALSE(loom_runtime_residency_cache_is_pending(
+        loom_runtime_pool_residency_cache(storage_owner_)));
+  }
+  EXPECT_EQ(loom_serve_text_row_position(row), 3u);
+  ASSERT_NO_FATAL_FAILURE(Check(snapshots_[0], 0, Hidden({1})));
 }
 
 TEST_F(SourceEncodingExecutionTest, SelectionRejectsBeforeMutation) {

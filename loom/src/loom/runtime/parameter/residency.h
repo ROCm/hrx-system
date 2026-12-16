@@ -284,6 +284,20 @@ iree_status_t loom_runtime_residency_try_acquire_input(
     const iree_hal_pool_reservation_request_t* input,
     loom_runtime_residency_admission_t* out_admission);
 
+// Admits a producer that allocates its escaping output after command scratch
+// retires in queue order. The prepared invocation has no other output. The
+// producer passes the same request to alloca and publishes via track_output.
+// Denial leaves the bound and all enclosing pins unchanged.
+iree_status_t loom_runtime_residency_try_acquire_capture(
+    loom_runtime_residency_t* residency,
+    const iree_hal_pool_reservation_request_t* capture,
+    loom_runtime_residency_admission_t* out_admission);
+
+// Ends an ordered capture before releasing the producer pin. Any enclosing
+// state pins remain independent of the escaping view. Inert for host capture.
+void loom_runtime_residency_release_capture(
+    loom_runtime_residency_t* residency);
+
 // New-work admission with one outstanding interest per residency. An actual
 // capacity denial starts a FIFO; subsequent weighted admissions join it, even
 // for an already-active model. Accepted work uses acquire/try_acquire directly

@@ -9,6 +9,7 @@
 
 #include "iree/vm/buffer.h"
 #include "loom/runtime/execution/execution.h"
+#include "loom/runtime/parameter/residency.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -30,13 +31,18 @@ iree_status_t loom_serve_text_capture_create(
     iree_device_size_t residual_length, iree_allocator_t host_allocator,
     loom_serve_text_capture_t** out_capture);
 
+// Borrows the device reservation derived from the complete checked plan.
+// Pass it to try_acquire_capture before mutating rows or submitting work.
+const iree_hal_pool_reservation_request_t* loom_serve_text_capture_request(
+    const loom_serve_text_capture_t* capture);
+
 // Allocates independent pooled storage and queues capture after the producer,
 // before any later epoch can overwrite residual. Called once by its serialized
 // owner. Partial submission retains queue ownership even on failure; caller
 // release is nonblocking and never substitutes for retirement.
 iree_status_t loom_serve_text_capture_submit(
     loom_serve_text_capture_t* capture, loom_runtime_execution_t* execution,
-    iree_hal_buffer_t* residual);
+    loom_runtime_residency_t* residency, iree_hal_buffer_t* residual);
 
 void loom_serve_text_capture_retain(loom_serve_text_capture_t* capture);
 void loom_serve_text_capture_release(loom_serve_text_capture_t* capture);

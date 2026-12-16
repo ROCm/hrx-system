@@ -15,11 +15,11 @@ struct loom_serve_text_capture_t {
   iree_host_size_t span_count;
   // Number of source ranges following the per-span ranges.
   iree_host_size_t range_count;
-  // Exact concatenated output length in bytes.
-  iree_host_size_t length;
+  // Exact concatenated output extent shared by admission and allocation.
+  iree_hal_pool_reservation_request_t request;
   // Retained submission domain and shared pool, independent of the model.
   loom_runtime_execution_t* execution;
-  // Owned allocation root, not a model-retirement-tracked view.
+  // Independently credited root view, without a model retirement obligation.
   iree_hal_buffer_t* buffer;
   // Accepted gather frontier, whose semaphores are owned by execution.
   loom_runtime_execution_frontier_t ready;
@@ -72,6 +72,7 @@ iree_status_t loom_serve_text_capture_create(
   capture->range_count = range_count;
   iree_status_t status = iree_ok_status();
   iree_host_size_t current_span = 0;
+  iree_host_size_t total = 0;
   for (iree_host_size_t i = 0; i < range_count && iree_status_is_ok(status);
        ++i) {
     const uint8_t* record = bytes.data + i * 24;
@@ -83,18 +84,18 @@ iree_status_t loom_serve_text_capture_create(
         length > residual_length - offset) {
       status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                 "invalid source capture range %zu", i);
-    } else if (length > IREE_HOST_SIZE_MAX - capture->length) {
+    } else if (length > IREE_HOST_SIZE_MAX - total) {
       status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                                 "captured bytes exceed host address space");
     } else {
       if (span != current_span) {
         current_span = (iree_host_size_t)span;
-        capture->ranges[current_span].byte_offset = capture->length;
+        capture->ranges[current_span].byte_offset = total;
       }
       capture->ranges[current_span].byte_length += length;
       capture->ranges[span_count + i] =
           iree_hal_make_buffer_range(offset, length);
-      capture->length += (iree_host_size_t)length;
+      total += (iree_host_size_t)length;
     }
   }
   if (iree_status_is_ok(status) && current_span + 1 != span_count) {
@@ -102,11 +103,17 @@ iree_status_t loom_serve_text_capture_create(
                               "source capture omits a cohort span");
   }
   if (iree_status_is_ok(status)) {
+    capture->request = iree_hal_make_pool_reservation_request(total, 1);
     *out_capture = capture;
   } else {
     loom_serve_text_capture_release(capture);
   }
   return status;
+}
+
+const iree_hal_pool_reservation_request_t* loom_serve_text_capture_request(
+    const loom_serve_text_capture_t* capture) {
+  return &capture->request;
 }
 
 // Both destinations concatenate the same checked ranges in source order.
@@ -156,21 +163,21 @@ static iree_status_t loom_serve_text_capture_gather(
 
 iree_status_t loom_serve_text_capture_submit(
     loom_serve_text_capture_t* capture, loom_runtime_execution_t* execution,
-    iree_hal_buffer_t* residual) {
+    loom_runtime_residency_t* residency, iree_hal_buffer_t* residual) {
   capture->execution = execution;
   loom_runtime_execution_retain(execution);
-  IREE_RETURN_IF_ERROR(
-      loom_runtime_execution_reserve_workspace(execution, capture->length, 1));
-  const iree_hal_pool_reservation_request_t request = {
-      .allocation_size = capture->length, .min_alignment = 1};
   iree_hal_buffer_t* output = NULL;
   IREE_RETURN_IF_ERROR(
-      loom_runtime_execution_alloca(execution, 1, &request, &output));
-  capture->buffer = iree_hal_buffer_allocated_buffer(output);
-  iree_hal_buffer_retain(capture->buffer);
-  iree_status_t status = loom_serve_text_capture_gather(
-      execution, residual, capture->range_count,
-      capture->ranges + capture->span_count, output, NULL);
+      loom_runtime_execution_alloca(execution, 1, &capture->request, &output));
+  loom_runtime_residency_output_t* credit = NULL;
+  iree_status_t status = loom_runtime_residency_track_output(
+      residency, iree_hal_buffer_allocated_buffer(output), &capture->buffer,
+      &credit);
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_text_capture_gather(
+        execution, residual, capture->range_count,
+        capture->ranges + capture->span_count, output, NULL);
+  }
   iree_hal_buffer_release(output);
   capture->ready = loom_runtime_execution_frontier(execution);
   return status;
@@ -226,7 +233,8 @@ static iree_status_t loom_serve_text_capture_download_ranges(
   iree_host_size_t allocation_size = 0;
   if (!iree_host_size_checked_add(sizeof(loom_serve_text_capture_snapshot_t),
                                   range_bytes, &allocation_size) ||
-      !iree_host_size_checked_add(allocation_size, capture->length,
+      !iree_host_size_checked_add(allocation_size,
+                                  capture->request.allocation_size,
                                   &allocation_size)) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "capture snapshot exceeds host address space");
@@ -277,7 +285,7 @@ iree_status_t loom_serve_text_capture_download(
     loom_runtime_execution_frontier_t* out_frontier) {
   *out_frontier = (loom_runtime_execution_frontier_t){0};
   const iree_hal_buffer_range_t range =
-      iree_hal_make_buffer_range(0, capture->length);
+      iree_hal_make_buffer_range(0, capture->request.allocation_size);
   IREE_RETURN_IF_ERROR(loom_serve_text_capture_download_ranges(
       capture, capture->execution, capture->buffer, 1, &range, out_snapshot));
   *out_frontier = loom_runtime_execution_frontier(capture->execution);

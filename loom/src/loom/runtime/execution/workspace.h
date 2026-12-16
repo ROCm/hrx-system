@@ -71,11 +71,11 @@ typedef struct loom_runtime_workspace_plan_t {
   iree_hal_pool_reservation_request_t scratch;
 } loom_runtime_workspace_plan_t;
 
-// Registers fixed geometry and quotes elastic backing before submission.
-// Only the escaping reservation stays charged after the producer retires.
+// Registers fixed geometry and quotes the simultaneous peak, including the
+// escaping reservation. Only its share stays charged after producer retirement.
 iree_status_t loom_runtime_workspace_prepare(
     loom_runtime_workspace_t* workspace, loom_runtime_workspace_plan_t plan,
-    uint64_t* out_private_bytes, uint64_t* out_output_bytes);
+    uint64_t* out_invocation_bytes, uint64_t* out_output_bytes);
 
 // Registers and prices one buffer that composes with other prepared work.
 iree_status_t loom_runtime_workspace_prepare_buffer(
