@@ -26,9 +26,8 @@ enum {
 extern const iree_hal_amd_gpu_dma_transfer_encoding_t
     iree_hal_amd_gpu_pm4_transfer_encoding;
 
-// Emits copies, downloads, and rectangular transfers with the resident blit.
-// Capture has proved that every native slot also admits PROGRAM transfer
-// access. A chunk contains either device-only operations or staged host
+// Emits consecutive transfers qualified for the resident blit at capture.
+// A chunk contains either device-only operations or staged host
 // transfers. ABI records and packed useful bytes occupy separate rings.
 // Downloads end the chunk after one launch so their retirement extent stays
 // contiguous. out_argument_length is retained through native completion;

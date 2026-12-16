@@ -159,8 +159,7 @@ static void iree_hal_amd_gpu_transfer_append_operation(
       operation->type == IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD;
   transfer->host_completion_required |=
       operation->type == IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD;
-  if (operation->type != IREE_HAL_TRANSFER_OPERATION_TYPE_FILL &&
-      operation->type != IREE_HAL_TRANSFER_OPERATION_TYPE_COPY) {
+  if (iree_hal_amd_gpu_transfer_operation_has_payload(operation)) {
     const uint32_t maximum_staging_capacity =
         operation->type == IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD
             ? staging_limits.download_capacity
@@ -179,11 +178,11 @@ iree_status_t iree_hal_amd_gpu_transfer_initialize(
     iree_host_size_t count, const iree_hal_transfer_operation_t* operations,
     iree_hal_amd_gpu_transfer_layout_t layout, void* storage,
     iree_hal_amd_gpu_transfer_t* out_transfer) {
-  *out_transfer = (iree_hal_amd_gpu_transfer_t){
-      .operations = storage,
-      .program_accessible = iree_any_bit_set(
-          family->spec->role_flags, IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_DISPATCH),
-  };
+  *out_transfer = (iree_hal_amd_gpu_transfer_t){.operations = storage};
+  const bool can_promote =
+      site == IREE_HAL_MEMORY_SITE_QUEUE &&
+      iree_any_bit_set(family->spec->role_flags,
+                       IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_DISPATCH);
   iree_hal_transfer_region_t* regions =
       (iree_hal_transfer_region_t*)(out_transfer->operations + layout.count);
   uint8_t* bytes = (uint8_t*)(regions + layout.region_count);
@@ -259,17 +258,21 @@ iree_status_t iree_hal_amd_gpu_transfer_initialize(
           family, site, target_buffer, target_offset, &operation.target.device);
     }
     if (iree_status_is_ok(status)) {
-      if (site != IREE_HAL_MEMORY_SITE_PROGRAM &&
-          out_transfer->program_accessible &&
-          iree_hal_amd_gpu_transfer_operation_can_use_program(&operation)) {
-        out_transfer->program_accessible =
-            (!source_buffer || iree_hal_amd_gpu_transfer_program_accessible(
-                                   family, &operation.source.device,
-                                   IREE_HAL_BUFFER_USAGE_TRANSFER_SOURCE)) &&
-            (!target_buffer || iree_hal_amd_gpu_transfer_program_accessible(
-                                   family, &operation.target.device,
-                                   IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET));
-      }
+      // CP DMA overlaps consecutive linear upload windows with host staging.
+      // A blit avoids its drain cost for a single window and its per-row
+      // packets for strided transfers. Qualify each operation independently.
+      const bool bulk_upload =
+          !operation.rectangular && length > staging_limits.upload_capacity &&
+          (source->type == IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD ||
+           source->type == IREE_HAL_TRANSFER_OPERATION_TYPE_UPDATE);
+      operation.prefer_program =
+          can_promote && !bulk_upload &&
+          (!source_buffer || iree_hal_amd_gpu_transfer_program_accessible(
+                                 family, &operation.source.device,
+                                 IREE_HAL_BUFFER_USAGE_TRANSFER_SOURCE)) &&
+          (!target_buffer || iree_hal_amd_gpu_transfer_program_accessible(
+                                 family, &operation.target.device,
+                                 IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET));
       iree_hal_amd_gpu_transfer_append_operation(staging_limits, &operation,
                                                  out_transfer);
     }

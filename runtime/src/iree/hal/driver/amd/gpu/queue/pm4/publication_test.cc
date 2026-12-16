@@ -363,6 +363,8 @@ TEST_P(PublicationTest, ShaderStagingOwnsWholeLinesBetweenDmaPayloads) {
       .upload = {.source = input, .target_buffer = buffer_, .region = &linear},
   };
   iree_hal_amd_gpu_pm4_submission_t* submission = nullptr;
+  // Until the argument ring can isolate a shader input, both uploads use DMA.
+  arguments_.capacity = granule() / 2;
   for (uint32_t i = 0; i < 2; ++i) {
     upload.upload.target_offset = i * 8;
     IREE_ASSERT_OK(capture(upload, &submission));
@@ -371,6 +373,7 @@ TEST_P(PublicationTest, ShaderStagingOwnsWholeLinesBetweenDmaPayloads) {
   }
   EXPECT_EQ(staging.end, 16u);
   EXPECT_EQ(arguments_.end, 0u);
+  arguments_.capacity = bytes_.size();
 
   // The shader writes the second line, which remains live through the host
   // copy. The first line still holds two independent DMA inputs.

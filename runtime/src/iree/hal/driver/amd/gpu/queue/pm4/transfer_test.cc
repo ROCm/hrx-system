@@ -353,7 +353,12 @@ TEST(TransferBatchTest, DeviceCopiesUseCommandCapacityWithoutStaging) {
       .buffer = &target,
       .slot = {.index = 0, .type = IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS},
   };
-  iree_hal_amd_gpu_transfer_t transfer = {.count = 1, .operations = &operation};
+  // The final DMA packet has room for the next copy. Return to the publisher
+  // before starting that copy so it can use the shader.
+  iree_hal_amd_gpu_transfer_operation_t operations[] = {operation, operation};
+  operations[1].prefer_program = true;
+  operations[1].target.device.offset = kLength;
+  iree_hal_amd_gpu_transfer_t transfer = {.count = 2, .operations = operations};
   iree_hal_amd_gpu_dma_transfer_chunk_t chunk;
   IREE_ASSERT_OK(iree_hal_amd_gpu_dma_transfer_prepare_chunk(
       &iree_hal_amd_gpu_pm4_transfer_encoding, &transfer, 14,
@@ -370,7 +375,7 @@ TEST(TransferBatchTest, DeviceCopiesUseCommandCapacityWithoutStaging) {
   EXPECT_EQ(chunk.download.length, 0u);
   transfer.cursor = chunk.next;
   IREE_ASSERT_OK(iree_hal_amd_gpu_dma_transfer_prepare_chunk(
-      &iree_hal_amd_gpu_pm4_transfer_encoding, &transfer, 7,
+      &iree_hal_amd_gpu_pm4_transfer_encoding, &transfer, 14,
       iree_byte_span_empty(), 0, &chunk));
   ASSERT_EQ(chunk.word_count, 7u);
   EXPECT_EQ(std::vector<uint32_t>(chunk.words, chunk.words + chunk.word_count),
@@ -413,7 +418,7 @@ constexpr iree_hal_amd_gpu_image_kernel_t kBlitKernel = {
     .code_properties = 0x408,
 };
 
-TEST(TransferBatchTest, ProgramCopiesRespectPacketArgumentsAndOperationBounds) {
+TEST(TransferBatchTest, ProgramCopiesAndFillsRespectPublicationBounds) {
   const iree_hal_buffer_native_binding_t bindings[] = {
       {.device_address = UINT64_C(0x1234FFFFFFF0)},
       {.device_address = UINT64_C(0x567800000000)},
@@ -421,10 +426,11 @@ TEST(TransferBatchTest, ProgramCopiesRespectPacketArgumentsAndOperationBounds) {
   iree_hal_buffer_t source = {}, target_buffer = {};
   source.memory.bindings = &bindings[0];
   target_buffer.memory.bindings = &bindings[1];
-  std::array<iree_hal_amd_gpu_transfer_operation_t, 3> operations = {};
-  for (size_t i = 0; i < 2; ++i) {
+  std::array<iree_hal_amd_gpu_transfer_operation_t, 4> operations = {};
+  for (size_t i = 0; i < 3; ++i) {
     operations[i] = {
         .type = IREE_HAL_TRANSFER_OPERATION_TYPE_COPY,
+        .prefer_program = true,
         .source =
             {
                 .device =
@@ -457,6 +463,12 @@ TEST(TransferBatchTest, ProgramCopiesRespectPacketArgumentsAndOperationBounds) {
     };
   }
   operations[2].type = IREE_HAL_TRANSFER_OPERATION_TYPE_FILL;
+  operations[2].pattern = 0x12345678;
+  operations[2].source = {};
+  operations[2].length = 1028;
+  operations[3] = operations[2];
+  operations[3].target.device.offset += 2048;
+  operations[3].prefer_program = false;
   const iree_hal_amd_gpu_transfer_t transfer = {
       .count = operations.size(),
       .operations = operations.data(),
@@ -470,11 +482,11 @@ TEST(TransferBatchTest, ProgramCopiesRespectPacketArgumentsAndOperationBounds) {
     IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
         target, 0, &kBlitKernel, UINT64_C(0x123456780000), &launch));
     for (uint32_t word_capacity : {0u, 30u, 31u, 61u, 62u, 224u}) {
-      for (size_t byte_capacity : {0u, 79u, 80u, 159u, 160u, 240u}) {
+      for (size_t byte_capacity : {0u, 79u, 80u, 159u, 160u, 240u, 320u}) {
         SCOPED_TRACE(::testing::Message() << target.major << '.' << target.minor
                                           << " words=" << word_capacity
                                           << " bytes=" << byte_capacity);
-        std::array<uint8_t, 242> bytes;
+        std::array<uint8_t, 322> bytes;
         bytes.fill(0xCC);
         iree_hal_amd_gpu_dma_transfer_chunk_t chunk;
         std::memset(&chunk, 0xA5, sizeof(chunk));
@@ -485,7 +497,7 @@ TEST(TransferBatchTest, ProgramCopiesRespectPacketArgumentsAndOperationBounds) {
             UINT64_C(0xABCDEF010020), iree_byte_span_empty(), 0, &chunk,
             &argument_length));
         const size_t count = std::min(
-            {size_t{2}, size_t{word_capacity / 31},
+            {size_t{3}, size_t{word_capacity / 31},
              byte_capacity / sizeof(iree_hal_amd_gpu_blit_arguments_t)});
         EXPECT_EQ(chunk.word_count, count * 31);
         EXPECT_EQ(argument_length,
@@ -539,13 +551,14 @@ TEST(TransferBatchTest, ProgramCopiesRespectPacketArgumentsAndOperationBounds) {
               bytes.data() + 1 + i * sizeof(iree_hal_amd_gpu_blit_arguments_t),
               sizeof(arguments));
           const uint64_t offset = i ? 0 : 3;
-          EXPECT_EQ(arguments.source, UINT64_C(0x123500000000) + offset);
+          EXPECT_EQ(arguments.source,
+                    i == 2 ? 0 : UINT64_C(0x123500000000) + offset);
           EXPECT_EQ(arguments.target, UINT64_C(0x567800000020) +
                                           (static_cast<uint64_t>(i) << 34) +
                                           offset);
           EXPECT_EQ(arguments.length, operations[i].length - offset);
-          EXPECT_EQ(arguments.pattern, 0u);
-          EXPECT_EQ(arguments.fill, 0u);
+          EXPECT_EQ(arguments.pattern, i == 2 ? 0x12345678u : 0u);
+          EXPECT_EQ(arguments.fill, i == 2);
           EXPECT_EQ(arguments.row_count, 1u);
           EXPECT_EQ(arguments.slice_count, 1u);
           EXPECT_EQ(arguments.groups_y, 1u);
@@ -584,6 +597,7 @@ TEST(TransferBatchTest, ProgramRectanglesKeepOneLaunchForCopyAndFill) {
     iree_hal_amd_gpu_transfer_operation_t operation = {
         .type = static_cast<uint32_t>(type),
         .rectangular = true,
+        .prefer_program = true,
         .pattern = 0xA5A5A5A5,
         .region = &region,
     };
@@ -649,6 +663,7 @@ TEST(TransferBatchTest, StagedRectanglesPreserveEveryPartialWindow) {
     iree_hal_amd_gpu_transfer_operation_t operation = {
         .type = static_cast<uint32_t>(type),
         .rectangular = true,
+        .prefer_program = true,
         .region = &region,
     };
     auto& device = download ? operation.source.device : operation.target.device;
@@ -765,6 +780,7 @@ TEST(TransferBatchTest, StagedBatchSeparatesArgumentsFromDownloadBytes) {
     auto& operation = operations[i];
     operation.type = IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD;
     operation.rectangular = true;
+    operation.prefer_program = true;
     operation.region = &region;
     operation.source.host = input.data() + (i % 2) * 8;
     operation.target.device = {

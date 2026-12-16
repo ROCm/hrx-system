@@ -29,6 +29,8 @@ typedef struct iree_hal_amd_gpu_transfer_operation_t {
   uint32_t type : 8;
   // Geometry is stored in the same capture instead of a linear byte length.
   uint32_t rectangular : 1;
+  // A queue-site transfer can use the resident blit with its captured slots.
+  uint32_t prefer_program : 1;
   // Fill pattern expanded to four repeating bytes, zero for other operations.
   uint32_t pattern;
   // Device source for copy/download, host source for update/upload.
@@ -43,13 +45,11 @@ typedef struct iree_hal_amd_gpu_transfer_operation_t {
   };
 } iree_hal_amd_gpu_transfer_operation_t;
 
-// Queue-site operations eligible for execution by a blit shader. Capture
-// must qualify the same native slot at the program site before promotion.
-static inline bool iree_hal_amd_gpu_transfer_operation_can_use_program(
+// True when the operation transports a host payload through staging.
+static inline bool iree_hal_amd_gpu_transfer_operation_has_payload(
     const iree_hal_amd_gpu_transfer_operation_t* operation) {
-  return operation->type == IREE_HAL_TRANSFER_OPERATION_TYPE_COPY ||
-         operation->type == IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD ||
-         operation->rectangular;
+  return operation->type != IREE_HAL_TRANSFER_OPERATION_TYPE_FILL &&
+         operation->type != IREE_HAL_TRANSFER_OPERATION_TYPE_COPY;
 }
 
 // Useful byte count established by public admission and retained at capture.
@@ -110,9 +110,6 @@ typedef struct iree_hal_amd_gpu_transfer_t {
   bool host_wait_required;
   // Downloads finish on the host and cannot signal a native completion early.
   bool host_completion_required;
-  // The family can dispatch and every promotable operation's device slots
-  // admit the requested transfer usage at PROGRAM.
-  bool program_accessible;
 } iree_hal_amd_gpu_transfer_t;
 
 // A consecutive download run owned by one native retirement record. The queue

@@ -159,6 +159,12 @@ iree_status_t iree_hal_amd_gpu_dma_transfer_prepare_chunk(
       if (out_chunk->next.offset == total_length) {
         ++out_chunk->next.index;
         out_chunk->next.offset = 0;
+        // Let the publisher select the next engine at the operation boundary.
+        if (out_chunk->next.index < transfer->count &&
+            transfer->operations[out_chunk->next.index].prefer_program !=
+                operation->prefer_program) {
+          break;
+        }
       }
     }
   }

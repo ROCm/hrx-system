@@ -9,6 +9,7 @@
 #include <cstring>
 #include <semaphore>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -64,9 +65,11 @@ TEST_F(GpuNativeTest, TrimReleasesUnusedCaptureCache) {
 
 class GpuNativeRecordedTransferTest : public GpuNativeTransferTest {
  protected:
+  bool table_bindings() const { return std::get<1>(GetParam()); }
+
   iree_hal_buffer_ref_t Reference(size_t index, uint64_t offset,
                                   uint64_t length) {
-    return GetParam().second
+    return table_bindings()
                ? iree_hal_make_indirect_buffer_ref(index + 1, offset, length)
                : iree_hal_make_buffer_ref(buffers_[index], offset, length);
   }
@@ -82,7 +85,7 @@ TEST_P(GpuNativeRecordedTransferTest,
   iree_hal_command_buffer_t* recording = nullptr;
   IREE_ASSERT_OK(iree_hal_command_buffer_create(
       iree_hal_queue_family(queues_[0]), IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT,
-      IREE_HAL_COMMAND_CATEGORY_TRANSFER, GetParam().second ? 3 : 0,
+      IREE_HAL_COMMAND_CATEGORY_TRANSFER, table_bindings() ? 3 : 0,
       &recording));
   IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
   const iree_hal_barrier_t acquire = {
@@ -139,11 +142,11 @@ TEST_P(GpuNativeRecordedTransferTest,
   bindings[2] = {buffers_[1], 0, IREE_HAL_WHOLE_BUFFER};
   IREE_ASSERT_OK(iree_hal_queue_execute(
       queues_[0], {1, &gate_, &one}, {1, &timeline_, &one}, recording,
-      {GetParam().second ? bindings.size() : 0, bindings.data()}, 0));
+      {table_bindings() ? bindings.size() : 0, bindings.data()}, 0));
   std::swap(bindings[1], bindings[2]);
   IREE_ASSERT_OK(iree_hal_queue_execute(
       queues_[1], {1, &timeline_, &one}, {1, &timeline_, &two}, recording,
-      {GetParam().second ? bindings.size() : 0, bindings.data()}, 0));
+      {table_bindings() ? bindings.size() : 0, bindings.data()}, 0));
   bindings.fill({});
   iree_hal_command_buffer_release(recording);
   std::vector<uint8_t> downloaded(kLength, 0xCC);
@@ -156,7 +159,7 @@ TEST_P(GpuNativeRecordedTransferTest,
       .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
       .download =
           {
-              .source_buffer = buffers_[GetParam().second ? 0 : 1],
+              .source_buffer = buffers_[table_bindings() ? 0 : 1],
               .target = downloaded.data(),
               .region = &download_region,
           },
@@ -176,7 +179,7 @@ TEST_P(GpuNativeRecordedTransferTest,
   iree_hal_command_buffer_t* recording = nullptr;
   IREE_ASSERT_OK(iree_hal_command_buffer_create(
       iree_hal_queue_family(queues_[0]), IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT,
-      IREE_HAL_COMMAND_CATEGORY_TRANSFER, GetParam().second ? 3 : 0,
+      IREE_HAL_COMMAND_CATEGORY_TRANSFER, table_bindings() ? 3 : 0,
       &recording));
   IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
   const iree_hal_barrier_t acquire = {
@@ -209,7 +212,7 @@ TEST_P(GpuNativeRecordedTransferTest,
         {1, &timeline_, &filled}, buffers_[0], 0, 4, &pattern, 4, nullptr, 0));
     IREE_ASSERT_OK(iree_hal_queue_execute(
         queues_[0], {1, &timeline_, &filled}, {1, &timeline_, &executed},
-        recording, {GetParam().second ? bindings.size() : 0, bindings.data()},
+        recording, {table_bindings() ? bindings.size() : 0, bindings.data()},
         0));
     IREE_ASSERT_OK(iree_hal_queue_copy_linear(
         queues_[0], {1, &timeline_, &executed}, {1, &timeline_, &copied},
@@ -243,22 +246,13 @@ TEST_P(GpuNativeRecordedTransferTest,
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    BindingMode, GpuNativeRecordedTransferTest,
-    ::testing::Values(std::make_pair(AMDF_QUEUE_COMMAND_TYPE_GPU_PM4, false),
-                      std::make_pair(AMDF_QUEUE_COMMAND_TYPE_GPU_PM4, true),
-                      std::make_pair(AMDF_QUEUE_COMMAND_TYPE_GPU_AQL, false),
-                      std::make_pair(AMDF_QUEUE_COMMAND_TYPE_GPU_AQL, true),
-                      std::make_pair(AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA, false),
-                      std::make_pair(AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA, true)),
-    [](const auto& info) {
-      return std::string(info.param.first == AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA
-                             ? "Sdma"
-                         : info.param.first == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL
-                             ? "Aql"
-                             : "Pm4") +
-             (info.param.second ? "Table" : "Direct");
-    });
+INSTANTIATE_TEST_SUITE_P(BindingMode, GpuNativeRecordedTransferTest,
+                         GpuNativeRecordedTransferTest::Cases(),
+                         [](const auto& info) {
+                           return std::string(std::get<0>(info.param).name) +
+                                  (std::get<1>(info.param) ? "Table"
+                                                           : "Direct");
+                         });
 
 TEST_P(GpuNativeTransferTest, CapturedUpdatesAndDeferredHostTransfers) {
   std::vector<uint8_t> update(kLength), upload(kLength, 0);
@@ -477,9 +471,9 @@ TEST_P(GpuNativeTransferTest,
        HostStagingVisibilityIsIndependentOfPayloadBoundaries) {
   const iree_hal_barrier_list_t empty = {};
   const iree_hal_queue_barriers_t upload_barriers = {
-      GetParam().second ? &empty : nullptr, &after_};
+      explicit_barriers() ? &empty : nullptr, &after_};
   const iree_hal_queue_barriers_t download_barriers = {
-      &before_, GetParam().second ? &empty : nullptr};
+      &before_, explicit_barriers() ? &empty : nullptr};
   std::vector<uint8_t> source(kLength), target(kLength, 0xCC);
   for (size_t i = 0; i < source.size(); ++i) {
     source[i] = static_cast<uint8_t>((i * 31) ^ (i >> 8));
@@ -659,6 +653,7 @@ TEST_P(GpuNativeTransferTest, ManyFillsAndUnalignedCopiesRetireInPieces) {
   uint32_t pattern4 = 0xFEDCBA98;
   const iree_hal_fill_region_t fill_regions[] = {
       {11, 1, 1}, {14, 1, 1}, {20, 1, 1}};
+  const iree_hal_transfer_region_t copy_region = {3, 1, 1};
   std::vector<iree_hal_transfer_operation_t> operations;
   std::vector<uint8_t> source(kLength, 0);
   for (size_t i = 0; i < 512; ++i) {
@@ -682,6 +677,21 @@ TEST_P(GpuNativeTransferTest, ManyFillsAndUnalignedCopiesRetireInPieces) {
             static_cast<const uint8_t*>(patterns[p])[j % (size_t{1} << p)];
       }
     }
+    // Mix a disjoint copy with each group of fills. The copy shares the
+    // final dword of the 16-bit fill and leaves the other gap bytes intact.
+    const size_t copy_offset = offsets[1] + lengths[1];
+    operations.push_back({
+        .type = IREE_HAL_TRANSFER_OPERATION_TYPE_COPY,
+        .copy =
+            {
+                .source_buffer = buffers_[1],
+                .source_offset = copy_offset + 1,
+                .target_buffer = buffers_[0],
+                .target_offset = copy_offset,
+                .region = &copy_region,
+            },
+    });
+    std::fill_n(source.data() + copy_offset, copy_region.row_length, guard);
   }
   IREE_ASSERT_OK(iree_hal_queue_transfer(
       queues_[0], {1, &timeline_, &initialized}, {1, &timeline_, &filled},
@@ -804,27 +814,14 @@ TEST_P(GpuNativeTransferTest, ZeroLengthOperationsAreOnlyABarrier) {
   IREE_ASSERT_OK(iree_hal_queue_transfer(
       queues_[0], {1, &gate_, &value}, {1, &timeline_, &value},
       IREE_ARRAYSIZE(operations), operations,
-      GetParam().second ? &barriers : nullptr));
+      explicit_barriers() ? &barriers : nullptr));
   IREE_ASSERT_OK(iree_hal_semaphore_signal(gate_, value, nullptr));
   Wait(value);
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    Boundaries, GpuNativeTransferTest,
-    ::testing::Values(std::make_pair(AMDF_QUEUE_COMMAND_TYPE_GPU_PM4, false),
-                      std::make_pair(AMDF_QUEUE_COMMAND_TYPE_GPU_PM4, true),
-                      std::make_pair(AMDF_QUEUE_COMMAND_TYPE_GPU_AQL, false),
-                      std::make_pair(AMDF_QUEUE_COMMAND_TYPE_GPU_AQL, true),
-                      std::make_pair(AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA, false),
-                      std::make_pair(AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA, true)),
-    [](const auto& info) {
-      return std::string(info.param.first == AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA
-                             ? "Sdma"
-                         : info.param.first == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL
-                             ? "Aql"
-                             : "Pm4") +
-             (info.param.second ? "Explicit" : "Default");
-    });
+INSTANTIATE_TEST_SUITE_P(Boundaries, GpuNativeTransferTest,
+                         GpuNativeTransferTest::Cases(),
+                         GpuNativeTransferTest::BoundaryName);
 
 TEST_F(GpuNativeTest, AdmissionFailureReachesSignalsAndPreservesQueueProgress) {
   Create();
