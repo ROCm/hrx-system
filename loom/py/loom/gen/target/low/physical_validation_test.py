@@ -204,6 +204,31 @@ def test_register_class_exchange_requires_physical_storage() -> None:
     )
 
 
+def test_composed_exchange_requires_disjoint_units_and_a_singleton_condition() -> None:
+    condition = RegClass("flag", 1, SpillSlotSpace.PRIVATE, class_id=1, flags=(RegClassFlag.PHYSICAL,), allocatable_count=1)
+    words = RegClass(
+        "words",
+        32,
+        SpillSlotSpace.PRIVATE,
+        class_id=0,
+        flags=(RegClassFlag.PHYSICAL, RegClassFlag.COMPOSED_EXCHANGE),
+        allocatable_count=4,
+        exchange_condition=condition.name,
+    )
+    validation.validate_register_classes("test", (words, condition))
+    for invalid in (
+        replace(words, alias_set_id=1),
+        replace(words, allocatable_count=0),
+        replace(words, flags=(*words.flags, RegClassFlag.REFERENCE)),
+        replace(words, flags=(*words.flags, RegClassFlag.EXCHANGE)),
+    ):
+        with pytest.raises(ValueError, match="composed exchange"):
+            validation.validate_register_classes("test", (invalid, condition))
+    for conditions in ((), (replace(condition, allocatable_count=2),)):
+        with pytest.raises(ValueError, match="singleton physical class"):
+            validation.validate_register_classes("test", (words, *conditions))
+
+
 def test_physical_descriptor_set_rejects_unproven_register_ordinal_tuple() -> None:
     register_classes = _coindexed_register_classes(partner_candidates=("test.r3", "test.r2"))
     descriptor = _descriptor(

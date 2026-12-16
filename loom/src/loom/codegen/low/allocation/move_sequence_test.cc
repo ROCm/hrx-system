@@ -220,7 +220,8 @@ struct TemporaryResolver {
 iree_status_t ResolveTemporary(
     void* user_data, const loom_low_move_location_t* storage_class,
     const loom_low_move_sequence_location_set_t* occupied_locations,
-    loom_low_move_location_t* out_temporary, bool* out_resolved) {
+    bool can_compose, loom_low_move_location_t* out_temporary,
+    loom_low_move_cycle_resolution_t* out_resolution) {
   auto* resolver = static_cast<TemporaryResolver*>(user_data);
   ++resolver->call_count;
   if (resolver->occupancy_probe != nullptr) {
@@ -228,7 +229,9 @@ iree_status_t ResolveTemporary(
         loom_low_move_sequence_location_set_contains(occupied_locations,
                                                      resolver->occupancy_probe);
   }
-  *out_resolved = false;
+  *out_resolution = can_compose
+                        ? LOOM_LOW_MOVE_CYCLE_COMPOSED_PRESERVE_CONDITION
+                        : LOOM_LOW_MOVE_CYCLE_UNRESOLVED;
   for (iree_host_size_t i = 0; i < resolver->count; ++i) {
     const loom_low_move_location_t* location = &resolver->locations[i];
     if ((location->location_kind == storage_class->location_kind ||
@@ -239,7 +242,7 @@ iree_status_t ResolveTemporary(
         !loom_low_move_sequence_location_set_contains(occupied_locations,
                                                       location)) {
       *out_temporary = *location;
-      *out_resolved = true;
+      *out_resolution = LOOM_LOW_MOVE_CYCLE_TEMPORARY;
       break;
     }
   }
@@ -676,6 +679,106 @@ TEST(LowMoveSequenceTest, ExhaustiveHomogeneousParallelAssignments) {
   }
   EXPECT_EQ(resolver.call_count, 0u);
   EXPECT_EQ(scratch.temporaries, nullptr);
+}
+
+TEST(LowMoveSequenceTest, ComposesSeparateCyclesAfterFanoutOnlyWithoutScratch) {
+  TestArena arena;
+  loom_low_move_sequence_scratch_t scratch = {};
+  IREE_ASSERT_OK(
+      loom_low_move_sequence_scratch_initialize(arena.arena(), 6, &scratch));
+  const loom_low_reg_class_t classes[] = {
+      {
+          .flags = LOOM_LOW_REG_CLASS_FLAG_PHYSICAL |
+                   LOOM_LOW_REG_CLASS_FLAG_COMPOSED_EXCHANGE,
+          .allocatable_count = 7,
+          .exchange_condition_class = 1,
+      },
+      {.flags = LOOM_LOW_REG_CLASS_FLAG_PHYSICAL, .allocatable_count = 1},
+  };
+  const loom_low_descriptor_set_t descriptors = {
+      .reg_classes = classes,
+      .reg_class_count = IREE_ARRAYSIZE(classes),
+  };
+  const auto temporary = Location(6);
+  TemporaryResolver resolver = {&temporary, 0};
+  const loom_low_move_sequence_options_t options = {
+      &descriptors, {ResolveTemporary, &resolver}};
+  const uint32_t sources[] = {1, 2, 0, 4, 3, 2};
+  for (bool has_scratch : {false, true, false}) {
+    resolver.count = has_scratch ? 1 : 0;
+    resolver.call_count = 0;
+    for (uint32_t i = 0; i < IREE_ARRAYSIZE(sources); ++i) {
+      scratch.moves[i] = Move(i, sources[i]);
+    }
+    loom_low_move_t output[8] = {};
+    iree_host_size_t count = 0;
+    bool complete = false;
+    IREE_ASSERT_OK(loom_low_move_sequence_resolve(
+        &scratch, IREE_ARRAYSIZE(sources), &options, IREE_ARRAYSIZE(output),
+        output, &count, /*out_input_flags=*/nullptr, &complete));
+    ASSERT_TRUE(complete);
+    ASSERT_EQ(count, has_scratch ? 8u : 4u);
+    EXPECT_EQ(resolver.call_count, 1u);
+    EXPECT_EQ(MoveString(output[0]), "0:5<-2");
+    uint32_t values[] = {0, 1, 2, 3, 4, 5, 6};
+    for (iree_host_size_t i = 0; i < count; ++i) {
+      const auto& move = output[i];
+      uint32_t length = (!has_scratch && i == 1)   ? 2
+                        : (!has_scratch && i == 3) ? 1
+                                                   : 0;
+      EXPECT_EQ(move.composed_exchange_count, length);
+      EXPECT_EQ(move.preserve_condition, length != 0);
+      if (has_scratch || i == 0) {
+        ASSERT_EQ(move.kind, LOOM_LOW_MOVE_KIND_COPY);
+        values[move.destination.location] = values[move.source.location];
+      } else {
+        ASSERT_EQ(move.kind, LOOM_LOW_MOVE_KIND_EXCHANGE);
+        std::swap(values[move.destination.location],
+                  values[move.source.location]);
+      }
+    }
+    for (uint32_t i = 0; i < IREE_ARRAYSIZE(sources); ++i) {
+      EXPECT_EQ(values[i], sources[i]);
+    }
+  }
+}
+
+TEST(LowMoveSequenceTest, MixedCycleCannotReuseComposedResolution) {
+  TestArena arena;
+  loom_low_move_sequence_scratch_t scratch = {};
+  IREE_ASSERT_OK(
+      loom_low_move_sequence_scratch_initialize(arena.arena(), 4, &scratch));
+  const loom_low_reg_class_t classes[] = {
+      {
+          .flags = LOOM_LOW_REG_CLASS_FLAG_PHYSICAL |
+                   LOOM_LOW_REG_CLASS_FLAG_COMPOSED_EXCHANGE,
+          .allocatable_count = 3,
+          .exchange_condition_class = 1,
+      },
+      {.flags = LOOM_LOW_REG_CLASS_FLAG_PHYSICAL, .allocatable_count = 1},
+      {.flags = LOOM_LOW_REG_CLASS_FLAG_PHYSICAL, .allocatable_count = 1},
+  };
+  const loom_low_descriptor_set_t descriptors = {
+      .reg_classes = classes,
+      .reg_class_count = IREE_ARRAYSIZE(classes),
+  };
+  TemporaryResolver resolver = {};
+  const loom_low_move_sequence_options_t options = {
+      &descriptors, {ResolveTemporary, &resolver}};
+  scratch.moves[0] = Move(0, 1);
+  scratch.moves[1] = Move(1, 0);
+  scratch.moves[2] = {.destination = Location(0, 2), .source = Location(2)};
+  scratch.moves[3] = {.destination = Location(2), .source = Location(0, 2)};
+  loom_low_move_t output[6] = {};
+  iree_host_size_t count = 0;
+  bool complete = true;
+  IREE_ASSERT_OK(loom_low_move_sequence_resolve(
+      &scratch, 4, &options, IREE_ARRAYSIZE(output), output, &count,
+      /*out_input_flags=*/nullptr, &complete));
+  EXPECT_FALSE(complete);
+  EXPECT_EQ(resolver.call_count, 2u);
+  ASSERT_EQ(count, 1u);
+  EXPECT_EQ(output[0].composed_exchange_count, 1u);
 }
 
 TEST(LowMoveSequenceTest, ReusesMemoryTemporaryAcrossCycles) {

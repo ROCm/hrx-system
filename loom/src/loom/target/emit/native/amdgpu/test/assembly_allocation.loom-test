@@ -296,3 +296,64 @@ low.func.def target<amdgpu.cdna2.core>(@target) @address_issue_wave64(%lhs: reg<
   v_add_f32 v0, v0, v4
   ds_write_b32 v1, v0 offset:0
   s_endpgm
+
+// ====
+
+// The high product is computed first. Each sum consumes a product, but
+// the word backing its sliced input remains live through the return.
+// Both sums inherit their product registers in pair order at capacity.
+// RUN: emit amdgpu-assembly @high_product_first
+
+amdgpu.target<gfx950> @target
+
+low.func.def schedule(locked) target<amdgpu.cdna4.core>(@target) @high_product_first(%live: reg<amdgpu.sgpr x100>) -> (reg<amdgpu.sgpr x100>, reg<amdgpu.sgpr x2>) asm {
+  %low = slice %live[0] : reg<amdgpu.sgpr x100> -> reg<amdgpu.sgpr>
+  %high = slice %live[1] : reg<amdgpu.sgpr x100> -> reg<amdgpu.sgpr>
+  %product_high = s_mul_hi_u32 %low, %high
+  %product_low = s_mul_i32 %low, %high
+  %sum_low, %carry = s_add_co_u32 %low, %product_low
+  %sum_high, %overflow = s_addc_u32 %high, %product_high, %carry
+  %pair = concat(%sum_low, %sum_high) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  return %live, %pair
+}
+
+// ----
+  s_mul_hi_u32 s101, s0, s1
+  s_mul_i32 s100, s0, s1
+  s_add_u32 s100, s0, s100
+  s_addc_u32 s101, s1, s101
+  s_endpgm
+
+// ====
+
+// The low word is computed first while scalars pack down from the top
+// of the file. Keep the four-word load contiguous and compute the address
+// in the order its consumer needs, with no spare register for a swap.
+// RUN: emit amdgpu-assembly @low_sum_first
+
+amdgpu.target<gfx1201> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @low_sum_first(%live: reg<amdgpu.sgpr x100>, %offset: reg<amdgpu.vgpr>) -> (reg<amdgpu.sgpr x100>, reg<amdgpu.sgpr x4>, reg<amdgpu.vgpr>) asm {
+  %low = slice %live[0] : reg<amdgpu.sgpr x100> -> reg<amdgpu.sgpr>
+  %high = slice %live[1] : reg<amdgpu.sgpr x100> -> reg<amdgpu.sgpr>
+  %twice_low, %carry = s_add_co_u32 %low, %low
+  %twice_high, %overflow = s_addc_u32 %high, %high, %carry
+  %base = slice %live[2] : reg<amdgpu.sgpr x100> -> reg<amdgpu.sgpr x2>
+  %held = s_load_dwordx4 %base, %low
+  %sum_low, %address_carry = s_add_co_u32 %low, %twice_low
+  %sum_high, %address_overflow = s_addc_u32 %high, %twice_high, %address_carry
+  %address = concat(%sum_low, %sum_high) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %loaded = global_load_b32_saddr %offset, %address
+  return %live, %held, %loaded
+}
+
+// ----
+  s_add_u32 s104, s0, s0
+  s_addc_u32 s105, s1, s1
+  s_load_dwordx4 s[100:103], s[2:3], s0 offset:0
+  s_add_u32 s104, s0, s104
+  s_addc_u32 s105, s1, s105
+  global_load_b32 v0, v0, s[104:105] offset:0
+  s_wait_loadcnt loadcnt(0)
+  s_wait_kmcnt kmcnt(0)
+  s_endpgm

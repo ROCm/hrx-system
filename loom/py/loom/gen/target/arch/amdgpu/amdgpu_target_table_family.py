@@ -22,6 +22,25 @@ from loom.target.arch.amdgpu.target_info import (
     amdgpu_descriptor_set_view_infos_by_storage_generator_target,
 )
 
+# Instructions synthesized after allocation. Use the same list for ISA fact
+# retention, cross-profile encoding verification, and native table emission.
+AMDGPU_STRUCTURAL_OPCODES = (
+    ("S_MOV_B32", "ENC_SOP1", None),
+    ("S_MOV_B64", "ENC_SOP1", None),
+    ("S_BREV_B32", "ENC_SOP1", None),
+    ("S_BREV_B64", "ENC_SOP1", None),
+    ("S_XOR_B32", "ENC_SOP2", None),
+    ("S_CMP_EQ_U32", "ENC_SOPC", None),
+    ("S_GETPC_B64", "ENC_SOP1", None),
+    ("S_SWAPPC_B64", "ENC_SOP1", None),
+    ("S_SETPC_B64", "ENC_SOP1", None),
+    ("S_ADD_U32", "ENC_SOP2", None),
+    ("S_ADDC_U32", "ENC_SOP2", None),
+    ("V_MOV_B32", "ENC_VOP1", "default"),
+    ("V_SWAP_B32", "ENC_VOP1", "default"),
+    ("V_NOP", "ENC_VOP1", "default"),
+)
+
 
 @dataclass(frozen=True, slots=True)
 class AmdgpuTargetTableFamily:
@@ -84,16 +103,6 @@ def amdgpu_target_table_instruction_names_by_isa_key(
     """Returns the instruction facts needed by every target-table product."""
 
     instruction_names_by_isa_key = {isa_key: set(instruction_names) for isa_key, instruction_names in amdgpu_core_descriptor_set_instruction_names_by_isa_key(family.descriptor_set_infos).items()}
-    for isa_info in family.storage_info.isa_infos:
-        instruction_names_by_isa_key[isa_info.isa_xml_key].add("V_NOP")
     for instruction_names in instruction_names_by_isa_key.values():
-        instruction_names.update(
-            (
-                "S_ADDC_U32",
-                "S_ADD_U32",
-                "S_SETPC_B64",
-                "S_SWAPPC_B64",
-                "V_SWAP_B32",
-            )
-        )
+        instruction_names.update(name for name, _, _ in AMDGPU_STRUCTURAL_OPCODES)
     return instruction_names_by_isa_key

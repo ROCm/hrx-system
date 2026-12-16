@@ -1011,12 +1011,6 @@ static iree_status_t loom_low_allocate_function_impl(
     status = loom_low_allocation_refine_destructive_reuse(
         &state.unit_liveness, &state.liveness, &state.placement, arena);
   }
-  loom_low_allocation_concat_affinity_t* concat_affinity = NULL;
-  if (iree_status_is_ok(status) && state.target_constraints.error_count == 0) {
-    status = loom_low_allocation_concat_affinity_build(
-        state.target.descriptor_set, &state.placement, &state.liveness,
-        &state.unit_liveness, &decision_arena, &concat_affinity);
-  }
   if (iree_status_is_ok(status) && state.target_constraints.error_count == 0 &&
       (options->storage_leases.record_count != 0 ||
        iree_any_bit_set(state.placement.storage.flags,
@@ -1025,6 +1019,12 @@ static iree_status_t loom_low_allocate_function_impl(
         &state.placement, &state.unit_liveness, &decision_arena,
         &state.content_identity);
     state.unit_liveness.content_identity = &state.content_identity;
+  }
+  loom_low_allocation_concat_affinity_t* concat_affinity = NULL;
+  if (iree_status_is_ok(status) && state.target_constraints.error_count == 0) {
+    status = loom_low_allocation_concat_affinity_build(
+        state.target.descriptor_set, &state.placement, &state.liveness,
+        &state.unit_liveness, &decision_arena, &concat_affinity);
   }
   if (iree_status_is_ok(status) && state.target_constraints.error_count == 0) {
     loom_low_allocation_unit_liveness_propagate_storage_relations(

@@ -60,14 +60,27 @@ typedef struct loom_low_move_sequence_scratch_t {
   iree_host_size_t temporary_count;
 } loom_low_move_sequence_scratch_t;
 
-// Resolves one scratch unit for a cyclic storage class after all acyclic moves
-// have completed. The callback excludes values live beyond the group in
-// addition to |occupied_locations|. A false |out_resolved| reports that the
-// callback emitted a user-facing allocation diagnostic.
+enum loom_low_move_cycle_resolution_e {
+  // The resolver issued an allocation diagnostic.
+  LOOM_LOW_MOVE_CYCLE_UNRESOLVED = 0,
+  // The resolver supplied one scratch unit.
+  LOOM_LOW_MOVE_CYCLE_TEMPORARY,
+  // The target will compose the exchanges without a scratch unit.
+  LOOM_LOW_MOVE_CYCLE_COMPOSED,
+  // The target must also preserve the class's live exchange condition.
+  LOOM_LOW_MOVE_CYCLE_COMPOSED_PRESERVE_CONDITION,
+};
+typedef uint8_t loom_low_move_cycle_resolution_t;
+
+// Resolves scratch after all acyclic moves have completed. The callback
+// excludes live storage in addition to |occupied_locations|. When
+// |can_compose| and no scratch is available, it reports the condition lifetime
+// required by the scratch-free permutation instead of an allocation failure.
 typedef iree_status_t (*loom_low_move_sequence_resolve_temporary_fn_t)(
     void* user_data, const loom_low_move_location_t* storage_class,
     const loom_low_move_sequence_location_set_t* occupied_locations,
-    loom_low_move_location_t* out_temporary, bool* out_resolved);
+    bool can_compose, loom_low_move_location_t* out_temporary,
+    loom_low_move_cycle_resolution_t* out_resolution);
 
 typedef struct loom_low_move_sequence_resolve_temporary_callback_t {
   // Resolves one target-visible scratch location.
@@ -91,7 +104,7 @@ typedef struct loom_low_move_sequence_record_scratch_callback_t {
 typedef struct loom_low_move_sequence_options_t {
   // Descriptor set defining register-class alias contracts.
   const loom_low_descriptor_set_t* descriptor_set;
-  // Required resolver invoked when a cycle cannot use full-unit exchanges.
+  // Required resolver invoked when a cycle cannot use native exchanges.
   loom_low_move_sequence_resolve_temporary_callback_t resolve_temporary;
   // Optional cycle-scratch row recorder.
   loom_low_move_sequence_record_scratch_callback_t record_scratch;
@@ -125,10 +138,11 @@ iree_status_t loom_low_move_sequence_scratch_initialize(
 // an ordered move list in |out_moves|. Each destination has one source.
 // Repeated observations of that transfer share its register views and emit
 // once. Identity observations may use aliased views and emit nothing.
-// Homogeneous exchange-capable cycles use one fewer exchange than their input
-// move count; other cycles add one scratch-save move. Transfers retain their
-// source and destination register views; aliased views need not have the same
-// width. Scratch saves use the source view whose contents must survive the
+// Native exchanges take priority over scratch. A composed exchange is used
+// only for a homogeneous cycle without scratch. Both need one fewer exchange
+// than the cycle length. Scratch cycles add one save move. Transfers retain
+// their source and destination register views; aliased views need not have the
+// same width. Scratch saves use the source view whose contents must survive the
 // cycle. Consuming reference inputs transfer only on their source's final read;
 // identities and source-preserving inputs keep that carrier live. Reference
 // cycles transfer their carriers through scratch without retaining a spare

@@ -235,21 +235,26 @@ iree_status_t loom_amdgpu_mask_write_wait_collect(
             state, packet, (uint32_t)call_boundary);
         boundary_recorded = true;
       }
-      const loom_low_move_range_t moves = segment.group->moves;
-      for (uint32_t i = 0; i < moves.count && iree_status_is_ok(status); ++i) {
-        const loom_low_move_t* move =
-            &state->allocation->moves[moves.start + i];
-        if (move->destination.descriptor_reg_class_id !=
+      loom_amdgpu_move_cursor_t cursor = loom_amdgpu_move_cursor_begin(
+          state->allocation, segment.group->moves, segment.instruction_offset);
+      for (; cursor.remaining && iree_status_is_ok(status);
+           loom_amdgpu_move_cursor_next(&cursor)) {
+        if (cursor.move->destination.descriptor_reg_class_id !=
             LOOM_AMDGPU_REG_CLASS_ID_SGPR) {
           continue;
         }
+        const loom_amdgpu_move_issue_t issue =
+            loom_amdgpu_move_cursor_issue(&cursor);
         uint64_t writes[2] = {0};
-        loom_amdgpu_mask_write_set_range(
-            writes, move->destination.descriptor_reg_class_id,
-            move->destination.location, 1);
+        for (uint32_t i = 0; i < issue.write_count; ++i) {
+          const loom_low_move_location_t* write =
+              loom_amdgpu_move_issue_write(&issue, i);
+          loom_amdgpu_mask_write_set_range(
+              writes, write->descriptor_reg_class_id, write->location, 1);
+        }
         status = loom_amdgpu_mask_write_record(
-            state, packet, (uint32_t)(segment.instruction_offset + i + 1),
-            writes, LOOM_AMDGPU_DESCRIPTOR_TRAIT_SCALAR_ALU);
+            state, packet, (uint32_t)(cursor.instruction_offset + 1), writes,
+            LOOM_AMDGPU_DESCRIPTOR_TRAIT_SCALAR_ALU);
       }
     }
     if (is_call && !boundary_recorded && iree_status_is_ok(status)) {

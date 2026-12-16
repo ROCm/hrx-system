@@ -277,6 +277,14 @@ typedef struct loom_amdgpu_encoding_table_t {
   uint16_t s_mov_b32_opcode;
   // SOP1 opcode used for target-inserted s_mov_b64 control-state moves.
   uint16_t s_mov_b64_opcode;
+  // SOP1 opcode for reversing the bits of one scalar word.
+  uint16_t s_brev_b32_opcode;
+  // SOP1 opcode for reversing the bits of an aligned pair.
+  uint16_t s_brev_b64_opcode;
+  // SOP2 opcode for a scalar XOR exchange step.
+  uint16_t s_xor_b32_opcode;
+  // SOPC opcode for restoring SCC from two inline integers.
+  uint16_t s_cmp_eq_u32_opcode;
   // SOP1 opcode used to read the current program counter.
   uint16_t s_getpc_b64_opcode;
   // SOP1 opcode used to call through an SGPR pair.
@@ -458,6 +466,21 @@ void loom_amdgpu_encoding_pack_sopp_simm16(
 // layout.
 void loom_amdgpu_encoding_pack_s_mov_b32_sgpr(
     const loom_amdgpu_encoding_table_t* table, uint16_t sdst, uint16_t ssrc0,
+    loom_amdgpu_encoding_packet_t* out_packet);
+
+// Packs an in-place bit reversal of one word or one aligned pair.
+void loom_amdgpu_encoding_pack_s_brev(
+    const loom_amdgpu_encoding_table_t* table, uint16_t sdst, bool pair,
+    loom_amdgpu_encoding_packet_t* out_packet);
+
+// Packs s_xor_b32 sdst, sdst, ssrc.
+void loom_amdgpu_encoding_pack_s_xor_b32(
+    const loom_amdgpu_encoding_table_t* table, uint16_t sdst, uint16_t ssrc,
+    loom_amdgpu_encoding_packet_t* out_packet);
+
+// Packs an inline equality comparison producing the requested SCC bit.
+void loom_amdgpu_encoding_pack_scc_constant(
+    const loom_amdgpu_encoding_table_t* table, bool value,
     loom_amdgpu_encoding_packet_t* out_packet);
 
 // Packs a 32-bit immediate-to-SGPR s_mov_b32 packet using an inline scalar

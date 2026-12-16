@@ -9,6 +9,7 @@
 #include <inttypes.h>
 #include <string.h>
 
+#include "iree/base/api.h"
 #include "loom/codegen/low/descriptors.h"
 #include "loom/codegen/low/packet.h"
 #include "loom/error/emitter.h"
@@ -230,13 +231,8 @@ static void loom_amdgpu_append_u32(loom_amdgpu_encode_state_t* state,
   if (state->stream.data != NULL) {
     IREE_ASSERT(state->stream.length <= state->stream.capacity &&
                 sizeof(value) <= state->stream.capacity - state->stream.length);
-    state->stream.data[state->stream.length + 0] = (uint8_t)(value & 0xFFu);
-    state->stream.data[state->stream.length + 1] =
-        (uint8_t)((value >> 8) & 0xFFu);
-    state->stream.data[state->stream.length + 2] =
-        (uint8_t)((value >> 16) & 0xFFu);
-    state->stream.data[state->stream.length + 3] =
-        (uint8_t)((value >> 24) & 0xFFu);
+    iree_unaligned_store_le_u32(state->stream.data + state->stream.length,
+                                value);
   }
   state->stream.length += sizeof(value);
 }
@@ -1013,35 +1009,128 @@ static iree_status_t loom_amdgpu_encode_entry_wait_states(
       &state->packet_plan.next_entry_wait_state_index);
 }
 
+// PC components follow the logical permutation once, independently of its
+// intermediate bit patterns and the number of encoded control-flow paths.
+static void loom_amdgpu_exchange_pc_registers(loom_amdgpu_encode_state_t* state,
+                                              const loom_low_move_t* first) {
+  for (uint32_t i = 0; i < first->composed_exchange_count; ++i) {
+    loom_amdgpu_pc_register_state_t* destination =
+        &state->traversal.pc_registers[first[i].destination.location];
+    loom_amdgpu_pc_register_state_t* source =
+        &state->traversal.pc_registers[first[i].source.location];
+    const loom_amdgpu_pc_register_state_t saved = *source;
+    *source = *destination;
+    *destination = saved;
+  }
+}
+
+static void loom_amdgpu_encode_composed_move(
+    loom_amdgpu_encode_state_t* state, const loom_amdgpu_move_issue_t* issue,
+    bool scc, iree_host_size_t* guard_offset) {
+  const loom_amdgpu_encoding_table_t* table = state->inputs.encoding_table;
+  loom_amdgpu_encoding_packet_t packet;
+  switch (issue->opcode) {
+    case LOOM_AMDGPU_MOVE_REVERSE_PAIR:
+    case LOOM_AMDGPU_MOVE_REVERSE_WORD:
+      loom_amdgpu_encoding_pack_s_brev(
+          table, loom_amdgpu_move_location_sgpr(issue->destination),
+          issue->opcode == LOOM_AMDGPU_MOVE_REVERSE_PAIR, &packet);
+      break;
+    case LOOM_AMDGPU_MOVE_XOR:
+      loom_amdgpu_encoding_pack_s_xor_b32(
+          table, loom_amdgpu_move_location_sgpr(issue->destination),
+          loom_amdgpu_move_location_sgpr(issue->source), &packet);
+      break;
+    case LOOM_AMDGPU_MOVE_BRANCH_SCC:
+      if (state->delay_builder) {
+        loom_amdgpu_delay_layout_end_span(state->delay_builder);
+      }
+      *guard_offset = state->stream.length;
+      loom_amdgpu_encoding_pack_sopp_simm16(
+          table, state->inputs.target->sopp.conditional_branch_scc1, 0,
+          &packet);
+      break;
+    case LOOM_AMDGPU_MOVE_RESTORE_SCC: {
+      loom_amdgpu_encoding_pack_scc_constant(table, scc, &packet);
+      if (scc) {
+        break;
+      }
+      loom_amdgpu_append_encoding_packet(state, &packet);
+      // Both arms have identical lengths, including interior wait words.
+      // Only the first arm needs a branch over the second. A single SGPR
+      // cycle and its waits always fit within SOPP's signed dword reach.
+      const iree_host_size_t skip_words =
+          (state->stream.length - *guard_offset) / sizeof(uint32_t);
+      IREE_ASSERT_LE(skip_words, INT16_MAX);
+      if (state->stream.data != NULL) {
+        loom_amdgpu_encoding_pack_sopp_simm16(
+            table, state->inputs.target->sopp.conditional_branch_scc1,
+            (uint16_t)skip_words, &packet);
+        iree_unaligned_store_le_u32(state->stream.data + *guard_offset,
+                                    packet.words[0]);
+      }
+      loom_amdgpu_encoding_pack_sopp_simm16(
+          table, state->inputs.target->sopp.branch, (uint16_t)(skip_words - 1),
+          &packet);
+      break;
+    }
+    default:
+      IREE_BUILTIN_UNREACHABLE();
+  }
+  loom_amdgpu_append_encoding_packet(state, &packet);
+}
+
 static iree_status_t loom_amdgpu_encode_move_range_impl(
     loom_amdgpu_encode_state_t* state, loom_low_move_range_t move_range,
-    uint32_t instruction_offset_base, bool entry_transport) {
+    uint32_t instruction_offset_base, bool entry_transport,
+    uint32_t* out_end_offset) {
   const uint8_t saved_mode = state->traversal.current_vgpr_msb_mode;
-  for (iree_host_size_t i = 0; i < move_range.count; ++i) {
-    const loom_low_move_t* move =
-        &state->inputs.allocation->moves[move_range.start + i];
-    IREE_RETURN_IF_ERROR(
-        move->kind == LOOM_LOW_MOVE_KIND_EXCHANGE
-            ? loom_amdgpu_encode_vgpr_move_location(state, &move->destination,
-                                                    &move->source, move->kind)
-            : loom_amdgpu_encode_move(state, &move->destination,
-                                      &move->source));
+  loom_amdgpu_move_cursor_t cursor = loom_amdgpu_move_cursor_begin(
+      state->inputs.allocation, move_range, instruction_offset_base);
+  loom_amdgpu_move_guard_t guard = {0};
+  iree_host_size_t guard_offset = 0;
+  while (cursor.remaining) {
+    const loom_low_move_t* move = cursor.move;
+    if (move->composed_exchange_count) {
+      const loom_amdgpu_move_issue_t issue =
+          loom_amdgpu_move_cursor_issue(&cursor);
+      if (cursor.step == 0) {
+        loom_amdgpu_exchange_pc_registers(state, move);
+      }
+      loom_amdgpu_encode_composed_move(state, &issue, guard.scc, &guard_offset);
+      loom_amdgpu_move_cursor_next_emitted(
+          &cursor, issue.opcode, &guard,
+          entry_transport ? &state->packet_plan.next_entry_wait_state_index
+                          : &state->packet_plan.next_wait_state_index);
+    } else {
+      IREE_RETURN_IF_ERROR(
+          move->kind == LOOM_LOW_MOVE_KIND_EXCHANGE
+              ? loom_amdgpu_encode_vgpr_move_location(state, &move->destination,
+                                                      &move->source, move->kind)
+              : loom_amdgpu_encode_move(state, &move->destination,
+                                        &move->source));
+      loom_amdgpu_move_cursor_next(&cursor);
+    }
     IREE_RETURN_IF_ERROR(entry_transport
                              ? loom_amdgpu_encode_entry_wait_states(
                                    state, &state->traversal.current_packet,
-                                   instruction_offset_base + (uint32_t)i + 1)
+                                   (uint32_t)cursor.instruction_offset)
                              : loom_amdgpu_encode_wait_states(
                                    state, &state->traversal.current_packet,
-                                   instruction_offset_base + (uint32_t)i + 1));
+                                   (uint32_t)cursor.instruction_offset));
+  }
+  if (out_end_offset) {
+    *out_end_offset = (uint32_t)cursor.instruction_offset;
   }
   return loom_amdgpu_encode_vgpr_msb_mode(state, saved_mode);
 }
 
 static iree_status_t loom_amdgpu_encode_move_range(
     loom_amdgpu_encode_state_t* state, loom_low_move_range_t move_range,
-    uint32_t instruction_offset_base) {
+    uint32_t instruction_offset_base, uint32_t* out_end_offset) {
   return loom_amdgpu_encode_move_range_impl(
-      state, move_range, instruction_offset_base, /*entry_transport=*/false);
+      state, move_range, instruction_offset_base, /*entry_transport=*/false,
+      out_end_offset);
 }
 
 static iree_status_t loom_amdgpu_encode_entry_moves(
@@ -1057,7 +1146,7 @@ static iree_status_t loom_amdgpu_encode_entry_moves(
       loom_low_packet_at_block_ordinal(state->inputs.schedule, 0, 0);
   IREE_RETURN_IF_ERROR(loom_amdgpu_encode_move_range_impl(
       state, moves, /*instruction_offset_base=*/0,
-      /*entry_transport=*/true));
+      /*entry_transport=*/true, /*out_end_offset=*/NULL));
   IREE_ASSERT(state->packet_plan.wait_states == NULL ||
               state->packet_plan.next_entry_wait_state_index ==
                   state->packet_plan.wait_states->entry_state_count);
@@ -1068,7 +1157,7 @@ static iree_status_t loom_amdgpu_encode_entry_moves(
 static iree_status_t loom_amdgpu_encode_edge_copy_group(
     loom_amdgpu_encode_state_t* state,
     const loom_low_allocation_edge_copy_group_t* group) {
-  return loom_amdgpu_encode_move_range(state, group->move_group.moves, 0);
+  return loom_amdgpu_encode_move_range(state, group->move_group.moves, 0, NULL);
 }
 
 static iree_status_t loom_amdgpu_encode_packet_moves(
@@ -1078,7 +1167,8 @@ static iree_status_t loom_amdgpu_encode_packet_moves(
           state->inputs.allocation, packet->node_index);
   return loom_amdgpu_encode_move_range(
       state,
-      group == NULL ? (loom_low_move_range_t){0} : group->move_group.moves, 0);
+      group == NULL ? (loom_low_move_range_t){0} : group->move_group.moves, 0,
+      NULL);
 }
 
 static iree_status_t loom_amdgpu_encode_copy_packet(
@@ -1560,12 +1650,10 @@ static iree_status_t loom_amdgpu_encode_call_packet(
       loom_low_allocation_find_call_moves_by_source_ordinal(
           state->inputs.allocation, packet->node_index);
   IREE_ASSERT_NE(moves, NULL);
-  IREE_ASSERT_LE(
-      moves->arguments.moves.count,
-      UINT32_MAX - LOOM_AMDGPU_CALL_ABI_CALL_CONTROL_INSTRUCTION_COUNT);
-  uint32_t instruction_offset = (uint32_t)moves->arguments.moves.count;
+  uint32_t instruction_offset = 0;
   IREE_RETURN_IF_ERROR(loom_amdgpu_encode_move_range(
-      state, moves->arguments.moves, /*instruction_offset_base=*/0));
+      state, moves->arguments.moves, /*instruction_offset_base=*/0,
+      &instruction_offset));
   if (state->delay_builder != NULL) {
     loom_amdgpu_delay_layout_end_span(state->delay_builder);
   }
@@ -1617,10 +1705,8 @@ static iree_status_t loom_amdgpu_encode_call_packet(
       state, LOOM_AMDGPU_CALL_ABI_RESERVED_SGPR_BASE,
       LOOM_AMDGPU_CALL_ABI_RESERVED_SGPR_COUNT);
 
-  IREE_ASSERT_LE(moves->results.moves.count,
-                 (iree_host_size_t)UINT32_MAX - instruction_offset);
   return loom_amdgpu_encode_move_range(state, moves->results.moves,
-                                       instruction_offset);
+                                       instruction_offset, NULL);
 }
 
 static iree_status_t loom_amdgpu_encode_return_packet(
@@ -1631,10 +1717,9 @@ static iree_status_t loom_amdgpu_encode_return_packet(
         loom_low_allocation_find_exit_moves_by_source_ordinal(
             state->inputs.allocation, packet->node_index);
     if (moves != NULL) {
-      IREE_ASSERT_LE(moves->results.moves.count, UINT32_MAX);
-      instruction_offset = (uint32_t)moves->results.moves.count;
       IREE_RETURN_IF_ERROR(loom_amdgpu_encode_move_range(
-          state, moves->results.moves, /*instruction_offset_base=*/0));
+          state, moves->results.moves, /*instruction_offset_base=*/0,
+          &instruction_offset));
     }
     if (state->inputs.return_mode == LOOM_AMDGPU_FUNCTION_RETURN_MODE_CALLER) {
       loom_amdgpu_encoding_packet_t encoded_packet;

@@ -488,12 +488,15 @@ def test_descriptor_families_share_nested_ordinal_prefixes() -> None:
 
 
 @pytest.mark.parametrize("target", _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS)
-def test_only_full_vgpr_units_support_physical_exchange(target) -> None:
+def test_exchange_contracts_for_disjoint_register_units(target) -> None:
     for register_class in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].base.reg_classes:
         assert (RegClassFlag.EXCHANGE in register_class.flags) == (
             register_class.name == _REG_VGPR
         )
-        if RegClassFlag.EXCHANGE in register_class.flags:
+        composed = register_class.name == _REG_SGPR
+        assert (RegClassFlag.COMPOSED_EXCHANGE in register_class.flags) == composed
+        assert register_class.exchange_condition == (_REG_SCC if composed else None)
+        if composed or RegClassFlag.EXCHANGE in register_class.flags:
             assert RegClassFlag.PHYSICAL in register_class.flags
             assert register_class.alloc_unit_bits == 32
 
@@ -2367,6 +2370,16 @@ def test_scalar_descriptors_do_not_get_execution_mask_state_read() -> None:
     )
 
     assert _with_execution_mask_state_read(descriptor) is descriptor
+
+
+@pytest.mark.parametrize("target", _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS)
+def test_scalar_allocation_stops_before_special_registers(target) -> None:
+    classes = _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].base.reg_classes
+    scalar = next(reg_class for reg_class in classes if reg_class.name == _REG_SGPR)
+    # CDNA reserves 102:105 for FLAT_SCRATCH and XNACK_MASK. RDNA's
+    # ordinary scalar range ends at VCC (106:107).
+    cdna = target in ("cdna2", "cdna3", "cdna4", "gfx9_4_generic")
+    assert scalar.allocatable_count == (102 if cdna else 106)
 
 
 def test_gfx125x_register_classes_expose_mode_and_high_vgprs() -> None:

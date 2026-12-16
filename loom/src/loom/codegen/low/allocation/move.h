@@ -36,7 +36,7 @@ static_assert(sizeof(loom_low_move_location_t) == 8,
 enum loom_low_move_kind_e {
   // Reads the source unit and overwrites the destination unit.
   LOOM_LOW_MOVE_KIND_COPY = 0,
-  // Reads both units and exchanges their contents in one native operation.
+  // Reads both units and exchanges their complete contents.
   LOOM_LOW_MOVE_KIND_EXCHANGE = 1,
   // Transfers the complete reference state, replacing the destination and
   // clearing the source. No independent owner is acquired by the transfer.
@@ -59,11 +59,17 @@ typedef struct loom_low_move_t {
   // Copy, exchange, consuming transfer, or anchored borrow retained by
   // allocation.
   loom_low_move_kind_t kind;
+  // Whether a composed exchange must preserve the incoming condition.
+  bool preserve_condition;
+  // Ordered exchange rows in a scratch-free composed cycle. Only its first
+  // row carries the count and condition. Other moves each issue natively.
+  uint16_t composed_exchange_count;
 } loom_low_move_t;
 
-// An exchange or reference transfer accesses both cells. Its reads precede
-// both writes at one native issue position. A reference transfer clears its
-// second write instead of publishing the destination's old contents there.
+static_assert(sizeof(loom_low_move_t) == 20, "move rows must remain compact");
+
+// Logical reads precede writes. A reference transfer clears its second cell.
+// Targets expand composed exchanges into their individual issue positions.
 static inline uint32_t loom_low_move_access_count(const loom_low_move_t* move) {
   return move->kind == LOOM_LOW_MOVE_KIND_EXCHANGE ||
                  move->kind == LOOM_LOW_MOVE_KIND_TRANSFER

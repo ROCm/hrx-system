@@ -254,13 +254,16 @@ iree_status_t loom_amdgpu_sgpr_read_wait_collect_packet(
             state, packet, (uint32_t)call_boundary);
         boundary_recorded = true;
       }
-      const loom_low_move_range_t moves = segment.group->moves;
-      for (iree_host_size_t i = 0; i < moves.count && iree_status_is_ok(status);
-           ++i) {
-        const loom_low_move_t* move = &allocation->moves[moves.start + i];
+      loom_amdgpu_move_cursor_t cursor = loom_amdgpu_move_cursor_begin(
+          allocation, segment.group->moves, segment.instruction_offset);
+      for (; cursor.remaining && iree_status_is_ok(status);
+           loom_amdgpu_move_cursor_next(&cursor)) {
+        const loom_amdgpu_move_issue_t issue =
+            loom_amdgpu_move_cursor_issue(&cursor);
+        const loom_low_move_t* move = cursor.move;
         event = (loom_amdgpu_sgpr_read_wait_event_t){
             .packet_index = packet->packet_index,
-            .instruction_offset = (uint32_t)(segment.instruction_offset + i),
+            .instruction_offset = (uint32_t)cursor.instruction_offset,
             .kind = move->destination.descriptor_reg_class_id ==
                                 LOOM_AMDGPU_REG_CLASS_ID_VGPR ||
                             move->source.descriptor_reg_class_id ==
@@ -268,18 +271,25 @@ iree_status_t loom_amdgpu_sgpr_read_wait_collect_packet(
                         ? LOOM_AMDGPU_SGPR_READ_WAIT_VECTOR
                         : LOOM_AMDGPU_SGPR_READ_WAIT_SCALAR,
         };
-        if (move->source.location_kind ==
-            LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER) {
-          loom_amdgpu_sgpr_read_wait_set_range(
-              event.reads, move->source.descriptor_reg_class_id,
-              move->source.location, 1, false);
+        for (uint32_t i = 0; i < issue.read_count; ++i) {
+          const loom_low_move_location_t* read =
+              loom_amdgpu_move_issue_read(&issue, i);
+          if (read->location_kind ==
+              LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER) {
+            loom_amdgpu_sgpr_read_wait_set_range(event.reads,
+                                                 read->descriptor_reg_class_id,
+                                                 read->location, 1, false);
+          }
         }
-        if (move->destination.location_kind ==
-            LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER) {
-          loom_amdgpu_sgpr_read_wait_set_range(
-              event.writes, move->destination.descriptor_reg_class_id,
-              move->destination.location, 1,
-              event.kind == LOOM_AMDGPU_SGPR_READ_WAIT_SCALAR);
+        for (uint32_t i = 0; i < issue.write_count; ++i) {
+          const loom_low_move_location_t* write =
+              loom_amdgpu_move_issue_write(&issue, i);
+          if (write->location_kind ==
+              LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER) {
+            loom_amdgpu_sgpr_read_wait_set_range(
+                event.writes, write->descriptor_reg_class_id, write->location,
+                1, event.kind == LOOM_AMDGPU_SGPR_READ_WAIT_SCALAR);
+          }
         }
         status = loom_amdgpu_sgpr_read_wait_collect(
             state, (uint16_t)packet->node->block_index, &event);

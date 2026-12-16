@@ -184,7 +184,7 @@ TEST_F(AmdgpuRegistersTest,
       },
       {
           IREE_SV("amdgpu.cdna4.core"),
-          106,
+          102,
           256,
           2,
           true,

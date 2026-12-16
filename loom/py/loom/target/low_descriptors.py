@@ -137,6 +137,7 @@ class RegClassFlag(CEnum):
         "LOOM_LOW_REG_CLASS_FLAG_CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES"
     )
     EXCHANGE = "LOOM_LOW_REG_CLASS_FLAG_EXCHANGE"
+    COMPOSED_EXCHANGE = "LOOM_LOW_REG_CLASS_FLAG_COMPOSED_EXCHANGE"
     LANE_MASKED = "LOOM_LOW_REG_CLASS_FLAG_LANE_MASKED"
     EXECUTION_MASK = "LOOM_LOW_REG_CLASS_FLAG_EXECUTION_MASK"
 
@@ -447,6 +448,8 @@ class RegClass:
     spill_max_alignment: int = 16
     full_register_part_mask: int = 1
     physical_registers: tuple[str, ...] = ()
+    # Singleton condition that a composed exchange may overwrite when dead.
+    exchange_condition: str | None = None
 
     def __post_init__(self) -> None:
         if self.spill_unit_bits is None:

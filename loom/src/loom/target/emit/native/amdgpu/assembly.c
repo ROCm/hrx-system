@@ -17,6 +17,7 @@
 #include "loom/target/arch/amdgpu/encoding/encoding.h"
 #include "loom/target/arch/amdgpu/planning/descriptor_semantics.h"
 #include "loom/target/arch/amdgpu/planning/packet_plan.h"
+#include "loom/target/arch/amdgpu/planning/structural_packet.h"
 #include "loom/target/arch/amdgpu/refs/target_refs.h"
 #include "loom/target/arch/amdgpu/target_info.h"
 #include "loom/target/emit/native/amdgpu/encoding.h"
@@ -1729,10 +1730,8 @@ typedef struct loom_amdgpu_assembly_move_state_t {
   const loom_native_assembly_packet_context_t* context;
   // Surrounding assembly state tracking MODE across scheduled packets.
   loom_amdgpu_assembly_emit_state_t* emit_state;
-  // Target move mnemonic used for each emitted unit move.
-  iree_string_view_t mnemonic;
-  // Number of non-empty lines emitted so far.
-  uint32_t emitted_count;
+  // Whether the next instruction needs a newline and indentation.
+  bool has_output;
 } loom_amdgpu_assembly_move_state_t;
 
 static void loom_amdgpu_vgpr_msb_insert_requirement(
@@ -1748,7 +1747,8 @@ static void loom_amdgpu_vgpr_msb_insert_requirement(
 
 static iree_status_t loom_amdgpu_append_move_line_prefix(
     loom_amdgpu_assembly_move_state_t* state) {
-  if (state->emitted_count == 0) {
+  if (!state->has_output) {
+    state->has_output = true;
     return iree_ok_status();
   }
   return iree_string_builder_append_cstring(state->context->builder, "\n  ");
@@ -1756,7 +1756,6 @@ static iree_status_t loom_amdgpu_append_move_line_prefix(
 
 static iree_status_t loom_amdgpu_append_vgpr_msb_mode(
     loom_amdgpu_assembly_move_state_t* state, uint8_t new_mode) {
-  IREE_ASSERT(state->emit_state != NULL);
   if (state->emit_state->traversal.current_vgpr_msb_mode == new_mode) {
     return iree_ok_status();
   }
@@ -1776,7 +1775,6 @@ static iree_status_t loom_amdgpu_append_vgpr_msb_mode(
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
       state->context->builder, "%.*s %" PRIu16, (int)mnemonic.size,
       mnemonic.data, immediate));
-  ++state->emitted_count;
   state->emit_state->traversal.current_vgpr_msb_mode = new_mode;
   return iree_ok_status();
 }
@@ -1784,27 +1782,19 @@ static iree_status_t loom_amdgpu_append_vgpr_msb_mode(
 static iree_status_t loom_amdgpu_append_vgpr_msb_requirement(
     loom_amdgpu_assembly_move_state_t* state, uint8_t mask, uint8_t value) {
   const uint8_t current_mode =
-      state->emit_state == NULL
-          ? 0
-          : state->emit_state->traversal.current_vgpr_msb_mode;
+      state->emit_state->traversal.current_vgpr_msb_mode;
   const uint8_t new_mode = (uint8_t)((current_mode & ~mask) | (value & mask));
   return loom_amdgpu_append_vgpr_msb_mode(state, new_mode);
 }
 
 static iree_status_t loom_amdgpu_append_move(
-    void* user_data, const loom_low_move_location_t* destination,
-    const loom_low_move_location_t* source) {
-  loom_amdgpu_assembly_move_state_t* state =
-      (loom_amdgpu_assembly_move_state_t*)user_data;
+    loom_amdgpu_assembly_move_state_t* state, const loom_low_move_t* move) {
   const loom_native_assembly_packet_context_t* context = state->context;
+  const loom_low_move_location_t* destination = &move->destination;
+  const loom_low_move_location_t* source = &move->source;
   const uint32_t window = LOOM_AMDGPU_VGPR_MSB_WINDOW_SIZE;
   if (destination->descriptor_reg_class_id == LOOM_AMDGPU_REG_CLASS_ID_VGPR ||
       source->descriptor_reg_class_id == LOOM_AMDGPU_REG_CLASS_ID_VGPR) {
-    if (destination->descriptor_reg_class_id ==
-            source->descriptor_reg_class_id &&
-        destination->location == source->location) {
-      return iree_ok_status();
-    }
     const uint32_t destination_bank = destination->location / window;
     const uint32_t source_bank = source->location / window;
     uint8_t mask = 0;
@@ -1821,8 +1811,14 @@ static iree_status_t loom_amdgpu_append_move(
         loom_amdgpu_append_vgpr_msb_requirement(state, mask, value));
   }
   IREE_RETURN_IF_ERROR(loom_amdgpu_append_move_line_prefix(state));
+  const iree_string_view_t mnemonic =
+      move->kind == LOOM_LOW_MOVE_KIND_EXCHANGE
+          ? IREE_SV("v_swap_b32")
+          : loom_amdgpu_copy_mnemonic(context->schedule->target.descriptor_set,
+                                      destination->descriptor_reg_class_id,
+                                      source->descriptor_reg_class_id);
   IREE_RETURN_IF_ERROR(
-      iree_string_builder_append_string(context->builder, state->mnemonic));
+      iree_string_builder_append_string(context->builder, mnemonic));
   IREE_RETURN_IF_ERROR(
       iree_string_builder_append_cstring(context->builder, " "));
   if (destination->descriptor_reg_class_id == LOOM_AMDGPU_REG_CLASS_ID_VGPR) {
@@ -1839,7 +1835,47 @@ static iree_status_t loom_amdgpu_append_move(
   } else {
     IREE_RETURN_IF_ERROR(loom_amdgpu_append_move_location(context, source));
   }
-  ++state->emitted_count;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_amdgpu_append_composed_move(
+    loom_amdgpu_assembly_move_state_t* state,
+    const loom_amdgpu_move_issue_t* issue, bool scc) {
+  IREE_RETURN_IF_ERROR(loom_amdgpu_append_move_line_prefix(state));
+  const loom_native_assembly_packet_context_t* context = state->context;
+  iree_string_builder_t* builder = context->builder;
+  const char* mnemonic;
+  switch (issue->opcode) {
+    case LOOM_AMDGPU_MOVE_REVERSE_PAIR:
+      mnemonic = "s_brev_b64 ";
+      break;
+    case LOOM_AMDGPU_MOVE_REVERSE_WORD:
+      mnemonic = "s_brev_b32 ";
+      break;
+    case LOOM_AMDGPU_MOVE_XOR:
+      mnemonic = "s_xor_b32 ";
+      break;
+    case LOOM_AMDGPU_MOVE_BRANCH_SCC:
+      return iree_string_builder_append_cstring(builder, "s_cbranch_scc1 1f");
+    case LOOM_AMDGPU_MOVE_RESTORE_SCC:
+      return iree_string_builder_append_cstring(
+          builder, scc ? "s_cmp_eq_u32 0, 0\n2:"
+                       : "s_cmp_eq_u32 0, 1\n  s_branch 2f\n1:");
+    default:
+      IREE_BUILTIN_UNREACHABLE();
+  }
+  const uint32_t base = issue->destination->location;
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(builder, mnemonic));
+  IREE_RETURN_IF_ERROR(
+      loom_amdgpu_append_sgpr_range_units(context, base, issue->write_count));
+  IREE_RETURN_IF_ERROR(loom_amdgpu_append_comma(context));
+  IREE_RETURN_IF_ERROR(
+      loom_amdgpu_append_sgpr_range_units(context, base, issue->write_count));
+  if (issue->opcode == LOOM_AMDGPU_MOVE_XOR) {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_append_comma(context));
+    IREE_RETURN_IF_ERROR(
+        loom_amdgpu_append_move_location(context, issue->source));
+  }
   return iree_ok_status();
 }
 
@@ -1847,45 +1883,47 @@ static iree_status_t loom_amdgpu_emit_move_range_impl(
     const loom_native_assembly_packet_context_t* context,
     loom_amdgpu_assembly_emit_state_t* emit_state,
     loom_low_move_range_t move_range, uint32_t instruction_offset_base,
-    bool entry_transport, bool* out_emitted) {
-  if (out_emitted != NULL) {
-    *out_emitted = false;
-  }
+    bool entry_transport, uint32_t* out_end_offset) {
   if (move_range.count == 0) {
+    if (out_end_offset) {
+      *out_end_offset = instruction_offset_base;
+    }
     return iree_ok_status();
   }
   loom_amdgpu_assembly_move_state_t move_state = {
       .context = context,
       .emit_state = emit_state,
   };
-  const uint8_t saved_mode =
-      emit_state == NULL ? 0 : emit_state->traversal.current_vgpr_msb_mode;
-  for (iree_host_size_t i = 0; i < move_range.count; ++i) {
-    const loom_low_move_t* move =
-        &context->allocation->moves[move_range.start + i];
-    if (move->kind == LOOM_LOW_MOVE_KIND_EXCHANGE) {
-      move_state.mnemonic = IREE_SV("v_swap_b32");
+  const uint8_t saved_mode = emit_state->traversal.current_vgpr_msb_mode;
+  loom_amdgpu_move_cursor_t cursor = loom_amdgpu_move_cursor_begin(
+      context->allocation, move_range, instruction_offset_base);
+  loom_amdgpu_move_guard_t guard = {0};
+  while (cursor.remaining) {
+    const loom_low_move_t* move = cursor.move;
+    if (move->composed_exchange_count) {
+      const loom_amdgpu_move_issue_t issue =
+          loom_amdgpu_move_cursor_issue(&cursor);
+      IREE_RETURN_IF_ERROR(
+          loom_amdgpu_append_composed_move(&move_state, &issue, guard.scc));
+      loom_amdgpu_move_cursor_next_emitted(
+          &cursor, issue.opcode, &guard,
+          entry_transport ? &emit_state->packet_plan.next_entry_wait_state_index
+                          : &emit_state->packet_plan.next_wait_state_index);
     } else {
-      move_state.mnemonic =
-          loom_amdgpu_copy_mnemonic(context->schedule->target.descriptor_set,
-                                    move->destination.descriptor_reg_class_id,
-                                    move->source.descriptor_reg_class_id);
+      IREE_RETURN_IF_ERROR(loom_amdgpu_append_move(&move_state, move));
+      loom_amdgpu_move_cursor_next(&cursor);
     }
-    IREE_RETURN_IF_ERROR(loom_amdgpu_append_move(
-        &move_state, &move->destination, &move->source));
     IREE_RETURN_IF_ERROR(
         entry_transport
             ? loom_amdgpu_append_entry_wait_states_after_instruction(
-                  emit_state, context,
-                  instruction_offset_base + (uint32_t)i + 1)
+                  emit_state, context, (uint32_t)cursor.instruction_offset)
             : loom_amdgpu_append_wait_states_after_instruction(
-                  emit_state, context,
-                  instruction_offset_base + (uint32_t)i + 1));
+                  emit_state, context, (uint32_t)cursor.instruction_offset));
   }
   IREE_RETURN_IF_ERROR(
       loom_amdgpu_append_vgpr_msb_mode(&move_state, saved_mode));
-  if (out_emitted != NULL) {
-    *out_emitted = move_state.emitted_count != 0;
+  if (out_end_offset) {
+    *out_end_offset = (uint32_t)cursor.instruction_offset;
   }
   return iree_ok_status();
 }
@@ -1894,10 +1932,10 @@ static iree_status_t loom_amdgpu_emit_move_range(
     const loom_native_assembly_packet_context_t* context,
     loom_amdgpu_assembly_emit_state_t* emit_state,
     loom_low_move_range_t move_range, uint32_t instruction_offset_base,
-    bool* out_emitted) {
+    uint32_t* out_end_offset) {
   return loom_amdgpu_emit_move_range_impl(
       context, emit_state, move_range, instruction_offset_base,
-      /*entry_transport=*/false, out_emitted);
+      /*entry_transport=*/false, out_end_offset);
 }
 
 static iree_status_t loom_amdgpu_emit_entry_moves(
@@ -1920,23 +1958,13 @@ static iree_status_t loom_amdgpu_emit_entry_moves(
       .builder = builder,
   };
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(builder, "  "));
-  bool emitted = false;
   IREE_RETURN_IF_ERROR(loom_amdgpu_emit_move_range_impl(
       &context, emit_state, moves, /*instruction_offset_base=*/0,
-      /*entry_transport=*/true, &emitted));
-  IREE_ASSERT(emitted);
+      /*entry_transport=*/true, /*out_end_offset=*/NULL));
   IREE_ASSERT(emit_state->packet_plan.wait_states == NULL ||
               emit_state->packet_plan.next_entry_wait_state_index ==
                   emit_state->packet_plan.wait_states->entry_state_count);
   return iree_string_builder_append_cstring(builder, "\n");
-}
-
-static iree_status_t loom_amdgpu_emit_edge_copy_group(
-    const loom_native_assembly_packet_context_t* context,
-    loom_amdgpu_assembly_emit_state_t* emit_state,
-    const loom_low_allocation_edge_copy_group_t* group, bool* out_emitted) {
-  return loom_amdgpu_emit_move_range(context, emit_state,
-                                     group->move_group.moves, 0, out_emitted);
 }
 
 static iree_status_t loom_amdgpu_append_packet_moves(
@@ -1949,7 +1977,7 @@ static iree_status_t loom_amdgpu_append_packet_moves(
   return loom_amdgpu_emit_move_range(
       context, emit_state,
       group == NULL ? (loom_low_move_range_t){0} : group->move_group.moves, 0,
-      /*out_emitted=*/NULL);
+      /*out_end_offset=*/NULL);
 }
 
 static iree_status_t loom_amdgpu_append_copy_packet(
@@ -1987,8 +2015,7 @@ static iree_status_t loom_amdgpu_append_storage_address_packet(
       .context = context,
       .emit_state = emit_state,
   };
-  const uint8_t saved_mode =
-      emit_state == NULL ? 0 : emit_state->traversal.current_vgpr_msb_mode;
+  const uint8_t saved_mode = emit_state->traversal.current_vgpr_msb_mode;
   const uint32_t window = LOOM_AMDGPU_VGPR_MSB_WINDOW_SIZE;
   uint8_t mask = 0;
   uint8_t value = 0;
@@ -2005,7 +2032,6 @@ static iree_status_t loom_amdgpu_append_storage_address_packet(
   IREE_RETURN_IF_ERROR(loom_amdgpu_append_comma(context));
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
       context->builder, "%" PRIu32, (uint32_t)byte_offset));
-  ++move_state.emitted_count;
   return loom_amdgpu_append_vgpr_msb_mode(&move_state, saved_mode);
 }
 
@@ -2819,15 +2845,11 @@ static iree_status_t loom_amdgpu_append_call_packet(
       loom_low_allocation_find_call_moves_by_source_ordinal(
           context->allocation, context->packet->node_index);
   IREE_ASSERT_NE(moves, NULL);
-  IREE_ASSERT_LE(
-      moves->arguments.moves.count,
-      UINT32_MAX - LOOM_AMDGPU_CALL_ABI_CALL_CONTROL_INSTRUCTION_COUNT);
-  uint32_t instruction_offset = (uint32_t)moves->arguments.moves.count;
-  bool emitted_arguments = false;
+  uint32_t instruction_offset = 0;
   IREE_RETURN_IF_ERROR(loom_amdgpu_emit_move_range(
       context, emit_state, moves->arguments.moves,
-      /*instruction_offset_base=*/0, &emitted_arguments));
-  if (emitted_arguments) {
+      /*instruction_offset_base=*/0, &instruction_offset));
+  if (instruction_offset != 0) {
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(context->builder, "\n  "));
   }
@@ -2872,13 +2894,11 @@ static iree_status_t loom_amdgpu_append_call_packet(
   if (moves->results.moves.count == 0) {
     return iree_ok_status();
   }
-  IREE_ASSERT_LE(moves->results.moves.count,
-                 (iree_host_size_t)UINT32_MAX - instruction_offset);
   IREE_RETURN_IF_ERROR(
       iree_string_builder_append_cstring(context->builder, "\n  "));
   return loom_amdgpu_emit_move_range(context, emit_state, moves->results.moves,
                                      instruction_offset,
-                                     /*out_emitted=*/NULL);
+                                     /*out_end_offset=*/NULL);
 }
 
 static iree_status_t loom_amdgpu_append_return_packet(
@@ -2886,20 +2906,17 @@ static iree_status_t loom_amdgpu_append_return_packet(
   loom_amdgpu_assembly_emit_state_t* emit_state =
       (loom_amdgpu_assembly_emit_state_t*)user_data;
   uint32_t instruction_offset = 0;
-  bool emitted_results = false;
   if (loom_low_return_isa(context->packet->node->op)) {
     const loom_low_allocation_exit_moves_t* moves =
         loom_low_allocation_find_exit_moves_by_source_ordinal(
             context->allocation, context->packet->node_index);
     if (moves != NULL) {
-      IREE_ASSERT_LE(moves->results.moves.count, UINT32_MAX);
-      instruction_offset = (uint32_t)moves->results.moves.count;
       IREE_RETURN_IF_ERROR(loom_amdgpu_emit_move_range(
           context, emit_state, moves->results.moves,
-          /*instruction_offset_base=*/0, &emitted_results));
+          /*instruction_offset_base=*/0, &instruction_offset));
     }
     if (emit_state->return_mode == LOOM_AMDGPU_FUNCTION_RETURN_MODE_CALLER) {
-      if (emitted_results) {
+      if (instruction_offset != 0) {
         IREE_RETURN_IF_ERROR(
             iree_string_builder_append_cstring(context->builder, "\n  "));
       }
@@ -2912,7 +2929,7 @@ static iree_status_t loom_amdgpu_append_return_packet(
           emit_state, context, instruction_offset + 1u);
     }
   }
-  if (emitted_results) {
+  if (instruction_offset != 0) {
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(context->builder, "\n  "));
   }
@@ -2941,13 +2958,13 @@ static iree_status_t loom_amdgpu_append_branch_packet(
   const loom_op_t* op = context->packet->node->op;
   const loom_block_t* dest = loom_direct_branch_dest(op);
   loom_value_slice_t args = loom_direct_branch_args(op);
-  bool emitted_edge_copies = false;
+  uint32_t instruction_offset = 0;
   if (args.count != 0) {
     const loom_low_allocation_edge_copy_group_t* group =
         loom_low_allocation_find_edge_copy_group_by_source_ordinal(
             context->allocation, context->packet->node_index);
-    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_edge_copy_group(
-        context, emit_state, group, &emitted_edge_copies));
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_move_range(
+        context, emit_state, group->move_group.moves, 0, &instruction_offset));
   }
   const uint32_t current_block_index = context->packet->node->block_index;
   const uint32_t dest_block_index =
@@ -2955,7 +2972,7 @@ static iree_status_t loom_amdgpu_append_branch_packet(
   if (dest_block_index == current_block_index + 1) {
     return iree_ok_status();
   }
-  if (emitted_edge_copies) {
+  if (instruction_offset != 0) {
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(context->builder, "\n  "));
   }

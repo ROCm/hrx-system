@@ -52,17 +52,9 @@ def _encoding_contract(*descriptor_keys: str) -> _EncodingContract:
         scalar_inline_u32=(128, 65),
         inline_f32_sources=(),
         vector_source_vgprs=(256, 256),
-        s_mov_b32_opcode=0,
-        s_mov_b64_opcode=1,
-        s_getpc_b64_opcode=2,
-        s_swappc_b64_opcode=3,
-        s_setpc_b64_opcode=4,
-        s_add_u32_opcode=5,
-        s_addc_u32_opcode=6,
+        structural_opcodes=(("s_brev_b32", 6), ("v_swap_b32", 101)),
         scalar_source_exec_lo=126,
         scalar_destination_exec_lo=126,
-        v_mov_b32_opcode=1,
-        v_swap_b32_opcode=101,
     )
 
 
@@ -75,6 +67,7 @@ def test_encoding_contract_projection_preserves_view_order() -> None:
     )
 
     assert tuple(descriptor.descriptor_key for descriptor in projected.descriptors) == ("test.third", "test.first")
+    assert projected.structural_opcodes == contract.structural_opcodes
     assert projected.source_literal == contract.source_literal
     assert projected.vector_source_vgprs == contract.vector_source_vgprs
 

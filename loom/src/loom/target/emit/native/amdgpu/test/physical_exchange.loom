@@ -113,3 +113,71 @@ check.scenario @exchange_wave64_preserves_inactive_lanes {
   }
   check.return
 }
+
+// The output pointer, offset, and limit occupy four of the 106 scalar
+// registers. Each backedge swaps two masks and rotates the other 100
+// words with SCC live and no register available to break either cycle.
+low.func.def schedule(locked) target<amdgpu.gfx11.generic.core> @rotate_scalar_words(%input: reg<amdgpu.sgpr x2>, %output: reg<amdgpu.sgpr x2>) asm {
+  %words0 = s_load_dwordx16_offset_only %input
+  %words16 = s_load_dwordx16_offset_only %input {offset = 64}
+  %words32 = s_load_dwordx16_offset_only %input {offset = 128}
+  %words48 = s_load_dwordx16_offset_only %input {offset = 192}
+  %words64 = s_load_dwordx16_offset_only %input {offset = 256}
+  %words80 = s_load_dwordx16_offset_only %input {offset = 320}
+  %words96 = s_load_dwordx4_offset_only %input {offset = 384}
+  %words100 = s_load_dwordx2_offset_only %input {offset = 400}
+  %words = concat(%words0, %words16, %words32, %words48, %words64, %words80, %words96, %words100) : (reg<amdgpu.sgpr x16>, reg<amdgpu.sgpr x16>, reg<amdgpu.sgpr x16>, reg<amdgpu.sgpr x16>, reg<amdgpu.sgpr x16>, reg<amdgpu.sgpr x16>, reg<amdgpu.sgpr x4>, reg<amdgpu.sgpr x2>) -> reg<amdgpu.sgpr x102>
+  %zero = s_mov_b32 0
+  %end = s_mov_b32 400
+  %initial_left = slice %words[0] : reg<amdgpu.sgpr x102> -> reg<amdgpu.sgpr>
+  %initial_right = slice %words[1] : reg<amdgpu.sgpr x102> -> reg<amdgpu.sgpr>
+  %first = s_cmp_lt_u32 %initial_left, %initial_right
+  low.br ^loop(%words: reg<amdgpu.sgpr x102>, %zero: reg<amdgpu.sgpr>, %first: reg<amdgpu.scc>)
+^loop(%all: reg<amdgpu.sgpr x102>, %offset: reg<amdgpu.sgpr>, %take_left: reg<amdgpu.scc>):
+  %left = slice %all[0] : reg<amdgpu.sgpr x102> -> reg<amdgpu.sgpr>
+  %right = slice %all[1] : reg<amdgpu.sgpr x102> -> reg<amdgpu.sgpr>
+  %head = slice %all[2] : reg<amdgpu.sgpr x102> -> reg<amdgpu.sgpr>
+  %tail = slice %all[3] : reg<amdgpu.sgpr x102> -> reg<amdgpu.sgpr x99>
+  %value = v_mov_b32_copy %head
+  low.cond_br %take_left, ^take_left, ^take_right : reg<amdgpu.scc>
+^take_left:
+  %left_mask = v_mov_b32_copy %left
+  low.br ^store(%left_mask: reg<amdgpu.vgpr>)
+^take_right:
+  %right_mask = v_mov_b32_copy %right
+  low.br ^store(%right_mask: reg<amdgpu.vgpr>)
+^store(%mask: reg<amdgpu.vgpr>):
+  %word = v_xor_b32 %mask, %value
+  %at = v_mov_b32_copy %offset
+  global_store_b32_saddr %at, %word, %output
+  %next = s_add_u32_rhs_inline %offset, 4
+  %again = s_cmp_lt_u32 %next, %end
+  low.cond_br %again, ^back, ^done : reg<amdgpu.scc>
+^back:
+  // After the swap, the smaller mask changes sides.
+  %next_take_left = s_cmp_gt_u32 %left, %right
+  %rotated = concat(%right, %left, %tail, %head) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>, reg<amdgpu.sgpr x99>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x102>
+  low.br ^loop(%rotated: reg<amdgpu.sgpr x102>, %next: reg<amdgpu.sgpr>, %next_take_left: reg<amdgpu.scc>)
+^done:
+  return
+}
+
+kernel.def target(@wave32) @exchange_scalars() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  low.invoke @rotate_scalar_words(%input, %output) : (buffer, buffer)
+  kernel.return
+}
+
+check.case @scalar_permutations_preserve_condition {
+  check.requires<hal.amdgpu.target> {target = "gfx11-generic"}
+  // The smaller mask clears the sign bit of every data word. The first
+  // data word follows both masks in the progression.
+  %input = check.generate.iota offset(-2147483648) step(37) : tensor<102xi32>
+  %output = check.generate.fill value(-1) : tensor<100xi32>
+  %expected = check.generate.iota offset(74) step(37) : tensor<100xi32>
+  kernel.launch @exchange_scalars(%input, %output) : (tensor<102xi32>, tensor<100xi32>)
+  check.expect.bitwise actual(%output) expected(%expected) : tensor<100xi32>
+  check.return
+}

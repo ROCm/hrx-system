@@ -993,19 +993,41 @@ loom_low_allocation_search_find_linear_location_for_release_policy(
   // Visit the two disjoint ranges in preference order. Both use the same
   // availability indexes, residency ranking, alignment, and conflict checks.
   const uint32_t preferred_minimum = query->preferred_minimum;
-  if (IREE_UNLIKELY(minimum_base < preferred_minimum &&
-                    preferred_minimum <= last_base)) {
-    loom_low_allocation_search_find_location_for_release_policy(
-        context, candidate_template, query, preferred_minimum, last_base,
-        alignment, 0, release_policy, out_choice);
-    if (out_choice->found) {
-      return;
-    }
-    last_base = preferred_minimum - 1;
-  }
+  const bool leave_prefix =
+      minimum_base < preferred_minimum && preferred_minimum <= last_base;
+  uint32_t first_base = leave_prefix ? preferred_minimum : minimum_base;
   loom_low_allocation_search_find_location_for_release_policy(
-      context, candidate_template, query, minimum_base, last_base, alignment,
-      scalar_packing_frontier, release_policy, out_choice);
+      context, candidate_template, query, first_base, last_base, alignment,
+      leave_prefix ? 0 : scalar_packing_frontier, release_policy, out_choice);
+  if (IREE_UNLIKELY(leave_prefix && !out_choice->found)) {
+    first_base = minimum_base;
+    last_base = preferred_minimum - 1;
+    loom_low_allocation_search_find_location_for_release_policy(
+        context, candidate_template, query, first_base, last_base, alignment,
+        scalar_packing_frontier, release_policy, out_choice);
+  }
+  // Either packing direction can reverse a downstream pair. Break ties
+  // within the selected range without reserving storage or releasing a lease.
+  if (!out_choice->found || candidate_template->unit_count != 1 ||
+      alignment != 1 ||
+      release_policy != LOOM_LOW_ALLOCATION_STORAGE_RELEASE_FORBIDDEN ||
+      !context->concat_affinity ||
+      query->identity.value_ordinal == LOOM_VALUE_ORDINAL_INVALID) {
+    return;
+  }
+  const uint32_t neighbor = out_choice->base ^ 1u;
+  if (neighbor < first_base || neighbor > last_base ||
+      !loom_low_allocation_concat_affinity_prefers_pair_word(
+          context->concat_affinity, query->identity.value_ordinal, neighbor)) {
+    return;
+  }
+  loom_low_allocation_search_location_choice_t other = {0};
+  loom_low_allocation_search_consider_linear_location(
+      context, candidate_template, query, neighbor, release_policy, &other);
+  if (other.found && other.residency_tier == out_choice->residency_tier &&
+      other.preference_penalty == out_choice->preference_penalty) {
+    *out_choice = other;
+  }
 }
 
 // A pending result from a predecessor may stall only the edge that skipped

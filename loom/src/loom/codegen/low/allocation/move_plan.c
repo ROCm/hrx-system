@@ -43,17 +43,39 @@ static iree_status_t loom_low_allocation_move_plan_record_scratch(
   return iree_ok_status();
 }
 
+// Both a scratch save and an exchange condition clobber require exclusive
+// write access for the duration of the transfer.
+static bool loom_low_allocation_move_plan_can_clobber(
+    const loom_low_allocation_move_plan_group_context_t* group,
+    const loom_low_move_sequence_location_set_t* occupied_locations,
+    const loom_low_allocation_write_assignment_map_t* write_assignments,
+    const loom_low_move_location_t* location, uint32_t location_base) {
+  const loom_low_allocation_move_plan_t* plan = group->plan;
+  return !loom_low_allocation_target_constraints_reserved_range_conflicts(
+             plan->context.target_constraints,
+             location->descriptor_reg_class_id, location->location_kind,
+             location_base, 1) &&
+         !loom_low_allocation_storage_liveness_index_is_live_at_point(
+             &plan->storage_liveness_index, location, group->read_point) &&
+         !loom_low_move_sequence_location_set_contains(occupied_locations,
+                                                       location) &&
+         !loom_low_allocation_write_interference_temporary_conflicts(
+             plan->context.unit_liveness->write_interference, write_assignments,
+             group->write_point, location->descriptor_reg_class_id,
+             location->location_kind, location_base);
+}
+
 static iree_status_t loom_low_allocation_move_plan_resolve_temporary(
     void* user_data, const loom_low_move_location_t* storage_class,
     const loom_low_move_sequence_location_set_t* occupied_locations,
-    loom_low_move_location_t* out_temporary, bool* out_resolved) {
+    bool can_compose, loom_low_move_location_t* out_temporary,
+    loom_low_move_cycle_resolution_t* out_resolution) {
   const loom_low_allocation_move_plan_group_context_t* group_context =
       (const loom_low_allocation_move_plan_group_context_t*)user_data;
   const loom_low_allocation_move_plan_context_t* context =
       &group_context->plan->context;
   const loom_op_t* op = group_context->owner_op;
-  *out_temporary = (loom_low_move_location_t){0};
-  *out_resolved = false;
+  *out_resolution = LOOM_LOW_MOVE_CYCLE_UNRESOLVED;
   if (!loom_low_allocation_location_kind_is_register_like(
           storage_class->location_kind)) {
     loom_low_allocation_target_constraints_record_move_failure(
@@ -139,22 +161,13 @@ static iree_status_t loom_low_allocation_move_plan_resolve_temporary(
         .descriptor_reg_class_id = storage_class->descriptor_reg_class_id,
         .location = location,
     };
-    if (loom_low_allocation_target_constraints_reserved_range_conflicts(
-            context->target_constraints, temporary.descriptor_reg_class_id,
-            temporary.location_kind, location_base, 1) ||
-        loom_low_allocation_storage_liveness_index_is_live_at_point(
-            &plan->storage_liveness_index, &temporary,
-            group_context->read_point) ||
-        loom_low_move_sequence_location_set_contains(occupied_locations,
-                                                     &temporary) ||
-        loom_low_allocation_write_interference_temporary_conflicts(
-            context->unit_liveness->write_interference, &write_assignments,
-            group_context->write_point, temporary.descriptor_reg_class_id,
-            temporary.location_kind, location_base)) {
+    if (!loom_low_allocation_move_plan_can_clobber(
+            group_context, occupied_locations, &write_assignments, &temporary,
+            location_base)) {
       continue;
     }
     *out_temporary = temporary;
-    *out_resolved = true;
+    *out_resolution = LOOM_LOW_MOVE_CYCLE_TEMPORARY;
     loom_low_allocation_target_constraints_record_location_extent(
         context->target_constraints, temporary.descriptor_reg_class_id,
         temporary.location_kind, location_base, 1);
@@ -196,7 +209,22 @@ static iree_status_t loom_low_allocation_move_plan_resolve_temporary(
         .descriptor_reg_class_id = storage_class->descriptor_reg_class_id,
         .location = *index,
     };
-    *out_resolved = true;
+    *out_resolution = LOOM_LOW_MOVE_CYCLE_TEMPORARY;
+    return iree_ok_status();
+  }
+  if (can_compose) {
+    const loom_low_move_location_t condition = {
+        .location_kind = LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER,
+        .descriptor_reg_class_id = reg_class->exchange_condition_class,
+    };
+    const bool preserve_condition =
+        condition.descriptor_reg_class_id != LOOM_LOW_REG_CLASS_NONE &&
+        !loom_low_allocation_move_plan_can_clobber(
+            group_context, occupied_locations, &write_assignments, &condition,
+            0);
+    *out_resolution = preserve_condition
+                          ? LOOM_LOW_MOVE_CYCLE_COMPOSED_PRESERVE_CONDITION
+                          : LOOM_LOW_MOVE_CYCLE_COMPOSED;
     return iree_ok_status();
   }
   loom_low_allocation_target_constraints_record_move_failure(

@@ -269,7 +269,8 @@ typedef struct loom_vm_return_state_t {
 static iree_status_t loom_vm_return_temporary(
     void* user_data, const loom_low_move_location_t* storage_class,
     const loom_low_move_sequence_location_set_t* occupied_locations,
-    loom_low_move_location_t* out_temporary, bool* out_resolved) {
+    bool can_compose, loom_low_move_location_t* out_temporary,
+    loom_low_move_cycle_resolution_t* out_resolution) {
   loom_vm_return_state_t* states = user_data;
   loom_vm_return_state_t* state =
       &states[storage_class->descriptor_reg_class_id];
@@ -281,7 +282,7 @@ static iree_status_t loom_vm_return_temporary(
   }
   state->register_count =
       iree_max(state->register_count, out_temporary->location + 1);
-  *out_resolved = true;
+  *out_resolution = LOOM_LOW_MOVE_CYCLE_TEMPORARY;
   return iree_ok_status();
 }
 

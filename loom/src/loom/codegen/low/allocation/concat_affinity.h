@@ -20,18 +20,19 @@ extern "C" {
 typedef struct loom_low_allocation_concat_affinity_t
     loom_low_allocation_concat_affinity_t;
 
-// Retains unique concat destinations after destructive-reuse refinement.
-// Construction first composes authored concat chains in placement's
-// users-before-sources order. It then walks retained liveness operations in
-// reverse for register classes with explicit physical-register views. A unique
+// Retains concat preferences after destructive-reuse refinement and content
+// identity analysis. Construction first composes authored concat chains in
+// placement's users-before-sources order, then walks liveness operations in
+// reverse. For classes with explicit physical-register views, a unique
 // equal-width producer becomes actionable when its physical last-use handoff
 // has competing direct uses, or when its storage remains observable and it has
 // exactly one direct operation use. The former inherits the concat slice; the
 // latter carries a reservation-only path. Contiguous register classes and
-// linear last-use chains need no early aggregate commitment. Captured
-// components and ambiguous destinations or producers stop propagation. The
-// pooled index belongs to the allocation decision arena, not the retained IR;
-// functions without concats return NULL.
+// linear last-use chains need no early aggregate commitment. Where exchanging
+// words takes multiple instructions, a materialized pair can pass its word
+// order back through a uniquely dying input without reserving any storage.
+// The pooled index belongs to the allocation decision arena. Functions
+// without concats return NULL.
 iree_status_t loom_low_allocation_concat_affinity_build(
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_low_placement_table_t* placement,
@@ -57,6 +58,13 @@ bool loom_low_allocation_concat_affinity_relation_for_source(
 bool loom_low_allocation_concat_affinity_project(
     const loom_low_allocation_concat_affinity_t* affinity,
     loom_low_placement_relation_t* relation);
+
+// Returns true if the only requested word position of |value_ordinal| in a
+// natural pair is the one occupied by |base|. Conflicting uses have no
+// preference. This only breaks ties between independently legal locations.
+bool loom_low_allocation_concat_affinity_prefers_pair_word(
+    const loom_low_allocation_concat_affinity_t* affinity,
+    loom_value_ordinal_t value_ordinal, uint32_t base);
 
 #ifdef __cplusplus
 }  // extern "C"
