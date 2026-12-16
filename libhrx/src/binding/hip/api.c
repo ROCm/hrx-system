@@ -1282,51 +1282,6 @@ static hipError_t iree_hip_ensure_context(
 static __thread hipStreamCaptureMode tls_stream_capture_mode =
     hipStreamCaptureModeGlobal;
 
-static hipError_t iree_hip_context_has_visible_capture(
-    iree_hal_streaming_context_t* context, bool* out_has_visible_capture) {
-  IREE_ASSERT_ARGUMENT(context);
-  IREE_ASSERT_ARGUMENT(out_has_visible_capture);
-  *out_has_visible_capture = false;
-
-  const uintptr_t thread_id = iree_hal_streaming_current_thread_token();
-  iree_hal_streaming_stream_t** streams = NULL;
-  iree_host_size_t stream_count = 0;
-  iree_status_t status = iree_hal_streaming_context_snapshot_streams(
-      context, IREE_HAL_STREAMING_STREAM_SET_ALL, &streams, &stream_count);
-  if (!iree_status_is_ok(status)) {
-    return iree_status_to_hip_result(status);
-  }
-
-  for (iree_host_size_t i = 0; i < stream_count; ++i) {
-    iree_hal_streaming_stream_t* stream = streams[i];
-    iree_slim_mutex_lock(&stream->mutex);
-    if (iree_hip_capture_is_visible_to_thread(stream, thread_id)) {
-      *out_has_visible_capture = true;
-      iree_slim_mutex_unlock(&stream->mutex);
-      break;
-    }
-    iree_slim_mutex_unlock(&stream->mutex);
-  }
-  iree_hal_streaming_context_release_stream_snapshot(context, streams,
-                                                     stream_count);
-  return hipSuccess;
-}
-
-static hipError_t iree_hip_capture_info_query_is_implicit(
-    hipStream_t stream, bool* out_is_implicit) {
-  IREE_ASSERT_ARGUMENT(out_is_implicit);
-  *out_is_implicit = false;
-  if (stream && stream != hipStreamLegacy) {
-    return hipSuccess;
-  }
-
-  iree_hal_streaming_context_t* context = iree_hal_streaming_context_current();
-  if (!context) {
-    return hipSuccess;
-  }
-  return iree_hip_context_has_visible_capture(context, out_is_implicit);
-}
-
 static bool iree_hip_status_to_capture_invalidation_failure(
     iree_status_t status) {
   if (iree_status_is_ok(status)) {
@@ -1525,50 +1480,6 @@ static hipError_t iree_hip_synchronous_copy_capture_preflight(void) {
     return result;
   }
   return invalidated ? hipErrorStreamCaptureImplicit : hipSuccess;
-}
-
-static bool iree_hip_context_invalidate_stream_blocking_capture(
-    iree_hal_streaming_context_t* context,
-    iree_hal_streaming_stream_t* target_stream) {
-  if (!iree_hal_streaming_context_has_capture_streams(context)) {
-    return false;
-  }
-  const uintptr_t thread_id = iree_hal_streaming_current_thread_token();
-  iree_hal_streaming_stream_t** streams = NULL;
-  iree_host_size_t stream_count = 0;
-  iree_status_t status = iree_hal_streaming_context_snapshot_streams(
-      context, IREE_HAL_STREAMING_STREAM_SET_ALL, &streams, &stream_count);
-  if (!iree_status_is_ok(status)) {
-    return iree_hip_status_to_capture_invalidation_failure(status);
-  }
-
-  bool invalidated = false;
-  for (iree_host_size_t i = 0; i < stream_count; ++i) {
-    iree_hal_streaming_stream_t* stream = streams[i];
-    iree_hal_streaming_graph_t* graph = NULL;
-    unsigned long long capture_id = 0;
-    iree_slim_mutex_lock(&stream->mutex);
-    if (stream->capture_status == IREE_HAL_STREAMING_CAPTURE_STATUS_ACTIVE &&
-        (stream == target_stream ||
-         (stream->capture_mode == IREE_HAL_STREAMING_CAPTURE_MODE_GLOBAL &&
-          iree_hip_capture_is_visible_to_thread(stream, thread_id)) ||
-         (stream->capture_mode ==
-              IREE_HAL_STREAMING_CAPTURE_MODE_THREAD_LOCAL &&
-          stream->capture_owner_thread_id == thread_id))) {
-      graph = stream->capture_graph;
-      capture_id = stream->capture_id;
-      iree_hal_streaming_graph_retain(graph);
-    }
-    iree_slim_mutex_unlock(&stream->mutex);
-    if (graph) {
-      invalidated |=
-          iree_hal_streaming_capture_graph_invalidate(graph, capture_id);
-      iree_hal_streaming_graph_release(graph);
-    }
-  }
-  iree_hal_streaming_context_release_stream_snapshot(context, streams,
-                                                     stream_count);
-  return invalidated;
 }
 
 static bool iree_hip_context_invalidate_capture_graph(
@@ -1932,6 +1843,57 @@ static hipError_t iree_hip_order_stream(
     const iree_hip_resolved_stream_t* execution) {
   return iree_status_to_hip_result(iree_hal_streaming_context_order_stream(
       execution->context, execution->stream));
+}
+
+// A legacy observation covers only the streams that can contribute work to
+// it. For explicitly named streams HIP also prohibits unsafe host calls
+// during a visible global or thread-local capture.
+static hipError_t iree_hip_check_stream_observation(
+    const iree_hip_resolved_stream_t* execution) {
+  iree_hal_streaming_context_t* context = execution->context;
+  if (!iree_hal_streaming_context_has_capture_streams(context)) {
+    return hipSuccess;
+  }
+  const bool legacy = execution->stream == context->default_stream;
+  const uintptr_t thread_id = iree_hal_streaming_current_thread_token();
+  iree_hal_streaming_stream_t** streams = NULL;
+  iree_host_size_t stream_count = 0;
+  iree_status_t status = iree_hal_streaming_context_snapshot_streams(
+      context,
+      legacy ? IREE_HAL_STREAMING_STREAM_SET_LEGACY
+             : IREE_HAL_STREAMING_STREAM_SET_ALL,
+      &streams, &stream_count);
+  if (!iree_status_is_ok(status)) {
+    return iree_status_to_hip_result(status);
+  }
+
+  bool invalidated = false;
+  for (iree_host_size_t i = 0; i < stream_count; ++i) {
+    iree_hal_streaming_stream_t* stream = streams[i];
+    iree_hal_streaming_graph_t* graph = NULL;
+    unsigned long long capture_id = 0;
+    iree_slim_mutex_lock(&stream->mutex);
+    const bool forbidden =
+        stream == execution->stream ||
+        (iree_hip_capture_is_visible_to_thread(stream, thread_id) &&
+         (legacy ||
+          stream->capture_mode != IREE_HAL_STREAMING_CAPTURE_MODE_RELAXED));
+    if (forbidden &&
+        stream->capture_status == IREE_HAL_STREAMING_CAPTURE_STATUS_ACTIVE) {
+      graph = stream->capture_graph;
+      capture_id = stream->capture_id;
+      iree_hal_streaming_graph_retain(graph);
+    }
+    iree_slim_mutex_unlock(&stream->mutex);
+    if (graph) {
+      invalidated |=
+          iree_hal_streaming_capture_graph_invalidate(graph, capture_id);
+      iree_hal_streaming_graph_release(graph);
+    }
+  }
+  iree_hal_streaming_context_release_stream_snapshot(context, streams,
+                                                     stream_count);
+  return invalidated ? hipErrorStreamCaptureUnsupported : hipSuccess;
 }
 
 //===----------------------------------------------------------------------===//
@@ -7402,11 +7364,16 @@ static hipError_t iree_hip_check_synchronous_memory_capture(
                ? hipErrorStreamCaptureImplicit
                : hipSuccess;
   }
-  return iree_hip_context_invalidate_stream_blocking_capture(execution->context,
-                                                             execution->stream)
-             ? hipErrorStreamCaptureUnsupported
-             : hipSuccess;
+  return iree_hip_check_stream_observation(execution);
 }
+
+// hipMemcpyWithStream waits like a stream observation. The synchronous
+// memory APIs have a broader capture restriction, even on the legacy stream.
+typedef enum iree_hip_memcpy_mode_e {
+  IREE_HIP_MEMCPY_ASYNC,
+  IREE_HIP_MEMCPY_SYNC,
+  IREE_HIP_MEMCPY_WITH_STREAM,
+} iree_hip_memcpy_mode_t;
 
 // Both pointer entry points supply nonempty, checked dimensions. Construct a
 // HIP descriptor only when capture needs to preserve the original pitches.
@@ -7414,12 +7381,16 @@ static hipError_t iree_hip_memcpy_pointers(void* dst, size_t dst_pitch,
                                            const void* src, size_t src_pitch,
                                            size_t width, size_t height,
                                            hipMemcpyKind kind,
-                                           hipStream_t stream, bool wait) {
+                                           hipStream_t stream,
+                                           iree_hip_memcpy_mode_t mode) {
   IREE_TRACE_ZONE_BEGIN(z0);
   iree_hip_resolved_stream_t execution = {0};
   hipError_t result = iree_hip_resolve_registered_stream(stream, &execution);
+  const bool wait = mode != IREE_HIP_MEMCPY_ASYNC;
   if (result == hipSuccess && wait) {
-    result = iree_hip_check_synchronous_memory_capture(&execution);
+    result = mode == IREE_HIP_MEMCPY_WITH_STREAM
+                 ? iree_hip_check_stream_observation(&execution)
+                 : iree_hip_check_synchronous_memory_capture(&execution);
   }
   bool captured = false;
   if (result == hipSuccess && !wait &&
@@ -7458,7 +7429,8 @@ static hipError_t iree_hip_memcpy_pointers(void* dst, size_t dst_pitch,
 
 static hipError_t iree_hip_memcpy_linear(void* dst, const void* src,
                                          size_t length, hipMemcpyKind kind,
-                                         hipStream_t stream, bool wait) {
+                                         hipStream_t stream,
+                                         iree_hip_memcpy_mode_t mode) {
   if (!length) {
     return hipSuccess;
   }
@@ -7466,21 +7438,21 @@ static hipError_t iree_hip_memcpy_linear(void* dst, const void* src,
     return hipErrorInvalidValue;
   }
   return iree_hip_memcpy_pointers(dst, length, src, length, length, 1, kind,
-                                  stream, wait);
+                                  stream, mode);
 }
 
 HIPAPI hipError_t hipMemcpy(void* dst, const void* src, size_t sizeBytes,
                             hipMemcpyKind kind) {
   HIP_API_BEGIN();
-  HIP_RETURN_ERROR(iree_hip_memcpy_linear(dst, src, sizeBytes, kind,
-                                          hipStreamLegacy, /*wait=*/true));
+  HIP_RETURN_ERROR(iree_hip_memcpy_linear(
+      dst, src, sizeBytes, kind, hipStreamLegacy, IREE_HIP_MEMCPY_SYNC));
 }
 
 HIPAPI hipError_t hipMemcpy_spt(void* dst, const void* src, size_t sizeBytes,
                                 hipMemcpyKind kind) {
   HIP_API_BEGIN();
-  HIP_RETURN_ERROR(iree_hip_memcpy_linear(dst, src, sizeBytes, kind,
-                                          hipStreamPerThread, /*wait=*/true));
+  HIP_RETURN_ERROR(iree_hip_memcpy_linear(
+      dst, src, sizeBytes, kind, hipStreamPerThread, IREE_HIP_MEMCPY_SYNC));
 }
 
 HIPAPI hipError_t hipMemcpyWithStream(void* dst, const void* src,
@@ -7488,14 +7460,14 @@ HIPAPI hipError_t hipMemcpyWithStream(void* dst, const void* src,
                                       hipStream_t stream) {
   HIP_API_BEGIN();
   HIP_RETURN_ERROR(iree_hip_memcpy_linear(dst, src, sizeBytes, kind, stream,
-                                          /*wait=*/true));
+                                          IREE_HIP_MEMCPY_WITH_STREAM));
 }
 
 HIPAPI hipError_t hipMemcpyAsync(void* dst, const void* src, size_t sizeBytes,
                                  hipMemcpyKind kind, hipStream_t stream) {
   HIP_API_BEGIN();
   HIP_RETURN_ERROR(iree_hip_memcpy_linear(dst, src, sizeBytes, kind, stream,
-                                          /*wait=*/false));
+                                          IREE_HIP_MEMCPY_ASYNC));
 }
 
 static bool iree_hip_calculate_2d_copy_span(size_t pitch, size_t width,
@@ -7654,8 +7626,9 @@ static hipError_t iree_hip_memcpy_2d(void* dst, size_t dst_pitch,
   if (result != hipSuccess) {
     return result;
   }
-  return iree_hip_memcpy_pointers(dst, dst_pitch, src, src_pitch, width, height,
-                                  kind, stream, wait);
+  return iree_hip_memcpy_pointers(
+      dst, dst_pitch, src, src_pitch, width, height, kind, stream,
+      wait ? IREE_HIP_MEMCPY_SYNC : IREE_HIP_MEMCPY_ASYNC);
 }
 
 HIPAPI hipError_t hipMemcpy2D(void* dst, size_t dpitch, const void* src,
@@ -9933,9 +9906,9 @@ static hipError_t iree_hip_memcpy_symbol(const void* symbol, void* data,
                                                    direction, &copy);
   if (result == hipSuccess) {
     const bool upload = direction == hipMemcpyHostToDevice;
-    result = iree_hip_memcpy_linear(upload ? copy.address : data,
-                                    upload ? data : copy.address, length,
-                                    copy.kind, stream, wait);
+    result = iree_hip_memcpy_linear(
+        upload ? copy.address : data, upload ? data : copy.address, length,
+        copy.kind, stream, wait ? IREE_HIP_MEMCPY_SYNC : IREE_HIP_MEMCPY_ASYNC);
     iree_hal_streaming_module_release(copy.module);
   }
   return result;
@@ -10823,41 +10796,20 @@ HIPAPI hipError_t hipStreamSynchronize(hipStream_t stream) {
   HIP_DEBUG_LOG("[HIP_API] hipStreamSynchronize(stream=%p) called\n",
                 (void*)stream);
 
-  iree_hip_resolved_stream_t resolved_stream = {0};
-  hipError_t init_result =
-      iree_hip_resolve_registered_stream(stream, &resolved_stream);
-  if (init_result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(init_result);
+  iree_hip_resolved_stream_t execution = {0};
+  hipError_t result = iree_hip_resolve_registered_stream(stream, &execution);
+  if (result == hipSuccess) {
+    result = iree_hip_check_stream_observation(&execution);
   }
-
-  if (resolved_stream.stream == resolved_stream.context->default_stream) {
-    if (iree_hip_context_invalidate_visible_captures(resolved_stream.context)) {
-      iree_hip_resolved_stream_release(&resolved_stream);
-      IREE_TRACE_ZONE_END(z0);
-      HIP_RETURN_ERROR(hipErrorStreamCaptureUnsupported);
-    }
-
+  if (result == hipSuccess) {
     iree_status_t status =
-        iree_hal_streaming_context_synchronize_legacy_default(
-            resolved_stream.context);
-    iree_hip_resolved_stream_release(&resolved_stream);
-    hipError_t result = iree_status_to_hip_result(status);
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(result);
+        execution.stream == execution.context->default_stream
+            ? iree_hal_streaming_context_synchronize_legacy_default(
+                  execution.context)
+            : iree_hal_streaming_stream_synchronize(execution.stream);
+    result = iree_status_to_hip_result(status);
   }
-
-  if (iree_hip_context_invalidate_stream_blocking_capture(
-          resolved_stream.context, resolved_stream.stream)) {
-    iree_hip_resolved_stream_release(&resolved_stream);
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorStreamCaptureUnsupported);
-  }
-
-  iree_status_t status =
-      iree_hal_streaming_stream_synchronize(resolved_stream.stream);
-  iree_hip_resolved_stream_release(&resolved_stream);
-  hipError_t result = iree_status_to_hip_result(status);
+  iree_hip_resolved_stream_release(&execution);
   IREE_TRACE_ZONE_END(z0);
   HIP_RETURN_ERROR(result);
 }
@@ -10896,36 +10848,26 @@ HIPAPI hipError_t hipStreamSynchronize(hipStream_t stream) {
 // See also: hipStreamSynchronize, hipEventQuery, hipDeviceSynchronize.
 HIPAPI hipError_t hipStreamQuery(hipStream_t stream) {
   HIP_API_BEGIN();
-  iree_hip_resolved_stream_t resolved_stream = {0};
-  hipError_t init_result =
-      iree_hip_resolve_registered_stream(stream, &resolved_stream);
-  if (init_result != hipSuccess) {
-    HIP_RETURN_ERROR(init_result);
+  iree_hip_resolved_stream_t execution = {0};
+  hipError_t result = iree_hip_resolve_registered_stream(stream, &execution);
+  if (result == hipSuccess) {
+    result = iree_hip_check_stream_observation(&execution);
   }
-
-  if (iree_hip_context_invalidate_stream_blocking_capture(
-          resolved_stream.context, resolved_stream.stream)) {
-    iree_hip_resolved_stream_release(&resolved_stream);
-    HIP_RETURN_ERROR(hipErrorStreamCaptureUnsupported);
+  if (result == hipSuccess) {
+    iree_hal_streaming_completion_state_t state =
+        IREE_HAL_STREAMING_COMPLETION_STATE_PENDING;
+    iree_status_t status =
+        execution.stream == execution.context->default_stream
+            ? iree_hal_streaming_context_query_legacy_default(execution.context,
+                                                              &state)
+            : iree_hal_streaming_stream_query(execution.stream, &state);
+    result = iree_status_to_hip_result(status);
+    if (result == hipSuccess &&
+        state == IREE_HAL_STREAMING_COMPLETION_STATE_PENDING) {
+      result = hipErrorNotReady;
+    }
   }
-
-  iree_hal_streaming_completion_state_t completion_state =
-      IREE_HAL_STREAMING_COMPLETION_STATE_PENDING;
-  iree_status_t status = iree_ok_status();
-  if (resolved_stream.stream == resolved_stream.context->default_stream) {
-    status = iree_hal_streaming_context_query_legacy_default(
-        resolved_stream.context, &completion_state);
-  } else {
-    status = iree_hal_streaming_stream_query(resolved_stream.stream,
-                                             &completion_state);
-  }
-  iree_hip_resolved_stream_release(&resolved_stream);
-  hipError_t result =
-      iree_status_is_ok(status)
-          ? (completion_state == IREE_HAL_STREAMING_COMPLETION_STATE_COMPLETE
-                 ? hipSuccess
-                 : hipErrorNotReady)
-          : iree_status_to_hip_result(status);
+  iree_hip_resolved_stream_release(&execution);
   HIP_RETURN_ERROR(result);
 }
 
@@ -21861,230 +21803,44 @@ HIPAPI hipError_t hipStreamEndCapture(hipStream_t stream, hipGraph_t* pGraph) {
   HIP_RETURN_ERROR(hipSuccess);
 }
 
-// Queries if a stream is currently capturing.
-//
-// Parameters:
-//  - stream: [IN] Stream to query.
-//  - pCaptureStatus: [OUT] Pointer to receive capture status.
-//
-// Returns:
-//  - hipSuccess: Status queried successfully.
-//  - hipErrorInvalidValue: Invalid parameters.
-//  - hipErrorStreamCaptureImplicit: Implicit capture query.
-//
-// Synchronization: This operation is immediate.
-//
-// Capture status values:
-// - hipStreamCaptureStatusNone: Not capturing.
-// - hipStreamCaptureStatusActive: Currently capturing.
-// - hipStreamCaptureStatusInvalidated: Capture invalidated.
-//
-// Status meanings:
-// - None: Stream in normal execution mode.
-// - Active: Between begin and end capture.
-// - Invalidated: Error occurred during capture.
-//
-// Query behavior:
-// - Non-blocking status check.
-// - Safe to call anytime.
-// - Works with NULL stream.
-//
-// Use cases:
-// - Check before synchronization.
-// - Verify capture state.
-// - Error detection during capture.
-// - Conditional code paths.
-//
-// Invalidation causes:
-// - Invalid API calls during capture.
-// - Resource allocation failures.
-// - Unsupported operations attempted.
-//
-// Multi-GPU:
-// - Status is per-stream.
-// - Cross-device captures tracked.
-//
-// See also: hipStreamBeginCapture, hipStreamEndCapture,
-//           hipStreamGetCaptureInfo.
-HIPAPI hipError_t hipStreamIsCapturing(hipStream_t stream,
-                                       hipStreamCaptureStatus* pCaptureStatus) {
-  HIP_API_BEGIN();
-  IREE_TRACE_ZONE_BEGIN(z0);
-  if (!pCaptureStatus) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
+// Inspecting the legacy stream reports an implicit capture when one of its
+// producers is capturing. Inspection never invalidates a graph.
+static hipError_t iree_hip_check_legacy_capture_query(
+    iree_hal_streaming_context_t* context) {
+  if (!iree_hal_streaming_context_has_capture_streams(context)) {
+    return hipSuccess;
   }
-
-  if (!stream) {
-    // Use default stream.
-    iree_hal_streaming_context_t* context =
-        iree_hal_streaming_context_current();
-    if (!context) {
-      *pCaptureStatus = hipStreamCaptureStatusNone;
-      IREE_TRACE_ZONE_END(z0);
-      HIP_RETURN_ERROR(hipSuccess);
+  iree_hal_streaming_stream_t** streams = NULL;
+  iree_host_size_t count = 0;
+  iree_status_t status = iree_hal_streaming_context_snapshot_streams(
+      context, IREE_HAL_STREAMING_STREAM_SET_LEGACY_PRODUCERS, &streams,
+      &count);
+  if (!iree_status_is_ok(status)) {
+    return iree_status_to_hip_result(status);
+  }
+  hipError_t result = hipSuccess;
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    if (iree_hip_stream_capture_status(streams[i]) ==
+        IREE_HAL_STREAMING_CAPTURE_STATUS_ACTIVE) {
+      result = hipErrorStreamCaptureImplicit;
+      break;
     }
   }
-
-  iree_hip_resolved_stream_t resolved_stream = {0};
-  hipError_t resolve_result =
-      iree_hip_resolve_registered_stream(stream, &resolved_stream);
-  if (resolve_result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(resolve_result);
-  }
-  iree_hal_streaming_capture_status_t status_internal =
-      IREE_HAL_STREAMING_CAPTURE_STATUS_NONE;
-  iree_status_t status = iree_hal_streaming_capture_status(
-      resolved_stream.stream, &status_internal, NULL);
-  if (!iree_status_is_ok(status)) {
-    const hipError_t result =
-        iree_status_to_fixed_hip_result(status, hipErrorUnknown);
-    iree_hip_resolved_stream_release(&resolved_stream);
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(result);
-  }
-
-  switch (status_internal) {
-    case IREE_HAL_STREAMING_CAPTURE_STATUS_NONE:
-      *pCaptureStatus = hipStreamCaptureStatusNone;
-      break;
-    case IREE_HAL_STREAMING_CAPTURE_STATUS_ACTIVE:
-      *pCaptureStatus = hipStreamCaptureStatusActive;
-      break;
-    case IREE_HAL_STREAMING_CAPTURE_STATUS_INVALIDATED:
-      *pCaptureStatus = hipStreamCaptureStatusInvalidated;
-      break;
-    default:
-      iree_hip_resolved_stream_release(&resolved_stream);
-      IREE_TRACE_ZONE_END(z0);
-      HIP_RETURN_ERROR(hipErrorUnknown);
-  }
-
-  iree_hip_resolved_stream_release(&resolved_stream);
-  IREE_TRACE_ZONE_END(z0);
-  HIP_RETURN_ERROR(hipSuccess);
+  iree_hal_streaming_context_release_stream_snapshot(context, streams, count);
+  return result;
 }
 
-// Gets detailed information about stream capture.
-//
-// Parameters:
-//  - stream: [IN] Stream to query.
-//  - pCaptureStatus: [OUT] Pointer to receive capture status.
-//  - pId: [OUT] Optional pointer to receive capture ID (can be NULL).
-//
-// Returns:
-//  - hipSuccess: Information retrieved successfully.
-//  - hipErrorInvalidValue: pCaptureStatus is NULL.
-//
-// Synchronization: This operation is immediate.
-//
-// Extended capture information:
-// - Status: Current capture state.
-// - ID: Unique capture session identifier.
-// - ID remains constant during capture.
-// - ID changes with each new capture.
-//
-// Capture ID usage:
-// - Track capture sessions.
-// - Match related captures.
-// - Debug capture issues.
-// - Correlate with events.
-//
-// Status values:
-// - None: Not capturing.
-// - Active: Currently capturing.
-// - Invalidated: Capture failed.
-//
-// Multi-stream capture:
-// - ID shared across captured streams.
-// - Helps identify related captures.
-// - Cross-stream dependencies tracked.
-//
-// Multi-GPU:
-// - Each device maintains capture IDs.
-// - Cross-device captures share ID.
-//
-// See also: hipStreamIsCapturing, hipStreamBeginCapture,
-//           hipStreamEndCapture.
+HIPAPI hipError_t hipStreamIsCapturing(hipStream_t stream,
+                                       hipStreamCaptureStatus* pCaptureStatus) {
+  return hipStreamGetCaptureInfo_v2(stream, pCaptureStatus, NULL, NULL, NULL,
+                                    NULL);
+}
+
 HIPAPI hipError_t hipStreamGetCaptureInfo(
     hipStream_t stream, hipStreamCaptureStatus* pCaptureStatus,
     unsigned long long* pId) {
-  HIP_API_BEGIN();
-  IREE_TRACE_ZONE_BEGIN(z0);
-  if (!pCaptureStatus) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-
-  bool is_implicit = false;
-  hipError_t implicit_result =
-      iree_hip_capture_info_query_is_implicit(stream, &is_implicit);
-  if (implicit_result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(implicit_result);
-  }
-  if (is_implicit) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorStreamCaptureImplicit);
-  }
-
-  if (!stream) {
-    // Use default stream.
-    iree_hal_streaming_context_t* context =
-        iree_hal_streaming_context_current();
-    if (!context) {
-      *pCaptureStatus = hipStreamCaptureStatusNone;
-      if (pId) {
-        *pId = 0;
-      }
-      IREE_TRACE_ZONE_END(z0);
-      HIP_RETURN_ERROR(hipSuccess);
-    }
-  }
-
-  iree_hip_resolved_stream_t resolved_stream = {0};
-  hipError_t resolve_result =
-      iree_hip_resolve_registered_stream(stream, &resolved_stream);
-  if (resolve_result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(resolve_result);
-  }
-  iree_hal_streaming_capture_status_t status_internal;
-  unsigned long long capture_id;
-  iree_status_t status = iree_hal_streaming_capture_status(
-      resolved_stream.stream, &status_internal, &capture_id);
-
-  if (!iree_status_is_ok(status)) {
-    const hipError_t result =
-        iree_status_to_fixed_hip_result(status, hipErrorUnknown);
-    iree_hip_resolved_stream_release(&resolved_stream);
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(result);
-  }
-
-  switch (status_internal) {
-    case IREE_HAL_STREAMING_CAPTURE_STATUS_NONE:
-      *pCaptureStatus = hipStreamCaptureStatusNone;
-      break;
-    case IREE_HAL_STREAMING_CAPTURE_STATUS_ACTIVE:
-      *pCaptureStatus = hipStreamCaptureStatusActive;
-      break;
-    case IREE_HAL_STREAMING_CAPTURE_STATUS_INVALIDATED:
-      *pCaptureStatus = hipStreamCaptureStatusInvalidated;
-      break;
-    default:
-      iree_hip_resolved_stream_release(&resolved_stream);
-      IREE_TRACE_ZONE_END(z0);
-      HIP_RETURN_ERROR(hipErrorUnknown);
-  }
-  if (pId) {
-    *pId = capture_id;
-  }
-
-  iree_hip_resolved_stream_release(&resolved_stream);
-  IREE_TRACE_ZONE_END(z0);
-  HIP_RETURN_ERROR(hipSuccess);
+  return hipStreamGetCaptureInfo_v2(stream, pCaptureStatus, pId, NULL, NULL,
+                                    NULL);
 }
 
 // Gets extended stream capture information (v2).
@@ -22111,18 +21867,6 @@ HIPAPI hipError_t hipStreamGetCaptureInfo_v2(
   if (!captureStatus_out) {
     IREE_TRACE_ZONE_END(z0);
     HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-
-  bool is_implicit = false;
-  hipError_t implicit_result =
-      iree_hip_capture_info_query_is_implicit(stream, &is_implicit);
-  if (implicit_result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(implicit_result);
-  }
-  if (is_implicit) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorStreamCaptureImplicit);
   }
 
   if (!stream) {
@@ -22155,6 +21899,15 @@ HIPAPI hipError_t hipStreamGetCaptureInfo_v2(
     HIP_RETURN_ERROR(resolve_result);
   }
   iree_hal_streaming_stream_t* stream_obj = resolved_stream.stream;
+  if (stream_obj == resolved_stream.context->default_stream) {
+    hipError_t result =
+        iree_hip_check_legacy_capture_query(resolved_stream.context);
+    if (result != hipSuccess) {
+      iree_hip_resolved_stream_release(&resolved_stream);
+      IREE_TRACE_ZONE_END(z0);
+      HIP_RETURN_ERROR(result);
+    }
+  }
 
   iree_slim_mutex_lock(&stream_obj->mutex);
   iree_hal_streaming_capture_status_t capture_status =

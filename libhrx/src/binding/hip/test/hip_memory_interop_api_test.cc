@@ -450,6 +450,64 @@ TEST_F(HipMemoryInteropApiTest, LegacyEventsCallbacksAndGraphsOrderProducers) {
   }
 }
 
+TEST_F(HipMemoryInteropApiTest, LegacyObservationsRespectCaptureScope) {
+  const auto create = dso_.Resolve<decltype(&hipStreamCreateWithFlags)>(
+      "hipStreamCreateWithFlags");
+  const auto begin =
+      dso_.Resolve<decltype(&hipStreamBeginCapture)>("hipStreamBeginCapture");
+  const auto end =
+      dso_.Resolve<decltype(&hipStreamEndCapture)>("hipStreamEndCapture");
+  const auto capturing =
+      dso_.Resolve<decltype(&hipStreamIsCapturing)>("hipStreamIsCapturing");
+  const auto info = dso_.Resolve<decltype(&hipStreamGetCaptureInfo)>(
+      "hipStreamGetCaptureInfo");
+  const auto info_v2 = dso_.Resolve<decltype(&hipStreamGetCaptureInfo_v2)>(
+      "hipStreamGetCaptureInfo_v2");
+  const auto query = dso_.Resolve<decltype(&hipStreamQuery)>("hipStreamQuery");
+  const auto wait =
+      dso_.Resolve<decltype(&hipStreamSynchronize)>("hipStreamSynchronize");
+  const auto copy_on =
+      dso_.Resolve<decltype(&hipMemcpyWithStream)>("hipMemcpyWithStream");
+  ASSERT_TRUE(create && begin && end && capturing && info && info_v2 && query &&
+              wait && copy_on);
+  for (unsigned flags : {hipStreamDefault, hipStreamNonBlocking}) {
+    SCOPED_TRACE(flags);
+    ASSERT_EQ(hipSuccess, create(&copy_stream_, flags));
+    ASSERT_EQ(hipSuccess, begin(copy_stream_, hipStreamCaptureModeGlobal));
+    const bool independent = flags == hipStreamNonBlocking;
+    const hipError_t expected =
+        independent ? hipSuccess : hipErrorStreamCaptureImplicit;
+    hipStreamCaptureStatus status = hipStreamCaptureStatusInvalidated;
+    EXPECT_EQ(expected, capturing(hipStreamLegacy, &status));
+    EXPECT_EQ(expected, info(nullptr, &status, nullptr));
+    EXPECT_EQ(expected, info_v2(hipStreamLegacy, &status, nullptr, nullptr,
+                                nullptr, nullptr));
+    int input = 42;
+    int output = 0;
+    if (independent) {
+      EXPECT_EQ(hipStreamCaptureStatusNone, status);
+      EXPECT_EQ(hipSuccess, query(nullptr));
+      EXPECT_EQ(hipSuccess, wait(hipStreamLegacy));
+      EXPECT_EQ(hipSuccess, copy_on(&output, &input, sizeof(input),
+                                    hipMemcpyHostToHost, hipStreamLegacy));
+      EXPECT_EQ(input, output);
+    }
+    EXPECT_EQ(hipSuccess, capturing(copy_stream_, &status));
+    EXPECT_EQ(hipStreamCaptureStatusActive, status);
+
+    // The implicit synchronous memory API is unsafe during global capture
+    // even when the legacy stream has no dependency on the capturing stream.
+    output = 0;
+    EXPECT_EQ(hipErrorStreamCaptureImplicit,
+              copy_(&output, &input, sizeof(input), hipMemcpyHostToHost));
+    EXPECT_EQ(0, output);
+    EXPECT_EQ(hipErrorStreamCaptureInvalidated, end(copy_stream_, &graph_));
+    ASSERT_EQ(nullptr, graph_);
+    EXPECT_EQ(hipSuccess, stream_destroy_(copy_stream_));
+    copy_stream_ = nullptr;
+  }
+}
+
 TEST_F(HipMemoryInteropApiTest, OneShotCallbacksRespectCaptureScope) {
   const auto create = dso_.Resolve<decltype(&hipStreamCreateWithFlags)>(
       "hipStreamCreateWithFlags");
