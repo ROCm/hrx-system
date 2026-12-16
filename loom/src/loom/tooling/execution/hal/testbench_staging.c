@@ -155,7 +155,9 @@ static iree_status_t loom_run_hal_testbench_staging_upload(
 
 iree_status_t loom_run_hal_testbench_staging_initialize(
     const loom_run_hal_runtime_t* runtime, iree_host_size_t binding_count,
-    iree_hal_buffer_binding_t* bindings, iree_allocator_t host_allocator,
+    iree_hal_buffer_binding_t* bindings,
+    const iree_device_size_t* minimum_alignments,
+    iree_allocator_t host_allocator,
     loom_run_hal_testbench_staging_t* out_staging) {
   *out_staging = (loom_run_hal_testbench_staging_t){
       .runtime = runtime,
@@ -207,6 +209,12 @@ iree_status_t loom_run_hal_testbench_staging_initialize(
               iree_max(iree_hal_buffer_byte_length(allocation), 1u),
               /*min_alignment=*/0);
       ++out_staging->copies.count;
+    }
+    if (minimum_alignments) {
+      iree_hal_pool_reservation_request_t* request =
+          &out_staging->copies.requests[transfer_index];
+      request->min_alignment =
+          iree_max(request->min_alignment, minimum_alignments[i]);
     }
   }
 

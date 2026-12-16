@@ -88,6 +88,66 @@ static iree_status_t loom_cmd_program_hal_prepare_layouts(
   return status;
 }
 
+// The binding range has already been checked against the visible buffer.
+static iree_device_size_t loom_cmd_program_hal_binding_length(
+    iree_hal_buffer_binding_t binding) {
+  return binding.length == IREE_HAL_WHOLE_BUFFER
+             ? iree_hal_buffer_byte_length(binding.buffer) - binding.offset
+             : binding.length;
+}
+
+// A command range uses the same fixed roots as the complete program. Check
+// their storage contracts once, independent of how many commands use them.
+static iree_status_t loom_cmd_program_hal_validate_fixed_bindings(
+    const loom_cmd_program_t* program,
+    const iree_hal_buffer_binding_t* fixed_bindings) {
+  for (uint32_t i = 0; i < program->requirements.fixed_buffer_count; ++i) {
+    const iree_hal_buffer_binding_t binding = fixed_bindings[i];
+    if (!binding.buffer) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "fixed command root %u requires a buffer", i);
+    }
+    IREE_RETURN_IF_ERROR(iree_hal_buffer_validate_range(
+        binding.buffer, binding.offset,
+        binding.length == IREE_HAL_WHOLE_BUFFER ? 0 : binding.length));
+  }
+  for (uint32_t i = 0; i < program->parameter_roots.count; ++i) {
+    const loom_cmd_program_parameter_root_t root =
+        loom_cmd_program_parameter_root_at(program, i);
+    const iree_hal_buffer_binding_t binding =
+        fixed_bindings[root.fixed_buffer_index];
+    const iree_device_size_t length =
+        loom_cmd_program_hal_binding_length(binding);
+    if (length < root.required_byte_length) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "fixed command root %u requires %" PRIu64
+                              " bytes but was bound to %" PRIdsz " bytes",
+                              root.fixed_buffer_index,
+                              root.required_byte_length, length);
+    }
+    if (root.minimum_alignment == 1) {
+      continue;
+    }
+    // Alignment belongs to backing byte zero. Pool placement, subspans,
+    // and the caller's binding offset all contribute to the visible origin.
+    const iree_hal_buffer_memory_view_t memory =
+        iree_hal_buffer_memory_view(binding.buffer);
+    const iree_device_size_t alignment =
+        memory.backing ? memory.backing->allocation_alignment : 0;
+    const iree_device_size_t offset = memory.offset + binding.offset;
+    if (alignment < root.minimum_alignment ||
+        (offset & (root.minimum_alignment - 1))) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "fixed command root %u requires %" PRIu64
+          "-byte alignment but has backing alignment %" PRIdsz
+          " and byte offset %" PRIdsz,
+          root.fixed_buffer_index, root.minimum_alignment, alignment, offset);
+    }
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_cmd_program_hal_buffer_ref(
     loom_cmd_program_buffer_ref_t ref,
     const iree_hal_buffer_binding_t* fixed_bindings,
@@ -99,17 +159,8 @@ static iree_status_t loom_cmd_program_hal_buffer_ref(
   }
 
   const iree_hal_buffer_binding_t binding = fixed_bindings[ref.root_index];
-  if (!binding.buffer) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "fixed command root requires a buffer");
-  }
-  const bool is_whole_buffer = binding.length == IREE_HAL_WHOLE_BUFFER;
-  IREE_RETURN_IF_ERROR(iree_hal_buffer_validate_range(
-      binding.buffer, binding.offset, is_whole_buffer ? 0 : binding.length));
   const iree_device_size_t binding_length =
-      is_whole_buffer
-          ? iree_hal_buffer_byte_length(binding.buffer) - binding.offset
-          : binding.length;
+      loom_cmd_program_hal_binding_length(binding);
   if (ref.byte_offset > binding_length ||
       (ref.byte_length != IREE_HAL_WHOLE_BUFFER &&
        ref.byte_length > binding_length - ref.byte_offset)) {
@@ -122,12 +173,7 @@ static iree_status_t loom_cmd_program_hal_buffer_ref(
                                 : ref.byte_offset + ref.byte_length,
                             (uint64_t)binding_length);
   }
-  iree_device_size_t resolved_offset = 0;
-  if (!iree_device_size_checked_add(binding.offset, ref.byte_offset,
-                                    &resolved_offset)) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "fixed command root offset overflows device size");
-  }
+  const iree_device_size_t resolved_offset = binding.offset + ref.byte_offset;
   const iree_device_size_t resolved_length =
       ref.byte_length == IREE_HAL_WHOLE_BUFFER
           ? binding_length - ref.byte_offset
@@ -457,6 +503,8 @@ iree_status_t loom_cmd_program_hal_command_buffer_create(
         IREE_STATUS_INVALID_ARGUMENT,
         "command resource counts do not match requirements");
   }
+  IREE_RETURN_IF_ERROR(
+      loom_cmd_program_hal_validate_fixed_bindings(program, fixed_bindings));
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, entry_count);
   loom_cmd_program_hal_layout_t* layouts = NULL;

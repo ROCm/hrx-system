@@ -1236,7 +1236,8 @@ iree_status_t loom_run_hal_testbench_actual_invoke(
     }
     status = loom_run_hal_testbench_staging_initialize(
         &provider->context->runtime, plan.bindings.count, device_bindings,
-        provider->context->host_allocator, &staging);
+        /*minimum_alignments=*/NULL, provider->context->host_allocator,
+        &staging);
     if (iree_status_is_ok(status)) {
       for (iree_host_size_t i = 0; i < plan.bindings.count; ++i) {
         iree_tooling_buffer_binding_t* binding = &plan.bindings.values[i];
@@ -1739,7 +1740,7 @@ static iree_status_t loom_run_hal_testbench_actual_sequence_invoke_span(
   if (iree_status_is_ok(status)) {
     status = loom_run_hal_testbench_staging_initialize(
         &span->context->runtime, span->binding_count, span->binding_table,
-        execution->host_allocator, &staging);
+        /*minimum_alignments=*/NULL, execution->host_allocator, &staging);
   }
   if (iree_status_is_ok(status)) {
     status = loom_run_hal_testbench_context_emit_progress(

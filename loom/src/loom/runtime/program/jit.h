@@ -209,7 +209,9 @@ loom_runtime_dispatch_t* loom_runtime_jit_stage_dispatch(
     const loom_runtime_jit_stage_t* stage);
 
 // Records the compiled stage after the model has allocated its fixed parameter
-// roots. The command retains executables and buffers, independently of stage.
+// roots. Each fixed buffer must satisfy the corresponding root's byte length
+// and alignment at its visible origin. The command retains executables and
+// buffers independently of the stage.
 // NULL records the whole program. A contiguous range retains its bindings
 // and workspace. The caller orders ranges and supplies any live inputs.
 iree_status_t loom_runtime_jit_stage_record(

@@ -856,6 +856,44 @@ static iree_status_t loom_run_hal_command_scenario_validate_call(
   return iree_ok_status();
 }
 
+// Launch bindings enumerate fixed roots in order. Project their sparse
+// parameter requirements onto the source bindings across the whole call ring.
+// Overaligning every input can force dedicated storage for ordinary buffers.
+static iree_status_t loom_run_hal_command_scenario_stage(
+    const loom_run_hal_runtime_t* runtime, const loom_cmd_program_t* program,
+    iree_host_size_t binding_count,
+    loom_run_hal_command_scenario_calls_t* calls) {
+  iree_device_size_t* alignments = NULL;
+  if (program->parameter_roots.count) {
+    IREE_RETURN_IF_ERROR(loom_run_hal_command_scenario_allocate_array(
+        calls->host_allocator, binding_count, sizeof(*alignments),
+        (void**)&alignments));
+    uint32_t input = 0;
+    for (uint32_t i = 0; i < program->parameter_roots.count; ++i) {
+      const loom_cmd_program_parameter_root_t root =
+          loom_cmd_program_parameter_root_at(program, i);
+      for (; input < program->launch_bindings.count; ++input) {
+        const loom_cmd_program_launch_binding_t binding =
+            loom_cmd_program_launch_binding_at(program, input);
+        if (binding.role == LOOM_CMD_PROGRAM_BUFFER_ROLE_FIXED &&
+            binding.root_index == root.fixed_buffer_index) {
+          break;
+        }
+      }
+      for (iree_host_size_t j = input; j < binding_count;
+           j += calls->binding_count_per_call) {
+        alignments[j] = root.minimum_alignment;
+      }
+      ++input;
+    }
+  }
+  iree_status_t status = loom_run_hal_testbench_staging_initialize(
+      runtime, binding_count, calls->source_bindings, alignments,
+      calls->host_allocator, &calls->staging);
+  iree_allocator_free(calls->host_allocator, alignments);
+  return status;
+}
+
 static iree_status_t loom_run_hal_command_scenario_calls_initialize(
     loom_run_hal_command_scenario_product_t* product,
     iree_host_size_t call_count, loom_testbench_product_call_t* product_calls,
@@ -1007,9 +1045,9 @@ static iree_status_t loom_run_hal_command_scenario_calls_initialize(
     status = loom_run_hal_testbench_context_emit_progress(
         context, LOOM_RUN_HAL_TESTBENCH_PROGRESS_PHASE_STAGE);
     if (iree_status_is_ok(status)) {
-      status = loom_run_hal_testbench_staging_initialize(
-          &context->runtime, source_binding_count, out_calls->source_bindings,
-          product->host_allocator, &out_calls->staging);
+      status = loom_run_hal_command_scenario_stage(
+          &context->runtime, &product->program, source_binding_count,
+          out_calls);
     }
   }
   if (iree_status_is_ok(status)) {

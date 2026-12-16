@@ -53,13 +53,17 @@ typedef struct loom_run_hal_testbench_staging_t {
 
 // Uploads each distinct host fixture allocation once and redirects |bindings|
 // to its device-local backing, preserving all allocation-relative offsets.
+// Optional |minimum_alignments| supplies one allocation alignment per binding.
+// Aliases share the strongest request for their common backing.
 // Bindings local to |runtime->device| pass through without allocation or
 // transfer. Other bindings must be host-mappable. Fixture
 // allocations must remain live and exclusively owned by this execution through
 // readback. The caller deinitializes |out_staging| even when staging fails.
 iree_status_t loom_run_hal_testbench_staging_initialize(
     const loom_run_hal_runtime_t* runtime, iree_host_size_t binding_count,
-    iree_hal_buffer_binding_t* bindings, iree_allocator_t host_allocator,
+    iree_hal_buffer_binding_t* bindings,
+    const iree_device_size_t* minimum_alignments,
+    iree_allocator_t host_allocator,
     loom_run_hal_testbench_staging_t* out_staging);
 
 // Copies completed device results back to the original fixture allocations.

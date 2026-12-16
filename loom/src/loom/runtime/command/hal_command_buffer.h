@@ -28,11 +28,12 @@ typedef struct loom_cmd_program_hal_entry_t {
 // This cold path combines logical command arguments with executable reflection;
 // it does not inspect source IR or assign meanings to the program's buffer
 // slots. |fixed_bindings| and |entries| are in the program's dense requirement
-// order. Fixed binding ranges are the roots against which artifact-relative
-// command ranges are resolved. Successful recording retains their buffers and
-// the executables. Artifact bytes and input arrays may be released when this
-// returns. Rebindable slots,
-// including the transient slab, must be supplied at issue time; recording
+// order. Command ranges resolve relative to the supplied fixed bindings. Each
+// parameter root must cover its declared extent and guarantee its minimum
+// alignment at the bound origin, including subspan and binding offsets.
+// Successful recording retains the buffers and executables. Artifact bytes and
+// input arrays may be released when this returns. Rebindable slots, including
+// the transient slab, must be supplied at issue time; recording
 // allocates none of their backing storage. |out_command_buffer| is untouched on
 // failure. |mode| selects HAL recording policy, including retained profiling
 // metadata when a caller intends to profile these reusable commands.

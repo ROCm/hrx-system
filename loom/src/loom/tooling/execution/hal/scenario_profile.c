@@ -465,7 +465,8 @@ static iree_status_t loom_run_hal_testbench_scenario_call_ring_prepare(
     if (iree_status_is_ok(status)) {
       status = loom_run_hal_testbench_staging_initialize(
           &provider->context->runtime, binding_count, out_ring->binding_table,
-          product->host_allocator, &out_ring->staging);
+          /*minimum_alignments=*/NULL, product->host_allocator,
+          &out_ring->staging);
     }
   }
   if (iree_status_is_ok(status)) {

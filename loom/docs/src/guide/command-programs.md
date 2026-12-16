@@ -200,6 +200,14 @@ active element count. Command lowering can place that content in a fixed
 resource range while `%input` and `%output` remain replaceable issue-time
 bindings.
 
+Each fixed parameter root reports a required byte length and a minimum
+alignment. Recording checks both at the start of the bound range, including
+any subspan and binding offsets. For example, if a root requires 256-byte
+alignment, a slice starting 256 bytes into a 256-aligned allocation preserves
+that guarantee. A slice starting 128 bytes in loses it even if the first
+kernel reads only one `f32`. Recording a subset of the commands uses the same
+root requirements as recording the whole program.
+
 The substitutions must become exact nonnegative indices before the program is
 planned. The result type must also have an exact byte footprint. These are
 materialization contracts rather than runtime error cases: a program whose
