@@ -207,12 +207,9 @@ struct loom_serve_test_registration_dependency_t {
       *out_complete = false;
       return iree_ok_status();
     }
-    if (dependency->shared_pin.load()) {
-      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                              "weight group has another borrower");
-    }
+    EXPECT_FALSE(dependency->shared_pin.load());
     if (dependency->fail_deactivation.exchange(false)) {
-      return iree_make_status(IREE_STATUS_UNAVAILABLE,
+      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                               "parameter release failed");
     }
     auto& parameters = dependency->parameters;
@@ -1059,6 +1056,8 @@ TEST_P(HttpRouterRegistrationTest, SharedPinDuringTrimKeepsModelAvailable) {
   managed_.hold_deactivation = true;
   EXPECT_EQ(Control("trim", "dynamic").find("HTTP/1.1 202"), 0u);
   managed_.shared_pin = true;
+  // Join an owner turn with the pin held before allowing release to proceed.
+  EXPECT_EQ(Control("trim", "dynamic").find("HTTP/1.1 409"), 0u);
   ReleaseDeactivation();
   const int request = Send("POST", "/v1/test", R"({"model":"dynamic"})");
   managed_.service.WaitSubmitted();

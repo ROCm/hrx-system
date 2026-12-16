@@ -1055,23 +1055,22 @@ iree_status_t loom_serve_registry_advance(loom_serve_registry_t* registry,
             model->service.runtime.self) &&
         !model->service.runtime.vtable->is_active(
             model->service.runtime.self)) {
-      bool complete = false;
-      iree_status_t status = model->registration.deactivate(
-          model->registration.self, model->parameter_component, &complete);
-      uint32_t remaining =
-          model->deactivating_components & ~(1u << model->parameter_component);
-      // An independently admitted borrower can protect a shared group after
-      // acceptance. Leave that component resident and finish the other ones.
-      if (iree_status_is_failed_precondition(status) &&
-          model->registration
-              .parameters(model->registration.self, model->parameter_component)
-              .parameters.release_blocked) {
-        iree_status_ignore(status);
-        complete = true;
-      } else if (!iree_status_is_ok(status)) {
-        terminal_status = loom_serve_registry_fail(registry, index, status);
-        remaining = 0;
-        complete = true;
+      // A peer can borrow a shared group after acceptance. Check the current
+      // pin state on the owner turn that would start release. Protected
+      // components stay resident while the rest of the trim proceeds.
+      const loom_serve_model_component_t component = model->parameter_component;
+      const loom_serve_registration_parameters_t state =
+          model->registration.parameters(model->registration.self, component);
+      bool complete = state.prepared && state.parameters.release_blocked;
+      uint32_t remaining = model->deactivating_components & ~(1u << component);
+      if (!complete) {
+        iree_status_t status = model->registration.deactivate(
+            model->registration.self, component, &complete);
+        if (!iree_status_is_ok(status)) {
+          terminal_status = loom_serve_registry_fail(registry, index, status);
+          remaining = 0;
+          complete = true;
+        }
       }
       if (complete) {
         loom_serve_registry_deactivate_components(model, remaining);
