@@ -101,6 +101,10 @@ iree_status_t loom_serve_text_storage_initialize(
   out_storage->blocks_per_row =
       iree_host_size_ceil_div(context_capacity, (iree_host_size_t)block_size);
   out_storage->carry_stride = carry_stride;
+  if (carry_stride) {
+    out_storage->carry_capacity =
+        out_storage->allocations[6].length / carry_stride;
+  }
   out_storage->feedback_split = feedback_split;
   const uint64_t slot_origin = iree_unaligned_load_le_u64(geometry + 32);
   const uint64_t slot_stride = iree_unaligned_load_le_u64(geometry + 40);
@@ -225,6 +229,10 @@ iree_status_t loom_serve_text_storage_initialize(
                               "cache region %zu overlaps private storage", i);
     }
     out_storage->allocations[allocation].cache = true;
+    if (allocation == 6 && carry_stride) {
+      out_storage->carry_capacity =
+          iree_min(out_storage->carry_capacity, origin / carry_stride);
+    }
     out_storage->regions[i] = (loom_serve_text_cache_region_t){
         .allocation = allocation,
         .blocks = {origin, count, stride, block_bytes}};

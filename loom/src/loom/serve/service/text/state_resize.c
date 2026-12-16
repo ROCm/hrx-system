@@ -73,12 +73,11 @@ static iree_status_t loom_serve_text_state_validate_resize(
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "source resize changes allocation role %zu", i);
     }
-    if (i == 6 && storage->carry_stride &&
-        row_count + state->checkpoints.capacity >
-            length / storage->carry_stride) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "source resize lacks checkpoint carry space");
-    }
+  }
+  if (storage->carry_stride &&
+      row_count + state->checkpoints.capacity > storage->carry_capacity) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "source resize lacks checkpoint carry space");
   }
   return iree_ok_status();
 }
@@ -213,10 +212,12 @@ iree_status_t loom_serve_text_state_acquire_resize(
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(requests); ++i) {
     iree_hal_buffer_t* root = *loom_serve_text_state_allocation(state, i);
     const loom_serve_text_allocation_t* record = &storage->allocations[i];
-    // Carry endpoints change index even with spare bytes in the old bank.
-    // A fresh root keeps the copy disjoint. Sparse roots grow in place.
+    // A dedicated carry bank moves as two disjoint spans. A bank with a
+    // cache plane preserves that plane and shifts live endpoints in place.
+    const bool move_carry =
+        i == 6 && !record->cache && state->checkpoints.capacity;
     if (!root || state->memory.buffers[i] ||
-        (i != 6 && record->length <= iree_hal_buffer_byte_length(root))) {
+        (!move_carry && record->length <= iree_hal_buffer_byte_length(root))) {
       continue;
     }
     requests[batch.count] = iree_hal_make_pool_reservation_request(
@@ -224,8 +225,27 @@ iree_status_t loom_serve_text_state_acquire_resize(
     targets[batch.count++] = &replacements[i];
   }
   if (state->memory.pool) {
-    return loom_runtime_residency_try_grow_storage(
+    // The first cache plane has a stable origin past all carry records, so
+    // the old reservation already covers these destinations. Cold endpoints
+    // reconstruct from snapshots and require no backing during migration.
+    loom_runtime_memory_range_t* ranges = NULL;
+    const uint32_t occupied =
+        state->checkpoints.pool.capacity - state->checkpoints.pool.available;
+    if (state->memory.buffers[6] && occupied) {
+      IREE_RETURN_IF_ERROR(iree_allocator_malloc_array_uninitialized(
+          state->host_allocator, occupied, sizeof(*ranges), (void**)&ranges));
+      for (uint32_t i = 0; i < state->checkpoints.pool.capacity; ++i) {
+        if (state->checkpoints.values[i].recurrent_slot != UINT32_MAX) {
+          ranges[batch.range_count++] =
+              loom_serve_text_state_carry_range(state, row_count + i);
+        }
+      }
+      batch.ranges = ranges;
+    }
+    iree_status_t status = loom_runtime_residency_try_grow_storage(
         residency, &state->retirement, batch, out_admitted, out_acquisition);
+    iree_allocator_free(state->host_allocator, ranges);
+    return status;
   }
   IREE_RETURN_IF_ERROR(loom_runtime_storage_allocate_fixed(
       state->execution, loom_runtime_pool_storage(state->pool),
@@ -295,7 +315,7 @@ iree_status_t loom_serve_text_state_resize(loom_serve_text_state_t* state,
       previous[i] = *root;
       *root = replacement;
       replacement = NULL;
-      if (i == 6) {
+      if (i == 6 && !record->cache) {
         // Endpoint carry follows the resident bank, so only that small tail
         // changes offset. The large recurrent arena remains append-only.
         const uint64_t offset = previous_count * state->storage.carry_stride;
@@ -383,6 +403,24 @@ iree_status_t loom_serve_text_state_resize(loom_serve_text_state_t* state,
   }
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_state_backing_initialize(state);
+  }
+  if (state->storage.allocations[6].cache) {
+    // Overlapping banks need disjoint copies in reverse order. Report the
+    // old positions in the new geometry so trim can release vacated pages.
+    for (uint32_t i = state->checkpoints.pool.capacity;
+         i && iree_status_is_ok(status); --i) {
+      const iree_host_size_t source = previous_count + i - 1;
+      if (state->checkpoints.values[i - 1].recurrent_slot != UINT32_MAX) {
+        status =
+            loom_serve_text_state_copy_carry(state, source, row_count + i - 1);
+      }
+      if (source < row_count) {
+        loom_serve_text_state_backing_row_changed(state->rows[source]);
+      } else {
+        loom_serve_text_state_backing_checkpoint_changed(
+            &state->checkpoints.values[source - row_count]);
+      }
+    }
   }
   IREE_RETURN_AND_END_ZONE(z0, status);
 }

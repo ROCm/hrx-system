@@ -265,6 +265,20 @@ iree_status_t loom_serve_text_state_bind(loom_serve_text_state_t* state);
 iree_hal_buffer_t** loom_serve_text_state_allocation(
     loom_serve_text_state_t* state, iree_host_size_t index);
 
+// The retained records precede any cache planes sharing this sparse bank.
+static inline loom_runtime_memory_range_t loom_serve_text_state_carry_range(
+    const loom_serve_text_state_t* state, iree_host_size_t index) {
+  const loom_runtime_memory_range_t range = {
+      state->memory.buffers[6], index * state->storage.carry_stride,
+      state->storage.carry_stride};
+  return range;
+}
+
+// Copies between disjoint resident or checkpoint records in the same bank.
+iree_status_t loom_serve_text_state_copy_carry(loom_serve_text_state_t* state,
+                                               iree_host_size_t source,
+                                               iree_host_size_t target);
+
 // Builds or replaces the elastic geometry index at allocation/resize. Existing
 // pending work and carry membership survive the serialized layout replacement.
 iree_status_t loom_serve_text_state_backing_initialize(
@@ -398,9 +412,11 @@ typedef struct loom_serve_text_state_reservation_t
 // Uses the same KV/COW planner as immediate reservation. NULL means logical-ID
 // capacity is unavailable; no row/checkpoint changes or device work occur.
 // The caller supplies the validated extent and a successfully retired row.
+// CHECKPOINT restores the endpoint. CONTINUE takes an optional new pin to
+// back alongside the continuing writer without restoring it.
 iree_status_t loom_serve_text_state_row_prepare_reserve(
     loom_serve_text_state_row_t* row, loom_serve_text_reserve_mode_t mode,
-    loom_serve_text_state_checkpoint_t* checkpoint, iree_host_size_t extent,
+    loom_serve_text_state_checkpoint_t* endpoint, iree_host_size_t extent,
     loom_serve_text_state_reservation_t** out_reservation);
 
 // Whole continuation's unique physical slab footprint, including shared
@@ -431,15 +447,15 @@ void loom_serve_text_state_reservation_free(
 // before submitting transfers; new backing becomes ready on the model timeline
 // before any initialization or restore. All maps and backing survive until
 // completion, including the native borrower after failed queue readiness.
-// CONTINUE may replace an active reservation while retaining its exact
-// frontier. AVAILABLE distinguishes admission from an unchanged earlier
+// CONTINUE may capture a new endpoint while replacing an active reservation
+// at its exact frontier. AVAILABLE distinguishes admission from an earlier
 // reservation. DEFERRED preserves observed physical progress independently of
 // later collection; logical page exhaustion reports CAPACITY.
 // admit joins new-request parameter admission with state backing; NULL uses
 // ordinary state admission for an already-admitted continuation/COW operation.
 iree_status_t loom_serve_text_state_row_submit_reserve(
     loom_serve_text_state_row_t* row, loom_serve_text_reserve_mode_t mode,
-    loom_serve_text_state_checkpoint_t* checkpoint, iree_host_size_t extent,
+    loom_serve_text_state_checkpoint_t* endpoint, iree_host_size_t extent,
     loom_serve_text_state_admit_fn_t admit, void* user_data,
     loom_runtime_memory_admission_t* out_admission);
 // After successful readiness, releases the copied tail source. The recurrent

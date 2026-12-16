@@ -284,12 +284,13 @@ static iree_status_t loom_serve_text_try_commit_plan(
 // than synchronously committing every block in every cache plane.
 static iree_status_t loom_serve_text_commit_direct_growth(
     loom_serve_text_state_t* state, loom_serve_text_state_row_t* row,
-    iree_hal_buffer_t* const* private_views, uint32_t block_count,
-    const uint32_t* blocks, loom_runtime_memory_headroom_t workspace) {
+    iree_hal_buffer_t* const* private_views, bool include_carry,
+    uint32_t block_count, const uint32_t* blocks,
+    loom_runtime_memory_headroom_t workspace) {
   iree_host_size_t range_count = 0;
   loom_runtime_snapshot_range_t* ranges = NULL;
   iree_status_t status = loom_serve_text_storage_plan_snapshot(
-      &state->storage, row->index, private_views, false, 1,
+      &state->storage, row->index, private_views, include_carry, 1,
       &(loom_serve_text_storage_blocks_t){block_count, blocks},
       state->host_allocator, &range_count, &ranges);
   bool admitted = false;
@@ -313,9 +314,10 @@ iree_status_t loom_serve_text_state_row_activate(
   }
   loom_serve_text_state_t* state = row->owner;
   IREE_RETURN_IF_ERROR(loom_serve_text_row_acquire_recurrent(row));
-  if (state->memory.buffers[1]) {
+  if (state->memory.buffers[1] || state->memory.buffers[6]) {
     IREE_RETURN_IF_ERROR(loom_serve_text_commit_direct_growth(
-        state, row, &row->buffers[TEXT_CONTROL], 0, NULL, workspace));
+        state, row, &row->buffers[TEXT_CONTROL],
+        state->memory.buffers[6] != NULL, 0, NULL, workspace));
   }
   return loom_serve_text_row_initialize(row);
 }
@@ -452,9 +454,9 @@ iree_status_t loom_serve_text_state_row_try_resume(
   return status;
 }
 
-static iree_status_t loom_serve_text_copy_carry(loom_serve_text_state_t* state,
-                                                iree_host_size_t source,
-                                                iree_host_size_t target) {
+iree_status_t loom_serve_text_state_copy_carry(loom_serve_text_state_t* state,
+                                               iree_host_size_t source,
+                                               iree_host_size_t target) {
   if (!state->storage.carry_stride) {
     return iree_ok_status();
   }
@@ -473,6 +475,40 @@ static iree_status_t loom_serve_text_copy_carry(loom_serve_text_state_t* state,
   uint64_t completion = 0;
   return loom_runtime_execution_transfer(state->execution, 1, &copy,
                                          &completion);
+}
+
+static iree_status_t loom_serve_text_admit_backing(
+    loom_serve_text_state_t* state, iree_host_size_t count,
+    const loom_runtime_memory_range_t* ranges,
+    loom_serve_text_state_admit_fn_t admit, void* user_data,
+    loom_runtime_memory_admission_t* out_admission) {
+  *out_admission = LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
+  const uint64_t value = state->memory.backing.value + 1;
+  if (admit) {
+    IREE_RETURN_IF_ERROR(
+        admit(user_data, count, ranges, state->memory.backing.semaphore, value,
+              out_admission, &state->memory.backing.operation));
+  } else if (state->memory.pool) {
+    IREE_RETURN_IF_ERROR(loom_runtime_memory_pool_commit_async(
+        state->memory.pool, count, ranges, state->memory.backing.semaphore,
+        value, out_admission, &state->memory.backing.operation));
+  }
+  if (state->memory.pool &&
+      *out_admission == LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE) {
+    state->memory.backing.value = value;
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_serve_text_order_backing(
+    loom_serve_text_state_t* state) {
+  if (!state->memory.backing.operation) {
+    return iree_ok_status();
+  }
+  return loom_runtime_execution_barrier(
+      state->execution,
+      (iree_hal_semaphore_list_t){1, &state->memory.backing.semaphore,
+                                  &state->memory.backing.value});
 }
 
 iree_status_t loom_serve_text_state_row_submit_pin(
@@ -518,15 +554,27 @@ iree_status_t loom_serve_text_state_row_submit_pin(
       LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
   if (row->reserved_extent) {
     status = loom_serve_text_state_row_submit_reserve(
-        row, LOOM_SERVE_TEXT_RESERVE_CONTINUE, NULL, row->reserved_extent, NULL,
-        NULL, &admission);
+        row, LOOM_SERVE_TEXT_RESERVE_CONTINUE, checkpoint, row->reserved_extent,
+        NULL, NULL, &admission);
+  } else if (state->memory.buffers[6]) {
+    // An idle writer shares its IDs without COW. Its saved carry can still
+    // land on a sparse page outside the row's own admission.
+    loom_serve_text_state_complete_backing(state);
+    const loom_runtime_memory_range_t range =
+        loom_serve_text_state_carry_range(state, state->row_count + index);
+    status =
+        loom_serve_text_admit_backing(state, 1, &range, NULL, NULL, &admission);
+    if (iree_status_is_ok(status) &&
+        admission == LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE) {
+      status = loom_serve_text_order_backing(state);
+    }
   }
   const bool reserved = admission == LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
   if (iree_status_is_ok(status) && !reserved) {
     loom_serve_text_state_checkpoint_release(checkpoint);
   } else if (iree_status_is_ok(status)) {
-    status =
-        loom_serve_text_copy_carry(state, row_index, state->row_count + index);
+    status = loom_serve_text_state_copy_carry(state, row_index,
+                                              state->row_count + index);
   }
   if (iree_status_is_ok(status) && reserved) {
     *out_checkpoint = checkpoint;
@@ -618,11 +666,14 @@ static iree_host_size_t loom_serve_text_row_private_ranges(
   for (iree_host_size_t binding = TEXT_CONTROL; binding <= TEXT_PROGRESS;
        ++binding) {
     iree_hal_buffer_t* view = row->buffers[binding];
-    if (binding != TEXT_RECURRENT && view) {
+    if (binding != TEXT_RECURRENT && view && row->owner->memory.buffers[1]) {
       ranges[count++] = (loom_runtime_memory_range_t){
           row->owner->memory.buffers[1], iree_hal_buffer_byte_offset(view),
           iree_hal_buffer_byte_length(view)};
     }
+  }
+  if (row->owner->memory.buffers[6]) {
+    ranges[count++] = loom_serve_text_state_carry_range(row->owner, row->index);
   }
   return count;
 }
@@ -659,7 +710,7 @@ static iree_status_t loom_serve_text_checkpoint_try_resume(
   loom_runtime_memory_range_t* commitments = NULL;
   if (iree_status_is_ok(status)) {
     status =
-        iree_allocator_malloc_array(state->host_allocator, range_count + 4,
+        iree_allocator_malloc_array(state->host_allocator, range_count + 5,
                                     sizeof(*commitments), (void**)&commitments);
   }
   bool admitted = false;
@@ -721,8 +772,8 @@ iree_status_t loom_serve_text_state_row_try_restore(
     if (!resumed) {
       return iree_ok_status();
     }
-  } else if (state->memory.buffers[1]) {
-    loom_runtime_memory_range_t ranges[4];
+  } else if (state->memory.buffers[1] || state->memory.buffers[6]) {
+    loom_runtime_memory_range_t ranges[5];
     const iree_host_size_t count =
         loom_serve_text_row_private_ranges(row, ranges);
     bool admitted = false;
@@ -749,7 +800,7 @@ iree_status_t loom_serve_text_state_row_try_restore(
   loom_runtime_block_pool_retain(&state->cache.pool, row->block_count, blocks);
   const iree_host_size_t checkpoint_index =
       (iree_host_size_t)(checkpoint - state->checkpoints.values);
-  iree_status_t status = loom_serve_text_copy_carry(
+  iree_status_t status = loom_serve_text_state_copy_carry(
       state, state->row_count + checkpoint_index, row_index);
   const iree_hal_transfer_region_t uploads_region = {
       .row_length = row->block_count * sizeof(*blocks),
@@ -904,12 +955,16 @@ static uint32_t loom_serve_text_reserve_recurrent(
 
 iree_status_t loom_serve_text_state_row_prepare_reserve(
     loom_serve_text_state_row_t* row, loom_serve_text_reserve_mode_t mode,
-    loom_serve_text_state_checkpoint_t* checkpoint, iree_host_size_t extent,
+    loom_serve_text_state_checkpoint_t* endpoint, iree_host_size_t extent,
     loom_serve_text_state_reservation_t** out_reservation) {
   *out_reservation = NULL;
   loom_serve_text_state_t* state = row->owner;
   loom_serve_text_state_complete_backing(state);
   const iree_host_size_t index = row->index;
+  // A new pin guards the continuing writer's endpoint destination. Only
+  // an actual restore reads its frontier or replaces the row's state.
+  loom_serve_text_state_checkpoint_t* checkpoint =
+      mode == LOOM_SERVE_TEXT_RESERVE_CHECKPOINT ? endpoint : NULL;
   const iree_host_size_t position = checkpoint ? checkpoint->position
                                     : mode == LOOM_SERVE_TEXT_RESERVE_CONTINUE
                                         ? row->position
@@ -1091,7 +1146,10 @@ iree_status_t loom_serve_text_state_row_prepare_reserve(
     status = loom_serve_text_storage_plan_snapshot(
         &state->storage, index, views, activate_private, IREE_ARRAYSIZE(spans),
         spans, state->host_allocator, &range_count, &ranges);
-    const iree_host_size_t capacity = range_count + (cold ? 2 : 0);
+    const bool back_endpoint =
+        state->memory.buffers[6] && endpoint && (!checkpoint || cold);
+    const iree_host_size_t capacity =
+        range_count + back_endpoint + restore_recurrent_acquired;
     if (iree_status_is_ok(status) && capacity) {
       status = iree_allocator_malloc_array(state->host_allocator, capacity,
                                            sizeof(*reservation->commitments),
@@ -1108,13 +1166,11 @@ iree_status_t loom_serve_text_state_row_prepare_reserve(
                                             range->length};
         }
       }
-      if (cold && state->storage.carry_stride && state->memory.buffers[6]) {
+      if (back_endpoint) {
         reservation->commitments[reservation->commitment_count++] =
-            (loom_runtime_memory_range_t){
-                state->memory.buffers[6],
-                (state->row_count + (checkpoint - state->checkpoints.values)) *
-                    state->storage.carry_stride,
-                state->storage.carry_stride};
+            loom_serve_text_state_carry_range(
+                state,
+                state->row_count + (endpoint - state->checkpoints.values));
       }
       if (restore_recurrent_acquired && state->memory.buffers[1]) {
         iree_hal_buffer_t* view =
@@ -1155,25 +1211,10 @@ iree_status_t loom_serve_text_state_reservation_submit(
           ? preserved
           : 0;
   const uint32_t* blocks = reservation->blocks;
-  loom_runtime_memory_admission_t admission =
-      LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
-  iree_status_t status = iree_ok_status();
-  if (admit) {
-    status = admit(user_data, reservation->commitment_count,
-                   reservation->commitments, state->memory.backing.semaphore,
-                   state->memory.backing.value + 1, &admission,
-                   &state->memory.backing.operation);
-  } else if (state->memory.pool) {
-    status = loom_runtime_memory_pool_commit_async(
-        state->memory.pool, reservation->commitment_count,
-        reservation->commitments, state->memory.backing.semaphore,
-        state->memory.backing.value + 1, &admission,
-        &state->memory.backing.operation);
-  }
-  if (state->memory.pool &&
-      admission == LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE) {
-    ++state->memory.backing.value;
-  }
+  loom_runtime_memory_admission_t admission;
+  iree_status_t status = loom_serve_text_admit_backing(
+      state, reservation->commitment_count, reservation->commitments, admit,
+      user_data, &admission);
   // From here ordinary denial is impossible. Transfer/platform failure is
   // terminal and the installed owners retain every accepted-work resource.
   if (iree_status_is_ok(status) &&
@@ -1259,12 +1300,7 @@ iree_status_t loom_serve_text_state_reservation_submit(
     row->retiring_tail = reservation->tail;
     loom_serve_text_state_backing_row_changed(row);
     reservation->flags |= LOOM_SERVE_TEXT_RESERVATION_INSTALLED;
-    if (state->memory.backing.operation) {
-      status = loom_runtime_execution_barrier(
-          state->execution,
-          (iree_hal_semaphore_list_t){1, &state->memory.backing.semaphore,
-                                      &state->memory.backing.value});
-    }
+    status = loom_serve_text_order_backing(state);
     if (iree_status_is_ok(status) &&
         iree_any_bit_set(reservation->flags,
                          LOOM_SERVE_TEXT_RESERVATION_COLD)) {
@@ -1283,7 +1319,7 @@ iree_status_t loom_serve_text_state_reservation_submit(
     if (iree_status_is_ok(status) && !position) {
       status = loom_serve_text_row_initialize(row);
     } else if (iree_status_is_ok(status) && checkpoint) {
-      status = loom_serve_text_copy_carry(
+      status = loom_serve_text_state_copy_carry(
           state, state->row_count + (checkpoint - state->checkpoints.values),
           index);
     }
@@ -1387,13 +1423,13 @@ void loom_serve_text_state_reservation_free(
 
 iree_status_t loom_serve_text_state_row_submit_reserve(
     loom_serve_text_state_row_t* row, loom_serve_text_reserve_mode_t mode,
-    loom_serve_text_state_checkpoint_t* checkpoint, iree_host_size_t extent,
+    loom_serve_text_state_checkpoint_t* endpoint, iree_host_size_t extent,
     loom_serve_text_state_admit_fn_t admit, void* user_data,
     loom_runtime_memory_admission_t* out_admission) {
   *out_admission = LOOM_RUNTIME_MEMORY_ADMISSION_CAPACITY;
   loom_serve_text_state_reservation_t* reservation = NULL;
   IREE_RETURN_IF_ERROR(loom_serve_text_state_row_prepare_reserve(
-      row, mode, checkpoint, extent, &reservation));
+      row, mode, endpoint, extent, &reservation));
   if (!reservation) {
     return iree_ok_status();
   }
@@ -1493,8 +1529,8 @@ iree_status_t loom_serve_text_state_grow(
     }
     if (state->memory.pool &&
         (private_views[TEXT_RECURRENT - TEXT_CONTROL] || count)) {
-      status = loom_serve_text_commit_direct_growth(state, row, private_views,
-                                                    count, blocks, workspace);
+      status = loom_serve_text_commit_direct_growth(
+          state, row, private_views, false, count, blocks, workspace);
       if (!iree_status_is_ok(status)) {
         break;
       }
