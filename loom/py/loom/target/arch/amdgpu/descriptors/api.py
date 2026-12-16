@@ -1614,7 +1614,9 @@ def _amdgpu_core_descriptor_set_instruction_encoding_name_rows(
         _merge_instruction_encoding_name_demand(
             demands,
             overlay.instruction_name,
-            (overlay.encoding_name,),
+            (overlay.encoding_name, "ENC_VOP3")
+            if overlay.true16_opcode_offset
+            else (overlay.encoding_name,),
         )
     for instruction_name in builder.source_instruction_names:
         _merge_instruction_encoding_name_demand(

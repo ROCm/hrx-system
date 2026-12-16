@@ -595,7 +595,11 @@ def _compile_formats(
 def _descriptor_encoding_field_names(descriptor: Descriptor) -> set[str]:
     field_names = {"OP"}
     field_names.update(amdgpu_encoding_field_name(operand.encoding_field_id) for operand in descriptor.operands if operand.encoding_field_id != 0)
-    field_names.update(amdgpu_register_encoding_adapter_field(operand.encoding_adapter_id) for operand in descriptor.operands if operand.encoding_adapter_id != 0)
+    for operand in descriptor.operands:
+        if operand.encoding_adapter_id:
+            field_name = amdgpu_register_encoding_adapter_field(operand.encoding_adapter_id)
+            if field_name is not None:
+                field_names.add(field_name)
     for immediate in descriptor.immediates:
         if immediate.encoding_field_id != 0:
             field_names.add(amdgpu_encoding_field_name(immediate.encoding_field_id))

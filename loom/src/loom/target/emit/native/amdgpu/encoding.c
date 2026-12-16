@@ -1265,6 +1265,7 @@ static iree_status_t loom_amdgpu_encode_generic_descriptor_packet(
                                           field_value->value);
   }
 
+  uint16_t vop3_opcode_offset = 0;
   for (uint16_t i = 0; i < packet->descriptor->operand_count; ++i) {
     const loom_low_operand_t* operand =
         loom_low_descriptor_operand(descriptor_set, packet->descriptor, i);
@@ -1282,9 +1283,18 @@ static iree_status_t loom_amdgpu_encode_generic_descriptor_packet(
         loom_amdgpu_assignment_field_value(state, assignment, operand);
     loom_amdgpu_push_encoding_field_value(field_values, &field_value_count,
                                           operand->encoding_field_id, value);
-    if (operand->encoding_adapter_id != LOOM_AMDGPU_REGISTER_ENCODING_DIRECT &&
-        assignment->descriptor_reg_class_id != LOOM_AMDGPU_REG_CLASS_ID_VGPR) {
-      const uint16_t adapter = operand->encoding_adapter_id;
+    const uint16_t adapter = operand->encoding_adapter_id;
+    if (adapter == LOOM_AMDGPU_REGISTER_ENCODING_DIRECT) {
+      continue;
+    }
+    if (loom_amdgpu_register_encoding_is_true16(adapter)) {
+      // Check the selector inside the active VGPR window. Bit 7 would
+      // address the high half of a different register in the compact form.
+      if (value & (1u << 7)) {
+        vop3_opcode_offset = adapter;
+      }
+    } else if (assignment->descriptor_reg_class_id !=
+               LOOM_AMDGPU_REG_CLASS_ID_VGPR) {
       const bool accumulator_pair =
           adapter == LOOM_AMDGPU_REGISTER_ENCODING_ACC_CD;
       loom_amdgpu_merge_encoding_field_bits(
@@ -1312,11 +1322,22 @@ static iree_status_t loom_amdgpu_encode_generic_descriptor_packet(
         state, immediate, value, field_values, &field_value_count);
   }
 
+  uint16_t format = descriptor_layout->encoding_format_id;
+  uint16_t opcode = packet->descriptor->encoding_id;
+  if (vop3_opcode_offset) {
+    if (format == LOOM_AMDGPU_ENCODING_FORMAT_VOP2) {
+      // Generated register forms bind VDST, SRC0, and VSRC1 in that order.
+      // Only VSRC1 changes selector space in VOP3.
+      field_values[2].field_id = LOOM_AMDGPU_ENCODING_FIELD_SRC1;
+      field_values[2].value +=
+          state->inputs.encoding_table->vector_source_vgpr0;
+    }
+    format = LOOM_AMDGPU_ENCODING_FORMAT_VOP3;
+    opcode = (uint16_t)(opcode + vop3_opcode_offset);
+  }
   loom_amdgpu_encoding_packet_t encoded_packet;
-  loom_amdgpu_encoding_pack(state->inputs.encoding_table,
-                            descriptor_layout->encoding_format_id,
-                            packet->descriptor->encoding_id, field_values,
-                            field_value_count, &encoded_packet);
+  loom_amdgpu_encoding_pack(state->inputs.encoding_table, format, opcode,
+                            field_values, field_value_count, &encoded_packet);
   if (has_rel32_text_fixup) {
     iree_host_size_t literal_byte_offset = 0;
     if (!iree_host_size_checked_add(state->stream.length, sizeof(uint32_t),

@@ -21,9 +21,11 @@ from loom.target.arch.amdgpu.encoding import (
     AMDGPU_ENCODING_FORMAT_XML_NAMES_BY_ID,
     AMDGPU_MEMORY_REGISTER_ENCODING_ADAPTERS,
     AMDGPU_REGISTER_ENCODING_ADAPTERS,
+    AMDGPU_TRUE16_ADAPTERS,
     amdgpu_encoding_field_id,
     amdgpu_encoding_field_name,
     amdgpu_encoding_format_id,
+    amdgpu_register_encoding_adapter_field,
 )
 from loom.target.arch.amdgpu.isa_xml import (
     AmdgpuIsaEncodingField,
@@ -155,6 +157,16 @@ class AmdgpuDescriptorOverlay:
     asm_surface: DescriptorAsmSurface = DescriptorAsmSurface.AUTHORABLE
     asm_surface_reason: str = ""
 
+    @property
+    def true16_opcode_offset(self) -> int:
+        offset = AMDGPU_TRUE16_ADAPTERS.get(self.encoding_name, 0)
+        if offset and any(
+            row.descriptor_operand.encoding_adapter_id == offset
+            for row in self.operands
+        ):
+            return offset
+        return 0
+
     def __post_init__(self) -> None:
         if self.immediate_fields and len(self.immediate_fields) != len(self.immediates):
             raise AmdgpuDescriptorOverlayError(
@@ -199,6 +211,9 @@ def materialize_amdgpu_descriptor_overlay(
 ) -> Descriptor:
     instruction = _select_instruction(spec, overlay)
     encoding = _select_instruction_encoding(instruction, overlay)
+    opcode_offset = overlay.true16_opcode_offset
+    if opcode_offset:
+        _validate_true16_encoding(instruction, encoding, overlay, opcode_offset)
     immediates = _materialize_immediates(overlay)
     mapped_immediate_fields = _mapped_immediate_fields(overlay, immediates)
     xml_operands, encoding_fields = _validate_operand_overlay(
@@ -252,7 +267,7 @@ def materialize_amdgpu_descriptor_overlay(
         feature_mask_words=overlay.feature_mask_words,
         encoding_format_id=encoding_format_id,
         encoding_byte_count=((native_format.bit_count + 31) // 32) * 4
-        if native_format is not None
+        if native_format is not None and not opcode_offset
         else None,
         encoding_id=encoding.opcode
         if overlay.encoding_id is None
@@ -270,7 +285,7 @@ def _materialize_register_bank_constraints(
     bank_constraints = []
     for index, operand in enumerate(operands):
         adapter = operand.encoding_adapter_id
-        if not adapter:
+        if not adapter or amdgpu_register_encoding_adapter_field(adapter) is None:
             continue
         first_index = first_operands.setdefault(adapter, index)
         if first_index == index:
@@ -641,6 +656,42 @@ def _select_instruction_encoding(
             )
         return first_match
     return matches[0]
+
+
+def _validate_true16_encoding(
+    instruction: AmdgpuIsaInstruction,
+    compact: AmdgpuIsaInstructionEncoding,
+    overlay: AmdgpuDescriptorOverlay,
+    opcode_offset: int,
+) -> None:
+    # The native emitter reuses the compact fields, rebinding VSRC1 to
+    # the unified SRC1 selector in the wide form.
+    if compact.encoding_name == "ENC_VOP2":
+        field_order = tuple(
+            dict.fromkeys(row.xml_field_name for row in overlay.operands)
+        )
+        if (
+            overlay.fixed_encoding_fields
+            or overlay.ignored_operands
+            or field_order != ("VDST", "SRC0", "VSRC1")
+        ):
+            raise AmdgpuDescriptorOverlayError(
+                f"unexpected compact register bindings on '{overlay.descriptor_key}'"
+            )
+    wide = _select_instruction_encoding(
+        instruction, replace(overlay, encoding_name="ENC_VOP3")
+    )
+    wide_operands = tuple(
+        replace(operand, field_name="SRC1", operand_type="OPR_SRC")
+        if operand.field_name == "VSRC1"
+        else operand
+        for operand in compact.operands
+    )
+    if wide.opcode != compact.opcode + opcode_offset or wide.operands != wide_operands:
+        raise AmdgpuDescriptorOverlayError(
+            f"compact half-register instruction '{instruction.name}' has an "
+            "incompatible VOP3 encoding"
+        )
 
 
 def _validate_operand_overlay(

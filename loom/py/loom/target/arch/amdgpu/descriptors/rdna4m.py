@@ -186,12 +186,24 @@ def _rdna4m_retarget_instruction(
     instruction_name: str,
     opcode: int,
 ) -> AmdgpuIsaInstruction:
+    # A VOP2 donor also carries a VOP3 opcode. Relocate both ranges
+    # together. A VOP3-only donor uses the supplied opcode directly.
+    compact_opcode = next(
+        (e.opcode for e in instruction.encodings if e.encoding_name == "ENC_VOP2"),
+        None,
+    )
     return replace(
         instruction,
         name=instruction_name,
         aliases=(),
         encodings=tuple(
-            replace(encoding, opcode=opcode) for encoding in instruction.encodings
+            replace(
+                encoding,
+                opcode=opcode + encoding.opcode - compact_opcode
+                if compact_opcode is not None
+                else opcode,
+            )
+            for encoding in instruction.encodings
         ),
     )
 

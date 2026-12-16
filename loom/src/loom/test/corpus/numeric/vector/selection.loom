@@ -157,6 +157,36 @@ check.scenario @select_f16_payloads {
   check.return
 }
 
+// Distinct, exactly representable lanes exercise both arithmetic paths on a
+// ranked tile and expose accidental reads from neighboring half-words.
+func.def @select_adjusted_f16_tile(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %values = buffer.view %source[%origin] : buffer -> view<96xf16>
+  %results = buffer.view %destination[%origin] : buffer -> view<96xf16>
+  %flat = vector.load %values[0] : view<96xf16> -> vector<96xf16>
+  %tile = vector.bitcast %flat : vector<96xf16> to vector<3x32xf16>
+  %step = vector.splatf 17.0 : vector<3x32xf16>
+  %above = vector.addf %tile, %step : vector<3x32xf16>
+  %below = vector.subf %tile, %step : vector<3x32xf16>
+  %increase = vector.cmpf olt, %tile, %step : vector<3x32xf16> -> vector<3x32xi1>
+  %adjusted = vector.select %increase, %above, %below : vector<3x32xf16>
+  %result = vector.bitcast %adjusted : vector<3x32xf16> to vector<96xf16>
+  vector.store %result, %results[0] : vector<96xf16>, view<96xf16>
+  func.return
+}
+
+check.scenario @select_adjusted_f16_tile_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-32.0) step(1.0) : tensor<96xf16>
+    %output = check.generate.fill value(111.0) : tensor<96xf16>
+    check.compare<@select_adjusted_f16_tile>(%input, %output) : (tensor<96xf16>, tensor<96xf16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<96xf16>
+    }
+  }
+  check.return
+}
+
 func.def @select_bf16_bits(%condition: i1, %a_buffer: buffer, %b_buffer: buffer, %output: buffer) {
   %origin = index.constant 0 : offset
   %a_view = buffer.view %a_buffer[%origin] : buffer -> view<3xbf16>

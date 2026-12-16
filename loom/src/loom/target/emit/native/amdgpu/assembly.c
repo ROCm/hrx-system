@@ -238,9 +238,9 @@ static iree_status_t loom_amdgpu_append_assignment(
   IREE_BUILTIN_UNREACHABLE();
 }
 
-static iree_status_t loom_amdgpu_append_descriptor_assignment(
+static iree_status_t loom_amdgpu_append_descriptor_register(
     const loom_native_assembly_packet_context_t* context,
-    uint16_t descriptor_operand_index) {
+    uint16_t descriptor_operand_index, bool explicit_part) {
   const loom_low_descriptor_t* descriptor = context->packet->descriptor;
   const loom_low_descriptor_set_t* descriptor_set =
       context->schedule->target.descriptor_set;
@@ -260,41 +260,27 @@ static iree_status_t loom_amdgpu_append_descriptor_assignment(
     return loom_amdgpu_append_register_range_units(
         context, "v", assignment->location_base, 2);
   }
-  if (assignment->descriptor_reg_class_id != LOOM_AMDGPU_REG_CLASS_ID_VGPR ||
-      operand->address_map_kind != LOOM_LOW_OPERAND_ADDRESS_MAP_TARGET_STATE) {
-    return loom_amdgpu_append_assignment(context, assignment);
+  const bool is_vgpr =
+      assignment->descriptor_reg_class_id == LOOM_AMDGPU_REG_CLASS_ID_VGPR;
+  if (is_vgpr &&
+      operand->address_map_kind == LOOM_LOW_OPERAND_ADDRESS_MAP_TARGET_STATE) {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_append_register_range_units(
+        context, "v",
+        assignment->location_base % operand->addressable_unit_count,
+        assignment->location_count));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_append_assignment(context, assignment));
   }
-  return loom_amdgpu_append_register_range_units(
-      context, "v", assignment->location_base % operand->addressable_unit_count,
-      assignment->location_count);
-}
-
-static iree_status_t loom_amdgpu_append_descriptor_register_part_assignment(
-    const loom_native_assembly_packet_context_t* context,
-    uint16_t descriptor_operand_index) {
-  const loom_low_descriptor_t* descriptor = context->packet->descriptor;
-  const loom_low_descriptor_set_t* descriptor_set =
-      context->schedule->target.descriptor_set;
-  IREE_ASSERT_LT(descriptor_operand_index, descriptor->operand_count);
-  const loom_low_operand_t* operand = loom_low_descriptor_operand(
-      descriptor_set, descriptor, descriptor_operand_index);
-  const loom_low_allocation_assignment_t* assignment =
-      loom_low_packet_descriptor_operand_assignment(
-          context->allocation, context->packet, descriptor_operand_index);
+  // A True16 vector operand spells its selected half even when the
+  // assembler can use the compact form. Uniform sources keep their SGPR name.
+  if (!explicit_part && !(is_vgpr && loom_amdgpu_register_encoding_is_true16(
+                                         operand->encoding_adapter_id))) {
+    return iree_ok_status();
+  }
   const loom_low_reg_class_alt_t* alternative = loom_low_operand_reg_class_alt(
       descriptor_set, operand, assignment->descriptor_reg_class_id);
-  IREE_ASSERT(alternative != NULL,
-              "allocated AMDGPU operand register-class alternative");
-  IREE_ASSERT_NE(alternative->register_part_id, LOOM_LOW_REGISTER_PART_NONE);
-  IREE_ASSERT_LT(alternative->register_part_id,
-                 descriptor_set->register_part_count);
   const loom_low_register_part_t* register_part =
       &descriptor_set->register_parts[alternative->register_part_id];
-  IREE_ASSERT(register_part->reg_class_id == LOOM_AMDGPU_REG_CLASS_ID_SGPR ||
-              register_part->reg_class_id == LOOM_AMDGPU_REG_CLASS_ID_VGPR);
-
-  IREE_RETURN_IF_ERROR(loom_amdgpu_append_descriptor_assignment(
-      context, descriptor_operand_index));
   switch (register_part->mask) {
     case LOOM_AMDGPU_REGISTER_PART_MASK_LOW16:
       return iree_string_builder_append_cstring(context->builder, ".l");
@@ -304,6 +290,13 @@ static iree_status_t loom_amdgpu_append_descriptor_register_part_assignment(
       IREE_ASSERT_UNREACHABLE("unsupported AMDGPU assembly register part");
       return iree_ok_status();
   }
+}
+
+static iree_status_t loom_amdgpu_append_descriptor_assignment(
+    const loom_native_assembly_packet_context_t* context,
+    uint16_t descriptor_operand_index) {
+  return loom_amdgpu_append_descriptor_register(
+      context, descriptor_operand_index, /*explicit_part=*/false);
 }
 
 static iree_status_t loom_amdgpu_append_move_location(
@@ -882,8 +875,8 @@ static iree_status_t loom_amdgpu_append_native_asm_form_value(
       return loom_amdgpu_append_descriptor_assignment(context, value->index);
     }
     case LOOM_LOW_NATIVE_ASM_VALUE_KIND_REGISTER_PART:
-      return loom_amdgpu_append_descriptor_register_part_assignment(
-          context, value->index);
+      return loom_amdgpu_append_descriptor_register(context, value->index,
+                                                    /*explicit_part=*/true);
     case LOOM_LOW_NATIVE_ASM_VALUE_KIND_IMMEDIATE_I64:
       return loom_amdgpu_append_packet_immediate_i64(context, value->index);
     case LOOM_LOW_NATIVE_ASM_VALUE_KIND_IMMEDIATE_UNSIGNED_HEX:

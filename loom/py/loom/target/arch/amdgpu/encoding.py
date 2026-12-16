@@ -16,12 +16,21 @@ from enum import IntEnum
 
 
 class AmdgpuRegisterEncodingAdapter(IntEnum):
-    """Bank-selector masks retained in low operand encoding adapters."""
+    """Physical register selectors for AMDGPU instruction encodings."""
 
     DIRECT = 0
     ACC0 = 1
     ACC1 = 2
     ACC_CD = 4
+    # Opcode offsets from the compact encoding to its VOP3 form.
+    TRUE16_VOP2 = 0x100
+    TRUE16_VOP1 = 0x180
+
+
+AMDGPU_TRUE16_ADAPTERS = {
+    "ENC_VOP1": AmdgpuRegisterEncodingAdapter.TRUE16_VOP1,
+    "ENC_VOP2": AmdgpuRegisterEncodingAdapter.TRUE16_VOP2,
+}
 
 
 _MATRIX_REGISTER_ENCODING_ADAPTERS = {
@@ -48,8 +57,17 @@ AMDGPU_REGISTER_ENCODING_ADAPTERS = {
 }
 
 
-def amdgpu_register_encoding_adapter_field(adapter: int) -> str:
-    return "ACC_CD" if adapter == AmdgpuRegisterEncodingAdapter.ACC_CD else "ACC"
+def amdgpu_register_encoding_adapter_field(adapter_id: int) -> str | None:
+    """Returns the additional bank-selector field, when one is encoded."""
+    adapter = AmdgpuRegisterEncodingAdapter(adapter_id)
+    if adapter is AmdgpuRegisterEncodingAdapter.ACC_CD:
+        return "ACC_CD"
+    if adapter in (
+        AmdgpuRegisterEncodingAdapter.ACC0,
+        AmdgpuRegisterEncodingAdapter.ACC1,
+    ):
+        return "ACC"
+    return None
 
 
 AMDGPU_ENCODING_FORMAT_NONE = 0

@@ -17,6 +17,7 @@ from functools import cache
 from loom.target.arch.amdgpu.encoding import (
     AMDGPU_GFX125X_VOP3_SCALE_SEL_BIT_COUNT,
     AMDGPU_GFX125X_VOP3_SCALE_SEL_BIT_OFFSET,
+    AMDGPU_TRUE16_ADAPTERS,
 )
 from loom.target.arch.amdgpu.isa_xml import (
     AmdgpuIsaBitRange,
@@ -942,6 +943,46 @@ def _gfx9_4_generic_core_overlay_descriptors(
     )
 
 
+def _with_rdna_compact_half_registers(
+    overlays: tuple[AmdgpuDescriptorOverlay, ...],
+) -> tuple[AmdgpuDescriptorOverlay, ...]:
+    # Compact RDNA VALU encodes the selected half in VGPR bit 7. A
+    # width exception (such as a shift reading only its low bits) does
+    # not make a full-width ISA operand a half-register selector.
+    def project(overlay: AmdgpuDescriptorOverlay) -> AmdgpuDescriptorOverlay:
+        adapter = AMDGPU_TRUE16_ADAPTERS.get(overlay.encoding_name)
+        if adapter is None and overlay.encoding_name != "VOP2_INST_LITERAL":
+            return overlay
+        operands = []
+        for row in overlay.operands:
+            operand = row.descriptor_operand
+            if (
+                row.size_exception_reason is None
+                and operand.address_map_kind is OperandAddressMapKind.DIRECT
+                and any(
+                    alt.register_part == _REG_PART_VGPR_LOW16
+                    for alt in operand.reg_alts
+                )
+            ):
+                if adapter is not None:
+                    operand = replace(operand, encoding_adapter_id=adapter)
+                else:
+                    # V_FMAAK_F16 and V_FMAMK_F16 have no VOP3 encoding.
+                    operand = replace(
+                        operand,
+                        address_map_kind=OperandAddressMapKind.LOW_SUBSET,
+                        addressable_unit_count=_D16_PARTIAL_REGISTER_ADDRESSABLE_UNIT_COUNT,
+                    )
+                row = replace(row, descriptor_operand=operand)
+            operands.append(row)
+        updated = tuple(operands)
+        if updated == overlay.operands:
+            return overlay
+        return replace(overlay, operands=updated)
+
+    return tuple(project(overlay) for overlay in overlays)
+
+
 def _with_rdna_wave64_source_lifetimes(
     overlays: tuple[AmdgpuDescriptorOverlay, ...],
 ) -> tuple[AmdgpuDescriptorOverlay, ...]:
@@ -1094,7 +1135,7 @@ def _gfx11_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
         _v_sqrt_f32_overlay(),
         _v_rsq_f32_overlay(),
         _v_rcp_f32_overlay(),
-        _v_cvt_f32_f16_overlay(encoding_name="ENC_VOP3"),
+        _v_cvt_f32_f16_overlay(),
         _v_cvt_f32_f16_input_high_overlay(),
         _v_cvt_f16_f32_overlay(),
         _v_cvt_pk_rtz_f16_f32_overlay(),
@@ -1514,7 +1555,9 @@ def _gfx11_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
         _s_waitcnt_depctr_overlay(),
         _s_wait_idle_overlay(),
     )
-    return _with_rdna_wave64_source_lifetimes(overlays)
+    return _with_rdna_wave64_source_lifetimes(
+        _with_rdna_compact_half_registers(overlays)
+    )
 
 
 def _gfx11_core_overlay_descriptors(
@@ -1787,7 +1830,7 @@ def _rdna4m_minmax_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
 
 @cache
 def _rdna4m_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
-    minmax_overlays = _rdna4m_minmax_overlays()
+    minmax_overlays = _with_rdna_compact_half_registers(_rdna4m_minmax_overlays())
     minmax_descriptor_keys = {overlay.descriptor_key for overlay in minmax_overlays}
     return (
         *(
@@ -1970,7 +2013,7 @@ def _rdna4_core_overlays(
         _v_sqrt_f32_overlay(),
         _v_rsq_f32_overlay(),
         _v_rcp_f32_overlay(),
-        _v_cvt_f32_f16_overlay(encoding_name="ENC_VOP3"),
+        _v_cvt_f32_f16_overlay(),
         _v_cvt_f32_f16_input_high_overlay(op_sel_field="OPSEL"),
         _v_cvt_f16_f32_overlay(),
         _v_cvt_pk_rtz_f16_f32_overlay(),
@@ -2271,7 +2314,9 @@ def _rdna4_core_overlays(
         _s_wait_alu_overlay(),
         _s_wait_idle_overlay(),
     )
-    return _with_rdna_wave64_source_lifetimes(overlays)
+    return _with_rdna_wave64_source_lifetimes(
+        _with_rdna_compact_half_registers(overlays)
+    )
 
 
 @cache

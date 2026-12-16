@@ -1,0 +1,322 @@
+// Keeping the tuple live puts the result in the last compact destination, v127.l.
+// RUN: emit amdgpu-native-words @compact_destination
+
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @compact_destination(%live: reg<amdgpu.vgpr x127>) -> (reg<amdgpu.vgpr x127>, reg<amdgpu.vgpr>) asm {
+  %first = slice %live[0] : reg<amdgpu.vgpr x127> -> reg<amdgpu.vgpr>
+  %last = slice %live[126] : reg<amdgpu.vgpr x127> -> reg<amdgpu.vgpr>
+  %half = v_add_f16 %first, %last
+  %result = v_cvt_f32_f16 %half
+  return %live, %result
+}
+
+// ----
+0x64FEFD00
+0xBF870001
+0x7EFE177F
+0xBFB00000
+
+// ====
+
+// One more live unit puts the result in v128.l. A compact write would corrupt v0.h.
+// RUN: emit amdgpu-native-words @wide_destination
+
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @wide_destination(%live: reg<amdgpu.vgpr x128>) -> (reg<amdgpu.vgpr x128>, reg<amdgpu.vgpr>) asm {
+  %first = slice %live[0] : reg<amdgpu.vgpr x128> -> reg<amdgpu.vgpr>
+  %last = slice %live[127] : reg<amdgpu.vgpr x128> -> reg<amdgpu.vgpr>
+  %half = v_add_f16 %first, %last
+  %result = v_cvt_f32_f16 %half
+  return %live, %result
+}
+
+// ----
+0xD5320080
+0x0202FF00
+0xBF870001
+0xD58B0080
+0x02010180
+0xBFB00000
+
+// ====
+
+// SRC0 already uses a unified VGPR selector. The destination can be low.
+// RUN: emit amdgpu-native-words @wide_left_source
+
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @wide_left_source(%live: reg<amdgpu.vgpr x129>) -> (reg<amdgpu.vgpr>) asm {
+  %last = slice %live[128] : reg<amdgpu.vgpr x129> -> reg<amdgpu.vgpr>
+  %first = slice %live[0] : reg<amdgpu.vgpr x129> -> reg<amdgpu.vgpr>
+  %half = v_sub_f16 %last, %first
+  %result = v_cvt_f32_f16 %half
+  return %result
+}
+
+// ----
+0xD5330000
+0x02020180
+0xBF870001
+0x7E001700
+0xBFB00000
+
+// ====
+
+// VSRC1 becomes a unified SRC1 selector when the right operand needs all eight bits.
+// RUN: emit amdgpu-native-words @wide_right_source
+
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @wide_right_source(%live: reg<amdgpu.vgpr x129>) -> (reg<amdgpu.vgpr>) asm {
+  %first = slice %live[0] : reg<amdgpu.vgpr x129> -> reg<amdgpu.vgpr>
+  %last = slice %live[128] : reg<amdgpu.vgpr x129> -> reg<amdgpu.vgpr>
+  %half = v_sub_f16 %first, %last
+  %result = v_cvt_f32_f16 %half
+  return %result
+}
+
+// ----
+0xD5330000
+0x02030100
+0xBF870001
+0x7E001700
+0xBFB00000
+
+// ====
+
+// A compact unary read of v255.l would instead select v127.h.
+// RUN: emit amdgpu-native-words @wide_round
+
+amdgpu.target<gfx1201> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @wide_round(%live: reg<amdgpu.vgpr x256>) -> (reg<amdgpu.vgpr>) asm {
+  %last = slice %live[255] : reg<amdgpu.vgpr x256> -> reg<amdgpu.vgpr>
+  %half = v_floor_f16 %last
+  %result = v_cvt_f32_f16 %half
+  return %result
+}
+
+// ----
+0xD5DB0000
+0x020101FF
+0xBF870001
+0x7E001700
+0xBFB00000
+
+// ====
+
+// The accumulator and the result share the same wide VDST field.
+// RUN: emit amdgpu-native-words @wide_accumulator
+
+amdgpu.target<gfx1201> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @wide_accumulator(%live: reg<amdgpu.vgpr x129>) -> (reg<amdgpu.vgpr>) asm {
+  %last = slice %live[128] : reg<amdgpu.vgpr x129> -> reg<amdgpu.vgpr>
+  %first = slice %live[0] : reg<amdgpu.vgpr x129> -> reg<amdgpu.vgpr>
+  %half = v_fmac_f16 %last, %first, %first
+  %result = v_cvt_f32_f16 %half
+  return %result
+}
+
+// ----
+0xD5360080
+0x02020100
+0xBF870001
+0xD58B0000
+0x02010180
+0xBFB00000
+
+// ====
+
+// On CDNA all eight compact register bits address the VGPR.
+// RUN: emit amdgpu-native-words @full_file_compact
+
+amdgpu.target<gfx942> @target
+
+low.func.def schedule(locked) target<amdgpu.cdna3.core>(@target) @full_file_compact(%live: reg<amdgpu.vgpr x129>) -> (reg<amdgpu.vgpr>) asm {
+  %first = slice %live[0] : reg<amdgpu.vgpr x129> -> reg<amdgpu.vgpr>
+  %last = slice %live[128] : reg<amdgpu.vgpr x129> -> reg<amdgpu.vgpr>
+  %half = v_sub_f16 %first, %last
+  %result = v_cvt_f32_f16 %half
+  return %result
+}
+
+// ----
+0x40010100
+0x7E001700
+0xBF810000
+
+// ====
+
+// The mandatory-literal form leaves room in the low window for the result.
+// RUN: emit amdgpu-native-words @literal_destination
+
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @literal_destination(%live: reg<amdgpu.vgpr x128>) -> (reg<amdgpu.vgpr x128>, reg<amdgpu.vgpr>) asm {
+  %first = slice %live[0] : reg<amdgpu.vgpr x128> -> reg<amdgpu.vgpr>
+  %half = v_fmaak_f16 %first, %first, 17442
+  %result = v_cvt_f32_f16 %half
+  return %live, %result
+}
+
+// ----
+0x70000301
+0x00004422
+0xBF870001
+0x7F021700
+0xBFB00000
+
+// ====
+
+// The window for the right source starts at v256. Its first register still fits.
+// RUN: emit amdgpu-native-words @compact_in_next_window
+
+amdgpu.target<gfx1250> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.gfx125x.core>(@target) @compact_in_next_window(%live: reg<amdgpu.vgpr x257>) -> (reg<amdgpu.vgpr>) asm {
+  %first = slice %live[0] : reg<amdgpu.vgpr x257> -> reg<amdgpu.vgpr>
+  %last = slice %live[256] : reg<amdgpu.vgpr x257> -> reg<amdgpu.vgpr>
+  %half = v_add_f16 %first, %last
+  %result = v_cvt_f32_f16 %half
+  return %result
+}
+
+// ----
+0xBF860004
+0x64000100
+0xBF870001
+0x7E001700
+0xBF860400
+0xBFB00000
+
+// ====
+
+// Offset 128 within the same window needs VOP3 and the same source bank.
+// RUN: emit amdgpu-native-words @wide_in_next_window
+
+amdgpu.target<gfx1250> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.gfx125x.core>(@target) @wide_in_next_window(%live: reg<amdgpu.vgpr x385>) -> (reg<amdgpu.vgpr>) asm {
+  %first = slice %live[0] : reg<amdgpu.vgpr x385> -> reg<amdgpu.vgpr>
+  %last = slice %live[384] : reg<amdgpu.vgpr x385> -> reg<amdgpu.vgpr>
+  %half = v_add_f16 %first, %last
+  %result = v_cvt_f32_f16 %half
+  return %result
+}
+
+// ----
+0xBF860004
+0xD5320000
+0x02030100
+0xBF870001
+0x7E001700
+0xBF860400
+0xBFB00000
+
+// ====
+
+// A mandatory-literal operand above the compact window needs a low register copy.
+// RUN: emit amdgpu-native-words @literal_source
+
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @literal_source(%live: reg<amdgpu.vgpr x129>) -> (reg<amdgpu.vgpr>) asm {
+  %first = slice %live[0] : reg<amdgpu.vgpr x129> -> reg<amdgpu.vgpr>
+  %last = slice %live[128] : reg<amdgpu.vgpr x129> -> reg<amdgpu.vgpr>
+  %half = v_fmamk_f16 %first, %last, 17442
+  %result = v_cvt_f32_f16 %half
+  return %result
+}
+
+// ----
+0x7E020380
+0xBF870091
+0x6E000300
+0x00004422
+0x7E001700
+0xBFB00000
+
+// ====
+
+// The half write and the corresponding read both name v128.l.
+// RUN: emit amdgpu-native-words @wide_narrowing
+
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @wide_narrowing(%live: reg<amdgpu.vgpr x128>) -> (reg<amdgpu.vgpr x128>, reg<amdgpu.vgpr>) asm {
+  %last = slice %live[127] : reg<amdgpu.vgpr x128> -> reg<amdgpu.vgpr>
+  %half = v_cvt_f16_f32 %last
+  %result = v_cvt_f32_f16 %half
+  return %live, %result
+}
+
+// ----
+0xD58A0080
+0x0201017F
+0xBF870001
+0xD58B0080
+0x02010180
+0xBFB00000
+
+// ====
+
+// A high full-width source does not force a wide half-register destination.
+// RUN: emit amdgpu-native-words @compact_narrowing
+
+amdgpu.target<gfx1201> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @compact_narrowing(%live: reg<amdgpu.vgpr x129>) -> (reg<amdgpu.vgpr>) asm {
+  %last = slice %live[128] : reg<amdgpu.vgpr x129> -> reg<amdgpu.vgpr>
+  %half = v_cvt_f16_f32 %last
+  %result = v_cvt_f32_f16 %half
+  return %result
+}
+
+// ----
+0x7E001580
+0xBF870001
+0x7E001700
+0xBFB00000
+
+// ====
+
+// Both conversion directions on CDNA address v128 in the compact form.
+// RUN: emit amdgpu-native-words @cdna_high_half
+
+amdgpu.target<gfx942> @target
+
+low.func.def schedule(locked) target<amdgpu.cdna3.core>(@target) @cdna_high_half(%live: reg<amdgpu.vgpr x128>) -> (reg<amdgpu.vgpr x128>, reg<amdgpu.vgpr>) asm {
+  %last = slice %live[127] : reg<amdgpu.vgpr x128> -> reg<amdgpu.vgpr>
+  %half = v_cvt_f16_f32 %last
+  %result = v_cvt_f32_f16 %half
+  return %live, %result
+}
+
+// ----
+0x7F00157F
+0x7F001780
+0xBF810000
+
+// ====
+
+// Vector operands name the selected half. A uniform ALU input is still s0.
+// RUN: emit amdgpu-assembly @mixed_half_selectors
+
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @mixed_half_selectors(%packed: reg<amdgpu.vgpr>, %uniform: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %half = v_floor_f16 %uniform
+  %upper = v_cvt_f32_f16_input_high %packed
+  %lower = v_cvt_f32_f16 %half
+  return %upper, %lower
+}
+
+// ----
+  v_floor_f16 v1.l, s0
+  v_cvt_f32_f16_e64 v0, v0.h
+  s_delay_alu instid0(VALU_DEP_2)
+  v_cvt_f32_f16 v1, v1.l
+  s_endpgm
