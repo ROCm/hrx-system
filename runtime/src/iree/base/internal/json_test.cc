@@ -61,10 +61,10 @@ TEST(JsonConsumeStringTest, WithEscapes) {
 }
 
 TEST(JsonConsumeStringTest, WithAllEscapes) {
-  iree_string_view_t str = IREE_SV("\"\\\"\\\\/\\b\\f\\n\\r\\t\"");
+  iree_string_view_t str = IREE_SV(R"("\"\\\/\b\f\n\r\t")");
   iree_string_view_t value;
   IREE_ASSERT_OK(iree_json_consume_string(&str, &value));
-  EXPECT_SV_EQ(value, IREE_SV("\\\"\\\\/\\b\\f\\n\\r\\t"));
+  EXPECT_SV_EQ(value, IREE_SV(R"(\"\\\/\b\f\n\r\t)"));
 }
 
 TEST(JsonConsumeStringTest, WithUnicodeEscape) {
@@ -118,6 +118,47 @@ TEST(JsonConsumeStringTest, TrailingContent) {
   IREE_ASSERT_OK(iree_json_consume_string(&str, &value));
   EXPECT_SV_EQ(value, IREE_SV("hello"));
   EXPECT_SV_EQ(str, IREE_SV(", more"));
+}
+
+TEST(JsonConsumeStringTest, EscapesAndQuotesAcrossPlainRuns) {
+  // Move each escape and the closing quote across block boundaries. Raw high
+  // bytes belong to the caller's UTF-8 check and cannot terminate a string.
+  for (size_t length = 0; length < 64; ++length) {
+    SCOPED_TRACE(length);
+    const std::string raw =
+        std::string(length, 'a') + R"(\"\\\u0000)" + std::string(32, '\xFF');
+    const std::string text = "\"" + raw + R"(", "another string")";
+    auto cursor = iree_make_string_view(text.data(), text.size());
+    iree_string_view_t value;
+    IREE_ASSERT_OK(iree_json_consume_string(&cursor, &value));
+    EXPECT_EQ(value.data, text.data() + 1);
+    EXPECT_EQ(value.size, raw.size());
+    EXPECT_SV_EQ(cursor, IREE_SV(R"(, "another string")"));
+  }
+}
+
+TEST(JsonConsumeStringTest, InvalidSyntaxAfterPlainRuns) {
+  for (int byte = 0; byte < 0x20; ++byte) {
+    SCOPED_TRACE(byte);
+    const std::string prefix = "\"" + std::string(32 + byte, 'a');
+    const std::string suffix = std::string(32, 'b') + "\"";
+    for (const auto& text : {
+             prefix + static_cast<char>(byte) + suffix,
+             prefix + R"(\u00x1)" + suffix,
+             prefix + "\\\xFF" + suffix,
+             prefix + "\\",
+             prefix + R"(\u001)",
+             prefix,
+         }) {
+      auto cursor = iree_make_string_view(text.data(), text.size());
+      iree_string_view_t value;
+      IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                            iree_json_consume_string(&cursor, &value));
+      EXPECT_EQ(cursor.data, text.data());
+      EXPECT_EQ(cursor.size, text.size());
+      EXPECT_EQ(value.size, 0u);
+    }
+  }
 }
 
 //===----------------------------------------------------------------------===//
@@ -1639,12 +1680,29 @@ TEST(JsonUnescapeStringTest, LengthOnly) {
   EXPECT_EQ(len, 11);
 }
 
-TEST(JsonUnescapeStringTest, InvalidEscape) {
-  char buf[64];
-  iree_host_size_t len;
+TEST(JsonUnescapeStringTest, EscapedNulNeedsOneByte) {
+  char byte = 'x';
+  iree_host_size_t length;
   IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      iree_json_unescape_string(IREE_SV("\\x"), sizeof(buf), buf, &len));
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_json_unescape_string(IREE_SV(R"(\u0000)"), 0, &byte, &length));
+  EXPECT_EQ(length, 1u);
+  EXPECT_EQ(byte, 'x');
+  IREE_ASSERT_OK(
+      iree_json_unescape_string(IREE_SV(R"(\u0000)"), 1, &byte, &length));
+  EXPECT_EQ(length, 1u);
+  EXPECT_EQ(byte, '\0');
+}
+
+TEST(JsonUnescapeStringTest, InvalidEscape) {
+  for (char escape : {'x', '\0', '\xFF'}) {
+    const char input[] = {'\\', escape};
+    iree_host_size_t length;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_json_unescape_string(iree_make_string_view(input, sizeof(input)),
+                                  0, nullptr, &length));
+  }
 }
 
 TEST(JsonUnescapeStringTest, TruncatedUnicode) {
