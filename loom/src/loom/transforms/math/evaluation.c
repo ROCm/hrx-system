@@ -1014,6 +1014,16 @@ iree_status_t loom_math_evaluation_build_ordered_greater_equal(
       lhs, rhs, out_value);
 }
 
+iree_status_t loom_math_evaluation_build_ordered_greater(
+    loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
+    const loom_math_evaluation_value_t* rhs, loom_value_id_t* out_value) {
+  const uint8_t predicate = loom_type_is_vector(evaluation->value_type)
+                                ? LOOM_VECTOR_CMPF_PREDICATE_OGT
+                                : LOOM_SCALAR_CMPF_PREDICATE_OGT;
+  return loom_math_evaluation_build_comparison(evaluation, predicate, lhs, rhs,
+                                               out_value);
+}
+
 iree_status_t loom_math_evaluation_build_ordered_equal(
     loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
     const loom_math_evaluation_value_t* rhs, loom_value_id_t* out_value) {
@@ -1155,6 +1165,30 @@ iree_status_t loom_math_evaluation_build_subtract_encodings(
       evaluation->location, &difference));
   IREE_RETURN_IF_ERROR(
       loom_math_evaluation_bitcast(evaluation, loom_op_results(difference)[0],
+                                   type, evaluation->value_type, &result));
+  *out_value = loom_math_evaluation_value_from_id(result);
+  return iree_ok_status();
+}
+
+iree_status_t loom_math_evaluation_build_minimum_encoding(
+    loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
+    const loom_math_evaluation_value_t* rhs, bool is_signed,
+    loom_math_evaluation_value_t* out_value) {
+  const loom_type_t type = loom_math_evaluation_encoding_type(evaluation);
+  const bool vector = loom_type_is_vector(type);
+  loom_value_id_t left_bits, right_bits, result;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_bitcast(
+      evaluation, lhs->accumulator, evaluation->value_type, type, &left_bits));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_bitcast(
+      evaluation, rhs->accumulator, evaluation->value_type, type, &right_bits));
+  loom_math_evaluation_integer_binary_fn_t build =
+      is_signed ? (vector ? loom_vector_minsi_build : loom_scalar_minsi_build)
+                : (vector ? loom_vector_minui_build : loom_scalar_minui_build);
+  loom_op_t* minimum = NULL;
+  IREE_RETURN_IF_ERROR(build(&evaluation->rewriter->builder, left_bits,
+                             right_bits, type, evaluation->location, &minimum));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_bitcast(evaluation, loom_op_results(minimum)[0],
                                    type, evaluation->value_type, &result));
   *out_value = loom_math_evaluation_value_from_id(result);
   return iree_ok_status();

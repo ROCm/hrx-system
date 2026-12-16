@@ -103,6 +103,29 @@ check.scenario @matrix_epilogue_values {
   check.return
 }
 
+// Each input has a normal SiLU result. Forming exp(-x) in F32 first
+// overflows for part of this tile. Zero absolute tolerance detects that
+// loss even for the smallest result.
+check.scenario @matrix_silu_tail {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %first = check.generate.iota offset(-91.0) step(0.015625) : tensor<16x16xf32>
+    %second = check.generate.fill value(1.0) : tensor<16x16xf32>
+    %activation = check.generate.fill value(0.0) : tensor<16x16xf32>
+    %minimum = check.generate.fill value(0.0) : tensor<16x16xf32>
+    %rounded = check.generate.fill value(0.0) : tensor<16x16xf32>
+    %modulation = check.generate.fill value(0.0) : tensor<16x16xf32>
+    check.compare<@matrix_epilogue, @matrix_epilogue_oracle>(%first, %second, %activation, %minimum, %rounded, %modulation) : (tensor<16x16xf32>, tensor<16x16xf32>, tensor<16x16xf32>, tensor<16x16xf32>, tensor<16x16xf32>, tensor<16x16xf32>) -> () {
+      check.expect.bitwise actual(%first) expected(%first) : tensor<16x16xf32>
+      check.expect.bitwise actual(%second) expected(%second) : tensor<16x16xf32>
+      check.expect.approximate actual(%activation) expected(%activation) atol(0.0) rtol(7.62939453125e-06) nan(different) : tensor<16x16xf32>, tensor<16x16xf32>
+      check.expect.bitwise actual(%minimum) expected(%minimum) : tensor<16x16xf32>
+      check.expect.bitwise actual(%rounded) expected(%rounded) : tensor<16x16xf32>
+      check.expect.approximate actual(%modulation) expected(%modulation) atol(0.0) rtol(4.9999999999999998e-07) nan(different) : tensor<16x16xf32>, tensor<16x16xf32>
+    }
+  }
+  check.return
+}
+
 // Finite half subnormals expose both component mapping and denormal-mode demand.
 kernel.def @matrix_half_minimum() {
   %unit = index.constant 1 : index

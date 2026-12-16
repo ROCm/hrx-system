@@ -671,3 +671,108 @@ check.scenario @ordinary_activation_values {
   }
   check.return
 }
+
+// For the first six inputs tanh rounds back to its input, including -0.
+// The two limits and the transition and saturation points exercise the
+// same scalar and vector operations as the tiny values.
+func.def @tanh_activation_inputs(%input: buffer) {
+  %origin = index.constant 0 : offset
+  %values = buffer.view %input[%origin] : buffer -> view<16xf32>
+  %inputs = vector.constantf [0.0, -0.0, 1e-08, -1e-08, 1.1754943508222875e-38, -1.1754943508222875e-38, inf, -inf, 0.1249999925494194, 0.125, 0.12500001490116119, -0.125, 7.5, -7.5, 3.4028234663852886e+38, nan] : vector<16xf32>
+  vector.store %inputs, %values[0] : vector<16xf32>, view<16xf32>
+  func.return
+}
+
+func.def @tanh_activation_observations(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %values = buffer.view %input[%origin] : buffer -> view<16xf32>
+  %results = buffer.view %output[%origin] : buffer -> view<2x16xf32>
+  %lanes = vector.load %values[0] : view<16xf32> -> vector<16xf32>
+  %vector_result = vector.tanhf<afn> %lanes : vector<16xf32>
+  vector.store %vector_result, %results[0, 0] : vector<16xf32>, view<2x16xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %stride = index.constant 1 : index
+  scf.for %i = [%begin to %end step %stride] {
+    %lane = view.load %values[%i] : view<16xf32> -> f32
+    %scalar_result = scalar.tanhf<afn> %lane : f32
+    view.store %scalar_result, %results[1, %i] : f32, view<2x16xf32>
+  }
+  func.return
+}
+
+func.def @tanh_activation_reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %values = buffer.view %input[%origin] : buffer -> view<16xf32>
+  %results = buffer.view %output[%origin] : buffer -> view<2x16xf32>
+  %lanes = vector.load %values[0] : view<16xf32> -> vector<16xf32>
+  %wide = vector.extf %lanes : vector<16xf32> to vector<16xf64>
+  %tanh = vector.tanhf %wide : vector<16xf64>
+  %rounded = vector.fptrunc %tanh : vector<16xf64> to vector<16xf32>
+  vector.store %rounded, %results[0, 0] : vector<16xf32>, view<2x16xf32>
+  vector.store %rounded, %results[1, 0] : vector<16xf32>, view<2x16xf32>
+  func.return
+}
+
+check.scenario @tanh_activation_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<16xf32>
+    check.generate<@tanh_activation_inputs>(%input) : (tensor<16xf32>) -> ()
+    %output = check.generate.fill value(123.0) : tensor<2x16xf32>
+    %tiny = check.tensor.view %input offset(0) : tensor<16xf32> -> tensor<6xf32>
+    %vector_tiny = check.tensor.view %output offset(0) : tensor<2x16xf32> -> tensor<6xf32>
+    %scalar_tiny = check.tensor.view %output offset(64) : tensor<2x16xf32> -> tensor<6xf32>
+    check.compare<@tanh_activation_observations, @tanh_activation_reference>(%input, %output) : (tensor<16xf32>, tensor<2x16xf32>) -> () {
+      check.expect.bitwise actual(%vector_tiny) expected(%tiny) : tensor<6xf32>
+      check.expect.bitwise actual(%scalar_tiny) expected(%tiny) : tensor<6xf32>
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(1.9073486328125e-06) nan(same) : tensor<2x16xf32>, tensor<2x16xf32>
+    }
+  }
+  check.return
+}
+
+// Tiny inputs still round to themselves in all four narrow encodings.
+// The BF16 minimum subnormal remains subnormal even after widening to F32.
+func.def @tanh_narrow_inputs(%input: buffer) {
+  %origin = index.constant 0 : offset
+  %values = buffer.view %input[%origin] : buffer -> view<8xf32>
+  %inputs = vector.constantf [-0.0, 9.1835496157991212e-41, -9.1835496157991212e-41, 5.9604644775390625e-08, -1.52587890625e-05, 0.001953125, -0.015625, 16.0] : vector<8xf32>
+  vector.store %inputs, %values[0] : vector<8xf32>, view<8xf32>
+  func.return
+}
+
+func.def @tanh_narrow_observations(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %values = buffer.view %input[%origin] : buffer -> view<8xf32>
+  %results = buffer.view %output[%origin] : buffer -> view<4x8xf32>
+  %lanes = vector.load %values[0] : view<8xf32> -> vector<8xf32>
+  %e4m3 = vector.fptrunc %lanes : vector<8xf32> to vector<8xf8E4M3>
+  %e4m3_tanh = vector.tanhf<afn> %e4m3 : vector<8xf8E4M3>
+  %e4m3_wide = vector.extf %e4m3_tanh : vector<8xf8E4M3> to vector<8xf32>
+  vector.store %e4m3_wide, %results[0, 0] : vector<8xf32>, view<4x8xf32>
+  %e5m2 = vector.fptrunc %lanes : vector<8xf32> to vector<8xf8E5M2>
+  %e5m2_tanh = vector.tanhf<afn> %e5m2 : vector<8xf8E5M2>
+  %e5m2_wide = vector.extf %e5m2_tanh : vector<8xf8E5M2> to vector<8xf32>
+  vector.store %e5m2_wide, %results[1, 0] : vector<8xf32>, view<4x8xf32>
+  %half = vector.fptrunc %lanes : vector<8xf32> to vector<8xf16>
+  %half_tanh = vector.tanhf<afn> %half : vector<8xf16>
+  %half_wide = vector.extf %half_tanh : vector<8xf16> to vector<8xf32>
+  vector.store %half_wide, %results[2, 0] : vector<8xf32>, view<4x8xf32>
+  %bfloat = vector.fptrunc %lanes : vector<8xf32> to vector<8xbf16>
+  %bfloat_tanh = vector.tanhf<afn> %bfloat : vector<8xbf16>
+  %bfloat_wide = vector.extf %bfloat_tanh : vector<8xbf16> to vector<8xf32>
+  vector.store %bfloat_wide, %results[3, 0] : vector<8xf32>, view<4x8xf32>
+  func.return
+}
+
+check.scenario @tanh_narrow_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<8xf32>
+    check.generate<@tanh_narrow_inputs>(%input) : (tensor<8xf32>) -> ()
+    %output = check.generate.fill value(123.0) : tensor<4x8xf32>
+    check.compare<@tanh_narrow_observations>(%input, %output) : (tensor<8xf32>, tensor<4x8xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4x8xf32>
+    }
+  }
+  check.return
+}

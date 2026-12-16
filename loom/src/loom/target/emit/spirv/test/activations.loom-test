@@ -1,0 +1,26 @@
+// RUN: with-checks emit spirv-dis input=source-low target=spirv:vulkan1.3+bda @vector_activation_family validate
+// REQUIRES: spirv-dis, spirv-val
+
+// Ordinary weighted tails must remain portable on devices without FP64
+// or correctly rounded FMA. The numerical corpus checks the results.
+func.def @vector_activation_family(%input: f32) -> (f32, f32, f32, f32, f32, f32) {
+  %values = vector.splat %input : vector<4xf32>
+  %logistic_values = vector.logisticf %values : vector<4xf32>
+  %silu_values = vector.siluf %values : vector<4xf32>
+  %softplus_values = vector.softplusf %values : vector<4xf32>
+  %gelu_tanh_values = vector.geluf<tanh> %values : vector<4xf32>
+  %gelu_logistic_values = vector.geluf<logistic> %values {scale = 1.702} : vector<4xf32>
+  %tanh_values = vector.tanhf<afn> %values : vector<4xf32>
+  %logistic = vector.extract %logistic_values[3] : vector<4xf32> -> f32
+  %silu = vector.extract %silu_values[3] : vector<4xf32> -> f32
+  %softplus = vector.extract %softplus_values[3] : vector<4xf32> -> f32
+  %gelu_tanh = vector.extract %gelu_tanh_values[3] : vector<4xf32> -> f32
+  %gelu_logistic = vector.extract %gelu_logistic_values[3] : vector<4xf32> -> f32
+  %tanh = vector.extract %tanh_values[3] : vector<4xf32> -> f32
+  func.return %logistic, %silu, %softplus, %gelu_tanh, %gelu_logistic, %tanh : f32, f32, f32, f32, f32, f32
+}
+
+// ----
+CHECK: OpEntryPoint GLCompute %vector_activation_family *
+CHECK-NOT: *OpCapability Float64*
+CHECK-NOT: *OpCapability FMAKHR*

@@ -95,9 +95,9 @@ static const uint64_t kX86MathTargetFeatureMasks[] = {
   _(RECIPE_SILU_LOGISTIC_F32, recipe_silu_logistic_f32,                      \
     "math.recipe.silu_logistic_f32")                                         \
   _(RECIPE_SIN_TURNS_F32, recipe_sin_turns_f32, "math.recipe.sin_turns_f32") \
-  _(RECIPE_TANH_LOGISTIC_F32, recipe_tanh_logistic_f32,                      \
-    "math.recipe.tanh_logistic_f32")                                         \
-  _(TANH_EXACT_F32, tanh_exact_f32, "math.tanh.exact_f32")                   \
+  _(RECIPE_TANH_RATIONAL_F32, recipe_tanh_rational_f32,                      \
+    "math.recipe.tanh_rational_f32")                                         \
+  _(ACTIVATION_AFN, activation_afn, "math.activation.afn")                   \
   _(INVERSE_HYPERBOLIC_AFN, inverse_hyperbolic_afn,                          \
     "math.inverse_hyperbolic.afn")                                           \
   _(INVERSE_HYPERBOLIC_F32_EVALUATION, inverse_hyperbolic_f32_evaluation,    \
@@ -139,6 +139,24 @@ static const loom_string_ref_t
 
 #undef LOOM_X86_MATH_CONSTRAINTS
 
+enum loom_x86_math_evaluation_e {
+  LOOM_X86_MATH_EVALUATION_WIDENED_F64 = 1,
+  LOOM_X86_MATH_EVALUATION_WIDENED_F32,
+};
+
+static const loom_target_math_evaluation_t kX86MathEvaluations[] = {
+    [LOOM_X86_MATH_EVALUATION_WIDENED_F64 - 1] =
+        {
+            .kind = LOOM_TARGET_MATH_EVALUATION_WIDENED,
+            .accumulator_element_type = LOOM_SCALAR_TYPE_F64,
+        },
+    [LOOM_X86_MATH_EVALUATION_WIDENED_F32 - 1] =
+        {
+            .kind = LOOM_TARGET_MATH_EVALUATION_WIDENED,
+            .accumulator_element_type = LOOM_SCALAR_TYPE_F32,
+        },
+};
+
 #define LOOM_X86_MATH_DIRECT_RULE(element_types_, required_fastmath_flags_,   \
                                   recipe_, native_required_fastmath_flags_,   \
                                   constraint_, permission_constraint_)        \
@@ -154,6 +172,17 @@ static const loom_string_ref_t
       LOOM_TARGET_MATH_RECIPE_##recipe_, LOOM_TARGET_MATH_FASTMATH_FLAG_NONE, \
       LOOM_X86_MATH_CONSTRAINT_##recipe_constraint_,                          \
       LOOM_X86_MATH_CONSTRAINT_##exact_constraint_)
+
+#define LOOM_X86_MATH_ACTIVATION_RULE(op_, recipe_)                          \
+  [LOOM_TARGET_MATH_OP_##op_] = LOOM_TARGET_MATH_POLICY_DIRECT_RULE(         \
+      LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16,            \
+      LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,                                  \
+      LOOM_TARGET_MATH_FASTMATH_FLAG_AFN, LOOM_TARGET_MATH_RECIPE_##recipe_, \
+      LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,                                   \
+      LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,                                   \
+      LOOM_X86_MATH_EVALUATION_WIDENED_F32,                                  \
+      LOOM_X86_MATH_CONSTRAINT_RECIPE_##recipe_,                             \
+      LOOM_X86_MATH_CONSTRAINT_ACTIVATION_AFN)
 
 #define LOOM_X86_MATH_REJECT_F32_RULE(op_, constraint_)              \
   [LOOM_TARGET_MATH_OP_##op_] = LOOM_X86_MATH_DIRECT_RULE(           \
@@ -198,21 +227,15 @@ static const loom_target_math_policy_direct_rule_t
         LOOM_X86_MATH_APPROXIMATE_RULE(LOGISTICF, LOGISTIC_EXP2_F32,
                                        RECIPE_LOGISTIC_EXP2_F32,
                                        ACTIVATION_EXACT_F32),
-        LOOM_X86_MATH_APPROXIMATE_RULE(SILUF, SILU_LOGISTIC_F32,
-                                       RECIPE_SILU_LOGISTIC_F32,
-                                       ACTIVATION_EXACT_F32),
+        LOOM_X86_MATH_ACTIVATION_RULE(SILUF, SILU_LOGISTIC_F32),
         LOOM_X86_MATH_APPROXIMATE_RULE(EXPF, EXP_EXP2_F32, RECIPE_EXP_EXP2_F32,
                                        NONE),
         LOOM_X86_MATH_APPROXIMATE_RULE(ERFF, ERF_RATIONAL_F32,
                                        RECIPE_ERF_RATIONAL_F32, ERF_EXACT_F32),
         LOOM_X86_MATH_APPROXIMATE_RULE(
             GELUF_ERF, GELU_ERF_F32, RECIPE_GELU_ERF_F32, ACTIVATION_EXACT_F32),
-        LOOM_X86_MATH_APPROXIMATE_RULE(GELUF_TANH, GELU_TANH_F32,
-                                       RECIPE_GELU_TANH_F32,
-                                       ACTIVATION_EXACT_F32),
-        LOOM_X86_MATH_APPROXIMATE_RULE(GELUF_LOGISTIC, GELU_LOGISTIC_F32,
-                                       RECIPE_GELU_LOGISTIC_F32,
-                                       ACTIVATION_EXACT_F32),
+        LOOM_X86_MATH_ACTIVATION_RULE(GELUF_TANH, GELU_TANH_F32),
+        LOOM_X86_MATH_ACTIVATION_RULE(GELUF_LOGISTIC, GELU_LOGISTIC_F32),
         LOOM_X86_MATH_APPROXIMATE_RULE(SINF, SIN_TURNS_F32,
                                        RECIPE_SIN_TURNS_F32, NONE),
         LOOM_X86_MATH_APPROXIMATE_RULE(SINPIF, SIN_TURNS_F32,
@@ -225,8 +248,7 @@ static const loom_target_math_policy_direct_rule_t
                                        RECIPE_APPROXIMATE_SIN_TURNS_F32, NONE),
         LOOM_X86_MATH_APPROXIMATE_RULE(COSTURNSF, APPROXIMATE_COS_TURNS_F32,
                                        RECIPE_APPROXIMATE_COS_TURNS_F32, NONE),
-        LOOM_X86_MATH_APPROXIMATE_RULE(
-            TANHF, TANH_LOGISTIC_F32, RECIPE_TANH_LOGISTIC_F32, TANH_EXACT_F32),
+        LOOM_X86_MATH_ACTIVATION_RULE(TANHF, TANH_RATIONAL_F32),
         LOOM_X86_MATH_APPROXIMATE_RULE(EXP2F, APPROXIMATE_EXP2_F32,
                                        RECIPE_APPROXIMATE_EXP2_F32, NONE),
         LOOM_X86_MATH_REJECT_F32_RULE(SOFTPLUSF, OP_SUPPORTED),
@@ -267,6 +289,7 @@ static const loom_target_math_policy_direct_rule_t
 };
 
 #undef LOOM_X86_MATH_REJECT_F32_RULE
+#undef LOOM_X86_MATH_ACTIVATION_RULE
 #undef LOOM_X86_MATH_APPROXIMATE_RULE
 #undef LOOM_X86_MATH_DIRECT_RULE
 
@@ -282,24 +305,6 @@ static const loom_target_math_policy_direct_rule_t
       .required_fastmath_flags = (required_fastmath_flags_),          \
       .feature_class = (feature_class_),                              \
   }
-
-enum loom_x86_math_evaluation_e {
-  LOOM_X86_MATH_EVALUATION_WIDENED_F64 = 1,
-  LOOM_X86_MATH_EVALUATION_WIDENED_F32,
-};
-
-static const loom_target_math_evaluation_t kX86MathEvaluations[] = {
-    [LOOM_X86_MATH_EVALUATION_WIDENED_F64 - 1] =
-        {
-            .kind = LOOM_TARGET_MATH_EVALUATION_WIDENED,
-            .accumulator_element_type = LOOM_SCALAR_TYPE_F64,
-        },
-    [LOOM_X86_MATH_EVALUATION_WIDENED_F32 - 1] =
-        {
-            .kind = LOOM_TARGET_MATH_EVALUATION_WIDENED,
-            .accumulator_element_type = LOOM_SCALAR_TYPE_F32,
-        },
-};
 
 enum loom_x86_math_rule_e {
   LOOM_X86_MATH_RULE_F16_REMAINDER = 0,

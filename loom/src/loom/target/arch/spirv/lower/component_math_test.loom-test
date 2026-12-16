@@ -22,29 +22,44 @@ kernel.def @matrix_silu() {
 low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffer) -> ()}) workgroup_count(1, 1, 1) @matrix_silu() asm {
   %source = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %destination = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
-  %34 = OpConstant.offset64 16
-  %35 = OpUConvert.offset64.u32 %34
-  %36 = OpConstant.offset64 0
-  %37 = OpPtrAccessChain.storage_buffer.f32.byte_offset %source, %36
-  %matrix = OpCooperativeMatrixLoadKHR.accumulator.f32.16x16.subgroup.storage_buffer %37, %35, 0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
+  %65 = OpConstant.offset64 16
+  %66 = OpUConvert.offset64.u32 %65
+  %67 = OpConstant.offset64 0
+  %68 = OpPtrAccessChain.storage_buffer.f32.byte_offset %source, %67
+  %matrix = OpCooperativeMatrixLoadKHR.accumulator.f32.16x16.subgroup.storage_buffer %68, %66, 0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
   %result = OpFunctionCall.cooperative.f32.16x16.accumulator.1 %matrix, @__loom_component_0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
-  %40 = OpConstant.offset64 16
-  %41 = OpUConvert.offset64.u32 %40
-  %42 = OpConstant.offset64 0
-  %43 = OpPtrAccessChain.storage_buffer.f32.byte_offset %destination, %42
-  OpCooperativeMatrixStoreKHR.accumulator.f32.16x16.subgroup.storage_buffer %43, %result, %41, 0
+  %71 = OpConstant.offset64 16
+  %72 = OpUConvert.offset64.u32 %71
+  %73 = OpConstant.offset64 0
+  %74 = OpPtrAccessChain.storage_buffer.f32.byte_offset %destination, %73
+  OpCooperativeMatrixStoreKHR.accumulator.f32.16x16.subgroup.storage_buffer %74, %result, %72, 0
   return
 }
 
-low.func.def pure inline target<spirv.logical.core> @__loom_component_0(%23: reg<spirv.id : f32>) -> (reg<spirv.id : f32>) asm {
-  %25 = OpConstant.f32 3216550459
-  %26 = OpConstant.f32 1065353216
-  %27 = OpFMul.f32 %23, %25
-  %28 = OpExtInst.GLSL.std.450.Exp2.f32 %27
-  %29 = OpFAdd.f32 %26, %28
-  %30 = OpFDiv.f32 %26, %29
-  %31 = OpFMul.f32 %23, %30
-  return %31
+low.func.def pure inline target<spirv.logical.core> @__loom_component_0(%37: reg<spirv.id : f32>) -> (reg<spirv.id : f32>) asm {
+  %39 = OpConstant.f32 3216550459
+  %40 = OpConstant.f32 3238002688
+  %41 = OpConstant.f32 998244352
+  %42 = OpFMul.f32 %37, %39 {fastmath = 32}
+  %43 = OpFAdd.f32 %42, %40 {fastmath = 32}
+  %44 = OpExtInst.GLSL.std.450.Exp2.f32 %43
+  %45 = OpFAdd.f32 %44, %41
+  %46 = OpConstant.f32 4286578687
+  %47 = OpBitcast.f32.i32 %37
+  %48 = OpBitcast.f32.i32 %46
+  %49 = OpBitcast.i32.u32 %47
+  %50 = OpBitcast.i32.u32 %48
+  %51 = OpULessThan.u32 %49, %50
+  %52 = OpSelect %51, %47, %48
+  %53 = OpBitcast.i32.f32 %52
+  %54 = OpFDiv.f32 %53, %45
+  %55 = OpFMul.f32 %54, %41
+  %56 = OpBitcast.f32.i32 %55
+  %58 = OpBitcast.i32.u32 %56
+  %60 = OpULessThan.u32 %58, %49
+  %61 = OpSelect %60, %56, %47
+  %62 = OpBitcast.i32.f32 %61
+  return %62
 }
 
 // ====

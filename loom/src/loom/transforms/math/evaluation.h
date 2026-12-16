@@ -246,6 +246,11 @@ iree_status_t loom_math_evaluation_build_ordered_greater_equal(
     loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
     const loom_math_evaluation_value_t* rhs, loom_value_id_t* out_value);
 
+// Compares two values with ordered-greater semantics.
+iree_status_t loom_math_evaluation_build_ordered_greater(
+    loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
+    const loom_math_evaluation_value_t* rhs, loom_value_id_t* out_value);
+
 // Compares two values with ordered-equal semantics.
 iree_status_t loom_math_evaluation_build_ordered_equal(
     loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
@@ -271,6 +276,13 @@ iree_status_t loom_math_evaluation_build_normal_power_of_two(
 iree_status_t loom_math_evaluation_build_subtract_encodings(
     loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
     const loom_math_evaluation_value_t* rhs,
+    loom_math_evaluation_value_t* out_value);
+
+// Returns the smaller IEEE encoding in signed or unsigned integer order.
+// This preserves sign bits and subnormals without floating-point comparison.
+iree_status_t loom_math_evaluation_build_minimum_encoding(
+    loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
+    const loom_math_evaluation_value_t* rhs, bool is_signed,
     loom_math_evaluation_value_t* out_value);
 
 // Applies an integer mask to each binary32 or binary64 encoding.

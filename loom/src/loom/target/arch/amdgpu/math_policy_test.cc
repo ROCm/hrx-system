@@ -197,7 +197,7 @@ TEST(MathPolicyTest, IntegralRounding) {
   }
 }
 
-TEST(MathPolicyTest, ExponentialFamily) {
+TEST(MathPolicyTest, ExponentialAndActivationFamilies) {
   loom_target_math_policy_registry_t registry = {};
   loom_amdgpu_math_policy_registry_initialize(&registry);
   ASSERT_GT(registry.entry_count, 0);
@@ -206,9 +206,23 @@ TEST(MathPolicyTest, ExponentialFamily) {
   for (iree_host_size_t i = 0; i < registry.entry_count; ++i) {
     const auto& entry = registry.entries[i];
     SCOPED_TRACE(entry.contract_set_stable_id);
-    for (auto operation : {LOOM_TARGET_MATH_OP_EXPF, LOOM_TARGET_MATH_OP_EXP2F,
-                           LOOM_TARGET_MATH_OP_EXPM1F}) {
+    for (auto operation :
+         {LOOM_TARGET_MATH_OP_EXPF, LOOM_TARGET_MATH_OP_EXP2F,
+          LOOM_TARGET_MATH_OP_EXPM1F, LOOM_TARGET_MATH_OP_SILUF,
+          LOOM_TARGET_MATH_OP_GELUF_TANH, LOOM_TARGET_MATH_OP_GELUF_LOGISTIC,
+          LOOM_TARGET_MATH_OP_TANHF}) {
       SCOPED_TRACE(operation);
+      const auto activation_recipe =
+          operation == LOOM_TARGET_MATH_OP_SILUF
+              ? LOOM_TARGET_MATH_RECIPE_SILU_LOGISTIC_F32
+          : operation == LOOM_TARGET_MATH_OP_GELUF_TANH
+              ? LOOM_TARGET_MATH_RECIPE_GELU_TANH_F32
+          : operation == LOOM_TARGET_MATH_OP_GELUF_LOGISTIC
+              ? LOOM_TARGET_MATH_RECIPE_GELU_LOGISTIC_F32
+          : operation == LOOM_TARGET_MATH_OP_TANHF
+              ? LOOM_TARGET_MATH_RECIPE_TANH_LOGISTIC_F32
+              : LOOM_TARGET_MATH_RECIPE_UNKNOWN;
+
       for (auto element : {LOOM_SCALAR_TYPE_F8E4M3, LOOM_SCALAR_TYPE_F8E5M2,
                            LOOM_SCALAR_TYPE_F16, LOOM_SCALAR_TYPE_BF16,
                            LOOM_SCALAR_TYPE_F32, LOOM_SCALAR_TYPE_F64}) {
@@ -234,6 +248,27 @@ TEST(MathPolicyTest, ExponentialFamily) {
             };
             loom_target_math_policy_decision_t decision = {};
             loom_target_math_policy_query(entry.policy, &query, &decision);
+            if (activation_recipe != LOOM_TARGET_MATH_RECIPE_UNKNOWN) {
+              if (element == LOOM_SCALAR_TYPE_F64 ||
+                  (operation == LOOM_TARGET_MATH_OP_TANHF &&
+                   !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN))) {
+                EXPECT_EQ(decision.action,
+                          LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
+              } else {
+                EXPECT_EQ(decision.action,
+                          LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
+                EXPECT_EQ(decision.recipe, activation_recipe);
+                EXPECT_EQ(decision.evaluation.kind,
+                          LOOM_TARGET_MATH_EVALUATION_WIDENED);
+                EXPECT_EQ(decision.evaluation.accumulator_element_type,
+                          LOOM_SCALAR_TYPE_F32);
+                EXPECT_EQ(decision.recipe_fastmath_flags,
+                          LOOM_TARGET_MATH_FASTMATH_FLAG_AFN |
+                              LOOM_TARGET_MATH_FASTMATH_FLAG_ARCP);
+              }
+              continue;
+            }
+
             if (element == LOOM_SCALAR_TYPE_F32 &&
                 operation == LOOM_TARGET_MATH_OP_EXP2F) {
               if (flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN) {
