@@ -72,11 +72,9 @@ def _bitcast(
 def _byte_pair_load(
     scalar: StorageBufferScalar, packed: ValueRef, *, bfloat_carrier: bool
 ) -> tuple[EmitDescriptorOp, ...]:
-    # StorageBuffer8BitAccess permits width conversion on the vector, but
-    # component extraction and bit operations must use ordinary registers.
+    # The storage-only packet widens each byte into an unsigned word lane.
     recipe = IntegerRecipe(32, 1)
-    wide = recipe.emit("u_convert.storage_buffer.v2u8.v2u32", {"input": packed})
-    pair = recipe.emit("bitcast.v2u32.v2i32", {"input": wide})
+    pair = recipe.emit("bitcast.v2u32.v2i32", {"input": packed})
     low, high = (
         recipe.emit(
             "composite_extract.v2i32.i32",
@@ -114,7 +112,7 @@ def _byte_pair_store(
     pair = recipe.emit(
         "composite_construct.v2i32", {"component0": bits, "component1": upper}
     )
-    recipe.emit("u_convert.storage_buffer.v2i32.v2u8", {"input": pair}, result=packed)
+    recipe.emit("bitcast.v2i32.v2u32", {"input": pair}, result=packed)
     return tuple(recipe.emits)
 
 

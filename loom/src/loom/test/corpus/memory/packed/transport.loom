@@ -485,7 +485,8 @@ func.def @combine_packed_fields(%storage: buffer) {
   vector.store %replacement, %bytes[2] : vector<2xi8>, view<16xi8>
   %right = vector.bitcast %pair : vector<2xi16> to vector<4xi8>
   %combined = vector.xori %left, %right : vector<4xi8>
-  vector.store %combined, %bytes[4] : vector<4xi8>, view<16xi8>
+  // Both four-byte fields straddle a word. Preserve bytes 4 and 5 on store.
+  vector.store %combined, %bytes[6] : vector<4xi8>, view<16xi8>
   // The leading halfword overwrites the source of the trailing byte.
   %tail = vector.load %bytes[10] : view<16xi8> -> vector<3xi8>
   vector.store %tail, %bytes[12] : vector<3xi8>, view<16xi8>
@@ -504,7 +505,6 @@ func.def @combine_packed_words(%storage: buffer) {
   %field_origin = index.constant 2 : offset
   %bytes = buffer.view %storage[%origin] : buffer -> view<16xi8>
   %fields = buffer.view %storage[%field_origin] : buffer -> view<2xi32, align(2)>
-  %words = buffer.view %storage[%origin] : buffer -> view<4xi32>
   %left = view.load %fields[0] : view<2xi32, align(2)> -> i32
   %right = view.load %fields[1] : view<2xi32, align(2)> -> i32
   %combined = scalar.xori %left, %right : i32
@@ -512,7 +512,7 @@ func.def @combine_packed_words(%storage: buffer) {
   %second = view.load %bytes[2] : view<16xi8> -> i8
   view.store %first, %bytes[2] : i8, view<16xi8>
   view.store %second, %bytes[3] : i8, view<16xi8>
-  view.store %combined, %words[1] : i32, view<4xi32>
+  view.store %combined, %fields[1] : i32, view<2xi32, align(2)>
   %last = view.load %bytes[12] : view<16xi8> -> i8
   view.store %last, %bytes[14] : i8, view<16xi8>
   %halves = buffer.view %storage[%origin] : buffer -> view<8xi16>

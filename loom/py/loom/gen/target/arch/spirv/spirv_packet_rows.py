@@ -636,7 +636,7 @@ def _float_atomic_rows() -> list[_PacketRow]:
 
 def _storage_value_type(scalar: StorageBufferType) -> str:
     if isinstance(scalar, StorageBufferVector):
-        return f"{{.value_class = LOOM_SPIRV_VALUE_CLASS_VECTOR, .scalar_type = {scalar.scalar_enum}, .vector = {{.lane_count = {scalar.lane_count}}}}}"
+        return f"{{.value_class = LOOM_SPIRV_VALUE_CLASS_VECTOR, .scalar_type = {scalar.register_component.scalar_enum}, .vector = {{.lane_count = {scalar.lane_count}}}}}"
     return _scalar_value(scalar)
 
 
@@ -680,13 +680,13 @@ def _storage_buffer_rows() -> list[_PacketRow]:
     return [row for scalar in STORAGE_BUFFER_TRANSFERS for row in _storage_buffer_rows_for_type(scalar)]
 
 
-def _storage_payload_conversion_row(source: StorageBufferType, target: StorageBufferType) -> _PacketRow:
+def _storage_payload_conversion_row(source: StorageBufferScalar, target: StorageBufferScalar) -> _PacketRow:
     return _PacketRow(
         f"spirv.op_u_convert.storage_buffer.{source.suffix}.{target.suffix}",
         opcode="LOOM_SPIRV_OP_U_CONVERT",
         form="LOOM_SPIRV_PACKET_FORM_UNARY_TYPED",
-        result_type=_storage_value_type(target),
-        operand_types=(_storage_value_type(source),),
+        result_type=_scalar_value(target),
+        operand_types=(_scalar_value(source),),
     )
 
 

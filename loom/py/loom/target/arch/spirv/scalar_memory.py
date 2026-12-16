@@ -183,7 +183,7 @@ class StorageBufferVector:
 
     # Scalar component type, including its storage and arithmetic capabilities.
     component: StorageBufferScalar
-    # Number of components in one native SPIR-V vector transfer.
+    # Number of components captured by the transfer.
     lane_count: int
 
     @property
@@ -193,6 +193,13 @@ class StorageBufferVector:
     @property
     def scalar_enum(self) -> str:
         return self.component.scalar_enum
+
+    @property
+    def register_component(self) -> StorageBufferScalar:
+        # Storage-only integers must widen before composite construction.
+        if self.component in (STORAGE_BUFFER_BYTE, STORAGE_BUFFER_HALFWORD):
+            return _SCALARS_BY_SUFFIX["u32"]
+        return self.component
 
     @property
     def minimum_alignment(self) -> int:
@@ -232,8 +239,7 @@ def storage_buffer_scalar_by_suffix(suffix: str) -> StorageBufferScalar | None:
     return _SCALARS_BY_SUFFIX.get(suffix)
 
 
-# This packet is an exact halfword transfer even at an odd byte address. Its
-# components leave storage through a width conversion before any lane operation.
+# A storage-only byte pair has two unsigned word register lanes.
 STORAGE_BUFFER_BYTE_PAIR = StorageBufferVector(STORAGE_BUFFER_BYTE, 2)
 STORAGE_BUFFER_TRANSFERS = (
     *STORAGE_BUFFER_SCALARS,
@@ -245,21 +251,13 @@ StorageBufferType = StorageBufferScalar | StorageBufferVector
 
 
 def storage_payload_conversions() -> tuple[
-    tuple[StorageBufferType, StorageBufferType], ...
+    tuple[StorageBufferScalar, StorageBufferScalar], ...
 ]:
-    """Width-only bridges between storage types and their 32-bit register lanes."""
+    """Width-only bridges for scalar storage values."""
     signed_word = _SCALARS_BY_SUFFIX["i32"]
     unsigned_word = _SCALARS_BY_SUFFIX["u32"]
     return tuple(
         pair
-        for narrow, signed, unsigned in (
-            (STORAGE_BUFFER_BYTE, signed_word, unsigned_word),
-            (STORAGE_BUFFER_HALFWORD, signed_word, unsigned_word),
-            (
-                STORAGE_BUFFER_BYTE_PAIR,
-                StorageBufferVector(signed_word, 2),
-                StorageBufferVector(unsigned_word, 2),
-            ),
-        )
-        for pair in ((narrow, unsigned), (signed, narrow))
+        for narrow in (STORAGE_BUFFER_BYTE, STORAGE_BUFFER_HALFWORD)
+        for pair in ((narrow, unsigned_word), (signed_word, narrow))
     )

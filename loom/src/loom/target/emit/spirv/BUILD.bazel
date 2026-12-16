@@ -197,6 +197,8 @@ loom_cc_library(
         "function_control.h",
         "function_emitter.c",
         "function_emitter.h",
+        "function_memory.c",
+        "function_memory.h",
         "module_emitter.c",
     ],
     hdrs = ["module_emitter.h"],
