@@ -29,6 +29,10 @@ class StorageBufferScalar:
     source_rule_enabled: bool = True
 
     @property
+    def minimum_alignment(self) -> int:
+        return self.byte_width
+
+    @property
     def source_types(self) -> tuple[str, ...]:
         # Both FP8 formats use the signed-byte carrier for registers and memory.
         if self.source_type == "i8":
@@ -189,6 +193,10 @@ class StorageBufferVector:
     @property
     def scalar_enum(self) -> str:
         return self.component.scalar_enum
+
+    @property
+    def minimum_alignment(self) -> int:
+        return self.component.byte_width
 
     @property
     def byte_width(self) -> int:

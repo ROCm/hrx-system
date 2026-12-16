@@ -160,6 +160,7 @@ class SourceMemoryProjectKind(Enum):
     STATIC_BYTE_OFFSET_QUOTIENT = "static_byte_offset_quotient"
     STATIC_BYTE_OFFSET_REMAINDER = "static_byte_offset_remainder"
     DYNAMIC_BYTE_STRIDE = "dynamic_byte_stride"
+    MINIMUM_ALIGNMENT_LOG2 = "minimum_alignment_log2"
 
 
 @unique
@@ -1649,6 +1650,13 @@ class SourceMemoryProject:
         )
 
     @classmethod
+    def minimum_alignment_log2(cls, *, byte_offset: int = 0) -> Self:
+        """Projects the log2 byte alignment at a fixed displacement."""
+        return cls(
+            kind=SourceMemoryProjectKind.MINIMUM_ALIGNMENT_LOG2, literal_i64=byte_offset
+        )
+
+    @classmethod
     def dynamic_byte_stride(cls, *, term: int = 0) -> Self:
         return cls(
             kind=SourceMemoryProjectKind.DYNAMIC_BYTE_STRIDE,
@@ -1661,16 +1669,10 @@ class SourceMemoryProject:
                 f"{self.kind.value} dynamic term index must be non-negative"
             )
         if (
-            self.kind
-            in (
-                SourceMemoryProjectKind.STATIC_BYTE_OFFSET,
-                SourceMemoryProjectKind.STATIC_BYTE_OFFSET_PLUS_LITERAL,
-                SourceMemoryProjectKind.STATIC_BYTE_OFFSET_QUOTIENT,
-                SourceMemoryProjectKind.STATIC_BYTE_OFFSET_REMAINDER,
-            )
+            self.kind != SourceMemoryProjectKind.DYNAMIC_BYTE_STRIDE
             and self.dynamic_term_index != 0
         ):
-            raise ValueError("static byte offset projections must not name a term")
+            raise ValueError(f"{self.kind.value} projection must not name a term")
         if self.divisor <= 0:
             raise ValueError(f"{self.kind.value} divisor must be positive")
         if (
@@ -1685,7 +1687,11 @@ class SourceMemoryProject:
         if not _I64_MIN <= self.literal_i64 <= _I64_MAX:
             raise ValueError(f"{self.kind.value} literal must fit in signed i64")
         if (
-            self.kind != SourceMemoryProjectKind.STATIC_BYTE_OFFSET_PLUS_LITERAL
+            self.kind
+            not in (
+                SourceMemoryProjectKind.STATIC_BYTE_OFFSET_PLUS_LITERAL,
+                SourceMemoryProjectKind.MINIMUM_ALIGNMENT_LOG2,
+            )
             and self.literal_i64 != 0
         ):
             raise ValueError(f"{self.kind.value} projection must not set a literal")

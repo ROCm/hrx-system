@@ -116,6 +116,7 @@ class LowerAttrCopyKind(Enum):
         "source_memory_static_byte_offset_remainder"
     )
     SOURCE_MEMORY_DYNAMIC_BYTE_STRIDE = "source_memory_dynamic_byte_stride"
+    SOURCE_MEMORY_MINIMUM_ALIGNMENT_LOG2 = "source_memory_minimum_alignment_log2"
     SOURCE_OP_INSTANCE_FLAGS = "source_op_instance_flags"
     SOURCE_OP_INSTANCE_FLAG = "source_op_instance_flag"
     I64_LOW_BIT_MASK = "i64_low_bit_mask"

@@ -1,4 +1,4 @@
-// RUN: with-checks emit source-low target=spirv:vulkan1.3+bda+extended-types output=low
+// RUN: emit source-low target=spirv:vulkan1.3+bda+extended-types output=low
 
 func.def @observe_unused(%input: buffer) {
   %base = index.constant 0 : offset
@@ -10,14 +10,52 @@ func.def @observe_unused(%input: buffer) {
 }
 
 // ----
-CHECK: %7 = OpConstant.offset64 0
-CHECK: %8 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %7
-CHECK: %first = OpLoad.storage_buffer.i32<volatile> %8
-CHECK: %10 = OpConstant.offset64 4
-CHECK: %11 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %10
-CHECK: %second = OpLoad.storage_buffer.i32<volatile> %11
-CHECK: return
-CHECK-NOT: * = OpLoad.storage_buffer.i32 *
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @observe_unused(%aligned: reg<spirv.ptr.storage_buffer>) asm {
+  %7 = OpConstant.offset64 0
+  %8 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %7
+  %first = OpLoad.storage_buffer.i32<volatile> %8
+  %10 = OpConstant.offset64 4
+  %11 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %10
+  %second = OpLoad.storage_buffer.i32<volatile> %11
+  return
+}
+
+// ====
+// RUN: emit source-low target=spirv:vulkan1.3+bda+extended-types output=low
+
+// A multiple of six preserves two-byte alignment at the start of the
+// record. The adjacent byte and each output address have their own proofs.
+func.def @copy_pair(%input: buffer, %output: buffer, %offset: i64) {
+  %aligned = buffer.assume.alignment %input {minimum_alignment = 256} : buffer
+  %record = scalar.assume %offset [range(%offset, 0, 4096), multiple_of(%offset, 6)] : i64
+  %start = index.cast %record : i64 to offset
+  %source = buffer.view %aligned[%start] : buffer -> view<2xi8>
+  %base = index.constant 0 : offset
+  %result = buffer.assume.alignment %output {minimum_alignment = 4} : buffer
+  %destination = buffer.view %result[%base] : buffer -> view<2xi8>
+  %first = view.load %source[0] : view<2xi8> -> i8
+  %second = view.load %source[1] : view<2xi8> -> i8
+  view.store %second, %destination[0] : i8, view<2xi8>
+  view.store %first, %destination[1] : i8, view<2xi8>
+  func.return
+}
+
+// ----
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @copy_pair(%aligned: reg<spirv.ptr.storage_buffer>, %result: reg<spirv.ptr.storage_buffer>, %record: reg<spirv.id : i64>) asm {
+  %start = OpBitcast.i64.offset64 %record
+  %16 = OpPtrAccessChain.storage_buffer.i8.byte_offset %aligned, %start
+  %first = OpLoad.storage_buffer.i8 %16 {alignment_log2 = 1}
+  %18 = OpConstant.offset64 1
+  %19 = OpIAdd.offset64 %start, %18
+  %20 = OpPtrAccessChain.storage_buffer.i8.byte_offset %aligned, %19
+  %second = OpLoad.storage_buffer.i8 %20
+  %22 = OpConstant.offset64 0
+  %23 = OpPtrAccessChain.storage_buffer.i8.byte_offset %result, %22
+  OpStore.storage_buffer.i8 %23, %second {alignment_log2 = 2}
+  %25 = OpPtrAccessChain.storage_buffer.i8.byte_offset %result, %18
+  OpStore.storage_buffer.i8 %25, %first
+  return
+}
 
 // ====
 // RUN: emit source-low target=spirv:vulkan1.3+bda output=low
@@ -99,17 +137,18 @@ func.def @observe_byte(%input: buffer, %output: buffer) {
 }
 
 // ----
-CHECK: %9 = OpConstant.offset64 0
-CHECK: %10 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %9
-CHECK: %first = OpLoad.storage_buffer.i8<volatile> %10
-CHECK: %second = OpLoad.storage_buffer.i8<volatile> %10
-CHECK: %16 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %9
-CHECK: OpStore.storage_buffer.i8<volatile> %16, %first
-CHECK: %17 = OpConstant.offset64 1
-CHECK: %18 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %17
-CHECK: OpStore.storage_buffer.i8<volatile> %18, %second
-CHECK-NOT: * = OpLoad.storage_buffer.i8 *
-CHECK-NOT: OpStore.storage_buffer.i8 *
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @observe_byte(%input: reg<spirv.ptr.storage_buffer>, %output: reg<spirv.ptr.storage_buffer>) asm {
+  %9 = OpConstant.offset64 0
+  %10 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %9
+  %first = OpLoad.storage_buffer.i8<volatile> %10
+  %second = OpLoad.storage_buffer.i8<volatile> %10
+  %16 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %9
+  OpStore.storage_buffer.i8<volatile> %16, %first
+  %17 = OpConstant.offset64 1
+  %18 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %17
+  OpStore.storage_buffer.i8<volatile> %18, %second
+  return
+}
 
 // ====
 
@@ -123,14 +162,15 @@ func.def @observe_dynamic_address(%input: buffer, %byte_offset: offset) -> (i32,
 }
 
 // ----
-CHECK: %13 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %base
-CHECK: %first = OpLoad.storage_buffer.i32<volatile> %13
-CHECK: %15 = OpConstant.offset64 4
-CHECK: %16 = OpIAdd.offset64 %base, %15
-CHECK: %17 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %16
-CHECK: %second = OpLoad.storage_buffer.i32<volatile> %17
-CHECK: return %first, %second
-CHECK-NOT: * = OpLoad.storage_buffer.i32 *
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @observe_dynamic_address(%aligned: reg<spirv.ptr.storage_buffer>, %base: reg<spirv.offset64>) -> (reg<spirv.id : i32>, reg<spirv.id : i32>) asm {
+  %13 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %base
+  %first = OpLoad.storage_buffer.i32<volatile> %13
+  %15 = OpConstant.offset64 4
+  %16 = OpIAdd.offset64 %base, %15
+  %17 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %16
+  %second = OpLoad.storage_buffer.i32<volatile> %17
+  return %first, %second
+}
 
 // ====
 // RUN: emit source-low target=spirv:vulkan1.3+bda output=low
@@ -198,6 +238,7 @@ CHECK-COUNT-1: COMPILE-REPORT: source_low[*] function=streaming_selections sourc
 spirv.target<vulkan1_3> @target
 
 low.func.def target<spirv.logical.core>(@target) @streaming_access_flags(%pointer: reg<spirv.ptr.storage_buffer>) -> (reg<spirv.id : i32>) asm {
-  %value = OpLoad.storage_buffer.i32<volatile|non_temporal> %pointer
+  %value = OpLoad.storage_buffer.i32<volatile|non_temporal> %pointer {alignment_log2 = 4}
+  OpStore.storage_buffer.i32 %pointer, %value {alignment_log2 = 4}
   return %value
 }

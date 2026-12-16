@@ -586,24 +586,24 @@ low.kernel.def target<spirv.logical.core>(@hal_target) abi_layout({signature = (
   %input_f64_aligned = resource<hal_binding> {index = 8, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output_f64_aligned = resource<hal_binding> {index = 9, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %53 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input_i8_aligned, %byte_offset_aligned
-  %loaded_i8 = OpLoad.storage_buffer.i8 %53
+  %loaded_i8 = OpLoad.storage_buffer.i8 %53 {alignment_log2 = 3}
   %sum_i8 = OpIAdd.i8 %loaded_i8, %loaded_i8
   %56 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output_i8_aligned, %byte_offset_aligned
-  OpStore.storage_buffer.i8 %56, %sum_i8
+  OpStore.storage_buffer.i8 %56, %sum_i8 {alignment_log2 = 3}
   %57 = OpPtrAccessChain.storage_buffer.i16.byte_offset %input_i16_aligned, %byte_offset_aligned
-  %loaded_i16 = OpLoad.storage_buffer.i16 %57
+  %loaded_i16 = OpLoad.storage_buffer.i16 %57 {alignment_log2 = 3}
   %sum_i16 = OpIAdd.i16 %loaded_i16, %loaded_i16
   %60 = OpPtrAccessChain.storage_buffer.i16.byte_offset %output_i16_aligned, %byte_offset_aligned
-  OpStore.storage_buffer.i16 %60, %sum_i16
+  OpStore.storage_buffer.i16 %60, %sum_i16 {alignment_log2 = 3}
   %61 = OpPtrAccessChain.storage_buffer.f16.byte_offset %input_f16_aligned, %byte_offset_aligned
-  %loaded_f16 = OpLoad.storage_buffer.f16 %61
+  %loaded_f16 = OpLoad.storage_buffer.f16 %61 {alignment_log2 = 3}
   %sum_f16 = OpFAdd.f16 %loaded_f16, %loaded_f16
   %64 = OpPtrAccessChain.storage_buffer.f16.byte_offset %output_f16_aligned, %byte_offset_aligned
-  OpStore.storage_buffer.f16 %64, %sum_f16
+  OpStore.storage_buffer.f16 %64, %sum_f16 {alignment_log2 = 3}
   %65 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input_bf16_aligned, %byte_offset_aligned
-  %loaded_bf16 = OpLoad.storage_buffer.bf16 %65
+  %loaded_bf16 = OpLoad.storage_buffer.bf16 %65 {alignment_log2 = 3}
   %67 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output_bf16_aligned, %byte_offset_aligned
-  OpStore.storage_buffer.bf16 %67, %loaded_bf16
+  OpStore.storage_buffer.bf16 %67, %loaded_bf16 {alignment_log2 = 3}
   %68 = OpPtrAccessChain.storage_buffer.f64.byte_offset %input_f64_aligned, %byte_offset_aligned
   %loaded_f64 = OpLoad.storage_buffer.f64 %68
   %sum_f64 = OpFAdd.f64 %loaded_f64, %loaded_f64
@@ -682,37 +682,37 @@ low.kernel.def target<spirv.logical.core>(@hal_target) abi_layout({signature = (
   %input_i32_bits_aligned = resource<hal_binding> {index = 9, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output_bitcast_f32_aligned = resource<hal_binding> {index = 10, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %59 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input_i8_aligned, %byte_offset_aligned
-  %loaded_i8 = OpLoad.storage_buffer.i8 %59
+  %loaded_i8 = OpLoad.storage_buffer.i8 %59 {alignment_log2 = 3}
   %extended_i32 = OpSConvert.i8.i32 %loaded_i8
   %62 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_ext_i32_aligned, %byte_offset_aligned
-  OpStore.storage_buffer.i32 %62, %extended_i32
+  OpStore.storage_buffer.i32 %62, %extended_i32 {alignment_log2 = 3}
   %63 = OpBitcast.i8.u8 %loaded_i8
   %64 = OpUConvert.u8.u32 %63
   %extended_unsigned_i32 = OpBitcast.u32.i32 %64
   %66 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_extui_i32_aligned, %byte_offset_aligned
-  OpStore.storage_buffer.i32 %66, %extended_unsigned_i32
+  OpStore.storage_buffer.i32 %66, %extended_unsigned_i32 {alignment_log2 = 3}
   %converted_f32 = OpConvertSToF.i8.f32 %loaded_i8
   %68 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output_sitofp_f32_aligned, %byte_offset_aligned
-  OpStore.storage_buffer.f32 %68, %converted_f32
+  OpStore.storage_buffer.f32 %68, %converted_f32 {alignment_log2 = 3}
   %69 = OpBitcast.i32.u32 %extended_unsigned_i32
   %converted_unsigned_f32 = OpConvertUToF.u32.f32 %69
   %71 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output_uitofp_f32_aligned, %byte_offset_aligned
-  OpStore.storage_buffer.f32 %71, %converted_unsigned_f32
+  OpStore.storage_buffer.f32 %71, %converted_unsigned_f32 {alignment_log2 = 3}
   %72 = OpPtrAccessChain.storage_buffer.i64.byte_offset %input_i64_aligned, %byte_offset_aligned
   %loaded_i64 = OpLoad.storage_buffer.i64 %72
   %truncated_i32 = OpSConvert.i64.i32 %loaded_i64
   %75 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_trunc_i32_aligned, %byte_offset_aligned
-  OpStore.storage_buffer.i32 %75, %truncated_i32
+  OpStore.storage_buffer.i32 %75, %truncated_i32 {alignment_log2 = 3}
   %76 = OpPtrAccessChain.storage_buffer.f32.byte_offset %input_f32_aligned, %byte_offset_aligned
-  %loaded_f32 = OpLoad.storage_buffer.f32 %76
+  %loaded_f32 = OpLoad.storage_buffer.f32 %76 {alignment_log2 = 3}
   %converted_i16 = OpConvertFToS.f32.i16 %loaded_f32
   %79 = OpPtrAccessChain.storage_buffer.i16.byte_offset %output_fptosi_i16_aligned, %byte_offset_aligned
-  OpStore.storage_buffer.i16 %79, %converted_i16
+  OpStore.storage_buffer.i16 %79, %converted_i16 {alignment_log2 = 3}
   %80 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input_i32_bits_aligned, %byte_offset_aligned
-  %loaded_i32_bits = OpLoad.storage_buffer.i32 %80
+  %loaded_i32_bits = OpLoad.storage_buffer.i32 %80 {alignment_log2 = 3}
   %bitcast_f32 = OpBitcast.i32.f32 %loaded_i32_bits
   %83 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output_bitcast_f32_aligned, %byte_offset_aligned
-  OpStore.storage_buffer.f32 %83, %bitcast_f32
+  OpStore.storage_buffer.f32 %83, %bitcast_f32 {alignment_log2 = 3}
   return
 }
 

@@ -122,26 +122,26 @@ func.def @dynamic_snapshot_window(%input: buffer, %offset0: index) -> (i32) {
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @dynamic_snapshot_window(%aligned: reg<spirv.ptr.storage_buffer>, %offset: reg<spirv.id : index>) -> (reg<spirv.id : i32>) asm {
   %36 = OpConstant.offset64 0
   %37 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %36
-  %38 = OpLoad.storage_buffer.i32 %37
+  %38 = OpLoad.storage_buffer.i32 %37 {alignment_log2 = 4}
   %39 = OpConstant.offset64 4
   %40 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %39
   %41 = OpLoad.storage_buffer.i32 %40
   %42 = OpConstant.offset64 8
   %43 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %42
-  %44 = OpLoad.storage_buffer.i32 %43
+  %44 = OpLoad.storage_buffer.i32 %43 {alignment_log2 = 3}
   %45 = OpConstant.offset64 12
   %46 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %45
   %47 = OpLoad.storage_buffer.i32 %46
   %low = OpCompositeConstruct.v4i32 %38, %41, %44, %47
   %49 = OpConstant.offset64 16
   %50 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %49
-  %51 = OpLoad.storage_buffer.i32 %50
+  %51 = OpLoad.storage_buffer.i32 %50 {alignment_log2 = 4}
   %52 = OpConstant.offset64 20
   %53 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %52
   %54 = OpLoad.storage_buffer.i32 %53
   %55 = OpConstant.offset64 24
   %56 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %55
-  %57 = OpLoad.storage_buffer.i32 %56
+  %57 = OpLoad.storage_buffer.i32 %56 {alignment_log2 = 3}
   %58 = OpConstant.offset64 28
   %59 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %58
   %60 = OpLoad.storage_buffer.i32 %59

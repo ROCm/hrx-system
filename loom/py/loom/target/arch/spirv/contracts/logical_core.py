@@ -206,6 +206,7 @@ from loom.target.contracts import (
     Scalar,
     SourceMemoryAddressCoordinateType,
     SourceMemoryOperation,
+    SourceMemoryProject,
     SourceOpProject,
     SourceValueKind,
     TypePattern,
@@ -981,6 +982,9 @@ def _view_load_rule(scalar: StorageBufferScalar) -> DescriptorRule:
                 descriptor=descriptor,
                 operands={"ptr": ValueRef.source_memory_address()},
                 results={"dst": ValueRef.result("result")},
+                immediates={
+                    "alignment_log2": SourceMemoryProject.minimum_alignment_log2()
+                },
                 source_memory=_storage_buffer_source_memory(
                     SourceMemoryOperation.LOAD,
                     scalar,
@@ -1011,6 +1015,9 @@ def _view_store_rule(scalar: StorageBufferScalar) -> DescriptorRule:
                 operands={
                     "ptr": ValueRef.source_memory_address(),
                     "value": ValueRef.operand("value"),
+                },
+                immediates={
+                    "alignment_log2": SourceMemoryProject.minimum_alignment_log2()
                 },
                 source_memory=_storage_buffer_source_memory(
                     SourceMemoryOperation.STORE,

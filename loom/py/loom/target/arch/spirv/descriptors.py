@@ -1261,6 +1261,21 @@ def _ptr_access_chain_storage_buffer_descriptor(
     )
 
 
+def storage_buffer_alignment_immediate(minimum_alignment: int) -> Immediate:
+    # A physical access may promise stronger alignment than its component
+    # requires. Restrict the exponent to powers of two representable in u32.
+    minimum = minimum_alignment.bit_length() - 1
+    return Immediate(
+        "alignment_log2",
+        ImmediateKind.SIGNED,
+        flags=(ImmediateFlag.DEFAULT_VALUE,),
+        bit_width=6,
+        signed_min=minimum,
+        unsigned_max=31,
+        default_value=minimum,
+    )
+
+
 def _load_storage_buffer_descriptor(
     scalar: StorageBufferScalar | StorageBufferVector,
 ) -> Descriptor:
@@ -1274,6 +1289,7 @@ def _load_storage_buffer_descriptor(
         mnemonic=f"OpLoad.storage_buffer.{scalar.suffix}",
         semantic_tag=f"spirv.op_load.storage_buffer.{scalar.suffix}",
         operands=(_id_result(), _ptr_storage_buffer_operand("ptr")),
+        immediates=(storage_buffer_alignment_immediate(scalar.minimum_alignment),),
         effects=(_storage_buffer_effect(EffectKind.READ, scalar),),
         feature_mask_words=(scalar.storage_feature_bits,)
         if scalar.storage_feature_bits
@@ -1281,6 +1297,7 @@ def _load_storage_buffer_descriptor(
         asm_forms=_asm(
             results=("dst",),
             operands=("ptr",),
+            immediates=("alignment_log2",),
             result_value_types=_single_result_value_types(result_value_type),
         ),
         schedule_class=_SCHEDULE_LOAD,
@@ -1296,11 +1313,12 @@ def _store_storage_buffer_descriptor(
         mnemonic=f"OpStore.storage_buffer.{scalar.suffix}",
         semantic_tag=f"spirv.op_store.storage_buffer.{scalar.suffix}",
         operands=(_ptr_storage_buffer_operand("ptr"), _id_operand("value")),
+        immediates=(storage_buffer_alignment_immediate(scalar.minimum_alignment),),
         effects=(_storage_buffer_effect(EffectKind.WRITE, scalar),),
         feature_mask_words=(scalar.storage_feature_bits,)
         if scalar.storage_feature_bits
         else (),
-        asm_forms=_asm(operands=("ptr", "value")),
+        asm_forms=_asm(operands=("ptr", "value"), immediates=("alignment_log2",)),
         schedule_class=_SCHEDULE_STORE,
         flags=(DescriptorFlag.SIDE_EFFECTING,),
     )

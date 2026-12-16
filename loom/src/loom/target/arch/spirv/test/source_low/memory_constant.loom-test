@@ -30,26 +30,26 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @constant_reads(
   %word = OpLoad.storage_buffer.i32 %28
   %30 = OpConstant.offset64 0
   %31 = OpPtrAccessChain.storage_buffer.f32.byte_offset %aligned, %30
-  %32 = OpLoad.storage_buffer.f32 %31
+  %32 = OpLoad.storage_buffer.f32 %31 {alignment_log2 = 4}
   %33 = OpConstant.offset64 4
   %34 = OpPtrAccessChain.storage_buffer.f32.byte_offset %aligned, %33
   %35 = OpLoad.storage_buffer.f32 %34
   %36 = OpConstant.offset64 8
   %37 = OpPtrAccessChain.storage_buffer.f32.byte_offset %aligned, %36
-  %38 = OpLoad.storage_buffer.f32 %37
+  %38 = OpLoad.storage_buffer.f32 %37 {alignment_log2 = 3}
   %40 = OpPtrAccessChain.storage_buffer.f32.byte_offset %aligned, %27
   %41 = OpLoad.storage_buffer.f32 %40
   %43 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %aligned, %30
-  %half = OpLoad.storage_buffer.bf16 %43
+  %half = OpLoad.storage_buffer.bf16 %43 {alignment_log2 = 4}
   %45 = OpConstant.offset64 28
   %46 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %45
   OpStore.storage_buffer.i32 %46, %word
   %48 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output_aligned, %30
-  OpStore.storage_buffer.f32 %48, %32
+  OpStore.storage_buffer.f32 %48, %32 {alignment_log2 = 4}
   %50 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output_aligned, %33
   OpStore.storage_buffer.f32 %50, %35
   %52 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output_aligned, %36
-  OpStore.storage_buffer.f32 %52, %38
+  OpStore.storage_buffer.f32 %52, %38 {alignment_log2 = 3}
   %54 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output_aligned, %27
   OpStore.storage_buffer.f32 %54, %41
   %55 = OpConstant.offset64 22

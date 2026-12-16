@@ -88,6 +88,8 @@ def _lower_source_memory_project(
         kind = LowerAttrCopyKind.SOURCE_MEMORY_STATIC_BYTE_OFFSET_REMAINDER
     elif project.kind == SourceMemoryProjectKind.DYNAMIC_BYTE_STRIDE:
         kind = LowerAttrCopyKind.SOURCE_MEMORY_DYNAMIC_BYTE_STRIDE
+    elif project.kind == SourceMemoryProjectKind.MINIMUM_ALIGNMENT_LOG2:
+        kind = LowerAttrCopyKind.SOURCE_MEMORY_MINIMUM_ALIGNMENT_LOG2
     else:
         raise ValueError(
             "source-memory immediate projection "
@@ -100,7 +102,11 @@ def _lower_source_memory_project(
         dynamic_term_index=project.dynamic_term_index,
         literal_i64=(
             project.literal_i64
-            if project.kind == SourceMemoryProjectKind.STATIC_BYTE_OFFSET_PLUS_LITERAL
+            if project.kind
+            in (
+                SourceMemoryProjectKind.STATIC_BYTE_OFFSET_PLUS_LITERAL,
+                SourceMemoryProjectKind.MINIMUM_ALIGNMENT_LOG2,
+            )
             else project.divisor
         ),
     )
