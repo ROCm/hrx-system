@@ -76,15 +76,11 @@ static void loom_serve_device_log_failure(
   // The family payload is a versioned byte span with no alignment guarantee.
   // Keep the envelope even when this reader cannot interpret the cause.
   iree_hal_device_driver_failure_event_t payload;
-  if (event->payload.data_length >= sizeof(payload)) {
-    memcpy(&payload, event->payload.data,
-           offsetof(iree_hal_device_driver_failure_event_t, message));
-    if (payload.abi_version ==
-            IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0 &&
-        payload.record_length >= sizeof(payload)) {
-      failure.status = payload.status_code;
-      failure.backend_result_code = payload.backend_result_code;
-    }
+  if (iree_hal_device_event_read_payload(
+          event->payload, IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0,
+          sizeof(payload), &payload)) {
+    failure.status = payload.status_code;
+    failure.backend_result_code = payload.backend_result_code;
   }
   loom_runtime_telemetry_record_t record = {
       .time_ns = iree_time_now(), .event = &loom_serve_device_failure};
@@ -95,7 +91,9 @@ static void loom_serve_device_log_failure(
 static void IREE_API_PTR loom_serve_device_log_publish(
     void* user_data, const iree_hal_device_event_t* event) {
   const loom_serve_device_log_t* log = user_data;
-  if (event->type == IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE) {
+  if (event->abi_version == IREE_HAL_DEVICE_EVENT_ABI_VERSION_0 &&
+      event->record_length >= sizeof(*event) &&
+      event->type == IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE) {
     loom_serve_device_log_failure(log, event);
   }
   if (iree_hal_device_event_sink_is_valid(log->details)) {

@@ -507,6 +507,34 @@ typedef struct iree_hal_device_driver_failure_event_t {
   iree_string_view_t message;
 } iree_hal_device_driver_failure_event_t;
 
+// Copies the known prefix of a versioned HAL family payload into |out_record|.
+// Payloads need not be aligned. Unknown versions and short records return
+// false without interpreting any borrowed pointers. Extensions to a known
+// version may follow the prefix. Nested views still borrow the original event.
+static inline bool iree_hal_device_event_read_payload(
+    iree_const_byte_span_t payload, uint32_t abi_version,
+    iree_host_size_t record_length, void* out_record) {
+  uint32_t header[2];  // record_length, abi_version
+  if (!payload.data || payload.data_length < sizeof(header) ||
+      payload.data_length < record_length) {
+    return false;
+  }
+  memcpy(header, payload.data, sizeof(header));
+  if (header[0] < record_length || header[1] != abi_version) {
+    return false;
+  }
+  memcpy(out_record, payload.data, record_length);
+  return true;
+}
+
+// Streams the human-readable event to |output_fn| in borrowed, length-delimited
+// chunks, using the same output contract as iree_status_format_to. Returns
+// false if formatting fails or the consumer stops accepting output. No event
+// storage is retained.
+IREE_API_EXPORT bool iree_hal_device_event_format_to(
+    const iree_hal_device_event_t* event, iree_status_output_fn_t output_fn,
+    void* user_data);
+
 //===----------------------------------------------------------------------===//
 // iree_hal_device_event_sink_t
 //===----------------------------------------------------------------------===//
@@ -559,7 +587,9 @@ static inline iree_hal_device_event_sink_t iree_hal_device_event_sink_discard(
   return sink;
 }
 
-// Returns a sink that formats known events to stderr.
+// Returns a synchronous sink that formats events to stderr on the reporting
+// thread. Applications with a potentially slow reader can capture the text
+// with iree_hal_device_event_format_to and write it on their own thread.
 IREE_API_EXPORT iree_hal_device_event_sink_t
 iree_hal_device_event_sink_stderr(void);
 

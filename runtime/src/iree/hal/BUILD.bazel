@@ -247,7 +247,10 @@ iree_runtime_cc_test(
 
 iree_runtime_cc_test(
     name = "device_test",
-    srcs = ["device_test.cc"],
+    srcs = [
+        "device_event_test.cc",
+        "device_test.cc",
+    ],
     deps = [
         ":hal",
         "//runtime/src/iree/base",
