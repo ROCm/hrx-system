@@ -1176,6 +1176,8 @@ typedef enum hipLibraryOption_e {
 } hipLibraryOption;
 
 typedef void (*hipHostFn_t)(void* userData);
+typedef void (*hipStreamCallback_t)(hipStream_t stream, hipError_t status,
+                                    void* user_data);
 
 typedef size_t (*hipOccupancyB2DSize)(int blockSize);
 
@@ -2162,6 +2164,9 @@ HIPAPI hipError_t hipHccModuleLaunchKernel(
     uint32_t localWorkSizeZ, size_t sharedMemBytes, hipStream_t hStream,
     void** kernelParams, void** extra, hipEvent_t startEvent,
     hipEvent_t stopEvent);
+HIPAPI hipError_t hipStreamAddCallback(hipStream_t stream,
+                                       hipStreamCallback_t callback,
+                                       void* userData, unsigned int flags);
 HIPAPI hipError_t hipLaunchHostFunc(hipStream_t hStream, hipHostFn_t fn,
                                     void* userData);
 

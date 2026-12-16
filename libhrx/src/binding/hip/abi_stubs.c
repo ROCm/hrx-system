@@ -120,8 +120,6 @@ typedef struct hipResourceViewDesc hipResourceViewDesc;
 typedef struct hipTextureDesc hipTextureDesc;
 typedef int hipDriverEntryPointQueryResult;
 typedef int hipMemRangeHandleType;
-typedef void (*hipStreamCallback_t)(hipStream_t stream, hipError_t status,
-                                    void* user_data);
 enum hipTextureAddressMode {
   hipAddressModeWrap = 0,
   hipAddressModeClamp = 1,
@@ -412,22 +410,6 @@ static hipError_t hrx_hip_validate_mipmapped_array_descriptor(
   }
   size_t ignored_size = 0;
   return hrx_hip_mipmapped_array_level_size(descriptor, 0, &ignored_size);
-}
-
-typedef struct hrx_hip_stream_callback_thunk_t {
-  hipStreamCallback_t callback;
-  hipStream_t stream;
-  void* user_data;
-} hrx_hip_stream_callback_thunk_t;
-
-static void hrx_hip_stream_callback_host_fn(void* user_data) {
-  hrx_hip_stream_callback_thunk_t* thunk =
-      (hrx_hip_stream_callback_thunk_t*)user_data;
-  hipStreamCallback_t callback = thunk->callback;
-  hipStream_t stream = thunk->stream;
-  void* callback_user_data = thunk->user_data;
-  free(thunk);
-  callback(stream, hipSuccess, callback_user_data);
 }
 
 HIPAPI hipError_t hipBindTexture(size_t* offset, const textureReference* tex,
@@ -1522,31 +1504,6 @@ HIPAPI hipError_t hipSignalExternalSemaphoresAsync(
   (void)numExtSems;
   (void)stream;
   HIP_RETURN_ERROR(hipErrorNotSupported);
-}
-
-HIPAPI hipError_t hipStreamAddCallback(hipStream_t stream,
-                                       hipStreamCallback_t callback,
-                                       void* userData, unsigned int flags) {
-  HIP_API_BEGIN();
-  if (!callback || flags != 0) {
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-
-  hrx_hip_stream_callback_thunk_t* thunk =
-      (hrx_hip_stream_callback_thunk_t*)malloc(sizeof(*thunk));
-  if (!thunk) {
-    HIP_RETURN_ERROR(hipErrorOutOfMemory);
-  }
-  thunk->callback = callback;
-  thunk->stream = stream;
-  thunk->user_data = userData;
-
-  hipError_t result =
-      hipLaunchHostFunc(stream, hrx_hip_stream_callback_host_fn, thunk);
-  if (result != hipSuccess) {
-    free(thunk);
-  }
-  HIP_RETURN_ERROR(result);
 }
 
 HIPAPI hipError_t hipStreamAttachMemAsync(hipStream_t stream, void* dev_ptr,

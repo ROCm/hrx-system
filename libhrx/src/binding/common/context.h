@@ -290,15 +290,21 @@ iree_status_t iree_hal_streaming_context_disable_peer_access(
 iree_status_t iree_hal_streaming_context_register_stream(
     iree_hal_streaming_context_t* context, iree_hal_streaming_stream_t* stream);
 
-// Takes a retained snapshot of all streams currently registered with
-// |context|. The caller must release the snapshot with
-// iree_hal_streaming_context_release_stream_snapshot. Both outputs are
-// unchanged on failure.
-// Synchronization: thread-safe internal locking.
+// Select membership before retaining or flushing any streams. Legacy queries
+// and host waits observe the default stream itself as well as its producers.
+// A legacy submission already follows its own tail.
+typedef enum iree_hal_streaming_stream_set_e {
+  IREE_HAL_STREAMING_STREAM_SET_ALL,
+  IREE_HAL_STREAMING_STREAM_SET_LEGACY,
+  IREE_HAL_STREAMING_STREAM_SET_LEGACY_PRODUCERS,
+} iree_hal_streaming_stream_set_t;
+
+// Takes a retained snapshot of the members of |set| in |context|. Release
+// it with iree_hal_streaming_context_release_stream_snapshot. Both outputs
+// are unchanged on failure.
 iree_status_t iree_hal_streaming_context_snapshot_streams(
-    iree_hal_streaming_context_t* context,
-    iree_hal_streaming_stream_t*** out_streams,
-    iree_host_size_t* out_stream_count);
+    iree_hal_streaming_context_t* context, iree_hal_streaming_stream_set_t set,
+    iree_hal_streaming_stream_t*** out_streams, iree_host_size_t* out_count);
 
 // Releases every retained stream in |streams| and frees the snapshot storage.
 void iree_hal_streaming_context_release_stream_snapshot(

@@ -882,15 +882,6 @@ bool iree_hal_streaming_context_has_peer_contexts(
   return has_peer;
 }
 
-// Select membership before retaining or flushing any streams. Legacy queries
-// and host waits observe the default stream itself as well as its producers.
-// A legacy submission already follows its own tail.
-typedef enum iree_hal_streaming_stream_set_e {
-  IREE_HAL_STREAMING_STREAM_SET_ALL,
-  IREE_HAL_STREAMING_STREAM_SET_LEGACY,
-  IREE_HAL_STREAMING_STREAM_SET_LEGACY_PRODUCERS,
-} iree_hal_streaming_stream_set_t;
-
 static bool iree_hal_streaming_stream_set_contains(
     iree_hal_streaming_stream_set_t set, iree_hal_streaming_context_t* context,
     iree_hal_streaming_stream_t* stream) {
@@ -929,12 +920,14 @@ static iree_status_t iree_hal_streaming_context_snapshot_streams_locked(
     iree_hal_streaming_stream_retain(stream);
     streams[count++] = stream;
   }
-  *out_streams = streams;
-  *out_count = count;
+  if (iree_status_is_ok(status)) {
+    *out_streams = streams;
+    *out_count = count;
+  }
   return status;
 }
 
-static iree_status_t iree_hal_streaming_context_snapshot_stream_set(
+iree_status_t iree_hal_streaming_context_snapshot_streams(
     iree_hal_streaming_context_t* context, iree_hal_streaming_stream_set_t set,
     iree_hal_streaming_stream_t*** out_streams, iree_host_size_t* out_count) {
   iree_slim_mutex_lock(&context->stream_list_mutex);
@@ -942,15 +935,6 @@ static iree_status_t iree_hal_streaming_context_snapshot_stream_set(
       context, set, out_streams, out_count);
   iree_slim_mutex_unlock(&context->stream_list_mutex);
   return status;
-}
-
-iree_status_t iree_hal_streaming_context_snapshot_streams(
-    iree_hal_streaming_context_t* context,
-    iree_hal_streaming_stream_t*** out_streams,
-    iree_host_size_t* out_stream_count) {
-  return iree_hal_streaming_context_snapshot_stream_set(
-      context, IREE_HAL_STREAMING_STREAM_SET_ALL, out_streams,
-      out_stream_count);
 }
 
 void iree_hal_streaming_context_release_stream_snapshot(
@@ -978,7 +962,7 @@ iree_status_t iree_hal_streaming_context_record_event(
   iree_hal_streaming_stream_t** streams = NULL;
   iree_host_size_t stream_count = 0;
   iree_status_t status = iree_hal_streaming_context_snapshot_streams(
-      context, &streams, &stream_count);
+      context, IREE_HAL_STREAMING_STREAM_SET_ALL, &streams, &stream_count);
   if (iree_status_is_ok(status)) {
     status = iree_hal_streaming_event_record_after_streams(
         event, streams, stream_count, /*out_recorded_point=*/NULL);
@@ -1104,7 +1088,7 @@ static iree_status_t iree_hal_streaming_context_synchronize_streams(
   // safe to release. Never flush an excluded stream into the caller's status.
   iree_hal_streaming_stream_t** streams = NULL;
   iree_host_size_t count = 0;
-  iree_status_t status = iree_hal_streaming_context_snapshot_stream_set(
+  iree_status_t status = iree_hal_streaming_context_snapshot_streams(
       context, set, &streams, &count);
   if (!iree_status_is_ok(status)) {
     status = iree_hal_streaming_context_synchronize_streams_without_snapshot(
@@ -1266,7 +1250,7 @@ iree_status_t iree_hal_streaming_context_order_stream(
   iree_hal_streaming_stream_t** sources = NULL;
   iree_host_size_t count = 0;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_hal_streaming_context_snapshot_stream_set(
+      z0, iree_hal_streaming_context_snapshot_streams(
               context, IREE_HAL_STREAMING_STREAM_SET_LEGACY_PRODUCERS, &sources,
               &count));
 
@@ -1301,7 +1285,7 @@ iree_status_t iree_hal_streaming_context_query_legacy_default(
 
   iree_hal_streaming_stream_t** streams_copy = NULL;
   iree_host_size_t count = 0;
-  iree_status_t query_status = iree_hal_streaming_context_snapshot_stream_set(
+  iree_status_t query_status = iree_hal_streaming_context_snapshot_streams(
       context, IREE_HAL_STREAMING_STREAM_SET_LEGACY, &streams_copy, &count);
   for (iree_host_size_t i = 0; i < count && iree_status_is_ok(query_status);
        ++i) {

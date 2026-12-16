@@ -2807,11 +2807,8 @@ static iree_status_t iree_hal_streaming_end_memory_submission(
       !iree_status_is_ok(status) &&
       !iree_status_is_ok(stream->hrx_stream->terminal_status);
   iree_slim_mutex_unlock(&stream->mutex);
-  if (failed_publication) {
-    status = iree_status_join(
-        status, iree_hal_streaming_stream_synchronize_flushed(stream));
-  }
-  return status;
+  return iree_hal_streaming_stream_retire_on_error(stream, failed_publication,
+                                                   status);
 }
 
 iree_status_t iree_hal_streaming_memory_flush(

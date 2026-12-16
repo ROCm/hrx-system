@@ -395,6 +395,8 @@ TEST_F(HipMemoryInteropApiTest, LegacyEventsCallbacksAndGraphsOrderProducers) {
       dso_.Resolve<decltype(&hipStreamWaitEvent)>("hipStreamWaitEvent");
   const auto host_fn =
       dso_.Resolve<decltype(&hipLaunchHostFunc)>("hipLaunchHostFunc");
+  const auto add =
+      dso_.Resolve<decltype(&hipStreamAddCallback)>("hipStreamAddCallback");
   const auto begin =
       dso_.Resolve<decltype(&hipStreamBeginCapture)>("hipStreamBeginCapture");
   const auto end =
@@ -402,12 +404,18 @@ TEST_F(HipMemoryInteropApiTest, LegacyEventsCallbacksAndGraphsOrderProducers) {
   const auto instantiate =
       dso_.Resolve<decltype(&hipGraphInstantiate)>("hipGraphInstantiate");
   const auto launch = dso_.Resolve<decltype(&hipGraphLaunch)>("hipGraphLaunch");
-  ASSERT_TRUE(create && event && record && wait && host_fn && begin && end &&
-              instantiate && launch);
+  ASSERT_TRUE(create && event && record && wait && host_fn && add && begin &&
+              end && instantiate && launch);
   ASSERT_EQ(hipSuccess, create(&copy_stream_, hipStreamNonBlocking));
   ASSERT_EQ(hipSuccess, event(&copy_event_, hipEventDisableTiming));
   const auto increment =
       +[](void* data) { ++*static_cast<std::atomic<int>*>(data); };
+  const auto callback = +[](hipStream_t stream, hipError_t status, void* data) {
+    EXPECT_EQ(nullptr, stream);
+    EXPECT_EQ(hipSuccess, status);
+    ++*static_cast<std::atomic<int>*>(data);
+  };
+  std::atomic<int> one_shot_calls{0};
   std::atomic<int> immediate_calls{0};
   std::atomic<int> graph_calls{0};
   ASSERT_EQ(hipSuccess, begin(copy_stream_, hipStreamCaptureModeThreadLocal));
@@ -431,11 +439,51 @@ TEST_F(HipMemoryInteropApiTest, LegacyEventsCallbacksAndGraphsOrderProducers) {
     EXPECT_EQ(expected, wait(nullptr, copy_event_, 0));
     EXPECT_EQ(expected, record(copy_event_, nullptr));
     EXPECT_EQ(expected, host_fn(nullptr, increment, &immediate_calls));
+    EXPECT_EQ(expected, add(nullptr, callback, &one_shot_calls, 0));
+    EXPECT_EQ(expected, launch(graph_executable_, nullptr));
     EXPECT_EQ(expected, launch(graph_executable_, nullptr));
     EXPECT_EQ(hipErrorOutOfMemory, stream_destroy_(producer));
     EXPECT_EQ(hipSuccess, synchronize_());
     EXPECT_EQ(independent ? 1 : 0, immediate_calls.exchange(0));
-    EXPECT_EQ(independent ? 1 : 0, graph_calls.exchange(0));
+    EXPECT_EQ(independent ? 1 : 0, one_shot_calls.exchange(0));
+    EXPECT_EQ(independent ? 2 : 0, graph_calls.exchange(0));
+  }
+}
+
+TEST_F(HipMemoryInteropApiTest, OneShotCallbacksRespectCaptureScope) {
+  const auto create = dso_.Resolve<decltype(&hipStreamCreateWithFlags)>(
+      "hipStreamCreateWithFlags");
+  const auto add =
+      dso_.Resolve<decltype(&hipStreamAddCallback)>("hipStreamAddCallback");
+  const auto begin =
+      dso_.Resolve<decltype(&hipStreamBeginCapture)>("hipStreamBeginCapture");
+  const auto end =
+      dso_.Resolve<decltype(&hipStreamEndCapture)>("hipStreamEndCapture");
+  ASSERT_TRUE(create && add && begin && end);
+  const auto callback = +[](hipStream_t stream, hipError_t status, void* data) {
+    EXPECT_EQ(hipStreamLegacy, stream);
+    EXPECT_EQ(hipSuccess, status);
+    ++*static_cast<std::atomic<int>*>(data);
+  };
+  std::atomic<int> calls{0};
+  for (unsigned flags : {hipStreamNonBlocking, hipStreamDefault}) {
+    SCOPED_TRACE(flags);
+    ASSERT_EQ(hipSuccess, create(&copy_stream_, flags));
+    ASSERT_EQ(hipSuccess, begin(copy_stream_, hipStreamCaptureModeThreadLocal));
+    const bool independent = flags == hipStreamNonBlocking;
+    EXPECT_EQ(independent ? hipSuccess : hipErrorStreamCaptureImplicit,
+              add(hipStreamLegacy, callback, &calls, 0));
+    if (independent) {
+      // A one-shot invocation cannot become part of a replayable graph.
+      EXPECT_EQ(hipErrorStreamCaptureUnsupported,
+                add(copy_stream_, callback, &calls, 0));
+    }
+    EXPECT_EQ(hipErrorStreamCaptureInvalidated, end(copy_stream_, &graph_));
+    EXPECT_EQ(hipSuccess, synchronize_());
+    EXPECT_EQ(independent ? 1 : 0, calls.exchange(0));
+    ASSERT_EQ(nullptr, graph_);
+    EXPECT_EQ(hipSuccess, stream_destroy_(copy_stream_));
+    copy_stream_ = nullptr;
   }
 }
 

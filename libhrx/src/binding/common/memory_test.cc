@@ -2060,6 +2060,35 @@ TEST_F(CpuStreamingMemoryTest,
   IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
 }
 
+TEST_F(CpuStreamingMemoryTest, FailedPublicationRetiresAcceptedHostFunction) {
+  InjectedFlushQueue queue = {};
+  iree_hal_queue_t* original_queue = StreamQueue(stream_);
+  InitializeInjectedFlushQueue(original_queue, &queue);
+  EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &queue.base));
+  queue.fail_flush_after_host_call = true;
+
+  struct Invocation {
+    // Completion of the real queue flush and injection of its failure.
+    std::counting_semaphore<>* flushed;
+    // Application-owned output, safe to inspect when the failing call returns.
+    int result;
+  };
+  Invocation invocation = {.flushed = &queue.flush_observed, .result = 0};
+  const auto function = +[](void* user_data) {
+    auto* invocation = static_cast<Invocation*>(user_data);
+    invocation->flushed->acquire();
+    invocation->result = 42;
+  };
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INTERNAL,
+      iree_hal_streaming_launch_host_function(stream_, function, &invocation));
+  EXPECT_EQ(42, invocation.result);
+  EXPECT_EQ(1, queue.accepted_host_call_count.load());
+  EXPECT_EQ(1, queue.injected_flush_count.load());
+  iree_hal_queue_release(ReplaceStreamQueue(stream_, original_queue));
+  RecreateTerminalStream();
+}
+
 TEST_F(CpuStreamingMemoryTest,
        AsyncFreeFlushFailureAfterAcceptedHostCallRestoresPoolAllocation) {
   constexpr iree_device_size_t kAllocationSize = 16;

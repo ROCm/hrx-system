@@ -98,6 +98,10 @@ static_assert(sizeof(hipStreamBatchMemOpParams) == 6 * sizeof(uint64_t),
 #define IREE_HIP_VERBOSE_DEBUG 0
 #endif
 
+#ifndef IREE_HIP_SYNC_AFTER_EVERY_LAUNCH
+#define IREE_HIP_SYNC_AFTER_EVERY_LAUNCH 0
+#endif
+
 #if IREE_HIP_VERBOSE_DEBUG
 #define HIP_DEBUG_LOG(fmt, ...)          \
   do {                                   \
@@ -1288,7 +1292,7 @@ static hipError_t iree_hip_context_has_visible_capture(
   iree_hal_streaming_stream_t** streams = NULL;
   iree_host_size_t stream_count = 0;
   iree_status_t status = iree_hal_streaming_context_snapshot_streams(
-      context, &streams, &stream_count);
+      context, IREE_HAL_STREAMING_STREAM_SET_ALL, &streams, &stream_count);
   if (!iree_status_is_ok(status)) {
     return iree_status_to_hip_result(status);
   }
@@ -1342,7 +1346,7 @@ static bool iree_hip_context_invalidate_visible_captures(
   iree_hal_streaming_stream_t** streams = NULL;
   iree_host_size_t stream_count = 0;
   iree_status_t status = iree_hal_streaming_context_snapshot_streams(
-      context, &streams, &stream_count);
+      context, IREE_HAL_STREAMING_STREAM_SET_ALL, &streams, &stream_count);
   if (!iree_status_is_ok(status)) {
     return iree_hip_status_to_capture_invalidation_failure(status);
   }
@@ -1376,7 +1380,7 @@ static bool iree_hip_context_invalidate_non_relaxed_visible_captures(
   iree_hal_streaming_stream_t** streams = NULL;
   iree_host_size_t stream_count = 0;
   iree_status_t status = iree_hal_streaming_context_snapshot_streams(
-      context, &streams, &stream_count);
+      context, IREE_HAL_STREAMING_STREAM_SET_ALL, &streams, &stream_count);
   if (!iree_status_is_ok(status)) {
     return iree_hip_status_to_capture_invalidation_failure(status);
   }
@@ -1405,8 +1409,27 @@ static bool iree_hip_context_invalidate_non_relaxed_visible_captures(
   return invalidated;
 }
 
-static hipError_t iree_hip_context_invalidate_all_active_captures(
-    iree_hal_streaming_context_t* context, bool* out_invalidated) {
+// Invalidates the complete graph-wide capture transaction for operations
+// that have no graph representation. The caller holds capture admission, so a
+// transition cannot begin between this decision and queue acceptance.
+static hipError_t iree_hip_reject_stream_capture(
+    iree_hal_streaming_stream_t* stream) {
+  switch (iree_hal_streaming_capture_invalidate(stream)) {
+    case IREE_HAL_STREAMING_CAPTURE_STATUS_NONE:
+      return hipSuccess;
+    case IREE_HAL_STREAMING_CAPTURE_STATUS_ACTIVE:
+      return hipErrorStreamCaptureUnsupported;
+    case IREE_HAL_STREAMING_CAPTURE_STATUS_INVALIDATED:
+      return hipErrorStreamCaptureInvalidated;
+    default:
+      IREE_ASSERT_UNREACHABLE("stream capture status must be valid");
+      return hipErrorUnknown;
+  }
+}
+
+static hipError_t iree_hip_context_invalidate_active_captures(
+    iree_hal_streaming_context_t* context, iree_hal_streaming_stream_set_t set,
+    bool* out_invalidated) {
   IREE_ASSERT_ARGUMENT(context);
   IREE_ASSERT_ARGUMENT(out_invalidated);
   *out_invalidated = false;
@@ -1416,7 +1439,7 @@ static hipError_t iree_hip_context_invalidate_all_active_captures(
   iree_hal_streaming_stream_t** streams = NULL;
   iree_host_size_t stream_count = 0;
   iree_status_t status = iree_hal_streaming_context_snapshot_streams(
-      context, &streams, &stream_count);
+      context, set, &streams, &stream_count);
   if (!iree_status_is_ok(status)) {
     return iree_status_to_hip_result(status);
   }
@@ -1481,8 +1504,8 @@ static hipError_t iree_hip_invalidate_all_active_captures(
   hipError_t result = hipSuccess;
   for (iree_host_size_t i = 0; i < context_count; ++i) {
     bool context_invalidated = false;
-    hipError_t context_result = iree_hip_context_invalidate_all_active_captures(
-        contexts[i], &context_invalidated);
+    hipError_t context_result = iree_hip_context_invalidate_active_captures(
+        contexts[i], IREE_HAL_STREAMING_STREAM_SET_ALL, &context_invalidated);
     if (result == hipSuccess && context_result != hipSuccess) {
       result = context_result;
     }
@@ -1514,7 +1537,7 @@ static bool iree_hip_context_invalidate_stream_blocking_capture(
   iree_hal_streaming_stream_t** streams = NULL;
   iree_host_size_t stream_count = 0;
   iree_status_t status = iree_hal_streaming_context_snapshot_streams(
-      context, &streams, &stream_count);
+      context, IREE_HAL_STREAMING_STREAM_SET_ALL, &streams, &stream_count);
   if (!iree_status_is_ok(status)) {
     return iree_hip_status_to_capture_invalidation_failure(status);
   }
@@ -4052,9 +4075,6 @@ HIPAPI hipError_t hipDeviceSynchronize(void) {
   IREE_TRACE_ZONE_BEGIN(z0);
   HIP_DEBUG_LOG("[HIP_API] hipDeviceSynchronize() called\n");
   // Ensure initialization and get context.
-  static int sync_count = 0;
-  sync_count++;
-  (void)sync_count;
   iree_hal_streaming_context_t* context = NULL;
   hipError_t init_result = iree_hip_ensure_context(&context);
   if (init_result != hipSuccess) {
@@ -4063,8 +4083,8 @@ HIPAPI hipError_t hipDeviceSynchronize(void) {
   }
 
   bool invalidated_capture = false;
-  hipError_t capture_result = iree_hip_context_invalidate_all_active_captures(
-      context, &invalidated_capture);
+  hipError_t capture_result = iree_hip_context_invalidate_active_captures(
+      context, IREE_HAL_STREAMING_STREAM_SET_ALL, &invalidated_capture);
   if (capture_result != hipSuccess) {
     IREE_TRACE_ZONE_END(z0);
     HIP_RETURN_ERROR(capture_result);
@@ -4076,9 +4096,7 @@ HIPAPI hipError_t hipDeviceSynchronize(void) {
 
   iree_status_t status = iree_hal_streaming_context_synchronize(context);
   hipError_t result = iree_status_to_hip_result(status);
-  HIP_DEBUG_LOG(
-      "[HIP_API] hipDeviceSynchronize() returned %d (sync_count=%d)\n", result,
-      sync_count);
+  HIP_DEBUG_LOG("[HIP_API] hipDeviceSynchronize() returned %d\n", result);
   IREE_TRACE_ZONE_END(z0);
   HIP_RETURN_ERROR(result);
 }
@@ -11064,24 +11082,6 @@ static hipError_t iree_hip_stream_value_status_to_result(iree_status_t status) {
   return iree_status_to_hip_result(status);
 }
 
-// Invalidates the complete graph-wide capture transaction for value operations
-// that have no graph representation. The caller holds capture admission, so a
-// transition cannot begin between this decision and queue acceptance.
-static hipError_t iree_hip_stream_value_reject_capture(
-    iree_hal_streaming_stream_t* stream) {
-  switch (iree_hal_streaming_capture_invalidate(stream)) {
-    case IREE_HAL_STREAMING_CAPTURE_STATUS_NONE:
-      return hipSuccess;
-    case IREE_HAL_STREAMING_CAPTURE_STATUS_ACTIVE:
-      return hipErrorStreamCaptureUnsupported;
-    case IREE_HAL_STREAMING_CAPTURE_STATUS_INVALIDATED:
-      return hipErrorStreamCaptureInvalidated;
-    default:
-      IREE_ASSERT_UNREACHABLE("stream capture status must be valid");
-      return hipErrorUnknown;
-  }
-}
-
 typedef struct iree_hip_capture_stream_value_batch_t {
   const hipBatchMemOpNodeParams* params;
   const hrx_atomic_operation_t* operations;
@@ -11229,7 +11229,7 @@ static hipError_t iree_hip_enqueue_stream_value_wait(
     result = iree_status_to_hip_result(status);
   }
   if (result == hipSuccess) {
-    result = iree_hip_stream_value_reject_capture(resolved_stream.stream);
+    result = iree_hip_reject_stream_capture(resolved_stream.stream);
   }
   if (result == hipSuccess) {
     result = iree_hip_order_stream(&resolved_stream);
@@ -11575,7 +11575,7 @@ HIPAPI hipError_t hipStreamBatchMemOp(hipStream_t stream, unsigned int count,
   if (result == hipSuccess) {
     bool captured = false;
     if (batch.contains_wait) {
-      result = iree_hip_stream_value_reject_capture(resolved_stream.stream);
+      result = iree_hip_reject_stream_capture(resolved_stream.stream);
     } else {
       const hipBatchMemOpNodeParams graph_params = {
           .ctx = (hipCtx_t)resolved_stream.context,
@@ -13477,10 +13477,6 @@ static hipError_t iree_hip_validate_launch_arguments_before_events(
 
 // Validate before publishing any launch event. Without events the stream
 // checks the arguments as it packs or captures them.
-#ifndef IREE_HIP_SYNC_AFTER_EVERY_LAUNCH
-#define IREE_HIP_SYNC_AFTER_EVERY_LAUNCH 0
-#endif
-
 static hipError_t iree_hip_launch_prepared_kernel(
     const iree_hip_resolved_stream_t* resolved_stream,
     iree_hal_streaming_symbol_t* symbol,
@@ -14618,6 +14614,74 @@ HIPAPI hipError_t hipLaunchHostFunc(hipStream_t stream, hipHostFn_t fn,
   }
   iree_hip_resolved_stream_release(&resolved_stream);
   IREE_TRACE_ZONE_END(z0);
+  HIP_RETURN_ERROR(result);
+}
+
+// A stream callback is a single invocation. The native host-call job owns
+// these arguments through execution or cancellation.
+typedef struct iree_hip_stream_callback_t {
+  // Application function invoked after the stream's predecessors.
+  hipStreamCallback_t callback;
+  // Original HIP stream identity returned to the application.
+  hipStream_t stream;
+  // Borrowed application payload.
+  void* user_data;
+} iree_hip_stream_callback_t;
+
+static void iree_hip_invoke_stream_callback(void* user_data) {
+  const iree_hip_stream_callback_t* call = user_data;
+  call->callback(call->stream, hipSuccess, call->user_data);
+}
+
+HIPAPI hipError_t hipStreamAddCallback(hipStream_t stream,
+                                       hipStreamCallback_t callback,
+                                       void* userData, unsigned int flags) {
+  HIP_API_BEGIN();
+  if (!callback || flags != 0) {
+    HIP_RETURN_ERROR(hipErrorInvalidValue);
+  }
+  iree_hip_resolved_stream_t execution = {0};
+  hipError_t result = iree_hip_resolve_registered_stream(stream, &execution);
+  if (result != hipSuccess) {
+    HIP_RETURN_ERROR(result);
+  }
+  iree_status_t status = iree_hal_streaming_capture_admission_enter(
+      &execution.context->capture_admission);
+  if (iree_status_is_ok(status)) {
+    uint64_t accepted_value = 0;
+    if (execution.stream == execution.context->default_stream) {
+      bool invalidated = false;
+      result = iree_hip_context_invalidate_active_captures(
+          execution.context, IREE_HAL_STREAMING_STREAM_SET_LEGACY,
+          &invalidated);
+      if (result == hipSuccess && invalidated) {
+        result = hipErrorStreamCaptureImplicit;
+      }
+    } else {
+      result = iree_hip_reject_stream_capture(execution.stream);
+    }
+    if (result == hipSuccess) {
+      result = iree_hip_order_stream(&execution);
+    }
+    if (result == hipSuccess) {
+      iree_hip_stream_callback_t call = {
+          .callback = callback,
+          .stream = stream,
+          .user_data = userData,
+      };
+      status = iree_hal_streaming_enqueue_host_function(
+          execution.stream, iree_hip_invoke_stream_callback, &call,
+          sizeof(call), &accepted_value);
+    }
+    iree_hal_streaming_capture_admission_leave(
+        &execution.context->capture_admission);
+    status = iree_hal_streaming_stream_retire_on_error(
+        execution.stream, accepted_value != 0, status);
+  }
+  if (!iree_status_is_ok(status)) {
+    result = iree_status_to_hip_result(status);
+  }
+  iree_hip_resolved_stream_release(&execution);
   HIP_RETURN_ERROR(result);
 }
 
