@@ -215,10 +215,14 @@ The following example copies sixteen words from aligned buffer bases:
 --8<-- "examples/guide/structured-compute/aligned-vector-copy.loom"
 ```
 
-On AIE2P, this copy can use one 512-bit load and one 512-bit store. With only
-the natural four-byte element requirement, the same vector copy lowers to
-sixteen scalar loads and sixteen scalar stores. The assumption supplies address
-information; it performs no allocation, realignment, or runtime check.
+On AIE2P, this function can use one 512-bit load and one 512-bit store.
+The assumption supplies an address guarantee without any allocation,
+realignment, or runtime check.
+
+When XDNA stages a kernel's bindings in tile memory, the copies have new
+addresses. The compiler chooses their alignment from the DMA, element, and
+vector transfer requirements, then accounts for each view's displacement.
+A page-aligned external buffer does not require a page-aligned tile allocation.
 
 A byte offset that is a multiple of 64 preserves 64-byte alignment. Moving
 one `i32` element from that base guarantees only four-byte alignment.

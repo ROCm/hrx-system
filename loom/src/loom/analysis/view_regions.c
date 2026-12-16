@@ -1214,13 +1214,10 @@ enum {
   // Temporary incoming-payload proof, consumed before type dependencies refine
   // it.
   LOOM_VIEW_STORAGE_JOIN_INVARIANT = 1u << 3,
-  // Root-use flags share the summary byte with access and execution facts.
-  LOOM_VIEW_STORAGE_ROOT_USE_SHIFT = 4,
-  LOOM_VIEW_STORAGE_ROOT_USE_MASK =
-      (LOOM_VIEW_ROOT_USE_MEMORY_SPACE | LOOM_VIEW_ROOT_USE_OPAQUE)
-      << LOOM_VIEW_STORAGE_ROOT_USE_SHIFT,
+  // Some use observes more than the root's addressed contents.
+  LOOM_VIEW_STORAGE_OPAQUE_USE = 1u << 4,
   // This load observes contents unchanged since the analyzed region's entry.
-  LOOM_VIEW_STORAGE_READS_ENTRY_CONTENTS = 1u << 6,
+  LOOM_VIEW_STORAGE_READS_ENTRY_CONTENTS = 1u << 5,
 };
 
 typedef enum loom_view_region_analysis_phase_e {
@@ -1247,41 +1244,33 @@ loom_view_access_flags_t loom_view_region_table_root_access_flags(
                    (LOOM_VIEW_ACCESS_READ | LOOM_VIEW_ACCESS_WRITE);
 }
 
-loom_view_root_use_flags_t loom_view_region_table_root_use_flags(
+bool loom_view_region_table_root_has_opaque_uses(
     const loom_view_region_table_t* table, loom_value_id_t root_value_id) {
+  IREE_ASSERT(table->relocation);
   const loom_value_ordinal_t ordinal =
       loom_local_value_domain_try_ordinal(table->value_domain, root_value_id);
-  return ordinal == LOOM_VALUE_ORDINAL_INVALID
-             ? LOOM_VIEW_ROOT_USE_OPAQUE
-             : (table->storage_flags_by_value_ordinal[ordinal] &
-                LOOM_VIEW_STORAGE_ROOT_USE_MASK) >>
-                   LOOM_VIEW_STORAGE_ROOT_USE_SHIFT;
+  return ordinal == LOOM_VALUE_ORDINAL_INVALID ||
+         iree_any_bit_set(table->storage_flags_by_value_ordinal[ordinal],
+                          LOOM_VIEW_STORAGE_OPAQUE_USE);
 }
 
-static loom_value_id_t loom_view_region_resolve_buffer_root(
-    const loom_view_region_table_t* table, loom_value_id_t buffer_value_id) {
+static void loom_view_region_mark_opaque_buffer(
+    loom_view_region_table_t* table, loom_value_id_t buffer_value_id) {
   loom_value_fact_buffer_reference_t reference = {
       .root_value_id = buffer_value_id,
   };
   (void)loom_value_facts_query_buffer_reference(
       &table->expression_context->fact_table->context,
       loom_view_region_lookup_facts(table, buffer_value_id), &reference);
-  return loom_value_fact_buffer_reference_resolve_root_value(reference,
-                                                             buffer_value_id);
-}
-
-static loom_value_id_t loom_view_region_mark_buffer_use(
-    loom_view_region_table_t* table, loom_value_id_t buffer_value_id,
-    loom_view_root_use_flags_t flags) {
   const loom_value_id_t root_value_id =
-      loom_view_region_resolve_buffer_root(table, buffer_value_id);
+      loom_value_fact_buffer_reference_resolve_root_value(reference,
+                                                          buffer_value_id);
   const loom_value_ordinal_t ordinal =
       loom_local_value_domain_try_ordinal(table->value_domain, root_value_id);
   if (ordinal != LOOM_VALUE_ORDINAL_INVALID) {
     table->storage_flags_by_value_ordinal[ordinal] |=
-        flags << LOOM_VIEW_STORAGE_ROOT_USE_SHIFT;
+        LOOM_VIEW_STORAGE_OPAQUE_USE;
   }
-  return root_value_id;
 }
 
 static bool loom_view_region_is_view_only_buffer_operand(
@@ -1294,24 +1283,20 @@ static bool loom_view_region_is_view_only_buffer_operand(
          operand_index < op->result_count;
 }
 
-static iree_status_t loom_view_region_analyze_buffer_uses(
+static iree_status_t loom_view_region_analyze_relocation(
     loom_view_region_table_t* table, const loom_op_t* op) {
-  if (loom_buffer_assume_memory_space_isa(op)) {
+  if (loom_buffer_assume_memory_space_isa(op) ||
+      loom_buffer_assume_alignment_isa(op) ||
+      loom_view_assume_alignment_isa(op)) {
+    loom_view_storage_relocation_t* relocation = table->relocation;
     IREE_RETURN_IF_ERROR(iree_arena_grow_array(
-        table->expression_context->arena, table->memory_space_refinements.count,
-        table->memory_space_refinements.count + 1,
-        sizeof(*table->memory_space_refinements.entries),
-        &table->memory_space_refinements.capacity,
-        (void**)&table->memory_space_refinements.entries));
-    const loom_value_id_t root = loom_view_region_mark_buffer_use(
-        table, loom_buffer_assume_memory_space_buffer(op),
-        LOOM_VIEW_ROOT_USE_MEMORY_SPACE);
-    table->memory_space_refinements
-        .entries[table->memory_space_refinements.count++] =
-        (loom_view_memory_space_refinement_t){
-            .operation = op,
-            .root_value_id = root,
-        };
+        table->expression_context->arena, relocation->count,
+        relocation->count + op->result_count, sizeof(*relocation->results),
+        &relocation->capacity, (void**)&relocation->results));
+    const loom_value_id_t* results = loom_op_const_results(op);
+    for (uint16_t i = 0; i < op->result_count; ++i) {
+      relocation->results[relocation->count++] = results[i];
+    }
     return iree_ok_status();
   }
   const loom_module_t* module = table->expression_context->module;
@@ -1320,8 +1305,7 @@ static iree_status_t loom_view_region_analyze_buffer_uses(
     const loom_value_id_t operand = operands[i];
     if (loom_type_is_buffer(loom_module_value_type(module, operand)) &&
         !loom_view_region_is_view_only_buffer_operand(op, i)) {
-      loom_view_region_mark_buffer_use(table, operand,
-                                       LOOM_VIEW_ROOT_USE_OPAQUE);
+      loom_view_region_mark_opaque_buffer(table, operand);
     }
   }
   return iree_ok_status();
@@ -1334,8 +1318,7 @@ static void loom_view_region_analyze_buffer_type_uses(
     const loom_value_id_t value_id = table->value_domain->value_ids[i];
     if (loom_type_is_buffer(loom_module_value_type(module, value_id)) &&
         loom_module_value_has_type_uses(module, value_id)) {
-      loom_view_region_mark_buffer_use(table, value_id,
-                                       LOOM_VIEW_ROOT_USE_OPAQUE);
+      loom_view_region_mark_opaque_buffer(table, value_id);
     }
   }
 }
@@ -1525,8 +1508,8 @@ static iree_status_t loom_view_region_table_analyze_op_memory(
     const loom_op_vtable_t* vtable, loom_trait_flags_t traits,
     loom_view_region_analysis_phase_t phase,
     loom_view_prior_write_state_t* prior_writes) {
-  if (phase == LOOM_VIEW_REGION_ANALYZE_MEMORY) {
-    IREE_RETURN_IF_ERROR(loom_view_region_analyze_buffer_uses(table, op));
+  if (table->relocation && phase == LOOM_VIEW_REGION_ANALYZE_MEMORY) {
+    IREE_RETURN_IF_ERROR(loom_view_region_analyze_relocation(table, op));
   }
   if (!vtable) {
     table->interference_memory_spaces = UINT8_MAX;
@@ -2034,7 +2017,9 @@ iree_status_t loom_view_region_table_analyze(loom_view_region_table_t* table) {
   IREE_RETURN_IF_ERROR(loom_view_region_table_analyze_region(
       table, table->value_domain->region, LOOM_VIEW_REGION_ANALYZE_MEMORY,
       false, &prior_writes));
-  loom_view_region_analyze_buffer_type_uses(table);
+  if (table->relocation) {
+    loom_view_region_analyze_buffer_type_uses(table);
+  }
   if (table->varying_root_write_memory_spaces) {
     table->varying_root_write_memory_spaces = 0;
     IREE_RETURN_IF_ERROR(loom_view_region_table_analyze_region(

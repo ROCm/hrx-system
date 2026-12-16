@@ -70,26 +70,16 @@ enum loom_view_access_flag_bits_e {
 };
 typedef uint8_t loom_view_access_flags_t;
 
-// Observations of a buffer root beyond addressed payload access.
-enum loom_view_root_use_flag_bits_e {
-  // The root's memory space is refined. Relocating its addressed contents must
-  // translate the corresponding memory_space_refinements to the new storage.
-  LOOM_VIEW_ROOT_USE_MEMORY_SPACE = 1u << 0,
-
-  // An opaque buffer operation or type dependency observes the original root.
-  // Replacing only its addressed contents does not preserve that observation.
-  LOOM_VIEW_ROOT_USE_OPAQUE = 1u << 1,
-};
-typedef uint8_t loom_view_root_use_flags_t;
-
-// A source refinement whose storage identity was resolved during analysis.
-typedef struct loom_view_memory_space_refinement_t {
-  // Borrowed buffer.assume.memory_space operation in the analyzed scope.
-  const loom_op_t* operation;
-
-  // Original storage root, including through other root-preserving refinements.
-  loom_value_id_t root_value_id;
-} loom_view_memory_space_refinement_t;
+// Observations needed when moving addressed contents to different storage.
+typedef struct loom_view_storage_relocation_t {
+  // Results of address and memory-space assumptions, in operation and result
+  // order. Each result indexes its original byte origin in the value facts.
+  loom_value_id_t* results;
+  // Number of initialized result IDs.
+  iree_host_size_t count;
+  // Capacity of the array owned by the expression context arena.
+  iree_host_size_t capacity;
+} loom_view_storage_relocation_t;
 
 // Precision bits describing which parts of a region are known symbolically.
 enum loom_view_region_precision_flag_bits_e {
@@ -237,16 +227,9 @@ typedef struct loom_view_region_table_t {
   // Populated by analyze, including raw buffers and nested execution scopes.
   uint8_t* storage_flags_by_value_ordinal;
 
-  // Source memory-space refinements, including those in nested control flow.
-  // Consumers changing storage use these rows instead of rediscovering uses.
-  struct {
-    // Rows owned by the expression context arena.
-    loom_view_memory_space_refinement_t* entries;
-    // Number of initialized rows.
-    iree_host_size_t count;
-    // Allocated row capacity.
-    iree_host_size_t capacity;
-  } memory_space_refinements;
+  // Set before analysis to collect opaque uses and storage assumptions,
+  // including in nested regions. The caller supplies an empty result list.
+  loom_view_storage_relocation_t* relocation;
 
   // Memory spaces that may change through external acquisition, unknown
   // effects, or operations without described storage identities.
@@ -296,7 +279,7 @@ typedef struct loom_view_region_table_t {
 } loom_view_region_table_t;
 
 static_assert(sizeof(loom_view_region_table_t) ==
-                  (IREE_PTR_SIZE == 8 ? 120 : 72),
+                  (IREE_PTR_SIZE == 8 ? 104 : 64),
               "view-region tables must remain compact");
 
 // Initializes a view-region table from a caller-owned active local value
@@ -344,13 +327,10 @@ iree_status_t loom_view_region_table_analyze(loom_view_region_table_t* table);
 loom_view_access_flags_t loom_view_region_table_root_access_flags(
     const loom_view_region_table_t* table, loom_value_id_t root_value_id);
 
-// Returns observations of |root_value_id| beyond typed-view construction and
-// root-preserving alignment/noalias refinements. Opaque observations prohibit
-// replacing the root with only its addressed contents. Memory-space refinements
-// require translation to the replacement storage and are retained in the table.
-// Roots outside the domain are opaque. Requires completed analysis; no
-// traversal.
-loom_view_root_use_flags_t loom_view_region_table_root_use_flags(
+// An opaque buffer operation or type dependency observes more than the
+// addressed contents of |root_value_id|. Requires analysis with relocation
+// enabled. Roots outside the analyzed domain are opaque.
+bool loom_view_region_table_root_has_opaque_uses(
     const loom_view_region_table_t* table, loom_value_id_t root_value_id);
 
 // Proves that an accessed storage root remains unchanged throughout the

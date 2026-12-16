@@ -64,7 +64,7 @@ class SourceMemoryPlanBenchmark {
     IREE_CHECK_OK(
         loom_value_fact_table_compute(&fact_table_, module_, function_));
 
-    AnalyzeAndPlan();
+    AnalyzeAndPlan(/*relocate=*/refinement_count != 0);
     IREE_ASSERT_EQ(last_plan_.static_byte_offset,
                    indexing_ == Indexing::kLinear ? producer_depth_ * 4 : 0);
     IREE_ASSERT_EQ(last_plan_.dynamic_term_count, 1u);
@@ -83,7 +83,7 @@ class SourceMemoryPlanBenchmark {
     iree_arena_block_pool_deinitialize(&block_pool_);
   }
 
-  void AnalyzeAndPlan() {
+  void AnalyzeAndPlan(bool relocate = false) {
     iree_arena_allocator_t analysis_arena;
     iree_arena_initialize(&block_pool_, &analysis_arena);
     loom_local_value_domain_t value_domain = {};
@@ -96,6 +96,10 @@ class SourceMemoryPlanBenchmark {
     loom_view_region_table_t view_regions = {};
     IREE_CHECK_OK(loom_view_region_table_initialize(
         &value_domain, &expression_context, &view_regions));
+    loom_view_storage_relocation_t relocation = {};
+    if (relocate) {
+      view_regions.relocation = &relocation;
+    }
     IREE_CHECK_OK(loom_view_region_table_analyze(&view_regions));
     for (const loom_op_t* memory_op : memory_ops_) {
       loom_low_source_memory_access_diagnostic_t diagnostic = {};
@@ -111,10 +115,8 @@ class SourceMemoryPlanBenchmark {
     symbolic_memo_populated_entries_ = expression_context.memo.count;
     symbolic_projection_count_ = expression_context.projections.count;
     symbolic_projection_capacity_ = expression_context.projections.capacity;
-    memory_space_refinement_count_ =
-        view_regions.memory_space_refinements.count;
-    memory_space_refinement_capacity_ =
-        view_regions.memory_space_refinements.capacity;
+    memory_space_refinement_count_ = relocation.count;
+    memory_space_refinement_capacity_ = relocation.capacity;
     analysis_arena_used_bytes_ = analysis_arena.used_allocation_size;
     analysis_arena_owned_bytes_ = analysis_arena.total_allocation_size;
     loom_local_value_domain_release(&value_domain);
@@ -339,7 +341,7 @@ class SourceMemoryPlanBenchmark {
   iree_host_size_t symbolic_projection_count_ = 0;
   // Allocated exact digit record slots in the most recent analysis.
   iree_host_size_t symbolic_projection_capacity_ = 0;
-  // Source-space operation/root rows retained by the most recent analysis.
+  // Source-space result IDs retained by the most recent relocation analysis.
   iree_host_size_t memory_space_refinement_count_ = 0;
   // Arena row capacity after geometric growth in the most recent analysis.
   iree_host_size_t memory_space_refinement_capacity_ = 0;
@@ -408,7 +410,7 @@ static void BM_AnalyzeAndPlanRefinedMemory(benchmark::State& state) {
   SourceMemoryPlanBenchmark fixture(1, state.range(2), Indexing::kLinear,
                                     state.range(0), state.range(1));
   for (auto _ : state) {
-    fixture.AnalyzeAndPlan();
+    fixture.AnalyzeAndPlan(/*relocate=*/true);
   }
   fixture.SetCounters(state);
 }
