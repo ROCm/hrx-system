@@ -137,9 +137,15 @@ iree_status_t loom_serve_text_state_allocate(
   }
   IREE_RETURN_IF_ERROR(status);
   if (state->memory.pool) {
-    return loom_runtime_virtual_pool_acquire_storage(
-        loom_runtime_pool_storage_source(pool), &state->retirement,
-        allocation_count, requests, targets, commitment_count, commitments,
+    const loom_runtime_storage_batch_t batch = {
+        .count = allocation_count,
+        .requests = requests,
+        .targets = targets,
+        .range_count = commitment_count,
+        .ranges = commitments,
+    };
+    return loom_runtime_residency_acquire_storage(
+        loom_runtime_pool_residency_cache(pool), &state->retirement, batch,
         out_acquisition);
   }
   status = loom_runtime_execution_alloca_from_pool(

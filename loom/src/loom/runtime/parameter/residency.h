@@ -40,6 +40,14 @@ iree_status_t loom_runtime_residency_cache_allocate(
 // Removes pressure policy.
 void loom_runtime_residency_cache_free(loom_runtime_residency_cache_t* cache);
 
+// Acquires permanent roots on the cache's elastic source without activating
+// parameters. Existing consumers retain their workspace peaks. The owner
+// advances the returned acquisition and those consumers on capacity wakes.
+iree_status_t loom_runtime_residency_acquire_storage(
+    loom_runtime_residency_cache_t* cache,
+    loom_runtime_retirement_t* retirement, loom_runtime_storage_batch_t batch,
+    loom_runtime_storage_acquisition_t** out_acquisition);
+
 // No registered models, parameter banks, or downstream outputs still borrow
 // this owner. Called on the serialized owner; NULL is empty. This is a lifetime
 // query, not an admission or native allocation-availability query.

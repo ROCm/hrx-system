@@ -160,9 +160,6 @@ iree_status_t loom_runtime_pool_trim_idle(
 
 // Borrowed resources outliving every model, execution, and output using them.
 iree_hal_pool_t* loom_runtime_pool_storage(const loom_runtime_pool_t* pool);
-// Elastic source for owner-side permanent storage, or NULL for fixed backing.
-iree_hal_pool_t* loom_runtime_pool_storage_source(
-    const loom_runtime_pool_t* pool);
 loom_runtime_workspace_t* loom_runtime_pool_workspace(
     const loom_runtime_pool_t* pool);
 loom_runtime_memory_pool_t* loom_runtime_pool_memory(

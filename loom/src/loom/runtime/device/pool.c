@@ -352,11 +352,6 @@ iree_hal_pool_t* loom_runtime_pool_storage(const loom_runtime_pool_t* pool) {
   return pool->storage.allocator;
 }
 
-iree_hal_pool_t* loom_runtime_pool_storage_source(
-    const loom_runtime_pool_t* pool) {
-  return pool->storage.source;
-}
-
 loom_runtime_workspace_t* loom_runtime_pool_workspace(
     const loom_runtime_pool_t* pool) {
   return pool->workspace;

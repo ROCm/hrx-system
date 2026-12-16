@@ -503,6 +503,8 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
     return iree_ok_status();
   }
   if (load->acquisition) {
+    // Admission can need the staging credit held by our own warmup.
+    loom_serve_text_warmup_poll(load->model->warmup);
     const bool cancel = !iree_status_is_ok(status);
     status = iree_status_join(status, loom_runtime_storage_acquisition_advance(
                                           &load->acquisition, cancel));

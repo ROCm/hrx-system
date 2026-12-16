@@ -122,6 +122,10 @@ struct loom_runtime_storage_acquisition_t {
   loom_runtime_virtual_storage_t* storage;
   // Joins all returned views with their reservation returns.
   loom_runtime_retirement_t* retirement;
+  // Admits this placement against all outstanding execution promises.
+  loom_runtime_storage_commit_fn_t commit;
+  // Capacity owner borrowed through admission.
+  void* user_data;
   // Number of logical roots to acquire together.
   iree_host_size_t count;
   // Source geometry in caller order.
@@ -1100,21 +1104,12 @@ iree_status_t loom_runtime_storage_acquisition_advance(
   }
   if (iree_status_is_ok(status) && !cancel && !acquisition->operation &&
       acquisition->range_count) {
-    loom_runtime_memory_admission_t admission;
-    status = loom_runtime_memory_pool_commit_async(
-        pool->memory_pool, acquisition->range_count, acquisition->ranges, NULL,
-        0, &admission, &acquisition->operation);
-    if (iree_status_is_ok(status)) {
-      if (admission == LOOM_RUNTIME_MEMORY_ADMISSION_DEFERRED) {
-        return iree_ok_status();
-      }
-      if (admission == LOOM_RUNTIME_MEMORY_ADMISSION_CAPACITY) {
-        status = iree_make_status(
-            IREE_STATUS_RESOURCE_EXHAUSTED,
-            "permanent model storage cannot fit in the physical pool "
-            "(limit %" PRIu64 " bytes)",
-            loom_runtime_memory_pool_limit(pool->memory_pool));
-      }
+    bool deferred = false;
+    status = acquisition->commit(acquisition->user_data,
+                                 acquisition->range_count, acquisition->ranges,
+                                 &deferred, &acquisition->operation);
+    if (iree_status_is_ok(status) && deferred) {
+      return iree_ok_status();
     }
     loom_runtime_memory_operation_set_observer(
         acquisition->operation, loom_runtime_virtual_pool_wake, pool);
@@ -1164,11 +1159,11 @@ iree_status_t loom_runtime_storage_acquisition_advance(
 
 iree_status_t loom_runtime_virtual_pool_acquire_storage(
     iree_hal_pool_t* base_source, loom_runtime_retirement_t* retirement,
-    iree_host_size_t count, const iree_hal_pool_reservation_request_t* requests,
-    iree_hal_buffer_t*** targets, iree_host_size_t range_count,
-    const loom_runtime_memory_range_t* ranges,
-    loom_runtime_storage_acquisition_t** out_acquisition) {
+    loom_runtime_storage_batch_t batch, loom_runtime_storage_commit_fn_t commit,
+    void* user_data, loom_runtime_storage_acquisition_t** out_acquisition) {
   *out_acquisition = NULL;
+  const iree_host_size_t count = batch.count;
+  const iree_host_size_t range_count = batch.range_count;
   if (!count && !range_count) {
     return iree_ok_status();
   }
@@ -1202,6 +1197,8 @@ iree_status_t loom_runtime_virtual_pool_acquire_storage(
   iree_hal_pool_retain(base_source);
   acquisition->storage = source->storage;
   acquisition->retirement = retirement;
+  acquisition->commit = commit;
+  acquisition->user_data = user_data;
   acquisition->count = count;
   acquisition->requests =
       (iree_hal_pool_reservation_request_t*)(data + requests_offset);
@@ -1212,13 +1209,15 @@ iree_status_t loom_runtime_virtual_pool_acquire_storage(
   acquisition->ranges = (loom_runtime_memory_range_t*)(data + ranges_offset);
   acquisition->range_count = range_count;
   if (count) {
-    memcpy(acquisition->requests, requests, count * sizeof(*requests));
+    memcpy(acquisition->requests, batch.requests,
+           count * sizeof(*batch.requests));
     for (iree_host_size_t i = 0; i < count; ++i) {
-      acquisition->slots[i].target = targets[i];
+      acquisition->slots[i].target = batch.targets[i];
     }
   }
   if (range_count) {
-    memcpy(acquisition->ranges, ranges, range_count * sizeof(*ranges));
+    memcpy(acquisition->ranges, batch.ranges,
+           range_count * sizeof(*batch.ranges));
   }
   *out_acquisition = acquisition;
   return loom_runtime_storage_acquisition_advance(out_acquisition, false);

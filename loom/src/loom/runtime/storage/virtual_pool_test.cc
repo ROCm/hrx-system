@@ -37,14 +37,34 @@ TEST_F(VirtualPoolTest, RoundsRequestsToWholeNativeExtents) {
             UINT64_MAX);
 }
 
-TEST_F(VirtualPoolTest, PermanentStorageAdmitsActualParentGrowthTogether) {
-  ASSERT_NO_FATAL_FAILURE(UseBacking(false, 3 * kSlabSize / 2, nullptr, false));
-  ASSERT_NO_FATAL_FAILURE(CreateVirtualPool(true));
+class PermanentStorageTest : public VirtualPoolTest {
+ protected:
+  void CreateStorage() {
+    ASSERT_NO_FATAL_FAILURE(CreateVirtualPool(true));
+    IREE_ASSERT_OK(
+        loom_runtime_virtual_pool_create_source(virtual_pool, &source));
+    IREE_ASSERT_OK(loom_runtime_residency_cache_allocate(
+        pool, virtual_workspace, source, iree_allocator_system(), &cache));
+    loom_runtime_retirement_initialize(&retirement);
+  }
+
+  void TearDown() override {
+    if (cache) {
+      EXPECT_TRUE(loom_runtime_retirement_is_idle(&retirement));
+      loom_runtime_retirement_deinitialize(&retirement);
+      loom_runtime_residency_cache_free(cache);
+    }
+    VirtualPoolTest::TearDown();
+  }
+
   iree_hal_pool_t* source = nullptr;
-  IREE_ASSERT_OK(
-      loom_runtime_virtual_pool_create_source(virtual_pool, &source));
+  loom_runtime_residency_cache_t* cache = nullptr;
   loom_runtime_retirement_t retirement;
-  loom_runtime_retirement_initialize(&retirement);
+};
+
+TEST_F(PermanentStorageTest, AdmitsActualParentGrowthTogether) {
+  ASSERT_NO_FATAL_FAILURE(UseBacking(false, 3 * kSlabSize / 2, nullptr, false));
+  ASSERT_NO_FATAL_FAILURE(CreateStorage());
   const iree_hal_pool_reservation_request_t requests[] = {{kSlabSize, 256},
                                                           {256, 256}};
   iree_hal_buffer_t* buffers[2] = {};
@@ -52,10 +72,10 @@ TEST_F(VirtualPoolTest, PermanentStorageAdmitsActualParentGrowthTogether) {
   loom_runtime_storage_acquisition_t* acquisition = nullptr;
 
   // The requested bytes fit. The two physical parents do not.
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_RESOURCE_EXHAUSTED,
-      loom_runtime_virtual_pool_acquire_storage(
-          source, &retirement, 2, requests, targets, 0, nullptr, &acquisition));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        loom_runtime_residency_acquire_storage(
+                            cache, &retirement,
+                            {2, requests, targets, 0, nullptr}, &acquisition));
   EXPECT_EQ(acquisition, nullptr);
   EXPECT_EQ(buffers[0], nullptr);
   EXPECT_EQ(buffers[1], nullptr);
@@ -70,20 +90,22 @@ TEST_F(VirtualPoolTest, PermanentStorageAdmitsActualParentGrowthTogether) {
   IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(
       pool, geometry, kSlabSize, 256, &statistics[0], &first));
   const loom_runtime_memory_range_t private_range = {first, 0, page};
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
-                        loom_runtime_virtual_pool_acquire_storage(
-                            source, &retirement, 1, requests, targets, 1,
-                            &private_range, &acquisition));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      loom_runtime_residency_acquire_storage(
+          cache, &retirement, {1, requests, targets, 1, &private_range},
+          &acquisition));
   EXPECT_EQ(loom_runtime_memory_pool_statistics(pool).peak_bytes, 0u);
 
   // Fill all but one page, then share that page across registrations.
   const loom_runtime_memory_range_t prefix = {first, 0, kSlabSize - page};
-  IREE_ASSERT_OK(loom_runtime_virtual_pool_acquire_storage(
-      source, &retirement, 1, requests + 1, targets, 1, &prefix, &acquisition));
+  IREE_ASSERT_OK(loom_runtime_residency_acquire_storage(
+      cache, &retirement, {1, requests + 1, targets, 1, &prefix},
+      &acquisition));
   IREE_ASSERT_OK(
       loom_runtime_test_storage_await(virtual_workspace, acquisition));
-  IREE_ASSERT_OK(loom_runtime_virtual_pool_acquire_storage(
-      source, &retirement, 1, requests + 1, targets + 1, 0, nullptr,
+  IREE_ASSERT_OK(loom_runtime_residency_acquire_storage(
+      cache, &retirement, {1, requests + 1, targets + 1, 0, nullptr},
       &acquisition));
   EXPECT_EQ(acquisition, nullptr);
   EXPECT_FALSE(loom_runtime_retirement_is_idle(&retirement));
@@ -97,18 +119,65 @@ TEST_F(VirtualPoolTest, PermanentStorageAdmitsActualParentGrowthTogether) {
   }
   loom_runtime_retirement_await(&retirement);
   EXPECT_EQ(loom_runtime_virtual_pool_source_protected_bytes(source), 0u);
-  loom_runtime_retirement_deinitialize(&retirement);
 }
 
-TEST_F(VirtualPoolTest, CancelledPlacementProtectsHolesThroughMapping) {
+TEST_F(PermanentStorageTest, WorkspacePromiseSurvivesRegistration) {
+  ASSERT_NO_FATAL_FAILURE(UseBacking(false, kSlabSize, nullptr, false));
+  ASSERT_NO_FATAL_FAILURE(CreateStorage());
+  loom_runtime_residency_t* consumer = nullptr;
+  IREE_ASSERT_OK(loom_runtime_residency_allocate(
+      cache, execution, 0, nullptr, iree_allocator_system(), &consumer));
+  const auto scratch = iree_hal_make_pool_reservation_request(kSlabSize, 256);
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      consumer, {.scratch = scratch}));
+  loom_runtime_residency_admission_t admission;
+  IREE_ASSERT_OK(loom_runtime_residency_try_acquire(consumer, &admission));
+  ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
+
+  iree_hal_buffer_t* root = nullptr;
+  auto* target = &root;
+  const auto request = iree_hal_make_pool_reservation_request(256, 256);
+  loom_runtime_storage_acquisition_t* pending = nullptr;
+  const auto impossible =
+      iree_hal_make_pool_reservation_request(2 * kSlabSize, 256);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      loom_runtime_residency_acquire_storage(
+          cache, &retirement, {1, &impossible, &target, 0, nullptr}, &pending));
+  EXPECT_EQ(pending, nullptr);
+  IREE_ASSERT_OK(loom_runtime_residency_acquire_storage(
+      cache, &retirement, {1, &request, &target, 0, nullptr}, &pending));
+  ASSERT_NE(pending, nullptr);
+  EXPECT_EQ(root, nullptr);
+  EXPECT_EQ(loom_runtime_memory_pool_statistics(pool).peak_bytes, 0u);
+
+  iree_hal_buffer_t* active = nullptr;
+  IREE_ASSERT_OK(
+      loom_runtime_execution_alloca(execution, 1, &scratch, &active));
+  RoundTrip(active, 0, 42);
+  uint64_t completion = 0;
+  IREE_ASSERT_OK(
+      loom_runtime_execution_dealloca(execution, active, &completion));
+  iree_hal_buffer_release(active);
+  IREE_ASSERT_OK(loom_runtime_execution_drain(execution));
+  bool woken = false;
+  loom_runtime_residency_cache_set_observer(
+      cache, {[](void* self) { *static_cast<bool*>(self) = true; }, &woken});
+  loom_runtime_residency_release(consumer);
+  loom_runtime_residency_cache_set_observer(cache, {});
+  EXPECT_TRUE(woken);
+  loom_runtime_residency_free(consumer);
+
+  IREE_ASSERT_OK(loom_runtime_test_storage_await(virtual_workspace, pending));
+  RoundTrip(root, 0, 73);
+  iree_hal_buffer_release(root);
+  loom_runtime_retirement_await(&retirement);
+}
+
+TEST_F(PermanentStorageTest, CancelledPlacementProtectsHolesThroughMapping) {
   mapping_queue.Initialize(loom_runtime_device_transfer_queue(device));
   ASSERT_NO_FATAL_FAILURE(UseBacking(false, kSlabSize, &mapping_queue, false));
-  ASSERT_NO_FATAL_FAILURE(CreateVirtualPool(true));
-  iree_hal_pool_t* source = nullptr;
-  IREE_ASSERT_OK(
-      loom_runtime_virtual_pool_create_source(virtual_pool, &source));
-  loom_runtime_retirement_t retirement;
-  loom_runtime_retirement_initialize(&retirement);
+  ASSERT_NO_FATAL_FAILURE(CreateStorage());
   const auto release_gate = [](iree_hal_semaphore_t* semaphore) {
     IREE_EXPECT_OK(iree_hal_semaphore_signal(semaphore, 1, nullptr));
     iree_hal_semaphore_release(semaphore);
@@ -126,8 +195,8 @@ TEST_F(VirtualPoolTest, CancelledPlacementProtectsHolesThroughMapping) {
   loom_runtime_storage_acquisition_t* pending[3] = {};
   for (size_t i = 0; i < IREE_ARRAYSIZE(pending); ++i) {
     auto* target = &buffers[i];
-    IREE_ASSERT_OK(loom_runtime_virtual_pool_acquire_storage(
-        source, &retirement, 1, &request, &target, 0, nullptr, &pending[i]));
+    IREE_ASSERT_OK(loom_runtime_residency_acquire_storage(
+        cache, &retirement, {1, &request, &target, 0, nullptr}, &pending[i]));
     EXPECT_NE(pending[i], nullptr);
     EXPECT_EQ(buffers[i], nullptr);
     if (!i) {
@@ -149,32 +218,25 @@ TEST_F(VirtualPoolTest, CancelledPlacementProtectsHolesThroughMapping) {
   EXPECT_EQ(loom_runtime_memory_pool_statistics(pool).peak_bytes, kSlabSize);
   iree_hal_buffer_release(buffers[1]);
   loom_runtime_retirement_await(&retirement);
-  loom_runtime_retirement_deinitialize(&retirement);
 }
 
-TEST_F(VirtualPoolTest, MappingFailureReleasesUnpublishedStorage) {
+TEST_F(PermanentStorageTest, MappingFailureReleasesUnpublishedStorage) {
   mapping_queue.Initialize(loom_runtime_device_transfer_queue(device));
   ASSERT_NO_FATAL_FAILURE(UseBacking(false, kSlabSize, &mapping_queue, false));
-  ASSERT_NO_FATAL_FAILURE(CreateVirtualPool(true));
-  iree_hal_pool_t* source = nullptr;
-  IREE_ASSERT_OK(
-      loom_runtime_virtual_pool_create_source(virtual_pool, &source));
-  loom_runtime_retirement_t retirement;
-  loom_runtime_retirement_initialize(&retirement);
+  ASSERT_NO_FATAL_FAILURE(CreateStorage());
   mapping_queue.fail_next_map = true;
   const auto request = iree_hal_make_pool_reservation_request(256, 256);
   iree_hal_buffer_t* buffer = nullptr;
   auto* target = &buffer;
   loom_runtime_storage_acquisition_t* acquisition = nullptr;
-  auto status = loom_runtime_virtual_pool_acquire_storage(
-      source, &retirement, 1, &request, &target, 0, nullptr, &acquisition);
+  auto status = loom_runtime_residency_acquire_storage(
+      cache, &retirement, {1, &request, &target, 0, nullptr}, &acquisition);
   if (iree_status_is_ok(status)) {
     status = loom_runtime_test_storage_await(virtual_workspace, acquisition);
   }
   IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
   EXPECT_EQ(buffer, nullptr);
   EXPECT_TRUE(loom_runtime_retirement_is_idle(&retirement));
-  loom_runtime_retirement_deinitialize(&retirement);
   iree_hal_pool_stats_t stats;
   iree_hal_pool_query_stats(source, &stats);
   EXPECT_EQ(stats.reservation_count, 0u);
