@@ -223,6 +223,39 @@ TEST_F(ToolXmlTest, TokenLimitDoesNotHideMalformedFraming) {
   }
 }
 
+TEST_F(ToolXmlTest, WhitespaceInsidePartialMarkersIsMalformedAtOriginalOffset) {
+  const std::string call =
+      " \t<tool_call>\r\n<function=search>\n<parameter=query>λ</parameter>\n"
+      "</function>\n</tool_call>\n";
+  // Each marker can be preceded by whitespace, but once started must be
+  // contiguous. Inside a parameter even a partial end tag is literal data.
+  for (const std::string marker : {"<tool_call>", "<function=", "<parameter=",
+                                   "</function>", "</tool_call>"}) {
+    SCOPED_TRACE(marker);
+    const size_t start = call.find(marker);
+    ASSERT_NE(start, std::string::npos);
+    const std::string location =
+        "tool call 1 at byte " + std::to_string(call.size() + start) + ": ";
+    for (size_t length = 1; length < marker.size(); ++length) {
+      SCOPED_TRACE(length);
+      const std::string text =
+          call + call.substr(0, start + length) + " \t\r\n";
+      for (const bool truncated : {false, true}) {
+        SCOPED_TRACE(truncated);
+        std::string calls;
+        auto status = Parse(iree_make_string_view(text.data(), text.size()),
+                            truncated, &calls);
+        EXPECT_EQ(iree_status_code(status), IREE_STATUS_INVALID_ARGUMENT);
+        EXPECT_TRUE(iree_string_view_starts_with(
+            iree_status_message(status),
+            iree_make_string_view(location.data(), location.size())));
+        iree_status_free(status);
+        EXPECT_TRUE(calls.empty());
+      }
+    }
+  }
+}
+
 TEST_F(ToolXmlTest, NamesAreDataAndEscapesOnlyBelongToJson) {
   std::string calls;
   IREE_ASSERT_OK(

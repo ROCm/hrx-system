@@ -21,7 +21,7 @@ static iree_status_t loom_serve_text_tool_xml_quote(
 }
 
 typedef struct loom_serve_text_tool_xml_cursor_t {
-  // Unconsumed model output, borrowed for this completion only.
+  // Exact unconsumed suffix of the borrowed model output.
   iree_string_view_t remaining;
   // Generation stopped at its token limit instead of producing EOS.
   bool truncated;
@@ -29,12 +29,25 @@ typedef struct loom_serve_text_tool_xml_cursor_t {
   bool incomplete;
 } loom_serve_text_tool_xml_cursor_t;
 
+// Skip ASCII whitespace between tags. Keeping the original right edge lets
+// prefix checks see whitespace inside an unfinished marker and keeps offsets
+// relative to the original input.
+static iree_string_view_t loom_serve_text_tool_xml_skip_space(
+    iree_string_view_t text) {
+  while (text.size && (text.data[0] == ' ' ||
+                       (text.data[0] >= '\t' && text.data[0] <= '\r'))) {
+    ++text.data;
+    --text.size;
+  }
+  return text;
+}
+
 static iree_status_t loom_serve_text_tool_xml_consume(
     loom_serve_text_tool_xml_cursor_t* cursor, iree_string_view_t literal) {
   if (cursor->incomplete) {
     return iree_ok_status();
   }
-  cursor->remaining = iree_string_view_trim(cursor->remaining);
+  cursor->remaining = loom_serve_text_tool_xml_skip_space(cursor->remaining);
   if (!iree_string_view_consume_prefix(&cursor->remaining, literal)) {
     if (cursor->truncated &&
         (!cursor->remaining.size ||
@@ -242,7 +255,7 @@ static iree_status_t loom_serve_text_tool_xml_parameters_parse(
     }
   }
   iree_host_size_t count = 0;
-  cursor->remaining = iree_string_view_trim(cursor->remaining);
+  cursor->remaining = loom_serve_text_tool_xml_skip_space(cursor->remaining);
   const iree_string_view_t prefix = IREE_SV("<parameter=");
   while (iree_status_is_ok(status) && !cursor->incomplete &&
          cursor->remaining.size &&
@@ -288,8 +301,9 @@ static iree_status_t loom_serve_text_tool_xml_parameters_parse(
       }
       if (iree_status_is_ok(status)) {
         ++count;
-        cursor->remaining = iree_string_view_trim(iree_string_view_substr(
-            cursor->remaining, end + end_tag.size, IREE_HOST_SIZE_MAX));
+        cursor->remaining =
+            loom_serve_text_tool_xml_skip_space(iree_string_view_remove_prefix(
+                cursor->remaining, end + end_tag.size));
       }
     }
   }
@@ -301,12 +315,19 @@ static iree_status_t loom_serve_text_tool_xml_parameters_parse(
 }
 
 static iree_status_t loom_serve_text_tool_xml_parse(
-    const loom_serve_text_tool_schemas_t* schemas, iree_string_view_t text,
-    bool truncated, iree_string_builder_t* tool_calls) {
-  iree_host_size_t tool_count = 0;
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(tool_calls, "["));
+    iree_string_view_t declarations, iree_string_view_t text, bool truncated,
+    iree_string_builder_t* tool_calls) {
   loom_serve_text_tool_xml_cursor_t cursor = {
-      .remaining = iree_string_view_trim(text), .truncated = truncated};
+      .remaining = loom_serve_text_tool_xml_skip_space(text),
+      .truncated = truncated};
+  if (!cursor.remaining.size) {
+    return iree_string_builder_append_cstring(tool_calls, "[]");
+  }
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(tool_calls, "["));
+  loom_serve_text_tool_schemas_t schemas;
+  IREE_RETURN_IF_ERROR(loom_serve_text_tool_schemas_initialize(
+      declarations, tool_calls->allocator, &schemas));
+  iree_host_size_t tool_count = 0;
   iree_string_builder_t arguments;
   iree_string_builder_initialize(tool_calls->allocator, &arguments);
   iree_status_t status = iree_ok_status();
@@ -319,7 +340,7 @@ static iree_status_t loom_serve_text_tool_xml_parse(
           loom_serve_text_tool_xml_name(&cursor, IREE_SV("<function="), &name);
     }
     const loom_serve_text_chat_tool_t* tool =
-        loom_serve_text_tool_schemas_find(schemas, name);
+        loom_serve_text_tool_schemas_find(&schemas, name);
     iree_string_builder_reset(&arguments);
     if (iree_status_is_ok(status)) {
       status =
@@ -358,7 +379,7 @@ static iree_status_t loom_serve_text_tool_xml_parse(
         status = iree_string_builder_append_cstring(tool_calls, "}}");
       }
       ++tool_count;
-      cursor.remaining = iree_string_view_trim(cursor.remaining);
+      cursor.remaining = loom_serve_text_tool_xml_skip_space(cursor.remaining);
     }
   }
   if (iree_status_is_ok(status)) {
@@ -374,6 +395,7 @@ static iree_status_t loom_serve_text_tool_xml_parse(
     status = iree_status_join(contextual, status);
   }
   iree_string_builder_deinitialize(&arguments);
+  loom_serve_text_tool_schemas_deinitialize(&schemas);
   return status;
 }
 
@@ -413,19 +435,11 @@ static iree_status_t loom_serve_text_tool_xml_start(
                               "tool input must be UTF-8");
     }
   }
-  loom_serve_text_tool_schemas_t schemas = {0};
   iree_string_builder_t output;
   iree_string_builder_initialize(module->host_allocator, &output);
-  iree_status_t status = iree_ok_status();
-  if (iree_string_view_trim(inputs[1]).size) {
-    status = loom_serve_text_tool_schemas_initialize(
-        inputs[0], module->host_allocator, &schemas);
-  }
-  if (iree_status_is_ok(status)) {
-    status = loom_serve_text_tool_xml_parse(
-        &schemas, inputs[1],
-        iree_vm_call_value_argument_load(&params->call, 0) != 0, &output);
-  }
+  iree_status_t status = loom_serve_text_tool_xml_parse(
+      inputs[0], inputs[1],
+      iree_vm_call_value_argument_load(&params->call, 0) != 0, &output);
   iree_vm_buffer_t* buffer = NULL;
   if (iree_status_is_ok(status)) {
     iree_string_view_t value = iree_string_builder_view(&output);
@@ -442,7 +456,6 @@ static iree_status_t loom_serve_text_tool_xml_start(
   }
   iree_vm_buffer_release(buffer);
   iree_string_builder_deinitialize(&output);
-  loom_serve_text_tool_schemas_deinitialize(&schemas);
   return status;
 }
 
