@@ -6,6 +6,8 @@
 
 #include "loom/serve/service/text/chat_fields.h"
 
+#include <string.h>
+
 typedef struct loom_serve_text_chat_fields_t {
   // Number of declared fields.
   iree_host_size_t count;
@@ -14,6 +16,38 @@ typedef struct loom_serve_text_chat_fields_t {
   // Whether fields outside this consumer's view may pass through.
   loom_serve_text_chat_field_flags_t flags;
 } loom_serve_text_chat_fields_t;
+
+// Native keys have literal spellings. An escaped alias must not pass as an
+// extension and let a caller default or repeat a field the client supplied.
+static iree_status_t loom_serve_text_chat_check_extension(
+    const loom_serve_text_chat_fields_t* fields, iree_string_view_t key) {
+  if (iree_string_view_find_char(key, '\\', 0) == IREE_STRING_VIEW_NPOS) {
+    return iree_ok_status();
+  }
+  // Bound scratch by the protocol vocabulary. Each ASCII byte takes at most
+  // six bytes in JSON (\uXXXX), even if the entire key is escaped.
+  iree_host_size_t max_length = 0;
+  for (iree_host_size_t i = 0; i < fields->count; ++i) {
+    max_length = iree_max(max_length, strlen(fields->values[i].name));
+  }
+  if (key.size > 6 * max_length) {
+    return iree_ok_status();
+  }
+  char* decoded = (char*)iree_alloca(key.size);
+  iree_host_size_t length = 0;
+  IREE_RETURN_IF_ERROR(
+      iree_json_unescape_string(key, key.size, decoded, &length));
+  const iree_string_view_t name = iree_make_string_view(decoded, length);
+  for (iree_host_size_t i = 0; i < fields->count; ++i) {
+    const char* field = fields->values[i].name;
+    if (iree_string_view_equal(name, iree_make_cstring_view(field))) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "escaped chat field '%s' must be spelled literally", field);
+    }
+  }
+  return iree_ok_status();
+}
 
 static iree_status_t loom_serve_text_chat_field_visit(
     void* user_data, iree_string_view_t key, iree_json_value_type_t type,
@@ -50,7 +84,7 @@ static iree_status_t loom_serve_text_chat_field_visit(
   }
   if (iree_any_bit_set(fields->flags,
                        LOOM_SERVE_TEXT_CHAT_FIELDS_IGNORE_UNKNOWN)) {
-    return iree_ok_status();
+    return loom_serve_text_chat_check_extension(fields, key);
   }
   return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                           "unsupported chat field '%.*s'", (int)key.size,

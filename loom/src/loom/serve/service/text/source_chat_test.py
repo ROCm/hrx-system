@@ -76,6 +76,22 @@ class RequestTest(unittest.TestCase):
         self.assertEqual(value["prompt"], "abxabx#ba")
         self.assertEqual(value["tokens"], [0, 1, 2, 0, 1, 2, 3, 1, 0])
 
+    def test_escaped_native_keys_cannot_hide_in_extensions(self):
+        for member, field in (
+            (r'"str\u0065am":false', "stream"),
+            (r'"max_completion_token\u0073":1', "max_completion_tokens"),
+        ):
+            with self.subTest(member=member):
+                result = self.execute(self.request()[:-1] + "," + member + "}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"escaped chat field '{field}'", result.stderr)
+
+        for key in (r"m\u0065ta", r"\u0061_very_long_name_for_a_model_specific_option"):
+            with self.subTest(key=key):
+                result = self.execute(self.request()[:-1] + ',"' + key + '":1}')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["prompt"], "abxa")
+
     def test_card_selects_versioned_policy_with_identical_chat_behavior(self):
         request = self.request()
         direct = self.execute(request, "bx")

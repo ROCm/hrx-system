@@ -430,8 +430,10 @@ descriptor, and tool-call history objects do not cause rejection. The complete
 original request remains available to the model program. Required values,
 supported content types, and the types and bounds of consumed fields are still
 checked: an unknown content type is an error rather than a silently omitted
-part of the prompt. Duplicate native fields reject, including a null followed
-by another value.
+part of the prompt. Spell native field names literally. A JSON escape in a
+native key, or a duplicate native key even when the first value is null,
+causes a request error. These rules leave model-specific extensions and the
+contents of function arguments to the model program.
 
 Optional native controls accept null as omission. This includes `tools`, output
 limits, `stream_options`, `media_io_kwargs`, image `detail`, and optional message
