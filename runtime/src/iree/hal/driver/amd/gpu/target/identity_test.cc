@@ -102,6 +102,7 @@ TEST(TargetIdentityTest, AcceptsArchitectureQualifiedAmdhsaNames) {
       {"amdgpu12.01", "gfx1201"},
       {"amdgpu12.50", "gfx1250"},
       {"amdgpu12.50", "gfx1250-strict"},
+      {"amdgpu12.50s", "gfx1250-strict"},
       {"amdgpu13.10", "gfx1310"},
       {"amdgpu9", "gfx9-generic"},
       {"amdgpu9.4", "gfx9-4-generic"},
@@ -151,6 +152,10 @@ TEST(TargetIdentityTest, RejectsMalformedOrContradictoryAmdhsaTriples) {
            "amdgpu9.5-amd-amdhsa--gfx950",
            "amdgpu11-amd-amdhsa--gfx1170",
            "amdgpu12-amd-amdhsa--gfx1250",
+           "amdgpu12.50s-amd-amdhsa--gfx1250",
+           "amdgpu12.50s-amd-amdhsa--gfx12-5-generic",
+           "amdgpu12.51s-amd-amdhsa--gfx1250-strict",
+           "amdgpu12.50ss-amd-amdhsa--gfx1250-strict",
        }) {
     SCOPED_TRACE(name);
     iree_hal_amd_gpu_target_identity_t identity;

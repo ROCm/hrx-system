@@ -308,7 +308,10 @@ static iree_status_t iree_hal_amd_gpu_executable_admit(
         IREE_STATUS_FAILED_PRECONDITION,
         "ASAN global layout requires scale-three ASAN configuration");
   }
-  iree_hal_amd_gpu_target_identity_t artifact = image->target;
+  const bool gfx1250 = target->version.major == 12 &&
+                       target->version.minor == 5 &&
+                       target->version.stepping == 0;
+  iree_host_size_t a0_kernel_count = 0;
   for (iree_host_size_t i = 0; i < image->metadata.kernel_count; ++i) {
     const iree_hal_amd_gpu_metadata_kernel_t* kernel =
         &image->metadata.kernels[i];
@@ -318,15 +321,13 @@ static iree_status_t iree_hal_amd_gpu_executable_admit(
           IREE_STATUS_UNIMPLEMENTED,
           "GPU image requires module initialization or device-enqueue linkage");
     }
-    // LLVM emits this annotation for other processors too. It constrains only
-    // GFX1250; interpreting it as an unconditional target would reject ordinary
-    // GFX11 and GFX12.0 code objects produced by the same compiler.
-    if (target->version.major == 12 && target->version.minor == 5 &&
-        target->version.stepping == 0 &&
-        !iree_string_view_is_empty(kernel->gfx1250_revision)) {
+    // Some compilers emit this annotation even on other processors. It
+    // constrains execution only on GFX1250.
+    if (gfx1250 && !iree_string_view_is_empty(kernel->gfx1250_revision)) {
       iree_string_view_t required_target;
       if (iree_string_view_equal(kernel->gfx1250_revision, IREE_SV("A0"))) {
         required_target = IREE_SV("gfx1250-strict");
+        ++a0_kernel_count;
       } else if (iree_string_view_equal(kernel->gfx1250_revision,
                                         IREE_SV("B0"))) {
         required_target = IREE_SV("gfx1250");
@@ -340,12 +341,16 @@ static iree_status_t iree_hal_amd_gpu_executable_admit(
             IREE_STATUS_INCOMPATIBLE, "GPU kernel requires target `%.*s`",
             (int)required_target.size, required_target.data);
       }
-      if (artifact.kind == IREE_HAL_AMD_GPU_TARGET_KIND_EXACT &&
-          artifact.version.major == 12 && artifact.version.minor == 5 &&
-          artifact.version.stepping == 0) {
-        artifact.target = required_target;
-      }
     }
+  }
+  // Older compilers use the base ELF machine for both revisions. A direct
+  // load can specialize that machine if every live kernel requires A0.
+  // Neither an explicitly strict machine nor a generic one can be retargeted.
+  iree_hal_amd_gpu_target_identity_t artifact = image->target;
+  if (a0_kernel_count && a0_kernel_count == image->metadata.kernel_count &&
+      iree_string_view_equal(artifact.processor, IREE_SV("gfx1250"))) {
+    artifact.target = IREE_SV("gfx1250-strict");
+    artifact.processor = artifact.target;
   }
   const iree_hal_amd_gpu_target_compatibility_t compatibility =
       iree_hal_amd_gpu_target_identity_check_compatible(&artifact, target);

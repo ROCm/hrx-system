@@ -10,6 +10,7 @@
 #include <cstring>
 #include <semaphore>
 #include <set>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -939,6 +940,55 @@ TEST_P(ExecutableTest, RejectsWrongTargetBeforeAllocatingNativeStorage) {
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INCOMPATIBLE, Load());
   EXPECT_EQ(executable_, nullptr);
   EXPECT_EQ(native_.calls, 0u);
+}
+
+TEST_P(ExecutableTest, Gfx1250RevisionMustQualifyTheWholeImage) {
+  // Test machine-only admission with a real linked image. The test controls
+  // native allocation and never dispatches these modified code objects.
+  std::string_view elf(reinterpret_cast<const char*>(bytes_.data()),
+                       bytes_.size());
+  for (size_t i = elf.find("amdhsa.target"); i != elf.npos;
+       i = elf.find("amdhsa.target", i + 1)) {
+    bytes_[i] = '_';
+  }
+  std::vector<size_t> revisions;
+  for (size_t i = 0; i < image_.metadata.kernel_count; ++i) {
+    const auto revision = image_.metadata.kernels[i].gfx1250_revision;
+    if (!iree_string_view_is_empty(revision)) {
+      // The decoded strings borrow the contiguous input in bytes_.
+      ASSERT_EQ(revision.size, 2u);
+      revisions.push_back(revision.data - elf.data());
+      std::memcpy(&bytes_[revisions.back()], "B0", 2);
+    }
+  }
+
+  // A strict machine cannot run on B0 even if every kernel claims B0.
+  iree_unaligned_store_le_u32(bytes_.data() + 48, 0x0eb);
+  IREE_ASSERT_OK(iree_hal_amd_gpu_target_identity_parse_artifact_key(
+      IREE_SV("gfx1250"), &target_));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INCOMPATIBLE, Load());
+  ASSERT_EQ(executable_, nullptr);
+  EXPECT_EQ(native_.calls, 0u);
+
+  // Older HIP compilers annotate all kernels. A base machine qualifies for
+  // A0 only with a complete set of matching annotations.
+  iree_unaligned_store_le_u32(bytes_.data() + 48, 0x049);
+  IREE_ASSERT_OK(iree_hal_amd_gpu_target_identity_parse_artifact_key(
+      IREE_SV("gfx1250-strict"), &target_));
+  for (size_t offset : revisions) {
+    std::memcpy(&bytes_[offset], "A0", 2);
+  }
+  if (!revisions.empty() && revisions.size() == image_.metadata.kernel_count) {
+    IREE_ASSERT_OK(Load());
+    Release();
+    const size_t key = elf.rfind(".gfx1250_revision", revisions.front());
+    ASSERT_NE(key, elf.npos);
+    bytes_[key] = '_';
+  }
+  const uint32_t calls = native_.calls;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INCOMPATIBLE, Load());
+  EXPECT_EQ(executable_, nullptr);
+  EXPECT_EQ(native_.calls, calls);
 }
 
 TEST_P(ExecutableTest, RuntimeConfigurationRequiresProvisionedServices) {
