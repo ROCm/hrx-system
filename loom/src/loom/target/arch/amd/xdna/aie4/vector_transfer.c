@@ -14,6 +14,7 @@
 #include "loom/ops/low/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/target/arch/amd/xdna/aie/register_op.h"
+#include "loom/target/arch/amd/xdna/aie/vector_memory.h"
 #include "loom/target/arch/amd/xdna/aie4/core_contract_lower_rules.h"
 #include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
 #include "loom/target/registers.h"
@@ -23,8 +24,6 @@ enum {
   LOOM_AIE4_X_BYTES = 64,
   // Independent scalar displacement registers in the SRAM address unit.
   LOOM_AIE4_DISPLACEMENT_REGISTER_COUNT = 8,
-  // Smallest naturally aligned vector transfer.
-  LOOM_AIE4_MIN_TRANSFER_BYTES = 16,
 };
 
 static loom_value_id_t loom_aie4_transfer_value(const loom_op_t* op) {
@@ -83,10 +82,10 @@ static bool loom_aie4_cursor_access(
       return false;
   }
   const uint32_t bytes = packet_lanes * access->element_byte_count;
-  if (access->minimum_alignment >= LOOM_AIE4_MIN_TRANSFER_BYTES) {
+  if (access->minimum_alignment >= LOOM_AIE_MIN_VECTOR_TRANSFER_BYTES) {
     // Aligned prefixes use vector instructions. A short static tail can use
     // fixed displacements until they exhaust the physical register file.
-    if (bytes >= LOOM_AIE4_MIN_TRANSFER_BYTES ||
+    if (bytes >= LOOM_AIE_MIN_VECTOR_TRANSFER_BYTES ||
         (!access->dynamic_term_count && access->element_byte_count != 8 &&
          packet_lanes <= LOOM_AIE4_DISPLACEMENT_REGISTER_COUNT)) {
       return false;

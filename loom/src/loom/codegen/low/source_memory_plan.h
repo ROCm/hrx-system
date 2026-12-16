@@ -281,6 +281,11 @@ typedef struct loom_low_source_memory_access_plan_t {
   // and physical-byte operations use only address facts; this never strengthens
   // the root.
   uint32_t minimum_alignment;
+  // Low bits of the dynamic displacement divisors from byte_origin_value_id.
+  // Generated memory rules specify at most a 16-bit alignment.
+  uint16_t dynamic_displacement_mask;
+  // Low bits of the static offset and dynamic divisors from view_value_id.
+  uint16_t view_displacement_mask;
   // Dynamic address terms. The first |dynamic_view_base_term_count| entries
   // belong to the source view base; remaining entries describe indexed access.
   loom_low_source_memory_dynamic_term_t

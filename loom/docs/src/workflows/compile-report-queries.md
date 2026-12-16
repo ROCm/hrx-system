@@ -264,6 +264,64 @@ jq '.source_low.selection_summaries.rows[]? |
     with_entries(select(.value != null))' report.json
 ```
 
+## Find transfers limited by alignment
+
+`vector.transfer_alignment` covers two ways a load or store can lose
+vector access. Each stage includes `alignment_limited_op_count` when at
+least one operation qualifies. Scan summary reports for either stage, even
+when the legalization scalarization count is zero.
+
+```shell
+jq -r '(.compile_report // .) |
+    select(.target_legalization.alignment_limited_op_count > 0 or
+           .source_low.alignment_limited_op_count > 0) | input_filename' *.report.json
+```
+
+With `--compile-report=details`, `suggest` groups examples by stage, address
+category, argument position, and alignment pair. Expand the finding to see
+each access and any retained source location.
+
+```shell
+loom-compile-report suggest kernel.report.json --expand vector.transfer_alignment
+jq '(.compile_report // .) | (.target_legalization, .source_low) | .rows[]? |
+    select(.transfer_alignment) |
+    {function, source_op, transfer_alignment, emitted_low_op_count} |
+    with_entries(select(.value != null))' kernel.report.json
+```
+
+| Report section | What the compiler established |
+| --- | --- |
+| `target_legalization` | The operation expanded to scalar lanes. Alignment was the only unmet requirement of a rule for `lane_count` lanes. `required_bytes` is the smallest alignment among the eligible rules tried. |
+| `source_low` | The target accepted the vector and chose scalar accesses for `payload_bytes`. `required_bytes` is the minimum alignment for vector access. The row records the actual `emitted_low_op_count`. |
+
+For example, a scalarized load with `proven_bytes = 2`, `required_bytes = 4`,
+and `lane_count = 4` needs a four-byte-aligned start for a four-lane rule.
+Legalization counts the original operation once across projected packets.
+
+On AIE2P and AIE4, a 64-byte load starting one byte into an aligned tile
+can reach source-to-Low intact and then use scalar accesses. The report
+names the tile view and shows 1 B proven and at least 16 B required.
+Moving the load to a 16-byte boundary may allow several smaller vector
+transfers. The Low count includes address arithmetic and vector assembly.
+
+| `address_source` | What to check |
+| --- | --- |
+| `buffer` | The displacements preserve the required alignment. Check the buffer start at every caller, including any suballocation. |
+| `view` | Check the first byte of the named view after slicing. An aligned allocation can contain unaligned slices. |
+| `index` | The offset from the view may lose alignment. Check indices and strides or separate the aligned region. |
+| `layout` | The address is provably misaligned. Change the layout or keep the scalar transfer. |
+
+A 210-byte record stride preserves two-byte alignment. Even from a
+256-byte-aligned allocation, every other record starts two bytes off a
+four-byte boundary. An unconditional four-byte promise on those slices would
+be incorrect.
+
+[Carry existing alignment guarantees](../guide/buffers-views-memory.md#aligned-bases-enable-wide-transfers)
+from the allocation or caller. `buffer.assume.alignment` and
+`view.assume.alignment` make unchecked promises. Use the result only when
+the named address satisfies the promise on every path. Recompile, check the
+remaining scalarizations and final instructions, and measure the workload.
+
 ## Inspect cache preferences
 
 A valid [cache preference](../guide/buffers-views-memory.md#describe-reuse-on-individual-accesses)

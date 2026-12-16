@@ -15,6 +15,7 @@
 #include "loom/codegen/low/lower/rule_emit.h"
 #include "loom/codegen/low/lower/source_plan.h"
 #include "loom/codegen/low/source_memory_plan.h"
+#include "loom/error/source.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/util/fact_cfg.h"
@@ -168,6 +169,93 @@ static uint16_t loom_low_lower_report_key_ordinal(
   return wide_report_key->report_key_ordinal;
 }
 
+loom_low_transfer_alignment_t loom_low_classify_transfer_alignment(
+    const loom_module_t* module, const loom_block_t* entry,
+    const loom_low_source_memory_access_plan_t* access, uint32_t lane_count,
+    uint16_t required_alignment) {
+  const uint32_t mask = required_alignment - 1u;
+  const uint32_t offset = (uint32_t)access->static_byte_offset;
+  loom_value_id_t value_id = access->view_value_id;
+  loom_low_alignment_source_t source;
+  if (((offset | access->dynamic_displacement_mask) & mask) == 0) {
+    value_id = access->byte_origin_value_id;
+    source = loom_type_is_buffer(loom_module_value_type(module, value_id))
+                 ? LOOM_LOW_ALIGNMENT_BUFFER
+                 : LOOM_LOW_ALIGNMENT_VIEW;
+  } else {
+    // Any fixed nonzero low bits after adding an aligned origin and dynamic
+    // terms rule out an alignment promise, even on the view itself.
+    const uint32_t multiple = (uint32_t)loom_value_fact_displaced_alignment(
+        access->root_minimum_alignment, access->dynamic_displacement_mask);
+    if ((offset & (multiple - 1u) & mask) != 0) {
+      source = LOOM_LOW_ALIGNMENT_LAYOUT;
+    } else if ((access->view_displacement_mask & mask) == 0) {
+      source = LOOM_LOW_ALIGNMENT_VIEW;
+    } else {
+      source = LOOM_LOW_ALIGNMENT_INDEX;
+    }
+  }
+  const loom_value_t* value = loom_module_value(module, value_id);
+  return (loom_low_transfer_alignment_t){
+      .proven_bytes = (uint16_t)access->minimum_alignment,
+      .required_bytes = required_alignment,
+      .lane_count = lane_count,
+      .value_id = value_id,
+      .argument_index =
+          loom_value_is_block_arg(value) && loom_value_def_block(value) == entry
+              ? loom_value_def_index(value)
+              : UINT16_MAX,
+      .source = source,
+  };
+}
+
+void loom_low_transfer_site_initialize(const loom_module_t* module,
+                                       const loom_op_t* op,
+                                       loom_low_transfer_alignment_t alignment,
+                                       loom_low_transfer_site_t* out_site) {
+  *out_site = (loom_low_transfer_site_t){
+      .alignment = alignment,
+      .address_name = loom_module_value_name(module, alignment.value_id),
+  };
+  loom_source_range_t range;
+  if (loom_source_resolve((loom_source_resolver_t){0}, module, op->location,
+                          &range)) {
+    out_site->filename = range.filename;
+    out_site->line = range.start_line;
+    out_site->column = range.start_column;
+  }
+}
+
+// A scalar plan can establish a necessary alignment without having probed a
+// native rule. Short tails and volatile lane accesses have independent limits.
+static iree_status_t loom_low_lower_report_scalar_transfer(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    const loom_low_lower_plan_report_t* plan,
+    const loom_low_transfer_site_t** out_site) {
+  const loom_low_source_memory_access_plan_t* access = plan->scalar_transfer;
+  const uint16_t required_bytes = plan->minimum_vector_bytes;
+  if (access->minimum_alignment >= required_bytes ||
+      access->vector_lane_count * access->element_byte_count < required_bytes ||
+      iree_any_bit_set(access->access_flags,
+                       LOOM_MEMORY_ACCESS_FLAG_VOLATILE)) {
+    return iree_ok_status();
+  }
+  loom_low_transfer_site_t* site = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(&context->result->report->row_arena,
+                                           sizeof(*site), (void**)&site));
+  const loom_block_t* entry = loom_region_const_entry_block(
+      loom_func_like_body(context->source_function));
+  loom_low_transfer_alignment_t alignment =
+      loom_low_classify_transfer_alignment(context->module, entry, access,
+                                           access->vector_lane_count,
+                                           required_bytes);
+  alignment.scalar_element_bytes = (uint8_t)access->element_byte_count;
+  loom_low_transfer_site_initialize(context->module, source_op, alignment,
+                                    site);
+  *out_site = site;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_low_lower_report_prepare_selected_plan(
     loom_low_lower_context_t* context,
     const loom_low_lower_selected_plan_t* selected_plan) {
@@ -208,6 +296,8 @@ static iree_status_t loom_low_lower_report_prepare_selected_plan(
       loom_low_lower_selected_plan_rule_set(selected_plan);
   const loom_low_lower_rule_t* rule =
       loom_low_lower_selected_plan_rule(selected_plan);
+  const bool is_elided = iree_any_bit_set(selected_plan->flags,
+                                          LOOM_LOW_LOWER_SELECTED_PLAN_ELIDED);
   const bool has_target_plan =
       selected_plan->kind == LOOM_LOW_LOWER_SELECTED_PLAN_CALLBACK ||
       selected_plan->kind == LOOM_LOW_LOWER_SELECTED_PLAN_DESCRIPTOR_MATRIX;
@@ -220,8 +310,7 @@ static iree_status_t loom_low_lower_report_prepare_selected_plan(
   if (rule != NULL) {
     const loom_low_lower_selected_source_memory_t* memory =
         loom_low_lower_selected_plan_source_memory(selected_plan);
-    if (memory && !iree_any_bit_set(selected_plan->flags,
-                                    LOOM_LOW_LOWER_SELECTED_PLAN_ELIDED)) {
+    if (memory && !is_elided) {
       row.cache_policy =
           loom_low_source_memory_unencoded_cache_policy(&memory->access);
       if (iree_any_bit_set(selected_plan->flags,
@@ -281,10 +370,12 @@ static iree_status_t loom_low_lower_report_prepare_selected_plan(
     loom_low_lower_plan_report_t plan_report = {0};
     IREE_RETURN_IF_ERROR(context->policy->describe_plan.fn(
         context->policy->describe_plan.user_data, context,
-        selected_plan->source_op, target_plan,
-        iree_any_bit_set(selected_plan->flags,
-                         LOOM_LOW_LOWER_SELECTED_PLAN_ELIDED),
+        selected_plan->source_op, target_plan, is_elided,
         row.execution_count_plus_one, &plan_report));
+    if (plan_report.scalar_transfer && !is_elided) {
+      IREE_RETURN_IF_ERROR(loom_low_lower_report_scalar_transfer(
+          context, selected_plan->source_op, &plan_report, &row.transfer));
+    }
     row.plan_key = plan_report.plan_key;
     row.cache_policy = plan_report.cache_policy;
     if (plan_report.native_contraction_facts != NULL) {

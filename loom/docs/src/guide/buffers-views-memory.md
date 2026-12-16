@@ -223,6 +223,8 @@ When XDNA stages a kernel's bindings in tile memory, the copies have new
 addresses. The compiler chooses their alignment from the DMA, element, and
 vector transfer requirements, then accounts for each view's displacement.
 A page-aligned external buffer does not require a page-aligned tile allocation.
+[Check transfer alignment in the compile report](../workflows/compile-report-queries.md#find-transfers-limited-by-alignment)
+to find scalar accesses caused by offsets into the tile.
 
 A byte offset that is a multiple of 64 preserves 64-byte alignment. Moving
 one `i32` element from that base guarantees only four-byte alignment.

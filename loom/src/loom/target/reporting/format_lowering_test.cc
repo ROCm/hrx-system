@@ -157,11 +157,11 @@ TEST(CompileReportFormatTest, FormatsSourceToLowSelectionAndMemory) {
       .source_op_name = IREE_SVL("scalar.addi"),
       .source_op_kind = 42,
       .selection_kind = LOOM_TARGET_COMPILE_REPORT_SOURCE_LOW_SELECTION_RULE,
+      .native_transition_source_type = LOOM_SCALAR_TYPE_F32,
+      .native_transition_destination_type = LOOM_SCALAR_TYPE_F16,
       .plan_key = IREE_SVL("test.scalar_addi.strategy.native"),
       .native_contraction_facts = &kNativeContractionFacts,
       .native_transition_facts = &kNativeTransitionFacts,
-      .native_transition_source_type = LOOM_SCALAR_TYPE_F32,
-      .native_transition_destination_type = LOOM_SCALAR_TYPE_F16,
       .descriptor_key = IREE_SVL("test.add.i32"),
       .descriptor_semantic_tag = IREE_SVL("integer.add.i32"),
       .emitted_low_op_count = 1,
@@ -562,7 +562,9 @@ TEST(CompileReportFormatTest, LegalizationPeaksDoNotRequireDetailedRows) {
     loom_target_compile_report_record_legalization_summary(
         &report, LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_ACTION_REWRITTEN,
         LOOM_TARGET_COMPILE_REPORT_LEGALIZER_STRATEGY_REFERENCE,
-        /*scalarized=*/true, created_op_count);
+        /*scalarized=*/true,
+        /*required_alignment=*/created_op_count == 40 ? 4 : 0,
+        created_op_count);
   }
   EXPECT_EQ(report.math_legalization_rows.count, 0u);
   EXPECT_EQ(report.target_legalization_rows.count, 0u);
@@ -585,6 +587,8 @@ TEST(CompileReportFormatTest, LegalizationPeaksDoNotRequireDetailedRows) {
   }
   ExpectObjectUint64Equals(LookupObject(root, IREE_SV("math_legalization")),
                            IREE_SV("native_alternative_op_count"), 1);
+  ExpectObjectUint64Equals(LookupObject(root, IREE_SV("target_legalization")),
+                           IREE_SV("alignment_limited_op_count"), 1);
   iree_string_builder_deinitialize(&builder);
   loom_target_compile_report_deinitialize(&report);
 }

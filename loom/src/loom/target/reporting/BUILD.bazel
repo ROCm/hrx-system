@@ -76,6 +76,7 @@ loom_cc_library(
     deps = [
         "//loom/src/loom/analysis:native_layout",
         "//loom/src/loom/codegen/low:planning_statistics",
+        "//loom/src/loom/codegen/low:transfer_alignment",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops:cache",
         "//loom/src/loom/ops:op_defs",

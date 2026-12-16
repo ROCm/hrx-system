@@ -77,6 +77,8 @@ void loom_target_compile_report_deinitialize(
   loom_target_compile_report_row_list_deinitialize(allocator,
                                                    &report->source_low_rows);
   loom_target_compile_report_row_list_deinitialize(
+      allocator, &report->source_low_transfer_sites);
+  loom_target_compile_report_row_list_deinitialize(
       allocator, &report->source_low_target_rows);
   loom_target_compile_report_row_list_deinitialize(
       allocator, &report->source_low_transform_rows);
@@ -735,6 +737,47 @@ static void loom_target_compile_report_merge_target_resources(
   }
 }
 
+static void loom_target_compile_report_merge_legalization_summary(
+    loom_target_compile_report_t* report,
+    const loom_target_compile_report_t* source) {
+  report->target_legalization_maximum_created_op_count =
+      iree_max(report->target_legalization_maximum_created_op_count,
+               source->target_legalization_maximum_created_op_count);
+  report->target_legalization_legal_op_count +=
+      source->target_legalization_legal_op_count;
+  report->target_legalization_rewritten_op_count +=
+      source->target_legalization_rewritten_op_count;
+  report->target_legalization_scalarized_op_count +=
+      source->target_legalization_scalarized_op_count;
+  report->target_legalization_alignment_limited_op_count +=
+      source->target_legalization_alignment_limited_op_count;
+  report->target_legalization_target_rewritten_op_count +=
+      source->target_legalization_target_rewritten_op_count;
+  report->target_legalization_reference_rewritten_op_count +=
+      source->target_legalization_reference_rewritten_op_count;
+  report->target_legalization_deferred_op_count +=
+      source->target_legalization_deferred_op_count;
+  report->target_legalization_invalid_ir_op_count +=
+      source->target_legalization_invalid_ir_op_count;
+  report->target_legalization_unsupported_op_count +=
+      source->target_legalization_unsupported_op_count;
+  report->target_legalization_unhandled_op_count +=
+      source->target_legalization_unhandled_op_count;
+  report->math_legalization_maximum_created_op_count =
+      iree_max(report->math_legalization_maximum_created_op_count,
+               source->math_legalization_maximum_created_op_count);
+  report->math_legalization_rewritten_op_count +=
+      source->math_legalization_rewritten_op_count;
+  report->math_legalization_native_alternative_op_count +=
+      source->math_legalization_native_alternative_op_count;
+  report->math_legalization_rejected_op_count +=
+      source->math_legalization_rejected_op_count;
+  report->math_legalization_missing_policy_op_count +=
+      source->math_legalization_missing_policy_op_count;
+  report->math_legalization_missing_recipe_op_count +=
+      source->math_legalization_missing_recipe_op_count;
+}
+
 static void loom_target_compile_report_merge_evidence_summary(
     loom_target_compile_report_t* report,
     const loom_target_compile_report_t* entry_report) {
@@ -768,40 +811,9 @@ static void loom_target_compile_report_merge_evidence_summary(
   report->source_low_unkeyed_maximum_emitted_op_count =
       iree_max(report->source_low_unkeyed_maximum_emitted_op_count,
                entry_report->source_low_unkeyed_maximum_emitted_op_count);
-  report->target_legalization_maximum_created_op_count =
-      iree_max(report->target_legalization_maximum_created_op_count,
-               entry_report->target_legalization_maximum_created_op_count);
-  report->target_legalization_legal_op_count +=
-      entry_report->target_legalization_legal_op_count;
-  report->target_legalization_rewritten_op_count +=
-      entry_report->target_legalization_rewritten_op_count;
-  report->target_legalization_scalarized_op_count +=
-      entry_report->target_legalization_scalarized_op_count;
-  report->target_legalization_target_rewritten_op_count +=
-      entry_report->target_legalization_target_rewritten_op_count;
-  report->target_legalization_reference_rewritten_op_count +=
-      entry_report->target_legalization_reference_rewritten_op_count;
-  report->target_legalization_deferred_op_count +=
-      entry_report->target_legalization_deferred_op_count;
-  report->target_legalization_invalid_ir_op_count +=
-      entry_report->target_legalization_invalid_ir_op_count;
-  report->target_legalization_unsupported_op_count +=
-      entry_report->target_legalization_unsupported_op_count;
-  report->target_legalization_unhandled_op_count +=
-      entry_report->target_legalization_unhandled_op_count;
-  report->math_legalization_maximum_created_op_count =
-      iree_max(report->math_legalization_maximum_created_op_count,
-               entry_report->math_legalization_maximum_created_op_count);
-  report->math_legalization_rewritten_op_count +=
-      entry_report->math_legalization_rewritten_op_count;
-  report->math_legalization_native_alternative_op_count +=
-      entry_report->math_legalization_native_alternative_op_count;
-  report->math_legalization_rejected_op_count +=
-      entry_report->math_legalization_rejected_op_count;
-  report->math_legalization_missing_policy_op_count +=
-      entry_report->math_legalization_missing_policy_op_count;
-  report->math_legalization_missing_recipe_op_count +=
-      entry_report->math_legalization_missing_recipe_op_count;
+  report->source_low_alignment_limited_op_count +=
+      entry_report->source_low_alignment_limited_op_count;
+  loom_target_compile_report_merge_legalization_summary(report, entry_report);
   if (first_entry) {
     report->function_name = entry_report->function_name;
     report->lowered_symbol = entry_report->lowered_symbol;
@@ -1280,6 +1292,27 @@ loom_target_compile_report_record_source_low_selection_summary_row(
   return iree_ok_status();
 }
 
+// Lowering and per-entry reports can be retired immediately after recording.
+// Only scalar memory plans carry a site, which must follow the row's lifetime.
+static iree_status_t loom_target_compile_report_append_source_low_detail(
+    loom_target_compile_report_t* report,
+    const loom_target_compile_report_source_low_row_t* row) {
+  if (!row->transfer || iree_allocator_is_null(report->allocator)) {
+    return loom_target_compile_report_row_list_append(
+        &report->source_low_rows, sizeof(*row), report->allocator, row);
+  }
+  loom_target_compile_report_row_list_t* sites =
+      &report->source_low_transfer_sites;
+  IREE_RETURN_IF_ERROR(loom_target_compile_report_row_list_append(
+      sites, sizeof(*row->transfer), report->allocator, row->transfer));
+  const loom_low_transfer_site_t* tail = (const loom_low_transfer_site_t*)
+      loom_target_compile_report_vec_const_rows(sites->tail);
+  loom_target_compile_report_source_low_row_t copy = *row;
+  copy.transfer = &tail[sites->tail->count - 1];
+  return loom_target_compile_report_row_list_append(
+      &report->source_low_rows, sizeof(copy), report->allocator, &copy);
+}
+
 static iree_status_t loom_target_compile_report_append_evidence_rows(
     loom_target_compile_report_t* report,
     const loom_target_compile_report_t* entry_report,
@@ -1410,10 +1443,18 @@ static iree_status_t loom_target_compile_report_append_evidence_rows(
                        LOOM_TARGET_COMPILE_REPORT_DETAIL_SOURCE_LOW_ROWS)) {
     if (loom_target_compile_report_wants_details(
             report, LOOM_TARGET_COMPILE_REPORT_DETAIL_SOURCE_LOW_ROWS)) {
-      IREE_RETURN_IF_ERROR(loom_target_compile_report_row_list_append_all(
-          &report->source_low_rows, &entry_report->source_low_rows,
-          sizeof(loom_target_compile_report_source_low_row_t),
-          report->allocator));
+      for (const loom_target_compile_report_vec_t* vec =
+               entry_report->source_low_rows.head;
+           vec != NULL; vec = vec->next) {
+        const loom_target_compile_report_source_low_row_t* rows =
+            (const loom_target_compile_report_source_low_row_t*)
+                loom_target_compile_report_vec_const_rows(vec);
+        for (iree_host_size_t i = 0; i < vec->count; ++i) {
+          IREE_RETURN_IF_ERROR(
+              loom_target_compile_report_append_source_low_detail(report,
+                                                                  &rows[i]));
+        }
+      }
       IREE_RETURN_IF_ERROR(loom_target_compile_report_row_list_append_all(
           &report->loop_pipeline_stage_rows,
           &entry_report->loop_pipeline_stage_rows,
@@ -1578,40 +1619,10 @@ iree_status_t loom_target_compile_report_merge_function_evidence(
       &report->subgroup_access_summary,
       &function_report->subgroup_access_summary);
 
-  report->target_legalization_maximum_created_op_count =
-      iree_max(report->target_legalization_maximum_created_op_count,
-               function_report->target_legalization_maximum_created_op_count);
-  report->target_legalization_legal_op_count +=
-      function_report->target_legalization_legal_op_count;
-  report->target_legalization_rewritten_op_count +=
-      function_report->target_legalization_rewritten_op_count;
-  report->target_legalization_scalarized_op_count +=
-      function_report->target_legalization_scalarized_op_count;
-  report->target_legalization_target_rewritten_op_count +=
-      function_report->target_legalization_target_rewritten_op_count;
-  report->target_legalization_reference_rewritten_op_count +=
-      function_report->target_legalization_reference_rewritten_op_count;
-  report->target_legalization_deferred_op_count +=
-      function_report->target_legalization_deferred_op_count;
-  report->target_legalization_invalid_ir_op_count +=
-      function_report->target_legalization_invalid_ir_op_count;
-  report->target_legalization_unsupported_op_count +=
-      function_report->target_legalization_unsupported_op_count;
-  report->target_legalization_unhandled_op_count +=
-      function_report->target_legalization_unhandled_op_count;
-  report->math_legalization_maximum_created_op_count =
-      iree_max(report->math_legalization_maximum_created_op_count,
-               function_report->math_legalization_maximum_created_op_count);
-  report->math_legalization_rewritten_op_count +=
-      function_report->math_legalization_rewritten_op_count;
-  report->math_legalization_native_alternative_op_count +=
-      function_report->math_legalization_native_alternative_op_count;
-  report->math_legalization_rejected_op_count +=
-      function_report->math_legalization_rejected_op_count;
-  report->math_legalization_missing_policy_op_count +=
-      function_report->math_legalization_missing_policy_op_count;
-  report->math_legalization_missing_recipe_op_count +=
-      function_report->math_legalization_missing_recipe_op_count;
+  report->source_low_alignment_limited_op_count +=
+      function_report->source_low_alignment_limited_op_count;
+  loom_target_compile_report_merge_legalization_summary(report,
+                                                        function_report);
 
   loom_target_compile_report_accumulate_wait_plan(&report->wait_plan,
                                                   &function_report->wait_plan);
@@ -1806,9 +1817,10 @@ iree_status_t loom_target_compile_report_record_source_low_row(
   report->detail_flags |= LOOM_TARGET_COMPILE_REPORT_DETAIL_SOURCE_LOW_ROWS;
   if (loom_target_compile_report_wants_details(
           report, LOOM_TARGET_COMPILE_REPORT_DETAIL_SOURCE_LOW_ROWS)) {
-    IREE_RETURN_IF_ERROR(loom_target_compile_report_row_list_append(
-        &report->source_low_rows, sizeof(*row), report->allocator, row));
+    IREE_RETURN_IF_ERROR(
+        loom_target_compile_report_append_source_low_detail(report, row));
   }
+  report->source_low_alignment_limited_op_count += row->transfer != NULL;
   if (row->emitted_low_op_count == 0) {
     return iree_ok_status();
   }
@@ -1939,11 +1951,13 @@ void loom_target_compile_report_record_legalization_summary(
     loom_target_compile_report_t* report,
     loom_target_compile_report_legalization_action_t action,
     loom_target_compile_report_legalizer_strategy_t legalizer_strategy,
-    bool scalarized, uint64_t created_op_count) {
+    bool scalarized, uint16_t required_alignment, uint64_t created_op_count) {
   report->detail_flags |=
       LOOM_TARGET_COMPILE_REPORT_DETAIL_TARGET_LEGALIZATION_ROWS;
   loom_target_compile_report_count_legalization_action(
       report, action, legalizer_strategy, scalarized);
+  report->target_legalization_alignment_limited_op_count +=
+      required_alignment != 0;
   report->target_legalization_maximum_created_op_count = iree_max(
       report->target_legalization_maximum_created_op_count, created_op_count);
 }
@@ -1953,7 +1967,7 @@ iree_status_t loom_target_compile_report_record_legalization_row(
     const loom_target_compile_report_legalization_row_t* row) {
   loom_target_compile_report_record_legalization_summary(
       report, row->action, row->legalizer_strategy, row->scalarized,
-      row->created_op_count);
+      row->transfer.alignment.required_bytes, row->created_op_count);
   return loom_target_compile_report_row_list_append(
       &report->target_legalization_rows, sizeof(*row), report->allocator, row);
 }

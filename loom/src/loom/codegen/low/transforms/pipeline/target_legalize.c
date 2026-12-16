@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "loom/analysis/contract.h"
+#include "loom/codegen/low/lower/report.h"
 #include "loom/codegen/low/lower/source_query.h"
 #include "loom/codegen/low/lower/source_selection.h"
 #include "loom/codegen/low/pipeline/pass_environment.h"
@@ -35,6 +36,7 @@
 #include "loom/target/reporting/report.h"
 #include "loom/transforms/vector/component_packet_legalization.h"
 #include "loom/util/adaptive_sort.h"
+#include "loom/util/reference_facts.h"
 #include "loom/util/walk.h"
 
 typedef struct loom_low_target_legalize_final_rejection_t {
@@ -57,12 +59,14 @@ typedef struct loom_low_target_legalize_report_decision_t {
   loom_target_compile_report_legalizer_strategy_t strategy;
   // Whether this source rewrite lineage expanded vector semantics into lanes.
   bool scalarized;
+  // Whether a generated descendant expanded vector semantics into lanes.
+  bool descendant_scalarized;
+  // Weakest alignment that would admit a native projection of this transfer.
+  loom_low_transfer_alignment_t transfer_alignment;
   // Operations created across this source rewrite lineage.
   uint64_t created_op_count;
   // Operations erased across this source rewrite lineage.
   uint64_t erased_op_count;
-  // Whether a generated descendant expanded vector semantics into lanes.
-  bool descendant_scalarized;
   // Operations created while rewriting generated descendants.
   uint64_t descendant_created_op_count;
   // Operations erased while rewriting generated descendants.
@@ -337,6 +341,37 @@ loom_low_target_legalize_report_decision(
     }
   }
   return NULL;
+}
+
+// Projected probes refer to the original transfer's first byte. Generated
+// packets may begin elsewhere, so their requirements cannot describe it.
+static void loom_low_target_legalize_observe_alignment(
+    void* user_data, const loom_op_t* source_op,
+    const loom_low_source_memory_access_plan_t* access, uint32_t lane_count,
+    uint16_t required_alignment) {
+  loom_low_target_legalize_function_state_t* state =
+      (loom_low_target_legalize_function_state_t*)user_data;
+  loom_low_target_legalize_report_decision_t* decision =
+      loom_low_target_legalize_report_decision(state, source_op);
+  if (!decision) {
+    return;
+  }
+  loom_low_transfer_alignment_t* transfer = &decision->transfer_alignment;
+  if (!loom_low_target_legalize_report_wants_rows(state)) {
+    // Summary collection needs only the presence of an eligible transfer.
+    transfer->required_bytes = required_alignment;
+    return;
+  }
+  if (transfer->required_bytes != 0 &&
+      (transfer->required_bytes < required_alignment ||
+       (transfer->required_bytes == required_alignment &&
+        transfer->lane_count >= lane_count))) {
+    return;
+  }
+  const loom_block_t* entry = loom_region_const_entry_block(
+      loom_func_like_body(state->selection->func));
+  *transfer = loom_low_classify_transfer_alignment(
+      state->module, entry, access, lane_count, required_alignment);
 }
 
 static uint32_t loom_low_target_legalize_report_lineage_hash(
@@ -725,13 +760,20 @@ static iree_status_t loom_low_target_legalize_publish_report(
              LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_ACTION_REWRITTEN)) {
       continue;
     }
+    const uint16_t required_alignment =
+        decision->scalarized ? decision->transfer_alignment.required_bytes : 0;
     if (decision->row) {
+      if (required_alignment != 0) {
+        loom_low_transfer_site_initialize(state->module, decision->op,
+                                          decision->transfer_alignment,
+                                          &decision->row->transfer);
+      }
       status = loom_target_compile_report_record_legalization_row(
           state->compile_report, decision->row);
     } else {
       loom_target_compile_report_record_legalization_summary(
           state->compile_report, decision->action, decision->strategy,
-          decision->scalarized, decision->created_op_count);
+          decision->scalarized, required_alignment, decision->created_op_count);
     }
   }
   return status;
@@ -1831,6 +1873,10 @@ IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_low_target_legalize_function(
   loom_value_fact_table_t* fact_table = NULL;
   IREE_RETURN_IF_ERROR(
       loom_pass_value_facts_acquire(pass, module, fact_scope, &fact_table));
+  const loom_low_lower_transfer_alignment_observer_t alignment_observer = {
+      .fn = loom_low_target_legalize_observe_alignment,
+      .user_data = &state,
+  };
   state.lower_options = (loom_low_lower_options_t){
       .target_ref = selection->target_ref,
       .target_facts = selection->target_facts,
@@ -1840,6 +1886,12 @@ IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_low_target_legalize_function(
       .fact_table = fact_table,
       .emitter = diagnostic_emitter,
       .max_errors = pass_state->max_errors,
+      .alignment_observer =
+          state.compile_report &&
+                  pass_state->policy !=
+                      LOOM_TARGET_LEGALIZATION_POLICY_REFERENCE_ONLY
+              ? &alignment_observer
+              : NULL,
   };
 
   state.legalization_context = (loom_target_legalization_context_t){

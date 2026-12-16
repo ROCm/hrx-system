@@ -253,6 +253,16 @@ typedef struct loom_low_lower_source_plan_observer_t {
   void* user_data;
 } loom_low_lower_source_plan_observer_t;
 
+// Observes an unsupported transfer with an otherwise eligible native rule.
+typedef struct loom_low_lower_transfer_alignment_observer_t {
+  // The access is borrowed for the call. |lane_count| may be a projection.
+  void (*fn)(void* user_data, const loom_op_t* source_op,
+             const loom_low_source_memory_access_plan_t* access,
+             uint32_t lane_count, uint16_t required_alignment);
+  // Caller-owned state receiving rejected transfer facts.
+  void* user_data;
+} loom_low_lower_transfer_alignment_observer_t;
+
 typedef uint64_t (*loom_low_lower_source_memory_root_byte_offset_fn_t)(
     void* user_data, const loom_low_lower_context_t* context,
     const loom_low_source_memory_access_plan_t* source_memory_access);
@@ -582,14 +592,15 @@ typedef struct loom_low_lower_selected_plan_view_t {
   bool elided;
 } loom_low_lower_selected_plan_view_t;
 
-typedef enum loom_low_lower_report_selection_kind_e {
+typedef uint8_t loom_low_lower_report_selection_kind_t;
+enum loom_low_lower_report_selection_kind_e {
   // No source-low selection was recorded.
   LOOM_LOW_LOWER_REPORT_SELECTION_NONE = 0,
   // Selection came from a table-driven lowering rule.
   LOOM_LOW_LOWER_REPORT_SELECTION_RULE = 1,
   // Selection came from a target-owned callback plan.
   LOOM_LOW_LOWER_REPORT_SELECTION_PLAN = 2,
-} loom_low_lower_report_selection_kind_t;
+};
 
 // One source-to-target-low selection row captured for production diagnostics.
 typedef struct loom_low_lower_report_row_t {
@@ -601,6 +612,10 @@ typedef struct loom_low_lower_report_row_t {
   loom_op_kind_t source_op_kind;
   // Selection mechanism used for this source operation.
   loom_low_lower_report_selection_kind_t selection_kind;
+  // Source scalar type for |native_transition_facts| when present.
+  loom_scalar_type_t native_transition_source_type;
+  // Destination scalar type for |native_transition_facts| when present.
+  loom_scalar_type_t native_transition_destination_type;
   // Policy rule-set ordinal for table-driven rules, or UINT16_MAX otherwise.
   uint16_t rule_set_index;
   // Rule-table ordinal inside |rule_set_index|, or UINT16_MAX otherwise.
@@ -613,10 +628,8 @@ typedef struct loom_low_lower_report_row_t {
   const loom_native_contraction_facts_t* native_contraction_facts;
   // Generated native source-owner movement selected for this source op.
   const loom_native_transition_facts_t* native_transition_facts;
-  // Source scalar type for |native_transition_facts| when present.
-  loom_scalar_type_t native_transition_source_type;
-  // Destination scalar type for |native_transition_facts| when present.
-  loom_scalar_type_t native_transition_destination_type;
+  // Alignment-limited scalar memory plan, or NULL. Owned by the report.
+  const loom_low_transfer_site_t* transfer;
   // First low descriptor key emitted by this source op, if any.
   iree_string_view_t descriptor_key;
   // First low descriptor semantic tag emitted by this source op, if any.
@@ -926,6 +939,10 @@ typedef struct loom_low_lower_plan_report_t {
   loom_scalar_type_t native_transition_destination_type;
   // Explicit locality request and the effect of this selection.
   loom_cache_policy_resolution_t cache_policy;
+  // Smallest naturally aligned vector packet bypassed by |scalar_transfer|.
+  uint16_t minimum_vector_bytes;
+  // Dense transfer implemented with scalar accesses. Borrowed during prepare.
+  const loom_low_source_memory_access_plan_t* scalar_transfer;
 } loom_low_lower_plan_report_t;
 
 typedef iree_status_t (*loom_low_lower_describe_plan_fn_t)(
@@ -1296,6 +1313,8 @@ typedef struct loom_low_lower_options_t {
   const loom_low_lower_component_functions_t* component_functions;
   // Optional allocator enabling production source-low report rows.
   iree_allocator_t report_allocator;
+  // Optional legalization report consumer of alignment-only transfer misses.
+  const loom_low_lower_transfer_alignment_observer_t* alignment_observer;
 } loom_low_lower_options_t;
 
 typedef uint32_t loom_low_lower_static_launch_config_flags_t;

@@ -606,6 +606,40 @@ static iree_status_t loom_target_compile_report_append_native_transition_text(
   return iree_string_builder_append_cstring(builder, "]}");
 }
 
+static iree_status_t loom_target_compile_report_format_transfer_alignment(
+    const loom_low_transfer_site_t* site, iree_string_builder_t* builder) {
+  const loom_low_transfer_alignment_t* transfer = &site->alignment;
+  const iree_string_view_t source =
+      loom_target_compile_report_alignment_source_name(transfer->source);
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+      builder,
+      " proven_bytes=%u required_bytes=%u %s=%" PRIu32 " address_source=%.*s",
+      (unsigned)transfer->proven_bytes, (unsigned)transfer->required_bytes,
+      transfer->scalar_element_bytes ? "payload_bytes" : "transfer_lanes",
+      transfer->scalar_element_bytes
+          ? transfer->lane_count * transfer->scalar_element_bytes
+          : transfer->lane_count,
+      (int)source.size, source.data));
+  if (!iree_string_view_is_empty(site->address_name)) {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        builder, " address=%%%.*s", (int)site->address_name.size,
+        site->address_name.data));
+  } else if (transfer->argument_index != UINT16_MAX) {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        builder, " argument_index=%u", (unsigned)transfer->argument_index));
+  } else {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        builder, " value_id=%" PRIu32, transfer->value_id));
+  }
+  if (!iree_string_view_is_empty(site->filename)) {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        builder, " location=%.*s:%" PRIu32 ":%" PRIu32,
+        (int)site->filename.size, site->filename.data, site->line,
+        site->column));
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_target_compile_report_format_source_low_rows(
     const loom_target_compile_report_t* report,
     iree_string_builder_t* builder) {
@@ -642,6 +676,11 @@ static iree_status_t loom_target_compile_report_format_source_low_rows(
               row, builder));
       IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
           builder, " emitted_ops=%u", row->emitted_low_op_count));
+      if (row->transfer) {
+        IREE_RETURN_IF_ERROR(
+            loom_target_compile_report_format_transfer_alignment(row->transfer,
+                                                                 builder));
+      }
       if (row->cache_policy.effect) {
         const iree_string_view_t scope =
             loom_cache_scope_name(row->cache_policy.scope);
@@ -1471,6 +1510,11 @@ static iree_status_t loom_target_compile_report_format_legalization_rows(
           (int)target_bundle_name.size, target_bundle_name.data,
           (int)target_config_name.size, target_config_name.data,
           row->scalarized ? "true" : "false"));
+      if (row->transfer.alignment.required_bytes != 0) {
+        IREE_RETURN_IF_ERROR(
+            loom_target_compile_report_format_transfer_alignment(&row->transfer,
+                                                                 builder));
+      }
       if (!iree_string_view_is_empty(row->descriptor_key)) {
         IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
             builder, " descriptor_key=%.*s", (int)row->descriptor_key.size,

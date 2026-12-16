@@ -203,8 +203,8 @@ TEST(CompileReportTest, AccumulatesEvidenceWithoutEntryRows) {
                                              0);
   loom_target_compile_report_record_legalization_summary(
       &source, LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_ACTION_REWRITTEN,
-      LOOM_TARGET_COMPILE_REPORT_LEGALIZER_STRATEGY_NONE,
-      /*scalarized=*/false, /*created_op_count=*/2);
+      LOOM_TARGET_COMPILE_REPORT_LEGALIZER_STRATEGY_REFERENCE,
+      /*scalarized=*/true, /*required_alignment=*/4, /*created_op_count=*/2);
 
   loom_target_compile_report_t merged;
   loom_target_compile_report_initialize(iree_allocator_system(), &merged);
@@ -214,6 +214,7 @@ TEST(CompileReportTest, AccumulatesEvidenceWithoutEntryRows) {
   EXPECT_EQ(merged.merged_evidence_count, 2u);
   EXPECT_EQ(merged.schedule_node_count, 6u);
   EXPECT_EQ(merged.target_legalization_rewritten_op_count, 2u);
+  EXPECT_EQ(merged.target_legalization_alignment_limited_op_count, 2u);
 
   loom_target_compile_report_deinitialize(&merged);
   loom_target_compile_report_deinitialize(&source);

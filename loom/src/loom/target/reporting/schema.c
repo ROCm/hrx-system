@@ -455,6 +455,21 @@ iree_string_view_t loom_target_compile_report_legalizer_strategy_name(
   }
 }
 
+iree_string_view_t loom_target_compile_report_alignment_source_name(
+    loom_low_alignment_source_t source) {
+  switch (source) {
+    case LOOM_LOW_ALIGNMENT_BUFFER:
+      return IREE_SV("buffer");
+    case LOOM_LOW_ALIGNMENT_VIEW:
+      return IREE_SV("view");
+    case LOOM_LOW_ALIGNMENT_INDEX:
+      return IREE_SV("index");
+    case LOOM_LOW_ALIGNMENT_LAYOUT:
+      return IREE_SV("layout");
+  }
+  IREE_BUILTIN_UNREACHABLE();
+}
+
 iree_string_view_t loom_target_compile_report_math_action_name(
     loom_target_compile_report_math_action_t action) {
   switch (action) {

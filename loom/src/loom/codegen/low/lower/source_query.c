@@ -527,6 +527,7 @@ static iree_status_t loom_low_lower_source_query_contract(
               .fn = loom_low_lower_source_query_accept_placement,
               .user_data = context,
           },
+      .alignment_observer = context->options->alignment_observer,
   };
   loom_low_lower_source_query_coverage_t* coverage = NULL;
   if (iree_status_is_ok(status) && !fact_table_changed &&

@@ -121,6 +121,8 @@ iree_string_view_t loom_target_compile_report_capability_value_kind_name(
     loom_target_compile_report_capability_value_kind_t kind);
 iree_string_view_t loom_target_compile_report_legalizer_strategy_name(
     loom_target_compile_report_legalizer_strategy_t strategy);
+iree_string_view_t loom_target_compile_report_alignment_source_name(
+    loom_low_alignment_source_t source);
 iree_string_view_t loom_target_compile_report_math_action_name(
     loom_target_compile_report_math_action_t action);
 iree_string_view_t loom_target_compile_report_type_kind_name(

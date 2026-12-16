@@ -1,0 +1,106 @@
+// RUN: with-checks compile-report target=spirv:vulkan1.3+bda+extended-types pipeline=source-low
+
+// The authored width has no rule. The two projected packets must report a
+// single opportunity on the original load. The output has its own proof.
+func.def @packets(%arena: buffer, %out: buffer) {
+  %c0 = index.constant 0 : offset
+  %input = buffer.view %arena[%c0] : buffer -> view<8xf16>
+  %output = buffer.view %out[%c0] : buffer -> view<8xf16>
+  %aligned = view.assume.alignment %output {minimum_alignment = 4} : view<8xf16>
+  %value = vector.load %input[0] : view<8xf16> -> vector<8xf16>
+  vector.store %value, %aligned[0] : vector<8xf16>, view<8xf16>
+  func.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: target_legalization * alignment_limited=1
+CHECK: COMPILE-REPORT: target_legalization[*] * source_op=vector.load * proven_bytes=2 required_bytes=4 transfer_lanes=4 address_source=buffer address=%arena location=*transfer_alignment.loom-test:* *
+
+// ====
+// RUN: with-checks compile-report target=spirv:vulkan1.3+bda+extended-types pipeline=source-low
+
+// A buffer promise cannot cover arbitrary slice offsets. Among byte-packing
+// rules, two bytes of alignment suffice even when four could also be used.
+func.def @slices(%arena: buffer, %offset: offset) {
+  %c0 = index.constant 0 : offset
+  %base = buffer.assume.alignment %arena {minimum_alignment = 16} : buffer
+  %input = buffer.view %base[%c0] : buffer -> view<4xi8>
+  %slice = buffer.view %base[%offset] : buffer -> view<4xi8>
+  %value = vector.load %input[0] : view<4xi8> -> vector<4xi8>
+  vector.store %value, %slice[0] : vector<4xi8>, view<4xi8>
+  func.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: target_legalization * alignment_limited=1
+CHECK: COMPILE-REPORT: target_legalization[*] * source_op=vector.store * proven_bytes=1 required_bytes=2 transfer_lanes=4 address_source=view address=%slice *
+
+// ====
+// RUN: with-checks compile-report target=spirv:vulkan1.3+bda+extended-types pipeline=source-low
+
+// The dynamic index may select an odd byte. The store always selects one.
+// An additional promise about the base of either view would be ineffective.
+func.def @displacements(%arena: buffer, %position: index) {
+  %c0 = index.constant 0 : offset
+  %c1 = index.constant 1 : offset
+  %base = buffer.assume.alignment %arena {minimum_alignment = 16} : buffer
+  %input = buffer.view %base[%c0] : buffer -> view<16xi8>
+  %odd = buffer.view %base[%c1] : buffer -> view<2xi8>
+  %index = index.assume %position [range(%position, 0, 14)] : index
+  %value = vector.load %input[%index] : view<16xi8> -> vector<2xi8>
+  vector.store %value, %odd[0] : vector<2xi8>, view<2xi8>
+  func.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: target_legalization[*] * source_op=vector.load * required_bytes=2 transfer_lanes=2 address_source=index address=%input *
+CHECK: COMPILE-REPORT: target_legalization[*] * source_op=vector.store * required_bytes=2 transfer_lanes=2 address_source=layout address=%odd *
+
+// ====
+// RUN: with-checks compile-report target=spirv:vulkan1.3+bda+extended-types pipeline=source-low
+
+// No address guarantee makes strided lanes contiguous.
+#stride = #encoding.layout.strided<strides=[2]>
+func.def @strided(%source: buffer, %target: buffer) {
+  %base = index.constant 0 : offset
+  %input = buffer.view %source[%base] : buffer -> view<4xi8, #stride>
+  %output = buffer.view %target[%base] : buffer -> view<4xi8, #stride>
+  %v = vector.load %input[0] : view<4xi8, #stride> -> vector<4xi8>
+  vector.store %v, %output[0] : vector<4xi8>, view<4xi8, #stride>
+  func.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: target_legalization * scalarized=2 *
+CHECK-NOT: *alignment_limited=*
+
+// ====
+// RUN: with-checks compile-report target=spirv:vulkan1.3+bda target-legalize
+
+// The baseline profile lacks the arithmetic features of the packed rule.
+func.def @unavailable(%source: buffer) -> (vector<4xi16>) {
+  %base = index.constant 0 : offset
+  %input = buffer.view %source[%base] : buffer -> view<4xi16>
+  %v = vector.load %input[0] : view<4xi16> -> vector<4xi16>
+  func.return %v : vector<4xi16>
+}
+
+// ----
+CHECK: COMPILE-REPORT: target_legalization[*] * source_op=vector.load * scalarized=true *
+CHECK-NOT: *alignment_limited=*
+
+// ====
+// RUN: with-checks compile-report target=spirv:vulkan1.3+bda+extended-types target-legalize{policy=reference-only}
+
+// Reference-only legalization leaves this transfer unhandled. A failed
+// contract probe alone does not count as a scalarized transfer.
+func.def @unhandled(%source: buffer) -> (vector<4xi16>) {
+  %base = index.constant 0 : offset
+  %input = buffer.view %source[%base] : buffer -> view<4xi16>
+  %value = vector.load %input[0] : view<4xi16> -> vector<4xi16>
+  func.return %value : vector<4xi16>
+}
+
+// ----
+CHECK: COMPILE-REPORT: target_legalization[*] * source_op=vector.load * action=unhandled * scalarized=false *
+CHECK-NOT: *alignment_limited=*

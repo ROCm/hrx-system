@@ -1,0 +1,32 @@
+// RUN: with-checks compile-report target=amd.xdna.aie4:core target-legalize{mode=final},source-to-low
+
+// Alignment of the tile cannot repair either displacement within it.
+func.def @tile(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 64} : buffer
+  %base = index.constant 0 : offset
+  %tile = buffer.view %aligned[%base] : buffer -> view<256xi8>
+  %row = vector.load %tile[1] : view<256xi8> -> vector<64xi8>
+  vector.store %row, %tile[136] : vector<64xi8>, view<256xi8>
+  func.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: source_low[*] * source_op=vector.load * emitted_ops=* proven_bytes=1 required_bytes=16 payload_bytes=64 address_source=layout address=%tile *
+CHECK: COMPILE-REPORT: source_low[*] * source_op=vector.store * emitted_ops=* proven_bytes=8 required_bytes=16 payload_bytes=64 address_source=layout address=%tile *
+
+// ====
+
+// RUN: with-checks compile-report target=amd.xdna.aie4:core target-legalize{mode=final},source-to-low
+
+// The cursor also handles payloads too short for a vector and volatile lanes.
+func.def @independent_limits(%storage: buffer) -> (vector<12xi8>, vector<64xi8>) {
+  %base = index.constant 0 : offset
+  %tile = buffer.view %storage[%base] : buffer -> view<64xi8>
+  %short = vector.load %tile[0] : view<64xi8> -> vector<12xi8>
+  %wide = vector.load<volatile> %tile[0] : view<64xi8> -> vector<64xi8>
+  func.return %short, %wide : vector<12xi8>, vector<64xi8>
+}
+
+// ----
+CHECK-COUNT-2: COMPILE-REPORT: source_low[*] * source_op=vector.load selection=plan plan_key=memory.vector.cursor *
+CHECK-NOT: COMPILE-REPORT: source_low * alignment_limited=*
