@@ -25,14 +25,16 @@ TEST(MediaRequestTest, SiblingFailureKeepsBothCausesInEitherOrder) {
     loom_service_preparation_result_t result = {};
     for (bool declined : {declined_first, !declined_first}) {
       if (declined) {
-        loom_serve_text_preparation_join(
-            &result, LOOM_SERVICE_WORK_DECLINED,
-            iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid image"));
+        EXPECT_EQ(loom_serve_text_preparation_join(
+                      &result, LOOM_SERVICE_WORK_DECLINED,
+                      iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                       "invalid image")),
+                  declined_first);
       } else {
-        loom_serve_text_preparation_join(
+        EXPECT_TRUE(loom_serve_text_preparation_join(
             &result, LOOM_SERVICE_WORK_FAILED,
             iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                             "pixel allocation failed"));
+                             "pixel allocation failed")));
       }
     }
     EXPECT_EQ(result.work, LOOM_SERVICE_WORK_FAILED);

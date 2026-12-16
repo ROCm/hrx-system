@@ -34,8 +34,8 @@ uint64_t FirstOutputCount(const loom_serve_service_t& interface) {
   return SampleCount(interface.telemetry.latency->first_output);
 }
 
-// Real source failures at two distinct ownership boundaries: request-local
-// output translation and model-wide publication after accepted device work.
+// Real source failures during request preparation, output translation and
+// model-wide publication after accepted device work.
 class FailedTextDiagnosticsTest
     : public loom_serve::testing::text::TextSendFailureServiceTest {
  protected:
@@ -58,6 +58,34 @@ class FailedTextDiagnosticsTest
             "\") : buffer\n"
             "  func.call @require(%failure, %diagnostic) : (i32, buffer)\n  " +
             original));
+    ASSERT_NO_FATAL_FAILURE(Load(control, history));
+  }
+
+  // Only the second call fails. Its diagnostic aliases the caller's arguments
+  // until input.require copies it into the request status.
+  void PrepareHistory(History history) {
+    const auto control =
+        iree::testing::MakeTempFilePath("history_failure_control", ".loom");
+    ASSERT_NO_FATAL_FAILURE(EditNativeProvider(
+        directory_ + "/control.loom", control,
+        "func.call @require(%c0, %error) : (i32, buffer)",
+        "%first = scalar.cmpi eq, %ordinal, %c0_i64 : i64\n"
+        "  %valid = scalar.extui %first : i1 to i32\n"
+        "  func.call @require(%valid, %arguments) : (i32, buffer)"));
+    ASSERT_NO_FATAL_FAILURE(Load(control, history));
+  }
+
+  static std::string HistoryRequest(bool stream) {
+    return std::string(R"({"model":"fixture-text","stream":)") +
+           (stream ? "true" : "false") + R"(,"messages":[
+             {"role":"user","content":"ab"},
+             {"role":"assistant","content":null,"tool_calls":[
+               {"type":"function","function":{"name":"a","arguments":"{}"}},
+               {"type":"function","function":{"name":"b","arguments":"request-private-canary"}}
+             ]}]})";
+  }
+
+  void Load(const std::string& control, History history) {
     auto model_options = ModelOptions();
     model_options.row_count = 1;
     model_options.sources.control = iree_make_cstring_view(control.c_str());
@@ -226,6 +254,90 @@ TEST_F(FailedTextDiagnosticsTest, UnreadRoleCommitsTheStreamBeforeToolFailure) {
 
 class FailedTextHistoryTest : public FailedTextDiagnosticsTest,
                               public ::testing::WithParamInterface<History> {};
+
+TEST_P(FailedTextHistoryTest,
+       HistoryRejectionPrecedesStreamingAndStaysPrivate) {
+  ASSERT_NO_FATAL_FAILURE(PrepareHistory(GetParam()));
+  for (const char* path :
+       {"/v1/chat/completions", "/v1/chat/completions/input_tokens"}) {
+    for (bool stream : {false, true}) {
+      const int client = Send(HistoryRequest(stream), "", path);
+      loom_serve_http_claim_t* claim = nullptr;
+      ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &claim));
+      ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+      const auto response = Read(client);
+      EXPECT_EQ(response.find("HTTP/1.1 400"), 0u) << response;
+      EXPECT_EQ(response.find("text/event-stream"), std::string::npos);
+      EXPECT_NE(response.find(R"("type":"loom_request_error")"),
+                std::string::npos);
+      EXPECT_NE(response.find(R"("code":"INVALID_ARGUMENT")"),
+                std::string::npos);
+      EXPECT_NE(response.find(R"("message":"request-private-canary")"),
+                std::string::npos)
+          << response;
+    }
+  }
+  EXPECT_EQ(interface_.telemetry.counters->rejected, 4u);
+  EXPECT_EQ(interface_.telemetry.counters->input_tokens, 0u);
+  CheckHistory(GetParam(), stream_, interface_.telemetry.stream);
+  if (GetParam() == History::kBorrowed) {
+    const auto logs = Logs();
+    EXPECT_NE(logs.find("chat rendering failed"), std::string::npos);
+    EXPECT_EQ(logs.find("request-private-canary"), std::string::npos);
+  }
+}
+
+TEST_F(FailedTextDiagnosticsTest,
+       HistoryRejectionSurvivesFailedDeliveryPrivately) {
+  ASSERT_NO_FATAL_FAILURE(PrepareHistory(History::kBorrowed));
+  for (const char* path :
+       {"/v1/chat/completions", "/v1/chat/completions/input_tokens"}) {
+    const int client = Send(HistoryRequest(true), "", path);
+    loom_serve_http_claim_t* claim = nullptr;
+    ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &claim));
+    send_allocator_.FailNextOwnerAllocation();
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+    ASSERT_FALSE(send_allocator_.armed());
+    EXPECT_TRUE(Read(client, /*allow_empty=*/true).empty());
+  }
+  EXPECT_EQ(interface_.telemetry.counters->failed, 2u);
+  const auto logs = Logs();
+  EXPECT_NE(logs.find("chat rendering failed"), std::string::npos);
+  EXPECT_NE(logs.find("response allocation witness"), std::string::npos);
+  EXPECT_EQ(logs.find("request-private-canary"), std::string::npos);
+}
+
+TEST_F(FailedTextDiagnosticsTest, WithdrawalKeepsHistoryRejectionPrivate) {
+  ASSERT_NO_FATAL_FAILURE(PrepareHistory(History::kBorrowed));
+  for (const char* path :
+       {"/v1/chat/completions", "/v1/chat/completions/input_tokens"}) {
+    const int client = Send(HistoryRequest(false), "", path);
+    loom_serve_http_claim_t* claim = nullptr;
+    ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &claim));
+    // Lend the head to the CPU, then disconnect before the owner consumes
+    // the result. The claim stays borrowed until the next owner turn.
+    bool progress = false;
+    IREE_ASSERT_OK(interface_.runtime.vtable->advance(interface_.runtime.self,
+                                                      0, &progress));
+    ASSERT_TRUE(interface_.runtime.vtable->is_pending(interface_.runtime.self));
+    const linger reset = {1, 0};
+    ASSERT_EQ(setsockopt(client, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)),
+              0);
+    ASSERT_EQ(close(client), 0);
+    ASSERT_TRUE(iree_notification_await(
+        loom_serve_http_server_notification(server_),
+        [](void* self) {
+          return !loom_serve_http_claim_is_open(
+              static_cast<loom_serve_http_claim_t*>(self));
+        },
+        claim, iree_infinite_timeout()));
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+  }
+  EXPECT_EQ(interface_.telemetry.counters->cancelled, 2u);
+  const auto logs = Logs();
+  EXPECT_NE(logs.find("chat rendering failed"), std::string::npos);
+  EXPECT_EQ(logs.find("request-private-canary"), std::string::npos);
+}
 
 TEST_P(FailedTextHistoryTest, FailedErrorSendRetainsTranslationCause) {
   ASSERT_NO_FATAL_FAILURE(Prepare(false, GetParam()));

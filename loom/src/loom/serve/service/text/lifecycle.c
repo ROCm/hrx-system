@@ -109,6 +109,34 @@ void loom_serve_text_lifecycle_fail(loom_serve_text_lifecycle_t* lifecycle,
   loom_service_telemetry_error(&lifecycle->telemetry, 0, status);
 }
 
+const loom_service_telemetry_diagnostic_t*
+loom_serve_text_lifecycle_preparation_reason(
+    const loom_serve_text_lifecycle_t* lifecycle,
+    loom_serve_text_request_stage_t stage, iree_status_code_t code,
+    loom_service_telemetry_diagnostic_t* storage) {
+  if (code == IREE_STATUS_OK || !lifecycle->telemetry.stream) {
+    return NULL;
+  }
+  static const iree_string_view_t operations[] = {
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_DOCUMENT] =
+          IREE_SVL("request decoding failed"),
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT] = IREE_SVL("chat rendering failed"),
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_COMPLETION] =
+          IREE_SVL("completion request failed"),
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_INPUT] =
+          IREE_SVL("input preparation failed"),
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_SEQUENCE] =
+          IREE_SVL("sequence preparation failed"),
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_MEDIA] =
+          IREE_SVL("media preparation failed"),
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_ADMISSION] =
+          IREE_SVL("request admission failed"),
+  };
+  loom_service_telemetry_diagnostic_capture_scoped(
+      operations[stage], iree_status_from_code(code), storage);
+  return storage;
+}
+
 void loom_serve_text_lifecycle_capture_reason(
     const loom_serve_text_lifecycle_t* lifecycle, const iree_status_t status,
     loom_service_telemetry_diagnostic_t* out_reason) {
@@ -148,18 +176,28 @@ void loom_serve_text_lifecycle_reply(
   iree_status_free(status);
 }
 
-void loom_serve_text_lifecycle_end(loom_serve_text_lifecycle_t* lifecycle,
-                                   loom_serve_text_receipt_t receipt,
-                                   loom_service_telemetry_outcome_t outcome,
-                                   uint64_t input_tokens,
-                                   const iree_status_t borrowed_status) {
+void loom_serve_text_lifecycle_withdraw(
+    loom_serve_text_lifecycle_t* lifecycle, loom_serve_text_receipt_t receipt,
+    loom_service_work_result_t work,
+    const loom_service_telemetry_diagnostic_t* reason,
+    const iree_status_t model_failure) {
   const loom_service_telemetry_completion_t completion = {
       .request = receipt.serial,
       .arrival_time = receipt.arrival_time,
-      .input_tokens = input_tokens,
-      .outcome = outcome};
-  loom_service_telemetry_request_end(&lifecycle->telemetry, &completion,
-                                     borrowed_status);
+      .outcome = loom_service_request_outcome(
+          iree_status_is_ok(model_failure) ? work : LOOM_SERVICE_WORK_FAILED,
+          LOOM_SERVICE_DELIVERY_WITHDRAWN)};
+  if (work == LOOM_SERVICE_WORK_FAILED) {
+    loom_service_telemetry_request_end_diagnostic(&lifecycle->telemetry,
+                                                  &completion, reason);
+  } else {
+    if (work == LOOM_SERVICE_WORK_DECLINED && lifecycle->telemetry.stream) {
+      loom_service_telemetry_error_diagnostic(&lifecycle->telemetry,
+                                              receipt.serial, reason);
+    }
+    loom_service_telemetry_request_end(&lifecycle->telemetry, &completion,
+                                       model_failure);
+  }
 }
 
 void loom_serve_text_lifecycle_request_end(

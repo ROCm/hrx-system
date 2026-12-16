@@ -9,19 +9,18 @@
 #include "iree/base/internal/unicode.h"
 #include "loom/service/json.h"
 
-void loom_serve_text_preparation_join(loom_service_preparation_result_t* result,
+bool loom_serve_text_preparation_join(loom_service_preparation_result_t* result,
                                       loom_service_work_result_t work,
                                       iree_status_t status) {
-  if (result->work == LOOM_SERVICE_WORK_DECLINED &&
-      work == LOOM_SERVICE_WORK_FAILED) {
+  if (result->work == LOOM_SERVICE_WORK_COMPLETED ||
+      (result->work == LOOM_SERVICE_WORK_DECLINED &&
+       work == LOOM_SERVICE_WORK_FAILED)) {
     result->work = work;
     result->status = iree_status_join(status, result->status);
-  } else {
-    if (result->work == LOOM_SERVICE_WORK_COMPLETED) {
-      result->work = work;
-    }
-    result->status = iree_status_join(result->status, status);
+    return work != LOOM_SERVICE_WORK_COMPLETED;
   }
+  result->status = iree_status_join(result->status, status);
+  return false;
 }
 
 iree_status_t loom_serve_text_preparation_finish(

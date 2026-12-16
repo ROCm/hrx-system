@@ -74,11 +74,13 @@ iree_status_t loom_serve_text_input_count_run(
     loom_serve_text_input_count_t* queue,
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t name,
     iree_host_size_t default_max_tokens, iree_host_size_t context_capacity,
-    loom_service_preparation_result_t* out_result) {
+    loom_serve_text_preparation_t* out_preparation) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, name.data, name.size);
   loom_serve_text_input_count_request_t* request = &queue->requests[0];
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, request->receipt.serial);
+  *out_preparation = (loom_serve_text_preparation_t){0};
+  loom_service_preparation_result_t* out_result = &out_preparation->result;
   queue->input_tokens = 0;
   loom_serve_text_chat_t chat = {0};
   loom_serve_text_request_document_t document;
@@ -88,6 +90,7 @@ iree_status_t loom_serve_text_input_count_run(
   if (out_result->work != LOOM_SERVICE_WORK_COMPLETED) {
     IREE_RETURN_AND_END_ZONE(z0, iree_ok_status());
   }
+  out_preparation->stage = LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT;
   iree_status_t status = loom_serve_text_chat_initialize(
       policy, name, document, request->receipt.serial,
       LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT, default_max_tokens,
@@ -99,6 +102,7 @@ iree_status_t loom_serve_text_input_count_run(
   loom_serve_text_media_span_t* media_spans = NULL;
   iree_host_size_t media_span_count = 0;
   if (iree_status_is_ok(status)) {
+    out_preparation->stage = LOOM_SERVE_TEXT_REQUEST_STAGE_INPUT;
     status = loom_serve_text_chat_prepare_input(
         &chat, 0, LOOM_SERVE_TEXT_CHAT_INPUT_RENDERED,
         LOOM_SERVE_TEXT_CHAT_BOUNDARY_FRESH, context_capacity, 0,
@@ -116,16 +120,11 @@ iree_status_t loom_serve_text_input_count_run(
 static void loom_serve_text_input_count_abort(
     const loom_serve_text_input_count_request_t* request,
     loom_serve_text_lifecycle_t* lifecycle, const iree_status_t failure,
-    loom_service_preparation_result_t result) {
+    loom_service_preparation_result_t result,
+    const loom_service_telemetry_diagnostic_t* reason) {
   const bool failed = !iree_status_is_ok(failure);
-  loom_serve_text_lifecycle_end(
-      lifecycle, request->receipt,
-      loom_service_request_outcome(
-          failed ? LOOM_SERVICE_WORK_FAILED : result.work,
-          LOOM_SERVICE_DELIVERY_WITHDRAWN),
-      0,
-      failed && result.work != LOOM_SERVICE_WORK_FAILED ? failure
-                                                        : result.status);
+  loom_serve_text_lifecycle_withdraw(lifecycle, request->receipt, result.work,
+                                     reason, failure);
   iree_status_free(result.status);
   if (failed) {
     iree_status_t notice = loom_serve_text_http_unavailable(
@@ -141,10 +140,16 @@ static void loom_serve_text_input_count_abort(
 
 iree_status_t loom_serve_text_input_count_complete(
     loom_serve_text_input_count_t* queue, bool stopping,
-    iree_status_t task_status, loom_service_preparation_result_t result,
+    iree_status_t task_status, loom_serve_text_preparation_t preparation,
     loom_serve_text_lifecycle_t* lifecycle, iree_string_builder_t* scratch) {
   const loom_serve_text_input_count_request_t request = queue->requests[0];
   loom_serve_text_input_count_remove(queue, 0);
+  const loom_service_preparation_result_t result = preparation.result;
+  loom_service_telemetry_diagnostic_t storage;
+  const loom_service_telemetry_diagnostic_t* reason =
+      loom_serve_text_lifecycle_preparation_reason(
+          lifecycle, preparation.stage, iree_status_code(result.status),
+          &storage);
   if (!iree_status_is_ok(task_status) || stopping ||
       !loom_serve_http_claim_is_open(request.claim)) {
     // A disconnected client cannot hide a source failure from the model owner.
@@ -152,18 +157,21 @@ iree_status_t loom_serve_text_input_count_complete(
                                       iree_status_is_ok(lifecycle->failure)
                                           ? task_status
                                           : lifecycle->failure,
-                                      result);
+                                      result, reason);
     return task_status;
   }
   if (result.work != LOOM_SERVICE_WORK_COMPLETED) {
     const bool unsupported = iree_status_is_unimplemented(result.status);
     const bool exhausted = iree_status_is_resource_exhausted(result.status);
-    loom_serve_text_http_answer_error(
-        lifecycle, request.claim, request.receipt, result.work,
+    bool delivered = false;
+    iree_status_t status = loom_serve_text_http_reply_error(
+        request.claim,
         unsupported ? LOOM_SERVE_HTTP_STATUS_NOT_IMPLEMENTED
         : exhausted ? LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE
                     : LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
-        result.status, queue->host_allocator);
+        result.status, queue->host_allocator, &delivered);
+    loom_serve_text_lifecycle_reply(lifecycle, request.receipt, result.work,
+                                    reason, status, delivered);
     return iree_ok_status();
   }
   iree_string_builder_reset(scratch);
@@ -188,7 +196,8 @@ bool loom_serve_text_input_count_cancel(
     const loom_serve_text_input_count_request_t request = queue->requests[i];
     if (stopping || !loom_serve_http_claim_is_open(request.claim)) {
       loom_serve_text_input_count_abort(&request, lifecycle, lifecycle->failure,
-                                        (loom_service_preparation_result_t){0});
+                                        (loom_service_preparation_result_t){0},
+                                        NULL);
       loom_serve_text_input_count_remove(queue, i);
       progress = true;
     } else {

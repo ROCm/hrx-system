@@ -60,7 +60,7 @@ void loom_serve_text_complete_retention(loom_serve_text_service_t* service);
 // request and propagates only |task_status| to the service owner.
 iree_status_t loom_serve_text_complete_preparation(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags,
-    iree_status_t task_status, loom_service_preparation_result_t result);
+    iree_status_t task_status, loom_serve_text_preparation_t preparation);
 
 // Completes native state admission and transfers the request into its row.
 iree_status_t loom_serve_text_complete_reservation(

@@ -48,11 +48,9 @@ static void loom_serve_text_checkpoint_retire(
     loom_serve_text_lifecycle_t* lifecycle, const iree_status_t model_failure) {
   const loom_serve_text_checkpoint_operation_t operation = *control;
   memset(control, 0, sizeof(*control));
-  loom_serve_text_lifecycle_end(lifecycle, operation.receipt,
-                                iree_status_is_ok(model_failure)
-                                    ? LOOM_SERVICE_TELEMETRY_CANCELLED
-                                    : LOOM_SERVICE_TELEMETRY_FAILED,
-                                0, model_failure);
+  loom_serve_text_lifecycle_withdraw(lifecycle, operation.receipt,
+                                     LOOM_SERVICE_WORK_COMPLETED, NULL,
+                                     model_failure);
   iree_status_t notice =
       operation.consumer.abort(operation.consumer.self, model_failure);
   if (!iree_status_is_ok(notice)) {

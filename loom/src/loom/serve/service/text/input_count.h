@@ -59,13 +59,13 @@ void loom_serve_text_input_count_enqueue(
 // Finite CPU work with the model's exclusive source invocation loan. Counts
 // full fresh input, including source-measured positions beyond
 // context_capacity. No request-local VM, row selection, or image projection is
-// performed. Request results move to |out_result|. Only shared failures
+// performed. Request results move to |out_preparation|. Only shared failures
 // escape through the task.
 iree_status_t loom_serve_text_input_count_run(
     loom_serve_text_input_count_t* queue,
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t name,
     iree_host_size_t default_max_tokens, iree_host_size_t context_capacity,
-    loom_service_preparation_result_t* out_result);
+    loom_serve_text_preparation_t* out_preparation);
 
 // Consumes the released head's outcome and relinquishes its claim. Telemetry
 // counts the utility request, not inference tokens that were never executed.
@@ -73,7 +73,7 @@ iree_status_t loom_serve_text_input_count_run(
 // response construction and delivery failures remain request-local.
 iree_status_t loom_serve_text_input_count_complete(
     loom_serve_text_input_count_t* queue, bool stopping,
-    iree_status_t task_status, loom_service_preparation_result_t result,
+    iree_status_t task_status, loom_serve_text_preparation_t preparation,
     loom_serve_text_lifecycle_t* lifecycle, iree_string_builder_t* scratch);
 
 // Cancels failed unborrowed claims, or all claims when stopping. The owner

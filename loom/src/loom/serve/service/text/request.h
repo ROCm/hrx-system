@@ -36,10 +36,29 @@ enum loom_serve_text_request_flag_bits_e {
 };
 typedef uint32_t loom_serve_text_request_flags_t;
 
+// The CPU borrower returns only host-owned facts for shared diagnostics.
+// The original status is private to the caller and may contain input bytes.
+typedef enum loom_serve_text_request_stage_e {
+  LOOM_SERVE_TEXT_REQUEST_STAGE_DOCUMENT = 0,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_COMPLETION,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_INPUT,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_SEQUENCE,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_MEDIA,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_ADMISSION,
+} loom_serve_text_request_stage_t;
+
+typedef struct loom_serve_text_preparation_t {
+  // Work disposition and owned status for the requesting consumer.
+  loom_service_preparation_result_t result;
+  // Operation that produced the primary cause, meaningful only on error.
+  loom_serve_text_request_stage_t stage;
+} loom_serve_text_preparation_t;
+
 // Appends a producer's outcome and consumes its status. Sibling image
 // projections can fail independently. An operational failure takes precedence
-// over a validation decline.
-void loom_serve_text_preparation_join(loom_service_preparation_result_t* result,
+// over a validation decline. Returns true if the new cause became primary.
+bool loom_serve_text_preparation_join(loom_service_preparation_result_t* result,
                                       loom_service_work_result_t work,
                                       iree_status_t status);
 
