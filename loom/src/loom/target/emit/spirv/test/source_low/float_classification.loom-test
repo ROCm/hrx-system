@@ -80,9 +80,9 @@ kernel.def @classify_f64() {
 // ----
                OpCapability Shader
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Float16
                OpCapability Float64
+               OpCapability Int64
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpMemoryModel PhysicalStorageBuffer64 GLSL450
                OpEntryPoint GLCompute %classify_f16 "classify_f16"

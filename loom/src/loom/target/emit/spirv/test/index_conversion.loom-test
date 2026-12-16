@@ -29,7 +29,6 @@ func.def target(@target) @index_address_conversions(%flag: i1, %i8: i8, %i16: i1
                OpCapability Shader
                OpCapability VulkanMemoryModel
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Float16
                OpCapability Float64
                OpCapability Int8
@@ -37,6 +36,7 @@ func.def target(@target) @index_address_conversions(%flag: i1, %i8: i8, %i16: i1
                OpCapability StorageBuffer8BitAccess
                OpCapability StorageBuffer16BitAccess
                OpCapability BFloat16TypeKHR
+               OpCapability Int64
                OpExtension "SPV_KHR_vulkan_memory_model"
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpExtension "SPV_KHR_8bit_storage"

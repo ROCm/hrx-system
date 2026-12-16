@@ -1326,6 +1326,35 @@ def _store_storage_buffer_descriptor(
 def _storage_buffer_descriptors() -> tuple[Descriptor, ...]:
     descriptors: list[Descriptor] = []
     for scalar in STORAGE_BUFFER_TRANSFERS:
+        address_features = (
+            feature_bit_value("physical_storage_buffer") | scalar.storage_feature_bits
+        )
+        key = f"spirv.op_bitcast.v2i32.storage_buffer.{scalar.suffix}"
+        descriptors.append(
+            _unary_typed_descriptor(
+                key=key,
+                mnemonic=f"OpBitcast.v2i32.storage_buffer.{scalar.suffix}",
+                semantic_tag=key,
+                operands=(_ptr_storage_buffer_result("dst"), _id_operand("input")),
+                result_value_type=None,
+                feature_bits=address_features,
+            )
+        )
+        key = f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.element_index"
+        descriptors.append(
+            _binary_same_type_descriptor(
+                key=key,
+                mnemonic=f"OpPtrAccessChain.storage_buffer.{scalar.suffix}.element_index",
+                semantic_tag=key,
+                operands=(
+                    _ptr_storage_buffer_result("dst"),
+                    _ptr_storage_buffer_operand("lhs"),
+                    _id_operand("rhs"),
+                ),
+                result_value_type=None,
+                feature_bits=address_features,
+            )
+        )
         descriptors.append(_ptr_access_chain_storage_buffer_descriptor(scalar))
         descriptors.append(_load_storage_buffer_descriptor(scalar))
         descriptors.append(_store_storage_buffer_descriptor(scalar))

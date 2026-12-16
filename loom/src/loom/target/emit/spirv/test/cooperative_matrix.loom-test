@@ -29,10 +29,10 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
                OpCapability Shader
                OpCapability VulkanMemoryModel
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Float16
                OpCapability StorageBuffer16BitAccess
                OpCapability CooperativeMatrixKHR
+               OpCapability Int64
                OpExtension "SPV_KHR_vulkan_memory_model"
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpExtension "SPV_KHR_16bit_storage"
@@ -188,10 +188,10 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
                OpCapability Shader
                OpCapability VulkanMemoryModel
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Int8
                OpCapability StorageBuffer8BitAccess
                OpCapability CooperativeMatrixKHR
+               OpCapability Int64
                OpExtension "SPV_KHR_vulkan_memory_model"
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpExtension "SPV_KHR_8bit_storage"
@@ -345,10 +345,10 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
                OpCapability Shader
                OpCapability VulkanMemoryModel
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Int8
                OpCapability StorageBuffer8BitAccess
                OpCapability CooperativeMatrixKHR
+               OpCapability Int64
                OpExtension "SPV_KHR_vulkan_memory_model"
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpExtension "SPV_KHR_8bit_storage"
@@ -502,11 +502,11 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
                OpCapability Shader
                OpCapability VulkanMemoryModel
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability StorageBuffer16BitAccess
                OpCapability CooperativeMatrixKHR
                OpCapability BFloat16TypeKHR
                OpCapability BFloat16CooperativeMatrixKHR
+               OpCapability Int64
                OpExtension "SPV_KHR_vulkan_memory_model"
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpExtension "SPV_KHR_16bit_storage"

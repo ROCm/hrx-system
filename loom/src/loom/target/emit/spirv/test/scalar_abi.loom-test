@@ -45,7 +45,6 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
 // ----
                OpCapability Shader
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Float16
                OpCapability Float64
                OpCapability Int8
@@ -53,6 +52,7 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
                OpCapability StorageBuffer8BitAccess
                OpCapability StorageBuffer16BitAccess
                OpCapability BFloat16TypeKHR
+               OpCapability Int64
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpExtension "SPV_KHR_8bit_storage"
                OpExtension "SPV_KHR_16bit_storage"
@@ -259,7 +259,6 @@ low.func.def target<spirv.logical.core>(@target_scalar_payloads) abi(shader_entr
                OpCapability Shader
                OpCapability VulkanMemoryModel
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Float16
                OpCapability Float64
                OpCapability Int8
@@ -267,6 +266,7 @@ low.func.def target<spirv.logical.core>(@target_scalar_payloads) abi(shader_entr
                OpCapability StorageBuffer8BitAccess
                OpCapability StorageBuffer16BitAccess
                OpCapability BFloat16TypeKHR
+               OpCapability Int64
                OpExtension "SPV_KHR_vulkan_memory_model"
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpExtension "SPV_KHR_8bit_storage"
@@ -450,7 +450,6 @@ low.func.def target<spirv.logical.core>(@target_scalar_payloads) abi(shader_entr
                OpReturn
                OpFunctionEnd
 
-
 // ====
 
 
@@ -496,7 +495,6 @@ low.kernel.def target<spirv.logical.core>(@hal_target_scalar_payloads) workgroup
 // ----
                OpCapability Shader
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Float16
                OpCapability Float64
                OpCapability Int8
@@ -504,6 +502,7 @@ low.kernel.def target<spirv.logical.core>(@hal_target_scalar_payloads) workgroup
                OpCapability StorageBuffer8BitAccess
                OpCapability StorageBuffer16BitAccess
                OpCapability BFloat16TypeKHR
+               OpCapability Int64
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpExtension "SPV_KHR_8bit_storage"
                OpExtension "SPV_KHR_16bit_storage"

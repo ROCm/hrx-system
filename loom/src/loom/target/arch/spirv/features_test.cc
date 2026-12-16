@@ -151,6 +151,15 @@ TEST(SpirvFeaturesTest, ClosesOnlyRequiredFloatingWidthGroups) {
             rte | rte_pair | LOOM_SPIRV_FEATURE_FLOAT32_ROUNDING_RTE);
 }
 
+TEST(SpirvFeaturesTest, PhysicalAddressingDoesNotRequireIntegerArithmetic) {
+  loom_spirv_feature_set_t features;
+  loom_spirv_feature_set_prepare(LOOM_SPIRV_FEATURE_PHYSICAL_STORAGE_BUFFER,
+                                 &features);
+  EXPECT_TRUE(ContainsCapability(
+      features, LOOM_SPIRV_CAPABILITY_PHYSICAL_STORAGE_BUFFER_ADDRESSES));
+  EXPECT_FALSE(ContainsCapability(features, LOOM_SPIRV_CAPABILITY_INT64));
+}
+
 TEST(SpirvFeaturesTest, PreparesVulkanBdaProfile) {
   loom_spirv_feature_set_t feature_set;
   loom_spirv_feature_set_prepare(LOOM_SPIRV_FEATURE_PROFILE_VULKAN_1_3_BDA,

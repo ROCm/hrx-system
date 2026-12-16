@@ -93,6 +93,7 @@ from loom.target.arch.spirv.scalar_memory import (
     PACKED_STORAGE_BUFFER_VECTORS,
     STORAGE_BUFFER_BYTE_PAIR,
     STORAGE_BUFFER_SCALARS,
+    STORAGE_BUFFER_TRANSFERS,
     storage_payload_conversions,
 )
 from loom.target.arch.spirv.subgroup import (
@@ -443,17 +444,24 @@ def _cooperative_matrix_result_keys() -> list[str]:
 
 
 def _storage_payload_result_keys() -> set[str]:
-    return {
+    keys = {
         key
-        for packet in (*PACKED_STORAGE_BUFFER_VECTORS, STORAGE_BUFFER_BYTE_PAIR)
+        for packet in STORAGE_BUFFER_TRANSFERS
         for key in (
+            f"spirv.op_bitcast.v2i32.storage_buffer.{packet.suffix}",
             f"spirv.op_ptr_access_chain.storage_buffer.{packet.suffix}.byte_offset",
-            f"spirv.op_load.storage_buffer.{packet.suffix}",
+            f"spirv.op_ptr_access_chain.storage_buffer.{packet.suffix}.element_index",
         )
-    } | {
+    }
+    keys.update(
+        f"spirv.op_load.storage_buffer.{packet.suffix}"
+        for packet in (*PACKED_STORAGE_BUFFER_VECTORS, STORAGE_BUFFER_BYTE_PAIR)
+    )
+    keys.update(
         f"spirv.op_u_convert.storage_buffer.{source.suffix}.{target.suffix}"
         for source, target in storage_payload_conversions()
-    }
+    )
+    return keys
 
 
 def test_result_asm_recipes_cover_every_spirv_descriptor_family() -> None:
@@ -638,9 +646,6 @@ def test_result_asm_recipes_cover_every_spirv_descriptor_family() -> None:
     add_carrier_only("spirv.op_iadd.storage_buffer.byte_offset")
 
     for scalar in STORAGE_BUFFER_SCALARS:
-        add_carrier_only(
-            f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.byte_offset"
-        )
         carrier_only_keys.update(
             f"spirv.op_access_chain.{space}.{scalar.suffix}.{coordinate}"
             for space in ("workgroup", "function")

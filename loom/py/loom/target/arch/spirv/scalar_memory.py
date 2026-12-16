@@ -241,6 +241,8 @@ def storage_buffer_scalar_by_suffix(suffix: str) -> StorageBufferScalar | None:
 
 # A storage-only byte pair has two unsigned word register lanes.
 STORAGE_BUFFER_BYTE_PAIR = StorageBufferVector(STORAGE_BUFFER_BYTE, 2)
+# PhysicalStorageBuffer64 permits bitcasting a two-word vector to a pointer.
+STORAGE_BUFFER_ADDRESS_WORDS = StorageBufferVector(_SCALARS_BY_SUFFIX["i32"], 2)
 STORAGE_BUFFER_TRANSFERS = (
     *STORAGE_BUFFER_SCALARS,
     *PACKED_STORAGE_BUFFER_VECTORS,

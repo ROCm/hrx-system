@@ -10,8 +10,8 @@ func.def @narrow_to_single(%input: f64) -> (f32) {
                OpCapability Shader
                OpCapability VulkanMemoryModel
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Float64
+               OpCapability Int64
                OpCapability DenormPreserve
                OpCapability RoundingModeRTE
                OpCapability SignedZeroInfNanPreserve
@@ -75,9 +75,9 @@ func.def @narrow_to_half(%double: f64, %single: f32) -> (f16, f16) {
                OpCapability Shader
                OpCapability VulkanMemoryModel
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Float16
                OpCapability Float64
+               OpCapability Int64
                OpCapability SignedZeroInfNanPreserve
                OpCapability DenormPreserve
                OpCapability RoundingModeRTE

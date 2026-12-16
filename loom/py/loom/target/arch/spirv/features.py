@@ -93,10 +93,7 @@ FEATURE_ATOMS = (
         minimum_spirv_version=SPIRV_VERSION_1_0,
         addressing_model="LOOM_SPIRV_ADDRESSING_MODEL_PHYSICAL_STORAGE_BUFFER64",
         extensions=("SPV_KHR_physical_storage_buffer",),
-        capabilities=(
-            "LOOM_SPIRV_CAPABILITY_PHYSICAL_STORAGE_BUFFER_ADDRESSES",
-            "LOOM_SPIRV_CAPABILITY_INT64",
-        ),
+        capabilities=("LOOM_SPIRV_CAPABILITY_PHYSICAL_STORAGE_BUFFER_ADDRESSES",),
         storage_classes=("LOOM_SPIRV_STORAGE_CLASS_PHYSICAL_STORAGE_BUFFER",),
         decorations=(
             "LOOM_SPIRV_DECORATION_RESTRICT_POINTER",

@@ -124,6 +124,7 @@ from loom.target.arch.spirv.scalar_conversion import (  # noqa: E402
     ScalarConversion,
 )
 from loom.target.arch.spirv.scalar_memory import (  # noqa: E402
+    STORAGE_BUFFER_ADDRESS_WORDS,
     STORAGE_BUFFER_SCALARS,
     STORAGE_BUFFER_TRANSFERS,
     StorageBufferScalar,
@@ -642,12 +643,27 @@ def _storage_value_type(scalar: StorageBufferType) -> str:
 
 def _storage_buffer_rows_for_type(scalar: StorageBufferType) -> tuple[_PacketRow, ...]:
     value_type = _storage_value_type(scalar)
+    pointer_type = _physical_storage_buffer_pointer_value(scalar)
     return (
+        _PacketRow(
+            f"spirv.op_bitcast.v2i32.storage_buffer.{scalar.suffix}",
+            opcode="LOOM_SPIRV_OP_BITCAST",
+            form="LOOM_SPIRV_PACKET_FORM_UNARY_TYPED",
+            result_type=pointer_type,
+            operand_types=(_storage_value_type(STORAGE_BUFFER_ADDRESS_WORDS),),
+        ),
+        _PacketRow(
+            f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.element_index",
+            opcode="LOOM_SPIRV_OP_PTR_ACCESS_CHAIN",
+            form="LOOM_SPIRV_PACKET_FORM_BINARY_LHS_TYPE",
+            result_type=pointer_type,
+            operand_types=(pointer_type, _scalar_value(STORAGE_BUFFER_ADDRESS_WORDS.component)),
+        ),
         _PacketRow(
             f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.byte_offset",
             opcode="LOOM_SPIRV_OP_CONVERT_U_TO_PTR",
             form="LOOM_SPIRV_PACKET_FORM_PHYSICAL_STORAGE_BUFFER_BYTE_OFFSET",
-            result_type=_physical_storage_buffer_pointer_value(scalar),
+            result_type=pointer_type,
             operand_types=(
                 _storage_buffer_address_value(),
                 _offset64_value(),
@@ -658,7 +674,7 @@ def _storage_buffer_rows_for_type(scalar: StorageBufferType) -> tuple[_PacketRow
             opcode="LOOM_SPIRV_OP_LOAD",
             form="LOOM_SPIRV_PACKET_FORM_LOAD_ALIGNED",
             result_type=value_type,
-            operand_types=(_physical_storage_buffer_pointer_value(scalar),),
+            operand_types=(pointer_type,),
             immediate_count=1,
             memory_alignment=scalar.minimum_alignment,
         ),
@@ -666,10 +682,7 @@ def _storage_buffer_rows_for_type(scalar: StorageBufferType) -> tuple[_PacketRow
             f"spirv.op_store.storage_buffer.{scalar.suffix}",
             opcode="LOOM_SPIRV_OP_STORE",
             form="LOOM_SPIRV_PACKET_FORM_STORE_ALIGNED",
-            operand_types=(
-                _physical_storage_buffer_pointer_value(scalar),
-                value_type,
-            ),
+            operand_types=(pointer_type, value_type),
             immediate_count=1,
             memory_alignment=scalar.minimum_alignment,
         ),

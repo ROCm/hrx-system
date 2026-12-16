@@ -134,6 +134,10 @@ static iree_status_t loom_spirv_emit_type_declaration(
           LOOM_SPIRV_OP_TYPE_BOOL, operands, IREE_ARRAYSIZE(operands));
     }
     case LOOM_SPIRV_TYPE_KEY_INT: {
+      if (key->operands[0] == 64) {
+        loom_spirv_module_builder_require_feature_bits(
+            context->builder, LOOM_SPIRV_FEATURE_INT64);
+      }
       const uint32_t operands[] = {type_id, key->operands[0], key->operands[1]};
       return loom_spirv_binary_write_instruction(
           loom_spirv_type_context_section(
@@ -626,13 +630,22 @@ iree_status_t loom_spirv_emit_type_ptr_storage_buffer_descriptor_field(
 static iree_status_t loom_spirv_emit_type_bda_root_struct(
     loom_spirv_type_context_t* context, uint16_t bda_constant_word_count,
     uint32_t* out_type_id) {
-  uint32_t u64_type_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_u64(context, &u64_type_id));
   uint32_t u32_type_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_type_u32(context, &u32_type_id));
+  // Entries have already materialized any binding table reads as u64. If
+  // none required Int64, preserve the two unused address fields and their
+  // alignment without imposing shaderInt64 on a scalar-only dispatch.
+  uint32_t address_type_id = 0;
+  if (iree_any_bit_set(context->builder->required_feature_bits,
+                       LOOM_SPIRV_FEATURE_INT64)) {
+    IREE_RETURN_IF_ERROR(loom_spirv_emit_type_u64(context, &address_type_id));
+  } else {
+    IREE_RETURN_IF_ERROR(
+        loom_spirv_emit_type_vector(context, u32_type_id, 2, &address_type_id));
+  }
   uint32_t member_type_ids[7] = {
-      u64_type_id, u64_type_id, u32_type_id,
-      u32_type_id, u32_type_id, u32_type_id,
+      address_type_id, address_type_id, u32_type_id,
+      u32_type_id,     u32_type_id,     u32_type_id,
   };
   uint8_t member_count = 6;
   if (bda_constant_word_count != 0) {
