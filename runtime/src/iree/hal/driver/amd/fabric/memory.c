@@ -442,10 +442,80 @@ static const char* iree_hal_amd_fabric_memory_scope_kind_string(
   }
 }
 
-// Captures allocation coordinates only after native construction fails. Scope
-// observations are advisory but distinguish physical-capacity pressure from
-// failures elsewhere in native construction without perturbing successful
-// allocations or retrying the rejected request.
+static const char* iree_hal_amd_memory_create_step_string(
+    amdf_memory_create_step_t step) {
+  switch (step) {
+    case AMDF_MEMORY_CREATE_STEP_VALIDATE:
+      return "validate request";
+    case AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA:
+      return "allocate metadata";
+    case AMDF_MEMORY_CREATE_STEP_RESERVE_ADDRESS:
+      return "reserve address";
+    case AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING:
+      return "allocate backing";
+    case AMDF_MEMORY_CREATE_STEP_REGISTER:
+      return "register pages";
+    case AMDF_MEMORY_CREATE_STEP_PLACE_BACKING:
+      return "place backing";
+    case AMDF_MEMORY_CREATE_STEP_MAP_HOST:
+      return "map host";
+    case AMDF_MEMORY_CREATE_STEP_MAP_DEVICE:
+      return "map device";
+    case AMDF_MEMORY_CREATE_STEP_MAKE_RESIDENT:
+      return "make resident";
+    case AMDF_MEMORY_CREATE_STEP_EXPORT:
+      return "export backing";
+    case AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS:
+      return "attach access";
+    case AMDF_MEMORY_CREATE_STEP_PREPARE_MAPPING_SOURCE:
+      return "prepare mapping source";
+    default:
+      return "memory_create";
+  }
+}
+
+iree_status_t iree_hal_amd_fabric_memory_create(
+    const amdf_api_t* api, const iree_hal_amd_fabric_memory_options_t* options,
+    const amdf_memory_create_info_t* create_info,
+    iree_hal_device_event_sink_t event_sink, amdf_memory_t** out_memory,
+    amdf_memory_release_info_t* out_rollback) {
+  amdf_memory_create_result_t result;
+  IREE_TRACE_ZONE_BEGIN_NAMED(z_create, "amdf_memory_create");
+  const amdf_status_t status =
+      api->memory_create(options->scope, create_info, out_memory, &result);
+  IREE_TRACE_ZONE_END(z_create);
+  if (out_rollback) {
+    *out_rollback = result.rollback;
+  }
+  if (amdf_status_is_ok(status)) {
+    return iree_ok_status();
+  }
+  if (!amdf_status_is_ok(result.rollback.status)) {
+    iree_hal_amd_report_failure(event_sink, IREE_SV("amd"),
+                                result.rollback.status,
+                                "memory_create cleanup");
+  }
+
+  // Clients may expose only the primary message. Keep the failing call and
+  // its allocation coordinates with the native cause, ahead of any samples.
+  char access[32] = "";
+  if (result.access_ordinal != UINT32_MAX) {
+    iree_snprintf(access, sizeof(access), ", access %u", result.access_ordinal);
+  }
+  const amdf_memory_class_t memory_class = options->profile.memory_class;
+  const char* storage = memory_class == AMDF_MEMORY_CLASS_SYSTEM    ? "system"
+                        : memory_class == AMDF_MEMORY_CLASS_LOCAL   ? "local"
+                        : memory_class == AMDF_MEMORY_CLASS_PRIVATE ? "private"
+                                                                    : "unknown";
+  char operation[128];
+  iree_snprintf(operation, sizeof(operation), "%s for %" PRIu64 " %s bytes%s",
+                iree_hal_amd_memory_create_step_string(result.failed_step),
+                create_info->byte_length, storage, access);
+  return IREE_HAL_AMD_STATUS_FROM_AMDF(status, operation);
+}
+
+// Add detailed request coordinates and an advisory post-failure observation.
+// The observation cannot establish the cause of the earlier native failure.
 static iree_status_t iree_hal_amd_fabric_memory_annotate_create_failure(
     const amdf_api_t* api, const iree_hal_amd_fabric_memory_options_t* options,
     const amdf_memory_create_info_t* create_info, iree_status_t status) {
@@ -530,17 +600,8 @@ iree_status_t iree_hal_amd_fabric_memory_allocate(
       .placement = options->placement,
   };
   iree_hal_amd_fabric_memory_t memory = {0};
-  amdf_memory_release_info_t release_info = {0};
-  IREE_TRACE_ZONE_BEGIN_NAMED(z_create, "amdf_memory_create");
-  const amdf_status_t create_status = api->memory_create(
-      options->scope, &create_info, &memory.handle, &release_info);
-  iree_status_t status =
-      IREE_HAL_AMD_STATUS_FROM_AMDF(create_status, "memory_create");
-  IREE_TRACE_ZONE_END(z_create);
-  if (!amdf_status_is_ok(release_info.status)) {
-    iree_hal_amd_report_failure(event_sink, IREE_SV("amd"), release_info.status,
-                                "memory_create cleanup");
-  }
+  iree_status_t status = iree_hal_amd_fabric_memory_create(
+      api, options, &create_info, event_sink, &memory.handle, out_release_info);
   if (!iree_status_is_ok(status)) {
     status = iree_hal_amd_fabric_memory_annotate_create_failure(
         api, options, &create_info, status);
@@ -560,11 +621,11 @@ iree_status_t iree_hal_amd_fabric_memory_allocate(
   if (iree_status_is_ok(status)) {
     *out_memory = memory;
   } else if (memory.handle) {
-    release_info =
+    const amdf_memory_release_info_t release_info =
         iree_hal_amd_fabric_memory_deinitialize(api, event_sink, &memory);
-  }
-  if (out_release_info) {
-    *out_release_info = release_info;
+    if (out_release_info) {
+      *out_release_info = release_info;
+    }
   }
   IREE_TRACE_ZONE_END(z0);
   return status;
@@ -612,15 +673,8 @@ iree_status_t iree_hal_amd_fabric_memory_register(
       .registered_host_properties = properties,
   };
   iree_hal_amd_fabric_memory_t memory = {0};
-  amdf_memory_release_info_t release_info = {0};
-  iree_status_t status = IREE_HAL_AMD_STATUS_FROM_AMDF(
-      api->memory_create(options->scope, &create_info, &memory.handle,
-                         &release_info),
-      "memory_create(REGISTER)");
-  if (!amdf_status_is_ok(release_info.status)) {
-    iree_hal_amd_report_failure(event_sink, IREE_SV("amd"), release_info.status,
-                                "memory_create(REGISTER) cleanup");
-  }
+  iree_status_t status = iree_hal_amd_fabric_memory_create(
+      api, options, &create_info, event_sink, &memory.handle, NULL);
   if (iree_status_is_ok(status)) {
     status = iree_hal_amd_fabric_memory_prepare(api, options, &memory);
   }

@@ -61,6 +61,8 @@ typedef struct amdf_memory_access_query_t {
   uint32_t count;
   // Borrowed live consumers, kept alive by the caller.
   const amdf_memory_device_access_t* accesses;
+  // Optional construction diagnostic. Queries and external imports omit it.
+  amdf_memory_create_result_t* failure;
 } amdf_memory_access_query_t;
 
 // Cold construction selection. Native profiles are retained through setup so

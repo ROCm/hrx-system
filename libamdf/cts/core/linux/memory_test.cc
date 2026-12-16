@@ -230,10 +230,15 @@ TEST_F(HostNumaMemoryTest, RejectsInvalidNodeWithoutPublishingAnOwner) {
   };
   auto* const sentinel = reinterpret_cast<amdf_memory_t*>(uintptr_t{1});
   amdf_memory_t* memory = sentinel;
+  amdf_memory_create_result_t result;
   EXPECT_EQ(amdf_status_code(
-                api_->memory_create(scope_, &create_info, &memory, nullptr)),
+                api_->memory_create(scope_, &create_info, &memory, &result)),
             AMDF_STATUS_CODE_OUT_OF_RANGE);
   EXPECT_EQ(memory, sentinel);
+  EXPECT_EQ(result.failed_step, AMDF_MEMORY_CREATE_STEP_PLACE_BACKING);
+  EXPECT_EQ(result.access_ordinal, UINT32_MAX);
+  EXPECT_EQ(result.rollback.status, AMDF_STATUS_OK);
+  EXPECT_EQ(result.rollback.abandoned_byte_length, 0u);
 }
 
 }  // namespace

@@ -494,10 +494,9 @@ struct FakeNative {
 
   static amdf_status_t AMDF_CALL MemoryCreate(
       amdf_memory_scope_t* scope, const amdf_memory_create_info_t* info,
-      amdf_memory_t** out_memory,
-      amdf_memory_release_info_t* out_release_info) {
-    if (out_release_info) {
-      *out_release_info = {};
+      amdf_memory_t** out_memory, amdf_memory_create_result_t* out_result) {
+    if (out_result) {
+      *out_result = {.access_ordinal = UINT32_MAX};
     }
     auto* storage = reinterpret_cast<Scope*>(scope);
     auto* self = storage->owner;
@@ -519,6 +518,9 @@ struct FakeNative {
       self->before_create();
     }
     if (self->create_failure != AMDF_STATUS_OK) {
+      if (out_result) {
+        out_result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
+      }
       return self->create_failure;
     }
     auto* memory = new Memory{self,

@@ -246,11 +246,12 @@ typedef struct amdf_api_t {
   /// device-wide synchronization. Failure leaves out_memory unchanged and
   /// creates no public cleanup owner.
   /// The original construction error is returned even if rollback also fails.
-  /// Optional out_release_info is written on every call with the independent
-  /// cleanup status and abandoned allocation charge. It never owns resources.
+  /// Optional out_result is written on every call. It identifies the failed
+  /// operation and any attributable input access independently of the rollback
+  /// status and abandoned allocation charge. It never owns resources.
   amdf_status_t(AMDF_CALL* memory_create)(
       amdf_memory_scope_t* scope, const amdf_memory_create_info_t* create_info,
-      amdf_memory_t** out_memory, amdf_memory_release_info_t* out_release_info);
+      amdf_memory_t** out_memory, amdf_memory_create_result_t* out_result);
 
   /// Acquires external backing and establishes the requested live access set.
   ///
@@ -263,8 +264,8 @@ typedef struct amdf_api_t {
   /// device-wide wait. Import does not release a foreign producer's cache
   /// ownership: the caller completes the external transport's publication and
   /// synchronization protocol before native use.
-  /// Optional out_release_info follows memory_create's result-bearing failure
-  /// protocol. Its allocation charge is zero for imported backing; cleanup
+  /// Optional out_release_info reports the independent cleanup outcome on
+  /// every call. Its allocation charge is zero for imported backing. Cleanup
   /// failure still does not authorize recycling the external source.
   amdf_status_t(AMDF_CALL* memory_import)(
       amdf_memory_scope_t* scope, const amdf_memory_import_info_t* import_info,

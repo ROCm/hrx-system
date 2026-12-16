@@ -245,7 +245,11 @@ static amdf_status_t FakeDeviceMemoryPrepare(
                   sizeof(member.addresses));
     }
   }
-  return amdf_status_is_ok(status) ? device->create_status : status;
+  if (!amdf_status_is_ok(status)) {
+    return amdf_memory_native_create_error(
+        create_info, status, AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA, 0);
+  }
+  return device->create_status;
 }
 
 static amdf_status_t FakeDeviceMemoryPrepareImport(

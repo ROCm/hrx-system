@@ -319,8 +319,8 @@ static amdf_status_t amdf_gpu_kfd_reservation_prepare_target(
       .host_access = AMDF_GPU_KFD_BUFFER_HOST_ACCESS_MAPPED,
   };
   amdf_gpu_kfd_buffer_result_t result = {0};
-  status =
-      amdf_gpu_kfd_buffer_prepare(device, &create, &target->transport, &result);
+  status = amdf_gpu_kfd_buffer_prepare(device, &create, &target->transport,
+                                       &result, NULL);
   if (amdf_status_is_ok(status)) {
     target->transport_address = result.device_address;
     memset(result.host_pointer, 0, device->page_size);

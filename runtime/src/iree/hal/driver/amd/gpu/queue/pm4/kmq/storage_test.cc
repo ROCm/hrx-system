@@ -172,17 +172,19 @@ struct NativeQueue {
     info->capacity_byte_length = sizeof(self->words);
     return AMDF_STATUS_OK;
   }
-  static amdf_status_t AMDF_CALL Allocate(
-      amdf_memory_scope_t* scope, const amdf_memory_create_info_t* info,
-      amdf_memory_t** memory, amdf_memory_release_info_t* out_release_info) {
-    if (out_release_info) {
-      *out_release_info = {};
+  static amdf_status_t AMDF_CALL
+  Allocate(amdf_memory_scope_t* scope, const amdf_memory_create_info_t* info,
+           amdf_memory_t** memory, amdf_memory_create_result_t* out_result) {
+    if (out_result) {
+      *out_result = {.access_ordinal = UINT32_MAX};
     }
     auto* self = reinterpret_cast<NativeQueue*>(scope);
     EXPECT_EQ(info->byte_length, sizeof(self->words));
     amdf_status_t status = self->Call("allocate");
     if (amdf_status_is_ok(status)) {
       *memory = reinterpret_cast<amdf_memory_t*>(self);
+    } else if (out_result) {
+      out_result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
     }
     return status;
   }

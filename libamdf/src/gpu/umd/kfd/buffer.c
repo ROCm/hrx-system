@@ -174,7 +174,12 @@ amdf_status_t amdf_gpu_kfd_buffer_prepare(
     amdf_gpu_umd_device_t* device,
     const amdf_gpu_kfd_buffer_create_info_t* create_info,
     amdf_gpu_kfd_buffer_t** buffer_state,
-    amdf_gpu_kfd_buffer_result_t* out_result) {
+    amdf_gpu_kfd_buffer_result_t* out_result,
+    amdf_memory_create_step_t* out_failed_step) {
+  amdf_memory_create_step_t ignored_step;
+  amdf_memory_create_step_t* step =
+      out_failed_step ? out_failed_step : &ignored_step;
+  *step = AMDF_MEMORY_CREATE_STEP_VALIDATE;
   if (device == NULL || create_info == NULL || buffer_state == NULL ||
       out_result == NULL || create_info->byte_length == 0 ||
       create_info->alignment < device->page_size ||
@@ -211,6 +216,7 @@ amdf_status_t amdf_gpu_kfd_buffer_prepare(
   }
 
   amdf_gpu_kfd_buffer_t* buffer = NULL;
+  *step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA;
   amdf_status_t status = amdf_calloc_with_trailing(
       device->host_allocator, sizeof(*buffer),
       ((size_t)create_info->peer_count + 1) * sizeof(*buffer->gpu_ids),
@@ -244,6 +250,7 @@ amdf_status_t amdf_gpu_kfd_buffer_prepare(
   buffer->byte_length = create_info->byte_length;
   buffer->reservation.byte_length =
       create_info->byte_length + alignment - device->page_size;
+  *step = AMDF_MEMORY_CREATE_STEP_RESERVE_ADDRESS;
   void* reservation = mmap(NULL, buffer->reservation.byte_length, PROT_NONE,
                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (reservation == MAP_FAILED) {
@@ -272,6 +279,9 @@ amdf_status_t amdf_gpu_kfd_buffer_prepare(
         (uintptr_t)create_info->host_pointer - create_info->host_byte_offset;
   }
   if (amdf_status_is_ok(status)) {
+    *step = create_info->host_access == AMDF_GPU_KFD_BUFFER_HOST_ACCESS_BORROWED
+                ? AMDF_MEMORY_CREATE_STEP_REGISTER
+                : AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
     status = amdf_gpu_kfd_buffer_allocate_native(device, &allocate);
   }
   if (amdf_status_is_ok(status)) {
@@ -284,6 +294,7 @@ amdf_status_t amdf_gpu_kfd_buffer_prepare(
   void* host_pointer = create_info->host_pointer;
   if (amdf_status_is_ok(status) &&
       create_info->host_access == AMDF_GPU_KFD_BUFFER_HOST_ACCESS_MAPPED) {
+    *step = AMDF_MEMORY_CREATE_STEP_MAP_HOST;
     // MAP_FIXED only replaces pages in this object's own PROT_NONE reservation.
     void* mapping = mmap((void*)address, create_info->byte_length,
                          PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED,
@@ -297,6 +308,7 @@ amdf_status_t amdf_gpu_kfd_buffer_prepare(
   }
 
   if (amdf_status_is_ok(status)) {
+    *step = AMDF_MEMORY_CREATE_STEP_MAP_DEVICE;
     struct kfd_ioctl_map_memory_to_gpu_args map = {
         .handle = buffer->handle,
         .device_ids_array_ptr = (uintptr_t)buffer->gpu_ids,
@@ -320,6 +332,7 @@ amdf_status_t amdf_gpu_kfd_buffer_prepare(
         .host_pointer = host_pointer,
     };
     *out_result = result;
+    *step = AMDF_MEMORY_CREATE_STEP_NONE;
   }
   return status;
 }
@@ -333,8 +346,8 @@ amdf_status_t amdf_gpu_kfd_buffer_create(
     return amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
   }
   amdf_gpu_kfd_buffer_t* buffer = NULL;
-  amdf_status_t status =
-      amdf_gpu_kfd_buffer_prepare(device, create_info, &buffer, out_result);
+  amdf_status_t status = amdf_gpu_kfd_buffer_prepare(device, create_info,
+                                                     &buffer, out_result, NULL);
   if (amdf_status_is_ok(status)) {
     *out_buffer = buffer;
   } else if (buffer != NULL) {

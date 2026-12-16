@@ -523,17 +523,19 @@ struct NativeBacking {
     return AMDF_STATUS_OK;
   }
 
-  static amdf_status_t AMDF_CALL
-  Allocate(amdf_memory_scope_t* scope, const amdf_memory_create_info_t* info,
-           amdf_memory_t** out_memory,
-           amdf_memory_release_info_t* out_release_info) {
-    if (out_release_info) {
-      *out_release_info = {};
+  static amdf_status_t AMDF_CALL Allocate(
+      amdf_memory_scope_t* scope, const amdf_memory_create_info_t* info,
+      amdf_memory_t** out_memory, amdf_memory_create_result_t* out_result) {
+    if (out_result) {
+      *out_result = {.access_ordinal = UINT32_MAX};
     }
     auto* self = reinterpret_cast<NativeBacking*>(scope);
     EXPECT_TRUE(self->native->device_live);
     self->threads.push_back(std::this_thread::get_id());
     if (++self->allocate_count == self->fail_allocate) {
+      if (out_result) {
+        out_result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
+      }
       return amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
     }
     ++self->native->memory_count;

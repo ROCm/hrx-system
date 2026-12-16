@@ -128,7 +128,7 @@ class NativeMemoryGate {
 
   static amdf_status_t AMDF_CALL CreateMemory(
       amdf_memory_scope_t* scope, const amdf_memory_create_info_t* info,
-      amdf_memory_t** out_memory, amdf_memory_release_info_t* out_release_info);
+      amdf_memory_t** out_memory, amdf_memory_create_result_t* out_result);
 
   static amdf_status_t AMDF_CALL DestroyMemory(
       amdf_memory_t* memory, amdf_memory_release_info_t* out_release_info);

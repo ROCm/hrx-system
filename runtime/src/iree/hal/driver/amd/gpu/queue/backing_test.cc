@@ -62,7 +62,7 @@ class GridStorageTest : public ::testing::Test {
     api_.memory_create = [](amdf_memory_scope_t* scope,
                             const amdf_memory_create_info_t* info,
                             amdf_memory_t** out_memory,
-                            amdf_memory_release_info_t* out_release_info) {
+                            amdf_memory_create_result_t* out_result) {
       auto* self = reinterpret_cast<GridStorageTest*>(scope);
       EXPECT_EQ(info->memory_profile_ordinal, 7u);
       EXPECT_EQ(info->access_count, 1u);
@@ -71,8 +71,13 @@ class GridStorageTest : public ::testing::Test {
       EXPECT_EQ(info->byte_length, 64u);
       EXPECT_EQ(info->minimum_alignment, 64u);
       EXPECT_EQ(info->registered_host_pointer, nullptr);
-      *out_release_info = {};
+      if (out_result) {
+        *out_result = {.access_ordinal = UINT32_MAX};
+      }
       if (self->fail_allocation_) {
+        if (out_result) {
+          out_result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
+        }
         return amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
       }
       ++self->allocations_;

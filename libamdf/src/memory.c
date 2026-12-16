@@ -348,7 +348,8 @@ static amdf_status_t amdf_memory_prepare_import_access(
 static amdf_status_t amdf_memory_prepare_access(
     amdf_memory_t* memory, uint32_t ordinal,
     const amdf_memory_scope_plan_t* plan,
-    const amdf_memory_create_info_t* create_info, void** out_host_backing,
+    const amdf_memory_create_info_t* create_info,
+    amdf_memory_create_result_t* result, void** out_host_backing,
     amdf_memory_info_t* out_info) {
   const amdf_memory_access_requirements_t* requirements =
       &create_info->accesses[ordinal].requirements;
@@ -370,24 +371,36 @@ static amdf_status_t amdf_memory_prepare_access(
       .minimum_alignment = create_info->minimum_alignment,
       .registered_host_pointer = create_info->registered_host_pointer,
       .out_host_backing = out_host_backing,
+      .failure = result,
   };
+  result->failed_step = create_info->registered_host_pointer != NULL
+                            ? AMDF_MEMORY_CREATE_STEP_REGISTER
+                            : AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
+  result->access_ordinal = 0;
+  amdf_status_t status;
   if (plan->scope->kind == AMDF_MEMORY_SCOPE_KIND_PRIVATE) {
-    return plan->scope->owner.private_storage.vtable->prepare(
+    status = plan->scope->owner.private_storage.vtable->prepare(
         plan->scope, memory, &plan->native_profiles[ordinal], &native_info,
         out_info);
+  } else {
+    status = create_info->accesses[ordinal].device->vtable->memory_prepare(
+        memory, &group, &native_info, out_info);
   }
-  return create_info->accesses[ordinal].device->vtable->memory_prepare(
-      memory, &group, &native_info, out_info);
+  if (!amdf_status_is_ok(status) && result->access_ordinal != UINT32_MAX) {
+    result->access_ordinal = group.access_ordinals[result->access_ordinal];
+  }
+  return status;
 }
 
 static amdf_status_t amdf_memory_prepare(
     amdf_memory_t* memory, const amdf_memory_scope_plan_t* plan,
-    const amdf_memory_create_info_t* create_info) {
+    const amdf_memory_create_info_t* create_info,
+    amdf_memory_create_result_t* result) {
   const uint32_t backing = plan->backing_access_ordinal;
   if (backing == plan->access_count) {
     amdf_status_t status = amdf_host_memory_prepare(
         memory, &plan->native_profiles[backing],
-        plan->shared_external_type != 0, create_info, &memory->info);
+        plan->shared_external_type != 0, create_info, result, &memory->info);
     amdf_memory_create_info_t registration = *create_info;
     if (amdf_status_is_ok(status)) {
       registration.required_flags = AMDF_MEMORY_FLAG_HOST_VISIBLE;
@@ -409,8 +422,12 @@ static amdf_status_t amdf_memory_prepare(
       amdf_memory_info_t native_info = {0};
       if (service != NULL) {
         amdf_external_memory_t exported = {0};
-        status = amdf_host_memory_export(memory, service, i == 0, &exported);
+        result->access_ordinal = UINT32_MAX;
+        status =
+            amdf_host_memory_export(memory, service, i == 0, result, &exported);
         if (amdf_status_is_ok(status)) {
+          result->failed_step = AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS;
+          result->access_ordinal = i;
           status = amdf_memory_prepare_import_access(
               memory, i, plan, create_info->accesses,
               AMDF_MEMORY_NATIVE_IMPORT_ORIGIN_CONSTRUCTION, 0,
@@ -420,7 +437,7 @@ static amdf_status_t amdf_memory_prepare(
         amdf_external_memory_release(&exported);
       } else {
         status = amdf_memory_prepare_access(memory, i, plan, &registration,
-                                            NULL, &native_info);
+                                            result, NULL, &native_info);
       }
       if (amdf_status_is_ok(status) &&
           native_info.alignment < memory->info.alignment) {
@@ -431,7 +448,7 @@ static amdf_status_t amdf_memory_prepare(
   }
   void* host_backing = NULL;
   amdf_status_t status = amdf_memory_prepare_access(
-      memory, backing, plan, create_info,
+      memory, backing, plan, create_info, result,
       plan->shared_external_type ? &host_backing : NULL, &memory->info);
   if (amdf_status_is_ok(status)) {
     // Native allocation rounding is not an access guarantee for the other
@@ -446,6 +463,8 @@ static amdf_status_t amdf_memory_prepare(
         .external_memory_type = plan->shared_external_type,
         .byte_length = create_info->byte_length,
     };
+    result->failed_step = AMDF_MEMORY_CREATE_STEP_EXPORT;
+    result->access_ordinal = backing;
     status = amdf_memory_export(memory, &export_info, &shared_memory);
   }
   for (uint32_t i = 0; amdf_status_is_ok(status) && i < plan->access_count;
@@ -455,14 +474,16 @@ static amdf_status_t amdf_memory_prepare(
     }
     amdf_memory_info_t native_info = {0};
     if (plan->shared_external_type != 0) {
+      result->failed_step = AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS;
+      result->access_ordinal = i;
       status = amdf_memory_prepare_import_access(
           memory, i, plan, create_info->accesses,
           AMDF_MEMORY_NATIVE_IMPORT_ORIGIN_CONSTRUCTION, 0,
           create_info->minimum_alignment, &shared_memory, host_backing,
           &native_info);
     } else {
-      status = amdf_memory_prepare_access(memory, i, plan, create_info, NULL,
-                                          &native_info);
+      status = amdf_memory_prepare_access(memory, i, plan, create_info, result,
+                                          NULL, &native_info);
     }
     if (amdf_status_is_ok(status) &&
         native_info.alignment < memory->info.alignment) {
@@ -475,10 +496,13 @@ static amdf_status_t amdf_memory_prepare(
 
 amdf_status_t AMDF_CALL amdf_memory_create(
     amdf_memory_scope_t* scope, const amdf_memory_create_info_t* create_info,
-    amdf_memory_t** out_memory, amdf_memory_release_info_t* out_release_info) {
-  if (out_release_info != NULL) {
-    *out_release_info = (amdf_memory_release_info_t){0};
-  }
+    amdf_memory_t** out_memory, amdf_memory_create_result_t* out_result) {
+  amdf_memory_create_result_t ignored;
+  amdf_memory_create_result_t* result = out_result ? out_result : &ignored;
+  *result = (amdf_memory_create_result_t){
+      .failed_step = AMDF_MEMORY_CREATE_STEP_VALIDATE,
+      .access_ordinal = UINT32_MAX,
+  };
   if (scope == NULL || out_memory == NULL) {
     return amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
   }
@@ -489,6 +513,7 @@ amdf_status_t AMDF_CALL amdf_memory_create(
   const amdf_memory_access_query_t query = {
       .count = create_info->access_count,
       .accesses = create_info->accesses,
+      .failure = result,
   };
   amdf_memory_scope_plan_t plan;
   status = amdf_memory_scope_plan_initialize(
@@ -532,22 +557,21 @@ amdf_status_t AMDF_CALL amdf_memory_create(
   }
   amdf_memory_t* memory = NULL;
   if (amdf_status_is_ok(status)) {
+    result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA;
     status = amdf_memory_allocate(&plan, create_info->accesses, &memory);
   }
   if (amdf_status_is_ok(status)) {
     memory->allocated_backing =
         plan.acquisition_role == AMDF_MEMORY_PROFILE_ROLE_CREATE;
-    status = amdf_memory_prepare(memory, &plan, create_info);
+    status = amdf_memory_prepare(memory, &plan, create_info, result);
   }
   if (amdf_status_is_ok(status)) {
     amdf_memory_capture_profile(memory, &plan, create_info->required_flags);
+    result->failed_step = AMDF_MEMORY_CREATE_STEP_NONE;
+    result->access_ordinal = UINT32_MAX;
     *out_memory = memory;
   } else if (memory != NULL) {
-    const amdf_memory_release_info_t release_info =
-        amdf_memory_resource_destroy(memory);
-    if (out_release_info != NULL) {
-      *out_release_info = release_info;
-    }
+    result->rollback = amdf_memory_resource_destroy(memory);
   }
   amdf_memory_scope_plan_deinitialize(&plan);
   return status;

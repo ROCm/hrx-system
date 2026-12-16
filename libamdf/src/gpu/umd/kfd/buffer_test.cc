@@ -42,6 +42,10 @@ struct NativeBufferState {
   uint32_t free_interruptions = 0;
   // Persistent map error returned before making native progress, or zero.
   int map_error = 0;
+  // Fail the PROT_NONE reservation before any GPU allocation.
+  bool fail_reservation = false;
+  // Fail the fixed host mapping after a successful GPU allocation.
+  bool fail_host_mapping = false;
   // Persistent map error after establishing access, or zero.
   int map_completion_error = 0;
   // Maximum mapped prefix before map_completion_error; UINT32_MAX maps all.
@@ -127,6 +131,8 @@ thread_local NativeBufferState* native_state = nullptr;
 
 extern "C" int __real_ioctl(int descriptor, unsigned long request, ...);
 extern "C" int __real_close(int descriptor);
+extern "C" void* __real_mmap(void* address, size_t length, int protection,
+                             int flags, int descriptor, off_t offset);
 extern "C" int __real_munmap(void* address, size_t byte_length);
 extern "C" void __real_amdf_linux_host_cache_transfer(void*, uint64_t,
                                                       uint32_t);
@@ -167,6 +173,17 @@ extern "C" int __wrap_close(int descriptor) {
     }
   }
   return result;
+}
+
+extern "C" void* __wrap_mmap(void* address, size_t length, int protection,
+                             int flags, int descriptor, off_t offset) {
+  if (native_state &&
+      ((native_state->fail_reservation && protection == PROT_NONE) ||
+       (native_state->fail_host_mapping && (flags & MAP_FIXED)))) {
+    errno = ENOMEM;
+    return MAP_FAILED;
+  }
+  return __real_mmap(address, length, protection, flags, descriptor, offset);
 }
 
 extern "C" int __wrap_munmap(void* address, size_t byte_length) {
@@ -602,6 +619,7 @@ TEST_F(KfdBufferNativeTest, MemoryCacheRequirementsReachNativeAllocation) {
                   &device_, test_case.profile_ordinal, &profile),
               AMDF_STATUS_OK);
     ASSERT_EQ(test_case.required_flags & ~profile.supported_flags, 0u);
+    amdf_memory_create_result_t failure = {};
     const amdf_memory_native_create_info_t info = {
         .device_access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,
         .required_flags = test_case.required_flags,
@@ -610,12 +628,18 @@ TEST_F(KfdBufferNativeTest, MemoryCacheRequirementsReachNativeAllocation) {
             (profile.roles & AMDF_MEMORY_PROFILE_ROLE_REGISTER) != 0
                 ? registered_pages
                 : nullptr,
+        .failure = &failure,
     };
     amdf_gpu_umd_memory_t* memory = nullptr;
     amdf_gpu_umd_memory_result_t result = {.device_address = 0xdead};
     const auto status = amdf_gpu_umd_memory_prepare(
         &device_, 0, nullptr, &profile, &info, &memory, &result);
     EXPECT_EQ(amdf_status_code(status), ENOMEM);
+    EXPECT_EQ(failure.failed_step,
+              info.registered_host_pointer
+                  ? AMDF_MEMORY_CREATE_STEP_REGISTER
+                  : AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING);
+    EXPECT_EQ(failure.access_ordinal, 0u);
     EXPECT_EQ(native_.allocation.flags, test_case.native_flags);
     EXPECT_EQ(result.device_address, 0xdeadu);
     ASSERT_NE(memory, nullptr);
@@ -1164,25 +1188,66 @@ TEST_F(KfdBufferNativeTest, ReservedApuLocalUsesVramAllocation) {
   ASSERT_EQ(amdf_gpu_umd_memory_destroy(memory), AMDF_STATUS_OK);
 }
 
+TEST_F(KfdBufferNativeTest, MappingErrorsIdentifyWhichAddressOperationFailed) {
+  expected_metadata_free_count_ = 6;
+  amdf_memory_native_profile_t profile;
+  ASSERT_EQ(amdf_gpu_umd_device_query_memory_profile(&device_, 0, &profile),
+            AMDF_STATUS_OK);
+  for (const auto step :
+       {AMDF_MEMORY_CREATE_STEP_RESERVE_ADDRESS,
+        AMDF_MEMORY_CREATE_STEP_MAP_HOST, AMDF_MEMORY_CREATE_STEP_MAP_DEVICE}) {
+    SCOPED_TRACE(step);
+    native_.fail_reservation = step == AMDF_MEMORY_CREATE_STEP_RESERVE_ADDRESS;
+    native_.fail_host_mapping = step == AMDF_MEMORY_CREATE_STEP_MAP_HOST;
+    native_.map_error = step == AMDF_MEMORY_CREATE_STEP_MAP_DEVICE ? ENOMEM : 0;
+    amdf_memory_create_result_t failure = {};
+    const amdf_memory_native_create_info_t create_info = {
+        .device_access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,
+        .byte_length = 4096,
+        .failure = &failure,
+    };
+    amdf_gpu_umd_memory_t* memory = nullptr;
+    amdf_gpu_umd_memory_result_t result = {.device_address = 0xdead};
+    EXPECT_EQ(amdf_gpu_umd_memory_prepare(&device_, 0, nullptr, &profile,
+                                          &create_info, &memory, &result),
+              amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, ENOMEM));
+    EXPECT_EQ(failure.failed_step, step);
+    EXPECT_EQ(failure.access_ordinal, 0u);
+    EXPECT_EQ(result.device_address, 0xdeadu);
+    ASSERT_NE(memory, nullptr);
+    EXPECT_EQ(native_.allocation_live, !native_.fail_reservation);
+    ASSERT_EQ(amdf_gpu_umd_memory_destroy(memory), AMDF_STATUS_OK);
+  }
+  EXPECT_EQ(native_.allocation_attempts.size(), 2u);
+}
+
 TEST_F(KfdBufferNativeTest, MemoryOwnerRetainsPartialBufferPreparation) {
   expected_metadata_free_count_ = 2;
   native_.map_completion_error = EIO;
   native_.unmap_error = ENOMEM;
+  amdf_gpu_umd_device_t peer = device_;
+  peer.topology.gpu_id = 23;
+  amdf_gpu_umd_device_t* peers[] = {&peer};
+  native_.gpu_ids = {19, 23};
   amdf_memory_native_profile_t profile;
   ASSERT_EQ(amdf_gpu_umd_device_query_memory_profile(&device_, 0, &profile),
             AMDF_STATUS_OK);
+  amdf_memory_create_result_t failure = {};
   const amdf_memory_native_create_info_t create_info = {
       .device_access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,
       .byte_length = 4096,
       .minimum_alignment = 4096,
+      .failure = &failure,
   };
   amdf_gpu_umd_memory_t* memory = nullptr;
   amdf_gpu_umd_memory_result_t result;
   std::memset(&result, 0xA5, sizeof(result));
   const amdf_gpu_umd_memory_result_t original_result = result;
-  EXPECT_EQ(amdf_gpu_umd_memory_prepare(&device_, 0, nullptr, &profile,
+  EXPECT_EQ(amdf_gpu_umd_memory_prepare(&device_, 1, peers, &profile,
                                         &create_info, &memory, &result),
             amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO));
+  EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_MAP_DEVICE);
+  EXPECT_EQ(failure.access_ordinal, UINT32_MAX);
   ASSERT_NE(memory, nullptr);
   EXPECT_EQ(std::memcmp(&result, &original_result, sizeof(result)), 0);
   EXPECT_TRUE(native_.unmap_progress.empty());
@@ -1207,10 +1272,12 @@ TEST_F(KfdBufferNativeTest, MemoryOwnerRetainsBackingAfterIdentityQueryFails) {
   amdf_memory_native_profile_t profile;
   ASSERT_EQ(amdf_gpu_umd_device_query_memory_profile(&device_, 0, &profile),
             AMDF_STATUS_OK);
+  amdf_memory_create_result_t failure = {};
   const amdf_memory_native_create_info_t create_info = {
       .device_access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,
       .byte_length = 4096,
       .minimum_alignment = 4096,
+      .failure = &failure,
   };
   amdf_gpu_umd_memory_t* memory = nullptr;
   amdf_gpu_umd_memory_result_t result;
@@ -1219,6 +1286,8 @@ TEST_F(KfdBufferNativeTest, MemoryOwnerRetainsBackingAfterIdentityQueryFails) {
   EXPECT_EQ(amdf_gpu_umd_memory_prepare(&device_, 0, nullptr, &profile,
                                         &create_info, &memory, &result),
             amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO));
+  EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_EXPORT);
+  EXPECT_EQ(failure.access_ordinal, 0u);
   ASSERT_NE(memory, nullptr);
   EXPECT_EQ(std::memcmp(&result, &original_result, sizeof(result)), 0);
   EXPECT_EQ(native_.export_count, 1u);
@@ -1245,11 +1314,13 @@ TEST_F(KfdBufferNativeTest, FailedTransportCloseRetainsAcquiredGemForCleanup) {
   amdf_memory_native_profile_t profile;
   ASSERT_EQ(amdf_gpu_umd_device_query_memory_profile(&device_, 0, &profile),
             AMDF_STATUS_OK);
+  amdf_memory_create_result_t failure = {};
   const amdf_memory_native_create_info_t create_info = {
       .device_access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,
       .required_flags = AMDF_MEMORY_FLAG_MAPPING_SOURCE,
       .byte_length = 4096,
       .minimum_alignment = 4096,
+      .failure = &failure,
   };
   amdf_gpu_umd_memory_t* memory = nullptr;
   amdf_gpu_umd_memory_result_t result;
@@ -1258,6 +1329,9 @@ TEST_F(KfdBufferNativeTest, FailedTransportCloseRetainsAcquiredGemForCleanup) {
   EXPECT_EQ(amdf_gpu_umd_memory_prepare(&device_, 0, nullptr, &profile,
                                         &create_info, &memory, &result),
             amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO));
+  EXPECT_EQ(failure.failed_step,
+            AMDF_MEMORY_CREATE_STEP_PREPARE_MAPPING_SOURCE);
+  EXPECT_EQ(failure.access_ordinal, 0u);
   ASSERT_NE(memory, nullptr);
   EXPECT_EQ(std::memcmp(&result, &original_result, sizeof(result)), 0);
   EXPECT_EQ(native_.export_count, 2u);

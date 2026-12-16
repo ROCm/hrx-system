@@ -149,7 +149,23 @@ typedef struct amdf_memory_native_create_info_t {
   // Optional construction-local output for a shared allocation. The owner
   // may publish a permanent host view of byte zero to peer attachments.
   void** out_host_backing;
+  // Construction-local diagnostic, or NULL for a private native caller.
+  // A native failure indexes its owner-first group. Common construction
+  // translates that index back to the caller's access order before rollback.
+  amdf_memory_create_result_t* failure;
 } amdf_memory_native_create_info_t;
+
+// Refines the failing operation without altering the native status. Member
+// zero is the native owner. UINT32_MAX denotes a group-wide failure.
+static inline amdf_status_t amdf_memory_native_create_error(
+    const amdf_memory_native_create_info_t* create_info, amdf_status_t status,
+    amdf_memory_create_step_t step, uint32_t member) {
+  if (create_info->failure != NULL) {
+    create_info->failure->failed_step = step;
+    create_info->failure->access_ordinal = member;
+  }
+  return status;
+}
 
 // Cache-ownership boundary of a native backing attachment.
 typedef enum amdf_memory_native_import_origin_e {

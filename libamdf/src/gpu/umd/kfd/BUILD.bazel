@@ -415,6 +415,7 @@ amdf_cc_test(
         "-Wl,--wrap=amdf_linux_host_cache_transfer",
         "-Wl,--wrap=close",
         "-Wl,--wrap=ioctl",
+        "-Wl,--wrap=mmap",
         "-Wl,--wrap=munmap",
     ],
     target_compatible_with = KFD_COMPATIBILITY,

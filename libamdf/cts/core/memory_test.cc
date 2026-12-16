@@ -205,10 +205,16 @@ TEST_F(HostMemoryTest, AllocatesOneBackingWithoutAnAccelerator) {
         granularity - 1) /
        granularity) *
       granularity;
+  amdf_memory_create_result_t result;
+  std::memset(&result, 0xA5, sizeof(result));
   amdf_memory_t* memory = nullptr;
-  ASSERT_EQ(api_->memory_create(scope_, &create_info, &memory, nullptr),
+  ASSERT_EQ(api_->memory_create(scope_, &create_info, &memory, &result),
             AMDF_STATUS_OK);
   memories_.push_back(memory);
+  EXPECT_EQ(result.failed_step, AMDF_MEMORY_CREATE_STEP_NONE);
+  EXPECT_EQ(result.access_ordinal, UINT32_MAX);
+  EXPECT_EQ(result.rollback.status, AMDF_STATUS_OK);
+  EXPECT_EQ(result.rollback.abandoned_byte_length, 0u);
 
   amdf_memory_info_t info = {
       .type = AMDF_STRUCTURE_TYPE_MEMORY_INFO,
@@ -433,10 +439,16 @@ TEST_F(HostMemoryTest, RejectsInvalidConstructionWithoutPublishingOutputs) {
   amdf_memory_t* sentinel = reinterpret_cast<amdf_memory_t*>(uintptr_t{1});
   amdf_memory_t* memory = sentinel;
   create_info.access_count = 1;
+  amdf_memory_create_result_t result;
+  std::memset(&result, 0xA5, sizeof(result));
   EXPECT_EQ(amdf_status_code(
-                api_->memory_create(scope_, &create_info, &memory, nullptr)),
+                api_->memory_create(scope_, &create_info, &memory, &result)),
             AMDF_STATUS_CODE_INVALID_ARGUMENT);
   EXPECT_EQ(memory, sentinel);
+  EXPECT_EQ(result.failed_step, AMDF_MEMORY_CREATE_STEP_VALIDATE);
+  EXPECT_EQ(result.access_ordinal, UINT32_MAX);
+  EXPECT_EQ(result.rollback.status, AMDF_STATUS_OK);
+  EXPECT_EQ(result.rollback.abandoned_byte_length, 0u);
   create_info.access_count = 0;
   create_info.required_flags = AMDF_MEMORY_FLAG_DEVICE_ADDRESS;
   EXPECT_EQ(amdf_status_code(

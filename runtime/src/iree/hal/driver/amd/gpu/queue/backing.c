@@ -60,21 +60,14 @@ iree_status_t iree_hal_amd_gpu_grid_storage_initialize(
       .placement = options->placement,
   };
   iree_hal_amd_gpu_grid_storage_t storage = {0};
-  amdf_memory_release_info_t release_info = {0};
+  IREE_RETURN_IF_ERROR(iree_hal_amd_fabric_memory_create(
+                           context->api, options, &create_info,
+                           context->event_sink, &storage.memory, NULL),
+                       "allocate cooperative grid backing");
   iree_status_t status = IREE_HAL_AMD_STATUS_FROM_AMDF(
-      context->api->memory_create(options->scope, &create_info, &storage.memory,
-                                  &release_info),
-      "allocate cooperative grid backing");
-  if (!amdf_status_is_ok(release_info.status)) {
-    iree_hal_amd_gpu_context_report(context, release_info.status,
-                                    "cooperative grid acquisition cleanup");
-  }
-  if (iree_status_is_ok(status)) {
-    status = IREE_HAL_AMD_STATUS_FROM_AMDF(
-        context->api->memory_query_address(
-            storage.memory, 0, AMDF_MEMORY_ADDRESS_GPU, &storage.address),
-        "query cooperative grid address");
-  }
+      context->api->memory_query_address(
+          storage.memory, 0, AMDF_MEMORY_ADDRESS_GPU, &storage.address),
+      "query cooperative grid address");
   if (iree_status_is_ok(status)) {
     *out_storage = storage;
   } else {

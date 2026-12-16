@@ -174,7 +174,9 @@ amdf_memory_create_info_t create_info = {
     .placement = {AMDF_MEMORY_PLACEMENT_KIND_HOST_NUMA, os_numa_node},
 };
 amdf_memory_t* memory = NULL;
-amdf_status_t status = api->memory_create(system_scope, &create_info, &memory);
+amdf_memory_create_result_t result;
+amdf_status_t status =
+    api->memory_create(system_scope, &create_info, &memory, &result);
 ```
 
 Linux supplies this through platform-owned host pages with qualified native
@@ -408,8 +410,9 @@ amdf_memory_import_info_t import_info = {
     .accesses = &access,
     .required_flags = AMDF_MEMORY_FLAG_SHAREABLE,
 };
+amdf_memory_release_info_t rollback;
 amdf_status_t status = api->memory_import(local_scope, &import_info,
-                                          &external, &memory);
+                                          &external, &memory, &rollback);
 ```
 
 Here `import_profile` is the local scope's queried IMPORT/EXPORT profile and
@@ -1136,7 +1139,8 @@ const amdf_memory_create_info_t create = {
     .minimum_alignment = profile.allocation.minimum_alignment,
     .accesses = &access,
 };
-status = api->memory_create(system_scope, &create, &pool);
+amdf_memory_create_result_t result;
+status = api->memory_create(system_scope, &create, &pool, &result);
 ```
 
 The slab length satisfies the profile's granularity and maximum length. Adding
@@ -1500,9 +1504,27 @@ possible uses, and a successful destruction is not proof of device retirement.
 
 Caller lifetime obligations do not remove public range and capability
 validation or native error reporting. Constructors own rollback of the resources
-they acquire before publication. They publish complete outputs only on success;
-failure leaves caller output storage unchanged and creates no caller cleanup
-obligation. A cleanup error does not transfer memory ownership to the instance.
+they acquire before publication. Failure leaves the output handle unchanged and
+creates no caller cleanup obligation. A cleanup error does not transfer memory
+ownership to the instance.
+
+`memory_create` returns the original status. Its optional fourth argument,
+`amdf_memory_create_result_t`, receives the failed operation, the index in the
+caller's access array when attributable, and the independent rollback outcome.
+On success `failed_step` is `AMDF_MEMORY_CREATE_STEP_NONE`. `access_ordinal`
+is `UINT32_MAX` on success and for failures without a single consumer.
+For example, an address reservation can fail before the GPU acquires backing.
+A device mapping can fail after acquisition. Both can return the same native
+error. The step identifies the operation. A later memory sample cannot establish
+why that operation failed.
+
+Starting with ABI 21, callers that supplied an `amdf_memory_release_info_t` to
+`memory_create` pass an `amdf_memory_create_result_t` and read `result.rollback`.
+`memory_import` and `memory_destroy` still accept an optional
+`amdf_memory_release_info_t` directly. Each operation initializes its result
+even when the request is invalid. A caller budgeting physical allocations keeps
+the charge for `abandoned_byte_length` bytes when rollback or destruction cannot
+establish that the backing was released.
 
 Native error handling follows the particular operation's resource-consumption
 and progress contract. An interrupted operation with documented resumable

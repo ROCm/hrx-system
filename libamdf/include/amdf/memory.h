@@ -815,6 +815,51 @@ typedef struct amdf_memory_release_info_t {
   uint64_t abandoned_byte_length;
 } amdf_memory_release_info_t;
 
+/// Operation returning the original construction error. A native operation
+/// can combine several steps. The step describes the call that failed and
+/// does not identify which underlying resource, if any, was exhausted.
+typedef uint32_t amdf_memory_create_step_t;
+enum amdf_memory_create_step_e {
+  /// Construction succeeded.
+  AMDF_MEMORY_CREATE_STEP_NONE = 0,
+  /// Validate the request and qualify a profile for the complete access set.
+  AMDF_MEMORY_CREATE_STEP_VALIDATE = 1,
+  /// Allocate host metadata for selection or ownership.
+  AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA = 2,
+  /// Reserve a virtual address range satisfying the address requirements.
+  AMDF_MEMORY_CREATE_STEP_RESERVE_ADDRESS = 3,
+  /// Acquire the native allocation.
+  AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING = 4,
+  /// Register existing pages with a device.
+  AMDF_MEMORY_CREATE_STEP_REGISTER = 5,
+  /// Establish physical placement or populate the backing.
+  AMDF_MEMORY_CREATE_STEP_PLACE_BACKING = 6,
+  /// Establish a host view.
+  AMDF_MEMORY_CREATE_STEP_MAP_HOST = 7,
+  /// Establish device addressing.
+  AMDF_MEMORY_CREATE_STEP_MAP_DEVICE = 8,
+  /// Make the allocation resident.
+  AMDF_MEMORY_CREATE_STEP_MAKE_RESIDENT = 9,
+  /// Prepare backing for export to another consumer.
+  AMDF_MEMORY_CREATE_STEP_EXPORT = 10,
+  /// Attach a consumer to the backing.
+  AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS = 11,
+  /// Prepare a source for subsequent address-space mappings.
+  AMDF_MEMORY_CREATE_STEP_PREPARE_MAPPING_SOURCE = 12,
+};
+
+/// Optional result of memory_create. Owns no resources and is fully
+/// initialized on every call, including invalid requests and success.
+typedef struct amdf_memory_create_result_t {
+  /// First failing operation, or NONE on success.
+  amdf_memory_create_step_t failed_step;
+  /// Index in create_info->accesses, or UINT32_MAX on success or when the
+  /// operation cannot be attributed to a single input access.
+  uint32_t access_ordinal;
+  /// Independent cleanup outcome. Zero when rollback was unnecessary.
+  amdf_memory_release_info_t rollback;
+} amdf_memory_create_result_t;
+
 /// Immutable facts of one established device access to a memory resource.
 typedef struct amdf_memory_access_info_t {
   /// Must be `AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_INFO`.

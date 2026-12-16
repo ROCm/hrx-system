@@ -168,6 +168,14 @@ static amdf_status_t amdf_memory_access_query_native_profile(
                                               out_profile);
 }
 
+static amdf_status_t amdf_memory_access_query_invalid(
+    const amdf_memory_access_query_t* query, uint32_t ordinal) {
+  if (query->failure != NULL) {
+    query->failure->access_ordinal = ordinal;
+  }
+  return amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
+}
+
 static amdf_status_t amdf_memory_access_query_validate(
     amdf_memory_scope_t* scope, const amdf_memory_access_query_t* query) {
   if (query->count != 0 && query->accesses == NULL) {
@@ -177,11 +185,11 @@ static amdf_status_t amdf_memory_access_query_validate(
   for (uint32_t i = 0; i < query->count; ++i) {
     amdf_device_t* device = query->accesses[i].device;
     if (device == NULL || device->provider_instance != instance) {
-      return amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
+      return amdf_memory_access_query_invalid(query, i);
     }
     for (uint32_t j = 0; j < i; ++j) {
       if (device == query->accesses[j].device) {
-        return amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
+        return amdf_memory_access_query_invalid(query, i);
       }
     }
     const amdf_memory_access_requirements_t* requirements =
@@ -194,7 +202,7 @@ static amdf_status_t amdf_memory_access_query_validate(
         (requirements->address_kinds &
          ~((UINT64_C(1) << (AMDF_MEMORY_ADDRESS_XDNA_FIRMWARE + 1)) - 1)) !=
             0) {
-      return amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
+      return amdf_memory_access_query_invalid(query, i);
     }
   }
   return AMDF_STATUS_OK;
@@ -277,6 +285,8 @@ static amdf_status_t amdf_memory_access_find_profile(
       *out_profile = profile;
     }
     *out_found = found;
+  } else if (query->failure != NULL) {
+    query->failure->access_ordinal = access_ordinal;
   }
   return status;
 }
@@ -576,10 +586,13 @@ static amdf_status_t amdf_memory_scope_select_allocation(
 // Preserves the backing producer's physical geometry and host view. Other
 // consumers constrain accepted requests and their own address alignment, not
 // the number of physical allocations or the host mapping's properties.
-static bool amdf_memory_scope_merge_profile(amdf_memory_profile_roles_t role,
-                                            amdf_memory_scope_plan_t* plan) {
+static bool amdf_memory_scope_merge_profile(
+    amdf_memory_scope_plan_t* plan, amdf_memory_create_result_t* failure) {
+  const amdf_memory_profile_roles_t role = plan->acquisition_role;
   amdf_memory_profile_t* profile = &plan->profile;
   const bool host_backing = plan->backing_access_ordinal == plan->access_count;
+  uint32_t availability_ordinal =
+      host_backing ? UINT32_MAX : plan->backing_access_ordinal;
   const bool host_registration =
       host_backing && plan->shared_external_type == 0;
   amdf_memory_construction_capabilities_t* construction =
@@ -606,6 +619,7 @@ static bool amdf_memory_scope_merge_profile(amdf_memory_profile_roles_t role,
   for (uint32_t i = 0; i < plan->access_count; ++i) {
     if (amdf_status_is_ok(profile->availability)) {
       profile->availability = plan->native_profiles[i].availability;
+      availability_ordinal = i;
     }
     if (i == plan->backing_access_ordinal) {
       continue;
@@ -692,9 +706,14 @@ static bool amdf_memory_scope_merge_profile(amdf_memory_profile_roles_t role,
   }
   // An absent optional provider may have no discoverable allocation limit.
   // Preserve its actionable availability instead of hiding the profile.
-  return !amdf_status_is_ok(profile->availability) ||
-         construction->byte_length_granularity <=
-             construction->maximum_byte_length;
+  if (!amdf_status_is_ok(profile->availability)) {
+    if (failure != NULL) {
+      failure->access_ordinal = availability_ordinal;
+    }
+    return true;
+  }
+  return construction->byte_length_granularity <=
+         construction->maximum_byte_length;
 }
 
 // External import is a joint contract too. Only transports accepted by every
@@ -783,6 +802,9 @@ amdf_status_t amdf_memory_scope_plan_initialize(
                        amdf_alignof(amdf_memory_native_profile_t),
                        (void**)&plan.native_profiles);
   if (!amdf_status_is_ok(status)) {
+    if (query->failure != NULL) {
+      query->failure->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA;
+    }
     return status;
   }
   plan.native_owner_ordinals = (uint32_t*)(plan.native_profiles + count);
@@ -865,7 +887,7 @@ amdf_status_t amdf_memory_scope_plan_initialize(
     amdf_memory_scope_set_backing_profile(
         profile_ordinal, &plan.native_profiles[plan.backing_access_ordinal],
         &plan.profile);
-    if (!amdf_memory_scope_merge_profile(role, &plan) ||
+    if (!amdf_memory_scope_merge_profile(&plan, query->failure) ||
         (role == AMDF_MEMORY_PROFILE_ROLE_IMPORT &&
          !amdf_memory_scope_merge_import_support(&plan))) {
       status = amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);

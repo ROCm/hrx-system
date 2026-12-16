@@ -137,9 +137,9 @@ class ProgramLifetimeTest : public ::testing::TestWithParam<LocalHostView> {
     api_.memory_create = [](amdf_memory_scope_t* handle,
                             const amdf_memory_create_info_t* info,
                             amdf_memory_t** out_memory,
-                            amdf_memory_release_info_t* out_release_info) {
-      if (out_release_info) {
-        *out_release_info = {};
+                            amdf_memory_create_result_t* out_result) {
+      if (out_result) {
+        *out_result = {.access_ordinal = UINT32_MAX};
       }
       auto* scope = reinterpret_cast<Scope*>(handle);
       auto* self = scope->owner;
@@ -149,6 +149,9 @@ class ProgramLifetimeTest : public ::testing::TestWithParam<LocalHostView> {
         self->allocate_entered_ = nullptr;
       }
       if (++self->allocate_count_ == self->fail_allocate_) {
+        if (out_result) {
+          out_result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
+        }
         return amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
       }
       const uint64_t address =
