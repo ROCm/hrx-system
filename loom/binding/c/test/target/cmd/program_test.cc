@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <utility>
@@ -52,6 +53,12 @@ using WorkspacePtr = HandlePtr<loomc_workspace_t, loomc_workspace_release>;
 
 std::string ToString(loomc_string_view_t value) {
   return value.data ? std::string(value.data, value.size) : std::string();
+}
+
+std::string SourceContents(const loomc_source_t* source) {
+  const auto bytes = loomc_source_contents(source);
+  return std::string(reinterpret_cast<const char*>(bytes.data),
+                     bytes.data_length);
 }
 
 std::string ToString(const loomc_byte_sequence_t* value) {
@@ -835,9 +842,7 @@ command.def public @embed() launch(%checkpoint: buffer, %output: buffer) {
     LOOMC_ASSERT_OK(loomc_module_serialize_to_source(
         module.get(), &serialize_options, loomc_allocator_system(), &text));
     SourcePtr text_source(text);
-    const loomc_byte_span_t contents = loomc_source_contents(text_source.get());
-    sources.emplace_back(reinterpret_cast<const char*>(contents.data),
-                         contents.data_length);
+    sources.push_back(SourceContents(text_source.get()));
   }
   EXPECT_NE(sources[0], sources[1]);
   EXPECT_NE(sources[0].find("run(%parameters: view<64xi8>, %output: buffer)"),
@@ -849,6 +854,131 @@ command.def public @embed() launch(%checkpoint: buffer, %output: buffer) {
   EXPECT_NE(sources[2].find("run(%parameters: view<0xi8>, %output: buffer)"),
             std::string::npos)
       << sources[2];
+}
+
+TEST(TargetCmdProgramTest, PublishesOnlyCommonAddressAlignment) {
+  const char* kernel = R"(
+kernel.def @copy() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %output: view<4xi8>, %mirror: view<8xi8>, %unused: buffer) {
+  %base = index.constant 0 : offset
+  %src = buffer.view %input[%base] : buffer -> view<4xi8>
+  %bytes = vector.load %src[0] : view<4xi8> -> vector<4xi8>
+  %aligned = view.assume.alignment %output {minimum_alignment = 256} : view<4xi8>
+  vector.store %bytes, %aligned[0] : vector<4xi8>, view<4xi8>
+  vector.store %bytes, %mirror[4] : vector<4xi8>, view<8xi8>
+  kernel.return
+}
+)";
+  const char* command_body =
+      R"(() launch(%external: buffer, %parameters: buffer) {
+  %input = buffer.assume.alignment %external {minimum_alignment = 256} : buffer
+  %base = index.constant 0 : offset
+  %scratch_size = index.constant 264 : offset
+  %scratch = buffer.alloca<global> align(1048576) %scratch_size : buffer
+  %mirror_offset = index.constant 256 : offset
+  %output = buffer.view %scratch[%base] : buffer -> view<4xi8>
+  %mirror = buffer.view %scratch[%mirror_offset] : buffer -> view<8xi8>
+  %storage = buffer.view %input[%base] : buffer -> view<16xi8>
+  %whole = view.subview %storage[0] : view<16xi8> -> view<4xi8>
+  %slice = view.subview %storage[6] : view<16xi8> -> view<4xi8>
+  %odd = view.subview %storage[7] : view<16xi8> -> view<4xi8>
+  %unknown = buffer.view %external[%base] : buffer -> view<4xi8>
+  %row = command.parameter %parameters, "weight" : view<16xi8>
+  %weight = view.subview %row[0] : view<16xi8> -> view<4xi8>
+  %shifted = view.subview %row[6] : view<16xi8> -> view<4xi8>
+  %promised = view.assume.alignment %shifted {minimum_alignment = 16} : view<4xi8>
+  %row_base = command.parameter.base %promised : view<4xi8> -> buffer
+  %row_start = buffer.view %row_base[%base] : buffer -> view<4xi8>
+)";
+  ContextPtr context = CreateContext();
+  WorkspacePtr workspace = CreateWorkspace();
+  auto publish = [&](std::initializer_list<const char*> inputs) {
+    std::string text(kernel);
+    for (const char* input : inputs) {
+      text += "command.def public @" + std::string(input) + command_body;
+      text += "  kernel.launch @copy(%" + std::string(input) +
+              ", %output, %mirror, %scratch) : "
+              "(view<4xi8>, view<4xi8>, view<8xi8>, buffer)\n";
+      text += "  command.return\n}\n";
+    }
+    SourcePtr source = CreateTextSource("copy.loom", text.c_str());
+    ModulePtr module =
+        DeserializeModule(context.get(), workspace.get(), source.get());
+    RequestCapture capture;
+    const loomc_cmd_program_module_options_t options = {
+        .type = LOOMC_STRUCTURE_TYPE_CMD_PROGRAM_MODULE_OPTIONS,
+        .structure_size = sizeof(options),
+        .flags = LOOMC_CMD_PROGRAM_PRODUCT_FLAG_INCLUDE_INPUT_EXPORTS,
+        .request_sink = {.publish = CaptureRequest, .user_data = &capture},
+    };
+    loomc_product_t* raw_product = nullptr;
+    loomc_result_t* raw_result = nullptr;
+    LOOMC_EXPECT_OK(loomc_cmd_program_product_build_module(
+        workspace.get(), module.get(), &options, loomc_allocator_system(),
+        &raw_product, &raw_result));
+    ProductPtr product(raw_product);
+    ResultPtr result(raw_result);
+    ExpectSucceededResult(result.get());
+    EXPECT_EQ(loomc_cmd_program_product_program_count(product.get()),
+              inputs.size());
+    EXPECT_EQ(capture.requests.size(), 1u);
+    return capture.requests.empty() ? RequestPtr()
+                                    : std::move(capture.requests.front());
+  };
+  RequestPtr whole = publish({"whole"});
+  RequestPtr slice = publish({"slice"});
+  RequestPtr unknown = publish({"unknown"});
+  auto bytecode = [](const RequestPtr& request) {
+    return request ? SourceContents(loomc_request_source(request.get()))
+                   : std::string();
+  };
+  ASSERT_NE(whole, nullptr);
+  ASSERT_NE(slice, nullptr);
+  ASSERT_NE(unknown, nullptr);
+  EXPECT_NE(bytecode(whole), bytecode(slice));
+  EXPECT_NE(bytecode(slice), bytecode(unknown));
+  EXPECT_EQ(bytecode(slice), bytecode(publish({"whole", "slice"})));
+  EXPECT_EQ(bytecode(slice), bytecode(publish({"slice", "whole"})));
+  EXPECT_EQ(bytecode(unknown), bytecode(publish({"whole", "unknown"})));
+  EXPECT_EQ(bytecode(unknown), bytecode(publish({"odd"})));
+  EXPECT_EQ(bytecode(unknown), bytecode(publish({"weight"})));
+  EXPECT_EQ(bytecode(slice), bytecode(publish({"row_start"})));
+
+  auto kernel_text = [&](const RequestPtr& request) {
+    ModulePtr module = DeserializeModule(context.get(), workspace.get(),
+                                         loomc_request_source(request.get()));
+    loomc_source_t* raw_text = nullptr;
+    LOOMC_EXPECT_OK(loomc_module_print_text_to_source(
+        module.get(), nullptr, loomc_allocator_system(), &raw_text));
+    SourcePtr text_source(raw_text);
+    return SourceContents(text_source.get());
+  };
+  const std::string aligned_text = kernel_text(whole);
+  EXPECT_NE(aligned_text.find("buffer.assume.alignment %input "
+                              "{minimum_alignment = 128} : buffer"),
+            std::string::npos)
+      << aligned_text;
+  EXPECT_NE(
+      aligned_text.find("view.assume.alignment %output, %mirror "
+                        "{minimum_alignment = 128} : view<4xi8>, view<8xi8>"),
+      std::string::npos)
+      << aligned_text;
+  EXPECT_NE(aligned_text.find("{minimum_alignment = 256} : view<4xi8>"),
+            std::string::npos)
+      << aligned_text;
+  EXPECT_EQ(kernel_text(unknown).find("buffer.assume.alignment"),
+            std::string::npos);
+  RequestPtr promised = publish({"promised"});
+  ASSERT_NE(promised, nullptr);
+  EXPECT_NE(kernel_text(promised).find(
+                "buffer.assume.alignment %input {minimum_alignment = 16}"),
+            std::string::npos);
+  const std::string text = kernel_text(slice);
+  EXPECT_NE(text.find("buffer.assume.alignment %input {minimum_alignment = 2}"),
+            std::string::npos)
+      << text;
 }
 
 TEST(TargetCmdProgramTest, RejectsUnresolvedPipelineSpecializations) {

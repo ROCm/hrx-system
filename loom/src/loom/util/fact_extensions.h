@@ -664,6 +664,12 @@ bool loom_value_facts_query_encoding_summary(
 loom_value_fact_memory_space_t loom_value_facts_reference_memory_space(
     const loom_fact_context_t* context, loom_value_facts_t facts);
 
+// Returns the alignment of the address exposed by a buffer or view. This
+// accounts for the view offset and excludes element access requirements.
+// Missing or non-reference facts yield byte alignment.
+uint64_t loom_value_facts_reference_alignment(
+    const loom_fact_context_t* context, loom_value_facts_t facts);
+
 // Creates facts for a buffer storage root.
 iree_status_t loom_value_facts_make_buffer_reference(
     loom_fact_context_t* context, loom_value_fact_buffer_reference_t reference,

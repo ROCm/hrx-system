@@ -1211,6 +1211,24 @@ loom_value_fact_memory_space_t loom_value_facts_reference_memory_space(
   return LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN;
 }
 
+uint64_t loom_value_facts_reference_alignment(
+    const loom_fact_context_t* context, loom_value_facts_t facts) {
+  const loom_value_fact_extension_entry_t* entry =
+      loom_value_facts_lookup_extension(context, facts);
+  if (entry) {
+    switch (entry->kind) {
+      case LOOM_VALUE_FACT_EXTENSION_BUFFER_REFERENCE:
+        return entry->payload.buffer_reference.minimum_alignment;
+      case LOOM_VALUE_FACT_EXTENSION_VIEW_REFERENCE:
+        return loom_value_fact_view_address_alignment(
+            &entry->payload.view_reference);
+      default:
+        break;
+    }
+  }
+  return 1;
+}
+
 iree_status_t loom_value_facts_make_buffer_reference(
     loom_fact_context_t* context, loom_value_fact_buffer_reference_t reference,
     loom_value_facts_t* out) {

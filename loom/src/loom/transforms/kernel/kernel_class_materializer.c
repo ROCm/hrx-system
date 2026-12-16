@@ -14,10 +14,12 @@
 #include "loom/ir/input_contract.h"
 #include "loom/ir/module.h"
 #include "loom/ir/scalar_type.h"
+#include "loom/ops/buffer/ops.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/special_values.h"
 #include "loom/ops/template/ops.h"
+#include "loom/ops/view/ops.h"
 #include "loom/rewrite/module_projection.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/transforms/cleanup/dce.h"
@@ -370,9 +372,33 @@ static iree_status_t loom_kernel_class_rewrite_application(
   return iree_ok_status();
 }
 
-// Caller facts are preconditions of the published artifact. Keeping them on
-// the signature preserves argument identity, dependent types, and lexical
-// scope; ordinary specialization subsequently materializes any constants.
+// Batch arguments of the same kind and alignment in kernel ABI order. A
+// caller's displaced view may become the base of a buffer parameter.
+static iree_status_t loom_kernel_class_assume_alignment(
+    loom_rewriter_t* rewriter, loom_location_id_t location,
+    int64_t minimum_alignment, const loom_value_id_t* arguments,
+    const loom_type_t* types, uint16_t count) {
+  loom_op_t* assume = NULL;
+  if (loom_type_is_view(types[0])) {
+    IREE_RETURN_IF_ERROR(loom_view_assume_alignment_build(
+        &rewriter->builder, arguments, count, minimum_alignment, types, count,
+        location, &assume));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_buffer_assume_alignment_build(
+        &rewriter->builder, arguments, count, minimum_alignment, types, count,
+        location, &assume));
+  }
+  const loom_value_id_t* results = loom_op_const_results(assume);
+  for (uint16_t i = 0; i < count; ++i) {
+    IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_except(
+        rewriter, arguments[i], results[i], assume));
+  }
+  return iree_ok_status();
+}
+
+// Caller facts are preconditions of the published artifact. Scalar predicates
+// stay on the signature to preserve dependent types and lexical scope.
+// Reference assumptions introduce address-preserving aliases in the body.
 static iree_status_t loom_kernel_class_materialize_argument_facts(
     loom_func_like_t kernel, const loom_value_facts_t* inferred_facts,
     const loom_value_facts_t* argument_facts, uint16_t specialization_count,
@@ -392,6 +418,10 @@ static iree_status_t loom_kernel_class_materialize_argument_facts(
     memcpy(predicates, source, source_count * sizeof(*source));
   }
   uint32_t count = source_count;
+  int64_t minimum_alignment = 1;
+  uint16_t reference_count = 0;
+  loom_value_id_t* references = NULL;
+  loom_type_t* reference_types = NULL;
   for (uint16_t i = specialization_count; i < block->arg_count; ++i) {
     // The use index includes operands, predicates, and dependent types. An
     // unused selector contributes no precondition after its provider expands.
@@ -400,6 +430,33 @@ static iree_status_t loom_kernel_class_materialize_argument_facts(
     }
     const loom_type_t type =
         loom_module_value_type(rewriter->module, block->arg_ids[i]);
+    if (argument_facts[i].known_divisor > 1 &&
+        (loom_type_is_buffer(type) || loom_type_is_view(type))) {
+      // Bulk transfers use up to 64 bytes and native accumulator transfers
+      // can use 128. Larger caller guarantees would distinguish otherwise
+      // identical kernel requests by page or slab alignment.
+      const int64_t alignment = iree_min(argument_facts[i].known_divisor, 128);
+      if (!references) {
+        const uint16_t remaining = block->arg_count - i;
+        IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+            rewriter->arena, remaining, sizeof(*references),
+            (void**)&references));
+        IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+            rewriter->arena, remaining, sizeof(*reference_types),
+            (void**)&reference_types));
+        loom_builder_set_before(&rewriter->builder, block->first_op);
+      } else if (minimum_alignment != alignment ||
+                 loom_type_kind(reference_types[0]) != loom_type_kind(type)) {
+        IREE_RETURN_IF_ERROR(loom_kernel_class_assume_alignment(
+            rewriter, kernel.op->location, minimum_alignment, references,
+            reference_types, reference_count));
+        reference_count = 0;
+      }
+      minimum_alignment = alignment;
+      references[reference_count] = block->arg_ids[i];
+      reference_types[reference_count++] = type;
+      continue;
+    }
     int64_t domain_lo = 0;
     int64_t domain_hi = 0;
     if (!loom_type_is_scalar(type) ||
@@ -410,6 +467,11 @@ static iree_status_t loom_kernel_class_materialize_argument_facts(
     count += loom_value_facts_export_integer_refinements(
         block->arg_ids[i], inferred_facts[i], argument_facts[i],
         predicates + count, LOOM_VALUE_FACT_INTEGER_REFINEMENT_CAPACITY);
+  }
+  if (reference_count) {
+    IREE_RETURN_IF_ERROR(loom_kernel_class_assume_alignment(
+        rewriter, kernel.op->location, minimum_alignment, references,
+        reference_types, reference_count));
   }
   if (count == source_count) {
     return iree_ok_status();

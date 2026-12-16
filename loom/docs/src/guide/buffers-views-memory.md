@@ -234,6 +234,19 @@ known alignment. Place that promise on the slice itself.
 Here byte 6 of the record must be 16-byte aligned. This proves only two-byte
 alignment at byte 0. The result still denotes the same 16 bytes of storage.
 
+When command programs publish a kernel together for independent compilation,
+each input gets the alignment common to all launches of that kernel class.
+For example, a 64-byte-aligned allocation and a slice starting six bytes into
+it have a common guarantee of two bytes. An additional caller with unknown
+alignment removes that guarantee. Packing a named parameter at an aligned
+offset alone gives no guarantee about the address of the supplied binding.
+
+The compiler caps these inferred kernel guarantees at 128 bytes. Two programs
+compiled separately can reuse the same kernel when their only difference is
+that one temporary is aligned to 256 bytes and the other to 1 MiB. Each
+allocation retains its requested alignment. Assumptions written inside the
+kernel retain their full strength.
+
 ## Transfer structured values through views
 
 Scalar access names one logical element. [`vector.load`](../reference/dialects/vector/ops/load.md)
