@@ -410,7 +410,11 @@ iree_hal_amd_gpu_target_identity_parse_artifact_key(
 static bool iree_hal_amd_gpu_target_processor_matches_architecture(
     iree_string_view_t processor, iree_string_view_t architecture) {
   processor = iree_string_view_remove_prefix(processor, 3);
-  iree_string_view_consume_suffix(&processor, IREE_SV("-strict"));
+  // LLVM's strict subarchitecture (12.50s) and the shared IP spelling
+  // (12.50) both identify gfx1250-strict. Only a strict processor admits s.
+  if (iree_string_view_consume_suffix(&processor, IREE_SV("-strict"))) {
+    iree_string_view_consume_suffix(&architecture, IREE_SV("s"));
+  }
   iree_string_view_t major = iree_string_view_empty();
   iree_string_view_t suffix = iree_string_view_empty();
   if (iree_string_view_consume_suffix(&processor, IREE_SV("-generic"))) {

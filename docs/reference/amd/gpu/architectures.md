@@ -82,6 +82,19 @@ ROCr registers `gfx1250` and `gfx1250-strict` with the same ISA version
 strict variant. The KFD target value on its own cannot distinguish them.
 [Registry entries][rocr-strict] · [Revision selection][rocr-a0]
 
+LLVM assigns `gfx1250-strict` its own [ELF machine][elf-identities]
+(`0x0eb`) and [subarchitecture][llvm-gfx125-strict] (`amdgpu12.50s`).
+In AMDHSA names, the HAL accepts `amdgpu12.50s` only with the strict
+processor. The shared `amdgpu12.50` and legacy `amdgcn` spellings also
+accept that processor.
+
+Older ROCm compilers used the base machine (`0x049`) for both revisions
+and [annotated individual kernels][llvm-gfx125-revision]. When loading such
+an image directly on A0, the HAL requires `.gfx1250_revision: A0` on every
+kernel with executable code. An annotation cannot change an explicitly
+strict machine or make `gfx12-5-generic` compatible with A0. For selection
+from a bundle, the ELF machine itself must identify the strict processor.
+
 The [CDNA5 ISA guide][cdna5-isa] describes WGP execution, named and cluster
 barriers, and separate asynchronous-memory and tensor-transfer waits. Its
 Chapter 1 explicitly limits execution to wave32 despite references to wave64
@@ -289,6 +302,8 @@ describe the corresponding command and completion owners.
 [elf-identities]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/include/llvm/BinaryFormat/ELF.h#L824-L846
 [llvm-gfx11-generic]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/lib/Target/AMDGPU/GCNProcessors.td#L266-L291
 [llvm-gfx125-generic]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/lib/Target/AMDGPU/GCNProcessors.td#L319-L339
+[llvm-gfx125-strict]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/lib/Target/AMDGPU/GCNProcessors.td#L310-L318
+[llvm-gfx125-revision]: https://github.com/ROCm/llvm-project/blob/0bace1908348b840e6aa1b4b6e12151dae208158/llvm/lib/Target/AMDGPU/AMDGPUHSAMetadataStreamer.cpp#L737-L738
 [rocr-strict]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/isa.cpp#L456-L457
 [rocr-a0]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_gpu_agent.cpp#L233-L245
 [kfd-gfx1250]: https://github.com/torvalds/linux/blob/50d05c7c76c96b90462f24debacca971d2e86713/drivers/gpu/drm/amd/amdkfd/kfd_device.c#L464-L491
