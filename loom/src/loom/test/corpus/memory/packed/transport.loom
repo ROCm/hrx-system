@@ -489,6 +489,13 @@ func.def @combine_packed_fields(%storage: buffer) {
   // The leading halfword overwrites the source of the trailing byte.
   %tail = vector.load %bytes[10] : view<16xi8> -> vector<3xi8>
   vector.store %tail, %bytes[12] : vector<3xi8>, view<16xi8>
+  // Clear one bit per byte across a full word and a final partial word.
+  %result_origin = index.constant 16 : offset
+  %result = buffer.view %aligned[%result_origin] : buffer -> view<16xi8>
+  %captured = vector.load %bytes[0] : view<16xi8> -> vector<9xi8>
+  %mask = vector.splati -17 : vector<9xi8>
+  %masked = vector.andi %captured, %mask : vector<9xi8>
+  vector.store %masked, %result[0] : vector<9xi8>, view<16xi8>
   func.return
 }
 
@@ -511,15 +518,26 @@ func.def @combine_packed_words(%storage: buffer) {
   %halves = buffer.view %storage[%origin] : buffer -> view<8xi16>
   %head = view.load %halves[5] : view<8xi16> -> i16
   view.store %head, %halves[6] : i16, view<8xi16>
+  %result_origin = index.constant 16 : offset
+  %result = buffer.view %storage[%result_origin] : buffer -> view<16xi8>
+  %mask = scalar.constant -17 : i8
+  %begin = index.constant 0 : index
+  %length = index.constant 9 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %length step %step] {
+    %byte = view.load %bytes[%i] : view<16xi8> -> i8
+    %masked = scalar.andi %byte, %mask : i8
+    view.store %masked, %result[%i] : i8, view<16xi8>
+  }
   func.return
 }
 
 check.scenario @packed_field_snapshot {
   check.trial[8](%trial: index, %entropy: check.entropy) {
     %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
-    %storage = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<16xi8>
-    check.compare<@combine_packed_fields, @combine_packed_words>(%storage) : (tensor<16xi8>) -> () {
-      check.expect.bitwise actual(%storage) expected(%storage) : tensor<16xi8>
+    %storage = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<32xi8>
+    check.compare<@combine_packed_fields, @combine_packed_words>(%storage) : (tensor<32xi8>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<32xi8>
     }
   }
   check.return

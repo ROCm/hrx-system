@@ -633,3 +633,31 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @replace_byt
   %28 = store.r.16.post %27, %26, 2
   return %before
 }
+
+// ====
+
+aie4.target<core> @core
+
+// Both captures are word-aligned. The intervening write must not change
+// the left operand or be reordered past the second read.
+func.def target(@core) @combine_words(%storage: buffer, %replacement: i8) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %aligned[%origin] : buffer -> view<8xi8>
+  %left = vector.load %bytes[0] : view<8xi8> -> vector<4xi8>
+  view.store %replacement, %bytes[0] : i8, view<8xi8>
+  %right = vector.load %bytes[0] : view<8xi8> -> vector<4xi8>
+  %combined = vector.ori %left, %right : vector<4xi8>
+  vector.store %combined, %bytes[4] : vector<4xi8>, view<8xi8>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @combine_words(%aligned: reg<aie4.p>, %replacement: reg<aie4.r>) asm {
+  %25 = load.r.32 %aligned, 0
+  store.r.8 %replacement, %aligned, 0
+  %26 = load.r.32 %aligned, 0
+  %27 = or.r %25, %26
+  store.r.32 %27, %aligned, 4
+  return
+}

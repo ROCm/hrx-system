@@ -34,9 +34,9 @@ iree_status_t loom_vector_transfer_build_piece(
     loom_type_t packed_type, uint32_t alignment, loom_location_id_t location,
     loom_value_id_t* out_view);
 
-// Keeps dense snapshots and explicit bitcasts in wider register lanes before
-// scalarization. Transfers up to |word_bytes| require the lesser of their
-// width and |required_alignment| bytes of effective-address alignment.
+// Keeps dense copies, bitwise combinations, and explicit bitcasts in wider
+// register lanes before scalarization. Transfers up to |word_bytes| require
+// the lesser of their width and |required_alignment| bytes of alignment.
 iree_status_t loom_vector_packet_widen_transfer(
     loom_target_legalization_context_t* context, loom_op_t* op,
     uint32_t word_bytes, uint32_t required_alignment, bool* out_rewritten);

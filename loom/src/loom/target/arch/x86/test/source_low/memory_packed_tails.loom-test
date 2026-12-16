@@ -295,3 +295,30 @@ low.func.def target<x86.scalar.core> abi(object_function) @write_volatile_pair(%
   mov.store.u8.gpr32<volatile> %13, %storage {disp32 = 3}
   return
 }
+
+// ====
+// RUN: emit source-low target=x86:scalar output=low
+
+// Clear bit four of every byte, including the overlapping tail.
+func.def @clear_bits(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %storage[%origin] : buffer -> view<11xi8>
+  %payload = vector.load %bytes[1] : view<11xi8> -> vector<9xi8>
+  %mask = vector.splati -17 : vector<9xi8>
+  %cleared = vector.andi %payload, %mask : vector<9xi8>
+  vector.store %cleared, %bytes[2] : vector<9xi8>, view<11xi8>
+  func.return
+}
+
+// ----
+low.func.def target<x86.scalar.core> abi(object_function) @clear_bits(%storage: reg<x86.gpr64>) asm {
+  %33 = movzx.load.u8.gpr32 %storage {disp32 = 9}
+  %34 = mov.imm64 -1157442765409226769
+  %35 = copy %34 : reg<x86.gpr64> -> reg<x86.gpr64>
+  %36 = and.load.gpr64 %35, %storage {disp32 = 1}
+  %37 = copy %33 : reg<x86.gpr32> -> reg<x86.gpr32>
+  %38 = and.imm.gpr32 %37 {imm32 = -17}
+  mov.store.gpr64 %36, %storage {disp32 = 2}
+  mov.store.u8.gpr32 %38, %storage {disp32 = 10}
+  return
+}
