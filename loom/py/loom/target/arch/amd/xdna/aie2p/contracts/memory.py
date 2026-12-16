@@ -718,9 +718,14 @@ def _chunked_memory_rule(
     address_layout: SourceMemoryAddressLayout = SourceMemoryAddressLayout.ANY,
 ) -> DescriptorRule:
     immediate_memory = address_form is _MemoryAddressForm.IMMEDIATE
-    # A pointer copy, modifier, and update amortize over four native accesses.
-    # Two chunks need fewer instructions with independent address indexes.
-    rebase_pointer = not immediate_memory and chunk_count > 2
+    # A fixed scalar displacement can issue directly into a DJ register.
+    # Independent displacements let adjacent fields share the original base.
+    # Rebase longer dynamic or vector sequences to share their address work.
+    fixed_scalar = (
+        source_op in (view.view_load, view.view_store)
+        and address_form is _MemoryAddressForm.MATERIALIZED_STATIC
+    )
+    rebase_pointer = not immediate_memory and not fixed_scalar and chunk_count > 2
     memory_descriptor, source_memory = _indexed_memory(
         operation,
         address_form,

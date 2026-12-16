@@ -424,7 +424,9 @@ def test_indexed_memory_families_materialize_the_complete_planned_address() -> N
             ]
 
             for address_form, rule in enumerate(family[1:], start=1):
-                if rebases_pointer:
+                # A register-addressed family can use independent static
+                # displacements and rebase the dynamic forms.
+                if rule.descriptor.immediates:
                     accesses = [
                         emit
                         for emit in rule.emit
