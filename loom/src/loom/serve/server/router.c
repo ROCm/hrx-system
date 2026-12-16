@@ -166,7 +166,9 @@ static iree_status_t loom_serve_router_reply_json(
 static void loom_serve_router_consume_request_status(
     loom_serve_router_t* router, iree_status_t status) {
   if (!iree_status_is_ok(status)) {
-    loom_serve_http_server_record_error(router->server, status);
+    loom_serve_http_server_record_error(router->server,
+                                        IREE_SV("HTTP request failed"),
+                                        iree_status_code(status));
   }
   iree_status_free(status);
 }
@@ -312,7 +314,9 @@ static void loom_serve_router_tokenizations_collect(loom_serve_router_t* router,
       }
       // A utility owns only independent CPU state. Its failure cannot poison
       // a model timeline or authorize cancellation of another request.
-      loom_serve_http_server_record_error(router->server, status);
+      loom_serve_http_server_record_error(router->server,
+                                          IREE_SV("tokenization failed"),
+                                          iree_status_code(status));
       iree_status_free(status);
       status = response_status;
     } else if (!job->claim) {

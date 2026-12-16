@@ -324,7 +324,7 @@ TEST_F(SourceEmbeddingServiceTest,
   ASSERT_EQ(failures.size(), 2);
   EXPECT_TRUE(failures.GetTestPartResult(0).fatally_failed());
   EXPECT_NE(std::string(failures.GetTestPartResult(0).message())
-                .find("registration transport witness"),
+                .find("HTTP transport: RESOURCE_EXHAUSTED"),
             std::string::npos);
   EXPECT_TRUE(failures.GetTestPartResult(1).fatally_failed());
   EXPECT_TRUE(http_.failed());

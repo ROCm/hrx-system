@@ -120,7 +120,7 @@ static void loom_serve_recognition_request_end(
   const loom_service_telemetry_completion_t completion = {
       .request = row->id, .arrival_time = row->arrival, .outcome = outcome};
   const iree_time_t now = loom_service_telemetry_request_end(
-      &service->telemetry, &completion, borrowed_status);
+      &service->telemetry, &completion, iree_status_code(borrowed_status));
   if (service->telemetry.stream && service->generator.parameter_activity) {
     const loom_runtime_parameter_activity_t activity =
         service->generator.parameter_activity(service->generator.self);
@@ -153,7 +153,9 @@ static void loom_serve_recognition_native_end(
   loom_serve_recognition_job_t* job = self;
   (void)statistics;
   if (work == LOOM_SERVICE_WORK_FAILED) {
-    loom_service_telemetry_error(&job->owner->telemetry, job->id, status);
+    loom_service_telemetry_error(&job->owner->telemetry, job->id,
+                                 IREE_SV("recognition failed"),
+                                 iree_status_code(status));
   }
   loom_serve_recognition_request_end(
       job->owner, job,
@@ -269,10 +271,16 @@ static void loom_serve_transcription_end(
   if (work == LOOM_SERVICE_WORK_FAILED ||
       (!iree_status_is_ok(delivery_status) &&
        !iree_status_is_ok(work_status))) {
-    loom_service_telemetry_error(&service->telemetry, row->id, work_status);
+    loom_service_telemetry_error(&service->telemetry, row->id,
+                                 work == LOOM_SERVICE_WORK_DECLINED
+                                     ? IREE_SV("request declined")
+                                     : IREE_SV("recognition failed"),
+                                 iree_status_code(work_status));
   }
   if (!iree_status_is_ok(delivery_status)) {
-    loom_service_telemetry_error(&service->telemetry, row->id, delivery_status);
+    loom_service_telemetry_error(&service->telemetry, row->id,
+                                 IREE_SV("response delivery failed"),
+                                 iree_status_code(delivery_status));
   }
   loom_serve_recognition_request_end(service, row, request_result.outcome,
                                      request_result.primary_status);

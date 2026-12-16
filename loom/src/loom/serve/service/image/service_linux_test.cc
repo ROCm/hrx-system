@@ -732,7 +732,7 @@ TEST_F(ImageServiceTest, TransportFailureReleasesHeldDeviceDependency) {
   ASSERT_EQ(failures.size(), 1);
   EXPECT_TRUE(failures.GetTestPartResult(0).fatally_failed());
   EXPECT_NE(std::string(failures.GetTestPartResult(0).message())
-                .find("image receive allocation witness"),
+                .find("HTTP transport: RESOURCE_EXHAUSTED"),
             std::string::npos);
   EXPECT_TRUE(http_.failed());
   EXPECT_EQ(gates_[0].events.load() & loom_serve_test_image_gate_t::kSubmitted,
@@ -757,7 +757,7 @@ TEST_F(ImageServiceTest, TransportFailureTerminatesHeartbeatWait) {
   ASSERT_EQ(failures.size(), 1);
   EXPECT_TRUE(failures.GetTestPartResult(0).fatally_failed());
   EXPECT_NE(std::string(failures.GetTestPartResult(0).message())
-                .find("image receive allocation witness"),
+                .find("HTTP transport: RESOURCE_EXHAUSTED"),
             std::string::npos);
   EXPECT_TRUE(http_.failed());
   EXPECT_EQ(gates_[0].events.load() & loom_serve_test_image_gate_t::kSubmitted,
@@ -1162,7 +1162,7 @@ TEST_F(ImageAdmissionTest, TransportFailureTerminatesDependencyWait) {
   ASSERT_EQ(failures.size(), 1);
   EXPECT_TRUE(failures.GetTestPartResult(0).fatally_failed());
   EXPECT_NE(std::string(failures.GetTestPartResult(0).message())
-                .find("image receive allocation witness"),
+                .find("HTTP transport: RESOURCE_EXHAUSTED"),
             std::string::npos);
   EXPECT_TRUE(http_.failed());
   EXPECT_EQ(gates_[0].events.load() & loom_serve_test_image_gate_t::kSubmitted,

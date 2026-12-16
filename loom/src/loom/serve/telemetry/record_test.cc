@@ -35,33 +35,25 @@ TEST(TelemetryRecord, FirstOutputIdentifiesTheRequestWithoutContent) {
   iree_string_builder_deinitialize(&output);
 }
 
-TEST(TelemetryRecord, DiagnosticsOutliveTheirBorrowedStatus) {
-  const std::string message(200, 'x');
-  iree_status_t status =
-      iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "%s", message.c_str());
+TEST(TelemetryRecord, SummaryCopiesOnlyTheSuppliedExtent) {
   loom_service_telemetry_diagnostic_t diagnostic;
-  loom_service_telemetry_diagnostic_capture(status, &diagnostic);
-  loom_service_telemetry_diagnostic_t scoped;
-  loom_service_telemetry_diagnostic_capture_scoped(IREE_SV("timer"), status,
-                                                   &scoped);
-#if (IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS)
-  const auto original_message = iree_status_message(status);
-  EXPECT_EQ(std::string(original_message.data, original_message.size), message);
-#endif
-  iree_status_free(status);
-  EXPECT_EQ(diagnostic.code, IREE_STATUS_INVALID_ARGUMENT);
-  EXPECT_EQ(scoped.code, IREE_STATUS_INVALID_ARGUMENT);
-#if (IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS)
+  std::string label(sizeof(diagnostic.message) + 1, 'x');
+  loom_service_telemetry_diagnostic_capture(
+      iree_make_string_view(label.data(), label.size()), IREE_STATUS_DATA_LOSS,
+      &diagnostic);
+  label.assign(label.size(), 'y');
+  EXPECT_EQ(diagnostic.code, IREE_STATUS_DATA_LOSS);
   EXPECT_EQ(diagnostic.length, sizeof(diagnostic.message));
   EXPECT_EQ(diagnostic.truncated, 1u);
   EXPECT_EQ(std::string(diagnostic.message, diagnostic.length),
-            message.substr(0, diagnostic.length));
-  EXPECT_EQ(scoped.length, sizeof(scoped.message));
-  EXPECT_EQ(scoped.truncated, 1u);
-  EXPECT_EQ(std::string(scoped.message, scoped.length),
-            ("timer: " + message).substr(0, scoped.length));
-#endif
-  loom_service_telemetry_diagnostic_capture(iree_ok_status(), &diagnostic);
+            std::string(sizeof(diagnostic.message), 'x'));
+
+  loom_service_telemetry_diagnostic_capture(iree_string_view_empty(),
+                                            IREE_STATUS_DATA_LOSS, &diagnostic);
+  EXPECT_EQ(std::string(diagnostic.message, diagnostic.length), "DATA_LOSS");
+  EXPECT_EQ(diagnostic.truncated, 0u);
+  loom_service_telemetry_diagnostic_capture(iree_string_view_empty(),
+                                            IREE_STATUS_OK, &diagnostic);
   EXPECT_EQ(diagnostic.code, 0u);
   EXPECT_EQ(diagnostic.length, 0u);
   EXPECT_EQ(diagnostic.truncated, 0u);

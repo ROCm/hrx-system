@@ -168,8 +168,10 @@ void loom_service_finite_service_record_admission(
   const uint64_t id =
       loom_service_telemetry_request_begin(&service->telemetry, arrival_time);
   if (!iree_status_is_ok(status)) {
-    loom_service_telemetry_error_scoped(&service->telemetry, id, reason,
-                                        status);
+    loom_service_telemetry_error(
+        &service->telemetry, id,
+        reason.size ? reason : IREE_SV("request admission failed"),
+        iree_status_code(status));
   }
   const loom_service_delivery_result_t delivery =
       work == LOOM_SERVICE_WORK_FAILED
@@ -179,7 +181,8 @@ void loom_service_finite_service_record_admission(
       .request = id,
       .arrival_time = arrival_time,
       .outcome = loom_service_request_outcome(work, delivery)};
-  loom_service_telemetry_request_end(&service->telemetry, &completion, status);
+  loom_service_telemetry_request_end(&service->telemetry, &completion,
+                                     iree_status_code(status));
 }
 
 static void loom_service_finite_job_fail(loom_service_finite_job_t* job,
@@ -236,18 +239,25 @@ static void loom_service_finite_job_destroy(
       (job->work == LOOM_SERVICE_WORK_FAILED && !shared_failure) ||
       (job->work == LOOM_SERVICE_WORK_DECLINED &&
        !iree_status_is_ok(delivery_status))) {
-    loom_service_telemetry_error(&service->telemetry, job->id, job->status);
+    loom_service_telemetry_error(&service->telemetry, job->id,
+                                 job->work == LOOM_SERVICE_WORK_DECLINED
+                                     ? IREE_SV("request declined")
+                                     : IREE_SV("request failed"),
+                                 iree_status_code(job->status));
   }
   if (!iree_status_is_ok(delivery_status)) {
-    loom_service_telemetry_error(&service->telemetry, job->id, delivery_status);
+    loom_service_telemetry_error(&service->telemetry, job->id,
+                                 IREE_SV("response delivery failed"),
+                                 iree_status_code(delivery_status));
   }
   const loom_service_telemetry_completion_t completion = {
       .request = job->id,
       .arrival_time = job->arrival_time,
       .input_tokens = job->statistics.input_tokens,
       .outcome = request_result.outcome};
-  loom_service_telemetry_request_end(&service->telemetry, &completion,
-                                     request_result.primary_status);
+  loom_service_telemetry_request_end(
+      &service->telemetry, &completion,
+      iree_status_code(request_result.primary_status));
   iree_status_free(delivery_status);
   iree_status_free(job->status);
   iree_string_builder_deinitialize(&job->response);
@@ -715,7 +725,10 @@ static iree_status_t loom_service_finite_collect(
   IREE_TRACE(service->device.section = 0);
   if (!iree_status_is_ok(status)) {
     // Model-owned payload/pin survives partial enqueue or failed readiness.
-    loom_service_telemetry_error(&service->telemetry, 0, status);
+    loom_service_telemetry_error(
+        &service->telemetry, 0,
+        iree_make_cstring_view(finite_phases[service->phase]),
+        iree_status_code(status));
     loom_service_finite_finish(service, status);
     return status;
   }
@@ -770,13 +783,17 @@ static iree_status_t loom_service_finite_advance(
     status = service->generator.vtable->advance_batch(
         service->generator.self, specialization_flags, &result);
     if (iree_status_is_ok(status) && !iree_status_is_ok(result.rejection)) {
-      loom_service_telemetry_error(&service->telemetry, 0, result.rejection);
+      loom_service_telemetry_error(&service->telemetry, 0,
+                                   IREE_SV("batch preparation declined"),
+                                   iree_status_code(result.rejection));
       loom_service_finite_reject_cohort(service, result.rejection);
       iree_status_free(result.rejection);
       *out_progress = true;
     } else if (!iree_status_is_ok(status)) {
       service->generator.vtable->release_batch(service->generator.self);
-      loom_service_telemetry_error(&service->telemetry, 0, status);
+      loom_service_telemetry_error(&service->telemetry, 0,
+                                   IREE_SV("batch preparation failed"),
+                                   iree_status_code(status));
       loom_service_finite_finish(service, status);
     } else if (result.complete) {
       if (cancel) {
@@ -829,7 +846,9 @@ static iree_status_t loom_service_finite_advance(
         *out_progress = true;
       }
       if (!iree_status_is_ok(status)) {
-        loom_service_telemetry_error(&service->telemetry, 0, status);
+        loom_service_telemetry_error(&service->telemetry, 0,
+                                     IREE_SV("batch submission failed"),
+                                     iree_status_code(status));
         loom_service_finite_finish(service, status);
       }
     }

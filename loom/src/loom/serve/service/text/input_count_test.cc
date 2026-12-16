@@ -380,8 +380,6 @@ TEST_F(InputCountOutcomeTest, ModelFailureAccountsBothBorrowedAndQueuedClaims) {
   ASSERT_NO_FATAL_FAILURE(Enqueue(&second));
   iree_status_t failure =
       iree_make_status(IREE_STATUS_UNAVAILABLE, "execution became unavailable");
-  loom_service_telemetry_diagnostic_t expected;
-  loom_service_telemetry_diagnostic_capture(failure, &expected);
   loom_serve_text_lifecycle_fail(&lifecycle_, failure);
   iree_status_free(failure);
   // Cleanup can report another error after the first failure has propagated
@@ -418,11 +416,10 @@ TEST_F(InputCountOutcomeTest, ModelFailureAccountsBothBorrowedAndQueuedClaims) {
     loom_service_telemetry_end_record_t end;
     std::memcpy(&end, record.data.words, sizeof(end));
     EXPECT_EQ(end.outcome, LOOM_SERVICE_TELEMETRY_FAILED);
-    EXPECT_EQ(end.diagnostic.code, expected.code);
-    EXPECT_EQ(end.diagnostic.length, expected.length);
-    EXPECT_EQ(end.diagnostic.truncated, expected.truncated);
+    EXPECT_EQ(end.diagnostic.code, IREE_STATUS_UNAVAILABLE);
+    EXPECT_FALSE(end.diagnostic.truncated);
     EXPECT_EQ(std::string(end.diagnostic.message, end.diagnostic.length),
-              std::string(expected.message, expected.length));
+              "UNAVAILABLE");
   }
   EXPECT_EQ(outcomes, 2u);
 }

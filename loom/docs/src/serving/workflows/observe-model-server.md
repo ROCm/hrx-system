@@ -311,9 +311,14 @@ ring capacity. `partial:true` means this is not a complete view from the start.
 A `gap` gives the skipped absolute position interval when publication has
 overwritten unread history.
 
-For text request preparation, including chat input counting, the client can
-receive the model's diagnostic. Shared history records only the status code,
-operation, and any known position. For example, `render_tool failed at
+Server and model histories are shared across callers. In an `error` or
+`request_end` record, `status` is the numeric code and `message` is a
+public summary of the operation or the code name. `message_truncated`
+indicates that the summary exceeded the record's capacity. The requesting
+client can receive more specific feedback about its own input.
+
+Text request preparation, including chat input counting, can also identify
+the position of a rejected input. For example, `render_tool failed at
 messages[4].tool_calls[1]` locates the failure without copying the model's
 message, tool name, or arguments. This separation also applies when the
 client disconnects or delivery fails.

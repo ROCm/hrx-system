@@ -15,38 +15,19 @@ const char* loom_service_telemetry_outcome_name(
   return outcomes[outcome];
 }
 
-static void loom_service_telemetry_diagnostic_append(
-    loom_service_telemetry_diagnostic_t* diagnostic, iree_string_view_t text) {
-  const iree_host_size_t available =
-      sizeof(diagnostic->message) - diagnostic->length;
-  const iree_host_size_t length = iree_min(text.size, available);
-  if (length) {
-    memcpy(diagnostic->message + diagnostic->length, text.data, length);
-    diagnostic->length += length;
-  }
-  diagnostic->truncated |= length < text.size;
-}
-
-void loom_service_telemetry_diagnostic_capture_scoped(
-    iree_string_view_t operation, const iree_status_t status,
-    loom_service_telemetry_diagnostic_t* out_diagnostic) {
-  *out_diagnostic =
-      (loom_service_telemetry_diagnostic_t){.code = iree_status_code(status)};
-  const iree_string_view_t message = iree_status_message(status);
-  if (operation.size) {
-    loom_service_telemetry_diagnostic_append(out_diagnostic, operation);
-    if (message.size) {
-      loom_service_telemetry_diagnostic_append(out_diagnostic, IREE_SV(": "));
-    }
-  }
-  loom_service_telemetry_diagnostic_append(out_diagnostic, message);
-}
-
 void loom_service_telemetry_diagnostic_capture(
-    const iree_status_t status,
+    iree_string_view_t summary, iree_status_code_t code,
     loom_service_telemetry_diagnostic_t* out_diagnostic) {
-  loom_service_telemetry_diagnostic_capture_scoped(iree_string_view_empty(),
-                                                   status, out_diagnostic);
+  if (!summary.size && code != IREE_STATUS_OK) {
+    summary = iree_make_cstring_view(iree_status_code_string(code));
+  }
+  const iree_host_size_t length =
+      iree_min(summary.size, sizeof(out_diagnostic->message));
+  *out_diagnostic = (loom_service_telemetry_diagnostic_t){
+      .code = code, .length = length, .truncated = length < summary.size};
+  if (length) {
+    memcpy(out_diagnostic->message, summary.data, length);
+  }
 }
 
 void loom_service_telemetry_counters_read_fields(

@@ -354,15 +354,18 @@ static void loom_serve_speech_settle(loom_serve_speech_service_t* service,
       loom_service_request_result(work, work_status, delivered,
                                   delivery_status);
   if (!iree_status_is_ok(delivery_status)) {
-    loom_service_telemetry_error_scoped(&service->telemetry, job->id, reason,
-                                        delivery_status);
+    loom_service_telemetry_error(
+        &service->telemetry, job->id,
+        reason.size ? reason : IREE_SV("response delivery failed"),
+        iree_status_code(delivery_status));
   }
   const loom_service_telemetry_completion_t completion = {
       .request = job->id,
       .arrival_time = job->arrival_time,
       .outcome = request_result.outcome};
   const iree_time_t now = loom_service_telemetry_request_end(
-      &service->telemetry, &completion, request_result.primary_status);
+      &service->telemetry, &completion,
+      iree_status_code(request_result.primary_status));
   loom_serve_speech_record_weights(service, now);
   iree_status_free(delivery_status);
 }
@@ -804,7 +807,9 @@ static void loom_serve_speech_prepared(loom_serve_speech_service_t* service,
     iree_status_t status = iree_make_status(
         IREE_STATUS_RESOURCE_EXHAUSTED,
         "model parameters and request state exceed available capacity");
-    loom_service_telemetry_error(&service->telemetry, row->job.id, status);
+    loom_service_telemetry_error(&service->telemetry, row->job.id,
+                                 IREE_SV("speech capacity exceeded"),
+                                 iree_status_code(status));
     loom_serve_speech_finish(service, row, LOOM_SERVICE_WORK_DECLINED, status);
     iree_status_free(status);
   }
@@ -836,7 +841,9 @@ static void loom_serve_speech_collect(loom_serve_speech_service_t* service,
       service->admission->work == LOOM_SERVICE_WORK_DECLINED &&
       iree_status_is_ok(service->status)) {
     loom_serve_speech_row_t* row = service->admission;
-    loom_service_telemetry_error(&service->telemetry, row->job.id, row->status);
+    loom_service_telemetry_error(&service->telemetry, row->job.id,
+                                 IREE_SV("request preparation declined"),
+                                 iree_status_code(row->status));
     loom_serve_speech_finish(service, row, row->work, row->status);
     return;
   }
@@ -930,7 +937,8 @@ static void loom_serve_speech_collect(loom_serve_speech_service_t* service,
       loom_serve_speech_row_t* row = service->batch.rows[i];
       if (row->work == LOOM_SERVICE_WORK_FAILED) {
         loom_service_telemetry_error(&service->telemetry, row->job.id,
-                                     row->status);
+                                     IREE_SV("speech encoding failed"),
+                                     iree_status_code(row->status));
         row->phase = SPEECH_ROW_COMPLETE;
       } else {
         row->phase = SPEECH_ROW_DELIVERING;
@@ -974,7 +982,9 @@ static void loom_serve_speech_deliver(loom_serve_speech_service_t* service,
     iree_status_t status =
         loom_serve_speech_consumer_publish(service, row, &publication);
     if (!iree_status_is_ok(status)) {
-      loom_service_telemetry_error(&service->telemetry, row->job.id, status);
+      loom_service_telemetry_error(&service->telemetry, row->job.id,
+                                   IREE_SV("response publication failed"),
+                                   iree_status_code(status));
       row->status = status;
       row->work = LOOM_SERVICE_WORK_FAILED;
       row->consumer->vtable->cancel(row->consumer);
@@ -1178,7 +1188,9 @@ static void loom_serve_speech_admission_error(
                             : LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
       break;
   }
-  loom_service_telemetry_error(&service->telemetry, job->id, status);
+  loom_service_telemetry_error(&service->telemetry, job->id,
+                               IREE_SV("speech admission failed"),
+                               iree_status_code(status));
   iree_string_view_t message = iree_status_message(status);
   if (!message.size) {
     message = iree_make_cstring_view(
@@ -1605,7 +1617,9 @@ static iree_status_t loom_serve_speech_advance(
   }
   if (!iree_status_is_ok(service->status)) {
     loom_serve_speech_stop(service);
-    loom_service_telemetry_error(&service->telemetry, 0, service->status);
+    loom_service_telemetry_error(&service->telemetry, 0,
+                                 IREE_SV("speech model failed"),
+                                 iree_status_code(service->status));
   }
   iree_status_t status = service->status;
   service->status = iree_ok_status();

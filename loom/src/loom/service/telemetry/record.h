@@ -37,15 +37,15 @@ extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TELEMETRY_ERROR;
 const char* loom_service_telemetry_outcome_name(
     loom_service_telemetry_outcome_t outcome);
 
-// Owned, bounded diagnostic bytes. No pointer into a request/status escapes.
+// A summary safe to share with every reader of the stream.
 typedef struct loom_service_telemetry_diagnostic_t {
   // Captured IREE status code; zero when the outcome has no failure status.
   uint64_t code;
   // Number of copied message bytes, excluding any terminator.
   uint64_t length;
-  // Nonzero when the primary status message exceeded the copied storage.
+  // Nonzero when the public summary exceeded the copied storage.
   uint64_t truncated;
-  // Primary status message, without formatted backtraces.
+  // Producer-authored operation or position, or the status code name.
   char message[80];
 } loom_service_telemetry_diagnostic_t;
 
@@ -69,7 +69,7 @@ typedef struct loom_service_telemetry_end_record_t {
   uint64_t duration_ns;
   // This request's completed input token work.
   uint64_t input_tokens;
-  // Final status detail, bounded and independently owned.
+  // Public summary of the primary cause.
   loom_service_telemetry_diagnostic_t diagnostic;
 } loom_service_telemetry_end_record_t;
 
@@ -87,16 +87,11 @@ typedef struct loom_service_telemetry_batch_record_t {
   uint64_t requests;
 } loom_service_telemetry_batch_record_t;
 
-// Prefixes the primary message with the failed operation so a code-only
-// status still identifies which part of the service failed. The bounded copy
-// includes the prefix in truncation accounting and borrows both inputs.
-void loom_service_telemetry_diagnostic_capture_scoped(
-    iree_string_view_t operation, const iree_status_t status,
-    loom_service_telemetry_diagnostic_t* out_diagnostic);
-
-// Copies the primary message without allocating or consuming the status.
+// Copies a producer-authored summary. An empty summary uses the code name
+// for errors. Raw status text, request contents, and model output stay with
+// their owners and must never be supplied as |summary|.
 void loom_service_telemetry_diagnostic_capture(
-    const iree_status_t status,
+    iree_string_view_t summary, iree_status_code_t code,
     loom_service_telemetry_diagnostic_t* out_diagnostic);
 
 #ifdef __cplusplus

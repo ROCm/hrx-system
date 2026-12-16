@@ -349,7 +349,8 @@ TEST_F(FailedTextDiagnosticsTest,
   const auto logs = Logs();
   EXPECT_NE(logs.find("render_tool failed at messages[1].tool_calls[1]"),
             std::string::npos);
-  EXPECT_NE(logs.find("response allocation witness"), std::string::npos);
+  EXPECT_NE(logs.find("response delivery failed"), std::string::npos);
+  EXPECT_EQ(logs.find("response allocation witness"), std::string::npos);
   EXPECT_EQ(logs.find("request-private-canary"), std::string::npos);
 }
 
@@ -403,7 +404,8 @@ TEST_P(FailedTextHistoryTest, FailedErrorSendRetainsTranslationCause) {
     ExpectFailedEnds(1, "parse_tools failed; response suffix begins at byte " +
                             std::to_string(Oracle::Complete("ab", 16).size()));
     const auto logs = Logs();
-    EXPECT_NE(logs.find("response allocation witness"), std::string::npos);
+    EXPECT_NE(logs.find("response delivery failed"), std::string::npos);
+    EXPECT_EQ(logs.find("response allocation witness"), std::string::npos);
     EXPECT_EQ(logs.find("generated-private-canary"), std::string::npos);
   }
 }
@@ -518,6 +520,11 @@ TEST_P(FailedTextHistoryTest, ModelFailureReachesActiveQueuedAndControl) {
     EXPECT_EQ(body->find("source boundary failed"), std::string::npos);
   }
   EXPECT_TRUE(loom_serve_text_checkpoint_control_is_complete(control));
+  if (GetParam() == History::kBorrowed) {
+    const auto logs = Logs();
+    EXPECT_NE(logs.find("text model failed"), std::string::npos);
+    EXPECT_EQ(logs.find("source boundary failed"), std::string::npos);
+  }
   CheckHistory(GetParam(), stream_, interface_.telemetry.stream);
   EXPECT_EQ(SampleCount(interface_.telemetry.latency
                             ->outcomes[LOOM_SERVICE_TELEMETRY_FAILED]),
@@ -528,7 +535,7 @@ TEST_P(FailedTextHistoryTest, ModelFailureReachesActiveQueuedAndControl) {
   // device storage. Only the model can retire this reservation.
   EXPECT_EQ(loom_serve_text_model_pool_usage(model_).pending, pending);
   if (GetParam() == History::kBorrowed) {
-    ExpectFailedEnds(3, "source boundary failed");
+    ExpectFailedEnds(3, "INVALID_ARGUMENT");
   }
   iree_status_t status = loom_serve_text_checkpoint_control_status(control);
   EXPECT_EQ(iree_status_code(status), IREE_STATUS_INVALID_ARGUMENT);

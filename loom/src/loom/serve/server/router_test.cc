@@ -269,16 +269,15 @@ TEST_P(HttpRouterTest,
   slow.WaitCredit(true);
   // An independent diagnostic publisher, not an inference completion, must
   // wake an otherwise idle owner. This error has one explicit diagnostic sink.
-  iree_status_t error =
-      iree_make_status(IREE_STATUS_UNAVAILABLE, "stream probe");
-  loom_serve_http_server_record_error(server_, error);
+  loom_serve_http_server_record_error(server_, IREE_SV("stream probe"),
+                                      IREE_STATUS_UNAVAILABLE);
   slow.WaitCredit(false);
   const auto* stream = loom_serve_http_server_diagnostics(server_);
   for (size_t i = 0; i < loom_runtime_telemetry_stream_capacity(stream) + 8;
        ++i) {
-    loom_serve_http_server_record_error(server_, error);
+    loom_serve_http_server_record_error(server_, IREE_SV("stream probe"),
+                                        IREE_STATUS_UNAVAILABLE);
   }
-  iree_status_free(error);
   EXPECT_EQ(
       Read(Send("POST", "/v1/test", R"({"model":"a"})")).find("HTTP/1.1 200"),
       0u);
@@ -1208,6 +1207,22 @@ TEST_P(HttpRouterTest, RejectsAmbiguousSelectorsWithoutInvokingModels) {
   EXPECT_NE(Read(Send("POST", "/v1/chat/completions", R"({"model":"b"})"))
                 .find("b:/v1/chat/completions:"),
             std::string::npos);
+}
+
+TEST_P(HttpRouterTest, SelectorErrorsBelongToTheirCaller) {
+  const auto reply =
+      Read(Send("POST", "/v1/test", R"({"model":"caller-selector"})"));
+  ASSERT_EQ(reply.find("HTTP/1.1 404"), 0u);
+  EXPECT_NE(reply.find("caller-selector"), std::string::npos);
+  EXPECT_NE(reply.find("model_not_found"), std::string::npos);
+
+  ObservationClient observer;
+  ASSERT_NO_FATAL_FAILURE(observer.Open(server_));
+  for (const auto& history : {Read(Send("GET", "/logz")), observer.Frame()}) {
+    EXPECT_NE(history.find(R"("status":5)"), std::string::npos);
+    EXPECT_NE(history.find("routing failed"), std::string::npos);
+    EXPECT_EQ(history.find("caller-selector"), std::string::npos);
+  }
 }
 
 TEST_P(HttpRouterTest, HeldModelLeavesIndependentRequestsRunnable) {

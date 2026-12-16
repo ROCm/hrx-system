@@ -241,7 +241,7 @@ static void loom_serve_image_request_end(
   const loom_service_telemetry_completion_t completion = {
       .request = request, .arrival_time = arrival_time, .outcome = outcome};
   const iree_time_t now = loom_service_telemetry_request_end(
-      &service->telemetry, &completion, borrowed_status);
+      &service->telemetry, &completion, iree_status_code(borrowed_status));
   if (service->telemetry.stream) {
     loom_service_image_record_totals(service->telemetry.stream,
                                      &service->totals);
@@ -471,10 +471,14 @@ static void loom_serve_image_settle(loom_serve_image_service_t* service,
   }
   if (work_result == LOOM_SERVICE_WORK_DECLINED &&
       (work || !iree_status_is_ok(delivery_status))) {
-    loom_service_telemetry_error(&service->telemetry, request, work_status);
+    loom_service_telemetry_error(&service->telemetry, request,
+                                 IREE_SV("request declined"),
+                                 iree_status_code(work_status));
   }
   if (!iree_status_is_ok(delivery_status)) {
-    loom_service_telemetry_error(&service->telemetry, request, delivery_status);
+    loom_service_telemetry_error(&service->telemetry, request,
+                                 IREE_SV("response delivery failed"),
+                                 iree_status_code(delivery_status));
   }
   loom_serve_image_request_end(service, request, arrival_time, work,
                                request_result.outcome,
@@ -498,7 +502,9 @@ static void loom_serve_image_job_finish(loom_serve_image_service_t* service,
       (result == LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED ||
        !iree_status_is_ok(service->failure))) {
     // A sibling can fail shared preparation after this input was declined.
-    loom_service_telemetry_error(&service->telemetry, job->id, job->rejection);
+    loom_service_telemetry_error(&service->telemetry, job->id,
+                                 IREE_SV("request preparation declined"),
+                                 iree_status_code(job->rejection));
   }
   // A stop can retire the receipt while the CPU or device still borrows the
   // row. The last release can report a successful operation after model loss.
@@ -715,7 +721,9 @@ static void loom_serve_image_collect(loom_serve_image_service_t* service,
   if (service->phase == IMAGE_PHASE_ENCODING &&
       !iree_status_is_ok(cpu_status) && iree_status_is_ok(service->status)) {
     loom_serve_image_job_t* job = service->cohort.jobs[service->cohort.next++];
-    loom_service_telemetry_error(&service->telemetry, job->id, cpu_status);
+    loom_service_telemetry_error(&service->telemetry, job->id,
+                                 IREE_SV("image encoding failed"),
+                                 iree_status_code(cpu_status));
     loom_serve_image_job_finish(
         service, job, LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED, cpu_status);
     iree_status_free(cpu_status);
@@ -873,7 +881,9 @@ void loom_serve_image_service_decline(loom_serve_image_service_t* service,
   iree_status_t delivery_status = loom_serve_image_consumer_end(
       consumer, result, request_status, &service->response, &delivered);
   if (result == LOOM_SERVE_IMAGE_RESULT_REQUEST_FAILED) {
-    loom_service_telemetry_error(&service->telemetry, request, request_status);
+    loom_service_telemetry_error(&service->telemetry, request,
+                                 IREE_SV("request admission failed"),
+                                 iree_status_code(request_status));
   }
   loom_serve_image_settle(service, request, arrival_time, NULL, result,
                           request_status, delivered, delivery_status);
@@ -1044,8 +1054,9 @@ static iree_status_t loom_serve_image_advance(
         service->generator.self, specialization_flags, &result);
     if (!iree_status_is_ok(status)) {
       service->generator.discard_batch(service->generator.self);
-      loom_service_telemetry_error(&service->telemetry,
-                                   loom_serve_image_active(service), status);
+      loom_service_telemetry_error(
+          &service->telemetry, loom_serve_image_active(service),
+          IREE_SV("image specialization failed"), iree_status_code(status));
       service->status = iree_status_join(service->status, status);
       loom_serve_image_finish(
           service, LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED, service->status);
@@ -1114,8 +1125,9 @@ static iree_status_t loom_serve_image_advance(
     if (iree_status_is_ok(service->failure)) {
       service->failure = iree_status_clone(status);
     }
-    loom_service_telemetry_error(&service->telemetry,
-                                 loom_serve_image_active(service), status);
+    loom_service_telemetry_error(
+        &service->telemetry, loom_serve_image_active(service),
+        IREE_SV("image model failed"), iree_status_code(status));
   }
   return status;
 }

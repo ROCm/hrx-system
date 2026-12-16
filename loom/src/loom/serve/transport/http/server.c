@@ -295,7 +295,8 @@ static iree_status_t loom_serve_http_connection_receive(
     const bool deferred =
         iree_any_bit_set(connection->flags, HTTP_CONNECTION_CONTINUE_BLOCKED);
     iree_slim_mutex_unlock(&server->mutex);
-    loom_serve_http_server_record_error(server, status);
+    loom_serve_http_server_record_error(server, IREE_SV("HTTP parsing failed"),
+                                        iree_status_code(status));
     iree_status_free(status);
     return deferred ? iree_ok_status()
                     : loom_serve_http_connection_send_rejection(connection,
@@ -479,19 +480,12 @@ static bool loom_serve_http_server_drained(void* user_data) {
 }
 
 void loom_serve_http_server_record_error(loom_serve_http_server_t* server,
-                                         const iree_status_t status) {
-  loom_serve_http_server_record_error_scoped(server, iree_string_view_empty(),
-                                             status);
-}
-
-void loom_serve_http_server_record_error_scoped(
-    loom_serve_http_server_t* server, iree_string_view_t operation,
-    const iree_status_t status) {
+                                         iree_string_view_t operation,
+                                         iree_status_code_t code) {
   loom_runtime_telemetry_record_t record = {
       .time_ns = iree_time_now(), .event = &LOOM_SERVICE_TELEMETRY_ERROR};
   loom_service_telemetry_diagnostic_t diagnostic;
-  loom_service_telemetry_diagnostic_capture_scoped(operation, status,
-                                                   &diagnostic);
+  loom_service_telemetry_diagnostic_capture(operation, code, &diagnostic);
   memcpy(record.data.words, &diagnostic, sizeof(diagnostic));
   iree_slim_mutex_lock(&server->mutex);
   loom_runtime_telemetry_stream_append(server->diagnostics, &record);
@@ -510,7 +504,9 @@ static void loom_serve_http_connection_reclaim(
   iree_slim_mutex_deinitialize(&connection->receive_mutex);
   loom_serve_http_request_parser_free(connection->parser);
   if (!iree_status_is_ok(connection->failure)) {
-    loom_serve_http_server_record_error(server, connection->failure);
+    loom_serve_http_server_record_error(server,
+                                        IREE_SV("HTTP connection failed"),
+                                        iree_status_code(connection->failure));
     iree_status_free(connection->failure);
   }
   iree_slim_mutex_lock(&server->mutex);

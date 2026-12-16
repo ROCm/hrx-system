@@ -167,8 +167,10 @@ TEST_F(HttpHarnessTest, ReceiveAllocationFailureTerminatesAdmission) {
   }
   const auto message = Message(status);
   EXPECT_EQ(connection, nullptr);
-  EXPECT_NE(message.find("HTTP receive allocation witness"), std::string::npos)
+  EXPECT_NE(message.find("RESOURCE_EXHAUSTED: HTTP carrier creation failed"),
+            std::string::npos)
       << message;
+  EXPECT_EQ(message.find("HTTP receive allocation witness"), std::string::npos);
   EXPECT_TRUE(client_.failed());
   if (peer >= 0) {
     EXPECT_EQ(close(peer), 0);
@@ -185,8 +187,10 @@ TEST_F(HttpHarnessTest, ReceiveAllocationFailureTerminatesResponseRead) {
     status = client_.Read(peer, /*allow_empty=*/false, &response);
   }
   const auto message = Message(status);
-  EXPECT_NE(message.find("HTTP receive allocation witness"), std::string::npos)
+  EXPECT_NE(message.find("RESOURCE_EXHAUSTED: HTTP carrier creation failed"),
+            std::string::npos)
       << message;
+  EXPECT_EQ(message.find("HTTP receive allocation witness"), std::string::npos);
   EXPECT_TRUE(response.empty());
   EXPECT_TRUE(client_.failed());
 }
@@ -239,8 +243,10 @@ TEST_F(HttpHarnessTest, ReceiveAllocationFailureTerminatesModelWait) {
     status = client_.Await(peer.get(), [] { return false; });
   }
   const auto message = Message(status);
-  EXPECT_NE(message.find("HTTP receive allocation witness"), std::string::npos)
+  EXPECT_NE(message.find("RESOURCE_EXHAUSTED: HTTP carrier creation failed"),
+            std::string::npos)
       << message;
+  EXPECT_EQ(message.find("HTTP receive allocation witness"), std::string::npos);
   EXPECT_TRUE(client_.failed());
 }
 

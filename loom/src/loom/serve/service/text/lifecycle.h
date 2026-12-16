@@ -57,8 +57,8 @@ loom_serve_text_lifecycle_preparation_reason(
     loom_serve_text_request_location_t location, iree_status_code_t code,
     loom_service_telemetry_diagnostic_t* storage);
 
-// Saves a host-authored admission or control reason before a consuming reply
-// can transfer the original status to a caller or destroy the recipient.
+// Saves the admission or control code before a consuming reply can transfer
+// the original status to a caller or destroy the recipient.
 void loom_serve_text_lifecycle_capture_reason(
     const loom_serve_text_lifecycle_t* lifecycle, const iree_status_t status,
     loom_service_telemetry_diagnostic_t* out_reason);

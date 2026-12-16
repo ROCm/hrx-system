@@ -669,8 +669,9 @@ iree_status_t loom_serve_http_variants_advance(
           loom_serve_http_claim_abort(wait->claim);
         }
       } else if (!iree_status_is_ok(wait->selection.status)) {
-        loom_serve_http_server_record_error(variants->server,
-                                            wait->selection.status);
+        loom_serve_http_server_record_error(
+            variants->server, IREE_SV("variant selection failed"),
+            iree_status_code(wait->selection.status));
       }
       iree_status_free(wait->selection.status);
     } else if (wait->claim) {

@@ -849,7 +849,9 @@ static void loom_serve_registry_record_error(
   loom_runtime_telemetry_record_t record = {
       .time_ns = iree_time_now(), .event = &LOOM_SERVICE_TELEMETRY_ERROR};
   loom_service_telemetry_diagnostic_t telemetry_payload = {0};
-  loom_service_telemetry_diagnostic_capture(status, &telemetry_payload);
+  loom_service_telemetry_diagnostic_capture(IREE_SV("model operation failed"),
+                                            iree_status_code(status),
+                                            &telemetry_payload);
   memcpy(record.data.words, &telemetry_payload, sizeof(telemetry_payload));
   loom_runtime_telemetry_stream_append(model->stream, &record);
 }

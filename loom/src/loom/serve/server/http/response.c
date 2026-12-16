@@ -73,7 +73,8 @@ static iree_status_t loom_serve_http_send_status(
     default:
       break;
   }
-  loom_serve_http_server_record_error(server, status);
+  loom_serve_http_server_record_error(server, IREE_SV("routing failed"),
+                                      iree_status_code(status));
   iree_string_view_t message = iree_status_message(status);
   if (!message.size) {
     message = iree_make_cstring_view(

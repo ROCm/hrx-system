@@ -83,7 +83,7 @@ TEST_F(LogsTest, RejectsMalformedFutureAndDifferentLifetimeCursors) {
   IREE_EXPECT_STATUS_IS(IREE_STATUS_FAILED_PRECONDITION, Poll("0:0:0"));
 }
 
-TEST_F(LogsTest, CopiesEscapedErrorBeforeStatusRetires) {
+TEST_F(LogsTest, EscapesThePublicSummary) {
   loom_runtime_telemetry_record_t record = {
       .time_ns = 42,
       .request = 9,
@@ -94,10 +94,9 @@ TEST_F(LogsTest, CopiesEscapedErrorBeforeStatusRetires) {
       .duration_ns = 17,
       .input_tokens = 3,
   };
-  iree_status_t status =
-      iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "bad \"value\"\n");
-  loom_service_telemetry_diagnostic_capture(status, &end.diagnostic);
-  iree_status_free(status);
+  loom_service_telemetry_diagnostic_capture(IREE_SV("bad \"value\"\n"),
+                                            IREE_STATUS_INVALID_ARGUMENT,
+                                            &end.diagnostic);
   std::memcpy(record.data.words, &end, sizeof(end));
   loom_runtime_telemetry_stream_append(stream_, &record);
   IREE_ASSERT_OK(Poll());
@@ -105,10 +104,8 @@ TEST_F(LogsTest, CopiesEscapedErrorBeforeStatusRetires) {
       Output().find(
           R"({"event":"request_end","sequence":0,"time_ns":42,"request":9,"outcome":"rejected","duration_ns":17,"input_tokens":3,"status":3,"message_truncated":false,"message":)"),
       std::string::npos);
-#if (IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS)
   EXPECT_NE(Output().find(R"("message":"bad \"value\"\n"})"),
             std::string::npos);
-#endif
 }
 
 TEST_F(LogsTest, DiagnosticOnlyScopeDoesNotInventCounters) {
