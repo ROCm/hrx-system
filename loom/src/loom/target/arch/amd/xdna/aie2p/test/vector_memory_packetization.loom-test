@@ -198,3 +198,17 @@ func.def @generated_constant_store_packets(%i8_output: buffer, %bf16_output: buf
   }
   func.return
 }
+
+// ====
+
+// RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=final}
+
+// Eight packed words need sixteen halfword reads. Keep the packet intact
+// through final legalization so the cursor can build it in one X register.
+func.def @packed_word_repartition(%input: buffer) -> (vector<32xi8>) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %input[%origin] : buffer -> view<8xi32, align(2)>
+  %value = vector.load %words[0] : view<8xi32, align(2)> -> vector<8xi32>
+  %bytes = vector.bitcast %value : vector<8xi32> to vector<32xi8>
+  func.return %bytes : vector<32xi8>
+}
