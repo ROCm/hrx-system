@@ -69,7 +69,8 @@ typedef struct loom_serve_text_chat_policy_t {
   iree_vm_function_t chat_end;
   // parse_tools(schemas, suffix, truncated) or, with output controls,
   // parse_tools(schemas, suffix, controls, truncated, suffix_origin) returns
-  // standard function-call records, omitting an unfinished call at the limit.
+  // one complete UTF-8 JSON array of standard function-call records, omitting
+  // an unfinished call at the token limit.
   iree_vm_function_t parse_tools;
   // Canonical tool formatter shared by input history and generated output.
   iree_vm_function_t render_tool;
