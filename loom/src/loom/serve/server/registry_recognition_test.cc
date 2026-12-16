@@ -207,7 +207,7 @@ class RegistryRecognitionTest : public ::testing::Test {
   }
 
   void Prepare() {
-    Model()->closed = false;
+    loom_serve_registry_set_admission_closed(Model(), /*closed=*/false);
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
         [&] { return Model()->phase == LOOM_SERVE_REGISTRATION_READY; }));
   }

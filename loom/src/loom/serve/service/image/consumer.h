@@ -10,7 +10,7 @@
 #include "iree/base/api.h"
 #include "iree/base/string_builder.h"
 #include "loom/serve/service/image/request.h"
-#include "loom/service/image/telemetry.h"
+#include "loom/service/image/statistics.h"
 
 #ifdef __cplusplus
 extern "C" {

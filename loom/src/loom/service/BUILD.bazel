@@ -3,12 +3,41 @@
 # Licensed under the Apache License v2.0 with LLVM Exceptions.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-load("//loom/build_tools/bazel:build_defs.bzl", "loom_cc_library", "loom_cc_test")
+load("//build_tools/bazel:query.bzl", "iree_assert_dependency_boundary")
+load("//loom/build_tools/bazel:build_defs.bzl", "loom_cc_library", "loom_cc_library_group", "loom_cc_test")
 
 package(
     default_visibility = ["//visibility:private"],
     features = ["layering_check"],
     licenses = ["notice"],
+)
+
+# A native caller can drive work, inspect it and consume results without
+# linking a server or installing a recorder.
+loom_cc_library_group(
+    name = "execution_contracts",
+    testonly = True,
+    deps = [
+        ":inspection",
+        ":outcome",
+        "//loom/src/loom/runtime:driver",
+        "//loom/src/loom/runtime:service",
+        "//loom/src/loom/runtime:wake",
+        "//loom/src/loom/service/finite:call",
+        "//loom/src/loom/service/finite:consumer",
+        "//loom/src/loom/service/finite:generator",
+        "//loom/src/loom/service/finite:protocol",
+    ],
+)
+
+iree_assert_dependency_boundary(
+    name = "execution_dependency_boundary",
+    forbidden_subtrees = [
+        "//loom/src/loom/runtime/telemetry/...",
+        "//loom/src/loom/serve/...",
+        "//loom/src/loom/service/telemetry/...",
+    ],
+    target = ":execution_contracts",
 )
 
 loom_cc_library(

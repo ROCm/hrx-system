@@ -20,12 +20,20 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "statistics",
+    hdrs = ["statistics.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//runtime/src/iree/base"],
+)
+
+loom_cc_library(
     name = "telemetry",
     srcs = ["telemetry.c"],
     hdrs = ["telemetry.h"],
     visibility = ["//visibility:public"],
     deps = [
         ":preparation",
+        ":statistics",
         "//loom/src/loom/runtime/telemetry:field",
         "//loom/src/loom/runtime/telemetry:sample",
         "//loom/src/loom/runtime/telemetry:stream",

@@ -34,7 +34,6 @@ loom_cc_library(
         "//loom/src/loom/runtime/parameter:residency",
         "//loom/src/loom/runtime/program:compilation",
         "//loom/src/loom/runtime/program:variant_pool",
-        "//loom/src/loom/runtime/telemetry:stream",
         "//loom/src/loom/serve/server:registry",
         "//loom/src/loom/serve/service",
         "//loom/src/loom/serve/service:reasoning",

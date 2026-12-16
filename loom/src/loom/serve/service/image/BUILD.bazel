@@ -32,7 +32,7 @@ loom_cc_library(
     hdrs = ["consumer.h"],
     deps = [
         ":request",
-        "//loom/src/loom/service/image:telemetry",
+        "//loom/src/loom/service/image:statistics",
         "//runtime/src/iree/base",
     ],
 )

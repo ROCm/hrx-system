@@ -12,7 +12,6 @@
 #include "loom/runtime/parameter/residency.h"
 #include "loom/runtime/program/compilation.h"
 #include "loom/runtime/program/variant_pool.h"
-#include "loom/runtime/telemetry/stream.h"
 #include "loom/serve/service/reasoning.h"
 #include "loom/serve/service/service.h"
 #include "loom/serve/telemetry/sample.h"
@@ -23,11 +22,9 @@
 
 iree_string_view_t loom_serve_http_model_admission_revision(
     const loom_serve_registered_model_t* model, char storage[36]) {
-  const loom_runtime_telemetry_identity_t identity =
-      loom_runtime_telemetry_stream_identity(model->stream);
   const int length = iree_snprintf(
-      storage, 36, "%016" PRIx64 "-%016" PRIx64 "-%u", identity.created_ns,
-      identity.ordinal, model->closed ? 1u : 0u);
+      storage, 36, "%016" PRIx64 "-%016" PRIx64 "-%u",
+      model->admission_revision, model->incarnation, model->closed ? 1u : 0u);
   return iree_make_string_view(storage, length);
 }
 
