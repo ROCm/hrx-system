@@ -101,11 +101,7 @@ func.def target(@math_target) @inverse(%input: vector<3xf16>) -> (vector<3xf16>)
   %34 = vector.splatf 0.25 : vector<3xf32>
   %35 = vector.cmpf<afn> oge, %7, %34 : vector<3xf32> -> vector<3xi1>
   %36 = vector.select %35, %33, %26 : vector<3xf32>
-  %37 = vector.splatf 0.0 : vector<3xf32>
-  %38 = vector.cmpf<afn> oge, %7, %37 : vector<3xf32> -> vector<3xi1>
-  %39 = vector.splatf nan : vector<3xf32>
-  %40 = vector.select %38, %36, %39 : vector<3xf32>
-  %result = vector.fptrunc %40 : vector<3xf32> to vector<3xf16>
+  %result = vector.fptrunc %36 : vector<3xf32> to vector<3xf16>
   func.return %result : vector<3xf16>
 }
 

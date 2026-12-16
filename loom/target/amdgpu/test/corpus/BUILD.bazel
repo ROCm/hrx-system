@@ -255,7 +255,6 @@ loom_corpus_test(
             "memory/view/offset_recurrence.loom:@window_recurrence_values": "SUBRANGE/026",
             "numeric/float/activations.loom:@ordinary_activation_values": "LOWERING/036",
             "numeric/float/hyperbolic.loom:@ordinary_hyperbolic": "LOWERING/036",
-            "numeric/float/inverse_trigonometry.loom:@ordinary_inverse_trigonometry": "LOWERING/036",
             "numeric/float/roots.loom:@cube_root_values": "LOWERING/036",
             "numeric/float/trigonometry.loom:@ordinary_trigonometry": "LOWERING/036",
             "numeric/float/trigonometry_f8e4m3.loom:@trigonometry_f8e4m3_cardinals": "LOWERING/036",

@@ -793,6 +793,29 @@ iree_status_t loom_math_evaluation_build_unary(
   return iree_ok_status();
 }
 
+iree_status_t loom_math_evaluation_build_sqrt_or_nan(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* input,
+    loom_math_evaluation_value_t* out_value) {
+  loom_math_evaluation_value_t root;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+      evaluation, LOOM_MATH_EVALUATION_UNARY_SQRTF, input, &root));
+  if (!evaluation->rewriter->math_policy->sqrt_negative_is_undefined) {
+    *out_value = root;
+    return iree_ok_status();
+  }
+  loom_math_evaluation_value_t zero, nan_value;
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 0.0, &zero));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, NAN, &nan_value));
+  loom_value_id_t in_domain;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
+      evaluation, input, &zero, &in_domain));
+  return loom_math_evaluation_build_select(evaluation, in_domain, &root,
+                                           &nan_value, out_value);
+}
+
 static iree_status_t loom_math_evaluation_build_grouped_product(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* lhs,
     loom_math_evaluation_value_t* rhs, loom_value_id_t accumulator,

@@ -198,6 +198,13 @@ iree_status_t loom_math_evaluation_build_unary(
     const loom_math_evaluation_value_t* input,
     loom_math_evaluation_value_t* out_value);
 
+// Builds a square root where the caller relies on a NaN for negative inputs.
+// Known nonnegative arguments can use the unary SQRTF primitive directly.
+iree_status_t loom_math_evaluation_build_sqrt_or_nan(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* input,
+    loom_math_evaluation_value_t* out_value);
+
 // Builds one scalar or lane-wise binary operation. Grouped-product evaluation
 // routes multiplication through its narrow product representation.
 iree_status_t loom_math_evaluation_build_binary(

@@ -161,8 +161,8 @@ static iree_status_t loom_math_build_acosh(loom_math_evaluation_t* evaluation,
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
       evaluation, &evaluation->input, &half, &negative_half, &square));
   loom_math_value_t root;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
-      evaluation, LOOM_MATH_EVALUATION_UNARY_SQRTF, &square, &root));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_sqrt_or_nan(evaluation, &square, &root));
   loom_math_value_t ratio;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(
       evaluation, &square, kAsinhRatio, IREE_ARRAYSIZE(kAsinhRatio), &ratio));
@@ -194,21 +194,8 @@ static iree_status_t loom_math_build_acosh(loom_math_evaluation_t* evaluation,
   loom_value_id_t regular;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
       evaluation, &square, &threshold, &regular));
-  loom_math_value_t result;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
-      evaluation, regular, &regular_result, &near_result, &result));
-  // Shader square roots can be undefined on negative inputs.
-  loom_math_value_t zero;
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_constant(evaluation, 0.0, &zero));
-  loom_value_id_t in_domain;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
-      evaluation, &square, &zero, &in_domain));
-  loom_math_value_t nan_value;
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_constant(evaluation, NAN, &nan_value));
-  return loom_math_evaluation_build_select(evaluation, in_domain, &result,
-                                           &nan_value, out_value);
+  return loom_math_evaluation_build_select(evaluation, regular, &regular_result,
+                                           &near_result, out_value);
 }
 
 static iree_status_t loom_math_build_atanh(loom_math_evaluation_t* evaluation,

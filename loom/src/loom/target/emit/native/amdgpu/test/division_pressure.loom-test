@@ -62,3 +62,32 @@ kernel.def target(@target) @opposite_quotients() {
 
 // ----
 CHECK: .amdhsa_private_segment_fixed_size 0
+
+// ====
+
+// RUN: with-checks emit amdgpu-kernel-assembly input=source
+
+// Both coordinates fit in registers, but widening and forming the ratio
+// across all 64 lanes at once spills the quadrant and divisor masks.
+amdgpu.target<gfx1100> @target
+
+kernel.def target(@target) @complex_phase() {
+  %unit = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%imaginary: buffer, %real: buffer, %phase: buffer) {
+  %im_buffer, %re_buffer, %phase_buffer = buffer.assume.noalias %imaginary, %real, %phase : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %im = buffer.view %im_buffer[%origin] : buffer -> view<32x64xbf16>
+  %re = buffer.view %re_buffer[%origin] : buffer -> view<32x64xbf16>
+  %angles = buffer.view %phase_buffer[%origin] : buffer -> view<32x64xbf16>
+  %row = kernel.workitem.id<x> : index
+  %y = vector.load %im[%row, 0] : view<32x64xbf16> -> vector<64xbf16>
+  %x = vector.load %re[%row, 0] : view<32x64xbf16> -> vector<64xbf16>
+  %angle = vector.atan2f %y, %x : vector<64xbf16>
+  vector.store %angle, %angles[%row, 0] : vector<64xbf16>, view<32x64xbf16>
+  kernel.return
+}
+
+// ----
+CHECK: .amdhsa_private_segment_fixed_size 0
