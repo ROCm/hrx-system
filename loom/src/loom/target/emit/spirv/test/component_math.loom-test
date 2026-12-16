@@ -158,3 +158,168 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @second_entry
          %61 = OpLoad %13 %46
                OpReturnValue %61
                OpFunctionEnd
+
+// ====
+// RUN: emit spirv-dis input=source-low target=spirv:vulkan1.3+bda+hal @unsigned_matrix features=COOPERATIVE_MATRIX_KHR validate
+
+// The scalar ABI carries integer bits in i32. Both sides of the call must
+// preserve the bits of an unsigned accumulator, including its sign bit.
+kernel.def @unsigned_matrix() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%data: buffer) {
+  %origin = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %aligned = buffer.assume.alignment %data {minimum_alignment = 16} : buffer
+  %layout = encoding.define #encoding.storage<layout=#encoding.layout.dense, schema=#encoding.operand<element_format=u32, payload_elements=8, payload_registers=8>> : encoding<storage>
+  %view = buffer.view %aligned[%origin] : buffer -> view<16x16xi32, %layout>
+  %mask = vector.fragment.load<init> %view[0, 0] shape [%tile, %tile] : view<16x16xi32, %layout> -> vector<8xi32>
+  %counts = vector.ctpopi %mask : vector<8xi32>
+  vector.fragment.store<result> %counts, %view[0, 0] shape [%tile, %tile] : vector<8xi32>, view<16x16xi32, %layout>
+  kernel.return
+}
+
+// ----
+               OpCapability Shader
+               OpCapability VulkanMemoryModel
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability Int64
+               OpCapability CooperativeMatrixKHR
+               OpExtension "SPV_KHR_vulkan_memory_model"
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpExtension "SPV_KHR_cooperative_matrix"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %unsigned_matrix "unsigned_matrix"
+               OpExecutionMode %unsigned_matrix LocalSize 32 1 1
+               OpName %__loom_component_0 "__loom_component_0"
+               OpName %unsigned_matrix "unsigned_matrix"
+               OpName %aligned "aligned"
+               OpName %mask "mask"
+               OpName %counts "counts"
+               OpModuleProcessed "iree.vulkan.bda.v1[unsigned_matrix].root=0,32"
+               OpModuleProcessed "iree.vulkan.bda.v1[unsigned_matrix].constant_offset=32"
+               OpModuleProcessed "iree.vulkan.bda.v1[unsigned_matrix].constant_length=0"
+               OpModuleProcessed "iree.vulkan.bda.v1[unsigned_matrix].bindings=1"
+               OpModuleProcessed "iree.vulkan.bda.parameters.v1[unsigned_matrix]=b0"
+               OpDecorate %_runtimearr_ulong ArrayStride 8
+               OpDecorate %_struct_17 Block
+               OpMemberDecorate %_struct_17 0 Offset 0
+               OpDecorate %_ptr_PhysicalStorageBuffer_uint ArrayStride 4
+               OpDecorate %_struct_70 Block
+               OpMemberDecorate %_struct_70 0 Offset 0
+               OpMemberDecorate %_struct_70 1 Offset 8
+               OpMemberDecorate %_struct_70 2 Offset 16
+               OpMemberDecorate %_struct_70 3 Offset 20
+               OpMemberDecorate %_struct_70 4 Offset 24
+               OpMemberDecorate %_struct_70 5 Offset 28
+        %int = OpTypeInt 32 1
+          %3 = OpTypeFunction %int %int
+       %void = OpTypeVoid
+         %10 = OpTypeFunction %void
+      %ulong = OpTypeInt 64 0
+       %uint = OpTypeInt 32 0
+%_ptr_PushConstant_ulong = OpTypePointer PushConstant %ulong
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+%_runtimearr_ulong = OpTypeRuntimeArray %ulong
+ %_struct_17 = OpTypeStruct %_runtimearr_ulong
+%_ptr_PhysicalStorageBuffer__struct_17 = OpTypePointer PhysicalStorageBuffer %_struct_17
+      %int_0 = OpConstant %int 0
+      %int_2 = OpConstant %int 2
+%_ptr_PhysicalStorageBuffer_ulong = OpTypePointer PhysicalStorageBuffer %ulong
+   %ulong_16 = OpConstant %ulong 16
+    %ulong_0 = OpConstant %ulong 0
+%_ptr_PhysicalStorageBuffer_uint = OpTypePointer PhysicalStorageBuffer %uint
+     %uint_3 = OpConstant %uint 3
+    %uint_16 = OpConstant %uint 16
+     %uint_2 = OpConstant %uint 2
+         %38 = OpTypeCooperativeMatrixKHR %uint %uint_3 %uint_16 %uint_16 %uint_2
+     %uint_0 = OpConstant %uint 0
+%_ptr_Function_38 = OpTypePointer Function %38
+%_ptr_Function_uint = OpTypePointer Function %uint
+         %45 = OpTypeFunction %38 %38
+       %bool = OpTypeBool
+     %uint_1 = OpConstant %uint 1
+ %ulong_16_0 = OpConstant %ulong 16
+  %ulong_0_0 = OpConstant %ulong 0
+ %_struct_70 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint
+%_ptr_PushConstant__struct_70 = OpTypePointer PushConstant %_struct_70
+          %8 = OpVariable %_ptr_PushConstant__struct_70 PushConstant
+%__loom_component_0 = OpFunction %int Inline %3
+          %4 = OpFunctionParameter %int
+          %5 = OpLabel
+          %6 = OpBitCount %int %4
+               OpReturnValue %6
+               OpFunctionEnd
+%unsigned_matrix = OpFunction %void None %10
+         %11 = OpLabel
+         %21 = OpAccessChain %_ptr_PushConstant_ulong %8 %int_0
+         %22 = OpLoad %ulong %21 Aligned 8
+         %23 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_17 %22
+         %24 = OpAccessChain %_ptr_PushConstant_uint %8 %int_2
+         %25 = OpLoad %uint %24 Aligned 4
+         %27 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %23 %int_0 %25
+    %aligned = OpLoad %ulong %27 Aligned 8
+         %30 = OpUConvert %uint %ulong_16
+         %32 = OpIAdd %ulong %aligned %ulong_0
+         %34 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uint %32
+       %mask = OpCooperativeMatrixLoadKHR %38 %34 %uint_0 %30 Aligned 16
+     %counts = OpFunctionCall %38 %42 %mask
+         %66 = OpUConvert %uint %ulong_16_0
+         %68 = OpIAdd %ulong %aligned %ulong_0_0
+         %69 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uint %68
+               OpCooperativeMatrixStoreKHR %69 %counts %uint_0 %66 Aligned 16
+               OpReturn
+               OpFunctionEnd
+         %42 = OpFunction %38 Inline %45
+         %48 = OpFunctionParameter %38
+         %49 = OpLabel
+         %50 = OpVariable %_ptr_Function_38 Function
+               OpStore %50 %48
+         %51 = OpCooperativeMatrixLengthKHR %uint %38
+               OpBranch %52
+         %52 = OpLabel
+         %56 = OpPhi %uint %uint_0 %49 %57 %54
+         %58 = OpULessThan %bool %56 %51
+               OpLoopMerge %55 %54 Unroll
+               OpBranchConditional %58 %53 %55
+         %53 = OpLabel
+         %60 = OpAccessChain %_ptr_Function_uint %50 %56
+         %61 = OpLoad %uint %60
+         %62 = OpBitcast %int %61
+         %59 = OpFunctionCall %int %__loom_component_0 %62
+         %63 = OpBitcast %uint %59
+               OpStore %60 %63
+               OpBranch %54
+         %54 = OpLabel
+         %57 = OpIAdd %uint %56 %uint_1
+               OpBranch %52
+         %55 = OpLabel
+         %64 = OpLoad %38 %50
+               OpReturnValue %64
+               OpFunctionEnd
+
+// ====
+// RUN: with-checks emit spirv-dis input=source-low target=spirv:vulkan1.3+bda+hal @squared_matrix features=COOPERATIVE_MATRIX_KHR,FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE validate
+
+// Only the scalar computation requires floating-point preservation. That
+// requirement must reach the shader entry through the matrix call.
+kernel.def @squared_matrix() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%data: buffer) {
+  %origin = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %aligned = buffer.assume.alignment %data {minimum_alignment = 16} : buffer
+  %view = buffer.view %aligned[%origin] : buffer -> view<16x16xf32>
+  %input = vector.fragment.load<init> %view[0, 0] shape [%tile, %tile] : view<16x16xf32> -> vector<8xf32>
+  %power = vector.splatf 2.0 : vector<8xf32>
+  %exponent = vector.fragment<init> %power shape [%tile, %tile] : vector<8xf32>
+  %squared = vector.powf %input, %exponent : vector<8xf32>
+  vector.fragment.store<result> %squared, %view[0, 0] shape [%tile, %tile] : vector<8xf32>, view<16x16xf32>
+  kernel.return
+}
+
+// ----
+CHECK: OpExecutionMode %squared_matrix SignedZeroInfNanPreserve 32

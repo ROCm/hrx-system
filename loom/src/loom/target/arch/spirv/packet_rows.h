@@ -68,6 +68,8 @@ enum loom_spirv_packet_form_e {
   LOOM_SPIRV_PACKET_FORM_TYPED = 30,
   // Typed instruction followed by one fixed literal from its shared payload.
   LOOM_SPIRV_PACKET_FORM_TYPED_LITERAL = 31,
+  // Applies a scalar function to the corresponding native matrix components.
+  LOOM_SPIRV_PACKET_FORM_COMPONENT_CALL = 32,
 };
 typedef uint8_t loom_spirv_packet_form_t;
 

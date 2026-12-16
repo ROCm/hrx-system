@@ -31,26 +31,37 @@ def _suffix(width: int, lanes: int) -> str:
     return f"i{width}" if lanes == 1 else f"v{lanes}i{width}"
 
 
+def _words(recipe: IntegerRecipe, value: ValueRef) -> tuple[ValueRef, ...]:
+    """Separates the authored bits into zero-filled 32-bit words, low first."""
+    if recipe.integer_width == 32:
+        return (value,)
+    suffix = recipe.integer_suffix
+    word_suffix = _suffix(32, recipe.lanes)
+    if recipe.integer_width < 32:
+        extended = recipe.emit(f"s_convert.{suffix}.{word_suffix}", {"input": value})
+        mask = recipe.constant((1 << recipe.integer_width) - 1, bit_width=32)
+        word = recipe.emit(f"bitwise_and.{word_suffix}", {"lhs": extended, "rhs": mask})
+        return (word,)
+    high = recipe.binary("shift_right_logical", value, recipe.constant(32))
+    return tuple(
+        recipe.emit(f"s_convert.{suffix}.{word_suffix}", {"input": part})
+        for part in (value, high)
+    )
+
+
 def leading_zeros(
     recipe: IntegerRecipe, value: ValueRef, *, result: ValueRef | None = None
 ) -> ValueRef:
     width = recipe.integer_width
     suffix = recipe.integer_suffix
     word_suffix = _suffix(32, recipe.lanes)
-    word = value
     last_bit = recipe.constant(width - 1, bit_width=32)
-    if width < 32:
-        extended = recipe.emit(f"s_convert.{suffix}.{word_suffix}", {"input": value})
-        word = recipe.emit(
-            f"bitwise_and.{word_suffix}",
-            {"lhs": extended, "rhs": recipe.constant((1 << width) - 1, bit_width=32)},
-        )
-    elif width == 64:
+    words = _words(recipe, value)
+    word = words[0]
+    if width == 64:
         # FindUMsb only accepts 32-bit components. Select the significant word
         # before scanning it, so each lane needs just one scan even for I64.
-        high = recipe.binary("shift_right_logical", value, recipe.constant(32))
-        low_word = recipe.emit(f"s_convert.{suffix}.{word_suffix}", {"input": value})
-        high_word = recipe.emit(f"s_convert.{suffix}.{word_suffix}", {"input": high})
+        low_word, high_word = words
         high_nonzero = recipe.emit(
             f"i_not_equal.{word_suffix}",
             {"lhs": high_word, "rhs": recipe.constant(0, bit_width=32)},
@@ -141,11 +152,24 @@ def bit_count_rule(
             low_bit = recipe.binary("bitwise_and", value, negated)
             # Subtraction wraps for zero, producing an all-one mask.
             value = recipe.binary("isub", low_bit, recipe.constant(1))
-        recipe.emit(
-            f"bit_count.{recipe.integer_suffix}",
-            {"input": value},
-            result=ValueRef.result("result"),
-        )
+        word_suffix = _suffix(32, lanes)
+        counts = [
+            recipe.emit(
+                f"bit_count.{word_suffix}",
+                {"input": word},
+                result=ValueRef.result("result") if width == 32 else None,
+            )
+            for word in _words(recipe, value)
+        ]
+        count = counts[0]
+        if width == 64:
+            count = recipe.emit(f"iadd.{word_suffix}", {"lhs": count, "rhs": counts[1]})
+        if width != 32:
+            recipe.emit(
+                f"s_convert.{word_suffix}.{recipe.integer_suffix}",
+                {"input": count},
+                result=ValueRef.result("result"),
+            )
     return DescriptorRule(
         source_op=source_op,
         descriptor=recipe.emits[-1].descriptor,

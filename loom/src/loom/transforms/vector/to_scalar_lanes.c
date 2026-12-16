@@ -19,6 +19,7 @@
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/construction.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/ops/vector/scalarization.h"
 #include "loom/transforms/vector/to_scalar_encoding.h"
 #include "loom/transforms/vector/to_scalar_memory.h"
 #include "loom/transforms/vector/to_scalar_mma.h"
@@ -163,40 +164,9 @@ iree_status_t loom_vector_to_scalar_build_generic_lane_op(
     uint8_t instance_flags, const loom_value_id_t* operands,
     uint16_t operand_count, const loom_attribute_t* attrs, uint8_t attr_count,
     loom_type_t result_type, loom_value_id_t* out_result) {
-  return loom_vector_to_scalar_build_generic_lane_op_results(
-      state, kind, instance_flags, operands, operand_count, attrs, attr_count,
-      &result_type, 1, out_result);
-}
-
-iree_status_t loom_vector_to_scalar_build_generic_lane_op_results(
-    loom_vector_to_scalar_state_t* state, loom_op_kind_t kind,
-    uint8_t instance_flags, const loom_value_id_t* operands,
-    uint16_t operand_count, const loom_attribute_t* attrs, uint8_t attr_count,
-    const loom_type_t* result_types, uint16_t result_count,
-    loom_value_id_t* out_results) {
-  loom_builder_t* builder = &state->rewriter->builder;
-  loom_op_t* scalar_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_builder_allocate_op(builder, kind, operand_count,
-                                                result_count, 0, 0, attr_count,
-                                                state->location, &scalar_op));
-  scalar_op->instance_flags = instance_flags;
-  loom_value_id_t* op_operands = loom_op_operands(scalar_op);
-  for (uint16_t i = 0; i < operand_count; ++i) {
-    op_operands[i] = operands[i];
-  }
-  for (uint16_t i = 0; i < result_count; ++i) {
-    IREE_RETURN_IF_ERROR(loom_builder_define_value(
-        builder, result_types[i], &loom_op_results(scalar_op)[i]));
-  }
-  loom_attribute_t* op_attrs = loom_op_attrs(scalar_op);
-  for (uint8_t i = 0; i < attr_count; ++i) {
-    op_attrs[i] = attrs[i];
-  }
-  IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, scalar_op));
-  for (uint16_t i = 0; i < result_count; ++i) {
-    out_results[i] = loom_op_results(scalar_op)[i];
-  }
-  return iree_ok_status();
+  return loom_vector_build_scalar_lane(
+      &state->rewriter->builder, kind, instance_flags, operands, operand_count,
+      attrs, attr_count, &result_type, 1, state->location, out_result);
 }
 
 iree_status_t loom_vector_to_scalar_build_scalar_binary(
@@ -771,10 +741,11 @@ iree_status_t loom_vector_to_scalar_build_generic_lanes(
     result_types[i] = loom_vector_to_scalar_lane_type(
         loom_module_value_type(state->rewriter->module, results[i]));
   }
-  return loom_vector_to_scalar_build_generic_lane_op_results(
-      state, state->descriptor.lane_op_kind, state->op->instance_flags,
-      lane_operands, operand_count, loom_op_attrs(state->op),
-      state->op->attribute_count, result_types, result_count, out_lanes);
+  return loom_vector_build_scalar_lane(
+      &state->rewriter->builder, state->descriptor.lane_op_kind,
+      state->op->instance_flags, lane_operands, operand_count,
+      loom_op_attrs(state->op), state->op->attribute_count, result_types,
+      result_count, state->location, out_lanes);
 }
 
 typedef iree_status_t (*loom_vector_to_scalar_lane_lowerer_t)(

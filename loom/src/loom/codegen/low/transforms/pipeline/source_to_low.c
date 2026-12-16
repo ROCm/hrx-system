@@ -15,6 +15,7 @@
 #include "loom/codegen/low/lower/source_selection.h"
 #include "loom/codegen/low/lower/source_signature_projection.h"
 #include "loom/codegen/low/pipeline/pass_environment.h"
+#include "loom/codegen/low/transforms/pipeline/component_functions.h"
 #include "loom/codegen/low/transforms/pipeline/source_invocation_facts.h"
 #include "loom/codegen/low/transforms/pipeline/source_scf_projection.h"
 #include "loom/ops/low/ops.h"
@@ -663,6 +664,29 @@ iree_status_t loom_low_source_to_low_run(loom_pass_t* pass,
         &selection_list, selected_function_count, &invocation_facts.call_graph,
         &selection_arena, &function_plan_order);
   }
+  loom_low_component_functions_t components = {.arena = &selection_arena};
+  const loom_low_lower_component_functions_t component_functions = {
+      .request = loom_low_component_functions_request,
+      .user_data = &components,
+  };
+  const loom_target_low_legality_provider_list_t* legality_provider_list =
+      loom_low_pass_capability_legality_provider_list(low_capability);
+  const loom_low_lower_options_t function_options = {
+      .descriptor_registry = descriptor_registry,
+      .legality_provider_list =
+          legality_provider_list
+              ? *legality_provider_list
+              : loom_target_low_legality_provider_list_empty(),
+      .legality_diagnostic_flags = state ? state->legality_diagnostic_flags : 0,
+      .emitter = pass->diagnostic_emitter,
+      .max_errors = state ? state->max_errors : 20,
+      .control_flow_lowering = state ? state->control_flow_lowering
+                                     : LOOM_LOW_CONTROL_FLOW_LOWERING_CFG,
+      .sanitizer_reporting_mode = state ? state->sanitizer_reporting_mode
+                                        : LOOM_SANITIZER_REPORTING_MODE_DEFAULT,
+      .module_state = module_state,
+      .report_allocator = source_low_report_allocator,
+  };
   for (iree_host_size_t i = 0;
        i < function_plan_order.count && iree_status_is_ok(status) &&
        !emitted_error_diagnostics;
@@ -672,8 +696,6 @@ iree_status_t loom_low_source_to_low_run(loom_pass_t* pass,
             ? function_plan_order.planning_order[i]
             : &function_plan_order.plans[i];
     const loom_low_source_selection_t* selection = plan->selection;
-    const loom_target_low_legality_provider_list_t* legality_provider_list =
-        loom_low_pass_capability_legality_provider_list(low_capability);
     loom_value_fact_table_t* fact_table = NULL;
     loom_pass_value_fact_scope_t fact_scope =
         loom_pass_value_fact_scope_conditioned_function_for_target(
@@ -685,35 +707,20 @@ iree_status_t loom_low_source_to_low_run(loom_pass_t* pass,
     if (!iree_status_is_ok(status)) {
       break;
     }
-    const loom_low_lower_options_t lower_options = {
-        .target_ref = selection->target_ref,
-        .target_facts = selection->target_facts,
-        .descriptor_registry = descriptor_registry,
-        .legality_provider_list =
-            legality_provider_list
-                ? *legality_provider_list
-                : loom_target_low_legality_provider_list_empty(),
-        .legality_diagnostic_flags =
-            state ? state->legality_diagnostic_flags : 0,
-        .policy = selection->policy,
-        .fact_table = fact_table,
-        .storage_access = &storage_access,
-        .representation_projections = &projection_index,
-        .source_signature_projections = &source_signature_index,
-        .call_interfaces = call_interface_index,
-        .source_has_direct_callers =
-            loom_low_source_invocation_facts_has_direct_callers(
-                &invocation_facts, selection->func),
-        .emitter = pass->diagnostic_emitter,
-        .max_errors = state ? state->max_errors : 20,
-        .control_flow_lowering = state ? state->control_flow_lowering
-                                       : LOOM_LOW_CONTROL_FLOW_LOWERING_CFG,
-        .sanitizer_reporting_mode = state
-                                        ? state->sanitizer_reporting_mode
-                                        : LOOM_SANITIZER_REPORTING_MODE_DEFAULT,
-        .module_state = module_state,
-        .report_allocator = source_low_report_allocator,
-    };
+    components.caller = selection;
+    loom_low_lower_options_t lower_options = function_options;
+    lower_options.target_ref = selection->target_ref;
+    lower_options.target_facts = selection->target_facts;
+    lower_options.policy = selection->policy;
+    lower_options.fact_table = fact_table;
+    lower_options.storage_access = &storage_access;
+    lower_options.representation_projections = &projection_index;
+    lower_options.source_signature_projections = &source_signature_index;
+    lower_options.call_interfaces = call_interface_index;
+    lower_options.source_has_direct_callers =
+        loom_low_source_invocation_facts_has_direct_callers(&invocation_facts,
+                                                            selection->func);
+    lower_options.component_functions = &component_functions;
     if (launch_config_program != NULL) {
       status = loom_kernel_launch_config_program_capture(
           launch_config_program, module, selection->func,
@@ -736,6 +743,12 @@ iree_status_t loom_low_source_to_low_run(loom_pass_t* pass,
     emitted_error_diagnostics |= plan->result.error_count != 0;
   }
   iree_arena_deinitialize(&access_arena);
+  if (components.index.count && iree_status_is_ok(status) &&
+      !emitted_error_diagnostics) {
+    status = loom_low_component_functions_materialize(
+        &components, pass, module, &function_options,
+        &emitted_error_diagnostics);
+  }
   for (iree_host_size_t i = 0;
        i < projection_count && iree_status_is_ok(status) &&
        !emitted_error_diagnostics;

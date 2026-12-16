@@ -571,6 +571,11 @@ loom_low_lower_module_state_t* loom_low_lower_context_module_state(
   return context->module_state;
 }
 
+const loom_low_lower_component_functions_t*
+loom_low_lower_context_component_functions(loom_low_lower_context_t* context) {
+  return context->options->component_functions;
+}
+
 iree_status_t loom_low_lower_allocate_function_array(
     loom_low_lower_context_t* context, iree_host_size_t count,
     iree_host_size_t element_size, void** out_ptr) {

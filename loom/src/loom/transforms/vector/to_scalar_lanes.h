@@ -41,14 +41,6 @@ iree_status_t loom_vector_to_scalar_build_generic_lane_op(
     uint16_t operand_count, const loom_attribute_t* attrs, uint8_t attr_count,
     loom_type_t result_type, loom_value_id_t* out_result);
 
-// Builds a mechanical scalar lane operation with all of its fixed results.
-iree_status_t loom_vector_to_scalar_build_generic_lane_op_results(
-    loom_vector_to_scalar_state_t* state, loom_op_kind_t kind,
-    uint8_t instance_flags, const loom_value_id_t* operands,
-    uint16_t operand_count, const loom_attribute_t* attrs, uint8_t attr_count,
-    const loom_type_t* result_types, uint16_t result_count,
-    loom_value_id_t* out_results);
-
 iree_status_t loom_vector_to_scalar_build_scalar_binary(
     loom_vector_to_scalar_state_t* state, loom_op_kind_t kind,
     loom_value_id_t lhs, loom_value_id_t rhs, loom_type_t result_type,

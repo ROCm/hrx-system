@@ -50,6 +50,12 @@ def test_vector_float_arithmetic_has_reference_lane_programs() -> None:
     assert float_ops <= generated_scalarizations
 
 
+def test_same_type_scalar_functions_exclude_mixed_and_multiple_results() -> None:
+    rows = {row.vector_op.name for row in collect_vector_scalarization_rows() if row.same_type}
+    assert {"vector.sinpif", "vector.geluf", "vector.clampf", "vector.shrui"} <= rows
+    assert not rows.intersection({"vector.ldexpf", "vector.divremsi", "vector.extf", "vector.cmpf"})
+
+
 def test_multi_result_vector_ops_share_scalar_semantics() -> None:
     rows = {row.vector_op.name: row for row in collect_vector_scalarization_rows()}
 

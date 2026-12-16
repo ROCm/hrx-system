@@ -294,7 +294,20 @@ INTEGER_DOT_INSTRUCTIONS = tuple(
     )
 )
 
-# Population counts retain the input width and shape, including scalar inputs.
+# Vulkan core bit counts and bit fields operate on 32-bit components.
+_BIT_OPERATION_TYPES = tuple(
+    (word, value_type)
+    for word in SIGNED_INTEGER_ORDINARY_VECTOR_COMPONENT_TYPES
+    if word.bit_width == 32
+    for value_type in (
+        word,
+        *(
+            OrdinaryVectorType(word, count)
+            for count in NATIVE_ORDINARY_VECTOR_LANE_COUNTS
+        ),
+    )
+)
+
 INTEGER_BIT_COUNT_INSTRUCTIONS = tuple(
     OrdinaryVectorInstruction(
         key=f"spirv.op_bit_count.{value_type.suffix}",
@@ -305,10 +318,7 @@ INTEGER_BIT_COUNT_INSTRUCTIONS = tuple(
         operand_names=("input",),
         operand_types=(value_type,),
     )
-    for value_type in (
-        *SIGNED_INTEGER_ORDINARY_VECTOR_COMPONENT_TYPES,
-        *(pair.signed for pair in ORDINARY_VECTOR_INTEGER_TYPE_PAIRS),
-    )
+    for _, value_type in _BIT_OPERATION_TYPES
 )
 
 # Vulkan's core bitfield operations consume scalar offsets and counts even
@@ -323,14 +333,6 @@ INTEGER_BIT_FIELD_EXTRACT_INSTRUCTIONS = tuple(
         operand_names=("base", "offset", "count"),
         operand_types=(value_type, word, word),
     )
-    for word in SIGNED_INTEGER_ORDINARY_VECTOR_COMPONENT_TYPES
-    if word.bit_width == 32
-    for value_type in (
-        word,
-        *(
-            OrdinaryVectorType(word, count)
-            for count in NATIVE_ORDINARY_VECTOR_LANE_COUNTS
-        ),
-    )
+    for word, value_type in _BIT_OPERATION_TYPES
     for mode in ("S", "U")
 )

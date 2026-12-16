@@ -607,9 +607,11 @@ static iree_status_t loom_math_legalize_build_value(
   loom_vector_fragment_fact_t matrix_storage;
   const loom_vector_fragment_fact_t* matrix = loom_math_evaluation_query_matrix(
       rewriter, query.lane_domain, op, &matrix_storage);
-  if (matrix) {
-    query.requirement_flags |=
-        LOOM_TARGET_MATH_REQUIREMENT_FLAG_MATRIX_COMPONENTS;
+  if (matrix && state->policy->opaque_matrix_components) {
+    // Mixed-type intermediates have no common matrix component numbering.
+    // Lower the named operation at its native boundary and legalize scalar
+    // intermediates where each component is individually addressable.
+    return iree_ok_status();
   }
   loom_target_math_policy_decision_t decision = {0};
   loom_target_math_policy_query(state->policy, &query, &decision);
@@ -1223,22 +1225,10 @@ const loom_target_legalizer_provider_t* loom_math_target_legalizer_provider(
   return &kMathLegalizerProvider;
 }
 
-iree_status_t loom_math_legalize_run(loom_pass_t* pass, loom_module_t* module,
-                                     loom_func_like_t function) {
-  const loom_math_legalize_options_t* options =
-      (const loom_math_legalize_options_t*)pass->state;
-  if (!loom_func_like_body(function)) {
-    return iree_ok_status();
-  }
-
-  bool target_resolved = false;
-  const loom_target_facts_t* target_facts = NULL;
-  IREE_RETURN_IF_ERROR(loom_target_pass_resolve_function_facts(
-      pass, module, function, &target_resolved, &target_facts));
-  if (!target_resolved) {
-    return iree_ok_status();
-  }
-
+iree_status_t loom_math_legalize_function(
+    loom_pass_t* pass, loom_module_t* module, loom_func_like_t function,
+    const loom_target_facts_t* target_facts, uint32_t max_iterations,
+    int64_t* out_rewritten) {
   const loom_target_math_pass_capability_t* math_capability =
       loom_target_math_pass_capability_from_pass(pass);
   const loom_target_math_policy_registry_t* policy_registry =
@@ -1270,10 +1260,9 @@ iree_status_t loom_math_legalize_run(loom_pass_t* pass, loom_module_t* module,
   rewriter.math_policy = policy;
   rewriter.math_target_bundle = loom_target_facts_bundle(target_facts);
   loom_greedy_rewrite_result_t result = {0};
-  const uint32_t max_iterations =
-      options && options->max_iterations
-          ? options->max_iterations
-          : LOOM_GREEDY_REWRITE_DEFAULT_MAX_ITERATIONS;
+  if (!max_iterations) {
+    max_iterations = LOOM_GREEDY_REWRITE_DEFAULT_MAX_ITERATIONS;
+  }
   iree_status_t status = iree_ok_status();
   for (uint32_t i = 0; i < max_iterations && iree_status_is_ok(status); ++i) {
     const int64_t previous = result.ops_modified;
@@ -1294,6 +1283,27 @@ iree_status_t loom_math_legalize_run(loom_pass_t* pass, loom_module_t* module,
   if (result.changed) {
     loom_pass_mark_changed(pass);
   }
-  loom_math_legalize_statistics(pass)->ops_rewritten += result.ops_modified;
+  *out_rewritten = result.ops_modified;
+  return iree_ok_status();
+}
+
+iree_status_t loom_math_legalize_run(loom_pass_t* pass, loom_module_t* module,
+                                     loom_func_like_t function) {
+  if (!loom_func_like_body(function)) {
+    return iree_ok_status();
+  }
+  bool target_resolved = false;
+  const loom_target_facts_t* target_facts = NULL;
+  IREE_RETURN_IF_ERROR(loom_target_pass_resolve_function_facts(
+      pass, module, function, &target_resolved, &target_facts));
+  if (!target_resolved) {
+    return iree_ok_status();
+  }
+  const loom_math_legalize_options_t* options = pass->state;
+  int64_t rewritten = 0;
+  IREE_RETURN_IF_ERROR(loom_math_legalize_function(
+      pass, module, function, target_facts,
+      options ? options->max_iterations : 0, &rewritten));
+  loom_math_legalize_statistics(pass)->ops_rewritten += rewritten;
   return iree_ok_status();
 }

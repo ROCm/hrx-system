@@ -73,6 +73,23 @@ typedef struct loom_spirv_call_graph_t {
   const loom_symbol_reference_table_t* references;
 } loom_spirv_call_graph_t;
 
+// The only symbolic immediate in a SPIR-V packet is the function applied
+// to each component. Packet generation enforces that contract. Use the same
+// retained symbol edges for ordering, reachability, and closure diagnostics.
+static bool loom_spirv_is_call_edge(
+    const loom_symbol_reference_occurrence_t* occurrence) {
+  const loom_op_t* op = occurrence->user_op;
+  if (!op) {
+    return false;
+  }
+  if (occurrence->kind == LOOM_SYMBOL_REFERENCE_OCCURRENCE_CALL) {
+    return loom_low_func_call_isa(op);
+  }
+  return occurrence->kind == LOOM_SYMBOL_REFERENCE_OCCURRENCE_NESTED_ATTR &&
+         loom_low_op_isa(op) &&
+         occurrence->attr_index == loom_low_op_attrs_diagnostic_ref().index;
+}
+
 static iree_status_t loom_spirv_call_graph_visit_successors(
     void* user_data, iree_host_size_t node,
     loom_scc_successor_callback_t successor) {
@@ -87,9 +104,7 @@ static iree_status_t loom_spirv_call_graph_visit_successors(
     const loom_symbol_reference_occurrence_t* occurrence =
         loom_symbol_reference_table_occurrence(graph->references,
                                                occurrence_id);
-    if (occurrence->kind == LOOM_SYMBOL_REFERENCE_OCCURRENCE_CALL &&
-        occurrence->user_op != NULL &&
-        loom_low_func_call_isa(occurrence->user_op)) {
+    if (loom_spirv_is_call_edge(occurrence)) {
       IREE_RETURN_IF_ERROR(
           successor.fn(successor.user_data, occurrence->target_symbol_id));
     }
@@ -419,9 +434,7 @@ static iree_status_t loom_spirv_program_validate_call_closure(
       const loom_symbol_reference_occurrence_t* occurrence =
           loom_symbol_reference_table_occurrence(&build->references,
                                                  occurrence_id);
-      if (occurrence->kind == LOOM_SYMBOL_REFERENCE_OCCURRENCE_CALL &&
-          occurrence->user_op != NULL &&
-          loom_low_func_call_isa(occurrence->user_op)) {
+      if (loom_spirv_is_call_edge(occurrence)) {
         const uint32_t callee_index =
             build->function_indices_by_symbol[occurrence->target_symbol_id];
         if (callee_index != LOOM_SPIRV_PROGRAM_FUNCTION_INDEX_NONE &&
@@ -434,23 +447,22 @@ static iree_status_t loom_spirv_program_validate_call_closure(
                 loom_target_facts_export_name(function->target_facts),
             .target = build->diagnostic_emitter,
         };
+        const iree_string_view_t callee_name = loom_low_diagnostic_symbol_name(
+            build->module,
+            (loom_symbol_ref_t){.symbol_id = occurrence->target_symbol_id});
         if (callee_index != LOOM_SPIRV_PROGRAM_FUNCTION_INDEX_NONE) {
           return loom_target_artifact_emit_symbol_requirement(
               loom_diagnostic_export_scope_emitter(&diagnostic_scope),
-              occurrence->user_op, IREE_SV("SPIR-V"),
-              loom_low_diagnostic_symbol_name(
-                  build->module,
-                  loom_low_func_call_callee(occurrence->user_op)),
+              occurrence->user_op, IREE_SV("SPIR-V"), callee_name,
               IREE_SV("an internal function callee instead of an entry point"));
         }
         const loom_diagnostic_param_t params[] = {
             loom_param_string(loom_low_diagnostic_function_name(
                 build->module, function->function_op)),
             loom_param_with_field_ref(
-                loom_param_string(loom_low_diagnostic_symbol_name(
-                    build->module,
-                    loom_low_func_call_callee(occurrence->user_op))),
-                loom_low_func_call_callee_diagnostic_ref()),
+                loom_param_string(callee_name),
+                loom_diagnostic_field_ref(LOOM_DIAGNOSTIC_FIELD_ATTRIBUTE,
+                                          occurrence->attr_index)),
             loom_param_string(IREE_SV("spirv.logical.core")),
         };
         return iree_diagnostic_emit(

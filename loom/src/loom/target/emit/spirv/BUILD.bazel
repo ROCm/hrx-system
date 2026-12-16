@@ -226,6 +226,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/spirv:packet_rows",
         "//loom/src/loom/target/arch/spirv:scalar_types",
         "//loom/src/loom/target/arch/spirv/descriptors:descriptors_ids",
+        "//loom/src/loom/util:ordinal_map",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:arena",
     ],

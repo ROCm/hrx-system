@@ -1081,7 +1081,42 @@ static iree_status_t loom_spirv_emit_group_non_uniform_packet(
       loom_spirv_packet_row_result_type(row));
 }
 
-static iree_status_t loom_spirv_emit_extended_instruction_packet(
+static loom_spirv_function_emission_plan_t* loom_spirv_emit_lookup_function(
+    loom_spirv_emit_state_t* state, loom_symbol_ref_t function_ref) {
+  IREE_ASSERT(loom_symbol_ref_is_valid(function_ref) &&
+              function_ref.module_id == 0 &&
+              function_ref.symbol_id < state->context->program->symbol_count);
+  const uint32_t function_index =
+      state->context->program
+          ->function_indices_by_symbol[function_ref.symbol_id];
+  IREE_ASSERT_NE(function_index, LOOM_SPIRV_PROGRAM_FUNCTION_INDEX_NONE);
+  IREE_ASSERT_LT(function_index, state->context->program->function_count);
+  return &state->context->emission_plans[function_index];
+}
+
+static iree_status_t loom_spirv_emit_merge_function_requirements(
+    loom_spirv_emit_state_t* state,
+    const loom_spirv_function_emission_plan_t* callee) {
+  IREE_ASSERT(callee->emission_complete,
+              "SPIR-V functions must be emitted callee-before-caller");
+  state->required_feature_bits |= callee->required_feature_bits;
+  state->emission_plan->uses_implicit_workgroup |=
+      callee->uses_implicit_workgroup;
+  for (iree_host_size_t i = 0; i < LOOM_SPIRV_BUILTIN_VARIABLE_COUNT; ++i) {
+    const uint32_t variable_id = callee->builtin_interface_variable_ids[i];
+    if (variable_id == 0) {
+      continue;
+    }
+    IREE_ASSERT(state->builtin_interface_variable_ids[i] == 0 ||
+                state->builtin_interface_variable_ids[i] == variable_id);
+    state->builtin_interface_variable_ids[i] = variable_id;
+  }
+  return loom_spirv_entry_interface_include(
+      &state->emission_plan->entry_interface, state->function_id,
+      &callee->entry_interface, state->scratch_arena);
+}
+
+static iree_status_t loom_spirv_emit_math_packet(
     loom_spirv_emit_state_t* state, const loom_low_descriptor_packet_t* packet,
     const loom_spirv_packet_row_t* row) {
   loom_spirv_module_value_ref_t operands[LOOM_SPIRV_PACKET_MAX_OPERAND_COUNT] =
@@ -1099,21 +1134,29 @@ static iree_status_t loom_spirv_emit_extended_instruction_packet(
   uint32_t instruction_set_id = 0;
   const loom_spirv_packet_payload_t* payload =
       loom_spirv_packet_row_payload(row);
-  IREE_RETURN_IF_ERROR(
-      loom_spirv_module_builder_import_extended_instruction_set(
-          state->builder, payload->extended_instruction.instruction_set,
-          &instruction_set_id));
   uint32_t instruction_operands[4 + LOOM_SPIRV_PACKET_MAX_OPERAND_COUNT] = {
       result_type_id,
       result_id,
-      instruction_set_id,
-      payload->extended_instruction.instruction,
   };
+  loom_spirv_function_emission_plan_t* callee = NULL;
+  if (row->form == LOOM_SPIRV_PACKET_FORM_COMPONENT_CALL) {
+    callee = loom_spirv_emit_lookup_function(
+        state, loom_low_op_attrs(packet->op).entries[0].value.symbol);
+    IREE_RETURN_IF_ERROR(
+        loom_spirv_emit_merge_function_requirements(state, callee));
+  } else {
+    IREE_RETURN_IF_ERROR(
+        loom_spirv_module_builder_import_extended_instruction_set(
+            state->builder, payload->extended_instruction.instruction_set,
+            &instruction_set_id));
+    instruction_operands[2] = instruction_set_id;
+    instruction_operands[3] = payload->extended_instruction.instruction;
+  }
   uint16_t opcode = row->opcode;
   uint8_t prefix_count = 4;
-  if (payload->extended_instruction.component_function != 0) {
+  if (callee || payload->extended_instruction.component_function != 0) {
     IREE_RETURN_IF_ERROR(loom_spirv_emit_component_math_function(
-        state->context, row, result_type_id, instruction_set_id,
+        state->context, row, result_type_id, instruction_set_id, callee,
         &instruction_operands[2]));
     opcode = LOOM_SPIRV_OP_FUNCTION_CALL;
     prefix_count = 3;
@@ -1220,48 +1263,13 @@ static iree_status_t loom_spirv_emit_descriptor_packet(
       return loom_spirv_emit_atomic_float_compare_exchange_packet(state, packet,
                                                                   row);
     case LOOM_SPIRV_PACKET_FORM_EXTENDED_INSTRUCTION:
-      return loom_spirv_emit_extended_instruction_packet(state, packet, row);
+    case LOOM_SPIRV_PACKET_FORM_COMPONENT_CALL:
+      return loom_spirv_emit_math_packet(state, packet, row);
     case LOOM_SPIRV_PACKET_FORM_UNSUPPORTED:
       break;
   }
   IREE_CHECK_UNREACHABLE("verified SPIR-V binary packet row");
   return iree_ok_status();
-}
-
-static const loom_spirv_function_emission_plan_t*
-loom_spirv_emit_lookup_function(loom_spirv_emit_state_t* state,
-                                loom_symbol_ref_t function_ref) {
-  IREE_ASSERT(loom_symbol_ref_is_valid(function_ref) &&
-              function_ref.module_id == 0 &&
-              function_ref.symbol_id < state->context->program->symbol_count);
-  const uint32_t function_index =
-      state->context->program
-          ->function_indices_by_symbol[function_ref.symbol_id];
-  IREE_ASSERT_NE(function_index, LOOM_SPIRV_PROGRAM_FUNCTION_INDEX_NONE);
-  IREE_ASSERT_LT(function_index, state->context->program->function_count);
-  return &state->context->emission_plans[function_index];
-}
-
-static iree_status_t loom_spirv_emit_merge_function_requirements(
-    loom_spirv_emit_state_t* state,
-    const loom_spirv_function_emission_plan_t* callee) {
-  IREE_ASSERT(callee->emission_complete,
-              "SPIR-V functions must be emitted callee-before-caller");
-  state->required_feature_bits |= callee->required_feature_bits;
-  state->emission_plan->uses_implicit_workgroup |=
-      callee->uses_implicit_workgroup;
-  for (iree_host_size_t i = 0; i < LOOM_SPIRV_BUILTIN_VARIABLE_COUNT; ++i) {
-    const uint32_t variable_id = callee->builtin_interface_variable_ids[i];
-    if (variable_id == 0) {
-      continue;
-    }
-    IREE_ASSERT(state->builtin_interface_variable_ids[i] == 0 ||
-                state->builtin_interface_variable_ids[i] == variable_id);
-    state->builtin_interface_variable_ids[i] = variable_id;
-  }
-  return loom_spirv_entry_interface_include(
-      &state->emission_plan->entry_interface, state->function_id,
-      &callee->entry_interface, state->scratch_arena);
 }
 
 static iree_status_t loom_spirv_emit_low_func_call(

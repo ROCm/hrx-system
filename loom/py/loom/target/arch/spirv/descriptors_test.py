@@ -411,6 +411,11 @@ def _cooperative_matrix_result_keys() -> list[str]:
     keys = [matrix_type.constructor_key for matrix_type in COOPERATIVE_MATRIX_TYPES]
     keys.extend(row.descriptor_key for row in COOPERATIVE_MATRIX_MATH_INSTRUCTIONS)
     keys.extend(
+        matrix_type.component_call_key(arity)
+        for matrix_type in COOPERATIVE_MATRIX_TYPES
+        for arity in range(1, 4)
+    )
+    keys.extend(
         matrix_type.arithmetic_key(operation)
         for matrix_type in COOPERATIVE_MATRIX_TYPES
         for operation in COOPERATIVE_MATRIX_ARITHMETIC

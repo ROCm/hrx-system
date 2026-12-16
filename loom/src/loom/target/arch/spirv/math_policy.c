@@ -67,8 +67,6 @@
     "math.trigonometric.f32_evaluation")                                     \
   _(TRIGONOMETRIC_F16_F32, trigonometric_f16_f32,                            \
     "math.trigonometric.f16_f32")                                            \
-  _(MATRIX_ELEMENTWISE, matrix_elementwise,                                  \
-    "math.radians.requires_independent_lanes")                               \
   _(RADIANS_F32_WORD, radians_f32_word, "math.radians.requires_int64")       \
   _(TURNS_F32_WORD, turns_f32_word, "math.turns.requires_float64_or_int64")  \
   _(TURNS_REQUIRES_FLOAT64, turns_requires_float64,                          \
@@ -342,7 +340,6 @@ enum loom_spirv_math_rule_e {
   LOOM_SPIRV_MATH_RULE_ROUNDED_ROOT_NARROW,
   LOOM_SPIRV_MATH_RULE_INVERSE_NARROW,
   LOOM_SPIRV_MATH_RULE_TRIGONOMETRIC_NARROW,
-  LOOM_SPIRV_MATH_RULE_RADIANS_MATRIX,
   LOOM_SPIRV_MATH_RULE_FIXED_RADIANS_F32,
   LOOM_SPIRV_MATH_RULE_RADIANS_F32_WORD,
 #define LOOM_SPIRV_MATH_ACTIVATION_RULE_ENUM(op_, recipe_, required_fastmath_, \
@@ -423,20 +420,6 @@ static const loom_target_math_policy_rule_t
                 .evaluation = LOOM_SPIRV_MATH_EVALUATION_WIDENED_F64,
                 .decision_constraint =
                     LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_FOLDED_TURNS,
-            },
-        [LOOM_SPIRV_MATH_RULE_RADIANS_MATRIX] =
-            {
-                .match =
-                    {
-                        .element_types = LOOM_SCALAR_TYPE_SET_F32 |
-                                         LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
-                        .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_VECTOR,
-                        .shape =
-                            LOOM_TARGET_MATH_POLICY_SHAPE_MATRIX_COMPONENTS,
-                    },
-                .recipe = LOOM_TARGET_MATH_POLICY_RECIPE_REJECT,
-                .decision_constraint =
-                    LOOM_SPIRV_MATH_CONSTRAINT_MATRIX_ELEMENTWISE,
             },
         [LOOM_SPIRV_MATH_RULE_FIXED_RADIANS_F32] =
             {
@@ -651,6 +634,7 @@ static const loom_target_math_policy_t kSpirvMathPolicy = {
     .recipe_shape = LOOM_TARGET_MATH_RECIPE_SHAPE_FLAT,
     .f32_recipe_lanes = 4,
     .f64_recipe_lanes = 4,
+    .opaque_matrix_components = true,
 };
 
 static const loom_target_math_policy_registry_entry_t

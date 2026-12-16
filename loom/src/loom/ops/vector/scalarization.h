@@ -23,6 +23,8 @@ typedef struct loom_vector_scalarization_t {
   // Preferred result-compatible operand for dynamic reconstruction, or
   // UINT8_MAX when reconstruction should start from an empty aggregate.
   uint8_t seed_operand_index;
+  // All operands and the single result have the same verified type.
+  bool same_type;
 } loom_vector_scalarization_t;
 
 static_assert(sizeof(loom_vector_scalarization_t) <= 4,
@@ -48,6 +50,15 @@ loom_vector_scalarization_lookup(loom_op_kind_t kind) {
   return scalarization->lane_op_kind != LOOM_OP_KIND_UNKNOWN ? scalarization
                                                              : NULL;
 }
+
+// Builds an element operation with the given scalar operands, results, and
+// the original operation's attributes and permissions.
+iree_status_t loom_vector_build_scalar_lane(
+    loom_builder_t* builder, loom_op_kind_t kind, uint8_t instance_flags,
+    const loom_value_id_t* operands, uint16_t operand_count,
+    const loom_attribute_t* attrs, uint8_t attr_count,
+    const loom_type_t* result_types, uint16_t result_count,
+    loom_location_id_t location, loom_value_id_t* out_results);
 
 #ifdef __cplusplus
 }  // extern "C"

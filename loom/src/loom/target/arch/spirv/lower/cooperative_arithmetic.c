@@ -10,6 +10,7 @@
 #include "loom/error/error_catalog.h"
 #include "loom/ir/context.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/ops/vector/scalarization.h"
 #include "loom/target/arch/spirv/descriptors/descriptors.h"
 #include "loom/target/arch/spirv/lower/matrix.h"
 #include "loom/target/arch/spirv/ops/types.h"
@@ -17,6 +18,8 @@
 typedef struct loom_spirv_cooperative_arithmetic_row_t {
   // Native matrix type, independent of the source vector's opaque lane count.
   loom_spirv_value_type_t type;
+  // Calls to one scalar computation, indexed by operand count minus one.
+  uint32_t calls[3];
   // Descriptor ordinals plus one for native arithmetic and component math;
   // zero denotes an operation incompatible with this component type.
   uint32_t descriptors[25];
@@ -37,12 +40,46 @@ typedef struct loom_spirv_cooperative_arithmetic_match_t {
 
 #include "loom/target/arch/spirv/lower/cooperative_arithmetic_rows.inl"
 
-enum { LOOM_SPIRV_COOPERATIVE_ARITHMETIC_PLAN = 0x434d };
+enum {
+  LOOM_SPIRV_COOPERATIVE_ARITHMETIC_PLAN = 0x434d,
+  LOOM_SPIRV_COOPERATIVE_CALL_PLAN = 0x434e,
+};
+
+typedef struct loom_spirv_cooperative_call_t {
+  // Descriptor fixing the native matrix type and scalar call arity.
+  const loom_low_descriptor_t* descriptor;
+  // Specialization published before any selected instruction is emitted.
+  const loom_symbol_ref_t* callee;
+} loom_spirv_cooperative_call_t;
 
 static uint8_t loom_spirv_cooperative_arithmetic_slot(const loom_op_t* op) {
   const uint32_t index = (uint32_t)op->kind - LOOM_OP_VECTOR_ADDF;
   return index < IREE_ARRAYSIZE(kCooperativeArithmeticSlots)
              ? kCooperativeArithmeticSlots[index]
+             : 0;
+}
+
+static bool loom_spirv_cooperative_arithmetic_candidate(const loom_op_t* op) {
+  const loom_vector_scalarization_t* lane =
+      loom_vector_scalarization_lookup(op->kind);
+  // Bitfield extraction also permits changing width. Only equal native
+  // matrix types survive the representation match below.
+  return lane && (lane->same_type || loom_vector_bitfield_extracts_isa(op) ||
+                  loom_vector_bitfield_extractu_isa(op));
+}
+
+// Native arithmetic and authorized scalar primitives need no generated
+// definition. A positive zero-sign requirement needs the complete recipe.
+static uint32_t loom_spirv_cooperative_native_descriptor(
+    const loom_spirv_cooperative_arithmetic_row_t* row, const loom_op_t* op) {
+  const uint8_t slot = loom_spirv_cooperative_arithmetic_slot(op);
+  return slot &&
+                 iree_all_bits_set(
+                     op->instance_flags,
+                     kCooperativeArithmeticRequiredFlags[slot - 1]) &&
+                 !(op->instance_flags &
+                   LOOM_VECTOR_TRIGONOMETRYMATHFLAGS_PRESERVE)
+             ? row->descriptors[slot - 1]
              : 0;
 }
 
@@ -138,8 +175,7 @@ iree_status_t loom_spirv_query_cooperative_arithmetic(
     loom_target_contract_query_result_t* out_result) {
   (void)user_data;
   *out_result = loom_target_contract_query_result_empty();
-  const uint8_t slot = loom_spirv_cooperative_arithmetic_slot(source_op);
-  if (slot == 0) {
+  if (!loom_spirv_cooperative_arithmetic_candidate(source_op)) {
     return iree_ok_status();
   }
   const loom_spirv_cooperative_arithmetic_match_t match =
@@ -152,15 +188,6 @@ iree_status_t loom_spirv_query_cooperative_arithmetic(
     out_result->outcome = LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED;
     return iree_ok_status();
   }
-  if (!iree_all_bits_set(source_op->instance_flags,
-                         kCooperativeArithmeticRequiredFlags[slot - 1])) {
-    IREE_RETURN_IF_ERROR(loom_spirv_matrix_contract_query_reject(
-        environment, source_op,
-        IREE_SV("cooperative_matrix.arithmetic_permissions"), 0, 0, 0,
-        out_result));
-    out_result->outcome = LOOM_TARGET_CONTRACT_QUERY_TERMINAL_REJECTION;
-    return iree_ok_status();
-  }
   if (match.incompatible_value != LOOM_VALUE_ID_INVALID) {
     return loom_spirv_matrix_contract_query_reject_incompatible_value(
         environment, source_op,
@@ -168,12 +195,14 @@ iree_status_t loom_spirv_query_cooperative_arithmetic(
             match.incompatible_value_index, source_op->operand_count),
         match.incompatible_value, match.incompatible_reason, out_result);
   }
-  const loom_low_descriptor_t* descriptor =
-      match.row != NULL && match.row->descriptors[slot - 1] != 0
-          ? loom_low_descriptor_set_descriptor_at(
-                environment->descriptor_set,
-                match.row->descriptors[slot - 1] - 1)
-          : NULL;
+  const loom_low_descriptor_t* descriptor = NULL;
+  if (match.row) {
+    const uint32_t native =
+        loom_spirv_cooperative_native_descriptor(match.row, source_op);
+    descriptor = loom_low_descriptor_set_descriptor_at(
+        environment->descriptor_set,
+        native ? native - 1 : match.row->calls[source_op->operand_count - 1]);
+  }
   uint64_t missing_features = 0;
   if (descriptor != NULL) {
     const loom_low_descriptor_layout_t* layout =
@@ -201,15 +230,15 @@ iree_status_t loom_spirv_query_cooperative_arithmetic(
 }
 
 bool loom_spirv_cooperative_arithmetic_plan_isa(loom_low_lower_plan_t plan) {
-  return plan.id == LOOM_SPIRV_COOPERATIVE_ARITHMETIC_PLAN;
+  return plan.id == LOOM_SPIRV_COOPERATIVE_ARITHMETIC_PLAN ||
+         plan.id == LOOM_SPIRV_COOPERATIVE_CALL_PLAN;
 }
 
 iree_status_t loom_spirv_select_cooperative_arithmetic(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_low_lower_plan_t* out_plan) {
   *out_plan = loom_low_lower_plan_empty();
-  const uint8_t slot = loom_spirv_cooperative_arithmetic_slot(source_op);
-  if (slot == 0) {
+  if (!loom_spirv_cooperative_arithmetic_candidate(source_op)) {
     return iree_ok_status();
   }
   const loom_spirv_cooperative_arithmetic_match_t match =
@@ -217,14 +246,16 @@ iree_status_t loom_spirv_select_cooperative_arithmetic(
           loom_low_lower_context_module(context),
           loom_low_lower_context_fact_table(context), source_op);
   const loom_spirv_cooperative_arithmetic_row_t* row = match.row;
-  if (row == NULL || row->descriptors[slot - 1] == 0) {
+  if (row == NULL) {
     return iree_ok_status();
   }
 
+  const uint32_t native =
+      loom_spirv_cooperative_native_descriptor(row, source_op);
   const loom_low_descriptor_t* descriptor =
       loom_low_descriptor_set_descriptor_at(
           loom_low_lower_context_descriptor_set(context),
-          row->descriptors[slot - 1] - 1);
+          native ? native - 1 : row->calls[source_op->operand_count - 1]);
   *out_plan = loom_low_lower_plan_make(LOOM_SPIRV_COOPERATIVE_ARITHMETIC_PLAN,
                                        descriptor);
   loom_low_lower_participation_t participation;
@@ -245,6 +276,23 @@ iree_status_t loom_spirv_select_cooperative_arithmetic(
                                          LOOM_ERR_TARGET_039_REF, params,
                                          IREE_ARRAYSIZE(params));
   }
+  if (!native) {
+    const loom_low_lower_component_functions_t* functions =
+        loom_low_lower_context_component_functions(context);
+    // Standalone function lowering cannot publish a new module definition.
+    if (!functions) {
+      *out_plan = loom_low_lower_plan_empty();
+      return iree_ok_status();
+    }
+    loom_spirv_cooperative_call_t* call = NULL;
+    IREE_RETURN_IF_ERROR(loom_low_lower_allocate_function_array(
+        context, 1, sizeof(*call), (void**)&call));
+    call->descriptor = descriptor;
+    IREE_RETURN_IF_ERROR(functions->request(functions->user_data, context,
+                                            source_op, &call->callee));
+    *out_plan =
+        loom_low_lower_plan_make(LOOM_SPIRV_COOPERATIVE_CALL_PLAN, call);
+  }
   loom_type_t matrix_type = loom_type_none();
   IREE_RETURN_IF_ERROR(loom_spirv_cooperative_matrix_type_make(
       loom_low_lower_context_module(context), row->type.cooperative_matrix.rows,
@@ -262,24 +310,27 @@ iree_status_t loom_spirv_select_cooperative_arithmetic(
 iree_status_t loom_spirv_emit_cooperative_arithmetic(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_low_lower_plan_t plan) {
+  const loom_spirv_cooperative_call_t* call =
+      plan.id == LOOM_SPIRV_COOPERATIVE_CALL_PLAN ? plan.target_data : NULL;
   const loom_low_lower_resolved_descriptor_t descriptor = {
-      .descriptor = plan.target_data};
-  loom_value_id_t operands[2];
+      .descriptor = call ? call->descriptor : plan.target_data};
+  loom_value_id_t operands[3];
   for (uint16_t i = 0; i < source_op->operand_count; ++i) {
     operands[i] = loom_low_lower_lookup_value(
         context, loom_op_const_operands(source_op)[i]);
   }
-  loom_named_attr_t fastmath;
+  loom_named_attr_t immediate;
   loom_named_attr_slice_t attributes = loom_named_attr_slice_empty();
   if (loom_low_descriptor_layout(loom_low_lower_context_descriptor_set(context),
                                  descriptor.descriptor)
           ->immediate_count != 0) {
-    IREE_RETURN_IF_ERROR(
-        loom_module_intern_string(loom_low_lower_context_module(context),
-                                  IREE_SV("fastmath"), &fastmath.name_id));
-    fastmath.value = loom_attr_i64(source_op->instance_flags &
-                                   LOOM_VECTOR_FASTMATHFLAGS_CONTRACT);
-    attributes = loom_make_named_attr_slice(&fastmath, 1);
+    IREE_RETURN_IF_ERROR(loom_module_intern_string(
+        loom_low_lower_context_module(context),
+        call ? IREE_SV("callee") : IREE_SV("fastmath"), &immediate.name_id));
+    immediate.value = call ? loom_attr_symbol(*call->callee)
+                           : loom_attr_i64(source_op->instance_flags &
+                                           LOOM_VECTOR_FASTMATHFLAGS_CONTRACT);
+    attributes = loom_make_named_attr_slice(&immediate, 1);
   }
   const loom_value_id_t result = loom_op_const_results(source_op)[0];
   const loom_type_t type = loom_low_lower_value_binding_type(context, result);

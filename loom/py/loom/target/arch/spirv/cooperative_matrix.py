@@ -318,6 +318,12 @@ class CooperativeMatrixType:
             f"{self.rows}x{self.columns}.{self.role}"
         )
 
+    def component_call_key(self, arity: int) -> str:
+        return (
+            f"spirv.op_function_call.cooperative.{self.scalar.suffix}."
+            f"{self.rows}x{self.columns}.{self.role}.{arity}"
+        )
+
     @property
     def constructor_key(self) -> str:
         return (
@@ -410,9 +416,11 @@ class CooperativeMatrixArithmetic:
 
     def supports(self, matrix_type: CooperativeMatrixType) -> bool:
         # BF16 permits matrix multiply and conversion, but not these arithmetic
-        # instructions. Signedness belongs to the opcode for integer arithmetic.
+        # instructions. OpUDiv also requires an unsigned result carrier.
         if self.floating_point:
             return matrix_type.scalar.source_type in ("f16", "f32", "f64")
+        if self.source == "divui":
+            return matrix_type.scalar.suffix.startswith("u")
         return matrix_type.scalar.source_type.startswith("i")
 
 

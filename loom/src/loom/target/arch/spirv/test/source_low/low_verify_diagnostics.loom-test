@@ -450,3 +450,29 @@ low.func.def target<spirv.logical.core>(@target) @array_pointer_result() -> (%re
   %address = storage_address %storage : low.storage<workgroup> -> reg<spirv.ptr.workgroup.array.f32>
   return %address
 }
+
+// ====
+
+// RUN: verify
+
+// All component invocations must have the scalar signature implied by the
+// matrix type and may not introduce side effects.
+low.func.def target<spirv.logical.core> @unconstrained(%x: reg<spirv.id : f32>) -> (reg<spirv.id : f32>) asm {
+  return %x
+}
+
+low.func.def pure target<spirv.logical.core> @integer(%x: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
+  return %x
+}
+
+low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @component_calls() asm {
+  %one = OpConstant.f32 1065353216
+  %a = OpCompositeConstruct.cooperative.f32.16x16.accumulator %one : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
+  // ERROR@+1: BACKEND/057 {symbol_name="unconstrained", constraint="a pure low.func.def taking 1 f32 scalar and returning one f32 scalar"}
+  %impure = OpFunctionCall.cooperative.f32.16x16.accumulator.1 %a, @unconstrained : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
+  // ERROR@+1: BACKEND/057 {symbol_name="integer", constraint="a pure low.func.def taking 2 f32 scalars and returning one f32 scalar"}
+  %wrong_arity = OpFunctionCall.cooperative.f32.16x16.accumulator.2 %a, %a, @integer : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
+  // ERROR@+1: SPIRV/013 {field_kind="callee argument", field_index="0", expected_value_type="f32", actual_value_type="s32"}
+  %wrong_type = OpFunctionCall.cooperative.f32.16x16.accumulator.1 %a, @integer : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
+  return
+}
