@@ -19,6 +19,7 @@ import bazel_to_cmake_config
 import bazel_to_cmake_converter
 import bazel_to_cmake_requirements
 import bazel_to_cmake_targets
+import cc
 
 
 class _PythonBuildFileFunctions(bazel_to_cmake_converter.BuildFileFunctions):
@@ -27,6 +28,32 @@ class _PythonBuildFileFunctions(bazel_to_cmake_converter.BuildFileFunctions):
 
 
 class ConfigTest(unittest.TestCase):
+    def test_host_tool_has_native_link_inputs_only_when_built(self):
+        package = "runtime/src/iree/generator"
+        for cross in ("ON", "OFF"):
+            with self.subTest(cross=cross):
+                configuration = {"CMAKE_CROSSCOMPILING": cross}
+                converter = bazel_to_cmake_converter.Converter()
+                functions = bazel_to_cmake_converter.BuildFileFunctions(
+                    converter=converter,
+                    targets=bazel_to_cmake_targets.TargetConverter(
+                        repo_map={"@hrx": ""}
+                    ),
+                    build_dir=package,
+                    repo_root="/repo",
+                    configuration=configuration,
+                    libraries=cc.Graph(configuration, native_scopes={package: package}),
+                )
+                functions.cc_binary(
+                    name="generator",
+                    srcs=["main.c"],
+                    deps=[":support"],
+                    _cmake_options=("HOSTONLY",),
+                )
+                cmake = converter.convert()
+                self.assertIn("HOSTONLY", cmake)
+                self.assertEqual("LINK_LIBRARIES" in cmake, cross == "OFF")
+
     def test_configured_selection_uses_effective_native_values(self):
         functions = bazel_to_cmake_converter.BuildFileFunctions(
             converter=SimpleNamespace(body=""),

@@ -7,7 +7,7 @@ project(iree_cmake_loom_binary_test C)
 if(LOOM_BUILD)
   # Only the native compiler build enables these profiles.
   if(NOT LOOM_ARCH_AMDGPU_TARGETS STREQUAL "gfx90a;gfx11-generic" OR
-      NOT LOOM_ARCH_AMDGPU OR NOT LOOM_EMIT_ELF OR IREE_BUILD_TESTS)
+      NOT LOOM_TARGET_ALL_AMD_GPU OR IREE_BUILD_TESTS)
     message(FATAL_ERROR "Unexpected host compiler configuration")
   endif()
   foreach(_tool IN ITEMS loom-link loom-compile)

@@ -62,8 +62,10 @@ function(_loom_amdgpu_host_tools out_link out_compile)
           -DIREE_HAL_DRIVER_DEFAULTS=OFF -DIREE_HAL_DRIVER_AMD=OFF
           -DAMDF_BUILD=OFF -DLIBHRX_BUILD=OFF
           -DIREE_CODEC_IMAGE_CODECS= -DIREE_CODEC_AUDIO_CODECS=
-          -DLOOM_BUILD=ON -DLOOM_TARGET_DEFAULT=OFF
-          -DLOOM_ARCH_AMDGPU=ON -DLOOM_EMIT_ELF=ON
+          # CMake configures the entire Loom graph. The GPU preset includes
+          # the VM compiler needed by the model host even in a tools build.
+          -DLOOM_BUILD=ON -DLOOM_TARGET_ALL_AMD_GPU=ON
+          -DLOOM_MEDIA_IMAGE_INPUT=OFF
           "-DLOOM_ARCH_AMDGPU_TARGETS=${_targets}"
         BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config Release
           --target loom_tools_loom-link_loom-link loom_tools_loom-compile_loom-compile
