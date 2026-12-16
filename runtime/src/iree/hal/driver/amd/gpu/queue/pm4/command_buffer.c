@@ -715,7 +715,7 @@ static bool iree_hal_amd_gpu_pm4_command_prefers_dma(
     const iree_hal_queue_family_t* family, iree_hal_buffer_ref_t reference,
     iree_hal_buffer_usage_t usage, uint64_t length) {
   if (!reference.buffer) {
-    return length > 1024 * 1024;
+    return length > IREE_HAL_AMD_GPU_TRANSFER_MAX_SMALL_LENGTH;
   }
   return iree_hal_amd_gpu_transfer_program_slot(family, reference.buffer,
                                                 usage) ==
@@ -758,13 +758,15 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_transfer(
                iree_hal_amd_gpu_pm4_command_reference_is_aligned(source, 8) &&
                iree_hal_amd_gpu_pm4_command_reference_is_aligned(target, 8))
             : (length <= 256 && !(length & 3)));
-  // A program-accessible range needs at most two bounded blit grids,
-  // independent of its length. CP DMA needs a packet per native extent.
+  // Local blits use bounded grids even for large ranges. Keep bulk copies
+  // across the host link off the compute units on this same queue.
   const iree_hal_queue_family_t* family = buffer->base.queue_family;
   const bool native_dma =
       !scalar && linear && length != IREE_HAL_WHOLE_BUFFER &&
       (copy || update || aligned_fill) &&
-      (iree_hal_amd_gpu_pm4_command_prefers_dma(
+      ((copy && iree_hal_amd_gpu_transfer_is_bulk_host_copy(
+                    source.buffer, target.buffer, length)) ||
+       iree_hal_amd_gpu_pm4_command_prefers_dma(
            family, target, IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET, length) ||
        (copy &&
         iree_hal_amd_gpu_pm4_command_prefers_dma(

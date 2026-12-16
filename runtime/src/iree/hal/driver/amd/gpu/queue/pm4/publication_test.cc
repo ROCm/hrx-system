@@ -74,7 +74,7 @@ class PublicationTest
     iree_slim_mutex_deinitialize(&completion_.drain_mutex);
   }
 
-  void PrepareBuffer(size_t length, iree_hal_buffer_usage_t usage) {
+  void PrepareContract(iree_hal_buffer_usage_t usage) {
     const uint16_t type = IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS;
     const iree_hal_buffer_binding_layout_t layout = {
         sizeof(iree_hal_buffer_native_binding_t), 1, 0, &type};
@@ -85,6 +85,10 @@ class PublicationTest
       contract_->scopes[i].bindings[type] = 0;
       contract_->scopes[i].usage = usage;
     }
+  }
+
+  void PrepareBuffer(size_t length, iree_hal_buffer_usage_t usage) {
+    ASSERT_NO_FATAL_FAILURE(PrepareContract(usage));
     buffer_bytes_.resize(length);
     IREE_ASSERT_OK(iree_hal_heap_buffer_wrap(
         {},
@@ -93,6 +97,28 @@ class PublicationTest
         iree_make_byte_span(buffer_bytes_.data(), length), {},
         iree_allocator_system(), &buffer_));
     buffer_->memory = {.contract = contract_, .bindings = &binding_};
+  }
+
+  void PublishRecordedCopy(uint32_t position, iree_hal_buffer_ref_t source,
+                           iree_hal_buffer_ref_t target,
+                           const iree_hal_transfer_region_t& region) {
+    iree_hal_command_buffer_t* recording = nullptr;
+    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_command_buffer_create(
+        &family_, &programs_, IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT,
+        IREE_HAL_COMMAND_CATEGORY_TRANSFER, 0, 65536, 0,
+        &queue_.options.barriers, iree_allocator_system(), &recording));
+    IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
+    IREE_ASSERT_OK(iree_hal_command_buffer_copy_buffer(recording, source,
+                                                       target, &region, 0));
+    IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
+    iree_hal_amd_gpu_pm4_submission_t* submission = nullptr;
+    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_submission_create_execute(
+        &queue_.captures, false, {}, {}, recording, {},
+        &queue_.options.barriers, 0, &submission));
+    iree_hal_command_buffer_release(recording);
+    ASSERT_EQ(
+        iree_hal_amd_gpu_pm4_publish_execute(&queue_, submission, position),
+        IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED);
   }
 
   // Read the actual binding and ordered cache actions up to the doorbell.
@@ -703,28 +729,105 @@ TEST_P(PublicationTest, RecordedCopyRequiresBothProgramGrants) {
                      IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET}) {
     SCOPED_TRACE(usage);
     contract_->scopes[1].usage = usage;
-    iree_hal_command_buffer_t* recording = nullptr;
-    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_command_buffer_create(
-        &family_, &programs_, IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT,
-        IREE_HAL_COMMAND_CATEGORY_TRANSFER, 0, 65536, 0,
-        &queue_.options.barriers, iree_allocator_system(), &recording));
-    IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
-    IREE_ASSERT_OK(iree_hal_command_buffer_copy_buffer_linear(
-        recording, iree_hal_make_buffer_ref(buffer_, 0, kLength),
-        iree_hal_make_buffer_ref(buffer_, kLength, kLength), 0));
-    IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
-    iree_hal_amd_gpu_pm4_submission_t* submission = nullptr;
-    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_submission_create_execute(
-        &queue_.captures, false, {}, {}, recording, {},
-        &queue_.options.barriers, 0, &submission));
-    iree_hal_command_buffer_release(recording);
-    ASSERT_EQ(
-        iree_hal_amd_gpu_pm4_publish_execute(&queue_, submission, position),
-        IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED);
+    ASSERT_NO_FATAL_FAILURE(PublishRecordedCopy(
+        position, iree_hal_make_buffer_ref(buffer_, 0, kLength),
+        iree_hal_make_buffer_ref(buffer_, kLength, kLength), {kLength, 1, 1}));
     ExpectOperations(
         {{kAcquire, acquire()}, {kDma, kLength}, {kDma, 0}, {kRelease, 0}});
     Retire(position++);
   }
+}
+
+TEST_P(PublicationTest, DirectAndRecordedCopiesRespectMemoryLocality) {
+  constexpr uint32_t kSmall = 1024 * 1024;
+  constexpr uint32_t kCapacity = kSmall + 64;
+  ASSERT_NO_FATAL_FAILURE(PrepareContract(IREE_HAL_BUFFER_USAGE_TRANSFER));
+  arguments_.capacity = granule();
+  const iree_hal_buffer_vtable_t vtable = {
+      .destroy = [](iree_hal_buffer_t*) {},
+  };
+  uint32_t position = 0;
+  auto check = [&](iree_hal_memory_type_t source_type,
+                   iree_hal_memory_type_t target_type,
+                   const iree_hal_transfer_region_t& region, uint32_t opcode) {
+    SCOPED_TRACE(source_type);
+    SCOPED_TRACE(target_type);
+    iree_hal_buffer_t buffers[2];
+    const iree_hal_buffer_native_binding_t bindings[] = {
+        {.device_address = 0x1000000}, {.device_address = 0x2000000}};
+    for (int i = 0; i < 2; ++i) {
+      iree_hal_buffer_initialize(
+          {}, &buffers[i], kCapacity, 0, kCapacity,
+          i == 0 ? source_type : target_type, IREE_HAL_MEMORY_ACCESS_ALL,
+          IREE_HAL_BUFFER_USAGE_TRANSFER, &vtable, &buffers[i]);
+      buffers[i].memory = {.contract = contract_, .bindings = &bindings[i]};
+    }
+    auto* source = &buffers[0];
+    auto* target = &buffers[1];
+    for (bool recorded : {false, true}) {
+      SCOPED_TRACE(recorded);
+      if (recorded) {
+        ASSERT_NO_FATAL_FAILURE(PublishRecordedCopy(
+            position, iree_hal_make_buffer_ref(source, 7, kCapacity - 7),
+            iree_hal_make_buffer_ref(target, 0, kCapacity), region));
+      } else {
+        const iree_hal_transfer_operation_t operation = {
+            .type = IREE_HAL_TRANSFER_OPERATION_TYPE_COPY,
+            .copy = {source, 7, target, 0, &region},
+        };
+        const iree_hal_barrier_list_t empty = {};
+        const iree_hal_queue_barriers_t barriers = {&empty, &empty};
+        iree_hal_amd_gpu_pm4_submission_t* submission = nullptr;
+        IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_submission_create_transfer(
+            &queue_.captures, false, &family_, {}, {}, 1, &operation,
+            &queue_.options.barriers, &barriers, {}, &submission));
+        ASSERT_EQ(iree_hal_amd_gpu_pm4_publish_transfer(&queue_, submission,
+                                                        position),
+                  IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED);
+      }
+      if (opcode == kDma) {
+        Operations expected;
+        if (recorded) {
+          expected.emplace_back(kAcquire, acquire());
+        }
+        expected.emplace_back(kDma, iree_hal_transfer_region_length(&region));
+        expected.emplace_back(kDma, 0);
+        expected.emplace_back(kRelease, 0);
+        ExpectOperations(expected);
+      } else {
+        ExpectOperations({{kAcquire, acquire()},
+                          {kBind, arguments_.address},
+                          {kDispatch, 0},
+                          {kRelease, 0}});
+      }
+      Retire(position++);
+    }
+    iree_hal_buffer_release(target);
+    iree_hal_buffer_release(source);
+  };
+
+  constexpr auto kHost =
+      IREE_HAL_MEMORY_TYPE_HOST_LOCAL | IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE;
+  constexpr auto kDevice = IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL;
+  constexpr auto kMapped =
+      IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL | IREE_HAL_MEMORY_TYPE_HOST_VISIBLE;
+  constexpr auto kUnified =
+      IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL | IREE_HAL_MEMORY_TYPE_HOST_LOCAL;
+  const iree_hal_transfer_region_t bulk = {kSmall + 1, 1, 1};
+  ASSERT_NO_FATAL_FAILURE(check(kHost, kMapped, {kSmall, 1, 1}, kDispatch));
+  ASSERT_NO_FATAL_FAILURE(check(kHost, kMapped, bulk, kDma));
+  ASSERT_NO_FATAL_FAILURE(check(kMapped, kDevice, bulk, kDispatch));
+  ASSERT_NO_FATAL_FAILURE(check(kUnified, kDevice, bulk, kDispatch));
+  ASSERT_NO_FATAL_FAILURE(check(kHost, kUnified, bulk, kDispatch));
+  ASSERT_NO_FATAL_FAILURE(
+      check(IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE, kHost, bulk, kDispatch));
+
+  // Flatten two dense rows into one download. A gap still needs the blit.
+  constexpr uint32_t kRow = kSmall / 2 + 1;
+  iree_hal_transfer_region_t rows = {kRow, 2, 1, {kRow, 0}, {kRow, 0}};
+  ASSERT_NO_FATAL_FAILURE(check(kDevice, kHost, rows, kDma));
+  rows.target_strides.row_stride += 8;
+  ASSERT_NO_FATAL_FAILURE(check(kDevice, kHost, rows, kDispatch));
 }
 
 TEST_P(PublicationTest, OnlyTheFinalReleaseCanMoveToCompletion) {

@@ -30,6 +30,38 @@ static inline bool iree_hal_amd_gpu_transfer_is_rectangular(
               &region->source_strides));
 }
 
+enum {
+  // A blit avoids the CP DMA drain for small transfers.
+  IREE_HAL_AMD_GPU_TRANSFER_MAX_SMALL_LENGTH = 1024 * 1024,
+};
+
+// CP DMA can move a bulk linear copy across the host link while kernels
+// occupy the compute units. Require distinct locality at both endpoints.
+// Mappable VRAM is still device-local and unified memory is local to both.
+// Neither site accessibility nor a committed address implies locality.
+static inline bool iree_hal_amd_gpu_transfer_is_bulk_host_copy(
+    const iree_hal_buffer_t* source, const iree_hal_buffer_t* target,
+    uint64_t length) {
+  if (length <= IREE_HAL_AMD_GPU_TRANSFER_MAX_SMALL_LENGTH || !source ||
+      !target) {
+    return false;
+  }
+  const iree_hal_memory_type_t source_type =
+      iree_hal_buffer_memory_type(source);
+  const iree_hal_memory_type_t target_type =
+      iree_hal_buffer_memory_type(target);
+  const bool source_host =
+      iree_all_bits_set(source_type, IREE_HAL_MEMORY_TYPE_HOST_LOCAL);
+  const bool source_device =
+      iree_all_bits_set(source_type, IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL);
+  const bool target_host =
+      iree_all_bits_set(target_type, IREE_HAL_MEMORY_TYPE_HOST_LOCAL);
+  const bool target_device =
+      iree_all_bits_set(target_type, IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL);
+  return (source_host && !source_device && target_device && !target_host) ||
+         (target_host && !target_device && source_device && !source_host);
+}
+
 // Prepared shader address slot for a transfer on the admitted family.
 // Native addresses may still be awaiting queue-ordered commitment.
 static inline uint16_t iree_hal_amd_gpu_transfer_program_slot(
@@ -81,7 +113,7 @@ typedef struct iree_hal_amd_gpu_transfer_operation_t {
   uint32_t type : 8;
   // Geometry is stored in the same capture instead of a linear byte length.
   uint32_t rectangular : 1;
-  // A queue-site transfer can use the resident blit with its captured slots.
+  // Prefer the resident blit with this operation's captured queue slots.
   uint32_t prefer_program : 1;
   // Fill pattern expanded to four repeating bytes, zero for other operations.
   uint32_t pattern;

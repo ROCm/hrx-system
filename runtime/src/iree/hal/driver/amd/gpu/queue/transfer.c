@@ -226,15 +226,17 @@ iree_status_t iree_hal_amd_gpu_transfer_initialize(
           family, site, target_buffer, target_offset, &operation.target.device);
     }
     if (iree_status_is_ok(status)) {
-      // CP DMA overlaps consecutive linear upload windows with host staging.
-      // A blit avoids its drain cost for a single window and its per-row
-      // packets for strided transfers. Qualify each operation independently.
+      // CP DMA overlaps consecutive upload windows with host staging and
+      // bulk pinned copies with compute. Strided blits avoid per-row packets.
       const bool bulk_upload =
-          !operation.rectangular && length > staging_limits.upload_capacity &&
+          length > staging_limits.upload_capacity &&
           (source->type == IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD ||
            source->type == IREE_HAL_TRANSFER_OPERATION_TYPE_UPDATE);
       operation.prefer_program =
-          can_promote && !bulk_upload &&
+          can_promote &&
+          (operation.rectangular ||
+           (!bulk_upload && !iree_hal_amd_gpu_transfer_is_bulk_host_copy(
+                                source_buffer, target_buffer, length))) &&
           (!source_buffer ||
            iree_hal_amd_gpu_transfer_program_slot(
                family, source_buffer, IREE_HAL_BUFFER_USAGE_TRANSFER_SOURCE) ==
