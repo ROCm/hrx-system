@@ -1222,19 +1222,21 @@ class CxxExpressionRenderer(CxxRenderContext):
             else ("predicate",)
         )
 
-    def _render_buffer_assumption(self, operation: Operation) -> tuple[str, ...]:
+    def _render_storage_assumption(self, operation: Operation) -> tuple[str, ...]:
         resolved = self._resolved(operation)
-        if id(operation) in self.scoped_alignment_operations:
+        if (
+            operation.name == "view.assume.alignment"
+            or id(operation) in self.scoped_alignment_operations
+        ):
+            namespace = operation.name.split(".", 1)[0]
             alignment = resolved.attr("minimum_alignment")
             for source, result in zip(
-                resolved.value_ids("buffers"),
-                resolved.value_ids("results"),
-                strict=True,
+                operation.operands, operation.results, strict=True
             ):
                 self._declare(
                     result,
-                    "loom::buffer::assume::alignment<"
-                    f"{alignment}>({self.expression(source)})",
+                    f"loom::{namespace}::assume::alignment<{alignment}>"
+                    f"({self.expression(source)})",
                 )
                 self.expression_types[result] = self.expression_type(source)
             return ("minimum_alignment",)
@@ -1725,8 +1727,9 @@ class CxxExpressionRenderer(CxxRenderContext):
             "buffer.assume.alignment",
             "buffer.assume.memory_space",
             "buffer.assume.noalias",
+            "view.assume.alignment",
         }:
-            return self._render_buffer_assumption(operation)
+            return self._render_storage_assumption(operation)
         if name == "encoding.define":
             return self._render_encoding_define(operation)
         if name == "vector.decode":

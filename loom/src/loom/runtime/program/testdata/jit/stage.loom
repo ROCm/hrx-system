@@ -240,6 +240,20 @@ command.def public @temporary_advance() launch(%storage: buffer) {
   command.return
 }
 
+command.def public @temporary_256() launch(%storage: buffer) {
+  %bytes = config.get @increment.temporary_bytes : offset
+  %temporary = buffer.alloca<global> align(256) %bytes : buffer
+  kernel.launch @temporary_write(%storage, %temporary) : (buffer, buffer)
+  command.return
+}
+
+command.def public @temporary_1m() launch(%storage: buffer) {
+  %bytes = config.get @increment.temporary_bytes : offset
+  %temporary = buffer.alloca<global> align(1048576) %bytes : buffer
+  kernel.launch @temporary_write(%storage, %temporary) : (buffer, buffer)
+  command.return
+}
+
 // A CPU import cannot be resolved by native GPU compilation. Keeping this in a
 // separate root exercises failure after the command product publishes its work.
 func.decl import("host") @host_only(%value: i32) -> (i32)

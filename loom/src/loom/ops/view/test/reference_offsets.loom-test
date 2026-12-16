@@ -2,7 +2,8 @@
 
 // Displacements can be negative even though extents and layout strides cannot.
 func.def @signed_origins(%input: view<1xi32>, %position: index) -> (i64, i64, i64, i64, i64) where [range(%position, -2, 0)] {
-  %earlier = view.subview %input[-8] : view<1xi32> -> view<1xi32>
+  %aligned = view.assume.alignment %input {minimum_alignment = 64} : view<1xi32>
+  %earlier = view.subview %aligned[-8] : view<1xi32> -> view<1xi32>
   %moving = view.subview %input[%position] : view<1xi32> -> view<1xi32>
   %static_offset = test.fact_view_byte_offset_lo %earlier : view<1xi32> -> i64
   %alignment = test.fact_view_min_alignment %earlier : view<1xi32> -> i64
@@ -28,7 +29,8 @@ func.def @signed_origins(%input: view<1xi32>, %position: index) -> (i64, i64, i6
 func.def @backward_origin(%input: view<1xi32>, %count: index) -> (i64, i64) {
   %begin = index.constant 0 : index
   %step = index.constant 1 : index
-  %last = scf.for %iteration = [%begin to %count step %step](%window = %input : view<1xi32>) -> (view<1xi32>) {
+  %aligned = view.assume.alignment %input {minimum_alignment = 64} : view<1xi32>
+  %last = scf.for %iteration = [%begin to %count step %step](%window = %aligned : view<1xi32>) -> (view<1xi32>) {
     %next = view.subview %window[-1] : view<1xi32> -> view<1xi32>
     scf.yield %next : view<1xi32>
   }

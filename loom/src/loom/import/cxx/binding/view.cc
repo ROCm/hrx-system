@@ -24,6 +24,7 @@
 #include "loom/import/cxx/source/error.h"
 #include "loom/import/cxx/source/expressions.h"
 #include "loom/import/cxx/value/storage.h"
+#include "loom/ir/module.h"
 #include "loom/ops/buffer/ops.h"
 #include "loom/ops/encoding/ops.h"
 #include "loom/ops/index/ops.h"
@@ -176,6 +177,9 @@ std::optional<ViewIntrinsic::Operation> ViewIntrinsic::parse_operation(
   }
   if (name == "view.subview") {
     return Operation::Subview;
+  }
+  if (name == "view.assume.alignment") {
+    return Operation::AssumeAlignment;
   }
   if (name == "view.as_const") {
     return Operation::AsConst;
@@ -431,6 +435,24 @@ std::optional<ViewIntrinsic> ViewIntrinsic::resolve(
                                dynamic_extent_count(*result.result_view_),
                                owner, "subview dimensions");
       result.result_source_type_ = signature->returnType();
+      return result;
+    }
+    case Operation::AssumeAlignment: {
+      require_count(1);
+      result.source_view_ =
+          &require_view(unit, diagnostics, types, parameters[0], owner);
+      if (!unit.typeTraits().is_same(
+              types.unqualified(parameters[0]),
+              types.unqualified(signature->returnType()))) {
+        diagnostics.reject(unit, owner,
+                           "view.assume.alignment must preserve the view type");
+      }
+      auto arguments = function->templateArguments();
+      result.alignment_bytes_ = read_byte_alignment(
+          unit, diagnostics,
+          arguments.empty() ? std::nullopt
+                            : cxx::template_argument_value(arguments[0]),
+          "view", owner);
       return result;
     }
     case Operation::AsConst: {
@@ -871,6 +893,27 @@ std::optional<Value> ViewIntrinsic::call(std::span<const Value> arguments,
         }
       }
       return arena.capture(*result_view_, components);
+    }
+    case Operation::AssumeAlignment: {
+      const auto components = arguments[0].components();
+      const size_t first = source_view_->column_component(0);
+      const auto views = components.subspan(first);
+      loom_type_t single_type;
+      std::vector<loom_type_t> column_types;
+      if (views.size() > 1) {
+        column_types.resize(views.size());
+      }
+      loom_type_t* result_types =
+          column_types.empty() ? &single_type : column_types.data();
+      for (size_t i = 0; i < views.size(); ++i) {
+        result_types[i] = loom_module_value_type(builder->module, views[i]);
+      }
+      check(loom_view_assume_alignment_build(
+          builder, views.data(), views.size(), alignment_bytes_, result_types,
+          views.size(), location, &op));
+      const auto results = loom_view_assume_alignment_results(op);
+      return arena.capture(*source_view_, components.first(first),
+                           {results.values, results.count});
     }
     case Operation::AsConst:
       return arena.capture(*result_view_, arguments[0].components());

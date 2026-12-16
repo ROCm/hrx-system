@@ -12,6 +12,7 @@
 #include "loom/decision/predicate.h"
 #include "loom/ir/structural_hash.h"
 #include "loom/util/adaptive_sort.h"
+#include "loom/util/fact_extensions.h"
 
 static iree_status_t loom_kernel_class_allocate_array(
     iree_arena_allocator_t* arena, iree_host_size_t count,
@@ -1131,7 +1132,17 @@ static iree_status_t loom_kernel_class_collection_finalize(
     for (uint16_t j = 0; j < classifier->kernel_argument_count; ++j) {
       loom_value_facts_t observed = loom_value_fact_table_lookup(
           state->sites[i].facts, state->sites[i].argument_values[j]);
-      observed.extension_id = LOOM_VALUE_FACT_EXTENSION_ID_NONE;
+      if (observed.extension_id != LOOM_VALUE_FACT_EXTENSION_ID_NONE) {
+        // For storage arguments the ABI transports the visible byte address.
+        // Its divisor survives the ordinary class meet without retaining any
+        // caller-local storage identity or offset.
+        const uint64_t alignment = loom_value_facts_reference_alignment(
+            &state->sites[i].facts->context, observed);
+        if (alignment > 1) {
+          observed.known_divisor = (int64_t)alignment;
+        }
+        observed.extension_id = LOOM_VALUE_FACT_EXTENSION_ID_NONE;
+      }
       if (!entry->member_count) {
         facts[j] = observed;
       } else {

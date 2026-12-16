@@ -150,7 +150,7 @@ static iree_status_t loom_aie4_project_copy(
       external->memory_space != LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL ||
       local->memory_space != LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP ||
       binding_offset < 0 || length > UINT32_MAX ||
-      loom_movement_endpoint_minimum_byte_alignment(external) < 4) {
+      external->address_alignment < 4) {
     return loom_xdna_worker_reject(
         pipeline->pass, copy->op,
         IREE_SV("a static transfer between a word-aligned binding and SRAM"));

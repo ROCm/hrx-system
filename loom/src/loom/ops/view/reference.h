@@ -37,6 +37,13 @@ iree_status_t loom_view_reference_refine_restrict_access(
     loom_value_facts_t source_facts, loom_type_t source_type,
     loom_value_fact_restrict_access_t restrict_access, loom_value_facts_t* out);
 
+// Refines the first byte of a view without changing its byte origin,
+// displacement, or storage identity.
+iree_status_t loom_view_reference_refine_alignment(
+    loom_fact_context_t* context, loom_value_id_t source_value_id,
+    loom_value_facts_t source_facts, loom_type_t source_type,
+    uint64_t alignment, loom_value_facts_t* out);
+
 // Constructs a fresh frame-owned root with the authored shape and layout.
 // The physical footprint is unknown until the element representation and
 // dimensions are known. Root identity and lifetime remain available then.

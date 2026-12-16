@@ -137,38 +137,34 @@ static uint32_t loom_low_source_memory_clamp_alignment(uint64_t alignment) {
   return (uint32_t)iree_min(alignment, maximum_alignment);
 }
 
-static uint32_t loom_low_source_memory_combine_alignment(uint32_t alignment,
-                                                         int64_t byte_offset) {
-  if (byte_offset == 0) {
-    return alignment == 0 ? 1 : alignment;
-  }
-  return (uint32_t)iree_math_gcd_i64((int64_t)alignment, byte_offset);
-}
-
 static void loom_low_source_memory_access_finalize(
     loom_low_source_memory_access_plan_t* plan) {
   loom_value_fact_uniform_scope_t uniform_scope =
       (loom_value_fact_uniform_scope_t)plan->uniform_scope;
-  uint32_t alignment =
-      plan->root_minimum_alignment == 0 ? 1 : plan->root_minimum_alignment;
+  // Only the low bits constrain power-of-two alignments. Fold all terms into
+  // each coordinate's displacement mask while visiting them for uniformity.
+  // The prefix already contributes to the view's first-byte guarantee.
+  uint32_t origin_offsets = (uint32_t)plan->static_byte_offset;
+  uint32_t view_offsets =
+      origin_offsets - (uint32_t)plan->static_view_base_byte_offset;
   if (plan->materialized_base_region != NULL) {
-    alignment = loom_low_source_memory_combine_alignment(
-        alignment, plan->materialized_base_region->base_begin_byte_offset.facts
-                       .known_divisor);
+    origin_offsets |= (uint32_t)loom_value_fact_byte_offset_multiple(
+        plan->materialized_base_region->base_begin_byte_offset.facts);
   }
-  alignment = loom_low_source_memory_combine_alignment(
-      alignment, plan->static_byte_offset);
   for (uint8_t i = 0; i < plan->dynamic_term_count; ++i) {
-    uniform_scope = iree_min(
-        uniform_scope,
-        loom_value_facts_uniform_scope(plan->dynamic_terms[i].byte_facts));
-    const int64_t divisor =
-        plan->dynamic_terms[i].byte_facts.known_divisor > 0
-            ? plan->dynamic_terms[i].byte_facts.known_divisor
-            : 1;
-    alignment = loom_low_source_memory_combine_alignment(alignment, divisor);
+    const loom_value_facts_t facts = plan->dynamic_terms[i].byte_facts;
+    uniform_scope =
+        iree_min(uniform_scope, loom_value_facts_uniform_scope(facts));
+    const uint32_t multiple =
+        (uint32_t)loom_value_fact_byte_offset_multiple(facts);
+    origin_offsets |= multiple;
+    if (i >= plan->dynamic_view_base_term_count) {
+      view_offsets |= multiple;
+    }
   }
-  plan->minimum_alignment = alignment == 0 ? 1 : alignment;
+  plan->minimum_alignment = (uint32_t)loom_value_fact_projected_alignment(
+      plan->root_minimum_alignment, origin_offsets, plan->minimum_alignment,
+      view_offsets);
   if (plan->axis_byte_strides != NULL) {
     for (uint8_t i = 0; i < plan->view_rank; ++i) {
       uniform_scope =
@@ -1211,6 +1207,8 @@ static bool loom_low_source_memory_access_add_view_base_byte_offset(
   }
   plan->root_minimum_alignment = loom_low_source_memory_clamp_alignment(
       view_region->root_minimum_alignment);
+  plan->minimum_alignment =
+      loom_low_source_memory_clamp_alignment(view_region->address_alignment);
   plan->alias_scope_id = view_region->alias_scope_id;
   plan->restrict_access = view_region->restrict_access;
   return true;

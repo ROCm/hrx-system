@@ -108,8 +108,8 @@ typedef struct loom_kernel_class_t {
   // Mandatory staged values shared by every site in this class.
   const loom_kernel_specialization_value_t* specializations;
 
-  // Integer argument facts true at every site in this class, in ABI order.
-  // Context-local extensions are not retained across publication.
+  // Context-free argument facts true at every site, in ABI order. For storage
+  // arguments only the divisor of the incoming byte address is meaningful.
   const loom_value_facts_t* argument_facts;
 
   // Structural facts shared by every site, independently of argument joins.

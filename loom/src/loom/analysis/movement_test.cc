@@ -335,34 +335,37 @@ TEST_F(MovementTest, CarriesViewAlignmentFacts) {
       BuildBufferView(buffer, 0, ViewType1D(LOOM_SCALAR_TYPE_F32, 32, layout));
   loom_value_id_t misaligned_view =
       BuildBufferView(buffer, 28, ViewType1D(LOOM_SCALAR_TYPE_F32, 32, layout));
-  int64_t static_indices[] = {0};
-
-  loom_op_t* aligned_op = nullptr;
-  IREE_ASSERT_OK(loom_vector_load_build(
-      &builder_, 0, /*instance_flags=*/0, aligned_view, nullptr, 0,
-      static_indices, IREE_ARRAYSIZE(static_indices), 0, 0,
-      VectorType1D(LOOM_SCALAR_TYPE_F32, 4), LOOM_LOCATION_UNKNOWN,
-      &aligned_op));
-  loom_op_t* misaligned_op = nullptr;
-  IREE_ASSERT_OK(loom_vector_load_build(
-      &builder_, 0, /*instance_flags=*/0, misaligned_view, nullptr, 0,
-      static_indices, IREE_ARRAYSIZE(static_indices), 0, 0,
-      VectorType1D(LOOM_SCALAR_TYPE_F32, 4), LOOM_LOCATION_UNKNOWN,
-      &misaligned_op));
+  struct Access {
+    // View supplying the base address.
+    loom_value_id_t view;
+    // Displacement in f32 elements.
+    int64_t index;
+    // Expected alignment of the transfer in bytes.
+    uint64_t alignment;
+  } accesses[] = {
+      {aligned_view, 0, 64},
+      {aligned_view, 7, 4},
+      {misaligned_view, 0, 4},
+      {misaligned_view, 9, 64},
+  };
+  loom_op_t* loads[IREE_ARRAYSIZE(accesses)] = {};
+  for (size_t i = 0; i < IREE_ARRAYSIZE(accesses); ++i) {
+    IREE_ASSERT_OK(loom_vector_load_build(
+        &builder_, 0, 0, accesses[i].view, nullptr, 0, &accesses[i].index, 1, 0,
+        0, VectorType1D(LOOM_SCALAR_TYPE_F32, 4), LOOM_LOCATION_UNKNOWN,
+        &loads[i]));
+  }
 
   loom_movement_analysis_t analysis = {};
   InitializeAnalysis(&analysis);
-  loom_movement_request_t request = {};
-  loom_movement_diagnostic_t diagnostic = {};
-  ASSERT_TRUE(Describe(&analysis, aligned_op, &request, &diagnostic));
-  EXPECT_EQ(request.source.root_minimum_alignment, 64u);
-  EXPECT_EQ(loom_movement_endpoint_minimum_byte_alignment(&request.source),
-            64u);
-
-  ASSERT_TRUE(Describe(&analysis, misaligned_op, &request, &diagnostic));
-  EXPECT_EQ(request.source.root_minimum_alignment, 64u);
-  EXPECT_EQ(request.source.minimum_alignment, 4u);
-  EXPECT_EQ(loom_movement_endpoint_minimum_byte_alignment(&request.source), 4u);
+  for (size_t i = 0; i < IREE_ARRAYSIZE(accesses); ++i) {
+    SCOPED_TRACE(i);
+    loom_movement_request_t request = {};
+    loom_movement_diagnostic_t diagnostic = {};
+    ASSERT_TRUE(Describe(&analysis, loads[i], &request, &diagnostic));
+    EXPECT_EQ(request.source.root_minimum_alignment, 64u);
+    EXPECT_EQ(request.source.address_alignment, accesses[i].alignment);
+  }
 }
 
 TEST_F(MovementTest, ClassifiesStaticStridedVectorStore) {
@@ -430,9 +433,9 @@ TEST_F(MovementTest, ClassifiesMaskedLoadPolicyAndMask) {
 }
 
 TEST_F(MovementTest, ClassifiesVectorGatherOffsets) {
-  loom_value_id_t buffer = DefineBufferArg();
   loom_value_id_t offsets =
       DefineVectorArg(VectorType1D(LOOM_SCALAR_TYPE_INDEX, 4));
+  loom_value_id_t buffer = BuildAllocaBuffer(128, 64);
   loom_value_id_t layout = BuildDenseLayout();
   loom_value_id_t view =
       BuildBufferView(buffer, 0, ViewType1D(LOOM_SCALAR_TYPE_F32, 32, layout));
@@ -454,6 +457,9 @@ TEST_F(MovementTest, ClassifiesVectorGatherOffsets) {
       iree_any_bit_set(request.flags, LOOM_MOVEMENT_REQUEST_IRREGULAR_OFFSETS));
   EXPECT_EQ(request.offsets_value_id, offsets);
   EXPECT_EQ(request.transferred_byte_count, 16);
+  EXPECT_EQ(request.dest.static_byte_length, 16);
+  EXPECT_EQ(request.source.static_byte_length, 128);
+  EXPECT_EQ(request.source.address_alignment, 4u);
 }
 
 TEST_F(MovementTest, ClassifiesMaskedScatterOffsets) {
@@ -486,6 +492,9 @@ TEST_F(MovementTest, ClassifiesMaskedScatterOffsets) {
   EXPECT_EQ(request.offsets_value_id, offsets);
   EXPECT_EQ(request.mask_value_id, mask);
   EXPECT_EQ(request.dest.kind, LOOM_MOVEMENT_ENDPOINT_VIEW);
+  EXPECT_EQ(request.source.static_byte_length, 16);
+  EXPECT_EQ(request.dest.static_byte_length, 128);
+  EXPECT_EQ(request.dest.address_alignment, 1u);
 }
 
 TEST_F(MovementTest, ClassifiesAsyncCopyAsBytePreserving) {

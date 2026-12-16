@@ -475,10 +475,11 @@ check.scenario @exchange_packed_field_bits {
 // The two fields have the same layout, spelled as bytes and halfwords.
 // Replacing an overlapping pair must preserve both captured values.
 func.def @combine_packed_fields(%storage: buffer) {
-  %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
   %origin = index.constant 0 : offset
-  %bytes = buffer.view %aligned[%origin] : buffer -> view<16xi8>
-  %halves = buffer.view %aligned[%origin] : buffer -> view<8xi16>
+  %record = buffer.view %storage[%origin] : buffer -> view<32xi8>
+  %aligned = view.assume.alignment %record {minimum_alignment = 4} : view<32xi8>
+  %bytes = view.subview %aligned[0] : view<32xi8> -> view<16xi8>
+  %halves = view.bitcast %bytes : view<16xi8> -> view<8xi16>
   %left = vector.load %bytes[2] : view<16xi8> -> vector<4xi8>
   %pair = vector.load %halves[3] : view<8xi16> -> vector<2xi16>
   %replacement = vector.load %bytes[1] : view<16xi8> -> vector<2xi8>
@@ -491,8 +492,7 @@ func.def @combine_packed_fields(%storage: buffer) {
   %tail = vector.load %bytes[10] : view<16xi8> -> vector<3xi8>
   vector.store %tail, %bytes[12] : vector<3xi8>, view<16xi8>
   // Clear one bit per byte across a full word and a final partial word.
-  %result_origin = index.constant 16 : offset
-  %result = buffer.view %aligned[%result_origin] : buffer -> view<16xi8>
+  %result = view.subview %aligned[16] : view<32xi8> -> view<16xi8>
   %captured = vector.load %bytes[0] : view<16xi8> -> vector<9xi8>
   %mask = vector.splati -17 : vector<9xi8>
   %masked = vector.andi %captured, %mask : vector<9xi8>

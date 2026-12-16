@@ -1,5 +1,30 @@
 // RUN: pass canonicalize
 
+// The selected first byte is aligned at either site. The original byte zero
+// has a weaker guarantee and its offsets must remain available for aliasing.
+func.def @displaced_addresses(%condition: i1, %storage: view<32xi8>) -> (i64, i64, i64) {
+  %a = view.subview %storage[6] : view<32xi8> -> view<8xi8>
+  %b = view.subview %storage[14] : view<32xi8> -> view<8xi8>
+  %left = view.assume.alignment %a {minimum_alignment = 16} : view<8xi8>
+  %right = view.assume.alignment %b {minimum_alignment = 8} : view<8xi8>
+  %chosen = scf.select %condition, %left, %right : view<8xi8>
+  %tail = view.subview %chosen[4] : view<8xi8> -> view<4xi8>
+  %origin = test.fact_view_root_min_alignment %chosen : view<8xi8> -> i64
+  %first = test.fact_view_min_alignment %chosen : view<8xi8> -> i64
+  %last = test.fact_view_min_alignment %tail : view<4xi8> -> i64
+  func.return %origin, %first, %last : i64, i64, i64
+}
+
+// ----
+func.def @displaced_addresses(%condition: i1, %storage: view<32xi8>) -> (i64, i64, i64) {
+  %origin = scalar.constant 2 : i64
+  %first = scalar.constant 8 : i64
+  %last = scalar.constant 4 : i64
+  func.return %origin, %first, %last : i64, i64, i64
+}
+
+// ====
+
 // The selected offset varies while the storage identity, footprint, and
 // common alignment remain available at the join.
 func.def @select_view_components(%condition: i1) -> (i1, i64, i64, i64, i64, i64, i64) {

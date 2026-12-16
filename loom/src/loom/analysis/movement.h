@@ -184,9 +184,8 @@ typedef struct loom_movement_endpoint_t {
   // Symbolic byte offset one past the endpoint footprint.
   loom_symbolic_expr_t end_byte_offset;
 
-  // Minimum provable alignment of begin_byte_offset relative to
-  // byte_origin_value_id.
-  uint64_t minimum_alignment;
+  // Guaranteed alignment of the first byte for a view endpoint, otherwise 0.
+  uint64_t address_alignment;
 
   // Minimum provable alignment of the address supplying byte zero.
   uint64_t root_minimum_alignment;
@@ -298,13 +297,6 @@ iree_status_t loom_movement_request_describe_op(
     loom_movement_analysis_t* analysis, const loom_op_t* op,
     loom_movement_request_t* out_request,
     loom_movement_diagnostic_t* out_diagnostic, bool* out_described);
-
-// Returns the minimum provable byte alignment for a memory endpoint address.
-//
-// The result combines root storage alignment with the endpoint begin offset.
-// Non-memory endpoints or unknown alignment facts return 0.
-uint64_t loom_movement_endpoint_minimum_byte_alignment(
-    const loom_movement_endpoint_t* endpoint);
 
 // Projects a view endpoint back into the common byte-region representation
 // used by alias and overlap proofs. Returns false for non-view endpoints.

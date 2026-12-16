@@ -113,6 +113,17 @@ TEST_F(SourceMemoryPlanTest, DynamicViewOriginRetainsCompleteAddress) {
   IREE_ASSERT_OK(loom_buffer_view_build(&builder_, buffer, base_offset,
                                         view_type, LOOM_LOCATION_UNKNOWN,
                                         &view_op));
+  const auto source = loom_buffer_view_result(view_op);
+  loom_op_t* assume = nullptr;
+  IREE_ASSERT_OK(
+      loom_view_assume_alignment_build(&builder_, &source, 1, 16, &view_type, 1,
+                                       LOOM_LOCATION_UNKNOWN, &assume));
+  const auto aligned = loom_view_assume_alignment_results(assume).values[0];
+  const int64_t index = 2;
+  loom_op_t* load = nullptr;
+  IREE_ASSERT_OK(loom_view_load_build(
+      &builder_, 0, 0, aligned, nullptr, 0, &index, 1, 0, 0,
+      loom_type_scalar(LOOM_SCALAR_TYPE_F32), LOOM_LOCATION_UNKNOWN, &load));
 
   loom_value_fact_table_t facts = {0};
   ComputeFacts(&facts);
@@ -133,6 +144,13 @@ TEST_F(SourceMemoryPlanTest, DynamicViewOriginRetainsCompleteAddress) {
   EXPECT_EQ(plan.dynamic_view_base_value_id, base_offset);
   EXPECT_EQ(plan.root_minimum_alignment, 1u);
   EXPECT_EQ(plan.minimum_alignment, 1u);
+
+  ASSERT_TRUE(BuildPlan(&facts, load, &plan, &diagnostic));
+  EXPECT_EQ(plan.byte_origin_value_id, buffer);
+  EXPECT_EQ(plan.dynamic_view_base_value_id, base_offset);
+  EXPECT_EQ(plan.static_byte_offset, 8);
+  EXPECT_EQ(plan.root_minimum_alignment, 1u);
+  EXPECT_EQ(plan.minimum_alignment, 8u);
 }
 
 TEST_F(SourceMemoryPlanTest, SubByteViewOriginUsesByteAddressGeometry) {
@@ -286,7 +304,7 @@ TEST_F(SourceMemoryPlanTest, MaterializedCarrierKeepsStorageProvenance) {
   const loom_value_fact_view_reference_t reference = {
       .base_byte_offset = loom_value_facts_make(0, 8192, 64),
       .footprint_byte_length = loom_value_facts_exact_i64(128),
-      .minimum_alignment = 64,
+      .address_alignment_log2 = 6,
       .root_minimum_alignment_log2 = 6,
       .root_value_id = root,
       .byte_origin_value_id = root,

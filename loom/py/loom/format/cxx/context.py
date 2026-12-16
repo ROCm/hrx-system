@@ -742,6 +742,11 @@ class CxxRenderContext:
         self, operation: Operation, is_parameter_contract: bool
     ) -> None:
         resolved = self._resolved(operation)
+        is_parameter_contract = is_parameter_contract and all(
+            source in self.buffer_roots
+            and self.buffer_info[self.buffer_roots[source]].is_parameter
+            for source in operation.operands
+        )
         if not is_parameter_contract:
             if operation.name == "buffer.assume.noalias":
                 self.scoped_noalias_operations.add(id(operation))
@@ -774,6 +779,7 @@ class CxxRenderContext:
                     self.buffer_info[root].alignment = max(old, alignment)
 
     def _analyze_buffers(self, callable_operation: Operation) -> None:
+        assert self.view_access is not None
         if callable_operation.name == "func.decl":
             argument_ids = callable_operation.operands
             body_operations: tuple[Operation, ...] = ()
@@ -809,11 +815,7 @@ class CxxRenderContext:
                 self.buffer_info[argument] = BufferInfo(
                     root=argument,
                     name=self.names[argument],
-                    mutable=(
-                        self.view_access.is_mutable(argument)
-                        if self.view_access is not None
-                        else True
-                    ),
+                    mutable=self.view_access.is_mutable(argument),
                     is_parameter=True,
                     element_types={repr(argument_type.element_type)},
                 )
@@ -856,50 +858,8 @@ class CxxRenderContext:
                         self.buffer_info[root].element_types.add(
                             repr(result_type.element_type)
                         )
-                continue
-            if operation.name == "view.subview":
-                resolved = self._resolved(operation)
-                root = self.view_roots.get(resolved.value_id("source"))
-                if root is not None:
-                    self.view_roots[resolved.value_id("result")] = root
-                continue
-            if operation.name in {
-                "view.store",
-                "vector.store",
-                "vector.fragment.store",
-            }:
-                resolved = self._resolved(operation)
-                root = self.view_roots.get(resolved.value_id("view"))
-                if root is not None:
-                    self.buffer_info[root].mutable = True
-                continue
-            if operation.name in {
-                "view.atomic.store",
-                "view.atomic.rmw",
-                "view.atomic.reduce",
-                "view.atomic.cmpxchg",
-            }:
-                resolved = self._resolved(operation)
-                root = self.view_roots.get(resolved.value_id("view"))
-                if root is not None:
-                    self.buffer_info[root].mutable = True
-                continue
-            if operation.name in {
-                "kernel.async.copy",
-                "kernel.async.copy.mask",
-                "kernel.async.gather",
-                "kernel.async.gather.mask",
-                "kernel.async.cluster.gather",
-                "kernel.async.cluster.gather.mask",
-                "kernel.async.tensor.load.to.lds",
-                "kernel.async.tensor.store.from.lds",
-            }:
-                resolved = self._resolved(operation)
-                root = self.view_roots.get(resolved.value_id("dest"))
-                if root is not None:
-                    self.buffer_info[root].mutable = True
-
-        self._apply_view_access_mutability()
+                    if self.view_access.is_mutable(result):
+                        self.buffer_info[root].mutable = True
 
         for root, information in self.buffer_info.items():
             definition = self.definitions.get(root)
@@ -909,82 +869,6 @@ class CxxRenderContext:
                 and definition.name == "buffer.constant"
             ):
                 raise CxxRenderError(definition, "immutable buffer storage is written")
-
-        # Carry integer interpretation from loads/stores to the view element.
-        changed = True
-        while changed:
-            changed = False
-            for operation in body_operations:
-                if operation.name == "view.subview":
-                    source, result = operation.operands[0], operation.results[0]
-                    if result in self.view_signed and source not in self.view_signed:
-                        self.view_signed.add(source)
-                        changed = True
-                    if source in self.view_signed and result not in self.view_signed:
-                        self.view_signed.add(result)
-                        changed = True
-                elif operation.name in {
-                    "view.load",
-                    "vector.load",
-                    "vector.fragment.load",
-                }:
-                    resolved = self._resolved(operation)
-                    view_id = resolved.value_id("view")
-                    result_id = operation.results[0]
-                    if (
-                        result_id in self.signed_values
-                        and view_id not in self.view_signed
-                    ):
-                        self.view_signed.add(view_id)
-                        changed = True
-                elif operation.name in {
-                    "view.store",
-                    "vector.store",
-                    "vector.fragment.store",
-                }:
-                    resolved = self._resolved(operation)
-                    value_field = "value"
-                    view_id = resolved.value_id("view")
-                    value_id = resolved.value_id(value_field)
-                    if (
-                        value_id in self.signed_values
-                        and view_id not in self.view_signed
-                    ):
-                        self.view_signed.add(view_id)
-                        changed = True
-                elif operation.name.startswith("view.atomic."):
-                    resolved = self._resolved(operation)
-                    view_id = resolved.value_id("view")
-                    value_fields = {
-                        "view.atomic.load": ("result",),
-                        "view.atomic.store": ("value",),
-                        "view.atomic.rmw": ("value", "result"),
-                        "view.atomic.reduce": ("value",),
-                        "view.atomic.cmpxchg": (
-                            "expected",
-                            "replacement",
-                            "old",
-                        ),
-                    }[operation.name]
-                    signed = any(
-                        value_id in self.signed_values
-                        for field in value_fields
-                        for value_id in resolved.value_ids(field)
-                    )
-                    signed = signed or (
-                        operation.name in {"view.atomic.rmw", "view.atomic.reduce"}
-                        and resolved.attr("kind") in {"minsi", "maxsi"}
-                    )
-                    if signed and view_id not in self.view_signed:
-                        self.view_signed.add(view_id)
-                        changed = True
-
-    def _apply_view_access_mutability(self) -> None:
-        if self.view_access is None:
-            return
-        for view_id, root in self.view_roots.items():
-            if self.view_access.is_mutable(view_id):
-                self.buffer_info[root].mutable = True
 
     def cpp_type(self, value_id: int, *, signed: bool | None = None) -> str:
         value_type = self.module.values[value_id].type

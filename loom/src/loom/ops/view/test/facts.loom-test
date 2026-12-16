@@ -435,9 +435,10 @@ func.def @subview_refine_preserves_memory_space() -> (i64, i64) {
 // Dense static views compute exact base, footprint, alignment, and element
 // byte facts.
 func.def @dense_static_view_facts(%buffer: buffer) -> (i64, i64, i64, i64, i64, i64) {
+  %aligned = buffer.assume.alignment %buffer {minimum_alignment = 128} : buffer
   %offset = index.constant 64 : offset
   %layout = encoding.layout.dense : encoding<layout>
-  %view = buffer.view %buffer[%offset] : buffer -> view<4xf32, %layout>
+  %view = buffer.view %aligned[%offset] : buffer -> view<4xf32, %layout>
   %offset_lo = test.fact_view_byte_offset_lo %view : view<4xf32, %layout> -> i64
   %offset_hi = test.fact_view_byte_offset_hi %view : view<4xf32, %layout> -> i64
   %length_lo = test.fact_view_byte_length_lo %view : view<4xf32, %layout> -> i64
@@ -637,9 +638,10 @@ func.def @argument_layout_assume_strided_degrades_footprint(%buffer: buffer, %la
 // Subviews compose byte-base facts with the source layout and keep the same
 // storage root.
 func.def @subview_composes_base_and_root(%buffer: buffer) -> (i1, i64, i64, i64) {
+  %aligned = buffer.assume.alignment %buffer {minimum_alignment = 128} : buffer
   %offset = index.constant 64 : offset
   %layout = encoding.layout.dense : encoding<layout>
-  %source = buffer.view %buffer[%offset] : buffer -> view<16xf32, %layout>
+  %source = buffer.view %aligned[%offset] : buffer -> view<16xf32, %layout>
   %sub = view.subview %source[4] : view<16xf32, %layout> -> view<4xf32, %layout>
   %same = test.fact_view_root_matches %sub, %buffer : view<4xf32, %layout>, buffer -> i1
   %offset_hi = test.fact_view_byte_offset_hi %sub : view<4xf32, %layout> -> i64
@@ -706,9 +708,10 @@ func.def @subview_captures_physical_storage(%buffer: buffer) -> (i64, i64, i64) 
 
 // Offset predicates survive into view facts, preserving range and divisibility.
 func.def @dynamic_offset_facts(%buffer: buffer, %base: offset) -> (i64, i64, i64) {
+  %aligned = buffer.assume.alignment %buffer {minimum_alignment = 128} : buffer
   %base2 = index.assume %base [range(%base, 0, 4096), multiple_of(%base, 64)] : offset
   %layout = encoding.layout.dense : encoding<layout>
-  %view = buffer.view %buffer[%base2] : buffer -> view<4xf32, %layout>
+  %view = buffer.view %aligned[%base2] : buffer -> view<4xf32, %layout>
   %offset_lo = test.fact_view_byte_offset_lo %view : view<4xf32, %layout> -> i64
   %offset_hi = test.fact_view_byte_offset_hi %view : view<4xf32, %layout> -> i64
   %align = test.fact_view_min_alignment %view : view<4xf32, %layout> -> i64

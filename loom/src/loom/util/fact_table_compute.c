@@ -63,8 +63,6 @@ static iree_status_t loom_value_fact_table_seed_view_arg(
   loom_value_fact_view_reference_t reference = {
       .base_byte_offset = loom_value_facts_exact_i64(0),
       .footprint_byte_length = loom_value_facts_make(0, INT64_MAX, 1),
-      .minimum_alignment = 1,
-      .root_minimum_alignment_log2 = 0,
       .static_element_byte_count =
           loom_value_fact_static_element_byte_count(type),
       .memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN,

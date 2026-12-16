@@ -58,15 +58,32 @@ static iree_status_t loom_view_emit_operand_constraint(
                         IREE_ARRAYSIZE(params));
 }
 
+static iree_status_t loom_view_verify_alignment(
+    iree_diagnostic_emitter_t emitter, const loom_op_t* op,
+    iree_string_view_t name, int64_t alignment) {
+  if (!iree_math_is_power_of_two_i64(alignment)) {
+    return loom_view_emit_attribute_value_constraint(
+        emitter, op, name, alignment,
+        IREE_SV("positive power-of-two byte alignment"));
+  }
+  return iree_ok_status();
+}
+
+iree_status_t loom_view_assume_alignment_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter) {
+  return loom_view_verify_alignment(
+      emitter, op, IREE_SV("minimum_alignment"),
+      loom_view_assume_alignment_minimum_alignment(op));
+}
+
 iree_status_t loom_view_alloca_verify(const loom_module_t* module,
                                       const loom_op_t* op,
                                       iree_diagnostic_emitter_t emitter) {
-  const int64_t alignment = loom_view_alloca_base_alignment(op);
-  if (loom_view_alloca_has_base_alignment(op) &&
-      !iree_math_is_power_of_two_i64(alignment)) {
-    return loom_view_emit_attribute_value_constraint(
-        emitter, op, IREE_SV("base_alignment"), alignment,
-        IREE_SV("positive power-of-two byte alignment"));
+  if (loom_view_alloca_has_base_alignment(op)) {
+    IREE_RETURN_IF_ERROR(
+        loom_view_verify_alignment(emitter, op, IREE_SV("base_alignment"),
+                                   loom_view_alloca_base_alignment(op)));
   }
   const loom_value_fact_memory_space_t memory_space =
       loom_view_alloca_memory_space(op);

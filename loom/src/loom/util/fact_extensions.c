@@ -76,7 +76,7 @@ struct loom_value_fact_extension_entry_t {
   } payload;
 };
 
-static_assert(sizeof(loom_value_fact_extension_entry_t) == 120,
+static_assert(sizeof(loom_value_fact_extension_entry_t) == 112,
               "fact extension entries must remain pool-sized");
 
 //===----------------------------------------------------------------------===//
@@ -157,9 +157,9 @@ static uint32_t loom_value_fact_hash_view_reference(
     loom_value_fact_view_reference_t reference, uint32_t hash) {
   hash = loom_value_fact_hash_facts(reference.base_byte_offset, hash);
   hash = loom_value_fact_hash_facts(reference.footprint_byte_length, hash);
-  hash = loom_structural_hash_mix_u64(hash, reference.minimum_alignment);
-  hash =
-      loom_structural_hash_mix_u32(hash, reference.root_minimum_alignment_log2);
+  hash = loom_structural_hash_mix_u32(
+      hash, reference.address_alignment_log2 |
+                (uint32_t)reference.root_minimum_alignment_log2 << 8);
   hash =
       loom_structural_hash_mix_u64(hash, reference.static_element_byte_count);
   hash = loom_structural_hash_mix_u32(hash, (uint32_t)reference.memory_space);
@@ -207,7 +207,7 @@ static bool loom_value_fact_view_reference_equal(
   return loom_value_facts_equal(lhs.base_byte_offset, rhs.base_byte_offset) &&
          loom_value_facts_equal(lhs.footprint_byte_length,
                                 rhs.footprint_byte_length) &&
-         lhs.minimum_alignment == rhs.minimum_alignment &&
+         lhs.address_alignment_log2 == rhs.address_alignment_log2 &&
          lhs.root_minimum_alignment_log2 == rhs.root_minimum_alignment_log2 &&
          lhs.static_element_byte_count == rhs.static_element_byte_count &&
          lhs.memory_space == rhs.memory_space &&
@@ -727,7 +727,7 @@ static bool loom_value_fact_table_view_reference_equal(
          loom_value_fact_table_facts_equal(lhs_table, lhs.footprint_byte_length,
                                            rhs_table,
                                            rhs.footprint_byte_length) &&
-         lhs.minimum_alignment == rhs.minimum_alignment &&
+         lhs.address_alignment_log2 == rhs.address_alignment_log2 &&
          lhs.root_minimum_alignment_log2 == rhs.root_minimum_alignment_log2 &&
          lhs.static_element_byte_count == rhs.static_element_byte_count &&
          lhs.memory_space == rhs.memory_space &&
@@ -1209,6 +1209,24 @@ loom_value_fact_memory_space_t loom_value_facts_reference_memory_space(
     }
   }
   return LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN;
+}
+
+uint64_t loom_value_facts_reference_alignment(
+    const loom_fact_context_t* context, loom_value_facts_t facts) {
+  const loom_value_fact_extension_entry_t* entry =
+      loom_value_facts_lookup_extension(context, facts);
+  if (entry) {
+    switch (entry->kind) {
+      case LOOM_VALUE_FACT_EXTENSION_BUFFER_REFERENCE:
+        return entry->payload.buffer_reference.minimum_alignment;
+      case LOOM_VALUE_FACT_EXTENSION_VIEW_REFERENCE:
+        return loom_value_fact_view_address_alignment(
+            &entry->payload.view_reference);
+      default:
+        break;
+    }
+  }
+  return 1;
 }
 
 iree_status_t loom_value_facts_make_buffer_reference(

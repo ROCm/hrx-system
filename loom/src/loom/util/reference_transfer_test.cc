@@ -191,7 +191,7 @@ TEST_F(ReferenceTransferTest, ViewOriginsPreserveCoordinatesAcrossTables) {
   loom_value_fact_view_reference_t source_reference = {
       .base_byte_offset = loom_value_facts_exact_i64(16),
       .footprint_byte_length = loom_value_facts_exact_i64(32),
-      .minimum_alignment = 16,
+      .address_alignment_log2 = 4,
       .root_minimum_alignment_log2 = 6,
       .origin = {1, 0, LOOM_VALUE_FACT_REFERENCE_ORIGIN_ENTRY, buffer},
       .root_value_id = buffer,
@@ -220,7 +220,7 @@ TEST_F(ReferenceTransferTest, ViewOriginsPreserveCoordinatesAcrossTables) {
   EXPECT_EQ(reference.buffer_value_id, buffer);
   EXPECT_EQ(reference.base_byte_offset.range_lo, 16);
   EXPECT_EQ(reference.footprint_byte_length.range_hi, 32);
-  EXPECT_EQ(reference.minimum_alignment, 16);
+  EXPECT_EQ(loom_value_fact_view_address_alignment(&reference), 16);
   EXPECT_EQ(loom_value_fact_view_root_alignment(&reference), 64);
   EXPECT_EQ(reference.static_element_byte_count, 4);
   EXPECT_EQ(reference.memory_space, LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL);
@@ -246,7 +246,7 @@ TEST_F(ReferenceTransferTest, CallArgumentRebasesPassedViewAddress) {
   loom_value_fact_view_reference_t source_reference = {
       .base_byte_offset = loom_value_facts_exact_i64(16),
       .footprint_byte_length = loom_value_facts_exact_i64(32),
-      .minimum_alignment = 16,
+      .address_alignment_log2 = 4,
       .root_minimum_alignment_log2 = 6,
       .origin = {1, 0, LOOM_VALUE_FACT_REFERENCE_ORIGIN_ENTRY, caller_buffer},
       .root_value_id = caller_buffer,
@@ -271,7 +271,7 @@ TEST_F(ReferenceTransferTest, CallArgumentRebasesPassedViewAddress) {
   EXPECT_TRUE(loom_value_facts_is_exact(reference.base_byte_offset));
   EXPECT_EQ(reference.base_byte_offset.range_lo, 0);
   EXPECT_EQ(reference.footprint_byte_length.range_hi, 32);
-  EXPECT_EQ(reference.minimum_alignment, 1);
+  EXPECT_EQ(loom_value_fact_view_address_alignment(&reference), 16);
   EXPECT_EQ(loom_value_fact_view_root_alignment(&reference), 16);
   EXPECT_EQ(reference.root_value_id, callee_argument);
   EXPECT_EQ(reference.buffer_value_id, LOOM_VALUE_ID_INVALID);

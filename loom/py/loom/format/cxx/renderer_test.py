@@ -1144,6 +1144,48 @@ kernel.def @scoped_alignment() {
     assert "auto aligned = loom::buffer::assume::alignment<16>(input);" in result
 
 
+def test_slice_alignment_preserves_independent_view_qualifiers() -> None:
+    source = """\
+kernel.def @test_slice() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%keys: buffer, %flags: buffer) {
+  %offset = index.constant 8 : offset
+  %slice = buffer.view %keys[%offset] : buffer -> view<4xi32>
+  %output = buffer.view %flags[%offset] : buffer -> view<4xi32>
+  %aligned, %destination = view.assume.alignment %slice, %output {minimum_alignment = 16} : view<4xi32>, view<4xi32>
+  %head = view.subview %aligned[0] : view<4xi32> -> view<1xi32>
+  %key = view.load %head[0] : view<1xi32> -> i32
+  %zero = scalar.constant 0 : i32
+  %present = scalar.cmpi sge, %key, %zero : i32
+  %flag = scalar.extui %present : i1 to i32
+  view.store %flag, %destination[0] : i32, view<4xi32>
+  kernel.return
+}
+"""
+    result = render_module(load_module(source.encode()))
+    assert "[[loom::assume_aligned" not in result
+    assert "const int* keys, unsigned* flags" in result
+    assert "auto aligned = loom::view::assume::alignment<16>(slice);" in result
+    assert "auto destination = loom::view::assume::alignment<16>(output);" in result
+
+
+def test_local_buffer_alignment_stays_in_the_kernel_body() -> None:
+    source = """\
+kernel.def @local() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch() {
+  %bytes = index.constant 32 : offset
+  %local = buffer.alloca<private> align(32) %bytes : buffer
+  %aligned = buffer.assume.alignment %local {minimum_alignment = 16} : buffer
+  kernel.return
+}
+"""
+    result = render_module(load_module(source.encode()))
+    assert "auto aligned = loom::buffer::assume::alignment<16>(local);" in result
+
+
 def test_keeps_pipeline_buffer_alignment_in_the_definition_body() -> None:
     source = """\
 pipeline.def<kernel> @aligned() run(%input: buffer) {

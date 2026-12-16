@@ -335,7 +335,8 @@ class ViewRegionsTest : public ::testing::Test {
   }
 
   void Analyze(loom_value_fact_table_t* facts,
-               loom_view_region_table_t* out_table) {
+               loom_view_region_table_t* out_table,
+               loom_view_storage_relocation_t* out_relocation = nullptr) {
     IREE_ASSERT_OK(loom_local_value_domain_acquire_for_region_tree(
         module_, loom_func_like_body(function_), &analysis_arena_,
         &value_domain_));
@@ -343,6 +344,7 @@ class ViewRegionsTest : public ::testing::Test {
         module_, &value_domain_, facts, &analysis_arena_, &expression_context_);
     IREE_ASSERT_OK(loom_view_region_table_initialize(
         &value_domain_, &expression_context_, out_table));
+    out_table->relocation = out_relocation;
     IREE_ASSERT_OK(loom_view_region_table_analyze(out_table));
   }
 
@@ -384,10 +386,12 @@ TEST_F(ViewRegionsTest, ClassifiesViewOnlyBufferRefinementChains) {
   loom_value_fact_table_t facts;
   ComputeFacts(&facts);
   loom_view_region_table_t table;
-  Analyze(&facts, &table);
+  loom_view_storage_relocation_t relocation = {};
+  Analyze(&facts, &table, &relocation);
 
-  EXPECT_EQ(loom_view_region_table_root_use_flags(&table, root), 0);
-  EXPECT_EQ(table.memory_space_refinements.count, 0);
+  EXPECT_FALSE(loom_view_region_table_root_has_opaque_uses(&table, root));
+  ASSERT_EQ(relocation.count, 1);
+  EXPECT_EQ(relocation.results[0], aligned);
 }
 
 class MemorySpaceRefinementTest
@@ -415,13 +419,14 @@ TEST_P(MemorySpaceRefinementTest, RetainsSourceRootAndSpace) {
   loom_value_fact_table_t facts;
   ComputeFacts(&facts);
   loom_view_region_table_t table;
-  Analyze(&facts, &table);
+  loom_view_storage_relocation_t relocation = {};
+  Analyze(&facts, &table, &relocation);
 
-  EXPECT_EQ(loom_view_region_table_root_use_flags(&table, root),
-            LOOM_VIEW_ROOT_USE_MEMORY_SPACE);
-  ASSERT_EQ(table.memory_space_refinements.count, 1);
-  EXPECT_EQ(table.memory_space_refinements.entries[0].operation, space_op);
-  EXPECT_EQ(table.memory_space_refinements.entries[0].root_value_id, root);
+  EXPECT_FALSE(loom_view_region_table_root_has_opaque_uses(&table, root));
+  ASSERT_EQ(relocation.count, 2);
+  EXPECT_EQ(relocation.results[0], aligned);
+  EXPECT_EQ(relocation.results[1],
+            loom_buffer_assume_memory_space_result(space_op));
   const loom_view_region_t* region = nullptr;
   IREE_ASSERT_OK(loom_view_region_table_get(&table, view, &region));
   EXPECT_EQ(region->root_value_id, root);
@@ -452,10 +457,10 @@ TEST_F(ViewRegionsTest, ClassifiesOpaqueBufferObservations) {
   loom_value_fact_table_t facts;
   ComputeFacts(&facts);
   loom_view_region_table_t table;
-  Analyze(&facts, &table);
+  loom_view_storage_relocation_t relocation = {};
+  Analyze(&facts, &table, &relocation);
 
-  EXPECT_EQ(loom_view_region_table_root_use_flags(&table, root),
-            LOOM_VIEW_ROOT_USE_MEMORY_SPACE | LOOM_VIEW_ROOT_USE_OPAQUE);
+  EXPECT_TRUE(loom_view_region_table_root_has_opaque_uses(&table, root));
 }
 
 TEST_F(ViewRegionsTest, AllocationAliasesHaveIndependentByteOrigins) {
@@ -678,10 +683,6 @@ TEST_P(EntryMemoryReadTest, LaterWritesDoNotInvalidateEarlierReads) {
   EXPECT_EQ(loom_view_region_table_reads_entry_contents(&table, after),
             GetParam() == LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE ||
                 GetParam() == LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP);
-  // The per-load bit must not become a buffer root-use flag.
-  EXPECT_EQ(loom_view_region_table_root_use_flags(
-                &table, loom_vector_load_result(before)),
-            0);
 }
 
 INSTANTIATE_TEST_SUITE_P(

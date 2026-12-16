@@ -164,11 +164,10 @@ or automatic fallback.
 
 The qualifier travels through function signatures and subviews. Exact call
 matching distinguishes packed and natural views. An explicit `view.refine`
-can relax or strengthen the requirement for subsequent accesses; automatic
-shape refinement preserves the existing alignment contract. Stronger address
-facts remain separate: `buffer.assume.alignment` describes the allocation root,
-and an assumption of one-byte root alignment cannot relax an ordinary `i32`
-access.
+can relax or strengthen the requirement for subsequent accesses. Automatic
+shape refinement preserves the existing alignment contract. An address
+promise made with `buffer.assume.alignment` or `view.assume.alignment`
+leaves the element-access requirement unchanged.
 
 Reduced alignment does not guarantee that every target implements the access.
 Targets diagnose unsupported memory contracts, including atomic operations
@@ -192,7 +191,8 @@ must consume that result to benefit from the fact.
 | Operation | Fact supplied by the author or embedding |
 | --- | --- |
 | [`buffer.assume.noalias`](../reference/dialects/buffer/ops/assume-noalias.md) | The listed roots participate in comparable disjoint alias scopes. |
-| [`buffer.assume.alignment`](../reference/dialects/buffer/ops/assume-alignment.md) | Every listed root has at least the stated byte alignment. |
+| [`buffer.assume.alignment`](../reference/dialects/buffer/ops/assume-alignment.md) | Every listed buffer base has at least the stated byte alignment. |
+| [`view.assume.alignment`](../reference/dialects/view/ops/assume-alignment.md) | The first byte of every listed view has at least the stated alignment, including any displacement from its storage base. |
 | [`buffer.assume.memory_space`](../reference/dialects/buffer/ops/assume-memory_space.md) | A root belongs to a concrete target-independent memory space. |
 | [`buffer.assume.same_root`](../reference/dialects/buffer/ops/assume-same_root.md) | Two handles are known to refer to the same underlying allocation. |
 
@@ -215,17 +215,41 @@ The following example copies sixteen words from aligned buffer bases:
 --8<-- "examples/guide/structured-compute/aligned-vector-copy.loom"
 ```
 
-On AIE2P, this copy can use one 512-bit load and one 512-bit store. With only
-the natural four-byte element requirement, the same vector copy lowers to
-sixteen scalar loads and sixteen scalar stores. The assumption supplies address
-information; it performs no allocation, realignment, or runtime check.
+On AIE2P, this function can use one 512-bit load and one 512-bit store.
+The assumption supplies an address guarantee without any allocation,
+realignment, or runtime check.
 
-The contract applies to each passed buffer base. A byte offset that is a
-multiple of 64 preserves the alignment; moving one `i32` element from that
-base guarantees only four-byte alignment at the new origin. Subviews retain
-these relationships without strengthening the root. When adapting an example,
-change or remove the assumption to match the embedding's actual guarantee;
-the scalar element-access requirement remains in force.
+When XDNA stages a kernel's bindings in tile memory, the copies have new
+addresses. The compiler chooses their alignment from the DMA, element, and
+vector transfer requirements, then accounts for each view's displacement.
+A page-aligned external buffer does not require a page-aligned tile allocation.
+
+A byte offset that is a multiple of 64 preserves 64-byte alignment. Moving
+one `i32` element from that base guarantees only four-byte alignment.
+
+A record can also start at an arbitrary address and have a payload with a
+known alignment. Place that promise on the slice itself.
+
+```loom
+%slice = view.subview %record[6] : view<32xi8> -> view<16xi8>
+%aligned = view.assume.alignment %slice {minimum_alignment = 16} : view<16xi8>
+```
+
+Here byte 6 of the record must be 16-byte aligned. This proves only two-byte
+alignment at byte 0. The result still denotes the same 16 bytes of storage.
+
+When command programs publish a kernel together for independent compilation,
+each input gets the alignment common to all launches of that kernel class.
+For example, a 64-byte-aligned allocation and a slice starting six bytes into
+it have a common guarantee of two bytes. An additional caller with unknown
+alignment removes that guarantee. Packing a named parameter at an aligned
+offset alone gives no guarantee about the address of the supplied binding.
+
+The compiler caps these inferred kernel guarantees at 128 bytes. Two programs
+compiled separately can reuse the same kernel when their only difference is
+that one temporary is aligned to 256 bytes and the other to 1 MiB. Each
+allocation retains its requested alignment. Assumptions written inside the
+kernel retain their full strength.
 
 ## Transfer structured values through views
 

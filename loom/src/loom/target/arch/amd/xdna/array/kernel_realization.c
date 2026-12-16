@@ -158,13 +158,8 @@ typedef struct loom_xdna_kernel_realization_plan_t {
   // Sparse list of accesses with a weaker local alignment.
   loom_xdna_kernel_packed_access_t* packed_accesses;
 
-  // Analysis-owned refinement rows for source roots replaced by local storage.
-  struct {
-    // Borrowed rows compacted in the analysis arena after planning completes.
-    loom_view_memory_space_refinement_t* entries;
-    // Number of refinements requiring translation during root replacement.
-    iree_host_size_t count;
-  } memory_space_refinements;
+  // Assumption results whose byte origins move to tile-local storage.
+  loom_view_storage_relocation_t relocation;
 
   // Selected alias-preserving realization mechanics.
   loom_xdna_kernel_realization_mode_t mode;
@@ -216,7 +211,7 @@ static bool loom_xdna_kernel_is_unit_launch(
          size->y == 1 && size->z == 1;
 }
 
-static loom_value_id_t loom_xdna_kernel_reference_root(
+static loom_value_id_t loom_xdna_kernel_byte_origin(
     const loom_value_fact_table_t* facts, loom_value_id_t value_id) {
   const loom_value_facts_t value_facts =
       loom_value_fact_table_lookup(facts, value_id);
@@ -452,32 +447,28 @@ static uint32_t loom_xdna_kernel_access_alignment(
   const loom_type_t type = loom_module_value_type(module, value);
   uint64_t lanes;
   if (!loom_type_is_vector(type) ||
+      loom_memory_access_offsets(access) != LOOM_VALUE_ID_INVALID ||
       !loom_type_static_element_count(type, &lanes)) {
     return 1;
   }
-  // Both flat vectors and compact fragments move 8x8 panels and
-  // accumulators in native register chunks in either direction.
+  // Flat vectors and compact fragments can carry an 8x8 accumulator.
   const loom_scalar_type_t element = loom_type_element_type(type);
   if (lanes == 64 && loom_memory_access_mask(access) == LOOM_VALUE_ID_INVALID &&
-      loom_memory_access_offsets(access) == LOOM_VALUE_ID_INVALID) {
-    if (element == LOOM_SCALAR_TYPE_I8) {
-      return memory->vector_alignment;
-    }
-    if (element == LOOM_SCALAR_TYPE_I32 || element == LOOM_SCALAR_TYPE_F32) {
-      return memory->accumulator_alignment;
-    }
+      (element == LOOM_SCALAR_TYPE_I32 || element == LOOM_SCALAR_TYPE_F32)) {
+    return iree_max(memory->accumulator_alignment, memory->vector_alignment);
   }
-  // Other plain loads may fill a whole vector register. Leave narrower
-  // transfers and stores to their type-specific packetization rules.
-  if (loom_vector_load_isa(access.op)) {
-    const int32_t bits = loom_scalar_type_bitwidth(element);
-    uint64_t width;
-    if (bits > 0 && iree_checked_mul_u64(lanes, (uint32_t)bits, &width) &&
-        width == 8u * memory->vector_alignment) {
-      return memory->vector_alignment;
-    }
+  // Align for the largest packet the load or store can transfer. A short
+  // tail does not reduce the alignment available to a full-width prefix.
+  const int32_t bits = loom_scalar_type_bitwidth(element);
+  uint64_t width;
+  if (bits <= 0 || !iree_checked_mul_u64(lanes, (uint32_t)bits, &width)) {
+    return 1;
   }
-  return 1;
+  uint32_t alignment = memory->vector_alignment;
+  while (alignment > 1 && width < 8u * alignment) {
+    alignment >>= 1;
+  }
+  return alignment;
 }
 
 static iree_status_t loom_xdna_kernel_plan_bindings(
@@ -497,6 +488,7 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
   iree_status_t status =
       loom_view_region_table_initialize(&domain, &expressions, &regions);
   if (iree_status_is_ok(status)) {
+    regions.relocation = &plan->relocation;
     status = loom_view_region_table_analyze(&regions);
   }
 
@@ -509,9 +501,8 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
     if (loom_value_has_no_uses(argument)) {
       continue;
     }
-    if (iree_any_bit_set(loom_view_region_table_root_use_flags(
-                             &regions, binding->source_argument),
-                         LOOM_VIEW_ROOT_USE_OPAQUE)) {
+    if (loom_view_region_table_root_has_opaque_uses(&regions,
+                                                    binding->source_argument)) {
       plan->rejected = true;
       status = loom_xdna_kernel_reject(
           pass, plan->function.op,
@@ -541,8 +532,6 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
         break;
       }
       maximum_end = iree_max(maximum_end, region->end_byte_offset.constant);
-      binding->byte_alignment =
-          iree_max(binding->byte_alignment, region->root_minimum_alignment);
       if (!has_region) {
         binding->root_region = *region;
         has_region = true;
@@ -605,7 +594,7 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
     const loom_value_id_t root =
         loom_view_region_table_try_lookup(&regions, use->value_id, &region)
             ? region->byte_origin_value_id
-            : loom_xdna_kernel_reference_root(facts, use->value_id);
+            : loom_xdna_kernel_byte_origin(facts, use->value_id);
     const uint16_t binding_index =
         loom_xdna_kernel_find_binding(module, plan, root);
     if (binding_index == UINT16_MAX) {
@@ -706,20 +695,19 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
     status = loom_xdna_kernel_select_realization_mode(pass, plan);
   }
   if (iree_status_is_ok(status) && !plan->rejected) {
-    // The analysis arena outlives application. Compact its retained rows to the
-    // roots this plan replaces; unrelated local refinements remain untouched.
-    plan->memory_space_refinements.entries =
-        regions.memory_space_refinements.entries;
-    for (iree_host_size_t i = 0; i < regions.memory_space_refinements.count;
-         ++i) {
-      const loom_view_memory_space_refinement_t refinement =
-          regions.memory_space_refinements.entries[i];
-      if (loom_xdna_kernel_find_binding(
-              module, plan, refinement.root_value_id) != UINT16_MAX) {
-        plan->memory_space_refinements
-            .entries[plan->memory_space_refinements.count++] = refinement;
+    // Resolve each assumption against the original byte origins before any
+    // rewrite. A local allocation's promises survive even in a mixed tuple.
+    loom_view_storage_relocation_t* relocation = &plan->relocation;
+    iree_host_size_t count = 0;
+    for (iree_host_size_t i = 0; i < relocation->count; ++i) {
+      const loom_value_id_t result = relocation->results[i];
+      const loom_value_id_t origin =
+          loom_xdna_kernel_byte_origin(facts, result);
+      if (loom_xdna_kernel_find_binding(module, plan, origin) != UINT16_MAX) {
+        relocation->results[count++] = result;
       }
     }
+    relocation->count = count;
   }
 
   loom_local_value_domain_release(&domain);
@@ -1069,6 +1057,52 @@ static iree_status_t loom_xdna_kernel_build_dma_strand(
   return iree_ok_status();
 }
 
+// A storage assumption refines each operand independently. Forward the moved
+// addresses to their users and keep a single assumption on any other operands.
+static iree_status_t loom_xdna_kernel_retire_assumption(
+    loom_rewriter_t* rewriter, loom_op_t* op, const loom_value_id_t* moved,
+    uint16_t moved_count) {
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  if (moved_count == op->result_count) {
+    return loom_rewriter_replace_all_uses_and_erase(rewriter, op, operands,
+                                                    op->result_count);
+  }
+
+  const uint16_t retained_count = op->result_count - moved_count;
+  loom_value_id_t* replacements = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate_array(rewriter->arena, op->result_count,
+                                sizeof(*replacements), (void**)&replacements));
+  loom_builder_t* builder = &rewriter->builder;
+  loom_builder_set_before(builder, op);
+  loom_op_t* retained = NULL;
+  IREE_RETURN_IF_ERROR(loom_builder_allocate_op(
+      builder, op->kind, retained_count, retained_count, 0, 0,
+      op->attribute_count, op->location, &retained));
+  memcpy(loom_op_attrs(retained), loom_op_attrs(op),
+         op->attribute_count * sizeof(loom_attribute_t));
+  uint16_t next_moved = 0;
+  for (uint16_t i = 0; i < op->result_count; ++i) {
+    const loom_value_id_t result = loom_op_const_results(op)[i];
+    if (next_moved < moved_count && moved[next_moved] == result) {
+      replacements[i] = operands[i];
+      ++next_moved;
+    } else {
+      const uint16_t j = i - next_moved;
+      loom_op_operands(retained)[j] = operands[i];
+      IREE_RETURN_IF_ERROR(loom_builder_define_result(
+          builder, loom_module_value_type(rewriter->module, result),
+          &loom_op_results(retained)[j]));
+      replacements[i] = loom_op_results(retained)[j];
+      IREE_RETURN_IF_ERROR(
+          loom_rewriter_copy_value_name(rewriter, result, replacements[i]));
+    }
+  }
+  IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, retained));
+  return loom_rewriter_replace_all_uses_and_erase(rewriter, op, replacements,
+                                                  op->result_count);
+}
+
 static iree_status_t loom_xdna_kernel_move_source_body(
     loom_xdna_kernel_realization_builder_t* builder, loom_op_t* end_op) {
   loom_block_t* source_block =
@@ -1090,16 +1124,22 @@ static iree_status_t loom_xdna_kernel_move_source_body(
         &builder->rewriter, binding->source_argument, binding->local_buffer,
         builder->plan->function.op));
   }
-  // Original spaces have already informed alias and transfer planning. The
-  // copied contents now live in workgroup storage, including immutable inputs;
-  // retaining source constant/private/global facts would misdescribe that copy.
-  for (iree_host_size_t i = 0;
-       i < builder->plan->memory_space_refinements.count; ++i) {
-    IREE_RETURN_IF_ERROR(loom_rewriter_set_attr(
-        &builder->rewriter,
-        (loom_op_t*)builder->plan->memory_space_refinements.entries[i]
-            .operation,
-        0, loom_attr_enum(LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP)));
+  // Original spaces and alignments informed the transfer plan. The moved
+  // body now derives both from its workgroup allocations and displacements.
+  const loom_view_storage_relocation_t* relocation = &builder->plan->relocation;
+  for (iree_host_size_t i = 0; i < relocation->count;) {
+    const loom_value_id_t* moved = &relocation->results[i];
+    loom_op_t* op =
+        loom_value_def_op(loom_module_value(builder->module, moved[0]));
+    uint16_t count = 1;
+    while (count < op->result_count && i + count < relocation->count &&
+           loom_value_def_op(
+               loom_module_value(builder->module, moved[count])) == op) {
+      ++count;
+    }
+    IREE_RETURN_IF_ERROR(loom_xdna_kernel_retire_assumption(&builder->rewriter,
+                                                            op, moved, count));
+    i += count;
   }
   for (const loom_xdna_kernel_packed_access_t* packed =
            builder->plan->packed_accesses;

@@ -769,10 +769,8 @@ static iree_status_t loom_aie2p_native_form_worker_transfers(
           &context->tiles[(configuration ? local_tile : worker->tile)
                               ->coordinate.column *
                           context->family->row_count];
-      if (loom_movement_endpoint_minimum_byte_alignment(external) <
-              shim->facts->dma.address_alignment ||
-          loom_movement_endpoint_minimum_byte_alignment(local) <
-              local_tile->facts->dma.address_alignment) {
+      if (external->address_alignment < shim->facts->dma.address_alignment ||
+          local->address_alignment < local_tile->facts->dma.address_alignment) {
         return loom_aie2p_native_reject(context, request->op,
                                         IREE_SV("aligned DMA endpoints"));
       }

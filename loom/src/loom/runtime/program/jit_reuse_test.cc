@@ -73,6 +73,15 @@ TEST_P(JitClassReuseTest, IdenticalFactsStillReuse) {
   Check(IREE_SV("selected_four"), IREE_SV("selected_four_again"), {2, 2}, 1);
 }
 
+TEST_P(JitClassReuseTest, LargerScratchAlignmentsShareNativeCompilation) {
+  IREE_ASSERT_OK(Compile(nullptr, 0, IREE_SV("temporary_256")));
+  IREE_ASSERT_OK(Compile(nullptr, 1, IREE_SV("temporary_1m")));
+  EXPECT_EQ(transients_[0].minimum_alignment, 256u);
+  EXPECT_EQ(transients_[1].minimum_alignment, 1048576u);
+  EXPECT_EQ(compilation_.kernels, 1u);
+  EXPECT_EQ(compilation_.reused_kernels, 1u);
+}
+
 TEST_P(JitClassReuseTest, DifferentProvidersStayDistinct) {
   Check(IREE_SV("selected_four"), IREE_SV("selected_one"), {2, 1}, 2);
 }
