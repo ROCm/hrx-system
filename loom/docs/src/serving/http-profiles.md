@@ -567,10 +567,11 @@ such output as incomplete, even if the stream closes before an error arrives.
 
 An image-capable text deployment reports both `text` and `image` input
 modalities. Message `content` may be an ordered array of `text` and `image_url`
-parts. A text part contains `type:"text"` and `text`; an image part contains
-`type:"image_url"` and an `image_url` object with `url` and optional `detail`.
-Detail is `auto` by default, or `low` or `high`, with interpretation owned by
-the model's source policy.
+parts. A text part contains `type:"text"` and `text`. An image part contains
+`type:"image_url"` and an `image_url` field holding either a data URL string
+or an object with `url` and optional `detail`. The string form uses the same
+`auto` detail as an object with no `detail`. The model's source policy
+interprets `auto`, `low`, and `high`.
 
 Image URLs must be base64 data URLs. The server does not fetch network URLs or
 read image paths from the request. Image-enabled builds always accept static
@@ -593,7 +594,9 @@ decoding and projection; it does not require a separate image-feature cache.
 
 Models with temporal source policy accept the [vLLM pre-extracted JPEG
 sequence convention](https://docs.vllm.ai/en/latest/features/multimodal_inputs/#video-inputs)
-through `video_url`. A request can interleave video, images, and text:
+through `video_url`. The field accepts a data URL string or an object with
+that string in `url`. Both forms use the same request-wide timing options.
+The following request interleaves a two-frame clip with text.
 
 ```json
 {

@@ -591,16 +591,20 @@ TEST_F(MediaServiceTest, CancelledMiddlePeerPreservesPreparedCohortOrdinals) {
 }
 
 TEST_F(MediaServiceTest, CrossRequestImagesConditionTextAndRetainedFollowup) {
-  std::string first =
-      ImageMessage("a", "image/x-portable-arbitrarymap", kPam, "low", "b");
-  first.insert(first.size() - 2,
-               std::string(",{\"type\":\"image_url\",\"image_url\":{\"url\":"
-                           "\"data:image/x-portable-arbitrarymap;base64,") +
-                   kAlphaPam + "\"}}");
+  const auto first = [](const std::string& image_url) {
+    auto message =
+        ImageMessage("a", "image/x-portable-arbitrarymap", kPam, "low", "b");
+    message.insert(message.size() - 2,
+                   R"(,{"type":"image_url","image_url":)" + image_url + "}");
+    return message;
+  };
+  const std::string url =
+      std::string(R"("data:image/x-portable-arbitrarymap;base64,)") +
+      kAlphaPam + '"';
   const std::string second =
       ImageMessage("x", "image/x-portable-arbitrarymap", kPam, "low", "a");
   const std::array<std::string, 3> bodies = {
-      Request(first, 4),
+      Request(first(R"({"url":)" + url + "}"), 4),
       Request(second, 4),
       Request(Message("user", "abxa"), 4),
   };
@@ -644,9 +648,10 @@ TEST_F(MediaServiceTest, CrossRequestImagesConditionTextAndRetainedFollowup) {
   EXPECT_EQ(Content(Read(clients[1])), Complete(second_oracle, 4));
   EXPECT_EQ(Content(Read(clients[2])), Oracle::Complete("abxa", 4));
   const auto report = *loom_service_finite_component_report(image_);
+  // Replay the second image as a bare URL. No new projection is needed.
   const int followup =
-      Send(Request(first + "," + Message("assistant", first_response) + "," +
-                       Message("user", "x"),
+      Send(Request(first(url) + "," + Message("assistant", first_response) +
+                       "," + Message("user", "x"),
                    4),
            "X-Loom-Session: images\r\n");
   loom_serve_http_claim_t* connection = nullptr;

@@ -265,6 +265,17 @@ TEST_F(SourceChatPolicyTest, RejectedHistoryLocatesOnlyTheFailingVisitor) {
       {R"({"role":"user","content":[{"type":"text","text":"a"},{"type":"text","text":false}]})",
        LOOM_SERVE_TEXT_REQUEST_STAGE_CONTENT_PART,
        "messages[1].content[1]: chat field 'text' expects JSON type string"},
+      {R"({"role":"user","content":[{"type":"image_url","image_url":[]}]})",
+       LOOM_SERVE_TEXT_REQUEST_STAGE_CONTENT_PART,
+       "messages[1].content[0]: chat field 'image_url' expects JSON type "
+       "string|object"},
+      {R"({"role":"user","content":[{"type":"video_url","video_url":{}}]})",
+       LOOM_SERVE_TEXT_REQUEST_STAGE_CONTENT_PART,
+       "messages[1].content[0]: missing chat field 'url'"},
+      {R"({"role":"user","content":[{"type":"image_url","image_url":"a","video_url":"b"}]})",
+       LOOM_SERVE_TEXT_REQUEST_STAGE_CONTENT_PART,
+       "messages[1].content[0]: image content parts cannot contain text or "
+       "video_url"},
       {R"({"role":"assistant","tool_calls":[3]})",
        LOOM_SERVE_TEXT_REQUEST_STAGE_TOOL_CALL,
        "messages[1].tool_calls[0]: expected a tool call object"},
@@ -812,13 +823,18 @@ TEST_F(SourceChatPolicyTest, MediaRequestExtensionsPreserveImageInput) {
   const auto* policy = loom_serve_test_text_policy_chat(policy_owner_);
   constexpr char tools[] =
       R"([{"type":"function","function":{"name":"find","parameters":{"type":"object"}}}])";
+  const auto request = [&](const std::string& image_url) {
+    return R"({"model":"fixture-text","tools":)" + std::string(tools) +
+           R"(,"messages":[{"role":"user","content":[)"
+           R"({"type":"image_url","cache_control":{"type":"ephemeral"},"image_url":)" +
+           image_url +
+           R"(}]}],"media_io_kwargs":{"image":{"extension":1},"video":{"fps":null,"frames_indices":null,"total_num_frames":null,"duration":null,"num_frames":null,"do_sample_frames":null,"extension":1}}})";
+  };
+  const std::string url =
+      std::string(R"("data:image/x-portable-arbitrarymap;base64,)") + kPam +
+      '"';
   const std::string body =
-      R"({"model":"fixture-text","tools":)" + std::string(tools) +
-      R"(,"messages":[{"role":"user","content":[)"
-      R"({"type":"image_url","cache_control":{"type":"ephemeral"},"image_url":{)"
-      R"("detail":null,"extension":true,"url":"data:image/x-portable-arbitrarymap;base64,)" +
-      std::string(kPam) +
-      R"("}}]}],"media_io_kwargs":{"image":{"extension":1},"video":{"fps":null,"frames_indices":null,"total_num_frames":null,"duration":null,"num_frames":null,"do_sample_frames":null,"extension":1}}})";
+      request(R"({"detail":null,"extension":true,"url":)" + url + "}");
   loom_serve_text_chat_t chat = {};
   IREE_ASSERT_OK(
       loom_serve_text_chat_initialize(policy, policy->name, Body(body).get(), 1,
@@ -830,18 +846,25 @@ TEST_F(SourceChatPolicyTest, MediaRequestExtensionsPreserveImageInput) {
   EXPECT_EQ(chat.images.values[0].input.info.image.height, 2u);
   EXPECT_NE(chat.images.values[0].input.compressed_data, nullptr);
   EXPECT_TRUE(iree_string_view_equal(chat.tool_schemas, IREE_SV(tools)));
+  ASSERT_EQ(chat.projections.count, 1u);
   const auto digest = chat.projections.values[0].identity.digest;
   loom_serve_text_chat_deinitialize(&chat);
-  IREE_ASSERT_OK(
-      loom_serve_text_chat_initialize(policy, policy->name, Body(body).get(), 1,
-                                      LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT,
-                                      4, host_allocator_, &chat, &failure_));
-  ASSERT_EQ(chat.images.count, 1u);
-  EXPECT_EQ(chat.images.values[0].input.compressed_data, nullptr);
-  EXPECT_EQ(chat.tool_schemas.data, nullptr);
-  EXPECT_TRUE(loom_service_media_digest_equal(
-      &digest, &chat.projections.values[0].identity.digest));
-  loom_serve_text_chat_deinitialize(&chat);
+  for (const auto& counted : {body, request(url)}) {
+    SCOPED_TRACE(counted);
+    IREE_ASSERT_OK(loom_serve_text_chat_initialize(
+        policy, policy->name, Body(counted).get(), 1,
+        LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT, 4, host_allocator_, &chat,
+        &failure_));
+    ASSERT_EQ(chat.images.count, 1u);
+    ASSERT_EQ(chat.projections.count, 1u);
+    EXPECT_EQ(chat.images.values[0].detail,
+              LOOM_SERVE_TEXT_CHAT_IMAGE_DETAIL_AUTO);
+    EXPECT_EQ(chat.images.values[0].input.compressed_data, nullptr);
+    EXPECT_EQ(chat.tool_schemas.data, nullptr);
+    EXPECT_TRUE(loom_service_media_digest_equal(
+        &digest, &chat.projections.values[0].identity.digest));
+    loom_serve_text_chat_deinitialize(&chat);
+  }
 }
 
 TEST_F(SourceChatPolicyTest, TimestampedFramesReachSourceAsOneOrderedPart) {
@@ -852,9 +875,9 @@ TEST_F(SourceChatPolicyTest, TimestampedFramesReachSourceAsOneOrderedPart) {
   const std::string image =
       ImageMessage("", "image/x-portable-arbitrarymap", kPam, "high", "");
   const std::string video = VideoMessage(std::string(kJpeg) + "," + kJpeg);
-  const std::string body = VideoRequest(
-      image + "," + video,
-      R"({"fps":8,"frames_indices":[1,14],"total_num_frames":16,"duration":2,"num_frames":-1,"do_sample_frames":false})");
+  constexpr char options[] =
+      R"({"fps":8,"frames_indices":[1,14],"total_num_frames":16,"duration":2,"num_frames":-1,"do_sample_frames":false})";
+  const std::string body = VideoRequest(image + "," + video, options);
   loom_serve_text_chat_t chat = {};
   IREE_ASSERT_OK(loom_serve_text_chat_initialize(
       policy, policy->name, Body(body).get(), 10, 0, 4, host_allocator_, &chat,
@@ -900,13 +923,34 @@ TEST_F(SourceChatPolicyTest, TimestampedFramesReachSourceAsOneOrderedPart) {
   IREE_ASSERT_OK(loom_serve_text_chat_media_identity_initialize(
       &chat, host_allocator_, &identity));
   loom_serve_text_chat_deinitialize(&chat);
+  // The same clip supplied as a string keeps both presentation times and the
+  // identity of the projection. The URL can contain escaped frame delimiters.
+  const std::string direct =
+      std::string(
+          R"({"role":"user","content":[{"type":"video_url","video_url":"data:video/jpeg;base64,)") +
+      kJpeg + R"(\u002c)" + kJpeg + R"("}]})";
+  const std::string replay = VideoRequest(image + "," + direct, options);
+  IREE_ASSERT_OK(loom_serve_text_chat_initialize(
+      policy, policy->name, Body(replay).get(), 11, 0, 4, host_allocator_,
+      &chat, &failure_));
+  ASSERT_EQ(chat.images.count, 3u);
+  EXPECT_DOUBLE_EQ(chat.images.values[1].timestamp, 0.125);
+  EXPECT_DOUBLE_EQ(chat.images.values[2].timestamp, 1.75);
+  IREE_ASSERT_OK(loom_serve_text_input_prepare(&chat, nullptr, 16, &input,
+                                               host_allocator_));
+  loom_serve_text_input_deinitialize(&input, host_allocator_);
+  EXPECT_TRUE(loom_serve_text_chat_media_identity_equal_chat(&identity, &chat));
+  loom_serve_text_chat_deinitialize(&chat);
   // Timestamps can change while encoded pixels, text, and model rows stay
   // equal.
   const std::string changed =
       VideoRequest(image + "," + video, R"({"fps":8,"frames_indices":[1,1]})");
   IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      policy, policy->name, Body(changed).get(), 11, 0, 4, host_allocator_,
+      policy, policy->name, Body(changed).get(), 12, 0, 4, host_allocator_,
       &chat, &failure_));
+  IREE_ASSERT_OK(loom_serve_text_input_prepare(&chat, nullptr, 16, &input,
+                                               host_allocator_));
+  loom_serve_text_input_deinitialize(&input, host_allocator_);
   EXPECT_FALSE(
       loom_serve_text_chat_media_identity_equal_chat(&identity, &chat));
   loom_serve_text_chat_media_identity_deinitialize(&identity);

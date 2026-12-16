@@ -355,15 +355,30 @@ static iree_status_t loom_serve_text_chat_inspect_image(
       iree_make_string_view((const char*)frame, sizeof(frame)));
 }
 
+// Image and video descriptors start with a required "url" field. A bare
+// string supplies just that field. Both forms borrow the original JSON string
+// so transport decoding can consume escapes without copying the payload.
+static iree_status_t loom_serve_text_chat_media_fields(
+    const loom_serve_text_chat_field_t* field, iree_host_size_t count,
+    loom_serve_text_chat_field_t* fields) {
+  if (field->type == IREE_JSON_VALUE_TYPE_STRING) {
+    fields[0].type = field->type;
+    fields[0].value = field->value;
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_chat_request_fields(field->value, count, fields));
+  return loom_serve_text_chat_required(&fields[0]);
+}
+
 static iree_status_t loom_serve_text_chat_image_part(
     loom_serve_text_chat_content_t* content, iree_host_size_t content_ordinal,
-    iree_string_view_t value) {
+    const loom_serve_text_chat_field_t* field) {
   loom_serve_text_chat_field_t fields[] = {
       {"url", LOOM_SERVE_TEXT_CHAT_STRING},
       {"detail", LOOM_SERVE_TEXT_CHAT_STRING | LOOM_SERVE_TEXT_CHAT_NULL}};
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
-      value, IREE_ARRAYSIZE(fields), fields));
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[0]));
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_chat_media_fields(field, IREE_ARRAYSIZE(fields), fields));
   loom_serve_text_chat_image_detail_t detail;
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_media_detail(&fields[1], &detail));
   const uint32_t image_begin =
@@ -412,12 +427,11 @@ static iree_string_view_t loom_serve_text_chat_video_component(
 
 static iree_status_t loom_serve_text_chat_video_part(
     loom_serve_text_chat_content_t* content, iree_host_size_t content_ordinal,
-    iree_string_view_t value) {
+    const loom_serve_text_chat_field_t* field) {
   loom_serve_text_chat_field_t fields[] = {
       {"url", LOOM_SERVE_TEXT_CHAT_STRING}};
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
-      value, IREE_ARRAYSIZE(fields), fields));
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[0]));
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_chat_media_fields(field, IREE_ARRAYSIZE(fields), fields));
   iree_string_view_t cursor = fields[0].value;
   const iree_string_view_t header =
       loom_serve_text_chat_video_component(&cursor);
@@ -504,8 +518,8 @@ static iree_status_t loom_serve_text_chat_ordered_content_part(
   loom_serve_text_chat_field_t fields[] = {
       {"type", LOOM_SERVE_TEXT_CHAT_STRING},
       {"text", LOOM_SERVE_TEXT_CHAT_STRING},
-      {"image_url", LOOM_SERVE_TEXT_CHAT_OBJECT},
-      {"video_url", LOOM_SERVE_TEXT_CHAT_OBJECT}};
+      {"image_url", LOOM_SERVE_TEXT_CHAT_STRING | LOOM_SERVE_TEXT_CHAT_OBJECT},
+      {"video_url", LOOM_SERVE_TEXT_CHAT_STRING | LOOM_SERVE_TEXT_CHAT_OBJECT}};
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
       value, IREE_ARRAYSIZE(fields), fields));
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[0]));
@@ -538,7 +552,7 @@ static iree_status_t loom_serve_text_chat_ordered_content_part(
           IREE_STATUS_INVALID_ARGUMENT,
           "image content parts cannot contain text or video_url");
     }
-    return loom_serve_text_chat_image_part(content, index, fields[2].value);
+    return loom_serve_text_chat_image_part(content, index, &fields[2]);
   }
   if (iree_string_view_equal(fields[0].value, IREE_SV("video_url"))) {
     IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[3]));
@@ -547,7 +561,7 @@ static iree_status_t loom_serve_text_chat_ordered_content_part(
           IREE_STATUS_INVALID_ARGUMENT,
           "video content parts cannot contain text or image_url");
     }
-    return loom_serve_text_chat_video_part(content, index, fields[3].value);
+    return loom_serve_text_chat_video_part(content, index, &fields[3]);
   }
   return iree_make_status(
       IREE_STATUS_INVALID_ARGUMENT,

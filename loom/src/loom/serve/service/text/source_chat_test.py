@@ -183,24 +183,21 @@ class RequestTest(unittest.TestCase):
         self.assertIn("at most 4096 entries", result.stderr)
         self.assertEqual(result.stdout, "")
 
-    def test_rejects_remote_image_urls(self):
-        malformed = self.request(
-            [
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": "https://example.com/a.png"},
-                        }
-                    ],
-                }
-            ]
-        )
-        result = self.execute(malformed)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("base64 PNG, JPEG, GIF, WebP, or PAM data URL", result.stderr)
-        self.assertEqual(result.stdout, "")
+    def test_media_forms_share_transport_validation(self):
+        for kind, diagnostic in (
+            ("image_url", "base64 PNG, JPEG, GIF, WebP, or PAM data URL"),
+            ("video_url", "data:video/jpeg;base64"),
+        ):
+            remote = "https://example.com/media"
+            for field in (remote, {"url": remote}):
+                with self.subTest(kind=kind, field=field):
+                    part = {"type": kind, kind: field}
+                    request = self.request([{"role": "user", "content": [part]}])
+                    result = self.execute(request)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("messages[0].content[0]:", result.stderr)
+                    self.assertIn(diagnostic, result.stderr)
+                    self.assertEqual(result.stdout, "")
 
     def test_tool_choice_preserves_declared_catalog_and_prompt(self):
         tool = {
