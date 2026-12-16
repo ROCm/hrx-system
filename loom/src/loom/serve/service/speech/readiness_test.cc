@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "iree/base/status_cc.h"
 #include "iree/base/threading/notification.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -246,6 +247,8 @@ class SpeechReadinessTest : public ::testing::Test {
         .pending_capacity = 1,
         .heartbeat_interval = 0,
         .history_mode = history_mode,
+        .diagnostic_sink =
+            loom_service::testing::CollectDiagnostics(&diagnostics_),
     };
     IREE_ASSERT_OK(loom_serve_speech_service_allocate(
         host_, generator, &service_options, history_,
@@ -601,6 +604,8 @@ class SpeechReadinessTest : public ::testing::Test {
   iree_allocator_t allocator_ = iree_allocator_system();
   // Optional registration history, retained through service retirement.
   loom_runtime_telemetry_stream_t* history_ = nullptr;
+  // Inspected by the serving owner or after joining the router.
+  std::vector<loom_service::testing::RequestDiagnostic> diagnostics_;
   // Only the speech service uses this allocator. The listener owns framing.
   loom_serve::testing::FailingAllocator service_allocator_;
   // Listener/carrier allocator with one explicitly armed delivery failure.
@@ -806,6 +811,13 @@ TEST_F(SpeechReadinessTest,
   EXPECT_FALSE(fail_next_transport_allocation_.load());
   EXPECT_EQ(actual_.telemetry.counters->failed, 1u);
   EXPECT_EQ(actual_.telemetry.counters->completed, 1u);
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_TRUE(diagnostics_[0].delivery_is_primary());
+  EXPECT_EQ(diagnostics_[0].work, LOOM_SERVICE_WORK_CANCELLED);
+  EXPECT_EQ(diagnostics_[0].work_status, "OK");
+  EXPECT_NE(diagnostics_[0].delivery_status.find(
+                "speech delivery allocation witness"),
+            std::string::npos);
   std::string response;
   IREE_ASSERT_OK(http_.Read(clients[0].release(), true, &response));
   CheckPcm(response, 3, 1, false);
@@ -823,6 +835,34 @@ TEST_F(SpeechReadinessTest,
   }));
   EXPECT_EQ(owner_failed_.load(std::memory_order_acquire), 1u);
   EXPECT_EQ(owner_completed_.load(std::memory_order_acquire), 2u);
+}
+
+TEST_F(SpeechReadinessTest, FailedReleaseAndBlockSendRemainIndependent) {
+  generated_prefix_capacity_ = 0;
+  ASSERT_NO_FATAL_FAILURE(Initialize(3, 2, 0, 1, 1, false));
+  loom_serve::testing::HttpClient client;
+  IREE_ASSERT_OK(Send(&client, 2));
+  loom_serve_http_claim_t* claim = nullptr;
+  const loom_serve_http_request_t* request = nullptr;
+  IREE_ASSERT_OK(http_.TakeRequest(client.get(), &claim, &request));
+  actual_.http.accept(actual_.http.self, claim, 0);
+  ASSERT_NO_FATAL_FAILURE(
+      AdvanceUntil([&] { return held_.load(std::memory_order_acquire); }));
+  fail_next_transport_allocation_.store(true);
+  fail_release_ = true;
+  ReleaseDependency();
+  const iree::Status status = DriveUntil([&] {
+    return !actual_.runtime.vtable->is_pending(actual_.runtime.self);
+  });
+  ASSERT_EQ(status.code(), iree::StatusCode::kAborted);
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_FALSE(diagnostics_[0].delivery_is_primary());
+  EXPECT_EQ(diagnostics_[0].work, LOOM_SERVICE_WORK_FAILED);
+  EXPECT_EQ(diagnostics_[0].work_status, status.ToString());
+  EXPECT_EQ(diagnostics_[0].delivery, LOOM_SERVICE_DELIVERY_FAILED);
+  EXPECT_NE(diagnostics_[0].delivery_status.find(
+                "speech delivery allocation witness"),
+            std::string::npos);
 }
 
 TEST_F(SpeechReadinessTest,
@@ -853,6 +893,14 @@ TEST_F(SpeechReadinessTest,
   }));
   EXPECT_EQ(owner_failed_.load(std::memory_order_acquire), 1u);
   EXPECT_EQ(owner_completed_.load(std::memory_order_acquire), 1u);
+  loom_serve_http_server_request_stop(server_);
+  IREE_ASSERT_OK(http_.Join());
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_EQ(diagnostics_[0].work, LOOM_SERVICE_WORK_COMPLETED);
+  EXPECT_TRUE(diagnostics_[0].delivery_is_primary());
+  EXPECT_NE(diagnostics_[0].delivery_status.find(
+                "speech delivery allocation witness"),
+            std::string::npos);
 }
 
 class SpeechHistoryTest : public SpeechReadinessTest,
@@ -879,6 +927,11 @@ TEST_F(SpeechReadinessTest, FailedStopReplyRetainsTheReason) {
       actual_.telemetry.stream, 1, LOOM_SERVICE_TELEMETRY_FAILED,
       IREE_STATUS_RESOURCE_EXHAUSTED, {IREE_STATUS_RESOURCE_EXHAUSTED},
       "speech service is stopping");
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_EQ(diagnostics_[0].work, LOOM_SERVICE_WORK_DECLINED);
+  EXPECT_EQ(diagnostics_[0].work_status, "OK");
+  EXPECT_EQ(diagnostics_[0].summary, "speech service is stopping");
+  EXPECT_TRUE(diagnostics_[0].delivery_is_primary());
 }
 
 TEST_P(SpeechHistoryTest, FailedRefusalAndAdmissionPreserveTheNextRequest) {
@@ -928,6 +981,11 @@ TEST_P(SpeechHistoryTest, FailedRefusalAndAdmissionPreserveTheNextRequest) {
   EXPECT_EQ(actual_.telemetry.counters->cancelled, 0u);
   loom_service::testing::CheckHistory(GetParam(), history_,
                                       actual_.telemetry.stream);
+  ASSERT_EQ(diagnostics_.size(), 3u);
+  EXPECT_EQ(diagnostics_[0].work, LOOM_SERVICE_WORK_DECLINED);
+  EXPECT_TRUE(diagnostics_[0].delivery_is_primary());
+  EXPECT_EQ(diagnostics_[1].delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
+  EXPECT_EQ(diagnostics_[2].work, LOOM_SERVICE_WORK_FAILED);
   EXPECT_EQ(ObservationCount(actual_.telemetry.latency->first_output), 1u);
   EXPECT_EQ(
       ObservationCount(
@@ -997,6 +1055,7 @@ TEST_F(SpeechReadinessTest, NativePressureMovesOnlyAcceptedInput) {
   EXPECT_EQ(iree_string_builder_size(&requests[1].input), 0u);
   EXPECT_EQ(std::string(iree_string_builder_buffer(&requests[2].input)), "a");
   EXPECT_EQ(requests[2].seed, 17u);
+  EXPECT_TRUE(diagnostics_.empty());
   streams[1].reset();
   bool progress = false;
   IREE_ASSERT_OK(
@@ -1128,21 +1187,16 @@ TEST_P(SpeechHistoryTest, NativeResultRetainsCollectionAndReleaseFailures) {
   service_ = nullptr;
 
   ASSERT_TRUE(loom_serve_speech_stream_is_complete(stream.get()));
-  auto status = loom_serve_speech_stream_status(stream.get());
-  EXPECT_EQ(iree_status_code(status), IREE_STATUS_DATA_LOSS);
+  const iree::Status status = loom_serve_speech_stream_status(stream.get());
+  EXPECT_EQ(status.code(), iree::StatusCode::kDataLoss);
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_EQ(diagnostics_[0].work_status, status.ToString());
+  EXPECT_EQ(diagnostics_[0].delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
 #if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
-  char* text = nullptr;
-  iree_host_size_t length = 0;
-  EXPECT_TRUE(iree_status_to_string(status, &allocator_, &text, &length));
-  if (text) {
-    const std::string report(text, length);
-    EXPECT_NE(report.find("speech source completion failed"),
-              std::string::npos);
-    EXPECT_NE(report.find("speech release failed"), std::string::npos);
-    iree_allocator_free(allocator_, text);
-  }
+  EXPECT_NE(status.ToString().find("speech source completion failed"),
+            std::string::npos);
+  EXPECT_NE(status.ToString().find("speech release failed"), std::string::npos);
 #endif
-  iree_status_free(status);
 }
 
 INSTANTIATE_TEST_SUITE_P(Recording, SpeechHistoryTest,

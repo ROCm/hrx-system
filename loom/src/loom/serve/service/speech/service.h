@@ -12,6 +12,7 @@
 #include "loom/serve/service/speech/generator.h"
 #include "loom/serve/service/speech/stream.h"
 #include "loom/serve/service/speech/voice.h"
+#include "loom/service/diagnostic.h"
 #include "loom/service/telemetry/lifecycle.h"
 
 #ifdef __cplusplus
@@ -27,6 +28,8 @@ typedef struct loom_serve_speech_service_options_t {
   iree_duration_t heartbeat_interval;
   // History storage is optional and independent of execution and counters.
   loom_service_history_mode_t history_mode;
+  // Optional trusted host observation of settled request failures.
+  loom_service_request_diagnostic_sink_t diagnostic_sink;
 } loom_serve_speech_service_options_t;
 
 typedef struct loom_serve_speech_service_t loom_serve_speech_service_t;

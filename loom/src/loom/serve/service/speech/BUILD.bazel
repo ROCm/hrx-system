@@ -322,6 +322,7 @@ loom_cc_library(
         "//loom/src/loom/serve/service:endpoint",
         "//loom/src/loom/serve/transport/http:request",
         "//loom/src/loom/serve/transport/http:server",
+        "//loom/src/loom/service:diagnostic",
         "//loom/src/loom/service:kind",
         "//loom/src/loom/service:outcome",
         "//loom/src/loom/service/telemetry:heartbeat",

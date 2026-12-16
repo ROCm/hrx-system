@@ -32,6 +32,7 @@
 #include "loom/serve/transport/http/listener.h"
 #include "loom/serve/transport/http/server.h"
 #include "loom/service/telemetry/record.h"
+#include "loom/service/telemetry/testing.h"
 #include "loom/util/json.h"
 #include "loom/util/stream.h"
 
@@ -60,6 +61,8 @@ class RegistrySpeechTest : public ::testing::Test {
                                                          &application_));
     registration_options_.device_group =
         loom_runtime_test_application_device_group(application_);
+    registration_options_.diagnostic_sink =
+        loom_service::testing::CollectDiagnostics(&diagnostics_);
     const auto transport = loom_serve_http_server_options_default();
     IREE_ASSERT_OK(loom_serve_http_server_allocate(
         loom_runtime_host_proactor_pool(
@@ -223,7 +226,7 @@ class RegistrySpeechTest : public ::testing::Test {
     EXPECT_FALSE(output->empty());
   }
 
-  void StartHttp() {
+  void StartHttp(const char* response_format = "pcm") {
     iree_string_builder_t json;
     iree_string_builder_initialize(allocator_, &json);
     loom_output_stream_t output;
@@ -237,8 +240,8 @@ class RegistrySpeechTest : public ::testing::Test {
     IREE_ASSERT_OK(iree_string_builder_append_cstring(&json, ",\"voice\":"));
     IREE_ASSERT_OK(loom_json_write_escaped_string(
         &output, iree_make_cstring_view(FLAG_voice)));
-    IREE_ASSERT_OK(iree_string_builder_append_cstring(
-        &json, ",\"seed\":73,\"response_format\":\"pcm\"}"));
+    IREE_ASSERT_OK(iree_string_builder_append_format(
+        &json, ",\"seed\":73,\"response_format\":\"%s\"}", response_format));
     const std::string body(iree_string_builder_buffer(&json),
                            iree_string_builder_size(&json));
     iree_string_builder_deinitialize(&json);
@@ -263,6 +266,8 @@ class RegistrySpeechTest : public ::testing::Test {
   iree_allocator_t allocator_ = iree_allocator_system();
   // Factory capabilities borrowed until registry destruction.
   loom_serve_model_registration_options_t registration_options_ = {};
+  // Private reports from all incarnations of the managed model.
+  std::vector<loom_service::testing::RequestDiagnostic> diagnostics_;
   // One managed model slot, prepared and retired through the real adapter.
   loom_serve_registry_t* registry_ = nullptr;
   // Stable slot index, independent of the incarnation stored in that slot.
@@ -344,6 +349,22 @@ TEST_F(RegistrySpeechTest, SharedOutputAndFinalHandleSurviveNameReuse) {
   std::string replacement_pcm;
   ASSERT_NO_FATAL_FAILURE(ReadPcm(replacement.get(), &replacement_pcm));
   EXPECT_EQ(replacement_pcm, pcm);
+  EXPECT_TRUE(diagnostics_.empty());
+  ASSERT_NO_FATAL_FAILURE(StartHttp("invalid"));
+  reader_.join();
+  IREE_ASSERT_OK(iree_status_clone(read_status_));
+  EXPECT_EQ(response_.find("HTTP/1.1 400"), 0u);
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  const auto& diagnostic = diagnostics_.front();
+  EXPECT_EQ(diagnostic.model, name_);
+  EXPECT_EQ(diagnostic.stream_ordinal, loom_runtime_telemetry_stream_identity(
+                                           Model()->service.telemetry.stream)
+                                           .ordinal);
+  EXPECT_EQ(diagnostic.request, Model()->service.telemetry.counters->requests);
+  EXPECT_EQ(diagnostic.work, LOOM_SERVICE_WORK_DECLINED);
+  EXPECT_EQ(diagnostic.delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
+  EXPECT_NE(diagnostic.work_status.find("select response_format='pcm'"),
+            std::string::npos);
   EXPECT_EQ(loom_serve_speech_stream_peek(stream.get()), final);
   EXPECT_EQ(
       std::vector<uint8_t>(final->samples.data,

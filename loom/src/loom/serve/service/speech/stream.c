@@ -113,7 +113,7 @@ static iree_status_t loom_serve_speech_stream_end(
   if (work == LOOM_SERVICE_WORK_COMPLETED) {
     stream->statistics = *statistics;
     stream->has_statistics = true;
-  } else {
+  } else if (stream->caller_open) {
     stream->published = false;
     stream->status = iree_status_is_ok(status)
                          ? iree_status_from_code(IREE_STATUS_CANCELLED)

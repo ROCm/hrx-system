@@ -390,7 +390,8 @@ static iree_status_t loom_serve_speech_registration_prepare(
       const loom_serve_speech_service_options_t service_options = {
           .name = configuration->name,
           .pending_capacity = configuration->pending_requests,
-          .heartbeat_interval = registration->options->heartbeat_interval};
+          .heartbeat_interval = registration->options->heartbeat_interval,
+          .diagnostic_sink = registration->options->diagnostic_sink};
       status = loom_serve_speech_service_allocate(
           loom_runtime_device_host(registration->device),
           loom_serve_speech_model_generator(registration->model),

@@ -171,7 +171,7 @@ static iree_status_t loom_serve_speech_voice_upload_end(
       (loom_serve_speech_voice_upload_t*)base;
   *out_delivered = upload->caller_open;
   upload->service_open = false;
-  if (work != LOOM_SERVICE_WORK_COMPLETED) {
+  if (upload->caller_open && work != LOOM_SERVICE_WORK_COMPLETED) {
     upload->status = iree_status_is_ok(status)
                          ? iree_status_from_code(IREE_STATUS_CANCELLED)
                          : iree_status_clone(status);
