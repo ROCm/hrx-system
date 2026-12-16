@@ -134,13 +134,15 @@ TEST_P(ResidencyPressureTest, SharedInputRetiresBeforeItsRowPin) {
   // The row and its input require both pages. A larger packet cannot fit;
   // denial must neither drop the current allowance nor strand the row.
   loom_runtime_residency_admission_t admission;
+  loom_runtime_memory_headroom_t workspace;
   auto input = iree_hal_make_pool_reservation_request(1, 16);
-  IREE_ASSERT_OK(
-      loom_runtime_residency_try_acquire_input(row, &input, &admission));
+  IREE_ASSERT_OK(loom_runtime_residency_try_acquire_epoch(
+      row, &input, nullptr, &admission, &workspace));
   ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
+  EXPECT_EQ(workspace.minimum_bytes, 2 * kSlabBytes);
   input.allocation_size = kSlabBytes + 1;
-  IREE_ASSERT_OK(
-      loom_runtime_residency_try_acquire_input(row, &input, &admission));
+  IREE_ASSERT_OK(loom_runtime_residency_try_acquire_epoch(
+      row, &input, nullptr, &admission, &workspace));
   EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
   IREE_ASSERT_OK(loom_runtime_residency_try_acquire(row, &admission));
   ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);

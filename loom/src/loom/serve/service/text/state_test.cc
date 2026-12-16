@@ -297,7 +297,7 @@ TEST_P(TextStateTest, OptionalRootsRetainOriginsMapsAndCheckpointCarry) {
   const int32_t tokens[] = {0, 1, 2, 1, 0};
   const loom_serve_text_span_t span = {0, 5, tokens};
   const uint32_t extent = 5;
-  IREE_ASSERT_OK(loom_serve_text_state_grow(&state, 1, &span, &extent));
+  IREE_ASSERT_OK(loom_serve_text_state_grow(&state, 1, &span, &extent, {}));
   IREE_ASSERT_OK(loom_runtime_execution_drain(execution));
   ASSERT_NO_FATAL_FAILURE(CheckMaps());
   auto* row = state.rows[0];

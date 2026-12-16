@@ -129,21 +129,10 @@ TEST_F(SourceEncodingExecutionTest, ReservedRowAdmitsOnlyItsChosenDestination) {
   loom_runtime_residency_admission_t admission;
   auto* pool = loom_runtime_pool_memory(storage_owner_);
   loom_runtime_storage_statistics_t statistics = {};
-  auto release = [](loom_runtime_virtual_buffer_t* buffer) {
-    IREE_EXPECT_OK(loom_runtime_virtual_buffer_free(buffer));
-  };
-  std::unique_ptr<loom_runtime_virtual_buffer_t, decltype(release)> peer(
-      nullptr, release);
+  VirtualBufferOwner peer(nullptr, FreeVirtualBuffer);
   if (pool) {
     ASSERT_NO_FATAL_FAILURE(ResetWorkspaceBacking());
-    const uint64_t remaining = loom_runtime_memory_pool_limit(pool) -
-                               loom_runtime_memory_pool_live_bytes(pool);
-    loom_runtime_virtual_buffer_t* buffer = nullptr;
-    IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(
-        pool, loom_runtime_pool_state_geometry(storage_owner_), remaining, 16,
-        &statistics, &buffer));
-    peer.reset(buffer);
-    IREE_ASSERT_OK(loom_runtime_virtual_buffer_commit(buffer, 0, remaining));
+    ASSERT_NO_FATAL_FAILURE(FillPoolLeaving(0, &statistics, &peer));
     IREE_ASSERT_OK(loom_serve_text_model_try_submit_epoch(
         model_, 1, &span, nullptr, nullptr, &admission, &captures_[0], &ready));
     ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);

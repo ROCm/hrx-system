@@ -135,6 +135,32 @@ void SourceTextServiceTest::ResetWorkspaceBacking() {
   EXPECT_EQ(loom_runtime_workspace_memory_usage(workspace).committed_bytes, 0u);
 }
 
+void SourceTextServiceTest::FreeVirtualBuffer(
+    loom_runtime_virtual_buffer_t* buffer) {
+  IREE_EXPECT_OK(loom_runtime_virtual_buffer_free(buffer));
+}
+
+void SourceTextServiceTest::FillPoolLeaving(
+    uint64_t headroom, loom_runtime_storage_statistics_t* filler_statistics,
+    VirtualBufferOwner* out_filler, uint64_t* out_filler_bytes) {
+  auto* memory_pool = loom_runtime_pool_memory(storage_owner_);
+  const uint64_t limit = loom_runtime_memory_pool_limit(memory_pool);
+  const uint64_t live = loom_runtime_memory_pool_live_bytes(memory_pool);
+  ASSERT_GT(limit, live + headroom);
+  const uint64_t filler_bytes = limit - live - headroom;
+  loom_runtime_virtual_buffer_t* filler = nullptr;
+  IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(
+      memory_pool, loom_runtime_pool_state_geometry(storage_owner_),
+      filler_bytes, 256, filler_statistics, &filler));
+  out_filler->reset(filler);
+  IREE_ASSERT_OK(loom_runtime_virtual_buffer_commit(filler, 0, filler_bytes));
+  const auto full = loom_runtime_memory_pool_statistics(memory_pool);
+  EXPECT_EQ(full.committed_bytes + headroom - full.cached_bytes, limit);
+  if (out_filler_bytes) {
+    *out_filler_bytes = filler_bytes;
+  }
+}
+
 void SourceTextServiceTest::SetUp() {
   SetUpWithListener(loom_serve_http_listener_options_default(),
                     host_allocator_);

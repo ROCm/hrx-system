@@ -324,12 +324,13 @@ iree_status_t loom_serve_text_state_deinitialize(
     loom_serve_text_state_t* state);
 
 // A validated cohort already fits the logical free-ID capacity. Growth
-// publishes new map entries and orders them before subsequent model work.
+// preserves the admitted workspace, publishes new map entries and orders
+// them before subsequent model work.
 // Physical/platform failure is terminal; accepted work still owns its views.
-iree_status_t loom_serve_text_state_grow(loom_serve_text_state_t* state,
-                                         iree_host_size_t span_count,
-                                         const loom_serve_text_span_t* spans,
-                                         const uint32_t* extents);
+iree_status_t loom_serve_text_state_grow(
+    loom_serve_text_state_t* state, iree_host_size_t span_count,
+    const loom_serve_text_span_t* spans, const uint32_t* extents,
+    loom_runtime_memory_headroom_t workspace);
 
 // Releases fork readers, COW sources and the rejected speculative suffix only
 // after the cohort has retired and the consumed frontier is published.
@@ -340,7 +341,7 @@ uint32_t loom_serve_text_state_row_growth(
 // Activates an empty row's recurrent slot and initializes private state on the
 // existing work timeline. An already resident row performs no work.
 iree_status_t loom_serve_text_state_row_activate(
-    loom_serve_text_state_row_t* row);
+    loom_serve_text_state_row_t* row, loom_runtime_memory_headroom_t workspace);
 // Releases the row's logical ownership at its successfully retired boundary.
 void loom_serve_text_state_row_reset(loom_serve_text_state_row_t* row);
 iree_status_t loom_serve_text_state_row_suspend(

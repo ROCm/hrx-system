@@ -1559,18 +1559,12 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
   }
   const iree_hal_pool_reservation_request_t input =
       loom_serve_text_media_packet(media.device_length);
+  loom_runtime_memory_headroom_t workspace;
   if (iree_status_is_ok(status)) {
-    if (media.plan) {
-      status = loom_runtime_residency_try_acquire_input(model->residency,
-                                                        &input, out_admission);
-    } else if (out_capture) {
-      status = loom_runtime_residency_try_acquire_capture(
-          model->residency, loom_serve_text_capture_request(capture),
-          out_admission);
-    } else {
-      status =
-          loom_runtime_residency_try_acquire(model->residency, out_admission);
-    }
+    status = loom_runtime_residency_try_acquire_epoch(
+        model->residency, media.plan ? &input : NULL,
+        out_capture ? loom_serve_text_capture_request(capture) : NULL,
+        out_admission, &workspace);
   }
   if (!iree_status_is_ok(status) ||
       *out_admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
@@ -1582,8 +1576,8 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
   model->invocation.span_count = span_count;
   model->invocation.flags = (output_limits ? TEXT_EPOCH_FLAG_VERIFY : 0) |
                             (continuation ? TEXT_EPOCH_FLAG_CONTINUATION : 0);
-  status =
-      loom_serve_text_state_grow(&model->state, span_count, spans, extents);
+  status = loom_serve_text_state_grow(&model->state, span_count, spans, extents,
+                                      workspace);
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_publish_state_bindings(model);
   }
@@ -1996,15 +1990,17 @@ iree_status_t loom_serve_text_row_try_submit_prefill(
     }
     return status;
   }
-  IREE_RETURN_IF_ERROR(
-      loom_runtime_residency_try_acquire(model->residency, out_admission));
+  loom_runtime_memory_headroom_t workspace;
+  IREE_RETURN_IF_ERROR(loom_runtime_residency_try_acquire_epoch(
+      model->residency, NULL, NULL, out_admission, &workspace));
   if (*out_admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
     return iree_ok_status();
   }
   row->step.kind = TEXT_STEP_PREFILL;
   row->step.token_count = count;
   row->step.start_time = start_time;
-  IREE_RETURN_IF_ERROR(loom_serve_text_state_row_activate(row->state));
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_state_row_activate(row->state, workspace));
   uint8_t* input = model->control.host.bytes[TEXT_HOST_INPUT].data;
   const iree_host_size_t input_length =
       iree_hal_buffer_byte_length(row->state->buffers[TEXT_TOKENS]);

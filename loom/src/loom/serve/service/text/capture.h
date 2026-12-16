@@ -32,7 +32,7 @@ iree_status_t loom_serve_text_capture_create(
     loom_serve_text_capture_t** out_capture);
 
 // Borrows the device reservation derived from the complete checked plan.
-// Pass it to try_acquire_capture before mutating rows or submitting work.
+// Pass it to try_acquire_epoch before mutating rows or submitting work.
 const iree_hal_pool_reservation_request_t* loom_serve_text_capture_request(
     const loom_serve_text_capture_t* capture);
 

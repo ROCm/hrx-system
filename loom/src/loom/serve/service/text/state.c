@@ -217,16 +217,24 @@ static iree_status_t loom_serve_text_row_initialize(
 // the native transaction's retained edits.
 static iree_status_t loom_serve_text_try_commit(
     loom_serve_text_state_t* state, iree_host_size_t range_count,
-    const loom_runtime_memory_range_t* ranges, bool* out_admitted) {
+    const loom_runtime_memory_range_t* ranges,
+    loom_runtime_memory_headroom_t workspace, bool* out_admitted) {
   *out_admitted = false;
   loom_runtime_memory_admission_t admission;
+  loom_runtime_memory_commit_t commit;
+  IREE_RETURN_IF_ERROR(loom_runtime_memory_pool_prepare_commit(
+      state->memory.pool, range_count, ranges, &admission, &commit));
+  if (admission != LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE) {
+    return iree_ok_status();
+  }
   loom_runtime_memory_operation_t* operation = NULL;
-  IREE_RETURN_IF_ERROR(loom_runtime_memory_pool_commit_async(
-      state->memory.pool, range_count, ranges, NULL, 0, &admission,
-      &operation));
+  iree_status_t status = loom_runtime_memory_pool_commit_prepared_async(
+      state->memory.pool, &commit, (loom_runtime_memory_demand_t){0}, workspace,
+      NULL, 0, &admission, &operation);
   *out_admitted = admission == LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
   loom_runtime_memory_operation_await(operation);
-  iree_status_t status = loom_runtime_memory_operation_query_status(operation);
+  status = iree_status_join(
+      status, loom_runtime_memory_operation_query_status(operation));
   if (iree_status_is_ok(status)) {
     loom_serve_text_state_backing_update(state, operation);
   }
@@ -239,7 +247,8 @@ static iree_status_t loom_serve_text_try_commit(
 // roots, so fixed ranges are intentionally omitted from the pool transaction.
 static iree_status_t loom_serve_text_try_commit_plan(
     loom_serve_text_state_t* state, iree_host_size_t range_count,
-    const loom_runtime_snapshot_range_t* ranges, bool* out_admitted) {
+    const loom_runtime_snapshot_range_t* ranges,
+    loom_runtime_memory_headroom_t workspace, bool* out_admitted) {
   *out_admitted = false;
   loom_runtime_memory_range_t* commitments = NULL;
   iree_status_t status = iree_ok_status();
@@ -261,7 +270,7 @@ static iree_status_t loom_serve_text_try_commit_plan(
     }
     if (commitment_count) {
       status = loom_serve_text_try_commit(state, commitment_count, commitments,
-                                          out_admitted);
+                                          workspace, out_admitted);
     } else {
       *out_admitted = true;
     }
@@ -276,7 +285,7 @@ static iree_status_t loom_serve_text_try_commit_plan(
 static iree_status_t loom_serve_text_commit_direct_growth(
     loom_serve_text_state_t* state, loom_serve_text_state_row_t* row,
     iree_hal_buffer_t* const* private_views, uint32_t block_count,
-    const uint32_t* blocks) {
+    const uint32_t* blocks, loom_runtime_memory_headroom_t workspace) {
   iree_host_size_t range_count = 0;
   loom_runtime_snapshot_range_t* ranges = NULL;
   iree_status_t status = loom_serve_text_storage_plan_snapshot(
@@ -285,8 +294,8 @@ static iree_status_t loom_serve_text_commit_direct_growth(
       state->host_allocator, &range_count, &ranges);
   bool admitted = false;
   if (iree_status_is_ok(status)) {
-    status =
-        loom_serve_text_try_commit_plan(state, range_count, ranges, &admitted);
+    status = loom_serve_text_try_commit_plan(state, range_count, ranges,
+                                             workspace, &admitted);
   }
   if (iree_status_is_ok(status) && !admitted) {
     status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -297,7 +306,8 @@ static iree_status_t loom_serve_text_commit_direct_growth(
 }
 
 iree_status_t loom_serve_text_state_row_activate(
-    loom_serve_text_state_row_t* row) {
+    loom_serve_text_state_row_t* row,
+    loom_runtime_memory_headroom_t workspace) {
   if (row->recurrent.slot != UINT32_MAX) {
     return iree_ok_status();
   }
@@ -305,7 +315,7 @@ iree_status_t loom_serve_text_state_row_activate(
   IREE_RETURN_IF_ERROR(loom_serve_text_row_acquire_recurrent(row));
   if (state->memory.buffers[1]) {
     IREE_RETURN_IF_ERROR(loom_serve_text_commit_direct_growth(
-        state, row, &row->buffers[TEXT_CONTROL], 0, NULL));
+        state, row, &row->buffers[TEXT_CONTROL], 0, NULL, workspace));
   }
   return loom_serve_text_row_initialize(row);
 }
@@ -391,8 +401,9 @@ iree_status_t loom_serve_text_state_row_try_resume(
       state->host_allocator, &range_count, &ranges);
   bool admitted = false;
   if (iree_status_is_ok(status)) {
-    status =
-        loom_serve_text_try_commit_plan(state, range_count, ranges, &admitted);
+    status = loom_serve_text_try_commit_plan(
+        state, range_count, ranges, (loom_runtime_memory_headroom_t){0},
+        &admitted);
   }
   if (iree_status_is_ok(status) && admitted) {
     iree_hal_buffer_t* buffers[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT];
@@ -664,7 +675,9 @@ static iree_status_t loom_serve_text_checkpoint_try_resume(
             (loom_runtime_memory_range_t){buffer, range->offset, range->length};
       }
     }
-    status = loom_serve_text_try_commit(state, count, commitments, &admitted);
+    status = loom_serve_text_try_commit(state, count, commitments,
+                                        (loom_runtime_memory_headroom_t){0},
+                                        &admitted);
   }
   if (iree_status_is_ok(status) && admitted) {
     iree_hal_buffer_t* buffers[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT];
@@ -713,8 +726,8 @@ iree_status_t loom_serve_text_state_row_try_restore(
     const iree_host_size_t count =
         loom_serve_text_row_private_ranges(row, ranges);
     bool admitted = false;
-    IREE_RETURN_IF_ERROR(
-        loom_serve_text_try_commit(state, count, ranges, &admitted));
+    IREE_RETURN_IF_ERROR(loom_serve_text_try_commit(
+        state, count, ranges, (loom_runtime_memory_headroom_t){0}, &admitted));
     if (!admitted) {
       return iree_ok_status();
     }
@@ -1404,10 +1417,10 @@ void loom_serve_text_state_row_complete_reserve(
 // The whole epoch has passed its capacity check. Publish only newly assigned
 // map entries on the existing ordered transfer path. The fixed host maps stay
 // alive until completion, including partial submission failure and destruction.
-iree_status_t loom_serve_text_state_grow(loom_serve_text_state_t* state,
-                                         iree_host_size_t span_count,
-                                         const loom_serve_text_span_t* spans,
-                                         const uint32_t* extents) {
+iree_status_t loom_serve_text_state_grow(
+    loom_serve_text_state_t* state, iree_host_size_t span_count,
+    const loom_serve_text_span_t* spans, const uint32_t* extents,
+    loom_runtime_memory_headroom_t workspace) {
   uint64_t required = 0;
   for (iree_host_size_t i = 0; i < span_count; ++i) {
     required += loom_serve_text_state_row_growth(
@@ -1431,7 +1444,7 @@ iree_status_t loom_serve_text_state_grow(loom_serve_text_state_t* state,
        ++i) {
     const loom_serve_text_span_t* span = &spans[i];
     loom_serve_text_state_row_t* row = state->rows[span->row_index];
-    status = loom_serve_text_state_row_activate(row);
+    status = loom_serve_text_state_row_activate(row, workspace);
     if (!iree_status_is_ok(status)) {
       break;
     }
@@ -1481,7 +1494,7 @@ iree_status_t loom_serve_text_state_grow(loom_serve_text_state_t* state,
     if (state->memory.pool &&
         (private_views[TEXT_RECURRENT - TEXT_CONTROL] || count)) {
       status = loom_serve_text_commit_direct_growth(state, row, private_views,
-                                                    count, blocks);
+                                                    count, blocks, workspace);
       if (!iree_status_is_ok(status)) {
         break;
       }

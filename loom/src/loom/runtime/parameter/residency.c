@@ -1372,7 +1372,8 @@ static iree_status_t loom_runtime_residency_request_history(
 
 static iree_status_t loom_runtime_residency_acquire_parameters(
     loom_runtime_residency_t* residency, loom_runtime_residency_state_t* state,
-    loom_runtime_residency_admission_t* out_admission) {
+    loom_runtime_residency_admission_t* out_admission,
+    loom_runtime_memory_headroom_t* out_workspace) {
   *out_admission = LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY;
   if (state && residency->cache->pool) {
     loom_runtime_memory_admission_t admission;
@@ -1527,6 +1528,9 @@ static iree_status_t loom_runtime_residency_acquire_parameters(
   IREE_RETURN_IF_ERROR(status);
   residency->active = true;
   *out_admission = LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED;
+  if (out_workspace) {
+    *out_workspace = budget.workspace;
+  }
   return iree_ok_status();
 }
 
@@ -1537,7 +1541,7 @@ iree_status_t loom_runtime_residency_try_acquire(
   IREE_RETURN_IF_ERROR(
       loom_runtime_residency_cache_query_status(residency->cache));
   return loom_runtime_residency_acquire_parameters(residency, NULL,
-                                                   out_admission);
+                                                   out_admission, NULL);
 }
 
 // A new cohort replaces the previous bound. Nested execution can enlarge
@@ -1545,42 +1549,42 @@ iree_status_t loom_runtime_residency_try_acquire(
 static iree_status_t loom_runtime_residency_acquire_input(
     loom_runtime_residency_t* residency, loom_runtime_residency_state_t* state,
     const iree_hal_pool_reservation_request_t* input,
-    loom_runtime_residency_admission_t* out_admission) {
+    loom_runtime_residency_admission_t* out_admission,
+    loom_runtime_memory_headroom_t* out_workspace) {
   const uint64_t previous = residency->input_bytes;
   uint64_t bytes = 0;
   IREE_RETURN_IF_ERROR(loom_runtime_workspace_prepare_buffer(
       residency->cache->workspace, input, &bytes));
   residency->input_bytes = state ? bytes : iree_max(previous, bytes);
   iree_status_t status = loom_runtime_residency_acquire_parameters(
-      residency, state, out_admission);
+      residency, state, out_admission, out_workspace);
   if (*out_admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
     residency->input_bytes = previous;
   }
   return status;
 }
 
-iree_status_t loom_runtime_residency_try_acquire_input(
+iree_status_t loom_runtime_residency_try_acquire_epoch(
     loom_runtime_residency_t* residency,
     const iree_hal_pool_reservation_request_t* input,
-    loom_runtime_residency_admission_t* out_admission) {
+    const iree_hal_pool_reservation_request_t* capture,
+    loom_runtime_residency_admission_t* out_admission,
+    loom_runtime_memory_headroom_t* out_workspace) {
   *out_admission = LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY;
+  *out_workspace = (loom_runtime_memory_headroom_t){0};
   IREE_RETURN_IF_ERROR(
       loom_runtime_residency_cache_query_status(residency->cache));
-  return loom_runtime_residency_acquire_input(residency, NULL, input,
-                                              out_admission);
-}
-
-iree_status_t loom_runtime_residency_try_acquire_capture(
-    loom_runtime_residency_t* residency,
-    const iree_hal_pool_reservation_request_t* capture,
-    loom_runtime_residency_admission_t* out_admission) {
-  IREE_ASSERT(!residency->output_bytes);
-  *out_admission = LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY;
-  IREE_RETURN_IF_ERROR(loom_runtime_workspace_prepare_buffer(
-      residency->cache->workspace, capture, &residency->output_bytes));
+  if (capture) {
+    IREE_ASSERT(!residency->output_bytes);
+    IREE_RETURN_IF_ERROR(loom_runtime_workspace_prepare_buffer(
+        residency->cache->workspace, capture, &residency->output_bytes));
+  }
   iree_status_t status =
-      loom_runtime_residency_try_acquire(residency, out_admission);
-  if (*out_admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED &&
+      input ? loom_runtime_residency_acquire_input(residency, NULL, input,
+                                                   out_admission, out_workspace)
+            : loom_runtime_residency_acquire_parameters(
+                  residency, NULL, out_admission, out_workspace);
+  if (capture && *out_admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED &&
       !residency->output) {
     residency->output_bytes = 0;
   }
@@ -1611,10 +1615,10 @@ static iree_status_t loom_runtime_residency_admit(
   }
   if (state && state->forecast && state->forecast->input.allocation_size) {
     IREE_RETURN_IF_ERROR(loom_runtime_residency_acquire_input(
-        residency, state, &state->forecast->input, out_admission));
+        residency, state, &state->forecast->input, out_admission, NULL));
   } else {
     IREE_RETURN_IF_ERROR(loom_runtime_residency_acquire_parameters(
-        residency, state, out_admission));
+        residency, state, out_admission, NULL));
   }
   if (*out_admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
     loom_runtime_residency_queue_admission(residency);
