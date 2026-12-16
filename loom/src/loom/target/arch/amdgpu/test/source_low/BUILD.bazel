@@ -19,6 +19,7 @@ _AMDGPU_ARTIFACT_CHECK_TESTS = [
     "low_atomic_coherence_cdna.loom-test",
     "low_atomic_replay.loom-test",
     "low_buffer_scalar_capture.loom-test",
+    "low_bvh_wait.loom-test",
     "low_cluster_gfx1250.loom-test",
     "low_completion_schedule.loom-test",
     "low_conditional_prefetch.loom-test",

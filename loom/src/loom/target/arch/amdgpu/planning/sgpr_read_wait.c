@@ -310,6 +310,8 @@ iree_status_t loom_amdgpu_sgpr_read_wait_collect_packet(
   if ((traits & LOOM_AMDGPU_DESCRIPTOR_TRAIT_SCALAR_MEMORY) ||
       (loom_amdgpu_encoding_format_flags(format) &
        LOOM_AMDGPU_ENCODING_FORMAT_FLAG_BUFFER_ADDRESS) ||
+      format == LOOM_AMDGPU_ENCODING_FORMAT_MIMG ||
+      format == LOOM_AMDGPU_ENCODING_FORMAT_MIMG_NSA1 ||
       format == LOOM_AMDGPU_ENCODING_FORMAT_VIMAGE ||
       format == LOOM_AMDGPU_ENCODING_FORMAT_VSAMPLE) {
     event.kind = LOOM_AMDGPU_SGPR_READ_WAIT_DRAIN;

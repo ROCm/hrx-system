@@ -81,7 +81,11 @@ enum {
   LOOM_OP_KERNEL_LAUNCH_CONCURRENT = LOOM_OP_KIND(LOOM_DIALECT_KERNEL, 53),
   LOOM_OP_KERNEL_BARRIER_ARRIVE = LOOM_OP_KIND(LOOM_DIALECT_KERNEL, 54),
   LOOM_OP_KERNEL_BARRIER_WAIT = LOOM_OP_KIND(LOOM_DIALECT_KERNEL, 55),
-  LOOM_OP_KERNEL_COUNT_ = 56,
+  LOOM_OP_KERNEL_BVH_INTERSECT_RAY = LOOM_OP_KIND(LOOM_DIALECT_KERNEL, 56),
+  LOOM_OP_KERNEL_BVH8_INTERSECT_RAY = LOOM_OP_KIND(LOOM_DIALECT_KERNEL, 57),
+  LOOM_OP_KERNEL_BVH_DUAL_INTERSECT_RAY = LOOM_OP_KIND(LOOM_DIALECT_KERNEL, 58),
+  LOOM_OP_KERNEL_BVH_STACK_PUSH_POP = LOOM_OP_KIND(LOOM_DIALECT_KERNEL, 59),
+  LOOM_OP_KERNEL_COUNT_ = 60,
 };
 
 // Floating-point collective requirements. Without preserve, sums and products use the target's native collective arithmetic, including its intermediate precision and exceptional-value behavior. Extrema always retain the selected combining kind's NaN and signed-zero semantics. Unsupported requirements fail compilation rather than weakening semantics.
@@ -107,6 +111,15 @@ typedef enum loom_kernel_dimension_e {
   LOOM_KERNEL_DIMENSION_Z = 2,
   LOOM_KERNEL_DIMENSION_COUNT_ = 3,
 } loom_kernel_dimension_t;
+
+// Hardware BVH box-intersection sorting heuristic.
+typedef enum loom_kernel_box_sort_e {
+  LOOM_KERNEL_BOX_SORT_CLOSEST = 0,
+  LOOM_KERNEL_BOX_SORT_LARGEST = 1,
+  LOOM_KERNEL_BOX_SORT_MIDPOINT = 2,
+  LOOM_KERNEL_BOX_SORT_DISABLED = 3,
+  LOOM_KERNEL_BOX_SORT_COUNT_ = 4,
+} loom_kernel_box_sort_t;
 
 // Subgroup lane shuffle addressing mode.
 typedef enum loom_kernel_subgroup_shuffle_mode_e {
@@ -1293,6 +1306,151 @@ iree_status_t loom_kernel_barrier_wait_build(
     loom_location_id_t location,
     loom_op_t** out_op);
 iree_status_t loom_kernel_barrier_wait_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter);
+
+// LOOM_OP_KERNEL_BVH_INTERSECT_RAY: Intersect a ray with a single BVH4 box or triangle node in global memory using hardware ray-tracing acceleration (e.g., AMDGPU RDNA 3, RDNA 3.5, and RDNA 4 image_bvh[64]_intersect_ray). Both 32-bit (i32) and 64-bit (i64) node_ptr values are buffer-relative encoded node pointers ((byte_offset >> 3) | node_type) anchored to the 256-byte-aligned bvh buffer base; i64 selects 64-bit node addressing (supporting >32 GiB BVHs and optional high-bit pointer flags). Returns four i32 lanes containing sorted child pointers for box nodes or intersection parameters for triangle nodes.
+// %hit = kernel.bvh.intersect.ray %bvh, %node, %tmax, %orig, %dir, %inv_dir : buffer, i64, f32, vector<3xf32>, vector<3xf32>, vector<3xf32> -> vector<4xi32>
+LOOM_DEFINE_ISA(loom_kernel_bvh_intersect_ray_isa, LOOM_OP_KERNEL_BVH_INTERSECT_RAY)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_intersect_ray_bvh, 0)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_intersect_ray_node_ptr, 1)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_intersect_ray_ray_extent, 2)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_intersect_ray_ray_origin, 3)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_intersect_ray_ray_dir, 4)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_intersect_ray_ray_inv_dir, 5)
+LOOM_DEFINE_RESULT(loom_kernel_bvh_intersect_ray_result, 0)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_kernel_bvh_intersect_ray_box_sort, 0, loom_kernel_box_sort_t)
+LOOM_DEFINE_ATTR_BOOL(loom_kernel_bvh_intersect_ray_pointer_flags, 1)
+LOOM_DEFINE_ATTR_BOOL(loom_kernel_bvh_intersect_ray_triangle_return_mode, 2)
+enum loom_kernel_bvh_intersect_ray_build_flag_bits_e {
+  LOOM_KERNEL_BVH_INTERSECT_RAY_BUILD_FLAG_HAS_BOX_SORT = 1u << 0,
+  LOOM_KERNEL_BVH_INTERSECT_RAY_BUILD_FLAG_HAS_POINTER_FLAGS = 1u << 1,
+  LOOM_KERNEL_BVH_INTERSECT_RAY_BUILD_FLAG_HAS_TRIANGLE_RETURN_MODE = 1u << 2,
+};
+typedef uint32_t loom_kernel_bvh_intersect_ray_build_flags_t;
+iree_status_t loom_kernel_bvh_intersect_ray_build(
+    loom_builder_t* builder,
+    loom_kernel_bvh_intersect_ray_build_flags_t build_flags,
+    loom_may_consume loom_value_id_t bvh,
+    loom_may_consume loom_value_id_t node_ptr,
+    loom_may_consume loom_value_id_t ray_extent,
+    loom_may_consume loom_value_id_t ray_origin,
+    loom_may_consume loom_value_id_t ray_dir,
+    loom_may_consume loom_value_id_t ray_inv_dir,
+    loom_optional uint8_t box_sort,
+    loom_optional bool pointer_flags,
+    loom_optional bool triangle_return_mode,
+    loom_type_t result_type,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+iree_status_t loom_kernel_bvh_intersect_ray_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter);
+
+// LOOM_OP_KERNEL_BVH8_INTERSECT_RAY: Intersect a ray with a single 8-wide BVH8 node in global memory using RDNA 4 dual-engine hardware ray-tracing acceleration (image_bvh8_intersect_ray). Returns ten i32 lanes of hardware intersection output.
+// %hit = kernel.bvh8.intersect.ray %bvh, %node, %tmax, %mask, %orig, %dir : buffer, i32, f32, i32, vector<3xf32>, vector<3xf32> -> vector<10xi32>
+LOOM_DEFINE_ISA(loom_kernel_bvh8_intersect_ray_isa, LOOM_OP_KERNEL_BVH8_INTERSECT_RAY)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh8_intersect_ray_bvh, 0)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh8_intersect_ray_node_ptr, 1)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh8_intersect_ray_ray_extent, 2)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh8_intersect_ray_instance_mask, 3)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh8_intersect_ray_ray_origin, 4)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh8_intersect_ray_ray_dir, 5)
+LOOM_DEFINE_RESULT(loom_kernel_bvh8_intersect_ray_result, 0)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_kernel_bvh8_intersect_ray_box_sort, 0, loom_kernel_box_sort_t)
+LOOM_DEFINE_ATTR_BOOL(loom_kernel_bvh8_intersect_ray_sort_triangles_first, 1)
+LOOM_DEFINE_ATTR_BOOL(loom_kernel_bvh8_intersect_ray_wide_sort, 2)
+LOOM_DEFINE_ATTR_BOOL(loom_kernel_bvh8_intersect_ray_compressed_format, 3)
+enum loom_kernel_bvh8_intersect_ray_build_flag_bits_e {
+  LOOM_KERNEL_BVH8_INTERSECT_RAY_BUILD_FLAG_HAS_BOX_SORT = 1u << 0,
+  LOOM_KERNEL_BVH8_INTERSECT_RAY_BUILD_FLAG_HAS_SORT_TRIANGLES_FIRST = 1u << 1,
+  LOOM_KERNEL_BVH8_INTERSECT_RAY_BUILD_FLAG_HAS_WIDE_SORT = 1u << 2,
+  LOOM_KERNEL_BVH8_INTERSECT_RAY_BUILD_FLAG_HAS_COMPRESSED_FORMAT = 1u << 3,
+};
+typedef uint32_t loom_kernel_bvh8_intersect_ray_build_flags_t;
+iree_status_t loom_kernel_bvh8_intersect_ray_build(
+    loom_builder_t* builder,
+    loom_kernel_bvh8_intersect_ray_build_flags_t build_flags,
+    loom_may_consume loom_value_id_t bvh,
+    loom_may_consume loom_value_id_t node_ptr,
+    loom_may_consume loom_value_id_t ray_extent,
+    loom_may_consume loom_value_id_t instance_mask,
+    loom_may_consume loom_value_id_t ray_origin,
+    loom_may_consume loom_value_id_t ray_dir,
+    loom_optional uint8_t box_sort,
+    loom_optional bool sort_triangles_first,
+    loom_optional bool wide_sort,
+    loom_optional bool compressed_format,
+    loom_type_t result_type,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+iree_status_t loom_kernel_bvh8_intersect_ray_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter);
+
+// LOOM_OP_KERNEL_BVH_DUAL_INTERSECT_RAY: Intersect a ray simultaneously with two QBVH (BVH4) nodes in global memory using RDNA 4 dual-engine hardware ray-tracing acceleration (image_bvh_dual_intersect_ray). Returns ten i32 lanes of hardware intersection output.
+// %hit = kernel.bvh.dual.intersect.ray %bvh, %nodes, %tmax, %mask, %orig, %dir : buffer, vector<2xi32>, f32, i32, vector<3xf32>, vector<3xf32> -> vector<10xi32>
+LOOM_DEFINE_ISA(loom_kernel_bvh_dual_intersect_ray_isa, LOOM_OP_KERNEL_BVH_DUAL_INTERSECT_RAY)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_dual_intersect_ray_bvh, 0)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_dual_intersect_ray_node_ptrs, 1)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_dual_intersect_ray_ray_extent, 2)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_dual_intersect_ray_instance_mask, 3)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_dual_intersect_ray_ray_origin, 4)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_dual_intersect_ray_ray_dir, 5)
+LOOM_DEFINE_RESULT(loom_kernel_bvh_dual_intersect_ray_result, 0)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_kernel_bvh_dual_intersect_ray_box_sort, 0, loom_kernel_box_sort_t)
+LOOM_DEFINE_ATTR_BOOL(loom_kernel_bvh_dual_intersect_ray_sort_triangles_first, 1)
+LOOM_DEFINE_ATTR_BOOL(loom_kernel_bvh_dual_intersect_ray_wide_sort, 2)
+LOOM_DEFINE_ATTR_BOOL(loom_kernel_bvh_dual_intersect_ray_compressed_format, 3)
+enum loom_kernel_bvh_dual_intersect_ray_build_flag_bits_e {
+  LOOM_KERNEL_BVH_DUAL_INTERSECT_RAY_BUILD_FLAG_HAS_BOX_SORT = 1u << 0,
+  LOOM_KERNEL_BVH_DUAL_INTERSECT_RAY_BUILD_FLAG_HAS_SORT_TRIANGLES_FIRST = 1u << 1,
+  LOOM_KERNEL_BVH_DUAL_INTERSECT_RAY_BUILD_FLAG_HAS_WIDE_SORT = 1u << 2,
+  LOOM_KERNEL_BVH_DUAL_INTERSECT_RAY_BUILD_FLAG_HAS_COMPRESSED_FORMAT = 1u << 3,
+};
+typedef uint32_t loom_kernel_bvh_dual_intersect_ray_build_flags_t;
+iree_status_t loom_kernel_bvh_dual_intersect_ray_build(
+    loom_builder_t* builder,
+    loom_kernel_bvh_dual_intersect_ray_build_flags_t build_flags,
+    loom_may_consume loom_value_id_t bvh,
+    loom_may_consume loom_value_id_t node_ptrs,
+    loom_may_consume loom_value_id_t ray_extent,
+    loom_may_consume loom_value_id_t instance_mask,
+    loom_may_consume loom_value_id_t ray_origin,
+    loom_may_consume loom_value_id_t ray_dir,
+    loom_optional uint8_t box_sort,
+    loom_optional bool sort_triangles_first,
+    loom_optional bool wide_sort,
+    loom_optional bool compressed_format,
+    loom_type_t result_type,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+iree_status_t loom_kernel_bvh_dual_intersect_ray_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter);
+
+// LOOM_OP_KERNEL_BVH_STACK_PUSH_POP: Push up to 4 or 8 BVH child nodes onto a per-lane LDS traversal stack and pop the next 1 or 2 nodes to visit in a single hardware DS instruction (RDNA 3/3.5 ds_bvh_stack_rtn_b32; RDNA 4 ds_bvh_stack_push4_pop1_rtn_b32, ds_bvh_stack_push8_pop1_rtn_b32, ds_bvh_stack_push8_pop2_rtn_b64). Returns (popped, next_stack_ptr).
+// %node, %sp1 = kernel.bvh.stack.push.pop %stack, %sp0, %off, %children {stack_limit = 64} : buffer, i32, i32, vector<4xi32> -> i32, i32
+LOOM_DEFINE_ISA(loom_kernel_bvh_stack_push_pop_isa, LOOM_OP_KERNEL_BVH_STACK_PUSH_POP)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_stack_push_pop_stack, 0)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_stack_push_pop_stack_ptr, 1)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_stack_push_pop_node_offset, 2)
+LOOM_DEFINE_OPERAND(loom_kernel_bvh_stack_push_pop_children, 3)
+LOOM_DEFINE_RESULT(loom_kernel_bvh_stack_push_pop_popped, 0)
+LOOM_DEFINE_RESULT(loom_kernel_bvh_stack_push_pop_next_stack_ptr, 1)
+LOOM_DEFINE_ATTR_I64(loom_kernel_bvh_stack_push_pop_stack_limit, 0)
+iree_status_t loom_kernel_bvh_stack_push_pop_build(
+    loom_builder_t* builder,
+    loom_may_consume loom_value_id_t stack,
+    loom_may_consume loom_value_id_t stack_ptr,
+    loom_may_consume loom_value_id_t node_offset,
+    loom_may_consume loom_value_id_t children,
+    int64_t stack_limit,
+    loom_type_t popped_type,
+    loom_type_t next_stack_ptr_type,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+iree_status_t loom_kernel_bvh_stack_push_pop_verify(
     const loom_module_t* module, const loom_op_t* op,
     iree_diagnostic_emitter_t emitter);
 

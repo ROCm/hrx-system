@@ -55,6 +55,15 @@ _AMDGPU_RDNA3_CORE_DESCRIPTOR_SET_BASE = _amdgpu_core_descriptor_set(
             model_quality=ModelQuality.ESTIMATED,
         ),
         ScheduleClass(
+            _SCHEDULE_BVH_INTERSECT,
+            latency_kind=LatencyKind.VARIABLE,
+            latency_cycles=320,
+            issue_uses=(IssueUse(_RESOURCE_VMEM_LOAD, cycles=1, units=1),),
+            hazards=_VMEM_LOAD_WAIT_HAZARDS,
+            flags=(ScheduleClassFlag.MAY_LOAD,),
+            model_quality=ModelQuality.FALLBACK,
+        ),
+        ScheduleClass(
             _SCHEDULE_WAIT_MEMORY,
             latency_kind=LatencyKind.VARIABLE,
             latency_cycles=1,

@@ -57,7 +57,7 @@ typedef struct loom_amdgpu_wait_completion_node_t {
   loom_amdgpu_wait_counter_mask_t workgroup_barrier_counter_mask;
 } loom_amdgpu_wait_completion_node_t;
 
-static_assert(sizeof(loom_amdgpu_wait_completion_node_t) == 7,
+static_assert(sizeof(loom_amdgpu_wait_completion_node_t) == 14,
               "wait completion facts must remain compact");
 
 // Records guaranteed local completion in |nodes| from the schedule's retained

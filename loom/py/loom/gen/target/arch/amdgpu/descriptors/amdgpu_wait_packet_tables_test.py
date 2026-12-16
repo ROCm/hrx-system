@@ -180,7 +180,7 @@ def test_classifies_wait_packet_descriptor_rows() -> None:
     assert range_row.descriptor_count == 1
     assert range_row.descriptor_lookup_count == 1
     assert range_row.max_descriptor_immediate_count == 2
-    assert range_row.maximum_target_counts == (62, 0, 62, 0, 0, 0, 0, 0)
+    assert range_row.maximum_target_counts == (62, 0, 62, 0, 0, 0, 0, 0, 0)
 
 
 def test_selects_best_wait_packet_descriptor_rows() -> None:
@@ -328,7 +328,7 @@ def test_effective_bounds_cover_all_encodings_of_each_counter() -> None:
         first_descriptor=0,
         first_immediate=0,
     )
-    assert range_row.maximum_target_counts == (30, 0, 14, 0, 0, 0, 0, 0)
+    assert range_row.maximum_target_counts == (30, 0, 14, 0, 0, 0, 0, 0, 0)
 
 
 def test_skips_non_counter_descriptors() -> None:

@@ -1583,3 +1583,204 @@ iree_status_t loom_kernel_async_wait_verify(const loom_module_t* module,
   return loom_kernel_verify_group_origin_if_local(module, emitter, op,
                                                   group_id);
 }
+
+static bool loom_kernel_type_is_scalar_kind(loom_type_t type,
+                                            loom_scalar_type_t element) {
+  return loom_type_is_scalar(type) && loom_type_element_type(type) == element;
+}
+
+static bool loom_kernel_type_is_fixed_vector(loom_type_t type,
+                                             loom_scalar_type_t element,
+                                             int64_t width) {
+  return loom_type_is_vector(type) && loom_type_element_type(type) == element &&
+         loom_type_rank(type) == 1 && loom_type_dim(type, 0) == width;
+}
+
+iree_status_t loom_kernel_bvh_intersect_ray_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter) {
+  const loom_type_t bvh_type =
+      loom_module_value_type(module, loom_kernel_bvh_intersect_ray_bvh(op));
+  if (!loom_type_is_buffer(bvh_type)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("bvh"), bvh_type, IREE_SV("buffer")));
+  }
+  const loom_type_t node_type = loom_module_value_type(
+      module, loom_kernel_bvh_intersect_ray_node_ptr(op));
+  if (!loom_kernel_type_is_scalar_kind(node_type, LOOM_SCALAR_TYPE_I32) &&
+      !loom_kernel_type_is_scalar_kind(node_type, LOOM_SCALAR_TYPE_I64)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("node_ptr"), node_type, IREE_SV("i32 or i64")));
+  }
+  const loom_type_t extent_type = loom_module_value_type(
+      module, loom_kernel_bvh_intersect_ray_ray_extent(op));
+  if (!loom_kernel_type_is_scalar_kind(extent_type, LOOM_SCALAR_TYPE_F32)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("ray_extent"), extent_type, IREE_SV("f32")));
+  }
+  const loom_type_t origin_type = loom_module_value_type(
+      module, loom_kernel_bvh_intersect_ray_ray_origin(op));
+  if (!loom_kernel_type_is_fixed_vector(origin_type, LOOM_SCALAR_TYPE_F32, 3)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("ray_origin"), origin_type,
+        IREE_SV("vector<3xf32>")));
+  }
+  const loom_type_t dir_type =
+      loom_module_value_type(module, loom_kernel_bvh_intersect_ray_ray_dir(op));
+  if (!loom_kernel_type_is_fixed_vector(dir_type, LOOM_SCALAR_TYPE_F32, 3)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("ray_dir"), dir_type, IREE_SV("vector<3xf32>")));
+  }
+  const loom_type_t inv_dir_type = loom_module_value_type(
+      module, loom_kernel_bvh_intersect_ray_ray_inv_dir(op));
+  if (!loom_kernel_type_is_fixed_vector(inv_dir_type, LOOM_SCALAR_TYPE_F32,
+                                        3)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("ray_inv_dir"), inv_dir_type,
+        IREE_SV("vector<3xf32>")));
+  }
+  const loom_type_t result_type =
+      loom_module_value_type(module, loom_kernel_bvh_intersect_ray_result(op));
+  if (!loom_kernel_type_is_fixed_vector(result_type, LOOM_SCALAR_TYPE_I32, 4)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_result_constraint(
+        emitter, op, IREE_SV("result"), result_type, IREE_SV("vector<4xi32>")));
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_kernel_verify_bvh10_common(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter, loom_value_id_t bvh,
+    loom_value_id_t ray_extent, loom_value_id_t instance_mask,
+    loom_value_id_t ray_origin, loom_value_id_t ray_dir,
+    loom_value_id_t result) {
+  const loom_type_t bvh_type = loom_module_value_type(module, bvh);
+  if (!loom_type_is_buffer(bvh_type)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("bvh"), bvh_type, IREE_SV("buffer")));
+  }
+  const loom_type_t extent_type = loom_module_value_type(module, ray_extent);
+  if (!loom_kernel_type_is_scalar_kind(extent_type, LOOM_SCALAR_TYPE_F32)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("ray_extent"), extent_type, IREE_SV("f32")));
+  }
+  const loom_type_t mask_type = loom_module_value_type(module, instance_mask);
+  if (!loom_kernel_type_is_scalar_kind(mask_type, LOOM_SCALAR_TYPE_I32)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("instance_mask"), mask_type, IREE_SV("i32")));
+  }
+  const loom_type_t origin_type = loom_module_value_type(module, ray_origin);
+  if (!loom_kernel_type_is_fixed_vector(origin_type, LOOM_SCALAR_TYPE_F32, 3)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("ray_origin"), origin_type,
+        IREE_SV("vector<3xf32>")));
+  }
+  const loom_type_t dir_type = loom_module_value_type(module, ray_dir);
+  if (!loom_kernel_type_is_fixed_vector(dir_type, LOOM_SCALAR_TYPE_F32, 3)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("ray_dir"), dir_type, IREE_SV("vector<3xf32>")));
+  }
+  const loom_type_t result_type = loom_module_value_type(module, result);
+  if (!loom_kernel_type_is_fixed_vector(result_type, LOOM_SCALAR_TYPE_I32,
+                                        10)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_result_constraint(
+        emitter, op, IREE_SV("result"), result_type,
+        IREE_SV("vector<10xi32>")));
+  }
+  return iree_ok_status();
+}
+
+iree_status_t loom_kernel_bvh8_intersect_ray_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter) {
+  const loom_type_t node_type = loom_module_value_type(
+      module, loom_kernel_bvh8_intersect_ray_node_ptr(op));
+  if (!loom_kernel_type_is_scalar_kind(node_type, LOOM_SCALAR_TYPE_I32)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("node_ptr"), node_type, IREE_SV("i32")));
+  }
+  return loom_kernel_verify_bvh10_common(
+      module, op, emitter, loom_kernel_bvh8_intersect_ray_bvh(op),
+      loom_kernel_bvh8_intersect_ray_ray_extent(op),
+      loom_kernel_bvh8_intersect_ray_instance_mask(op),
+      loom_kernel_bvh8_intersect_ray_ray_origin(op),
+      loom_kernel_bvh8_intersect_ray_ray_dir(op),
+      loom_kernel_bvh8_intersect_ray_result(op));
+}
+
+iree_status_t loom_kernel_bvh_dual_intersect_ray_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter) {
+  const loom_type_t nodes_type = loom_module_value_type(
+      module, loom_kernel_bvh_dual_intersect_ray_node_ptrs(op));
+  if (!loom_kernel_type_is_fixed_vector(nodes_type, LOOM_SCALAR_TYPE_I32, 2)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("node_ptrs"), nodes_type,
+        IREE_SV("vector<2xi32>")));
+  }
+  return loom_kernel_verify_bvh10_common(
+      module, op, emitter, loom_kernel_bvh_dual_intersect_ray_bvh(op),
+      loom_kernel_bvh_dual_intersect_ray_ray_extent(op),
+      loom_kernel_bvh_dual_intersect_ray_instance_mask(op),
+      loom_kernel_bvh_dual_intersect_ray_ray_origin(op),
+      loom_kernel_bvh_dual_intersect_ray_ray_dir(op),
+      loom_kernel_bvh_dual_intersect_ray_result(op));
+}
+
+iree_status_t loom_kernel_bvh_stack_push_pop_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter) {
+  const loom_type_t stack_type =
+      loom_module_value_type(module, loom_kernel_bvh_stack_push_pop_stack(op));
+  if (!loom_type_is_buffer(stack_type)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("stack"), stack_type, IREE_SV("buffer")));
+  }
+  const loom_type_t sp_type = loom_module_value_type(
+      module, loom_kernel_bvh_stack_push_pop_stack_ptr(op));
+  if (!loom_kernel_type_is_scalar_kind(sp_type, LOOM_SCALAR_TYPE_I32)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("stack_ptr"), sp_type, IREE_SV("i32")));
+  }
+  const loom_type_t off_type = loom_module_value_type(
+      module, loom_kernel_bvh_stack_push_pop_node_offset(op));
+  if (!loom_kernel_type_is_scalar_kind(off_type, LOOM_SCALAR_TYPE_I32)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("node_offset"), off_type, IREE_SV("i32")));
+  }
+  const loom_type_t children_type = loom_module_value_type(
+      module, loom_kernel_bvh_stack_push_pop_children(op));
+  const bool push4 =
+      loom_kernel_type_is_fixed_vector(children_type, LOOM_SCALAR_TYPE_I32, 4);
+  const bool push8 =
+      loom_kernel_type_is_fixed_vector(children_type, LOOM_SCALAR_TYPE_I32, 8);
+  if (!push4 && !push8) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_operand_constraint(
+        emitter, op, IREE_SV("children"), children_type,
+        IREE_SV("vector<4xi32> or vector<8xi32>")));
+  }
+  const loom_type_t popped_type =
+      loom_module_value_type(module, loom_kernel_bvh_stack_push_pop_popped(op));
+  const bool pop1 =
+      loom_kernel_type_is_scalar_kind(popped_type, LOOM_SCALAR_TYPE_I32);
+  const bool pop2 =
+      loom_kernel_type_is_fixed_vector(popped_type, LOOM_SCALAR_TYPE_I32, 2);
+  if (!pop1 && !(push8 && pop2)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_result_constraint(
+        emitter, op, IREE_SV("popped"), popped_type,
+        push8 ? IREE_SV("i32 or vector<2xi32>") : IREE_SV("i32")));
+  }
+  const loom_type_t next_sp_type = loom_module_value_type(
+      module, loom_kernel_bvh_stack_push_pop_next_stack_ptr(op));
+  if (!loom_kernel_type_is_scalar_kind(next_sp_type, LOOM_SCALAR_TYPE_I32)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_emit_result_constraint(
+        emitter, op, IREE_SV("next_stack_ptr"), next_sp_type, IREE_SV("i32")));
+  }
+  const int64_t stack_limit = loom_kernel_bvh_stack_push_pop_stack_limit(op);
+  if (stack_limit < 0 || stack_limit > UINT16_MAX) {
+    return loom_kernel_emit_attribute_value_constraint(
+        emitter, op, IREE_SV("stack_limit"), stack_limit,
+        IREE_SV("nonnegative i16 stack limit"));
+  }
+  return iree_ok_status();
+}

@@ -49,6 +49,7 @@ from loom.target.arch.amdgpu.target_info import (
 from loom.target.low_descriptors import InstructionClass
 
 from .atomic import _GFX125X_ATOMIC_SOURCE_INSTRUCTION_NAMES
+from .bvh import _gfx11_bvh_descriptors, _gfx12_bvh_descriptors
 from .cluster import _gfx125x_cluster_descriptors
 from .common import *
 from .control import _s_delay_alu_descriptor, _s_wait_xcnt_descriptor
@@ -813,6 +814,7 @@ def amdgpu_immediate_encoding_id_items() -> tuple[tuple[str, int], ...]:
         ("wait_counter_tensor", _WAIT_COUNTER_TENSOR_ENCODING_ID),
         ("wait_counter_async", _WAIT_COUNTER_ASYNC_ENCODING_ID),
         ("wait_counter_x", _WAIT_COUNTER_X_ENCODING_ID),
+        ("wait_counter_bvh", _WAIT_COUNTER_BVH_ENCODING_ID),
     )
 
 
@@ -1107,6 +1109,7 @@ _AMDGPU_WAIT_COUNTER_MASKS = {
     _COUNTER_TENSOR: 1 << 5,
     _COUNTER_ASYNC: 1 << 6,
     _COUNTER_X: 1 << 7,
+    _COUNTER_BVH: 1 << 8,
 }
 
 # Default memory effects complete with the packet's memory hazards. Atomic reads
@@ -1119,6 +1122,7 @@ _AMDGPU_MEMORY_COUNTER_MASK = (
     | _AMDGPU_WAIT_COUNTER_MASKS[_COUNTER_SMEM]
     | _AMDGPU_WAIT_COUNTER_MASKS[_COUNTER_TENSOR]
     | _AMDGPU_WAIT_COUNTER_MASKS[_COUNTER_ASYNC]
+    | _AMDGPU_WAIT_COUNTER_MASKS[_COUNTER_BVH]
 )
 
 _AMDGPU_STORAGE_LEASE_MEMORY_SPACES = frozenset(
@@ -1139,6 +1143,7 @@ _AMDGPU_WAIT_COUNTER_PROGRESS_CLASS_NAMES = {
     _COUNTER_TENSOR: "amdgpu.tensor",
     _COUNTER_ASYNC: "amdgpu.async",
     _COUNTER_X: "amdgpu.x",
+    _COUNTER_BVH: "amdgpu.bvh",
 }
 
 _GFX125X_XCNT_SCHEDULE_CLASSES = frozenset(
@@ -1481,7 +1486,7 @@ _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS = {
         base=_AMDGPU_RDNA3_CORE_DESCRIPTOR_SET_BASE,
         overlay_rows=_gfx11_core_overlays,
         overlay_descriptors=_gfx11_core_overlay_descriptors,
-        extra_descriptors=(_s_delay_alu_descriptor(),),
+        extra_descriptors=(_s_delay_alu_descriptor(), *_gfx11_bvh_descriptors()),
     ),
     "gfx11_generic": _AmdgpuCoreDescriptorSetBuilder(
         valu_sgpr_separation_cycles=5,
@@ -1489,14 +1494,14 @@ _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS = {
         base=_AMDGPU_GFX11_GENERIC_CORE_DESCRIPTOR_SET_BASE,
         overlay_rows=_gfx11_core_overlays,
         overlay_descriptors=_gfx11_core_overlay_descriptors,
-        extra_descriptors=(_s_delay_alu_descriptor(),),
+        extra_descriptors=(_s_delay_alu_descriptor(), *_gfx11_bvh_descriptors()),
     ),
     "gfx12_generic": _AmdgpuCoreDescriptorSetBuilder(
         valu_sgpr_separation_cycles=5,
         base=_AMDGPU_GFX12_GENERIC_CORE_DESCRIPTOR_SET_BASE,
         overlay_rows=_gfx12_core_overlays,
         overlay_descriptors=_gfx12_core_overlay_descriptors,
-        extra_descriptors=(_s_delay_alu_descriptor(),),
+        extra_descriptors=(_s_delay_alu_descriptor(), *_gfx12_bvh_descriptors()),
     ),
     "gfx12_5_generic": _AmdgpuCoreDescriptorSetBuilder(
         valu_sgpr_separation_cycles=5,
@@ -1513,7 +1518,7 @@ _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS = {
         base=_AMDGPU_RDNA3_5_CORE_DESCRIPTOR_SET_BASE,
         overlay_rows=_gfx115x_core_overlays,
         overlay_descriptors=_gfx115x_core_overlay_descriptors,
-        extra_descriptors=(_s_delay_alu_descriptor(),),
+        extra_descriptors=(_s_delay_alu_descriptor(), *_gfx11_bvh_descriptors()),
     ),
     "rdna4m": _AmdgpuCoreDescriptorSetBuilder(
         valu_sgpr_separation_cycles=5,
@@ -1531,14 +1536,14 @@ _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS = {
                 }
             )
         ),
-        extra_descriptors=(_s_delay_alu_descriptor(),),
+        extra_descriptors=(_s_delay_alu_descriptor(), *_gfx11_bvh_descriptors()),
     ),
     "rdna4": _AmdgpuCoreDescriptorSetBuilder(
         valu_sgpr_separation_cycles=5,
         base=_AMDGPU_RDNA4_CORE_DESCRIPTOR_SET_BASE,
         overlay_rows=_gfx12_core_overlays,
         overlay_descriptors=_gfx12_core_overlay_descriptors,
-        extra_descriptors=(_s_delay_alu_descriptor(),),
+        extra_descriptors=(_s_delay_alu_descriptor(), *_gfx12_bvh_descriptors()),
     ),
     "rdna4_gfx125x": _AmdgpuCoreDescriptorSetBuilder(
         valu_sgpr_separation_cycles=5,

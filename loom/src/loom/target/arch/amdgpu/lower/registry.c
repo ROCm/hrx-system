@@ -47,6 +47,7 @@
 #include "loom/target/arch/amdgpu/lower/bitpack.h"
 #include "loom/target/arch/amdgpu/lower/buffer.h"
 #include "loom/target/arch/amdgpu/lower/buffer_descriptor.h"
+#include "loom/target/arch/amdgpu/lower/bvh.h"
 #include "loom/target/arch/amdgpu/lower/collective_payload.h"
 #include "loom/target/arch/amdgpu/lower/compare.h"
 #include "loom/target/arch/amdgpu/lower/constants.h"
@@ -612,6 +613,46 @@ LOOM_AMDGPU_DEFINE_DATA_SELECT(loom_amdgpu_select_kernel_async_wait_dispatch,
 LOOM_AMDGPU_DEFINE_DATA_EMIT(loom_amdgpu_emit_kernel_async_wait_dispatch,
                              loom_amdgpu_async_wait_plan_t,
                              loom_amdgpu_lower_kernel_async_wait)
+
+LOOM_AMDGPU_DEFINE_DATA_SELECT(
+    loom_amdgpu_select_kernel_bvh_intersect_ray_dispatch,
+    loom_amdgpu_bvh_intersect_plan_t,
+    loom_amdgpu_select_kernel_bvh_intersect_ray_plan)
+
+LOOM_AMDGPU_DEFINE_DATA_EMIT(
+    loom_amdgpu_emit_kernel_bvh_intersect_ray_dispatch,
+    loom_amdgpu_bvh_intersect_plan_t,
+    loom_amdgpu_lower_kernel_bvh_intersect_ray)
+
+LOOM_AMDGPU_DEFINE_DATA_SELECT(
+    loom_amdgpu_select_kernel_bvh8_intersect_ray_dispatch,
+    loom_amdgpu_bvh_intersect_plan_t,
+    loom_amdgpu_select_kernel_bvh8_intersect_ray_plan)
+
+LOOM_AMDGPU_DEFINE_DATA_EMIT(
+    loom_amdgpu_emit_kernel_bvh8_intersect_ray_dispatch,
+    loom_amdgpu_bvh_intersect_plan_t,
+    loom_amdgpu_lower_kernel_bvh8_intersect_ray)
+
+LOOM_AMDGPU_DEFINE_DATA_SELECT(
+    loom_amdgpu_select_kernel_bvh_dual_intersect_ray_dispatch,
+    loom_amdgpu_bvh_intersect_plan_t,
+    loom_amdgpu_select_kernel_bvh_dual_intersect_ray_plan)
+
+LOOM_AMDGPU_DEFINE_DATA_EMIT(
+    loom_amdgpu_emit_kernel_bvh_dual_intersect_ray_dispatch,
+    loom_amdgpu_bvh_intersect_plan_t,
+    loom_amdgpu_lower_kernel_bvh_dual_intersect_ray)
+
+LOOM_AMDGPU_DEFINE_DATA_SELECT(
+    loom_amdgpu_select_kernel_bvh_stack_push_pop_dispatch,
+    loom_amdgpu_bvh_stack_plan_t,
+    loom_amdgpu_select_kernel_bvh_stack_push_pop_plan)
+
+LOOM_AMDGPU_DEFINE_DATA_EMIT(
+    loom_amdgpu_emit_kernel_bvh_stack_push_pop_dispatch,
+    loom_amdgpu_bvh_stack_plan_t,
+    loom_amdgpu_lower_kernel_bvh_stack_push_pop)
 
 LOOM_AMDGPU_DEFINE_DATA_SELECT(loom_amdgpu_select_vector_cmpi_dispatch,
                                loom_amdgpu_vector_compare_plan_t,

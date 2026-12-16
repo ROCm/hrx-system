@@ -20,6 +20,7 @@ iree_py_library(
         "api.py",
         "atomic.py",
         "bitwise.py",
+        "bvh.py",
         "candidates.py",
         "categories.py",
         "cdna.py",

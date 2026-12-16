@@ -93,7 +93,7 @@ typedef struct loom_amdgpu_wait_node_state_t {
   uint8_t minimum_instruction_count;
 } loom_amdgpu_wait_node_state_t;
 
-static_assert(sizeof(loom_amdgpu_wait_node_state_t) == 12,
+static_assert(sizeof(loom_amdgpu_wait_node_state_t) == 16,
               "classified wait-node state must remain compact");
 
 // Target wait state indexed by the completed low schedule.

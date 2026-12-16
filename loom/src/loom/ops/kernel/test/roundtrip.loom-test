@@ -628,3 +628,46 @@ kernel.def @collective_arithmetic() {
   %maximum = kernel.workgroup.reduce<maximumf, preserve> %small : f8E5M2
   kernel.return
 }
+
+// ====
+
+// RUN: format bytecode
+
+kernel.def @bvh_ray_tracing() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%bvh: buffer, %node32: i32, %node64: i64, %nodes2: vector<2xi32>, %tmax: f32, %mask: i32, %orig: vector<3xf32>, %dir: vector<3xf32>, %inv: vector<3xf32>) {
+  %h32 = kernel.bvh.intersect.ray %bvh, %node32, %tmax, %orig, %dir, %inv : buffer, i32, f32, vector<3xf32>, vector<3xf32>, vector<3xf32> -> vector<4xi32>
+  %h64 = kernel.bvh.intersect.ray %bvh, %node64, %tmax, %orig, %dir, %inv {box_sort = largest, pointer_flags = true, triangle_return_mode = false} : buffer, i64, f32, vector<3xf32>, vector<3xf32>, vector<3xf32> -> vector<4xi32>
+  %h8 = kernel.bvh8.intersect.ray %bvh, %node32, %tmax, %mask, %orig, %dir {box_sort = midpoint, compressed_format = true, sort_triangles_first = true, wide_sort = true} : buffer, i32, f32, i32, vector<3xf32>, vector<3xf32> -> vector<10xi32>
+  %hd = kernel.bvh.dual.intersect.ray %bvh, %nodes2, %tmax, %mask, %orig, %dir {box_sort = disabled} : buffer, vector<2xi32>, f32, i32, vector<3xf32>, vector<3xf32> -> vector<10xi32>
+  %bytes = index.constant 512 : offset
+  %lds = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %sp0 = scalar.constant 0 : i32
+  %inv_node = scalar.constant -1 : i32
+  %pop1, %sp1 = kernel.bvh.stack.push.pop %lds, %sp0, %inv_node, %h32 {stack_limit = 64} : buffer, i32, i32, vector<4xi32> -> i32, i32
+  %c8 = vector.splat %inv_node : vector<8xi32>
+  %pop2, %sp2 = kernel.bvh.stack.push.pop %lds, %sp1, %inv_node, %c8 {stack_limit = 64} : buffer, i32, i32, vector<8xi32> -> vector<2xi32>, i32
+  kernel.return
+}
+
+// ----
+kernel.def @bvh_ray_tracing() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%bvh: buffer, %node32: i32, %node64: i64, %nodes2: vector<2xi32>, %tmax: f32, %mask: i32, %orig: vector<3xf32>, %dir: vector<3xf32>, %inv: vector<3xf32>) {
+  %h32 = kernel.bvh.intersect.ray %bvh, %node32, %tmax, %orig, %dir, %inv : buffer, i32, f32, vector<3xf32>, vector<3xf32>, vector<3xf32> -> vector<4xi32>
+  %h64 = kernel.bvh.intersect.ray %bvh, %node64, %tmax, %orig, %dir, %inv {box_sort = largest, pointer_flags = true, triangle_return_mode = false} : buffer, i64, f32, vector<3xf32>, vector<3xf32>, vector<3xf32> -> vector<4xi32>
+  %h8 = kernel.bvh8.intersect.ray %bvh, %node32, %tmax, %mask, %orig, %dir {box_sort = midpoint, compressed_format = true, sort_triangles_first = true, wide_sort = true} : buffer, i32, f32, i32, vector<3xf32>, vector<3xf32> -> vector<10xi32>
+  %hd = kernel.bvh.dual.intersect.ray %bvh, %nodes2, %tmax, %mask, %orig, %dir {box_sort = disabled} : buffer, vector<2xi32>, f32, i32, vector<3xf32>, vector<3xf32> -> vector<10xi32>
+  %bytes = index.constant 512 : offset
+  %lds = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %sp0 = scalar.constant 0 : i32
+  %inv_node = scalar.constant -1 : i32
+  %pop1, %sp1 = kernel.bvh.stack.push.pop %lds, %sp0, %inv_node, %h32 {stack_limit = 64} : buffer, i32, i32, vector<4xi32> -> i32, i32
+  %c8 = vector.splat %inv_node : vector<8xi32>
+  %pop2, %sp2 = kernel.bvh.stack.push.pop %lds, %sp1, %inv_node, %c8 {stack_limit = 64} : buffer, i32, i32, vector<8xi32> -> vector<2xi32>, i32
+  kernel.return
+}

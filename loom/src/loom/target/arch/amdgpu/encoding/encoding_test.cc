@@ -1526,4 +1526,92 @@ TEST(AmdgpuEncodingTest, InlineF32SourceRejectsUnsupportedBitPattern) {
   EXPECT_EQ(source, 0u);
 }
 
+TEST(AmdgpuEncodingTest, PacksRdna3MimgNsa1BvhIntersectRay) {
+  LOOM_AMDGPU_REQUIRE_ENCODING_TABLE(
+      table, LOOM_AMDGPU_DESCRIPTOR_SET_ORDINAL_RDNA3, "amdgpu.rdna3.core");
+  // image_bvh_intersect_ray v[4:7], [v8, v9, v[10:12], v[13:15], v[16:18]],
+  // s[8:11] (llvm-mc --mcpu=gfx1100: 0xf0648f81, 0x00020408, 0x100d0a09)
+  const loom_amdgpu_encoding_field_value_t field_values[] = {
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_NSA, .reserved = {}, .value = 1},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_UNORM, .reserved = {}, .value = 1},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_DMASK, .reserved = {}, .value = 0xf},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_R128, .reserved = {}, .value = 1},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_VADDR, .reserved = {}, .value = 8},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_VDATA, .reserved = {}, .value = 4},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_SRSRC, .reserved = {}, .value = 8},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_VADDRA, .reserved = {}, .value = 9},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_VADDRB, .reserved = {}, .value = 10},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_VADDRC, .reserved = {}, .value = 13},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_VADDRD, .reserved = {}, .value = 16},
+  };
+  loom_amdgpu_encoding_packet_t packet = {};
+  loom_amdgpu_encoding_pack(table, LOOM_AMDGPU_ENCODING_FORMAT_MIMG_NSA1,
+                            /*opcode=*/25, field_values,
+                            IREE_ARRAYSIZE(field_values), &packet);
+  EXPECT_EQ(packet.word_count, 3u);
+  EXPECT_EQ(packet.bit_count, 96u);
+  EXPECT_EQ(packet.words[0], UINT32_C(0xf0648f81));
+  EXPECT_EQ(packet.words[1], UINT32_C(0x00020408));
+  EXPECT_EQ(packet.words[2], UINT32_C(0x100d0a09));
+}
+
+TEST(AmdgpuEncodingTest, PacksRdna35DsBvhStackRtnB32) {
+  LOOM_AMDGPU_REQUIRE_ENCODING_TABLE(
+      table, LOOM_AMDGPU_DESCRIPTOR_SET_ORDINAL_RDNA3_5, "amdgpu.rdna3_5.core");
+  // ds_bvh_stack_rtn_b32 v4, v8, v9, v[12:15] offset:64
+  // (llvm-mc --mcpu=gfx1151: 0xdab40040, 0x040c0908)
+  const loom_amdgpu_encoding_field_value_t field_values[] = {
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_OFFSET0, .reserved = {}, .value = 64},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_OFFSET1, .reserved = {}, .value = 0},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_GDS, .reserved = {}, .value = 0},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_ADDR, .reserved = {}, .value = 8},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_DATA0, .reserved = {}, .value = 9},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_DATA1, .reserved = {}, .value = 12},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_VDST, .reserved = {}, .value = 4},
+  };
+  loom_amdgpu_encoding_packet_t packet = {};
+  loom_amdgpu_encoding_pack(table, LOOM_AMDGPU_ENCODING_FORMAT_DS,
+                            /*opcode=*/173, field_values,
+                            IREE_ARRAYSIZE(field_values), &packet);
+  EXPECT_EQ(packet.word_count, 2u);
+  EXPECT_EQ(packet.bit_count, 64u);
+  EXPECT_EQ(packet.words[0], UINT32_C(0xdab40040));
+  EXPECT_EQ(packet.words[1], UINT32_C(0x040c0908));
+}
+
+TEST(AmdgpuEncodingTest, PacksRdna4VimageBvh8AndWaitBvhcnt) {
+  LOOM_AMDGPU_REQUIRE_ENCODING_TABLE(
+      table, LOOM_AMDGPU_DESCRIPTOR_SET_ORDINAL_RDNA4, "amdgpu.rdna4.core");
+  // image_bvh8_intersect_ray v[0:9], [v[16:17], v[18:19], v[20:22], v[23:25],
+  // v26], s[8:11] (llvm-mc --mcpu=gfx1201: 0xd3e04010, 0x1a001000, 0x17141210)
+  const loom_amdgpu_encoding_field_value_t bvh8_fields[] = {
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_DMASK, .reserved = {}, .value = 0xf},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_R128, .reserved = {}, .value = 1},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_VDATA, .reserved = {}, .value = 0},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_RSRC, .reserved = {}, .value = 8},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_VADDR4, .reserved = {}, .value = 26},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_VADDR0, .reserved = {}, .value = 16},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_VADDR1, .reserved = {}, .value = 18},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_VADDR2, .reserved = {}, .value = 20},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_VADDR3, .reserved = {}, .value = 23},
+  };
+  loom_amdgpu_encoding_packet_t bvh8_packet = {};
+  loom_amdgpu_encoding_pack(table, LOOM_AMDGPU_ENCODING_FORMAT_VIMAGE,
+                            /*opcode=*/129, bvh8_fields,
+                            IREE_ARRAYSIZE(bvh8_fields), &bvh8_packet);
+  EXPECT_EQ(bvh8_packet.word_count, 3u);
+  EXPECT_EQ(bvh8_packet.bit_count, 96u);
+  EXPECT_EQ(bvh8_packet.words[0], UINT32_C(0xd3e04010));
+  EXPECT_EQ(bvh8_packet.words[1], UINT32_C(0x1a001000));
+  EXPECT_EQ(bvh8_packet.words[2], UINT32_C(0x17141210));
+
+  // s_wait_bvhcnt 0x0 (llvm-mc --mcpu=gfx1201: 0xbfc30000)
+  loom_amdgpu_encoding_packet_t wait_packet = {};
+  loom_amdgpu_encoding_pack_sopp_simm16(table, /*opcode=*/67, /*simm16=*/0,
+                                        &wait_packet);
+  EXPECT_EQ(wait_packet.word_count, 1u);
+  EXPECT_EQ(wait_packet.bit_count, 32u);
+  EXPECT_EQ(wait_packet.words[0], UINT32_C(0xbfc30000));
+}
+
 }  // namespace

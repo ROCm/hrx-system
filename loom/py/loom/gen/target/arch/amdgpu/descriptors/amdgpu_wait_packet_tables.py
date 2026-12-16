@@ -34,6 +34,7 @@ from loom.gen.target.arch.amdgpu.descriptors.amdgpu_planning_table_inputs import
 from loom.target.arch.amdgpu.descriptors import (  # noqa: E402
     _COUNTER_ALU,
     _COUNTER_ASYNC,
+    _COUNTER_BVH,
     _COUNTER_LDS,
     _COUNTER_SMEM,
     _COUNTER_TENSOR,
@@ -42,6 +43,7 @@ from loom.target.arch.amdgpu.descriptors import (  # noqa: E402
     _COUNTER_X,
     _WAIT_COUNTER_ALU_ENCODING_ID,
     _WAIT_COUNTER_ASYNC_ENCODING_ID,
+    _WAIT_COUNTER_BVH_ENCODING_ID,
     _WAIT_COUNTER_LDS_ENCODING_ID,
     _WAIT_COUNTER_LGKM_ENCODING_ID,
     _WAIT_COUNTER_SMEM_ENCODING_ID,
@@ -76,7 +78,7 @@ from loom.target.low_descriptors import (  # noqa: E402
 
 _UINT16_MAX = 0xFFFF
 _WAIT_PACKET_IMMEDIATE_CAPACITY = 4
-_WAIT_COUNTER_MASK_COUNT = 1 << _COUNTER_X
+_WAIT_COUNTER_MASK_COUNT = 1 << _COUNTER_BVH
 _WAIT_COUNTER_ALU_SCHEDULING_BITS = AMDGPU_PROCESSOR_SCHEDULING_VALU_TRANS_USE_DEPCTR | AMDGPU_PROCESSOR_SCHEDULING_VALU_SGPR_READ_DEPCTR
 _DEPENDENCY_MEMORY_SPACES = frozenset(
     (
@@ -146,12 +148,12 @@ def _descriptor_ref_constant_name(key: str) -> str:
 
 
 def _counter_mask(counter_id: int) -> int:
-    if counter_id < _COUNTER_VMEM_LOAD or counter_id > _COUNTER_X:
+    if counter_id < _COUNTER_VMEM_LOAD or counter_id > _COUNTER_BVH:
         raise ValueError(f"unknown AMDGPU wait counter id {counter_id}")
     return 1 << (counter_id - 1)
 
 
-_WAIT_COUNTER_READ_MASK = _counter_mask(_COUNTER_VMEM_LOAD) | _counter_mask(_COUNTER_LDS) | _counter_mask(_COUNTER_SMEM) | _counter_mask(_COUNTER_TENSOR) | _counter_mask(_COUNTER_ASYNC)
+_WAIT_COUNTER_READ_MASK = _counter_mask(_COUNTER_VMEM_LOAD) | _counter_mask(_COUNTER_LDS) | _counter_mask(_COUNTER_SMEM) | _counter_mask(_COUNTER_TENSOR) | _counter_mask(_COUNTER_ASYNC) | _counter_mask(_COUNTER_BVH)
 _WAIT_COUNTER_WRITE_MASK = _counter_mask(_COUNTER_VMEM_STORE) | _counter_mask(_COUNTER_LDS) | _counter_mask(_COUNTER_SMEM) | _counter_mask(_COUNTER_TENSOR) | _counter_mask(_COUNTER_ASYNC)
 
 
@@ -166,6 +168,7 @@ _IMMEDIATE_COUNTER_MASKS = {
     _WAIT_COUNTER_TENSOR_ENCODING_ID: _counter_mask(_COUNTER_TENSOR),
     _WAIT_COUNTER_ASYNC_ENCODING_ID: _counter_mask(_COUNTER_ASYNC),
     _WAIT_COUNTER_X_ENCODING_ID: _counter_mask(_COUNTER_X),
+    _WAIT_COUNTER_BVH_ENCODING_ID: _counter_mask(_COUNTER_BVH),
 }
 
 _COUNTER_MASK_EXPR_TERMS = (
@@ -180,6 +183,7 @@ _COUNTER_MASK_EXPR_TERMS = (
     (_counter_mask(_COUNTER_TENSOR), "LOOM_AMDGPU_WAIT_COUNTER_MASK_TENSOR"),
     (_counter_mask(_COUNTER_ASYNC), "LOOM_AMDGPU_WAIT_COUNTER_MASK_ASYNC"),
     (_counter_mask(_COUNTER_X), "LOOM_AMDGPU_WAIT_COUNTER_MASK_X"),
+    (_counter_mask(_COUNTER_BVH), "LOOM_AMDGPU_WAIT_COUNTER_MASK_BVH"),
 )
 
 
@@ -336,7 +340,7 @@ def _descriptor_set_wait_packet_rows(
             (row.no_wait_value - 1 for row in immediate_rows if row.counter_mask & (1 << slot)),
             default=0,
         )
-        for slot in range(_COUNTER_X)
+        for slot in range(_COUNTER_BVH)
     )
     range_row = _WaitPacketDescriptorRange(
         descriptor_set_key=descriptor_set.key,
@@ -388,7 +392,7 @@ def _full_drain_counter_mask(
     # Intersect the guarantees of every encoding so later packet selection
     # cannot weaken the completion already consumed by the planner.
     full_drain_mask = 0
-    for counter_id in range(_COUNTER_VMEM_LOAD, _COUNTER_X + 1):
+    for counter_id in range(_COUNTER_VMEM_LOAD, _COUNTER_BVH + 1):
         counter_bit = _counter_mask(counter_id)
         if not counter_mask & counter_bit:
             continue
@@ -732,7 +736,7 @@ def _emit_source(tables: _WaitPacketTables) -> str:
                 *(_selection_row_initializer(row) for row in tables.selection_rows),
                 "};",
                 "",
-                "static_assert(sizeof(loom_amdgpu_wait_packet_selection_template_t) == 4,",
+                "static_assert(sizeof(loom_amdgpu_wait_packet_selection_template_t) == 6,",
                 '              "wait-packet selection rows must stay compact");',
             ]
         )

@@ -50,12 +50,15 @@ from loom.dialect.target.defs import (
 )
 from loom.dsl import (
     ANY,
+    ATTR_TYPE_BOOL,
     ATTR_TYPE_ENUM,
     ATTR_TYPE_FLAGS,
     ATTR_TYPE_I64,
     ATTR_TYPE_STRING,
+    BUFFER,
     COMMAND_EFFECT,
     CONVERGENT,
+    FLOAT,
     I1,
     INDEX,
     INTEGER,
@@ -2317,6 +2320,332 @@ kernel_launch_concurrent = _launch_schedule(
 )
 
 # ============================================================================
+# Hardware BVH Ray-Tracing Operations
+# ============================================================================
+
+KernelBvhBoxSort = EnumDef(
+    "KernelBvhBoxSort",
+    [
+        EnumCase("closest", 0, doc="Sort intersected boxes by closest hit distance."),
+        EnumCase("largest", 1, doc="Sort intersected boxes by largest span (any-hit)."),
+        EnumCase("midpoint", 2, doc="Sort intersected boxes by midpoint distance."),
+        EnumCase("disabled", 3, doc="Disable hardware box sorting."),
+    ],
+    doc="Hardware BVH box-intersection sorting heuristic.",
+)
+
+kernel_bvh_intersect_ray = Op(
+    name="kernel.bvh.intersect.ray",
+    group=kernel_ops,
+    phase=OpPhase.EXECUTABLE,
+    doc=(
+        "Intersect a ray with a single BVH4 box or triangle node in global "
+        "memory using hardware ray-tracing acceleration (e.g., AMDGPU RDNA 3, "
+        "RDNA 3.5, and RDNA 4 image_bvh[64]_intersect_ray). Both 32-bit (i32) "
+        "and 64-bit (i64) node_ptr values are buffer-relative encoded node "
+        "pointers ((byte_offset >> 3) | node_type) anchored to the "
+        "256-byte-aligned bvh buffer base; i64 selects 64-bit node addressing "
+        "(supporting >32 GiB BVHs and optional high-bit pointer flags). "
+        "Returns four i32 lanes containing sorted child pointers for box nodes "
+        "or intersection parameters for triangle nodes."
+    ),
+    operands=[
+        Operand("bvh", BUFFER, doc="Global BVH acceleration-structure buffer."),
+        Operand("node_ptr", INTEGER, doc="32-bit or 64-bit BVH node pointer."),
+        Operand("ray_extent", FLOAT, doc="Maximum ray travel distance (f32 tmax)."),
+        Operand("ray_origin", VECTOR, doc="Ray origin as vector<3xf32>."),
+        Operand("ray_dir", VECTOR, doc="Ray direction as vector<3xf32>."),
+        Operand("ray_inv_dir", VECTOR, doc="Inverse ray direction (1/dir) as vector<3xf32>."),
+    ],
+    results=[
+        Result("result", VECTOR, doc="Intersection result as vector<4xi32>."),
+    ],
+    attrs=[
+        AttrDef(
+            "box_sort",
+            ATTR_TYPE_ENUM,
+            enum_def=KernelBvhBoxSort,
+            optional=True,
+            doc="Box-sorting heuristic (defaults to closest).",
+        ),
+        AttrDef(
+            "pointer_flags",
+            ATTR_TYPE_BOOL,
+            optional=True,
+            doc="Enable pointer flags in high bits of 64-bit node pointers (defaults to false).",
+        ),
+        AttrDef(
+            "triangle_return_mode",
+            ATTR_TYPE_BOOL,
+            optional=True,
+            doc="Return [t_num, t_den, u, v] for triangle hits (defaults to true).",
+        ),
+    ],
+    traits=[_KERNEL_EXECUTION_CONTEXT],
+    effects=[Reads("bvh")],
+    verify="loom_kernel_bvh_intersect_ray_verify",
+    format=[
+        Ref("bvh"),
+        COMMA,
+        Ref("node_ptr"),
+        COMMA,
+        Ref("ray_extent"),
+        COMMA,
+        Ref("ray_origin"),
+        COMMA,
+        Ref("ray_dir"),
+        COMMA,
+        Ref("ray_inv_dir"),
+        AttrDict(),
+        COLON,
+        TypeOf("bvh"),
+        COMMA,
+        TypeOf("node_ptr"),
+        COMMA,
+        TypeOf("ray_extent"),
+        COMMA,
+        TypeOf("ray_origin"),
+        COMMA,
+        TypeOf("ray_dir"),
+        COMMA,
+        TypeOf("ray_inv_dir"),
+        ARROW,
+        ResultType("result"),
+    ],
+    examples=[
+        "%hit = kernel.bvh.intersect.ray %bvh, %node, %tmax, %orig, %dir, %inv_dir : buffer, i64, f32, vector<3xf32>, vector<3xf32>, vector<3xf32> -> vector<4xi32>",
+        "%hit = kernel.bvh.intersect.ray %bvh, %node32, %tmax, %orig, %dir, %inv_dir {box_sort = largest} : buffer, i32, f32, vector<3xf32>, vector<3xf32>, vector<3xf32> -> vector<4xi32>",
+    ],
+)
+
+kernel_bvh8_intersect_ray = Op(
+    name="kernel.bvh8.intersect.ray",
+    group=kernel_ops,
+    phase=OpPhase.EXECUTABLE,
+    doc=(
+        "Intersect a ray with a single 8-wide BVH8 node in global memory using "
+        "RDNA 4 dual-engine hardware ray-tracing acceleration "
+        "(image_bvh8_intersect_ray). Returns ten i32 lanes of hardware "
+        "intersection output."
+    ),
+    operands=[
+        Operand("bvh", BUFFER, doc="Global BVH8 acceleration-structure buffer."),
+        Operand("node_ptr", INTEGER, doc="32-bit BVH8 node pointer (i32)."),
+        Operand("ray_extent", FLOAT, doc="Maximum ray travel distance (f32 tmax)."),
+        Operand("instance_mask", INTEGER, doc="8-bit instance cull mask in i32."),
+        Operand("ray_origin", VECTOR, doc="Ray origin as vector<3xf32>."),
+        Operand("ray_dir", VECTOR, doc="Ray direction as vector<3xf32>."),
+    ],
+    results=[
+        Result("result", VECTOR, doc="Intersection result as vector<10xi32>."),
+    ],
+    attrs=[
+        AttrDef(
+            "box_sort",
+            ATTR_TYPE_ENUM,
+            enum_def=KernelBvhBoxSort,
+            optional=True,
+            doc="Box-sorting heuristic (defaults to closest).",
+        ),
+        AttrDef(
+            "sort_triangles_first",
+            ATTR_TYPE_BOOL,
+            optional=True,
+            doc="Sort triangle hits ahead of box hits (defaults to true).",
+        ),
+        AttrDef(
+            "wide_sort",
+            ATTR_TYPE_BOOL,
+            optional=True,
+            doc="Enable 8-wide box sorting (defaults to true).",
+        ),
+        AttrDef(
+            "compressed_format",
+            ATTR_TYPE_BOOL,
+            optional=True,
+            doc="Use RDNA 4 compressed BVH8 node format (defaults to true).",
+        ),
+    ],
+    traits=[_KERNEL_EXECUTION_CONTEXT],
+    effects=[Reads("bvh")],
+    verify="loom_kernel_bvh8_intersect_ray_verify",
+    format=[
+        Ref("bvh"),
+        COMMA,
+        Ref("node_ptr"),
+        COMMA,
+        Ref("ray_extent"),
+        COMMA,
+        Ref("instance_mask"),
+        COMMA,
+        Ref("ray_origin"),
+        COMMA,
+        Ref("ray_dir"),
+        AttrDict(),
+        COLON,
+        TypeOf("bvh"),
+        COMMA,
+        TypeOf("node_ptr"),
+        COMMA,
+        TypeOf("ray_extent"),
+        COMMA,
+        TypeOf("instance_mask"),
+        COMMA,
+        TypeOf("ray_origin"),
+        COMMA,
+        TypeOf("ray_dir"),
+        ARROW,
+        ResultType("result"),
+    ],
+    examples=[
+        "%hit = kernel.bvh8.intersect.ray %bvh, %node, %tmax, %mask, %orig, %dir : buffer, i32, f32, i32, vector<3xf32>, vector<3xf32> -> vector<10xi32>",
+    ],
+)
+
+kernel_bvh_dual_intersect_ray = Op(
+    name="kernel.bvh.dual.intersect.ray",
+    group=kernel_ops,
+    phase=OpPhase.EXECUTABLE,
+    doc=(
+        "Intersect a ray simultaneously with two QBVH (BVH4) nodes in global "
+        "memory using RDNA 4 dual-engine hardware ray-tracing acceleration "
+        "(image_bvh_dual_intersect_ray). Returns ten i32 lanes of hardware "
+        "intersection output."
+    ),
+    operands=[
+        Operand("bvh", BUFFER, doc="Global BVH acceleration-structure buffer."),
+        Operand("node_ptrs", VECTOR, doc="Two 32-bit QBVH node pointers as vector<2xi32>."),
+        Operand("ray_extent", FLOAT, doc="Maximum ray travel distance (f32 tmax)."),
+        Operand("instance_mask", INTEGER, doc="8-bit instance cull mask in i32."),
+        Operand("ray_origin", VECTOR, doc="Ray origin as vector<3xf32>."),
+        Operand("ray_dir", VECTOR, doc="Ray direction as vector<3xf32>."),
+    ],
+    results=[
+        Result("result", VECTOR, doc="Intersection result as vector<10xi32>."),
+    ],
+    attrs=[
+        AttrDef(
+            "box_sort",
+            ATTR_TYPE_ENUM,
+            enum_def=KernelBvhBoxSort,
+            optional=True,
+            doc="Box-sorting heuristic (defaults to closest).",
+        ),
+        AttrDef(
+            "sort_triangles_first",
+            ATTR_TYPE_BOOL,
+            optional=True,
+            doc="Sort triangle hits ahead of box hits (defaults to false).",
+        ),
+        AttrDef(
+            "wide_sort",
+            ATTR_TYPE_BOOL,
+            optional=True,
+            doc="Enable wide box sorting (defaults to false).",
+        ),
+        AttrDef(
+            "compressed_format",
+            ATTR_TYPE_BOOL,
+            optional=True,
+            doc="Use compressed node format (defaults to false).",
+        ),
+    ],
+    traits=[_KERNEL_EXECUTION_CONTEXT],
+    effects=[Reads("bvh")],
+    verify="loom_kernel_bvh_dual_intersect_ray_verify",
+    format=[
+        Ref("bvh"),
+        COMMA,
+        Ref("node_ptrs"),
+        COMMA,
+        Ref("ray_extent"),
+        COMMA,
+        Ref("instance_mask"),
+        COMMA,
+        Ref("ray_origin"),
+        COMMA,
+        Ref("ray_dir"),
+        AttrDict(),
+        COLON,
+        TypeOf("bvh"),
+        COMMA,
+        TypeOf("node_ptrs"),
+        COMMA,
+        TypeOf("ray_extent"),
+        COMMA,
+        TypeOf("instance_mask"),
+        COMMA,
+        TypeOf("ray_origin"),
+        COMMA,
+        TypeOf("ray_dir"),
+        ARROW,
+        ResultType("result"),
+    ],
+    examples=[
+        "%hit = kernel.bvh.dual.intersect.ray %bvh, %nodes, %tmax, %mask, %orig, %dir : buffer, vector<2xi32>, f32, i32, vector<3xf32>, vector<3xf32> -> vector<10xi32>",
+    ],
+)
+
+kernel_bvh_stack_push_pop = Op(
+    name="kernel.bvh.stack.push.pop",
+    group=kernel_ops,
+    phase=OpPhase.EXECUTABLE,
+    doc=(
+        "Push up to 4 or 8 BVH child nodes onto a per-lane LDS traversal stack "
+        "and pop the next 1 or 2 nodes to visit in a single hardware DS "
+        "instruction (RDNA 3/3.5 ds_bvh_stack_rtn_b32; RDNA 4 "
+        "ds_bvh_stack_push4_pop1_rtn_b32, ds_bvh_stack_push8_pop1_rtn_b32, "
+        "ds_bvh_stack_push8_pop2_rtn_b64). Returns (popped, next_stack_ptr)."
+    ),
+    operands=[
+        Operand("stack", BUFFER, doc="Workgroup/LDS backing buffer for the traversal stack."),
+        Operand("stack_ptr", INTEGER, doc="Current per-lane LDS stack pointer (i32)."),
+        Operand("node_offset", INTEGER, doc="Node offset / last visited node (i32 data0)."),
+        Operand("children", VECTOR, doc="Candidate child nodes as vector<4xi32> or vector<8xi32>."),
+    ],
+    results=[
+        Result("popped", ANY, doc="Popped node (i32) or pair of nodes (vector<2xi32>)."),
+        Result("next_stack_ptr", INTEGER, doc="Updated per-lane LDS stack pointer (i32)."),
+    ],
+    attrs=[
+        AttrDef(
+            "stack_limit",
+            ATTR_TYPE_I64,
+            doc="Hardware stack limit / entry count encoded in the DS 16-bit offset (0..65535).",
+        ),
+    ],
+    traits=[_KERNEL_EXECUTION_CONTEXT],
+    effects=[Reads("stack"), Writes("stack")],
+    verify="loom_kernel_bvh_stack_push_pop_verify",
+    format=[
+        Ref("stack"),
+        COMMA,
+        Ref("stack_ptr"),
+        COMMA,
+        Ref("node_offset"),
+        COMMA,
+        Ref("children"),
+        AttrDict(),
+        COLON,
+        TypeOf("stack"),
+        COMMA,
+        TypeOf("stack_ptr"),
+        COMMA,
+        TypeOf("node_offset"),
+        COMMA,
+        TypeOf("children"),
+        ARROW,
+        ResultType("popped"),
+        COMMA,
+        ResultType("next_stack_ptr"),
+    ],
+    examples=[
+        "%node, %sp1 = kernel.bvh.stack.push.pop %stack, %sp0, %off, %children {stack_limit = 64} : buffer, i32, i32, vector<4xi32> -> i32, i32",
+        "%nodes, %sp1 = kernel.bvh.stack.push.pop %stack, %sp0, %off, %children8 {stack_limit = 64} : buffer, i32, i32, vector<8xi32> -> vector<2xi32>, i32",
+    ],
+)
+
+# ============================================================================
 # Registry
 # ============================================================================
 
@@ -2384,4 +2713,8 @@ ALL_KERNEL_OPS: tuple[Op, ...] = (
     kernel_launch_concurrent,
     kernel_barrier_arrive,
     kernel_barrier_wait,
+    kernel_bvh_intersect_ray,
+    kernel_bvh8_intersect_ray,
+    kernel_bvh_dual_intersect_ray,
+    kernel_bvh_stack_push_pop,
 )

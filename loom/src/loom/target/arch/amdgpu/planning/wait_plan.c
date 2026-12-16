@@ -53,7 +53,7 @@ typedef struct loom_amdgpu_wait_producer_state_t {
   loom_value_ordinal_t preserved_source_ordinal;
 } loom_amdgpu_wait_producer_state_t;
 
-static_assert(sizeof(loom_amdgpu_wait_producer_state_t) == 80,
+static_assert(sizeof(loom_amdgpu_wait_producer_state_t) == 88,
               "preserved readiness must fit existing producer-state padding");
 
 typedef enum loom_amdgpu_wait_xcnt_group_e {
@@ -214,6 +214,8 @@ iree_string_view_t loom_amdgpu_wait_counter_name(uint16_t counter_id) {
       return IREE_SV("async");
     case LOOM_AMDGPU_WAIT_COUNTER_X:
       return IREE_SV("x");
+    case LOOM_AMDGPU_WAIT_COUNTER_BVH:
+      return IREE_SV("bvh");
     case LOOM_AMDGPU_WAIT_COUNTER_NONE:
     default:
       return IREE_SV("unknown");
@@ -239,6 +241,8 @@ iree_string_view_t loom_amdgpu_wait_counter_progress_class_name(
       return IREE_SV("amdgpu.async");
     case LOOM_AMDGPU_WAIT_COUNTER_X:
       return IREE_SV("amdgpu.x");
+    case LOOM_AMDGPU_WAIT_COUNTER_BVH:
+      return IREE_SV("amdgpu.bvh");
     case LOOM_AMDGPU_WAIT_COUNTER_NONE:
     default:
       return IREE_SV("amdgpu.unknown");

@@ -18,19 +18,19 @@ enum {
   LOOM_AMDGPU_WAIT_MEMORY_SPACE_FLAG_MASK =
       ((1u << LOOM_AMDGPU_WAIT_MEMORY_SPACE_COUNT) - 1u)
       << LOOM_LOW_MEMORY_SPACE_GENERIC,
-  LOOM_AMDGPU_WAIT_MEMORY_WRITE_COUNTER_SHIFT = 8,
+  LOOM_AMDGPU_WAIT_MEMORY_WRITE_COUNTER_SHIFT = 16,
   LOOM_AMDGPU_WAIT_STORAGE_LEASES_PER_WORD = 64,
 };
 
 static_assert(LOOM_AMDGPU_WAIT_MEMORY_SPACE_COUNT <= 8,
               "memory-space frontier flags must fit in one byte");
-static_assert(LOOM_AMDGPU_WAIT_COUNTER_SLOT_COUNT <= 8,
-              "memory frontier counter masks must fit in one byte");
+static_assert(LOOM_AMDGPU_WAIT_COUNTER_SLOT_COUNT <= 16,
+              "memory frontier counter masks must fit in 16 bits");
 static_assert(LOOM_AMDGPU_WAIT_COUNTER_MASK_ALL ==
                   (1u << LOOM_AMDGPU_WAIT_COUNTER_SLOT_COUNT) - 1u,
               "memory frontier counter masks must use dense low bits");
 static_assert(sizeof(loom_amdgpu_wait_memory_state_t) ==
-                  LOOM_AMDGPU_WAIT_MEMORY_SPACE_COUNT * sizeof(uint16_t),
+                  LOOM_AMDGPU_WAIT_MEMORY_SPACE_COUNT * sizeof(uint32_t),
               "memory frontier state must not acquire padding");
 static_assert(sizeof(loom_amdgpu_wait_memory_completion_t) == 2,
               "memory completions must retain two compact alias sets");
@@ -136,7 +136,7 @@ static bool loom_amdgpu_wait_memory_state_union_changed(
   bool changed = false;
   for (uint32_t space = 0; space < LOOM_AMDGPU_WAIT_MEMORY_SPACE_COUNT;
        ++space) {
-    const uint16_t access_counter_masks = target->access_counter_masks[space] |
+    const uint32_t access_counter_masks = target->access_counter_masks[space] |
                                           source->access_counter_masks[space];
     changed |= access_counter_masks != target->access_counter_masks[space];
     target->access_counter_masks[space] = access_counter_masks;
@@ -344,10 +344,10 @@ static void loom_amdgpu_wait_memory_state_drain(
   if (counter_mask == 0) {
     return;
   }
-  const uint8_t retained_counter_mask = (uint8_t)~counter_mask;
-  const uint16_t retained_access_counter_masks =
-      (uint16_t)retained_counter_mask |
-      ((uint16_t)retained_counter_mask
+  const uint16_t retained_counter_mask = (uint16_t)~counter_mask;
+  const uint32_t retained_access_counter_masks =
+      (uint32_t)retained_counter_mask |
+      ((uint32_t)retained_counter_mask
        << LOOM_AMDGPU_WAIT_MEMORY_WRITE_COUNTER_SHIFT);
   for (uint32_t space = 0; space < LOOM_AMDGPU_WAIT_MEMORY_SPACE_COUNT;
        ++space) {
@@ -397,12 +397,14 @@ static void loom_amdgpu_wait_memory_state_complete_incoming(
   for (uint32_t space = 0; space < LOOM_AMDGPU_WAIT_MEMORY_SPACE_COUNT;
        ++space) {
     const uint32_t space_flag = 1u << (space + LOOM_LOW_MEMORY_SPACE_GENERIC);
-    const uint16_t completed_access_mask =
-        (iree_any_bit_set(completion->read_space_flags, space_flag) ? UINT8_MAX
-                                                                    : 0) |
+    const uint32_t completed_access_mask =
+        (iree_any_bit_set(completion->read_space_flags, space_flag)
+             ? (uint32_t)UINT16_MAX
+             : 0u) |
         (iree_any_bit_set(completion->write_space_flags, space_flag)
-             ? UINT8_MAX << LOOM_AMDGPU_WAIT_MEMORY_WRITE_COUNTER_SHIFT
-             : 0);
+             ? (uint32_t)UINT16_MAX
+                   << LOOM_AMDGPU_WAIT_MEMORY_WRITE_COUNTER_SHIFT
+             : 0u);
     state->access_counter_masks[space] &= ~completed_access_mask;
   }
 }
@@ -410,7 +412,7 @@ static void loom_amdgpu_wait_memory_state_complete_incoming(
 static void loom_amdgpu_wait_memory_state_add_access(
     loom_amdgpu_wait_memory_state_t* state,
     loom_amdgpu_wait_memory_space_flags_t producer_space_flags,
-    uint16_t access_counter_masks) {
+    uint32_t access_counter_masks) {
   if (producer_space_flags == 0 || access_counter_masks == 0) {
     return;
   }
@@ -446,10 +448,10 @@ static void loom_amdgpu_wait_memory_state_add_node(
                      ~LOOM_AMDGPU_WAIT_COUNTER_MASK_ALL,
                  0u);
   loom_amdgpu_wait_memory_state_add_access(state, node->read_space_flags,
-                                           (uint8_t)read_counter_mask);
+                                           (uint16_t)read_counter_mask);
   loom_amdgpu_wait_memory_state_add_access(
       state, node->write_space_flags,
-      (uint16_t)(uint8_t)write_counter_mask
+      (uint32_t)(uint16_t)write_counter_mask
           << LOOM_AMDGPU_WAIT_MEMORY_WRITE_COUNTER_SHIFT);
 }
 
@@ -487,11 +489,11 @@ static uint32_t loom_amdgpu_wait_memory_state_query(
     const uint32_t space_index =
         (uint32_t)iree_math_count_trailing_zeros_u32(space_flags);
     IREE_ASSERT_LT(space_index, LOOM_AMDGPU_WAIT_MEMORY_SPACE_COUNT);
-    const uint16_t access_counter_masks =
+    const uint32_t access_counter_masks =
         state->access_counter_masks[space_index];
     if (iree_any_bit_set(access_flags,
                          LOOM_AMDGPU_WAIT_MEMORY_ACCESS_FLAG_READ)) {
-      counter_mask |= (uint32_t)(uint8_t)access_counter_masks;
+      counter_mask |= (uint32_t)(uint16_t)access_counter_masks;
     }
     if (iree_any_bit_set(access_flags,
                          LOOM_AMDGPU_WAIT_MEMORY_ACCESS_FLAG_WRITE)) {

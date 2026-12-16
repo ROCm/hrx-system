@@ -1099,4 +1099,36 @@ static const loom_amdgpu_lower_dispatch_row_t
                 loom_amdgpu_emit_kernel_async_wait_dispatch,
                 loom_amdgpu_low_legality_verify_kernel_async,
                 LOOM_AMDGPU_STORAGE_NONE),
+        [LOOM_AMDGPU_OP_INDEX(LOOM_OP_KERNEL_BVH_INTERSECT_RAY)] =
+            LOOM_AMDGPU_RECIPE_DATA_STORAGE_ROW(
+                LOOM_OP_KERNEL_BVH_INTERSECT_RAY,
+                loom_amdgpu_bvh_intersect_plan_t,
+                loom_amdgpu_select_kernel_bvh_intersect_ray_dispatch,
+                loom_amdgpu_emit_kernel_bvh_intersect_ray_dispatch,
+                loom_amdgpu_low_legality_verify_kernel_bvh,
+                LOOM_AMDGPU_STORAGE_SOURCE_OPERANDS),
+        [LOOM_AMDGPU_OP_INDEX(LOOM_OP_KERNEL_BVH8_INTERSECT_RAY)] =
+            LOOM_AMDGPU_RECIPE_DATA_STORAGE_ROW(
+                LOOM_OP_KERNEL_BVH8_INTERSECT_RAY,
+                loom_amdgpu_bvh_intersect_plan_t,
+                loom_amdgpu_select_kernel_bvh8_intersect_ray_dispatch,
+                loom_amdgpu_emit_kernel_bvh8_intersect_ray_dispatch,
+                loom_amdgpu_low_legality_verify_kernel_bvh,
+                LOOM_AMDGPU_STORAGE_SOURCE_OPERANDS),
+        [LOOM_AMDGPU_OP_INDEX(LOOM_OP_KERNEL_BVH_DUAL_INTERSECT_RAY)] =
+            LOOM_AMDGPU_RECIPE_DATA_STORAGE_ROW(
+                LOOM_OP_KERNEL_BVH_DUAL_INTERSECT_RAY,
+                loom_amdgpu_bvh_intersect_plan_t,
+                loom_amdgpu_select_kernel_bvh_dual_intersect_ray_dispatch,
+                loom_amdgpu_emit_kernel_bvh_dual_intersect_ray_dispatch,
+                loom_amdgpu_low_legality_verify_kernel_bvh,
+                LOOM_AMDGPU_STORAGE_SOURCE_OPERANDS),
+        [LOOM_AMDGPU_OP_INDEX(LOOM_OP_KERNEL_BVH_STACK_PUSH_POP)] =
+            LOOM_AMDGPU_RECIPE_DATA_STORAGE_ROW(
+                LOOM_OP_KERNEL_BVH_STACK_PUSH_POP,
+                loom_amdgpu_bvh_stack_plan_t,
+                loom_amdgpu_select_kernel_bvh_stack_push_pop_dispatch,
+                loom_amdgpu_emit_kernel_bvh_stack_push_pop_dispatch,
+                loom_amdgpu_low_legality_verify_kernel_bvh,
+                LOOM_AMDGPU_STORAGE_SOURCE_OPERANDS),
 };

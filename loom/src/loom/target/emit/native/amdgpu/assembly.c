@@ -931,6 +931,7 @@ static iree_status_t loom_amdgpu_append_native_asm_form_values(
     const loom_low_asm_layout_t* layout, bool* in_list) {
   const loom_low_descriptor_set_t* descriptor_set =
       context->schedule->target.descriptor_set;
+  bool suppress_next_separator = false;
   for (uint16_t i = 0;
        i < layout->native_assembly_value_count && *context->accepted; ++i) {
     const uint32_t native_value_index = layout->native_assembly_value_start + i;
@@ -938,16 +939,27 @@ static iree_status_t loom_amdgpu_append_native_asm_form_values(
     IREE_ASSERT(descriptor_set->native_asm_values != NULL);
     const loom_low_native_asm_value_t* value =
         &descriptor_set->native_asm_values[native_value_index];
+    const bool is_open_bracket =
+        value->kind == LOOM_LOW_NATIVE_ASM_VALUE_KIND_LITERAL &&
+        iree_string_view_equal(loom_native_assembly_descriptor_string(
+                                   descriptor_set, value->literal_string_ref),
+                               IREE_SV("["));
+    const bool is_close_bracket =
+        value->kind == LOOM_LOW_NATIVE_ASM_VALUE_KIND_LITERAL &&
+        iree_string_view_equal(loom_native_assembly_descriptor_string(
+                                   descriptor_set, value->literal_string_ref),
+                               IREE_SV("]"));
     const bool is_named_modifier =
         value->kind == LOOM_LOW_NATIVE_ASM_VALUE_KIND_MODIFIER_LITERAL ||
         (value->kind ==
              LOOM_LOW_NATIVE_ASM_VALUE_KIND_IMMEDIATE_TARGET_FORMAT &&
          loom_amdgpu_native_asm_format_is_named_modifier(
              value->target_format_id));
-    if (!is_named_modifier) {
+    if (!is_named_modifier && !is_close_bracket && !suppress_next_separator) {
       IREE_RETURN_IF_ERROR(
           loom_amdgpu_append_asm_form_separator(context, in_list));
     }
+    suppress_next_separator = is_open_bracket;
     IREE_RETURN_IF_ERROR(
         loom_amdgpu_append_native_asm_form_value(context, value));
   }

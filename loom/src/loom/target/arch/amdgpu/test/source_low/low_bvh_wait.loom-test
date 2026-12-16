@@ -1,0 +1,54 @@
+// RUN: emit amdgpu-assembly @bvh4_wait_rdna35
+
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @bvh4_wait_rdna35(
+    %node: reg<amdgpu.vgpr>,
+    %tmax: reg<amdgpu.vgpr>,
+    %orig: reg<amdgpu.vgpr x3>,
+    %dir: reg<amdgpu.vgpr x3>,
+    %inv: reg<amdgpu.vgpr x3>,
+    %rsrc: reg<amdgpu.sgpr x4>,
+    %out: reg<amdgpu.sgpr x2>) asm {
+  %hit = image_bvh_intersect_ray_nsa %node, %tmax, %orig, %dir, %inv, %rsrc
+  %h0 = slice %hit[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %z = v_mov_b32 0
+  global_store_b32_saddr %z, %h0, %out
+  return
+}
+
+// ----
+  v_mov_b32 v11, 0
+  image_bvh_intersect_ray v[0:3], [v0, v1, v[2:4], v[5:7], v[8:10]], s[0:3]
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  global_store_b32 v11, v0, s[4:5] offset:0
+  s_waitcnt_vscnt vscnt(0)
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @bvh8_wait_rdna4
+
+amdgpu.target<gfx1201> @target
+
+low.func.def target<amdgpu.rdna4.core>(@target) @bvh8_wait_rdna4(
+    %base_shr3: reg<amdgpu.vgpr x2>,
+    %tmax_mask: reg<amdgpu.vgpr x2>,
+    %orig: reg<amdgpu.vgpr x3>,
+    %dir: reg<amdgpu.vgpr x3>,
+    %node: reg<amdgpu.vgpr>,
+    %rsrc: reg<amdgpu.sgpr x4>,
+    %out: reg<amdgpu.sgpr x2>) asm {
+  %hit = image_bvh8_intersect_ray %base_shr3, %tmax_mask, %orig, %dir, %node, %rsrc
+  %h0 = slice %hit[0] : reg<amdgpu.vgpr x10> -> reg<amdgpu.vgpr>
+  %z = v_mov_b32 0
+  global_store_b32_saddr %z, %h0, %out
+  return
+}
+
+// ----
+  v_mov_b32 v11, 0
+  image_bvh8_intersect_ray v[0:9], [v[0:1], v[2:3], v[4:6], v[7:9], v10], s[0:3]
+  s_wait_bvhcnt bvhcnt(0)
+  global_store_b32 v11, v0, s[4:5] offset:0
+  s_wait_storecnt storecnt(0)
+  s_endpgm

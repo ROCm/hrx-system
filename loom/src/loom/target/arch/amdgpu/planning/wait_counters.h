@@ -31,11 +31,13 @@ enum loom_amdgpu_wait_counter_e {
   LOOM_AMDGPU_WAIT_COUNTER_ASYNC = 7,
   // Gfx125x memory-source translation lifetime counter.
   LOOM_AMDGPU_WAIT_COUNTER_X = 8,
+  // RDNA4 hardware BVH ray-intersection completion counter (BVHCNT).
+  LOOM_AMDGPU_WAIT_COUNTER_BVH = 9,
 };
 
 // Number of concrete AMDGPU wait-counter slots. Counter ids are one-based, so
 // slot ids map to counter ids by adding one.
-#define LOOM_AMDGPU_WAIT_COUNTER_SLOT_COUNT LOOM_AMDGPU_WAIT_COUNTER_X
+#define LOOM_AMDGPU_WAIT_COUNTER_SLOT_COUNT LOOM_AMDGPU_WAIT_COUNTER_BVH
 
 // Bit masks for AMDGPU wait counters. These are descriptor-overlay ids, not
 // native instruction bit encodings.
@@ -47,13 +49,15 @@ enum loom_amdgpu_wait_counter_e {
 #define LOOM_AMDGPU_WAIT_COUNTER_MASK_TENSOR ((uint32_t)1u << 5)
 #define LOOM_AMDGPU_WAIT_COUNTER_MASK_ASYNC ((uint32_t)1u << 6)
 #define LOOM_AMDGPU_WAIT_COUNTER_MASK_X ((uint32_t)1u << 7)
+#define LOOM_AMDGPU_WAIT_COUNTER_MASK_BVH ((uint32_t)1u << 8)
 #define LOOM_AMDGPU_WAIT_COUNTER_MASK_VMEM   \
   (LOOM_AMDGPU_WAIT_COUNTER_MASK_VMEM_LOAD | \
    LOOM_AMDGPU_WAIT_COUNTER_MASK_VMEM_STORE)
 #define LOOM_AMDGPU_WAIT_COUNTER_MASK_READ                                  \
   (LOOM_AMDGPU_WAIT_COUNTER_MASK_VMEM_LOAD |                                \
    LOOM_AMDGPU_WAIT_COUNTER_MASK_LDS | LOOM_AMDGPU_WAIT_COUNTER_MASK_SMEM | \
-   LOOM_AMDGPU_WAIT_COUNTER_MASK_TENSOR | LOOM_AMDGPU_WAIT_COUNTER_MASK_ASYNC)
+   LOOM_AMDGPU_WAIT_COUNTER_MASK_TENSOR |                                   \
+   LOOM_AMDGPU_WAIT_COUNTER_MASK_ASYNC | LOOM_AMDGPU_WAIT_COUNTER_MASK_BVH)
 #define LOOM_AMDGPU_WAIT_COUNTER_MASK_WRITE                                 \
   (LOOM_AMDGPU_WAIT_COUNTER_MASK_VMEM_STORE |                               \
    LOOM_AMDGPU_WAIT_COUNTER_MASK_LDS | LOOM_AMDGPU_WAIT_COUNTER_MASK_SMEM | \
@@ -69,15 +73,15 @@ enum loom_amdgpu_wait_counter_e {
 // Compact set of logical AMDGPU wait counters. Counter masks are stored in
 // dense planning tables, while arithmetic and public query results widen to
 // uint32_t.
-typedef uint8_t loom_amdgpu_wait_counter_mask_t;
+typedef uint16_t loom_amdgpu_wait_counter_mask_t;
 
-static_assert(LOOM_AMDGPU_WAIT_COUNTER_MASK_ALL <= UINT8_MAX,
+static_assert(LOOM_AMDGPU_WAIT_COUNTER_MASK_ALL <= UINT16_MAX,
               "wait-counter masks must fit their packed representation");
 
 // Returns true when |counter_id| names a concrete AMDGPU wait counter.
 static inline bool loom_amdgpu_wait_counter_id_is_valid(uint16_t counter_id) {
   return counter_id >= LOOM_AMDGPU_WAIT_COUNTER_VMEM_LOAD &&
-         counter_id <= LOOM_AMDGPU_WAIT_COUNTER_X;
+         counter_id <= LOOM_AMDGPU_WAIT_COUNTER_BVH;
 }
 
 // Converts a concrete one-based counter id into its dense zero-based slot.

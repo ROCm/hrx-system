@@ -94,6 +94,8 @@ typedef enum loom_amdgpu_encoding_format_e {
   LOOM_AMDGPU_ENCODING_FORMAT_FLAT_GLOBAL = 15,
   // RDNA3 scratch/private-memory instruction format.
   LOOM_AMDGPU_ENCODING_FORMAT_FLAT_SCRATCH = 16,
+  // RDNA3 image / BVH instruction format.
+  LOOM_AMDGPU_ENCODING_FORMAT_MIMG = 18,
   // Scalar compare instruction format.
   LOOM_AMDGPU_ENCODING_FORMAT_SOPC = 20,
   // Scalar compare instruction format with mandatory literal.
@@ -114,6 +116,8 @@ typedef enum loom_amdgpu_encoding_format_e {
   LOOM_AMDGPU_ENCODING_FORMAT_VSAMPLE = 33,
   // RDNA4 scratch/private-memory instruction format.
   LOOM_AMDGPU_ENCODING_FORMAT_VSCRATCH = 34,
+  // RDNA3 non-sequential-address image / BVH instruction format (1 extra dword).
+  LOOM_AMDGPU_ENCODING_FORMAT_MIMG_NSA1 = 35,
   // Vector one-source 32-bit instruction format.
   LOOM_AMDGPU_ENCODING_FORMAT_VOP1 = 30,
   // RDNA4 scaled WMMA 128-bit paired VOP3P instruction format.

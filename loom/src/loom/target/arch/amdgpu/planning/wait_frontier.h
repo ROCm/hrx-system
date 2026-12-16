@@ -86,7 +86,7 @@ typedef struct loom_amdgpu_wait_frontier_node_t {
   uint16_t younger_vmem_result_count;
 } loom_amdgpu_wait_frontier_node_t;
 
-static_assert(sizeof(loom_amdgpu_wait_frontier_node_t) == 10,
+static_assert(sizeof(loom_amdgpu_wait_frontier_node_t) == 14,
               "wait frontier node facts must remain compact");
 
 // Only known completion classes provide issue-order bounds.
@@ -121,9 +121,9 @@ uint32_t loom_amdgpu_wait_vmem_intervening_count(
 
 // Outstanding counter masks indexed by aliasing consumer memory space.
 typedef struct loom_amdgpu_wait_memory_state_t {
-  // Packed read counters in the low byte and write counters in the high byte
-  // for each normalized consumer space.
-  uint16_t access_counter_masks[LOOM_AMDGPU_WAIT_MEMORY_SPACE_COUNT];
+  // Packed read counters in the low 16 bits and write counters in the high
+  // 16 bits for each normalized consumer space.
+  uint32_t access_counter_masks[LOOM_AMDGPU_WAIT_MEMORY_SPACE_COUNT];
 } loom_amdgpu_wait_memory_state_t;
 
 // Incoming memory effects completed on every path through one block.

@@ -7408,3 +7408,51 @@ def test_gfx940_scratch_memory_forms_cover_spill_packets() -> None:
         "sc0",
         "sc1",
     )
+
+
+def test_bvh_descriptors_present_on_rdna3_35_4_and_absent_on_cdna_and_gfx125x() -> None:
+    from loom.target.arch.amdgpu.descriptors.api import _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS
+
+    def _keys_for(arch: str) -> set[str]:
+        builder = _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[arch]
+        return (
+            {o.descriptor_key for o in builder.overlay_rows()}
+            | {d.key for d in builder.extra_descriptors}
+        )
+
+    rdna3_keys = _keys_for("rdna3")
+    rdna35_keys = _keys_for("rdna3_5")
+    rdna4_keys = _keys_for("rdna4")
+    gfx125x_keys = _keys_for("rdna4_gfx125x")
+    cdna_keys = _keys_for("cdna3")
+
+    rdna3_expected = {
+        "amdgpu.image_bvh_intersect_ray",
+        "amdgpu.image_bvh64_intersect_ray",
+        "amdgpu.image_bvh_intersect_ray.nsa",
+        "amdgpu.image_bvh64_intersect_ray.nsa",
+        "amdgpu.ds_bvh_stack_rtn_b32",
+    }
+    rdna4_expected = {
+        "amdgpu.image_bvh_intersect_ray.nsa",
+        "amdgpu.image_bvh64_intersect_ray.nsa",
+        "amdgpu.image_bvh8_intersect_ray",
+        "amdgpu.image_bvh_dual_intersect_ray",
+        "amdgpu.s_wait_bvhcnt",
+        "amdgpu.ds_bvh_stack_push4_pop1_rtn_b32",
+        "amdgpu.ds_bvh_stack_push8_pop1_rtn_b32",
+        "amdgpu.ds_bvh_stack_push8_pop2_rtn_b64",
+    }
+
+    assert rdna3_expected <= rdna3_keys
+    assert rdna3_expected <= rdna35_keys
+    assert "amdgpu.image_bvh8_intersect_ray" not in rdna3_keys
+    assert "amdgpu.image_bvh8_intersect_ray" not in rdna35_keys
+    assert "amdgpu.s_wait_bvhcnt" not in rdna3_keys
+
+    assert rdna4_expected <= rdna4_keys
+    assert "amdgpu.ds_bvh_stack_rtn_b32" not in rdna4_keys
+
+    assert not (rdna3_expected & cdna_keys)
+    assert not (rdna4_expected & cdna_keys)
+    assert not (rdna4_expected & gfx125x_keys)

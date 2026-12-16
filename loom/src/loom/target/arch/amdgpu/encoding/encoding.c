@@ -205,12 +205,18 @@ iree_string_view_t loom_amdgpu_encoding_format_name(uint16_t encoding_format) {
       return IREE_SV("flat_global");
     case LOOM_AMDGPU_ENCODING_FORMAT_FLAT_SCRATCH:
       return IREE_SV("flat_scratch");
+    case LOOM_AMDGPU_ENCODING_FORMAT_MIMG:
+      return IREE_SV("mimg");
+    case LOOM_AMDGPU_ENCODING_FORMAT_MIMG_NSA1:
+      return IREE_SV("mimg_nsa1");
     case LOOM_AMDGPU_ENCODING_FORMAT_VDS:
       return IREE_SV("vds");
     case LOOM_AMDGPU_ENCODING_FORMAT_VFLAT:
       return IREE_SV("vflat");
     case LOOM_AMDGPU_ENCODING_FORMAT_VGLOBAL:
       return IREE_SV("vglobal");
+    case LOOM_AMDGPU_ENCODING_FORMAT_VIMAGE:
+      return IREE_SV("vimage");
     case LOOM_AMDGPU_ENCODING_FORMAT_VSCRATCH:
       return IREE_SV("vscratch");
     case LOOM_AMDGPU_ENCODING_FORMAT_VOP1:

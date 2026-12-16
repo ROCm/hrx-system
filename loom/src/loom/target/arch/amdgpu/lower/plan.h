@@ -1760,6 +1760,20 @@ typedef struct loom_amdgpu_async_wait_plan_t {
   uint8_t wait_count;
 } loom_amdgpu_async_wait_plan_t;
 
+typedef struct loom_amdgpu_bvh_intersect_plan_t {
+  // Resolved hardware BVH ray-intersection descriptor row.
+  loom_low_lower_resolved_descriptor_t descriptor;
+  // Number of 32-bit VGPR result lanes (4 for BVH4, 10 for BVH8/dual).
+  uint8_t result_units;
+} loom_amdgpu_bvh_intersect_plan_t;
+
+typedef struct loom_amdgpu_bvh_stack_plan_t {
+  // Resolved hardware DS BVH stack descriptor row.
+  loom_low_lower_resolved_descriptor_t descriptor;
+  // Number of 32-bit VGPR lanes returned in popped (1 or 2).
+  uint8_t pop_units;
+} loom_amdgpu_bvh_stack_plan_t;
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

@@ -646,6 +646,8 @@ def _descriptor_vmem_result_order_class_name(descriptor: Descriptor) -> str:
     if not has_result:
         return "LOOM_AMDGPU_VMEM_RESULT_ORDER_NONE"
     if descriptor.encoding_format_id in _IMAGE_MEMORY_ENCODING_FORMAT_IDS:
+        if (descriptor.semantic_tag or "").startswith("bvh."):
+            return "LOOM_AMDGPU_VMEM_RESULT_ORDER_BVH"
         return "LOOM_AMDGPU_VMEM_RESULT_ORDER_UNKNOWN"
     if descriptor.encoding_format_id in AMDGPU_VECTOR_MEMORY_ENCODING_FORMAT_IDS:
         return "LOOM_AMDGPU_VMEM_RESULT_ORDER_NOSAMPLER"
