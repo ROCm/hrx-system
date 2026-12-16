@@ -114,16 +114,31 @@ class VulkanEnvironmentTest(unittest.TestCase):
             with self.assertRaisesRegex(PermissionError, "denied by device cgroup"):
                 vulkan_environment.check_environment()
 
-    def test_unassigned_job_fails_before_open_or_vulkaninfo(self):
-        self.add_device()
+    def assert_rejected_before_open(self, reason):
         with (
             mock.patch.object(os, "open") as opened,
             mock.patch.object(subprocess, "run") as probe,
         ):
-            with self.assertRaisesRegex(ValueError, "No runner GPU assignment"):
-                vulkan_environment.check_environment()
+            with self.assertRaisesRegex(ValueError, reason):
+                vulkan_environment.check_environment(pci_vendor=0x1002)
             opened.assert_not_called()
             probe.assert_not_called()
+
+    def test_no_render_nodes(self):
+        self.assert_rejected_before_open("No runner GPU assignment")
+
+    def test_vendor_cannot_resolve_an_ambiguous_gpu_assignment(self):
+        self.add_device()
+        self.add_device(
+            "renderD129", "0000:02:00.0", vendor_id=0x8086, node_source="/dev/zero"
+        )
+        self.assert_rejected_before_open("No runner GPU assignment")
+
+    def test_single_render_node_must_match_the_mounted_device(self):
+        device = self.add_device()
+        device.path.unlink()
+        device.path.symlink_to("/dev/zero")
+        self.assert_rejected_before_open("kernel's render node")
 
     def test_selects_discrete_gpu_within_allocation_list(self):
         self.add_device()
@@ -195,16 +210,7 @@ class VulkanEnvironmentTest(unittest.TestCase):
             "renderD129", "0000:02:00.0", vendor_id=0x10DE, node_source="/dev/zero"
         )
         os.environ["CHILD_GPU_DEVICES"] = str(assigned.path)
-        with (
-            mock.patch.object(os, "open") as opened,
-            mock.patch.object(subprocess, "run") as probe,
-        ):
-            with self.assertRaisesRegex(
-                ValueError, "No assigned render node matches PCI vendor"
-            ):
-                vulkan_environment.check_environment(pci_vendor=0x1002)
-            opened.assert_not_called()
-            probe.assert_not_called()
+        self.assert_rejected_before_open("No assigned render node matches PCI vendor")
 
     def test_legacy_allocation_selects_integrated_sibling_on_same_host(self):
         self.add_device("renderD3", device_id=0x7550)
@@ -282,12 +288,11 @@ class VulkanEnvironmentTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "does not report a DRM"):
             vulkan_environment.validate_vulkan_device(profile, selected)
 
-    def test_publishes_selection_only_after_native_validation(self):
+    def test_single_gpu_without_a_selector_is_published_after_validation(self):
         device = self.add_device()
         environment_file = self.root / "github_env"
         environment_file.write_text("OTHER=preserved\n")
         os.environ["GITHUB_ENV"] = str(environment_file)
-        os.environ["PARENT_GPU_DEVICES"] = str(device.path)
         profile = self.profile(device)
 
         def run_vulkaninfo(command, *, env, check):

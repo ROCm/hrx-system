@@ -143,7 +143,7 @@ def _grant(variable: str) -> list[str]:
 
 
 def assigned_render_nodes() -> dict[Path, int]:
-    """Returns the intersection of the job's grants, without opening a GPU."""
+    """Resolves the job's render nodes without opening a GPU."""
     if os.environ.get("AMDF_CTS_GPU_PEER_NATIVE_IDENTITY"):
         raise ValueError("A peer GPU is outside this single-GPU job's assignment")
     # The child's order wins when several grants describe the same devices.
@@ -161,25 +161,15 @@ def assigned_render_nodes() -> dict[Path, int]:
     ):
         raise ValueError(f"Child GPU allocation exceeds its parent: {grants}")
     if not grants:
-        # TheRock's Azure GPU scale set gives one ephemeral single-GPU VM to
-        # each job and deliberately supplies an empty isolation env-file.
-        if not re.fullmatch(
-            r"azure-linux-[a-z0-9]+-gfx[0-9a-f]+-gpu-rocm-scale-runner-[a-z0-9]{4}",
-            os.environ.get("RUNNER_NAME", ""),
-        ):
-            raise ValueError(
-                "No runner GPU assignment; supply HAL_AMD_GPU_ASSIGNMENT or assigned render nodes"
-            )
-        devices = [
-            entry.name
-            for entry in DRM_CLASS.glob("renderD[0-9]*")
-            if int((entry / "device/vendor").read_text(), 16) == 0x1002
-        ]
+        # Count the kernel inventory before filtering by vendor, target, or
+        # container mounts. None of those filters identifies a job's grant.
+        devices = sorted(entry.name for entry in DRM_CLASS.glob("renderD[0-9]*"))
         if len(devices) != 1:
             raise ValueError(
-                f"Dedicated single-GPU runner exposes {len(devices)} AMD render nodes: {devices}"
+                f"No runner GPU assignment. Expected one render node in {DRM_CLASS}, "
+                f"found {devices}. Supply HAL_AMD_GPU_ASSIGNMENT or assigned render nodes."
             )
-        grants["dedicated VM"] = devices
+        grants["DRM inventory"] = devices
     if "AMDF_CTS_GPU_NATIVE_IDENTITY" in os.environ:
         grants["AMDF_CTS_GPU_NATIVE_IDENTITY"] = _grant("AMDF_CTS_GPU_NATIVE_IDENTITY")
     names = [

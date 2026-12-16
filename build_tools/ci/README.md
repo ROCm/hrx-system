@@ -113,12 +113,15 @@ HIP code-object fixtures; native execution is provided by libamdf.
 The [profile definitions](../devtools/ci_config.py) specify the package scope
 and resources for each.
 
-Linux GPU jobs take their assignment from the runner. A controller can pass
-physical identities in `HAL_AMD_GPU_ASSIGNMENT` or render paths in
-`PARENT_GPU_DEVICES` and `CHILD_GPU_DEVICES`. On shared hosts each job needs
-an explicit grant. The Azure GPU scale set leases an entire single-GPU VM
-to each job, so CI checks that its inventory contains exactly one AMD render
-node before using it.
+The scheduler is responsible for GPU allocation and isolation. Linux preflight
+binds the job to a physical device. A controller can pass physical identities in
+`HAL_AMD_GPU_ASSIGNMENT` or render paths in `PARENT_GPU_DEVICES` and
+`CHILD_GPU_DEVICES`.
+
+Without a device assignment, a GPU job requires exactly one render node in
+`/sys/class/drm` and a matching character device in `/dev/dri`. A host with
+multiple render nodes needs an explicit assignment even if the container
+mounts only one or only one matches the requested vendor or target.
 
 For example, a parent can own `renderD128,renderD144` and give the child only
 `renderD144`. Both libamdf and Vulkan then check `renderD144`. If the runner

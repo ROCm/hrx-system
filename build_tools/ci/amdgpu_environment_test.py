@@ -284,17 +284,43 @@ class NativeGpuAdmissionTest(unittest.TestCase):
                 self.assertFalse(self.activations)
                 self.assertFalse(self.exports.exists())
 
-    def test_dedicated_vm_requires_one_gpu_before_target_filtering(self):
-        os.environ["RUNNER_NAME"] = (
-            "azure-linux-u2404-gfx1101-gpu-rocm-scale-runner-abcd"
-        )
-        first = self.gpu("/dev/null", "gfx1101", 1)
-        self.assertEqual(self.run_job(target="gfx110X-all"), 0)
-        self.assert_admitted(first)
-        self.exports.unlink()
+    def test_single_gpu_without_a_selector_is_bound_to_its_render_node(self):
+        path = self.gpu("/dev/zero", "gfx1201", 1)
+        self.assertEqual(self.run_job(), 0)
+        self.assertEqual(self.queries, [path])
+        self.assert_admitted(path)
+
+    def test_target_and_partial_mount_cannot_narrow_an_unassigned_host(self):
+        other = self.gpu("/dev/null", "gfx1101", 1)
         self.gpu("/dev/zero", "gfx1201", 2)
-        self.assertNotEqual(self.run_job(target="gfx110X-all"), 0)
+        other.unlink()
+        self.assertNotEqual(self.run_job(), 0)
         self.assertFalse(self.queries)
+        self.assertFalse(self.exports.exists())
+
+    def test_single_gpu_does_not_override_an_invalid_grant(self):
+        self.gpu("/dev/null", "gfx1201", 1)
+        for settings in (
+            {"CHILD_GPU_DEVICES": ""},
+            {"ROCR_VISIBLE_DEVICES": "1"},
+            {"HAL_AMD_GPU_ASSIGNMENT": "invalid"},
+        ):
+            with self.subTest(settings=settings), mock.patch.dict(os.environ, settings):
+                self.assertNotEqual(self.run_job(), 0)
+                self.assertFalse(self.queries)
+                self.assertFalse(self.exports.exists())
+
+    def test_single_gpu_must_match_target_and_physical_device(self):
+        path = self.gpu("/dev/null", "gfx1201", 1)
+        self.assertNotEqual(self.run_job(target="gfx110X-all"), 0)
+        self.assertEqual(self.queries, [path])
+        self.assertFalse(self.activations)
+        self.assertFalse(self.exports.exists())
+
+        self.endpoints[path]["native_identity"]["minor"] += 1
+        self.assertNotEqual(self.run_job(), 0)
+        self.assertEqual(self.queries, [path])
+        self.assertFalse(self.activations)
         self.assertFalse(self.exports.exists())
 
     def test_failed_activation_or_kernel_check_publishes_no_assignment(self):
