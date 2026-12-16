@@ -183,15 +183,6 @@ jobs:
             artifact_set: core
             target_selector: gfx110X-all
             container_options: *amdgpu_container_options
-          - name: Clang / Fastbuild / AMD gfx1150
-            kind: amdgpu
-            command: iree-bazel-amdgpu
-            uncached: true
-            runner: labxsj-linux-u2604-gfx1150-gpu-rocm
-            artifact_set: core
-            target_selector: gfx1150
-            optional: true
-            container_options: *amdgpu_container_options
           - name: Clang / Fastbuild / AMD gfx120x
             kind: amdgpu
             command: iree-bazel-amdgpu
@@ -228,7 +219,6 @@ jobs:
       group: iree-bazel-linux-${{ matrix.kind }}-${{ matrix.command }}-${{ matrix.target_selector || matrix.runner }}-${{ (github.event_name == 'push' && github.ref) || github.run_id }}
       cancel-in-progress: true
     runs-on: ${{ matrix.runner }}
-    continue-on-error: ${{ matrix.optional || false }}
     timeout-minutes: 45
     defaults:
       run:
