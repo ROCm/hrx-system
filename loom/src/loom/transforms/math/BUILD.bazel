@@ -19,6 +19,8 @@ loom_cc_library(
         "compensated.h",
         "elementwise_program.c",
         "elementwise_program.h",
+        "error_functions.c",
+        "error_functions.h",
         "evaluation.c",
         "evaluation.h",
         "exponent.c",

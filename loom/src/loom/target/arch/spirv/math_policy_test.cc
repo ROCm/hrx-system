@@ -181,6 +181,10 @@ TEST(MathPolicyTest, ActivationFamily) {
        false},
       {LOOM_TARGET_MATH_OP_GELUF_LOGISTIC,
        LOOM_TARGET_MATH_RECIPE_GELU_LOGISTIC_F32, false},
+      {LOOM_TARGET_MATH_OP_ERFF, LOOM_TARGET_MATH_RECIPE_ERF, false},
+      {LOOM_TARGET_MATH_OP_ERFCF, LOOM_TARGET_MATH_RECIPE_SCALED_ERFC, false},
+      {LOOM_TARGET_MATH_OP_GELUF_ERF, LOOM_TARGET_MATH_RECIPE_SCALED_ERFC,
+       false},
       {LOOM_TARGET_MATH_OP_TANHF, LOOM_TARGET_MATH_RECIPE_TANH_LOGISTIC_F32,
        true},
   };
@@ -195,6 +199,9 @@ TEST(MathPolicyTest, ActivationFamily) {
   };
   for (const auto& operation : operations) {
     SCOPED_TRACE(operation.operation);
+    const bool error_function =
+        operation.recipe == LOOM_TARGET_MATH_RECIPE_ERF ||
+        operation.recipe == LOOM_TARGET_MATH_RECIPE_SCALED_ERFC;
     for (auto element : elements) {
       SCOPED_TRACE(element);
       for (int shape = 0; shape < 5; ++shape) {
@@ -237,7 +244,7 @@ TEST(MathPolicyTest, ActivationFamily) {
           loom_target_math_policy_decision_t decision = {};
           loom_target_math_policy_query(policy, &query, &decision);
           const bool supported =
-              element != LOOM_SCALAR_TYPE_F64 &&
+              (element != LOOM_SCALAR_TYPE_F64 || error_function) &&
               (!operation.requires_approximate ||
                (flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN) != 0);
           if (!supported) {
@@ -246,39 +253,23 @@ TEST(MathPolicyTest, ActivationFamily) {
           }
           EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
           EXPECT_EQ(decision.recipe, operation.recipe);
+          if (element == LOOM_SCALAR_TYPE_F64) {
+            EXPECT_EQ(decision.recipe_fastmath_flags,
+                      LOOM_TARGET_MATH_FASTMATH_FLAG_NONE);
+            EXPECT_EQ(decision.evaluation.kind,
+                      LOOM_TARGET_MATH_EVALUATION_SOURCE);
+            continue;
+          }
           EXPECT_EQ(decision.recipe_fastmath_flags,
                     LOOM_TARGET_MATH_FASTMATH_FLAG_AFN |
                         LOOM_TARGET_MATH_FASTMATH_FLAG_ARCP);
           EXPECT_EQ(decision.evaluation.accumulator_element_type,
                     LOOM_SCALAR_TYPE_F32);
           EXPECT_EQ(decision.evaluation.kind,
-                    element == LOOM_SCALAR_TYPE_F32
+                    element == LOOM_SCALAR_TYPE_F32 && !error_function
                         ? LOOM_TARGET_MATH_EVALUATION_SOURCE
                         : LOOM_TARGET_MATH_EVALUATION_WIDENED);
         }
-      }
-    }
-  }
-
-  for (auto operation :
-       {LOOM_TARGET_MATH_OP_ERFF, LOOM_TARGET_MATH_OP_GELUF_ERF}) {
-    SCOPED_TRACE(operation);
-    for (auto element : elements) {
-      SCOPED_TRACE(element);
-      for (auto flags : fastmath_flags) {
-        SCOPED_TRACE(flags);
-        const loom_target_math_query_t query = {
-            .target_bundle = &bundle,
-            .math_op = operation,
-            .lane_domain = LOOM_TARGET_MATH_LANE_DOMAIN_VECTOR,
-            .value_type = loom_type_shaped_1d(LOOM_TYPE_VECTOR, element,
-                                              loom_dim_pack_static(3), 0),
-            .element_type = element,
-            .fastmath_flags = flags,
-        };
-        loom_target_math_policy_decision_t decision = {};
-        loom_target_math_policy_query(policy, &query, &decision);
-        EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
       }
     }
   }

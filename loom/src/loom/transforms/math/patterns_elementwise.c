@@ -14,6 +14,7 @@
 #include "loom/ops/vector/ops.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/transforms/math/elementwise_program.h"
+#include "loom/transforms/math/error_functions.h"
 #include "loom/transforms/math/evaluation.h"
 #include "loom/transforms/math/exponential.h"
 #include "loom/transforms/math/fixed_power.h"
@@ -154,84 +155,6 @@ static iree_status_t loom_math_legalize_build_rsqrt_newton(
           source, &source->input, &condition));
   return loom_math_evaluation_build_select(source, condition, &refined,
                                            &estimate, out_value);
-}
-
-static iree_status_t loom_math_legalize_build_ternary(
-    loom_builder_t* builder, loom_math_legalize_source_t* source,
-    loom_math_legalize_value_t* a, loom_math_legalize_value_t* b,
-    const loom_math_legalize_value_t* c,
-    loom_math_legalize_value_t* out_value) {
-  (void)builder;
-  return loom_math_evaluation_build_fma(source, a, b, c, out_value);
-}
-
-static iree_status_t loom_math_legalize_build_polynomial(
-    loom_builder_t* builder, loom_math_legalize_source_t* source,
-    loom_math_legalize_value_t* input, const double* coefficients,
-    iree_host_size_t coefficient_count, loom_math_legalize_value_t* out_value) {
-  loom_math_legalize_value_t accumulator = loom_math_evaluation_value_invalid();
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_constant(
-      builder, source, coefficients[0], &accumulator));
-  for (iree_host_size_t i = 1; i < coefficient_count; ++i) {
-    loom_math_legalize_value_t coefficient =
-        loom_math_evaluation_value_invalid();
-    IREE_RETURN_IF_ERROR(loom_math_legalize_build_constant(
-        builder, source, coefficients[i], &coefficient));
-    IREE_RETURN_IF_ERROR(loom_math_legalize_build_ternary(
-        builder, source, &accumulator, input, &coefficient, &accumulator));
-  }
-  *out_value = accumulator;
-  return iree_ok_status();
-}
-
-static iree_status_t loom_math_legalize_build_clampf(
-    loom_builder_t* builder, loom_math_legalize_source_t* source,
-    loom_math_legalize_value_t* value, double lower, double upper,
-    loom_math_legalize_value_t* out_value) {
-  (void)builder;
-  return loom_math_evaluation_build_clamp(source, value, lower, upper,
-                                          out_value);
-}
-
-static iree_status_t loom_math_legalize_build_erf_rational(
-    loom_builder_t* builder, loom_math_legalize_source_t* source,
-    loom_math_legalize_value_t* input, loom_math_legalize_value_t* out_value) {
-  static const double kAlphaCoefficients[] = {
-      -2.72614225801306e-10, 2.77068142495902e-08,  -2.10102402082508e-06,
-      -5.69250639462346e-05, -7.34990630326855e-04, -2.95459980854025e-03,
-      -1.60960333262415e-02,
-  };
-  static const double kBetaCoefficients[] = {
-      -1.45660718464996e-05, -2.13374055278905e-04, -1.68282697438203e-03,
-      -7.37332916720468e-03, -1.42647390514189e-02,
-  };
-
-  loom_math_legalize_value_t clamped_input =
-      loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t input_squared =
-      loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t alpha = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t beta = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t numerator = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t quotient = loom_math_evaluation_value_invalid();
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_clampf(
-      builder, source, input, -4.0, 4.0, &clamped_input));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_MULF, &clamped_input,
-      &clamped_input, &input_squared));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_polynomial(
-      builder, source, &input_squared, kAlphaCoefficients,
-      IREE_ARRAYSIZE(kAlphaCoefficients), &alpha));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_polynomial(
-      builder, source, &input_squared, kBetaCoefficients,
-      IREE_ARRAYSIZE(kBetaCoefficients), &beta));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_MULF, &clamped_input, &alpha,
-      &numerator));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_division(
-      builder, source, &numerator, &beta, &quotient));
-  return loom_math_legalize_build_clampf(builder, source, &quotient, -1.0, 1.0,
-                                         out_value);
 }
 
 static iree_status_t loom_math_legalize_build_exp_exp2(
@@ -862,40 +785,6 @@ static iree_status_t loom_math_legalize_build_gelu_tanh(
       &one_plus_tanh, out_value);
 }
 
-static iree_status_t loom_math_legalize_build_gelu_erf(
-    loom_builder_t* builder, loom_math_legalize_source_t* source,
-    loom_math_legalize_value_t* out_value) {
-  loom_math_legalize_value_t half = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t one = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t inverse_sqrt2 =
-      loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t scaled = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t erf = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t one_plus_erf =
-      loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t half_input = loom_math_evaluation_value_invalid();
-  IREE_RETURN_IF_ERROR(
-      loom_math_legalize_build_constant(builder, source, 0.5, &half));
-  IREE_RETURN_IF_ERROR(
-      loom_math_legalize_build_constant(builder, source, 1.0, &one));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_constant(
-      builder, source, 0.70710678118654752440, &inverse_sqrt2));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_MULF, &source->input,
-      &inverse_sqrt2, &scaled));
-  IREE_RETURN_IF_ERROR(
-      loom_math_legalize_build_erf_rational(builder, source, &scaled, &erf));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_ADDF, &one, &erf,
-      &one_plus_erf));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_MULF, &half, &source->input,
-      &half_input));
-  return loom_math_legalize_build_binary(builder, source,
-                                         LOOM_MATH_EVALUATION_BINARY_MULF,
-                                         &half_input, &one_plus_erf, out_value);
-}
-
 typedef struct loom_math_legalize_widen_source_t {
   // Source result type preserved by the replacement expression.
   loom_type_t result_type;
@@ -1177,9 +1066,10 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
       return loom_math_legalize_build_native_turns(
           source, context->query.math_op, LOOM_MATH_EVALUATION_UNARY_COSTURNSF,
           out_value);
-    case LOOM_TARGET_MATH_RECIPE_ERF_RATIONAL_F32:
-      return loom_math_legalize_build_erf_rational(&rewriter->builder, source,
-                                                   &source->input, out_value);
+    case LOOM_TARGET_MATH_RECIPE_ERF:
+    case LOOM_TARGET_MATH_RECIPE_SCALED_ERFC:
+      return loom_math_build_error_function(context->query.math_op, source,
+                                            out_value);
     case LOOM_TARGET_MATH_RECIPE_LOGISTIC_EXP2_F32:
       return loom_math_legalize_build_logistic_exp2(source, 1.0, out_value);
     case LOOM_TARGET_MATH_RECIPE_SILU_LOGISTIC_F32:
@@ -1191,9 +1081,6 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
     case LOOM_TARGET_MATH_RECIPE_GELU_TANH_F32:
       return loom_math_legalize_build_gelu_tanh(&rewriter->builder, source,
                                                 out_value);
-    case LOOM_TARGET_MATH_RECIPE_GELU_ERF_F32:
-      return loom_math_legalize_build_gelu_erf(&rewriter->builder, source,
-                                               out_value);
     case LOOM_TARGET_MATH_RECIPE_GELU_LOGISTIC_F32:
       return loom_math_legalize_build_gelu_logistic(&rewriter->builder, source,
                                                     op, out_value);
@@ -1338,6 +1225,14 @@ static iree_status_t loom_math_legalize_evaluate_packets(
     if (count > limit) {
       width = 0;
     }
+  } else if (power_of_two && loom_type_rank(type) == 1 && count > width &&
+             (context->decision.recipe == LOOM_TARGET_MATH_RECIPE_ERF ||
+              context->decision.recipe ==
+                  LOOM_TARGET_MATH_RECIPE_SCALED_ERFC)) {
+    // These recipes preserve lane widths through range reduction. A SIMD
+    // store can stream the full packets and decompose its own short suffix
+    // without replicating the polynomials at every packet origin.
+    width = 0;
   }
   if (loom_type_rank(type) == 1) {
     return loom_math_legalize_evaluate_flat(context, op, rewriter, operands,
@@ -1409,6 +1304,8 @@ iree_status_t loom_math_legalize_build_elementwise_recipe(
     case LOOM_TARGET_MATH_RECIPE_SILU_LOGISTIC_F32:
     case LOOM_TARGET_MATH_RECIPE_GELU_TANH_F32:
     case LOOM_TARGET_MATH_RECIPE_GELU_LOGISTIC_F32:
+    case LOOM_TARGET_MATH_RECIPE_ERF:
+    case LOOM_TARGET_MATH_RECIPE_SCALED_ERFC:
     case LOOM_TARGET_MATH_RECIPE_SOFTPLUS_EXP2_F32: {
       IREE_RETURN_IF_ERROR(loom_math_legalize_evaluate_packets(
           context, op, rewriter, out_value));
@@ -1423,9 +1320,7 @@ iree_status_t loom_math_legalize_build_elementwise_recipe(
     case LOOM_TARGET_MATH_RECIPE_TANH_RATIONAL_F32:
     case LOOM_TARGET_MATH_RECIPE_LOGISTIC_TANH_F32:
     case LOOM_TARGET_MATH_RECIPE_ROUND_AWAY:
-    case LOOM_TARGET_MATH_RECIPE_ERF_RATIONAL_F32:
     case LOOM_TARGET_MATH_RECIPE_LOGISTIC_EXP2_F32:
-    case LOOM_TARGET_MATH_RECIPE_GELU_ERF_F32:
     case LOOM_TARGET_MATH_RECIPE_RSQRT_SQRT_DIV: {
       // Ordinary floating-point chains can stream through the store planner.
       // Any nested mixed-domain recipe chooses its own packet shape.

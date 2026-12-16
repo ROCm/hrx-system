@@ -278,11 +278,26 @@ iree_status_t loom_math_evaluation_build_subtract_encodings(
     const loom_math_evaluation_value_t* rhs,
     loom_math_evaluation_value_t* out_value);
 
+// Rounds |magnitude| times |slope| in minimum-subnormal units. The input
+// and result must both be below twice the minimum normal in selected lanes.
+// The slope is positive and less than two.
+iree_status_t loom_math_evaluation_build_tiny_product(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* magnitude, double slope,
+    loom_math_evaluation_value_t* out_value);
+
 // Returns the smaller IEEE encoding in signed or unsigned integer order.
 // This preserves sign bits and subnormals without floating-point comparison.
 iree_status_t loom_math_evaluation_build_minimum_encoding(
     loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
     const loom_math_evaluation_value_t* rhs, bool is_signed,
+    loom_math_evaluation_value_t* out_value);
+
+// Caps a nonnegative magnitude at a finite limit. Unordered magnitudes
+// select the limit, so callers propagate NaNs from their original input.
+iree_status_t loom_math_evaluation_build_capped_magnitude(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* magnitude, double limit,
     loom_math_evaluation_value_t* out_value);
 
 // Applies an integer mask to each binary32 or binary64 encoding.
