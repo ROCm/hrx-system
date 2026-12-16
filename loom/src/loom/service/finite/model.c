@@ -1505,19 +1505,15 @@ iree_status_t loom_service_finite_model_submit(
         loom_runtime_execution_dealloca(execution, model->buffers[0], &value);
   }
   if (iree_status_is_ok(status)) {
-    iree_hal_buffer_t* output =
-        iree_hal_buffer_allocated_buffer(model->buffers[1]);
-    iree_hal_buffer_retain(output);
-    status = loom_runtime_residency_track_output(
-        loom_service_executables_residency(model->executables), &output);
+    status = loom_service_finite_result_bind(
+        model->invocation.result, execution,
+        loom_service_executables_residency(model->executables),
+        iree_hal_buffer_allocated_buffer(model->buffers[1]));
     if (iree_status_is_ok(status)) {
-      loom_service_finite_result_bind(model->invocation.result, execution,
-                                      output);
       *out_result = model->invocation.result;
       model->invocation.result = NULL;
       *out_frontier = loom_service_finite_result_ready(*out_result);
     }
-    iree_hal_buffer_release(output);
   }
   // Producer captures retain tracked views through actual queue retirement.
   // The result's independent output view retains capacity through its final

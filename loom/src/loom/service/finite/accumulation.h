@@ -32,15 +32,16 @@ typedef struct loom_service_finite_accumulation_t {
   iree_host_size_t count;
   // Owned allocation containing the selected row/owner arrays below.
   void* storage;
-  // Owned device buffer references; NULL for host-only consumers.
+  // Borrowed rows protected by device_owners; NULL for host-only consumers.
   iree_hal_buffer_ref_t* device_rows;
+  // One pending producer result per nonempty partial publication.
+  loom_service_finite_result_t** device_owners;
+  // All producers share an execution. The last frontier covers every row.
+  iree_host_size_t device_owner_count;
   // Borrowed spans protected by corresponding snapshot owners.
   iree_const_byte_span_t* host_rows;
   // Owned snapshot references, one for each host row borrower.
   loom_service_finite_snapshot_t** host_owners;
-  // Latest producer result, retaining the execution and dominating frontier.
-  // All device rows were produced by preceding epochs on this same execution.
-  loom_service_finite_result_t* latest;
 } loom_service_finite_accumulation_t;
 
 void loom_service_finite_accumulation_deinitialize(

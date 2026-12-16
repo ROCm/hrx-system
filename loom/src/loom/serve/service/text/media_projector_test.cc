@@ -15,6 +15,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/vm/test_allocator.h"
+#include "loom/runtime/parameter/residency.h"
 #include "loom/runtime/testing/application.h"
 #include "loom/serve/testing/model.h"
 
@@ -313,6 +314,36 @@ TEST_F(MediaProjectorTest, PublishesAccordingToPhaseFootprintAndKeepsOrdinals) {
     loom_serve_text_media_request_consume(requests_[index], 1);
   }
   loom_service_finite_snapshot_release(snapshot);
+}
+
+TEST_F(MediaProjectorTest, SharedResultWaitsOnlyAfterLastPendingOwnerBegins) {
+  ASSERT_NO_FATAL_FAILURE(Offer(0, 0));
+  ASSERT_NO_FATAL_FAILURE(Offer(1, 0));
+  ASSERT_TRUE(loom_serve_text_media_projector_start(projector_));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+    return loom_serve_text_media_projector_is_collecting(projector_);
+  }));
+  ASSERT_TRUE(loom_serve_text_media_request_bind(requests_[0], &input_, 0));
+  ASSERT_TRUE(loom_serve_text_media_request_bind(requests_[1], &input_, 0));
+  ASSERT_EQ(loom_serve_text_media_request_input(requests_[0])->spans[0].result,
+            loom_serve_text_media_request_input(requests_[1])->spans[0].result);
+
+  // A full-pool invocation needs the shared output to retire. Neither row
+  // can release it while the other still needs it for admission.
+  auto* residency = loom_service_finite_model_residency(model_);
+  IREE_ASSERT_OK(
+      loom_runtime_residency_prepare_working_set(residency, 16 * 1024, 0));
+  loom_runtime_residency_admission_t admission;
+  for (size_t index : {0u, 1u}) {
+    IREE_ASSERT_OK(loom_runtime_residency_try_acquire(residency, &admission));
+    EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
+    loom_serve_text_media_request_begin(requests_[index]);
+  }
+  IREE_ASSERT_OK(loom_runtime_residency_try_acquire(residency, &admission));
+  EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_DEFERRED);
+  for (size_t index : {0u, 1u}) {
+    loom_serve_text_media_request_consume(requests_[index], 1);
+  }
 }
 
 TEST_F(MediaProjectorTest, CapacityAndForecastAllocationHaveDistinctOutcomes) {

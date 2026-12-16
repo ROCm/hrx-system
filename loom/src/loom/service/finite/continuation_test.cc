@@ -438,15 +438,13 @@ class ContinuingSource {
       status = loom_runtime_execution_dealloca(execution, buffers[0], &value);
     }
     if (iree_status_is_ok(status)) {
-      auto* output = iree_hal_buffer_allocated_buffer(buffers[1]);
-      iree_hal_buffer_retain(output);
-      status = loom_runtime_residency_track_output(residency_, &output);
+      status = loom_service_finite_result_bind(
+          result_, execution, residency_,
+          iree_hal_buffer_allocated_buffer(buffers[1]));
       if (iree_status_is_ok(status)) {
-        loom_service_finite_result_bind(result_, execution, output);
         *result = std::exchange(result_, nullptr);
         *frontier = loom_service_finite_result_ready(*result);
       }
-      iree_hal_buffer_release(output);
     }
     for (auto* buffer : buffers) {
       iree_hal_buffer_release(buffer);

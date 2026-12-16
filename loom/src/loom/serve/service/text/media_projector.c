@@ -152,9 +152,13 @@ void loom_serve_text_media_request_begin(
   if (!request) {
     return;
   }
-  for (iree_host_size_t i = 0; i < request->first_projection; ++i) {
-    loom_service_finite_result_release(request->results[i].result);
-    request->results[i].result = NULL;
+  // From here on, accepted prefill can consume the retained features.
+  for (iree_host_size_t i = 0; i < request->count; ++i) {
+    loom_service_finite_result_resolve_pending(request->results[i].result);
+    if (i < request->first_projection) {
+      loom_service_finite_result_release(request->results[i].result);
+      request->results[i].result = NULL;
+    }
   }
   request->chat = NULL;
 }
@@ -199,6 +203,9 @@ void loom_serve_text_media_request_free(
     return;
   }
   for (iree_host_size_t i = 0; i < request->count; ++i) {
+    if (request->chat) {
+      loom_service_finite_result_resolve_pending(request->results[i].result);
+    }
     loom_service_finite_result_release(request->results[i].result);
   }
   iree_status_free(request->preparation.status);
@@ -667,8 +674,8 @@ static void loom_serve_text_media_projector_publish(
     }
     loom_serve_text_media_projection_result_t* projected =
         &job->request->results[job->projection_index];
-    loom_service_finite_result_retain(projector->result);
-    projected->result = projector->result;
+    projected->result =
+        loom_service_finite_result_retain_pending(projector->result);
     projected->result_index = (uint32_t)i;
     projected->selected = false;
     job->request = NULL;
@@ -877,7 +884,7 @@ iree_status_t loom_serve_text_media_projector_advance(
             projector->cohort_count, projector->cohort,
             LOOM_SERVICE_WORK_DECLINED,
             iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                             "image parameters exceed available capacity"));
+                             "image projection exceeds available capacity"));
         loom_runtime_residency_cancel_admission(
             loom_service_finite_model_residency(projector->model));
         loom_service_finite_model_release_batch(projector->model);

@@ -403,13 +403,10 @@ TEST_P(WeightPackingTest,
   loom_runtime_residency_set_pinned(residencies_[0], true);
   IREE_ASSERT_OK(loom_runtime_residency_acquire_wait(residencies_[0]));
   ASSERT_NO_FATAL_FAILURE(CheckPackedOn(execution_));
-  iree_hal_buffer_t* escaping = output_buffer_;
-  iree_hal_buffer_retain(escaping);
-  auto status = loom_runtime_residency_track_output(residencies_[0], &escaping);
-  if (!iree_status_is_ok(status)) {
-    iree_hal_buffer_release(escaping);
-  }
-  IREE_ASSERT_OK(status);
+  iree_hal_buffer_t* escaping = nullptr;
+  loom_runtime_residency_output_t* credit = nullptr;
+  IREE_ASSERT_OK(loom_runtime_residency_track_output(
+      residencies_[0], output_buffer_, &escaping, &credit));
   loom_runtime_residency_release(residencies_[0]);
   ASSERT_NO_FATAL_FAILURE(TrimWorkspace());
   // The next invocation produces no output, but the previous consumer's view

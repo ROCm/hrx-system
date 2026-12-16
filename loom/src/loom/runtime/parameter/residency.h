@@ -23,6 +23,7 @@ extern "C" {
 typedef struct loom_runtime_residency_cache_t loom_runtime_residency_cache_t;
 typedef struct loom_runtime_residency_group_t loom_runtime_residency_group_t;
 typedef struct loom_runtime_residency_t loom_runtime_residency_t;
+typedef struct loom_runtime_residency_output_t loom_runtime_residency_output_t;
 
 // Borrows pool, its optional shared workspace, and permanent virtual source.
 // The permanent source's protected backing cannot be evicted as model history.
@@ -170,13 +171,21 @@ iree_status_t loom_runtime_residency_check_private_peak(
 void loom_runtime_residency_set_private_peak(
     loom_runtime_residency_t* residency, uint64_t private_bytes);
 
-// Replaces an owned output reference with an independently retained credit
-// view. The producer's pin and the final view retirement must both complete
-// before its admission credit returns. The cache outlives every consumer;
-// the view retains neither the producer model nor its parameter groups.
-// Allocation failure leaves the input reference and producer credit unchanged.
+// Returns an owned output view and its borrowed credit. The producer's pin
+// and the final view retirement must both complete before credit returns.
+// The view retains neither the producer model nor its parameter groups.
+// Without elastic admission the view retains the input and credit is NULL.
 iree_status_t loom_runtime_residency_track_output(
-    loom_runtime_residency_t* residency, iree_hal_buffer_t** buffer);
+    loom_runtime_residency_t* residency, iree_hal_buffer_t* buffer,
+    iree_hal_buffer_t** out_view, loom_runtime_residency_output_t** out_credit);
+
+// A pending admission requires the view to remain live. While any such
+// borrower exists, even retiring every independent capture cannot free it.
+// Pair on the serialized owner while retaining the view. NULL is inert.
+void loom_runtime_residency_output_hold(
+    loom_runtime_residency_output_t* output);
+void loom_runtime_residency_output_unhold(
+    loom_runtime_residency_output_t* output);
 
 // Physical parameter footprint plus concurrent activation lanes. The source
 // plans are already prepared; this neither activates nor pins them. Shared

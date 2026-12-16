@@ -562,9 +562,12 @@ def run_from_command_line():
     _run_cases(server, source, arguments.device, cases)
 
 
-# One bounded integration witness crosses source JIT, explicit retained state,
-# denied peer admission, recovery, model replacement, and physical pool trim.
-_PRESUBMIT_CASES = ((1, ONE_MODEL_LIMIT_BYTES, "checkpoint"),)
+# Cold image admission must decline locally when prefill needs the only live
+# output. The checkpoint case exercises protection across model boundaries.
+_PRESUBMIT_CASES = (
+    (1, ONE_MODEL_LIMIT_BYTES, "none"),
+    (1, ONE_MODEL_LIMIT_BYTES, "checkpoint"),
+)
 
 # The manual stress target owns the complete matrix across execution width,
 # every distinct semantic pressure boundary, and retained-state policy. Media

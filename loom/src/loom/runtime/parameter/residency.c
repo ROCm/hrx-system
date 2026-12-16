@@ -24,6 +24,9 @@ struct loom_runtime_residency_cache_t {
   iree_slim_mutex_t observer_mutex;
   // Accepted output bounds, including independent downstream queue captures.
   uint64_t output_bytes;
+  // Subset retained by unadmitted work. Only the serialized owner changes
+  // holds, and every hold borrows a live view.
+  uint64_t held_output_bytes;
   // Nonblocking capacity-progress wake, protected by observer_mutex.
   loom_runtime_wake_callback_t observer;
   // Least recently used model history owner, independent of shared weights.
@@ -50,14 +53,16 @@ struct loom_runtime_residency_cache_t {
   } admission;
 };
 
-typedef struct loom_runtime_residency_output_t {
+struct loom_runtime_residency_output_t {
   // One producer obligation plus one published output-view obligation.
   iree_atomic_ref_count_t ref_count;
   // Borrowed device admission owner, outliving every external consumer.
   loom_runtime_residency_cache_t* cache;
   // Accepted source output bound, not allocator-reported availability.
   uint64_t bytes;
-} loom_runtime_residency_output_t;
+  // Pending consumers sharing this one physical output.
+  iree_host_size_t hold_count;
+};
 
 struct loom_runtime_residency_group_t {
   // Allocator owning this registration and its copied plan pointers.
@@ -202,21 +207,42 @@ static void loom_runtime_residency_output_retired(void* user_data,
 }
 
 iree_status_t loom_runtime_residency_track_output(
-    loom_runtime_residency_t* residency, iree_hal_buffer_t** buffer) {
-  if (!residency->output) {
+    loom_runtime_residency_t* residency, iree_hal_buffer_t* buffer,
+    iree_hal_buffer_t** out_view,
+    loom_runtime_residency_output_t** out_credit) {
+  *out_credit = NULL;
+  if (!residency || !residency->output) {
+    iree_hal_buffer_retain(buffer);
+    *out_view = buffer;
     return iree_ok_status();
   }
-  iree_hal_buffer_t* view = NULL;
   IREE_RETURN_IF_ERROR(iree_hal_subspan_buffer_create_with_callback(
-      *buffer, iree_hal_buffer_byte_offset(*buffer),
-      iree_hal_buffer_byte_length(*buffer),
+      buffer, iree_hal_buffer_byte_offset(buffer),
+      iree_hal_buffer_byte_length(buffer),
       (iree_hal_buffer_release_callback_t){
           loom_runtime_residency_output_retired, residency->output},
-      residency->host_allocator, &view));
+      residency->host_allocator, out_view));
   iree_atomic_ref_count_inc(&residency->output->ref_count);
-  iree_hal_buffer_release(*buffer);
-  *buffer = view;
+  *out_credit = residency->output;
   return iree_ok_status();
+}
+
+void loom_runtime_residency_output_hold(
+    loom_runtime_residency_output_t* output) {
+  if (output && output->hold_count++ == 0) {
+    output->cache->held_output_bytes += output->bytes;
+  }
+}
+
+void loom_runtime_residency_output_unhold(
+    loom_runtime_residency_output_t* output) {
+  if (!output) {
+    return;
+  }
+  IREE_ASSERT(output->hold_count > 0);
+  if (--output->hold_count == 0) {
+    output->cache->held_output_bytes -= output->bytes;
+  }
 }
 
 static bool loom_runtime_residency_is_waiting(
@@ -1187,11 +1213,17 @@ static bool loom_runtime_residency_can_wait_for_consumers(
                                           residency->private_bytes,
                                           residency->output_bytes) +
       residency->output_bytes;
-  if (loom_runtime_residency_workspace_headroom(cache, workspace_bytes)
-          .minimum_bytes > capacity) {
+  if (cache->held_output_bytes > capacity ||
+      workspace_bytes > capacity - cache->held_output_bytes ||
+      loom_runtime_residency_workspace_headroom(
+          cache, workspace_bytes + cache->held_output_bytes)
+              .minimum_bytes > capacity) {
     return false;
   }
-  if (loom_runtime_residency_cache_is_pending(cache)) {
+  iree_slim_mutex_lock(&cache->observer_mutex);
+  const bool independent = cache->output_bytes > cache->held_output_bytes;
+  iree_slim_mutex_unlock(&cache->observer_mutex);
+  if (independent) {
     return true;
   }
   for (const loom_runtime_residency_t* entry = cache->oldest; entry;

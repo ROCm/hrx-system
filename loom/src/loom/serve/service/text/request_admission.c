@@ -755,6 +755,15 @@ iree_status_t loom_serve_text_complete_reservation(
   return loom_serve_text_admit_request(service, flags);
 }
 
+// An unsuccessful backfill attempt owns no residency priority over the head.
+static void loom_serve_text_restart_admission(
+    loom_serve_text_service_t* service) {
+  loom_runtime_residency_cancel_admission(
+      loom_serve_text_model_residency(service->model));
+  memset(&service->pending.prepared, 0, sizeof(service->pending.prepared));
+  service->pending.admission.cursor = 0;
+}
+
 iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                                             loom_runtime_service_flags_t flags,
                                             bool allow_preparation) {
@@ -765,10 +774,7 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
     if (earlier->prefix.producer &&
         !loom_serve_text_prefix_pending(service, earlier)) {
       earlier->prefix.producer = NULL;
-      loom_runtime_residency_cancel_admission(
-          loom_serve_text_model_residency(service->model));
-      memset(&service->pending.prepared, 0, sizeof(service->pending.prepared));
-      service->pending.admission.cursor = 0;
+      loom_serve_text_restart_admission(service);
       break;
     }
   }
@@ -930,12 +936,16 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
         service->media_preparation_end = 0;
         loom_serve_text_media_projector_start(service->projector);
       }
+      // Prepared media forms a contiguous prefix. A failed backfill probe
+      // yields to that prefix, whose reservations precede it. The head can
+      // never wait on a younger continuation that needs admission itself.
+      if (service->pending.admission.cursor &&
+          service->pending.values[0]->continuation.session) {
+        loom_serve_text_restart_admission(service);
+        break;
+      }
       bool active =
           loom_serve_text_media_projector_is_pending(service->projector);
-      for (iree_host_size_t i = 0; i < service->pending.count; ++i) {
-        active |= service->pending.values[i] != pending &&
-                  service->pending.values[i]->continuation.session != NULL;
-      }
       for (iree_host_size_t i = 0; i < service->row_count; ++i) {
         active |= service->sessions[i]->request.sink != NULL;
       }

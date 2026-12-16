@@ -241,8 +241,9 @@ class SnapshotLifetimeTest : public ResultTest,
         loom_runtime_execution_transfer(execution_, 1, &fill, &value));
     IREE_ASSERT_OK(CreatePlan());
     IREE_ASSERT_OK(CreateResult(allocator_.allocator()));
-    loom_service_finite_result_bind(result_, execution_,
-                                    iree_hal_buffer_allocated_buffer(source_));
+    IREE_ASSERT_OK(loom_service_finite_result_bind(
+        result_, execution_, nullptr,
+        iree_hal_buffer_allocated_buffer(source_)));
   }
 
   void TearDown() override {
@@ -444,7 +445,8 @@ TEST_F(SuballocationLifetimeTest, RetainsLogicalStorageAfterProducerRetires) {
   uint64_t completion = 0;
   IREE_ASSERT_OK(
       loom_runtime_execution_transfer(execution_, 1, &upload, &completion));
-  loom_service_finite_result_bind(result_, execution_, output_);
+  IREE_ASSERT_OK(
+      loom_service_finite_result_bind(result_, execution_, nullptr, output_));
   const auto row = loom_service_finite_result_row(result_, 0, 0);
   EXPECT_EQ(row.buffer, output_);
   EXPECT_EQ(row.offset, 8u);
@@ -507,7 +509,8 @@ TEST_F(SuballocationLifetimeTest, LogicalRowsRetainDistinctBackingAndOffsets) {
   uint64_t completion = 0;
   IREE_ASSERT_OK(loom_runtime_execution_transfer(
       execution_, IREE_ARRAYSIZE(uploads), uploads, &completion));
-  loom_service_finite_result_bind(result_, execution_, output_);
+  IREE_ASSERT_OK(
+      loom_service_finite_result_bind(result_, execution_, nullptr, output_));
   const iree_hal_buffer_ref_t rows[] = {
       loom_service_finite_result_row(result_, 0, 0),
       {.buffer = prefix_, .offset = 12, .length = 8},
