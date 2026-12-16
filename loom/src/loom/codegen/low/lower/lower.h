@@ -253,6 +253,16 @@ typedef struct loom_low_lower_source_plan_observer_t {
   void* user_data;
 } loom_low_lower_source_plan_observer_t;
 
+// Observes an unsupported transfer with an otherwise eligible native rule.
+typedef struct loom_low_lower_transfer_alignment_observer_t {
+  // The access is borrowed for the call. |lane_count| may be a projection.
+  void (*fn)(void* user_data, const loom_op_t* source_op,
+             const loom_low_source_memory_access_plan_t* access,
+             uint32_t lane_count, uint16_t required_alignment);
+  // Caller-owned state receiving rejected transfer facts.
+  void* user_data;
+} loom_low_lower_transfer_alignment_observer_t;
+
 typedef uint64_t (*loom_low_lower_source_memory_root_byte_offset_fn_t)(
     void* user_data, const loom_low_lower_context_t* context,
     const loom_low_source_memory_access_plan_t* source_memory_access);
@@ -1296,6 +1306,8 @@ typedef struct loom_low_lower_options_t {
   const loom_low_lower_component_functions_t* component_functions;
   // Optional allocator enabling production source-low report rows.
   iree_allocator_t report_allocator;
+  // Optional legalization report consumer of alignment-only transfer misses.
+  const loom_low_lower_transfer_alignment_observer_t* alignment_observer;
 } loom_low_lower_options_t;
 
 typedef uint32_t loom_low_lower_static_launch_config_flags_t;

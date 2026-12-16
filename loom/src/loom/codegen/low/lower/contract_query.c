@@ -809,8 +809,9 @@ static void loom_low_lower_contract_query_match_state_initialize(
   loom_low_lower_rule_source_memory_state_initialize(
       source_op, &out_state->source_memory_access,
       &out_state->source_memory_state);
-  if (loom_vector_memory_op_footprint_kind(environment->module, source_op) ==
-      LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT) {
+  const loom_vector_memory_footprint_kind_t footprint =
+      loom_vector_memory_op_footprint_kind(environment->module, source_op);
+  if (footprint == LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT) {
     out_state->source_memory_state.axis_byte_strides =
         out_state->axis_byte_strides;
   }
@@ -831,6 +832,11 @@ static void loom_low_lower_contract_query_match_state_initialize(
       .symbolic_expr_context = expression_context,
       .flags = LOOM_LOW_LOWER_RULE_MATCH_FLAG_CONTRACT_ONLY,
   };
+  if (footprint == LOOM_VECTOR_MEMORY_FOOTPRINT_DENSE &&
+      options->alignment_observer != NULL) {
+    out_state->match_context.flags |=
+        LOOM_LOW_LOWER_RULE_MATCH_FLAG_OBSERVE_ALIGNMENT;
+  }
 }
 
 iree_status_t loom_low_lower_visit_target_contract_matches(
@@ -879,9 +885,22 @@ iree_status_t loom_low_lower_query_target_contract_with_selection(
   loom_low_lower_contract_query_match_state_initialize(environment, options,
                                                        source_op, &state);
 
-  return loom_low_lower_query_target_contract_index(
+  IREE_RETURN_IF_ERROR(loom_low_lower_query_target_contract_index(
       environment, options, source_op, &state.match_context, out_result,
-      out_selection);
+      out_selection));
+  if (state.source_memory_state.required_alignment != 0 &&
+      out_result->outcome == LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED) {
+    const uint32_t lane_count = loom_target_contract_query_vector_lane_count(
+        environment->vector_lane_projection,
+        state.source_memory_access.vector_lane_count);
+    if (lane_count > 1) {
+      options->alignment_observer->fn(
+          options->alignment_observer->user_data, source_op,
+          &state.source_memory_access, lane_count,
+          state.source_memory_state.required_alignment);
+    }
+  }
+  return iree_ok_status();
 }
 
 iree_status_t loom_low_lower_query_target_contract(

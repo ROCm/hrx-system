@@ -1840,6 +1840,22 @@ static iree_status_t loom_low_lower_rule_matches(
   IREE_RETURN_IF_ERROR(loom_low_lower_rule_source_memory_emits_match(
       match_context, rule_set, source_op, rule, &source_memory_match));
   if (!source_memory_match.all_emits_match) {
+    if (source_memory_match.required_alignment != 0 && source_node_count == 1) {
+      // Singleton placement is unconditional. Multi-node rules can still
+      // fail graph ownership or motion checks after their memory matches.
+      loom_low_lower_rule_source_memory_state_t* state =
+          match_context->source_memory_state;
+      if (state->required_alignment == 0 ||
+          source_memory_match.required_alignment < state->required_alignment) {
+        loom_low_lower_rule_primary_descriptor_status_t primary_status;
+        IREE_RETURN_IF_ERROR(loom_low_lower_rule_query_primary_descriptor(
+            match_context, rule_set, rule, &primary_status));
+        if (primary_status ==
+            LOOM_LOW_LOWER_RULE_PRIMARY_DESCRIPTOR_AVAILABLE) {
+          state->required_alignment = source_memory_match.required_alignment;
+        }
+      }
+    }
     *out_diagnostic_index = source_memory_match.diagnostic_index;
     *out_matched_guard_count = matched_guard_count;
     *out_source_memory_compatible = source_memory_match.constraints_compatible;

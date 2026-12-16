@@ -562,7 +562,9 @@ TEST(CompileReportFormatTest, LegalizationPeaksDoNotRequireDetailedRows) {
     loom_target_compile_report_record_legalization_summary(
         &report, LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_ACTION_REWRITTEN,
         LOOM_TARGET_COMPILE_REPORT_LEGALIZER_STRATEGY_REFERENCE,
-        /*scalarized=*/true, created_op_count);
+        /*scalarized=*/true,
+        /*required_alignment=*/created_op_count == 40 ? 4 : 0,
+        created_op_count);
   }
   EXPECT_EQ(report.math_legalization_rows.count, 0u);
   EXPECT_EQ(report.target_legalization_rows.count, 0u);
@@ -585,6 +587,8 @@ TEST(CompileReportFormatTest, LegalizationPeaksDoNotRequireDetailedRows) {
   }
   ExpectObjectUint64Equals(LookupObject(root, IREE_SV("math_legalization")),
                            IREE_SV("native_alternative_op_count"), 1);
+  ExpectObjectUint64Equals(LookupObject(root, IREE_SV("target_legalization")),
+                           IREE_SV("alignment_limited_op_count"), 1);
   iree_string_builder_deinitialize(&builder);
   loom_target_compile_report_deinitialize(&report);
 }

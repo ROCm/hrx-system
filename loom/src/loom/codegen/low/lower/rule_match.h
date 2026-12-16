@@ -92,6 +92,10 @@ typedef uint16_t loom_low_lower_rule_match_flags_t;
 #define LOOM_LOW_LOWER_RULE_MATCH_FLAG_PRIMARY_DESCRIPTORS_BOUND \
   ((loom_low_lower_rule_match_flags_t)1u << 1)
 
+// Retain the weakest alignment that would admit a rejected vector transfer.
+#define LOOM_LOW_LOWER_RULE_MATCH_FLAG_OBSERVE_ALIGNMENT \
+  ((loom_low_lower_rule_match_flags_t)1u << 2)
+
 struct loom_low_lower_rule_match_context_t {
   // Source module being matched.
   const loom_module_t* module;

@@ -351,33 +351,20 @@ static bool loom_low_lower_rule_emit_materializes_source_memory_address(
   return false;
 }
 
-static bool loom_low_lower_rule_source_memory_reject(
-    const loom_low_lower_source_memory_diagnostics_t* diagnostics,
-    loom_low_source_memory_rejection_reason_t reason,
-    uint16_t* out_diagnostic_index) {
-  if (out_diagnostic_index != NULL) {
-    *out_diagnostic_index = diagnostics->rejection_diagnostic_indices[reason];
-  }
-  return false;
-}
-
-static bool loom_low_lower_rule_source_memory_address_matches(
+static loom_low_source_memory_rejection_reason_t
+loom_low_lower_rule_source_memory_address_rejection(
     const loom_low_lower_rule_match_context_t* match_context,
     const loom_low_lower_rule_set_t* rule_set,
     const loom_low_lower_emit_t* emit,
     const loom_low_lower_source_memory_t* source_memory,
-    const loom_low_lower_source_memory_diagnostics_t* diagnostics,
-    const loom_low_source_memory_access_plan_t* access,
-    uint16_t* out_diagnostic_index) {
+    const loom_low_source_memory_access_plan_t* access) {
   if (!loom_low_lower_rule_source_memory_byte_offset_matches(
           match_context, source_memory, access)) {
-    return loom_low_lower_rule_source_memory_reject(
-        diagnostics, LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_BYTE_OFFSET_WIDTH,
-        out_diagnostic_index);
+    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_BYTE_OFFSET_WIDTH;
   }
   if (!loom_low_lower_rule_emit_materializes_source_memory_address(rule_set,
                                                                    emit)) {
-    return true;
+    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT;
   }
   const loom_low_lower_source_memory_address_materializer_t*
       address_materializer =
@@ -394,10 +381,7 @@ static bool loom_low_lower_rule_source_memory_address_matches(
       !iree_checked_mul_i64(address_materializer->coordinate_maximum,
                             coordinate_unit_byte_count, &maximum_byte_offset) ||
       access->static_byte_offset % coordinate_unit_byte_count != 0) {
-    return loom_low_lower_rule_source_memory_reject(
-        diagnostics,
-        LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION,
-        out_diagnostic_index);
+    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
   }
 
   const loom_value_facts_t complete_byte_facts =
@@ -405,20 +389,14 @@ static bool loom_low_lower_rule_source_memory_address_matches(
                                                   access->static_byte_offset);
   if (!loom_low_lower_rule_source_memory_address_facts_fit_byte_range(
           complete_byte_facts, minimum_byte_offset, maximum_byte_offset)) {
-    return loom_low_lower_rule_source_memory_reject(
-        diagnostics,
-        LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION,
-        out_diagnostic_index);
+    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
   }
 
   if (address_materializer->base_kind ==
           LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_BASE_VIEW &&
       loom_low_source_memory_access_base_view_value_id(access) ==
           LOOM_VALUE_ID_INVALID) {
-    return loom_low_lower_rule_source_memory_reject(
-        diagnostics,
-        LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION,
-        out_diagnostic_index);
+    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
   }
 
   uint8_t first_canonical_term = 0;
@@ -430,10 +408,7 @@ static bool loom_low_lower_rule_source_memory_address_matches(
     if (!loom_low_lower_rule_source_memory_address_input_matches(
             match_context, address_materializer,
             access->dynamic_view_base_value_id)) {
-      return loom_low_lower_rule_source_memory_reject(
-          diagnostics,
-          LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION,
-          out_diagnostic_index);
+      return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
     }
     first_canonical_term = access->dynamic_view_base_term_count;
   }
@@ -446,20 +421,14 @@ static bool loom_low_lower_rule_source_memory_address_matches(
     if (term->byte_stride % coordinate_unit_byte_count != 0 ||
         !loom_low_lower_rule_source_memory_address_input_matches(
             match_context, address_materializer, term->index)) {
-      return loom_low_lower_rule_source_memory_reject(
-          diagnostics,
-          LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION,
-          out_diagnostic_index);
+      return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
     }
     for (uint8_t stride_ordinal = 0; stride_ordinal < term->stride_value_count;
          ++stride_ordinal) {
       if (!loom_low_lower_rule_source_memory_address_input_matches(
               match_context, address_materializer,
               term->stride_values[stride_ordinal])) {
-        return loom_low_lower_rule_source_memory_reject(
-            diagnostics,
-            LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION,
-            out_diagnostic_index);
+        return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
       }
     }
   }
@@ -476,58 +445,18 @@ static bool loom_low_lower_rule_source_memory_address_matches(
       if (!loom_low_lower_rule_source_memory_address_input_matches(
               match_context, address_materializer,
               stride->dynamic_factors[factor])) {
-        return loom_low_lower_rule_source_memory_reject(
-            diagnostics,
-            LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION,
-            out_diagnostic_index);
+        return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
       }
     }
   }
-  return true;
+  return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT;
 }
 
 static loom_low_source_memory_rejection_reason_t
-loom_low_lower_rule_source_memory_rejection_reason(
-    const loom_low_lower_rule_match_context_t* match_context,
+loom_low_lower_rule_source_memory_layout_and_offset_rejection(
     const loom_low_lower_source_memory_t* source_memory,
     const loom_low_lower_source_memory_shape_t* source_memory_shape,
     const loom_low_source_memory_access_plan_t* access) {
-  if (access->operation_kind != source_memory->operation_kind) {
-    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_OPERATION_KIND;
-  }
-  if (access->byte_origin_value_id == LOOM_VALUE_ID_INVALID) {
-    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ROOT_VALUE;
-  }
-  if (!loom_low_lower_rule_source_memory_root_matches(match_context->module,
-                                                      source_memory, access)) {
-    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ROOT_KIND;
-  }
-  if (!loom_low_lower_rule_memory_space_matches(
-          source_memory->memory_space_mask, access->memory_space)) {
-    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_MEMORY_SPACE;
-  }
-  if (access->element_byte_count != source_memory->element_byte_count) {
-    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ELEMENT_BYTE_COUNT;
-  }
-  const uint32_t vector_lane_count =
-      loom_target_contract_query_vector_lane_count(
-          match_context->vector_lane_projection, access->vector_lane_count);
-  if (source_memory->vector_lane_count != 0 &&
-      vector_lane_count != source_memory->vector_lane_count) {
-    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_VECTOR_LANE_COUNT;
-  }
-  if (vector_lane_count > 1 &&
-      access->vector_lane_byte_stride !=
-          source_memory_shape->vector_lane_byte_stride) {
-    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_VECTOR_LANE_BYTE_STRIDE;
-  }
-  // Alignment is an access-safety constraint shared by every address recipe.
-  // Diagnose it before recipe-specific offset ranges so an alternate
-  // materializer cannot hide a known under-aligned access.
-  if (source_memory->minimum_alignment != 0 &&
-      access->minimum_alignment < source_memory->minimum_alignment) {
-    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_MINIMUM_ALIGNMENT;
-  }
   if (source_memory->shared_displacement_bit_count) {
     if (!access->minimum_shared_displacement_bits ||
         access->minimum_shared_displacement_bits >
@@ -587,25 +516,55 @@ loom_low_lower_rule_source_memory_rejection_reason(
   return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT;
 }
 
-bool loom_low_lower_rule_source_memory_matches(
+loom_low_source_memory_rejection_reason_t
+loom_low_lower_rule_source_memory_rejection_reason(
     const loom_low_lower_rule_match_context_t* match_context,
     const loom_low_lower_source_memory_t* source_memory,
     const loom_low_lower_source_memory_shape_t* source_memory_shape,
-    const loom_low_lower_source_memory_diagnostics_t* diagnostics,
     const loom_low_source_memory_access_plan_t* access,
-    loom_low_source_memory_access_rejection_flags_t access_rejection_bits,
-    uint16_t* out_diagnostic_index) {
-  const loom_low_source_memory_rejection_reason_t reason =
-      access == NULL
-          ? loom_low_source_memory_access_rejection_reason(
-                access_rejection_bits)
-          : loom_low_lower_rule_source_memory_rejection_reason(
-                match_context, source_memory, source_memory_shape, access);
-  if (reason == LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT) {
-    return true;
+    loom_low_source_memory_access_rejection_flags_t access_rejection_bits) {
+  if (access == NULL) {
+    return loom_low_source_memory_access_rejection_reason(
+        access_rejection_bits);
   }
-  return loom_low_lower_rule_source_memory_reject(diagnostics, reason,
-                                                  out_diagnostic_index);
+  if (access->operation_kind != source_memory->operation_kind) {
+    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_OPERATION_KIND;
+  }
+  if (access->byte_origin_value_id == LOOM_VALUE_ID_INVALID) {
+    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ROOT_VALUE;
+  }
+  if (!loom_low_lower_rule_source_memory_root_matches(match_context->module,
+                                                      source_memory, access)) {
+    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ROOT_KIND;
+  }
+  if (!loom_low_lower_rule_memory_space_matches(
+          source_memory->memory_space_mask, access->memory_space)) {
+    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_MEMORY_SPACE;
+  }
+  if (access->element_byte_count != source_memory->element_byte_count) {
+    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ELEMENT_BYTE_COUNT;
+  }
+  const uint32_t vector_lane_count =
+      loom_target_contract_query_vector_lane_count(
+          match_context->vector_lane_projection, access->vector_lane_count);
+  if (source_memory->vector_lane_count != 0 &&
+      vector_lane_count != source_memory->vector_lane_count) {
+    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_VECTOR_LANE_COUNT;
+  }
+  if (vector_lane_count > 1 &&
+      access->vector_lane_byte_stride !=
+          source_memory_shape->vector_lane_byte_stride) {
+    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_VECTOR_LANE_BYTE_STRIDE;
+  }
+  // Alignment is an access-safety constraint shared by every address recipe.
+  // Diagnose it before recipe-specific offset ranges so an alternate
+  // materializer cannot hide a known under-aligned access.
+  if (source_memory->minimum_alignment != 0 &&
+      access->minimum_alignment < source_memory->minimum_alignment) {
+    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_MINIMUM_ALIGNMENT;
+  }
+  return loom_low_lower_rule_source_memory_layout_and_offset_rejection(
+      source_memory, source_memory_shape, access);
 }
 
 iree_status_t loom_low_lower_rule_source_memory_emits_match(
@@ -623,6 +582,7 @@ iree_status_t loom_low_lower_rule_source_memory_emits_match(
       match_context->source_memory_state;
   const loom_low_source_memory_access_plan_t* source_memory_access = NULL;
   bool all_constraints_compatible = true;
+  uint16_t required_alignment = 0;
   for (uint16_t i = 0; i < rule->emit_count; ++i) {
     const uint16_t emit_ref_index = (uint16_t)(rule->action.emit_start + i);
     const loom_low_lower_emit_t* emit =
@@ -642,25 +602,47 @@ iree_status_t loom_low_lower_rule_source_memory_emits_match(
         &rule_set->source_memories[source_memory_index];
     const loom_low_lower_source_memory_shape_t* source_memory_shape =
         &rule_set->source_memory_shapes[source_memory->shape_index];
-    const loom_low_lower_source_memory_diagnostics_t* diagnostics =
-        loom_low_lower_rule_set_source_memory_diagnostics(rule_set,
-                                                          source_memory);
-    uint16_t diagnostic_index = LOOM_LOW_LOWER_DIAGNOSTIC_NONE;
-    if (!loom_low_lower_rule_source_memory_matches(
-            match_context, source_memory, source_memory_shape, diagnostics,
-            source_memory_access, state->diagnostic.rejection_bits,
-            &diagnostic_index)) {
+    loom_low_source_memory_rejection_reason_t reason =
+        loom_low_lower_rule_source_memory_rejection_reason(
+            match_context, source_memory, source_memory_shape,
+            source_memory_access, state->diagnostic.rejection_bits);
+    if (reason == LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT) {
+      reason = loom_low_lower_rule_source_memory_address_rejection(
+          match_context, rule_set, emit, source_memory, source_memory_access);
+      if (reason == LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT) {
+        continue;
+      }
+    } else {
       all_constraints_compatible = false;
-      match.all_emits_match = false;
-    } else if (!loom_low_lower_rule_source_memory_address_matches(
-                   match_context, rule_set, emit, source_memory, diagnostics,
-                   source_memory_access, &diagnostic_index)) {
+    }
+    if (match.diagnostic_index == LOOM_LOW_LOWER_DIAGNOSTIC_NONE) {
+      match.diagnostic_index =
+          loom_low_lower_rule_set_source_memory_diagnostics(rule_set,
+                                                            source_memory)
+              ->rejection_diagnostic_indices[reason];
+    }
+    // With reports enabled, finish only the skipped checks, and only while
+    // the whole rule could match at a stronger alignment.
+    if (reason == LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_MINIMUM_ALIGNMENT &&
+        iree_any_bit_set(match_context->flags,
+                         LOOM_LOW_LOWER_RULE_MATCH_FLAG_OBSERVE_ALIGNMENT) &&
+        match.all_emits_match &&
+        loom_low_lower_rule_source_memory_layout_and_offset_rejection(
+            source_memory, source_memory_shape, source_memory_access) ==
+            LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT &&
+        loom_low_lower_rule_source_memory_address_rejection(
+            match_context, rule_set, emit, source_memory,
+            source_memory_access) ==
+            LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT) {
+      required_alignment =
+          iree_max(required_alignment, source_memory->minimum_alignment);
+    } else {
       match.all_emits_match = false;
     }
-    if (!match.all_emits_match &&
-        match.diagnostic_index == LOOM_LOW_LOWER_DIAGNOSTIC_NONE) {
-      match.diagnostic_index = diagnostic_index;
-    }
+  }
+  if (match.all_emits_match && required_alignment != 0) {
+    match.all_emits_match = false;
+    match.required_alignment = required_alignment;
   }
   match.constraints_compatible =
       match.has_source_memory && all_constraints_compatible;

@@ -2116,6 +2116,45 @@ static iree_status_t loom_target_compile_report_format_math_json(
   return loom_json_object_end(&object);
 }
 
+static iree_status_t loom_target_compile_report_format_transfer_alignment_json(
+    const loom_target_compile_report_legalization_row_t* row,
+    loom_json_object_writer_t* row_object) {
+  const loom_target_compile_report_transfer_alignment_t* transfer =
+      &row->transfer_alignment;
+  IREE_RETURN_IF_ERROR(
+      loom_json_object_begin_field(row_object, IREE_SV("transfer_alignment")));
+  loom_json_object_writer_t object;
+  IREE_RETURN_IF_ERROR(loom_json_object_begin(row_object->stream, &object));
+  IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+      &object, IREE_SV("proven_bytes"), transfer->proven_bytes));
+  IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+      &object, IREE_SV("required_bytes"), transfer->required_bytes));
+  IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+      &object, IREE_SV("lane_count"), transfer->lane_count));
+  IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+      &object, IREE_SV("address_source"),
+      loom_target_compile_report_alignment_source_name(transfer->source)));
+  IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+      &object, IREE_SV("value_id"), transfer->value_id));
+  if (!iree_string_view_is_empty(row->address_name)) {
+    IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+        &object, IREE_SV("value_name"), row->address_name));
+  }
+  if (transfer->argument_index != UINT16_MAX) {
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+        &object, IREE_SV("argument_index"), transfer->argument_index));
+  }
+  if (!iree_string_view_is_empty(row->filename)) {
+    IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+        &object, IREE_SV("filename"), row->filename));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+        &object, IREE_SV("line"), row->line));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+        &object, IREE_SV("column"), row->column));
+  }
+  return loom_json_object_end(&object);
+}
+
 static iree_status_t loom_target_compile_report_format_legalization_row_json(
     const loom_target_compile_report_legalization_row_t* row,
     iree_host_size_t row_index, loom_output_stream_t* stream) {
@@ -2155,6 +2194,11 @@ static iree_status_t loom_target_compile_report_format_legalization_row_json(
       loom_target_compile_report_legalization_action_name(row->action)));
   IREE_RETURN_IF_ERROR(loom_json_object_write_bool_field(
       &object, IREE_SV("scalarized"), row->scalarized));
+  if (row->transfer_alignment.required_bytes != 0) {
+    IREE_RETURN_IF_ERROR(
+        loom_target_compile_report_format_transfer_alignment_json(row,
+                                                                  &object));
+  }
   IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
       &object, IREE_SV("legalization_outcome"),
       loom_target_compile_report_legalization_outcome_name(
@@ -2201,6 +2245,11 @@ static iree_status_t loom_target_compile_report_format_legalization_json(
   IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
       &object, IREE_SV("scalarized_op_count"),
       report->target_legalization_scalarized_op_count));
+  if (report->target_legalization_alignment_limited_op_count != 0) {
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+        &object, IREE_SV("alignment_limited_op_count"),
+        report->target_legalization_alignment_limited_op_count));
+  }
   IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
       &object, IREE_SV("target_rewritten_op_count"),
       report->target_legalization_target_rewritten_op_count));

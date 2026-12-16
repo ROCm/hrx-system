@@ -74,6 +74,8 @@ typedef struct loom_low_lower_rule_source_memory_state_t {
   bool plan_attempted;
   // True when |access_plan| contains a canonical source-memory plan.
   bool plan_available;
+  // Smallest alignment admitting an otherwise eligible transfer, or zero.
+  uint16_t required_alignment;
   // Caller-owned storage receiving the canonical source-memory plan.
   loom_low_source_memory_access_plan_t* access_plan;
   // Optional caller-owned axis storage used by read-only fragment legality.
@@ -100,6 +102,8 @@ typedef struct loom_low_lower_rule_source_memory_match_t {
   bool all_emits_match;
   // First diagnostic row selected by a rejected source-memory emit.
   uint16_t diagnostic_index;
+  // Alignment sufficient for every emit if that is the only miss, or zero.
+  uint16_t required_alignment;
 } loom_low_lower_rule_source_memory_match_t;
 
 // Returns the source-memory-plan alignment used by generated diagnostics.
@@ -112,16 +116,15 @@ bool loom_low_lower_rule_memory_space_matches(
     loom_low_lower_memory_space_mask_t memory_space_mask,
     loom_value_fact_memory_space_t memory_space);
 
-// Matches one generated source-memory row's shape and address layout against
-// a canonical access plan, independently of address-width materialization.
-bool loom_low_lower_rule_source_memory_matches(
+// Returns the first unsatisfied source-memory constraint, or REASON_COUNT.
+// Address materialization is checked separately on the selected emit.
+loom_low_source_memory_rejection_reason_t
+loom_low_lower_rule_source_memory_rejection_reason(
     const loom_low_lower_rule_match_context_t* match_context,
     const loom_low_lower_source_memory_t* source_memory,
     const loom_low_lower_source_memory_shape_t* source_memory_shape,
-    const loom_low_lower_source_memory_diagnostics_t* diagnostics,
     const loom_low_source_memory_access_plan_t* source_memory_access,
-    loom_low_source_memory_access_rejection_flags_t access_rejection_bits,
-    uint16_t* out_diagnostic_index);
+    loom_low_source_memory_access_rejection_flags_t access_rejection_bits);
 
 // Matches every source-memory emit attached to |rule|.
 iree_status_t loom_low_lower_rule_source_memory_emits_match(

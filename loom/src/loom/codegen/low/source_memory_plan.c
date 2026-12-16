@@ -144,11 +144,12 @@ static void loom_low_source_memory_access_finalize(
   // Only the low bits constrain power-of-two alignments. Fold all terms into
   // each coordinate's displacement mask while visiting them for uniformity.
   // The prefix already contributes to the view's first-byte guarantee.
-  uint32_t origin_offsets = (uint32_t)plan->static_byte_offset;
+  const uint32_t static_offset = (uint32_t)plan->static_byte_offset;
+  uint32_t dynamic_offsets = 0;
   uint32_t view_offsets =
-      origin_offsets - (uint32_t)plan->static_view_base_byte_offset;
+      static_offset - (uint32_t)plan->static_view_base_byte_offset;
   if (plan->materialized_base_region != NULL) {
-    origin_offsets |= (uint32_t)loom_value_fact_byte_offset_multiple(
+    dynamic_offsets |= (uint32_t)loom_value_fact_byte_offset_multiple(
         plan->materialized_base_region->base_begin_byte_offset.facts);
   }
   for (uint8_t i = 0; i < plan->dynamic_term_count; ++i) {
@@ -157,14 +158,16 @@ static void loom_low_source_memory_access_finalize(
         iree_min(uniform_scope, loom_value_facts_uniform_scope(facts));
     const uint32_t multiple =
         (uint32_t)loom_value_fact_byte_offset_multiple(facts);
-    origin_offsets |= multiple;
+    dynamic_offsets |= multiple;
     if (i >= plan->dynamic_view_base_term_count) {
       view_offsets |= multiple;
     }
   }
+  plan->dynamic_displacement_mask = (uint16_t)dynamic_offsets;
+  plan->view_displacement_mask = (uint16_t)view_offsets;
   plan->minimum_alignment = (uint32_t)loom_value_fact_projected_alignment(
-      plan->root_minimum_alignment, origin_offsets, plan->minimum_alignment,
-      view_offsets);
+      plan->root_minimum_alignment, static_offset | dynamic_offsets,
+      plan->minimum_alignment, view_offsets);
   if (plan->axis_byte_strides != NULL) {
     for (uint8_t i = 0; i < plan->view_rank; ++i) {
       uniform_scope =

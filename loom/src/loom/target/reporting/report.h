@@ -225,16 +225,18 @@ typedef enum loom_target_compile_report_spill_row_kind_e {
   LOOM_TARGET_COMPILE_REPORT_SPILL_ROW_MATERIALIZED = 2,
 } loom_target_compile_report_spill_row_kind_t;
 
-typedef enum loom_target_compile_report_legalization_mode_e {
+typedef uint8_t loom_target_compile_report_legalization_mode_t;
+enum loom_target_compile_report_legalization_mode_e {
   // No target-legalization mode was recorded.
   LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_MODE_NONE = 0,
   // Eager legalization may leave unsupported ops for later specialization.
   LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_MODE_EAGER = 1,
   // Final legalization must leave the function accepted by target lowering.
   LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_MODE_FINAL = 2,
-} loom_target_compile_report_legalization_mode_t;
+};
 
-typedef enum loom_target_compile_report_legalization_policy_e {
+typedef uint8_t loom_target_compile_report_legalization_policy_t;
+enum loom_target_compile_report_legalization_policy_e {
   // No target-legalization policy was recorded.
   LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_POLICY_NONE = 0,
   // Target-native contracts and rewrites are preferred over reference fallback.
@@ -243,9 +245,10 @@ typedef enum loom_target_compile_report_legalization_policy_e {
   LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_POLICY_REFERENCE_ONLY = 2,
   // Reference rewrites are rejected so native coverage gaps stay visible.
   LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_POLICY_REQUIRE_NATIVE = 3,
-} loom_target_compile_report_legalization_policy_t;
+};
 
-typedef enum loom_target_compile_report_legalization_action_e {
+typedef uint8_t loom_target_compile_report_legalization_action_t;
+enum loom_target_compile_report_legalization_action_e {
   // No target-legalization action was recorded.
   LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_ACTION_NONE = 0,
   // The target contract already accepts the source op.
@@ -260,9 +263,10 @@ typedef enum loom_target_compile_report_legalization_action_e {
   LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_ACTION_REJECT_UNSUPPORTED_FINAL = 5,
   // No composed legalizer had an opinion about the unsupported source op.
   LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_ACTION_UNHANDLED = 6,
-} loom_target_compile_report_legalization_action_t;
+};
 
-typedef enum loom_target_compile_report_legalization_outcome_e {
+typedef uint8_t loom_target_compile_report_legalization_outcome_t;
+enum loom_target_compile_report_legalization_outcome_e {
   // No terminal target-legalization outcome was recorded.
   LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_OUTCOME_NONE = 0,
   // The selected target contract already accepts the source op.
@@ -279,9 +283,10 @@ typedef enum loom_target_compile_report_legalization_outcome_e {
   LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_OUTCOME_REJECT_UNSUPPORTED = 6,
   // No composed legalizer had an opinion about the unsupported source op.
   LOOM_TARGET_COMPILE_REPORT_LEGALIZATION_OUTCOME_UNHANDLED = 7,
-} loom_target_compile_report_legalization_outcome_t;
+};
 
-typedef enum loom_target_compile_report_contract_outcome_e {
+typedef uint8_t loom_target_compile_report_contract_outcome_t;
+enum loom_target_compile_report_contract_outcome_e {
   // No target-contract query outcome was recorded.
   LOOM_TARGET_COMPILE_REPORT_CONTRACT_OUTCOME_NONE = 0,
   // No linked target-contract fragment had an opinion about the op.
@@ -292,16 +297,17 @@ typedef enum loom_target_compile_report_contract_outcome_e {
   LOOM_TARGET_COMPILE_REPORT_CONTRACT_OUTCOME_UNSUPPORTED = 3,
   // The op violates the source contract required before target selection.
   LOOM_TARGET_COMPILE_REPORT_CONTRACT_OUTCOME_INVALID_IR = 4,
-} loom_target_compile_report_contract_outcome_t;
+};
 
-typedef enum loom_target_compile_report_legalizer_strategy_e {
+typedef uint8_t loom_target_compile_report_legalizer_strategy_t;
+enum loom_target_compile_report_legalizer_strategy_e {
   // No target-legalizer strategy was recorded.
   LOOM_TARGET_COMPILE_REPORT_LEGALIZER_STRATEGY_NONE = 0,
   // Target-specific rewrite intended to reach a native target contract.
   LOOM_TARGET_COMPILE_REPORT_LEGALIZER_STRATEGY_TARGET = 1,
   // Target-independent reference rewrite used as a portable fallback.
   LOOM_TARGET_COMPILE_REPORT_LEGALIZER_STRATEGY_REFERENCE = 2,
-} loom_target_compile_report_legalizer_strategy_t;
+};
 
 typedef enum loom_target_compile_report_math_action_e {
   // No target math-legalization action was recorded.
@@ -1885,6 +1891,35 @@ typedef struct loom_target_compile_report_math_row_t {
   uint64_t erased_op_count;
 } loom_target_compile_report_math_row_t;
 
+// Address coordinate at which a stronger guarantee could reach a transfer.
+typedef uint8_t loom_target_compile_report_alignment_source_t;
+enum loom_target_compile_report_alignment_source_e {
+  // Displacements from this buffer preserve the required alignment.
+  LOOM_TARGET_COMPILE_REPORT_ALIGNMENT_BUFFER,
+  // Displacements from this view preserve the required alignment.
+  LOOM_TARGET_COMPILE_REPORT_ALIGNMENT_VIEW,
+  // An aligned base alone does not prove the indexed address aligned.
+  LOOM_TARGET_COMPILE_REPORT_ALIGNMENT_INDEX,
+  // A fixed byte residue contradicts the required alignment.
+  LOOM_TARGET_COMPILE_REPORT_ALIGNMENT_LAYOUT,
+};
+
+// One otherwise eligible native transfer observed during legalization.
+typedef struct loom_target_compile_report_transfer_alignment_t {
+  // Proven byte alignment of the effective address.
+  uint16_t proven_bytes;
+  // Smallest useful alignment among probed native rules, or zero if absent.
+  uint16_t required_bytes;
+  // Number of source lanes handled by the rule at that alignment.
+  uint32_t lane_count;
+  // Module-local SSA identity of the buffer or view.
+  loom_value_id_t value_id;
+  // Entry argument ordinal when the address is an argument, or UINT16_MAX.
+  uint16_t argument_index;
+  // Address or displacement that limits the transfer.
+  loom_target_compile_report_alignment_source_t source;
+} loom_target_compile_report_transfer_alignment_t;
+
 // One target-legalization decision row copied into a compile report.
 typedef struct loom_target_compile_report_legalization_row_t {
   // Source function symbol containing the legalized source operation.
@@ -1929,6 +1964,16 @@ typedef struct loom_target_compile_report_legalization_row_t {
   uint64_t created_op_count;
   // Operations erased by the deciding rewrite and generated descendants.
   uint64_t erased_op_count;
+  // Native vector transfer lost to address alignment during scalarization.
+  loom_target_compile_report_transfer_alignment_t transfer_alignment;
+  // Original address name, when retained.
+  iree_string_view_t address_name;
+  // Source file of the transfer, when a single file location is available.
+  iree_string_view_t filename;
+  // One-based source line, or zero when unavailable.
+  uint32_t line;
+  // One-based source column, or zero when unavailable.
+  uint32_t column;
 } loom_target_compile_report_legalization_row_t;
 
 // Releases storage whose lifetime is retained by a compile report.
@@ -2051,6 +2096,8 @@ typedef struct loom_target_compile_report_t {
   uint64_t target_legalization_maximum_created_op_count;
   // Number of source vector ops expanded into scalar lane operations.
   uint64_t target_legalization_scalarized_op_count;
+  // Scalarized source transfers with an alignment-only native alternative.
+  uint64_t target_legalization_alignment_limited_op_count;
   // Number of target-specific native-path rewrites.
   uint64_t target_legalization_target_rewritten_op_count;
   // Number of portable reference fallback rewrites.
@@ -2475,7 +2522,7 @@ void loom_target_compile_report_record_legalization_summary(
     loom_target_compile_report_t* report,
     loom_target_compile_report_legalization_action_t action,
     loom_target_compile_report_legalizer_strategy_t legalizer_strategy,
-    bool scalarized, uint64_t created_op_count);
+    bool scalarized, uint16_t required_alignment, uint64_t created_op_count);
 
 // Records one target-legalization row.
 iree_status_t loom_target_compile_report_record_legalization_row(

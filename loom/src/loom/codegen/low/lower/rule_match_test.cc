@@ -84,12 +84,6 @@ iree_status_t ResolveDescriptorFromArray(
 }
 
 TEST(LowLowerSourceMemoryMatchTest, SelectsExactRejectionReason) {
-  loom_low_lower_source_memory_diagnostics_t diagnostics = {};
-  for (uint16_t reason = 0;
-       reason < LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT; ++reason) {
-    diagnostics.rejection_diagnostic_indices[reason] =
-        static_cast<uint16_t>(100 + reason);
-  }
   loom_low_lower_source_memory_t constraint = {
       .operation_kind = LOOM_LOW_SOURCE_MEMORY_OPERATION_LOAD,
       .root_kind = LOOM_LOW_LOWER_SOURCE_MEMORY_ROOT_ANY,
@@ -120,86 +114,56 @@ TEST(LowLowerSourceMemoryMatchTest, SelectsExactRejectionReason) {
   };
 
   loom_low_lower_rule_match_context_t context = {};
-  uint16_t diagnostic_index = LOOM_LOW_LOWER_DIAGNOSTIC_NONE;
-  EXPECT_TRUE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
+  const auto rejection = [&]() {
+    return loom_low_lower_rule_source_memory_rejection_reason(
+        &context, &constraint, &shape, &access, 0);
+  };
+  EXPECT_EQ(rejection(), LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT);
 
   access.memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE;
-  EXPECT_FALSE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
-  EXPECT_EQ(diagnostic_index,
-            100 + LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_MEMORY_SPACE);
+  EXPECT_EQ(rejection(), LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_MEMORY_SPACE);
   access.memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL;
 
   access.vector_lane_count = 2;
-  EXPECT_FALSE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
-  EXPECT_EQ(diagnostic_index,
-            100 + LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_VECTOR_LANE_COUNT);
+  EXPECT_EQ(rejection(),
+            LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_VECTOR_LANE_COUNT);
 
   context.vector_lane_projection = {
       .source_lane_count = 2,
       .projected_lane_count = 1,
   };
-  EXPECT_TRUE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
+  EXPECT_EQ(rejection(), LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT);
   access.minimum_alignment = 2;
-  EXPECT_FALSE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
-  EXPECT_EQ(diagnostic_index,
-            100 + LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_MINIMUM_ALIGNMENT);
+  EXPECT_EQ(rejection(),
+            LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_MINIMUM_ALIGNMENT);
   access.minimum_alignment = 4;
   context.vector_lane_projection.source_lane_count = 3;
-  EXPECT_FALSE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
-  EXPECT_EQ(diagnostic_index,
-            100 + LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_VECTOR_LANE_COUNT);
+  EXPECT_EQ(rejection(),
+            LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_VECTOR_LANE_COUNT);
   context.vector_lane_projection = {};
   access.vector_lane_count = 1;
 
   access.minimum_alignment = 2;
   access.static_byte_offset = 1;
-  EXPECT_FALSE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
-  EXPECT_EQ(diagnostic_index,
-            100 + LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_MINIMUM_ALIGNMENT);
+  EXPECT_EQ(rejection(),
+            LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_MINIMUM_ALIGNMENT);
   access.minimum_alignment = 4;
-  EXPECT_FALSE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
-  EXPECT_EQ(diagnostic_index,
-            100 + LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_STATIC_OFFSET);
+  EXPECT_EQ(rejection(), LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_STATIC_OFFSET);
 
   // The final address is aligned and the offset fits the signed range.
   // Only the stepped displacement form excludes an interior byte.
   shape.static_byte_offset_minimum = -16;
   shape.static_byte_offset_maximum = 16;
-  EXPECT_TRUE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
+  EXPECT_EQ(rejection(), LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT);
   constraint.static_byte_offset_mask = 3;
-  EXPECT_FALSE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
-  EXPECT_EQ(diagnostic_index,
-            100 + LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_STATIC_OFFSET);
+  EXPECT_EQ(rejection(), LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_STATIC_OFFSET);
   access.static_byte_offset = -12;
-  EXPECT_TRUE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
+  EXPECT_EQ(rejection(), LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT);
 
-  EXPECT_FALSE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, nullptr,
-      LOOM_LOW_SOURCE_MEMORY_ACCESS_REJECTION_LAYOUT, &diagnostic_index));
-  EXPECT_EQ(diagnostic_index,
-            100 + LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_LAYOUT);
+  EXPECT_EQ(loom_low_lower_rule_source_memory_rejection_reason(
+                &context, &constraint, &shape, nullptr,
+                LOOM_LOW_SOURCE_MEMORY_ACCESS_REJECTION_LAYOUT),
+            LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_LAYOUT);
 }
 
 TEST(LowLowerSourceMemoryMatchTest, NativeDisplacementAndUnsignedImmediate) {
@@ -304,6 +268,79 @@ TEST(LowLowerSourceMemoryMatchTest, NativeDisplacementAndUnsignedImmediate) {
   }
 }
 
+TEST(LowLowerSourceMemoryMatchTest, AlignmentMustAdmitEveryEmit) {
+  loom_low_lower_source_memory_t memories[2] = {};
+  for (auto& memory : memories) {
+    memory.operation_kind = LOOM_LOW_SOURCE_MEMORY_OPERATION_LOAD;
+    memory.root_kind = LOOM_LOW_LOWER_SOURCE_MEMORY_ROOT_ANY;
+    memory.memory_space_mask = LOOM_LOW_LOWER_MEMORY_SPACE_GLOBAL;
+    memory.vector_lane_count = 4;
+    memory.element_byte_count = 1;
+  }
+  memories[0].minimum_alignment = 2;
+  memories[1].minimum_alignment = 4;
+  memories[1].byte_offset_bit_count = 32;
+  const loom_low_lower_source_memory_shape_t shape = {
+      .vector_lane_byte_stride = 1,
+      .static_byte_offset_maximum = INT64_MAX,
+  };
+  loom_low_lower_source_memory_diagnostics_t diagnostics = {};
+  diagnostics.rejection_diagnostic_indices
+      [LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_MINIMUM_ALIGNMENT] = 17;
+  const loom_low_lower_emit_t emits[] = {
+      {.source_memory_ordinal = 1},
+      {.source_memory_ordinal = 2},
+  };
+  const loom_low_lower_emit_ref_storage_t emit_refs[] = {
+      MakeTestEmitRef(LOOM_LOW_LOWER_DESCRIPTOR_REF_NONE, 0),
+      MakeTestEmitRef(LOOM_LOW_LOWER_DESCRIPTOR_REF_NONE, 1),
+  };
+  const loom_low_lower_rule_t rule = {.emit_count = 2};
+  const loom_low_lower_rule_set_t rules = {
+      .source_memories = memories,
+      .source_memory_shapes = &shape,
+      .source_memory_diagnostics = &diagnostics,
+      .emit_refs = emit_refs,
+      .emit_ref_descriptor_bit_count = kTestEmitRefDescriptorBitCount,
+      .emits = emits,
+  };
+  loom_low_source_memory_access_plan_t access = {
+      .operation_kind = LOOM_LOW_SOURCE_MEMORY_OPERATION_LOAD,
+      .memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL,
+      .element_byte_count = 1,
+      .vector_lane_count = 4,
+      .vector_lane_byte_stride = 1,
+      .minimum_alignment = 1,
+  };
+  loom_low_lower_rule_source_memory_state_t state = {
+      .plan_attempted = true,
+      .plan_available = true,
+      .access_plan = &access,
+  };
+  const loom_target_snapshot_t snapshot = {.offset_bitwidth = 64};
+  const loom_target_bundle_t bundle = {.snapshot = &snapshot};
+  loom_low_lower_rule_match_context_t context = {
+      .bundle = &bundle,
+      .source_memory_state = &state,
+  };
+  const auto expect_alignment = [&](uint16_t expected) {
+    loom_low_lower_rule_source_memory_match_t match;
+    IREE_ASSERT_OK(loom_low_lower_rule_source_memory_emits_match(
+        &context, &rules, nullptr, &rule, &match));
+    EXPECT_FALSE(match.all_emits_match);
+    EXPECT_EQ(match.diagnostic_index, 17);
+    EXPECT_EQ(match.required_alignment, expected);
+  };
+  expect_alignment(0);
+  context.flags = LOOM_LOW_LOWER_RULE_MATCH_FLAG_OBSERVE_ALIGNMENT;
+  expect_alignment(4);
+  // Offset shape and materializer width run after the alignment check.
+  access.static_byte_offset = -4;
+  expect_alignment(0);
+  access.static_byte_offset = INT64_C(1) << 32;
+  expect_alignment(0);
+}
+
 TEST(LowLowerSourceMemoryMatchTest, MatrixStrideLegality) {
   struct StrideCase {
     // Element stride along the matrix's leading axis.
@@ -318,11 +355,6 @@ TEST(LowLowerSourceMemoryMatchTest, MatrixStrideLegality) {
       {17, false, false},  {4294967280, true, true}, {4294967296, false, false},
       {-16, false, false},
   };
-  loom_low_lower_source_memory_diagnostics_t diagnostics = {};
-  for (uint16_t reason = 0;
-       reason < LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT; ++reason) {
-    diagnostics.rejection_diagnostic_indices[reason] = reason;
-  }
   const loom_low_lower_rule_match_context_t context = {};
   for (uint8_t byte_count : {1, 2, 4}) {
     for (uint8_t leading_axis : {0, 1}) {
@@ -368,19 +400,16 @@ TEST(LowLowerSourceMemoryMatchTest, MatrixStrideLegality) {
               .vector_lane_byte_stride = byte_count,
               .minimum_alignment = 16,
           };
-          uint16_t diagnostic_index = LOOM_LOW_LOWER_DIAGNOSTIC_NONE;
           const bool expected =
               operation == LOOM_LOW_SOURCE_MEMORY_OPERATION_LOAD
                   ? test_case.load_matches
                   : test_case.store_matches;
-          EXPECT_EQ(loom_low_lower_rule_source_memory_matches(
-                        &context, &constraint, &shape, &diagnostics, &access, 0,
-                        &diagnostic_index),
-                    expected);
-          if (!expected) {
-            EXPECT_EQ(diagnostic_index,
-                      LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ELEMENT_STRIDE);
-          }
+          EXPECT_EQ(
+              loom_low_lower_rule_source_memory_rejection_reason(
+                  &context, &constraint, &shape, &access, 0),
+              expected
+                  ? LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT
+                  : LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ELEMENT_STRIDE);
         }
       }
     }
@@ -420,11 +449,11 @@ TEST(LowLowerSourceMemoryMatchTest, MatchesResidualOfRetainedViewBase) {
   };
 
   loom_low_lower_rule_match_context_t context = {};
-  loom_low_lower_source_memory_diagnostics_t diagnostics = {};
-  uint16_t diagnostic_index = LOOM_LOW_LOWER_DIAGNOSTIC_NONE;
-  EXPECT_TRUE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
+  const auto rejection = [&]() {
+    return loom_low_lower_rule_source_memory_rejection_reason(
+        &context, &constraint, &shape, &access, 0);
+  };
+  EXPECT_EQ(rejection(), LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT);
   EXPECT_EQ(loom_low_lower_rule_source_memory_static_byte_offset(&constraint,
                                                                  &access),
             4);
@@ -433,22 +462,16 @@ TEST(LowLowerSourceMemoryMatchTest, MatchesResidualOfRetainedViewBase) {
   // A dynamic access index prevents replacing the whole dynamic offset with
   // the retained view base. The complete canonical displacement must match.
   access.dynamic_term_count = 3;
-  EXPECT_FALSE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
+  EXPECT_NE(rejection(), LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT);
   access.dynamic_term_count = 2;
   constraint.flags = 0;
-  EXPECT_FALSE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
+  EXPECT_NE(rejection(), LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT);
 
   // A single scaled term remains available to native indexed addressing.
   constraint.flags = LOOM_LOW_LOWER_SOURCE_MEMORY_FLAG_REUSE_VIEW_BASE;
   access.dynamic_term_count = 1;
   access.dynamic_view_base_term_count = 1;
-  EXPECT_FALSE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
+  EXPECT_NE(rejection(), LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_COUNT);
 }
 
 TEST(LowLowerRuleSelectionTest, RanksActionableFailuresBeforeDepth) {
@@ -1962,9 +1985,6 @@ TEST_F(LowLowerRuleMatchTest, AttributesRelatedGuardDiagnosticToSourceNode) {
 }
 
 TEST_F(LowLowerRuleMatchTest, SelectsRootKindRejection) {
-  loom_low_lower_source_memory_diagnostics_t diagnostics = {};
-  diagnostics.rejection_diagnostic_indices
-      [LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ROOT_KIND] = 7;
   loom_low_lower_source_memory_t constraint = {
       .operation_kind = LOOM_LOW_SOURCE_MEMORY_OPERATION_LOAD,
       .root_kind = LOOM_LOW_LOWER_SOURCE_MEMORY_ROOT_ALLOCA,
@@ -1994,11 +2014,9 @@ TEST_F(LowLowerRuleMatchTest, SelectsRootKindRejection) {
   access.vector_lane_byte_stride = 4;
 
   loom_low_lower_rule_match_context_t context = {.module = module_};
-  uint16_t diagnostic_index = LOOM_LOW_LOWER_DIAGNOSTIC_NONE;
-  EXPECT_FALSE(loom_low_lower_rule_source_memory_matches(
-      &context, &constraint, &shape, &diagnostics, &access, 0,
-      &diagnostic_index));
-  EXPECT_EQ(diagnostic_index, 7);
+  EXPECT_EQ(loom_low_lower_rule_source_memory_rejection_reason(
+                &context, &constraint, &shape, &access, 0),
+            LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ROOT_KIND);
 }
 
 }  // namespace
