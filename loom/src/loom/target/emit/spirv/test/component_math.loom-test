@@ -204,6 +204,7 @@ kernel.def @unsigned_matrix() {
                OpDecorate %_runtimearr_ulong ArrayStride 8
                OpDecorate %_struct_17 Block
                OpMemberDecorate %_struct_17 0 Offset 0
+               OpMemberDecorate %_struct_17 0 NonWritable
                OpDecorate %_ptr_PhysicalStorageBuffer_uint ArrayStride 4
                OpDecorate %_struct_70 Block
                OpMemberDecorate %_struct_70 0 Offset 0

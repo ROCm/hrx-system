@@ -4,7 +4,9 @@
 // A narrow module leaves Int64 and Int64Atomics out even with a profile that
 // admits both. An unused atomic observation must still be emitted.
 low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @observe(%lo: reg<spirv.id : i32>, %hi: reg<spirv.id : i32>) asm {
-  %address = OpCompositeConstruct.v2i32 %lo, %hi
+  %table = OpCompositeConstruct.v2i32 %lo, %hi
+  %index = OpConstant.i32 0
+  %address = OpLoad.address_table.v2i32 %table, %index
   %pointer = OpBitcast.v2i32.storage_buffer.i32 %address
   %before = OpAtomicLoad.storage_buffer.i32.device %pointer, "acquire"
   %current = OpAtomicLoad.storage_buffer.i32.device %pointer, "acquire"
@@ -25,6 +27,8 @@ low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @observe(%lo: 
                OpName %observe "observe"
                OpName %lo "lo"
                OpName %hi "hi"
+               OpName %table "table"
+               OpName %index "index"
                OpName %address "address"
                OpName %pointer "pointer"
                OpName %before "before"
@@ -33,16 +37,20 @@ low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @observe(%lo: 
                OpModuleProcessed "iree.vulkan.bda.v1[observe].constant_offset=32"
                OpModuleProcessed "iree.vulkan.bda.v1[observe].constant_length=8"
                OpModuleProcessed "iree.vulkan.bda.v1[observe].bindings=0"
+               OpDecorate %_runtimearr_v2int ArrayStride 8
+               OpDecorate %_struct_22 Block
+               OpMemberDecorate %_struct_22 0 Offset 0
+               OpMemberDecorate %_struct_22 0 NonWritable
                OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
                OpDecorate %_arr_uint_uint_2 ArrayStride 4
-               OpDecorate %_struct_30 Block
-               OpMemberDecorate %_struct_30 0 Offset 0
-               OpMemberDecorate %_struct_30 1 Offset 8
-               OpMemberDecorate %_struct_30 2 Offset 16
-               OpMemberDecorate %_struct_30 3 Offset 20
-               OpMemberDecorate %_struct_30 4 Offset 24
-               OpMemberDecorate %_struct_30 5 Offset 28
-               OpMemberDecorate %_struct_30 6 Offset 32
+               OpDecorate %_struct_38 Block
+               OpMemberDecorate %_struct_38 0 Offset 0
+               OpMemberDecorate %_struct_38 1 Offset 8
+               OpMemberDecorate %_struct_38 2 Offset 16
+               OpMemberDecorate %_struct_38 3 Offset 20
+               OpMemberDecorate %_struct_38 4 Offset 24
+               OpMemberDecorate %_struct_38 5 Offset 28
+               OpMemberDecorate %_struct_38 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
         %int = OpTypeInt 32 1
@@ -52,6 +60,11 @@ low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @observe(%lo: 
       %int_0 = OpConstant %int 0
       %int_1 = OpConstant %int 1
       %v2int = OpTypeVector %int 2
+      %index = OpConstant %int 0
+%_runtimearr_v2int = OpTypeRuntimeArray %v2int
+ %_struct_22 = OpTypeStruct %_runtimearr_v2int
+%_ptr_PhysicalStorageBuffer__struct_22 = OpTypePointer PhysicalStorageBuffer %_struct_22
+%_ptr_PhysicalStorageBuffer_v2int = OpTypePointer PhysicalStorageBuffer %v2int
 %_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
      %uint_1 = OpConstant %uint 1
     %uint_66 = OpConstant %uint 66
@@ -59,9 +72,9 @@ low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @observe(%lo: 
      %v2uint = OpTypeVector %uint 2
      %uint_2 = OpConstant %uint 2
 %_arr_uint_uint_2 = OpTypeArray %uint %uint_2
- %_struct_30 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint %_arr_uint_uint_2
-%_ptr_PushConstant__struct_30 = OpTypePointer PushConstant %_struct_30
-          %2 = OpVariable %_ptr_PushConstant__struct_30 PushConstant
+ %_struct_38 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint %_arr_uint_uint_2
+%_ptr_PushConstant__struct_38 = OpTypePointer PushConstant %_struct_38
+          %2 = OpVariable %_ptr_PushConstant__struct_38 PushConstant
     %observe = OpFunction %void None %4
           %5 = OpLabel
          %11 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
@@ -70,7 +83,10 @@ low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @observe(%lo: 
          %15 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
          %16 = OpLoad %uint %15 Aligned 4
          %hi = OpBitcast %int %16
-    %address = OpCompositeConstruct %v2int %lo %hi
+      %table = OpCompositeConstruct %v2int %lo %hi
+         %24 = OpBitcast %_ptr_PhysicalStorageBuffer__struct_22 %table
+         %26 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %24 %int_0 %index
+    %address = OpLoad %v2int %26 Aligned 8
     %pointer = OpBitcast %_ptr_PhysicalStorageBuffer_int %address
      %before = OpAtomicLoad %int %pointer %uint_1 %uint_66
     %current = OpAtomicLoad %int %pointer %uint_1 %uint_66

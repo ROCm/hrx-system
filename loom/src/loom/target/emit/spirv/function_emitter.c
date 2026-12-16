@@ -895,6 +895,35 @@ static uint32_t loom_spirv_emit_packet_memory_alignment(
                      : row->memory_alignment;
 }
 
+static iree_status_t loom_spirv_emit_address_table_packet(
+    loom_spirv_emit_state_t* state, const loom_low_descriptor_packet_t* packet,
+    const loom_spirv_packet_row_t* row) {
+  loom_spirv_module_value_ref_t operands[2] = {0};
+  IREE_RETURN_IF_ERROR(
+      loom_spirv_emit_load_packet_operands(state, packet, row, operands));
+  const loom_spirv_module_value_ref_t base = operands[0];
+  uint32_t table_type_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_ptr_bda_address_table(
+      state->type_context, base.type_id, &table_type_id));
+  uint32_t table_id = 0;
+  IREE_RETURN_IF_ERROR(
+      loom_spirv_module_emit_unary_result(state->builder, LOOM_SPIRV_OP_BITCAST,
+                                          table_type_id, base.id, &table_id));
+  uint32_t slot_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_module_abi_address_slot(
+      state->type_context, base.type_id, table_id, operands[1].id, &slot_id));
+  uint32_t result_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_prepare_packet_result(
+      state, packet, base.type_id, base.value_type, &result_id));
+  const uint32_t load[] = {base.type_id, result_id, slot_id,
+                           LOOM_SPIRV_MEMORY_ACCESS_ALIGNED_MASK, 8};
+  IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
+      loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
+      LOOM_SPIRV_OP_LOAD, load, IREE_ARRAYSIZE(load)));
+  return loom_spirv_emit_define_packet_result(state, packet, result_id,
+                                              base.type_id, base.value_type);
+}
+
 static iree_status_t loom_spirv_emit_aligned_packet(
     loom_spirv_emit_state_t* state, const loom_low_descriptor_packet_t* packet,
     const loom_spirv_packet_row_t* row) {
@@ -1234,6 +1263,8 @@ static iree_status_t loom_spirv_emit_descriptor_packet(
           state, packet, row);
     case LOOM_SPIRV_PACKET_FORM_ACCESS_CHAIN:
       return loom_spirv_emit_access_chain_packet(state, packet, row);
+    case LOOM_SPIRV_PACKET_FORM_LOAD_ADDRESS_TABLE:
+      return loom_spirv_emit_address_table_packet(state, packet, row);
     case LOOM_SPIRV_PACKET_FORM_LOAD_ALIGNED:
     case LOOM_SPIRV_PACKET_FORM_STORE_ALIGNED:
       return loom_spirv_emit_aligned_packet(state, packet, row);

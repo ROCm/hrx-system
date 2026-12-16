@@ -128,6 +128,7 @@ from loom.target.arch.spirv.scalar_conversion import (
     ScalarConversion,
 )
 from loom.target.arch.spirv.scalar_memory import (
+    STORAGE_BUFFER_ADDRESS_WORDS,
     STORAGE_BUFFER_SCALARS,
     STORAGE_BUFFER_TRANSFERS,
     StorageBufferScalar,
@@ -1334,7 +1335,30 @@ def _store_storage_buffer_descriptor(
 
 
 def _storage_buffer_descriptors() -> tuple[Descriptor, ...]:
-    descriptors: list[Descriptor] = []
+    # The published table is read-only for the duration of the dispatch.
+    # Its entries and base pointer each occupy two 32-bit words.
+    address_words = STORAGE_BUFFER_ADDRESS_WORDS
+    address_type = parse_scalar_type_kind(address_words.component.source_type)
+    assert address_type is not None
+    descriptors = [
+        Descriptor(
+            key="spirv.op_load.address_table.v2i32",
+            mnemonic="OpLoad.address_table.v2i32",
+            semantic_tag="spirv.op_load.address_table.v2i32",
+            operands=(_id_result(), _id_operand("base"), _id_operand("index")),
+            feature_mask_words=(feature_bit_value("physical_storage_buffer"),),
+            effects=(_storage_buffer_effect(EffectKind.READ, address_words),),
+            asm_forms=_asm(
+                results=("dst",),
+                operands=("base", "index"),
+                result_value_types=(
+                    AsmResultValueType(address_type, vector_lane_count=2),
+                ),
+            ),
+            schedule_class=_SCHEDULE_LOAD,
+            flags=(DescriptorFlag.SIDE_EFFECTING,),
+        ),
+    ]
     for scalar in STORAGE_BUFFER_TRANSFERS:
         address_features = (
             feature_bit_value("physical_storage_buffer") | scalar.storage_feature_bits

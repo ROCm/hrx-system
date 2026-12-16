@@ -74,6 +74,7 @@ kernel.def @execution_queries(%groups_x: index, %groups_y: index, %groups_z: ind
                OpDecorate %_runtimearr_ulong ArrayStride 8
                OpDecorate %_struct_11 Block
                OpMemberDecorate %_struct_11 0 Offset 0
+               OpMemberDecorate %_struct_11 0 NonWritable
                OpDecorate %num_workgroups BuiltIn NumWorkgroups
                OpDecorate %subgroup_id BuiltIn SubgroupId
                OpDecorate %num_subgroups BuiltIn NumSubgroups

@@ -98,6 +98,7 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
                OpDecorate %_runtimearr_ulong ArrayStride 8
                OpDecorate %_struct_24 Block
                OpMemberDecorate %_struct_24 0 Offset 0
+               OpMemberDecorate %_struct_24 0 NonWritable
                OpDecorate %_ptr_PhysicalStorageBuffer_char ArrayStride 1
                OpDecorate %_ptr_PhysicalStorageBuffer_short ArrayStride 2
                OpDecorate %_ptr_PhysicalStorageBuffer_half ArrayStride 2
@@ -549,6 +550,7 @@ low.kernel.def target<spirv.logical.core>(@hal_target_scalar_payloads) workgroup
                OpDecorate %_runtimearr_ulong ArrayStride 8
                OpDecorate %_struct_85 Block
                OpMemberDecorate %_struct_85 0 Offset 0
+               OpMemberDecorate %_struct_85 0 NonWritable
                OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
                OpDecorate %_ptr_PhysicalStorageBuffer_char ArrayStride 1
                OpDecorate %_ptr_PhysicalStorageBuffer_short ArrayStride 2

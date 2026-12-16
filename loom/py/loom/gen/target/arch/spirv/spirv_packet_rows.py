@@ -708,7 +708,17 @@ def _storage_buffer_rows_for_type(scalar: StorageBufferType) -> tuple[_PacketRow
 
 
 def _storage_buffer_rows() -> list[_PacketRow]:
-    return [row for scalar in STORAGE_BUFFER_TRANSFERS for row in _storage_buffer_rows_for_type(scalar)]
+    address = _storage_value_type(STORAGE_BUFFER_ADDRESS_WORDS)
+    return [
+        _PacketRow(
+            "spirv.op_load.address_table.v2i32",
+            opcode="LOOM_SPIRV_OP_LOAD",
+            form="LOOM_SPIRV_PACKET_FORM_LOAD_ADDRESS_TABLE",
+            result_type=address,
+            operand_types=(address, _scalar_value(STORAGE_BUFFER_ADDRESS_WORDS.component)),
+        ),
+        *(row for scalar in STORAGE_BUFFER_TRANSFERS for row in _storage_buffer_rows_for_type(scalar)),
+    ]
 
 
 def _storage_payload_conversion_row(source: StorageBufferScalar, target: StorageBufferScalar) -> _PacketRow:

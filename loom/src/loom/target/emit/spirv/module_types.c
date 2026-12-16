@@ -713,43 +713,32 @@ iree_status_t loom_spirv_emit_type_ptr_push_constant_u64(
       /*pointer_array_stride=*/0, out_type_id);
 }
 
-static iree_status_t loom_spirv_emit_type_bda_address_table_struct(
-    loom_spirv_type_context_t* context, uint32_t* out_type_id) {
-  uint32_t u64_type_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_u64(context, &u64_type_id));
+iree_status_t loom_spirv_emit_type_ptr_bda_address_table(
+    loom_spirv_type_context_t* context, uint32_t address_type_id,
+    uint32_t* out_type_id) {
   uint32_t runtime_array_type_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_type_runtime_array(
-      context, u64_type_id, /*array_stride=*/8, &runtime_array_type_id));
-  const uint32_t member_type_ids[] = {runtime_array_type_id};
+      context, address_type_id, /*array_stride=*/8, &runtime_array_type_id));
+  uint32_t table_type_id = 0;
   bool emitted = false;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_type_struct(
-      context, member_type_ids, IREE_ARRAYSIZE(member_type_ids), out_type_id,
-      &emitted));
+      context, &runtime_array_type_id, 1, &table_type_id, &emitted));
   if (emitted) {
-    IREE_RETURN_IF_ERROR(loom_spirv_emit_decorate_block(context, *out_type_id));
     IREE_RETURN_IF_ERROR(
-        loom_spirv_emit_decorate_member_offset(context, *out_type_id, 0, 0));
+        loom_spirv_emit_decorate_block(context, table_type_id));
+    IREE_RETURN_IF_ERROR(
+        loom_spirv_emit_decorate_member_offset(context, table_type_id, 0, 0));
+    // Publication is immutable throughout the dispatch. Only the table
+    // member is NonWritable. Pointers fetched from it may name writable data.
+    const uint32_t operands[] = {table_type_id, 0,
+                                 LOOM_SPIRV_DECORATION_NON_WRITABLE};
+    IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
+        loom_spirv_type_context_section(context,
+                                        LOOM_SPIRV_MODULE_SECTION_ANNOTATION),
+        LOOM_SPIRV_OP_MEMBER_DECORATE, operands, IREE_ARRAYSIZE(operands)));
   }
-  return iree_ok_status();
-}
-
-iree_status_t
-loom_spirv_emit_type_ptr_physical_storage_buffer_bda_address_table(
-    loom_spirv_type_context_t* context, uint32_t* out_type_id) {
-  uint32_t table_type_id = 0;
-  IREE_RETURN_IF_ERROR(
-      loom_spirv_emit_type_bda_address_table_struct(context, &table_type_id));
   return loom_spirv_emit_type_pointer(
       context, LOOM_SPIRV_STORAGE_CLASS_PHYSICAL_STORAGE_BUFFER, table_type_id,
-      /*pointer_array_stride=*/0, out_type_id);
-}
-
-iree_status_t loom_spirv_emit_type_ptr_physical_storage_buffer_u64(
-    loom_spirv_type_context_t* context, uint32_t* out_type_id) {
-  uint32_t u64_type_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_u64(context, &u64_type_id));
-  return loom_spirv_emit_type_pointer(
-      context, LOOM_SPIRV_STORAGE_CLASS_PHYSICAL_STORAGE_BUFFER, u64_type_id,
       /*pointer_array_stride=*/0, out_type_id);
 }
 

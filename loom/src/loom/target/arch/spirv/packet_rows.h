@@ -70,6 +70,8 @@ enum loom_spirv_packet_form_e {
   LOOM_SPIRV_PACKET_FORM_TYPED_LITERAL = 31,
   // Applies a scalar function to the corresponding native matrix components.
   LOOM_SPIRV_PACKET_FORM_COMPONENT_CALL = 32,
+  // Loads one aligned pointer from a read-only published address table.
+  LOOM_SPIRV_PACKET_FORM_LOAD_ADDRESS_TABLE = 33,
 };
 typedef uint8_t loom_spirv_packet_form_t;
 

@@ -648,6 +648,12 @@ def test_result_asm_recipes_cover_every_spirv_descriptor_family() -> None:
         add_scalar_recipe(f"spirv.op_{suffix}.storage_buffer", "i1")
     add_carrier_only("spirv.op_copy_object.storage_buffer")
     add_carrier_only("spirv.op_iadd.storage_buffer.byte_offset")
+    i32 = parse_scalar_type_kind("i32")
+    assert i32 is not None
+    add_recipe(
+        "spirv.op_load.address_table.v2i32",
+        AsmResultValueType(i32, vector_lane_count=2),
+    )
 
     for scalar in STORAGE_BUFFER_SCALARS:
         carrier_only_keys.update(
