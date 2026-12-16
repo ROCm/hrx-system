@@ -1646,6 +1646,26 @@ static iree_status_t loom_serve_text_chat_completion_tool(
   return status;
 }
 
+// parse_tools produces a new document. Validate all of it before the visitor
+// passes any decoded name or argument string back to render_tool.
+static iree_status_t loom_serve_text_chat_read_tool_calls(
+    iree_string_view_t document,
+    loom_serve_text_chat_completion_tools_t* tools) {
+  if (!iree_unicode_utf8_validate(document)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "tool-call JSON must be UTF-8");
+  }
+  iree_string_view_t array;
+  IREE_RETURN_IF_ERROR(iree_json_consume_array(&document, &array));
+  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&document));
+  if (document.size) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "trailing data after tool-call array");
+  }
+  return iree_json_enumerate_array_typed(
+      array, loom_serve_text_chat_completion_tool, tools);
+}
+
 void loom_serve_text_chat_scratch_initialize(
     iree_allocator_t host_allocator,
     loom_serve_text_chat_scratch_t* out_scratch) {
@@ -1713,9 +1733,8 @@ iree_status_t loom_serve_text_chat_complete(
     }
   }
   if (iree_status_is_ok(status)) {
-    status = iree_json_enumerate_array_typed(
-        iree_string_builder_view(&scratch->parsed),
-        loom_serve_text_chat_completion_tool, &tools);
+    status = loom_serve_text_chat_read_tool_calls(
+        iree_string_builder_view(&scratch->parsed), &tools);
     if (!iree_status_is_ok(status) &&
         out_failure->stage == LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_NONE) {
       status = loom_serve_text_chat_completion_fail(

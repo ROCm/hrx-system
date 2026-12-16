@@ -569,10 +569,13 @@ default. The [HTTP profile](http-profiles.md) describes the discovery fields.
 
 Text policy owns the generated grammar and canonical history. Its
 `parse_tools(schemas: buffer, response: buffer, truncated: i64) -> buffer` root
-returns function records with a name and an opaque argument string; generic
-chat handling assigns IDs and encodes the same records for HTTP and SSE. The
-server and model policy do not execute tools, enforce tool permissions, validate
-executable arguments, or repair calls. Those operations belong to the harness.
+returns one complete UTF-8 JSON array. For example,
+`[{"type":"function","function":{"name":"read","arguments":"{}"}}]` reports
+one call and `[]` reports none. The host checks the whole document before
+calling `render_tool`. Invalid UTF-8 or an extra value after the array fails
+the completion. The host treats each decoded `arguments` string as opaque,
+assigns call IDs, and encodes the same records for HTTP and SSE. The harness
+owns tool execution, permissions, argument validation, and call repair.
 Native admission passes model-specific request fields through without imposing
 a tool-choice or template-option vocabulary. Source policy consumes the fields
 needed for its own prompt, sampling, and output representation.

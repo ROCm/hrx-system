@@ -41,21 +41,30 @@ class SourceChatPolicyTest : public ::testing::Test {
     IREE_ASSERT_OK(loom_runtime_package_create(
         IREE_SV("model.json"), files.size(), files.data(),
         iree_allocator_system(), &package_));
+    IREE_ASSERT_OK(LoadPolicy(IREE_SV("control.loom"), &policy_owner_));
+    IREE_ASSERT_OK(
+        LoadPolicy(IREE_SV("portable_chat.loom"), &portable_policy_owner_));
+  }
+
+  static iree_status_t LoadPolicy(iree_string_view_t control,
+                                  loom_serve_test_text_policy_t** out_policy) {
     const loom_runtime_sources_t sources = {
-        .control = IREE_SV("control.loom"),
+        .control = control,
         .package = package_,
     };
     loom_runtime_compilation_report_t report = {};
     auto status = loom_serve_test_text_policy_allocate(
         &sources, IREE_SV("tokenizer.json"), IREE_SV("{}"), &report,
-        iree_allocator_system(), &policy_owner_);
+        iree_allocator_system(), out_policy);
     loom_output_stream_t diagnostics;
     loom_output_stream_for_file(stderr, &diagnostics);
     IREE_EXPECT_OK(loom_runtime_compilation_write(&report, &diagnostics));
-    IREE_ASSERT_OK(status);
+    return status;
   }
 
   static void TearDownTestSuite() {
+    loom_serve_test_text_policy_free(portable_policy_owner_);
+    portable_policy_owner_ = nullptr;
     loom_serve_test_text_policy_free(policy_owner_);
     policy_owner_ = nullptr;
     loom_runtime_package_release(package_);
@@ -148,8 +157,10 @@ class SourceChatPolicyTest : public ::testing::Test {
       "UDcKV0lEVEggMgpIRUlHSFQgMgpERVBUSCA0Ck1BWFZBTCAyNTUKVFVQTFRZUEUg"
       "UkdCX0FMUEhBCkVOREhEUgoKFB4AKDI8gEZQWv9kbnjI";
 
-  // One source program/tokenizer, shared across serialized policy callers.
+  // Fixture source and tokenizer shared across serialized policy callers.
   inline static loom_serve_test_text_policy_t* policy_owner_ = nullptr;
+  // Portable source that passes unframed tool arrays through unchanged.
+  inline static loom_serve_test_text_policy_t* portable_policy_owner_ = nullptr;
   // Embedded source namespace retained through policy construction and use.
   inline static loom_runtime_package_t* package_ = nullptr;
   // Ordinary owner allocator; individual tests inject scratch allocation
@@ -168,16 +179,7 @@ TEST_F(SourceChatPolicyTest,
 }
 
 TEST_F(SourceChatPolicyTest, RenderContextAndAliasedOptionsBelongToOneRequest) {
-  const loom_runtime_sources_t sources = {
-      .control = IREE_SV("portable_chat.loom"),
-      .package = package_,
-  };
-  loom_runtime_compilation_report_t report = {};
-  loom_serve_test_text_policy_t* owner = nullptr;
-  IREE_ASSERT_OK(loom_serve_test_text_policy_allocate(
-      &sources, IREE_SV("tokenizer.json"), IREE_SV("{}"), &report,
-      host_allocator_, &owner));
-  const auto* policy = loom_serve_test_text_policy_chat(owner);
+  const auto* policy = loom_serve_test_text_policy_chat(portable_policy_owner_);
   constexpr char messages[] =
       R"({"model":"portable-chat","messages":[{"role":"user","content":"a"},{"role":"assistant","content":"b"}])";
   const auto render = [&](const std::string& body, const char* expected) {
@@ -229,7 +231,6 @@ TEST_F(SourceChatPolicyTest, RenderContextAndAliasedOptionsBelongToOneRequest) {
       std::string(messages) +
           R"(,"tools":[{"type":"function","function":{"name":"find","parameters":{"type":"object"}}}]})",
       "user: a\nassistant: b\nassistant: ");
-  loom_serve_test_text_policy_free(owner);
 }
 
 TEST_F(SourceChatPolicyTest, OutputBudgetsUseSignedTokenCoordinates) {
@@ -502,6 +503,71 @@ TEST_F(SourceChatPolicyTest, CompletionFormattingReusesCapacityAcrossRows) {
   loom_serve_text_chat_scratch_deinitialize(&scratch);
   loom_serve_text_tool_calls_deinitialize(&tools);
   iree_arena_deinitialize(&arena);
+}
+
+TEST_F(SourceChatPolicyTest, ValidatesWholeToolDocumentBeforeRendering) {
+  const auto* policy = loom_serve_test_text_policy_chat(portable_policy_owner_);
+  const Body body(
+      R"({"model":"portable-chat","messages":[{"role":"user","content":"a"}]})");
+  loom_serve_text_tool_calls_t tools;
+  loom_serve_text_tool_calls_initialize(host_allocator_, &tools);
+  loom_serve_text_chat_scratch_t scratch;
+  loom_serve_text_chat_scratch_initialize(host_allocator_, &scratch);
+  loom_serve_text_chat_completion_t completion = {};
+  loom_serve_text_chat_completion_failure_t failure;
+  const auto complete = [&](const std::string& document) -> iree_status_t {
+    loom_serve_text_chat_t chat = {};
+    IREE_RETURN_IF_ERROR(loom_serve_text_chat_initialize(
+        policy, IREE_SV("portable-chat"), body.get(), 1, 0, 32, host_allocator_,
+        &chat));
+    auto status = loom_serve_text_chat_complete(
+        &chat, iree_make_string_view(document.data(), document.size()), false,
+        1, &tools, &scratch, host_allocator_, &completion, &failure);
+    loom_serve_text_chat_deinitialize(&chat);
+    return status;
+  };
+  const auto call = [](const std::string& name, const std::string& arguments) {
+    return R"({"type":"function","function":{"name":")" + name +
+           R"(","arguments":")" + arguments + R"("}})";
+  };
+  const std::string first = call(R"(n\uD834\uDD1E)", "a\\u0000b\xEF\xBF\xBD");
+  IREE_ASSERT_OK(complete("[" + first + "] /* end */"));
+  ASSERT_EQ(tools.count, 1u);
+  const auto decoded = loom_serve_text_tool_calls_at(&tools, 0);
+  EXPECT_TRUE(
+      iree_string_view_equal(decoded.name, IREE_SV("n\xF0\x9D\x84\x9E")));
+  constexpr char arguments[] = "a\0b\xEF\xBF\xBD";
+  EXPECT_TRUE(iree_string_view_equal(
+      decoded.arguments,
+      iree_make_string_view(arguments, sizeof(arguments) - 1)));
+  const auto* previous = completion.storage;
+  for (const auto& invalid : {
+           "[" + call("n\xFF", "ok") + "]",
+           "[" + first + "," + call("n", "\xC0") + "]",
+           "[" + first + "," + call("n", "a\nb") + "]",
+           "[" + first + "] false",
+           "[" + first + "] /* \xFF */",
+           "[" + first + "] /*",
+       }) {
+    SCOPED_TRACE(invalid);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, complete(invalid));
+    EXPECT_EQ(failure.stage,
+              LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_TOOL_RECORDS);
+    EXPECT_EQ(iree_string_builder_size(&scratch.rendered), 0u);
+    EXPECT_EQ(tools.count, 0u);
+    EXPECT_EQ(completion.storage, previous);
+  }
+  // A well-formed escape that cannot be decoded belongs to its record.
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      complete("[" + first + "," + call("n", R"(\uD800)") + "]"));
+  EXPECT_EQ(failure.stage, LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_TOOL_RECORD);
+  EXPECT_EQ(failure.call_ordinal, 1u);
+  EXPECT_EQ(tools.count, 0u);
+  EXPECT_EQ(completion.storage, previous);
+  loom_serve_text_chat_completion_deinitialize(&completion);
+  loom_serve_text_chat_scratch_deinitialize(&scratch);
+  loom_serve_text_tool_calls_deinitialize(&tools);
 }
 
 TEST_F(SourceChatPolicyTest,
