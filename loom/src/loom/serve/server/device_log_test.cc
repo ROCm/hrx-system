@@ -9,8 +9,11 @@
 #include <future>
 #include <thread>
 
+#include "loom/runtime/device/device.h"
 #include "loom/runtime/telemetry/stream.h"
+#include "loom/runtime/testing/stalled_stderr.h"
 #include "loom/serve/server/router_test_fixture.h"
+#include "loom/tooling/io/device_output.h"
 
 namespace {
 
@@ -184,6 +187,73 @@ TEST_P(DeviceLogTest, PausedDeviceConsumerAndReaderLeaveOtherPublishersFree) {
   slow.Join();
   host.release.set_value();
   first.join();
+}
+
+TEST_P(DeviceLogTest, FullOutputPipeLeavesQueueAndPublicHistoryLive) {
+  loom_output_stream_t stream;
+  loom_output_stream_for_file(stderr, &stream);
+  loom_tooling_device_output_t* output = nullptr;
+  IREE_ASSERT_OK(loom_tooling_device_output_allocate(
+      stream, iree_allocator_system(), &output));
+  loom_serve_device_log_t log = {
+      .server = server_,
+      .details = loom_tooling_device_output_sink(output),
+  };
+  auto sink = loom_serve_device_log_sink(&log);
+  loom_runtime_host_t* host = nullptr;
+  IREE_ASSERT_OK(loom_runtime_host_create(1, nullptr, nullptr,
+                                          iree_allocator_system(), &host));
+  const loom_runtime_device_options_t options = {
+      .driver = loom_runtime_host_task_driver(host),
+      .uri = IREE_SV("task"),
+      .event_sink = sink,
+  };
+  loom_runtime_device_group_t* group = nullptr;
+  IREE_ASSERT_OK(loom_runtime_device_group_allocate(
+      host, 1, &options, iree_allocator_system(), &group));
+  auto* device = loom_runtime_device_group_at(group, 0);
+  iree_hal_semaphore_t* completed = nullptr;
+  IREE_ASSERT_OK(iree_hal_semaphore_create(
+      loom_runtime_device_handle(device), IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
+      IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &completed));
+  const auto report = iree_hal_make_host_call(
+      [](void* user_data, const uint64_t[4], iree_hal_host_call_context_t*) {
+        auto event = iree_hal_device_event_default();
+        event.type = IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE;
+        iree_hal_device_driver_failure_event_t payload = {
+            .record_length = sizeof(payload),
+            .status_code = IREE_STATUS_DATA_LOSS,
+            .message = IREE_SV("private queue failure"),
+        };
+        event.payload = iree_make_const_byte_span(&payload, sizeof(payload));
+        iree_hal_device_event_sink_publish(
+            *static_cast<iree_hal_device_event_sink_t*>(user_data), &event);
+        return iree_ok_status();
+      },
+      &sink);
+  loom_runtime::testing::StalledStderr stalled;
+  ASSERT_NO_FATAL_FAILURE(stalled.Begin());
+  uint64_t value = 1;
+  const uint64_t args[4] = {};
+  IREE_ASSERT_OK(iree_hal_queue_host_call(
+      loom_runtime_device_transfer_queue(device), {}, {1, &completed, &value},
+      report, args, IREE_HAL_HOST_CALL_FLAG_NONE));
+  // This signal is ordered after the reporting callback returns. No one
+  // makes room in the pipe until the device and its worker have retired.
+  IREE_ASSERT_OK(iree_hal_semaphore_wait(
+      completed, value, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+  iree_hal_semaphore_release(completed);
+  IREE_EXPECT_OK(loom_runtime_device_group_free(group));
+  loom_runtime_host_release(host);
+  const auto history = Read(Send("GET", "/logz"));
+  EXPECT_NE(history.find(R"("event":"device_failure")"), std::string::npos);
+  EXPECT_EQ(history.find("private queue failure"), std::string::npos);
+
+  ASSERT_NO_FATAL_FAILURE(stalled.Resume());
+  IREE_EXPECT_OK(loom_tooling_device_output_free(output));
+  const auto details = stalled.End();
+  EXPECT_NE(details.find(R"(message="private queue failure")"),
+            std::string::npos);
 }
 
 INSTANTIATE_TEST_SUITE_P(Workers, DeviceLogTest, ::testing::Values(1, 4));

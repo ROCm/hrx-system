@@ -6,6 +6,7 @@
 
 #include "loom/tools/loom-serve/main.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -19,6 +20,7 @@
 #include "loom/serve/server/router.h"
 #include "loom/serve/transport/http/listener.h"
 #include "loom/tooling/cli/help.h"
+#include "loom/tooling/io/device_output.h"
 #include "loom/tooling/io/file.h"
 #include "loom/tools/loom-serve/signals.h"
 #include "loom/util/json.h"
@@ -57,7 +59,30 @@ IREE_FLAG(int32_t, held_requests, -1,
 IREE_FLAG(int32_t, request_body_bytes, 8 * 1024 * 1024,
           "Maximum HTTP request body bytes per connection.");
 IREE_FLAG(int32_t, heartbeat_ms, 1000,
-          "Per-model JSONL heartbeat interval; zero disables reporting.");
+          "Per-model history heartbeat interval in milliseconds. "
+          "Zero disables periodic records.");
+
+static iree_status_t loom_serve_main_write_stderr(iree_string_view_t text) {
+  if (fwrite(text.data, 1, text.size, stderr) != text.size ||
+      fflush(stderr) != 0) {
+    return iree_make_status(IREE_STATUS_DATA_LOSS,
+                            "failed to write to stderr (errno %d)", errno);
+  }
+  return iree_ok_status();
+}
+
+// A broken private destination cannot report its own failure. Publish only
+// the operation and code and return the original status to the process owner.
+static iree_status_t loom_serve_main_write_device_output(
+    void* user_data, iree_string_view_t text) {
+  iree_status_t status = loom_serve_main_write_stderr(text);
+  if (!iree_status_is_ok(status)) {
+    loom_serve_http_server_record_error(
+        user_data, IREE_SV("device diagnostic output stopped"),
+        iree_status_code(status));
+  }
+  return status;
+}
 
 static iree_status_t loom_serve_main_ready(loom_serve_http_listener_t* listener,
                                            iree_host_size_t model_count) {
@@ -66,20 +91,19 @@ static iree_status_t loom_serve_main_ready(loom_serve_http_listener_t* listener,
   IREE_RETURN_IF_ERROR(
       iree_async_address_format(loom_serve_http_listener_address(listener),
                                 sizeof(storage), storage, &address));
+  // Device reports can arrive during startup. Write the parent process's
+  // readiness handshake in one piece, allowing six bytes per JSON escape.
+  char record[6 * IREE_ASYNC_ADDRESS_MAX_FORMAT_LENGTH + 64];
+  iree_string_builder_t builder;
+  iree_string_builder_initialize_with_storage(record, sizeof(record), &builder);
   loom_output_stream_t stream;
-  loom_output_stream_for_file(stderr, &stream);
+  loom_output_stream_for_builder(&builder, &stream);
   IREE_RETURN_IF_ERROR(loom_output_stream_write_cstring(
       &stream, "{\"event\":\"ready\",\"address\":"));
   IREE_RETURN_IF_ERROR(loom_json_write_escaped_string(&stream, address));
   IREE_RETURN_IF_ERROR(loom_output_stream_write_format(
       &stream, ",\"models\":%zu}\n", model_count));
-  // This record is a parent-process readiness handshake. Publish it before the
-  // router enters its blocking run loop, including when stderr is a pipe.
-  if (fflush(stderr) != 0) {
-    return iree_make_status(IREE_STATUS_DATA_LOSS,
-                            "failed to flush server readiness record");
-  }
-  return iree_ok_status();
+  return loom_serve_main_write_stderr(iree_string_builder_view(&builder));
 }
 
 static void loom_serve_main_shutdown_requested(void* user_data,
@@ -295,6 +319,7 @@ int loom_serve_main(int argc, char** argv,
   iree_hal_profiling_from_flags_t* profiling = NULL;
   loom_serve_device_configuration_t devices = {0};
   loom_serve_device_log_t* device_logs = NULL;
+  loom_tooling_device_output_t* device_output = NULL;
   loom_runtime_host_t* host = NULL;
   loom_serve_http_server_t* server = NULL;
   loom_serve_http_listener_t** listeners = NULL;
@@ -332,11 +357,17 @@ int loom_serve_main(int argc, char** argv,
                                     sizeof(*device_logs), (void**)&device_logs);
   }
   if (iree_status_is_ok(status)) {
+    const loom_output_stream_t stream = {
+        .write = loom_serve_main_write_device_output, .user_data = server};
+    status = loom_tooling_device_output_allocate(stream, host_allocator,
+                                                 &device_output);
+  }
+  if (iree_status_is_ok(status)) {
     for (iree_host_size_t i = 0; i < devices.count; ++i) {
       device_logs[i] = (loom_serve_device_log_t){
           .server = server,
           .device_index = i,
-          .details = iree_hal_device_event_sink_stderr()};
+          .details = loom_tooling_device_output_sink(device_output)};
       devices.options[i].event_sink =
           loom_serve_device_log_sink(&device_logs[i]);
     }
@@ -416,6 +447,8 @@ int loom_serve_main(int argc, char** argv,
   }
   if (!retained_resources) {
     iree_allocator_free(host_allocator, device_logs);
+    status = iree_status_join(status,
+                              loom_tooling_device_output_free(device_output));
     loom_serve_http_server_free(server);
     loom_serve_device_configuration_deinitialize(&devices);
     loom_runtime_host_release(host);

@@ -17,6 +17,19 @@ package(
 )
 
 loom_cc_library(
+    name = "device_output",
+    srcs = ["device_output.c"],
+    hdrs = ["device_output.h"],
+    deps = [
+        "//loom/src/loom/util:stream",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/threading",
+        "//runtime/src/iree/base/threading:thread",
+        "//runtime/src/iree/hal",
+    ],
+)
+
+loom_cc_library(
     name = "file",
     srcs = ["file.c"],
     hdrs = ["file.h"],
@@ -40,9 +53,13 @@ loom_cc_library(
 
 loom_cc_test(
     name = "file_test",
-    srcs = ["file_test.cc"],
+    srcs = [
+        "device_output_test.cc",
+        "file_test.cc",
+    ],
     tags = ["requires-filesystem"],
     deps = [
+        ":device_output",
         ":file",
         "//runtime/src/iree/base",
         "//runtime/src/iree/io:file_handle",

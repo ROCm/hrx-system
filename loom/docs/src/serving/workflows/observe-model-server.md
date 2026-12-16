@@ -330,6 +330,14 @@ and, when available, the physical device, queue, status, and backend result code
 Its `request` is zero because the device report does not identify a request.
 Driver messages and executable details stay out of shared history.
 
+`loom-serve` sends private HAL reports, including device printf and sanitizer
+details, to stderr. A slow stderr reader can delay that output and the final
+flush at shutdown. Device work and public history continue. Each batch holds
+up to 64 KiB of text. If a complete report does not fit, stderr shows the
+number of reports omitted from that batch when the reader resumes. If a write
+fails, private output stops, server history records `device diagnostic output
+stopped`, and the process reports failure when it shuts down.
+
 Text request preparation, including chat input counting, can also identify
 the position of a rejected input. For example, `render_tool failed at
 messages[4].tool_calls[1]` locates the failure without copying the model's

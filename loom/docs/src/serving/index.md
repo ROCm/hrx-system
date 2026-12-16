@@ -58,7 +58,7 @@ above remain the ordinary entry point on every platform.
 | `--connections=N` | `64` | Simultaneous admitted HTTP connections across all listeners. |
 | `--held_requests=N` | `-1` | Closed-gate holding credit; `-1` selects half the connection limit, `0` rejects rather than holds. |
 | `--request_body_bytes=N` | `8388608` | Maximum HTTP body bytes per connection. |
-| `--heartbeat_ms=N` | `1000` | Per-model stderr JSONL heartbeat interval; `0` disables periodic reporting, not cumulative counters. |
+| `--heartbeat_ms=N` | `1000` | Interval between periodic records in model history, in milliseconds. At `0`, counting continues without periodic records. |
 | `--workspace_idle_ms=N` | `0` | Trim reusable command-workspace backing after the pool's last workspace allocation retires and stays idle for this interval; `0` disables expiry. |
 | `--parameter_idle_ms=N` | `0` | Deactivate unpinned elastic model weights after this idle interval; `0` disables expiry. Sessions and KV/prefix history survive. |
 | `--pool_backing=elastic\|fixed` | `elastic` | Shared demand-committed parameter/state/workspace slabs or eagerly backed retained storage. |
