@@ -51,6 +51,17 @@ typedef struct loom_service_request_diagnostic_sink_t {
   void* user_data;
 } loom_service_request_diagnostic_sink_t;
 
+// A refusal with a cause remains observable after withdrawal. Capacity
+// pressure, orderly cancellation, and success alone are silent.
+static inline bool loom_service_request_has_diagnostic(
+    loom_service_work_result_t work, const iree_status_t work_status,
+    loom_service_delivery_result_t delivery) {
+  return work == LOOM_SERVICE_WORK_FAILED ||
+         delivery == LOOM_SERVICE_DELIVERY_FAILED ||
+         (work == LOOM_SERVICE_WORK_DECLINED &&
+          !iree_status_is_ok(work_status));
+}
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif
