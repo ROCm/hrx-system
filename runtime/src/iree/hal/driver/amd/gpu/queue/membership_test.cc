@@ -352,6 +352,8 @@ class MembershipTest : public ::testing::TestWithParam<uint32_t> {
     EXPECT_EQ(destroyed_.load(), count);
   }
 
+  // Production starts terminal traversal from the worker after its last
+  // source drain. Join it before taking over that traversal on this thread.
   void JoinCompletionWorker() {
     if (!completion_.thread) {
       return;
@@ -1572,8 +1574,7 @@ TEST_P(MembershipTest, TerminalTraversalJoinsHostSlotAllocation) {
   EXPECT_TRUE(iree_hal_amd_gpu_failure_begin(&failure_, error, "native wait",
                                              iree_time_now()));
   iree_hal_amd_gpu_completion_request_failure(&completion_, error);
-  EXPECT_EQ(iree_hal_amd_gpu_completion_request_stop(&completion_),
-            AMDF_STATUS_OK);
+  JoinCompletionWorker();
   amdf_status_t status = AMDF_STATUS_OK;
   EXPECT_FALSE(iree_hal_amd_gpu_queue_membership_try_failure(
       &membership_, IREE_HAL_AMD_GPU_FAILURE_CLOSING, IREE_STATUS_DATA_LOSS,
@@ -1596,7 +1597,6 @@ TEST_P(MembershipTest, TerminalTraversalJoinsHostSlotAllocation) {
         &membership_, phase, IREE_STATUS_DATA_LOSS, &status));
     EXPECT_EQ(status, AMDF_STATUS_OK);
   }
-  JoinCompletionWorker();
   iree_hal_amd_gpu_queue_membership_finish_failure(&membership_,
                                                    AMDF_STATUS_OK);
   EXPECT_TRUE(iree_hal_amd_gpu_queue_membership_is_empty(&membership_));
@@ -1879,8 +1879,7 @@ TEST_P(MembershipTest, TerminalTraversalJoinsFrontierExpansion) {
   EXPECT_TRUE(iree_hal_amd_gpu_failure_begin(&failure_, error, "native wait",
                                              iree_time_now()));
   iree_hal_amd_gpu_completion_request_failure(&completion_, error);
-  EXPECT_EQ(iree_hal_amd_gpu_completion_request_stop(&completion_),
-            AMDF_STATUS_OK);
+  JoinCompletionWorker();
   amdf_status_t status = AMDF_STATUS_OK;
   EXPECT_FALSE(iree_hal_amd_gpu_queue_membership_try_failure(
       &membership_, IREE_HAL_AMD_GPU_FAILURE_CLOSING, IREE_STATUS_DATA_LOSS,
@@ -1897,7 +1896,6 @@ TEST_P(MembershipTest, TerminalTraversalJoinsFrontierExpansion) {
         &membership_, phase, IREE_STATUS_DATA_LOSS, &status));
     EXPECT_EQ(status, AMDF_STATUS_OK);
   }
-  JoinCompletionWorker();
   iree_hal_amd_gpu_queue_membership_finish_failure(&membership_,
                                                    AMDF_STATUS_OK);
   iree_hal_queue_release(first);
@@ -2147,8 +2145,7 @@ TEST_P(MembershipTest, MixedFamiliesShareWorkersGrowthAndTerminalOwnership) {
   ASSERT_TRUE(iree_hal_amd_gpu_failure_begin(&failure_, error, "native wait",
                                              iree_time_now()));
   iree_hal_amd_gpu_completion_request_failure(&completion_, error);
-  EXPECT_EQ(iree_hal_amd_gpu_completion_request_stop(&completion_),
-            AMDF_STATUS_OK);
+  JoinCompletionWorker();
   amdf_status_t status = AMDF_STATUS_OK;
   for (auto phase :
        {IREE_HAL_AMD_GPU_FAILURE_CLOSING, IREE_HAL_AMD_GPU_FAILURE_INACTIVATING,
@@ -2161,7 +2158,6 @@ TEST_P(MembershipTest, MixedFamiliesShareWorkersGrowthAndTerminalOwnership) {
   EXPECT_EQ(protocol.stops, 1u);
   EXPECT_EQ(protocol.retirements, 1u);
   EXPECT_EQ(protocol.joins, 1u);
-  JoinCompletionWorker();
   iree_hal_amd_gpu_queue_membership_finish_failure(&membership_,
                                                    AMDF_STATUS_OK);
   iree_hal_queue_release(first);
@@ -2317,8 +2313,7 @@ TEST_P(MembershipTest, TerminalTraversalJoinsAConcurrentConstructor) {
   ASSERT_TRUE(iree_hal_amd_gpu_failure_begin(&failure_, error, "native wait",
                                              iree_time_now()));
   iree_hal_amd_gpu_completion_request_failure(&completion_, error);
-  EXPECT_EQ(iree_hal_amd_gpu_completion_request_stop(&completion_),
-            AMDF_STATUS_OK);
+  JoinCompletionWorker();
   amdf_status_t status = AMDF_STATUS_OK;
   EXPECT_FALSE(iree_hal_amd_gpu_queue_membership_try_failure(
       &membership_, IREE_HAL_AMD_GPU_FAILURE_CLOSING, IREE_STATUS_UNAVAILABLE,
@@ -2346,7 +2341,6 @@ TEST_P(MembershipTest, TerminalTraversalJoinsAConcurrentConstructor) {
         &membership_, phase, IREE_STATUS_UNAVAILABLE, &status));
     EXPECT_EQ(status, AMDF_STATUS_OK);
   }
-  JoinCompletionWorker();
   iree_hal_amd_gpu_queue_membership_finish_failure(&membership_,
                                                    AMDF_STATUS_OK);
   iree_hal_queue_release(first);
@@ -2368,8 +2362,7 @@ TEST_P(MembershipTest, TerminalCalloutCanReleaseAnIndependentIdleQueue) {
   ASSERT_TRUE(iree_hal_amd_gpu_failure_begin(&failure_, error, "native wait",
                                              iree_time_now()));
   iree_hal_amd_gpu_completion_request_failure(&completion_, error);
-  EXPECT_EQ(iree_hal_amd_gpu_completion_request_stop(&completion_),
-            AMDF_STATUS_OK);
+  JoinCompletionWorker();
   inactivate_ = [&](Queue* queue) {
     if (queue->ordinal == 2) {
       iree_hal_queue_release(first);
@@ -2381,7 +2374,6 @@ TEST_P(MembershipTest, TerminalCalloutCanReleaseAnIndependentIdleQueue) {
       &membership_, IREE_HAL_AMD_GPU_FAILURE_INACTIVATING,
       IREE_STATUS_DATA_LOSS, &status));
   EXPECT_EQ(status, AMDF_STATUS_OK);
-  JoinCompletionWorker();
   iree_hal_amd_gpu_queue_membership_finish_failure(&membership_,
                                                    AMDF_STATUS_OK);
   EXPECT_EQ(destroyed_.load(), 1u);
