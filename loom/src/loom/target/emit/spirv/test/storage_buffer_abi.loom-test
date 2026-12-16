@@ -36,19 +36,19 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
                OpModuleProcessed "iree.vulkan.bda.v1[spirv_raw_bda_storage_buffer_i32_roundtrip].constant_length=8"
                OpModuleProcessed "iree.vulkan.bda.v1[spirv_raw_bda_storage_buffer_i32_roundtrip].bindings=2"
                OpDecorate %_runtimearr_ulong ArrayStride 8
-               OpDecorate %_struct_24 Block
-               OpMemberDecorate %_struct_24 0 Offset 0
-               OpMemberDecorate %_struct_24 0 NonWritable
+               OpDecorate %_struct_22 Block
+               OpMemberDecorate %_struct_22 0 Offset 0
+               OpMemberDecorate %_struct_22 0 NonWritable
                OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
                OpDecorate %_arr_uint_uint_2 ArrayStride 4
-               OpDecorate %_struct_48 Block
-               OpMemberDecorate %_struct_48 0 Offset 0
-               OpMemberDecorate %_struct_48 1 Offset 8
-               OpMemberDecorate %_struct_48 2 Offset 16
-               OpMemberDecorate %_struct_48 3 Offset 20
-               OpMemberDecorate %_struct_48 4 Offset 24
-               OpMemberDecorate %_struct_48 5 Offset 28
-               OpMemberDecorate %_struct_48 6 Offset 32
+               OpDecorate %_struct_46 Block
+               OpMemberDecorate %_struct_46 0 Offset 0
+               OpMemberDecorate %_struct_46 1 Offset 8
+               OpMemberDecorate %_struct_46 2 Offset 16
+               OpMemberDecorate %_struct_46 3 Offset 20
+               OpMemberDecorate %_struct_46 4 Offset 24
+               OpMemberDecorate %_struct_46 5 Offset 28
+               OpMemberDecorate %_struct_46 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
       %ulong = OpTypeInt 64 0
@@ -58,46 +58,44 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
       %int_6 = OpConstant %int 6
       %int_0 = OpConstant %int 0
       %int_1 = OpConstant %int 1
-   %ulong_32 = OpConstant %ulong 32
+     %v2uint = OpTypeVector %uint 2
 %_ptr_PushConstant_ulong = OpTypePointer PushConstant %ulong
 %_runtimearr_ulong = OpTypeRuntimeArray %ulong
- %_struct_24 = OpTypeStruct %_runtimearr_ulong
-%_ptr_PhysicalStorageBuffer__struct_24 = OpTypePointer PhysicalStorageBuffer %_struct_24
+ %_struct_22 = OpTypeStruct %_runtimearr_ulong
+%_ptr_PhysicalStorageBuffer__struct_22 = OpTypePointer PhysicalStorageBuffer %_struct_22
       %int_2 = OpConstant %int 2
 %_ptr_PhysicalStorageBuffer_ulong = OpTypePointer PhysicalStorageBuffer %ulong
      %uint_1 = OpConstant %uint 1
 %_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
      %uint_2 = OpConstant %uint 2
 %_arr_uint_uint_2 = OpTypeArray %uint %uint_2
- %_struct_48 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint %_arr_uint_uint_2
-%_ptr_PushConstant__struct_48 = OpTypePointer PushConstant %_struct_48
-          %2 = OpVariable %_ptr_PushConstant__struct_48 PushConstant
+ %_struct_46 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint %_arr_uint_uint_2
+%_ptr_PushConstant__struct_46 = OpTypePointer PushConstant %_struct_46
+          %2 = OpVariable %_ptr_PushConstant__struct_46 PushConstant
 %spirv_raw_bda_storage_buffer_i32_roundtrip = OpFunction %void None %4
           %5 = OpLabel
          %12 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
          %13 = OpLoad %uint %12 Aligned 4
          %15 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
          %16 = OpLoad %uint %15 Aligned 4
-         %17 = OpUConvert %ulong %13
-         %18 = OpUConvert %ulong %16
-         %20 = OpShiftLeftLogical %ulong %18 %ulong_32
-%byte_offset = OpBitwiseOr %ulong %20 %17
-         %27 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
-         %28 = OpLoad %ulong %27 Aligned 8
-         %29 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_24 %28
-         %30 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
-         %31 = OpLoad %uint %30 Aligned 4
-         %33 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %29 %int_0 %31
-      %input = OpLoad %ulong %33 Aligned 8
-         %36 = OpIAdd %uint %31 %uint_1
-         %37 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %29 %int_0 %36
-     %output = OpLoad %ulong %37 Aligned 8
-         %39 = OpIAdd %ulong %input %byte_offset
- %input_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %39
+         %18 = OpCompositeConstruct %v2uint %13 %16
+%byte_offset = OpBitcast %ulong %18
+         %25 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
+         %26 = OpLoad %ulong %25 Aligned 8
+         %27 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_22 %26
+         %28 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
+         %29 = OpLoad %uint %28 Aligned 4
+         %31 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %27 %int_0 %29
+      %input = OpLoad %ulong %31 Aligned 8
+         %34 = OpIAdd %uint %29 %uint_1
+         %35 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %27 %int_0 %34
+     %output = OpLoad %ulong %35 Aligned 8
+         %37 = OpIAdd %ulong %input %byte_offset
+ %input_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %37
      %loaded = OpLoad %int %input_view Aligned 4
 %incremented = OpIAdd %int %loaded %loaded
-         %44 = OpIAdd %ulong %output %byte_offset
-%output_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %44
+         %42 = OpIAdd %ulong %output %byte_offset
+%output_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %42
                OpStore %output_view %incremented Aligned 4
                OpReturn
                OpFunctionEnd
@@ -290,19 +288,19 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
                OpModuleProcessed "iree.vulkan.bda.v1[spirv_raw_bda_storage_buffer_i32_select].constant_length=16"
                OpModuleProcessed "iree.vulkan.bda.v1[spirv_raw_bda_storage_buffer_i32_select].bindings=2"
                OpDecorate %_runtimearr_ulong ArrayStride 8
-               OpDecorate %_struct_34 Block
-               OpMemberDecorate %_struct_34 0 Offset 0
-               OpMemberDecorate %_struct_34 0 NonWritable
+               OpDecorate %_struct_30 Block
+               OpMemberDecorate %_struct_30 0 Offset 0
+               OpMemberDecorate %_struct_30 0 NonWritable
                OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
                OpDecorate %_arr_uint_uint_4 ArrayStride 4
-               OpDecorate %_struct_66 Block
-               OpMemberDecorate %_struct_66 0 Offset 0
-               OpMemberDecorate %_struct_66 1 Offset 8
-               OpMemberDecorate %_struct_66 2 Offset 16
-               OpMemberDecorate %_struct_66 3 Offset 20
-               OpMemberDecorate %_struct_66 4 Offset 24
-               OpMemberDecorate %_struct_66 5 Offset 28
-               OpMemberDecorate %_struct_66 6 Offset 32
+               OpDecorate %_struct_62 Block
+               OpMemberDecorate %_struct_62 0 Offset 0
+               OpMemberDecorate %_struct_62 1 Offset 8
+               OpMemberDecorate %_struct_62 2 Offset 16
+               OpMemberDecorate %_struct_62 3 Offset 20
+               OpMemberDecorate %_struct_62 4 Offset 24
+               OpMemberDecorate %_struct_62 5 Offset 28
+               OpMemberDecorate %_struct_62 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
       %ulong = OpTypeInt 64 0
@@ -312,13 +310,13 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
       %int_6 = OpConstant %int 6
       %int_0 = OpConstant %int 0
       %int_1 = OpConstant %int 1
-   %ulong_32 = OpConstant %ulong 32
+     %v2uint = OpTypeVector %uint 2
       %int_2 = OpConstant %int 2
       %int_3 = OpConstant %int 3
 %_ptr_PushConstant_ulong = OpTypePointer PushConstant %ulong
 %_runtimearr_ulong = OpTypeRuntimeArray %ulong
- %_struct_34 = OpTypeStruct %_runtimearr_ulong
-%_ptr_PhysicalStorageBuffer__struct_34 = OpTypePointer PhysicalStorageBuffer %_struct_34
+ %_struct_30 = OpTypeStruct %_runtimearr_ulong
+%_ptr_PhysicalStorageBuffer__struct_30 = OpTypePointer PhysicalStorageBuffer %_struct_30
 %_ptr_PhysicalStorageBuffer_ulong = OpTypePointer PhysicalStorageBuffer %ulong
      %uint_1 = OpConstant %uint 1
 %zero_offset = OpConstant %ulong 0
@@ -328,48 +326,44 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
         %one = OpConstant %int 1
      %uint_4 = OpConstant %uint 4
 %_arr_uint_uint_4 = OpTypeArray %uint %uint_4
- %_struct_66 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint %_arr_uint_uint_4
-%_ptr_PushConstant__struct_66 = OpTypePointer PushConstant %_struct_66
-          %2 = OpVariable %_ptr_PushConstant__struct_66 PushConstant
+ %_struct_62 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint %_arr_uint_uint_4
+%_ptr_PushConstant__struct_62 = OpTypePointer PushConstant %_struct_62
+          %2 = OpVariable %_ptr_PushConstant__struct_62 PushConstant
 %spirv_raw_bda_storage_buffer_i32_select = OpFunction %void None %4
           %5 = OpLabel
          %12 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
          %13 = OpLoad %uint %12 Aligned 4
          %15 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
          %16 = OpLoad %uint %15 Aligned 4
-         %17 = OpUConvert %ulong %13
-         %18 = OpUConvert %ulong %16
-         %20 = OpShiftLeftLogical %ulong %18 %ulong_32
-%byte_offset = OpBitwiseOr %ulong %20 %17
-         %23 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_2
-         %24 = OpLoad %uint %23 Aligned 4
-         %26 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_3
-         %27 = OpLoad %uint %26 Aligned 4
-         %28 = OpUConvert %ulong %24
-         %29 = OpUConvert %ulong %27
-         %30 = OpShiftLeftLogical %ulong %29 %ulong_32
-      %limit = OpBitwiseOr %ulong %30 %28
-         %36 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
-         %37 = OpLoad %ulong %36 Aligned 8
-         %38 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_34 %37
-         %39 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
-         %40 = OpLoad %uint %39 Aligned 4
-         %42 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %38 %int_0 %40
-      %input = OpLoad %ulong %42 Aligned 8
-         %45 = OpIAdd %uint %40 %uint_1
-         %46 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %38 %int_0 %45
-     %output = OpLoad %ulong %46 Aligned 8
+         %18 = OpCompositeConstruct %v2uint %13 %16
+%byte_offset = OpBitcast %ulong %18
+         %21 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_2
+         %22 = OpLoad %uint %21 Aligned 4
+         %24 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_3
+         %25 = OpLoad %uint %24 Aligned 4
+         %26 = OpCompositeConstruct %v2uint %22 %25
+      %limit = OpBitcast %ulong %26
+         %32 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
+         %33 = OpLoad %ulong %32 Aligned 8
+         %34 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_30 %33
+         %35 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
+         %36 = OpLoad %uint %35 Aligned 4
+         %38 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %34 %int_0 %36
+      %input = OpLoad %ulong %38 Aligned 8
+         %41 = OpIAdd %uint %36 %uint_1
+         %42 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %34 %int_0 %41
+     %output = OpLoad %ulong %42 Aligned 8
      %inside = OpULessThanEqual %bool %byte_offset %limit
 %selected_offset = OpSelect %ulong %inside %byte_offset %zero_offset
-         %52 = OpIAdd %ulong %input %selected_offset
- %input_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %52
+         %48 = OpIAdd %ulong %input %selected_offset
+ %input_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %48
      %loaded = OpLoad %int %input_view Aligned 4
    %positive = OpSGreaterThan %bool %loaded %zero
    %selected = OpSelect %int %positive %loaded %zero
    %quotient = OpSDiv %int %selected %one
   %remainder = OpSRem %int %quotient %one
-         %62 = OpIAdd %ulong %output %selected_offset
-%output_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %62
+         %58 = OpIAdd %ulong %output %selected_offset
+%output_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %58
                OpStore %output_view %remainder Aligned 4
                OpReturn
                OpFunctionEnd
@@ -419,19 +413,19 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
                OpModuleProcessed "iree.vulkan.bda.v1[spirv_raw_bda_storage_buffer_i32_guard].constant_length=16"
                OpModuleProcessed "iree.vulkan.bda.v1[spirv_raw_bda_storage_buffer_i32_guard].bindings=2"
                OpDecorate %_runtimearr_ulong ArrayStride 8
-               OpDecorate %_struct_34 Block
-               OpMemberDecorate %_struct_34 0 Offset 0
-               OpMemberDecorate %_struct_34 0 NonWritable
+               OpDecorate %_struct_30 Block
+               OpMemberDecorate %_struct_30 0 Offset 0
+               OpMemberDecorate %_struct_30 0 NonWritable
                OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
                OpDecorate %_arr_uint_uint_4 ArrayStride 4
-               OpDecorate %_struct_61 Block
-               OpMemberDecorate %_struct_61 0 Offset 0
-               OpMemberDecorate %_struct_61 1 Offset 8
-               OpMemberDecorate %_struct_61 2 Offset 16
-               OpMemberDecorate %_struct_61 3 Offset 20
-               OpMemberDecorate %_struct_61 4 Offset 24
-               OpMemberDecorate %_struct_61 5 Offset 28
-               OpMemberDecorate %_struct_61 6 Offset 32
+               OpDecorate %_struct_57 Block
+               OpMemberDecorate %_struct_57 0 Offset 0
+               OpMemberDecorate %_struct_57 1 Offset 8
+               OpMemberDecorate %_struct_57 2 Offset 16
+               OpMemberDecorate %_struct_57 3 Offset 20
+               OpMemberDecorate %_struct_57 4 Offset 24
+               OpMemberDecorate %_struct_57 5 Offset 28
+               OpMemberDecorate %_struct_57 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
       %ulong = OpTypeInt 64 0
@@ -441,63 +435,59 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
       %int_6 = OpConstant %int 6
       %int_0 = OpConstant %int 0
       %int_1 = OpConstant %int 1
-   %ulong_32 = OpConstant %ulong 32
+     %v2uint = OpTypeVector %uint 2
       %int_2 = OpConstant %int 2
       %int_3 = OpConstant %int 3
 %_ptr_PushConstant_ulong = OpTypePointer PushConstant %ulong
 %_runtimearr_ulong = OpTypeRuntimeArray %ulong
- %_struct_34 = OpTypeStruct %_runtimearr_ulong
-%_ptr_PhysicalStorageBuffer__struct_34 = OpTypePointer PhysicalStorageBuffer %_struct_34
+ %_struct_30 = OpTypeStruct %_runtimearr_ulong
+%_ptr_PhysicalStorageBuffer__struct_30 = OpTypePointer PhysicalStorageBuffer %_struct_30
 %_ptr_PhysicalStorageBuffer_ulong = OpTypePointer PhysicalStorageBuffer %ulong
      %uint_1 = OpConstant %uint 1
        %bool = OpTypeBool
 %_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
      %uint_4 = OpConstant %uint 4
 %_arr_uint_uint_4 = OpTypeArray %uint %uint_4
- %_struct_61 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint %_arr_uint_uint_4
-%_ptr_PushConstant__struct_61 = OpTypePointer PushConstant %_struct_61
-          %2 = OpVariable %_ptr_PushConstant__struct_61 PushConstant
+ %_struct_57 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint %_arr_uint_uint_4
+%_ptr_PushConstant__struct_57 = OpTypePointer PushConstant %_struct_57
+          %2 = OpVariable %_ptr_PushConstant__struct_57 PushConstant
 %spirv_raw_bda_storage_buffer_i32_guard = OpFunction %void None %4
           %5 = OpLabel
          %12 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
          %13 = OpLoad %uint %12 Aligned 4
          %15 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
          %16 = OpLoad %uint %15 Aligned 4
-         %17 = OpUConvert %ulong %13
-         %18 = OpUConvert %ulong %16
-         %20 = OpShiftLeftLogical %ulong %18 %ulong_32
-%byte_offset = OpBitwiseOr %ulong %20 %17
-         %23 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_2
-         %24 = OpLoad %uint %23 Aligned 4
-         %26 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_3
-         %27 = OpLoad %uint %26 Aligned 4
-         %28 = OpUConvert %ulong %24
-         %29 = OpUConvert %ulong %27
-         %30 = OpShiftLeftLogical %ulong %29 %ulong_32
-      %limit = OpBitwiseOr %ulong %30 %28
-         %36 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
-         %37 = OpLoad %ulong %36 Aligned 8
-         %38 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_34 %37
-         %39 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
-         %40 = OpLoad %uint %39 Aligned 4
-         %42 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %38 %int_0 %40
-      %input = OpLoad %ulong %42 Aligned 8
-         %45 = OpIAdd %uint %40 %uint_1
-         %46 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %38 %int_0 %45
-     %output = OpLoad %ulong %46 Aligned 8
+         %18 = OpCompositeConstruct %v2uint %13 %16
+%byte_offset = OpBitcast %ulong %18
+         %21 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_2
+         %22 = OpLoad %uint %21 Aligned 4
+         %24 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_3
+         %25 = OpLoad %uint %24 Aligned 4
+         %26 = OpCompositeConstruct %v2uint %22 %25
+      %limit = OpBitcast %ulong %26
+         %32 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
+         %33 = OpLoad %ulong %32 Aligned 8
+         %34 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_30 %33
+         %35 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
+         %36 = OpLoad %uint %35 Aligned 4
+         %38 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %34 %int_0 %36
+      %input = OpLoad %ulong %38 Aligned 8
+         %41 = OpIAdd %uint %36 %uint_1
+         %42 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %34 %int_0 %41
+     %output = OpLoad %ulong %42 Aligned 8
      %inside = OpULessThan %bool %byte_offset %limit
-               OpSelectionMerge %51 None
-               OpBranchConditional %inside %50 %51
-         %50 = OpLabel
-         %52 = OpIAdd %ulong %input %byte_offset
- %input_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %52
+               OpSelectionMerge %47 None
+               OpBranchConditional %inside %46 %47
+         %46 = OpLabel
+         %48 = OpIAdd %ulong %input %byte_offset
+ %input_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %48
      %loaded = OpLoad %int %input_view Aligned 4
 %incremented = OpIAdd %int %loaded %loaded
-         %57 = OpIAdd %ulong %output %byte_offset
-%output_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %57
+         %53 = OpIAdd %ulong %output %byte_offset
+%output_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %53
                OpStore %output_view %incremented Aligned 4
-               OpBranch %51
-         %51 = OpLabel
+               OpBranch %47
+         %47 = OpLabel
                OpReturn
                OpFunctionEnd
 
@@ -547,23 +537,23 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
                OpModuleProcessed "iree.vulkan.bda.v1[spirv_raw_bda_storage_buffer_f32_copy].constant_length=8"
                OpModuleProcessed "iree.vulkan.bda.v1[spirv_raw_bda_storage_buffer_f32_copy].bindings=2"
                OpDecorate %_runtimearr_ulong ArrayStride 8
-               OpDecorate %_struct_24 Block
-               OpMemberDecorate %_struct_24 0 Offset 0
-               OpMemberDecorate %_struct_24 0 NonWritable
+               OpDecorate %_struct_22 Block
+               OpMemberDecorate %_struct_22 0 Offset 0
+               OpMemberDecorate %_struct_22 0 NonWritable
                OpDecorate %_ptr_PhysicalStorageBuffer_float ArrayStride 4
                OpDecorate %sum NoContraction
                OpDecorate %product NoContraction
                OpDecorate %quotient NoContraction
                OpDecorate %remainder NoContraction
                OpDecorate %_arr_uint_uint_2 ArrayStride 4
-               OpDecorate %_struct_52 Block
-               OpMemberDecorate %_struct_52 0 Offset 0
-               OpMemberDecorate %_struct_52 1 Offset 8
-               OpMemberDecorate %_struct_52 2 Offset 16
-               OpMemberDecorate %_struct_52 3 Offset 20
-               OpMemberDecorate %_struct_52 4 Offset 24
-               OpMemberDecorate %_struct_52 5 Offset 28
-               OpMemberDecorate %_struct_52 6 Offset 32
+               OpDecorate %_struct_50 Block
+               OpMemberDecorate %_struct_50 0 Offset 0
+               OpMemberDecorate %_struct_50 1 Offset 8
+               OpMemberDecorate %_struct_50 2 Offset 16
+               OpMemberDecorate %_struct_50 3 Offset 20
+               OpMemberDecorate %_struct_50 4 Offset 24
+               OpMemberDecorate %_struct_50 5 Offset 28
+               OpMemberDecorate %_struct_50 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
       %ulong = OpTypeInt 64 0
@@ -573,11 +563,11 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
       %int_6 = OpConstant %int 6
       %int_0 = OpConstant %int 0
       %int_1 = OpConstant %int 1
-   %ulong_32 = OpConstant %ulong 32
+     %v2uint = OpTypeVector %uint 2
 %_ptr_PushConstant_ulong = OpTypePointer PushConstant %ulong
 %_runtimearr_ulong = OpTypeRuntimeArray %ulong
- %_struct_24 = OpTypeStruct %_runtimearr_ulong
-%_ptr_PhysicalStorageBuffer__struct_24 = OpTypePointer PhysicalStorageBuffer %_struct_24
+ %_struct_22 = OpTypeStruct %_runtimearr_ulong
+%_ptr_PhysicalStorageBuffer__struct_22 = OpTypePointer PhysicalStorageBuffer %_struct_22
       %int_2 = OpConstant %int 2
 %_ptr_PhysicalStorageBuffer_ulong = OpTypePointer PhysicalStorageBuffer %ulong
      %uint_1 = OpConstant %uint 1
@@ -585,38 +575,36 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
 %_ptr_PhysicalStorageBuffer_float = OpTypePointer PhysicalStorageBuffer %float
      %uint_2 = OpConstant %uint 2
 %_arr_uint_uint_2 = OpTypeArray %uint %uint_2
- %_struct_52 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint %_arr_uint_uint_2
-%_ptr_PushConstant__struct_52 = OpTypePointer PushConstant %_struct_52
-          %2 = OpVariable %_ptr_PushConstant__struct_52 PushConstant
+ %_struct_50 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint %_arr_uint_uint_2
+%_ptr_PushConstant__struct_50 = OpTypePointer PushConstant %_struct_50
+          %2 = OpVariable %_ptr_PushConstant__struct_50 PushConstant
 %spirv_raw_bda_storage_buffer_f32_copy = OpFunction %void None %4
           %5 = OpLabel
          %12 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
          %13 = OpLoad %uint %12 Aligned 4
          %15 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
          %16 = OpLoad %uint %15 Aligned 4
-         %17 = OpUConvert %ulong %13
-         %18 = OpUConvert %ulong %16
-         %20 = OpShiftLeftLogical %ulong %18 %ulong_32
-%byte_offset = OpBitwiseOr %ulong %20 %17
-         %27 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
-         %28 = OpLoad %ulong %27 Aligned 8
-         %29 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_24 %28
-         %30 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
-         %31 = OpLoad %uint %30 Aligned 4
-         %33 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %29 %int_0 %31
-      %input = OpLoad %ulong %33 Aligned 8
-         %36 = OpIAdd %uint %31 %uint_1
-         %37 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %29 %int_0 %36
-     %output = OpLoad %ulong %37 Aligned 8
-         %39 = OpIAdd %ulong %input %byte_offset
- %input_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_float %39
+         %18 = OpCompositeConstruct %v2uint %13 %16
+%byte_offset = OpBitcast %ulong %18
+         %25 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
+         %26 = OpLoad %ulong %25 Aligned 8
+         %27 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_22 %26
+         %28 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
+         %29 = OpLoad %uint %28 Aligned 4
+         %31 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %27 %int_0 %29
+      %input = OpLoad %ulong %31 Aligned 8
+         %34 = OpIAdd %uint %29 %uint_1
+         %35 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %27 %int_0 %34
+     %output = OpLoad %ulong %35 Aligned 8
+         %37 = OpIAdd %ulong %input %byte_offset
+ %input_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_float %37
      %loaded = OpLoad %float %input_view Aligned 4
         %sum = OpFAdd %float %loaded %loaded
     %product = OpFMul %float %sum %loaded
    %quotient = OpFDiv %float %product %loaded
   %remainder = OpFRem %float %quotient %loaded
-         %48 = OpIAdd %ulong %output %byte_offset
-%output_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_float %48
+         %46 = OpIAdd %ulong %output %byte_offset
+%output_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_float %46
                OpStore %output_view %remainder Aligned 4
                OpReturn
                OpFunctionEnd
@@ -665,19 +653,19 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
                OpModuleProcessed "iree.vulkan.bda.v1[spirv_raw_bda_storage_buffer_i64_copy].constant_length=8"
                OpModuleProcessed "iree.vulkan.bda.v1[spirv_raw_bda_storage_buffer_i64_copy].bindings=2"
                OpDecorate %_runtimearr_ulong ArrayStride 8
-               OpDecorate %_struct_24 Block
-               OpMemberDecorate %_struct_24 0 Offset 0
-               OpMemberDecorate %_struct_24 0 NonWritable
+               OpDecorate %_struct_22 Block
+               OpMemberDecorate %_struct_22 0 Offset 0
+               OpMemberDecorate %_struct_22 0 NonWritable
                OpDecorate %_ptr_PhysicalStorageBuffer_long ArrayStride 8
                OpDecorate %_arr_uint_uint_2 ArrayStride 4
-               OpDecorate %_struct_52 Block
-               OpMemberDecorate %_struct_52 0 Offset 0
-               OpMemberDecorate %_struct_52 1 Offset 8
-               OpMemberDecorate %_struct_52 2 Offset 16
-               OpMemberDecorate %_struct_52 3 Offset 20
-               OpMemberDecorate %_struct_52 4 Offset 24
-               OpMemberDecorate %_struct_52 5 Offset 28
-               OpMemberDecorate %_struct_52 6 Offset 32
+               OpDecorate %_struct_50 Block
+               OpMemberDecorate %_struct_50 0 Offset 0
+               OpMemberDecorate %_struct_50 1 Offset 8
+               OpMemberDecorate %_struct_50 2 Offset 16
+               OpMemberDecorate %_struct_50 3 Offset 20
+               OpMemberDecorate %_struct_50 4 Offset 24
+               OpMemberDecorate %_struct_50 5 Offset 28
+               OpMemberDecorate %_struct_50 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
       %ulong = OpTypeInt 64 0
@@ -687,11 +675,11 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
       %int_6 = OpConstant %int 6
       %int_0 = OpConstant %int 0
       %int_1 = OpConstant %int 1
-   %ulong_32 = OpConstant %ulong 32
+     %v2uint = OpTypeVector %uint 2
 %_ptr_PushConstant_ulong = OpTypePointer PushConstant %ulong
 %_runtimearr_ulong = OpTypeRuntimeArray %ulong
- %_struct_24 = OpTypeStruct %_runtimearr_ulong
-%_ptr_PhysicalStorageBuffer__struct_24 = OpTypePointer PhysicalStorageBuffer %_struct_24
+ %_struct_22 = OpTypeStruct %_runtimearr_ulong
+%_ptr_PhysicalStorageBuffer__struct_22 = OpTypePointer PhysicalStorageBuffer %_struct_22
       %int_2 = OpConstant %int 2
 %_ptr_PhysicalStorageBuffer_ulong = OpTypePointer PhysicalStorageBuffer %ulong
      %uint_1 = OpConstant %uint 1
@@ -700,37 +688,35 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
        %bool = OpTypeBool
      %uint_2 = OpConstant %uint 2
 %_arr_uint_uint_2 = OpTypeArray %uint %uint_2
- %_struct_52 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint %_arr_uint_uint_2
-%_ptr_PushConstant__struct_52 = OpTypePointer PushConstant %_struct_52
-          %2 = OpVariable %_ptr_PushConstant__struct_52 PushConstant
+ %_struct_50 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint %_arr_uint_uint_2
+%_ptr_PushConstant__struct_50 = OpTypePointer PushConstant %_struct_50
+          %2 = OpVariable %_ptr_PushConstant__struct_50 PushConstant
 %spirv_raw_bda_storage_buffer_i64_copy = OpFunction %void None %4
           %5 = OpLabel
          %12 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
          %13 = OpLoad %uint %12 Aligned 4
          %15 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
          %16 = OpLoad %uint %15 Aligned 4
-         %17 = OpUConvert %ulong %13
-         %18 = OpUConvert %ulong %16
-         %20 = OpShiftLeftLogical %ulong %18 %ulong_32
-%byte_offset = OpBitwiseOr %ulong %20 %17
-         %27 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
-         %28 = OpLoad %ulong %27 Aligned 8
-         %29 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_24 %28
-         %30 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
-         %31 = OpLoad %uint %30 Aligned 4
-         %33 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %29 %int_0 %31
-      %input = OpLoad %ulong %33 Aligned 8
-         %36 = OpIAdd %uint %31 %uint_1
-         %37 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %29 %int_0 %36
-     %output = OpLoad %ulong %37 Aligned 8
-         %39 = OpIAdd %ulong %input %byte_offset
- %input_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_long %39
+         %18 = OpCompositeConstruct %v2uint %13 %16
+%byte_offset = OpBitcast %ulong %18
+         %25 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
+         %26 = OpLoad %ulong %25 Aligned 8
+         %27 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_22 %26
+         %28 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
+         %29 = OpLoad %uint %28 Aligned 4
+         %31 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %27 %int_0 %29
+      %input = OpLoad %ulong %31 Aligned 8
+         %34 = OpIAdd %uint %29 %uint_1
+         %35 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %27 %int_0 %34
+     %output = OpLoad %ulong %35 Aligned 8
+         %37 = OpIAdd %ulong %input %byte_offset
+ %input_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_long %37
      %loaded = OpLoad %long %input_view Aligned 8
         %sum = OpIAdd %long %loaded %loaded
      %larger = OpSGreaterThan %bool %sum %loaded
    %selected = OpSelect %long %larger %sum %loaded
-         %48 = OpIAdd %ulong %output %byte_offset
-%output_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_long %48
+         %46 = OpIAdd %ulong %output %byte_offset
+%output_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_long %46
                OpStore %output_view %selected Aligned 8
                OpReturn
                OpFunctionEnd
@@ -888,19 +874,19 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
                OpModuleProcessed "iree.vulkan.bda.v1[copy_and_add].constant_length=12"
                OpModuleProcessed "iree.vulkan.bda.v1[copy_and_add].bindings=3"
                OpDecorate %_runtimearr_ulong ArrayStride 8
-               OpDecorate %_struct_24 Block
-               OpMemberDecorate %_struct_24 0 Offset 0
-               OpMemberDecorate %_struct_24 0 NonWritable
+               OpDecorate %_struct_22 Block
+               OpMemberDecorate %_struct_22 0 Offset 0
+               OpMemberDecorate %_struct_22 0 NonWritable
                OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
                OpDecorate %_arr_uint_uint_3 ArrayStride 4
-               OpDecorate %_struct_82 Block
-               OpMemberDecorate %_struct_82 0 Offset 0
-               OpMemberDecorate %_struct_82 1 Offset 8
-               OpMemberDecorate %_struct_82 2 Offset 16
-               OpMemberDecorate %_struct_82 3 Offset 20
-               OpMemberDecorate %_struct_82 4 Offset 24
-               OpMemberDecorate %_struct_82 5 Offset 28
-               OpMemberDecorate %_struct_82 6 Offset 32
+               OpDecorate %_struct_78 Block
+               OpMemberDecorate %_struct_78 0 Offset 0
+               OpMemberDecorate %_struct_78 1 Offset 8
+               OpMemberDecorate %_struct_78 2 Offset 16
+               OpMemberDecorate %_struct_78 3 Offset 20
+               OpMemberDecorate %_struct_78 4 Offset 24
+               OpMemberDecorate %_struct_78 5 Offset 28
+               OpMemberDecorate %_struct_78 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
       %ulong = OpTypeInt 64 0
@@ -910,11 +896,11 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
       %int_6 = OpConstant %int 6
       %int_0 = OpConstant %int 0
       %int_1 = OpConstant %int 1
-   %ulong_32 = OpConstant %ulong 32
+     %v2uint = OpTypeVector %uint 2
 %_ptr_PushConstant_ulong = OpTypePointer PushConstant %ulong
 %_runtimearr_ulong = OpTypeRuntimeArray %ulong
- %_struct_24 = OpTypeStruct %_runtimearr_ulong
-%_ptr_PhysicalStorageBuffer__struct_24 = OpTypePointer PhysicalStorageBuffer %_struct_24
+ %_struct_22 = OpTypeStruct %_runtimearr_ulong
+%_ptr_PhysicalStorageBuffer__struct_22 = OpTypePointer PhysicalStorageBuffer %_struct_22
       %int_2 = OpConstant %int 2
 %_ptr_PhysicalStorageBuffer_ulong = OpTypePointer PhysicalStorageBuffer %ulong
      %uint_1 = OpConstant %uint 1
@@ -922,72 +908,68 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
      %uint_2 = OpConstant %uint 2
      %uint_3 = OpConstant %uint 3
 %_arr_uint_uint_3 = OpTypeArray %uint %uint_3
- %_struct_82 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint %_arr_uint_uint_3
-%_ptr_PushConstant__struct_82 = OpTypePointer PushConstant %_struct_82
-          %2 = OpVariable %_ptr_PushConstant__struct_82 PushConstant
+ %_struct_78 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint %_arr_uint_uint_3
+%_ptr_PushConstant__struct_78 = OpTypePointer PushConstant %_struct_78
+          %2 = OpVariable %_ptr_PushConstant__struct_78 PushConstant
        %copy = OpFunction %void None %4
           %5 = OpLabel
          %12 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
          %13 = OpLoad %uint %12 Aligned 4
          %15 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
          %16 = OpLoad %uint %15 Aligned 4
-         %17 = OpUConvert %ulong %13
-         %18 = OpUConvert %ulong %16
-         %20 = OpShiftLeftLogical %ulong %18 %ulong_32
-%byte_offset = OpBitwiseOr %ulong %20 %17
-         %27 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
-         %28 = OpLoad %ulong %27 Aligned 8
-         %29 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_24 %28
-         %30 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
-         %31 = OpLoad %uint %30 Aligned 4
-         %33 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %29 %int_0 %31
-      %input = OpLoad %ulong %33 Aligned 8
-         %36 = OpIAdd %uint %31 %uint_1
-         %37 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %29 %int_0 %36
-     %output = OpLoad %ulong %37 Aligned 8
-         %39 = OpIAdd %ulong %input %byte_offset
- %input_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %39
+         %18 = OpCompositeConstruct %v2uint %13 %16
+%byte_offset = OpBitcast %ulong %18
+         %25 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
+         %26 = OpLoad %ulong %25 Aligned 8
+         %27 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_22 %26
+         %28 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
+         %29 = OpLoad %uint %28 Aligned 4
+         %31 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %27 %int_0 %29
+      %input = OpLoad %ulong %31 Aligned 8
+         %34 = OpIAdd %uint %29 %uint_1
+         %35 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %27 %int_0 %34
+     %output = OpLoad %ulong %35 Aligned 8
+         %37 = OpIAdd %ulong %input %byte_offset
+ %input_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %37
      %loaded = OpLoad %int %input_view Aligned 4
-         %43 = OpIAdd %ulong %output %byte_offset
-%output_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %43
+         %41 = OpIAdd %ulong %output %byte_offset
+%output_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %41
                OpStore %output_view %loaded Aligned 4
                OpReturn
                OpFunctionEnd
 %copy_and_add = OpFunction %void None %4
-         %46 = OpLabel
-         %47 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
+         %44 = OpLabel
+         %45 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
+         %46 = OpLoad %uint %45 Aligned 4
+         %47 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
          %48 = OpLoad %uint %47 Aligned 4
-         %49 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
-         %50 = OpLoad %uint %49 Aligned 4
-         %51 = OpUConvert %ulong %48
-         %52 = OpUConvert %ulong %50
-         %53 = OpShiftLeftLogical %ulong %52 %ulong_32
-%byte_offset_0 = OpBitwiseOr %ulong %53 %51
-         %55 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_2
-         %56 = OpLoad %uint %55 Aligned 4
-       %bias = OpBitcast %int %56
-         %58 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
-         %59 = OpLoad %ulong %58 Aligned 8
-         %60 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_24 %59
-         %61 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
-         %62 = OpLoad %uint %61 Aligned 4
-         %63 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %60 %int_0 %62
-    %input_0 = OpLoad %ulong %63 Aligned 8
-         %65 = OpIAdd %uint %62 %uint_1
-         %66 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %60 %int_0 %65
-%copy_output = OpLoad %ulong %66 Aligned 8
-         %69 = OpIAdd %uint %62 %uint_2
-         %70 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %60 %int_0 %69
- %add_output = OpLoad %ulong %70 Aligned 8
-         %72 = OpIAdd %ulong %input_0 %byte_offset_0
-%input_view_0 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %72
+         %49 = OpCompositeConstruct %v2uint %46 %48
+%byte_offset_0 = OpBitcast %ulong %49
+         %51 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_2
+         %52 = OpLoad %uint %51 Aligned 4
+       %bias = OpBitcast %int %52
+         %54 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
+         %55 = OpLoad %ulong %54 Aligned 8
+         %56 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_22 %55
+         %57 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
+         %58 = OpLoad %uint %57 Aligned 4
+         %59 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %56 %int_0 %58
+    %input_0 = OpLoad %ulong %59 Aligned 8
+         %61 = OpIAdd %uint %58 %uint_1
+         %62 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %56 %int_0 %61
+%copy_output = OpLoad %ulong %62 Aligned 8
+         %65 = OpIAdd %uint %58 %uint_2
+         %66 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %56 %int_0 %65
+ %add_output = OpLoad %ulong %66 Aligned 8
+         %68 = OpIAdd %ulong %input_0 %byte_offset_0
+%input_view_0 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %68
    %loaded_0 = OpLoad %int %input_view_0 Aligned 4
-         %75 = OpIAdd %ulong %copy_output %byte_offset_0
-  %copy_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %75
+         %71 = OpIAdd %ulong %copy_output %byte_offset_0
+  %copy_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %71
                OpStore %copy_view %loaded_0 Aligned 4
         %sum = OpIAdd %int %loaded_0 %bias
-         %78 = OpIAdd %ulong %add_output %byte_offset_0
-   %add_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %78
+         %74 = OpIAdd %ulong %add_output %byte_offset_0
+   %add_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %74
                OpStore %add_view %sum Aligned 4
                OpReturn
                OpFunctionEnd

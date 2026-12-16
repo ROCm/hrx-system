@@ -689,41 +689,6 @@ static iree_status_t loom_spirv_module_abi_materialize_bda_constant_word(
       IREE_ARRAYSIZE(indices), out_word_id);
 }
 
-static iree_status_t loom_spirv_module_abi_materialize_bda_u64_bits(
-    loom_spirv_module_abi_context_t* context,
-    const loom_spirv_module_abi_plan_t* plan,
-    const loom_spirv_module_abi_slot_t* slot, uint32_t* out_u64_id) {
-  uint32_t low_word_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_module_abi_materialize_bda_constant_word(
-      context, plan, slot->constant_word_offset, &low_word_id));
-  uint32_t high_word_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_module_abi_materialize_bda_constant_word(
-      context, plan, (uint16_t)(slot->constant_word_offset + 1),
-      &high_word_id));
-
-  uint32_t u64_type_id = 0;
-  IREE_RETURN_IF_ERROR(
-      loom_spirv_emit_type_u64(context->type_context, &u64_type_id));
-  uint32_t low_u64_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_module_emit_unary_result(
-      context->builder, LOOM_SPIRV_OP_U_CONVERT, u64_type_id, low_word_id,
-      &low_u64_id));
-  uint32_t high_u64_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_module_emit_unary_result(
-      context->builder, LOOM_SPIRV_OP_U_CONVERT, u64_type_id, high_word_id,
-      &high_u64_id));
-  uint32_t shift_id = 0;
-  IREE_RETURN_IF_ERROR(
-      loom_spirv_emit_u64_constant(context->type_context, 32, &shift_id));
-  uint32_t shifted_high_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_module_emit_binary_result(
-      context->builder, LOOM_SPIRV_OP_SHIFT_LEFT_LOGICAL, u64_type_id,
-      high_u64_id, shift_id, &shifted_high_id));
-  return loom_spirv_module_emit_binary_result(
-      context->builder, LOOM_SPIRV_OP_BITWISE_OR, u64_type_id, shifted_high_id,
-      low_u64_id, out_u64_id);
-}
-
 static iree_status_t loom_spirv_module_abi_materialize_bda_scalar_arg(
     loom_spirv_module_abi_context_t* context,
     const loom_spirv_module_abi_plan_t* plan,
@@ -734,10 +699,10 @@ static iree_status_t loom_spirv_module_abi_materialize_bda_scalar_arg(
       context, slot->value_type.scalar_type, &descriptor, &result_type_id));
 
   uint32_t result_id = 0;
+  uint32_t word_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_module_abi_materialize_bda_constant_word(
+      context, plan, slot->constant_word_offset, &word_id));
   if (descriptor->bit_width < 32) {
-    uint32_t word_id = 0;
-    IREE_RETURN_IF_ERROR(loom_spirv_module_abi_materialize_bda_constant_word(
-        context, plan, slot->constant_word_offset, &word_id));
     // The low bits of each ABI word hold the scalar payload. Bitcasting the
     // whole word maps those bits to component zero without requiring a narrow
     // integer capability for floating-point arguments.
@@ -756,20 +721,22 @@ static iree_status_t loom_spirv_module_abi_materialize_bda_scalar_arg(
                                       LOOM_SPIRV_MODULE_SECTION_FUNCTION),
         LOOM_SPIRV_OP_COMPOSITE_EXTRACT, operands, IREE_ARRAYSIZE(operands)));
   } else {
+    uint32_t bits_id = word_id;
     uint32_t bits_type_id = 0;
-    uint32_t bits_id = 0;
-    if (descriptor->bit_width == 32) {
-      IREE_RETURN_IF_ERROR(
-          loom_spirv_emit_type_u32(context->type_context, &bits_type_id));
+    IREE_RETURN_IF_ERROR(
+        loom_spirv_emit_type_u32(context->type_context, &bits_type_id));
+    if (descriptor->bit_width == 64) {
+      // ABI words are only four-byte aligned. Assemble the two registers
+      // in low-to-high order and reinterpret their bits directly. Even f64
+      // needs no integer widening or shifts to combine its halves.
+      uint32_t high_id = 0;
       IREE_RETURN_IF_ERROR(loom_spirv_module_abi_materialize_bda_constant_word(
-          context, plan, slot->constant_word_offset, &bits_id));
-    } else if (descriptor->bit_width == 64) {
-      IREE_RETURN_IF_ERROR(
-          loom_spirv_emit_type_u64(context->type_context, &bits_type_id));
-      IREE_RETURN_IF_ERROR(loom_spirv_module_abi_materialize_bda_u64_bits(
-          context, plan, slot, &bits_id));
-    } else {
-      IREE_CHECK_UNREACHABLE("verified SPIR-V raw-BDA scalar bit width");
+          context, plan, slot->constant_word_offset + 1, &high_id));
+      IREE_RETURN_IF_ERROR(loom_spirv_emit_type_vector(
+          context->type_context, bits_type_id, 2, &bits_type_id));
+      IREE_RETURN_IF_ERROR(loom_spirv_module_emit_binary_result(
+          context->builder, LOOM_SPIRV_OP_COMPOSITE_CONSTRUCT, bits_type_id,
+          word_id, high_id, &bits_id));
     }
     IREE_RETURN_IF_ERROR(loom_spirv_module_emit_bitcast_if_needed(
         context->builder, result_type_id, bits_type_id, bits_id, &result_id));
@@ -809,43 +776,18 @@ static iree_status_t loom_spirv_module_abi_materialize_bda_bool_arg(
                                             true);
 }
 
-static iree_status_t loom_spirv_module_abi_materialize_bda_u64_arg(
-    loom_spirv_module_abi_context_t* context,
-    const loom_spirv_module_abi_plan_t* plan,
-    const loom_spirv_module_abi_slot_t* slot) {
-  uint32_t u64_type_id = 0;
-  IREE_RETURN_IF_ERROR(
-      loom_spirv_emit_type_u64(context->type_context, &u64_type_id));
-  uint32_t result_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_module_abi_materialize_bda_u64_bits(
-      context, plan, slot, &result_id));
-  return loom_spirv_module_abi_define_value(
-      context, slot->value_id,
-      (loom_spirv_module_value_ref_t){
-          .id = result_id,
-          .type_id = u64_type_id,
-          .value_type =
-              {
-                  .value_class = LOOM_SPIRV_VALUE_CLASS_OFFSET64,
-                  .scalar_type = LOOM_SPIRV_SCALAR_TYPE_U64,
-              },
-      },
-      true);
-}
-
 static iree_status_t loom_spirv_module_abi_materialize_bda_arg(
     loom_spirv_module_abi_context_t* context,
     const loom_spirv_module_abi_plan_t* plan,
     const loom_spirv_module_abi_slot_t* slot) {
   switch (slot->value_type.value_class) {
     case LOOM_SPIRV_VALUE_CLASS_SCALAR:
+    case LOOM_SPIRV_VALUE_CLASS_OFFSET64:
       return loom_spirv_module_abi_materialize_bda_scalar_arg(context, plan,
                                                               slot);
     case LOOM_SPIRV_VALUE_CLASS_BOOL:
       return loom_spirv_module_abi_materialize_bda_bool_arg(context, plan,
                                                             slot);
-    case LOOM_SPIRV_VALUE_CLASS_OFFSET64:
-      return loom_spirv_module_abi_materialize_bda_u64_arg(context, plan, slot);
     case LOOM_SPIRV_VALUE_CLASS_STORAGE_BUFFER_ADDRESS:
     case LOOM_SPIRV_VALUE_CLASS_PTR_PHYSICAL_STORAGE_BUFFER:
     case LOOM_SPIRV_VALUE_CLASS_PTR_WORKGROUP:
