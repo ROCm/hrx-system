@@ -481,6 +481,11 @@ iree_status_t iree_hal_streaming_memcpy_device_to_host(
     iree_hal_streaming_deviceptr_t src, iree_device_size_t size,
     iree_hal_streaming_stream_t* stream);
 
+// Publishes recorded memory commands. On a post-acceptance error the stream
+// retires its terminal point before returning access to the caller's storage.
+iree_status_t iree_hal_streaming_memory_flush(
+    iree_hal_streaming_stream_t* stream);
+
 // Executes already-resolved, range-checked copy operands without pointer-table
 // lookups or capture recording. References and host storage are borrowed under
 // the same asynchronous/snapshot/blocking rules as the pointer helpers above.

@@ -7146,16 +7146,8 @@ static hipError_t iree_hip_submit_memcpy(
 
   iree_status_t status = iree_hip_memcpy_execute(
       execution->context, endpoints, dst, src, region, execution->stream, wait);
-  if (!wait) {
-    if (iree_status_is_ok(status)) {
-      status = iree_hal_streaming_stream_flush(execution->stream);
-    }
-    if (!iree_status_is_ok(status)) {
-      // An upload may have accepted a prefix before a flush failed.
-      status = iree_status_join(
-          status,
-          iree_hal_streaming_stream_synchronize_flushed(execution->stream));
-    }
+  if (!wait && iree_status_is_ok(status)) {
+    status = iree_hal_streaming_memory_flush(execution->stream);
   }
   return iree_status_to_hip_result(status);
 }

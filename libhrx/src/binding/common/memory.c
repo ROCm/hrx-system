@@ -23,6 +23,7 @@
 #include "libhrx/src/libhrx/buffer.h"
 #include "libhrx/src/libhrx/device.h"
 #include "libhrx/src/libhrx/mem_pool_backing.h"
+#include "libhrx/src/libhrx/stream.h"
 #include "libhrx/src/libhrx/transfer.h"
 
 typedef struct iree_hal_streaming_context_import_t {
@@ -2797,6 +2798,29 @@ static iree_status_t iree_hal_streaming_fill_host(void* user_data) {
   return iree_ok_status();
 }
 
+// Releases the stream lock after a command that may publish memory accesses.
+// Rejection leaves a healthy stream alone. A failed publication makes the
+// accepted point terminal, so no later submission can extend this wait.
+static iree_status_t iree_hal_streaming_end_memory_submission(
+    iree_hal_streaming_stream_t* stream, iree_status_t status) {
+  const bool failed_publication =
+      !iree_status_is_ok(status) &&
+      !iree_status_is_ok(stream->hrx_stream->terminal_status);
+  iree_slim_mutex_unlock(&stream->mutex);
+  if (failed_publication) {
+    status = iree_status_join(
+        status, iree_hal_streaming_stream_synchronize_flushed(stream));
+  }
+  return status;
+}
+
+iree_status_t iree_hal_streaming_memory_flush(
+    iree_hal_streaming_stream_t* stream) {
+  iree_slim_mutex_lock(&stream->mutex);
+  iree_status_t status = iree_hal_streaming_stream_flush_locked(stream);
+  return iree_hal_streaming_end_memory_submission(stream, status);
+}
+
 iree_status_t iree_hal_streaming_memory_memset_resolved(
     iree_hal_streaming_context_t* execution_context,
     iree_hal_streaming_deviceptr_t dst, iree_hal_streaming_buffer_ref_t dst_ref,
@@ -2867,8 +2891,7 @@ iree_status_t iree_hal_streaming_memory_memset_resolved(
   if (iree_status_is_ok(status)) {
     status = iree_hal_streaming_stream_flush_locked(stream);
   }
-  iree_slim_mutex_unlock(&stream->mutex);
-  return status;
+  return iree_hal_streaming_end_memory_submission(stream, status);
 }
 
 static iree_status_t iree_hal_streaming_enqueue_buffer_copy(
@@ -2943,8 +2966,7 @@ static iree_status_t iree_hal_streaming_enqueue_host_update(
                 dst_ref.offset, &hrx_region))
           : iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                              "stream execution context has been destroyed");
-  iree_slim_mutex_unlock(&stream->mutex);
-  return status;
+  return iree_hal_streaming_end_memory_submission(stream, status);
 }
 
 //===----------------------------------------------------------------------===//
