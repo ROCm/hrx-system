@@ -121,63 +121,40 @@ class ConditionSelect:
         self.conditions = conditions
 
     def __radd__(self, other):
-        """Support: unconditional_list + ConditionSelect(...)."""
-        if isinstance(other, list):
-            return MixedDeps(unconditional=list(other), selects=[self])
-        return NotImplemented
+        return MixedDeps([self]).__radd__(other)
 
     def __add__(self, other):
-        """Support: ConditionSelect(...) + unconditional_list."""
-        if isinstance(other, list):
-            return MixedDeps(unconditional=list(other), selects=[self])
-        if isinstance(other, ConditionSelect):
-            return MixedDeps(unconditional=[], selects=[self, other])
-        if isinstance(other, MixedDeps):
-            return MixedDeps(
-                unconditional=list(other.unconditional),
-                selects=[self] + list(other.selects),
-            )
-        return NotImplemented
+        return MixedDeps([self]).__add__(other)
 
 
 class MixedDeps:
-    """A deps value containing both unconditional entries and ConditionSelects.
+    """An ordered concatenation of literal lists and select() expressions."""
 
-    Created by list + ConditionSelect concatenation in BUILD file exec context.
-    The rule handler splits this into a normal DEPS block (unconditional) plus
-    CMake variable(s) for the conditional portions.
-    """
+    def __init__(self, parts):
+        self.parts = parts
 
-    def __init__(self, unconditional, selects):
-        self.unconditional = unconditional  # List of dep labels.
-        self.selects = selects  # List of ConditionSelect objects.
+    @property
+    def unconditional(self):
+        return [
+            value for part in self.parts if isinstance(part, list) for value in part
+        ]
+
+    @property
+    def selects(self):
+        return [part for part in self.parts if isinstance(part, ConditionSelect)]
 
     def __add__(self, other):
-        """Support: MixedDeps + list (e.g., cfg.py injecting extra deps)."""
         if isinstance(other, list):
-            return MixedDeps(
-                unconditional=self.unconditional + other,
-                selects=list(self.selects),
-            )
+            return MixedDeps(self.parts + [list(other)])
         if isinstance(other, ConditionSelect):
-            return MixedDeps(
-                unconditional=list(self.unconditional),
-                selects=list(self.selects) + [other],
-            )
+            return MixedDeps(self.parts + [other])
+        if isinstance(other, MixedDeps):
+            return MixedDeps(self.parts + other.parts)
         return NotImplemented
 
     def __radd__(self, other):
-        """Support: list + MixedDeps."""
         if isinstance(other, list):
-            return MixedDeps(
-                unconditional=other + self.unconditional,
-                selects=list(self.selects),
-            )
-        if isinstance(other, ConditionSelect):
-            return MixedDeps(
-                unconditional=list(self.unconditional),
-                selects=[other] + list(self.selects),
-            )
+            return MixedDeps([list(other)] + self.parts)
         return NotImplemented
 
 
@@ -434,7 +411,7 @@ class BuildFileFunctions(
         if deps is None:
             return self._convert_target_list_block(block_name, None), ""
         if isinstance(deps, ConditionSelect):
-            deps = MixedDeps(unconditional=[], selects=[deps])
+            deps = MixedDeps([deps])
         if not isinstance(deps, MixedDeps):
             return self._convert_target_list_block(
                 block_name, [transform(target) for target in deps]
@@ -491,19 +468,12 @@ class BuildFileFunctions(
 
     def _convert_compile_options(self, name, copts, conlyopts, cxxopts):
         def for_language(values, language):
-            if isinstance(values, ConditionSelect):
-                return ConditionSelect(
-                    {
-                        condition: for_language(options, language)
-                        for condition, options in values.conditions.items()
-                    }
-                )
-            if isinstance(values, MixedDeps):
-                return MixedDeps(
-                    for_language(values.unconditional, language),
-                    [for_language(select, language) for select in values.selects],
-                )
-            return [f"$<$<COMPILE_LANGUAGE:{language}>:{value}>" for value in values]
+            return self._map_configurable_list(
+                values,
+                lambda options: [
+                    f"$<$<COMPILE_LANGUAGE:{language}>:{option}>" for option in options
+                ],
+            )
 
         options, declarations = "", ""
         for language, values in ((None, copts), ("C", conlyopts), ("CXX", cxxopts)):
@@ -539,7 +509,7 @@ class BuildFileFunctions(
         if values is None:
             return self._convert_string_list_block(block_name, None), ""
         if isinstance(values, ConditionSelect):
-            values = MixedDeps(unconditional=[], selects=[values])
+            values = MixedDeps([values])
         if not isinstance(values, MixedDeps):
             if expand_locations:
                 values = self._convert_linkopt_location_args(values)
@@ -550,14 +520,28 @@ class BuildFileFunctions(
         var_name = f"_{self._cmake_variable_name(name)}_platform_{block_name.lower()}"
         var_block = f'set({var_name} "")\n'
 
-        def append_value(value):
-            if quote:
-                return f'  list(APPEND {var_name} "{value}")\n'
-            return f"  list(APPEND {var_name} {value})\n"
+        def append_values(items, indent):
+            if sort:
+                items = sorted(items)
+            if expand_locations:
+                items = self._convert_linkopt_location_args(items)
+            quoted = [f'"{item}"' for item in items] if quote else items
+            return "".join(
+                f"{indent}list(APPEND {var_name} {item})\n" for item in quoted
+            )
 
-        for ps in values.selects:
+        # Only the prefix can precede the variable in the rule invocation.
+        # Literal suffixes must follow the selected inputs in the same list.
+        unconditional = []
+        for index, part in enumerate(values.parts):
+            if isinstance(part, list):
+                if index == 0:
+                    unconditional = part
+                else:
+                    var_block += append_values(part, "")
+                continue
             first = True
-            for label, selected_values in ps.conditions.items():
+            for label, items in part.conditions.items():
                 if label == "//conditions:default":
                     continue
                 cond = self._convert_select_condition(label)
@@ -565,27 +549,17 @@ class BuildFileFunctions(
                     raise NotImplementedError(f"select condition: {label}")
                 keyword = "if" if first else "elseif"
                 var_block += f"{keyword}({cond})\n"
-                if sort:
-                    selected_values = sorted(selected_values)
-                if expand_locations:
-                    selected_values = self._convert_linkopt_location_args(
-                        selected_values
-                    )
-                for value in selected_values:
-                    var_block += append_value(value)
+                var_block += append_values(items, "  ")
                 first = False
-            default_values = ps.conditions.get("//conditions:default", [])
+            default_values = part.conditions.get("//conditions:default", [])
+            if first:
+                var_block += append_values(default_values, "")
+                continue
             if default_values:
                 var_block += "else()\n"
-                if sort:
-                    default_values = sorted(default_values)
-                if expand_locations:
-                    default_values = self._convert_linkopt_location_args(default_values)
-                for value in default_values:
-                    var_block += append_value(value)
+                var_block += append_values(default_values, "  ")
             var_block += "endif()\n"
 
-        unconditional = values.unconditional
         if sort:
             unconditional = sorted(unconditional)
         if expand_locations:
@@ -1004,7 +978,7 @@ class BuildFileFunctions(
         if not targets:
             return "", ""
         if isinstance(targets, ConditionSelect):
-            targets = MixedDeps(unconditional=[], selects=[targets])
+            targets = MixedDeps([targets])
         if isinstance(targets, MixedDeps):
             converted_targets = self._convert_python_targets(targets.unconditional)
             var_block = ""
@@ -1203,11 +1177,10 @@ class BuildFileFunctions(
             )
         if isinstance(values, MixedDeps):
             return MixedDeps(
-                unconditional=transform(values.unconditional) or [],
-                selects=[
-                    self._map_configurable_list(selection, transform)
-                    for selection in values.selects
-                ],
+                [
+                    self._map_configurable_list(part, transform) or []
+                    for part in values.parts
+                ]
             )
         return transform(values)
 
@@ -1940,7 +1913,9 @@ class BuildFileFunctions(
             return
         name_block = self._convert_string_arg_block("NAME", name, quote=False)
         # The embedder exposes these inputs as an indexed table of contents.
-        srcs_block = self._convert_data_srcs_block(srcs, sort=False)
+        srcs_block, declarations = self._convert_platform_select_strings(
+            name, "SRCS", self._map_configurable_list(srcs, self._convert_data_sources)
+        )
         c_file_output_block = self._convert_string_arg_block(
             "C_FILE_OUTPUT", c_file_output
         )
@@ -1958,6 +1933,7 @@ class BuildFileFunctions(
         deps_block = self._convert_target_list_block("DEPS", deps)
 
         self._emit_platform_guard_begin(target_compatible_with)
+        self._converter.body += declarations
         self._converter.body += (
             f"iree_c_embed_data(\n"
             f"{name_block}"

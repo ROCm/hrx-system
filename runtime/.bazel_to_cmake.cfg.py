@@ -17,7 +17,11 @@ class RuntimeBuildFileFunctions(
     LoomBinaryBuildFileFunctions, bazel_to_cmake_converter.BuildFileFunctions
 ):
     def _declarative_load_bindings(self):
-        return {**super()._declarative_load_bindings(), "select": self.select}
+        return {
+            **super()._declarative_load_bindings(),
+            "select": self.select,
+            "write_file": self._write_file,
+        }
 
     def _custom_initialize(self):
         self._runtime_requirement_policy = (

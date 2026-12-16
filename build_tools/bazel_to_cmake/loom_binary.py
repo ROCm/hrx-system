@@ -150,6 +150,20 @@ class LoomBinaryBuildFileFunctions:
             return "LOOM_ARCH_AMDGPU_" + label.split(":", 1)[1].upper()
         return super()._convert_select_condition(label)
 
+    def _write_file(self, name, out, content, testonly=False, visibility=None):
+        # Register both labels before expanding the Loom rules that consume them.
+        path = f"{self._package_binary_dir()}/{out}"
+        self._register_target_files(name, [path])
+        self._register_target_files(out, [path])
+        source = "\n".join(content)
+        if testonly:
+            self._converter.body += "if(IREE_BUILD_TESTS)\n"
+        self._converter.body += (
+            f'file(CONFIGURE OUTPUT "{path}" CONTENT [=[{source}]=] @ONLY)\n'
+        )
+        if testonly:
+            self._converter.body += "endif()\n"
+
     def loom_config_compatible_with(self, config_labels):
         return list(config_labels)
 

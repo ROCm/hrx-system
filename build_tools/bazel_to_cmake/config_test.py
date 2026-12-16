@@ -874,6 +874,37 @@ cc_library(
         )
         self.assertNotIn("$<TARGET_FILE:", converter.body)
 
+    def test_c_embed_data_preserves_order_across_selections(self):
+        converter = SimpleNamespace(body="")
+        functions = bazel_to_cmake_converter.BuildFileFunctions(
+            converter=converter,
+            targets=bazel_to_cmake_targets.TargetConverter(repo_map={"@hrx": ""}),
+            build_dir="runtime/src/example",
+            repo_root="/repo",
+        )
+        functions._register_target_files("writer", ["${IREE_BINARY_DIR}/writer.bin"])
+        selected = functions.select(
+            {
+                "@platforms//cpu:x86_64": [":writer", ":first.bin"],
+                "//conditions:default": [],
+            }
+        )
+        functions.iree_c_embed_data(
+            name="programs",
+            srcs=selected + [":last.bin"],
+            c_file_output="programs.c",
+            h_file_output="programs.h",
+        )
+        self.assertIn(
+            'if(IREE_ARCH STREQUAL "x86_64")\n'
+            '  list(APPEND _programs_platform_srcs "${IREE_BINARY_DIR}/writer.bin")\n'
+            '  list(APPEND _programs_platform_srcs "${PROJECT_SOURCE_DIR}/runtime/src/example/first.bin")\n'
+            "endif()\n"
+            'list(APPEND _programs_platform_srcs "${PROJECT_SOURCE_DIR}/runtime/src/example/last.bin")\n',
+            converter.body,
+        )
+        self.assertIn("SRCS\n    ${_programs_platform_srcs}\n", converter.body)
+
     def test_c_embed_data_preserves_strip_prefix(self):
         converter = SimpleNamespace(body="")
         functions = bazel_to_cmake_converter.BuildFileFunctions(
