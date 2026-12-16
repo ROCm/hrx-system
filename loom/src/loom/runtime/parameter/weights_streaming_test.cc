@@ -259,11 +259,12 @@ TEST_P(WindowedWeightsTest, CapturedInputSubmissionReturnsWithTheWorkerHeld) {
 
 class IndependentStagingTest : public WindowedWeightsTest {
  protected:
-  uint64_t SlabSize() const override { return kSlabBytes; }
+  static constexpr uint64_t kRootBytes = 4 * 1024 * 1024;
+  // The four captured lanes also need 512 bytes in a private final page.
+  static constexpr uint64_t kWholeStagingBytes = 8 * 1024 * 1024;
+
   void SetUpPool() override {
-    // Two 2 MiB parameter roots and two 8 MiB staging requests, each with
-    // a partial final page. Only three of the four tails fit.
-    ASSERT_NO_FATAL_FAILURE(AllocatePool(20 * 1024 * 1024 + 3 * SlabSize()));
+    AllocatePool(2 * (kRootBytes + kWholeStagingBytes));
   }
 };
 
@@ -271,15 +272,20 @@ TEST_P(IndependentStagingTest, DedicatedLanesCannotShareTheirFinalPage) {
   ASSERT_NO_FATAL_FAILURE(WriteWindowedCheckpoint(path_.path()));
   ASSERT_NO_FATAL_FAILURE(
       WriteWindowedCheckpoint(adapter_path_.path(), 100000));
+  // Shorten the second parameter root by one native page. Both staging
+  // tails would fit in that page if their dedicated ranges could share it.
+  const uint64_t page =
+      loom_runtime_pool_weight_geometry(storage_owner_).minimum_size;
   for (size_t i = 0; i < 2; ++i) {
     IREE_ASSERT_OK(Compile(i, "windowed"));
-    const auto root = Root(i, 0);
+    const uint64_t root_bytes = i == 0 ? kRootBytes : kRootBytes - page;
+    const auto root = Root(i, 0, root_bytes);
     IREE_ASSERT_OK(CreateSourceRoots(0, 1, &root,
                                      {{path_.path()}, {adapter_path_.path()}},
                                      "streaming_policy.loom"));
     IREE_ASSERT_OK(Register(i, i, 1));
     EXPECT_EQ(loom_runtime_residency_activation_footprint(residencies_[i]),
-              10 * 1024 * 1024 + 2 * SlabSize());
+              root_bytes + kWholeStagingBytes + page);
   }
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_RESOURCE_EXHAUSTED,
