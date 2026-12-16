@@ -471,3 +471,48 @@ check.scenario @exchange_packed_field_bits {
   }
   check.return
 }
+
+// The two fields have the same layout, spelled as bytes and halfwords.
+// Replacing an overlapping pair must preserve both captured values.
+func.def @combine_packed_fields(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %aligned[%origin] : buffer -> view<16xi8>
+  %halves = buffer.view %aligned[%origin] : buffer -> view<8xi16>
+  %left = vector.load %bytes[2] : view<16xi8> -> vector<4xi8>
+  %pair = vector.load %halves[3] : view<8xi16> -> vector<2xi16>
+  %replacement = vector.load %bytes[1] : view<16xi8> -> vector<2xi8>
+  vector.store %replacement, %bytes[2] : vector<2xi8>, view<16xi8>
+  %right = vector.bitcast %pair : vector<2xi16> to vector<4xi8>
+  %combined = vector.xori %left, %right : vector<4xi8>
+  vector.store %combined, %bytes[4] : vector<4xi8>, view<16xi8>
+  func.return
+}
+
+func.def @combine_packed_words(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %field_origin = index.constant 2 : offset
+  %bytes = buffer.view %storage[%origin] : buffer -> view<16xi8>
+  %fields = buffer.view %storage[%field_origin] : buffer -> view<2xi32, align(2)>
+  %words = buffer.view %storage[%origin] : buffer -> view<4xi32>
+  %left = view.load %fields[0] : view<2xi32, align(2)> -> i32
+  %right = view.load %fields[1] : view<2xi32, align(2)> -> i32
+  %combined = scalar.xori %left, %right : i32
+  %first = view.load %bytes[1] : view<16xi8> -> i8
+  %second = view.load %bytes[2] : view<16xi8> -> i8
+  view.store %first, %bytes[2] : i8, view<16xi8>
+  view.store %second, %bytes[3] : i8, view<16xi8>
+  view.store %combined, %words[1] : i32, view<4xi32>
+  func.return
+}
+
+check.scenario @packed_field_snapshot {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %storage = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<16xi8>
+    check.compare<@combine_packed_fields, @combine_packed_words>(%storage) : (tensor<16xi8>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<16xi8>
+    }
+  }
+  check.return
+}

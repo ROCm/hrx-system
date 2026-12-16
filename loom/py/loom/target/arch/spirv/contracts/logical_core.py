@@ -130,7 +130,7 @@ from loom.target.arch.spirv.contracts.ordinary_vector_alu import (
 )
 from loom.target.arch.spirv.contracts.packed_memory import (
     packed_storage_buffer_rules,
-    word_vector_storage_rules,
+    packed_vector_storage_rules,
 )
 from loom.target.arch.spirv.contracts.predicate import integer_to_boolean_rule
 from loom.target.arch.spirv.contracts.private_storage import (
@@ -1563,7 +1563,7 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *_storage_buffer_rules(),
         *narrow_payload_memory_rules(),
         *packed_storage_buffer_rules(),
-        *word_vector_storage_rules(),
+        *packed_vector_storage_rules(),
         # Memory spaces make these families disjoint. Ordinary device accesses
         # need not consider private-cell decompositions before their own rules.
         *private_memory_rules(),
