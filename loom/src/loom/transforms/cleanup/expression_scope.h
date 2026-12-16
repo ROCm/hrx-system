@@ -219,12 +219,13 @@ bool loom_expression_can_share_result_ownership(const loom_module_t* module,
 bool loom_expression_results_are_shareable(const loom_module_t* module,
                                            const loom_op_t* op);
 
-// Replaces corresponding result uses and erases the redundant operation.
-// Ordinary operand consumers use the strongest dominating same-typed fact
+// Replaces the current operation's results with the corresponding dominating
+// values and erases it. Ordinary consumers use the strongest same-typed fact
 // identity. FactIdentity consumers and embedded SSA references use the
 // canonical producer so repeated identity refinements remain CSE-equivalent.
-iree_status_t loom_expression_replace(const loom_expression_cursor_t* cursor,
-                                      loom_op_t* op, loom_op_t* existing);
+iree_status_t loom_expression_replace_results(
+    const loom_expression_cursor_t* cursor,
+    const loom_value_id_t* replacements);
 
 #ifdef __cplusplus
 }  // extern "C"

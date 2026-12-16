@@ -125,26 +125,10 @@ func.def @affine_dot(%lhs0: i32, %lhs1: i32, %lhs2: i32, %lhs3: i32, %rhs0: i32,
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @affine_dot(%left_word0: reg<spirv.id : i32>, %left_word1: reg<spirv.id : i32>, %left_word2: reg<spirv.id : i32>, %left_word3: reg<spirv.id : i32>, %right_word0: reg<spirv.id : i32>, %right_word1: reg<spirv.id : i32>, %right_word2: reg<spirv.id : i32>, %right_word3: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
-  %left_packet0 = OpBitcast.i32.v4i8 %left_word0
-  %left_packet1 = OpBitcast.i32.v4i8 %left_word1
-  %left_packet2 = OpBitcast.i32.v4i8 %left_word2
-  %left_packet3 = OpBitcast.i32.v4i8 %left_word3
-  %right_packet0 = OpBitcast.i32.v4i8 %right_word0
-  %right_packet1 = OpBitcast.i32.v4i8 %right_word1
-  %right_packet2 = OpBitcast.i32.v4i8 %right_word2
-  %right_packet3 = OpBitcast.i32.v4i8 %right_word3
-  %114 = OpBitcast.v4i8.i32 %left_packet0
-  %115 = OpBitcast.v4i8.i32 %right_packet0
-  %116 = OpSDot.packed4x8 %114, %115
-  %117 = OpBitcast.v4i8.i32 %left_packet1
-  %118 = OpBitcast.v4i8.i32 %right_packet1
-  %119 = OpSDot.packed4x8 %117, %118
-  %120 = OpBitcast.v4i8.i32 %left_packet2
-  %121 = OpBitcast.v4i8.i32 %right_packet2
-  %122 = OpSDot.packed4x8 %120, %121
-  %123 = OpBitcast.v4i8.i32 %left_packet3
-  %124 = OpBitcast.v4i8.i32 %right_packet3
-  %125 = OpSDot.packed4x8 %123, %124
+  %116 = OpSDot.packed4x8 %left_word0, %right_word0
+  %119 = OpSDot.packed4x8 %left_word1, %right_word1
+  %122 = OpSDot.packed4x8 %left_word2, %right_word2
+  %125 = OpSDot.packed4x8 %left_word3, %right_word3
   %126 = OpIAdd %116, %119
   %127 = OpIAdd %126, %122
   %sum = OpIAdd %127, %125
@@ -175,18 +159,14 @@ func.def @packed_dot_signedness(%left_word: i32, %right_word: i32, %accumulator:
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @packed_dot_signedness(%left_vector: reg<spirv.id : i32>, %right_vector: reg<spirv.id : i32>, %acc: reg<spirv.id : i32>) -> (reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>) asm {
-  %lhs = OpBitcast.i32.v4i8 %left_vector
-  %rhs = OpBitcast.i32.v4i8 %right_vector
-  %32 = OpBitcast.v4i8.i32 %lhs
-  %33 = OpBitcast.v4i8.i32 %rhs
-  %34 = OpSDot.packed4x8 %32, %33
+  %34 = OpSDot.packed4x8 %left_vector, %right_vector
   %signed_result = OpIAdd %34, %acc
-  %38 = OpUDot.packed4x8 %32, %33
+  %38 = OpUDot.packed4x8 %left_vector, %right_vector
   %39 = OpBitcast.u32.i32 %38
   %unsigned_result = OpIAdd %39, %acc
-  %43 = OpSUDot.packed4x8 %32, %33
+  %43 = OpSUDot.packed4x8 %left_vector, %right_vector
   %signed_unsigned_result = OpIAdd %43, %acc
-  %47 = OpSUDot.packed4x8 %33, %32
+  %47 = OpSUDot.packed4x8 %right_vector, %left_vector
   %unsigned_signed_result = OpIAdd %47, %acc
   return %signed_result, %unsigned_result, %signed_unsigned_result, %unsigned_signed_result
 }
@@ -281,25 +261,21 @@ func.def @byte_fields(%lhs: i32, %rhs: i32, %accumulator: i32) -> (i32) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @byte_fields(%left_word: reg<spirv.id : i32>, %right_word: reg<spirv.id : i32>, %acc: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
-  %left = OpBitcast.i32.v4i8 %left_word
-  %right = OpBitcast.i32.v4i8 %right_word
-  %20 = OpBitcast.v4i8.i32 %left
-  %21 = OpBitcast.v4i8.i32 %right
   %22 = OpConstant.i32 0
   %23 = OpConstant.i32 8
-  %24 = OpBitFieldUExtract.i32 %20, %22, %23
-  %25 = OpBitFieldSExtract.i32 %21, %22, %23
+  %24 = OpBitFieldUExtract.i32 %left_word, %22, %23
+  %25 = OpBitFieldSExtract.i32 %right_word, %22, %23
   %26 = OpIMul %24, %25
-  %27 = OpBitFieldUExtract.i32 %20, %23, %23
-  %28 = OpBitFieldSExtract.i32 %21, %23, %23
+  %27 = OpBitFieldUExtract.i32 %left_word, %23, %23
+  %28 = OpBitFieldSExtract.i32 %right_word, %23, %23
   %29 = OpIMul %27, %28
   %30 = OpConstant.i32 16
-  %31 = OpBitFieldUExtract.i32 %20, %30, %23
-  %32 = OpBitFieldSExtract.i32 %21, %30, %23
+  %31 = OpBitFieldUExtract.i32 %left_word, %30, %23
+  %32 = OpBitFieldSExtract.i32 %right_word, %30, %23
   %33 = OpIMul %31, %32
   %34 = OpConstant.i32 24
-  %35 = OpBitFieldUExtract.i32 %20, %34, %23
-  %36 = OpBitFieldSExtract.i32 %21, %34, %23
+  %35 = OpBitFieldUExtract.i32 %left_word, %34, %23
+  %36 = OpBitFieldSExtract.i32 %right_word, %34, %23
   %37 = OpIMul %35, %36
   %38 = OpIAdd %26, %29
   %39 = OpIAdd %33, %37

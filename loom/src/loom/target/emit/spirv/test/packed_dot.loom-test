@@ -42,8 +42,6 @@ func.def @packed_dot_formats(%left_word: i32, %right_word: i32) -> (i32) {
                OpName %packed_dot_formats "packed_dot_formats"
                OpName %left_vector "left_vector"
                OpName %right_vector "right_vector"
-               OpName %lhs "lhs"
-               OpName %rhs "rhs"
                OpName %signed "signed"
                OpName %unsigned "unsigned"
                OpName %result "result"
@@ -65,8 +63,6 @@ func.def @packed_dot_formats(%left_word: i32, %right_word: i32) -> (i32) {
           %9 = OpVariable %_ptr_StorageBuffer__struct_5 StorageBuffer
        %void = OpTypeVoid
          %11 = OpTypeFunction %void
-       %char = OpTypeInt 8 1
-     %v4char = OpTypeVector %char 4
        %uint = OpTypeInt 32 0
 %packed_dot_formats = OpFunction %void None %11
          %12 = OpLabel
@@ -74,18 +70,14 @@ func.def @packed_dot_formats(%left_word: i32, %right_word: i32) -> (i32) {
 %left_vector = OpLoad %int %13 Aligned 4
          %15 = OpAccessChain %_ptr_StorageBuffer_int %8 %int_0
 %right_vector = OpLoad %int %15 Aligned 4
-        %lhs = OpBitcast %v4char %left_vector
-        %rhs = OpBitcast %v4char %right_vector
-         %21 = OpBitcast %int %lhs
-         %22 = OpBitcast %int %rhs
-     %signed = OpSDot %int %21 %22 PackedVectorFormat4x8Bit
-         %25 = OpUDot %uint %21 %22 PackedVectorFormat4x8Bit
-         %26 = OpBitcast %int %25
-   %unsigned = OpIAdd %int %26 %signed
-         %28 = OpSUDot %int %21 %22 PackedVectorFormat4x8Bit
-     %result = OpIAdd %int %28 %unsigned
-         %30 = OpAccessChain %_ptr_StorageBuffer_int %9 %int_0
-               OpStore %30 %result Aligned 4
+     %signed = OpSDot %int %left_vector %right_vector PackedVectorFormat4x8Bit
+         %19 = OpUDot %uint %left_vector %right_vector PackedVectorFormat4x8Bit
+         %20 = OpBitcast %int %19
+   %unsigned = OpIAdd %int %20 %signed
+         %22 = OpSUDot %int %left_vector %right_vector PackedVectorFormat4x8Bit
+     %result = OpIAdd %int %22 %unsigned
+         %24 = OpAccessChain %_ptr_StorageBuffer_int %9 %int_0
+               OpStore %24 %result Aligned 4
                OpReturn
                OpFunctionEnd
 

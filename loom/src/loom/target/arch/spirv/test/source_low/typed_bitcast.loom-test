@@ -1,0 +1,40 @@
+// RUN: with-low-asm pass low-cse,low-dce
+
+spirv.target<vulkan1_3> @target
+
+// Both views of the same bits have consumers. Only the round trip can
+// reuse the original word, even though the float view has the same width.
+low.func.def target<spirv.logical.core>(@target) @views(%word: reg<spirv.id : i64>) -> (reg<spirv.id : f32>, reg<spirv.id : i64>) asm {
+  %lanes = OpBitcast.i64.v2i32 %word
+  %floats = OpBitcast.v2i32.v2f32 %lanes
+  %high = OpCompositeExtract.v2f32.f32 %floats, 1
+  %back = OpBitcast.v2i32.i64 %lanes
+  return %high, %back
+}
+
+// Cancelling the inner pair exposes the outer pair in the same traversal.
+low.func.def target<spirv.logical.core>(@target) @nested(%left: reg<spirv.id : i32>, %right: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
+  %lanes = OpCompositeConstruct.v2i32 %left, %right
+  %word = OpBitcast.v2i32.i64 %lanes
+  %floats = OpBitcast.i64.v2f32 %word
+  %again = OpBitcast.v2f32.i64 %floats
+  %back = OpBitcast.i64.v2i32 %again
+  %high = OpCompositeExtract.v2i32.i32 %back, 1
+  return %high
+}
+
+// ----
+spirv.target<vulkan1_3> @target
+
+low.func.def target<spirv.logical.core>(@target) @views(%word: reg<spirv.id : i64>) -> (reg<spirv.id : f32>, reg<spirv.id : i64>) asm {
+  %lanes = OpBitcast.i64.v2i32 %word
+  %floats = OpBitcast.v2i32.v2f32 %lanes
+  %high = OpCompositeExtract.v2f32.f32 %floats, 1
+  return %high, %word
+}
+
+low.func.def target<spirv.logical.core>(@target) @nested(%left: reg<spirv.id : i32>, %right: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
+  %lanes = OpCompositeConstruct.v2i32 %left, %right
+  %high = OpCompositeExtract.v2i32.i32 %lanes, 1
+  return %high
+}

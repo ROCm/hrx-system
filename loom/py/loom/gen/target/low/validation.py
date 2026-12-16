@@ -1582,6 +1582,20 @@ def validate_descriptor_operands(descriptor: Descriptor) -> DescriptorOperandLay
             raise ValueError(f"descriptor '{descriptor.key}' with variadic operands cannot declare storage leases")
         if descriptor.operand_forms:
             raise ValueError(f"descriptor '{descriptor.key}' with variadic operands cannot declare operand forms")
+    if descriptor.typed_bitcast and (
+        descriptor.op_kind is not DescriptorOpKind.OP
+        or result_count != 1
+        or len(descriptor.operands) != 2
+        or descriptor.operands[1].role is not OperandRole.OPERAND
+        or any(operand.flags or operand.ownership is not OwnershipEffect.NONE for operand in descriptor.operands)
+        or descriptor.immediates
+        or descriptor.effects
+        or descriptor.constraints
+        or descriptor.storage_leases
+        or DescriptorFlag.DEAD_REMOVABLE not in descriptor.flags
+        or set(descriptor.flags) - {DescriptorFlag.DEAD_REMOVABLE, DescriptorFlag.SAFE_TO_SPECULATE}
+    ):
+        raise ValueError(f"descriptor '{descriptor.key}' typed bitcast must be a pure unary reinterpretation")
     validate_u8(
         result_count,
         f"descriptor '{descriptor.key}' result count",

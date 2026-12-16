@@ -1011,18 +1011,19 @@ static bool loom_expression_user_is_not_fact_identity(const loom_op_t* user_op,
   return !loom_traits_are_fact_identity(user_op->traits);
 }
 
-iree_status_t loom_expression_replace(const loom_expression_cursor_t* cursor,
-                                      loom_op_t* op, loom_op_t* existing) {
+iree_status_t loom_expression_replace_results(
+    const loom_expression_cursor_t* cursor,
+    const loom_value_id_t* replacements) {
+  loom_op_t* op = cursor->op;
   loom_module_t* module = cursor->module;
   loom_value_id_t* results = loom_op_results(op);
-  const loom_value_id_t* existing_results = loom_op_results(existing);
   iree_status_t status = iree_ok_status();
   for (uint16_t i = 0; i < op->result_count && iree_status_is_ok(status); ++i) {
     if (results[i] != LOOM_VALUE_ID_INVALID &&
-        existing_results[i] != LOOM_VALUE_ID_INVALID) {
+        replacements[i] != LOOM_VALUE_ID_INVALID) {
       const loom_value_id_t preferred =
-          loom_expression_scope_preferred_value(cursor, existing_results[i]);
-      if (preferred != existing_results[i]) {
+          loom_expression_scope_preferred_value(cursor, replacements[i]);
+      if (preferred != replacements[i]) {
         // Ordinary consumers benefit from the strongest dominating identity,
         // while a following FactIdentity must see the canonical producer. The
         // latter also leaves the old value's embedded type/attribute uses for
@@ -1034,7 +1035,7 @@ iree_status_t loom_expression_replace(const loom_expression_cursor_t* cursor,
       }
       if (iree_status_is_ok(status)) {
         status = loom_value_replace_all_uses_with(module, results[i],
-                                                  existing_results[i]);
+                                                  replacements[i]);
       }
     }
   }
@@ -1053,8 +1054,8 @@ iree_status_t loom_expression_scope_reuse_or_record(
       loom_expression_scope_probe(cursor, hash, flags);
   *out_eliminated = false;
   if (probe.entry && probe.entry->metadata >= minimum_epoch) {
-    IREE_RETURN_IF_ERROR(
-        loom_expression_replace(cursor, cursor->op, probe.entry->op));
+    IREE_RETURN_IF_ERROR(loom_expression_replace_results(
+        cursor, loom_op_const_results(probe.entry->op)));
     *out_eliminated = true;
     return iree_ok_status();
   }
