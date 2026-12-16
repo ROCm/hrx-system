@@ -23,6 +23,7 @@
 #include "libhrx/src/libhrx/buffer.h"
 #include "libhrx/src/libhrx/device.h"
 #include "libhrx/src/libhrx/mem_pool_backing.h"
+#include "libhrx/src/libhrx/stream.h"
 #include "libhrx/src/libhrx/transfer.h"
 
 typedef struct iree_hal_streaming_context_import_t {
@@ -156,25 +157,25 @@ static void iree_hal_streaming_host_memcpy_callback(void* user_data) {
   memcpy(callback_data->dst, callback_data->src, callback_data->count);
 }
 
-typedef struct iree_hal_streaming_capture_fill_t {
+typedef struct iree_hal_streaming_fill_t {
   // Original address for graph parameter queries.
   iree_hal_streaming_deviceptr_t dst;
   // Borrowed allocation covering the entire validated region.
   iree_hal_streaming_buffer_ref_t target;
   // Row and slice geometry in bytes.
   const iree_hal_fill_region_t* region;
-  // Value to replicate, borrowed until recording returns.
+  // Value to replicate, borrowed until submission or capture returns.
   const void* pattern;
   // Width of one element in bytes.
   iree_host_size_t pattern_length;
-} iree_hal_streaming_capture_fill_t;
+} iree_hal_streaming_fill_t;
 
 static iree_status_t iree_hal_streaming_capture_record_fill(
     iree_hal_streaming_graph_t* graph,
     iree_hal_streaming_graph_node_t** dependencies,
     iree_host_size_t dependency_count, void* user_data,
     iree_hal_streaming_graph_node_t** out_terminal_node) {
-  const iree_hal_streaming_capture_fill_t* capture = user_data;
+  const iree_hal_streaming_fill_t* capture = user_data;
   if (capture->target.buffer->context != graph->context) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "captured fill must target the recording context");
@@ -207,24 +208,6 @@ static iree_status_t iree_hal_streaming_capture_record_fill(
     }
   }
   return status;
-}
-
-typedef struct iree_hal_streaming_capture_copy_t {
-  iree_hal_streaming_deviceptr_t dst;
-  iree_hal_streaming_deviceptr_t src;
-  iree_device_size_t size;
-} iree_hal_streaming_capture_copy_t;
-
-static iree_status_t iree_hal_streaming_capture_record_copy(
-    iree_hal_streaming_graph_t* graph,
-    iree_hal_streaming_graph_node_t** dependencies,
-    iree_host_size_t dependency_count, void* user_data,
-    iree_hal_streaming_graph_node_t** out_terminal_node) {
-  iree_hal_streaming_capture_copy_t* capture =
-      (iree_hal_streaming_capture_copy_t*)user_data;
-  return iree_hal_streaming_graph_add_copy_ptr_node(
-      graph, dependencies, dependency_count, capture->dst, capture->src,
-      capture->size, out_terminal_node);
 }
 
 typedef struct iree_hal_streaming_capture_host_to_device_t {
@@ -2799,61 +2782,40 @@ iree_status_t iree_hal_streaming_memory_host_flags(
   return status;
 }
 
-iree_status_t iree_hal_streaming_memory_memset(
-    iree_hal_streaming_context_t* context, iree_hal_streaming_deviceptr_t dst,
-    iree_device_size_t length, const void* pattern,
-    iree_host_size_t pattern_length, iree_hal_streaming_stream_t* stream) {
-  IREE_ASSERT_ARGUMENT(dst);
-  IREE_ASSERT_ARGUMENT(pattern);
-  IREE_ASSERT_ARGUMENT(stream);
-  IREE_TRACE_ZONE_BEGIN(z0);
-
-  if (IREE_UNLIKELY(
-          (pattern_length != 1 && pattern_length != 2 && pattern_length != 4) ||
-          ((dst | length) & (pattern_length - 1)))) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "invalid fill pattern size or alignment");
-  }
-
-  // Look up the entire destination range. Managed allocations are process-wide
-  // HIP pointers, so a device switch after allocation must still resolve them.
-  iree_hal_streaming_buffer_ref_t dst_ref;
-  iree_hal_streaming_context_t* owner_context = NULL;
-  iree_status_t lookup_status =
-      iree_hal_streaming_memory_lookup_range(context, dst, length, &dst_ref);
-  if (!iree_status_is_ok(lookup_status) &&
-      iree_status_code(lookup_status) == IREE_STATUS_NOT_FOUND) {
-    iree_status_ignore(lookup_status);
-    lookup_status = iree_hal_streaming_memory_lookup_range_across_contexts(
-        dst, length, &owner_context, &dst_ref);
-    if (iree_status_is_ok(lookup_status)) {
-      if (dst_ref.buffer->memory_kind !=
-          IREE_HAL_STREAMING_MEMORY_KIND_MANAGED) {
-        iree_hal_streaming_context_release(owner_context);
-        owner_context = NULL;
-        lookup_status = iree_status_from_code(IREE_STATUS_NOT_FOUND);
-      }
+// The caller owns this storage through completion of the reserved stream point.
+static iree_status_t iree_hal_streaming_fill_host(void* user_data) {
+  const iree_hal_streaming_fill_t* fill = user_data;
+  const iree_hal_fill_region_t* region = fill->region;
+  uint8_t* base = (uint8_t*)fill->target.buffer->host_ptr + fill->target.offset;
+  for (uint64_t slice = 0; slice < region->slice_count; ++slice) {
+    for (uint64_t row = 0; row < region->row_count; ++row) {
+      iree_hal_streaming_repeat_pattern(
+          base + slice * region->target_strides.slice_stride +
+              row * region->target_strides.row_stride,
+          region->row_length, fill->pattern, fill->pattern_length);
     }
   }
-  if (!iree_status_is_ok(lookup_status)) {
-    iree_hal_streaming_context_release(owner_context);
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0, lookup_status, "resolving `dst` buffer ref %p", (void*)dst);
-  }
+  return iree_ok_status();
+}
 
-  const iree_hal_fill_region_t region = {
-      .row_length = length,
-      .row_count = 1,
-      .slice_count = 1,
-  };
-  bool captured = false;
-  iree_status_t status = iree_hal_streaming_memory_memset_resolved(
-      context, dst, dst_ref, pattern, pattern_length, &region, stream,
-      &captured);
-  iree_hal_streaming_context_release(owner_context);
-  IREE_TRACE_ZONE_END(z0);
-  return status;
+// Releases the stream lock after a command that may publish memory accesses.
+// Rejection leaves a healthy stream alone. A failed publication makes the
+// accepted point terminal, so no later submission can extend this wait.
+static iree_status_t iree_hal_streaming_end_memory_submission(
+    iree_hal_streaming_stream_t* stream, iree_status_t status) {
+  const bool failed_publication =
+      !iree_status_is_ok(status) &&
+      !iree_status_is_ok(stream->hrx_stream->terminal_status);
+  iree_slim_mutex_unlock(&stream->mutex);
+  return iree_hal_streaming_stream_retire_on_error(stream, failed_publication,
+                                                   status);
+}
+
+iree_status_t iree_hal_streaming_memory_flush(
+    iree_hal_streaming_stream_t* stream) {
+  iree_slim_mutex_lock(&stream->mutex);
+  iree_status_t status = iree_hal_streaming_stream_flush_locked(stream);
+  return iree_hal_streaming_end_memory_submission(stream, status);
 }
 
 iree_status_t iree_hal_streaming_memory_memset_resolved(
@@ -2861,40 +2823,48 @@ iree_status_t iree_hal_streaming_memory_memset_resolved(
     iree_hal_streaming_deviceptr_t dst, iree_hal_streaming_buffer_ref_t dst_ref,
     const void* pattern, iree_host_size_t pattern_length,
     const iree_hal_fill_region_t* region, iree_hal_streaming_stream_t* stream,
-    bool* out_captured) {
-  iree_hal_streaming_capture_fill_t capture = {
+    bool wait) {
+  iree_hal_streaming_fill_t fill = {
       .dst = dst,
       .target = dst_ref,
       .region = region,
       .pattern = pattern,
       .pattern_length = pattern_length,
   };
-  IREE_RETURN_IF_ERROR(iree_hal_streaming_capture_try_record_node(
-      stream, iree_hal_streaming_capture_record_fill, &capture, out_captured));
-  if (*out_captured) {
-    return iree_ok_status();
+  if (!wait &&
+      iree_hal_streaming_context_has_capture_streams(execution_context)) {
+    bool captured = false;
+    IREE_RETURN_IF_ERROR(iree_hal_streaming_capture_try_record_node(
+        stream, iree_hal_streaming_capture_record_fill, &fill, &captured));
+    if (captured) {
+      return iree_ok_status();
+    }
   }
 
   if ((dst_ref.buffer->memory_kind == IREE_HAL_STREAMING_MEMORY_KIND_MANAGED ||
        !dst_ref.buffer->buffer) &&
       dst_ref.buffer->host_ptr) {
-    // Host writes participate in stream order even when this registration has
-    // no native buffer. The caller's storage remains borrowed until return.
-    IREE_RETURN_IF_ERROR(iree_hal_streaming_stream_synchronize(stream));
-    uint8_t* base = (uint8_t*)dst_ref.buffer->host_ptr + dst_ref.offset;
-    for (uint64_t slice = 0; slice < region->slice_count; ++slice) {
-      for (uint64_t row = 0; row < region->row_count; ++row) {
-        iree_hal_streaming_repeat_pattern(
-            base + slice * region->target_strides.slice_stride +
-                row * region->target_strides.row_stride,
-            region->row_length, pattern, pattern_length);
-      }
-    }
-    return iree_ok_status();
+    return iree_hal_streaming_execute_host_operation(
+        stream, iree_hal_streaming_fill_host, &fill);
   }
   if (!dst_ref.buffer->buffer) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "no buffer available for memset");
+  }
+  if (wait) {
+    // Complete this fill even if another caller appends work to the stream.
+    const iree_hal_transfer_operation_t operation = {
+        .type = IREE_HAL_TRANSFER_OPERATION_TYPE_FILL,
+        .fill =
+            {
+                .target_buffer = dst_ref.buffer->buffer,
+                .target_offset = dst_ref.offset,
+                .region = region,
+                .pattern = pattern,
+                .pattern_length = pattern_length,
+            },
+    };
+    return iree_hal_streaming_direct_transfer_and_wait(stream, 1, &operation);
   }
 
   const hrx_fill_region_t hrx_region = {
@@ -2915,8 +2885,10 @@ iree_status_t iree_hal_streaming_memory_memset_resolved(
                 pattern, pattern_length, &hrx_region))
           : iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                              "stream execution context has been destroyed");
-  iree_slim_mutex_unlock(&stream->mutex);
-  return status;
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_streaming_stream_flush_locked(stream);
+  }
+  return iree_hal_streaming_end_memory_submission(stream, status);
 }
 
 static iree_status_t iree_hal_streaming_enqueue_buffer_copy(
@@ -2956,50 +2928,6 @@ static iree_status_t iree_hal_streaming_enqueue_buffer_copy(
   return status;
 }
 
-iree_status_t iree_hal_streaming_memory_memcpy(
-    iree_hal_streaming_context_t* context, iree_hal_streaming_deviceptr_t dst,
-    iree_hal_streaming_deviceptr_t src, iree_device_size_t size,
-    iree_hal_streaming_stream_t* stream) {
-  IREE_ASSERT_ARGUMENT(dst);
-  IREE_ASSERT_ARGUMENT(src);
-  IREE_ASSERT_ARGUMENT(stream);
-  IREE_TRACE_ZONE_BEGIN(z0);
-
-  iree_hal_streaming_capture_copy_t capture = {
-      .dst = dst,
-      .src = src,
-      .size = size,
-  };
-  bool was_capturing = false;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_hal_streaming_capture_try_record_node(
-              stream, iree_hal_streaming_capture_record_copy, &capture,
-              &was_capturing));
-  if (was_capturing) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_ok_status();
-  }
-
-  // Look up buffers from device pointers.
-  iree_hal_streaming_buffer_ref_t dst_ref;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_hal_streaming_memory_lookup_range(context, dst, size, &dst_ref),
-      "resolving `dst` buffer ref %p", (void*)dst);
-  iree_hal_streaming_buffer_ref_t src_ref;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_hal_streaming_memory_lookup_range(context, src, size, &src_ref),
-      "resolving `src` buffer ref %p", (void*)src);
-
-  const iree_hal_transfer_region_t region = {
-      .row_length = size, .row_count = 1, .slice_count = 1};
-  iree_status_t status = iree_hal_streaming_memcpy_device_to_device_resolved(
-      context, dst_ref, src_ref, &region, stream);
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(z0, status);
-
-  IREE_TRACE_ZONE_END(z0);
-  return iree_ok_status();
-}
-
 static iree_status_t iree_hal_streaming_enqueue_host_update(
     iree_hal_streaming_context_t* execution_context,
     iree_hal_streaming_stream_t* stream, const void* src,
@@ -3035,31 +2963,14 @@ static iree_status_t iree_hal_streaming_enqueue_host_update(
                 dst_ref.offset, &hrx_region))
           : iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                              "stream execution context has been destroyed");
-  iree_slim_mutex_unlock(&stream->mutex);
-  return status;
+  return iree_hal_streaming_end_memory_submission(stream, status);
 }
 
 //===----------------------------------------------------------------------===//
 // Memory copy helper functions
 //===----------------------------------------------------------------------===//
-// Host coherence removes explicit host cache management, not device cache
-// publication. Join producers before asking the native queue to make their
-// writes visible and invalidate cached data before the CPU takes ownership.
-// The empty transfer is a barrier and allocates no copy staging.
-static iree_status_t iree_hal_streaming_synchronize_host_access(
-    iree_hal_streaming_context_t* context) {
-  IREE_RETURN_IF_ERROR(iree_hal_streaming_context_synchronize_all());
-  return hrx_queue_transfer_native_and_wait(
-      context->hrx_queue,
-      /*operation_count=*/0, NULL,
-      iree_hal_streaming_context_wait_flags(context));
-}
-
-// Resolves the device endpoint without replacing the caller's execution
-// stream. Local ownership is borrowed; a foreign context is retained through
-// submission (or the blocking copy) and returned for caller cleanup. Blocking
-// copies join the calling and owning contexts; stream copies carry only their
-// explicit stream dependencies.
+// Resolve ownership without substituting an allocation's context for the
+// execution stream. An implicit blocking copy runs on the legacy stream.
 static iree_status_t iree_hal_streaming_prepare_host_transfer(
     iree_hal_streaming_context_t* context,
     iree_hal_streaming_deviceptr_t pointer, iree_device_size_t size,
@@ -3077,10 +2988,8 @@ static iree_status_t iree_hal_streaming_prepare_host_transfer(
                                                       out_ref->offset, size);
   }
   if (iree_status_is_ok(status) && !stream) {
-    status = iree_hal_streaming_context_synchronize(context);
-    if (iree_status_is_ok(status) && *out_owner_context) {
-      status = iree_hal_streaming_context_synchronize(*out_owner_context);
-    }
+    status = iree_hal_streaming_context_order_stream(context,
+                                                     context->default_stream);
   }
   return status;
 }
@@ -3091,7 +3000,7 @@ iree_status_t iree_hal_streaming_memcpy_host_to_device_resolved(
     iree_hal_streaming_buffer_ref_t dst_ref, const void* src,
     iree_hal_streaming_buffer_ref_t src_ref,
     const iree_hal_transfer_region_t* region,
-    iree_hal_streaming_stream_t* stream) {
+    iree_hal_streaming_stream_t* stream, bool wait) {
   const iree_hal_transfer_operation_t operation = {
       .type = IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD,
       .upload =
@@ -3104,7 +3013,7 @@ iree_status_t iree_hal_streaming_memcpy_host_to_device_resolved(
   };
   // A foreign device may not be accessible from this stream's queue. The
   // existing transaction preserves stream order while its owner does the copy.
-  if (stream && owner_context->device != execution_context->device) {
+  if (owner_context->device != execution_context->device) {
     return iree_hal_streaming_direct_transfer_on_context_and_wait(
         owner_context, stream, 1, &operation);
   }
@@ -3112,36 +3021,37 @@ iree_status_t iree_hal_streaming_memcpy_host_to_device_resolved(
   // A CPU mapping does not make a device allocation a host-copy destination.
   // On unified memory, CPU writes can hurt subsequent GPU read bandwidth.
   // Only actual host and managed allocations retain their direct host copy.
-  if (!stream && dst_ref.buffer->host_ptr &&
+  if (wait && dst_ref.buffer->host_ptr &&
       dst_ref.buffer->memory_kind != IREE_HAL_STREAMING_MEMORY_KIND_DEVICE &&
-      iree_all_bits_set((iree_hal_memory_type_t)dst_ref.buffer->memory_type,
+      iree_all_bits_set(dst_ref.buffer->memory_type,
                         IREE_HAL_MEMORY_TYPE_HOST_LOCAL |
                             IREE_HAL_MEMORY_TYPE_HOST_COHERENT)) {
-    IREE_RETURN_IF_ERROR(
-        iree_hal_streaming_synchronize_host_access(owner_context));
-    iree_hal_transfer_copy_host(
-        src, (uint8_t*)dst_ref.buffer->host_ptr + dst_ref.offset, region);
-    return iree_ok_status();
+    return iree_hal_streaming_direct_transfer_host_and_wait(
+        stream, src, (uint8_t*)dst_ref.buffer->host_ptr + dst_ref.offset,
+        region);
   }
 
-  if (!stream) {
-    return iree_hal_streaming_direct_transfer_context_and_wait(owner_context, 1,
-                                                               &operation);
-  }
   if (src_ref.buffer) {
     if (src_ref.buffer->memory_kind == IREE_HAL_STREAMING_MEMORY_KIND_DEVICE) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "host-to-device source is not host memory");
     }
-    return iree_hal_streaming_enqueue_buffer_copy(execution_context, stream,
-                                                  src_ref, dst_ref, region);
+    return iree_hal_streaming_memcpy_device_to_device_resolved(
+        execution_context, dst_ref, src_ref, region, stream, wait);
   }
-  if (iree_hal_transfer_region_length(region) <=
-      IREE_HAL_STREAMING_SMALL_TRANSFER_MAX_LENGTH) {
+
+  // HAL may read a pageable upload at submission, before its device waits.
+  // A synchronous or legacy upload must see earlier host producers. Explicit
+  // async uploads keep the caller's already-readable snapshot contract.
+  if (wait || stream == execution_context->default_stream) {
+    IREE_RETURN_IF_ERROR(iree_hal_streaming_stream_synchronize_flushed(stream));
+  }
+  if (!wait && iree_hal_transfer_region_length(region) <=
+                   IREE_HAL_STREAMING_SMALL_TRANSFER_MAX_LENGTH) {
     return iree_hal_streaming_enqueue_host_update(execution_context, stream,
                                                   src, dst_ref, region);
   }
-  // A large pageable source stays borrowed through the blocking transaction.
+  // A blocking upload borrows the source through the transfer completion.
   // The selected HAL queue owns transport staging, including row packing.
   return iree_hal_streaming_direct_transfer_and_wait(stream, 1, &operation);
 }
@@ -3188,7 +3098,8 @@ iree_status_t iree_hal_streaming_memcpy_host_to_device(
           .row_length = size, .row_count = 1, .slice_count = 1};
       status = iree_hal_streaming_memcpy_host_to_device_resolved(
           owner_context ? owner_context : context, context, dst_ref, src,
-          src_ref, &region, stream);
+          src_ref, &region, stream ? stream : context->default_stream,
+          /*wait=*/!stream);
     }
   }
   iree_hal_streaming_context_release(owner_context);
@@ -3202,7 +3113,7 @@ iree_status_t iree_hal_streaming_memcpy_device_to_host_resolved(
     iree_hal_streaming_buffer_ref_t dst_ref,
     iree_hal_streaming_buffer_ref_t src_ref,
     const iree_hal_transfer_region_t* region,
-    iree_hal_streaming_stream_t* stream) {
+    iree_hal_streaming_stream_t* stream, bool wait) {
   const iree_hal_transfer_operation_t operation = {
       .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
       .download =
@@ -3213,23 +3124,9 @@ iree_status_t iree_hal_streaming_memcpy_device_to_host_resolved(
               .region = region,
           },
   };
-  if (stream && owner_context->device != execution_context->device) {
+  if (owner_context->device != execution_context->device) {
     return iree_hal_streaming_direct_transfer_on_context_and_wait(
         owner_context, stream, 1, &operation);
-  }
-  if (!stream && src_ref.buffer->host_ptr &&
-      iree_all_bits_set((iree_hal_memory_type_t)src_ref.buffer->memory_type,
-                        IREE_HAL_MEMORY_TYPE_HOST_LOCAL |
-                            IREE_HAL_MEMORY_TYPE_HOST_COHERENT)) {
-    IREE_RETURN_IF_ERROR(
-        iree_hal_streaming_synchronize_host_access(owner_context));
-    iree_hal_transfer_copy_host(
-        (const uint8_t*)src_ref.buffer->host_ptr + src_ref.offset, dst, region);
-    return iree_ok_status();
-  }
-  if (!stream) {
-    return iree_hal_streaming_direct_transfer_context_and_wait(owner_context, 1,
-                                                               &operation);
   }
   if (!dst_ref.buffer) {
     const iree_hal_buffer_memory_view_t memory =
@@ -3246,6 +3143,9 @@ iree_status_t iree_hal_streaming_memcpy_device_to_host_resolved(
           stream, (const uint8_t*)src_ref.buffer->host_ptr + src_ref.offset,
           dst, region);
     }
+    // The HAL may touch a borrowed destination as soon as it is submitted.
+    // Retire any earlier user of those bytes before lending them out.
+    IREE_RETURN_IF_ERROR(iree_hal_streaming_stream_synchronize_flushed(stream));
     return iree_hal_streaming_direct_transfer_and_wait(stream, 1, &operation);
   }
   if (dst_ref.buffer->memory_kind == IREE_HAL_STREAMING_MEMORY_KIND_DEVICE) {
@@ -3254,8 +3154,8 @@ iree_status_t iree_hal_streaming_memcpy_device_to_host_resolved(
   }
   // Registered host pools provide coherent access. The queue's publication
   // boundary makes every copied row visible before stream completion.
-  return iree_hal_streaming_enqueue_buffer_copy(execution_context, stream,
-                                                src_ref, dst_ref, region);
+  return iree_hal_streaming_memcpy_device_to_device_resolved(
+      execution_context, dst_ref, src_ref, region, stream, wait);
 }
 
 iree_status_t iree_hal_streaming_memcpy_device_to_host(
@@ -3300,7 +3200,8 @@ iree_status_t iree_hal_streaming_memcpy_device_to_host(
           .row_length = size, .row_count = 1, .slice_count = 1};
       status = iree_hal_streaming_memcpy_device_to_host_resolved(
           owner_context ? owner_context : context, context, dst, dst_ref,
-          src_ref, &region, stream);
+          src_ref, &region, stream ? stream : context->default_stream,
+          /*wait=*/!stream);
     }
   }
   iree_hal_streaming_context_release(owner_context);
@@ -3313,8 +3214,8 @@ iree_status_t iree_hal_streaming_memcpy_device_to_device_resolved(
     iree_hal_streaming_buffer_ref_t dst_ref,
     iree_hal_streaming_buffer_ref_t src_ref,
     const iree_hal_transfer_region_t* region,
-    iree_hal_streaming_stream_t* stream) {
-  if (stream) {
+    iree_hal_streaming_stream_t* stream, bool wait) {
+  if (!wait) {
     return iree_hal_streaming_enqueue_buffer_copy(context, stream, src_ref,
                                                   dst_ref, region);
   }
@@ -3329,43 +3230,5 @@ iree_status_t iree_hal_streaming_memcpy_device_to_device_resolved(
               .region = region,
           },
   };
-  return iree_hal_streaming_direct_transfer_context_and_wait(context, 1,
-                                                             &operation);
-}
-
-iree_status_t iree_hal_streaming_memcpy_device_to_device(
-    iree_hal_streaming_context_t* context, iree_hal_streaming_deviceptr_t dst,
-    iree_hal_streaming_deviceptr_t src, iree_device_size_t size,
-    iree_hal_streaming_stream_t* stream) {
-  IREE_ASSERT_ARGUMENT(context);
-  IREE_ASSERT_ARGUMENT(dst);
-  IREE_ASSERT_ARGUMENT(src);
-  IREE_TRACE_ZONE_BEGIN(z0);
-
-  if (!stream) {
-    // Look up buffers from device pointers.
-    iree_hal_streaming_buffer_ref_t dst_ref;
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0,
-        iree_hal_streaming_memory_lookup_range(context, dst, size, &dst_ref),
-        "resolving `dst` buffer ref %p", (void*)dst);
-    iree_hal_streaming_buffer_ref_t src_ref;
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0,
-        iree_hal_streaming_memory_lookup_range(context, src, size, &src_ref),
-        "resolving `src` buffer ref %p", (void*)src);
-
-    const iree_hal_transfer_region_t region = {
-        .row_length = size, .row_count = 1, .slice_count = 1};
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0, iree_hal_streaming_memcpy_device_to_device_resolved(
-                context, dst_ref, src_ref, &region, NULL));
-  } else {
-    // Device-to-device copy is the same as memcpy with offset 0.
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0, iree_hal_streaming_memory_memcpy(context, dst, src, size, stream));
-  }
-
-  IREE_TRACE_ZONE_END(z0);
-  return iree_ok_status();
+  return iree_hal_streaming_direct_transfer_and_wait(stream, 1, &operation);
 }

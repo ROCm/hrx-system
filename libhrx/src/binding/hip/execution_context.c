@@ -727,7 +727,8 @@ static iree_status_t iree_hip_execution_context_snapshot_locked(
   iree_status_t status = iree_ok_status();
   if (context->kind == IREE_HIP_EXECUTION_CONTEXT_KIND_PRIMARY) {
     status = iree_hal_streaming_context_snapshot_streams(
-        common_context, &streams, &stream_count);
+        common_context, IREE_HAL_STREAMING_STREAM_SET_ALL, &streams,
+        &stream_count);
   } else {
     iree_host_size_t stream_capacity = 0;
     for (iree_hal_streaming_stream_t* stream = context->stream_head; stream;

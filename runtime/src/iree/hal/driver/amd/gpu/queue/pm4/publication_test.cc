@@ -26,7 +26,7 @@ class PublicationTest
  protected:
   static constexpr uint32_t kAcquire = 0x58, kBind = 0x76, kDispatch = 0x15,
                             kIndirect = 0x16, kJoin = 0x46, kRelease = 0x49,
-                            kWrite = 0x37;
+                            kDma = 0x50, kWrite = 0x37;
   using Operations = std::vector<std::pair<uint32_t, uint64_t>>;
 
   void SetUp() override {
@@ -113,6 +113,9 @@ class PublicationTest
       } else if (opcode == kAcquire) {
         ASSERT_EQ(length, 8u);
         emitted.emplace_back(opcode, packet[7]);
+      } else if (opcode == kDma) {
+        ASSERT_EQ(length, 7u);
+        emitted.emplace_back(opcode, packet[6]);
       } else if (opcode == kRelease) {
         ASSERT_EQ(length, 8u);
         // The second RELEASE_MEM interrupts the host after the real marker.
@@ -363,6 +366,8 @@ TEST_P(PublicationTest, ShaderStagingOwnsWholeLinesBetweenDmaPayloads) {
       .upload = {.source = input, .target_buffer = buffer_, .region = &linear},
   };
   iree_hal_amd_gpu_pm4_submission_t* submission = nullptr;
+  // Until the argument ring can isolate a shader input, both uploads use DMA.
+  arguments_.capacity = granule() / 2;
   for (uint32_t i = 0; i < 2; ++i) {
     upload.upload.target_offset = i * 8;
     IREE_ASSERT_OK(capture(upload, &submission));
@@ -371,6 +376,7 @@ TEST_P(PublicationTest, ShaderStagingOwnsWholeLinesBetweenDmaPayloads) {
   }
   EXPECT_EQ(staging.end, 16u);
   EXPECT_EQ(arguments_.end, 0u);
+  arguments_.capacity = bytes_.size();
 
   // The shader writes the second line, which remains live through the host
   // copy. The first line still holds two independent DMA inputs.
@@ -685,6 +691,39 @@ TEST_P(PublicationTest, InlineTimestampReleasesItsPrivateDrainWord) {
     }
     Retire(i);
     iree_hal_command_buffer_release(recording);
+  }
+}
+
+TEST_P(PublicationTest, RecordedCopyRequiresBothProgramGrants) {
+  constexpr uint32_t kLength = 1024 * 1024 + 4;
+  ASSERT_NO_FATAL_FAILURE(
+      PrepareBuffer(2 * kLength, IREE_HAL_BUFFER_USAGE_TRANSFER));
+  uint32_t position = 0;
+  for (auto usage : {IREE_HAL_BUFFER_USAGE_TRANSFER_SOURCE,
+                     IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET}) {
+    SCOPED_TRACE(usage);
+    contract_->scopes[1].usage = usage;
+    iree_hal_command_buffer_t* recording = nullptr;
+    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_command_buffer_create(
+        &family_, &programs_, IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT,
+        IREE_HAL_COMMAND_CATEGORY_TRANSFER, 0, 65536, 0,
+        &queue_.options.barriers, iree_allocator_system(), &recording));
+    IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
+    IREE_ASSERT_OK(iree_hal_command_buffer_copy_buffer_linear(
+        recording, iree_hal_make_buffer_ref(buffer_, 0, kLength),
+        iree_hal_make_buffer_ref(buffer_, kLength, kLength), 0));
+    IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
+    iree_hal_amd_gpu_pm4_submission_t* submission = nullptr;
+    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_submission_create_execute(
+        &queue_.captures, false, {}, {}, recording, {},
+        &queue_.options.barriers, 0, &submission));
+    iree_hal_command_buffer_release(recording);
+    ASSERT_EQ(
+        iree_hal_amd_gpu_pm4_publish_execute(&queue_, submission, position),
+        IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED);
+    ExpectOperations(
+        {{kAcquire, acquire()}, {kDma, kLength}, {kDma, 0}, {kRelease, 0}});
+    Retire(position++);
   }
 }
 

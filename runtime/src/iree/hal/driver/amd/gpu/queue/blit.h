@@ -48,10 +48,30 @@ typedef struct iree_hal_amd_gpu_blit_arguments_t {
 static_assert(sizeof(iree_hal_amd_gpu_blit_arguments_t) == 80,
               "blit arguments match the compiled ABI");
 
-// Each 64-lane group covers 1024 bytes per iteration. Small ranges need only
-// their active groups; larger ranges use the kernel's fixed 256-group stride.
+enum {
+  // Each of the 64 lanes transfers 16 bytes per iteration.
+  IREE_HAL_AMD_GPU_BLIT_GROUP_BYTES = 1024,
+};
+
+// Small ranges need only their active groups. Larger ranges use the kernel's
+// fixed 256-group stride.
 static inline uint32_t iree_hal_amd_gpu_blit_workgroup_count(uint64_t length) {
-  return length > 256 * 1024 ? 256 : (uint32_t)((length + 1023) / 1024);
+  const uint32_t width = IREE_HAL_AMD_GPU_BLIT_GROUP_BYTES;
+  return length > 256 * width ? 256 : (uint32_t)((length + width - 1) / width);
+}
+
+// A short first launch keeps a displaced destination from splitting stores
+// across memory transactions on every pass of the grid. Amortize the extra
+// launch only on bulk transfers (at least 64 passes). Use only the low bits
+// of |target| guaranteed by the power-of-two alignment of its origin.
+static inline uint64_t iree_hal_amd_gpu_blit_linear_first_length(
+    uint64_t length, uint64_t target, uint64_t alignment) {
+  if (length < 16 * 1024 * 1024 || alignment <= 1) {
+    return length;
+  }
+  alignment = iree_min(alignment, IREE_HAL_AMD_GPU_BLIT_GROUP_BYTES);
+  const uint64_t prefix = (0 - target) & (alignment - 1);
+  return prefix ? prefix : length;
 }
 
 // Prepares a rectangular prefix of the remaining useful bytes, starting at

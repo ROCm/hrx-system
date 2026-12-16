@@ -519,7 +519,7 @@ class KernelQueueTest : public MemoryBackendTest {
           .allocations = &allocations_,
           .barriers = barrier_profile_,
           .retirement_capacity = 4,
-          .argument_capacity = 4096,
+          .argument_capacity = argument_capacity_,
           .capture_block_size = 4096,
           .capture_block_count = 4,
       };
@@ -775,6 +775,8 @@ class KernelQueueTest : public MemoryBackendTest {
   iree_hal_amd_fabric_memory_options_t transfer_memory_ = {};
   // Borrowed input policy; these control-only queues execute no builtin shader.
   iree_hal_amd_gpu_pm4_program_pool_t programs_ = {};
+  // Initial capacity in bytes of each queue's launch argument ring.
+  uint32_t argument_capacity_ = 4096;
   // Production typed publisher, started for synchronous metadata installation.
   iree_hal_amd_gpu_publication_t publication_ = {};
   // Existing native retirement ownership and scope synchronization.
@@ -789,7 +791,14 @@ class KernelQueueTest : public MemoryBackendTest {
   Ref<iree_hal_pool_t> transfer_pool_;
 };
 
-class KernelAllocationTest : public KernelQueueTest {
+// A ring smaller than one shader input granule requires DMA. These tests
+// check DMA packet execution, byte-granular staging and native retirement.
+class KernelDmaQueueTest : public KernelQueueTest {
+ protected:
+  KernelDmaQueueTest() { argument_capacity_ = 64; }
+};
+
+class KernelAllocationTest : public KernelDmaQueueTest {
  protected:
   void SetUp() override {
     ASSERT_NO_FATAL_FAILURE(KernelQueueTest::SetUp());
@@ -975,7 +984,7 @@ TEST_F(KernelAllocationTest, FailedReleasePreservesItsProducersOutcome) {
                         iree_hal_semaphore_query(consumer, &value));
 }
 
-TEST_F(KernelQueueTest, PayloadGrowthPreservesLaunchArgumentCapacity) {
+TEST_F(KernelDmaQueueTest, PayloadGrowthPreservesLaunchArgumentCapacity) {
   auto buffer = Buffer(40000);
   auto* queue =
       reinterpret_cast<iree_hal_amd_gpu_pm4_queue_t*>(queues_[0].get());
@@ -1002,7 +1011,7 @@ TEST_F(KernelQueueTest, PayloadGrowthPreservesLaunchArgumentCapacity) {
   iree_hal_amd_gpu_context_join_memory(&context_);
   Publish(0);
   EXPECT_EQ(queue->producer.arguments, arguments);
-  EXPECT_EQ(arguments->capacity, 4096u);
+  EXPECT_EQ(arguments->capacity, argument_capacity_);
   EXPECT_EQ(arguments->end, 0u);
   EXPECT_EQ(queue->producer.transfers.retired, first_payload);
   EXPECT_EQ(queue->producer.transfers.current->capacity, 32768u);
@@ -1017,7 +1026,7 @@ TEST_F(KernelQueueTest, PayloadGrowthPreservesLaunchArgumentCapacity) {
   EXPECT_EQ(queue->producer.transfers.retired, nullptr);
 }
 
-TEST_F(KernelQueueTest, RetiredTransferStorageReusesItsFullCapacity) {
+TEST_F(KernelDmaQueueTest, RetiredTransferStorageReusesItsFullCapacity) {
   auto buffer = Buffer(384);
   std::vector<uint8_t> expected;
   const size_t lengths[] = {192, 128, 64};
@@ -1127,7 +1136,7 @@ TEST_F(KernelQueueTest, DispatchArgumentsDoNotShareALiveCopyGranule) {
   Poll(0);
 }
 
-TEST_F(KernelQueueTest, RejectionRollsBackTheBorrowedPayloadGeneration) {
+TEST_F(KernelDmaQueueTest, RejectionRollsBackTheBorrowedPayloadGeneration) {
   auto buffer = Buffer(2048);
   auto rejected = Semaphore(), completed = Semaphore();
   iree_hal_semaphore_t* rejected_handle = rejected;
@@ -1223,6 +1232,9 @@ TEST_F(KernelQueueTest,
                                             &pattern, sizeof(pattern), nullptr,
                                             IREE_HAL_FILL_FLAG_NONE));
   ASSERT_EQ(native_queues_[0].commands.size(), 2u);
+  const uint64_t argument_before = queue->producer.arguments->end;
+  const uint64_t granule = barrier_profile_.shader_input_granule;
+  ASSERT_EQ(argument_before - queue->producer.arguments->begin, granule);
   const iree_hal_transfer_region_t region = {
       .row_length = 17,
       .row_count = 3,
@@ -1244,14 +1256,14 @@ TEST_F(KernelQueueTest,
   ASSERT_NE(queue->kernel->pending.byte_length, 0u);
   EXPECT_EQ(queue->kernel->rollback.storage, queue->producer.arguments);
   EXPECT_EQ(queue->issued[2].rollback_transfers, storage);
-  EXPECT_EQ(queue->kernel->rollback.bytes, 0u);
+  EXPECT_EQ(queue->kernel->rollback.bytes, argument_before);
   EXPECT_EQ(queue->issued[2].rollback_transfer_bytes, before);
-  EXPECT_EQ(storage->end, before + barrier_profile_.shader_input_granule);
-  EXPECT_EQ(queue->producer.arguments->end,
-            barrier_profile_.shader_input_granule);
+  EXPECT_EQ(storage->end, before + granule);
+  EXPECT_EQ(queue->producer.arguments->end, argument_before + granule);
+  const auto* argument_bytes =
+      queue->producer.arguments->memory.contents.data + granule;
   iree_hal_amd_gpu_blit_arguments_t arguments;
-  std::memcpy(&arguments, queue->producer.arguments->memory.contents.data,
-              sizeof(arguments));
+  std::memcpy(&arguments, argument_bytes, sizeof(arguments));
   EXPECT_EQ(arguments.source, storage->address);
   EXPECT_EQ(arguments.length, 17u);
   EXPECT_EQ(arguments.row_count, 3u);
@@ -1262,17 +1274,14 @@ TEST_F(KernelQueueTest,
                         captured.size()),
             0);
   native_queues_[0].busy = false;
-  EXPECT_EQ(
-      std::memcmp(&arguments, queue->producer.arguments->memory.contents.data,
-                  sizeof(arguments)),
-      0);
+  EXPECT_EQ(std::memcmp(&arguments, argument_bytes, sizeof(arguments)), 0);
   native_queues_[0].rejection =
       amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
   ASSERT_NO_FATAL_FAILURE(Execute(0));
   Poll(0);
   Publish(0);
   EXPECT_EQ(storage->end, before);
-  EXPECT_EQ(queue->producer.arguments->end, 0u);
+  EXPECT_EQ(queue->producer.arguments->end, argument_before);
   EXPECT_EQ(native_queues_[0].commands.size(), 2u);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
                         iree_hal_semaphore_query(failed, &value));
@@ -1453,7 +1462,7 @@ TEST_F(KernelQueueTest, SampleRejectionRetainsTheGenerationAcrossNativeGrowth) {
   EXPECT_EQ(queue->samples->retired, nullptr);
 }
 
-TEST_F(KernelQueueTest, NarrowFillAcquiresPayloadWithoutUsingArguments) {
+TEST_F(KernelDmaQueueTest, NarrowFillAcquiresPayloadWithoutUsingArguments) {
   auto buffer = Buffer(16);
   auto* queue =
       reinterpret_cast<iree_hal_amd_gpu_pm4_queue_t*>(queues_[0].get());
@@ -1721,7 +1730,7 @@ TEST_F(KernelQueueTest, LocalExecutionAndVisibilityJoinOnlyTheirOwnProducers) {
   }
 }
 
-TEST_F(KernelQueueTest, TransfersAndControlShareTheLocalVisibilityBoundary) {
+TEST_F(KernelDmaQueueTest, TransfersAndControlShareTheLocalVisibilityBoundary) {
   native_.atomics[0][0] = AMDF_ATOMIC_OPERATION_STORE;
   Ref<iree_hal_pool_t> pool;
   Ref<iree_hal_buffer_t> buffer;
@@ -1866,7 +1875,7 @@ TEST_F(KernelQueueTest, NativeCompletionWaitsForProducerHostRetirement) {
   EXPECT_EQ(value, one);
 }
 
-TEST_F(KernelQueueTest, TransferPrefixRetiresBeforeItsTerminalSignal) {
+TEST_F(KernelDmaQueueTest, TransferPrefixRetiresBeforeItsTerminalSignal) {
   const auto operations_region = iree_hal_fill_region_t{
       .row_length = sizeof(uint32_t),
       .row_count = 1,

@@ -20,6 +20,7 @@
 #include "libhrx/src/binding/hip/binding_internal.h"
 #include "libhrx/src/binding/hip/device_properties.h"
 #include "libhrx/src/binding/hip/error_state.h"
+#include "libhrx/src/binding/hip/stream.h"
 
 // These names are the legacy R0000 DSO entry points. Source callers including
 // api.h use the R0600 aliases above instead.
@@ -119,8 +120,6 @@ typedef struct hipResourceViewDesc hipResourceViewDesc;
 typedef struct hipTextureDesc hipTextureDesc;
 typedef int hipDriverEntryPointQueryResult;
 typedef int hipMemRangeHandleType;
-typedef void (*hipStreamCallback_t)(hipStream_t stream, hipError_t status,
-                                    void* user_data);
 enum hipTextureAddressMode {
   hipAddressModeWrap = 0,
   hipAddressModeClamp = 1,
@@ -411,45 +410,6 @@ static hipError_t hrx_hip_validate_mipmapped_array_descriptor(
   }
   size_t ignored_size = 0;
   return hrx_hip_mipmapped_array_level_size(descriptor, 0, &ignored_size);
-}
-
-static hipError_t hrx_hip_spt_default_stream(hipStream_t* stream) {
-  if (!stream) {
-    return hipErrorInvalidValue;
-  }
-  // The public sentinel is resolved by the regular entry points through the
-  // shared per-thread stream state. Keeping that state in one place gives
-  // reset and context changes the same lifetime behavior for every API form.
-  *stream = hipStreamPerThread;
-  return hipSuccess;
-}
-
-static hipError_t hrx_hip_spt_stream_or_explicit(hipStream_t stream,
-                                                 hipStream_t* resolved_stream) {
-  if (!resolved_stream) {
-    return hipErrorInvalidValue;
-  }
-  if (stream && stream != hipStreamLegacy && stream != hipStreamPerThread) {
-    *resolved_stream = stream;
-    return hipSuccess;
-  }
-  return hrx_hip_spt_default_stream(resolved_stream);
-}
-
-typedef struct hrx_hip_stream_callback_thunk_t {
-  hipStreamCallback_t callback;
-  hipStream_t stream;
-  void* user_data;
-} hrx_hip_stream_callback_thunk_t;
-
-static void hrx_hip_stream_callback_host_fn(void* user_data) {
-  hrx_hip_stream_callback_thunk_t* thunk =
-      (hrx_hip_stream_callback_thunk_t*)user_data;
-  hipStreamCallback_t callback = thunk->callback;
-  hipStream_t stream = thunk->stream;
-  void* callback_user_data = thunk->user_data;
-  free(thunk);
-  callback(stream, hipSuccess, callback_user_data);
 }
 
 HIPAPI hipError_t hipBindTexture(size_t* offset, const textureReference* tex,
@@ -1379,110 +1339,6 @@ HIPAPI hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes,
   HIP_RETURN_ERROR(hipSuccess);
 }
 
-static hipError_t iree_hip_memset_d2d_async_rows(
-    hipDeviceptr_t dst, size_t dstPitch, const void* value, size_t element_size,
-    size_t width, size_t height, hipStream_t stream) {
-  if (width == 0 || height == 0) {
-    return hipSuccess;
-  }
-  if (!dst || !value || element_size == 0 || width > dstPitch ||
-      width % element_size != 0) {
-    return hipErrorInvalidValue;
-  }
-  const size_t max_size = (size_t)-1;
-  if (height > 1 && dstPitch > (max_size - width) / (height - 1)) {
-    return hipErrorInvalidValue;
-  }
-  const size_t row_elements = width / element_size;
-  for (size_t row = 0; row < height; ++row) {
-    hipError_t result = hipSuccess;
-    hipDeviceptr_t row_dst = (hipDeviceptr_t)((uintptr_t)dst + row * dstPitch);
-    switch (element_size) {
-      case 1:
-        result = hipMemsetD8Async(row_dst, *(const unsigned char*)value,
-                                  row_elements, stream);
-        break;
-      case 2:
-        result = hipMemsetD16Async(row_dst, *(const unsigned short*)value,
-                                   row_elements, stream);
-        break;
-      case 4:
-        result = hipMemsetD32Async(row_dst, *(const int*)value, row_elements,
-                                   stream);
-        break;
-      default:
-        return hipErrorInvalidValue;
-    }
-    if (result == hipErrorNotFound) {
-      return hipErrorInvalidValue;
-    }
-    if (result != hipSuccess) {
-      return result;
-    }
-  }
-  return hipSuccess;
-}
-
-static hipError_t iree_hip_memset_d2d_rows(hipDeviceptr_t dst, size_t dstPitch,
-                                           const void* value,
-                                           size_t element_size, size_t width,
-                                           size_t height) {
-  hipError_t result = iree_hip_memset_d2d_async_rows(
-      dst, dstPitch, value, element_size, width, height, NULL);
-  if (result == hipSuccess) {
-    result = hipDeviceSynchronize();
-  }
-  return result;
-}
-
-HIPAPI hipError_t hipMemsetD2D16(hipDeviceptr_t dst, size_t dstPitch,
-                                 unsigned short value, size_t width,
-                                 size_t height) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(iree_hip_memset_d2d_rows(dst, dstPitch, &value,
-                                            sizeof(value), width, height));
-}
-
-HIPAPI hipError_t hipMemsetD2D16Async(hipDeviceptr_t dst, size_t dstPitch,
-                                      unsigned short value, size_t width,
-                                      size_t height, hipStream_t stream) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(iree_hip_memset_d2d_async_rows(
-      dst, dstPitch, &value, sizeof(value), width, height, stream));
-}
-
-HIPAPI hipError_t hipMemsetD2D32(hipDeviceptr_t dst, size_t dstPitch,
-                                 unsigned int value, size_t width,
-                                 size_t height) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(iree_hip_memset_d2d_rows(dst, dstPitch, &value,
-                                            sizeof(value), width, height));
-}
-
-HIPAPI hipError_t hipMemsetD2D32Async(hipDeviceptr_t dst, size_t dstPitch,
-                                      unsigned int value, size_t width,
-                                      size_t height, hipStream_t stream) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(iree_hip_memset_d2d_async_rows(
-      dst, dstPitch, &value, sizeof(value), width, height, stream));
-}
-
-HIPAPI hipError_t hipMemsetD2D8(hipDeviceptr_t dst, size_t dstPitch,
-                                unsigned char value, size_t width,
-                                size_t height) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(iree_hip_memset_d2d_rows(dst, dstPitch, &value,
-                                            sizeof(value), width, height));
-}
-
-HIPAPI hipError_t hipMemsetD2D8Async(hipDeviceptr_t dst, size_t dstPitch,
-                                     unsigned char value, size_t width,
-                                     size_t height, hipStream_t stream) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(iree_hip_memset_d2d_async_rows(
-      dst, dstPitch, &value, sizeof(value), width, height, stream));
-}
-
 HIPAPI hipError_t hipMipmappedArrayCreate(
     hipMipmappedArray_t* pHandle, HIP_ARRAY3D_DESCRIPTOR* pMipmappedArrayDesc,
     unsigned int numMipmapLevels) {
@@ -1648,31 +1504,6 @@ HIPAPI hipError_t hipSignalExternalSemaphoresAsync(
   (void)numExtSems;
   (void)stream;
   HIP_RETURN_ERROR(hipErrorNotSupported);
-}
-
-HIPAPI hipError_t hipStreamAddCallback(hipStream_t stream,
-                                       hipStreamCallback_t callback,
-                                       void* userData, unsigned int flags) {
-  HIP_API_BEGIN();
-  if (!callback || flags != 0) {
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-
-  hrx_hip_stream_callback_thunk_t* thunk =
-      (hrx_hip_stream_callback_thunk_t*)malloc(sizeof(*thunk));
-  if (!thunk) {
-    HIP_RETURN_ERROR(hipErrorOutOfMemory);
-  }
-  thunk->callback = callback;
-  thunk->stream = stream;
-  thunk->user_data = userData;
-
-  hipError_t result =
-      hipLaunchHostFunc(stream, hrx_hip_stream_callback_host_fn, thunk);
-  if (result != hipSuccess) {
-    free(thunk);
-  }
-  HIP_RETURN_ERROR(result);
 }
 
 HIPAPI hipError_t hipStreamAttachMemAsync(hipStream_t stream, void* dev_ptr,
@@ -1989,13 +1820,7 @@ HIPAPI hipError_t hipWaitExternalSemaphoresAsync(
 }
 
 HIPAPI hipError_t hipEventRecord_spt(hipEvent_t event, hipStream_t stream) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipEventRecord(event, resolved_stream));
+  return hipEventRecord(event, iree_hip_spt_stream_or_explicit(stream));
 }
 
 HIPAPI hipError_t hipLaunchCooperativeKernel_spt(const void* f, dim3 gridDim,
@@ -2003,368 +1828,145 @@ HIPAPI hipError_t hipLaunchCooperativeKernel_spt(const void* f, dim3 gridDim,
                                                  void** kernelParams,
                                                  uint32_t sharedMemBytes,
                                                  hipStream_t hStream) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(hStream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipLaunchCooperativeKernel(
-      f, gridDim, blockDim, kernelParams, sharedMemBytes, resolved_stream));
+  return hipLaunchCooperativeKernel(f, gridDim, blockDim, kernelParams,
+                                    sharedMemBytes,
+                                    iree_hip_spt_stream_or_explicit(hStream));
 }
 
 HIPAPI hipError_t hipLaunchKernel_spt(const void* function_address,
                                       dim3 num_blocks, dim3 dim_blocks,
                                       void** args, size_t shared_mem_bytes,
                                       hipStream_t stream) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipLaunchKernel(function_address, num_blocks, dim_blocks,
-                                   args, shared_mem_bytes, resolved_stream));
+  return hipLaunchKernel(function_address, num_blocks, dim_blocks, args,
+                         shared_mem_bytes,
+                         iree_hip_spt_stream_or_explicit(stream));
 }
 
 HIPAPI hipError_t hipGraphLaunch_spt(hipGraphExec_t graphExec,
                                      hipStream_t stream) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipGraphLaunch(graphExec, resolved_stream));
+  return hipGraphLaunch(graphExec, iree_hip_spt_stream_or_explicit(stream));
 }
 
 HIPAPI hipError_t hipLaunchHostFunc_spt(hipStream_t stream, hipHostFn_t fn,
                                         void* userData) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipLaunchHostFunc(resolved_stream, fn, userData));
+  return hipLaunchHostFunc(iree_hip_spt_stream_or_explicit(stream), fn,
+                           userData);
 }
 
 HIPAPI hipError_t hipMemcpy2DAsync_spt(void* dst, size_t dpitch,
                                        const void* src, size_t spitch,
                                        size_t width, size_t height,
                                        hipMemcpyKind kind, hipStream_t stream) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipMemcpy2DAsync(dst, dpitch, src, spitch, width, height,
-                                    kind, resolved_stream));
-}
-
-HIPAPI hipError_t hipMemcpy2D_spt(void* dst, size_t dpitch, const void* src,
-                                  size_t spitch, size_t width, size_t height,
-                                  hipMemcpyKind kind) {
-  HIP_API_BEGIN();
-  hipStream_t stream = NULL;
-  hipError_t result = hrx_hip_spt_default_stream(&stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  result =
-      hipMemcpy2DAsync(dst, dpitch, src, spitch, width, height, kind, stream);
-  HIP_RETURN_ERROR(result == hipSuccess ? hipStreamSynchronize(stream)
-                                        : result);
-}
-
-HIPAPI hipError_t hipMemcpy3D_spt(const struct hipMemcpy3DParms* p) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(hipMemcpy3D(p));
+  return hipMemcpy2DAsync(dst, dpitch, src, spitch, width, height, kind,
+                          iree_hip_spt_stream_or_explicit(stream));
 }
 
 HIPAPI hipError_t hipMemcpy3DAsync_spt(const struct hipMemcpy3DParms* p,
                                        hipStream_t stream) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipMemcpy3DAsync(p, resolved_stream));
+  return hipMemcpy3DAsync(p, iree_hip_spt_stream_or_explicit(stream));
 }
 
 HIPAPI hipError_t hipMemcpyAsync_spt(void* dst, const void* src,
                                      size_t size_bytes, hipMemcpyKind kind,
                                      hipStream_t stream) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipMemcpyAsync(dst, src, size_bytes, kind, resolved_stream));
-}
-
-HIPAPI hipError_t hipMemcpyFromSymbol_spt(void* dst, const void* symbol,
-                                          size_t size_bytes, size_t offset,
-                                          hipMemcpyKind kind) {
-  HIP_API_BEGIN();
-  hipStream_t stream = NULL;
-  hipError_t result = hrx_hip_spt_default_stream(&stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  result =
-      hipMemcpyFromSymbolAsync(dst, symbol, size_bytes, offset, kind, stream);
-  HIP_RETURN_ERROR(result == hipSuccess ? hipStreamSynchronize(stream)
-                                        : result);
+  return hipMemcpyAsync(dst, src, size_bytes, kind,
+                        iree_hip_spt_stream_or_explicit(stream));
 }
 
 HIPAPI hipError_t hipMemcpyFromSymbolAsync_spt(void* dst, const void* symbol,
                                                size_t size_bytes, size_t offset,
                                                hipMemcpyKind kind,
                                                hipStream_t stream) {
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    return result;
-  }
   return hipMemcpyFromSymbolAsync(dst, symbol, size_bytes, offset, kind,
-                                  resolved_stream);
-}
-
-HIPAPI hipError_t hipMemcpyToSymbol_spt(const void* symbol, const void* src,
-                                        size_t size_bytes, size_t offset,
-                                        hipMemcpyKind kind) {
-  HIP_API_BEGIN();
-  hipStream_t stream = NULL;
-  hipError_t result = hrx_hip_spt_default_stream(&stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  result =
-      hipMemcpyToSymbolAsync(symbol, src, size_bytes, offset, kind, stream);
-  HIP_RETURN_ERROR(result == hipSuccess ? hipStreamSynchronize(stream)
-                                        : result);
+                                  iree_hip_spt_stream_or_explicit(stream));
 }
 
 HIPAPI hipError_t hipMemcpyToSymbolAsync_spt(const void* symbol,
                                              const void* src, size_t size_bytes,
                                              size_t offset, hipMemcpyKind kind,
                                              hipStream_t stream) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipMemcpyToSymbolAsync(symbol, src, size_bytes, offset, kind,
-                                          resolved_stream));
-}
-
-HIPAPI hipError_t hipMemcpy_spt(void* dst, const void* src, size_t size_bytes,
-                                hipMemcpyKind kind) {
-  HIP_API_BEGIN();
-  hipStream_t stream = NULL;
-  hipError_t result = hrx_hip_spt_default_stream(&stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  result = hipMemcpyAsync(dst, src, size_bytes, kind, stream);
-  HIP_RETURN_ERROR(result == hipSuccess ? hipStreamSynchronize(stream)
-                                        : result);
+  return hipMemcpyToSymbolAsync(symbol, src, size_bytes, offset, kind,
+                                iree_hip_spt_stream_or_explicit(stream));
 }
 
 HIPAPI hipError_t hipMemset2DAsync_spt(void* dst, size_t pitch, int value,
                                        size_t width, size_t height,
                                        hipStream_t stream) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(
-      hipMemset2DAsync(dst, pitch, value, width, height, resolved_stream));
-}
-
-HIPAPI hipError_t hipMemset2D_spt(void* dst, size_t pitch, int value,
-                                  size_t width, size_t height) {
-  HIP_API_BEGIN();
-  hipStream_t stream = NULL;
-  hipError_t result = hrx_hip_spt_default_stream(&stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  result = hipMemset2DAsync(dst, pitch, value, width, height, stream);
-  HIP_RETURN_ERROR(result == hipSuccess ? hipStreamSynchronize(stream)
-                                        : result);
+  return hipMemset2DAsync(dst, pitch, value, width, height,
+                          iree_hip_spt_stream_or_explicit(stream));
 }
 
 HIPAPI hipError_t hipMemset3DAsync_spt(hipPitchedPtr pitchedDevPtr, int value,
                                        hipExtent extent, hipStream_t stream) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(
-      hipMemset3DAsync(pitchedDevPtr, value, extent, resolved_stream));
-}
-
-HIPAPI hipError_t hipMemset3D_spt(hipPitchedPtr pitchedDevPtr, int value,
-                                  hipExtent extent) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(hipMemset3D(pitchedDevPtr, value, extent));
+  return hipMemset3DAsync(pitchedDevPtr, value, extent,
+                          iree_hip_spt_stream_or_explicit(stream));
 }
 
 HIPAPI hipError_t hipMemsetAsync_spt(void* dst, int value, size_t size_bytes,
                                      hipStream_t stream) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipMemsetAsync(dst, value, size_bytes, resolved_stream));
-}
-
-HIPAPI hipError_t hipMemset_spt(void* dst, int value, size_t size_bytes) {
-  HIP_API_BEGIN();
-  hipStream_t stream = NULL;
-  hipError_t result = hrx_hip_spt_default_stream(&stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  result = hipMemsetAsync(dst, value, size_bytes, stream);
-  HIP_RETURN_ERROR(result == hipSuccess ? hipStreamSynchronize(stream)
-                                        : result);
+  return hipMemsetAsync(dst, value, size_bytes,
+                        iree_hip_spt_stream_or_explicit(stream));
 }
 
 HIPAPI hipError_t hipStreamAddCallback_spt(hipStream_t stream,
                                            hipStreamCallback_t callback,
                                            void* userData, unsigned int flags) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(
-      hipStreamAddCallback(resolved_stream, callback, userData, flags));
+  return hipStreamAddCallback(iree_hip_spt_stream_or_explicit(stream), callback,
+                              userData, flags);
 }
 
 HIPAPI hipError_t hipStreamBeginCapture_spt(hipStream_t stream,
                                             hipStreamCaptureMode mode) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipStreamBeginCapture(resolved_stream, mode));
+  return hipStreamBeginCapture(iree_hip_spt_stream_or_explicit(stream), mode);
 }
 
 HIPAPI hipError_t hipStreamEndCapture_spt(hipStream_t stream,
                                           hipGraph_t* graph) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipStreamEndCapture(resolved_stream, graph));
+  return hipStreamEndCapture(iree_hip_spt_stream_or_explicit(stream), graph);
 }
 
 HIPAPI hipError_t hipStreamGetCaptureInfo_spt(
     hipStream_t stream, hipStreamCaptureStatus* capture_status,
     unsigned long long* id) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(
-      hipStreamGetCaptureInfo(resolved_stream, capture_status, id));
+  return hipStreamGetCaptureInfo(iree_hip_spt_stream_or_explicit(stream),
+                                 capture_status, id);
 }
 
 HIPAPI hipError_t hipStreamGetCaptureInfo_v2_spt(
     hipStream_t stream, hipStreamCaptureStatus* capture_status,
     unsigned long long* id, hipGraph_t* graph,
     const hipGraphNode_t** dependencies, size_t* dependency_count) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipStreamGetCaptureInfo_v2(resolved_stream, capture_status,
-                                              id, graph, dependencies,
-                                              dependency_count));
+  return hipStreamGetCaptureInfo_v2(iree_hip_spt_stream_or_explicit(stream),
+                                    capture_status, id, graph, dependencies,
+                                    dependency_count);
 }
 
 HIPAPI hipError_t hipStreamGetFlags_spt(hipStream_t stream,
                                         unsigned int* flags) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipStreamGetFlags(resolved_stream, flags));
+  return hipStreamGetFlags(iree_hip_spt_stream_or_explicit(stream), flags);
 }
 
 HIPAPI hipError_t hipStreamGetPriority_spt(hipStream_t stream, int* priority) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipStreamGetPriority(resolved_stream, priority));
+  return hipStreamGetPriority(iree_hip_spt_stream_or_explicit(stream),
+                              priority);
 }
 
 HIPAPI hipError_t hipStreamIsCapturing_spt(
     hipStream_t stream, hipStreamCaptureStatus* capture_status) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipStreamIsCapturing(resolved_stream, capture_status));
+  return hipStreamIsCapturing(iree_hip_spt_stream_or_explicit(stream),
+                              capture_status);
 }
 
 HIPAPI hipError_t hipStreamQuery_spt(hipStream_t stream) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipStreamQuery(resolved_stream));
+  return hipStreamQuery(iree_hip_spt_stream_or_explicit(stream));
 }
 
 HIPAPI hipError_t hipStreamSynchronize_spt(hipStream_t stream) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipStreamSynchronize(resolved_stream));
+  return hipStreamSynchronize(iree_hip_spt_stream_or_explicit(stream));
 }
 
 HIPAPI hipError_t hipStreamWaitEvent_spt(hipStream_t stream, hipEvent_t event,
                                          unsigned int flags) {
-  HIP_API_BEGIN();
-  hipStream_t resolved_stream = NULL;
-  hipError_t result = hrx_hip_spt_stream_or_explicit(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  HIP_RETURN_ERROR(hipStreamWaitEvent(resolved_stream, event, flags));
+  return hipStreamWaitEvent(iree_hip_spt_stream_or_explicit(stream), event,
+                            flags);
 }

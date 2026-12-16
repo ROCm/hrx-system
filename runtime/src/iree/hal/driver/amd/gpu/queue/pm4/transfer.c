@@ -47,10 +47,8 @@ iree_status_t iree_hal_amd_gpu_pm4_transfer_prepare_program_chunk(
   *out_argument_length = 0;
   out_chunk->next = transfer->cursor;
   out_chunk->download = (iree_hal_amd_gpu_download_t){0};
-  const iree_hal_transfer_operation_type_t first_type =
-      transfer->operations[transfer->cursor.index].type;
-  const bool staged = first_type != IREE_HAL_TRANSFER_OPERATION_TYPE_COPY &&
-                      first_type != IREE_HAL_TRANSFER_OPERATION_TYPE_FILL;
+  const bool staged = iree_hal_amd_gpu_transfer_operation_has_payload(
+      &transfer->operations[transfer->cursor.index]);
   iree_status_t status = iree_ok_status();
   while (out_chunk->next.index < transfer->count &&
          out_chunk->word_count + 31 <= word_capacity &&
@@ -61,8 +59,8 @@ iree_status_t iree_hal_amd_gpu_pm4_transfer_prepare_program_chunk(
     const bool fill = operation->type == IREE_HAL_TRANSFER_OPERATION_TYPE_FILL;
     const bool download =
         operation->type == IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD;
-    if (!iree_hal_amd_gpu_transfer_operation_can_use_program(operation) ||
-        staged != (!copy && !fill)) {
+    if (!operation->prefer_program ||
+        staged != iree_hal_amd_gpu_transfer_operation_has_payload(operation)) {
       break;
     }
     const uint32_t argument_offset = *out_argument_length;
@@ -128,6 +126,15 @@ iree_status_t iree_hal_amd_gpu_pm4_transfer_prepare_program_chunk(
               blit_arguments.length * blit_arguments.row_count;
           iree_hal_amd_gpu_transfer_copy_host(operation, out_chunk->next.offset,
                                               length, bytes);
+        }
+      } else if (!operation->rectangular) {
+        if (!out_chunk->next.offset) {
+          length = iree_hal_amd_gpu_blit_linear_first_length(
+              length, blit_arguments.target, IREE_HAL_AMD_GPU_BLIT_GROUP_BYTES);
+          blit_arguments.length = length;
+        } else if (fill) {
+          blit_arguments.pattern = iree_hal_amd_gpu_transfer_pattern_at(
+              operation->pattern, out_chunk->next.offset);
         }
       }
       memcpy(arguments.data + argument_offset, &blit_arguments,

@@ -207,18 +207,25 @@ TEST_F(HipGraphMemoryApiTest,
 }
 
 TEST_F(HipGraphMemoryApiTest, CapturedPitchedFillLeavesPaddingUntouched) {
+  const auto fill16 =
+      dso_.Resolve<decltype(&hipMemsetD2D16Async)>("hipMemsetD2D16Async");
+  ASSERT_NE(nullptr, fill16);
   ASSERT_EQ(hipSuccess, api_.allocate(&device_, source_.size()));
   ASSERT_EQ(hipSuccess,
             api_.begin_capture_to_graph(stream_, graph_, nullptr, nullptr, 0,
                                         hipStreamCaptureModeGlobal));
   EXPECT_EQ(hipSuccess, api_.fill_2d_async(static_cast<uint8_t*>(device_) + 3,
                                            13, 0xA5, 7, 3, stream_));
+  // A typed rectangle also records a single node containing every row.
+  const uint16_t pattern = 0x4578;
+  EXPECT_EQ(hipSuccess, fill16(static_cast<uint8_t*>(device_) + 40, 8, pattern,
+                               4, 3, stream_));
   hipGraph_t captured = nullptr;
   ASSERT_EQ(hipSuccess, api_.end_capture(stream_, &captured));
   ASSERT_EQ(captured, graph_);
   size_t count = 0;
   ASSERT_EQ(hipSuccess, api_.get_nodes(graph_, nullptr, &count));
-  ASSERT_EQ(count, 1u);
+  ASSERT_EQ(count, 2u);
   ASSERT_EQ(hipSuccess, api_.instantiate(&executable_, graph_, 0));
   for (int iteration = 0; iteration < 2; ++iteration) {
     source_.fill(0x35);
@@ -233,6 +240,9 @@ TEST_F(HipGraphMemoryApiTest, CapturedPitchedFillLeavesPaddingUntouched) {
     for (size_t y = 0; y < 3; ++y) {
       for (size_t x = 0; x < 7; ++x) {
         expected[3 + y * 13 + x] = 0xA5;
+      }
+      for (size_t x = 0; x < 4; x += sizeof(pattern)) {
+        std::memcpy(&expected[40 + y * 8 + x], &pattern, sizeof(pattern));
       }
     }
     EXPECT_EQ(destination_, expected);

@@ -1176,6 +1176,8 @@ typedef enum hipLibraryOption_e {
 } hipLibraryOption;
 
 typedef void (*hipHostFn_t)(void* userData);
+typedef void (*hipStreamCallback_t)(hipStream_t stream, hipError_t status,
+                                    void* user_data);
 
 typedef size_t (*hipOccupancyB2DSize)(int blockSize);
 
@@ -2021,6 +2023,24 @@ HIPAPI hipError_t hipMemset2D(void* dst, size_t pitch, int value, size_t width,
 HIPAPI hipError_t hipMemset2DAsync(void* dst, size_t pitch, int value,
                                    size_t width, size_t height,
                                    hipStream_t stream);
+HIPAPI hipError_t hipMemsetD2D8(hipDeviceptr_t dst, size_t dstPitch,
+                                unsigned char value, size_t width,
+                                size_t height);
+HIPAPI hipError_t hipMemsetD2D8Async(hipDeviceptr_t dst, size_t dstPitch,
+                                     unsigned char value, size_t width,
+                                     size_t height, hipStream_t stream);
+HIPAPI hipError_t hipMemsetD2D16(hipDeviceptr_t dst, size_t dstPitch,
+                                 unsigned short value, size_t width,
+                                 size_t height);
+HIPAPI hipError_t hipMemsetD2D16Async(hipDeviceptr_t dst, size_t dstPitch,
+                                      unsigned short value, size_t width,
+                                      size_t height, hipStream_t stream);
+HIPAPI hipError_t hipMemsetD2D32(hipDeviceptr_t dst, size_t dstPitch,
+                                 unsigned int value, size_t width,
+                                 size_t height);
+HIPAPI hipError_t hipMemsetD2D32Async(hipDeviceptr_t dst, size_t dstPitch,
+                                      unsigned int value, size_t width,
+                                      size_t height, hipStream_t stream);
 HIPAPI hipError_t hipMemset3D(hipPitchedPtr pitchedDevPtr, int value,
                               hipExtent extent);
 HIPAPI hipError_t hipMemset3DAsync(hipPitchedPtr pitchedDevPtr, int value,
@@ -2144,6 +2164,9 @@ HIPAPI hipError_t hipHccModuleLaunchKernel(
     uint32_t localWorkSizeZ, size_t sharedMemBytes, hipStream_t hStream,
     void** kernelParams, void** extra, hipEvent_t startEvent,
     hipEvent_t stopEvent);
+HIPAPI hipError_t hipStreamAddCallback(hipStream_t stream,
+                                       hipStreamCallback_t callback,
+                                       void* userData, unsigned int flags);
 HIPAPI hipError_t hipLaunchHostFunc(hipStream_t hStream, hipHostFn_t fn,
                                     void* userData);
 

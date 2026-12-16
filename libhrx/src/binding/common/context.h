@@ -290,15 +290,21 @@ iree_status_t iree_hal_streaming_context_disable_peer_access(
 iree_status_t iree_hal_streaming_context_register_stream(
     iree_hal_streaming_context_t* context, iree_hal_streaming_stream_t* stream);
 
-// Takes a retained snapshot of all streams currently registered with
-// |context|. The caller must release the snapshot with
-// iree_hal_streaming_context_release_stream_snapshot. Both outputs are
-// unchanged on failure.
-// Synchronization: thread-safe internal locking.
+// Select membership before retaining or flushing any streams. Legacy queries
+// and host waits observe the default stream itself as well as its producers.
+// A legacy submission already follows its own tail.
+typedef enum iree_hal_streaming_stream_set_e {
+  IREE_HAL_STREAMING_STREAM_SET_ALL,
+  IREE_HAL_STREAMING_STREAM_SET_LEGACY,
+  IREE_HAL_STREAMING_STREAM_SET_LEGACY_PRODUCERS,
+} iree_hal_streaming_stream_set_t;
+
+// Takes a retained snapshot of the members of |set| in |context|. Release
+// it with iree_hal_streaming_context_release_stream_snapshot. Both outputs
+// are unchanged on failure.
 iree_status_t iree_hal_streaming_context_snapshot_streams(
-    iree_hal_streaming_context_t* context,
-    iree_hal_streaming_stream_t*** out_streams,
-    iree_host_size_t* out_stream_count);
+    iree_hal_streaming_context_t* context, iree_hal_streaming_stream_set_t set,
+    iree_hal_streaming_stream_t*** out_streams, iree_host_size_t* out_count);
 
 // Releases every retained stream in |streams| and frees the snapshot storage.
 void iree_hal_streaming_context_release_stream_snapshot(
@@ -341,15 +347,6 @@ bool iree_hal_streaming_context_has_peer_contexts(
 iree_status_t iree_hal_streaming_context_wait_idle(
     iree_hal_streaming_context_t* context, iree_timeout_t timeout);
 
-// Flushes pending command buffers in all streams in the context without
-// waiting for completion.
-iree_status_t iree_hal_streaming_context_flush(
-    iree_hal_streaming_context_t* context);
-
-// Flushes pending command buffers in every active context without waiting for
-// completion.
-iree_status_t iree_hal_streaming_context_flush_all(void);
-
 // Synchronization: all streams (blocks until all streams idle).
 // This flushes and waits for all streams and context-wide event records on the
 // device.
@@ -367,16 +364,16 @@ iree_status_t iree_hal_streaming_context_synchronize_event_records(
 iree_status_t iree_hal_streaming_context_synchronize_legacy_default(
     iree_hal_streaming_context_t* context);
 
-// Orders future work on |stream| after work already enqueued on each blocking,
-// non-capturing stream in the context. Null entries, the legacy default stream,
-// |stream| itself, and non-blocking or capturing streams are excluded.
-iree_status_t iree_hal_streaming_context_wait_blocking_streams(
+// Orders an immediate submission. The legacy stream follows earlier blocking
+// streams, which in turn follow earlier legacy work. Non-blocking streams
+// participate only through explicit dependencies. Capture has its own edges.
+iree_status_t iree_hal_streaming_context_order_stream(
     iree_hal_streaming_context_t* context, iree_hal_streaming_stream_t* stream);
 
 // Queries whether any stream participating in legacy default-stream ordering
 // still has queued work. Non-blocking streams are excluded. On failure
 // |out_completion_state| is unchanged.
-iree_status_t iree_hal_streaming_context_query(
+iree_status_t iree_hal_streaming_context_query_legacy_default(
     iree_hal_streaming_context_t* context,
     iree_hal_streaming_completion_state_t* out_completion_state);
 

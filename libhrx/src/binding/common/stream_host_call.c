@@ -50,6 +50,35 @@ iree_status_t iree_hal_streaming_queue_host_call(
   return status;
 }
 
+iree_status_t iree_hal_streaming_enqueue_host_function(
+    iree_hal_streaming_stream_t* stream, void (*fn)(void*), void* user_data,
+    iree_host_size_t user_data_size, uint64_t* out_stream_value) {
+  *out_stream_value = 0;
+  IREE_TRACE_ZONE_BEGIN(z0);
+  iree_hal_streaming_context_t* context = NULL;
+  if (!iree_hal_streaming_stream_retain_context(stream, &context)) {
+    IREE_TRACE_ZONE_END(z0);
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "stream execution context has been destroyed");
+  }
+  iree_hal_host_call_t call;
+  iree_status_t status = iree_hal_streaming_host_callback_prepare(
+      context->device_entry->host_callbacks,
+      iree_hal_streaming_make_host_function(fn), user_data, user_data_size,
+      /*resource=*/NULL, &call);
+
+  if (iree_status_is_ok(status)) {
+    const uint64_t args[4] = {0, 0, 0, 0};
+    status = iree_hal_streaming_queue_host_call(
+        stream, call, args, IREE_HAL_HOST_CALL_FLAG_NONE, out_stream_value);
+    iree_hal_resource_release(call.resource);
+  }
+  iree_hal_streaming_context_release(context);
+
+  IREE_TRACE_ZONE_END(z0);
+  return status;
+}
+
 iree_status_t iree_hal_streaming_launch_host_function(
     iree_hal_streaming_stream_t* stream, void (*fn)(void*), void* user_data) {
   IREE_ASSERT_ARGUMENT(stream);
@@ -70,27 +99,11 @@ iree_status_t iree_hal_streaming_launch_host_function(
     return iree_ok_status();
   }
 
-  iree_hal_streaming_context_t* context = NULL;
-  if (!iree_hal_streaming_stream_retain_context(stream, &context)) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                            "stream execution context has been destroyed");
-  }
-  iree_hal_host_call_t call;
-  iree_status_t status = iree_hal_streaming_host_callback_prepare(
-      context->device_entry->host_callbacks,
-      iree_hal_streaming_make_host_function(fn), user_data,
-      /*user_data_size=*/0, /*resource=*/NULL, &call);
-
-  if (iree_status_is_ok(status)) {
-    const uint64_t args[4] = {0, 0, 0, 0};
-    status = iree_hal_streaming_queue_host_call(stream, call, args,
-                                                IREE_HAL_HOST_CALL_FLAG_NONE,
-                                                /*out_stream_value=*/NULL);
-    iree_hal_resource_release(call.resource);
-  }
-  iree_hal_streaming_context_release(context);
-
+  uint64_t accepted_value = 0;
+  iree_status_t status = iree_hal_streaming_enqueue_host_function(
+      stream, fn, user_data, /*user_data_size=*/0, &accepted_value);
+  status = iree_hal_streaming_stream_retire_on_error(
+      stream, accepted_value != 0, status);
   IREE_TRACE_ZONE_END(z0);
   return status;
 }

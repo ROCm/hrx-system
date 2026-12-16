@@ -846,8 +846,8 @@ TEST_P(SubmissionTest, FileCopiesPreserveShaderAndCommandProcessorVisibility) {
         for (iree_host_size_t i = 0; i < count; ++i) {
           EXPECT_EQ(capture->transfer.operations[i].type, type);
           EXPECT_EQ(capture->transfer.operations[i].length, sizeof(bytes));
+          EXPECT_FALSE(capture->transfer.operations[i].prefer_program);
         }
-        EXPECT_FALSE(capture->transfer.program_accessible);
         EXPECT_EQ(capture->before.release_cache_control, test_case.before);
         EXPECT_EQ(capture->before.acquire_cache_control,
                   requested.acquire_cache_control);
@@ -975,7 +975,7 @@ TEST_P(SubmissionTest, RejectedFileSuffixWaitsForAcceptedHostAccesses) {
   EXPECT_EQ(owner.status_code, IREE_STATUS_RESOURCE_EXHAUSTED);
 }
 
-TEST_P(SubmissionTest, CopyBatchesCaptureProgramCompatibilityAndKeepOwnership) {
+TEST_P(SubmissionTest, MixedBatchesQualifyEachSlotAndKeepOwnership) {
   const uint16_t types[] = {IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS,
                             IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS};
   const iree_hal_buffer_binding_layout_t binding_layout = {
@@ -1038,7 +1038,14 @@ TEST_P(SubmissionTest, CopyBatchesCaptureProgramCompatibilityAndKeepOwnership) {
             .row_count = 1,
             .slice_count = 1,
         };
+        const iree_hal_fill_region_t fill_region = {4, 1, 1};
+        const uint32_t pattern = 0xAABBCCDD;
         const iree_hal_transfer_operation_t operations[] = {
+            {
+                .type = IREE_HAL_TRANSFER_OPERATION_TYPE_FILL,
+                .fill = {buffers[1], 12, &fill_region, &pattern,
+                         sizeof(pattern)},
+            },
             {
                 .type = IREE_HAL_TRANSFER_OPERATION_TYPE_COPY,
                 .copy =
@@ -1060,18 +1067,23 @@ TEST_P(SubmissionTest, CopyBatchesCaptureProgramCompatibilityAndKeepOwnership) {
                     },
             },
         };
-        for (size_t count : {size_t{1}, size_t{2}}) {
+        for (size_t count : {size_t{1}, size_t{3}}) {
           SCOPED_TRACE(count);
           iree_hal_amd_gpu_pm4_submission_t* capture = nullptr;
           IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_submission_create_transfer(
               &pool_, GetParam(), &family, {}, {}, count,
-              operations + 2 - count, &profile_, nullptr, {}, &capture));
+              operations + 3 - count, &profile_, nullptr, {}, &capture));
           const auto usage = source ? IREE_HAL_BUFFER_USAGE_TRANSFER_SOURCE
                                     : IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET;
-          EXPECT_EQ(capture->transfer.program_accessible,
+          EXPECT_EQ(capture->transfer.operations[count - 1].prefer_program,
                     program_binding == 0 && (program_usage & usage));
           EXPECT_EQ(capture->transfer.staging_capacity, 0u);
-          if (count == 2) {
+          if (count == 3) {
+            EXPECT_EQ(
+                capture->transfer.operations[0].prefer_program,
+                program_binding == 0 &&
+                    (program_usage & IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET));
+            EXPECT_TRUE(capture->transfer.operations[1].prefer_program);
             for (auto* buffer : buffers) {
               iree_hal_buffer_release(buffer);
             }

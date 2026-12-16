@@ -448,15 +448,12 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_transfer(
         iree_min(staging_window_length, operation_length / 2);
   }
   const bool staged =
-      operation->type != IREE_HAL_TRANSFER_OPERATION_TYPE_COPY &&
-      operation->type != IREE_HAL_TRANSFER_OPERATION_TYPE_FILL;
-  // Shader downloads avoid CP-DMA's fixed drain cost. Arguments use the
-  // existing ABI ring, leaving all transfer capacity for payload. Tiny argument
-  // rings that cannot isolate an 80-byte blit record retain DMA.
+      iree_hal_amd_gpu_transfer_operation_has_payload(operation);
+  // A blit needs one isolated argument granule. Coexistence with DMA on
+  // the same queue does not grant other operations access to the program site.
   const uint64_t granule = queue->options.barriers.shader_input_granule;
   const bool program =
-      transfer->program_accessible && arguments->capacity >= granule &&
-      iree_hal_amd_gpu_transfer_operation_can_use_program(operation);
+      operation->prefer_program && arguments->capacity >= granule;
   if (transfer->staging_capacity &&
       (!staging || staging->capacity < transfer->staging_capacity)) {
     return IREE_HAL_AMD_GPU_PM4_PUBLICATION_GROW_TRANSFERS;

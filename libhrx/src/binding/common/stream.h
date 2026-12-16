@@ -172,12 +172,25 @@ iree_status_t iree_hal_streaming_stream_query(
     iree_hal_streaming_stream_t* stream,
     iree_hal_streaming_completion_state_t* out_completion_state);
 
-// Synchronization: stream (blocks until stream idle).
+// Publishes and waits for the accepted tail of this stream only.
 iree_status_t iree_hal_streaming_stream_synchronize(
     iree_hal_streaming_stream_t* stream);
-// Synchronizes stream work that the caller has already flushed/submitted.
+// Drains a retained stream, including after detachment or a failed flush.
+// A caller draining a set of streams handles profile collection once.
 iree_status_t iree_hal_streaming_stream_synchronize_flushed(
     iree_hal_streaming_stream_t* stream);
+
+// A failed queue publication fixes the accepted stream point. Retire any
+// borrow of caller storage before returning the error. The caller must have
+// released the stream mutex and any capture admission guard.
+static inline iree_status_t iree_hal_streaming_stream_retire_on_error(
+    iree_hal_streaming_stream_t* stream, bool accepted, iree_status_t status) {
+  if (accepted && !iree_status_is_ok(status)) {
+    status = iree_status_join(
+        status, iree_hal_streaming_stream_synchronize_flushed(stream));
+  }
+  return status;
+}
 
 // Waits for an event on a stream.
 // Synchronization: none (enqueues wait operation, non-blocking).
@@ -306,11 +319,16 @@ iree_status_t iree_hal_streaming_queue_host_call(
     const uint64_t args[4], iree_hal_host_call_flags_t flags,
     uint64_t* out_stream_value);
 
-// Launches a host function on the stream.
-// The function will be called with user_data when the stream reaches this
-// point. The stream will be flushed before enqueueing the host call to ensure
-// proper ordering with device operations.
-// Synchronization: stream flush (flushes stream before enqueue).
+// Submits a host function outside capture. A nonzero |user_data_size| copies
+// the invocation arguments into the queue job. Otherwise |user_data| is
+// borrowed. |out_stream_value| is nonzero on acceptance, including when
+// publication fails. The caller then retires the borrow outside admission.
+iree_status_t iree_hal_streaming_enqueue_host_function(
+    iree_hal_streaming_stream_t* stream, void (*fn)(void*), void* user_data,
+    iree_host_size_t user_data_size, uint64_t* out_stream_value);
+
+// Captures a replayable function or submits it immediately. The application
+// owns |user_data| through the invocation and all subsequent graph replays.
 iree_status_t iree_hal_streaming_launch_host_function(
     iree_hal_streaming_stream_t* stream, void (*fn)(void*), void* user_data);
 

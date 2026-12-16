@@ -66,10 +66,8 @@ iree_hal_amd_gpu_dma_transfer_emit_packet(
   }
   uint32_t* end = words;
   if (immediate) {
-    const uint32_t shift = (uint32_t)(column & 3) * 8;
     const uint32_t pattern =
-        shift ? (span->pattern >> shift) | (span->pattern << (32 - shift))
-              : span->pattern;
+        iree_hal_amd_gpu_transfer_pattern_at(span->pattern, column);
     end = encoding->fill(words, encoding->features, target, length, pattern);
   } else {
     end = encoding->copy(words, encoding->features, source, target, length);
@@ -159,6 +157,12 @@ iree_status_t iree_hal_amd_gpu_dma_transfer_prepare_chunk(
       if (out_chunk->next.offset == total_length) {
         ++out_chunk->next.index;
         out_chunk->next.offset = 0;
+        // Let the publisher select the next engine at the operation boundary.
+        if (out_chunk->next.index < transfer->count &&
+            transfer->operations[out_chunk->next.index].prefer_program !=
+                operation->prefer_program) {
+          break;
+        }
       }
     }
   }

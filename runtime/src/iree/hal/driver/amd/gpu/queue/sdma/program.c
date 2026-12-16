@@ -7,6 +7,7 @@
 #include "iree/hal/driver/amd/gpu/queue/sdma/program.h"
 
 #include "iree/hal/driver/amd/gpu/queue/sdma/transfer.h"
+#include "iree/hal/driver/amd/gpu/queue/transfer.h"
 #include "iree/hal/queue.h"
 
 static uint64_t iree_hal_amd_gpu_sdma_program_length(
@@ -123,10 +124,8 @@ iree_hal_amd_gpu_sdma_program_progress_t iree_hal_amd_gpu_sdma_program_emit(
           break;
         }
         part &= ~3u;
-        const uint32_t shift = (uint32_t)(column & 3u) * 8u;
         const uint32_t pattern =
-            shift ? (range->pattern >> shift) | (range->pattern << (32 - shift))
-                  : range->pattern;
+            iree_hal_amd_gpu_transfer_pattern_at(range->pattern, column);
         output = iree_hal_amd_gpu_sdma_emit_fill(output, program->features,
                                                  target, part, pattern);
       }

@@ -7,7 +7,8 @@
 #define IREE_HAL_DRIVER_AMD_GPU_CTS_NATIVE_TRANSFER_TEST_BASE_H_
 
 #include <array>
-#include <utility>
+#include <string>
+#include <tuple>
 
 #include "iree/hal/api.h"
 #include "iree/hal/driver/amd/gpu/cts/test_device.h"
@@ -17,14 +18,47 @@
 
 namespace iree::hal::amd::gpu::cts {
 
+struct NativeTransferQueue {
+  // Stable suffix for selecting one set of native queue options.
+  const char* name;
+  // Packet format of the queues under test.
+  amdf_queue_command_type_t command_type;
+  // Initial bytes available for shader arguments on each queue.
+  uint32_t argument_capacity;
+};
+
 class GpuNativeTransferTest : public GpuNativeTest,
                               public ::testing::WithParamInterface<
-                                  std::pair<amdf_queue_command_type_t, bool>> {
+                                  std::tuple<NativeTransferQueue, bool>> {
+ public:
+  // PM4 uses CP DMA below one shader input granule. Exercise both engines
+  // with the same operations, including argument and payload ring wrap.
+  static auto Cases() {
+    return ::testing::Combine(
+        ::testing::Values(
+            NativeTransferQueue{"Pm4", AMDF_QUEUE_COMMAND_TYPE_GPU_PM4, 8},
+            NativeTransferQueue{"Pm4Blit", AMDF_QUEUE_COMMAND_TYPE_GPU_PM4,
+                                512},
+            NativeTransferQueue{"Aql", AMDF_QUEUE_COMMAND_TYPE_GPU_AQL, 8},
+            NativeTransferQueue{"Sdma", AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA, 8}),
+        ::testing::Bool());
+  }
+
+  static std::string BoundaryName(
+      const ::testing::TestParamInfo<ParamType>& info) {
+    const auto& [queue, explicit_barriers] = info.param;
+    return std::string(queue.name) +
+           (explicit_barriers ? "Explicit" : "Default");
+  }
+
  protected:
+  bool explicit_barriers() const { return std::get<1>(GetParam()); }
+
   amdf_queue_command_type_t command_type() const override {
-    return GetParam().first == AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA
+    const auto type = std::get<0>(GetParam()).command_type;
+    return type == AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA
                ? AMDF_QUEUE_COMMAND_TYPE_UNKNOWN
-               : GetParam().first;
+               : type;
   }
 
   void SetUp() override {
@@ -32,17 +66,17 @@ class GpuNativeTransferTest : public GpuNativeTest,
     if (HasFatalFailure() || IsSkipped()) {
       return;
     }
-    // Start with minimal ABI storage and small retirement and primary-ring
-    // capacities. Builtin dispatches must grow their argument storage; bulk
-    // transfers grow staging and reuse it through native completion events.
+    // Small retirement and primary rings force large batches to publish in
+    // pieces and reuse their staging and argument storage after completion.
+    const auto& queue = std::get<0>(GetParam());
     options_.queue.ring_byte_length = 4096;
     options_.queue.retirement_capacity = 4;
-    options_.queue.argument_capacity = 8;
+    options_.queue.argument_capacity = queue.argument_capacity;
     Create();
     if (HasFatalFailure()) {
       return;
     }
-    if (GetParam().first == AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA) {
+    if (queue.command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA) {
       AcquireTransferQueues();
       if (HasFatalFailure() || IsSkipped()) {
         return;
@@ -99,7 +133,7 @@ class GpuNativeTransferTest : public GpuNativeTest,
   }
 
   const iree_hal_queue_barriers_t* Barriers() {
-    return GetParam().second ? &barriers_ : nullptr;
+    return explicit_barriers() ? &barriers_ : nullptr;
   }
 
   void Wait(uint64_t value) {

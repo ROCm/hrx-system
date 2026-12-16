@@ -450,37 +450,23 @@ iree_status_t iree_hal_streaming_memory_host_flags(
     iree_hal_streaming_context_t* context, void* ptr,
     iree_hal_streaming_host_register_flags_t* out_flags);
 
-// Records or captures a contiguous fill. The frontend flushes non-captured
-// work before returning success; flushing submits without waiting for
-// completion. Managed or host-only storage is filled on the caller after
-// joining the stream.
-iree_status_t iree_hal_streaming_memory_memset(
-    iree_hal_streaming_context_t* context, iree_hal_streaming_deviceptr_t dst,
-    iree_device_size_t length, const void* pattern,
-    iree_host_size_t pattern_length, iree_hal_streaming_stream_t* stream);
-
-// Captures or submits a validated region with a 1-, 2-, or 4-byte pattern.
-// The original address and pitch are preserved for graph queries. Outside
-// capture, CPU writes to managed or host-only storage first join the stream.
+// Captures or publishes a validated region with a 1-, 2-, or 4-byte pattern.
+// The frontend has ordered the execution stream. |wait| completes the fill
+// on that stream and requires the frontend to have ruled out capture. CPU
+// writes to managed or host-only storage also reserve a stream timepoint.
 iree_status_t iree_hal_streaming_memory_memset_resolved(
     iree_hal_streaming_context_t* execution_context,
     iree_hal_streaming_deviceptr_t dst, iree_hal_streaming_buffer_ref_t dst_ref,
     const void* pattern, iree_host_size_t pattern_length,
     const iree_hal_fill_region_t* region, iree_hal_streaming_stream_t* stream,
-    bool* out_captured);
-
-// Synchronization: stream or blocking (async if stream, sync if NULL stream).
-iree_status_t iree_hal_streaming_memory_memcpy(
-    iree_hal_streaming_context_t* context, iree_hal_streaming_deviceptr_t dst,
-    iree_hal_streaming_deviceptr_t src, iree_device_size_t size,
-    iree_hal_streaming_stream_t* stream);
+    bool wait);
 
 // Outside capture, registered sources and small pageable snapshots remain
 // asynchronous when a stream is supplied. Large pageable sources stay borrowed
 // through a blocking transfer. Device endpoints may belong to another context;
 // copies preserve the supplied stream's order. Endpoints on a different native
-// device use a blocking transfer in that order. NULL-stream copies join the
-// calling and owning contexts and complete on the caller.
+// device use a blocking transfer in that order. A NULL stream selects the
+// calling context's legacy default and completes on the caller.
 iree_status_t iree_hal_streaming_memcpy_host_to_device(
     iree_hal_streaming_context_t* context, iree_hal_streaming_deviceptr_t dst,
     const void* src, iree_device_size_t size,
@@ -495,10 +481,9 @@ iree_status_t iree_hal_streaming_memcpy_device_to_host(
     iree_hal_streaming_deviceptr_t src, iree_device_size_t size,
     iree_hal_streaming_stream_t* stream);
 
-// Synchronization: stream or blocking (async if stream, sync if NULL stream).
-iree_status_t iree_hal_streaming_memcpy_device_to_device(
-    iree_hal_streaming_context_t* context, iree_hal_streaming_deviceptr_t dst,
-    iree_hal_streaming_deviceptr_t src, iree_device_size_t size,
+// Publishes recorded memory commands. On a post-acceptance error the stream
+// retires its terminal point before returning access to the caller's storage.
+iree_status_t iree_hal_streaming_memory_flush(
     iree_hal_streaming_stream_t* stream);
 
 // Executes already-resolved, range-checked copy operands without pointer-table
@@ -506,15 +491,15 @@ iree_status_t iree_hal_streaming_memcpy_device_to_device(
 // the same asynchronous/snapshot/blocking rules as the pointer helpers above.
 // |owner_context| owns the device operand and |execution_context| owns
 // |stream|; an empty host reference denotes pageable storage. The caller has
-// handled capture and established any preceding dependencies, including context
-// synchronization for NULL-stream copies.
+// handled capture and established the implicit dependencies of the non-NULL
+// stream. |wait| requests completion of this copy before returning.
 iree_status_t iree_hal_streaming_memcpy_host_to_device_resolved(
     iree_hal_streaming_context_t* owner_context,
     iree_hal_streaming_context_t* execution_context,
     iree_hal_streaming_buffer_ref_t dst_ref, const void* src,
     iree_hal_streaming_buffer_ref_t src_ref,
     const iree_hal_transfer_region_t* region,
-    iree_hal_streaming_stream_t* stream);
+    iree_hal_streaming_stream_t* stream, bool wait);
 
 // Downloads a checked source to either the registered |dst_ref| or pageable
 // |dst|. Same ownership, ordering, and capture preconditions as upload above.
@@ -524,7 +509,7 @@ iree_status_t iree_hal_streaming_memcpy_device_to_host_resolved(
     iree_hal_streaming_buffer_ref_t dst_ref,
     iree_hal_streaming_buffer_ref_t src_ref,
     const iree_hal_transfer_region_t* region,
-    iree_hal_streaming_stream_t* stream);
+    iree_hal_streaming_stream_t* stream, bool wait);
 
 // Copies checked device references belonging to |context|. Same ordering and
 // capture preconditions as upload above; no pointer or allocation ownership is
@@ -534,7 +519,7 @@ iree_status_t iree_hal_streaming_memcpy_device_to_device_resolved(
     iree_hal_streaming_buffer_ref_t dst_ref,
     iree_hal_streaming_buffer_ref_t src_ref,
     const iree_hal_transfer_region_t* region,
-    iree_hal_streaming_stream_t* stream);
+    iree_hal_streaming_stream_t* stream, bool wait);
 
 typedef struct iree_hal_streaming_memory_range_request_t {
   // First device or host address in the requested range.

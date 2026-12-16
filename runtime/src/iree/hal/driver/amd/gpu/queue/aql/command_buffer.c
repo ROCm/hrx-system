@@ -15,6 +15,7 @@
 #include "iree/hal/driver/amd/gpu/queue/pm4/commands.h"
 #include "iree/hal/driver/amd/gpu/queue/recording.h"
 #include "iree/hal/driver/amd/gpu/queue/timestamp.h"
+#include "iree/hal/driver/amd/gpu/queue/transfer.h"
 #include "iree/hal/utils/resource_set.h"
 
 // Ordinary grids in an interval are prepared together. A dependency bounds
@@ -1013,12 +1014,7 @@ static iree_status_t iree_hal_amd_gpu_aql_command_transfer(
         region->row_length * region->row_count;
   }
   // Flatten dense rectangles so linear callers retain the smallest grid.
-  if (whole || (iree_hal_transfer_range_is_linear(
-                    region->row_length, region->row_count, region->slice_count,
-                    &region->target_strides) &&
-                (!copy || iree_hal_transfer_range_is_linear(
-                              region->row_length, region->row_count,
-                              region->slice_count, &region->source_strides)))) {
+  if (whole || !iree_hal_amd_gpu_transfer_is_rectangular(type, region)) {
     prepared_region = (iree_hal_transfer_region_t){
         .row_length = length, .row_count = 1, .slice_count = 1};
   }
@@ -1062,14 +1058,8 @@ static iree_status_t iree_hal_amd_gpu_aql_command_buffer_fill_buffer(
       .row_count = region->row_count,
       .slice_count = region->slice_count,
       .target_strides = region->target_strides};
-  uint32_t value = 0;
-  memcpy(&value, pattern, pattern_length);
-  if (pattern_length == 1) {
-    value *= 0x01010101u;
-  }
-  if (pattern_length == 2) {
-    value |= value << 16;
-  }
+  const uint32_t value =
+      iree_hal_amd_gpu_transfer_fill_pattern(pattern, pattern_length);
   return iree_hal_amd_gpu_aql_command_buffer_transfer(
       (void*)base, IREE_HAL_TRANSFER_OPERATION_TYPE_FILL,
       (iree_hal_buffer_ref_t){0}, target, NULL, value, &transfer);

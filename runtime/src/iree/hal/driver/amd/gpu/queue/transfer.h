@@ -7,12 +7,64 @@
 #ifndef IREE_HAL_DRIVER_AMD_GPU_QUEUE_TRANSFER_H_
 #define IREE_HAL_DRIVER_AMD_GPU_QUEUE_TRANSFER_H_
 
+#include "iree/base/api.h"
 #include "iree/hal/api.h"
 #include "iree/hal/driver/amd/gpu/queue/buffer.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif  // __cplusplus
+
+// After capture, updates read packed bytes and fills have no source. All
+// other operations must be dense at both endpoints to flatten the region.
+static inline bool iree_hal_amd_gpu_transfer_is_rectangular(
+    iree_hal_transfer_operation_type_t type,
+    const iree_hal_transfer_region_t* region) {
+  return !iree_hal_transfer_range_is_linear(
+             region->row_length, region->row_count, region->slice_count,
+             &region->target_strides) ||
+         ((type != IREE_HAL_TRANSFER_OPERATION_TYPE_FILL &&
+           type != IREE_HAL_TRANSFER_OPERATION_TYPE_UPDATE) &&
+          !iree_hal_transfer_range_is_linear(
+              region->row_length, region->row_count, region->slice_count,
+              &region->source_strides));
+}
+
+// Prepared shader address slot for a transfer on the admitted family.
+// Native addresses may still be awaiting queue-ordered commitment.
+static inline uint16_t iree_hal_amd_gpu_transfer_program_slot(
+    const iree_hal_queue_family_t* family, const iree_hal_buffer_t* buffer,
+    iree_hal_buffer_usage_t usage) {
+  const iree_hal_memory_contract_t* contract = buffer->memory.contract;
+  const uint32_t scope = family->memory.queue_scope_id + 1;
+  if (!contract || scope >= contract->scope_count) {
+    return IREE_HAL_BUFFER_NATIVE_BINDING_INDEX_NONE;
+  }
+  const iree_hal_memory_scope_access_t* access = &contract->scopes[scope];
+  return iree_all_bits_set(access->usage, usage)
+             ? access->bindings[IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS]
+             : IREE_HAL_BUFFER_NATIVE_BINDING_INDEX_NONE;
+}
+
+// Capture exactly the admitted pattern bytes, even from unaligned storage.
+// All packet and shader formats consume a repeating little-endian word.
+static inline uint32_t iree_hal_amd_gpu_transfer_fill_pattern(
+    const void* pattern, iree_host_size_t pattern_length) {
+  if (pattern_length == 1) {
+    return iree_unaligned_load_le_u8(pattern) * 0x01010101u;
+  }
+  if (pattern_length == 2) {
+    return iree_unaligned_load_le_u16(pattern) * 0x00010001u;
+  }
+  return iree_unaligned_load_le_u32(pattern);
+}
+
+// Rewrite the repeating fill word to start at byte |column| of its row.
+static inline uint32_t iree_hal_amd_gpu_transfer_pattern_at(uint32_t pattern,
+                                                            uint64_t column) {
+  const uint32_t shift = (uint32_t)(column & 3) * 8;
+  return shift ? (pattern >> shift) | (pattern << (32 - shift)) : pattern;
+}
 
 // Captured address source. Native slots are qualified once at capture, while
 // addresses are read only after dependencies permit queue-ordered commitment.
@@ -29,6 +81,8 @@ typedef struct iree_hal_amd_gpu_transfer_operation_t {
   uint32_t type : 8;
   // Geometry is stored in the same capture instead of a linear byte length.
   uint32_t rectangular : 1;
+  // A queue-site transfer can use the resident blit with its captured slots.
+  uint32_t prefer_program : 1;
   // Fill pattern expanded to four repeating bytes, zero for other operations.
   uint32_t pattern;
   // Device source for copy/download, host source for update/upload.
@@ -43,13 +97,11 @@ typedef struct iree_hal_amd_gpu_transfer_operation_t {
   };
 } iree_hal_amd_gpu_transfer_operation_t;
 
-// Queue-site operations eligible for execution by a blit shader. Capture
-// must qualify the same native slot at the program site before promotion.
-static inline bool iree_hal_amd_gpu_transfer_operation_can_use_program(
+// True when the operation transports a host payload through staging.
+static inline bool iree_hal_amd_gpu_transfer_operation_has_payload(
     const iree_hal_amd_gpu_transfer_operation_t* operation) {
-  return operation->type == IREE_HAL_TRANSFER_OPERATION_TYPE_COPY ||
-         operation->type == IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD ||
-         operation->rectangular;
+  return operation->type != IREE_HAL_TRANSFER_OPERATION_TYPE_FILL &&
+         operation->type != IREE_HAL_TRANSFER_OPERATION_TYPE_COPY;
 }
 
 // Useful byte count established by public admission and retained at capture.
@@ -110,9 +162,6 @@ typedef struct iree_hal_amd_gpu_transfer_t {
   bool host_wait_required;
   // Downloads finish on the host and cannot signal a native completion early.
   bool host_completion_required;
-  // The family can dispatch and every promotable operation's device slots
-  // admit the requested transfer usage at PROGRAM.
-  bool program_accessible;
 } iree_hal_amd_gpu_transfer_t;
 
 // A consecutive download run owned by one native retirement record. The queue

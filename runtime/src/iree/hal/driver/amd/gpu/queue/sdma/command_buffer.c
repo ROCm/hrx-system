@@ -9,6 +9,7 @@
 #include "iree/base/internal/arena.h"
 #include "iree/base/internal/memory_copy.h"
 #include "iree/hal/driver/amd/gpu/queue/sdma/recording.h"
+#include "iree/hal/driver/amd/gpu/queue/transfer.h"
 #include "iree/hal/utils/resource_set.h"
 
 enum {
@@ -284,14 +285,7 @@ static iree_status_t iree_hal_amd_gpu_sdma_command_transfer(
     range.length = 0 - target.offset;
   }
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_sdma_command_flush_barrier(buffer));
-  const bool linear =
-      iree_hal_transfer_range_is_linear(region->row_length, region->row_count,
-                                        region->slice_count,
-                                        &region->target_strides) &&
-      (!copy || iree_hal_transfer_range_is_linear(
-                    region->row_length, region->row_count, region->slice_count,
-                    &region->source_strides));
-  if (!linear) {
+  if (iree_hal_amd_gpu_transfer_is_rectangular(type, region)) {
     iree_hal_transfer_region_t* captured_region = NULL;
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_recording_data(
         &buffer->recording.storage, sizeof(*region), 8, &range.region_offset,
@@ -353,14 +347,8 @@ static iree_status_t iree_hal_amd_gpu_sdma_command_fill_buffer(
       .row_count = region->row_count,
       .slice_count = region->slice_count,
       .target_strides = region->target_strides};
-  uint32_t value = 0;
-  memcpy(&value, pattern, pattern_length);
-  if (pattern_length == 1) {
-    value *= 0x01010101u;
-  }
-  if (pattern_length == 2) {
-    value |= value << 16;
-  }
+  const uint32_t value =
+      iree_hal_amd_gpu_transfer_fill_pattern(pattern, pattern_length);
   return iree_hal_amd_gpu_sdma_command_status(
       buffer, iree_hal_amd_gpu_sdma_command_transfer(
                   buffer, IREE_HAL_TRANSFER_OPERATION_TYPE_FILL,

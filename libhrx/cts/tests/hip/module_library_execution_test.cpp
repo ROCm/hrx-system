@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <semaphore>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1483,6 +1484,43 @@ TEST_F(HipModuleLibraryExecutionTest,
   EXPECT_EQ(hipSuccess, api_.stream_destroy(foreign_stream));
   ASSERT_EQ(hipSuccess, api_.set_device(device_));
   EXPECT_EQ(hipSuccess, api_.library_unload(library));
+}
+
+TEST_F(HipModuleLibraryExecutionTest, SymbolCopiesSkipNonBlockingWork) {
+  const auto create = ResolveHipSymbol<decltype(&hipStreamCreateWithPriority)>(
+      library_, "hipStreamCreateWithPriority");
+  const auto launch = ResolveHipSymbol<decltype(&hipLaunchHostFunc)>(
+      library_, "hipLaunchHostFunc");
+  ASSERT_TRUE(create && launch);
+  void** registration = api_.register_fat_binary(hip_image_.file->data);
+  ASSERT_NE(nullptr, registration);
+  uint32_t initial = 0;
+  void* symbol = &initial;
+  api_.register_managed_variable(registration, &symbol, &initial,
+                                 "hrx_managed_value", sizeof(initial),
+                                 alignof(uint32_t));
+  ASSERT_NE(&initial, symbol);
+
+  hipStream_t stream = nullptr;
+  ASSERT_EQ(hipSuccess, create(&stream, hipStreamNonBlocking, -1));
+  std::binary_semaphore release{0};
+  EXPECT_EQ(hipSuccess,
+            launch(
+                stream,
+                +[](void* data) {
+                  static_cast<std::binary_semaphore*>(data)->acquire();
+                },
+                &release));
+  const uint32_t input = 0x12345678;
+  uint32_t output = 0;
+  EXPECT_EQ(hipSuccess, api_.memcpy_to_symbol(symbol, &input, sizeof(input), 0,
+                                              hipMemcpyHostToDevice));
+  EXPECT_EQ(hipSuccess, api_.memcpy_from_symbol(&output, symbol, sizeof(output),
+                                                0, hipMemcpyDeviceToHost));
+  EXPECT_EQ(input, output);
+  release.release();
+  EXPECT_EQ(hipSuccess, api_.stream_destroy(stream));
+  api_.unregister_fat_binary(registration);
 }
 
 TEST_F(HipModuleLibraryExecutionTest, SymbolEditsPreserveDirectionAndBounds) {
