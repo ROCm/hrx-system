@@ -58,6 +58,10 @@ low.func.def target<spirv.logical.core>(@target) @reject_invalid_ordering() {
   %kind = low.op<spirv.atomic.rmw.iadd.workgroup.i32.workgroup>(%ptr, %value) {ordering = true} : (reg<spirv.ptr.workgroup.i32>, reg<spirv.id : i32>) -> reg<spirv.id : i32>
   // ERROR@+1: STRUCTURE/027
   %failure = low.op<spirv.atomic.cmpxchg.cmpxchg.acq_rel.workgroup.i32.workgroup>(%ptr, %value, %value) {failure_ordering = "release"} : (reg<spirv.ptr.workgroup.i32>, reg<spirv.id : i32>, reg<spirv.id : i32>) -> reg<spirv.id : i32>
+  // ERROR@+1: STRUCTURE/027
+  %loaded = low.op<spirv.atomic.load.workgroup.i32.workgroup>(%ptr) {ordering = "release"} : (reg<spirv.ptr.workgroup.i32>) -> reg<spirv.id : i32>
+  // ERROR@+1: STRUCTURE/027
+  low.op<spirv.atomic.store.workgroup.i32.workgroup>(%ptr, %value) {ordering = 1} : (reg<spirv.ptr.workgroup.i32>, reg<spirv.id : i32>)
   // ERROR@+1: TARGET/047
   %missing = low.op<spirv.atomic.rmw.iadd.workgroup.i32.workgroup>(%ptr, %value) {} : (reg<spirv.ptr.workgroup.i32>, reg<spirv.id : i32>) -> reg<spirv.id : i32>
   // ERROR@+1: TARGET/048

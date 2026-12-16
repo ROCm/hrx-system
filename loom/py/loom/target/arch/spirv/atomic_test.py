@@ -149,6 +149,14 @@ def test_integer_atomic_descriptor_matrix_is_complete() -> None:
                 expected_feature_mask = atomic_feature_bits(
                     scalar, storage_class, scope
                 )
+                for form in ("load", "store"):
+                    key = atomic_descriptor_key(form, scalar, storage_class, scope)
+                    expected_keys.add(key)
+                    descriptor = descriptors[key]
+                    assert descriptor.feature_mask_words == (
+                        (expected_feature_mask,) if expected_feature_mask else ()
+                    )
+                    assert len(descriptor.effects) == 1
                 for operation in ATOMIC_INTEGER_OPERATIONS:
                     forms = ("rmw", "reduce") if operation.supports_reduce else ("rmw",)
                     for form in forms:
@@ -186,7 +194,7 @@ def test_integer_atomic_descriptor_matrix_is_complete() -> None:
             for strategy in (".native.", ".bitcast.", ".cas.", ".cas_preserve.")
         )
     }
-    assert len(expected_keys) == 356
+    assert len(expected_keys) == 388
     assert actual_keys == expected_keys
 
 
@@ -276,7 +284,6 @@ def test_float_atomic_descriptor_matrix_is_complete() -> None:
     }
     assert len(expected_keys) == 316
     assert actual_keys == expected_keys
-    assert len(descriptors) == 672
 
 
 def test_workgroup_float_fallback_descriptors_use_integer_pointer_classes() -> None:

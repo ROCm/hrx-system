@@ -193,6 +193,7 @@ _SCHEDULE_VARIABLE = "spirv.variable"
 _ATOMIC_ORDERING_ENUM = "spirv.atomic_ordering"
 _ATOMIC_RELAXED_ORDERING_ENUM = "spirv.atomic_ordering.relaxed"
 _ATOMIC_ACQUIRE_OR_WEAKER_ORDERING_ENUM = "spirv.atomic_ordering.acquire_or_weaker"
+_ATOMIC_RELEASE_OR_WEAKER_ORDERING_ENUM = "spirv.atomic_ordering.release_or_weaker"
 
 _ID_ALT = (RegClassAlt(_REG_ID),)
 _OFFSET64_ALT = (RegClassAlt(_REG_OFFSET64),)
@@ -234,12 +235,15 @@ def _float_constant_immediate(scalar: FloatConstantType) -> Immediate:
     )
 
 
-def _atomic_ordering_immediate(scope: AtomicScope) -> Immediate:
-    enum_domain = (
-        _ATOMIC_RELAXED_ORDERING_ENUM
-        if len(scope.orderings) == 1
-        else _ATOMIC_ORDERING_ENUM
-    )
+def _atomic_ordering_immediate(scope: AtomicScope, form: str) -> Immediate:
+    if len(scope.orderings) == 1:
+        enum_domain = _ATOMIC_RELAXED_ORDERING_ENUM
+    elif form == "load":
+        enum_domain = _ATOMIC_ACQUIRE_OR_WEAKER_ORDERING_ENUM
+    elif form == "store":
+        enum_domain = _ATOMIC_RELEASE_OR_WEAKER_ORDERING_ENUM
+    else:
+        enum_domain = _ATOMIC_ORDERING_ENUM
     return Immediate(
         "ordering",
         ImmediateKind.ENUM,
@@ -921,25 +925,26 @@ def _cooperative_matrix_effect(kind: EffectKind, memory_space: str) -> Effect:
 def _atomic_effects(
     storage_class: AtomicStorageClass,
     scalar: AtomicIntegerScalar | AtomicFloatScalar,
+    form: str,
 ) -> tuple[Effect, ...]:
     memory_space = (
         MemorySpace.GLOBAL
         if storage_class.suffix == "storage_buffer"
         else MemorySpace.WORKGROUP
     )
-    return (
+    kinds = {
+        "load": (EffectKind.READ,),
+        "store": (EffectKind.WRITE,),
+    }.get(form, (EffectKind.READ, EffectKind.WRITE))
+    return tuple(
         Effect(
-            EffectKind.READ,
+            kind,
             memory_space=memory_space,
-            flags=(EffectFlag.DEPENDENCY,),
+            # Atomic observations are visible even inside a resultless loop.
+            flags=(EffectFlag.DEPENDENCY, EffectFlag.ORDERED),
             width_bits=scalar.byte_width * 8,
-        ),
-        Effect(
-            EffectKind.WRITE,
-            memory_space=memory_space,
-            flags=(EffectFlag.DEPENDENCY,),
-            width_bits=scalar.byte_width * 8,
-        ),
+        )
+        for kind in kinds
     )
 
 
@@ -979,7 +984,7 @@ def _atomic_descriptor(
     if form == "cmpxchg":
         if success_ordering is None:
             raise ValueError("compare-exchange descriptor requires success ordering")
-        mnemonic = f"OpAtomicCompareExchange.{success_ordering.source_keyword}"
+        mnemonic = f"OpAtomicCompareExchange.{success_ordering.source_keyword}.{form}"
         operands = (
             _id_result("old"),
             pointer,
@@ -991,24 +996,25 @@ def _atomic_descriptor(
         asm_operands = ("ptr", "replacement", "expected")
         asm_immediates = ("failure_ordering",)
     else:
-        if operation is None:
-            raise ValueError(f"{form} descriptor requires an atomic operation")
-        mnemonic = operation.mnemonic
+        if form in ("load", "store"):
+            mnemonic = "OpAtomic" + form.title()
+        else:
+            assert operation is not None
+            mnemonic = f"{operation.mnemonic}.{form}"
+        asm_results = ("old",) if form in ("load", "rmw") else ()
+        asm_operands = ("ptr",) if form == "load" else ("ptr", "value")
         operands = (
-            *((_id_result("old"),) if form == "rmw" else ()),
+            *(_id_result(name) for name in asm_results),
             pointer,
-            _id_operand("value"),
+            *(_id_operand(name) for name in asm_operands[1:]),
         )
-        immediates = (_atomic_ordering_immediate(scope),)
-        asm_results = ("old",) if form == "rmw" else ()
-        asm_operands = ("ptr", "value")
+        immediates = (_atomic_ordering_immediate(scope, form),)
         asm_immediates = ("ordering",)
     feature_bits = atomic_feature_bits(scalar, storage_class, scope)
     return Descriptor(
         key=key,
         mnemonic=(
-            f"{mnemonic}.{form}.{storage_class.suffix}.{scalar.suffix}."
-            f"{scope.source_keyword}"
+            f"{mnemonic}.{storage_class.suffix}.{scalar.suffix}.{scope.source_keyword}"
         ),
         semantic_tag=key,
         operands=operands,
@@ -1022,7 +1028,7 @@ def _atomic_descriptor(
                 (_scalar_result_value_type(scalar.source_type),) if asm_results else ()
             ),
         ),
-        effects=_atomic_effects(storage_class, scalar),
+        effects=_atomic_effects(storage_class, scalar, form),
         schedule_class=_SCHEDULE_ATOMIC,
         flags=(DescriptorFlag.SIDE_EFFECTING,),
     )
@@ -1033,6 +1039,10 @@ def _atomic_descriptors() -> tuple[Descriptor, ...]:
     for scalar in ATOMIC_INTEGER_SCALARS:
         for storage_class in ATOMIC_STORAGE_CLASSES:
             for scope in ATOMIC_SCOPES:
+                descriptors.extend(
+                    _atomic_descriptor(form, scalar, storage_class, scope)
+                    for form in ("load", "store")
+                )
                 for operation in ATOMIC_INTEGER_OPERATIONS:
                     if operation.supports_reduce:
                         descriptors.append(
@@ -1131,7 +1141,7 @@ def _float_atomic_descriptor(
             pointer,
             _id_operand("value"),
         )
-        immediates = (_atomic_ordering_immediate(scope),)
+        immediates = (_atomic_ordering_immediate(scope, form),)
         asm_results = ("old",) if form == "rmw" else ()
         asm_operands = ("ptr", "value")
         asm_immediates = ("ordering",)
@@ -1160,7 +1170,7 @@ def _float_atomic_descriptor(
                 (_scalar_result_value_type(scalar.source_type),) if asm_results else ()
             ),
         ),
-        effects=_atomic_effects(storage_class, scalar),
+        effects=_atomic_effects(storage_class, scalar, form),
         schedule_class=_SCHEDULE_ATOMIC,
         flags=(DescriptorFlag.SIDE_EFFECTING,),
     )
@@ -2313,6 +2323,10 @@ SPIRV_LOGICAL_CORE_DESCRIPTOR_SET = DescriptorSet(
                 EnumValue("relaxed", 0),
                 EnumValue("acquire", 1),
             ),
+        ),
+        EnumDomain(
+            _ATOMIC_RELEASE_OR_WEAKER_ORDERING_ENUM,
+            (EnumValue("relaxed", 0), EnumValue("release", 2)),
         ),
     ),
 )

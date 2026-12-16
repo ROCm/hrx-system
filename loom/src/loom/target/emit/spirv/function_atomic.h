@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-// Emits an OpAtomic* instruction with one value operand.
+// Emits a native atomic load, store, or read-modify-write instruction.
 iree_status_t loom_spirv_emit_atomic_packet(
     loom_spirv_emit_state_t* state, const loom_low_descriptor_packet_t* packet,
     const loom_spirv_packet_row_t* row);

@@ -100,8 +100,14 @@ iree_status_t loom_spirv_emit_atomic_packet(
   IREE_RETURN_IF_ERROR(
       loom_spirv_emit_lookup_value(state, operand_values[0], &pointer));
   loom_spirv_module_value_ref_t value = {0};
-  IREE_RETURN_IF_ERROR(
-      loom_spirv_emit_lookup_value(state, operand_values[1], &value));
+  if (row->opcode == LOOM_SPIRV_OP_ATOMIC_LOAD) {
+    IREE_RETURN_IF_ERROR(loom_spirv_emit_type_scalar(
+        state->type_context, loom_spirv_packet_row_result_type(row).scalar_type,
+        &value.type_id));
+  } else {
+    IREE_RETURN_IF_ERROR(
+        loom_spirv_emit_lookup_value(state, operand_values[1], &value));
+  }
 
   const int64_t ordering_value = loom_spirv_emit_packet_immediate(packet);
   const loom_spirv_atomic_ordering_t ordering =
@@ -111,15 +117,23 @@ iree_status_t loom_spirv_emit_atomic_packet(
   IREE_RETURN_IF_ERROR(loom_spirv_emit_atomic_constants(
       state, row, ordering, &scope_id, &semantics_id));
 
+  if (row->opcode == LOOM_SPIRV_OP_ATOMIC_STORE) {
+    const uint32_t operands[] = {pointer.id, scope_id, semantics_id, value.id};
+    return loom_spirv_binary_write_instruction(
+        loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
+        row->opcode, operands, IREE_ARRAYSIZE(operands));
+  }
   uint32_t result_id = 0;
   IREE_RETURN_IF_ERROR(
       loom_spirv_emit_atomic_result(state, packet, row, value, &result_id));
   const uint32_t instruction_operands[] = {
       value.type_id, result_id, pointer.id, scope_id, semantics_id, value.id,
   };
+  // Loads omit the trailing value. Both forms prefix the packet operands
+  // with a result type and ID and insert a scope and memory semantics.
   IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
       loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
-      row->opcode, instruction_operands, IREE_ARRAYSIZE(instruction_operands)));
+      row->opcode, instruction_operands, 4 + row->operand_count));
   return loom_spirv_emit_define_atomic_result(state, packet, row, result_id,
                                               value);
 }

@@ -64,17 +64,21 @@ static const loom_target_export_plan_t kSpirvVulkan13ExportPlan = {
     .linkage = LOOM_TARGET_LINKAGE_DEFAULT,
 };
 
-static const loom_target_config_t kSpirvVulkan13Config = {
-    .name = IREE_SVL("spirv.logical.core"),
-    .schedule_model_stable_id =
-        LOOM_SPIRV_LOGICAL_CORE_SCHEDULE_MODEL_STABLE_ID,
-    .contract_set =
-        {
-            .stable_id = LOOM_SPIRV_LOGICAL_CORE_CONTRACT_SET_STABLE_ID,
-            .spelling = IREE_SVL("spirv.logical.core"),
-        },
-    .contract_feature_bits = LOOM_SPIRV_FEATURE_PROFILE_VULKAN_1_3_BDA,
-};
+// All Vulkan profiles select the same Low instruction and schedule catalogs.
+#define LOOM_SPIRV_LOGICAL_CORE_CONFIG(name_, features_)                   \
+  {                                                                        \
+      .name = IREE_SVL(name_),                                             \
+      .schedule_model_stable_id =                                          \
+          LOOM_SPIRV_LOGICAL_CORE_SCHEDULE_MODEL_STABLE_ID,                \
+      .contract_set = {.stable_id =                                        \
+                           LOOM_SPIRV_LOGICAL_CORE_CONTRACT_SET_STABLE_ID, \
+                       .spelling = IREE_SVL("spirv.logical.core")},        \
+      .contract_feature_bits =                                             \
+          LOOM_SPIRV_FEATURE_PROFILE_VULKAN_1_3_BDA | (features_),         \
+  }
+
+static const loom_target_config_t kSpirvVulkan13Config =
+    LOOM_SPIRV_LOGICAL_CORE_CONFIG("spirv.logical.core", 0);
 
 const loom_target_bundle_t loom_spirv_low_target_bundle_vulkan1_3 = {
     .name = IREE_SVL("spirv-vulkan1.3"),
@@ -83,24 +87,28 @@ const loom_target_bundle_t loom_spirv_low_target_bundle_vulkan1_3 = {
     .config = &kSpirvVulkan13Config,
 };
 
-static const loom_target_config_t kSpirvExtendedTypesConfig = {
-    .name = IREE_SVL("spirv.logical.core"),
-    .schedule_model_stable_id =
-        LOOM_SPIRV_LOGICAL_CORE_SCHEDULE_MODEL_STABLE_ID,
-    .contract_set =
-        {
-            .stable_id = LOOM_SPIRV_LOGICAL_CORE_CONTRACT_SET_STABLE_ID,
-            .spelling = IREE_SVL("spirv.logical.core"),
-        },
-    .contract_feature_bits =
-        LOOM_SPIRV_FEATURE_PROFILE_VULKAN_1_3_BDA | LOOM_SPIRV_FEATURE_FLOAT16 |
-        LOOM_SPIRV_FEATURE_FLOAT64 | LOOM_SPIRV_FEATURE_INT8 |
-        LOOM_SPIRV_FEATURE_INT16 |
-        LOOM_SPIRV_FEATURE_STORAGE_BUFFER_8BIT_ACCESS |
-        LOOM_SPIRV_FEATURE_STORAGE_BUFFER_16BIT_ACCESS |
-        LOOM_SPIRV_FEATURE_BFLOAT16_TYPE_KHR |
-        LOOM_SPIRV_FEATURE_FLOAT32_DENORM_PRESERVE,
+static const loom_target_config_t kSpirvDeviceAtomicsConfig =
+    LOOM_SPIRV_LOGICAL_CORE_CONFIG(
+        "spirv.logical.core.device-atomics",
+        LOOM_SPIRV_FEATURE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE |
+            LOOM_SPIRV_FEATURE_STORAGE_BUFFER_INT64_ATOMICS);
+
+const loom_target_bundle_t loom_spirv_low_target_bundle_device_atomics = {
+    .name = IREE_SVL("spirv-vulkan1.3-device-atomics"),
+    .snapshot = &kSpirvVulkan13Snapshot,
+    .export_plan = &kSpirvVulkan13ExportPlan,
+    .config = &kSpirvDeviceAtomicsConfig,
 };
+
+static const loom_target_config_t kSpirvExtendedTypesConfig =
+    LOOM_SPIRV_LOGICAL_CORE_CONFIG(
+        "spirv.logical.core",
+        LOOM_SPIRV_FEATURE_FLOAT16 | LOOM_SPIRV_FEATURE_FLOAT64 |
+            LOOM_SPIRV_FEATURE_INT8 | LOOM_SPIRV_FEATURE_INT16 |
+            LOOM_SPIRV_FEATURE_STORAGE_BUFFER_8BIT_ACCESS |
+            LOOM_SPIRV_FEATURE_STORAGE_BUFFER_16BIT_ACCESS |
+            LOOM_SPIRV_FEATURE_BFLOAT16_TYPE_KHR |
+            LOOM_SPIRV_FEATURE_FLOAT32_DENORM_PRESERVE);
 
 const loom_target_bundle_t loom_spirv_low_target_bundle_extended_types = {
     .name = IREE_SVL("spirv-vulkan1.3-extended-types"),
@@ -122,18 +130,9 @@ const loom_target_bundle_t loom_spirv_low_target_bundle_hal_kernel = {
     .config = &kSpirvVulkan13Config,
 };
 
-static const loom_target_config_t kSpirvSubgroup32BallotConfig = {
-    .name = IREE_SVL("spirv.logical.core.subgroup32.ballot"),
-    .schedule_model_stable_id =
-        LOOM_SPIRV_LOGICAL_CORE_SCHEDULE_MODEL_STABLE_ID,
-    .contract_set =
-        {
-            .stable_id = LOOM_SPIRV_LOGICAL_CORE_CONTRACT_SET_STABLE_ID,
-            .spelling = IREE_SVL("spirv.logical.core"),
-        },
-    .contract_feature_bits = LOOM_SPIRV_FEATURE_PROFILE_VULKAN_1_3_BDA |
-                             LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_BALLOT,
-};
+static const loom_target_config_t kSpirvSubgroup32BallotConfig =
+    LOOM_SPIRV_LOGICAL_CORE_CONFIG("spirv.logical.core.subgroup32.ballot",
+                                   LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_BALLOT);
 
 const loom_target_bundle_t loom_spirv_low_target_bundle_subgroup32_ballot_hal =
     {
@@ -143,19 +142,11 @@ const loom_target_bundle_t loom_spirv_low_target_bundle_subgroup32_ballot_hal =
         .config = &kSpirvSubgroup32BallotConfig,
 };
 
-static const loom_target_config_t kSpirvSubgroup32PredicateConfig = {
-    .name = IREE_SVL("spirv.logical.core.subgroup32.predicates"),
-    .schedule_model_stable_id =
-        LOOM_SPIRV_LOGICAL_CORE_SCHEDULE_MODEL_STABLE_ID,
-    .contract_set =
-        {
-            .stable_id = LOOM_SPIRV_LOGICAL_CORE_CONTRACT_SET_STABLE_ID,
-            .spelling = IREE_SVL("spirv.logical.core"),
-        },
-    .contract_feature_bits = LOOM_SPIRV_FEATURE_PROFILE_VULKAN_1_3_BDA |
-                             LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_BALLOT |
-                             LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_VOTE,
-};
+static const loom_target_config_t kSpirvSubgroup32PredicateConfig =
+    LOOM_SPIRV_LOGICAL_CORE_CONFIG(
+        "spirv.logical.core.subgroup32.predicates",
+        LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_BALLOT |
+            LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_VOTE);
 
 const loom_target_bundle_t
     loom_spirv_low_target_bundle_subgroup32_predicate_hal = {
@@ -165,28 +156,19 @@ const loom_target_bundle_t
         .config = &kSpirvSubgroup32PredicateConfig,
 };
 
-static const loom_target_config_t kSpirvSubgroup32ReductionConfig = {
-    .name = IREE_SVL("spirv.logical.core.subgroup32.reductions"),
-    .schedule_model_stable_id =
-        LOOM_SPIRV_LOGICAL_CORE_SCHEDULE_MODEL_STABLE_ID,
-    .contract_set =
-        {
-            .stable_id = LOOM_SPIRV_LOGICAL_CORE_CONTRACT_SET_STABLE_ID,
-            .spelling = IREE_SVL("spirv.logical.core"),
-        },
-    .contract_feature_bits =
-        LOOM_SPIRV_FEATURE_PROFILE_VULKAN_1_3_BDA |
+static const loom_target_config_t kSpirvSubgroup32ReductionConfig =
+    LOOM_SPIRV_LOGICAL_CORE_CONFIG(
+        "spirv.logical.core.subgroup32.reductions",
         LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_ARITHMETIC |
-        LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_CLUSTERED |
-        LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_BALLOT |
-        LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_SHUFFLE |
-        LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_SHUFFLE_RELATIVE |
-        LOOM_SPIRV_FEATURE_SUBGROUP_EXTENDED_TYPES |
-        LOOM_SPIRV_FEATURE_FLOAT16 | LOOM_SPIRV_FEATURE_FLOAT64 |
-        LOOM_SPIRV_FEATURE_INT8 | LOOM_SPIRV_FEATURE_INT16 |
-        LOOM_SPIRV_FEATURE_STORAGE_BUFFER_8BIT_ACCESS |
-        LOOM_SPIRV_FEATURE_STORAGE_BUFFER_16BIT_ACCESS,
-};
+            LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_CLUSTERED |
+            LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_BALLOT |
+            LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_SHUFFLE |
+            LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_SHUFFLE_RELATIVE |
+            LOOM_SPIRV_FEATURE_SUBGROUP_EXTENDED_TYPES |
+            LOOM_SPIRV_FEATURE_FLOAT16 | LOOM_SPIRV_FEATURE_FLOAT64 |
+            LOOM_SPIRV_FEATURE_INT8 | LOOM_SPIRV_FEATURE_INT16 |
+            LOOM_SPIRV_FEATURE_STORAGE_BUFFER_8BIT_ACCESS |
+            LOOM_SPIRV_FEATURE_STORAGE_BUFFER_16BIT_ACCESS);
 
 const loom_target_bundle_t
     loom_spirv_low_target_bundle_subgroup32_reduction_hal = {

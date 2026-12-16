@@ -1,0 +1,157 @@
+// RUN: emit spirv-dis target=spirv:vulkan1.3+bda+device-atomics validate
+// REQUIRES: spirv-dis, spirv-val
+
+// A narrow module leaves Int64 and Int64Atomics out even with a profile that
+// admits both. An unused atomic observation must still be emitted.
+low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @observe(%lo: reg<spirv.id : i32>, %hi: reg<spirv.id : i32>) asm {
+  %address = OpCompositeConstruct.v2i32 %lo, %hi
+  %pointer = OpBitcast.v2i32.storage_buffer.i32 %address
+  %before = OpAtomicLoad.storage_buffer.i32.device %pointer, "acquire"
+  %current = OpAtomicLoad.storage_buffer.i32.device %pointer, "acquire"
+  OpAtomicStore.storage_buffer.i32.device %pointer, %current, "release"
+  return
+}
+
+// ----
+               OpCapability Shader
+               OpCapability VulkanMemoryModel
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability VulkanMemoryModelDeviceScope
+               OpExtension "SPV_KHR_vulkan_memory_model"
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %observe "observe"
+               OpExecutionMode %observe LocalSize 1 1 1
+               OpName %observe "observe"
+               OpName %lo "lo"
+               OpName %hi "hi"
+               OpName %address "address"
+               OpName %pointer "pointer"
+               OpName %before "before"
+               OpName %current "current"
+               OpModuleProcessed "iree.vulkan.bda.v1[observe].root=0,32"
+               OpModuleProcessed "iree.vulkan.bda.v1[observe].constant_offset=32"
+               OpModuleProcessed "iree.vulkan.bda.v1[observe].constant_length=8"
+               OpModuleProcessed "iree.vulkan.bda.v1[observe].bindings=0"
+               OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
+               OpDecorate %_arr_uint_uint_2 ArrayStride 4
+               OpDecorate %_struct_30 Block
+               OpMemberDecorate %_struct_30 0 Offset 0
+               OpMemberDecorate %_struct_30 1 Offset 8
+               OpMemberDecorate %_struct_30 2 Offset 16
+               OpMemberDecorate %_struct_30 3 Offset 20
+               OpMemberDecorate %_struct_30 4 Offset 24
+               OpMemberDecorate %_struct_30 5 Offset 28
+               OpMemberDecorate %_struct_30 6 Offset 32
+       %void = OpTypeVoid
+          %4 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+       %uint = OpTypeInt 32 0
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+      %int_6 = OpConstant %int 6
+      %int_0 = OpConstant %int 0
+      %int_1 = OpConstant %int 1
+      %v2int = OpTypeVector %int 2
+%_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
+     %uint_1 = OpConstant %uint 1
+    %uint_66 = OpConstant %uint 66
+    %uint_68 = OpConstant %uint 68
+     %v2uint = OpTypeVector %uint 2
+     %uint_2 = OpConstant %uint 2
+%_arr_uint_uint_2 = OpTypeArray %uint %uint_2
+ %_struct_30 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint %_arr_uint_uint_2
+%_ptr_PushConstant__struct_30 = OpTypePointer PushConstant %_struct_30
+          %2 = OpVariable %_ptr_PushConstant__struct_30 PushConstant
+    %observe = OpFunction %void None %4
+          %5 = OpLabel
+         %11 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
+         %12 = OpLoad %uint %11 Aligned 4
+         %lo = OpBitcast %int %12
+         %15 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
+         %16 = OpLoad %uint %15 Aligned 4
+         %hi = OpBitcast %int %16
+    %address = OpCompositeConstruct %v2int %lo %hi
+    %pointer = OpBitcast %_ptr_PhysicalStorageBuffer_int %address
+     %before = OpAtomicLoad %int %pointer %uint_1 %uint_66
+    %current = OpAtomicLoad %int %pointer %uint_1 %uint_66
+               OpAtomicStore %pointer %uint_1 %uint_68 %current
+               OpReturn
+               OpFunctionEnd
+
+// ====
+// RUN: emit spirv-dis target=spirv:vulkan1.3+bda+device-atomics validate
+// REQUIRES: spirv-dis, spirv-val
+
+// Int64Atomics implies Int64. Relaxed operations carry no memory semantics.
+low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @publish(%lo: reg<spirv.id : i32>, %hi: reg<spirv.id : i32>) asm {
+  %address = OpCompositeConstruct.v2i32 %lo, %hi
+  %pointer = OpBitcast.v2i32.storage_buffer.i64 %address
+  %value = OpAtomicLoad.storage_buffer.i64.device %pointer, "relaxed"
+  OpAtomicStore.storage_buffer.i64.device %pointer, %value, "relaxed"
+  return
+}
+
+// ----
+               OpCapability Shader
+               OpCapability VulkanMemoryModel
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability VulkanMemoryModelDeviceScope
+               OpCapability Int64Atomics
+               OpExtension "SPV_KHR_vulkan_memory_model"
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %publish "publish"
+               OpExecutionMode %publish LocalSize 1 1 1
+               OpName %publish "publish"
+               OpName %lo "lo"
+               OpName %hi "hi"
+               OpName %address "address"
+               OpName %pointer "pointer"
+               OpName %value "value"
+               OpModuleProcessed "iree.vulkan.bda.v1[publish].root=0,32"
+               OpModuleProcessed "iree.vulkan.bda.v1[publish].constant_offset=32"
+               OpModuleProcessed "iree.vulkan.bda.v1[publish].constant_length=8"
+               OpModuleProcessed "iree.vulkan.bda.v1[publish].bindings=0"
+               OpDecorate %_ptr_PhysicalStorageBuffer_long ArrayStride 8
+               OpDecorate %_arr_uint_uint_2 ArrayStride 4
+               OpDecorate %_struct_29 Block
+               OpMemberDecorate %_struct_29 0 Offset 0
+               OpMemberDecorate %_struct_29 1 Offset 8
+               OpMemberDecorate %_struct_29 2 Offset 16
+               OpMemberDecorate %_struct_29 3 Offset 20
+               OpMemberDecorate %_struct_29 4 Offset 24
+               OpMemberDecorate %_struct_29 5 Offset 28
+               OpMemberDecorate %_struct_29 6 Offset 32
+       %void = OpTypeVoid
+          %4 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+       %uint = OpTypeInt 32 0
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+      %int_6 = OpConstant %int 6
+      %int_0 = OpConstant %int 0
+      %int_1 = OpConstant %int 1
+      %v2int = OpTypeVector %int 2
+       %long = OpTypeInt 64 1
+%_ptr_PhysicalStorageBuffer_long = OpTypePointer PhysicalStorageBuffer %long
+     %uint_1 = OpConstant %uint 1
+     %uint_0 = OpConstant %uint 0
+      %ulong = OpTypeInt 64 0
+     %uint_2 = OpConstant %uint 2
+%_arr_uint_uint_2 = OpTypeArray %uint %uint_2
+ %_struct_29 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint %_arr_uint_uint_2
+%_ptr_PushConstant__struct_29 = OpTypePointer PushConstant %_struct_29
+          %2 = OpVariable %_ptr_PushConstant__struct_29 PushConstant
+    %publish = OpFunction %void None %4
+          %5 = OpLabel
+         %11 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
+         %12 = OpLoad %uint %11 Aligned 4
+         %lo = OpBitcast %int %12
+         %15 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
+         %16 = OpLoad %uint %15 Aligned 4
+         %hi = OpBitcast %int %16
+    %address = OpCompositeConstruct %v2int %lo %hi
+    %pointer = OpBitcast %_ptr_PhysicalStorageBuffer_long %address
+      %value = OpAtomicLoad %long %pointer %uint_1 %uint_0
+               OpAtomicStore %pointer %uint_1 %uint_0 %value
+               OpReturn
+               OpFunctionEnd

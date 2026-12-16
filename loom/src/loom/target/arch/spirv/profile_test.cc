@@ -289,6 +289,13 @@ TEST(SpirvTargetProfileTest, PreservesExplicitZeroAndPresetValues) {
 TEST(SpirvTargetProfileTest, SelectsExplicitTypeAndAbiRequirements) {
   const loom_spirv_target_profile_t* profile = nullptr;
   IREE_ASSERT_OK(loom_spirv_target_profile_select(
+      IREE_SV("vulkan1.3+bda+device-atomics"), &profile));
+  EXPECT_EQ(profile->base.target_bundle->config->contract_feature_bits,
+            LOOM_SPIRV_FEATURE_PROFILE_VULKAN_1_3_BDA |
+                LOOM_SPIRV_FEATURE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE |
+                LOOM_SPIRV_FEATURE_STORAGE_BUFFER_INT64_ATOMICS);
+
+  IREE_ASSERT_OK(loom_spirv_target_profile_select(
       IREE_SV("vulkan1.3+bda+extended-types"), &profile));
   EXPECT_TRUE(loom_target_fact_field_set_contains(
       profile->base.explicit_fields,

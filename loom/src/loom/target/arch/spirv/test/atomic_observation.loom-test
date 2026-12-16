@@ -1,0 +1,32 @@
+// RUN: pass target=spirv:vulkan1.3+bda+device-atomics target-legalize{mode=eager},canonicalize,cse,dce
+
+// Both the unused read and each iteration of the resultless loop must
+// observe device memory. No other operation in the loop has side effects.
+low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @wait(%lo: reg<spirv.id : i32>, %hi: reg<spirv.id : i32>, %value: reg<spirv.id : i32>) asm {
+  %address = OpCompositeConstruct.v2i32 %lo, %hi
+  %pointer = OpBitcast.v2i32.storage_buffer.i32 %address
+  %unused = OpAtomicLoad.storage_buffer.i32.device %pointer, "relaxed"
+  low.scf.while {
+    %observed = OpAtomicLoad.storage_buffer.i32.device %pointer, "acquire"
+    %pending = OpINotEqual %observed, %value
+    low.scf.condition %pending : reg<spirv.id : i1>
+  } do {
+    low.scf.yield
+  }
+  return
+}
+
+// ----
+low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @wait(%lo: reg<spirv.id : i32>, %hi: reg<spirv.id : i32>, %value: reg<spirv.id : i32>) asm {
+  %address = OpCompositeConstruct.v2i32 %lo, %hi
+  %pointer = OpBitcast.v2i32.storage_buffer.i32 %address
+  %unused = OpAtomicLoad.storage_buffer.i32.device %pointer, "relaxed"
+  low.scf.while {
+    %observed = OpAtomicLoad.storage_buffer.i32.device %pointer, "acquire"
+    %pending = OpINotEqual %observed, %value
+    low.scf.condition %pending : reg<spirv.id : i1>
+  } do {
+    low.scf.yield
+  }
+  return
+}

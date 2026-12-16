@@ -29,7 +29,6 @@ func.def target(@target) @integer_atomic_probe(%value: i32, %buffer: buffer) {
                OpCapability PhysicalStorageBufferAddresses
                OpCapability Int64
                OpCapability VulkanMemoryModelDeviceScope
-               OpCapability Int64Atomics
                OpCapability GroupNonUniform
                OpExtension "SPV_KHR_vulkan_memory_model"
                OpExtension "SPV_KHR_physical_storage_buffer"
@@ -232,7 +231,6 @@ func.def target(@workgroup_i64_target) @workgroup_i64_atomics(%value: i64) {
                OpCapability Shader
                OpCapability VulkanMemoryModel
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Int64Atomics
                OpExtension "SPV_KHR_vulkan_memory_model"
                OpExtension "SPV_KHR_physical_storage_buffer"
@@ -702,7 +700,6 @@ func.def target(@f64_fallback_target) @f64_atomic_fallbacks(%buffer: buffer) {
                OpCapability VulkanMemoryModel
                OpCapability PhysicalStorageBufferAddresses
                OpCapability Float64
-               OpCapability Int64
                OpCapability Int64Atomics
                OpCapability GroupNonUniform
                OpExtension "SPV_KHR_vulkan_memory_model"

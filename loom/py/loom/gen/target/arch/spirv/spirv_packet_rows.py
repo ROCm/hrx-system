@@ -439,7 +439,25 @@ def _atomic_rows_for_scope(
         "atomic_scope": scope.spirv_scope,
         "atomic_storage_semantics": storage_class.memory_semantics,
     }
-    rows: list[_PacketRow] = []
+    rows = [
+        _PacketRow(
+            atomic_descriptor_key("load", scalar, storage_class, scope),
+            opcode="LOOM_SPIRV_OP_ATOMIC_LOAD",
+            form="LOOM_SPIRV_PACKET_FORM_ATOMIC",
+            result_type=scalar_value,
+            operand_types=(pointer_value,),
+            immediate_count=1,
+            **common,
+        ),
+        _PacketRow(
+            atomic_descriptor_key("store", scalar, storage_class, scope),
+            opcode="LOOM_SPIRV_OP_ATOMIC_STORE",
+            form="LOOM_SPIRV_PACKET_FORM_ATOMIC",
+            operand_types=(pointer_value, scalar_value),
+            immediate_count=1,
+            **common,
+        ),
+    ]
     for operation in ATOMIC_INTEGER_OPERATIONS:
         if operation.supports_reduce:
             rows.append(

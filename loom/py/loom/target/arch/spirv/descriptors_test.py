@@ -317,6 +317,10 @@ def _atomic_result_recipes() -> dict[str, AsmResultValueType]:
     for scalar in ATOMIC_INTEGER_SCALARS:
         for storage_class in ATOMIC_STORAGE_CLASSES:
             for scope in ATOMIC_SCOPES:
+                add(
+                    atomic_descriptor_key("load", scalar, storage_class, scope),
+                    scalar.source_type,
+                )
                 for operation in ATOMIC_INTEGER_OPERATIONS:
                     add(
                         atomic_descriptor_key(

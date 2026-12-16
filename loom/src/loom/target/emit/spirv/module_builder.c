@@ -36,6 +36,14 @@ static bool loom_spirv_module_builder_uses_vulkan_memory_model(
 
 static bool loom_spirv_module_builder_should_emit_capability(
     const loom_spirv_module_builder_t* builder, uint32_t capability) {
+  // Int64Atomics implies Int64. An explicit Int64 declaration would also
+  // require shaderInt64 on a logical device enabling only 64-bit atomics.
+  if (capability == LOOM_SPIRV_CAPABILITY_INT64 &&
+      iree_any_bit_set(builder->feature_set.atom_bits,
+                       LOOM_SPIRV_FEATURE_STORAGE_BUFFER_INT64_ATOMICS |
+                           LOOM_SPIRV_FEATURE_WORKGROUP_INT64_ATOMICS)) {
+    return false;
+  }
   if (!loom_spirv_module_builder_uses_vulkan_memory_model(builder) &&
       capability == LOOM_SPIRV_CAPABILITY_VULKAN_MEMORY_MODEL) {
     return false;
@@ -81,6 +89,9 @@ static loom_spirv_feature_bits_t loom_spirv_module_builder_base_feature_bits(
   // unused capabilities and extensions.
   const loom_spirv_feature_bits_t demand_driven_feature_bits =
       LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM |
+      LOOM_SPIRV_FEATURE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE |
+      LOOM_SPIRV_FEATURE_STORAGE_BUFFER_INT64_ATOMICS |
+      LOOM_SPIRV_FEATURE_WORKGROUP_INT64_ATOMICS |
       LOOM_SPIRV_FEATURE_FLOAT32_DENORM_PRESERVE |
       LOOM_SPIRV_FEATURE_FLOAT16_64_DENORM_PRESERVE |
       LOOM_SPIRV_FEATURE_FLOAT16_64_ROUNDING_RTE |

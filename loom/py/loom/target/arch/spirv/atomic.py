@@ -356,6 +356,11 @@ def atomic_descriptor_key(
     operation: AtomicIntegerOperation | None = None,
     success_ordering: AtomicOrdering | None = None,
 ) -> str:
+    if form in ("load", "store"):
+        return (
+            f"spirv.atomic.{form}.{storage_class.suffix}."
+            f"{scalar.suffix}.{scope.source_keyword}"
+        )
     if form == "cmpxchg":
         if operation is not None or success_ordering is None:
             raise ValueError("compare-exchange keys require only a success ordering")
