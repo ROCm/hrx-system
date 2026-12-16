@@ -200,17 +200,17 @@ func.def @divide_f64(%numerator: f64, %denominator: f64) -> (f64) {
 
 // ----
 low.func.def target<amdgpu.cdna3.core> abi(hal_kernel) @divide_f64(%numerator: reg<amdgpu.vgpr x2>, %denominator: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
-  %7, %8 = v_div_scale_f64 %denominator, %denominator, %numerator
-  %9 = v_rcp_f64 %7
-  %10 = v_fma_f64_neg_a_one %7, %9
-  %11 = v_fma_f64 %9, %10, %9
-  %12 = v_fma_f64_neg_a_one %7, %11
-  %13, %14 = v_div_scale_f64 %numerator, %denominator, %numerator
-  %15 = v_fma_f64 %11, %12, %11
-  %16 = v_mul_f64 %13, %15
-  %17 = v_fma_f64_neg_a %7, %16, %13
-  %18 = v_div_fmas_f64 %17, %15, %16, %14
-  %quotient = v_div_fixup_f64 %18, %denominator, %numerator
+  %7 = v_div_scale_f64_no_mask %denominator, %denominator, %numerator
+  %8 = v_rcp_f64 %7
+  %9 = v_fma_f64_neg_a_one %7, %8
+  %10 = v_fma_f64 %8, %9, %8
+  %11 = v_fma_f64_neg_a_one %7, %10
+  %12, %13 = v_div_scale_f64 %numerator, %denominator, %numerator
+  %14 = v_fma_f64 %10, %11, %10
+  %15 = v_mul_f64 %12, %14
+  %16 = v_fma_f64_neg_a %7, %15, %12
+  %17 = v_div_fmas_f64 %16, %14, %15, %13
+  %quotient = v_div_fixup_f64 %17, %denominator, %numerator
   return %quotient
 }
 
@@ -270,17 +270,17 @@ low.func.def target<amdgpu.cdna3.core> abi(hal_kernel) @rsqrt_precision_f64(%inp
   %42 = slice %22[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
   %43 = v_cndmask_b32 %41, %42, %37
   %44 = concat(%40, %43) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %45, %46 = v_div_scale_f64 %44, %44, %13
-  %47 = v_rcp_f64 %45
-  %48 = v_fma_f64_neg_a_one %45, %47
-  %49 = v_fma_f64 %47, %48, %47
-  %50 = v_fma_f64_neg_a_one %45, %49
-  %51, %52 = v_div_scale_f64 %13, %44, %13
-  %53 = v_fma_f64 %49, %50, %49
-  %54 = v_mul_f64 %51, %53
-  %55 = v_fma_f64_neg_a %45, %54, %51
-  %56 = v_div_fmas_f64 %55, %53, %54, %52
-  %exact = v_div_fixup_f64 %56, %44, %13
+  %45 = v_div_scale_f64_no_mask %44, %44, %13
+  %46 = v_rcp_f64 %45
+  %47 = v_fma_f64_neg_a_one %45, %46
+  %48 = v_fma_f64 %46, %47, %46
+  %49 = v_fma_f64_neg_a_one %45, %48
+  %50, %51 = v_div_scale_f64 %13, %44, %13
+  %52 = v_fma_f64 %48, %49, %48
+  %53 = v_mul_f64 %50, %52
+  %54 = v_fma_f64_neg_a %45, %53, %50
+  %55 = v_div_fmas_f64 %54, %52, %53, %51
+  %exact = v_div_fixup_f64 %55, %44, %13
   %approximate = v_rsq_f64 %input
   return %exact, %approximate
 }

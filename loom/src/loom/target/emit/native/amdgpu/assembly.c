@@ -201,6 +201,15 @@ static iree_status_t loom_amdgpu_append_sgpr_range_units(
                                                  register_count);
 }
 
+static iree_status_t loom_amdgpu_append_vcc(
+    const loom_native_assembly_packet_context_t* context) {
+  const uint32_t wave_size =
+      loom_low_resolved_target_bundle(&context->schedule->target)
+          ->snapshot->subgroup_size;
+  return iree_string_builder_append_cstring(context->builder,
+                                            wave_size == 32 ? "vcc_lo" : "vcc");
+}
+
 static iree_status_t loom_amdgpu_append_assignment(
     const loom_native_assembly_packet_context_t* context,
     const loom_low_allocation_assignment_t* assignment) {
@@ -224,7 +233,7 @@ static iree_status_t loom_amdgpu_append_assignment(
   if (loom_amdgpu_register_class_is_vcc(
           context->allocation->target.descriptor_set,
           assignment->descriptor_reg_class_id)) {
-    return iree_string_builder_append_cstring(context->builder, "vcc");
+    return loom_amdgpu_append_vcc(context);
   }
   IREE_BUILTIN_UNREACHABLE();
 }
@@ -322,7 +331,7 @@ static iree_status_t loom_amdgpu_append_move_location(
   if (loom_amdgpu_register_class_is_vcc(
           context->allocation->target.descriptor_set,
           location->descriptor_reg_class_id)) {
-    return iree_string_builder_append_cstring(context->builder, "vcc");
+    return loom_amdgpu_append_vcc(context);
   }
   IREE_BUILTIN_UNREACHABLE();
 }

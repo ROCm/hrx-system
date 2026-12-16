@@ -75,7 +75,7 @@ v_add_f64 v[0:1], v[0:1], -v[2:3]
 amdgpu.target<gfx942> @target {subgroup_size = 64}
 
 low.func.def target<amdgpu.cdna3.core>(@target) @divide_f64(%numerator: reg<amdgpu.vgpr x2>, %denominator: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
-  %scaled_denominator, %unused_mask = v_div_scale_f64 %denominator, %denominator, %numerator
+  %scaled_denominator = v_div_scale_f64_no_mask %denominator, %denominator, %numerator
   %reciprocal = v_rcp_f64 %scaled_denominator
   %error0 = v_fma_f64_neg_a_one %scaled_denominator, %reciprocal
   %reciprocal0 = v_fma_f64 %reciprocal, %error0, %reciprocal
@@ -90,9 +90,9 @@ low.func.def target<amdgpu.cdna3.core>(@target) @divide_f64(%numerator: reg<amdg
 }
 
 // ----
-  v_div_scale_f64 v[4:5], v[2:3], v[2:3], v[0:1]
+  v_div_scale_f64 v[4:5], vcc, v[2:3], v[2:3], v[0:1]
   v_rcp_f64 v[6:7], v[4:5]
-  v_div_scale_f64 v[8:9], v[0:1], v[2:3], v[0:1]
+  v_div_scale_f64 v[8:9], vcc, v[0:1], v[2:3], v[0:1]
   v_fma_f64 v[10:11], -v[4:5], v[6:7], 1.0
   v_fma_f64 v[6:7], v[6:7], v[10:11], v[6:7]
   v_fma_f64 v[10:11], -v[4:5], v[6:7], 1.0

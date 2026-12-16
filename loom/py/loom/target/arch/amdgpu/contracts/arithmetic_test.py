@@ -1427,30 +1427,50 @@ def test_fp64_binary_rules_legalize_packet_sources() -> None:
             ), (source_op.name, descriptor_key)
 
 
-def test_exact_f32_division_uses_negated_fma_residuals() -> None:
+def test_division_fixup_finishes_each_lane_with_its_own_scale_mask() -> None:
     compiled = _COMPILED_ARITHMETIC_RULES
-
-    for source_op in (scalar_arithmetic.scalar_divf, vector.vector_divf):
-        exact_rules = tuple(
-            rule
-            for rule in _rules_for_source_op(compiled, source_op)
-            if "amdgpu.v_div_fixup_f32" in _rule_descriptor_keys(compiled, rule)
-        )
-        assert len(exact_rules) == 1
-        descriptor_keys = _rule_descriptor_keys(compiled, exact_rules[0])
-        assert descriptor_keys == (
-            "amdgpu.v_div_scale_f32",
-            "amdgpu.v_rcp_f32",
-            "amdgpu.v_fma_f32.neg_a_one",
-            "amdgpu.v_fma_f32",
-            "amdgpu.v_div_scale_f32",
-            "amdgpu.v_mul_f32",
-            "amdgpu.v_fma_f32.neg_a",
-            "amdgpu.v_fma_f32",
-            "amdgpu.v_fma_f32.neg_a",
-            "amdgpu.v_div_fmas_f32",
-            "amdgpu.v_div_fixup_f32",
-        )
+    for source_op, kind in (
+        (scalar_arithmetic.scalar_divf, LowerEmitKind.DESCRIPTOR_OP),
+        (vector.vector_divf, LowerEmitKind.DESCRIPTOR_OP_PER_LANE_SEQUENCE),
+    ):
+        for width in (32, 64):
+            suffix = f"f{width}"
+            rules = tuple(
+                rule
+                for rule in _rules_for_source_op(compiled, source_op)
+                if f"amdgpu.v_div_fixup_{suffix}"
+                in _rule_descriptor_keys(compiled, rule)
+            )
+            # ARCP shortens the F64 refinement. It must precede the unrestricted
+            # F64 rule. F32 ARCP has its own reciprocal path without a fixup.
+            permissions = (True, False) if width == 64 else (False,)
+            assert len(rules) == len(permissions)
+            for rule, arcp in zip(rules, permissions, strict=True):
+                guards = compiled.guards[
+                    rule.guard_start : rule.guard_start + rule.guard_count
+                ]
+                flags = [
+                    g.u64 for g in guards if g.kind == GuardKind.INSTANCE_FLAGS_HAS_ALL
+                ]
+                assert flags == (
+                    [scalar_defs.FastMathFlags.case("arcp").value] if arcp else []
+                )
+                emits = compiled.emits[
+                    rule.emit_start : rule.emit_start + rule.emit_count
+                ]
+                assert all(emit.kind is kind for emit in emits)
+                keys = _rule_descriptor_keys(compiled, rule)
+                assert keys[0] == f"amdgpu.v_div_scale_{suffix}.no_mask"
+                assert keys.count(f"amdgpu.v_div_scale_{suffix}") == 1
+                assert keys[-2:] == (
+                    f"amdgpu.v_div_fmas_{suffix}",
+                    f"amdgpu.v_div_fixup_{suffix}",
+                )
+                refinements = 2 if width == 64 and not arcp else 1
+                assert keys.count(f"amdgpu.v_fma_{suffix}.neg_a_one") == refinements
+                assert keys.count(f"amdgpu.v_fma_{suffix}.neg_a") == (
+                    2 if width == 32 else 1
+                )
 
 
 def test_packed_f16_arithmetic_rules_publish_native_pk_ops() -> None:

@@ -29,6 +29,14 @@ static iree_status_t loom_amdgpu_kernel_check_execute(
     const loom_check_emit_provider_t* provider,
     const loom_check_emit_provider_request_t* request) {
   (void)provider;
+  const iree_string_view_t input =
+      iree_string_view_trim(request->target_options);
+  const bool source = iree_string_view_equal(input, IREE_SV("input=source"));
+  if (!source && !iree_string_view_is_empty(input)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "invalid amdgpu-kernel-assembly option '%.*s'",
+                            (int)input.size, input.data);
+  }
   const loomc_emit_options_t options = {
       .type = LOOMC_STRUCTURE_TYPE_EMIT_OPTIONS,
       .structure_size = sizeof(options),
@@ -36,7 +44,9 @@ static iree_status_t loom_amdgpu_kernel_check_execute(
       .artifact_flags = LOOMC_EMIT_ARTIFACT_FLAG_TARGET_LISTING,
   };
   loomc_result_t* result = NULL;
-  iree_status_t status = loom_check_emit_artifact(request, &options, &result);
+  iree_status_t status =
+      source ? loom_check_compile_source_artifact(request, &options, &result)
+             : loom_check_emit_artifact(request, &options, &result);
   const loomc_artifact_t* listing = NULL;
   if (iree_status_is_ok(status) && result != NULL) {
     status = loom_check_compile_select_artifact(

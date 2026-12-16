@@ -1,0 +1,64 @@
+// RUN: with-checks emit amdgpu-kernel-assembly input=source
+
+// Both the original tile and the first result feed the second division.
+// Keeping a tuple for every refinement step can exhaust the register budget
+// during spill insertion. The completed kernel should need no private memory.
+amdgpu.target<gfx942> @target
+
+kernel.def target(@target) @chained_division() {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %offset = index.constant 0 : offset
+  %values = buffer.view %source[%offset] : buffer -> view<192x32xf32>
+  %results = buffer.view %destination[%offset] : buffer -> view<192x32xf32>
+  %thread = kernel.workitem.id<x> : index
+  %tile_rows = index.constant 3 : index
+  %row = index.mul %thread, %tile_rows : index
+  %x = vector.load %values[%row, 0] : view<192x32xf32> -> vector<3x32xf32>
+  %center = vector.splatf 1.0 : vector<3x32xf32>
+  %numerator = vector.addf %center, %x : vector<3x32xf32>
+  %denominator = vector.subf %center, %x : vector<3x32xf32>
+  %ratio = vector.divf %numerator, %denominator : vector<3x32xf32>
+  %quotient = vector.divf %x, %ratio : vector<3x32xf32>
+  vector.store %quotient, %results[%row, 0] : vector<3x32xf32>, view<192x32xf32>
+  kernel.return
+}
+
+// ----
+CHECK: .amdhsa_private_segment_fixed_size 0
+
+// ====
+
+// Two opposite quotients keep both inputs live. Interleaving spill traffic
+// with overlapping claims on VCC can form a scheduling cycle between the
+// scaling mask producer, its consumer, and the next clobber.
+// RUN: with-checks emit amdgpu-kernel-assembly input=source
+
+amdgpu.target<gfx942> @target
+
+kernel.def target(@target) @opposite_quotients() {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%input: buffer, %inout: buffer) {
+  %left, %right = buffer.assume.noalias %input, %inout : buffer, buffer
+  %offset = index.constant 0 : offset
+  %lhs = buffer.view %left[%offset] : buffer -> view<256x13xf64>
+  %rhs = buffer.view %right[%offset] : buffer -> view<256x13xf64>
+  %thread = kernel.workitem.id<x> : index
+  %tile_rows = index.constant 4 : index
+  %row = index.mul %thread, %tile_rows : index
+  %a = vector.load %lhs[%row, 0] : view<256x13xf64> -> vector<4x13xf64>
+  %b = vector.load %rhs[%row, 0] : view<256x13xf64> -> vector<4x13xf64>
+  %forward = vector.divf %a, %b : vector<4x13xf64>
+  %reverse = vector.divf %b, %a : vector<4x13xf64>
+  %ratio = vector.divf %forward, %reverse : vector<4x13xf64>
+  vector.store %ratio, %rhs[%row, 0] : vector<4x13xf64>, view<256x13xf64>
+  kernel.return
+}
+
+// ----
+CHECK: .amdhsa_private_segment_fixed_size 0

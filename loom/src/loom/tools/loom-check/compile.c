@@ -486,6 +486,20 @@ iree_status_t loom_check_compile_artifact(
   return status;
 }
 
+iree_status_t loom_check_compile_source_artifact(
+    const loom_check_emit_provider_request_t* request,
+    const loomc_emit_options_t* options, loomc_result_t** out_result) {
+  const loomc_compile_artifact_options_t compile_options = {
+      .type = LOOMC_STRUCTURE_TYPE_COMPILE_ARTIFACT_OPTIONS,
+      .structure_size = sizeof(compile_options),
+      .emit_options = options,
+  };
+  return loom_check_compile_artifact_module(
+      request->environment->compile_session, /*pass_program=*/NULL,
+      request->public_module, &compile_options, request->diagnostic_collector,
+      request->host_allocator, out_result);
+}
+
 iree_status_t loom_check_emit_artifact(
     const loom_check_emit_provider_request_t* request,
     const loomc_emit_options_t* options, loomc_result_t** out_result) {

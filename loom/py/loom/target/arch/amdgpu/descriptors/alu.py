@@ -4568,6 +4568,7 @@ def _v_ternary_float_overlay(
     mnemonic: str,
     semantic_tag: str,
     element_bit_width: int,
+    inputs: tuple[str, str, str] = ("a", "b", "c"),
     constraints: tuple[Constraint, ...] = (),
 ) -> AmdgpuDescriptorOverlay:
     return AmdgpuDescriptorOverlay(
@@ -4579,9 +4580,15 @@ def _v_ternary_float_overlay(
         schedule_class=_SCHEDULE_VALU,
         operands=(
             AmdgpuOperandOverlay("VDST", _v_float_result(element_bit_width)),
-            AmdgpuOperandOverlay("SRC0", _v_float_operand("a", element_bit_width)),
-            AmdgpuOperandOverlay("SRC1", _v_float_operand("b", element_bit_width)),
-            AmdgpuOperandOverlay("SRC2", _v_float_operand("c", element_bit_width)),
+            AmdgpuOperandOverlay(
+                "SRC0", _v_float_operand(inputs[0], element_bit_width)
+            ),
+            AmdgpuOperandOverlay(
+                "SRC1", _v_float_operand(inputs[1], element_bit_width)
+            ),
+            AmdgpuOperandOverlay(
+                "SRC2", _v_float_operand(inputs[2], element_bit_width)
+            ),
         ),
         constraints=constraints,
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
@@ -5773,20 +5780,27 @@ def _v_rcp_f64_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
-def _v_div_scale_f64_overlay() -> AmdgpuDescriptorOverlay:
-    return AmdgpuDescriptorOverlay(
-        descriptor_key="amdgpu.v_div_scale_f64",
-        instruction_name="V_DIV_SCALE_F64",
-        mnemonic="v_div_scale_f64",
+def _v_division_overlays(
+    element_bit_width: int, *, null_destination: bool = True
+) -> tuple[AmdgpuDescriptorOverlay, ...]:
+    def ternary(
+        operation: str, inputs: tuple[str, str, str]
+    ) -> AmdgpuDescriptorOverlay:
+        mnemonic = f"v_div_{operation}_f{element_bit_width}"
+        return _v_ternary_float_overlay(
+            descriptor_key=f"amdgpu.{mnemonic}",
+            instruction_name=mnemonic.upper(),
+            mnemonic=mnemonic,
+            semantic_tag=f"float.div.{operation}.f{element_bit_width}",
+            element_bit_width=element_bit_width,
+            inputs=inputs,
+        )
+
+    inputs = ("value", "denominator", "numerator")
+    native_inputs = tuple(_native_operand(name) for name in inputs)
+    scale = replace(
+        ternary("scale", inputs),
         encoding_name="VOP3_SDST_ENC",
-        semantic_tag="float.div.scale.f64",
-        schedule_class=_SCHEDULE_VALU,
-        operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_result(units=2)),
-            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("value", units=2)),
-            AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("denominator", units=2)),
-            AmdgpuOperandOverlay("SRC2", _sgpr_vgpr_operand("numerator", units=2)),
-        ),
         ignored_operands=(
             AmdgpuIgnoredOperandOverlay(
                 "SDST",
@@ -5799,48 +5813,51 @@ def _v_div_scale_f64_overlay() -> AmdgpuDescriptorOverlay:
         ),
         asm_forms=_asm(
             results=("dst", "mask"),
-            operands=("value", "denominator", "numerator"),
+            operands=inputs,
+            native_assembly_values=(
+                _native_result("dst"),
+                _native_result("mask"),
+                *native_inputs,
+            ),
         ),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
     )
 
-
-def _v_div_fmas_f64_overlay() -> AmdgpuDescriptorOverlay:
-    return AmdgpuDescriptorOverlay(
-        descriptor_key="amdgpu.v_div_fmas_f64",
-        instruction_name="V_DIV_FMAS_F64",
-        mnemonic="v_div_fmas_f64",
-        encoding_name="ENC_VOP3",
-        semantic_tag="float.div.fmas.f64",
-        schedule_class=_SCHEDULE_VALU,
-        operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_result(units=2)),
-            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("a", units=2)),
-            AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("b", units=2)),
-            AmdgpuOperandOverlay("SRC2", _sgpr_vgpr_operand("c", units=2)),
+    # The scaled denominator has no mask consumer. Where SDST cannot
+    # encode NULL the instruction still clobbers architectural VCC.
+    destination = "NULL" if null_destination else "VCC_LO"
+    clobber = _vcc_output(
+        replace(_vcc_result(), role=OperandRole.IMPLICIT), xml_operand_required=False
+    )
+    scale_no_mask = replace(
+        scale,
+        descriptor_key=f"{scale.descriptor_key}.no_mask",
+        ignored_operands=(
+            AmdgpuIgnoredOperandOverlay(
+                "SDST",
+                ignore_reason="unused-division-scale-mask",
+                fixed_encoding_value=_predefined(destination, "OPR_SDST"),
+            ),
         ),
+        implicit_operands=() if null_destination else (clobber,),
+        asm_forms=_asm(
+            mnemonic=f"{scale.mnemonic}_no_mask",
+            native_assembly_mnemonic=scale.mnemonic,
+            results=("dst",),
+            operands=inputs,
+            native_assembly_values=(
+                _native_result("dst"),
+                _native_literal("null" if null_destination else "vcc"),
+                *native_inputs,
+            ),
+        ),
+    )
+    fmas = replace(
+        ternary("fmas", ("a", "b", "c")),
         implicit_operands=(_vcc_input(_vcc_predicate("scale_mask")),),
         asm_forms=_asm(results=("dst",), operands=("a", "b", "c", "scale_mask")),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
     )
-
-
-def _v_div_fixup_f64_overlay() -> AmdgpuDescriptorOverlay:
-    return AmdgpuDescriptorOverlay(
-        descriptor_key="amdgpu.v_div_fixup_f64",
-        instruction_name="V_DIV_FIXUP_F64",
-        mnemonic="v_div_fixup_f64",
-        encoding_name="ENC_VOP3",
-        semantic_tag="float.div.fixup.f64",
-        schedule_class=_SCHEDULE_VALU,
-        operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_result(units=2)),
-            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("quotient", units=2)),
-            AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("denominator", units=2)),
-            AmdgpuOperandOverlay("SRC2", _sgpr_vgpr_operand("numerator", units=2)),
-        ),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
-    )
+    fixup = ternary("fixup", ("quotient", "denominator", "numerator"))
+    return scale, scale_no_mask, fmas, fixup
 
 
 def _v_rsq_f32_overlay() -> AmdgpuDescriptorOverlay:
@@ -5858,79 +5875,6 @@ def _v_rcp_f32_overlay() -> AmdgpuDescriptorOverlay:
         instruction_name="V_RCP_F32",
         mnemonic="v_rcp_f32",
         semantic_tag="float.reciprocal.f32",
-    )
-
-
-def _v_div_scale_f32_overlay() -> AmdgpuDescriptorOverlay:
-    return AmdgpuDescriptorOverlay(
-        descriptor_key="amdgpu.v_div_scale_f32",
-        instruction_name="V_DIV_SCALE_F32",
-        mnemonic="v_div_scale_f32",
-        encoding_name="VOP3_SDST_ENC",
-        semantic_tag="float.div.scale.f32",
-        schedule_class=_SCHEDULE_VALU,
-        operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_result()),
-            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("value")),
-            AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("denominator")),
-            AmdgpuOperandOverlay("SRC2", _sgpr_vgpr_operand("numerator")),
-        ),
-        ignored_operands=(
-            AmdgpuIgnoredOperandOverlay(
-                "SDST",
-                ignore_reason="fixed-architectural-vcc-scale-mask",
-                fixed_encoding_value=_predefined("VCC_LO", "OPR_SDST"),
-            ),
-        ),
-        implicit_operands=(
-            _vcc_output(_vcc_result("mask"), xml_operand_required=False),
-        ),
-        asm_forms=_asm(
-            results=("dst", "mask"),
-            operands=("value", "denominator", "numerator"),
-        ),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
-    )
-
-
-def _v_div_fmas_f32_overlay() -> AmdgpuDescriptorOverlay:
-    return AmdgpuDescriptorOverlay(
-        descriptor_key="amdgpu.v_div_fmas_f32",
-        instruction_name="V_DIV_FMAS_F32",
-        mnemonic="v_div_fmas_f32",
-        encoding_name="ENC_VOP3",
-        semantic_tag="float.div.fmas.f32",
-        schedule_class=_SCHEDULE_VALU,
-        operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_result()),
-            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("a")),
-            AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("b")),
-            AmdgpuOperandOverlay("SRC2", _sgpr_vgpr_operand("c")),
-        ),
-        implicit_operands=(_vcc_input(_vcc_predicate("scale_mask")),),
-        asm_forms=_asm(
-            results=("dst",),
-            operands=("a", "b", "c", "scale_mask"),
-        ),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
-    )
-
-
-def _v_div_fixup_f32_overlay() -> AmdgpuDescriptorOverlay:
-    return AmdgpuDescriptorOverlay(
-        descriptor_key="amdgpu.v_div_fixup_f32",
-        instruction_name="V_DIV_FIXUP_F32",
-        mnemonic="v_div_fixup_f32",
-        encoding_name="ENC_VOP3",
-        semantic_tag="float.div.fixup.f32",
-        schedule_class=_SCHEDULE_VALU,
-        operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_result()),
-            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("quotient")),
-            AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("denominator")),
-            AmdgpuOperandOverlay("SRC2", _sgpr_vgpr_operand("numerator")),
-        ),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
     )
 
 
@@ -8458,12 +8402,7 @@ __all__ = (
     "_v_cvt_scalef32_pk_packed8_overlays",
     "_v_cvt_u32_f32_overlay",
     "_v_pack_b32_f16_overlay",
-    "_v_div_fixup_f32_overlay",
-    "_v_div_fmas_f32_overlay",
-    "_v_div_scale_f32_overlay",
-    "_v_div_scale_f64_overlay",
-    "_v_div_fmas_f64_overlay",
-    "_v_div_fixup_f64_overlay",
+    "_v_division_overlays",
     "_v_cos_f32_overlay",
     "_v_exp_f32_overlay",
     "_v_integral_rounding_overlays",

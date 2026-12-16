@@ -334,7 +334,9 @@ def _rdna_scalar_domain_fma_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
     )
 
 
-def _floating_arithmetic_support_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
+def _floating_arithmetic_support_overlays(
+    *, null_destination: bool = True
+) -> tuple[AmdgpuDescriptorOverlay, ...]:
     return (
         *floating_exponent_overlays(),
         *_v_integral_rounding_overlays(),
@@ -342,9 +344,8 @@ def _floating_arithmetic_support_overlays() -> tuple[AmdgpuDescriptorOverlay, ..
         _v_sqrt_f64_overlay(),
         _v_rsq_f64_overlay(),
         _v_rcp_f64_overlay(),
-        _v_div_scale_f64_overlay(),
-        _v_div_fmas_f64_overlay(),
-        _v_div_fixup_f64_overlay(),
+        *_v_division_overlays(32, null_destination=null_destination),
+        *_v_division_overlays(64, null_destination=null_destination),
         *_v_cvt_f64_integer_overlays(),
         *_v_cvt_integer_f64_overlays(),
     )
@@ -453,7 +454,7 @@ def _cdna_core_overlays(
         *_integer_bitwise_permute_overlays(include_vop3_literal_forms=False),
         *_v_binary_f32_overlays(),
         *_v_binary_f64_overlays(),
-        *_floating_arithmetic_support_overlays(),
+        *_floating_arithmetic_support_overlays(null_destination=False),
         *_v_binary_f16_overlays(),
         _v_med3_num_f32_overlay(),
         *_v_binary_f32_dpp_legacy_overlays(),
@@ -491,9 +492,6 @@ def _cdna_core_overlays(
         _v_sqrt_f32_overlay(),
         _v_rsq_f32_overlay(),
         _v_rcp_f32_overlay(),
-        _v_div_scale_f32_overlay(),
-        _v_div_fmas_f32_overlay(),
-        _v_div_fixup_f32_overlay(),
         _v_cvt_f32_f16_overlay(),
         _v_cvt_f16_f32_overlay(),
         _v_cvt_pkrtz_f16_f32_overlay(),
@@ -1225,9 +1223,6 @@ def _gfx11_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
         _v_sqrt_f32_overlay(),
         _v_rsq_f32_overlay(),
         _v_rcp_f32_overlay(),
-        _v_div_scale_f32_overlay(),
-        _v_div_fmas_f32_overlay(),
-        _v_div_fixup_f32_overlay(),
         _v_cvt_f32_f16_overlay(encoding_name="ENC_VOP3"),
         _v_cvt_f32_f16_input_high_overlay(),
         _v_cvt_f16_f32_overlay(),
@@ -2099,9 +2094,6 @@ def _rdna4_core_overlays(
         _v_sqrt_f32_overlay(),
         _v_rsq_f32_overlay(),
         _v_rcp_f32_overlay(),
-        _v_div_scale_f32_overlay(),
-        _v_div_fmas_f32_overlay(),
-        _v_div_fixup_f32_overlay(),
         _v_cvt_f32_f16_overlay(encoding_name="ENC_VOP3"),
         _v_cvt_f32_f16_input_high_overlay(op_sel_field="OPSEL"),
         _v_cvt_f16_f32_overlay(),

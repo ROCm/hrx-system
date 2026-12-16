@@ -172,6 +172,8 @@ _DESCRIPTOR_KEYS = (
     "amdgpu.v_rsq_f32",
     "amdgpu.v_rcp_f32",
     "amdgpu.v_rcp_f64",
+    "amdgpu.v_div_scale_f32.no_mask",
+    "amdgpu.v_div_scale_f64.no_mask",
     "amdgpu.v_div_scale_f32",
     "amdgpu.v_div_fmas_f32",
     "amdgpu.v_div_fixup_f32",
@@ -2457,206 +2459,58 @@ def _divf_arcp_rule(
     )
 
 
-def _divf_exact_rule(source_op: Op, type_pattern: TypePattern) -> DescriptorRule:
-    scale = _descriptor("amdgpu.v_div_scale_f32")
-    reciprocal = _descriptor("amdgpu.v_rcp_f32")
-    multiply = _descriptor("amdgpu.v_mul_f32")
-    fma = _descriptor("amdgpu.v_fma_f32")
-    neg_fma = _descriptor("amdgpu.v_fma_f32.neg_a")
-    neg_fma_one = _descriptor("amdgpu.v_fma_f32.neg_a_one")
-    fmas = _descriptor("amdgpu.v_div_fmas_f32")
-    fixup = _descriptor("amdgpu.v_div_fixup_f32")
-    result_type = _F32
-    numerator = _f32_vgpr_operand("lhs")
-    denominator = _f32_vgpr_operand("rhs")
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=scale,
-        report_key=_report_key(source_op, "exact_fixup"),
-        guards=(
-            *_typed_guards(("lhs", "rhs", "result"), type_pattern),
-            Guard.value_materializable(
-                "lhs",
-                F32_VGPR_MATERIALIZER.name,
-                diagnostic=_F32_VGPR_DIAGNOSTIC,
-            ),
-            Guard.value_materializable(
-                "rhs",
-                F32_VGPR_MATERIALIZER.name,
-                diagnostic=_F32_VGPR_DIAGNOSTIC,
-            ),
-            Guard.descriptor_available(scale),
-            Guard.descriptor_available(reciprocal),
-            Guard.descriptor_available(multiply),
-            Guard.descriptor_available(fma),
-            Guard.descriptor_available(neg_fma),
-            Guard.descriptor_available(neg_fma_one),
-            Guard.descriptor_available(fmas),
-            Guard.descriptor_available(fixup),
-        ),
-        emit=(
-            EmitDescriptorOp(
-                descriptor=scale,
-                operands={
-                    "value": denominator,
-                    "denominator": denominator,
-                    "numerator": numerator,
-                },
-                results={
-                    "dst": ValueRef.temporary("scaled_denominator"),
-                    "mask": ValueRef.temporary("denominator_scale_mask"),
-                },
-                result_types={
-                    "dst": DescriptorResultType(),
-                    "mask": DescriptorResultType(),
-                },
-                form=_emit_form(type_pattern),
-            ),
-            EmitDescriptorOp(
-                descriptor=reciprocal,
-                operands={"input": ValueRef.temporary("scaled_denominator")},
-                results={"dst": ValueRef.temporary("reciprocal")},
-                result_types={"dst": result_type},
-                form=_emit_form(type_pattern),
-            ),
-            EmitDescriptorOp(
-                descriptor=neg_fma_one,
-                operands={
-                    "a": ValueRef.temporary("scaled_denominator"),
-                    "b": ValueRef.temporary("reciprocal"),
-                },
-                results={"dst": ValueRef.temporary("reciprocal_error")},
-                result_types={"dst": result_type},
-                form=_emit_form(type_pattern),
-            ),
-            EmitDescriptorOp(
-                descriptor=fma,
-                operands={
-                    "a": ValueRef.temporary("reciprocal_error"),
-                    "b": ValueRef.temporary("reciprocal"),
-                    "c": ValueRef.temporary("reciprocal"),
-                },
-                results={"dst": ValueRef.temporary("refined_reciprocal")},
-                result_types={"dst": result_type},
-                form=_emit_form(type_pattern),
-            ),
-            EmitDescriptorOp(
-                descriptor=scale,
-                operands={
-                    "value": numerator,
-                    "denominator": denominator,
-                    "numerator": numerator,
-                },
-                results={
-                    "dst": ValueRef.temporary("scaled_numerator"),
-                    "mask": ValueRef.temporary("scale_mask"),
-                },
-                result_types={
-                    "dst": DescriptorResultType(),
-                    "mask": DescriptorResultType(),
-                },
-                form=_emit_form(type_pattern),
-            ),
-            EmitDescriptorOp(
-                descriptor=multiply,
-                operands={
-                    "lhs": ValueRef.temporary("scaled_numerator"),
-                    "rhs": ValueRef.temporary("refined_reciprocal"),
-                },
-                results={"dst": ValueRef.temporary("quotient0")},
-                result_types={"dst": result_type},
-                form=_emit_form(type_pattern),
-            ),
-            EmitDescriptorOp(
-                descriptor=neg_fma,
-                operands={
-                    "a": ValueRef.temporary("scaled_denominator"),
-                    "b": ValueRef.temporary("quotient0"),
-                    "c": ValueRef.temporary("scaled_numerator"),
-                },
-                results={"dst": ValueRef.temporary("remainder0")},
-                result_types={"dst": result_type},
-                form=_emit_form(type_pattern),
-            ),
-            EmitDescriptorOp(
-                descriptor=fma,
-                operands={
-                    "a": ValueRef.temporary("remainder0"),
-                    "b": ValueRef.temporary("refined_reciprocal"),
-                    "c": ValueRef.temporary("quotient0"),
-                },
-                results={"dst": ValueRef.temporary("quotient1")},
-                result_types={"dst": result_type},
-                form=_emit_form(type_pattern),
-            ),
-            EmitDescriptorOp(
-                descriptor=neg_fma,
-                operands={
-                    "a": ValueRef.temporary("scaled_denominator"),
-                    "b": ValueRef.temporary("quotient1"),
-                    "c": ValueRef.temporary("scaled_numerator"),
-                },
-                results={"dst": ValueRef.temporary("remainder1")},
-                result_types={"dst": result_type},
-                form=_emit_form(type_pattern),
-            ),
-            EmitDescriptorOp(
-                descriptor=fmas,
-                operands={
-                    "a": ValueRef.temporary("remainder1"),
-                    "b": ValueRef.temporary("refined_reciprocal"),
-                    "c": ValueRef.temporary("quotient1"),
-                    "scale_mask": ValueRef.temporary("scale_mask"),
-                },
-                results={"dst": ValueRef.temporary("quotient2")},
-                result_types={"dst": result_type},
-                form=_emit_form(type_pattern),
-            ),
-            EmitDescriptorOp(
-                descriptor=fixup,
-                operands={
-                    "quotient": ValueRef.temporary("quotient2"),
-                    "denominator": denominator,
-                    "numerator": numerator,
-                },
-                results={"dst": ValueRef.result("result")},
-                form=_emit_form(type_pattern),
-            ),
-        ),
-    )
-
-
-def _divf_f64_rule(
-    source_op: Op, type_pattern: TypePattern, *, allow_reciprocal: bool
+def _divf_fixup_rule(
+    source_op: Op, type_pattern: TypePattern, *, allow_reciprocal: bool = False
 ) -> DescriptorRule:
-    # DIV_SCALE handles denormal ranges; DIV_FMAS and DIV_FIXUP finish rounding
-    # and exceptional cases. ARCP permits one reciprocal Newton round: the
-    # quotient residual supplies the next correction, bounding finite error
-    # to two ULP without weakening the range or exceptional-value contract.
+    # DIV_SCALE handles the denormal range. Its numerator mask lives in
+    # VCC until DIV_FMAS consumes it. Complete this sequence for one lane
+    # before writing the next mask, collecting only the final quotients.
+    per_lane = type_pattern.kind == "vector"
+    form = DescriptorEmitForm.PER_LANE_SEQUENCE if per_lane else DescriptorEmitForm.OP
+    binary32 = type_pattern in (_F32, _VEC_F32_STATIC)
+    suffix = "f32" if binary32 else "f64"
     descriptors = {
-        name: _descriptor(f"amdgpu.v_{name}_f64")
-        for name in (
-            "div_scale",
-            "rcp",
-            "fma",
-            "mul",
-            "div_fmas",
-            "div_fixup",
-        )
+        name: _descriptor(f"amdgpu.v_{name}_{suffix}")
+        for name in ("div_scale", "rcp", "mul", "fma", "div_fmas", "div_fixup")
     }
-    descriptors["residual"] = _descriptor("amdgpu.v_fma_f64.neg_a")
-    descriptors["reciprocal_error"] = _descriptor("amdgpu.v_fma_f64.neg_a_one")
-    numerator = ValueRef.operand("lhs", materializer=REGISTERS_VGPR_MATERIALIZER.name)
-    denominator = ValueRef.operand("rhs", materializer=REGISTERS_VGPR_MATERIALIZER.name)
-    temp = ValueRef.temporary
-    emit = []
+    descriptors["denominator"] = _descriptor(f"amdgpu.v_div_scale_{suffix}.no_mask")
+    descriptors["residual"] = _descriptor(f"amdgpu.v_fma_{suffix}.neg_a")
+    descriptors["reciprocal_error"] = _descriptor(f"amdgpu.v_fma_{suffix}.neg_a_one")
+
+    # Only DIV_SCALE and DIV_FIXUP read the original inputs. Let their
+    # VOP3 source limits govern each lane without copying whole tuples.
+    if per_lane:
+        numerator = ValueRef.operand("lhs")
+        denominator = ValueRef.operand("rhs")
+        input_guards: tuple[Guard, ...] = ()
+    else:
+        materializer = (
+            F32_VGPR_MATERIALIZER if binary32 else REGISTERS_VGPR_MATERIALIZER
+        )
+        numerator = _materialized_operand("lhs", materializer)
+        denominator = _materialized_operand("rhs", materializer)
+        input_guards = tuple(
+            Guard.value_materializable(
+                field,
+                materializer.name,
+                diagnostic=_F32_VGPR_DIAGNOSTIC if binary32 else None,
+            )
+            for field in ("lhs", "rhs")
+        )
+
+    emit: list[EmitDescriptorOp] = []
+    temporary = ValueRef.temporary
 
     def instruction(
-        name: str, result: ValueRef, *, mask: str | None = None, **operands: ValueRef
+        name: str,
+        result: ValueRef,
+        *,
+        mask: ValueRef | None = None,
+        **operands: ValueRef,
     ) -> ValueRef:
         results = {"dst": result}
         if mask is not None:
-            results["mask"] = temp(mask)
+            results["mask"] = mask
         emit.append(
             EmitDescriptorOp(
                 descriptor=descriptors[name],
@@ -2667,72 +2521,98 @@ def _divf_f64_rule(
                     for role, value in results.items()
                     if value.kind == SourceValueKind.TEMPORARY
                 },
-                form=_emit_form(type_pattern),
+                form=form,
+                operand_materialization=(
+                    DescriptorOperandMaterialization.TARGET
+                    if per_lane and name in ("denominator", "div_scale", "div_fixup")
+                    else DescriptorOperandMaterialization.DIRECT
+                ),
             )
         )
         return result
 
     scaled_denominator = instruction(
-        "div_scale",
-        temp("scaled_denominator"),
+        "denominator",
+        temporary("scaled_denominator"),
         value=denominator,
         denominator=denominator,
         numerator=numerator,
-        mask="denominator_scale_mask",
     )
-    reciprocal = instruction("rcp", temp("reciprocal"), input=scaled_denominator)
+    reciprocal = instruction("rcp", temporary("reciprocal"), input=scaled_denominator)
     error = instruction(
-        "reciprocal_error", temp("error0"), a=scaled_denominator, b=reciprocal
+        "reciprocal_error", temporary("error0"), a=scaled_denominator, b=reciprocal
     )
     refined = instruction(
-        "fma", temp("refined_reciprocal0"), a=reciprocal, b=error, c=reciprocal
+        "fma",
+        temporary("refined_reciprocal0"),
+        a=error if binary32 else reciprocal,
+        b=reciprocal if binary32 else error,
+        c=reciprocal,
     )
-    if not allow_reciprocal:
+    # Strict binary64 needs a second Newton step. With ARCP the final
+    # quotient residual supplies the next correction, within two ULP.
+    refine_twice = not binary32 and not allow_reciprocal
+    if refine_twice:
         error = instruction(
-            "reciprocal_error", temp("error1"), a=scaled_denominator, b=refined
+            "reciprocal_error", temporary("error1"), a=scaled_denominator, b=refined
         )
+    scale_mask = temporary("scale_mask")
     scaled_numerator = instruction(
         "div_scale",
-        temp("scaled_numerator"),
+        temporary("scaled_numerator"),
         value=numerator,
         denominator=denominator,
         numerator=numerator,
-        mask="scale_mask",
+        mask=scale_mask,
     )
-    if not allow_reciprocal:
+    if refine_twice:
         refined = instruction(
-            "fma", temp("refined_reciprocal1"), a=refined, b=error, c=refined
+            "fma", temporary("refined_reciprocal1"), a=refined, b=error, c=refined
         )
-    quotient = instruction("mul", temp("quotient0"), lhs=scaled_numerator, rhs=refined)
+    quotient = instruction(
+        "mul", temporary("quotient0"), lhs=scaled_numerator, rhs=refined
+    )
     remainder = instruction(
         "residual",
-        temp("remainder"),
+        temporary("remainder0"),
         a=scaled_denominator,
         b=quotient,
         c=scaled_numerator,
     )
-    corrected = instruction(
+    # Binary32 refines the quotient once before the scaled rounding step.
+    if binary32:
+        quotient = instruction(
+            "fma", temporary("quotient1"), a=remainder, b=refined, c=quotient
+        )
+        remainder = instruction(
+            "residual",
+            temporary("remainder1"),
+            a=scaled_denominator,
+            b=quotient,
+            c=scaled_numerator,
+        )
+    rounded = instruction(
         "div_fmas",
-        temp("quotient1"),
+        temporary("rounded"),
         a=remainder,
         b=refined,
         c=quotient,
-        scale_mask=temp("scale_mask"),
+        scale_mask=scale_mask,
     )
     instruction(
         "div_fixup",
         ValueRef.result("result"),
-        quotient=corrected,
+        quotient=rounded,
         denominator=denominator,
         numerator=numerator,
     )
+    report = "exact_fixup" if binary32 else "exact_f64_fixup"
+    if allow_reciprocal:
+        report = "arcp_f64_refined"
     return DescriptorRule(
         source_op=source_op,
         descriptor=descriptors["div_scale"],
-        report_key=_report_key(
-            source_op,
-            "arcp_f64_refined" if allow_reciprocal else "exact_f64_fixup",
-        ),
+        report_key=_report_key(source_op, report),
         guards=(
             *_typed_guards(("lhs", "rhs", "result"), type_pattern),
             *(
@@ -2740,8 +2620,7 @@ def _divf_f64_rule(
                 if allow_reciprocal
                 else ()
             ),
-            Guard.value_materializable("lhs", REGISTERS_VGPR_MATERIALIZER.name),
-            Guard.value_materializable("rhs", REGISTERS_VGPR_MATERIALIZER.name),
+            *input_guards,
             *(
                 Guard.descriptor_available(descriptor)
                 for descriptor in descriptors.values()
@@ -4710,9 +4589,11 @@ def _rules() -> tuple[ContractCase, ...]:
             _divf_arcp_one_rule(vector.vector_divf, _VEC_F32_STATIC),
             _divf_arcp_literal_lhs_rule(vector.vector_divf, _VEC_F32_STATIC),
             _divf_arcp_rule(vector.vector_divf, _VEC_F32_STATIC),
-            _divf_exact_rule(vector.vector_divf, _VEC_F32_STATIC),
-            _divf_f64_rule(vector.vector_divf, _VEC_F64_STATIC, allow_reciprocal=True),
-            _divf_f64_rule(vector.vector_divf, _VEC_F64_STATIC, allow_reciprocal=False),
+            _divf_fixup_rule(vector.vector_divf, _VEC_F32_STATIC),
+            _divf_fixup_rule(
+                vector.vector_divf, _VEC_F64_STATIC, allow_reciprocal=True
+            ),
+            _divf_fixup_rule(vector.vector_divf, _VEC_F64_STATIC),
             _packed_f32_vector_fma_rule(),
             *_packed_f16_vector_fma_rules(),
             _packed_bf16_vector_fma_rule(),
@@ -4981,9 +4862,11 @@ def _rules() -> tuple[ContractCase, ...]:
             _divf_arcp_one_rule(scalar_arithmetic.scalar_divf, _F32),
             _divf_arcp_literal_lhs_rule(scalar_arithmetic.scalar_divf, _F32),
             _divf_arcp_rule(scalar_arithmetic.scalar_divf, _F32),
-            _divf_exact_rule(scalar_arithmetic.scalar_divf, _F32),
-            _divf_f64_rule(scalar_arithmetic.scalar_divf, _F64, allow_reciprocal=True),
-            _divf_f64_rule(scalar_arithmetic.scalar_divf, _F64, allow_reciprocal=False),
+            _divf_fixup_rule(scalar_arithmetic.scalar_divf, _F32),
+            _divf_fixup_rule(
+                scalar_arithmetic.scalar_divf, _F64, allow_reciprocal=True
+            ),
+            _divf_fixup_rule(scalar_arithmetic.scalar_divf, _F64),
             _fma_rule(scalar_math.scalar_fmaf, _F16, "amdgpu.v_fma_f16"),
             *_f32_fma_rules(scalar_math.scalar_fmaf, _F32),
             _fma_rule(scalar_math.scalar_fmaf, _F64, "amdgpu.v_fma_f64"),

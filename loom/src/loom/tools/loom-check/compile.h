@@ -143,6 +143,13 @@ iree_status_t loom_check_compile_artifact(
     const loom_check_compile_artifact_options_t* options,
     loomc_result_t** out_result);
 
+// Compiles source IR through the default target pipeline, including ABI
+// and resource preparation. Ownership and diagnostics match
+// loom_check_compile_artifact.
+iree_status_t loom_check_compile_source_artifact(
+    const loom_check_emit_provider_request_t* request,
+    const loomc_emit_options_t* options, loomc_result_t** out_result);
+
 // Emits artifacts from the request's prepared public module without running
 // passes or materializing roots. Result ownership and diagnostic handling are
 // the same as loom_check_compile_artifact.
