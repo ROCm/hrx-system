@@ -25,7 +25,7 @@ typedef struct loom_serve_text_tool_xml_cursor_t {
   iree_string_view_t remaining;
   // Generation stopped at its token limit instead of producing EOS.
   bool truncated;
-  // A valid grammar prefix ended before the current call was complete.
+  // A valid grammar prefix ended before the current wrapper was complete.
   bool incomplete;
 } loom_serve_text_tool_xml_cursor_t;
 
@@ -42,19 +42,29 @@ static iree_string_view_t loom_serve_text_tool_xml_skip_space(
   return text;
 }
 
-static iree_status_t loom_serve_text_tool_xml_consume(
+// Consume a complete marker or mark the wrapper incomplete at a token
+// cutoff. A mismatch leaves the tag available for another legal marker.
+static bool loom_serve_text_tool_xml_consume(
     loom_serve_text_tool_xml_cursor_t* cursor, iree_string_view_t literal) {
   if (cursor->incomplete) {
-    return iree_ok_status();
+    return false;
   }
   cursor->remaining = loom_serve_text_tool_xml_skip_space(cursor->remaining);
-  if (!iree_string_view_consume_prefix(&cursor->remaining, literal)) {
-    if (cursor->truncated &&
-        (!cursor->remaining.size ||
-         iree_string_view_starts_with(literal, cursor->remaining))) {
-      cursor->incomplete = true;
-      return iree_ok_status();
-    }
+  if (iree_string_view_consume_prefix(&cursor->remaining, literal)) {
+    return true;
+  }
+  if (cursor->truncated &&
+      (!cursor->remaining.size ||
+       iree_string_view_starts_with(literal, cursor->remaining))) {
+    cursor->incomplete = true;
+  }
+  return false;
+}
+
+static iree_status_t loom_serve_text_tool_xml_expect(
+    loom_serve_text_tool_xml_cursor_t* cursor, iree_string_view_t literal) {
+  if (!loom_serve_text_tool_xml_consume(cursor, literal) &&
+      !cursor->incomplete) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "generated tool call expected '%.*s'",
                             (int)literal.size, literal.data);
@@ -62,14 +72,10 @@ static iree_status_t loom_serve_text_tool_xml_consume(
   return iree_ok_status();
 }
 
+// The caller has consumed the tag through '='. All bytes up to '>' are data.
 static iree_status_t loom_serve_text_tool_xml_name(
-    loom_serve_text_tool_xml_cursor_t* cursor, iree_string_view_t prefix,
-    iree_string_view_t* out_name) {
+    loom_serve_text_tool_xml_cursor_t* cursor, iree_string_view_t* out_name) {
   *out_name = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(loom_serve_text_tool_xml_consume(cursor, prefix));
-  if (cursor->incomplete) {
-    return iree_ok_status();
-  }
   const iree_host_size_t end =
       iree_string_view_find_char(cursor->remaining, '>', 0);
   if (end == IREE_STRING_VIEW_NPOS) {
@@ -235,83 +241,108 @@ static iree_status_t loom_serve_text_tool_xml_parameter_value(
   return loom_serve_text_tool_xml_quote(arguments, value);
 }
 
-static iree_status_t loom_serve_text_tool_xml_parameters_parse(
-    loom_serve_text_tool_xml_cursor_t* cursor,
-    const loom_serve_text_chat_tool_t* tool, iree_string_builder_t* arguments) {
+// The opening '<parameter=' has been consumed. Only the first literal
+// '</parameter>' delimits its value, even if it contains other complete tags.
+static iree_status_t loom_serve_text_tool_xml_parameter(
+    loom_serve_text_tool_xml_cursor_t* cursor, iree_string_view_t properties,
+    iree_string_builder_t* key_scratch, iree_string_builder_t* arguments) {
+  iree_string_view_t name;
+  IREE_RETURN_IF_ERROR(loom_serve_text_tool_xml_name(cursor, &name));
   if (cursor->incomplete) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(arguments, "{"));
-  iree_string_builder_t key_scratch;
-  iree_string_builder_initialize(arguments->allocator, &key_scratch);
-  iree_string_view_t properties = iree_string_view_empty();
-  iree_status_t status = iree_ok_status();
-  if (tool) {
-    loom_serve_text_tool_xml_field_t field;
-    status = loom_serve_text_tool_xml_field(
-        tool->parameters, IREE_SV("properties"), &key_scratch, &field);
-    if (field.type == IREE_JSON_VALUE_TYPE_OBJECT) {
-      properties = field.value;
+  const iree_string_view_t end_tag = IREE_SV("</parameter>");
+  const iree_host_size_t end =
+      iree_string_view_find(cursor->remaining, end_tag, 0);
+  if (end == IREE_STRING_VIEW_NPOS) {
+    if (cursor->truncated) {
+      cursor->incomplete = true;
+      return iree_ok_status();
+    }
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "unterminated generated parameter");
+  }
+  iree_string_view_t value = iree_string_view_substr(cursor->remaining, 0, end);
+  cursor->remaining =
+      iree_string_view_remove_prefix(cursor->remaining, end + end_tag.size);
+  if (!arguments) {
+    return iree_ok_status();
+  }
+
+  // Remove the template's one framing newline, preserving string content.
+  if (!iree_string_view_consume_prefix(&value, IREE_SV("\r\n"))) {
+    iree_string_view_consume_prefix(&value, IREE_SV("\n"));
+  }
+  if (!iree_string_view_consume_suffix(&value, IREE_SV("\r\n"))) {
+    iree_string_view_consume_suffix(&value, IREE_SV("\n"));
+  }
+  if (iree_string_builder_size(arguments) > 1) {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(arguments, ","));
+  }
+  IREE_RETURN_IF_ERROR(loom_serve_text_tool_xml_quote(arguments, name));
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(arguments, ":"));
+  return loom_serve_text_tool_xml_parameter_value(properties, name, value,
+                                                  key_scratch, arguments);
+}
+
+// Read a body after '<function='. An unfinished wrapper at the token limit
+// is discarded regardless of size. Beyond the call limit continue checking
+// framing without looking up schemas or growing any buffers.
+static iree_status_t loom_serve_text_tool_xml_function(
+    loom_serve_text_tool_xml_cursor_t* cursor,
+    const loom_serve_text_tool_schemas_t* schemas, iree_host_size_t ordinal,
+    iree_string_builder_t* key_scratch, iree_string_builder_t* arguments,
+    iree_string_builder_t* tool_calls) {
+  iree_string_view_t name;
+  IREE_RETURN_IF_ERROR(loom_serve_text_tool_xml_name(cursor, &name));
+  const bool emit = ordinal < LOOM_SERVE_TEXT_CHAT_MAX_TOOL_COUNT;
+  iree_string_view_t argument_text = IREE_SV("{}");
+  const iree_string_view_t parameter_tag = IREE_SV("<parameter=");
+  if (loom_serve_text_tool_xml_consume(cursor, parameter_tag)) {
+    iree_string_view_t properties = iree_string_view_empty();
+    if (emit) {
+      const loom_serve_text_chat_tool_t* tool =
+          loom_serve_text_tool_schemas_find(schemas, name);
+      if (tool) {
+        loom_serve_text_tool_xml_field_t field;
+        IREE_RETURN_IF_ERROR(loom_serve_text_tool_xml_field(
+            tool->parameters, IREE_SV("properties"), key_scratch, &field));
+        if (field.type == IREE_JSON_VALUE_TYPE_OBJECT) {
+          properties = field.value;
+        }
+      }
+      iree_string_builder_reset(arguments);
+      IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(arguments, "{"));
+    }
+    iree_status_t status = iree_ok_status();
+    do {
+      status = loom_serve_text_tool_xml_parameter(
+          cursor, properties, key_scratch, emit ? arguments : NULL);
+    } while (iree_status_is_ok(status) &&
+             loom_serve_text_tool_xml_consume(cursor, parameter_tag));
+    IREE_RETURN_IF_ERROR(status);
+    if (emit && !cursor->incomplete) {
+      IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(arguments, "}"));
+      argument_text = iree_string_builder_view(arguments);
     }
   }
-  iree_host_size_t count = 0;
-  cursor->remaining = loom_serve_text_tool_xml_skip_space(cursor->remaining);
-  const iree_string_view_t prefix = IREE_SV("<parameter=");
-  while (iree_status_is_ok(status) && !cursor->incomplete &&
-         cursor->remaining.size &&
-         (iree_string_view_starts_with(cursor->remaining, prefix) ||
-          (cursor->truncated &&
-           iree_string_view_starts_with(prefix, cursor->remaining)))) {
-    iree_string_view_t name;
-    status = loom_serve_text_tool_xml_name(cursor, prefix, &name);
-    const iree_string_view_t end_tag = IREE_SV("</parameter>");
-    const iree_host_size_t end =
-        iree_string_view_find(cursor->remaining, end_tag, 0);
-    if (iree_status_is_ok(status) && !cursor->incomplete &&
-        end == IREE_STRING_VIEW_NPOS) {
-      if (cursor->truncated) {
-        cursor->incomplete = true;
-      } else {
-        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                  "unterminated generated parameter");
-      }
-    }
-    if (iree_status_is_ok(status) && !cursor->incomplete) {
-      iree_string_view_t value =
-          iree_string_view_substr(cursor->remaining, 0, end);
-      // Remove the template's one framing newline, preserving string content.
-      if (!iree_string_view_consume_prefix(&value, IREE_SV("\r\n"))) {
-        iree_string_view_consume_prefix(&value, IREE_SV("\n"));
-      }
-      if (!iree_string_view_consume_suffix(&value, IREE_SV("\r\n"))) {
-        iree_string_view_consume_suffix(&value, IREE_SV("\n"));
-      }
-      if (count) {
-        status = iree_string_builder_append_cstring(arguments, ",");
-      }
-      if (iree_status_is_ok(status)) {
-        status = loom_serve_text_tool_xml_quote(arguments, name);
-      }
-      if (iree_status_is_ok(status)) {
-        status = iree_string_builder_append_cstring(arguments, ":");
-      }
-      if (iree_status_is_ok(status)) {
-        status = loom_serve_text_tool_xml_parameter_value(
-            properties, name, value, &key_scratch, arguments);
-      }
-      if (iree_status_is_ok(status)) {
-        ++count;
-        cursor->remaining =
-            loom_serve_text_tool_xml_skip_space(iree_string_view_remove_prefix(
-                cursor->remaining, end + end_tag.size));
-      }
-    }
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_tool_xml_expect(cursor, IREE_SV("</function>")));
+  if (cursor->incomplete || !emit) {
+    return iree_ok_status();
   }
-  if (iree_status_is_ok(status)) {
-    status = iree_string_builder_append_cstring(arguments, "}");
+
+  if (ordinal) {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(tool_calls, ","));
   }
-  iree_string_builder_deinitialize(&key_scratch);
-  return status;
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
+      tool_calls, "{\"type\":\"function\",\"function\":{\"name\":"));
+  IREE_RETURN_IF_ERROR(loom_serve_text_tool_xml_quote(tool_calls, name));
+  IREE_RETURN_IF_ERROR(
+      iree_string_builder_append_cstring(tool_calls, ",\"arguments\":"));
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_tool_xml_quote(tool_calls, argument_text));
+  return iree_string_builder_append_cstring(tool_calls, "}}");
 }
 
 static iree_status_t loom_serve_text_tool_xml_parse(
@@ -327,60 +358,54 @@ static iree_status_t loom_serve_text_tool_xml_parse(
   loom_serve_text_tool_schemas_t schemas;
   IREE_RETURN_IF_ERROR(loom_serve_text_tool_schemas_initialize(
       declarations, tool_calls->allocator, &schemas));
-  iree_host_size_t tool_count = 0;
   iree_string_builder_t arguments;
   iree_string_builder_initialize(tool_calls->allocator, &arguments);
+  iree_string_builder_t key_scratch;
+  iree_string_builder_initialize(tool_calls->allocator, &key_scratch);
+  const iree_string_view_t function_tag = IREE_SV("<function=");
+  iree_host_size_t ordinal = 0;
   iree_status_t status = iree_ok_status();
-  while (cursor.remaining.size && !cursor.incomplete &&
-         iree_status_is_ok(status)) {
-    status = loom_serve_text_tool_xml_consume(&cursor, IREE_SV("<tool_call>"));
-    iree_string_view_t name = iree_string_view_empty();
+  while (iree_status_is_ok(status) && cursor.remaining.size) {
+    // Write provisional records directly into the unpublished result. Only
+    // the last wrapper can end at a valid cutoff, so one byte extent suffices.
+    const iree_host_size_t committed_size =
+        iree_string_builder_size(tool_calls);
+    status = loom_serve_text_tool_xml_expect(&cursor, IREE_SV("<tool_call>"));
     if (iree_status_is_ok(status)) {
-      status =
-          loom_serve_text_tool_xml_name(&cursor, IREE_SV("<function="), &name);
+      status = loom_serve_text_tool_xml_expect(&cursor, function_tag);
     }
-    const loom_serve_text_chat_tool_t* tool =
-        loom_serve_text_tool_schemas_find(&schemas, name);
-    iree_string_builder_reset(&arguments);
-    if (iree_status_is_ok(status)) {
-      status =
-          loom_serve_text_tool_xml_parameters_parse(&cursor, tool, &arguments);
+    while (iree_status_is_ok(status) && !cursor.incomplete) {
+      status = loom_serve_text_tool_xml_function(
+          &cursor, &schemas, ordinal, &key_scratch, &arguments, tool_calls);
+      if (!iree_status_is_ok(status) ||
+          loom_serve_text_tool_xml_consume(&cursor, IREE_SV("</tool_call>"))) {
+        break;
+      }
+      if (loom_serve_text_tool_xml_consume(&cursor, function_tag)) {
+        ++ordinal;
+      } else if (!cursor.incomplete) {
+        status = iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "generated tool call expected '</tool_call>' or '<function='");
+      }
     }
-    if (iree_status_is_ok(status)) {
-      status =
-          loom_serve_text_tool_xml_consume(&cursor, IREE_SV("</function>"));
+    if (!iree_status_is_ok(status)) {
+      break;
     }
-    if (iree_status_is_ok(status)) {
-      status =
-          loom_serve_text_tool_xml_consume(&cursor, IREE_SV("</tool_call>"));
+    if (cursor.incomplete) {
+      tool_calls->size = committed_size;
+      break;
     }
-    if (iree_status_is_ok(status) && !cursor.incomplete &&
-        tool_count >= LOOM_SERVE_TEXT_CHAT_MAX_TOOL_COUNT) {
+    // The wrapper closed. Identify the first function that exceeds the cap
+    // even when the wrapper contains more than one excess function.
+    if (ordinal >= LOOM_SERVE_TEXT_CHAT_MAX_TOOL_COUNT) {
+      ordinal = LOOM_SERVE_TEXT_CHAT_MAX_TOOL_COUNT;
       status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                 "too many generated tool calls");
+      break;
     }
-    if (iree_status_is_ok(status) && !cursor.incomplete) {
-      const iree_host_size_t index = tool_count;
-      status = iree_string_builder_append_format(
-          tool_calls,
-          "%s{\"type\":\"function\",\"function\":{\"name\":", index ? "," : "");
-      if (iree_status_is_ok(status)) {
-        status = loom_serve_text_tool_xml_quote(tool_calls, name);
-      }
-      if (iree_status_is_ok(status)) {
-        status =
-            iree_string_builder_append_cstring(tool_calls, ",\"arguments\":");
-      }
-      if (iree_status_is_ok(status)) {
-        status = loom_serve_text_tool_xml_quote(
-            tool_calls, iree_string_builder_view(&arguments));
-      }
-      if (iree_status_is_ok(status)) {
-        status = iree_string_builder_append_cstring(tool_calls, "}}");
-      }
-      ++tool_count;
-      cursor.remaining = loom_serve_text_tool_xml_skip_space(cursor.remaining);
-    }
+    ++ordinal;
+    cursor.remaining = loom_serve_text_tool_xml_skip_space(cursor.remaining);
   }
   if (iree_status_is_ok(status)) {
     status = iree_string_builder_append_cstring(tool_calls, "]");
@@ -390,10 +415,11 @@ static iree_status_t loom_serve_text_tool_xml_parse(
     iree_status_t contextual =
         iree_make_status(iree_status_code(status),
                          "tool call %" PRIhsz " at byte %" PRIhsz ": %.*s",
-                         tool_count, text.size - cursor.remaining.size,
+                         ordinal, text.size - cursor.remaining.size,
                          (int)message.size, message.data ? message.data : "");
     status = iree_status_join(contextual, status);
   }
+  iree_string_builder_deinitialize(&key_scratch);
   iree_string_builder_deinitialize(&arguments);
   loom_serve_text_tool_schemas_deinitialize(&schemas);
   return status;

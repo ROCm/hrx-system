@@ -632,11 +632,29 @@ the record `(3, 11, 128)`. Ordinary tokens spelling the same eight bytes in
 generated code produce no record.
 
 A source program can import
-`tools.parse_xml(schemas: buffer, text: buffer, truncated: i64) -> buffer` for the
-`<tool_call><function=NAME><parameter=NAME>VALUE</parameter>…</function></tool_call>`
-grammar. This is an optional codec, not a model-wide protocol requirement.
-It validates framing and UTF-8, preserves duplicate parameter members in order,
-and uses property schemas only to distinguish representations:
+`tools.parse_xml(schemas: buffer, text: buffer, truncated: i64) -> buffer` to
+decode a UTF-8 tool suffix. Each `<tool_call>` must enclose one or more
+explicitly closed functions. A suffix can mix single and grouped calls.
+For example, this wrapper produces two records in source order.
+
+```text
+<tool_call>
+<function=read><parameter=path>notes.txt</parameter></function>
+<function=list></function>
+</tool_call>
+```
+
+The codec returns one flat array of up to 4096 functions across all closed
+wrappers. The server assigns each record its own ID. If the model's history
+formatter uses a separate wrapper for each function, the rendered bytes differ
+from grouped output. In that case `complete_text` must decline reuse of the
+generated state.
+
+The first literal `</parameter>` ends a value. That delimiter is reserved and
+cannot occur verbatim in the value. Other tags and XML entities remain
+literal. The codec removes one framing newline (LF or CRLF) at each end,
+preserves duplicate parameter members in order, and uses property schemas
+only to distinguish representations.
 
 | Hint | Argument representation |
 | --- | --- |
@@ -645,17 +663,17 @@ and uses property schemas only to distinguish representations:
 | Non-string hint with a complete JSON value | Original JSON spelling, without numeric conversion or type enforcement. |
 | Unknown property/tool, repeated tool name, opaque schema, or non-JSON text | Literal string. |
 
-Hints cover direct types, nullable type arrays, and `anyOf`/`oneOf` branches;
-they are not a JSON Schema evaluator or reference resolver. One framing newline
-on each side of a parameter is removed; other string whitespace, JSON-looking
-text, and XML entities remain literal. With `truncated=1`, an unfinished grammar
-prefix at the end is omitted, and preceding complete calls are retained. No
-closing syntax or argument data is invented. Malformed framing still fails the
-complete call list without publishing a prefix. Its diagnostic names the
-expected marker and source-owned ordinal/offset without echoing generated
-bytes. With `truncated=0`, unfinished framing fails too. Missing required
-arguments, unknown names,
-and schema-invalid values are representable calls for the harness to handle.
+Hints cover direct types, nullable type arrays, and `anyOf`/`oneOf` branches.
+Other string whitespace is preserved. The harness handles schema validation,
+including missing required arguments, unknown names, and invalid values.
+
+At a token limit (`truncated=1`), a valid but unfinished final wrapper is
+omitted in full, even if some of its functions have closed. All earlier
+closed wrappers survive. At end of sequence (`truncated=0`), an unfinished
+wrapper is an error. Malformed framing at either boundary rejects the entire
+list. Diagnostics identify the zero-based function ordinal and byte offset
+in the original suffix without echoing generated text.
+
 Other grammars can return argument strings directly, including malformed JSON,
 provided their source history formatter can retain those strings faithfully.
 
