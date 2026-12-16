@@ -73,6 +73,11 @@ function(loom_kernel_binary)
   get_filename_component(_OUTPUT_DIRECTORY "${_OUTPUT}" DIRECTORY)
   file(MAKE_DIRECTORY "${_OUTPUT_DIRECTORY}")
   set(_DIRECT_MODULES ${_LIBRARIES})
+  set(_BYTECODE_ARGS
+    "--to=bc"
+    "--module-name=${_RULE_COMPONENT}"
+    "$<$<NOT:$<CONFIG:Debug>>:--strip-debug>"
+  )
 
   if(_SOURCES)
     set(_SOURCE_MODULE "${_STEM}.sources.loombc")
@@ -82,7 +87,7 @@ function(loom_kernel_binary)
       "--strict-deps"
       "--dependency-component=${_RULE_COMPONENT}"
       "--dependency-report=${_DEPENDENCY_REPORT}"
-      "--to=bc"
+      ${_BYTECODE_ARGS}
       "--output=${_SOURCE_MODULE}"
       ${_SOURCES}
     )
@@ -103,7 +108,7 @@ function(loom_kernel_binary)
     "--mode=link"
     "--strip-check"
     "--require-resolved-config"
-    "--to=bc"
+    ${_BYTECODE_ARGS}
     "--output=${_LINKED_MODULE}"
   )
   if(_RULE_ROOTS)

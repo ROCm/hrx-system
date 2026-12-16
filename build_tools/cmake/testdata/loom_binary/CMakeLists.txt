@@ -56,7 +56,7 @@ loom_kernel_binary(NAME embedded
   TARGET ::gpu OUTPUT embedded.hsaco SRCS direct.loom
   HOST_AMDGPU_TARGETS gfx90a gfx11-generic)
 loom_target_profile(NAME shader FAMILY spirv SELECTOR vulkan1.3+bda REQUIRES OFF)
-loom_kernel_binary(NAME embedded_shader
+loom_kernel_binary(NAME embedded_shader COMPONENT //fixture:embedded_shader
   TARGET ::shader OUTPUT embedded.spv SRCS direct.loom HOST_SPIRV)
 
 # Forward libraries preserve their transitive closure independently of source

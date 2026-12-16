@@ -44,7 +44,16 @@ class CMakeLoomBinaryTest(unittest.TestCase):
             embedded = build / "embedded.hsaco"
             self.assertIn("--target=amdgpu:gfx11-generic", embedded.read_text())
             shader = build / "embedded.spv"
-            self.assertIn("--target=spirv:vulkan1.3+bda", shader.read_text())
+            shader_args = shader.read_text().splitlines()
+            self.assertIn("--target=spirv:vulkan1.3+bda", shader_args)
+            # Both the relocatable and the linked module use the kernel's
+            # component name and preserve debug information only in Debug.
+            self.assertEqual(
+                shader_args.count("--module-name=//fixture:embedded_shader"), 2
+            )
+            self.assertEqual(
+                shader_args.count("--strip-debug"), 0 if CONFIGURATION == "Debug" else 2
+            )
             output = build / "explicit.xdna"
             text = output.read_text()
             for argument in (
