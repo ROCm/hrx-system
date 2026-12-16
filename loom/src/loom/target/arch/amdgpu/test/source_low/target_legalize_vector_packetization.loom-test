@@ -314,6 +314,36 @@ CHECK-COUNT-4: * = vector.load * -> vector<4xf32>
 
 // ====
 
+// RUN: with-checks pass legalize-math,cse,target-legalize{mode=final}
+
+// The product can be unrolled by itself, but the activation feeding it
+// exceeds the static packet budget. Both disjoint inputs must stay available
+// to the store loop when the combined plan is rejected.
+amdgpu.target<gfx11-generic> @target
+
+kernel.def target(@target) @gated_activation() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %gate: buffer, %output: buffer) {
+  %input_buffer, %gate_buffer, %output_buffer = buffer.assume.noalias %input, %gate, %output : buffer, buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %input_buffer[%base] : buffer -> view<64xf32>
+  %weights = buffer.view %gate_buffer[%base] : buffer -> view<64xf32>
+  %destination = buffer.view %output_buffer[%base] : buffer -> view<64xf32>
+  %values = vector.load %source[0] : view<64xf32> -> vector<64xf32>
+  %gates = vector.load %weights[0] : view<64xf32> -> vector<64xf32>
+  %activation = vector.geluf<erf> %values : vector<64xf32>
+  %result = vector.mulf %activation, %gates : vector<64xf32>
+  vector.store %result, %destination[0] : vector<64xf32>, view<64xf32>
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-1: *scf.for *
+CHECK-NOT: *buffer.alloca*
+
+// ====
+
 // RUN: with-checks pass target-legalize{mode=final}
 
 // Two consumers of the same register tuple can normally share a private
