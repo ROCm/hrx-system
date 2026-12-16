@@ -1379,110 +1379,6 @@ HIPAPI hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes,
   HIP_RETURN_ERROR(hipSuccess);
 }
 
-static hipError_t iree_hip_memset_d2d_async_rows(
-    hipDeviceptr_t dst, size_t dstPitch, const void* value, size_t element_size,
-    size_t width, size_t height, hipStream_t stream) {
-  if (width == 0 || height == 0) {
-    return hipSuccess;
-  }
-  if (!dst || !value || element_size == 0 || width > dstPitch ||
-      width % element_size != 0) {
-    return hipErrorInvalidValue;
-  }
-  const size_t max_size = (size_t)-1;
-  if (height > 1 && dstPitch > (max_size - width) / (height - 1)) {
-    return hipErrorInvalidValue;
-  }
-  const size_t row_elements = width / element_size;
-  for (size_t row = 0; row < height; ++row) {
-    hipError_t result = hipSuccess;
-    hipDeviceptr_t row_dst = (hipDeviceptr_t)((uintptr_t)dst + row * dstPitch);
-    switch (element_size) {
-      case 1:
-        result = hipMemsetD8Async(row_dst, *(const unsigned char*)value,
-                                  row_elements, stream);
-        break;
-      case 2:
-        result = hipMemsetD16Async(row_dst, *(const unsigned short*)value,
-                                   row_elements, stream);
-        break;
-      case 4:
-        result = hipMemsetD32Async(row_dst, *(const int*)value, row_elements,
-                                   stream);
-        break;
-      default:
-        return hipErrorInvalidValue;
-    }
-    if (result == hipErrorNotFound) {
-      return hipErrorInvalidValue;
-    }
-    if (result != hipSuccess) {
-      return result;
-    }
-  }
-  return hipSuccess;
-}
-
-static hipError_t iree_hip_memset_d2d_rows(hipDeviceptr_t dst, size_t dstPitch,
-                                           const void* value,
-                                           size_t element_size, size_t width,
-                                           size_t height) {
-  hipError_t result = iree_hip_memset_d2d_async_rows(
-      dst, dstPitch, value, element_size, width, height, NULL);
-  if (result == hipSuccess) {
-    result = hipDeviceSynchronize();
-  }
-  return result;
-}
-
-HIPAPI hipError_t hipMemsetD2D16(hipDeviceptr_t dst, size_t dstPitch,
-                                 unsigned short value, size_t width,
-                                 size_t height) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(iree_hip_memset_d2d_rows(dst, dstPitch, &value,
-                                            sizeof(value), width, height));
-}
-
-HIPAPI hipError_t hipMemsetD2D16Async(hipDeviceptr_t dst, size_t dstPitch,
-                                      unsigned short value, size_t width,
-                                      size_t height, hipStream_t stream) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(iree_hip_memset_d2d_async_rows(
-      dst, dstPitch, &value, sizeof(value), width, height, stream));
-}
-
-HIPAPI hipError_t hipMemsetD2D32(hipDeviceptr_t dst, size_t dstPitch,
-                                 unsigned int value, size_t width,
-                                 size_t height) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(iree_hip_memset_d2d_rows(dst, dstPitch, &value,
-                                            sizeof(value), width, height));
-}
-
-HIPAPI hipError_t hipMemsetD2D32Async(hipDeviceptr_t dst, size_t dstPitch,
-                                      unsigned int value, size_t width,
-                                      size_t height, hipStream_t stream) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(iree_hip_memset_d2d_async_rows(
-      dst, dstPitch, &value, sizeof(value), width, height, stream));
-}
-
-HIPAPI hipError_t hipMemsetD2D8(hipDeviceptr_t dst, size_t dstPitch,
-                                unsigned char value, size_t width,
-                                size_t height) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(iree_hip_memset_d2d_rows(dst, dstPitch, &value,
-                                            sizeof(value), width, height));
-}
-
-HIPAPI hipError_t hipMemsetD2D8Async(hipDeviceptr_t dst, size_t dstPitch,
-                                     unsigned char value, size_t width,
-                                     size_t height, hipStream_t stream) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(iree_hip_memset_d2d_async_rows(
-      dst, dstPitch, &value, sizeof(value), width, height, stream));
-}
-
 HIPAPI hipError_t hipMipmappedArrayCreate(
     hipMipmappedArray_t* pHandle, HIP_ARRAY3D_DESCRIPTOR* pMipmappedArrayDesc,
     unsigned int numMipmapLevels) {
@@ -2126,19 +2022,6 @@ HIPAPI hipError_t hipMemset2DAsync_spt(void* dst, size_t pitch, int value,
       hipMemset2DAsync(dst, pitch, value, width, height, resolved_stream));
 }
 
-HIPAPI hipError_t hipMemset2D_spt(void* dst, size_t pitch, int value,
-                                  size_t width, size_t height) {
-  HIP_API_BEGIN();
-  hipStream_t stream = NULL;
-  hipError_t result = hrx_hip_spt_default_stream(&stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  result = hipMemset2DAsync(dst, pitch, value, width, height, stream);
-  HIP_RETURN_ERROR(result == hipSuccess ? hipStreamSynchronize(stream)
-                                        : result);
-}
-
 HIPAPI hipError_t hipMemset3DAsync_spt(hipPitchedPtr pitchedDevPtr, int value,
                                        hipExtent extent, hipStream_t stream) {
   HIP_API_BEGIN();
@@ -2151,12 +2034,6 @@ HIPAPI hipError_t hipMemset3DAsync_spt(hipPitchedPtr pitchedDevPtr, int value,
       hipMemset3DAsync(pitchedDevPtr, value, extent, resolved_stream));
 }
 
-HIPAPI hipError_t hipMemset3D_spt(hipPitchedPtr pitchedDevPtr, int value,
-                                  hipExtent extent) {
-  HIP_API_BEGIN();
-  HIP_RETURN_ERROR(hipMemset3D(pitchedDevPtr, value, extent));
-}
-
 HIPAPI hipError_t hipMemsetAsync_spt(void* dst, int value, size_t size_bytes,
                                      hipStream_t stream) {
   HIP_API_BEGIN();
@@ -2166,18 +2043,6 @@ HIPAPI hipError_t hipMemsetAsync_spt(void* dst, int value, size_t size_bytes,
     HIP_RETURN_ERROR(result);
   }
   HIP_RETURN_ERROR(hipMemsetAsync(dst, value, size_bytes, resolved_stream));
-}
-
-HIPAPI hipError_t hipMemset_spt(void* dst, int value, size_t size_bytes) {
-  HIP_API_BEGIN();
-  hipStream_t stream = NULL;
-  hipError_t result = hrx_hip_spt_default_stream(&stream);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  result = hipMemsetAsync(dst, value, size_bytes, stream);
-  HIP_RETURN_ERROR(result == hipSuccess ? hipStreamSynchronize(stream)
-                                        : result);
 }
 
 HIPAPI hipError_t hipStreamAddCallback_spt(hipStream_t stream,

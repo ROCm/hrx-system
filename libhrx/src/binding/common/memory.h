@@ -450,24 +450,16 @@ iree_status_t iree_hal_streaming_memory_host_flags(
     iree_hal_streaming_context_t* context, void* ptr,
     iree_hal_streaming_host_register_flags_t* out_flags);
 
-// Records or captures a contiguous fill. The frontend flushes non-captured
-// work before returning success; flushing submits without waiting for
-// completion. Managed or host-only storage is filled on the caller after
-// joining the stream.
-iree_status_t iree_hal_streaming_memory_memset(
-    iree_hal_streaming_context_t* context, iree_hal_streaming_deviceptr_t dst,
-    iree_device_size_t length, const void* pattern,
-    iree_host_size_t pattern_length, iree_hal_streaming_stream_t* stream);
-
-// Captures or submits a validated region with a 1-, 2-, or 4-byte pattern.
-// The original address and pitch are preserved for graph queries. Outside
-// capture, CPU writes to managed or host-only storage first join the stream.
+// Captures or publishes a validated region with a 1-, 2-, or 4-byte pattern.
+// The frontend has ordered the execution stream. |wait| completes the fill
+// on that stream and requires the frontend to have ruled out capture. CPU
+// writes to managed or host-only storage also reserve a stream timepoint.
 iree_status_t iree_hal_streaming_memory_memset_resolved(
     iree_hal_streaming_context_t* execution_context,
     iree_hal_streaming_deviceptr_t dst, iree_hal_streaming_buffer_ref_t dst_ref,
     const void* pattern, iree_host_size_t pattern_length,
     const iree_hal_fill_region_t* region, iree_hal_streaming_stream_t* stream,
-    bool* out_captured);
+    bool wait);
 
 // Outside capture, registered sources and small pageable snapshots remain
 // asynchronous when a stream is supplied. Large pageable sources stay borrowed

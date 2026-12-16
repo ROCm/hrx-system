@@ -1765,8 +1765,9 @@ TEST_F(CpuStreamingMemoryTest,
       context_, IREE_HAL_STREAMING_EVENT_FLAG_DISABLE_TIMING,
       iree_allocator_system(), &event));
   uint32_t pattern = 0x5A5A5A5Au;
-  IREE_ASSERT_OK(iree_hal_streaming_memory_memset(
-      context_, device_pointer_, 16, &pattern, sizeof(pattern), source_stream));
+  IREE_ASSERT_OK(HRX_CALL(
+      hrx_stream_fill_buffer_linear(source_stream->hrx_stream, buffer_->hrx_buf,
+                                    0, 16, &pattern, sizeof(pattern))));
   IREE_ASSERT_OK(iree_hal_streaming_event_record(
       event, source_stream, /*capture_external_record=*/false));
   const uint64_t source_value = StreamPosition(source_stream);
@@ -1836,9 +1837,9 @@ TEST_F(CpuStreamingMemoryTest,
     };
     IREE_ASSERT_OK(
         iree_hal_streaming_stream_wait_semaphores(streams[i], gate_wait));
-    IREE_ASSERT_OK(iree_hal_streaming_memory_memset(
-        context_, iree_hal_streaming_buffer_device_pointer(staging[i]),
-        kAllocationSize, expected.data(), 1, streams[i]));
+    IREE_ASSERT_OK(HRX_CALL(hrx_stream_fill_buffer_linear(
+        streams[i]->hrx_stream, staging[i]->hrx_buf, 0, kAllocationSize,
+        expected.data(), 1)));
   }
   second_initial_pending = StreamPosition(second_stream);
 
@@ -1937,9 +1938,9 @@ TEST_F(CpuStreamingMemoryTest,
       context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
       /*priority=*/0, iree_allocator_system(), &failing_stream));
   uint32_t pattern = 0xA5A5A5A5u;
-  IREE_ASSERT_OK(iree_hal_streaming_memory_memset(
-      context_, device_pointer_, kAllocationSize, &pattern, sizeof(pattern),
-      failing_stream));
+  IREE_ASSERT_OK(HRX_CALL(hrx_stream_fill_buffer_linear(
+      failing_stream->hrx_stream, buffer_->hrx_buf, 0, kAllocationSize,
+      &pattern, sizeof(pattern))));
 
   iree_hal_semaphore_t* gate = nullptr;
   IREE_ASSERT_OK(iree_hal_semaphore_create(

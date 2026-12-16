@@ -1188,18 +1188,6 @@ static hipError_t iree_status_to_fixed_hip_result(iree_status_t status,
   return error;
 }
 
-static hipError_t iree_memset_status_to_hip_result(iree_status_t status) {
-  if (iree_status_is_ok(status)) {
-    return hipSuccess;
-  }
-  iree_status_code_t code = iree_status_code(status);
-  if (code == IREE_STATUS_NOT_FOUND) {
-    iree_status_free(status);
-    return hipErrorInvalidValue;
-  }
-  return iree_status_to_hip_result(status);
-}
-
 static hipError_t iree_module_status_to_hip_result(iree_status_t status) {
   if (iree_status_is_ok(status)) {
     return hipSuccess;
@@ -7170,10 +7158,10 @@ static iree_status_t iree_hip_memcpy_execute(
   }
 }
 
-// An implicit blocking copy can access storage allocated before a context
+// A blocking memory operation can access storage allocated before a context
 // switch. Preserve the owner's legacy producers without joining independent
 // work. Explicit streams carry their own dependencies across the switch.
-static iree_status_t iree_hip_join_copy_owner(
+static iree_status_t iree_hip_join_memory_owner(
     iree_hal_streaming_context_t* owner) {
   IREE_RETURN_IF_ERROR(iree_hal_streaming_context_wait_blocking_streams(
       owner, owner->default_stream));
@@ -7195,11 +7183,11 @@ static hipError_t iree_hip_submit_memcpy(
     iree_hal_streaming_context_t* source = endpoints->source.context;
     iree_hal_streaming_context_t* target = endpoints->target.context;
     if (source && source != execution->context) {
-      result = iree_status_to_hip_result(iree_hip_join_copy_owner(source));
+      result = iree_status_to_hip_result(iree_hip_join_memory_owner(source));
     }
     if (result == hipSuccess && target && target != source &&
         target != execution->context) {
-      result = iree_status_to_hip_result(iree_hip_join_copy_owner(target));
+      result = iree_status_to_hip_result(iree_hip_join_memory_owner(target));
     }
     if (result != hipSuccess) {
       return result;
@@ -9190,276 +9178,6 @@ HIPAPI hipError_t hipMemcpyAtoA(hipArray_t dstArray, size_t dstOffset,
   HIP_RETURN_ERROR(result);
 }
 
-// Geometry has been validated at the public entry point; resolve its complete
-// window once, then capture or submit it under the selected stream's ordering.
-static hipError_t iree_hip_memset_region(void* dst, int value,
-                                         const iree_hal_fill_region_t* region,
-                                         iree_host_size_t byte_span,
-                                         hipStream_t stream) {
-  IREE_TRACE_ZONE_BEGIN(z0);
-  iree_hip_resolved_stream_t resolved_stream = {0};
-  hipError_t result =
-      iree_hip_resolve_registered_stream(stream, &resolved_stream);
-  if (result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    return result;
-  }
-  iree_hal_streaming_context_t* context = resolved_stream.context;
-  iree_hal_streaming_stream_t* stream_obj = resolved_stream.stream;
-  iree_hal_streaming_buffer_ref_t dst_ref;
-  iree_status_t status = iree_hal_streaming_memory_lookup_range(
-      context, (iree_hal_streaming_deviceptr_t)dst, byte_span, &dst_ref);
-  if (!iree_status_is_ok(status)) {
-    result = iree_memset_status_to_hip_result(status);
-    iree_hip_resolved_stream_release(&resolved_stream);
-    IREE_TRACE_ZONE_END(z0);
-    return result;
-  }
-  result = iree_hip_order_legacy_stream_dependencies(context, stream_obj);
-  if (result != hipSuccess) {
-    iree_hip_resolved_stream_release(&resolved_stream);
-    IREE_TRACE_ZONE_END(z0);
-    return result;
-  }
-
-  const uint8_t pattern = (uint8_t)value;
-  bool captured = false;
-  status = iree_hal_streaming_memory_memset_resolved(
-      context, (iree_hal_streaming_deviceptr_t)dst, dst_ref, &pattern,
-      sizeof(pattern), region, stream_obj, &captured);
-  if (iree_status_is_ok(status) && !captured) {
-    status = iree_hal_streaming_stream_flush(stream_obj);
-  }
-  result = iree_memset_status_to_hip_result(status);
-  iree_hip_resolved_stream_release(&resolved_stream);
-  IREE_TRACE_ZONE_END(z0);
-  return result;
-}
-
-// Sets 2D device memory to a value (asynchronous).
-//
-// Parameters:
-//  - dst: [OUT] Device pointer to 2D memory to set.
-//  - pitch: [IN] Pitch in bytes of the 2D memory.
-//  - value: [IN] Value to set (interpreted as unsigned char).
-//  - width: [IN] Width in bytes to set.
-//  - height: [IN] Number of rows to set.
-//  - stream: [IN] Stream for asynchronous execution.
-//
-// Returns:
-//  - hipSuccess: Operation enqueued successfully.
-//  - hipErrorInvalidValue: dst is NULL or dimensions invalid.
-HIPAPI hipError_t hipMemset2DAsync(void* dst, size_t pitch, int value,
-                                   size_t width, size_t height,
-                                   hipStream_t stream) {
-  HIP_API_BEGIN();
-  if (!dst) {
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-  if (!width || !height) {
-    HIP_RETURN_ERROR(hipSuccess);
-  }
-  if (width > pitch) {
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-  iree_host_size_t byte_span = 0;
-  if (!iree_host_size_checked_mul(height - 1, pitch, &byte_span) ||
-      !iree_host_size_checked_add(byte_span, width, &byte_span)) {
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-  const iree_hal_fill_region_t region = {
-      .row_length = width,
-      .row_count = height,
-      .slice_count = 1,
-      .target_strides = {.row_stride = pitch},
-  };
-  HIP_RETURN_ERROR(
-      iree_hip_memset_region(dst, value, &region, byte_span, stream));
-}
-
-// Sets 2D device memory to a value (synchronous).
-//
-// Parameters:
-//  - dst: [OUT] Device pointer to 2D memory to set.
-//  - pitch: [IN] Pitch in bytes of the 2D memory.
-//  - value: [IN] Value to set (interpreted as unsigned char).
-//  - width: [IN] Width in bytes to set.
-//  - height: [IN] Number of rows to set.
-//
-// Returns:
-//  - hipSuccess: Operation completed successfully.
-//  - hipErrorInvalidValue: dst is NULL or dimensions invalid.
-HIPAPI hipError_t hipMemset2D(void* dst, size_t pitch, int value, size_t width,
-                              size_t height) {
-  HIP_API_BEGIN();
-  IREE_TRACE_ZONE_BEGIN(z0);
-  if (!dst) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-  if (width == 0 || height == 0) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipSuccess);
-  }
-  if (width > pitch) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-
-  iree_hal_streaming_context_t* context = NULL;
-  hipError_t init_result = iree_hip_ensure_context(&context);
-  if (init_result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(init_result);
-  }
-  if (iree_hip_context_invalidate_visible_captures(context)) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorStreamCaptureImplicit);
-  }
-
-  hipError_t result = hipMemset2DAsync(dst, pitch, value, width, height, NULL);
-
-  if (result == hipSuccess) {
-    result = hipDeviceSynchronize();
-  }
-
-  IREE_TRACE_ZONE_END(z0);
-  HIP_RETURN_ERROR(result);
-}
-
-static hipError_t iree_hip_validate_memset3d_shape(
-    hipPitchedPtr pitchedDevPtr, hipExtent extent,
-    iree_host_size_t* out_slice_pitch) {
-  *out_slice_pitch = 0;
-  if (extent.width == 0 || extent.height == 0 || extent.depth == 0) {
-    return hipSuccess;
-  }
-  if (!pitchedDevPtr.ptr || pitchedDevPtr.pitch == 0 ||
-      extent.width > pitchedDevPtr.pitch) {
-    return hipErrorInvalidValue;
-  }
-  const iree_host_size_t rows_per_slice =
-      pitchedDevPtr.ysize ? pitchedDevPtr.ysize : extent.height;
-  if (extent.height > rows_per_slice) {
-    return hipErrorInvalidValue;
-  }
-  if (IREE_UNLIKELY(!iree_host_size_checked_mul(
-          pitchedDevPtr.pitch, rows_per_slice, out_slice_pitch))) {
-    return hipErrorInvalidValue;
-  }
-  return hipSuccess;
-}
-
-static hipError_t iree_hip_memset3d_byte_span(hipPitchedPtr pitchedDevPtr,
-                                              hipExtent extent,
-                                              iree_host_size_t slice_pitch,
-                                              iree_host_size_t* out_byte_span) {
-  *out_byte_span = 0;
-  if (extent.width == 0 || extent.height == 0 || extent.depth == 0) {
-    return hipSuccess;
-  }
-  iree_host_size_t last_slice_offset = 0;
-  iree_host_size_t last_row_offset = 0;
-  iree_host_size_t last_element_offset = 0;
-  if (IREE_UNLIKELY(
-          !iree_host_size_checked_mul(extent.depth - 1, slice_pitch,
-                                      &last_slice_offset) ||
-          !iree_host_size_checked_mul(extent.height - 1, pitchedDevPtr.pitch,
-                                      &last_row_offset) ||
-          !iree_host_size_checked_add(last_slice_offset, last_row_offset,
-                                      &last_element_offset) ||
-          !iree_host_size_checked_add(last_element_offset, extent.width,
-                                      out_byte_span))) {
-    return hipErrorInvalidValue;
-  }
-  return hipSuccess;
-}
-
-HIPAPI hipError_t hipMemset3DAsync(hipPitchedPtr pitchedDevPtr, int value,
-                                   hipExtent extent, hipStream_t stream) {
-  HIP_API_BEGIN();
-  IREE_TRACE_ZONE_BEGIN(z0);
-  iree_host_size_t slice_pitch = 0;
-  hipError_t result =
-      iree_hip_validate_memset3d_shape(pitchedDevPtr, extent, &slice_pitch);
-  if (result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(result);
-  }
-  if (extent.width == 0 || extent.height == 0 || extent.depth == 0) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipSuccess);
-  }
-
-  iree_host_size_t byte_span = 0;
-  result = iree_hip_memset3d_byte_span(pitchedDevPtr, extent, slice_pitch,
-                                       &byte_span);
-  if (result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(result);
-  }
-
-  iree_hal_fill_region_t region = {
-      .row_length = extent.width,
-      .row_count = extent.height,
-      .slice_count = extent.depth,
-      .target_strides =
-          {
-              .row_stride = pitchedDevPtr.pitch,
-              .slice_stride = slice_pitch,
-          },
-  };
-  if (iree_hal_transfer_range_is_linear(region.row_length, region.row_count,
-                                        region.slice_count,
-                                        &region.target_strides)) {
-    region = (iree_hal_fill_region_t){
-        .row_length = byte_span,
-        .row_count = 1,
-        .slice_count = 1,
-    };
-  }
-  result = iree_hip_memset_region(pitchedDevPtr.ptr, value, &region, byte_span,
-                                  stream);
-
-  IREE_TRACE_ZONE_END(z0);
-  HIP_RETURN_ERROR(result);
-}
-
-HIPAPI hipError_t hipMemset3D(hipPitchedPtr pitchedDevPtr, int value,
-                              hipExtent extent) {
-  HIP_API_BEGIN();
-  IREE_TRACE_ZONE_BEGIN(z0);
-  iree_host_size_t slice_pitch = 0;
-  hipError_t result =
-      iree_hip_validate_memset3d_shape(pitchedDevPtr, extent, &slice_pitch);
-  if (result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(result);
-  }
-  if (extent.width == 0 || extent.height == 0 || extent.depth == 0) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipSuccess);
-  }
-
-  iree_hal_streaming_context_t* context = NULL;
-  result = iree_hip_ensure_context(&context);
-  if (result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(result);
-  }
-  if (iree_hip_context_invalidate_visible_captures(context)) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorStreamCaptureImplicit);
-  }
-
-  result = hipMemset3DAsync(pitchedDevPtr, value, extent, NULL);
-  if (result == hipSuccess) {
-    result = hipDeviceSynchronize();
-  }
-  IREE_TRACE_ZONE_END(z0);
-  HIP_RETURN_ERROR(result);
-}
-
 // Allocates 3D device memory.
 //
 // Parameters:
@@ -10325,620 +10043,310 @@ HIPAPI hipError_t hipMemcpyFromSymbol_spt(void* dst, const void* symbol,
                                           hipStreamPerThread, /*wait=*/true));
 }
 
-// Sets device memory to a value.
-//
-// Parameters:
-//  - dst: [IN/OUT] Device pointer to memory to set.
-//  - value: [IN] Value to set (interpreted as unsigned char).
-//  - sizeBytes: [IN] Number of bytes to set.
-//
-// Returns:
-//  - hipSuccess: Memory set successfully.
-//  - hipErrorInvalidValue: dst is NULL or sizeBytes overflows.
-//  - hipErrorInvalidDevicePointer: dst is not a valid device pointer.
-//  - hipErrorInvalidContext: No active HIP context.
-//  - hipErrorNotInitialized: HIP runtime not initialized.
-//
-// Synchronization: This operation is synchronous. Blocks until complete.
-//
-// Graph capture: Not supported. Returns hipErrorStreamCaptureUnsupported.
-//
-// Memory behavior:
-// - Sets each byte to (unsigned char)(value & 0xFF).
-// - Works with any device memory regardless of allocation type.
-// - Can set partial allocations.
-//
-// Multi-GPU: Operates on memory accessible from current device.
-//
-// Performance note: For large memory regions, consider using hipMemsetAsync
-// to overlap with other operations.
-//
-// See also: hipMemsetAsync, hipMemsetD8, hipMemsetD16, hipMemsetD32.
-HIPAPI hipError_t hipMemset(void* dst, int value, size_t sizeBytes) {
-  HIP_API_BEGIN();
-  IREE_TRACE_ZONE_BEGIN(z0);
-  HIP_DEBUG_LOG("[HIP_API] hipMemset(dst=%p, value=%d, size=%zu) ENTRY\n", dst,
-                value, sizeBytes);
-  if (sizeBytes == 0) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipSuccess);
-  }
-
-  // Validate dst pointer.
-  if (!dst) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-
-  // Ensure initialization and get context.
-  iree_hal_streaming_context_t* context = NULL;
-  hipError_t init_result = iree_hip_ensure_context(&context);
-  if (init_result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(init_result);
-  }
-
-  if (iree_hip_context_invalidate_visible_captures(context)) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorStreamCaptureImplicit);
-  }
-
-  iree_status_t status = iree_hal_streaming_memory_memset(
-      context, (iree_hal_streaming_deviceptr_t)dst, sizeBytes, &value, 1,
-      context->default_stream);
-
-  if (iree_status_is_ok(status)) {
-    // hipMemset is synchronous - wait for completion on the default stream.
-    HIP_DEBUG_LOG("[HIP_API] hipMemset about to sync...\n");
-    status = iree_hal_streaming_stream_synchronize(context->default_stream);
-    HIP_DEBUG_LOG("[HIP_API] hipMemset sync done\n");
-  }
-
-  hipError_t result = iree_memset_status_to_hip_result(status);
-  HIP_DEBUG_LOG("[HIP_API] hipMemset EXIT result=%d\n", result);
-  IREE_TRACE_ZONE_END(z0);
-  HIP_RETURN_ERROR(result);
+// The same bounds and alignment rules apply to an immediate fill and a
+// caller-supplied graph node. In particular, reject an invalid later row
+// before publishing any writes or changing the capture frontier.
+static bool iree_hip_fill_fits(iree_hal_streaming_buffer_ref_t target,
+                               const void* dst, size_t element_size,
+                               const iree_hal_fill_region_t* region) {
+  const uint64_t alignment_mask = element_size - 1;
+  const uint64_t pitch = region->target_strides.row_stride;
+  return target.buffer &&
+         !(((uintptr_t)dst | region->row_length) & alignment_mask) &&
+         (region->row_count == 1 ||
+          (pitch >= region->row_length && !(pitch & alignment_mask))) &&
+         iree_hal_transfer_range_fits(target.offset, region->row_length,
+                                      region->row_count, region->slice_count,
+                                      &region->target_strides,
+                                      target.buffer->logical_size);
 }
 
-// Sets device memory to a value asynchronously.
-//
-// Parameters:
-//  - dst: [IN/OUT] Device pointer to memory to set.
-//  - value: [IN] Value to set (interpreted as unsigned char).
-//  - sizeBytes: [IN] Number of bytes to set.
-//  - stream: [IN] Stream for asynchronous execution (NULL = default stream).
-//
-// Returns:
-//  - hipSuccess: Operation enqueued successfully.
-//  - hipErrorInvalidValue: dst is NULL or sizeBytes overflows.
-//  - hipErrorInvalidDevicePointer: dst is not a valid device pointer.
-//  - hipErrorInvalidResourceHandle: Invalid stream handle.
-//  - hipErrorInvalidContext: No active HIP context.
-//  - hipErrorNotInitialized: HIP runtime not initialized.
-//
-// Synchronization: This operation is asynchronous.
-//
-// Stream behavior:
-// - Operation is enqueued in the specified stream.
-// - If stream is NULL, uses the default stream.
-// - Executes after all previously enqueued operations in the stream.
-// - Subsequent operations in the stream wait for this to complete.
-// - Graph capture: Supported. Creates memset node when capturing.
-//
-// Memory behavior:
-// - Sets each byte to (unsigned char)(value & 0xFF).
-// - Memory contents are undefined if read before operation completes.
-//
-// Multi-GPU: Operates on memory accessible from current device.
-//
-// See also: hipMemset, hipMemsetD8Async, hipStreamSynchronize.
-HIPAPI hipError_t hipMemsetAsync(void* dst, int value, size_t sizeBytes,
+static hipError_t iree_hip_memset_region(void* dst, const void* pattern,
+                                         size_t element_size,
+                                         iree_hal_fill_region_t region,
+                                         hipStream_t stream, bool wait) {
+  if (!region.row_length || !region.row_count || !region.slice_count) {
+    return hipSuccess;
+  }
+  if (!dst) {
+    return hipErrorInvalidValue;
+  }
+  IREE_TRACE_ZONE_BEGIN(z0);
+  iree_hip_resolved_stream_t execution = {0};
+  hipError_t result = iree_hip_resolve_registered_stream(stream, &execution);
+  if (result == hipSuccess && wait) {
+    result = iree_hip_check_synchronous_memory_capture(&execution);
+  }
+  iree_hip_copy_endpoint_t target = {0};
+  if (result == hipSuccess) {
+    // Managed storage is addressable even after switching contexts.
+    target = iree_hip_copy_endpoint_resolve(execution.context, dst,
+                                            /*search_foreign=*/true);
+    if (!iree_hip_fill_fits(target.reference, dst, element_size, &region) ||
+        (target.context != execution.context &&
+         target.reference.buffer->memory_kind !=
+             IREE_HAL_STREAMING_MEMORY_KIND_MANAGED)) {
+      result = hipErrorInvalidValue;
+    }
+  }
+  if (result == hipSuccess) {
+    result = iree_hip_order_legacy_stream_dependencies(execution.context,
+                                                       execution.stream);
+  }
+  if (result == hipSuccess && wait &&
+      execution.stream == execution.context->default_stream &&
+      target.context != execution.context) {
+    result =
+        iree_status_to_hip_result(iree_hip_join_memory_owner(target.context));
+  }
+  if (result == hipSuccess) {
+    // A contiguous volume needs one node. A pitched volume records one
+    // rectangular node per slice, with the public row pitch intact.
+    if (region.slice_count > 1 &&
+        iree_hal_transfer_range_is_linear(region.row_length, region.row_count,
+                                          region.slice_count,
+                                          &region.target_strides)) {
+      region = (iree_hal_fill_region_t){
+          .row_length =
+              region.row_length * region.row_count * region.slice_count,
+          .row_count = 1,
+          .slice_count = 1,
+      };
+    }
+    result =
+        iree_status_to_hip_result(iree_hal_streaming_memory_memset_resolved(
+            execution.context, (iree_hal_streaming_deviceptr_t)dst,
+            target.reference, pattern, element_size, &region, execution.stream,
+            wait));
+  }
+  iree_hip_copy_endpoint_deinitialize(execution.context, &target);
+  iree_hip_resolved_stream_release(&execution);
+  IREE_TRACE_ZONE_END(z0);
+  return result;
+}
+
+static hipError_t iree_hip_memset_linear(void* dst, const void* pattern,
+                                         size_t element_size, size_t count,
+                                         hipStream_t stream, bool wait) {
+  size_t length = 0;
+  if (!iree_host_size_checked_mul(count, element_size, &length)) {
+    return hipErrorInvalidValue;
+  }
+  const iree_hal_fill_region_t region = {
+      .row_length = length, .row_count = 1, .slice_count = 1};
+  return iree_hip_memset_region(dst, pattern, element_size, region, stream,
+                                wait);
+}
+
+// All pitched APIs express width in bytes, including D2D16 and D2D32.
+static hipError_t iree_hip_memset_rows(void* dst, size_t pitch,
+                                       const void* pattern, size_t element_size,
+                                       size_t width, size_t height,
+                                       hipStream_t stream, bool wait) {
+  if (height && width > pitch) {
+    return hipErrorInvalidValue;
+  }
+  const iree_hal_fill_region_t region = {
+      .row_length = width,
+      .row_count = height,
+      .slice_count = 1,
+      .target_strides = {.row_stride = pitch},
+  };
+  return iree_hip_memset_region(dst, pattern, element_size, region, stream,
+                                wait);
+}
+
+static hipError_t iree_hip_memset_volume(hipPitchedPtr dst, int value,
+                                         hipExtent extent, hipStream_t stream,
+                                         bool wait) {
+  if (!extent.width || !extent.height || !extent.depth) {
+    return hipSuccess;
+  }
+  const size_t rows_per_slice = dst.ysize ? dst.ysize : extent.height;
+  size_t slice_pitch = 0;
+  if (extent.width > dst.pitch || extent.height > rows_per_slice ||
+      !iree_host_size_checked_mul(dst.pitch, rows_per_slice, &slice_pitch)) {
+    return hipErrorInvalidValue;
+  }
+  const uint8_t pattern = (uint8_t)value;
+  const iree_hal_fill_region_t region = {
+      .row_length = extent.width,
+      .row_count = extent.height,
+      .slice_count = extent.depth,
+      .target_strides = {.row_stride = dst.pitch, .slice_stride = slice_pitch},
+  };
+  return iree_hip_memset_region(dst.ptr, &pattern, sizeof(pattern), region,
+                                stream, wait);
+}
+
+HIPAPI hipError_t hipMemset(void* dst, int value, size_t count) {
+  HIP_API_BEGIN();
+  const uint8_t pattern = (uint8_t)value;
+  HIP_RETURN_ERROR(iree_hip_memset_linear(dst, &pattern, sizeof(pattern), count,
+                                          hipStreamLegacy, /*wait=*/true));
+}
+
+HIPAPI hipError_t hipMemset_spt(void* dst, int value, size_t count) {
+  HIP_API_BEGIN();
+  const uint8_t pattern = (uint8_t)value;
+  HIP_RETURN_ERROR(iree_hip_memset_linear(dst, &pattern, sizeof(pattern), count,
+                                          hipStreamPerThread, /*wait=*/true));
+}
+
+HIPAPI hipError_t hipMemsetAsync(void* dst, int value, size_t count,
                                  hipStream_t stream) {
   HIP_API_BEGIN();
-  IREE_TRACE_ZONE_BEGIN(z0);
-  HIP_DEBUG_LOG(
-      "[HIP_API] hipMemsetAsync(dst=%p, value=%d, size=%zu, stream=%p) ENTRY\n",
-      dst, value, sizeBytes, (void*)stream);
-  if (sizeBytes == 0) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipSuccess);
-  }
-
-  // Validate dst pointer.
-  if (!dst) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-
-  iree_hip_resolved_stream_t resolved_stream = {0};
-  hipError_t init_result =
-      iree_hip_resolve_registered_stream(stream, &resolved_stream);
-  if (init_result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(init_result);
-  }
-
-  hipError_t dependency_result = iree_hip_order_legacy_stream_dependencies(
-      resolved_stream.context, resolved_stream.stream);
-  if (dependency_result != hipSuccess) {
-    iree_hip_resolved_stream_release(&resolved_stream);
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(dependency_result);
-  }
-  iree_status_t status = iree_hal_streaming_memory_memset(
-      resolved_stream.context, (iree_hal_streaming_deviceptr_t)dst, sizeBytes,
-      &value, 1, resolved_stream.stream);
-
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_stream_flush(resolved_stream.stream);
-  }
-
-  hipError_t result = iree_memset_status_to_hip_result(status);
-  iree_hip_resolved_stream_release(&resolved_stream);
-  IREE_TRACE_ZONE_END(z0);
-  HIP_RETURN_ERROR(result);
+  const uint8_t pattern = (uint8_t)value;
+  HIP_RETURN_ERROR(iree_hip_memset_linear(dst, &pattern, sizeof(pattern), count,
+                                          stream, /*wait=*/false));
 }
 
-// Sets device memory to an 8-bit value.
-//
-// Parameters:
-//  - dstDevice: [IN/OUT] Device pointer to memory to set.
-//  - uc: [IN] 8-bit value to set.
-//  - N: [IN] Number of 8-bit values to set.
-//
-// Returns:
-//  - hipSuccess: Memory set successfully.
-//  - hipErrorInvalidValue: dstDevice is NULL or N overflows.
-//  - hipErrorInvalidDevicePointer: dstDevice is not valid.
-//  - hipErrorInvalidContext: No active HIP context.
-//  - hipErrorNotInitialized: HIP runtime not initialized.
-//
-// Synchronization: This operation is synchronous. Blocks until complete.
-//
-// Graph capture: Not supported. Returns hipErrorStreamCaptureUnsupported.
-//
-// Memory behavior:
-// - Sets N consecutive bytes to the value uc.
-// - Total bytes modified: N.
-//
-// Multi-GPU: Operates on memory accessible from current device.
-//
-// See also: hipMemset, hipMemsetD8Async, hipMemsetD16, hipMemsetD32.
-HIPAPI hipError_t hipMemsetD8(hipDeviceptr_t dstDevice, unsigned char uc,
-                              size_t N) {
+HIPAPI hipError_t hipMemsetD8(hipDeviceptr_t dst, unsigned char value,
+                              size_t count) {
   HIP_API_BEGIN();
-  IREE_TRACE_ZONE_BEGIN(z0);
-  if (N == 0) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipSuccess);
-  }
-
-  // Validate dstDevice pointer.
-  if (!dstDevice) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-  // Ensure initialization and get context.
-  iree_hal_streaming_context_t* context = NULL;
-  hipError_t init_result = iree_hip_ensure_context(&context);
-  if (init_result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(init_result);
-  }
-
-  if (iree_hip_context_invalidate_visible_captures(context)) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorStreamCaptureImplicit);
-  }
-
-  iree_status_t status = iree_hal_streaming_memory_memset(
-      context, (iree_hal_streaming_deviceptr_t)dstDevice, N, &uc, 1,
-      context->default_stream);
-
-  if (iree_status_is_ok(status)) {
-    // hipMemsetD8 is synchronous - wait for completion on the default stream.
-    status = iree_hal_streaming_stream_synchronize(context->default_stream);
-  }
-
-  hipError_t result = iree_memset_status_to_hip_result(status);
-  IREE_TRACE_ZONE_END(z0);
-  HIP_RETURN_ERROR(result);
+  HIP_RETURN_ERROR(iree_hip_memset_linear(dst, &value, sizeof(value), count,
+                                          hipStreamLegacy, /*wait=*/true));
 }
 
-// Sets device memory to a 16-bit value.
-//
-// Parameters:
-//  - dstDevice: [IN/OUT] Device pointer to memory to set.
-//  - us: [IN] 16-bit value to set.
-//  - N: [IN] Number of 16-bit values to set.
-//
-// Returns:
-//  - hipSuccess: Memory set successfully.
-//  - hipErrorInvalidValue: dstDevice is NULL or N overflows.
-//  - hipErrorInvalidDevicePointer: dstDevice is not valid.
-//  - hipErrorInvalidContext: No active HIP context.
-//  - hipErrorNotInitialized: HIP runtime not initialized.
-//
-// Synchronization: This operation is synchronous. Blocks until complete.
-//
-// Graph capture: Not supported. Returns hipErrorStreamCaptureUnsupported.
-//
-// Memory behavior:
-// - Sets N consecutive 16-bit values to us.
-// - Total bytes modified: N * 2.
-// - Memory must be 2-byte aligned.
-//
-// Multi-GPU: Operates on memory accessible from current device.
-//
-// Warning: dstDevice must be aligned to 2-byte boundary.
-//
-// See also: hipMemset, hipMemsetD16Async, hipMemsetD8, hipMemsetD32.
-HIPAPI hipError_t hipMemsetD16(hipDeviceptr_t dstDevice, unsigned short us,
-                               size_t N) {
+HIPAPI hipError_t hipMemsetD8Async(hipDeviceptr_t dst, unsigned char value,
+                                   size_t count, hipStream_t stream) {
   HIP_API_BEGIN();
-  IREE_TRACE_ZONE_BEGIN(z0);
-  if (N == 0) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipSuccess);
-  }
-
-  // Validate dstDevice pointer.
-  if (!dstDevice) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-  // Ensure initialization and get context.
-  iree_hal_streaming_context_t* context = NULL;
-  hipError_t init_result = iree_hip_ensure_context(&context);
-  if (init_result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(init_result);
-  }
-
-  if (iree_hip_context_invalidate_visible_captures(context)) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorStreamCaptureImplicit);
-  }
-
-  iree_host_size_t byte_count = 0;
-  if (IREE_UNLIKELY(!iree_host_size_checked_mul(N, 2, &byte_count))) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-
-  iree_status_t status = iree_hal_streaming_memory_memset(
-      context, (iree_hal_streaming_deviceptr_t)dstDevice, byte_count, &us, 2,
-      context->default_stream);
-
-  if (iree_status_is_ok(status)) {
-    // hipMemsetD16 is synchronous - wait for completion on the default stream.
-    status = iree_hal_streaming_stream_synchronize(context->default_stream);
-  }
-
-  hipError_t result = iree_memset_status_to_hip_result(status);
-  IREE_TRACE_ZONE_END(z0);
-  HIP_RETURN_ERROR(result);
+  HIP_RETURN_ERROR(iree_hip_memset_linear(dst, &value, sizeof(value), count,
+                                          stream, /*wait=*/false));
 }
 
-// Sets device memory to a 32-bit value.
-//
-// Parameters:
-//  - dstDevice: [IN/OUT] Device pointer to memory to set.
-//  - i: [IN] 32-bit value to set.
-//  - N: [IN] Number of 32-bit values to set.
-//
-// Returns:
-//  - hipSuccess: Memory set successfully.
-//  - hipErrorInvalidValue: dstDevice is NULL or N overflows.
-//  - hipErrorInvalidDevicePointer: dstDevice is not valid.
-//  - hipErrorInvalidContext: No active HIP context.
-//  - hipErrorNotInitialized: HIP runtime not initialized.
-//
-// Synchronization: This operation is synchronous. Blocks until complete.
-//
-// Graph capture: Not supported. Returns hipErrorStreamCaptureUnsupported.
-//
-// Memory behavior:
-// - Sets N consecutive 32-bit values to i.
-// - Total bytes modified: N * 4.
-// - Memory must be 4-byte aligned.
-//
-// Multi-GPU: Operates on memory accessible from current device.
-//
-// Warning: dstDevice must be aligned to 4-byte boundary.
-//
-// See also: hipMemset, hipMemsetD32Async, hipMemsetD8, hipMemsetD16.
-HIPAPI hipError_t hipMemsetD32(hipDeviceptr_t dstDevice, int i, size_t N) {
+HIPAPI hipError_t hipMemsetD16(hipDeviceptr_t dst, unsigned short value,
+                               size_t count) {
   HIP_API_BEGIN();
-  IREE_TRACE_ZONE_BEGIN(z0);
-  if (N == 0) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipSuccess);
-  }
-
-  // Validate dstDevice pointer.
-  if (!dstDevice) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-  // Ensure initialization and get context.
-  iree_hal_streaming_context_t* context = NULL;
-  hipError_t init_result = iree_hip_ensure_context(&context);
-  if (init_result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(init_result);
-  }
-
-  if (iree_hip_context_invalidate_visible_captures(context)) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorStreamCaptureImplicit);
-  }
-
-  iree_host_size_t byte_count = 0;
-  if (IREE_UNLIKELY(!iree_host_size_checked_mul(N, 4, &byte_count))) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-
-  iree_status_t status = iree_hal_streaming_memory_memset(
-      context, (iree_hal_streaming_deviceptr_t)dstDevice, byte_count, &i, 4,
-      context->default_stream);
-
-  if (iree_status_is_ok(status)) {
-    // hipMemsetD32 is synchronous - wait for completion on the default stream.
-    status = iree_hal_streaming_stream_synchronize(context->default_stream);
-  }
-
-  hipError_t result = iree_memset_status_to_hip_result(status);
-  IREE_TRACE_ZONE_END(z0);
-  HIP_RETURN_ERROR(result);
+  HIP_RETURN_ERROR(iree_hip_memset_linear(dst, &value, sizeof(value), count,
+                                          hipStreamLegacy, /*wait=*/true));
 }
 
-// Sets device memory to an 8-bit value asynchronously.
-//
-// Parameters:
-//  - dstDevice: [IN/OUT] Device pointer to memory to set.
-//  - uc: [IN] 8-bit value to set.
-//  - N: [IN] Number of 8-bit values to set.
-//  - stream: [IN] Stream for asynchronous execution (NULL = default stream).
-//
-// Returns:
-//  - hipSuccess: Operation enqueued successfully.
-//  - hipErrorInvalidValue: dstDevice is NULL or N overflows.
-//  - hipErrorInvalidDevicePointer: dstDevice is not valid.
-//  - hipErrorInvalidResourceHandle: Invalid stream handle.
-//  - hipErrorInvalidContext: No active HIP context.
-//  - hipErrorNotInitialized: HIP runtime not initialized.
-//
-// Synchronization: This operation is asynchronous.
-//
-// Stream behavior:
-// - Operation is enqueued in the specified stream.
-// - If stream is NULL, uses the default stream.
-// - Memory contents are undefined if read before operation completes.
-// - Graph capture: Supported. Creates memset node when capturing.
-//
-// Memory behavior:
-// - Sets N consecutive bytes to the value uc.
-// - Total bytes modified: N.
-//
-// Multi-GPU: Operates on memory accessible from current device.
-//
-// See also: hipMemsetD8, hipMemsetAsync, hipStreamSynchronize.
-HIPAPI hipError_t hipMemsetD8Async(hipDeviceptr_t dstDevice, unsigned char uc,
-                                   size_t N, hipStream_t stream) {
+HIPAPI hipError_t hipMemsetD16Async(hipDeviceptr_t dst, unsigned short value,
+                                    size_t count, hipStream_t stream) {
   HIP_API_BEGIN();
-  IREE_TRACE_ZONE_BEGIN(z0);
-  if (N == 0) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipSuccess);
-  }
-
-  // Validate dstDevice pointer.
-  if (!dstDevice) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-  iree_hip_resolved_stream_t resolved_stream = {0};
-  hipError_t resolve_result =
-      iree_hip_resolve_registered_stream(stream, &resolved_stream);
-  if (resolve_result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(resolve_result);
-  }
-
-  hipError_t dependency_result = iree_hip_order_legacy_stream_dependencies(
-      resolved_stream.context, resolved_stream.stream);
-  if (dependency_result != hipSuccess) {
-    iree_hip_resolved_stream_release(&resolved_stream);
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(dependency_result);
-  }
-  iree_status_t status = iree_hal_streaming_memory_memset(
-      resolved_stream.context, (iree_hal_streaming_deviceptr_t)dstDevice, N,
-      &uc, 1, resolved_stream.stream);
-
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_stream_flush(resolved_stream.stream);
-  }
-
-  hipError_t result = iree_memset_status_to_hip_result(status);
-  iree_hip_resolved_stream_release(&resolved_stream);
-  IREE_TRACE_ZONE_END(z0);
-  HIP_RETURN_ERROR(result);
+  HIP_RETURN_ERROR(iree_hip_memset_linear(dst, &value, sizeof(value), count,
+                                          stream, /*wait=*/false));
 }
 
-// Asynchronously sets memory to a 16-bit value.
-//
-// Parameters:
-//  - dstDevice: [IN] Device memory pointer to set.
-//  - us: [IN] 16-bit value to set in each element.
-//  - N: [IN] Number of 16-bit elements to set.
-//  - stream: [IN] Stream for asynchronous operation.
-//
-// Returns:
-//  - hipSuccess: Memory set operation queued successfully.
-//  - hipErrorInvalidValue: Invalid pointer or count.
-//  - hipErrorInvalidContext: No active HIP context.
-//  - hipErrorInvalidResourceHandle: Invalid stream handle.
-//  - hipErrorUnknown: Internal error.
-//
-// Synchronization: This operation is asynchronous and completes
-// when the stream reaches this operation.
-//
-// Memory behavior:
-// - Sets N consecutive 16-bit values starting at dstDevice.
-// - The destination address must be 2-byte aligned.
-// - Total bytes written: N * sizeof(uint16_t).
-// - Pattern is replicated as 16-bit values, not bytes.
-//
-// Multi-GPU: Memory must be accessible from the current device.
-//
-// Performance notes:
-// - May be optimized for aligned addresses and specific patterns.
-// - Large fills may be broken into multiple operations internally.
-// - Consider coalescing multiple small fills for better performance.
-// - Graph capture: Supported. Creates memset node when capturing.
-//
-// Warning: Ensure proper alignment for 16-bit access. Unaligned
-// access may cause performance degradation or errors.
-//
-// See also: hipMemsetD16, hipMemsetD8Async, hipMemsetD32Async,
-//           hipMemsetAsync, hipStreamSynchronize.
-HIPAPI hipError_t hipMemsetD16Async(hipDeviceptr_t dstDevice, unsigned short us,
-                                    size_t N, hipStream_t stream) {
+HIPAPI hipError_t hipMemsetD32(hipDeviceptr_t dst, int value, size_t count) {
   HIP_API_BEGIN();
-  IREE_TRACE_ZONE_BEGIN(z0);
-  if (N == 0) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipSuccess);
-  }
-
-  // Validate dstDevice pointer.
-  if (!dstDevice) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-  iree_host_size_t byte_count = 0;
-  if (IREE_UNLIKELY(!iree_host_size_checked_mul(N, sizeof(us), &byte_count))) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-
-  iree_hip_resolved_stream_t resolved_stream = {0};
-  hipError_t resolve_result =
-      iree_hip_resolve_registered_stream(stream, &resolved_stream);
-  if (resolve_result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(resolve_result);
-  }
-
-  hipError_t dependency_result = iree_hip_order_legacy_stream_dependencies(
-      resolved_stream.context, resolved_stream.stream);
-  if (dependency_result != hipSuccess) {
-    iree_hip_resolved_stream_release(&resolved_stream);
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(dependency_result);
-  }
-  iree_status_t status = iree_hal_streaming_memory_memset(
-      resolved_stream.context, (iree_hal_streaming_deviceptr_t)dstDevice,
-      byte_count, &us, sizeof(us), resolved_stream.stream);
-
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_stream_flush(resolved_stream.stream);
-  }
-
-  hipError_t result = iree_memset_status_to_hip_result(status);
-  iree_hip_resolved_stream_release(&resolved_stream);
-  IREE_TRACE_ZONE_END(z0);
-  HIP_RETURN_ERROR(result);
+  HIP_RETURN_ERROR(iree_hip_memset_linear(dst, &value, sizeof(value), count,
+                                          hipStreamLegacy, /*wait=*/true));
 }
 
-// Asynchronously sets memory to a 32-bit value.
-//
-// Parameters:
-//  - dstDevice: [IN] Device memory pointer to set.
-//  - i: [IN] 32-bit value to set in each element.
-//  - N: [IN] Number of 32-bit elements to set.
-//  - stream: [IN] Stream for asynchronous operation.
-//
-// Returns:
-//  - hipSuccess: Memory set operation queued successfully.
-//  - hipErrorInvalidValue: Invalid pointer or count.
-//  - hipErrorInvalidContext: No active HIP context.
-//  - hipErrorInvalidResourceHandle: Invalid stream handle.
-//  - hipErrorUnknown: Internal error.
-//
-// Synchronization: This operation is asynchronous and completes
-// when the stream reaches this operation.
-//
-// Memory behavior:
-// - Sets N consecutive 32-bit values starting at dstDevice.
-// - The destination address must be 4-byte aligned.
-// - Total bytes written: N * sizeof(int32_t).
-// - Pattern is replicated as 32-bit values, not bytes.
-//
-// Multi-GPU: Memory must be accessible from the current device.
-//
-// Performance notes:
-// - May be optimized for aligned addresses and specific patterns.
-// - Large fills may be broken into multiple operations internally.
-// - Consider coalescing multiple small fills for better performance.
-// - Often most efficient for clearing large buffers.
-// - Graph capture: Supported. Creates memset node when capturing.
-//
-// Warning: Ensure proper alignment for 32-bit access. Unaligned
-// access may cause performance degradation or errors.
-//
-// See also: hipMemsetD32, hipMemsetD8Async, hipMemsetD16Async,
-//           hipMemsetAsync, hipStreamSynchronize.
-HIPAPI hipError_t hipMemsetD32Async(hipDeviceptr_t dstDevice, int i, size_t N,
+HIPAPI hipError_t hipMemsetD32Async(hipDeviceptr_t dst, int value, size_t count,
                                     hipStream_t stream) {
   HIP_API_BEGIN();
-  IREE_TRACE_ZONE_BEGIN(z0);
-  if (N == 0) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipSuccess);
-  }
+  HIP_RETURN_ERROR(iree_hip_memset_linear(dst, &value, sizeof(value), count,
+                                          stream, /*wait=*/false));
+}
 
-  // Validate dstDevice pointer.
-  if (!dstDevice) {
-    IREE_TRACE_ZONE_END(z0);
+HIPAPI hipError_t hipMemset2D(void* dst, size_t pitch, int value, size_t width,
+                              size_t height) {
+  HIP_API_BEGIN();
+  if (!dst) {
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
-  iree_host_size_t byte_count = 0;
-  if (IREE_UNLIKELY(!iree_host_size_checked_mul(N, sizeof(i), &byte_count))) {
-    IREE_TRACE_ZONE_END(z0);
+  const uint8_t pattern = (uint8_t)value;
+  HIP_RETURN_ERROR(iree_hip_memset_rows(dst, pitch, &pattern, sizeof(pattern),
+                                        width, height, hipStreamLegacy,
+                                        /*wait=*/true));
+}
+
+HIPAPI hipError_t hipMemset2D_spt(void* dst, size_t pitch, int value,
+                                  size_t width, size_t height) {
+  HIP_API_BEGIN();
+  if (!dst) {
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
+  const uint8_t pattern = (uint8_t)value;
+  HIP_RETURN_ERROR(iree_hip_memset_rows(dst, pitch, &pattern, sizeof(pattern),
+                                        width, height, hipStreamPerThread,
+                                        /*wait=*/true));
+}
 
-  iree_hip_resolved_stream_t resolved_stream = {0};
-  hipError_t resolve_result =
-      iree_hip_resolve_registered_stream(stream, &resolved_stream);
-  if (resolve_result != hipSuccess) {
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(resolve_result);
+HIPAPI hipError_t hipMemset2DAsync(void* dst, size_t pitch, int value,
+                                   size_t width, size_t height,
+                                   hipStream_t stream) {
+  HIP_API_BEGIN();
+  if (!dst) {
+    HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
+  const uint8_t pattern = (uint8_t)value;
+  HIP_RETURN_ERROR(iree_hip_memset_rows(dst, pitch, &pattern, sizeof(pattern),
+                                        width, height, stream, /*wait=*/false));
+}
 
-  hipError_t dependency_result = iree_hip_order_legacy_stream_dependencies(
-      resolved_stream.context, resolved_stream.stream);
-  if (dependency_result != hipSuccess) {
-    iree_hip_resolved_stream_release(&resolved_stream);
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(dependency_result);
-  }
-  iree_status_t status = iree_hal_streaming_memory_memset(
-      resolved_stream.context, (iree_hal_streaming_deviceptr_t)dstDevice,
-      byte_count, &i, sizeof(i), resolved_stream.stream);
+HIPAPI hipError_t hipMemsetD2D8(hipDeviceptr_t dst, size_t pitch,
+                                unsigned char value, size_t width,
+                                size_t height) {
+  HIP_API_BEGIN();
+  HIP_RETURN_ERROR(iree_hip_memset_rows(dst, pitch, &value, sizeof(value),
+                                        width, height, hipStreamLegacy,
+                                        /*wait=*/true));
+}
 
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_stream_flush(resolved_stream.stream);
-  }
+HIPAPI hipError_t hipMemsetD2D8Async(hipDeviceptr_t dst, size_t pitch,
+                                     unsigned char value, size_t width,
+                                     size_t height, hipStream_t stream) {
+  HIP_API_BEGIN();
+  HIP_RETURN_ERROR(iree_hip_memset_rows(dst, pitch, &value, sizeof(value),
+                                        width, height, stream, /*wait=*/false));
+}
 
-  hipError_t result = iree_memset_status_to_hip_result(status);
-  iree_hip_resolved_stream_release(&resolved_stream);
-  IREE_TRACE_ZONE_END(z0);
-  HIP_RETURN_ERROR(result);
+HIPAPI hipError_t hipMemsetD2D16(hipDeviceptr_t dst, size_t pitch,
+                                 unsigned short value, size_t width,
+                                 size_t height) {
+  HIP_API_BEGIN();
+  HIP_RETURN_ERROR(iree_hip_memset_rows(dst, pitch, &value, sizeof(value),
+                                        width, height, hipStreamLegacy,
+                                        /*wait=*/true));
+}
+
+HIPAPI hipError_t hipMemsetD2D16Async(hipDeviceptr_t dst, size_t pitch,
+                                      unsigned short value, size_t width,
+                                      size_t height, hipStream_t stream) {
+  HIP_API_BEGIN();
+  HIP_RETURN_ERROR(iree_hip_memset_rows(dst, pitch, &value, sizeof(value),
+                                        width, height, stream, /*wait=*/false));
+}
+
+HIPAPI hipError_t hipMemsetD2D32(hipDeviceptr_t dst, size_t pitch,
+                                 unsigned int value, size_t width,
+                                 size_t height) {
+  HIP_API_BEGIN();
+  HIP_RETURN_ERROR(iree_hip_memset_rows(dst, pitch, &value, sizeof(value),
+                                        width, height, hipStreamLegacy,
+                                        /*wait=*/true));
+}
+
+HIPAPI hipError_t hipMemsetD2D32Async(hipDeviceptr_t dst, size_t pitch,
+                                      unsigned int value, size_t width,
+                                      size_t height, hipStream_t stream) {
+  HIP_API_BEGIN();
+  HIP_RETURN_ERROR(iree_hip_memset_rows(dst, pitch, &value, sizeof(value),
+                                        width, height, stream, /*wait=*/false));
+}
+
+HIPAPI hipError_t hipMemset3D(hipPitchedPtr dst, int value, hipExtent extent) {
+  HIP_API_BEGIN();
+  HIP_RETURN_ERROR(iree_hip_memset_volume(dst, value, extent, hipStreamLegacy,
+                                          /*wait=*/true));
+}
+
+HIPAPI hipError_t hipMemset3D_spt(hipPitchedPtr dst, int value,
+                                  hipExtent extent) {
+  HIP_API_BEGIN();
+  HIP_RETURN_ERROR(iree_hip_memset_volume(dst, value, extent,
+                                          hipStreamPerThread, /*wait=*/true));
+}
+
+HIPAPI hipError_t hipMemset3DAsync(hipPitchedPtr dst, int value,
+                                   hipExtent extent, hipStream_t stream) {
+  HIP_API_BEGIN();
+  HIP_RETURN_ERROR(
+      iree_hip_memset_volume(dst, value, extent, stream, /*wait=*/false));
 }
 
 //===----------------------------------------------------------------------===//
@@ -18743,28 +18151,17 @@ static hipError_t iree_hip_graph_prepare_fill(
           params->width, params->elementSize, &row_bytes))) {
     return hipErrorInvalidValue;
   }
-  const size_t pitch = params->pitch ? params->pitch : row_bytes;
-  if ((uintptr_t)params->dst % params->elementSize != 0 ||
-      (params->height > 1 &&
-       (pitch < row_bytes || pitch % params->elementSize != 0))) {
-    return hipErrorInvalidValue;
-  }
-
-  const iree_host_size_t leading_rows = params->height - 1;
-  iree_host_size_t leading_size = 0;
-  iree_host_size_t total_size = 0;
-  if (IREE_UNLIKELY(
-          !iree_host_size_checked_mul(leading_rows, pitch, &leading_size) ||
-          !iree_host_size_checked_add(leading_size, row_bytes, &total_size))) {
-    return hipErrorInvalidValue;
-  }
-
+  const iree_hal_fill_region_t region = {
+      .row_length = row_bytes,
+      .row_count = params->height,
+      .slice_count = 1,
+      .target_strides = {.row_stride =
+                             params->pitch ? params->pitch : row_bytes},
+  };
   iree_hal_streaming_buffer_ref_t dst_ref;
-  iree_status_t status = iree_hal_streaming_memory_lookup_range(
-      context, (iree_hal_streaming_deviceptr_t)params->dst, total_size,
-      &dst_ref);
-  if (!iree_status_is_ok(status)) {
-    iree_status_ignore(status);
+  if (!iree_hal_streaming_memory_try_lookup(
+          context, (iree_hal_streaming_deviceptr_t)params->dst, &dst_ref) ||
+      !iree_hip_fill_fits(dst_ref, params->dst, params->elementSize, &region)) {
     return hipErrorInvalidValue;
   }
   *out_fill = iree_hal_streaming_graph_make_fill(

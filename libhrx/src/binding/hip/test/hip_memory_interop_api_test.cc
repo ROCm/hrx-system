@@ -408,6 +408,87 @@ TEST_F(HipMemoryInteropApiTest, LegacyCopiesObserveOnlyBlockingProducers) {
   }
 }
 
+TEST_F(HipMemoryInteropApiTest, LegacyFillsObserveOnlyBlockingProducers) {
+  const auto create = dso_.Resolve<decltype(&hipStreamCreateWithFlags)>(
+      "hipStreamCreateWithFlags");
+  const auto bytes = dso_.Resolve<decltype(&hipMemset)>("hipMemset");
+  const auto d8 = dso_.Resolve<decltype(&hipMemsetD8)>("hipMemsetD8");
+  const auto d16 = dso_.Resolve<decltype(&hipMemsetD16)>("hipMemsetD16");
+  const auto d32 = dso_.Resolve<decltype(&hipMemsetD32)>("hipMemsetD32");
+  const auto rows = dso_.Resolve<decltype(&hipMemset2D)>("hipMemset2D");
+  const auto rows8 = dso_.Resolve<decltype(&hipMemsetD2D8)>("hipMemsetD2D8");
+  const auto rows16 = dso_.Resolve<decltype(&hipMemsetD2D16)>("hipMemsetD2D16");
+  const auto rows32 = dso_.Resolve<decltype(&hipMemsetD2D32)>("hipMemsetD2D32");
+  const auto volume = dso_.Resolve<decltype(&hipMemset3D)>("hipMemset3D");
+  const auto volume_spt =
+      dso_.Resolve<decltype(&hipMemset3D)>("hipMemset3D_spt");
+  ASSERT_TRUE(create && bytes && d8 && d16 && d32 && rows && rows8 && rows16 &&
+              rows32 && volume && volume_spt);
+  std::array<uint32_t, 24> words = {};
+  ASSERT_EQ(hipSuccess, allocate_(&device_memory_, sizeof(words)));
+  auto* dst = static_cast<uint32_t*>(device_memory_);
+  for (unsigned flags : {hipStreamDefault, hipStreamNonBlocking}) {
+    SCOPED_TRACE(flags);
+    words.fill(0);
+    ASSERT_EQ(hipSuccess,
+              copy_(dst, words.data(), sizeof(words), hipMemcpyHostToDevice));
+    hipStream_t producer = nullptr;
+    ASSERT_EQ(hipSuccess, create(&producer, flags));
+    FailProducer(iree_hip_stream_handle_stream(producer));
+    const bool independent = flags == hipStreamNonBlocking;
+    const hipError_t expected = independent ? hipSuccess : hipErrorOutOfMemory;
+    EXPECT_EQ(expected, bytes(dst, 0x11, 4));
+    EXPECT_EQ(expected, d8(dst + 1, 0x22, 4));
+    EXPECT_EQ(expected, d16(dst + 2, 0x3344, 2));
+    EXPECT_EQ(expected, d32(dst + 3, 0x55667788, 1));
+    // Interleave four pitched fills, leaving the last word of each row clear.
+    EXPECT_EQ(expected, rows(dst + 4, 20, 0x11, 4, 2));
+    EXPECT_EQ(expected, rows8(dst + 5, 20, 0x22, 4, 2));
+    EXPECT_EQ(expected, rows16(dst + 6, 20, 0x3344, 4, 2));
+    EXPECT_EQ(expected, rows32(dst + 7, 20, 0x55667788, 4, 2));
+    EXPECT_EQ(expected, volume({dst + 14, 8, 4, 3}, 0xAA, {4, 2, 2}));
+    EXPECT_EQ(hipSuccess, volume_spt({dst + 15, 8, 4, 3}, 0xBB, {4, 2, 2}));
+    EXPECT_EQ(hipErrorOutOfMemory, stream_destroy_(producer));
+
+    // A late failure after a fill was published would leave changed bytes.
+    ASSERT_EQ(hipSuccess,
+              copy_(words.data(), dst, sizeof(words), hipMemcpyDeviceToHost));
+    std::array<uint32_t, 24> wanted = {};
+    if (independent) {
+      for (size_t base : {0, 4, 9}) {
+        wanted[base] = 0x11111111;
+        wanted[base + 1] = 0x22222222;
+        wanted[base + 2] = 0x33443344;
+        wanted[base + 3] = 0x55667788;
+      }
+    }
+    for (size_t i : {14, 16, 20, 22}) {
+      wanted[i] = independent ? 0xAAAAAAAA : 0;
+      wanted[i + 1] = 0xBBBBBBBB;
+    }
+    EXPECT_EQ(wanted, words);
+  }
+}
+
+TEST_F(HipMemoryInteropApiTest, TypedFillRejectsInvalidLaterRowBeforeWriting) {
+  const auto fill =
+      dso_.Resolve<decltype(&hipMemsetD2D32Async)>("hipMemsetD2D32Async");
+  ASSERT_NE(nullptr, fill);
+  const std::array<uint32_t, 4> input = {1, 2, 3, 4};
+  ASSERT_EQ(hipSuccess, allocate_(&device_memory_, sizeof(input)));
+  ASSERT_EQ(hipSuccess, copy_(device_memory_, input.data(), sizeof(input),
+                              hipMemcpyHostToDevice));
+  for (size_t pitch : {size_t{6}, sizeof(input), SIZE_MAX - 3}) {
+    SCOPED_TRACE(pitch);
+    EXPECT_EQ(hipErrorInvalidValue,
+              fill(device_memory_, pitch, 0, 4, 2, nullptr));
+  }
+  std::array<uint32_t, 4> output = {};
+  ASSERT_EQ(hipSuccess, copy_(output.data(), device_memory_, sizeof(output),
+                              hipMemcpyDeviceToHost));
+  EXPECT_EQ(input, output);
+}
+
 TEST_F(HipMemoryInteropApiTest, ForeignCopiesKeepCallerAndOwnerScopes) {
   const auto create = dso_.Resolve<decltype(&hipStreamCreateWithFlags)>(
       "hipStreamCreateWithFlags");
@@ -468,7 +549,7 @@ TEST_F(HipMemoryInteropApiTest, LegacyCopyProgressesPastNonBlockingWork) {
   EXPECT_FALSE(callback_.returned.load(std::memory_order_acquire));
 }
 
-TEST_F(HipMemoryInteropApiTest, ManagedCopiesStayOnTheNonBlockingStream) {
+TEST_F(HipMemoryInteropApiTest, ManagedOperationsStayOnTheNonBlockingStream) {
   const auto create = dso_.Resolve<decltype(&hipStreamCreateWithFlags)>(
       "hipStreamCreateWithFlags");
   const auto managed =
@@ -477,7 +558,9 @@ TEST_F(HipMemoryInteropApiTest, ManagedCopiesStayOnTheNonBlockingStream) {
       dso_.Resolve<decltype(&hipMemcpyAsync)>("hipMemcpyAsync");
   const auto copy_on =
       dso_.Resolve<decltype(&hipMemcpyWithStream)>("hipMemcpyWithStream");
-  ASSERT_TRUE(create && managed && enqueue && copy_on);
+  const auto fill =
+      dso_.Resolve<decltype(&hipMemsetD32Async)>("hipMemsetD32Async");
+  ASSERT_TRUE(create && managed && enqueue && copy_on && fill);
   ASSERT_EQ(hipSuccess, create(&copy_stream_, hipStreamNonBlocking));
   ASSERT_EQ(hipSuccess, create(&callback_stream_, hipStreamDefault));
   ASSERT_EQ(hipSuccess, allocate_(&device_memory_, sizeof(int)));
@@ -485,9 +568,9 @@ TEST_F(HipMemoryInteropApiTest, ManagedCopiesStayOnTheNonBlockingStream) {
   ASSERT_EQ(hipSuccess,
             managed(&allocation, 3 * sizeof(int), hipMemAttachGlobal));
   auto* words = static_cast<int*>(allocation);
-  words[0] = 123;
-  words[1] = words[2] = 0;
+  words[0] = words[1] = words[2] = 0;
   FailProducer(iree_hip_stream_handle_stream(callback_stream_));
+  EXPECT_EQ(hipSuccess, fill(words, 123, 1, copy_stream_));
 
   EXPECT_EQ(hipSuccess, enqueue(device_memory_, words, sizeof(int),
                                 hipMemcpyDefault, copy_stream_));

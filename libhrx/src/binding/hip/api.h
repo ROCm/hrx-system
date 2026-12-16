@@ -2021,6 +2021,24 @@ HIPAPI hipError_t hipMemset2D(void* dst, size_t pitch, int value, size_t width,
 HIPAPI hipError_t hipMemset2DAsync(void* dst, size_t pitch, int value,
                                    size_t width, size_t height,
                                    hipStream_t stream);
+HIPAPI hipError_t hipMemsetD2D8(hipDeviceptr_t dst, size_t dstPitch,
+                                unsigned char value, size_t width,
+                                size_t height);
+HIPAPI hipError_t hipMemsetD2D8Async(hipDeviceptr_t dst, size_t dstPitch,
+                                     unsigned char value, size_t width,
+                                     size_t height, hipStream_t stream);
+HIPAPI hipError_t hipMemsetD2D16(hipDeviceptr_t dst, size_t dstPitch,
+                                 unsigned short value, size_t width,
+                                 size_t height);
+HIPAPI hipError_t hipMemsetD2D16Async(hipDeviceptr_t dst, size_t dstPitch,
+                                      unsigned short value, size_t width,
+                                      size_t height, hipStream_t stream);
+HIPAPI hipError_t hipMemsetD2D32(hipDeviceptr_t dst, size_t dstPitch,
+                                 unsigned int value, size_t width,
+                                 size_t height);
+HIPAPI hipError_t hipMemsetD2D32Async(hipDeviceptr_t dst, size_t dstPitch,
+                                      unsigned int value, size_t width,
+                                      size_t height, hipStream_t stream);
 HIPAPI hipError_t hipMemset3D(hipPitchedPtr pitchedDevPtr, int value,
                               hipExtent extent);
 HIPAPI hipError_t hipMemset3DAsync(hipPitchedPtr pitchedDevPtr, int value,
