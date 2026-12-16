@@ -77,6 +77,11 @@ iree_status_t loom_runtime_workspace_prepare(
     loom_runtime_workspace_t* workspace, loom_runtime_workspace_plan_t plan,
     uint64_t* out_private_bytes, uint64_t* out_output_bytes);
 
+// Registers and prices one buffer that composes with other prepared work.
+iree_status_t loom_runtime_workspace_prepare_buffer(
+    loom_runtime_workspace_t* workspace,
+    const iree_hal_pool_reservation_request_t* request, uint64_t* out_bytes);
+
 // Prepends one already priced reservation to a priced queue transaction.
 // Only the first shared slab of the suffix can absorb the new reservation.
 // An unrepresentable peak saturates to UINT64_MAX.

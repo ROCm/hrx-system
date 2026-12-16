@@ -52,6 +52,8 @@ struct loom_runtime_weights_t {
   loom_runtime_memory_pool_t* pool;
   // Borrowed shared transient backing, separate from retained parameter budget.
   loom_runtime_workspace_t* workspace;
+  // Priced four-lane reservation, immutable after source preparation.
+  uint64_t staging_bytes;
   // Parameter-only accounting across all unique roots.
   loom_runtime_storage_statistics_t statistics;
   // Accepted streaming/preparation work, never reconstructed from events.
@@ -83,8 +85,8 @@ struct loom_runtime_weights_t {
     uint64_t values[WEIGHT_COMPLETIONS];
     // Initialized handles, including a partially failed activation.
     iree_host_size_t count;
-    // Captured-input credit until its queued deallocation completes.
-    uint64_t workspace_bytes;
+    // Captured input remains charged until its queued deallocation completes.
+    bool staging_live;
   } activation;
   // Native release borrower, joined before reactivation or destruction.
   loom_runtime_memory_operation_t* deactivation;
@@ -582,6 +584,14 @@ static void loom_runtime_weight_preparation_execute(
     status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                               "weight input lanes exceed device address space");
   }
+  if (iree_status_is_ok(status)) {
+    const iree_hal_pool_reservation_request_t request =
+        loom_runtime_weights_activation_workspace(job->weights);
+    if (request.allocation_size) {
+      status = loom_runtime_workspace_prepare_buffer(
+          job->weights->workspace, &request, &job->weights->staging_bytes);
+    }
+  }
   job->status = status;
   IREE_TRACE_ZONE_END(z0);
 }
@@ -713,8 +723,6 @@ static iree_status_t loom_runtime_weight_allocate_staging(
     iree_hal_buffer_t** out_buffer, iree_hal_semaphore_t** out_ready) {
   const iree_hal_pool_reservation_request_t request =
       loom_runtime_weights_activation_workspace(weights);
-  IREE_RETURN_IF_ERROR(loom_runtime_workspace_reserve(
-      weights->workspace, request.allocation_size, request.min_alignment));
   IREE_RETURN_IF_ERROR(loom_runtime_workspace_scope_allocate(weights->workspace,
                                                              true, out_scope));
   IREE_RETURN_IF_ERROR(iree_hal_semaphore_create(
@@ -1654,10 +1662,15 @@ iree_hal_pool_reservation_request_t loom_runtime_weights_activation_workspace(
       loom_runtime_weight_inputs_staging_alignment(weights->inputs));
 }
 
+uint64_t loom_runtime_weights_staging_bytes(
+    const loom_runtime_weights_t* weights, bool cold) {
+  return cold || weights->activation.staging_live ? weights->staging_bytes : 0;
+}
+
 bool loom_runtime_weights_query_activation_workspace(
     loom_runtime_weights_t* weights, uint64_t* out_bytes) {
   bool pending = false;
-  if (weights->activation.workspace_bytes) {
+  if (weights->activation.staging_live) {
     // The producer's final deallocation joins every preparation lane. A
     // failed timeline can publish a sentinel value without freeing storage;
     // its consumer still owns that error and the accepted payloads.
@@ -1666,12 +1679,10 @@ bool loom_runtime_weights_query_activation_workspace(
     const uint64_t value = iree_async_semaphore_query(semaphore);
     if (iree_async_semaphore_query_status(semaphore) == IREE_STATUS_OK) {
       pending = value < weights->activation.values[WEIGHT_LANES];
-      if (!pending) {
-        weights->activation.workspace_bytes = 0;
-      }
+      weights->activation.staging_live = pending;
     }
   }
-  *out_bytes = weights->activation.workspace_bytes;
+  *out_bytes = loom_runtime_weights_staging_bytes(weights, /*cold=*/false);
   return pending;
 }
 
@@ -1693,8 +1704,7 @@ static iree_status_t loom_runtime_weights_activate_storage(
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0,
                                    (int64_t)weights->statistics.reserved_bytes);
-  weights->activation.workspace_bytes =
-      loom_runtime_weights_activation_workspace(weights).allocation_size;
+  weights->activation.staging_live = weights->staging_bytes != 0;
   iree_status_t status = iree_ok_status();
   if (weights->pool && weights->storage_count) {
     loom_runtime_memory_admission_t admission;
@@ -1812,7 +1822,7 @@ iree_status_t loom_runtime_weights_deactivate(loom_runtime_weights_t* weights,
       weights->activation.values[i] = 0;
     }
     weights->activation.count = 0;
-    weights->activation.workspace_bytes = 0;
+    weights->activation.staging_live = false;
     iree_status_free(weights->activation.backing_status);
     weights->activation.backing_status = iree_ok_status();
     iree_allocator_free(weights->host_allocator, weights->activation.backing);

@@ -391,6 +391,16 @@ iree_status_t loom_runtime_workspace_prepare(
   return iree_ok_status();
 }
 
+iree_status_t loom_runtime_workspace_prepare_buffer(
+    loom_runtime_workspace_t* workspace,
+    const iree_hal_pool_reservation_request_t* request, uint64_t* out_bytes) {
+  uint64_t output = 0;
+  return loom_runtime_workspace_prepare(
+      workspace,
+      (loom_runtime_workspace_plan_t){.count = 1, .requests = request},
+      out_bytes, &output);
+}
+
 iree_status_t loom_runtime_workspace_acquire_pool(
     loom_runtime_workspace_t* workspace, iree_hal_pool_t** out_pool) {
   *out_pool = NULL;

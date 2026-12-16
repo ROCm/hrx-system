@@ -89,8 +89,8 @@ struct loom_runtime_residency_group_t {
   iree_time_t idle_since;
   // Number of exclusive borrowed plans in the trailing array.
   iree_host_size_t weight_count;
-  // Cold or accepted-but-uncompleted captured-input staging requirement.
-  uint64_t activation_bytes;
+  // Staging reservations still charged after the most recent collection.
+  iree_host_size_t staging_count;
   // Working-set memberships whose aggregate staging bound includes this group.
   loom_runtime_residency_entry_t* borrowers;
   // Previous pending-list link, or NULL without accepted staging work.
@@ -133,7 +133,9 @@ struct loom_runtime_residency_t {
   uint64_t private_bytes;
   // Reservation for the shared packet gathered before the commands run.
   uint64_t input_bytes;
-  // Sum of current cold/in-flight staging requirements across borrowed groups.
+  // Immutable parameters and cold staging pages for source forecasts.
+  uint64_t cold_footprint;
+  // Overlapping cold/in-flight staging reservations across borrowed groups.
   uint64_t activation_bytes;
   // Prepared escaping output bound for the next invocation.
   uint64_t output_bytes;
@@ -477,14 +479,39 @@ static void loom_runtime_residency_group_append(
   cache->groups.newest = group;
 }
 
-static void loom_runtime_residency_group_set_activation_bytes(
-    loom_runtime_residency_group_t* group, uint64_t bytes) {
+// Independent loaders stage concurrently. Pack their immutable reservations
+// in the same group and plan order as activation. A warm group contributes
+// only staging whose deallocation has not completed.
+static uint64_t loom_runtime_residency_prepend_staging(
+    const loom_runtime_residency_group_t* group, bool cold, uint64_t suffix) {
+  cold |= !group->active;
+  if (cold || group->staging_count) {
+    for (iree_host_size_t i = group->weight_count; i; --i) {
+      const uint64_t bytes =
+          loom_runtime_weights_staging_bytes(group->weights[i - 1], cold);
+      suffix = loom_runtime_workspace_prepend(group->cache->workspace, bytes,
+                                              suffix);
+    }
+  }
+  return suffix;
+}
+
+static void loom_runtime_residency_refresh_staging(
+    loom_runtime_residency_t* residency) {
+  uint64_t bytes = 0;
+  for (iree_host_size_t i = residency->group_count; i; --i) {
+    bytes = loom_runtime_residency_prepend_staging(
+        residency->entries[i - 1].group, /*cold=*/false, bytes);
+  }
+  residency->activation_bytes = bytes;
+}
+
+static void loom_runtime_residency_group_refresh_staging(
+    loom_runtime_residency_group_t* group) {
   for (loom_runtime_residency_entry_t* entry = group->borrowers; entry;
        entry = entry->next) {
-    entry->residency->activation_bytes -= group->activation_bytes;
-    entry->residency->activation_bytes += bytes;
+    loom_runtime_residency_refresh_staging(entry->residency);
   }
-  group->activation_bytes = bytes;
 }
 
 static void loom_runtime_residency_group_unlink_activation(
@@ -503,14 +530,10 @@ iree_status_t loom_runtime_residency_group_deactivate(
     loom_runtime_residency_group_t* group, bool* out_complete) {
   *out_complete = false;
   if (group->active) {
-    uint64_t bytes = 0;
-    for (iree_host_size_t i = 0; i < group->weight_count; ++i) {
-      bytes += loom_runtime_weights_activation_workspace(group->weights[i])
-                   .allocation_size;
-    }
-    loom_runtime_residency_group_set_activation_bytes(group, bytes);
     loom_runtime_residency_group_unlink_activation(group);
     group->active = false;
+    group->staging_count = 0;
+    loom_runtime_residency_group_refresh_staging(group);
     ++group->generation;
   }
   if (!group->releasing) {
@@ -562,16 +585,17 @@ iree_status_t loom_runtime_residency_cache_query_status(
     loom_runtime_residency_cache_t* cache) {
   for (loom_runtime_residency_group_t* group = cache->activating; group;) {
     loom_runtime_residency_group_t* next = group->activation_next;
-    uint64_t bytes = 0;
+    iree_host_size_t count = 0;
     bool pending = false;
     for (iree_host_size_t i = 0; i < group->weight_count; ++i) {
       uint64_t weight_bytes = 0;
       pending |= loom_runtime_weights_query_activation_workspace(
           group->weights[i], &weight_bytes);
-      bytes += weight_bytes;
+      count += weight_bytes != 0;
     }
-    if (bytes != group->activation_bytes) {
-      loom_runtime_residency_group_set_activation_bytes(group, bytes);
+    if (count != group->staging_count) {
+      group->staging_count = count;
+      loom_runtime_residency_group_refresh_staging(group);
     }
     if (!pending) {
       loom_runtime_residency_group_unlink_activation(group);
@@ -815,19 +839,6 @@ static loom_runtime_memory_headroom_t loom_runtime_residency_workspace_headroom(
              : (loom_runtime_memory_headroom_t){.minimum_bytes = byte_length};
 }
 
-static uint64_t loom_runtime_residency_activation_workspace(
-    const loom_runtime_residency_t* residency) {
-  uint64_t bytes = 0;
-  for (iree_host_size_t i = 0; i < residency->group_count; ++i) {
-    const loom_runtime_residency_group_t* group = residency->entries[i].group;
-    for (iree_host_size_t j = 0; j < group->weight_count; ++j) {
-      bytes += loom_runtime_weights_activation_workspace(group->weights[j])
-                   .allocation_size;
-    }
-  }
-  return bytes;
-}
-
 iree_status_t loom_runtime_residency_cache_allocate(
     loom_runtime_memory_pool_t* pool, loom_runtime_workspace_t* workspace,
     iree_hal_pool_t* permanent_source, iree_allocator_t host_allocator,
@@ -918,47 +929,34 @@ iree_status_t loom_runtime_residency_allocate(
     iree_host_size_t group_count, loom_runtime_residency_group_t* const* groups,
     iree_allocator_t host_allocator, loom_runtime_residency_t** out_residency) {
   *out_residency = NULL;
-  if (cache->pool) {
-    uint64_t remaining = loom_runtime_memory_pool_limit(cache->pool);
-    for (iree_host_size_t i = 0; i < group_count; ++i) {
-      const uint64_t required =
-          loom_runtime_residency_group_statistics(groups[i]).reserved_bytes;
-      if (required > remaining) {
-        return iree_make_status(
-            IREE_STATUS_RESOURCE_EXHAUSTED,
-            "model parameters exceed the physical pool budget of %" PRIu64
-            " bytes",
-            loom_runtime_memory_pool_limit(cache->pool));
-      }
-      remaining -= required;
-    }
-    const uint64_t staging_capacity = remaining;
-    // Independent weight plans stream concurrently. Their input lanes overlap
-    // all final parameter roots even though consumers can reuse those lanes'
-    // storage after importing activation readiness.
-    for (iree_host_size_t i = 0; i < group_count; ++i) {
-      const loom_runtime_residency_group_t* group = groups[i];
-      for (iree_host_size_t j = 0; j < group->weight_count; ++j) {
-        const uint64_t required =
-            loom_runtime_weights_activation_workspace(group->weights[j])
-                .allocation_size;
-        if (required > remaining) {
-          return iree_make_status(
-              IREE_STATUS_RESOURCE_EXHAUSTED,
-              "model parameters and activation staging exceed the serving "
-              "memory limit of %" PRIu64 " bytes",
-              loom_runtime_memory_pool_limit(cache->pool));
-        }
-        remaining -= required;
-      }
-    }
-    if (loom_runtime_residency_workspace_headroom(cache,
-                                                  staging_capacity - remaining)
-            .minimum_bytes > staging_capacity) {
-      return iree_make_status(
-          IREE_STATUS_RESOURCE_EXHAUSTED,
-          "model activation staging slabs exceed the serving memory limit");
-    }
+  // Banks may register before source preparation. Binding an invocation
+  // establishes the immutable parameter and cold staging requirements.
+  const uint64_t limit =
+      cache->pool ? loom_runtime_memory_pool_limit(cache->pool) : UINT64_MAX;
+  uint64_t parameters = 0, staging = 0;
+  for (iree_host_size_t i = group_count; i; --i) {
+    const loom_runtime_residency_group_t* group = groups[i - 1];
+    parameters +=
+        iree_min(loom_runtime_residency_group_statistics(group).reserved_bytes,
+                 UINT64_MAX - parameters);
+    staging =
+        loom_runtime_residency_prepend_staging(group, /*cold=*/true, staging);
+  }
+  if (parameters > limit) {
+    return iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "model parameters exceed the physical pool budget of %" PRIu64 " bytes",
+        limit);
+  }
+  const uint64_t pages =
+      loom_runtime_residency_workspace_headroom(cache, staging).minimum_bytes;
+  if (pages > limit - parameters) {
+    return iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "model parameters and activation staging exceed the serving memory "
+        "limit of %" PRIu64 " bytes (%" PRIu64 " parameter bytes, %" PRIu64
+        " workspace bytes)",
+        limit, parameters, pages);
   }
   loom_runtime_residency_t* residency = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
@@ -969,19 +967,10 @@ iree_status_t loom_runtime_residency_allocate(
   residency->cache = cache;
   residency->execution = execution;
   residency->group_count = group_count;
+  residency->cold_footprint = parameters + pages;
   for (iree_host_size_t i = 0; i < group_count; ++i) {
     loom_runtime_residency_entry_t* entry = &residency->entries[i];
     loom_runtime_residency_group_t* group = groups[i];
-    // Banks register groups before source preparation. The first invocation
-    // binds only after preparation has established the cold lane geometry.
-    if (!group->borrowers && !group->active) {
-      group->activation_bytes = 0;
-      for (iree_host_size_t j = 0; j < group->weight_count; ++j) {
-        group->activation_bytes +=
-            loom_runtime_weights_activation_workspace(group->weights[j])
-                .allocation_size;
-      }
-    }
     entry->group = group;
     entry->residency = residency;
     entry->previous = &group->borrowers;
@@ -990,8 +979,8 @@ iree_status_t loom_runtime_residency_allocate(
       entry->next->previous = &entry->next;
     }
     group->borrowers = entry;
-    residency->activation_bytes += group->activation_bytes;
   }
+  loom_runtime_residency_refresh_staging(residency);
   loom_runtime_residency_append(residency);
   *out_residency = residency;
   return iree_ok_status();
@@ -1064,15 +1053,7 @@ void loom_runtime_residency_free(loom_runtime_residency_t* residency) {
 
 uint64_t loom_runtime_residency_activation_footprint(
     const loom_runtime_residency_t* residency) {
-  uint64_t bytes = 0;
-  for (iree_host_size_t i = 0; i < residency->group_count; ++i) {
-    const loom_runtime_residency_group_t* group = residency->entries[i].group;
-    bytes += loom_runtime_residency_group_statistics(group).reserved_bytes;
-  }
-  return bytes + loom_runtime_residency_workspace_headroom(
-                     residency->cache,
-                     loom_runtime_residency_activation_workspace(residency))
-                     .minimum_bytes;
+  return residency->cold_footprint;
 }
 
 static uint64_t loom_runtime_residency_private_peak(
@@ -1540,12 +1521,15 @@ static iree_status_t loom_runtime_residency_acquire_parameters(
       continue;
     }
     if (!group->active) {
+      group->staging_count = 0;
       for (iree_host_size_t j = 0;
            j < group->weight_count && iree_status_is_ok(status); ++j) {
         status = loom_runtime_weights_activate(group->weights[j]);
+        group->staging_count += loom_runtime_weights_staging_bytes(
+                                    group->weights[j], /*cold=*/true) != 0;
       }
       group->active = iree_status_is_ok(status);
-      if (group->active && group->activation_bytes) {
+      if (group->active && group->staging_count) {
         group->activation_previous = &group->cache->activating;
         group->activation_next = group->cache->activating;
         if (group->activation_next) {
@@ -1586,11 +1570,9 @@ static iree_status_t loom_runtime_residency_acquire_input(
     const iree_hal_pool_reservation_request_t* input,
     loom_runtime_residency_admission_t* out_admission) {
   const uint64_t previous = residency->input_bytes;
-  uint64_t bytes = 0, output = 0;
-  IREE_RETURN_IF_ERROR(loom_runtime_workspace_prepare(
-      residency->cache->workspace,
-      (loom_runtime_workspace_plan_t){.count = 1, .requests = input}, &bytes,
-      &output));
+  uint64_t bytes = 0;
+  IREE_RETURN_IF_ERROR(loom_runtime_workspace_prepare_buffer(
+      residency->cache->workspace, input, &bytes));
   residency->input_bytes = state ? bytes : iree_max(previous, bytes);
   iree_status_t status = loom_runtime_residency_acquire_parameters(
       residency, state, out_admission);

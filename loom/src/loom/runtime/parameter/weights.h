@@ -168,6 +168,11 @@ loom_cmd_program_parameter_t loom_runtime_weights_parameter_at(
 iree_hal_pool_reservation_request_t loom_runtime_weights_activation_workspace(
     const loom_runtime_weights_t* weights);
 
+// Priced reservation for a cold activation or the most recently collected
+// live staging allocation. Does not query device readiness.
+uint64_t loom_runtime_weights_staging_bytes(
+    const loom_runtime_weights_t* weights, bool cold);
+
 // Collects captured-input workspace credit for a submitted activation without
 // waiting. Returns whether deallocation is still pending, and writes retained
 // credit to out_bytes. Successful completion returns zero credit. Failure
