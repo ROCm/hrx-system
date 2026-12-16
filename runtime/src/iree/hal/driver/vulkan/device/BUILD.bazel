@@ -7,25 +7,25 @@
 load("@bazel_skylib//rules:expand_template.bzl", "expand_template")
 load("//build_tools/bazel:executable.bzl", "iree_tool_test")
 load("//build_tools/embed_data:build_defs.bzl", "iree_c_embed_data")
-load("//build_tools/spirv:asm_module.bzl", "iree_spirv_asm_module")
 load("//loom/build_tools/bazel:defs.bzl", "loom_kernel_binary", "loom_target_profile")
 load("//runtime/build_tools/bazel:cc.bzl", "iree_runtime_cc_library")
-load("//runtime/build_tools/bazel:cc_test.bzl", "iree_runtime_cc_test")
 
 package(
     default_visibility = ["//runtime/src/iree/hal/driver/vulkan:__pkg__"],
     licenses = ["notice"],  # Apache 2.0
 )
 
-_KERNELS = [
-    "fill_unaligned",
-    "update_unaligned",
-]
-
 _VULKAN = select({
     "//runtime/config/hal:driver_vulkan": [],
     "//conditions:default": ["@platforms//:incompatible"],
 })
+
+loom_target_profile(
+    name = "glsl450",
+    family = "spirv",
+    selector = "vulkan1.3+bda+glsl450",
+    target_compatible_with = _VULKAN,
+)
 
 loom_target_profile(
     name = "vulkan",
@@ -59,21 +59,23 @@ loom_target_profile(
 ]
 
 _IMAGES = {
-    "atomic_32": ":device_atomics",
-    "atomic_64": ":device_atomics",
-    "timestamp_resolve": ":vulkan",
+    "atomic_32": (":atomic_32.loom", ":device_atomics"),
+    "atomic_64": (":atomic_64.loom", ":device_atomics"),
+    "fill": ("fill.loom", ":glsl450"),
+    "fill_queue_family": ("fill.loom", ":vulkan"),
+    "timestamp_resolve": ("timestamp_resolve.loom", ":vulkan"),
 }
 
 [
     loom_kernel_binary(
         name = name,
-        srcs = [":" + name + ".loom"],
+        srcs = [source],
         out = name + ".spv",
         host_spirv = True,
         target = profile,
         target_compatible_with = _VULKAN,
     )
-    for name, profile in _IMAGES.items()
+    for name, (source, profile) in _IMAGES.items()
 ]
 
 [
@@ -97,7 +99,7 @@ _IMAGES = {
 
 iree_c_embed_data(
     name = "kernels",
-    srcs = ["%s.spv" % name for name in _KERNELS] + [":" + name for name in _IMAGES],
+    srcs = [":" + name for name in _IMAGES],
     c_file_output = "kernels.c",
     flatten = True,
     h_file_output = "kernels.h",
@@ -112,41 +114,5 @@ iree_runtime_cc_library(
     deps = [
         ":kernels",
         "//runtime/src/iree/base",
-    ],
-)
-
-[
-    iree_spirv_asm_module(
-        name = "%s_generated" % name,
-        testonly = True,
-        src = "%s.spvasm" % name,
-        out = "%s_generated.spv" % name,
-        target_env = "spv1.0",
-    )
-    for name in _KERNELS
-]
-
-iree_c_embed_data(
-    name = "kernels_generated",
-    testonly = True,
-    srcs = [":%s_generated" % name for name in _KERNELS],
-    c_file_output = "kernels_generated.c",
-    flatten = True,
-    h_file_output = "kernels_generated.h",
-    identifier = "iree_hal_vulkan_device_kernels_generated",
-    target_compatible_with = select({
-        "//runtime/config/hal:driver_vulkan": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-)
-
-iree_runtime_cc_test(
-    name = "kernels_test",
-    srcs = ["kernels_test.cc"],
-    deps = [
-        ":kernels",
-        ":kernels_generated",
-        "//runtime/src/iree/testing:gtest",
-        "//runtime/src/iree/testing:gtest_main",
     ],
 )

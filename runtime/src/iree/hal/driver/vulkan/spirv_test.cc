@@ -59,6 +59,10 @@ TEST(SpirvTest, EmbeddedDevicePrograms) {
                      IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_VULKAN);
   CheckDeviceProgram("atomic_64.spv", 8, 1,
                      IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_VULKAN);
+  CheckDeviceProgram("fill.spv", 7, 64,
+                     IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_GLSL450);
+  CheckDeviceProgram("fill_queue_family.spv", 7, 64,
+                     IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_VULKAN);
   CheckDeviceProgram("timestamp_resolve.spv", 5, 64,
                      IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_GLSL450);
 }

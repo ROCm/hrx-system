@@ -454,13 +454,13 @@ class VulkanCommandBufferTest : public ::testing::Test {
     queue_family_ = iree_hal_device_queue_family(device_, 0);
     IREE_ASSERT_OK(iree_hal_allocator_create_heap(iree_allocator_system(),
                                                   &device_allocator_));
-    builtins_.max_storage_buffer_range = 128 * 1024 * 1024;
-    builtins_.min_storage_buffer_offset_alignment = 256;
-    builtins_.atomic_pipelines.pipeline_layout =
+    builtins_.fill =
+        reinterpret_cast<VkPipeline>(static_cast<uintptr_t>(0x4444));
+    builtins_.pipeline_layout =
         reinterpret_cast<VkPipelineLayout>(static_cast<uintptr_t>(0x1111));
-    builtins_.atomic_pipelines.pipeline_32 =
+    builtins_.atomic_32 =
         reinterpret_cast<VkPipeline>(static_cast<uintptr_t>(0x2222));
-    builtins_.atomic_pipelines.pipeline_64 =
+    builtins_.atomic_64 =
         reinterpret_cast<VkPipeline>(static_cast<uintptr_t>(0x3333));
   }
 
@@ -483,6 +483,9 @@ class VulkanCommandBufferTest : public ::testing::Test {
     return CommandBufferPtr(command_buffer);
   }
 
+  // Device-owned pipeline table borrowed by command buffers.
+  iree_hal_vulkan_builtins_t builtins_ = {};
+
  private:
   // Canonical family identity borrowed by command buffers in this fixture.
   const iree_hal_queue_family_t* queue_family_ = nullptr;
@@ -497,10 +500,42 @@ class VulkanCommandBufferTest : public ::testing::Test {
 
   // Command-payload and resource-set block pool borrowed by command buffers.
   iree_arena_block_pool_t block_pool_;
-
-  // Device-owned pipeline table borrowed by command buffers.
-  iree_hal_vulkan_builtins_t builtins_ = {};
 };
+
+TEST_F(VulkanCommandBufferTest, StridedFillRebasesLargeDisplacements) {
+  // Each displacement exceeds the signed indexing range. Even though the
+  // address crosses 4 GiB, every dispatch can use one local 32-bit index.
+  const iree_hal_fill_region_t region = {
+      .row_length = 3,
+      .row_count = 2,
+      .slice_count = 2,
+      .target_strides =
+          {
+              .row_stride = 0x80000001ull,
+              .slice_stride = 0x100000006ull,
+          },
+  };
+  const iree_hal_vulkan_resolved_buffer_t target = {
+      .offset = 2,
+      .address = 0xFFFFFFFEull,
+  };
+  const auto syms = MakeNativeReplaySyms();
+  NativeReplayCapture capture;
+  g_native_replay_capture = &capture;
+  iree_hal_vulkan_builtins_record_fill(
+      &syms, &builtins_, reinterpret_cast<VkCommandBuffer>(uintptr_t{1}),
+      target, 0x5A5A5A5Au, &region, nullptr);
+  g_native_replay_capture = nullptr;
+  EXPECT_EQ(capture.pipeline, builtins_.fill);
+  EXPECT_EQ(capture.bind_pipeline_count, 1);
+  EXPECT_EQ(capture.dispatch_count, 4);
+  EXPECT_EQ(capture.push_constants_count, 4);
+  std::array<uint32_t, 7> words;
+  ASSERT_EQ(capture.push_constants_length, sizeof(words));
+  memcpy(words.data(), capture.push_constants.data(), sizeof(words));
+  EXPECT_EQ(words,
+            (std::array<uint32_t, 7>{0x80000004u, 2, 0x5A5A5A5Au, 1, 3, 0, 0}));
+}
 
 TEST_F(VulkanCommandBufferTest, FinalAtomicTargetAlignmentFollowsMode) {
   IREE_EXPECT_STATUS_IS(IREE_STATUS_FAILED_PRECONDITION,
@@ -571,20 +606,16 @@ TEST_F(VulkanCommandBufferTest, ReplaysDebugGroupsAsDebugUtilsLabels) {
   iree_hal_vulkan_device_syms_t syms = MakeNativeReplaySyms();
   iree_hal_vulkan_debug_utils_t debug_utils;
   debug_utils.flags = IREE_HAL_VULKAN_DEBUG_UTILS_FLAG_COMMAND_LABELS;
-  iree_hal_vulkan_builtins_t builtins = {};
   iree_hal_buffer_binding_table_t binding_table =
       iree_hal_buffer_binding_table_empty();
-  VkDevice logical_device =
-      reinterpret_cast<VkDevice>(static_cast<uintptr_t>(0x1234));
   VkCommandBuffer native_command_buffer =
       reinterpret_cast<VkCommandBuffer>(static_cast<uintptr_t>(0x5678));
 
   IREE_ASSERT_OK(iree_hal_vulkan_command_buffer_record_native(
-      command_buffer.get(), &syms, logical_device, &debug_utils, &builtins,
-      native_command_buffer, /*usage_flags=*/0, VK_NULL_HANDLE, binding_table,
+      command_buffer.get(), &syms, &debug_utils, native_command_buffer,
+      /*usage_flags=*/0, binding_table,
       /*bda_publication=*/nullptr, /*bda_binding_cache=*/nullptr,
-      /*timestamps=*/nullptr, /*profile_marker=*/nullptr,
-      iree_allocator_system()));
+      /*timestamps=*/nullptr, /*profile_marker=*/nullptr));
 
   EXPECT_EQ(1, capture.begin_command_buffer_count);
   EXPECT_EQ(1, capture.end_command_buffer_count);
@@ -630,20 +661,16 @@ TEST_F(VulkanCommandBufferTest, SystemScopeUsesHostMemoryDomain) {
   g_native_replay_capture = &capture;
   iree_hal_vulkan_device_syms_t syms = MakeNativeReplaySyms();
   iree_hal_vulkan_debug_utils_t debug_utils = {};
-  iree_hal_vulkan_builtins_t builtins = {};
   iree_hal_buffer_binding_table_t binding_table =
       iree_hal_buffer_binding_table_empty();
-  VkDevice logical_device =
-      reinterpret_cast<VkDevice>(static_cast<uintptr_t>(0x1234));
   VkCommandBuffer native_command_buffer =
       reinterpret_cast<VkCommandBuffer>(static_cast<uintptr_t>(0x5678));
 
   IREE_ASSERT_OK(iree_hal_vulkan_command_buffer_record_native(
-      command_buffer.get(), &syms, logical_device, &debug_utils, &builtins,
-      native_command_buffer, /*usage_flags=*/0, VK_NULL_HANDLE, binding_table,
+      command_buffer.get(), &syms, &debug_utils, native_command_buffer,
+      /*usage_flags=*/0, binding_table,
       /*bda_publication=*/nullptr, /*bda_binding_cache=*/nullptr,
-      /*timestamps=*/nullptr, /*profile_marker=*/nullptr,
-      iree_allocator_system()));
+      /*timestamps=*/nullptr, /*profile_marker=*/nullptr));
 
   EXPECT_EQ(capture.pipeline_barrier_count, 1);
   EXPECT_NE(capture.memory_barriers[0].srcStageMask &
@@ -684,20 +711,16 @@ TEST_F(VulkanCommandBufferTest,
   g_native_replay_capture = &capture;
   iree_hal_vulkan_device_syms_t syms = MakeNativeReplaySyms();
   iree_hal_vulkan_debug_utils_t debug_utils = {};
-  iree_hal_vulkan_builtins_t builtins = {};
   iree_hal_buffer_binding_table_t binding_table =
       iree_hal_buffer_binding_table_empty();
-  VkDevice logical_device =
-      reinterpret_cast<VkDevice>(static_cast<uintptr_t>(0x1234));
   VkCommandBuffer native_command_buffer =
       reinterpret_cast<VkCommandBuffer>(static_cast<uintptr_t>(0x5678));
 
   IREE_ASSERT_OK(iree_hal_vulkan_command_buffer_record_native(
-      command_buffer.get(), &syms, logical_device, &debug_utils, &builtins,
-      native_command_buffer, /*usage_flags=*/0, VK_NULL_HANDLE, binding_table,
+      command_buffer.get(), &syms, &debug_utils, native_command_buffer,
+      /*usage_flags=*/0, binding_table,
       /*bda_publication=*/nullptr, /*bda_binding_cache=*/nullptr,
-      /*timestamps=*/nullptr, /*profile_marker=*/nullptr,
-      iree_allocator_system()));
+      /*timestamps=*/nullptr, /*profile_marker=*/nullptr));
 
   EXPECT_EQ(capture.pipeline_barrier_count, 1);
   EXPECT_NE(capture.memory_barriers[0].srcStageMask &
@@ -831,15 +854,13 @@ TEST_F(VulkanCommandBufferTest, TimestampDeliveryFollowsDataDependencies) {
           .pending = pending.data(),
       };
       const iree_hal_vulkan_debug_utils_t debug_utils = {};
-      const iree_hal_vulkan_builtins_t builtins = {};
       NativeReplayCapture capture;
       g_native_replay_capture = &capture;
       IREE_ASSERT_OK(iree_hal_vulkan_command_buffer_record_native(
-          commands.get(), &syms, reinterpret_cast<VkDevice>(uintptr_t{1}),
-          &debug_utils, &builtins,
-          reinterpret_cast<VkCommandBuffer>(uintptr_t{2}), 0, VK_NULL_HANDLE,
-          {2, bindings}, direct_capture ? nullptr : &publication, nullptr,
-          &timestamps, nullptr, iree_allocator_system()));
+          commands.get(), &syms, &debug_utils,
+          reinterpret_cast<VkCommandBuffer>(uintptr_t{2}), 0, {2, bindings},
+          direct_capture ? nullptr : &publication, nullptr, &timestamps,
+          nullptr));
       g_native_replay_capture = nullptr;
       const uint32_t first = references == References::kDirectConsumer
                                  ? 1 - alias_offset / 8
@@ -958,14 +979,12 @@ TEST_F(VulkanCommandBufferTest,
         .pending = pending.data(),
     };
     const iree_hal_vulkan_debug_utils_t debug_utils = {};
-    const iree_hal_vulkan_builtins_t builtins = {};
     NativeReplayCapture capture;
     g_native_replay_capture = &capture;
     IREE_ASSERT_OK(iree_hal_vulkan_command_buffer_record_native(
-        commands.get(), &syms, reinterpret_cast<VkDevice>(uintptr_t{1}),
-        &debug_utils, &builtins,
-        reinterpret_cast<VkCommandBuffer>(uintptr_t{2}), 0, VK_NULL_HANDLE, {},
-        nullptr, nullptr, &timestamps, nullptr, iree_allocator_system()));
+        commands.get(), &syms, &debug_utils,
+        reinterpret_cast<VkCommandBuffer>(uintptr_t{2}), 0, {}, nullptr,
+        nullptr, &timestamps, nullptr));
     g_native_replay_capture = nullptr;
     EXPECT_EQ(capture.events,
               (std::vector<std::pair<char, uint32_t>>{
@@ -997,14 +1016,6 @@ TEST_F(VulkanCommandBufferTest, AtomicDependenciesIncludeTimestampCaptures) {
   const std::unique_ptr<iree_hal_buffer_t, decltype(&iree_hal_buffer_release)>
       buffer_owner(buffer, iree_hal_buffer_release);
   const iree_hal_buffer_binding_t binding = {buffer, 0, 128};
-  iree_hal_vulkan_builtins_t builtins = {};
-  builtins.atomic_pipelines.syms = syms;
-  builtins.atomic_pipelines.pipeline_layout =
-      reinterpret_cast<VkPipelineLayout>(uintptr_t{0x1111});
-  builtins.atomic_pipelines.pipeline_32 =
-      reinterpret_cast<VkPipeline>(uintptr_t{0x2222});
-  builtins.atomic_pipelines.pipeline_64 =
-      reinterpret_cast<VkPipeline>(uintptr_t{0x3333});
   struct Dependency {
     // Authored atomic source domain.
     iree_hal_execution_stage_t source;
@@ -1112,11 +1123,10 @@ TEST_F(VulkanCommandBufferTest, AtomicDependenciesIncludeTimestampCaptures) {
           NativeReplayCapture capture;
           g_native_replay_capture = &capture;
           IREE_ASSERT_OK(iree_hal_vulkan_command_buffer_record_native(
-              commands.get(), &syms, reinterpret_cast<VkDevice>(uintptr_t{1}),
-              &debug_utils, &builtins,
-              reinterpret_cast<VkCommandBuffer>(uintptr_t{2}), 0,
-              VK_NULL_HANDLE, {1, &binding}, indirect ? &publication : nullptr,
-              nullptr, &timestamps, nullptr, iree_allocator_system()));
+              commands.get(), &syms, &debug_utils,
+              reinterpret_cast<VkCommandBuffer>(uintptr_t{2}), 0, {1, &binding},
+              indirect ? &publication : nullptr, nullptr, &timestamps,
+              nullptr));
           g_native_replay_capture = nullptr;
 
           // Only a release of timestamp payloads splits delivery. A wait's
@@ -1245,16 +1255,13 @@ TEST_F(VulkanCommandBufferTest,
   NativeReplayCapture capture;
   g_native_replay_capture = &capture;
   iree_hal_vulkan_debug_utils_t debug_utils = {};
-  iree_hal_vulkan_builtins_t builtins = {};
   const VkCommandBuffer native_command_buffer =
       reinterpret_cast<VkCommandBuffer>(static_cast<uintptr_t>(0x5678));
   IREE_ASSERT_OK(iree_hal_vulkan_command_buffer_record_native(
-      command_buffer.get(), &syms,
-      reinterpret_cast<VkDevice>(static_cast<uintptr_t>(0x1234)), &debug_utils,
-      &builtins, native_command_buffer, /*usage_flags=*/0, VK_NULL_HANDLE,
-      binding_table, /*bda_publication=*/nullptr,
+      command_buffer.get(), &syms, &debug_utils, native_command_buffer,
+      /*usage_flags=*/0, binding_table, /*bda_publication=*/nullptr,
       /*bda_binding_cache=*/nullptr, /*timestamps=*/nullptr,
-      /*profile_marker=*/nullptr, iree_allocator_system()));
+      /*profile_marker=*/nullptr));
 
   ASSERT_EQ(capture.pipeline_barrier_count, 1);
   ASSERT_EQ(capture.memory_barrier_count, 0u);
@@ -1386,21 +1393,15 @@ TEST_F(VulkanCommandBufferTest,
         params));
     IREE_ASSERT_OK(iree_hal_command_buffer_end(command_buffer.get()));
 
-    iree_device_size_t publication_length = 0;
-    IREE_ASSERT_OK(iree_hal_vulkan_command_buffer_native_bda_publication_length(
-        command_buffer.get(), &publication_length));
+    const auto publication_length =
+        iree_hal_vulkan_command_buffer_native_bda_publication_length(
+            command_buffer.get());
     ASSERT_EQ(publication_length, sizeof(uint64_t));
 
     NativeReplayCapture capture;
     g_native_replay_capture = &capture;
     iree_hal_vulkan_device_syms_t syms = MakeNativeReplaySyms();
     iree_hal_vulkan_debug_utils_t debug_utils = {};
-    iree_hal_vulkan_builtins_t builtins = {};
-    builtins.atomic_pipelines.syms = syms;
-    builtins.atomic_pipelines.pipeline_layout =
-        reinterpret_cast<VkPipelineLayout>(static_cast<uintptr_t>(0x1111));
-    builtins.atomic_pipelines.pipeline_32 =
-        reinterpret_cast<VkPipeline>(static_cast<uintptr_t>(0x2222));
     const iree_hal_buffer_binding_t binding = {};
     const iree_hal_buffer_binding_table_t binding_table = {
         .count = 1,
@@ -1420,16 +1421,14 @@ TEST_F(VulkanCommandBufferTest,
                                          sizeof(published_target_address)),
         .device_address = 0x4000,
     };
-    const VkDevice logical_device =
-        reinterpret_cast<VkDevice>(static_cast<uintptr_t>(0x1234));
     const VkCommandBuffer native_command_buffer =
         reinterpret_cast<VkCommandBuffer>(static_cast<uintptr_t>(0x5678));
 
     IREE_ASSERT_OK(iree_hal_vulkan_command_buffer_record_native(
-        command_buffer.get(), &syms, logical_device, &debug_utils, &builtins,
-        native_command_buffer, /*usage_flags=*/0, VK_NULL_HANDLE, binding_table,
-        &publication, &binding_cache, /*timestamps=*/nullptr,
-        /*profile_marker=*/nullptr, iree_allocator_system()));
+        command_buffer.get(), &syms, &debug_utils, native_command_buffer,
+        /*usage_flags=*/0, binding_table, &publication, &binding_cache,
+        /*timestamps=*/nullptr,
+        /*profile_marker=*/nullptr));
 
     EXPECT_EQ(published_target_address, 0x1004u);
     ASSERT_EQ(capture.pipeline_barrier_count, 3);
@@ -1460,7 +1459,7 @@ TEST_F(VulkanCommandBufferTest,
     EXPECT_EQ(capture.push_constants_count, 1);
     EXPECT_EQ(capture.bind_pipeline_count, 1);
     EXPECT_EQ(capture.dispatch_count, 1);
-    EXPECT_EQ(capture.pipeline, builtins.atomic_pipelines.pipeline_32);
+    EXPECT_EQ(capture.pipeline, builtins_.atomic_32);
     ASSERT_EQ(capture.push_constants_length, 24u);
     uint64_t pushed_target_address = 0;
     uint32_t pushed_operation = 0;

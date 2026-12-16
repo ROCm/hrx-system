@@ -430,8 +430,8 @@ iree_runtime_cc_test(
 )
 
 iree_runtime_cc_test(
-    name = "queue_descriptor_cache_tests",
-    srcs = ["queue_descriptor_cache_test.cc"],
+    name = "transfer_submission_tests",
+    srcs = ["transfer_submission_test.cc"],
     deps = [
         ":backends",
         "//runtime/src/iree/base/tooling:flags",

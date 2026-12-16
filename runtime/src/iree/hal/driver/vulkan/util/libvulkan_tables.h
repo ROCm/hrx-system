@@ -387,53 +387,6 @@ IREE_HAL_VULKAN_DEVICE_PFN(void, vkDestroyPipelineCache,
                                 const VkAllocationCallbacks* pAllocator),
                            ARGS(device, pipelineCache, pAllocator))
 
-IREE_HAL_VULKAN_DEVICE_PFN(
-    VkResult, vkCreateDescriptorSetLayout,
-    DECL(VkDevice device, const VkDescriptorSetLayoutCreateInfo* pCreateInfo,
-         const VkAllocationCallbacks* pAllocator,
-         VkDescriptorSetLayout* pSetLayout),
-    ARGS(device, pCreateInfo, pAllocator, pSetLayout))
-
-IREE_HAL_VULKAN_DEVICE_PFN(void, vkDestroyDescriptorSetLayout,
-                           DECL(VkDevice device,
-                                VkDescriptorSetLayout descriptorSetLayout,
-                                const VkAllocationCallbacks* pAllocator),
-                           ARGS(device, descriptorSetLayout, pAllocator))
-
-IREE_HAL_VULKAN_DEVICE_PFN(VkResult, vkCreateDescriptorPool,
-                           DECL(VkDevice device,
-                                const VkDescriptorPoolCreateInfo* pCreateInfo,
-                                const VkAllocationCallbacks* pAllocator,
-                                VkDescriptorPool* pDescriptorPool),
-                           ARGS(device, pCreateInfo, pAllocator,
-                                pDescriptorPool))
-
-IREE_HAL_VULKAN_DEVICE_PFN(void, vkDestroyDescriptorPool,
-                           DECL(VkDevice device,
-                                VkDescriptorPool descriptorPool,
-                                const VkAllocationCallbacks* pAllocator),
-                           ARGS(device, descriptorPool, pAllocator))
-
-IREE_HAL_VULKAN_DEVICE_PFN(VkResult, vkResetDescriptorPool,
-                           DECL(VkDevice device,
-                                VkDescriptorPool descriptorPool,
-                                VkDescriptorPoolResetFlags flags),
-                           ARGS(device, descriptorPool, flags))
-
-IREE_HAL_VULKAN_DEVICE_PFN(
-    VkResult, vkAllocateDescriptorSets,
-    DECL(VkDevice device, const VkDescriptorSetAllocateInfo* pAllocateInfo,
-         VkDescriptorSet* pDescriptorSets),
-    ARGS(device, pAllocateInfo, pDescriptorSets))
-
-IREE_HAL_VULKAN_DEVICE_PFN(void, vkUpdateDescriptorSets,
-                           DECL(VkDevice device, uint32_t descriptorWriteCount,
-                                const VkWriteDescriptorSet* pDescriptorWrites,
-                                uint32_t descriptorCopyCount,
-                                const VkCopyDescriptorSet* pDescriptorCopies),
-                           ARGS(device, descriptorWriteCount, pDescriptorWrites,
-                                descriptorCopyCount, pDescriptorCopies))
-
 IREE_HAL_VULKAN_DEVICE_PFN(VkResult, vkCreatePipelineLayout,
                            DECL(VkDevice device,
                                 const VkPipelineLayoutCreateInfo* pCreateInfo,
@@ -479,23 +432,6 @@ IREE_HAL_VULKAN_DEVICE_PFN(void, vkCmdBindPipeline,
                                 VkPipelineBindPoint pipelineBindPoint,
                                 VkPipeline pipeline),
                            ARGS(commandBuffer, pipelineBindPoint, pipeline))
-
-IREE_HAL_VULKAN_DEVICE_PFN(
-    void, vkCmdBindDescriptorSets,
-    DECL(VkCommandBuffer commandBuffer, VkPipelineBindPoint pipelineBindPoint,
-         VkPipelineLayout layout, uint32_t firstSet,
-         uint32_t descriptorSetCount, const VkDescriptorSet* pDescriptorSets,
-         uint32_t dynamicOffsetCount, const uint32_t* pDynamicOffsets),
-    ARGS(commandBuffer, pipelineBindPoint, layout, firstSet, descriptorSetCount,
-         pDescriptorSets, dynamicOffsetCount, pDynamicOffsets))
-
-IREE_HAL_VULKAN_DEVICE_OPTIONAL_PFN(
-    void, vkCmdPushDescriptorSetKHR,
-    DECL(VkCommandBuffer commandBuffer, VkPipelineBindPoint pipelineBindPoint,
-         VkPipelineLayout layout, uint32_t set, uint32_t descriptorWriteCount,
-         const VkWriteDescriptorSet* pDescriptorWrites),
-    ARGS(commandBuffer, pipelineBindPoint, layout, set, descriptorWriteCount,
-         pDescriptorWrites))
 
 IREE_HAL_VULKAN_DEVICE_PFN(void, vkCmdPushConstants,
                            DECL(VkCommandBuffer commandBuffer,

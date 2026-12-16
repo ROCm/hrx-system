@@ -16,23 +16,7 @@
 extern "C" {
 #endif  // __cplusplus
 
-// Device-owned pipelines implementing Vulkan HAL atomic operations.
-typedef struct iree_hal_vulkan_atomic_pipelines_t {
-  // Device-level Vulkan dispatch table copied at initialization.
-  iree_hal_vulkan_device_syms_t syms;
-
-  // Vulkan logical device owning all handles.
-  VkDevice logical_device;
-
-  // Pipeline layout shared by both atomic widths.
-  VkPipelineLayout pipeline_layout;
-
-  // Pipeline implementing 32-bit atomic operations, or VK_NULL_HANDLE.
-  VkPipeline pipeline_32;
-
-  // Pipeline implementing 64-bit atomic operations, or VK_NULL_HANDLE.
-  VkPipeline pipeline_64;
-} iree_hal_vulkan_atomic_pipelines_t;
+typedef struct iree_hal_vulkan_builtins_t iree_hal_vulkan_builtins_t;
 
 // Internal selector consumed by the built-in atomic shaders.
 typedef uint32_t iree_hal_vulkan_atomic_operation_t;
@@ -82,16 +66,6 @@ typedef enum iree_hal_vulkan_atomic_record_flag_bits_e {
   IREE_HAL_VULKAN_ATOMIC_RECORD_FLAG_TRANSFER_TIMESTAMPS = 1u << 1,
 } iree_hal_vulkan_atomic_record_flag_bits_e;
 
-// Initializes optional atomic pipelines supported by |enabled_features|.
-iree_status_t iree_hal_vulkan_atomic_pipelines_initialize(
-    const iree_hal_vulkan_device_syms_t* syms, VkDevice logical_device,
-    iree_hal_vulkan_features_t enabled_features,
-    iree_hal_vulkan_atomic_pipelines_t* out_pipelines);
-
-// Deinitializes atomic pipelines and releases device handles.
-void iree_hal_vulkan_atomic_pipelines_deinitialize(
-    iree_hal_vulkan_atomic_pipelines_t* pipelines);
-
 // Returns the atomic capabilities implemented by |enabled_features|.
 static inline iree_hal_atomic_capabilities_t
 iree_hal_vulkan_atomic_capabilities(
@@ -126,9 +100,9 @@ iree_hal_vulkan_atomic_params_t iree_hal_vulkan_atomic_params_from_store(
 iree_hal_vulkan_atomic_params_t iree_hal_vulkan_atomic_params_from_rmw(
     iree_hal_atomic_rmw_params_t params);
 
-// Validates that |pipelines| can execute |params|.
+// Validates that |builtins| can execute |params|.
 iree_status_t iree_hal_vulkan_atomic_validate(
-    const iree_hal_vulkan_atomic_pipelines_t* pipelines,
+    const iree_hal_vulkan_builtins_t* builtins,
     iree_hal_vulkan_atomic_params_t params);
 
 // Returns Vulkan shader accesses performed by |params|.
@@ -153,16 +127,16 @@ iree_status_t iree_hal_vulkan_atomic_resolve_target_address(
 // which case it addresses an aligned uint64_t publication slot containing the
 // final target BDA.
 void iree_hal_vulkan_atomic_record(
-    const iree_hal_vulkan_atomic_pipelines_t* pipelines,
-    VkCommandBuffer command_buffer, VkDeviceAddress target_address,
+    const iree_hal_vulkan_device_syms_t* syms,
+    const iree_hal_vulkan_builtins_t* builtins, VkCommandBuffer command_buffer,
+    VkDeviceAddress target_address,
     iree_hal_vulkan_atomic_record_flags_t record_flags,
     iree_hal_vulkan_atomic_params_t params);
 
 // Records one atomic operation and its HAL execution-stage dependencies.
 void iree_hal_vulkan_atomic_record_command(
     const iree_hal_vulkan_device_syms_t* syms,
-    const iree_hal_vulkan_atomic_pipelines_t* pipelines,
-    VkCommandBuffer command_buffer,
+    const iree_hal_vulkan_builtins_t* builtins, VkCommandBuffer command_buffer,
     iree_hal_execution_stage_t source_stage_mask,
     iree_hal_execution_stage_t target_stage_mask,
     VkDeviceAddress target_address,

@@ -12,9 +12,9 @@
 
 namespace iree::hal::cts {
 
-class VulkanQueueDescriptorCacheTest : public CtsTestBase<> {};
+class VulkanTransferSubmissionTest : public CtsTestBase<> {};
 
-TEST_P(VulkanQueueDescriptorCacheTest, DeferredUploadsOverlapCallerRecording) {
+TEST_P(VulkanTransferSubmissionTest, DeferredUploadsOverlapCallerRecording) {
   constexpr iree_host_size_t kUploadCount = 128;
   std::vector<uint32_t> source(kUploadCount);
   for (iree_host_size_t i = 0; i < source.size(); ++i) {
@@ -27,8 +27,8 @@ TEST_P(VulkanQueueDescriptorCacheTest, DeferredUploadsOverlapCallerRecording) {
   SemaphoreList signals(device_, std::vector<uint64_t>(2 * kUploadCount, 0),
                         std::vector<uint64_t>(2 * kUploadCount, 1));
 
-  // Releasing the first batch permits completion callbacks to record staged
-  // copies while the second batch records on this thread, reusing native pools.
+  // Let the first batch retire and return native command buffers while the
+  // second batch is recording on this thread.
   iree_status_t status = iree_ok_status();
   iree_host_size_t submitted_count = 0;
   for (iree_host_size_t batch = 0; batch < 2 && iree_status_is_ok(status);
@@ -72,7 +72,50 @@ TEST_P(VulkanQueueDescriptorCacheTest, DeferredUploadsOverlapCallerRecording) {
   EXPECT_EQ(ReadBufferData<uint32_t>(target), expected);
 }
 
-TEST_P(VulkanQueueDescriptorCacheTest, DeferredUnalignedFillsExceedOneBlock) {
+TEST_P(VulkanTransferSubmissionTest, ReboundFillsShareRowEdgeWords) {
+  // A dense pair of rows shares a word. The gap after each slice keeps the
+  // fill rectangular. Exercise both many short rows and a second pass of the
+  // shader's X loop, with the binding starting on either half of a word.
+  for (uint32_t width : {2u, 65538u}) {
+    SCOPED_TRACE(width);
+    const uint32_t rows = width == 2 ? 65537 : 3;
+    const uint32_t pitch = rows * width + 2;
+    const iree_hal_fill_region_t region = {
+        .row_length = width,
+        .row_count = rows,
+        .slice_count = 2,
+        .target_strides = {.row_stride = width, .slice_stride = pitch},
+    };
+    const uint8_t pattern[] = {0x52, 0xD7};
+    Ref<iree_hal_command_buffer_t> commands;
+    IREE_ASSERT_OK(CreateCommandBuffer(
+        IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT,
+        IREE_HAL_COMMAND_CATEGORY_TRANSFER | IREE_HAL_COMMAND_CATEGORY_DISPATCH,
+        /*binding_capacity=*/1, commands.out()));
+    IREE_ASSERT_OK(iree_hal_command_buffer_begin(commands));
+    IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer(
+        commands, iree_hal_make_indirect_buffer_ref(0, 0, 2 * pitch), pattern,
+        sizeof(pattern), &region, IREE_HAL_FILL_FLAG_NONE));
+    IREE_ASSERT_OK(iree_hal_command_buffer_end(commands));
+    for (uint32_t origin : {2u, 4u}) {
+      SCOPED_TRACE(origin);
+      std::vector<uint8_t> expected(2 * pitch + 8, 0xA1);
+      Ref<iree_hal_buffer_t> target;
+      IREE_ASSERT_OK(CreateDeviceBufferWithData(expected.data(),
+                                                expected.size(), target.out()));
+      const iree_hal_buffer_binding_t binding = {target, origin, 2 * pitch};
+      IREE_ASSERT_OK(SubmitCommandBufferAndWait(commands, {1, &binding}));
+      for (uint32_t z = 0; z < 2; ++z) {
+        for (uint32_t i = 0; i < width * rows; ++i) {
+          expected[origin + z * pitch + i] = pattern[i % sizeof(pattern)];
+        }
+      }
+      EXPECT_EQ(ReadBufferBytes(target, 0, expected.size()), expected);
+    }
+  }
+}
+
+TEST_P(VulkanTransferSubmissionTest, DeferredByteFillsPreserveSharedWords) {
   constexpr iree_host_size_t kSubmissionCount = 5000;
   constexpr uint8_t kPattern = 0x5A;
 
@@ -111,7 +154,7 @@ TEST_P(VulkanQueueDescriptorCacheTest, DeferredUnalignedFillsExceedOneBlock) {
   }
 }
 
-TEST_P(VulkanQueueDescriptorCacheTest,
+TEST_P(VulkanTransferSubmissionTest,
        TransferOnlyFillScratchSurvivesConcurrentUseAndTrim) {
   const iree_hal_device_queue_spec_t* queues =
       iree_hal_device_spec_queues(iree_hal_device_spec(device_));
@@ -191,6 +234,6 @@ TEST_P(VulkanQueueDescriptorCacheTest,
   }
 }
 
-CTS_REGISTER_TEST_SUITE(VulkanQueueDescriptorCacheTest);
+CTS_REGISTER_TEST_SUITE(VulkanTransferSubmissionTest);
 
 }  // namespace iree::hal::cts

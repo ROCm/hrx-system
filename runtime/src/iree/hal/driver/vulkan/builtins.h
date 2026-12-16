@@ -10,54 +10,36 @@
 #include "iree/base/api.h"
 #include "iree/hal/api.h"
 #include "iree/hal/driver/vulkan/atomic.h"
+#include "iree/hal/driver/vulkan/buffer.h"
 #include "iree/hal/driver/vulkan/util/libvulkan.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif  // __cplusplus
 
-typedef struct iree_hal_vulkan_physical_device_snapshot_t
-    iree_hal_vulkan_physical_device_snapshot_t;
+// Bytes available for inline arguments following the BDA dispatch root.
+#define IREE_HAL_VULKAN_BUILTIN_ARGUMENT_SIZE 32
 
-// Device-owned Vulkan built-in pipelines used for command polyfills.
-typedef struct iree_hal_vulkan_builtins_t {
-  // Device-level Vulkan dispatch table copied at initialization.
-  iree_hal_vulkan_device_syms_t syms;
+// Device-owned pipelines used by queue submissions and command buffer replay.
+struct iree_hal_vulkan_builtins_t {
+  // Shared BDA layout with no descriptor sets.
+  VkPipelineLayout pipeline_layout;
+  // Strided fills and partial-word patches for fills and updates.
+  VkPipeline fill;
+  // Device-scope 32-bit memory operations, or VK_NULL_HANDLE.
+  VkPipeline atomic_32;
+  // Device-scope 64-bit memory operations, or VK_NULL_HANDLE.
+  VkPipeline atomic_64;
+};
 
-  // Vulkan logical device owning all built-in handles.
-  VkDevice logical_device;
-
-  // Required descriptor offset alignment for storage buffer descriptors.
-  VkDeviceSize min_storage_buffer_offset_alignment;
-
-  // Maximum byte range addressable by one storage-buffer descriptor.
-  VkDeviceSize max_storage_buffer_range;
-
-  // Descriptor set layout for built-in storage-buffer operands.
-  VkDescriptorSetLayout storage_buffer_descriptor_set_layout;
-
-  // Pipeline layout for built-in storage-buffer patch pipelines.
-  VkPipelineLayout storage_buffer_pipeline_layout;
-
-  // Compute pipeline patching partial dwords for unaligned fills.
-  VkPipeline fill_pipeline;
-
-  // Compute pipeline patching partial dwords for unaligned updates.
-  VkPipeline update_pipeline;
-
-  // BDA pipelines implementing atomic wait, store, and RMW operations.
-  iree_hal_vulkan_atomic_pipelines_t atomic_pipelines;
-} iree_hal_vulkan_builtins_t;
-
-// Initializes built-in Vulkan pipelines for |logical_device|.
+// Creates only the pipelines supported by the enabled logical device features.
 iree_status_t iree_hal_vulkan_builtins_initialize(
     const iree_hal_vulkan_device_syms_t* syms, VkDevice logical_device,
-    const iree_hal_vulkan_physical_device_snapshot_t* physical_device,
     iree_hal_vulkan_features_t enabled_features,
     iree_hal_vulkan_builtins_t* out_builtins);
 
-// Deinitializes built-in Vulkan pipelines and releases device handles.
 void iree_hal_vulkan_builtins_deinitialize(
+    const iree_hal_vulkan_device_syms_t* syms, VkDevice logical_device,
     iree_hal_vulkan_builtins_t* builtins);
 
 // Records a copy using bounded native region arrays. Dense endpoints use one
@@ -67,68 +49,27 @@ void iree_hal_vulkan_builtins_record_copy_region(
     VkBuffer source, VkDeviceSize source_offset, VkBuffer target,
     VkDeviceSize target_offset, const iree_hal_transfer_region_t* region);
 
-// Returns a rectangular tile fitting one descriptor and native dispatch grid.
-// The descriptor alignment allowance makes the tile independent of binding
-// offsets, so recording can count descriptors before resolving indirect refs.
-iree_hal_fill_region_t iree_hal_vulkan_builtins_fill_tile(
-    const iree_hal_vulkan_builtins_t* builtins,
-    const iree_hal_fill_region_t* region);
+// Expands a validated 1-, 2-, or 4-byte pattern into one word.
+uint32_t iree_hal_vulkan_expand_fill_pattern(const void* pattern,
+                                             iree_host_size_t pattern_length);
 
-// Records a rectangular fill using the same pipeline as linear edge patches.
-// Each native tile owns one descriptor; no storage is allocated per row.
-// Uses supplied descriptor_sets, or allocates them from descriptor_pool when
-// NULL. The caller provides one descriptor per native fill tile.
-iree_status_t iree_hal_vulkan_builtins_record_fill_region(
+// Records a fill of admitted geometry. Transfer-only queues pass |staging|,
+// with two copies of |pattern| when any edge requires a byte copy. Compute
+// queues pass NULL and patch partial words through |target|'s device address.
+void iree_hal_vulkan_builtins_record_fill(
+    const iree_hal_vulkan_device_syms_t* syms,
     const iree_hal_vulkan_builtins_t* builtins, VkCommandBuffer command_buffer,
-    VkDescriptorPool descriptor_pool, const VkDescriptorSet* descriptor_sets,
-    VkBuffer target_buffer, VkDeviceSize target_offset, const uint8_t* pattern,
-    iree_host_size_t pattern_length, const iree_hal_fill_region_t* region);
+    iree_hal_vulkan_resolved_buffer_t target, uint32_t pattern,
+    const iree_hal_fill_region_t* region,
+    const iree_hal_vulkan_resolved_buffer_t* staging);
 
-// Records shader patches for the unaligned edges of a buffer fill.
-//
-// The aligned interior, if any, remains the caller's responsibility and should
-// use vkCmdFillBuffer. Edge dwords are patched atomically so concurrent fills
-// of disjoint byte ranges cannot conflict through implementation widening.
-// |target_offset| is relative to |target_buffer|.
-iree_status_t iree_hal_vulkan_builtins_record_fill_unaligned(
+// Records up to IREE_HAL_COMMAND_BUFFER_MAX_UPDATE_SIZE bytes. Only compute
+// queues use this path for unaligned ranges. Source bytes are captured inline.
+void iree_hal_vulkan_builtins_record_update(
+    const iree_hal_vulkan_device_syms_t* syms,
     const iree_hal_vulkan_builtins_t* builtins, VkCommandBuffer command_buffer,
-    VkDescriptorPool descriptor_pool, VkBuffer target_buffer,
-    VkDeviceSize target_offset, VkDeviceSize length, const uint8_t* pattern,
-    iree_host_size_t pattern_length);
-
-// Returns the descriptor set count required for an unaligned fill patch.
-uint32_t iree_hal_vulkan_builtins_fill_unaligned_descriptor_set_count(
-    VkDeviceSize target_offset, VkDeviceSize length);
-
-// Records shader patches for the unaligned edges using pre-leased descriptors.
-iree_status_t iree_hal_vulkan_builtins_record_fill_unaligned_descriptor_sets(
-    const iree_hal_vulkan_builtins_t* builtins, VkCommandBuffer command_buffer,
-    const VkDescriptorSet* descriptor_sets, uint32_t descriptor_set_count,
-    VkBuffer target_buffer, VkDeviceSize target_offset, VkDeviceSize length,
-    const uint8_t* pattern, iree_host_size_t pattern_length);
-
-// Returns the descriptor set count required for an unaligned update patch.
-uint32_t iree_hal_vulkan_builtins_update_unaligned_descriptor_set_count(
-    VkDeviceSize target_offset, VkDeviceSize length);
-
-// Records shader patches for the unaligned edges of a buffer update.
-//
-// The aligned interior, if any, remains the caller's responsibility and should
-// use vkCmdUpdateBuffer in aligned chunks. Edge dwords are patched atomically
-// so concurrent updates of disjoint byte ranges cannot conflict through
-// implementation widening. |target_offset| is relative to |target_buffer|.
-iree_status_t iree_hal_vulkan_builtins_record_update_unaligned(
-    const iree_hal_vulkan_builtins_t* builtins, VkCommandBuffer command_buffer,
-    VkDescriptorPool descriptor_pool, VkBuffer target_buffer,
-    VkDeviceSize target_offset, VkDeviceSize length, const uint8_t* source_data,
-    iree_host_size_t source_data_length);
-
-// Records shader patches for the unaligned edges of a buffer update.
-iree_status_t iree_hal_vulkan_builtins_record_update_unaligned_descriptor_sets(
-    const iree_hal_vulkan_builtins_t* builtins, VkCommandBuffer command_buffer,
-    const VkDescriptorSet* descriptor_sets, uint32_t descriptor_set_count,
-    VkBuffer target_buffer, VkDeviceSize target_offset, VkDeviceSize length,
-    const uint8_t* source_data, iree_host_size_t source_data_length);
+    iree_hal_vulkan_resolved_buffer_t target, const uint8_t* source,
+    VkDeviceSize length);
 
 #ifdef __cplusplus
 }  // extern "C"

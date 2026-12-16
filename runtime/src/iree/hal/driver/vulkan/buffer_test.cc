@@ -16,7 +16,8 @@
 namespace iree::hal::vulkan {
 namespace {
 
-TEST(VulkanBufferUsageTest, TransferTargetsSupportIndirectTimestampDelivery) {
+TEST(VulkanBufferUsageTest,
+     TransferTargetsUseAddressesWithoutStorageDescriptors) {
   for (const iree_hal_buffer_usage_t usage :
        {IREE_HAL_BUFFER_USAGE_TRANSFER_SOURCE,
         IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET,
@@ -34,6 +35,8 @@ TEST(VulkanBufferUsageTest, TransferTargetsSupportIndirectTimestampDelivery) {
           iree_hal_vulkan_buffer_usage_from_hal(features, usage);
       EXPECT_EQ(bool(native & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT),
                 addresses && usage != IREE_HAL_BUFFER_USAGE_TRANSFER_SOURCE);
+      EXPECT_EQ(bool(native & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT),
+                iree_any_bit_set(usage, IREE_HAL_BUFFER_USAGE_STORAGE));
       EXPECT_EQ(bool(native & VK_BUFFER_USAGE_TRANSFER_DST_BIT),
                 usage == IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET);
     }
@@ -95,36 +98,6 @@ TEST_F(VulkanBufferTest, DenseAddressOverflowFails) {
       iree_hal_vulkan_buffer_device_address(buffer_, &device_address));
 }
 
-TEST_F(VulkanBufferTest, DenseRangeAlignmentIncludesHandleOffset) {
-  IREE_ASSERT_OK(
-      CreateDenseBuffer(/*handle_offset=*/2, /*device_address=*/0x10000));
-
-  EXPECT_EQ(iree_hal_vulkan_buffer_range_dword_alignment(
-                buffer_, /*local_byte_offset=*/2, /*local_byte_length=*/4),
-            IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_ALIGNED);
-  EXPECT_EQ(iree_hal_vulkan_buffer_range_dword_alignment(
-                buffer_, /*local_byte_offset=*/0, /*local_byte_length=*/4),
-            IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_UNALIGNED);
-  EXPECT_EQ(iree_hal_vulkan_buffer_range_dword_alignment(
-                buffer_, /*local_byte_offset=*/2, /*local_byte_length=*/3),
-            IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_UNALIGNED);
-}
-
-TEST_F(VulkanBufferTest, DenseRangeAlignmentValidatesRange) {
-  IREE_ASSERT_OK(
-      CreateDenseBuffer(/*handle_offset=*/0, /*device_address=*/0x10000));
-
-  EXPECT_EQ(iree_hal_vulkan_buffer_range_dword_alignment(
-                buffer_, /*local_byte_offset=*/16, /*local_byte_length=*/0),
-            IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_ALIGNED);
-  EXPECT_EQ(iree_hal_vulkan_buffer_range_dword_alignment(
-                buffer_, /*local_byte_offset=*/17, /*local_byte_length=*/0),
-            IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_UNKNOWN);
-  EXPECT_EQ(iree_hal_vulkan_buffer_range_dword_alignment(
-                buffer_, /*local_byte_offset=*/12, /*local_byte_length=*/8),
-            IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_UNKNOWN);
-}
-
 TEST_F(VulkanBufferTest, NativeBindingsPreserveNestedOffsets) {
   IREE_ASSERT_OK(CreateDenseBuffer(4, 0x10000));
   iree_hal_buffer_t* outer = nullptr;
@@ -134,6 +107,12 @@ TEST_F(VulkanBufferTest, NativeBindingsPreserveNestedOffsets) {
   IREE_ASSERT_OK(
       iree_hal_buffer_subspan(outer, 4, 8, iree_allocator_system(), &inner));
   iree_hal_buffer_release(outer);
+
+  iree_hal_vulkan_resolved_buffer_t resolved;
+  IREE_ASSERT_OK(iree_hal_vulkan_buffer_resolve(inner, 1, &resolved));
+  EXPECT_EQ((uint64_t)resolved.handle, 0x2000u);
+  EXPECT_EQ(resolved.offset, 13u);
+  EXPECT_EQ(resolved.address, 0x1000Du);
 
   const auto resource = iree_hal_buffer_native_binding(
       inner, {IREE_HAL_VULKAN_BUFFER_BINDING_RESOURCE,

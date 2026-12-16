@@ -53,7 +53,6 @@ TEST(LibVulkanTest, LoadsCoreDeviceWithoutOptionalExtensions) {
   EXPECT_NE(device_syms.vkGetDeviceBufferMemoryRequirements, nullptr);
   EXPECT_NE(device_syms.vkQueueSubmit2, nullptr);
   EXPECT_EQ(device_syms.vkGetMemoryHostPointerPropertiesEXT, nullptr);
-  EXPECT_EQ(device_syms.vkCmdPushDescriptorSetKHR, nullptr);
 }
 
 TEST(LibVulkanTest, LoadsEnabledHostMemoryExtension) {

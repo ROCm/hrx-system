@@ -131,23 +131,14 @@ iree_status_t iree_hal_vulkan_timestamp_state_prepare(
   IREE_RETURN_IF_ERROR(iree_hal_vulkan_allocator_allocate_direct_buffer(
       device_allocator, &spec,
       (iree_device_size_t)resolve_count * sizeof(uint64_t), &buffer));
-  VkDeviceMemory memory = VK_NULL_HANDLE;
-  VkBuffer handle = VK_NULL_HANDLE;
-  VkDeviceAddress address = 0;
-  iree_status_t status =
-      iree_hal_vulkan_buffer_handle(buffer, &memory, &handle);
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_vulkan_buffer_device_address(buffer, &address);
-  }
+  iree_hal_vulkan_resolved_buffer_t resolved;
+  iree_status_t status = iree_hal_vulkan_buffer_resolve(buffer, 0, &resolved);
   if (iree_status_is_ok(status)) {
     iree_hal_buffer_release(state->resolve_buffer);
     state->resolve_buffer = buffer;
-    state->resolve_handle = handle;
-    state->resolve_offset =
-        iree_hal_vulkan_buffer_native(buffer)
-            ->bindings[IREE_HAL_VULKAN_BUFFER_BINDING_RESOURCE]
-            .vulkan.offset;
-    state->resolve_address = address;
+    state->resolve_handle = resolved.handle;
+    state->resolve_offset = resolved.offset;
+    state->resolve_address = resolved.address;
     state->resolve_capacity = resolve_count;
   } else {
     iree_hal_buffer_release(buffer);

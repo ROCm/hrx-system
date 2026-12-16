@@ -66,6 +66,11 @@ static iree_hal_vulkan_queue_completion_action_t MakeCompletionAction(
 class VulkanQueueTest : public CtsTestBase<> {};
 
 TEST_P(VulkanQueueTest, RecordableTransferHasOneNativeCompletionPoint) {
+  // Compute queues patch the unaligned bytes of inline updates and uploads
+  // in the same command buffer as the ordinary transfer commands.
+  transfer_queue_ = QueueForCommandCategories(
+      IREE_HAL_COMMAND_CATEGORY_TRANSFER | IREE_HAL_COMMAND_CATEGORY_DISPATCH);
+  ASSERT_NE(transfer_queue_, nullptr);
   Ref<iree_hal_buffer_t> source, target;
   IREE_ASSERT_OK(
       CreateFilledDeviceBuffer<uint32_t>(64, 0xABABABABu, source.out()));
@@ -88,9 +93,9 @@ TEST_P(VulkanQueueTest, RecordableTransferHasOneNativeCompletionPoint) {
   operations[1].type = IREE_HAL_TRANSFER_OPERATION_TYPE_UPDATE;
   operations[1].update.source_buffer = update.data();
   operations[1].update.target_buffer = target;
-  operations[1].update.target_offset = 64;
+  operations[1].update.target_offset = 65;
   operations_transfer_regions[1] = {
-      .row_length = 64,
+      .row_length = 62,
       .row_count = 1,
       .slice_count = 1,
   };
@@ -108,9 +113,9 @@ TEST_P(VulkanQueueTest, RecordableTransferHasOneNativeCompletionPoint) {
   operations[3].type = IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD;
   operations[3].upload.source = update.data();
   operations[3].upload.target_buffer = target;
-  operations[3].upload.target_offset = 192;
+  operations[3].upload.target_offset = 195;
   operations_transfer_regions[3] = {
-      .row_length = 64,
+      .row_length = 59,
       .row_count = 1,
       .slice_count = 1,
   };
@@ -137,9 +142,9 @@ TEST_P(VulkanQueueTest, RecordableTransferHasOneNativeCompletionPoint) {
 
   std::vector<uint8_t> expected(256, 0);
   std::fill_n(expected.begin(), 64, 0xCD);
-  std::fill_n(expected.begin() + 64, 64, 0xEF);
+  std::fill_n(expected.begin() + 65, 62, 0xEF);
   std::fill_n(expected.begin() + 128, 64, 0xAB);
-  std::fill_n(expected.begin() + 192, 64, 0xEF);
+  std::fill_n(expected.begin() + 195, 59, 0xEF);
   EXPECT_EQ(ReadBufferBytes(target, 0, 256), expected);
 }
 
@@ -157,8 +162,8 @@ TEST_P(VulkanQueueTest, UnalignedFillBatchHasOneNativeCompletionPoint) {
     SCOPED_TRACE(family_ordinal);
     auto* base_queue = iree_hal_device_queue(device_, family_ordinal, 0);
     auto* queue = reinterpret_cast<iree_hal_vulkan_queue_t*>(base_queue);
-    // One fill reuses the two-set cache; three fills require a pool lease.
-    // Transfer-only families instead reuse the command buffer's scratch slot.
+    // Start every pattern one byte into a word. Transfer-only families
+    // must also synchronize reuse of the command buffer's scratch slot.
     for (iree_host_size_t operation_count : {1u, 3u}) {
       SCOPED_TRACE(operation_count);
       std::vector<uint8_t> expected(128, 0xCD);

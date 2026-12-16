@@ -22,7 +22,8 @@ extern "C" {
 //===----------------------------------------------------------------------===//
 
 // Native resource usage shared by cold qualification and actual allocation.
-// Transfer polyfills require private storage access independently of grants.
+// Transfer targets use device addresses for timestamp delivery and word
+// patches.
 VkBufferUsageFlags iree_hal_vulkan_buffer_usage_from_hal(
     iree_hal_vulkan_features_t enabled_features,
     iree_hal_buffer_usage_t hal_usage);
@@ -177,35 +178,20 @@ VkMemoryPropertyFlags iree_hal_vulkan_buffer_memory_property_flags(
 iree_status_t iree_hal_vulkan_buffer_resolve_backing(
     iree_hal_buffer_t* buffer, iree_hal_buffer_t** out_backing_buffer);
 
-// Returns the byte offset into the native resource for |buffer| plus
-// |local_byte_offset|. When |buffer| is a subspan of a transient wrapper this
-// preserves both the staged backing view offset and the original wrapper view
-// offset.
-iree_status_t iree_hal_vulkan_buffer_resolve_backing_offset(
-    iree_hal_buffer_t* buffer, iree_hal_buffer_t* backing_buffer,
-    iree_device_size_t local_byte_offset,
-    iree_device_size_t* out_backing_byte_offset);
+// Two coordinates for the same byte of a retained Vulkan buffer.
+typedef struct iree_hal_vulkan_resolved_buffer_t {
+  // Native resource used by transfer and indirect commands.
+  VkBuffer handle;
+  // Byte offset relative to |handle|.
+  VkDeviceSize offset;
+  // Final address of this byte, or zero if the resource has no BDA.
+  VkDeviceAddress address;
+} iree_hal_vulkan_resolved_buffer_t;
 
-// Classification of a Vulkan buffer range's dword alignment.
-typedef enum iree_hal_vulkan_buffer_range_alignment_e {
-  // The backing buffer or its final offset is not available while routing.
-  IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_UNKNOWN = 0,
-
-  // The resolved offset and length are both dword aligned.
-  IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_ALIGNED = 1,
-
-  // The resolved offset or length is not dword aligned.
-  IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_UNALIGNED = 2,
-} iree_hal_vulkan_buffer_range_alignment_t;
-
-// Classifies the dword alignment of |buffer|'s resolved Vulkan range.
-//
-// This is a routing query only. Invalid ranges classify as unknown and queue
-// submission remains responsible for reporting the validation failure.
-iree_hal_vulkan_buffer_range_alignment_t
-iree_hal_vulkan_buffer_range_dword_alignment(
-    iree_hal_buffer_t* buffer, iree_device_size_t local_byte_offset,
-    iree_device_size_t local_byte_length);
+// Resolves a validated local offset, including staged backing and subspans.
+iree_status_t iree_hal_vulkan_buffer_resolve(
+    iree_hal_buffer_t* buffer, iree_device_size_t local_offset,
+    iree_hal_vulkan_resolved_buffer_t* out_buffer);
 
 // Returns the Vulkan memory and buffer handles backing |buffer|. Sparse
 // storage has no single dense memory identity and returns VK_NULL_HANDLE.
@@ -244,10 +230,6 @@ void iree_hal_vulkan_buffer_prepare_mapping_source(
 // The mapping contract establishes the native format before this trusted query.
 iree_hal_vulkan_mapping_source_info_t
 iree_hal_vulkan_buffer_mapping_source_info(const void* descriptor);
-
-// Returns the byte length of the Vulkan buffer handle backing |buffer|.
-iree_status_t iree_hal_vulkan_buffer_handle_length(
-    iree_hal_buffer_t* buffer, VkDeviceSize* out_handle_length);
 
 // Returns the Vulkan buffer device address backing |buffer| plus its byte
 // offset. Returns 0 when the backing buffer has no device address. Fails if the

@@ -254,8 +254,8 @@ TEST(ApiTest, OptionalDeviceExtensionsIncludeSupportedStrategies) {
                              VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME));
   EXPECT_TRUE(ContainsString(count, values.data(),
                              VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME));
-  EXPECT_TRUE(ContainsString(count, values.data(),
-                             VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME));
+  EXPECT_FALSE(ContainsString(count, values.data(),
+                              VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME));
   EXPECT_TRUE(ContainsString(count, values.data(),
                              VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME));
   EXPECT_TRUE(
