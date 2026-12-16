@@ -597,14 +597,14 @@ loom_amdgpu_short_wait_match_t loom_amdgpu_short_wait_begin_packet(
       const loom_amdgpu_structural_move_segment_t segment =
           loom_amdgpu_structural_packet_move_segment_at(structural,
                                                         segment_index);
-      const loom_low_move_range_t moves = segment.group->moves;
-      for (iree_host_size_t i = 0; i < moves.count; ++i) {
-        const uint64_t instruction_offset = segment.instruction_offset + i;
+      loom_amdgpu_move_cursor_t cursor = loom_amdgpu_move_cursor_begin(
+          state->allocation, segment.group->moves, segment.instruction_offset);
+      for (; cursor.remaining; loom_amdgpu_move_cursor_next_transfer(&cursor)) {
+        const uint64_t instruction_offset = cursor.instruction_offset;
         if (instruction_offset >= 3) {
           break;
         }
-        const loom_low_move_t* move =
-            &state->allocation->moves[moves.start + i];
+        const loom_low_move_t* move = cursor.move;
         for (uint32_t j = 0; j < loom_low_move_access_count(move); ++j) {
           const loom_low_move_location_t* read = loom_low_move_read(move, j);
           const loom_low_move_location_t* write = loom_low_move_write(move, j);

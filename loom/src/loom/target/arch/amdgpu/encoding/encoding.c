@@ -581,24 +581,6 @@ void loom_amdgpu_encoding_pack_sopp_simm16(
                             out_packet);
 }
 
-void loom_amdgpu_encoding_pack_s_mov_b32_sgpr(
-    const loom_amdgpu_encoding_table_t* table, uint16_t sdst, uint16_t ssrc0,
-    loom_amdgpu_encoding_packet_t* out_packet) {
-  loom_amdgpu_encoding_field_value_t field_values[] = {
-      {
-          .field_id = LOOM_AMDGPU_ENCODING_FIELD_SDST,
-          .value = sdst,
-      },
-      {
-          .field_id = LOOM_AMDGPU_ENCODING_FIELD_SSRC0,
-          .value = ssrc0,
-      },
-  };
-  loom_amdgpu_encoding_pack(table, LOOM_AMDGPU_ENCODING_FORMAT_SOP1,
-                            table->s_mov_b32_opcode, field_values,
-                            IREE_ARRAYSIZE(field_values), out_packet);
-}
-
 void loom_amdgpu_encoding_pack_s_mov_b32_u32(
     const loom_amdgpu_encoding_table_t* table, uint16_t sdst, uint32_t imm32,
     loom_amdgpu_encoding_packet_t* out_packet) {
@@ -626,6 +608,47 @@ static void loom_amdgpu_encoding_pack_sop1_registers(
   loom_amdgpu_encoding_pack(table, LOOM_AMDGPU_ENCODING_FORMAT_SOP1, opcode,
                             field_values, IREE_ARRAYSIZE(field_values),
                             out_packet);
+}
+
+void loom_amdgpu_encoding_pack_s_mov_b32_sgpr(
+    const loom_amdgpu_encoding_table_t* table, uint16_t sdst, uint16_t ssrc0,
+    loom_amdgpu_encoding_packet_t* out_packet) {
+  loom_amdgpu_encoding_pack_sop1_registers(table, table->s_mov_b32_opcode, sdst,
+                                           ssrc0, out_packet);
+}
+
+void loom_amdgpu_encoding_pack_s_brev(
+    const loom_amdgpu_encoding_table_t* table, uint16_t sdst, bool pair,
+    loom_amdgpu_encoding_packet_t* out_packet) {
+  loom_amdgpu_encoding_pack_sop1_registers(
+      table, pair ? table->s_brev_b64_opcode : table->s_brev_b32_opcode, sdst,
+      sdst, out_packet);
+}
+
+void loom_amdgpu_encoding_pack_s_xor_b32(
+    const loom_amdgpu_encoding_table_t* table, uint16_t sdst, uint16_t ssrc,
+    loom_amdgpu_encoding_packet_t* out_packet) {
+  const loom_amdgpu_encoding_field_value_t fields[] = {
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_SDST, .value = sdst},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_SSRC0, .value = sdst},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_SSRC1, .value = ssrc},
+  };
+  loom_amdgpu_encoding_pack(table, LOOM_AMDGPU_ENCODING_FORMAT_SOP2,
+                            table->s_xor_b32_opcode, fields,
+                            IREE_ARRAYSIZE(fields), out_packet);
+}
+
+void loom_amdgpu_encoding_pack_scc_constant(
+    const loom_amdgpu_encoding_table_t* table, bool value,
+    loom_amdgpu_encoding_packet_t* out_packet) {
+  const uint16_t zero = table->scalar_inline_u32_zero;
+  const loom_amdgpu_encoding_field_value_t fields[] = {
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_SSRC0, .value = zero},
+      {.field_id = LOOM_AMDGPU_ENCODING_FIELD_SSRC1, .value = zero + !value},
+  };
+  loom_amdgpu_encoding_pack(table, LOOM_AMDGPU_ENCODING_FORMAT_SOPC,
+                            table->s_cmp_eq_u32_opcode, fields,
+                            IREE_ARRAYSIZE(fields), out_packet);
 }
 
 void loom_amdgpu_encoding_pack_s_mov_b64_from_exec(

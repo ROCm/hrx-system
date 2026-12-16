@@ -193,3 +193,267 @@ low.func.def schedule(locked) target<amdgpu.rdna4.gfx125x.core>(@target) @wmma_s
   v_swap_b32 v30, v22
   v_swap_b32 v31, v23
   s_branch .Lbb1
+
+// ====
+
+// A saturated pair consumes an outstanding scalar load only after it has
+// completed. Pair reversal preserves the incoming condition.
+// RUN: emit amdgpu-assembly @loaded_pair
+
+amdgpu.target<gfx1201> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @loaded_pair(%held: reg<amdgpu.sgpr x104>, %flag: reg<amdgpu.scc>) -> (reg<amdgpu.sgpr x104>, reg<amdgpu.sgpr x2>, reg<amdgpu.scc>) asm {
+  %address = slice %held[0] : reg<amdgpu.sgpr x104> -> reg<amdgpu.sgpr x2>
+  %pair = s_load_dwordx2_offset_only %address
+  %low = slice %pair[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %high = slice %pair[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %reversed = concat(%high, %low) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  return %held, %reversed, %flag
+}
+
+// ----
+  s_load_dwordx2 s[104:105], s[0:1], 0
+  s_wait_kmcnt kmcnt(0)
+  s_brev_b64 s[104:105], s[104:105]
+  s_brev_b32 s104, s104
+  s_brev_b32 s105, s105
+  s_endpgm
+
+// ====
+
+// Independent swaps in one concat retain distinct native wait offsets.
+// Tracking either half applies to the whole pair written by s_brev_b64.
+// RUN: emit amdgpu-assembly @two_pairs
+
+amdgpu.target<gfx1201> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @two_pairs(%held: reg<amdgpu.sgpr x102>, %ordered: reg<amdgpu.sgpr x4>, %flag: reg<amdgpu.scc>) -> (reg<amdgpu.sgpr x102>, reg<amdgpu.sgpr x4>, reg<amdgpu.scc>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %b = slice %ordered[1] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %a = slice %ordered[0] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %d = slice %ordered[3] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %c = slice %ordered[2] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %read_b = v_mov_b32_copy %b
+  %read_d = v_mov_b32_copy %d
+  %reordered = concat(%b, %a, %d, %c) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>, reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x4>
+  return %held, %reordered, %flag, %read_b, %read_d
+}
+
+// ----
+  v_mov_b32 v0, s1
+  v_mov_b32 v1, s3
+  s_brev_b64 s[0:1], s[0:1]
+  s_wait_alu depctr(65534)
+  s_brev_b32 s0, s0
+  s_brev_b32 s1, s1
+  s_brev_b64 s[2:3], s[2:3]
+  s_wait_alu depctr(65534)
+  s_brev_b32 s2, s2
+  s_brev_b32 s3, s3
+  s_endpgm
+
+// ====
+
+// A wave64 predicate read is still pending on the backedge. The wide
+// reversal overwrites both halves and completes them with one wait.
+// RUN: emit amdgpu-assembly @exchange_mask
+
+amdgpu.target<gfx1151> @target {subgroup_size = 64}
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @exchange_mask(%held: reg<amdgpu.sgpr x104>, %x: reg<amdgpu.sgpr>, %y: reg<amdgpu.sgpr>, %value: reg<amdgpu.vgpr>) -> (reg<amdgpu.sgpr x104>, reg<amdgpu.vgpr>) asm {
+  low.br ^loop(%x: reg<amdgpu.sgpr>, %y: reg<amdgpu.sgpr>)
+^loop(%a: reg<amdgpu.sgpr>, %b: reg<amdgpu.sgpr>):
+  %mask = concat(%a, %b) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %selected = v_cndmask_b32_src0_inline %value, %mask {false_value = 0}
+  %again = s_cmp_gt_u32 %a, %b
+  low.cond_br %again, ^back, ^done : reg<amdgpu.scc>
+^back:
+  low.br ^loop(%b: reg<amdgpu.sgpr>, %a: reg<amdgpu.sgpr>)
+^done:
+  return %held, %selected
+}
+
+// ----
+.Lbb1:
+  v_cndmask_b32 v1, 0, v0, s[0:1]
+  s_cmp_gt_u32 s0, s1
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb3
+.Lbb2:
+  s_brev_b64 s[0:1], s[0:1]
+  s_waitcnt_depctr 0xff9e
+  s_brev_b32 s0, s0
+  s_brev_b32 s1, s1
+  s_branch .Lbb1
+.Lbb3:
+  s_endpgm
+
+// ====
+
+// Even an unaligned swap uses three ordinary moves when there is a free
+// scalar word. No condition guard is needed.
+// RUN: emit amdgpu-assembly @one_free
+
+amdgpu.target<gfx1201> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @one_free(%held: reg<amdgpu.sgpr x101>, %ordered: reg<amdgpu.sgpr x4>, %flag: reg<amdgpu.scc>) -> (reg<amdgpu.sgpr x101>, reg<amdgpu.sgpr x4>, reg<amdgpu.scc>) asm {
+  %a = slice %ordered[0] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %c = slice %ordered[2] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %b = slice %ordered[1] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %d = slice %ordered[3] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %reordered = concat(%a, %c, %b, %d) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>, reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x4>
+  return %held, %reordered, %flag
+}
+
+// ----
+  s_mov_b32 s105, s2
+  s_mov_b32 s2, s1
+  s_mov_b32 s1, s105
+  s_endpgm
+
+// ====
+
+// The condition dies at the branch. The backedge rotates three scalar
+// words without an extra register or any condition save.
+// RUN: emit amdgpu-assembly @scalar_backedge
+
+amdgpu.target<gfx950> @target
+
+low.func.def schedule(locked) target<amdgpu.cdna4.core>(@target) @scalar_backedge(%held: reg<amdgpu.sgpr x99>, %x: reg<amdgpu.sgpr>, %y: reg<amdgpu.sgpr>, %z: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr x99>, reg<amdgpu.sgpr>) asm {
+  low.br ^loop(%x: reg<amdgpu.sgpr>, %y: reg<amdgpu.sgpr>, %z: reg<amdgpu.sgpr>)
+^loop(%a: reg<amdgpu.sgpr>, %b: reg<amdgpu.sgpr>, %c: reg<amdgpu.sgpr>):
+  %again = s_cmp_gt_u32 %a, %b
+  low.cond_br %again, ^back, ^done : reg<amdgpu.scc>
+^back:
+  low.br ^loop(%b: reg<amdgpu.sgpr>, %c: reg<amdgpu.sgpr>, %a: reg<amdgpu.sgpr>)
+^done:
+  return %held, %a
+}
+
+// ----
+.Lbb1:
+  s_cmp_gt_u32 s0, s1
+  s_cbranch_scc0 .Lbb3
+.Lbb2:
+  s_xor_b32 s1, s1, s2
+  s_xor_b32 s2, s2, s1
+  s_xor_b32 s1, s1, s2
+  s_xor_b32 s2, s2, s0
+  s_xor_b32 s0, s0, s2
+  s_xor_b32 s2, s2, s0
+  s_branch .Lbb1
+.Lbb3:
+  s_endpgm
+
+// ====
+
+// The rotation crosses a pair boundary while all regular registers, SCC,
+// M0, EXEC, and VCC are live. Guard the entire cycle once.
+// RUN: emit amdgpu-assembly @all_live
+
+amdgpu.target<gfx1201> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @all_live(%held: reg<amdgpu.sgpr x102>, %ordered: reg<amdgpu.sgpr x4>, %m0: reg<amdgpu.m0>, %exec: reg<amdgpu.exec>, %vcc: reg<amdgpu.vcc>, %vgpr: reg<amdgpu.vgpr x256>, %flag: reg<amdgpu.scc>) -> (reg<amdgpu.sgpr x102>, reg<amdgpu.sgpr x4>, reg<amdgpu.m0>, reg<amdgpu.exec>, reg<amdgpu.vcc>, reg<amdgpu.vgpr x256>, reg<amdgpu.scc>) asm {
+  %b = slice %ordered[1] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %c = slice %ordered[2] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %d = slice %ordered[3] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %a = slice %ordered[0] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %reordered = concat(%b, %c, %d, %a) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>, reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x4>
+  return %held, %reordered, %m0, %exec, %vcc, %vgpr, %flag
+}
+
+// ----
+  s_cbranch_scc1 1f
+  s_xor_b32 s1, s1, s2
+  s_xor_b32 s2, s2, s1
+  s_xor_b32 s1, s1, s2
+  s_xor_b32 s2, s2, s3
+  s_xor_b32 s3, s3, s2
+  s_xor_b32 s2, s2, s3
+  s_xor_b32 s3, s3, s0
+  s_xor_b32 s0, s0, s3
+  s_xor_b32 s3, s3, s0
+  s_cmp_eq_u32 0, 1
+  s_branch 2f
+1:
+  s_xor_b32 s1, s1, s2
+  s_xor_b32 s2, s2, s1
+  s_xor_b32 s1, s1, s2
+  s_xor_b32 s2, s2, s3
+  s_xor_b32 s3, s3, s2
+  s_xor_b32 s2, s2, s3
+  s_xor_b32 s3, s3, s0
+  s_xor_b32 s0, s0, s3
+  s_xor_b32 s3, s3, s0
+  s_cmp_eq_u32 0, 0
+2:
+  s_endpgm
+
+// ====
+
+// Two tracked words on different pairs require interior SGPR read waits.
+// Both branches must skip the actual number of emitted words.
+// RUN: emit amdgpu-native-words @tracked_guard
+
+amdgpu.target<gfx1201> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @tracked_guard(%held: reg<amdgpu.sgpr x102>, %ordered: reg<amdgpu.sgpr x4>, %flag: reg<amdgpu.scc>) -> (reg<amdgpu.sgpr x102>, reg<amdgpu.sgpr x4>, reg<amdgpu.scc>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %c = slice %ordered[2] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %b = slice %ordered[1] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %a = slice %ordered[0] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %d = slice %ordered[3] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %read_c = v_mov_b32_copy %c
+  %read_a = v_mov_b32_copy %a
+  %reordered = concat(%c, %b, %a, %d) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>, reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x4>
+  return %held, %reordered, %flag, %read_c, %read_a
+}
+
+// ----
+0x7E000202
+0x7E020200
+0xBFA20007
+0x8D020002
+0xBF88FFFE
+0x8D000200
+0xBF88FFFE
+0x8D020002
+0xBF068180
+0xBFA00006
+0x8D020002
+0xBF88FFFE
+0x8D000200
+0xBF88FFFE
+0x8D020002
+0xBF068080
+0xBFB00000
+
+// ====
+
+// Each rel32 use must find its original PC component through the swap.
+// RUN: emit amdgpu-native-words @relocated
+
+amdgpu.target<gfx1201> @target
+
+global.rodata.def @table = bytes("00")
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @relocated(%held: reg<amdgpu.sgpr x104>) -> (reg<amdgpu.sgpr x104>, reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) asm {
+  %pc = s_getpc_b64
+  %low = slice %pc[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %high = slice %pc[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %backwards = concat(%high, %low) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %a = slice %backwards[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %b = slice %backwards[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %addr_low, %carry = s_add_u32_rhs_symbol_rel32_lo %a {symbol = @table}
+  %addr_high, %overflow = s_addc_u32_rhs_symbol_rel32_hi %b, %carry {symbol = @table}
+  return %held, %addr_low, %addr_high
+}
+
+// ----
+0xBEE84700
+0xBEE80568
+0xBEE80468
+0xBEE90469
+0x8069FF69
+0x00000000
+0x8268FF68
+0x00000000
+0xBFB00000

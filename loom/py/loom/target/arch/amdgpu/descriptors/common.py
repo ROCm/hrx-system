@@ -449,7 +449,8 @@ _SGPR_CLASS = RegClass(
     32,
     SpillSlotSpace.SCRATCH,
     class_id=0,
-    flags=(RegClassFlag.PHYSICAL,),
+    flags=(RegClassFlag.PHYSICAL, RegClassFlag.COMPOSED_EXCHANGE),
+    exchange_condition=_REG_SCC,
     allocatable_count=106,
     full_register_part_mask=_REG_PART_SGPR_FULL32_MASK,
 )

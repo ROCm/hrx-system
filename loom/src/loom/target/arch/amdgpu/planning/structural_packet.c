@@ -11,6 +11,53 @@
 #include "loom/target/arch/amdgpu/abi/call_abi.h"
 #include "loom/target/arch/amdgpu/refs/target_refs.h"
 
+loom_amdgpu_move_issue_t loom_amdgpu_composed_move_issue(
+    const loom_low_move_t* first, uint32_t step) {
+  if (loom_amdgpu_move_reverses_pair(first)) {
+    const bool ordered = first->destination.location < first->source.location;
+    const loom_low_move_location_t* low =
+        ordered ? &first->destination : &first->source;
+    const loom_low_move_location_t* high =
+        ordered ? &first->source : &first->destination;
+    if (step == 0) {
+      return (loom_amdgpu_move_issue_t){
+          .opcode = LOOM_AMDGPU_MOVE_REVERSE_PAIR,
+          .read_count = 2,
+          .write_count = 2,
+          .destination = low,
+          .source = high,
+      };
+    }
+    const loom_low_move_location_t* word = step == 1 ? low : high;
+    return (loom_amdgpu_move_issue_t){
+        .opcode = LOOM_AMDGPU_MOVE_REVERSE_WORD,
+        .read_count = 1,
+        .write_count = 1,
+        .destination = word,
+        .source = word,
+    };
+  }
+  if (first->preserve_condition) {
+    if (step == 0) {
+      return (loom_amdgpu_move_issue_t){.opcode = LOOM_AMDGPU_MOVE_BRANCH_SCC};
+    }
+    if (--step == 3u * first->composed_exchange_count) {
+      return (loom_amdgpu_move_issue_t){.opcode = LOOM_AMDGPU_MOVE_RESTORE_SCC};
+    }
+  }
+  // A ^= B, B ^= A, A ^= B. Each transposition finalizes one
+  // destination and carries its displaced word to the next.
+  const loom_low_move_t* exchange = &first[step / 3];
+  const bool reversed = step % 3 == 1;
+  return (loom_amdgpu_move_issue_t){
+      .opcode = LOOM_AMDGPU_MOVE_XOR,
+      .read_count = 2,
+      .write_count = 1,
+      .destination = reversed ? &exchange->source : &exchange->destination,
+      .source = reversed ? &exchange->destination : &exchange->source,
+  };
+}
+
 static void loom_amdgpu_structural_packet_append_move_group(
     const loom_low_allocation_table_t* allocation,
     const loom_low_move_group_t* move_group,
@@ -23,15 +70,32 @@ static void loom_amdgpu_structural_packet_append_move_group(
     return;
   }
   *out_move_group = move_group;
-  out_info->instruction_count += move_range.count;
   out_info->flags |= LOOM_AMDGPU_STRUCTURAL_PACKET_FLAG_MATERIALIZES;
-  for (iree_host_size_t i = 0; i < move_range.count; ++i) {
-    const loom_low_move_t* move = &allocation->moves[move_range.start + i];
+  loom_amdgpu_move_cursor_t cursor =
+      loom_amdgpu_move_cursor_begin(allocation, move_range, 0);
+  for (; cursor.remaining; loom_amdgpu_move_cursor_next_transfer(&cursor)) {
+    const loom_low_move_t* move = cursor.move;
     if (move->destination.descriptor_reg_class_id ==
         LOOM_AMDGPU_REG_CLASS_ID_VGPR) {
       out_info->flags |= LOOM_AMDGPU_STRUCTURAL_PACKET_FLAG_USES_VECTOR_ALU;
     }
+    if (loom_amdgpu_move_guards_scc(move)) {
+      out_info->flags |= LOOM_AMDGPU_STRUCTURAL_PACKET_FLAG_READS_SCC;
+    }
   }
+  out_info->instruction_count += cursor.instruction_offset;
+  if (out_move_group == &out_info->trailing_moves) {
+    out_info->trailing_instruction_count = cursor.instruction_offset;
+  }
+}
+
+loom_amdgpu_structural_packet_info_t loom_amdgpu_structural_move_phase(
+    const loom_low_allocation_table_t* allocation,
+    const loom_low_move_group_t* group) {
+  loom_amdgpu_structural_packet_info_t info = {0};
+  loom_amdgpu_structural_packet_append_move_group(allocation, group,
+                                                  &info.leading_moves, &info);
+  return info;
 }
 
 static void loom_amdgpu_structural_packet_analyze_packet_moves(
@@ -78,9 +142,7 @@ const loom_low_move_group_t* loom_amdgpu_structural_packet_call_results(
 
 uint64_t loom_amdgpu_structural_packet_call_boundary_offset(
     const loom_amdgpu_structural_packet_info_t* info) {
-  const loom_low_move_group_t* results =
-      loom_amdgpu_structural_packet_call_results(info);
-  const uint64_t result_count = results != NULL ? results->moves.count : 0;
+  const uint64_t result_count = info->trailing_instruction_count;
   IREE_ASSERT_GE(
       info->instruction_count,
       LOOM_AMDGPU_CALL_ABI_CALL_CONTROL_INSTRUCTION_COUNT + result_count);
@@ -90,13 +152,8 @@ uint64_t loom_amdgpu_structural_packet_call_boundary_offset(
 
 const loom_low_move_group_t* loom_amdgpu_structural_packet_call_arguments(
     const loom_amdgpu_structural_packet_info_t* info) {
-  const uint64_t boundary =
-      loom_amdgpu_structural_packet_call_boundary_offset(info);
-  if (boundary == 0) {
-    return NULL;
-  }
-  IREE_ASSERT(info->leading_moves != NULL);
-  IREE_ASSERT_EQ(info->leading_moves->moves.count, boundary);
+  IREE_ASSERT(
+      iree_any_bit_set(info->flags, LOOM_AMDGPU_STRUCTURAL_PACKET_FLAG_CALL));
   return info->leading_moves;
 }
 
@@ -165,7 +222,7 @@ loom_amdgpu_structural_packet_info_t loom_amdgpu_structural_packet_analyze(
       loom_amdgpu_structural_packet_append_move_group(
           allocation, &group->move_group, &info.leading_moves, &info);
     }
-    const uint64_t control_transfer_count =
+    const uint32_t control_transfer_count =
         loom_amdgpu_structural_packet_control_transfer_count(schedule, node);
     info.instruction_count += control_transfer_count;
     info.scalar_alu_instruction_count += control_transfer_count;
@@ -178,7 +235,7 @@ loom_amdgpu_structural_packet_info_t loom_amdgpu_structural_packet_analyze(
     return info;
   }
   if (loom_low_cond_br_isa(op)) {
-    const uint64_t control_transfer_count =
+    const uint32_t control_transfer_count =
         loom_amdgpu_structural_packet_control_transfer_count(schedule, node);
     if (control_transfer_count != 0) {
       info.flags = LOOM_AMDGPU_STRUCTURAL_PACKET_FLAG_MATERIALIZES |

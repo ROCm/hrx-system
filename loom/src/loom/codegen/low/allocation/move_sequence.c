@@ -27,7 +27,9 @@ static bool loom_low_move_locations_share_target_storage(
 struct loom_low_move_sequence_temporary_t {
   // Kind requested by the cycle, which may differ from the selected storage.
   uint16_t requested_kind;
-  // Resolved unit in the requested register class.
+  // Reusable scratch or the scratch-free policy for a homogeneous cycle.
+  loom_low_move_cycle_resolution_t resolution;
+  // Scratch location, or the original class key for a composed exchange.
   loom_low_move_location_t location;
 };
 
@@ -363,8 +365,9 @@ static void loom_low_move_sequence_deactivate_move(
 
 static iree_status_t loom_low_move_sequence_resolve_temporary(
     loom_low_move_sequence_state_t* state,
-    const loom_low_move_location_t* storage_class,
-    const loom_low_move_location_t** out_temporary, bool* out_first_use) {
+    const loom_low_move_location_t* storage_class, bool can_compose,
+    const loom_low_move_sequence_temporary_t** out_temporary,
+    bool* out_first_use) {
   *out_temporary = NULL;
   *out_first_use = false;
   loom_low_move_sequence_scratch_t* scratch = state->scratch;
@@ -373,8 +376,10 @@ static iree_status_t loom_low_move_sequence_resolve_temporary(
         &scratch->temporaries[i];
     if (temporary->requested_kind == storage_class->location_kind &&
         temporary->location.descriptor_reg_class_id ==
-            storage_class->descriptor_reg_class_id) {
-      *out_temporary = &temporary->location;
+            storage_class->descriptor_reg_class_id &&
+        (can_compose ||
+         temporary->resolution == LOOM_LOW_MOVE_CYCLE_TEMPORARY)) {
+      *out_temporary = temporary;
       return iree_ok_status();
     }
   }
@@ -389,24 +394,27 @@ static iree_status_t loom_low_move_sequence_resolve_temporary(
         scratch->arena, temporary_capacity, sizeof(*scratch->temporaries),
         (void**)&scratch->temporaries));
   }
-  loom_low_move_sequence_temporary_t* temporary =
-      &scratch->temporaries[scratch->temporary_count];
   const loom_low_move_sequence_location_set_t occupied_locations = {
       .scratch = scratch,
       .descriptor_set = state->options->descriptor_set,
       .location_entry_count = state->location_entry_count,
   };
-  bool resolved = false;
+  loom_low_move_cycle_resolution_t resolution = LOOM_LOW_MOVE_CYCLE_UNRESOLVED;
+  loom_low_move_location_t location;
   IREE_RETURN_IF_ERROR(state->options->resolve_temporary.fn(
       state->options->resolve_temporary.user_data, storage_class,
-      &occupied_locations, &temporary->location, &resolved));
-  if (!resolved) {
+      &occupied_locations, can_compose, &location, &resolution));
+  if (resolution == LOOM_LOW_MOVE_CYCLE_UNRESOLVED) {
     state->complete = false;
     return iree_ok_status();
   }
-  ++scratch->temporary_count;
+  loom_low_move_sequence_temporary_t* temporary =
+      &scratch->temporaries[scratch->temporary_count++];
   temporary->requested_kind = storage_class->location_kind;
-  *out_temporary = &temporary->location;
+  temporary->resolution = resolution;
+  temporary->location =
+      resolution == LOOM_LOW_MOVE_CYCLE_TEMPORARY ? location : *storage_class;
+  *out_temporary = temporary;
   *out_first_use = true;
   return iree_ok_status();
 }
@@ -602,20 +610,14 @@ static iree_status_t loom_low_move_sequence_emit_cycle(
       state->options->descriptor_set;
   // Every cycle source is overwritten by another row. Transfer reference
   // carriers through scratch so the temporary cannot retain a hidden owner.
+  const loom_low_reg_class_flags_t class_flags =
+      descriptor_set->reg_classes[saved_location.descriptor_reg_class_id].flags;
   const loom_low_move_kind_t cycle_kind =
-      iree_any_bit_set(
-          descriptor_set->reg_classes[saved_location.descriptor_reg_class_id]
-              .flags,
-          LOOM_LOW_REG_CLASS_FLAG_REFERENCE)
+      iree_any_bit_set(class_flags, LOOM_LOW_REG_CLASS_FLAG_REFERENCE)
           ? LOOM_LOW_MOVE_KIND_TRANSFER
           : LOOM_LOW_MOVE_KIND_COPY;
-  bool can_exchange =
-      saved_location.location_kind ==
-          LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER &&
-      iree_any_bit_set(
-          descriptor_set->reg_classes[saved_location.descriptor_reg_class_id]
-              .flags,
-          LOOM_LOW_REG_CLASS_FLAG_EXCHANGE);
+  bool homogeneous = saved_location.location_kind ==
+                     LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER;
   iree_host_size_t cycle_count = 0;
   const loom_low_move_sequence_location_entry_t* destination_entry =
       loom_low_move_sequence_require_location(state, &saved_location);
@@ -627,7 +629,7 @@ static iree_status_t loom_low_move_sequence_emit_cycle(
     IREE_ASSERT(loom_low_move_sequence_node_is_active(state, move_index));
     const loom_low_move_t move = scratch->moves[move_index];
     scratch->cycle_indices[cycle_count++] = move_index;
-    can_exchange &=
+    homogeneous &=
         move.destination.location_kind == saved_location.location_kind &&
         move.source.location_kind == saved_location.location_kind &&
         move.destination.descriptor_reg_class_id ==
@@ -642,28 +644,38 @@ static iree_status_t loom_low_move_sequence_emit_cycle(
         loom_low_move_sequence_require_location(state, &move.source);
   }
 
+  const loom_low_move_sequence_temporary_t* temporary = NULL;
   const loom_low_move_location_t* temporary_location = NULL;
-  if (!can_exchange) {
+  if (!(homogeneous &&
+        iree_any_bit_set(class_flags, LOOM_LOW_REG_CLASS_FLAG_EXCHANGE))) {
+    const bool can_compose =
+        homogeneous &&
+        iree_any_bit_set(class_flags,
+                         LOOM_LOW_REG_CLASS_FLAG_COMPOSED_EXCHANGE);
     bool first_temporary_use = false;
     IREE_RETURN_IF_ERROR(loom_low_move_sequence_resolve_temporary(
-        state, &saved_location, &temporary_location, &first_temporary_use));
+        state, &saved_location, can_compose, &temporary, &first_temporary_use));
     if (!state->complete) {
       return iree_ok_status();
     }
-    const iree_host_size_t scratch_move_index = state->out_move_count;
-    loom_low_move_sequence_append(state, temporary_location, &saved_location,
-                                  cycle_kind);
-    if (first_temporary_use && state->options->record_scratch.fn != NULL) {
-      IREE_RETURN_IF_ERROR(state->options->record_scratch.fn(
-          state->options->record_scratch.user_data, scratch_move_index));
+    if (temporary->resolution == LOOM_LOW_MOVE_CYCLE_TEMPORARY) {
+      temporary_location = &temporary->location;
+      const iree_host_size_t scratch_move_index = state->out_move_count;
+      loom_low_move_sequence_append(state, temporary_location, &saved_location,
+                                    cycle_kind);
+      if (first_temporary_use && state->options->record_scratch.fn != NULL) {
+        IREE_RETURN_IF_ERROR(state->options->record_scratch.fn(
+            state->options->record_scratch.user_data, scratch_move_index));
+      }
     }
   }
 
+  const iree_host_size_t cycle_start = state->out_move_count;
   for (iree_host_size_t i = 0; i < cycle_count; ++i) {
     const iree_host_size_t move_index = scratch->cycle_indices[i];
     const loom_low_move_t move = scratch->moves[move_index];
     const bool is_last = i + 1 == cycle_count;
-    if (can_exchange) {
+    if (temporary_location == NULL) {
       // Each exchange places one result and carries the displaced value to
       // the next destination. The final destination already has its result.
       if (!is_last) {
@@ -676,6 +688,13 @@ static iree_status_t loom_low_move_sequence_emit_cycle(
                                     cycle_kind);
     }
     loom_low_move_sequence_deactivate_move(state, move_index);
+  }
+  if (temporary != NULL && temporary_location == NULL) {
+    // Distinct linear physical units occupy the descriptor's u16 namespace.
+    loom_low_move_t* first = &state->out_moves[cycle_start];
+    first->composed_exchange_count = (uint16_t)(cycle_count - 1);
+    first->preserve_condition = temporary->resolution ==
+                                LOOM_LOW_MOVE_CYCLE_COMPOSED_PRESERVE_CONDITION;
   }
   return iree_ok_status();
 }

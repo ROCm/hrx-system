@@ -1112,6 +1112,41 @@ TEST_F(AmdgpuWaitPlanTest, DirectCallInvalidatesArgumentDelayHistory) {
   EXPECT_EQ(wait_state_plan_.state_count, 0u);
 }
 
+TEST_F(AmdgpuWaitPlanTest, CallOffsetsCountOnlyGuaranteedScalarIssues) {
+  auto pair = Move(LOOM_AMDGPU_REG_CLASS_ID_SGPR, 4, 5);
+  pair.kind = LOOM_LOW_MOVE_KIND_EXCHANGE;
+  pair.composed_exchange_count = 1;
+  pair.preserve_condition = true;
+  auto first = Move(LOOM_AMDGPU_REG_CLASS_ID_SGPR, 5, 6);
+  first.kind = LOOM_LOW_MOVE_KIND_EXCHANGE;
+  first.composed_exchange_count = 2;
+  first.preserve_condition = true;
+  auto last = Move(LOOM_AMDGPU_REG_CLASS_ID_SGPR, 6, 4);
+  last.kind = LOOM_LOW_MOVE_KIND_EXCHANGE;
+  Call({pair}, {first, last, Move(LOOM_AMDGPU_REG_CLASS_ID_VGPR, 1, 0)});
+  BuildWaitStates();
+
+  const auto info = loom_amdgpu_structural_packet_analyze(
+      &schedule_, &allocation_, /*node_index=*/0,
+      LOOM_AMDGPU_STRUCTURAL_PACKET_ANALYSIS_FLAG_REQUIRE_ALLOCATION);
+  // Three reversals precede four call instructions. The result rotation
+  // executes the guard, six XORs, and the restore on either path.
+  EXPECT_EQ(loom_amdgpu_structural_packet_call_boundary_offset(&info), 3u);
+  EXPECT_EQ(loom_amdgpu_structural_packet_move_count(&info), 12u);
+  EXPECT_EQ(info.instruction_count, 16u);
+  EXPECT_TRUE(iree_any_bit_set(info.flags,
+                               LOOM_AMDGPU_STRUCTURAL_PACKET_FLAG_READS_SCC));
+  const auto results = loom_amdgpu_structural_packet_move_segment_at(&info, 1);
+  EXPECT_EQ(results.instruction_offset, 7u);
+  auto cursor = loom_amdgpu_move_cursor_begin(
+      &allocation_, results.group->moves, results.instruction_offset);
+  loom_amdgpu_move_cursor_next_transfer(&cursor);
+  EXPECT_EQ(cursor.instruction_offset, 15u);
+  ASSERT_EQ(cursor.remaining, 1u);
+  EXPECT_EQ(cursor.move->destination.descriptor_reg_class_id,
+            LOOM_AMDGPU_REG_CLASS_ID_VGPR);
+}
+
 TEST_F(AmdgpuWaitPlanTest, DirectCallTracksResultMovesInFreshHintEpoch) {
   Call({Move(LOOM_AMDGPU_REG_CLASS_ID_VGPR, 1, 0)},
        {Move(LOOM_AMDGPU_REG_CLASS_ID_VGPR, 3, 2)});

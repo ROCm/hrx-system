@@ -488,12 +488,15 @@ def test_descriptor_families_share_nested_ordinal_prefixes() -> None:
 
 
 @pytest.mark.parametrize("target", _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS)
-def test_only_full_vgpr_units_support_physical_exchange(target) -> None:
+def test_exchange_contracts_for_disjoint_register_units(target) -> None:
     for register_class in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].base.reg_classes:
         assert (RegClassFlag.EXCHANGE in register_class.flags) == (
             register_class.name == _REG_VGPR
         )
-        if RegClassFlag.EXCHANGE in register_class.flags:
+        composed = register_class.name == _REG_SGPR
+        assert (RegClassFlag.COMPOSED_EXCHANGE in register_class.flags) == composed
+        assert register_class.exchange_condition == (_REG_SCC if composed else None)
+        if composed or RegClassFlag.EXCHANGE in register_class.flags:
             assert RegClassFlag.PHYSICAL in register_class.flags
             assert register_class.alloc_unit_bits == 32
 

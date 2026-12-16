@@ -1045,6 +1045,18 @@ def validate_register_classes(
         uses_explicit_physical_registers = RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS in register_class.flags
         if RegClassFlag.EXCHANGE in register_class.flags and RegClassFlag.PHYSICAL not in register_class.flags:
             raise ValueError(f"{description} supports physical exchange without the physical flag")
+        if RegClassFlag.COMPOSED_EXCHANGE in register_class.flags:
+            if (
+                RegClassFlag.PHYSICAL not in register_class.flags
+                or uses_explicit_physical_registers
+                or RegClassFlag.REFERENCE in register_class.flags
+                or RegClassFlag.EXCHANGE in register_class.flags
+                or not register_class.allocatable_count
+                or register_class.alias_set_id
+            ):
+                raise ValueError(f"{description} composed exchange requires bounded disjoint linear physical units without native exchange")
+        elif register_class.exchange_condition is not None:
+            raise ValueError(f"{description} names an exchange condition without composed exchange")
         uses_contiguous_physical_register_candidates = RegClassFlag.CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES in register_class.flags
         if uses_contiguous_physical_register_candidates and not uses_explicit_physical_registers:
             raise ValueError(f"{description} uses contiguous physical register candidates without explicit physical registers")
@@ -1093,6 +1105,22 @@ def validate_register_classes(
         if register_class.alias_set_id != 0:
             alias_sets.setdefault(register_class.alias_set_id, []).append(register_class)
         register_classes_by_name[register_class.name] = register_class
+
+    for register_class in register_classes_by_name.values():
+        if register_class.exchange_condition is None:
+            continue
+        condition = register_classes_by_name.get(register_class.exchange_condition)
+        if (
+            condition is None
+            or condition is register_class
+            or RegClassFlag.PHYSICAL not in condition.flags
+            or RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS in condition.flags
+            or RegClassFlag.REFERENCE in condition.flags
+            or condition.allocatable_count != 1
+            or condition.alias_set_id
+            or condition.fixed_location_count
+        ):
+            raise ValueError(f"register class '{register_class.name}' exchange condition must name a distinct singleton physical class")
 
     seen_view_keys: set[tuple[str, str]] = set()
     for view in physical_register_views:

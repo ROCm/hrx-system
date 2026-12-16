@@ -478,7 +478,9 @@ def _register_class_row_lines(
             f".full_register_part_mask = {c_spelling.hex_u32_literal(reg_class.full_register_part_mask)},",
             f".spill_slot_space = {reg_class.spill_slot_space.c_name},",
             f".spill_alignment_log2 = {(reg_class.spill_min_alignment.bit_length() - 1) | ((reg_class.spill_max_alignment.bit_length() - 1) << 4)},",
-            f".physical_atomic_unit_count = {physical_register_widths[reg_class.physical_registers[0]] if reg_class.physical_registers else 0},",
+            f".exchange_condition_class = {compiled.reg_class_ids[reg_class.exchange_condition] if reg_class.exchange_condition else 'LOOM_LOW_REG_CLASS_NONE'},"
+            if RegClassFlag.COMPOSED_EXCHANGE in reg_class.flags
+            else f".physical_atomic_unit_count = {physical_register_widths[reg_class.physical_registers[0]] if reg_class.physical_registers else 0},",
         ]
         if reg_class is not None
         else [

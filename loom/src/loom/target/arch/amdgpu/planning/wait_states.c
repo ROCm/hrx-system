@@ -916,12 +916,16 @@ static void loom_amdgpu_wait_state_apply_moves(
     loom_amdgpu_wait_state_builder_t* builder,
     const loom_low_packet_view_t* packet, loom_low_move_range_t moves,
     bool processor_has_valu_sgpr_read_hazard) {
-  // Native moves keep their own issue positions, including cycle scratch.
-  for (iree_host_size_t i = 0; i < moves.count; ++i) {
-    const loom_low_move_t* move = &builder->allocation->moves[moves.start + i];
+  loom_amdgpu_move_cursor_t cursor =
+      loom_amdgpu_move_cursor_begin(builder->allocation, moves, 0);
+  for (; cursor.remaining; loom_amdgpu_move_cursor_next(&cursor)) {
+    const loom_amdgpu_move_issue_t issue =
+        loom_amdgpu_move_cursor_issue(&cursor);
+    const uint32_t write_offset = (uint32_t)cursor.instruction_offset + 1;
     loom_amdgpu_delay_alu_type_t type = LOOM_AMDGPU_DELAY_ALU_TYPE_OTHER;
-    for (uint32_t j = 0; j < loom_low_move_access_count(move); ++j) {
-      const loom_low_move_location_t* write = loom_low_move_write(move, j);
+    for (uint32_t j = 0; j < issue.write_count; ++j) {
+      const loom_low_move_location_t* write =
+          loom_amdgpu_move_issue_write(&issue, j);
       const uint16_t register_class = write->descriptor_reg_class_id;
       const uint32_t location = write->location;
       if (builder->short_wait != NULL &&
@@ -936,12 +940,12 @@ static void loom_amdgpu_wait_state_apply_moves(
                  ? LOOM_AMDGPU_WAIT_STATE_REASON_FLAG_LANE_PERMUTE_VGPR_READ
                  : 0);
         loom_amdgpu_short_wait_record(builder->short_wait, packet->node_index,
-                                      register_class, location, 1,
-                                      (uint32_t)i + 1, two_slot_reasons, 2);
+                                      register_class, location, 1, write_offset,
+                                      two_slot_reasons, 2);
         if (processor_has_valu_sgpr_read_hazard) {
           loom_amdgpu_short_wait_record(
               builder->short_wait, packet->node_index, register_class, location,
-              1, (uint32_t)i + 1,
+              1, write_offset,
               LOOM_AMDGPU_WAIT_STATE_REASON_FLAG_READFIRSTLANE_VGPR_READ, 1);
         }
       }
@@ -962,6 +966,15 @@ static void loom_amdgpu_wait_state_apply_moves(
                   type, type == LOOM_AMDGPU_DELAY_ALU_TYPE_SALU ? 1 : 0),
               packet->node_index);
         }
+      }
+    }
+    if (builder->has_delay_alu && issue.opcode != LOOM_AMDGPU_MOVE_NATIVE) {
+      type = LOOM_AMDGPU_DELAY_ALU_TYPE_SALU;
+      if (issue.opcode == LOOM_AMDGPU_MOVE_RESTORE_SCC ||
+          issue.opcode == LOOM_AMDGPU_MOVE_XOR) {
+        builder->scc_delay_alu = loom_amdgpu_delay_alu_make_info(
+            &builder->delay_alu, builder->current_position, type,
+            loom_amdgpu_delay_alu_latency_cycles(type, 1), packet->node_index);
       }
     }
     loom_amdgpu_delay_alu_advance(&builder->delay_alu, type, 1);
@@ -1089,7 +1102,6 @@ static iree_status_t loom_amdgpu_wait_state_plan_entry_moves(
   if (group->moves.count == 0) {
     return iree_ok_status();
   }
-  IREE_ASSERT_LE(group->moves.count, UINT32_MAX);
   IREE_ASSERT_NE(builder->schedule->block_count, 0u);
   IREE_ASSERT_NE(builder->schedule->blocks[0].scheduled_node_count, 0u);
   const loom_low_packet_view_t packet =
@@ -1117,10 +1129,11 @@ static iree_status_t loom_amdgpu_wait_state_plan_entry_moves(
           LOOM_AMDGPU_PROCESSOR_SCHEDULING_VALU_SGPR_READ_WAIT_STATES);
   loom_amdgpu_wait_state_apply_moves(&entry_builder, &packet, group->moves,
                                      processor_has_valu_sgpr_read_hazard);
+  const uint64_t instruction_count = entry_builder.current_position;
+  IREE_ASSERT_LE(instruction_count, UINT32_MAX);
   loom_amdgpu_wait_state_match_t boundary_match = {0};
   if (entry_builder.short_wait != NULL) {
-    loom_amdgpu_short_wait_advance(entry_builder.short_wait,
-                                   group->moves.count);
+    loom_amdgpu_short_wait_advance(entry_builder.short_wait, instruction_count);
     const loom_amdgpu_short_wait_match_t short_match =
         loom_amdgpu_short_wait_drain_local(entry_builder.short_wait);
     loom_amdgpu_wait_state_merge_boundary_match(
@@ -1133,7 +1146,7 @@ static iree_status_t loom_amdgpu_wait_state_plan_entry_moves(
       &boundary_match);
   return loom_amdgpu_wait_state_append_to_stream(
       &entry_builder, &builder->entry_states, &packet,
-      /*consumer_packet=*/NULL, &boundary_match, (uint32_t)group->moves.count,
+      /*consumer_packet=*/NULL, &boundary_match, (uint32_t)instruction_count,
       LOOM_AMDGPU_WAIT_STATE_ACTION_S_NOP);
 }
 
@@ -1401,18 +1414,18 @@ static void loom_amdgpu_wait_state_match_structural_operands(
          ++segment_index) {
       const loom_amdgpu_structural_move_segment_t segment =
           loom_amdgpu_structural_packet_move_segment_at(info, segment_index);
-      const loom_low_move_range_t moves = segment.group->moves;
-      for (iree_host_size_t i = 0; i < moves.count; ++i) {
-        const loom_low_move_t* move =
-            &builder->allocation->moves[moves.start + i];
+      loom_amdgpu_move_cursor_t cursor = loom_amdgpu_move_cursor_begin(
+          builder->allocation, segment.group->moves,
+          segment.instruction_offset);
+      for (; cursor.remaining; loom_amdgpu_move_cursor_next_transfer(&cursor)) {
+        const loom_low_move_t* move = cursor.move;
         if (move->destination.descriptor_reg_class_id !=
                 LOOM_AMDGPU_REG_CLASS_ID_VGPR &&
             move->destination.descriptor_reg_class_id !=
                 loom_amdgpu_agpr_reg_class_id(builder->descriptor_set)) {
           continue;
         }
-        const uint32_t instruction_offset =
-            (uint32_t)(segment.instruction_offset + i);
+        const uint32_t instruction_offset = (uint32_t)cursor.instruction_offset;
         for (uint32_t j = 0; j < loom_low_move_access_count(move); ++j) {
           const loom_low_move_location_t* read = loom_low_move_read(move, j);
           const loom_low_move_location_t* write = loom_low_move_write(move, j);
@@ -1554,35 +1567,12 @@ static iree_status_t loom_amdgpu_wait_state_apply_matrix_coexecution(
       LOOM_AMDGPU_WAIT_STATE_ACTION_V_NOP);
 }
 
-static loom_amdgpu_structural_packet_info_t
-loom_amdgpu_wait_state_move_phase_info(
-    const loom_amdgpu_wait_state_builder_t* builder,
-    const loom_low_move_group_t* group) {
-  IREE_ASSERT(group != NULL);
-  IREE_ASSERT_NE(group->moves.count, 0);
-  loom_amdgpu_structural_packet_info_t info = {
-      .flags = LOOM_AMDGPU_STRUCTURAL_PACKET_FLAG_MOVEMENT |
-               LOOM_AMDGPU_STRUCTURAL_PACKET_FLAG_MATERIALIZES,
-      .instruction_count = group->moves.count,
-      .leading_moves = group,
-  };
-  for (iree_host_size_t i = 0; i < group->moves.count; ++i) {
-    const loom_low_move_t* move =
-        &builder->allocation->moves[group->moves.start + i];
-    if (move->destination.descriptor_reg_class_id ==
-        LOOM_AMDGPU_REG_CLASS_ID_VGPR) {
-      info.flags |= LOOM_AMDGPU_STRUCTURAL_PACKET_FLAG_USES_VECTOR_ALU;
-    }
-  }
-  return info;
-}
-
 static iree_status_t loom_amdgpu_wait_state_apply_move_phase(
     loom_amdgpu_wait_state_builder_t* builder,
     const loom_low_packet_view_t* packet, const loom_low_move_group_t* group,
     uint32_t instruction_offset, bool processor_has_valu_sgpr_read_hazard) {
   const loom_amdgpu_structural_packet_info_t structural =
-      loom_amdgpu_wait_state_move_phase_info(builder, group);
+      loom_amdgpu_structural_move_phase(builder->allocation, group);
 
   uint16_t vector_issue_count = 0;
   if (builder->matrix_coexecution != NULL) {
@@ -1650,7 +1640,7 @@ static iree_status_t loom_amdgpu_wait_state_apply_move_phase(
   }
   if (builder->matrix_results != NULL) {
     loom_amdgpu_matrix_result_wait_advance(builder->matrix_results,
-                                           group->moves.count);
+                                           structural.instruction_count);
   }
   return iree_ok_status();
 }
@@ -1783,7 +1773,7 @@ static iree_status_t loom_amdgpu_wait_state_apply_call_packet(
 
   const loom_low_move_group_t* results =
       loom_amdgpu_structural_packet_call_results(&info->structural);
-  const uint64_t result_count = results != NULL ? results->moves.count : 0;
+  const uint64_t result_count = info->structural.trailing_instruction_count;
   const uint64_t control_count =
       info->instruction_count - boundary_offset - result_count;
   // The helper cannot observe caller state until after the scalar PC-forming
