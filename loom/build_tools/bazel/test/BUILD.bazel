@@ -302,6 +302,7 @@ loom_kernel_binary(
     name = "kernel_binary_srcs",
     srcs = ["link_kernels.loom"],
     out = "kernel_binary_srcs.hsaco",
+    host_amdgpu_targets = ["gfx11-generic"],
     tags = ["manual"],
     target = "//loom/target/amdgpu:gfx11-generic",
 )

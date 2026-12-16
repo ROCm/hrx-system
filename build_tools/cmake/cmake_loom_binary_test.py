@@ -34,8 +34,14 @@ class CMakeLoomBinaryTest(unittest.TestCase):
             (source / "fixture.txt").write_text("runtime fixture\n")
             configure_project(source, build)
             build_project(
-                build, "kernel_consumer", "fixture_exported", "fixture_checks"
+                build,
+                "kernel_consumer",
+                "fixture_exported",
+                "fixture_checks",
+                "fixture_embedded",
             )
+            embedded = build / "embedded.hsaco"
+            self.assertIn("--target=amdgpu:gfx11-generic", embedded.read_text())
             output = build / "explicit.xdna"
             text = output.read_text()
             for argument in (
@@ -116,8 +122,9 @@ class CMakeLoomBinaryTest(unittest.TestCase):
                     'int failed = fputs("changed tool\\n", output) < 0;',
                 )
             )
-            build_project(build, "kernel_consumer")
+            build_project(build, "kernel_consumer", "fixture_embedded")
             self.assertIn("changed tool\n", output.read_text())
+            self.assertIn("changed tool\n", embedded.read_text())
             (build / "leaf.loombc").unlink()
             (build / "explicit.compile.json").unlink()
             build_project(build, "kernel_consumer")
@@ -141,8 +148,9 @@ class CMakeLoomBinaryTest(unittest.TestCase):
                 "-DLOOM_TEST_CROSS=ON",
                 f"-DIREE_HOST_BIN_DIR={host_tools}",
             )
-            build_project(cross, "kernel_consumer")
+            build_project(cross, "kernel_consumer", "fixture_embedded")
             self.assertIn("leaf changed", (cross / "explicit.xdna").read_text())
+            self.assertIn("changed tool\n", (cross / "embedded.hsaco").read_text())
 
     def test_cross_generation_requires_available_host_tools(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -361,6 +361,7 @@ class LoomBinaryBuildFileFunctions:
         deps=None,
         roots=None,
         configs=None,
+        host_amdgpu_targets=None,
         out=None,
         testonly=False,
         tags=None,
@@ -381,6 +382,9 @@ class LoomBinaryBuildFileFunctions:
                 "TARGET", self._convert_single_target(target)
             ),
             self._convert_string_arg_block("OUTPUT", output),
+            self._convert_string_list_block(
+                "HOST_AMDGPU_TARGETS", host_amdgpu_targets, sort=False
+            ),
             self._convert_data_srcs_block(srcs, sort=False),
             self._convert_string_list_block(
                 "LIBRARIES",
