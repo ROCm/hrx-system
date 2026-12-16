@@ -737,7 +737,10 @@ def check_empty_server(server_command, directory, driver, backing):
             server = status.pop("server")
             assert status == {"object": "list", "data": []}, status
             resources = server.pop("resources")
+            identity = server.pop("identity")
+            capture_ns = int(server["time_ns"])
             assert server == {
+                "time_ns": str(capture_ns),
                 "worker_count": 1,
                 "model_capacity": 9,
                 "connection_capacity": 19,
@@ -830,11 +833,14 @@ def check_empty_server(server_command, directory, driver, backing):
             observer = LogClient("http://" + address, timeout=None)
             assert observer.models() == []
             batch = observer.poll()
-            counters = next(
-                record["values"]
-                for record in batch.records
-                if record["event"] == "counters"
+            assert batch.stream["identity"] == identity, batch.stream
+            snapshot = next(
+                record for record in batch.records if record["event"] == "counters"
             )
+            # Status and the later counter sample share the stream's clock.
+            created_ns = int(identity.split(":")[0])
+            assert created_ns <= capture_ns <= snapshot["time_ns"], snapshot
+            counters = snapshot["values"]
             assert counters and all(value == 0 for value in counters.values())
             metrics = client.request("/metrics").splitlines()
             assert "loom_serve_server_counters_available 1" in metrics
@@ -966,9 +972,11 @@ def check_control_contracts(server_command, directory, catalog):
                     "%capacity: i64) -> (buffer, i64, buffer) {",
                     "%capacity: i64) -> (buffer, i64, buffer, i64) {",
                 ),
+                # Append an argument to the return list without depending on
+                # which local values the fixture produces for the real results.
                 (
-                    "func.return %tokens, %count, %spans : buffer, i64, buffer",
-                    "func.return %tokens, %count, %spans, %count : buffer, i64, buffer, i64",
+                    " : buffer, i64, buffer\n}",
+                    ", %capacity : buffer, i64, buffer, i64\n}",
                 ),
             ],
             "model export 'prepare_input' result count mismatch: "
