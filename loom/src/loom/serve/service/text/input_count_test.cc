@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "loom/serve/service/text/service_test_fixture.h"
+#include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/telemetry/record.h"
 
 namespace {
@@ -300,8 +301,9 @@ class InputCountOutcomeTest : public SourceTextServiceTest {
  protected:
   void SetUp() override {
     ASSERT_NO_FATAL_FAILURE(SourceTextServiceTest::SetUp());
-    IREE_ASSERT_OK(loom_serve_text_lifecycle_open_history(
-        nullptr, host_allocator_, &lifecycle_));
+    IREE_ASSERT_OK(loom_service_telemetry_initialize(
+        LOOM_SERVICE_HISTORY_DEFAULT, nullptr, 256, 0, host_allocator_,
+        &lifecycle_.telemetry));
     IREE_ASSERT_OK(
         loom_serve_text_input_count_initialize(2, host_allocator_, &queries_));
     iree_string_builder_initialize(host_allocator_, &scratch_);
@@ -353,8 +355,8 @@ TEST_F(InputCountOutcomeTest, DisconnectCannotHideFatalSourceFailure) {
   EXPECT_EQ(iree_status_code(status), IREE_STATUS_INTERNAL);
   iree_status_free(status);
   EXPECT_EQ(queries_.count, 0u);
-  EXPECT_EQ(lifecycle_.counters.failed, 1u);
-  EXPECT_EQ(lifecycle_.counters.cancelled, 0u);
+  EXPECT_EQ(lifecycle_.telemetry.counters.failed, 1u);
+  EXPECT_EQ(lifecycle_.telemetry.counters.cancelled, 0u);
 }
 
 TEST_F(InputCountOutcomeTest, StopCannotHideFatalSourceFailure) {
@@ -368,8 +370,8 @@ TEST_F(InputCountOutcomeTest, StopCannotHideFatalSourceFailure) {
   const auto response = Read(client);
   EXPECT_EQ(response.find("HTTP/1.1 503 "), 0u);
   EXPECT_NE(response.find("INTERNAL"), std::string::npos);
-  EXPECT_EQ(lifecycle_.counters.failed, 1u);
-  EXPECT_EQ(lifecycle_.counters.cancelled, 0u);
+  EXPECT_EQ(lifecycle_.telemetry.counters.failed, 1u);
+  EXPECT_EQ(lifecycle_.telemetry.counters.cancelled, 0u);
 }
 
 TEST_F(InputCountOutcomeTest, ModelFailureAccountsBothBorrowedAndQueuedClaims) {
@@ -389,7 +391,7 @@ TEST_F(InputCountOutcomeTest, ModelFailureAccountsBothBorrowedAndQueuedClaims) {
   EXPECT_TRUE(
       loom_serve_text_input_count_cancel(&queries_, true, true, &lifecycle_));
   EXPECT_EQ(queries_.count, 1u);
-  EXPECT_EQ(lifecycle_.counters.failed, 1u);
+  EXPECT_EQ(lifecycle_.telemetry.counters.failed, 1u);
   IREE_ASSERT_OK(loom_serve_text_input_count_complete(
       &queries_, true, iree_ok_status(), {}, &lifecycle_, &scratch_));
   for (int client : {first, second}) {
@@ -397,17 +399,18 @@ TEST_F(InputCountOutcomeTest, ModelFailureAccountsBothBorrowedAndQueuedClaims) {
     EXPECT_EQ(response.find("HTTP/1.1 503 "), 0u);
     EXPECT_NE(response.find("UNAVAILABLE"), std::string::npos);
   }
-  EXPECT_EQ(lifecycle_.counters.failed, 2u);
-  EXPECT_EQ(lifecycle_.counters.cancelled, 0u);
-  EXPECT_EQ(lifecycle_.counters.input_tokens, 0u);
+  EXPECT_EQ(lifecycle_.telemetry.counters.failed, 2u);
+  EXPECT_EQ(lifecycle_.telemetry.counters.cancelled, 0u);
+  EXPECT_EQ(lifecycle_.telemetry.counters.input_tokens, 0u);
   uint64_t cursor = 0;
   size_t outcomes = 0;
-  const auto head = loom_runtime_telemetry_stream_head(lifecycle_.stream);
+  const auto head =
+      loom_runtime_telemetry_stream_head(lifecycle_.telemetry.stream);
   while (cursor < head) {
     loom_runtime_telemetry_record_t record;
-    ASSERT_EQ(
-        loom_runtime_telemetry_stream_read(lifecycle_.stream, &cursor, &record),
-        LOOM_RUNTIME_TELEMETRY_READ_RECORD);
+    ASSERT_EQ(loom_runtime_telemetry_stream_read(lifecycle_.telemetry.stream,
+                                                 &cursor, &record),
+              LOOM_RUNTIME_TELEMETRY_READ_RECORD);
     if (record.event != &LOOM_SERVICE_TELEMETRY_REQUEST_END) {
       continue;
     }
@@ -442,9 +445,9 @@ TEST_F(InputCountOutcomeTest, ValidationFailuresRemainRequestLocal) {
               0u)
         << response;
   }
-  EXPECT_EQ(lifecycle_.counters.rejected, 4u);
-  EXPECT_EQ(lifecycle_.counters.failed, 0u);
-  EXPECT_EQ(lifecycle_.counters.cancelled, 0u);
+  EXPECT_EQ(lifecycle_.telemetry.counters.rejected, 4u);
+  EXPECT_EQ(lifecycle_.telemetry.counters.failed, 0u);
+  EXPECT_EQ(lifecycle_.telemetry.counters.cancelled, 0u);
 }
 
 TEST_F(InputCountOutcomeTest, ResponseEncodingFailureRemainsRequestLocal) {
@@ -457,7 +460,7 @@ TEST_F(InputCountOutcomeTest, ResponseEncodingFailureRemainsRequestLocal) {
   IREE_ASSERT_OK(loom_serve_text_input_count_complete(
       &queries_, false, iree_ok_status(), {}, &lifecycle_, &scratch_));
   EXPECT_TRUE(Read(failed, /*allow_empty=*/true).empty());
-  EXPECT_EQ(lifecycle_.counters.failed, 1u);
+  EXPECT_EQ(lifecycle_.telemetry.counters.failed, 1u);
 
   iree_string_builder_deinitialize(&scratch_);
   iree_string_builder_initialize(host_allocator_, &scratch_);
@@ -467,8 +470,8 @@ TEST_F(InputCountOutcomeTest, ResponseEncodingFailureRemainsRequestLocal) {
   IREE_ASSERT_OK(loom_serve_text_input_count_complete(
       &queries_, false, iree_ok_status(), {}, &lifecycle_, &scratch_));
   ExpectInputTokens(Read(subsequent), 3);
-  EXPECT_EQ(lifecycle_.counters.failed, 1u);
-  EXPECT_EQ(lifecycle_.counters.completed, 1u);
+  EXPECT_EQ(lifecycle_.telemetry.counters.failed, 1u);
+  EXPECT_EQ(lifecycle_.telemetry.counters.completed, 1u);
 }
 
 }  // namespace

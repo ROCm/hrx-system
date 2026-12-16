@@ -9,6 +9,7 @@
 #include "loom/service/finite/protocol.h"
 #include "loom/service/finite/result.h"
 #include "loom/service/finite/statistics.h"
+#include "loom/service/outcome.h"
 
 // One accepted request's interest, input ownership, and output destination.
 // Owner operations never run concurrently. prepare_output alone runs on a CPU
@@ -34,7 +35,8 @@ typedef struct loom_service_finite_consumer_vtable_t {
   // response once. Input and output storage stay live until end.
   iree_status_t (*prepare_output)(void* self, iree_string_builder_t* output);
   // Consumes the receipt after source/CPU borrowers retire. status is borrowed;
-  // CANCELLED drops interest, rejected identifies a request-scoped rejection.
+  // work distinguishes cancellation, a request refusal and a failure even
+  // when those carry the same status code.
   // statistics is nonnull only for completed successful work. Output contains
   // successful encoding or is available for an error response. A consumer may
   // move its owning builder, leaving it initialized and empty; otherwise
@@ -43,7 +45,7 @@ typedef struct loom_service_finite_consumer_vtable_t {
   // Delivery failures are request-local and never fail the model's peers.
   iree_status_t (*end)(
       void* self, const loom_service_finite_protocol_t* protocol,
-      const iree_status_t status, bool rejected,
+      const iree_status_t status, loom_service_work_result_t work,
       const loom_service_finite_request_statistics_t* statistics,
       iree_string_builder_t* output, bool* out_delivered);
 } loom_service_finite_consumer_vtable_t;

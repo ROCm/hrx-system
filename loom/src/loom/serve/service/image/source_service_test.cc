@@ -43,6 +43,7 @@
 #include "loom/serve/service/image/output.h"
 #include "loom/serve/service/image/service.h"
 #include "loom/serve/telemetry/record.h"
+#include "loom/serve/testing/failing_allocator.h"
 #include "loom/serve/testing/http_harness.h"
 #include "loom/serve/testing/model.h"
 #include "loom/serve/testing/model_wait.h"
@@ -62,7 +63,7 @@ struct ImageRequest {
         .height = height,
         .host_allocator = iree_allocator_system(),
     };
-    return loom_serve_image_http_parse(body, &options, &value);
+    return loom_serve_image_http_parse(body, &options, &value).status;
   }
 
   // Decoded input remains live until source cohort capture has finished.
@@ -514,10 +515,11 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
         .height = kHeight,
         .pending_capacity = 3,
     };
+    loom_serve::testing::FailingAllocator allocator;
     loom_serve_image_service_t* value = nullptr;
     IREE_ASSERT_OK(loom_serve_image_service_allocate(
         host_, loom_serve_image_model_generator(model_), &options, nullptr,
-        host_allocator_, &value));
+        allocator.allocator(), &value));
     const auto interface = loom_serve_image_http_interface(value);
     auto* notification = loom_serve_http_server_notification(server_);
     Observe(interface);
@@ -562,7 +564,11 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
         Send("POST", "/v1/images/generations", inputs[0]));
     loom_serve_http_claim_t* overflow_connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(accept(overflow.get(), &overflow_connection));
-    EXPECT_EQ(Read(overflow.release()).find("HTTP/1.1 503"), 0u);
+    const auto rejection = Read(overflow.release());
+    EXPECT_EQ(rejection.find("HTTP/1.1 503"), 0u);
+    EXPECT_NE(rejection.find("image_request_error"), std::string::npos);
+    EXPECT_EQ(interface.telemetry.counters->rejected, 1u);
+    EXPECT_EQ(interface.telemetry.counters->failed, 0u);
     std::unique_ptr<loom_runtime::testing::WorkerGate> preparation_gate;
     if (reset_phase && std::strcmp(reset_phase, "preparing") == 0) {
       preparation_gate = std::make_unique<loom_runtime::testing::WorkerGate>(
@@ -699,6 +705,21 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
         prepared_records.push_back(record);
       }
     }
+
+    // Host storage failure and admission pressure share a wire status. Only
+    // the latter is a deliberate rejection.
+    loom_serve::testing::HttpClient failed(
+        Send("POST", "/v1/images/generations", inputs[0]));
+    loom_serve_http_claim_t* claim = nullptr;
+    allocator.FailNextOwnerAllocation();
+    ASSERT_NO_FATAL_FAILURE(accept(failed.get(), &claim));
+    EXPECT_FALSE(allocator.armed());
+    const auto response = Read(failed.release());
+    EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
+    EXPECT_NE(response.find("image_request_error"), std::string::npos);
+    EXPECT_EQ(interface.telemetry.counters->rejected, 2u);
+    EXPECT_EQ(interface.telemetry.counters->failed, 1u);
+
     service.reset();
     IREE_ASSERT_OK(loom_serve_image_model_free(model_));
     model_ = nullptr;

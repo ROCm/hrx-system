@@ -11,6 +11,7 @@
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "loom/service/outcome.h"
 
 namespace {
 
@@ -19,7 +20,9 @@ TEST(EmbeddingProtocolTest, OwnsOrderedDecodedSequences) {
       R"({"model":"fixture","input":["a\u0000b","\u03bb"],"dimensions":2})";
   loom_service_embedding_request_t request;
   IREE_ASSERT_OK(loom_service_embedding_request_initialize(
-      iree_make_cstring_view(json.c_str()), iree_allocator_system(), &request));
+                     iree_make_cstring_view(json.c_str()),
+                     iree_allocator_system(), &request)
+                     .status);
   json.assign(json.size(), 'x');
   ASSERT_EQ(request.base.count, 2u);
   EXPECT_EQ(request.dimensions, 2u);
@@ -49,8 +52,10 @@ TEST(EmbeddingProtocolTest, DistinguishesSingleTokenSequenceAndBatches) {
   for (const char* json : {R"({"model":"m","input":[0,2,1]})",
                            R"({"model":"m","input":[[0,2,1]]})"}) {
     loom_service_embedding_request_t request;
-    IREE_ASSERT_OK(loom_service_embedding_request_initialize(
-        iree_make_cstring_view(json), iree_allocator_system(), &request));
+    IREE_ASSERT_OK(
+        loom_service_embedding_request_initialize(
+            iree_make_cstring_view(json), iree_allocator_system(), &request)
+            .status);
     EXPECT_EQ(request.base.count, 1u);
     iree_const_byte_span_t bytes;
     IREE_ASSERT_OK(iree_vm_buffer_map_read(
@@ -80,21 +85,42 @@ TEST(EmbeddingProtocolTest, RejectsAmbiguousRequestsAndReleasesPartialInput) {
     const std::string json = std::string("{\"model\":\"m\",") + fields + "}";
     SCOPED_TRACE(json);
     loom_service_embedding_request_t request;
-    iree::Status status(loom_service_embedding_request_initialize(
+    auto parsed = loom_service_embedding_request_initialize(
         iree_make_cstring_view(json.c_str()), iree_allocator_system(),
-        &request));
-    EXPECT_FALSE(status.ok());
+        &request);
+    EXPECT_EQ(parsed.work, LOOM_SERVICE_WORK_DECLINED);
+    IREE_EXPECT_NOT_OK(parsed.status);
     EXPECT_EQ(request.base.input, nullptr);
     EXPECT_EQ(request.base.count, 0u);
   }
 }
 
+TEST(EmbeddingProtocolTest, DepthAndStorageHaveDistinctPreparationResults) {
+  const std::string nested = R"({"model":"m","input":)" +
+                             std::string(130, '[') + "0" +
+                             std::string(130, ']') + "}";
+  loom_service_embedding_request_t request;
+  auto declined = loom_service_embedding_request_initialize(
+      iree_make_cstring_view(nested.c_str()), iree_allocator_null(), &request);
+  EXPECT_EQ(declined.work, LOOM_SERVICE_WORK_DECLINED);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, declined.status);
+  EXPECT_EQ(request.base.input, nullptr);
+  auto failed = loom_service_embedding_request_initialize(
+      IREE_SV(R"({"model":"m","input":"hello"})"), iree_allocator_null(),
+      &request);
+  EXPECT_EQ(failed.work, LOOM_SERVICE_WORK_FAILED);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, failed.status);
+  EXPECT_EQ(request.base.input, nullptr);
+}
+
 TEST(EmbeddingProtocolTest, DecodesEncodingEnumAndDefersEmptyItemsToSource) {
   loom_service_embedding_request_t request;
-  IREE_ASSERT_OK(loom_service_embedding_request_initialize(
-      IREE_SV(
-          R"({"model":"m","input":[[],[0]],"encoding_format":"b\u0061se64"})"),
-      iree_allocator_system(), &request));
+  IREE_ASSERT_OK(
+      loom_service_embedding_request_initialize(
+          IREE_SV(
+              R"({"model":"m","input":[[],[0]],"encoding_format":"b\u0061se64"})"),
+          iree_allocator_system(), &request)
+          .status);
   EXPECT_EQ(request.base.count, 2u);
   EXPECT_EQ(request.encoding, LOOM_SERVICE_EMBEDDING_ENCODING_BASE64);
   iree_const_byte_span_t bytes;

@@ -348,12 +348,12 @@ static iree_status_t loom_serve_text_http_append_sequence(
 }
 
 static iree_status_t loom_serve_text_http_publish(
-    loom_serve_text_sink_t* base, loom_serve_text_publication_t* out_result) {
+    loom_serve_text_sink_t* base, loom_service_publication_t* out_result) {
   loom_serve_text_http_consumer_t* consumer =
       (loom_serve_text_http_consumer_t*)base;
   const iree_string_view_t packet = iree_string_builder_view(&consumer->packet);
   if (!packet.size) {
-    *out_result = LOOM_SERVE_TEXT_PUBLICATION_EMPTY;
+    *out_result = LOOM_SERVICE_PUBLICATION_EMPTY;
     return iree_ok_status();
   }
 
@@ -398,7 +398,7 @@ static iree_status_t loom_serve_text_http_publish(
     return status;
   }
   if (delivery == LOOM_SERVE_TRANSPORT_DELIVERY_BACKPRESSURED) {
-    *out_result = LOOM_SERVE_TEXT_PUBLICATION_BLOCKED;
+    *out_result = LOOM_SERVICE_PUBLICATION_BLOCKED;
     return iree_ok_status();
   }
   if (delivery == LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED) {
@@ -409,9 +409,9 @@ static iree_status_t loom_serve_text_http_publish(
       loom_serve_http_claim_abort(consumer->claim);
       consumer->claim = NULL;
     }
-    *out_result = LOOM_SERVE_TEXT_PUBLICATION_CLOSED;
+    *out_result = LOOM_SERVICE_PUBLICATION_CLOSED;
   } else {
-    *out_result = LOOM_SERVE_TEXT_PUBLICATION_MOVED;
+    *out_result = LOOM_SERVICE_PUBLICATION_MOVED;
   }
   iree_string_builder_reset(&consumer->packet);
   return iree_ok_status();

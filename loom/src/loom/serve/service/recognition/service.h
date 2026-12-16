@@ -7,10 +7,12 @@
 #ifndef LOOM_SERVE_SERVICE_RECOGNITION_SERVICE_H_
 #define LOOM_SERVE_SERVICE_RECOGNITION_SERVICE_H_
 
+#include "loom/runtime/telemetry/stream.h"
 #include "loom/serve/service/recognition/consumer.h"
 #include "loom/serve/service/recognition/stream.h"
 #include "loom/serve/service/recognition/transcription.h"
 #include "loom/serve/service/service.h"
+#include "loom/service/outcome.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -67,14 +69,14 @@ iree_status_t loom_serve_recognition_service_try_accept_transcription(
     loom_serve_transcription_t* transcription, iree_time_t arrival_time,
     loom_serve_transcription_consumer_t* consumer, bool* out_accepted);
 
-// Delivers and records a frontend rejection that did not transfer either
-// owning value to the service. Consumes |consumer| and leaves it empty. The
-// borrowed request status selects the frontend response and diagnostic.
+// Delivers and records a frontend refusal or failure that did not transfer
+// either owning value to the service. Consumes |consumer| and leaves it empty.
+// The borrowed request status selects the frontend response and diagnostic.
 // Delivery failures are request-local and recorded before this returns.
 void loom_serve_recognition_service_decline_transcription(
     loom_serve_recognition_service_t* service, iree_time_t arrival_time,
     loom_serve_transcription_consumer_t* consumer,
-    const iree_status_t request_status);
+    loom_service_work_result_t work, const iree_status_t request_status);
 
 // Releases after STOPPING has drained accepted CPU/device callbacks and every
 // consumer receipt. Never waits for model execution. NULL is accepted.

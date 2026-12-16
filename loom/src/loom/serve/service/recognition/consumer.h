@@ -10,7 +10,7 @@
 #include "iree/base/api.h"
 #include "loom/serve/service/recognition/document.h"
 #include "loom/serve/service/recognition/stream.h"
-#include "loom/service/telemetry/record.h"
+#include "loom/service/outcome.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -62,7 +62,7 @@ typedef struct loom_serve_transcription_consumer_vtable_t {
   // completion. Delivery failure is request-local.
   iree_status_t (*end)(
       void* self, const loom_serve_recognition_document_t* document,
-      loom_service_telemetry_outcome_t outcome,
+      loom_service_work_result_t work,
       const loom_serve_recognition_stream_statistics_t* stream_statistics,
       const loom_serve_transcription_statistics_t* statistics,
       iree_time_t arrival_time, const iree_status_t status,

@@ -107,7 +107,7 @@ class NativeDecisionServiceTest : public ::testing::Test {
   iree_status_t AllocateRegistration(
       const loom_service_finite_model_options_t& model_options) {
     preparation_complete_ = false;
-    const loom_service_finite_registration_options_t service_options = {
+    const loom_service_finite_service_options_t service_options = {
         .protocol = loom_service_decision_protocol(),
         .name = IREE_SV("decision"),
         .capacity = 3,

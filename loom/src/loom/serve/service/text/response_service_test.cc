@@ -8,6 +8,8 @@
 #include "loom/serve/service/text/service_test_fixture.h"
 #include "loom/serve/service/text/session.h"
 #include "loom/serve/service/text/stream.h"
+#include "loom/service/outcome.h"
+#include "loom/service/telemetry/lifecycle.h"
 
 namespace {
 
@@ -108,8 +110,7 @@ TEST_P(TextReplyServiceTest, InputCountAllocationFailuresAreNotDeclines) {
     ASSERT_FALSE(service_allocator_.armed());
     const auto response = Read(client);
     EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
-    EXPECT_NE(response.find("text response allocation witness"),
-              std::string::npos);
+    EXPECT_NE(response.find("response allocation witness"), std::string::npos);
     EXPECT_EQ(interface_.telemetry.counters->failed, ordinal);
     EXPECT_EQ(interface_.telemetry.counters->rejected, 0u);
   }
@@ -132,8 +133,7 @@ TEST_P(TextReplyServiceTest, BodyAllocationFailureDoesNotDeclineValidInput) {
     ASSERT_FALSE(service_allocator_.armed());
     const auto response = Read(client);
     EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
-    EXPECT_NE(response.find("text response allocation witness"),
-              std::string::npos);
+    EXPECT_NE(response.find("response allocation witness"), std::string::npos);
   }
   EXPECT_EQ(interface_.telemetry.counters->failed, 2u);
   EXPECT_EQ(interface_.telemetry.counters->rejected, 0u);
@@ -241,8 +241,8 @@ TEST_P(TextReplyServiceTest,
 }
 
 INSTANTIATE_TEST_SUITE_P(Recording, TextReplyServiceTest,
-                         ::testing::Values(LOOM_SERVE_TEXT_HISTORY_DEFAULT,
-                                           LOOM_SERVE_TEXT_HISTORY_DISABLED));
+                         ::testing::Values(LOOM_SERVICE_HISTORY_DEFAULT,
+                                           LOOM_SERVICE_HISTORY_DISABLED));
 
 class TextResponseServiceTest : public SourceTextServiceTest,
                                 public ::testing::WithParamInterface<size_t> {
@@ -432,7 +432,7 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
   IREE_ASSERT_OK(status);
   session_.request.sink = submission.sink;
   loom_serve_text_request_document_t document = {};
-  loom_serve_text_preparation_result_t result = {};
+  loom_service_preparation_result_t result = {};
   loom_serve_text_request_take_body(LOOM_SERVE_TEXT_PROTOCOL_CHAT,
                                     &submission.body, host_allocator_,
                                     &document, &result);
@@ -467,10 +467,10 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
   EXPECT_FALSE(session_.completion.reusable);
   EXPECT_FALSE(session_.request.publication.pending);
   EXPECT_STREQ(session_.request.finish_reason, "error");
-  loom_serve_text_publication_t publication;
+  loom_service_publication_t publication;
   auto* sink = session_.request.sink;
   IREE_ASSERT_OK(loom_serve_text_sink_publish(sink, &publication));
-  EXPECT_EQ(publication, LOOM_SERVE_TEXT_PUBLICATION_MOVED);
+  EXPECT_EQ(publication, LOOM_SERVICE_PUBLICATION_MOVED);
   iree_status_t failure = loom_serve_text_session_release_request(&session_);
   EXPECT_EQ(session_.request.input.storage, nullptr);
   EXPECT_EQ(input_allocator_.free_count(), input_allocator_.allocation_count());

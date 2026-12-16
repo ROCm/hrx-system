@@ -13,6 +13,10 @@
 bool loom_service_telemetry_heartbeat_advance(
     loom_runtime_timer_t* timer, loom_runtime_telemetry_stream_t* stream,
     bool stopping, bool* inout_progress) {
+  // A history-free owner never arms this timer or lends it to the proactor.
+  if (!stream) {
+    return false;
+  }
   bool progress = false;
   bool tick = false;
   iree_status_t status = loom_runtime_timer_advance(

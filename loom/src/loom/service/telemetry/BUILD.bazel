@@ -26,6 +26,20 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "lifecycle",
+    srcs = ["lifecycle.c"],
+    hdrs = ["lifecycle.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":latency",
+        ":record",
+        "//loom/src/loom/runtime/telemetry:stream",
+        "//loom/src/loom/service:outcome",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
     name = "heartbeat",
     srcs = ["heartbeat.c"],
     hdrs = ["heartbeat.h"],
@@ -50,13 +64,31 @@ loom_cc_library(
     ],
 )
 
+loom_cc_library(
+    name = "testing",
+    testonly = True,
+    hdrs = ["testing.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":latency",
+        ":lifecycle",
+        ":record",
+        "//loom/src/loom/runtime/telemetry:stream",
+        "//loom/src/loom/service:outcome",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+    ],
+)
+
 loom_cc_test(
     name = "latency_test",
     srcs = ["latency_test.cc"],
     deps = [
         ":latency",
+        ":lifecycle",
         ":record",
         "//loom/src/loom/runtime/telemetry:stream",
+        "//loom/src/loom/service:outcome",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",

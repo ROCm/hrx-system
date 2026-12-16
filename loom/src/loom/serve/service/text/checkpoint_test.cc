@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "loom/serve/service/text/service_test_fixture.h"
+#include "loom/service/telemetry/lifecycle.h"
 
 namespace {
 
@@ -44,8 +45,8 @@ TEST_P(CheckpointReplyTest, FailedRepliesDoNotRollBackCheckpointMutations) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Recording, CheckpointReplyTest,
-                         ::testing::Values(LOOM_SERVE_TEXT_HISTORY_DEFAULT,
-                                           LOOM_SERVE_TEXT_HISTORY_DISABLED));
+                         ::testing::Values(LOOM_SERVICE_HISTORY_DEFAULT,
+                                           LOOM_SERVICE_HISTORY_DISABLED));
 
 TEST_F(SourceTextServiceTest,
        ActivePrefixPinsPreserveReservationAndIndependentContinuation) {

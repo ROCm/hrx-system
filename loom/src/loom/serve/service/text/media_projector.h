@@ -49,7 +49,7 @@ void loom_serve_text_media_request_begin(
 
 // Transfers the preparation result after the CPU borrower retires. A null
 // request has no media work and returns success.
-loom_serve_text_preparation_result_t loom_serve_text_media_request_take_result(
+loom_service_preparation_result_t loom_serve_text_media_request_take_result(
     loom_serve_text_media_request_t* request);
 
 // Borrowed through epoch submission, after bind reports complete. NULL is an

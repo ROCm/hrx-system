@@ -125,7 +125,7 @@ iree_status_t loom_serve_text_pending_queue_prepare(
     iree_host_size_t default_max_tokens, iree_host_size_t row_count,
     loom_serve_text_session_t* const* sessions,
     const loom_serve_text_pool_usage_t* geometry,
-    loom_serve_text_preparation_result_t* out_result);
+    loom_service_preparation_result_t* out_result);
 
 // Transfers the prepared request and any cached logical history into its row
 // after successful native reservation. CPU/device/media loans have retired;

@@ -21,18 +21,24 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "loom/runtime/device/device.h"
+#include "loom/runtime/telemetry/stream.h"
 #include "loom/runtime/testing/application.h"
 #include "loom/runtime/testing/worker_gate.h"
 #include "loom/serve/service/recognition/http.h"
 #include "loom/serve/service/recognition/model.h"
 #include "loom/serve/service/recognition/service.h"
+#include "loom/serve/testing/failing_allocator.h"
 #include "loom/serve/testing/http_harness.h"
+#include "loom/service/outcome.h"
+#include "loom/service/telemetry/testing.h"
 
 IREE_FLAG(string, model_source, "", "Recognition fixture bootstrap source.");
 IREE_FLAG(bool, test_elastic, false, "Use elastic backing for recognition.");
 IREE_FLAG(int32_t, test_workers, 1, "Shared application worker count.");
 
 namespace {
+
+using loom_service::testing::History;
 
 // Zero rate selects encoded WAV; other inputs declare their raw PCM encoding.
 std::string Request(uint32_t sample_rate, size_t frame_count = 0,
@@ -205,8 +211,9 @@ class SourceRecognitionHttpTest : public ::testing::Test {
         iree_allocator_system(), &server_));
     auto listener_options = loom_serve_http_listener_options_default();
     listener_options.address = IREE_SV("127.0.0.1:0");
+    listener_options.send.generated_prefix_capacity = 0;
     IREE_ASSERT_OK(loom_serve_http_listener_allocate(
-        server_, &listener_options, iree_allocator_system(), &listener_));
+        server_, &listener_options, send_allocator_.allocator(), &listener_));
     IREE_ASSERT_OK(http_.Initialize(server_, listener_));
     const loom_serve_recognition_service_options_t service_options = {
         .name = IREE_SV("recognition"),
@@ -219,7 +226,7 @@ class SourceRecognitionHttpTest : public ::testing::Test {
     };
     IREE_ASSERT_OK(loom_serve_recognition_service_allocate(
         host_, loom_serve_recognition_model_generator(model_), &service_options,
-        nullptr, iree_allocator_system(), &service_));
+        history_, owner_allocator_.allocator(), &service_));
     interface_ = loom_serve_recognition_http_interface(service_);
     const loom_runtime_wake_callback_t observer = {
         [](void* self) {
@@ -243,6 +250,7 @@ class SourceRecognitionHttpTest : public ::testing::Test {
       interface_.runtime.vtable->set_observer(interface_.runtime.self, {});
       loom_serve_recognition_service_free(service_);
     }
+    loom_runtime_telemetry_stream_free(history_);
     loom_runtime_device_group_set_observer(group_, {});
     IREE_EXPECT_OK(loom_serve_http_listener_free(listener_));
     loom_serve_http_server_free(server_);
@@ -290,6 +298,12 @@ class SourceRecognitionHttpTest : public ::testing::Test {
   loom_serve_recognition_model_t* model_ = nullptr;
   // Independent HTTP connection owner.
   loom_serve_http_server_t* server_ = nullptr;
+  // Optional registration history borrowed by the semantic owner.
+  loom_runtime_telemetry_stream_t* history_ = nullptr;
+  // Isolates upload storage from transport reply storage.
+  loom_serve::testing::FailingAllocator owner_allocator_;
+  // Fails only the listener's next owner-thread allocation when armed.
+  loom_serve::testing::FailingAllocator send_allocator_;
   // Real loopback socket listener.
   loom_serve_http_listener_t* listener_ = nullptr;
   // Semantic owner whose accepted conversion task borrows owned input.
@@ -380,7 +394,7 @@ TEST_F(SourceRecognitionHttpTest, PressureRejectsWithoutTakingOwnedInput) {
       .discard = [](void* self) { ++*static_cast<size_t*>(self); },
       .end =
           [](void*, const loom_serve_recognition_document_t*,
-             loom_service_telemetry_outcome_t,
+             loom_service_work_result_t,
              const loom_serve_recognition_stream_statistics_t*,
              const loom_serve_transcription_statistics_t*, iree_time_t,
              const iree_status_t, loom_serve_transcription_consumer_scratch_t*,
@@ -669,9 +683,9 @@ TEST_F(SourceRecognitionHttpTest, DecodeFailureSurvivesRetiredDelivery) {
 
   gates.clear();
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
-    return interface_.telemetry.counters->failed == 1 &&
-           !interface_.runtime.vtable->is_pending(interface_.runtime.self);
+    return !interface_.runtime.vtable->is_pending(interface_.runtime.self);
   }));
+  EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
   EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
 
   loom_serve::testing::HttpClient successor;
@@ -711,6 +725,92 @@ TEST_F(SourceRecognitionHttpTest, FloatingPcmUsesTheSameStreamingConversion) {
     }
   }
 }
+
+class SourceRecognitionHistoryTest
+    : public SourceRecognitionHttpTest,
+      public ::testing::WithParamInterface<History> {
+ protected:
+  void SetUp() override {
+    if (GetParam() != History::kDisabled) {
+      IREE_ASSERT_OK(loom_runtime_telemetry_stream_allocate(
+          GetParam() == History::kBorrowed ? 32 : 1, iree_allocator_system(),
+          &history_));
+    }
+    SourceRecognitionHttpTest::SetUp();
+  }
+};
+
+TEST_P(SourceRecognitionHistoryTest, ReplyFailureRetainsTheOriginalDecision) {
+  // A preflight refusal and a successful transcription both lose their
+  // replies. Neither failure can consume the next admission.
+  for (uint32_t rate : {1u, 16000u}) {
+    loom_serve::testing::HttpClient client;
+    IREE_ASSERT_OK(http_.Send(Request(rate, 1), client.put()));
+    loom_serve_http_claim_t* claim = nullptr;
+    const loom_serve_http_request_t* request = nullptr;
+    IREE_ASSERT_OK(http_.TakeRequest(client.get(), &claim, &request));
+    send_allocator_.FailNextOwnerAllocation();
+    interface_.http.accept(interface_.http.self, claim, 0);
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+      return !interface_.runtime.vtable->is_pending(interface_.runtime.self);
+    }));
+    ASSERT_FALSE(send_allocator_.armed());
+    std::string response;
+    IREE_ASSERT_OK(
+        http_.Read(client.release(), /*allow_empty=*/true, &response));
+    EXPECT_TRUE(response.empty());
+  }
+  for (bool fail_upload : {true, false}) {
+    loom_serve::testing::HttpClient client;
+    IREE_ASSERT_OK(http_.Send(Request(16000), client.put()));
+    loom_serve_http_claim_t* claim = nullptr;
+    const loom_serve_http_request_t* request = nullptr;
+    if (fail_upload) {
+      owner_allocator_.FailNextOwnerAllocation();
+    }
+    ASSERT_NO_FATAL_FAILURE(Accept(client.get(), &claim, &request));
+    EXPECT_FALSE(owner_allocator_.armed());
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+      return !interface_.runtime.vtable->is_pending(interface_.runtime.self);
+    }));
+    std::string response;
+    IREE_ASSERT_OK(http_.Read(client.release(), false, &response));
+    EXPECT_EQ(response.find(fail_upload ? "HTTP/1.1 503" : "HTTP/1.1 200"), 0u);
+    if (!fail_upload) {
+      CheckJsonText(response, "E");
+    }
+  }
+  loom_service::testing::CheckHistory(GetParam(), history_,
+                                      interface_.telemetry.stream);
+  EXPECT_EQ(loom_service::testing::SampleCount(
+                interface_.telemetry.latency
+                    ->outcomes[LOOM_SERVICE_TELEMETRY_FAILED]),
+            3u);
+  if (GetParam() == History::kBorrowed) {
+    loom_service::testing::ExpectRequestHistory(
+        history_, 1, LOOM_SERVICE_TELEMETRY_FAILED,
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        {IREE_STATUS_OUT_OF_RANGE, IREE_STATUS_RESOURCE_EXHAUSTED});
+    loom_service::testing::ExpectRequestHistory(
+        history_, 2, LOOM_SERVICE_TELEMETRY_FAILED,
+        IREE_STATUS_RESOURCE_EXHAUSTED, {IREE_STATUS_RESOURCE_EXHAUSTED});
+    loom_service::testing::ExpectRequestHistory(
+        history_, 3, LOOM_SERVICE_TELEMETRY_FAILED,
+        IREE_STATUS_RESOURCE_EXHAUSTED, {IREE_STATUS_RESOURCE_EXHAUSTED});
+    loom_service::testing::ExpectRequestHistory(
+        history_, 4, LOOM_SERVICE_TELEMETRY_COMPLETED, IREE_STATUS_OK, {});
+  }
+  EXPECT_EQ(interface_.telemetry.counters->failed, 3u);
+  EXPECT_EQ(interface_.telemetry.counters->completed, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->rejected, 0u);
+}
+
+// Recognition borrows registration history. A standalone service retains
+// counters and latency without allocating a private stream.
+INSTANTIATE_TEST_SUITE_P(Recording, SourceRecognitionHistoryTest,
+                         ::testing::Values(History::kBorrowed,
+                                           History::kOverwritten,
+                                           History::kDisabled));
 
 TEST_F(SourceRecognitionHttpTest, RawPcmLimitsRejectOnlyTheAffectedRequest) {
   // The first upload exceeds normalized duration before admission. The second

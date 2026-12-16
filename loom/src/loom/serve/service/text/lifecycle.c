@@ -11,48 +11,24 @@
 
 #include "loom/serve/service/text/chat.h"
 #include "loom/service/outcome.h"
+#include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/service/text/schedule.h"
-
-iree_status_t loom_serve_text_lifecycle_open_history(
-    loom_runtime_telemetry_stream_t* stream, iree_allocator_t host_allocator,
-    loom_serve_text_lifecycle_t* lifecycle) {
-  if (stream) {
-    lifecycle->stream = stream;
-    return iree_ok_status();
-  }
-  IREE_RETURN_IF_ERROR(loom_runtime_telemetry_stream_allocate(
-      256, host_allocator, &lifecycle->stream));
-  lifecycle->owns_stream = true;
-  const loom_runtime_telemetry_record_t begin = {
-      .time_ns = iree_time_now(),
-      .event = &LOOM_SERVICE_TELEMETRY_STREAM_BEGIN};
-  loom_runtime_telemetry_stream_append(lifecycle->stream, &begin);
-  return iree_ok_status();
-}
 
 void loom_serve_text_lifecycle_deinitialize(
     loom_serve_text_lifecycle_t* lifecycle) {
   iree_status_free(lifecycle->failure);
-  if (lifecycle->owns_stream) {
-    loom_runtime_telemetry_stream_free(lifecycle->stream);
-  }
+  loom_service_telemetry_deinitialize(&lifecycle->telemetry);
   *lifecycle = (loom_serve_text_lifecycle_t){0};
 }
 
 loom_serve_text_receipt_t loom_serve_text_lifecycle_begin(
     loom_serve_text_lifecycle_t* lifecycle) {
-  const loom_serve_text_receipt_t receipt = {++lifecycle->counters.requests,
-                                             iree_time_now()};
-  if (!lifecycle->stream) {
-    return receipt;
-  }
-  const loom_runtime_telemetry_record_t begin = {
-      .time_ns = receipt.arrival_time,
-      .request = receipt.serial,
-      .event = &LOOM_SERVICE_TELEMETRY_REQUEST_BEGIN};
-  loom_runtime_telemetry_stream_append(lifecycle->stream, &begin);
-  return receipt;
+  const iree_time_t now = iree_time_now();
+  return (loom_serve_text_receipt_t){
+      .serial =
+          loom_service_telemetry_request_begin(&lifecycle->telemetry, now),
+      .arrival_time = now};
 }
 
 // Formats only producer-owned stage and coordinate metadata. Source status
@@ -118,25 +94,10 @@ static void loom_serve_text_completion_failure_capture(
       (iree_host_size_t)length >= sizeof(out_diagnostic->message);
 }
 
-static void loom_serve_text_record_error(
-    loom_serve_text_lifecycle_t* lifecycle, uint64_t request,
-    const loom_service_telemetry_diagnostic_t* diagnostic) {
-  loom_runtime_telemetry_record_t record = {
-      .time_ns = iree_time_now(),
-      .request = request,
-      .event = &LOOM_SERVICE_TELEMETRY_ERROR};
-  memcpy(record.data.words, diagnostic, sizeof(*diagnostic));
-  loom_runtime_telemetry_stream_append(lifecycle->stream, &record);
-}
-
 void loom_serve_text_lifecycle_diagnose(loom_serve_text_lifecycle_t* lifecycle,
                                         uint64_t request,
                                         iree_status_t status) {
-  if (lifecycle->stream) {
-    loom_service_telemetry_diagnostic_t diagnostic;
-    loom_service_telemetry_diagnostic_capture(status, &diagnostic);
-    loom_serve_text_record_error(lifecycle, request, &diagnostic);
-  }
+  loom_service_telemetry_error(&lifecycle->telemetry, request, status);
   iree_status_free(status);
 }
 
@@ -145,45 +106,13 @@ void loom_serve_text_lifecycle_fail(loom_serve_text_lifecycle_t* lifecycle,
   if (iree_status_is_ok(lifecycle->failure)) {
     lifecycle->failure = iree_status_clone(status);
   }
-  if (!lifecycle->stream) {
-    return;
-  }
-  loom_service_telemetry_diagnostic_t diagnostic;
-  loom_service_telemetry_diagnostic_capture(status, &diagnostic);
-  loom_serve_text_record_error(lifecycle, 0, &diagnostic);
-}
-
-static void loom_serve_text_lifecycle_end_diagnostic(
-    loom_serve_text_lifecycle_t* lifecycle, loom_serve_text_receipt_t receipt,
-    loom_service_telemetry_outcome_t outcome, uint64_t input_tokens,
-    const loom_service_telemetry_diagnostic_t* diagnostic) {
-  loom_service_telemetry_count_outcome(&lifecycle->counters, outcome);
-  const iree_time_t now = iree_time_now();
-  const iree_duration_t duration = now - receipt.arrival_time;
-  loom_service_telemetry_latency_observe(&lifecycle->latency.outcomes[outcome],
-                                         duration);
-  if (!lifecycle->stream) {
-    return;
-  }
-  loom_runtime_telemetry_record_t record = {
-      .time_ns = now,
-      .request = receipt.serial,
-      .event = &LOOM_SERVICE_TELEMETRY_REQUEST_END};
-  loom_service_telemetry_end_record_t telemetry_payload = {0};
-  telemetry_payload.outcome = outcome;
-  telemetry_payload.duration_ns = duration;
-  telemetry_payload.input_tokens = input_tokens;
-  if (diagnostic) {
-    telemetry_payload.diagnostic = *diagnostic;
-  }
-  memcpy(record.data.words, &telemetry_payload, sizeof(telemetry_payload));
-  loom_runtime_telemetry_stream_append(lifecycle->stream, &record);
+  loom_service_telemetry_error(&lifecycle->telemetry, 0, status);
 }
 
 void loom_serve_text_lifecycle_capture_reason(
     const loom_serve_text_lifecycle_t* lifecycle, const iree_status_t status,
     loom_service_telemetry_diagnostic_t* out_reason) {
-  if (lifecycle->stream) {
+  if (lifecycle->telemetry.stream) {
     loom_service_telemetry_diagnostic_capture(status, out_reason);
   }
 }
@@ -193,27 +122,28 @@ void loom_serve_text_lifecycle_reply(
     loom_service_work_result_t work,
     const loom_service_telemetry_diagnostic_t* reason, iree_status_t status,
     bool delivered) {
-  const loom_service_delivery_result_t delivery =
-      !iree_status_is_ok(status) ? LOOM_SERVICE_DELIVERY_FAILED
-      : delivered                ? LOOM_SERVICE_DELIVERY_ACCEPTED
-                                 : LOOM_SERVICE_DELIVERY_WITHDRAWN;
-  const loom_service_telemetry_outcome_t outcome =
-      loom_service_request_outcome(work, delivery);
+  const loom_service_telemetry_completion_t completion = {
+      .request = receipt.serial,
+      .arrival_time = receipt.arrival_time,
+      .outcome = loom_service_request_outcome(
+          work, loom_service_delivery_result(delivered, status))};
   // Failed work owns the primary cause. For a deliberate decline whose reply
   // failed, the send is the operational error and the reason stays distinct.
-  if (!iree_status_is_ok(status) && lifecycle->stream) {
+  if (!iree_status_is_ok(status) && lifecycle->telemetry.stream) {
     if (reason) {
-      loom_serve_text_record_error(lifecycle, receipt.serial, reason);
+      loom_service_telemetry_error_diagnostic(&lifecycle->telemetry,
+                                              receipt.serial, reason);
     }
     loom_service_telemetry_diagnostic_t failure;
     loom_service_telemetry_diagnostic_capture(status, &failure);
-    loom_serve_text_record_error(lifecycle, receipt.serial, &failure);
-    loom_serve_text_lifecycle_end_diagnostic(
-        lifecycle, receipt, outcome, 0,
+    loom_service_telemetry_error_diagnostic(&lifecycle->telemetry,
+                                            receipt.serial, &failure);
+    loom_service_telemetry_request_end_diagnostic(
+        &lifecycle->telemetry, &completion,
         work == LOOM_SERVICE_WORK_FAILED ? reason : &failure);
   } else {
-    loom_serve_text_lifecycle_end_diagnostic(lifecycle, receipt, outcome, 0,
-                                             reason);
+    loom_service_telemetry_request_end_diagnostic(&lifecycle->telemetry,
+                                                  &completion, reason);
   }
   iree_status_free(status);
 }
@@ -223,11 +153,13 @@ void loom_serve_text_lifecycle_end(loom_serve_text_lifecycle_t* lifecycle,
                                    loom_service_telemetry_outcome_t outcome,
                                    uint64_t input_tokens,
                                    const iree_status_t borrowed_status) {
-  loom_service_telemetry_diagnostic_t diagnostic;
-  loom_serve_text_lifecycle_capture_reason(lifecycle, borrowed_status,
-                                           &diagnostic);
-  loom_serve_text_lifecycle_end_diagnostic(lifecycle, receipt, outcome,
-                                           input_tokens, &diagnostic);
+  const loom_service_telemetry_completion_t completion = {
+      .request = receipt.serial,
+      .arrival_time = receipt.arrival_time,
+      .input_tokens = input_tokens,
+      .outcome = outcome};
+  loom_service_telemetry_request_end(&lifecycle->telemetry, &completion,
+                                     borrowed_status);
 }
 
 void loom_serve_text_lifecycle_request_end(
@@ -235,13 +167,15 @@ void loom_serve_text_lifecycle_request_end(
     loom_service_telemetry_outcome_t outcome) {
   loom_service_telemetry_count_outcome(&session->request.counters, outcome);
   loom_service_telemetry_count_outcome(&session->lifetime.counters, outcome);
-  const loom_serve_text_receipt_t receipt = {
-      session->lifetime.serial,
-      session->request.start_time - session->request.queue_duration};
-  if (!lifecycle->stream) {
-    loom_serve_text_lifecycle_end_diagnostic(
-        lifecycle, receipt, outcome, session->request.counters.input_tokens,
-        NULL);
+  const loom_service_telemetry_completion_t completion = {
+      .request = session->lifetime.serial,
+      .arrival_time =
+          session->request.start_time - session->request.queue_duration,
+      .input_tokens = session->request.counters.input_tokens,
+      .outcome = outcome};
+  if (!lifecycle->telemetry.stream) {
+    loom_service_telemetry_request_end_diagnostic(&lifecycle->telemetry,
+                                                  &completion, NULL);
     return;
   }
   loom_service_text_request_record_t value = {
@@ -254,12 +188,13 @@ void loom_serve_text_lifecycle_request_end(
           session->request.first_token_time
               ? session->request.first_token_time - session->request.start_time
               : 0,
-      .duration_ns = iree_time_now() - receipt.arrival_time};
+      .duration_ns = iree_time_now() - completion.arrival_time};
   if (session->request.finish_reason) {
     memcpy(value.finish_reason, session->request.finish_reason,
            strlen(session->request.finish_reason));
   }
-  loom_service_text_record(lifecycle->stream, &LOOM_SERVICE_TEXT_REQUEST_STATS,
+  loom_service_text_record(lifecycle->telemetry.stream,
+                           &LOOM_SERVICE_TEXT_REQUEST_STATS,
                            session->lifetime.serial, &value, sizeof(value));
   // Project each cause while it is still borrowed. The earliest local cause
   // remains primary even when delivering its replacement or the model fails.
@@ -270,21 +205,23 @@ void loom_serve_text_lifecycle_request_end(
         session->request.completion_failure;
     failure.code = iree_status_code(session->request.failure);
     loom_serve_text_completion_failure_capture(&failure, &primary);
-    loom_serve_text_record_error(lifecycle, receipt.serial, &primary);
+    loom_service_telemetry_error_diagnostic(&lifecycle->telemetry,
+                                            completion.request, &primary);
   }
   if (!iree_status_is_ok(session->request.publication.failure)) {
     loom_service_telemetry_diagnostic_t delivery;
     loom_service_telemetry_diagnostic_capture(
         session->request.publication.failure, &delivery);
-    loom_serve_text_record_error(lifecycle, receipt.serial, &delivery);
+    loom_service_telemetry_error_diagnostic(&lifecycle->telemetry,
+                                            completion.request, &delivery);
     if (!failed) {
       primary = delivery;
     }
   } else if (!failed) {
     loom_service_telemetry_diagnostic_capture(lifecycle->failure, &primary);
   }
-  loom_serve_text_lifecycle_end_diagnostic(
-      lifecycle, receipt, outcome, value.counters.input_tokens, &primary);
+  loom_service_telemetry_request_end_diagnostic(&lifecycle->telemetry,
+                                                &completion, &primary);
 }
 
 void loom_serve_text_lifecycle_session_end(
@@ -293,14 +230,15 @@ void loom_serve_text_lifecycle_session_end(
   if (!lifetime->id) {
     return;
   }
-  if (lifecycle->stream) {
+  if (lifecycle->telemetry.stream) {
     const loom_service_text_session_end_record_t value = {
         .session = lifetime->id,
         .counters = lifetime->counters,
         .position = lifetime->position,
         .resident_tokens = lifetime->resident_tokens};
-    loom_service_text_record(lifecycle->stream, &LOOM_SERVICE_TEXT_SESSION_END,
-                             0, &value, sizeof(value));
+    loom_service_text_record(lifecycle->telemetry.stream,
+                             &LOOM_SERVICE_TEXT_SESSION_END, 0, &value,
+                             sizeof(value));
   }
   memset(lifetime, 0, sizeof(*lifetime));
 }
@@ -376,7 +314,7 @@ void loom_serve_text_lifecycle_epoch(
         (uint32_t)loom_serve_text_row_position(session->row);
     session->lifetime.resident_tokens =
         loom_serve_text_row_pool_usage(session->row);
-    if (lifecycle->stream) {
+    if (lifecycle->telemetry.stream) {
       const loom_service_text_span_record_t value = {
           .epoch = epoch,
           .session = session->lifetime.id,
@@ -393,7 +331,8 @@ void loom_serve_text_lifecycle_epoch(
                                  : results[i].proposal_count,
           .prefill = prefill,
           .select = select};
-      loom_service_text_record(lifecycle->stream, &LOOM_SERVICE_TEXT_SPAN,
+      loom_service_text_record(lifecycle->telemetry.stream,
+                               &LOOM_SERVICE_TEXT_SPAN,
                                session->lifetime.serial, &value, sizeof(value));
     }
   }
@@ -414,10 +353,10 @@ void loom_serve_text_lifecycle_epoch(
   state->draft.accepted_inputs += accepted_drafts;
   state->last_completion = completed;
   iree_slim_mutex_unlock(&heartbeat->mutex);
-  lifecycle->counters.input_tokens += prefill_count + decode_count;
-  lifecycle->counters.output_tokens += output_count;
-  ++lifecycle->counters.batches;
-  if (!lifecycle->stream) {
+  lifecycle->telemetry.counters.input_tokens += prefill_count + decode_count;
+  lifecycle->telemetry.counters.output_tokens += output_count;
+  ++lifecycle->telemetry.counters.batches;
+  if (!lifecycle->telemetry.stream) {
     return;
   }
   const loom_service_text_epoch_record_t value = {
@@ -442,6 +381,6 @@ void loom_serve_text_lifecycle_epoch(
       .proposed_tokens = proposed_tokens,
       .selected_token_limit = (uint32_t)publication->selection.token_limit,
       .scheduling_quantum_target_ns = (uint64_t)scheduling_quantum_target};
-  loom_service_text_record(lifecycle->stream, &LOOM_SERVICE_TEXT_EPOCH, 0,
-                           &value, sizeof(value));
+  loom_service_text_record(lifecycle->telemetry.stream,
+                           &LOOM_SERVICE_TEXT_EPOCH, 0, &value, sizeof(value));
 }

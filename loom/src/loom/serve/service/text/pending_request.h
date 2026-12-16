@@ -98,7 +98,7 @@ iree_status_t loom_serve_text_pending_request_prepare(
 void loom_serve_text_pending_request_end(
     loom_serve_text_pending_request_t* request,
     loom_serve_text_lifecycle_t* lifecycle,
-    loom_serve_text_preparation_result_t result, bool withdrawn,
+    loom_service_preparation_result_t result, bool withdrawn,
     iree_allocator_t host_allocator);
 
 #ifdef __cplusplus

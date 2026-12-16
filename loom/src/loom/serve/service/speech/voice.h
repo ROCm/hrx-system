@@ -53,7 +53,7 @@ typedef struct loom_serve_speech_voice_upload_t
 iree_status_t loom_serve_speech_voice_upload_allocate(
     iree_allocator_t host_allocator,
     loom_serve_speech_voice_upload_t** out_upload,
-    loom_serve_speech_consumer_t* out_consumer);
+    loom_serve_speech_consumer_t** out_consumer);
 
 // Completion follows source retirement and publication of the voice ID. Pending
 // status is OK; is_complete distinguishes a usable voice from ongoing work.

@@ -15,6 +15,7 @@ extern "C" {
 #endif
 
 // Advances the service's optional periodic reporter on its serialized owner.
+// A null stream disables the reporter for its entire lifetime.
 // Returns true when a snapshot is due and accumulates timer progress into
 // |inout_progress|. A timer failure is reported once on |stream| and ends
 // periodic reporting. Continue advancing pending callbacks through retirement

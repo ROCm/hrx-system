@@ -30,7 +30,10 @@ loom_cc_library(
     name = "http_harness",
     testonly = True,
     srcs = ["http_harness_linux.cc"],
-    hdrs = ["http_harness.h"],
+    hdrs = [
+        "failing_allocator.h",
+        "http_harness.h",
+    ],
     target_compatible_with = select({
         "@platforms//os:linux": [],
         "//conditions:default": ["@platforms//:incompatible"],

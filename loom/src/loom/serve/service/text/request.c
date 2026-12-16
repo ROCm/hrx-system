@@ -6,12 +6,12 @@
 
 #include "loom/serve/service/text/request.h"
 
-#include "iree/base/internal/json.h"
 #include "iree/base/internal/unicode.h"
+#include "loom/service/json.h"
 
-void loom_serve_text_preparation_join(
-    loom_serve_text_preparation_result_t* result,
-    loom_service_work_result_t work, iree_status_t status) {
+void loom_serve_text_preparation_join(loom_service_preparation_result_t* result,
+                                      loom_service_work_result_t work,
+                                      iree_status_t status) {
   if (result->work == LOOM_SERVICE_WORK_DECLINED &&
       work == LOOM_SERVICE_WORK_FAILED) {
     result->work = work;
@@ -25,7 +25,7 @@ void loom_serve_text_preparation_join(
 }
 
 iree_status_t loom_serve_text_preparation_finish(
-    iree_status_t status, loom_serve_text_preparation_result_t* out_result) {
+    iree_status_t status, loom_service_preparation_result_t* out_result) {
   // The JSON depth limit and explicit admission limits have already been
   // resolved by their producers. Exhaustion while rendering or materializing
   // the source input is a failure of this request's work. Authored
@@ -59,12 +59,7 @@ iree_status_t loom_serve_text_request_parse_document(
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "%s JSON must be UTF-8", kind);
     }
-    IREE_RETURN_IF_ERROR(iree_json_consume_object(&cursor, &object));
-    IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
-    if (cursor.size) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "trailing %s JSON",
-                              kind);
-    }
+    IREE_RETURN_IF_ERROR(loom_service_json_read_object(cursor, kind, &object));
   }
   *out_document = (loom_serve_text_request_document_t){body, object};
   return iree_ok_status();
@@ -79,9 +74,9 @@ void loom_serve_text_request_take_body(
     loom_serve_text_protocol_t protocol, iree_byte_sequence_t** inout_body,
     iree_allocator_t host_allocator,
     loom_serve_text_request_document_t* out_document,
-    loom_serve_text_preparation_result_t* out_result) {
+    loom_service_preparation_result_t* out_result) {
   *out_document = (loom_serve_text_request_document_t){0};
-  *out_result = (loom_serve_text_preparation_result_t){0};
+  *out_result = (loom_service_preparation_result_t){0};
   iree_const_byte_span_t span;
   const bool contiguous =
       iree_byte_sequence_try_get_contiguous_span(*inout_body, &span);

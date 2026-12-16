@@ -8,23 +8,11 @@
 #define LOOM_SERVE_SERVICE_TEXT_SINK_H_
 
 #include "loom/serve/service/text/chat.h"
+#include "loom/service/outcome.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-// A stage can be empty while a prior publication still occupies the caller's
-// delivery slot. A blocked stage needs credit before execution can resume.
-typedef enum loom_serve_text_publication_e {
-  // No output to transfer. Execution can continue.
-  LOOM_SERVE_TEXT_PUBLICATION_EMPTY,
-  // Transferred the stage, including an empty final native block.
-  LOOM_SERVE_TEXT_PUBLICATION_MOVED,
-  // No credit. Neither the stage nor the delivery slot changed.
-  LOOM_SERVE_TEXT_PUBLICATION_BLOCKED,
-  // The consumer permanently withdrew interest.
-  LOOM_SERVE_TEXT_PUBLICATION_CLOSED,
-} loom_serve_text_publication_t;
 
 typedef struct loom_serve_text_sink_t loom_serve_text_sink_t;
 
@@ -79,7 +67,7 @@ typedef struct loom_serve_text_sink_vtable_t {
                                const iree_status_t failure);
   // Owner-only publication after CPU retirement. The result is valid on OK.
   iree_status_t (*publish)(loom_serve_text_sink_t* sink,
-                           loom_serve_text_publication_t* out_result);
+                           loom_service_publication_t* out_result);
   // Consumes a queued receipt and its cause after preparation retires.
   // On OK, reports whether the consumer accepted the reply.
   iree_status_t (*reply_error)(loom_serve_text_sink_t* sink,
@@ -206,20 +194,14 @@ static inline iree_status_t loom_serve_text_sink_stage_error(
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
 
-static inline const char* loom_serve_text_publication_name(
-    loom_serve_text_publication_t result) {
-  static const char* const names[] = {"empty", "moved", "blocked", "closed"};
-  return names[result];
-}
-
 static inline iree_status_t loom_serve_text_sink_publish(
-    loom_serve_text_sink_t* sink, loom_serve_text_publication_t* out_result) {
+    loom_serve_text_sink_t* sink, loom_service_publication_t* out_result) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE(loom_serve_text_sink_trace(sink, z0));
   iree_status_t status = sink->vtable->publish(sink, out_result);
   IREE_TRACE_ZONE_APPEND_TEXT(
       z0, iree_status_is_ok(status)
-              ? loom_serve_text_publication_name(*out_result)
+              ? loom_service_publication_name(*out_result)
               : iree_status_code_string(iree_status_code(status)));
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(status));
   IREE_RETURN_AND_END_ZONE(z0, status);

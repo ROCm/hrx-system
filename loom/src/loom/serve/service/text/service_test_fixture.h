@@ -11,14 +11,12 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -35,11 +33,13 @@
 #include "loom/serve/service/text/owner_turn_test_util.h"
 #include "loom/serve/service/text/service.h"
 #include "loom/serve/service/text/source_test_oracle.h"
+#include "loom/serve/testing/failing_allocator.h"
 #include "loom/serve/testing/http_harness.h"
 #include "loom/serve/testing/model.h"
 #include "loom/serve/testing/model_wait.h"
 #include "loom/serve/testing/stalled_http_client.h"
 #include "loom/serve/transport/http/listener.h"
+#include "loom/service/telemetry/lifecycle.h"
 
 namespace loom_serve::testing::text {
 
@@ -772,55 +772,6 @@ class SourceTextServiceTest : public ::testing::Test {
   loom_serve::testing::HttpHarness http_;
 };
 
-class TextFailingAllocator {
- public:
-  TextFailingAllocator() : owner_(std::this_thread::get_id()) {}
-
-  iree_allocator_t allocator() { return {this, Control}; }
-
-  void FailNextOwnerAllocation() { fail_owner_ = true; }
-  size_t worker_allocations() const { return worker_allocations_.load(); }
-  void FailWorkerAllocation(size_t ordinal) {
-    fail_worker_at_ = worker_allocations() + ordinal;
-  }
-  bool armed() const {
-    return fail_owner_ || fail_worker_at_.load() > worker_allocations();
-  }
-
- private:
-  bool ShouldFail() {
-    if (std::this_thread::get_id() == owner_) {
-      return std::exchange(fail_owner_, false);
-    }
-    return ++worker_allocations_ == fail_worker_at_.load();
-  }
-
-  static iree_status_t Control(void* self, iree_allocator_command_t command,
-                               const void* parameters, void** inout_pointer) {
-    auto* allocator = static_cast<TextFailingAllocator*>(self);
-    const bool allocating = command == IREE_ALLOCATOR_COMMAND_MALLOC ||
-                            command == IREE_ALLOCATOR_COMMAND_CALLOC ||
-                            command == IREE_ALLOCATOR_COMMAND_REALLOC;
-    if (allocating && allocator->ShouldFail()) {
-      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "text response allocation witness");
-    }
-    return allocator->delegate_.ctl(allocator->delegate_.self, command,
-                                    parameters, inout_pointer);
-  }
-
-  // Serialized service owner selected by the test fixture.
-  std::thread::id owner_;
-  // Touched only on the serialized owner thread.
-  bool fail_owner_ = false;
-  // Cumulative allocation attempts outside that owner.
-  std::atomic<size_t> worker_allocations_{0};
-  // Absolute worker allocation to refuse once, or zero for none.
-  std::atomic<size_t> fail_worker_at_{0};
-  // Real storage owner for every allocation not selected by the witness.
-  iree_allocator_t delegate_ = iree_allocator_system();
-};
-
 // With no preallocated prefix slab, the serialized reply submission makes
 // exactly one carrier allocation. The listener and its accepted connections
 // use a separate allocator from the model, encoder, and service.
@@ -833,12 +784,12 @@ class TextSendFailureServiceTest : public SourceTextServiceTest {
   }
 
   // Remains live until the base fixture joins all carrier callbacks.
-  TextFailingAllocator send_allocator_;
+  FailingAllocator send_allocator_;
 };
 
 class TextReplyServiceTest
     : public TextSendFailureServiceTest,
-      public ::testing::WithParamInterface<loom_serve_text_history_mode_t> {
+      public ::testing::WithParamInterface<loom_service_history_mode_t> {
  protected:
   void SetUp() override {
     ASSERT_NO_FATAL_FAILURE(TextSendFailureServiceTest::SetUp());
@@ -886,7 +837,7 @@ class TextReplyServiceTest
   }
 
   // Separate from both the model and the listener's send allocations.
-  TextFailingAllocator service_allocator_;
+  FailingAllocator service_allocator_;
   // The service owner serializes admission and the actual send.
   loom_serve_text_service_t* service_ = nullptr;
   // The observer and counters are borrowed through service retirement.

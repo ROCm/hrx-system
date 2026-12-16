@@ -62,7 +62,7 @@ void loom_serve_text_pending_cancel_failed(loom_serve_text_service_t* service,
 }
 
 static void loom_serve_text_record_trim(loom_serve_text_service_t* service) {
-  if (!service->lifecycle.stream) {
+  if (!service->lifecycle.telemetry.stream) {
     return;
   }
   const loom_runtime_storage_statistics_t memory =
@@ -73,8 +73,8 @@ static void loom_serve_text_record_trim(loom_serve_text_service_t* service) {
       .copied_bytes = service->pool.trim.result.copied_bytes,
       .released_bytes = service->pool.trim.result.released_bytes,
       .committed_bytes = memory.committed_bytes};
-  loom_service_text_record(service->lifecycle.stream, &LOOM_SERVICE_TEXT_TRIM,
-                           0, &value, sizeof(value));
+  loom_service_text_record(service->lifecycle.telemetry.stream,
+                           &LOOM_SERVICE_TEXT_TRIM, 0, &value, sizeof(value));
 }
 
 iree_status_t loom_serve_text_collect_reclaim(
@@ -573,9 +573,8 @@ static iree_status_t loom_serve_text_prepare_projector(
 // Prepare only the media that remains after prefix elision.
 static iree_status_t loom_serve_text_prepare_media(
     loom_serve_text_service_t* service, bool* out_ready,
-    bool* out_state_capacity,
-    loom_serve_text_preparation_result_t* out_result) {
-  *out_result = (loom_serve_text_preparation_result_t){0};
+    bool* out_state_capacity, loom_service_preparation_result_t* out_result) {
+  *out_result = (loom_service_preparation_result_t){0};
   *out_ready = true;
   *out_state_capacity = false;
   if (service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
@@ -596,7 +595,7 @@ static iree_status_t loom_serve_text_prepare_media(
       return iree_ok_status();
     }
     if (!service->image) {
-      *out_result = (loom_serve_text_preparation_result_t){
+      *out_result = (loom_service_preparation_result_t){
           LOOM_SERVICE_WORK_DECLINED,
           iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                            "model does not accept image input")};
@@ -683,7 +682,7 @@ static iree_status_t loom_serve_text_prepare_media(
 
 static void loom_serve_text_end_prepared(
     loom_serve_text_service_t* service,
-    loom_serve_text_preparation_result_t result, bool withdrawn) {
+    loom_service_preparation_result_t result, bool withdrawn) {
   loom_serve_text_pending_request_t* pending =
       service->pending.prepared.request;
   const iree_host_size_t index = service->pending.prepared.index;
@@ -695,7 +694,7 @@ static void loom_serve_text_end_prepared(
 
 iree_status_t loom_serve_text_complete_preparation(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags,
-    iree_status_t task_status, loom_serve_text_preparation_result_t result) {
+    iree_status_t task_status, loom_service_preparation_result_t result) {
   if (!iree_status_is_ok(task_status)) {
     iree_status_free(result.status);
     return task_status;
@@ -710,7 +709,7 @@ iree_status_t loom_serve_text_complete_preparation(
   } else {
     service->pending.prepared.session =
         service->pending.prepared.resolved_session;
-    if (service->lifecycle.stream) {
+    if (service->lifecycle.telemetry.stream) {
       const loom_service_text_admission_record_t value = {
           .row =
               loom_serve_text_row_index(service->pending.prepared.session->row),
@@ -720,7 +719,7 @@ iree_status_t loom_serve_text_complete_preparation(
           .reservation_tokens = pending->reservation,
           .max_tokens = pending->input.max_tokens,
           .prepare_ns = pending->prepare_duration};
-      loom_service_text_record(service->lifecycle.stream,
+      loom_service_text_record(service->lifecycle.telemetry.stream,
                                &LOOM_SERVICE_TEXT_PREPARED,
                                pending->receipt.serial, &value, sizeof(value));
     }
@@ -829,7 +828,7 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
     const iree_host_size_t reservation = pending->reservation;
     bool media_ready = true;
     bool state_capacity = false;
-    loom_serve_text_preparation_result_t media;
+    loom_service_preparation_result_t media;
     status = loom_serve_text_prepare_media(service, &media_ready,
                                            &state_capacity, &media);
     if (!iree_status_is_ok(status)) {
@@ -955,7 +954,7 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
       }
       loom_serve_text_end_prepared(
           service,
-          (loom_serve_text_preparation_result_t){
+          (loom_service_preparation_result_t){
               LOOM_SERVICE_WORK_DECLINED,
               iree_make_status(
                   IREE_STATUS_RESOURCE_EXHAUSTED,

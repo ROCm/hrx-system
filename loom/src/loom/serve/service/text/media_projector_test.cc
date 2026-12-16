@@ -22,7 +22,7 @@ namespace {
 
 TEST(MediaRequestTest, SiblingFailureKeepsBothCausesInEitherOrder) {
   for (bool declined_first : {false, true}) {
-    loom_serve_text_preparation_result_t result = {};
+    loom_service_preparation_result_t result = {};
     for (bool declined : {declined_first, !declined_first}) {
       if (declined) {
         loom_serve_text_preparation_join(

@@ -99,7 +99,7 @@ static iree_status_t loom_serve_finite_registration_create(
       .asset_directory = configuration->assets,
       .options = configuration->options,
       .specialization_cache = configuration->specialization_cache};
-  const loom_service_finite_registration_options_t service_options = {
+  const loom_service_finite_service_options_t service_options = {
       .protocol = configuration->kind == LOOM_SERVICE_KIND_EMBEDDING
                       ? loom_service_embedding_protocol()
                       : loom_service_decision_protocol(),

@@ -36,27 +36,17 @@ enum loom_serve_text_request_flag_bits_e {
 };
 typedef uint32_t loom_serve_text_request_flags_t;
 
-// Request preparation publishes its result independently of any shared
-// source or execution failure. The owner consumes the result after all
-// borrowers return. Zero initialization denotes successful preparation.
-typedef struct loom_serve_text_preparation_result_t {
-  // Completed preparation, deliberate decline, or failed request-local work.
-  loom_service_work_result_t work;
-  // Owned reason for a decline or failure. Empty after successful preparation.
-  iree_status_t status;
-} loom_serve_text_preparation_result_t;
-
 // Appends a producer's outcome and consumes its status. Sibling image
 // projections can fail independently. An operational failure takes precedence
 // over a validation decline.
-void loom_serve_text_preparation_join(
-    loom_serve_text_preparation_result_t* result,
-    loom_service_work_result_t work, iree_status_t status);
+void loom_serve_text_preparation_join(loom_service_preparation_result_t* result,
+                                      loom_service_work_result_t work,
+                                      iree_status_t status);
 
 // Takes an error after document validation. Request-local failures transfer to
 // |out_result|. A shared failure stays with the caller of advance.
 iree_status_t loom_serve_text_preparation_finish(
-    iree_status_t status, loom_serve_text_preparation_result_t* out_result);
+    iree_status_t status, loom_service_preparation_result_t* out_result);
 
 // Source options can retain the original input independently of the protocol's
 // view of the root object. Both views use the same backing storage.
@@ -81,7 +71,7 @@ void loom_serve_text_request_take_body(
     loom_serve_text_protocol_t protocol, iree_byte_sequence_t** inout_body,
     iree_allocator_t host_allocator,
     loom_serve_text_request_document_t* out_document,
-    loom_serve_text_preparation_result_t* out_result);
+    loom_service_preparation_result_t* out_result);
 
 #ifdef __cplusplus
 }  // extern "C"

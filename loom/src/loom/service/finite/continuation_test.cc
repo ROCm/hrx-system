@@ -13,6 +13,8 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -26,14 +28,20 @@
 #include "loom/runtime/program/input.h"
 #include "loom/runtime/program/jit.h"
 #include "loom/runtime/program/program.h"
+#include "loom/runtime/telemetry/stream.h"
 #include "loom/runtime/testing/application.h"
 #include "loom/runtime/testing/jit.h"
 #include "loom/service/finite/batch.h"
 #include "loom/service/finite/embedding/protocol.h"
 #include "loom/service/finite/generator.h"
 #include "loom/service/finite/service.h"
+#include "loom/service/outcome.h"
+#include "loom/service/telemetry/lifecycle.h"
+#include "loom/service/telemetry/testing.h"
 
 namespace {
+
+using loom_service::testing::History;
 
 class ContinuingSource {
  public:
@@ -566,7 +574,8 @@ class ContinuingSource {
 
 class FiniteContinuation : public ::testing::Test {
  protected:
-  void SetUp() override {
+  void SetUp() override { Initialize(History::kPrivate); }
+  void Initialize(History history) {
     iree_notification_initialize(&notification_);
     auto options = loom_runtime_test_application_options_default();
     loom_runtime_test_application_t* application = nullptr;
@@ -579,10 +588,19 @@ class FiniteContinuation : public ::testing::Test {
     ASSERT_NE(source_path, nullptr);
     IREE_ASSERT_OK(source_.Initialize(device_, pool, source_path));
     service_allocator_ = {this, Allocate};
+    loom_service_history_mode_t history_mode;
+    IREE_ASSERT_OK(loom_service::testing::ConfigureHistory(
+        history, iree_allocator_system(), &history_mode, &history_));
+    const loom_service_finite_service_options_t service_options = {
+        .protocol = loom_service_embedding_protocol(),
+        .name = IREE_SV("sum"),
+        .capacity = 4,
+        .history_mode = history_mode,
+        .stream = history_,
+    };
     IREE_ASSERT_OK(loom_service_finite_service_allocate(
         loom_runtime_device_host(device_), source_.generator(),
-        loom_service_embedding_protocol(), IREE_SV("sum"), 4, 0, 0, nullptr,
-        service_allocator_, &service_));
+        &service_options, service_allocator_, &service_));
     interface_ = loom_service_finite_service_interface(service_);
     loom_runtime_driver_initialize(1, &interface_.runtime, &driver_);
     loom_runtime_driver_set_observer(&driver_, {Wake, this});
@@ -609,6 +627,7 @@ class FiniteContinuation : public ::testing::Test {
     if (group_) {
       loom_runtime_device_group_set_observer(group_, {});
     }
+    loom_runtime_telemetry_stream_free(history_);
     IREE_EXPECT_OK(source_.Retire());
     iree_hal_semaphore_release(source_.gate);
     iree_status_free(driver_.status);
@@ -622,7 +641,9 @@ class FiniteContinuation : public ::testing::Test {
                                 const void* parameters, void** pointer) {
     auto* fixture = static_cast<FiniteContinuation*>(self);
     if (command != IREE_ALLOCATOR_COMMAND_FREE &&
-        fixture->fail_next_allocation_.exchange(false)) {
+        (fixture->fail_next_allocation_.exchange(false) ||
+         (std::this_thread::get_id() == fixture->owner_ &&
+          fixture->owner_allocation_ && --fixture->owner_allocation_ == 0))) {
       return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                               "finite response allocation witness");
     }
@@ -712,6 +733,8 @@ class FiniteContinuation : public ::testing::Test {
     EXPECT_EQ(values.size(), 1u);
     return values.empty() ? 0 : values[0];
   }
+  // Registration history outliving the service, when supplied.
+  loom_runtime_telemetry_stream_t* history_ = nullptr;
   // Wake publication for the fixture owner, without polling sleeps.
   iree_notification_t notification_ = {};
   // Borrowed application device group, outliving retained results.
@@ -724,6 +747,10 @@ class FiniteContinuation : public ::testing::Test {
   loom_service_finite_service_t* service_ = nullptr;
   // Service allocator with one explicitly armed response-allocation failure.
   iree_allocator_t service_allocator_ = {};
+  // Only the serialized owner allocates logical device result metadata.
+  const std::thread::id owner_ = std::this_thread::get_id();
+  // Remaining owner allocations through the selected failure, or zero.
+  size_t owner_allocation_ = 0;
   // The next non-free service allocation fails exactly once.
   std::atomic<bool> fail_next_allocation_ = false;
   // Borrowed scheduler, request inspection, and telemetry capabilities.
@@ -848,12 +875,114 @@ TEST_F(FiniteContinuation, MixedJsonAndDeviceWithSourceRejection) {
   EXPECT_EQ(source_.released, 2u);
 }
 
-TEST_F(FiniteContinuation,
-       ResponseAllocationFailureDoesNotStopPeersOrSubsequentWork) {
+enum class CollectionExit { kReceive, kClose, kStop };
+
+class FiniteCollection : public FiniteContinuation,
+                         public ::testing::WithParamInterface<
+                             std::tuple<CollectionExit, bool, History>> {
+ protected:
+  void SetUp() override { Initialize(std::get<2>(GetParam())); }
+};
+
+TEST_P(FiniteCollection, WorkSurvivesWithdrawalAndStop) {
+  const auto [action, fail, history] = GetParam();
   Open(0, R"({"model":"sum","input":[1,2]})", LOOM_SERVICE_FINITE_OUTPUT_JSON);
   Open(1, R"({"model":"sum","input":[20,21]})",
        LOOM_SERVICE_FINITE_OUTPUT_JSON);
   ASSERT_NO_FATAL_FAILURE(Drain([&] { return source_.submissions == 1; }));
+  fail_next_allocation_.store(fail);
+  ASSERT_NO_FATAL_FAILURE(ReleaseGate());
+  // The owner has lent both live outputs to the worker. Hold the next owner
+  // turn until the allocator has actually refused the first response.
+  ASSERT_NO_FATAL_FAILURE(Drain([&] {
+    return std::strcmp(interface_.snapshot(interface_.runtime.self).phase,
+                       "collecting") == 0;
+  }));
+  if (fail) {
+    ASSERT_TRUE(iree_notification_await(
+        &notification_,
+        [](void* self) {
+          return !static_cast<std::atomic<bool>*>(self)->load();
+        },
+        &fail_next_allocation_, iree_infinite_timeout()));
+  }
+  ASSERT_FALSE(loom_service_finite_call_is_complete(calls_[0]));
+  const bool stop = action == CollectionExit::kStop;
+  if (action == CollectionExit::kClose) {
+    loom_service_finite_call_close(std::exchange(calls_[0], nullptr));
+  }
+  driver_.stopping = stop;
+  ASSERT_NO_FATAL_FAILURE(Drain([&] {
+    return (!calls_[0] || loom_service_finite_call_is_complete(calls_[0])) &&
+           loom_service_finite_call_is_complete(calls_[1]) &&
+           !interface_.runtime.vtable->is_pending(interface_.runtime.self);
+  }));
+  const bool cancelled = !fail && action != CollectionExit::kReceive;
+  const auto outcome = fail        ? LOOM_SERVICE_TELEMETRY_FAILED
+                       : cancelled ? LOOM_SERVICE_TELEMETRY_CANCELLED
+                                   : LOOM_SERVICE_TELEMETRY_COMPLETED;
+  const auto code = fail        ? IREE_STATUS_RESOURCE_EXHAUSTED
+                    : cancelled ? IREE_STATUS_CANCELLED
+                                : IREE_STATUS_OK;
+  const auto* stream = interface_.telemetry.stream;
+  loom_service::testing::CheckHistory(history, history_, stream);
+  if (history == History::kPrivate || history == History::kBorrowed) {
+    std::vector<uint64_t> causes;
+    if (fail) {
+      causes.push_back(IREE_STATUS_RESOURCE_EXHAUSTED);
+    }
+    loom_service::testing::ExpectRequestHistory(stream, 1, outcome, code,
+                                                causes);
+  }
+  if (!stop) {
+    Open(2, R"({"model":"sum","input":[40,41]})",
+         LOOM_SERVICE_FINITE_OUTPUT_JSON);
+    ASSERT_NO_FATAL_FAILURE(
+        Drain([&] { return loom_service_finite_call_is_complete(calls_[2]); }));
+  }
+  const auto& counters = *interface_.telemetry.counters;
+  EXPECT_EQ(counters.failed, fail ? 1u : 0u);
+  EXPECT_EQ(counters.cancelled, size_t(cancelled) + size_t(stop));
+  const auto& latency = *interface_.telemetry.latency;
+  EXPECT_EQ(loom_service::testing::SampleCount(
+                latency.outcomes[LOOM_SERVICE_TELEMETRY_FAILED]),
+            counters.failed);
+  EXPECT_EQ(loom_service::testing::SampleCount(
+                latency.outcomes[LOOM_SERVICE_TELEMETRY_CANCELLED]),
+            counters.cancelled);
+  EXPECT_EQ(loom_service::testing::SampleCount(latency.first_output),
+            counters.completed);
+  EXPECT_EQ(counters.completed, stop ? 0u : (fail || cancelled) ? 2u : 3u);
+  ASSERT_NO_FATAL_FAILURE(RemoveService());
+  if (calls_[0]) {
+    iree_status_t status = loom_service_finite_call_status(calls_[0]);
+    EXPECT_EQ(iree_status_code(status), code);
+    iree_status_free(status);
+  }
+  if (stop) {
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_CANCELLED,
+                          loom_service_finite_call_status(calls_[1]));
+  } else {
+    for (size_t i = 1; i <= 2; ++i) {
+      IREE_ASSERT_OK(loom_service_finite_call_status(calls_[i]));
+      const auto json = loom_service_finite_call_response(calls_[i]);
+      EXPECT_NE(std::string(json.data, json.size)
+                    .find(i == 1 ? "\"embedding\":[41]" : "\"embedding\":[81]"),
+                std::string::npos);
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Receipt, FiniteCollection,
+    ::testing::Combine(::testing::Values(CollectionExit::kReceive,
+                                         CollectionExit::kClose,
+                                         CollectionExit::kStop),
+                       ::testing::Bool(), loom_service::testing::kHistories));
+
+TEST_F(FiniteContinuation, RequestStorageFailureLeavesPeerRunnable) {
+  Open(0, R"({"model":"sum","input":[1,2]})", LOOM_SERVICE_FINITE_OUTPUT_JSON);
+  Open(1, R"({"model":"sum","input":[20,21]})");
   fail_next_allocation_.store(true);
   ASSERT_NO_FATAL_FAILURE(ReleaseGate());
   ASSERT_NO_FATAL_FAILURE(Drain([&] {
@@ -863,17 +992,39 @@ TEST_F(FiniteContinuation,
   IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
                         loom_service_finite_call_status(calls_[0]));
   IREE_ASSERT_OK(loom_service_finite_call_status(calls_[1]));
-  IREE_EXPECT_OK(iree_status_clone(driver_.status));
-
-  Open(2, R"({"model":"sum","input":[40,41]})",
-       LOOM_SERVICE_FINITE_OUTPUT_JSON);
-  ASSERT_NO_FATAL_FAILURE(
-      Drain([&] { return loom_service_finite_call_is_complete(calls_[2]); }));
-  IREE_ASSERT_OK(loom_service_finite_call_status(calls_[2]));
-  IREE_EXPECT_OK(iree_status_clone(driver_.status));
-  EXPECT_EQ(interface_.telemetry.counters->completed, 2u);
+  EXPECT_FLOAT_EQ(Read(1), 41.0f);
   EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->completed, 1u);
 }
+
+class FiniteDeviceStorage : public FiniteContinuation,
+                            public ::testing::WithParamInterface<size_t> {};
+
+TEST_P(FiniteDeviceStorage, FailureRetiresSubmittedWorkAndKeepsPeerRows) {
+  Open(0, R"({"model":"sum","input":[[1,2],[3,4]]})");
+  Open(1, R"({"model":"sum","input":[20,21]})");
+  // The first partial publication allocates the retained row table. The last
+  // one allocates the caller's combined result. Both follow device submission.
+  owner_allocation_ = GetParam();
+  ASSERT_NO_FATAL_FAILURE(ReleaseGate());
+  ASSERT_NO_FATAL_FAILURE(Drain([&] {
+    return loom_service_finite_call_is_complete(calls_[0]) &&
+           loom_service_finite_call_is_complete(calls_[1]);
+  }));
+  EXPECT_EQ(source_.submissions, GetParam());
+  EXPECT_EQ(source_.collections, source_.submissions);
+  EXPECT_EQ(source_.released, 2u);
+  EXPECT_EQ(loom_service_finite_call_output(calls_[0]), nullptr);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        loom_service_finite_call_status(calls_[0]));
+  IREE_ASSERT_OK(loom_service_finite_call_status(calls_[1]));
+  EXPECT_FLOAT_EQ(Read(1), 41.0f);
+  EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->completed, 1u);
+}
+
+INSTANTIATE_TEST_SUITE_P(Publication, FiniteDeviceStorage,
+                         ::testing::Values(1u, 2u));
 
 TEST_F(FiniteContinuation, LogicalRowsSurviveCohortsCancellationAndRemoval) {
   Open(0, R"({"model":"sum","input":[[1,2],[3,4],[5,6],[7,8]]})");

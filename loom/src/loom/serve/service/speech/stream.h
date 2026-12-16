@@ -24,7 +24,7 @@ typedef struct loom_serve_speech_stream_t loom_serve_speech_stream_t;
 iree_status_t loom_serve_speech_stream_allocate(
     loom_serve_speech_format_t format, iree_host_size_t block_capacity,
     iree_allocator_t host_allocator, loom_serve_speech_stream_t** out_stream,
-    loom_serve_speech_consumer_t* out_consumer);
+    loom_serve_speech_consumer_t** out_consumer);
 
 // Immutable output geometry, retained independently of registration lifetime.
 loom_serve_speech_format_t loom_serve_speech_stream_format(

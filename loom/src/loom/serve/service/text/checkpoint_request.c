@@ -65,7 +65,7 @@ static void loom_serve_text_checkpoint_reply(
     loom_serve_text_checkpoint_operation_t* control,
     loom_serve_text_lifecycle_t* lifecycle, iree_string_builder_t* scratch,
     iree_host_size_t position, iree_host_size_t host_bytes) {
-  if (lifecycle->stream) {
+  if (lifecycle->telemetry.stream) {
     static const loom_runtime_telemetry_event_t* const events[] = {
         &LOOM_SERVICE_TEXT_CHECKPOINT_PIN,
         &LOOM_SERVICE_TEXT_CHECKPOINT_SUSPEND,
@@ -74,7 +74,8 @@ static void loom_serve_text_checkpoint_reply(
     loom_service_text_checkpoint_record_t value = {.position = position,
                                                    .host_bytes = host_bytes};
     memcpy(value.name, control->request.name.data, control->request.name.size);
-    loom_service_text_record(lifecycle->stream, events[control->request.action],
+    loom_service_text_record(lifecycle->telemetry.stream,
+                             events[control->request.action],
                              control->receipt.serial, &value, sizeof(value));
   }
   if (!control->consumer.is_open(control->consumer.self)) {

@@ -10,6 +10,7 @@
 
 #include "iree/base/internal/json.h"
 #include "iree/base/internal/unicode.h"
+#include "loom/service/json.h"
 
 typedef struct loom_serve_speech_voice_compare_t {
   // Expected complete text.
@@ -135,32 +136,9 @@ static iree_status_t loom_serve_speech_voice_string(
   return iree_ok_status();
 }
 
-iree_status_t loom_serve_speech_voice_http_remove_parse(
-    const loom_serve_http_request_t* request, iree_string_view_t model,
+static iree_status_t loom_serve_speech_voice_remove_decode(
+    iree_string_view_t object, iree_string_view_t model,
     iree_string_builder_t* out_id) {
-  iree_string_view_t content_type;
-  if (!loom_serve_http_request_lookup_header(request, IREE_SV("content-type"),
-                                             &content_type) ||
-      !(iree_string_view_equal_case(content_type,
-                                    IREE_SV("application/json")) ||
-        iree_string_view_equal_case(
-            content_type, IREE_SV("application/json; charset=utf-8")))) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "voice removal requires UTF-8 application/json");
-  }
-  iree_string_view_t cursor = loom_serve_http_request_body_text(request);
-  if (!iree_unicode_utf8_validate(cursor)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "voice removal JSON contains invalid UTF-8");
-  }
-  iree_string_view_t object;
-  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
-  IREE_RETURN_IF_ERROR(iree_json_consume_object(&cursor, &object));
-  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
-  if (cursor.size) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "trailing voice removal JSON");
-  }
   iree_string_view_t fields[2] = {0};
   IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
       object, loom_serve_speech_voice_remove_field, fields));
@@ -188,4 +166,34 @@ iree_status_t loom_serve_speech_voice_http_remove_parse(
                               "voice ID contains a NUL byte");
   }
   return status;
+}
+
+loom_service_preparation_result_t loom_serve_speech_voice_http_remove_parse(
+    const loom_serve_http_request_t* request, iree_string_view_t model,
+    iree_string_builder_t* out_id) {
+  iree_string_view_t content_type;
+  if (!loom_serve_http_request_lookup_header(request, IREE_SV("content-type"),
+                                             &content_type) ||
+      !(iree_string_view_equal_case(content_type,
+                                    IREE_SV("application/json")) ||
+        iree_string_view_equal_case(
+            content_type, IREE_SV("application/json; charset=utf-8")))) {
+    return loom_service_json_decline(
+        iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                         "voice removal requires UTF-8 application/json"));
+  }
+  iree_string_view_t body = loom_serve_http_request_body_text(request);
+  if (!iree_unicode_utf8_validate(body)) {
+    return loom_service_json_decline(
+        iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                         "voice removal JSON contains invalid UTF-8"));
+  }
+  iree_string_view_t object;
+  iree_status_t status =
+      loom_service_json_read_object(body, "voice removal", &object);
+  if (!iree_status_is_ok(status)) {
+    return loom_service_json_decline(status);
+  }
+  return loom_service_json_decode_result(
+      loom_serve_speech_voice_remove_decode(object, model, out_id));
 }

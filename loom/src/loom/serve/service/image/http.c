@@ -20,6 +20,7 @@
 #include "loom/serve/service/image/output.h"
 #include "loom/serve/transport/http/request.h"
 #include "loom/serve/transport/http/server.h"
+#include "loom/service/json.h"
 #include "loom/service/kind.h"
 #include "loom/service/telemetry/record.h"
 
@@ -125,21 +126,9 @@ static iree_status_t loom_serve_image_lora_visit(void* user_data,
 }
 
 static iree_status_t loom_serve_image_request_decode(
-    iree_string_view_t body, const loom_serve_image_request_options_t* options,
+    iree_string_view_t object,
+    const loom_serve_image_request_options_t* options,
     loom_serve_image_request_t* request) {
-  if (!iree_unicode_utf8_validate(body)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "image JSON must be UTF-8");
-  }
-  iree_string_view_t cursor = body;
-  iree_string_view_t object;
-  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
-  IREE_RETURN_IF_ERROR(iree_json_consume_object(&cursor, &object));
-  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
-  if (cursor.size) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "trailing image JSON");
-  }
   loom_serve_image_field_t fields[] = {
       {"prompt", IMAGE_STRING},         {"seed", IMAGE_STRING | IMAGE_NUMBER},
       {"loras", IMAGE_ARRAY},           {"model", IMAGE_STRING},
@@ -214,18 +203,26 @@ static iree_status_t loom_serve_image_request_decode(
   return iree_ok_status();
 }
 
-iree_status_t loom_serve_image_http_parse(
+loom_service_preparation_result_t loom_serve_image_http_parse(
     iree_string_view_t body, const loom_serve_image_request_options_t* options,
     loom_serve_image_request_t* out_request) {
   memset(out_request, 0, sizeof(*out_request));
+  if (!iree_unicode_utf8_validate(body)) {
+    return loom_service_json_decline(iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT, "image JSON must be UTF-8"));
+  }
+  iree_string_view_t object;
+  iree_status_t status = loom_service_json_read_object(body, "image", &object);
+  if (!iree_status_is_ok(status)) {
+    return loom_service_json_decline(status);
+  }
   iree_string_builder_initialize(options->host_allocator, &out_request->prompt);
   iree_string_builder_initialize(options->host_allocator, &out_request->loras);
-  iree_status_t status =
-      loom_serve_image_request_decode(body, options, out_request);
+  status = loom_serve_image_request_decode(object, options, out_request);
   if (!iree_status_is_ok(status)) {
     loom_serve_image_request_deinitialize(out_request);
   }
-  return status;
+  return loom_service_json_decode_result(status);
 }
 
 static double loom_serve_image_duration_ms(uint64_t duration_ns) {
@@ -413,23 +410,31 @@ static void loom_serve_image_http_accept(void* self,
   const loom_serve_image_request_options_t options =
       loom_serve_image_service_request_options(service);
   loom_serve_image_request_t image_request = {0};
-  iree_status_t request_status = loom_serve_image_http_parse(
+  loom_service_preparation_result_t parsed = loom_serve_image_http_parse(
       loom_serve_http_request_body_text(request), &options, &image_request);
-  bool accepted = false;
-  if (iree_status_is_ok(request_status)) {
+  iree_status_t request_status = parsed.status;
+  loom_serve_image_result_t result =
+      parsed.work == LOOM_SERVICE_WORK_FAILED
+          ? LOOM_SERVE_IMAGE_RESULT_REQUEST_FAILED
+          : LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED;
+  if (parsed.work == LOOM_SERVICE_WORK_COMPLETED) {
+    bool accepted = false;
     request_status = loom_serve_image_service_try_accept(
         service, &image_request, arrival_time, &consumer, &accepted);
+    if (accepted) {
+      iree_status_free(request_status);
+      return;
+    }
+    if (iree_status_is_ok(request_status)) {
+      request_status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                                        "image admission queue is full");
+    } else if (!iree_status_is_unavailable(request_status) &&
+               !iree_status_is_invalid_argument(request_status) &&
+               !iree_status_is_out_of_range(request_status)) {
+      result = LOOM_SERVE_IMAGE_RESULT_REQUEST_FAILED;
+    }
   }
-  if (accepted) {
-    iree_status_free(request_status);
-    return;
-  }
-  if (iree_status_is_ok(request_status)) {
-    request_status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                      "image admission queue is full");
-  }
-  loom_serve_image_service_decline(service, arrival_time, &consumer,
-                                   LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED,
+  loom_serve_image_service_decline(service, arrival_time, &consumer, result,
                                    request_status);
   loom_serve_image_request_deinitialize(&image_request);
   iree_status_free(request_status);

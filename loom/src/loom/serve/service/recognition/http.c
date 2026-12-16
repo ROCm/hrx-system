@@ -16,6 +16,7 @@
 #include "loom/serve/transport/http/request.h"
 #include "loom/serve/transport/http/server.h"
 #include "loom/service/kind.h"
+#include "loom/service/outcome.h"
 #include "loom/util/json.h"
 
 iree_status_t loom_serve_transcription_parse(
@@ -347,8 +348,8 @@ static iree_status_t loom_serve_transcription_http_send(
 }
 
 static loom_serve_http_status_t loom_serve_transcription_http_error_status(
-    loom_service_telemetry_outcome_t outcome, const iree_status_t status) {
-  if (outcome == LOOM_SERVICE_TELEMETRY_REJECTED) {
+    loom_service_work_result_t work, const iree_status_t status) {
+  if (work == LOOM_SERVICE_WORK_DECLINED) {
     if (iree_status_is_not_found(status)) {
       return LOOM_SERVE_HTTP_STATUS_NOT_FOUND;
     }
@@ -371,7 +372,7 @@ static loom_serve_http_status_t loom_serve_transcription_http_error_status(
 
 static iree_status_t loom_serve_transcription_http_end(
     void* self, const loom_serve_recognition_document_t* document,
-    loom_service_telemetry_outcome_t outcome,
+    loom_service_work_result_t work,
     const loom_serve_recognition_stream_statistics_t* stream_statistics,
     const loom_serve_transcription_statistics_t* statistics,
     iree_time_t arrival_time, const iree_status_t status,
@@ -379,7 +380,7 @@ static iree_status_t loom_serve_transcription_http_end(
     loom_serve_transcription_consumer_scratch_t* scratch, bool* out_delivered) {
   loom_serve_http_claim_t* claim = self;
   *out_delivered = false;
-  if (outcome == LOOM_SERVICE_TELEMETRY_CANCELLED ||
+  if (work == LOOM_SERVICE_WORK_CANCELLED ||
       !loom_serve_http_claim_is_open(claim)) {
     loom_serve_http_claim_abort(claim);
     return iree_ok_status();
@@ -388,7 +389,7 @@ static iree_status_t loom_serve_transcription_http_end(
   iree_string_view_t content_type = IREE_SV("application/json");
   iree_string_view_t request_metrics = iree_string_view_empty();
   iree_string_view_t response = iree_string_view_empty();
-  if (iree_status_is_ok(status)) {
+  if (work == LOOM_SERVICE_WORK_COMPLETED) {
     IREE_ASSERT(stream_statistics);
     IREE_ASSERT(stream_statistics->has_recognition_complete);
     IREE_ASSERT(statistics);
@@ -435,8 +436,7 @@ static iree_status_t loom_serve_transcription_http_end(
       message = iree_make_cstring_view(
           iree_status_code_string(iree_status_code(status)));
     }
-    response_status =
-        loom_serve_transcription_http_error_status(outcome, status);
+    response_status = loom_serve_transcription_http_error_status(work, status);
     iree_string_builder_reset(&scratch->response);
     iree_status_t format_status = loom_serve_http_json_error_format(
         IREE_SV("transcription_request_error"), iree_string_view_empty(),
@@ -454,28 +454,26 @@ static iree_status_t loom_serve_transcription_http_end(
 
 static iree_status_t loom_serve_transcription_http_end_json(
     void* self, const loom_serve_recognition_document_t* document,
-    loom_service_telemetry_outcome_t outcome,
+    loom_service_work_result_t work,
     const loom_serve_recognition_stream_statistics_t* stream_statistics,
     const loom_serve_transcription_statistics_t* statistics,
     iree_time_t arrival_time, const iree_status_t status,
     loom_serve_transcription_consumer_scratch_t* scratch, bool* out_delivered) {
   return loom_serve_transcription_http_end(
-      self, document, outcome, stream_statistics, statistics, arrival_time,
-      status, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON, scratch,
-      out_delivered);
+      self, document, work, stream_statistics, statistics, arrival_time, status,
+      LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON, scratch, out_delivered);
 }
 
 static iree_status_t loom_serve_transcription_http_end_text(
     void* self, const loom_serve_recognition_document_t* document,
-    loom_service_telemetry_outcome_t outcome,
+    loom_service_work_result_t work,
     const loom_serve_recognition_stream_statistics_t* stream_statistics,
     const loom_serve_transcription_statistics_t* statistics,
     iree_time_t arrival_time, const iree_status_t status,
     loom_serve_transcription_consumer_scratch_t* scratch, bool* out_delivered) {
   return loom_serve_transcription_http_end(
-      self, document, outcome, stream_statistics, statistics, arrival_time,
-      status, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_TEXT, scratch,
-      out_delivered);
+      self, document, work, stream_statistics, statistics, arrival_time, status,
+      LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_TEXT, scratch, out_delivered);
 }
 
 static loom_serve_transcription_consumer_t
@@ -509,7 +507,8 @@ static void loom_serve_transcription_http_decline(
           claim, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON);
   iree_status_t request_status = iree_make_status(code, "%s", message);
   loom_serve_recognition_service_decline_transcription(
-      service, arrival_time, &consumer, request_status);
+      service, arrival_time, &consumer, LOOM_SERVICE_WORK_DECLINED,
+      request_status);
   iree_status_free(request_status);
 }
 
@@ -550,6 +549,15 @@ static void loom_serve_transcription_http_accept(
       &transcription, &response_format);
   loom_serve_transcription_consumer_t consumer =
       loom_serve_transcription_http_consumer(claim, response_format);
+  // Validation is a refusal. A read or allocation failure while taking
+  // ownership of the multipart body is a request failure. Admission below
+  // can independently refuse a valid request for lack of queue space.
+  const loom_service_work_result_t work =
+      iree_status_is_ok(request_status) ||
+              iree_status_is_invalid_argument(request_status) ||
+              iree_status_is_out_of_range(request_status)
+          ? LOOM_SERVICE_WORK_DECLINED
+          : LOOM_SERVICE_WORK_FAILED;
   bool accepted = false;
   if (iree_status_is_ok(request_status)) {
     request_status = loom_serve_recognition_service_try_accept_transcription(
@@ -564,7 +572,7 @@ static void loom_serve_transcription_http_accept(
                                       "transcription admission queue is full");
   }
   loom_serve_recognition_service_decline_transcription(
-      service, arrival_time, &consumer, request_status);
+      service, arrival_time, &consumer, work, request_status);
   loom_serve_transcription_deinitialize(&transcription);
   iree_status_free(request_status);
 }

@@ -7,6 +7,7 @@
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "loom/service/outcome.h"
 
 namespace {
 
@@ -26,22 +27,17 @@ class FiniteCallTest
       bool delivered = false;
       IREE_EXPECT_OK(consumer_.vtable->end(
           consumer_.self, nullptr, iree_status_from_code(IREE_STATUS_CANCELLED),
-          false, nullptr, &response_, &delivered));
+          LOOM_SERVICE_WORK_CANCELLED, nullptr, &response_, &delivered));
     }
     iree_string_builder_deinitialize(&body_);
     iree_string_builder_deinitialize(&response_);
   }
 
-  void End(const iree_status_t status, bool rejected) {
-    const loom_service_finite_request_statistics_t statistics = {
-        .input_tokens = 42,
-        .batch_count = 1,
-    };
+  void Decline(const iree_status_t status) {
     bool delivered = false;
-    IREE_EXPECT_OK(
-        consumer_.vtable->end(consumer_.self, nullptr, status, rejected,
-                              iree_status_is_ok(status) ? &statistics : nullptr,
-                              &response_, &delivered));
+    IREE_EXPECT_OK(consumer_.vtable->end(consumer_.self, nullptr, status,
+                                         LOOM_SERVICE_WORK_DECLINED, nullptr,
+                                         &response_, &delivered));
     consumer_ = {};
     EXPECT_TRUE(delivered);
   }
@@ -114,7 +110,7 @@ TEST_P(FiniteCallTest, RejectedReceiptRetainsStatusAndNotifiesCompletion) {
   EXPECT_EQ(notifications, 0u);
   EXPECT_FALSE(loom_service_finite_call_is_complete(call_));
   auto status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "bad input");
-  End(status, true);
+  Decline(status);
   iree_status_free(status);
   EXPECT_EQ(notifications, 1u);
   EXPECT_TRUE(loom_service_finite_call_is_complete(call_));
@@ -161,8 +157,8 @@ TEST(FiniteCallJsonTest, MovesSuccessfulResponseWithoutCopying) {
   };
   bool delivered = false;
   IREE_EXPECT_OK(consumer.vtable->end(consumer.self, nullptr, iree_ok_status(),
-                                      false, &statistics, &response,
-                                      &delivered));
+                                      LOOM_SERVICE_WORK_COMPLETED, &statistics,
+                                      &response, &delivered));
   EXPECT_TRUE(delivered);
   EXPECT_EQ(iree_string_builder_size(&response), 0u);
   EXPECT_EQ(iree_string_builder_buffer(&response), nullptr);
@@ -195,7 +191,7 @@ TEST(FiniteCallJsonTest, FailureDoesNotPublishPartialEncoding) {
   bool delivered = false;
   IREE_EXPECT_OK(consumer.vtable->end(
       consumer.self, nullptr, iree_status_from_code(IREE_STATUS_DATA_LOSS),
-      false, nullptr, &response, &delivered));
+      LOOM_SERVICE_WORK_FAILED, nullptr, &response, &delivered));
   EXPECT_TRUE(delivered);
   EXPECT_TRUE(loom_service_finite_call_is_complete(call));
   EXPECT_TRUE(

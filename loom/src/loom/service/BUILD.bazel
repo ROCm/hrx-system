@@ -19,6 +19,17 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "json",
+    hdrs = ["json.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":outcome",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:json",
+    ],
+)
+
+loom_cc_library(
     name = "inspection",
     hdrs = ["inspection.h"],
     visibility = ["//visibility:public"],

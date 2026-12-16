@@ -859,6 +859,8 @@ loom_cc_test(
         "//loom/src/loom/serve/testing:http_harness",
         "//loom/src/loom/serve/transport/http:listener",
         "//loom/src/loom/serve/transport/http:server",
+        "//loom/src/loom/service/telemetry:lifecycle",
+        "//loom/src/loom/service/telemetry:testing",
         "//runtime/src/iree/async",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/threading",

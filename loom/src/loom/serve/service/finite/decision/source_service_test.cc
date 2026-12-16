@@ -9,7 +9,6 @@
 
 #include <atomic>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -25,6 +24,7 @@
 #include "loom/serve/server/resources.h"
 #include "loom/serve/server/router.h"
 #include "loom/serve/service/finite/http.h"
+#include "loom/serve/testing/failing_allocator.h"
 #include "loom/serve/testing/http_harness.h"
 #include "loom/serve/testing/model.h"
 #include "loom/serve/testing/package.h"
@@ -34,6 +34,8 @@
 #include "loom/service/finite/embedding/protocol.h"
 #include "loom/service/finite/model.h"
 #include "loom/service/finite/service.h"
+#include "loom/service/outcome.h"
+#include "loom/service/telemetry/testing.h"
 
 namespace {
 
@@ -73,10 +75,15 @@ class SourceDecisionServiceTest : public ::testing::Test {
     storage_owner_ = loom_runtime_device_group_pool_at(
         loom_runtime_test_application_device_group(application), 0);
     ASSERT_NO_FATAL_FAILURE(CreateModel(model_source_.c_str(), &models_[0]));
+    const loom_service_finite_service_options_t service_options = {
+        .protocol = loom_service_decision_protocol(),
+        .name = IREE_SV("decisions"),
+        .capacity = 16,
+        .variant_capacity = 16,
+    };
     IREE_ASSERT_OK(loom_service_finite_service_allocate(
         host_, loom_service_finite_model_generator(models_[0]),
-        loom_service_decision_protocol(), IREE_SV("decisions"), 16, 16, 0,
-        nullptr, host_allocator_, &services_[0]));
+        &service_options, host_allocator_, &services_[0]));
     interfaces_[0] = loom_serve_finite_http_interface(services_[0]);
     const loom_runtime_wake_callback_t observer = {
         [](void* self) {
@@ -94,8 +101,9 @@ class SourceDecisionServiceTest : public ::testing::Test {
         &server_));
     auto listener_options = loom_serve_http_listener_options_default();
     listener_options.address = IREE_SV("127.0.0.1:0");
+    listener_options.send.generated_prefix_capacity = 0;
     IREE_ASSERT_OK(loom_serve_http_listener_allocate(
-        server_, &listener_options, host_allocator_, &listener_));
+        server_, &listener_options, send_allocator_.allocator(), &listener_));
     IREE_ASSERT_OK(http_.Initialize(server_, listener_));
   }
   void TearDown() override {
@@ -193,10 +201,15 @@ class SourceDecisionServiceTest : public ::testing::Test {
   void StartRouter() {
     ASSERT_NO_FATAL_FAILURE(
         CreateModel(embedding_source_.c_str(), &models_[1]));
+    const loom_service_finite_service_options_t service_options = {
+        .protocol = loom_service_embedding_protocol(),
+        .name = IREE_SV("vectors"),
+        .capacity = 16,
+        .variant_capacity = 16,
+    };
     IREE_ASSERT_OK(loom_service_finite_service_allocate(
         host_, loom_service_finite_model_generator(models_[1]),
-        loom_service_embedding_protocol(), IREE_SV("vectors"), 16, 16, 0,
-        nullptr, host_allocator_, &services_[1]));
+        &service_options, host_allocator_, &services_[1]));
     interfaces_[1] = loom_serve_finite_http_interface(services_[1]);
     interfaces_[0].runtime.vtable->set_observer(interfaces_[0].runtime.self,
                                                 {});
@@ -236,6 +249,8 @@ class SourceDecisionServiceTest : public ::testing::Test {
   loom_service_finite_service_t* services_[2] = {};
   // Exact production scheduling and routing interfaces.
   loom_serve_service_t interfaces_[2] = {};
+  // Faults only the carrier, independently of service and model storage.
+  loom_serve::testing::FailingAllocator send_allocator_;
   // Shared HTTP connection and request owner.
   loom_serve_http_server_t* server_ = nullptr;
   // Independent binding borrowing the HTTP owner and shared host pool.
@@ -383,6 +398,40 @@ TEST_F(SourceDecisionServiceTest, DisconnectedPreflightRejectionRetiresClaim) {
       interfaces_[0].runtime.vtable->is_pending(interfaces_[0].runtime.self));
 }
 
+TEST_F(SourceDecisionServiceTest, StopDeclinesBeforeTheFirstAdvance) {
+  const auto& service = interfaces_[0];
+  const auto& counters = *service.telemetry.counters;
+  for (bool fail_reply : {false, true}) {
+    loom_serve::testing::HttpClient client(Send(kNoul));
+    loom_serve_http_claim_t* claim = nullptr;
+    const loom_serve_http_request_t* request = nullptr;
+    IREE_ASSERT_OK(http_.TakeRequest(client.get(), &claim, &request));
+    if (fail_reply) {
+      send_allocator_.FailNextOwnerAllocation();
+    }
+    service.http.accept(service.http.self, claim,
+                        LOOM_RUNTIME_SERVICE_FLAG_STOPPING);
+    ASSERT_FALSE(service.runtime.vtable->has_requests(service.runtime.self));
+    EXPECT_FALSE(send_allocator_.armed());
+    std::string response;
+    IREE_ASSERT_OK(http_.Read(client.release(), fail_reply, &response));
+    if (fail_reply) {
+      EXPECT_TRUE(response.empty());
+    } else {
+      EXPECT_EQ(response.find("HTTP/1.1 503 "), 0u) << response;
+      EXPECT_NE(response.find("finite_request_error"), std::string::npos);
+    }
+  }
+  EXPECT_EQ(counters.requests, 2u);
+  EXPECT_EQ(counters.rejected, 1u);
+  EXPECT_EQ(counters.failed, 1u);
+  EXPECT_EQ(counters.batches, 0u);
+  loom_service::testing::ExpectRequestHistory(
+      service.telemetry.stream, 2, LOOM_SERVICE_TELEMETRY_FAILED,
+      IREE_STATUS_RESOURCE_EXHAUSTED, {IREE_STATUS_RESOURCE_EXHAUSTED},
+      "finite service is stopping");
+}
+
 TEST_F(SourceDecisionServiceTest, NativePressureRejectsHttpWithoutTakingAJob) {
   using Call = std::unique_ptr<loom_service_finite_call_t,
                                decltype(&loom_service_finite_call_close)>;
@@ -436,9 +485,13 @@ TEST_F(SourceDecisionServiceTest, AdmissionAllocationFailureIsRequestLocal) {
         return system.ctl(system.self, command, parameters, pointer);
       }};
   loom_service_finite_service_t* service = nullptr;
+  const loom_service_finite_service_options_t service_options = {
+      .protocol = loom_service_decision_protocol(),
+      .name = IREE_SV("decisions"),
+      .capacity = 1,
+  };
   IREE_ASSERT_OK(loom_service_finite_service_allocate(
-      host_, loom_service_finite_model_generator(models_[0]),
-      loom_service_decision_protocol(), IREE_SV("decisions"), 1, 0, 0, nullptr,
+      host_, loom_service_finite_model_generator(models_[0]), &service_options,
       allocator, &service));
   std::unique_ptr<loom_service_finite_service_t,
                   decltype(&loom_service_finite_service_free)>
@@ -477,6 +530,47 @@ TEST_F(SourceDecisionServiceTest, AdmissionAllocationFailureIsRequestLocal) {
   EXPECT_EQ(counters.rejected, 1u);
   EXPECT_EQ(counters.cancelled, 0u);
   EXPECT_FALSE(http.runtime.vtable->is_pending(http.runtime.self));
+}
+
+TEST_F(SourceDecisionServiceTest, RejectedInputAndFailedReplyRemainDistinct) {
+  const int client = Send("{");
+  ASSERT_NO_FATAL_FAILURE(Accept(client));
+  send_allocator_.FailNextOwnerAllocation();
+  ASSERT_NO_FATAL_FAILURE(Drain());
+  ASSERT_FALSE(send_allocator_.armed());
+  std::string response;
+  IREE_ASSERT_OK(http_.Read(client, /*allow_empty=*/true, &response));
+  EXPECT_TRUE(response.empty());
+
+  loom_service::testing::ExpectRequestHistory(
+      interfaces_[0].telemetry.stream, 1, LOOM_SERVICE_TELEMETRY_FAILED,
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      {IREE_STATUS_INVALID_ARGUMENT, IREE_STATUS_RESOURCE_EXHAUSTED});
+  const int next = Send("{");
+  ASSERT_NO_FATAL_FAILURE(Accept(next));
+  ASSERT_NO_FATAL_FAILURE(Drain());
+  EXPECT_EQ(Read(next).find("HTTP/1.1 422 "), 0u);
+  const auto& counters = *interfaces_[0].telemetry.counters;
+  EXPECT_EQ(counters.requests, 2u);
+  EXPECT_EQ(counters.failed, 1u);
+  EXPECT_EQ(counters.rejected, 1u);
+  EXPECT_EQ(counters.cancelled, 0u);
+}
+
+TEST_F(SourceDecisionServiceTest,
+       JsonDepthLimitDeclinesBeforeModelPreparation) {
+  const int client = Send(R"({"questions":)" + std::string(130, '[') + "0" +
+                          std::string(130, ']') + "}");
+  ASSERT_NO_FATAL_FAILURE(Accept(client));
+  ASSERT_NO_FATAL_FAILURE(Drain());
+  const auto response = Read(client);
+  EXPECT_EQ(response.find("HTTP/1.1 503 "), 0u) << response;
+  EXPECT_NE(response.find("finite_request_error"), std::string::npos);
+  const auto& counters = *interfaces_[0].telemetry.counters;
+  EXPECT_EQ(counters.requests, 1u);
+  EXPECT_EQ(counters.failed, 0u);
+  EXPECT_EQ(counters.rejected, 1u);
+  EXPECT_EQ(counters.batches, 0u);
 }
 
 TEST_F(SourceDecisionServiceTest, NativeAndHttpShareOneCohort) {

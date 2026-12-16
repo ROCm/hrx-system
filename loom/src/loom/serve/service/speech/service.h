@@ -12,6 +12,7 @@
 #include "loom/serve/service/speech/generator.h"
 #include "loom/serve/service/speech/stream.h"
 #include "loom/serve/service/speech/voice.h"
+#include "loom/service/telemetry/lifecycle.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,6 +25,8 @@ typedef struct loom_serve_speech_service_options_t {
   iree_host_size_t pending_capacity;
   // Periodic observation interval; zero disables periodic records only.
   iree_duration_t heartbeat_interval;
+  // History storage is optional and independent of execution and counters.
+  loom_service_history_mode_t history_mode;
 } loom_serve_speech_service_options_t;
 
 typedef struct loom_serve_speech_service_t loom_serve_speech_service_t;
@@ -33,6 +36,7 @@ typedef struct loom_serve_speech_service_t loom_serve_speech_service_t;
 // consumer requires 24 kHz mono output and rejects other geometry before audio.
 // Source CPU work shares the host executor; device completion uses its
 // proactor. A non-NULL telemetry stream remains borrowed through retirement.
+// NULL creates private history by default.
 iree_status_t loom_serve_speech_service_allocate(
     loom_runtime_host_t* host, loom_serve_speech_generator_t generator,
     const loom_serve_speech_service_options_t* options,

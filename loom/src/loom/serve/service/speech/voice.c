@@ -7,7 +7,7 @@
 #include "loom/serve/service/speech/voice.h"
 
 #include "iree/base/internal/unicode.h"
-#include "loom/service/telemetry/record.h"
+#include "loom/service/outcome.h"
 
 static iree_status_t loom_serve_speech_voice_request_finish(
     iree_string_view_t content_type,
@@ -102,6 +102,8 @@ void loom_serve_speech_voice_request_deinitialize(
 }
 
 struct loom_serve_speech_voice_upload_t {
+  // Service-owned receipt through the last source and encoding release.
+  loom_serve_speech_consumer_t base;
   // Allocator owning the independent completion receipt.
   iree_allocator_t host_allocator;
   // Caller ownership, consumed by close on the serialized owner.
@@ -122,41 +124,53 @@ static void loom_serve_speech_voice_upload_release(
   }
 }
 
-static bool loom_serve_speech_voice_upload_open(void* self) {
-  const loom_serve_speech_voice_upload_t* upload = self;
+static bool loom_serve_speech_voice_upload_open(
+    const loom_serve_speech_consumer_t* base) {
+  const loom_serve_speech_voice_upload_t* upload =
+      (const loom_serve_speech_voice_upload_t*)base;
   return upload->caller_open && !upload->cancelled;
 }
 
-static bool loom_serve_speech_voice_upload_credit(void* self) { return true; }
+static bool loom_serve_speech_voice_upload_credit(
+    const loom_serve_speech_consumer_t* base) {
+  return true;
+}
 
-static bool loom_serve_speech_voice_upload_end_credit(void* self) {
+static bool loom_serve_speech_voice_upload_end_credit(
+    const loom_serve_speech_consumer_t* base) {
   return true;
 }
 
 static iree_status_t loom_serve_speech_voice_upload_encode(
-    void* self, const loom_serve_speech_block_t* block) {
+    loom_serve_speech_consumer_t* base,
+    const loom_serve_speech_block_t* block) {
   return iree_ok_status();
 }
 
 static iree_status_t loom_serve_speech_voice_upload_publish(
-    void* self, bool* out_published) {
-  *out_published = true;
+    loom_serve_speech_consumer_t* base,
+    loom_service_publication_t* out_result) {
+  *out_result = LOOM_SERVICE_PUBLICATION_EMPTY;
   return iree_ok_status();
 }
 
-static void loom_serve_speech_voice_upload_cancel(void* self) {
-  loom_serve_speech_voice_upload_t* upload = self;
+static void loom_serve_speech_voice_upload_cancel(
+    loom_serve_speech_consumer_t* base) {
+  loom_serve_speech_voice_upload_t* upload =
+      (loom_serve_speech_voice_upload_t*)base;
   upload->cancelled = true;
 }
 
 static iree_status_t loom_serve_speech_voice_upload_end(
-    void* self, loom_service_telemetry_outcome_t outcome,
+    loom_serve_speech_consumer_t* base, loom_service_work_result_t work,
     const loom_serve_speech_request_statistics_t* statistics,
-    const iree_status_t status) {
+    const iree_status_t status, bool* out_delivered) {
   (void)statistics;
-  loom_serve_speech_voice_upload_t* upload = self;
+  loom_serve_speech_voice_upload_t* upload =
+      (loom_serve_speech_voice_upload_t*)base;
+  *out_delivered = upload->caller_open;
   upload->service_open = false;
-  if (outcome != LOOM_SERVICE_TELEMETRY_COMPLETED) {
+  if (work != LOOM_SERVICE_WORK_COMPLETED) {
     upload->status = iree_status_is_ok(status)
                          ? iree_status_from_code(IREE_STATUS_CANCELLED)
                          : iree_status_clone(status);
@@ -165,12 +179,23 @@ static iree_status_t loom_serve_speech_voice_upload_end(
   return iree_ok_status();
 }
 
+static const loom_serve_speech_consumer_vtable_t
+    loom_serve_speech_voice_upload_vtable = {
+        .is_open = loom_serve_speech_voice_upload_open,
+        .can_write = loom_serve_speech_voice_upload_credit,
+        .can_end = loom_serve_speech_voice_upload_end_credit,
+        .encode = loom_serve_speech_voice_upload_encode,
+        .publish = loom_serve_speech_voice_upload_publish,
+        .cancel = loom_serve_speech_voice_upload_cancel,
+        .end = loom_serve_speech_voice_upload_end,
+};
+
 iree_status_t loom_serve_speech_voice_upload_allocate(
     iree_allocator_t host_allocator,
     loom_serve_speech_voice_upload_t** out_upload,
-    loom_serve_speech_consumer_t* out_consumer) {
+    loom_serve_speech_consumer_t** out_consumer) {
   *out_upload = NULL;
-  *out_consumer = (loom_serve_speech_consumer_t){0};
+  *out_consumer = NULL;
   loom_serve_speech_voice_upload_t* upload = NULL;
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(host_allocator, sizeof(*upload), (void**)&upload));
@@ -178,16 +203,8 @@ iree_status_t loom_serve_speech_voice_upload_allocate(
   upload->caller_open = true;
   upload->service_open = true;
   *out_upload = upload;
-  *out_consumer = (loom_serve_speech_consumer_t){
-      .self = upload,
-      .is_open = loom_serve_speech_voice_upload_open,
-      .can_write = loom_serve_speech_voice_upload_credit,
-      .can_end = loom_serve_speech_voice_upload_end_credit,
-      .encode = loom_serve_speech_voice_upload_encode,
-      .publish = loom_serve_speech_voice_upload_publish,
-      .cancel = loom_serve_speech_voice_upload_cancel,
-      .end = loom_serve_speech_voice_upload_end,
-  };
+  upload->base.vtable = &loom_serve_speech_voice_upload_vtable;
+  *out_consumer = &upload->base;
   return iree_ok_status();
 }
 
