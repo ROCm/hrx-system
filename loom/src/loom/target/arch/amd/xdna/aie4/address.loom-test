@@ -601,3 +601,35 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @exchange_pa
   store.r.16<volatile> %17, %storage, 4
   return %before
 }
+
+// ====
+
+aie4.target<core> @core
+
+// Two fields share an aligned base. Only the read starts on a word boundary.
+func.def target(@core) @replace_bytes(%storage: buffer, %replacement: i32) -> (i32) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %aligned[%origin] : buffer -> view<9xi8>
+  %payload = vector.load %bytes[4] : view<9xi8> -> vector<4xi8>
+  %word = vector.bitcast %payload : vector<4xi8> to vector<1xi32>
+  %before = vector.extract %word[0] : vector<1xi32> -> i32
+  %lane = vector.splat %replacement : vector<1xi32>
+  %value = vector.bitcast %lane : vector<1xi32> to vector<4xi8>
+  vector.store %value, %bytes[2] : vector<4xi8>, view<9xi8>
+  func.return %before : i32
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @replace_bytes(%aligned: reg<aie4.p>, %replacement: reg<aie4.r>) -> (reg<aie4.r>) asm {
+  %before = load.r.32 %aligned, 4
+  %lane = vbroadcast.32.x %replacement
+  %22 = mov.r.long 2
+  %23 = mov.r.p %aligned
+  %24 = add.p %23, %22
+  %25 = vextract.16 %lane, 0
+  %26 = store.r.16.post %25, %24, 2
+  %27 = vextract.16 %lane, 1
+  %28 = store.r.16.post %27, %26, 2
+  return %before
+}

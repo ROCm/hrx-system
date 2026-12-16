@@ -252,3 +252,46 @@ low.func.def target<x86.avx2.core> abi(object_function) @capture_byte_tail(%inpu
   mov.store.u8.gpr32 %35, %output {disp32 = 5}
   return
 }
+
+// ====
+// RUN: emit source-low target=x86:scalar output=low
+
+// The first write overlaps the last byte that must be captured. The
+// unaligned GPR transfer and its tail both stay inside the original view.
+func.def @slide_bytes(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %storage[%origin] : buffer -> view<11xi8>
+  %payload = vector.load %bytes[1] : view<11xi8> -> vector<9xi8>
+  vector.store %payload, %bytes[2] : vector<9xi8>, view<11xi8>
+  func.return
+}
+
+// ----
+low.func.def target<x86.scalar.core> abi(object_function) @slide_bytes(%storage: reg<x86.gpr64>) asm {
+  %23 = mov.load.gpr64 %storage {disp32 = 1}
+  %24 = movzx.load.u8.gpr32 %storage {disp32 = 9}
+  mov.store.gpr64 %23, %storage {disp32 = 2}
+  mov.store.u8.gpr32 %24, %storage {disp32 = 10}
+  return
+}
+
+// ====
+// RUN: emit source-low target=x86:scalar output=low
+
+// A volatile endpoint retains the scalar profile's element accesses.
+func.def @write_volatile_pair(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %storage[%origin] : buffer -> view<4xi8>
+  %payload = vector.load %bytes[0] : view<4xi8> -> vector<2xi8>
+  vector.store<volatile> %payload, %bytes[2] : vector<2xi8>, view<4xi8>
+  func.return
+}
+
+// ----
+low.func.def target<x86.scalar.core> abi(object_function) @write_volatile_pair(%storage: reg<x86.gpr64>) asm {
+  %12 = movzx.load.u8.gpr32 %storage {disp32 = 0}
+  %13 = movzx.load.u8.gpr32 %storage {disp32 = 1}
+  mov.store.u8.gpr32<volatile> %12, %storage {disp32 = 2}
+  mov.store.u8.gpr32<volatile> %13, %storage {disp32 = 3}
+  return
+}

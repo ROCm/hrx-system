@@ -9,6 +9,7 @@
 #include "loom/ops/vector/ops.h"
 #include "loom/transforms/vector/packet_legalization.h"
 #include "loom/transforms/vector/packet_plan.h"
+#include "loom/transforms/vector/packet_transfer.h"
 #include "loom/transforms/vector/shape_legalization.h"
 #include "loom/transforms/vector/to_scalar.h"
 
@@ -43,6 +44,13 @@ iree_status_t loom_aie_legalize_vector_memory(
     }
   } else {
     out_result->action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT;
+    bool packed = false;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_widen_transfer(
+        context, op, /*word_bytes=*/4, /*required_alignment=*/4, &packed));
+    if (packed) {
+      out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
+      return iree_ok_status();
+    }
   }
 
   // Shared view normalization exposes contiguous lanes before final memory

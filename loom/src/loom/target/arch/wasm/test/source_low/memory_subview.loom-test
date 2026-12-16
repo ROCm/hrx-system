@@ -201,3 +201,27 @@ low.func.def public target<wasm.core.simd128> abi(wasm_function) @subview_compos
   f32.store %output_aligned, %value {offset = 4}
   return
 }
+
+// ====
+// RUN: pass target=wasm:simd128 target-legalize{mode=final},canonicalize
+
+// The strided layout is SSA value zero. Combining these accesses into
+// a halfword would read the padding byte instead of the second element.
+func.def @read_strided_bytes() {
+  %layout = encoding.layout.strided [2] : encoding<layout>
+  %data = buffer.constant bytes("010203") : buffer
+  %base = index.constant 0 : offset
+  %bytes = buffer.view %data[%base] : buffer -> view<2xi8, %layout>
+  %pair = vector.load<volatile> %bytes[0] : view<2xi8, %layout> -> vector<2xi8>
+  func.return
+}
+
+// ----
+func.def @read_strided_bytes() {
+  %data = buffer.constant bytes("010203") : buffer
+  %base = index.constant 0 : offset
+  %bytes = buffer.view %data[%base] : buffer -> view<2xi8, #encoding.layout.strided<strides=[2]>>
+  %5 = view.load<volatile> %bytes[0] : view<2xi8, #encoding.layout.strided<strides=[2]>> -> i8
+  %6 = view.load<volatile> %bytes[1] : view<2xi8, #encoding.layout.strided<strides=[2]>> -> i8
+  func.return
+}

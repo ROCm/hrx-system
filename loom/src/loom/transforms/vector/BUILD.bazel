@@ -269,6 +269,7 @@ loom_cc_library(
         "packet_load.c",
         "packet_materialization.c",
         "packet_plan.c",
+        "packet_transfer.c",
     ],
     hdrs = [
         "packet_insert_legalization.h",
@@ -276,10 +277,12 @@ loom_cc_library(
         "packet_load.h",
         "packet_materialization.h",
         "packet_plan.h",
+        "packet_transfer.h",
     ],
     deps = [
         "//loom/src/loom/analysis:motion",
         "//loom/src/loom/analysis:view_regions",
+        "//loom/src/loom/codegen/low:source_memory_plan",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops/buffer",
         "//loom/src/loom/ops/index",

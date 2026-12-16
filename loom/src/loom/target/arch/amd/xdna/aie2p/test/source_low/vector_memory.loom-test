@@ -562,26 +562,14 @@ func.def target(@target) @roundtrip_bf16x14(%input: buffer, %output: buffer) {
 low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @roundtrip_bf16x14() asm {
   %input_aligned = resource<native_pointer> {index = 0, source_type = buffer} : reg<aie2p.ep>
   %output_aligned = resource<native_pointer> {index = 1, source_type = buffer} : reg<aie2p.ep>
-  %28 = vlda.128.bf16x8 %input_aligned, 0
-  %30 = mov.static-address-index 16
-  %31 = lda.i16.index %input_aligned, %30
-  %32 = mov.static-address-index 18
-  %33 = lda.i16.index %input_aligned, %32
-  %34 = mov.static-address-index 20
-  %35 = lda.i16.index %input_aligned, %34
-  %36 = mov.static-address-index 22
-  %37 = lda.i16.index %input_aligned, %36
-  %38 = mov.static-address-index 24
-  %39 = lda.i16.index %input_aligned, %38
-  %40 = mov.static-address-index 26
-  %41 = lda.i16.index %input_aligned, %40
-  vst.128.bf16x8 %28, %output_aligned, 0
-  st.i16.index %31, %output_aligned, %30
-  st.i16.index %33, %output_aligned, %32
-  st.i16.index %35, %output_aligned, %34
-  st.i16.index %37, %output_aligned, %36
-  st.i16.index %39, %output_aligned, %38
-  st.i16.index %41, %output_aligned, %40
+  %27 = vlda.128.bf16x8 %input_aligned, 0
+  %29 = lda %input_aligned, 16
+  %30 = lda %input_aligned, 20
+  %31 = lda %input_aligned, 24
+  vst.128.bf16x8 %27, %output_aligned, 0
+  st %29, %output_aligned, 16
+  st %30, %output_aligned, 20
+  st %31, %output_aligned, 24
   return
 }
 
@@ -603,17 +591,14 @@ func.def target(@target) @roundtrip_f8e4m3x19(%input: buffer, %output: buffer) {
 low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @roundtrip_f8e4m3x19() asm {
   %input_aligned = resource<native_pointer> {index = 0, source_type = buffer} : reg<aie2p.ep>
   %output_aligned = resource<native_pointer> {index = 1, source_type = buffer} : reg<aie2p.ep>
-  %22 = vlda.128.i8x16 %input_aligned, 0
-  %24 = mov.static-address-index 16
-  %25 = lda.i8.index %input_aligned, %24
-  %26 = mov.static-address-index 17
-  %27 = lda.i8.index %input_aligned, %26
-  %28 = mov.static-address-index 18
-  %29 = lda.i8.index %input_aligned, %28
-  vst.128.i8x16 %22, %output_aligned, 0
-  st.i8.index %25, %output_aligned, %24
-  st.i8.index %27, %output_aligned, %26
-  st.i8.index %29, %output_aligned, %28
+  %33 = vlda.128.i8x16 %input_aligned, 0
+  %35 = mov.static-address-index 16
+  %36 = lda.i16.index %input_aligned, %35
+  %37 = mov.static-address-index 18
+  %38 = lda.i8.index %input_aligned, %37
+  vst.128.i8x16 %33, %output_aligned, 0
+  st.i16.index %36, %output_aligned, %35
+  st.i8.index %38, %output_aligned, %37
   return
 }
 

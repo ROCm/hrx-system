@@ -869,99 +869,6 @@ def _scalar_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
     )
 
 
-def _two_lane_16bit_load_rule(
-    address_form: _MemoryAddressForm,
-    *,
-    element_type: str,
-    volatile: bool,
-) -> DescriptorRule:
-    memory_descriptor, source_memory = _indexed_memory(
-        SourceMemoryOperation.LOAD,
-        address_form,
-        "amd.xdna.aie2p.load.scalar.i16.indexed",
-        element_byte_count=2,
-        vector_lane_count=2,
-        volatile=volatile,
-        part_count=2,
-    )
-
-    emits: list[ContractEmit] = []
-    loaded_lanes: list[ValueRef] = []
-    for lane_index in range(2):
-        lane_byte_offset = lane_index * transfer_bytes(memory_descriptor)
-        loaded_lane = ValueRef.temporary(f"lane_{lane_index}")
-        loaded_lanes.append(loaded_lane)
-        emits.extend(
-            _memory_access_emits(
-                address_form,
-                memory_descriptor,
-                source_memory,
-                loaded_lane,
-                result_type=DescriptorResultType(),
-                additional_static_byte_offset=lane_byte_offset,
-                temporary_suffix=f"_{lane_index}",
-            )
-        )
-
-    splat = _descriptor("amd.xdna.aie2p.splat.i16x32")
-    seed = ValueRef.temporary("seed")
-    emits.append(
-        EmitDescriptorOp(
-            descriptor=splat,
-            operands={"src": loaded_lanes[0]},
-            results={"dst": seed},
-            result_types={"dst": DescriptorResultType()},
-            form=DescriptorEmitForm.OP,
-        )
-    )
-    constant = _descriptor("amd.xdna.aie2p.constant.i32.short")
-    insert_index = ValueRef.temporary("insert_index")
-    emits.append(
-        EmitDescriptorOp(
-            descriptor=constant,
-            results={"dst": insert_index},
-            result_types={"dst": DescriptorResultType()},
-            immediates={"i": 1},
-            form=DescriptorEmitForm.CONST,
-        )
-    )
-    insert = _descriptor("amd.xdna.aie2p.insert.i16.register")
-    emits.append(
-        EmitDescriptorOp(
-            descriptor=insert,
-            operands={
-                "s1": seed,
-                "idx": insert_index,
-                "src": loaded_lanes[1],
-            },
-            results={"dst": ValueRef.result("result")},
-            copy_operands=("idx",),
-            form=DescriptorEmitForm.OP,
-        )
-    )
-
-    return DescriptorRule(
-        source_op=vector.vector_load,
-        descriptor=memory_descriptor,
-        guards=access_guards(
-            source_memory, Vector(element_type, lanes=2), volatile=volatile
-        ),
-        emit=tuple(emits),
-    )
-
-
-def _two_lane_16bit_load_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
-    return tuple(
-        _two_lane_16bit_load_rule(
-            address_form,
-            element_type=element_type,
-            volatile=volatile,
-        )
-        for element_type in ("i16", "f16", "bf16")
-        for address_form in _MemoryAddressForm
-    )
-
-
 def _vector_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
     return tuple(
         _memory_rule(
@@ -1185,14 +1092,12 @@ AIE2P_MEMORY_RULES: tuple[DescriptorRule, ...] = (
     *_matrix_fragment_rules(),
     *_scalar_memory_rules(volatile=True),
     *_split_scalar_memory_rules(volatile=True),
-    *_two_lane_16bit_load_rules(volatile=True),
     *_vector_memory_rules(volatile=True),
     *_split_vector_memory_rules(volatile=True),
     *_accumulator_memory_rules(volatile=True),
     *_wide_vector_memory_rules(volatile=True),
     *_scalar_memory_rules(volatile=False),
     *_split_scalar_memory_rules(volatile=False),
-    *_two_lane_16bit_load_rules(volatile=False),
     *_vector_memory_rules(volatile=False),
     *_split_vector_memory_rules(volatile=False),
     *_accumulator_memory_rules(volatile=False),

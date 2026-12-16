@@ -15,6 +15,7 @@
 #include "loom/transforms/math/legalize.h"
 #include "loom/transforms/vector/cast_packet_legalization.h"
 #include "loom/transforms/vector/packet_legalization.h"
+#include "loom/transforms/vector/packet_transfer.h"
 #include "loom/transforms/vector/shape_legalization.h"
 #include "loom/transforms/vector/target_legalization.h"
 #include "loom/transforms/vector/to_scalar.h"
@@ -124,12 +125,23 @@ static iree_status_t loom_x86_legalize_vector_packets(
   *out_result = (loom_target_legalizer_result_t){
       .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
   };
-  if (context->source_function_has_unsupported_vector_carrier ||
-      context->vector_packet_policy == NULL) {
+  bool rewritten = false;
+  if (!context->vector_packet_policy) {
+    // Raw snapshots can stay in GPRs on the scalar profile, even at odd
+    // byte addresses. SIMD profiles retain their native packet selection.
+    if (loom_vector_load_isa(op) || loom_vector_store_isa(op)) {
+      IREE_RETURN_IF_ERROR(loom_vector_packet_widen_transfer(
+          context, op, /*word_bytes=*/8, /*required_alignment=*/1, &rewritten));
+      if (rewritten) {
+        out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
+      }
+    }
+    return iree_ok_status();
+  }
+  if (context->source_function_has_unsupported_vector_carrier) {
     return iree_ok_status();
   }
 
-  bool rewritten = false;
   switch (op->kind) {
     case LOOM_OP_VECTOR_BROADCAST:
     case LOOM_OP_VECTOR_CONCAT:

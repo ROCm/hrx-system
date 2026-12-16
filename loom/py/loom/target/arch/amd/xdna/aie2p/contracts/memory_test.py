@@ -81,7 +81,6 @@ def _rules_for(
     accumulator: bool = False,
     subword_scalar: bool | None = None,
     volatile: bool = False,
-    scalarized_vector_load: bool | None = None,
     split_vector: bool | None = None,
     wide_vector: bool | None = None,
     pair_scalar: bool | None = None,
@@ -101,14 +100,6 @@ def _rules_for(
                 and _primary_descriptor_emit_count(rule) > 1
             )
             is subword_scalar
-        )
-        and (
-            scalarized_vector_load is None
-            or (
-                rule.source_op is vector.vector_load
-                and ".load.scalar." in rule.descriptor.key
-            )
-            is scalarized_vector_load
         )
         and (
             split_vector is None
@@ -675,82 +666,6 @@ def test_subword_fields_cover_the_payload_widest_first() -> None:
                 assert set(parts) == ({1} if size == 2 else {1, 2})
 
 
-def test_two_lane_16bit_load_rules_preserve_exact_access_bounds() -> None:
-    expected_static_ranges = (
-        (-16, 12, 0, 0, False),
-        (_I32_MIN, _I32_MAX - 2, 0, 0, False),
-        (0, 0, None, 1, True),
-        (-64, 63, None, 1, True),
-        (-128, 127, 1, 0, False),
-        (_I32_MIN, _I32_MAX - 2, 1, 0, False),
-        (_I32_MIN, _I32_MAX - 2, None, 1, True),
-    )
-    for root_kind, memory_spaces in _MEMORY_ROOTS:
-        rules = _rules_for(
-            root_kind,
-            vector.vector_load,
-            scalarized_vector_load=True,
-        )
-        assert len(rules) == 21
-        for element_index, element_type in enumerate(("i16", "f16", "bf16")):
-            operation_rules = rules[element_index * 7 : element_index * 7 + 7]
-            assert [rule.descriptor.key for rule in operation_rules] == [
-                "amd.xdna.aie2p.load.scalar.i16.indexed.immediate",
-                *("amd.xdna.aie2p.load.scalar.i16.indexed.register",) * 6,
-            ]
-            for address_index, rule in enumerate(operation_rules):
-                assert rule.guards[0].type_pattern.elements == (element_type,)
-                memory_emits = [
-                    emit
-                    for emit in rule.emit
-                    if isinstance(emit, EmitDescriptorOp)
-                    and ".load.scalar.i16." in emit.descriptor.key
-                ]
-                assert len(memory_emits) == 2
-                for memory_emit in memory_emits:
-                    constraint = memory_emit.source_memory
-                    assert constraint is not None
-                    assert constraint.operation is SourceMemoryOperation.LOAD
-                    assert constraint.root_kind is root_kind
-                    assert constraint.address_layout is SourceMemoryAddressLayout.ANY
-                    assert constraint.memory_spaces == _expected_memory_spaces(
-                        constraint.operation, memory_spaces
-                    )
-                    assert constraint.element_byte_count == 2
-                    assert constraint.vector_lane_count == 2
-                    assert constraint.vector_lane_byte_stride == 2
-                    assert constraint.minimum_alignment == 2
-                    assert (
-                        constraint.static_byte_offset_minimum,
-                        constraint.static_byte_offset_maximum,
-                        constraint.dynamic_term_count,
-                        constraint.dynamic_term_count_minimum,
-                        constraint.allow_dynamic_stride_values,
-                    ) == expected_static_ranges[address_index]
-
-                descriptor_emits = [
-                    emit for emit in rule.emit if isinstance(emit, EmitDescriptorOp)
-                ]
-                assert [emit.descriptor.key for emit in descriptor_emits[-3:]] == [
-                    "amd.xdna.aie2p.splat.i16x32",
-                    "amd.xdna.aie2p.constant.i32.short",
-                    "amd.xdna.aie2p.insert.i16.register",
-                ]
-                assert descriptor_emits[-1].copy_operands == ("idx",)
-
-            immediate_projects = [
-                emit.immediates["imm"]
-                for emit in operation_rules[0].emit
-                if isinstance(emit, EmitDescriptorOp)
-                and ".load.scalar.i16." in emit.descriptor.key
-            ]
-            assert [project.kind for project in immediate_projects] == [
-                SourceMemoryProjectKind.STATIC_BYTE_OFFSET,
-                SourceMemoryProjectKind.STATIC_BYTE_OFFSET_PLUS_LITERAL,
-            ]
-            assert [project.literal_i64 for project in immediate_projects] == [0, 2]
-
-
 def test_volatile_memory_rules_mirror_every_ordinary_rule() -> None:
     for root_kind, _ in _MEMORY_ROOTS:
         for source_ops, accumulator in (
@@ -834,7 +749,6 @@ def test_vector_memory_rules_cover_every_native_width_and_address_form() -> None
             root_kind,
             vector.vector_load,
             vector.vector_store,
-            scalarized_vector_load=False,
             split_vector=False,
             wide_vector=False,
         )
@@ -914,7 +828,6 @@ def test_split_vector_moves_cover_exactly_the_payload_in_order() -> None:
             root_kind,
             vector.vector_load,
             vector.vector_store,
-            scalarized_vector_load=False,
             wide_vector=False,
         )
         alignments = {}
