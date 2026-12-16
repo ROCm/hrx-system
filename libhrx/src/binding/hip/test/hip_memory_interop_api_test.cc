@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <semaphore>
+#include <vector>
 
 #include "binding/common/context.h"
 #include "binding/common/stream.h"
@@ -1046,13 +1047,14 @@ TEST_F(HipMemoryInteropApiTest, CopyChainPublishesToAnotherQueueAndHost) {
   ASSERT_NE(nullptr, synchronize_stream);
 
   constexpr size_t kCopies = 32;
-  constexpr size_t kLength = 257;
-  constexpr size_t kStride = 272;
-  constexpr size_t kOffset = 7;
-  constexpr size_t kStorageLength = (kCopies + 1) * kStride;
-  ASSERT_EQ(hipSuccess, allocate_(&device_memory_, kStorageLength));
+  constexpr size_t kLargeLength = 32 * 1024 + 1;
+  constexpr size_t kPrefix = 7;
+  constexpr size_t kSuffix = 8;
+  constexpr size_t kCapacity =
+      (kCopies + 1) * (kPrefix + kLargeLength + kSuffix);
+  ASSERT_EQ(hipSuccess, allocate_(&device_memory_, kCapacity));
   ASSERT_EQ(hipSuccess,
-            allocate_host_(&host_memory_, kStorageLength, hipHostMallocMapped));
+            allocate_host_(&host_memory_, kCapacity, hipHostMallocMapped));
   ASSERT_EQ(hipSuccess, create_stream(&copy_stream_, hipStreamNonBlocking, 0));
   // Distinct priorities use different native queues; a shared FIFO cannot
   // supply the event dependency or make stale consumer cache lines harmless.
@@ -1061,32 +1063,39 @@ TEST_F(HipMemoryInteropApiTest, CopyChainPublishesToAnotherQueueAndHost) {
   ASSERT_EQ(hipSuccess, create_event(&copy_event_, hipEventDisableTiming));
   auto* device = static_cast<uint8_t*>(device_memory_);
   auto* host = static_cast<uint8_t*>(host_memory_);
-  for (uint8_t iteration = 0; iteration < 3; ++iteration) {
-    std::memset(host, 0xCD, kStorageLength);
-    for (size_t i = 0; i < kLength; ++i) {
-      host[kOffset + i] = static_cast<uint8_t>(i * 17 + iteration);
+  // Alternate small and bulk pinned transfers. On discrete PM4 the larger
+  // round trip hands CP DMA writes to local blits and their writes back to
+  // CP DMA. Reuse the same untimed event for both ownership transfers.
+  for (uint8_t iteration = 0; iteration < 6; ++iteration) {
+    SCOPED_TRACE(iteration);
+    const size_t length = iteration % 2 ? kLargeLength : 257;
+    const size_t stride = kPrefix + length + kSuffix;
+    const size_t storage_length = (kCopies + 1) * stride;
+    std::vector<uint8_t> expected(stride, 0xCD);
+    for (size_t i = 0; i < length; ++i) {
+      expected[kPrefix + i] = static_cast<uint8_t>(i * 17 + iteration);
     }
-    ASSERT_EQ(hipSuccess, copy_async(device, host, kStorageLength,
-                                     hipMemcpyHostToDevice, copy_stream_));
+    std::memset(host, 0xCD, storage_length);
+    std::memcpy(host, expected.data(), stride);
+    ASSERT_EQ(hipSuccess, copy_async(device, host, storage_length,
+                                     hipMemcpyHostToDevice, callback_stream_));
+    ASSERT_EQ(hipSuccess, record_event(copy_event_, callback_stream_));
+    ASSERT_EQ(hipSuccess, wait_event(copy_stream_, copy_event_, 0));
     for (size_t i = 0; i < kCopies; ++i) {
-      ASSERT_EQ(hipSuccess, copy_async(device + (i + 1) * kStride + kOffset,
-                                       device + i * kStride + kOffset, kLength,
+      ASSERT_EQ(hipSuccess, copy_async(device + (i + 1) * stride + kPrefix,
+                                       device + i * stride + kPrefix, length,
                                        hipMemcpyDeviceToDevice, copy_stream_));
     }
     ASSERT_EQ(hipSuccess, record_event(copy_event_, copy_stream_));
     ASSERT_EQ(hipSuccess, wait_event(callback_stream_, copy_event_, 0));
-    ASSERT_EQ(hipSuccess, copy_async(host, device, kStorageLength,
+    ASSERT_EQ(hipSuccess, copy_async(host, device, storage_length,
                                      hipMemcpyDeviceToHost, callback_stream_));
     ASSERT_EQ(hipSuccess, synchronize_stream(callback_stream_));
     // Read registered host storage directly: no extra download or device-wide
     // synchronization can mask missing publication at the stream boundary.
-    for (size_t i = 0; i < kStorageLength; ++i) {
-      const size_t offset = i % kStride;
-      const uint8_t expected =
-          offset >= kOffset && offset < kOffset + kLength
-              ? static_cast<uint8_t>((offset - kOffset) * 17 + iteration)
-              : 0xCD;
-      ASSERT_EQ(expected, host[i]) << "byte " << i;
+    for (size_t i = 0; i <= kCopies; ++i) {
+      ASSERT_EQ(0, std::memcmp(host + i * stride, expected.data(), stride))
+          << "copy " << i;
     }
   }
 }

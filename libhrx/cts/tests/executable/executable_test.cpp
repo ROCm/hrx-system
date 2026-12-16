@@ -21,6 +21,7 @@ namespace {
 // table.
 constexpr const char* kFixtureKernelNames[] = {
     "hrx_noop",
+    "hrx_fma_repeated",
     "hrx_read_repeated",
     "hrx_store_output",
     "hrx_transform_padded_parameters",

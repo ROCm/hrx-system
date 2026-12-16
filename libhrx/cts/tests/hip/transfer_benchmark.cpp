@@ -5,11 +5,13 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "benchmark/benchmark.h"
@@ -44,8 +46,8 @@ void Check(hipError_t result) {
   }
 }
 
-// All rows share one frontend, device, and stream. Allocations and registration
-// belong to each row and stay outside the timed copy/completion boundary.
+// All rows share one frontend, device, and transfer stream. Allocations and
+// registration belong to each row and stay outside the timed interval.
 class TransferRuntime {
  public:
   TransferRuntime() {
@@ -76,6 +78,7 @@ class TransferRuntime {
     Check(Resolve<decltype(&hipGetDevicePropertiesR0600)>(
         "hipGetDevicePropertiesR0600")(&properties, device));
     architecture_ = properties.gcnArchName;
+    processor_count_ = properties.multiProcessorCount;
     char pci_address[32] = {};
     Check(Resolve<decltype(&hipDeviceGetPCIBusId)>("hipDeviceGetPCIBusId")(
         pci_address, sizeof(pci_address), device));
@@ -111,18 +114,20 @@ class TransferRuntime {
   }
 
   void Wait() { Check(synchronize_(stream_)); }
-  hipFunction_t read_function() {
+  hipFunction_t LookupKernel(const char* name) {
     if (!module_) {
       const auto image = hrx_cts::FindAmdgpuExecutableTestImage(architecture_);
       Require(image.file != nullptr,
               "no configured HSACO for the selected device");
       Check(Resolve<decltype(&hipModuleLoadData)>("hipModuleLoadData")(
           &module_, image.file->data));
-      Check(Resolve<decltype(&hipModuleGetFunction)>("hipModuleGetFunction")(
-          &read_function_, module_, "hrx_read_repeated"));
     }
-    return read_function_;
+    hipFunction_t function = nullptr;
+    Check(Resolve<decltype(&hipModuleGetFunction)>("hipModuleGetFunction")(
+        &function, module_, name));
+    return function;
   }
+  uint32_t processor_count() const { return processor_count_; }
   hipStream_t stream() const { return stream_; }
   const std::string& label() const { return label_; }
 
@@ -135,10 +140,10 @@ class TransferRuntime {
   decltype(&hipStreamSynchronize) synchronize_ = nullptr;
   // Device architecture used to select the build's matching code object.
   std::string architecture_;
-  // Read benchmark code loaded once, only when a read row runs.
+  // Reported multiprocessors used to size the independent compute grid.
+  uint32_t processor_count_ = 0;
+  // Benchmark code loaded on the first kernel lookup.
   hipModule_t module_ = nullptr;
-  // Finite grid-stride reduction with one verified result per work-item.
-  hipFunction_t read_function_ = nullptr;
   // Backend, actual GPU identity, and public wait policy.
   std::string label_;
 };
@@ -973,7 +978,7 @@ REGISTERED_ROTATING_UPLOAD_CASE(Pitched, kPitched, 16);
 // Upload/fill occurs once per row, before the first read and all timed reads.
 void ReadAfterUpload(benchmark::State& state, bool device_fill) {
   auto& runtime = Runtime();
-  const auto function = runtime.read_function();
+  const auto function = runtime.LookupKernel("hrx_read_repeated");
   const auto launch = runtime.Resolve<decltype(&hipModuleLaunchKernel)>(
       "hipModuleLaunchKernel");
   const auto copy = runtime.Resolve<decltype(&hipMemcpy)>("hipMemcpy");
@@ -1083,5 +1088,142 @@ void ReadAfterUpload(benchmark::State& state, bool device_fill) {
 READ_CASE(SynchronousPageable, false);
 READ_CASE(DeviceFill, true);
 #undef READ_CASE
+
+// Measure when the copied data is ready, both alone and while another
+// nonblocking stream runs a finite kernel. total_ms includes the launch and
+// both completions. Neither stream depends on the other.
+void PinnedOverlap(benchmark::State& state, hipMemcpyKind kind) {
+  auto& runtime = Runtime();
+  const bool compute = state.range(0) != 0;
+  const bool download = kind == hipMemcpyDeviceToHost;
+  constexpr size_t kCopies = 32;
+  constexpr size_t kChunk = 16 * 1024 * 1024;
+  constexpr size_t kLength = kCopies * kChunk;
+  const auto allocate = runtime.Resolve<decltype(&hipMalloc)>("hipMalloc");
+  const auto release = runtime.Resolve<decltype(&hipFree)>("hipFree");
+  const auto copy =
+      runtime.Resolve<decltype(&hipMemcpyAsync)>("hipMemcpyAsync");
+  const auto fill =
+      runtime.Resolve<decltype(&hipMemsetAsync)>("hipMemsetAsync");
+  void* host = nullptr;
+  void* device = nullptr;
+  Check(runtime.Resolve<decltype(&hipHostAlloc)>("hipHostMalloc")(
+      &host, kLength, hipHostMallocDefault));
+  Check(allocate(&device, kLength));
+  auto* pinned = static_cast<uint8_t*>(host);
+  auto* local = static_cast<uint8_t*>(device);
+  for (size_t i = 0; i < kCopies; ++i) {
+    std::memset(pinned + i * kChunk, i + 1, kChunk);
+  }
+  if (download) {
+    Check(
+        copy(local, pinned, kLength, hipMemcpyHostToDevice, runtime.stream()));
+    runtime.Wait();
+  }
+
+  // Both controls use the same queues and allocations. Scale the finite
+  // grid with the device so a single dispatch can occupy its compute units.
+  hipStream_t compute_stream = nullptr;
+  Check(runtime.Resolve<decltype(&hipStreamCreateWithFlags)>(
+      "hipStreamCreateWithFlags")(&compute_stream, hipStreamNonBlocking));
+  const auto synchronize =
+      runtime.Resolve<decltype(&hipStreamSynchronize)>("hipStreamSynchronize");
+  const auto launch = runtime.Resolve<decltype(&hipModuleLaunchKernel)>(
+      "hipModuleLaunchKernel");
+  const auto function = runtime.LookupKernel("hrx_fma_repeated");
+  constexpr uint32_t kGroupSize = 256;
+  const uint32_t groups = 32 * runtime.processor_count();
+  uint32_t iterations = 600000;
+  const size_t values = groups * kGroupSize;
+  void* output = nullptr;
+  Check(allocate(&output, values * sizeof(float)));
+  void* arguments[] = {&output, &iterations};
+  const auto* source = download ? local : pinned;
+  auto* target = download ? pinned : local;
+  const auto run = [&] {
+    using Clock = std::chrono::steady_clock;
+    const auto begin = Clock::now();
+    if (compute) {
+      Check(launch(function, groups, 1, 1, kGroupSize, 1, 1, 0, compute_stream,
+                   arguments, nullptr));
+    }
+    const auto start = Clock::now();
+    for (size_t i = 0; i < kCopies; ++i) {
+      Check(copy(target + i * kChunk, source + i * kChunk, kChunk, kind,
+                 runtime.stream()));
+    }
+    runtime.Wait();
+    const auto ready = Clock::now();
+    if (compute) {
+      Check(synchronize(compute_stream));
+    }
+    const auto end = Clock::now();
+    return std::pair{ready - start, end - begin};
+  };
+  run();
+  // A successful warmup must not supply the verified output.
+  if (download) {
+    std::memset(pinned, 0, kLength);
+  } else {
+    Check(fill(local, 0, kLength, runtime.stream()));
+  }
+  Check(fill(output, 0, values * sizeof(float), runtime.stream()));
+  runtime.Wait();
+  double total_ms = 0;
+  for (auto _ : state) {
+    const auto [ready_time, total_time] = run();
+    state.SetIterationTime(std::chrono::duration<double>(ready_time).count());
+    total_ms += std::chrono::duration<double, std::milli>(total_time).count();
+  }
+
+  if (!download) {
+    std::memset(pinned, 0, kLength);
+    Check(
+        copy(pinned, local, kLength, hipMemcpyDeviceToHost, runtime.stream()));
+    runtime.Wait();
+  }
+  for (size_t i = 0; i < kCopies; ++i) {
+    const auto* bytes = pinned + i * kChunk;
+    Require(std::all_of(bytes, bytes + kChunk,
+                        [i](uint8_t byte) { return byte == i + 1; }),
+            "pinned copy payload mismatch");
+  }
+  if (compute) {
+    float expected = 0.0f;
+    for (uint32_t i = 0; i < iterations; ++i) {
+      expected = std::fma(expected, 0.9999f, 0.0001f);
+    }
+    std::vector<float> actual(values);
+    Check(runtime.Resolve<decltype(&hipMemcpy)>("hipMemcpy")(
+        actual.data(), output, values * sizeof(float), hipMemcpyDeviceToHost));
+    Require(std::all_of(actual.begin(), actual.end(),
+                        [expected](float value) { return value == expected; }),
+            "concurrent arithmetic result mismatch");
+  }
+  Check(release(output));
+  Check(runtime.Resolve<decltype(&hipStreamDestroy)>("hipStreamDestroy")(
+      compute_stream));
+  Check(release(device));
+  Check(runtime.Resolve<decltype(&hipFreeHost)>("hipHostFree")(host));
+  state.SetLabel(runtime.label());
+  state.SetBytesProcessed(state.iterations() * kLength);
+  state.counters["total_ms"] =
+      benchmark::Counter(total_ms, benchmark::Counter::kAvgIterations);
+}
+
+BENCHMARK_CAPTURE(PinnedOverlap, Upload, hipMemcpyHostToDevice)
+    ->Name("HIP/PinnedOverlap/Upload")
+    ->ArgName("compute")
+    ->Arg(0)
+    ->Arg(1)
+    ->Unit(benchmark::kMillisecond)
+    ->UseManualTime();
+BENCHMARK_CAPTURE(PinnedOverlap, Download, hipMemcpyDeviceToHost)
+    ->Name("HIP/PinnedOverlap/Download")
+    ->ArgName("compute")
+    ->Arg(0)
+    ->Arg(1)
+    ->Unit(benchmark::kMillisecond)
+    ->UseManualTime();
 
 }  // namespace

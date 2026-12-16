@@ -6,6 +6,20 @@
 
 HRX_CTS_TEST_ATTRIBUTE_KERNEL void hrx_noop(void) {}
 
+// Finite arithmetic for measuring copies on another stream. Keep the
+// accumulator in registers so the workload does not stream through memory.
+HRX_CTS_TEST_ATTRIBUTE_KERNEL void hrx_fma_repeated(float* output,
+                                                    unsigned int iterations) {
+  const unsigned int index =
+      __builtin_amdgcn_workgroup_id_x() * __builtin_amdgcn_workgroup_size_x() +
+      __builtin_amdgcn_workitem_id_x();
+  float value = 0.0f;
+  for (unsigned int i = 0; i < iterations; ++i) {
+    value = __builtin_fmaf(value, 0.9999f, 0.0001f);
+  }
+  output[index] = value;
+}
+
 typedef unsigned int hrx_read_vector_t __attribute__((ext_vector_type(4)));
 
 // Grid-stride reads repeated over the same allocation, with a unique output
