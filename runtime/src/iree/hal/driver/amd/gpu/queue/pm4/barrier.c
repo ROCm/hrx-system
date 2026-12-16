@@ -6,6 +6,7 @@
 
 #include "iree/hal/driver/amd/gpu/queue/pm4/barrier.h"
 
+#include "iree/hal/driver/amd/gpu/queue/isa.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/commands.h"
 
 // ACQUIRE_MEM GCR fields. Bit 6 writes back scalar K$ on GFX11/GFX12.0 and
@@ -29,15 +30,14 @@ iree_status_t iree_hal_amd_gpu_pm4_barrier_profile_initialize(
     iree_hal_amd_gpu_gfxip_version_t gfxip,
     iree_hal_amd_gpu_pm4_barrier_profile_t* out_profile) {
   *out_profile = (iree_hal_amd_gpu_pm4_barrier_profile_t){0};
-  const bool gfx11 = gfxip.major == 11 &&
-                     (gfxip.minor == 0 || gfxip.minor == 5 || gfxip.minor == 7);
-  const bool gfx12 = gfxip.major == 12 && gfxip.minor == 0;
-  const bool gfx125 = gfxip.major == 12 && gfxip.minor == 5;
-  if (!gfx11 && !gfx12 && !gfx125) {
+  const iree_hal_amd_gpu_queue_isa_t isa = iree_hal_amd_gpu_queue_isa(gfxip);
+  if (!iree_hal_amd_gpu_queue_isa_has_pm4(isa)) {
     return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
                             "PM4 cache encoding is unavailable for gfx%u.%u.%u",
                             gfxip.major, gfxip.minor, gfxip.stepping);
   }
+  const bool gfx11 = isa == IREE_HAL_AMD_GPU_QUEUE_ISA_GFX11;
+  const bool gfx125 = isa == IREE_HAL_AMD_GPU_QUEUE_ISA_GFX125;
   const uint32_t lower_writeback =
       IREE_HAL_AMD_GPU_PM4_GCR_LOWER_WB | IREE_HAL_AMD_GPU_PM4_GCR_SEQ_FORWARD;
   const uint32_t shader = lower_writeback | IREE_HAL_AMD_GPU_PM4_GCR_GLK_INV |

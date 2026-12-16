@@ -7,8 +7,7 @@
 #ifndef IREE_HAL_DRIVER_AMD_GPU_QUEUE_FIXUP_H_
 #define IREE_HAL_DRIVER_AMD_GPU_QUEUE_FIXUP_H_
 
-#include "iree/hal/driver/amd/gpu/image/image.h"
-#include "iree/hal/driver/amd/gpu/target/identity.h"
+#include "iree/base/api.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -56,13 +55,6 @@ typedef struct iree_hal_amd_gpu_fixup_arguments_t {
 } iree_hal_amd_gpu_fixup_arguments_t;
 static_assert(sizeof(iree_hal_amd_gpu_fixup_arguments_t) == 32,
               "fixup kernargs match the compiled ABI");
-
-// Returns the relocation-free kernel and descriptor for a supported physical
-// target. Cold device construction places this code once and prepares its
-// launch state. No compiler or code-object parser is required by the runtime.
-iree_status_t iree_hal_amd_gpu_fixup_program_query(
-    iree_hal_amd_gpu_gfxip_version_t gfxip, iree_const_byte_span_t* out_code,
-    iree_hal_amd_gpu_image_kernel_t* out_kernel);
 
 #ifdef __cplusplus
 }  // extern "C"

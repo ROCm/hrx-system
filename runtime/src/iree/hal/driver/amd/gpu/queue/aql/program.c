@@ -7,6 +7,7 @@
 #include "iree/hal/driver/amd/gpu/queue/aql/program.h"
 
 #include "iree/base/internal/memory_copy.h"
+#include "iree/hal/driver/amd/gpu/queue/builtin.h"
 #include "iree/hal/driver/amd/status.h"
 
 iree_hal_amd_gpu_aql_packet_t iree_hal_amd_gpu_aql_control_program_packet(
@@ -22,24 +23,22 @@ iree_hal_amd_gpu_aql_packet_t iree_hal_amd_gpu_aql_control_program_packet(
   return iree_hal_amd_gpu_aql_packet_dispatch(&dispatch);
 }
 
-// Cold placement input. Each descriptor names one aligned instruction range
-// within the same allocation; no parser or runtime compiler is involved.
-typedef struct iree_hal_amd_gpu_aql_builtin_t {
-  // Relocation-free immutable instruction bytes.
-  iree_const_byte_span_t code;
-  // Native descriptor register and ABI facts.
-  iree_hal_amd_gpu_image_kernel_t kernel;
-  // Complete argument extent in bytes.
-  uint32_t argument_length;
-  // Pool field receiving the placed descriptor address.
-  uint64_t* kernel_object;
-} iree_hal_amd_gpu_aql_builtin_t;
-
 iree_status_t iree_hal_amd_gpu_aql_program_pool_initialize(
     iree_hal_amd_gpu_context_t* context, uint32_t native_family_ordinal,
     uint32_t queue_count, iree_allocator_t host_allocator,
     iree_hal_amd_gpu_aql_program_pool_t* out_pool) {
   *out_pool = (iree_hal_amd_gpu_aql_program_pool_t){0};
+  const iree_hal_amd_gpu_gfxip_version_t gfxip = {
+      context->target_info.gfx_ip.major, context->target_info.gfx_ip.minor,
+      context->target_info.gfx_ip.stepping};
+  const iree_hal_amd_gpu_builtin_set_t* set =
+      iree_hal_amd_gpu_builtin_set(gfxip);
+  if (!set) {
+    return iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "AQL queue programs are unavailable for gfx%u.%u.%u", gfxip.major,
+        gfxip.minor, gfxip.stepping);
+  }
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_program_pool_initialize(
       context, native_family_ordinal, queue_count,
       AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE |
@@ -48,55 +47,29 @@ iree_status_t iree_hal_amd_gpu_aql_program_pool_initialize(
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_input_memory_initialize(
       context, native_family_ordinal, AMDF_MEMORY_ACCESS_READ,
       &out_pool->inputs));
-  const iree_hal_amd_gpu_gfxip_version_t gfxip = {
-      context->target_info.gfx_ip.major, context->target_info.gfx_ip.minor,
-      context->target_info.gfx_ip.stepping};
-  iree_hal_amd_gpu_aql_builtin_t builtins[] = {
-      {.argument_length = sizeof(iree_hal_amd_gpu_blit_arguments_t),
-       .kernel_object = &out_pool->blit},
-      {.argument_length = sizeof(iree_hal_amd_gpu_fixup_arguments_t),
-       .kernel_object = &out_pool->fixup},
-      {.argument_length = sizeof(iree_hal_amd_gpu_aql_materialize_arguments_t),
-       .kernel_object = &out_pool->materialize},
-      {.argument_length = sizeof(iree_hal_amd_gpu_aql_indirect_arguments_t),
-       .kernel_object = &out_pool->indirect},
-      {.argument_length =
-           sizeof(iree_hal_amd_gpu_aql_materialize_profile_arguments_t),
-       .kernel_object = &out_pool->materialize_profile},
-      {.argument_length = sizeof(iree_hal_amd_gpu_control_program_arguments_t),
-       .kernel_object = &out_pool->control[0]},
-      {.argument_length = sizeof(iree_hal_amd_gpu_control_program_arguments_t),
-       .kernel_object = &out_pool->control[1]},
-      {.argument_length = sizeof(iree_hal_amd_gpu_control_program_arguments_t),
-       .kernel_object = &out_pool->control[2]},
-      {.argument_length = sizeof(iree_hal_amd_gpu_control_program_arguments_t),
-       .kernel_object = &out_pool->control[3]},
+  const struct {
+    // Immutable instructions and native launch requirements.
+    const iree_hal_amd_gpu_builtin_t* program;
+    // Address of the placed AMDHSA descriptor.
+    uint64_t* kernel_object;
+  } builtins[] = {
+      {&set->blit, &out_pool->blit},
+      {&set->apply_fixups, &out_pool->fixup},
+      {&set->materialize, &out_pool->materialize},
+      {&set->patch_indirect, &out_pool->indirect},
+      {&set->materialize_profile, &out_pool->materialize_profile},
+      {&set->control_device_32, &out_pool->control[0]},
+      {&set->control_device_64, &out_pool->control[1]},
+      {&set->control_system_32, &out_pool->control[2]},
+      {&set->control_system_64, &out_pool->control[3]},
   };
   const uint32_t builtin_count = IREE_ARRAYSIZE(builtins);
-  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_blit_program_query(
-      gfxip, &builtins[0].code, &builtins[0].kernel));
-  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_fixup_program_query(
-      gfxip, &builtins[1].code, &builtins[1].kernel));
-  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_materialize_program_query(
-      gfxip, false, &builtins[2].code, &builtins[2].kernel));
-  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_indirect_program_query(
-      gfxip, &builtins[3].code, &builtins[3].kernel));
-  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_materialize_program_query(
-      gfxip, true, &builtins[4].code, &builtins[4].kernel));
-  iree_status_t status = iree_ok_status();
-  for (uint32_t i = 0;
-       i < IREE_HAL_AMD_GPU_CONTROL_PROGRAM_COUNT && iree_status_is_ok(status);
-       ++i) {
-    status = iree_hal_amd_gpu_control_program_query(
-        gfxip, i, &builtins[5 + i].code, &builtins[5 + i].kernel);
-  }
-  IREE_RETURN_IF_ERROR(status);
   const uint64_t descriptor_length = 64;
   const uint64_t code_begin =
       iree_align_uint64(builtin_count * descriptor_length, 256);
   uint64_t byte_length = code_begin;
   for (iree_host_size_t i = 0; i < builtin_count; ++i) {
-    byte_length += iree_align_uint64(builtins[i].code.data_length, 256);
+    byte_length += iree_align_uint64(builtins[i].program->code_length, 256);
   }
   byte_length += 256;  // Instruction fetch padding after the final kernel.
   iree_byte_span_t contents;
@@ -111,27 +84,22 @@ iree_status_t iree_hal_amd_gpu_aql_program_pool_initialize(
   memset(contents.data, 0, byte_length);
   uint64_t code_offset = code_begin;
   for (iree_host_size_t i = 0; i < builtin_count; ++i) {
-    const iree_hal_amd_gpu_aql_builtin_t* builtin = &builtins[i];
+    const iree_hal_amd_gpu_builtin_t* builtin = builtins[i].program;
     const uint64_t descriptor_offset = i * descriptor_length;
     uint8_t* descriptor = contents.data + descriptor_offset;
     // Fixed LDS/private sizes and all reserved descriptor bytes remain zero.
     iree_unaligned_store_le_u32(descriptor + 8, builtin->argument_length);
     iree_unaligned_store_le_u64(descriptor + 16,
                                 code_offset - descriptor_offset);
-    iree_unaligned_store_le_u32(descriptor + 44,
-                                builtin->kernel.compute_pgm_rsrc3);
-    iree_unaligned_store_le_u32(descriptor + 48,
-                                builtin->kernel.compute_pgm_rsrc1);
-    iree_unaligned_store_le_u32(descriptor + 52,
-                                builtin->kernel.compute_pgm_rsrc2);
-    iree_unaligned_store_le_u16(descriptor + 56,
-                                builtin->kernel.code_properties);
-    iree_unaligned_store_le_u16(descriptor + 58,
-                                builtin->kernel.kernarg_preload);
-    memcpy(contents.data + code_offset, builtin->code.data,
-           builtin->code.data_length);
-    *builtin->kernel_object = address + descriptor_offset;
-    code_offset += iree_align_uint64(builtin->code.data_length, 256);
+    iree_unaligned_store_le_u32(descriptor + 44, builtin->compute_pgm_rsrc3);
+    iree_unaligned_store_le_u32(descriptor + 48, builtin->compute_pgm_rsrc1);
+    iree_unaligned_store_le_u32(descriptor + 52, builtin->compute_pgm_rsrc2);
+    iree_unaligned_store_le_u16(descriptor + 56, builtin->code_properties);
+    iree_unaligned_store_le_u16(descriptor + 58, builtin->kernarg_preload);
+    memcpy(contents.data + code_offset, iree_hal_amd_gpu_builtin_code(builtin),
+           builtin->code_length);
+    *builtins[i].kernel_object = address + descriptor_offset;
+    code_offset += iree_align_uint64(builtin->code_length, 256);
   }
   return iree_ok_status();
 }

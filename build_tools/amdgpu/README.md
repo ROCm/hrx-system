@@ -134,11 +134,54 @@ python3 dev.py bazel test --//loom/config/arch/amdgpu:targets=gfx1152 \
   //loom/src/loom/target/arch/amdgpu:target_info_test \
   //loom/src/loom/target/emit/native/amdgpu:descriptor_test \
   //libamdf/cts/gpu/kernels:kernel_test \
+  //runtime/src/iree/hal/driver/amd/gpu/queue/builtin:builtin_test \
   //runtime/src/iree/hal/driver/amd/gpu/target:code_object_test
 ```
 
 Repeat with `loom_defaults` to exercise the full build. Live device tests
 qualify discovery, queues, and execution on the physical processor.
+
+### HAL queue programs
+
+The HAL places small native kernels for copies, fixups, memory controls,
+and indirect dispatch when it creates a queue program pool.
+The [queue ISA](../../runtime/src/iree/hal/driver/amd/gpu/queue/isa.h)
+selects the set by GFX IP. A new stepping in a supported family inherits
+that selection. Its compiler profile automatically adds it to the
+[source comparison](../../runtime/src/iree/hal/driver/amd/gpu/queue/builtin/BUILD.bazel).
+
+Bazel and CMake generate the table as part of the GPU HAL build. Each
+generic Loom processor and `gfx90a` supplies one AQL image. Each PM4 family
+adds one image for its grid writer. The embedder reads the kernel symbols
+and launch descriptors with the HAL image reader and stores identical
+instructions once. The runtime contains only the resulting instructions
+and placement data.
+
+The build-host `loom-link` and `loom-compile` need all representative
+profiles even when the product compiler has a narrower selection or
+`LOOM_BUILD=OFF`. Native builds arrange these tools automatically.
+CMake cross builds need both tools and `iree-amd-gpu-queue-embed` in
+`IREE_HOST_BIN_DIR`.
+
+Sharing a set requires the same instruction bytes and launch requirements
+for every entry. For example, the raw queue programs agree for
+`gfx1250-strict` and `gfx1250`. An A0 device still requires an A0 code
+object for an application kernel. The image loader checks that contract
+independently.
+
+After a compiler or kernel change, compare the emitted code for every
+processor and check its kernarg layout and launch dimensions against the
+host ABI.
+
+```bash
+python3 dev.py bazel test --//loom/config/arch/amdgpu:targets=loom_defaults \
+  //runtime/src/iree/hal/driver/amd/gpu/queue/builtin:builtin_test
+```
+
+A restricted compiler checks only the profiles it can emit. If a sibling
+differs, inspect its lowering and descriptor. A required encoding difference
+needs its own queue ISA and representative. Changes to packet formats or
+application image compatibility require separate evidence.
 
 ## Bazel Integration
 

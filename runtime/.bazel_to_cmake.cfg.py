@@ -82,6 +82,8 @@ class RuntimeBuildFileFunctions(
 
     def iree_runtime_cc_binary(self, deps=[], **kwargs):
         kwargs = self._apply_runtime_cmake_policy(kwargs)
+        if "hostonly" in kwargs.get("tags", []):
+            kwargs["_cmake_options"] = ("HOSTONLY", "EXCLUDE_FROM_ALL")
         self.cc_binary(deps=deps + ["//runtime/src:defines"], **kwargs)
 
     def iree_runtime_cc_test(self, deps=[], resource_group=None, **kwargs):

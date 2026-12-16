@@ -11,6 +11,7 @@
 #include <tuple>
 #include <vector>
 
+#include "iree/hal/driver/amd/gpu/queue/builtin.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
@@ -34,12 +35,12 @@ TEST_P(ProgramTest, NativeEntryPublishesItsActualProducers) {
   iree_hal_amd_gpu_pm4_program_pool_t pool = {
       .chain = chain,
   };
-  iree_const_byte_span_t code;
-  iree_hal_amd_gpu_image_kernel_t kernel;
-  IREE_ASSERT_OK(iree_hal_amd_gpu_fixup_program_query(version, &code, &kernel));
+  const auto* builtins = iree_hal_amd_gpu_builtin_set(version);
+  ASSERT_NE(builtins, nullptr);
+  auto kernel = iree_hal_amd_gpu_builtin_kernel(&builtins->apply_fixups, 0);
   IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(version, 0, &kernel,
                                                         0x100000, &pool.fixup));
-  IREE_ASSERT_OK(iree_hal_amd_gpu_blit_program_query(version, &code, &kernel));
+  kernel = iree_hal_amd_gpu_builtin_kernel(&builtins->blit, 0);
   IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(version, 0, &kernel,
                                                         0x200000, &pool.blit));
 

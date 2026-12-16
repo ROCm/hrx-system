@@ -702,7 +702,8 @@ TEST_F(GpuNativeRecordingTest, DependentDispatchOrdersSetupAndLaunch) {
   const iree_hal_memory_barrier_t memory = {
       .source_scope = IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE,
       .target_scope = IREE_HAL_ACCESS_SCOPE_DISPATCH_READ |
-                      IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE};
+                      IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE,
+  };
   const auto* queue =
       reinterpret_cast<iree_hal_amd_gpu_pm4_queue_t*>(queues_[0]);
   const auto& profile = queue->options.barriers;

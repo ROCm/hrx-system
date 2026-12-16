@@ -1,0 +1,213 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("//build_tools/bazel:generate.bzl", "iree_generated_files")
+load("//build_tools/embed_data:build_defs.bzl", "iree_c_embed_data")
+load("//loom/build_tools/amdgpu:descriptor_sets.bzl", "loom_amdgpu_selected_descriptor_set_values")
+load(
+    "//loom/build_tools/amdgpu:target_config.bzl",
+    "LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY",
+    "LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET",
+    "LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_BY_TARGET",
+    "LOOM_AMDGPU_SUPPORTED_CODE_OBJECT_PROCESSORS",
+)
+load("//loom/build_tools/bazel:build_defs.bzl", "loom_config_compatible_with")
+load("//loom/build_tools/bazel:defs.bzl", "loom_kernel_binary", "loom_target_profile")
+load("//runtime/build_tools/bazel:cc.bzl", "iree_runtime_cc_binary")
+load("//runtime/build_tools/bazel:cc_test.bzl", "iree_runtime_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = ["layering_check"],
+    licenses = ["notice"],
+)
+
+# Both protocols use the blit, fixup and control entries from the AQL image.
+# PM4 needs only its grid writer in addition to those shared entries.
+_SOURCES = {
+    "aql": [
+        "blit.loom",
+        "fixup.loom",
+        "control_program.loom",
+        "indirect.loom",
+        "materialize.loom",
+    ],
+    "pm4": ["dispatch_info.loom"],
+}
+
+_CAPABILITIES = LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET
+
+# The HAL places raw instructions, independent of code-object admission.
+# GFX90A is the only queue ISA without a generic representative.
+_REPRESENTATIVES = ["gfx90a"] + LOOM_AMDGPU_SUPPORTED_CODE_OBJECT_PROCESSORS
+
+_NATIVE = select({
+    "//runtime/config/hal:driver_amd_gpu": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+_KEYS = {capability: key for key, capability in LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY.items()}
+
+# Each grid reads a DWORD at an integer device address in the native packet.
+# Bind just that instruction to the profile selected for this image.
+_LOADS = {
+    _CAPABILITIES[target]: "global_load_dword_vaddr" if profile == "gfx9" else "global_load_b32_vaddr"
+    for target, profile in LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_BY_TARGET.items()
+}
+
+[
+    write_file(
+        name = "load_" + capability,
+        testonly = capability not in [_CAPABILITIES[target] for target in _REPRESENTATIVES],
+        out = "load_" + capability + ".loom",
+        content = [
+            "low.func.def target<" + _KEYS[capability] + "> @load_word(%address: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {",
+            "  %value = " + instruction + " %address : reg<amdgpu.vgpr>",
+            "  return %value",
+            "}",
+            "func.def inline @load_native_word(%address: i64) -> (i32) {",
+            "  %value = low.invoke readonly inline @load_word(%address) : (i64) -> (i32)",
+            "  func.return %value : i32",
+            "}",
+            "",
+        ],
+    )
+    for capability, instruction in _LOADS.items()
+]
+
+_COMPATIBILITY = {
+    capability: loom_config_compatible_with([
+        "//loom/config/emit:amdgpu_elf",
+        "//loom/config/arch/amdgpu:" + capability,
+    ])
+    for capability in _LOADS
+}
+
+[
+    loom_target_profile(
+        name = "profile_" + target,
+        testonly = target not in _REPRESENTATIVES,
+        family = "amdgpu",
+        selector = target,
+        target_compatible_with = _COMPATIBILITY[capability],
+    )
+    for target, capability in _CAPABILITIES.items()
+]
+
+_IMAGES = {
+    mode + "_" + target: (mode, target, capability)
+    for target, capability in _CAPABILITIES.items()
+    for mode in _SOURCES
+    if mode == "aql" or LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_BY_TARGET[target] in [
+        "gfx11",
+        "gfx12",
+        "gfx125",
+    ]
+}
+
+[
+    loom_kernel_binary(
+        name = name,
+        testonly = target not in _REPRESENTATIVES,
+        srcs = _SOURCES[mode] + [
+            "grid.loom",
+            ":load_" + capability,
+        ],
+        out = name + ".hsaco",
+        host_amdgpu_targets = _REPRESENTATIVES if target in _REPRESENTATIVES else [],
+        target = ":profile_" + target,
+        target_compatible_with = _NATIVE if target in _REPRESENTATIVES else _NATIVE + _COMPATIBILITY[capability],
+    )
+    for name, (mode, target, capability) in _IMAGES.items()
+]
+
+# Both host consumers use the same portable HSACO reader as the driver.
+_IMAGE_DEPS = [
+    "//runtime/src/iree/base",
+    "//runtime/src/iree/hal/driver/amd/gpu/image",
+    "//runtime/src/iree/hal/driver/amd/gpu/image:hsaco",
+    "//runtime/src/iree/hal/driver/amd/gpu/queue:isa",
+]
+
+iree_runtime_cc_binary(
+    name = "iree-amd-gpu-queue-embed",
+    srcs = [
+        "embed.cc",
+        "image.h",
+    ],
+    tags = [
+        "hostonly",
+        "manual",
+    ],
+    target_compatible_with = _NATIVE,
+    deps = _IMAGE_DEPS + ["//runtime/src/iree/io:file_handle"],
+)
+
+_BUILTIN_IMAGES = [
+    ":" + name
+    for name, (_, target, _) in _IMAGES.items()
+    if target in _REPRESENTATIVES
+]
+
+iree_generated_files(
+    name = "table",
+    srcs = _BUILTIN_IMAGES,
+    outs = ["builtin_table.inl"],
+    args = ["$(location " + image + ")" for image in _BUILTIN_IMAGES],
+    output_args = {"builtin_table.inl": "{path}"},
+    target_compatible_with = _NATIVE,
+    tool = ":iree-amd-gpu-queue-embed",
+    visibility = ["//runtime/src/iree/hal/driver/amd/gpu/queue:__pkg__"],
+)
+
+_TEST_COMPATIBILITY = _NATIVE + loom_config_compatible_with([
+    "//loom/config/emit:amdgpu_elf",
+]) + select(dict(
+    [(
+        "//loom/config/arch/amdgpu:" + capability,
+        [],
+    ) for capability in _LOADS] + [
+        (
+            "//conditions:default",
+            ["@platforms//:incompatible"],
+        ),
+    ],
+))
+
+iree_c_embed_data(
+    name = "images",
+    testonly = True,
+    srcs = loom_amdgpu_selected_descriptor_set_values({
+        capability: [":" + name for name, image in _IMAGES.items() if image[2] == capability]
+        for capability in _LOADS
+    }),
+    c_file_output = "images.c",
+    flatten = True,
+    h_file_output = "images.h",
+    identifier = "iree_hal_amd_gpu_builtin_images",
+    target_compatible_with = _TEST_COMPATIBILITY,
+)
+
+iree_runtime_cc_test(
+    name = "builtin_test",
+    srcs = [
+        "builtin_test.cc",
+        "image.h",
+    ],
+    target_compatible_with = _TEST_COMPATIBILITY,
+    deps = _IMAGE_DEPS + [
+        ":images",
+        "//runtime/src/iree/hal/driver/amd/gpu/queue:blit",
+        "//runtime/src/iree/hal/driver/amd/gpu/queue:builtin",
+        "//runtime/src/iree/hal/driver/amd/gpu/queue:control_program",
+        "//runtime/src/iree/hal/driver/amd/gpu/queue:fixup",
+        "//runtime/src/iree/hal/driver/amd/gpu/queue:grid",
+        "//runtime/src/iree/hal/driver/amd/gpu/queue/aql:materialize",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)

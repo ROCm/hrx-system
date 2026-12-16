@@ -7,8 +7,6 @@
 #ifndef IREE_HAL_DRIVER_AMD_GPU_QUEUE_BLIT_H_
 #define IREE_HAL_DRIVER_AMD_GPU_QUEUE_BLIT_H_
 
-#include "iree/hal/driver/amd/gpu/image/image.h"
-#include "iree/hal/driver/amd/gpu/target/identity.h"
 #include "iree/hal/queue.h"
 
 #ifdef __cplusplus
@@ -67,12 +65,6 @@ static inline uint32_t iree_hal_amd_gpu_blit_workgroup_count(uint64_t length) {
 uint64_t iree_hal_amd_gpu_blit_prepare_region(
     const iree_hal_transfer_region_t* region, uint64_t offset,
     uint64_t capacity, iree_hal_amd_gpu_blit_arguments_t* out_arguments);
-
-// Selects relocation-free native instructions and their descriptor. The cold
-// owner places this once; no compiler or HSACO parser is in the runtime path.
-iree_status_t iree_hal_amd_gpu_blit_program_query(
-    iree_hal_amd_gpu_gfxip_version_t gfxip, iree_const_byte_span_t* out_code,
-    iree_hal_amd_gpu_image_kernel_t* out_kernel);
 
 #ifdef __cplusplus
 }  // extern "C"

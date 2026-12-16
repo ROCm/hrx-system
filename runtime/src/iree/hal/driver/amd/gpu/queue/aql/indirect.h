@@ -7,47 +7,12 @@
 #ifndef IREE_HAL_DRIVER_AMD_GPU_QUEUE_AQL_INDIRECT_H_
 #define IREE_HAL_DRIVER_AMD_GPU_QUEUE_AQL_INDIRECT_H_
 
-#include "iree/hal/driver/amd/gpu/image/image.h"
 #include "iree/hal/driver/amd/gpu/queue/aql/dispatch.h"
-#include "iree/hal/driver/amd/gpu/target/identity.h"
+#include "iree/hal/driver/amd/gpu/queue/grid.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif  // __cplusplus
-
-// Device-time geometry publication. The target body is complete but its header
-// remains INVALID until this invocation writes the grids and hidden counts.
-// Every target access is a store; fixed launch facts never come from the ring.
-typedef struct iree_hal_amd_gpu_aql_indirect_arguments_t {
-  // GPU address of the exclusively reserved target packet.
-  uint64_t packet;
-  // GPU address of three execution-time uint32_t workgroup counts.
-  uint64_t counts;
-  // GPU address of the target's runtime-owned native arguments, or zero when
-  // every count offset is absent.
-  uint64_t arguments;
-  // GPU address of the queue-owned cooperative grid state, or zero for an
-  // ordinary indirect dispatch.
-  uint64_t grid_sync;
-  // Complete admitted dispatch header/setup DWORD, published last.
-  uint32_t header;
-  // Full workgroup size in X/Y/Z, copied from the admitted launch.
-  uint32_t workgroup_size[3];
-  // Hidden count byte offsets. UINT32_MAX means absent. A nonzero high
-  // halfword otherwise gives the exclusive end of a halfword table whose
-  // start is in the low halfword, relative to the private argument base.
-  uint32_t count_destinations[3];
-  // Initialized ABI padding, ignored by the shader.
-  uint32_t reserved;
-} iree_hal_amd_gpu_aql_indirect_arguments_t;
-static_assert(sizeof(iree_hal_amd_gpu_aql_indirect_arguments_t) == 64,
-              "indirect kernargs match the compiled ABI");
-
-// Returns relocation-free instructions and launch descriptor facts. This cold
-// query never invokes a compiler or parses a code object.
-iree_status_t iree_hal_amd_gpu_aql_indirect_program_query(
-    iree_hal_amd_gpu_gfxip_version_t gfxip, iree_const_byte_span_t* out_code,
-    iree_hal_amd_gpu_image_kernel_t* out_kernel);
 
 // Encodes the runtime-owned XYZ destinations, or UINT32_MAX for each
 // absent or caller-owned field.

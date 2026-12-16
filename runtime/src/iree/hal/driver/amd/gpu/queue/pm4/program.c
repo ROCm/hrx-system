@@ -7,8 +7,8 @@
 #include "iree/hal/driver/amd/gpu/queue/pm4/program.h"
 
 #include "iree/base/internal/memory_copy.h"
+#include "iree/hal/driver/amd/gpu/queue/builtin.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/commands.h"
-#include "iree/hal/driver/amd/gpu/queue/pm4/dispatch.h"
 #include "iree/hal/driver/amd/status.h"
 
 iree_status_t iree_hal_amd_gpu_pm4_program_pool_initialize(
@@ -16,6 +16,17 @@ iree_status_t iree_hal_amd_gpu_pm4_program_pool_initialize(
     uint32_t queue_count, bool chain, iree_allocator_t host_allocator,
     iree_hal_amd_gpu_pm4_program_pool_t* out_pool) {
   *out_pool = (iree_hal_amd_gpu_pm4_program_pool_t){.chain = chain};
+  const iree_hal_amd_gpu_gfxip_version_t gfxip = {
+      context->target_info.gfx_ip.major, context->target_info.gfx_ip.minor,
+      context->target_info.gfx_ip.stepping};
+  const iree_hal_amd_gpu_builtin_set_t* set =
+      iree_hal_amd_gpu_builtin_set(gfxip);
+  if (!set || !set->prepare_grids.code_length) {
+    return iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "PM4 queue programs are unavailable for gfx%u.%u.%u", gfxip.major,
+        gfxip.minor, gfxip.stepping);
+  }
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_program_pool_initialize(
       context, native_family_ordinal, queue_count,
       AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE |
@@ -24,29 +35,25 @@ iree_status_t iree_hal_amd_gpu_pm4_program_pool_initialize(
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_input_memory_initialize(
       context, native_family_ordinal, AMDF_MEMORY_ACCESS_READ,
       &out_pool->inputs));
-  iree_hal_amd_gpu_gfxip_version_t gfxip = {
-      context->target_info.gfx_ip.major, context->target_info.gfx_ip.minor,
-      context->target_info.gfx_ip.stepping};
-  iree_const_byte_span_t code[3 + IREE_HAL_AMD_GPU_CONTROL_PROGRAM_COUNT];
-  iree_hal_amd_gpu_image_kernel_t kernels[IREE_ARRAYSIZE(code)];
-  IREE_RETURN_IF_ERROR(
-      iree_hal_amd_gpu_fixup_program_query(gfxip, &code[0], &kernels[0]));
-  IREE_RETURN_IF_ERROR(
-      iree_hal_amd_gpu_blit_program_query(gfxip, &code[1], &kernels[1]));
-  IREE_RETURN_IF_ERROR(
-      iree_hal_amd_gpu_pm4_grid_program_query(gfxip, &code[2], &kernels[2]));
-  iree_status_t status = iree_ok_status();
-  for (uint32_t i = 0;
-       i < IREE_HAL_AMD_GPU_CONTROL_PROGRAM_COUNT && iree_status_is_ok(status);
-       ++i) {
-    status = iree_hal_amd_gpu_control_program_query(gfxip, i, &code[3 + i],
-                                                    &kernels[3 + i]);
-  }
-  IREE_RETURN_IF_ERROR(status);
+  const struct {
+    // Immutable instructions and native launch requirements.
+    const iree_hal_amd_gpu_builtin_t* program;
+    // Register state prepared for the placed kernel.
+    iree_hal_amd_gpu_pm4_launch_t* launch;
+  } builtins[] = {
+      {&set->apply_fixups, &out_pool->fixup},
+      {&set->blit, &out_pool->blit},
+      {&set->prepare_grids, &out_pool->grids},
+      {&set->control_device_32, &out_pool->control[0]},
+      {&set->control_device_64, &out_pool->control[1]},
+      {&set->control_system_32, &out_pool->control[2]},
+      {&set->control_system_64, &out_pool->control[3]},
+  };
+  const uint32_t builtin_count = IREE_ARRAYSIZE(builtins);
   uint64_t byte_length =
       256;  // Instruction fetch padding after the final entry.
-  for (uint32_t i = 0; i < IREE_ARRAYSIZE(code); ++i) {
-    byte_length += iree_align_uint64(code[i].data_length, 256);
+  for (uint32_t i = 0; i < builtin_count; ++i) {
+    byte_length += iree_align_uint64(builtins[i].program->code_length, 256);
   }
   iree_byte_span_t contents;
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_code_allocate(
@@ -60,20 +67,17 @@ iree_status_t iree_hal_amd_gpu_pm4_program_pool_initialize(
   const amdf_queue_format_features_t format_features =
       context->families[native_family_ordinal].format_features;
   memset(contents.data, 0, byte_length);
-  iree_hal_amd_gpu_pm4_launch_t* fixed[] = {&out_pool->fixup, &out_pool->blit,
-                                            &out_pool->grids};
   uint64_t offset = 0;
-  for (uint32_t i = 0; i < IREE_ARRAYSIZE(code) && iree_status_is_ok(status);
-       ++i) {
-    memcpy(contents.data + offset, code[i].data, code[i].data_length);
-    kernels[i].entry_offset = offset;
-    iree_hal_amd_gpu_pm4_launch_t* launch =
-        i < IREE_ARRAYSIZE(fixed)
-            ? fixed[i]
-            : &out_pool->control[i - IREE_ARRAYSIZE(fixed)];
+  iree_status_t status = iree_ok_status();
+  for (uint32_t i = 0; i < builtin_count && iree_status_is_ok(status); ++i) {
+    const iree_hal_amd_gpu_builtin_t* builtin = builtins[i].program;
+    memcpy(contents.data + offset, iree_hal_amd_gpu_builtin_code(builtin),
+           builtin->code_length);
+    const iree_hal_amd_gpu_image_kernel_t kernel =
+        iree_hal_amd_gpu_builtin_kernel(builtin, offset);
     status = iree_hal_amd_gpu_pm4_launch_initialize(
-        gfxip, format_features, &kernels[i], address, launch);
-    offset += iree_align_uint64(code[i].data_length, 256);
+        gfxip, format_features, &kernel, address, builtins[i].launch);
+    offset += iree_align_uint64(builtin->code_length, 256);
   }
   return status;
 }
