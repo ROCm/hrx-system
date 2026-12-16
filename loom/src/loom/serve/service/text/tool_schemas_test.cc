@@ -46,6 +46,7 @@ TEST(ToolSchemasTest,
   const char* invalid_functions[] = {
       R"({"name":"write","name":"other","parameters":{"type":"object","properties":{}}})",
       R"({"name":"write","parameters":{},"parameters":{}})",
+      R"({"name":"write","n\u0061me":"other"})",
   };
   for (const char* function : invalid_functions) {
     SCOPED_TRACE(function);

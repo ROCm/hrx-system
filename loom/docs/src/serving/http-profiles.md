@@ -430,8 +430,10 @@ descriptor, and tool-call history objects do not cause rejection. The complete
 original request remains available to the model program. Required values,
 supported content types, and the types and bounds of consumed fields are still
 checked: an unknown content type is an error rather than a silently omitted
-part of the prompt. Duplicate native fields reject, including a null followed
-by another value.
+part of the prompt. Spell native field names literally. A JSON escape in a
+native key, or a duplicate native key even when the first value is null,
+causes a request error. These rules leave model-specific extensions and the
+contents of function arguments to the model program.
 
 Optional native controls accept null as omission. This includes `tools`, output
 limits, `stream_options`, `media_io_kwargs`, image `detail`, and optional message
@@ -470,6 +472,28 @@ execution, then returns either a result or a validation error as a `role:"tool"`
 message in the next full conversation history. A bad `read({"q":"file"})` call
 can therefore receive a missing-`path` error and be corrected by the model
 without retrying an earlier successful image-generation call.
+
+In assistant history, `function.arguments` can be a string or a JSON object.
+When a call has a `function` object, an omitted or null `type` means
+`"function"`. For example, a client that already decoded the arguments can
+send the following `messages` array.
+
+```json
+[
+  {"role": "user", "content": "Read the title."},
+  {"role": "assistant", "tool_calls": [
+    {"id": "c1", "function": {"name": "read", "arguments": {"path": "title.txt"}}}
+  ]},
+  {"role": "tool", "tool_call_id": "c1", "content": "The Odyssey"}
+]
+```
+
+An empty or unsupported `type`, a competing `custom` payload, or arguments
+of another JSON type cause a request error. The tool reply can identify its
+call by ID alone. The model program can use the
+[chat request context](model-programs.md#chat-request-context) to format the
+reply with the name of the function.
+Generated calls always carry `"type":"function"` and string arguments.
 
 For model programs selecting the optional XML codec, schema type hints recover
 JSON values from untyped parameter text. Unknown parameters remain literal
@@ -543,10 +567,11 @@ such output as incomplete, even if the stream closes before an error arrives.
 
 An image-capable text deployment reports both `text` and `image` input
 modalities. Message `content` may be an ordered array of `text` and `image_url`
-parts. A text part contains `type:"text"` and `text`; an image part contains
-`type:"image_url"` and an `image_url` object with `url` and optional `detail`.
-Detail is `auto` by default, or `low` or `high`, with interpretation owned by
-the model's source policy.
+parts. A text part contains `type:"text"` and `text`. An image part contains
+`type:"image_url"` and an `image_url` field holding either a data URL string
+or an object with `url` and optional `detail`. The string form uses the same
+`auto` detail as an object with no `detail`. The model's source policy
+interprets `auto`, `low`, and `high`.
 
 Image URLs must be base64 data URLs. The server does not fetch network URLs or
 read image paths from the request. Image-enabled builds always accept static
@@ -569,7 +594,9 @@ decoding and projection; it does not require a separate image-feature cache.
 
 Models with temporal source policy accept the [vLLM pre-extracted JPEG
 sequence convention](https://docs.vllm.ai/en/latest/features/multimodal_inputs/#video-inputs)
-through `video_url`. A request can interleave video, images, and text:
+through `video_url`. The field accepts a data URL string or an object with
+that string in `url`. Both forms use the same request-wide timing options.
+The following request interleaves a two-frame clip with text.
 
 ```json
 {

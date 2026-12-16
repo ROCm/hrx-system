@@ -76,6 +76,22 @@ class RequestTest(unittest.TestCase):
         self.assertEqual(value["prompt"], "abxabx#ba")
         self.assertEqual(value["tokens"], [0, 1, 2, 0, 1, 2, 3, 1, 0])
 
+    def test_escaped_native_keys_cannot_hide_in_extensions(self):
+        for member, field in (
+            (r'"str\u0065am":false', "stream"),
+            (r'"max_completion_token\u0073":1', "max_completion_tokens"),
+        ):
+            with self.subTest(member=member):
+                result = self.execute(self.request()[:-1] + "," + member + "}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"escaped chat field '{field}'", result.stderr)
+
+        for key in (r"m\u0065ta", r"\u0061_very_long_name_for_a_model_specific_option"):
+            with self.subTest(key=key):
+                result = self.execute(self.request()[:-1] + ',"' + key + '":1}')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["prompt"], "abxa")
+
     def test_card_selects_versioned_policy_with_identical_chat_behavior(self):
         request = self.request()
         direct = self.execute(request, "bx")
@@ -167,24 +183,21 @@ class RequestTest(unittest.TestCase):
         self.assertIn("at most 4096 entries", result.stderr)
         self.assertEqual(result.stdout, "")
 
-    def test_rejects_remote_image_urls(self):
-        malformed = self.request(
-            [
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": "https://example.com/a.png"},
-                        }
-                    ],
-                }
-            ]
-        )
-        result = self.execute(malformed)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("base64 PNG, JPEG, GIF, WebP, or PAM data URL", result.stderr)
-        self.assertEqual(result.stdout, "")
+    def test_media_forms_share_transport_validation(self):
+        for kind, diagnostic in (
+            ("image_url", "base64 PNG, JPEG, GIF, WebP, or PAM data URL"),
+            ("video_url", "data:video/jpeg;base64"),
+        ):
+            remote = "https://example.com/media"
+            for field in (remote, {"url": remote}):
+                with self.subTest(kind=kind, field=field):
+                    part = {"type": kind, kind: field}
+                    request = self.request([{"role": "user", "content": [part]}])
+                    result = self.execute(request)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("messages[0].content[0]:", result.stderr)
+                    self.assertIn(diagnostic, result.stderr)
+                    self.assertEqual(result.stdout, "")
 
     def test_tool_choice_preserves_declared_catalog_and_prompt(self):
         tool = {

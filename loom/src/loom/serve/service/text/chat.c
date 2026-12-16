@@ -355,15 +355,30 @@ static iree_status_t loom_serve_text_chat_inspect_image(
       iree_make_string_view((const char*)frame, sizeof(frame)));
 }
 
+// Image and video descriptors start with a required "url" field. A bare
+// string supplies just that field. Both forms borrow the original JSON string
+// so transport decoding can consume escapes without copying the payload.
+static iree_status_t loom_serve_text_chat_media_fields(
+    const loom_serve_text_chat_field_t* field, iree_host_size_t count,
+    loom_serve_text_chat_field_t* fields) {
+  if (field->type == IREE_JSON_VALUE_TYPE_STRING) {
+    fields[0].type = field->type;
+    fields[0].value = field->value;
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_chat_request_fields(field->value, count, fields));
+  return loom_serve_text_chat_required(&fields[0]);
+}
+
 static iree_status_t loom_serve_text_chat_image_part(
     loom_serve_text_chat_content_t* content, iree_host_size_t content_ordinal,
-    iree_string_view_t value) {
+    const loom_serve_text_chat_field_t* field) {
   loom_serve_text_chat_field_t fields[] = {
       {"url", LOOM_SERVE_TEXT_CHAT_STRING},
       {"detail", LOOM_SERVE_TEXT_CHAT_STRING | LOOM_SERVE_TEXT_CHAT_NULL}};
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
-      value, IREE_ARRAYSIZE(fields), fields));
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[0]));
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_chat_media_fields(field, IREE_ARRAYSIZE(fields), fields));
   loom_serve_text_chat_image_detail_t detail;
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_media_detail(&fields[1], &detail));
   const uint32_t image_begin =
@@ -412,12 +427,11 @@ static iree_string_view_t loom_serve_text_chat_video_component(
 
 static iree_status_t loom_serve_text_chat_video_part(
     loom_serve_text_chat_content_t* content, iree_host_size_t content_ordinal,
-    iree_string_view_t value) {
+    const loom_serve_text_chat_field_t* field) {
   loom_serve_text_chat_field_t fields[] = {
       {"url", LOOM_SERVE_TEXT_CHAT_STRING}};
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
-      value, IREE_ARRAYSIZE(fields), fields));
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[0]));
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_chat_media_fields(field, IREE_ARRAYSIZE(fields), fields));
   iree_string_view_t cursor = fields[0].value;
   const iree_string_view_t header =
       loom_serve_text_chat_video_component(&cursor);
@@ -504,8 +518,8 @@ static iree_status_t loom_serve_text_chat_ordered_content_part(
   loom_serve_text_chat_field_t fields[] = {
       {"type", LOOM_SERVE_TEXT_CHAT_STRING},
       {"text", LOOM_SERVE_TEXT_CHAT_STRING},
-      {"image_url", LOOM_SERVE_TEXT_CHAT_OBJECT},
-      {"video_url", LOOM_SERVE_TEXT_CHAT_OBJECT}};
+      {"image_url", LOOM_SERVE_TEXT_CHAT_STRING | LOOM_SERVE_TEXT_CHAT_OBJECT},
+      {"video_url", LOOM_SERVE_TEXT_CHAT_STRING | LOOM_SERVE_TEXT_CHAT_OBJECT}};
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
       value, IREE_ARRAYSIZE(fields), fields));
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[0]));
@@ -538,7 +552,7 @@ static iree_status_t loom_serve_text_chat_ordered_content_part(
           IREE_STATUS_INVALID_ARGUMENT,
           "image content parts cannot contain text or video_url");
     }
-    return loom_serve_text_chat_image_part(content, index, fields[2].value);
+    return loom_serve_text_chat_image_part(content, index, &fields[2]);
   }
   if (iree_string_view_equal(fields[0].value, IREE_SV("video_url"))) {
     IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[3]));
@@ -547,7 +561,7 @@ static iree_status_t loom_serve_text_chat_ordered_content_part(
           IREE_STATUS_INVALID_ARGUMENT,
           "video content parts cannot contain text or image_url");
     }
-    return loom_serve_text_chat_video_part(content, index, fields[3].value);
+    return loom_serve_text_chat_video_part(content, index, &fields[3]);
   }
   return iree_make_status(
       IREE_STATUS_INVALID_ARGUMENT,
@@ -897,16 +911,14 @@ iree_status_t loom_serve_text_chat_prepare_input(
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
 
-// Function records have the same decoded name/argument semantics in client
-// history and generated output. The scratch owner retains both through the
-// synchronous source formatter call.
+// The formatter borrows decoded strings from scratch and object arguments
+// directly from the request. Only assistant history admits the object form.
 static iree_status_t loom_serve_text_chat_function_decode(
-    iree_string_view_t value, loom_serve_text_chat_field_flags_t flags,
-    iree_string_builder_t* scratch, iree_string_view_t* out_name,
-    iree_string_view_t* out_arguments) {
+    iree_string_view_t value, uint32_t argument_types,
+    loom_serve_text_chat_field_flags_t flags, iree_string_builder_t* scratch,
+    iree_string_view_t* out_name, iree_string_view_t* out_arguments) {
   loom_serve_text_chat_field_t fields[] = {
-      {"name", LOOM_SERVE_TEXT_CHAT_STRING},
-      {"arguments", LOOM_SERVE_TEXT_CHAT_STRING}};
+      {"name", LOOM_SERVE_TEXT_CHAT_STRING}, {"arguments", argument_types}};
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_fields_read(
       value, IREE_ARRAYSIZE(fields), fields, flags));
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[0]));
@@ -914,6 +926,11 @@ static iree_status_t loom_serve_text_chat_function_decode(
   iree_string_builder_reset(scratch);
   IREE_RETURN_IF_ERROR(
       loom_serve_text_chat_append_decoded(scratch, fields[0].value));
+  if (fields[1].type == IREE_JSON_VALUE_TYPE_OBJECT) {
+    *out_name = iree_string_builder_view(scratch);
+    *out_arguments = fields[1].value;
+    return iree_ok_status();
+  }
   const iree_host_size_t name_length = iree_string_builder_size(scratch);
   IREE_RETURN_IF_ERROR(
       loom_serve_text_chat_append_decoded(scratch, fields[1].value));
@@ -980,7 +997,7 @@ typedef struct loom_serve_text_chat_history_t {
   iree_string_builder_t content_records;
   // Message-local display geometry and presentation time for inspected inputs.
   iree_string_builder_t frame_records;
-  // Decoded function name and argument JSON, stable through source rendering.
+  // Decoded function name and string arguments for one formatter invocation.
   iree_string_builder_t arguments;
   // Decoded reasoning content for one message.
   iree_string_builder_t reasoning;
@@ -992,9 +1009,16 @@ typedef struct loom_serve_text_chat_history_t {
   iree_vm_buffer_t* context;
 } loom_serve_text_chat_history_t;
 
+typedef struct loom_serve_text_chat_history_calls_t {
+  // Borrowed renderer and scratch for the duration of this message.
+  loom_serve_text_chat_history_t* history;
+  // Only assistant messages can replay calls with an implicit function type.
+  bool assistant;
+} loom_serve_text_chat_history_calls_t;
+
 static iree_status_t loom_serve_text_chat_history_tool_decode(
     iree_host_size_t index, iree_json_value_type_t type,
-    iree_string_view_t value, iree_string_builder_t* scratch,
+    iree_string_view_t value, bool assistant, iree_string_builder_t* scratch,
     iree_string_view_t* out_name, iree_string_view_t* out_arguments) {
   if (index >= LOOM_SERVE_TEXT_CHAT_MAX_TOOL_COUNT) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -1007,27 +1031,43 @@ static iree_status_t loom_serve_text_chat_history_tool_decode(
   }
   loom_serve_text_chat_field_t fields[] = {
       {"id", LOOM_SERVE_TEXT_CHAT_STRING | LOOM_SERVE_TEXT_CHAT_NULL},
-      {"type", LOOM_SERVE_TEXT_CHAT_STRING},
-      {"function", LOOM_SERVE_TEXT_CHAT_OBJECT}};
+      {"type", LOOM_SERVE_TEXT_CHAT_STRING | LOOM_SERVE_TEXT_CHAT_NULL},
+      {"function", LOOM_SERVE_TEXT_CHAT_OBJECT},
+      {"custom", LOOM_SERVE_TEXT_CHAT_ANY}};
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
       value, IREE_ARRAYSIZE(fields), fields));
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[2]));
-  if (!iree_string_view_equal(fields[1].value, IREE_SV("function"))) {
+  // Omitted and null tags are equivalent. An empty string is an explicit tag.
+  const bool is_function =
+      fields[1].value.data
+          ? iree_string_view_equal(fields[1].value, IREE_SV("function"))
+          : assistant;
+  if (!is_function) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "assistant tool_calls must be functions");
+                            "tool call type must be 'function'");
   }
+  if (fields[3].value.data) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "tool call cannot contain both 'function' and 'custom'");
+  }
+  const uint32_t argument_types = LOOM_SERVE_TEXT_CHAT_STRING |
+                                  (assistant ? LOOM_SERVE_TEXT_CHAT_OBJECT : 0);
   return loom_serve_text_chat_function_decode(
-      fields[2].value, LOOM_SERVE_TEXT_CHAT_FIELDS_IGNORE_UNKNOWN, scratch,
-      out_name, out_arguments);
+      fields[2].value, argument_types,
+      LOOM_SERVE_TEXT_CHAT_FIELDS_IGNORE_UNKNOWN, scratch, out_name,
+      out_arguments);
 }
 
 static iree_status_t loom_serve_text_chat_history_tool(
     void* user_data, iree_host_size_t index, iree_json_value_type_t type,
     iree_string_view_t value) {
-  loom_serve_text_chat_history_t* history = user_data;
+  const loom_serve_text_chat_history_calls_t* calls = user_data;
+  loom_serve_text_chat_history_t* history = calls->history;
   iree_string_view_t name, arguments;
   iree_status_t status = loom_serve_text_chat_history_tool_decode(
-      index, type, value, &history->arguments, &name, &arguments);
+      index, type, value, calls->assistant, &history->arguments, &name,
+      &arguments);
   if (!iree_status_is_ok(status)) {
     history->failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_TOOL_CALL;
     history->failure.element_ordinal = index;
@@ -1078,8 +1118,13 @@ static iree_status_t loom_serve_text_chat_process_message(
       loom_serve_text_chat_text_content(&fields[2], &history->reasoning));
   iree_string_builder_reset(&history->calls);
   if (fields[3].value.data) {
+    loom_serve_text_chat_history_calls_t calls = {
+        .history = history,
+        .assistant =
+            iree_string_view_equal(fields[0].value, IREE_SV("assistant")),
+    };
     IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
-        fields[3].value, loom_serve_text_chat_history_tool, history));
+        fields[3].value, loom_serve_text_chat_history_tool, &calls));
   }
   const iree_string_view_t inputs[] = {
       value,
@@ -1696,7 +1741,8 @@ static iree_status_t loom_serve_text_chat_completion_tool(
   iree_string_view_t name, arguments;
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_chat_function_decode(
-        call[1].value, 0, &tools->scratch->arguments, &name, &arguments);
+        call[1].value, LOOM_SERVE_TEXT_CHAT_STRING, 0,
+        &tools->scratch->arguments, &name, &arguments);
   }
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_tool_calls_append(tools->calls, tools->request_id,
