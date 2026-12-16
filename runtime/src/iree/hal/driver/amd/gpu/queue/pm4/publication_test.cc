@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "iree/hal/driver/amd/gpu/queue/builtin.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/state.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -55,10 +56,9 @@ class PublicationTest
     queue_.producer.arguments = &arguments_;
     IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_barrier_profile_initialize(
         GetParam(), &queue_.options.barriers));
-    iree_const_byte_span_t code = iree_const_byte_span_empty();
-    iree_hal_amd_gpu_image_kernel_t kernel = {};
-    IREE_ASSERT_OK(
-        iree_hal_amd_gpu_blit_program_query(GetParam(), &code, &kernel));
+    const auto* builtins = iree_hal_amd_gpu_builtin_set(GetParam());
+    ASSERT_NE(builtins, nullptr);
+    const auto kernel = iree_hal_amd_gpu_builtin_kernel(&builtins->blit, 0);
     IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
         GetParam(), AMDF_GPU_PM4_FORMAT_FEATURE_ACQUIRE_MEM_GCR, &kernel,
         0x30000, &programs_.blit));
@@ -478,10 +478,10 @@ TEST_P(PublicationTest, ShaderAtomicAcquiresReusedArgumentsWithEmptyBarriers) {
   contract_->scopes[1].atomic_operations = operations;
   contract_->zero_compute_atomic_operations[0] =
       IREE_HAL_ATOMIC_OPERATION_FLAG_STORE;
-  iree_const_byte_span_t code = iree_const_byte_span_empty();
-  iree_hal_amd_gpu_image_kernel_t kernel = {};
-  IREE_ASSERT_OK(
-      iree_hal_amd_gpu_control_program_query(GetParam(), 0, &code, &kernel));
+  const auto* builtins = iree_hal_amd_gpu_builtin_set(GetParam());
+  ASSERT_NE(builtins, nullptr);
+  const auto kernel =
+      iree_hal_amd_gpu_builtin_kernel(&builtins->control_device_32, 0);
   IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
       GetParam(), AMDF_GPU_PM4_FORMAT_FEATURE_ACQUIRE_MEM_GCR, &kernel, 0x40000,
       &programs_.control[0]));
@@ -559,10 +559,10 @@ TEST_P(PublicationTest, PrivateIndirectWritesReleaseEvenWithEmptyBarriers) {
   };
 
   // The shared writer populates only the private hidden destinations.
-  iree_const_byte_span_t code;
-  iree_hal_amd_gpu_image_kernel_t kernel;
-  IREE_ASSERT_OK(
-      iree_hal_amd_gpu_pm4_grid_program_query(GetParam(), &code, &kernel));
+  const auto* builtins = iree_hal_amd_gpu_builtin_set(GetParam());
+  ASSERT_NE(builtins, nullptr);
+  const auto kernel =
+      iree_hal_amd_gpu_builtin_kernel(&builtins->prepare_grids, 0);
   IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
       GetParam(), AMDF_GPU_PM4_FORMAT_FEATURE_ACQUIRE_MEM_GCR, &kernel, 0x40000,
       &programs_.grids));

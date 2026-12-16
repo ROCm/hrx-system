@@ -20,7 +20,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/../sanitizer/iree_sanitizer_suppressions.cmak
 # DEFINES: List of public defines
 # LINKOPTS: List of link options
 # TESTONLY: for testing; not installed and not compiled when tests are disabled
-# HOSTONLY: host only; compile using host toolchain when cross-compiling
+# HOSTONLY: build tool imported from IREE_HOST_BIN_DIR when cross-compiling
 # COVERAGE: whether to enable code coverage during compilation/linking.
 # SETUP_INSTALL_RPATH: Sets an install RPATH which assumes the standard
 #   directory layout (to be used if linking against installed shared libs).
@@ -74,7 +74,12 @@ function(iree_cc_binary)
     message(STATUS "  : iree_cc_binary(${_NAME})")
   endif()
 
-  add_executable(${_NAME} "")
+  if(_RULE_HOSTONLY AND CMAKE_CROSSCOMPILING)
+    iree_import_binary(NAME "${_RULE_NAME}")
+    set(_NAME "${_RULE_NAME}")
+  else()
+    add_executable(${_NAME} "")
+  endif()
 
   if(NOT "${_PACKAGE_NS}" STREQUAL "")
     # Alias the iree_package_name binary to iree::package::name.
@@ -95,6 +100,9 @@ function(iree_cc_binary)
     endif()
   endif()
 
+  if(_RULE_HOSTONLY AND CMAKE_CROSSCOMPILING)
+    return()
+  endif()
   set_target_properties(${_NAME} PROPERTIES OUTPUT_NAME "${_RULE_NAME}")
   if(_RULE_SRCS)
     iree_resolve_source_files(_RULE_SRCS ${_RULE_SRCS})

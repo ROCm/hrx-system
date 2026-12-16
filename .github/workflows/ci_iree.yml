@@ -1187,7 +1187,8 @@ jobs:
             //build_tools/embed_data:embed_data \
             //loom/src/loom/tools/loom-compile \
             //loom/src/loom/tools/loom-import-cxx \
-            //loom/src/loom/tools/loom-link
+            //loom/src/loom/tools/loom-link \
+            //runtime/src/iree/hal/driver/amd/gpu/queue/builtin:iree-amd-gpu-queue-embed
           host_tools="$PWD/build/iree-cmake-windows/host-tools"
           install -m 0755 bazel-bin/build_tools/embed_data/embed_data \
             "$host_tools/iree-c-embed-data"
@@ -1197,6 +1198,8 @@ jobs:
             "$host_tools/loom-import-cxx"
           install -m 0755 bazel-bin/loom/src/loom/tools/loom-link/loom-link \
             "$host_tools/loom-link"
+          install -m 0755 bazel-bin/runtime/src/iree/hal/driver/amd/gpu/queue/builtin/iree-amd-gpu-queue-embed \
+            "$host_tools/iree-amd-gpu-queue-embed"
 
       - name: Configure Windows Loom products
         run: |

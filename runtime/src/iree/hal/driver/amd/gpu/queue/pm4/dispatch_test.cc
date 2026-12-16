@@ -11,6 +11,7 @@
 #include <cstring>
 #include <vector>
 
+#include "iree/hal/driver/amd/gpu/queue/builtin.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
@@ -215,11 +216,11 @@ TEST_F(DispatchTest, PreparationProgramEmitsCompleteOrderedLaunch) {
                      {11, 7, 0},
                      {12, 0, 1},
                      {12, 5, 0}}) {
-    iree_const_byte_span_t code;
-    iree_hal_amd_gpu_image_kernel_t kernel;
-    IREE_ASSERT_OK(
-        iree_hal_amd_gpu_pm4_grid_program_query(gfxip, &code, &kernel));
-    EXPECT_GT(code.data_length, 0u);
+    const auto* builtins = iree_hal_amd_gpu_builtin_set(gfxip);
+    ASSERT_NE(builtins, nullptr);
+    const auto kernel =
+        iree_hal_amd_gpu_builtin_kernel(&builtins->prepare_grids, 0);
+    EXPECT_GT(builtins->prepare_grids.code_length, 0u);
     iree_hal_amd_gpu_pm4_launch_t launch;
     IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
         gfxip, 0, &kernel, UINT64_C(0x123456780000), &launch));
@@ -263,11 +264,6 @@ TEST_F(DispatchTest, PreparationProgramEmitsCompleteOrderedLaunch) {
     EXPECT_EQ(words.front(), 0xCAFEBABEu);
     EXPECT_EQ(words.back(), 0xCAFEBABEu);
   }
-  iree_const_byte_span_t code;
-  iree_hal_amd_gpu_image_kernel_t kernel;
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_UNIMPLEMENTED,
-      iree_hal_amd_gpu_pm4_grid_program_query({9, 4, 2}, &code, &kernel));
 }
 
 TEST_F(DispatchTest, IndirectGeometryIgnoresHostCountsAndRejectsExactItems) {

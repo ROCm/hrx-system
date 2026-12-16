@@ -875,12 +875,17 @@ class BuildFileFunctions:
             f"{includes_block}"
             f")\n\n"
         )
+        # An imported host executable has no target-side compile or link step.
+        imported = "HOSTONLY" in _cmake_options and Option(
+            "CMAKE_CROSSCOMPILING"
+        ).evaluate(self._configuration or {})
         self._emit_executable(
             invocation,
             name,
             deps,
             target_compatible_with,
             enabled=not _native_linking
+            and not imported
             and (
                 not testonly
                 or Option("IREE_BUILD_TESTS").evaluate(self._configuration or {})

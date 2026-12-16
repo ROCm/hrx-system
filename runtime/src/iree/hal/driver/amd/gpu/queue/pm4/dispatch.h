@@ -9,6 +9,7 @@
 
 #include "iree/hal/command_buffer.h"
 #include "iree/hal/driver/amd/gpu/dispatch.h"
+#include "iree/hal/driver/amd/gpu/queue/grid.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/launch.h"
 
 #ifdef __cplusplus
@@ -58,33 +59,6 @@ typedef struct iree_hal_amd_gpu_pm4_dispatch_packet_t {
 static_assert(sizeof(iree_hal_amd_gpu_pm4_dispatch_packet_t) == 64,
               "AMDHSA dispatch packets must match the 64-byte ABI");
 
-// One target in an ordered batch. The only user address is a read-only
-// 12-byte row. Both destinations are relative to invocation-private roots.
-typedef struct iree_hal_amd_gpu_pm4_grid_row_t {
-  // Native address of the public XYZ workgroup counts.
-  uint64_t counts;
-  // Byte offset of private native kernargs, ignored when grid is empty.
-  uint32_t argument_offset;
-  // Byte offset of a shader-readable packet, or UINT32_MAX when absent.
-  uint32_t packet_offset;
-  // Hidden XYZ field locations, empty for caller-owned arguments.
-  iree_hal_amd_gpu_kernarg_grid_t grid;
-} iree_hal_amd_gpu_pm4_grid_row_t;
-static_assert(sizeof(iree_hal_amd_gpu_pm4_grid_row_t) == 24,
-              "grid rows must match the resident kernel");
-
-// A dispatch on the resident writer prepares one row per workgroup.
-typedef struct iree_hal_amd_gpu_pm4_grid_arguments_t {
-  // First contiguous target row in this batch.
-  uint64_t rows;
-  // Base of private native kernargs for all targets.
-  uint64_t arguments;
-  // Base of private packet storage, possibly a separate retirement pool.
-  uint64_t packets;
-} iree_hal_amd_gpu_pm4_grid_arguments_t;
-static_assert(sizeof(iree_hal_amd_gpu_pm4_grid_arguments_t) == 24,
-              "grid kernargs must match the resident kernel");
-
 // PM4 reads groups natively. A writer is only needed for shader-visible ABI
 // inputs that the runtime owns.
 static inline bool iree_hal_amd_gpu_pm4_dispatch_needs_grid(
@@ -110,11 +84,6 @@ typedef struct iree_hal_amd_gpu_pm4_dispatch_storage_t {
 iree_hal_amd_gpu_pm4_dispatch_storage_t iree_hal_amd_gpu_pm4_dispatch_storage(
     const iree_hal_amd_gpu_pm4_function_t* function,
     iree_hal_dispatch_flags_t flags);
-
-// Returns relocation-free grid writer instructions and descriptor facts.
-iree_status_t iree_hal_amd_gpu_pm4_grid_program_query(
-    iree_hal_amd_gpu_gfxip_version_t gfxip, iree_const_byte_span_t* out_code,
-    iree_hal_amd_gpu_image_kernel_t* out_kernel);
 
 // Admitted dispatch geometry, independent of packet publication mode.
 typedef struct iree_hal_amd_gpu_pm4_dispatch_t {

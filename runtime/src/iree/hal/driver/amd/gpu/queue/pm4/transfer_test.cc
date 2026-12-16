@@ -404,14 +404,16 @@ TEST_F(TransferTest, BulkFillPreservesPatternPhaseAcrossPacketBoundary) {
   Expect({0xC0055000, 0x40300000, 0xB2C3D4A1, 0, 0x2001004, 0x5678, 4});
 }
 
+// Transfer planning consumes the launch registers without loading instructions.
+constexpr iree_hal_amd_gpu_image_kernel_t kBlitKernel = {
+    .entry_offset = 0x200,
+    .compute_pgm_rsrc1 = 0xe0af0000,
+    .compute_pgm_rsrc2 = 0x84,
+    .compute_pgm_rsrc3 = 0x20,
+    .code_properties = 0x408,
+};
+
 TEST(TransferBatchTest, ProgramCopiesRespectPacketArgumentsAndOperationBounds) {
-  const iree_hal_amd_gpu_image_kernel_t kernel = {
-      .entry_offset = 0x200,
-      .compute_pgm_rsrc1 = 0xe0af0000,
-      .compute_pgm_rsrc2 = 0x84,
-      .compute_pgm_rsrc3 = 0x20,
-      .code_properties = 0x408,
-  };
   const iree_hal_buffer_native_binding_t bindings[] = {
       {.device_address = UINT64_C(0x1234FFFFFFF0)},
       {.device_address = UINT64_C(0x567800000000)},
@@ -466,7 +468,7 @@ TEST(TransferBatchTest, ProgramCopiesRespectPacketArgumentsAndOperationBounds) {
                       {12, 5, 0}}) {
     iree_hal_amd_gpu_pm4_launch_t launch;
     IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
-        target, 0, &kernel, UINT64_C(0x123456780000), &launch));
+        target, 0, &kBlitKernel, UINT64_C(0x123456780000), &launch));
     for (uint32_t word_capacity : {0u, 30u, 31u, 61u, 62u, 224u}) {
       for (size_t byte_capacity : {0u, 79u, 80u, 159u, 160u, 240u}) {
         SCOPED_TRACE(::testing::Message() << target.major << '.' << target.minor
@@ -563,13 +565,9 @@ TEST(TransferBatchTest, ProgramCopiesRespectPacketArgumentsAndOperationBounds) {
 }
 
 TEST(TransferBatchTest, ProgramRectanglesKeepOneLaunchForCopyAndFill) {
-  iree_hal_amd_gpu_image_kernel_t kernel;
-  iree_const_byte_span_t code;
-  IREE_ASSERT_OK(
-      iree_hal_amd_gpu_blit_program_query({11, 0, 0}, &code, &kernel));
   iree_hal_amd_gpu_pm4_launch_t launch;
-  IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize({11, 0, 0}, 0, &kernel,
-                                                        0x100000, &launch));
+  IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
+      {11, 0, 0}, 0, &kBlitKernel, 0x100000, &launch));
   const iree_hal_buffer_native_binding_t binding = {.device_address = 0x1000};
   iree_hal_buffer_t buffer = {};
   buffer.memory.bindings = &binding;
@@ -624,13 +622,9 @@ TEST(TransferBatchTest, ProgramRectanglesKeepOneLaunchForCopyAndFill) {
 }
 
 TEST(TransferBatchTest, StagedRectanglesPreserveEveryPartialWindow) {
-  iree_hal_amd_gpu_image_kernel_t kernel;
-  iree_const_byte_span_t code;
-  IREE_ASSERT_OK(
-      iree_hal_amd_gpu_blit_program_query({11, 0, 0}, &code, &kernel));
   iree_hal_amd_gpu_pm4_launch_t launch;
-  IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize({11, 0, 0}, 0, &kernel,
-                                                        0x100000, &launch));
+  IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
+      {11, 0, 0}, 0, &kBlitKernel, 0x100000, &launch));
   const iree_hal_buffer_native_binding_t binding = {.device_address = 0x1000};
   iree_hal_buffer_t buffer = {};
   buffer.memory.bindings = &binding;
@@ -749,13 +743,9 @@ TEST(TransferBatchTest, StagedRectanglesPreserveEveryPartialWindow) {
 }
 
 TEST(TransferBatchTest, StagedBatchSeparatesArgumentsFromDownloadBytes) {
-  iree_hal_amd_gpu_image_kernel_t kernel;
-  iree_const_byte_span_t code;
-  IREE_ASSERT_OK(
-      iree_hal_amd_gpu_blit_program_query({11, 0, 0}, &code, &kernel));
   iree_hal_amd_gpu_pm4_launch_t launch;
-  IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize({11, 0, 0}, 0, &kernel,
-                                                        0x100000, &launch));
+  IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
+      {11, 0, 0}, 0, &kBlitKernel, 0x100000, &launch));
   const iree_hal_buffer_native_binding_t binding = {.device_address = 0x1000};
   iree_hal_buffer_t buffer = {};
   buffer.memory.bindings = &binding;

@@ -4,6 +4,20 @@
 cmake_minimum_required(VERSION 3.26)
 project(iree_cmake_loom_binary_test C)
 
+if(LOOM_BUILD)
+  # Only the native compiler build enables these profiles.
+  if(NOT LOOM_ARCH_AMDGPU_TARGETS STREQUAL "gfx90a;gfx11-generic" OR
+      NOT LOOM_TARGET_ALL_AMD_GPU OR IREE_BUILD_TESTS)
+    message(FATAL_ERROR "Unexpected host compiler configuration")
+  endif()
+  foreach(_tool IN ITEMS loom-link loom-compile)
+    add_executable("loom_tools_${_tool}_${_tool}" tool.c)
+    set_target_properties("loom_tools_${_tool}_${_tool}" PROPERTIES OUTPUT_NAME "${_tool}")
+  endforeach()
+  return()
+endif()
+
+set(IREE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 set(IREE_BINARY_DIR "${CMAKE_BINARY_DIR}")
 set(IREE_PACKAGE_ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 set(IREE_PACKAGE_ROOT_PREFIX "fixture")
@@ -35,6 +49,11 @@ loom_kernel_binary(NAME explicit
   LIBRARIES ::library ROOTS @second @first CONFIGS a.value=3 z.limit=16 TESTONLY)
 loom_kernel_binary(NAME exported
   TARGET ::npu4 OUTPUT exported.xdna LIBRARIES ::library TESTONLY)
+
+loom_target_profile(NAME gpu FAMILY amdgpu SELECTOR gfx11-generic REQUIRES OFF)
+loom_kernel_binary(NAME embedded
+  TARGET ::gpu OUTPUT embedded.hsaco SRCS direct.loom
+  HOST_AMDGPU_TARGETS gfx90a gfx11-generic)
 
 # Forward libraries preserve their transitive closure independently of source
 # assembly. The kernel producer is reached through an ordinary data consumer.

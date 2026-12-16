@@ -19,6 +19,7 @@ import bazel_to_cmake_config
 import bazel_to_cmake_converter
 import bazel_to_cmake_requirements
 import bazel_to_cmake_targets
+import cc
 
 
 class _PythonBuildFileFunctions(bazel_to_cmake_converter.BuildFileFunctions):
@@ -27,6 +28,32 @@ class _PythonBuildFileFunctions(bazel_to_cmake_converter.BuildFileFunctions):
 
 
 class ConfigTest(unittest.TestCase):
+    def test_host_tool_has_native_link_inputs_only_when_built(self):
+        package = "runtime/src/iree/generator"
+        for cross in ("ON", "OFF"):
+            with self.subTest(cross=cross):
+                configuration = {"CMAKE_CROSSCOMPILING": cross}
+                converter = bazel_to_cmake_converter.Converter()
+                functions = bazel_to_cmake_converter.BuildFileFunctions(
+                    converter=converter,
+                    targets=bazel_to_cmake_targets.TargetConverter(
+                        repo_map={"@hrx": ""}
+                    ),
+                    build_dir=package,
+                    repo_root="/repo",
+                    configuration=configuration,
+                    libraries=cc.Graph(configuration, native_scopes={package: package}),
+                )
+                functions.cc_binary(
+                    name="generator",
+                    srcs=["main.c"],
+                    deps=[":support"],
+                    _cmake_options=("HOSTONLY",),
+                )
+                cmake = converter.convert()
+                self.assertIn("HOSTONLY", cmake)
+                self.assertEqual("LINK_LIBRARIES" in cmake, cross == "OFF")
+
     def test_configured_selection_uses_effective_native_values(self):
         functions = bazel_to_cmake_converter.BuildFileFunctions(
             converter=SimpleNamespace(body=""),
@@ -873,6 +900,37 @@ cc_library(
             'SRCS\n    "generated_kernel.bin"\n    "constants.bin"', converter.body
         )
         self.assertNotIn("$<TARGET_FILE:", converter.body)
+
+    def test_c_embed_data_preserves_order_across_selections(self):
+        converter = SimpleNamespace(body="")
+        functions = bazel_to_cmake_converter.BuildFileFunctions(
+            converter=converter,
+            targets=bazel_to_cmake_targets.TargetConverter(repo_map={"@hrx": ""}),
+            build_dir="runtime/src/example",
+            repo_root="/repo",
+        )
+        functions._register_target_files("writer", ["${IREE_BINARY_DIR}/writer.bin"])
+        selected = functions.select(
+            {
+                "@platforms//cpu:x86_64": [":writer", ":first.bin"],
+                "//conditions:default": [],
+            }
+        )
+        functions.iree_c_embed_data(
+            name="programs",
+            srcs=selected + [":last.bin"],
+            c_file_output="programs.c",
+            h_file_output="programs.h",
+        )
+        self.assertIn(
+            'if(IREE_ARCH STREQUAL "x86_64")\n'
+            '  list(APPEND _programs_platform_srcs "${IREE_BINARY_DIR}/writer.bin")\n'
+            '  list(APPEND _programs_platform_srcs "${PROJECT_SOURCE_DIR}/runtime/src/example/first.bin")\n'
+            "endif()\n"
+            'list(APPEND _programs_platform_srcs "${PROJECT_SOURCE_DIR}/runtime/src/example/last.bin")\n',
+            converter.body,
+        )
+        self.assertIn("SRCS\n    ${_programs_platform_srcs}\n", converter.body)
 
     def test_c_embed_data_preserves_strip_prefix(self):
         converter = SimpleNamespace(body="")

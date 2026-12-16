@@ -248,10 +248,28 @@ def _test_kernel_binary_accepts_generic_profile_impl(env, target):
         "ExecutableArtifact123.bin",
     )
 
+def _test_embedded_binary_without_product_compiler(name, **kwargs):
+    analysis_test(
+        name = name,
+        impl = _test_embedded_binary_without_product_compiler_impl,
+        target = ":kernel_binary_srcs",
+        config_settings = {
+            str(Label("//loom/config/arch:enable")): [],
+            str(Label("//loom/config/arch/amdgpu:targets")): [],
+            str(Label("//loom/config/emit:enable")): [],
+        },
+        **kwargs
+    )
+
+def _test_embedded_binary_without_product_compiler_impl(env, target):
+    action = _find_action(env, target[TestingAspectInfo].actions, "LoomKernelBinary")
+    env.expect.that_collection(action.argv).contains("--target=amdgpu:gfx11-generic")
+
 def loom_binary_rules_test_suite(name):
     test_suite(
         name = name,
         tests = [
+            _test_embedded_binary_without_product_compiler,
             _test_explicit_roots_replace_direct_exports,
             _test_kernel_binary_accepts_generic_profile,
             _test_kernel_binary_roots_direct_library_exports,

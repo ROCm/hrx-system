@@ -6,6 +6,7 @@
 
 #include "iree/hal/driver/amd/gpu/queue/pm4/launch.h"
 
+#include "iree/hal/driver/amd/gpu/queue/isa.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/commands.h"
 
 // RDNA uses architected flat scratch. The old private-buffer/flat-init SGPR
@@ -39,16 +40,14 @@ iree_status_t iree_hal_amd_gpu_pm4_launch_initialize(
     amdf_queue_format_features_t format_features,
     const iree_hal_amd_gpu_image_kernel_t* kernel, uint64_t image_address,
     iree_hal_amd_gpu_pm4_launch_t* out_launch) {
-  const bool gfx11 = gfxip.major == 11 &&
-                     (gfxip.minor == 0 || gfxip.minor == 5 || gfxip.minor == 7);
-  const bool gfx12 = gfxip.major == 12 && gfxip.minor == 0;
-  const bool gfx125 = gfxip.major == 12 && gfxip.minor == 5;
-  if (!gfx11 && !gfx12 && !gfx125) {
+  const iree_hal_amd_gpu_queue_isa_t isa = iree_hal_amd_gpu_queue_isa(gfxip);
+  if (!iree_hal_amd_gpu_queue_isa_has_pm4(isa)) {
     return iree_make_status(
         IREE_STATUS_UNIMPLEMENTED,
         "PM4 launch encoding is unavailable for gfx%u.%u.%u", gfxip.major,
         gfxip.minor, gfxip.stepping);
   }
+  const bool gfx125 = isa == IREE_HAL_AMD_GPU_QUEUE_ISA_GFX125;
   const uint16_t properties = kernel->code_properties;
   if (properties & ~UINT16_C(0x0c5e)) {
     return iree_make_status(

@@ -7,9 +7,7 @@
 #ifndef IREE_HAL_DRIVER_AMD_GPU_QUEUE_CONTROL_PROGRAM_H_
 #define IREE_HAL_DRIVER_AMD_GPU_QUEUE_CONTROL_PROGRAM_H_
 
-#include "iree/hal/driver/amd/gpu/image/image.h"
 #include "iree/hal/driver/amd/gpu/queue/control.h"
-#include "iree/hal/driver/amd/gpu/target/identity.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,13 +53,6 @@ iree_hal_amd_gpu_control_program_arguments(uint64_t target,
                     : 4u + command.operation,
   };
 }
-
-// Relocation-free code and descriptor for one qualified scope/width recipe.
-// Cold owners place all entries with their other builtins, without a parser.
-iree_status_t iree_hal_amd_gpu_control_program_query(
-    iree_hal_amd_gpu_gfxip_version_t gfxip, uint32_t index,
-    iree_const_byte_span_t* out_code,
-    iree_hal_amd_gpu_image_kernel_t* out_kernel);
 
 #ifdef __cplusplus
 }  // extern "C"

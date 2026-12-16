@@ -19,6 +19,29 @@ load(
 _LOOM_COMPILE_TOOLCHAIN_TYPE = Label("//loom/build_tools/bazel:compile_toolchain_type")
 _LOOM_LINK_TOOLCHAIN_TYPE = Label("//loom/build_tools/bazel:link_toolchain_type")
 
+# An embedded kernel can be part of a library that ships no compiler. All
+# images in that library name the same host profiles so they share one pair
+# of build tools, independent of the compiler configured for the product.
+_HOST_AMDGPU = {
+    str(Label("//loom/config/arch:enable")): ["amdgpu"],
+    str(Label("//loom/config/emit:enable")): ["elf"],
+    str(Label("//loom/config/execute:enable")): [],
+    str(Label("//loom/config/import:enable")): [],
+    str(Label("//loom/config:shared_tools")): False,
+}
+_AMDGPU_TARGETS = str(Label("//loom/config/arch/amdgpu:targets"))
+
+def _kernel_tool_transition_impl(_settings, attr):
+    if not attr.host_amdgpu_targets:
+        return {}
+    return _HOST_AMDGPU | {_AMDGPU_TARGETS: attr.host_amdgpu_targets}
+
+_kernel_tool_transition = transition(
+    implementation = _kernel_tool_transition_impl,
+    inputs = [],
+    outputs = _HOST_AMDGPU.keys() + [_AMDGPU_TARGETS],
+)
+
 LoomBinaryInfo = provider(
     doc = "One closed Loom kernel binary and its evidence artifacts.",
     fields = {
@@ -163,6 +186,12 @@ def _target_binary_attrs():
 
 def _kernel_binary_attrs():
     attrs = _target_binary_attrs()
+    attrs["host_amdgpu_targets"] = attr.string_list(
+        doc = "AMDGPU processors required by build-host tools for embedded kernels. Empty uses the product selection.",
+    )
+    attrs["_allowlist_function_transition"] = attr.label(
+        default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
+    )
     attrs["out"] = attr.output(
         doc = "Optional kernel artifact path. Defaults to the extensionless rule name.",
     )
@@ -171,6 +200,7 @@ def _kernel_binary_attrs():
 loom_kernel_binary = rule(
     implementation = _loom_kernel_binary_impl,
     attrs = _kernel_binary_attrs(),
+    cfg = _kernel_tool_transition,
     doc = "Links and emits one closed loader-ready kernel artifact.",
     toolchains = [
         _LOOM_COMPILE_TOOLCHAIN_TYPE,

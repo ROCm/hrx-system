@@ -4,9 +4,6 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-load("//build_tools/embed_data:build_defs.bzl", "iree_c_embed_data")
-load("//loom/build_tools/bazel:build_defs.bzl", "loom_config_compatible_with")
-load("//loom/build_tools/bazel:defs.bzl", "loom_kernel_binary", "loom_target_profile")
 load("//runtime/build_tools/bazel:cc.bzl", "iree_runtime_cc_library")
 load("//runtime/build_tools/bazel:cc_benchmark.bzl", "iree_runtime_cc_benchmark")
 load("//runtime/build_tools/bazel:cc_test.bzl", "iree_runtime_cc_test")
@@ -15,88 +12,6 @@ package(
     default_visibility = ["//visibility:public"],
     features = ["layering_check"],
     licenses = ["notice"],
-)
-
-_PROGRAM_COMPATIBLE_WITH = loom_config_compatible_with([
-    "//loom/config/emit:amdgpu_elf",
-    "//loom/config/arch/amdgpu:descriptor_set_cdna2_core",
-    "//loom/config/arch/amdgpu:descriptor_set_gfx9_4_generic_core",
-    "//loom/config/arch/amdgpu:descriptor_set_gfx11_generic_core",
-    "//loom/config/arch/amdgpu:descriptor_set_rdna3_5_core",
-    "//loom/config/arch/amdgpu:descriptor_set_rdna4m_core",
-    "//loom/config/arch/amdgpu:descriptor_set_gfx12_generic_core",
-    "//loom/config/arch/amdgpu:descriptor_set_gfx12_5_generic_core",
-])
-
-_PROGRAM_TARGETS = [
-    "gfx90a",
-    "gfx9-4-generic",
-    "gfx11-generic",
-    "gfx1151",
-    "gfx1170",
-    "gfx12-generic",
-    "gfx12-5-generic",
-]
-
-[
-    loom_target_profile(
-        name = "program_profile_" + target,
-        family = "amdgpu",
-        selector = target,
-        target_compatible_with = _PROGRAM_COMPATIBLE_WITH,
-        visibility = ["//visibility:private"],
-    )
-    for target in _PROGRAM_TARGETS
-]
-
-[
-    loom_kernel_binary(
-        name = "indirect_program_" + target,
-        testonly = True,
-        srcs = [
-            "indirect.loom",
-            "//runtime/src/iree/hal/driver/amd/gpu/queue:grid.loom",
-        ],
-        out = "indirect_program_" + target + ".hsaco",
-        target = ":program_profile_" + target,
-        target_compatible_with = _PROGRAM_COMPATIBLE_WITH,
-    )
-    for target in _PROGRAM_TARGETS
-]
-
-iree_c_embed_data(
-    name = "indirect_programs",
-    testonly = True,
-    srcs = [":indirect_program_" + target for target in _PROGRAM_TARGETS],
-    c_file_output = "indirect_programs.c",
-    h_file_output = "indirect_programs.h",
-    identifier = "iree_hal_amd_gpu_aql_indirect_programs",
-    target_compatible_with = _PROGRAM_COMPATIBLE_WITH,
-)
-
-[
-    loom_kernel_binary(
-        name = "materialize_program_" + target,
-        testonly = True,
-        srcs = [
-            "materialize.loom",
-            "//runtime/src/iree/hal/driver/amd/gpu/queue:grid.loom",
-        ],
-        out = "materialize_program_" + target + ".hsaco",
-        target = ":program_profile_" + target,
-        target_compatible_with = _PROGRAM_COMPATIBLE_WITH,
-    )
-    for target in _PROGRAM_TARGETS
-]
-
-iree_c_embed_data(
-    name = "materialize_programs",
-    testonly = True,
-    srcs = [":materialize_program_" + target for target in _PROGRAM_TARGETS],
-    c_file_output = "materialize_programs.c",
-    h_file_output = "materialize_programs.h",
-    identifier = "iree_hal_amd_gpu_aql_materialize_programs",
-    target_compatible_with = _PROGRAM_COMPATIBLE_WITH,
 )
 
 iree_runtime_cc_library(
@@ -260,26 +175,22 @@ iree_runtime_cc_library(
     }),
     deps = [
         ":dispatch",
-        "//runtime/src/iree/hal/driver/amd/gpu/image",
-        "//runtime/src/iree/hal/driver/amd/gpu/target:identity",
+        "//runtime/src/iree/hal/driver/amd/gpu/queue:grid",
     ],
 )
 
 iree_runtime_cc_test(
     name = "indirect_test",
     srcs = ["indirect_test.cc"],
-    target_compatible_with = _PROGRAM_COMPATIBLE_WITH + select({
+    target_compatible_with = select({
         "//runtime/config/hal:driver_amd_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
         ":indirect",
-        ":indirect_programs",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
         "//runtime/src/iree/hal/driver/amd/gpu:kernarg",
-        "//runtime/src/iree/hal/driver/amd/gpu/image",
-        "//runtime/src/iree/hal/driver/amd/gpu/image:hsaco",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],
@@ -536,8 +447,6 @@ iree_runtime_cc_library(
     deps = [
         ":packet",
         "//runtime/src/iree/base",
-        "//runtime/src/iree/hal/driver/amd/gpu/image",
-        "//runtime/src/iree/hal/driver/amd/gpu/target:identity",
     ],
 )
 
@@ -551,21 +460,6 @@ iree_runtime_cc_test(
     deps = [
         ":queue",
         "//libamdf:headers",
-        "//runtime/src/iree/testing:gtest",
-        "//runtime/src/iree/testing:gtest_main",
-    ],
-)
-
-iree_runtime_cc_test(
-    name = "materialize_test",
-    srcs = ["materialize_test.cc"],
-    target_compatible_with = _PROGRAM_COMPATIBLE_WITH,
-    deps = [
-        ":materialize",
-        ":materialize_programs",
-        "//runtime/src/iree/base",
-        "//runtime/src/iree/hal/driver/amd/gpu/image",
-        "//runtime/src/iree/hal/driver/amd/gpu/image:hsaco",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],
@@ -587,6 +481,7 @@ iree_runtime_cc_library(
         "//runtime/src/iree/hal/driver/amd:status",
         "//runtime/src/iree/hal/driver/amd/gpu:code",
         "//runtime/src/iree/hal/driver/amd/gpu/queue:blit",
+        "//runtime/src/iree/hal/driver/amd/gpu/queue:builtin",
         "//runtime/src/iree/hal/driver/amd/gpu/queue:control_program",
         "//runtime/src/iree/hal/driver/amd/gpu/queue:input_memory",
         "//runtime/src/iree/hal/driver/amd/gpu/queue:program",

@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 include_guard(GLOBAL)
+include("${CMAKE_CURRENT_LIST_DIR}/loom_host_tools.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/loom_module.cmake")
 
 # Mirrors loom_kernel_binary's relocatable source module, resolved link, and
@@ -19,7 +20,7 @@ function(loom_kernel_binary)
     _RULE
     "TESTONLY"
     "NAME;COMPONENT;TARGET;OUTPUT"
-    "SRCS;LIBRARIES;ROOTS;CONFIGS"
+    "SRCS;LIBRARIES;ROOTS;CONFIGS;HOST_AMDGPU_TARGETS"
     ${ARGN}
   )
   if(_RULE_TESTONLY AND NOT IREE_BUILD_TESTS)
@@ -45,13 +46,17 @@ function(loom_kernel_binary)
 
   iree_package_target_name(_PROFILE "${_RULE_TARGET}")
   get_target_property(_AVAILABLE "${_PROFILE}" LOOM_PROFILE_AVAILABLE)
-  if(NOT _AVAILABLE)
+  if(NOT _AVAILABLE AND NOT _RULE_HOST_AMDGPU_TARGETS)
     message(FATAL_ERROR
       "loom_kernel_binary ${_RULE_NAME} requires available profile ${_RULE_TARGET}")
   endif()
   get_target_property(_COMPILER_TARGET "${_PROFILE}" LOOM_COMPILER_TARGET)
-  _loom_host_tool(_LINK_TOOL loom-link)
-  _loom_host_tool(_COMPILE_TOOL loom-compile)
+  if(_RULE_HOST_AMDGPU_TARGETS)
+    _loom_amdgpu_host_tools(_LINK_TOOL _COMPILE_TOOL ${_RULE_HOST_AMDGPU_TARGETS})
+  else()
+    _loom_host_tool(_LINK_TOOL loom-link)
+    _loom_host_tool(_COMPILE_TOOL loom-compile)
+  endif()
   _loom_link_input_paths(_SOURCES _SOURCE_TARGETS _SOURCE_FILES ${_RULE_SRCS})
   _loom_link_input_paths(_LIBRARY_PATHS _LIBRARY_TARGETS _LIBRARY_FILES ${_RULE_LIBRARIES})
 

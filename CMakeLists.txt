@@ -299,8 +299,9 @@ if(IREE_CMAKE_TRY_FILE)
   include("${IREE_CMAKE_TRY_FILE}")
 endif()
 
+# Runtime libraries can embed kernels even when no Loom products are built.
+loom_finalize_module_libraries()
 if(LOOM_BUILD)
-  loom_finalize_module_libraries()
   loom_finalize_check_compile_tests()
   loom_finalize_execution_tests()
 endif()
