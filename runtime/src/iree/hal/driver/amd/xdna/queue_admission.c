@@ -113,9 +113,7 @@ void iree_hal_amd_xdna_operation_complete(
   iree_hal_amd_xdna_operation_t* acceptance_waiters =
       iree_hal_amd_xdna_operation_unregister_producers(operation);
   if (!iree_status_is_ok(operation->status)) {
-    iree_hal_amd_xdna_queue_report(operation->queue,
-                                   iree_status_code(operation->status),
-                                   iree_status_message(operation->status));
+    iree_hal_amd_xdna_queue_report_status(operation->queue, operation->status);
   }
   if (operation->profile) {
     iree_hal_amd_xdna_operation_profile_complete(operation);
@@ -209,8 +207,7 @@ static void iree_hal_amd_xdna_operation_schedule_wait_completion(
   iree_status_t wait_status = (iree_status_t)iree_atomic_exchange(
       &operation->wait_status, 0, iree_memory_order_acquire);
   status = iree_status_join(wait_status, status);
-  iree_hal_amd_xdna_queue_report(operation->queue, iree_status_code(status),
-                                 iree_status_message(status));
+  iree_hal_amd_xdna_queue_report_status(operation->queue, status);
   iree_hal_semaphore_list_fail(operation->signals, status);
 }
 

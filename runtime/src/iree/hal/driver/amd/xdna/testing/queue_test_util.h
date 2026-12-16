@@ -924,7 +924,18 @@ class QueueHarness {
                 "amd.xdna.strix_halo.17f0_11");
     context->event_sink = {
         +[](void* user_data, const iree_hal_device_event_t* event) {
-          ++static_cast<QueueHarness*>(user_data)->diagnostic_count;
+          auto* harness = static_cast<QueueHarness*>(user_data);
+          ++harness->diagnostic_count;
+          iree_hal_device_driver_failure_view_t failure;
+          ASSERT_TRUE(
+              iree_hal_device_event_read_driver_failure(event, &failure));
+          EXPECT_EQ(iree_status_code(failure.status),
+                    failure.report.status_code);
+          if (iree_any_bit_set(
+                  failure.report.flags,
+                  IREE_HAL_DEVICE_DRIVER_FAILURE_FLAG_HAS_STATUS)) {
+            ++harness->borrowed_status_count;
+          }
         },
         this};
     context->device = reinterpret_cast<amdf_device_t*>(&native);
@@ -1388,6 +1399,8 @@ class QueueHarness {
   size_t live_memories_at_completion = SIZE_MAX;
   // Number of published driver failure diagnostics.
   size_t diagnostic_count = 0;
+  // Diagnostics backed by an original failure status.
+  size_t borrowed_status_count = 0;
   // True after the public device reference has entered terminal shutdown.
   bool device_release_requested = false;
 };

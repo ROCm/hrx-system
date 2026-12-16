@@ -856,7 +856,7 @@ TEST(XdnaQueueTest, NativeBusyWithoutPendingWorkFailsQueueInvariant) {
   ASSERT_NO_FATAL_FAILURE(harness.PollUntilDone(IREE_STATUS_INTERNAL));
   EXPECT_EQ(harness.native.submission_attempt_count, 1u);
   EXPECT_EQ(harness.native.submission_count, 0u);
-  EXPECT_GE(harness.diagnostic_count, 1u);
+  EXPECT_GE(harness.borrowed_status_count, 1u);
 }
 
 TEST(XdnaQueueTest, NativeBusyRetainsDirectPublicationUntilCheckedProgress) {
@@ -1898,6 +1898,7 @@ static void RunCleanupFailurePreservesParentOwnershipChild() {
   EXPECT_EQ(harness.native.queue_destroy_count, 1u);
   EXPECT_EQ(harness.native.context_destroy_count, 0u);
   EXPECT_EQ(harness.diagnostic_count, 1u);
+  EXPECT_EQ(harness.borrowed_status_count, 0u);
   std::_Exit(::testing::Test::HasFailure() ? 1 : 0);
 }
 

@@ -31,19 +31,12 @@ static void iree_hal_host_virtual_buffer_destroy(iree_hal_buffer_t* base) {
       (iree_hal_host_virtual_buffer_t*)base;
   iree_status_t status = iree_shm_reservation_deinitialize(&buffer->native);
   if (!iree_status_is_ok(status)) {
-    const iree_hal_device_driver_failure_event_t payload = {
-        .record_length = sizeof(payload),
-        .abi_version = IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0,
-        .status_code = iree_status_code(status),
-        .message = IREE_SV("shared virtual address release failed"),
-    };
-    iree_hal_device_event_t event = iree_hal_device_event_default();
-    event.type = IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE;
-    event.severity = IREE_HAL_DEVICE_EVENT_SEVERITY_ERROR;
-    event.payload = iree_make_const_byte_span(&payload, sizeof(payload));
-    iree_hal_device_event_sink_publish(buffer->event_sink, &event);
-    // The diagnostic sink consumes the teardown error. Unreleased native
-    // ranges remain unavailable for reuse; final release certifies no removal.
+    const iree_hal_device_event_source_t source =
+        iree_hal_device_event_source_default();
+    iree_hal_device_event_sink_publish_status(
+        buffer->event_sink, &source, status,
+        IREE_SV("shared virtual address release failed"));
+    // Unreleased native ranges remain unavailable for reuse.
     iree_status_free(status);
   }
   iree_hal_memory_contract_release(base->memory.contract);
