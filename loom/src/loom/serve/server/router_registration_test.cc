@@ -943,6 +943,35 @@ TEST_P(HttpRouterRegistrationTest, ActivationFailureRetiresOnlyItsModel) {
   EXPECT_EQ(managed_.destroyed.load(), 1u);
 }
 
+TEST_P(HttpRouterRegistrationTest, JoinedCleanupDoesNotSupplyPrimaryMessage) {
+  managed_.fail_release = true;
+  Declare();
+  ASSERT_EQ(Control("activate", "dynamic").find("HTTP/1.1 202"), 0u);
+  managed_.WaitActivating();
+  managed_.ReleaseActivation(iree_status_from_code(IREE_STATUS_DATA_LOSS));
+  managed_.WaitRetiring();
+  managed_.ReleaseRetirement();
+  std::string status;
+  do {
+    status = Read(Send("GET", "/v1/status"));
+  } while (status.find(R"("registration":"release_failed")") ==
+           std::string::npos);
+  EXPECT_NE(
+      status.find(
+          R"("error":{"code":15,"message":"parameter activation failed"})"),
+      std::string::npos);
+  EXPECT_EQ(status.find("platform release failed"), std::string::npos);
+  const auto history =
+      Read(Send("GET", "/logz", "", "X-Loom-Model: dynamic\r\n"));
+  EXPECT_NE(history.find("parameter activation failed"), std::string::npos);
+  EXPECT_NE(history.find("model release failed"), std::string::npos);
+  EXPECT_EQ(history.find("platform release failed"), std::string::npos);
+  EXPECT_EQ(Control("unregister", "dynamic").find("HTTP/1.1 202"), 0u);
+  while (Read(Send("GET", "/v1/status")).find(R"("id":"dynamic")") !=
+         std::string::npos) {
+  }
+}
+
 TEST_P(HttpRouterRegistrationTest,
        DeactivationFinishesAdmittedWorkAndSurvivesClientDisconnect) {
   Register();
@@ -1110,10 +1139,12 @@ TEST_P(HttpRouterRegistrationTest, LocalPreparationFailureKeepsPeersServing) {
   managed_.WaitRetiring();
   for (const auto& response : {Read(waiting), Read(request())}) {
     EXPECT_EQ(response.find("HTTP/1.1 503"), 0u);
-    EXPECT_NE(response.find(R"("message":"model prepare failed")"),
+    EXPECT_NE(response.find(R"("message":"model is unavailable")"),
               std::string::npos);
+    EXPECT_EQ(response.find("model prepare failed"), std::string::npos);
   }
   const auto failed = Read(Send("GET", "/v1/status"));
+  EXPECT_NE(failed.find("\r\nCache-Control: no-store\r\n"), std::string::npos);
   EXPECT_NE(failed.find("model prepare failed"), std::string::npos);
   const auto duration = PreparationDuration(failed);
   EXPECT_GT(duration, 0u);

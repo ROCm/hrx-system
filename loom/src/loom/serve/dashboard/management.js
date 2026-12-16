@@ -5,7 +5,7 @@ import { bytes, CounterRate, drawChart, formatRate, integer, RATE_WINDOW_NS, Rin
 import { bindRegistration } from "./registration.js";
 import { chartColors } from "./topbar.js";
 import { byId, debounce, downloadLink, element } from "./view.js";
-import { checked, endpoint, post } from "./wire.js";
+import { checked, endpoint, modelErrorMessage, post } from "./wire.js";
 
 function setText(node, value) {
   if (node.textContent !== value) node.textContent = value;
@@ -86,7 +86,7 @@ function modelRow(id, change, remove) {
     const modalities = [model.input_modalities, model.output_modalities].map(list => list?.join(", "));
     setText(service, modalities.some(Boolean) ? loom.kind + " · " + modalities.map(x => x || "—").join(" → ") : loom.kind);
     setText(endpoint, loom.endpoint || "");
-    setText(error, loom.error?.message || "");
+    setText(error, modelErrorMessage(loom));
     const weights = Object.entries(loom.parameters ?? {}).flatMap(([name, part]) => {
       if (part.active == null) return [];
       const amount = part.committed_bytes == null ? (part.active ? "active" : "cold") + " · " + part.backing : bytes(part.committed_bytes);

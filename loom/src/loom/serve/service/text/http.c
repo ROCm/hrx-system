@@ -101,16 +101,14 @@ void loom_serve_text_http_answer_error(loom_serve_text_lifecycle_t* lifecycle,
                                   delivered);
 }
 
-// A shared failure can originate in a different request. Leave its details on
-// the observation endpoint. Formatting this bounded envelope needs no heap
-// storage, even when the original failure was an allocation.
+// A shared failure can originate in a different request. This bounded
+// envelope needs no heap storage even when the failure was an allocation.
 static iree_status_t loom_serve_text_http_model_error(
     iree_status_code_t code, iree_string_builder_t* output) {
   return loom_serve_http_json_error_format(
       IREE_SV("loom_model_error"),
       iree_make_cstring_view(iree_status_code_string(code)),
-      IREE_SV("Model became unavailable. Inspect /v1/status for details."),
-      output);
+      IREE_SV("Model became unavailable."), output);
 }
 
 iree_status_t loom_serve_text_http_unavailable(loom_serve_http_claim_t* claim,

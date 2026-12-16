@@ -839,13 +839,9 @@ static iree_status_t loom_serve_router_reject_unavailable_model(
         claim, LOOM_SERVE_HTTP_STATUS_GONE,
         IREE_SV("model is being unregistered"), &router->output);
   }
-  iree_string_view_t message = iree_status_message(model->status);
-  if (iree_string_view_is_empty(message)) {
-    message = IREE_SV("model is unavailable; inspect /v1/status");
-  }
   return loom_serve_http_response_reject(
-      claim, LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE, message,
-      &router->output);
+      claim, LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
+      IREE_SV("model is unavailable"), &router->output);
 }
 
 static void loom_serve_router_held_collect(loom_serve_router_t* router,
@@ -882,14 +878,14 @@ static void loom_serve_router_held_collect(loom_serve_router_t* router,
 static iree_status_t loom_serve_router_send_model(
     loom_serve_router_t* router, const loom_serve_registered_model_t* model,
     loom_serve_http_claim_t* claim, loom_serve_http_status_t response_status,
-    bool include_status) {
+    loom_serve_http_model_view_t view) {
   iree_string_builder_t* output = &router->output;
   iree_string_builder_reset(output);
-  iree_status_t status =
-      loom_serve_http_model_write_json(model, include_status, output);
+  iree_status_t status = loom_serve_http_model_write_json(model, view, output);
   if (iree_status_is_ok(status)) {
-    status = loom_serve_router_reply_json(claim, response_status, false,
-                                          iree_string_builder_view(output));
+    status = loom_serve_router_reply_json(
+        claim, response_status, view != LOOM_SERVE_HTTP_MODEL_DISCOVERY,
+        iree_string_builder_view(output));
   } else {
     loom_serve_http_claim_abort(claim);
   }
@@ -920,10 +916,9 @@ static iree_status_t loom_serve_router_register(
     return loom_serve_http_response_error(router->server, claim, status,
                                           &router->output);
   }
-  return loom_serve_router_send_model(router,
-                                      loom_serve_router_model_at(router, index),
-                                      claim, LOOM_SERVE_HTTP_STATUS_ACCEPTED,
-                                      /*include_status=*/true);
+  return loom_serve_router_send_model(
+      router, loom_serve_router_model_at(router, index), claim,
+      LOOM_SERVE_HTTP_STATUS_ACCEPTED, LOOM_SERVE_HTTP_MODEL_MANAGEMENT);
 }
 
 typedef enum loom_serve_router_trim_kind_e {
@@ -1144,7 +1139,7 @@ static iree_status_t loom_serve_router_retrieve_model(
         loom_serve_router_model_is_published(model)) {
       return loom_serve_router_send_model(router, model, claim,
                                           LOOM_SERVE_HTTP_STATUS_OK,
-                                          /*include_status=*/false);
+                                          LOOM_SERVE_HTTP_MODEL_DISCOVERY);
     }
   }
   return loom_serve_http_response_model_not_found(router->server, claim, name,
@@ -1173,8 +1168,7 @@ static iree_status_t loom_serve_router_inference_readiness(
   if (!count) {
     return loom_serve_http_response_reject(
         claim, LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
-        IREE_SV("No model is ready for HTTP inference. See /v1/status."),
-        output);
+        IREE_SV("No model is ready for HTTP inference."), output);
   }
   iree_string_builder_reset(output);
   iree_status_t status = iree_string_builder_append_format(
@@ -1364,6 +1358,11 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
                                       LOOM_SERVE_HTTP_ACCESS_OBSERVE))) {
       return loom_serve_router_forbidden(router, claim);
     }
+    const loom_serve_http_model_view_t view =
+        !include_status ? LOOM_SERVE_HTTP_MODEL_DISCOVERY
+        : (access & LOOM_SERVE_HTTP_ACCESS_MANAGE)
+            ? LOOM_SERVE_HTTP_MODEL_MANAGEMENT
+            : LOOM_SERVE_HTTP_MODEL_OBSERVATION;
     iree_string_builder_reset(output);
     iree_status_t status = iree_string_builder_append_cstring(
         output, "{\"object\":\"list\",\"data\":[");
@@ -1382,8 +1381,7 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
       }
       first = false;
       if (iree_status_is_ok(status)) {
-        status =
-            loom_serve_http_model_write_json(model, include_status, output);
+        status = loom_serve_http_model_write_json(model, view, output);
       }
     }
     if (iree_status_is_ok(status)) {
@@ -1399,9 +1397,9 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
       status = iree_string_builder_append_cstring(output, "}");
     }
     if (iree_status_is_ok(status)) {
-      status =
-          loom_serve_router_reply_json(claim, LOOM_SERVE_HTTP_STATUS_OK, false,
-                                       iree_string_builder_view(output));
+      status = loom_serve_router_reply_json(claim, LOOM_SERVE_HTTP_STATUS_OK,
+                                            include_status,
+                                            iree_string_builder_view(output));
     } else {
       loom_serve_http_claim_abort(claim);
     }
@@ -1537,7 +1535,7 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
             unregister || state->deactivating_components
                 ? LOOM_SERVE_HTTP_STATUS_ACCEPTED
                 : LOOM_SERVE_HTTP_STATUS_OK,
-            /*include_status=*/true);
+            LOOM_SERVE_HTTP_MODEL_MANAGEMENT);
       }
       if (pin || unpin) {
         iree_status_t status =
@@ -1548,7 +1546,7 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
         }
         return loom_serve_router_send_model(router, state, claim,
                                             LOOM_SERVE_HTTP_STATUS_OK,
-                                            /*include_status=*/true);
+                                            LOOM_SERVE_HTTP_MODEL_MANAGEMENT);
       }
       if (deactivate || activate) {
         iree_status_t status =
@@ -1560,7 +1558,7 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
         }
         return loom_serve_router_send_model(router, state, claim,
                                             LOOM_SERVE_HTTP_STATUS_ACCEPTED,
-                                            /*include_status=*/true);
+                                            LOOM_SERVE_HTTP_MODEL_MANAGEMENT);
       }
       if (drain || undrain) {
         if (undrain &&
@@ -1578,7 +1576,7 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
         loom_serve_registry_set_admission_closed(state, drain);
         return loom_serve_router_send_model(router, state, claim,
                                             LOOM_SERVE_HTTP_STATUS_OK,
-                                            /*include_status=*/true);
+                                            LOOM_SERVE_HTTP_MODEL_MANAGEMENT);
       }
       if (state->removal || !iree_status_is_ok(state->status)) {
         return loom_serve_router_reject_unavailable_model(router, claim, state);

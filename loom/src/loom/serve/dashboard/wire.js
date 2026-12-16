@@ -36,6 +36,16 @@ export async function postJSON(path, payload, signal) {
   return (await post(path, payload, signal)).json();
 }
 
+// A component can fail independently or explain a terminal model failure.
+export function modelErrorMessage({ error, parameters }) {
+  const describe = (failure) => failure.message + " (code " + failure.code + ")";
+  const messages = error ? [describe(error)] : [];
+  for (const [name, component] of Object.entries(parameters ?? {})) {
+    if (component.error) messages.push(name + " · " + describe(component.error));
+  }
+  return messages.join(" · ");
+}
+
 // Preserve the deployment's numeric literals and each source's package path.
 // Fetch supplies the JSON content type or the multipart boundary from its body.
 export function deploymentBody(text, path, files) {

@@ -41,6 +41,18 @@ typedef enum loom_serve_model_component_e {
   LOOM_SERVE_MODEL_COMPONENT_COUNT,
 } loom_serve_model_component_t;
 
+// Facts the registration owner can publish about the first failure. Later
+// failures may join the owned status without changing this description.
+typedef struct loom_serve_registration_error_t {
+  // Primary operation code, or OK when no failure was recorded.
+  iree_status_code_t code;
+  // Static explanation safe for any observer. Present for every failure.
+  const char* summary;
+  // Primary message borrowed from a configuration or management operation.
+  // Empty for execution errors, which can originate in a caller's request.
+  iree_string_view_t management_detail;
+} loom_serve_registration_error_t;
+
 // Owner-only observation of one component. Snapshots copy accounting; strings,
 // diagnostics, and compilation evidence remain borrowed through this owner
 // turn. Observation never prepares or activates a component.
@@ -53,8 +65,8 @@ typedef struct loom_serve_registration_parameters_t {
   bool deactivatable;
   // Copied parameter-only accounting, meaningful only when prepared is true.
   loom_runtime_residency_snapshot_t parameters;
-  // Borrowed preparation failure retained by the component; never consumed.
-  iree_status_t status;
+  // Failure of this component, independent of the parent service.
+  loom_serve_registration_error_t error;
   // Borrowed cumulative compilation evidence, or NULL for no separate report.
   const loom_runtime_compilation_report_t* compilation;
   // Optional-component preparation elapsed in ns; primary timing is
@@ -108,6 +120,11 @@ typedef struct loom_serve_registration_t {
   // before retire. The adapter owns its actual parameter groups; neither the
   // registry nor the HTTP client gains a borrowed model or pool handle.
   loom_serve_registration_parameters_t (*parameters)(
+      void* self, loom_serve_model_component_t component);
+  // Optional, owned evidence from the immutable parameter loader. Queried
+  // once on service failure, before releasing the model. OK includes pending.
+  // This must never return a consuming invocation's status.
+  iree_status_t (*query_activation_status)(
       void* self, loom_serve_model_component_t component);
   // Optional weight-only eviction policy. Applied on successful preparation
   // and ready policy changes, without allocation, submission or waiting.
@@ -252,8 +269,12 @@ typedef struct loom_serve_registered_model_t {
   loom_service_telemetry_latency_t latency;
   // Owned history shared with the live service; identity survives preparation.
   loom_runtime_telemetry_stream_t* stream;
-  // Terminal load/release evidence, owned until removal or explicit retry.
+  // Terminal failure and any joined causes, owned until removal.
   iree_status_t status;
+  // First failure's operation and any authorized detail borrowed from status.
+  loom_serve_registration_error_t error;
+  // Independent immutable weight failures retained through service teardown.
+  iree_status_t activation_status[LOOM_SERVE_MODEL_COMPONENT_COUNT];
   // Copied source diagnostics, independent of compiler and operation lifetimes.
   loom_runtime_compilation_report_t compilation;
   // Monotonic registration identity; zero denotes an externally owned service.
@@ -461,15 +482,6 @@ bool loom_serve_registry_has_component(
 // The router still owns held claims and external tokenizer lifetimes.
 loom_runtime_service_flags_t loom_serve_registry_service_flags(
     const loom_serve_registered_model_t* model);
-
-// Consumes a terminal operation error and seals this managed model's admission.
-// Accepted service, tokenizer, and native borrowers retire through advance;
-// the failed slot and diagnostic remain inspectable until explicit removal.
-// Returns only factory-owned shared failure. Borrowed services have no managed
-// retirement owner, so their error is returned to their external owner instead.
-iree_status_t loom_serve_registry_fail(loom_serve_registry_t* registry,
-                                       iree_host_size_t index,
-                                       iree_status_t status);
 
 // Advances one lifecycle after the router advances its ready service. Package
 // and native operation errors remain in the slot unless the factory reports

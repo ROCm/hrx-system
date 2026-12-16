@@ -44,7 +44,7 @@ the first body bytes. It routes the request after the complete body arrives.
 | `GET /ready`, `GET /v1/ready` | The same inference readiness check. Returns `{"status":"ready","model":"name"}` for a single eligible deployment and `{"status":"ready"}` for several. |
 | `GET /v1/models`, `GET /models` | Lists prepared deployments with their input/output modalities and a `loom` capability object. |
 | `GET /v1/models/{id}`, `GET /models/{id}` | Returns one deployment's catalog entry. Encode the model ID as a URL path segment, for example `team%2Fscout` for `team/scout`. |
-| `GET /v1/status` | Every registration, progress/errors, admission, scheduler state, work counters, and shared server resources. |
+| `GET /v1/status` | Every registration, progress, errors, admission, scheduler state, work counters, and shared server resources. Source diagnostics require `manage`. |
 | `POST /v1/models/register` | Complete model document, optionally with uploaded source files; HTTP 202 accepts registration intent. |
 | `POST /v1/models/drain`, `POST /v1/models/undrain` | `{"model":"name"}`; HTTP 200 acknowledges the gate change. |
 | `POST /v1/models/trim` | `{"model":"name"}` releases eligible idle weights while preserving admission and sessions. HTTP 202 begins release, 200 means already cold, and 409 describes a conflict. |
@@ -92,6 +92,13 @@ strings. A model without counters reports JSON null. Use differences between
 snapshots of the same `server.identity` and model incarnation to compute rates.
 `server.time_ns` is the decimal-string timestamp of the snapshot in nanoseconds,
 and `server.identity` matches the observation stream's server ID.
+
+On an `observe` listener, model and component errors identify the failed
+operation and its numeric code. Compilation reports include work and severity
+totals and count all diagnostics as omitted. A `manage` grant also exposes
+available configuration and management errors and retained compiler diagnostics
+in status and control responses. An inference response uses the same error
+policy even when its listener also grants management access.
 
 Prepared text models declare `reasoning` explicitly. Models with an effort
 selector also publish `supported_reasoning_levels` and
@@ -557,7 +564,7 @@ If the deployment fails while a text request is pending, the server returns
 HTTP 503 with `"type":"loom_model_error"` and the native failure `code`.
 For example, a failed weight read during cold activation can affect every
 request waiting for the model. The shared error omits request-specific
-details. Operators can inspect the cause in `GET /v1/status`.
+details. Operators can inspect the failed operation in `GET /v1/status`.
 
 Once streaming has begun, the server sends the error as a final SSE event
 if the connection can accept it. The stream ends without `[DONE]`. Treat

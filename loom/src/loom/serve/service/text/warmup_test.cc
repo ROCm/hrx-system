@@ -56,14 +56,17 @@ TEST_F(TextWarmupTest, ColdReadFailureReachesRequest) {
   const auto response = Read(Send(Request(Message("user", "ab"))));
   EXPECT_EQ(response.find("HTTP/1.1 503 "), 0u) << response;
   EXPECT_NE(response.find("OUT_OF_RANGE"), std::string::npos) << response;
+  EXPECT_EQ(response.find("file_length=0"), std::string::npos) << response;
   const auto failed =
       WaitModelState("fixture-text", R"("registration":"failed")");
   EXPECT_NE(
-      failed.find(R"("code":)" + std::to_string(IREE_STATUS_OUT_OF_RANGE)),
+      failed.find(R"("error":{"code":11,"message":"model execution failed"})"),
       std::string::npos)
       << failed;
 #if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
-  EXPECT_NE(failed.find("file_length=0"), std::string::npos) << failed;
+  const auto primary = failed.find(R"("parameters":{"primary":)");
+  ASSERT_NE(primary, std::string::npos) << failed;
+  EXPECT_NE(failed.find("file_length=0", primary), std::string::npos) << failed;
 #endif
   EXPECT_FALSE(http_.failed());
 }

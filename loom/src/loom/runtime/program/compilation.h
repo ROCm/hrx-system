@@ -114,10 +114,20 @@ void loom_runtime_compilation_merge(
     loom_runtime_compilation_report_t* report,
     const loom_runtime_compilation_report_t* source);
 
+// True when there is no compilation work or diagnostic to render.
+bool loom_runtime_compilation_is_empty(
+    const loom_runtime_compilation_report_t* report);
+
 // Consumer-only JSONL rendering; never invoked by compilation task callbacks.
 // Emits nothing for an empty report. Sinks may allocate/block/fail
 // independently of the already completed compilation.
 iree_status_t loom_runtime_compilation_write(
+    const loom_runtime_compilation_report_t* report,
+    loom_output_stream_t* output);
+
+// Writes the same work and severity totals without source locations or
+// diagnostic text. All diagnostics count toward omitted_diagnostics.
+iree_status_t loom_runtime_compilation_write_summary(
     const loom_runtime_compilation_report_t* report,
     loom_output_stream_t* output);
 

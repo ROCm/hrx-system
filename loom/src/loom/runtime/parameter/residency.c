@@ -406,6 +406,20 @@ loom_runtime_parameter_activity_t loom_runtime_residency_activity(
   return total;
 }
 
+iree_status_t loom_runtime_residency_query_activation_status(
+    const loom_runtime_residency_t* residency) {
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0;
+       i < residency->group_count && iree_status_is_ok(status); ++i) {
+    const loom_runtime_residency_group_t* group = residency->entries[i].group;
+    for (iree_host_size_t j = 0;
+         j < group->weight_count && iree_status_is_ok(status); ++j) {
+      status = loom_runtime_weights_query_activation_status(group->weights[j]);
+    }
+  }
+  return status;
+}
+
 loom_runtime_residency_snapshot_t loom_runtime_residency_snapshot(
     const loom_runtime_residency_t* residency) {
   const bool waiting = loom_runtime_residency_is_waiting(residency);

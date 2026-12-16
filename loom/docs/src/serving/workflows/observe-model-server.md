@@ -133,6 +133,12 @@ reserved and committed parameter bytes. Image preparation failures and
 compilation diagnostics stay in the image record rather than masking healthy
 text service. Reading status never starts component preparation.
 
+With the `observe` grant alone, model and component errors name the operation
+and its status code. A compilation report retains its counts and timings, with
+an empty `diagnostics` array and the full count in `omitted_diagnostics`.
+Use a listener with the `manage` grant for source locations and configuration
+errors. Both views summarize failures from serving requests.
+
 `/metrics` uses Prometheus text format with `model`, `kind` and registration
 `incarnation` labels. Gauges report current phase and ownership counts.
 Work counters include requests, completed, rejected,

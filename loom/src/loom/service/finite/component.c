@@ -31,8 +31,10 @@ struct loom_service_finite_component_t {
   loom_service_finite_load_t* load;
   // Owned prepared model, retained through actual queue ownership retirement.
   loom_service_finite_model_t* model;
-  // Owned terminal preparation error, cloned only for affected consumers.
+  // Owned load or execution failure, cloned only for affected consumers.
   iree_status_t status;
+  // First load message borrowed from status before joining any later failures.
+  iree_string_view_t preparation_message;
   // Cumulative evidence independent of load/model destruction.
   loom_runtime_compilation_report_t report;
 };
@@ -97,7 +99,9 @@ const loom_runtime_compilation_report_t* loom_service_finite_component_report(
 }
 
 iree_status_t loom_service_finite_component_status(
-    const loom_service_finite_component_t* component) {
+    const loom_service_finite_component_t* component,
+    iree_string_view_t* out_preparation_message) {
+  *out_preparation_message = component->preparation_message;
   return component->status;
 }
 
@@ -110,6 +114,14 @@ bool loom_service_finite_component_parameters(
   }
   *out_parameters = loom_service_finite_model_parameters(component->model);
   return true;
+}
+
+iree_status_t loom_service_finite_component_query_activation_status(
+    const loom_service_finite_component_t* component) {
+  return component->model
+             ? loom_runtime_residency_query_activation_status(
+                   loom_service_finite_model_residency(component->model))
+             : iree_ok_status();
 }
 
 void loom_service_finite_component_set_pinned(
@@ -150,6 +162,8 @@ bool loom_service_finite_component_advance(
   if (iree_status_is_ok(component->status)) {
     component->model = loom_service_finite_load_take_model(component->load);
     loom_service_finite_model_set_pinned(component->model, component->pinned);
+  } else {
+    component->preparation_message = iree_status_message(component->status);
   }
   iree_status_t cleanup = loom_service_finite_load_free(component->load);
   if (iree_status_is_ok(cleanup)) {
@@ -173,11 +187,14 @@ iree_status_t loom_service_finite_component_prepare(
   if (component->phase == LOOM_SERVICE_FINITE_COMPONENT_DECLARED) {
     loom_service_finite_component_set_phase(
         component, LOOM_SERVICE_FINITE_COMPONENT_PREPARING);
+    component->preparation_message = iree_string_view_empty();
+    iree_status_free(component->status);
     component->status = loom_service_finite_load_allocate(
         component->device, component->pool, &component->options,
         component->observer.wake, component->observer.user_data,
         component->host_allocator, &component->load);
     if (!iree_status_is_ok(component->status)) {
+      component->preparation_message = iree_status_message(component->status);
       loom_service_finite_component_set_phase(
           component, LOOM_SERVICE_FINITE_COMPONENT_FAILED);
     }

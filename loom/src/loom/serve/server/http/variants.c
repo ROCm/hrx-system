@@ -312,10 +312,7 @@ static iree_status_t loom_serve_http_variant_write(
     IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(output, "}"));
   }
   const loom_runtime_compilation_report_t* report = snapshot->compilation;
-  if (detailed && report &&
-      (report->commands || report->kernels || report->reused_kernels ||
-       report->severities[0] || report->severities[1] ||
-       report->severities[2])) {
+  if (detailed && report && !loom_runtime_compilation_is_empty(report)) {
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(output, ",\"compilation\":"));
     IREE_RETURN_IF_ERROR(loom_runtime_compilation_write(report, &stream));

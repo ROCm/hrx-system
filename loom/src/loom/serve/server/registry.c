@@ -213,6 +213,19 @@ iree_status_t loom_serve_registry_allocate(
   return iree_ok_status();
 }
 
+static void loom_serve_registry_deinitialize_model(
+    loom_serve_registered_model_t* model) {
+  IREE_TRACE_SECTION_LEAVE(model->trace.lifecycle);
+  IREE_TRACE_SECTION_LEAVE(model->trace.parameters);
+  for (loom_serve_model_component_t component = 0;
+       component < LOOM_SERVE_MODEL_COMPONENT_COUNT; ++component) {
+    iree_status_free(model->activation_status[component]);
+  }
+  iree_status_free(model->status);
+  loom_runtime_telemetry_stream_free(model->stream);
+  loom_serve_model_configuration_deinitialize(&model->configuration);
+}
+
 iree_status_t loom_serve_registry_free(loom_serve_registry_t* registry) {
   if (!registry) {
     return iree_ok_status();
@@ -228,12 +241,7 @@ iree_status_t loom_serve_registry_free(loom_serve_registry_t* registry) {
     }
   }
   for (iree_host_size_t i = 0; i < registry->capacity; ++i) {
-    loom_serve_registered_model_t* model = &registry->models[i];
-    IREE_TRACE_SECTION_LEAVE(model->trace.lifecycle);
-    IREE_TRACE_SECTION_LEAVE(model->trace.parameters);
-    iree_status_free(model->status);
-    loom_runtime_telemetry_stream_free(model->stream);
-    loom_serve_model_configuration_deinitialize(&model->configuration);
+    loom_serve_registry_deinitialize_model(&registry->models[i]);
   }
   iree_allocator_free(registry->host_allocator, registry);
   return iree_ok_status();
@@ -704,6 +712,13 @@ loom_serve_parameter_inventory_t loom_serve_registry_parameters(
                 model->phase == LOOM_SERVE_REGISTRATION_PREPARING)) {
       state->phase = "declared";
     }
+    const iree_status_t activation_status = model->activation_status[component];
+    if (!iree_status_is_ok(activation_status)) {
+      state->error = (loom_serve_registration_error_t){
+          .code = iree_status_code(activation_status),
+          .summary = "parameter activation failed",
+          .management_detail = iree_status_message(activation_status)};
+    }
     const loom_runtime_residency_snapshot_t* weights = &state->parameters;
     if (!state->prepared ||
         (weights->elastic && !weights->memory.committed_bytes &&
@@ -845,28 +860,52 @@ static void loom_serve_registry_release_service(
 }
 
 static void loom_serve_registry_record_error(
-    loom_serve_registered_model_t* model, const iree_status_t status) {
+    loom_serve_registered_model_t* model, const char* summary,
+    iree_status_code_t code) {
   loom_runtime_telemetry_record_t record = {
       .time_ns = iree_time_now(), .event = &LOOM_SERVICE_TELEMETRY_ERROR};
   loom_service_telemetry_diagnostic_t telemetry_payload = {0};
-  loom_service_telemetry_diagnostic_capture(IREE_SV("model operation failed"),
-                                            iree_status_code(status),
-                                            &telemetry_payload);
+  loom_service_telemetry_diagnostic_capture(iree_make_cstring_view(summary),
+                                            code, &telemetry_payload);
   memcpy(record.data.words, &telemetry_payload, sizeof(telemetry_payload));
   loom_runtime_telemetry_stream_append(model->stream, &record);
 }
 
-iree_status_t loom_serve_registry_fail(loom_serve_registry_t* registry,
-                                       iree_host_size_t index,
-                                       iree_status_t status) {
-  loom_serve_registered_model_t* model = &registry->models[index];
+// A code-only status can acquire a message from a later join. Capture the
+// authorized detail while the primary cause still stands alone.
+static void loom_serve_registry_record_failure(
+    loom_serve_registered_model_t* model, const char* summary,
+    iree_string_view_t management_detail, iree_status_code_t code) {
+  if (model->error.code == IREE_STATUS_OK) {
+    model->error = (loom_serve_registration_error_t){
+        .code = code,
+        .summary = summary,
+        .management_detail = management_detail};
+  }
+  loom_serve_registry_record_error(model, summary, code);
+}
+
+static void loom_serve_registry_record_preparation_failure(
+    loom_serve_registered_model_t* model) {
+  loom_serve_registry_record_failure(model, "model preparation failed",
+                                     iree_status_message(model->status),
+                                     iree_status_code(model->status));
+}
+
+// Seal admission on the first failure while keeping all subsequent causes
+// for the native owner. Only shared failures escape a managed registration.
+static iree_status_t loom_serve_registry_fail(
+    loom_serve_registered_model_t* model, const char* summary,
+    iree_string_view_t management_detail, iree_status_t status) {
   if (!model->incarnation) {
     return status;
   }
   if (iree_status_is_ok(model->status)) {
-    loom_serve_registry_record_error(model, status);
+    loom_serve_registry_record_failure(model, summary, management_detail,
+                                       iree_status_code(status));
   }
   model->status = iree_status_join(model->status, status);
+  loom_serve_registry_t* registry = model->registry;
   return registry->factory.query_status
              ? registry->factory.query_status(registry->factory.self)
              : iree_ok_status();
@@ -901,7 +940,7 @@ iree_status_t loom_serve_registry_advance(loom_serve_registry_t* registry,
       loom_serve_registry_set_phase(model, LOOM_SERVE_REGISTRATION_FAILED);
       loom_serve_registry_set_parameter_operation(
           model, LOOM_SERVE_PARAMETER_OPERATION_NONE);
-      loom_serve_registry_record_error(model, model->status);
+      loom_serve_registry_record_preparation_failure(model);
     }
     progress = true;
   }
@@ -932,7 +971,7 @@ iree_status_t loom_serve_registry_advance(loom_serve_registry_t* registry,
             model, LOOM_SERVE_PARAMETER_OPERATION_NONE);
         loom_serve_registry_set_phase(model, LOOM_SERVE_REGISTRATION_FAILED);
         if (!iree_status_is_ok(model->status)) {
-          loom_serve_registry_record_error(model, model->status);
+          loom_serve_registry_record_preparation_failure(model);
         }
       }
       progress = true;
@@ -985,7 +1024,7 @@ iree_status_t loom_serve_registry_advance(loom_serve_registry_t* registry,
       } else {
         loom_serve_registry_set_parameter_operation(
             model, LOOM_SERVE_PARAMETER_OPERATION_NONE);
-        loom_serve_registry_record_error(model, model->status);
+        loom_serve_registry_record_preparation_failure(model);
         if (registry->factory.query_status) {
           terminal_status =
               registry->factory.query_status(registry->factory.self);
@@ -1012,10 +1051,12 @@ iree_status_t loom_serve_registry_advance(loom_serve_registry_t* registry,
               ? LOOM_RUNTIME_ACTIVATION_FLAG_CANCEL
               : 0,
           &phase, &component_status);
+      const iree_string_view_t activation_detail = iree_status_message(status);
       if (!iree_status_is_ok(component_status)) {
         // The component retains its diagnostic and remains inspectable. Only
         // its affected operation fails unless shared backing was disturbed.
-        loom_serve_registry_record_error(model, component_status);
+        loom_serve_registry_record_error(model, "component activation failed",
+                                         iree_status_code(component_status));
         iree_status_free(component_status);
         if (registry->factory.query_status) {
           status = iree_status_join(
@@ -1031,7 +1072,8 @@ iree_status_t loom_serve_registry_advance(loom_serve_registry_t* registry,
       progress |= operation != model->parameter_operation;
       loom_serve_registry_set_parameter_operation(model, operation);
       if (!iree_status_is_ok(status)) {
-        terminal_status = loom_serve_registry_fail(registry, index, status);
+        terminal_status = loom_serve_registry_fail(
+            model, "parameter activation failed", activation_detail, status);
       }
     }
   }
@@ -1069,7 +1111,9 @@ iree_status_t loom_serve_registry_advance(loom_serve_registry_t* registry,
         iree_status_t status = model->registration.deactivate(
             model->registration.self, component, &complete);
         if (!iree_status_is_ok(status)) {
-          terminal_status = loom_serve_registry_fail(registry, index, status);
+          const iree_string_view_t detail = iree_status_message(status);
+          terminal_status = loom_serve_registry_fail(
+              model, "parameter deactivation failed", detail, status);
           remaining = 0;
           complete = true;
         }
@@ -1085,7 +1129,9 @@ iree_status_t loom_serve_registry_advance(loom_serve_registry_t* registry,
     iree_status_t status =
         model->registration.retire(model->registration.self, &complete);
     if (!iree_status_is_ok(status)) {
-      loom_serve_registry_record_error(model, status);
+      loom_serve_registry_record_failure(model, "model release failed",
+                                         iree_status_message(status),
+                                         iree_status_code(status));
       model->status = iree_status_join(model->status, status);
       loom_serve_registry_set_phase(model,
                                     LOOM_SERVE_REGISTRATION_RELEASE_FAILED);
@@ -1109,15 +1155,11 @@ iree_status_t loom_serve_registry_advance(loom_serve_registry_t* registry,
   }
   if (model->removal && !model->resolution && !model->registration.self &&
       !model->held_count && !model->tokenizer_count) {
-    IREE_TRACE_SECTION_LEAVE(model->trace.lifecycle);
-    IREE_TRACE_SECTION_LEAVE(model->trace.parameters);
     loom_serve_registry_add_counters(&registry->retired.counters,
                                      &model->counters);
     loom_service_telemetry_latency_merge(&registry->retired.latency,
                                          &model->latency);
-    iree_status_free(model->status);
-    loom_runtime_telemetry_stream_free(model->stream);
-    loom_serve_model_configuration_deinitialize(&model->configuration);
+    loom_serve_registry_deinitialize_model(model);
     memset(model, 0, sizeof(*model));
     model->registry = registry;
     registry->services[index] = (loom_runtime_service_t){0};
@@ -1199,9 +1241,24 @@ static iree_status_t loom_serve_registry_service_advance(
     if (!iree_status_is_ok(service_status)) {
       // Local failure starts model retirement. Application failure is latched
       // by the shared driver, which schedules its one complete stopping turn.
-      progress |= model->incarnation && iree_status_is_ok(model->status);
+      if (model->incarnation && iree_status_is_ok(model->status)) {
+        progress = true;
+        // A lazy read can fail after publication. Independently observe its
+        // producer without attributing arbitrary execution errors to weights.
+        if (model->registration.query_activation_status) {
+          for (loom_serve_model_component_t component = 0;
+               component < LOOM_SERVE_MODEL_COMPONENT_COUNT; ++component) {
+            if (loom_serve_registry_has_component(model, component)) {
+              model->activation_status[component] =
+                  model->registration.query_activation_status(
+                      model->registration.self, component);
+            }
+          }
+        }
+      }
       service_status =
-          loom_serve_registry_fail(registry, index, service_status);
+          loom_serve_registry_fail(model, "model execution failed",
+                                   iree_string_view_empty(), service_status);
     }
     status = iree_status_join(status, service_status);
     stopping |= !iree_status_is_ok(status);

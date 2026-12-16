@@ -1739,6 +1739,24 @@ iree_status_t loom_runtime_weights_activate(loom_runtime_weights_t* weights) {
   return iree_status_clone(weights->activation_status);
 }
 
+iree_status_t loom_runtime_weights_query_activation_status(
+    const loom_runtime_weights_t* weights) {
+  iree_status_t status = iree_status_clone(weights->activation_status);
+  for (iree_host_size_t i = 0;
+       i < weights->activation.count && iree_status_is_ok(status); ++i) {
+    iree_async_semaphore_t* lane =
+        (iree_async_semaphore_t*)weights->activation.semaphores[i];
+    if (iree_async_semaphore_query_status(lane) != IREE_STATUS_OK) {
+      // Failure is sticky. An immediate wait clones the entire cause.
+      status = iree_async_semaphore_multi_wait(
+          IREE_ASYNC_WAIT_MODE_ALL, &lane, &weights->activation.values[i], 1,
+          iree_immediate_timeout(), IREE_ASYNC_WAIT_FLAG_NONE,
+          weights->host_allocator);
+    }
+  }
+  return status;
+}
+
 iree_status_t loom_runtime_weights_import_readiness(
     loom_runtime_weights_t* weights, loom_runtime_execution_t* execution) {
   return loom_runtime_execution_barrier(
