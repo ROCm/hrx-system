@@ -21,15 +21,13 @@ typedef struct loom_serve_model_registration_options_t {
   loom_runtime_device_group_t* device_group;
   // Nonnegative periodic observation interval; zero disables periodic samples.
   iree_duration_t heartbeat_interval;
-  // Optional trusted host observation for decision and embedding requests.
+  // Optional trusted host observation of settled request failures.
   loom_service_request_diagnostic_sink_t diagnostic_sink;
 } loom_serve_model_registration_options_t;
 
-// The options remain borrowed until the registry is successfully destroyed.
-// Source-defined text, image, speech, recognition, and vector adapters share
-// the task pool and registration ownership contract. Each declaration supplies
-// its resolved device index within this group; no default placement occurs
-// here.
+// All managed service kinds share the task pool and optional diagnostic sink.
+// Each declaration selects a device and pool within the group. The factory
+// borrows the options until the registry is successfully destroyed.
 loom_serve_registration_factory_t loom_serve_model_registration_factory(
     const loom_serve_model_registration_options_t* options);
 

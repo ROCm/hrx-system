@@ -38,10 +38,15 @@ typedef struct loom_service_request_diagnostic_t {
   iree_status_t delivery_status;
 } loom_service_request_diagnostic_t;
 
-// Invoked synchronously by the service owner after delivery. All fields,
-// including both statuses, are read-only and borrowed through return. Use
-// iree_status_format_to to write the available detail, or iree_status_clone
-// to keep it. The callback must return promptly without reentering the owner.
+// Called once, synchronously, when the service owner settles a request with
+// a diagnostic. Observation survives consumer withdrawal and is independent
+// of event history.
+// Synchronous native admission errors without a receipt go back to the caller.
+//
+// All fields, including both statuses, are borrowed and read-only until
+// the callback returns. Use iree_status_format_to to write the available
+// detail, or iree_status_clone to keep it. The callback must return promptly
+// without reentering the owner.
 // Independent services can invoke the same sink concurrently.
 typedef struct loom_service_request_diagnostic_sink_t {
   // NULL omits observation without affecting execution or shared history.
@@ -50,6 +55,28 @@ typedef struct loom_service_request_diagnostic_sink_t {
   // Host-owned context, valid until all bound services retire.
   void* user_data;
 } loom_service_request_diagnostic_sink_t;
+
+// A refusal with a cause remains observable after withdrawal. Capacity
+// pressure, orderly cancellation, and success alone are silent.
+static inline bool loom_service_request_has_diagnostic(
+    loom_service_work_result_t work, const iree_status_t work_status,
+    loom_service_delivery_result_t delivery) {
+  return work == LOOM_SERVICE_WORK_FAILED ||
+         delivery == LOOM_SERVICE_DELIVERY_FAILED ||
+         (work == LOOM_SERVICE_WORK_DECLINED &&
+          !iree_status_is_ok(work_status));
+}
+
+// Public label when the cause itself belongs only to the request or host.
+static inline iree_string_view_t loom_service_request_work_summary(
+    loom_service_work_result_t work) {
+  if (work == LOOM_SERVICE_WORK_DECLINED) {
+    return IREE_SV("request declined");
+  } else if (work == LOOM_SERVICE_WORK_FAILED) {
+    return IREE_SV("request failed");
+  }
+  return iree_string_view_empty();
+}
 
 #ifdef __cplusplus
 }  // extern "C"

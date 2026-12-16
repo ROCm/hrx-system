@@ -69,28 +69,28 @@ typedef struct loom_serve_text_sink_vtable_t {
   // Owner-only publication after CPU retirement. The result is valid on OK.
   iree_status_t (*publish)(loom_serve_text_sink_t* sink,
                            loom_service_publication_t* out_result);
-  // Consumes a queued receipt and its cause after preparation retires.
-  // Only the code and explanation may be sent to a remote caller.
-  // On OK, reports whether the consumer accepted the reply.
+  // Submits a queued refusal or failure after preparation retires. Only the
+  // code and authorized explanation reach the consumer before settlement.
   iree_status_t (*reply_error)(loom_serve_text_sink_t* sink,
-                               iree_status_t cause,
+                               iree_status_code_t code,
                                iree_string_view_t explanation,
                                bool* out_delivered);
-  // Consumes the sink and request status after all borrowers retire. A
-  // published stage can carry either success or a translated error.
-  void (*end)(loom_serve_text_sink_t* sink, bool published,
-              iree_status_t request_status);
-  // Consumes the sink and request status, borrowing the service's first
-  // failure for a final notice. Returns only a failure of that notice.
+  // Submits a final notice on model loss. Like reply_error, reports
+  // acceptance on OK and leaves the sink alive through end.
   iree_status_t (*unavailable)(loom_serve_text_sink_t* sink,
-                               iree_status_t request_status,
-                               const iree_status_t model_failure);
+                               iree_status_code_t code, bool* out_delivered);
+  // Consumes the sink and both local statuses after settlement. A native
+  // handle with no local work failure can retain the borrowed model cause
+  // before joining any delivery failure. A published stage can carry either
+  // a successful result or a terminal error.
+  void (*end)(loom_serve_text_sink_t* sink, bool published,
+              iree_status_t work_status, iree_status_t delivery_status,
+              const iree_status_t model_failure);
 } loom_serve_text_sink_vtable_t;
 
 // First member of each output implementation. The service transfers one
-// owning pointer from submission to queue to row. Exactly one of reply_error,
-// end, or unavailable consumes it after every borrower retires. The caller may
-// retain an independent native handle to the same allocation.
+// owning pointer from submission to queue to row. Only end consumes it.
+// The caller may retain an independent native handle to the same allocation.
 struct loom_serve_text_sink_t {
   // Immutable operations shared by all sinks of this implementation.
   const loom_serve_text_sink_vtable_t* vtable;
@@ -213,13 +213,13 @@ static inline iree_status_t loom_serve_text_sink_publish(
 }
 
 static inline iree_status_t loom_serve_text_sink_reply_error(
-    loom_serve_text_sink_t* sink, iree_status_t cause,
+    loom_serve_text_sink_t* sink, iree_status_code_t code,
     iree_string_view_t explanation, bool* out_delivered) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE(loom_serve_text_sink_trace(sink, z0));
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(cause));
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, code);
   iree_status_t status =
-      sink->vtable->reply_error(sink, cause, explanation, out_delivered);
+      sink->vtable->reply_error(sink, code, explanation, out_delivered);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(status));
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0,
                                    iree_status_is_ok(status) && *out_delivered);
@@ -228,25 +228,30 @@ static inline iree_status_t loom_serve_text_sink_reply_error(
 
 static inline void loom_serve_text_sink_end(loom_serve_text_sink_t* sink,
                                             bool published,
-                                            iree_status_t request_status) {
+                                            iree_status_t work_status,
+                                            iree_status_t delivery_status,
+                                            const iree_status_t model_failure) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE(loom_serve_text_sink_trace(sink, z0));
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, published);
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(request_status));
-  sink->vtable->end(sink, published, request_status);
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(work_status));
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(delivery_status));
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(model_failure));
+  sink->vtable->end(sink, published, work_status, delivery_status,
+                    model_failure);
   IREE_TRACE_ZONE_END(z0);
 }
 
 static inline iree_status_t loom_serve_text_sink_unavailable(
-    loom_serve_text_sink_t* sink, iree_status_t request_status,
-    const iree_status_t model_failure) {
+    loom_serve_text_sink_t* sink, iree_status_code_t code,
+    bool* out_delivered) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE(loom_serve_text_sink_trace(sink, z0));
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(request_status));
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(model_failure));
-  iree_status_t status =
-      sink->vtable->unavailable(sink, request_status, model_failure);
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, code);
+  iree_status_t status = sink->vtable->unavailable(sink, code, out_delivered);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(status));
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0,
+                                   iree_status_is_ok(status) && *out_delivered);
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
 

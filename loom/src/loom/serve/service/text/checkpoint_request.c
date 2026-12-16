@@ -9,7 +9,6 @@
 #include <string.h>
 
 #include "loom/service/outcome.h"
-#include "loom/service/telemetry/record.h"
 
 // The consuming call may release the request's backing storage. Settle from
 // the saved receipt and delivery result, independently of the committed
@@ -21,10 +20,6 @@ static void loom_serve_text_checkpoint_deliver(
     iree_string_builder_t* scratch) {
   const loom_serve_text_checkpoint_operation_t operation = *control;
   memset(control, 0, sizeof(*control));
-  loom_service_telemetry_diagnostic_t reason;
-  if (!result) {
-    loom_serve_text_lifecycle_capture_reason(lifecycle, failure, &reason);
-  }
   bool delivered = false;
   iree_status_t status =
       operation.consumer.end(operation.consumer.self, &operation.request,
@@ -32,7 +27,9 @@ static void loom_serve_text_checkpoint_deliver(
   loom_serve_text_lifecycle_reply(
       lifecycle, operation.receipt,
       result ? LOOM_SERVICE_WORK_COMPLETED : LOOM_SERVICE_WORK_DECLINED,
-      result ? NULL : &reason, status, delivered);
+      failure, NULL, delivered, status);
+  iree_status_free(status);
+  iree_status_free(failure);
 }
 
 static void loom_serve_text_checkpoint_reject(
@@ -48,15 +45,15 @@ static void loom_serve_text_checkpoint_retire(
     loom_serve_text_lifecycle_t* lifecycle, const iree_status_t model_failure) {
   const loom_serve_text_checkpoint_operation_t operation = *control;
   memset(control, 0, sizeof(*control));
-  loom_serve_text_lifecycle_withdraw(lifecycle, operation.receipt,
-                                     LOOM_SERVICE_WORK_COMPLETED, NULL,
-                                     model_failure);
-  iree_status_t notice =
-      operation.consumer.abort(operation.consumer.self, model_failure);
-  if (!iree_status_is_ok(notice)) {
-    loom_serve_text_lifecycle_diagnose(lifecycle, operation.receipt.serial,
-                                       notice);
-  }
+  bool delivered = false;
+  iree_status_t notice = operation.consumer.abort(operation.consumer.self,
+                                                  model_failure, &delivered);
+  loom_serve_text_lifecycle_reply(lifecycle, operation.receipt,
+                                  iree_status_is_ok(model_failure)
+                                      ? LOOM_SERVICE_WORK_CANCELLED
+                                      : LOOM_SERVICE_WORK_FAILED,
+                                  model_failure, NULL, delivered, notice);
+  iree_status_free(notice);
 }
 
 static void loom_serve_text_checkpoint_reply(

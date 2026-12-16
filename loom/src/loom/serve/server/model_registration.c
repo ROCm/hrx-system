@@ -193,7 +193,8 @@ static iree_status_t loom_serve_image_registration_prepare(
         .height = configuration->image.height,
         .pending_capacity = configuration->pending_requests,
         .variant_capacity = configuration->variant_capacity,
-        .heartbeat_interval = registration->options->heartbeat_interval};
+        .heartbeat_interval = registration->options->heartbeat_interval,
+        .diagnostic_sink = registration->options->diagnostic_sink};
     status = loom_serve_image_service_allocate(
         loom_runtime_device_host(registration->device),
         loom_serve_image_model_generator(registration->model), &service_options,
@@ -389,7 +390,8 @@ static iree_status_t loom_serve_speech_registration_prepare(
       const loom_serve_speech_service_options_t service_options = {
           .name = configuration->name,
           .pending_capacity = configuration->pending_requests,
-          .heartbeat_interval = registration->options->heartbeat_interval};
+          .heartbeat_interval = registration->options->heartbeat_interval,
+          .diagnostic_sink = registration->options->diagnostic_sink};
       status = loom_serve_speech_service_allocate(
           loom_runtime_device_host(registration->device),
           loom_serve_speech_model_generator(registration->model),
@@ -543,6 +545,8 @@ static iree_status_t loom_serve_speech_registration_create(
 typedef struct loom_serve_recognition_registration_t {
   // Allocator owning this operation, independent of model allocations.
   iree_allocator_t host_allocator;
+  // Borrowed host capabilities and reporting policy.
+  const loom_serve_model_registration_options_t* options;
   // Borrowed device resolved at declaration admission, alive through
   // retirement.
   loom_runtime_device_t* device;
@@ -598,7 +602,8 @@ static iree_status_t loom_serve_recognition_registration_prepare(
         .request_limit = 64 * 1024,
         .document_limit = 1024 * 1024,
         .decode_frames = 4096,
-        .conversion_limit = 8 * 1024 * 1024};
+        .conversion_limit = 8 * 1024 * 1024,
+        .diagnostic_sink = registration->options->diagnostic_sink};
     status = loom_serve_recognition_service_allocate(
         loom_runtime_device_host(registration->device),
         loom_serve_recognition_model_generator(registration->model),
@@ -703,6 +708,7 @@ static iree_status_t loom_serve_recognition_registration_create(
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
       host_allocator, sizeof(*registration), (void**)&registration));
   registration->host_allocator = host_allocator;
+  registration->options = options;
   registration->device = loom_runtime_device_group_at(
       options->device_group, configuration->device_index);
   loom_runtime_pool_t* pool = loom_runtime_device_group_pool_at(
@@ -806,7 +812,8 @@ static iree_status_t loom_serve_text_registration_prepare(
         .heartbeat_interval = registration->options->heartbeat_interval,
         .schedule_mode = LOOM_SERVICE_TEXT_SCHEDULE_PACKED,
         .packing_mode = LOOM_SERVICE_TEXT_PACKING_MIXED,
-        .continuation_epochs = text->continuation_epochs};
+        .continuation_epochs = text->continuation_epochs,
+        .diagnostic_sink = registration->options->diagnostic_sink};
     status = loom_serve_text_service_allocate(
         registration->model, &options, registration->stream,
         registration->host_allocator, &registration->service);

@@ -11,6 +11,7 @@
 #include "loom/serve/service/text/checkpoint_control.h"
 #include "loom/serve/service/text/model.h"
 #include "loom/serve/service/text/stream.h"
+#include "loom/service/diagnostic.h"
 #include "loom/service/finite/component.h"
 #include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/text/schedule.h"
@@ -66,6 +67,8 @@ typedef struct loom_serve_text_service_options_t {
   iree_host_size_t continuation_epochs;
   // Controls only event retention and sampling for this service.
   loom_service_history_mode_t history_mode;
+  // Optional trusted host observation of settled request failures.
+  loom_service_request_diagnostic_sink_t diagnostic_sink;
 } loom_serve_text_service_options_t;
 
 typedef struct loom_serve_text_service_t loom_serve_text_service_t;

@@ -32,19 +32,27 @@ bool loom_serve_text_session_name_valid(iree_string_view_t name);
 typedef enum loom_serve_text_request_phase_e {
   LOOM_SERVE_TEXT_REQUEST_PREFILL,
   LOOM_SERVE_TEXT_REQUEST_DECODE,
-  // A valid final stage remains subject to ordinary output credit.
-  LOOM_SERVE_TEXT_REQUEST_DRAIN_SUCCESS,
-  LOOM_SERVE_TEXT_REQUEST_DRAIN_ERROR,
-  // Encoding failed. Publishing the partial stage would corrupt the response.
-  LOOM_SERVE_TEXT_REQUEST_DISCARD,
+  // Source translation finished. Consumer encoding or submission may fail.
+  LOOM_SERVE_TEXT_REQUEST_COMPLETED,
+  // Translation or delivery stopped work before a full result was ready.
+  LOOM_SERVE_TEXT_REQUEST_INTERRUPTED,
 } loom_serve_text_request_phase_t;
 
 static inline bool loom_serve_text_request_is_terminal(
     loom_serve_text_request_phase_t phase) {
-  return phase == LOOM_SERVE_TEXT_REQUEST_DRAIN_SUCCESS ||
-         phase == LOOM_SERVE_TEXT_REQUEST_DRAIN_ERROR ||
-         phase == LOOM_SERVE_TEXT_REQUEST_DISCARD;
+  return phase == LOOM_SERVE_TEXT_REQUEST_COMPLETED ||
+         phase == LOOM_SERVE_TEXT_REQUEST_INTERRUPTED;
 }
+
+// A terminal request may still have a valid stage awaiting consumer credit.
+typedef enum loom_serve_text_output_stage_e {
+  // Empty or carrying only protocol metadata or a terminal error.
+  LOOM_SERVE_TEXT_OUTPUT_CONTROL,
+  // Contains substantive output for first-publication accounting.
+  LOOM_SERVE_TEXT_OUTPUT_CONTENT,
+  // An incomplete or unsendable packet must be discarded.
+  LOOM_SERVE_TEXT_OUTPUT_DISCARD,
+} loom_serve_text_output_stage_t;
 
 // Logical identity and accounting owned by the serialized model service. This
 // value contains no row, decoder, request or device borrow. Moving it transfers
@@ -98,7 +106,7 @@ typedef struct loom_serve_text_session_t {
     loom_serve_text_sequence_t sequence;
     // Owned device features, released as their consuming prefill retires.
     loom_serve_text_media_request_t* media;
-    // Next completed-stage action or terminal output drain.
+    // Next model action or terminal state of source translation.
     loom_serve_text_request_phase_t phase;
     // Prepared input retained through epoch, output, and prefix-cache borrows.
     struct {
@@ -157,9 +165,8 @@ typedef struct loom_serve_text_session_t {
     } completed;
     // CPU-produced publication metadata consumed after its borrow returns.
     struct {
-      // The staged output contains content, reasoning, or tool calls. Cleared
-      // after successful sink publication or translation failure.
-      bool pending;
+      // Stage disposition independent of how much work completed.
+      loom_serve_text_output_stage_t stage;
       // The owner already recorded this request's first accepted output.
       bool recorded;
       // Owned encoding or submission failure, independent of the work cause.
@@ -220,20 +227,21 @@ iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
 void loom_serve_text_session_fail_delivery(loom_serve_text_session_t* session,
                                            iree_status_t status);
 
-// Releases request-owned host state before the owner ends the sink receipt.
+// Releases request-owned host state and ends the admitted sink's receipt.
 // Canonical completion and reusable host buffers survive retained continuation.
-// Returns the owned terminal status, with any delivery failure joined last.
-iree_status_t loom_serve_text_session_release_request(
-    loom_serve_text_session_t* session);
+// The sink takes both local causes and borrows the service's first failure.
+void loom_serve_text_session_release_request(loom_serve_text_session_t* session,
+                                             bool published,
+                                             const iree_status_t model_failure);
 
 // Decodes a nonempty batch of selected tokens and stages semantic output
 // through the sink. The last prediction may be the model's stop token.
 // Source VM calls use the request policy; scratch/tool_calls are exclusive
 // shared CPU storage, not per-row caches. scratch_allocator owns call-local
-// VM wrappers and may be reset after return. Translation failures invalidate
-// the continuation and stage a terminal sink error. Failure to encode that
-// error leaves the stage unpublishable. No transport send or receipt
-// release occurs on this CPU loan.
+// VM wrappers and may be reset after return. Translation and consumer encoding
+// failures both invalidate the continuation and replace the partial stage.
+// An unencodable replacement cannot be published. No transport send or
+// receipt release occurs on this CPU loan.
 void loom_serve_text_session_append_tokens(
     loom_serve_text_session_t* session, iree_string_view_t model_name,
     iree_host_size_t count, const int32_t* tokens,

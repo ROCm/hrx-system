@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "iree/base/status_cc.h"
 #include "iree/base/threading/notification.h"
 #include "iree/base/tooling/flags.h"
 #include "iree/testing/gtest.h"
@@ -44,6 +45,7 @@
 #include "loom/service/telemetry/latency.h"
 #include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/telemetry/record.h"
+#include "loom/service/telemetry/testing.h"
 
 IREE_FLAG(string, model_source, "", "Speech fixture bootstrap source.");
 
@@ -198,6 +200,8 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
         .pending_capacity = 4,
         .heartbeat_interval = 0,
         .history_mode = history_mode,
+        .diagnostic_sink =
+            loom_service::testing::CollectDiagnostics(&diagnostics_),
     };
     IREE_ASSERT_OK(loom_serve_speech_service_allocate(
         host_, generator_, &options, nullptr, allocator_, &service_));
@@ -429,6 +433,8 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
   loom_serve_speech_service_t* service_ = nullptr;
   // Borrowed service operations, used only by the serialized test owner.
   loom_serve_service_t interface_ = {};
+  // Trusted reports from the manually driven service.
+  std::vector<loom_service::testing::RequestDiagnostic> diagnostics_;
   // Absolute cursor observing every numerical cohort at bounded owner turns.
   uint64_t telemetry_cursor_ = 0;
   // Largest actual source invocation observed through production telemetry.
@@ -1533,8 +1539,14 @@ TEST_P(SourceVoiceServiceTest, CancelledAndMalformedUploadsNeverPublish) {
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
     return loom_serve_speech_voice_upload_is_complete(invalid.get());
   }));
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        loom_serve_speech_voice_upload_status(invalid.get()));
+  const iree::Status status =
+      loom_serve_speech_voice_upload_status(invalid.get());
+  EXPECT_EQ(status.code(), iree::StatusCode::kInvalidArgument);
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_EQ(diagnostics_[0].stream_ordinal, 0u);
+  EXPECT_EQ(diagnostics_[0].work, LOOM_SERVICE_WORK_DECLINED);
+  EXPECT_EQ(diagnostics_[0].delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
+  EXPECT_EQ(diagnostics_[0].work_status, status.ToString());
   VoiceUpload valid(nullptr, loom_serve_speech_voice_upload_close);
   IREE_ASSERT_OK(Upload("voice", 0.125f, &valid));
   ASSERT_NO_FATAL_FAILURE(FinishUpload(valid));

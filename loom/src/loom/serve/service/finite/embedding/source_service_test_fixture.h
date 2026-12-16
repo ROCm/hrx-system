@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "iree/base/threading/notification.h"
 #include "iree/task/executor.h"
@@ -25,6 +26,7 @@
 #include "loom/service/finite/model.h"
 #include "loom/service/finite/service.h"
 #include "loom/service/telemetry/record.h"
+#include "loom/service/telemetry/testing.h"
 
 namespace loom_serve::testing::embedding {
 
@@ -192,6 +194,8 @@ class SourceEmbeddingServiceTest : public ::testing::Test {
   // Copied after the router joins, including counters from removed
   // incarnations.
   loom_service_telemetry_counters_t retired_counters_ = {};
+  // Private managed request reports, inspected after joining the router.
+  std::vector<loom_service::testing::RequestDiagnostic> diagnostics_;
 };
 
 }  // namespace loom_serve::testing::embedding

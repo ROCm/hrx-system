@@ -49,6 +49,7 @@
 #include "loom/serve/testing/model_wait.h"
 #include "loom/serve/testing/package.h"
 #include "loom/serve/transport/http/listener.h"
+#include "loom/service/telemetry/testing.h"
 
 namespace {
 
@@ -223,6 +224,8 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
       const loom_serve_model_registration_options_t options = {
           .device_group = group_,
           .heartbeat_interval = 0,
+          .diagnostic_sink =
+              loom_service::testing::CollectDiagnostics(&diagnostics_),
       };
       loom_serve_registry_t* registry = nullptr;
       IREE_RETURN_IF_ERROR(loom_serve_registry_allocate(
@@ -778,6 +781,8 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
   loom_serve_http_listener_t* listener_ = nullptr;
   // HTTP readiness and optional outer owner, joined before model destruction.
   loom_serve::testing::HttpHarness http_;
+  // Read after the managed router and all registrations retire.
+  std::vector<loom_service::testing::RequestDiagnostic> diagnostics_;
 };
 
 TEST_P(SourceImageServiceTest,
@@ -1631,6 +1636,15 @@ TEST_P(SourceImageServiceTest, UploadedImageRegistrationProducesExactPixels) {
   EXPECT_NE(response.find("\"b64_json\":\"" + EncodedPixels(3, 1) + "\""),
             std::string::npos)
       << response;
+  const auto rejected = Read(
+      Send("POST", "/v1/images/generations",
+           R"({"model":"pixels","prompt":"ab","private_image_field":true})"));
+  EXPECT_EQ(rejected.find("HTTP/1.1 400"), 0u);
+  EXPECT_NE(rejected.find("private_image_field"), std::string::npos);
+  const auto history =
+      Read(Send("GET", "/logz", {}, "X-Loom-Model: pixels\r\n"));
+  EXPECT_NE(history.find(R"("outcome":"rejected")"), std::string::npos);
+  EXPECT_EQ(history.find("private_image_field"), std::string::npos);
   // Registration retirement also joins accepted, detached compilation, not
   // just the last image's device timeline. Uploaded providers outlive this
   // request and are released before the model's parameter roots.
@@ -1658,6 +1672,18 @@ TEST_P(SourceImageServiceTest, UploadedImageRegistrationProducesExactPixels) {
                 .find("HTTP/1.1 202"),
             0u);
   WaitModelAbsent("pixels");
+  loom_serve_http_server_request_stop(server_);
+  IREE_ASSERT_OK(http_.Join());
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  const auto& diagnostic = diagnostics_[0];
+  EXPECT_EQ(diagnostic.model, "pixels");
+  EXPECT_NE(diagnostic.stream_ordinal, 0u);
+  EXPECT_EQ(diagnostic.request, 2u);
+  EXPECT_EQ(diagnostic.work, LOOM_SERVICE_WORK_DECLINED);
+  EXPECT_EQ(diagnostic.delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
+  EXPECT_NE(diagnostic.work_status.find("private_image_field"),
+            std::string::npos);
+  EXPECT_EQ(diagnostic.summary, "request declined");
 }
 
 TEST_P(SourceImageServiceTest, TokenizerFailureRetiresCompiledModel) {

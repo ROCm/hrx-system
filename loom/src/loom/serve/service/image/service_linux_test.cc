@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "iree/async/proactor.h"
+#include "iree/base/status_cc.h"
 #include "iree/base/threading/notification.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -100,6 +101,13 @@ struct loom_serve_test_image_gate_t {
                                loom_service_prepared_request_t* out_prepared,
                                loom_service_input_rejection_t* out_rejection) {
     *out_rejection = {};
+    if (request->seed == 2) {
+      out_rejection->status =
+          iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "private image input");
+      return iree_ok_status();
+    } else if (request->seed == 3) {
+      return iree_make_status(IREE_STATUS_ABORTED, "shared preparation failed");
+    }
     *out_prepared = {.units = 1, .tag = 17};
     IREE_RETURN_IF_ERROR(iree_vm_buffer_create(16, 8, iree_allocator_system(),
                                                &out_prepared->bytes));
@@ -169,7 +177,7 @@ struct ImageConsumerProbe {
     auto* probe = static_cast<ImageConsumerProbe*>(self);
     ++probe->ends;
     probe->result = result;
-    probe->status_code = iree_status_code(status);
+    probe->status = iree::Status(iree_status_clone(status));
     if (probe->fail_delivery) {
       *out_delivered = false;
       return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED, "failed receipt");
@@ -201,8 +209,8 @@ struct ImageConsumerProbe {
   uint32_t ends = 0;
   // Last terminal semantic result.
   loom_serve_image_result_t result = LOOM_SERVE_IMAGE_RESULT_COMPLETED;
-  // Last borrowed status code observed by end.
-  iree_status_code_t status_code = IREE_STATUS_OK;
+  // Caller-owned work result retained past consumer retirement.
+  iree::Status status;
 };
 
 // Owns every dependency of the router. Fatal assertions leave the outer
@@ -352,6 +360,8 @@ class ImageServiceFixture : public ::testing::Test {
         .pending_capacity = 1,
         .heartbeat_interval = heartbeat_interval,
         .history_mode = history_mode,
+        .diagnostic_sink =
+            loom_service::testing::CollectDiagnostics(&diagnostics_),
     };
     IREE_ASSERT_OK(loom_serve_image_service_allocate(host_, generator, &options,
                                                      stream, service_allocator_,
@@ -510,6 +520,8 @@ class ImageServiceFixture : public ::testing::Test {
   loom_serve_image_service_t* images_[2] = {};
   // Borrowed registry interfaces, valid until RetireImages.
   loom_serve_service_t services_[2] = {};
+  // Written by the serialized owner and read after retirement.
+  std::vector<loom_service::testing::RequestDiagnostic> diagnostics_;
   // Independent reader position for heartbeat and shutdown evidence.
   uint64_t cursor_ = 0;
 };
@@ -688,9 +700,16 @@ TEST_F(ImageServiceTest,
   HttpClient queued;
   IREE_ASSERT_OK(SendImage("image-witness", 0, &queued));
   std::string response;
-  IREE_ASSERT_OK(Get("/v1/status", &response));
-  EXPECT_NE(response.find("\"queued_requests\":1"), std::string::npos)
-      << response;
+  do {
+    IREE_ASSERT_OK(Get("/v1/status", &response));
+    ASSERT_EQ(response.find("HTTP/1.1 200"), 0u) << response;
+  } while (response.find("\"queued_requests\":1") == std::string::npos);
+
+  HttpClient full;
+  IREE_ASSERT_OK(SendImage("image-witness", 0, &full));
+  IREE_ASSERT_OK(http_.Read(full.release(), false, &response));
+  EXPECT_EQ(response.find("HTTP/1.1 503"), 0u);
+  EXPECT_NE(response.find("image admission queue is full"), std::string::npos);
 
   fail_next_service_allocation_.store(true);
   ReleaseDependency();
@@ -713,7 +732,14 @@ TEST_F(ImageServiceTest,
   loom_serve_http_server_request_stop(server_);
   IREE_ASSERT_OK(http_.Join());
   const auto counters = *services_[0].telemetry.counters;
-  EXPECT_EQ(counters.requests, 3u);
+  EXPECT_EQ(counters.requests, 4u);
+  EXPECT_EQ(counters.rejected, 1u);
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_EQ(diagnostics_[0].request, 1u);
+  EXPECT_NE(
+      diagnostics_[0].work_status.find("image response allocation witness"),
+      std::string::npos);
+  EXPECT_EQ(diagnostics_[0].delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
   EXPECT_EQ(counters.completed, 2u);
   EXPECT_EQ(counters.failed, 1u);
   EXPECT_EQ(counters.batches, 3u);
@@ -835,11 +861,12 @@ class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1>,
   }
 
   template <typename Predicate>
-  void AdvanceUntil(Predicate ready) {
-    while (!ready()) {
+  iree_status_t AdvanceUntil(Predicate ready) {
+    iree_status_t status = iree_ok_status();
+    while (iree_status_is_ok(status) && !ready()) {
       const auto ticket = iree_notification_prepare_wait(&notification_);
       bool progress = false;
-      iree_status_t status = Advance(0, &progress);
+      status = Advance(0, &progress);
       if (!iree_status_is_ok(status) || progress || ready()) {
         iree_notification_cancel_wait(&notification_);
       } else {
@@ -847,8 +874,8 @@ class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1>,
                                       IREE_DURATION_ZERO,
                                       IREE_TIME_INFINITE_FUTURE);
       }
-      IREE_ASSERT_OK(status);
     }
+    return status;
   }
 
   void ParseRequest(loom_serve_image_request_t* out_request) {
@@ -868,7 +895,7 @@ class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1>,
     IREE_ASSERT_OK(loom_serve_image_service_try_accept(
         images_[0], &request, iree_time_now(), &consumer, &accepted));
     ASSERT_TRUE(accepted);
-    ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+    IREE_ASSERT_OK(AdvanceUntil([&] {
       return (gates_[0].events.load(std::memory_order_acquire) &
               loom_serve_test_image_gate_t::kSubmitted) != 0;
     }));
@@ -876,9 +903,8 @@ class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1>,
                  "generating");
   }
 
-  void CheckFailedStop(bool fail_work) {
-    ImageConsumerProbe probe;
-    probe.fail_delivery = true;
+  void CheckFailedStop(bool fail_work, bool fail_delivery) {
+    ImageConsumerProbe probe = {.fail_delivery = fail_delivery};
     ASSERT_NO_FATAL_FAILURE(Submit(&probe));
     if (fail_work) {
       gates_[0].fail_query = true;
@@ -893,8 +919,9 @@ class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1>,
                                 : LOOM_SERVE_IMAGE_RESULT_CANCELLED);
     EXPECT_EQ(service.snapshot(service.runtime.self).active_requests, 1u);
     EXPECT_EQ(service.telemetry.counters->failed, 0u);
+    EXPECT_TRUE(diagnostics_.empty());
     ReleaseDependency();
-    ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+    IREE_ASSERT_OK(AdvanceUntil([&] {
       return !service.runtime.vtable->is_pending(service.runtime.self) &&
              !service.runtime.vtable->has_requests(service.runtime.self);
     }));
@@ -903,7 +930,20 @@ class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1>,
     EXPECT_EQ(probe.discards, 0u);
     EXPECT_EQ(service.telemetry.counters->failed, 1u);
     EXPECT_EQ(service.telemetry.counters->cancelled, 0u);
-
+    ASSERT_EQ(diagnostics_.size(), 1u);
+    const auto& diagnostic = diagnostics_[0];
+    EXPECT_EQ(diagnostic.model, "image-native");
+    EXPECT_EQ(diagnostic.work_status, probe.status.ToString());
+    EXPECT_EQ(diagnostic.work, fail_work ? LOOM_SERVICE_WORK_FAILED
+                                         : LOOM_SERVICE_WORK_CANCELLED);
+    EXPECT_EQ(diagnostic.delivery, fail_delivery
+                                       ? LOOM_SERVICE_DELIVERY_FAILED
+                                       : LOOM_SERVICE_DELIVERY_ACCEPTED);
+    EXPECT_EQ(diagnostic.delivery_is_primary(), !fail_work);
+    if (fail_delivery) {
+      EXPECT_NE(diagnostic.delivery_status.find("failed receipt"),
+                std::string::npos);
+    }
     EXPECT_EQ(
         loom_service::testing::SampleCount(
             service.telemetry.latency->outcomes[LOOM_SERVICE_TELEMETRY_FAILED]),
@@ -913,7 +953,9 @@ class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1>,
       if (fail_work) {
         causes.push_back(IREE_STATUS_ABORTED);
       }
-      causes.push_back(IREE_STATUS_RESOURCE_EXHAUSTED);
+      if (fail_delivery) {
+        causes.push_back(IREE_STATUS_RESOURCE_EXHAUSTED);
+      }
       loom_service::testing::ExpectRequestHistory(
           service.telemetry.stream, 1, LOOM_SERVICE_TELEMETRY_FAILED,
           fail_work ? IREE_STATUS_ABORTED : IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -979,23 +1021,49 @@ TEST_P(ImageNativeOwnershipTest,
   for (const auto& probe : accepted_probes) {
     EXPECT_EQ(probe.ends, 1u);
     EXPECT_EQ(probe.result, LOOM_SERVE_IMAGE_RESULT_CANCELLED);
-    EXPECT_EQ(probe.status_code, IREE_STATUS_OK);
+    EXPECT_TRUE(probe.status.ok());
   }
+  EXPECT_TRUE(diagnostics_.empty());
 }
 
 TEST_P(ImageNativeOwnershipTest, FailedStopReplySurvivesDeviceRetirement) {
-  CheckFailedStop(/*fail_work=*/false);
+  CheckFailedStop(/*fail_work=*/false, /*fail_delivery=*/true);
 }
 
 TEST_P(ImageNativeOwnershipTest, WorkFailureRemainsPrimaryAfterFailedReply) {
-  CheckFailedStop(/*fail_work=*/true);
+  CheckFailedStop(/*fail_work=*/true, /*fail_delivery=*/true);
+}
+
+TEST_P(ImageNativeOwnershipTest, AcceptedFailureSurvivesDeviceRetirement) {
+  CheckFailedStop(/*fail_work=*/true, /*fail_delivery=*/false);
+}
+
+TEST_P(ImageNativeOwnershipTest, DeviceErrorDuringDrainKeepsTheSentCause) {
+  ImageConsumerProbe probe;
+  ASSERT_NO_FATAL_FAILURE(Submit(&probe));
+  gates_[0].fail_query = true;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED, Advance());
+  ASSERT_EQ(probe.ends, 1u);
+  EXPECT_TRUE(diagnostics_.empty());
+  ReleaseDependency(/*fail=*/true);
+  const iree::Status drain = AdvanceUntil([&] {
+    return !services_[0].runtime.vtable->has_requests(
+        services_[0].runtime.self);
+  });
+  ASSERT_FALSE(drain.ok());
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_EQ(diagnostics_[0].delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
+  EXPECT_NE(diagnostics_[0].work_status.find("image query witness"),
+            std::string::npos);
+  EXPECT_NE(diagnostics_[0].work_status.find(drain.ToString()),
+            std::string::npos);
 }
 
 TEST_P(ImageNativeOwnershipTest, WorkFailureSurvivesEarlierDeliveryRetirement) {
   ImageConsumerProbe probe;
   ASSERT_NO_FATAL_FAILURE(Submit(&probe));
   probe.open = false;
-  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] { return probe.discards == 1; }));
+  IREE_ASSERT_OK(AdvanceUntil([&] { return probe.discards == 1; }));
   EXPECT_EQ(probe.ends, 0u);
   EXPECT_EQ(services_[0].snapshot(services_[0].runtime.self).active_requests,
             1u);
@@ -1003,7 +1071,7 @@ TEST_P(ImageNativeOwnershipTest, WorkFailureSurvivesEarlierDeliveryRetirement) {
   gates_[0].fail_query = true;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED, Advance());
   ReleaseDependency();
-  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+  IREE_ASSERT_OK(AdvanceUntil([&] {
     return !services_[0].runtime.vtable->has_requests(
                services_[0].runtime.self) &&
            !services_[0].runtime.vtable->is_pending(services_[0].runtime.self);
@@ -1013,6 +1081,42 @@ TEST_P(ImageNativeOwnershipTest, WorkFailureSurvivesEarlierDeliveryRetirement) {
   EXPECT_EQ(probe.discards, 1u);
   EXPECT_EQ(probe.ends, 0u);
   EXPECT_EQ(gates_[0].completed, 1u);
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_EQ(diagnostics_[0].delivery, LOOM_SERVICE_DELIVERY_WITHDRAWN);
+  EXPECT_NE(diagnostics_[0].work_status.find("image query witness"),
+            std::string::npos);
+}
+
+TEST_P(ImageNativeOwnershipTest, SiblingFailureKeepsEarlierRefusalPrivate) {
+  std::array<ImageConsumerProbe, 2> probes;
+  for (size_t i = 0; i < probes.size(); ++i) {
+    loom_serve_image_request_t request = {};
+    ASSERT_NO_FATAL_FAILURE(ParseRequest(&request));
+    request.seed = 2 + i;
+    auto consumer = probes[i].consumer();
+    bool accepted = false;
+    IREE_ASSERT_OK(loom_serve_image_service_try_accept(
+        images_[0], &request, iree_time_now(), &consumer, &accepted));
+    ASSERT_TRUE(accepted);
+  }
+  const iree::Status status = AdvanceUntil([&] {
+    return !services_[0].runtime.vtable->has_requests(
+        services_[0].runtime.self);
+  });
+  EXPECT_NE(status.ToString().find("shared preparation failed"),
+            std::string::npos);
+  EXPECT_EQ(status.ToString().find("private image input"), std::string::npos);
+  EXPECT_EQ(probes[1].status.ToString(), status.ToString());
+  EXPECT_NE(probes[0].status.ToString().find("shared preparation failed"),
+            std::string::npos);
+  EXPECT_NE(probes[0].status.ToString().find("private image input"),
+            std::string::npos);
+  ASSERT_EQ(diagnostics_.size(), 2u);
+  for (const auto& diagnostic : diagnostics_) {
+    EXPECT_EQ(diagnostic.work, LOOM_SERVICE_WORK_FAILED);
+    EXPECT_EQ(diagnostic.work_status,
+              probes.at(diagnostic.request - 1).status.ToString());
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(Recording, ImageNativeOwnershipTest,

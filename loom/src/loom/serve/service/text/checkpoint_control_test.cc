@@ -71,7 +71,9 @@ class TextCheckpointControlTest : public ::testing::Test {
 
   void TearDown() override {
     if (consumer_.self) {
-      IREE_EXPECT_OK(consumer_.abort(consumer_.self, iree_ok_status()));
+      bool delivered = false;
+      IREE_EXPECT_OK(
+          consumer_.abort(consumer_.self, iree_ok_status(), &delivered));
     }
     loom_serve_text_checkpoint_control_close(control_);
     iree_string_builder_deinitialize(&scratch_);
@@ -116,7 +118,9 @@ TEST_F(TextCheckpointControlTest, CloseRetainsExecutionReceiptUntilAbort) {
   loom_serve_text_checkpoint_control_close(control_);
   control_ = nullptr;
   EXPECT_FALSE(consumer_.is_open(consumer_.self));
-  IREE_ASSERT_OK(consumer_.abort(consumer_.self, iree_ok_status()));
+  bool delivered = false;
+  IREE_ASSERT_OK(consumer_.abort(consumer_.self, iree_ok_status(), &delivered));
+  EXPECT_FALSE(delivered);
   consumer_ = {};
 }
 
@@ -127,6 +131,7 @@ TEST_F(TextCheckpointControlTest, RejectionOwnsStatusBeyondDelivery) {
   auto status = consumer_.end(
       consumer_.self, loom_serve_text_checkpoint_control_request(control_),
       nullptr, failure, &scratch_, &delivered);
+  iree_status_free(failure);
   consumer_ = {};
   IREE_ASSERT_OK(status);
   EXPECT_TRUE(delivered);
@@ -138,10 +143,12 @@ TEST_F(TextCheckpointControlTest, RejectionOwnsStatusBeyondDelivery) {
 
 TEST_F(TextCheckpointControlTest, FailedRetirementPublishesFailure) {
   auto failure = iree_make_status(IREE_STATUS_ABORTED, "device work failed");
-  auto notice = consumer_.abort(consumer_.self, failure);
+  bool delivered = false;
+  auto notice = consumer_.abort(consumer_.self, failure, &delivered);
   consumer_ = {};
   iree_status_free(failure);
   IREE_ASSERT_OK(notice);
+  EXPECT_TRUE(delivered);
   EXPECT_TRUE(loom_serve_text_checkpoint_control_is_complete(control_));
   EXPECT_EQ(loom_serve_text_checkpoint_control_result(control_), nullptr);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,

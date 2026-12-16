@@ -51,6 +51,8 @@ typedef struct loom_serve_speech_job_t {
   bool uploading;
   // Whether an individual preparation refusal explains this input.
   bool has_explanation;
+  // At least one nonempty waveform block has reached the consumer.
+  bool output_published;
   // Captured slot incarnation, retained through queued and accepted work.
   loom_serve_speech_voice_slot_t* voice;
   union {
@@ -62,8 +64,8 @@ typedef struct loom_serve_speech_job_t {
 
   // Completed model units, independently of waveform block count.
   uint64_t completed_parts;
-  // At least one nonempty waveform block has reached the consumer.
-  bool output_published;
+  // Owned submission error from a waveform block, retained through release.
+  iree_status_t publication_failure;
   // Completed synthesis work and host observations; uploads leave this zero.
   loom_serve_speech_request_statistics_t statistics;
 } loom_serve_speech_job_t;
@@ -122,7 +124,7 @@ typedef struct loom_serve_speech_row_t {
   // Request-local source/output error retained through asynchronous release.
   // A CPU writer is joined before the owner reads this status.
   iree_status_t status;
-  // Work result published with the CPU loan or set by owner-side publication.
+  // Work result published with the CPU loan.
   loom_service_work_result_t work;
 } loom_serve_speech_row_t;
 
@@ -347,20 +349,27 @@ static void loom_serve_speech_record_weights(
 }
 
 static void loom_serve_speech_settle(loom_serve_speech_service_t* service,
-                                     const loom_serve_speech_job_t* job,
+                                     loom_serve_speech_job_t* job,
                                      loom_service_work_result_t work,
                                      const iree_status_t work_status,
                                      iree_string_view_t reason, bool delivered,
                                      iree_status_t delivery_status) {
-  const loom_service_request_result_t request_result =
-      loom_service_request_result(work, work_status, delivered,
-                                  delivery_status);
   if (!iree_status_is_ok(delivery_status)) {
     loom_service_telemetry_error(
         &service->telemetry, job->id,
         reason.size ? reason : IREE_SV("response delivery failed"),
         iree_status_code(delivery_status));
   }
+  // A failed block send closed the consumer before model release. Preserve
+  // that delivery error independently of any work or cleanup failure.
+  if (!iree_status_is_ok(job->publication_failure)) {
+    delivery_status =
+        iree_status_join(job->publication_failure, delivery_status);
+    job->publication_failure = iree_ok_status();
+  }
+  const loom_service_request_result_t request_result =
+      loom_service_request_result(work, work_status, delivered,
+                                  delivery_status);
   const loom_service_telemetry_completion_t completion = {
       .request = job->id,
       .arrival_time = job->arrival_time,
@@ -369,11 +378,18 @@ static void loom_serve_speech_settle(loom_serve_speech_service_t* service,
       &service->telemetry, &completion,
       iree_status_code(request_result.primary_status));
   loom_serve_speech_record_weights(service, now);
+  if (loom_service_request_has_diagnostic(work, work_status,
+                                          request_result.delivery)) {
+    loom_service_request_report(
+        service->options.diagnostic_sink, service->options.name,
+        service->telemetry.stream, job->id, work, reason, work_status,
+        request_result.delivery, delivery_status);
+  }
   iree_status_free(delivery_status);
 }
 
 static void loom_serve_speech_consumer_end(
-    loom_serve_speech_service_t* service, const loom_serve_speech_job_t* job,
+    loom_serve_speech_service_t* service, loom_serve_speech_job_t* job,
     loom_serve_speech_consumer_t* consumer, loom_service_work_result_t work,
     const loom_serve_speech_request_statistics_t* statistics,
     const iree_status_t status) {
@@ -400,7 +416,7 @@ static void loom_serve_speech_consumer_end(
 // itself fail or lose its recipient, independently of the refusal.
 static void loom_serve_speech_reject(loom_serve_speech_service_t* service,
                                      loom_serve_http_claim_t* claim,
-                                     const loom_serve_speech_job_t* job,
+                                     loom_serve_speech_job_t* job,
                                      loom_service_work_result_t work,
                                      loom_serve_http_status_t response_status,
                                      iree_string_view_t message,
@@ -419,7 +435,7 @@ static void loom_serve_speech_reject(loom_serve_speech_service_t* service,
 
 static void loom_serve_speech_decline(loom_serve_speech_service_t* service,
                                       loom_serve_http_claim_t* claim,
-                                      const loom_serve_speech_job_t* job,
+                                      loom_serve_speech_job_t* job,
                                       loom_serve_http_status_t response_status,
                                       iree_string_view_t message) {
   loom_serve_speech_reject(service, claim, job, LOOM_SERVICE_WORK_DECLINED,
@@ -994,8 +1010,7 @@ static void loom_serve_speech_deliver(loom_serve_speech_service_t* service,
       loom_service_telemetry_error(&service->telemetry, row->job.id,
                                    IREE_SV("response publication failed"),
                                    iree_status_code(status));
-      row->status = status;
-      row->work = LOOM_SERVICE_WORK_FAILED;
+      row->job.publication_failure = status;
       row->consumer->vtable->cancel(row->consumer);
       row->cancelled = true;
       *progress = true;
@@ -1175,7 +1190,7 @@ iree_status_t loom_serve_speech_service_try_upload_voice(
 // A local storage failure may use the same wire response as a full queue.
 static void loom_serve_speech_admission_error(
     loom_serve_speech_service_t* service, loom_serve_http_claim_t* claim,
-    const loom_serve_speech_job_t* job, loom_service_work_result_t work,
+    loom_serve_speech_job_t* job, loom_service_work_result_t work,
     iree_status_t status) {
   loom_serve_http_status_t response_status = LOOM_SERVE_HTTP_STATUS_BAD_REQUEST;
   switch (iree_status_code(status)) {

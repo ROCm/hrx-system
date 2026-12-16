@@ -28,7 +28,7 @@ iree_status_t loom_serve_text_await_work(loom_serve_text_service_t* service,
   IREE_TRACE({
     if (work == TEXT_WORK_EPOCH || work == TEXT_WORK_EPOCH_ALLOCATIONS) {
       service->completion.section = loom_service_trace_section_enter(
-          LOOM_SERVICE_TRACE_SECTION_EXECUTE, service->name);
+          LOOM_SERVICE_TRACE_SECTION_EXECUTE, service->lifecycle.name);
     }
   });
   return iree_ok_status();

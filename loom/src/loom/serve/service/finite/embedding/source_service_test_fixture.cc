@@ -441,6 +441,8 @@ void SourceEmbeddingServiceTest::StartManagedRouter(iree_host_size_t capacity) {
     const loom_serve_model_registration_options_t options = {
         .device_group = group_,
         .heartbeat_interval = 1000000,
+        .diagnostic_sink =
+            loom_service::testing::CollectDiagnostics(&diagnostics_),
     };
     loom_serve_registry_t* registry = nullptr;
     IREE_RETURN_IF_ERROR(loom_serve_registry_allocate(
@@ -537,6 +539,15 @@ void SourceEmbeddingServiceTest::CheckInvalidSubmissionRetirement(
   EXPECT_EQ(retired_counters_.failed, 1u);
   EXPECT_EQ(retired_counters_.completed, 1u);
   EXPECT_EQ(retired_counters_.cancelled, 0u);
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  const auto& diagnostic = diagnostics_.front();
+  EXPECT_EQ(diagnostic.model, "broken");
+  EXPECT_NE(diagnostic.stream_ordinal, 0u);
+  EXPECT_EQ(diagnostic.request, 1u);
+  EXPECT_EQ(diagnostic.work, LOOM_SERVICE_WORK_FAILED);
+  EXPECT_EQ(diagnostic.delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
+  EXPECT_NE(diagnostic.work_status.find("runner stage 4096 is not loaded"),
+            std::string::npos);
   // Queue allocation records may still own backing after model retirement.
   // Trim is nonblocking; group destruction joins the remaining records.
   IREE_ASSERT_OK(loom_runtime_pool_trim(storage_owner_, 0));

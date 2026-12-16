@@ -9,6 +9,7 @@
 
 #include "iree/base/api.h"
 #include "loom/runtime/telemetry/stream.h"
+#include "loom/service/diagnostic.h"
 #include "loom/service/outcome.h"
 #include "loom/service/telemetry/latency.h"
 #include "loom/service/telemetry/record.h"
@@ -86,6 +87,17 @@ iree_time_t loom_service_telemetry_request_end_diagnostic(
     loom_service_telemetry_t* telemetry,
     const loom_service_telemetry_completion_t* completion,
     const loom_service_telemetry_diagnostic_t* diagnostic);
+
+// Lends both causes to the host after terminal accounting when
+// loom_service_request_has_diagnostic is true. The optional stream supplies
+// only its identity. An empty summary selects the public work label. No
+// part of this view is published to history.
+void loom_service_request_report(
+    loom_service_request_diagnostic_sink_t sink, iree_string_view_t model,
+    const loom_runtime_telemetry_stream_t* stream, uint64_t request,
+    loom_service_work_result_t work, iree_string_view_t work_summary,
+    const iree_status_t work_status, loom_service_delivery_result_t delivery,
+    const iree_status_t delivery_status);
 
 // Records a failed operation and its code without changing terminal accounting.
 // Request zero identifies a service-wide event. The operation is a public

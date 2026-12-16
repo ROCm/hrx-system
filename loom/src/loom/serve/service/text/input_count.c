@@ -56,11 +56,9 @@ void loom_serve_text_input_count_enqueue(
     return;
   }
   if (queue->count == queue->capacity) {
-    loom_serve_text_http_answer_error(
-        lifecycle, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
-        LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
-        iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                         "input counting queue is full"),
+    loom_serve_text_http_decline(
+        lifecycle, claim, receipt, LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
+        IREE_STATUS_RESOURCE_EXHAUSTED, IREE_SV("input counting queue is full"),
         queue->host_allocator);
     return;
   }
@@ -121,20 +119,18 @@ static void loom_serve_text_input_count_abort(
     loom_serve_text_lifecycle_t* lifecycle, const iree_status_t failure,
     loom_service_preparation_result_t result,
     const loom_service_telemetry_diagnostic_t* reason) {
-  const bool failed = !iree_status_is_ok(failure);
-  loom_serve_text_lifecycle_withdraw(lifecycle, request->receipt, result.work,
-                                     reason, failure);
-  iree_status_free(result.status);
-  if (failed) {
-    iree_status_t notice = loom_serve_text_http_unavailable(
-        request->claim, iree_status_code(failure));
-    if (!iree_status_is_ok(notice)) {
-      loom_serve_text_lifecycle_diagnose(lifecycle, request->receipt.serial,
-                                         notice);
-    }
+  bool delivered = false;
+  iree_status_t notice = iree_ok_status();
+  if (!iree_status_is_ok(failure)) {
+    notice = loom_serve_text_http_unavailable(
+        request->claim, iree_status_code(failure), &delivered);
   } else {
     loom_serve_http_claim_abort(request->claim);
   }
+  loom_serve_text_lifecycle_abort(lifecycle, request->receipt, &result, reason,
+                                  failure, delivered, notice);
+  iree_status_free(notice);
+  iree_status_free(result.status);
 }
 
 iree_status_t loom_serve_text_input_count_complete(
@@ -168,10 +164,12 @@ iree_status_t loom_serve_text_input_count_complete(
         unsupported ? LOOM_SERVE_HTTP_STATUS_NOT_IMPLEMENTED
         : exhausted ? LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE
                     : LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
-        result.status, preparation.explanation, queue->host_allocator,
-        &delivered);
+        iree_status_code(result.status), preparation.explanation,
+        queue->host_allocator, &delivered);
     loom_serve_text_lifecycle_reply(lifecycle, request.receipt, result.work,
-                                    reason, status, delivered);
+                                    result.status, reason, delivered, status);
+    iree_status_free(status);
+    iree_status_free(result.status);
     return iree_ok_status();
   }
   iree_string_builder_reset(scratch);
@@ -183,8 +181,9 @@ iree_status_t loom_serve_text_input_count_complete(
       request.claim, LOOM_SERVE_HTTP_STATUS_OK, status,
       iree_string_builder_view(scratch), &delivered);
   loom_serve_text_lifecycle_reply(lifecycle, request.receipt,
-                                  LOOM_SERVICE_WORK_COMPLETED, NULL, status,
-                                  delivered);
+                                  LOOM_SERVICE_WORK_COMPLETED, iree_ok_status(),
+                                  NULL, delivered, status);
+  iree_status_free(status);
   return iree_ok_status();
 }
 

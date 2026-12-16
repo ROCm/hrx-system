@@ -99,15 +99,6 @@ static void loom_serve_text_completion_failure_capture(
   loom_serve_text_diagnostic_set_length(length, out_diagnostic);
 }
 
-void loom_serve_text_lifecycle_diagnose(loom_serve_text_lifecycle_t* lifecycle,
-                                        uint64_t request,
-                                        iree_status_t status) {
-  loom_service_telemetry_error(&lifecycle->telemetry, request,
-                               IREE_SV("response delivery failed"),
-                               iree_status_code(status));
-  iree_status_free(status);
-}
-
 void loom_serve_text_lifecycle_fail(loom_serve_text_lifecycle_t* lifecycle,
                                     const iree_status_t status) {
   if (iree_status_is_ok(lifecycle->failure)) {
@@ -123,7 +114,8 @@ loom_serve_text_lifecycle_preparation_reason(
     const loom_serve_text_lifecycle_t* lifecycle,
     loom_serve_text_request_location_t location, iree_status_code_t code,
     loom_service_telemetry_diagnostic_t* storage) {
-  if (code == IREE_STATUS_OK || !lifecycle->telemetry.stream) {
+  if (code == IREE_STATUS_OK ||
+      (!lifecycle->telemetry.stream && !lifecycle->diagnostic_sink.fn)) {
     return NULL;
   }
   static const char* const operations[] = {
@@ -155,75 +147,117 @@ loom_serve_text_lifecycle_preparation_reason(
   return storage;
 }
 
-void loom_serve_text_lifecycle_capture_reason(
-    const loom_serve_text_lifecycle_t* lifecycle, const iree_status_t status,
-    loom_service_telemetry_diagnostic_t* out_reason) {
-  if (lifecycle->telemetry.stream) {
+// Keep both projections off the normal retirement path. Shared history
+// receives only producer-selected metadata. The host borrows the originals.
+IREE_ATTRIBUTE_NOINLINE IREE_ATTRIBUTE_COLD static void
+loom_serve_text_lifecycle_report(
+    loom_serve_text_lifecycle_t* lifecycle,
+    const loom_service_telemetry_completion_t* completion,
+    loom_service_work_result_t work, const iree_status_t work_status,
+    const loom_service_telemetry_diagnostic_t* reason,
+    loom_service_delivery_result_t delivery,
+    const iree_status_t delivery_status) {
+  loom_service_telemetry_diagnostic_t work_reason;
+  if (!reason && !iree_status_is_ok(work_status)) {
     loom_service_telemetry_diagnostic_capture(
-        iree_string_view_empty(), iree_status_code(status), out_reason);
+        iree_string_view_empty(), iree_status_code(work_status), &work_reason);
+    reason = &work_reason;
   }
+  // A refusal survives as a separate reason when the peer leaves or sending
+  // its reply fails. Failed work stays primary in either case.
+  const loom_service_telemetry_diagnostic_t* primary = reason;
+  loom_service_telemetry_diagnostic_t send_failure;
+  if (lifecycle->telemetry.stream) {
+    if (reason && delivery != LOOM_SERVICE_DELIVERY_ACCEPTED) {
+      loom_service_telemetry_error_diagnostic(&lifecycle->telemetry,
+                                              completion->request, reason);
+    }
+    if (delivery == LOOM_SERVICE_DELIVERY_FAILED) {
+      loom_service_telemetry_diagnostic_capture(
+          IREE_SV("response delivery failed"),
+          iree_status_code(delivery_status), &send_failure);
+      loom_service_telemetry_error_diagnostic(
+          &lifecycle->telemetry, completion->request, &send_failure);
+      if (loom_service_delivery_is_primary(work, delivery)) {
+        primary = &send_failure;
+      }
+    } else if (work == LOOM_SERVICE_WORK_DECLINED &&
+               delivery == LOOM_SERVICE_DELIVERY_WITHDRAWN) {
+      primary = NULL;
+    }
+  }
+  loom_service_telemetry_request_end_diagnostic(&lifecycle->telemetry,
+                                                completion, primary);
+  const iree_string_view_t summary =
+      reason ? iree_make_string_view(reason->message, reason->length)
+             : iree_string_view_empty();
+  loom_service_request_report(lifecycle->diagnostic_sink, lifecycle->name,
+                              lifecycle->telemetry.stream, completion->request,
+                              work, summary, work_status, delivery,
+                              delivery_status);
 }
 
 void loom_serve_text_lifecycle_reply(
     loom_serve_text_lifecycle_t* lifecycle, loom_serve_text_receipt_t receipt,
-    loom_service_work_result_t work,
-    const loom_service_telemetry_diagnostic_t* reason, iree_status_t status,
-    bool delivered) {
+    loom_service_work_result_t work, const iree_status_t work_status,
+    const loom_service_telemetry_diagnostic_t* reason, bool delivered,
+    const iree_status_t delivery_status) {
+  const loom_service_request_result_t result = loom_service_request_result(
+      work, work_status, delivered, delivery_status);
   const loom_service_telemetry_completion_t completion = {
       .request = receipt.serial,
       .arrival_time = receipt.arrival_time,
-      .outcome = loom_service_request_outcome(
-          work, loom_service_delivery_result(delivered, status))};
-  // Failed work owns the primary cause. For a deliberate decline whose reply
-  // failed, the send is the operational error and the reason stays distinct.
-  if (!iree_status_is_ok(status) && lifecycle->telemetry.stream) {
+      .outcome = result.outcome};
+  if (loom_service_request_has_diagnostic(work, work_status, result.delivery) &&
+      (lifecycle->telemetry.stream || lifecycle->diagnostic_sink.fn)) {
+    loom_serve_text_lifecycle_report(lifecycle, &completion, work, work_status,
+                                     reason, result.delivery, delivery_status);
+  } else {
+    loom_service_telemetry_request_end_diagnostic(&lifecycle->telemetry,
+                                                  &completion, reason);
+  }
+}
+
+void loom_serve_text_lifecycle_abort(
+    loom_serve_text_lifecycle_t* lifecycle, loom_serve_text_receipt_t receipt,
+    loom_service_preparation_result_t* preparation,
+    const loom_service_telemetry_diagnostic_t* reason,
+    const iree_status_t model_failure, bool delivered,
+    const iree_status_t delivery_status) {
+  const bool unavailable = !iree_status_is_ok(model_failure);
+  if (unavailable && preparation->work == LOOM_SERVICE_WORK_DECLINED) {
     if (reason) {
       loom_service_telemetry_error_diagnostic(&lifecycle->telemetry,
                                               receipt.serial, reason);
     }
-    loom_service_telemetry_diagnostic_t failure;
-    loom_service_telemetry_diagnostic_capture(
-        IREE_SV("response delivery failed"), iree_status_code(status),
-        &failure);
-    loom_service_telemetry_error_diagnostic(&lifecycle->telemetry,
-                                            receipt.serial, &failure);
-    loom_service_telemetry_request_end_diagnostic(
-        &lifecycle->telemetry, &completion,
-        work == LOOM_SERVICE_WORK_FAILED ? reason : &failure);
-  } else {
-    loom_service_telemetry_request_end_diagnostic(&lifecycle->telemetry,
-                                                  &completion, reason);
+    // A late refusal belongs only to this request. Keep the shared failure
+    // immutable for the remaining requests and the service owner.
+    preparation->work = LOOM_SERVICE_WORK_FAILED;
+    preparation->status =
+        iree_status_join(iree_status_clone(model_failure), preparation->status);
+    reason = NULL;
   }
-  iree_status_free(status);
-}
-
-void loom_serve_text_lifecycle_withdraw(
-    loom_serve_text_lifecycle_t* lifecycle, loom_serve_text_receipt_t receipt,
-    loom_service_work_result_t work,
-    const loom_service_telemetry_diagnostic_t* reason,
-    const iree_status_t model_failure) {
-  const loom_service_telemetry_completion_t completion = {
-      .request = receipt.serial,
-      .arrival_time = receipt.arrival_time,
-      .outcome = loom_service_request_outcome(
-          iree_status_is_ok(model_failure) ? work : LOOM_SERVICE_WORK_FAILED,
-          LOOM_SERVICE_DELIVERY_WITHDRAWN)};
-  if (work == LOOM_SERVICE_WORK_FAILED) {
-    loom_service_telemetry_request_end_diagnostic(&lifecycle->telemetry,
-                                                  &completion, reason);
-  } else {
-    if (work == LOOM_SERVICE_WORK_DECLINED && lifecycle->telemetry.stream) {
-      loom_service_telemetry_error_diagnostic(&lifecycle->telemetry,
-                                              receipt.serial, reason);
-    }
-    loom_service_telemetry_request_end(&lifecycle->telemetry, &completion,
-                                       iree_status_code(model_failure));
-  }
+  loom_serve_text_lifecycle_reply(
+      lifecycle, receipt,
+      unavailable ? LOOM_SERVICE_WORK_FAILED : preparation->work,
+      iree_status_is_ok(preparation->status) ? model_failure
+                                             : preparation->status,
+      reason, delivered, delivery_status);
 }
 
 void loom_serve_text_lifecycle_request_end(
     loom_serve_text_lifecycle_t* lifecycle, loom_serve_text_session_t* session,
-    loom_service_telemetry_outcome_t outcome) {
+    loom_service_delivery_result_t delivery) {
+  const bool local_failure = !iree_status_is_ok(session->request.failure);
+  const iree_status_t work_status =
+      local_failure ? session->request.failure : lifecycle->failure;
+  const loom_service_work_result_t work =
+      !iree_status_is_ok(work_status) ? LOOM_SERVICE_WORK_FAILED
+      : session->request.phase == LOOM_SERVE_TEXT_REQUEST_COMPLETED
+          ? LOOM_SERVICE_WORK_COMPLETED
+          : LOOM_SERVICE_WORK_CANCELLED;
+  const loom_service_telemetry_outcome_t outcome =
+      loom_service_request_outcome(work, delivery);
   loom_service_telemetry_count_outcome(&session->request.counters, outcome);
   loom_service_telemetry_count_outcome(&session->lifetime.counters, outcome);
   const loom_service_telemetry_completion_t completion = {
@@ -232,58 +266,46 @@ void loom_serve_text_lifecycle_request_end(
           session->request.start_time - session->request.queue_duration,
       .input_tokens = session->request.counters.input_tokens,
       .outcome = outcome};
-  if (!lifecycle->telemetry.stream) {
+  if (lifecycle->telemetry.stream) {
+    loom_service_text_request_record_t value = {
+        .session = session->lifetime.id,
+        .counters = session->request.counters,
+        .retained_tokens = session->request.retained_count,
+        .position = loom_serve_text_row_position(session->row),
+        .queue_ns = session->request.queue_duration,
+        .first_token_ns = session->request.first_token_time
+                              ? session->request.first_token_time -
+                                    session->request.start_time
+                              : 0,
+        .duration_ns = iree_time_now() - completion.arrival_time};
+    if (session->request.finish_reason) {
+      memcpy(value.finish_reason, session->request.finish_reason,
+             strlen(session->request.finish_reason));
+    }
+    loom_service_text_record(lifecycle->telemetry.stream,
+                             &LOOM_SERVICE_TEXT_REQUEST_STATS,
+                             session->lifetime.serial, &value, sizeof(value));
+  }
+  if (outcome != LOOM_SERVICE_TELEMETRY_FAILED ||
+      (!lifecycle->telemetry.stream && !lifecycle->diagnostic_sink.fn)) {
     loom_service_telemetry_request_end_diagnostic(&lifecycle->telemetry,
                                                   &completion, NULL);
     return;
   }
-  loom_service_text_request_record_t value = {
-      .session = session->lifetime.id,
-      .counters = session->request.counters,
-      .retained_tokens = session->request.retained_count,
-      .position = loom_serve_text_row_position(session->row),
-      .queue_ns = session->request.queue_duration,
-      .first_token_ns =
-          session->request.first_token_time
-              ? session->request.first_token_time - session->request.start_time
-              : 0,
-      .duration_ns = iree_time_now() - completion.arrival_time};
-  if (session->request.finish_reason) {
-    memcpy(value.finish_reason, session->request.finish_reason,
-           strlen(session->request.finish_reason));
-  }
-  loom_service_text_record(lifecycle->telemetry.stream,
-                           &LOOM_SERVICE_TEXT_REQUEST_STATS,
-                           session->lifetime.serial, &value, sizeof(value));
-  // Project each cause while it is still borrowed. The earliest local cause
-  // remains primary even when delivering its replacement or the model fails.
-  loom_service_telemetry_diagnostic_t primary;
-  const bool failed = !iree_status_is_ok(session->request.failure);
-  if (failed) {
+  loom_service_telemetry_diagnostic_t reason;
+  if (local_failure) {
     loom_serve_text_chat_completion_failure_t failure =
         session->request.completion_failure;
-    failure.code = iree_status_code(session->request.failure);
-    loom_serve_text_completion_failure_capture(&failure, &primary);
-    loom_service_telemetry_error_diagnostic(&lifecycle->telemetry,
-                                            completion.request, &primary);
-  }
-  if (!iree_status_is_ok(session->request.publication.failure)) {
-    loom_service_telemetry_diagnostic_t delivery;
-    loom_service_telemetry_diagnostic_capture(
-        IREE_SV("response delivery failed"),
-        iree_status_code(session->request.publication.failure), &delivery);
-    loom_service_telemetry_error_diagnostic(&lifecycle->telemetry,
-                                            completion.request, &delivery);
-    if (!failed) {
-      primary = delivery;
+    failure.code = iree_status_code(work_status);
+    loom_serve_text_completion_failure_capture(&failure, &reason);
+    if (delivery == LOOM_SERVICE_DELIVERY_ACCEPTED) {
+      loom_service_telemetry_error_diagnostic(&lifecycle->telemetry,
+                                              completion.request, &reason);
     }
-  } else if (!failed) {
-    loom_service_telemetry_diagnostic_capture(
-        iree_string_view_empty(), iree_status_code(lifecycle->failure),
-        &primary);
   }
-  loom_service_telemetry_request_end_diagnostic(&lifecycle->telemetry,
-                                                &completion, &primary);
+  loom_serve_text_lifecycle_report(lifecycle, &completion, work, work_status,
+                                   local_failure ? &reason : NULL, delivery,
+                                   session->request.publication.failure);
 }
 
 void loom_serve_text_lifecycle_session_end(

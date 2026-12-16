@@ -51,6 +51,7 @@ loom_cc_library(
         "//loom/src/loom/service/finite:result",
         "//loom/src/loom/service/finite:service",
         "//loom/src/loom/service/finite/decision:protocol",
+        "//loom/src/loom/service/telemetry:testing",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
         "//runtime/src/iree/base/threading",

@@ -33,6 +33,8 @@ class InputCountTest : public SourceTextServiceTest {
     auto options = ServiceOptions();
     options.row_count = 1;
     options.pending_capacity = 2;
+    options.diagnostic_sink =
+        loom_service::testing::CollectDiagnostics(&diagnostics_);
     IREE_ASSERT_OK(loom_serve_text_service_allocate(
         model_, &options, nullptr, host_allocator_, &service_));
     interface_ = loom_serve_text_service_interface(service_);
@@ -234,6 +236,7 @@ TEST_F(InputCountTest, FullQueueRejectsWithoutDisturbingAcceptedQueries) {
   }
   ExpectInputTokens(Count(body), 4);
   ExpectCold();
+  EXPECT_TRUE(diagnostics_.empty());
 }
 
 TEST_F(InputCountTest, DisconnectRetiresTheHeadBeforeReusingItsClaim) {
@@ -375,6 +378,9 @@ TEST_F(InputCountOutcomeTest, StopCannotHideFatalSourceFailure) {
 }
 
 TEST_F(InputCountOutcomeTest, ModelFailureAccountsBothBorrowedAndQueuedClaims) {
+  lifecycle_.name = IREE_SV("fixture-text");
+  lifecycle_.diagnostic_sink =
+      loom_service::testing::CollectDiagnostics(&diagnostics_);
   int first = -1, second = -1;
   ASSERT_NO_FATAL_FAILURE(Enqueue(&first));
   ASSERT_NO_FATAL_FAILURE(Enqueue(&second));
@@ -390,12 +396,34 @@ TEST_F(InputCountOutcomeTest, ModelFailureAccountsBothBorrowedAndQueuedClaims) {
       loom_serve_text_input_count_cancel(&queries_, true, true, &lifecycle_));
   EXPECT_EQ(queries_.count, 1u);
   EXPECT_EQ(lifecycle_.telemetry.counters.failed, 1u);
+  // The borrowed worker rejected this input before seeing the shared failure.
+  // The rejection must survive without contaminating the model or its peers.
+  loom_serve_text_preparation_t preparation = {
+      .result =
+          {
+              .work = LOOM_SERVICE_WORK_DECLINED,
+              .status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                         "private late rejection"),
+          },
+  };
+  const auto rejection = iree::Status::ToString(preparation.result.status);
   IREE_ASSERT_OK(loom_serve_text_input_count_complete(
-      &queries_, true, iree_ok_status(), {}, &lifecycle_, &scratch_));
+      &queries_, true, iree_ok_status(), preparation, &lifecycle_, &scratch_));
+  ASSERT_EQ(diagnostics_.size(), 2u);
+  EXPECT_EQ(diagnostics_[0].request, 2u);
+  EXPECT_EQ(diagnostics_[0].work_status,
+            iree::Status::ToString(lifecycle_.failure));
+  EXPECT_EQ(diagnostics_[0].work_status.find(rejection), std::string::npos);
+  EXPECT_EQ(diagnostics_[1].request, 1u);
+  EXPECT_EQ(diagnostics_[1].work, LOOM_SERVICE_WORK_FAILED);
+  EXPECT_NE(diagnostics_[1].work_status.find("execution became unavailable"),
+            std::string::npos);
+  EXPECT_NE(diagnostics_[1].work_status.find(rejection), std::string::npos);
   for (int client : {first, second}) {
     const auto response = Read(client);
     EXPECT_EQ(response.find("HTTP/1.1 503 "), 0u);
     EXPECT_NE(response.find("UNAVAILABLE"), std::string::npos);
+    EXPECT_EQ(response.find("private late rejection"), std::string::npos);
   }
   EXPECT_EQ(lifecycle_.telemetry.counters.failed, 2u);
   EXPECT_EQ(lifecycle_.telemetry.counters.cancelled, 0u);

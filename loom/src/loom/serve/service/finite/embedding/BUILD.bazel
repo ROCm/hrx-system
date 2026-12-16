@@ -45,6 +45,7 @@ loom_cc_library(
         "//loom/src/loom/service/finite:service",
         "//loom/src/loom/service/finite/embedding:protocol",
         "//loom/src/loom/service/telemetry:record",
+        "//loom/src/loom/service/telemetry:testing",
         "//runtime/src/iree/async",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",

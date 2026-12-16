@@ -165,34 +165,6 @@ static void loom_service_finite_batch_event(
   loom_runtime_telemetry_stream_append(service->telemetry.stream, &record);
 }
 
-// Build the borrowed view after final accounting, off the successful request's
-// stack. Both causes still belong to the owner.
-IREE_ATTRIBUTE_NOINLINE IREE_ATTRIBUTE_COLD static void
-loom_service_finite_report_request(const loom_service_finite_service_t* service,
-                                   uint64_t id, loom_service_work_result_t work,
-                                   iree_string_view_t work_summary,
-                                   const iree_status_t work_status,
-                                   loom_service_delivery_result_t delivery,
-                                   const iree_status_t delivery_status) {
-  if (!service->diagnostic_sink.fn) {
-    return;
-  }
-  const loom_service_request_diagnostic_t diagnostic = {
-      .model = service->name,
-      .stream_ordinal = service->telemetry.stream
-                            ? loom_runtime_telemetry_stream_identity(
-                                  service->telemetry.stream)
-                                  .ordinal
-                            : 0,
-      .request = id,
-      .work = work,
-      .delivery = delivery,
-      .work_summary = work_summary,
-      .work_status = work_status,
-      .delivery_status = delivery_status};
-  service->diagnostic_sink.fn(service->diagnostic_sink.user_data, &diagnostic);
-}
-
 void loom_service_finite_service_record_admission(
     loom_service_finite_service_t* service, iree_time_t arrival_time,
     loom_service_work_result_t work, const iree_status_t work_status,
@@ -209,9 +181,10 @@ void loom_service_finite_service_record_admission(
   const loom_service_telemetry_completion_t completion = {
       .request = id, .arrival_time = arrival_time, .outcome = result.outcome};
   loom_service_telemetry_request_end(&service->telemetry, &completion, code);
-  if (result.outcome == LOOM_SERVICE_TELEMETRY_FAILED) {
-    loom_service_finite_report_request(service, id, work, reason, work_status,
-                                       result.delivery, delivery_status);
+  if (loom_service_request_has_diagnostic(work, work_status, result.delivery)) {
+    loom_service_request_report(service->diagnostic_sink, service->name,
+                                service->telemetry.stream, id, work, reason,
+                                work_status, result.delivery, delivery_status);
   }
 }
 
@@ -272,18 +245,13 @@ static void loom_service_finite_job_destroy(
                                                   service->telemetry.stream,
                                                   job->id, job->arrival_time);
   }
-  const bool has_diagnostic =
-      work == LOOM_SERVICE_WORK_DECLINED ||
-      request_result.outcome == LOOM_SERVICE_TELEMETRY_FAILED;
+  const bool has_diagnostic = loom_service_request_has_diagnostic(
+      work, job->status, request_result.delivery);
   iree_string_view_t work_summary = iree_string_view_empty();
   if (has_diagnostic) {
     const bool delivery_failed =
         request_result.delivery == LOOM_SERVICE_DELIVERY_FAILED;
-    if (work == LOOM_SERVICE_WORK_DECLINED) {
-      work_summary = IREE_SV("request declined");
-    } else if (work == LOOM_SERVICE_WORK_FAILED) {
-      work_summary = IREE_SV("request failed");
-    }
+    work_summary = loom_service_request_work_summary(work);
     if (already_failed ||
         (work == LOOM_SERVICE_WORK_FAILED && !shared_failure) ||
         (work == LOOM_SERVICE_WORK_DECLINED && delivery_failed)) {
@@ -300,9 +268,10 @@ static void loom_service_finite_job_destroy(
       &service->telemetry, &completion,
       iree_status_code(request_result.primary_status));
   if (has_diagnostic) {
-    loom_service_finite_report_request(service, job->id, work, work_summary,
-                                       job->status, request_result.delivery,
-                                       delivery_status);
+    loom_service_request_report(service->diagnostic_sink, service->name,
+                                service->telemetry.stream, job->id, work,
+                                work_summary, job->status,
+                                request_result.delivery, delivery_status);
   }
   iree_status_free(delivery_status);
   iree_status_free(job->status);

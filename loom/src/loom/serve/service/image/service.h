@@ -11,6 +11,7 @@
 #include "loom/serve/service/image/consumer.h"
 #include "loom/serve/service/image/generator.h"
 #include "loom/serve/service/service.h"
+#include "loom/service/diagnostic.h"
 #include "loom/service/telemetry/lifecycle.h"
 
 #ifdef __cplusplus
@@ -36,6 +37,8 @@ typedef struct loom_serve_image_service_options_t {
   iree_duration_t heartbeat_interval;
   // History storage is optional and independent of execution and counters.
   loom_service_history_mode_t history_mode;
+  // Optional trusted host observation of settled request failures.
+  loom_service_request_diagnostic_sink_t diagnostic_sink;
 } loom_serve_image_service_options_t;
 
 typedef struct loom_serve_image_service_t loom_serve_image_service_t;
@@ -72,14 +75,16 @@ iree_status_t loom_serve_image_service_try_accept(
     bool* out_accepted);
 
 // Settles a refusal or request failure before admission transfers ownership.
-// Consumes and clears the delivery receipt. Any delivery failure is
-// request-local and recorded before this returns.
+// Consumes and clears the delivery receipt. A fixed refusal supplies a reply
+// code and public explanation with no work cause. A preparation error lends
+// its original status and an explanation for this caller only.
 void loom_serve_image_service_decline(loom_serve_image_service_t* service,
                                       iree_time_t arrival_time,
                                       loom_serve_image_consumer_t* consumer,
                                       loom_serve_image_result_t result,
-                                      const iree_status_t request_status,
-                                      iree_string_view_t explanation);
+                                      iree_status_code_t code,
+                                      iree_string_view_t explanation,
+                                      const iree_status_t work_status);
 
 // Relinquishes host requests after CPU/device callbacks and timer receipts
 // retire. Failed readiness leaves device ownership for outer model destruction;

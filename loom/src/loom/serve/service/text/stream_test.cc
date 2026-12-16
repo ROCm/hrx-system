@@ -82,7 +82,8 @@ class TextStreamTest : public ::testing::Test {
   }
 
   void End(bool complete, iree_status_t status = iree_ok_status()) {
-    loom_serve_text_sink_end(sink_, complete, status);
+    loom_serve_text_sink_end(sink_, complete, status, iree_ok_status(),
+                             iree_ok_status());
     sink_ = nullptr;
   }
 
@@ -204,8 +205,12 @@ TEST_F(TextStreamTest, FailureDiscardsStageAndPublishesOwnedDiagnostic) {
 
 TEST_F(TextStreamTest, ModelFailureOutlivesItsOwner) {
   auto failure = iree_make_status(IREE_STATUS_UNAVAILABLE, "checkpoint read");
-  auto notice =
-      loom_serve_text_sink_unavailable(sink_, iree_ok_status(), failure);
+  bool delivered = false;
+  auto notice = loom_serve_text_sink_unavailable(
+      sink_, iree_status_code(failure), &delivered);
+  EXPECT_TRUE(delivered);
+  loom_serve_text_sink_end(sink_, false, iree_ok_status(), iree_ok_status(),
+                           failure);
   sink_ = nullptr;
   iree_status_free(failure);
   IREE_ASSERT_OK(notice);
@@ -222,7 +227,11 @@ TEST_F(TextStreamTest, ModelLossPreservesAnEarlierRequestFailure) {
       iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "primary translation"),
       iree_make_status(IREE_STATUS_DATA_LOSS, "secondary cleanup"));
   auto model = iree_make_status(IREE_STATUS_UNAVAILABLE, "shared failure");
-  auto notice = loom_serve_text_sink_unavailable(sink_, failure, model);
+  bool delivered = false;
+  auto notice = loom_serve_text_sink_unavailable(sink_, iree_status_code(model),
+                                                 &delivered);
+  EXPECT_TRUE(delivered);
+  loom_serve_text_sink_end(sink_, false, failure, iree_ok_status(), model);
   sink_ = nullptr;
   iree_status_free(model);
   IREE_ASSERT_OK(notice);
@@ -244,6 +253,32 @@ TEST_F(TextStreamTest, ModelLossPreservesAnEarlierRequestFailure) {
 #endif
     iree_status_free(status);
   }
+}
+
+TEST_F(TextStreamTest, ModelLossRemainsPrimaryOverFailedDelivery) {
+  // An unread block can hold a failed stage until another row loses the model.
+  ASSERT_NO_FATAL_FAILURE(Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, "held"));
+  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVICE_PUBLICATION_MOVED));
+  iree::Status delivery =
+      iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED, "span staging");
+  IREE_ASSERT_OK(loom_serve_text_sink_stage_error(
+      sink_, iree_status_code(delivery.get()), IREE_SV("encoding failed")));
+  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVICE_PUBLICATION_BLOCKED));
+  iree::Status model = iree_make_status(IREE_STATUS_DATA_LOSS, "device loss");
+  bool delivered = false;
+  IREE_ASSERT_OK(loom_serve_text_sink_unavailable(
+      sink_, iree_status_code(model.get()), &delivered));
+  EXPECT_TRUE(delivered);
+  loom_serve_text_sink_end(sink_, false, iree_ok_status(), delivery.release(),
+                           model.get());
+  sink_ = nullptr;
+  ASSERT_TRUE(loom_serve_text_stream_is_complete(stream_));
+  iree::Status result = loom_serve_text_stream_status(stream_);
+  EXPECT_EQ(iree_status_code(result.get()), IREE_STATUS_DATA_LOSS);
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+  EXPECT_NE(result.ToString().find("device loss"), std::string::npos);
+  EXPECT_NE(result.ToString().find("span staging"), std::string::npos);
+#endif
 }
 
 TEST_F(TextStreamTest, CancellationRetainsBorrowedBytesUntilCallerClose) {

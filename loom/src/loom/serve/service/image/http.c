@@ -369,11 +369,9 @@ static void loom_serve_image_http_decline(loom_serve_image_service_t* service,
                                           loom_serve_image_consumer_t* consumer,
                                           iree_status_code_t code,
                                           const char* message) {
-  iree_status_t request_status = iree_make_status(code, "%s", message);
   loom_serve_image_service_decline(
       service, arrival_time, consumer, LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED,
-      request_status, iree_make_cstring_view(message));
-  iree_status_free(request_status);
+      code, iree_make_cstring_view(message), iree_ok_status());
 }
 
 static void loom_serve_image_http_accept(void* self,
@@ -427,17 +425,21 @@ static void loom_serve_image_http_accept(void* self,
       return;
     }
     if (iree_status_is_ok(request_status)) {
-      request_status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                        "image admission queue is full");
-      explanation = iree_status_message(request_status);
-    } else if (!iree_status_is_unavailable(request_status) &&
-               !iree_status_is_invalid_argument(request_status) &&
-               !iree_status_is_out_of_range(request_status)) {
+      loom_serve_image_http_decline(service, arrival_time, &consumer,
+                                    IREE_STATUS_RESOURCE_EXHAUSTED,
+                                    "image admission queue is full");
+      loom_serve_image_request_deinitialize(&image_request);
+      return;
+    }
+    if (!iree_status_is_unavailable(request_status) &&
+        !iree_status_is_invalid_argument(request_status) &&
+        !iree_status_is_out_of_range(request_status)) {
       result = LOOM_SERVE_IMAGE_RESULT_REQUEST_FAILED;
     }
   }
+  const iree_status_code_t code = iree_status_code(request_status);
   loom_serve_image_service_decline(service, arrival_time, &consumer, result,
-                                   request_status, explanation);
+                                   code, explanation, request_status);
   loom_serve_image_request_deinitialize(&image_request);
   iree_status_free(request_status);
 }

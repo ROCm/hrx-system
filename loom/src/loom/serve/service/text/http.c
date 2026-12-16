@@ -63,20 +63,36 @@ iree_status_t loom_serve_text_http_reply_json(
 
 iree_status_t loom_serve_text_http_reply_error(
     loom_serve_http_claim_t* claim, loom_serve_http_status_t response_status,
-    iree_status_t failure, iree_string_view_t explanation,
+    iree_status_code_t code, iree_string_view_t explanation,
     iree_allocator_t host_allocator, bool* out_delivered) {
   // An admission error can overlap a CPU output job using model scratch.
   iree_string_builder_t response;
   iree_string_builder_initialize(host_allocator, &response);
   iree_status_t status = loom_serve_text_http_error(
-      IREE_SV("loom_request_error"), iree_status_code(failure), explanation,
-      &response);
-  iree_status_free(failure);
+      IREE_SV("loom_request_error"), code, explanation, &response);
   status = loom_serve_text_http_reply_json(claim, response_status, status,
                                            iree_string_builder_view(&response),
                                            out_delivered);
   iree_string_builder_deinitialize(&response);
   return status;
+}
+
+void loom_serve_text_http_decline(loom_serve_text_lifecycle_t* lifecycle,
+                                  loom_serve_http_claim_t* claim,
+                                  loom_serve_text_receipt_t receipt,
+                                  loom_serve_http_status_t response_status,
+                                  iree_status_code_t code,
+                                  iree_string_view_t reason,
+                                  iree_allocator_t host_allocator) {
+  bool delivered = false;
+  iree_status_t status = loom_serve_text_http_reply_error(
+      claim, response_status, code, reason, host_allocator, &delivered);
+  loom_service_telemetry_diagnostic_t diagnostic;
+  loom_service_telemetry_diagnostic_capture(reason, code, &diagnostic);
+  loom_serve_text_lifecycle_reply(lifecycle, receipt,
+                                  LOOM_SERVICE_WORK_DECLINED, iree_ok_status(),
+                                  &diagnostic, delivered, status);
+  iree_status_free(status);
 }
 
 void loom_serve_text_http_answer_error(loom_serve_text_lifecycle_t* lifecycle,
@@ -86,17 +102,18 @@ void loom_serve_text_http_answer_error(loom_serve_text_lifecycle_t* lifecycle,
                                        loom_serve_http_status_t response_status,
                                        iree_status_t failure,
                                        iree_allocator_t host_allocator) {
-  loom_service_telemetry_diagnostic_t reason;
-  loom_serve_text_lifecycle_capture_reason(lifecycle, failure, &reason);
   // Preflight refusals are produced before the request joins shared work.
   const iree_string_view_t explanation = work == LOOM_SERVICE_WORK_DECLINED
                                              ? iree_status_message(failure)
                                              : iree_string_view_empty();
   bool delivered = false;
   iree_status_t status = loom_serve_text_http_reply_error(
-      claim, response_status, failure, explanation, host_allocator, &delivered);
-  loom_serve_text_lifecycle_reply(lifecycle, receipt, work, &reason, status,
-                                  delivered);
+      claim, response_status, iree_status_code(failure), explanation,
+      host_allocator, &delivered);
+  loom_serve_text_lifecycle_reply(lifecycle, receipt, work, failure, NULL,
+                                  delivered, status);
+  iree_status_free(status);
+  iree_status_free(failure);
 }
 
 // A shared failure can originate in a different request. This bounded
@@ -110,15 +127,15 @@ static iree_status_t loom_serve_text_http_model_error(
 }
 
 iree_status_t loom_serve_text_http_unavailable(loom_serve_http_claim_t* claim,
-                                               iree_status_code_t code) {
+                                               iree_status_code_t code,
+                                               bool* out_delivered) {
   char storage[256];
   iree_string_builder_t error;
   iree_string_builder_initialize_with_storage(storage, sizeof(storage), &error);
   iree_status_t status = loom_serve_text_http_model_error(code, &error);
-  bool delivered = false;
   return loom_serve_text_http_reply_json(
       claim, LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE, status,
-      iree_string_builder_view(&error), &delivered);
+      iree_string_builder_view(&error), out_delivered);
 }
 
 // A stage describes its contents. Only the owner knows whether a previous
@@ -421,33 +438,32 @@ static void loom_serve_text_http_release(
 }
 
 static iree_status_t loom_serve_text_http_sink_reply_error(
-    loom_serve_text_sink_t* base, iree_status_t failure,
+    loom_serve_text_sink_t* base, iree_status_code_t code,
     iree_string_view_t explanation, bool* out_delivered) {
   loom_serve_text_http_consumer_t* consumer =
       (loom_serve_text_http_consumer_t*)base;
   loom_serve_http_status_t response_status =
       LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
-  if (iree_status_is_invalid_argument(failure) ||
-      iree_status_is_out_of_range(failure)) {
+  if (code == IREE_STATUS_INVALID_ARGUMENT ||
+      code == IREE_STATUS_OUT_OF_RANGE) {
     response_status = LOOM_SERVE_HTTP_STATUS_BAD_REQUEST;
-  } else if (iree_status_is_unimplemented(failure)) {
+  } else if (code == IREE_STATUS_UNIMPLEMENTED) {
     response_status = LOOM_SERVE_HTTP_STATUS_NOT_IMPLEMENTED;
-  } else if (iree_status_is_not_found(failure)) {
+  } else if (code == IREE_STATUS_NOT_FOUND) {
     response_status = LOOM_SERVE_HTTP_STATUS_NOT_FOUND;
-  } else if (iree_status_is_failed_precondition(failure)) {
+  } else if (code == IREE_STATUS_FAILED_PRECONDITION) {
     response_status = LOOM_SERVE_HTTP_STATUS_CONFLICT;
-  } else if (iree_status_is_resource_exhausted(failure) ||
-             iree_status_is_unavailable(failure) ||
-             iree_status_is_cancelled(failure)) {
+  } else if (code == IREE_STATUS_RESOURCE_EXHAUSTED ||
+             code == IREE_STATUS_UNAVAILABLE || code == IREE_STATUS_CANCELLED) {
     // Queued work rejected during overload or service shutdown can be retried
     // against an available deployment. Other failures are not availability.
     response_status = LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE;
   }
   // A queued request cannot have published or exchanged its claim yet.
   iree_status_t status = loom_serve_text_http_reply_error(
-      consumer->claim, response_status, failure, explanation,
+      consumer->claim, response_status, code, explanation,
       consumer->host_allocator, out_delivered);
-  loom_serve_text_http_release(consumer);
+  consumer->claim = NULL;
   return status;
 }
 
@@ -455,7 +471,8 @@ static iree_status_t loom_serve_text_http_sink_reply_error(
 // error if the carrier still has credit. A stalled peer cannot hold up model
 // retirement and must never receive a success terminator for partial output.
 static iree_status_t loom_serve_text_http_fail_stream(
-    loom_serve_text_http_consumer_t* consumer, iree_status_code_t code) {
+    loom_serve_text_http_consumer_t* consumer, iree_status_code_t code,
+    bool* out_delivered) {
   char storage[256] = "data: ";
   const iree_host_size_t prefix_length = sizeof("data: ") - 1;
   iree_string_builder_t error;
@@ -473,7 +490,8 @@ static iree_status_t loom_serve_text_http_fail_stream(
             storage, prefix_length + iree_string_builder_size(&error)));
     status = loom_serve_http_stream_send(consumer->stream, &packet, &delivery);
   }
-  if (delivery == LOOM_SERVE_TRANSPORT_DELIVERY_ACCEPTED) {
+  *out_delivered = delivery == LOOM_SERVE_TRANSPORT_DELIVERY_ACCEPTED;
+  if (*out_delivered) {
     loom_serve_http_stream_finish(consumer->stream);
   } else {
     loom_serve_http_stream_abort(consumer->stream);
@@ -482,8 +500,9 @@ static iree_status_t loom_serve_text_http_fail_stream(
 }
 
 static void loom_serve_text_http_end(loom_serve_text_sink_t* base,
-                                     bool published,
-                                     iree_status_t request_status) {
+                                     bool published, iree_status_t work_status,
+                                     iree_status_t delivery_status,
+                                     const iree_status_t model_failure) {
   loom_serve_text_http_consumer_t* consumer =
       (loom_serve_text_http_consumer_t*)base;
   if (consumer->stream) {
@@ -495,25 +514,26 @@ static void loom_serve_text_http_end(loom_serve_text_sink_t* base,
   } else if (consumer->claim) {
     loom_serve_http_claim_abort(consumer->claim);
   }
-  iree_status_free(request_status);
+  iree_status_free(work_status);
+  iree_status_free(delivery_status);
   loom_serve_text_http_release(consumer);
 }
 
 static iree_status_t loom_serve_text_http_sink_unavailable(
-    loom_serve_text_sink_t* base, iree_status_t request_status,
-    const iree_status_t model_failure) {
+    loom_serve_text_sink_t* base, iree_status_code_t code,
+    bool* out_delivered) {
   loom_serve_text_http_consumer_t* consumer =
       (loom_serve_text_http_consumer_t*)base;
+  *out_delivered = false;
   iree_status_t status = iree_ok_status();
   if (consumer->stream) {
-    status = loom_serve_text_http_fail_stream(consumer,
-                                              iree_status_code(model_failure));
+    status = loom_serve_text_http_fail_stream(consumer, code, out_delivered);
+    consumer->stream = NULL;
   } else if (consumer->claim) {
-    status = loom_serve_text_http_unavailable(consumer->claim,
-                                              iree_status_code(model_failure));
+    status =
+        loom_serve_text_http_unavailable(consumer->claim, code, out_delivered);
+    consumer->claim = NULL;
   }
-  iree_status_free(request_status);
-  loom_serve_text_http_release(consumer);
   return status;
 }
 

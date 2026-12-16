@@ -9,18 +9,62 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <string_view>
 #include <vector>
 
 #include "iree/base/api.h"
+#include "iree/base/status_cc.h"
 #include "iree/testing/gtest.h"
 #include "loom/runtime/telemetry/stream.h"
+#include "loom/service/diagnostic.h"
 #include "loom/service/outcome.h"
 #include "loom/service/telemetry/latency.h"
 #include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/telemetry/record.h"
 
 namespace loom_service::testing {
+
+// A host that renders the complete borrowed view during the callback. Read
+// the collected values on the service owner or after it has joined.
+struct RequestDiagnostic {
+  // Deployment name supplied by the host.
+  std::string model;
+  // Identity of the optional history.
+  uint64_t stream_ordinal;
+  // Owner-local receipt serial.
+  uint64_t request;
+  // Final work decision.
+  loom_service_work_result_t work;
+  // Submission decision, independent of work.
+  loom_service_delivery_result_t delivery;
+  // Public reason selected by the owner.
+  std::string summary;
+  // Private work cause, including any available annotations and stack.
+  std::string work_status;
+  // Private submission cause, independent of the work cause.
+  std::string delivery_status;
+
+  bool delivery_is_primary() const {
+    return loom_service_delivery_is_primary(work, delivery);
+  }
+};
+
+inline loom_service_request_diagnostic_sink_t CollectDiagnostics(
+    std::vector<RequestDiagnostic>* diagnostics) {
+  return {
+      [](void* self, const loom_service_request_diagnostic_t* diagnostic) {
+        const auto model = diagnostic->model;
+        const auto summary = diagnostic->work_summary;
+        static_cast<std::vector<RequestDiagnostic>*>(self)->push_back(
+            {std::string(model.data, model.size), diagnostic->stream_ordinal,
+             diagnostic->request, diagnostic->work, diagnostic->delivery,
+             summary.size ? std::string(summary.data, summary.size) : "",
+             iree::Status::ToString(diagnostic->work_status),
+             iree::Status::ToString(diagnostic->delivery_status)});
+      },
+      diagnostics};
+}
 
 enum class History { kPrivate, kBorrowed, kOverwritten, kDisabled };
 inline const auto kHistories =

@@ -12,6 +12,7 @@
 #include "loom/serve/service/text/request.h"
 #include "loom/serve/service/text/scheduling_quantum.h"
 #include "loom/serve/service/text/session.h"
+#include "loom/service/diagnostic.h"
 #include "loom/service/outcome.h"
 #include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/telemetry/record.h"
@@ -33,6 +34,10 @@ typedef struct loom_serve_text_receipt_t {
 // first model failure through retirement. Zero initialization is sufficient
 // for a service without event history. CPU borrowers never publish events.
 typedef struct loom_serve_text_lifecycle_t {
+  // Borrowed deployment name, independent of the source policy identity.
+  iree_string_view_t name;
+  // Optional trusted host destination, borrowed through retirement.
+  loom_service_request_diagnostic_sink_t diagnostic_sink;
   // Request serials, counters, latency and optional registration history.
   loom_service_telemetry_t telemetry;
   // Owned first model failure, retained through every request's retirement.
@@ -48,7 +53,7 @@ void loom_serve_text_lifecycle_deinitialize(
 loom_serve_text_receipt_t loom_serve_text_lifecycle_begin(
     loom_serve_text_lifecycle_t* lifecycle);
 
-// Returns a reason in |storage|, or NULL on success or with history disabled.
+// Returns a reason in |storage|, or NULL on success or without observers.
 // A source diagnostic can contain the entire prompt. Only the code, host
 // operation and available coordinates cross into shared history.
 const loom_service_telemetry_diagnostic_t*
@@ -57,32 +62,24 @@ loom_serve_text_lifecycle_preparation_reason(
     loom_serve_text_request_location_t location, iree_status_code_t code,
     loom_service_telemetry_diagnostic_t* storage);
 
-// Saves the admission or control code before a consuming reply can transfer
-// the original status to a caller or destroy the recipient.
-void loom_serve_text_lifecycle_capture_reason(
-    const loom_serve_text_lifecycle_t* lifecycle, const iree_status_t status,
-    loom_service_telemetry_diagnostic_t* out_reason);
-
-// Settles a one-shot reply after the consuming call. A successful operation
-// has no reason. Takes the delivery status. Delivery cannot undo side effects.
+// Settles a one-shot reply, borrowing both causes and any safe projection
+// of the work. Delivery cannot undo side effects.
 void loom_serve_text_lifecycle_reply(
     loom_serve_text_lifecycle_t* lifecycle, loom_serve_text_receipt_t receipt,
-    loom_service_work_result_t work,
-    const loom_service_telemetry_diagnostic_t* reason, iree_status_t status,
-    bool delivered);
+    loom_service_work_result_t work, const iree_status_t work_status,
+    const loom_service_telemetry_diagnostic_t* reason, bool delivered,
+    const iree_status_t delivery_status);
 
-// Settles a withdrawn receipt. A decline is recorded separately from the
-// cancellation or model failure. Definite work failures remain primary.
-// Both the projected request reason and the shared model failure are borrowed.
-void loom_serve_text_lifecycle_withdraw(
+// Settles interrupted preparation after any final notice. A definite local
+// failure remains primary. If model loss superseded a refusal, replaces
+// |preparation| with their joined failure. The caller retains that result
+// and the notice's delivery status.
+void loom_serve_text_lifecycle_abort(
     loom_serve_text_lifecycle_t* lifecycle, loom_serve_text_receipt_t receipt,
-    loom_service_work_result_t work,
+    loom_service_preparation_result_t* preparation,
     const loom_service_telemetry_diagnostic_t* reason,
-    const iree_status_t model_failure);
-
-// Consumes status after recording a bounded reason when history is enabled.
-void loom_serve_text_lifecycle_diagnose(loom_serve_text_lifecycle_t* lifecycle,
-                                        uint64_t request, iree_status_t status);
+    const iree_status_t model_failure, bool delivered,
+    const iree_status_t delivery_status);
 
 // Retains the first model failure while its original status propagates
 // normally. Later failures are recorded without replacing the drain's cause.
@@ -93,7 +90,7 @@ void loom_serve_text_lifecycle_fail(loom_serve_text_lifecycle_t* lifecycle,
 // their host state is retired. Does not alter row, request or HTTP ownership.
 void loom_serve_text_lifecycle_request_end(
     loom_serve_text_lifecycle_t* lifecycle, loom_serve_text_session_t* session,
-    loom_service_telemetry_outcome_t outcome);
+    loom_service_delivery_result_t delivery);
 
 // Publishes final session totals and clears its logical identity/accounting.
 // No row or request storage is reached or changed.
