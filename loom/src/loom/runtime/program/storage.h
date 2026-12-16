@@ -55,6 +55,13 @@ iree_status_t loom_runtime_storage_allocate_host(
     loom_runtime_retirement_t* retirement, iree_allocator_t host_allocator,
     loom_runtime_storage_t* storage);
 
+// Submits and tracks roots on a fixed native source. The batch contains
+// no private mappings. Each accepted view is owned by its target slot.
+iree_status_t loom_runtime_storage_allocate_fixed(
+    loom_runtime_execution_t* execution, iree_hal_pool_t* pool,
+    loom_runtime_retirement_t* retirement, loom_runtime_storage_batch_t batch,
+    iree_allocator_t host_allocator);
+
 // Drops owned roots before the caller joins final native retirement. Accepts
 // partial initialization and repeated release.
 void loom_runtime_storage_release(loom_runtime_storage_t* storage);

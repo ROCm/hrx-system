@@ -65,10 +65,10 @@ typedef struct loom_runtime_storage_batch_t {
 } loom_runtime_storage_batch_t;
 
 // The serialized capacity owner admits the exact placement together with
-// the workspace it already promised. Deferral requires an independent wake.
+// the workspace it already promised. Consumes the prepared commit on every
+// path. A required acquisition defers only with an independent wake.
 typedef iree_status_t (*loom_runtime_storage_commit_fn_t)(
-    void* user_data, iree_host_size_t count,
-    const loom_runtime_memory_range_t* ranges, bool* out_deferred,
+    void* user_data, loom_runtime_memory_commit_t* prepared, bool* out_deferred,
     loom_runtime_memory_operation_t** out_operation);
 
 // Starts an acquisition on a virtual pool source. Copies the requests and
@@ -76,11 +76,14 @@ typedef iree_status_t (*loom_runtime_storage_commit_fn_t)(
 // No execution queue waits for capacity. Success with a NULL acquisition
 // publishes fully backed buffers immediately. Otherwise advance on owner
 // wakes. Each buffer returns its reservation before releasing retirement.
-// The source outlives retirement.
+// The source outlives retirement. With out_admitted, try only once and
+// return false without retaining a placement if another owner must progress.
+// An admitted native edit can still require asynchronous completion.
 iree_status_t loom_runtime_virtual_pool_acquire_storage(
     iree_hal_pool_t* source, loom_runtime_retirement_t* retirement,
     loom_runtime_storage_batch_t batch, loom_runtime_storage_commit_fn_t commit,
-    void* user_data, loom_runtime_storage_acquisition_t** out_acquisition);
+    void* user_data, bool* out_admitted,
+    loom_runtime_storage_acquisition_t** out_acquisition);
 
 // Finishes or cancels an acquisition without blocking. Pending acquisitions
 // retain their placement through capacity returns and accepted native work.

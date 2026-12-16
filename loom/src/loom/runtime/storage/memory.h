@@ -206,6 +206,12 @@ bool loom_runtime_memory_pool_has_headroom(
     const loom_runtime_memory_pool_t* pool,
     loom_runtime_memory_headroom_t headroom);
 
+// Whether new mappings can be acquired alongside the protected peak without
+// reclaiming live storage. Used for optional growth on the serialized owner.
+bool loom_runtime_memory_pool_can_grow(const loom_runtime_memory_pool_t* pool,
+                                       loom_runtime_memory_demand_t additional,
+                                       loom_runtime_memory_headroom_t headroom);
+
 // Prices the cohort together with any pages still missing from headroom.
 // Reclamation may return the source's existing pages during preparation.
 iree_status_t loom_runtime_memory_pool_prepare_working_set(

@@ -590,6 +590,16 @@ bool loom_runtime_memory_pool_has_headroom(
                                      pool, demand) <= pool->limit_bytes;
 }
 
+bool loom_runtime_memory_pool_can_grow(
+    const loom_runtime_memory_pool_t* pool,
+    loom_runtime_memory_demand_t additional,
+    loom_runtime_memory_headroom_t headroom) {
+  const loom_runtime_memory_demand_t demand =
+      loom_runtime_memory_working_demand(pool, additional, headroom);
+  return loom_runtime_memory_pool_projected_bytes(pool, demand) <=
+         pool->limit_bytes;
+}
+
 iree_status_t loom_runtime_memory_pool_prepare_working_set(
     loom_runtime_memory_pool_t* pool, loom_runtime_memory_demand_t immediate,
     loom_runtime_memory_headroom_t headroom,

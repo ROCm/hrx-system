@@ -352,7 +352,8 @@ static bool loom_serve_text_begin_preparation_at(
   loom_serve_text_session_t* session = loom_serve_text_session_select(
       service->row_count, service->sessions, pending->name);
   if (!session) {
-    return loom_serve_text_service_capacity_begin(service);
+    return loom_serve_text_service_capacity_begin(service,
+                                                  pending->receipt.serial);
   }
   if (session->preparing) {
     return false;

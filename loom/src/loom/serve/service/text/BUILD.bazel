@@ -345,7 +345,6 @@ loom_cc_library(
     deps = [
         ":model",
         ":source_service_fixture",
-        "//loom/src/loom/runtime/execution:workspace",
         "//runtime/src/iree/hal",
     ],
     alwayslink = True,

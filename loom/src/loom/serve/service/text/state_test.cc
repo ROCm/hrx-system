@@ -131,6 +131,34 @@ class TextStateTest : public ::testing::TestWithParam<uint32_t> {
     return loom_serve_text_state_bind(&state);
   }
 
+  iree_status_t Resize(size_t capacity, loom_serve_text_storage_t* storage) {
+    loom_runtime_residency_t* residency = nullptr;
+    IREE_RETURN_IF_ERROR(loom_runtime_residency_allocate(
+        loom_runtime_pool_residency_cache(storage_owner), execution, 0, nullptr,
+        host_allocator, &residency));
+    iree_hal_buffer_t* replacements[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT] =
+        {};
+    bool admitted = false;
+    loom_runtime_storage_acquisition_t* acquisition = nullptr;
+    auto status = loom_serve_text_state_acquire_resize(
+        &state, residency, capacity, storage, replacements, &admitted,
+        &acquisition);
+    if (iree_status_is_ok(status)) {
+      EXPECT_TRUE(admitted);
+      status = loom_runtime_test_storage_await(
+          loom_runtime_pool_workspace(storage_owner), acquisition);
+    }
+    if (iree_status_is_ok(status) && admitted) {
+      status =
+          loom_serve_text_state_resize(&state, capacity, storage, replacements);
+    }
+    for (auto* buffer : replacements) {
+      iree_hal_buffer_release(buffer);
+    }
+    loom_runtime_residency_free(residency);
+    return status;
+  }
+
   iree_status_t Upload(iree_hal_buffer_t* buffer, uint64_t offset,
                        const std::vector<uint8_t>& data) {
     const iree_hal_transfer_region_t upload_region = {
@@ -342,7 +370,7 @@ TEST_P(TextStateTest, OptionalRootsRetainOriginsMapsAndCheckpointCarry) {
     loom_serve_text_storage_t storage;
     IREE_ASSERT_OK(loom_serve_text_storage_initialize(
         &types, results, capacity, 17, 32, host_allocator, &storage));
-    auto status = loom_serve_text_state_resize(&state, capacity, &storage);
+    auto status = Resize(capacity, &storage);
     loom_serve_text_storage_deinitialize(&storage);
     IREE_ASSERT_OK(status);
     IREE_ASSERT_OK(loom_runtime_execution_drain(execution));
@@ -451,8 +479,7 @@ TEST_P(TextStateTest, LargerDirectoryCannotShrinkTheModelWorkspace) {
   loom_serve_text_storage_t storage;
   IREE_ASSERT_OK(loom_serve_text_storage_initialize(&types, results, 5, 17, 32,
                                                     host_allocator, &storage));
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        loom_serve_text_state_resize(&state, 5, &storage));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Resize(5, &storage));
   loom_serve_text_storage_deinitialize(&storage);
   EXPECT_EQ(state.row_count, 2u);
 }

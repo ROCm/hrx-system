@@ -1281,30 +1281,20 @@ static bool loom_runtime_residency_can_wait_for_consumers(
 // Price the missing pages against the same workspace as an invocation,
 // preserving credit for producers whose queues have yet to allocate.
 static iree_status_t loom_runtime_residency_commit_storage(
-    void* user_data, iree_host_size_t count,
-    const loom_runtime_memory_range_t* ranges, bool* out_deferred,
+    void* user_data, loom_runtime_memory_commit_t* prepared, bool* out_deferred,
     loom_runtime_memory_operation_t** out_operation) {
   loom_runtime_residency_cache_t* cache = user_data;
   cache->admission.wake_storage = false;
-  *out_operation = NULL;
-  *out_deferred = false;
-  loom_runtime_memory_admission_t admission;
-  loom_runtime_memory_commit_t commit;
-  IREE_RETURN_IF_ERROR(loom_runtime_memory_pool_prepare_commit(
-      cache->pool, count, ranges, &admission, &commit));
-  if (admission == LOOM_RUNTIME_MEMORY_ADMISSION_DEFERRED) {
-    *out_deferred = true;
-    return iree_ok_status();
-  }
-  const uint64_t required = loom_runtime_memory_demand_total(commit.demand);
+  const uint64_t required = loom_runtime_memory_demand_total(prepared->demand);
   const uint64_t live_outputs = loom_runtime_residency_live_output_bytes(cache);
   uint64_t outputs = live_outputs;
   const uint64_t producers =
       loom_runtime_residency_producer_bytes(cache, NULL, 0, &outputs);
   const loom_runtime_memory_headroom_t headroom =
       loom_runtime_residency_workspace_headroom(cache, producers + outputs);
+  loom_runtime_memory_admission_t admission;
   IREE_RETURN_IF_ERROR(loom_runtime_memory_pool_commit_prepared_async(
-      cache->pool, &commit, (loom_runtime_memory_demand_t){0}, headroom, NULL,
+      cache->pool, prepared, (loom_runtime_memory_demand_t){0}, headroom, NULL,
       0, &admission, out_operation));
   if (admission != LOOM_RUNTIME_MEMORY_ADMISSION_CAPACITY) {
     *out_deferred = admission == LOOM_RUNTIME_MEMORY_ADMISSION_DEFERRED;
@@ -1343,7 +1333,7 @@ iree_status_t loom_runtime_residency_acquire_storage(
     loom_runtime_storage_acquisition_t** out_acquisition) {
   return loom_runtime_virtual_pool_acquire_storage(
       cache->permanent_source, retirement, batch,
-      loom_runtime_residency_commit_storage, cache, out_acquisition);
+      loom_runtime_residency_commit_storage, cache, NULL, out_acquisition);
 }
 
 static bool loom_runtime_residency_fits(
@@ -1363,6 +1353,60 @@ static bool loom_runtime_residency_invocation_fits(
   return loom_runtime_residency_fits(residency, 0, invocation_bytes, &budget) &&
          loom_runtime_memory_pool_has_headroom(residency->cache->pool,
                                                budget.workspace);
+}
+
+static loom_runtime_memory_demand_t loom_runtime_residency_missing_demand(
+    const loom_runtime_residency_t* residency, iree_host_size_t group_count) {
+  loom_runtime_memory_demand_t demand = {0};
+  for (iree_host_size_t i = 0; i < group_count; ++i) {
+    const loom_runtime_residency_group_t* group = residency->entries[i].group;
+    if (!group->active) {
+      for (iree_host_size_t j = 0; j < group->weight_count; ++j) {
+        loom_runtime_memory_demand_add(
+            &demand, loom_runtime_weights_missing_demand(group->weights[j]));
+      }
+    }
+  }
+  return demand;
+}
+
+// Growth competes with the old roots needed for migration and the existing
+// model's next invocation. Do not evict history to increase parallelism.
+static iree_status_t loom_runtime_residency_commit_growth(
+    void* user_data, loom_runtime_memory_commit_t* prepared, bool* out_deferred,
+    loom_runtime_memory_operation_t** out_operation) {
+  loom_runtime_residency_t* residency = user_data;
+  loom_runtime_memory_pool_t* pool = residency->cache->pool;
+  *out_deferred = true;
+  loom_runtime_residency_budget_t budget;
+  if (!loom_runtime_residency_fits(
+          residency, loom_runtime_memory_demand_total(prepared->demand),
+          residency->invocation_bytes, &budget)) {
+    return loom_runtime_memory_pool_cancel_commit(prepared);
+  }
+  const loom_runtime_memory_demand_t parameters =
+      loom_runtime_residency_missing_demand(residency, residency->group_count);
+  loom_runtime_memory_demand_t demand = prepared->demand;
+  loom_runtime_memory_demand_add(&demand, parameters);
+  if (!loom_runtime_memory_pool_can_grow(pool, demand, budget.workspace)) {
+    return loom_runtime_memory_pool_cancel_commit(prepared);
+  }
+  loom_runtime_memory_admission_t admission;
+  IREE_RETURN_IF_ERROR(loom_runtime_memory_pool_commit_prepared_async(
+      pool, prepared, parameters, budget.workspace, NULL, 0, &admission,
+      out_operation));
+  *out_deferred = admission != LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
+  return iree_ok_status();
+}
+
+iree_status_t loom_runtime_residency_try_grow_storage(
+    loom_runtime_residency_t* residency, loom_runtime_retirement_t* retirement,
+    loom_runtime_storage_batch_t batch, bool* out_admitted,
+    loom_runtime_storage_acquisition_t** out_acquisition) {
+  return loom_runtime_virtual_pool_acquire_storage(
+      residency->cache->permanent_source, retirement, batch,
+      loom_runtime_residency_commit_growth, residency, out_admitted,
+      out_acquisition);
 }
 
 iree_status_t loom_runtime_residency_prepare_invocation(
@@ -1564,16 +1608,8 @@ static iree_status_t loom_runtime_residency_acquire_parameters(
     ++residency->entries[i].group->pin_count;
   }
   if ((!active || check_backing) && residency->cache->pool) {
-    loom_runtime_memory_demand_t demand = {0};
-    for (iree_host_size_t i = 0; i < group_count; ++i) {
-      const loom_runtime_residency_group_t* group = residency->entries[i].group;
-      if (!group->active) {
-        for (iree_host_size_t j = 0; j < group->weight_count; ++j) {
-          loom_runtime_memory_demand_add(
-              &demand, loom_runtime_weights_missing_demand(group->weights[j]));
-        }
-      }
-    }
+    const loom_runtime_memory_demand_t demand =
+        loom_runtime_residency_missing_demand(residency, group_count);
     loom_runtime_memory_admission_t admission;
     iree_status_t status = loom_runtime_residency_prepare_backing(
         residency, state, demand, budget.workspace, &admission);

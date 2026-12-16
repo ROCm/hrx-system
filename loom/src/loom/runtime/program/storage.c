@@ -98,7 +98,7 @@ static iree_status_t loom_runtime_storage_append_declarations(
 
 // Fixed device and host sources acquire on the execution timeline. Transfer
 // every accepted root before wrapping any of them for retirement.
-static iree_status_t loom_runtime_storage_queue(
+iree_status_t loom_runtime_storage_allocate_fixed(
     loom_runtime_execution_t* execution, iree_hal_pool_t* pool,
     loom_runtime_retirement_t* retirement, loom_runtime_storage_batch_t batch,
     iree_allocator_t host_allocator) {
@@ -156,7 +156,7 @@ iree_status_t loom_runtime_storage_initialize(
                              ? loom_runtime_residency_acquire_storage(
                                    loom_runtime_pool_residency_cache(pool),
                                    retirement, batch, out_acquisition)
-                             : loom_runtime_storage_queue(
+                             : loom_runtime_storage_allocate_fixed(
                                    execution, loom_runtime_pool_storage(pool),
                                    retirement, batch, host_allocator);
   iree_allocator_free(host_allocator, scratch);
@@ -177,7 +177,7 @@ iree_status_t loom_runtime_storage_allocate_host(
   uint8_t* scratch = NULL;
   IREE_RETURN_IF_ERROR(loom_runtime_storage_append_declarations(
       preparation, storage, true, host_allocator, &batch, &scratch));
-  iree_status_t status = loom_runtime_storage_queue(
+  iree_status_t status = loom_runtime_storage_allocate_fixed(
       execution, storage->host_pool, retirement, batch, host_allocator);
   iree_allocator_free(host_allocator, scratch);
   return status;

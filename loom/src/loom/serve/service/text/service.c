@@ -1170,6 +1170,7 @@ static iree_status_t loom_serve_text_advance_work(
     }
   }
   bool yield_preparation = false;
+  bool growing = service->growth.acquisition != NULL;
   if (service->cpu_work != TEXT_CPU_WORK_NONE) {
     iree_status_t status = iree_ok_status();
     if (!loom_runtime_readiness_take(&service->readiness,
@@ -1199,13 +1200,17 @@ static iree_status_t loom_serve_text_advance_work(
     if (work == TEXT_CPU_WORK_OUTPUT) {
       loom_serve_text_complete_output(service);
     } else if (work == TEXT_CPU_WORK_GROW) {
-      if (iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING)) {
-        loom_serve_text_service_capacity_discard(service);
-      } else {
-        IREE_RETURN_IF_ERROR(loom_serve_text_service_capacity_await(service));
-      }
-      yield_preparation = true;
+      growing = true;
     }
+  }
+  if (growing) {
+    IREE_RETURN_IF_ERROR(loom_serve_text_service_capacity_advance(
+        service, iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING)));
+    if (service->growth.acquisition) {
+      return iree_ok_status();
+    }
+    *out_progress = true;
+    yield_preparation = true;
   }
   IREE_RETURN_IF_ERROR(loom_serve_text_collect_reclaim(service, out_progress));
   if (service->completion.work != TEXT_WORK_NONE) {

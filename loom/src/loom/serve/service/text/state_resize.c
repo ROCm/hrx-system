@@ -196,12 +196,49 @@ static iree_status_t loom_serve_text_state_resize_views(
   return status;
 }
 
+iree_status_t loom_serve_text_state_acquire_resize(
+    loom_serve_text_state_t* state, loom_runtime_residency_t* residency,
+    iree_host_size_t row_count, const loom_serve_text_storage_t* storage,
+    iree_hal_buffer_t** replacements, bool* out_admitted,
+    loom_runtime_storage_acquisition_t** out_acquisition) {
+  *out_acquisition = NULL;
+  *out_admitted = false;
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_state_validate_resize(state, row_count, storage));
+  iree_hal_pool_reservation_request_t
+      requests[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT];
+  iree_hal_buffer_t** targets[IREE_ARRAYSIZE(requests)];
+  loom_runtime_storage_batch_t batch = {.requests = requests,
+                                        .targets = targets};
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(requests); ++i) {
+    iree_hal_buffer_t* root = *loom_serve_text_state_allocation(state, i);
+    const loom_serve_text_allocation_t* record = &storage->allocations[i];
+    // Carry endpoints change index even with spare bytes in the old bank.
+    // A fresh root keeps the copy disjoint. Sparse roots grow in place.
+    if (!root || state->memory.buffers[i] ||
+        (i != 6 && record->length <= iree_hal_buffer_byte_length(root))) {
+      continue;
+    }
+    requests[batch.count] = iree_hal_make_pool_reservation_request(
+        record->length, record->alignment);
+    targets[batch.count++] = &replacements[i];
+  }
+  if (state->memory.pool) {
+    return loom_runtime_residency_try_grow_storage(
+        residency, &state->retirement, batch, out_admitted, out_acquisition);
+  }
+  IREE_RETURN_IF_ERROR(loom_runtime_storage_allocate_fixed(
+      state->execution, loom_runtime_pool_storage(state->pool),
+      &state->retirement, batch, state->host_allocator));
+  *out_admitted = true;
+  return iree_ok_status();
+}
+
 iree_status_t loom_serve_text_state_resize(loom_serve_text_state_t* state,
                                            iree_host_size_t row_count,
-                                           loom_serve_text_storage_t* storage) {
+                                           loom_serve_text_storage_t* storage,
+                                           iree_hal_buffer_t** replacements) {
   IREE_TRACE_ZONE_BEGIN(z0);
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, loom_serve_text_state_validate_resize(state, row_count, storage));
   IREE_ASSERT(!state->prepared_reservations);
   loom_serve_text_state_complete_backing(state);
   const iree_host_size_t previous_count = state->row_count;
@@ -223,12 +260,12 @@ iree_status_t loom_serve_text_state_resize(loom_serve_text_state_t* state,
     iree_hal_buffer_t** root = loom_serve_text_state_allocation(state, i);
     const loom_serve_text_allocation_t* record = &state->storage.allocations[i];
     const iree_device_size_t length = record->length;
-    // Carry endpoints change index even when the source reserved spare bytes.
-    // Give that bank a fresh target so overlapping old/new ranges never alias.
-    if (!*root || (i != 6 && length <= iree_hal_buffer_byte_length(*root))) {
+    iree_hal_buffer_t* replacement = replacements[i];
+    replacements[i] = NULL;
+    if (!replacement && (!state->memory.buffers[i] ||
+                         length <= iree_hal_buffer_byte_length(*root))) {
       continue;
     }
-    iree_hal_buffer_t* replacement = NULL;
     if (state->memory.buffers[i]) {
       status = iree_hal_semaphore_create(
           state->device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
@@ -249,16 +286,10 @@ iree_status_t loom_serve_text_state_resize(loom_serve_text_state_t* state,
             loom_runtime_virtual_buffer_handle(state->memory.buffers[i]);
         iree_hal_buffer_retain(replacement);
       }
-    } else {
-      const iree_hal_pool_reservation_request_t request =
-          iree_hal_make_pool_reservation_request(length, record->alignment);
-      status = loom_runtime_execution_alloca_from_pool(
-          state->execution, loom_runtime_pool_storage(state->pool), 1, &request,
-          &replacement);
-    }
-    if (iree_status_is_ok(status)) {
-      status = loom_runtime_retirement_track(&state->retirement, &replacement,
-                                             state->host_allocator);
+      if (iree_status_is_ok(status)) {
+        status = loom_runtime_retirement_track(&state->retirement, &replacement,
+                                               state->host_allocator);
+      }
     }
     if (iree_status_is_ok(status)) {
       previous[i] = *root;

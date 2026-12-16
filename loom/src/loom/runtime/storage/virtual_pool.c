@@ -1104,10 +1104,16 @@ iree_status_t loom_runtime_storage_acquisition_advance(
   }
   if (iree_status_is_ok(status) && !cancel && !acquisition->operation &&
       acquisition->range_count) {
-    bool deferred = false;
-    status = acquisition->commit(acquisition->user_data,
-                                 acquisition->range_count, acquisition->ranges,
-                                 &deferred, &acquisition->operation);
+    loom_runtime_memory_commit_t prepared;
+    loom_runtime_memory_admission_t admission;
+    status = loom_runtime_memory_pool_prepare_commit(
+        pool->memory_pool, acquisition->range_count, acquisition->ranges,
+        &admission, &prepared);
+    bool deferred = admission == LOOM_RUNTIME_MEMORY_ADMISSION_DEFERRED;
+    if (iree_status_is_ok(status) && !deferred) {
+      status = acquisition->commit(acquisition->user_data, &prepared, &deferred,
+                                   &acquisition->operation);
+    }
     if (iree_status_is_ok(status) && deferred) {
       return iree_ok_status();
     }
@@ -1160,17 +1166,27 @@ iree_status_t loom_runtime_storage_acquisition_advance(
 iree_status_t loom_runtime_virtual_pool_acquire_storage(
     iree_hal_pool_t* base_source, loom_runtime_retirement_t* retirement,
     loom_runtime_storage_batch_t batch, loom_runtime_storage_commit_fn_t commit,
-    void* user_data, loom_runtime_storage_acquisition_t** out_acquisition) {
+    void* user_data, bool* out_admitted,
+    loom_runtime_storage_acquisition_t** out_acquisition) {
   *out_acquisition = NULL;
+  if (out_admitted) {
+    *out_admitted = false;
+  }
   const iree_host_size_t count = batch.count;
   const iree_host_size_t range_count = batch.range_count;
   if (!count && !range_count) {
+    if (out_admitted) {
+      *out_admitted = true;
+    }
     return iree_ok_status();
   }
   loom_runtime_virtual_pool_source_t* source =
       (loom_runtime_virtual_pool_source_t*)base_source;
   if (!source->storage) {
     IREE_RETURN_IF_ERROR(loom_runtime_virtual_storage_create(source));
+  }
+  if (out_admitted && source->storage->active) {
+    return iree_ok_status();
   }
   iree_host_size_t capacity = 0;
   if (!iree_host_size_checked_add(count, range_count, &capacity)) {
@@ -1220,7 +1236,15 @@ iree_status_t loom_runtime_virtual_pool_acquire_storage(
            range_count * sizeof(*batch.ranges));
   }
   *out_acquisition = acquisition;
-  return loom_runtime_storage_acquisition_advance(out_acquisition, false);
+  IREE_RETURN_IF_ERROR(
+      loom_runtime_storage_acquisition_advance(out_acquisition, false));
+  if (out_admitted) {
+    if (*out_acquisition && !(*out_acquisition)->operation) {
+      return loom_runtime_storage_acquisition_advance(out_acquisition, true);
+    }
+    *out_admitted = true;
+  }
+  return iree_ok_status();
 }
 
 //===----------------------------------------------------------------------===//

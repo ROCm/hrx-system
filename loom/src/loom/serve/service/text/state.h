@@ -294,13 +294,23 @@ void loom_serve_text_state_backing_extend(loom_serve_text_state_t* state,
                                           uint32_t previous_cache_capacity,
                                           uint32_t previous_recurrent_capacity);
 
-// Moves a validated enlarged source layout into retired state. Existing
+// Validates the enlarged layout and acquires every eager replacement before
+// mutating live state. The caller owns the zero-initialized replacement slots
+// and joins any accepted acquisition before resize or disposal.
+iree_status_t loom_serve_text_state_acquire_resize(
+    loom_serve_text_state_t* state, loom_runtime_residency_t* residency,
+    iree_host_size_t row_count, const loom_serve_text_storage_t* storage,
+    iree_hal_buffer_t** replacements, bool* out_admitted,
+    loom_runtime_storage_acquisition_t** out_acquisition);
+
+// Moves an admitted layout and replacements into retired state. Existing
 // private views, recurrent slots, and cache planes retain their byte offsets.
 // The caller has joined CPU/device consumers and prepared reservations.
 // Accepted copies and mappings remain owned through normal terminal cleanup.
 iree_status_t loom_serve_text_state_resize(loom_serve_text_state_t* state,
                                            iree_host_size_t row_count,
-                                           loom_serve_text_storage_t* storage);
+                                           loom_serve_text_storage_t* storage,
+                                           iree_hal_buffer_t** replacements);
 
 // Releases cold layout payloads and native mapping borrowers after successful
 // completion of the captured resize frontier.
