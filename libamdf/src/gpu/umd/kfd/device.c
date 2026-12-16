@@ -86,10 +86,9 @@ amdf_status_t amdf_gpu_umd_device_create(
                          : 0),
         .memory =
             {
-                .flags = AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES |
-                         (device->topology.integrated
-                              ? AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED
-                              : 0),
+                // KFD exposes LOCAL only when allocations use distinct VRAM,
+                // including the firmware carveout on an integrated GPU.
+                .flags = AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES,
                 .capacity_byte_length = device->topology.vram.total_byte_length,
             },
     };

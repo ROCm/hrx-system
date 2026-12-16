@@ -1235,18 +1235,18 @@ TEST_F(KfdTopologyTest, FailedLocalMemoryObservationPreservesOutput) {
   EXPECT_EQ(errno, EBADF);
 }
 
-TEST_F(KfdTopologyTest, UnifiedMemoryObservationDoesNotOpenAnExecutionFile) {
-  amdf_memory_scope_observation_t observation = {};
+TEST_F(KfdTopologyTest, LocalMemoryObservationRequiresTheRenderEndpoint) {
+  amdf_memory_scope_observation_t observation = {
+      .capacity_byte_length = UINT64_MAX,
+      .available_byte_length = UINT64_MAX,
+  };
   native_.open_error = EACCES;
-  ASSERT_EQ(amdf_gpu_umd_sample_memory_scope(
-                &endpoint_,
-                AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED |
-                    AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES,
-                &observation),
-            AMDF_STATUS_OK);
-  EXPECT_GT(observation.capacity_byte_length, 0u);
-  EXPECT_LE(observation.available_byte_length,
-            observation.capacity_byte_length);
+  EXPECT_EQ(
+      amdf_gpu_umd_sample_memory_scope(
+          &endpoint_, AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES, &observation),
+      amdf_linux_error(EACCES));
+  EXPECT_EQ(observation.capacity_byte_length, UINT64_MAX);
+  EXPECT_EQ(observation.available_byte_length, UINT64_MAX);
   EXPECT_EQ(native_.query_count, 0u);
   EXPECT_EQ(native_.descriptor, -1);
 }

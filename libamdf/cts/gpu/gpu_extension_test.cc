@@ -186,6 +186,12 @@ TEST_F(GpuQueuePriorityTest, ConstructsEveryAdvertisedPriority) {
 }
 
 TEST_F(GpuMemoryObservationTest, PhysicalStorageReportsCapacityAndHeadroom) {
+  amdf_endpoint_info_t endpoint_info = {
+      .type = AMDF_STRUCTURE_TYPE_ENDPOINT_INFO,
+      .structure_size = sizeof(endpoint_info),
+  };
+  ASSERT_EQ(api_->endpoint_query_info(endpoint_, &endpoint_info),
+            AMDF_STATUS_OK);
   amdf_memory_scope_info_t system_info = {
       .type = AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_INFO,
       .structure_size = sizeof(system_info),
@@ -203,6 +209,13 @@ TEST_F(GpuMemoryObservationTest, PhysicalStorageReportsCapacityAndHeadroom) {
     ASSERT_EQ(api_->memory_scope_query_info(scope, &info), AMDF_STATUS_OK);
     SCOPED_TRACE(info.kind);
     EXPECT_GT(info.capacity_byte_length, 0u);
+    if (scope == local_scope_ &&
+        endpoint_info.native_identity.type ==
+            AMDF_ENDPOINT_NATIVE_IDENTITY_TYPE_LINUX_DEVICE) {
+      // A KFD LOCAL scope always describes distinct VRAM. An integrated GPU
+      // that redirects allocations to GTT exposes only the SYSTEM scope.
+      EXPECT_EQ(info.flags & AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED, 0u);
+    }
     if (info.flags & AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED) {
       EXPECT_EQ(info.capacity_byte_length, system_info.capacity_byte_length);
     }

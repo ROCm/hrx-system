@@ -14,7 +14,6 @@
 #include "libamdf/src/allocator.h"
 #include "libamdf/src/gpu/umd/kfd/target/user_queue.h"
 #include "libamdf/src/gpu/umd/kfd/topology.h"
-#include "libamdf/src/host_memory.h"
 #include "libamdf/src/platform/linux/endpoint.h"
 #include "libamdf/src/platform/linux/file.h"
 #include "libamdf/src/platform/linux/host_cache.h"
@@ -77,9 +76,7 @@ amdf_status_t amdf_gpu_umd_create_endpoint_profile(
 amdf_status_t amdf_gpu_umd_sample_memory_scope(
     const amdf_platform_endpoint_t* endpoint, amdf_memory_scope_flags_t flags,
     amdf_memory_scope_observation_t* out_observation) {
-  if (flags & AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED) {
-    return amdf_host_memory_sample_observation(out_observation);
-  }
+  (void)flags;
   int descriptor = -1;
   amdf_status_t status = amdf_linux_endpoint_open_file(endpoint, &descriptor);
   struct drm_amdgpu_memory_info memory = {0};
