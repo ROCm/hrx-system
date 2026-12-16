@@ -159,8 +159,8 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_EXP_EXP2_F32 = 4,
   LOOM_TARGET_MATH_RECIPE_GELU_TANH_F32 = 5,
   LOOM_TARGET_MATH_RECIPE_GELU_LOGISTIC_F32 = 6,
-  LOOM_TARGET_MATH_RECIPE_ERF_RATIONAL_F32 = 7,
-  LOOM_TARGET_MATH_RECIPE_GELU_ERF_F32 = 8,
+  LOOM_TARGET_MATH_RECIPE_ERF = 7,
+  LOOM_TARGET_MATH_RECIPE_SCALED_ERFC = 8,
   LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND = 9,
   LOOM_TARGET_MATH_RECIPE_LOG_LOG2_F32 = 10,
   LOOM_TARGET_MATH_RECIPE_SIN_TURNS_F32 = 11,
@@ -484,6 +484,8 @@ struct loom_target_math_policy_t {
   // Matrix component ownership is opaque. Select whole-matrix operations
   // before expanding recipes on the scalar inside the native traversal.
   bool opaque_matrix_components;
+  // Ordinary lane adds and multiplies may flush subnormal operands or results.
+  bool may_flush_subnormals;
 };
 
 typedef struct loom_target_math_policy_registry_entry_t {

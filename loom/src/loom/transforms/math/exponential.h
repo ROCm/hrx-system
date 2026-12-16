@@ -19,6 +19,33 @@ iree_status_t loom_math_build_gradual_exp2_f32(
     loom_math_evaluation_t* evaluation, loom_value_facts_t input_facts,
     loom_math_evaluation_value_t* out_value);
 
+// Returns exp(r) - 1 - r on the reduced interval |r| <= 0.347.
+iree_status_t loom_math_exponential_correction(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* residual,
+    loom_math_evaluation_value_t* out_value);
+
+// A normal power of two and the translation of the subnormal grid.
+typedef struct loom_math_exponential_scale_t {
+  // 2^exponent, in units of min_normal for small results.
+  loom_math_evaluation_value_t factor;
+  // One for small results and zero otherwise.
+  loom_math_evaluation_value_t bias;
+} loom_math_exponential_scale_t;
+
+// The ordered predicate lhs >= rhs marks results at or below min_normal. The
+// exponent after shifting those lanes must be in the normal range.
+iree_status_t loom_math_exponential_prepare_scale(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* exponent,
+    loom_math_evaluation_value_t* lhs, loom_math_evaluation_value_t* rhs,
+    loom_math_evaluation_value_t* one,
+    loom_math_exponential_scale_t* out_scale);
+
+// Rounds a positive significand times 2^exponent including gradual underflow.
+iree_status_t loom_math_exponential_apply_scale(
+    loom_math_evaluation_t* evaluation, loom_math_exponential_scale_t* scale,
+    loom_math_evaluation_value_t* significand,
+    loom_math_evaluation_value_t* out_value);
+
 // Computes 2^(exponent*logarithm), deferring rounding of the product until
 // after subtraction of the integer scale. Logarithm is an extended log2.
 // max_abs_product bounds the magnitude of the product, or is infinity.

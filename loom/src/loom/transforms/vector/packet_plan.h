@@ -156,6 +156,10 @@ typedef struct loom_vector_packetization_t {
   uint32_t value_capacity;
   // Whether selection retained streamed or captured decomposable computation.
   bool contains_vector_computation;
+  // Whether the selected packets reinterpret individual lane payloads.
+  bool contains_lane_bitcast;
+  // Whether private storage can address every selected snapshot lane.
+  bool can_stage_snapshots;
 } loom_vector_packetization_t;
 
 int32_t loom_vector_packet_element_bit_count(

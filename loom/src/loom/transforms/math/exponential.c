@@ -61,7 +61,7 @@ iree_status_t loom_math_build_gradual_exp2_f32(
 // [-0.347, 0.347]. For n nodes the absolute error in r^2*g(r) is bounded
 // by 2*exp(R)*R^2*(R/2)^n/(n+2)!, R = 0.347, before coefficient rounding.
 // Keeping the linear term separate retains small differences near zero.
-static iree_status_t loom_math_exponential_correction(
+iree_status_t loom_math_exponential_correction(
     loom_math_evaluation_t* evaluation, loom_math_exponential_value_t* residual,
     loom_math_exponential_value_t* out_value) {
   static const double kBinary32[] = {
@@ -279,6 +279,45 @@ static iree_status_t loom_math_exponential_select_constants(
                                            &on_false, out_value);
 }
 
+iree_status_t loom_math_exponential_prepare_scale(
+    loom_math_evaluation_t* evaluation, loom_math_exponential_value_t* exponent,
+    loom_math_exponential_value_t* lhs, loom_math_exponential_value_t* rhs,
+    loom_math_exponential_value_t* one,
+    loom_math_exponential_scale_t* out_scale) {
+  // Express small results in units of the smallest normal.
+  const bool wide =
+      loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
+  loom_math_exponential_value_t shift, zero, offset, power;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, wide ? 1022.0 : 126.0, &shift));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 0.0, &zero));
+  loom_value_id_t small;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
+      evaluation, lhs, rhs, &small));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
+      evaluation, small, &shift, &zero, &offset));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+      evaluation, LOOM_MATH_EVALUATION_BINARY_ADDF, exponent, &offset, &power));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_normal_power_of_two(
+      evaluation, &power, &out_scale->factor));
+  return loom_math_evaluation_build_select(evaluation, small, one, &zero,
+                                           &out_scale->bias);
+}
+
+iree_status_t loom_math_exponential_apply_scale(
+    loom_math_evaluation_t* evaluation, loom_math_exponential_scale_t* scale,
+    loom_math_exponential_value_t* significand,
+    loom_math_exponential_value_t* out_value) {
+  // Adding one rounds on the subnormal grid. Subtracting its encoding restores
+  // the result even on hardware that flushes floating-point subnormals.
+  loom_math_exponential_value_t result;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+      evaluation, &scale->factor, significand, &scale->bias, &result));
+  return loom_math_evaluation_build_subtract_encodings(evaluation, &result,
+                                                       &scale->bias, out_value);
+}
+
 static iree_status_t loom_math_exponential_reconstruct_approximate(
     loom_math_evaluation_t* arithmetic, bool wide,
     loom_math_exponential_value_t* exponent,
@@ -390,35 +429,19 @@ iree_status_t loom_math_build_exponential(
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
         &arithmetic, tiny, &arithmetic.input, &result, &result));
   } else {
-    // Below the normal boundary, express the result in units of the smallest
-    // normal. Adding one rounds it on the subnormal grid while all arithmetic
-    // stays normal. Removing the bias in the encoding produces the final bits
-    // even when floating-point arithmetic flushes subnormals. For natural
-    // exp the threshold is log(min_normal) rounded toward negative infinity.
+    // For exp the threshold is log(min_normal) rounded toward -infinity.
     const double minimum_exponent = wide ? -1022.0 : -126.0;
-    loom_math_exponential_value_t threshold, shift, zero, unit, bias, scale;
+    loom_math_exponential_value_t threshold;
     IREE_RETURN_IF_ERROR(
         loom_math_evaluation_build_constant(&arithmetic,
                                             base_two ? minimum_exponent
                                             : wide   ? -0x1.6232bdd7abcd3p+9
                                                      : -0x1.5d58ap+6,
                                             &threshold));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
-        &arithmetic, -minimum_exponent, &shift));
-    IREE_RETURN_IF_ERROR(
-        loom_math_evaluation_build_constant(&arithmetic, 0.0, &zero));
-    loom_value_id_t small;
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
-        &arithmetic, &threshold, &arithmetic.input, &small));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
-        &arithmetic, small, &shift, &zero, &unit));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
-        &arithmetic, LOOM_MATH_EVALUATION_BINARY_ADDF, &main_exponent, &unit,
-        &main_exponent));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_normal_power_of_two(
-        &arithmetic, &main_exponent, &scale));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(&arithmetic, small,
-                                                           &one, &zero, &bias));
+    loom_math_exponential_scale_t scale;
+    IREE_RETURN_IF_ERROR(loom_math_exponential_prepare_scale(
+        &arithmetic, &main_exponent, &threshold, &arithmetic.input, &one,
+        &scale));
     loom_math_exponential_value_t reduced, mantissa;
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
         &arithmetic, LOOM_MATH_EVALUATION_BINARY_ADDF, &residual, &correction,
@@ -429,10 +452,8 @@ iree_status_t loom_math_build_exponential(
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
         &arithmetic, LOOM_MATH_EVALUATION_BINARY_MULF, &mantissa, &tail,
         &mantissa));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
-        &arithmetic, &scale, &mantissa, &bias, &result));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_subtract_encodings(
-        &arithmetic, &result, &bias, &result));
+    IREE_RETURN_IF_ERROR(loom_math_exponential_apply_scale(&arithmetic, &scale,
+                                                           &mantissa, &result));
   }
   *out_value = result;
   return iree_ok_status();

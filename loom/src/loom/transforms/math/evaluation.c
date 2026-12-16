@@ -1170,6 +1170,45 @@ iree_status_t loom_math_evaluation_build_subtract_encodings(
   return iree_ok_status();
 }
 
+iree_status_t loom_math_evaluation_build_tiny_product(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* magnitude, double slope,
+    loom_math_evaluation_value_t* out_value) {
+  // The first normal binade has the same spacing as the subnormals.
+  // Throughout both, the unsigned encoding is an exactly representable
+  // count of that spacing. No floating operation consumes a subnormal.
+  const loom_type_t type = evaluation->value_type;
+  const loom_type_t word_type = loom_math_evaluation_encoding_type(evaluation);
+  const bool vector = loom_type_is_vector(type);
+  loom_builder_t* builder = &evaluation->rewriter->builder;
+  loom_value_id_t bits;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_bitcast(
+      evaluation, magnitude->accumulator, type, word_type, &bits));
+  loom_op_t* counts = NULL;
+  IREE_RETURN_IF_ERROR(
+      (vector ? loom_vector_uitofp_build : loom_scalar_uitofp_build)(
+          builder, bits, word_type, type, evaluation->location, &counts));
+  loom_math_evaluation_value_t scaled =
+      loom_math_evaluation_value_from_id(loom_op_results(counts)[0]);
+  loom_math_evaluation_value_t factor;
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, slope, &factor));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+      evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, &scaled, &factor, &scaled));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+      evaluation, LOOM_MATH_EVALUATION_UNARY_ROUNDEVENF, &scaled, &scaled));
+  loom_op_t* rounded = NULL;
+  IREE_RETURN_IF_ERROR(
+      (vector ? loom_vector_fptoui_build : loom_scalar_fptoui_build)(
+          builder, scaled.accumulator, type, word_type, evaluation->location,
+          &rounded));
+  loom_value_id_t result;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_bitcast(
+      evaluation, loom_op_results(rounded)[0], word_type, type, &result));
+  *out_value = loom_math_evaluation_value_from_id(result);
+  return iree_ok_status();
+}
+
 iree_status_t loom_math_evaluation_build_minimum_encoding(
     loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
     const loom_math_evaluation_value_t* rhs, bool is_signed,
@@ -1194,23 +1233,49 @@ iree_status_t loom_math_evaluation_build_minimum_encoding(
   return iree_ok_status();
 }
 
-iree_status_t loom_math_evaluation_build_masked_encoding(
+static iree_status_t loom_math_evaluation_transform_encoding(
     loom_math_evaluation_t* evaluation,
-    const loom_math_evaluation_value_t* input, int64_t mask,
+    const loom_math_evaluation_value_t* input,
+    loom_math_evaluation_integer_binary_fn_t operation, int64_t operand,
     loom_math_evaluation_value_t* out_value) {
   const loom_type_t type = loom_math_evaluation_encoding_type(evaluation);
   loom_value_id_t bits, result;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_bitcast(
       evaluation, input->accumulator, evaluation->value_type, type, &bits));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_encoding_binary(
-      evaluation, type, bits,
-      loom_type_is_vector(type) ? loom_vector_andi_build
-                                : loom_scalar_andi_build,
-      mask, &bits));
+      evaluation, type, bits, operation, operand, &bits));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_bitcast(
       evaluation, bits, type, evaluation->value_type, &result));
   *out_value = loom_math_evaluation_value_from_id(result);
   return iree_ok_status();
+}
+
+iree_status_t loom_math_evaluation_build_capped_magnitude(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* magnitude, double limit,
+    loom_math_evaluation_value_t* out_value) {
+  // Build the uniform limit directly in the integer domain. A bitcast of
+  // a floating-point splat would require separate component legalization.
+  const loom_type_t type = evaluation->value_type;
+  const int64_t ceiling = loom_type_element_type(type) == LOOM_SCALAR_TYPE_F64
+                              ? (int64_t)iree_math_f64_to_bits(limit)
+                              : iree_math_f32_to_bits((float)limit);
+  return loom_math_evaluation_transform_encoding(evaluation, magnitude,
+                                                 loom_type_is_vector(type)
+                                                     ? loom_vector_minui_build
+                                                     : loom_scalar_minui_build,
+                                                 ceiling, out_value);
+}
+
+iree_status_t loom_math_evaluation_build_masked_encoding(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* input, int64_t mask,
+    loom_math_evaluation_value_t* out_value) {
+  return loom_math_evaluation_transform_encoding(
+      evaluation, input,
+      loom_type_is_vector(evaluation->value_type) ? loom_vector_andi_build
+                                                  : loom_scalar_andi_build,
+      mask, out_value);
 }
 
 iree_status_t loom_math_evaluation_build_clamped_encoding(

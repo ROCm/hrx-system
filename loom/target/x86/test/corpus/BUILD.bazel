@@ -63,6 +63,7 @@ loom_corpus_test(
             "numeric/float/activations.loom",
             "numeric/float/clamp.loom",
             "numeric/float/decomposition.loom",
+            "numeric/float/error_functions.loom",
             "numeric/float/exponent.loom",
             "numeric/float/exponential.loom",
             "numeric/float/extrema.loom",

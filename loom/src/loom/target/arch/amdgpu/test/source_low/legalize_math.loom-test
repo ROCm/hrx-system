@@ -600,168 +600,35 @@ func.def target(@target) @rejects_strict_tanh(%input: f32) -> (f32) {
 
 amdgpu.target<gfx11-generic> @target
 
-func.def target(@target) @scalar_erf_rational(%input: f32) -> (f32) {
-  %result = scalar.erff %input : f32
+func.def target(@target) @scalar_gelu_erf(%input: f32) -> (f32) {
+  %result = scalar.geluf<erf, afn> %input : f32
   func.return %result : f32
 }
+
 // ----
-low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_erf_rational(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %36 = v_mov_b32 3229614080
-  %37 = v_mov_b32 1082130432
-  %38 = v_cmp_lt_f32 %input, %36
-  %39 = v_cndmask_b32 %input, %36, %38
-  %40 = v_cmp_gt_f32 %39, %37
-  %41 = v_cndmask_b32 %39, %37, %40
-  %42 = v_mul_f32 %41, %41
-  %43 = v_mov_b32 2945834763
-  %44 = v_fmaak_f32 %43, %42, 854458350
-  %45 = v_fmaak_f32 %44, %42, 3054305105
-  %46 = v_fmaak_f32 %45, %42, 3094266578
-  %47 = v_fmaak_f32 %46, %42, 3124800611
-  %48 = v_fmaak_f32 %47, %42, 3141640694
-  %49 = v_fmaak_f32 %48, %42, 3162758100
-  %50 = v_mov_b32 3077857485
-  %51 = v_fmaak_f32 %50, %42, 3110059305
-  %52 = v_fmaak_f32 %51, %42, 3135017550
-  %53 = v_fmaak_f32 %52, %42, 3153173496
-  %54 = v_fmaak_f32 %53, %42, 3161044647
-  %55 = v_mul_f32 %41, %49
-  %56 = v_rcp_f32 %54
-  %57 = v_mul_f32 %55, %56
-  %58 = v_mov_b32 3212836864
-  %59 = v_mov_b32 1065353216
-  %60 = v_cmp_lt_f32 %57, %58
-  %61 = v_cndmask_b32 %57, %58, %60
-  %62 = v_cmp_gt_f32 %61, %59
-  %result = v_cndmask_b32 %61, %59, %62
-  return %result
-}
-
-// ====
-
-amdgpu.target<gfx11-generic> @target
-
-func.def target(@target) @vector_gelu_erf(%input: vector<4xf32>) -> (vector<4xf32>) {
-  %result = vector.geluf<erf> %input : vector<4xf32>
-  func.return %result : vector<4xf32>
-}
-// ----
-low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @vector_gelu_erf(%input: reg<amdgpu.vgpr x4>) -> (reg<amdgpu.vgpr x4>) asm {
-  %43 = v_mov_b32 1065353216
-  %48 = slice %input[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %49 = v_mul_f32_lit %48, 1060439283
-  %50 = slice %input[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %51 = v_mul_f32_lit %50, 1060439283
-  %52 = slice %input[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %53 = v_mul_f32_lit %52, 1060439283
-  %54 = slice %input[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %55 = v_mul_f32_lit %54, 1060439283
-  %57 = v_mov_b32 3229614080
-  %62 = v_mov_b32 1082130432
-  %70 = v_cmp_lt_f32 %49, %57
-  %71 = v_cndmask_b32 %49, %57, %70
-  %72 = v_cmp_gt_f32 %71, %62
-  %73 = v_cndmask_b32 %71, %62, %72
-  %77 = v_cmp_lt_f32 %51, %57
-  %78 = v_cndmask_b32 %51, %57, %77
-  %79 = v_cmp_gt_f32 %78, %62
-  %80 = v_cndmask_b32 %78, %62, %79
-  %84 = v_cmp_lt_f32 %53, %57
-  %85 = v_cndmask_b32 %53, %57, %84
-  %86 = v_cmp_gt_f32 %85, %62
-  %87 = v_cndmask_b32 %85, %62, %86
-  %91 = v_cmp_lt_f32 %55, %57
-  %92 = v_cndmask_b32 %55, %57, %91
-  %93 = v_cmp_gt_f32 %92, %62
-  %94 = v_cndmask_b32 %92, %62, %93
-  %98 = v_mul_f32 %73, %73
-  %101 = v_mul_f32 %80, %80
-  %104 = v_mul_f32 %87, %87
-  %107 = v_mul_f32 %94, %94
-  %109 = v_mov_b32 2945834763
-  %116 = v_fmaak_f32 %109, %98, 854458350
-  %119 = v_fmaak_f32 %109, %101, 854458350
-  %122 = v_fmaak_f32 %109, %104, 854458350
-  %125 = v_fmaak_f32 %109, %107, 854458350
-  %129 = v_fmaak_f32 %116, %98, 3054305105
-  %132 = v_fmaak_f32 %119, %101, 3054305105
-  %135 = v_fmaak_f32 %122, %104, 3054305105
-  %138 = v_fmaak_f32 %125, %107, 3054305105
-  %142 = v_fmaak_f32 %129, %98, 3094266578
-  %145 = v_fmaak_f32 %132, %101, 3094266578
-  %148 = v_fmaak_f32 %135, %104, 3094266578
-  %151 = v_fmaak_f32 %138, %107, 3094266578
-  %155 = v_fmaak_f32 %142, %98, 3124800611
-  %158 = v_fmaak_f32 %145, %101, 3124800611
-  %161 = v_fmaak_f32 %148, %104, 3124800611
-  %164 = v_fmaak_f32 %151, %107, 3124800611
-  %168 = v_fmaak_f32 %155, %98, 3141640694
-  %171 = v_fmaak_f32 %158, %101, 3141640694
-  %174 = v_fmaak_f32 %161, %104, 3141640694
-  %177 = v_fmaak_f32 %164, %107, 3141640694
-  %181 = v_fmaak_f32 %168, %98, 3162758100
-  %184 = v_fmaak_f32 %171, %101, 3162758100
-  %187 = v_fmaak_f32 %174, %104, 3162758100
-  %190 = v_fmaak_f32 %177, %107, 3162758100
-  %192 = v_mov_b32 3077857485
-  %199 = v_fmaak_f32 %192, %98, 3110059305
-  %202 = v_fmaak_f32 %192, %101, 3110059305
-  %205 = v_fmaak_f32 %192, %104, 3110059305
-  %208 = v_fmaak_f32 %192, %107, 3110059305
-  %212 = v_fmaak_f32 %199, %98, 3135017550
-  %215 = v_fmaak_f32 %202, %101, 3135017550
-  %218 = v_fmaak_f32 %205, %104, 3135017550
-  %221 = v_fmaak_f32 %208, %107, 3135017550
-  %225 = v_fmaak_f32 %212, %98, 3153173496
-  %228 = v_fmaak_f32 %215, %101, 3153173496
-  %231 = v_fmaak_f32 %218, %104, 3153173496
-  %234 = v_fmaak_f32 %221, %107, 3153173496
-  %238 = v_fmaak_f32 %225, %98, 3161044647
-  %241 = v_fmaak_f32 %228, %101, 3161044647
-  %244 = v_fmaak_f32 %231, %104, 3161044647
-  %247 = v_fmaak_f32 %234, %107, 3161044647
-  %251 = v_mul_f32 %73, %181
-  %254 = v_mul_f32 %80, %184
-  %257 = v_mul_f32 %87, %187
-  %260 = v_mul_f32 %94, %190
-  %263 = v_rcp_f32 %238
-  %265 = v_rcp_f32 %241
-  %267 = v_rcp_f32 %244
-  %269 = v_rcp_f32 %247
-  %273 = v_mul_f32 %251, %263
-  %276 = v_mul_f32 %254, %265
-  %279 = v_mul_f32 %257, %267
-  %282 = v_mul_f32 %260, %269
-  %284 = v_mov_b32 3212836864
-  %292 = v_cmp_lt_f32 %273, %284
-  %293 = v_cndmask_b32 %273, %284, %292
-  %294 = v_cmp_gt_f32 %293, %43
-  %295 = v_cndmask_b32 %293, %43, %294
-  %299 = v_cmp_lt_f32 %276, %284
-  %300 = v_cndmask_b32 %276, %284, %299
-  %301 = v_cmp_gt_f32 %300, %43
-  %302 = v_cndmask_b32 %300, %43, %301
-  %306 = v_cmp_lt_f32 %279, %284
-  %307 = v_cndmask_b32 %279, %284, %306
-  %308 = v_cmp_gt_f32 %307, %43
-  %309 = v_cndmask_b32 %307, %43, %308
-  %313 = v_cmp_lt_f32 %282, %284
-  %314 = v_cndmask_b32 %282, %284, %313
-  %315 = v_cmp_gt_f32 %314, %43
-  %316 = v_cndmask_b32 %314, %43, %315
-  %319 = v_add_f32_src0_inline %295, "f32_1_0"
-  %321 = v_add_f32_src0_inline %302, "f32_1_0"
-  %323 = v_add_f32_src0_inline %309, "f32_1_0"
-  %325 = v_add_f32_src0_inline %316, "f32_1_0"
-  %328 = v_mul_f32_src0_inline %48, "f32_0_5"
-  %330 = v_mul_f32_src0_inline %50, "f32_0_5"
-  %332 = v_mul_f32_src0_inline %52, "f32_0_5"
-  %334 = v_mul_f32_src0_inline %54, "f32_0_5"
-  %338 = v_mul_f32 %328, %319
-  %341 = v_mul_f32 %330, %321
-  %344 = v_mul_f32 %332, %323
-  %347 = v_mul_f32 %334, %325
-  %result = concat(%338, %341, %344, %347) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_gelu_erf(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %53 = v_and_b32_lit %input, 2147483647
+  %54 = v_min_u32_lit %53, 1097859072
+  %55 = v_mov_b32 3161343853
+  %56 = v_fmaak_f32 %55, %54, 3185535282
+  %57 = v_fmaak_f32 %56, %54, 3199215678
+  %58 = v_fmaak_f32 %57, %54, 3204448256
+  %59 = v_mov_b32 1024809792
+  %60 = v_fmaak_f32 %59, %54, 1049351315
+  %61 = v_fmaak_f32 %60, %54, 1063740132
+  %62 = v_fmaak_f32 %61, %54, 1069430053
+  %63 = v_fmaak_f32 %62, %54, 1065353216
+  %64 = v_rcp_f32 %63
+  %65 = v_mul_f32 %58, %64
+  %66 = v_mul_f32 %54, %54
+  %67 = v_mul_f32_lit %66, 3199773243
+  %68 = v_exp_f32 %67
+  %69 = v_mul_f32 %54, %68
+  %70 = v_mul_f32 %65, %68
+  %71 = v_mov_b32 2147483648
+  %72 = v_cmp_gt_f32 %71, %input
+  %73 = v_cndmask_b32_src1_lit %input, %72, 2147483648
+  %result = v_fma_f32 %69, %70, %73
   return %result
 }
 
@@ -970,7 +837,7 @@ func.def target(@target) @rejects_softplus_f64_vector(%input: vector<2xf64>) -> 
 
 amdgpu.target<gfx11-generic> @target
 
-func.def target(@target) @scalar_erf_rational_constant_edges() -> (f32, f32, f32) {
+func.def target(@target) @scalar_erf_constant_edges() -> (f32, f32, f32) {
   %negative_saturation = scalar.constant -4.0 : f32
   %origin = scalar.constant 0.0 : f32
   %positive_saturation = scalar.constant 4.0 : f32
@@ -979,46 +846,13 @@ func.def target(@target) @scalar_erf_rational_constant_edges() -> (f32, f32, f32
   %positive = scalar.erff %positive_saturation : f32
   func.return %negative, %center, %positive : f32, f32, f32
 }
+
 // ----
-low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_erf_rational_constant_edges() -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_erf_constant_edges() -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
   %negative = v_mov_b32 3212836864
   %center = v_mov_b32 0
   %positive = v_mov_b32 1065353216
   return %negative, %center, %positive
-}
-
-// ====
-
-amdgpu.target<gfx11-generic> @target
-
-func.def target(@target) @scalar_erf_rational_source_low(%input: f32) -> (f32) {
-  %result = scalar.erff<nnan|ninf|nsz> %input : f32
-  func.return %result : f32
-}
-
-// ----
-low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_erf_rational_source_low(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %38 = v_max_f32_lit %input, 3229614080
-  %39 = v_min_f32_lit %38, 1082130432
-  %40 = v_mul_f32 %39, %39
-  %41 = v_mov_b32 2945834763
-  %42 = v_fmaak_f32 %41, %40, 854458350
-  %43 = v_fmaak_f32 %42, %40, 3054305105
-  %44 = v_fmaak_f32 %43, %40, 3094266578
-  %45 = v_fmaak_f32 %44, %40, 3124800611
-  %46 = v_fmaak_f32 %45, %40, 3141640694
-  %47 = v_fmaak_f32 %46, %40, 3162758100
-  %48 = v_mov_b32 3077857485
-  %49 = v_fmaak_f32 %48, %40, 3110059305
-  %50 = v_fmaak_f32 %49, %40, 3135017550
-  %51 = v_fmaak_f32 %50, %40, 3153173496
-  %52 = v_fmaak_f32 %51, %40, 3161044647
-  %53 = v_mul_f32 %39, %47
-  %54 = v_rcp_f32 %52
-  %55 = v_mul_f32 %53, %54
-  %58 = v_max_f32_lit %55, 3212836864
-  %result = v_min_f32_lit %58, 1065353216
-  return %result
 }
 
 // ====

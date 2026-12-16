@@ -12,16 +12,6 @@ func.def target(@target) @unsupported_vector_argument(%input: vector<4xi32>, %re
 
 spirv.target<vulkan1_3> @target
 
-func.def target(@target) @activation_erf_requires_exact_fma(%input: vector<4xf32>) -> (vector<4xf32>) {
-  // ERROR@+1: LOWERING/036 {op_name="vector.geluf", phase_name="legalize-math", policy_name="spirv-math", math_op="geluf.erf", lane_domain="vector", element_type="f32", constraint_key="math.activation.exact_fma"}
-  %result = vector.geluf<erf, afn> %input : vector<4xf32>
-  func.return %result : vector<4xf32>
-}
-
-// ====
-
-spirv.target<vulkan1_3> @target
-
 func.def target(@target) @unsupported_source_op(%lhs: i32, %rhs: i32) -> (i32) {
   // ERROR@+1: TARGET/001 {op_name="scalar.ceildivui"}
   %quotient = scalar.ceildivui %lhs, %rhs : i32

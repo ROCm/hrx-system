@@ -444,8 +444,8 @@ bool loom_target_math_policy_prefers_fma(
   _(EXP_EXP2_F32, recipe_exp_exp2_f32, "exp-exp2-f32")                         \
   _(GELU_TANH_F32, recipe_gelu_tanh_f32, "gelu-tanh-f32")                      \
   _(GELU_LOGISTIC_F32, recipe_gelu_logistic_f32, "gelu-logistic-f32")          \
-  _(ERF_RATIONAL_F32, recipe_erf_rational_f32, "erf-rational-f32")             \
-  _(GELU_ERF_F32, recipe_gelu_erf_f32, "gelu-erf-f32")                         \
+  _(ERF, recipe_erf, "erf")                                                    \
+  _(SCALED_ERFC, recipe_scaled_erfc, "scaled-erfc")                            \
   _(WIDEN_F32_ROUND, recipe_widen_f32_round, "widen-f32-round")                \
   _(WIDEN_F64_ROUND, recipe_widen_f64_round, "widen-f64-round")                \
   _(REMAINDER_U32, recipe_remainder_u32, "remainder-u32")                      \
