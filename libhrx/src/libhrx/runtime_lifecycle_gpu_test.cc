@@ -37,6 +37,8 @@ struct RuntimeApi {
   decltype(&hrx_device_group_release) group_release = nullptr;
   // Queries the immutable public device count.
   decltype(&hrx_device_group_device_count) device_count = nullptr;
+  // Streams a borrowed failure using the library that produced it.
+  decltype(&hrx_device_event_format_driver_failure) format_failure = nullptr;
   // Reads a public status code without consuming the status.
   decltype(&hrx_status_code) status_code = nullptr;
   // Formats a public status into library-owned message storage.
@@ -61,6 +63,9 @@ RuntimeApi ResolveRuntimeApi(iree_dynamic_library_t* library) {
           library, "hrx_device_group_release"),
       .device_count = Resolve<decltype(&hrx_device_group_device_count)>(
           library, "hrx_device_group_device_count"),
+      .format_failure =
+          Resolve<decltype(&hrx_device_event_format_driver_failure)>(
+              library, "hrx_device_event_format_driver_failure"),
       .status_code =
           Resolve<decltype(&hrx_status_code)>(library, "hrx_status_code"),
       .status_to_string = Resolve<decltype(&hrx_status_to_string)>(
@@ -95,7 +100,7 @@ testing::AssertionResult Check(const RuntimeApi& api, hrx_status_t status) {
 
 // Final release has no status return. Report a native failure at the point
 // of observation even if the following teardown cannot finish.
-void ReportDriverFailure(void*, const hrx_device_event_t* event) {
+void ReportDriverFailure(void* user_data, const hrx_device_event_t* event) {
   if (event->type != HRX_DEVICE_EVENT_TYPE_DRIVER_FAILURE) {
     return;
   }
@@ -103,16 +108,22 @@ void ReportDriverFailure(void*, const hrx_device_event_t* event) {
   ASSERT_GE(event->payload.data_length, sizeof(failure));
   std::memcpy(&failure, event->payload.data, sizeof(failure));
   ASSERT_EQ(failure.abi_version, HRX_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0);
+  const auto& api = *static_cast<const RuntimeApi*>(user_data);
+  std::string message;
+  EXPECT_TRUE(api.format_failure(
+      event,
+      [](void* self, hrx_string_view_t chunk) {
+        static_cast<std::string*>(self)->append(chunk.data, chunk.size);
+        return true;
+      },
+      &message));
   ADD_FAILURE() << "HRX driver failure status=" << failure.status_code
-                << " backend=" << failure.backend_result_code << " "
-                << (failure.message.data ? std::string(failure.message.data,
-                                                       failure.message.size)
-                                         : std::string());
+                << " backend=" << failure.backend_result_code << " " << message;
 }
 
-constexpr hrx_runtime_options_t kRuntimeOptions = {
-    .event_sink = {.fn = ReportDriverFailure},
-};
+hrx_runtime_options_t RuntimeOptions(RuntimeApi* api) {
+  return {.event_sink = {.fn = ReportDriverFailure, .user_data = api}};
+}
 
 // Leave half of the short test budget for reporting a stalled synchronous
 // code publication and stopping native access to the accepted upload.
@@ -139,21 +150,23 @@ TEST(HrxRuntimeLifecycleTest, ReopensSharedRuntimeAfterGroupRelease) {
                     decltype(&iree_dynamic_library_release)>
         library(raw_library, iree_dynamic_library_release);
     begin("symbol resolution");
-    const RuntimeApi api = ResolveRuntimeApi(library.get());
+    RuntimeApi api = ResolveRuntimeApi(library.get());
     ASSERT_NE(api.runtime_create, nullptr);
     ASSERT_NE(api.runtime_release, nullptr);
     ASSERT_NE(api.allocator, nullptr);
     ASSERT_NE(api.group_create, nullptr);
     ASSERT_NE(api.group_release, nullptr);
     ASSERT_NE(api.device_count, nullptr);
+    ASSERT_NE(api.format_failure, nullptr);
     ASSERT_NE(api.status_code, nullptr);
     ASSERT_NE(api.status_to_string, nullptr);
     ASSERT_NE(api.status_free_message, nullptr);
     ASSERT_NE(api.status_ignore, nullptr);
     hrx_runtime_t runtime = nullptr;
     begin("runtime create");
-    ASSERT_TRUE(Check(
-        api, api.runtime_create(&kRuntimeOptions, api.allocator(), &runtime)));
+    const auto options = RuntimeOptions(&api);
+    ASSERT_TRUE(
+        Check(api, api.runtime_create(&options, api.allocator(), &runtime)));
     hrx_device_group_t group = nullptr;
     begin("device group create");
     const hrx_status_t status =
@@ -188,6 +201,7 @@ TEST(HrxRuntimeLifecycleTest, RestrictedCpuBudgetCreatesAutomaticGpuPlacement) {
   ASSERT_NE(api.allocator, nullptr);
   ASSERT_NE(api.group_create, nullptr);
   ASSERT_NE(api.group_release, nullptr);
+  ASSERT_NE(api.format_failure, nullptr);
   ASSERT_NE(api.status_code, nullptr);
   ASSERT_NE(api.status_to_string, nullptr);
   ASSERT_NE(api.status_free_message, nullptr);
@@ -249,8 +263,9 @@ TEST(HrxRuntimeLifecycleTest, RestrictedCpuBudgetCreatesAutomaticGpuPlacement) {
           return 0;
         }
         hrx_runtime_t runtime = nullptr;
+        const auto options = RuntimeOptions(&state->api);
         state->status = state->api.runtime_create(
-            &kRuntimeOptions, state->api.allocator(), &runtime);
+            &options, state->api.allocator(), &runtime);
         if (!hrx_status_is_ok(state->status)) {
           return 0;
         }

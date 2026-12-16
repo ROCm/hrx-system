@@ -68,6 +68,9 @@ static_assert((uint32_t)HRX_DEVICE_EVENT_SEVERITY_FATAL ==
 static_assert(HRX_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0 ==
                   IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0,
               "driver failure event ABI version mismatch");
+static_assert((uint32_t)HRX_DEVICE_DRIVER_FAILURE_FLAG_HAS_STATUS ==
+                  (uint32_t)IREE_HAL_DEVICE_DRIVER_FAILURE_FLAG_HAS_STATUS,
+              "driver failure status flag mismatch");
 static_assert(sizeof(hrx_device_driver_failure_event_t) ==
                   sizeof(iree_hal_device_driver_failure_event_t),
               "driver failure event layout mismatch");
@@ -145,6 +148,38 @@ static hrx_const_byte_span_t hrx_const_byte_span_from_iree(
   return span;
 }
 
+typedef struct hrx_device_event_output_t {
+  // Receives text while the HRX event is borrowed.
+  hrx_device_event_output_fn_t fn;
+  // Application context passed to |fn|.
+  void* user_data;
+} hrx_device_event_output_t;
+
+static bool hrx_device_event_write(iree_string_view_t chunk, void* user_data) {
+  const hrx_device_event_output_t* output = user_data;
+  return output->fn(output->user_data, hrx_string_view_from_iree(chunk));
+}
+
+bool hrx_device_event_format_driver_failure(
+    const hrx_device_event_t* event, hrx_device_event_output_fn_t output_fn,
+    void* user_data) {
+  if (!event || !output_fn || event->record_length < sizeof(*event) ||
+      event->abi_version != HRX_DEVICE_EVENT_ABI_VERSION_0) {
+    return false;
+  }
+  iree_hal_device_event_t hal_event = iree_hal_device_event_default();
+  hal_event.type = event->type;
+  hal_event.payload = iree_make_const_byte_span(event->payload.data,
+                                                event->payload.data_length);
+  iree_hal_device_driver_failure_view_t failure;
+  if (!iree_hal_device_event_read_driver_failure(&hal_event, &failure)) {
+    return false;
+  }
+  hrx_device_event_output_t output = {.fn = output_fn, .user_data = user_data};
+  return iree_hal_device_driver_failure_format_to(
+      &failure, hrx_device_event_write, &output);
+}
+
 static void hrx_hal_device_event_sink_thunk(
     void* user_data, const iree_hal_device_event_t* hal_event) {
   const hrx_device_event_sink_t* sink =
@@ -206,24 +241,17 @@ void hrx_runtime_report_failure(hrx_runtime_t runtime,
   if (iree_status_is_ok(status)) {
     return;
   }
-  const iree_hal_device_driver_failure_event_t payload = {
-      .record_length = sizeof(payload),
-      .abi_version = IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0,
-      .status_code = iree_status_code(status),
-      .message = iree_status_message(status),
-  };
-  iree_hal_device_event_t event = iree_hal_device_event_default();
-  event.type = IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE;
-  event.severity = IREE_HAL_DEVICE_EVENT_SEVERITY_ERROR;
-  event.source.device = device;
-  if (device) {
-    event.source.device_id = iree_hal_device_id(device);
+  if (runtime) {
+    iree_hal_device_event_source_t source =
+        iree_hal_device_event_source_default();
+    source.device = device;
+    if (device) {
+      source.device_id = iree_hal_device_id(device);
+    }
+    iree_hal_device_event_sink_publish_status(
+        hrx_runtime_hal_event_sink(runtime), &source, status,
+        iree_string_view_empty());
   }
-  event.payload = iree_make_const_byte_span(&payload, sizeof(payload));
-  iree_hal_device_event_sink_publish(runtime
-                                         ? hrx_runtime_hal_event_sink(runtime)
-                                         : iree_hal_device_event_sink_discard(),
-                                     &event);
   iree_status_free(status);
 }
 

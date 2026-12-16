@@ -12,6 +12,7 @@
 #include "hrx_runtime_cxx.h"
 #include "iree/async/operations/scheduling.h"
 #include "iree/async/util/proactor_pool.h"
+#include "iree/base/status_cc.h"
 #include "iree/base/threading/notification.h"
 #include "iree/base/threading/numa.h"
 #include "iree/base/threading/thread.h"
@@ -28,6 +29,11 @@ testing::AssertionResult Check(hrx_status_t status) {
   }
   hrx_status_ignore(status);
   return result;
+}
+
+bool AppendMessage(void* user_data, hrx_string_view_t chunk) {
+  static_cast<std::string*>(user_data)->append(chunk.data, chunk.size);
+  return true;
 }
 
 TEST(RuntimeTest, DriverFailureRetainsNativeResultAndBorrowedMessage) {
@@ -51,6 +57,10 @@ TEST(RuntimeTest, DriverFailureRetainsNativeResultAndBorrowedMessage) {
     EXPECT_EQ(failure.backend_result_code, UINT64_C(0x600000003));
     EXPECT_EQ(std::string_view(failure.message.data, failure.message.size),
               kMessage);
+    std::string message;
+    EXPECT_TRUE(
+        hrx_device_event_format_driver_failure(event, AppendMessage, &message));
+    EXPECT_EQ(message, kMessage);
     ASSERT_EQ(event->implementation_payload.data_length, sizeof(kQueuePayload));
     EXPECT_EQ(std::memcmp(event->implementation_payload.data, kQueuePayload,
                           sizeof(kQueuePayload)),
@@ -79,6 +89,45 @@ TEST(RuntimeTest, DriverFailureRetainsNativeResultAndBorrowedMessage) {
   iree_hal_device_event_sink_publish(hrx_runtime_hal_event_sink(runtime.get()),
                                      &event);
   EXPECT_TRUE(received);
+}
+
+TEST(RuntimeTest, TeardownFailureStreamsItsCompleteStatusOnDemand) {
+  std::string message;
+  const auto on_event = [](void* user_data, const hrx_device_event_t* event) {
+    hrx_device_driver_failure_event_t prefix;
+    ASSERT_GT(event->payload.data_length, sizeof(prefix));
+    std::memcpy(&prefix, event->payload.data, sizeof(prefix));
+    EXPECT_EQ(prefix.flags, HRX_DEVICE_DRIVER_FAILURE_FLAG_HAS_STATUS);
+    EXPECT_EQ(prefix.status_code, HRX_STATUS_DATA_LOSS);
+    hrx_device_event_t truncated = *event;
+    truncated.payload.data_length = sizeof(prefix);
+    EXPECT_FALSE(hrx_device_event_format_driver_failure(
+        &truncated, AppendMessage, user_data));
+    int calls = 0;
+    EXPECT_FALSE(hrx_device_event_format_driver_failure(
+        event,
+        [](void* self, hrx_string_view_t) {
+          ++*static_cast<int*>(self);
+          return false;
+        },
+        &calls));
+    EXPECT_EQ(calls, 1);
+    EXPECT_TRUE(hrx_device_event_format_driver_failure(event, AppendMessage,
+                                                       user_data));
+  };
+  const hrx_runtime_options_t options = {
+      .event_sink = {.fn = on_event, .user_data = &message},
+  };
+  hrx::runtime::runtime_ptr runtime;
+  ASSERT_TRUE(Check(hrx_runtime_create(&options, hrx_host_allocator_system(),
+                                       runtime.for_output())));
+  iree_status_t status = iree_status_join(
+      iree_make_status(IREE_STATUS_DATA_LOSS, "release %s",
+                       std::string(2048, 'x').c_str()),
+      iree_make_status(IREE_STATUS_INTERNAL, "cleanup failed"));
+  const std::string expected = iree::Status::ToString(status);
+  hrx_runtime_report_failure(runtime.get(), nullptr, status);
+  EXPECT_EQ(message, expected);
 }
 
 TEST(RuntimeTest, DiscoveryOwnsMetadataWithoutActivatingExecutionServices) {
