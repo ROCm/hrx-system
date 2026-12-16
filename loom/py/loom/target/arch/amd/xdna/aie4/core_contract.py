@@ -26,7 +26,9 @@ from loom.target.arch.amd.xdna.aie import arithmetic, word_pairs
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.arch.amd.xdna.aie.floating_dot import dot_terms
 from loom.target.arch.amd.xdna.aie.memory import (
+    SCALAR_PAYLOADS,
     PointerArithmetic,
+    SubwordTransfer,
     access_guards,
     indexed_access,
     indexed_memory,
@@ -411,11 +413,11 @@ AIE4_CORE_CONTRACT_DIALECT_OPS = {
 # The transfer moves bits. F32 lanes share the Y view consumed and produced
 # by native floating arithmetic even when only its low lanes are live.
 _PAYLOADS = (
-    (1, ("i8", "f8E4M3", "f8E5M2")),
-    (2, ("i16", "bf16", "f16")),
+    (1, SCALAR_PAYLOADS[1]),
+    (2, SCALAR_PAYLOADS[2]),
     (4, ("i32",)),
     (4, ("f32",)),
-    (8, ("i64", "f64")),
+    (8, SCALAR_PAYLOADS[8]),
 )
 _WORD_ELEMENTS = tuple(
     element for size, elements in _PAYLOADS if size <= 4 for element in elements
@@ -423,13 +425,14 @@ _WORD_ELEMENTS = tuple(
 
 
 def _transfers(operation: SourceMemoryOperation, address: _Address):
-    for size, elements in _PAYLOADS:
+    for size, elements in SCALAR_PAYLOADS.items():
         # The halves of a scalar register pair can use independent
         # word transfers when a packed field only guarantees word alignment.
         for scalar_bytes in (8, 4) if size == 8 else (size,):
             yield from _transfer_rules(
                 operation, elements, size, 1, scalar_bytes=scalar_bytes, address=address
             )
+    for size, elements in _PAYLOADS:
         for width in AIE4_VECTOR_TRANSFER_BYTES:
             yield from _transfer_rules(
                 operation,
@@ -450,6 +453,37 @@ def _transfers(operation: SourceMemoryOperation, address: _Address):
             fragment=True,
             address=address,
         )
+
+
+def _subword_transfers():
+    fields = SubwordTransfer(
+        move=_descriptor("mov.r"),
+        shift=_descriptor("lshl.r"),
+        bit_or=_descriptor("or.r"),
+    )
+    for part in (2, 1):
+        for size, elements in SCALAR_PAYLOADS.items():
+            if size <= part:
+                continue
+            for operation, source_op in (
+                (SourceMemoryOperation.LOAD, view.view_load),
+                (SourceMemoryOperation.STORE, view.view_store),
+            ):
+                descriptor = _descriptor(f"{operation.name.lower()}.r.{8 * part}")
+                direct = indexed_memory(
+                    operation,
+                    descriptor,
+                    element_byte_count=size,
+                    vector_lane_count=1,
+                    last_byte_offset=size - part,
+                )
+                for memory, setup, base in _POINTER.part_addresses(direct):
+                    yield DescriptorRule(
+                        source_op=source_op,
+                        descriptor=descriptor,
+                        guards=access_guards(memory, Scalar(elements)),
+                        emit=(*setup, *fields.emit(descriptor, memory, base)),
+                    )
 
 
 # AIE4 VSHUFFLE selectors by (part bytes, parts per X).
@@ -526,20 +560,8 @@ def _part_transfer_rules(operation, elements, size, width, part_bytes):
         vector_lane_count=lanes,
         last_byte_offset=width - part_bytes,
     )
-    # Either every displacement fits, or all parts share one projected base.
-    rebased = replace(
-        direct,
-        static_byte_offset_minimum=-(1 << 31),
-        static_byte_offset_maximum=(1 << 31) - width,
-        dynamic_term_count=None,
-        allow_dynamic_stride_values=True,
-        reuse_view_base=True,
-        byte_offset_bit_count=AIE4_ADDRESS_INDEX_BITS,
-    )
-    pointer = ValueRef.temporary("pointer")
-    setup = _POINTER.emit(rebased, ValueRef.source_memory_byte_offset(), pointer)
     load = operation is SourceMemoryOperation.LOAD
-    for memory, prefix, base in ((direct, (), None), (rebased, setup, pointer)):
+    for memory, prefix, base in _POINTER.part_addresses(direct):
         yield DescriptorRule(
             source_op=vector.vector_load if load else vector.vector_store,
             descriptor=descriptor,
@@ -782,5 +804,6 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
             for rule in _transfers(operation, address)
         ),
         *_POINTER.indexed_rules(_part_transfers()),
+        *_POINTER.indexed_rules(_subword_transfers()),
     ),
 )

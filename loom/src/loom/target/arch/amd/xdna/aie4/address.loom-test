@@ -572,3 +572,32 @@ func.def target(@core) @unrepresentable_coordinates() -> (index, offset) {
   %offset = index.constant 4294967296 : offset
   func.return %coordinate, %offset : index, offset
 }
+
+// ====
+
+aie4.target<core> @core
+
+// Extracting the only lane leaves a scalar load at the same halfword
+// address. Each half of the replacement keeps the volatile store effect.
+func.def target(@core) @exchange_packed_word(%storage: buffer, %replacement: i32) -> (i32) {
+  %origin = index.constant 2 : offset
+  %field = buffer.view %storage[%origin] : buffer -> view<1xi32, align(2)>
+  %lane = vector.load %field[0] : view<1xi32, align(2)> -> vector<1xi32>
+  %before = vector.extract %lane[0] : vector<1xi32> -> i32
+  view.store<volatile> %replacement, %field[0] : i32, view<1xi32, align(2)>
+  func.return %before : i32
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @exchange_packed_word(%storage: reg<aie4.p>, %replacement: reg<aie4.r>) -> (reg<aie4.r>) asm {
+  %11 = load.r.16 %storage, 2
+  %12 = load.r.16 %storage, 4
+  %13 = mov.r 16
+  %14 = lshl.r %12, %13
+  %before = or.r %11, %14
+  %16 = mov.r -16
+  store.r.16<volatile> %replacement, %storage, 2
+  %17 = lshl.r %replacement, %16
+  store.r.16<volatile> %17, %storage, 4
+  return %before
+}

@@ -79,7 +79,7 @@ def _rules_for(
     root_kind,
     *source_ops,
     accumulator: bool = False,
-    bytewise_scalar: bool | None = None,
+    subword_scalar: bool | None = None,
     volatile: bool = False,
     scalarized_vector_load: bool | None = None,
     split_vector: bool | None = None,
@@ -94,13 +94,13 @@ def _rules_for(
         and _source_memory_emit(rule).source_memory.root_kind is root_kind
         and rule.descriptor.key.endswith(".volatile") is volatile
         and (
-            bytewise_scalar is None
+            subword_scalar is None
             or (
                 rule.source_op in (view.view_load, view.view_store)
-                and ".scalar.i8.indexed." in rule.descriptor.key
-                and _source_memory_emit(rule).source_memory.element_byte_count > 1
+                and rule.descriptor.effects[0].width_bits < 32
+                and _primary_descriptor_emit_count(rule) > 1
             )
-            is bytewise_scalar
+            is subword_scalar
         )
         and (
             scalarized_vector_load is None
@@ -531,7 +531,7 @@ def test_scalar_memory_rules_cover_every_address_form() -> None:
             root_kind,
             view.view_load,
             view.view_store,
-            bytewise_scalar=False,
+            subword_scalar=False,
             pair_scalar=False,
         )
         rule_index = 0
@@ -542,43 +542,40 @@ def test_scalar_memory_rules_cover_every_address_form() -> None:
             immediate_maximum,
             value_types,
         ) in expected_shapes:
-            for value_type in value_types:
-                for operation, source_op in (
-                    (SourceMemoryOperation.LOAD, view.view_load),
-                    (SourceMemoryOperation.STORE, view.view_store),
-                ):
-                    operation_rules = rules[rule_index : rule_index + 7]
-                    rule_index += 7
-                    descriptor_prefix = (
-                        f"amd.xdna.aie2p.{operation.name.lower()}.scalar."
-                        f"{descriptor_type}.indexed"
+            for operation, source_op in (
+                (SourceMemoryOperation.LOAD, view.view_load),
+                (SourceMemoryOperation.STORE, view.view_store),
+            ):
+                operation_rules = rules[rule_index : rule_index + 7]
+                rule_index += 7
+                descriptor_prefix = (
+                    f"amd.xdna.aie2p.{operation.name.lower()}.scalar."
+                    f"{descriptor_type}.indexed"
+                )
+                assert [rule.descriptor.key for rule in operation_rules] == [
+                    f"{descriptor_prefix}.immediate",
+                    *(f"{descriptor_prefix}.register",) * 6,
+                ]
+                _assert_address_forms(
+                    operation_rules,
+                    immediate_minimum=immediate_minimum,
+                    immediate_maximum=immediate_maximum,
+                )
+                for rule in operation_rules:
+                    assert rule.source_op is source_op
+                    assert rule.guards[0].type_pattern.elements == value_types
+                    constraint = _source_memory_emit(rule).source_memory
+                    assert constraint is not None
+                    assert constraint.operation is operation
+                    assert constraint.root_kind is root_kind
+                    assert constraint.address_layout is SourceMemoryAddressLayout.ANY
+                    assert constraint.memory_spaces == _expected_memory_spaces(
+                        constraint.operation, memory_spaces
                     )
-                    assert [rule.descriptor.key for rule in operation_rules] == [
-                        f"{descriptor_prefix}.immediate",
-                        *(f"{descriptor_prefix}.register",) * 6,
-                    ]
-                    _assert_address_forms(
-                        operation_rules,
-                        immediate_minimum=immediate_minimum,
-                        immediate_maximum=immediate_maximum,
-                    )
-                    for rule in operation_rules:
-                        assert rule.source_op is source_op
-                        assert rule.guards[0].type_pattern.elements == (value_type,)
-                        constraint = _source_memory_emit(rule).source_memory
-                        assert constraint is not None
-                        assert constraint.operation is operation
-                        assert constraint.root_kind is root_kind
-                        assert (
-                            constraint.address_layout is SourceMemoryAddressLayout.ANY
-                        )
-                        assert constraint.memory_spaces == _expected_memory_spaces(
-                            constraint.operation, memory_spaces
-                        )
-                        assert constraint.element_byte_count == element_byte_count
-                        assert constraint.vector_lane_count == 1
-                        assert constraint.vector_lane_byte_stride == element_byte_count
-                        assert constraint.minimum_alignment == element_byte_count
+                    assert constraint.element_byte_count == element_byte_count
+                    assert constraint.vector_lane_count == 1
+                    assert constraint.vector_lane_byte_stride == element_byte_count
+                    assert constraint.minimum_alignment == element_byte_count
         assert rule_index == len(rules)
 
 
@@ -644,139 +641,38 @@ def test_pair_scalar_memory_rules_use_two_native_32bit_accesses() -> None:
             )
 
 
-def test_bytewise_scalar_memory_rules_preserve_unknown_alignment() -> None:
-    expected_shapes = (
-        (2, ("i16", "f16", "bf16")),
-        (4, ("i32", "f32", "index", "offset")),
-        (8, ("i64", "f64")),
-    )
-    for root_kind, memory_spaces in _MEMORY_ROOTS:
-        rules = _rules_for(
-            root_kind,
-            view.view_load,
-            view.view_store,
-            bytewise_scalar=True,
-        )
-        rule_index = 0
-        for element_byte_count, value_types in expected_shapes:
-            expected_static_ranges = (
-                (-8, 7 - (element_byte_count - 1), 0, 0, False),
-                (
-                    _I32_MIN,
-                    _I32_MAX - (element_byte_count - 1),
-                    0,
-                    0,
-                    False,
-                ),
-                (0, 0, None, 1, True),
-                (-64, 63, None, 1, True),
-                (-128, 127, 1, 0, False),
-                (
-                    _I32_MIN,
-                    _I32_MAX - (element_byte_count - 1),
-                    1,
-                    0,
-                    False,
-                ),
-                (
-                    _I32_MIN,
-                    _I32_MAX - (element_byte_count - 1),
-                    None,
-                    1,
-                    True,
-                ),
-            )
-            for operation in (
-                SourceMemoryOperation.LOAD,
-                SourceMemoryOperation.STORE,
-            ):
-                operation_rules = rules[rule_index : rule_index + 7]
-                rule_index += 7
-                descriptor_family = operation.name.lower()
-                assert [rule.descriptor.key for rule in operation_rules] == [
-                    f"amd.xdna.aie2p.{descriptor_family}.scalar.i8.indexed.immediate",
-                    *(
-                        (
-                            f"amd.xdna.aie2p.{descriptor_family}.scalar.i8.indexed.register",
-                        )
-                        * 6
-                    ),
-                ]
-                for address_index, rule in enumerate(operation_rules):
-                    assert rule.guards[0].type_pattern.elements == value_types
-                    memory_emits = [
-                        emit
-                        for emit in rule.emit
-                        if isinstance(emit, EmitDescriptorOp)
-                        and emit.descriptor == rule.descriptor
-                    ]
-                    assert len(memory_emits) == element_byte_count
-                    for memory_emit in memory_emits:
-                        constraint = memory_emit.source_memory
-                        assert constraint is not None
-                        assert constraint.operation is operation
-                        assert constraint.root_kind is root_kind
-                        assert (
-                            constraint.address_layout is SourceMemoryAddressLayout.ANY
-                        )
-                        assert constraint.memory_spaces == _expected_memory_spaces(
-                            constraint.operation, memory_spaces
-                        )
-                        assert constraint.element_byte_count == element_byte_count
-                        assert constraint.vector_lane_count == 1
-                        assert constraint.vector_lane_byte_stride == element_byte_count
-                        assert constraint.minimum_alignment == 1
-                        assert (
-                            constraint.static_byte_offset_minimum,
-                            constraint.static_byte_offset_maximum,
-                            constraint.dynamic_term_count,
-                            constraint.dynamic_term_count_minimum,
-                            constraint.allow_dynamic_stride_values,
-                        ) == expected_static_ranges[address_index]
-
-                    shift_emits = [
-                        emit
-                        for emit in rule.emit
-                        if isinstance(emit, EmitDescriptorOp)
-                        and emit.descriptor.key == "amd.xdna.aie2p.lshl.i32"
-                    ]
-                    expected_word_count = (element_byte_count + 3) // 4
-                    expected_shift_count = element_byte_count - expected_word_count
-                    assert len(shift_emits) == expected_shift_count
-                    merge_emits = [
-                        emit
-                        for emit in rule.emit
-                        if isinstance(emit, EmitDescriptorOp)
-                        and emit.descriptor.key == "amd.xdna.aie2p.or.i32"
-                    ]
-                    if operation is SourceMemoryOperation.LOAD:
-                        assert len(merge_emits) == expected_shift_count
-                        if expected_word_count == 1:
-                            assert merge_emits[-1].results["d0"].field == "result"
-                        else:
-                            concat = rule.emit[-1]
-                            assert isinstance(concat, EmitRegisterConcat)
-                            assert concat.result.field == "result"
-                            assert len(concat.sources) == expected_word_count
-                    else:
-                        assert not merge_emits
-                        slices = [
-                            emit
-                            for emit in rule.emit
-                            if isinstance(emit, EmitRegisterSlice)
-                        ]
-                        assert len(slices) == (
-                            expected_word_count if expected_word_count > 1 else 0
-                        )
-
-                immediate_offsets = [
-                    emit.immediates["imm"].literal_i64
-                    for emit in operation_rules[0].emit
+def test_subword_fields_cover_the_payload_widest_first() -> None:
+    for root_kind, _ in _MEMORY_ROOTS:
+        for operation in (view.view_load, view.view_store):
+            rules = _rules_for(root_kind, operation, subword_scalar=True)
+            widths = {2: [], 4: [], 8: []}
+            for rule in rules:
+                memory = _source_memory_emit(rule).source_memory
+                width = memory.element_byte_count
+                part = memory.minimum_alignment
+                widths[width].append(part)
+                accesses = [
+                    emit
+                    for emit in rule.emit
                     if isinstance(emit, EmitDescriptorOp)
-                    and emit.descriptor == operation_rules[0].descriptor
+                    and emit.descriptor == rule.descriptor
                 ]
-                assert immediate_offsets == list(range(element_byte_count))
-        assert rule_index == len(rules)
+                assert rule.descriptor.effects[0].width_bits == 8 * part
+                assert len(accesses) * part == width
+                assert len({emit.operands["ptr"] for emit in accesses}) == 1
+                if "imm" in accesses[0].immediates:
+                    offsets = [emit.immediates["imm"] for emit in accesses]
+                    if isinstance(offsets[0], SourceMemoryProject):
+                        (immediate,) = rule.descriptor.immediates
+                        assert memory.static_byte_offset_maximum + width - part == (
+                            immediate.unsigned_max
+                        )
+                        offsets = [offset.literal_i64 for offset in offsets]
+                    assert offsets == list(range(0, width, part))
+
+            for size, parts in widths.items():
+                assert parts == sorted(parts, reverse=True)
+                assert set(parts) == ({1} if size == 2 else {1, 2})
 
 
 def test_two_lane_16bit_load_rules_preserve_exact_access_bounds() -> None:

@@ -17,7 +17,9 @@ from loom.dialect.view import defs as view
 from loom.dsl import Op
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.arch.amd.xdna.aie.memory import (
+    SCALAR_PAYLOADS,
     PointerArithmetic,
+    SubwordTransfer,
     access_guards,
     indexed_access,
     indexed_memory,
@@ -57,44 +59,13 @@ from loom.target.contracts import (
 )
 from loom.target.low_descriptors import Descriptor
 
-_I1 = Scalar("i1")
-_I8 = Scalar("i8")
-_I16 = Scalar("i16")
 _I32 = Scalar("i32")
-_F8E4M3 = Scalar("f8E4M3")
-_F8E5M2 = Scalar("f8E5M2")
-_F16 = Scalar("f16")
-_BF16 = Scalar("bf16")
-_F32 = Scalar("f32")
-_INDEX = Scalar("index")
 _OFFSET = Scalar("offset")
-AIE2P_VIEW_ELEMENT_TYPES = (
-    "i1",
-    "i8",
-    "f8E4M3",
-    "f8E5M2",
-    "i16",
-    "f16",
-    "bf16",
-    "i32",
-    "f32",
-    "index",
-    "offset",
-    "i64",
-    "f64",
+_SCALAR_PAYLOADS = SCALAR_PAYLOADS | {1: ("i1", *SCALAR_PAYLOADS[1])}
+AIE2P_VIEW_ELEMENT_TYPES = tuple(
+    ty for group in _SCALAR_PAYLOADS.values() for ty in group
 )
 _VIEW_TYPE = View(AIE2P_VIEW_ELEMENT_TYPES)
-_SCALAR_MEMORY_SHAPES = (
-    ("i8", 1, (_I1, _I8, _F8E4M3, _F8E5M2)),
-    ("i16", 2, (_I16, _F16, _BF16)),
-    ("i32", 4, (_I32, _F32, _INDEX, _OFFSET)),
-)
-_PAIR_SCALAR_MEMORY_TYPE = Scalar(("i64", "f64"))
-_BYTEWISE_SCALAR_MEMORY_SHAPES = (
-    (2, Scalar(("i16", "f16", "bf16"))),
-    (4, Scalar(("i32", "f32", "index", "offset"))),
-    (8, _PAIR_SCALAR_MEMORY_TYPE),
-)
 _ACCUMULATOR_VECTOR_SHAPES = (
     (4, 64, Vector(("i32", "f32"), lanes=64)),
     (8, 32, Vector("i64", lanes=32)),
@@ -796,15 +767,20 @@ def _chunked_memory_rule(
                 )
                 for i in range(chunk_count)
             )
-        emits.extend(
-            indexed_transfer(
-                memory_descriptor,
-                source_memory,
-                chunk_count,
-                rebased_pointer=pointer,
-                modifiers=modifiers,
+        if transfer_bytes(memory_descriptor) < 4:
+            emits.extend(
+                _SUBWORD.emit(memory_descriptor, source_memory, pointer, modifiers)
             )
-        )
+        else:
+            emits.extend(
+                indexed_transfer(
+                    memory_descriptor,
+                    source_memory,
+                    chunk_count,
+                    rebased_pointer=pointer,
+                    modifiers=modifiers,
+                )
+            )
     return DescriptorRule(
         source_op=source_op,
         descriptor=memory_descriptor,
@@ -816,8 +792,15 @@ def _chunked_memory_rule(
     )
 
 
-def _pair_scalar_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
-    """Builds an i64/f64 access from two native 32-bit scalar accesses."""
+_SUBWORD = SubwordTransfer(
+    move=_descriptor("amd.xdna.aie2p.constant.i32.short"),
+    shift=_descriptor("amd.xdna.aie2p.lshl.i32"),
+    bit_or=_descriptor("amd.xdna.aie2p.or.i32"),
+)
+
+
+def _split_scalar_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
+    """Use the widest aligned pieces for a register pair or a packed field."""
     return tuple(
         _chunked_memory_rule(
             operation,
@@ -825,13 +808,18 @@ def _pair_scalar_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
             source_op=view.view_load
             if operation is SourceMemoryOperation.LOAD
             else view.view_store,
-            element_byte_count=8,
+            element_byte_count=size,
             vector_lane_count=1,
-            value_type=_PAIR_SCALAR_MEMORY_TYPE,
-            descriptor_prefix=f"amd.xdna.aie2p.{operation.name.lower()}.scalar.i32.indexed",
-            chunk_count=2,
+            value_type=Scalar(elements),
+            descriptor_prefix=(
+                f"amd.xdna.aie2p.{operation.name.lower()}.scalar.i{8 * part}.indexed"
+            ),
+            chunk_count=size // part,
             volatile=volatile,
         )
+        for part in (4, 2, 1)
+        for size, elements in SCALAR_PAYLOADS.items()
+        if size > part
         for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
         for address_form in _MemoryAddressForm
     )
@@ -863,208 +851,20 @@ def _scalar_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
             operation,
             address_form,
             source_op=source_op,
-            value_type=value_type,
+            value_type=Scalar(elements),
             descriptor_prefix=(
-                f"amd.xdna.aie2p.{operation.name.lower()}.scalar.{descriptor_type}.indexed"
+                f"amd.xdna.aie2p.{operation.name.lower()}.scalar.i{8 * size}.indexed"
             ),
-            element_byte_count=element_byte_count,
+            element_byte_count=size,
             vector_lane_count=1,
             volatile=volatile,
         )
-        for descriptor_type, element_byte_count, value_types in _SCALAR_MEMORY_SHAPES
-        for value_type in value_types
+        for size, elements in _SCALAR_PAYLOADS.items()
+        if size <= 4
         for operation, source_op in (
             (SourceMemoryOperation.LOAD, view.view_load),
             (SourceMemoryOperation.STORE, view.view_store),
         )
-        for address_form in _MemoryAddressForm
-    )
-
-
-def _bytewise_scalar_memory_rule(
-    operation: SourceMemoryOperation,
-    address_form: _MemoryAddressForm,
-    *,
-    value_type: TypePattern,
-    element_byte_count: int,
-    volatile: bool,
-) -> DescriptorRule:
-    """Builds an exact alignment-one scalar memory fallback."""
-
-    is_load = operation is SourceMemoryOperation.LOAD
-    memory_descriptor, source_memory = _indexed_memory(
-        operation,
-        address_form,
-        f"amd.xdna.aie2p.{operation.name.lower()}.scalar.i8.indexed",
-        element_byte_count=element_byte_count,
-        vector_lane_count=1,
-        volatile=volatile,
-        part_count=element_byte_count,
-    )
-
-    emits: list[ContractEmit] = []
-    loaded_bytes: list[ValueRef] = []
-    word_count = (element_byte_count + 3) // 4
-    stored_words: list[ValueRef] = []
-    right_shift_amount = ValueRef.temporary("right_shift_amount")
-    if not is_load:
-        if word_count == 1:
-            stored_words.append(ValueRef.operand("value"))
-        else:
-            for word_index in range(word_count):
-                word = ValueRef.temporary(f"stored_word_{word_index}")
-                stored_words.append(word)
-                emits.append(
-                    EmitRegisterSlice(
-                        source=ValueRef.operand("value"),
-                        result=word,
-                        unit_offset=word_index,
-                        unit_count=1,
-                    )
-                )
-        emits.append(
-            EmitDescriptorOp(
-                descriptor=_descriptor("amd.xdna.aie2p.constant.i32.short"),
-                results={"dst": right_shift_amount},
-                result_types={"dst": _I32},
-                immediates={"i": -8},
-                form=DescriptorEmitForm.CONST,
-            )
-        )
-    stored_bytes = list(stored_words)
-
-    for byte_index in range(element_byte_count):
-        temporary_suffix = f"_{byte_index}"
-        word_index = byte_index // 4
-        byte_in_word = byte_index % 4
-        if not is_load:
-            stored_byte = stored_bytes[word_index]
-            if byte_in_word:
-                next_stored_byte = ValueRef.temporary(f"shifted_{byte_index}")
-                emits.append(
-                    EmitDescriptorOp(
-                        descriptor=_descriptor("amd.xdna.aie2p.lshl.i32"),
-                        operands={
-                            "s0": stored_byte,
-                            "s1": right_shift_amount,
-                        },
-                        results={"d0": next_stored_byte},
-                        result_types={"d0": _I32},
-                        form=DescriptorEmitForm.OP,
-                    )
-                )
-                stored_byte = next_stored_byte
-                stored_bytes[word_index] = stored_byte
-
-        if is_load:
-            value = ValueRef.temporary(f"byte_{byte_index}")
-            loaded_bytes.append(value)
-        else:
-            value = stored_bytes[word_index]
-        emits.extend(
-            _memory_access_emits(
-                address_form,
-                memory_descriptor,
-                source_memory,
-                value,
-                result_type=_I32 if is_load else None,
-                additional_static_byte_offset=byte_index,
-                temporary_suffix=temporary_suffix,
-            )
-        )
-
-    if is_load:
-        loaded_words: list[ValueRef] = []
-        for word_index in range(word_count):
-            word_start = word_index * 4
-            word_end = min(word_start + 4, element_byte_count)
-            pieces = [loaded_bytes[word_start]]
-            for byte_index in range(word_start + 1, word_end):
-                loaded_byte = loaded_bytes[byte_index]
-                shift_amount = ValueRef.temporary(f"shift_amount_{byte_index}")
-                shifted_byte = ValueRef.temporary(f"shifted_{byte_index}")
-                emits.extend(
-                    (
-                        EmitDescriptorOp(
-                            descriptor=_descriptor("amd.xdna.aie2p.constant.i32.short"),
-                            results={"dst": shift_amount},
-                            result_types={"dst": _I32},
-                            immediates={"i": (byte_index - word_start) * 8},
-                            form=DescriptorEmitForm.CONST,
-                        ),
-                        EmitDescriptorOp(
-                            descriptor=_descriptor("amd.xdna.aie2p.lshl.i32"),
-                            operands={"s0": loaded_byte, "s1": shift_amount},
-                            results={"d0": shifted_byte},
-                            result_types={"d0": _I32},
-                            form=DescriptorEmitForm.OP,
-                        ),
-                    )
-                )
-                pieces.append(shifted_byte)
-
-            merge_level = 0
-            while len(pieces) > 1:
-                merged_pieces: list[ValueRef] = []
-                for pair_index in range(0, len(pieces), 2):
-                    if pair_index + 1 == len(pieces):
-                        merged_pieces.append(pieces[pair_index])
-                        continue
-                    is_final_merge = len(pieces) == 2
-                    merged_piece = (
-                        ValueRef.result("result")
-                        if is_final_merge and word_count == 1
-                        else ValueRef.temporary(
-                            f"word_{word_index}_merged_{merge_level}_{pair_index // 2}"
-                        )
-                    )
-                    emits.append(
-                        EmitDescriptorOp(
-                            descriptor=_descriptor("amd.xdna.aie2p.or.i32"),
-                            operands={
-                                "s0": pieces[pair_index],
-                                "s1": pieces[pair_index + 1],
-                            },
-                            results={"d0": merged_piece},
-                            result_types=(
-                                None
-                                if is_final_merge and word_count == 1
-                                else {"d0": _I32}
-                            ),
-                            form=DescriptorEmitForm.OP,
-                        )
-                    )
-                    merged_pieces.append(merged_piece)
-                pieces = merged_pieces
-                merge_level += 1
-            loaded_words.append(pieces[0])
-        if word_count > 1:
-            emits.append(
-                EmitRegisterConcat(
-                    sources=tuple(loaded_words),
-                    result=ValueRef.result("result"),
-                )
-            )
-
-    return DescriptorRule(
-        source_op=view.view_load if is_load else view.view_store,
-        descriptor=memory_descriptor,
-        guards=access_guards(source_memory, value_type, volatile=volatile),
-        emit=tuple(emits),
-    )
-
-
-def _bytewise_scalar_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
-    return tuple(
-        _bytewise_scalar_memory_rule(
-            operation,
-            address_form,
-            value_type=value_type,
-            element_byte_count=element_byte_count,
-            volatile=volatile,
-        )
-        for element_byte_count, value_type in _BYTEWISE_SCALAR_MEMORY_SHAPES
-        for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
         for address_form in _MemoryAddressForm
     )
 
@@ -1384,16 +1184,14 @@ AIE2P_MEMORY_RULES: tuple[DescriptorRule, ...] = (
     *_raw_buffer_memory_rules(),
     *_matrix_fragment_rules(),
     *_scalar_memory_rules(volatile=True),
-    *_pair_scalar_memory_rules(volatile=True),
-    *_bytewise_scalar_memory_rules(volatile=True),
+    *_split_scalar_memory_rules(volatile=True),
     *_two_lane_16bit_load_rules(volatile=True),
     *_vector_memory_rules(volatile=True),
     *_split_vector_memory_rules(volatile=True),
     *_accumulator_memory_rules(volatile=True),
     *_wide_vector_memory_rules(volatile=True),
     *_scalar_memory_rules(volatile=False),
-    *_pair_scalar_memory_rules(volatile=False),
-    *_bytewise_scalar_memory_rules(volatile=False),
+    *_split_scalar_memory_rules(volatile=False),
     *_two_lane_16bit_load_rules(volatile=False),
     *_vector_memory_rules(volatile=False),
     *_split_vector_memory_rules(volatile=False),
