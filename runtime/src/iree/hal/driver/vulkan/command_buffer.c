@@ -295,8 +295,6 @@ static void iree_hal_vulkan_command_buffer_destroy(
     iree_hal_command_buffer_t* base_command_buffer);
 
 enum {
-  IREE_HAL_VULKAN_COMMAND_BUFFER_INLINE_DESCRIPTOR_SET_CAPACITY = 8,
-  IREE_HAL_VULKAN_COMMAND_BUFFER_INLINE_DESCRIPTOR_BINDING_CAPACITY = 16,
   IREE_HAL_VULKAN_COMMAND_BUFFER_MINIMUM_COMMAND_BLOCK_CAPACITY =
       64 * (sizeof(iree_hal_vulkan_command_t) +
             sizeof(iree_hal_vulkan_command_dispatch_t)),
