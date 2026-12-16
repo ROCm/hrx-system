@@ -11,11 +11,53 @@
 #include <string>
 #include <vector>
 
+#include "iree/hal/driver/vulkan/device/library.h"
+#include "iree/hal/driver/vulkan/executable.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
 namespace iree::hal::vulkan {
 namespace {
+
+// Device programs take inline constants directly. No dispatch table or root
+// contents are published when the driver records one of these dispatches.
+static void CheckDeviceProgram(const char* name, uint32_t constant_count,
+                               uint32_t workgroup_width,
+                               iree_hal_vulkan_spirv_bda_memory_model_t model) {
+  SCOPED_TRACE(name);
+  const auto code =
+      iree_hal_vulkan_device_library_lookup(iree_make_cstring_view(name));
+  const auto* words = reinterpret_cast<const uint32_t*>(code.data);
+  const size_t count = code.data_length / sizeof(uint32_t);
+  iree_hal_vulkan_spirv_module_analysis_t analysis;
+  IREE_ASSERT_OK(iree_hal_vulkan_spirv_analyze_module(words, count, &analysis));
+  EXPECT_EQ(model, analysis.bda_memory_model);
+  IREE_ASSERT_OK(iree_hal_vulkan_spirv_verify_bda_module_analysis(
+      &analysis, words, count,
+      IREE_HAL_VULKAN_SPIRV_BDA_VERIFICATION_FLAG_REQUIRE_PUSH_CONSTANT_ROOT));
+  iree_hal_vulkan_spirv_compute_entry_point_t entry;
+  IREE_ASSERT_OK(iree_hal_vulkan_spirv_parse_compute_entry_points(words, count,
+                                                                  1, &entry));
+  EXPECT_TRUE(iree_string_view_equal(entry.name, IREE_SV("main")));
+  EXPECT_EQ(workgroup_width, entry.workgroup_size[0]);
+  EXPECT_EQ(1u, entry.workgroup_size[1]);
+  EXPECT_EQ(1u, entry.workgroup_size[2]);
+  iree_hal_vulkan_spirv_bda_dispatch_metadata_t metadata;
+  IREE_ASSERT_OK(iree_hal_vulkan_spirv_parse_bda_dispatch_metadata(
+      words, count, 1, &entry, iree_allocator_system(), &metadata));
+  EXPECT_TRUE(metadata.binding_count_known);
+  EXPECT_EQ(0, metadata.binding_count);
+  EXPECT_EQ(sizeof(iree_hal_vulkan_bda_dispatch_root_v1_t),
+            metadata.constant_push_constant_offset);
+  EXPECT_EQ(constant_count * sizeof(uint32_t), metadata.constant_byte_length);
+  iree_hal_vulkan_spirv_bda_dispatch_metadata_deinitialize(
+      &metadata, iree_allocator_system());
+}
+
+TEST(SpirvTest, EmbeddedDevicePrograms) {
+  CheckDeviceProgram("timestamp_resolve.spv", 5, 64,
+                     IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_GLSL450);
+}
 
 static constexpr uint32_t kComputeBdaModule[] = {
     0x07230203u,

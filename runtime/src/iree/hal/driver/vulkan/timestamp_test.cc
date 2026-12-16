@@ -31,8 +31,8 @@ struct Capture {
   std::vector<VkMemoryBarrier2> execution;
   // Private resolve-buffer dependency emitted before shader consumption.
   std::vector<VkBufferMemoryBarrier2> memory;
-  // Shader source address and address of the published destination pointer.
-  std::array<uint64_t, 3> constants = {};
+  // Source and destination-table address pairs followed by the query count.
+  std::array<uint32_t, 5> constants = {};
 
   static Capture& Get(VkCommandBuffer commands) {
     return *reinterpret_cast<Capture*>(commands);
@@ -81,7 +81,7 @@ struct Capture {
     auto& capture = Get(commands);
     capture.commands.push_back('A');
     EXPECT_EQ(stages, VK_SHADER_STAGE_COMPUTE_BIT);
-    EXPECT_EQ(offset, 0u);
+    EXPECT_EQ(offset, 32u);
     ASSERT_EQ(size, sizeof(capture.constants));
     std::memcpy(capture.constants.data(), data, size);
   }
@@ -222,13 +222,13 @@ TEST(VulkanTimestampTest, DeliveryBatchesContiguousQueriesAndPreservesHoles) {
     const iree_hal_vulkan_timestamp_state_t state = {
         .resolve_handle = handle,
         .resolve_offset = 64,
-        .resolve_address = 0x1000,
+        .resolve_address = 0x123400001000,
         .pipeline = &pipeline,
         .pending = pending.data(),
     };
     iree_hal_vulkan_timestamp_recording_t recording = {
         .state = &state,
-        .target_table = 0x2000,
+        .target_table = 0x567800002000,
         .count = 4,
     };
     Capture capture;
@@ -248,7 +248,7 @@ TEST(VulkanTimestampTest, DeliveryBatchesContiguousQueriesAndPreservesHoles) {
     if (indirect) {
       EXPECT_EQ(capture.commands, std::vector<char>({'C', 'B', 'P', 'A', 'D'}));
       EXPECT_EQ(capture.constants,
-                (std::array<uint64_t, 3>{0x1008, 0x2008, 2}));
+                (std::array<uint32_t, 5>{0x1008, 0x1234, 0x2008, 0x5678, 2}));
       ASSERT_EQ(capture.memory.size(), 1u);
       EXPECT_EQ(capture.memory[0].buffer, handle);
       EXPECT_EQ(capture.memory[0].offset, 72u);
@@ -327,7 +327,8 @@ TEST(VulkanTimestampTest, DeliveryBatchesContiguousQueriesAndPreservesHoles) {
             std::vector<char>({'C', 'C', 'B', 'P', 'A', 'D'}));
   EXPECT_EQ(capture.copies,
             (std::vector<std::array<uint64_t, 3>>{{0, 2, 64}, {2, 2, 128}}));
-  EXPECT_EQ(capture.constants, (std::array<uint64_t, 3>{0x1000, 0x2000, 2}));
+  EXPECT_EQ(capture.constants,
+            (std::array<uint32_t, 5>{0x1000, 0, 0x2000, 0, 2}));
   EXPECT_EQ(recording.first_pending, 4u);
   iree_hal_buffer_release(subspan);
   iree_hal_buffer_release(imported_alias);

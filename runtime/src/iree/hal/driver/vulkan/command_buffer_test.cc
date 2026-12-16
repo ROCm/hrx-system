@@ -244,7 +244,8 @@ FakeCmdPushConstants(VkCommandBuffer command_buffer, VkPipelineLayout layout,
   (void)command_buffer;
   (void)layout;
   EXPECT_EQ(stage_flags, VK_SHADER_STAGE_COMPUTE_BIT);
-  EXPECT_EQ(offset, 0u);
+  // The five-word scatter parameters follow the reserved BDA root.
+  EXPECT_EQ(offset, size == 20 ? 32u : 0u);
   ASSERT_LE(size, g_native_replay_capture->push_constants.size());
   ++g_native_replay_capture->push_constants_count;
   g_native_replay_capture->push_constants_length = size;

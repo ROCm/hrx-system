@@ -4,8 +4,10 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+load("//build_tools/bazel:executable.bzl", "iree_tool_test")
 load("//build_tools/embed_data:build_defs.bzl", "iree_c_embed_data")
 load("//build_tools/spirv:asm_module.bzl", "iree_spirv_asm_module")
+load("//loom/build_tools/bazel:defs.bzl", "loom_kernel_binary", "loom_target_profile")
 load("//runtime/build_tools/bazel:cc.bzl", "iree_runtime_cc_library")
 load("//runtime/build_tools/bazel:cc_test.bzl", "iree_runtime_cc_test")
 
@@ -18,21 +20,64 @@ _KERNELS = [
     "atomic_32",
     "atomic_64",
     "fill_unaligned",
-    "timestamp_resolve",
     "update_unaligned",
+]
+
+_VULKAN = select({
+    "//runtime/config/hal:driver_vulkan": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+loom_target_profile(
+    name = "vulkan",
+    family = "spirv",
+    selector = "vulkan1.3+bda",
+    target_compatible_with = _VULKAN,
+)
+
+_IMAGES = {
+    "timestamp_resolve": ":vulkan",
+}
+
+[
+    loom_kernel_binary(
+        name = name,
+        srcs = [name + ".loom"],
+        out = name + ".spv",
+        host_spirv = True,
+        target = profile,
+        target_compatible_with = _VULKAN,
+    )
+    for name, profile in _IMAGES.items()
+]
+
+[
+    iree_tool_test(
+        name = name + "_test",
+        src = "//third_party:spirv_val",
+        args = [
+            "--target-env",
+            "vulkan1.3",
+            "$(rootpath :%s)" % name,
+        ],
+        data = [":" + name],
+        tags = [
+            "hostonly",
+            "skip-bazel_to_cmake",
+        ],
+        target_compatible_with = _VULKAN,
+    )
+    for name in _IMAGES
 ]
 
 iree_c_embed_data(
     name = "kernels",
-    srcs = ["%s.spv" % name for name in _KERNELS],
+    srcs = ["%s.spv" % name for name in _KERNELS] + [":" + name for name in _IMAGES],
     c_file_output = "kernels.c",
     flatten = True,
     h_file_output = "kernels.h",
     identifier = "iree_hal_vulkan_device_kernels",
-    target_compatible_with = select({
-        "//runtime/config/hal:driver_vulkan": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = _VULKAN,
 )
 
 iree_runtime_cc_library(
@@ -51,7 +96,7 @@ iree_runtime_cc_library(
         testonly = True,
         src = "%s.spvasm" % name,
         out = "%s_generated.spv" % name,
-        target_env = "vulkan1.3" if name.startswith("atomic_") or name == "timestamp_resolve" else "spv1.0",
+        target_env = "vulkan1.3" if name.startswith("atomic_") else "spv1.0",
     )
     for name in _KERNELS
 ]
