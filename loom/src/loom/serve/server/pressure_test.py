@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Shared physical pressure through real source-JIT HTTP model ownership."""
+"""Retained-state pressure through real source-JIT HTTP model ownership."""
 
 import argparse
 import http.client
@@ -19,20 +19,16 @@ from urllib.parse import urlsplit
 
 from loom_serve_testing.http_harness import control, running_server, wait_status
 
-# This service-policy fixture uses native-sized backing so its 4 KiB parameter
-# page and 8 KiB state cohort have exact physical costs. A peer needs 12 KiB;
-# retaining only parameters needs 16 KiB, retaining state needs 20 KiB, and
-# retaining both complete models needs 24 KiB, in addition to permanent roots.
-# Each model's five fixed roots occupy 2560 bytes at 256-byte alignment; both
-# models pack into two shared 4 KiB slabs. These bytes compete with all retained
-# state, rather than bypassing the budget. Larger-parent packing is covered by
-# storage tests independently.
-PERMANENT_STORAGE_BYTES = 8 * 1024
-ONE_MODEL_LIMIT_BYTES = PERMANENT_STORAGE_BYTES + 12 * 1024
-PARAMETER_AND_PEER_LIMIT_BYTES = PERMANENT_STORAGE_BYTES + 16 * 1024
-MEDIA_AND_TEXT_LIMIT_BYTES = PERMANENT_STORAGE_BYTES + 20 * 1024
-CHECKPOINT_AND_PEER_LIMIT_BYTES = PERMANENT_STORAGE_BYTES + 20 * 1024
-TWO_MODEL_LIMIT_BYTES = PERMANENT_STORAGE_BYTES + 24 * 1024
+# The shared elastic pool holds only weights and command workspace: one 4 KiB
+# parameter page per text model and one for alpha's image projector. Every text
+# model commits its K/V, row and record state whole at registration, in its own
+# region of the fixed "state" pool. 15104 bytes is the smallest region that
+# holds one model context: 512 bytes of K/V pages for 128 positions and 14592
+# bytes that do not grow with pages. Two histories of PROMPT_TOKENS cannot share
+# a region, so every new conversation puts the one before it under pressure.
+MEMORY_BYTES = 12 * 1024
+STATE_BYTES = 15104
+PROMPT_TOKENS = 100
 
 
 def completion(address, model, messages, session=None, *, checkpoint=None):
@@ -116,7 +112,22 @@ def oracle(text):
     return result
 
 
-def check_media(address, memory_bytes):
+def prompt(index):
+    # Distinct leading tokens keep conversations from sharing prefix pages.
+    return (
+        "abx"[index % 3]
+        + "abx"[index // 3]
+        + "".join("abx"[(i * (i + index)) % 3] for i in range(PROMPT_TOKENS - 2))
+    )
+
+
+def pool_memory(state):
+    return {
+        pool["key"]: pool["memory"] for pool in state["server"]["resources"]["pools"]
+    }
+
+
+def check_media(address):
     pam = (
         "UDcKV0lEVEggMgpIRUlHSFQgMgpERVBUSCAzCk1BWFZBTCAyNTUKVFVQTFRZUEUg"
         "UkdCCkVOREhEUgr/AAAA/wAAAP////8="
@@ -140,30 +151,15 @@ def check_media(address, memory_bytes):
         }
     ]
     status, response = completion(address, "alpha", messages)
-    expected_status = 503 if memory_bytes == ONE_MODEL_LIMIT_BYTES else 200
-    assert status == expected_status, response
-    if status == 200:
-        # batch_units=1 requires two independently retained producer roots.
-        # The actual projector fingerprints both pixels and cohort width.
-        feature = struct.unpack("<I", struct.pack("<f", 511.0))[0]
-        assert output(response) == oracle([0, feature, feature, 1]), response
-    else:
-        assert "retained state leaves insufficient completion capacity" in response, (
-            response
-        )
-        state = control(address, "GET", "/v1/status", 200)
-        alpha = next(item["loom"] for item in state["data"] if item["id"] == "alpha")
-        for component in ("primary", "image"):
-            parameters = alpha["parameters"][component]
-            # A prepared parameter-free component is vacuously resident, but
-            # denied work must not activate or allocate any parameter payload.
-            assert parameters.get("committed_bytes", 0) == 0, parameters
-            assert parameters.get("pending_bytes", 0) == 0, parameters
-            assert parameters.get("activations", 0) == 0, parameters
-    print(json.dumps({"media_limit": memory_bytes, "media_status": status}), flush=True)
+    assert status == 200, response
+    # batch_units=1 requires two independently retained producer roots.
+    # The actual projector fingerprints both pixels and cohort width.
+    feature = struct.unpack("<I", struct.pack("<f", 511.0))[0]
+    assert output(response) == oracle([0, feature, feature, 1]), response
+    print(json.dumps({"media_status": status}), flush=True)
 
 
-def check(server, source, directory, device, workers, memory_bytes, retention):
+def check(server, source, directory, device, workers, retention):
     started_at = time.monotonic()
 
     def report_phase(phase):
@@ -171,7 +167,6 @@ def check(server, source, directory, device, workers, memory_bytes, retention):
             json.dumps(
                 {
                     "workers": workers,
-                    "memory_bytes": memory_bytes,
                     "retention": retention,
                     "phase": phase,
                     "elapsed_seconds": round(time.monotonic() - started_at, 3),
@@ -213,6 +208,12 @@ def check(server, source, directory, device, workers, memory_bytes, retention):
                 "assets": str(projector),
                 "options": {"batch_units": 1},
             }
+        if retention == "park" and name == "alpha":
+            # Without a RAM budget, every parked history is written to disk.
+            spill = directory / "spill"
+            spill.mkdir()
+            model["definition"]["spill_directory"] = str(spill)
+            model["definition"]["spill_ram_bytes"] = 0
         document = directory / f"{name}.json"
         document.write_text(json.dumps(model))
         flags.append(f"--model={document.resolve()}")
@@ -223,7 +224,8 @@ def check(server, source, directory, device, workers, memory_bytes, retention):
         "--pool_backing=elastic",
         "--weight_slab_bytes=4096",
         "--state_slab_bytes=4096",
-        f"--memory_bytes={memory_bytes}",
+        f"--memory_bytes={MEMORY_BYTES}",
+        f"--state_bytes={STATE_BYTES}",
         f"--workers={workers}",
         f"--flagfile={configuration}",
         "--listen=127.0.0.1:0",
@@ -242,70 +244,68 @@ def check(server, source, directory, device, workers, memory_bytes, retention):
             ):
                 break
         report_phase("models_ready")
-        memory = state["server"]["resources"]["pools"][0]["memory"]
-        assert memory["storage"]["committed_bytes"] == PERMANENT_STORAGE_BYTES, memory
-        messages = [{"role": "user", "content": "abxa"}]
+        memory = pool_memory(state)
+        assert memory["pool"]["storage"]["committed_bytes"] == 0, memory
+        region = memory["state"]
+        assert region["backing"] == "fixed" and region["retained"] is None, region
+        state_bytes = region["storage"]["committed_bytes"]
+        assert state_bytes == region["storage"]["reserved_bytes"], region
+        assert 0 < state_bytes <= 2 * STATE_BYTES, region
         if retention == "none":
-            check_media(address, memory_bytes)
-        first = ""
+            check_media(address)
+        answers = []
         for index in range(4):
             first_status, first = completion(
-                address, "alpha", messages, f"conversation-{index}"
+                address,
+                "alpha",
+                [{"role": "user", "content": prompt(index)}],
+                f"conversation-{index}",
             )
             assert first_status == 200, first
-            assert output(first) == oracle("abxa"), first
+            assert output(first) == oracle(prompt(index)), first
+            answers.append(output(first))
         wait_status(address, model="alpha", active_requests=0)
         report_phase("histories_ready")
-        if retention == "parameters":
-            for _ in range(2):
-                state = control(
-                    address,
-                    "POST",
-                    "/v1/models/pin",
-                    200,
-                    body=json.dumps({"model": "alpha"}),
-                    headers={"Content-Type": "application/json"},
-                )
-                assert state["loom"]["parameters"]["primary"]["pinned"], state
-        elif retention == "checkpoint":
-            # The oldest history has detached from its execution row. The
-            # explicit pin shares its native state, not a second byte copy.
+        if retention == "checkpoint":
+            # The region holds only the newest history, and pinning it leaves
+            # no room for another context. Nothing idle is left to park or
+            # release and nothing runs to suspend, so a new one is refused.
             control(
                 address,
                 "POST",
                 "/v1/checkpoints/kept",
                 201,
-                session="conversation-0",
+                session="conversation-3",
                 headers={"X-Loom-Model": "alpha"},
             )
+            denied_status, denied = completion(
+                address, "alpha", [{"role": "user", "content": prompt(4)}], "denied"
+            )
+            assert denied_status == 503, denied
+            assert "retained state leaves insufficient completion capacity" in denied, (
+                denied
+            )
+        messages = [{"role": "user", "content": prompt(0)}]
         before = control(address, "GET", "/v1/status", 200)
         second_status, second = completion(address, "beta", messages, "peer")
         after = control(address, "GET", "/v1/status", 200)
-        memory_before = before["server"]["resources"]["pools"][0]["memory"]["retained"]
-        memory_after = after["server"]["resources"]["pools"][0]["memory"]["retained"]
+        memory_after = pool_memory(after)
         result = {
             "workers": workers,
-            "memory_bytes": memory_bytes,
-            "before": memory_before,
-            "after": memory_after,
+            "state_bytes": state_bytes,
+            "before": pool_memory(before)["pool"]["retained"],
+            "after": memory_after["pool"]["retained"],
             "peer_status": second_status,
             "retention": retention,
         }
         print(json.dumps(result), flush=True)
-        assert memory_after["peak_bytes"] <= memory_bytes, result
-        minimum_peer_bytes = {
-            "parameters": PARAMETER_AND_PEER_LIMIT_BYTES,
-            "checkpoint": CHECKPOINT_AND_PEER_LIMIT_BYTES,
-        }.get(retention)
-        impossible_peer = (
-            minimum_peer_bytes is not None and memory_bytes < minimum_peer_bytes
-        )
-        assert second_status == (503 if impossible_peer else 200), second
-        if not impossible_peer:
-            assert output(second) == oracle("abxa"), second
+        assert memory_after["pool"]["retained"]["peak_bytes"] <= MEMORY_BYTES, result
+        assert memory_after["pool"]["storage"]["committed_bytes"] == 0, result
+        assert memory_after["state"]["storage"] == region["storage"], memory_after
+        # The peer's state has its own region: alpha's pressure never reaches it.
+        assert second_status == 200, second
+        assert output(second) == oracle(prompt(0)), second
         beta = next(item["loom"] for item in after["data"] if item["id"] == "beta")
-        if impossible_peer:
-            assert beta["parameters"]["primary"].get("activations", 0) == 0, beta
         admission = beta["parameters"]["primary"]["admission"]
         assert not admission["waiting"] and admission["age_seconds"] == 0, beta
         assert beta["parameters"]["primary"]["pins"] == 0, beta
@@ -330,77 +330,26 @@ def check(server, source, directory, device, workers, memory_bytes, retention):
             f"loom_serve_model_parameter_admission_waiting{{{identity}}} 0\n"
         ) in metrics, metrics
         report_phase("peer_pressure_complete")
-        history = [
-            *messages,
-            {"role": "assistant", "content": output(first)},
-            {"role": "user", "content": "b"},
-        ]
-        if impossible_peer:
-            # Named checkpoints and pinned parameters both exclude backing
-            # that idle history eviction cannot release. Denying an impossible
-            # peer must preserve those histories, including their shared state.
-            sessions = control(
-                address,
-                "GET",
-                "/v1/sessions",
-                200,
-                headers={"X-Loom-Model": "alpha"},
-            )
-            preserved_sessions = {session["name"] for session in sessions["data"]}
-        if retention == "parameters":
-            alpha = next(
-                item["loom"] for item in after["data"] if item["id"] == "alpha"
-            )
-            alpha_before = next(
-                item["loom"] for item in before["data"] if item["id"] == "alpha"
-            )
-            assert alpha["parameters"] == alpha_before["parameters"], alpha
-            sessions = control(
-                address,
-                "GET",
-                "/v1/sessions",
-                200,
-                headers={"X-Loom-Model": "alpha"},
-            )
-            # Parameter pins survive pressure. At the exact pin-and-peer
-            # limit, admission reclaims unpinned histories. A smaller budget
-            # cannot fit the peer even after eviction, so those histories must
-            # survive the denial just as they survive in the roomy case.
-            expected_sessions = (
-                set()
-                if not impossible_peer and memory_bytes < TWO_MODEL_LIMIT_BYTES
-                else {f"conversation-{index}" for index in range(4)}
-            )
-            assert {session["name"] for session in sessions["data"]} == (
-                expected_sessions
-            ), sessions
-            for _ in range(2):
-                unpinned = control(
-                    address,
-                    "POST",
-                    "/v1/models/unpin",
-                    200,
-                    body=json.dumps({"model": "alpha"}),
-                    headers={"Content-Type": "application/json"},
-                )["loom"]
-                assert not unpinned["parameters"]["primary"]["pinned"], unpinned
-                assert unpinned["parameters"]["primary"] == {
-                    **alpha["parameters"]["primary"],
-                    "pinned": False,
-                }, unpinned
-                assert unpinned["incarnation"] == alpha["incarnation"], unpinned
-            second_status, second = completion(address, "beta", messages, "peer")
-            assert second_status == 200, second
-            assert output(second) == oracle("abxa"), second
+
+        def history(index):
+            return [
+                {"role": "user", "content": prompt(index)},
+                {"role": "assistant", "content": answers[index]},
+                {"role": "user", "content": "b"},
+            ]
+
+        def resumed_output(index):
+            return oracle(prompt(index) + answers[index] + "#b")
+
         if retention == "checkpoint":
-            # Explicitly retained history remains resumable after peer pressure
-            # even once its automatic session owner has released it.
+            # Explicitly retained history remains resumable after the denial,
+            # and releasing it makes room for the refused conversation.
             resumed_status, resumed = completion(
-                address, "alpha", history, checkpoint="kept"
+                address, "alpha", history(3), checkpoint="kept"
             )
             assert resumed_status == 200, resumed
-            assert output(resumed) == oracle("abxa" + output(first) + "#b"), resumed
-            assert cached_tokens(resumed) == 5, resumed
+            assert output(resumed) == resumed_output(3), resumed
+            assert cached_tokens(resumed) == PROMPT_TOKENS + 1, resumed
             control(
                 address,
                 "DELETE",
@@ -408,22 +357,31 @@ def check(server, source, directory, device, workers, memory_bytes, retention):
                 200,
                 headers={"X-Loom-Model": "alpha"},
             )
-            second_status, second = completion(address, "beta", messages, "peer")
-            assert second_status == 200, second
-            assert output(second) == oracle("abxa"), second
+            admitted_status, admitted = completion(
+                address, "alpha", [{"role": "user", "content": prompt(4)}], "denied"
+            )
+            assert admitted_status == 200, admitted
+            assert output(admitted) == oracle(prompt(4)), admitted
         else:
-            resumed_status, resumed = completion(
-                address, "alpha", history, "conversation-0"
-            )
-            assert resumed_status == 200, resumed
-            assert output(resumed) == oracle("abxa" + output(first) + "#b"), resumed
-            histories_reclaimed = memory_bytes < (
-                TWO_MODEL_LIMIT_BYTES
-                if retention == "parameters"
-                else CHECKPOINT_AND_PEER_LIMIT_BYTES
-            )
-            assert cached_tokens(resumed) == (0 if histories_reclaimed else 5), resumed
+            # Each return displaces the history resident before it. A parked
+            # history wakes whole from disk; without a snapshot store, pressure
+            # released it and its transcript is prefilled again.
+            for index in range(4):
+                resumed_status, resumed = completion(
+                    address, "alpha", history(index), f"conversation-{index}"
+                )
+                assert resumed_status == 200, resumed
+                assert output(resumed) == resumed_output(index), resumed
+                assert cached_tokens(resumed) == (
+                    PROMPT_TOKENS + 1 if retention == "park" else 0
+                ), resumed
+            if retention == "park":
+                spill = directory / "spill"
+                assert list(spill.glob("*.kvspill")), list(spill.iterdir())
+        state = control(address, "GET", "/v1/status", 200)
+        assert pool_memory(state)["state"]["storage"] == region["storage"], state
         report_phase("retention_recovery_complete")
+        messages = [{"role": "user", "content": "abxa"}]
         # Removal owns pinned state as well as the service. A peer submitted
         # immediately after accepted unregister must complete without waiting
         # for a client-side polling loop to observe final model destruction.
@@ -471,8 +429,8 @@ def check(server, source, directory, device, workers, memory_bytes, retention):
         report_phase("final_removal_accepted")
         while True:
             final = control(address, "GET", "/v1/status", 200)
-            pool = final["server"]["resources"]["pools"][0]
-            memory = pool["memory"]["retained"]
+            pool = pool_memory(final)["pool"]
+            memory = pool["retained"]
             if (
                 not final["data"]
                 and not memory["pending_bytes"]
@@ -482,16 +440,18 @@ def check(server, source, directory, device, workers, memory_bytes, retention):
             assert all(not model["loom"].get("error") for model in final["data"]), final
         report_phase("models_retired")
         assert memory["pending_bytes"] == 0, memory
+        region = pool_memory(final)["state"]["storage"]
+        assert region["committed_bytes"] == 0, region
         # Model removal can leave reusable allocator mappings. These remain
         # part of the physical total until explicit trim, without any model
         # retaining a permanent root or workspace reservation.
-        storage = pool["memory"]["storage"]
-        workspace = pool["memory"]["workspace"]
+        storage = pool["storage"]
+        workspace = pool["workspace"]
         assert storage["reserved_bytes"] == 0, storage
         assert (
             memory["committed_bytes"] - memory["cached_bytes"]
             == storage["committed_bytes"] + workspace["committed_bytes"]
-        ), pool["memory"]
+        ), pool
         assert workspace["committed_bytes"] == workspace["free_bytes"], workspace
         allocator_virtual_bytes = memory["reserved_bytes"]
         assert allocator_virtual_bytes > 0, memory
@@ -506,16 +466,11 @@ def check(server, source, directory, device, workers, memory_bytes, retention):
         report_phase("trim_accepted")
         while memory["committed_bytes"]:
             final = control(address, "GET", "/v1/status", 200)
-            memory = final["server"]["resources"]["pools"][0]["memory"]["retained"]
+            memory = pool_memory(final)["pool"]["retained"]
         assert memory["reserved_bytes"] == allocator_virtual_bytes, memory
         assert memory["committed_bytes"] == 0, memory
-        assert memory["peak_bytes"] <= memory_bytes, memory
+        assert memory["peak_bytes"] <= MEMORY_BYTES, memory
         assert control(address, "GET", "/readyz", 200) == {"status": "ready"}
-
-        if impossible_peer:
-            assert preserved_sessions == {
-                f"conversation-{index}" for index in range(4)
-            }, {"retention": retention, "preserved_sessions": preserved_sessions}
         report_phase("complete")
 
 
@@ -529,18 +484,10 @@ def _run_cases(server, source, device, cases):
         temporary = tempfile.TemporaryDirectory(prefix="loom-pressure-")
         root = Path(temporary.name)
     try:
-        for workers, memory_bytes, retention in cases:
-            directory = root / f"{workers}-{memory_bytes}-{retention}"
+        for workers, retention in cases:
+            directory = root / f"{workers}-{retention}"
             directory.mkdir()
-            check(
-                server,
-                source,
-                directory,
-                device,
-                workers,
-                memory_bytes,
-                retention,
-            )
+            check(server, source, directory, device, workers, retention)
     finally:
         if temporary is not None:
             temporary.cleanup()
@@ -554,7 +501,7 @@ def run_from_command_line():
     parser.add_argument(
         "--stress",
         action="store_true",
-        help="run the complete physical-pressure matrix",
+        help="run the complete retained-state pressure matrix",
     )
     arguments = parser.parse_args()
     server, source = arguments.server.absolute(), arguments.source.absolute().parent
@@ -562,26 +509,14 @@ def run_from_command_line():
     _run_cases(server, source, arguments.device, cases)
 
 
-# One bounded integration witness crosses source JIT, explicit retained state,
-# denied peer admission, recovery, model replacement, and physical pool trim.
-_PRESUBMIT_CASES = ((1, ONE_MODEL_LIMIT_BYTES, "checkpoint"),)
+# Two bounded integration witnesses cross source JIT, the fixed state region,
+# a refusal when nothing can make room, parking to disk and waking, recovery,
+# model replacement, and shared-pool trim.
+_PRESUBMIT_CASES = ((1, "checkpoint"), (1, "park"))
 
-# The manual stress target owns the complete matrix across execution width,
-# every distinct semantic pressure boundary, and retained-state policy. Media
-# and text fit as sequential phases without requiring their combined declared
-# footprint; tight cases force reclamation within one model's cap.
-_STRESS_CASES = tuple(
-    itertools.product(
-        (1, 4),
-        (
-            ONE_MODEL_LIMIT_BYTES,
-            PARAMETER_AND_PEER_LIMIT_BYTES,
-            MEDIA_AND_TEXT_LIMIT_BYTES,
-            TWO_MODEL_LIMIT_BYTES,
-        ),
-        ("none", "checkpoint", "parameters"),
-    )
-)
+# The manual stress target adds release without a snapshot store, with media
+# beside text in the shared pool, at both execution widths.
+_STRESS_CASES = tuple(itertools.product((1, 4), ("none", "checkpoint", "park")))
 
 
 if __name__ == "__main__":
