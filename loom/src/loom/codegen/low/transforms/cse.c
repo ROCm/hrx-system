@@ -413,8 +413,8 @@ typedef struct loom_low_cse_packet_identity_t {
   uint32_t minimum_epoch;
   // Architectural state read and write classification.
   loom_low_cse_packet_flags_t flags;
-  // Retained identical assignment, or NULL when this packet must remain.
-  loom_op_t* assignment;
+  // Dominating replacement for each result, or NULL to probe the scope.
+  const loom_value_id_t* replacements;
 } loom_low_cse_packet_identity_t;
 
 typedef struct loom_low_cse_state_class_t {
@@ -436,6 +436,43 @@ static bool loom_low_cse_can_reuse_assignment(
          loom_expression_can_share_result_ownership(cursor->module, cursor->op);
 }
 
+// A pair of typed bitcasts can expose the original value directly, even if
+// other consumers still need the intermediate view. Either endpoint may be
+// consumed destructively, in which case sharing would extend a dead value.
+static const loom_value_id_t* loom_low_cse_bitcast_identity(
+    const loom_low_descriptor_set_t* descriptor_set,
+    const loom_expression_cursor_t* cursor) {
+  const loom_module_t* module = cursor->module;
+  const loom_op_t* op = cursor->op;
+  const loom_value_t* input =
+      loom_module_value(module, loom_op_const_operands(op)[0]);
+  if (loom_value_is_block_arg(input)) {
+    return NULL;
+  }
+  const loom_op_t* producer = loom_value_def_op(input);
+  if (!producer || !loom_low_op_isa(producer)) {
+    return NULL;
+  }
+  const loom_low_descriptor_t* descriptor =
+      &descriptor_set->descriptors[loom_low_op_descriptor(producer)];
+  if (!iree_any_bit_set(
+          loom_low_descriptor_layout(descriptor_set, descriptor)->flags,
+          LOOM_LOW_DESCRIPTOR_LAYOUT_FLAG_TYPED_BITCAST)) {
+    return NULL;
+  }
+  const loom_value_id_t* original = loom_op_const_operands(producer);
+  const loom_value_t* value = loom_module_value(module, original[0]);
+  if (!loom_type_register_value_type(value->type) ||
+      !loom_type_equal(
+          value->type,
+          loom_module_value_type(module, loom_op_const_results(op)[0])) ||
+      loom_value_ownership_use_count(value) != 0 ||
+      !loom_expression_results_are_shareable(module, op)) {
+    return NULL;
+  }
+  return original;
+}
+
 // Analyzes state dependencies without committing this packet's writes. A
 // packet proven redundant must leave the state frontier unchanged.
 static loom_low_cse_packet_identity_t loom_low_cse_analyze_packet(
@@ -454,9 +491,14 @@ static loom_low_cse_packet_identity_t loom_low_cse_analyze_packet(
   if (is_idempotent_update) {
     identity.flags |= LOOM_LOW_CSE_PACKET_FLAG_IDEMPOTENT_UPDATE;
   }
-  if (!iree_any_bit_set(
-          loom_low_descriptor_layout(descriptor_set, descriptor)->flags,
-          LOOM_LOW_DESCRIPTOR_LAYOUT_FLAG_VALUE_STATE)) {
+  const loom_low_descriptor_layout_flags_t flags =
+      loom_low_descriptor_layout(descriptor_set, descriptor)->flags;
+  if (iree_any_bit_set(flags, LOOM_LOW_DESCRIPTOR_LAYOUT_FLAG_TYPED_BITCAST)) {
+    identity.replacements =
+        loom_low_cse_bitcast_identity(descriptor_set, cursor);
+    return identity;
+  }
+  if (!iree_any_bit_set(flags, LOOM_LOW_DESCRIPTOR_LAYOUT_FLAG_VALUE_STATE)) {
     return identity;
   }
   // Descriptor semantics permit removing only the repeated state effect. SSA
@@ -512,7 +554,7 @@ static loom_low_cse_packet_identity_t loom_low_cse_analyze_packet(
 
   if (assignment_matches && assignment &&
       loom_expression_equal(cursor->module, assignment, cursor->op)) {
-    identity.assignment = assignment;
+    identity.replacements = loom_op_const_results(assignment);
   }
 
   return identity;
@@ -619,8 +661,8 @@ static iree_status_t loom_low_cse_region(
     const loom_low_cse_packet_identity_t identity = loom_low_cse_analyze_packet(
         descriptor_set, &cursor, &packet, is_assignment, assignment_boundary,
         state_classes);
-    if (identity.assignment) {
-      status = loom_expression_replace(&cursor, cursor.op, identity.assignment);
+    if (identity.replacements) {
+      status = loom_expression_replace_results(&cursor, identity.replacements);
       if (iree_status_is_ok(status)) {
         loom_pass_mark_changed(pass);
         ++statistics->expressions_eliminated;
@@ -662,7 +704,8 @@ static iree_status_t loom_low_cse_region(
           loom_expression_scope_probe(&cursor, candidate.hash, flags);
       loom_expression_entry_t* existing = probe.entry;
       if (existing && existing->metadata >= minimum_epoch) {
-        status = loom_expression_replace(&cursor, cursor.op, existing->op);
+        status = loom_expression_replace_results(
+            &cursor, loom_op_const_results(existing->op));
         if (iree_status_is_ok(status)) {
           eliminated = true;
           loom_pass_mark_changed(pass);

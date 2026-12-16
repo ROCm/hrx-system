@@ -59,6 +59,8 @@ def test_descriptor_layout_pool_preserves_all_compiled_spans() -> None:
             flags.append("LOOM_LOW_DESCRIPTOR_LAYOUT_FLAG_VALUE_STATE")
         if descriptor.schedule_alternatives:
             flags.append("LOOM_LOW_DESCRIPTOR_LAYOUT_FLAG_SCHEDULE_ALTERNATIVES")
+        if descriptor.typed_bitcast:
+            flags.append("LOOM_LOW_DESCRIPTOR_LAYOUT_FLAG_TYPED_BITCAST")
         index = int(next(field for field in row if field.startswith(".layout_index = ")).removeprefix(".layout_index = ").removesuffix(","))
         expected = []
         for span in ("feature_mask_word", "encoding_field_value", "immediate", "effect", "constraint", "storage_lease", "operand_form"):

@@ -273,6 +273,8 @@ def _descriptor_row_lines(
             flags.append("LOOM_LOW_DESCRIPTOR_LAYOUT_FLAG_VALUE_STATE")
         if descriptor.schedule_alternatives:
             flags.append("LOOM_LOW_DESCRIPTOR_LAYOUT_FLAG_SCHEDULE_ALTERNATIVES")
+        if descriptor.typed_bitcast:
+            flags.append("LOOM_LOW_DESCRIPTOR_LAYOUT_FLAG_TYPED_BITCAST")
         for span in ("feature_mask_word", "encoding_field_value", "immediate", "effect", "constraint", "storage_lease", "operand_form"):
             count = descriptor_row[f"{span}_count"]
             start = descriptor_row[f"{span}_start"] if count else 0

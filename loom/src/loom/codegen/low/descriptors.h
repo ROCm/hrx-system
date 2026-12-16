@@ -1344,6 +1344,10 @@ typedef uint8_t loom_low_descriptor_layout_flags_t;
 // The selected descriptor view includes equivalent issue forms for this row.
 #define LOOM_LOW_DESCRIPTOR_LAYOUT_FLAG_SCHEDULE_ALTERNATIVES ((uint8_t)1u << 1)
 
+// A pure, unary reinterpretation whose Low operand and result types fully
+// identify both views. Two such conversions back to the original type cancel.
+#define LOOM_LOW_DESCRIPTOR_LAYOUT_FLAG_TYPED_BITCAST ((uint8_t)1u << 2)
+
 // Immutable structural spans shared by instruction identities and target views.
 // Operand binding and encoding-ID queries stay in the descriptor row;
 // consumers of these spans use the descriptor's layout_index. Stable IDs use

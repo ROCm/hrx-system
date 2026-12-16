@@ -838,6 +838,8 @@ class Descriptor:
     instruction_classes: tuple[InstructionClass, ...] = ()
     operand_forms: tuple[OperandForm, ...] = ()
     category: DescriptorCategory | None = None
+    # Low register types fully specify both views of this unary bitcast.
+    typed_bitcast: bool = False
 
 
 @dataclass(frozen=True, slots=True)

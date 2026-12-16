@@ -54,6 +54,16 @@ def test_total_arithmetic_can_read_a_lane_mask_or_unchanged_state() -> None:
         validation.validate_descriptor_speculation(descriptor)
 
 
+def test_typed_bitcast_requires_one_pure_input_and_result() -> None:
+    binary = replace(_TOTAL_ADD, typed_bitcast=True)
+    with pytest.raises(ValueError, match="pure unary reinterpretation"):
+        validation.validate_descriptor_operands(binary)
+    unary = replace(binary, operands=binary.operands[:2])
+    validation.validate_descriptor_operands(unary)
+    with pytest.raises(ValueError, match="pure unary reinterpretation"):
+        validation.validate_descriptor_operands(replace(unary, effects=(Effect(EffectKind.READ, MemorySpace.GLOBAL),)))
+
+
 @pytest.mark.parametrize("kind", [EffectKind.READ, EffectKind.WRITE, EffectKind.CONVERGENT])
 def test_speculation_rejects_observable_or_collective_effects(kind: EffectKind) -> None:
     descriptor = replace(_TOTAL_ADD, effects=(Effect(kind, MemorySpace.GLOBAL),))

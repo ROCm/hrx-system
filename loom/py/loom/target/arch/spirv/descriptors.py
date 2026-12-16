@@ -434,6 +434,7 @@ def _conversion_descriptor(row: ScalarConversion) -> Descriptor:
     return Descriptor(
         key=row.key,
         mnemonic=row.display_mnemonic,
+        typed_bitcast=row.source_op_key == "bitcast",
         semantic_tag=row.key,
         operands=(_id_result(), _id_operand("input")),
         feature_mask_words=(row.feature_bits,) if row.feature_bits else (),
@@ -664,6 +665,7 @@ def _ordinary_vector_descriptor(
     row: OrdinaryVectorInstruction,
     *,
     controls_contraction: bool = False,
+    typed_bitcast: bool = False,
 ) -> Descriptor:
     has_component_index = row.component_index_maximum is not None
     result_value_type = _ordinary_vector_result_value_type(row.result_type)
@@ -684,6 +686,7 @@ def _ordinary_vector_descriptor(
     return Descriptor(
         key=row.key,
         mnemonic=row.mnemonic,
+        typed_bitcast=typed_bitcast,
         semantic_tag=row.key,
         operands=(
             _ordinary_vector_result(row.result_type),
@@ -2130,8 +2133,10 @@ SPIRV_LOGICAL_CORE_DESCRIPTOR_SET = DescriptorSet(
             _ordinary_vector_descriptor(row)
             for row in ORDINARY_VECTOR_CONVERSION_INSTRUCTIONS
         ),
+        # Signed and unsigned integer views share one signless Low type.
+        # Only the ordinary bit layouts identify both endpoints by type.
         *(
-            _ordinary_vector_descriptor(row)
+            _ordinary_vector_descriptor(row, typed_bitcast=True)
             for row in ORDINARY_VECTOR_BIT_LAYOUT_INSTRUCTIONS
         ),
         *(

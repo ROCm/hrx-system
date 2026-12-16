@@ -6,13 +6,24 @@
 func.def @vector_i8_arithmetic(%lhs_input: buffer, %rhs_input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
   %i1_base = index.constant 256 : offset
+  %bounded_base = index.constant 384 : offset
   %lhs_view = buffer.view %lhs_input[%base] : buffer -> view<32xi8>
   %rhs_view = buffer.view %rhs_input[%base] : buffer -> view<32xi8>
   %results = buffer.view %output[%base] : buffer -> view<8x32xi8>
   %i1_results = buffer.view %output[%i1_base] : buffer -> view<4x32xi8>
+  %bounded = buffer.view %output[%bounded_base] : buffer -> view<2x32xi8>
   %lhs = vector.load %lhs_view[0] : view<32xi8> -> vector<31xi8>
   %rhs = vector.load %rhs_view[0] : view<32xi8> -> vector<31xi8>
   %shift_amount = vector.splati 1 : vector<31xi8>
+  // Adjacent bytes alternate the sign of the difference. Adding the
+  // maximum seven-bit value also exercises sums through 254.
+  %mask = vector.splati 127 : vector<31xi8>
+  %left = vector.andi %lhs, %mask : vector<31xi8>
+  %right = vector.andi %rhs, %mask : vector<31xi8>
+  %bounded_sum = vector.addi %left, %mask : vector<31xi8>
+  %bounded_difference = vector.subi %left, %right : vector<31xi8>
+  vector.store %bounded_sum, %bounded[0, 0] : vector<31xi8>, view<2x32xi8>
+  vector.store %bounded_difference, %bounded[1, 0] : vector<31xi8>, view<2x32xi8>
   %sum = vector.addi %lhs, %rhs : vector<31xi8>
   %difference = vector.subi %lhs, %rhs : vector<31xi8>
   %product = vector.muli %lhs, %rhs : vector<31xi8>
@@ -47,17 +58,26 @@ func.def @vector_i8_arithmetic(%lhs_input: buffer, %rhs_input: buffer, %output: 
 func.def @vector_i8_arithmetic_oracle(%lhs_input: buffer, %rhs_input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
   %i1_base = index.constant 256 : offset
+  %bounded_base = index.constant 384 : offset
   %begin = index.constant 0 : index
   %end = index.constant 31 : index
   %step = index.constant 1 : index
   %shift_amount = scalar.constant 1 : i8
+  %mask = scalar.constant 127 : i8
   %lhs_view = buffer.view %lhs_input[%base] : buffer -> view<32xi8>
   %rhs_view = buffer.view %rhs_input[%base] : buffer -> view<32xi8>
   %results = buffer.view %output[%base] : buffer -> view<8x32xi8>
   %i1_results = buffer.view %output[%i1_base] : buffer -> view<4x32xi8>
+  %bounded = buffer.view %output[%bounded_base] : buffer -> view<2x32xi8>
   scf.for %i = [%begin to %end step %step] {
     %lhs = view.load %lhs_view[%i] : view<32xi8> -> i8
     %rhs = view.load %rhs_view[%i] : view<32xi8> -> i8
+    %left = scalar.andi %lhs, %mask : i8
+    %right = scalar.andi %rhs, %mask : i8
+    %bounded_sum = scalar.addi %left, %mask : i8
+    %bounded_difference = scalar.subi %left, %right : i8
+    view.store %bounded_sum, %bounded[0, %i] : i8, view<2x32xi8>
+    view.store %bounded_difference, %bounded[1, %i] : i8, view<2x32xi8>
     %sum = scalar.addi %lhs, %rhs : i8
     %difference = scalar.subi %lhs, %rhs : i8
     %product = scalar.muli %lhs, %rhs : i8
@@ -94,9 +114,9 @@ check.scenario @vector_i8_arithmetic_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %lhs = check.generate.iota offset(-128) step(85) period(4) : tensor<32xi8>
     %rhs = check.generate.iota offset(127) step(-85) period(4) : tensor<32xi8>
-    %output = check.generate.fill value(91) : tensor<384xi8>
-    check.compare<@vector_i8_arithmetic, @vector_i8_arithmetic_oracle>(%lhs, %rhs, %output) : (tensor<32xi8>, tensor<32xi8>, tensor<384xi8>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<384xi8>
+    %output = check.generate.fill value(91) : tensor<448xi8>
+    check.compare<@vector_i8_arithmetic, @vector_i8_arithmetic_oracle>(%lhs, %rhs, %output) : (tensor<32xi8>, tensor<32xi8>, tensor<448xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<448xi8>
     }
   }
   check.return
