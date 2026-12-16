@@ -708,11 +708,14 @@ Building a driver does not open devices; applications select devices at runtime.
 | `IREE_ROCM_DEPENDENCY_MODE` | `pinned`, `package`, `auto` | Overrides dependency resolution for ROCm header facades; empty uses package mode when `IREE_ROCM_PATH` is set and otherwise inherits `IREE_DEPENDENCY_MODE`. | Writes `--repo_env=IREE_ROCM_DEPENDENCY_MODE=<mode>`. | `--repo_env=IREE_ROCM_DEPENDENCY_MODE=<mode>` |
 | `IREE_ROCM_PATH` | path | Prepends the ROCm or TheRock SDK root to `CMAKE_PREFIX_PATH`, uses it for AMDGPU device tooling, and selects ROCm package header mode by default. | Writes `--repo_env=IREE_ROCM_PATH=<path>` and `--repo_env=IREE_ROCM_DEPENDENCY_MODE=package` unless explicitly overridden. | `--repo_env=IREE_ROCM_PATH=<path>` |
 
-The native GPU HAL builds its [queue programs](build_tools/amdgpu/README.md#hal-queue-programs)
-with Loom on the build host. `LOOM_BUILD=OFF` disables Loom products and
-tests. The GPU HAL still builds the tools needed to generate its embedded
-kernels. When cross-compiling with CMake, provide native `loom-link`,
-`loom-compile`, and `iree-amd-gpu-queue-embed` in `IREE_HOST_BIN_DIR`.
+The [AMDGPU queue programs](build_tools/amdgpu/README.md#hal-queue-programs)
+and [Vulkan device programs](build_tools/vulkan/README.md#hal-device-programs)
+are compiled with Loom on the build host and embedded in their HAL drivers.
+`LOOM_BUILD=OFF` disables Loom products and tests. Enabled drivers still build
+the host tools they need. When cross-compiling with CMake, supply native
+`loom-link` and `loom-compile` with support for the enabled drivers in
+`IREE_HOST_BIN_DIR`. Include `iree-amd-gpu-queue-embed` for AMDGPU and
+`iree-c-embed-data` for Vulkan.
 
 For a CPU-only build, or a target without native AMD support, disable the AMD
 umbrella. Both build systems accept the same portable option:
