@@ -136,6 +136,33 @@ TEST_P(BarrierTest, ShaderAtomicsUseTheirRequestedScope) {
   }
 }
 
+TEST_P(BarrierTest, OnlyLocalComputeJoinsAllowEarlyRegisterSetup) {
+  const auto local = [&](iree_hal_amd_gpu_pm4_barrier_t barrier) {
+    return iree_hal_amd_gpu_pm4_barrier_is_local_compute(&profile_, barrier);
+  };
+  EXPECT_FALSE(local({}));
+  EXPECT_TRUE(
+      local(Prepare({.source_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH})));
+  const auto shader = Access(IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE,
+                             IREE_HAL_ACCESS_SCOPE_DISPATCH_READ);
+  EXPECT_TRUE(local(shader));
+  auto barrier = shader;
+  barrier.execution = 0;
+  EXPECT_FALSE(local(barrier));
+  barrier = shader;
+  barrier.execution |= IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_DMA;
+  EXPECT_FALSE(local(barrier));
+  barrier = shader;
+  barrier.release_cache_control |= profile_.release;
+  EXPECT_FALSE(local(barrier));
+  barrier = shader;
+  barrier.acquire_cache_control |= profile_.acquire;
+  EXPECT_FALSE(local(barrier));
+  barrier = shader;
+  barrier.acquire_cache_control |= 1u;  // GLI_INV.
+  EXPECT_FALSE(local(barrier));
+}
+
 TEST_P(BarrierTest, DirectionComesFromActionNotBoundaryPosition) {
   const auto release = Prepare({
       .source_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,

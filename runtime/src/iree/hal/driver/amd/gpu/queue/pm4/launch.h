@@ -143,7 +143,9 @@ static inline uint32_t iree_hal_amd_gpu_pm4_launch_dispatch_initiator(
 // the prepared wave mode. Scratch backing is bound by the queue around the
 // invocation. Scheduler, trap-handler-address, profiling, and dispatch-pointer
 // context registers remain native-owned.
-// Binding does not issue a dispatch or establish an execution/cache dependency.
+// Emit only immediate SET_SH_REG packets. Recordings can place this binding
+// before a shader dependency. Loads from input memory and changes to state
+// shared with live waves must stay outside the binding.
 uint32_t* iree_hal_amd_gpu_pm4_launch_emit(
     uint32_t* words, const iree_hal_amd_gpu_pm4_launch_t* launch,
     const uint32_t workgroup_size[3], const uint32_t partial_size[3],

@@ -10,6 +10,7 @@
 #include <memory>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "iree/hal/api.h"
@@ -18,6 +19,7 @@
 #include "iree/hal/driver/amd/gpu/cts/testdata.h"
 #include "iree/hal/driver/amd/gpu/image/hip_images.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/command_buffer.h"
+#include "iree/hal/driver/amd/gpu/queue/pm4/state.h"
 #include "iree/hal/slab_pool.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -686,6 +688,118 @@ TEST_P(GpuNativeRecordingSizeTest,
 
 INSTANTIATE_TEST_SUITE_P(ProgramSize, GpuNativeRecordingSizeTest,
                          ::testing::Values(1u, 2u, 3u, 1000u, 8000u, 65536u));
+
+TEST_F(GpuNativeRecordingTest, DependentDispatchOrdersSetupAndLaunch) {
+  // A fill of this size leaves a real CP DMA dependency at command retirement.
+  constexpr uint32_t kLength = 2 * 1024 * 1024;
+  iree::hal::cts::Ref<iree_hal_buffer_t> output;
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      pool_, iree_hal_make_pool_reservation_request(kLength, 4),
+      iree_infinite_timeout(), output.out()));
+  const auto reference = iree_hal_make_buffer_ref(output, 0, kLength);
+  const uint32_t value = 1;
+  const auto constants = iree_make_const_byte_span(&value, sizeof(value));
+  const iree_hal_memory_barrier_t memory = {
+      .source_scope = IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE,
+      .target_scope = IREE_HAL_ACCESS_SCOPE_DISPATCH_READ |
+                      IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE};
+  const auto* queue =
+      reinterpret_cast<iree_hal_amd_gpu_pm4_queue_t*>(queues_[0]);
+  const auto& profile = queue->options.barriers;
+  constexpr uint32_t kSetup = 0x76, kJoin = 0x46, kAcquire = 0x58, kDma = 0x50,
+                     kClock = 0x40, kDirect = 0x15, kIndirect = 0x16;
+  enum class Case { kShader, kExecution, kSystem, kDma, kIndirect, kProfile };
+  const std::pair<Case, std::vector<uint32_t>> cases[] = {
+      {Case::kShader, {kSetup, kDirect, kSetup, kJoin, kAcquire, kDirect}},
+      {Case::kExecution, {kSetup, kDirect, kSetup, kJoin, kDirect}},
+      {Case::kSystem, {kSetup, kDirect, kJoin, kAcquire, kSetup, kDirect}},
+      {Case::kDma, {kDma, kJoin, kDma, kSetup, kDirect}},
+      {Case::kIndirect, {kSetup, kDirect, kJoin, kAcquire, kSetup, kIndirect}},
+      {Case::kProfile,
+       {kSetup, kJoin, kClock, kDirect, kJoin, kClock, kJoin, kAcquire, kSetup,
+        kJoin, kClock, kDirect, kJoin, kClock}},
+  };
+  for (const auto& [test, sequence] : cases) {
+    SCOPED_TRACE(static_cast<int>(test));
+    iree::hal::cts::Ref<iree_hal_command_buffer_t> recording;
+    IREE_ASSERT_OK(iree_hal_command_buffer_create(
+        iree_hal_queue_family(queues_[0]),
+        test == Case::kProfile
+            ? IREE_HAL_COMMAND_BUFFER_MODE_RETAIN_DISPATCH_METADATA
+            : IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT,
+        IREE_HAL_COMMAND_CATEGORY_TRANSFER | IREE_HAL_COMMAND_CATEGORY_DISPATCH,
+        0, recording.out()));
+    IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
+    const auto dispatch = [&](uint32_t count, iree_hal_dispatch_flags_t flags) {
+      auto config = iree_hal_make_static_dispatch_config(count, 1, 1);
+      config.workgroup_size[0] = 32;
+      config.workgroup_size[1] = config.workgroup_size[2] = 1;
+      if (flags & IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS) {
+        config.workgroup_count_ref = iree_hal_make_buffer_ref(output, 16, 12);
+      }
+      return iree_hal_command_buffer_dispatch(recording, executable_, function_,
+                                              config, constants,
+                                              {1, &reference}, flags);
+    };
+    if (test == Case::kDma) {
+      IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer_linear(
+          recording, reference, &value, sizeof(value), 0));
+    } else {
+      IREE_ASSERT_OK(dispatch(1, 0));
+    }
+    iree_hal_barrier_t dependency = {
+        .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
+        .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+    };
+    if (test != Case::kExecution && test != Case::kDma) {
+      dependency.memory_barrier_count = 1;
+      dependency.memory_barriers = &memory;
+    }
+    if (test == Case::kSystem) {
+      dependency.flags = IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE;
+    }
+    IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &dependency));
+    // An empty grid must leave the dependency pending for the real consumer.
+    IREE_ASSERT_OK(dispatch(0, 0));
+    IREE_ASSERT_OK(dispatch(1, test == Case::kIndirect
+                                   ? IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS
+                                   : 0));
+    IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
+
+    iree_hal_amd_gpu_pm4_command_invocation_t invocation;
+    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_command_invocation_initialize(
+        recording, {}, nullptr, 0, &invocation));
+    const auto& program = *invocation.program;
+    EXPECT_EQ(program.operation_count, 3u);
+    const auto* words = reinterpret_cast<const uint32_t*>(
+        program.resident.contents.data + program.entry.offset);
+    // Compare the full opcode stream except resident block padding and return.
+    std::vector<uint32_t> packets;
+    for (uint32_t i = 0; i < program.entry.word_count;) {
+      const uint32_t opcode = (words[i] >> 8) & 0xff;
+      if (opcode == kJoin) {
+        EXPECT_EQ(words[i + 1], 0x80000407u);
+      } else if (opcode == kAcquire) {
+        EXPECT_EQ(
+            words[i + 7],
+            profile.shader | (test == Case::kSystem ? profile.release : 0));
+      }
+      if (opcode != 0x10 && opcode != 0x3f) {
+        packets.push_back(opcode);
+      }
+      i += ((words[i] >> 16) & 0x3fff) + 2;
+    }
+    iree_hal_amd_gpu_pm4_command_invocation_deinitialize(&invocation);
+
+    // This kernel binds program, resources, resource3, limits, geometry, and
+    // user data with six consecutive SET_SH_REG packets.
+    std::vector<uint32_t> expected;
+    for (auto opcode : sequence) {
+      expected.insert(expected.end(), opcode == kSetup ? 6 : 1, opcode);
+    }
+    EXPECT_EQ(packets, expected);
+  }
+}
 
 TEST_F(GpuNativeRecordingTest, TransferBarriersJoinOnlyPendingCopies) {
   // Keep this extent on the DMA path so the test exercises pending DMA joins.
