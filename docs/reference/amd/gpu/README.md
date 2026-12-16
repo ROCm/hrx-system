@@ -12,6 +12,7 @@ resource-lifetime protocol.
 | [Compute affinity and queue priority](scheduling.md) | CU/WGP mask units, harvested SE/SH/XCC placement, `COMPUTE_STATIC_THREAD_MGMT_SE*`, native priority encodings and update ownership. |
 | [Cooperative execution and grid synchronization](cooperative.md) | Shared cooperative queues, `ALLOC_QUEUE_GWS`, firmware admission, occupancy, hidden grid state and GWS/atomic barrier scopes. |
 | [Compute context save and restore](context-save.md) | CWSR, `ctx_save_restore_size`, per-XCC storage, control-stack inspection, suspension and final ownership. |
+| [GPU memory placement on Linux](memory-placement.md) | KFD `apu_prefer_gtt`, HIP pointer types, ROCr pool owners, RADV heaps, NUMA partitions, peer mappings and `AMDKFD_IOC_GET_DMABUF_INFO`. |
 | [Host writes to mapped VRAM](host-aperture.md) | CPU cache lines, `KFD_MMIO_REMAP_HDP_MEM_FLUSH_CNTL`, PCIe posting reads, `GRBM_STATUS` and queue publication. |
 | [Shader memory publication](shader-memory.md) | Resident release/acquire sequences, `s_waitcnt`, `buffer_inv`, `global_wb`, cache scopes, and wave/workgroup joins across GCN, CDNA and RDNA. |
 | [Cache residency and replacement policy](cache-residency.md) | Temporal hints, `HSA_AMD_AGENT_INFO_MAX_PERSISTING_L2_CACHE_SIZE`, native size-request admission and HIP access-window semantics. |

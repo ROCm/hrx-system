@@ -16,7 +16,7 @@ edges. Their allocation and transport premises remain explicit.
 
 | Property | What it determines |
 | --- | --- |
-| Physical placement | System DRAM, device VRAM/HBM, or backing that the native memory manager may migrate. |
+| [Physical placement](../memory-placement.md) | System RAM, device VRAM/HBM, or backing that the native memory manager may migrate. |
 | CPU mapping | Whether the CPU can address the allocation and whether accesses use cached, write-combining or uncached treatment. |
 | GPU mapping | Access permissions, address translation, snooping and memory type, including whether GPU caches participate. |
 | Observer scope | Which agents a release/acquire operation makes writes visible to; SYSTEM does not mean system-memory placement. |
@@ -91,6 +91,7 @@ policy. Later rows apply only when an earlier row did not return:
 | The link has fewer than one hop. | `NEVER_ALLOWED` |
 | System pool, requesting CPU. | `ALLOWED_BY_DEFAULT` |
 | System pool, other requesting agent. | `DISALLOWED_BY_DEFAULT` |
+| Local pool, requesting CPU, [`HSA_DEVICE_MEM_NO_HOST_ACCESS` enabled][no-host-access]. | `NEVER_ALLOWED` |
 | Local pool with `fine_grain() == false`, including coarse and extended-scope fine grain. | `DISALLOWED_BY_DEFAULT` |
 | Ordinary fine-grained local pool with equal requesting/owning `HiveId()` values. | `DISALLOWED_BY_DEFAULT` |
 | Remaining cases. | `NEVER_ALLOWED` |
@@ -682,7 +683,8 @@ can erase the very completion that consumer still needs to observe.
 [gmc9]: https://github.com/torvalds/linux/blob/50d05c7c76c96b90462f24debacca971d2e86713/drivers/gpu/drm/amd/amdgpu/gmc_v9_0.c#L1102-L1159
 [region-flags]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_memory_region.cpp#L68-L114
 [pool-properties]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_memory_region.cpp#L309-L352
-[pool-access]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_memory_region.cpp#L355-L401
+[pool-access]: https://github.com/ROCm/rocm-systems/blob/a6ba9949a5403be8ca1c48b0314fbc8f5af9774d/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_memory_region.cpp#L410-L462
+[no-host-access]: https://github.com/ROCm/rocm-systems/blob/a6ba9949a5403be8ca1c48b0314fbc8f5af9774d/projects/rocr-runtime/runtime/hsa-runtime/core/util/flag.h#L238
 [pool-flags]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/inc/hsa_ext_amd.h#L1830-L1857
 [pool-global-attribute]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/inc/hsa_ext_amd.h#L1871-L1888
 [pool-access-attribute]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/inc/hsa_ext_amd.h#L2606-L2630

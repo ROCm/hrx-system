@@ -12,7 +12,7 @@ specific definition, builder, caller, or resource owner that supports a claim.
 | [Mesa counter, barrier and shader policy][mesa-counter-barriers] | `44cc4ca677a4752a10c14194289bde5a6468675e` | GFX12 performance-query admission, event selection and SQG sample ordering; consumer-stage selection for graphics PWS waits; compiler-selected MEM_ORDERED mode, linked-program requirements and per-SA compute affinity. |
 | [ROCm systems][rocm] | `8d57824901ffa7d961c00a37d055a108723b93ca` | ROCr queue/signal/copy protocols, HIP/CLR consumers, native queue construction, and profiling. |
 | [ROCm 7.2 kernel arguments][clr72-kernargs] | `fc0010cf6a5a972d42b276df946510f30343d493` | Device argument selection, optional HDP workaround and final-byte readback. |
-| [CLR argument publication][clr-kernargs] | `a6ba9949a5403be8ca1c48b0314fbc8f5af9774d` | Device arguments, transport predicates and ordering through the local AQL packet header. |
+| [ROCm memory placement and argument publication][rocm-placement] | `a6ba9949a5403be8ca1c48b0314fbc8f5af9774d` | HIP pointer types, CLR device pools and VM heaps, ROCr agent access, libhsakmt allocation flags, and device argument publication through the local AQL packet header. |
 | [ROCm media and memory interop][rocm-media] | `b679bae80581b21a864a858fb0c85c3fb991991a` | rocJPEG parser admission, surface export, cached HIP imports, and completion/copy/conversion; rocDecode sequence/decode/display callbacks, Linux plane mapping, and Windows tiled-to-linear staging and synchronization. |
 | [AMD Advanced Media Framework][amf] | `57ee0cfb0e1a08d9041f77435653794c1b012be0` | Decoder/encoder component lifecycle, retained-surface policy, asynchronous input/output and drain, native D3D resource wrapping, and D3D12 resource-state/fence metadata. |
 | [DirectX video interfaces][directx-video] | `461ef5138bd30922b44fbad77c4e47662812d2d5` | Video/JPEG profile GUIDs, configuration/resource queries, decode references and heaps, encode controls and feedback resolution, processing/motion-estimation resources, and shared resource/fence declarations; distinct from an AMD native packet ABI. |
@@ -146,7 +146,7 @@ executes. The corresponding chapter identifies those boundaries.
 [linux615]: https://github.com/torvalds/linux/tree/0ff41df1cb268fc69e703a08a57ee14ae967d0ca
 [linux-hdp]: https://github.com/torvalds/linux/tree/741be8d29b7ed4f9410ff8e70589e93b816f150a
 [clr72-kernargs]: https://github.com/ROCm/rocm-systems/tree/fc0010cf6a5a972d42b276df946510f30343d493
-[clr-kernargs]: https://github.com/ROCm/rocm-systems/tree/a6ba9949a5403be8ca1c48b0314fbc8f5af9774d
+[rocm-placement]: https://github.com/ROCm/rocm-systems/tree/a6ba9949a5403be8ca1c48b0314fbc8f5af9774d
 [linux]: https://github.com/torvalds/linux/tree/50d05c7c76c96b90462f24debacca971d2e86713
 [linux-profile-resume]: https://github.com/torvalds/linux/commit/f931c54b241ce2f36bfc34955aec43a188276b8d
 [linux-memory-transports]: https://github.com/torvalds/linux/tree/fe2ec83746e501645709761605c2464a44fd2929

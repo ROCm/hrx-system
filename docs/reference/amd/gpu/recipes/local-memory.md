@@ -70,9 +70,10 @@ reference. Neither observation substitutes for the other.
 
 ## Native HBM cache policy
 
-KFD's VRAM allocation flag selects VRAM placement, except when the device's
-`apu_prefer_gtt` policy redirects it to GTT. PUBLIC requests CPU access to the
-VRAM allocation. COHERENT, EXT_COHERENT, and UNCACHED are separate flags,
+KFD's VRAM allocation flag selects VRAM placement unless
+[`apu_prefer_gtt`](../memory-placement.md#what-linux-does-with-a-vram-request)
+redirects it to GTT. PUBLIC requests CPU access to the VRAM allocation.
+COHERENT, EXT_COHERENT, and UNCACHED are separate flags,
 translated independently into GEM flags. With none of those flags, VM mapping
 starts with the default memory type and applies the BO and consumer's native
 policy. [KFD mapping defaults][mapping-defaults] [Linux
@@ -89,8 +90,9 @@ mappings when UNCACHED and EXT_COHERENT are clear:
 
 The branch also sets the snoop bit. NC is non-coherent caching, not uncached
 access. Linux's `mtype_local` values 1 and 2 select NC and CC respectively;
-the default branch selects RW. Its per-page NUMA override applies to a
-separate APU configuration. [PTE policy][pte-policy], [module
+the default branch selects RW. The [per-page NUMA
+override](../memory-placement.md#native-compute-apus) applies to native
+GC 9.4.3 APUs. [PTE policy][pte-policy], [module
 policy][mtype-policy], [APU override guard][apu-override]
 
 LLVM's gfx942 memory model explicitly permits a logical agent with one or

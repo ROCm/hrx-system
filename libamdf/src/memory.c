@@ -302,8 +302,19 @@ static amdf_status_t amdf_memory_allocate(
   return AMDF_STATUS_OK;
 }
 
-static void amdf_memory_capture_program_atomics(
-    amdf_memory_t* memory, const amdf_memory_scope_plan_t* plan) {
+static void amdf_memory_capture_profile(amdf_memory_t* memory,
+                                        const amdf_memory_scope_plan_t* plan,
+                                        amdf_memory_flags_t required_flags) {
+  memory->info.memory_profile_ordinal = plan->profile.ordinal;
+  if (plan->profile.memory_class == AMDF_MEMORY_CLASS_SYSTEM &&
+      plan->access_count > 1) {
+    // Native preparation reports the allocating device's properties. Publish
+    // shared locality only when the group guarantees it or established it
+    // through an explicit requirement accepted by every consumer.
+    const amdf_memory_flags_t local = AMDF_MEMORY_FLAG_DEVICE_LOCAL;
+    memory->info.flags &=
+        ~local | plan->profile.guaranteed_flags | required_flags;
+  }
   for (uint32_t i = 0; i < plan->access_count; ++i) {
     amdf_memory_access_state_t* access = &memory->accesses[i];
     access->program_atomics = amdf_memory_native_profile_program_atomics(
@@ -529,8 +540,7 @@ amdf_status_t AMDF_CALL amdf_memory_create(
     status = amdf_memory_prepare(memory, &plan, create_info);
   }
   if (amdf_status_is_ok(status)) {
-    memory->info.memory_profile_ordinal = plan.profile.ordinal;
-    amdf_memory_capture_program_atomics(memory, &plan);
+    amdf_memory_capture_profile(memory, &plan, create_info->required_flags);
     *out_memory = memory;
   } else if (memory != NULL) {
     const amdf_memory_release_info_t release_info =
@@ -608,8 +618,7 @@ amdf_status_t AMDF_CALL amdf_memory_import(
     }
   }
   if (amdf_status_is_ok(status)) {
-    memory->info.memory_profile_ordinal = plan.profile.ordinal;
-    amdf_memory_capture_program_atomics(memory, &plan);
+    amdf_memory_capture_profile(memory, &plan, import_info->required_flags);
     amdf_external_memory_release(inout_external_memory);
     *out_memory = memory;
   } else if (memory != NULL) {

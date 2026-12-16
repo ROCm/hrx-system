@@ -95,6 +95,8 @@ typedef struct iree_hal_amd_fabric_slab_handle_t {
   iree_hal_amd_fabric_mapping_source_t* mapping_source;
   // Optional file binding table and presecured native transition storage.
   iree_hal_amd_fabric_slab_io_t* io;
+  // Properties captured from the selected allocation or import route.
+  iree_hal_memory_type_t memory_type;
   // Explicit external attachment whose teardown completes before release.
   bool imported;
 } iree_hal_amd_fabric_slab_handle_t;
@@ -284,16 +286,27 @@ iree_status_t iree_hal_amd_fabric_slab_provider_create(
   iree_hal_amd_fabric_import_route_t* imports =
       (iree_hal_amd_fabric_import_route_t*)((uint8_t*)provider +
                                             imports_offset);
+  const bool owned = iree_all_bits_set(options->memory.profile.roles,
+                                       AMDF_MEMORY_PROFILE_ROLE_CREATE);
+  iree_hal_memory_type_t common_type =
+      owned ? options->memory_type : UINT32_MAX;
   for (iree_host_size_t i = 0; i < options->import_count; ++i) {
     imports[i] = options->imports[i];
     imports[i].policy.exports = iree_hal_amd_fabric_copy_exports(
         options->imports[i].policy.exports, &exports);
+    // An external owner chooses the backing. Preserve device visibility and
+    // take locality from this import profile independently of owned storage.
+    imports[i].memory_type =
+        (options->memory_type & ~IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL) |
+        (iree_any_bit_set(imports[i].profile.guaranteed_flags,
+                          AMDF_MEMORY_FLAG_DEVICE_LOCAL)
+             ? IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL
+             : IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE);
+    common_type &= imports[i].memory_type;
   }
   provider->options.imports = imports;
-  const bool owned = iree_all_bits_set(options->memory.profile.roles,
-                                       AMDF_MEMORY_PROFILE_ROLE_CREATE);
   provider->properties = (iree_hal_slab_provider_properties_t){
-      .memory_type = options->memory_type,
+      .memory_type = common_type,
       .supported_usage = options->supported_usage,
       .queue_family_affinity = IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY,
       .physical_capacity = owned ? options->physical_capacity : 0,
@@ -637,6 +650,7 @@ iree_status_t iree_hal_amd_fabric_slab_provider_acquire_slab(
   iree_hal_amd_fabric_slab_handle_t* handle = NULL;
   IREE_RETURN_IF_ERROR(
       iree_hal_amd_fabric_slab_handle_allocate(provider, &handle));
+  handle->memory_type = provider->options.memory_type;
   amdf_memory_release_info_t release_info = {0};
   iree_status_t status = iree_hal_amd_fabric_memory_allocate(
       provider->api, &provider->options.memory, min_length, min_alignment,
@@ -712,6 +726,7 @@ static iree_status_t iree_hal_amd_fabric_slab_provider_import_slab(
   iree_hal_amd_fabric_slab_handle_t* handle = NULL;
   IREE_RETURN_IF_ERROR(
       iree_hal_amd_fabric_slab_handle_allocate(provider, &handle));
+  handle->memory_type = route->memory_type;
   handle->imported = true;
   iree_hal_amd_fabric_memory_options_t options = provider->options.memory;
   if (provider->options.import_accesses) {
@@ -747,6 +762,7 @@ static iree_status_t iree_hal_amd_fabric_slab_provider_import_slab(
       out_import->slab.physical_backing_id = storage->physical_backing_id;
     }
     out_import->properties = provider->properties;
+    out_import->properties.memory_type = handle->memory_type;
     out_import->properties.physical_capacity = 0;
     out_import->properties.allocation_alignment = handle->memory.info.alignment;
     out_import->properties.max_allocation_alignment =
@@ -865,9 +881,8 @@ static iree_status_t iree_hal_amd_fabric_slab_provider_wrap_buffer(
           .host_binding_index = provider->options.host_binding_index,
           .offset = slab_offset,
       },
-      allocation_size, provider->properties.memory_type, allowed_access,
-      allowed_usage, release_callback, provider->base.host_allocator,
-      out_buffer);
+      allocation_size, handle->memory_type, allowed_access, allowed_usage,
+      release_callback, provider->base.host_allocator, out_buffer);
 }
 
 static iree_status_t iree_hal_amd_fabric_slab_provider_validate_asan_options(

@@ -167,7 +167,9 @@ class KfdInstanceTest : public ::testing::Test {
 
   amdf_status_t PrepareVm(uint32_t gpu_id, amdf_gpu_kfd_topology_t* topology,
                           int* out_descriptor) {
-    amdf_platform_endpoint_t endpoint = {};
+    // The test directory models a sysfs root without NUMA attributes.
+    amdf_platform_instance_t platform = {.sysfs_descriptor = AT_FDCWD};
+    amdf_platform_endpoint_t endpoint = {.instance = &platform};
     endpoint.info.pci.device_id = 0x150e;
     amdf_gpu_kfd_topology_t local_topology = {};
     if (topology == nullptr) {
@@ -290,6 +292,7 @@ TEST_F(KfdInstanceTest, NativeMemoryQueryPrecedesBootstrapAndPublication) {
   ASSERT_EQ(PrepareVm(11, &topology, &descriptor), AMDF_STATUS_OK);
   EXPECT_EQ(topology.memory_features, 0u);
   EXPECT_TRUE(topology.integrated);
+  EXPECT_FALSE(topology.system_memory_local);
   EXPECT_EQ(native_.Count(Operation::kAcquire), 1u);
   EXPECT_EQ(native_.Count(Operation::kOpenRender), 1u);
 }

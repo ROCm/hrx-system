@@ -41,10 +41,9 @@ enum iree_hal_memory_type_bits_t {
   // Allocation will succeed if there is a heap available for the allocator to
   // place the memory into.
   //
-  // Additional bits can be provided to restrict the set of memory types that
-  // are chosen. For example, if the user knows that a bulk of the accesses will
-  // happen from device the IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL bit can be set to
-  // force the allocator to place it on device.
+  // Additional bits restrict the eligible memory types. For example,
+  // IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL requires device locality and allows
+  // unified memory local to both the device and the host.
   //
   // This bit is only used during allocation.
   IREE_HAL_MEMORY_TYPE_OPTIMAL = 1u << 0,
@@ -62,21 +61,15 @@ enum iree_hal_memory_type_bits_t {
   // may either be coherent or require explicit host cache management.
   IREE_HAL_MEMORY_TYPE_HOST_COHERENT = 1u << 2,
 
-  // Memory allocated with this type is cached on the host. Host memory
-  // accesses to uncached memory are slower than to cached memory, however
-  // uncached memory is always host coherent. MappedMemory::Flush must be used
-  // to ensure the device has visibility into any changes made on the host and
-  // Invalidate must be used to ensure the host has visibility into any changes
-  // made on the device.
+  // Host accesses are cached. IREE_HAL_MEMORY_TYPE_HOST_COHERENT determines
+  // whether explicit host cache management is needed.
   IREE_HAL_MEMORY_TYPE_HOST_CACHED = 1u << 3,
 
   // Memory allocated with this type is local to the host and accessible as
   // normal host memory. This includes IREE_HAL_MEMORY_TYPE_HOST_VISIBLE.
   //
   // This may be combined with IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL when one
-  // unified memory type is local to both the host and device. Locality does not
-  // imply coherence; IREE_HAL_MEMORY_TYPE_HOST_COHERENT is reported separately
-  // when explicit host cache management is unnecessary.
+  // unified memory type is local to both the host and device.
   //
   // Host-visible memory without HOST_LOCAL may be remotely accessible or
   // otherwise significantly slower for ordinary host access.
@@ -88,7 +81,7 @@ enum iree_hal_memory_type_bits_t {
   //
   // Users should set this when it is known that a bulk of accesses to the
   // buffer will be done by the host, such as readback/download staging buffers.
-  // It should be expected that device access will be slow.
+  // Device access may be remote.
   //
   // This bit is only used during allocation.
   // Allocations will fail if there is no host-local memory type that can
@@ -96,18 +89,14 @@ enum iree_hal_memory_type_bits_t {
   IREE_HAL_MEMORY_TYPE_OPTIMAL_FOR_HOST =
       IREE_HAL_MEMORY_TYPE_OPTIMAL | IREE_HAL_MEMORY_TYPE_HOST_LOCAL,
 
-  // Memory allocated with this type is visible to the device for execution.
-  // Being device visible does not mean the memory must reside on device (as
-  // does IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL). Though an allocation may be
-  // visible to the device and therefore useable for execution it may require
-  // expensive mapping or implicit transfers.
+  // The device can address this memory for execution, including memory
+  // accessed over a remote link.
   IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE = 1u << 4,
 
-  // Memory allocated with this type is the most efficient for device access.
-  // Devices may support using memory that is not device local via
-  // IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE but doing so can incur non-trivial
-  // performance penalties. Device local memory, on the other hand, is
-  // guaranteed to be fast for all operations.
+  // The backing is local to the device. With physical device placement this
+  // refers to the named owner. Peer accesses may still cross a remote link.
+  // Unified memory can be local to the participating devices and the host.
+  // Locality alone implies no cache policy, atomic support, or bandwidth.
   IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL =
       IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE | (1u << 5),
 
@@ -122,7 +111,7 @@ enum iree_hal_memory_type_bits_t {
   // Users should set this when it is known that a bulk of the accesses to the
   // buffer will be done by the device, such as device transfer and dispatch
   // operations or light usage of host -> device upload staging buffers.
-  // It should be expected that host access will be slow.
+  // Host access may be unavailable or remote.
   //
   // This bit is only used during allocation.
   // Allocations will fail if there is no device-local memory type that can
@@ -1261,7 +1250,8 @@ iree_hal_buffer_byte_offset(const iree_hal_buffer_t* buffer);
 IREE_API_EXPORT iree_device_size_t
 iree_hal_buffer_byte_length(const iree_hal_buffer_t* buffer);
 
-// Returns the memory type the buffer was allocated with.
+// Returns the properties of this buffer's backing. These may include
+// properties the originating pool cannot guarantee across all its sources.
 IREE_API_EXPORT
 iree_hal_memory_type_t iree_hal_buffer_memory_type(
     const iree_hal_buffer_t* buffer);

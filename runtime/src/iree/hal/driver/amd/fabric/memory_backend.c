@@ -249,9 +249,9 @@ typedef struct iree_hal_amd_fabric_slab_pool_query_t {
   const iree_hal_slab_pool_options_t* options;
   // Requested topology node, borrowed during construction; NULL for automatic.
   const iree_hal_topology_node_t* placement_node;
-  // Number of unique native consumers in canonical group order.
+  // Number of native attachments, including any private storage owner.
   uint32_t access_count;
-  // Complete native access set, independent of the storage owner.
+  // Consumers in canonical group order followed by any private owner.
   const amdf_memory_device_access_t* accesses;
   // Prepared binding slots for every requested family.
   const iree_hal_memory_scope_access_t* family_bindings;
@@ -261,6 +261,8 @@ typedef struct iree_hal_amd_fabric_slab_pool_query_t {
   amdf_memory_flags_t required_flags;
   // Whether a native consumer must share its address with the public host map.
   bool requires_host_address_identity;
+  // Whether a requested queue family belongs to a native device.
+  bool has_native_consumers;
   // Number of prepared bindings, including the reserved host slot.
   uint16_t binding_count;
   // Native address requests in binding order.
@@ -613,26 +615,18 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_emit_plan(
       iree_allocator_malloc(query->host_allocator, plan_size, (void**)&plan));
   memset(plan, 0, plan_size);
   plan->base.vtable = &iree_hal_amd_fabric_slab_pool_plan_vtable;
-  // An allocating SYSTEM profile can be local to every native consumer even
-  // when other profiles in that scope (registration/import) are not. Preserve
-  // its rank alongside LOCAL without granting locality to those other routes.
-  bool unified_system =
-      profile && profile->memory_class == AMDF_MEMORY_CLASS_SYSTEM &&
+  // libamdf qualifies SYSTEM locality across the complete attachment set.
+  // A private owner serving CPU families alone must not raise this rank.
+  if (profile && query->has_native_consumers &&
       native_placement.kind == AMDF_MEMORY_PLACEMENT_KIND_NONE &&
-      query->access_count != 0;
-  for (uint32_t i = 0; unified_system && i < query->access_count; ++i) {
-    unified_system = iree_all_bits_set(
-        profile_capabilities[(iree_host_size_t)profile->ordinal *
-                                 query->access_count +
-                             i]
-            .supported_flags,
-        AMDF_MEMORY_FLAG_DEVICE_LOCAL);
+      iree_any_bit_set(profile->guaranteed_flags,
+                       AMDF_MEMORY_FLAG_DEVICE_LOCAL)) {
+    memory_type |= IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL;
   }
   plan->base.info = (iree_hal_slab_pool_plan_info_t){
       .preference =
           (preferred_host_added ? 1024 : 0) +
-          (unified_system || iree_all_bits_set(
-                                 memory_type, IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL)
+          (iree_all_bits_set(memory_type, IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL)
                ? 512
                : 0),
       .placement = placement,
@@ -1642,6 +1636,7 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_query(
       .private_host_access = private_host_access,
       .required_flags = required_flags,
       .requires_host_address_identity = requires_host_address_identity,
+      .has_native_consumers = access_count != 0,
       .binding_count = (uint16_t)binding_count,
       .requests = requests,
       .transition_sites = transition_sites,
@@ -1740,9 +1735,8 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_query(
               queried |= k < i || (k == i && m < j);
             }
           }
-          // Native profile qualification proves access, not locality. A
-          // consumer that publishes no facts for this scope cannot establish
-          // that shared system memory is local to its device.
+          // Without a scope-wide guarantee from this consumer, locality must
+          // come from the composed native backing profile.
           if (k < access_count && !locality_known) {
             storage.memory_type &= ~IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL;
           }

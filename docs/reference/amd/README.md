@@ -52,6 +52,7 @@ provide exact search terms within the tree.
 | Stream tensor tiles through LDS | [TDM descriptor fields, stride units, padding and row gather/scatter](gpu/tensor-memory.md), [asynchronous completion and ready/empty slot reuse](gpu/async-memory.md). |
 | Size and reclaim private scratch backing | [AQL `COMPUTE_TMPRING_SIZE`, physical slots and firmware ownership](gpu/aql/scratch.md). |
 | Size compute context-save storage and preserve suspended work | [CWSR, `ctx_save_restore_size`, per-XCC headers and native removal](gpu/context-save.md). |
+| Determine what backs a GPU allocation | [KFD VRAM and GTT, HIP and HSA pools, Vulkan heaps, NUMA locality and DMA-BUF queries](gpu/memory-placement.md). |
 | Determine which agents can access a memory pool | [Pool grain, per-agent access and SVM host access](gpu/recipes/host-device.md#pool-grain-agent-access-and-svm). |
 | Interpret SVM prefetch completion and reuse its resources | [Page residency and native results](gpu/recipes/host-device.md#prefetch-completion-and-page-residency), [accepted work and signal reuse](gpu/recipes/host-device.md#accepted-work-and-signal-reuse). |
 | Make a producer's writes visible to its consumer | [GPU cache controls](gpu/pm4/cache.md), [CPU/GPU handoffs](gpu/recipes/host-device.md), [all six CPU/GPU/NPU directions](interop/README.md). |

@@ -34,6 +34,74 @@ void ExpectCacheTransitionEqual(const amdf_cache_transition_t& actual,
   EXPECT_EQ(actual.range_granularity, expected.range_granularity);
 }
 
+TEST_F(MemoryTest, SystemLocalityRequiresEverySelectedAttachment) {
+  enum Locality { kRemote, kOptional, kGuaranteed };
+  constexpr amdf_memory_flags_t kLocal = AMDF_MEMORY_FLAG_DEVICE_LOCAL;
+  amdf_memory_scope_t* scope = &instance_.system_memory_scope;
+  for (Locality first : {kRemote, kOptional, kGuaranteed}) {
+    for (Locality second : {kRemote, kOptional, kGuaranteed}) {
+      SCOPED_TRACE(::testing::Message() << first << ", " << second);
+      const Locality locality[] = {first, second};
+      FakeDevice devices[2];
+      amdf_memory_device_access_t accesses[2];
+      amdf_memory_access_capabilities_t capabilities[2];
+      for (uint32_t i = 0; i < 2; ++i) {
+        InitializeFakeDevice(i + 1, &instance_, &devices[i]);
+        accesses[i] = devices[i].request;
+        if (locality[i] != kRemote) {
+          devices[i].profile.supported_flags |= kLocal;
+        }
+        if (locality[i] == kGuaranteed) {
+          devices[i].profile.guaranteed_flags |= kLocal;
+        }
+        capabilities[i] = {
+            .type = AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_CAPABILITIES,
+            .structure_size = sizeof(capabilities[i]),
+        };
+      }
+      const bool supported = first != kRemote && second != kRemote;
+      const bool guaranteed = first == kGuaranteed && second == kGuaranteed;
+      amdf_memory_profile_t profile = {
+          .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
+          .structure_size = sizeof(profile),
+      };
+      ASSERT_EQ(amdf_memory_scope_query_device_profile(scope, 0, 2, accesses,
+                                                       &profile, capabilities),
+                AMDF_STATUS_OK);
+      EXPECT_EQ((profile.supported_flags & kLocal) != 0, supported);
+      EXPECT_EQ((profile.guaranteed_flags & kLocal) != 0, guaranteed);
+      for (const auto& access : capabilities) {
+        EXPECT_EQ(access.supported_flags & kLocal, 0u);
+      }
+      auto request = MakeMemoryCreateInfo(devices[0]);
+      request.access_count = 2;
+      request.accesses = accesses;
+      for (bool required : {false, true}) {
+        if (required) {
+          request.required_flags |= kLocal;
+        }
+        amdf_memory_t* memory = nullptr;
+        const amdf_status_t status =
+            amdf_memory_create(scope, &request, &memory, nullptr);
+        if (required && !supported) {
+          EXPECT_EQ(amdf_status_code(status), AMDF_STATUS_CODE_UNSUPPORTED);
+          EXPECT_EQ(memory, nullptr);
+          continue;
+        }
+        ASSERT_EQ(status, AMDF_STATUS_OK);
+        amdf_memory_info_t info = {
+            .type = AMDF_STRUCTURE_TYPE_MEMORY_INFO,
+            .structure_size = sizeof(info),
+        };
+        ASSERT_EQ(amdf_memory_query_info(memory, &info), AMDF_STATUS_OK);
+        EXPECT_EQ((info.flags & kLocal) != 0, guaranteed || required);
+        EXPECT_EQ(info.flags & request.required_flags, request.required_flags);
+        EXPECT_EQ(amdf_memory_destroy(memory, nullptr), AMDF_STATUS_OK);
+      }
+    }
+  }
+}
+
 TEST_F(MemoryTest, HostSitesUseTheSelectedPeerAndPreserveNativeApiOperations) {
   FakeDevice devices[2];
   amdf_memory_device_access_t accesses[2];

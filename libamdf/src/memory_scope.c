@@ -611,6 +611,13 @@ static bool amdf_memory_scope_merge_profile(amdf_memory_profile_roles_t role,
       continue;
     }
     const amdf_memory_native_profile_t* consumer = &plan->native_profiles[i];
+    if (profile->memory_class == AMDF_MEMORY_CLASS_SYSTEM) {
+      // SYSTEM has no named device owner. All selected attachments must
+      // qualify the same backing as local, including any import by a peer.
+      const amdf_memory_flags_t local = AMDF_MEMORY_FLAG_DEVICE_LOCAL;
+      profile->supported_flags &= ~local | consumer->supported_flags;
+      profile->guaranteed_flags &= ~local | consumer->guaranteed_flags;
+    }
     const bool coordinated =
         role == AMDF_MEMORY_PROFILE_ROLE_CREATE && !host_backing &&
         plan->native_owner_ordinals[i] == plan->backing_access_ordinal;

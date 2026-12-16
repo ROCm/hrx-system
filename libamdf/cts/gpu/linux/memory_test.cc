@@ -199,6 +199,11 @@ class GpuLinuxMemoryTest : public GpuDeviceFixture {
       EXPECT_EQ(info.memory_profile_ordinal,
                 create_info.memory_profile_ordinal);
       EXPECT_EQ(info.memory_class, memory_class);
+      // KFD chooses the domain from the owned profile. Shared locality is
+      // already guaranteed when supported and needs no request flag.
+      EXPECT_EQ(info.flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL,
+                profile.supported_flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL);
+      EXPECT_EQ(access_info.flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL, 0u);
       EXPECT_EQ(access_info.access, access.requirements.access);
       EXPECT_EQ(info.flags & profile.guaranteed_flags,
                 profile.guaranteed_flags);

@@ -82,7 +82,7 @@ TEST(LinuxGpuMemoryProfileTest, InstanceLifetimeExposesOwnedSystemMemory) {
   EXPECT_EQ(unavailable.ordinal, UINT32_MAX);
 }
 
-TEST(LinuxGpuMemoryProfileTest, UnifiedCachedSystemStorageCanBeDeviceLocal) {
+TEST(LinuxGpuMemoryProfileTest, SingleNodeApuGuaranteesOwnedSystemLocality) {
   amdf_gpu_umd_device_t device = {
       .native_lifetime = AMDF_NATIVE_LIFETIME_PROCESS,
       .page_size = 4096,
@@ -91,14 +91,14 @@ TEST(LinuxGpuMemoryProfileTest, UnifiedCachedSystemStorageCanBeDeviceLocal) {
   device.topology.virtual_address.begin = UINT64_C(0x10000);
   device.topology.virtual_address.end = UINT64_C(1) << 48;
   device.topology.integrated = true;
+  device.topology.system_memory_local = true;
   const auto profile =
       QueryProfile(&device, AMDF_GPU_KFD_MEMORY_PROFILE_SYSTEM_CACHED);
   EXPECT_EQ(profile.memory_class, AMDF_MEMORY_CLASS_SYSTEM);
-  EXPECT_NE(profile.supported_flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL, 0u);
+  EXPECT_NE(profile.guaranteed_flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL, 0u);
   EXPECT_NE(profile.roles & AMDF_MEMORY_PROFILE_ROLE_HOST_MAP, 0u);
   const auto host = profile.visibility.describe_host(
-      profile.visibility.data, 0,
-      profile.guaranteed_flags | AMDF_MEMORY_FLAG_DEVICE_LOCAL,
+      profile.visibility.data, 0, profile.guaranteed_flags,
       profile.host_mapping.properties);
   EXPECT_EQ(host.properties, (AMDF_HOST_MEMORY_PROPERTY_READ_CACHED |
                               AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK));
@@ -108,7 +108,7 @@ TEST(LinuxGpuMemoryProfileTest, UnifiedCachedSystemStorageCanBeDeviceLocal) {
             AMDF_HOST_CACHE_INSTRUCTION_X86_CLFLUSH);
   // GPU cache policy does not change the locality of owned unified pages.
   EXPECT_NE(QueryProfile(&device, AMDF_GPU_KFD_MEMORY_PROFILE_SYSTEM_UNCACHED)
-                    .supported_flags &
+                    .guaranteed_flags &
                 AMDF_MEMORY_FLAG_DEVICE_LOCAL,
             0u);
   // Arbitrary registered pages do not establish physical placement.
@@ -116,7 +116,8 @@ TEST(LinuxGpuMemoryProfileTest, UnifiedCachedSystemStorageCanBeDeviceLocal) {
                     .supported_flags &
                 AMDF_MEMORY_FLAG_DEVICE_LOCAL,
             0u);
-  device.topology.integrated = false;
+  // Unbound SYSTEM pages can be remote on a multi-node APU.
+  device.topology.system_memory_local = false;
   EXPECT_EQ(QueryProfile(&device, AMDF_GPU_KFD_MEMORY_PROFILE_SYSTEM_CACHED)
                     .supported_flags &
                 AMDF_MEMORY_FLAG_DEVICE_LOCAL,
@@ -159,6 +160,7 @@ TEST(LinuxGpuMemoryProfileTest,
   device.topology.virtual_address.begin = UINT64_C(0x10000);
   device.topology.virtual_address.end = UINT64_C(1) << 48;
   device.topology.integrated = true;
+  device.topology.system_memory_local = true;
   device.topology.memory_features =
       AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY |
       AMDF_GPU_DEVICE_FEATURE_HOST_VISIBLE_LOCAL_MEMORY;
@@ -803,35 +805,21 @@ TEST(LinuxGpuMemoryProfileTest, SdmaLocalSitePreservesLocalBackingPolicy) {
   ASSERT_NE(local.visibility.describe_site, nullptr);
   EXPECT_NE(local.supported_flags & AMDF_MEMORY_FLAG_HOST_VISIBLE, 0u);
   EXPECT_EQ(local.guaranteed_flags & AMDF_MEMORY_FLAG_HOST_VISIBLE, 0u);
-  for (const auto& family : {kTransferFamily, kComputeFamily}) {
-    SCOPED_TRACE(family.command_type);
+  for (amdf_memory_flags_t flags :
+       {local.guaranteed_flags,
+        local.guaranteed_flags | AMDF_MEMORY_FLAG_HOST_VISIBLE}) {
+    SCOPED_TRACE(flags);
     amdf_memory_site_query_t query = {
         .access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,
-        .flags = local.guaranteed_flags,
-        .queue_family_info = &family,
+        .flags = flags,
+        .queue_family_info = &kTransferFamily,
     };
     amdf_memory_site_description_t description = {};
     ASSERT_EQ(local.visibility.describe_site(&query, &description),
               AMDF_STATUS_OK);
-
-    // CPU visibility does not change the SDMA payload protocol. Removing the
-    // local backing identity cannot inherit that same-GPU policy.
-    for (amdf_memory_flags_t flags :
-         {local.guaranteed_flags | AMDF_MEMORY_FLAG_HOST_VISIBLE,
-          local.guaranteed_flags & ~AMDF_MEMORY_FLAG_DEVICE_LOCAL}) {
-      query.flags = flags;
-      if (family.command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA) {
-        if (flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL) {
-          ASSERT_EQ(local.visibility.describe_site(&query, &description),
-                    AMDF_STATUS_OK);
-          ExpectNoCacheTransitions(description);
-        } else {
-          ExpectSiteUnsupported(local, query);
-        }
-      } else {
-        ExpectGlobalQueueTransitions(local, query);
-      }
-    }
+    ExpectNoCacheTransitions(description);
+    query.queue_family_info = &kComputeFamily;
+    ExpectGlobalQueueTransitions(local, query);
   }
 }
 
@@ -843,8 +831,6 @@ TEST(LinuxGpuMemoryProfileTest, SameGpuLocalGroupKeepsConsumerFacts) {
   const auto backing = QueryProfile(&source, 2);
   auto candidate = QueryProfile(&consumer, 1);
   const auto original_candidate = candidate;
-  ASSERT_NE(backing.visibility.describe_site,
-            candidate.visibility.describe_site);
   ASSERT_TRUE(
       backing.construction.query_access(&backing, &candidate, &candidate));
   EXPECT_EQ(candidate.memory_class, AMDF_MEMORY_CLASS_LOCAL);
@@ -860,21 +846,19 @@ TEST(LinuxGpuMemoryProfileTest, SameGpuLocalGroupKeepsConsumerFacts) {
   EXPECT_EQ(candidate.construction.query_access,
             original_candidate.construction.query_access);
   EXPECT_EQ(candidate.construction.data, &consumer.topology);
-  EXPECT_EQ(candidate.visibility.describe_site,
-            backing.visibility.describe_site);
   EXPECT_EQ(candidate.visibility.describe_host,
             original_candidate.visibility.describe_host);
   EXPECT_EQ(candidate.visibility.data, &consumer);
-  for (const auto& family : {kTransferFamily, kComputeFamily}) {
-    const amdf_memory_site_query_t query = {
-        .access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,
-        .flags = candidate.guaranteed_flags,
-        .queue_family_info = &family,
-    };
-    amdf_memory_site_description_t description = {};
-    ASSERT_EQ(candidate.visibility.describe_site(&query, &description),
-              AMDF_STATUS_OK);
-  }
+  const amdf_memory_site_query_t query = {
+      .access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,
+      .flags = candidate.guaranteed_flags,
+      .queue_family_info = &kTransferFamily,
+  };
+  amdf_memory_site_description_t description = {};
+  ASSERT_EQ(candidate.visibility.describe_site(&query, &description),
+            AMDF_STATUS_OK);
+  ExpectNoCacheTransitions(description);
+  ExpectGlobalQueueTransitions(candidate, kComputeFamily);
 }
 
 TEST(LinuxGpuMemoryProfileTest,
@@ -896,12 +880,9 @@ TEST(LinuxGpuMemoryProfileTest,
     }
     const auto backing = QueryProfile(&source, 2);
     auto candidate = QueryProfile(&consumer, 1);
-    const auto consumer_policy = candidate.visibility.describe_site;
-    ASSERT_NE(consumer_policy, amdf_gpu_umd_memory_describe_site);
     ASSERT_TRUE(
         backing.construction.query_access(&backing, &candidate, &candidate));
     EXPECT_EQ(candidate.memory_class, AMDF_MEMORY_CLASS_LOCAL);
-    EXPECT_EQ(candidate.visibility.describe_site, consumer_policy);
     EXPECT_NE(candidate.guaranteed_flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL, 0u);
     EXPECT_EQ(candidate.guaranteed_flags & AMDF_MEMORY_FLAG_HOST_COHERENT, 0u);
     ExpectSiteUnsupported(candidate, kTransferFamily);
@@ -1102,18 +1083,24 @@ TEST(LinuxGpuMemoryProfileTest, Gfx1151SystemRequiresExactNativeIdentity) {
   }
 }
 
-TEST(LinuxGpuMemoryProfileTest, Gfx1151SystemRequiresBackingAndTransferFamily) {
+TEST(LinuxGpuMemoryProfileTest, UnifiedGfx1151SystemRetainsSdmaPolicy) {
   auto device = MakeGfx1151Device();
+  device.topology.integrated = true;
+  device.topology.system_memory_local = true;
   for (uint32_t ordinal : {0u, 1u, 2u}) {
     const auto profile = QueryProfile(&device, ordinal);
     auto family = kTransferFamily;
     amdf_memory_site_query_t query = {
         .access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,
-        .flags = profile.guaranteed_flags | AMDF_MEMORY_FLAG_DEVICE_LOCAL,
+        .flags = profile.guaranteed_flags,
         .queue_family_info = &family,
     };
-    ExpectSiteUnsupported(profile, query);
-    query.flags = profile.guaranteed_flags;
+    EXPECT_EQ((query.flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL) != 0,
+              ordinal < AMDF_GPU_KFD_MEMORY_PROFILE_SYSTEM_COUNT);
+    amdf_memory_site_description_t description = {};
+    ASSERT_EQ(profile.visibility.describe_site(&query, &description),
+              AMDF_STATUS_OK);
+    ExpectNoCacheTransitions(description);
     ++family.format_version;
     ExpectSiteUnsupported(profile, query);
     family = kTransferFamily;
@@ -1131,8 +1118,6 @@ TEST(LinuxGpuMemoryProfileTest, Gfx1151GroupUsesBackingAndConsumerFacts) {
   auto projected = source_system;
   ASSERT_TRUE(source_system.construction.query_access(&source_system, &system,
                                                       &projected));
-  EXPECT_EQ(projected.visibility.describe_site,
-            system.visibility.describe_site);
   const amdf_memory_site_query_t query = {
       .access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,
       .flags = projected.guaranteed_flags,
@@ -1148,10 +1133,15 @@ TEST(LinuxGpuMemoryProfileTest, Gfx1151GroupUsesBackingAndConsumerFacts) {
   consumer.topology.memory_peers.gpu_ids = &source_gpu_id;
   const auto local = QueryProfile(&source, 2);
   ASSERT_TRUE(local.construction.query_access(&local, &system, &projected));
-  EXPECT_EQ(projected.visibility.describe_site,
-            system.visibility.describe_site);
   EXPECT_EQ(projected.guaranteed_flags & AMDF_MEMORY_FLAG_HOST_COHERENT, 0u);
   ExpectSiteUnsupported(projected, kTransferFamily);
+  auto gcr_family = kTransferFamily;
+  gcr_family.format_features = AMDF_GPU_SDMA_FORMAT_FEATURE_USER_GCR;
+  gcr_family.roles |= AMDF_QUEUE_ROLE_CACHE_CONTROL;
+  gcr_family.cache_operations = AMDF_CACHE_OPERATIONS_RELEASE_TO_SYSTEM |
+                                AMDF_CACHE_OPERATIONS_ACQUIRE_FROM_SYSTEM;
+  gcr_family.cache_transition_kinds = AMDF_CACHE_TRANSITION_KINDS_GLOBAL;
+  ExpectGlobalQueueTransitions(projected, gcr_family);
 
   // LOCAL availability is not the SYSTEM policy's identity selector. Even
   // when a topology exposes it, the LOCAL profile cannot inherit that policy.
@@ -1159,8 +1149,9 @@ TEST(LinuxGpuMemoryProfileTest, Gfx1151GroupUsesBackingAndConsumerFacts) {
   const auto owned_local = QueryProfile(&consumer, 2);
   ExpectSiteUnsupported(owned_local, kTransferFamily);
   const auto owned_system = QueryProfile(&consumer, 1);
-  EXPECT_EQ(owned_system.visibility.describe_site,
-            system.visibility.describe_site);
+  ASSERT_EQ(owned_system.visibility.describe_site(&query, &description),
+            AMDF_STATUS_OK);
+  ExpectNoCacheTransitions(description);
 }
 
 TEST(LinuxGpuMemoryProfileTest, SystemSignalsPreserveIndependentSdmaPolicy) {
@@ -1425,30 +1416,25 @@ TEST(LinuxGpuMemoryProfileTest,
   const auto system = QueryProfile(&consumer, 1);
   auto projected = system;
   ASSERT_TRUE(backing.construction.query_access(&backing, &system, &projected));
-  EXPECT_EQ(projected.visibility.describe_site,
-            backing.visibility.describe_site);
   EXPECT_EQ(projected.visibility.data, &consumer);
   EXPECT_EQ(projected.construction.data, &consumer.topology);
+
+  const amdf_memory_site_query_t query = {
+      .access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,
+      .flags = projected.guaranteed_flags,
+      .queue_family_info = &kLegacySdmaFamily,
+  };
+  amdf_memory_site_description_t description = {};
+  ASSERT_EQ(projected.visibility.describe_site(&query, &description),
+            AMDF_STATUS_OK);
+  ExpectNoCacheTransitions(description);
 
   consumer.topology.gpu_id = 73;
   uint32_t source_gpu_id = source.topology.gpu_id;
   consumer.topology.memory_peers.count = 1;
   consumer.topology.memory_peers.gpu_ids = &source_gpu_id;
   ASSERT_TRUE(backing.construction.query_access(&backing, &system, &projected));
-  EXPECT_EQ(projected.visibility.describe_site,
-            system.visibility.describe_site);
-  const amdf_memory_site_query_t query = {
-      .access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,
-      .flags = projected.guaranteed_flags,
-      .queue_family_info = &kLegacySdmaFamily,
-  };
-  amdf_memory_site_description_t description;
-  std::memset(&description, 0xA5, sizeof(description));
-  const auto original = description;
-  EXPECT_EQ(amdf_status_code(
-                projected.visibility.describe_site(&query, &description)),
-            AMDF_STATUS_CODE_UNSUPPORTED);
-  EXPECT_EQ(std::memcmp(&description, &original, sizeof(description)), 0);
+  ExpectSiteUnsupported(projected, kLegacySdmaFamily);
 }
 
 TEST(LinuxGpuMemoryProfileTest, LegacySdmaPreservesHostAperturePublication) {
@@ -1457,23 +1443,17 @@ TEST(LinuxGpuMemoryProfileTest, LegacySdmaPreservesHostAperturePublication) {
       AMDF_GPU_DEVICE_FEATURE_HOST_VISIBLE_LOCAL_MEMORY;
   const auto local = QueryProfile(&device, 2);
   for (amdf_memory_flags_t flags :
-       {local.guaranteed_flags | AMDF_MEMORY_FLAG_HOST_VISIBLE,
-        local.guaranteed_flags | AMDF_MEMORY_FLAG_HOST_VISIBLE |
-            AMDF_MEMORY_FLAG_HOST_COHERENT,
-        local.guaranteed_flags & ~AMDF_MEMORY_FLAG_DEVICE_LOCAL}) {
+       {local.guaranteed_flags,
+        local.guaranteed_flags | AMDF_MEMORY_FLAG_HOST_VISIBLE}) {
     const amdf_memory_site_query_t query = {
         .access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,
         .flags = flags,
         .queue_family_info = &kLegacySdmaFamily,
     };
-    if (flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL) {
-      amdf_memory_site_description_t description = {};
-      ASSERT_EQ(local.visibility.describe_site(&query, &description),
-                AMDF_STATUS_OK);
-      ExpectNoCacheTransitions(description);
-    } else {
-      ExpectSiteUnsupported(local, query);
-    }
+    amdf_memory_site_description_t description = {};
+    ASSERT_EQ(local.visibility.describe_site(&query, &description),
+              AMDF_STATUS_OK);
+    ExpectNoCacheTransitions(description);
   }
 }
 
