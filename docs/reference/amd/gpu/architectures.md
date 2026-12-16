@@ -104,7 +104,7 @@ families from families that support both widths:
 | GFX10.1 / GFX10.3 | 32 and 64. [Target table][llvm-gfx10-waves] |
 | GFX11.0 / GFX11.5 / GFX11.7 | 32 and 64. [Target table][llvm-gfx11-waves] |
 | GFX12.0 `gfx1200` / `gfx1201` | 32 and 64. [Target table][llvm-gfx12-waves] |
-| GFX12.5 `gfx1250` / `gfx1251` | 32 only. [Shared feature set][llvm-gfx125-waves] [gfx1251 inheritance][llvm-gfx1251-waves] |
+| GFX12.5 `gfx1250-strict` / `gfx1250` / `gfx1251` | 32 only. [Shared feature set][llvm-gfx125-waves] [gfx1251 inheritance][llvm-gfx1251-waves] |
 
 LLVM's AMDGCN feature parser defaults a target supporting both modes to wave32
 when neither mode is explicitly selected. For a fixed-width target, it rejects
@@ -118,6 +118,42 @@ mode along with the program binding and workgroup geometry. Changing only a
 dispatch bit does not adapt the executable to another wave size. The mode
 table also supplies no native queue-admission or packet-layout rule; those
 remain properties of the engine and transport.
+
+### Workgroup residency
+
+A cooperative grid that synchronizes across workgroups needs room for all
+groups to run together. A group waiting at the barrier still holds its
+registers and local data share (LDS). The residency calculation uses the
+physical allocation of each resource in the selected scheduling domain.
+
+For static vector registers, decode `COMPUTE_PGM_RSRC1.VGPRS` as
+`(field + 1) × block size`, then round up to the allocation unit. The table
+uses wave64 for GFX9 and wave32 for GFX10–12. For RDNA wave64, halve all
+three register columns. LDS units are bytes per workgroup at either width.
+[Register encoding][llvm-vgpr-encoding] · [Allocation and capacity][llvm-vgpr-allocation] ·
+[Device features][llvm-resource-features]
+
+| Compiler target | Registers per SIMD | Registers per encoded block | Registers per allocation unit | LDS allocation unit |
+| --- | ---: | ---: | ---: | ---: |
+| GFX9.0 except `gfx90a` | 256 | 4 | 4 | 512 |
+| `gfx90a`, GFX9.4 | 512 | 8 | 8 | 512 |
+| GFX9.5 | 512 | 8 | 8 | 1280 |
+| GFX10.1 | 1024 | 8 | 8 | 512 |
+| GFX10.3 and GFX11 except the larger files below | 1024 | 8 | 16 | 1024 |
+| `gfx1100`, `gfx1101`, `gfx1151`, GFX12.0 | 1536 | 8 | 24 | 1024 |
+| GFX12.5 including `gfx1250-strict` | 1024 | 16 | 16 | 2048 |
+
+On GFX12.5, a field value of 6 reserves 112 registers per wave. At most
+nine such waves fit per SIMD. On `gfx90a` and GFX9.4–9.5 the encoded
+allocation includes both vector and accumulator registers.
+
+Add fixed and dynamic LDS bytes before [rounding][llvm-lds-allocation].
+On GFX10.3 through GFX12.0, 4608 bytes fit in nine [512-byte encoding
+blocks](pm4/lds.md#compiler-requirement-and-launch-allocation) and reserve
+5120 bytes. LDS alone permits 12 groups in a 64 KiB compute unit (CU) or
+25 in a shared 128 KiB workgroup processor (WGP). Divide within each
+domain before multiplying by the number of domains. Wave slots, registers
+and barriers can impose a lower limit.
 
 ### Discovering the native SDMA IP
 
@@ -269,6 +305,10 @@ describe the corresponding command and completion owners.
 [llvm-gfx125-waves]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/lib/Target/AMDGPU/AMDGPU.td#L2428-L2444
 [llvm-gfx1251-waves]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/lib/Target/AMDGPU/AMDGPU.td#L2586-L2588
 [llvm-wave-selection]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/lib/TargetParser/AMDGPUTargetParser.cpp#L647-L703
+[llvm-vgpr-encoding]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/lib/Target/AMDGPU/Utils/AMDGPUBaseInfo.cpp#L1303-L1336
+[llvm-vgpr-allocation]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/lib/TargetParser/AMDGPUTargetParser.cpp#L425-L451
+[llvm-resource-features]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/lib/Target/AMDGPU/AMDGPU.td#L1700-L2636
+[llvm-lds-allocation]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/lib/Target/AMDGPU/AMDGPUSubtarget.cpp#L52-L61
 [isa]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/isa.cpp
 [llvm]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/docs/AMDGPUUsage.rst
 [sdma]: https://github.com/torvalds/linux/blob/50d05c7c76c96b90462f24debacca971d2e86713/drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.c#L2785-L2836

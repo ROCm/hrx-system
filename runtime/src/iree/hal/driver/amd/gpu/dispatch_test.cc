@@ -420,10 +420,10 @@ TEST_F(DispatchConcurrencyTest, EncodedVectorAllocationsAcrossArchitectures) {
       kernel_.compute_pgm_rsrc1 = 19;
       groups = 12;
     } else if (target.major == 12 && target.minor == 5) {
-      // Four waves per group. 1536 / round(112, 24) = 12 waves/SIMD.
+      // Four SIMDs, four waves per group, 1024 / 112 = 9 waves/SIMD.
       kernel_.compute_pgm_rsrc1 = 6;
       workitems = 128;
-      groups = 12;
+      groups = 9;
     } else {
       // 1024 / 104 or 1024 / 112 = 9 waves/SIMD. Larger register files
       // hold 1536 / 120 = 12 waves/SIMD.
@@ -528,6 +528,31 @@ TEST_F(DispatchConcurrencyTest, MultipleWavesConsumeStandardBarrierSlots) {
   EXPECT_EQ(concurrency_.maximum_concurrent_workgroup_count_per_domain, 40u);
   IREE_ASSERT_OK(Query(65));
   EXPECT_EQ(concurrency_.maximum_concurrent_workgroup_count_per_domain, 16u);
+}
+
+TEST_F(DispatchConcurrencyTest, RdnaLdsAllocationAcrossSchedulingDomains) {
+  // Nine 512-byte blocks encode the combined fixed and dynamic requirement.
+  // GFX10.1 reserves 4608 bytes. Later RDNA reserves 5120, so 12 workgroups
+  // fit in 64 KiB and 25 fit in a shared 128 KiB WGP.
+  metadata_.group_segment_fixed_size = 2304;
+  for (const auto& target : amdgpu::testing::kProcessors) {
+    if (target.major == 9 || (target.major == 12 && target.minor == 5)) {
+      continue;
+    }
+    SCOPED_TRACE(target.name);
+    SetTarget(target.major, target.minor, target.stepping);
+    const bool gfx101 = target.major == 10 && target.minor == 1;
+    kernel_.compute_pgm_rsrc1 = 0;
+    IREE_ASSERT_OK(Query(32, 2304));
+    EXPECT_EQ(concurrency_.scheduling_domain_count, 16u);
+    EXPECT_EQ(concurrency_.maximum_concurrent_workgroup_count_per_domain,
+              gfx101 ? 14u : 12u);
+    kernel_.compute_pgm_rsrc1 = 1u << 29;
+    IREE_ASSERT_OK(Query(32, 2304));
+    EXPECT_EQ(concurrency_.scheduling_domain_count, 8u);
+    EXPECT_EQ(concurrency_.maximum_concurrent_workgroup_count_per_domain,
+              gfx101 ? 28u : 25u);
+  }
 }
 
 TEST_F(DispatchConcurrencyTest, LdsRoundsTotalExtentAtNativeGranularity) {
