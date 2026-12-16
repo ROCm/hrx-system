@@ -7,6 +7,7 @@
 """Shared physical pressure through real source-JIT HTTP model ownership."""
 
 import argparse
+import base64
 import http.client
 import itertools
 import json
@@ -116,51 +117,82 @@ def oracle(text):
     return result
 
 
-def check_media(address, memory_bytes):
-    pam = (
-        "UDcKV0lEVEggMgpIRUlHSFQgMgpERVBUSCAzCk1BWFZBTCAyNTUKVFVQTFRZUEUg"
-        "UkdCCkVOREhEUgr/AAAA/wAAAP////8="
-    )
-    image = {
+def image(width, height):
+    header = (
+        f"P7\nWIDTH {width}\nHEIGHT {height}\nDEPTH 3\n"
+        "MAXVAL 255\nTUPLTYPE RGB\nENDHDR\n"
+    ).encode()
+    pam = base64.b64encode(header + bytes((255, 0, 0)) * (width * height)).decode()
+    return {
         "type": "image_url",
         "image_url": {
             "url": "data:image/x-portable-arbitrarymap;base64," + pam,
             "detail": "low",
         },
     }
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "a"},
-                image,
-                image,
-                {"type": "text", "text": "b"},
-            ],
-        }
-    ]
-    status, response = completion(address, "alpha", messages)
-    expected_status = 503 if memory_bytes == ONE_MODEL_LIMIT_BYTES else 200
-    assert status == expected_status, response
-    if status == 200:
-        # batch_units=1 requires two independently retained producer roots.
-        # The actual projector fingerprints both pixels and cohort width.
-        feature = struct.unpack("<I", struct.pack("<f", 511.0))[0]
-        assert output(response) == oracle([0, feature, feature, 1]), response
-    else:
-        assert "retained state leaves insufficient completion capacity" in response, (
-            response
+
+
+def check_media(address, memory_bytes):
+    def submit(images, error=None):
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "a"},
+                    *images,
+                    {"type": "text", "text": "b"},
+                ],
+            }
+        ]
+        status, response = completion(address, "alpha", messages)
+        assert status == (503 if error else 200), response
+        if error:
+            assert error in response, response
+            state = control(address, "GET", "/v1/status", 200)
+            alpha = next(
+                item["loom"] for item in state["data"] if item["id"] == "alpha"
+            )
+            for component in ("primary", "image"):
+                parameters = alpha["parameters"][component]
+                # A prepared parameter-free component is vacuously resident, but
+                # denied work must not activate or allocate any parameter payload.
+                assert parameters.get("committed_bytes", 0) == 0, parameters
+                assert parameters.get("pending_bytes", 0) == 0, parameters
+                assert parameters.get("activations", 0) == 0, parameters
+        else:
+            # The projector fingerprints the red pixel and unit cohort width.
+            feature = struct.unpack("<I", struct.pack("<f", 511.0))[0]
+            expected = oracle([0, *([feature] * len(images)), 1])
+            assert output(response) == expected, response
+        print(
+            json.dumps({"media_limit": memory_bytes, "media_status": status}),
+            flush=True,
         )
-        state = control(address, "GET", "/v1/status", 200)
-        alpha = next(item["loom"] for item in state["data"] if item["id"] == "alpha")
-        for component in ("primary", "image"):
-            parameters = alpha["parameters"][component]
-            # A prepared parameter-free component is vacuously resident, but
-            # denied work must not activate or allocate any parameter payload.
-            assert parameters.get("committed_bytes", 0) == 0, parameters
-            assert parameters.get("pending_bytes", 0) == 0, parameters
-            assert parameters.get("activations", 0) == 0, parameters
-    print(json.dumps({"media_limit": memory_bytes, "media_status": status}), flush=True)
+
+    # Test the cold peaks before prefill backs state the next continuation
+    # can borrow. A 64x64 packet needs four dedicated pages and a result slab,
+    # even though the logical buffers together fit in four pages.
+    projection_error = "image projection exceeds available capacity"
+    small = image(2, 2)
+    if memory_bytes < MEDIA_AND_TEXT_LIMIT_BYTES:
+        submit([image(64, 64)], projection_error)
+        # The second projection needs three dedicated pages. Its result
+        # can share the regular slab already occupied by the first image.
+        submit(
+            [small, image(57, 64)],
+            projection_error if memory_bytes == ONE_MODEL_LIMIT_BYTES else None,
+        )
+    else:
+        submit([image(64, 64)])
+
+    # batch_units=1 publishes two independent roots. At the lower bound
+    # prefill needs the page holding its own inputs.
+    submit(
+        [small, small],
+        "retained state leaves insufficient completion capacity"
+        if memory_bytes == ONE_MODEL_LIMIT_BYTES
+        else None,
+    )
 
 
 def check(server, source, directory, device, workers, memory_bytes, retention):
@@ -566,6 +598,8 @@ def run_from_command_line():
 # output. The checkpoint case exercises protection across model boundaries.
 _PRESUBMIT_CASES = (
     (1, ONE_MODEL_LIMIT_BYTES, "none"),
+    (1, PARAMETER_AND_PEER_LIMIT_BYTES, "none"),
+    (1, MEDIA_AND_TEXT_LIMIT_BYTES, "none"),
     (1, ONE_MODEL_LIMIT_BYTES, "checkpoint"),
 )
 

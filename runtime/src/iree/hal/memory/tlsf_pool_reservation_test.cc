@@ -121,6 +121,20 @@ TEST_F(TLSFPoolReservationTest, MixedSmallLargeAndAlignedBatchUsesOneSource) {
   IREE_ASSERT_OK(Create(cache_, 0, allocator_, &pool));
   const std::array requests = {Request(128), Request(8193), Request(257, 256),
                                Request(512), Request(16384, 128)};
+  // The same transaction below obtains a single regular slab and three
+  // dedicated ranges. Absolute alignment alone forces the 257-byte request
+  // onto its own parent even though it would fit in the regular slab.
+  constexpr std::array<iree_device_size_t, 5> lengths = {128, 8208, 512, 512,
+                                                         16384};
+  constexpr std::array dedicated = {false, true, true, false, true};
+  for (size_t i = 0; i < requests.size(); ++i) {
+    iree_device_size_t length = 0;
+    bool is_dedicated = false;
+    IREE_ASSERT_OK(iree_hal_tlsf_pool_query_reservation(
+        pool, &requests[i], &length, &is_dedicated));
+    EXPECT_EQ(length, lengths[i]);
+    EXPECT_EQ(is_dedicated, dedicated[i]);
+  }
   std::array<iree_hal_pool_reservation_t, requests.size()> reservations;
   std::array<iree_hal_pool_acquire_info_t, requests.size()> infos;
   iree_hal_pool_acquire_result_t result;
@@ -142,6 +156,9 @@ TEST_F(TLSFPoolReservationTest, MixedSmallLargeAndAlignedBatchUsesOneSource) {
   iree_hal_pool_query_stats(pool, &stats);
   EXPECT_EQ(stats.reservation_count, requests.size());
   EXPECT_EQ(stats.slab_count, 4u);
+  // Neither dedicated padding nor a native cache can extend this block.
+  EXPECT_TRUE(iree_hal_tlsf_pool_can_reuse(pool, 4096 - 128 - 512));
+  EXPECT_FALSE(iree_hal_tlsf_pool_can_reuse(pool, 4096 - 128 - 512 + 16));
   iree_hal_slab_cache_stats_t cache_stats;
   IREE_ASSERT_OK(iree_hal_slab_cache_query_stats(cache_, &cache_stats));
   EXPECT_EQ(cache_stats.miss_count, 1u);

@@ -59,6 +59,26 @@ iree_status_t loom_runtime_workspace_reserve(
     loom_runtime_workspace_t* workspace, iree_device_size_t length,
     iree_device_size_t alignment);
 
+// Simultaneously live buffers for one invocation. The same request array
+// goes to queue allocation. Ordered commands reuse their peak scratch after
+// allocating these buffers.
+typedef struct loom_runtime_workspace_plan_t {
+  // Number of buffers allocated together.
+  iree_host_size_t count;
+  // Borrowed transaction in queue order.
+  const iree_hal_pool_reservation_request_t* requests;
+  // Member of requests whose view may outlive the invocation, or NULL.
+  const iree_hal_pool_reservation_request_t* output;
+  // Additional command storage while all buffers are live, or zero.
+  iree_hal_pool_reservation_request_t scratch;
+} loom_runtime_workspace_plan_t;
+
+// Registers fixed geometry and quotes elastic backing before submission.
+// Only the escaping reservation stays charged after the producer retires.
+iree_status_t loom_runtime_workspace_prepare(
+    loom_runtime_workspace_t* workspace, loom_runtime_workspace_plan_t plan,
+    uint64_t* out_private_bytes, uint64_t* out_output_bytes);
+
 // Returns a retained pool satisfying all registered requirements. The caller
 // keeps it through final queue/caller retirement of every root allocated from
 // it, including failed submissions: transient roots borrow their source pool.
@@ -123,6 +143,13 @@ uint64_t loom_runtime_workspace_protected_bytes(
 // admission. Fixed workspace has no shared backing account.
 loom_runtime_memory_headroom_t loom_runtime_workspace_headroom(
     const loom_runtime_workspace_t* workspace, uint64_t byte_length);
+
+// Refines aggregate headroom against live placement. Only the incoming
+// invocation can require new backing. Older reservations may already occupy
+// several slabs even when their total payload fits in one.
+void loom_runtime_workspace_account_live_ranges(
+    const loom_runtime_workspace_t* workspace, uint64_t incoming_bytes,
+    loom_runtime_memory_headroom_t* headroom);
 
 // Records released scopes whose accepted raw roots can publish backing after
 // current trim accounting. Returns true when their final retirement must replay

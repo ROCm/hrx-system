@@ -346,6 +346,43 @@ TEST_F(MediaProjectorTest, SharedResultWaitsOnlyAfterLastPendingOwnerBegins) {
   }
 }
 
+TEST_F(MediaProjectorTest, RetainedOutputSplitsTheLastWorkspaceSlab) {
+  ASSERT_NO_FATAL_FAILURE(Offer(0, 0));
+  ASSERT_TRUE(loom_serve_text_media_projector_start(projector_));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+    return loom_serve_text_media_projector_is_collecting(projector_);
+  }));
+  ASSERT_TRUE(loom_serve_text_media_request_bind(requests_[0], &input_, 0));
+
+  // Projection allocated input then output and retired only the input. Its
+  // 256-byte output splits the regular slab. The free bytes add up to 3840
+  // but neither side can hold a single reservation of that size.
+  auto* residency = loom_service_finite_model_residency(model_);
+  auto check =
+      [&](std::initializer_list<iree_hal_pool_reservation_request_t> requests,
+          loom_runtime_residency_admission_t expected) {
+        IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+            residency,
+            {.count = requests.size(), .requests = requests.begin()}));
+        loom_runtime_residency_admission_t admission;
+        IREE_ASSERT_OK(
+            loom_runtime_residency_try_acquire(residency, &admission));
+        EXPECT_EQ(admission, expected);
+        if (admission == LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
+          loom_runtime_residency_release(residency);
+        }
+      };
+  check({{12288, 256}, {3840, 256}}, LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
+  check({{12288, 256}, {256, 256}}, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
+
+  // A 1536-byte request spends the larger hole first. The 2560-byte
+  // request needs a fresh slab. Its remainder can fit 1024 but not 2048.
+  check({{8192, 256}, {1536, 256}, {2560, 256}, {2048, 256}},
+        LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
+  check({{8192, 256}, {1536, 256}, {2560, 256}, {1024, 256}},
+        LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
+}
+
 TEST_F(MediaProjectorTest, CapacityAndForecastAllocationHaveDistinctOutcomes) {
   ASSERT_NO_FATAL_FAILURE(Offer(0, 16 * 1024));
   ASSERT_NO_FATAL_FAILURE(Offer(1, 0, 0, forecast_allocator_.allocator()));

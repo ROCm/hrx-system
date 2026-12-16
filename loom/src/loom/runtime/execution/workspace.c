@@ -272,7 +272,17 @@ iree_status_t loom_runtime_workspace_create_from_virtual(
   workspace->virtual_pool = virtual_pool;
   workspace->length = range.allocation_size;
   workspace->alignment = range.min_alignment;
-  return iree_ok_status();
+  // The elastic allocator has one immutable geometry. Resolve it before
+  // quoting any invocation, without acquiring backing or issuing queue work.
+  iree_hal_pool_t* pool = NULL;
+  iree_status_t status = loom_runtime_workspace_acquire_pool(workspace, &pool);
+  if (iree_status_is_ok(status)) {
+    iree_hal_pool_release(pool);
+  } else {
+    loom_runtime_workspace_release(workspace);
+    *out_workspace = NULL;
+  }
+  return status;
 }
 
 iree_status_t loom_runtime_workspace_reserve(
@@ -303,6 +313,68 @@ iree_status_t loom_runtime_workspace_reserve(
   workspace->length = iree_device_align(length, quantum);
   workspace->alignment = alignment;
   iree_slim_mutex_unlock(&workspace->mutex);
+  return iree_ok_status();
+}
+
+iree_status_t loom_runtime_workspace_prepare(
+    loom_runtime_workspace_t* workspace, loom_runtime_workspace_plan_t plan,
+    uint64_t* out_private_bytes, uint64_t* out_output_bytes) {
+  uint64_t total = 0, output = 0;
+  iree_device_size_t length = 0, alignment = 0;
+  const bool elastic = workspace && workspace->virtual_pool;
+  iree_device_size_t available = elastic ? workspace->length : 0;
+  iree_status_t status = iree_ok_status();
+  const iree_host_size_t count =
+      plan.count + (plan.scratch.allocation_size != 0);
+  // Pack backwards so any partial slab describes a *prefix* of the queue
+  // transaction. An earlier allocation could spend a hole meant for a later
+  // one. Once the prefix fits, every remaining run has a fresh slab budget.
+  for (iree_host_size_t i = count; i && iree_status_is_ok(status);) {
+    --i;
+    const iree_hal_pool_reservation_request_t* request =
+        i < plan.count ? &plan.requests[i] : &plan.scratch;
+    iree_device_size_t bytes = request->allocation_size;
+    uint64_t padding = 0;
+    if (elastic) {
+      bool dedicated = false;
+      status = iree_hal_tlsf_pool_query_reservation(
+          workspace->current->pool, request, &bytes, &dedicated);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+      if (dedicated || bytes == workspace->length) {
+        // These ranges cannot lend any space to another buffer.
+        bytes = loom_runtime_virtual_pool_round_size(workspace->virtual_pool,
+                                                     bytes);
+      } else {
+        // A reservation cannot straddle slabs. Any gap belongs to the
+        // invocation, never to the output after the producer retires.
+        if (bytes > available) {
+          padding = available;
+          available = workspace->length;
+        }
+        available -= bytes;
+      }
+    } else {
+      length = iree_max(length, bytes);
+      alignment = iree_max(alignment, request->min_alignment);
+    }
+    if (!iree_checked_add_u64(total, padding, &total) ||
+        !iree_checked_add_u64(total, bytes, &total)) {
+      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                                "invocation workspace exceeds address space");
+    }
+    if (request == plan.output) {
+      output = bytes;
+    }
+  }
+  IREE_RETURN_IF_ERROR(status);
+  if (workspace && length) {
+    IREE_RETURN_IF_ERROR(
+        loom_runtime_workspace_reserve(workspace, length, alignment));
+  }
+  *out_private_bytes = total - output;
+  *out_output_bytes = output;
   return iree_ok_status();
 }
 
@@ -596,6 +668,31 @@ loom_runtime_memory_headroom_t loom_runtime_workspace_headroom(
              ? loom_runtime_virtual_pool_source_headroom(
                    workspace->backing_pool, byte_length)
              : (loom_runtime_memory_headroom_t){.minimum_bytes = byte_length};
+}
+
+void loom_runtime_workspace_account_live_ranges(
+    const loom_runtime_workspace_t* workspace, uint64_t incoming_bytes,
+    loom_runtime_memory_headroom_t* headroom) {
+  const uint64_t protected_bytes =
+      loom_runtime_workspace_protected_bytes(workspace);
+  uint64_t growth = loom_runtime_virtual_pool_round_size(
+      workspace->virtual_pool, incoming_bytes);
+  if (protected_bytes <= headroom->minimum_bytes - growth) {
+    return;
+  }
+  // Dedicated ranges and closed slabs contribute whole pages. Only the
+  // first shared run can use a hole in a live slab. Check the allocator
+  // before relying on that reuse, even when the aggregate byte count fits.
+  const uint64_t page =
+      loom_runtime_virtual_pool_round_size(workspace->virtual_pool, 1);
+  const uint64_t prefix = incoming_bytes % page;
+  if (prefix &&
+      iree_hal_tlsf_pool_can_reuse(workspace->current->pool, prefix)) {
+    growth -= page;
+  }
+  const uint64_t required =
+      protected_bytes + iree_min(growth, UINT64_MAX - protected_bytes);
+  headroom->minimum_bytes = iree_max(headroom->minimum_bytes, required);
 }
 
 iree_status_t loom_runtime_workspace_advance(

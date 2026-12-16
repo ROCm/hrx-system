@@ -37,6 +37,47 @@ TEST_F(VirtualPoolTest, RoundsRequestsToWholeNativeExtents) {
             UINT64_MAX);
 }
 
+TEST_F(DeviceMemoryTest, WorkspacePlanChargesIndivisibleReservations) {
+  auto* owner = loom_runtime_pool_workspace(storage_owner);
+  const uint64_t page =
+      loom_runtime_pool_weight_geometry(storage_owner).minimum_size;
+  // Three slightly larger than half-page reservations need three slabs
+  // even though their aligned byte total would fit in two. The command's
+  // scratch overlaps the complete queue transaction.
+  const iree_hal_pool_reservation_request_t requests[] = {{page / 2 + 1, 16},
+                                                          {page / 2 + 1, 16}};
+  loom_runtime_workspace_plan_t plan = {
+      .count = IREE_ARRAYSIZE(requests),
+      .requests = requests,
+      .output = &requests[1],
+      .scratch = requests[0],
+  };
+  uint64_t private_bytes = 0, output_bytes = 0;
+  IREE_ASSERT_OK(loom_runtime_workspace_prepare(owner, plan, &private_bytes,
+                                                &output_bytes));
+  EXPECT_EQ(loom_runtime_workspace_headroom(owner, private_bytes + output_bytes)
+                .minimum_bytes,
+            3 * page);
+  EXPECT_EQ(loom_runtime_workspace_headroom(owner, output_bytes).minimum_bytes,
+            page);
+
+  // Stronger alignment alone forces a separate native range. A regular
+  // output can still pack with a later invocation after the producer leaves.
+  const iree_hal_pool_reservation_request_t mixed[] = {{1, 512}, {1, 16}};
+  plan = {
+      .count = IREE_ARRAYSIZE(mixed),
+      .requests = mixed,
+      .output = &mixed[1],
+  };
+  IREE_ASSERT_OK(loom_runtime_workspace_prepare(owner, plan, &private_bytes,
+                                                &output_bytes));
+  EXPECT_EQ(private_bytes, page);
+  EXPECT_EQ(output_bytes, 256u);
+  EXPECT_EQ(
+      loom_runtime_workspace_headroom(owner, output_bytes * 2).minimum_bytes,
+      page);
+}
+
 TEST_F(DeviceMemoryTest, StorageAndWorkspaceSharePackedPhysicalParents) {
   const auto geometry = loom_runtime_pool_state_geometry(storage_owner);
   const uint64_t page = geometry.minimum_size;

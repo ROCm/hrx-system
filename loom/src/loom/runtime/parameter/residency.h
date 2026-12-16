@@ -147,6 +147,11 @@ iree_status_t loom_runtime_residency_check_working_set(
     const loom_runtime_residency_t* residency, iree_host_size_t extent_count,
     const iree_device_size_t* extents);
 
+// Registers one queue allocation and its overlapping command scratch before
+// acquiring any invocation pins. The plan is borrowed only during this call.
+iree_status_t loom_runtime_residency_prepare_invocation(
+    loom_runtime_residency_t* residency, loom_runtime_workspace_plan_t plan);
+
 // Sets the next serialized invocation's private peak and escaping output bound
 // before admission. Private bytes include cohort input and ordered command
 // scratch; output bytes survive independently of the producer after

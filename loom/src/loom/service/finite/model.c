@@ -81,6 +81,8 @@ struct loom_service_finite_model_t {
     iree_vm_buffer_t* payload;
     // Owned checked result metadata until successful submission transfers it.
     loom_service_finite_result_t* result;
+    // Input and escaping output shared by admission and queue allocation.
+    iree_hal_pool_reservation_request_t storage[2];
     // Source-selected retained command ordinal.
     uint32_t stage;
   } invocation;
@@ -1416,16 +1418,21 @@ iree_status_t loom_service_finite_model_advance_batch(
       loom_service_executables_advance(model->executables, flags, out_result));
   if (iree_status_is_ok(out_result->rejection) && out_result->complete &&
       !iree_any_bit_set(flags, LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL)) {
-    const uint64_t input_bytes =
-        iree_vm_buffer_length(model->invocation.payload);
-    const uint64_t private_bytes =
-        input_bytes + iree_min(loom_runtime_module_workspace_requirement(
-                                   model->control.runner)
-                                   .allocation_size,
-                               UINT64_MAX - input_bytes);
-    out_result->rejection = loom_runtime_residency_prepare_working_set(
-        loom_service_executables_residency(model->executables), private_bytes,
-        loom_service_finite_result_output_length(model->invocation.result));
+    model->invocation.storage[0] = iree_hal_make_pool_reservation_request(
+        iree_vm_buffer_length(model->invocation.payload),
+        LOOM_SERVICE_FINITE_BUFFER_ALIGNMENT);
+    model->invocation.storage[1] = iree_hal_make_pool_reservation_request(
+        loom_service_finite_result_output_length(model->invocation.result),
+        LOOM_SERVICE_FINITE_BUFFER_ALIGNMENT);
+    out_result->rejection = loom_runtime_residency_prepare_invocation(
+        loom_service_executables_residency(model->executables),
+        (loom_runtime_workspace_plan_t){
+            .count = IREE_ARRAYSIZE(model->invocation.storage),
+            .requests = model->invocation.storage,
+            .output = &model->invocation.storage[1],
+            .scratch = loom_runtime_module_workspace_requirement(
+                model->control.runner),
+        });
   }
   return iree_ok_status();
 }
@@ -1443,22 +1450,9 @@ iree_status_t loom_service_finite_model_submit(
       model->invocation.payload, 0,
       iree_vm_buffer_length(model->invocation.payload), &input));
   loom_runtime_execution_t* execution = model->execution;
-  const iree_host_size_t output_length =
-      loom_service_finite_result_output_length(model->invocation.result);
-  // Admission ceilings bound source plans, not physical slab geometry. Register
-  // only this cohort's extents before allocating either buffer; command-private
-  // workspace is registered separately from its reflected requirements.
-  IREE_RETURN_IF_ERROR(loom_runtime_execution_reserve_workspace(
-      execution, iree_max(input.data_length, output_length),
-      LOOM_SERVICE_FINITE_BUFFER_ALIGNMENT));
-  const iree_hal_pool_reservation_request_t requests[] = {
-      iree_hal_make_pool_reservation_request(
-          input.data_length, LOOM_SERVICE_FINITE_BUFFER_ALIGNMENT),
-      iree_hal_make_pool_reservation_request(
-          output_length, LOOM_SERVICE_FINITE_BUFFER_ALIGNMENT),
-  };
   iree_status_t status = loom_runtime_execution_alloca(
-      execution, IREE_ARRAYSIZE(requests), requests, model->buffers);
+      execution, IREE_ARRAYSIZE(model->invocation.storage),
+      model->invocation.storage, model->buffers);
   uint64_t value = 0;
   if (iree_status_is_ok(status)) {
     const iree_hal_transfer_region_t upload_region = {

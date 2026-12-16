@@ -1139,6 +1139,15 @@ iree_status_t loom_runtime_residency_prepare_working_set(
   return iree_ok_status();
 }
 
+iree_status_t loom_runtime_residency_prepare_invocation(
+    loom_runtime_residency_t* residency, loom_runtime_workspace_plan_t plan) {
+  uint64_t private_bytes = 0, output_bytes = 0;
+  IREE_RETURN_IF_ERROR(loom_runtime_workspace_prepare(
+      residency->cache->workspace, plan, &private_bytes, &output_bytes));
+  return loom_runtime_residency_prepare_working_set(residency, private_bytes,
+                                                    output_bytes);
+}
+
 static bool loom_runtime_residency_contains_group(
     const loom_runtime_residency_t* residency,
     const loom_runtime_residency_group_t* group) {
@@ -1194,6 +1203,83 @@ static bool loom_runtime_residency_parameter_budget(
   return true;
 }
 
+typedef struct loom_runtime_residency_budget_t {
+  // Mutable ownership retained across this request and its peers.
+  uint64_t resident_bytes;
+  // Capacity left for mutable state after protecting parameters and workspace.
+  uint64_t state_capacity;
+  // Aggregate command peak, including workspace already backed by the pool.
+  loom_runtime_memory_headroom_t workspace;
+} loom_runtime_residency_budget_t;
+
+// Forecast against service-owned requirements and live reservation accounting.
+// Unpinned weight groups are reclaimable; shared pinned groups count once.
+// Native allocator availability and idle slab caches are not scheduling inputs.
+static bool loom_runtime_residency_state_budget(
+    const loom_runtime_residency_t* residency, uint64_t private_bytes,
+    bool include_consumers, loom_runtime_residency_budget_t* out_budget) {
+  loom_runtime_residency_cache_t* cache = residency->cache;
+  *out_budget = (loom_runtime_residency_budget_t){.state_capacity = UINT64_MAX};
+  if (!cache->pool) {
+    return true;
+  }
+  uint64_t parameter_bytes = 0, remaining = 0;
+  if (!loom_runtime_residency_parameter_budget(residency, include_consumers,
+                                               &parameter_bytes, &remaining)) {
+    return false;
+  }
+  // The projection retains prerequisite outputs but releases independent
+  // consumers. The live ledger also includes the outputs of pinned peers.
+  const uint64_t capacity = remaining;
+  uint64_t outputs = cache->held_output_bytes;
+  if (include_consumers) {
+    iree_slim_mutex_lock(&cache->observer_mutex);
+    outputs = cache->output_bytes;
+    iree_slim_mutex_unlock(&cache->observer_mutex);
+  }
+  if (outputs > remaining) {
+    return false;
+  }
+  remaining -= outputs;
+  if (include_consumers) {
+    for (const loom_runtime_residency_t* entry = cache->oldest; entry;
+         entry = entry->next) {
+      if (entry == residency || !entry->pin_count) {
+        continue;
+      }
+      const uint64_t required = loom_runtime_residency_private_peak(
+          entry->activation_bytes, entry->private_bytes, entry->output_bytes);
+      if (required > remaining) {
+        return false;
+      }
+      remaining -= required;
+    }
+  }
+  const uint64_t incoming =
+      loom_runtime_residency_private_peak(
+          residency->activation_bytes, private_bytes, residency->output_bytes) +
+      (include_consumers && residency->pin_count ? 0 : residency->output_bytes);
+  if (incoming > remaining) {
+    return false;
+  }
+  out_budget->workspace = loom_runtime_residency_workspace_headroom(
+      cache, capacity - remaining + incoming);
+  if (include_consumers && remaining < capacity && cache->workspace) {
+    loom_runtime_workspace_account_live_ranges(
+        cache->workspace, residency->pin_count ? 0 : incoming,
+        &out_budget->workspace);
+  }
+  if (out_budget->workspace.minimum_bytes > capacity) {
+    return false;
+  }
+  out_budget->state_capacity = capacity - out_budget->workspace.minimum_bytes;
+  // No observation above collects native operations. Every counter belongs
+  // to one serialized ledger snapshot, including pending commitments.
+  out_budget->resident_bytes =
+      loom_runtime_residency_mutable_bytes(cache, parameter_bytes);
+  return true;
+}
+
 // Capture release authority before attempting pressure admission. Output
 // release can race the attempt; its already-posted wake still requires another
 // owner turn. Other invocation pins release through the serialized owner.
@@ -1202,22 +1288,10 @@ static bool loom_runtime_residency_parameter_budget(
 static bool loom_runtime_residency_can_wait_for_consumers(
     loom_runtime_residency_t* residency) {
   loom_runtime_residency_cache_t* cache = residency->cache;
-  uint64_t parameter_bytes = 0, capacity = 0;
-  if (!loom_runtime_residency_parameter_budget(residency,
-                                               /*include_consumers=*/false,
-                                               &parameter_bytes, &capacity)) {
-    return false;
-  }
-  const uint64_t workspace_bytes =
-      loom_runtime_residency_private_peak(residency->activation_bytes,
-                                          residency->private_bytes,
-                                          residency->output_bytes) +
-      residency->output_bytes;
-  if (cache->held_output_bytes > capacity ||
-      workspace_bytes > capacity - cache->held_output_bytes ||
-      loom_runtime_residency_workspace_headroom(
-          cache, workspace_bytes + cache->held_output_bytes)
-              .minimum_bytes > capacity) {
+  loom_runtime_residency_budget_t budget;
+  if (!loom_runtime_residency_state_budget(residency, residency->private_bytes,
+                                           /*include_consumers=*/false,
+                                           &budget)) {
     return false;
   }
   iree_slim_mutex_lock(&cache->observer_mutex);
@@ -1235,80 +1309,11 @@ static bool loom_runtime_residency_can_wait_for_consumers(
   return false;
 }
 
-typedef struct loom_runtime_residency_budget_t {
-  // Mutable ownership retained across this request and its peers.
-  uint64_t resident_bytes;
-  // Capacity left for mutable state after protecting parameters and workspace.
-  uint64_t state_capacity;
-  // Aggregate command peak, including workspace already backed by the pool.
-  loom_runtime_memory_headroom_t workspace;
-} loom_runtime_residency_budget_t;
-
-// Forecast against service-owned requirements and live reservation accounting.
-// Unpinned weight groups are reclaimable; shared pinned groups count once.
-// Native allocator availability and idle slab caches are not scheduling inputs.
-static bool loom_runtime_residency_state_budget(
-    const loom_runtime_residency_t* residency, uint64_t private_bytes,
-    loom_runtime_residency_budget_t* out_budget) {
-  loom_runtime_residency_cache_t* cache = residency->cache;
-  *out_budget = (loom_runtime_residency_budget_t){.state_capacity = UINT64_MAX};
-  if (!cache->pool) {
-    return true;
-  }
-  uint64_t parameter_bytes = 0, remaining = 0;
-  if (!loom_runtime_residency_parameter_budget(residency,
-                                               /*include_consumers=*/true,
-                                               &parameter_bytes, &remaining)) {
-    return false;
-  }
-  // No observation above collects native operations: every counter belongs to
-  // the same serialized owner snapshot, including pending range commitments.
-  // Workspace backing already fulfills the private/output bounds below; it
-  // must not be charged a second time as model-owned mutable state.
-  out_budget->resident_bytes =
-      loom_runtime_residency_mutable_bytes(cache, parameter_bytes);
-  const uint64_t workspace_capacity = remaining;
-  iree_slim_mutex_lock(&cache->observer_mutex);
-  const uint64_t output_bytes = cache->output_bytes;
-  iree_slim_mutex_unlock(&cache->observer_mutex);
-  if (output_bytes > remaining) {
-    return false;
-  }
-  remaining -= output_bytes;
-  for (const loom_runtime_residency_t* entry = cache->oldest; entry;
-       entry = entry->next) {
-    if (entry == residency || entry->pin_count) {
-      const uint64_t required = loom_runtime_residency_private_peak(
-          entry->activation_bytes,
-          entry == residency ? private_bytes : entry->private_bytes,
-          entry->output_bytes);
-      if (required > remaining) {
-        return false;
-      }
-      remaining -= required;
-    }
-  }
-  const uint64_t output = residency->pin_count ? 0 : residency->output_bytes;
-  if (output > remaining) {
-    return false;
-  }
-  remaining -= output;
-  // Logical peers can pack into the same slab; round their aggregate once.
-  // Even a small cold request needs a complete slab before its queue can run.
-  out_budget->workspace = loom_runtime_residency_workspace_headroom(
-      cache, workspace_capacity - remaining);
-  const uint64_t workspace_bytes = out_budget->workspace.minimum_bytes;
-  if (workspace_bytes > workspace_capacity) {
-    return false;
-  }
-  out_budget->state_capacity = workspace_capacity - workspace_bytes;
-  return true;
-}
-
 static bool loom_runtime_residency_fits(
     const loom_runtime_residency_t* residency, uint64_t additional_state,
     uint64_t private_bytes, loom_runtime_residency_budget_t* out_budget) {
   return loom_runtime_residency_state_budget(residency, private_bytes,
+                                             /*include_consumers=*/true,
                                              out_budget) &&
          additional_state <= out_budget->state_capacity &&
          out_budget->resident_bytes <=
@@ -1400,6 +1405,7 @@ static iree_status_t loom_runtime_residency_request_history(
     loom_runtime_residency_admission_t* out_admission) {
   loom_runtime_residency_budget_t budget;
   if (!loom_runtime_residency_state_budget(residency, residency->private_bytes,
+                                           /*include_consumers=*/true,
                                            &budget)) {
     return iree_ok_status();
   }
