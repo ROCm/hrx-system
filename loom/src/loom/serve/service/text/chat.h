@@ -212,12 +212,14 @@ iree_status_t loom_serve_text_chat_append_control(loom_serve_text_chat_t* chat,
 // model_name is the expected deployment route, independent of policy->name.
 // COUNT_INPUT discards each compressed payload immediately after inspection.
 // The caller may release the read-only body after this call. Source options
-// can retain it independently. Failure releases partial storage.
+// can retain it independently. Failure releases partial storage and sets
+// |out_failure| to the host operation and available history coordinates.
 iree_status_t loom_serve_text_chat_initialize(
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t model_name,
     loom_serve_text_request_document_t document, uint64_t request_id,
     loom_serve_text_request_flags_t flags, iree_host_size_t default_max_tokens,
-    iree_allocator_t host_allocator, loom_serve_text_chat_t* out_chat);
+    iree_allocator_t host_allocator, loom_serve_text_chat_t* out_chat,
+    loom_serve_text_request_location_t* out_failure);
 void loom_serve_text_chat_deinitialize(loom_serve_text_chat_t* chat);
 
 // Releases the inspected frames and any skipped payloads once admission

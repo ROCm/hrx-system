@@ -578,10 +578,12 @@ static iree_status_t loom_serve_text_chat_ordered_content(
                                             .frames = frames,
                                             .first_image = chat->images.count,
                                             .count = 0};
-  IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
-      field->value, loom_serve_text_chat_ordered_content_part, &content));
+  // Each successful visitor commits exactly one record. On failure the
+  // committed prefix length is the ordinal of the offending part.
+  iree_status_t status = iree_json_enumerate_array_typed(
+      field->value, loom_serve_text_chat_ordered_content_part, &content);
   *out_count = content.count;
-  return iree_ok_status();
+  return status;
 }
 
 // Borrow the request's bytes through this synchronous call. A context returned
@@ -966,6 +968,8 @@ static iree_status_t loom_serve_text_chat_function_render(
 typedef struct loom_serve_text_chat_history_t {
   // Expected deployment identity, borrowed only while rendering the request.
   iree_string_view_t model_name;
+  // Failed operation, populated as a rejected visitor unwinds.
+  loom_serve_text_request_location_t failure;
   // Request being rendered.
   loom_serve_text_chat_t* chat;
   // Request-wide video timing, shared by every content part.
@@ -988,16 +992,18 @@ typedef struct loom_serve_text_chat_history_t {
   iree_vm_buffer_t* context;
 } loom_serve_text_chat_history_t;
 
-static iree_status_t loom_serve_text_chat_history_tool(
-    void* user_data, iree_host_size_t index, iree_json_value_type_t type,
-    iree_string_view_t value) {
-  loom_serve_text_chat_history_t* history = user_data;
-  if (type != IREE_JSON_VALUE_TYPE_OBJECT ||
-      index >= LOOM_SERVE_TEXT_CHAT_MAX_TOOL_COUNT) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "assistant tool_calls must contain at most %d objects",
-        LOOM_SERVE_TEXT_CHAT_MAX_TOOL_COUNT);
+static iree_status_t loom_serve_text_chat_history_tool_decode(
+    iree_host_size_t index, iree_json_value_type_t type,
+    iree_string_view_t value, iree_string_builder_t* scratch,
+    iree_string_view_t* out_name, iree_string_view_t* out_arguments) {
+  if (index >= LOOM_SERVE_TEXT_CHAT_MAX_TOOL_COUNT) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "tool_calls must contain at most %d entries",
+                            LOOM_SERVE_TEXT_CHAT_MAX_TOOL_COUNT);
+  }
+  if (type != IREE_JSON_VALUE_TYPE_OBJECT) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "expected a tool call object");
   }
   loom_serve_text_chat_field_t fields[] = {
       {"id", LOOM_SERVE_TEXT_CHAT_STRING | LOOM_SERVE_TEXT_CHAT_NULL},
@@ -1010,19 +1016,36 @@ static iree_status_t loom_serve_text_chat_history_tool(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "assistant tool_calls must be functions");
   }
-  iree_string_view_t name, arguments;
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_function_decode(
-      fields[2].value, LOOM_SERVE_TEXT_CHAT_FIELDS_IGNORE_UNKNOWN,
-      &history->arguments, &name, &arguments));
-  return loom_serve_text_chat_function_render(history->chat->policy, name,
-                                              arguments, index, &history->calls,
-                                              history->chat->host_allocator);
+  return loom_serve_text_chat_function_decode(
+      fields[2].value, LOOM_SERVE_TEXT_CHAT_FIELDS_IGNORE_UNKNOWN, scratch,
+      out_name, out_arguments);
 }
 
-static iree_status_t loom_serve_text_chat_history_message(
+static iree_status_t loom_serve_text_chat_history_tool(
     void* user_data, iree_host_size_t index, iree_json_value_type_t type,
     iree_string_view_t value) {
   loom_serve_text_chat_history_t* history = user_data;
+  iree_string_view_t name, arguments;
+  iree_status_t status = loom_serve_text_chat_history_tool_decode(
+      index, type, value, &history->arguments, &name, &arguments);
+  if (!iree_status_is_ok(status)) {
+    history->failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_TOOL_CALL;
+    history->failure.element_ordinal = index;
+    return status;
+  }
+  status = loom_serve_text_chat_function_render(
+      history->chat->policy, name, arguments, index, &history->calls,
+      history->chat->host_allocator);
+  if (!iree_status_is_ok(status)) {
+    history->failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_RENDER_TOOL;
+    history->failure.element_ordinal = index;
+  }
+  return status;
+}
+
+static iree_status_t loom_serve_text_chat_process_message(
+    loom_serve_text_chat_history_t* history, iree_host_size_t index,
+    iree_json_value_type_t type, iree_string_view_t value) {
   if (type != IREE_JSON_VALUE_TYPE_OBJECT) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "messages must contain objects");
@@ -1041,9 +1064,16 @@ static iree_status_t loom_serve_text_chat_history_message(
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[0]));
   const iree_host_size_t first_image = history->chat->images.count;
   iree_host_size_t content_count = 0;
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_ordered_content(
+  iree_status_t status = loom_serve_text_chat_ordered_content(
       &fields[1], history->chat, index, &history->video, &history->scratch,
-      &history->content_records, &history->frame_records, &content_count));
+      &history->content_records, &history->frame_records, &content_count);
+  if (!iree_status_is_ok(status)) {
+    if (fields[1].type == IREE_JSON_VALUE_TYPE_ARRAY) {
+      history->failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_CONTENT_PART;
+      history->failure.element_ordinal = content_count;
+    }
+    return status;
+  }
   IREE_RETURN_IF_ERROR(
       loom_serve_text_chat_text_content(&fields[2], &history->reasoning));
   iree_string_builder_reset(&history->calls);
@@ -1064,10 +1094,43 @@ static iree_status_t loom_serve_text_chat_history_message(
                                  (fields[3].value.data ? 2 : 0) |
                                  (fields[4].value.data ? 4 : 0),
                              (int64_t)content_count};
-  return loom_serve_text_chat_render_message(
+  status = loom_serve_text_chat_render_message(
       history->chat->policy, IREE_ARRAYSIZE(inputs), inputs,
       IREE_ARRAYSIZE(scalars), scalars, history->context, first_image,
       history->chat, &history->state);
+  if (!iree_status_is_ok(status)) {
+    history->failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT_MESSAGE;
+  }
+  return status;
+}
+
+// HTTP exposes only the primary status message. Add the path once, after
+// both visitors have contributed their coordinates, and keep the source cause.
+static iree_status_t loom_serve_text_chat_history_message(
+    void* user_data, iree_host_size_t index, iree_json_value_type_t type,
+    iree_string_view_t value) {
+  loom_serve_text_chat_history_t* history = user_data;
+  iree_status_t status =
+      loom_serve_text_chat_process_message(history, index, type, value);
+  if (iree_status_is_ok(status)) {
+    return status;
+  }
+  if (history->failure.stage == LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT) {
+    history->failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_MESSAGE;
+  }
+  history->failure.message_ordinal = index;
+  const iree_status_code_t code = iree_status_code(status);
+  iree_string_view_t message = iree_status_message(status);
+  if (!message.size) {
+    message = iree_make_cstring_view(iree_status_code_string(code));
+  }
+  char buffer[LOOM_SERVE_TEXT_REQUEST_HISTORY_PATH_CAPACITY];
+  const char* path =
+      loom_serve_text_request_history_path(history->failure, buffer);
+  iree_status_t contextual = iree_make_status(
+      code, "%s: %.*s", path,
+      (int)iree_min(message.size, (iree_host_size_t)INT_MAX), message.data);
+  return iree_status_join(contextual, status);
 }
 
 static iree_status_t loom_serve_text_chat_tool_limit(
@@ -1166,7 +1229,10 @@ static iree_status_t loom_serve_text_chat_request_render(
       history->chat->host_allocator, &history->state,
       history->chat->policy->has_render_context ? &history->context : NULL);
   IREE_TRACE_ZONE_END(z_begin);
-  IREE_RETURN_IF_ERROR(status);
+  if (!iree_status_is_ok(status)) {
+    history->failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT_BEGIN;
+    return status;
+  }
   IREE_TRACE_ZONE_BEGIN_NAMED(z_messages, "loom_serve_text_chat_messages");
   status = iree_json_enumerate_array_typed(
       fields[1].value, loom_serve_text_chat_history_message, history);
@@ -1179,7 +1245,10 @@ static iree_status_t loom_serve_text_chat_request_render(
       history->chat->host_allocator, &history->chat->output.initial_state,
       NULL);
   IREE_TRACE_ZONE_END(z_end);
-  IREE_RETURN_IF_ERROR(status);
+  if (!iree_status_is_ok(status)) {
+    history->failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT_END;
+    return status;
+  }
   history->chat->output.state = history->chat->output.initial_state;
   if (has_tools &&
       !iree_any_bit_set(history->chat->flags,
@@ -1240,14 +1309,17 @@ iree_status_t loom_serve_text_chat_initialize(
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t model_name,
     loom_serve_text_request_document_t document, uint64_t request_id,
     loom_serve_text_request_flags_t flags, iree_host_size_t default_max_tokens,
-    iree_allocator_t host_allocator, loom_serve_text_chat_t* out_chat) {
+    iree_allocator_t host_allocator, loom_serve_text_chat_t* out_chat,
+    loom_serve_text_request_location_t* out_failure) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_vm_buffer_length(document.body));
   loom_serve_text_chat_initialize_storage(policy, default_max_tokens,
                                           host_allocator, out_chat);
   out_chat->flags = flags;
-  loom_serve_text_chat_history_t history = {.model_name = model_name,
-                                            .chat = out_chat};
+  loom_serve_text_chat_history_t history = {
+      .model_name = model_name,
+      .failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT,
+      .chat = out_chat};
   iree_string_builder_initialize(host_allocator, &history.video.timestamps);
   iree_string_builder_initialize(host_allocator, &history.scratch);
   iree_string_builder_initialize(host_allocator, &history.content_records);
@@ -1263,6 +1335,7 @@ iree_status_t loom_serve_text_chat_initialize(
   if (iree_status_is_ok(status)) {
     IREE_TRACE_ZONE_BEGIN_NAMED(z_options,
                                 "loom_serve_text_chat_resolve_options");
+    history.failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_REQUEST_OPTIONS;
     status = loom_serve_text_chat_resolve_options(out_chat, document.body,
                                                   request_id);
     IREE_TRACE_ZONE_END(z_options);
@@ -1275,6 +1348,7 @@ iree_status_t loom_serve_text_chat_initialize(
   iree_string_builder_deinitialize(&history.scratch);
   iree_string_builder_deinitialize(&history.video.timestamps);
   if (!iree_status_is_ok(status)) {
+    *out_failure = history.failure;
     loom_serve_text_chat_deinitialize(out_chat);
   }
   IREE_RETURN_AND_END_ZONE(z0, status);

@@ -36,10 +36,58 @@ enum loom_serve_text_request_flag_bits_e {
 };
 typedef uint32_t loom_serve_text_request_flags_t;
 
+// The CPU borrower returns only host-owned facts for shared diagnostics.
+// The original status is private to the caller and may contain input bytes.
+typedef enum loom_serve_text_request_stage_e {
+  LOOM_SERVE_TEXT_REQUEST_STAGE_DOCUMENT = 0,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT_BEGIN,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_MESSAGE,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_CONTENT_PART,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_TOOL_CALL,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_RENDER_TOOL,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT_MESSAGE,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT_END,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_REQUEST_OPTIONS,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_COMPLETION,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_INPUT,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_SEQUENCE,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_MEDIA,
+  LOOM_SERVE_TEXT_REQUEST_STAGE_ADMISSION,
+} loom_serve_text_request_stage_t;
+
+// Only the failing visitor contributes an ordinal. Zero is a valid index,
+// so the stage determines which coordinates are present.
+typedef struct loom_serve_text_request_location_t {
+  // Host operation that produced the primary cause.
+  loom_serve_text_request_stage_t stage;
+  // Zero-based history entry for message, part and tool failures.
+  iree_host_size_t message_ordinal;
+  // Zero-based part or call within that message, when applicable.
+  iree_host_size_t element_ordinal;
+} loom_serve_text_request_location_t;
+
+// The longest path is messages[i].tool_calls[j] with two 20-digit indices
+// and a trailing NUL.
+#define LOOM_SERVE_TEXT_REQUEST_HISTORY_PATH_CAPACITY 64
+
+// Returns the path in |buffer|, or NULL for a request-wide operation. The
+// path is safe for both the client diagnostic and shared service telemetry.
+const char* loom_serve_text_request_history_path(
+    loom_serve_text_request_location_t location,
+    char buffer[LOOM_SERVE_TEXT_REQUEST_HISTORY_PATH_CAPACITY]);
+
+typedef struct loom_serve_text_preparation_t {
+  // Work disposition and owned status for the requesting consumer.
+  loom_service_preparation_result_t result;
+  // Location of the primary cause, meaningful only on error.
+  loom_serve_text_request_location_t location;
+} loom_serve_text_preparation_t;
+
 // Appends a producer's outcome and consumes its status. Sibling image
 // projections can fail independently. An operational failure takes precedence
-// over a validation decline.
-void loom_serve_text_preparation_join(loom_service_preparation_result_t* result,
+// over a validation decline. Returns true if the new cause became primary.
+bool loom_serve_text_preparation_join(loom_service_preparation_result_t* result,
                                       loom_service_work_result_t work,
                                       iree_status_t status);
 

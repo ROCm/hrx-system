@@ -74,28 +74,29 @@ loom_serve_text_pending_request_release(
 void loom_serve_text_pending_request_end(
     loom_serve_text_pending_request_t* request,
     loom_serve_text_lifecycle_t* lifecycle,
-    loom_service_preparation_result_t result, bool withdrawn,
+    loom_serve_text_preparation_t preparation, bool withdrawn,
     iree_allocator_t host_allocator) {
   const loom_serve_text_receipt_t receipt = request->receipt;
   loom_service_preparation_result_t media =
       loom_serve_text_pending_request_release(request, host_allocator);
-  loom_serve_text_preparation_join(&result, media.work, media.status);
+  loom_service_preparation_result_t result = preparation.result;
+  if (loom_serve_text_preparation_join(&result, media.work, media.status)) {
+    preparation.location = (loom_serve_text_request_location_t){
+        .stage = LOOM_SERVE_TEXT_REQUEST_STAGE_MEDIA};
+  }
+  loom_service_telemetry_diagnostic_t storage;
+  const loom_service_telemetry_diagnostic_t* reason =
+      loom_serve_text_lifecycle_preparation_reason(
+          lifecycle, preparation.location, iree_status_code(result.status),
+          &storage);
   if (withdrawn) {
-    const bool unavailable = !iree_status_is_ok(lifecycle->failure);
+    loom_serve_text_lifecycle_withdraw(lifecycle, receipt, result.work, reason,
+                                       lifecycle->failure);
     if (result.work == LOOM_SERVICE_WORK_DECLINED) {
-      loom_serve_text_lifecycle_diagnose(lifecycle, receipt.serial,
-                                         result.status);
+      iree_status_free(result.status);
       result.status = iree_ok_status();
     }
-    loom_serve_text_lifecycle_end(
-        lifecycle, receipt,
-        loom_service_request_outcome(
-            unavailable ? LOOM_SERVICE_WORK_FAILED : result.work,
-            LOOM_SERVICE_DELIVERY_WITHDRAWN),
-        0,
-        result.work == LOOM_SERVICE_WORK_FAILED ? result.status
-                                                : lifecycle->failure);
-    if (unavailable) {
+    if (!iree_status_is_ok(lifecycle->failure)) {
       iree_status_t status = loom_serve_text_sink_unavailable(
           request->sink, result.status, lifecycle->failure);
       if (!iree_status_is_ok(status)) {
@@ -106,11 +107,9 @@ void loom_serve_text_pending_request_end(
     }
     return;
   }
-  loom_service_telemetry_diagnostic_t reason;
-  loom_serve_text_lifecycle_capture_reason(lifecycle, result.status, &reason);
   bool delivered = false;
   iree_status_t status = loom_serve_text_sink_reply_error(
       request->sink, result.status, &delivered);
-  loom_serve_text_lifecycle_reply(lifecycle, receipt, result.work, &reason,
+  loom_serve_text_lifecycle_reply(lifecycle, receipt, result.work, reason,
                                   status, delivered);
 }

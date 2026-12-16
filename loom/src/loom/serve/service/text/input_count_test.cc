@@ -435,8 +435,8 @@ TEST_F(InputCountOutcomeTest, ValidationFailuresRemainRequestLocal) {
     ASSERT_NO_FATAL_FAILURE(Enqueue(&client));
     IREE_ASSERT_OK(loom_serve_text_input_count_complete(
         &queries_, false, iree_ok_status(),
-        {LOOM_SERVICE_WORK_DECLINED, iree_make_status(code)}, &lifecycle_,
-        &scratch_));
+        {.result = {LOOM_SERVICE_WORK_DECLINED, iree_make_status(code)}},
+        &lifecycle_, &scratch_));
     const auto response = Read(client);
     EXPECT_EQ(response.find(code == IREE_STATUS_UNIMPLEMENTED ? "HTTP/1.1 501"
                             : code == IREE_STATUS_RESOURCE_EXHAUSTED

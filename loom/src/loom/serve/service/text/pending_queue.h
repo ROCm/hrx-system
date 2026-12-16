@@ -119,13 +119,14 @@ static inline iree_host_size_t loom_serve_text_pending_queue_input_origin(
 // loan. Renders once and publishes the selected idle row only after release.
 // The supplied rows and logical geometry remain immutable during this loan;
 // no concurrent physical-pool usage or admission state is read. Request
-// outcomes move to out_result. Only shared failures escape through the task.
+// outcomes move to out_preparation. Only shared failures escape through the
+// task.
 iree_status_t loom_serve_text_pending_queue_prepare(
     loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
     iree_host_size_t default_max_tokens, iree_host_size_t row_count,
     loom_serve_text_session_t* const* sessions,
     const loom_serve_text_pool_usage_t* geometry,
-    loom_service_preparation_result_t* out_result);
+    loom_serve_text_preparation_t* out_preparation);
 
 // Transfers the prepared request and any cached logical history into its row
 // after successful native reservation. CPU/device/media loans have retired;

@@ -486,6 +486,19 @@ how to continue. EOS returns `tool_calls` when calls were generated, or `stop`
 otherwise. History with an omitted suffix cannot reuse different retained
 device state.
 
+Chat generation and [input counting](#count-a-chat-before-generating) validate
+the supplied history before streaming begins. A rejected entry returns a JSON
+`loom_request_error` even with `stream:true`. The message identifies the
+zero-based position in the submitted arrays. For example,
+`messages[4].tool_calls[1]: tool function name must be 1 to 128 bytes` points
+to the second call in the fifth message. The name rule in this example belongs
+to the selected model. A content part can likewise be identified by
+`messages[4].content[1]`. A rejection of the message as a whole names just
+`messages[4]`.
+
+Correct the indicated entry before resubmitting the history. Dropping a call
+can strand a later tool reply that refers to its ID.
+
 An output translation failure returns an error object with
 `"type":"loom_output_error"`. Until Loom commits the final response headers,
 the client receives HTTP 500 and a JSON error body, even with `stream:true`.

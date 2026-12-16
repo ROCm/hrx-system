@@ -682,21 +682,21 @@ static iree_status_t loom_serve_text_prepare_media(
 
 static void loom_serve_text_end_prepared(
     loom_serve_text_service_t* service,
-    loom_service_preparation_result_t result, bool withdrawn) {
+    loom_serve_text_preparation_t preparation, bool withdrawn) {
   loom_serve_text_pending_request_t* pending =
       service->pending.prepared.request;
   const iree_host_size_t index = service->pending.prepared.index;
   loom_serve_text_media_projector_cancel(service->projector, pending->media);
-  loom_serve_text_pending_request_end(pending, &service->lifecycle, result,
+  loom_serve_text_pending_request_end(pending, &service->lifecycle, preparation,
                                       withdrawn, service->host_allocator);
   loom_serve_text_pending_remove(service, index);
 }
 
 iree_status_t loom_serve_text_complete_preparation(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags,
-    iree_status_t task_status, loom_service_preparation_result_t result) {
+    iree_status_t task_status, loom_serve_text_preparation_t preparation) {
   if (!iree_status_is_ok(task_status)) {
-    iree_status_free(result.status);
+    iree_status_free(preparation.result.status);
     return task_status;
   }
   loom_serve_text_pending_request_t* pending =
@@ -704,8 +704,8 @@ iree_status_t loom_serve_text_complete_preparation(
   const bool withdrawn =
       iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING) ||
       !loom_serve_text_sink_is_open(pending->sink);
-  if (withdrawn || result.work != LOOM_SERVICE_WORK_COMPLETED) {
-    loom_serve_text_end_prepared(service, result, withdrawn);
+  if (withdrawn || preparation.result.work != LOOM_SERVICE_WORK_COMPLETED) {
+    loom_serve_text_end_prepared(service, preparation, withdrawn);
   } else {
     service->pending.prepared.session =
         service->pending.prepared.resolved_session;
@@ -835,7 +835,12 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
       break;
     }
     if (media.work != LOOM_SERVICE_WORK_COMPLETED) {
-      loom_serve_text_end_prepared(service, media, /*withdrawn=*/false);
+      loom_serve_text_end_prepared(
+          service,
+          (loom_serve_text_preparation_t){
+              .result = media,
+              .location.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_MEDIA},
+          /*withdrawn=*/false);
       continue;
     }
     if (service->completion.work != TEXT_WORK_NONE) {
@@ -952,17 +957,16 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
         }
         break;
       }
-      loom_serve_text_end_prepared(
-          service,
-          (loom_service_preparation_result_t){
-              LOOM_SERVICE_WORK_DECLINED,
-              iree_make_status(
-                  IREE_STATUS_RESOURCE_EXHAUSTED,
-                  "retained state leaves insufficient completion capacity; "
-                  "release a checkpoint, lower max_tokens, or use elastic "
-                  "backing "
-                  "with a larger memory budget")},
-          /*withdrawn=*/false);
+      const loom_serve_text_preparation_t declined = {
+          .result = {.work = LOOM_SERVICE_WORK_DECLINED,
+                     .status = iree_make_status(
+                         IREE_STATUS_RESOURCE_EXHAUSTED,
+                         "retained state leaves insufficient completion "
+                         "capacity; release a checkpoint, lower max_tokens, "
+                         "or use elastic backing with a larger memory budget")},
+          .location.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_ADMISSION,
+      };
+      loom_serve_text_end_prepared(service, declined, /*withdrawn=*/false);
       continue;
     }
     status = loom_serve_text_admit_request(service, flags);

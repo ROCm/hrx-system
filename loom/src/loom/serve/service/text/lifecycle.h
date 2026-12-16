@@ -9,6 +9,7 @@
 
 #include "loom/serve/service/text/epoch.h"
 #include "loom/serve/service/text/heartbeat.h"
+#include "loom/serve/service/text/request.h"
 #include "loom/serve/service/text/scheduling_quantum.h"
 #include "loom/serve/service/text/session.h"
 #include "loom/service/outcome.h"
@@ -47,8 +48,17 @@ void loom_serve_text_lifecycle_deinitialize(
 loom_serve_text_receipt_t loom_serve_text_lifecycle_begin(
     loom_serve_text_lifecycle_t* lifecycle);
 
-// Saves the bounded reason before a consuming reply can transfer the original
-// status to a caller or destroy the recipient. Only history reads these bytes.
+// Returns a reason in |storage|, or NULL on success or with history disabled.
+// A source diagnostic can contain the entire prompt. Only the code, host
+// operation and available coordinates cross into shared history.
+const loom_service_telemetry_diagnostic_t*
+loom_serve_text_lifecycle_preparation_reason(
+    const loom_serve_text_lifecycle_t* lifecycle,
+    loom_serve_text_request_location_t location, iree_status_code_t code,
+    loom_service_telemetry_diagnostic_t* storage);
+
+// Saves a host-authored admission or control reason before a consuming reply
+// can transfer the original status to a caller or destroy the recipient.
 void loom_serve_text_lifecycle_capture_reason(
     const loom_serve_text_lifecycle_t* lifecycle, const iree_status_t status,
     loom_service_telemetry_diagnostic_t* out_reason);
@@ -61,12 +71,14 @@ void loom_serve_text_lifecycle_reply(
     const loom_service_telemetry_diagnostic_t* reason, iree_status_t status,
     bool delivered);
 
-// Records the final protocol outcome; status is borrowed, not consumed.
-void loom_serve_text_lifecycle_end(loom_serve_text_lifecycle_t* lifecycle,
-                                   loom_serve_text_receipt_t receipt,
-                                   loom_service_telemetry_outcome_t outcome,
-                                   uint64_t input_tokens,
-                                   const iree_status_t borrowed_status);
+// Settles a withdrawn receipt. A decline is recorded separately from the
+// cancellation or model failure. Definite work failures remain primary.
+// Both the projected request reason and the shared model failure are borrowed.
+void loom_serve_text_lifecycle_withdraw(
+    loom_serve_text_lifecycle_t* lifecycle, loom_serve_text_receipt_t receipt,
+    loom_service_work_result_t work,
+    const loom_service_telemetry_diagnostic_t* reason,
+    const iree_status_t model_failure);
 
 // Consumes status after recording a bounded reason when history is enabled.
 void loom_serve_text_lifecycle_diagnose(loom_serve_text_lifecycle_t* lifecycle,
