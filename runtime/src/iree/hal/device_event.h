@@ -209,6 +209,22 @@ static inline iree_hal_device_event_t iree_hal_device_event_default(void) {
 // Device event payloads
 //===----------------------------------------------------------------------===//
 
+// Tests whether an unaligned standard payload declares a complete record of
+// |abi_version| containing at least |prefix_length| bytes. Referenced storage
+// must still be provided by a trusted in-process producer.
+static inline bool iree_hal_device_event_payload_has_prefix(
+    iree_const_byte_span_t payload, uint32_t abi_version,
+    iree_host_size_t prefix_length) {
+  // Standard records start with the length and ABI version, in that order.
+  uint32_t header[2];
+  if (!payload.data || payload.data_length < sizeof(header)) {
+    return false;
+  }
+  memcpy(header, payload.data, sizeof(header));
+  return header[1] == abi_version && header[0] >= prefix_length &&
+         header[0] <= payload.data_length;
+}
+
 // ASAN access kind that triggered a report.
 typedef uint32_t iree_hal_device_asan_access_kind_t;
 enum iree_hal_device_asan_access_kind_bits_t {
@@ -489,11 +505,13 @@ typedef struct iree_hal_device_printf_event_t {
 typedef uint32_t iree_hal_device_driver_failure_flags_t;
 enum iree_hal_device_driver_failure_flag_bits_t {
   IREE_HAL_DEVICE_DRIVER_FAILURE_FLAG_NONE = 0u,
+  // The version 0 record includes a callback-scoped status after the prefix.
+  IREE_HAL_DEVICE_DRIVER_FAILURE_FLAG_HAS_STATUS = 1u << 0,
 };
 
-// Low-level backend/device/driver failure payload.
+// Fixed version 0 prefix of a driver failure payload.
 typedef struct iree_hal_device_driver_failure_event_t {
-  // Size of this record in bytes.
+  // Size in bytes of the entire record, including any extensions.
   uint32_t record_length;
   // ABI version of this failure payload.
   uint32_t abi_version;
@@ -503,9 +521,33 @@ typedef struct iree_hal_device_driver_failure_event_t {
   iree_hal_device_driver_failure_flags_t flags;
   // Backend-native result code, or 0 when unavailable.
   uint64_t backend_result_code;
-  // Borrowed human-readable message when available.
+  // Borrowed context or primary status message when available.
   iree_string_view_t message;
 } iree_hal_device_driver_failure_event_t;
+
+// Read-only driver failure, valid only during the sink callback.
+typedef struct iree_hal_device_driver_failure_view_t {
+  // Common prefix, including any backend result and explanatory context.
+  iree_hal_device_driver_failure_event_t report;
+  // Original status if HAS_STATUS is set, otherwise just the mapped code.
+  // The sink may inspect or format this handle but must not consume or save it.
+  iree_status_t status;
+} iree_hal_device_driver_failure_view_t;
+
+// Reads an unaligned failure payload without allocating or formatting.
+// Returns false for a different family, unsupported ABI, or incomplete record.
+// A successful read borrows all referenced storage from |event|.
+IREE_API_EXPORT bool iree_hal_device_event_read_driver_failure(
+    const iree_hal_device_event_t* event,
+    iree_hal_device_driver_failure_view_t* out_failure);
+
+// Streams the private failure message, including distinct context and the full
+// original status when present. Native-only reports emit their message as is.
+// Returns false if |output_fn| stops. Status formatting may allocate scratch
+// for large payloads such as stack traces.
+IREE_API_EXPORT bool iree_hal_device_driver_failure_format_to(
+    const iree_hal_device_driver_failure_view_t* failure,
+    iree_status_output_fn_t output_fn, void* user_data);
 
 //===----------------------------------------------------------------------===//
 // iree_hal_device_event_sink_t
@@ -542,6 +584,17 @@ static inline void iree_hal_device_event_sink_publish(
   IREE_ASSERT_ARGUMENT(event);
   sink.fn(sink.user_data, event);
 }
+
+// Publishes an existing non-OK status as an ERROR driver failure. The caller
+// retains ownership. Empty |context| selects the original primary message for
+// prefix readers. Publication borrows the status and context synchronously
+// without cloning, formatting, or capturing a new stack. Native-only reports
+// can publish the fixed prefix directly with
+// iree_hal_device_event_sink_publish.
+IREE_API_EXPORT void iree_hal_device_event_sink_publish_status(
+    iree_hal_device_event_sink_t sink,
+    const iree_hal_device_event_source_t* source, const iree_status_t status,
+    iree_string_view_t context);
 
 // Discard sink callback used by iree_hal_device_event_sink_discard().
 static inline void iree_hal_device_event_sink_discard_callback(
