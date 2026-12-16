@@ -131,10 +131,9 @@ int iree_unicode_utf8_encode(uint32_t codepoint, char* out_buffer);
 // or 0 if |codepoint| is invalid.
 int iree_unicode_utf8_encoded_length(uint32_t codepoint);
 
-// Returns the expected UTF-8 sequence length from a lead byte (1-4).
-// For invalid lead bytes (continuation bytes 0x80-0xBF), returns 1.
-// This is useful for advancing through UTF-8 text byte-by-byte when
-// character boundaries are needed but full decoding is not required.
+// Returns the expected UTF-8 sequence length (1-4) from the leading bits of
+// |byte|. Continuation bytes and bytes 0xF8-0xFF yield 1. The length alone
+// does not establish that the sequence is valid.
 static inline iree_host_size_t iree_unicode_utf8_sequence_length(uint8_t byte) {
   if ((byte & 0x80) == 0) {
     return 1;  // ASCII: 0xxxxxxx
@@ -151,9 +150,9 @@ static inline iree_host_size_t iree_unicode_utf8_sequence_length(uint8_t byte) {
   return 1;  // Invalid/continuation byte: advance by 1
 }
 
-// Validates that |bytes| forms a valid UTF-8 sequence of |length| bytes.
-// Returns true if valid, false if invalid (bad continuation bytes or overlong).
-// Faster than utf8_decode() when the codepoint value is not needed.
+// Checks continuation bytes, shortest encoding, and Unicode scalar range.
+// |length| must be iree_unicode_utf8_sequence_length(bytes[0]) and all
+// |length| bytes must be available.
 static inline bool iree_unicode_utf8_is_valid_sequence(
     const uint8_t* bytes, iree_host_size_t length) {
   if (length == 0 || length > 4) {

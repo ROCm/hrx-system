@@ -243,73 +243,107 @@ static bool iree_json_is_hex_digit(char c) {
          (c >= 'A' && c <= 'F');
 }
 
+// Simple escapes all decode to nonzero ASCII bytes. Only \u0000 encodes NUL.
+static const char iree_json_simple_escapes[256] = {
+    ['"'] = '"',  ['\\'] = '\\', ['/'] = '/',  ['b'] = '\b',
+    ['f'] = '\f', ['n'] = '\n',  ['r'] = '\r', ['t'] = '\t',
+};
+
+// A quote, backslash, or raw control byte ends a run of ordinary bytes.
+static inline bool iree_json_is_string_marker(uint8_t byte) {
+  return byte < 0x20 || byte == '"' || byte == '\\';
+}
+
+// Returns the number of ordinary bytes before a marker or the end of the span.
+static inline iree_host_size_t iree_json_string_prefix_length(
+    const char* data, iree_host_size_t size) {
+  iree_host_size_t length = 0;
+  while (length < size && !iree_json_is_string_marker((uint8_t)data[length])) {
+    ++length;
+  }
+  return length;
+}
+
 iree_status_t iree_json_consume_string(iree_string_view_t* str,
                                        iree_string_view_t* out_value) {
   *out_value = iree_string_view_empty();
-  if (!iree_string_view_starts_with(*str, IREE_SV("\""))) {
+  const iree_string_view_t input = *str;
+  if (!iree_string_view_starts_with_char(input, '"')) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "missing string \" prefix");
   }
-  iree_host_size_t start = 1;
-  iree_host_size_t end = 0;
-  for (iree_host_size_t i = start; i < str->size; ++i) {
-    char c = str->data[i];
-    if (c == '\"') {
-      // Unescaped quote is end of string.
-      end = i;
-      break;
-    } else if ((unsigned char)c < 0x20) {
-      // Control characters must be escaped per RFC 8259.
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "unescaped control character 0x%02X in string",
-                              (unsigned char)c);
-    } else if (c == '\\') {
-      if (i + 1 >= str->size) {
-        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "escape code with no contents");
+  const iree_host_size_t block_size = 16;
+  iree_host_size_t position = 1;
+  while (position < input.size) {
+    // A constant bound lets the compiler unroll the first block. Short keys
+    // and closely spaced escapes need only the bytes up to the first marker.
+    if (input.size - position >= block_size) {
+      const iree_host_size_t length =
+          iree_json_string_prefix_length(input.data + position, block_size);
+      position += length;
+      if (length == block_size) {
+        // Extend the run by whole blocks. Leave the first block containing
+        // a marker for the scalar scan above.
+        while (input.size - position >= block_size) {
+          bool has_marker = false;
+          for (iree_host_size_t i = 0; i < block_size; ++i) {
+            has_marker |=
+                iree_json_is_string_marker((uint8_t)input.data[position + i]);
+          }
+          if (has_marker) {
+            break;
+          }
+          position += block_size;
+        }
+        continue;
       }
-      // Escaped sequence - usually 1 but may be 4 for \uNNNN.
-      switch (str->data[++i]) {
-        case '\"':
-        case '\\':
-        case '/':
-        case 'b':
-        case 'f':
-        case 'n':
-        case 'r':
-        case 't':
-          break;  // ok
-        case 'u':
-          //   'u' hex hex hex hex
-          if (i + 4 >= str->size) {
-            return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                    "truncated unicode escape code");
-          }
-          // Validate hex digits.
-          for (int j = 1; j <= 4; ++j) {
-            if (!iree_json_is_hex_digit(str->data[i + j])) {
-              return iree_make_status(
-                  IREE_STATUS_INVALID_ARGUMENT,
-                  "invalid hex digit '%c' in unicode escape", str->data[i + j]);
-            }
-          }
-          i += 4;
-          break;
-        default:
-          return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                  "unrecognized string escape code \\%c",
-                                  str->data[i]);
+    } else {
+      position += iree_json_string_prefix_length(input.data + position,
+                                                 input.size - position);
+      if (position == input.size) {
+        break;
       }
     }
+
+    const uint8_t byte = (uint8_t)input.data[position];
+    if (byte == '"') {
+      *out_value = iree_make_string_view(input.data + 1, position - 1);
+      *str = iree_make_string_view(input.data + position + 1,
+                                   input.size - position - 1);
+      return iree_ok_status();
+    }
+    if (byte != '\\') {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "unescaped control character 0x%02X in string",
+                              byte);
+    }
+    if (++position == input.size) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "escape code with no contents");
+    }
+    const uint8_t escape = (uint8_t)input.data[position++];
+    if (iree_json_simple_escapes[escape]) {
+      continue;
+    }
+    if (escape != 'u') {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "unrecognized string escape code \\%c", escape);
+    }
+    if (input.size - position < 4) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "truncated unicode escape code");
+    }
+    for (int i = 0; i < 4; ++i) {
+      const char digit = input.data[position + i];
+      if (!iree_json_is_hex_digit(digit)) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "invalid hex digit '%c' in unicode escape",
+                                digit);
+      }
+    }
+    position += 4;
   }
-  if (end == 0) {
-    // Didn't find closing quote.
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "unterminated string");
-  }
-  *out_value = iree_string_view_substr(*str, start, end - start);
-  *str = iree_string_view_substr(*str, end + 1, IREE_HOST_SIZE_MAX);
-  return iree_ok_status();
+  return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "unterminated string");
 }
 
 static iree_status_t iree_json_consume_object_impl(
@@ -920,60 +954,19 @@ iree_status_t iree_json_unescape_string(iree_string_view_t escaped_string,
                                         iree_host_size_t out_string_capacity,
                                         char* out_string,
                                         iree_host_size_t* out_string_length) {
-  iree_host_size_t output_len = 0;
+  iree_host_size_t output_length = 0;
   iree_host_size_t i = 0;
-
   while (i < escaped_string.size) {
-    char c = escaped_string.data[i];
-
-    if (c != '\\') {
-      // Regular character - copy directly.
-      if (out_string && output_len < out_string_capacity) {
-        out_string[output_len] = c;
+    char c = escaped_string.data[i++];
+    if (c == '\\') {
+      if (i == escaped_string.size) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "escape sequence at end of string");
       }
-      ++output_len;
-      ++i;
-      continue;
-    }
-
-    // Escape sequence.
-    if (i + 1 >= escaped_string.size) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "escape sequence at end of string");
-    }
-    ++i;  // Skip backslash.
-    c = escaped_string.data[i];
-    ++i;
-
-    char unescaped;
-    switch (c) {
-      case '"':
-        unescaped = '"';
-        break;
-      case '\\':
-        unescaped = '\\';
-        break;
-      case '/':
-        unescaped = '/';
-        break;
-      case 'b':
-        unescaped = '\b';
-        break;
-      case 'f':
-        unescaped = '\f';
-        break;
-      case 'n':
-        unescaped = '\n';
-        break;
-      case 'r':
-        unescaped = '\r';
-        break;
-      case 't':
-        unescaped = '\t';
-        break;
-      case 'u': {
+      const uint8_t escape = (uint8_t)escaped_string.data[i++];
+      if (escape == 'u') {
         // Unicode escape: \uNNNN or surrogate pair \uD800-\uDBFF \uDC00-\uDFFF.
-        if (i + 4 > escaped_string.size) {
+        if (escaped_string.size - i < 4) {
           return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                   "truncated unicode escape");
         }
@@ -985,7 +978,7 @@ iree_status_t iree_json_unescape_string(iree_string_view_t escaped_string,
         // Check for surrogate pair (high surrogate).
         if (codepoint >= 0xD800 && codepoint <= 0xDBFF) {
           // Must be followed by low surrogate.
-          if (i + 6 > escaped_string.size || escaped_string.data[i] != '\\' ||
+          if (escaped_string.size - i < 6 || escaped_string.data[i] != '\\' ||
               escaped_string.data[i + 1] != 'u') {
             return iree_make_status(
                 IREE_STATUS_INVALID_ARGUMENT,
@@ -1010,42 +1003,37 @@ iree_status_t iree_json_unescape_string(iree_string_view_t escaped_string,
                                   (unsigned)codepoint);
         }
 
-        // Encode codepoint as UTF-8.
-        char utf8_buf[4];
-        int utf8_len = iree_unicode_utf8_encode(codepoint, utf8_buf);
-        if (utf8_len == 0) {
-          return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                  "invalid unicode codepoint 0x%X",
-                                  (unsigned)codepoint);
-        }
-        for (int j = 0; j < utf8_len; ++j) {
-          if (out_string && output_len < out_string_capacity) {
-            out_string[output_len] = utf8_buf[j];
+        // A non-surrogate code unit or valid pair is a Unicode scalar value.
+        char utf8[IREE_UNICODE_UTF8_MAX_BYTE_LENGTH];
+        const int utf8_length = iree_unicode_utf8_encode(codepoint, utf8);
+        for (int j = 0; j < utf8_length; ++j) {
+          if (out_string && output_length < out_string_capacity) {
+            out_string[output_length] = utf8[j];
           }
-          ++output_len;
+          ++output_length;
         }
-        continue;  // Already handled output.
+        continue;
       }
-      default:
+      c = iree_json_simple_escapes[escape];
+      if (!c) {
         return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "unrecognized escape sequence '\\%c'", c);
+                                "unrecognized escape sequence '\\%c'", escape);
+      }
     }
-
-    // Single character escape.
-    if (out_string && output_len < out_string_capacity) {
-      out_string[output_len] = unescaped;
+    if (out_string && output_length < out_string_capacity) {
+      out_string[output_length] = c;
     }
-    ++output_len;
+    ++output_length;
   }
 
-  *out_string_length = output_len;
+  *out_string_length = output_length;
 
   // Check if buffer was too small.
-  if (out_string && output_len > out_string_capacity) {
+  if (out_string && output_length > out_string_capacity) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "buffer too small: need %" PRIhsz
                             " bytes, have %" PRIhsz,
-                            output_len, out_string_capacity);
+                            output_length, out_string_capacity);
   }
 
   return iree_ok_status();

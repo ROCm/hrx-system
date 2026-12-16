@@ -179,6 +179,35 @@ TEST(UnicodeUtf8Test, Validate) {
       iree_make_string_view(invalid, sizeof(invalid) - 1)));
 }
 
+TEST(UnicodeUtf8Test, ValidateMultibyteSequencesWithinAsciiRuns) {
+  for (size_t offset = 0; offset < 64; ++offset) {
+    SCOPED_TRACE(offset);
+    const std::string prefix(offset, '\0');
+    const std::string suffix(64, '\x7F');
+    for (const char* sequence :
+         {"\xC2\x80", "\xE4\xB8\xAD", "\xEF\xBF\xBD", "\xF4\x8F\xBF\xBF"}) {
+      const std::string text = prefix + sequence + suffix;
+      const size_t end = text.size() - suffix.size();
+      EXPECT_TRUE(iree_unicode_utf8_validate(
+          iree_make_string_view(text.data(), text.size())));
+      EXPECT_TRUE(
+          iree_unicode_utf8_validate(iree_make_string_view(text.data(), end)));
+      // Truncating inside a sequence fails even when the missing bytes are
+      // readable just beyond the end of the view.
+      for (size_t length = offset + 1; length < end; ++length) {
+        EXPECT_FALSE(iree_unicode_utf8_validate(
+            iree_make_string_view(text.data(), length)));
+      }
+    }
+    for (const char* sequence : {"\x80", "\xC0\x80", "\xE4\x7F\xAD",
+                                 "\xED\xA0\x80", "\xF4\x90\x80\x80"}) {
+      const std::string text = prefix + sequence + suffix;
+      EXPECT_FALSE(iree_unicode_utf8_validate(
+          iree_make_string_view(text.data(), text.size())));
+    }
+  }
+}
+
 TEST(UnicodeUtf8Test, EncodedLength) {
   EXPECT_EQ(iree_unicode_utf8_encoded_length('A'), 1);
   EXPECT_EQ(iree_unicode_utf8_encoded_length(0x00E9), 2);

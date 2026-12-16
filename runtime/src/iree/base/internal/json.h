@@ -23,8 +23,13 @@
 //
 // Constraints:
 // - No streaming support (entire input must be in memory)
-// - String values are returned raw (with escape sequences)
+// - String values are returned raw (with escape sequences). Callers accepting
+//   untrusted text must check UTF-8 for the complete input separately.
 // - Number parsing is basic (use iree_json_parse_* helpers for conversion)
+//
+// Object and array visitors expect a single value span and may stop early.
+// To establish a complete document, consume the root value followed by
+// iree_json_consume_insignificant and require the cursor to be empty.
 //
 // Usage:
 //   iree_string_view_t json = IREE_SV("{\"key\": 123}");
@@ -122,9 +127,9 @@ iree_status_t iree_json_consume_keyword(iree_string_view_t* str,
 iree_status_t iree_json_consume_number(iree_string_view_t* str,
                                        iree_string_view_t* out_value);
 
-// Consumes a JSON string from |str|.
-// The returned value excludes the surrounding quotes but includes any escape
-// sequences as-is. Use iree_json_unescape_string() to decode escape sequences.
+// Consumes a quoted string from |str|, checking control bytes and escape
+// spelling. The returned span excludes the quotes and preserves escapes.
+// iree_json_unescape_string checks surrogate pairing when decoding escapes.
 iree_status_t iree_json_consume_string(iree_string_view_t* str,
                                        iree_string_view_t* out_value);
 
@@ -303,14 +308,12 @@ iree_status_t iree_json_enumerate_lines(iree_string_view_t input,
 // String Unescaping
 //===----------------------------------------------------------------------===//
 
-// Unescapes a JSON string value, writing UTF-8 to the output buffer.
+// Decodes JSON escapes to UTF-8 and copies unescaped bytes verbatim.
 // |escaped_string| is the raw string content (without surrounding quotes).
 // |out_string_capacity| is the size of the output buffer in bytes.
-// |out_string| receives the unescaped UTF-8 string (not NUL-terminated).
-// |out_string_length| receives the actual length written.
-//
-// If |out_string_capacity| is 0 or |out_string| is NULL, only computes the
-// required length and returns it in |out_string_length|.
+// |out_string| receives the decoded bytes without a NUL terminator.
+// |out_string_length| receives the required length in bytes. Pass NULL for
+// |out_string| to measure the required length without writing.
 //
 // Handles all RFC 8259 escape sequences:
 //   \" \\ \/ \b \f \n \r \t  - single character escapes
