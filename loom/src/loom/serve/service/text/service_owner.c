@@ -12,7 +12,7 @@
 
 bool loom_serve_text_has_work(const loom_serve_text_service_t* service) {
   return service->completion.work != TEXT_WORK_NONE ||
-         service->cpu_work != TEXT_CPU_WORK_NONE;
+         service->cpu_work != TEXT_CPU_WORK_NONE || service->growth.acquisition;
 }
 
 iree_status_t loom_serve_text_await_work(loom_serve_text_service_t* service,

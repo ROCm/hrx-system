@@ -493,13 +493,12 @@ The model can extend its primary workspace along with the resident directory
 and tables. Bytes already present in that workspace survive growth, and future
 submissions see the enlarged buffer. The native owner joins accepted model work
 before growth. A task evaluates the source layout and allocates host session
-records, then the server owner submits native growth and publishes the
-replacement after its queue frontier completes. Other models
-remain schedulable throughout preparation and the asynchronous device wait.
-Programs and weights remain loaded. Virtual backing
-remaps the same physical slabs; fixed backing copies retained bytes at this cold
-boundary and temporarily requires both allocations. Unused virtual capacity does
-not acquire physical memory until request admission needs it.
+records. The server reserves replacement buffers alongside the old ones
+before migrating data and publishes the new directory after the copies finish.
+Other models remain schedulable during preparation and device work. Programs
+and weights remain loaded. Sparse cache planes retain their physical pages.
+Both fixed and elastic pools can need additional backing for enlarged tables
+and other fully backed buffers. Unused cache addresses consume no pages.
 
 Shared prefixes and explicit checkpoints keep immutable endpoint references.
 A branch needs a private recurrent writer without copying the entire KV prefix.

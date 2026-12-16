@@ -420,11 +420,18 @@ iree_status_t loom_serve_text_model_prepare_resize(
     loom_serve_text_model_t* model, iree_host_size_t row_count,
     loom_serve_text_resize_t** out_resize);
 
-// Releases unconsumed source results. Safe after submission on success/failure;
-// accepted native work retains everything it borrowed independently.
+// Releases unconsumed source results and replacement roots. Any acquisition
+// must have settled first. Submitted copies retain their buffers independently.
 void loom_serve_text_resize_free(loom_serve_text_resize_t* resize);
 
-// Applies a prepared growth on the serialized server/pool owner. Programs,
+// Attempts optional growth on the pool owner. When capacity is unavailable
+// returns false and leaves the model unchanged. Advance any accepted edit
+// before submission or cancellation. The resize owns the replacement slots.
+iree_status_t loom_serve_text_model_acquire_resize(
+    loom_serve_text_model_t* model, loom_serve_text_resize_t* resize,
+    bool* out_admitted, loom_runtime_storage_acquisition_t** out_acquisition);
+
+// Applies admitted growth on the serialized server/pool owner. Programs,
 // parameters, submission limits, and existing handles survive. Virtual backing
 // retains slabs; fixed backing copies at this cold boundary. Returns accepted
 // queue readiness without waiting. Submission failure retains accepted work

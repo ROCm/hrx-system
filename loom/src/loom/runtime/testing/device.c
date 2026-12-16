@@ -73,6 +73,35 @@ iree_status_t loom_runtime_test_workspace_await_idle(
   return status;
 }
 
+typedef struct loom_runtime_test_storage_wait_t {
+  // Owned through completion.
+  loom_runtime_storage_acquisition_t* acquisition;
+  // Terminal placement or native backing result.
+  iree_status_t status;
+} loom_runtime_test_storage_wait_t;
+
+static bool loom_runtime_test_storage_complete(void* user_data) {
+  loom_runtime_test_storage_wait_t* wait = user_data;
+  wait->status =
+      loom_runtime_storage_acquisition_advance(&wait->acquisition, false);
+  return !wait->acquisition;
+}
+
+iree_status_t loom_runtime_test_storage_await(
+    loom_runtime_workspace_t* workspace,
+    loom_runtime_storage_acquisition_t* acquisition) {
+  if (!acquisition) {
+    return iree_ok_status();
+  }
+  loom_runtime_test_storage_wait_t wait = {.acquisition = acquisition};
+  iree_notification_t notification;
+  iree_notification_initialize(&notification);
+  iree_status_t status = loom_runtime_workspace_await(
+      workspace, &notification, loom_runtime_test_storage_complete, &wait);
+  iree_notification_deinitialize(&notification);
+  return iree_status_join(status, wait.status);
+}
+
 typedef struct loom_runtime_test_capacity_wait_t {
   // Joins the callback's last access before stack ownership ends.
   iree_slim_mutex_t mutex;

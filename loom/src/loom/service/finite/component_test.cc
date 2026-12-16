@@ -137,8 +137,8 @@ class FiniteComponentTest : public ::testing::Test {
     IREE_ASSERT_OK(loom_runtime_test_application_acquire(
         &application_options, host_allocator_, &application));
     device_ = loom_runtime_test_application_device_at(application, 0);
-    storage_owner_ = loom_runtime_device_group_pool_at(
-        loom_runtime_test_application_device_group(application), 0);
+    group_ = loom_runtime_test_application_device_group(application);
+    storage_owner_ = loom_runtime_device_group_pool_at(group_, 0);
     directory_ = iree::testing::MakeTempFilePath("finite_component");
     ASSERT_TRUE(std::filesystem::create_directory(directory_));
     const char* source_path = std::getenv("LOOM_SERVE_TEST_COMPONENT_SOURCE");
@@ -500,6 +500,8 @@ class FiniteComponentTest : public ::testing::Test {
   iree_allocator_t host_allocator_ = iree_allocator_system();
   // Borrowed physical owner shared by both tested components.
   loom_runtime_device_t* device_ = nullptr;
+  // Application group retaining the named pools.
+  loom_runtime_device_group_t* group_ = nullptr;
   // Explicit storage owner selected independently from execution placement.
   loom_runtime_pool_t* storage_owner_ = nullptr;
   // Real shared-executor owner for cold lifecycle operations.
@@ -736,6 +738,31 @@ TEST_F(FiniteComponentTest, TrimPreservesExplicitRetention) {
   IREE_ASSERT_OK(Prepare(component_, &model));
   EXPECT_FALSE(loom_runtime_residency_is_pinned(
       loom_service_finite_model_residency(model)));
+}
+
+TEST_F(FiniteComponentTest, DeclaredRootCannotFundItsFirstPhysicalParent) {
+  ASSERT_NO_FATAL_FAILURE(UseRetainedSources());
+  const loom_runtime_pool_options_t options = {
+      .elastic = true,
+      .weight_slab_size = 2 * kSlabSize,
+      .state_slab_size = 2 * kSlabSize,
+      .memory_limit = kSlabSize,
+  };
+  const std::string name =
+      "bounded" + std::to_string(loom_runtime_device_group_pool_count(group_));
+  loom_runtime_pool_t* pool = nullptr;
+  IREE_ASSERT_OK(loom_runtime_device_group_create_pool(
+      group_, {iree_make_cstring_view(name.c_str()), 1}, &options, &pool));
+  loom_service_finite_model_t* model = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        loom_service_finite_model_allocate(
+                            device_, pool, &options_, host_allocator_, &model));
+  EXPECT_EQ(model, nullptr);
+  EXPECT_EQ(loom_runtime_pool_statistics(pool).retained.peak_bytes, 0u);
+  EXPECT_FALSE(loom_runtime_pool_is_in_use(pool));
+  IREE_ASSERT_OK(loom_service_finite_model_allocate(
+      device_, storage_owner_, &options_, host_allocator_, &model));
+  IREE_EXPECT_OK(loom_service_finite_model_free(model));
 }
 
 TEST_F(FiniteComponentTest, DeviceStateSurvivesEpochsAndResultsSurviveReuse) {

@@ -147,11 +147,10 @@ static iree_status_t loom_serve_text_prepare(
         options->checkpoint_capacity
             ? 2 * options->row_count + options->checkpoint_capacity
             : options->row_count;
-    const uint64_t carry_bytes = storage->allocations[6].length;
     if (storage->recurrent.capacity < slots ||
         (storage->carry_stride &&
          options->row_count + options->checkpoint_capacity >
-             carry_bytes / storage->carry_stride)) {
+             storage->carry_capacity)) {
       status = iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
           "source storage lacks configured checkpoint headroom");

@@ -67,6 +67,8 @@ typedef struct loom_serve_text_storage_t {
   iree_host_size_t blocks_per_row;
   // Byte extent of one row's retained draft hidden state; zero omits carry.
   iree_device_size_t carry_stride;
+  // Complete carry records that fit before any cache plane in the same root.
+  uint64_t carry_capacity;
   // Split between first and second draft feedback banks, in bytes.
   iree_device_size_t feedback_split;
   // Recurrent state slots in the state arena, independent of row identity.

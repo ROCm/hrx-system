@@ -18,11 +18,16 @@ struct loom_serve_text_resize_t {
   iree_vm_buffer_t* control_state;
   // Validated source storage records; preparation acquires no device memory.
   loom_serve_text_storage_t storage;
+  // New eager roots held alongside the live model until submission.
+  iree_hal_buffer_t* replacements[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT];
 };
 
 void loom_serve_text_resize_free(loom_serve_text_resize_t* resize) {
   if (!resize) {
     return;
+  }
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(resize->replacements); ++i) {
+    iree_hal_buffer_release(resize->replacements[i]);
   }
   iree_vm_buffer_release(resize->control_state);
   loom_serve_text_storage_deinitialize(&resize->storage);
@@ -106,14 +111,22 @@ iree_status_t loom_serve_text_model_prepare_resize(
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
 
+iree_status_t loom_serve_text_model_acquire_resize(
+    loom_serve_text_model_t* model, loom_serve_text_resize_t* resize,
+    bool* out_admitted, loom_runtime_storage_acquisition_t** out_acquisition) {
+  return loom_serve_text_state_acquire_resize(
+      &model->state, model->residency, resize->row_count, &resize->storage,
+      resize->replacements, out_admitted, out_acquisition);
+}
+
 iree_status_t loom_serve_text_model_submit_resize(
     loom_serve_text_model_t* model, loom_serve_text_resize_t* resize,
     loom_runtime_execution_frontier_t* out_frontier) {
   IREE_TRACE_ZONE_BEGIN(z0);
   *out_frontier = (loom_runtime_execution_frontier_t){0};
   const iree_host_size_t row_count = resize->row_count;
-  iree_status_t status =
-      loom_serve_text_state_resize(&model->state, row_count, &resize->storage);
+  iree_status_t status = loom_serve_text_state_resize(
+      &model->state, row_count, &resize->storage, resize->replacements);
   if (iree_status_is_ok(status)) {
     iree_vm_buffer_release(model->source.control_state);
     model->source.control_state = resize->control_state;

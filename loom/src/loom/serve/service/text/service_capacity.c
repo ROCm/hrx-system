@@ -33,6 +33,7 @@ static iree_status_t loom_serve_text_service_capacity_run(void* user_data) {
                                       growth->requested, sizeof(*growth->ready),
                                       (void**)&growth->ready));
   iree_status_t status = iree_ok_status();
+  growth->checkpoint = iree_arena_checkpoint_save(&service->session_records);
   for (iree_host_size_t i = growth->count;
        i < growth->requested && iree_status_is_ok(status); ++i) {
     status = iree_arena_allocate(&service->session_records,
@@ -49,14 +50,15 @@ static iree_status_t loom_serve_text_service_capacity_run(void* user_data) {
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
 
-bool loom_serve_text_service_capacity_begin(
-    loom_serve_text_service_t* service) {
+bool loom_serve_text_service_capacity_begin(loom_serve_text_service_t* service,
+                                            uint64_t receipt) {
   const iree_host_size_t maximum =
       service->max_sessions ? iree_min(service->max_sessions, INT32_MAX)
                             : INT32_MAX;
   if (loom_serve_text_has_work(service) || service->pending.prepared.session ||
       loom_serve_text_model_is_reclaiming(service->model) ||
-      service->row_count == maximum) {
+      service->row_count == maximum ||
+      receipt <= service->growth.declined_through) {
     return false;
   }
   for (iree_host_size_t i = 0; i < service->pending.count; ++i) {
@@ -73,10 +75,27 @@ bool loom_serve_text_service_capacity_begin(
   return true;
 }
 
-iree_status_t loom_serve_text_service_capacity_await(
-    loom_serve_text_service_t* service) {
-  if (!service->growth.resize) {
+iree_status_t loom_serve_text_service_capacity_advance(
+    loom_serve_text_service_t* service, bool stopping) {
+  loom_serve_text_service_capacity_t* growth = &service->growth;
+  bool admitted = true;
+  if (growth->acquisition) {
+    IREE_RETURN_IF_ERROR(loom_runtime_storage_acquisition_advance(
+        &growth->acquisition, stopping));
+  } else if (growth->resize && !stopping) {
+    IREE_RETURN_IF_ERROR(loom_serve_text_model_acquire_resize(
+        service->model, growth->resize, &admitted, &growth->acquisition));
+  }
+  if (growth->acquisition) {
+    return iree_ok_status();
+  }
+  if (!growth->resize || stopping || !admitted) {
     loom_serve_text_service_capacity_discard(service);
+    if (!admitted) {
+      // Drain this burst through the existing rows. Later arrivals may see
+      // capacity released by a peer. Retrying on each epoch starves work.
+      growth->declined_through = service->lifecycle.telemetry.counters.requests;
+    }
     return iree_ok_status();
   }
   const iree_status_t status = loom_serve_text_model_submit_resize(
@@ -112,5 +131,8 @@ void loom_serve_text_service_capacity_discard(
   }
   iree_allocator_free(service->host_allocator, service->growth.sessions);
   iree_allocator_free(service->host_allocator, service->growth.ready);
+  if (service->growth.checkpoint.arena) {
+    iree_arena_checkpoint_restore(&service->growth.checkpoint);
+  }
   service->growth = (loom_serve_text_service_capacity_t){0};
 }

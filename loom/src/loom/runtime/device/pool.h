@@ -158,8 +158,11 @@ iree_status_t loom_runtime_pool_trim_idle(
     loom_runtime_pool_t* pool, loom_runtime_pool_idle_policy_t policy,
     iree_time_t now, bool* out_pending);
 
-// Borrowed resources outliving every model, execution, and output using them.
+// Borrowed source for fully backed reservations. Elastic model roots go
+// through residency admission to share physical pages and reserve as a batch.
 iree_hal_pool_t* loom_runtime_pool_storage(const loom_runtime_pool_t* pool);
+
+// Borrowed resources outliving every model, execution, and output using them.
 loom_runtime_workspace_t* loom_runtime_pool_workspace(
     const loom_runtime_pool_t* pool);
 loom_runtime_memory_pool_t* loom_runtime_pool_memory(

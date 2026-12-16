@@ -47,16 +47,7 @@ TEST_F(AutomaticCacheTextServiceTest,
   loom_serve_text_resize_t* resize = nullptr;
   IREE_ASSERT_OK(loom_serve_text_model_prepare_resize(model_, 8, &resize));
   ASSERT_NE(resize, nullptr);
-  loom_runtime_execution_frontier_t frontier;
-  auto status = loom_serve_text_model_submit_resize(model_, resize, &frontier);
-  loom_serve_text_resize_free(resize);
-  IREE_ASSERT_OK(status);
-  for (size_t i = 0; i < IREE_ARRAYSIZE(frontier.semaphores); ++i) {
-    IREE_ASSERT_OK(loom_runtime_workspace_wait(
-        loom_runtime_pool_workspace(storage_owner_), frontier.semaphores[i],
-        frontier.values[i]));
-  }
-  loom_serve_text_model_complete_resize(model_);
+  ASSERT_NO_FATAL_FAILURE(CompleteResize(resize));
   EXPECT_EQ(loom_serve_text_model_row_count(model_), 8u);
   EXPECT_EQ(loom_serve_text_model_checkpoint_capacity(model_),
             selected.checkpoint_capacity);

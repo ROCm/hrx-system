@@ -120,6 +120,29 @@ void SourceTextServiceTest::CompileWorkspaceVariant(
   }
 }
 
+void SourceTextServiceTest::CompleteResize(loom_serve_text_resize_t* resize) {
+  std::unique_ptr<loom_serve_text_resize_t,
+                  decltype(&loom_serve_text_resize_free)>
+      owner(resize, loom_serve_text_resize_free);
+  auto* workspace =
+      loom_runtime_pool_workspace(loom_serve_text_model_pool(model_));
+  bool admitted = false;
+  loom_runtime_storage_acquisition_t* acquisition = nullptr;
+  IREE_ASSERT_OK(loom_serve_text_model_acquire_resize(model_, resize, &admitted,
+                                                      &acquisition));
+  ASSERT_TRUE(admitted);
+  IREE_ASSERT_OK(loom_runtime_test_storage_await(workspace, acquisition));
+  loom_runtime_execution_frontier_t frontier;
+  IREE_ASSERT_OK(
+      loom_serve_text_model_submit_resize(model_, resize, &frontier));
+  owner.reset();
+  for (size_t i = 0; i < IREE_ARRAYSIZE(frontier.semaphores); ++i) {
+    IREE_ASSERT_OK(loom_runtime_workspace_wait(
+        workspace, frontier.semaphores[i], frontier.values[i]));
+  }
+  loom_serve_text_model_complete_resize(model_);
+}
+
 void SourceTextServiceTest::ResetWorkspaceBacking() {
   auto* memory_pool = loom_runtime_pool_memory(storage_owner_);
   if (!memory_pool) {

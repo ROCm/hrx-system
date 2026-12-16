@@ -100,17 +100,22 @@ When all residents have borrowers and the directory is below its ceiling,
 [capacity growth](service_capacity.h) evaluates source `resize_state` and
 allocates host session records on the shared task pool at a retired model
 boundary. This worker does not touch shared memory-pool accounting. After CPU
-release, the serialized server owner submits native growth without waiting for
-device completion. Existing session records and state IDs remain stable; new
-directory entries publish only after the captured device frontier. Prepared
+release, the serialized server owner attempts a single reservation for the
+replacement buffers and sparse checkpoint destinations. A capacity miss in an
+elastic pool leaves the model unchanged. Pending receipts use the existing
+rows and later arrivals can try again. Accepted mapping and migration complete
+asynchronously. Existing session records and state IDs remain stable.
+New directory entries publish only after the captured device frontier. Prepared
 media continuations defer growth until their address-dependent plans retire.
 The same model, JIT artifacts, and parameters serve the enlarged directory.
 
 Source returns new control state and the five ordinary storage records. Private
-views, recurrent slots, and cache planes are append-stable. Virtual reservations
-retain existing physical slabs; fixed backing allocates a replacement and copies
-retained bytes. The small carry checkpoint bank follows resident entries and
-moves independently. No state copy or directory allocation occurs per epoch.
+views, recurrent slots, and cache planes retain their offsets. Sparse
+reservations keep existing physical pages across growth. Buffers that need
+replacement keep both generations live through the copy. Checkpoint carry
+follows the resident entries. When a cache plane shares that bank, growth
+moves live records in reverse order and marks vacated positions for reclamation.
+No state copy or directory allocation occurs per epoch.
 Actual request memory admission remains separate from directory capacity.
 
 ## Image projection

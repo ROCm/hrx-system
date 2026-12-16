@@ -58,11 +58,16 @@ class TextStateTest : public ::testing::TestWithParam<uint32_t> {
   void MakeStorage(size_t row_count, size_t workspace_bytes = 64) {
     const bool cache = (GetParam() & 1) != 0;
     const bool table = (GetParam() & 2) != 0;
-    const uint64_t carry_stride = (GetParam() & 4) ? 198 * 1024 : 0;
+    const bool carry_cache = (GetParam() & 16) != 0;
+    const uint64_t carry_stride = carry_cache        ? 2 * 1024 * 1024
+                                  : (GetParam() & 4) ? 198 * 1024
+                                                     : 0;
+    const uint64_t carry_bytes = iree_max(row_count + 2, 16u) * carry_stride;
     const uint64_t slot_count = 2 * row_count + 2;
     const uint64_t table_length = 16 + row_count * 5 * sizeof(uint32_t);
-    const iree_host_size_t lengths[] = {11 * 24, row_count * 4 * 16, 16, 16,
-                                        64 + (cache ? 2u : 1u) * 40};
+    const iree_host_size_t lengths[] = {
+        11 * 24, row_count * 4 * 16, 16, 16,
+        64 + (cache || carry_cache ? 2u : 1u) * 40};
     for (size_t i = 0; i < IREE_ARRAYSIZE(lengths); ++i) {
       iree_vm_buffer_t* buffer = nullptr;
       IREE_ASSERT_OK(
@@ -76,14 +81,14 @@ class TextStateTest : public ::testing::TestWithParam<uint32_t> {
         workspace_bytes, 128 + slot_count * 128, 64, table_length, 64, 64,
         // Spare carry capacity does not make the
         // checkpoint bank's old index stable.
-        iree_max(row_count + 2, 16u) * carry_stride,
-        (GetParam() & 8) ? 0u : 64u, (GetParam() & 8) ? 0u : 64u,
-        cache ? 128u : 0u, table ? table_length : 0u};
+        carry_bytes + (carry_cache ? 128u : 0u), (GetParam() & 8) ? 0u : 64u,
+        (GetParam() & 8) ? 0u : 64u, cache ? 128u : 0u,
+        table ? table_length : 0u};
     for (size_t i = 0; i < IREE_ARRAYSIZE(allocations); ++i) {
       iree_unaligned_store_le_u64(bytes[0].data + i * 24, allocations[i]);
       iree_unaligned_store_le_u64(bytes[0].data + i * 24 + 8, 256);
       iree_unaligned_store_le_u64(bytes[0].data + i * 24 + 16,
-                                  i == 6 ? allocations[i] : 0);
+                                  i == 6 && !carry_cache ? carry_bytes : 0);
     }
     for (size_t row = 0; row < row_count; ++row) {
       const uint64_t origin = 128 + row * 128;
@@ -95,9 +100,11 @@ class TextStateTest : public ::testing::TestWithParam<uint32_t> {
     // consumer. Allocated tables preserve these bytes before their page maps.
     memset(bytes[2].data, 0x31, 16);
     memset(bytes[3].data, 0x72, 16);
+    const uint64_t plane = carry_cache ? 6 : 9;
+    const uint64_t origin = carry_cache ? 16 * carry_stride : 0;
     const uint64_t geometry[] = {
-        4, 16, carry_stride, 32, 128, 128, 16, slot_count, 1,
-        0, 1,  128,          16, 9,   0,   1,  128,        16};
+        4, 16, carry_stride, 32, 128,   128,    16, slot_count, 1,
+        0, 1,  128,          16, plane, origin, 1,  128,        16};
     StoreWords(bytes[4].data, geometry, lengths[4] / sizeof(uint64_t));
   }
 
@@ -123,8 +130,40 @@ class TextStateTest : public ::testing::TestWithParam<uint32_t> {
   iree_status_t Allocate() {
     IREE_RETURN_IF_ERROR(loom_serve_text_storage_initialize(
         &types, results, 2, 17, 32, host_allocator, &state.storage));
-    return loom_serve_text_state_allocate(&state, device, storage_owner,
-                                          execution);
+    loom_runtime_storage_acquisition_t* acquisition = nullptr;
+    IREE_RETURN_IF_ERROR(loom_serve_text_state_allocate(
+        &state, device, storage_owner, execution, nullptr, &acquisition));
+    IREE_RETURN_IF_ERROR(loom_runtime_test_storage_await(
+        loom_runtime_pool_workspace(storage_owner), acquisition));
+    return loom_serve_text_state_bind(&state);
+  }
+
+  iree_status_t Resize(size_t capacity, loom_serve_text_storage_t* storage) {
+    loom_runtime_residency_t* residency = nullptr;
+    IREE_RETURN_IF_ERROR(loom_runtime_residency_allocate(
+        loom_runtime_pool_residency_cache(storage_owner), execution, 0, nullptr,
+        host_allocator, &residency));
+    iree_hal_buffer_t* replacements[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT] =
+        {};
+    bool admitted = false;
+    loom_runtime_storage_acquisition_t* acquisition = nullptr;
+    auto status = loom_serve_text_state_acquire_resize(
+        &state, residency, capacity, storage, replacements, &admitted,
+        &acquisition);
+    if (iree_status_is_ok(status)) {
+      EXPECT_TRUE(admitted);
+      status = loom_runtime_test_storage_await(
+          loom_runtime_pool_workspace(storage_owner), acquisition);
+    }
+    if (iree_status_is_ok(status) && admitted) {
+      status =
+          loom_serve_text_state_resize(&state, capacity, storage, replacements);
+    }
+    for (auto* buffer : replacements) {
+      iree_hal_buffer_release(buffer);
+    }
+    loom_runtime_residency_free(residency);
+    return status;
   }
 
   iree_status_t Upload(iree_hal_buffer_t* buffer, uint64_t offset,
@@ -205,7 +244,7 @@ class TextStateTest : public ::testing::TestWithParam<uint32_t> {
     for (size_t region = 0; region < state.storage.region_count; ++region) {
       const auto& layout = state.storage.regions[region];
       auto* buffer =
-          layout.allocation == 1 ? state.row_arena : state.draft.cache;
+          *loom_serve_text_state_allocation(&state, layout.allocation);
       for (uint32_t block = 0; block < row->block_count; ++block) {
         const uint64_t offset = layout.blocks.origin + blocks[block] * 16;
         std::vector<uint8_t> data(16, 1 + region * 37 + block * 13);
@@ -317,6 +356,10 @@ TEST_P(TextStateTest, OptionalRootsRetainOriginsMapsAndCheckpointCarry) {
   // does. Source position need not equal the number of consumed inputs.
   row->position = 5;
   row->source_position = 9;
+  if (state.memory.buffers[6]) {
+    EXPECT_FALSE(loom_runtime_virtual_buffer_is_backed(
+        state.memory.buffers[6], state.row_count * carry.size(), carry.size()));
+  }
   loom_serve_text_state_checkpoint_t* checkpoint = nullptr;
   IREE_ASSERT_OK(loom_serve_text_state_row_submit_pin(row, &checkpoint));
   ASSERT_NE(checkpoint, nullptr);
@@ -325,9 +368,17 @@ TEST_P(TextStateTest, OptionalRootsRetainOriginsMapsAndCheckpointCarry) {
   if (!carry.empty()) {
     IREE_ASSERT_OK(Upload(state.carry, 0, changed));
   }
+  loom_serve_text_state_checkpoint_t* second = nullptr;
+  if (state.storage.allocations[6].cache) {
+    // Two distinct live records overlap their new positions when 2 rows
+    // grow to 3. The next resize crosses unbacked pages before the cache.
+    IREE_ASSERT_OK(loom_serve_text_state_row_submit_pin(row, &second));
+    ASSERT_NE(second, nullptr);
+    IREE_ASSERT_OK(loom_runtime_execution_drain(execution));
+  }
   // The pinned endpoint's carry follows the resident bank. Repeated capacity
   // growth moves that small bank while retaining recurrent/KV identities.
-  for (size_t capacity : {5u, 9u}) {
+  for (size_t capacity : {second ? 3u : 5u, 9u}) {
     // A caller may retain the old bank through native resize completion.
     // Both generations then remain real competing physical allocations.
     iree_hal_buffer_retain(state.carry);
@@ -338,11 +389,13 @@ TEST_P(TextStateTest, OptionalRootsRetainOriginsMapsAndCheckpointCarry) {
     loom_serve_text_storage_t storage;
     IREE_ASSERT_OK(loom_serve_text_storage_initialize(
         &types, results, capacity, 17, 32, host_allocator, &storage));
-    auto status = loom_serve_text_state_resize(&state, capacity, &storage);
+    auto status = Resize(capacity, &storage);
     loom_serve_text_storage_deinitialize(&storage);
     IREE_ASSERT_OK(status);
     IREE_ASSERT_OK(loom_runtime_execution_drain(execution));
-    if (state.memory.pool && previous_carry) {
+    if (state.memory.buffers[6]) {
+      EXPECT_EQ(state.carry, previous_carry.get());
+    } else if (state.memory.pool && previous_carry) {
       EXPECT_GE(loom_runtime_memory_pool_live_bytes(state.memory.pool),
                 iree_hal_buffer_byte_length(previous_carry.get()) +
                     iree_hal_buffer_byte_length(state.carry));
@@ -359,6 +412,23 @@ TEST_P(TextStateTest, OptionalRootsRetainOriginsMapsAndCheckpointCarry) {
     ASSERT_NO_FATAL_FAILURE(CacheContents(row, false));
     ASSERT_NO_FATAL_FAILURE(
         CheckBytes(row->buffers[TEXT_RECURRENT], 0, recurrent));
+    if (second) {
+      const auto index = capacity + (second - state.checkpoints.values);
+      ASSERT_NO_FATAL_FAILURE(
+          CheckBytes(state.carry, index * state.storage.carry_stride, changed));
+    }
+  }
+  if (second) {
+    // Total bank size can grow beyond the cache. The checkpoint bank
+    // must still fit in the prefix ending at the first cache plane.
+    ASSERT_NO_FATAL_FAILURE(MakeStorage(15, 15 * workspace_prefix.size()));
+    loom_serve_text_storage_t storage;
+    IREE_ASSERT_OK(loom_serve_text_storage_initialize(
+        &types, results, 15, 17, 32, host_allocator, &storage));
+    EXPECT_EQ(storage.carry_capacity, 16u);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Resize(15, &storage));
+    loom_serve_text_storage_deinitialize(&storage);
+    loom_serve_text_state_checkpoint_release(second);
   }
   auto* fork = state.rows[1];
   bool restored = false;
@@ -447,8 +517,7 @@ TEST_P(TextStateTest, LargerDirectoryCannotShrinkTheModelWorkspace) {
   loom_serve_text_storage_t storage;
   IREE_ASSERT_OK(loom_serve_text_storage_initialize(&types, results, 5, 17, 32,
                                                     host_allocator, &storage));
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        loom_serve_text_state_resize(&state, 5, &storage));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Resize(5, &storage));
   loom_serve_text_storage_deinitialize(&storage);
   EXPECT_EQ(state.row_count, 2u);
 }
@@ -731,9 +800,8 @@ TEST_P(TextStateTest, PermanentRootsConsumeTheSharedPhysicalBudget) {
   ASSERT_EQ(before, 0u);
   uint64_t permanent_bytes = 0;
   for (size_t i = 0; i < LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT; ++i) {
-    // The target and optional draft cache contain demand-backed page planes.
-    // All other source roots are allocated in full before first execution.
-    if (i != 1 && i != 9) {
+    // A page plane may also follow the carry in a shared source root.
+    if (i != 1 && i != 9 && !(i == 6 && (GetParam() & 16))) {
       permanent_bytes += iree_unaligned_load_le_u64(bytes[0].data + i * 24);
     }
   }
@@ -768,6 +836,6 @@ TEST_P(TextStateTest, FeedbackFollowsDraftScheduling) {
 
 INSTANTIATE_TEST_SUITE_P(DraftStorage, TextStateTest, ::testing::Range(0u, 8u));
 INSTANTIATE_TEST_SUITE_P(SequenceStorage, TextStateTest,
-                         ::testing::Values(8u, 12u));
+                         ::testing::Values(8u, 12u, 28u));
 
 }  // namespace

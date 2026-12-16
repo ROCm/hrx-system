@@ -79,6 +79,10 @@ class TextServiceCapacityTest : public SourceTextServiceTest {
 
   void SetUp() override {
     ASSERT_NO_FATAL_FAILURE(SourceTextServiceTest::SetUp());
+    ASSERT_NO_FATAL_FAILURE(SetUpService());
+  }
+
+  void SetUpService() {
     const auto options = ServiceOptions();
     IREE_ASSERT_OK(loom_serve_text_service_allocate(
         model_, &options, nullptr, host_allocator_, &service_));
@@ -104,11 +108,11 @@ class TextServiceCapacityTest : public SourceTextServiceTest {
            !interface_.snapshot(interface_.runtime.self).queued_requests;
   }
 
-  void Submit(size_t count, std::vector<int>* clients) {
+  void Submit(size_t count, std::vector<int>* clients, size_t first = 0) {
     for (size_t i = 0; i < count; ++i) {
       const auto prompt = std::string(1, "abx"[i % 3]);
       const auto name =
-          "X-Loom-Session: resident-" + std::to_string(i) + "\r\n";
+          "X-Loom-Session: resident-" + std::to_string(first + i) + "\r\n";
       clients->push_back(Send(Request(Message("user", prompt), 8), name));
       loom_serve_http_claim_t* connection = nullptr;
       ASSERT_NO_FATAL_FAILURE(Accept(clients->back(), interface_, &connection));
@@ -198,6 +202,75 @@ TEST_F(TextServiceCapacityTest, RejectsMaximumBelowPreparedResidentCapacity) {
       loom_serve_text_service_allocate(model_, &options, nullptr,
                                        host_allocator_, &limited));
   EXPECT_EQ(limited, nullptr);
+}
+
+class ElasticTextServiceCapacityTest : public TextServiceCapacityTest {
+ protected:
+  bool NeedsStandaloneModel() const override { return false; }
+
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(SourceTextServiceTest::SetUp());
+    constexpr uint64_t kPage = 2 * 1024 * 1024;
+    const loom_runtime_pool_options_t pool_options = {
+        .elastic = true,
+        .weight_slab_size = kPage,
+        .state_slab_size = kPage,
+        .memory_limit = 16 * kPage,
+    };
+    const auto name =
+        "growth" + std::to_string(loom_runtime_device_group_pool_count(group_));
+    IREE_ASSERT_OK(loom_runtime_device_group_create_pool(
+        group_, {iree_make_cstring_view(name.c_str()), 1}, &pool_options,
+        &storage_owner_));
+
+    // Make the replacement table alone require half the pool. The initial
+    // layout, request working set, and program remain the ordinary fixture.
+    const auto path = iree::testing::MakeTempFilePath("growing_table", ".loom");
+    ASSERT_NO_FATAL_FAILURE(EditNativeProvider(
+        directory_ + "/storage.loom", path,
+        "%table_bytes = scalar.addi %map_origin, %map_bytes : i64",
+        "%minimum_table = scalar.addi %map_origin, %map_bytes : i64\n"
+        "  %grown = scalar.cmpi ugt, %rows, %c4_i64 : i64\n"
+        "  %enlarged = scalar.constant 16777216 : i64\n"
+        "  %table_bytes = scf.select %grown, %enlarged, %minimum_table : i64"));
+    auto options = ModelOptions();
+    std::vector<iree_string_view_t> providers(
+        options.sources.values, options.sources.values + options.sources.count);
+    for (auto& provider : providers) {
+      if (iree_string_view_ends_with(provider, IREE_SV("storage.loom"))) {
+        provider = iree_make_cstring_view(path.c_str());
+      }
+    }
+    options.sources.values = providers.data();
+    IREE_ASSERT_OK(loom_serve_text_model_allocate(
+        device_, storage_owner_, &options, host_allocator_, &model_));
+    ASSERT_NO_FATAL_FAILURE(SetUpService());
+  }
+};
+
+TEST_F(ElasticTextServiceCapacityTest,
+       GrowthUnderPressureDrainsAtCurrentWidth) {
+  auto* memory = loom_runtime_pool_memory(storage_owner_);
+  const uint64_t half = loom_runtime_memory_pool_limit(memory) / 2;
+  loom_runtime_storage_statistics_t statistics = {};
+  VirtualBufferOwner filler(nullptr, FreeVirtualBuffer);
+  ASSERT_LT(loom_runtime_memory_pool_live_bytes(memory), half);
+  ASSERT_NO_FATAL_FAILURE(
+      FillPoolLeaving(half - loom_runtime_memory_pool_live_bytes(memory),
+                      &statistics, &filler));
+  for (size_t burst = 0; burst < 2; ++burst) {
+    std::vector<int> clients;
+    ASSERT_NO_FATAL_FAILURE(Submit(5, &clients, burst * 5));
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+    for (size_t i = 0; i < clients.size(); ++i) {
+      EXPECT_EQ(Content(Read(clients[i])),
+                Oracle::Complete(std::string(1, "abx"[i % 3]), 8));
+    }
+    EXPECT_EQ(loom_serve_text_model_row_count(model_), burst ? 8u : 4u);
+    filler.reset();
+  }
+  EXPECT_EQ(interface_.telemetry.counters->completed, 10u);
+  EXPECT_EQ(interface_.telemetry.counters->failed, 0u);
 }
 
 class LimitedTextServiceCapacityTest

@@ -249,17 +249,35 @@ void loom_serve_text_state_initialize(const loom_serve_text_options_t* options,
                                       iree_allocator_t host_allocator,
                                       loom_serve_text_state_t* out_state);
 
-// Allocates source-described storage and submits initialization on execution's
-// work timeline without waiting. The owner retains source payloads through
-// successful readiness of its captured execution frontier, or actual consumer
-// retirement on failure. Later model work depends on this initialization.
+// Reserves adapter and declared device roots together. Advance any non-NULL
+// acquisition to completion before binding or retiring this state.
 iree_status_t loom_serve_text_state_allocate(
     loom_serve_text_state_t* state, loom_runtime_device_t* device,
-    loom_runtime_pool_t* pool, loom_runtime_execution_t* execution);
+    loom_runtime_pool_t* pool, loom_runtime_execution_t* execution,
+    const loom_runtime_preparation_t* preparation,
+    loom_runtime_storage_acquisition_t** out_acquisition);
+
+// Binds the admitted roots and submits initialization on the work timeline.
+// Retain source payloads through readiness or consumer retirement on failure.
+iree_status_t loom_serve_text_state_bind(loom_serve_text_state_t* state);
 
 // Source slot to its owned root, shared by allocation and cold maintenance.
 iree_hal_buffer_t** loom_serve_text_state_allocation(
     loom_serve_text_state_t* state, iree_host_size_t index);
+
+// The retained records precede any cache planes sharing this sparse bank.
+static inline loom_runtime_memory_range_t loom_serve_text_state_carry_range(
+    const loom_serve_text_state_t* state, iree_host_size_t index) {
+  const loom_runtime_memory_range_t range = {
+      state->memory.buffers[6], index * state->storage.carry_stride,
+      state->storage.carry_stride};
+  return range;
+}
+
+// Copies between disjoint resident or checkpoint records in the same bank.
+iree_status_t loom_serve_text_state_copy_carry(loom_serve_text_state_t* state,
+                                               iree_host_size_t source,
+                                               iree_host_size_t target);
 
 // Builds or replaces the elastic geometry index at allocation/resize. Existing
 // pending work and carry membership survive the serialized layout replacement.
@@ -290,13 +308,23 @@ void loom_serve_text_state_backing_extend(loom_serve_text_state_t* state,
                                           uint32_t previous_cache_capacity,
                                           uint32_t previous_recurrent_capacity);
 
-// Moves a validated enlarged source layout into retired state. Existing
+// Validates the enlarged layout and acquires every eager replacement before
+// mutating live state. The caller owns the zero-initialized replacement slots
+// and joins any accepted acquisition before resize or disposal.
+iree_status_t loom_serve_text_state_acquire_resize(
+    loom_serve_text_state_t* state, loom_runtime_residency_t* residency,
+    iree_host_size_t row_count, const loom_serve_text_storage_t* storage,
+    iree_hal_buffer_t** replacements, bool* out_admitted,
+    loom_runtime_storage_acquisition_t** out_acquisition);
+
+// Moves an admitted layout and replacements into retired state. Existing
 // private views, recurrent slots, and cache planes retain their byte offsets.
 // The caller has joined CPU/device consumers and prepared reservations.
 // Accepted copies and mappings remain owned through normal terminal cleanup.
 iree_status_t loom_serve_text_state_resize(loom_serve_text_state_t* state,
                                            iree_host_size_t row_count,
-                                           loom_serve_text_storage_t* storage);
+                                           loom_serve_text_storage_t* storage,
+                                           iree_hal_buffer_t** replacements);
 
 // Releases cold layout payloads and native mapping borrowers after successful
 // completion of the captured resize frontier.
@@ -384,9 +412,11 @@ typedef struct loom_serve_text_state_reservation_t
 // Uses the same KV/COW planner as immediate reservation. NULL means logical-ID
 // capacity is unavailable; no row/checkpoint changes or device work occur.
 // The caller supplies the validated extent and a successfully retired row.
+// CHECKPOINT restores the endpoint. CONTINUE takes an optional new pin to
+// back alongside the continuing writer without restoring it.
 iree_status_t loom_serve_text_state_row_prepare_reserve(
     loom_serve_text_state_row_t* row, loom_serve_text_reserve_mode_t mode,
-    loom_serve_text_state_checkpoint_t* checkpoint, iree_host_size_t extent,
+    loom_serve_text_state_checkpoint_t* endpoint, iree_host_size_t extent,
     loom_serve_text_state_reservation_t** out_reservation);
 
 // Whole continuation's unique physical slab footprint, including shared
@@ -417,15 +447,15 @@ void loom_serve_text_state_reservation_free(
 // before submitting transfers; new backing becomes ready on the model timeline
 // before any initialization or restore. All maps and backing survive until
 // completion, including the native borrower after failed queue readiness.
-// CONTINUE may replace an active reservation while retaining its exact
-// frontier. AVAILABLE distinguishes admission from an unchanged earlier
+// CONTINUE may capture a new endpoint while replacing an active reservation
+// at its exact frontier. AVAILABLE distinguishes admission from an earlier
 // reservation. DEFERRED preserves observed physical progress independently of
 // later collection; logical page exhaustion reports CAPACITY.
 // admit joins new-request parameter admission with state backing; NULL uses
 // ordinary state admission for an already-admitted continuation/COW operation.
 iree_status_t loom_serve_text_state_row_submit_reserve(
     loom_serve_text_state_row_t* row, loom_serve_text_reserve_mode_t mode,
-    loom_serve_text_state_checkpoint_t* checkpoint, iree_host_size_t extent,
+    loom_serve_text_state_checkpoint_t* endpoint, iree_host_size_t extent,
     loom_serve_text_state_admit_fn_t admit, void* user_data,
     loom_runtime_memory_admission_t* out_admission);
 // After successful readiness, releases the copied tail source. The recurrent

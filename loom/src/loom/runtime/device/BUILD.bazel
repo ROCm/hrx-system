@@ -55,7 +55,6 @@ loom_cc_library(
         "//loom/src/loom/runtime/storage:virtual_pool",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
-        "//runtime/src/iree/hal/memory:tlsf_pool",
     ],
 )
 

@@ -46,7 +46,10 @@ iree_hal_buffer_t** loom_serve_text_state_allocation(
 
 iree_status_t loom_serve_text_state_allocate(
     loom_serve_text_state_t* state, loom_runtime_device_t* device,
-    loom_runtime_pool_t* pool, loom_runtime_execution_t* execution) {
+    loom_runtime_pool_t* pool, loom_runtime_execution_t* execution,
+    const loom_runtime_preparation_t* preparation,
+    loom_runtime_storage_acquisition_t** out_acquisition) {
+  *out_acquisition = NULL;
   if (state->storage.carry_stride &&
       !iree_any_bit_set(state->flags, LOOM_SERVE_TEXT_STATE_FLAG_PACKED)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -74,22 +77,9 @@ iree_status_t loom_serve_text_state_allocate(
   }
   // Binding roles are the private adapter contract. Sizes, views, initial
   // contents and zero extents are produced by the state's source bootstrap.
-  const uint32_t zero = 0;
-  iree_hal_transfer_operation_t
-      transfers[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT + 2] = {0};
-  union {
-    // Geometry for initialization fills.
-    iree_hal_fill_region_t fill;
-    // Geometry for initialization uploads.
-    iree_hal_transfer_region_t transfer;
-  } transfers_regions[IREE_ARRAYSIZE(transfers)];
-  iree_host_size_t transfer_count = 0;
   iree_hal_pool_reservation_request_t
       requests[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT];
-  iree_hal_buffer_t* buffers[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT] = {0};
   iree_hal_buffer_t** targets[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT];
-  iree_device_size_t clear_lengths[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT] = {
-      0};
   loom_runtime_memory_range_t
       commitments[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT];
   iree_host_size_t allocation_count = 0;
@@ -132,9 +122,7 @@ iree_status_t loom_serve_text_state_allocate(
           *allocation =
               loom_runtime_virtual_buffer_handle(state->memory.buffers[i]);
           iree_hal_buffer_retain(*allocation);
-          status = loom_runtime_retirement_track(&state->retirement, allocation,
-                                                 state->host_allocator);
-          if (iree_status_is_ok(status) && clear_length && i != 1) {
+          if (clear_length && i != 1) {
             state->memory.private_lengths[i] = clear_length;
             commitments[commitment_count++] = (loom_runtime_memory_range_t){
                 state->memory.buffers[i], 0, clear_length};
@@ -146,58 +134,57 @@ iree_status_t loom_serve_text_state_allocate(
         targets[allocation_count++] = allocation;
       }
     }
-    if (iree_status_is_ok(status) && clear_length &&
-        !(i == 1 && state->memory.buffers[i])) {
-      clear_lengths[i] = clear_length;
-    }
   }
-  if (iree_status_is_ok(status) && allocation_count) {
-    status = loom_runtime_execution_alloca_from_pool(
-        execution, loom_runtime_pool_storage(pool), allocation_count, requests,
-        buffers);
-    for (iree_host_size_t i = 0; i < allocation_count; ++i) {
-      *targets[i] = buffers[i];
-      if (iree_status_is_ok(status)) {
-        status = loom_runtime_retirement_track(&state->retirement, targets[i],
-                                               state->host_allocator);
-      }
+  IREE_RETURN_IF_ERROR(status);
+  const loom_runtime_storage_batch_t batch = {
+      .count = allocation_count,
+      .requests = requests,
+      .targets = targets,
+      .range_count = commitment_count,
+      .ranges = commitments,
+  };
+  return loom_runtime_storage_initialize(
+      preparation, execution, pool, &state->retirement, batch,
+      state->host_allocator, &state->declared_storage, out_acquisition);
+}
+
+iree_status_t loom_serve_text_state_bind(loom_serve_text_state_t* state) {
+  const uint32_t zero = 0;
+  iree_hal_transfer_operation_t
+      transfers[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT + 2] = {0};
+  union {
+    // Geometry for initialization fills.
+    iree_hal_fill_region_t fill;
+    // Geometry for initialization uploads.
+    iree_hal_transfer_region_t transfer;
+  } transfers_regions[IREE_ARRAYSIZE(transfers)];
+  iree_host_size_t transfer_count = 0;
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0; i < LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT &&
+                               iree_status_is_ok(status);
+       ++i) {
+    iree_hal_buffer_t** allocation = loom_serve_text_state_allocation(state, i);
+    if (!*allocation) {
+      continue;
     }
-  }
-  if (iree_status_is_ok(status) && commitment_count) {
-    loom_runtime_memory_admission_t admission;
-    status = loom_runtime_memory_pool_commit_async(
-        state->memory.pool, commitment_count, commitments,
-        state->memory.backing.semaphore, state->memory.backing.value + 1,
-        &admission, &state->memory.backing.operation);
-    if (iree_status_is_ok(status) &&
-        admission != LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE) {
-      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                "physical pool cannot back private text state");
+    if (state->memory.buffers[i]) {
+      status = loom_runtime_retirement_track(&state->retirement, allocation,
+                                             state->host_allocator);
     }
-    if (iree_status_is_ok(status)) {
-      ++state->memory.backing.value;
-      status = loom_runtime_execution_barrier(
-          execution,
-          (iree_hal_semaphore_list_t){1, &state->memory.backing.semaphore,
-                                      &state->memory.backing.value});
-    }
-  }
-  if (iree_status_is_ok(status)) {
-    for (iree_host_size_t i = 0; i < LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT;
-         ++i) {
-      if (clear_lengths[i]) {
-        transfers_regions[transfer_count].fill = (iree_hal_fill_region_t){
-            .row_length = clear_lengths[i], .row_count = 1, .slice_count = 1};
-        transfers[transfer_count] = (iree_hal_transfer_operation_t){
-            .type = IREE_HAL_TRANSFER_OPERATION_TYPE_FILL,
-            .fill = {.target_buffer =
-                         *loom_serve_text_state_allocation(state, i),
-                     .region = &transfers_regions[transfer_count].fill,
-                     .pattern = &zero,
-                     .pattern_length = sizeof(zero)},
-        };
-        ++transfer_count;
-      }
+    // Elastic row slots are initialized by row admission.
+    const iree_device_size_t length =
+        state->storage.allocations[i].clear_length;
+    if (length && !(i == 1 && state->memory.buffers[i])) {
+      transfers_regions[transfer_count].fill = (iree_hal_fill_region_t){
+          .row_length = length, .row_count = 1, .slice_count = 1};
+      transfers[transfer_count] = (iree_hal_transfer_operation_t){
+          .type = IREE_HAL_TRANSFER_OPERATION_TYPE_FILL,
+          .fill = {.target_buffer = *allocation,
+                   .region = &transfers_regions[transfer_count].fill,
+                   .pattern = &zero,
+                   .pattern_length = sizeof(zero)},
+      };
+      ++transfer_count;
     }
   }
   if (iree_status_is_ok(status)) {

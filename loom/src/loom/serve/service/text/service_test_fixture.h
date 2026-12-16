@@ -95,6 +95,9 @@ class SourceTextServiceTest : public ::testing::Test {
                                loom_serve_text_variant_t** out_variant,
                                std::string* out_source_path = nullptr);
 
+  // Takes a CPU-prepared resize through backing and migration readiness.
+  void CompleteResize(loom_serve_text_resize_t* resize);
+
   // Returns idle elastic workspace backing so a test's physical-capacity
   // premise is independent of variants exercised by earlier tests.
   void ResetWorkspaceBacking();
