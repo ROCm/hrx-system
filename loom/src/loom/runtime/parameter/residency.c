@@ -131,6 +131,8 @@ struct loom_runtime_residency_t {
   bool pinned;
   // Prepared peak for ordered commands and cohort-private input storage.
   uint64_t private_bytes;
+  // Reservation for the shared packet gathered before the commands run.
+  uint64_t input_bytes;
   // Sum of current cold/in-flight staging requirements across borrowed groups.
   uint64_t activation_bytes;
   // Prepared escaping output bound for the next invocation.
@@ -1073,16 +1075,20 @@ uint64_t loom_runtime_residency_activation_footprint(
                      .minimum_bytes;
 }
 
-static uint64_t loom_runtime_residency_private_peak(uint64_t activation_bytes,
-                                                    uint64_t private_bytes,
-                                                    uint64_t output_bytes) {
+static uint64_t loom_runtime_residency_private_peak(
+    const loom_runtime_residency_t* residency, uint64_t private_bytes) {
+  if (residency->input_bytes) {
+    private_bytes = loom_runtime_workspace_prepend(
+        residency->cache->workspace, residency->input_bytes, private_bytes);
+  }
   // Activation staging and execution are ordered on this invocation's
   // timeline. Reserve their maximum, retaining output credit independently
   // after producer completion. Shared-group borrowers conservatively reserve
   // their own activation peak until the group's staging deallocation completes.
-  return iree_max(private_bytes, activation_bytes > output_bytes
-                                     ? activation_bytes - output_bytes
-                                     : 0);
+  return iree_max(private_bytes,
+                  residency->activation_bytes > residency->output_bytes
+                      ? residency->activation_bytes - residency->output_bytes
+                      : 0);
 }
 
 static bool loom_runtime_residency_contains_group(
@@ -1184,8 +1190,8 @@ static bool loom_runtime_residency_state_budget(
       if (entry == residency || !entry->pin_count) {
         continue;
       }
-      const uint64_t required = loom_runtime_residency_private_peak(
-          entry->activation_bytes, entry->private_bytes, entry->output_bytes);
+      const uint64_t required =
+          loom_runtime_residency_private_peak(entry, entry->private_bytes);
       if (required > remaining) {
         return false;
       }
@@ -1193,8 +1199,7 @@ static bool loom_runtime_residency_state_budget(
     }
   }
   const uint64_t incoming =
-      loom_runtime_residency_private_peak(
-          residency->activation_bytes, private_bytes, residency->output_bytes) +
+      loom_runtime_residency_private_peak(residency, private_bytes) +
       (include_consumers && residency->pin_count ? 0 : residency->output_bytes);
   if (incoming > remaining) {
     return false;
@@ -1203,7 +1208,8 @@ static bool loom_runtime_residency_state_budget(
       cache, capacity - remaining + incoming);
   if (include_consumers && remaining < capacity && cache->workspace) {
     loom_runtime_workspace_account_live_ranges(
-        cache->workspace, residency->pin_count ? 0 : incoming,
+        cache->workspace,
+        residency->pin_count && !residency->input_bytes ? 0 : incoming,
         &out_budget->workspace);
   }
   if (out_budget->workspace.minimum_bytes > capacity) {
@@ -1573,6 +1579,38 @@ iree_status_t loom_runtime_residency_try_acquire(
                                                    out_admission);
 }
 
+// A new cohort replaces the previous bound. Nested execution can enlarge
+// it for a direct caller, but cannot spend a later publication's allowance.
+static iree_status_t loom_runtime_residency_acquire_input(
+    loom_runtime_residency_t* residency, loom_runtime_residency_state_t* state,
+    const iree_hal_pool_reservation_request_t* input,
+    loom_runtime_residency_admission_t* out_admission) {
+  const uint64_t previous = residency->input_bytes;
+  uint64_t bytes = 0, output = 0;
+  IREE_RETURN_IF_ERROR(loom_runtime_workspace_prepare(
+      residency->cache->workspace,
+      (loom_runtime_workspace_plan_t){.count = 1, .requests = input}, &bytes,
+      &output));
+  residency->input_bytes = state ? bytes : iree_max(previous, bytes);
+  iree_status_t status = loom_runtime_residency_acquire_parameters(
+      residency, state, out_admission);
+  if (*out_admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
+    residency->input_bytes = previous;
+  }
+  return status;
+}
+
+iree_status_t loom_runtime_residency_try_acquire_input(
+    loom_runtime_residency_t* residency,
+    const iree_hal_pool_reservation_request_t* input,
+    loom_runtime_residency_admission_t* out_admission) {
+  *out_admission = LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY;
+  IREE_RETURN_IF_ERROR(
+      loom_runtime_residency_cache_query_status(residency->cache));
+  return loom_runtime_residency_acquire_input(residency, NULL, input,
+                                              out_admission);
+}
+
 static iree_status_t loom_runtime_residency_admit(
     loom_runtime_residency_t* residency, loom_runtime_residency_state_t* state,
     loom_runtime_residency_admission_t* out_admission) {
@@ -1588,8 +1626,13 @@ static iree_status_t loom_runtime_residency_admit(
     *out_admission = LOOM_RUNTIME_RESIDENCY_ADMISSION_DEFERRED;
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(loom_runtime_residency_acquire_parameters(
-      residency, state, out_admission));
+  if (state && state->forecast && state->forecast->input.allocation_size) {
+    IREE_RETURN_IF_ERROR(loom_runtime_residency_acquire_input(
+        residency, state, &state->forecast->input, out_admission));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_runtime_residency_acquire_parameters(
+        residency, state, out_admission));
+  }
   if (*out_admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
     loom_runtime_residency_queue_admission(residency);
     if (*out_admission == LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY &&
@@ -1627,6 +1670,13 @@ iree_status_t loom_runtime_residency_try_admit_state(
       loom_runtime_residency_admit(residency, &state, out_admission);
   return iree_status_join(
       status, loom_runtime_memory_pool_cancel_commit(&state.prepared));
+}
+
+void loom_runtime_residency_release_input(loom_runtime_residency_t* residency) {
+  residency->input_bytes = 0;
+  if (residency->cache->admission.first) {
+    loom_runtime_residency_cache_wake(residency->cache);
+  }
 }
 
 iree_status_t loom_runtime_residency_acquire(

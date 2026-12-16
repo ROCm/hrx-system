@@ -156,15 +156,8 @@ static iree_status_t loom_runtime_pool_initialize_elastic(
   IREE_RETURN_IF_ERROR(iree_hal_tlsf_pool_create(
       pool->storage.source, &storage_options, pool->host_allocator,
       &pool->storage.allocator));
-  // Pack small allocations within one native page. Larger requirements use
-  // exact virtual ranges; physical parent geometry does not round logical
-  // storage or workspace demand up to a whole parent.
-  const iree_hal_pool_reservation_request_t range = {
-      .allocation_size = pool->weight_geometry.minimum_size,
-      .min_alignment = 256,
-  };
   return loom_runtime_workspace_create_from_virtual(
-      group, pool->virtual_pool, range, pool->host_allocator, &pool->workspace);
+      group, pool->virtual_pool, pool->host_allocator, &pool->workspace);
 }
 
 iree_status_t loom_runtime_pool_options_validate(

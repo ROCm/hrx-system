@@ -120,6 +120,42 @@ class ResidencyPressureTest : public WeightsTest {
   bool observed_ = false;
 };
 
+TEST_P(ResidencyPressureTest, SharedInputRetiresBeforeItsRowPin) {
+  IREE_ASSERT_OK(Register(0, 0, 0));
+  IREE_ASSERT_OK(Register(1, 0, 0));
+  auto* row = residencies_[0];
+  auto* peer = residencies_[1];
+  const auto page = iree_hal_make_pool_reservation_request(kSlabBytes, 256);
+  IREE_ASSERT_OK(
+      loom_runtime_residency_prepare_invocation(row, {.scratch = page}));
+  IREE_ASSERT_OK(
+      loom_runtime_residency_prepare_invocation(peer, {.scratch = page}));
+
+  // The row and its input require both pages. A larger packet cannot fit;
+  // denial must neither drop the current allowance nor strand the row.
+  loom_runtime_residency_admission_t admission;
+  auto input = iree_hal_make_pool_reservation_request(1, 16);
+  IREE_ASSERT_OK(
+      loom_runtime_residency_try_acquire_input(row, &input, &admission));
+  ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
+  input.allocation_size = kSlabBytes + 1;
+  IREE_ASSERT_OK(
+      loom_runtime_residency_try_acquire_input(row, &input, &admission));
+  EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
+  IREE_ASSERT_OK(loom_runtime_residency_try_acquire(row, &admission));
+  ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
+  loom_runtime_residency_release(row);
+  IREE_ASSERT_OK(loom_runtime_residency_try_admit(peer, &admission));
+  ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_DEFERRED);
+
+  loom_runtime_residency_release_input(row);
+  IREE_ASSERT_OK(loom_runtime_residency_try_admit(peer, &admission));
+  ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
+  loom_runtime_residency_cancel_admission(peer);
+  loom_runtime_residency_release(peer);
+  loom_runtime_residency_release(row);
+}
+
 TEST_P(ResidencyPressureTest, LiveWorkspaceDefersFutileHistoryEviction) {
   ASSERT_NO_FATAL_FAILURE(RegisterHistory());
   IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(

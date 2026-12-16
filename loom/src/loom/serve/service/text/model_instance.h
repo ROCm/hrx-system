@@ -59,6 +59,10 @@ struct loom_serve_text_model_t {
   loom_runtime_residency_group_t* parameter_group;
   // Atomic invocation working set and independent admission interest.
   loom_runtime_residency_t* residency;
+  // Admitted rows that can still contribute features to a publication.
+  uint32_t media_row_count;
+  // Maximum packet slots under the active media scheduling policy.
+  uint32_t media_record_capacity;
   // Independent demanded parameter I/O, retained across service publication.
   loom_serve_text_warmup_t* warmup;
   // Source-declared command programs, owned in declaration order.
@@ -111,6 +115,8 @@ struct loom_serve_text_row_t {
   loom_serve_text_model_t* model;
   // Borrowed retained row state, owned by the model-wide state arena.
   loom_serve_text_state_row_t* state;
+  // Admitted contribution to the shared packet until prefill consumes it.
+  loom_serve_text_media_payload_t media;
   // Reusable submission lookup. An ordinal is valid only when the current
   // caller's span at that ordinal names this row; no per-epoch table clear.
   struct {

@@ -35,13 +35,11 @@ iree_status_t loom_runtime_workspace_create(
     iree_allocator_t host_allocator, loom_runtime_workspace_t** out_workspace);
 
 // Uses a serialized physical owner instead of an ordinary native slab cache.
-// The borrowed virtual_pool outlives this workspace. range selects the
-// preferred TLSF size/alignment, independently of model requirements;
-// larger requests use dedicated virtual ranges with the same physical slabs.
+// Each shared TLSF range occupies one mapping page. Larger reservations
+// use dedicated ranges. The borrowed virtual_pool outlives this workspace.
 iree_status_t loom_runtime_workspace_create_from_virtual(
     iree_hal_device_group_t* group, loom_runtime_virtual_pool_t* virtual_pool,
-    iree_hal_pool_reservation_request_t range, iree_allocator_t host_allocator,
-    loom_runtime_workspace_t** out_workspace);
+    iree_allocator_t host_allocator, loom_runtime_workspace_t** out_workspace);
 
 // Retains the shared workspace. NULL is accepted.
 void loom_runtime_workspace_retain(loom_runtime_workspace_t* workspace);
@@ -78,6 +76,12 @@ typedef struct loom_runtime_workspace_plan_t {
 iree_status_t loom_runtime_workspace_prepare(
     loom_runtime_workspace_t* workspace, loom_runtime_workspace_plan_t plan,
     uint64_t* out_private_bytes, uint64_t* out_output_bytes);
+
+// Prepends one already priced reservation to a priced queue transaction.
+// Only the first shared slab of the suffix can absorb the new reservation.
+// An unrepresentable peak saturates to UINT64_MAX.
+uint64_t loom_runtime_workspace_prepend(
+    const loom_runtime_workspace_t* workspace, uint64_t bytes, uint64_t suffix);
 
 // Returns a retained pool satisfying all registered requirements. The caller
 // keeps it through final queue/caller retirement of every root allocated from

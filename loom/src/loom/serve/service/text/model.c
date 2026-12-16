@@ -1553,14 +1553,13 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
         iree_hal_buffer_byte_length(model->state.residual),
         model->host_allocator, &capture);
   }
-  if (iree_status_is_ok(status) && media.plan) {
-    status = loom_runtime_execution_reserve_workspace(
-        model->execution, media.device_length,
-        LOOM_SERVE_TEXT_MEDIA_PACKET_FEATURE_ALIGNMENT);
-  }
+  const iree_hal_pool_reservation_request_t input =
+      loom_serve_text_media_packet(media.device_length);
   if (iree_status_is_ok(status)) {
-    status =
-        loom_runtime_residency_try_acquire(model->residency, out_admission);
+    status = media.plan ? loom_runtime_residency_try_acquire_input(
+                              model->residency, &input, out_admission)
+                        : loom_runtime_residency_try_acquire(model->residency,
+                                                             out_admission);
   }
   if (!iree_status_is_ok(status) ||
       *out_admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
@@ -1657,11 +1656,7 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
   }
   iree_hal_buffer_t* dynamic_input = NULL;
   if (iree_status_is_ok(status) && has_media_packet) {
-    const iree_hal_pool_reservation_request_t request = {
-        .allocation_size = invocation_media->device_length,
-        .min_alignment = LOOM_SERVE_TEXT_MEDIA_PACKET_FEATURE_ALIGNMENT,
-    };
-    status = loom_runtime_execution_alloca(model->execution, 1, &request,
+    status = loom_runtime_execution_alloca(model->execution, 1, &input,
                                            &dynamic_input);
   }
   iree_hal_buffer_t* device_input =
@@ -1883,6 +1878,9 @@ iree_status_t loom_serve_text_model_complete_epoch(
     }
   }
   model->invocation.span_count = 0;
+  if (model->invocation.media.plan && !model->media_row_count) {
+    loom_runtime_residency_release_input(model->residency);
+  }
   loom_serve_text_media_epoch_deinitialize(&model->invocation.media);
   loom_runtime_residency_release(model->residency);
   return iree_ok_status();

@@ -24,8 +24,8 @@ from loom_serve_testing.http_harness import control, running_server, wait_status
 # page and 8 KiB state cohort have exact physical costs. A peer needs 12 KiB;
 # retaining only parameters needs 16 KiB, retaining state needs 20 KiB, and
 # retaining both complete models needs 24 KiB, in addition to permanent roots.
-# Each model's five fixed roots occupy 2560 bytes at 256-byte alignment; both
-# models pack into two shared 4 KiB slabs. These bytes compete with all retained
+# Both models' fixed roots pack into two shared 4 KiB slabs at 256-byte
+# alignment, including the wider media input. These bytes compete with retained
 # state, rather than bypassing the budget. Larger-parent packing is covered by
 # storage tests independently.
 PERMANENT_STORAGE_BYTES = 8 * 1024
@@ -36,7 +36,9 @@ CHECKPOINT_AND_PEER_LIMIT_BYTES = PERMANENT_STORAGE_BYTES + 20 * 1024
 TWO_MODEL_LIMIT_BYTES = PERMANENT_STORAGE_BYTES + 24 * 1024
 
 
-def completion(address, model, messages, session=None, *, checkpoint=None):
+def completion(
+    address, model, messages, session=None, *, checkpoint=None, max_tokens=2
+):
     connection = http.client.HTTPConnection(address.hostname, address.port)
     headers = {"Content-Type": "application/json"}
     if session is not None:
@@ -51,7 +53,7 @@ def completion(address, model, messages, session=None, *, checkpoint=None):
                 {
                     "model": model,
                     "messages": messages,
-                    "max_tokens": 2,
+                    "max_tokens": max_tokens,
                     "stream": True,
                     "stream_options": {"include_usage": True},
                 }
@@ -90,7 +92,7 @@ def cached_tokens(payload):
     )
 
 
-def oracle(text):
+def oracle(text, max_tokens=2):
     hidden = history = total = position = 0
 
     def consume(token):
@@ -108,7 +110,7 @@ def oracle(text):
     for token in tokens:
         consume(token)
     result = ""
-    for _ in range(2):
+    for _ in range(max_tokens):
         if position % 11 == 0:
             break
         token = (hidden + total) % 3
@@ -132,19 +134,19 @@ def image(width, height):
     }
 
 
-def check_media(address, memory_bytes):
-    def submit(images, error=None):
+def check_media(address, memory_bytes, *, wide=False):
+    def submit(images, error=None, *, prefix_length=1, max_tokens=2):
         messages = [
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": "a"},
+                    {"type": "text", "text": "a" * prefix_length},
                     *images,
                     {"type": "text", "text": "b"},
                 ],
             }
         ]
-        status, response = completion(address, "alpha", messages)
+        status, response = completion(address, "alpha", messages, max_tokens=max_tokens)
         assert status == (503 if error else 200), response
         if error:
             assert error in response, response
@@ -162,7 +164,9 @@ def check_media(address, memory_bytes):
         else:
             # The projector fingerprints the red pixel and unit cohort width.
             feature = struct.unpack("<I", struct.pack("<f", 511.0))[0]
-            expected = oracle([0, *([feature] * len(images)), 1])
+            expected = oracle(
+                [0] * prefix_length + [feature] * len(images) + [1], max_tokens
+            )
             assert output(response) == expected, response
         print(
             json.dumps({"media_limit": memory_bytes, "media_status": status}),
@@ -173,25 +177,38 @@ def check_media(address, memory_bytes):
     # can borrow. A 64x64 packet needs four dedicated pages and a result slab,
     # even though the logical buffers together fit in four pages.
     projection_error = "image projection exceeds available capacity"
+    prefill_error = "retained state leaves insufficient completion capacity"
     small = image(2, 2)
+    if wide:
+        # At 120 tokens the records occupy 3840 bytes. Gathering the feature
+        # pushes the packet beyond the free span beside the retained result.
+        submit(
+            [small],
+            prefill_error if memory_bytes < MEDIA_AND_TEXT_LIMIT_BYTES else None,
+            prefix_length=118,
+        )
+        # Future decode tokens share the state reservation but occupy
+        # separate publications. They do not enlarge this prefill packet.
+        submit([small], max_tokens=120)
+        return
+
+    submit(
+        [image(64, 64)],
+        projection_error if memory_bytes < MEDIA_AND_TEXT_LIMIT_BYTES else None,
+    )
     if memory_bytes < MEDIA_AND_TEXT_LIMIT_BYTES:
-        submit([image(64, 64)], projection_error)
         # The second projection needs three dedicated pages. Its result
         # can share the regular slab already occupied by the first image.
         submit(
             [small, image(57, 64)],
             projection_error if memory_bytes == ONE_MODEL_LIMIT_BYTES else None,
         )
-    else:
-        submit([image(64, 64)])
 
     # batch_units=1 publishes two independent roots. At the lower bound
     # prefill needs the page holding its own inputs.
     submit(
         [small, small],
-        "retained state leaves insufficient completion capacity"
-        if memory_bytes == ONE_MODEL_LIMIT_BYTES
-        else None,
+        prefill_error if memory_bytes == ONE_MODEL_LIMIT_BYTES else None,
     )
 
 
@@ -236,7 +253,11 @@ def check(server, source, directory, device, workers, memory_bytes, retention):
                 "draft_depth": 0,
             },
         }
-        if retention == "none" and name == "alpha":
+        if retention in ("none", "features") and name == "alpha":
+            if retention == "features":
+                model["definition"].update(
+                    prefill_capacity=120, max_sessions=32, max_tokens=120
+                )
             projector = source.parent / "projector"
             model["definition"]["sources"].append(str(projector / "project.loom"))
             model["definition"]["image"] = {
@@ -277,6 +298,9 @@ def check(server, source, directory, device, workers, memory_bytes, retention):
         memory = state["server"]["resources"]["pools"][0]["memory"]
         assert memory["storage"]["committed_bytes"] == PERMANENT_STORAGE_BYTES, memory
         messages = [{"role": "user", "content": "abxa"}]
+        if retention == "features":
+            check_media(address, memory_bytes, wide=True)
+            return
         if retention == "none":
             check_media(address, memory_bytes)
         first = ""
@@ -591,7 +615,15 @@ def run_from_command_line():
     arguments = parser.parse_args()
     server, source = arguments.server.absolute(), arguments.source.absolute().parent
     cases = _STRESS_CASES if arguments.stress else _PRESUBMIT_CASES
-    _run_cases(server, source, arguments.device, cases)
+    _run_cases(server, source, arguments.device, cases + _PREFILL_CASES)
+
+
+# The wider prefill specialization also changes recurrent state geometry.
+# Keep its cold packet boundary separate from the history retention matrix.
+_PREFILL_CASES = (
+    (1, PARAMETER_AND_PEER_LIMIT_BYTES, "features"),
+    (1, MEDIA_AND_TEXT_LIMIT_BYTES, "features"),
+)
 
 
 # Cold image admission must decline locally when prefill needs the only live

@@ -456,9 +456,8 @@ class MemoryTest : public ::testing::Test {
         pool, loom_runtime_pool_weight_geometry(storage_owner),
         iree_allocator_system(), &virtual_pool));
     if (with_workspace) {
-      const auto range = iree_hal_make_pool_reservation_request(kSlabSize, 256);
       IREE_ASSERT_OK(loom_runtime_workspace_create_from_virtual(
-          loom_runtime_device_group(device), virtual_pool, range,
+          loom_runtime_device_group(device), virtual_pool,
           iree_allocator_system(), &virtual_workspace));
       loom_runtime_execution_queues_t* queues = nullptr;
       IREE_ASSERT_OK(loom_runtime_execution_queues_create(

@@ -178,10 +178,10 @@ const loom_serve_text_media_input_t* loom_serve_text_media_request_input(
   return request ? &request->input : NULL;
 }
 
-void loom_serve_text_media_request_consume(
+bool loom_serve_text_media_request_consume(
     loom_serve_text_media_request_t* request, iree_host_size_t consumed) {
-  if (!request) {
-    return;
+  if (!request || !request->input.span_count) {
+    return false;
   }
   while (request->input.span_count) {
     const loom_serve_text_media_input_span_t* span = request->input.spans;
@@ -195,6 +195,7 @@ void loom_serve_text_media_request_consume(
     ++request->input.spans;
     --request->input.span_count;
   }
+  return !request->input.span_count;
 }
 
 void loom_serve_text_media_request_free(

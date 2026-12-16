@@ -7,6 +7,7 @@
 #ifndef LOOM_SERVE_SERVICE_TEXT_RESERVATION_H_
 #define LOOM_SERVE_SERVICE_TEXT_RESERVATION_H_
 
+#include "loom/serve/service/text/media_epoch.h"
 #include "loom/serve/service/text/model.h"
 
 #ifdef __cplusplus
@@ -25,6 +26,12 @@ typedef struct loom_serve_text_reservation_t {
   loom_serve_text_checkpoint_t* checkpoint;
   // Selected frontier semantics, applied only after successful admission.
   loom_serve_text_reserve_mode_t mode;
+  // Bound suffix after projection. Empty for text-only and whole-prefix hits.
+  loom_serve_text_media_payload_t media;
+  // Maximum packet slots across all epochs of one publication.
+  uint32_t record_capacity;
+  // Live input slots this row can contribute, including a continuation.
+  uint32_t record_count;
 } loom_serve_text_reservation_t;
 
 // Selects logical ownership once, with no parameter pin, mapping, or queue
@@ -38,8 +45,8 @@ iree_status_t loom_serve_text_reservation_prepare(
     loom_serve_text_reservation_t* out_reservation);
 
 // Conservative language-side completion footprint: parameter activation,
-// the prepared state union, peak private commands, and both epoch packet
-// headers. Image feature roots and their gathered payload are additional.
+// the prepared state union, peak private commands, and packet headers.
+// Image feature roots and their gathered payload are additional.
 // Materializes and retains the logical requirements without activating or
 // pinning parameters. Only host allocation during first materialization fails.
 iree_status_t loom_serve_text_reservation_memory_footprint(
@@ -59,6 +66,9 @@ iree_status_t loom_serve_text_reservation_submit(
 // path waits, releases an admitted request's pin, or mutates its row.
 void loom_serve_text_reservation_deinitialize(
     loom_serve_text_reservation_t* reservation);
+
+// Releases this row's prefill obligation independently of its decode pin.
+void loom_serve_text_row_release_media(loom_serve_text_row_t* row);
 
 #ifdef __cplusplus
 }  // extern "C"

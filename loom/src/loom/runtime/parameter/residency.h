@@ -204,6 +204,10 @@ typedef struct loom_runtime_residency_projection_t {
 typedef struct loom_runtime_residency_forecast_t {
   // Borrowed caller context owning the prepared request.
   void* self;
+  // Complete shared input bound with this request and all admitted peers.
+  // Zero preserves the installed bound. Admission charges the input before
+  // the registered commands and installs it only on success.
+  iree_hal_pool_reservation_request_t input;
   // Reads source-owned logical requirements without changing their plan.
   // May allocate temporary host scratch; failure preserves every history.
   iree_status_t (*query)(void* self,
@@ -272,6 +276,14 @@ iree_status_t loom_runtime_residency_try_acquire(
     loom_runtime_residency_t* residency,
     loom_runtime_residency_admission_t* out_admission);
 
+// Admits a realized input before queue allocation. Preserves any larger bound
+// for later publications. A caller without a row reservation releases the
+// input bound at invocation completion.
+iree_status_t loom_runtime_residency_try_acquire_input(
+    loom_runtime_residency_t* residency,
+    const iree_hal_pool_reservation_request_t* input,
+    loom_runtime_residency_admission_t* out_admission);
+
 // New-work admission with one outstanding interest per residency. An actual
 // capacity denial starts a FIFO; subsequent weighted admissions join it, even
 // for an already-active model. Accepted work uses acquire/try_acquire directly
@@ -295,8 +307,8 @@ iree_status_t loom_runtime_residency_try_admit(
 // terminal activation failure. A fixed-backed caller supplies no ranges or
 // readiness. An optional source forecast includes the complete incoming state
 // and legal placement changes after denial; NULL retains exact-range demand.
-// It is queried only under pressure, never to admit work. No task or device
-// wait occurs.
+// The logical projection callback runs only under pressure. On success a
+// nonempty input replaces the protected bound for the shared packet.
 iree_status_t loom_runtime_residency_try_admit_state(
     loom_runtime_residency_t* residency, iree_host_size_t range_count,
     const loom_runtime_memory_range_t* ranges,
@@ -304,6 +316,9 @@ iree_status_t loom_runtime_residency_try_admit_state(
     iree_hal_semaphore_t* readiness, uint64_t value,
     loom_runtime_residency_admission_t* out_admission,
     loom_runtime_memory_operation_t** out_operation);
+
+// Releases the shared input bound after its last consumer has retired.
+void loom_runtime_residency_release_input(loom_runtime_residency_t* residency);
 
 // Withdraws this model's pending admission, without changing any owned pin or
 // queued device work. Idempotent; called on the owner when its prepared request

@@ -56,7 +56,8 @@ loom_service_preparation_result_t loom_serve_text_media_request_take_result(
 // empty text-only input. Consume releases roots only after consumer readiness.
 const loom_serve_text_media_input_t* loom_serve_text_media_request_input(
     const loom_serve_text_media_request_t* request);
-void loom_serve_text_media_request_consume(
+// Returns true when this call releases the final input projection.
+bool loom_serve_text_media_request_consume(
     loom_serve_text_media_request_t* request, iree_host_size_t consumed);
 
 // Request status has been consumed and projector_cancel has detached any jobs.

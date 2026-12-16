@@ -613,11 +613,14 @@ static iree_status_t loom_serve_text_prepare_media(
   if (out_result->work != LOOM_SERVICE_WORK_COMPLETED) {
     return iree_ok_status();
   }
-  *out_ready = loom_serve_text_media_request_bind(pending->media,
-                                                  &pending->input, consumed);
-  if (*out_ready) {
+  const bool projected = loom_serve_text_media_request_bind(
+      pending->media, &pending->input, consumed);
+  const loom_serve_text_media_input_t* input =
+      loom_serve_text_media_request_input(pending->media);
+  if (!input->span_count) {
     return iree_ok_status();
   }
+  *out_ready = false;
   if (!pending->continuation.session) {
     // Prepared media consumers form a leading contiguous cohort. Reserving
     // past an unprepared request could consume its completion capacity while
@@ -654,6 +657,24 @@ static iree_status_t loom_serve_text_prepare_media(
     }
     service->pending.prepared.restored_bytes =
         pending->continuation.restored_bytes;
+    pending->continuation.reservation.record_capacity =
+        (uint32_t)(service->scheduling.token_capacity *
+                   service->scheduling.continuation_epochs);
+    // A publication can finish prefill and then verify one draft, or issue
+    // only verifiers. Later generated tokens occupy separate publications.
+    const iree_host_size_t width = service->scheduling.draft_depth + 1;
+    pending->continuation.reservation.record_count =
+        (uint32_t)(iree_max(pending->input.count - consumed, width) +
+                   (service->scheduling.continuation_epochs - 1) * width);
+  }
+  if (projected) {
+    loom_serve_text_reservation_t* reservation =
+        &pending->continuation.reservation;
+    if (!reservation->media.total_bytes) {
+      reservation->media = loom_serve_text_media_measure(input, consumed);
+    }
+    *out_ready = true;
+    return iree_ok_status();
   }
   if (!service->media_preparation_end &&
       loom_serve_text_media_projector_is_collecting(service->projector)) {

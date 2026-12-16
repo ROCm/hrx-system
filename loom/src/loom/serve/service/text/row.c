@@ -46,6 +46,7 @@ void loom_serve_text_row_reset_retired(loom_serve_text_row_t* row) {
   const bool reserved = row->state->reserved_extent != 0;
   loom_serve_text_state_row_reset(row->state);
   if (reserved) {
+    loom_serve_text_row_release_media(row);
     loom_runtime_residency_release(row->model->residency);
   }
   row->has_prediction = false;
@@ -178,6 +179,7 @@ void loom_serve_text_row_release_reservation(loom_serve_text_row_t* row) {
     return;
   }
   loom_serve_text_state_row_release_reservation(row->state);
+  loom_serve_text_row_release_media(row);
   loom_runtime_residency_release(row->model->residency);
 }
 

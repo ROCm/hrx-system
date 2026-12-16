@@ -625,9 +625,11 @@ static void loom_serve_text_publish_epoch(loom_serve_text_service_t* service,
     const bool prefill = service->epoch.prefill[i];
     if (prefill) {
       session->request.input.offset += service->epoch.results[i].known_count;
-      loom_serve_text_media_request_consume(
-          session->request.media,
-          session->request.input.origin + session->request.input.offset);
+      if (loom_serve_text_media_request_consume(
+              session->request.media,
+              session->request.input.origin + session->request.input.offset)) {
+        loom_serve_text_row_release_media(session->row);
+      }
       if (session->request.input.offset == session->request.input.count) {
         if (session->mode == LOOM_SERVE_TEXT_MODE_GENERATE) {
           session->request.phase = LOOM_SERVE_TEXT_REQUEST_DECODE;
