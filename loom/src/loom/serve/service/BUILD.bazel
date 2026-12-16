@@ -4,10 +4,12 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+load("//build_tools/bazel:query.bzl", "iree_assert_dependency_boundary")
 load(
     "//loom/build_tools/bazel:build_defs.bzl",
     "loom_cc_fuzz",
     "loom_cc_library",
+    "loom_cc_library_group",
     "loom_cc_test",
 )
 load("//loom/build_tools/bazel:python.bzl", "loom_py_test")
@@ -16,6 +18,36 @@ package(
     default_visibility = ["//loom/src/loom/serve:implementation"],
     features = ["layering_check"],
     licenses = ["notice"],
+)
+
+# A consumer or stream can deliver output without an HTTP claim or history.
+# The recognition stream traces device execution across worker handoffs.
+loom_cc_library_group(
+    name = "delivery_contracts",
+    testonly = True,
+    visibility = ["//visibility:private"],
+    deps = [
+        "//loom/src/loom/serve/service/image:consumer",
+        "//loom/src/loom/serve/service/recognition:consumer",
+        "//loom/src/loom/serve/service/recognition:stream",
+        "//loom/src/loom/serve/service/speech:consumer",
+        "//loom/src/loom/serve/service/speech:stream",
+        "//loom/src/loom/serve/service/text:stream",
+    ],
+)
+
+iree_assert_dependency_boundary(
+    name = "delivery_dependency_boundary",
+    allowed_dependencies = ["//loom/src/loom/service/telemetry:tracing"],
+    forbidden_subtrees = [
+        "//loom/src/loom/runtime/telemetry/...",
+        "//loom/src/loom/serve/http/...",
+        "//loom/src/loom/serve/server/...",
+        "//loom/src/loom/serve/telemetry/...",
+        "//loom/src/loom/serve/transport/...",
+        "//loom/src/loom/service/telemetry/...",
+    ],
+    target = ":delivery_contracts",
 )
 
 REQUEST_SCHEMA_FUZZ_SEEDS = [
