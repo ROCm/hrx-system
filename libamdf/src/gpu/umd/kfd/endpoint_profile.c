@@ -7,14 +7,11 @@
 #define _GNU_SOURCE
 #include "libamdf/src/gpu/umd/endpoint_profile.h"
 
-#include <drm/amdgpu_drm.h>
-#include <sys/ioctl.h>
 #include <unistd.h>
 
 #include "libamdf/src/allocator.h"
 #include "libamdf/src/gpu/umd/kfd/target/user_queue.h"
 #include "libamdf/src/gpu/umd/kfd/topology.h"
-#include "libamdf/src/platform/linux/endpoint.h"
 #include "libamdf/src/platform/linux/file.h"
 #include "libamdf/src/platform/linux/host_cache.h"
 
@@ -70,45 +67,5 @@ amdf_status_t amdf_gpu_umd_create_endpoint_profile(
     *out_profile = owned_profile;
   }
   amdf_gpu_kfd_topology_deinitialize(&topology, host_allocator);
-  return status;
-}
-
-amdf_status_t amdf_gpu_umd_sample_memory_scope(
-    const amdf_platform_endpoint_t* endpoint, amdf_memory_scope_flags_t flags,
-    amdf_memory_scope_observation_t* out_observation) {
-  (void)flags;
-  int descriptor = -1;
-  amdf_status_t status = amdf_linux_endpoint_open_file(endpoint, &descriptor);
-  struct drm_amdgpu_memory_info memory = {0};
-  if (amdf_status_is_ok(status)) {
-    struct drm_amdgpu_info query = {
-        .return_pointer = (uintptr_t)&memory,
-        .return_size = sizeof(memory),
-        .query = AMDGPU_INFO_MEMORY,
-    };
-    int result;
-    do {
-      result = ioctl(descriptor, DRM_IOCTL_AMDGPU_INFO, &query);
-    } while (result < 0 && errno == EINTR);
-    if (result < 0) {
-      status = amdf_linux_error(errno);
-    }
-  }
-  const amdf_status_t close_status = amdf_linux_file_close(&descriptor);
-  if (!amdf_status_is_ok(close_status)) {
-    status = close_status;
-  }
-  if (amdf_status_is_ok(status)) {
-    const uint64_t capacity = memory.vram.total_heap_size;
-    // Pinned buffers can appear in both heap_usage and the reservations
-    // excluded from usable_heap_size. These are overlapping bounds.
-    const uint64_t unused = memory.vram.heap_usage < capacity
-                                ? capacity - memory.vram.heap_usage
-                                : 0;
-    out_observation->capacity_byte_length = capacity;
-    out_observation->available_byte_length =
-        unused < memory.vram.usable_heap_size ? unused
-                                              : memory.vram.usable_heap_size;
-  }
   return status;
 }

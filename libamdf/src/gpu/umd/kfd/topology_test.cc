@@ -8,6 +8,7 @@
 
 #include <drm/amdgpu_drm.h>
 #include <fcntl.h>
+#include <linux/kfd_ioctl.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -23,6 +24,8 @@
 #include "gtest/gtest.h"
 #include "libamdf/src/allocator.h"
 #include "libamdf/src/gpu/umd/endpoint_profile.h"
+#include "libamdf/src/gpu/umd/kfd/device.h"
+#include "libamdf/src/gpu/umd/kfd/memory_source.h"
 #include "libamdf/src/platform/linux/endpoint.h"
 #include "libamdf/src/platform/linux/file.h"
 
@@ -47,6 +50,10 @@ struct NativeDeviceInfo {
               .heap_usage = UINT64_C(512) << 20,
           },
   };
+  // Number of explicit KFD preferred-domain headroom queries.
+  uint32_t available_queries = 0;
+  // Error from the headroom ioctl, or zero to report zero headroom.
+  int available_error = 0;
   // Real descriptor borrowed by an explicit native query.
   int descriptor = -1;
   // Execution-file opens attempted by the operation under test.
@@ -131,6 +138,18 @@ extern "C" int __wrap_ioctl(int descriptor, unsigned long request, ...) {
   va_end(arguments);
   if (native_device_info == nullptr) {
     return __real_ioctl(descriptor, request, argument);
+  }
+  if (request == AMDKFD_IOC_AVAILABLE_MEMORY) {
+    auto* query = static_cast<kfd_ioctl_get_available_memory_args*>(argument);
+    EXPECT_EQ(descriptor, 23);
+    EXPECT_EQ(query->gpu_id, 17u);
+    ++native_device_info->available_queries;
+    if (native_device_info->available_error != 0) {
+      errno = native_device_info->available_error;
+      return -1;
+    }
+    query->available = 0;
+    return 0;
   }
   EXPECT_EQ(descriptor, native_device_info->descriptor);
   EXPECT_EQ(request, DRM_IOCTL_AMDGPU_INFO);
@@ -239,6 +258,7 @@ class KfdTopologyTest : public ::testing::Test {
     endpoint_.info.id.words[0] = (UINT64_C(226) << 32) | 160;
     endpoint_.info.pci.vendor_id = 0x1002;
     endpoint_.info.pci.device_id = 0x74a1;
+    endpoint_.pci_address.available = 1;
   }
 
   void TearDown() override {
@@ -369,7 +389,7 @@ TEST_F(KfdTopologyTest, DiscoversMemoryAndSdmaWithoutComputeStorageMetadata) {
   EXPECT_EQ(topology.properties.topology.xcc_count, 8u);
   EXPECT_EQ(topology.vram.total_byte_length, UINT64_C(206141652992));
   EXPECT_EQ(topology.vram.visible_byte_length, UINT64_C(206141652992));
-  EXPECT_EQ(topology.gtt_byte_length, UINT64_C(68719476736));
+  EXPECT_EQ(topology.gtt.byte_length, UINT64_C(68719476736));
   EXPECT_EQ(topology.sdma.engine_count, 2u);
   EXPECT_EQ(topology.sdma.xgmi_engine_count, 14u);
   EXPECT_EQ(topology.sdma.queue_count_per_engine, 8u);
@@ -381,6 +401,29 @@ TEST_F(KfdTopologyTest, DiscoversMemoryAndSdmaWithoutComputeStorageMetadata) {
   EXPECT_EQ(topology.context_save_restore_byte_length, 0u);
   EXPECT_EQ(topology.control_stack_byte_length, 0u);
   amdf_gpu_kfd_topology_deinitialize(&topology, amdf_allocator_system());
+}
+
+TEST_F(KfdTopologyTest, ManagerIdentityBelongsToThePciFunction) {
+  WriteProperties("");
+  amdf_memory_limit_t limits[3];
+  for (uint32_t i = 0; i < 3; ++i) {
+    // The second discovery names a different logical GPU on the same
+    // function. The third has identical heap sizes on another function.
+    WriteAttribute(directory_ / "class/kfd/kfd/topology/nodes/6/gpu_id",
+                   std::to_string(53458 + i) + "\n");
+    endpoint_.pci_address.function = i == 2 ? 1 : 0;
+    amdf_gpu_kfd_topology_t topology;
+    ASSERT_EQ(amdf_gpu_kfd_topology_initialize(
+                  &endpoint_, amdf_allocator_system(), &topology),
+              AMDF_STATUS_OK);
+    limits[i] = topology.gtt;
+    amdf_gpu_kfd_topology_deinitialize(&topology, amdf_allocator_system());
+  }
+  const amdf_memory_limit_id_t empty = {};
+  EXPECT_FALSE(amdf_memory_limit_id_is_equal(&limits[0].id, &empty));
+  EXPECT_TRUE(amdf_memory_limit_id_is_equal(&limits[0].id, &limits[1].id));
+  EXPECT_FALSE(amdf_memory_limit_id_is_equal(&limits[0].id, &limits[2].id));
+  EXPECT_EQ(limits[0].byte_length, limits[2].byte_length);
 }
 
 TEST_F(KfdTopologyTest, SvmApiSupportFollowsThePublishedNodeCapability) {
@@ -1222,6 +1265,70 @@ TEST_F(KfdTopologyTest,
         AMDF_STATUS_OK);
     EXPECT_EQ(observation.available_byte_length, expected << 20);
   }
+}
+
+TEST_F(KfdTopologyTest, HeadroomIsOnlySampledForThePreferredDomain) {
+  amdf_gpu_umd_device_t device = {
+      .descriptor = 23,
+      .topology =
+          {
+              .gpu_id = 17,
+              .gtt = {.id = {{2, 3}}, .byte_length = 16384},
+          },
+  };
+  native_.memory.gtt.total_heap_size = 16384;
+  native_.memory.gtt.usable_heap_size = 12288;
+  native_.memory.gtt.heap_usage = 8192;
+  ASSERT_EQ(
+      amdf_linux_endpoint_open_file(&endpoint_, &device.render_descriptor),
+      AMDF_STATUS_OK);
+  amdf_gpu_kfd_memory_sources_initialize(&device);
+  EXPECT_EQ(native_.query_count, 0u);
+  EXPECT_EQ(native_.available_queries, 0u);
+  // Discrete, equal-size carveout, GTT-preferring client, and zero-VRAM APU.
+  const uint64_t vram[] = {4096, 16384, 4096, 0};
+  for (uint32_t i = 0; i < 4; ++i) {
+    SCOPED_TRACE(i);
+    device.topology.integrated = i != 0;
+    device.topology.vram.total_byte_length = vram[i];
+    device.topology.memory_features = amdf_gpu_kfd_topology_memory_features(
+        &device.topology, device.topology.integrated);
+    const auto& system = device.system_memory_source;
+    amdf_memory_source_observation_t observation = {};
+    EXPECT_EQ(
+        system.sample_observation(system.data, system.domain, &observation),
+        AMDF_STATUS_OK);
+    EXPECT_EQ(observation.manager_capacity_byte_length, 16384u);
+    EXPECT_EQ(observation.manager_usable_byte_length, 12288u);
+    EXPECT_EQ(observation.manager_usage_byte_length, 8192u);
+    EXPECT_EQ((observation.flags &
+               AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_ALLOCATION_HEADROOM) != 0,
+              i == 2);
+    EXPECT_EQ(observation.allocation_headroom_byte_length, 0u);
+    if (i < 2) {
+      const auto& local = device.local_memory_source;
+      observation = {};
+      EXPECT_EQ(
+          local.sample_observation(local.data, local.domain, &observation),
+          AMDF_STATUS_OK);
+      EXPECT_EQ(observation.manager_usage_byte_length,
+                native_.memory.vram.heap_usage);
+      EXPECT_NE(observation.flags &
+                    AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_ALLOCATION_HEADROOM,
+                0u);
+    }
+  }
+  EXPECT_EQ(native_.query_count, 6u);
+  EXPECT_EQ(native_.available_queries, 3u);
+  device.topology.vram.total_byte_length = 16384;
+  device.topology.memory_features = amdf_gpu_kfd_topology_memory_features(
+      &device.topology, device.topology.integrated);
+  native_.available_error = EIO;
+  const auto& local = device.local_memory_source;
+  amdf_memory_source_observation_t observation = {};
+  EXPECT_EQ(local.sample_observation(local.data, local.domain, &observation),
+            amdf_linux_error(EIO));
+  EXPECT_EQ(amdf_linux_file_close(&device.render_descriptor), AMDF_STATUS_OK);
 }
 
 TEST_F(KfdTopologyTest, FailedLocalMemoryObservationPreservesOutput) {

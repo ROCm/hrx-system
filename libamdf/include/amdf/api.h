@@ -207,6 +207,10 @@ typedef struct amdf_api_t {
   /// its complete profile with a non-OK availability status. Other profiles
   /// remain queryable; construction returns the selected route's reason.
   ///
+  /// Chain amdf_memory_profile_limits_t to out_profile for any aggregate
+  /// limits and live sampling source. Only an available CREATE route supplies
+  /// these. The scope and devices must outlive all uses of borrowed outputs.
+  ///
   /// This thread-safe cold planning query consumes native facts retained at
   /// activation. It performs no native operation, mapping or synchronization.
   /// Temporary host storage scales with the access set. The result is not a
@@ -897,6 +901,16 @@ typedef struct amdf_api_t {
   amdf_status_t(AMDF_CALL* memory_scope_sample_observation)(
       amdf_memory_scope_t* scope,
       amdf_memory_scope_observation_t* out_observation);
+
+  /// Samples the selected creator returned by
+  /// memory_scope_query_device_profile. The caller initializes the output
+  /// header. Failure leaves it unchanged. This thread-safe cold query may enter
+  /// the OS or driver. It neither waits for submitted work nor reserves
+  /// capacity. No profile query or successful creation implicitly samples a
+  /// source.
+  amdf_status_t(AMDF_CALL* memory_source_sample_observation)(
+      const amdf_memory_source_t* source,
+      amdf_memory_source_observation_t* out_observation);
 } amdf_api_t;
 
 /// Function type used to acquire the immutable API table.

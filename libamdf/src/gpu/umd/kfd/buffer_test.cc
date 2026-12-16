@@ -1165,7 +1165,7 @@ TEST_F(KfdBufferNativeTest, ReservedApuLocalUsesVramAllocation) {
   device_.topology.integrated = true;
   device_.topology.vram.total_byte_length = UINT64_C(96) << 30;
   device_.topology.vram.visible_byte_length = UINT64_C(96) << 30;
-  device_.topology.gtt_byte_length = UINT64_C(16) << 30;
+  device_.topology.gtt.byte_length = UINT64_C(16) << 30;
   device_.topology.memory_features =
       amdf_gpu_kfd_topology_memory_features(&device_.topology, true);
   amdf_memory_native_profile_t profile;

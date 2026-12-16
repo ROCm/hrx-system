@@ -149,6 +149,30 @@ amdf_status_t AMDF_CALL amdf_memory_scope_sample_observation(
   return status;
 }
 
+amdf_status_t AMDF_CALL amdf_memory_source_sample_observation(
+    const amdf_memory_source_t* source,
+    amdf_memory_source_observation_t* out_observation) {
+  if (source == NULL) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
+  }
+  amdf_status_t status = amdf_structure_validate_output(
+      out_observation, AMDF_STRUCTURE_TYPE_MEMORY_SOURCE_OBSERVATION,
+      sizeof(*out_observation));
+  if (!amdf_status_is_ok(status)) {
+    return status;
+  }
+  amdf_memory_source_observation_t observation = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_SOURCE_OBSERVATION,
+      .structure_size = out_observation->structure_size,
+  };
+  status =
+      source->sample_observation(source->data, source->domain, &observation);
+  if (amdf_status_is_ok(status)) {
+    *out_observation = observation;
+  }
+  return status;
+}
+
 static const amdf_memory_access_requirements_t*
 amdf_memory_access_query_requirements(const amdf_memory_access_query_t* query,
                                       uint32_t index) {
@@ -901,19 +925,22 @@ amdf_status_t amdf_memory_scope_plan_initialize(
   return status;
 }
 
-static amdf_status_t amdf_memory_scope_query_access_profile(
-    amdf_memory_scope_t* scope, uint32_t profile_ordinal,
-    const amdf_memory_access_query_t* query, amdf_memory_profile_t* out_profile,
+amdf_status_t AMDF_CALL amdf_memory_scope_query_device_profile(
+    amdf_memory_scope_t* scope, uint32_t profile_ordinal, uint32_t access_count,
+    const amdf_memory_device_access_t* accesses,
+    amdf_memory_profile_t* out_profile,
     amdf_memory_access_capabilities_t* out_access_capabilities) {
-  if (scope == NULL || (query->count != 0 && out_access_capabilities == NULL)) {
+  if (scope == NULL || (access_count != 0 && out_access_capabilities == NULL)) {
     return amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
   }
-  amdf_status_t status = amdf_structure_validate_output(
-      out_profile, AMDF_STRUCTURE_TYPE_MEMORY_PROFILE, sizeof(*out_profile));
+  amdf_status_t status = amdf_structure_validate_extension(
+      out_profile, AMDF_STRUCTURE_TYPE_MEMORY_PROFILE, sizeof(*out_profile),
+      AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+      sizeof(amdf_memory_profile_limits_t));
   if (!amdf_status_is_ok(status)) {
     return status;
   }
-  for (uint32_t i = 0; amdf_status_is_ok(status) && i < query->count; ++i) {
+  for (uint32_t i = 0; amdf_status_is_ok(status) && i < access_count; ++i) {
     status = amdf_structure_validate_extension(
         &out_access_capabilities[i],
         AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_CAPABILITIES,
@@ -924,8 +951,12 @@ static amdf_status_t amdf_memory_scope_query_access_profile(
   if (!amdf_status_is_ok(status)) {
     return status;
   }
+  const amdf_memory_access_query_t query = {
+      .count = access_count,
+      .accesses = accesses,
+  };
   amdf_memory_scope_plan_t plan;
-  status = amdf_memory_scope_plan_initialize(scope, profile_ordinal, query,
+  status = amdf_memory_scope_plan_initialize(scope, profile_ordinal, &query,
                                              NULL, &plan);
   if (!amdf_status_is_ok(status)) {
     return status;
@@ -933,7 +964,19 @@ static amdf_status_t amdf_memory_scope_query_access_profile(
   plan.profile.structure_size = out_profile->structure_size;
   plan.profile.next = out_profile->next;
   *out_profile = plan.profile;
-  for (uint32_t i = 0; i < query->count; ++i) {
+  if (out_profile->next != NULL) {
+    amdf_memory_profile_limits_t* limits = out_profile->next;
+    const amdf_memory_source_t* source =
+        plan.acquisition_role == AMDF_MEMORY_PROFILE_ROLE_CREATE &&
+                amdf_status_is_ok(plan.profile.availability)
+            ? plan.native_profiles[plan.backing_access_ordinal].source
+            : NULL;
+    limits->source = source && source->sample_observation ? source : NULL;
+    limits->count = source ? source->limit_count : 0;
+    limits->reserved = 0;
+    limits->values = source ? source->limits : NULL;
+  }
+  for (uint32_t i = 0; i < access_count; ++i) {
     const amdf_memory_native_profile_t* native = &plan.native_profiles[i];
     out_access_capabilities[i] = (amdf_memory_access_capabilities_t){
         .type = AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_CAPABILITIES,
@@ -953,27 +996,12 @@ static amdf_status_t amdf_memory_scope_query_access_profile(
       program->operations = amdf_memory_native_profile_program_atomics(
           native,
           native->guaranteed_flags |
-              amdf_memory_scope_plan_required_access_flags(&plan,
-                                                           query->accesses, i),
-          native->guaranteed_device_access |
-              query->accesses[i].requirements.access);
+              amdf_memory_scope_plan_required_access_flags(&plan, accesses, i),
+          native->guaranteed_device_access | accesses[i].requirements.access);
     }
   }
   amdf_memory_scope_plan_deinitialize(&plan);
   return AMDF_STATUS_OK;
-}
-
-amdf_status_t AMDF_CALL amdf_memory_scope_query_device_profile(
-    amdf_memory_scope_t* scope, uint32_t profile_ordinal, uint32_t access_count,
-    const amdf_memory_device_access_t* accesses,
-    amdf_memory_profile_t* out_profile,
-    amdf_memory_access_capabilities_t* out_access_capabilities) {
-  const amdf_memory_access_query_t query = {
-      .count = access_count,
-      .accesses = accesses,
-  };
-  return amdf_memory_scope_query_access_profile(
-      scope, profile_ordinal, &query, out_profile, out_access_capabilities);
 }
 
 void amdf_memory_scope_plan_deinitialize(amdf_memory_scope_plan_t* plan) {

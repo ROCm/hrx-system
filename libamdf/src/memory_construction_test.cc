@@ -433,15 +433,26 @@ TEST_F(MemoryConstructionTest, OptionalAvailabilityPrecedesNativeAcquisition) {
   }
   devices[1].profile.availability =
       amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, 13);
+  const amdf_memory_limit_t bound = {.id = {{17, 23}}, .byte_length = 65536};
+  amdf_memory_source_t source = {.limit_count = 1, .limits = &bound};
+  devices[0].profile.source = &source;
+  amdf_memory_profile_limits_t limits = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+      .structure_size = sizeof(limits),
+  };
   amdf_memory_profile_t profile = {
       .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
       .structure_size = sizeof(profile),
+      .next = &limits,
   };
   ASSERT_EQ(amdf_memory_scope_query_device_profile(
                 &instance_.system_memory_scope, 0, 2, accesses, &profile,
                 capabilities),
             AMDF_STATUS_OK);
   EXPECT_EQ(profile.availability, devices[1].profile.availability);
+  EXPECT_EQ(limits.count, 0u);
+  EXPECT_EQ(limits.values, nullptr);
+  EXPECT_EQ(limits.source, nullptr);
   EXPECT_NE(profile.roles & AMDF_MEMORY_PROFILE_ROLE_CREATE, 0u);
   auto create = MakeMemoryCreateInfo(devices[0]);
   create.access_count = 2;
@@ -461,6 +472,13 @@ TEST_F(MemoryConstructionTest, OptionalAvailabilityPrecedesNativeAcquisition) {
   // The independent route remains usable; optional absence is not instance
   // failure and does not mutate the native device's other capabilities.
   create.access_count = 1;
+  ASSERT_EQ(amdf_memory_scope_query_device_profile(
+                &instance_.system_memory_scope, 0, 1, accesses, &profile,
+                capabilities),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(limits.count, 1u);
+  EXPECT_EQ(limits.values, &bound);
+  EXPECT_EQ(limits.source, nullptr);
   ASSERT_EQ(amdf_memory_create(&instance_.system_memory_scope, &create, &memory,
                                nullptr),
             AMDF_STATUS_OK);
@@ -480,9 +498,29 @@ TEST_F(MemoryConstructionTest, LiveProfilePreservesBackingPayloadGeometry) {
   devices[0].profile.import.native_byte_length_granularity = 65536;
   devices[0].profile.import.maximum_byte_length = 8192;
   devices[1].profile.allocation.native_byte_length_prefix = 32768;
+  const amdf_memory_limit_t bounds[] = {
+      {.id = {{1, 2}}, .byte_length = 65536},
+      {.id = {{1, 3}}, .byte_length = 0},
+  };
+  amdf_memory_source_t source = {
+      .sample_observation =
+          [](const void*, amdf_memory_class_t,
+             amdf_memory_source_observation_t* observation) {
+            observation->manager_usage_byte_length = 42;
+            return amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+          },
+      .limit_count = 2,
+      .limits = bounds,
+  };
+  devices[1].profile.source = &source;
+  amdf_memory_profile_limits_t limits = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+      .structure_size = sizeof(limits),
+  };
   amdf_memory_profile_t profile = {
       .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
       .structure_size = sizeof(profile),
+      .next = &limits,
   };
   amdf_memory_access_capabilities_t capabilities[2] = {};
   for (auto& capability : capabilities) {
@@ -496,6 +534,29 @@ TEST_F(MemoryConstructionTest, LiveProfilePreservesBackingPayloadGeometry) {
   EXPECT_EQ(profile.allocation.maximum_byte_length, 8192u);
   EXPECT_EQ(profile.allocation.native_byte_length_granularity, 4096u);
   EXPECT_EQ(profile.allocation.native_byte_length_prefix, 32768u);
+  EXPECT_EQ(profile.next, &limits);
+  EXPECT_EQ(limits.source, &source);
+  ASSERT_EQ(limits.count, 2u);
+  ASSERT_EQ(limits.values, bounds);
+  EXPECT_EQ(limits.values[0].byte_length, 65536u);
+  EXPECT_EQ(limits.values[1].byte_length, 0u);
+  amdf_memory_source_observation_t observation = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_SOURCE_OBSERVATION,
+      .structure_size = sizeof(observation),
+      .manager_usage_byte_length = 93,
+  };
+  observation.next = &observation;
+  EXPECT_EQ(amdf_memory_source_sample_observation(limits.source, &observation),
+            amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+  observation.next = nullptr;
+  const auto original = observation;
+  EXPECT_EQ(amdf_memory_source_sample_observation(nullptr, &observation),
+            amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
+  EXPECT_EQ(amdf_memory_source_sample_observation(limits.source, nullptr),
+            amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
+  EXPECT_EQ(amdf_memory_source_sample_observation(limits.source, &observation),
+            amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
+  EXPECT_EQ(std::memcmp(&observation, &original, sizeof(observation)), 0);
   for (const auto& device : devices) {
     EXPECT_EQ(device.create_call_count, 0u);
     EXPECT_EQ(device.import_call_count, 0u);
@@ -658,24 +719,38 @@ TEST_F(MemoryConstructionTest, LiveProfileFailurePublishesNoPartialOutputs) {
     capabilities[i].structure_size = sizeof(capabilities[i]);
     capabilities[i].device_address.maximum_address = 73 + i;
   }
+  amdf_memory_profile_limits_t limits = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+      .structure_size = sizeof(limits),
+      .count = 34,
+  };
   amdf_memory_profile_t profile = {
       .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
       .structure_size = sizeof(profile),
+      .next = &limits,
       .ordinal = 91,
   };
   const amdf_memory_profile_t original_profile = profile;
   amdf_memory_access_capabilities_t original_capabilities[2];
   std::memcpy(original_capabilities, capabilities, sizeof(capabilities));
   const auto expect_failure = [&](amdf_status_code_t code) {
+    const auto original_limits = limits;
     EXPECT_EQ(amdf_status_code(amdf_memory_scope_query_device_profile(
                   &instance_.system_memory_scope, 0, 2, accesses, &profile,
                   capabilities)),
               code);
     EXPECT_EQ(std::memcmp(&profile, &original_profile, sizeof(profile)), 0);
+    EXPECT_EQ(std::memcmp(&limits, &original_limits, sizeof(limits)), 0);
     EXPECT_EQ(
         std::memcmp(capabilities, original_capabilities, sizeof(capabilities)),
         0);
   };
+  --limits.structure_size;
+  expect_failure(AMDF_STATUS_CODE_INVALID_ARGUMENT);
+  ++limits.structure_size;
+  limits.next = &limits;
+  expect_failure(AMDF_STATUS_CODE_UNSUPPORTED);
+  limits.next = nullptr;
   accesses[1].device = nullptr;
   expect_failure(AMDF_STATUS_CODE_INVALID_ARGUMENT);
   accesses[1].device = accesses[0].device;

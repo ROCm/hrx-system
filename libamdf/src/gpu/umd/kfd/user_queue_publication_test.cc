@@ -93,7 +93,7 @@ TEST_P(KfdQueuePlacementTest, UnifiedLocalRingUsesSystemBacking) {
   SelectLocalTopology();
   device_.hdp = nullptr;
   device_.topology.integrated = true;
-  device_.topology.gtt_byte_length = UINT64_C(2) << 30;
+  device_.topology.gtt.byte_length = UINT64_C(2) << 30;
   device_.topology.memory_features = amdf_gpu_kfd_topology_memory_features(
       &device_.topology, device_.topology.integrated);
   auto create = MakeCreateInfo(GetParam());
@@ -311,7 +311,7 @@ TEST_P(KfdAqlPlacementTest, ResolvesPlacementBeforeAllocationAndPublication) {
   device_.topology.vram.total_byte_length = UINT64_C(1) << 30;
   device_.topology.vram.visible_byte_length =
       UINT64_C(1) << (route == AqlMemoryRoute::kPartialBar ? 28 : 30);
-  device_.topology.gtt_byte_length = UINT64_C(2) << 30;
+  device_.topology.gtt.byte_length = UINT64_C(2) << 30;
   device_.topology.memory_features =
       route == AqlMemoryRoute::kNoLocalProfile
           ? 0

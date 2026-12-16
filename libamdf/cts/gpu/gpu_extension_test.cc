@@ -239,6 +239,96 @@ TEST_F(GpuMemoryObservationTest, PhysicalStorageReportsCapacityAndHeadroom) {
   }
 }
 
+TEST_F(GpuMemoryObservationTest, SamplesTheSelectedBackingSource) {
+  amdf_endpoint_info_t endpoint = {
+      .type = AMDF_STRUCTURE_TYPE_ENDPOINT_INFO,
+      .structure_size = sizeof(endpoint),
+  };
+  ASSERT_EQ(api_->endpoint_query_info(endpoint_, &endpoint), AMDF_STATUS_OK);
+  const bool kfd = endpoint.native_identity.type ==
+                   AMDF_ENDPOINT_NATIVE_IDENTITY_TYPE_LINUX_DEVICE;
+  for (amdf_memory_scope_t* scope : {system_scope_, local_scope_}) {
+    if (!scope) {
+      continue;
+    }
+    amdf_memory_scope_info_t info = {
+        .type = AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_INFO,
+        .structure_size = sizeof(info),
+    };
+    ASSERT_EQ(api_->memory_scope_query_info(scope, &info), AMDF_STATUS_OK);
+    SCOPED_TRACE(info.kind);
+    const uint32_t ordinal = FindMemoryProfileOrdinal(
+        scope, AMDF_MEMORY_PROFILE_ROLE_CREATE, 0, memory_access_.requirements);
+    ASSERT_NE(ordinal, AMDF_MEMORY_PROFILE_ORDINAL_UNKNOWN);
+    amdf_memory_profile_limits_t limits = {
+        .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+        .structure_size = sizeof(limits),
+    };
+    amdf_memory_profile_t profile = {
+        .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
+        .structure_size = sizeof(profile),
+        .next = &limits,
+    };
+    amdf_memory_access_capabilities_t access = {
+        .type = AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_CAPABILITIES,
+        .structure_size = sizeof(access),
+    };
+    ASSERT_EQ(QueryMemoryProfile(scope, ordinal, memory_access_.requirements,
+                                 &profile, &access),
+              AMDF_STATUS_OK);
+    if (!kfd) {
+      EXPECT_EQ(limits.count, 0u);
+      EXPECT_EQ(limits.values, nullptr);
+      continue;
+    }
+    ASSERT_NE(limits.source, nullptr);
+    amdf_memory_source_observation_t observation = {
+        .type = AMDF_STRUCTURE_TYPE_MEMORY_SOURCE_OBSERVATION,
+        .structure_size = sizeof(observation),
+    };
+    ASSERT_EQ(
+        api_->memory_source_sample_observation(limits.source, &observation),
+        AMDF_STATUS_OK);
+    EXPECT_NE(observation.flags & AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_MANAGER,
+              0u);
+    EXPECT_EQ(observation.flags &
+                  AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_PROCESS_RESIDENCY,
+              0u);
+    const amdf_memory_limit_id_t empty_id = {};
+    if (scope == local_scope_) {
+      EXPECT_EQ(limits.count, 0u);
+      EXPECT_EQ(limits.values, nullptr);
+      EXPECT_TRUE(amdf_memory_limit_id_is_equal(&observation.manager_limit_id,
+                                                &empty_id));
+      EXPECT_EQ(observation.manager_capacity_byte_length,
+                info.capacity_byte_length);
+      EXPECT_NE(observation.flags &
+                    AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_ALLOCATION_HEADROOM,
+                0u);
+    } else {
+      ASSERT_EQ(limits.count, 1u);
+      ASSERT_NE(limits.values, nullptr);
+      const amdf_memory_limit_t gtt = limits.values[0];
+      EXPECT_FALSE(amdf_memory_limit_id_is_equal(&gtt.id, &empty_id));
+      EXPECT_TRUE(amdf_memory_limit_id_is_equal(&observation.manager_limit_id,
+                                                &gtt.id));
+      EXPECT_EQ(observation.manager_capacity_byte_length, gtt.byte_length);
+      if (local_scope_) {
+        EXPECT_EQ(observation.flags &
+                      AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_ALLOCATION_HEADROOM,
+                  0u);
+      }
+      amdf_memory_access_requirements_t uncached = memory_access_.requirements;
+      uncached.flags |= AMDF_MEMORY_FLAG_DEVICE_UNCACHED;
+      ASSERT_EQ(QueryMemoryProfile(scope, ordinal, uncached, &profile, &access),
+                AMDF_STATUS_OK);
+      ASSERT_EQ(limits.count, 1u);
+      EXPECT_TRUE(amdf_memory_limit_id_is_equal(&limits.values[0].id, &gtt.id));
+      EXPECT_EQ(limits.values[0].byte_length, gtt.byte_length);
+    }
+  }
+}
+
 TEST(GpuExtensionTest, ReportsCompiledAvailabilityBeforeCreatingInstance) {
   const amdf_api_t* api = QueryApi();
   ASSERT_NE(api, nullptr);

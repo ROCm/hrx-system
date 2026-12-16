@@ -867,11 +867,16 @@ TEST_F(GpuHostNumaMemoryTest, CopiesUsingPagesOnEveryAllowedHostNode) {
   ASSERT_EQ(api_->memory_scope_query_info(system_scope_, &scope_info),
             AMDF_STATUS_OK);
   uint32_t profile_ordinal = AMDF_MEMORY_PROFILE_ORDINAL_UNKNOWN;
+  amdf_memory_profile_limits_t limits = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+      .structure_size = sizeof(limits),
+  };
   for (uint32_t ordinal = 0; ordinal < scope_info.memory_profile_count;
        ++ordinal) {
     amdf_memory_profile_t profile = {
         .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
         .structure_size = sizeof(profile),
+        .next = &limits,
     };
     amdf_memory_access_capabilities_t capabilities = {
         .type = AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_CAPABILITIES,
@@ -886,6 +891,10 @@ TEST_F(GpuHostNumaMemoryTest, CopiesUsingPagesOnEveryAllowedHostNode) {
     if ((profile.roles & AMDF_MEMORY_PROFILE_ROLE_CREATE) != 0 &&
         (profile.allocation.placement_kinds &
          (UINT32_C(1) << AMDF_MEMORY_PLACEMENT_KIND_HOST_NUMA)) != 0) {
+      // The GPU registers pages created and placed by the host.
+      EXPECT_EQ(limits.source, nullptr);
+      EXPECT_EQ(limits.count, 0u);
+      EXPECT_EQ(limits.values, nullptr);
       profile_ordinal = ordinal;
       break;
     }

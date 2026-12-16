@@ -142,13 +142,92 @@ the allocator honors it. Equal totals admit LOCAL. Discovery does not allocate
 memory or sample current free space, and changing a module parameter after
 driver initialization does not change the cached decision.
 
-This is capability discovery, not pool placement policy. SYSTEM remains
-available independently. Callers select a domain and query the complete
+Placement policy belongs to the caller. SYSTEM remains available
+independently. Callers select a domain and query the complete
 consumer set, required host properties, atomic operations, and interop needs
 before allocating. A host-visible LOCAL allocation does not imply cached CPU
 access or file-I/O support. KFD may restore ordinary VRAM allocations in cached
 GTT after eviction; LOCAL host-property guarantees and cache operations cover
 both states. CPU-connected XGMI LOCAL memory retains cached CPU guarantees.
+
+### Physical capacity and shared limits
+
+A scope reports the physical capacity shared by its profiles.
+`AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED` identifies an alias of general RAM.
+An available CREATE profile can also report aggregate limits on the particular
+route that creates backing for the requested consumers.
+
+```c
+amdf_memory_profile_limits_t limits = {
+    .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+    .structure_size = sizeof(limits),
+};
+amdf_memory_profile_t profile = {
+    .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
+    .structure_size = sizeof(profile),
+    .next = &limits,
+};
+amdf_status_t status = api->memory_scope_query_device_profile(
+    scope, ordinal, access_count, accesses, &profile, access_capabilities);
+```
+
+Check both `status` and `profile.availability`. Charge the rounded native
+payload once against its physical store and once against each returned limit.
+Use `amdf_memory_limit_id_is_equal` within the instance to recognize shared
+limits. The capacity of a shared limit applies to the sum of allocations
+across all profiles and pools using it. An empty list means there is no
+additional qualified bound. A record of zero bytes admits no backing.
+`profile.allocation.maximum_byte_length` still bounds one request.
+
+For example, a discrete KFD GPU might have 24 GiB of VRAM, 128 GiB of
+general RAM and a 64 GiB graphics translation table (GTT) manager.
+
+| Backing creator | Physical store | Additional aggregate bound |
+| --- | --- | --- |
+| GPU LOCAL | 24 GiB of VRAM | None reported |
+| GPU SYSTEM | 128 GiB of RAM | 64 GiB for the GPU's GTT manager |
+| CPU SYSTEM, including pages later registered with a GPU | The same 128 GiB of RAM | No GPU creation charge |
+
+Two pools creating 40 GiB each through this GPU's SYSTEM route exceed the
+manager's capacity even though their combined payload fits in RAM. Changing
+cache policy or the order of accesses to the same backing does not create
+another manager. Registering or importing backing can have separate pinning
+and mapping costs. Limits on creation account for owned payload alone.
+
+The query uses cached facts. `limits.values` and `limits.source` borrow the
+live scope and devices. Clear `profile.next` before retaining the profile
+beyond the lifetime of the extension structure. Copy any immutable limits
+needed beyond the lifetime of the queried owners.
+
+### Sampling pressure
+
+`memory_scope_sample_observation` measures physical storage. When the profile
+supplies a source, callers can sample pressure on the selected route separately.
+
+```c
+if (amdf_status_is_ok(status) && limits.source != NULL) {
+  amdf_memory_source_observation_t observation = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_SOURCE_OBSERVATION,
+      .structure_size = sizeof(observation),
+  };
+  amdf_status_t sample_status =
+      api->memory_source_sample_observation(limits.source, &observation);
+  // Check sample_status and observation.flags before using individual readings.
+}
+```
+
+On Linux KFD, MANAGER reports the DRM manager's total, usable and used
+bytes. Usage can include pinned bytes already deducted from usable capacity.
+The LOCAL scope estimate takes the smaller of usable capacity and unused
+bytes. ALLOCATION_HEADROOM is the independent KFD estimate when its preferred
+domain matches the selected source. The KFD ioctl has no domain selector.
+A discrete GPU's VRAM headroom cannot describe explicit GTT allocation,
+and a compute APU's partition bank can differ from its GTT manager.
+
+No observation holds capacity. Other processes, driver overhead and shared
+kernel limits can prevent acquisition even when all reported bounds admit
+the request. A later sample can help diagnose pressure but cannot establish
+the cause of an earlier failure.
 
 ### Required host placement
 

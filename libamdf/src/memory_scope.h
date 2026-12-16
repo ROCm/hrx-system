@@ -124,6 +124,11 @@ amdf_status_t AMDF_CALL amdf_memory_scope_sample_observation(
     amdf_memory_scope_t* scope,
     amdf_memory_scope_observation_t* out_observation);
 
+// Explicitly samples pressure on a previously qualified backing source.
+amdf_status_t AMDF_CALL amdf_memory_source_sample_observation(
+    const amdf_memory_source_t* source,
+    amdf_memory_source_observation_t* out_observation);
+
 // Queries complete backing and caller-ordered live access capabilities.
 amdf_status_t AMDF_CALL amdf_memory_scope_query_device_profile(
     amdf_memory_scope_t* scope, uint32_t profile_ordinal, uint32_t access_count,

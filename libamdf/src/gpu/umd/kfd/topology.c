@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <drm/amdgpu_drm.h>
 #include <fcntl.h>
+#include <linux/kfd_ioctl.h>
 #include <linux/kfd_sysfs.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -488,7 +489,16 @@ static amdf_status_t amdf_gpu_kfd_read_memory(
   }
   topology->vram.total_byte_length = total_vram;
   topology->vram.visible_byte_length = visible_vram;
-  topology->gtt_byte_length = total_gtt;
+  // The GTT manager belongs to the physical PCI function whose device
+  // directory supplied the totals. Render nodes and KFD GPU ids can name
+  // different partitions of that same function.
+  const amdf_endpoint_pci_address_t* pci = &endpoint->pci_address;
+  topology->gtt = (amdf_memory_limit_t){
+      .id = {.words = {KFD_IOC_ALLOC_MEM_FLAGS_GTT,
+                       ((uint64_t)pci->domain << 16) | (pci->bus << 8) |
+                           (pci->device << 3) | pci->function}},
+      .byte_length = total_gtt,
+  };
   topology->memory_peers.hive_id = hive_id;
   topology->memory_peers.hive_sharing_enabled = hive_sharing_enabled != 0;
   return AMDF_STATUS_OK;
@@ -650,7 +660,7 @@ amdf_gpu_device_features_t amdf_gpu_kfd_topology_memory_features(
   // Equal totals retain VRAM. Later eviction is independent of this admission.
   if (topology->vram.total_byte_length == 0 ||
       (integrated &&
-       topology->vram.total_byte_length < topology->gtt_byte_length)) {
+       topology->vram.total_byte_length < topology->gtt.byte_length)) {
     return 0;
   }
   amdf_gpu_device_features_t features = AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY;

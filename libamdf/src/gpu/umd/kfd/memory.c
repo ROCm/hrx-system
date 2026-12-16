@@ -304,6 +304,11 @@ amdf_status_t amdf_gpu_umd_device_query_memory_profile(
   if (amdf_status_is_ok(status)) {
     out_profile->visibility.describe_host = amdf_gpu_umd_memory_describe_host;
     out_profile->visibility.data = device;
+    if ((out_profile->roles & AMDF_MEMORY_PROFILE_ROLE_CREATE) != 0) {
+      out_profile->source = out_profile->memory_class == AMDF_MEMORY_CLASS_LOCAL
+                                ? &device->local_memory_source
+                                : &device->system_memory_source;
+    }
   }
   return status;
 }

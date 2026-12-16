@@ -597,6 +597,54 @@ typedef struct amdf_host_mapping_capabilities_t {
   uint32_t reserved;
 } amdf_host_mapping_capabilities_t;
 
+/// Opaque, nonzero identity of an aggregate limit within a live instance.
+/// Equal identities share the same capacity even across distinct profiles,
+/// access sets and device activations. Compare only within one instance.
+typedef struct amdf_memory_limit_id_t {
+  /// Provider-defined identity words.
+  uint64_t words[2];
+} amdf_memory_limit_id_t;
+
+/// Returns true when two aggregate limit identities are equal.
+static inline bool amdf_memory_limit_id_is_equal(
+    const amdf_memory_limit_id_t* lhs, const amdf_memory_limit_id_t* rhs) {
+  return lhs->words[0] == rhs->words[0] && lhs->words[1] == rhs->words[1];
+}
+
+/// Immutable aggregate bound on native backing created through a resource.
+/// Other users and native overhead may consume part of the capacity.
+typedef struct amdf_memory_limit_t {
+  /// Shared resource to account for once per owned native allocation.
+  amdf_memory_limit_id_t id;
+  /// Capacity in bytes. A known zero admits no backing.
+  uint64_t byte_length;
+} amdf_memory_limit_t;
+
+/// Optional output of memory_scope_query_device_profile for the selected
+/// creator. Each limit applies in addition to the scope's physical capacity
+/// and the allocation's single-object maximum. Charge native allocation bytes
+/// once against each identity, independent of the number of device accesses.
+/// Registration and import incur no new owned payload charge.
+///
+/// Keep the scope and all queried devices live while using the source or
+/// values. Neither requires release. The caller may copy the limits by value.
+typedef struct amdf_memory_profile_limits_t {
+  /// Must be AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS.
+  amdf_structure_type_t type;
+  /// Must be at least sizeof(amdf_memory_profile_limits_t).
+  uint32_t structure_size;
+  /// Must be NULL.
+  void* next;
+  /// Borrowed sampling source, or NULL without a qualified observation.
+  const amdf_memory_source_t* source;
+  /// Number of known additional limits. Zero gives no assurance of capacity.
+  uint32_t count;
+  /// Reserved. Always zero.
+  uint32_t reserved;
+  /// Borrowed immutable array of count distinct limits, or NULL when empty.
+  const amdf_memory_limit_t* values;
+} amdf_memory_profile_limits_t;
+
 /// Immutable construction and transport capabilities of one memory profile.
 ///
 /// A profile is one valid physical placement and operation combination, not a
@@ -609,7 +657,7 @@ typedef struct amdf_memory_profile_t {
   amdf_structure_type_t type;
   /// Must be at least `sizeof(amdf_memory_profile_t)`.
   uint32_t structure_size;
-  /// Optional output extension chain. No extensions are currently defined.
+  /// Optional amdf_memory_profile_limits_t for the selected creator.
   void* next;
   /// Dense query ordinal reported by attachments and selected for construction
   /// or import.
@@ -705,6 +753,48 @@ typedef struct amdf_memory_scope_observation_t {
   /// Current native allocation headroom, no greater than physical capacity.
   uint64_t available_byte_length;
 } amdf_memory_scope_observation_t;
+
+/// Independently valid measurements returned by
+/// memory_source_sample_observation.
+typedef uint32_t amdf_memory_source_observation_flags_t;
+enum amdf_memory_source_observation_flag_bits_e {
+  /// Capacity, usable capacity and current usage of a native memory manager.
+  AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_MANAGER = UINT32_C(1) << 0,
+  /// The native allocator estimates headroom in the selected backing domain.
+  AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_ALLOCATION_HEADROOM = UINT32_C(1) << 1,
+  /// Residency budget and usage for this process in the native segment group.
+  AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_PROCESS_RESIDENCY = UINT32_C(1) << 2,
+};
+
+/// Advisory readings for one selected creator. They can change independently
+/// and need not be simultaneous. Absent quantities are zero. A valid reading
+/// of zero has its flag set. No reading guarantees an allocation or residency.
+typedef struct amdf_memory_source_observation_t {
+  /// Must be AMDF_STRUCTURE_TYPE_MEMORY_SOURCE_OBSERVATION.
+  amdf_structure_type_t type;
+  /// Must be at least sizeof(amdf_memory_source_observation_t).
+  uint32_t structure_size;
+  /// Must be NULL.
+  void* next;
+  /// Measurements available in this sample.
+  amdf_memory_source_observation_flags_t flags;
+  /// Reserved. Always zero.
+  uint32_t reserved;
+  /// Aggregate limit measured by MANAGER, or zero without a matching limit.
+  amdf_memory_limit_id_t manager_limit_id;
+  /// Current total bytes managed across all processes.
+  uint64_t manager_capacity_byte_length;
+  /// Manager capacity after native reservations, which may overlap usage.
+  uint64_t manager_usable_byte_length;
+  /// Current bytes used across the manager, including other processes.
+  uint64_t manager_usage_byte_length;
+  /// Native estimate in bytes, potentially subject to additional shared limits.
+  uint64_t allocation_headroom_byte_length;
+  /// Current process residency target in bytes. This can drop below usage.
+  uint64_t process_budget_byte_length;
+  /// Current process usage in bytes against that residency target.
+  uint64_t process_usage_byte_length;
+} amdf_memory_source_observation_t;
 
 /// Parameters obtaining one backing and all requested live-device accesses.
 typedef struct amdf_memory_create_info_t {
