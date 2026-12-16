@@ -249,7 +249,8 @@ amdf_status_t amdf_xdna_umd_memory_prepare_private(
       amdf_calloc(device->host_allocator, sizeof(*memory),
                   amdf_alignof(amdf_xdna_umd_memory_t), (void**)&memory);
   if (!amdf_status_is_ok(status)) {
-    return status;
+    return amdf_memory_native_create_error(
+        create_info, status, AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA, 0);
   }
   memory->device = device;
   memory->host_visibility = amdf_xdna_umd_memory_describe_host(device, 0, 0, 0);
@@ -259,16 +260,19 @@ amdf_status_t amdf_xdna_umd_memory_prepare_private(
       ~(device->page_size - 1);
   const bool uses_heap = context->controller_capacity == 0;
   const size_t alignment = profile->allocation.minimum_alignment;
+  amdf_memory_create_step_t step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
   status = amdf_linux_xdna_buffer_create(
       device->descriptor, uses_heap ? AMDXDNA_BO_DEV : AMDXDNA_BO_SHARE,
       byte_length, &memory->buffer);
   if (amdf_status_is_ok(status)) {
+    step = AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS;
     status = amdf_linux_xdna_buffer_attach(
         device->descriptor, alignment, device->page_size,
         uses_heap ? &device->heap : NULL, &memory->buffer);
   }
   uint64_t dma_address = 0;
   if (amdf_status_is_ok(status)) {
+    step = AMDF_MEMORY_CREATE_STEP_MAP_DEVICE;
     status = amdf_linux_xdna_memory_translate_dma_address(
         memory, 0, create_info->byte_length, &dma_address);
   }
@@ -289,6 +293,8 @@ amdf_status_t amdf_xdna_umd_memory_prepare_private(
         .address_kinds = profile->address_kinds,
         .dma_address = dma_address,
     };
+  } else {
+    status = amdf_memory_native_create_error(create_info, status, step, 0);
   }
   return status;
 }
@@ -481,14 +487,14 @@ amdf_status_t amdf_xdna_umd_memory_prepare(
     const uintptr_t host_page_address =
         host_address & ~(uintptr_t)(device->page_size - 1);
     source_byte_offset = host_address - host_page_address;
-    if (create_info->byte_length > SIZE_MAX - source_byte_offset) {
-      return amdf_make_api_status(AMDF_STATUS_CODE_OUT_OF_RANGE);
+    if (create_info->byte_length >
+        SIZE_MAX - (device->page_size - 1) - source_byte_offset) {
+      return amdf_memory_native_create_error(
+          create_info, amdf_make_api_status(AMDF_STATUS_CODE_OUT_OF_RANGE),
+          AMDF_MEMORY_CREATE_STEP_VALIDATE, 0);
     }
     const size_t unaligned_native_byte_length =
         (size_t)(source_byte_offset + create_info->byte_length);
-    if (unaligned_native_byte_length > SIZE_MAX - (device->page_size - 1)) {
-      return amdf_make_api_status(AMDF_STATUS_CODE_OUT_OF_RANGE);
-    }
     native_byte_length =
         (unaligned_native_byte_length + device->page_size - 1) &
         ~(device->page_size - 1);
@@ -509,31 +515,32 @@ amdf_status_t amdf_xdna_umd_memory_prepare(
       amdf_calloc(device->host_allocator, sizeof(*memory),
                   amdf_alignof(amdf_xdna_umd_memory_t), (void**)&memory);
   if (!amdf_status_is_ok(status)) {
-    return status;
+    return amdf_memory_native_create_error(
+        create_info, status, AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA, 0);
   }
   memory->device = device;
   memory->host_visibility = amdf_xdna_umd_memory_describe_host(device, 0, 0, 0);
   *memory_state = memory;
   memory->source_byte_offset = source_byte_offset;
+  amdf_memory_create_step_t step;
   if (registers_host) {
+    step = AMDF_MEMORY_CREATE_STEP_REGISTER;
     status = amdf_linux_xdna_buffer_register_host_pages(
         device->descriptor, native_host_pointer, native_byte_length,
         &memory->buffer);
-    if (amdf_status_is_ok(status)) {
-      status = amdf_linux_xdna_buffer_attach(device->descriptor, alignment,
-                                             device->page_size, NULL,
-                                             &memory->buffer);
-    }
   } else {
+    step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
     status = amdf_linux_xdna_buffer_create(device->descriptor, AMDXDNA_BO_SHARE,
                                            native_byte_length, &memory->buffer);
-    if (amdf_status_is_ok(status)) {
-      status = amdf_linux_xdna_buffer_attach(device->descriptor, alignment,
-                                             device->page_size, NULL,
-                                             &memory->buffer);
-    }
+  }
+  if (amdf_status_is_ok(status)) {
+    step = AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS;
+    status =
+        amdf_linux_xdna_buffer_attach(device->descriptor, alignment,
+                                      device->page_size, NULL, &memory->buffer);
   }
   if (amdf_status_is_ok(status) && !registers_host) {
+    step = AMDF_MEMORY_CREATE_STEP_MAP_HOST;
     amdf_linux_dma_buf_info_t info;
     status = amdf_linux_xdna_memory_prepare_host_view(memory, &info);
     if (amdf_status_is_ok(status)) {
@@ -546,6 +553,7 @@ amdf_status_t amdf_xdna_umd_memory_prepare(
       registers_host ? create_info->byte_length : native_byte_length;
   uint64_t dma_address = 0;
   if (amdf_status_is_ok(status)) {
+    step = AMDF_MEMORY_CREATE_STEP_MAP_DEVICE;
     status = amdf_linux_xdna_memory_translate_dma_address(
         memory, source_byte_offset, byte_length, &dma_address);
   }
@@ -570,6 +578,8 @@ amdf_status_t amdf_xdna_umd_memory_prepare(
         .dma_address = dma_address,
     };
     *out_result = result;
+  } else {
+    status = amdf_memory_native_create_error(create_info, status, step, 0);
   }
   return status;
 }

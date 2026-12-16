@@ -780,11 +780,14 @@ TEST_P(WindowsXdnaKernelExecutionTest,
                                                  &memory_, &result),
             AMDF_STATUS_OK);
   // Rejecting and releasing a second aperture must preserve the bound one.
+  amdf_memory_create_result_t failure = {};
+  create_.failure = &failure;
   amdf_xdna_umd_memory_t* rejected = nullptr;
   amdf_xdna_umd_memory_result_t rejected_result = {};
   EXPECT_EQ(amdf_xdna_umd_memory_prepare_private(&context_, &profile_, &create_,
                                                  &rejected, &rejected_result),
             amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED));
+  EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS);
   ASSERT_NE(rejected, nullptr);
   EXPECT_EQ(amdf_xdna_umd_memory_destroy(rejected), AMDF_STATUS_OK);
   device_.host_allocator.allocate = [](void*, uint64_t, uint64_t) -> void* {
@@ -1424,11 +1427,14 @@ TEST_P(WindowsXdnaKernelExecutionTest,
 TEST_P(WindowsXdnaKernelExecutionTest,
        InvalidFirmwareAddressNeverReachesBootstrap) {
   native_.firmware_address += 4096;
+  amdf_memory_create_result_t failure = {};
+  create_.failure = &failure;
   amdf_xdna_umd_memory_result_t result = {};
   result.device_address = UINT64_MAX;
   EXPECT_EQ(amdf_xdna_umd_memory_prepare_private(&context_, &profile_, &create_,
                                                  &memory_, &result),
             amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL));
+  EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_MAP_DEVICE);
   EXPECT_EQ(result.device_address, UINT64_MAX);
   EXPECT_TRUE(native_.opcodes.empty());
 }

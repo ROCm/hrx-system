@@ -394,7 +394,9 @@ static amdf_status_t amdf_windows_xdna_kernel_execution_prepare_through(
 
 amdf_status_t amdf_windows_xdna_kernel_execution_prepare_memory(
     amdf_windows_xdna_kernel_execution_t* execution,
-    amdf_windows_xdna_private_allocation_t* allocation) {
+    amdf_windows_xdna_private_allocation_t* allocation,
+    amdf_memory_create_step_t* out_failed_step) {
+  *out_failed_step = AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS;
   amdf_status_t status = amdf_windows_xdna_kernel_execution_prepare_through(
       execution, AMDF_WINDOWS_XDNA_KERNEL_EXECUTION_PHASE_READY);
   if (!amdf_status_is_ok(status)) {
@@ -407,6 +409,11 @@ amdf_status_t amdf_windows_xdna_kernel_execution_prepare_memory(
   }
   execution->instruction_binding_claimed = 1;
   status = amdf_windows_xdna_private_allocation_realize(allocation);
+  if (!amdf_status_is_ok(status)) {
+    *out_failed_step = allocation->allocation == 0
+                           ? AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING
+                           : allocation->pending_step;
+  }
   const uint64_t maximum_address =
       (UINT64_C(1) << execution->device->profile->dma.address_bit_count) - 1;
   if (amdf_status_is_ok(status) &&
@@ -417,9 +424,11 @@ amdf_status_t amdf_windows_xdna_kernel_execution_prepare_memory(
        allocation->firmware_address % execution->device->profile->info
                                           ->instruction.address_alignment !=
            0)) {
+    *out_failed_step = AMDF_MEMORY_CREATE_STEP_MAP_DEVICE;
     status = amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
   }
   if (amdf_status_is_ok(status)) {
+    *out_failed_step = AMDF_MEMORY_CREATE_STEP_MAP_HOST;
     status = amdf_windows_xdna_private_allocation_lock(allocation);
   }
   if (amdf_status_is_ok(status) &&
@@ -427,6 +436,7 @@ amdf_status_t amdf_windows_xdna_kernel_execution_prepare_memory(
     status = amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
   }
   if (amdf_status_is_ok(status)) {
+    *out_failed_step = AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS;
     status = amdf_windows_xdna_kernel_execution_publish_aperture(execution,
                                                                  allocation);
   }
@@ -446,6 +456,7 @@ amdf_status_t amdf_windows_xdna_kernel_execution_prepare_memory(
         execution, 0, 0, &submission);
   }
   if (amdf_status_is_ok(status)) {
+    *out_failed_step = AMDF_MEMORY_CREATE_STEP_NONE;
     execution->lists.allocation = allocation;
   } else {
     amdf_windows_xdna_kernel_execution_record_failure(execution, status);

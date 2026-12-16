@@ -1260,9 +1260,10 @@ TEST_F(GpuXdnaMemoryInteropTest,
         SCOPED_TRACE(generation);
         auto* const sentinel = reinterpret_cast<amdf_memory_t*>(uintptr_t{1});
         amdf_memory_t* output = sentinel;
+        amdf_memory_create_result_t failure;
         ASSERT_EQ(setrlimit(RLIMIT_MEMLOCK, &restricted_limit), 0);
         const amdf_status_t status =
-            api_->memory_create(system_scope_, &create_info, &output, nullptr);
+            api_->memory_create(system_scope_, &create_info, &output, &failure);
         const int restored = setrlimit(RLIMIT_MEMLOCK, &saved_limit);
         if (amdf_status_is_ok(status)) {
           gpu_memory_ = output;
@@ -1270,6 +1271,10 @@ TEST_F(GpuXdnaMemoryInteropTest,
         ASSERT_EQ(restored, 0);
         ASSERT_EQ(amdf_status_domain(status), AMDF_STATUS_DOMAIN_ERRNO);
         ASSERT_EQ(amdf_status_code(status), ENOMEM);
+        EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_REGISTER);
+        EXPECT_EQ(failure.access_ordinal, 1u - gpu_ordinal);
+        EXPECT_EQ(failure.rollback.status, AMDF_STATUS_OK);
+        EXPECT_EQ(failure.rollback.abandoned_byte_length, 0u);
         ASSERT_EQ(output, sentinel);
         ASSERT_EQ(std::memcmp(pages, expected.data(), expected.size()), 0);
 
