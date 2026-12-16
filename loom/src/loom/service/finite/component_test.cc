@@ -288,10 +288,10 @@ class FiniteComponentTest : public ::testing::Test {
     }
     iree_unaligned_store_le_u32(bytes.data + 16, epochs);
     loom_service_prepared_request_t request = {};
-    iree_status_t rejection = iree_ok_status();
+    loom_service_input_rejection_t rejection = {};
     IREE_ASSERT_OK(loom_service_finite_model_prepare_request(
         model, input, &request, &rejection));
-    IREE_ASSERT_OK(rejection);
+    IREE_ASSERT_OK(rejection.status);
     iree_vm_buffer_release(input);
     const std::unique_ptr<loom_service_prepared_request_t,
                           decltype(&loom_service_prepared_request_release)>
@@ -299,7 +299,7 @@ class FiniteComponentTest : public ::testing::Test {
     bool acquired = false;
     IREE_ASSERT_OK(loom_service_finite_model_try_admit_request(
         model, &request, &acquired, &rejection));
-    IREE_ASSERT_OK(rejection);
+    IREE_ASSERT_OK(rejection.status);
     ASSERT_TRUE(acquired);
     for (uint32_t epoch = 0; epoch <= epochs; ++epoch) {
       ASSERT_EQ(request.units, 1u);
@@ -340,14 +340,14 @@ class FiniteComponentTest : public ::testing::Test {
     }
     iree_unaligned_store_le_u32(bytes.data + 16, output_length);
     loom_service_prepared_request_t prepared = {};
-    iree_status_t rejection = iree_ok_status();
+    loom_service_input_rejection_t rejection = {};
     IREE_ASSERT_OK(loom_service_finite_model_prepare_request(
         model, input, &prepared, &rejection));
-    IREE_ASSERT_OK(rejection);
+    IREE_ASSERT_OK(rejection.status);
     bool acquired = false;
     IREE_ASSERT_OK(loom_service_finite_model_try_admit_request(
         model, &prepared, &acquired, &rejection));
-    IREE_ASSERT_OK(rejection);
+    IREE_ASSERT_OK(rejection.status);
     ASSERT_TRUE(acquired);
     const iree_host_size_t rows = 1;
     IREE_ASSERT_OK(
@@ -777,19 +777,19 @@ TEST_F(FiniteComponentTest, IndependentRangesPreserveContinuingDeviceState) {
           bytes + element * 4, static_cast<float>(element + 1 + (i % 2) * 4));
     }
     iree_unaligned_store_le_u32(bytes + 16, i == 0 ? 3 : 1);
-    iree_status_t rejection = iree_ok_status();
+    loom_service_input_rejection_t rejection = {};
     auto status = loom_service_finite_model_prepare_request(
         model, input, &requests[i], &rejection);
     iree_vm_buffer_release(input);
     IREE_ASSERT_OK(status);
-    IREE_ASSERT_OK(rejection);
+    IREE_ASSERT_OK(rejection.status);
   }
   for (size_t i = 0; i < requests.size(); ++i) {
     bool acquired = false;
-    iree_status_t rejection = iree_ok_status();
+    loom_service_input_rejection_t rejection = {};
     IREE_ASSERT_OK(loom_service_finite_model_try_admit_request(
         model, &requests[i], &acquired, &rejection));
-    IREE_ASSERT_OK(rejection);
+    IREE_ASSERT_OK(rejection.status);
     EXPECT_EQ(acquired, i < 2);
   }
   ASSERT_NO_FATAL_FAILURE(RunRetainedEpoch(model, &requests[0], 0));
@@ -800,13 +800,13 @@ TEST_F(FiniteComponentTest, IndependentRangesPreserveContinuingDeviceState) {
   ASSERT_NO_FATAL_FAILURE(CheckResult(1, 2.0f));
   IREE_ASSERT_OK(owner_.Run(device_, storage_owner_, [&](bool* complete) {
     loom_service_prepared_request_release(&requests[1]);
-    iree_status_t rejection = iree_ok_status();
+    loom_service_input_rejection_t rejection = {};
     iree_status_t status = loom_service_finite_model_try_admit_request(
         model, &requests[2], complete, &rejection);
     if (iree_status_is_ok(status)) {
-      return rejection;
+      return rejection.status;
     }
-    iree_status_free(rejection);
+    iree_status_free(rejection.status);
     return status;
   }));
   // Reusing the short peer's interval cannot disturb the continuing long peer

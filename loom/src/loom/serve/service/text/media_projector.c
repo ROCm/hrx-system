@@ -513,12 +513,15 @@ static iree_status_t loom_serve_text_media_projector_prepare(void* user_data) {
             IREE_SV("image decoding failed"), decode);
       }
     } else if (iree_status_is_ok(status)) {
-      iree_status_t rejection = iree_ok_status();
+      loom_service_input_rejection_t rejection = {0};
       status = loom_service_finite_model_prepare_request(
           projector->model, projector->packets[i], &job->prepared, &rejection);
-      if (!iree_status_is_ok(rejection)) {
-        loom_serve_text_preparation_decline(&job->request->preparation,
-                                            rejection);
+      if (!iree_status_is_ok(rejection.status)) {
+        const iree_string_view_t explanation = loom_service_input_explanation(
+            rejection.status, rejection.has_explanation);
+        loom_serve_text_preparation_join(&job->request->preparation,
+                                         LOOM_SERVICE_WORK_DECLINED,
+                                         explanation, rejection.status);
       }
     }
     // The packet owns its pixels. A returned VM view retains the packet

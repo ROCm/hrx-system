@@ -38,7 +38,7 @@ typedef struct loom_serve_image_job_t {
   // Owned source bytes and compatibility facts, published by CPU preparation.
   loom_service_prepared_request_t prepared;
   // Owned input rejection, published by CPU preparation.
-  iree_status_t rejection;
+  loom_service_input_rejection_t rejection;
   // Owner-only failure of a final reply, retained until all work retires.
   iree_status_t delivery_status;
   // Stable byte offset in the complete cohort RGBA8 result.
@@ -271,15 +271,10 @@ static iree_status_t loom_serve_image_cpu_run(
         continue;
       }
       const iree_time_t request_begin = iree_time_now();
-      iree_status_t rejection = iree_ok_status();
-      status = service->generator.prepare(
-          service->generator.self, &job->request, &job->prepared, &rejection);
+      status =
+          service->generator.prepare(service->generator.self, &job->request,
+                                     &job->prepared, &job->rejection);
       job->work.prepare_ns = iree_time_now() - request_begin;
-      if (iree_status_is_ok(status)) {
-        job->rejection = rejection;
-      } else {
-        iree_status_free(rejection);
-      }
     }
     service->cpu.elapsed_ns = iree_time_now() - begin;
     IREE_RETURN_AND_END_ZONE(z0, status);
@@ -500,13 +495,13 @@ static void loom_serve_image_job_finish(loom_serve_image_service_t* service,
     job->delivery_status = loom_serve_image_consumer_end(
         &job->consumer, result, work_status, explanation, output, &delivered);
   }
-  if (!iree_status_is_ok(job->rejection) &&
+  if (!iree_status_is_ok(job->rejection.status) &&
       (result == LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED ||
        !iree_status_is_ok(service->failure))) {
     // A sibling can fail shared preparation after this input was declined.
     loom_service_telemetry_error(&service->telemetry, job->id,
                                  IREE_SV("request preparation declined"),
-                                 iree_status_code(job->rejection));
+                                 iree_status_code(job->rejection.status));
   }
   // A stop can retire the receipt while the CPU or device still borrows the
   // row. The last release can report a successful operation after model loss.
@@ -520,7 +515,7 @@ static void loom_serve_image_job_finish(loom_serve_image_service_t* service,
                             result, work_status, delivered,
                             job->delivery_status);
   }
-  iree_status_free(job->rejection);
+  iree_status_free(job->rejection.status);
   iree_vm_buffer_release(job->prepared.bytes);
   loom_serve_image_request_deinitialize(&job->request);
   iree_allocator_free(service->host_allocator, job);
@@ -556,12 +551,12 @@ static void loom_serve_image_preparation_complete(
   iree_host_size_t retained = 0;
   for (iree_host_size_t i = 0; i < service->cohort.count; ++i) {
     loom_serve_image_job_t* job = service->cohort.jobs[i];
-    if (!iree_status_is_ok(job->rejection)) {
-      const iree_string_view_t explanation =
-          iree_status_message(job->rejection);
+    if (!iree_status_is_ok(job->rejection.status)) {
+      const iree_string_view_t explanation = loom_service_input_explanation(
+          job->rejection.status, job->rejection.has_explanation);
       loom_serve_image_job_finish(service, job,
                                   LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED,
-                                  job->rejection, explanation);
+                                  job->rejection.status, explanation);
     } else if (!job->consumer.vtable || service->stopping) {
       loom_serve_image_job_finish(service, job,
                                   LOOM_SERVE_IMAGE_RESULT_CANCELLED,

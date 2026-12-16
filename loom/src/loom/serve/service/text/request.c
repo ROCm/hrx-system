@@ -78,8 +78,7 @@ iree_status_t loom_serve_text_preparation_finish(
               (iree_status_is_not_found(status) ||
                iree_status_is_failed_precondition(status)))) {
     const iree_string_view_t explanation =
-        failure.has_explanation ? iree_status_message(status)
-                                : IREE_SV("model input preparation failed");
+        loom_service_input_explanation(status, failure.has_explanation);
     loom_serve_text_preparation_join(preparation, LOOM_SERVICE_WORK_DECLINED,
                                      explanation, status);
   } else {

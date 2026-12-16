@@ -14,6 +14,7 @@
 #include "loom/serve/service/image/request.h"
 #include "loom/service/execution_reconfiguration.h"
 #include "loom/service/image/preparation.h"
+#include "loom/service/outcome.h"
 #include "loom/service/prepared_request.h"
 #include "loom/service/specialization.h"
 
@@ -47,7 +48,7 @@ typedef struct loom_serve_image_generator_t {
   iree_status_t (*prepare)(void* self,
                            const loom_serve_image_request_t* request,
                            loom_service_prepared_request_t* out_prepared,
-                           iree_status_t* out_rejection);
+                           loom_service_input_rejection_t* out_rejection);
   // Captures one cohort from compatible requests in stable client order.
   // Output lengths are the protocol-validated RGBA8 extents in that order.
   // The source packs one upload and command. Source rejection returns OK and

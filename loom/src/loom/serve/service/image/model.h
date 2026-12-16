@@ -234,7 +234,7 @@ loom_serve_image_generator_t loom_serve_image_model_generator(
 iree_status_t loom_serve_image_model_prepare_request(
     loom_serve_image_model_t* model, const loom_serve_image_request_t* request,
     loom_service_prepared_request_t* out_prepared,
-    iree_status_t* out_rejection);
+    loom_service_input_rejection_t* out_rejection);
 
 // CPU-only preparation of one compatible cohort in stable client order. The
 // caller supplies protocol-validated RGBA8 byte lengths in the same order.

@@ -98,8 +98,8 @@ struct loom_serve_test_image_gate_t {
   static iree_status_t Prepare(void* self,
                                const loom_serve_image_request_t* request,
                                loom_service_prepared_request_t* out_prepared,
-                               iree_status_t* out_rejection) {
-    *out_rejection = iree_ok_status();
+                               loom_service_input_rejection_t* out_rejection) {
+    *out_rejection = {};
     *out_prepared = {.units = 1, .tag = 17};
     IREE_RETURN_IF_ERROR(iree_vm_buffer_create(16, 8, iree_allocator_system(),
                                                &out_prepared->bytes));

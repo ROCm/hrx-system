@@ -399,10 +399,10 @@ class DeviceResultTest : public SourceEmbeddingServiceTest {
           loom_service_embedding_request_initialize(
               iree_make_cstring_view(body), host_allocator_, &requests_[i])
               .status);
-      iree_status_t rejection = iree_ok_status();
+      loom_service_input_rejection_t rejection = {};
       IREE_ASSERT_OK(loom_service_finite_model_prepare_request(
           model_, requests_[i].base.input, &prepared_[i], &rejection));
-      IREE_ASSERT_OK(rejection);
+      IREE_ASSERT_OK(rejection.status);
       rows[i] = requests_[i].base.count;
       ++i;
     }
@@ -644,7 +644,8 @@ class RequestChoiceTest : public GenerationSelectionTest {
 
   void Load(loom_runtime_variant_cache_options_t cache,
             uint32_t rejected_units = 0,
-            std::array<uint32_t, 2> capacity_factors = {20, 16}) {
+            std::array<uint32_t, 2> capacity_factors = {20, 16},
+            uint32_t encode_flags = 0) {
     interface_.runtime.vtable->set_observer(interface_.runtime.self, {});
     loom_service_finite_service_free(std::exchange(service_, nullptr));
     IREE_ASSERT_OK(
@@ -684,6 +685,14 @@ class RequestChoiceTest : public GenerationSelectionTest {
     const auto position = contents[2].find("@prepare_batch(");
     ASSERT_NE(position, std::string::npos);
     contents[2].replace(position, 15, "@prepare_batch_base(");
+    if (encode_flags) {
+      const std::string flags = "%flags = scalar.constant 0 : i32";
+      const auto offset = contents[2].find(flags);
+      ASSERT_NE(offset, std::string::npos);
+      contents[2].replace(offset, flags.size(),
+                          "%flags = scalar.constant " +
+                              std::to_string(encode_flags) + " : i32");
+    }
     if (rejected_units) {
       const std::string binding =
           "  func.call @config_i64(%stage, %key, %units64)";
@@ -1024,6 +1033,23 @@ TEST_P(RequestChoiceTest, NativeAndHttpReceiveTheSameBatchRefusal) {
   iree::Status failure = loom_service_finite_call_status(native.get());
   EXPECT_EQ(iree_status_code(failure.get()), IREE_STATUS_INVALID_ARGUMENT);
   EXPECT_NE(failure.ToString().find("fixture.units"), std::string::npos);
+}
+
+TEST_P(RequestChoiceTest, OnlyInputPolicyExplainsARefusal) {
+  ASSERT_NO_FATAL_FAILURE(Load({2, 16 * 1024 * 1024}, 0, {20, 16}, 0xbeef));
+  StartRouter();
+  // Both requests fail with INVALID_ARGUMENT. Only the first failure
+  // originates at input.require. Token IDs bypass the broken encoder.
+  const auto declared =
+      Read(Send(R"({"model":"fixture","input":"a","dimensions":3})"));
+  const auto opaque = Read(Send(R"({"model":"fixture","input":"a"})"));
+  EXPECT_EQ(declared.find("HTTP/1.1 400"), 0u) << declared;
+  EXPECT_NE(declared.find("dimensions 2 or 4"), std::string::npos);
+  EXPECT_EQ(opaque.find("HTTP/1.1 400"), 0u) << opaque;
+  EXPECT_NE(opaque.find("model input preparation failed"), std::string::npos);
+  EXPECT_EQ(opaque.find("0x0000beef"), std::string::npos) << opaque;
+  const auto valid = Read(Send(R"({"model":"fixture","input":[1]})"));
+  EXPECT_EQ(valid.find("HTTP/1.1 200"), 0u) << valid;
 }
 
 TEST_P(RequestChoiceTest, ZeroCapacityRunsWithoutIdleRetention) {

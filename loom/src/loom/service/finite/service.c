@@ -35,6 +35,8 @@ typedef struct loom_service_finite_job_t {
   // Result of the request's own work, independent of consumer interest.
   // Successful preparation and partial rows can still lead to another epoch.
   loom_service_work_result_t work;
+  // Whether an individual preparation refusal can explain this input.
+  bool has_explanation;
   // CPU-selected membership, consumed after its preparation loan releases.
   bool selected;
   // Owner-captured host-output interest, stable through collection CPU work.
@@ -364,14 +366,15 @@ static iree_status_t loom_service_finite_cpu_run(void* user_data) {
     if (result.work != LOOM_SERVICE_WORK_COMPLETED) {
       job->work = result.work;
       job->status = result.status;
+      job->has_explanation = result.work == LOOM_SERVICE_WORK_DECLINED;
     } else {
       // Only the generator can invalidate shared preparation state. Host
       // parsing and row-view storage belong exclusively to this request.
-      iree_status_t rejection = iree_ok_status();
+      loom_service_input_rejection_t rejection = {0};
       status = service->generator.vtable->prepare_request(
           service->generator.self, job->request->input, &job->prepared,
           &rejection);
-      if (iree_status_is_ok(status) && iree_status_is_ok(rejection) &&
+      if (iree_status_is_ok(status) && iree_status_is_ok(rejection.status) &&
           job->consumer.vtable->prepare_output) {
         iree_status_t request_status = iree_allocator_malloc_array(
             service->host_allocator, job->request->count, sizeof(*job->rows),
@@ -380,9 +383,10 @@ static iree_status_t loom_service_finite_cpu_run(void* user_data) {
           loom_service_finite_job_fail(job, request_status);
         }
       }
-      if (!iree_status_is_ok(rejection)) {
+      if (!iree_status_is_ok(rejection.status)) {
         job->work = LOOM_SERVICE_WORK_DECLINED;
-        job->status = rejection;
+        job->status = rejection.status;
+        job->has_explanation = rejection.has_explanation;
       }
     }
     job->body = iree_string_view_empty();
@@ -411,15 +415,16 @@ static iree_status_t loom_service_finite_cpu_run(void* user_data) {
     if (job->prepared.tag == tag && job->prepared.units <= remaining) {
       bool acquired = true;
       if (service->generator.vtable->try_admit_request) {
-        iree_status_t rejection = iree_ok_status();
+        loom_service_input_rejection_t rejection = {0};
         status = service->generator.vtable->try_admit_request(
             service->generator.self, &job->prepared, &acquired, &rejection);
-        if (iree_status_is_ok(status) && !iree_status_is_ok(rejection)) {
+        if (iree_status_is_ok(status) && !iree_status_is_ok(rejection.status)) {
           job->work = LOOM_SERVICE_WORK_DECLINED;
-          job->status = rejection;
+          job->status = rejection.status;
+          job->has_explanation = rejection.has_explanation;
           acquired = false;
         } else {
-          iree_status_free(rejection);
+          iree_status_free(rejection.status);
         }
       }
       if (!iree_status_is_ok(status) || !acquired) {
@@ -558,11 +563,12 @@ static void loom_service_finite_prepared(
     } else if (job->work != LOOM_SERVICE_WORK_COMPLETED ||
                !job->consumer.vtable->is_open(job->consumer.self) ||
                service->stopping) {
-      // Before batching, a refusal describes this job's protocol or source
-      // input. Later refusals belong to the entire cohort.
+      // The single-input producer decides whether to explain a refusal.
+      // Later specialization refusals belong to the entire cohort.
       const iree_string_view_t explanation =
           job->work == LOOM_SERVICE_WORK_DECLINED
-              ? iree_status_message(job->status)
+              ? loom_service_input_explanation(job->status,
+                                               job->has_explanation)
               : iree_string_view_empty();
       loom_service_finite_job_destroy(service, job, iree_ok_status(),
                                       explanation);

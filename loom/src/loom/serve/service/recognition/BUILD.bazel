@@ -236,6 +236,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/execution",
         "//loom/src/loom/runtime/parameter:residency",
         "//loom/src/loom/runtime/storage:memory",
+        "//loom/src/loom/service:outcome",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer",
     ],

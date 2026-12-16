@@ -161,13 +161,14 @@ class ContinuingSource {
         .prepare_request =
             [](void* p, iree_vm_buffer_t* input,
                loom_service_prepared_request_t* work,
-               iree_status_t* out_rejection) {
-              *out_rejection = iree_ok_status();
+               loom_service_input_rejection_t* out_rejection) {
+              *out_rejection = {};
               iree_status_t status =
                   static_cast<ContinuingSource*>(p)->PrepareRequest(input,
                                                                     work);
               if (iree_status_is_invalid_argument(status)) {
-                *out_rejection = status;
+                out_rejection->status = status;
+                out_rejection->has_explanation = true;
                 return iree_ok_status();
               }
               return status;
@@ -181,8 +182,8 @@ class ContinuingSource {
             },
         .try_admit_request =
             [](void* p, loom_service_prepared_request_t* work, bool* acquired,
-               iree_status_t* out_rejection) {
-              *out_rejection = iree_ok_status();
+               loom_service_input_rejection_t* out_rejection) {
+              *out_rejection = {};
               auto* source = static_cast<ContinuingSource*>(p);
               ++source->admission_probes;
               const auto slot = iree_unaligned_load_le_u32(

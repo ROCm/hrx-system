@@ -49,6 +49,8 @@ typedef struct loom_serve_speech_job_t {
   iree_time_t arrival_time;
   // An upload creates the captured slot; synthesis reads an already-ready slot.
   bool uploading;
+  // Whether an individual preparation refusal explains this input.
+  bool has_explanation;
   // Captured slot incarnation, retained through queued and accepted work.
   loom_serve_speech_voice_slot_t* voice;
   union {
@@ -380,11 +382,10 @@ static void loom_serve_speech_consumer_end(
                               service->options.name.size);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, job->id);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, work);
-  // Only preparation of one voice or one synthesis request can refuse it.
-  // Collection and release can carry shared diagnostics in the same status.
-  const iree_string_view_t explanation = work == LOOM_SERVICE_WORK_DECLINED
-                                             ? iree_status_message(status)
-                                             : iree_string_view_empty();
+  const iree_string_view_t explanation =
+      work == LOOM_SERVICE_WORK_DECLINED
+          ? loom_service_input_explanation(status, job->has_explanation)
+          : iree_string_view_empty();
   bool delivered = false;
   iree_status_t delivery_status = consumer->vtable->end(
       consumer, work, statistics, status, explanation, &delivered);
@@ -440,7 +441,7 @@ static iree_status_t loom_serve_speech_cpu_run(
     loom_serve_speech_row_t* row = service->admission;
     IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, row->job.id);
     const iree_time_t prepare_start = iree_time_now();
-    iree_status_t rejection = iree_ok_status();
+    loom_service_input_rejection_t rejection = {0};
     const iree_status_t status =
         row->job.uploading
             ? service->generator.prepare_voice(
@@ -452,12 +453,13 @@ static iree_status_t loom_serve_speech_cpu_run(
                   row->job.voice ? row->job.voice->prepared : NULL,
                   &row->invocation, &rejection);
     if (iree_status_is_ok(status)) {
-      row->status = rejection;
-      if (!iree_status_is_ok(rejection)) {
+      row->status = rejection.status;
+      if (!iree_status_is_ok(rejection.status)) {
+        row->job.has_explanation = rejection.has_explanation;
         row->work = LOOM_SERVICE_WORK_DECLINED;
       }
     } else {
-      iree_status_free(rejection);
+      iree_status_free(rejection.status);
     }
     row->job.statistics.prepare_ns += iree_time_now() - prepare_start;
     IREE_RETURN_AND_END_ZONE(z0, status);
@@ -816,6 +818,7 @@ static void loom_serve_speech_prepared(loom_serve_speech_service_t* service,
     loom_service_telemetry_error(&service->telemetry, row->job.id,
                                  IREE_SV("speech capacity exceeded"),
                                  iree_status_code(status));
+    row->job.has_explanation = true;
     loom_serve_speech_finish(service, row, LOOM_SERVICE_WORK_DECLINED, status);
     iree_status_free(status);
   }

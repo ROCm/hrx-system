@@ -81,10 +81,10 @@ class MediaExecutionTest : public SourceTextServiceTest {
           loom_service_embedding_request_initialize(
               iree_make_cstring_view(bodies[i]), host_allocator_, &requests_[i])
               .status);
-      iree_status_t rejection = iree_ok_status();
+      loom_service_input_rejection_t rejection = {};
       IREE_ASSERT_OK(loom_service_finite_model_prepare_request(
           producer_, requests_[i].base.input, &prepared_[i], &rejection));
-      IREE_ASSERT_OK(rejection);
+      IREE_ASSERT_OK(rejection.status);
       rows[i] = requests_[i].base.count;
     }
     IREE_ASSERT_OK(loom_service_finite_model_prepare_batch(
