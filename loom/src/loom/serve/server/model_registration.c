@@ -112,7 +112,8 @@ static iree_status_t loom_serve_finite_registration_create(
       .capacity = configuration->pending_requests,
       .variant_capacity = configuration->variant_capacity,
       .heartbeat_interval = options->heartbeat_interval,
-      .stream = stream};
+      .stream = stream,
+      .diagnostic_sink = options->diagnostic_sink};
   loom_service_finite_registration_t* registration = NULL;
   IREE_RETURN_IF_ERROR(loom_service_finite_registration_allocate(
       loom_runtime_device_group_at(options->device_group,

@@ -118,22 +118,31 @@ static inline loom_service_telemetry_outcome_t loom_service_request_outcome(
 typedef struct loom_service_request_result_t {
   // Final work and delivery decision.
   loom_service_telemetry_outcome_t outcome;
+  // Receipt from the consumer, independent of the work outcome.
+  loom_service_delivery_result_t delivery;
   // Borrowed until the owner releases the corresponding input status.
   iree_status_t primary_status;
 } loom_service_request_result_t;
 
 // Failed work keeps its cause. When delivering a successful result, a
 // cancellation, or a deliberate refusal fails, the send is the primary error.
+static inline bool loom_service_delivery_is_primary(
+    loom_service_work_result_t work, loom_service_delivery_result_t delivery) {
+  return work != LOOM_SERVICE_WORK_FAILED &&
+         delivery == LOOM_SERVICE_DELIVERY_FAILED;
+}
+
 static inline loom_service_request_result_t loom_service_request_result(
     loom_service_work_result_t work, const iree_status_t work_status,
     bool delivered, const iree_status_t delivery_status) {
   const loom_service_delivery_result_t delivery =
       loom_service_delivery_result(delivered, delivery_status);
-  const bool delivery_is_primary = work != LOOM_SERVICE_WORK_FAILED &&
-                                   delivery == LOOM_SERVICE_DELIVERY_FAILED;
   const loom_service_request_result_t result = {
       .outcome = loom_service_request_outcome(work, delivery),
-      .primary_status = delivery_is_primary ? delivery_status : work_status};
+      .delivery = delivery,
+      .primary_status = loom_service_delivery_is_primary(work, delivery)
+                            ? delivery_status
+                            : work_status};
   return result;
 }
 

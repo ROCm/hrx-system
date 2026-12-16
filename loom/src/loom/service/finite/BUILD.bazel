@@ -161,6 +161,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/host:timer",
         "//loom/src/loom/runtime/parameter:residency",
         "//loom/src/loom/runtime/telemetry:stream",
+        "//loom/src/loom/service:diagnostic",
         "//loom/src/loom/service:execution_reconfiguration",
         "//loom/src/loom/service:inspection",
         "//loom/src/loom/service:kind",

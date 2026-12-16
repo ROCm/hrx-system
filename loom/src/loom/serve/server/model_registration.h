@@ -9,6 +9,7 @@
 
 #include "loom/runtime/device/device.h"
 #include "loom/serve/server/registry.h"
+#include "loom/service/diagnostic.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -20,6 +21,8 @@ typedef struct loom_serve_model_registration_options_t {
   loom_runtime_device_group_t* device_group;
   // Nonnegative periodic observation interval; zero disables periodic samples.
   iree_duration_t heartbeat_interval;
+  // Optional trusted host observation for decision and embedding requests.
+  loom_service_request_diagnostic_sink_t diagnostic_sink;
 } loom_serve_model_registration_options_t;
 
 // The options remain borrowed until the registry is successfully destroyed.

@@ -80,6 +80,7 @@ class SourceDecisionServiceTest : public ::testing::Test {
         .name = IREE_SV("decisions"),
         .capacity = 16,
         .variant_capacity = 16,
+        .diagnostic_sink = {Observe, this},
     };
     IREE_ASSERT_OK(loom_service_finite_service_allocate(
         host_, loom_service_finite_model_generator(models_[0]),
@@ -229,6 +230,38 @@ class SourceDecisionServiceTest : public ::testing::Test {
       return iree_status_join(status, loom_serve_registry_free(registry));
     });
   }
+  struct Diagnostic {
+    // Correlation with the model's public history.
+    uint64_t stream_ordinal;
+    // Serial from the service owner.
+    uint64_t request;
+    // Whether the send failed after a deliberate or successful decision.
+    bool delivery_is_primary;
+    // Public reason independent of the private input.
+    std::string summary;
+    // Printable work cause retained by the host.
+    std::string work;
+    // Independent error constructing or submitting the response.
+    std::string delivery;
+  };
+
+  static void Observe(void* self,
+                      const loom_service_request_diagnostic_t* diagnostic) {
+    auto& test = *static_cast<SourceDecisionServiceTest*>(self);
+    EXPECT_TRUE(
+        iree_string_view_equal(diagnostic->model, IREE_SV("decisions")));
+    const auto summary = diagnostic->work_summary;
+    test.diagnostics_.push_back(
+        {diagnostic->stream_ordinal, diagnostic->request,
+         loom_service_delivery_is_primary(diagnostic->work,
+                                          diagnostic->delivery),
+         summary.size ? std::string(summary.data, summary.size) : std::string(),
+         iree::Status::ToString(diagnostic->work_status),
+         iree::Status::ToString(diagnostic->delivery_status)});
+  }
+
+  // Private host observations of the decision service.
+  std::vector<Diagnostic> diagnostics_;
   // Allocator shared by all test-owned production components.
   const iree_allocator_t host_allocator_ = iree_allocator_system();
   // Source package for the decision model under test.
@@ -430,6 +463,13 @@ TEST_F(SourceDecisionServiceTest, StopDeclinesBeforeTheFirstAdvance) {
       service.telemetry.stream, 2, LOOM_SERVICE_TELEMETRY_FAILED,
       IREE_STATUS_RESOURCE_EXHAUSTED, {IREE_STATUS_RESOURCE_EXHAUSTED},
       "finite service is stopping");
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_EQ(diagnostics_[0].request, 2u);
+  EXPECT_TRUE(diagnostics_[0].delivery_is_primary);
+  EXPECT_EQ(diagnostics_[0].summary, "finite service is stopping");
+  EXPECT_EQ(diagnostics_[0].work, "OK");
+  EXPECT_NE(diagnostics_[0].delivery.find("response allocation witness"),
+            std::string::npos);
 }
 
 TEST_F(SourceDecisionServiceTest, NativePressureRejectsHttpWithoutTakingAJob) {
@@ -489,6 +529,7 @@ TEST_F(SourceDecisionServiceTest, AdmissionAllocationFailureIsRequestLocal) {
       .protocol = loom_service_decision_protocol(),
       .name = IREE_SV("decisions"),
       .capacity = 1,
+      .diagnostic_sink = {Observe, this},
   };
   IREE_ASSERT_OK(loom_service_finite_service_allocate(
       host_, loom_service_finite_model_generator(models_[0]), &service_options,
@@ -530,10 +571,16 @@ TEST_F(SourceDecisionServiceTest, AdmissionAllocationFailureIsRequestLocal) {
   EXPECT_EQ(counters.rejected, 1u);
   EXPECT_EQ(counters.cancelled, 0u);
   EXPECT_FALSE(http.runtime.vtable->is_pending(http.runtime.self));
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_EQ(diagnostics_[0].request, 1u);
+  EXPECT_FALSE(diagnostics_[0].delivery_is_primary);
+  EXPECT_EQ(diagnostics_[0].summary, "request admission failed");
+  EXPECT_EQ(diagnostics_[0].work, "RESOURCE_EXHAUSTED");
+  EXPECT_EQ(diagnostics_[0].delivery, "OK");
 }
 
 TEST_F(SourceDecisionServiceTest, RejectedInputAndFailedReplyRemainDistinct) {
-  const int client = Send("{");
+  const int client = Send(R"({"private-field":1})");
   ASSERT_NO_FATAL_FAILURE(Accept(client));
   send_allocator_.FailNextOwnerAllocation();
   ASSERT_NO_FATAL_FAILURE(Drain());
@@ -555,6 +602,32 @@ TEST_F(SourceDecisionServiceTest, RejectedInputAndFailedReplyRemainDistinct) {
   EXPECT_EQ(counters.failed, 1u);
   EXPECT_EQ(counters.rejected, 1u);
   EXPECT_EQ(counters.cancelled, 0u);
+  ASSERT_EQ(diagnostics_.size(), 2u);
+  const auto identity =
+      loom_runtime_telemetry_stream_identity(interfaces_[0].telemetry.stream);
+  EXPECT_EQ(diagnostics_[0].stream_ordinal, identity.ordinal);
+  EXPECT_EQ(diagnostics_[0].request, 1u);
+  EXPECT_TRUE(diagnostics_[0].delivery_is_primary);
+  EXPECT_EQ(diagnostics_[0].summary, "request declined");
+  EXPECT_NE(diagnostics_[0].work.find("private-field"), std::string::npos);
+  EXPECT_NE(diagnostics_[0].delivery.find("response allocation witness"),
+            std::string::npos);
+  EXPECT_EQ(diagnostics_[1].request, 2u);
+  EXPECT_FALSE(diagnostics_[1].delivery_is_primary);
+  EXPECT_EQ(diagnostics_[1].delivery, "OK");
+
+  ASSERT_NO_FATAL_FAILURE(StartRouter());
+  CheckSingleNoulResponse(Read(Send(kNoul)));
+  int observer = -1;
+  IREE_ASSERT_OK(
+      http_.Send("GET /logz HTTP/1.1\r\nHost: local\r\n"
+                 "X-Loom-Model: decisions\r\n\r\n",
+                 &observer));
+  const auto history = Read(observer);
+  EXPECT_NE(history.find("request declined"), std::string::npos);
+  EXPECT_NE(history.find("response delivery failed"), std::string::npos);
+  EXPECT_EQ(history.find("private-field"), std::string::npos);
+  EXPECT_EQ(history.find("response allocation witness"), std::string::npos);
 }
 
 TEST_F(SourceDecisionServiceTest,
