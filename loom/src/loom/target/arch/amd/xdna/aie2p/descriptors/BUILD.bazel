@@ -18,6 +18,7 @@ loom_generated_source_family(
     output_flags = [
         "--array-descriptor-source-output",
         "--array-descriptor-header-output",
+        "--call-registers-output",
         "--configuration-descriptor-source-output",
         "--configuration-descriptor-header-output",
         "--descriptor-source-output",
@@ -27,6 +28,7 @@ loom_generated_source_family(
     outputs = [
         "array_descriptors.c",
         "array_descriptors.h",
+        "call_registers.inl",
         "configuration_descriptors.c",
         "configuration_descriptors.h",
         "core_descriptors.c",
@@ -55,6 +57,7 @@ loom_cc_library(
     name = "core",
     srcs = [":core_descriptors.c"],
     hdrs = [":core_descriptors.h"],
+    textual_hdrs = [":call_registers.inl"],
     visibility = ["//visibility:public"],
     deps = ["//loom/src/loom/codegen/low:descriptors"],
 )

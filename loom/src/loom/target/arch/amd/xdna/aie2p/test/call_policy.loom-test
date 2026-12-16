@@ -39,8 +39,13 @@ low.func.def public target<amd.xdna.aie2p.core>(@target) @entry(%value0: reg<aie
 // ----
 aie2p.target<core> @target
 
-low.func.def public target<amd.xdna.aie2p.core>(@target) @entry(%value0: reg<aie2p.vec256>) -> (reg<aie2p.vec256>) asm {
+low.func.def target<amd.xdna.aie2p.core>(@target) @vector_carrier(%value0: reg<aie2p.vec256>) -> (reg<aie2p.vec256>) asm {
   return %value0
+}
+
+low.func.def public target<amd.xdna.aie2p.core>(@target) @entry(%value0: reg<aie2p.vec256>) -> (reg<aie2p.vec256>) asm {
+  %result0 = low.func.call @vector_carrier(%value0) : (reg<aie2p.vec256>) -> (reg<aie2p.vec256>)
+  return %result0
 }
 
 // ====

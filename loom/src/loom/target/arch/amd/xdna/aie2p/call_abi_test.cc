@@ -7,7 +7,6 @@
 #include "loom/target/arch/amd/xdna/aie2p/call_abi.h"
 
 #include "iree/testing/gtest.h"
-#include "iree/testing/status_matchers.h"
 #include "loom/ir/scalar_type.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie2p/machine/machine.h"
@@ -60,7 +59,7 @@ TEST(Aie2pCallAbiTest, RejectsNonAbiLowCarriers) {
       &requirements));
   EXPECT_FALSE(loom_aie2p_call_abi_add_low_type(
       loom_low_register_type(AIE2P_CORE_DESCRIPTOR_SET_ID,
-                             AIE2P_CORE_REG_CLASS_ID_AIE2P_VEC256, 1),
+                             AIE2P_CORE_REG_CLASS_ID_AIE2P_VEC256, 3),
       &requirements));
   EXPECT_FALSE(loom_aie2p_call_abi_add_low_type(
       loom_low_register_type(AIE2P_CORE_DESCRIPTOR_SET_ID + 1,
@@ -96,20 +95,60 @@ TEST(Aie2pCallAbiTest, KeepsLoadFifoPointerTuplesOutsideTheAbi) {
   const loom_type_t pointer_type = loom_low_register_type(
       AIE2P_CORE_DESCRIPTOR_SET_ID, AIE2P_CORE_REG_CLASS_ID_AIE2P_EP, 1);
   loom_aie2p_call_abi_requirements_t requirements = {};
-  loom_low_allocation_abi_location_t location = {};
-
-  IREE_ASSERT_OK(loom_aie2p_call_abi_select_location(scalar_type, &requirements,
-                                                     &location));
+  auto location =
+      loom_aie2p_call_abi_select_location(scalar_type, &requirements);
   EXPECT_EQ(location.location_base,
             loom_low_descriptor_set_physical_register_candidate(
                 descriptor_set, AIE2P_CORE_REG_CLASS_ID_AIE2P_ER, 0));
   for (uint16_t i = 0; i < 4; ++i) {
-    IREE_ASSERT_OK(loom_aie2p_call_abi_select_location(
-        pointer_type, &requirements, &location));
+    location = loom_aie2p_call_abi_select_location(pointer_type, &requirements);
     EXPECT_EQ(location.location_base,
               loom_low_descriptor_set_physical_register_candidate(
                   descriptor_set, AIE2P_CORE_REG_CLASS_ID_AIE2P_EP,
                   LOOM_AIE2P_CALL_ABI_POINTER_REGISTER_OFFSET + i));
+  }
+}
+
+TEST(Aie2pCallAbiTest, NamedViewsCoverDisjointAlignedTuples) {
+  const auto* descriptors = loom_aie2p_core_descriptor_set();
+  for (uint16_t bank : {AIE2P_CORE_REG_CLASS_ID_AIE2P_VEC256,
+                        AIE2P_CORE_REG_CLASS_ID_AIE2P_MBMS}) {
+    loom_aie2p_call_abi_requirements_t admission = {}, cursor = {};
+    const uint32_t capacity = descriptors->reg_classes[bank].allocatable_count;
+    for (uint32_t base = 0; base < capacity; base += 4) {
+      const auto bind = [&](uint32_t units) {
+        const auto type =
+            loom_low_register_type(AIE2P_CORE_DESCRIPTOR_SET_ID, bank, units);
+        EXPECT_TRUE(loom_aie2p_call_abi_add_low_type(type, &admission));
+        EXPECT_TRUE(loom_aie2p_call_abi_requirements_fit(admission));
+        return loom_aie2p_call_abi_select_location(type, &cursor).location_base;
+      };
+      auto whole_cursor = cursor;
+      const auto whole = loom_aie2p_call_abi_select_location(
+          loom_low_register_type(AIE2P_CORE_DESCRIPTOR_SET_ID, bank, 4),
+          &whole_cursor);
+      const auto* view = loom_low_descriptor_set_find_physical_register_view(
+          descriptors, bank, whole.location_base, 4);
+      ASSERT_NE(view, nullptr);
+      const auto* ordinals =
+          loom_low_descriptor_set_physical_register_view_unit_candidate_ordinals(
+              descriptors, view);
+      EXPECT_EQ(bind(1), loom_low_descriptor_set_physical_register_candidate(
+                             descriptors, bank, ordinals[0]));
+      // The next pair skips the unused second single.
+      const auto* pair = loom_low_descriptor_set_find_physical_register_view(
+          descriptors, bank, bind(2), 2);
+      ASSERT_NE(pair, nullptr);
+      const auto* pair_ordinals =
+          loom_low_descriptor_set_physical_register_view_unit_candidate_ordinals(
+              descriptors, pair);
+      EXPECT_EQ(pair_ordinals[0], ordinals[2]);
+      EXPECT_EQ(pair_ordinals[1], ordinals[3]);
+    }
+    EXPECT_TRUE(loom_aie2p_call_abi_add_low_type(
+        loom_low_register_type(AIE2P_CORE_DESCRIPTOR_SET_ID, bank, 1),
+        &admission));
+    EXPECT_FALSE(loom_aie2p_call_abi_requirements_fit(admission));
   }
 }
 

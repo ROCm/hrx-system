@@ -32,9 +32,13 @@ enum {
 // Register-bank demand for one side of a direct-call boundary.
 typedef struct loom_aie2p_call_abi_requirements_t {
   // Number of one-unit aie2p.er scalar carriers.
-  uint16_t scalar_count;
+  uint32_t scalar_count;
   // Number of one-unit aie2p.ep pointer carriers.
-  uint16_t pointer_count;
+  uint32_t pointer_count;
+  // W units assigned to vector arguments, including tuple alignment.
+  uint32_t vector_count;
+  // BM units assigned to accumulator arguments, including tuple alignment.
+  uint32_t accumulator_count;
 } loom_aie2p_call_abi_requirements_t;
 
 // Adds the physical direct-call carrier required by one source type. Buffers
@@ -45,7 +49,7 @@ bool loom_aie2p_call_abi_add_source_type(
     loom_aie2p_call_abi_requirements_t* inout_requirements);
 
 // Adds the physical direct-call carrier required by one lowered type. Returns
-// false unless the type is one one-unit aie2p.er or aie2p.ep register value.
+// false for register classes or tuple widths without a direct call carrier.
 bool loom_aie2p_call_abi_add_low_type(
     loom_type_t low_type,
     loom_aie2p_call_abi_requirements_t* inout_requirements);
@@ -59,13 +63,10 @@ bool loom_aie2p_call_abi_requirements_fit(
 // LOOM_AIE2P_CALL_ABI_PRESERVED_SCALAR_REGISTER_COUNT.
 uint16_t loom_aie2p_call_abi_preserved_scalar_register(uint16_t ordinal);
 
-// Adds one lowered carrier to |inout_requirements| and selects its fixed
-// physical location. The requirements describe one argument or result side
-// and must start empty for each side.
-iree_status_t loom_aie2p_call_abi_select_location(
-    loom_type_t low_type,
-    loom_aie2p_call_abi_requirements_t* inout_requirements,
-    loom_low_allocation_abi_location_t* out_location);
+// Binds a carrier in an admitted Low signature. Start with an empty cursor
+// for each argument or result list and consume its values in source order.
+loom_low_allocation_abi_location_t loom_aie2p_call_abi_select_location(
+    loom_type_t low_type, loom_aie2p_call_abi_requirements_t* cursor);
 
 #ifdef __cplusplus
 }  // extern "C"

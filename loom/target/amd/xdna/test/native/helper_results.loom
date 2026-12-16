@@ -120,3 +120,42 @@ check.scenario public @returned_values_survive_peer_call {
   }
   check.return
 }
+
+// Returning the wide packet first reorders overlapping register views.
+// Pass the smaller packets back in swapped order and observe both calls.
+func.def noinline @reorder_packets(%left: vector<16xi32>, %wide: vector<32xi32>, %right: vector<16xi32>, %accumulator: vector<32xf32>) -> (vector<32xi32>, vector<16xi32>, vector<16xi32>, vector<32xf32>) {
+  func.return %wide, %right, %left, %accumulator : vector<32xi32>, vector<16xi32>, vector<16xi32>, vector<32xf32>
+}
+
+func.def @store_reordered_packets(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<96xi32>
+  %destination = buffer.view %output[%origin] : buffer -> view<160xi32>
+  %left = vector.load %source[0] : view<96xi32> -> vector<16xi32>
+  %right = vector.load %source[16] : view<96xi32> -> vector<16xi32>
+  %wide = vector.load %source[32] : view<96xi32> -> vector<32xi32>
+  %tail = vector.load %source[64] : view<96xi32> -> vector<32xi32>
+  %accumulator = vector.bitcast %tail : vector<32xi32> to vector<32xf32>
+  %first, %second, %third, %last = func.call @reorder_packets(%left, %wide, %right, %accumulator) : (vector<16xi32>, vector<32xi32>, vector<16xi32>, vector<32xf32>) -> (vector<32xi32>, vector<16xi32>, vector<16xi32>, vector<32xf32>)
+  %next, %next_left, %next_right, %unused = func.call @reorder_packets(%second, %tail, %third, %last) : (vector<16xi32>, vector<32xi32>, vector<16xi32>, vector<32xf32>) -> (vector<32xi32>, vector<16xi32>, vector<16xi32>, vector<32xf32>)
+  %bits = vector.bitcast %last : vector<32xf32> to vector<32xi32>
+  vector.store %first, %destination[0] : vector<32xi32>, view<160xi32>
+  vector.store %second, %destination[32] : vector<16xi32>, view<160xi32>
+  vector.store %third, %destination[48] : vector<16xi32>, view<160xi32>
+  vector.store %bits, %destination[64] : vector<32xi32>, view<160xi32>
+  vector.store %next, %destination[96] : vector<32xi32>, view<160xi32>
+  vector.store %next_left, %destination[128] : vector<16xi32>, view<160xi32>
+  vector.store %next_right, %destination[144] : vector<16xi32>, view<160xi32>
+  func.return
+}
+
+check.scenario public @vector_results_survive_peer_call {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(1) step(1) : tensor<96xi32>
+    %output = check.generate.fill value(-1) : tensor<160xi32>
+    check.compare<@store_reordered_packets>(%input, %output) : (tensor<96xi32>, tensor<160xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<160xi32>
+    }
+  }
+  check.return
+}

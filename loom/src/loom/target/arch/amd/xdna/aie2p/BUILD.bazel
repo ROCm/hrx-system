@@ -215,6 +215,7 @@ loom_cc_library(
     hdrs = ["call_abi.h"],
     visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2p:implementation"],
     deps = [
+        ":vector_carrier",
         "//loom/src/loom/codegen/low/allocation:call",
         "//loom/src/loom/ir",
         "//loom/src/loom/target:registers",
