@@ -323,6 +323,13 @@ public summary of the operation or the code name. `message_truncated`
 indicates that the summary exceeded the record's capacity. The requesting
 client can receive more specific feedback about its own input.
 
+A driver failure appears in server history as `device_failure`, even while
+the server is idle. Use `device_index` as a zero-based index into
+`server.resources.devices` from `/v1/status`. The record includes severity
+and, when available, the physical device, queue, status, and backend result code.
+Its `request` is zero because the device report does not identify a request.
+Driver messages and executable details stay out of shared history.
+
 Text request preparation, including chat input counting, can also identify
 the position of a rejected input. For example, `render_tool failed at
 messages[4].tool_calls[1]` locates the failure without copying the model's

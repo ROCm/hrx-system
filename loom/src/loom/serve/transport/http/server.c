@@ -91,13 +91,15 @@ struct loom_serve_http_server_t {
   iree_notification_t notification;
   // Monotonic connection-credit publication, serialized by mutex.
   iree_async_semaphore_t* capacity_semaphore;
-  // Application task wake target, with publication joined by the server mutex.
+  // Readers hold either mutex. Replacement joins both classes of publisher.
   loom_runtime_wake_callback_t observer;
   // Retained shared progress owner, outliving all accepted carrier callbacks.
   iree_async_proactor_pool_t* proactor_pool;
   // Admission closure, protected by the mutex; active claims remain owned.
   bool stopping;
-  // Bounded history, with network/application writers serialized by mutex.
+  // Serializes log writers without acquiring the connection mutex.
+  iree_slim_mutex_t diagnostics_mutex;
+  // Bounded shared history, with independent nonblocking readers.
   loom_runtime_telemetry_stream_t* diagnostics;
   // Fixed connection identities; a slot is reused only after caller and I/O
   // retire.
@@ -117,8 +119,8 @@ static void loom_serve_http_connection_finish(
 static void loom_serve_http_connection_abort(
     loom_serve_http_connection_t* connection);
 
-// Publication and the final callback access share the same mutex. A consumer
-// observing retirement may immediately reclaim storage after acquiring it.
+// Hold the mutex protecting this publication through the final callback
+// access. Observer replacement takes both locks.
 static void loom_serve_http_notify_locked(loom_serve_http_server_t* server) {
   if (server->observer.wake) {
     server->observer.wake(server->observer.user_data);
@@ -479,6 +481,15 @@ static bool loom_serve_http_server_drained(void* user_data) {
   return drained;
 }
 
+void loom_serve_http_server_publish_diagnostic(
+    loom_serve_http_server_t* server,
+    const loom_runtime_telemetry_record_t* record) {
+  iree_slim_mutex_lock(&server->diagnostics_mutex);
+  loom_runtime_telemetry_stream_append(server->diagnostics, record);
+  loom_serve_http_notify_locked(server);
+  iree_slim_mutex_unlock(&server->diagnostics_mutex);
+}
+
 void loom_serve_http_server_record_error(loom_serve_http_server_t* server,
                                          iree_string_view_t operation,
                                          iree_status_code_t code) {
@@ -487,10 +498,7 @@ void loom_serve_http_server_record_error(loom_serve_http_server_t* server,
   loom_service_telemetry_diagnostic_t diagnostic;
   loom_service_telemetry_diagnostic_capture(operation, code, &diagnostic);
   memcpy(record.data.words, &diagnostic, sizeof(diagnostic));
-  iree_slim_mutex_lock(&server->mutex);
-  loom_runtime_telemetry_stream_append(server->diagnostics, &record);
-  loom_serve_http_notify_locked(server);
-  iree_slim_mutex_unlock(&server->mutex);
+  loom_serve_http_server_publish_diagnostic(server, &record);
 }
 
 // Called only after the slot has returned both application and I/O ownership.
@@ -540,6 +548,7 @@ void loom_serve_http_server_free(loom_serve_http_server_t* server) {
   iree_async_proactor_pool_release(server->proactor_pool);
   loom_runtime_telemetry_stream_free(server->diagnostics);
   iree_notification_deinitialize(&server->notification);
+  iree_slim_mutex_deinitialize(&server->diagnostics_mutex);
   iree_slim_mutex_deinitialize(&server->mutex);
   iree_allocator_free(server->host_allocator, server->connections);
   iree_allocator_free(server->host_allocator, server);
@@ -577,6 +586,7 @@ iree_status_t loom_serve_http_server_allocate(
   server->proactor_pool = proactor_pool;
   iree_async_proactor_pool_retain(proactor_pool);
   iree_slim_mutex_initialize(&server->mutex);
+  iree_slim_mutex_initialize(&server->diagnostics_mutex);
   iree_notification_initialize(&server->notification);
   iree_status_t status = loom_runtime_telemetry_stream_allocate(
       128, host_allocator, &server->diagnostics);
@@ -639,7 +649,9 @@ const loom_runtime_telemetry_stream_t* loom_serve_http_server_diagnostics(
 void loom_serve_http_server_set_observer(
     loom_serve_http_server_t* server, loom_runtime_wake_callback_t observer) {
   iree_slim_mutex_lock(&server->mutex);
+  iree_slim_mutex_lock(&server->diagnostics_mutex);
   server->observer = observer;
+  iree_slim_mutex_unlock(&server->diagnostics_mutex);
   if (observer.wake) {
     observer.wake(observer.user_data);
   }

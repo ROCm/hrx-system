@@ -58,23 +58,21 @@ iree_status_t loom_serve_device_configuration_initialize_from_options(
     iree_allocator_t host_allocator,
     loom_serve_device_configuration_t* out_configuration);
 
-// CLI leaf constructing the application group from a keyed --devices file or
-// one explicit --device URI. Pool entries own backing and idle policy,
-// independently of their declared execution-device consumers.
-// --wait_mode overrides the machine's completion policy for every device;
-// both configuration paths default to active observation where supported.
-// Models resolve their own bindings; the entry point destroys the group after
-// every model retires. URI interpretation belongs to the HAL driver, with no
-// implicit local device or backend fallback. The caller deinitializes
-// out_configuration on every path, after any router borrowing its idle policies
-// has joined. The CLI installs stderr diagnostics and begins flag-selected HAL
-// profiling. On success the caller owns out_profiling and ends it after model
-// retirement, before freeing the group. On failure both outputs are NULL.
-iree_status_t loom_serve_device_group_allocate_from_flags(
-    loom_runtime_host_t* host, iree_hal_driver_registry_t* driver_registry,
+// Decodes --devices or --device and any --wait_mode override. The caller
+// assigns event sinks by device index before opening the group.
+iree_status_t loom_serve_device_configuration_initialize_from_flags(
     iree_allocator_t host_allocator,
-    loom_serve_device_configuration_t* out_configuration,
-    loom_runtime_device_group_t** out_group,
+    loom_serve_device_configuration_t* out_configuration);
+
+// Resolves drivers, opens devices, begins flag-selected HAL profiling, and
+// creates the declared pools. On every return the caller owns any non-NULL
+// outputs, including on partial startup. After model retirement, end profiling
+// and free the group before releasing borrowed sink contexts. The router
+// borrows the idle policies in configuration until it joins.
+iree_status_t loom_serve_device_group_allocate(
+    loom_runtime_host_t* host, iree_hal_driver_registry_t* driver_registry,
+    loom_serve_device_configuration_t* configuration,
+    iree_allocator_t host_allocator, loom_runtime_device_group_t** out_group,
     iree_hal_profiling_from_flags_t** out_profiling);
 
 #ifdef __cplusplus
