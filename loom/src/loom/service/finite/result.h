@@ -9,6 +9,7 @@
 
 #include "iree/vm/buffer.h"
 #include "loom/runtime/execution/execution.h"
+#include "loom/runtime/parameter/residency.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,12 +58,21 @@ iree_status_t loom_service_finite_result_create_rows(
 // release keeps the producer model alive. Called once after successful
 // submission; output has the checked physical extent. Its source pool outlives
 // the result and every later buffer consumer. The producer separately retains
-// its tracked view through completion or terminal retirement.
-void loom_service_finite_result_bind(loom_service_finite_result_t* result,
-                                     loom_runtime_execution_t* execution,
-                                     iree_hal_buffer_t* output);
+// its tracked view through completion or terminal retirement. A producer
+// without parameter or output admission supplies a NULL residency.
+iree_status_t loom_service_finite_result_bind(
+    loom_service_finite_result_t* result, loom_runtime_execution_t* execution,
+    loom_runtime_residency_t* residency, iree_hal_buffer_t* output);
 
 void loom_service_finite_result_retain(loom_service_finite_result_t* result);
+
+// Retains a producer result needed across another admission. The serialized
+// owner resolves the dependency on admission or cancellation, converting it
+// to an ordinary owned reference. Downstream captures keep their own credit.
+loom_service_finite_result_t* loom_service_finite_result_retain_pending(
+    loom_service_finite_result_t* result);
+void loom_service_finite_result_resolve_pending(
+    loom_service_finite_result_t* result);
 
 // Releases caller ownership without waiting. Queue-captured views preserve
 // the exact logical storage. The storage owner keeps its source pool alive

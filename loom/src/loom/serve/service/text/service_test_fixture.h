@@ -99,6 +99,19 @@ class SourceTextServiceTest : public ::testing::Test {
   // premise is independent of variants exercised by earlier tests.
   void ResetWorkspaceBacking();
 
+  using VirtualBufferOwner =
+      std::unique_ptr<loom_runtime_virtual_buffer_t,
+                      void (*)(loom_runtime_virtual_buffer_t*)>;
+
+  static void FreeVirtualBuffer(loom_runtime_virtual_buffer_t* buffer);
+
+  // Occupies all but |headroom| bytes of the elastic budget with one
+  // independent allocation. Statistics must outlive the returned owner.
+  void FillPoolLeaving(uint64_t headroom,
+                       loom_runtime_storage_statistics_t* filler_statistics,
+                       VirtualBufferOwner* out_filler,
+                       uint64_t* out_filler_bytes = nullptr);
+
   void WriteWeights(uint32_t bias) {
     std::string header =
         R"({"bias":{"dtype":"I32","shape":[1],"data_offsets":[0,4]}})";

@@ -244,9 +244,55 @@ TEST_P(WindowedWeightsTest, CapturedInputSubmissionReturnsWithTheWorkerHeld) {
         loom_runtime_weights_import_readiness(plans_[0], execution_));
     EXPECT_FALSE(loom_runtime_weights_is_retired(plans_[0]));
     EXPECT_EQ(loom_runtime_weights_activity(plans_[0]).read_bytes, 2097248u);
+    const auto request = loom_runtime_weights_activation_workspace(plans_[0]);
+    const uint64_t page =
+        pool_ ? loom_runtime_pool_weight_geometry(storage_owner_).minimum_size
+              : 1;
+    uint64_t charged = 0;
+    EXPECT_TRUE(
+        loom_runtime_weights_query_activation_workspace(plans_[0], &charged));
+    EXPECT_EQ(charged, iree_device_align(request.allocation_size, page));
   }
   IREE_ASSERT_OK(loom_runtime_weights_await(plans_[0]));
   ASSERT_NO_FATAL_FAILURE(VerifyWindowedStorage(true));
+}
+
+class IndependentStagingTest : public WindowedWeightsTest {
+ protected:
+  static constexpr uint64_t kRootBytes = 4 * 1024 * 1024;
+  // The four captured lanes also need 512 bytes in a private final page.
+  static constexpr uint64_t kWholeStagingBytes = 8 * 1024 * 1024;
+
+  void SetUpPool() override {
+    AllocatePool(2 * (kRootBytes + kWholeStagingBytes));
+  }
+};
+
+TEST_P(IndependentStagingTest, DedicatedLanesCannotShareTheirFinalPage) {
+  ASSERT_NO_FATAL_FAILURE(WriteWindowedCheckpoint(path_.path()));
+  ASSERT_NO_FATAL_FAILURE(
+      WriteWindowedCheckpoint(adapter_path_.path(), 100000));
+  // Shorten the second parameter root by one native page. Both staging
+  // tails would fit in that page if their dedicated ranges could share it.
+  const uint64_t page =
+      loom_runtime_pool_weight_geometry(storage_owner_).minimum_size;
+  for (size_t i = 0; i < 2; ++i) {
+    IREE_ASSERT_OK(Compile(i, "windowed"));
+    const uint64_t root_bytes = i == 0 ? kRootBytes : kRootBytes - page;
+    const auto root = Root(i, 0, root_bytes);
+    IREE_ASSERT_OK(CreateSourceRoots(0, 1, &root,
+                                     {{path_.path()}, {adapter_path_.path()}},
+                                     "streaming_policy.loom"));
+    IREE_ASSERT_OK(Register(i, i, 1));
+    EXPECT_EQ(loom_runtime_residency_activation_footprint(residencies_[i]),
+              root_bytes + kWholeStagingBytes + page);
+  }
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      loom_runtime_residency_allocate(ResidencyCache(), execution_, 2,
+                                      parameter_groups_.data(), host_allocator_,
+                                      &residencies_[2]));
+  EXPECT_EQ(residencies_[2], nullptr);
 }
 
 class ReadQueueWeightsTest : public WindowedWeightsTest {
@@ -617,6 +663,8 @@ TEST_P(CoarseWindowWeightsTest, ReadWindowsShareOnePendingSlabAndReload) {
 INSTANTIATE_TEST_SUITE_P(Streaming, WindowedWeightsTest,
                          ::testing::Values(false, true));
 INSTANTIATE_TEST_SUITE_P(Streaming, CoarseWindowWeightsTest,
+                         ::testing::Values(true));
+INSTANTIATE_TEST_SUITE_P(Streaming, IndependentStagingTest,
                          ::testing::Values(true));
 INSTANTIATE_TEST_SUITE_P(Streaming, ReadQueueWeightsTest,
                          ::testing::Values(true));

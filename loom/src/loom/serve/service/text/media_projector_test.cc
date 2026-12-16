@@ -15,6 +15,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/vm/test_allocator.h"
+#include "loom/runtime/parameter/residency.h"
 #include "loom/runtime/testing/application.h"
 #include "loom/serve/testing/model.h"
 
@@ -313,6 +314,84 @@ TEST_F(MediaProjectorTest, PublishesAccordingToPhaseFootprintAndKeepsOrdinals) {
     loom_serve_text_media_request_consume(requests_[index], 1);
   }
   loom_service_finite_snapshot_release(snapshot);
+}
+
+TEST_F(MediaProjectorTest, SharedResultWaitsOnlyAfterLastPendingOwnerBegins) {
+  ASSERT_NO_FATAL_FAILURE(Offer(0, 0));
+  ASSERT_NO_FATAL_FAILURE(Offer(1, 0));
+  ASSERT_TRUE(loom_serve_text_media_projector_start(projector_));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+    return loom_serve_text_media_projector_is_collecting(projector_);
+  }));
+  ASSERT_TRUE(loom_serve_text_media_request_bind(requests_[0], &input_, 0));
+  ASSERT_TRUE(loom_serve_text_media_request_bind(requests_[1], &input_, 0));
+  ASSERT_EQ(loom_serve_text_media_request_input(requests_[0])->spans[0].result,
+            loom_serve_text_media_request_input(requests_[1])->spans[0].result);
+
+  // A full-pool invocation needs the shared output to retire. Neither row
+  // can release it while the other still needs it for admission.
+  auto* residency = loom_service_finite_model_residency(model_);
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      residency, {.scratch = {16 * 1024, 1}}));
+  loom_runtime_residency_admission_t admission;
+  for (size_t index : {0u, 1u}) {
+    IREE_ASSERT_OK(loom_runtime_residency_try_acquire(residency, &admission));
+    EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
+    loom_serve_text_media_request_begin(requests_[index]);
+  }
+  IREE_ASSERT_OK(loom_runtime_residency_try_acquire(residency, &admission));
+  EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_DEFERRED);
+  for (size_t index : {0u, 1u}) {
+    loom_serve_text_media_request_consume(requests_[index], 1);
+  }
+}
+
+TEST_F(MediaProjectorTest, RetainedOutputSplitsTheLastWorkspaceSlab) {
+  ASSERT_NO_FATAL_FAILURE(Offer(0, 0));
+  ASSERT_TRUE(loom_serve_text_media_projector_start(projector_));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+    return loom_serve_text_media_projector_is_collecting(projector_);
+  }));
+  ASSERT_TRUE(loom_serve_text_media_request_bind(requests_[0], &input_, 0));
+
+  // Projection allocated input then output and retired only the input. Its
+  // 256-byte output splits the regular slab. The free bytes add up to 3840
+  // but neither side can hold a single reservation of that size.
+  auto* residency = loom_service_finite_model_residency(model_);
+  auto check = [&](std::initializer_list<iree_hal_pool_reservation_request_t>
+                       requests,
+                   loom_runtime_residency_admission_t expected) {
+    const loom_runtime_workspace_plan_t plan = {
+        .count = requests.size(),
+        .requests = requests.begin(),
+    };
+    IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(residency, plan));
+    loom_runtime_residency_admission_t admission;
+    IREE_ASSERT_OK(loom_runtime_residency_try_acquire(residency, &admission));
+    EXPECT_EQ(admission, expected);
+    if (admission == LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
+      loom_runtime_residency_release(residency);
+    }
+    // Installing a larger command plan under an accepted pin must
+    // respect the same holes as the initial acquisition.
+    IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(residency, {}));
+    IREE_ASSERT_OK(loom_runtime_residency_acquire(residency));
+    IREE_EXPECT_STATUS_IS(
+        expected == LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED
+            ? IREE_STATUS_OK
+            : IREE_STATUS_RESOURCE_EXHAUSTED,
+        loom_runtime_residency_prepare_invocation(residency, plan));
+    loom_runtime_residency_release(residency);
+  };
+  check({{12288, 256}, {3840, 256}}, LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
+  check({{12288, 256}, {256, 256}}, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
+
+  // A 1536-byte request spends the larger hole first. The 2560-byte
+  // request needs a fresh slab. Its remainder can fit 1024 but not 2048.
+  check({{8192, 256}, {1536, 256}, {2560, 256}, {2048, 256}},
+        LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
+  check({{8192, 256}, {1536, 256}, {2560, 256}, {1024, 256}},
+        LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
 }
 
 TEST_F(MediaProjectorTest, CapacityAndForecastAllocationHaveDistinctOutcomes) {

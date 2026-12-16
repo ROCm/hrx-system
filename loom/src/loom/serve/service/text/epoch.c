@@ -467,15 +467,20 @@ iree_status_t loom_serve_text_epoch_try_submit(
     const loom_serve_text_epoch_t* epoch,
     const loom_serve_text_continuation_t* continuation,
     loom_runtime_residency_admission_t* out_admission,
-    loom_serve_text_capture_t** out_capture,
+    loom_serve_text_capture_snapshot_t** out_snapshot,
     loom_runtime_execution_frontier_t* out_frontier) {
   if (mode == LOOM_SERVICE_TEXT_SCHEDULE_PACKED) {
+    if (out_snapshot) {
+      return loom_serve_text_model_try_submit_snapshot(
+          model, epoch->count, epoch->spans, out_admission, out_snapshot,
+          out_frontier);
+    }
     const bool verifies = epoch->proposal_count || epoch->device_epochs == 2;
     return loom_serve_text_model_try_submit_epoch(
         model, epoch->count, epoch->spans,
         verifies ? epoch->output_limits : NULL,
-        continuation->span_count ? continuation : NULL, out_admission,
-        out_capture, out_frontier);
+        continuation->span_count ? continuation : NULL, out_admission, NULL,
+        out_frontier);
   }
   const loom_serve_text_span_t* span = &epoch->spans[epoch->cursor];
   if (span->media) {
@@ -497,11 +502,12 @@ iree_status_t loom_serve_text_epoch_submit(
     loom_serve_text_model_t* model, loom_service_text_schedule_mode_t mode,
     const loom_serve_text_epoch_t* epoch,
     const loom_serve_text_continuation_t* continuation,
-    loom_serve_text_capture_t** out_capture,
+    loom_serve_text_capture_snapshot_t** out_snapshot,
     loom_runtime_execution_frontier_t* out_frontier) {
   loom_runtime_residency_admission_t admission;
-  IREE_RETURN_IF_ERROR(loom_serve_text_epoch_try_submit(
-      model, mode, epoch, continuation, &admission, out_capture, out_frontier));
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_epoch_try_submit(model, mode, epoch, continuation,
+                                       &admission, out_snapshot, out_frontier));
   if (admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "model residency is waiting for capacity");

@@ -33,25 +33,13 @@ TEST_F(SourceTextServiceTest, NativeWorkspaceReplacementPreservesAdmission) {
 
   auto* pool = loom_runtime_pool_memory(storage_owner_);
   loom_runtime_storage_statistics_t peer_statistics = {};
-  const auto release_peer = [](loom_runtime_virtual_buffer_t* buffer) {
-    IREE_EXPECT_OK(loom_runtime_virtual_buffer_free(buffer));
-  };
-  std::unique_ptr<loom_runtime_virtual_buffer_t, decltype(release_peer)> peer(
-      nullptr, release_peer);
+  VirtualBufferOwner peer(nullptr, FreeVirtualBuffer);
   const auto activity = loom_serve_text_model_parameter_activity(model_);
   if (pool) {
     // The existing rows and parameters fit. The replacement's 4 MiB
     // transient exceeds both reusable workspace backing and the 4 KiB left
     // by this independently retained peer.
-    const uint64_t peer_bytes = loom_runtime_memory_pool_limit(pool) -
-                                loom_runtime_memory_pool_live_bytes(pool) -
-                                4096;
-    loom_runtime_virtual_buffer_t* buffer = nullptr;
-    IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(
-        pool, loom_runtime_pool_state_geometry(storage_owner_), peer_bytes, 16,
-        &peer_statistics, &buffer));
-    peer.reset(buffer);
-    IREE_ASSERT_OK(loom_runtime_virtual_buffer_commit(buffer, 0, peer_bytes));
+    ASSERT_NO_FATAL_FAILURE(FillPoolLeaving(4096, &peer_statistics, &peer));
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_RESOURCE_EXHAUSTED,
         loom_serve_text_model_select_variant(model_, candidate.get()));
@@ -97,8 +85,8 @@ TEST_F(SourceTextServiceTest, NativeWorkspaceReplacementPreservesAdmission) {
   if (pool) {
     // Independently prepared work uses ordinary admission. The selected text
     // transient must remain charged between epochs, not only during selection.
-    IREE_ASSERT_OK(loom_runtime_residency_prepare_working_set(peer_residency,
-                                                              peer_bytes(), 0));
+    IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+        peer_residency, {.scratch = {peer_bytes(), 1}}));
     loom_runtime_residency_admission_t admission;
     IREE_ASSERT_OK(
         loom_runtime_residency_try_admit(peer_residency, &admission));
@@ -142,8 +130,8 @@ TEST_F(SourceTextServiceTest, NativeWorkspaceReplacementPreservesAdmission) {
       cold_row, LOOM_SERVE_TEXT_RESERVE_FRESH, nullptr, 32, &admitted));
   ASSERT_TRUE(admitted);
   if (pool) {
-    IREE_ASSERT_OK(loom_runtime_residency_prepare_working_set(peer_residency,
-                                                              peer_bytes(), 0));
+    IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+        peer_residency, {.scratch = {peer_bytes(), 1}}));
     loom_runtime_residency_admission_t admission;
     IREE_ASSERT_OK(
         loom_runtime_residency_try_admit(peer_residency, &admission));

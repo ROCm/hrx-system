@@ -23,6 +23,8 @@ struct loom_service_finite_result_t {
   loom_runtime_execution_t* execution;
   // Exact output view, including storage ownership but not producer tracking.
   iree_hal_buffer_t* buffer;
+  // Borrowed through the output view, shared by every row of this cohort.
+  loom_runtime_residency_output_t* credit;
   // Owned row references for a logical result spanning several cohort buffers.
   // NULL denotes the ordinary single-output source result.
   iree_hal_buffer_ref_t* gathered_rows;
@@ -188,19 +190,34 @@ iree_status_t loom_service_finite_result_create_rows(
   return iree_ok_status();
 }
 
-void loom_service_finite_result_bind(loom_service_finite_result_t* result,
-                                     loom_runtime_execution_t* execution,
-                                     iree_hal_buffer_t* output) {
+iree_status_t loom_service_finite_result_bind(
+    loom_service_finite_result_t* result, loom_runtime_execution_t* execution,
+    loom_runtime_residency_t* residency, iree_hal_buffer_t* output) {
+  IREE_RETURN_IF_ERROR(loom_runtime_residency_track_output(
+      residency, output, &result->buffer, &result->credit));
   result->execution = execution;
   loom_runtime_execution_retain(execution);
   result->ready = loom_runtime_execution_frontier(execution);
-  result->buffer = output;
-  iree_hal_buffer_retain(result->buffer);
+  return iree_ok_status();
 }
 
 void loom_service_finite_result_retain(loom_service_finite_result_t* result) {
   if (result) {
     iree_atomic_ref_count_inc(&result->ref_count);
+  }
+}
+
+loom_service_finite_result_t* loom_service_finite_result_retain_pending(
+    loom_service_finite_result_t* result) {
+  loom_service_finite_result_retain(result);
+  loom_runtime_residency_output_hold(result->credit);
+  return result;
+}
+
+void loom_service_finite_result_resolve_pending(
+    loom_service_finite_result_t* result) {
+  if (result) {
+    loom_runtime_residency_output_unhold(result->credit);
   }
 }
 

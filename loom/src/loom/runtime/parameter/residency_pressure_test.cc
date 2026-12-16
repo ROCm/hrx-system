@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include <memory>
+#include <vector>
 
 #include "loom/runtime/parameter/weights_test_base.h"
 
@@ -120,6 +121,86 @@ class ResidencyPressureTest : public WeightsTest {
   bool observed_ = false;
 };
 
+TEST_P(ResidencyPressureTest, UnplacedPeersCannotSplitTheirReservations) {
+  // Admit two outputs before either queue reaches its allocation. A third
+  // identical output cannot share either slab despite ample total bytes.
+  const auto large = iree_hal_make_pool_reservation_request(2304, 256);
+  for (size_t i = 0; i < 3; ++i) {
+    IREE_ASSERT_OK(Register(i, 0, 0));
+    IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+        residencies_[i], {.count = 1, .requests = &large, .output = &large}));
+  }
+  IREE_ASSERT_OK(loom_runtime_residency_acquire(residencies_[0]));
+  IREE_ASSERT_OK(loom_runtime_residency_acquire(residencies_[1]));
+  loom_runtime_residency_admission_t admission;
+  IREE_ASSERT_OK(
+      loom_runtime_residency_try_acquire(residencies_[2], &admission));
+  ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_DEFERRED);
+
+  // An output filling either remaining hole still fits. Execute all three
+  // reservations and keep their roots live through allocation completion.
+  const auto small = iree_hal_make_pool_reservation_request(
+      kSlabBytes - large.allocation_size, 256);
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      residencies_[2], {.count = 1, .requests = &small, .output = &small}));
+  IREE_ASSERT_OK(loom_runtime_residency_acquire(residencies_[2]));
+  std::vector<
+      std::unique_ptr<iree_hal_buffer_t, decltype(&iree_hal_buffer_release)>>
+      buffers;
+  for (const auto& request : {large, large, small}) {
+    iree_hal_buffer_t* buffer = nullptr;
+    IREE_ASSERT_OK(
+        loom_runtime_execution_alloca(execution_, 1, &request, &buffer));
+    buffers.emplace_back(buffer, iree_hal_buffer_release);
+  }
+  ASSERT_NO_FATAL_FAILURE(Fill(buffers.back().get()));
+  // A nested pin shares the same output even with both slabs occupied.
+  IREE_ASSERT_OK(loom_runtime_residency_acquire(residencies_[0]));
+  loom_runtime_residency_release(residencies_[0]);
+  for (size_t i = 0; i < buffers.size(); ++i) {
+    buffers[i].reset();
+    loom_runtime_residency_release(residencies_[i]);
+  }
+}
+
+TEST_P(ResidencyPressureTest, SharedInputRetiresBeforeItsRowPin) {
+  IREE_ASSERT_OK(Register(0, 0, 0));
+  IREE_ASSERT_OK(Register(1, 0, 0));
+  auto* row = residencies_[0];
+  auto* peer = residencies_[1];
+  const auto page = iree_hal_make_pool_reservation_request(kSlabBytes, 256);
+  IREE_ASSERT_OK(
+      loom_runtime_residency_prepare_invocation(row, {.scratch = page}));
+  IREE_ASSERT_OK(
+      loom_runtime_residency_prepare_invocation(peer, {.scratch = page}));
+
+  // The row and its input require both pages. A larger packet cannot fit;
+  // denial must neither drop the current allowance nor strand the row.
+  loom_runtime_residency_admission_t admission;
+  loom_runtime_memory_headroom_t workspace;
+  auto input = iree_hal_make_pool_reservation_request(1, 16);
+  IREE_ASSERT_OK(loom_runtime_residency_try_acquire_epoch(
+      row, &input, nullptr, &admission, &workspace));
+  ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
+  EXPECT_EQ(workspace.minimum_bytes, 2 * kSlabBytes);
+  input.allocation_size = kSlabBytes + 1;
+  IREE_ASSERT_OK(loom_runtime_residency_try_acquire_epoch(
+      row, &input, nullptr, &admission, &workspace));
+  EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
+  IREE_ASSERT_OK(loom_runtime_residency_try_acquire(row, &admission));
+  ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
+  loom_runtime_residency_release(row);
+  IREE_ASSERT_OK(loom_runtime_residency_try_admit(peer, &admission));
+  ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_DEFERRED);
+
+  loom_runtime_residency_release_input(row);
+  IREE_ASSERT_OK(loom_runtime_residency_try_admit(peer, &admission));
+  ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
+  loom_runtime_residency_cancel_admission(peer);
+  loom_runtime_residency_release(peer);
+  loom_runtime_residency_release(row);
+}
+
 TEST_P(ResidencyPressureTest, LiveWorkspaceDefersFutileHistoryEviction) {
   ASSERT_NO_FATAL_FAILURE(RegisterHistory());
   IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(
@@ -180,8 +261,8 @@ TEST_P(ResidencyPressureTest, InvocationAcquireDefersWhileHistoryReclaims) {
       pool_, loom_runtime_pool_state_geometry(storage_owner_), kSlabBytes, 256,
       &state_statistics_, &state_));
   IREE_ASSERT_OK(loom_runtime_virtual_buffer_commit(state_, 0, kSlabBytes));
-  IREE_ASSERT_OK(loom_runtime_residency_prepare_working_set(residencies_[1],
-                                                            2 * kSlabBytes, 0));
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      residencies_[1], {.scratch = {2 * kSlabBytes, 1}}));
 
   history_retained_ = true;
   loom_runtime_residency_admission_t admission;
@@ -212,10 +293,10 @@ TEST_P(ResidencyPressureTest, InvocationAcquireDefersWhileHistoryReclaims) {
 TEST_P(ResidencyPressureTest, AcceptedPeerReleaseWakesAdmission) {
   IREE_ASSERT_OK(Register(0, 0, 0));
   IREE_ASSERT_OK(Register(1, 0, 0));
-  IREE_ASSERT_OK(loom_runtime_residency_prepare_working_set(residencies_[0],
-                                                            2 * kSlabBytes, 0));
-  IREE_ASSERT_OK(loom_runtime_residency_prepare_working_set(residencies_[1],
-                                                            kSlabBytes, 0));
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      residencies_[0], {.scratch = {2 * kSlabBytes, 1}}));
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      residencies_[1], {.scratch = {kSlabBytes, 1}}));
   loom_runtime_residency_admission_t admission;
   IREE_ASSERT_OK(loom_runtime_residency_try_admit(residencies_[0], &admission));
   ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
@@ -251,8 +332,8 @@ TEST_P(ResidencyPressureTest, CancellingAdmissionHeadWakesNextWaiter) {
   for (int32_t i = 0; i < 8; ++i) {
     EXPECT_EQ(output_[i], 30 + i);
   }
-  IREE_ASSERT_OK(loom_runtime_residency_prepare_working_set(residencies_[1],
-                                                            kSlabBytes, 0));
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      residencies_[1], {.scratch = {kSlabBytes, 1}}));
   loom_runtime_residency_admission_t admission;
   IREE_ASSERT_OK(loom_runtime_residency_try_admit(residencies_[1], &admission));
   ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_DEFERRED);
@@ -596,8 +677,8 @@ TEST_P(ResidencyPressureTest, WarmAdmissionDoesNotQueryNativeCapacity) {
   IREE_ASSERT_OK(loom_runtime_residency_try_admit(residencies_[0], &admission));
   EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
   // A fitting private-workspace increase also reads only owner facts.
-  IREE_EXPECT_OK(
-      loom_runtime_residency_check_private_peak(residencies_[0], kSlabBytes));
+  IREE_EXPECT_OK(loom_runtime_residency_prepare_invocation(
+      residencies_[0], {.scratch = {kSlabBytes, 1}}));
   EXPECT_EQ(queries, 0u);
   EXPECT_EQ(forecasts, 0u);
   deferred_backing_->statistics_observer = {};
@@ -639,8 +720,8 @@ TEST_P(ResidencyPressureTest, WorkspaceGrowthCollectsFailureBeforeDenial) {
 
   // The command can grow beside the surviving history. Its failed neighbor
   // must no longer consume capacity, and checking capacity cannot evict it.
-  IREE_EXPECT_OK(
-      loom_runtime_residency_check_private_peak(residencies_[0], kSlabBytes));
+  IREE_EXPECT_OK(loom_runtime_residency_prepare_invocation(
+      residencies_[0], {.scratch = {kSlabBytes, 1}}));
   EXPECT_EQ(history_requests_, 0u);
   EXPECT_EQ(loom_runtime_residency_snapshot(residencies_[0]).pin_count, 1u);
   loom_runtime_memory_operation_await(operation);
@@ -669,8 +750,8 @@ TEST_P(PackedResidencyPressureTest, StateAndWorkspaceMustFitTheSameParents) {
   ASSERT_LE(parent + page, loom_runtime_memory_pool_limit(pool_));
   ASSERT_GT(2 * parent, loom_runtime_memory_pool_limit(pool_));
   IREE_ASSERT_OK(Register(0, 0, 0));
-  IREE_ASSERT_OK(
-      loom_runtime_residency_prepare_working_set(residencies_[0], page, 0));
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      residencies_[0], {.scratch = {page, 1}}));
   IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(
       pool_, geometry, parent, 256, &state_statistics_, &state_));
 
@@ -703,9 +784,9 @@ TEST_P(PackedResidencyPressureTest, StateAndWorkspaceMustFitTheSameParents) {
   ASSERT_NO_FATAL_FAILURE(Fill(workspace_));
   ASSERT_NO_FATAL_FAILURE(Check(workspace_));
   EXPECT_EQ(loom_runtime_memory_pool_retained_bytes(pool_), parent);
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_RESOURCE_EXHAUSTED,
-      loom_runtime_residency_check_private_peak(residencies_[0], 2 * page));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        loom_runtime_residency_prepare_invocation(
+                            residencies_[0], {.scratch = {2 * page, 1}}));
   // The realized workspace already fulfills its protected page on reentry.
   IREE_ASSERT_OK(loom_runtime_residency_try_admit(residencies_[0], &admission));
   ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
@@ -721,8 +802,8 @@ TEST_P(PackedResidencyPressureTest, ReturningWorkspaceCannotFundTwoConsumers) {
   const auto geometry = loom_runtime_pool_state_geometry(storage_owner_);
   const uint64_t page = geometry.minimum_size;
   IREE_ASSERT_OK(Register(0, 0, 0));
-  IREE_ASSERT_OK(
-      loom_runtime_residency_prepare_working_set(residencies_[0], page, 0));
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      residencies_[0], {.scratch = {page, 1}}));
   const auto request = iree_hal_make_pool_reservation_request(page, 256);
   IREE_ASSERT_OK(
       loom_runtime_execution_alloca(execution_, 1, &request, &workspace_));

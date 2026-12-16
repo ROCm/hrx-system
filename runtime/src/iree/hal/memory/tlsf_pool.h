@@ -55,6 +55,23 @@ IREE_API_EXPORT iree_status_t iree_hal_tlsf_pool_query_backing_request(
     iree_hal_pool_t* backing_pool, const iree_hal_tlsf_pool_options_t* options,
     iree_hal_pool_reservation_request_t* out_request);
 
+// Resolves the same size and placement as acquisition on a TLSF pool. Length
+// includes alignment and any hidden guards. Shared requests consume that much
+// space in a slab. Dedicated requests require a separate parent reservation
+// of that length, subject to the parent's own rounding. This immutable query
+// neither acquires storage nor inspects the live free lists.
+IREE_API_EXPORT iree_status_t iree_hal_tlsf_pool_query_reservation(
+    const iree_hal_pool_t* pool,
+    const iree_hal_pool_reservation_request_t* request,
+    iree_device_size_t* out_length, bool* out_dedicated);
+
+// Whether an existing slab has one reusable block covering |length| bytes
+// of resolved shared reservations. The caller accepts queue-ordered reuse
+// prerequisites. This placement snapshot grants no reservation and excludes
+// dedicated backing. Returns false for other pool kinds.
+IREE_API_EXPORT bool iree_hal_tlsf_pool_can_reuse(iree_hal_pool_t* pool,
+                                                  iree_device_size_t length);
+
 // Creates an initially empty TLSF allocator retaining |backing_pool| once.
 // Growth obtains ordinary reservations and borrowed prepared buffer ranges.
 // Every byte inherits the backing reservation's exact reuse prerequisite.

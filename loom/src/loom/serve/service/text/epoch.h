@@ -203,6 +203,7 @@ iree_host_size_t loom_serve_text_epoch_prepare(
 
 // Tries to submit a packed cohort or the current isolated span without waiting.
 // continuation is required for packed execution and unused for isolated modes.
+// Known-input sequences request an owned host snapshot of their packed cohort.
 // The owner consumes successful readiness before advancing the isolated cursor
 // or publishing results. CAPACITY and DEFERRED submit no work; failed
 // submission retains accepted model ownership.
@@ -211,7 +212,7 @@ iree_status_t loom_serve_text_epoch_try_submit(
     const loom_serve_text_epoch_t* epoch,
     const loom_serve_text_continuation_t* continuation,
     loom_runtime_residency_admission_t* out_admission,
-    loom_serve_text_capture_t** out_capture,
+    loom_serve_text_capture_snapshot_t** out_snapshot,
     loom_runtime_execution_frontier_t* out_frontier);
 
 // Submits a packed cohort or the current isolated span without waiting.
@@ -222,7 +223,7 @@ iree_status_t loom_serve_text_epoch_submit(
     loom_serve_text_model_t* model, loom_service_text_schedule_mode_t mode,
     const loom_serve_text_epoch_t* epoch,
     const loom_serve_text_continuation_t* continuation,
-    loom_serve_text_capture_t** out_capture,
+    loom_serve_text_capture_snapshot_t** out_snapshot,
     loom_runtime_execution_frontier_t* out_frontier);
 
 // Consumes successful ALL readiness and publishes authoritative model progress

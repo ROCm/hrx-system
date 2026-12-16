@@ -228,6 +228,8 @@ typedef struct iree_hal_tlsf_pool_acquire_element_t {
     iree_hal_tlsf_pool_release_node_t* node;
     // Original source eligibility, including any inherited prerequisite.
     iree_hal_pool_acquire_result_t result;
+    // Resolved before placement, including cold retries and rollback.
+    bool required;
   } dedicated;
 
   // Reservation produced for the request.
@@ -1168,15 +1170,13 @@ static void iree_hal_tlsf_pool_acquire_candidate_locked(
 
 static void iree_hal_tlsf_pool_try_acquire_from_slab(
     iree_hal_tlsf_pool_t* pool, iree_hal_tlsf_pool_slab_t* slab,
-    iree_device_size_t allocation_length,
+    iree_device_size_t aligned_length,
     const iree_async_frontier_t* requester_frontier,
     iree_hal_tlsf_pool_pending_candidate_t* pending_candidate,
     iree_hal_tlsf_pool_metadata_t* metadata,
     iree_hal_tlsf_pool_allocation_t* out_allocation,
     iree_hal_pool_acquire_result_t* out_result)
     IREE_THREAD_ANNOTATION_ATTRIBUTE(requires_capability(&pool->mutex)) {
-  const iree_device_size_t aligned_length =
-      iree_device_align(allocation_length, pool->slab_options.alignment);
   iree_hal_memory_tlsf_block_index_t after_block =
       IREE_HAL_MEMORY_TLSF_BLOCK_INDEX_NONE;
   *out_result = IREE_HAL_POOL_ACQUIRE_EXHAUSTED;
@@ -1211,12 +1211,61 @@ static void iree_hal_tlsf_pool_try_acquire_from_slab(
   }
 }
 
-static bool iree_hal_tlsf_pool_request_is_dedicated(
+static iree_status_t iree_hal_tlsf_pool_resolve_request(
     const iree_hal_tlsf_pool_t* pool,
-    const iree_hal_pool_reservation_request_t* request) {
-  return pool->backing_pool &&
-         (request->allocation_size > pool->max_suballocation_size ||
-          request->min_alignment > pool->slab_options.alignment);
+    const iree_hal_pool_reservation_request_t* request,
+    iree_hal_tlsf_pool_request_geometry_t* out_geometry, bool* out_dedicated) {
+  IREE_RETURN_IF_ERROR(iree_hal_tlsf_pool_reservation_geometry(
+      request, pool->slab_options.alignment, &pool->capabilities,
+      &pool->asan_options, out_geometry));
+  *out_dedicated = pool->backing_pool &&
+                   (request->allocation_size > pool->max_suballocation_size ||
+                    request->min_alignment > pool->slab_options.alignment);
+  return iree_ok_status();
+}
+
+IREE_API_EXPORT iree_status_t iree_hal_tlsf_pool_query_reservation(
+    const iree_hal_pool_t* base_pool,
+    const iree_hal_pool_reservation_request_t* request,
+    iree_device_size_t* out_length, bool* out_dedicated) {
+  if (base_pool->resource.vtable != &iree_hal_tlsf_pool_vtable) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "pool is not a TLSF pool");
+  }
+  iree_hal_tlsf_pool_request_geometry_t geometry = {0};
+  IREE_RETURN_IF_ERROR(
+      iree_hal_tlsf_pool_resolve_request((const iree_hal_tlsf_pool_t*)base_pool,
+                                         request, &geometry, out_dedicated));
+  *out_length = geometry.length;
+  return iree_ok_status();
+}
+
+IREE_API_EXPORT bool iree_hal_tlsf_pool_can_reuse(iree_hal_pool_t* base_pool,
+                                                  iree_device_size_t length) {
+  if (base_pool->resource.vtable != &iree_hal_tlsf_pool_vtable || !length) {
+    return false;
+  }
+  iree_hal_tlsf_pool_t* pool = (iree_hal_tlsf_pool_t*)base_pool;
+  if (length > pool->slab_options.range_length) {
+    return false;
+  }
+  bool fits = false;
+  iree_slim_mutex_lock(&pool->mutex);
+  for (iree_hal_tlsf_pool_slab_t* slab = pool->slabs.head; slab && !fits;
+       slab = slab->next) {
+    iree_hal_memory_tlsf_block_index_t after =
+        IREE_HAL_MEMORY_TLSF_BLOCK_INDEX_NONE;
+    do {
+      const iree_hal_memory_tlsf_candidate_t candidate =
+          iree_hal_memory_tlsf_query_free_block(&slab->tlsf, length, after);
+      after = candidate.block_index;
+      fits = after != IREE_HAL_MEMORY_TLSF_BLOCK_INDEX_NONE &&
+             !iree_any_bit_set(candidate.block_flags,
+                               IREE_HAL_MEMORY_TLSF_BLOCK_FLAG_TAINTED);
+    } while (!fits && after != IREE_HAL_MEMORY_TLSF_BLOCK_INDEX_NONE);
+  }
+  iree_slim_mutex_unlock(&pool->mutex);
+  return fits;
 }
 
 static void iree_hal_tlsf_pool_acquire_one_reservation_locked(
@@ -1246,7 +1295,7 @@ static void iree_hal_tlsf_pool_acquire_one_reservation_locked(
     return;
   }
 
-  if (iree_hal_tlsf_pool_request_is_dedicated(pool, request)) {
+  if (element->dedicated.required) {
     if (element->dedicated.node) {
       iree_hal_tlsf_pool_return_reservation(
           pool, element->dedicated.node, size, element->dedicated.result,
@@ -1318,9 +1367,8 @@ static void iree_hal_tlsf_pool_acquire_one_reservation_locked(
     if (pending_storage.slab) {
       iree_hal_tlsf_pool_acquire_candidate_locked(
           pool, pending_storage.slab, pending_storage.candidate,
-          iree_device_align(allocation_length, pool->slab_options.alignment),
-          IREE_HAL_POOL_ACQUIRE_OK_NEEDS_WAIT, metadata, &selected_allocation,
-          &selected_result);
+          allocation_length, IREE_HAL_POOL_ACQUIRE_OK_NEEDS_WAIT, metadata,
+          &selected_allocation, &selected_result);
       has_selected_allocation =
           selected_result != IREE_HAL_POOL_ACQUIRE_EXHAUSTED;
     }
@@ -1454,8 +1502,6 @@ typedef struct iree_hal_tlsf_pool_acquire_t {
     iree_atomic_int32_t pending;
     // True while a parent result still needs to be consumed.
     bool active;
-    // True when the missing request needs a dedicated parent range.
-    bool dedicated;
     // Exact backing geometry requested from the parent.
     iree_hal_pool_reservation_request_t request;
     // Parent token, consumed by slab or dedicated setup on success.
@@ -1601,7 +1647,7 @@ static void iree_hal_tlsf_pool_acquire_consume_parent(
                                        acquire->parent.info.reuse_frontier);
     return;
   }
-  if (acquire->parent.dedicated) {
+  if (element->dedicated.required) {
     acquire->status = iree_hal_tlsf_pool_dedicated_prepare(
         pool->backing_pool, &acquire->parent.request, &pool->asan_options,
         &element->geometry.asan, &pool->reservation_layout,
@@ -1675,9 +1721,7 @@ static void iree_hal_tlsf_pool_acquire_progress(
       }
       if (item_result == IREE_HAL_POOL_ACQUIRE_EXHAUSTED &&
           pool->backing_pool) {
-        acquire->parent.dedicated =
-            iree_hal_tlsf_pool_request_is_dedicated(pool, request);
-        if (!acquire->parent.dedicated && acquire->prepared_slab) {
+        if (!element->dedicated.required && acquire->prepared_slab) {
           iree_hal_tlsf_pool_publish_slab(pool, acquire->prepared_slab);
           acquire->prepared_slab = NULL;
           published_growth = true;
@@ -1731,8 +1775,7 @@ static void iree_hal_tlsf_pool_acquire_progress(
         for (iree_host_size_t i = acquire->acquired_count;
              i < acquire->call.count && iree_status_is_ok(acquire->status);
              ++i) {
-          if (iree_hal_tlsf_pool_request_is_dedicated(
-                  pool, &acquire->call.requests[i])) {
+          if (acquire->elements[i].dedicated.required) {
             continue;
           }
           iree_hal_tlsf_pool_release_node_t* node = NULL;
@@ -1771,16 +1814,14 @@ static void iree_hal_tlsf_pool_acquire_progress(
              acquire->call.count * sizeof(*acquire->elements));
       acquire = durable;
     }
-    const iree_hal_tlsf_pool_request_geometry_t* geometry =
-        &acquire->elements[acquire->acquired_count].geometry;
+    const iree_hal_tlsf_pool_acquire_element_t* element =
+        &acquire->elements[acquire->acquired_count];
     acquire->parent.request = (iree_hal_pool_reservation_request_t){
-        .allocation_size = acquire->parent.dedicated
-                               ? geometry->length
+        .allocation_size = element->dedicated.required
+                               ? element->geometry.length
                                : pool->backing_slab_length,
-        .min_alignment =
-            iree_min(acquire->parent.dedicated ? geometry->alignment
-                                               : pool->slab_options.alignment,
-                     pool->capabilities.max_allocation_alignment),
+        .min_alignment = iree_min(element->geometry.alignment,
+                                  pool->capabilities.max_allocation_alignment),
     };
     acquire->parent.info = (iree_hal_pool_acquire_info_t){0};
     acquire->parent.active = true;
@@ -1862,9 +1903,9 @@ static iree_status_t iree_hal_tlsf_pool_acquire_reservations(
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0; i < request_count && iree_status_is_ok(status);
        ++i) {
-    status = iree_hal_tlsf_pool_reservation_geometry(
-        &requests[i], pool->slab_options.alignment, &pool->capabilities,
-        &pool->asan_options, &acquire->elements[i].geometry);
+    iree_hal_tlsf_pool_acquire_element_t* element = &acquire->elements[i];
+    status = iree_hal_tlsf_pool_resolve_request(
+        pool, &requests[i], &element->geometry, &element->dedicated.required);
   }
   if (iree_status_is_ok(status)) {
     iree_hal_tlsf_pool_acquire_progress(acquire);

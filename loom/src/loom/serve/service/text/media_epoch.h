@@ -36,6 +36,25 @@ enum {
   LOOM_SERVE_TEXT_MEDIA_PACKET_FEATURE_ALIGNMENT = 16,
 };
 
+// Gathered feature extents in a realized input suffix. Both bounds saturate
+// at the maximum representable device packet. Aliases count once per token.
+typedef struct loom_serve_text_media_payload_t {
+  // Sum of individually aligned feature sizes.
+  uint32_t total_bytes;
+  // Largest aligned feature size for any one token.
+  uint32_t maximum_row_bytes;
+} loom_serve_text_media_payload_t;
+
+loom_serve_text_media_payload_t loom_serve_text_media_measure(
+    const loom_serve_text_media_input_t* input, iree_host_size_t consumed);
+
+// Shared by the admitted upper bound and the exact epoch allocation.
+static inline iree_hal_pool_reservation_request_t loom_serve_text_media_packet(
+    uint64_t length) {
+  return iree_hal_make_pool_reservation_request(
+      length, LOOM_SERVE_TEXT_MEDIA_PACKET_FEATURE_ALIGNMENT);
+}
+
 // One media-bearing invocation. Text-only intersections allocate nothing.
 // Preparation borrows results until enqueue; enqueue captures their rows and
 // releases transfer descriptors. Source plan and host packet records remain

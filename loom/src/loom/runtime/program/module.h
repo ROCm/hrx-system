@@ -29,6 +29,18 @@ typedef struct loom_runtime_stage_t {
   loom_runtime_dispatch_t* dispatch;
 } loom_runtime_stage_t;
 
+// Reserves a replacement's command workspace after all fallible table
+// preparation. Success commits both the reservation and the bindings on
+// this owner turn. Failure leaves the preceding reservation and table intact.
+typedef struct loom_runtime_module_workspace_t {
+  // Borrowed model owner, valid across all stage bindings.
+  void* self;
+  // Registers execution geometry and checks the owner's admission budget.
+  // NULL registers geometry directly with the execution.
+  iree_status_t (*reserve)(void* self,
+                           iree_hal_pool_reservation_request_t requirement);
+} loom_runtime_module_workspace_t;
+
 // Cold capabilities shared by every invocation of one model program.
 typedef struct loom_runtime_module_options_t {
   // Released service modules declare owning HAL arguments. Both conventions
@@ -53,6 +65,8 @@ typedef struct loom_runtime_module_options_t {
     // accepted feedback, including partial submission failure and teardown.
     const iree_byte_span_t* values;
   } feedback;
+  // Optional owner of admission across initial and replacement stage tables.
+  loom_runtime_module_workspace_t workspace;
 } loom_runtime_module_options_t;
 
 // Creates the runner-local native "runner" module. execute_N exports

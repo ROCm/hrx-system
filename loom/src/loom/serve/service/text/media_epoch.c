@@ -15,6 +15,28 @@ enum {
       LOOM_SERVE_TEXT_MEDIA_EPOCH_FIELD_COUNT * sizeof(uint32_t),
 };
 
+loom_serve_text_media_payload_t loom_serve_text_media_measure(
+    const loom_serve_text_media_input_t* input, iree_host_size_t consumed) {
+  loom_serve_text_media_payload_t payload = {0};
+  for (iree_host_size_t i = 0; i < input->span_count; ++i) {
+    const loom_serve_text_media_input_span_t* span = &input->spans[i];
+    const iree_host_size_t first =
+        consumed > span->input_offset ? consumed - span->input_offset : 0;
+    for (iree_host_size_t j = first; j < span->input_count; ++j) {
+      const iree_hal_buffer_ref_t row =
+          loom_service_finite_result_row(span->result, span->request_index, j);
+      const uint64_t bytes =
+          iree_align_uint64(iree_min(row.length, UINT32_MAX),
+                            LOOM_SERVE_TEXT_MEDIA_PACKET_FEATURE_ALIGNMENT);
+      payload.total_bytes =
+          (uint32_t)iree_min(payload.total_bytes + bytes, UINT32_MAX);
+      payload.maximum_row_bytes = (uint32_t)iree_min(
+          iree_max(payload.maximum_row_bytes, bytes), UINT32_MAX);
+    }
+  }
+  return payload;
+}
+
 typedef struct loom_serve_text_media_epoch_layout_t {
   // Projected rows intersecting the scheduled text partition.
   iree_host_size_t feature_count;

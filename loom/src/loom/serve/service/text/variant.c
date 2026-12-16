@@ -22,8 +22,6 @@ struct loom_serve_text_variant_t {
   loom_serve_text_stage_t* stages;
   // Owned descriptors borrowing this candidate's commands.
   loom_runtime_stage_t* bindings;
-  // Reflected command private high-water, published with recorded bindings.
-  uint64_t workspace_bytes;
   // True only after every stage compiled, validated and recorded successfully.
   bool ready;
 };
@@ -82,17 +80,13 @@ const loom_runtime_compilation_report_t* loom_serve_text_variant_report(
 
 iree_status_t loom_serve_text_variant_bind(
     const loom_serve_text_variant_t* variant, loom_serve_text_model_t* owner,
-    iree_vm_module_t* module, loom_runtime_residency_t* residency) {
+    iree_vm_module_t* module) {
   if (variant->owner != owner || !variant->ready) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "variant is not ready for this model");
   }
-  IREE_RETURN_IF_ERROR(loom_runtime_residency_check_private_peak(
-      residency, variant->workspace_bytes));
-  IREE_RETURN_IF_ERROR(loom_runtime_module_bind_stages(
-      module, variant->stage_count, variant->bindings));
-  loom_runtime_residency_set_private_peak(residency, variant->workspace_bytes);
-  return iree_ok_status();
+  return loom_runtime_module_bind_stages(module, variant->stage_count,
+                                         variant->bindings);
 }
 
 static void loom_serve_text_variant_recorded(void* user_data,
@@ -102,9 +96,6 @@ static void loom_serve_text_variant_recorded(void* user_data,
   for (iree_host_size_t i = 0;
        i < variant->stage_count && iree_status_is_ok(status); ++i) {
     variant->bindings[i] = loom_serve_text_stage_binding(&variant->stages[i]);
-    variant->workspace_bytes =
-        iree_max(variant->workspace_bytes,
-                 variant->bindings[i].transient.required_byte_length);
   }
   variant->ready = iree_status_is_ok(status);
   loom_runtime_jit_release(job->jit);

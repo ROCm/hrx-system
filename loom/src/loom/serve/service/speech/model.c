@@ -82,12 +82,10 @@ struct loom_serve_speech_model_t {
   iree_host_size_t input_capacity;
   // Per-request mutable device state extent.
   iree_host_size_t stream_capacity;
-  // Whole-cohort device output extent, independent of feedback size.
-  iree_host_size_t output_capacity;
   // Model-owned reusable conditioning bank extent.
   iree_host_size_t conditioning_capacity;
-  // Maximum compact work packet and source-produced batch upload bytes.
-  iree_host_size_t batch_input_capacity;
+  // Maximum packed input and complete device output for one serialized batch.
+  iree_hal_pool_reservation_request_t storage[2];
   // Immutable tokenizer; input.encode uses independent encode states.
   loom_runtime_tokenizer_t* tokenizer;
   // Borrowed shared device, outliving this model.
@@ -408,8 +406,10 @@ static iree_status_t loom_serve_speech_prepare(
     model->input_capacity = (iree_host_size_t)capacities[2];
     model->conditioning_capacity = (iree_host_size_t)capacities[3];
     model->stream_capacity = (iree_host_size_t)capacities[4];
-    model->batch_input_capacity = (iree_host_size_t)capacities[5];
-    model->output_capacity = (iree_host_size_t)capacities[6];
+    model->storage[0] = iree_hal_make_pool_reservation_request(
+        capacities[5], LOOM_SERVE_SPEECH_BUFFER_ALIGNMENT);
+    model->storage[1] = iree_hal_make_pool_reservation_request(
+        capacities[6], LOOM_SERVE_SPEECH_BUFFER_ALIGNMENT);
     model->output.data_length = (iree_host_size_t)capacities[7];
     model->block_capacity = (iree_host_size_t)capacities[8];
     model->voice_capacity = (iree_host_size_t)capacities[11];
@@ -590,22 +590,16 @@ static iree_status_t loom_serve_speech_create_control(
   }
   iree_allocator_free(host_allocator, stages);
   if (iree_status_is_ok(status)) {
-    uint64_t private_bytes = model->batch_input_capacity;
-    if (!iree_checked_add_u64(private_bytes, model->output_capacity,
-                              &private_bytes) ||
-        !iree_checked_add_u64(
-            private_bytes,
-            loom_runtime_module_workspace_requirement(native_modules[0])
-                .allocation_size,
-            &private_bytes)) {
-      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                "speech working set exceeds address space");
-    } else {
-      // One serialized numerical cohort serves all resident rows. State is
-      // admitted separately as an exact range union; scratch is charged once.
-      status = loom_runtime_residency_prepare_working_set(model->residency,
-                                                          private_bytes, 0);
-    }
+    // Rows reserve their state independently. One serialized batch serves
+    // all admitted rows, so its buffers and command scratch are charged once.
+    status = loom_runtime_residency_prepare_invocation(
+        model->residency,
+        (loom_runtime_workspace_plan_t){
+            .count = IREE_ARRAYSIZE(model->storage),
+            .requests = model->storage,
+            .scratch =
+                loom_runtime_module_workspace_requirement(native_modules[0]),
+        });
   }
   if (iree_status_is_ok(status)) {
     status = loom_runtime_input_module_create(
@@ -817,12 +811,6 @@ static iree_status_t loom_serve_speech_model_link(
           stage->parameters, &stage->command));
     }
   }
-  // Packed work/output are ephemeral; histories retain stable arena addresses.
-  // Compiler-private workspace is registered independently by the runner.
-  IREE_RETURN_IF_ERROR(loom_runtime_execution_reserve_workspace(
-      model->execution,
-      iree_max(model->batch_input_capacity, model->output_capacity),
-      LOOM_SERVE_SPEECH_BUFFER_ALIGNMENT));
   IREE_RETURN_IF_ERROR(loom_runtime_rows_allocate(
       &model->state, model->owner, model->pool, model->execution,
       model->request_capacity, model->input_capacity, model->stream_capacity,
@@ -1473,7 +1461,8 @@ static iree_status_t loom_serve_speech_generator_prepare_work(
     status = iree_vm_i64_from_variant(results[2], &tag);
   }
   if (iree_status_is_ok(status) &&
-      (!work || iree_vm_buffer_length(work) > model->batch_input_capacity ||
+      (!work ||
+       iree_vm_buffer_length(work) > model->storage[0].allocation_size ||
        units <= 0 || (uint64_t)units > model->batch_units)) {
     status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                               "source speech work exceeds declared capacity");
@@ -1504,7 +1493,7 @@ static iree_status_t loom_serve_speech_generator_prepare_batch(
   for (iree_host_size_t i = 0; i < count; ++i) {
     loom_serve_speech_invocation_t* invocation = invocations[i];
     const iree_host_size_t size = iree_vm_buffer_length(invocation->work);
-    if (size > model->batch_input_capacity - length) {
+    if (size > model->storage[0].allocation_size - length) {
       return iree_make_status(
           IREE_STATUS_OUT_OF_RANGE,
           "source speech work exceeds batch packet capacity");
@@ -1566,7 +1555,7 @@ static iree_status_t loom_serve_speech_generator_prepare_batch(
       (!model->batch.payload || !model->batch.plan ||
        !iree_vm_buffer_length(model->batch.payload) ||
        iree_vm_buffer_length(model->batch.payload) >
-           model->batch_input_capacity)) {
+           model->storage[0].allocation_size)) {
     status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                               "source speech batch exceeds declared storage");
   }
@@ -1590,12 +1579,9 @@ static iree_status_t loom_serve_speech_generator_submit(
   IREE_RETURN_IF_ERROR(iree_vm_buffer_map_read(
       model->batch.payload, 0, iree_vm_buffer_length(model->batch.payload),
       &payload));
-  const iree_hal_pool_reservation_request_t requests[] = {
-      iree_hal_make_pool_reservation_request(
-          payload.data_length, LOOM_SERVE_SPEECH_BUFFER_ALIGNMENT),
-      iree_hal_make_pool_reservation_request(
-          model->output_capacity, LOOM_SERVE_SPEECH_BUFFER_ALIGNMENT),
-  };
+  iree_hal_pool_reservation_request_t requests[IREE_ARRAYSIZE(model->storage)];
+  memcpy(requests, model->storage, sizeof(requests));
+  requests[0].allocation_size = payload.data_length;
   iree_status_t status =
       loom_runtime_execution_alloca(model->execution, IREE_ARRAYSIZE(requests),
                                     requests, model->batch.buffers);

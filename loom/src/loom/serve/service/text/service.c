@@ -482,13 +482,15 @@ static iree_host_size_t loom_serve_text_limit_rotation(
 // fit and retains the ordinary execution-error contract.
 static iree_status_t loom_serve_text_try_submit_epoch(
     loom_serve_text_service_t* service,
-    const loom_serve_text_continuation_t* continuation,
-    loom_serve_text_capture_t** out_capture, bool* out_submitted) {
+    const loom_serve_text_continuation_t* continuation, bool* out_submitted) {
   *out_submitted = false;
   loom_runtime_residency_admission_t admission;
+  const bool encodes =
+      service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE;
   IREE_RETURN_IF_ERROR(loom_serve_text_epoch_try_submit(
       service->model, service->scheduling.schedule_mode, &service->epoch,
-      continuation, &admission, out_capture, &service->completion.frontier));
+      continuation, &admission, encodes ? &service->capture : NULL,
+      &service->completion.frontier));
   if (admission == LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "model residency is waiting for capacity");
@@ -552,11 +554,8 @@ static iree_status_t loom_serve_text_submit_epoch(
         service->epoch.spans[0].row_index, service->cursor, excluded);
   }
   const iree_time_t start = iree_time_now();
-  loom_serve_text_capture_t* capture = NULL;
-  const bool encodes =
-      service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE;
-  iree_status_t status = loom_serve_text_try_submit_epoch(
-      service, &continuation, encodes ? &capture : NULL, out_submitted);
+  iree_status_t status =
+      loom_serve_text_try_submit_epoch(service, &continuation, out_submitted);
   if (iree_status_is_ok(status) && !*out_submitted) {
     service->cursor = cursor;
     service->epoch.count = 0;
@@ -575,18 +574,11 @@ static iree_status_t loom_serve_text_submit_epoch(
   state->epoch_tokens = service->epoch.input_count;
   iree_slim_mutex_unlock(&service->heartbeat.mutex);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, service->epoch.start.serial);
-  if (capture) {
-    status = loom_serve_text_capture_download(capture, &service->capture,
-                                              &service->completion.frontier);
-    loom_serve_text_capture_release(capture);
-  }
-  if (iree_status_is_ok(status)) {
-    status = loom_serve_text_await_work(
-        service, service->pool.trim.pending &&
-                         !loom_serve_text_model_is_reclaiming(service->model)
-                     ? TEXT_WORK_EPOCH_ALLOCATIONS
-                     : TEXT_WORK_EPOCH);
-  }
+  status = loom_serve_text_await_work(
+      service, service->pool.trim.pending &&
+                       !loom_serve_text_model_is_reclaiming(service->model)
+                   ? TEXT_WORK_EPOCH_ALLOCATIONS
+                   : TEXT_WORK_EPOCH);
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
 
@@ -625,9 +617,11 @@ static void loom_serve_text_publish_epoch(loom_serve_text_service_t* service,
     const bool prefill = service->epoch.prefill[i];
     if (prefill) {
       session->request.input.offset += service->epoch.results[i].known_count;
-      loom_serve_text_media_request_consume(
-          session->request.media,
-          session->request.input.origin + session->request.input.offset);
+      if (loom_serve_text_media_request_consume(
+              session->request.media,
+              session->request.input.origin + session->request.input.offset)) {
+        loom_serve_text_row_release_media(session->row);
+      }
       if (session->request.input.offset == session->request.input.count) {
         if (session->mode == LOOM_SERVE_TEXT_MODE_GENERATE) {
           session->request.phase = LOOM_SERVE_TEXT_REQUEST_DECODE;

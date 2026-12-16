@@ -1612,7 +1612,8 @@ TEST_F(DeviceMemoryTest, SmallWorkspaceFitsAlongsideLiveState) {
   std::unique_ptr<loom_runtime_residency_t,
                   decltype(&loom_runtime_residency_free)>
       claim(residency, loom_runtime_residency_free);
-  IREE_ASSERT_OK(loom_runtime_residency_prepare_working_set(residency, 256, 0));
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      residency, {.scratch = {256, 1}}));
   loom_runtime_residency_admission_t admission;
   IREE_ASSERT_OK(loom_runtime_residency_try_admit(residency, &admission));
   // Half a slab remains. A small invocation needs only one native page,
@@ -1664,8 +1665,8 @@ TEST_F(DeviceMemoryTest, PermanentStorageIsNotDiscountedAsWorkspace) {
   std::unique_ptr<loom_runtime_residency_t,
                   decltype(&loom_runtime_residency_free)>
       claim(residency, loom_runtime_residency_free);
-  IREE_ASSERT_OK(
-      loom_runtime_residency_prepare_working_set(residency, 2 * kSlabSize, 0));
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      residency, {.scratch = {2 * kSlabSize, 1}}));
   const auto before = loom_runtime_execution_frontier(execution);
   loom_runtime_residency_admission_t admission;
   IREE_ASSERT_OK(loom_runtime_residency_try_admit(residency, &admission));

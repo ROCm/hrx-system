@@ -21,7 +21,8 @@ iree_status_t loom_serve_text_control_initialize(
     iree_hal_queue_t* transfer, const loom_serve_text_state_t* state,
     iree_host_size_t token_capacity, iree_host_size_t span_capacity,
     iree_host_size_t stage_count, const loom_runtime_stage_t* stages,
-    iree_allocator_t host_allocator, loom_serve_text_control_t* out_control) {
+    loom_runtime_module_workspace_t workspace, iree_allocator_t host_allocator,
+    loom_serve_text_control_t* out_control) {
   loom_serve_text_control_t* control = out_control;
   memset(control, 0, sizeof(*control));
   // Both dense padding and semantic packed inputs belong to the single model
@@ -116,6 +117,7 @@ iree_status_t loom_serve_text_control_initialize(
       .owned_hal_arguments = owned_hal_arguments,
       .binding_capacity = 7,
       .stages = {stage_count, stages},
+      .workspace = workspace,
       .feedback = {IREE_ARRAYSIZE(feedback), feedback},
   };
   status = loom_runtime_module_create(&source->types, execution, options,

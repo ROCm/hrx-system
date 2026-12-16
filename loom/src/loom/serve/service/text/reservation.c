@@ -9,13 +9,12 @@
 #include <string.h>
 
 #include "loom/serve/service/text/model_instance.h"
+#include "loom/serve/service/text/reservation_plan.h"
 #include "loom/serve/service/text/retention.h"
 
 typedef struct loom_serve_text_reserve_context_t {
-  // Borrowed model owning parameters and the selected row's state.
-  loom_serve_text_model_t* model;
   // Exact attempt whose logical requirements are already retained.
-  loom_serve_text_state_reservation_t* reservation;
+  const loom_serve_text_reservation_t* reservation;
   // This synchronous attempt is discarded after denial; IDs may be reselected.
   bool replan;
   // Caller-owned result, distinct from a local logical-ID shortage.
@@ -25,8 +24,66 @@ typedef struct loom_serve_text_reserve_context_t {
 static iree_status_t loom_serve_text_forecast_state(
     void* user_data, loom_runtime_residency_projection_t* out_projection) {
   const loom_serve_text_reserve_context_t* context = user_data;
-  return loom_serve_text_retention_forecast(
-      context->model, context->reservation, context->replan, out_projection);
+  return loom_serve_text_retention_forecast(context->reservation->row->model,
+                                            context->reservation->state,
+                                            context->replan, out_projection);
+}
+
+// ABI 1 reserves a whole bucket even for a partially filled epoch. Ask the
+// same selector used at submission how large each epoch could become.
+static iree_status_t loom_serve_text_packet_records(
+    const loom_serve_text_model_t* model, uint32_t capacity, uint64_t tokens,
+    uint64_t* out_records) {
+  *out_records = iree_min(capacity, tokens);
+  if (model->source.v1 && tokens && tokens < capacity) {
+    const int32_t count = (int32_t)iree_min(tokens, model->token_capacity);
+    const bool continues = capacity > model->token_capacity;
+    loom_serve_text_packet_operands_t first, next;
+    IREE_RETURN_IF_ERROR(loom_serve_text_v1_select_packets(
+        model->source.v1, count, 1, continues ? count : 0, continues ? 1 : 0,
+        &first, &next));
+    *out_records = (uint64_t)first.capacity + next.capacity;
+  }
+  return iree_ok_status();
+}
+
+// One publication may interleave features from several admitted rows. Charge
+// the records once and cap the gathered payload by what fits in those slots.
+static iree_status_t loom_serve_text_admission_packet(
+    const loom_serve_text_reservation_t* reservation,
+    iree_hal_pool_reservation_request_t* out_input) {
+  const loom_serve_text_model_t* model = reservation->row->model;
+  if (!reservation->media.total_bytes && !model->media_row_count) {
+    return iree_ok_status();
+  }
+  uint64_t remaining =
+      reservation->state->extent - reservation->state->position;
+  if (reservation->record_count) {
+    remaining = iree_min(remaining, reservation->record_count);
+  }
+  uint64_t total = reservation->media.total_bytes;
+  uint64_t largest = reservation->media.maximum_row_bytes;
+  for (iree_host_size_t i = 0; i < model->row_count; ++i) {
+    const loom_serve_text_row_t* row = model->rows[i];
+    if (row->state->reserved_extent) {
+      remaining += row->state->reserved_extent - row->state->position;
+      total += row->media.total_bytes;
+      largest = iree_max(largest, row->media.maximum_row_bytes);
+    }
+  }
+  // Every additional row passes through this admission, including text-only
+  // peers sharing the packet.
+  const uint32_t capacity =
+      iree_max(reservation->record_capacity, model->media_record_capacity);
+  uint64_t records = 0;
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_packet_records(model, capacity, remaining, &records));
+  const uint64_t payload =
+      iree_min(total, iree_min(remaining, capacity) * largest);
+  const uint64_t length = records * LOOM_SERVE_TEXT_MEDIA_PACKET_RECORD_BYTES +
+                          iree_min(payload, UINT32_MAX);
+  *out_input = loom_serve_text_media_packet(iree_min(length, UINT32_MAX));
+  return iree_ok_status();
 }
 
 static iree_status_t loom_serve_text_admit_state(
@@ -35,12 +92,17 @@ static iree_status_t loom_serve_text_admit_state(
     uint64_t value, loom_runtime_memory_admission_t* out_admission,
     loom_runtime_memory_operation_t** out_operation) {
   loom_serve_text_reserve_context_t* context = user_data;
-  const loom_runtime_residency_forecast_t forecast = {
-      .self = context, .query = loom_serve_text_forecast_state};
+  loom_runtime_residency_forecast_t forecast = {
+      .self = context,
+      .query = loom_serve_text_forecast_state,
+  };
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_admission_packet(context->reservation, &forecast.input));
+  loom_serve_text_row_t* row = context->reservation->row;
   loom_runtime_residency_admission_t admission;
   const iree_status_t status = loom_runtime_residency_try_admit_state(
-      context->model->residency, range_count, ranges, &forecast, readiness,
-      value, &admission, out_operation);
+      row->model->residency, range_count, ranges, &forecast, readiness, value,
+      &admission, out_operation);
   switch (admission) {
     case LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY:
       *context->result = LOOM_SERVE_TEXT_RESERVE_CAPACITY;
@@ -51,6 +113,12 @@ static iree_status_t loom_serve_text_admit_state(
       *out_admission = LOOM_RUNTIME_MEMORY_ADMISSION_DEFERRED;
       break;
     case LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED:
+      if (context->reservation->media.total_bytes) {
+        row->media = context->reservation->media;
+        ++row->model->media_row_count;
+        row->model->media_record_capacity =
+            context->reservation->record_capacity;
+      }
       *context->result = LOOM_SERVE_TEXT_RESERVE_ACQUIRED;
       *out_admission = LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
       break;
@@ -110,13 +178,16 @@ iree_status_t loom_serve_text_reservation_memory_footprint(
   IREE_RETURN_IF_ERROR(loom_serve_text_state_reservation_footprint(
       reservation->state, &state_bytes));
   const loom_serve_text_model_t* model = reservation->row->model;
+  uint64_t records = 0;
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_packet_records(model, reservation->record_capacity,
+                                     reservation->record_count, &records));
   const uint64_t extents[] = {
       loom_runtime_residency_activation_footprint(model->residency),
       state_bytes,
       loom_runtime_module_workspace_requirement(model->control.native_module)
           .allocation_size,
-      2ull * model->source.prefill_capacity *
-          LOOM_SERVE_TEXT_MEDIA_PACKET_RECORD_BYTES,
+      records * LOOM_SERVE_TEXT_MEDIA_PACKET_RECORD_BYTES,
   };
   uint64_t bytes = 0;
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(extents); ++i) {
@@ -135,8 +206,7 @@ static iree_status_t loom_serve_text_reservation_submit_plan(
   loom_serve_text_row_t* row = reservation->row;
   const loom_serve_text_checkpoint_t* checkpoint = reservation->checkpoint;
   loom_serve_text_reserve_context_t context = {
-      .model = row->model,
-      .reservation = reservation->state,
+      .reservation = reservation,
       .replan = replan,
       .result = out_result,
   };
@@ -198,4 +268,14 @@ void loom_serve_text_reservation_deinitialize(
   }
   loom_serve_text_checkpoint_release(reservation->checkpoint);
   *reservation = (loom_serve_text_reservation_t){0};
+}
+
+void loom_serve_text_row_release_media(loom_serve_text_row_t* row) {
+  if (row->media.total_bytes) {
+    row->media = (loom_serve_text_media_payload_t){0};
+    if (!--row->model->media_row_count) {
+      row->model->media_record_capacity = 0;
+      loom_runtime_residency_release_input(row->model->residency);
+    }
+  }
 }

@@ -59,6 +59,8 @@ struct loom_serve_image_model_t {
     uint32_t stage;
     // Source-owned next-part cursor; negative denotes terminal output.
     int32_t cursor;
+    // Number of queue reservations, including optional split-stage workspace.
+    iree_host_size_t storage_count;
     // Atomically acquired input, output, and independently releasable
     // workspace.
     iree_hal_pool_reservation_request_t storage[3];
@@ -1232,49 +1234,22 @@ iree_status_t loom_serve_image_model_advance_batch(
         model->executables, model->invocation.stage);
     const iree_device_size_t alignment =
         iree_max(stage->transient.minimum_alignment, 1);
-    if (stage->transient.required_byte_length >
-            IREE_DEVICE_SIZE_MAX - (alignment - 1) ||
-        model->output.data_length > IREE_DEVICE_SIZE_MAX - (alignment - 1) -
-                                        stage->transient.required_byte_length) {
-      out_result->rejection =
-          iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                           "image frame exceeds device address space");
-      return iree_ok_status();
-    }
+    model->invocation.storage[0] = iree_hal_make_pool_reservation_request(
+        iree_vm_buffer_length(model->invocation.payload), alignment);
     model->invocation.storage[1] = iree_hal_make_pool_reservation_request(
         model->output.data_length, alignment);
     model->invocation.storage[2] = iree_hal_make_pool_reservation_request(
         stage->transient.required_byte_length, alignment);
-    const iree_device_size_t workspace_bytes =
-        iree_device_align(model->output.data_length, alignment) +
-        stage->transient.required_byte_length;
-    const iree_device_size_t input_bytes =
-        iree_vm_buffer_length(model->invocation.payload);
-    if (input_bytes > IREE_DEVICE_SIZE_MAX - (alignment - 1) ||
-        iree_device_align(input_bytes, alignment) >
-            IREE_DEVICE_SIZE_MAX - workspace_bytes) {
-      out_result->rejection =
-          iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                           "image invocation exceeds device address space");
-      return iree_ok_status();
-    }
-    model->invocation.storage[0] =
-        iree_hal_make_pool_reservation_request(input_bytes, alignment);
-    const iree_device_size_t invocation_bytes =
-        iree_device_align(input_bytes, alignment) + workspace_bytes;
-    // The output never escapes the invocation: collection follows both work
-    // and feedback retirement. Its storage and all split command parts share
-    // one private high-water until that collection releases the admission pin.
-    out_result->rejection = loom_runtime_residency_prepare_working_set(
+    model->invocation.storage_count =
+        model->invocation.storage[2].allocation_size ? 3 : 2;
+    // Collection retires the complete transaction, including output and
+    // workspace shared across split command parts.
+    out_result->rejection = loom_runtime_residency_prepare_invocation(
         loom_service_executables_residency(model->executables),
-        invocation_bytes, 0);
-    if (!iree_status_is_ok(out_result->rejection)) {
-      return iree_ok_status();
-    }
-    // Register geometry for every member of this allocation transaction so
-    // they can occupy one backing range without sharing their lifetimes.
-    out_result->rejection = loom_runtime_execution_reserve_workspace(
-        model->execution, invocation_bytes, alignment);
+        (loom_runtime_workspace_plan_t){
+            .count = model->invocation.storage_count,
+            .requests = model->invocation.storage,
+        });
   }
   return iree_ok_status();
 }
@@ -1284,15 +1259,14 @@ static iree_status_t loom_serve_image_begin(loom_serve_image_model_t* model) {
   iree_const_byte_span_t input = iree_const_byte_span_empty();
   IREE_RETURN_IF_ERROR(iree_vm_buffer_map_read(
       payload, 0, iree_vm_buffer_length(payload), &input));
-  const bool has_workspace = model->invocation.storage[2].allocation_size != 0;
   iree_hal_buffer_t* buffers[3] = {NULL, NULL, NULL};
-  IREE_RETURN_IF_ERROR(
-      loom_runtime_execution_alloca(model->execution, has_workspace ? 3 : 2,
-                                    model->invocation.storage, buffers));
+  IREE_RETURN_IF_ERROR(loom_runtime_execution_alloca(
+      model->execution, model->invocation.storage_count,
+      model->invocation.storage, buffers));
   model->invocation.input = buffers[0];
   model->invocation.output = buffers[1];
   model->invocation.workspace = buffers[2];
-  if (!has_workspace) {
+  if (!model->invocation.workspace) {
     // The invocation ABI still has a workspace binding when no live values
     // require storage. Preserve an empty view without allocating backing.
     IREE_RETURN_IF_ERROR(iree_hal_buffer_subspan(model->invocation.output, 0, 0,

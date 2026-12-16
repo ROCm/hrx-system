@@ -284,6 +284,13 @@ static iree_status_t loom_serve_text_load_activate(
   return loom_serve_text_warmup_status(model->warmup);
 }
 
+static iree_status_t loom_serve_text_reserve_commands(
+    void* self, iree_hal_pool_reservation_request_t requirement) {
+  return loom_runtime_residency_prepare_invocation(
+      (loom_runtime_residency_t*)self,
+      (loom_runtime_workspace_plan_t){.scratch = requirement});
+}
+
 static iree_status_t loom_serve_text_load_link(loom_serve_text_load_t* load) {
   loom_serve_text_model_t* model = load->model;
   iree_arena_initialize(loom_runtime_host_block_pool(
@@ -337,15 +344,13 @@ static iree_status_t loom_serve_text_load_link(loom_serve_text_load_t* load) {
   for (iree_host_size_t i = 0; i < model->stage_count; ++i) {
     model->stage_bindings[i] = loom_serve_text_stage_binding(&model->stages[i]);
   }
+  const loom_runtime_module_workspace_t workspace = {
+      .self = model->residency, .reserve = loom_serve_text_reserve_commands};
   IREE_RETURN_IF_ERROR(loom_serve_text_control_initialize(
       &model->source, model->execution, model->transfer, &model->state,
       model->token_capacity, model->span_capacity, model->stage_count,
-      model->stage_bindings, model->host_allocator, &model->control));
-  model->stage_workspace_bytes =
-      loom_runtime_module_workspace_requirement(model->control.native_module)
-          .allocation_size;
-  IREE_RETURN_IF_ERROR(loom_runtime_residency_prepare_working_set(
-      model->residency, model->stage_workspace_bytes, 0));
+      model->stage_bindings, workspace, model->host_allocator,
+      &model->control));
   iree_async_proactor_t* proactor = NULL;
   IREE_RETURN_IF_ERROR(iree_async_proactor_pool_get(
       loom_runtime_host_proactor_pool(
@@ -853,16 +858,11 @@ iree_status_t loom_serve_text_model_compile_variant_async(
 iree_status_t loom_serve_text_model_select_variant(
     loom_serve_text_model_t* model, const loom_serve_text_variant_t* variant) {
   if (variant) {
-    return loom_serve_text_variant_bind(
-        variant, model, model->control.native_module, model->residency);
+    return loom_serve_text_variant_bind(variant, model,
+                                        model->control.native_module);
   }
-  IREE_RETURN_IF_ERROR(loom_runtime_residency_check_private_peak(
-      model->residency, model->stage_workspace_bytes));
-  IREE_RETURN_IF_ERROR(loom_runtime_module_bind_stages(
-      model->control.native_module, model->stage_count, model->stage_bindings));
-  loom_runtime_residency_set_private_peak(model->residency,
-                                          model->stage_workspace_bytes);
-  return iree_ok_status();
+  return loom_runtime_module_bind_stages(
+      model->control.native_module, model->stage_count, model->stage_bindings);
 }
 
 loom_serve_text_row_t* loom_serve_text_model_row(loom_serve_text_model_t* model,
@@ -1279,11 +1279,15 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
     const loom_serve_text_continuation_t* continuation,
     loom_runtime_residency_admission_t* out_admission,
     loom_serve_text_capture_t** out_capture,
+    loom_serve_text_capture_snapshot_t** out_snapshot,
     loom_runtime_execution_frontier_t* out_frontier) {
   *out_admission = LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY;
   *out_frontier = (loom_runtime_execution_frontier_t){0};
   if (out_capture) {
     *out_capture = NULL;
+  }
+  if (out_snapshot) {
+    *out_snapshot = NULL;
   }
   if (!span_count || span_count > model->span_capacity) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
@@ -1293,7 +1297,7 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
   IREE_RETURN_IF_ERROR(loom_serve_text_validate_verification_stops(
       model, span_count, verification_stops, &has_verification_stops));
   const bool encodes = model->source.mode == LOOM_SERVE_TEXT_MODE_ENCODE;
-  if (encodes != (out_capture != NULL) ||
+  if (encodes != (out_capture || out_snapshot) ||
       (encodes && (output_limits || continuation || has_verification_stops))) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "known-input encoding requires capture ownership "
@@ -1553,14 +1557,14 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
         iree_hal_buffer_byte_length(model->state.residual),
         model->host_allocator, &capture);
   }
-  if (iree_status_is_ok(status) && media.plan) {
-    status = loom_runtime_execution_reserve_workspace(
-        model->execution, media.device_length,
-        LOOM_SERVE_TEXT_MEDIA_PACKET_FEATURE_ALIGNMENT);
-  }
+  const iree_hal_pool_reservation_request_t input =
+      loom_serve_text_media_packet(media.device_length);
+  loom_runtime_memory_headroom_t workspace;
   if (iree_status_is_ok(status)) {
-    status =
-        loom_runtime_residency_try_acquire(model->residency, out_admission);
+    status = loom_runtime_residency_try_acquire_epoch(
+        model->residency, media.plan ? &input : NULL,
+        out_capture ? loom_serve_text_capture_request(capture) : NULL,
+        out_admission, &workspace);
   }
   if (!iree_status_is_ok(status) ||
       *out_admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
@@ -1572,8 +1576,8 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
   model->invocation.span_count = span_count;
   model->invocation.flags = (output_limits ? TEXT_EPOCH_FLAG_VERIFY : 0) |
                             (continuation ? TEXT_EPOCH_FLAG_CONTINUATION : 0);
-  status =
-      loom_serve_text_state_grow(&model->state, span_count, spans, extents);
+  status = loom_serve_text_state_grow(&model->state, span_count, spans, extents,
+                                      workspace);
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_publish_state_bindings(model);
   }
@@ -1657,11 +1661,7 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
   }
   iree_hal_buffer_t* dynamic_input = NULL;
   if (iree_status_is_ok(status) && has_media_packet) {
-    const iree_hal_pool_reservation_request_t request = {
-        .allocation_size = invocation_media->device_length,
-        .min_alignment = LOOM_SERVE_TEXT_MEDIA_PACKET_FEATURE_ALIGNMENT,
-    };
-    status = loom_runtime_execution_alloca(model->execution, 1, &request,
+    status = loom_runtime_execution_alloca(model->execution, 1, &input,
                                            &dynamic_input);
   }
   iree_hal_buffer_t* device_input =
@@ -1725,9 +1725,12 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
                                     iree_vm_variant_span_from_array(results));
   }
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
-  if (iree_status_is_ok(status) && capture) {
-    status = loom_serve_text_capture_submit(capture, model->execution,
-                                            model->state.residual);
+  if (iree_status_is_ok(status) && out_snapshot) {
+    status = loom_serve_text_capture_submit_snapshot(
+        capture, model->execution, model->state.residual, out_snapshot);
+  } else if (iree_status_is_ok(status) && out_capture) {
+    status = loom_serve_text_capture_submit(
+        capture, model->execution, model->residency, model->state.residual);
   }
   if (iree_status_is_ok(status) && dynamic_input) {
     status = loom_runtime_execution_dealloca(model->execution, dynamic_input,
@@ -1754,7 +1757,18 @@ iree_status_t loom_serve_text_model_try_submit_epoch(
     loom_runtime_execution_frontier_t* out_frontier) {
   return loom_serve_text_model_submit_epoch_impl(
       model, span_count, spans, output_limits, NULL, continuation,
-      out_admission, out_capture, out_frontier);
+      out_admission, out_capture, NULL, out_frontier);
+}
+
+iree_status_t loom_serve_text_model_try_submit_snapshot(
+    loom_serve_text_model_t* model, iree_host_size_t span_count,
+    const loom_serve_text_span_t* spans,
+    loom_runtime_residency_admission_t* out_admission,
+    loom_serve_text_capture_snapshot_t** out_snapshot,
+    loom_runtime_execution_frontier_t* out_frontier) {
+  return loom_serve_text_model_submit_epoch_impl(
+      model, span_count, spans, NULL, NULL, NULL, out_admission, NULL,
+      out_snapshot, out_frontier);
 }
 
 iree_status_t loom_serve_text_model_submit_epoch(
@@ -1784,7 +1798,7 @@ iree_status_t loom_serve_text_model_try_submit_epoch_with_verification_stops(
     loom_runtime_execution_frontier_t* out_frontier) {
   return loom_serve_text_model_submit_epoch_impl(
       model, span_count, spans, output_limits, verification_stops, continuation,
-      out_admission, out_capture, out_frontier);
+      out_admission, out_capture, NULL, out_frontier);
 }
 
 iree_status_t loom_serve_text_model_submit_epoch_with_verification_stops(
@@ -1883,6 +1897,12 @@ iree_status_t loom_serve_text_model_complete_epoch(
     }
   }
   model->invocation.span_count = 0;
+  if (model->invocation.media.plan && !model->media_row_count) {
+    loom_runtime_residency_release_input(model->residency);
+  }
+  if (model->source.mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
+    loom_runtime_residency_release_capture(model->residency);
+  }
   loom_serve_text_media_epoch_deinitialize(&model->invocation.media);
   loom_runtime_residency_release(model->residency);
   return iree_ok_status();
@@ -1970,15 +1990,17 @@ iree_status_t loom_serve_text_row_try_submit_prefill(
     }
     return status;
   }
-  IREE_RETURN_IF_ERROR(
-      loom_runtime_residency_try_acquire(model->residency, out_admission));
+  loom_runtime_memory_headroom_t workspace;
+  IREE_RETURN_IF_ERROR(loom_runtime_residency_try_acquire_epoch(
+      model->residency, NULL, NULL, out_admission, &workspace));
   if (*out_admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
     return iree_ok_status();
   }
   row->step.kind = TEXT_STEP_PREFILL;
   row->step.token_count = count;
   row->step.start_time = start_time;
-  IREE_RETURN_IF_ERROR(loom_serve_text_state_row_activate(row->state));
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_state_row_activate(row->state, workspace));
   uint8_t* input = model->control.host.bytes[TEXT_HOST_INPUT].data;
   const iree_host_size_t input_length =
       iree_hal_buffer_byte_length(row->state->buffers[TEXT_TOKENS]);

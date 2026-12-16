@@ -605,9 +605,6 @@ TEST_F(RegisteredElasticTextServiceTest,
 
 class ReclaimingTextServiceTest : public ElasticTextServiceTest {
  protected:
-  using VirtualBufferOwner =
-      std::unique_ptr<loom_runtime_virtual_buffer_t,
-                      void (*)(loom_runtime_virtual_buffer_t*)>;
   using VariantOwner = std::unique_ptr<loom_serve_text_variant_t,
                                        void (*)(loom_serve_text_variant_t*)>;
 
@@ -619,33 +616,45 @@ class ReclaimingTextServiceTest : public ElasticTextServiceTest {
     options.pool_capacity = 2 * options.context_capacity;
     return options;
   }
+};
 
-  static void FreeVirtualBuffer(loom_runtime_virtual_buffer_t* buffer) {
-    IREE_EXPECT_OK(loom_runtime_virtual_buffer_free(buffer));
-  }
-
-  void FillPoolLeaving(uint64_t headroom,
-                       loom_runtime_storage_statistics_t* filler_statistics,
-                       VirtualBufferOwner* out_filler,
-                       uint64_t* out_filler_bytes = nullptr) {
-    auto* memory_pool = loom_runtime_pool_memory(storage_owner_);
-    const uint64_t limit = loom_runtime_memory_pool_limit(memory_pool);
-    const uint64_t live = loom_runtime_memory_pool_live_bytes(memory_pool);
-    ASSERT_GT(limit, live + headroom);
-    const uint64_t filler_bytes = limit - live - headroom;
-    loom_runtime_virtual_buffer_t* filler = nullptr;
-    IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(
-        memory_pool, loom_runtime_pool_state_geometry(storage_owner_),
-        filler_bytes, 256, filler_statistics, &filler));
-    out_filler->reset(filler);
-    IREE_ASSERT_OK(loom_runtime_virtual_buffer_commit(filler, 0, filler_bytes));
-    const auto full = loom_runtime_memory_pool_statistics(memory_pool);
-    EXPECT_EQ(full.committed_bytes + headroom - full.cached_bytes, limit);
-    if (out_filler_bytes) {
-      *out_filler_bytes = filler_bytes;
-    }
+class ElasticEncodingTest : public ElasticTextServiceTest {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = SourceTextServiceTest::ModelOptions();
+    options.mode = LOOM_SERVE_TEXT_MODE_ENCODE;
+    options.tokenizer_path = iree_string_view_empty();
+    return options;
   }
 };
+
+TEST_F(ElasticEncodingTest, DirectStateGrowthProtectsThePendingCapture) {
+  auto* row = loom_serve_text_model_row(model_, 0);
+  bool admitted = false;
+  IREE_ASSERT_OK(loom_serve_text_row_try_reserve(
+      row, LOOM_SERVE_TEXT_RESERVE_FRESH, nullptr, 1, &admitted));
+  ASSERT_TRUE(admitted);
+  ASSERT_NO_FATAL_FAILURE(ResetWorkspaceBacking());
+  loom_runtime_storage_statistics_t statistics = {};
+  VirtualBufferOwner filler(nullptr, FreeVirtualBuffer);
+  ASSERT_NO_FATAL_FAILURE(FillPoolLeaving(0, &statistics, &filler));
+  IREE_ASSERT_OK(loom_serve_text_row_reset(row));
+  loom_serve_text_trim_result_t trim = {};
+  IREE_ASSERT_OK(loom_serve_text_model_trim(model_, &trim));
+  ASSERT_GT(trim.released_bytes, 0u);
+
+  // The budget can back the same row or a device capture, but not both.
+  const int32_t token = 1;
+  const loom_serve_text_span_t span = {0, 1, &token, 0};
+  loom_runtime_execution_frontier_t ready;
+  loom_serve_text_capture_t* capture = nullptr;
+  iree_status_t status = loom_serve_text_model_submit_epoch(
+      model_, 1, &span, nullptr, nullptr, &capture, &ready);
+  filler.reset();
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
+  EXPECT_EQ(capture, nullptr);
+  loom_serve_text_capture_release(capture);
+}
 
 TEST_F(ReclaimingTextServiceTest, AllocationWaitKeepsFullEpochEndpoints) {
   auto options = ServiceOptions();

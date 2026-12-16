@@ -222,6 +222,7 @@ loom_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//loom/src/loom/runtime/execution",
+        "//loom/src/loom/runtime/parameter:residency",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
         "//runtime/src/iree/vm",

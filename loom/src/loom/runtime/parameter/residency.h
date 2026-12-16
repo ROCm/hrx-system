@@ -23,6 +23,7 @@ extern "C" {
 typedef struct loom_runtime_residency_cache_t loom_runtime_residency_cache_t;
 typedef struct loom_runtime_residency_group_t loom_runtime_residency_group_t;
 typedef struct loom_runtime_residency_t loom_runtime_residency_t;
+typedef struct loom_runtime_residency_output_t loom_runtime_residency_output_t;
 
 // Borrows pool, its optional shared workspace, and permanent virtual source.
 // The permanent source's protected backing cannot be evicted as model history.
@@ -134,49 +135,31 @@ iree_status_t loom_runtime_residency_allocate(
 // Does not destroy borrowed plans or their backing. NULL is accepted.
 void loom_runtime_residency_free(loom_runtime_residency_t* residency);
 
-// Checks whether one invocation can fit by itself, before acquiring any pins
-// or submitting activation. Each extent describes additional simultaneously
-// live workspace beyond the distinct parameter groups: cohort I/O and the peak
-// of ordered private commands. Their aggregate is rounded to the workspace's
-// physical slab geometry. This checks the configured serving ceiling, not
-// available HAL memory, and neither reserves credit nor admits work against
-// other invocations. Mutable state is accounted at admission. Fixed backing has
-// no configured ceiling.
-iree_status_t loom_runtime_residency_check_working_set(
-    const loom_runtime_residency_t* residency, iree_host_size_t extent_count,
-    const iree_device_size_t* extents);
+// Registers the actual queue transaction and overlapping command scratch.
+// The plan is borrowed only during the call. Escaping outputs are charged
+// until the last consumer retires. Activation and execution share a peak.
+// A live row may replace private command requirements between invocations.
+// Any increase must fit beside accepted peers and state without eviction.
+// Failure leaves the old bounds intact. A transaction with escaping outputs
+// is replaced only between producers when the residency has no pins.
+iree_status_t loom_runtime_residency_prepare_invocation(
+    loom_runtime_residency_t* residency, loom_runtime_workspace_plan_t plan);
 
-// Sets the next serialized invocation's private peak and escaping output bound
-// before admission. Private bytes include cohort input and ordered command
-// scratch; output bytes survive independently of the producer after
-// publication. Ordered activation staging contributes to the admission peak
-// only until its deallocation completes. The caller owns no invocation pin
-// while replacing these prepared bounds.
-iree_status_t loom_runtime_residency_prepare_working_set(
-    loom_runtime_residency_t* residency, uint64_t private_bytes,
-    uint64_t output_bytes);
-
-// Checks a replacement command peak at a completed execution boundary. Live
-// rows may retain parameter pins; an increase must fit alongside their state
-// and accepted peers. Collects completed native ownership without changing
-// declared bounds or reclaiming history. Cold feasibility is checked
-// independently of completed activation staging.
-iree_status_t loom_runtime_residency_check_private_peak(
-    const loom_runtime_residency_t* residency, uint64_t private_bytes);
-
-// Publishes a checked replacement after its command binding succeeds, on the
-// same serialized owner turn as check_private_peak. No work, parameter pin,
-// escaping output, or retained state changes. Publication cannot fail.
-void loom_runtime_residency_set_private_peak(
-    loom_runtime_residency_t* residency, uint64_t private_bytes);
-
-// Replaces an owned output reference with an independently retained credit
-// view. The producer's pin and the final view retirement must both complete
-// before its admission credit returns. The cache outlives every consumer;
-// the view retains neither the producer model nor its parameter groups.
-// Allocation failure leaves the input reference and producer credit unchanged.
+// Returns an owned output view and its borrowed credit. The producer's pin
+// and the final view retirement must both complete before credit returns.
+// The view retains neither the producer model nor its parameter groups.
+// Without elastic admission the view retains the input and credit is NULL.
 iree_status_t loom_runtime_residency_track_output(
-    loom_runtime_residency_t* residency, iree_hal_buffer_t** buffer);
+    loom_runtime_residency_t* residency, iree_hal_buffer_t* buffer,
+    iree_hal_buffer_t** out_view, loom_runtime_residency_output_t** out_credit);
+
+// A pending admission requires the view to remain live. While any such
+// borrower exists, even retiring every independent capture cannot free it.
+// Pair on the serialized owner while retaining the view. NULL is inert.
+void loom_runtime_residency_output_hold(
+    loom_runtime_residency_output_t* output);
+void loom_runtime_residency_output_unhold(
+    loom_runtime_residency_output_t* output);
 
 // Physical parameter footprint plus concurrent activation lanes. The source
 // plans are already prepared; this neither activates nor pins them. Shared
@@ -221,6 +204,10 @@ typedef struct loom_runtime_residency_projection_t {
 typedef struct loom_runtime_residency_forecast_t {
   // Borrowed caller context owning the prepared request.
   void* self;
+  // Complete shared input bound with this request and all admitted peers.
+  // Zero preserves the installed bound. Admission charges the input before
+  // the registered commands and installs it only on success.
+  iree_hal_pool_reservation_request_t input;
   // Reads source-owned logical requirements without changing their plan.
   // May allocate temporary host scratch; failure preserves every history.
   iree_status_t (*query)(void* self,
@@ -289,6 +276,24 @@ iree_status_t loom_runtime_residency_try_acquire(
     loom_runtime_residency_t* residency,
     loom_runtime_residency_admission_t* out_admission);
 
+// Acquires one epoch and returns the workspace its subsequent state growth
+// must protect in the same owner turn. Optional input precedes and overlaps
+// commands, preserving any larger bound for later publications. Optional
+// capture follows scratch retirement and is the only escaping output. Pass
+// the same requests to alloca and publish a capture with track_output.
+// Refusal preserves all enclosing pins and bounds.
+iree_status_t loom_runtime_residency_try_acquire_epoch(
+    loom_runtime_residency_t* residency,
+    const iree_hal_pool_reservation_request_t* input,
+    const iree_hal_pool_reservation_request_t* capture,
+    loom_runtime_residency_admission_t* out_admission,
+    loom_runtime_memory_headroom_t* out_workspace);
+
+// Ends an ordered capture before releasing the producer pin. Any enclosing
+// state pins remain independent of the escaping view. Inert for host capture.
+void loom_runtime_residency_release_capture(
+    loom_runtime_residency_t* residency);
+
 // New-work admission with one outstanding interest per residency. An actual
 // capacity denial starts a FIFO; subsequent weighted admissions join it, even
 // for an already-active model. Accepted work uses acquire/try_acquire directly
@@ -312,8 +317,8 @@ iree_status_t loom_runtime_residency_try_admit(
 // terminal activation failure. A fixed-backed caller supplies no ranges or
 // readiness. An optional source forecast includes the complete incoming state
 // and legal placement changes after denial; NULL retains exact-range demand.
-// It is queried only under pressure, never to admit work. No task or device
-// wait occurs.
+// The logical projection callback runs only under pressure. On success a
+// nonempty input replaces the protected bound for the shared packet.
 iree_status_t loom_runtime_residency_try_admit_state(
     loom_runtime_residency_t* residency, iree_host_size_t range_count,
     const loom_runtime_memory_range_t* ranges,
@@ -321,6 +326,9 @@ iree_status_t loom_runtime_residency_try_admit_state(
     iree_hal_semaphore_t* readiness, uint64_t value,
     loom_runtime_residency_admission_t* out_admission,
     loom_runtime_memory_operation_t** out_operation);
+
+// Releases the shared input bound after its last consumer has retired.
+void loom_runtime_residency_release_input(loom_runtime_residency_t* residency);
 
 // Withdraws this model's pending admission, without changing any owned pin or
 // queued device work. Idempotent; called on the owner when its prepared request
