@@ -15,6 +15,24 @@
 
 namespace {
 
+TEST(TransferTest, FillWordMatchesEveryBytePhase) {
+  // End each pattern at the allocation boundary with unaligned wider words.
+  alignas(4) const uint8_t bytes[] = {0, 0x91, 0xD7, 0xA3, 0xE5};
+  for (size_t length : {1u, 2u, 4u}) {
+    const uint8_t* pattern = bytes + sizeof(bytes) - length;
+    const uint32_t word =
+        iree_hal_amd_gpu_transfer_fill_pattern(pattern, length);
+    for (uint64_t column = 0; column < 4; ++column) {
+      const uint32_t rotated =
+          iree_hal_amd_gpu_transfer_pattern_at(word, column);
+      for (unsigned i = 0; i < 4; ++i) {
+        EXPECT_EQ(static_cast<uint8_t>(rotated >> (i * 8)),
+                  pattern[(column + i) % length]);
+      }
+    }
+  }
+}
+
 TEST(TransferTest, ProgramPromotionRespectsSitesAndStagingWindows) {
   const uint16_t types[] = {IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS};
   const iree_hal_buffer_binding_layout_t layout = {

@@ -1058,14 +1058,8 @@ static iree_status_t iree_hal_amd_gpu_aql_command_buffer_fill_buffer(
       .row_count = region->row_count,
       .slice_count = region->slice_count,
       .target_strides = region->target_strides};
-  uint32_t value = 0;
-  memcpy(&value, pattern, pattern_length);
-  if (pattern_length == 1) {
-    value *= 0x01010101u;
-  }
-  if (pattern_length == 2) {
-    value |= value << 16;
-  }
+  const uint32_t value =
+      iree_hal_amd_gpu_transfer_fill_pattern(pattern, pattern_length);
   return iree_hal_amd_gpu_aql_command_buffer_transfer(
       (void*)base, IREE_HAL_TRANSFER_OPERATION_TYPE_FILL,
       (iree_hal_buffer_ref_t){0}, target, NULL, value, &transfer);

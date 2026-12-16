@@ -179,14 +179,8 @@ iree_status_t iree_hal_amd_gpu_transfer_initialize(
       case IREE_HAL_TRANSFER_OPERATION_TYPE_FILL:
         target_buffer = source->fill.target_buffer;
         target_offset = source->fill.target_offset;
-        memcpy(&operation.pattern, source->fill.pattern,
-               source->fill.pattern_length);
-        if (source->fill.pattern_length == 1) {
-          operation.pattern *= 0x01010101u;
-        }
-        if (source->fill.pattern_length == 2) {
-          operation.pattern |= operation.pattern << 16;
-        }
+        operation.pattern = iree_hal_amd_gpu_transfer_fill_pattern(
+            source->fill.pattern, source->fill.pattern_length);
         break;
       case IREE_HAL_TRANSFER_OPERATION_TYPE_UPDATE:
         target_buffer = source->update.target_buffer;

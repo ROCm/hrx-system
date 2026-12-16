@@ -7,6 +7,7 @@
 #ifndef IREE_HAL_DRIVER_AMD_GPU_QUEUE_TRANSFER_H_
 #define IREE_HAL_DRIVER_AMD_GPU_QUEUE_TRANSFER_H_
 
+#include "iree/base/api.h"
 #include "iree/hal/api.h"
 #include "iree/hal/driver/amd/gpu/queue/buffer.h"
 
@@ -43,6 +44,19 @@ static inline uint16_t iree_hal_amd_gpu_transfer_program_slot(
   return iree_all_bits_set(access->usage, usage)
              ? access->bindings[IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS]
              : IREE_HAL_BUFFER_NATIVE_BINDING_INDEX_NONE;
+}
+
+// Capture exactly the admitted pattern bytes, even from unaligned storage.
+// All packet and shader formats consume a repeating little-endian word.
+static inline uint32_t iree_hal_amd_gpu_transfer_fill_pattern(
+    const void* pattern, iree_host_size_t pattern_length) {
+  if (pattern_length == 1) {
+    return iree_unaligned_load_le_u8(pattern) * 0x01010101u;
+  }
+  if (pattern_length == 2) {
+    return iree_unaligned_load_le_u16(pattern) * 0x00010001u;
+  }
+  return iree_unaligned_load_le_u32(pattern);
 }
 
 // Rewrite the repeating fill word to start at byte |column| of its row.
