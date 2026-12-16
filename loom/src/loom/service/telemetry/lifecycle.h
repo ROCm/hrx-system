@@ -90,7 +90,8 @@ iree_time_t loom_service_telemetry_request_end_diagnostic(
 
 // Lends both causes to the host after terminal accounting when
 // loom_service_request_has_diagnostic is true. The optional stream supplies
-// only its identity. No part of this view is published to history.
+// only its identity. An empty summary selects the public work label. No
+// part of this view is published to history.
 void loom_service_request_report(
     loom_service_request_diagnostic_sink_t sink, iree_string_view_t model,
     const loom_runtime_telemetry_stream_t* stream, uint64_t request,

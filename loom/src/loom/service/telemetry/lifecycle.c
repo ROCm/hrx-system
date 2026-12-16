@@ -120,7 +120,9 @@ IREE_ATTRIBUTE_NOINLINE IREE_ATTRIBUTE_COLD void loom_service_request_report(
       .request = request,
       .work = work,
       .delivery = delivery,
-      .work_summary = work_summary,
+      .work_summary = work_summary.size
+                          ? work_summary
+                          : loom_service_request_work_summary(work),
       .work_status = work_status,
       .delivery_status = delivery_status};
   sink.fn(sink.user_data, &diagnostic);

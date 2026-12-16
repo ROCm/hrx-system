@@ -193,7 +193,8 @@ static iree_status_t loom_serve_image_registration_prepare(
         .height = configuration->image.height,
         .pending_capacity = configuration->pending_requests,
         .variant_capacity = configuration->variant_capacity,
-        .heartbeat_interval = registration->options->heartbeat_interval};
+        .heartbeat_interval = registration->options->heartbeat_interval,
+        .diagnostic_sink = registration->options->diagnostic_sink};
     status = loom_serve_image_service_allocate(
         loom_runtime_device_host(registration->device),
         loom_serve_image_model_generator(registration->model), &service_options,

@@ -251,11 +251,7 @@ static void loom_service_finite_job_destroy(
   if (has_diagnostic) {
     const bool delivery_failed =
         request_result.delivery == LOOM_SERVICE_DELIVERY_FAILED;
-    if (work == LOOM_SERVICE_WORK_DECLINED) {
-      work_summary = IREE_SV("request declined");
-    } else if (work == LOOM_SERVICE_WORK_FAILED) {
-      work_summary = IREE_SV("request failed");
-    }
+    work_summary = loom_service_request_work_summary(work);
     if (already_failed ||
         (work == LOOM_SERVICE_WORK_FAILED && !shared_failure) ||
         (work == LOOM_SERVICE_WORK_DECLINED && delivery_failed)) {

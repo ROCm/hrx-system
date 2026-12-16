@@ -62,6 +62,17 @@ static inline bool loom_service_request_has_diagnostic(
           !iree_status_is_ok(work_status));
 }
 
+// Public label when the cause itself belongs only to the request or host.
+static inline iree_string_view_t loom_service_request_work_summary(
+    loom_service_work_result_t work) {
+  if (work == LOOM_SERVICE_WORK_DECLINED) {
+    return IREE_SV("request declined");
+  } else if (work == LOOM_SERVICE_WORK_FAILED) {
+    return IREE_SV("request failed");
+  }
+  return iree_string_view_empty();
+}
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif
