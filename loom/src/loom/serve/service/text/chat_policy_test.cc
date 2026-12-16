@@ -569,7 +569,7 @@ TEST_F(SourceChatPolicyTest, ValidatesWholeToolDocumentBeforeRendering) {
     loom_serve_text_chat_t chat = {};
     IREE_RETURN_IF_ERROR(loom_serve_text_chat_initialize(
         policy, IREE_SV("portable-chat"), body.get(), 1, 0, 32, host_allocator_,
-        &chat));
+        &chat, &failure_));
     auto status = loom_serve_text_chat_complete(
         &chat, iree_make_string_view(document.data(), document.size()), false,
         1, &tools, &scratch, host_allocator_, &completion, &failure);
