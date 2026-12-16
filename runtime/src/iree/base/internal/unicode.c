@@ -102,24 +102,30 @@ iree_host_size_t iree_unicode_utf8_codepoint_count(iree_string_view_t text) {
 }
 
 bool iree_unicode_utf8_validate(iree_string_view_t text) {
+  const uint8_t* bytes = (const uint8_t*)text.data;
   iree_host_size_t position = 0;
   while (position < text.size) {
-    iree_host_size_t start_position = position;
-    uint32_t codepoint = iree_unicode_utf8_decode(text, &position);
-    // If we only advanced by 1 byte but got replacement char, it was invalid
-    // (unless the input was actually U+FFFD encoded as 3 bytes).
-    if (codepoint == IREE_UNICODE_REPLACEMENT_CHAR &&
-        position == start_position + 1) {
-      // Check if this was actually a valid U+FFFD sequence.
-      if (text.size - start_position >= 3) {
-        const uint8_t* data = (const uint8_t*)text.data + start_position;
-        if (data[0] == 0xEF && data[1] == 0xBF && data[2] == 0xBD) {
-          // This was a valid U+FFFD, continue.
-          continue;
-        }
+    if (bytes[position] < 0x80) {
+      // Skip whole ASCII words, then finish the run byte by byte to avoid
+      // probing the same non-ASCII byte repeatedly at the end of a run.
+      const uint64_t high_bits = UINT64_C(0x8080808080808080);
+      while (text.size - position >= sizeof(uint64_t) &&
+             !(iree_unaligned_load_le_u64(bytes + position) & high_bits)) {
+        position += sizeof(uint64_t);
       }
+      while (position < text.size && bytes[position] < 0x80) {
+        ++position;
+      }
+      continue;
+    }
+
+    const iree_host_size_t length =
+        iree_unicode_utf8_sequence_length(bytes[position]);
+    if (text.size - position < length ||
+        !iree_unicode_utf8_is_valid_sequence(bytes + position, length)) {
       return false;
     }
+    position += length;
   }
   return true;
 }

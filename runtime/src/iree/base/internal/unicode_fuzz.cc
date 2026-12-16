@@ -29,15 +29,17 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       iree_make_string_view(reinterpret_cast<const char*>(data), size);
 
   // Test UTF-8 validation and counting.
-  (void)iree_unicode_utf8_validate(input);
+  const bool valid_utf8 = iree_unicode_utf8_validate(input);
   (void)iree_unicode_utf8_codepoint_count(input);
 
   // Test incomplete tail detection.
   (void)iree_unicode_utf8_incomplete_tail_length(input.data, input.size);
 
   // Decode all codepoints and test classification/transformation functions.
+  bool roundtrips = true;
   iree_host_size_t position = 0;
   while (position < input.size) {
+    const iree_host_size_t start_position = position;
     uint32_t codepoint = iree_unicode_utf8_decode(input, &position);
 
     // Category classification.
@@ -67,11 +69,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     // Canonical Combining Class.
     (void)iree_unicode_ccc(codepoint);
 
-    // UTF-8 encoding (roundtrip test).
-    char encode_buffer[4];
-    (void)iree_unicode_utf8_encode(codepoint, encode_buffer);
-    (void)iree_unicode_utf8_encoded_length(codepoint);
+    // Malformed bytes decode to U+FFFD. Only valid input roundtrips exactly.
+    char encoded[IREE_UNICODE_UTF8_MAX_BYTE_LENGTH];
+    int length = iree_unicode_utf8_encode(codepoint, encoded);
+    FUZZ_ASSERT(length == iree_unicode_utf8_encoded_length(codepoint));
+    roundtrips &= iree_string_view_equal(
+        iree_make_string_view(input.data + start_position,
+                              position - start_position),
+        iree_make_string_view(encoded, static_cast<iree_host_size_t>(length)));
   }
+  FUZZ_ASSERT(valid_utf8 == roundtrips);
 
   //===--------------------------------------------------------------------===//
   // Direct codepoint testing (raw byte interpretation)
@@ -194,7 +201,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   // Composition testing with status verification
   //===--------------------------------------------------------------------===//
   // Test composition on valid UTF-8 sequences, verifying status codes.
-  if (iree_unicode_utf8_validate(input)) {
+  if (valid_utf8) {
     // Allocate output buffer (composition can only shrink).
     char* compose_buffer = new char[size + 1];
     iree_host_size_t out_length = 0;
