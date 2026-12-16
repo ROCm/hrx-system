@@ -816,6 +816,13 @@ static iree_status_t loom_vector_packet_materialize_value(
     return loom_vector_packet_materialize_poison(packetization, op, slice,
                                                  packetized_value);
   }
+  if (packetized_value->source_action ==
+      LOOM_VECTOR_PACKET_SOURCE_ACTION_RESHAPE) {
+    packetized_value->packet =
+        loom_vector_packet_find(packetization, loom_vector_bitcast_input(op))
+            ->packet;
+    return iree_ok_status();
+  }
   IREE_ASSERT_UNREACHABLE("invalid vector packet source action");
   IREE_BUILTIN_UNREACHABLE();
 }

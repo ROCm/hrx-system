@@ -69,6 +69,8 @@ enum loom_vector_packet_source_action_e {
   LOOM_VECTOR_PACKET_SOURCE_ACTION_POISON = 3,
   // Rebuilds an operand-backed vector splat.
   LOOM_VECTOR_PACKET_SOURCE_ACTION_SPLAT = 4,
+  // Forwards the input packet of a shape-only bitcast.
+  LOOM_VECTOR_PACKET_SOURCE_ACTION_RESHAPE = 5,
   // Clones a pure producer with packet operands and result types.
   LOOM_VECTOR_PACKET_SOURCE_ACTION_OPERATION = UINT8_MAX,
 };

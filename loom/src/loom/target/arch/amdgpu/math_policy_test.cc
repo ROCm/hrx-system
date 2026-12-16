@@ -17,6 +17,51 @@
 
 namespace {
 
+// Packet legalization owns shape changes. Native element arithmetic must not
+// acquire a widening/rounding recipe solely because the vector has a tail or
+// multiple dimensions.
+TEST(MathPolicyTest, NativeArithmeticPreservesElementPrecision) {
+  loom_target_math_policy_registry_t registry = {};
+  loom_amdgpu_math_policy_registry_initialize(&registry);
+  ASSERT_GT(registry.entry_count, 0);
+  const loom_target_config_t config = {};
+  const loom_target_bundle_t bundle = {.config = &config};
+  for (iree_host_size_t i = 0; i < registry.entry_count; ++i) {
+    const auto& entry = registry.entries[i];
+    SCOPED_TRACE(entry.contract_set_stable_id);
+    for (auto operation : {LOOM_TARGET_MATH_OP_ADDF, LOOM_TARGET_MATH_OP_SUBF,
+                           LOOM_TARGET_MATH_OP_MULF}) {
+      SCOPED_TRACE(operation);
+      for (loom_scalar_type_t element :
+           {LOOM_SCALAR_TYPE_F16, LOOM_SCALAR_TYPE_F32, LOOM_SCALAR_TYPE_F64}) {
+        SCOPED_TRACE(element);
+        for (auto type :
+             {loom_type_scalar(element),
+              loom_type_shaped_1d(LOOM_TYPE_VECTOR, element, 1, 0),
+              loom_type_shaped_1d(LOOM_TYPE_VECTOR, element, 2, 0),
+              loom_type_shaped_1d(LOOM_TYPE_VECTOR, element, 3, 0),
+              loom_type_shaped_1d(LOOM_TYPE_VECTOR, element, 65, 0),
+              loom_type_shaped_2d(LOOM_TYPE_VECTOR, element, 4, 13, 0),
+              loom_type_shaped_2d(LOOM_TYPE_VECTOR, element, 3, 43, 0)}) {
+          SCOPED_TRACE(loom_type_rank(type));
+          const loom_target_math_query_t query = {
+              .target_bundle = &bundle,
+              .math_op = static_cast<loom_target_math_op_t>(operation),
+              .lane_domain = loom_type_is_vector(type)
+                                 ? LOOM_TARGET_MATH_LANE_DOMAIN_VECTOR
+                                 : LOOM_TARGET_MATH_LANE_DOMAIN_SCALAR,
+              .value_type = type,
+              .element_type = element,
+          };
+          loom_target_math_policy_decision_t decision = {};
+          loom_target_math_policy_query(entry.policy, &query, &decision);
+          EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_KEEP);
+        }
+      }
+    }
+  }
+}
+
 // Both native instructions flush binary32 subnormal inputs and may err by one
 // binary32 ULP. Check the two ends of that interval against the ordinary
 // widened calculation for every finite positive source encoding.

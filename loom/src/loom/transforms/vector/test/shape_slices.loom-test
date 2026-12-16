@@ -554,3 +554,38 @@ func.def @updated_planes(%first: vector<8xf32>, %last: vector<8xf32>) -> (vector
   %last_plane = vector.bitcast %41 : vector<32xf32> to vector<4x8xf32>
   func.return %first_plane, %last_plane : vector<4x8xf32>, vector<4x8xf32>
 }
+
+// ====
+
+// A dense row-major reshape preserves one linear lane stream. The complete
+// tile exceeds static expansion, so the load, arithmetic, and store stay in
+// one bounded loop without constructing a whole-tile register value.
+func.def @ranked_stream(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %source[%base] : buffer -> view<96xf64>
+  %outputs = buffer.view %destination[%base] : buffer -> view<96xf64>
+  %flat = vector.load %inputs[0] : view<96xf64> -> vector<96xf64>
+  %matrix = vector.bitcast %flat : vector<96xf64> to vector<3x32xf64>
+  %absolute = vector.absf %matrix : vector<3x32xf64>
+  %result = vector.bitcast %absolute : vector<3x32xf64> to vector<96xf64>
+  vector.store %result, %outputs[0] : vector<96xf64>, view<96xf64>
+  func.return
+}
+
+// ----
+func.def @ranked_stream(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %source[%base] : buffer -> view<96xf64>
+  %outputs = buffer.view %destination[%base] : buffer -> view<96xf64>
+  %11 = index.constant 0 : index
+  %12 = index.constant 96 : index
+  %13 = index.constant 2 : index
+  scf.for %14 = [%11 to %12 step %13] {
+    %15 = vector.load %inputs[%14] : view<96xf64> -> vector<2xf64>
+    %16 = vector.absf %15 : vector<2xf64>
+    vector.store %16, %outputs[%14] : vector<2xf64>, view<96xf64>
+  }
+  func.return
+}
