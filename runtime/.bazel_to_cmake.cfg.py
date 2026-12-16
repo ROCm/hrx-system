@@ -20,7 +20,6 @@ class RuntimeBuildFileFunctions(
         return {
             **super()._declarative_load_bindings(),
             "select": self.select,
-            "expand_template": self._expand_template,
             "write_file": self._write_file,
         }
 

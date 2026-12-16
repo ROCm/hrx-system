@@ -1,0 +1,181 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+// Each image links one root with the push layout for its atomic width. Inlining
+// folds the width checks and the narrow root's extension/truncation pairs, so
+// the 32-bit program needs no 64-bit integer instructions.
+kernel.def export("main") @atomic_32() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%lo: i32, %hi: i32, %value: i32, %mask: i32, %op: i32, %indirect: i32) {
+  %width = index.constant 32 : index
+  %value64 = scalar.extui %value : i32 to i64
+  %mask64 = scalar.extui %mask : i32 to i64
+  func.call @atomic(%width, %lo, %hi, %value64, %mask64, %op, %indirect) : (index, i32, i32, i64, i64, i32, i32)
+  kernel.return
+}
+
+kernel.def export("main") @atomic_64() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%lo: i32, %hi: i32, %value: i64, %mask: i64, %op: i32, %indirect: i32) {
+  %width = index.constant 64 : index
+  func.call @atomic(%width, %lo, %hi, %value, %mask, %op, %indirect) : (index, i32, i32, i64, i64, i32, i32)
+  kernel.return
+}
+
+// The selectors are iree_hal_vulkan_atomic_operation_t. Read an indirect
+// target's published address once, outside the wait loop.
+func.def device inline @atomic(
+    %width: index, %lo: i32, %hi: i32, %value: i64, %mask: i64,
+    %op: i32, %indirect: i32) {
+  %width64 = index.constant 64 : index
+  %wide = index.cmp eq, %width, %width64 : index
+  %address = low.invoke @resolve(%lo, %hi, %indirect) : (i32, i32, i32) -> (vector<2xi32>)
+  %store = scalar.constant 3 : i32
+  %wait = scalar.cmpi slt, %op, %store : i32
+  scf.if %wait {
+    %eq = scalar.constant 0 : i32
+    %uge = scalar.constant 2 : i32
+    %wait_equal = scalar.cmpi eq, %op, %eq : i32
+    %wait_at_least = scalar.cmpi eq, %op, %uge : i32
+    scf.while {
+      %equal, %less = scf.if %wide -> (i1, i1) {
+        %observed64 = low.invoke @load_64(%address) : (vector<2xi32>) -> (i64)
+        %masked64 = scalar.andi %observed64, %mask : i64
+        %equal64 = scalar.cmpi eq, %masked64, %value : i64
+        %less64 = scalar.cmpi ult, %masked64, %value : i64
+        scf.yield %equal64, %less64 : i1, i1
+      } else {
+        %value32 = scalar.trunci %value : i64 to i32
+        %mask32 = scalar.trunci %mask : i64 to i32
+        %observed32 = low.invoke @load_32(%address) : (vector<2xi32>) -> (i32)
+        %masked32 = scalar.andi %observed32, %mask32 : i32
+        %equal32 = scalar.cmpi eq, %masked32, %value32 : i32
+        %less32 = scalar.cmpi ult, %masked32, %value32 : i32
+        scf.yield %equal32, %less32 : i1, i1
+      }
+      // EQ and NE wait for opposite results of the same equality test.
+      %mismatch = scalar.xori %equal, %wait_equal : i1
+      %pending = scf.select %wait_at_least, %less, %mismatch : i1
+      scf.condition %pending : i1
+    } do {
+      scf.yield
+    }
+  } else {
+    scf.if %wide {
+      low.invoke @modify_64(%address, %value, %op) : (vector<2xi32>, i64, i32)
+    } else {
+      %operand = scalar.trunci %value : i64 to i32
+      low.invoke @modify_32(%address, %operand, %op) : (vector<2xi32>, i32, i32)
+    }
+  }
+  func.return
+}
+
+low.func.def inline target<spirv.logical.core> @resolve(
+    %lo: reg<spirv.id : i32>, %hi: reg<spirv.id : i32>,
+    %indirect: reg<spirv.id : i32>) -> (reg<spirv.id : vector<2xi32>>) asm {
+  %base = OpCompositeConstruct.v2i32 %lo, %hi : reg<spirv.id : vector<2xi32>>
+  %zero = OpConstant.i32 0
+  %published = OpINotEqual %indirect, %zero
+  %address = low.scf.if %published -> (reg<spirv.id : vector<2xi32>>) {
+    %target = OpLoad.address_table.v2i32 %base, %zero
+    low.scf.yield %target : reg<spirv.id : vector<2xi32>>
+  } else {
+    low.scf.yield %base : reg<spirv.id : vector<2xi32>>
+  }
+  return %address
+}
+
+low.func.def inline target<spirv.logical.core> @load_32(
+    %address: reg<spirv.id : vector<2xi32>>) -> (reg<spirv.id : i32>) asm {
+  %pointer = OpBitcast.v2i32.storage_buffer.i32 %address
+  %observed = OpAtomicLoad.storage_buffer.i32.device %pointer, "acquire"
+  return %observed
+}
+
+low.func.def inline target<spirv.logical.core> @load_64(
+    %address: reg<spirv.id : vector<2xi32>>) -> (reg<spirv.id : i64>) asm {
+  %pointer = OpBitcast.v2i32.storage_buffer.i64 %address
+  %observed = OpAtomicLoad.storage_buffer.i64.device %pointer, "acquire"
+  return %observed
+}
+
+low.func.def inline target<spirv.logical.core> @decode_update(
+    %op: reg<spirv.id : i32>) -> (
+    reg<spirv.id : i1>, reg<spirv.id : i1>, reg<spirv.id : i1>,
+    reg<spirv.id : i1>, reg<spirv.id : i1>, reg<spirv.id : i1>) asm {
+  %c3 = OpConstant.i32 3
+  %store = OpIEqual %op, %c3
+  %c4 = OpConstant.i32 4
+  %add = OpIEqual %op, %c4
+  %c5 = OpConstant.i32 5
+  %subtract = OpIEqual %op, %c5
+  %c6 = OpConstant.i32 6
+  %and = OpIEqual %op, %c6
+  %c7 = OpConstant.i32 7
+  %or = OpIEqual %op, %c7
+  %c8 = OpConstant.i32 8
+  %xor = OpIEqual %op, %c8
+  return %store, %add, %subtract, %and, %or, %xor
+}
+
+low.func.def inline target<spirv.logical.core> @modify_32(
+    %address: reg<spirv.id : vector<2xi32>>, %value: reg<spirv.id : i32>,
+    %op: reg<spirv.id : i32>) asm {
+  %store, %add, %subtract, %and, %or, %xor = low.func.call @decode_update(%op) : (reg<spirv.id : i32>) -> (
+      reg<spirv.id : i1>, reg<spirv.id : i1>, reg<spirv.id : i1>,
+      reg<spirv.id : i1>, reg<spirv.id : i1>, reg<spirv.id : i1>)
+  %pointer = OpBitcast.v2i32.storage_buffer.i32 %address
+  low.scf.if %store {
+    OpAtomicStore.storage_buffer.i32.device %pointer, %value, "release"
+  }
+  low.scf.if %add {
+    OpAtomicIAdd.reduce.storage_buffer.i32.device %pointer, %value, "acq_rel"
+  }
+  low.scf.if %subtract {
+    OpAtomicISub.reduce.storage_buffer.i32.device %pointer, %value, "acq_rel"
+  }
+  low.scf.if %and {
+    OpAtomicAnd.reduce.storage_buffer.i32.device %pointer, %value, "acq_rel"
+  }
+  low.scf.if %or {
+    OpAtomicOr.reduce.storage_buffer.i32.device %pointer, %value, "acq_rel"
+  }
+  low.scf.if %xor {
+    OpAtomicXor.reduce.storage_buffer.i32.device %pointer, %value, "acq_rel"
+  }
+  return
+}
+
+low.func.def inline target<spirv.logical.core> @modify_64(
+    %address: reg<spirv.id : vector<2xi32>>, %value: reg<spirv.id : i64>,
+    %op: reg<spirv.id : i32>) asm {
+  %store, %add, %subtract, %and, %or, %xor = low.func.call @decode_update(%op) : (reg<spirv.id : i32>) -> (
+      reg<spirv.id : i1>, reg<spirv.id : i1>, reg<spirv.id : i1>,
+      reg<spirv.id : i1>, reg<spirv.id : i1>, reg<spirv.id : i1>)
+  %pointer = OpBitcast.v2i32.storage_buffer.i64 %address
+  low.scf.if %store {
+    OpAtomicStore.storage_buffer.i64.device %pointer, %value, "release"
+  }
+  low.scf.if %add {
+    OpAtomicIAdd.reduce.storage_buffer.i64.device %pointer, %value, "acq_rel"
+  }
+  low.scf.if %subtract {
+    OpAtomicISub.reduce.storage_buffer.i64.device %pointer, %value, "acq_rel"
+  }
+  low.scf.if %and {
+    OpAtomicAnd.reduce.storage_buffer.i64.device %pointer, %value, "acq_rel"
+  }
+  low.scf.if %or {
+    OpAtomicOr.reduce.storage_buffer.i64.device %pointer, %value, "acq_rel"
+  }
+  low.scf.if %xor {
+    OpAtomicXor.reduce.storage_buffer.i64.device %pointer, %value, "acq_rel"
+  }
+  return
+}

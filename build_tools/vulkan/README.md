@@ -46,8 +46,12 @@ needs neither Loom nor an external shader compiler.
 | Source | Images | Use |
 | --- | --- | --- |
 | `timestamp_resolve.loom` | `timestamp_resolve` | Scatter query results to the published destination addresses. |
-| `atomic.loom.in` | `atomic_32`, `atomic_64` | Wait on or update device memory. Both require the Vulkan memory model and device scope. The wide image also requires `shaderBufferInt64Atomics`. |
+| `atomic.loom` | `atomic_32`, `atomic_64` | Wait on or update device memory. Both require the Vulkan memory model and device scope. The wide image also requires `shaderBufferInt64Atomics`. |
 | `fill.loom` | `fill`, `fill_queue_family` | Fill strided regions and patch partial words for fills and updates. Each device uses one image. |
+
+Each atomic image links one root, `@atomic_32` or `@atomic_64`, and exports
+it as `main`. The root fixes the types of the value and mask in the push
+constants. Loom specializes the shared wait and update logic to that width.
 
 The driver passes buffer device addresses as pairs of 32-bit push constants.
 Timestamp and transfer programs therefore work without `shaderInt64`. Partial
@@ -59,8 +63,8 @@ allow `Device` scope, which covers the queue family when the memory model is
 disabled.
 
 With the driver enabled, the CPU tests validate each SPIR-V image and check
-the embedded entry points, workgroup sizes, and push layouts. The driver CTS
-exercises the programs on a device.
+the embedded capabilities, entry points, workgroup sizes, and push layouts.
+The driver CTS exercises the programs on a device.
 
 ```bash
 iree-bazel-test --config=asan \

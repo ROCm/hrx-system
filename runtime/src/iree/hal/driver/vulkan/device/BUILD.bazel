@@ -4,7 +4,6 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-load("@bazel_skylib//rules:expand_template.bzl", "expand_template")
 load("//build_tools/bazel:executable.bzl", "iree_tool_test")
 load("//build_tools/embed_data:build_defs.bzl", "iree_c_embed_data")
 load("//loom/build_tools/bazel:defs.bzl", "loom_kernel_binary", "loom_target_profile")
@@ -41,29 +40,12 @@ loom_target_profile(
     target_compatible_with = _VULKAN,
 )
 
-[
-    expand_template(
-        name = "atomic_" + bits + "_source",
-        out = "atomic_" + bits + ".loom",
-        substitutions = {
-            "@BITS@": bits,
-            "@SUFFIX@": ".i64" if bits == "64" else "",
-        },
-        target_compatible_with = _VULKAN,
-        template = "atomic.loom.in",
-    )
-    for bits in [
-        "32",
-        "64",
-    ]
-]
-
 _IMAGES = {
-    "atomic_32": (":atomic_32.loom", ":device_atomics"),
-    "atomic_64": (":atomic_64.loom", ":device_atomics"),
-    "fill": ("fill.loom", ":glsl450"),
-    "fill_queue_family": ("fill.loom", ":vulkan"),
-    "timestamp_resolve": ("timestamp_resolve.loom", ":vulkan"),
+    "atomic_32": ("atomic.loom", "@atomic_32", ":device_atomics"),
+    "atomic_64": ("atomic.loom", "@atomic_64", ":device_atomics"),
+    "fill": ("fill.loom", "@main", ":glsl450"),
+    "fill_queue_family": ("fill.loom", "@main", ":vulkan"),
+    "timestamp_resolve": ("timestamp_resolve.loom", "@main", ":vulkan"),
 }
 
 [
@@ -72,10 +54,11 @@ _IMAGES = {
         srcs = [source],
         out = name + ".spv",
         host_spirv = True,
+        roots = [root],
         target = profile,
         target_compatible_with = _VULKAN,
     )
-    for name, (source, profile) in _IMAGES.items()
+    for name, (source, root, profile) in _IMAGES.items()
 ]
 
 [

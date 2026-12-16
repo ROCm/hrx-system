@@ -150,27 +150,6 @@ class LoomBinaryBuildFileFunctions:
             return "LOOM_ARCH_AMDGPU_" + label.split(":", 1)[1].upper()
         return super()._convert_select_condition(label)
 
-    def _expand_template(
-        self, name, out, template, substitutions, target_compatible_with=None
-    ):
-        path = f"{self._package_binary_dir()}/{out}"
-        self._register_target_files(name, [path])
-        self._register_target_files(out, [path])
-        self._emit_platform_guard_begin(target_compatible_with)
-        self._converter.body += "block()\n"
-        for key, value in substitutions.items():
-            variable = key[1:-1]
-            if not variable.isidentifier() or key != f"@{variable}@":
-                raise ValueError(
-                    f"Expected @VARIABLE@ template substitution, got {key}"
-                )
-            self._converter.body += f"  set({variable} [=[{value}]=])\n"
-        source = self._cmake_source_location_path(template)
-        self._converter.body += (
-            f'  configure_file("{source}" "{path}" @ONLY)\nendblock()\n\n'
-        )
-        self._emit_platform_guard_end(target_compatible_with)
-
     def _write_file(self, name, out, content, testonly=False, visibility=None):
         # Register both labels before expanding the Loom rules that consume them.
         path = f"{self._package_binary_dir()}/{out}"
