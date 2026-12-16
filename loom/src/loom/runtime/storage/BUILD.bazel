@@ -28,11 +28,13 @@ loom_cc_library(
     deps = [
         ":memory",
         "//loom/src/loom/runtime:wake",
+        "//loom/src/loom/runtime/execution:retirement",
         "//runtime/src/iree/async",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/threading",
         "//runtime/src/iree/hal",
         "//runtime/src/iree/hal/memory:buffer_range",
+        "//runtime/src/iree/hal/memory:tlsf_pool",
     ],
 )
 

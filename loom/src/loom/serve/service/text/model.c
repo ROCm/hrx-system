@@ -43,6 +43,7 @@ typedef enum loom_serve_text_load_phase_e {
   TEXT_LOAD_WEIGHTS,
   TEXT_LOAD_RESIDENCY,
   TEXT_LOAD_RECORD,
+  TEXT_LOAD_STORAGE,
   TEXT_LOAD_LINK,
   TEXT_LOAD_READY,
   TEXT_LOAD_COMPLETE,
@@ -74,6 +75,8 @@ struct loom_serve_text_load_t {
   } control;
   // Independent tokenizer construction, joined before linking or retirement.
   loom_runtime_tokenizer_load_t* tokenizer_load;
+  // Permanent storage held through mapping completion or cancellation.
+  loom_runtime_storage_acquisition_t* acquisition;
   // Terminal model outcome retained while accepted preparation work retires.
   iree_status_t terminal_status;
   // Joins worker/proactor final publication with the owner's next advance.
@@ -297,8 +300,7 @@ static iree_status_t loom_serve_text_load_link(loom_serve_text_load_t* load) {
                             loom_runtime_device_host(model->device_owner)),
                         &model->row_records);
   iree_status_t status = iree_ok_status();
-  IREE_RETURN_IF_ERROR(loom_serve_text_state_allocate(
-      &model->state, model->device_owner, model->pool, model->execution));
+  IREE_RETURN_IF_ERROR(loom_serve_text_state_bind(&model->state));
   IREE_RETURN_IF_ERROR(loom_runtime_storage_initialize(
       model->source.preparation, loom_runtime_device_group(model->device_owner),
       model->execution, loom_runtime_pool_storage(model->pool),
@@ -500,6 +502,15 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
     load->terminal_status = status;
     return iree_ok_status();
   }
+  if (load->acquisition) {
+    const bool cancel = !iree_status_is_ok(status);
+    status = iree_status_join(status, loom_runtime_storage_acquisition_advance(
+                                          &load->acquisition, cancel));
+    if (load->acquisition) {
+      load->terminal_status = status;
+      return iree_ok_status();
+    }
+  }
   loom_serve_text_model_t* model = load->model;
   loom_runtime_host_t* host = loom_runtime_device_host(model->device_owner);
   bool submitted = false;
@@ -569,7 +580,7 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
         if (stages_compiling) {
           return iree_ok_status();
         }
-        load->phase = TEXT_LOAD_LINK;
+        load->phase = TEXT_LOAD_STORAGE;
         iree_slim_mutex_lock(&load->event.mutex);
         load->event.pending = 1;
         iree_slim_mutex_unlock(&load->event.mutex);
@@ -581,7 +592,7 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
             load, load->host_allocator);
         submitted = iree_status_is_ok(status);
         break;
-      case TEXT_LOAD_LINK:
+      case TEXT_LOAD_STORAGE:
         if (control_compiling) {
           return iree_ok_status();
         }
@@ -594,13 +605,20 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
           status = loom_serve_text_source_resolve_tokenizer(&model->source);
         }
         if (iree_status_is_ok(status)) {
-          iree_slim_mutex_lock(&load->event.mutex);
-          load->event.pending = 1;
-          iree_slim_mutex_unlock(&load->event.mutex);
-          status = loom_serve_text_load_link(load);
-          submitted = iree_status_is_ok(status);
-          load->phase = TEXT_LOAD_READY;
+          status = loom_serve_text_state_allocate(
+              &model->state, model->device_owner, model->pool, model->execution,
+              &load->acquisition);
+          submitted = load->acquisition != NULL;
+          load->phase = TEXT_LOAD_LINK;
         }
+        break;
+      case TEXT_LOAD_LINK:
+        iree_slim_mutex_lock(&load->event.mutex);
+        load->event.pending = 1;
+        iree_slim_mutex_unlock(&load->event.mutex);
+        status = loom_serve_text_load_link(load);
+        submitted = iree_status_is_ok(status);
+        load->phase = TEXT_LOAD_READY;
         break;
       case TEXT_LOAD_READY:
         loom_serve_text_storage_release_payloads(&model->state.storage);

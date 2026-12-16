@@ -249,13 +249,16 @@ void loom_serve_text_state_initialize(const loom_serve_text_options_t* options,
                                       iree_allocator_t host_allocator,
                                       loom_serve_text_state_t* out_state);
 
-// Allocates source-described storage and submits initialization on execution's
-// work timeline without waiting. The owner retains source payloads through
-// successful readiness of its captured execution frontier, or actual consumer
-// retirement on failure. Later model work depends on this initialization.
+// Reserves source-described storage. Advance any non-NULL acquisition to
+// completion before binding or retiring this state.
 iree_status_t loom_serve_text_state_allocate(
     loom_serve_text_state_t* state, loom_runtime_device_t* device,
-    loom_runtime_pool_t* pool, loom_runtime_execution_t* execution);
+    loom_runtime_pool_t* pool, loom_runtime_execution_t* execution,
+    loom_runtime_storage_acquisition_t** out_acquisition);
+
+// Binds the admitted roots and submits initialization on the work timeline.
+// Retain source payloads through readiness or consumer retirement on failure.
+iree_status_t loom_serve_text_state_bind(loom_serve_text_state_t* state);
 
 // Source slot to its owned root, shared by allocation and cold maintenance.
 iree_hal_buffer_t** loom_serve_text_state_allocation(

@@ -49,6 +49,11 @@ iree_status_t loom_runtime_test_driver_acquire(loom_runtime_host_t* host,
 iree_status_t loom_runtime_test_workspace_await_idle(
     loom_runtime_workspace_t* workspace);
 
+// Drives a permanent storage acquisition on the pool's outer owner.
+iree_status_t loom_runtime_test_storage_await(
+    loom_runtime_workspace_t* workspace,
+    loom_runtime_storage_acquisition_t* acquisition);
+
 // Trims managed backing and observes native capacity notifications, including
 // cascading slab returns, before tests inspect physical accounting. Device work
 // remains independent: live reservations survive, and callers retire unused

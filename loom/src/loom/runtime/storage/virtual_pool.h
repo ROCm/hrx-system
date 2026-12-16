@@ -8,6 +8,7 @@
 #define LOOM_RUNTIME_STORAGE_VIRTUAL_POOL_H_
 
 #include "iree/base/threading/notification.h"
+#include "loom/runtime/execution/retirement.h"
 #include "loom/runtime/storage/memory.h"
 #include "loom/runtime/wake.h"
 
@@ -42,6 +43,32 @@ iree_hal_pool_t* loom_runtime_virtual_pool_handle(
 // the exclusive outer owner before publishing sources to concurrent clients.
 iree_status_t loom_runtime_virtual_pool_create_source(
     loom_runtime_virtual_pool_t* pool, iree_hal_pool_t** out_source);
+
+// A cold, owner-driven acquisition of permanent storage. Logical placement
+// holds actual TLSF reservations, including holes in previously mapped pages.
+// New page mappings and any additional ranges form one physical commitment.
+typedef struct loom_runtime_storage_acquisition_t
+    loom_runtime_storage_acquisition_t;
+
+// Starts an acquisition on a virtual pool source. Copies the requests and
+// ranges. Output slots and range owners must survive until completion.
+// No execution queue waits for capacity. Success with a NULL acquisition
+// publishes fully backed buffers immediately. Otherwise advance on owner
+// wakes. Each buffer returns its reservation before releasing retirement.
+// The source outlives retirement.
+iree_status_t loom_runtime_virtual_pool_acquire_storage(
+    iree_hal_pool_t* source, loom_runtime_retirement_t* retirement,
+    iree_host_size_t count, const iree_hal_pool_reservation_request_t* requests,
+    iree_hal_buffer_t*** targets, iree_host_size_t range_count,
+    const loom_runtime_memory_range_t* ranges,
+    loom_runtime_storage_acquisition_t** out_acquisition);
+
+// Finishes or cancels an acquisition without blocking. Pending acquisitions
+// retain their placement through capacity returns and accepted native work.
+// Completion consumes the acquisition and clears the pointer. Only success
+// without cancellation publishes buffers.
+iree_status_t loom_runtime_storage_acquisition_advance(
+    loom_runtime_storage_acquisition_t** acquisition, bool cancel);
 
 // Rounds logical bytes to whole minimum native extents, independently of the
 // physical parent size. Zero remains zero. Saturates at UINT64_MAX when the
