@@ -46,19 +46,21 @@ static bool loom_serve_text_checkpoint_http_open(void* self) {
 }
 
 static iree_status_t loom_serve_text_checkpoint_http_abort(
-    void* self, const iree_status_t model_failure) {
+    void* self, const iree_status_t model_failure, bool* out_delivered) {
   if (!iree_status_is_ok(model_failure)) {
-    return loom_serve_text_http_unavailable(self,
-                                            iree_status_code(model_failure));
+    return loom_serve_text_http_unavailable(
+        self, iree_status_code(model_failure), out_delivered);
   }
+  *out_delivered = false;
   loom_serve_http_claim_abort(self);
   return iree_ok_status();
 }
 
 static iree_status_t loom_serve_text_checkpoint_http_end(
     void* self, const loom_serve_text_checkpoint_request_t* request,
-    const loom_serve_text_checkpoint_result_t* result, iree_status_t failure,
-    iree_string_builder_t* scratch, bool* out_delivered) {
+    const loom_serve_text_checkpoint_result_t* result,
+    const iree_status_t failure, iree_string_builder_t* scratch,
+    bool* out_delivered) {
   const bool create = request->action == LOOM_SERVE_TEXT_CHECKPOINT_ACTION_PIN;
   const bool release =
       request->action == LOOM_SERVE_TEXT_CHECKPOINT_ACTION_RELEASE;
@@ -81,9 +83,9 @@ static iree_status_t loom_serve_text_checkpoint_http_end(
     // end delivers only checkpoint precondition refusals. Model failures
     // retire the consumer through abort.
     const iree_string_view_t explanation = iree_status_message(failure);
-    return loom_serve_text_http_reply_error(self, response_status, failure,
-                                            explanation, scratch->allocator,
-                                            out_delivered);
+    return loom_serve_text_http_reply_error(
+        self, response_status, iree_status_code(failure), explanation,
+        scratch->allocator, out_delivered);
   }
   iree_string_builder_reset(scratch);
   iree_status_t status = iree_string_builder_append_format(

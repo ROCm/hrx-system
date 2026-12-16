@@ -174,39 +174,38 @@ static iree_status_t loom_serve_text_stream_publish(
 }
 
 static iree_status_t loom_serve_text_stream_reply_error(
-    loom_serve_text_sink_t* base, iree_status_t cause,
+    loom_serve_text_sink_t* base, iree_status_code_t code,
     iree_string_view_t explanation, bool* out_delivered) {
-  loom_serve_text_stream_t* stream = (loom_serve_text_stream_t*)base;
-  *out_delivered = stream->caller_open;
-  stream->status = cause;
-  stream->service_open = false;
-  loom_serve_text_stream_release(stream);
+  *out_delivered = loom_serve_text_stream_open(base);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_serve_text_stream_unavailable(
+    loom_serve_text_sink_t* base, iree_status_code_t code,
+    bool* out_delivered) {
+  *out_delivered = loom_serve_text_stream_open(base);
   return iree_ok_status();
 }
 
 static void loom_serve_text_stream_end(loom_serve_text_sink_t* base,
                                        bool published,
-                                       iree_status_t request_status) {
+                                       iree_status_t work_status,
+                                       iree_status_t delivery_status,
+                                       const iree_status_t model_failure) {
   loom_serve_text_stream_t* stream = (loom_serve_text_stream_t*)base;
   if (!published) {
     stream->published = false;
-    if (iree_status_is_ok(request_status)) {
-      request_status = iree_status_from_code(IREE_STATUS_CANCELLED);
+    if (stream->caller_open && iree_status_is_ok(work_status) &&
+        !iree_status_is_ok(model_failure)) {
+      work_status = iree_status_clone(model_failure);
     }
   }
-  stream->status = request_status;
+  stream->status = iree_status_join(work_status, delivery_status);
+  if (!published && iree_status_is_ok(stream->status)) {
+    stream->status = iree_status_from_code(IREE_STATUS_CANCELLED);
+  }
   stream->service_open = false;
   loom_serve_text_stream_release(stream);
-}
-
-static iree_status_t loom_serve_text_stream_unavailable(
-    loom_serve_text_sink_t* base, iree_status_t request_status,
-    const iree_status_t model_failure) {
-  if (loom_serve_text_stream_open(base) && iree_status_is_ok(request_status)) {
-    request_status = iree_status_clone(model_failure);
-  }
-  loom_serve_text_stream_end(base, false, request_status);
-  return iree_ok_status();
 }
 
 iree_status_t loom_serve_text_stream_allocate(

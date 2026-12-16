@@ -92,27 +92,28 @@ void loom_serve_text_pending_request_end(
       loom_serve_text_lifecycle_preparation_reason(
           lifecycle, preparation.location, iree_status_code(result.status),
           &storage);
+  bool delivered = false;
+  iree_status_t delivery_status = iree_ok_status();
   if (withdrawn) {
-    loom_serve_text_lifecycle_withdraw(lifecycle, receipt, result.work, reason,
-                                       lifecycle->failure);
+    if (!iree_status_is_ok(lifecycle->failure)) {
+      delivery_status = loom_serve_text_sink_unavailable(
+          request->sink, iree_status_code(lifecycle->failure), &delivered);
+    }
+    loom_serve_text_lifecycle_abort(lifecycle, receipt, &result, reason,
+                                    lifecycle->failure, delivered,
+                                    delivery_status);
     if (result.work == LOOM_SERVICE_WORK_DECLINED) {
       iree_status_free(result.status);
       result.status = iree_ok_status();
     }
-    if (!iree_status_is_ok(lifecycle->failure)) {
-      iree_status_t status = loom_serve_text_sink_unavailable(
-          request->sink, result.status, lifecycle->failure);
-      if (!iree_status_is_ok(status)) {
-        loom_serve_text_lifecycle_diagnose(lifecycle, receipt.serial, status);
-      }
-    } else {
-      loom_serve_text_sink_end(request->sink, false, result.status);
-    }
-    return;
+  } else {
+    delivery_status = loom_serve_text_sink_reply_error(
+        request->sink, iree_status_code(result.status), preparation.explanation,
+        &delivered);
+    loom_serve_text_lifecycle_reply(lifecycle, receipt, result.work,
+                                    result.status, reason, delivered,
+                                    delivery_status);
   }
-  bool delivered = false;
-  iree_status_t status = loom_serve_text_sink_reply_error(
-      request->sink, result.status, preparation.explanation, &delivered);
-  loom_serve_text_lifecycle_reply(lifecycle, receipt, result.work, reason,
-                                  status, delivered);
+  loom_serve_text_sink_end(request->sink, false, result.status, delivery_status,
+                           lifecycle->failure);
 }

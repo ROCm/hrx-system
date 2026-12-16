@@ -24,12 +24,25 @@ TEST_P(TextReplyServiceTest, FailedSendSettlesOnlyItsOwnRequest) {
         streaming
             ? Request(Message("user", "ab"), 2)
             : R"({"model":"fixture-text","max_tokens":2,"messages":[{"role":"user","content":"ab"}]})");
+    const uint64_t before = interface_.telemetry.counters->output_tokens;
     ASSERT_NO_FATAL_FAILURE(Dispatch(client, true));
+    // The first streaming send publishes the role before decoding begins.
+    // A single JSON reply is submitted after both tokens have been generated.
+    EXPECT_EQ(interface_.telemetry.counters->output_tokens - before,
+              streaming ? 0u : 2u);
     const int peer = Send(Request(Message("user", "bax"), 2));
     ASSERT_NO_FATAL_FAILURE(Dispatch(peer));
     EXPECT_EQ(Content(Read(peer)), Oracle::Complete("bax", 2));
   }
   EXPECT_EQ(interface_.telemetry.counters->completed, 2u);
+  ASSERT_EQ(diagnostics_.size(), 2u);
+  EXPECT_EQ(diagnostics_[0].work, LOOM_SERVICE_WORK_COMPLETED);
+  EXPECT_EQ(diagnostics_[1].work, LOOM_SERVICE_WORK_CANCELLED);
+  for (const auto& diagnostic : diagnostics_) {
+    EXPECT_EQ(diagnostic.work_status, "OK");
+    EXPECT_EQ(diagnostic.delivery, LOOM_SERVICE_DELIVERY_FAILED);
+    EXPECT_TRUE(diagnostic.delivery_is_primary());
+  }
 }
 
 TEST_P(TextReplyServiceTest, DeclineRequiresAnAcceptedReply) {
@@ -48,6 +61,16 @@ TEST_P(TextReplyServiceTest, DeclineRequiresAnAcceptedReply) {
   }
   EXPECT_EQ(interface_.telemetry.counters->rejected, 3u);
   EXPECT_EQ(interface_.telemetry.counters->failed, 3u);
+  // The fixed route refusal has no work status. The malformed input and
+  // missing checkpoint each have a cause even when their reply succeeds.
+  ASSERT_EQ(diagnostics_.size(), 5u);
+  EXPECT_EQ(diagnostics_[0].work_status, "OK");
+  EXPECT_TRUE(diagnostics_[0].delivery_is_primary());
+  EXPECT_TRUE(diagnostics_[3].delivery_is_primary());
+  EXPECT_NE(diagnostics_[3].work_status.find("checkpoint is not pinned"),
+            std::string::npos);
+  EXPECT_NE(diagnostics_[3].delivery_status.find("response allocation witness"),
+            std::string::npos);
 }
 
 TEST_P(TextReplyServiceTest, InputCountRemainsAvailableAfterSendFailure) {
@@ -289,12 +312,11 @@ class TextResponseServiceTest : public SourceTextServiceTest,
   }
 
   void TearDown() override {
-    auto* sink = session_.request.sink;
-    loom_serve_text_session_deinitialize(&session_);
-    if (sink) {
-      loom_serve_text_sink_end(sink, false,
-                               iree_status_from_code(IREE_STATUS_CANCELLED));
+    if (session_.request.sink) {
+      loom_serve_text_session_release_request(&session_, false,
+                                              iree_ok_status());
     }
+    loom_serve_text_session_deinitialize(&session_);
     if (stream_) {
       loom_serve_text_stream_close(stream_);
     }
@@ -323,6 +345,8 @@ class TextResponseServiceTest : public SourceTextServiceTest,
            R"(,"max_tokens":3,"messages":[{"role":"user","content":"b"}]})";
   }
 
+  void FailOutputGrowth(bool during_delivery);
+
   // Real model source and sampling use the fixture's independent ID oracle.
   std::string spelling_;
   // Expected bytes after decoding those IDs through the declared vocabulary.
@@ -341,8 +365,8 @@ class TextResponseServiceTest : public SourceTextServiceTest,
   loom_serve_text_tool_calls_t calls_ = {};
   // Completion scratch outlives each source invocation but not the test.
   loom_serve_text_chat_scratch_t completion_scratch_ = {};
-  // Fails only growth of the session's already-initialized response builder.
-  iree::vm::testing::CountingAllocator response_allocator_{1};
+  // Attached to just the decoder's output builder or the native consumer.
+  loom_serve::testing::FailingAllocator output_allocator_;
   // Tracks prepared input ownership through terminal output failure.
   iree::vm::testing::CountingAllocator input_allocator_;
 };
@@ -415,7 +439,7 @@ TEST_P(TextResponseServiceTest, HttpOutputPreservesEveryDecodedByte) {
   }
 }
 
-TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
+void TextResponseServiceTest::FailOutputGrowth(bool during_delivery) {
   const auto* tokenizer = loom_serve_text_model_tokenizer(model_);
   IREE_ASSERT_OK(loom_serve_text_session_initialize(
       LOOM_SERVE_TEXT_MODE_GENERATE, tokenizer, host_allocator_, &session_));
@@ -430,9 +454,10 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
   IREE_ASSERT_OK(iree_string_builder_append_cstring(
       &request.body, Request(Message("user", "b"), 9).c_str()));
   loom_serve_text_submission_t submission;
-  auto status =
-      loom_serve_text_stream_allocate(IREE_SV("fixture-text"), &request,
-                                      host_allocator_, &stream_, &submission);
+  auto status = loom_serve_text_stream_allocate(
+      IREE_SV("fixture-text"), &request,
+      during_delivery ? output_allocator_.allocator() : host_allocator_,
+      &stream_, &submission);
   iree_string_builder_deinitialize(&request.body);
   IREE_ASSERT_OK(status);
   session_.request.sink = submission.sink;
@@ -461,34 +486,49 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
             input_allocator_.allocation_count());
   IREE_ASSERT_OK(
       loom_serve_text_session_begin(&session_, IREE_SV("fixture-text")));
-  // Only the output storage allocator fails. The source policy and sink
-  // remain usable to translate and publish the actual terminal failure.
-  session_.response.allocator = response_allocator_.allocator();
+  if (!during_delivery) {
+    session_.response.allocator = output_allocator_.allocator();
+  }
+  output_allocator_.FailNextOwnerAllocation();
   const int32_t tokens[9] = {};
   loom_serve_text_session_append_tokens(
       &session_, IREE_SV("fixture-text"), IREE_ARRAYSIZE(tokens), tokens,
       &scratch_, &calls_, &completion_scratch_, host_allocator_);
-  EXPECT_EQ(response_allocator_.allocation_count(), 1u);
+  EXPECT_FALSE(output_allocator_.armed());
+  EXPECT_EQ(iree_status_is_ok(session_.request.failure), during_delivery);
+  EXPECT_EQ(iree_status_is_ok(session_.request.publication.failure),
+            !during_delivery);
+  const auto cause = iree::Status::ToString(
+      during_delivery ? session_.request.publication.failure
+                      : session_.request.failure);
   EXPECT_GT(iree_string_builder_size(&session_.response), 0u);
   EXPECT_FALSE(session_.completion.reusable);
-  EXPECT_FALSE(session_.request.publication.pending);
+  EXPECT_EQ(session_.request.publication.stage, LOOM_SERVE_TEXT_OUTPUT_CONTROL);
   EXPECT_STREQ(session_.request.finish_reason, "error");
   loom_service_publication_t publication;
   auto* sink = session_.request.sink;
   IREE_ASSERT_OK(loom_serve_text_sink_publish(sink, &publication));
   EXPECT_EQ(publication, LOOM_SERVICE_PUBLICATION_MOVED);
-  iree_status_t failure = loom_serve_text_session_release_request(&session_);
+  loom_serve_text_session_release_request(&session_, true, iree_ok_status());
   EXPECT_EQ(session_.request.input.storage, nullptr);
   EXPECT_EQ(input_allocator_.free_count(), input_allocator_.allocation_count());
-  loom_serve_text_sink_end(sink, true, failure);
   const auto* block = loom_serve_text_stream_peek(stream_);
   ASSERT_NE(block, nullptr);
   EXPECT_EQ(loom_serve_text_stream_block_count(block), 0u);
   loom_serve_text_stream_consume(stream_);
   EXPECT_TRUE(loom_serve_text_stream_is_complete(stream_));
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
-                        loom_serve_text_stream_status(stream_));
+  iree::Status failure = loom_serve_text_stream_status(stream_);
+  EXPECT_EQ(failure.ToString(), cause);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, failure.release());
   EXPECT_EQ(loom_serve_text_stream_result(stream_), nullptr);
+}
+
+TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
+  FailOutputGrowth(/*during_delivery=*/false);
+}
+
+TEST_P(TextResponseServiceTest, ConsumerGrowthFailureIsADeliveryError) {
+  FailOutputGrowth(/*during_delivery=*/true);
 }
 
 INSTANTIATE_TEST_SUITE_P(DecodedBytes, TextResponseServiceTest,

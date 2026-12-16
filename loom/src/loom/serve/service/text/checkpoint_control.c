@@ -71,10 +71,11 @@ static void loom_serve_text_checkpoint_control_retire(
 }
 
 static iree_status_t loom_serve_text_checkpoint_control_abort(
-    void* self, const iree_status_t model_failure) {
+    void* self, const iree_status_t model_failure, bool* out_delivered) {
   loom_serve_text_checkpoint_control_t* control = self;
   iree_status_t status = iree_status_from_code(IREE_STATUS_CANCELLED);
-  if (control->caller_open && !iree_status_is_ok(model_failure)) {
+  *out_delivered = control->caller_open && !iree_status_is_ok(model_failure);
+  if (*out_delivered) {
     status = iree_status_clone(model_failure);
   }
   loom_serve_text_checkpoint_control_retire(control, status);
@@ -83,14 +84,17 @@ static iree_status_t loom_serve_text_checkpoint_control_abort(
 
 static iree_status_t loom_serve_text_checkpoint_control_end(
     void* self, const loom_serve_text_checkpoint_request_t* request,
-    const loom_serve_text_checkpoint_result_t* result, iree_status_t failure,
-    iree_string_builder_t* scratch, bool* out_delivered) {
+    const loom_serve_text_checkpoint_result_t* result,
+    const iree_status_t failure, iree_string_builder_t* scratch,
+    bool* out_delivered) {
   loom_serve_text_checkpoint_control_t* control = self;
   *out_delivered = control->caller_open;
   if (result) {
     control->result = *result;
   }
-  loom_serve_text_checkpoint_control_retire(control, failure);
+  loom_serve_text_checkpoint_control_retire(
+      control, *out_delivered && !result ? iree_status_clone(failure)
+                                         : iree_ok_status());
   return iree_ok_status();
 }
 

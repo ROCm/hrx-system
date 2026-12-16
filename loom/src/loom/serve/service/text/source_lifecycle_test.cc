@@ -6,6 +6,7 @@
 
 #include <cerrno>
 #include <cstring>
+#include <set>
 
 #include "loom/runtime/telemetry/field.h"
 #include "loom/runtime/testing/worker_gate.h"
@@ -92,6 +93,8 @@ class FailedTextDiagnosticsTest
     IREE_ASSERT_OK(loom_serve_text_model_allocate(
         device_, storage_owner_, &model_options, host_allocator_, &model_));
     auto options = ServiceOptions();
+    options.diagnostic_sink =
+        loom_service::testing::CollectDiagnostics(&diagnostics_);
     IREE_ASSERT_OK(ConfigureHistory(history, host_allocator_,
                                     &options.history_mode, &stream_));
     options.row_count = 1;
@@ -112,6 +115,34 @@ class FailedTextDiagnosticsTest
     const auto snapshot = interface_.snapshot(interface_.runtime.self);
     return !interface_.runtime.vtable->is_pending(interface_.runtime.self) &&
            !snapshot.active_requests && !snapshot.queued_requests;
+  }
+
+  std::string DrainModelFailure() {
+    auto* notification = loom_serve_http_server_notification(server_);
+    size_t failures = 0;
+    std::string original;
+    while (!Idle()) {
+      const auto ticket = iree_notification_prepare_wait(notification);
+      bool progress = false;
+      iree_status_t status = interface_.runtime.vtable->advance(
+          interface_.runtime.self, 0, &progress);
+      const bool failed = !iree_status_is_ok(status);
+      if (failed) {
+        ++failures;
+        original = iree::Status::ToString(status);
+        EXPECT_EQ(iree_status_code(status), IREE_STATUS_INVALID_ARGUMENT);
+      }
+      // The owner consumes the original before the remaining receipts retire.
+      iree_status_free(status);
+      if (Idle() || progress || failed) {
+        iree_notification_cancel_wait(notification);
+      } else {
+        iree_notification_commit_wait(notification, ticket, IREE_DURATION_ZERO,
+                                      IREE_TIME_INFINITE_FUTURE);
+      }
+    }
+    EXPECT_EQ(failures, 1u);
+    return original;
   }
 
   void ExpectFailedEnds(size_t expected_count,
@@ -231,6 +262,7 @@ TEST_F(FailedTextDiagnosticsTest, UnreadRoleCommitsTheStreamBeforeToolFailure) {
   EXPECT_EQ(interface_.telemetry.counters->output_tokens, 1u);
   EXPECT_EQ(Sample(interface_).at("text").at("backpressured_rows"), 1u);
   EXPECT_FALSE(stalled.HasSendCredit());
+  EXPECT_TRUE(diagnostics_.empty());
   std::string response;
   std::thread reader([&] {
     response = stalled.Read();
@@ -250,6 +282,11 @@ TEST_F(FailedTextDiagnosticsTest, UnreadRoleCommitsTheStreamBeforeToolFailure) {
   ASSERT_NE(terminal, std::string::npos);
   EXPECT_EQ(response.substr(terminal), "data: [DONE]\n\n");
   EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_EQ(diagnostics_[0].work, LOOM_SERVICE_WORK_FAILED);
+  EXPECT_EQ(diagnostics_[0].delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
+  EXPECT_NE(diagnostics_[0].work_status.find("generated-private-canary"),
+            std::string::npos);
 }
 
 class FailedTextHistoryTest : public FailedTextDiagnosticsTest,
@@ -362,9 +399,8 @@ TEST_F(FailedTextDiagnosticsTest, OnlyHistoryFailuresHaveCoordinates) {
   }
 }
 
-TEST_F(FailedTextDiagnosticsTest,
-       HistoryRejectionSurvivesFailedDeliveryPrivately) {
-  ASSERT_NO_FATAL_FAILURE(PrepareHistory(History::kBorrowed));
+TEST_P(FailedTextHistoryTest, HistoryRejectionSurvivesFailedDeliveryPrivately) {
+  ASSERT_NO_FATAL_FAILURE(PrepareHistory(GetParam()));
   for (const char* path :
        {"/v1/chat/completions", "/v1/chat/completions/input_tokens"}) {
     const int client = Send(HistoryRequest(true), "", path);
@@ -376,12 +412,29 @@ TEST_F(FailedTextDiagnosticsTest,
     EXPECT_TRUE(Read(client, /*allow_empty=*/true).empty());
   }
   EXPECT_EQ(interface_.telemetry.counters->failed, 2u);
-  const auto logs = Logs();
-  EXPECT_NE(logs.find("render_tool failed at messages[1].tool_calls[1]"),
-            std::string::npos);
-  EXPECT_NE(logs.find("response delivery failed"), std::string::npos);
-  EXPECT_EQ(logs.find("response allocation witness"), std::string::npos);
-  EXPECT_EQ(logs.find("request-private-canary"), std::string::npos);
+  ASSERT_EQ(diagnostics_.size(), 2u);
+  for (size_t i = 0; i < diagnostics_.size(); ++i) {
+    const auto& diagnostic = diagnostics_[i];
+    EXPECT_EQ(diagnostic.request, i + 1);
+    EXPECT_EQ(diagnostic.work, LOOM_SERVICE_WORK_DECLINED);
+    EXPECT_EQ(diagnostic.delivery, LOOM_SERVICE_DELIVERY_FAILED);
+    EXPECT_TRUE(diagnostic.delivery_is_primary());
+    EXPECT_EQ(diagnostic.summary,
+              "render_tool failed at messages[1].tool_calls[1]");
+    EXPECT_NE(diagnostic.work_status.find("request-private-canary"),
+              std::string::npos);
+    EXPECT_NE(diagnostic.delivery_status.find("response allocation witness"),
+              std::string::npos);
+  }
+  CheckHistory(GetParam(), stream_, interface_.telemetry.stream);
+  if (GetParam() == History::kBorrowed) {
+    const auto logs = Logs();
+    EXPECT_NE(logs.find("render_tool failed at messages[1].tool_calls[1]"),
+              std::string::npos);
+    EXPECT_NE(logs.find("response delivery failed"), std::string::npos);
+    EXPECT_EQ(logs.find("response allocation witness"), std::string::npos);
+    EXPECT_EQ(logs.find("request-private-canary"), std::string::npos);
+  }
 }
 
 TEST_F(FailedTextDiagnosticsTest, WithdrawalKeepsHistoryRejectionPrivate) {
@@ -411,6 +464,14 @@ TEST_F(FailedTextDiagnosticsTest, WithdrawalKeepsHistoryRejectionPrivate) {
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
   }
   EXPECT_EQ(interface_.telemetry.counters->cancelled, 2u);
+  ASSERT_EQ(diagnostics_.size(), 2u);
+  for (const auto& diagnostic : diagnostics_) {
+    EXPECT_EQ(diagnostic.work, LOOM_SERVICE_WORK_DECLINED);
+    EXPECT_EQ(diagnostic.delivery, LOOM_SERVICE_DELIVERY_WITHDRAWN);
+    EXPECT_NE(diagnostic.work_status.find("request-private-canary"),
+              std::string::npos);
+    EXPECT_EQ(diagnostic.delivery_status, "OK");
+  }
   const auto logs = Logs();
   EXPECT_NE(logs.find("render_tool failed at messages[1].tool_calls[1]"),
             std::string::npos);
@@ -430,9 +491,28 @@ TEST_P(FailedTextHistoryTest, FailedErrorSendRetainsTranslationCause) {
   EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
   EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
   CheckHistory(GetParam(), stream_, interface_.telemetry.stream);
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  const auto& diagnostic = diagnostics_[0];
+  EXPECT_EQ(diagnostic.model, "fixture-text");
+  EXPECT_EQ(
+      diagnostic.stream_ordinal,
+      interface_.telemetry.stream
+          ? loom_runtime_telemetry_stream_identity(interface_.telemetry.stream)
+                .ordinal
+          : 0u);
+  EXPECT_EQ(diagnostic.request, 1u);
+  EXPECT_EQ(diagnostic.work, LOOM_SERVICE_WORK_FAILED);
+  EXPECT_EQ(diagnostic.delivery, LOOM_SERVICE_DELIVERY_FAILED);
+  EXPECT_FALSE(diagnostic.delivery_is_primary());
+  EXPECT_NE(diagnostic.work_status.find("generated-private-canary"),
+            std::string::npos);
+  EXPECT_NE(diagnostic.delivery_status.find("response allocation witness"),
+            std::string::npos);
+  EXPECT_EQ(diagnostic.summary,
+            "parse_tools failed; response suffix begins at byte " +
+                std::to_string(Oracle::Complete("ab", 16).size()));
   if (GetParam() == History::kBorrowed) {
-    ExpectFailedEnds(1, "parse_tools failed; response suffix begins at byte " +
-                            std::to_string(Oracle::Complete("ab", 16).size()));
+    ExpectFailedEnds(1, diagnostic.summary);
     const auto logs = Logs();
     EXPECT_NE(logs.find("response delivery failed"), std::string::npos);
     EXPECT_EQ(logs.find("response allocation witness"), std::string::npos);
@@ -471,8 +551,10 @@ TEST_P(FailedTextHistoryTest, NativeCauseOutlivesModelAndHistory) {
   model_ = nullptr;
   loom_runtime_telemetry_stream_free(stream_);
   stream_ = nullptr;
+  ASSERT_EQ(diagnostics_.size(), 1u);
   for (int i = 0; i < 2; ++i) {
     auto failure = loom_serve_text_stream_status(stream.get());
+    EXPECT_EQ(iree::Status::ToString(failure), diagnostics_[0].work_status);
     EXPECT_EQ(iree_status_code(failure), IREE_STATUS_INVALID_ARGUMENT);
 #if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
     const auto message = iree_status_message(failure);
@@ -513,29 +595,17 @@ TEST_P(FailedTextHistoryTest, ModelFailureReachesActiveQueuedAndControl) {
 
   const auto pending = loom_serve_text_model_pool_usage(model_).pending;
   ASSERT_GT(pending, 0u);
-  auto* notification = loom_serve_http_server_notification(server_);
-  size_t failures = 0;
-  while (!Idle()) {
-    const auto ticket = iree_notification_prepare_wait(notification);
-    bool progress = false;
-    iree_status_t status = interface_.runtime.vtable->advance(
-        interface_.runtime.self, 0, &progress);
-    const bool failed = !iree_status_is_ok(status);
-    if (failed) {
-      ++failures;
-      EXPECT_EQ(iree_status_code(status), IREE_STATUS_INVALID_ARGUMENT);
-    }
-    // The model owner consumes the returned failure before the next turn
-    // retires active, queued, and native control delivery receipts.
-    iree_status_free(status);
-    if (Idle() || progress || failed) {
-      iree_notification_cancel_wait(notification);
-    } else {
-      iree_notification_commit_wait(notification, ticket, IREE_DURATION_ZERO,
-                                    IREE_TIME_INFINITE_FUTURE);
-    }
+  const std::string original = DrainModelFailure();
+  ASSERT_EQ(diagnostics_.size(), 3u);
+  std::set<uint64_t> receipts;
+  for (const auto& diagnostic : diagnostics_) {
+    receipts.insert(diagnostic.request);
+    EXPECT_EQ(diagnostic.work, LOOM_SERVICE_WORK_FAILED);
+    EXPECT_EQ(diagnostic.delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
+    EXPECT_EQ(diagnostic.work_status, original);
+    EXPECT_EQ(diagnostic.delivery_status, "OK");
   }
-  EXPECT_EQ(failures, 1u);
+  EXPECT_EQ(receipts, (std::set<uint64_t>{1, 2, 3}));
   EXPECT_EQ(interface_.telemetry.counters->failed, 3u);
   EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
   const auto stream = Read(active);
@@ -572,6 +642,26 @@ TEST_P(FailedTextHistoryTest, ModelFailureReachesActiveQueuedAndControl) {
   EXPECT_TRUE(iree_string_view_equal(iree_status_message(status),
                                      IREE_SV("source boundary failed")));
   iree_status_free(status);
+}
+
+TEST_F(FailedTextDiagnosticsTest, FailedUnavailableNoticeKeepsModelCause) {
+  ASSERT_NO_FATAL_FAILURE(Prepare(true, History::kDisabled));
+  // No stream has started. The first submission is the unavailable notice.
+  const int client = Send(
+      R"({"model":"fixture-text","max_tokens":2,"messages":[{"role":"user","content":"ab"}]})");
+  loom_serve_http_claim_t* claim = nullptr;
+  ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &claim));
+  send_allocator_.FailNextOwnerAllocation();
+  const std::string original = DrainModelFailure();
+  EXPECT_FALSE(send_allocator_.armed());
+  EXPECT_TRUE(Read(client, /*allow_empty=*/true).empty());
+  EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_EQ(diagnostics_[0].work_status, original);
+  EXPECT_EQ(diagnostics_[0].delivery, LOOM_SERVICE_DELIVERY_FAILED);
+  EXPECT_NE(diagnostics_[0].delivery_status.find("response allocation witness"),
+            std::string::npos);
+  EXPECT_FALSE(diagnostics_[0].delivery_is_primary());
 }
 
 INSTANTIATE_TEST_SUITE_P(Recording, FailedTextHistoryTest, kHistories);

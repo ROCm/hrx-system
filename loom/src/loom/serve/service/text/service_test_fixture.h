@@ -40,6 +40,7 @@
 #include "loom/serve/testing/stalled_http_client.h"
 #include "loom/serve/transport/http/listener.h"
 #include "loom/service/telemetry/lifecycle.h"
+#include "loom/service/telemetry/testing.h"
 
 namespace loom_serve::testing::text {
 
@@ -75,6 +76,8 @@ class SourceTextServiceTest : public ::testing::Test {
 
   // Document ownership covers every asynchronous native load in this fixture.
   loom_serve::testing::ModelDocument document_;
+  // Rendered by an opted-in test host before the request or service retires.
+  std::vector<loom_service::testing::RequestDiagnostic> diagnostics_;
 
   void SetUp() override;
 
@@ -191,14 +194,16 @@ class SourceTextServiceTest : public ::testing::Test {
     });
   }
 
-  void StartManaged(loom_runtime_pool_idle_policy_t idle = {}) {
+  void StartManaged(
+      loom_runtime_pool_idle_policy_t idle = {},
+      loom_service_request_diagnostic_sink_t diagnostic_sink = {}) {
     ASSERT_EQ(model_, nullptr);
-    http_.Start([this, idle]() -> iree_status_t {
+    http_.Start([this, idle, diagnostic_sink]() -> iree_status_t {
       std::vector<loom_runtime_pool_idle_policy_t> policies(
           loom_runtime_device_group_pool_count(group_));
       policies[0] = idle;
       const loom_serve_model_registration_options_t options = {
-          .device_group = group_, .heartbeat_interval = 0};
+          .device_group = group_, .diagnostic_sink = diagnostic_sink};
       loom_serve_registry_t* registry = nullptr;
       IREE_RETURN_IF_ERROR(loom_serve_registry_allocate(
           0, nullptr, 3, loom_serve_model_registration_factory(&options),
@@ -811,6 +816,8 @@ class TextReplyServiceTest
     ASSERT_NO_FATAL_FAILURE(TextSendFailureServiceTest::SetUp());
     auto options = ServiceOptions();
     options.history_mode = GetParam();
+    options.diagnostic_sink =
+        loom_service::testing::CollectDiagnostics(&diagnostics_);
     IREE_ASSERT_OK(loom_serve_text_service_allocate(
         model_, &options, nullptr, service_allocator_.allocator(), &service_));
     interface_ = loom_serve_text_service_interface(service_);

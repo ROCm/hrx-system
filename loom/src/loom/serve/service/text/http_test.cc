@@ -57,8 +57,8 @@ class TextHttpFixture : public ::testing::Test {
 
   void TearDown() override {
     if (sink_) {
-      loom_serve_text_sink_end(sink_, false,
-                               iree_status_from_code(IREE_STATUS_CANCELLED));
+      loom_serve_text_sink_end(sink_, false, iree_ok_status(), iree_ok_status(),
+                               iree_ok_status());
     }
     if (connection_) {
       loom_serve_http_claim_abort(connection_);
@@ -105,7 +105,8 @@ class TextHttpFixture : public ::testing::Test {
   }
 
   std::string Finish(iree_status_t status = iree_ok_status()) {
-    loom_serve_text_sink_end(sink_, true, status);
+    loom_serve_text_sink_end(sink_, true, status, iree_ok_status(),
+                             iree_ok_status());
     sink_ = nullptr;
     std::string response;
     IREE_EXPECT_OK(http_.Read(client_.release(), false, &response));
@@ -348,14 +349,11 @@ class TextHttpRejectionTest
 TEST_P(TextHttpRejectionTest, PreservesFailureCodeAndAvailability) {
   ASSERT_NO_FATAL_FAILURE(AllocateSink());
   const auto test = GetParam();
-  auto* sink = sink_;
-  sink_ = nullptr;
   bool delivered = false;
-  IREE_ASSERT_OK(loom_serve_text_sink_reply_error(
-      sink, iree_make_status(test.status, "private cause"), {}, &delivered));
+  IREE_ASSERT_OK(
+      loom_serve_text_sink_reply_error(sink_, test.status, {}, &delivered));
   EXPECT_TRUE(delivered);
-  std::string response;
-  IREE_ASSERT_OK(http_.Read(client_.release(), false, &response));
+  const auto response = Finish(iree_make_status(test.status, "private cause"));
   EXPECT_EQ(response.find(test.http), 0u) << response;
   const std::string code = iree_status_code_string(test.status);
   EXPECT_NE(response.find("\"code\":\"" + code + "\""), std::string::npos);
@@ -384,8 +382,10 @@ class TextCheckpointHttpRejectionTest
 TEST_F(TextHttpFixture, ModelFailureReachesPendingCheckpoint) {
   const auto consumer = loom_serve_text_checkpoint_http_consumer(connection_);
   connection_ = nullptr;
-  IREE_ASSERT_OK(consumer.abort(consumer.self,
-                                iree_status_from_code(IREE_STATUS_DATA_LOSS)));
+  bool delivered = false;
+  IREE_ASSERT_OK(consumer.abort(
+      consumer.self, iree_status_from_code(IREE_STATUS_DATA_LOSS), &delivered));
+  EXPECT_TRUE(delivered);
   std::string response;
   IREE_ASSERT_OK(http_.Read(client_.release(), false, &response));
   EXPECT_EQ(response.find("HTTP/1.1 503 "), 0u);

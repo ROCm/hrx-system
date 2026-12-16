@@ -317,7 +317,7 @@ static iree_status_t loom_serve_text_reclaim_idle(
 static iree_status_t loom_serve_text_prepare_admission(void* user_data) {
   loom_serve_text_service_t* service = user_data;
   return loom_serve_text_pending_queue_prepare(
-      &service->pending, service->name, service->default_max_tokens,
+      &service->pending, service->lifecycle.name, service->default_max_tokens,
       service->row_count, service->sessions, &service->pool.geometry,
       &service->preparation);
 }
@@ -771,7 +771,7 @@ static iree_status_t loom_serve_text_admit_request(
                                        service->pending.prepared.prefix);
   }
   const iree_status_t status = loom_serve_text_pending_queue_admit(
-      &service->pending, &service->cache, service->name);
+      &service->pending, &service->cache, service->lifecycle.name);
   loom_serve_text_pending_observe(service);
   return status;
 }
@@ -1012,7 +1012,7 @@ void loom_serve_text_pending_push(
     loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
     loom_serve_text_receipt_t receipt) {
-  IREE_TRACE(submission.sink->model_name = service->name);
+  IREE_TRACE(submission.sink->model_name = service->lifecycle.name);
   IREE_TRACE(submission.sink->request_serial = receipt.serial);
   loom_serve_text_pending_queue_push(&service->pending, submission, protocol,
                                      checkpoint, sequence, receipt);

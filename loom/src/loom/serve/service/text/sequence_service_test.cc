@@ -604,7 +604,8 @@ class RegisteredSequenceServiceTest : public SourceSequenceServiceTest {
 
 TEST_F(RegisteredSequenceServiceTest,
        RegistrationReplacementInvalidatesHandles) {
-  ASSERT_NO_FATAL_FAILURE(StartManaged());
+  ASSERT_NO_FATAL_FAILURE(StartManaged(
+      {}, loom_service::testing::CollectDiagnostics(&diagnostics_)));
   const std::string declaration =
       "{\"name\":\"fixture-text\",\"pool\":\"pool0\",\"base_directory\":\"" +
       std::filesystem::absolute(directory_).string() +
@@ -613,6 +614,7 @@ TEST_F(RegisteredSequenceServiceTest,
       R"(","rows":4,"context_capacity":96,"prefill_capacity":32,"checkpoint_capacity":4,"session_cache_capacity":1}})";
   auto response = Read(Send(declaration, "", "/v1/models/register"));
   ASSERT_EQ(response.find("HTTP/1.1 202"), 0u) << response;
+  EXPECT_NE(Encode("[-1]").find("400 Bad Request"), std::string::npos);
   const auto first = Encode("[0,1,2]");
   ASSERT_NE(first.find("200 OK"), std::string::npos) << first;
   const auto handle = Handle(first);
@@ -640,6 +642,21 @@ TEST_F(RegisteredSequenceServiceTest,
   ASSERT_NE(replacement.find("200 OK"), std::string::npos) << replacement;
   EXPECT_NE(Handle(replacement), handle);
   CheckChunk(replacement, {0, 1, 2}, 0);
+
+  loom_serve_http_server_request_stop(server_);
+  IREE_ASSERT_OK(http_.Join());
+  ASSERT_EQ(diagnostics_.size(), 2u);
+  for (const auto& diagnostic : diagnostics_) {
+    EXPECT_EQ(diagnostic.model, "fixture-text");
+    EXPECT_EQ(diagnostic.request, 1u);
+    EXPECT_EQ(diagnostic.work, LOOM_SERVICE_WORK_DECLINED);
+    EXPECT_EQ(diagnostic.delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
+    EXPECT_NE(diagnostic.stream_ordinal, 0u);
+  }
+  EXPECT_NE(diagnostics_[0].stream_ordinal, diagnostics_[1].stream_ordinal);
+  EXPECT_NE(diagnostics_[0].work_status.find("nonnegative int32"),
+            std::string::npos);
+  EXPECT_NE(diagnostics_[1].work_status.find("NOT_FOUND"), std::string::npos);
 }
 
 }  // namespace

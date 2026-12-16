@@ -806,7 +806,8 @@ static iree_status_t loom_serve_text_registration_prepare(
         .heartbeat_interval = registration->options->heartbeat_interval,
         .schedule_mode = LOOM_SERVICE_TEXT_SCHEDULE_PACKED,
         .packing_mode = LOOM_SERVICE_TEXT_PACKING_MIXED,
-        .continuation_epochs = text->continuation_epochs};
+        .continuation_epochs = text->continuation_epochs,
+        .diagnostic_sink = registration->options->diagnostic_sink};
     status = loom_serve_text_service_allocate(
         registration->model, &options, registration->stream,
         registration->host_allocator, &registration->service);

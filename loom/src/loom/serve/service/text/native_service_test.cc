@@ -79,6 +79,8 @@ class NativeTextRegistryTest : public RegisteredSourceTextServiceTest {
                  },
                  loom_serve_http_server_notification(server_)});
     registration_options_.device_group = group_;
+    registration_options_.diagnostic_sink =
+        loom_service::testing::CollectDiagnostics(&diagnostics_);
     IREE_ASSERT_OK(loom_serve_registry_allocate(
         0, nullptr, 1,
         loom_serve_model_registration_factory(&registration_options_),
@@ -551,14 +553,18 @@ TEST_F(NativeTextRegistryTest,
   waiting.clear();
   ASSERT_NO_FATAL_FAILURE(AdvanceRegistryUntil([&] { return Idle(); }));
   EXPECT_EQ(Model()->service.telemetry.counters->cancelled, capacity);
+  EXPECT_TRUE(diagnostics_.empty());
 
   NativeStream invalid(nullptr, loom_serve_text_stream_close);
   IREE_ASSERT_OK(Open("{", "invalid-json", &invalid));
   ASSERT_NE(invalid, nullptr);
   ASSERT_NO_FATAL_FAILURE(AdvanceRegistryUntil(
       [&] { return loom_serve_text_stream_is_complete(invalid.get()); }));
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        loom_serve_text_stream_status(invalid.get()));
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_EQ(diagnostics_[0].request, capacity + 1);
+  auto cause = loom_serve_text_stream_status(invalid.get());
+  EXPECT_EQ(iree::Status::ToString(cause), diagnostics_[0].work_status);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, cause);
   EXPECT_EQ(Model()->service.telemetry.counters->rejected, 1u);
   NativeStream accepted(nullptr, loom_serve_text_stream_close);
   IREE_ASSERT_OK(Open(body_, "after-rejection", &accepted));
@@ -655,9 +661,12 @@ TEST_F(NativeTextRegistryTest, NativeCheckpointPressureAndRejectionStayLocal) {
   ASSERT_NO_FATAL_FAILURE(AdvanceRegistryUntil([&] {
     return loom_serve_text_checkpoint_control_is_complete(pressured.get());
   }));
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_NOT_FOUND,
-      loom_serve_text_checkpoint_control_status(pressured.get()));
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_EQ(diagnostics_[0].request, 2u);
+  EXPECT_EQ(diagnostics_[0].delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
+  auto cause = loom_serve_text_checkpoint_control_status(pressured.get());
+  EXPECT_EQ(iree::Status::ToString(cause), diagnostics_[0].work_status);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, cause);
   EXPECT_EQ(loom_serve_text_checkpoint_control_result(pressured.get()),
             nullptr);
 

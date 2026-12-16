@@ -63,8 +63,6 @@ struct loom_serve_text_service_t {
   uint64_t media_preparation_end;
   // Native choice pool and text policy, joined before model retirement.
   loom_service_execution_reconfiguration_t* reconfiguration;
-  // Borrowed deployment name, independent of the source policy identity.
-  iree_string_view_t name;
   // Number of allocated device/session rows.
   iree_host_size_t row_count;
   // Resident owner ceiling, independent of active epoch size; zero is
