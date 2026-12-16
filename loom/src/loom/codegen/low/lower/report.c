@@ -224,6 +224,13 @@ static iree_status_t loom_low_lower_report_prepare_selected_plan(
                                     LOOM_LOW_LOWER_SELECTED_PLAN_ELIDED)) {
       row.cache_policy =
           loom_low_source_memory_unencoded_cache_policy(&memory->access);
+      if (iree_any_bit_set(selected_plan->flags,
+                           LOOM_LOW_LOWER_SELECTED_PLAN_RULE_CACHE_POLICY)) {
+        row.cache_policy.effect =
+            row.cache_policy.temporal == LOOM_CACHE_TEMPORAL_REGULAR
+                ? LOOM_CACHE_POLICY_EFFECT_DEFAULT
+                : LOOM_CACHE_POLICY_EFFECT_ENCODED;
+      }
     }
     row.selection_kind = LOOM_LOW_LOWER_REPORT_SELECTION_RULE;
     row.rule_set_index = selected_plan->selection.rule.rule_set_index;

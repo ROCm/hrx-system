@@ -1505,6 +1505,9 @@ enum loom_memory_access_flag_bits_e {
   // Omission is type-universal. This changes no accessed bytes or execution
   // semantics and is consumed before physical Low memory flags are formed.
   LOOM_MEMORY_ACCESS_FLAG_TYPE_DISJOINT = 1u << 4,
+  // A selected Low memory packet requests low retention. This physical
+  // modifier adds no observability, ordering, or visibility requirement.
+  LOOM_MEMORY_ACCESS_FLAG_NON_TEMPORAL = 1u << 5,
 };
 typedef uint8_t loom_memory_access_flags_t;
 

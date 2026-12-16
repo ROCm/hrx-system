@@ -52,13 +52,14 @@ typedef struct loom_low_lower_resolved_emit_t {
   const loom_low_lower_emit_t* emit;
   // Program-position descriptor resolved during planning.
   loom_low_lower_resolved_descriptor_t descriptor;
-  // Source access semantics for this memory packet; zero for address setup.
-  uint32_t access_flags : 2;
+  // Physical Low access flags. Their bit positions are shared with source
+  // modifiers, so the retained mask includes holes for source-only flags.
+  uint64_t access_flags : 6;
   // Operand ordinals with retained materializer recipes in the row payload.
-  uint32_t materializer_mask : LOOM_LOW_LOWER_EMIT_MAX_OPERANDS;
+  uint64_t materializer_mask : LOOM_LOW_LOWER_EMIT_MAX_OPERANDS;
   // Fact-derived source references retained in the row payload.
   // Bits address operand refs; set bits have packed value IDs.
-  uint32_t source_value_mask : LOOM_LOW_LOWER_EMIT_MAX_OPERANDS;
+  uint64_t source_value_mask : LOOM_LOW_LOWER_EMIT_MAX_OPERANDS;
   // Byte offset from this row to materializer recipes, attributes, optional
   // read-only attribute IDs, copied operand type IDs, canonical result type
   // IDs, optional lane plan, fact-derived source values, and an optional
@@ -66,8 +67,12 @@ typedef struct loom_low_lower_resolved_emit_t {
   // Zero for an empty payload. All rows and their aligned payloads share one
   // function-arena allocation. Elided recipes retain descriptor identity
   // without executable payloads.
-  uint32_t data_offset;
+  uint64_t data_offset : 28;
 } loom_low_lower_resolved_emit_t;
+static_assert((LOOM_MEMORY_ACCESS_FLAG_VOLATILE |
+               LOOM_MEMORY_ACCESS_FLAG_ATOMIC |
+               LOOM_MEMORY_ACCESS_FLAG_NON_TEMPORAL) < (1u << 6),
+              "resolved emits must retain all physical access flags");
 static_assert(sizeof(loom_low_lower_resolved_emit_t) == 2 * sizeof(void*) + 8,
               "resolved emit rows must retain compact operand masks");
 

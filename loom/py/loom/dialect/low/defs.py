@@ -1290,8 +1290,8 @@ low_op = Op(
     phase=OpPhase.EXECUTABLE,
     doc=(
         "Descriptor-backed target instruction over virtual registers. Memory "
-        "access flags constrain each instruction instance independently of its "
-        "descriptor and machine cache controls. Volatile preserves dynamic "
+        "access flags describe individual instructions. Non-temporal requests "
+        "low retention on packets that support it. Volatile preserves dynamic "
         "memory observations and their order; it supplies no atomicity, "
         "synchronization, or cache-coherence guarantee. Atomic preserves each "
         "indivisible observation and same-location issue order without ordering "

@@ -97,8 +97,13 @@ LowMemoryAccessFlags = EnumDef(
                 "Independent addresses do not require ordered completion."
             ),
         ),
+        EnumCase(
+            "non_temporal",
+            32,
+            doc=("Request low retention for a physical memory access with little expected reuse. This hint adds no observability or ordering."),
+        ),
     ],
-    doc="Physical memory observation semantics for descriptor-backed instructions.",
+    doc="Physical memory access modifiers for descriptor-backed instructions.",
     c_type="loom_memory_access_flags_t",
     c_const_prefix="LOOM_MEMORY_ACCESS_FLAG",
     c_include="loom/ops/op_defs.h",

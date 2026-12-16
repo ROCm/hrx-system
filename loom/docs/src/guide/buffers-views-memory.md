@@ -293,6 +293,12 @@ control (`slc`), as do CDNA3 and CDNA4 (`nt`). They can express the first
 row and leave split preferences unencoded. GFX12 uses scoped temporal
 hints and can carry the first row on a scalar or vector load.
 
+SPIR-V uses the `Nontemporal` memory operand for device-scoped storage
+buffer accesses and workgroup-scoped workgroup accesses. It preserves
+alignment and volatility. This operand cannot express split preferences
+and is unavailable on atomic instructions. On x86, Wasm, the VM, and XDNA
+these preferences leave ordinary loads and stores unchanged.
+
 The pair is advisory. A non-temporal load promises neither cache bypass nor a
 speedup. A target may use its ordinary instruction if that already implements
 the preference or if the access has no matching controls. A uniform load can

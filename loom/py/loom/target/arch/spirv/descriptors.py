@@ -872,6 +872,11 @@ def _address_conversion_descriptors() -> tuple[Descriptor, ...]:
     return tuple(descriptors)
 
 
+# OpLoad, OpStore and the corresponding cooperative matrix instructions
+# take Memory Operands. Atomic operations have distinct operand layouts.
+_MEMORY_OPERAND_FLAGS = (EffectFlag.DEPENDENCY, EffectFlag.SUPPORTS_NON_TEMPORAL)
+
+
 def _storage_buffer_effect(
     kind: EffectKind,
     scalar: StorageBufferScalar | StorageBufferVector,
@@ -879,7 +884,7 @@ def _storage_buffer_effect(
     return Effect(
         kind,
         memory_space=MemorySpace.GLOBAL,
-        flags=(EffectFlag.DEPENDENCY,),
+        flags=_MEMORY_OPERAND_FLAGS,
         width_bits=scalar.byte_width * 8,
     )
 
@@ -894,7 +899,7 @@ def _logical_storage_effect(
         memory_space=MemorySpace.WORKGROUP
         if space == "workgroup"
         else MemorySpace.STACK,
-        flags=(EffectFlag.DEPENDENCY,),
+        flags=_MEMORY_OPERAND_FLAGS,
         width_bits=scalar.byte_width * 8,
     )
 
@@ -907,7 +912,7 @@ def _cooperative_matrix_effect(kind: EffectKind, memory_space: str) -> Effect:
         memory_space=(
             MemorySpace.WORKGROUP if memory_space == "workgroup" else MemorySpace.GLOBAL
         ),
-        flags=(EffectFlag.DEPENDENCY,),
+        flags=_MEMORY_OPERAND_FLAGS,
     )
 
 

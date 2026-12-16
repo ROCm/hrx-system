@@ -103,3 +103,15 @@ low.func.def target<test.low.core>(@target) @non_memory_atomic_modifier(%left: r
   %sum = test.add.i32<atomic> %left, %right
   return %sum
 }
+
+// ====
+// RUN: verify
+
+test.target<low_core> @target
+
+// A descriptor can read memory without supporting a locality operand.
+low.func.def target<test.low.core>(@target) @unsupported_hint(%address: reg<test.ptr>) -> (reg<test.i32 x4>) asm {
+  // ERROR@+1: TARGET/090 {descriptor="test.load.v4i32", function_name="unsupported_hint"}
+  %value = test.load.v4i32<non_temporal> %address
+  return %value
+}

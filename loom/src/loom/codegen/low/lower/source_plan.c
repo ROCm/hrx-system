@@ -624,19 +624,8 @@ static bool loom_low_lower_selected_plan_preserves_volatile_memory(
     return iree_any_bit_set(selected_plan->selection.target.access_flags,
                             LOOM_MEMORY_ACCESS_FLAG_VOLATILE);
   }
-  const loom_low_lower_rule_t* rule =
-      loom_low_lower_selected_plan_rule(selected_plan);
-  if (rule == NULL || selected_plan->data.rule.resolved_emits == NULL) {
-    return false;
-  }
-  for (uint16_t i = 0; i < rule->emit_count; ++i) {
-    if (iree_any_bit_set(
-            selected_plan->data.rule.resolved_emits[i].access_flags,
-            LOOM_MEMORY_ACCESS_FLAG_VOLATILE)) {
-      return true;
-    }
-  }
-  return false;
+  return iree_any_bit_set(selected_plan->flags,
+                          LOOM_LOW_LOWER_SELECTED_PLAN_RULE_VOLATILE);
 }
 
 static iree_status_t loom_low_lower_finalize_selected_plan_phase(

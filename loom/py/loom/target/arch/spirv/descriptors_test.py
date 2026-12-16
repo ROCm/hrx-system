@@ -668,6 +668,25 @@ def test_result_asm_recipes_cover_every_spirv_descriptor_family() -> None:
         assert actual_forms[key].result_value_types == (), key
 
 
+def test_non_temporal_memory_operands_cover_loads_and_stores() -> None:
+    memory_instructions = (
+        "OpLoad.",
+        "OpStore.",
+        "OpCooperativeMatrixLoadKHR.",
+        "OpCooperativeMatrixStoreKHR.",
+    )
+    for descriptor in SPIRV_LOGICAL_CORE_DESCRIPTOR_SET.descriptors:
+        supports_hint = descriptor.mnemonic.startswith(memory_instructions)
+        enabled = [
+            effect
+            for effect in descriptor.effects
+            if EffectFlag.SUPPORTS_NON_TEMPORAL in effect.flags
+        ]
+        assert len(enabled) == int(supports_hint), descriptor.key
+        if enabled:
+            assert enabled[0].is_memory_access
+
+
 def test_narrow_payloads_only_need_storage_capabilities_at_the_buffer_edge() -> None:
     descriptors = {
         descriptor.key: descriptor

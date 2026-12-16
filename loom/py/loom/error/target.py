@@ -1522,21 +1522,24 @@ ERR_TARGET_089 = ErrorDef(
     ),
 )
 
-# ERR_TARGET_090: Memory access modifier applied to a non-memory packet.
+# ERR_TARGET_090: Unsupported memory access modifier on a Low packet.
 ERR_TARGET_090 = ErrorDef(
     domain=ErrorDomain.TARGET,
     code=90,
     severity=Severity.ERROR,
-    summary="Memory access modifier applied to a non-memory packet.",
+    summary="Unsupported memory access modifier on a Low packet.",
     message=(
-        "Low instruction '{descriptor}' in '@{function_name}' carries memory "
-        "access semantics but its descriptor declares no memory read or write"
+        "Low instruction '{descriptor}' in '@{function_name}' does not support "
+        "the requested memory access modifiers"
     ),
     params=(
         ErrorParam("descriptor", ParamKind.STRING),
         ErrorParam("function_name", ParamKind.STRING),
     ),
-    fix_hint="Apply memory access modifiers only to a descriptor-backed memory access.",
+    fix_hint=(
+        "Memory access modifiers require a descriptor-backed read or write. "
+        "The non_temporal modifier also requires a matching instruction control."
+    ),
 )
 
 # ERR_TARGET_091: Returning paths have no common native result carrier.

@@ -3720,8 +3720,18 @@ static iree_status_t loom_low_verify_effect(uint32_t effect_index,
                                             const loom_low_effect_t* effect) {
   IREE_RETURN_IF_ERROR(loom_low_verify_known_flags(
       effect->flags,
-      LOOM_LOW_EFFECT_FLAG_ORDERED | LOOM_LOW_EFFECT_FLAG_DEPENDENCY, "effect",
-      effect_index));
+      LOOM_LOW_EFFECT_FLAG_ORDERED | LOOM_LOW_EFFECT_FLAG_DEPENDENCY |
+          LOOM_LOW_EFFECT_FLAG_SUPPORTS_NON_TEMPORAL,
+      "effect", effect_index));
+  if (iree_any_bit_set(effect->flags,
+                       LOOM_LOW_EFFECT_FLAG_SUPPORTS_NON_TEMPORAL) &&
+      !loom_low_effect_is_memory_access(effect)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "low effect %" PRIu32
+        " supports non-temporal access without a memory read or write",
+        effect_index);
+  }
   if (effect->kind == LOOM_LOW_EFFECT_KIND_UNKNOWN) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "low effect %" PRIu32 " has unknown kind",

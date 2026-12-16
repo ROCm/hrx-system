@@ -335,8 +335,8 @@ typedef struct loom_low_source_memory_access_plan_t {
   bool reads_entry_contents;
 } loom_low_source_memory_access_plan_t;
 
-// Ordinary address recipes carry no advisory cache fields. Retain the
-// request in detail reports even when the instruction cannot encode it.
+// Retain an explicit request in detail reports when the selected access
+// has no matching cache controls.
 static inline loom_cache_policy_resolution_t
 loom_low_source_memory_unencoded_cache_policy(
     const loom_low_source_memory_access_plan_t* access) {

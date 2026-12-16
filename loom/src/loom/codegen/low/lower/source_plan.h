@@ -69,6 +69,10 @@ enum loom_low_lower_selected_plan_flag_bits_e {
   LOOM_LOW_LOWER_SELECTED_PLAN_CLAIMED = (uint8_t)1u << 1,
   // Target-dependent rule payload finalization is complete for this plan.
   LOOM_LOW_LOWER_SELECTED_PLAN_RULE_FINALIZED = (uint8_t)1u << 2,
+  // A memory packet in the rule preserves the source volatile observation.
+  LOOM_LOW_LOWER_SELECTED_PLAN_RULE_VOLATILE = (uint8_t)1u << 3,
+  // The rule's memory packets implement the requested locality preference.
+  LOOM_LOW_LOWER_SELECTED_PLAN_RULE_CACHE_POLICY = (uint8_t)1u << 4,
 };
 typedef uint8_t loom_low_lower_selected_plan_flags_t;
 
@@ -155,7 +159,7 @@ typedef struct loom_low_lower_selected_plan_t {
   } data;
   // Selected plan representation.
   loom_low_lower_selected_plan_kind_t kind;
-  // Selection lifecycle flags.
+  // Selection lifecycle and retained packet properties.
   loom_low_lower_selected_plan_flags_t flags;
   union {
     struct {
