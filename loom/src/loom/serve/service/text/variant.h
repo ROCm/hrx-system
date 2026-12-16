@@ -34,7 +34,7 @@ iree_status_t loom_serve_text_variant_compile_async(
 // excludes peer admission until the new peak has been published.
 iree_status_t loom_serve_text_variant_bind(
     const loom_serve_text_variant_t* variant, loom_serve_text_model_t* owner,
-    iree_vm_module_t* module, loom_runtime_residency_t* residency);
+    iree_vm_module_t* module);
 
 #ifdef __cplusplus
 }  // extern "C"

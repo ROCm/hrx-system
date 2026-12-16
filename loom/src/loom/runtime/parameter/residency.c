@@ -1073,44 +1073,6 @@ uint64_t loom_runtime_residency_activation_footprint(
                      .minimum_bytes;
 }
 
-iree_status_t loom_runtime_residency_check_working_set(
-    const loom_runtime_residency_t* residency, iree_host_size_t extent_count,
-    const iree_device_size_t* extents) {
-  const uint64_t limit =
-      residency->cache->pool
-          ? loom_runtime_memory_pool_limit(residency->cache->pool)
-          : UINT64_MAX;
-  uint64_t remaining = limit;
-  for (iree_host_size_t i = 0; i < residency->group_count; ++i) {
-    const uint64_t required =
-        loom_runtime_residency_group_statistics(residency->entries[i].group)
-            .reserved_bytes;
-    // Registration established that the distinct parameter groups fit alone.
-    remaining -= required;
-  }
-  const uint64_t workspace_capacity = remaining;
-  for (iree_host_size_t i = 0; i < extent_count; ++i) {
-    if (extents[i] > remaining) {
-      return iree_make_status(
-          IREE_STATUS_RESOURCE_EXHAUSTED,
-          "model parameters and invocation working set exceed the serving "
-          "memory limit of %" PRIu64 " bytes",
-          limit);
-    }
-    remaining -= extents[i];
-  }
-  if (loom_runtime_residency_workspace_headroom(residency->cache,
-                                                workspace_capacity - remaining)
-          .minimum_bytes > workspace_capacity) {
-    return iree_make_status(
-        IREE_STATUS_RESOURCE_EXHAUSTED,
-        "model invocation workspace slabs exceed the serving memory limit of "
-        "%" PRIu64 " bytes",
-        limit);
-  }
-  return iree_ok_status();
-}
-
 static uint64_t loom_runtime_residency_private_peak(uint64_t activation_bytes,
                                                     uint64_t private_bytes,
                                                     uint64_t output_bytes) {
@@ -1121,31 +1083,6 @@ static uint64_t loom_runtime_residency_private_peak(uint64_t activation_bytes,
   return iree_max(private_bytes, activation_bytes > output_bytes
                                      ? activation_bytes - output_bytes
                                      : 0);
-}
-
-iree_status_t loom_runtime_residency_prepare_working_set(
-    loom_runtime_residency_t* residency, uint64_t private_bytes,
-    uint64_t output_bytes) {
-  const iree_device_size_t extents[] = {
-      loom_runtime_residency_private_peak(
-          loom_runtime_residency_activation_workspace(residency), private_bytes,
-          output_bytes),
-      output_bytes};
-  IREE_RETURN_IF_ERROR(loom_runtime_residency_check_working_set(
-      residency, IREE_ARRAYSIZE(extents), extents));
-  IREE_ASSERT(!residency->pin_count);
-  residency->private_bytes = private_bytes;
-  residency->output_bytes = output_bytes;
-  return iree_ok_status();
-}
-
-iree_status_t loom_runtime_residency_prepare_invocation(
-    loom_runtime_residency_t* residency, loom_runtime_workspace_plan_t plan) {
-  uint64_t private_bytes = 0, output_bytes = 0;
-  IREE_RETURN_IF_ERROR(loom_runtime_workspace_prepare(
-      residency->cache->workspace, plan, &private_bytes, &output_bytes));
-  return loom_runtime_residency_prepare_working_set(residency, private_bytes,
-                                                    output_bytes);
 }
 
 static bool loom_runtime_residency_contains_group(
@@ -1328,17 +1265,34 @@ static bool loom_runtime_residency_private_peak_fits(
                                                budget.workspace);
 }
 
-iree_status_t loom_runtime_residency_check_private_peak(
-    const loom_runtime_residency_t* residency, uint64_t private_bytes) {
-  IREE_RETURN_IF_ERROR(
-      loom_runtime_residency_cache_query_status(residency->cache));
-  const iree_device_size_t extents[] = {
-      loom_runtime_residency_private_peak(
-          loom_runtime_residency_activation_workspace(residency), private_bytes,
-          residency->output_bytes),
-      residency->output_bytes};
-  IREE_RETURN_IF_ERROR(loom_runtime_residency_check_working_set(
-      residency, IREE_ARRAYSIZE(extents), extents));
+iree_status_t loom_runtime_residency_prepare_invocation(
+    loom_runtime_residency_t* residency, loom_runtime_workspace_plan_t plan) {
+  IREE_ASSERT(!residency->pin_count ||
+              (!plan.output && !residency->output_bytes));
+  loom_runtime_residency_cache_t* cache = residency->cache;
+  uint64_t private_bytes = 0, output_bytes = 0;
+  IREE_RETURN_IF_ERROR(loom_runtime_workspace_prepare(
+      cache->workspace, plan, &private_bytes, &output_bytes));
+  // Registration established that the groups and cold activation fit.
+  // Activation completes before any of these buffers are allocated.
+  const uint64_t limit =
+      cache->pool ? loom_runtime_memory_pool_limit(cache->pool) : UINT64_MAX;
+  const uint64_t required = loom_runtime_residency_workspace_headroom(
+                                cache, private_bytes + output_bytes)
+                                .minimum_bytes;
+  const uint64_t parameters =
+      loom_runtime_residency_statistics(residency).reserved_bytes;
+  if (required > limit - parameters) {
+    return iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "model parameters and invocation working set exceed the serving "
+        "memory limit of %" PRIu64 " bytes (%" PRIu64
+        " parameter bytes, %" PRIu64 " workspace bytes)",
+        limit, parameters, required);
+  }
+  if (residency->pin_count) {
+    IREE_RETURN_IF_ERROR(loom_runtime_residency_cache_query_status(cache));
+  }
   if (residency->pin_count && private_bytes > residency->private_bytes &&
       !loom_runtime_residency_private_peak_fits(residency, private_bytes)) {
     // Completed failures may still be charged. Refresh only under pressure;
@@ -1351,12 +1305,9 @@ iree_status_t loom_runtime_residency_check_private_peak(
           "replacement command workspace exceeds available serving capacity");
     }
   }
-  return iree_ok_status();
-}
-
-void loom_runtime_residency_set_private_peak(
-    loom_runtime_residency_t* residency, uint64_t private_bytes) {
   residency->private_bytes = private_bytes;
+  residency->output_bytes = output_bytes;
+  return iree_ok_status();
 }
 
 // Borrowed for one serialized admission, before either state or parameters

@@ -284,6 +284,13 @@ static iree_status_t loom_serve_text_load_activate(
   return loom_serve_text_warmup_status(model->warmup);
 }
 
+static iree_status_t loom_serve_text_reserve_commands(
+    void* self, iree_hal_pool_reservation_request_t requirement) {
+  return loom_runtime_residency_prepare_invocation(
+      (loom_runtime_residency_t*)self,
+      (loom_runtime_workspace_plan_t){.scratch = requirement});
+}
+
 static iree_status_t loom_serve_text_load_link(loom_serve_text_load_t* load) {
   loom_serve_text_model_t* model = load->model;
   iree_arena_initialize(loom_runtime_host_block_pool(
@@ -337,15 +344,13 @@ static iree_status_t loom_serve_text_load_link(loom_serve_text_load_t* load) {
   for (iree_host_size_t i = 0; i < model->stage_count; ++i) {
     model->stage_bindings[i] = loom_serve_text_stage_binding(&model->stages[i]);
   }
+  const loom_runtime_module_workspace_t workspace = {
+      .self = model->residency, .reserve = loom_serve_text_reserve_commands};
   IREE_RETURN_IF_ERROR(loom_serve_text_control_initialize(
       &model->source, model->execution, model->transfer, &model->state,
       model->token_capacity, model->span_capacity, model->stage_count,
-      model->stage_bindings, model->host_allocator, &model->control));
-  model->stage_workspace_bytes =
-      loom_runtime_module_workspace_requirement(model->control.native_module)
-          .allocation_size;
-  IREE_RETURN_IF_ERROR(loom_runtime_residency_prepare_working_set(
-      model->residency, model->stage_workspace_bytes, 0));
+      model->stage_bindings, workspace, model->host_allocator,
+      &model->control));
   iree_async_proactor_t* proactor = NULL;
   IREE_RETURN_IF_ERROR(iree_async_proactor_pool_get(
       loom_runtime_host_proactor_pool(
@@ -853,16 +858,11 @@ iree_status_t loom_serve_text_model_compile_variant_async(
 iree_status_t loom_serve_text_model_select_variant(
     loom_serve_text_model_t* model, const loom_serve_text_variant_t* variant) {
   if (variant) {
-    return loom_serve_text_variant_bind(
-        variant, model, model->control.native_module, model->residency);
+    return loom_serve_text_variant_bind(variant, model,
+                                        model->control.native_module);
   }
-  IREE_RETURN_IF_ERROR(loom_runtime_residency_check_private_peak(
-      model->residency, model->stage_workspace_bytes));
-  IREE_RETURN_IF_ERROR(loom_runtime_module_bind_stages(
-      model->control.native_module, model->stage_count, model->stage_bindings));
-  loom_runtime_residency_set_private_peak(model->residency,
-                                          model->stage_workspace_bytes);
-  return iree_ok_status();
+  return loom_runtime_module_bind_stages(
+      model->control.native_module, model->stage_count, model->stage_bindings);
 }
 
 loom_serve_text_row_t* loom_serve_text_model_row(loom_serve_text_model_t* model,

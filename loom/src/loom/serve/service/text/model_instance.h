@@ -67,8 +67,6 @@ struct loom_serve_text_model_t {
   iree_host_size_t stage_count;
   // Original native bindings borrowing stages, retained for explicit restore.
   loom_runtime_stage_t* stage_bindings;
-  // Original command private peak, retained for explicit variant restoration.
-  uint64_t stage_workspace_bytes;
   // Maximum input positions admitted in one device epoch.
   iree_host_size_t token_capacity;
   // Maximum distinct rows admitted in one device epoch.

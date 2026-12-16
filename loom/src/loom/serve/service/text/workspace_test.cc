@@ -97,8 +97,8 @@ TEST_F(SourceTextServiceTest, NativeWorkspaceReplacementPreservesAdmission) {
   if (pool) {
     // Independently prepared work uses ordinary admission. The selected text
     // transient must remain charged between epochs, not only during selection.
-    IREE_ASSERT_OK(loom_runtime_residency_prepare_working_set(peer_residency,
-                                                              peer_bytes(), 0));
+    IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+        peer_residency, {.scratch = {peer_bytes(), 1}}));
     loom_runtime_residency_admission_t admission;
     IREE_ASSERT_OK(
         loom_runtime_residency_try_admit(peer_residency, &admission));
@@ -142,8 +142,8 @@ TEST_F(SourceTextServiceTest, NativeWorkspaceReplacementPreservesAdmission) {
       cold_row, LOOM_SERVE_TEXT_RESERVE_FRESH, nullptr, 32, &admitted));
   ASSERT_TRUE(admitted);
   if (pool) {
-    IREE_ASSERT_OK(loom_runtime_residency_prepare_working_set(peer_residency,
-                                                              peer_bytes(), 0));
+    IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+        peer_residency, {.scratch = {peer_bytes(), 1}}));
     loom_runtime_residency_admission_t admission;
     IREE_ASSERT_OK(
         loom_runtime_residency_try_admit(peer_residency, &admission));

@@ -499,8 +499,8 @@ TEST_F(NativeDecisionServiceTest, DeviceOutputEscapesBeforeServiceRetirement) {
   IREE_ASSERT_OK(loom_runtime_residency_allocate(cache, consumer_, 0, nullptr,
                                                  iree_allocator_system(),
                                                  &consumer_residency_));
-  IREE_ASSERT_OK(loom_runtime_residency_prepare_working_set(consumer_residency_,
-                                                            kMemoryLimit, 0));
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      consumer_residency_, {.scratch = {kMemoryLimit, 1}}));
   loom_runtime_residency_admission_t admission;
   IREE_ASSERT_OK(
       loom_runtime_residency_try_admit(consumer_residency_, &admission));

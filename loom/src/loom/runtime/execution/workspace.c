@@ -320,7 +320,7 @@ iree_status_t loom_runtime_workspace_prepare(
     loom_runtime_workspace_t* workspace, loom_runtime_workspace_plan_t plan,
     uint64_t* out_private_bytes, uint64_t* out_output_bytes) {
   uint64_t total = 0, output = 0;
-  iree_device_size_t length = 0, alignment = 0;
+  iree_device_size_t alignment = 0;
   const bool elastic = workspace && workspace->virtual_pool;
   iree_device_size_t available = elastic ? workspace->length : 0;
   iree_status_t status = iree_ok_status();
@@ -356,7 +356,15 @@ iree_status_t loom_runtime_workspace_prepare(
         available -= bytes;
       }
     } else {
-      length = iree_max(length, bytes);
+      // Fixed pools size a preferred slab for the simultaneous transaction.
+      // Separately ordered command scratch may need a larger slab of its own.
+      if (i < plan.count &&
+          !iree_device_size_checked_align(
+              bytes, iree_max(request->min_alignment, 1), &bytes)) {
+        status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                                  "invocation alignment exceeds address space");
+        break;
+      }
       alignment = iree_max(alignment, request->min_alignment);
     }
     if (!iree_checked_add_u64(total, padding, &total) ||
@@ -369,7 +377,9 @@ iree_status_t loom_runtime_workspace_prepare(
     }
   }
   IREE_RETURN_IF_ERROR(status);
-  if (workspace && length) {
+  if (workspace && !elastic && total) {
+    const iree_device_size_t length = iree_max(
+        total - plan.scratch.allocation_size, plan.scratch.allocation_size);
     IREE_RETURN_IF_ERROR(
         loom_runtime_workspace_reserve(workspace, length, alignment));
   }

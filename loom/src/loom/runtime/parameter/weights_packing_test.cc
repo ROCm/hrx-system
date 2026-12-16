@@ -150,18 +150,22 @@ TEST_P(WeightPackingTest,
   IREE_ASSERT_OK(Register(0, 0, 1));
   const uint64_t weights =
       loom_runtime_residency_statistics(residencies_[0]).reserved_bytes;
-  const uint64_t limit =
-      pool_ ? loom_runtime_memory_pool_limit(pool_) : UINT64_MAX;
-  const uint64_t headroom = limit - weights;
-  const iree_device_size_t fitting[] = {headroom / 2, headroom - headroom / 2};
-  IREE_ASSERT_OK(loom_runtime_residency_check_working_set(
-      residencies_[0], IREE_ARRAYSIZE(fitting), fitting));
-  const iree_device_size_t impossible[] = {headroom / 2,
-                                           headroom - headroom / 2, 1};
+  // Fixed backing has no configured ceiling. Exercise address-space
+  // overflow there without registering an unrealizable preferred slab.
+  const uint64_t headroom =
+      pool_ ? loom_runtime_memory_pool_limit(pool_) - weights : kSlabBytes;
+  const iree_hal_pool_reservation_request_t requests[] = {
+      {headroom / 2, 1}, {headroom - headroom / 2, 1}};
+  loom_runtime_workspace_plan_t plan = {
+      .count = IREE_ARRAYSIZE(requests),
+      .requests = requests,
+  };
+  IREE_ASSERT_OK(
+      loom_runtime_residency_prepare_invocation(residencies_[0], plan));
+  plan.scratch = {pool_ ? 1u : UINT64_MAX, 1};
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_RESOURCE_EXHAUSTED,
-      loom_runtime_residency_check_working_set(
-          residencies_[0], IREE_ARRAYSIZE(impossible), impossible));
+      loom_runtime_residency_prepare_invocation(residencies_[0], plan));
   const auto before = loom_runtime_residency_snapshot(residencies_[0]);
   EXPECT_FALSE(before.active);
   EXPECT_EQ(before.pin_count, 0u);
@@ -255,7 +259,7 @@ TEST_P(WeightPackingTest, InvocationWorkingSetRetiresColdActivationCredit) {
                                    "packing_policy.loom"));
   IREE_ASSERT_OK(Register(0, 0, 1));
   IREE_ASSERT_OK(
-      loom_runtime_residency_prepare_working_set(residencies_[0], 0, 0));
+      loom_runtime_residency_prepare_invocation(residencies_[0], {}));
   loom_runtime_residency_admission_t admission;
   loom_runtime_memory_operation_t* operation = nullptr;
   loom_runtime_memory_range_t range = {};
@@ -378,9 +382,9 @@ TEST_P(WeightPackingTest,
     loom_runtime_residency_release(residencies_[1]);
   }
   if (pool_) {
-    IREE_EXPECT_STATUS_IS(
-        IREE_STATUS_RESOURCE_EXHAUSTED,
-        loom_runtime_residency_check_private_peak(residencies_[0], 1));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                          loom_runtime_residency_prepare_invocation(
+                              residencies_[0], {.scratch = {1, 1}}));
   }
   loom_runtime_residency_release(residencies_[1]);
   loom_runtime_residency_release(residencies_[0]);
@@ -398,8 +402,9 @@ TEST_P(WeightPackingTest,
                                    {{path_.path()}, {adapter_path_.path()}},
                                    "packing_policy.loom"));
   IREE_ASSERT_OK(Register(0, 0, 1));
-  IREE_ASSERT_OK(
-      loom_runtime_residency_prepare_working_set(residencies_[0], 0, 1));
+  const iree_hal_pool_reservation_request_t output = {1, 1};
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      residencies_[0], {.count = 1, .requests = &output, .output = &output}));
   loom_runtime_residency_set_pinned(residencies_[0], true);
   IREE_ASSERT_OK(loom_runtime_residency_acquire_wait(residencies_[0]));
   ASSERT_NO_FATAL_FAILURE(CheckPackedOn(execution_));
@@ -412,7 +417,7 @@ TEST_P(WeightPackingTest,
   // The next invocation produces no output, but the previous consumer's view
   // retains its independently charged bound after the producer has finished.
   IREE_ASSERT_OK(
-      loom_runtime_residency_prepare_working_set(residencies_[0], 0, 0));
+      loom_runtime_residency_prepare_invocation(residencies_[0], {}));
   loom_runtime_residency_admission_t admission;
   loom_runtime_memory_operation_t* operation = nullptr;
   loom_runtime_memory_range_t range = {};
@@ -428,8 +433,8 @@ TEST_P(WeightPackingTest,
     EXPECT_EQ(operation, nullptr);
   }
   iree_hal_buffer_release(escaping);
-  IREE_ASSERT_OK(
-      loom_runtime_residency_prepare_working_set(residencies_[0], 1, 0));
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      residencies_[0], {.scratch = {1, 1}}));
   if (pool_) {
     IREE_ASSERT_OK(loom_runtime_residency_try_admit_state(
         residencies_[0], 1, &range, nullptr, nullptr, 0, &admission,
@@ -437,8 +442,8 @@ TEST_P(WeightPackingTest,
     EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
     EXPECT_EQ(operation, nullptr);
   }
-  IREE_ASSERT_OK(loom_runtime_residency_check_private_peak(residencies_[0], 0));
-  loom_runtime_residency_set_private_peak(residencies_[0], 0);
+  IREE_ASSERT_OK(
+      loom_runtime_residency_prepare_invocation(residencies_[0], {}));
   IREE_ASSERT_OK(loom_runtime_residency_try_admit_state(
       residencies_[0], pool_ ? 1 : 0, &range, nullptr, nullptr, 0, &admission,
       &operation));
@@ -468,8 +473,8 @@ TEST_P(WeightPackingTest,
   IREE_ASSERT_OK(loom_runtime_residency_allocate(
       ResidencyCache(), shared_execution_, 0, nullptr, host_allocator_,
       &residencies_[1]));
-  IREE_ASSERT_OK(loom_runtime_residency_prepare_working_set(residencies_[1],
-                                                            kSlabBytes, 0));
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      residencies_[1], {.scratch = {kSlabBytes, 1}}));
   execution_code_ = IREE_STATUS_RESOURCE_EXHAUSTED;
   {
     ScopedNativeHold hold(device_owner_);

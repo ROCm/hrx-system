@@ -89,7 +89,8 @@ iree_status_t loom_serve_text_control_initialize(
     iree_hal_queue_t* transfer, const loom_serve_text_state_t* state,
     iree_host_size_t token_capacity, iree_host_size_t span_capacity,
     iree_host_size_t stage_count, const loom_runtime_stage_t* stages,
-    iree_allocator_t host_allocator, loom_serve_text_control_t* out_control);
+    loom_runtime_module_workspace_t workspace, iree_allocator_t host_allocator,
+    loom_serve_text_control_t* out_control);
 
 // Drops VM references before native retirement, without freeing queue-visible
 // host payloads. The owner first joins CPU invocation and stops submissions.

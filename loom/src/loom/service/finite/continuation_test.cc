@@ -227,8 +227,13 @@ class ContinuingSource {
                loom_service_specialization_result_t* result) {
               *result = {
                   .complete = true,
-                  .rejection = loom_runtime_residency_prepare_working_set(
-                      static_cast<ContinuingSource*>(p)->residency_, 68, 16),
+                  .rejection = loom_runtime_residency_prepare_invocation(
+                      static_cast<ContinuingSource*>(p)->residency_,
+                      {
+                          .count = IREE_ARRAYSIZE(kStorage),
+                          .requests = kStorage,
+                          .output = &kStorage[1],
+                      }),
               };
               return iree_ok_status();
             },
@@ -405,11 +410,8 @@ class ContinuingSource {
           execution, upload_count, uploads, &value));
     }
     iree_hal_buffer_t* buffers[2] = {};
-    const iree_hal_pool_reservation_request_t allocations[] = {
-        iree_hal_make_pool_reservation_request(sizeof(packet_), 16),
-        iree_hal_make_pool_reservation_request(16, 16)};
-    IREE_RETURN_IF_ERROR(
-        loom_runtime_execution_alloca(execution, 2, allocations, buffers));
+    IREE_RETURN_IF_ERROR(loom_runtime_execution_alloca(
+        execution, IREE_ARRAYSIZE(kStorage), kStorage, buffers));
     const iree_hal_transfer_region_t packet_region = {
         .row_length = sizeof(packet_),
         .row_count = 1,
@@ -552,6 +554,9 @@ class ContinuingSource {
   std::array<Request*, 4> batch_ = {};
   // Source-authored control packet, reused only after accepted work retires.
   std::array<uint32_t, 17> packet_ = {};
+  // The input packet and row results overlap until command retirement.
+  static constexpr iree_hal_pool_reservation_request_t kStorage[] = {
+      {sizeof(packet_), 16}, {16, 16}};
   // Stable original membership of the accepted batch.
   size_t count_ = 0;
   // One model-owned VM instance; request continuations are ordinary data.

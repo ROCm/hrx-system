@@ -28,6 +28,8 @@ typedef struct loom_runtime_module_t {
   iree_host_size_t stage_count;
   // Owned stage array with retained command buffers or direct executables.
   loom_runtime_stage_t* stages;
+  // Model-side reservation, consulted only when publishing a stage table.
+  loom_runtime_module_workspace_t workspace;
   // Private high-water requirement of the currently bound, ordered stages.
   iree_hal_pool_reservation_request_t workspace_requirement;
   // Copied descriptors borrowing stable host feedback storage.
@@ -83,6 +85,13 @@ static void loom_runtime_module_destroy(iree_vm_module_t* base) {
   iree_allocator_free(module->host_allocator, module);
 }
 
+static iree_hal_pool_reservation_request_t loom_runtime_stage_workspace(
+    const loom_runtime_stage_t* stage) {
+  return iree_hal_make_pool_reservation_request(
+      stage->transient.required_byte_length,
+      stage->transient.minimum_alignment);
+}
+
 static iree_status_t loom_runtime_module_execute(
     const loom_runtime_module_t* module,
     const iree_vm_module_function_start_params_t* params, uint64_t* out_value) {
@@ -121,10 +130,8 @@ static iree_status_t loom_runtime_module_execute(
   }
   iree_hal_buffer_t* workspace = NULL;
   if (iree_status_is_ok(status) && has_workspace) {
-    const iree_hal_pool_reservation_request_t request = {
-        .allocation_size = stage->transient.required_byte_length,
-        .min_alignment = stage->transient.minimum_alignment,
-    };
+    const iree_hal_pool_reservation_request_t request =
+        loom_runtime_stage_workspace(stage);
     status = loom_runtime_execution_alloca(module->execution, 1, &request,
                                            &workspace);
     if (iree_status_is_ok(status)) {
@@ -295,27 +302,33 @@ iree_status_t loom_runtime_module_bind_stages(
   loom_runtime_module_t* module = (loom_runtime_module_t*)base;
   if (!stage_count) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "replacement requires at least one stage");
+                            "runner requires at least one stage");
   }
-  uint64_t workspace_length = 0;
-  uint64_t workspace_alignment = 0;
+  iree_hal_pool_reservation_request_t requirement = {0};
   for (iree_host_size_t i = 0; i < stage_count; ++i) {
     if (stages[i].binding_count > module->binding_capacity) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "replacement stage %zu exceeds binding capacity",
-                              i);
+                              "runner stage %zu exceeds binding capacity", i);
     }
-    workspace_length =
-        iree_max(workspace_length, stages[i].transient.required_byte_length);
-    workspace_alignment =
-        iree_max(workspace_alignment, stages[i].transient.minimum_alignment);
+    const iree_hal_pool_reservation_request_t request =
+        loom_runtime_stage_workspace(&stages[i]);
+    if (request.allocation_size) {
+      requirement.allocation_size =
+          iree_max(requirement.allocation_size, request.allocation_size);
+      requirement.min_alignment =
+          iree_max(requirement.min_alignment, request.min_alignment);
+    }
   }
   loom_runtime_stage_t* replacement = NULL;
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc_array(module->host_allocator, stage_count,
                                   sizeof(*replacement), (void**)&replacement));
-  iree_status_t status = loom_runtime_execution_reserve_workspace(
-      module->execution, workspace_length, workspace_alignment);
+  iree_status_t status =
+      module->workspace.reserve
+          ? module->workspace.reserve(module->workspace.self, requirement)
+          : loom_runtime_execution_reserve_workspace(
+                module->execution, requirement.allocation_size,
+                requirement.min_alignment);
   if (iree_status_is_ok(status)) {
     // Retain the complete replacement before releasing anything: a candidate
     // may share commands or executables with any slot in the previous table.
@@ -327,8 +340,7 @@ iree_status_t loom_runtime_module_bind_stages(
     loom_runtime_module_clear_stages(base);
     module->stages = replacement;
     module->stage_count = stage_count;
-    module->workspace_requirement = iree_hal_make_pool_reservation_request(
-        workspace_length, workspace_alignment);
+    module->workspace_requirement = requirement;
   } else {
     iree_allocator_free(module->host_allocator, replacement);
   }
@@ -341,27 +353,11 @@ iree_status_t loom_runtime_module_create(const iree_hal_vm_types_t* types,
                                          iree_allocator_t host_allocator,
                                          iree_vm_module_t** out_module) {
   *out_module = NULL;
-  if (!options.stages.count || options.binding_capacity == UINT16_MAX) {
+  if (options.binding_capacity == UINT16_MAX) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
-        "runner module requires stages and a representable binding capacity");
+        "runner module requires a representable binding capacity");
   }
-  uint64_t workspace_length = 0;
-  uint64_t workspace_alignment = 0;
-  for (iree_host_size_t i = 0; i < options.stages.count; ++i) {
-    if (options.stages.values[i].binding_count > options.binding_capacity) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "runner stage exceeds binding capacity");
-    }
-    const loom_cmd_program_transient_requirement_t* transient =
-        &options.stages.values[i].transient;
-    workspace_length =
-        iree_max(workspace_length, transient->required_byte_length);
-    workspace_alignment =
-        iree_max(workspace_alignment, transient->minimum_alignment);
-  }
-  IREE_RETURN_IF_ERROR(loom_runtime_execution_reserve_workspace(
-      execution, workspace_length, workspace_alignment));
   loom_runtime_module_t* module = NULL;
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(host_allocator, sizeof(*module), (void**)&module));
@@ -370,8 +366,7 @@ iree_status_t loom_runtime_module_create(const iree_hal_vm_types_t* types,
   module->types[1] = types->fence;
   module->binding_capacity = options.binding_capacity;
   module->execution = execution;
-  module->workspace_requirement = iree_hal_make_pool_reservation_request(
-      workspace_length, workspace_alignment);
+  module->workspace = options.workspace;
   loom_runtime_execution_retain(execution);
   const iree_host_size_t export_count = options.binding_capacity + 6;
   module->descriptor = (iree_vm_module_descriptor_t){
@@ -385,20 +380,8 @@ iree_status_t loom_runtime_module_create(const iree_hal_vm_types_t* types,
   module->descriptor.process_storage_size =
       (options.binding_capacity + 1) * sizeof(iree_hal_buffer_binding_t) +
       options.binding_capacity * sizeof(iree_hal_buffer_ref_t);
-  iree_status_t status = iree_allocator_clone(
-      host_allocator,
-      iree_make_const_byte_span(options.stages.values,
-                                options.stages.count * sizeof(*module->stages)),
-      (void**)&module->stages);
-  if (iree_status_is_ok(status)) {
-    for (iree_host_size_t i = 0; i < options.stages.count; ++i) {
-      iree_hal_command_buffer_retain(module->stages[i].command_buffer);
-      loom_runtime_dispatch_retain(module->stages[i].dispatch);
-    }
-    module->stage_count = options.stages.count;
-    status = iree_allocator_malloc(host_allocator, export_count * 16,
-                                   (void**)&module->names);
-  }
+  iree_status_t status = iree_allocator_malloc(
+      host_allocator, export_count * 16, (void**)&module->names);
   if (iree_status_is_ok(status) && options.feedback.count) {
     status = iree_allocator_clone(
         host_allocator,
@@ -548,6 +531,10 @@ iree_status_t loom_runtime_module_create(const iree_hal_vm_types_t* types,
           loom_runtime_module_compare_exports);
     status = iree_vm_module_initialize(&loom_runtime_module_vtable,
                                        &module->descriptor, &module->base);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_runtime_module_bind_stages(
+        &module->base, options.stages.count, options.stages.values);
   }
   if (iree_status_is_ok(status)) {
     *out_module = &module->base;

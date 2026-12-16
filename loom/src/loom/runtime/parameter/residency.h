@@ -135,46 +135,15 @@ iree_status_t loom_runtime_residency_allocate(
 // Does not destroy borrowed plans or their backing. NULL is accepted.
 void loom_runtime_residency_free(loom_runtime_residency_t* residency);
 
-// Checks whether one invocation can fit by itself, before acquiring any pins
-// or submitting activation. Each extent describes additional simultaneously
-// live workspace beyond the distinct parameter groups: cohort I/O and the peak
-// of ordered private commands. Their aggregate is rounded to the workspace's
-// physical slab geometry. This checks the configured serving ceiling, not
-// available HAL memory, and neither reserves credit nor admits work against
-// other invocations. Mutable state is accounted at admission. Fixed backing has
-// no configured ceiling.
-iree_status_t loom_runtime_residency_check_working_set(
-    const loom_runtime_residency_t* residency, iree_host_size_t extent_count,
-    const iree_device_size_t* extents);
-
-// Registers one queue allocation and its overlapping command scratch before
-// acquiring any invocation pins. The plan is borrowed only during this call.
+// Registers the actual queue transaction and overlapping command scratch.
+// The plan is borrowed only during the call. Escaping outputs are charged
+// until the last consumer retires. Activation and execution share a peak.
+// A live row may replace private command requirements between invocations.
+// Any increase must fit beside accepted peers and state without eviction.
+// Failure leaves the old bounds intact. A transaction with escaping outputs
+// is replaced only between producers when the residency has no pins.
 iree_status_t loom_runtime_residency_prepare_invocation(
     loom_runtime_residency_t* residency, loom_runtime_workspace_plan_t plan);
-
-// Sets the next serialized invocation's private peak and escaping output bound
-// before admission. Private bytes include cohort input and ordered command
-// scratch; output bytes survive independently of the producer after
-// publication. Ordered activation staging contributes to the admission peak
-// only until its deallocation completes. The caller owns no invocation pin
-// while replacing these prepared bounds.
-iree_status_t loom_runtime_residency_prepare_working_set(
-    loom_runtime_residency_t* residency, uint64_t private_bytes,
-    uint64_t output_bytes);
-
-// Checks a replacement command peak at a completed execution boundary. Live
-// rows may retain parameter pins; an increase must fit alongside their state
-// and accepted peers. Collects completed native ownership without changing
-// declared bounds or reclaiming history. Cold feasibility is checked
-// independently of completed activation staging.
-iree_status_t loom_runtime_residency_check_private_peak(
-    const loom_runtime_residency_t* residency, uint64_t private_bytes);
-
-// Publishes a checked replacement after its command binding succeeds, on the
-// same serialized owner turn as check_private_peak. No work, parameter pin,
-// escaping output, or retained state changes. Publication cannot fail.
-void loom_runtime_residency_set_private_peak(
-    loom_runtime_residency_t* residency, uint64_t private_bytes);
 
 // Returns an owned output view and its borrowed credit. The producer's pin
 // and the final view retirement must both complete before credit returns.

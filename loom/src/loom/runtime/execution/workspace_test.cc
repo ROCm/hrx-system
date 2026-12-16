@@ -314,9 +314,19 @@ TEST_P(WorkspaceTest, AllocationReadinessDoesNotWaitForLaterWork) {
 
 TEST_P(WorkspaceTest, BatchReusesInputWhileOutputRemainsLive) {
   const iree_hal_pool_reservation_request_t requests[] = {
-      iree_hal_make_pool_reservation_request(kSlabBytes / 2, 16),
-      iree_hal_make_pool_reservation_request(kSlabBytes / 2, 16),
+      iree_hal_make_pool_reservation_request(kSlabBytes, 16),
+      iree_hal_make_pool_reservation_request(kSlabBytes, 16),
   };
+  const loom_runtime_workspace_plan_t plan = {
+      .count = IREE_ARRAYSIZE(requests),
+      .requests = requests,
+      .output = &requests[1],
+  };
+  uint64_t private_bytes = 0, output_bytes = 0;
+  IREE_ASSERT_OK(loom_runtime_workspace_prepare(workspace_, plan,
+                                                &private_bytes, &output_bytes));
+  EXPECT_EQ(private_bytes, kSlabBytes);
+  EXPECT_EQ(output_bytes, kSlabBytes);
   iree_hal_buffer_t* buffers[IREE_ARRAYSIZE(requests)] = {};
   const auto before = loom_runtime_execution_frontier(producer_.execution);
   IREE_ASSERT_OK(loom_runtime_execution_alloca(
@@ -350,7 +360,7 @@ TEST_P(WorkspaceTest, BatchReusesInputWhileOutputRemainsLive) {
   EXPECT_EQ(original.backing,
             iree_hal_buffer_memory_view(consumer_.buffer).backing);
   EXPECT_EQ(loom_runtime_workspace_statistics(workspace_).bytes_committed,
-            kSlabBytes);
+            2 * kSlabBytes);
 
   // Acquisition is atomic, but input release is independent of the escaping
   // output. Submit reuse behind deallocation without a host wait in between.
@@ -369,7 +379,7 @@ TEST_P(WorkspaceTest, BatchReusesInputWhileOutputRemainsLive) {
   EXPECT_EQ(reused.backing, original.backing);
   EXPECT_EQ(reused.offset, original.offset);
   EXPECT_EQ(loom_runtime_workspace_statistics(workspace_).bytes_committed,
-            kSlabBytes);
+            2 * kSlabBytes);
 
   // The other device consumes output using the producer's actual dependency.
   auto produced = loom_runtime_execution_frontier(producer_.execution);

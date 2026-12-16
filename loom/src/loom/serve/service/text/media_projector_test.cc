@@ -331,8 +331,8 @@ TEST_F(MediaProjectorTest, SharedResultWaitsOnlyAfterLastPendingOwnerBegins) {
   // A full-pool invocation needs the shared output to retire. Neither row
   // can release it while the other still needs it for admission.
   auto* residency = loom_service_finite_model_residency(model_);
-  IREE_ASSERT_OK(
-      loom_runtime_residency_prepare_working_set(residency, 16 * 1024, 0));
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      residency, {.scratch = {16 * 1024, 1}}));
   loom_runtime_residency_admission_t admission;
   for (size_t index : {0u, 1u}) {
     IREE_ASSERT_OK(loom_runtime_residency_try_acquire(residency, &admission));
