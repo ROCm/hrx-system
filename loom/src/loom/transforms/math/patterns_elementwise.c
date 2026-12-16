@@ -19,6 +19,7 @@
 #include "loom/transforms/math/exponential.h"
 #include "loom/transforms/math/fixed_power.h"
 #include "loom/transforms/math/inverse_hyperbolic.h"
+#include "loom/transforms/math/inverse_trigonometry.h"
 #include "loom/transforms/math/logarithm.h"
 #include "loom/transforms/math/narrow_arithmetic.h"
 #include "loom/transforms/math/patterns.h"
@@ -1027,6 +1028,9 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
     case LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32:
       return loom_math_build_inverse_hyperbolic(context->query.math_op, source,
                                                 out_value);
+    case LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY:
+      return loom_math_build_inverse_trigonometry(context->query.math_op,
+                                                  source, out_value);
     case LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32:
     case LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32:
       return loom_math_build_fixed_trigonometry(context->query.math_op, source,
@@ -1193,8 +1197,10 @@ static iree_status_t loom_math_legalize_evaluate_packets(
   const loom_scalar_type_t accumulator =
       widened ? evaluation.accumulator_element_type
               : context->query.element_type;
+  const loom_target_math_capture_t capture =
+      op->operand_count == 2 ? policy->binary_capture : policy->unary_capture;
   const uint32_t capture_limit =
-      widened ? policy->captured_widened_lanes : policy->captured_source_lanes;
+      widened ? capture.widened_lanes : capture.source_lanes;
   uint32_t width =
       capture_limit                         ? evaluation.packet_lane_count
       : accumulator == LOOM_SCALAR_TYPE_F32 ? policy->f32_recipe_lanes
@@ -1226,7 +1232,9 @@ static iree_status_t loom_math_legalize_evaluate_packets(
       width = 0;
     }
   } else if (power_of_two && loom_type_rank(type) == 1 && count > width &&
-             (context->decision.recipe == LOOM_TARGET_MATH_RECIPE_ERF ||
+             (context->decision.recipe ==
+                  LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY ||
+              context->decision.recipe == LOOM_TARGET_MATH_RECIPE_ERF ||
               context->decision.recipe ==
                   LOOM_TARGET_MATH_RECIPE_SCALED_ERFC)) {
     // These recipes preserve lane widths through range reduction. A SIMD
@@ -1289,6 +1297,7 @@ iree_status_t loom_math_legalize_build_elementwise_recipe(
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL:
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM:
     case LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32:
+    case LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY:
     case LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32:
     case LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32:
     case LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS:

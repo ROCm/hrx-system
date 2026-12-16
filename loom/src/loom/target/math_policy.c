@@ -471,6 +471,7 @@ bool loom_target_math_policy_prefers_fma(
     "approximate-cos-turns-f32")                                               \
   _(INVERSE_HYPERBOLIC_F32, recipe_inverse_hyperbolic_f32,                     \
     "inverse-hyperbolic-f32")                                                  \
+  _(INVERSE_TRIGONOMETRY, recipe_inverse_trigonometry, "inverse-trigonometry") \
   _(RSQRT_NEWTON_ONE, recipe_rsqrt_newton_one, "rsqrt-newton-one")             \
   _(RSQRT_NEWTON_TWO, recipe_rsqrt_newton_two, "rsqrt-newton-two")             \
   _(TRIGONOMETRIC_F32, recipe_trigonometric_f32, "trigonometric-f32")          \

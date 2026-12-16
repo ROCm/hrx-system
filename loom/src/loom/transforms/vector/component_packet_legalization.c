@@ -1773,6 +1773,17 @@ static iree_status_t loom_vector_component_emit_load_roots(
       rewriter->operation_creation.callback.fn != NULL;
   for (loom_vector_packet_load_plan_t* load_plan = component->load_plans;
        load_plan != NULL; load_plan = load_plan->next) {
+    if (!component->memory_roots_ready) {
+      // All consumers of a retained load share the rejected partition.
+      // Leave the load intact so the store can stream it. An independent
+      // snapshot may still feed selected components outside this closure.
+      const loom_value_ordinal_t ordinal = loom_local_value_domain_ordinal(
+          plan->context->value_domain,
+          loom_vector_load_result(load_plan->source_op));
+      if (plan->retained_loads[ordinal].first_consumer_record_index != 0) {
+        continue;
+      }
+    }
     if (observe_operation_creation) {
       loom_rewriter_set_operation_creation_source(rewriter,
                                                   load_plan->source_op);

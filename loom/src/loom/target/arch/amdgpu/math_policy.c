@@ -51,6 +51,8 @@ static const loom_target_math_policy_feature_bits_t
   _(RECIPE_GRADUAL_EXP2_F32, recipe_gradual_exp2_f32,                        \
     "math.recipe.gradual_exp2_f32")                                          \
   _(RECIPE_EXP_EXP2_F32, recipe_exp_exp2_f32, "math.recipe.exp_exp2_f32")    \
+  _(RECIPE_INVERSE_TRIGONOMETRY, recipe_inverse_trigonometry,                \
+    "math.recipe.inverse_trigonometry")                                      \
   _(RECIPE_ERF, recipe_erf, "math.recipe.erf")                               \
   _(RECIPE_SCALED_ERFC, recipe_scaled_erfc, "math.recipe.scaled_erfc")       \
   _(RECIPE_GELU_LOGISTIC_F32, recipe_gelu_logistic_f32,                      \
@@ -178,6 +180,11 @@ static const loom_target_math_evaluation_t kAmdgpuMathEvaluations[] = {
   _(REDUCED_RADIANS, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64, ALL, \
     STATIC_ELEMENTS, 0, 0, NONE, NONE, REDUCED_RADIANS, NONE, NONE, NONE,      \
     RECIPE_REDUCED_RADIANS, NONE)                                              \
+  _(ANGLE_NARROW, LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, 0, 0, NONE, NONE, \
+    INVERSE_TRIGONOMETRY, ARCP_AFN, NONE, WIDENED_F32,                         \
+    RECIPE_INVERSE_TRIGONOMETRY, NONE)                                         \
+  _(ANGLE_F64, LOOM_SCALAR_TYPE_SET_F64, ALL, ANY, 0, 0, NONE, NONE,           \
+    INVERSE_TRIGONOMETRY, NONE, NONE, NONE, RECIPE_INVERSE_TRIGONOMETRY, NONE) \
   _(ERF_NARROW, LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, 0, 0, NONE, NONE,   \
     ERF, ARCP, NONE, WIDENED_F32, RECIPE_ERF, NONE)                            \
   _(ERF_F64, LOOM_SCALAR_TYPE_SET_F64, ALL, ANY, 0, 0, NONE, NONE, ERF, NONE,  \
@@ -278,6 +285,14 @@ static const loom_target_math_policy_rule_t
     NONE, RECIPE_SOFTPLUS_EXP2_F32, NONE)                                      \
   _(EXPF, LOOM_SCALAR_TYPE_SET_F32, AFN, EXP_EXP2_F32, NONE, NONE,             \
     RECIPE_EXP_EXP2_F32, NONE)                                                 \
+  _(ASINF, LOOM_SCALAR_TYPE_SET_F32, NONE, INVERSE_TRIGONOMETRY, ARCP_AFN,     \
+    SOURCE_F32, RECIPE_INVERSE_TRIGONOMETRY, NONE)                             \
+  _(ACOSF, LOOM_SCALAR_TYPE_SET_F32, NONE, INVERSE_TRIGONOMETRY, ARCP_AFN,     \
+    SOURCE_F32, RECIPE_INVERSE_TRIGONOMETRY, NONE)                             \
+  _(ATANF, LOOM_SCALAR_TYPE_SET_F32, NONE, INVERSE_TRIGONOMETRY, ARCP_AFN,     \
+    SOURCE_F32, RECIPE_INVERSE_TRIGONOMETRY, NONE)                             \
+  _(ATAN2F, LOOM_SCALAR_TYPE_SET_F32, NONE, INVERSE_TRIGONOMETRY, ARCP_AFN,    \
+    SOURCE_F32, RECIPE_INVERSE_TRIGONOMETRY, NONE)                             \
   _(ERFF, LOOM_SCALAR_TYPE_SET_F32, NONE, ERF, ARCP, SOURCE_F32, RECIPE_ERF,   \
     NONE)                                                                      \
   _(ERFCF, LOOM_SCALAR_TYPE_SET_F32, NONE, SCALED_ERFC, ARCP_AFN, SOURCE_F32,  \
@@ -379,6 +394,10 @@ static const loom_target_math_policy_direct_rule_t
   EMPTY(SILUF, ELEMENT_F32)                                              \
   EMPTY(SOFTPLUSF, ELEMENT_F32)                                          \
   RANGE(EXPF, EXPONENTIAL, ROUNDING_NARROW, 2, OP_SUPPORTED)             \
+  RANGE(ASINF, ANGLE_NARROW, ANGLE_F64, 2, OP_SUPPORTED)                 \
+  RANGE(ACOSF, ANGLE_NARROW, ANGLE_F64, 2, OP_SUPPORTED)                 \
+  RANGE(ATANF, ANGLE_NARROW, ANGLE_F64, 2, OP_SUPPORTED)                 \
+  RANGE(ATAN2F, ANGLE_NARROW, ANGLE_F64, 2, OP_SUPPORTED)                \
   RANGE(ERFF, ERF_NARROW, ERF_F64, 2, OP_SUPPORTED)                      \
   RANGE(ERFCF, SCALED_ERFC_NARROW, SCALED_ERFC_F64, 2, OP_SUPPORTED)     \
   RANGE(GELUF_ERF, SCALED_ERFC_NARROW, SCALED_ERFC_F64, 2, OP_SUPPORTED) \
@@ -490,13 +509,21 @@ static const loom_target_math_policy_table_t kAmdgpuMathPolicyTable = {
     .policy_feature_masks = kAmdgpuMathPolicyFeatureMasks,
 };
 
-// Flatten per-thread math so predicate values can stay in lane order. A wave
-// spans threads, so its width does not partition a thread's vector.
+// Two-input recipes can exhaust the mask registers even when both inputs
+// fit. Evaluate each pair of memory packets together. Larger vectors stay
+// intact for the store planner to stream.
+#define LOOM_AMDGPU_MATH_CAPTURE                                \
+  {                                                             \
+      .source_lanes = LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES,   \
+      .widened_lanes = LOOM_AMDGPU_MAX_VECTOR_STORAGE_ELEMENTS, \
+  }
+
 static const loom_target_math_policy_t kAmdgpuMathPolicy = {
     .name = IREE_SVL("amdgpu-math"),
     .direct_rules = kAmdgpuMathDirectRules,
     .table = &kAmdgpuMathPolicyTable,
     .recipe_shape = LOOM_TARGET_MATH_RECIPE_SHAPE_FLAT,
+    .binary_capture = LOOM_AMDGPU_MATH_CAPTURE,
 };
 
 // A wave64 predicate occupies a pair of scalar registers per lane. Keep
@@ -507,8 +534,8 @@ static const loom_target_math_policy_t kAmdgpuWave64MathPolicy = {
     .direct_rules = kAmdgpuMathDirectRules,
     .table = &kAmdgpuMathPolicyTable,
     .recipe_shape = LOOM_TARGET_MATH_RECIPE_SHAPE_FLAT,
-    .captured_source_lanes = LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES,
-    .captured_widened_lanes = LOOM_AMDGPU_MAX_VECTOR_STORAGE_ELEMENTS,
+    .unary_capture = LOOM_AMDGPU_MATH_CAPTURE,
+    .binary_capture = LOOM_AMDGPU_MATH_CAPTURE,
 };
 
 static const loom_target_math_policy_t kAmdgpuNativePackedBf16MathPolicy = {
@@ -517,7 +544,10 @@ static const loom_target_math_policy_t kAmdgpuNativePackedBf16MathPolicy = {
     .table = &kAmdgpuMathPolicyTable,
     .feature_bits = LOOM_AMDGPU_MATH_POLICY_FEATURE_NATIVE_PACKED_BF16,
     .recipe_shape = LOOM_TARGET_MATH_RECIPE_SHAPE_FLAT,
+    .binary_capture = LOOM_AMDGPU_MATH_CAPTURE,
 };
+
+#undef LOOM_AMDGPU_MATH_CAPTURE
 
 static const loom_target_math_policy_registry_entry_t
     kAmdgpuMathPolicyEntries[] = {

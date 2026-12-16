@@ -31,6 +31,8 @@ loom_cc_library(
         "fixed_power.h",
         "inverse_hyperbolic.c",
         "inverse_hyperbolic.h",
+        "inverse_trigonometry.c",
+        "inverse_trigonometry.h",
         "legalize.c",
         "logarithm.c",
         "logarithm.h",

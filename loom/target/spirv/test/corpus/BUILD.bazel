@@ -550,7 +550,6 @@ _SPIRV_EXECUTION_XFAILS = {
     "numeric/float/activations.loom:@ordinary_activation_values": "LOWERING/036",
     "numeric/float/exponential.loom:@fixed_cube_gradual_underflow": "EXPECT/002",
     "numeric/float/hyperbolic.loom:@ordinary_hyperbolic": "LOWERING/036",
-    "numeric/float/inverse_trigonometry.loom:@ordinary_inverse_trigonometry": "LOWERING/036",
     "numeric/float/roots.loom:@cube_root_values": "LOWERING/036",
     "numeric/float/scalar_f32.loom:@scalar_f32_denormal_values": "EXPECT/002",
     "numeric/float/trigonometry.loom:@ordinary_trigonometry": "LOWERING/036",

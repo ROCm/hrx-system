@@ -213,11 +213,13 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_ROUND_INTEGRAL_U32 = 43,
   // Evaluate the bounded rational approximation to binary32 tanh.
   LOOM_TARGET_MATH_RECIPE_TANH_RATIONAL_F32 = 44,
+  // Reduce inverse angles to an octant or a complementary half-angle.
+  LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY = 45,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
 #define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_TANH_RATIONAL_F32 + 1)
+  ((int)LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX
@@ -461,6 +463,16 @@ enum loom_target_math_recipe_shape_e {
   LOOM_TARGET_MATH_RECIPE_SHAPE_POWER_OF_TWO = 2,
 };
 
+// When an input fits in registers, its arithmetic can still need smaller
+// packets. A nonzero limit uses the evaluation's packet width up to that
+// many flat input lanes and leaves larger inputs for the streaming planner.
+typedef struct loom_target_math_capture_t {
+  // Maximum lanes per operand evaluated in the source format.
+  uint8_t source_lanes;
+  // Maximum lanes per operand evaluated in a wider format.
+  uint8_t widened_lanes;
+} loom_target_math_capture_t;
+
 struct loom_target_math_policy_t {
   // Stable policy name used in diagnostics.
   iree_string_view_t name;
@@ -476,16 +488,17 @@ struct loom_target_math_policy_t {
   uint8_t f32_recipe_lanes;
   // Preferred F64 accumulator width in lanes. Zero keeps all lanes together.
   uint8_t f64_recipe_lanes;
-  // Maximum flat source lanes captured per thread. With a capture limit,
-  // the evaluation descriptor supplies the width. Zero uses the SIMD widths.
-  uint8_t captured_source_lanes;
-  // Flat narrow input lanes captured per thread before widening.
-  uint8_t captured_widened_lanes;
+  // Per-thread limits for one input. Zero uses the preferred SIMD widths.
+  loom_target_math_capture_t unary_capture;
+  // Per-thread limits when two input vectors must stay live together.
+  loom_target_math_capture_t binary_capture;
   // Matrix component ownership is opaque. Select whole-matrix operations
   // before expanding recipes on the scalar inside the native traversal.
   bool opaque_matrix_components;
   // Ordinary lane adds and multiplies may flush subnormal operands or results.
   bool may_flush_subnormals;
+  // A native square root may produce an arbitrary value for a negative input.
+  bool sqrt_negative_is_undefined;
 };
 
 typedef struct loom_target_math_policy_registry_entry_t {
