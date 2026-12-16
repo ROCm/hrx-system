@@ -10,11 +10,81 @@
 
 #include "iree/base/internal/atomics.h"
 #include "iree/base/internal/debugging.h"
+#include "iree/hal/driver/vulkan/device/library.h"
 #include "iree/hal/driver/vulkan/spirv.h"
 
 //===----------------------------------------------------------------------===//
 // Vulkan Object Creation
 //===----------------------------------------------------------------------===//
+
+iree_status_t iree_hal_vulkan_create_bda_layout(
+    const iree_hal_vulkan_device_syms_t* syms, VkDevice logical_device,
+    uint32_t push_constant_size, VkPipelineLayout* out_layout) {
+  *out_layout = VK_NULL_HANDLE;
+  const VkPushConstantRange range = {
+      .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+      .size = push_constant_size,
+  };
+  const VkPipelineLayoutCreateInfo create_info = {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+      .pushConstantRangeCount = 1,
+      .pPushConstantRanges = &range,
+  };
+  IREE_LEAK_CHECK_DISABLE_PUSH();
+  iree_status_t status = iree_vkCreatePipelineLayout(
+      IREE_VULKAN_DEVICE(syms), logical_device, &create_info, NULL, out_layout);
+  IREE_LEAK_CHECK_DISABLE_POP();
+  return status;
+}
+
+static iree_status_t iree_hal_vulkan_create_shader_module(
+    const iree_hal_vulkan_device_syms_t* syms, VkDevice logical_device,
+    const uint32_t* words, iree_host_size_t byte_length,
+    VkShaderModule* out_module) {
+  *out_module = VK_NULL_HANDLE;
+  const VkShaderModuleCreateInfo create_info = {
+      .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+      .codeSize = byte_length,
+      .pCode = words,
+  };
+  IREE_LEAK_CHECK_DISABLE_PUSH();
+  iree_status_t status = iree_vkCreateShaderModule(
+      IREE_VULKAN_DEVICE(syms), logical_device, &create_info, NULL, out_module);
+  IREE_LEAK_CHECK_DISABLE_POP();
+  return status;
+}
+
+iree_status_t iree_hal_vulkan_create_builtin_pipeline(
+    const iree_hal_vulkan_device_syms_t* syms, VkDevice logical_device,
+    VkPipelineLayout layout, iree_string_view_t file_name,
+    VkPipeline* out_pipeline) {
+  *out_pipeline = VK_NULL_HANDLE;
+  const iree_const_byte_span_t code =
+      iree_hal_vulkan_device_library_lookup(file_name);
+  VkShaderModule module = VK_NULL_HANDLE;
+  IREE_RETURN_IF_ERROR(iree_hal_vulkan_create_shader_module(
+      syms, logical_device, (const uint32_t*)code.data, code.data_length,
+      &module));
+  const VkComputePipelineCreateInfo create_info = {
+      .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+      .stage =
+          {
+              .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+              .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+              .module = module,
+              .pName = "main",
+          },
+      .layout = layout,
+  };
+  IREE_LEAK_CHECK_DISABLE_PUSH();
+  iree_status_t status = iree_vkCreateComputePipelines(
+      IREE_VULKAN_DEVICE(syms), logical_device, VK_NULL_HANDLE, 1, &create_info,
+      NULL, out_pipeline);
+  IREE_LEAK_CHECK_DISABLE_POP();
+  iree_vkDestroyShaderModule(IREE_VULKAN_DEVICE(syms), logical_device, module,
+                             NULL);
+  return status;
+}
 
 static iree_status_t iree_hal_vulkan_create_specialization_info(
     const iree_hal_executable_load_params_t* load_params,
@@ -439,34 +509,14 @@ static iree_status_t iree_hal_vulkan_create_bda_executable(
 
   VkShaderModule shader_module = VK_NULL_HANDLE;
   if (iree_status_is_ok(status)) {
-    VkShaderModuleCreateInfo create_info = {
-        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = load_params->executable_data.data_length,
-        .pCode = spirv_words,
-    };
-    IREE_LEAK_CHECK_DISABLE_PUSH();
-    status = iree_vkCreateShaderModule(IREE_VULKAN_DEVICE(syms), logical_device,
-                                       &create_info,
-                                       /*pAllocator=*/NULL, &shader_module);
-    IREE_LEAK_CHECK_DISABLE_POP();
+    status = iree_hal_vulkan_create_shader_module(
+        syms, logical_device, spirv_words,
+        load_params->executable_data.data_length, &shader_module);
   }
-
   if (iree_status_is_ok(status)) {
-    VkPushConstantRange root_range = {
-        .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
-        .offset = 0,
-        .size = push_constant_range_end,
-    };
-    VkPipelineLayoutCreateInfo create_info = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-        .pushConstantRangeCount = 1,
-        .pPushConstantRanges = &root_range,
-    };
-    IREE_LEAK_CHECK_DISABLE_PUSH();
-    status = iree_vkCreatePipelineLayout(
-        IREE_VULKAN_DEVICE(syms), logical_device, &create_info,
-        /*pAllocator=*/NULL, &executable->pipeline_layout);
-    IREE_LEAK_CHECK_DISABLE_POP();
+    status = iree_hal_vulkan_create_bda_layout(syms, logical_device,
+                                               push_constant_range_end,
+                                               &executable->pipeline_layout);
   }
 
   VkSpecializationInfo specialization_info;

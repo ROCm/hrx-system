@@ -4,6 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+load("@bazel_skylib//rules:expand_template.bzl", "expand_template")
 load("//build_tools/bazel:executable.bzl", "iree_tool_test")
 load("//build_tools/embed_data:build_defs.bzl", "iree_c_embed_data")
 load("//build_tools/spirv:asm_module.bzl", "iree_spirv_asm_module")
@@ -17,8 +18,6 @@ package(
 )
 
 _KERNELS = [
-    "atomic_32",
-    "atomic_64",
     "fill_unaligned",
     "update_unaligned",
 ]
@@ -35,14 +34,40 @@ loom_target_profile(
     target_compatible_with = _VULKAN,
 )
 
+loom_target_profile(
+    name = "device_atomics",
+    family = "spirv",
+    selector = "vulkan1.3+bda+device-atomics",
+    target_compatible_with = _VULKAN,
+)
+
+[
+    expand_template(
+        name = "atomic_" + bits + "_source",
+        out = "atomic_" + bits + ".loom",
+        substitutions = {
+            "@BITS@": bits,
+            "@SUFFIX@": ".i64" if bits == "64" else "",
+        },
+        target_compatible_with = _VULKAN,
+        template = "atomic.loom.in",
+    )
+    for bits in [
+        "32",
+        "64",
+    ]
+]
+
 _IMAGES = {
+    "atomic_32": ":device_atomics",
+    "atomic_64": ":device_atomics",
     "timestamp_resolve": ":vulkan",
 }
 
 [
     loom_kernel_binary(
         name = name,
-        srcs = [name + ".loom"],
+        srcs = [":" + name + ".loom"],
         out = name + ".spv",
         host_spirv = True,
         target = profile,
@@ -96,7 +121,7 @@ iree_runtime_cc_library(
         testonly = True,
         src = "%s.spvasm" % name,
         out = "%s_generated.spv" % name,
-        target_env = "vulkan1.3" if name.startswith("atomic_") else "spv1.0",
+        target_env = "spv1.0",
     )
     for name in _KERNELS
 ]

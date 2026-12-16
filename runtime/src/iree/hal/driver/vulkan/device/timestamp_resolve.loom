@@ -14,9 +14,7 @@ low.kernel.def target<spirv.logical.core> export("main") workgroup_size(64, 1, 1
   %active = OpSLessThan %index, %count
   low.scf.if %active {
     %slots_address = OpCompositeConstruct.v2i32 %slots_lo, %slots_hi
-    %slots = OpBitcast.v2i32.storage_buffer.v2i32 %slots_address
-    %slot = OpPtrAccessChain.storage_buffer.v2i32.element_index %slots, %index
-    %destination = OpLoad.storage_buffer.v2i32 %slot {alignment_log2 = 3}
+    %destination = OpLoad.address_table.v2i32 %slots_address, %index
     %values_address = OpCompositeConstruct.v2i32 %values_lo, %values_hi
     %values = OpBitcast.v2i32.storage_buffer.v2i32 %values_address
     %source = OpPtrAccessChain.storage_buffer.v2i32.element_index %values, %index

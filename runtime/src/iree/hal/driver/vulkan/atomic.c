@@ -8,10 +8,9 @@
 
 #include <string.h>
 
-#include "iree/base/internal/debugging.h"
 #include "iree/hal/driver/vulkan/barrier.h"
 #include "iree/hal/driver/vulkan/buffer.h"
-#include "iree/hal/driver/vulkan/device/library.h"
+#include "iree/hal/driver/vulkan/executable.h"
 
 typedef struct iree_hal_vulkan_atomic_push_constants_32_t {
   // Final target BDA or BDA publication slot address.
@@ -53,51 +52,6 @@ typedef struct iree_hal_vulkan_atomic_push_constants_64_t {
 static_assert(sizeof(iree_hal_vulkan_atomic_push_constants_64_t) == 32,
               "push constant layout must match the built-in shader");
 
-static iree_status_t iree_hal_vulkan_atomic_create_pipeline(
-    iree_hal_vulkan_atomic_pipelines_t* pipelines,
-    iree_string_view_t spirv_file_name, VkPipeline* out_pipeline) {
-  *out_pipeline = VK_NULL_HANDLE;
-  const iree_const_byte_span_t spirv_module =
-      iree_hal_vulkan_device_library_lookup(spirv_file_name);
-
-  VkShaderModule shader_module = VK_NULL_HANDLE;
-  const VkShaderModuleCreateInfo shader_module_create_info = {
-      .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-      .codeSize = spirv_module.data_length,
-      .pCode = (const uint32_t*)spirv_module.data,
-  };
-  IREE_LEAK_CHECK_DISABLE_PUSH();
-  iree_status_t status = iree_vkCreateShaderModule(
-      IREE_VULKAN_DEVICE(&pipelines->syms), pipelines->logical_device,
-      &shader_module_create_info, /*pAllocator=*/NULL, &shader_module);
-  IREE_LEAK_CHECK_DISABLE_POP();
-  if (iree_status_is_ok(status)) {
-    const VkPipelineShaderStageCreateInfo stage_create_info = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-        .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-        .module = shader_module,
-        .pName = "main",
-    };
-    const VkComputePipelineCreateInfo pipeline_create_info = {
-        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-        .stage = stage_create_info,
-        .layout = pipelines->pipeline_layout,
-    };
-    IREE_LEAK_CHECK_DISABLE_PUSH();
-    status = iree_vkCreateComputePipelines(
-        IREE_VULKAN_DEVICE(&pipelines->syms), pipelines->logical_device,
-        /*pipelineCache=*/VK_NULL_HANDLE, /*createInfoCount=*/1,
-        &pipeline_create_info, /*pAllocator=*/NULL, out_pipeline);
-    IREE_LEAK_CHECK_DISABLE_POP();
-  }
-  if (shader_module) {
-    iree_vkDestroyShaderModule(IREE_VULKAN_DEVICE(&pipelines->syms),
-                               pipelines->logical_device, shader_module,
-                               /*pAllocator=*/NULL);
-  }
-  return status;
-}
-
 iree_status_t iree_hal_vulkan_atomic_pipelines_initialize(
     const iree_hal_vulkan_device_syms_t* syms, VkDevice logical_device,
     iree_hal_vulkan_features_t enabled_features,
@@ -115,30 +69,21 @@ iree_status_t iree_hal_vulkan_atomic_pipelines_initialize(
     return iree_ok_status();
   }
 
-  const VkPushConstantRange push_constant_range = {
-      .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
-      .offset = 0,
-      .size = sizeof(iree_hal_vulkan_atomic_push_constants_64_t),
-  };
-  const VkPipelineLayoutCreateInfo pipeline_layout_create_info = {
-      .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-      .pushConstantRangeCount = 1,
-      .pPushConstantRanges = &push_constant_range,
-  };
-  IREE_LEAK_CHECK_DISABLE_PUSH();
-  iree_status_t status = iree_vkCreatePipelineLayout(
-      IREE_VULKAN_DEVICE(&out_pipelines->syms), out_pipelines->logical_device,
-      &pipeline_layout_create_info, /*pAllocator=*/NULL,
+  iree_status_t status = iree_hal_vulkan_create_bda_layout(
+      syms, logical_device,
+      sizeof(iree_hal_vulkan_bda_dispatch_root_v1_t) +
+          sizeof(iree_hal_vulkan_atomic_push_constants_64_t),
       &out_pipelines->pipeline_layout);
-  IREE_LEAK_CHECK_DISABLE_POP();
   if (iree_status_is_ok(status)) {
-    status = iree_hal_vulkan_atomic_create_pipeline(
-        out_pipelines, IREE_SV("atomic_32.spv"), &out_pipelines->pipeline_32);
+    status = iree_hal_vulkan_create_builtin_pipeline(
+        syms, logical_device, out_pipelines->pipeline_layout,
+        IREE_SV("atomic_32.spv"), &out_pipelines->pipeline_32);
   }
   if (iree_status_is_ok(status) &&
       capabilities.operations.device_scope_64 != 0) {
-    status = iree_hal_vulkan_atomic_create_pipeline(
-        out_pipelines, IREE_SV("atomic_64.spv"), &out_pipelines->pipeline_64);
+    status = iree_hal_vulkan_create_builtin_pipeline(
+        syms, logical_device, out_pipelines->pipeline_layout,
+        IREE_SV("atomic_64.spv"), &out_pipelines->pipeline_64);
   }
   if (!iree_status_is_ok(status)) {
     iree_hal_vulkan_atomic_pipelines_deinitialize(out_pipelines);
@@ -366,10 +311,11 @@ void iree_hal_vulkan_atomic_record(
         .operation = params.operation,
         .flags = shader_flags,
     };
-    iree_vkCmdPushConstants(
-        IREE_VULKAN_DEVICE(&pipelines->syms), command_buffer,
-        pipelines->pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
-        /*offset=*/0, sizeof(push_constants), &push_constants);
+    iree_vkCmdPushConstants(IREE_VULKAN_DEVICE(&pipelines->syms),
+                            command_buffer, pipelines->pipeline_layout,
+                            VK_SHADER_STAGE_COMPUTE_BIT,
+                            sizeof(iree_hal_vulkan_bda_dispatch_root_v1_t),
+                            sizeof(push_constants), &push_constants);
     pipeline = pipelines->pipeline_32;
   } else {
     const iree_hal_vulkan_atomic_push_constants_64_t push_constants = {
@@ -379,10 +325,11 @@ void iree_hal_vulkan_atomic_record(
         .operation = params.operation,
         .flags = shader_flags,
     };
-    iree_vkCmdPushConstants(
-        IREE_VULKAN_DEVICE(&pipelines->syms), command_buffer,
-        pipelines->pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
-        /*offset=*/0, sizeof(push_constants), &push_constants);
+    iree_vkCmdPushConstants(IREE_VULKAN_DEVICE(&pipelines->syms),
+                            command_buffer, pipelines->pipeline_layout,
+                            VK_SHADER_STAGE_COMPUTE_BIT,
+                            sizeof(iree_hal_vulkan_bda_dispatch_root_v1_t),
+                            sizeof(push_constants), &push_constants);
     pipeline = pipelines->pipeline_64;
   }
   iree_vkCmdBindPipeline(IREE_VULKAN_DEVICE(&pipelines->syms), command_buffer,

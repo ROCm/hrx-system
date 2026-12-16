@@ -55,6 +55,10 @@ static void CheckDeviceProgram(const char* name, uint32_t constant_count,
 }
 
 TEST(SpirvTest, EmbeddedDevicePrograms) {
+  CheckDeviceProgram("atomic_32.spv", 6, 1,
+                     IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_VULKAN);
+  CheckDeviceProgram("atomic_64.spv", 8, 1,
+                     IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_VULKAN);
   CheckDeviceProgram("timestamp_resolve.spv", 5, 64,
                      IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_GLSL450);
 }

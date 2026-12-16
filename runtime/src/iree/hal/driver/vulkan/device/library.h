@@ -13,7 +13,7 @@
 extern "C" {
 #endif  // __cplusplus
 
-// Returns the checked SPIR-V module named |file_name|.
+// Returns the embedded SPIR-V module named |file_name|.
 //
 // All callers use names produced by the device library build. A missing module
 // is a build invariant violation rather than a recoverable runtime condition.
