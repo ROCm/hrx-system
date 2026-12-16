@@ -47,14 +47,14 @@ typedef struct loom_serve_speech_http_consumer_t {
 
 iree_status_t loom_serve_speech_http_reject(
     loom_serve_http_claim_t* claim, loom_serve_http_status_t response_status,
-    iree_string_view_t message, iree_allocator_t host_allocator,
-    bool* out_delivered) {
+    iree_status_code_t code, iree_string_view_t explanation,
+    iree_allocator_t host_allocator, bool* out_delivered) {
   *out_delivered = false;
   iree_string_builder_t response;
   iree_string_builder_initialize(host_allocator, &response);
   iree_status_t status = loom_serve_http_json_error_format(
-      IREE_SV("speech_request_error"), iree_string_view_empty(), message,
-      &response);
+      IREE_SV("speech_request_error"), iree_string_view_empty(),
+      loom_serve_http_error_message(code, explanation), &response);
   if (iree_status_is_ok(status)) {
     const loom_serve_http_response_head_t head = {
         .status = response_status,
@@ -228,7 +228,8 @@ static void loom_serve_speech_http_cancel(loom_serve_speech_consumer_t* base) {
 static iree_status_t loom_serve_speech_http_end(
     loom_serve_speech_consumer_t* base, loom_service_work_result_t work,
     const loom_serve_speech_request_statistics_t* statistics,
-    const iree_status_t request_status, bool* out_delivered) {
+    const iree_status_t request_status, iree_string_view_t explanation,
+    bool* out_delivered) {
   *out_delivered = false;
   loom_serve_speech_http_consumer_t* consumer =
       (loom_serve_speech_http_consumer_t*)base;
@@ -283,11 +284,6 @@ static iree_status_t loom_serve_speech_http_end(
   } else if ((work == LOOM_SERVICE_WORK_DECLINED ||
               work == LOOM_SERVICE_WORK_FAILED) &&
              consumer->claim) {
-    iree_string_view_t message = iree_status_message(request_status);
-    if (!message.size) {
-      message = iree_make_cstring_view(
-          iree_status_code_string(iree_status_code(request_status)));
-    }
     const loom_serve_http_status_t response_status =
         iree_status_is_resource_exhausted(request_status)
             ? LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE
@@ -296,9 +292,9 @@ static iree_status_t loom_serve_speech_http_end(
             : LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
     loom_serve_http_claim_t* claim = consumer->claim;
     consumer->claim = NULL;
-    status =
-        loom_serve_speech_http_reject(claim, response_status, message,
-                                      consumer->host_allocator, out_delivered);
+    status = loom_serve_speech_http_reject(
+        claim, response_status, iree_status_code(request_status), explanation,
+        consumer->host_allocator, out_delivered);
   } else if (consumer->stream) {
     loom_serve_http_chunked_stream_abort(consumer->stream);
     consumer->stream = NULL;

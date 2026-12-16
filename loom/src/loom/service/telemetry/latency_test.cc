@@ -130,11 +130,8 @@ TEST(TelemetryLatency, RetirementPreservesTokenWorkAndOutcomeIndependently) {
       .input_tokens = (uint64_t{1} << 33) + 7,
       .outcome = LOOM_SERVICE_TELEMETRY_FAILED,
   };
-  iree_status_t failure =
-      iree_make_status(IREE_STATUS_DATA_LOSS, "collection failed");
-  const iree_time_t end =
-      loom_service_telemetry_request_end(&owner, &completion, failure);
-  iree_status_free(failure);
+  const iree_time_t end = loom_service_telemetry_request_end(
+      &owner, &completion, IREE_STATUS_DATA_LOSS);
   EXPECT_EQ(owner.counters.requests, 1u);
   EXPECT_EQ(owner.counters.failed, 1u);
   EXPECT_EQ(owner.latency.outcomes[LOOM_SERVICE_TELEMETRY_FAILED].sum_ns,

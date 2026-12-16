@@ -98,7 +98,9 @@ iree_status_t loom_serve_http_live_allocate(
 static void loom_serve_http_live_failure(loom_serve_http_live_t* live,
                                          loom_serve_websocket_t* socket,
                                          iree_status_t status) {
-  loom_serve_http_server_record_error(live->server, status);
+  loom_serve_http_server_record_error(live->server,
+                                      IREE_SV("live observation failed"),
+                                      iree_status_code(status));
   iree_status_free(status);
   loom_serve_websocket_abort(socket);
 }
@@ -115,7 +117,9 @@ static void loom_serve_http_live_reject(loom_serve_http_live_t* live,
   iree_string_builder_deinitialize(&output);
   if (!iree_status_is_ok(status)) {
     // The response helper consumes the claim on every path.
-    loom_serve_http_server_record_error(live->server, status);
+    loom_serve_http_server_record_error(
+        live->server, IREE_SV("live observation reply failed"),
+        iree_status_code(status));
     iree_status_free(status);
   }
 }
@@ -158,7 +162,9 @@ void loom_serve_http_live_accept(loom_serve_http_live_t* live,
       live->sample_start_ns = iree_time_now();
     } else if (!iree_status_is_ok(status)) {
       // Acceptance consumed and retired the lower HTTP owner on failure.
-      loom_serve_http_server_record_error(live->server, status);
+      loom_serve_http_server_record_error(
+          live->server, IREE_SV("live observation upgrade failed"),
+          iree_status_code(status));
       iree_status_free(status);
     }
   }
@@ -232,8 +238,9 @@ void loom_serve_http_live_advance(loom_serve_http_live_t* live, bool stopping,
   if (!iree_status_is_ok(timer_status)) {
     // A deadline can fail after the last reader leaves. Consume it even on
     // an idle turn so later upgrades cannot attach to a stopped sampler.
-    loom_serve_http_server_record_error_scoped(
-        live->server, IREE_SV("live observation timer stopped"), timer_status);
+    loom_serve_http_server_record_error(
+        live->server, IREE_SV("live observation timer stopped"),
+        iree_status_code(timer_status));
     iree_status_free(timer_status);
     stopping = true;
   }
@@ -266,7 +273,9 @@ void loom_serve_http_live_advance(loom_serve_http_live_t* live, bool stopping,
   }
   if (!iree_status_is_ok(sample_status)) {
     // Shared observation storage failure closes its readers, not the server.
-    loom_serve_http_server_record_error(live->server, sample_status);
+    loom_serve_http_server_record_error(
+        live->server, IREE_SV("live observation sample failed"),
+        iree_status_code(sample_status));
     iree_status_free(sample_status);
     live->sample_cursor = 0;
     live->sampling = false;

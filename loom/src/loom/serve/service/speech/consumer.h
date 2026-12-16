@@ -49,6 +49,7 @@ typedef struct loom_serve_speech_consumer_vtable_t {
   // Consumes the receipt after every CPU borrower joins. The source has either
   // released its request or retained it for terminal model teardown; neither
   // path can access this consumer again. Status is borrowed during the call.
+  // Only explanation and the code are suitable for the remote caller.
   // Statistics is non-NULL only for completed synthesis, is borrowed during
   // the call, and excludes terminal metadata delivery. Independently owned
   // final output, statistics, or status may survive this operation.
@@ -57,7 +58,8 @@ typedef struct loom_serve_speech_consumer_vtable_t {
   iree_status_t (*end)(loom_serve_speech_consumer_t* consumer,
                        loom_service_work_result_t work,
                        const loom_serve_speech_request_statistics_t* statistics,
-                       const iree_status_t status, bool* out_delivered);
+                       const iree_status_t status,
+                       iree_string_view_t explanation, bool* out_delivered);
 } loom_serve_speech_consumer_vtable_t;
 
 // First member of each native or HTTP receipt. The queue transfers one owning

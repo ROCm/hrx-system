@@ -213,6 +213,11 @@ loom_serve_recognition_stream_statistics(
 iree_status_t loom_serve_recognition_stream_status(
     const loom_serve_recognition_stream_t* stream);
 
+// Borrows the caller explanation for a declined stream after completion.
+// Empty for other outcomes. The bytes remain valid until stream close.
+iree_string_view_t loom_serve_recognition_stream_explanation(
+    const loom_serve_recognition_stream_t* stream);
+
 // Borrows the finalized document after successful completion, or NULL before
 // then or when the request did not select transcripts. Its views remain
 // immutable until close, including after service/model destruction, and need

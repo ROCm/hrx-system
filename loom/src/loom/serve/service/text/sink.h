@@ -60,18 +60,22 @@ typedef struct loom_serve_text_sink_vtable_t {
                                    iree_host_size_t count,
                                    const int32_t* tokens,
                                    iree_const_byte_span_t bytes, bool final);
-  // Borrows the work failure on the CPU loan. Success replaces the partial
-  // stage with a terminal result. The owner chooses the wire envelope at
-  // publication. Failure leaves no publishable stage.
+  // Borrows only the code and explanation for this caller on the CPU loan.
+  // Success replaces the partial stage with a terminal result. The original
+  // status transfers at retirement. Failure leaves no publishable stage.
   iree_status_t (*stage_error)(loom_serve_text_sink_t* sink,
-                               const iree_status_t failure);
+                               iree_status_code_t code,
+                               iree_string_view_t explanation);
   // Owner-only publication after CPU retirement. The result is valid on OK.
   iree_status_t (*publish)(loom_serve_text_sink_t* sink,
                            loom_service_publication_t* out_result);
   // Consumes a queued receipt and its cause after preparation retires.
+  // Only the code and explanation may be sent to a remote caller.
   // On OK, reports whether the consumer accepted the reply.
   iree_status_t (*reply_error)(loom_serve_text_sink_t* sink,
-                               iree_status_t cause, bool* out_delivered);
+                               iree_status_t cause,
+                               iree_string_view_t explanation,
+                               bool* out_delivered);
   // Consumes the sink and request status after all borrowers retire. A
   // published stage can carry either success or a translated error.
   void (*end)(loom_serve_text_sink_t* sink, bool published,
@@ -185,11 +189,12 @@ static inline iree_status_t loom_serve_text_sink_append_sequence(
 }
 
 static inline iree_status_t loom_serve_text_sink_stage_error(
-    loom_serve_text_sink_t* sink, const iree_status_t failure) {
+    loom_serve_text_sink_t* sink, iree_status_code_t code,
+    iree_string_view_t explanation) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE(loom_serve_text_sink_trace(sink, z0));
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(failure));
-  iree_status_t status = sink->vtable->stage_error(sink, failure);
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, code);
+  iree_status_t status = sink->vtable->stage_error(sink, code, explanation);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(status));
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
@@ -208,11 +213,13 @@ static inline iree_status_t loom_serve_text_sink_publish(
 }
 
 static inline iree_status_t loom_serve_text_sink_reply_error(
-    loom_serve_text_sink_t* sink, iree_status_t cause, bool* out_delivered) {
+    loom_serve_text_sink_t* sink, iree_status_t cause,
+    iree_string_view_t explanation, bool* out_delivered) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE(loom_serve_text_sink_trace(sink, z0));
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(cause));
-  iree_status_t status = sink->vtable->reply_error(sink, cause, out_delivered);
+  iree_status_t status =
+      sink->vtable->reply_error(sink, cause, explanation, out_delivered);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(status));
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0,
                                    iree_status_is_ok(status) && *out_delivered);

@@ -399,6 +399,12 @@ loom_runtime_storage_usage_t loom_runtime_residency_statistics(
 loom_runtime_parameter_activity_t loom_runtime_residency_activity(
     const loom_runtime_residency_t* residency);
 
+// Inspects immutable weight producers on the serialized owner after an
+// execution failure. Returns an owned activation failure, or OK when none
+// has been published. Neither starts nor waits for any operation.
+iree_status_t loom_runtime_residency_query_activation_status(
+    const loom_runtime_residency_t* residency);
+
 // Copied on the serialized owner. Active means activation was enqueued, not
 // that its device timeline has completed. Fixed backing has no virtual-pool
 // accounting; its zero memory fields do not describe actual physical usage.

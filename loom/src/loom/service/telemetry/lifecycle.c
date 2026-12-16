@@ -63,13 +63,16 @@ uint64_t loom_service_telemetry_request_begin(
 iree_time_t loom_service_telemetry_request_end(
     loom_service_telemetry_t* telemetry,
     const loom_service_telemetry_completion_t* completion,
-    const iree_status_t status) {
+    iree_status_code_t code) {
   loom_service_telemetry_diagnostic_t diagnostic;
-  if (telemetry->stream) {
-    loom_service_telemetry_diagnostic_capture(status, &diagnostic);
+  if (!telemetry->stream || code == IREE_STATUS_OK) {
+    return loom_service_telemetry_request_end_diagnostic(telemetry, completion,
+                                                         NULL);
   }
-  return loom_service_telemetry_request_end_diagnostic(
-      telemetry, completion, telemetry->stream ? &diagnostic : NULL);
+  loom_service_telemetry_diagnostic_capture(iree_string_view_empty(), code,
+                                            &diagnostic);
+  return loom_service_telemetry_request_end_diagnostic(telemetry, completion,
+                                                       &diagnostic);
 }
 
 iree_time_t loom_service_telemetry_request_end_diagnostic(
@@ -102,20 +105,13 @@ iree_time_t loom_service_telemetry_request_end_diagnostic(
 
 void loom_service_telemetry_error(const loom_service_telemetry_t* telemetry,
                                   uint64_t request,
-                                  const iree_status_t status) {
-  loom_service_telemetry_error_scoped(telemetry, request,
-                                      iree_string_view_empty(), status);
-}
-
-void loom_service_telemetry_error_scoped(
-    const loom_service_telemetry_t* telemetry, uint64_t request,
-    iree_string_view_t operation, const iree_status_t status) {
+                                  iree_string_view_t operation,
+                                  iree_status_code_t code) {
   if (!telemetry->stream) {
     return;
   }
   loom_service_telemetry_diagnostic_t diagnostic;
-  loom_service_telemetry_diagnostic_capture_scoped(operation, status,
-                                                   &diagnostic);
+  loom_service_telemetry_diagnostic_capture(operation, code, &diagnostic);
   loom_service_telemetry_error_diagnostic(telemetry, request, &diagnostic);
 }
 

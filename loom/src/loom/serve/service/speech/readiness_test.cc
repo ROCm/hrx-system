@@ -111,8 +111,8 @@ class SpeechReadinessTest : public ::testing::Test {
         .prepare =
             [](void* self, iree_host_size_t row,
                const loom_serve_speech_request_t* request, const void* voice,
-               void** out, iree_status_t* out_rejection) {
-              *out_rejection = iree_ok_status();
+               void** out, loom_service_input_rejection_t* out_rejection) {
+              *out_rejection = {};
               auto* test = static_cast<SpeechReadinessTest*>(self);
               auto invocation =
                   std::make_unique<loom_serve_test_speech_invocation_t>();
@@ -773,8 +773,9 @@ TEST_P(SpeechOutputFailureTest, FailureBeforeFirstAudioReturnsJson) {
   EXPECT_EQ(response.find("HTTP/1.1 500 Internal Server Error\r\n"), 0u);
   EXPECT_NE(response.find("Content-Type: application/json\r\n"),
             std::string::npos);
-  EXPECT_NE(response.find(GetParam() ? "speech source completion failed"
-                                     : "nonfinite waveform sample"),
+  EXPECT_NE(response.find(R"("message":"DATA_LOSS")"), std::string::npos)
+      << response;
+  EXPECT_EQ(response.find("speech source completion failed"),
             std::string::npos);
   ASSERT_NO_FATAL_FAILURE(CheckHealth());
 }
@@ -913,6 +914,9 @@ TEST_P(SpeechHistoryTest, FailedRefusalAndAdmissionPreserveTheNextRequest) {
   EXPECT_EQ(actual_.telemetry.counters->rejected, 1u);
   ASSERT_NO_FATAL_FAILURE(accept("positive", false, true, &response));
   EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
+  EXPECT_NE(response.find(R"("message":"RESOURCE_EXHAUSTED")"),
+            std::string::npos)
+      << response;
   EXPECT_EQ(actual_.telemetry.counters->failed, 2u);
   EXPECT_EQ(submitted_.load(), 0u);
   ASSERT_NO_FATAL_FAILURE(accept("positive", false, false, &response));

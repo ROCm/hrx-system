@@ -46,6 +46,10 @@ iree_status_t loom_service_finite_registration_prepare(
 loom_runtime_residency_snapshot_t loom_service_finite_registration_parameters(
     const loom_service_finite_registration_t* registration);
 
+// Snapshots any failure already published by the model's weight producers.
+iree_status_t loom_service_finite_registration_query_activation_status(
+    const loom_service_finite_registration_t* registration);
+
 // Changes ready-model eviction policy without loading or changing admission.
 void loom_service_finite_registration_set_pinned(
     loom_service_finite_registration_t* registration, bool pinned);

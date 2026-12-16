@@ -57,7 +57,8 @@ typedef struct loom_serve_transcription_consumer_vtable_t {
   // for this call. Completed work carries immutable stream and enclosing
   // request statistics; rejected work supplies neither stream statistics nor
   // response timing. Failed and rejected outcomes carry their owning
-  // diagnostic in |status|. |scratch| is owner-serialized temporary storage.
+  // diagnostic in |status|. Only the code and |explanation| are suitable for
+  // a remote caller. |scratch| is owner-serialized temporary storage.
   // |out_delivered| reports acceptance by the destination, not physical I/O
   // completion. Delivery failure is request-local.
   iree_status_t (*end)(
@@ -66,6 +67,7 @@ typedef struct loom_serve_transcription_consumer_vtable_t {
       const loom_serve_recognition_stream_statistics_t* stream_statistics,
       const loom_serve_transcription_statistics_t* statistics,
       iree_time_t arrival_time, const iree_status_t status,
+      iree_string_view_t explanation,
       loom_serve_transcription_consumer_scratch_t* scratch,
       bool* out_delivered);
 } loom_serve_transcription_consumer_vtable_t;

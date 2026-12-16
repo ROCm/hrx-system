@@ -58,6 +58,7 @@ static void loom_service_finite_call_publish(
 static iree_status_t loom_service_finite_call_end(
     void* self, const loom_service_finite_protocol_t* protocol,
     const iree_status_t status, loom_service_work_result_t work,
+    iree_string_view_t explanation,
     const loom_service_finite_request_statistics_t* statistics,
     iree_string_builder_t* output, bool* out_delivered) {
   loom_service_finite_call_t* call = self;

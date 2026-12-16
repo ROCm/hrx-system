@@ -255,6 +255,36 @@ TEST_F(FailedTextDiagnosticsTest, UnreadRoleCommitsTheStreamBeforeToolFailure) {
 class FailedTextHistoryTest : public FailedTextDiagnosticsTest,
                               public ::testing::WithParamInterface<History> {};
 
+TEST_F(FailedTextDiagnosticsTest, HostInputFailureIsPrivateForBothQueries) {
+  const auto control =
+      iree::testing::MakeTempFilePath("host_input_failure_control", ".loom");
+  ASSERT_NO_FATAL_FAILURE(EditNativeProvider(
+      directory_ + "/control.loom", control,
+      "func.call @require(%c0, %error) : (i32, buffer)",
+      "%flags = scalar.constant 48879 : i32\n"
+      "  %tokens, %count = func.call @encode(%arguments, %flags, %c0_i64) "
+      ": (buffer, i32, i64) -> (buffer, i64)"));
+  ASSERT_NO_FATAL_FAILURE(Load(control, History::kBorrowed));
+  for (const char* path :
+       {"/v1/chat/completions", "/v1/chat/completions/input_tokens"}) {
+    const int client = Send(HistoryRequest(false), "", path);
+    loom_serve_http_claim_t* claim = nullptr;
+    ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &claim));
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+    const auto response = Read(client);
+    EXPECT_EQ(response.find("HTTP/1.1 400"), 0u) << response;
+    EXPECT_NE(response.find(R"("code":"INVALID_ARGUMENT")"), std::string::npos);
+    EXPECT_NE(response.find(R"("message":"model input preparation failed")"),
+              std::string::npos)
+        << response;
+    EXPECT_EQ(response.find("0x0000beef"), std::string::npos) << response;
+  }
+  const auto logs = Logs();
+  EXPECT_NE(logs.find("render_tool failed at messages[1].tool_calls[0]"),
+            std::string::npos);
+  EXPECT_EQ(logs.find("0x0000beef"), std::string::npos);
+}
+
 TEST_P(FailedTextHistoryTest,
        HistoryRejectionPrecedesStreamingAndStaysPrivate) {
   ASSERT_NO_FATAL_FAILURE(PrepareHistory(GetParam()));
@@ -349,7 +379,8 @@ TEST_F(FailedTextDiagnosticsTest,
   const auto logs = Logs();
   EXPECT_NE(logs.find("render_tool failed at messages[1].tool_calls[1]"),
             std::string::npos);
-  EXPECT_NE(logs.find("response allocation witness"), std::string::npos);
+  EXPECT_NE(logs.find("response delivery failed"), std::string::npos);
+  EXPECT_EQ(logs.find("response allocation witness"), std::string::npos);
   EXPECT_EQ(logs.find("request-private-canary"), std::string::npos);
 }
 
@@ -403,7 +434,8 @@ TEST_P(FailedTextHistoryTest, FailedErrorSendRetainsTranslationCause) {
     ExpectFailedEnds(1, "parse_tools failed; response suffix begins at byte " +
                             std::to_string(Oracle::Complete("ab", 16).size()));
     const auto logs = Logs();
-    EXPECT_NE(logs.find("response allocation witness"), std::string::npos);
+    EXPECT_NE(logs.find("response delivery failed"), std::string::npos);
+    EXPECT_EQ(logs.find("response allocation witness"), std::string::npos);
     EXPECT_EQ(logs.find("generated-private-canary"), std::string::npos);
   }
 }
@@ -518,6 +550,11 @@ TEST_P(FailedTextHistoryTest, ModelFailureReachesActiveQueuedAndControl) {
     EXPECT_EQ(body->find("source boundary failed"), std::string::npos);
   }
   EXPECT_TRUE(loom_serve_text_checkpoint_control_is_complete(control));
+  if (GetParam() == History::kBorrowed) {
+    const auto logs = Logs();
+    EXPECT_NE(logs.find("text model failed"), std::string::npos);
+    EXPECT_EQ(logs.find("source boundary failed"), std::string::npos);
+  }
   CheckHistory(GetParam(), stream_, interface_.telemetry.stream);
   EXPECT_EQ(SampleCount(interface_.telemetry.latency
                             ->outcomes[LOOM_SERVICE_TELEMETRY_FAILED]),
@@ -528,7 +565,7 @@ TEST_P(FailedTextHistoryTest, ModelFailureReachesActiveQueuedAndControl) {
   // device storage. Only the model can retire this reservation.
   EXPECT_EQ(loom_serve_text_model_pool_usage(model_).pending, pending);
   if (GetParam() == History::kBorrowed) {
-    ExpectFailedEnds(3, "source boundary failed");
+    ExpectFailedEnds(3, "INVALID_ARGUMENT");
   }
   iree_status_t status = loom_serve_text_checkpoint_control_status(control);
   EXPECT_EQ(iree_status_code(status), IREE_STATUS_INVALID_ARGUMENT);

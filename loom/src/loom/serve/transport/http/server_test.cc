@@ -678,11 +678,9 @@ TEST_F(HttpServerTest, TcpAndUnixPollOwnersShareReclaimedCapacity) {
   }
 }
 
-TEST_F(HttpServerTest, DiagnosticsOwnMessageAfterStatusRetires) {
-  iree_status_t status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                          "malformed model selector");
-  loom_serve_http_server_record_error(server_, status);
-  iree_status_free(status);
+TEST_F(HttpServerTest, DiagnosticsIdentifyTheFailedOperation) {
+  loom_serve_http_server_record_error(
+      server_, IREE_SV("model selection failed"), IREE_STATUS_INVALID_ARGUMENT);
   const auto* stream = loom_serve_http_server_diagnostics(server_);
   uint64_t cursor = 1;
   loom_runtime_telemetry_record_t record;
@@ -692,12 +690,8 @@ TEST_F(HttpServerTest, DiagnosticsOwnMessageAfterStatusRetires) {
   loom_service_telemetry_diagnostic_t diagnostic;
   std::memcpy(&diagnostic, record.data.words, sizeof(diagnostic));
   EXPECT_EQ(diagnostic.code, IREE_STATUS_INVALID_ARGUMENT);
-#if (IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS)
   EXPECT_EQ(std::string(diagnostic.message, diagnostic.length),
-            "malformed model selector");
-#else
-  EXPECT_EQ(diagnostic.length, 0u);
-#endif
+            "model selection failed");
 }
 
 TEST_F(HttpServerTest, ConfiguredBodiesAndClaimsOutliveOtherPeers) {

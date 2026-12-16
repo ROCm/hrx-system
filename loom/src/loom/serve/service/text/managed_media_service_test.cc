@@ -511,6 +511,16 @@ TEST_P(ManagedMediaServiceTest, FailedImageWarmupLeavesTextAvailable) {
   ASSERT_NO_FATAL_FAILURE(Activate("image"));
   EXPECT_EQ(Parameters("image"), image);
   ASSERT_NO_FATAL_FAILURE(Control("undrain"));
+  if (loom_service_media_image_codec(IREE_CODEC_IMAGE_FORMAT_PAM)) {
+    const auto failed = Read(Send(Request(
+        ImageMessage("a", "image/x-portable-arbitrarymap", kPam, "low", "b"),
+        4)));
+    EXPECT_NE(failed.find("loom_request_error"), std::string::npos) << failed;
+    EXPECT_NE(failed.find(R"("message":"image component is unavailable")"),
+              std::string::npos)
+        << failed;
+    EXPECT_EQ(failed.find(assets_), std::string::npos);
+  }
   EXPECT_EQ(Content(Read(Send(Request(Message("user", "abxa"), 4)))),
             Oracle::Complete("abxa", 4));
   ASSERT_NO_FATAL_FAILURE(Control("unregister", "", 202));

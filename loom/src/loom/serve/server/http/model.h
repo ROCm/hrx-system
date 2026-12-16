@@ -18,11 +18,19 @@ extern "C" {
 iree_string_view_t loom_serve_http_model_admission_revision(
     const loom_serve_registered_model_t* model, char storage[36]);
 
-// Appends one discovery record on the registry owner. With include_status,
-// snapshots the live service and its counters on the same owner turn.
+// Discovery always describes the inference contract. Status and control
+// responses can additionally show operations or management diagnostics.
+typedef enum loom_serve_http_model_view_e {
+  LOOM_SERVE_HTTP_MODEL_DISCOVERY,
+  LOOM_SERVE_HTTP_MODEL_OBSERVATION,
+  LOOM_SERVE_HTTP_MODEL_MANAGEMENT,
+} loom_serve_http_model_view_t;
+
+// Appends one model record on the registry owner. Status views snapshot the
+// live service and counters on the same owner turn.
 iree_status_t loom_serve_http_model_write_json(
-    const loom_serve_registered_model_t* model, bool include_status,
-    iree_string_builder_t* output);
+    const loom_serve_registered_model_t* model,
+    loom_serve_http_model_view_t view, iree_string_builder_t* output);
 
 #ifdef __cplusplus
 }  // extern "C"

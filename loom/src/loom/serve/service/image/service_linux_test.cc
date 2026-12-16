@@ -98,8 +98,8 @@ struct loom_serve_test_image_gate_t {
   static iree_status_t Prepare(void* self,
                                const loom_serve_image_request_t* request,
                                loom_service_prepared_request_t* out_prepared,
-                               iree_status_t* out_rejection) {
-    *out_rejection = iree_ok_status();
+                               loom_service_input_rejection_t* out_rejection) {
+    *out_rejection = {};
     *out_prepared = {.units = 1, .tag = 17};
     IREE_RETURN_IF_ERROR(iree_vm_buffer_create(16, 8, iree_allocator_system(),
                                                &out_prepared->bytes));
@@ -164,8 +164,8 @@ struct ImageConsumerProbe {
     return iree_string_builder_append_cstring(output, "probe");
   }
   static iree_status_t End(void* self, loom_serve_image_result_t result,
-                           const iree_status_t status, iree_string_builder_t*,
-                           bool* out_delivered) {
+                           const iree_status_t status, iree_string_view_t,
+                           iree_string_builder_t*, bool* out_delivered) {
     auto* probe = static_cast<ImageConsumerProbe*>(self);
     ++probe->ends;
     probe->result = result;
@@ -696,9 +696,10 @@ TEST_F(ImageServiceTest,
   ReleaseDependency();
   IREE_ASSERT_OK(http_.Read(failed.release(), false, &response));
   EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
-  EXPECT_NE(response.find("image response allocation witness"),
-            std::string::npos)
+  EXPECT_NE(response.find("image encoding failed"), std::string::npos)
       << response;
+  EXPECT_EQ(response.find("image response allocation witness"),
+            std::string::npos);
   IREE_ASSERT_OK(http_.Read(queued.release(), false, &response));
   EXPECT_NE(response.find("\"b64_json\":\"iVBOR"), std::string::npos)
       << response;
@@ -732,7 +733,7 @@ TEST_F(ImageServiceTest, TransportFailureReleasesHeldDeviceDependency) {
   ASSERT_EQ(failures.size(), 1);
   EXPECT_TRUE(failures.GetTestPartResult(0).fatally_failed());
   EXPECT_NE(std::string(failures.GetTestPartResult(0).message())
-                .find("image receive allocation witness"),
+                .find("HTTP transport: RESOURCE_EXHAUSTED"),
             std::string::npos);
   EXPECT_TRUE(http_.failed());
   EXPECT_EQ(gates_[0].events.load() & loom_serve_test_image_gate_t::kSubmitted,
@@ -757,7 +758,7 @@ TEST_F(ImageServiceTest, TransportFailureTerminatesHeartbeatWait) {
   ASSERT_EQ(failures.size(), 1);
   EXPECT_TRUE(failures.GetTestPartResult(0).fatally_failed());
   EXPECT_NE(std::string(failures.GetTestPartResult(0).message())
-                .find("image receive allocation witness"),
+                .find("HTTP transport: RESOURCE_EXHAUSTED"),
             std::string::npos);
   EXPECT_TRUE(http_.failed());
   EXPECT_EQ(gates_[0].events.load() & loom_serve_test_image_gate_t::kSubmitted,
@@ -1162,7 +1163,7 @@ TEST_F(ImageAdmissionTest, TransportFailureTerminatesDependencyWait) {
   ASSERT_EQ(failures.size(), 1);
   EXPECT_TRUE(failures.GetTestPartResult(0).fatally_failed());
   EXPECT_NE(std::string(failures.GetTestPartResult(0).message())
-                .find("image receive allocation witness"),
+                .find("HTTP transport: RESOURCE_EXHAUSTED"),
             std::string::npos);
   EXPECT_TRUE(http_.failed());
   EXPECT_EQ(gates_[0].events.load() & loom_serve_test_image_gate_t::kSubmitted,

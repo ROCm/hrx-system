@@ -38,10 +38,11 @@ iree_status_t loom_serve_text_input_prepare(
     loom_serve_text_chat_t* chat,
     const loom_serve_text_input_prefix_t* checkpoint,
     iree_host_size_t context_capacity, loom_serve_text_input_t* input,
-    iree_allocator_t host_allocator) {
+    iree_allocator_t host_allocator, bool* out_explained) {
   if (checkpoint && (!checkpoint->completion->reusable ||
                      !loom_serve_text_chat_completion_is_prefix(
                          checkpoint->completion, chat))) {
+    *out_explained = true;
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "request history does not extend the named checkpoint");
@@ -58,7 +59,7 @@ iree_status_t loom_serve_text_input_prepare(
       chat, prompt_offset, LOOM_SERVE_TEXT_CHAT_INPUT_RENDERED,
       checkpoint ? checkpoint->boundary : LOOM_SERVE_TEXT_CHAT_BOUNDARY_FRESH,
       context_capacity - prefix_count, prefix_count, host_allocator, &tokens,
-      &count, &media_spans, &media_span_count));
+      &count, &media_spans, &media_span_count, out_explained));
   count += prefix_count;
   const iree_host_size_t prompt_count = retained_count + count;
   // The first prediction needs an input to run. The final prediction does
@@ -73,6 +74,7 @@ iree_status_t loom_serve_text_input_prepare(
           ? chat->max_tokens
           : iree_min(chat->max_tokens, available);
   if (!available || max_tokens > available) {
+    *out_explained = true;
     iree_vm_buffer_release(tokens);
     iree_allocator_free(host_allocator, media_spans);
     if (!prompt_count) {

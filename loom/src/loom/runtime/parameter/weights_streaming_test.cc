@@ -431,12 +431,16 @@ void ReadQueueWeightsTest::VerifyRejectedRead(const char* policy,
     WorkerGate gate(
         loom_runtime_host_executor(loom_runtime_device_host(device_owner_)));
     IREE_ASSERT_OK(loom_runtime_weights_activate(plans_[0]));
+    IREE_ASSERT_OK(loom_runtime_weights_query_activation_status(plans_[0]));
     iree_hal_buffer_release(buffers_[0][0]);
     buffers_[0][0] = nullptr;
     EXPECT_FALSE(loom_runtime_weights_is_retired(plans_[0]));
   }
   IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
                         loom_runtime_weights_await(plans_[0]));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      loom_runtime_weights_query_activation_status(plans_[0]));
   IREE_ASSERT_OK(loom_runtime_weights_await_retirement(plans_[0]));
   EXPECT_TRUE(loom_runtime_weights_is_retired(plans_[0]));
   EXPECT_GE(read_queue_.count.load(), reject_ordinal);

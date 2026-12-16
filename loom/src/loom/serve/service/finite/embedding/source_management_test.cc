@@ -157,7 +157,11 @@ TEST_F(SourceEmbeddingServiceTest,
   const auto response = Read(Send(R"({"model":"large","input":"a"})"));
   if (loom_runtime_pool_memory(storage_owner_)) {
     ASSERT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
-    EXPECT_NE(response.find("invocation working set"), std::string::npos);
+    EXPECT_NE(
+        response.find(
+            R"("message":"could not reserve the invocation working set")"),
+        std::string::npos)
+        << response;
     const auto state = ModelStatus("large");
     EXPECT_EQ(state.find(R"("error":)"), std::string::npos) << state;
     EXPECT_NE(state.find(R"("activations":0)"), std::string::npos) << state;
@@ -324,7 +328,7 @@ TEST_F(SourceEmbeddingServiceTest,
   ASSERT_EQ(failures.size(), 2);
   EXPECT_TRUE(failures.GetTestPartResult(0).fatally_failed());
   EXPECT_NE(std::string(failures.GetTestPartResult(0).message())
-                .find("registration transport witness"),
+                .find("HTTP transport: RESOURCE_EXHAUSTED"),
             std::string::npos);
   EXPECT_TRUE(failures.GetTestPartResult(1).fatally_failed());
   EXPECT_TRUE(http_.failed());

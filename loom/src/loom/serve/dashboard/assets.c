@@ -206,7 +206,8 @@ static bool loom_serve_dashboard_navigate(loom_serve_http_server_t* server,
   iree_status_t status = loom_serve_http_response_send(
       claim, &head, iree_string_view_empty(), &delivered);
   if (!iree_status_is_ok(status)) {
-    loom_serve_http_server_record_error(server, status);
+    loom_serve_http_server_record_error(
+        server, IREE_SV("dashboard redirect failed"), iree_status_code(status));
     iree_status_free(status);
   }
   return true;
@@ -259,7 +260,9 @@ bool loom_serve_dashboard_try_send(loom_serve_http_server_t* server,
     }
     if (!iree_status_is_ok(status)) {
       loom_serve_http_claim_abort(claim);
-      loom_serve_http_server_record_error(server, status);
+      loom_serve_http_server_record_error(server,
+                                          IREE_SV("dashboard redirect failed"),
+                                          iree_status_code(status));
       iree_status_free(status);
       return true;
     }
@@ -279,7 +282,8 @@ bool loom_serve_dashboard_try_send(loom_serve_http_server_t* server,
     iree_status_t status = loom_serve_http_response_send(
         claim, &head, iree_string_view_empty(), &delivered);
     if (!iree_status_is_ok(status)) {
-      loom_serve_http_server_record_error(server, status);
+      loom_serve_http_server_record_error(
+          server, IREE_SV("dashboard reply failed"), iree_status_code(status));
       iree_status_free(status);
     }
     return true;
@@ -296,7 +300,8 @@ bool loom_serve_dashboard_try_send(loom_serve_http_server_t* server,
       iree_string_builder_append_format(output, "\"%s\"", etag);
   if (!iree_status_is_ok(status)) {
     loom_serve_http_claim_abort(claim);
-    loom_serve_http_server_record_error(server, status);
+    loom_serve_http_server_record_error(
+        server, IREE_SV("dashboard header failed"), iree_status_code(status));
     iree_status_free(status);
     return true;
   }
@@ -327,7 +332,8 @@ bool loom_serve_dashboard_try_send(loom_serve_http_server_t* server,
   bool delivered = false;
   status = loom_serve_http_claim_reply(claim, &head, &body, &delivered);
   if (!iree_status_is_ok(status)) {
-    loom_serve_http_server_record_error(server, status);
+    loom_serve_http_server_record_error(
+        server, IREE_SV("dashboard reply failed"), iree_status_code(status));
     iree_status_free(status);
   }
   return true;

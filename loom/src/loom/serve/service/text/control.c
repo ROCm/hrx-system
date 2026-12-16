@@ -170,10 +170,11 @@ iree_status_t loom_serve_text_control_initialize(
     iree_vm_module_release(libraries[i]);
   }
   IREE_RETURN_IF_ERROR(status);
+  control->input_module = libraries[1];
   if (generates) {
     IREE_RETURN_IF_ERROR(loom_serve_text_chat_policy_initialize(
-        source->environment, control->program, source->options,
-        &control->chat_policy));
+        source->environment, control->program, control->input_module,
+        source->options, &control->chat_policy));
   }
   const iree_vm_signature_type_t buffer = {
       .kind = IREE_VM_SIGNATURE_TYPE_KIND_REF,
@@ -321,7 +322,7 @@ void loom_serve_text_control_deinitialize(loom_serve_text_control_t* control) {
 iree_status_t loom_serve_text_control_prepare_request(
     loom_serve_text_control_t* control, const loom_serve_text_source_t* source,
     iree_vm_buffer_t* body, uint64_t request_id, iree_vm_buffer_t* tokens,
-    iree_vm_buffer_t** out_options) {
+    iree_vm_buffer_t** out_options, bool* out_explained) {
   *out_options = NULL;
   iree_vm_variant_t arguments[] = {
       iree_vm_buffer_variant_from_ptr_borrowed(&source->vm_types,
@@ -330,10 +331,10 @@ iree_status_t loom_serve_text_control_prepare_request(
       iree_vm_variant_from_i64((int64_t)request_id),
       iree_vm_buffer_variant_from_ptr_borrowed(&source->vm_types, tokens)};
   iree_vm_variant_t result = {0};
-  iree_status_t status = iree_vm_invoke(
-      loom_runtime_program_invocation(control->program),
+  iree_status_t status = loom_runtime_input_invoke(
+      control->input_module, loom_runtime_program_invocation(control->program),
       control->prepare_request, iree_vm_variant_span_from_array(arguments),
-      iree_vm_variant_span_from_ptr(&result, 1));
+      iree_vm_variant_span_from_ptr(&result, 1), out_explained);
   if (iree_status_is_ok(status)) {
     status = iree_vm_buffer_ptr_from_variant_move(&source->vm_types, &result,
                                                   out_options);

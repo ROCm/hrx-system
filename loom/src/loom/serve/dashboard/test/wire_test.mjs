@@ -7,7 +7,18 @@ import { transcribe } from "../audio.js";
 import { attachment, editable, isUserTurn, namePastedImages } from "../content.js";
 import { events } from "../events.js";
 import { timingLabel, timingRows } from "../timings.js";
-import { agentArguments, appendCalls, chatChunks, deploymentBody, generateImage, messages, offeredTools, toolArgument, toolChange } from "../wire.js";
+import { agentArguments, appendCalls, chatChunks, deploymentBody, generateImage, messages, modelErrorMessage, offeredTools, toolArgument, toolChange } from "../wire.js";
+
+test("management shows independent component and model failures", () => {
+  const component = { error: { code: 11, message: "short read" } };
+  assert.equal(modelErrorMessage({}), "");
+  assert.equal(modelErrorMessage({ parameters: { primary: {}, image: component } }),
+    "image · short read (code 11)");
+  assert.equal(modelErrorMessage({
+    error: { code: 11, message: "model execution failed" },
+    parameters: { primary: component },
+  }), "model execution failed (code 11) · primary · short read (code 11)");
+});
 
 async function collect(stream) {
   const items = [];

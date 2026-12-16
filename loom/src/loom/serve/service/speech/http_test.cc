@@ -56,7 +56,7 @@ class SpeechHttpTest : public ::testing::Test {
       bool delivered = false;
       IREE_EXPECT_OK(
           consumer_->vtable->end(consumer_, LOOM_SERVICE_WORK_CANCELLED,
-                                 nullptr, iree_ok_status(), &delivered));
+                                 nullptr, iree_ok_status(), {}, &delivered));
       EXPECT_FALSE(delivered);
       consumer_ = nullptr;
     }

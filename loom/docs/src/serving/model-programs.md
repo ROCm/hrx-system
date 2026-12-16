@@ -36,6 +36,13 @@ its own input/output ownership contract beyond these HTTP profiles, not an
 embedding vector with overloaded fields. The [HTTP reference](http-profiles.md)
 defines the existing boundary.
 
+During preparation of one input, a failed `input.require` can send its
+diagnostic to the requesting client. The model author chooses what the
+client learns. A useful message states the violated rule and how to satisfy
+it. A failure in a host import or a shared batch can have the same status
+code. The client receives an operation summary or code in those cases.
+Shared history records the operation, code, and any known position.
+
 ## Keep the package complete and relocatable
 
 A typical package contains:
@@ -723,8 +730,8 @@ sequence request before row reservation or response streaming. `tokens` is a
 read-only, reference-counted buffer of parsed little-endian nonnegative i32 IDs;
 its byte length is four times the token count. The source checks vocabulary and
 other model-specific input constraints here and returns its options buffer.
-An input error rejects only this request with its diagnostic; retained histories
-and other requests remain available. Validation covers the complete append,
+A failed `input.require` rejects only this request with its diagnostic.
+Peers and retained histories remain available. Validation covers the full input,
 including tokens beyond the first scheduled epoch. This call receives no row
 state and must leave retained execution state unchanged. Source may retain the
 token buffer in its returned options. Generative text's `request_options`

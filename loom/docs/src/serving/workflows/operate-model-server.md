@@ -55,9 +55,11 @@ The normal default is `"open"`. Registration returns HTTP 202 after accepting
 server-owned intent. Preparation and JIT happen asynchronously. A client
 disconnect does not cancel that registration; `/v1/status` reports its outcome.
 If preparation fails, inference requests waiting for the model and subsequent
-requests for it receive HTTP 503. The response's `error.message` carries the
-available diagnostic, such as the path of a missing program. Other models
-continue serving.
+requests for it receive HTTP 503 with `model is unavailable`. Other models
+continue serving. Use `GET /v1/status` on a listener with the `manage` grant
+to read `loom.error` and `loom.compilation`. These can identify a missing
+program or the location of a compiler error. Check `loom.parameters.image`
+for a failure confined to an optional image component.
 After correcting its inputs, unregistering and registering again starts an
 explicit new attempt with a new incarnation.
 
@@ -65,6 +67,11 @@ A terminal execution or weight-loading error also retires the affected model,
 while healthy models continue serving. For example, a native allocation failure
 returns HTTP 503 for the affected image or embedding request; the failed model
 remains in `/v1/status` with `loom.error`, but is removed from `/v1/models`.
+If activation of the model's weights failed, check
+`loom.parameters.primary.error` or `loom.parameters.image.error` on the
+management listener. The loader's own failure remains available there even
+after the service retires. The Management table shows component errors next
+to the model error.
 Unregistering and registering it again starts an explicit recovery attempt after
 the cause has been addressed. Sessions and checkpoints owned by that failed
 registration are not preserved, and requests are not automatically replayed.
@@ -465,7 +472,7 @@ callbacks publish outcomes; they do not tear down shared devices or pools.
 A private workstation can publish **Conversation | Management | Telemetry** on
 one listener. The Management table shows each model's endpoint and modalities,
 admission, scheduler, weight residency, device, pool, executable variant, token
-limits, and request counts. Select a model name to expand its full native status
+limits, and request counts. Select a model name to expand its management status
 record in place. The table updates every two seconds while visible and reads the
 latest state when you return to the tab.
 

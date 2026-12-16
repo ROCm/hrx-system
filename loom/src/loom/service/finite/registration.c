@@ -89,6 +89,12 @@ loom_runtime_residency_snapshot_t loom_service_finite_registration_parameters(
   return loom_service_finite_model_parameters(registration->model);
 }
 
+iree_status_t loom_service_finite_registration_query_activation_status(
+    const loom_service_finite_registration_t* registration) {
+  return loom_runtime_residency_query_activation_status(
+      loom_service_finite_model_residency(registration->model));
+}
+
 void loom_service_finite_registration_set_pinned(
     loom_service_finite_registration_t* registration, bool pinned) {
   loom_service_finite_model_set_pinned(registration->model, pinned);

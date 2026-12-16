@@ -125,9 +125,10 @@ TEST_F(SourceSequencePreparationTest, OwnsActualInputAcrossCapacityRetries) {
         &sequence));
     loom_runtime::testing::NativeAllocator allocator;
     loom_serve_text_input_t input = {};
-    auto status =
-        loom_serve_text_sequence_prepare(&sequence, model_, request, 1, {},
-                                         false, allocator.allocator(), &input);
+    bool explained;
+    auto status = loom_serve_text_sequence_prepare(
+        &sequence, model_, request, 1, {}, false, allocator.allocator(), &input,
+        &explained);
     iree_vm_buffer_release(request);
     const auto metrics = allocator.allocation_metrics();
     const std::string prefix = std::to_string(count) + "_tokens_";
@@ -145,9 +146,9 @@ TEST_F(SourceSequencePreparationTest, OwnsActualInputAcrossCapacityRetries) {
       }
       auto* owned = input.token_storage;
       EXPECT_EQ(sequence.token_ids.data, nullptr);
-      status = loom_serve_text_sequence_prepare(&sequence, model_, nullptr, 1,
-                                                {}, false,
-                                                allocator.allocator(), &input);
+      status = loom_serve_text_sequence_prepare(
+          &sequence, model_, nullptr, 1, {}, false, allocator.allocator(),
+          &input, &explained);
       EXPECT_EQ(input.token_storage, owned);
       EXPECT_EQ(allocator.allocation_metrics().request_count,
                 metrics.request_count);
@@ -183,10 +184,12 @@ TEST_F(SourceSequenceServiceTest, PreparationFailureLeavesInputUnpublished) {
         IREE_VM_BUFFER_ACCESS_FLAG_READ,
         iree_make_const_byte_span(body.data(), body.size()), 1, host_allocator_,
         &request));
-    auto status =
-        loom_serve_text_sequence_prepare(&sequence, model_, request, 1, {},
-                                         false, allocator.allocator(), &input);
+    bool explained;
+    auto status = loom_serve_text_sequence_prepare(
+        &sequence, model_, request, 1, {}, false, allocator.allocator(), &input,
+        &explained);
     iree_vm_buffer_release(request);
+    EXPECT_FALSE(explained);
     if (!ordinal) {
       allocations = failures.allocation_count();
       EXPECT_EQ(input.count, 65u);

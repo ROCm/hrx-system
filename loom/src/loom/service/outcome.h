@@ -54,6 +54,24 @@ typedef struct loom_service_preparation_result_t {
   iree_status_t status;
 } loom_service_preparation_result_t;
 
+// A generator may refuse an individual input without failing the service.
+// The native caller owns the full cause. Only the producer can authorize
+// exposing its primary message to the owner of this input.
+typedef struct loom_service_input_rejection_t {
+  // Owned original failure. OK when no input was refused.
+  iree_status_t status;
+  // Whether the primary message explains this caller's input.
+  bool has_explanation;
+} loom_service_input_rejection_t;
+
+// Selects a single-input explanation before joining independent failures.
+// A returned primary borrows |status| through delivery.
+static inline iree_string_view_t loom_service_input_explanation(
+    const iree_status_t status, bool has_explanation) {
+  return has_explanation ? iree_status_message(status)
+                         : IREE_SV("model input preparation failed");
+}
+
 // Acceptance transfers responsibility to the consumer. A transport can accept
 // a response before the peer actually receives the bytes.
 typedef enum loom_service_delivery_result_e {

@@ -47,6 +47,8 @@ typedef struct loom_serve_text_control_t {
   iree_vm_module_t* storage_module;
   // Shared VM process; rows hold no private VM instances.
   loom_runtime_program_t* program;
+  // Input capability retained by the process for isolated request policy.
+  iree_vm_module_t* input_module;
   // Source-owned isolated input/decode invocation.
   iree_vm_function_t step;
   // Source-owned packed execution sequence.
@@ -105,7 +107,7 @@ void loom_serve_text_control_deinitialize(loom_serve_text_control_t* control);
 iree_status_t loom_serve_text_control_prepare_request(
     loom_serve_text_control_t* control, const loom_serve_text_source_t* source,
     iree_vm_buffer_t* body, uint64_t request_id, iree_vm_buffer_t* tokens,
-    iree_vm_buffer_t** out_options);
+    iree_vm_buffer_t** out_options, bool* out_explained);
 
 // Evaluates the checked model source against a validated native cohort, then
 // copies and validates its output ranges before any retained row is mutated.

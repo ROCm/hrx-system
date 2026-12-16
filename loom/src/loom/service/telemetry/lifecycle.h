@@ -73,12 +73,12 @@ typedef struct loom_service_telemetry_completion_t {
   loom_service_telemetry_outcome_t outcome;
 } loom_service_telemetry_completion_t;
 
-// Accounts one final decision made by the request owner. Returns the time of
-// retirement for modality-specific observations taken at the same instant.
+// Accounts one final decision with its primary code. Returns the retirement
+// time for modality-specific observations taken at the same instant.
 iree_time_t loom_service_telemetry_request_end(
     loom_service_telemetry_t* telemetry,
     const loom_service_telemetry_completion_t* completion,
-    const iree_status_t status);
+    iree_status_code_t code);
 
 // For a caller that already transferred its status or captured a safe reason.
 // A null diagnostic omits the reason without changing the decision.
@@ -87,13 +87,13 @@ iree_time_t loom_service_telemetry_request_end_diagnostic(
     const loom_service_telemetry_completion_t* completion,
     const loom_service_telemetry_diagnostic_t* diagnostic);
 
-// Record a borrowed cause without changing ownership or terminal accounting.
-// Request zero identifies a service-wide event.
+// Records a failed operation and its code without changing terminal accounting.
+// Request zero identifies a service-wide event. The operation is a public
+// label, independent of the contents of the failing request and status.
 void loom_service_telemetry_error(const loom_service_telemetry_t* telemetry,
-                                  uint64_t request, const iree_status_t status);
-void loom_service_telemetry_error_scoped(
-    const loom_service_telemetry_t* telemetry, uint64_t request,
-    iree_string_view_t operation, const iree_status_t status);
+                                  uint64_t request,
+                                  iree_string_view_t operation,
+                                  iree_status_code_t code);
 void loom_service_telemetry_error_diagnostic(
     const loom_service_telemetry_t* telemetry, uint64_t request,
     const loom_service_telemetry_diagnostic_t* diagnostic);

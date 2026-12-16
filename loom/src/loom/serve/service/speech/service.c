@@ -49,6 +49,8 @@ typedef struct loom_serve_speech_job_t {
   iree_time_t arrival_time;
   // An upload creates the captured slot; synthesis reads an already-ready slot.
   bool uploading;
+  // Whether an individual preparation refusal explains this input.
+  bool has_explanation;
   // Captured slot incarnation, retained through queued and accepted work.
   loom_serve_speech_voice_slot_t* voice;
   union {
@@ -354,15 +356,18 @@ static void loom_serve_speech_settle(loom_serve_speech_service_t* service,
       loom_service_request_result(work, work_status, delivered,
                                   delivery_status);
   if (!iree_status_is_ok(delivery_status)) {
-    loom_service_telemetry_error_scoped(&service->telemetry, job->id, reason,
-                                        delivery_status);
+    loom_service_telemetry_error(
+        &service->telemetry, job->id,
+        reason.size ? reason : IREE_SV("response delivery failed"),
+        iree_status_code(delivery_status));
   }
   const loom_service_telemetry_completion_t completion = {
       .request = job->id,
       .arrival_time = job->arrival_time,
       .outcome = request_result.outcome};
   const iree_time_t now = loom_service_telemetry_request_end(
-      &service->telemetry, &completion, request_result.primary_status);
+      &service->telemetry, &completion,
+      iree_status_code(request_result.primary_status));
   loom_serve_speech_record_weights(service, now);
   iree_status_free(delivery_status);
 }
@@ -377,9 +382,13 @@ static void loom_serve_speech_consumer_end(
                               service->options.name.size);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, job->id);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, work);
+  const iree_string_view_t explanation =
+      work == LOOM_SERVICE_WORK_DECLINED
+          ? loom_service_input_explanation(status, job->has_explanation)
+          : iree_string_view_empty();
   bool delivered = false;
-  iree_status_t delivery_status =
-      consumer->vtable->end(consumer, work, statistics, status, &delivered);
+  iree_status_t delivery_status = consumer->vtable->end(
+      consumer, work, statistics, status, explanation, &delivered);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, delivered);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(delivery_status));
   IREE_TRACE_ZONE_END(z0);
@@ -398,7 +407,8 @@ static void loom_serve_speech_reject(loom_serve_speech_service_t* service,
                                      const iree_status_t status) {
   bool delivered = false;
   iree_status_t delivery_status = loom_serve_speech_http_reject(
-      claim, response_status, message, service->host_allocator, &delivered);
+      claim, response_status, iree_status_code(status), message,
+      service->host_allocator, &delivered);
   // A fixed preflight refusal has no status of its own. Keep its public
   // reason if the response fails. Parsed diagnostics were recorded separately.
   const iree_string_view_t reason =
@@ -431,7 +441,7 @@ static iree_status_t loom_serve_speech_cpu_run(
     loom_serve_speech_row_t* row = service->admission;
     IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, row->job.id);
     const iree_time_t prepare_start = iree_time_now();
-    iree_status_t rejection = iree_ok_status();
+    loom_service_input_rejection_t rejection = {0};
     const iree_status_t status =
         row->job.uploading
             ? service->generator.prepare_voice(
@@ -443,12 +453,13 @@ static iree_status_t loom_serve_speech_cpu_run(
                   row->job.voice ? row->job.voice->prepared : NULL,
                   &row->invocation, &rejection);
     if (iree_status_is_ok(status)) {
-      row->status = rejection;
-      if (!iree_status_is_ok(rejection)) {
+      row->status = rejection.status;
+      if (!iree_status_is_ok(rejection.status)) {
+        row->job.has_explanation = rejection.has_explanation;
         row->work = LOOM_SERVICE_WORK_DECLINED;
       }
     } else {
-      iree_status_free(rejection);
+      iree_status_free(rejection.status);
     }
     row->job.statistics.prepare_ns += iree_time_now() - prepare_start;
     IREE_RETURN_AND_END_ZONE(z0, status);
@@ -804,7 +815,10 @@ static void loom_serve_speech_prepared(loom_serve_speech_service_t* service,
     iree_status_t status = iree_make_status(
         IREE_STATUS_RESOURCE_EXHAUSTED,
         "model parameters and request state exceed available capacity");
-    loom_service_telemetry_error(&service->telemetry, row->job.id, status);
+    loom_service_telemetry_error(&service->telemetry, row->job.id,
+                                 IREE_SV("speech capacity exceeded"),
+                                 iree_status_code(status));
+    row->job.has_explanation = true;
     loom_serve_speech_finish(service, row, LOOM_SERVICE_WORK_DECLINED, status);
     iree_status_free(status);
   }
@@ -836,7 +850,9 @@ static void loom_serve_speech_collect(loom_serve_speech_service_t* service,
       service->admission->work == LOOM_SERVICE_WORK_DECLINED &&
       iree_status_is_ok(service->status)) {
     loom_serve_speech_row_t* row = service->admission;
-    loom_service_telemetry_error(&service->telemetry, row->job.id, row->status);
+    loom_service_telemetry_error(&service->telemetry, row->job.id,
+                                 IREE_SV("request preparation declined"),
+                                 iree_status_code(row->status));
     loom_serve_speech_finish(service, row, row->work, row->status);
     return;
   }
@@ -930,7 +946,8 @@ static void loom_serve_speech_collect(loom_serve_speech_service_t* service,
       loom_serve_speech_row_t* row = service->batch.rows[i];
       if (row->work == LOOM_SERVICE_WORK_FAILED) {
         loom_service_telemetry_error(&service->telemetry, row->job.id,
-                                     row->status);
+                                     IREE_SV("speech encoding failed"),
+                                     iree_status_code(row->status));
         row->phase = SPEECH_ROW_COMPLETE;
       } else {
         row->phase = SPEECH_ROW_DELIVERING;
@@ -974,7 +991,9 @@ static void loom_serve_speech_deliver(loom_serve_speech_service_t* service,
     iree_status_t status =
         loom_serve_speech_consumer_publish(service, row, &publication);
     if (!iree_status_is_ok(status)) {
-      loom_service_telemetry_error(&service->telemetry, row->job.id, status);
+      loom_service_telemetry_error(&service->telemetry, row->job.id,
+                                   IREE_SV("response publication failed"),
+                                   iree_status_code(status));
       row->status = status;
       row->work = LOOM_SERVICE_WORK_FAILED;
       row->consumer->vtable->cancel(row->consumer);
@@ -1178,12 +1197,12 @@ static void loom_serve_speech_admission_error(
                             : LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
       break;
   }
-  loom_service_telemetry_error(&service->telemetry, job->id, status);
-  iree_string_view_t message = iree_status_message(status);
-  if (!message.size) {
-    message = iree_make_cstring_view(
-        iree_status_code_string(iree_status_code(status)));
-  }
+  loom_service_telemetry_error(&service->telemetry, job->id,
+                               IREE_SV("speech admission failed"),
+                               iree_status_code(status));
+  const iree_string_view_t message = work == LOOM_SERVICE_WORK_DECLINED
+                                         ? iree_status_message(status)
+                                         : iree_string_view_empty();
   loom_serve_speech_reject(service, claim, job, work, response_status, message,
                            status);
   iree_status_free(status);
@@ -1605,7 +1624,9 @@ static iree_status_t loom_serve_speech_advance(
   }
   if (!iree_status_is_ok(service->status)) {
     loom_serve_speech_stop(service);
-    loom_service_telemetry_error(&service->telemetry, 0, service->status);
+    loom_service_telemetry_error(&service->telemetry, 0,
+                                 IREE_SV("speech model failed"),
+                                 iree_status_code(service->status));
   }
   iree_status_t status = service->status;
   service->status = iree_ok_status();

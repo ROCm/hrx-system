@@ -248,14 +248,14 @@ bool loom_service_finite_model_is_pending(
 iree_status_t loom_service_finite_model_prepare_request(
     loom_service_finite_model_t* model, iree_vm_buffer_t* input,
     loom_service_prepared_request_t* out_prepared,
-    iree_status_t* out_rejection);
+    loom_service_input_rejection_t* out_rejection);
 
 // Reserves source-requested retained capacity before cohort selection. A
 // capacity miss leaves the request pending while admitted continuations run.
 iree_status_t loom_service_finite_model_try_admit_request(
     loom_service_finite_model_t* model,
     loom_service_prepared_request_t* request, bool* out_acquired,
-    iree_status_t* out_rejection);
+    loom_service_input_rejection_t* out_rejection);
 uint64_t loom_service_finite_model_capacity_generation(
     loom_service_finite_model_t* model);
 

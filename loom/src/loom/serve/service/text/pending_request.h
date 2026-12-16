@@ -90,7 +90,7 @@ iree_status_t loom_serve_text_pending_request_prepare(
     loom_serve_text_pending_request_t* request, loom_serve_text_model_t* model,
     iree_vm_buffer_t* body, loom_serve_text_input_prefix_t prefix,
     const loom_serve_text_pool_usage_t* geometry,
-    iree_allocator_t host_allocator);
+    iree_allocator_t host_allocator, bool* out_explained);
 
 // Ends a queued receipt after CPU and projector borrowers retire. Withdrawing
 // cannot mask a definite failure. The queue retains its checkpoint reference

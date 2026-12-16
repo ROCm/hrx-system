@@ -26,12 +26,20 @@ iree_status_t loom_serve_http_response_reject(loom_serve_http_claim_t* claim,
                                               iree_string_view_t message,
                                               iree_string_builder_t* scratch);
 
-// Consumes an owned request failure, records it and sends the corresponding
-// HTTP error. The operation failure does not terminate shared serving.
+// Consumes the failure after sending the producer's explanation and recording
+// the code. The explanation may borrow the primary message of |status|.
 iree_status_t loom_serve_http_response_error(loom_serve_http_server_t* server,
                                              loom_serve_http_claim_t* claim,
                                              iree_status_t status,
+                                             iree_string_view_t explanation,
                                              iree_string_builder_t* scratch);
+
+// An authorized management operation may report its own setup or configuration
+// failure to the operator. Consumes |status|. Request execution has a separate
+// owner even on a listener granting both inference and management access.
+iree_status_t loom_serve_http_response_management_error(
+    loom_serve_http_server_t* server, loom_serve_http_claim_t* claim,
+    iree_status_t status, iree_string_builder_t* scratch);
 
 // Sends a 404 with model_not_found when a named model cannot be found.
 // The name may borrow scratch. Other missing resources have their own errors.

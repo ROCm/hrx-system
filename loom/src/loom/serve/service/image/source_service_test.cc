@@ -247,13 +247,12 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
     ImageRequest input;
     IREE_RETURN_IF_ERROR(input.Initialize(body, width, height));
     loom_service_prepared_request_t request = {};
-    iree_status_t rejection = iree_ok_status();
+    loom_service_input_rejection_t input_rejection = {};
     IREE_RETURN_IF_ERROR(loom_serve_image_model_prepare_request(
-        model_, &input.value, &request, &rejection));
-    if (!iree_status_is_ok(rejection)) {
-      return rejection;
-    }
+        model_, &input.value, &request, &input_rejection));
+    IREE_RETURN_IF_ERROR(input_rejection.status);
     const iree_host_size_t output_length = (iree_host_size_t)width * height * 4;
+    iree_status_t rejection = iree_ok_status();
     const iree_status_t status = loom_serve_image_model_prepare_batch(
         model_, 1, &request, &output_length, out_prepared, &rejection);
     iree_vm_buffer_release(request.bytes);
@@ -1388,6 +1387,9 @@ TEST_P(SourceImageServiceTest, ShapeCompilationFailureLeavesModelReusable) {
       Read(Send("POST", "/v1/images/generations",
                 R"({"model":"fixture-image","prompt":"aba","size":"15x9"})"));
   EXPECT_EQ(rejected.find("HTTP/1.1 422"), 0u) << rejected;
+  EXPECT_NE(rejected.find(R"("message":"model specialization failed")"),
+            std::string::npos)
+      << rejected;
   const auto valid = Read(Send(
       "POST", "/v1/images/generations",
       R"({"model":"fixture-image","prompt":"aba","seed":1,"size":"9x9"})"));
@@ -1885,10 +1887,10 @@ class ImageSpecializationTest : public SourceImageServiceTest {
       // Independent CPU payloads retained until the batch captures its copy.
       std::array<loom_service_prepared_request_t, 2> requests = {};
     } prepared;
-    iree_status_t rejection = iree_ok_status();
+    loom_service_input_rejection_t input_rejection = {};
     IREE_ASSERT_OK(loom_serve_image_model_prepare_request(
-        model_, &inputs[0].value, &prepared.requests[0], &rejection));
-    IREE_ASSERT_OK(rejection);
+        model_, &inputs[0].value, &prepared.requests[0], &input_rejection));
+    IREE_ASSERT_OK(input_rejection.status);
     // Rejection of another request cannot release or replace a prepared peer.
     for (
         const char* body : {
@@ -1902,18 +1904,22 @@ class ImageSpecializationTest : public SourceImageServiceTest {
           input.Initialize(iree_make_cstring_view(body), kWidth, kHeight));
       loom_service_prepared_request_t rejected = {};
       IREE_ASSERT_OK(loom_serve_image_model_prepare_request(
-          model_, &input.value, &rejected, &rejection));
-      IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, rejection);
+          model_, &input.value, &rejected, &input_rejection));
+      EXPECT_TRUE(input_rejection.has_explanation);
+      IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                            input_rejection.status);
       EXPECT_EQ(rejected.bytes, nullptr);
       iree_vm_buffer_release(rejected.bytes);
     }
     IREE_ASSERT_OK(loom_serve_image_model_prepare_request(
-        model_, &inputs[1].value, &prepared.requests[1], &rejection));
-    IREE_ASSERT_OK(rejection);
+        model_, &inputs[1].value, &prepared.requests[1], &input_rejection));
+    IREE_ASSERT_OK(input_rejection.status);
+    EXPECT_FALSE(input_rejection.has_explanation);
     EXPECT_EQ(prepared.requests[0].units, 1u);
     EXPECT_EQ(prepared.requests[0].tag, prepared.requests[1].tag);
     const iree_host_size_t lengths[] = {kPixels * 4, kPixels * 4};
     loom_service_image_prepared_t batch;
+    iree_status_t rejection = iree_ok_status();
     IREE_ASSERT_OK(loom_serve_image_model_prepare_batch(
         model_, prepared.requests.size(), prepared.requests.data(), lengths,
         &batch, &rejection));

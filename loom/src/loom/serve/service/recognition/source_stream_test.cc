@@ -76,11 +76,13 @@ class SourceRecognitionStreamTest : public ::testing::Test {
     observed.self = this;
     observed.prepare = [](void* self, iree_host_size_t row,
                           const loom_serve_recognition_request_t* request,
-                          void** out, iree_status_t* out_rejection) {
+                          void** out,
+                          loom_service_input_rejection_t* out_rejection) {
       auto* test = static_cast<SourceRecognitionStreamTest*>(self);
       iree_status_t status = test->actual_.prepare(test->actual_.self, row,
                                                    request, out, out_rejection);
-      if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+      if (iree_status_is_ok(status) &&
+          iree_status_is_ok(out_rejection->status)) {
         test->invocations_[row] = *out;
       }
       return status;
@@ -526,6 +528,7 @@ TEST_F(SourceRecognitionStreamTest,
   }));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
                         loom_serve_recognition_stream_status(streams[0]));
+  EXPECT_EQ(loom_serve_recognition_stream_explanation(streams[0]).size, 0u);
   EXPECT_EQ(loom_serve_recognition_stream_peek(streams[0]), nullptr);
   EXPECT_EQ(loom_serve_recognition_stream_document(streams[0]), nullptr);
   ASSERT_NO_FATAL_FAILURE(CheckFinal(streams[2], "E"));
@@ -933,6 +936,7 @@ TEST_F(SourceRecognitionStreamTest,
   EXPECT_EQ(end_count_, 1u);
   EXPECT_EQ(last_end_work_, LOOM_SERVICE_WORK_DECLINED);
   EXPECT_EQ(last_end_code_, IREE_STATUS_INVALID_ARGUMENT);
+  const auto reason = loom_serve_recognition_stream_explanation(rejected);
 
   loom_serve_recognition_stream_t* healthy = nullptr;
   ASSERT_NO_FATAL_FAILURE(Open(&healthy));
@@ -940,6 +944,9 @@ TEST_F(SourceRecognitionStreamTest,
   loom_serve_recognition_stream_finish(healthy);
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] { return Consume(healthy); }));
   ASSERT_NO_FATAL_FAILURE(CheckFinal(healthy, "D"));
+  EXPECT_TRUE(iree_string_view_equal(
+      reason, IREE_SV("recognition fixture prompt exceeds source capacity")));
+  EXPECT_EQ(loom_serve_recognition_stream_explanation(healthy).size, 0u);
   EXPECT_EQ(end_count_, 2u);
   EXPECT_EQ(last_end_work_, LOOM_SERVICE_WORK_COMPLETED);
   EXPECT_TRUE(last_end_delivered_);
@@ -1056,8 +1063,8 @@ TEST_F(SourceTranscriptionTest, WithdrawalCannotHideFailedDeviceReadiness) {
              loom_service_work_result_t,
              const loom_serve_recognition_stream_statistics_t*,
              const loom_serve_transcription_statistics_t*, iree_time_t,
-             const iree_status_t, loom_serve_transcription_consumer_scratch_t*,
-             bool*) {
+             const iree_status_t, iree_string_view_t,
+             loom_serve_transcription_consumer_scratch_t*, bool*) {
             ADD_FAILURE() << "a withdrawn receipt cannot receive a reply";
             return iree_ok_status();
           },

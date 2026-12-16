@@ -312,10 +312,7 @@ static iree_status_t loom_serve_http_variant_write(
     IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(output, "}"));
   }
   const loom_runtime_compilation_report_t* report = snapshot->compilation;
-  if (detailed && report &&
-      (report->commands || report->kernels || report->reused_kernels ||
-       report->severities[0] || report->severities[1] ||
-       report->severities[2])) {
+  if (detailed && report && !loom_runtime_compilation_is_empty(report)) {
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(output, ",\"compilation\":"));
     IREE_RETURN_IF_ERROR(loom_runtime_compilation_write(report, &stream));
@@ -395,8 +392,8 @@ static iree_status_t loom_serve_http_variant_inventory(
                          "X-Loom-Offset must be an unsigned decimal index");
   }
   if (!iree_status_is_ok(status)) {
-    return loom_serve_http_response_error(variants->server, claim, status,
-                                          scratch);
+    return loom_serve_http_response_management_error(variants->server, claim,
+                                                     status, scratch);
   }
   const loom_serve_registered_model_t* model =
       loom_serve_registry_at(variants->registry, index);
@@ -601,8 +598,8 @@ iree_status_t loom_serve_http_variants_accept(
   loom_serve_http_variant_input_deinitialize(&input);
   if (!iree_status_is_ok(status)) {
     iree_allocator_free(variants->host_allocator, wait);
-    return loom_serve_http_response_error(variants->server, claim, status,
-                                          scratch);
+    return loom_serve_http_response_management_error(variants->server, claim,
+                                                     status, scratch);
   }
   if (wait) {
     wait->next = variants->waits;
@@ -654,7 +651,7 @@ iree_status_t loom_serve_http_variants_advance(
         continue;
       }
       if (wait->claim && !iree_status_is_ok(wait->selection.status)) {
-        status = loom_serve_http_response_error(
+        status = loom_serve_http_response_management_error(
             variants->server, wait->claim, wait->selection.status, scratch);
         wait->selection.status = iree_ok_status();
       } else if (wait->claim) {
@@ -669,8 +666,9 @@ iree_status_t loom_serve_http_variants_advance(
           loom_serve_http_claim_abort(wait->claim);
         }
       } else if (!iree_status_is_ok(wait->selection.status)) {
-        loom_serve_http_server_record_error(variants->server,
-                                            wait->selection.status);
+        loom_serve_http_server_record_error(
+            variants->server, IREE_SV("variant selection failed"),
+            iree_status_code(wait->selection.status));
       }
       iree_status_free(wait->selection.status);
     } else if (wait->claim) {

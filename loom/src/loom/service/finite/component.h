@@ -79,16 +79,22 @@ bool loom_service_finite_component_is_pending(
 const loom_runtime_compilation_report_t* loom_service_finite_component_report(
     const loom_service_finite_component_t* component);
 
-// Borrows the current preparation diagnostic on the serialized owner. The
-// component retains ownership; observation never starts or retries loading.
+// Borrows the full failure and, separately, the primary message from loading
+// the configured sources. Execution and cleanup failures contribute no
+// preparation message. Both borrows last through this serialized owner turn.
 iree_status_t loom_service_finite_component_status(
-    const loom_service_finite_component_t* component);
+    const loom_service_finite_component_t* component,
+    iree_string_view_t* out_preparation_message);
 
 // Copies parameter state when a prepared model exists, including during final
 // release. False means no residency exists; it is not an inactive fixed model.
 bool loom_service_finite_component_parameters(
     const loom_service_finite_component_t* component,
     loom_runtime_residency_snapshot_t* out_parameters);
+
+// Snapshots an immutable weight failure without starting a dormant component.
+iree_status_t loom_service_finite_component_query_activation_status(
+    const loom_service_finite_component_t* component);
 
 // Persistent eviction policy for present and subsequently prepared parameters.
 // Does not start preparation, activate weights, or change invocation-owned

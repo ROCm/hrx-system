@@ -376,6 +376,7 @@ static iree_status_t loom_serve_transcription_http_end(
     const loom_serve_recognition_stream_statistics_t* stream_statistics,
     const loom_serve_transcription_statistics_t* statistics,
     iree_time_t arrival_time, const iree_status_t status,
+    iree_string_view_t explanation,
     loom_serve_transcription_response_format_t response_format,
     loom_serve_transcription_consumer_scratch_t* scratch, bool* out_delivered) {
   loom_serve_http_claim_t* claim = self;
@@ -431,11 +432,8 @@ static iree_status_t loom_serve_transcription_http_end(
     request_metrics = iree_string_builder_view(&scratch->metadata);
     response = iree_string_builder_view(&scratch->body);
   } else {
-    iree_string_view_t message = iree_status_message(status);
-    if (!message.size) {
-      message = iree_make_cstring_view(
-          iree_status_code_string(iree_status_code(status)));
-    }
+    const iree_string_view_t message =
+        loom_serve_http_error_message(iree_status_code(status), explanation);
     response_status = loom_serve_transcription_http_error_status(work, status);
     iree_string_builder_reset(&scratch->response);
     iree_status_t format_status = loom_serve_http_json_error_format(
@@ -458,10 +456,12 @@ static iree_status_t loom_serve_transcription_http_end_json(
     const loom_serve_recognition_stream_statistics_t* stream_statistics,
     const loom_serve_transcription_statistics_t* statistics,
     iree_time_t arrival_time, const iree_status_t status,
+    iree_string_view_t explanation,
     loom_serve_transcription_consumer_scratch_t* scratch, bool* out_delivered) {
   return loom_serve_transcription_http_end(
       self, document, work, stream_statistics, statistics, arrival_time, status,
-      LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON, scratch, out_delivered);
+      explanation, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON, scratch,
+      out_delivered);
 }
 
 static iree_status_t loom_serve_transcription_http_end_text(
@@ -470,10 +470,12 @@ static iree_status_t loom_serve_transcription_http_end_text(
     const loom_serve_recognition_stream_statistics_t* stream_statistics,
     const loom_serve_transcription_statistics_t* statistics,
     iree_time_t arrival_time, const iree_status_t status,
+    iree_string_view_t explanation,
     loom_serve_transcription_consumer_scratch_t* scratch, bool* out_delivered) {
   return loom_serve_transcription_http_end(
       self, document, work, stream_statistics, statistics, arrival_time, status,
-      LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_TEXT, scratch, out_delivered);
+      explanation, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_TEXT, scratch,
+      out_delivered);
 }
 
 static loom_serve_transcription_consumer_t

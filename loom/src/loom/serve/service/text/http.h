@@ -39,10 +39,11 @@ iree_status_t loom_serve_text_http_reply_json(
     iree_status_t status, iree_string_view_t response, bool* out_delivered);
 
 // Consumes the claim and request cause, returning only delivery failure.
+// The explanation may borrow the cause until error formatting completes.
 iree_status_t loom_serve_text_http_reply_error(
     loom_serve_http_claim_t* claim, loom_serve_http_status_t response_status,
-    iree_status_t failure, iree_allocator_t host_allocator,
-    bool* out_delivered);
+    iree_status_t failure, iree_string_view_t explanation,
+    iree_allocator_t host_allocator, bool* out_delivered);
 
 // Consumes the claim on model failure. The registration retains the original
 // failure. Returns any error encountered delivering the bounded notice.

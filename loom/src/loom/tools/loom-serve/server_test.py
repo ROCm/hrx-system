@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from loom_serve_testing.http_harness import control, running_server, wait_status
+from loom_serve_testing.logs import LogClient
 
 SERVER = Path(sys.argv.pop(1)).resolve()
 PACKAGE = Path(sys.argv.pop(1)).resolve().parent
@@ -827,7 +828,7 @@ class ServerTest(unittest.TestCase):
                     if state == "missing":
                         self.assertIn(str(package / "model.json"), result.stderr)
 
-    def test_inference_names_the_missing_model_file_and_peers_keep_serving(self):
+    def test_diagnostics_follow_the_operation_and_listener(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             document = json.loads((PACKAGE / "model.json").read_text())
@@ -843,25 +844,101 @@ class ServerTest(unittest.TestCase):
                     "--device=task",
                     "--workers=1",
                     "--pool_backing=fixed",
-                    "--listen=127.0.0.1:0",
+                    "--heartbeat_ms=0",
+                    "--listen=manage+infer@127.0.0.1:0",
+                    "--listen=observe@127.0.0.1:0",
+                    "--listen=infer@127.0.0.1:0",
                     f"--model={incomplete}",
                     f"--model={PACKAGE}",
                 ],
                 log,
             ) as (process, bound_address):
                 self.assertIsNotNone(bound_address, log.read_text())
-                address = urlsplit(f"http://{bound_address}")
+                operator = urlsplit(f"http://{bound_address}")
+                listeners = control(operator, "GET", "/v1/status", 200)["server"][
+                    "resources"
+                ]["listeners"]
+                monitor, engine = [
+                    urlsplit("http://" + item["address"]) for item in listeners[1:]
+                ]
+                for path in ("/v1/status", "/v1/config", "/logz"):
+                    control(engine, "GET", path, 403)
+                control(monitor, "GET", "/v1/config", 403)
+
+                def state(client):
+                    models = control(client, "GET", "/v1/status", 200)["data"]
+                    return next(
+                        (
+                            model["loom"]
+                            for model in models
+                            if model["id"] == "incomplete"
+                        ),
+                        None,
+                    )
+
                 payload = {"input": ["ab"], "dimensions": 2}
-                error = self.post(
-                    address,
-                    "/v1/embeddings",
-                    {**payload, "model": "incomplete"},
-                    expected=503,
-                )["error"]
-                self.assertIn(missing, error["message"])
-                result = self.post(
-                    address, "/v1/embeddings", {**payload, "model": "vectors"}
+                unavailable = {**payload, "model": "incomplete"}
+                for client in (engine, operator):
+                    error = self.post(
+                        client, "/v1/embeddings", unavailable, expected=503
+                    )
+                    self.assertEqual(error["error"]["message"], "model is unavailable")
+                original = state(operator)
+                self.assertIn(missing, original["error"]["message"])
+                self.assertEqual(
+                    state(monitor)["error"],
+                    {"code": 5, "message": "model preparation failed"},
                 )
+
+                # Reuse the name with a compiler diagnostic instead of a missing file.
+                self.post(
+                    operator, "/v1/models/unregister", {"model": "incomplete"}, 202
+                )
+                while state(operator) is not None:
+                    pass
+                source = directory / "invalid-source.loom"
+                source.write_text("this is not a source program\n")
+                document["definition"]["prepare"] = "prepare.loom"
+                document["definition"]["sources"][-1] = str(source)
+                self.post(operator, "/v1/models/register", document, 202)
+                error = self.post(engine, "/v1/embeddings", unavailable, expected=503)
+                self.assertEqual(error["error"]["message"], "model is unavailable")
+                replacement = state(operator)
+                self.assertNotEqual(replacement["incarnation"], original["incarnation"])
+                self.assertNotIn(missing, json.dumps(replacement))
+                report = replacement["compilation"]
+                self.assertIn(source.name, json.dumps(report["diagnostics"]))
+                observed = state(monitor)
+                self.assertNotIn(source.name, json.dumps(observed))
+                self.assertEqual(
+                    observed["compilation"],
+                    {
+                        **report,
+                        "omitted_diagnostics": report["omitted_diagnostics"]
+                        + len(report["diagnostics"]),
+                        "diagnostics": [],
+                    },
+                )
+
+                # Input feedback goes to the requester. Both histories still
+                # account for the rejection and its status.
+                query = {**payload, "model": "vectors"}
+                field = "caller-supplied-key"
+                rejected = self.post(engine, "/v1/embeddings", {**query, field: 1}, 400)
+                self.assertIn(field, rejected["error"]["message"])
+                polled = LogClient(operator.geturl(), timeout=None).poll("vectors")
+                with LogClient(monitor.geturl(), timeout=None).stream(
+                    "vectors"
+                ) as stream:
+                    streamed = stream.read()
+                for batch in (polled, streamed):
+                    self.assertNotIn(field, json.dumps(batch.records))
+                    errors = [r for r in batch.records if r["event"] == "error"]
+                    ends = [r for r in batch.records if r["event"] == "request_end"]
+                    self.assertEqual(errors, [])
+                    self.assertEqual([r["status"] for r in ends], [3])
+                    self.assertEqual(ends[0]["outcome"], "rejected")
+                result = self.post(engine, "/v1/embeddings", query)
                 self.assertEqual(result["data"][0]["embedding"], [3, 2])
             self.assertEqual(process.returncode, 0, log.read_text())
 

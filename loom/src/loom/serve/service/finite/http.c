@@ -62,6 +62,7 @@ static iree_status_t loom_serve_finite_http_prepare_output(
 static iree_status_t loom_serve_finite_http_end(
     void* self, const loom_service_finite_protocol_t* protocol,
     const iree_status_t status, loom_service_work_result_t work,
+    iree_string_view_t explanation,
     const loom_service_finite_request_statistics_t* statistics,
     iree_string_builder_t* output, bool* out_delivered) {
   *out_delivered = false;
@@ -85,11 +86,8 @@ static iree_status_t loom_serve_finite_http_end(
           ? LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE
       : rejected ? invalid_status
                  : LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
-  iree_string_view_t message = iree_status_message(status);
-  if (!message.size) {
-    message = iree_make_cstring_view(
-        iree_status_code_string(iree_status_code(status)));
-  }
+  const iree_string_view_t message =
+      loom_serve_http_error_message(iree_status_code(status), explanation);
   return loom_serve_finite_http_reject(self, response_status,
                                        rejected
                                            ? IREE_SV("finite_request_error")

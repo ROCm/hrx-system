@@ -52,8 +52,33 @@ static iree_status_t loom_serve_http_model_write_residency(
   return iree_ok_status();
 }
 
+static iree_status_t loom_serve_http_model_write_diagnostics(
+    loom_serve_http_model_view_t view,
+    const loom_serve_registration_error_t* error,
+    const loom_runtime_compilation_report_t* report,
+    loom_output_stream_t* stream) {
+  const bool management = view == LOOM_SERVE_HTTP_MODEL_MANAGEMENT;
+  if (error->code != IREE_STATUS_OK) {
+    IREE_RETURN_IF_ERROR(loom_output_stream_write_format(
+        stream, ",\"error\":{\"code\":%d,\"message\":", error->code));
+    IREE_RETURN_IF_ERROR(loom_json_write_escaped_string(
+        stream, management && error->management_detail.size
+                    ? error->management_detail
+                    : iree_make_cstring_view(error->summary)));
+    IREE_RETURN_IF_ERROR(loom_output_stream_write_cstring(stream, "}"));
+  }
+  if (report && !loom_runtime_compilation_is_empty(report)) {
+    IREE_RETURN_IF_ERROR(
+        loom_output_stream_write_cstring(stream, ",\"compilation\":"));
+    return management ? loom_runtime_compilation_write(report, stream)
+                      : loom_runtime_compilation_write_summary(report, stream);
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_serve_http_model_write_parameters(
-    const loom_serve_registered_model_t* model, iree_string_builder_t* output) {
+    const loom_serve_registered_model_t* model,
+    loom_serve_http_model_view_t view, iree_string_builder_t* output) {
   const loom_serve_parameter_inventory_t inventory =
       loom_serve_registry_parameters(model);
   loom_output_stream_t stream;
@@ -96,26 +121,9 @@ static iree_status_t loom_serve_http_model_write_parameters(
     if (iree_status_is_ok(status) && state.prepared) {
       status = loom_serve_http_model_write_residency(state.parameters, output);
     }
-    if (iree_status_is_ok(status) && !iree_status_is_ok(state.status)) {
-      status = iree_string_builder_append_format(
-          output, ",\"error\":{\"code\":%d,\"message\":",
-          iree_status_code(state.status));
-      if (iree_status_is_ok(status)) {
-        status = loom_json_write_escaped_string(
-            &stream, iree_status_message(state.status));
-      }
-      if (iree_status_is_ok(status)) {
-        status = iree_string_builder_append_cstring(output, "}");
-      }
-    }
-    const loom_runtime_compilation_report_t* report = state.compilation;
-    if (iree_status_is_ok(status) && report &&
-        (report->commands || report->severities[0] || report->severities[1] ||
-         report->severities[2])) {
-      status = iree_string_builder_append_cstring(output, ",\"compilation\":");
-      if (iree_status_is_ok(status)) {
-        status = loom_runtime_compilation_write(report, &stream);
-      }
+    if (iree_status_is_ok(status)) {
+      status = loom_serve_http_model_write_diagnostics(
+          view, &state.error, state.compilation, &stream);
     }
     if (iree_status_is_ok(status)) {
       status = iree_string_builder_append_cstring(output, "}");
@@ -156,8 +164,9 @@ static iree_status_t loom_serve_http_model_write_modalities(
 }
 
 iree_status_t loom_serve_http_model_write_json(
-    const loom_serve_registered_model_t* admission, bool include_status,
-    iree_string_builder_t* output) {
+    const loom_serve_registered_model_t* admission,
+    loom_serve_http_model_view_t view, iree_string_builder_t* output) {
+  const bool include_status = view != LOOM_SERVE_HTTP_MODEL_DISCOVERY;
   loom_output_stream_t stream;
   loom_output_stream_for_builder(output, &stream);
   const loom_serve_service_t* service = &admission->service;
@@ -265,25 +274,12 @@ iree_status_t loom_serve_http_model_write_json(
         iree_string_builder_append_cstring(output, ",\"pool\":"));
     IREE_RETURN_IF_ERROR(
         loom_json_write_escaped_string(&stream, admission->configuration.pool));
-    if (!iree_status_is_ok(admission->status)) {
-      IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-          output, ",\"error\":{\"code\":%d,\"message\":",
-          iree_status_code(admission->status)));
-      IREE_RETURN_IF_ERROR(loom_json_write_escaped_string(
-          &stream, iree_status_message(admission->status)));
-      IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(output, "}"));
-    }
-    const loom_runtime_compilation_report_t* report = &admission->compilation;
     if (include_status) {
       IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
           output, ",\"preparation_duration_ns\":%" PRIu64,
           loom_serve_registry_preparation_duration_ns(admission)));
-    }
-    if (include_status && (report->commands || report->severities[0] ||
-                           report->severities[1] || report->severities[2])) {
-      IREE_RETURN_IF_ERROR(
-          iree_string_builder_append_cstring(output, ",\"compilation\":"));
-      IREE_RETURN_IF_ERROR(loom_runtime_compilation_write(report, &stream));
+      IREE_RETURN_IF_ERROR(loom_serve_http_model_write_diagnostics(
+          view, &admission->error, &admission->compilation, &stream));
     }
   }
   if (include_status) {
@@ -304,7 +300,7 @@ iree_status_t loom_serve_http_model_write_json(
           operations[admission->parameter_operation],
           loom_serve_model_component_name(admission->parameter_component)));
       IREE_RETURN_IF_ERROR(
-          loom_serve_http_model_write_parameters(admission, output));
+          loom_serve_http_model_write_parameters(admission, view, output));
     }
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(output, ",\"counters\":"));

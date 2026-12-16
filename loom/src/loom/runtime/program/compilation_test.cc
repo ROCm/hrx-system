@@ -15,12 +15,15 @@
 
 namespace {
 
-std::string Format(const loom_runtime_compilation_report_t& report) {
+std::string Format(const loom_runtime_compilation_report_t& report,
+                   bool summary = false) {
   iree_string_builder_t builder;
   iree_string_builder_initialize(iree_allocator_system(), &builder);
   loom_output_stream_t output;
   loom_output_stream_for_builder(&builder, &output);
-  IREE_EXPECT_OK(loom_runtime_compilation_write(&report, &output));
+  IREE_EXPECT_OK(summary
+                     ? loom_runtime_compilation_write_summary(&report, &output)
+                     : loom_runtime_compilation_write(&report, &output));
   const auto view = iree_string_builder_view(&builder);
   std::string text(view.data ? view.data : "", view.size);
   iree_string_builder_deinitialize(&builder);
@@ -146,6 +149,12 @@ TEST(CompilationTest, OwnedDiagnosticAndWorkHaveExactJson) {
       .workers = 4,
       .stage_duration_sum_ns = 123,
   };
+  EXPECT_EQ(Format(report, /*summary=*/true),
+            "{\"event\":\"compilation\",\"commands\":2,\"kernels\":8,"
+            "\"reused_kernels\":4,\"entries\":16,\"workers\":4,"
+            "\"stage_duration_sum_ns\":123,\"notes\":0,"
+            "\"warnings\":1,\"errors\":0,\"omitted_diagnostics\":1,"
+            "\"diagnostics\":[]}\n");
   EXPECT_EQ(Format(report),
             "{\"event\":\"compilation\",\"commands\":2,\"kernels\":8,"
             "\"reused_kernels\":4,\"entries\":16,\"workers\":4,"

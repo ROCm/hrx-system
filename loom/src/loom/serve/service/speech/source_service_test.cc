@@ -317,15 +317,15 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
                              iree_make_string_view(json.data(), json.size()),
                              IREE_SV("speech"), allocator_, &request)
                              .status);
-    iree_status_t rejection = iree_ok_status();
+    loom_service_input_rejection_t rejection = {};
     iree_status_t status = generator_.prepare(generator_.self, row, &request,
                                               nullptr, invocation, &rejection);
     loom_serve_speech_request_deinitialize(&request);
     if (!iree_status_is_ok(status)) {
-      iree_status_free(rejection);
+      iree_status_free(rejection.status);
       return status;
     }
-    return rejection;
+    return rejection.status;
   }
 
   iree_status_t Admit(void* invocation) {
@@ -547,12 +547,12 @@ TEST_P(SourceSpeechServiceTest,
           IREE_SV("speech"), allocator_, &request)
           .status);
   void* invocation = nullptr;
-  iree_status_t rejection = iree_ok_status();
+  loom_service_input_rejection_t rejection = {};
   iree_status_t prepared =
       cold.prepare(cold.self, 0, &request, nullptr, &invocation, &rejection);
   loom_serve_speech_request_deinitialize(&request);
   IREE_ASSERT_OK(prepared);
-  IREE_ASSERT_OK(rejection);
+  IREE_ASSERT_OK(rejection.status);
   const auto hold_native = [&]() {
     return SpeechElasticBacking()
                ? std::make_unique<loom_runtime::testing::ScopedNativeHold>(
@@ -824,9 +824,10 @@ TEST_P(RegisteredSourceSpeechServiceTest,
     EXPECT_NE(tokens.find(R"({"tokens":[0,1,0]})"), std::string::npos)
         << tokens;
   }
-  EXPECT_EQ(Read(Send("POST", "/v1/audio/speech", Request("unknown!")))
-                .find("HTTP/1.1 400"),
-            0u);
+  const auto rejected =
+      Read(Send("POST", "/v1/audio/speech", Request("unknown!")));
+  EXPECT_EQ(rejected.find("HTTP/1.1 400"), 0u) << rejected;
+  EXPECT_NE(rejected.find("positive or negative voice"), std::string::npos);
   CheckAudio(Read(Send("POST", "/v1/audio/speech", Request("negative"))), 17,
              -1);
   const auto models = Read(Send("GET", "/v1/models"));

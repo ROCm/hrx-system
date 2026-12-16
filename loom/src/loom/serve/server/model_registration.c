@@ -69,6 +69,11 @@ static loom_serve_registration_parameters_t loom_serve_model_finite_parameters(
       loom_service_finite_registration_parameters(self));
 }
 
+static iree_status_t loom_serve_model_finite_query_activation_status(
+    void* self, loom_serve_model_component_t component) {
+  return loom_service_finite_registration_query_activation_status(self);
+}
+
 static void loom_serve_model_finite_set_pinned(
     void* self, loom_serve_model_component_t component, bool pinned) {
   loom_service_finite_registration_set_pinned(self, pinned);
@@ -121,6 +126,8 @@ static iree_status_t loom_serve_finite_registration_create(
       .prepare = loom_serve_model_finite_prepare,
       .retire = loom_serve_model_finite_retire,
       .parameters = loom_serve_model_finite_parameters,
+      .query_activation_status =
+          loom_serve_model_finite_query_activation_status,
       .set_pinned = loom_serve_model_finite_set_pinned,
       .activate = loom_serve_model_finite_activate,
       .deactivate = loom_serve_model_finite_deactivate,
@@ -237,6 +244,13 @@ loom_serve_image_registration_parameters(
       loom_serve_image_model_parameters(registration->model));
 }
 
+static iree_status_t loom_serve_image_registration_query_activation_status(
+    void* self, loom_serve_model_component_t component) {
+  loom_serve_image_registration_t* registration = self;
+  return loom_runtime_residency_query_activation_status(
+      loom_serve_image_model_residency(registration->model));
+}
+
 static void loom_serve_image_registration_set_pinned(
     void* self, loom_serve_model_component_t component, bool pinned) {
   loom_serve_image_registration_t* registration = self;
@@ -302,6 +316,8 @@ static iree_status_t loom_serve_image_registration_create(
         .prepare = loom_serve_image_registration_prepare,
         .retire = loom_serve_image_registration_retire,
         .parameters = loom_serve_image_registration_parameters,
+        .query_activation_status =
+            loom_serve_image_registration_query_activation_status,
         .set_pinned = loom_serve_image_registration_set_pinned,
         .activate = loom_serve_image_registration_activate,
         .deactivate = loom_serve_image_registration_deactivate,
@@ -443,6 +459,13 @@ loom_serve_speech_registration_parameters(
           loom_serve_speech_model_residency(registration->model)));
 }
 
+static iree_status_t loom_serve_speech_registration_query_activation_status(
+    void* self, loom_serve_model_component_t component) {
+  loom_serve_speech_registration_t* registration = self;
+  return loom_runtime_residency_query_activation_status(
+      loom_serve_speech_model_residency(registration->model));
+}
+
 static void loom_serve_speech_registration_set_pinned(
     void* self, loom_serve_model_component_t component, bool pinned) {
   loom_serve_speech_registration_t* registration = self;
@@ -504,6 +527,8 @@ static iree_status_t loom_serve_speech_registration_create(
         .prepare = loom_serve_speech_registration_prepare,
         .retire = loom_serve_speech_registration_retire,
         .parameters = loom_serve_speech_registration_parameters,
+        .query_activation_status =
+            loom_serve_speech_registration_query_activation_status,
         .set_pinned = loom_serve_speech_registration_set_pinned,
         .activate = loom_serve_speech_registration_activate,
         .deactivate = loom_serve_speech_registration_deactivate,
@@ -628,6 +653,14 @@ loom_serve_recognition_registration_parameters(
           loom_serve_recognition_model_residency(registration->model)));
 }
 
+static iree_status_t
+loom_serve_recognition_registration_query_activation_status(
+    void* self, loom_serve_model_component_t component) {
+  loom_serve_recognition_registration_t* registration = self;
+  return loom_runtime_residency_query_activation_status(
+      loom_serve_recognition_model_residency(registration->model));
+}
+
 static void loom_serve_recognition_registration_set_pinned(
     void* self, loom_serve_model_component_t component, bool pinned) {
   loom_serve_recognition_registration_t* registration = self;
@@ -689,6 +722,8 @@ static iree_status_t loom_serve_recognition_registration_create(
         .prepare = loom_serve_recognition_registration_prepare,
         .retire = loom_serve_recognition_registration_retire,
         .parameters = loom_serve_recognition_registration_parameters,
+        .query_activation_status =
+            loom_serve_recognition_registration_query_activation_status,
         .set_pinned = loom_serve_recognition_registration_set_pinned,
         .activate = loom_serve_recognition_registration_activate,
         .deactivate = loom_serve_recognition_registration_deactivate,
@@ -827,12 +862,14 @@ loom_serve_text_registration_parameters(
         .phase =
             phases[loom_service_finite_component_phase(registration->image)],
         .deactivatable = true,
-        .status = loom_service_finite_component_status(registration->image),
         .compilation =
             loom_service_finite_component_report(registration->image),
         .preparation_duration_ns =
             loom_service_finite_component_preparation_duration_ns(
                 registration->image)};
+    state.error.code = iree_status_code(loom_service_finite_component_status(
+        registration->image, &state.error.management_detail));
+    state.error.summary = "image component failed";
     state.prepared = loom_service_finite_component_parameters(
         registration->image, &state.parameters);
     return state;
@@ -840,6 +877,17 @@ loom_serve_text_registration_parameters(
   return loom_serve_registration_prepared_parameters(
       loom_runtime_residency_snapshot(
           loom_serve_text_model_residency(registration->model)));
+}
+
+static iree_status_t loom_serve_text_registration_query_activation_status(
+    void* self, loom_serve_model_component_t component) {
+  loom_serve_text_registration_t* registration = self;
+  if (component == LOOM_SERVE_MODEL_COMPONENT_IMAGE) {
+    return loom_service_finite_component_query_activation_status(
+        registration->image);
+  }
+  return loom_runtime_residency_query_activation_status(
+      loom_serve_text_model_residency(registration->model));
 }
 
 static void loom_serve_text_registration_set_pinned(
@@ -991,6 +1039,8 @@ static iree_status_t loom_serve_text_registration_create(
         .prepare = loom_serve_text_registration_prepare,
         .retire = loom_serve_text_registration_retire,
         .parameters = loom_serve_text_registration_parameters,
+        .query_activation_status =
+            loom_serve_text_registration_query_activation_status,
         .set_pinned = loom_serve_text_registration_set_pinned,
         .activate = loom_serve_text_registration_activate,
         .deactivate = loom_serve_text_registration_deactivate,

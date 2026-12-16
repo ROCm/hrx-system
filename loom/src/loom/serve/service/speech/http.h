@@ -33,8 +33,8 @@ iree_status_t loom_serve_speech_http_voice_consumer_allocate(
 // The response is copied into the transport before this function returns.
 iree_status_t loom_serve_speech_http_reject(
     loom_serve_http_claim_t* claim, loom_serve_http_status_t response_status,
-    iree_string_view_t message, iree_allocator_t host_allocator,
-    bool* out_delivered);
+    iree_status_code_t code, iree_string_view_t explanation,
+    iree_allocator_t host_allocator, bool* out_delivered);
 
 #ifdef __cplusplus
 }  // extern "C"

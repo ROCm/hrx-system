@@ -14,6 +14,7 @@
 #include "loom/serve/service/recognition/events.h"
 #include "loom/serve/service/recognition/input.h"
 #include "loom/serve/service/recognition/request.h"
+#include "loom/service/outcome.h"
 
 // Source-established compatibility at a retired model cut. A zero-unit offer
 // awaits input without consuming it; positive units fit the declared batch
@@ -63,7 +64,8 @@ typedef struct loom_serve_recognition_generator_t {
   // discard/release consumes the handle.
   iree_status_t (*prepare)(void* self, iree_host_size_t row_index,
                            const loom_serve_recognition_request_t* request,
-                           void** out_invocation, iree_status_t* out_rejection);
+                           void** out_invocation,
+                           loom_service_input_rejection_t* out_rejection);
   // Owner-side release of an unadmitted request and its admission interest.
   void (*discard)(void* self, void* invocation);
   // Admits parameters, row backing, and cohort scratch together. ACQUIRED owns

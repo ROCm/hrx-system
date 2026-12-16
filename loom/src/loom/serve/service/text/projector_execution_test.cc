@@ -139,10 +139,10 @@ TEST_P(PixelProjectorExecutionTest, RgbAndRgbaCohortConditionsRetainedText) {
   for (size_t i = 0; i < inputs_.size(); ++i) {
     IREE_ASSERT_OK(statuses[i]);
     loom_service_media_image_input_release_data(&inputs_[i]);
-    iree_status_t rejection = iree_ok_status();
+    loom_service_input_rejection_t rejection = {};
     IREE_ASSERT_OK(loom_service_finite_model_prepare_request(
         projector_, packets_[i], &prepared_[i], &rejection));
-    IREE_ASSERT_OK(rejection);
+    IREE_ASSERT_OK(rejection.status);
     EXPECT_EQ(prepared_[i].units, requests[i].output_rows);
   }
   const iree_host_size_t expected_rows[] = {3, 2};

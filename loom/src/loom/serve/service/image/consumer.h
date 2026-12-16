@@ -45,9 +45,12 @@ typedef struct loom_serve_image_consumer_vtable_t {
                           iree_string_builder_t* output);
   // Consumes an interested destination. output contains the encoded success
   // body for COMPLETED and is owner-serialized scratch for other results.
+  // Only explanation and the code are suitable for the remote caller. The
+  // borrowed status can describe an entire batch or a model failure.
   // out_delivered reports destination acceptance, not physical I/O completion.
   iree_status_t (*end)(void* self, loom_serve_image_result_t result,
                        const iree_status_t status,
+                       iree_string_view_t explanation,
                        iree_string_builder_t* output, bool* out_delivered);
   // Relinquishes a dead destination immediately, independently of semantic
   // input and CPU/device retirement.

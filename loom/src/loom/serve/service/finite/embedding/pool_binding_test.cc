@@ -96,13 +96,13 @@ class PoolBindingTest : public SourceEmbeddingServiceTest {
                        host_allocator_, &request)
                        .status);
     loom_service_prepared_request_t prepared = {};
-    iree_status_t rejection = iree_ok_status();
+    loom_service_input_rejection_t rejection = {};
     iree_status_t status = loom_service_finite_model_prepare_request(
         model, request.base.input, &prepared, &rejection);
     if (iree_status_is_ok(status)) {
-      status = rejection;
+      status = rejection.status;
     } else {
-      iree_status_free(rejection);
+      iree_status_free(rejection.status);
     }
     if (iree_status_is_ok(status)) {
       status = loom_service_finite_model_prepare_batch(model, 1, &prepared,

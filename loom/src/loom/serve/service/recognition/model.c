@@ -135,6 +135,8 @@ struct loom_serve_recognition_model_t {
     iree_vm_buffer_t* tags;
     // One source process used by serialized owner/CPU calls.
     loom_runtime_program_t* program;
+    // Private input capability retained by the linked program.
+    iree_vm_module_t* input_module;
     // Opaque model state; source publishes conditioning only after retirement.
     iree_vm_buffer_t* state;
     // Initial conditioning bytes, retained through model queue retirement.
@@ -637,6 +639,7 @@ static iree_status_t loom_serve_recognition_create_control(
   iree_vm_module_release(native_modules[2]);
   iree_vm_module_release(native_modules[3]);
   IREE_RETURN_IF_ERROR(status);
+  model->control.input_module = native_modules[1];
   const iree_vm_signature_type_t buffer = {
       .kind = IREE_VM_SIGNATURE_TYPE_KIND_REF,
       .value.ref = model->control.vm_types.buffer};
@@ -1176,9 +1179,9 @@ static void loom_serve_recognition_invocation_free(
 static iree_status_t loom_serve_recognition_generator_prepare(
     void* self, iree_host_size_t row_index,
     const loom_serve_recognition_request_t* request, void** out_invocation,
-    iree_status_t* out_rejection) {
+    loom_service_input_rejection_t* out_rejection) {
   *out_invocation = NULL;
-  *out_rejection = iree_ok_status();
+  *out_rejection = (loom_service_input_rejection_t){0};
   loom_serve_recognition_model_t* model = self;
   iree_vm_variant_t arguments[5] = {iree_vm_buffer_variant_from_ptr_borrowed(
       &model->control.vm_types, model->control.state)};
@@ -1202,39 +1205,42 @@ static iree_status_t loom_serve_recognition_generator_prepare(
   arguments[4] = iree_vm_variant_from_i32((int32_t)request->outputs);
   iree_vm_variant_t results[2] = {0};
   if (iree_status_is_ok(status)) {
-    status =
-        iree_vm_invoke(loom_runtime_program_invocation(model->control.program),
-                       model->control.prepare_request,
-                       iree_vm_variant_span_from_array(arguments),
-                       iree_vm_variant_span_from_array(results));
+    status = loom_runtime_input_invoke(
+        model->control.input_module,
+        loom_runtime_program_invocation(model->control.program),
+        model->control.prepare_request,
+        iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_array(results),
+        &out_rejection->has_explanation);
     if (iree_status_is_invalid_argument(status)) {
-      *out_rejection = status;
+      out_rejection->status = status;
       status = iree_ok_status();
     }
   }
   iree_vm_buffer_t* state = NULL;
   iree_vm_buffer_t* payload = NULL;
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status)) {
     status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
                                                       results[0], &state);
   }
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status)) {
     status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
                                                       results[1], &payload);
   }
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection) &&
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status) &&
       (!state || !payload ||
        iree_vm_buffer_length(payload) > model->input_capacity)) {
-    *out_rejection =
+    out_rejection->has_explanation = true;
+    out_rejection->status =
         iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                          "source request exceeds declared recognition storage");
   }
   loom_serve_recognition_invocation_t* invocation = NULL;
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status)) {
     status = iree_allocator_malloc(model->host_allocator, sizeof(*invocation),
                                    (void**)&invocation);
   }
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status)) {
     iree_vm_buffer_retain(state);
     iree_vm_buffer_retain(payload);
     invocation->state = state;

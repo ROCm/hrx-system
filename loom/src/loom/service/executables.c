@@ -1725,6 +1725,7 @@ iree_status_t loom_service_executables_advance(
     iree_status_t status = loom_service_choice_begin(executables);
     if (!iree_status_is_ok(status)) {
       out_result->rejection = status;
+      out_result->rejection_summary = "could not prepare model specialization";
       return iree_ok_status();
     }
   }
@@ -1760,6 +1761,7 @@ iree_status_t loom_service_executables_advance(
         return shared_status;
       }
       out_result->rejection = status;
+      out_result->rejection_summary = "model specialization failed";
       return iree_ok_status();
     }
     loom_service_choice_t* choice = loom_runtime_variant_entry_value(entry);
@@ -1788,6 +1790,7 @@ iree_status_t loom_service_executables_advance(
   iree_status_t status = loom_service_executables_bind(executables);
   if (!iree_status_is_ok(status)) {
     out_result->rejection = status;
+    out_result->rejection_summary = "could not bind model specialization";
   }
   return iree_ok_status();
 }

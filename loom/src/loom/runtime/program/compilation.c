@@ -163,15 +163,21 @@ static iree_status_t loom_runtime_compilation_write_text(
       output, iree_make_string_view(value, iree_min(length, capacity)));
 }
 
-iree_status_t loom_runtime_compilation_write(
+bool loom_runtime_compilation_is_empty(
+    const loom_runtime_compilation_report_t* report) {
+  return !report->commands && !report->kernels && !report->reused_kernels &&
+         !report->severities[0] && !report->severities[1] &&
+         !report->severities[2];
+}
+
+static iree_status_t loom_runtime_compilation_write_report(
     const loom_runtime_compilation_report_t* report,
-    loom_output_stream_t* output) {
-  const uint64_t count =
-      report->severities[0] + report->severities[1] + report->severities[2];
-  if (!count && !report->commands && !report->kernels &&
-      !report->reused_kernels) {
+    iree_host_size_t diagnostic_count, loom_output_stream_t* output) {
+  if (loom_runtime_compilation_is_empty(report)) {
     return iree_ok_status();
   }
+  const uint64_t count =
+      report->severities[0] + report->severities[1] + report->severities[2];
   IREE_RETURN_IF_ERROR(loom_output_stream_write_format(
       output,
       "{\"event\":\"compilation\",\"commands\":%" PRIu64 ",\"kernels\":%" PRIu64
@@ -182,10 +188,10 @@ iree_status_t loom_runtime_compilation_write(
       report->commands, report->kernels, report->reused_kernels,
       report->entries, report->workers, report->stage_duration_sum_ns,
       report->severities[0], report->severities[1], report->severities[2],
-      count - report->diagnostic_count));
+      count - diagnostic_count));
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0;
-       i < report->diagnostic_count && iree_status_is_ok(status); ++i) {
+       i < diagnostic_count && iree_status_is_ok(status); ++i) {
     const loom_runtime_compilation_diagnostic_t* diagnostic =
         &report->diagnostics[i];
     status = loom_output_stream_write_format(
@@ -218,4 +224,17 @@ iree_status_t loom_runtime_compilation_write(
     status = loom_output_stream_write_cstring(output, "]}\n");
   }
   return status;
+}
+
+iree_status_t loom_runtime_compilation_write(
+    const loom_runtime_compilation_report_t* report,
+    loom_output_stream_t* output) {
+  return loom_runtime_compilation_write_report(report, report->diagnostic_count,
+                                               output);
+}
+
+iree_status_t loom_runtime_compilation_write_summary(
+    const loom_runtime_compilation_report_t* report,
+    loom_output_stream_t* output) {
+  return loom_runtime_compilation_write_report(report, 0, output);
 }

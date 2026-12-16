@@ -31,8 +31,9 @@ bool loom_service_telemetry_heartbeat_advance(
   loom_runtime_telemetry_record_t record = {
       .time_ns = iree_time_now(), .event = &LOOM_SERVICE_TELEMETRY_ERROR};
   loom_service_telemetry_diagnostic_t diagnostic;
-  loom_service_telemetry_diagnostic_capture_scoped(
-      IREE_SV("service heartbeat stopped"), status, &diagnostic);
+  loom_service_telemetry_diagnostic_capture(
+      IREE_SV("service heartbeat stopped"), iree_status_code(status),
+      &diagnostic);
   memcpy(record.data.words, &diagnostic, sizeof(diagnostic));
   loom_runtime_telemetry_stream_append(stream, &record);
   iree_status_free(status);

@@ -102,7 +102,9 @@ static void loom_serve_text_completion_failure_capture(
 void loom_serve_text_lifecycle_diagnose(loom_serve_text_lifecycle_t* lifecycle,
                                         uint64_t request,
                                         iree_status_t status) {
-  loom_service_telemetry_error(&lifecycle->telemetry, request, status);
+  loom_service_telemetry_error(&lifecycle->telemetry, request,
+                               IREE_SV("response delivery failed"),
+                               iree_status_code(status));
   iree_status_free(status);
 }
 
@@ -111,7 +113,9 @@ void loom_serve_text_lifecycle_fail(loom_serve_text_lifecycle_t* lifecycle,
   if (iree_status_is_ok(lifecycle->failure)) {
     lifecycle->failure = iree_status_clone(status);
   }
-  loom_service_telemetry_error(&lifecycle->telemetry, 0, status);
+  loom_service_telemetry_error(&lifecycle->telemetry, 0,
+                               IREE_SV("text model failed"),
+                               iree_status_code(status));
 }
 
 const loom_service_telemetry_diagnostic_t*
@@ -155,7 +159,8 @@ void loom_serve_text_lifecycle_capture_reason(
     const loom_serve_text_lifecycle_t* lifecycle, const iree_status_t status,
     loom_service_telemetry_diagnostic_t* out_reason) {
   if (lifecycle->telemetry.stream) {
-    loom_service_telemetry_diagnostic_capture(status, out_reason);
+    loom_service_telemetry_diagnostic_capture(
+        iree_string_view_empty(), iree_status_code(status), out_reason);
   }
 }
 
@@ -177,7 +182,9 @@ void loom_serve_text_lifecycle_reply(
                                               receipt.serial, reason);
     }
     loom_service_telemetry_diagnostic_t failure;
-    loom_service_telemetry_diagnostic_capture(status, &failure);
+    loom_service_telemetry_diagnostic_capture(
+        IREE_SV("response delivery failed"), iree_status_code(status),
+        &failure);
     loom_service_telemetry_error_diagnostic(&lifecycle->telemetry,
                                             receipt.serial, &failure);
     loom_service_telemetry_request_end_diagnostic(
@@ -210,7 +217,7 @@ void loom_serve_text_lifecycle_withdraw(
                                               receipt.serial, reason);
     }
     loom_service_telemetry_request_end(&lifecycle->telemetry, &completion,
-                                       model_failure);
+                                       iree_status_code(model_failure));
   }
 }
 
@@ -263,14 +270,17 @@ void loom_serve_text_lifecycle_request_end(
   if (!iree_status_is_ok(session->request.publication.failure)) {
     loom_service_telemetry_diagnostic_t delivery;
     loom_service_telemetry_diagnostic_capture(
-        session->request.publication.failure, &delivery);
+        IREE_SV("response delivery failed"),
+        iree_status_code(session->request.publication.failure), &delivery);
     loom_service_telemetry_error_diagnostic(&lifecycle->telemetry,
                                             completion.request, &delivery);
     if (!failed) {
       primary = delivery;
     }
   } else if (!failed) {
-    loom_service_telemetry_diagnostic_capture(lifecycle->failure, &primary);
+    loom_service_telemetry_diagnostic_capture(
+        iree_string_view_empty(), iree_status_code(lifecycle->failure),
+        &primary);
   }
   loom_service_telemetry_request_end_diagnostic(&lifecycle->telemetry,
                                                 &completion, &primary);

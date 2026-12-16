@@ -126,6 +126,8 @@ struct loom_service_finite_model_t {
     iree_vm_buffer_t* tags;
     // One source-JIT process for every serialized request in this residency.
     loom_runtime_program_t* program;
+    // Private input capability retained by the linked program.
+    iree_vm_module_t* input_module;
     // Retained runner module whose execution table can change independently.
     iree_vm_module_t* runner;
     // Retained stable-root and completed-feedback capabilities.
@@ -562,6 +564,7 @@ static iree_status_t loom_service_finite_create_control(
   iree_vm_module_release(native_modules[6]);
   iree_vm_module_release(native_modules[7]);
   IREE_RETURN_IF_ERROR(status);
+  model->control.input_module = native_modules[1];
   const iree_vm_signature_type_t buffer = {
       .kind = IREE_VM_SIGNATURE_TYPE_KIND_REF,
       .value.ref = model->control.vm_types.buffer};
@@ -1189,43 +1192,46 @@ bool loom_service_finite_model_is_pending(
 iree_status_t loom_service_finite_model_prepare_request(
     loom_service_finite_model_t* model, iree_vm_buffer_t* input,
     loom_service_prepared_request_t* out_prepared,
-    iree_status_t* out_rejection) {
+    loom_service_input_rejection_t* out_rejection) {
   memset(out_prepared, 0, sizeof(*out_prepared));
-  *out_rejection = iree_ok_status();
+  *out_rejection = (loom_service_input_rejection_t){0};
   iree_vm_variant_t arguments[] = {
       iree_vm_buffer_variant_from_ptr_borrowed(&model->control.vm_types,
                                                model->control.state),
       iree_vm_buffer_variant_from_ptr_borrowed(&model->control.vm_types,
                                                input)};
   iree_vm_variant_t results[3] = {0};
-  iree_status_t status =
-      iree_vm_invoke(loom_runtime_program_invocation(model->control.program),
-                     model->control.prepare_request,
-                     iree_vm_variant_span_from_array(arguments),
-                     iree_vm_variant_span_from_array(results));
+  iree_status_t status = loom_runtime_input_invoke(
+      model->control.input_module,
+      loom_runtime_program_invocation(model->control.program),
+      model->control.prepare_request,
+      iree_vm_variant_span_from_array(arguments),
+      iree_vm_variant_span_from_array(results),
+      &out_rejection->has_explanation);
   if (iree_status_is_invalid_argument(status)) {
-    *out_rejection = status;
+    out_rejection->status = status;
     status = iree_ok_status();
   }
   int64_t units = 0, tag = 0;
   iree_vm_buffer_t* bytes = NULL;
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status)) {
     status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
                                                       results[0], &bytes);
   }
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status)) {
     status = iree_vm_i64_from_variant(results[1], &units);
   }
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status)) {
     status = iree_vm_i64_from_variant(results[2], &tag);
   }
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection) &&
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status) &&
       (!bytes || units <= 0 || (uint64_t)units > model->batch_limit)) {
-    *out_rejection =
+    out_rejection->has_explanation = true;
+    out_rejection->status =
         iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                          "source request must fit declared batch capacity");
   }
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status)) {
     iree_vm_buffer_retain(bytes);
     *out_prepared = (loom_service_prepared_request_t){
         .bytes = bytes, .units = (uint64_t)units, .tag = (uint64_t)tag};
@@ -1238,8 +1244,8 @@ iree_status_t loom_service_finite_model_prepare_request(
 iree_status_t loom_service_finite_model_try_admit_request(
     loom_service_finite_model_t* model,
     loom_service_prepared_request_t* request, bool* out_acquired,
-    iree_status_t* out_rejection) {
-  *out_rejection = iree_ok_status();
+    loom_service_input_rejection_t* out_rejection) {
+  *out_rejection = (loom_service_input_rejection_t){0};
   *out_acquired =
       !model->ranges || loom_runtime_range_is_active(request->resource);
   if (*out_acquired) {
@@ -1251,26 +1257,28 @@ iree_status_t loom_service_finite_model_try_admit_request(
       iree_vm_buffer_variant_from_ptr_borrowed(&model->control.vm_types,
                                                request->bytes)};
   iree_vm_variant_t result = {0};
-  iree_status_t status =
-      iree_vm_invoke(loom_runtime_program_invocation(model->control.program),
-                     model->control.request_storage,
-                     iree_vm_variant_span_from_array(arguments),
-                     (iree_vm_variant_span_t){&result, 1});
+  iree_status_t status = loom_runtime_input_invoke(
+      model->control.input_module,
+      loom_runtime_program_invocation(model->control.program),
+      model->control.request_storage,
+      iree_vm_variant_span_from_array(arguments),
+      (iree_vm_variant_span_t){&result, 1}, &out_rejection->has_explanation);
   if (iree_status_is_invalid_argument(status)) {
-    *out_rejection = status;
+    out_rejection->status = status;
     status = iree_ok_status();
   }
   int64_t demand = 0;
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status)) {
     status = iree_vm_i64_from_variant(result, &demand);
   }
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection) &&
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status) &&
       (demand <= 0 || (uint64_t)demand > model->ranges->occupied.bit_count)) {
-    *out_rejection =
+    out_rejection->has_explanation = true;
+    out_rejection->status =
         iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                          "source cohort demand exceeds retained capacity");
   }
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status)) {
     status =
         loom_runtime_ranges_try_acquire(model->ranges, (iree_host_size_t)demand,
                                         &request->resource, out_acquired);
@@ -1433,6 +1441,10 @@ iree_status_t loom_service_finite_model_advance_batch(
             .scratch = loom_runtime_module_workspace_requirement(
                 model->control.runner),
         });
+    if (!iree_status_is_ok(out_result->rejection)) {
+      out_result->rejection_summary =
+          "could not reserve the invocation working set";
+    }
   }
   return iree_ok_status();
 }
@@ -1552,7 +1564,8 @@ static iree_status_t loom_service_finite_generator_query_status(void* self) {
 }
 static iree_status_t loom_service_finite_generator_prepare_request(
     void* self, iree_vm_buffer_t* input,
-    loom_service_prepared_request_t* out_work, iree_status_t* out_rejection) {
+    loom_service_prepared_request_t* out_work,
+    loom_service_input_rejection_t* out_rejection) {
   return loom_service_finite_model_prepare_request(self, input, out_work,
                                                    out_rejection);
 }
@@ -1562,7 +1575,7 @@ static void loom_service_finite_generator_release_request(
 }
 static iree_status_t loom_service_finite_generator_try_admit_request(
     void* self, loom_service_prepared_request_t* work, bool* acquired,
-    iree_status_t* out_rejection) {
+    loom_service_input_rejection_t* out_rejection) {
   return loom_service_finite_model_try_admit_request(self, work, acquired,
                                                      out_rejection);
 }

@@ -519,8 +519,11 @@ void SourceEmbeddingServiceTest::CheckInvalidSubmissionRetirement(
   const auto failed = Read(broken.release());
   EXPECT_EQ(failed.find("HTTP/1.1 500"), 0u) << failed;
   EXPECT_NE(failed.find(R"("type":"loom_execution_error")"), std::string::npos);
+  EXPECT_EQ(failed.find("4096"), std::string::npos) << failed;
   ASSERT_NO_FATAL_FAILURE(
       WaitModelState("broken", R"("registration":"failed")"));
+  EXPECT_NE(ModelStatus("broken").find(R"("message":"model execution failed")"),
+            std::string::npos);
   EXPECT_EQ(Read(Send({}, "/healthz", "GET")).find("HTTP/1.1 200"), 0u);
   ASSERT_NO_FATAL_FAILURE(WaitModelState("cold", R"("held_requests":1)"));
   ASSERT_EQ(Read(Send(R"({"model":"cold"})", "/v1/models/undrain"))

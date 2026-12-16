@@ -102,6 +102,8 @@ struct loom_serve_image_model_t {
     iree_vm_buffer_t* tags;
     // One source-JIT process for every serialized request in this residency.
     loom_runtime_program_t* program;
+    // Private input capability retained by the linked program.
+    iree_vm_module_t* input_module;
     // Retained native runner whose command table changes without VM relinking.
     iree_vm_module_t* runner;
     // Scoped request declaration capture, including checkpoint bindings.
@@ -468,6 +470,7 @@ static iree_status_t loom_serve_image_create_control(
   iree_vm_module_release(native_modules[3]);
   iree_vm_module_release(native_modules[4]);
   IREE_RETURN_IF_ERROR(status);
+  model->control.input_module = native_modules[1];
   const iree_vm_signature_type_t buffer = {
       .kind = IREE_VM_SIGNATURE_TYPE_KIND_REF,
       .value.ref = model->control.vm_types.buffer};
@@ -926,9 +929,9 @@ iree_string_view_t loom_serve_image_model_name(
 iree_status_t loom_serve_image_model_prepare_request(
     loom_serve_image_model_t* model, const loom_serve_image_request_t* request,
     loom_service_prepared_request_t* out_prepared,
-    iree_status_t* out_rejection) {
+    loom_service_input_rejection_t* out_rejection) {
   *out_prepared = (loom_service_prepared_request_t){0};
-  *out_rejection = iree_ok_status();
+  *out_rejection = (loom_service_input_rejection_t){0};
   const iree_string_view_t prompt = iree_string_builder_view(&request->prompt);
   const iree_string_view_t selections =
       iree_string_builder_view(&request->loras);
@@ -956,35 +959,38 @@ iree_status_t loom_serve_image_model_prepare_request(
       iree_vm_buffer_variant_from_ptr_move(&model->control.vm_types, &loras),
   };
   iree_vm_variant_t results[3] = {0};
-  status =
-      iree_vm_invoke(loom_runtime_program_invocation(model->control.program),
-                     model->control.prepare_request,
-                     iree_vm_variant_span_from_array(arguments),
-                     iree_vm_variant_span_from_array(results));
+  status = loom_runtime_input_invoke(
+      model->control.input_module,
+      loom_runtime_program_invocation(model->control.program),
+      model->control.prepare_request,
+      iree_vm_variant_span_from_array(arguments),
+      iree_vm_variant_span_from_array(results),
+      &out_rejection->has_explanation);
   if (iree_status_is_invalid_argument(status)) {
-    *out_rejection = status;
+    out_rejection->status = status;
     status = iree_ok_status();
   }
   iree_vm_buffer_t* bytes = NULL;
   int64_t units = 0;
   int64_t tag = 0;
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status)) {
     status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
                                                       results[0], &bytes);
   }
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status)) {
     status = iree_vm_i64_from_variant(results[1], &units);
   }
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status)) {
     status = iree_vm_i64_from_variant(results[2], &tag);
   }
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection) &&
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status) &&
       (!bytes || units <= 0 || (uint64_t)units > model->batch_limit)) {
-    *out_rejection =
+    out_rejection->has_explanation = true;
+    out_rejection->status =
         iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                          "source request must fit declared batch capacity");
   }
-  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(out_rejection->status)) {
     iree_vm_buffer_retain(bytes);
     *out_prepared = (loom_service_prepared_request_t){
         .bytes = bytes, .units = (uint64_t)units, .tag = (uint64_t)tag};
@@ -1228,6 +1234,7 @@ iree_status_t loom_serve_image_model_advance_batch(
       !iree_any_bit_set(flags, LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL)) {
     out_result->rejection = loom_serve_image_bind_parameters(model);
     if (!iree_status_is_ok(out_result->rejection)) {
+      out_result->rejection_summary = "could not bind image parameters";
       return iree_ok_status();
     }
     const loom_runtime_stage_launch_t* stage = loom_service_executables_stage(
@@ -1250,6 +1257,10 @@ iree_status_t loom_serve_image_model_advance_batch(
             .count = model->invocation.storage_count,
             .requests = model->invocation.storage,
         });
+    if (!iree_status_is_ok(out_result->rejection)) {
+      out_result->rejection_summary =
+          "could not reserve the invocation working set";
+    }
   }
   return iree_ok_status();
 }
@@ -1348,14 +1359,13 @@ iree_status_t loom_serve_image_model_generate(
   *out_rgba = iree_const_byte_span_empty();
   *out_prepared = (loom_service_image_prepared_t){0};
   loom_service_prepared_request_t prepared_request = {0};
-  iree_status_t rejection = iree_ok_status();
+  loom_service_input_rejection_t input_rejection = {0};
   IREE_RETURN_IF_ERROR(loom_serve_image_model_prepare_request(
-      model, request, &prepared_request, &rejection));
-  if (!iree_status_is_ok(rejection)) {
-    return rejection;
-  }
+      model, request, &prepared_request, &input_rejection));
+  IREE_RETURN_IF_ERROR(input_rejection.status);
   const iree_host_size_t output_length =
       (iree_host_size_t)request->width * request->height * 4;
+  iree_status_t rejection = iree_ok_status();
   iree_status_t status = loom_serve_image_model_prepare_batch(
       model, 1, &prepared_request, &output_length, out_prepared, &rejection);
   iree_vm_buffer_release(prepared_request.bytes);
@@ -1435,7 +1445,7 @@ static iree_status_t loom_serve_image_generator_admit(
 static iree_status_t loom_serve_image_generator_prepare(
     void* self, const loom_serve_image_request_t* request,
     loom_service_prepared_request_t* out_prepared,
-    iree_status_t* out_rejection) {
+    loom_service_input_rejection_t* out_rejection) {
   return loom_serve_image_model_prepare_request(self, request, out_prepared,
                                                 out_rejection);
 }

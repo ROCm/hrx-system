@@ -101,7 +101,9 @@ static void loom_serve_http_listener_completed(
       iree_status_t peer_status = loom_serve_http_listener_create_carrier(
           listener, listener->accept.accepted_socket);
       if (!iree_status_is_ok(peer_status)) {
-        loom_serve_http_server_record_error(listener->server, peer_status);
+        loom_serve_http_server_record_error(
+            listener->server, IREE_SV("HTTP carrier creation failed"),
+            iree_status_code(peer_status));
         iree_status_free(peer_status);
       }
     }
@@ -144,7 +146,8 @@ static void loom_serve_http_listener_completed(
     listener->pending &= ~HTTP_LISTENER_OPERATION;
   }
   if (!iree_status_is_ok(status)) {
-    loom_serve_http_server_record_error(listener->server, status);
+    loom_serve_http_server_record_error(
+        listener->server, IREE_SV("listener failed"), iree_status_code(status));
     listener->failure = iree_status_join(listener->failure, status);
     listener->stopping = true;
     listener->pending &= ~HTTP_LISTENER_OPERATION;

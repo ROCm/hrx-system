@@ -17,12 +17,13 @@ extern "C" {
 // Validates a raw Completions request and prepares its exact decoded prompt.
 // The source still receives the complete body for model-specific execution
 // options. Only string prompts are accepted; no chat or generation template is
-// added. The caller may release its read-only body after this call.
+// added. The caller may release its read-only body after this call. On error
+// |out_explained| indicates whether the primary message describes the input.
 iree_status_t loom_serve_text_completion_initialize(
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t model_name,
     loom_serve_text_request_document_t document, uint64_t request_id,
     iree_host_size_t default_max_tokens, iree_allocator_t host_allocator,
-    loom_serve_text_chat_t* out_request);
+    loom_serve_text_chat_t* out_request, bool* out_explained);
 
 // Appends one SSE text-completion event. Text is a decoded transport delta and
 // may span any number of selected tokens. An empty finish_reason produces a

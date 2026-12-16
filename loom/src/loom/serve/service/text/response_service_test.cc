@@ -110,7 +110,9 @@ TEST_P(TextReplyServiceTest, InputCountAllocationFailuresAreNotDeclines) {
     ASSERT_FALSE(service_allocator_.armed());
     const auto response = Read(client);
     EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
-    EXPECT_NE(response.find("response allocation witness"), std::string::npos);
+    EXPECT_NE(response.find(R"("code":"RESOURCE_EXHAUSTED")"),
+              std::string::npos);
+    EXPECT_EQ(response.find("response allocation witness"), std::string::npos);
     EXPECT_EQ(interface_.telemetry.counters->failed, ordinal);
     EXPECT_EQ(interface_.telemetry.counters->rejected, 0u);
   }
@@ -133,7 +135,9 @@ TEST_P(TextReplyServiceTest, BodyAllocationFailureDoesNotDeclineValidInput) {
     ASSERT_FALSE(service_allocator_.armed());
     const auto response = Read(client);
     EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
-    EXPECT_NE(response.find("response allocation witness"), std::string::npos);
+    EXPECT_NE(response.find(R"("code":"RESOURCE_EXHAUSTED")"),
+              std::string::npos);
+    EXPECT_EQ(response.find("response allocation witness"), std::string::npos);
   }
   EXPECT_EQ(interface_.telemetry.counters->failed, 2u);
   EXPECT_EQ(interface_.telemetry.counters->rejected, 0u);
@@ -169,7 +173,8 @@ TEST_P(TextReplyServiceTest, PredictionWithoutTextDoesNotCommitStreaming) {
   EXPECT_NE(response.find(
                 R"("code":"RESOURCE_EXHAUSTED","type":"loom_output_error")"),
             std::string::npos);
-  EXPECT_NE(response.find("response allocation witness"), std::string::npos);
+  EXPECT_NE(response.find("response translation failed"), std::string::npos);
+  EXPECT_EQ(response.find("response allocation witness"), std::string::npos);
   EXPECT_EQ(response.find("data: "), std::string::npos);
   EXPECT_EQ(interface_.telemetry.counters->output_tokens, 2u);
   EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
@@ -432,22 +437,22 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
   IREE_ASSERT_OK(status);
   session_.request.sink = submission.sink;
   loom_serve_text_request_document_t document = {};
-  loom_service_preparation_result_t result = {};
+  loom_serve_text_preparation_t preparation = {};
   loom_serve_text_request_take_body(LOOM_SERVE_TEXT_PROTOCOL_CHAT,
                                     &submission.body, host_allocator_,
-                                    &document, &result);
-  IREE_ASSERT_OK(result.status);
-  loom_serve_text_request_location_t location;
+                                    &document, &preparation);
+  IREE_ASSERT_OK(preparation.result.status);
+  loom_serve_text_request_failure_t feedback;
   status = loom_serve_text_chat_initialize(
       loom_serve_text_model_chat_policy(model_), IREE_SV("fixture-text"),
-      document, 1, 0, 9, host_allocator_, &session_.request.chat, &location);
+      document, 1, 0, 9, host_allocator_, &session_.request.chat, &feedback);
   iree_vm_buffer_release(document.body);
   IREE_ASSERT_OK(status);
   loom_serve_text_input_t input = {};
   IREE_ASSERT_OK(loom_serve_text_input_prepare(
       &session_.request.chat, nullptr,
       loom_serve_text_model_context_capacity(model_), &input,
-      input_allocator_.allocator()));
+      input_allocator_.allocator(), &feedback.has_explanation));
   session_.request.input.storage = input.token_storage;
   session_.request.input.count = input.count;
   input.token_storage = nullptr;

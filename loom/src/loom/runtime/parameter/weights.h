@@ -197,6 +197,12 @@ bool loom_runtime_weights_query_activation_workspace(
 // through plan destruction.
 iree_status_t loom_runtime_weights_activate(loom_runtime_weights_t* weights);
 
+// Retrieves the first available failure from submitting or streaming these
+// immutable weights. Returns OK while healthy or pending. Never waits for
+// activation or queries the consuming execution.
+iree_status_t loom_runtime_weights_query_activation_status(
+    const loom_runtime_weights_t* weights);
+
 // Imports successfully submitted activation into a consuming execution.
 // Each execution must acquire this dependency before consuming a new
 // activation; already-dependent warm residencies need no call. Does not reload

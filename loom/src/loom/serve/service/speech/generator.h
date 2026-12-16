@@ -13,6 +13,7 @@
 #include "loom/runtime/parameter/residency.h"
 #include "loom/runtime/storage/memory.h"
 #include "loom/serve/service/speech/request.h"
+#include "loom/service/outcome.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -78,7 +79,7 @@ typedef struct loom_serve_speech_generator_t {
   iree_status_t (*prepare)(void* self, iree_host_size_t row_index,
                            const loom_serve_speech_request_t* request,
                            const void* voice, void** out_invocation,
-                           iree_status_t* out_rejection);
+                           loom_service_input_rejection_t* out_rejection);
   // Optional CPU preparation of an upload in a reserved voice slot. Decodes
   // original audio and invokes model-owned processing once. The returned voice
   // is immutable CPU metadata; numerical conditioning completes through the
@@ -89,7 +90,7 @@ typedef struct loom_serve_speech_generator_t {
                                  iree_host_size_t voice_index,
                                  const iree_codec_audio_source_t* audio,
                                  void** out_invocation, void** out_voice,
-                                 iree_status_t* out_rejection);
+                                 loom_service_input_rejection_t* out_rejection);
   // Releases CPU voice metadata on the owner after its final capture retires.
   // Device conditioning belongs to the slot and may be replaced by its next
   // user.

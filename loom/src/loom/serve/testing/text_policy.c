@@ -125,7 +125,8 @@ iree_status_t loom_serve_test_text_policy_allocate(
   }
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_chat_policy_initialize(
-        policy->environment, policy->program, options_buffer, &policy->chat);
+        policy->environment, policy->program, libraries[0], options_buffer,
+        &policy->chat);
   }
   iree_vm_buffer_release(options_buffer);
   if (!iree_status_is_ok(status)) {

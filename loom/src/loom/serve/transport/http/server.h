@@ -174,20 +174,13 @@ loom_serve_http_request_limits_t loom_serve_http_server_request_limits(
 const loom_runtime_telemetry_stream_t* loom_serve_http_server_diagnostics(
     const loom_serve_http_server_t* server);
 
-// Copies a borrowed error into the bounded diagnostic history, without
-// formatting, allocation or I/O. The transport mutex serializes network and
-// application producers; slow readers never delay them. Status ownership is
-// unchanged, including when callers also propagate the error normally. A
-// publication wakes the installed application observer so live diagnostic
-// readers progress independently of request/model activity.
+// Publishes an operation label and code to every reader of server history.
+// The label must be independent of request contents and private status text.
+// The transport mutex serializes publication and wakes the application
+// observer even when there is no request or model activity.
 void loom_serve_http_server_record_error(loom_serve_http_server_t* server,
-                                         const iree_status_t status);
-
-// Identifies a failed operation sharing the server diagnostic stream even
-// when the platform supplied only an error code. Both inputs are borrowed.
-void loom_serve_http_server_record_error_scoped(
-    loom_serve_http_server_t* server, iree_string_view_t operation,
-    const iree_status_t status);
+                                         iree_string_view_t operation,
+                                         iree_status_code_t code);
 
 // Single application wakeup target. The callback only publishes a task wake;
 // it never calls back into the transport or waits. Registration immediately

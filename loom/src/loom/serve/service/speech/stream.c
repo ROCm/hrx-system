@@ -105,7 +105,8 @@ static void loom_serve_speech_stream_cancel(
 static iree_status_t loom_serve_speech_stream_end(
     loom_serve_speech_consumer_t* base, loom_service_work_result_t work,
     const loom_serve_speech_request_statistics_t* statistics,
-    const iree_status_t status, bool* out_delivered) {
+    const iree_status_t status, iree_string_view_t explanation,
+    bool* out_delivered) {
   loom_serve_speech_stream_t* stream = (loom_serve_speech_stream_t*)base;
   *out_delivered = stream->caller_open;
   stream->service_open = false;

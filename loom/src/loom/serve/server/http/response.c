@@ -29,9 +29,12 @@ static iree_status_t loom_serve_http_write_rejection(
     loom_serve_http_claim_abort(claim);
     return format_status;
   }
+  const iree_string_pair_t cache_control = {.key = IREE_SV("Cache-Control"),
+                                            .value = IREE_SV("no-store")};
   const loom_serve_http_response_head_t head = {
       .status = status,
       .content_type = IREE_SV("application/json"),
+      .fields = {1, &cache_control},
   };
   bool delivered = false;
   return loom_serve_http_response_send(
@@ -47,8 +50,8 @@ iree_status_t loom_serve_http_response_reject(loom_serve_http_claim_t* claim,
 
 static iree_status_t loom_serve_http_send_status(
     loom_serve_http_server_t* server, loom_serve_http_claim_t* claim,
-    iree_status_t status, const char* error_code,
-    iree_string_builder_t* scratch) {
+    iree_status_t status, iree_string_view_t explanation,
+    const char* error_code, iree_string_builder_t* scratch) {
   loom_serve_http_status_t response_status =
       LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
   switch (iree_status_code(status)) {
@@ -73,12 +76,10 @@ static iree_status_t loom_serve_http_send_status(
     default:
       break;
   }
-  loom_serve_http_server_record_error(server, status);
-  iree_string_view_t message = iree_status_message(status);
-  if (!message.size) {
-    message = iree_make_cstring_view(
-        iree_status_code_string(iree_status_code(status)));
-  }
+  loom_serve_http_server_record_error(server, IREE_SV("routing failed"),
+                                      iree_status_code(status));
+  const iree_string_view_t message =
+      loom_serve_http_error_message(iree_status_code(status), explanation);
   iree_status_t response = loom_serve_http_write_rejection(
       claim, response_status, message, error_code, scratch);
   iree_status_free(status);
@@ -88,8 +89,18 @@ static iree_status_t loom_serve_http_send_status(
 iree_status_t loom_serve_http_response_error(loom_serve_http_server_t* server,
                                              loom_serve_http_claim_t* claim,
                                              iree_status_t status,
+                                             iree_string_view_t explanation,
                                              iree_string_builder_t* scratch) {
-  return loom_serve_http_send_status(server, claim, status, NULL, scratch);
+  return loom_serve_http_send_status(server, claim, status, explanation, NULL,
+                                     scratch);
+}
+
+iree_status_t loom_serve_http_response_management_error(
+    loom_serve_http_server_t* server, loom_serve_http_claim_t* claim,
+    iree_status_t status, iree_string_builder_t* scratch) {
+  const iree_string_view_t explanation = iree_status_message(status);
+  return loom_serve_http_response_error(server, claim, status, explanation,
+                                        scratch);
 }
 
 iree_status_t loom_serve_http_response_model_not_found(
@@ -101,6 +112,7 @@ iree_status_t loom_serve_http_response_model_not_found(
                        "model '%.*s' was not found. List available "
                        "model IDs with GET /v1/models",
                        (int)name.size, name.data);
-  return loom_serve_http_send_status(server, claim, status, "model_not_found",
-                                     scratch);
+  const iree_string_view_t explanation = iree_status_message(status);
+  return loom_serve_http_send_status(server, claim, status, explanation,
+                                     "model_not_found", scratch);
 }

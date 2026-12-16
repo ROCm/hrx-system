@@ -164,7 +164,8 @@ static void loom_serve_speech_voice_upload_cancel(
 static iree_status_t loom_serve_speech_voice_upload_end(
     loom_serve_speech_consumer_t* base, loom_service_work_result_t work,
     const loom_serve_speech_request_statistics_t* statistics,
-    const iree_status_t status, bool* out_delivered) {
+    const iree_status_t status, iree_string_view_t explanation,
+    bool* out_delivered) {
   (void)statistics;
   loom_serve_speech_voice_upload_t* upload =
       (loom_serve_speech_voice_upload_t*)base;

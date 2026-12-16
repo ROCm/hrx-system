@@ -323,6 +323,7 @@ static loom_serve_http_status_t loom_serve_image_http_error_status(
 static iree_status_t loom_serve_image_http_end(void* self,
                                                loom_serve_image_result_t result,
                                                const iree_status_t status,
+                                               iree_string_view_t explanation,
                                                iree_string_builder_t* output,
                                                bool* out_delivered) {
   loom_serve_http_claim_t* claim = self;
@@ -334,11 +335,8 @@ static iree_status_t loom_serve_image_http_end(void* self,
   }
   loom_serve_http_status_t response_status = LOOM_SERVE_HTTP_STATUS_OK;
   if (result != LOOM_SERVE_IMAGE_RESULT_COMPLETED) {
-    iree_string_view_t message = iree_status_message(status);
-    if (!message.size) {
-      message = iree_make_cstring_view(
-          iree_status_code_string(iree_status_code(status)));
-    }
+    const iree_string_view_t message =
+        loom_serve_http_error_message(iree_status_code(status), explanation);
     const iree_string_view_t type =
         result == LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED
             ? IREE_SV("loom_execution_error")
@@ -372,9 +370,9 @@ static void loom_serve_image_http_decline(loom_serve_image_service_t* service,
                                           iree_status_code_t code,
                                           const char* message) {
   iree_status_t request_status = iree_make_status(code, "%s", message);
-  loom_serve_image_service_decline(service, arrival_time, consumer,
-                                   LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED,
-                                   request_status);
+  loom_serve_image_service_decline(
+      service, arrival_time, consumer, LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED,
+      request_status, iree_make_cstring_view(message));
   iree_status_free(request_status);
 }
 
@@ -413,6 +411,9 @@ static void loom_serve_image_http_accept(void* self,
   loom_service_preparation_result_t parsed = loom_serve_image_http_parse(
       loom_serve_http_request_body_text(request), &options, &image_request);
   iree_status_t request_status = parsed.status;
+  iree_string_view_t explanation = parsed.work == LOOM_SERVICE_WORK_DECLINED
+                                       ? iree_status_message(parsed.status)
+                                       : iree_string_view_empty();
   loom_serve_image_result_t result =
       parsed.work == LOOM_SERVICE_WORK_FAILED
           ? LOOM_SERVE_IMAGE_RESULT_REQUEST_FAILED
@@ -428,6 +429,7 @@ static void loom_serve_image_http_accept(void* self,
     if (iree_status_is_ok(request_status)) {
       request_status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                                         "image admission queue is full");
+      explanation = iree_status_message(request_status);
     } else if (!iree_status_is_unavailable(request_status) &&
                !iree_status_is_invalid_argument(request_status) &&
                !iree_status_is_out_of_range(request_status)) {
@@ -435,7 +437,7 @@ static void loom_serve_image_http_accept(void* self,
     }
   }
   loom_serve_image_service_decline(service, arrival_time, &consumer, result,
-                                   request_status);
+                                   request_status, explanation);
   loom_serve_image_request_deinitialize(&image_request);
   iree_status_free(request_status);
 }

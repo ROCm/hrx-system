@@ -42,12 +42,14 @@ void loom_serve_text_sequence_deinitialize(
 // frontier, actual IDs, and source options before reservation. Tokens are
 // copied once into compact input storage. Capacity retries pass a NULL body,
 // reuse the tokens, and recheck the retained frontier. A checkpoint creates
-// a new logical branch identity.
+// a new logical branch identity. On failure |out_explained| identifies a
+// caller-visible primary message.
 iree_status_t loom_serve_text_sequence_prepare(
     loom_serve_text_sequence_t* sequence, loom_serve_text_model_t* model,
     iree_vm_buffer_t* body, uint64_t request_id,
     loom_serve_text_input_prefix_t prefix, bool checkpoint,
-    iree_allocator_t host_allocator, loom_serve_text_input_t* out_input);
+    iree_allocator_t host_allocator, loom_serve_text_input_t* out_input,
+    bool* out_explained);
 
 // Appends one completed epoch's opaque bytes and exact consumed IDs to the
 // credited packet. Position is the pre-epoch frontier. The final chunk includes
