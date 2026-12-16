@@ -20,7 +20,13 @@ loom_scalar_type_t loom_vector_transfer_integer_type(uint32_t bytes);
 // payload does not have a fixed, byte-addressable representation.
 uint32_t loom_vector_transfer_lane_bytes(loom_type_t vector_type);
 
-// Projects a dense rank-one load or store into its exact accessed window.
+// Whether a load or store can move its origin into an exact-sized subview
+// and repartition its lanes without losing a logical footprint obligation.
+bool loom_vector_transfer_can_project(
+    const loom_target_legalization_context_t* context, const loom_op_t* op,
+    int64_t lane_count);
+
+// Projects a proven dense load or store into its exact accessed window.
 iree_status_t loom_vector_transfer_build_window(loom_builder_t* builder,
                                                 const loom_op_t* op,
                                                 uint64_t lane_count,

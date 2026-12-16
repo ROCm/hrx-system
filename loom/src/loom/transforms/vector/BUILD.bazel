@@ -282,7 +282,6 @@ loom_cc_library(
     deps = [
         "//loom/src/loom/analysis:motion",
         "//loom/src/loom/analysis:view_regions",
-        "//loom/src/loom/codegen/low:source_memory_plan",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops/buffer",
         "//loom/src/loom/ops/index",

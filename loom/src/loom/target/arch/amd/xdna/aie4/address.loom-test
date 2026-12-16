@@ -606,17 +606,18 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @exchange_pa
 
 aie4.target<core> @core
 
-// Two fields share an aligned base. Only the read starts on a word boundary.
+// The odd view origin and odd indices together place the read on a word
+// boundary and the write on a halfword boundary.
 func.def target(@core) @replace_bytes(%storage: buffer, %replacement: i32) -> (i32) {
   %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
-  %origin = index.constant 0 : offset
+  %origin = index.constant 1 : offset
   %bytes = buffer.view %aligned[%origin] : buffer -> view<9xi8>
-  %payload = vector.load %bytes[4] : view<9xi8> -> vector<4xi8>
+  %payload = vector.load %bytes[3] : view<9xi8> -> vector<4xi8>
   %word = vector.bitcast %payload : vector<4xi8> to vector<1xi32>
   %before = vector.extract %word[0] : vector<1xi32> -> i32
   %lane = vector.splat %replacement : vector<1xi32>
   %value = vector.bitcast %lane : vector<1xi32> to vector<4xi8>
-  vector.store %value, %bytes[2] : vector<4xi8>, view<9xi8>
+  vector.store %value, %bytes[1] : vector<4xi8>, view<9xi8>
   func.return %before : i32
 }
 
@@ -638,9 +639,9 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @replace_byt
 
 aie4.target<core> @core
 
-// Both captures are word-aligned. The intervening write must not change
-// the left operand or be reordered past the second read.
-func.def target(@core) @combine_words(%storage: buffer, %replacement: i8) {
+// Both captures and the dynamically indexed result are word-aligned. The
+// intervening write must stay between the two reads.
+func.def target(@core) @combine_words(%storage: buffer, %replacement: i8, %ordinal: index) {
   %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
   %origin = index.constant 0 : offset
   %bytes = buffer.view %aligned[%origin] : buffer -> view<8xi8>
@@ -648,16 +649,22 @@ func.def target(@core) @combine_words(%storage: buffer, %replacement: i8) {
   view.store %replacement, %bytes[0] : i8, view<8xi8>
   %right = vector.load %bytes[0] : view<8xi8> -> vector<4xi8>
   %combined = vector.ori %left, %right : vector<4xi8>
-  vector.store %combined, %bytes[4] : vector<4xi8>, view<8xi8>
+  %record = index.assume %ordinal [range(%ordinal, 0, 1)] : index
+  %stride = index.constant 4 : index
+  %destination = index.mul %record, %stride : index
+  vector.store %combined, %bytes[%destination] : vector<4xi8>, view<8xi8>
   func.return
 }
 
 // ----
-low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @combine_words(%aligned: reg<aie4.p>, %replacement: reg<aie4.r>) asm {
-  %25 = load.r.32 %aligned, 0
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @combine_words(%aligned: reg<aie4.p>, %replacement: reg<aie4.r>, %record: reg<aie4.r>) asm {
+  %32 = load.r.32 %aligned, 0
   store.r.8 %replacement, %aligned, 0
-  %26 = load.r.32 %aligned, 0
-  %27 = or.r %25, %26
-  store.r.32 %27, %aligned, 4
+  %33 = load.r.32 %aligned, 0
+  %34 = or.r %32, %33
+  %35 = mov.r.long 2
+  %36 = lshl.r %record, %35
+  %37 = mov.dj.r %36
+  store.r.32.dj %34, %aligned, %37
   return
 }

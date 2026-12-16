@@ -34,18 +34,16 @@ typedef struct loom_wasm_partial_memory_plan_t {
 } loom_wasm_partial_memory_plan_t;
 
 static bool loom_wasm_partial_memory_plan(
-    loom_type_t view_type, loom_type_t vector_type,
-    loom_wasm_partial_memory_plan_t* out) {
-  if (loom_type_rank(view_type) != 1 || loom_type_has_encoding(view_type)) {
-    return false;
-  }
+    const loom_target_legalization_context_t* context, const loom_op_t* op,
+    loom_type_t vector_type, loom_wasm_partial_memory_plan_t* out) {
   const uint32_t element_byte_count =
       loom_vector_transfer_lane_bytes(vector_type);
   if (!element_byte_count) {
     return false;
   }
   const int64_t lane_count = loom_type_dim_static_size_at(vector_type, 0);
-  if (lane_count <= 0 || lane_count >= 16u / element_byte_count) {
+  if (lane_count <= 0 || lane_count >= 16u / element_byte_count ||
+      !loom_vector_transfer_can_project(context, op, lane_count)) {
     return false;
   }
 
@@ -224,14 +222,12 @@ iree_status_t loom_wasm_partial_vector_memory_rewrite_op(
     return iree_ok_status();
   }
 
-  const loom_value_id_t view =
-      is_load ? loom_vector_load_view(op) : loom_vector_store_view(op);
   const loom_value_id_t vector_value =
       is_load ? loom_vector_load_result(op) : loom_vector_store_value(op);
   loom_wasm_partial_memory_plan_t plan;
   if (!loom_wasm_partial_memory_plan(
-          loom_module_value_type(context->module, view),
-          loom_module_value_type(context->module, vector_value), &plan)) {
+          context, op, loom_module_value_type(context->module, vector_value),
+          &plan)) {
     return iree_ok_status();
   }
   loom_vector_memory_cache_policy_t cache_policy = {0};

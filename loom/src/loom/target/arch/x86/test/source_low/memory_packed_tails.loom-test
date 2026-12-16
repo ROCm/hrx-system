@@ -322,3 +322,18 @@ low.func.def target<x86.scalar.core> abi(object_function) @clear_bits(%storage: 
   mov.store.u8.gpr32 %38, %storage {disp32 = 10}
   return
 }
+
+// ====
+// RUN: emit source-low target=x86:scalar output=low
+
+// If the view has only two bytes, the second lane of the store does not
+// fit. A new two-byte subview must not hide that obligation.
+func.def @short_destination(%storage: buffer, %length: index) {
+  %origin = index.constant 0 : offset
+  %count = index.assume %length [range(%length, 2, 3)] : index
+  %bytes = buffer.view %storage[%origin] : buffer -> view<[%count]xi8>
+  %pair = vector.load %bytes[0] : view<[%count]xi8> -> vector<2xi8>
+  // ERROR@+1: SUBRANGE/024 {op_name="view.store"}
+  vector.store %pair, %bytes[1] : vector<2xi8>, view<[%count]xi8>
+  func.return
+}

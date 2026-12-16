@@ -6,13 +6,13 @@
 
 #include "loom/transforms/vector/packet_transfer.h"
 
-#include "loom/codegen/low/source_memory_plan.h"
 #include "loom/ir/module.h"
 #include "loom/ops/scalar/combining.h"
 #include "loom/ops/vector/combining.h"
 #include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
+#include "loom/ops/view/reference.h"
 #include "loom/rewrite/rewriter.h"
 
 loom_scalar_type_t loom_vector_transfer_integer_type(uint32_t bytes) {
@@ -43,25 +43,52 @@ uint32_t loom_vector_transfer_lane_bytes(loom_type_t type) {
 
 // An unencoded rank-one payload covers a dense interval. Repartitioning its
 // bits must not change the number or width of volatile element accesses.
-static bool loom_vector_transfer_is_dense(const loom_module_t* module,
-                                          const loom_op_t* op) {
-  const loom_memory_access_t access = loom_memory_access_cast(module, op);
+bool loom_vector_transfer_can_project(
+    const loom_target_legalization_context_t* context, const loom_op_t* op,
+    int64_t lane_count) {
+  const loom_memory_access_t access =
+      loom_memory_access_cast(context->module, op);
   const loom_type_t type =
-      loom_module_value_type(module, loom_memory_access_view(access));
-  return loom_type_rank(type) == 1 && !loom_type_has_encoding(type) &&
-         !iree_any_bit_set(loom_memory_access_flags(access),
-                           LOOM_MEMORY_ACCESS_FLAG_VOLATILE);
+      loom_module_value_type(context->module, loom_memory_access_view(access));
+  if (loom_type_rank(type) != 1 || loom_type_has_encoding(type) ||
+      iree_any_bit_set(loom_memory_access_flags(access),
+                       LOOM_MEMORY_ACCESS_FLAG_VOLATILE)) {
+    return false;
+  }
+
+  // After projection the footprint verifier sees a zero-based access in the
+  // smaller view. Keep the original coordinates when containment depends on
+  // path conditions or symbolic relationships that only it can prove.
+  const int64_t index = loom_memory_access_static_indices(access).i64_array[0];
+  const bool dynamic_extent = loom_type_dim_is_dynamic_at(type, 0);
+  const loom_value_fact_table_t* table = context->fact_table;
+  if (!table && (index == INT64_MIN || dynamic_extent)) {
+    return false;
+  }
+  const int64_t extent = dynamic_extent
+                             ? loom_value_fact_table_lookup(
+                                   table, loom_type_dim_value_id_at(type, 0))
+                                   .range_lo
+                             : loom_type_dim_static_size_at(type, 0);
+  const loom_value_facts_t origin =
+      index == INT64_MIN
+          ? loom_value_fact_table_lookup(
+                table, loom_memory_access_dynamic_indices(access).values[0])
+          : loom_value_facts_exact_i64(index);
+  return extent >= lane_count && origin.range_lo >= 0 &&
+         origin.range_hi <= extent - lane_count;
 }
 
 static uint32_t loom_vector_transfer_alignment(
-    loom_target_legalization_context_t* context, const loom_op_t* op) {
-  loom_low_source_memory_access_plan_t plan;
-  loom_low_source_memory_access_diagnostic_t diagnostic;
-  if (loom_low_source_memory_access_plan_build(context->view_regions, op, NULL,
-                                               &plan, &diagnostic)) {
-    return plan.minimum_alignment;
-  }
-  return 1;
+    const loom_target_legalization_context_t* context, const loom_op_t* op,
+    uint32_t maximum) {
+  const loom_memory_access_t access =
+      loom_memory_access_cast(context->module, op);
+  const uint64_t alignment = loom_view_reference_indexed_alignment(
+      context->fact_table, context->module, loom_memory_access_view(access),
+      loom_memory_access_static_indices(access),
+      loom_memory_access_dynamic_indices(access));
+  return (uint32_t)iree_min(alignment, maximum);
 }
 
 // Move the origin into the subview before changing its element units. Only
@@ -254,13 +281,13 @@ static iree_status_t loom_vector_transfer_snapshot(
     bool* out_rewritten) {
   loom_rewriter_t* rewriter = context->rewriter;
   loom_module_t* module = context->module;
-  if (!loom_vector_transfer_is_dense(module, store)) {
+  if (!loom_vector_transfer_can_project(context, store, lane_count)) {
     return iree_ok_status();
   }
   loom_op_t* inputs[2] = {producer};
   const uint16_t input_count = kind == LOOM_COMBINING_KIND_COUNT_ ? 1 : 2;
   if (input_count == 1) {
-    if (!loom_vector_transfer_is_dense(module, producer)) {
+    if (!loom_vector_transfer_can_project(context, producer, lane_count)) {
       return iree_ok_status();
     }
   } else {
@@ -276,7 +303,7 @@ static iree_status_t loom_vector_transfer_snapshot(
       }
       if (loom_vector_load_isa(input)) {
         if (!loom_vector_transfer_single_user(module, value) ||
-            !loom_vector_transfer_is_dense(module, input)) {
+            !loom_vector_transfer_can_project(context, input, lane_count)) {
           return iree_ok_status();
         }
       } else if (loom_vector_bitcast_isa(input)) {
@@ -295,14 +322,11 @@ static iree_status_t loom_vector_transfer_snapshot(
   }
   uint32_t alignment = 1;
   if (required_alignment > 1) {
-    IREE_RETURN_IF_ERROR(
-        loom_target_legalization_resolve_function_analysis(context));
-    alignment = loom_vector_transfer_alignment(context, store);
+    alignment = loom_vector_transfer_alignment(context, store, width);
     for (uint16_t i = 0; i < input_count; ++i) {
       if (loom_vector_load_isa(inputs[i])) {
-        const uint32_t input_alignment =
-            loom_vector_transfer_alignment(context, inputs[i]);
-        alignment = iree_min(alignment, input_alignment);
+        alignment =
+            loom_vector_transfer_alignment(context, inputs[i], alignment);
       }
     }
     if (alignment < required_alignment) {
@@ -412,14 +436,12 @@ iree_status_t loom_vector_packet_widen_transfer(
   const loom_type_t packed = loom_module_value_type(module, word);
   const uint32_t packed_bytes = loom_vector_transfer_lane_bytes(packed);
   if (packed_bytes <= bytes || packed_bytes > word_bytes ||
-      !loom_vector_transfer_is_dense(module, op)) {
+      !loom_vector_transfer_can_project(context, op, lane_count)) {
     return iree_ok_status();
   }
   uint32_t alignment = 1;
   if (required_alignment > 1) {
-    IREE_RETURN_IF_ERROR(
-        loom_target_legalization_resolve_function_analysis(context));
-    alignment = loom_vector_transfer_alignment(context, op);
+    alignment = loom_vector_transfer_alignment(context, op, packed_bytes);
     if (alignment < required_alignment && alignment <= bytes) {
       return iree_ok_status();
     }
