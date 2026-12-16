@@ -310,8 +310,8 @@ static loomc_status_t loomc_spirv_vulkan_add_float_control_features(
 
 static loomc_status_t loomc_spirv_vulkan_add_environment_fact(
     loomc_spirv_vulkan_profile_facts_t* facts,
-    loomc_spirv_environment_t environment, uint64_t value,
-    loomc_string_view_t provenance) {
+    loomc_spirv_environment_t environment, loomc_target_fact_state_t state,
+    uint64_t value, loomc_string_view_t provenance) {
   if (facts->environment_fact_count >=
       LOOMC_SPIRV_VULKAN_ENVIRONMENT_FACT_CAPACITY) {
     return loomc_make_status(LOOMC_STATUS_RESOURCE_EXHAUSTED,
@@ -320,11 +320,25 @@ static loomc_status_t loomc_spirv_vulkan_add_environment_fact(
   facts->environment_facts[facts->environment_fact_count++] =
       (loomc_spirv_environment_fact_t){
           .environment = environment,
-          .state = LOOMC_TARGET_FACT_STATE_TRUE,
+          .state = state,
           .value = value,
           .provenance = provenance,
       };
   return loomc_ok_status();
+}
+
+static loomc_status_t loomc_spirv_vulkan_add_memory_model(
+    loomc_spirv_vulkan_profile_facts_t* facts, VkBool32 model,
+    VkBool32 device_scope) {
+  LOOMC_RETURN_IF_ERROR(loomc_spirv_vulkan_add_environment_fact(
+      facts, LOOMC_SPIRV_ENVIRONMENT_VULKAN_MEMORY_MODEL,
+      model ? LOOMC_TARGET_FACT_STATE_TRUE : LOOMC_TARGET_FACT_STATE_FALSE,
+      model, loomc_make_cstring_view("vulkan:vulkanMemoryModel")));
+  return loomc_spirv_vulkan_add_bool_feature(
+      facts, model && device_scope,
+      LOOMC_SPIRV_FEATURE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE,
+      loomc_make_cstring_view(
+          "vulkan:vulkanMemoryModel+vulkanMemoryModelDeviceScope"));
 }
 
 static loomc_status_t loomc_spirv_vulkan_status_from_result(VkResult result) {
@@ -528,7 +542,8 @@ static loomc_status_t loomc_spirv_vulkan_query_properties(
           VK_VERSION_MAJOR(*out_api_version),
           VK_VERSION_MINOR(*out_api_version));
   LOOMC_RETURN_IF_ERROR(loomc_spirv_vulkan_add_environment_fact(
-      facts, LOOMC_SPIRV_ENVIRONMENT_MAX_SPIRV_VERSION, max_spirv_version,
+      facts, LOOMC_SPIRV_ENVIRONMENT_MAX_SPIRV_VERSION,
+      LOOMC_TARGET_FACT_STATE_TRUE, max_spirv_version,
       loomc_make_cstring_view("vulkan:apiVersion")));
 
   const VkPhysicalDeviceLimits* limits = &properties2.properties.limits;
@@ -1031,13 +1046,9 @@ static loomc_status_t loomc_spirv_vulkan_query_features(
         facts, vulkan12_features.bufferDeviceAddress,
         LOOMC_SPIRV_FEATURE_PHYSICAL_STORAGE_BUFFER,
         loomc_make_cstring_view("vulkan:bufferDeviceAddress")));
-    LOOMC_RETURN_IF_ERROR(loomc_spirv_vulkan_add_bool_feature(
-        facts,
-        vulkan12_features.vulkanMemoryModel &&
-            vulkan12_features.vulkanMemoryModelDeviceScope,
-        LOOMC_SPIRV_FEATURE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE,
-        loomc_make_cstring_view(
-            "vulkan:vulkanMemoryModel+vulkanMemoryModelDeviceScope")));
+    LOOMC_RETURN_IF_ERROR(loomc_spirv_vulkan_add_memory_model(
+        facts, vulkan12_features.vulkanMemoryModel,
+        vulkan12_features.vulkanMemoryModelDeviceScope));
     LOOMC_RETURN_IF_ERROR(loomc_spirv_vulkan_add_bool_feature(
         facts,
         features2.features.shaderInt64 &&
@@ -1098,13 +1109,9 @@ static loomc_status_t loomc_spirv_vulkan_query_features(
         loomc_make_cstring_view("vulkan:shaderSharedInt64Atomics")));
   }
   if (query_vulkan_memory_model_extension) {
-    LOOMC_RETURN_IF_ERROR(loomc_spirv_vulkan_add_bool_feature(
-        facts,
-        memory_model_features.vulkanMemoryModel &&
-            memory_model_features.vulkanMemoryModelDeviceScope,
-        LOOMC_SPIRV_FEATURE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE,
-        loomc_make_cstring_view(
-            "vulkan:vulkanMemoryModel+vulkanMemoryModelDeviceScope")));
+    LOOMC_RETURN_IF_ERROR(loomc_spirv_vulkan_add_memory_model(
+        facts, memory_model_features.vulkanMemoryModel,
+        memory_model_features.vulkanMemoryModelDeviceScope));
   }
   if ((extensions & LOOMC_SPIRV_VULKAN_EXTENSION_SHADER_ATOMIC_FLOAT_EXT) !=
       0) {

@@ -17,7 +17,6 @@ from loom.target.arch.spirv.atomic import (
     ATOMIC_INTEGER_OPERATIONS,
     ATOMIC_INTEGER_SCALARS,
     ATOMIC_ORDERINGS,
-    ATOMIC_SCOPES,
     ATOMIC_STORAGE_CLASSES,
     AtomicFloatOperation,
     AtomicFloatScalar,
@@ -33,6 +32,7 @@ from loom.target.arch.spirv.atomic import (
     float_atomic_cas_strategies,
     float_atomic_descriptor_key,
     float_atomic_native_feature_bits,
+    native_atomic_scopes,
 )
 from loom.target.arch.spirv.barrier import (
     CONTROL_BARRIER_CASES,
@@ -1039,7 +1039,7 @@ def _atomic_descriptors() -> tuple[Descriptor, ...]:
     descriptors: list[Descriptor] = []
     for scalar in ATOMIC_INTEGER_SCALARS:
         for storage_class in ATOMIC_STORAGE_CLASSES:
-            for scope in ATOMIC_SCOPES:
+            for scope in native_atomic_scopes(storage_class):
                 descriptors.extend(
                     _atomic_descriptor(form, scalar, storage_class, scope)
                     for form in ("load", "store")
@@ -1181,7 +1181,7 @@ def _float_atomic_descriptors() -> tuple[Descriptor, ...]:
     descriptors: list[Descriptor] = []
     for scalar in ATOMIC_FLOAT_SCALARS:
         for storage_class in ATOMIC_STORAGE_CLASSES:
-            for scope in ATOMIC_SCOPES:
+            for scope in native_atomic_scopes(storage_class):
                 for operation in ATOMIC_FLOAT_OPERATIONS:
                     if operation.native_opcode is not None:
                         if operation.supports_reduce:

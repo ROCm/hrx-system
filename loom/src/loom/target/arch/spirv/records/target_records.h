@@ -21,6 +21,8 @@ enum loom_spirv_target_kind_e {
   LOOM_SPIRV_TARGET_KIND_UNKNOWN = 0,
   // Vulkan 1.3 logical SPIR-V module row.
   LOOM_SPIRV_TARGET_KIND_VULKAN1_3 = 1,
+  // Vulkan 1.3 with the GLSL450 memory model.
+  LOOM_SPIRV_TARGET_KIND_VULKAN1_3_GLSL450 = 2,
 };
 
 // Target bundle table consumed by the generated spirv.target op.

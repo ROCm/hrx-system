@@ -1192,7 +1192,7 @@ def test_generation_emits_complete_address_conversion_rows() -> None:
 
 def test_generation_emits_atomic_packet_forms_and_immediates() -> None:
     atomic_rows = tuple(row for row in _packet_rows() if row.descriptor_key.startswith("spirv.atomic."))
-    assert len(atomic_rows) == 704
+    assert len(atomic_rows) == 795
 
     i64 = _atomic_model_row(ATOMIC_INTEGER_SCALARS, "source_type", "i64")
     integer_subtract = _atomic_model_row(ATOMIC_INTEGER_OPERATIONS, "source_kind", "subi")

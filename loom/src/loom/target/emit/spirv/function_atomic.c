@@ -56,8 +56,19 @@ static iree_status_t loom_spirv_emit_atomic_constants(
     uint32_t* out_semantics_id) {
   const loom_spirv_packet_payload_t* payload =
       loom_spirv_packet_row_payload(row);
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_u32_constant(
-      state->type_context, payload->atomic.memory_scope, out_scope_id));
+  uint32_t scope = payload->atomic.memory_scope;
+  if (scope == LOOM_SPIRV_SCOPE_QUEUE_FAMILY) {
+    // Device denotes the queue family when vulkanMemoryModel is disabled.
+    // With the feature enabled, QueueFamily needs no DeviceScope capability.
+    if (state->builder->required_memory_model ==
+        LOOM_SPIRV_MEMORY_MODEL_GLSL450) {
+      scope = LOOM_SPIRV_SCOPE_DEVICE;
+    } else {
+      state->builder->required_memory_model = LOOM_SPIRV_MEMORY_MODEL_VULKAN;
+    }
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_spirv_emit_u32_constant(state->type_context, scope, out_scope_id));
   return loom_spirv_emit_u32_constant(
       state->type_context,
       loom_spirv_atomic_memory_semantics(ordering,

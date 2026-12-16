@@ -349,6 +349,7 @@ TEST_P(TargetSpirvNamedProfileTest, QueriesAndRefinesWithoutChangingContract) {
   const bool extended = selector.find("extended-types") != std::string::npos;
   const bool subgroup = selector.find("subgroup32") != std::string::npos;
   const bool hal = selector.find("+hal") != std::string::npos;
+  const bool glsl450 = selector.find("+glsl450") != std::string::npos;
   loomc_target_fact_state_t state = LOOMC_TARGET_FACT_STATE_UNKNOWN;
   LOOMC_ASSERT_OK(loomc_spirv_target_profile_query_feature(
       profile.get(), LOOMC_SPIRV_FEATURE_VULKAN_SHADER, &state));
@@ -396,7 +397,16 @@ TEST_P(TargetSpirvNamedProfileTest, QueriesAndRefinesWithoutChangingContract) {
   LOOMC_ASSERT_OK(loomc_spirv_target_profile_query_info(profile.get(), &info));
   EXPECT_EQ(info.addressing_model,
             kSpirvAddressingModelPhysicalStorageBuffer64);
-  EXPECT_EQ(info.memory_model, kSpirvMemoryModelVulkan);
+  EXPECT_EQ(info.memory_model,
+            glsl450 ? kSpirvMemoryModelGlsl450 : kSpirvMemoryModelVulkan);
+  EXPECT_EQ(!glsl450, ProfileHasCapability(profile.get(),
+                                           kSpirvCapabilityVulkanMemoryModel));
+  if (glsl450) {
+    LOOMC_ASSERT_OK(loomc_spirv_target_profile_query_feature(
+        refined.get(), LOOMC_SPIRV_FEATURE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE,
+        &state));
+    EXPECT_EQ(LOOMC_TARGET_FACT_STATE_FALSE, state);
+  }
   EXPECT_GT(info.minimum_spirv_version, 0u);
   // Model rows are enumerable even when their required features are absent.
   EXPECT_EQ(info.cooperative_matrix_row_count, 35u);
@@ -510,7 +520,8 @@ TEST_P(TargetSpirvNamedProfileTest, QueriesAndRefinesWithoutChangingContract) {
 
 INSTANTIATE_TEST_SUITE_P(
     NamedPresets, TargetSpirvNamedProfileTest,
-    ::testing::Values("spirv:vulkan1.3+bda",
+    ::testing::Values("spirv:vulkan1.3+bda", "spirv:vulkan1.3+bda+glsl450",
+                      "spirv:vulkan1.3+bda+device-atomics",
                       "spirv:vulkan1.3+bda+extended-types",
                       "spirv:vulkan1.3+bda+hal",
                       "spirv:vulkan1.3+bda+subgroup32+ballot+hal"));

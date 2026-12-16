@@ -78,7 +78,7 @@ struct MockVulkanDevice {
   VkBool32 storage_buffer_8bit_access = VK_TRUE;
   VkBool32 storage_buffer_16bit_access = VK_TRUE;
   VkBool32 buffer_device_address = VK_TRUE;
-  VkBool32 vulkan_memory_model = VK_FALSE;
+  VkBool32 vulkan_memory_model = VK_TRUE;
   VkBool32 vulkan_memory_model_device_scope = VK_FALSE;
   VkBool32 shader_buffer_int64_atomics = VK_FALSE;
   VkBool32 shader_shared_int64_atomics = VK_FALSE;
@@ -1058,6 +1058,13 @@ TEST(TargetSpirvVulkanTest, CreatesProfileFromRawVulkanDevice) {
       profile.get(), LOOMC_SPIRV_ENVIRONMENT_MAX_SPIRV_VERSION, &environment));
   EXPECT_EQ(environment.state, LOOMC_TARGET_FACT_STATE_TRUE);
   EXPECT_EQ(environment.value, LOOMC_SPIRV_VERSION_1_6);
+  LOOMC_EXPECT_OK(loomc_spirv_target_profile_query_environment(
+      profile.get(), LOOMC_SPIRV_ENVIRONMENT_VULKAN_MEMORY_MODEL,
+      &environment));
+  EXPECT_EQ(environment.state, LOOMC_TARGET_FACT_STATE_TRUE);
+  ExpectFeatureState(profile.get(),
+                     LOOMC_SPIRV_FEATURE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE,
+                     LOOMC_TARGET_FACT_STATE_FALSE);
 }
 
 TEST(TargetSpirvVulkanTest, DisablesBrokenAmdFloat64ToFloat16Conversion) {

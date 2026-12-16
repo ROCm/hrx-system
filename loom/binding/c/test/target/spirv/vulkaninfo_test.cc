@@ -482,6 +482,9 @@ TEST(TargetSpirvVulkaninfoTest, ImportsGpuinfoProfileWrapper) {
   ExpectEnvironmentValue(profile.get(),
                          LOOMC_SPIRV_ENVIRONMENT_MAX_SPIRV_VERSION,
                          LOOMC_TARGET_FACT_STATE_TRUE, LOOMC_SPIRV_VERSION_1_6);
+  ExpectEnvironmentValue(profile.get(),
+                         LOOMC_SPIRV_ENVIRONMENT_VULKAN_MEMORY_MODEL,
+                         LOOMC_TARGET_FACT_STATE_TRUE, 1);
 
   loomc_spirv_profile_info_t info = {};
   LOOMC_EXPECT_OK(loomc_spirv_target_profile_query_info(profile.get(), &info));

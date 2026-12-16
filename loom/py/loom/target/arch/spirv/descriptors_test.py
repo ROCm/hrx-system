@@ -10,11 +10,11 @@ from loom.target.arch.spirv.atomic import (
     ATOMIC_FLOAT_SCALARS,
     ATOMIC_INTEGER_OPERATIONS,
     ATOMIC_INTEGER_SCALARS,
-    ATOMIC_SCOPES,
     ATOMIC_STORAGE_CLASSES,
     atomic_descriptor_key,
     float_atomic_cas_strategies,
     float_atomic_descriptor_key,
+    native_atomic_scopes,
 )
 from loom.target.arch.spirv.barrier import CONTROL_BARRIER_CASES
 from loom.target.arch.spirv.builtins import (
@@ -316,7 +316,7 @@ def _atomic_result_recipes() -> dict[str, AsmResultValueType]:
 
     for scalar in ATOMIC_INTEGER_SCALARS:
         for storage_class in ATOMIC_STORAGE_CLASSES:
-            for scope in ATOMIC_SCOPES:
+            for scope in native_atomic_scopes(storage_class):
                 add(
                     atomic_descriptor_key("load", scalar, storage_class, scope),
                     scalar.source_type,
@@ -346,7 +346,7 @@ def _atomic_result_recipes() -> dict[str, AsmResultValueType]:
 
     for scalar in ATOMIC_FLOAT_SCALARS:
         for storage_class in ATOMIC_STORAGE_CLASSES:
-            for scope in ATOMIC_SCOPES:
+            for scope in native_atomic_scopes(storage_class):
                 for operation in ATOMIC_FLOAT_OPERATIONS:
                     if operation.native_opcode is not None:
                         add(

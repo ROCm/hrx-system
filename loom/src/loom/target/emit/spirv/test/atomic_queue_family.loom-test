@@ -1,0 +1,156 @@
+// RUN: emit spirv-dis target=spirv:vulkan1.3+bda validate
+// REQUIRES: spirv-dis, spirv-val
+
+// With the Vulkan memory model, QueueFamily is a distinct scope. Device
+// scope can be disabled on the logical device.
+low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @patch(%lo: reg<spirv.id : i32>, %hi: reg<spirv.id : i32>) asm {
+  %address = OpCompositeConstruct.v2i32 %lo, %hi
+  %ptr = OpBitcast.v2i32.storage_buffer.i32 %address
+  %old = OpAtomicLoad.storage_buffer.i32.queue_family %ptr, "relaxed"
+  %next = OpConstant.i32 42
+  %prior = OpAtomicCompareExchange.relaxed.cmpxchg.storage_buffer.i32.queue_family %ptr, %next, %old, "relaxed"
+  return
+}
+
+// ----
+               OpCapability Shader
+               OpCapability VulkanMemoryModel
+               OpCapability PhysicalStorageBufferAddresses
+               OpExtension "SPV_KHR_vulkan_memory_model"
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %patch "patch"
+               OpExecutionMode %patch LocalSize 1 1 1
+               OpName %patch "patch"
+               OpName %lo "lo"
+               OpName %hi "hi"
+               OpName %address "address"
+               OpName %ptr "ptr"
+               OpName %old "old"
+               OpName %next "next"
+               OpName %prior "prior"
+               OpModuleProcessed "iree.vulkan.bda.v1[patch].root=0,32"
+               OpModuleProcessed "iree.vulkan.bda.v1[patch].constant_offset=32"
+               OpModuleProcessed "iree.vulkan.bda.v1[patch].constant_length=8"
+               OpModuleProcessed "iree.vulkan.bda.v1[patch].bindings=0"
+               OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
+               OpDecorate %_arr_uint_uint_2 ArrayStride 4
+               OpDecorate %_struct_30 Block
+               OpMemberDecorate %_struct_30 0 Offset 0
+               OpMemberDecorate %_struct_30 1 Offset 8
+               OpMemberDecorate %_struct_30 2 Offset 16
+               OpMemberDecorate %_struct_30 3 Offset 20
+               OpMemberDecorate %_struct_30 4 Offset 24
+               OpMemberDecorate %_struct_30 5 Offset 28
+               OpMemberDecorate %_struct_30 6 Offset 32
+       %void = OpTypeVoid
+          %4 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+       %uint = OpTypeInt 32 0
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+      %int_6 = OpConstant %int 6
+      %int_0 = OpConstant %int 0
+      %int_1 = OpConstant %int 1
+      %v2int = OpTypeVector %int 2
+%_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
+     %uint_5 = OpConstant %uint 5
+     %uint_0 = OpConstant %uint 0
+       %next = OpConstant %int 42
+     %v2uint = OpTypeVector %uint 2
+     %uint_2 = OpConstant %uint 2
+%_arr_uint_uint_2 = OpTypeArray %uint %uint_2
+ %_struct_30 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint %_arr_uint_uint_2
+%_ptr_PushConstant__struct_30 = OpTypePointer PushConstant %_struct_30
+          %2 = OpVariable %_ptr_PushConstant__struct_30 PushConstant
+      %patch = OpFunction %void None %4
+          %5 = OpLabel
+         %11 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
+         %12 = OpLoad %uint %11 Aligned 4
+         %lo = OpBitcast %int %12
+         %15 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
+         %16 = OpLoad %uint %15 Aligned 4
+         %hi = OpBitcast %int %16
+    %address = OpCompositeConstruct %v2int %lo %hi
+        %ptr = OpBitcast %_ptr_PhysicalStorageBuffer_int %address
+        %old = OpAtomicLoad %int %ptr %uint_5 %uint_0
+      %prior = OpAtomicCompareExchange %int %ptr %uint_5 %uint_0 %uint_0 %next %old
+               OpReturn
+               OpFunctionEnd
+
+// ====
+// RUN: emit spirv-dis target=spirv:vulkan1.3+bda+glsl450 validate
+// REQUIRES: spirv-dis, spirv-val
+
+// Without vulkanMemoryModel, the same queue-family operation must use the
+// Device scope constant and omit both memory-model capabilities.
+low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @patch(%lo: reg<spirv.id : i32>, %hi: reg<spirv.id : i32>) asm {
+  %address = OpCompositeConstruct.v2i32 %lo, %hi
+  %ptr = OpBitcast.v2i32.storage_buffer.i32 %address
+  %old = OpAtomicLoad.storage_buffer.i32.queue_family %ptr, "relaxed"
+  %next = OpConstant.i32 42
+  %prior = OpAtomicCompareExchange.relaxed.cmpxchg.storage_buffer.i32.queue_family %ptr, %next, %old, "relaxed"
+  return
+}
+
+// ----
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpMemoryModel PhysicalStorageBuffer64 GLSL450
+               OpEntryPoint GLCompute %patch "patch"
+               OpExecutionMode %patch LocalSize 1 1 1
+               OpName %patch "patch"
+               OpName %lo "lo"
+               OpName %hi "hi"
+               OpName %address "address"
+               OpName %ptr "ptr"
+               OpName %old "old"
+               OpName %next "next"
+               OpName %prior "prior"
+               OpModuleProcessed "iree.vulkan.bda.v1[patch].root=0,32"
+               OpModuleProcessed "iree.vulkan.bda.v1[patch].constant_offset=32"
+               OpModuleProcessed "iree.vulkan.bda.v1[patch].constant_length=8"
+               OpModuleProcessed "iree.vulkan.bda.v1[patch].bindings=0"
+               OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
+               OpDecorate %_arr_uint_uint_2 ArrayStride 4
+               OpDecorate %_struct_30 Block
+               OpMemberDecorate %_struct_30 0 Offset 0
+               OpMemberDecorate %_struct_30 1 Offset 8
+               OpMemberDecorate %_struct_30 2 Offset 16
+               OpMemberDecorate %_struct_30 3 Offset 20
+               OpMemberDecorate %_struct_30 4 Offset 24
+               OpMemberDecorate %_struct_30 5 Offset 28
+               OpMemberDecorate %_struct_30 6 Offset 32
+       %void = OpTypeVoid
+          %4 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+       %uint = OpTypeInt 32 0
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+      %int_6 = OpConstant %int 6
+      %int_0 = OpConstant %int 0
+      %int_1 = OpConstant %int 1
+      %v2int = OpTypeVector %int 2
+%_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
+     %uint_1 = OpConstant %uint 1
+     %uint_0 = OpConstant %uint 0
+       %next = OpConstant %int 42
+     %v2uint = OpTypeVector %uint 2
+     %uint_2 = OpConstant %uint 2
+%_arr_uint_uint_2 = OpTypeArray %uint %uint_2
+ %_struct_30 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint %_arr_uint_uint_2
+%_ptr_PushConstant__struct_30 = OpTypePointer PushConstant %_struct_30
+          %2 = OpVariable %_ptr_PushConstant__struct_30 PushConstant
+      %patch = OpFunction %void None %4
+          %5 = OpLabel
+         %11 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
+         %12 = OpLoad %uint %11 Aligned 4
+         %lo = OpBitcast %int %12
+         %15 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
+         %16 = OpLoad %uint %15 Aligned 4
+         %hi = OpBitcast %int %16
+    %address = OpCompositeConstruct %v2int %lo %hi
+        %ptr = OpBitcast %_ptr_PhysicalStorageBuffer_int %address
+        %old = OpAtomicLoad %int %ptr %uint_1 %uint_0
+      %prior = OpAtomicCompareExchange %int %ptr %uint_1 %uint_0 %uint_0 %next %old
+               OpReturn
+               OpFunctionEnd

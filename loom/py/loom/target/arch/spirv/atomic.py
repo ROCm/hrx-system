@@ -159,6 +159,26 @@ ATOMIC_SCOPES = (
     ),
 )
 
+# A queue family is a Vulkan execution domain. Only native storage-buffer
+# packets expose it; the shared source scopes keep their portable meanings.
+_STORAGE_BUFFER_SCOPES = (
+    *ATOMIC_SCOPES,
+    AtomicScope(
+        source_keyword="queue_family",
+        spirv_scope="LOOM_SPIRV_SCOPE_QUEUE_FAMILY",
+        orderings=ATOMIC_ORDERINGS,
+    ),
+)
+
+
+def native_atomic_scopes(storage_class: AtomicStorageClass) -> tuple[AtomicScope, ...]:
+    return (
+        _STORAGE_BUFFER_SCOPES
+        if storage_class.suffix == "storage_buffer"
+        else ATOMIC_SCOPES
+    )
+
+
 ATOMIC_INTEGER_SCALARS = (
     AtomicIntegerScalar(
         source_type="i32",

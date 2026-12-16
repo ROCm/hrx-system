@@ -32,7 +32,6 @@ from loom.target.arch.spirv.atomic import (  # noqa: E402
     ATOMIC_FLOAT_SCALARS,
     ATOMIC_INTEGER_OPERATIONS,
     ATOMIC_INTEGER_SCALARS,
-    ATOMIC_SCOPES,
     ATOMIC_STORAGE_CLASSES,
     AtomicFloatScalar,
     AtomicIntegerScalar,
@@ -41,6 +40,7 @@ from loom.target.arch.spirv.atomic import (  # noqa: E402
     atomic_descriptor_key,
     float_atomic_cas_strategies,
     float_atomic_descriptor_key,
+    native_atomic_scopes,
 )
 from loom.target.arch.spirv.barrier import CONTROL_BARRIER_CASES  # noqa: E402
 from loom.target.arch.spirv.builtins import (  # noqa: E402
@@ -516,7 +516,13 @@ def _atomic_rows_for_scope(
 
 
 def _atomic_rows() -> list[_PacketRow]:
-    return [row for scalar in ATOMIC_INTEGER_SCALARS for storage_class in ATOMIC_STORAGE_CLASSES for scope in ATOMIC_SCOPES for row in _atomic_rows_for_scope(scalar, storage_class, scope)]
+    return [
+        row
+        for scalar in ATOMIC_INTEGER_SCALARS
+        for storage_class in ATOMIC_STORAGE_CLASSES
+        for scope in native_atomic_scopes(storage_class)
+        for row in _atomic_rows_for_scope(scalar, storage_class, scope)
+    ]
 
 
 def _float_atomic_rows_for_scope(
@@ -650,7 +656,13 @@ def _float_atomic_rows_for_scope(
 
 
 def _float_atomic_rows() -> list[_PacketRow]:
-    return [row for scalar in ATOMIC_FLOAT_SCALARS for storage_class in ATOMIC_STORAGE_CLASSES for scope in ATOMIC_SCOPES for row in _float_atomic_rows_for_scope(scalar, storage_class, scope)]
+    return [
+        row
+        for scalar in ATOMIC_FLOAT_SCALARS
+        for storage_class in ATOMIC_STORAGE_CLASSES
+        for scope in native_atomic_scopes(storage_class)
+        for row in _float_atomic_rows_for_scope(scalar, storage_class, scope)
+    ]
 
 
 def _storage_value_type(scalar: StorageBufferType) -> str:

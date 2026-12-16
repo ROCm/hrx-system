@@ -179,8 +179,10 @@ const loom_target_bundle_t
 };
 
 static const loom_target_bundle_t* const kSpirvTargetBundleValues[] = {
-    NULL,
-    &loom_spirv_low_target_bundle_vulkan1_3,
+    [LOOM_SPIRV_TARGET_KIND_VULKAN1_3] =
+        &loom_spirv_low_target_bundle_vulkan1_3,
+    [LOOM_SPIRV_TARGET_KIND_VULKAN1_3_GLSL450] =
+        &loom_spirv_low_target_bundle_vulkan1_3,
 };
 
 const loom_target_bundle_table_t loom_spirv_target_bundles = {

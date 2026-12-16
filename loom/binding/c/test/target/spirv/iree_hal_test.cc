@@ -299,6 +299,7 @@ iree_hal_vulkan_features_t CooperativeMatrixVulkanFeatures() {
   iree_hal_vulkan_features_t features = RequiredVulkanFeatures();
   features.general |=
       IREE_HAL_VULKAN_FEATURE_ENABLE_COOPERATIVE_MATRIX |
+      IREE_HAL_VULKAN_FEATURE_ENABLE_VULKAN_MEMORY_MODEL |
       IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_FLOAT16 |
       IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_INT8 |
       IREE_HAL_VULKAN_FEATURE_ENABLE_STORAGE_BUFFER_8BIT_ACCESS |
@@ -497,6 +498,10 @@ TEST(LoomcSpirvIreeHalTargetTest, CreatesProfileFromHalFacts) {
   EXPECT_TRUE(iree_string_view_equal(executable_target->target_key,
                                      IREE_SV("vulkan1.3+bda")));
   ExpectSucceededResult(result_ptr.get());
+  loomc_spirv_environment_value_t model = {};
+  LOOMC_EXPECT_OK(loomc_spirv_target_profile_query_environment(
+      profile.get(), LOOMC_SPIRV_ENVIRONMENT_VULKAN_MEMORY_MODEL, &model));
+  EXPECT_EQ(model.state, LOOMC_TARGET_FACT_STATE_FALSE);
   loomc_spirv_limit_value_t limit = {};
   LOOMC_EXPECT_OK(loomc_spirv_target_profile_query_limit(
       profile.get(), LOOMC_SPIRV_LIMIT_MAX_WORKGROUP_SIZE_X, &limit));

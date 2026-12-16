@@ -23,10 +23,21 @@ static uint32_t loom_spirv_target_maximum_workgroup_size(
   return maximum;
 }
 
+// A GLSL450 profile specializes the general Vulkan environment. An authored
+// GLSL450 target, in turn, requires the same queue-family encoding.
+static bool loom_spirv_target_facts_satisfy_identity_requirement(
+    const loom_target_facts_t* effective,
+    const loom_target_facts_t* requirement) {
+  return effective->selector == requirement->selector ||
+         (effective->selector == LOOM_SPIRV_TARGET_KIND_VULKAN1_3_GLSL450 &&
+          requirement->selector == LOOM_SPIRV_TARGET_KIND_VULKAN1_3);
+}
+
 static bool loom_spirv_target_facts_satisfy_specialization_requirement(
     const loom_target_facts_t* effective,
     const loom_target_facts_t* requirement) {
-  if (effective->selector != requirement->selector) {
+  if (!loom_spirv_target_facts_satisfy_identity_requirement(effective,
+                                                            requirement)) {
     return false;
   }
   const loom_spirv_target_facts_t* facts =
@@ -116,7 +127,7 @@ const loom_target_fact_type_t loom_spirv_target_fact_type = {
     .name = IREE_SVL("spirv"),
     .storage_size = sizeof(loom_spirv_target_facts_t),
     .satisfies_identity_requirement =
-        loom_target_facts_selector_satisfies_identity_requirement,
+        loom_spirv_target_facts_satisfy_identity_requirement,
     .satisfies_specialization_requirement =
         loom_spirv_target_facts_satisfy_specialization_requirement,
     .apply_specialization_requirement =

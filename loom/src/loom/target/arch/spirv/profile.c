@@ -119,7 +119,9 @@ static iree_status_t loom_spirv_target_profile_project_facts(
       loom_spirv_target_profile_cast(base_profile);
   IREE_ASSERT(profile != NULL);
   loom_spirv_target_facts_t* facts = (loom_spirv_target_facts_t*)base_facts;
-  facts->base.selector = LOOM_SPIRV_TARGET_KIND_VULKAN1_3;
+  facts->base.selector = profile->requires_glsl450
+                             ? LOOM_SPIRV_TARGET_KIND_VULKAN1_3_GLSL450
+                             : LOOM_SPIRV_TARGET_KIND_VULKAN1_3;
   facts->subgroup = profile->subgroup;
   if (profile->cooperative_properties != NULL) {
     return loom_spirv_target_profile_copy_cooperative_properties(
@@ -218,6 +220,7 @@ static bool loom_spirv_target_profile_equal(const loom_target_profile_t* lhs,
   const loom_spirv_target_profile_t* rhs_profile =
       (const loom_spirv_target_profile_t*)rhs;
   return loom_target_profile_equal_common(lhs, rhs) &&
+         lhs_profile->requires_glsl450 == rhs_profile->requires_glsl450 &&
          lhs_profile->subgroup.default_size ==
              rhs_profile->subgroup.default_size &&
          lhs_profile->subgroup.minimum_size ==
@@ -265,6 +268,15 @@ static const struct {
   loom_spirv_target_profile_t profile;
 } kSpirvPresets[] = {
     LOOM_SPIRV_PRESET("", vulkan1_3, 0),
+    {
+        .selector = IREE_SVL("vulkan1.3+bda+glsl450"),
+        .profile.base =
+            {
+                .type = &loom_spirv_target_profile_type,
+                .target_bundle = &loom_spirv_low_target_bundle_vulkan1_3,
+            },
+        .profile.requires_glsl450 = true,
+    },
     LOOM_SPIRV_PRESET("+device-atomics", device_atomics,
                       LOOM_SPIRV_PRESET_FEATURES),
     LOOM_SPIRV_PRESET("+extended-types", extended_types,

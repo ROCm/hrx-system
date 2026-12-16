@@ -35,6 +35,11 @@ SpirvTargetKind = EnumDef(
     "SpirvTargetKind",
     [
         EnumCase("vulkan1_3", 1, doc="Vulkan 1.3 logical SPIR-V module row."),
+        EnumCase(
+            "vulkan1_3_glsl450",
+            2,
+            doc="Vulkan 1.3 with the GLSL450 memory model.",
+        ),
     ],
     doc="SPIR-V target row selected by spirv.target.",
     c_type="loom_spirv_target_kind_t",

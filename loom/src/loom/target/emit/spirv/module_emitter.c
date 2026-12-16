@@ -6,6 +6,7 @@
 
 #include "loom/target/emit/spirv/module_emitter.h"
 
+#include "loom/target/arch/spirv/records/target_records.h"
 #include "loom/target/emit/spirv/function_emitter.h"
 #include "loom/target/emit/spirv/module_abi.h"
 #include "loom/target/emit/spirv/module_types.h"
@@ -55,6 +56,10 @@ static iree_status_t loom_spirv_emit_initialize_function_plans(
       state->scratch_arena, program->function_count,
       sizeof(*state->emission_plans), (void**)&state->emission_plans));
   for (iree_host_size_t i = 0; i < program->function_count; ++i) {
+    if (program->functions[i].target_facts->selector ==
+        LOOM_SPIRV_TARGET_KIND_VULKAN1_3_GLSL450) {
+      state->builder.required_memory_model = LOOM_SPIRV_MEMORY_MODEL_GLSL450;
+    }
     state->emission_plans[i] = (loom_spirv_function_emission_plan_t){
         .function = &program->functions[i],
     };

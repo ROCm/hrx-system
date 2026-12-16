@@ -250,6 +250,28 @@ TEST(SpirvTargetProfileTest, SelectsImmutableVulkanProfile) {
   IREE_ASSERT_OK(loom_spirv_target_profile_select(IREE_SV("vulkan1.3+bda"),
                                                   &repeated_profile));
   EXPECT_EQ(repeated_profile, profile);
+  const loom_spirv_target_profile_t* glsl450 = nullptr;
+  IREE_ASSERT_OK(loom_spirv_target_profile_select(
+      IREE_SV("vulkan1.3+bda+glsl450"), &glsl450));
+  EXPECT_TRUE(glsl450->requires_glsl450);
+  EXPECT_FALSE(loom_target_profile_equal(&profile->base, &glsl450->base));
+
+  iree_arena_block_pool_t pool;
+  iree_arena_block_pool_initialize(4096, iree_allocator_system(), &pool);
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(&pool, &arena);
+  loom_target_facts_t* general = nullptr;
+  loom_target_facts_t* restricted = nullptr;
+  IREE_ASSERT_OK(
+      loom_target_profile_project_facts(&profile->base, &arena, &general));
+  IREE_ASSERT_OK(
+      loom_target_profile_project_facts(&glsl450->base, &arena, &restricted));
+  EXPECT_TRUE(loom_target_facts_satisfy_specialization_requirement(restricted,
+                                                                   general));
+  EXPECT_FALSE(loom_target_facts_satisfy_specialization_requirement(
+      general, restricted));
+  iree_arena_deinitialize(&arena);
+  iree_arena_block_pool_deinitialize(&pool);
 }
 
 TEST(SpirvTargetProfileTest, PreservesExplicitZeroAndPresetValues) {
