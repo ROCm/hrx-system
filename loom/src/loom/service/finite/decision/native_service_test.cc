@@ -9,8 +9,10 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "iree/base/internal/json.h"
+#include "iree/base/status_cc.h"
 #include "iree/base/threading/notification.h"
 #include "iree/task/owner.h"
 #include "iree/testing/gtest.h"
@@ -22,6 +24,7 @@
 #include "loom/service/finite/decision/protocol.h"
 #include "loom/service/finite/registration.h"
 #include "loom/service/finite/service.h"
+#include "loom/service/telemetry/testing.h"
 
 namespace {
 
@@ -111,6 +114,8 @@ class NativeDecisionServiceTest : public ::testing::Test {
         .protocol = loom_service_decision_protocol(),
         .name = IREE_SV("decision"),
         .capacity = 3,
+        .diagnostic_sink =
+            loom_service::testing::CollectDiagnostics(&diagnostics_),
     };
     return loom_service_finite_registration_allocate(
         device_, pool_, &model_options, &service_options, {Wake, this},
@@ -317,6 +322,8 @@ class NativeDecisionServiceTest : public ::testing::Test {
   loom_runtime_sources_t* sources_ = nullptr;
   // Shared production preparation/service/retirement owner.
   loom_service_finite_registration_t* registration_ = nullptr;
+  // Reports delivered through the native registration's host callback.
+  std::vector<loom_service::testing::RequestDiagnostic> diagnostics_;
   // Preparation loans have retired, including on terminal failure.
   bool preparation_complete_ = false;
   // Borrowed real admission, batching, and CPU/device progression.
@@ -588,8 +595,14 @@ TEST_F(NativeDecisionServiceTest, PressurePreservesInputAndRejectionIsLocal) {
            loom_service_finite_call_is_complete(calls_[1]);
   }));
   IREE_ASSERT_OK(loom_service_finite_call_status(calls_[0]));
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        loom_service_finite_call_status(calls_[1]));
+  const iree::Status refusal = loom_service_finite_call_status(calls_[1]);
+  EXPECT_EQ(refusal.code(), iree::StatusCode::kInvalidArgument);
+  ASSERT_EQ(diagnostics_.size(), 1u);
+  EXPECT_EQ(diagnostics_[0].model, "decision");
+  EXPECT_EQ(diagnostics_[0].request, 2u);
+  EXPECT_EQ(diagnostics_[0].work, LOOM_SERVICE_WORK_DECLINED);
+  EXPECT_EQ(diagnostics_[0].delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
+  EXPECT_EQ(diagnostics_[0].work_status, refusal.ToString());
   EXPECT_EQ(loom_service_finite_call_output(calls_[1]), nullptr);
   ASSERT_NO_FATAL_FAILURE(Open(3));
   ASSERT_NO_FATAL_FAILURE(DriveUntil(

@@ -57,7 +57,8 @@ IREE_FLAG(int32_t, held_requests, -1,
 IREE_FLAG(int32_t, request_body_bytes, 8 * 1024 * 1024,
           "Maximum HTTP request body bytes per connection.");
 IREE_FLAG(int32_t, heartbeat_ms, 1000,
-          "Per-model JSONL heartbeat interval; zero disables reporting.");
+          "Interval in milliseconds between periodic samples in model "
+          "history. Zero disables periodic sampling.");
 
 static iree_status_t loom_serve_main_ready(loom_serve_http_listener_t* listener,
                                            iree_host_size_t model_count) {

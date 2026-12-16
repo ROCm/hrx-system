@@ -323,12 +323,25 @@ public summary of the operation or the code name. `message_truncated`
 indicates that the summary exceeded the record's capacity. The requesting
 client can receive more specific feedback about its own input.
 
+Within a model's history, use the request number to correlate the work with
+submission of the reply. If both fail, the work error remains primary. If the
+service declines an input and then fails to submit the refusal, the submission
+error is primary. HTTP acceptance means the transport took responsibility for
+the reply. It cannot establish that the peer received it.
+
+Applications hosting Loom services in process can bind a private request
+callback. It receives the work and submission errors separately, including
+any joined causes and stack traces, even with history disabled. These details
+may contain another user's input or model output. `loom-serve` leaves the
+callback unset.
+
 A driver failure appears in server history as `device_failure`, even while
 the server is idle. Use `device_index` as a zero-based index into
 `server.resources.devices` from `/v1/status`. The record includes severity
 and, when available, the physical device, queue, status, and backend result code.
 Its `request` is zero because the device report does not identify a request.
-Driver messages and executable details stay out of shared history.
+`loom-serve` writes the detailed device report to stderr. Driver messages and
+executable details stay out of shared history.
 
 Text request preparation, including chat input counting, can also identify
 the position of a rejected input. For example, `render_tool failed at

@@ -38,10 +38,15 @@ typedef struct loom_service_request_diagnostic_t {
   iree_status_t delivery_status;
 } loom_service_request_diagnostic_t;
 
-// Invoked synchronously by the service owner after delivery. All fields,
-// including both statuses, are read-only and borrowed through return. Use
-// iree_status_format_to to write the available detail, or iree_status_clone
-// to keep it. The callback must return promptly without reentering the owner.
+// Called once, synchronously, when the service owner settles a request with
+// a diagnostic. Observation survives consumer withdrawal and is independent
+// of event history.
+// Synchronous native admission errors without a receipt go back to the caller.
+//
+// All fields, including both statuses, are borrowed and read-only until
+// the callback returns. Use iree_status_format_to to write the available
+// detail, or iree_status_clone to keep it. The callback must return promptly
+// without reentering the owner.
 // Independent services can invoke the same sink concurrently.
 typedef struct loom_service_request_diagnostic_sink_t {
   // NULL omits observation without affecting execution or shared history.
