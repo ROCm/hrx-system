@@ -58,6 +58,18 @@ typedef struct iree_hal_amd_gpu_pm4_barrier_t {
   uint32_t execution;
 } iree_hal_amd_gpu_pm4_barrier_t;
 
+// True when the only producer to join is compute and all cache actions are
+// local to shader data. Merging instruction invalidation, system visibility,
+// or a DMA join into a shader dependency excludes the combined barrier.
+static inline bool iree_hal_amd_gpu_pm4_barrier_is_local_compute(
+    const iree_hal_amd_gpu_pm4_barrier_profile_t* profile,
+    iree_hal_amd_gpu_pm4_barrier_t barrier) {
+  const uint32_t actions =
+      barrier.release_cache_control | barrier.acquire_cache_control;
+  return barrier.execution == IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_COMPUTE &&
+         !(actions & ~profile->shader);
+}
+
 // Adds one authored dependency to a pending native boundary. Keep the
 // original scopes for grid reads before widening any native cache actions.
 void iree_hal_amd_gpu_pm4_barrier_add(

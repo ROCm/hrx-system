@@ -329,17 +329,29 @@ TEST_F(GpuScratchTest, ExistingScratchProgressesWhileGrowthIsHeld) {
 }
 
 TEST_P(GpuProtocolScratchTest, RecordedMixedExtentsReplayOnIndependentQueues) {
+  // Switch to the kernel with a larger private segment without a barrier,
+  // then switch back across a compute join. All three sets of waves must
+  // retain their own program, arguments, and scratch contents.
+  constexpr std::array<uint32_t, 3> kKernels = {0, 1, 0};
+  constexpr uint64_t kTotalBytes = kKernels.size() * kOutputBytes;
   Ref<iree_hal_command_buffer_t> recording;
   IREE_ASSERT_OK(iree_hal_command_buffer_create(
       iree_hal_queue_family(queues_[0]), 0, IREE_HAL_COMMAND_CATEGORY_DISPATCH,
       1, recording.out()));
   IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
-  for (uint32_t kernel = 0; kernel < 2; ++kernel) {
-    const uint32_t constants[] = {11 + kernel, 3 + kernel};
-    const auto reference = iree_hal_make_indirect_buffer_ref(
-        0, kernel * kOutputBytes, kOutputBytes);
+  for (uint32_t i = 0; i < kKernels.size(); ++i) {
+    if (i == 2) {
+      const iree_hal_barrier_t join = {
+          .source_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
+          .target_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
+      };
+      IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &join));
+    }
+    const uint32_t constants[] = {11 + i, 3 + i};
+    const auto reference =
+        iree_hal_make_indirect_buffer_ref(0, i * kOutputBytes, kOutputBytes);
     IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
-        recording, executable_, functions_[kernel], Config(),
+        recording, executable_, functions_[kKernels[i]], Config(),
         iree_make_const_byte_span(constants, sizeof(constants)),
         {1, &reference}, 0));
   }
@@ -354,7 +366,7 @@ TEST_P(GpuProtocolScratchTest, RecordedMixedExtentsReplayOnIndependentQueues) {
   std::array<Ref<iree_hal_semaphore_t>, 2> done;
   for (uint32_t queue = 0; queue < 2; ++queue) {
     IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
-        pool_, iree_hal_make_pool_reservation_request(kOutputBytes * 2, 4),
+        pool_, iree_hal_make_pool_reservation_request(kTotalBytes, 4),
         iree_infinite_timeout(), outputs[queue].out()));
     CreateSemaphore(done[queue].out());
   }
@@ -365,7 +377,7 @@ TEST_P(GpuProtocolScratchTest, RecordedMixedExtentsReplayOnIndependentQueues) {
       uint64_t prior = value - 1;
       const iree_hal_buffer_binding_t binding = {
           .buffer = outputs[queue],
-          .length = kOutputBytes * 2,
+          .length = kTotalBytes,
       };
       IREE_ASSERT_OK(iree_hal_queue_execute(
           queues_[queue], {1, &semaphore, &prior}, {1, &semaphore, &value},
@@ -375,9 +387,8 @@ TEST_P(GpuProtocolScratchTest, RecordedMixedExtentsReplayOnIndependentQueues) {
   recording.reset();
   for (uint32_t queue = 0; queue < 2; ++queue) {
     Wait(done[queue], 8);
-    for (uint32_t kernel = 0; kernel < 2; ++kernel) {
-      Check(outputs[queue], kernel, 11 + kernel, 3 + kernel,
-            kernel * kOutputBytes);
+    for (uint32_t i = 0; i < kKernels.size(); ++i) {
+      Check(outputs[queue], kKernels[i], 11 + i, 3 + i, i * kOutputBytes);
     }
   }
 }
