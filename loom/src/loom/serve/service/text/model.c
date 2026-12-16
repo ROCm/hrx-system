@@ -301,10 +301,9 @@ static iree_status_t loom_serve_text_load_link(loom_serve_text_load_t* load) {
                         &model->row_records);
   iree_status_t status = iree_ok_status();
   IREE_RETURN_IF_ERROR(loom_serve_text_state_bind(&model->state));
-  IREE_RETURN_IF_ERROR(loom_runtime_storage_initialize(
+  IREE_RETURN_IF_ERROR(loom_runtime_storage_allocate_host(
       model->source.preparation, loom_runtime_device_group(model->device_owner),
-      model->execution, loom_runtime_pool_storage(model->pool),
-      &model->state.retirement, model->host_allocator,
+      model->execution, &model->state.retirement, model->host_allocator,
       &model->state.declared_storage));
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc_array(model->host_allocator, model->row_count,
@@ -609,7 +608,7 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
         if (iree_status_is_ok(status)) {
           status = loom_serve_text_state_allocate(
               &model->state, model->device_owner, model->pool, model->execution,
-              &load->acquisition);
+              model->source.preparation, &load->acquisition);
           submitted = load->acquisition != NULL;
           load->phase = TEXT_LOAD_LINK;
         }

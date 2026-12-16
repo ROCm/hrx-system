@@ -34,7 +34,8 @@ class TextStateReservationTest
                                                         &execution_));
     loom_runtime_storage_acquisition_t* acquisition = nullptr;
     IREE_ASSERT_OK(loom_serve_text_state_allocate(
-        &state_, device_, storage_owner_, execution_, &acquisition));
+        &state_, device_, storage_owner_, execution_, source_.preparation,
+        &acquisition));
     IREE_ASSERT_OK(loom_runtime_test_storage_await(
         loom_runtime_pool_workspace(storage_owner_), acquisition));
     IREE_ASSERT_OK(loom_serve_text_state_bind(&state_));

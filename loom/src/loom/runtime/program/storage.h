@@ -12,12 +12,14 @@
 #include "iree/vm/module.h"
 #include "loom/runtime/execution/execution.h"
 #include "loom/runtime/execution/retirement.h"
+#include "loom/runtime/storage/virtual_pool.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 typedef struct loom_runtime_preparation_t loom_runtime_preparation_t;
+typedef struct loom_runtime_pool_t loom_runtime_pool_t;
 
 // Stable source-owned roots, independent of the service's protocol buffers.
 // The service retires source consumers and these references before joining the
@@ -25,22 +27,33 @@ typedef struct loom_runtime_preparation_t loom_runtime_preparation_t;
 typedef struct loom_runtime_storage_t {
   // Number of initialized table entries in cold declaration order.
   iree_host_size_t count;
+  // Entries backed by the independent cached host source.
+  iree_host_size_t host_count;
   // Owned tracked roots; release clears entries without freeing the table.
   iree_hal_buffer_t** buffers;
   // Optional native host source, retained through every declared root's use.
   iree_hal_pool_t* host_pool;
 } loom_runtime_storage_t;
 
-// Materializes the cold declarations, batching each native allocation source
-// on execution. Host declarations use cached host backing accessible by the
-// execution's dispatch and transfer families. The group outlives storage.
-// No declarations allocate no storage. Partial ownership returned on failure
-// follows the same release, retirement join, and deinitialize sequence.
+// Acquires the protocol batch and all declared device roots on one source.
+// NULL preparation supplies no declarations. Advance any returned acquisition
+// through completion before using or retiring either set of roots. Partial
+// ownership on failure follows the normal release, join, deinitialize order.
 iree_status_t loom_runtime_storage_initialize(
     const loom_runtime_preparation_t* preparation,
+    loom_runtime_execution_t* execution, loom_runtime_pool_t* pool,
+    loom_runtime_retirement_t* retirement, loom_runtime_storage_batch_t batch,
+    iree_allocator_t host_allocator, loom_runtime_storage_t* out_storage,
+    loom_runtime_storage_acquisition_t** out_acquisition);
+
+// After device admission, submits host roots on execution. Their cached
+// storage is accessible by its dispatch and transfer families. The group
+// outlives the independent host source.
+iree_status_t loom_runtime_storage_allocate_host(
+    const loom_runtime_preparation_t* preparation,
     iree_hal_device_group_t* group, loom_runtime_execution_t* execution,
-    iree_hal_pool_t* pool, loom_runtime_retirement_t* retirement,
-    iree_allocator_t host_allocator, loom_runtime_storage_t* out_storage);
+    loom_runtime_retirement_t* retirement, iree_allocator_t host_allocator,
+    loom_runtime_storage_t* storage);
 
 // Drops owned roots before the caller joins final native retirement. Accepts
 // partial initialization and repeated release.

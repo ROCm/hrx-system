@@ -249,11 +249,12 @@ void loom_serve_text_state_initialize(const loom_serve_text_options_t* options,
                                       iree_allocator_t host_allocator,
                                       loom_serve_text_state_t* out_state);
 
-// Reserves source-described storage. Advance any non-NULL acquisition to
-// completion before binding or retiring this state.
+// Reserves adapter and declared device roots together. Advance any non-NULL
+// acquisition to completion before binding or retiring this state.
 iree_status_t loom_serve_text_state_allocate(
     loom_serve_text_state_t* state, loom_runtime_device_t* device,
     loom_runtime_pool_t* pool, loom_runtime_execution_t* execution,
+    const loom_runtime_preparation_t* preparation,
     loom_runtime_storage_acquisition_t** out_acquisition);
 
 // Binds the admitted roots and submits initialization on the work timeline.

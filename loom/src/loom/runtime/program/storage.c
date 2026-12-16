@@ -7,6 +7,7 @@
 #include "loom/runtime/program/storage.h"
 
 #include "iree/vm/reflection.h"
+#include "loom/runtime/device/pool.h"
 #include "loom/runtime/program/preparation.h"
 
 static iree_status_t loom_runtime_storage_create_host_pool(
@@ -48,82 +49,137 @@ static iree_status_t loom_runtime_storage_create_host_pool(
   return iree_ok_status();
 }
 
-static iree_status_t loom_runtime_storage_allocate_roots(
+// Append roots in declaration order while preserving their exported slots.
+// An empty source borrows the caller's batch directly.
+static iree_status_t loom_runtime_storage_append_declarations(
     const loom_runtime_preparation_t* preparation,
-    loom_runtime_execution_t* execution, iree_hal_pool_t* pool, bool host_local,
-    iree_host_size_t count, iree_allocator_t host_allocator,
-    loom_runtime_storage_t* storage) {
-  iree_host_size_t length = 0, requests_offset = 0, buffers_offset = 0;
+    loom_runtime_storage_t* storage, bool host_local,
+    iree_allocator_t host_allocator, loom_runtime_storage_batch_t* batch,
+    uint8_t** out_scratch) {
+  *out_scratch = NULL;
+  const iree_host_size_t declarations =
+      host_local ? storage->host_count : storage->count - storage->host_count;
+  if (!declarations) {
+    return iree_ok_status();
+  }
+  iree_host_size_t count;
+  if (!iree_host_size_checked_add(batch->count, declarations, &count)) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE, "too many storage roots");
+  }
+  iree_host_size_t length, requests_offset, targets_offset;
   IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
       0, &length,
       IREE_STRUCT_FIELD(count, iree_hal_pool_reservation_request_t,
                         &requests_offset),
-      IREE_STRUCT_FIELD(count, iree_hal_buffer_t*, &buffers_offset)));
-  uint8_t* scratch = NULL;
+      IREE_STRUCT_FIELD(count, iree_hal_buffer_t**, &targets_offset)));
   IREE_RETURN_IF_ERROR(
-      iree_allocator_malloc(host_allocator, length, (void**)&scratch));
+      iree_allocator_malloc(host_allocator, length, (void**)out_scratch));
   iree_hal_pool_reservation_request_t* requests =
-      (iree_hal_pool_reservation_request_t*)(scratch + requests_offset);
-  iree_hal_buffer_t** buffers = (iree_hal_buffer_t**)(scratch + buffers_offset);
-  iree_host_size_t ordinal = 0;
+      (iree_hal_pool_reservation_request_t*)(*out_scratch + requests_offset);
+  iree_hal_buffer_t*** targets =
+      (iree_hal_buffer_t***)(*out_scratch + targets_offset);
+  if (batch->count) {
+    memcpy(requests, batch->requests, batch->count * sizeof(*requests));
+    memcpy(targets, batch->targets, batch->count * sizeof(*targets));
+  }
   for (iree_host_size_t i = 0; i < storage->count; ++i) {
     const loom_runtime_preparation_storage_t* declaration =
         loom_runtime_preparation_storage(preparation, i);
     if (declaration->host_local == host_local) {
-      requests[ordinal++] = iree_hal_make_pool_reservation_request(
+      requests[batch->count] = iree_hal_make_pool_reservation_request(
           declaration->byte_length, declaration->alignment);
+      targets[batch->count++] = &storage->buffers[i];
     }
+  }
+  batch->requests = requests;
+  batch->targets = targets;
+  return iree_ok_status();
+}
+
+// Fixed device and host sources acquire on the execution timeline. Transfer
+// every accepted root before wrapping any of them for retirement.
+static iree_status_t loom_runtime_storage_queue(
+    loom_runtime_execution_t* execution, iree_hal_pool_t* pool,
+    loom_runtime_retirement_t* retirement, loom_runtime_storage_batch_t batch,
+    iree_allocator_t host_allocator) {
+  if (!batch.count) {
+    return iree_ok_status();
+  }
+  iree_hal_buffer_t* inline_buffers[16];
+  iree_hal_buffer_t** buffers = inline_buffers;
+  if (batch.count > IREE_ARRAYSIZE(inline_buffers)) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+        host_allocator, batch.count, sizeof(*buffers), (void**)&buffers));
   }
   iree_status_t status = loom_runtime_execution_alloca_from_pool(
-      execution, pool, count, requests, buffers);
-  ordinal = 0;
-  for (iree_host_size_t i = 0; i < storage->count && iree_status_is_ok(status);
-       ++i) {
-    if (loom_runtime_preparation_storage(preparation, i)->host_local ==
-        host_local) {
-      storage->buffers[i] = buffers[ordinal++];
+      execution, pool, batch.count, batch.requests, buffers);
+  if (iree_status_is_ok(status)) {
+    for (iree_host_size_t i = 0; i < batch.count; ++i) {
+      *batch.targets[i] = buffers[i];
+    }
+    for (iree_host_size_t i = 0; i < batch.count && iree_status_is_ok(status);
+         ++i) {
+      status = loom_runtime_retirement_track(retirement, batch.targets[i],
+                                             host_allocator);
     }
   }
-  iree_allocator_free(host_allocator, scratch);
+  if (buffers != inline_buffers) {
+    iree_allocator_free(host_allocator, buffers);
+  }
   return status;
 }
 
 iree_status_t loom_runtime_storage_initialize(
     const loom_runtime_preparation_t* preparation,
-    iree_hal_device_group_t* group, loom_runtime_execution_t* execution,
-    iree_hal_pool_t* pool, loom_runtime_retirement_t* retirement,
-    iree_allocator_t host_allocator, loom_runtime_storage_t* out_storage) {
+    loom_runtime_execution_t* execution, loom_runtime_pool_t* pool,
+    loom_runtime_retirement_t* retirement, loom_runtime_storage_batch_t batch,
+    iree_allocator_t host_allocator, loom_runtime_storage_t* out_storage,
+    loom_runtime_storage_acquisition_t** out_acquisition) {
+  *out_acquisition = NULL;
   *out_storage = (loom_runtime_storage_t){0};
   const iree_host_size_t count =
       loom_runtime_preparation_storage_count(preparation);
-  if (!count) {
+  if (count) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+        host_allocator, count, sizeof(*out_storage->buffers),
+        (void**)&out_storage->buffers));
+    out_storage->count = count;
+    for (iree_host_size_t i = 0; i < count; ++i) {
+      out_storage->host_count +=
+          loom_runtime_preparation_storage(preparation, i)->host_local;
+    }
+  }
+  uint8_t* scratch = NULL;
+  IREE_RETURN_IF_ERROR(loom_runtime_storage_append_declarations(
+      preparation, out_storage, false, host_allocator, &batch, &scratch));
+  iree_status_t status = loom_runtime_pool_memory(pool)
+                             ? loom_runtime_residency_acquire_storage(
+                                   loom_runtime_pool_residency_cache(pool),
+                                   retirement, batch, out_acquisition)
+                             : loom_runtime_storage_queue(
+                                   execution, loom_runtime_pool_storage(pool),
+                                   retirement, batch, host_allocator);
+  iree_allocator_free(host_allocator, scratch);
+  return status;
+}
+
+iree_status_t loom_runtime_storage_allocate_host(
+    const loom_runtime_preparation_t* preparation,
+    iree_hal_device_group_t* group, loom_runtime_execution_t* execution,
+    loom_runtime_retirement_t* retirement, iree_allocator_t host_allocator,
+    loom_runtime_storage_t* storage) {
+  if (!storage->host_count) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
-      host_allocator, count, sizeof(*out_storage->buffers),
-      (void**)&out_storage->buffers));
-  out_storage->count = count;
-  iree_host_size_t host_count = 0;
-  for (iree_host_size_t i = 0; i < count; ++i) {
-    host_count += loom_runtime_preparation_storage(preparation, i)->host_local;
-  }
-  if (host_count) {
-    IREE_RETURN_IF_ERROR(loom_runtime_storage_create_host_pool(
-        group, execution, host_allocator, &out_storage->host_pool));
-    IREE_RETURN_IF_ERROR(loom_runtime_storage_allocate_roots(
-        preparation, execution, out_storage->host_pool, true, host_count,
-        host_allocator, out_storage));
-  }
-  if (count > host_count) {
-    IREE_RETURN_IF_ERROR(loom_runtime_storage_allocate_roots(
-        preparation, execution, pool, false, count - host_count, host_allocator,
-        out_storage));
-  }
-  iree_status_t status = iree_ok_status();
-  for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
-    status = loom_runtime_retirement_track(retirement, &out_storage->buffers[i],
-                                           host_allocator);
-  }
+  IREE_RETURN_IF_ERROR(loom_runtime_storage_create_host_pool(
+      group, execution, host_allocator, &storage->host_pool));
+  loom_runtime_storage_batch_t batch = {0};
+  uint8_t* scratch = NULL;
+  IREE_RETURN_IF_ERROR(loom_runtime_storage_append_declarations(
+      preparation, storage, true, host_allocator, &batch, &scratch));
+  iree_status_t status = loom_runtime_storage_queue(
+      execution, storage->host_pool, retirement, batch, host_allocator);
+  iree_allocator_free(host_allocator, scratch);
   return status;
 }
 

@@ -47,6 +47,7 @@ iree_hal_buffer_t** loom_serve_text_state_allocation(
 iree_status_t loom_serve_text_state_allocate(
     loom_serve_text_state_t* state, loom_runtime_device_t* device,
     loom_runtime_pool_t* pool, loom_runtime_execution_t* execution,
+    const loom_runtime_preparation_t* preparation,
     loom_runtime_storage_acquisition_t** out_acquisition) {
   *out_acquisition = NULL;
   if (state->storage.carry_stride &&
@@ -78,7 +79,6 @@ iree_status_t loom_serve_text_state_allocate(
   // contents and zero extents are produced by the state's source bootstrap.
   iree_hal_pool_reservation_request_t
       requests[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT];
-  iree_hal_buffer_t* buffers[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT] = {0};
   iree_hal_buffer_t** targets[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT];
   loom_runtime_memory_range_t
       commitments[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT];
@@ -136,25 +136,16 @@ iree_status_t loom_serve_text_state_allocate(
     }
   }
   IREE_RETURN_IF_ERROR(status);
-  if (state->memory.pool) {
-    const loom_runtime_storage_batch_t batch = {
-        .count = allocation_count,
-        .requests = requests,
-        .targets = targets,
-        .range_count = commitment_count,
-        .ranges = commitments,
-    };
-    return loom_runtime_residency_acquire_storage(
-        loom_runtime_pool_residency_cache(pool), &state->retirement, batch,
-        out_acquisition);
-  }
-  status = loom_runtime_execution_alloca_from_pool(
-      execution, loom_runtime_pool_storage(pool), allocation_count, requests,
-      buffers);
-  for (iree_host_size_t i = 0; i < allocation_count; ++i) {
-    *targets[i] = buffers[i];
-  }
-  return status;
+  const loom_runtime_storage_batch_t batch = {
+      .count = allocation_count,
+      .requests = requests,
+      .targets = targets,
+      .range_count = commitment_count,
+      .ranges = commitments,
+  };
+  return loom_runtime_storage_initialize(
+      preparation, execution, pool, &state->retirement, batch,
+      state->host_allocator, &state->declared_storage, out_acquisition);
 }
 
 iree_status_t loom_serve_text_state_bind(loom_serve_text_state_t* state) {
@@ -176,7 +167,7 @@ iree_status_t loom_serve_text_state_bind(loom_serve_text_state_t* state) {
     if (!*allocation) {
       continue;
     }
-    if (!state->memory.pool || state->memory.buffers[i]) {
+    if (state->memory.buffers[i]) {
       status = loom_runtime_retirement_track(&state->retirement, allocation,
                                              state->host_allocator);
     }
