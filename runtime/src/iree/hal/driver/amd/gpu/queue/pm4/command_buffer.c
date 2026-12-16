@@ -16,6 +16,7 @@
 #include "iree/hal/driver/amd/gpu/queue/pm4/recording.h"
 #include "iree/hal/driver/amd/gpu/queue/program.h"
 #include "iree/hal/driver/amd/gpu/queue/timestamp.h"
+#include "iree/hal/driver/amd/gpu/queue/transfer.h"
 #include "iree/hal/utils/resource_set.h"
 
 enum {
@@ -707,6 +708,20 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_blit(
   return iree_ok_status();
 }
 
+// The recorder can bind a concrete buffer at the program site even when the
+// queue uses another slot. For a table entry the packet must be chosen before
+// the buffer is known. Keep large fixed copies valid with a queue-only slot.
+static bool iree_hal_amd_gpu_pm4_command_prefers_dma(
+    const iree_hal_queue_family_t* family, iree_hal_buffer_ref_t reference,
+    iree_hal_buffer_usage_t usage, uint64_t length) {
+  if (!reference.buffer) {
+    return length > 1024 * 1024;
+  }
+  return iree_hal_amd_gpu_transfer_program_slot(family, reference.buffer,
+                                                usage) ==
+         IREE_HAL_BUFFER_NATIVE_BINDING_INDEX_NONE;
+}
+
 static iree_status_t iree_hal_amd_gpu_pm4_command_transfer(
     iree_hal_amd_gpu_pm4_command_buffer_t* buffer,
     iree_hal_transfer_operation_type_t type, iree_hal_buffer_ref_t source,
@@ -731,19 +746,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_transfer(
   const bool aligned_target =
       iree_hal_amd_gpu_pm4_command_reference_is_aligned(target, 4);
   const bool aligned_fill = !copy && !update && aligned_target && !(length & 3);
-  // CP DMA's transaction setup and dependent joins dominate recorded transfers
-  // through 1 MiB. The resident shader handles that interval with a bounded
-  // grid; larger fixed extents retain DMA to limit compute occupancy and
-  // command storage. All paths use the same barriers.
-  const bool linear =
-      iree_hal_transfer_range_is_linear(region->row_length, region->row_count,
-                                        region->slice_count,
-                                        &region->target_strides) &&
-      (!copy || iree_hal_transfer_range_is_linear(
-                    region->row_length, region->row_count, region->slice_count,
-                    &region->source_strides));
-  const bool native_dma = linear && length != IREE_HAL_WHOLE_BUFFER &&
-                          (copy || update || aligned_fill) && length > 1048576;
+  const bool linear = !iree_hal_amd_gpu_transfer_is_rectangular(type, region);
   // Confirmed scalar packets avoid CP DMA's transaction setup and join.
   // Only the 64-bit COPY_DATA form has the required source extent: the 32-bit
   // form may read past its selected DWORD, beyond the caller's accessible
@@ -755,6 +758,17 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_transfer(
                iree_hal_amd_gpu_pm4_command_reference_is_aligned(source, 8) &&
                iree_hal_amd_gpu_pm4_command_reference_is_aligned(target, 8))
             : (length <= 256 && !(length & 3)));
+  // A program-accessible range needs at most two bounded blit grids,
+  // independent of its length. CP DMA needs a packet per native extent.
+  const iree_hal_queue_family_t* family = buffer->base.queue_family;
+  const bool native_dma =
+      !scalar && linear && length != IREE_HAL_WHOLE_BUFFER &&
+      (copy || update || aligned_fill) &&
+      (iree_hal_amd_gpu_pm4_command_prefers_dma(
+           family, target, IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET, length) ||
+       (copy &&
+        iree_hal_amd_gpu_pm4_command_prefers_dma(
+            family, source, IREE_HAL_BUFFER_USAGE_TRANSFER_SOURCE, length)));
   const uint32_t site = native_dma || scalar
                             ? IREE_HAL_AMD_GPU_PM4_SITE_QUEUE
                             : IREE_HAL_AMD_GPU_PM4_SITE_PROGRAM;
@@ -844,29 +858,32 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_transfer(
           region->row_length * region->row_count;
     }
     // Flatten dense rectangles so linear callers retain the smallest grid.
-    if (whole ||
-        (iree_hal_transfer_range_is_linear(
-             region->row_length, region->row_count, region->slice_count,
-             &region->target_strides) &&
-         (!copy || iree_hal_transfer_range_is_linear(
-                       region->row_length, region->row_count,
-                       region->slice_count, &region->source_strides)))) {
+    if (whole || linear) {
       prepared_region = (iree_hal_transfer_region_t){
           .row_length = length, .row_count = 1, .slice_count = 1};
+    }
+    uint64_t capacity = length;
+    if (linear && target.buffer && target.buffer->memory.backing) {
+      capacity = iree_hal_amd_gpu_blit_linear_first_length(
+          length, target.buffer->memory.offset + target.offset,
+          target.buffer->memory.backing->allocation_alignment);
     }
     iree_status_t status = iree_ok_status();
     uint64_t position = 0;
     while (position < length && iree_status_is_ok(status)) {
       iree_hal_amd_gpu_blit_arguments_t prepared;
       uint64_t part = iree_hal_amd_gpu_blit_prepare_region(
-          &prepared_region, position, length - position, &prepared);
+          &prepared_region, position, capacity, &prepared);
       if (length == IREE_HAL_WHOLE_BUFFER) {
         prepared.length = 0;
       }
       status = iree_hal_amd_gpu_pm4_command_blit(
           buffer, type, source, target, source_value, target_value,
-          update_offset, pattern, &prepared, length == IREE_HAL_WHOLE_BUFFER);
+          update_offset,
+          iree_hal_amd_gpu_transfer_pattern_at(pattern, linear ? position : 0),
+          &prepared, length == IREE_HAL_WHOLE_BUFFER);
       position += part;
+      capacity = length - position;
     }
     IREE_RETURN_IF_ERROR(status);
   }

@@ -690,13 +690,13 @@ INSTANTIATE_TEST_SUITE_P(ProgramSize, GpuNativeRecordingSizeTest,
                          ::testing::Values(1u, 2u, 3u, 1000u, 8000u, 65536u));
 
 TEST_F(GpuNativeRecordingTest, DependentDispatchOrdersSetupAndLaunch) {
-  // A fill of this size leaves a real CP DMA dependency at command retirement.
-  constexpr uint32_t kLength = 2 * 1024 * 1024;
+  // The same extent needs two grids for a displaced fill, one for an
+  // aligned copy, and a CP DMA join for a late-bound copy.
+  constexpr uint32_t kLength = 16 * 1024 * 1024;
   iree::hal::cts::Ref<iree_hal_buffer_t> output;
   IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
-      pool_, iree_hal_make_pool_reservation_request(kLength, 4),
+      pool_, iree_hal_make_pool_reservation_request(2 * kLength, 1024),
       iree_infinite_timeout(), output.out()));
-  const auto reference = iree_hal_make_buffer_ref(output, 0, kLength);
   const uint32_t value = 1;
   const auto constants = iree_make_const_byte_span(&value, sizeof(value));
   const iree_hal_memory_barrier_t memory = {
@@ -709,11 +709,22 @@ TEST_F(GpuNativeRecordingTest, DependentDispatchOrdersSetupAndLaunch) {
   const auto& profile = queue->options.barriers;
   constexpr uint32_t kSetup = 0x76, kJoin = 0x46, kAcquire = 0x58, kDma = 0x50,
                      kClock = 0x40, kDirect = 0x15, kIndirect = 0x16;
-  enum class Case { kShader, kExecution, kSystem, kDma, kIndirect, kProfile };
+  enum class Case {
+    kShader,
+    kExecution,
+    kSystem,
+    kFill,
+    kCopy,
+    kDma,
+    kIndirect,
+    kProfile
+  };
   const std::pair<Case, std::vector<uint32_t>> cases[] = {
       {Case::kShader, {kSetup, kDirect, kSetup, kJoin, kAcquire, kDirect}},
       {Case::kExecution, {kSetup, kDirect, kSetup, kJoin, kDirect}},
       {Case::kSystem, {kSetup, kDirect, kJoin, kAcquire, kSetup, kDirect}},
+      {Case::kFill, {kSetup, kDirect, kSetup, kDirect, kSetup, kJoin, kDirect}},
+      {Case::kCopy, {kSetup, kDirect, kSetup, kJoin, kDirect}},
       {Case::kDma, {kDma, kJoin, kDma, kSetup, kDirect}},
       {Case::kIndirect, {kSetup, kDirect, kJoin, kAcquire, kSetup, kIndirect}},
       {Case::kProfile,
@@ -722,6 +733,9 @@ TEST_F(GpuNativeRecordingTest, DependentDispatchOrdersSetupAndLaunch) {
   };
   for (const auto& [test, sequence] : cases) {
     SCOPED_TRACE(static_cast<int>(test));
+    const uint32_t binding_count = test == Case::kDma ? 1 : 0;
+    const auto reference =
+        iree_hal_make_buffer_ref(output, test == Case::kFill ? 4 : 0, kLength);
     iree::hal::cts::Ref<iree_hal_command_buffer_t> recording;
     IREE_ASSERT_OK(iree_hal_command_buffer_create(
         iree_hal_queue_family(queues_[0]),
@@ -729,7 +743,7 @@ TEST_F(GpuNativeRecordingTest, DependentDispatchOrdersSetupAndLaunch) {
             ? IREE_HAL_COMMAND_BUFFER_MODE_RETAIN_DISPATCH_METADATA
             : IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT,
         IREE_HAL_COMMAND_CATEGORY_TRANSFER | IREE_HAL_COMMAND_CATEGORY_DISPATCH,
-        0, recording.out()));
+        binding_count, recording.out()));
     IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
     const auto dispatch = [&](uint32_t count, iree_hal_dispatch_flags_t flags) {
       auto config = iree_hal_make_static_dispatch_config(count, 1, 1);
@@ -742,9 +756,15 @@ TEST_F(GpuNativeRecordingTest, DependentDispatchOrdersSetupAndLaunch) {
                                               config, constants,
                                               {1, &reference}, flags);
     };
-    if (test == Case::kDma) {
+    if (test == Case::kFill) {
       IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer_linear(
           recording, reference, &value, sizeof(value), 0));
+    } else if (test == Case::kCopy || test == Case::kDma) {
+      const auto source =
+          binding_count ? iree_hal_make_indirect_buffer_ref(0, 0, kLength)
+                        : iree_hal_make_buffer_ref(output, kLength, kLength);
+      IREE_ASSERT_OK(iree_hal_command_buffer_copy_buffer_linear(
+          recording, source, reference, 0));
     } else {
       IREE_ASSERT_OK(dispatch(1, 0));
     }
@@ -752,7 +772,8 @@ TEST_F(GpuNativeRecordingTest, DependentDispatchOrdersSetupAndLaunch) {
         .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
         .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
     };
-    if (test != Case::kExecution && test != Case::kDma) {
+    if (test != Case::kExecution && test != Case::kFill &&
+        test != Case::kCopy && test != Case::kDma) {
       dependency.memory_barrier_count = 1;
       dependency.memory_barriers = &memory;
     }
@@ -767,9 +788,11 @@ TEST_F(GpuNativeRecordingTest, DependentDispatchOrdersSetupAndLaunch) {
                                    : 0));
     IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
 
+    const iree_hal_buffer_binding_t binding = {output, kLength, kLength};
+    iree_hal_amd_gpu_command_binding_t captured;
     iree_hal_amd_gpu_pm4_command_invocation_t invocation;
     IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_command_invocation_initialize(
-        recording, {}, nullptr, 0, &invocation));
+        recording, {binding_count, &binding}, &captured, 0, &invocation));
     const auto& program = *invocation.program;
     EXPECT_EQ(program.operation_count, 3u);
     const auto* words = reinterpret_cast<const uint32_t*>(
@@ -803,35 +826,40 @@ TEST_F(GpuNativeRecordingTest, DependentDispatchOrdersSetupAndLaunch) {
 }
 
 TEST_F(GpuNativeRecordingTest, TransferBarriersJoinOnlyPendingCopies) {
-  // Keep this extent on the DMA path so the test exercises pending DMA joins.
+  // A large copy to a late-bound slot uses DMA. Shift the source by one
+  // element at exit so a lost or reordered second copy changes every word.
   constexpr uint32_t kLength = 2 * 1024 * 1024;
+  std::vector<uint32_t> source(kLength / sizeof(uint32_t) + 1);
+  for (size_t i = 0; i < source.size(); ++i) {
+    source[i] = 0x12345678u + i;
+  }
   enum class Exit { kBarrier, kCopy, kCopyAndRelease };
   for (auto exit : {Exit::kBarrier, Exit::kCopy, Exit::kCopyAndRelease}) {
     SCOPED_TRACE(static_cast<int>(exit));
     const bool copy_at_exit = exit != Exit::kBarrier;
     iree_hal_buffer_t* output = nullptr;
     IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
-        pool_, iree_hal_make_pool_reservation_request(kLength, 4),
+        pool_, iree_hal_make_pool_reservation_request(2 * kLength + 4, 4),
         iree_infinite_timeout(), &output));
     iree_hal_command_buffer_t* recording = nullptr;
     IREE_ASSERT_OK(iree_hal_command_buffer_create(
         iree_hal_queue_family(queues_[0]), IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT,
-        IREE_HAL_COMMAND_CATEGORY_TRANSFER, 0, &recording));
+        IREE_HAL_COMMAND_CATEGORY_TRANSFER, 1, &recording));
     IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
     const iree_hal_barrier_t barrier = {
         .source_stage_mask = IREE_HAL_EXECUTION_STAGE_TRANSFER,
         .target_stage_mask = IREE_HAL_EXECUTION_STAGE_TRANSFER,
     };
     IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &barrier));
-    uint32_t pattern = 0x12345678;
-    const auto reference = iree_hal_make_buffer_ref(output, 0, kLength);
-    IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer_linear(
-        recording, reference, &pattern, sizeof(pattern), 0));
+    const auto target = iree_hal_make_indirect_buffer_ref(0, 0, kLength);
+    IREE_ASSERT_OK(iree_hal_command_buffer_copy_buffer_linear(
+        recording, iree_hal_make_buffer_ref(output, kLength, kLength), target,
+        0));
     IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &barrier));
     if (copy_at_exit) {
-      pattern = 0x9abcdef0;
-      IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer_linear(
-          recording, reference, &pattern, sizeof(pattern), 0));
+      IREE_ASSERT_OK(iree_hal_command_buffer_copy_buffer_linear(
+          recording, iree_hal_make_buffer_ref(output, kLength + 4, kLength),
+          target, 0));
     }
     if (exit == Exit::kCopyAndRelease) {
       const iree_hal_barrier_t release = {
@@ -842,9 +870,12 @@ TEST_F(GpuNativeRecordingTest, TransferBarriersJoinOnlyPendingCopies) {
     }
     IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
 
+    const iree_hal_buffer_binding_t binding = {output, 0, kLength};
+    const iree_hal_buffer_binding_table_t table = {1, &binding};
+    iree_hal_amd_gpu_command_binding_t captured;
     iree_hal_amd_gpu_pm4_command_invocation_t invocation;
     IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_command_invocation_initialize(
-        recording, {}, nullptr, 0, &invocation));
+        recording, table, &captured, 0, &invocation));
     const auto& program = *invocation.program;
     const auto* words = reinterpret_cast<const uint32_t*>(
         program.resident.contents.data + program.entry.offset);
@@ -873,36 +904,25 @@ TEST_F(GpuNativeRecordingTest, TransferBarriersJoinOnlyPendingCopies) {
 
     iree_hal_semaphore_t* done = nullptr;
     CreateSemaphore(&done);
-    uint64_t one = 1, two = 2;
+    uint64_t uploaded = 1, executed = 2, downloaded = 3;
+    IREE_ASSERT_OK(iree_hal_queue_upload_linear(
+        queues_[0], {}, {1, &done, &uploaded}, source.data(), output, kLength,
+        kLength + 4, nullptr));
     IREE_ASSERT_OK(iree_hal_queue_execute(
-        queues_[0], iree_hal_semaphore_list_empty(), {1, &done, &one},
-        recording, iree_hal_buffer_binding_table_empty(),
-        IREE_HAL_QUEUE_EXECUTE_FLAG_NONE));
+        queues_[0], {1, &done, &uploaded}, {1, &done, &executed}, recording,
+        table, IREE_HAL_QUEUE_EXECUTE_FLAG_NONE));
     iree_hal_command_buffer_release(recording);
     std::vector<uint32_t> actual(kLength / sizeof(uint32_t));
-    const iree_hal_transfer_region_t download_region = {
-        .row_length = kLength,
-        .row_count = 1,
-        .slice_count = 1,
-    };
-    const iree_hal_transfer_operation_t download = {
-        .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
-        .download =
-            {
-                .source_buffer = output,
-                .target = actual.data(),
-                .region = &download_region,
-            },
-    };
-    IREE_ASSERT_OK(iree_hal_queue_transfer(
-        queues_[1], {1, &done, &one}, {1, &done, &two}, 1, &download, nullptr));
+    IREE_ASSERT_OK(iree_hal_queue_download_linear(
+        queues_[1], {1, &done, &executed}, {1, &done, &downloaded}, output, 0,
+        actual.data(), kLength, nullptr));
     iree_hal_buffer_release(output);
-    IREE_ASSERT_OK(iree_hal_semaphore_wait(done, two, iree_infinite_timeout(),
-                                           IREE_ASYNC_WAIT_FLAG_NONE));
-    for (uint32_t value : actual) {
-      EXPECT_EQ(value, pattern);
-    }
+    IREE_ASSERT_OK(iree_hal_semaphore_wait(
+        done, downloaded, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
     iree_hal_semaphore_release(done);
+    for (size_t i = 0; i < actual.size(); ++i) {
+      ASSERT_EQ(actual[i], source[i + (copy_at_exit ? 1 : 0)]) << i;
+    }
   }
 }
 
@@ -1110,14 +1130,25 @@ TEST_F(GpuNativeRecordingTest, CopyPacketsRespectPublicSourceExtent) {
 }
 
 TEST_F(GpuNativeRecordingTest, TransfersAndDispatchSharePendingNativeBindings) {
-  for (bool indirect : {false, true}) {
+  // Keep the allocation pending while recording and submitting scalar work,
+  // displaced bulk blits, and a fixed-size late-bound copy.
+  constexpr std::pair<bool, size_t> cases[] = {{false, 4},
+                                               {true, 4},
+                                               {false, 16 * 1024 * 1024 + 8},
+                                               {true, 1024 * 1024 + 8}};
+  for (const auto& [indirect, copy_length] : cases) {
     SCOPED_TRACE(indirect);
+    SCOPED_TRACE(copy_length);
+    const size_t source_offset = 8;
+    const size_t target_offset = source_offset + copy_length + 4;
+    const size_t binding_length = target_offset + copy_length + 12;
     iree_hal_semaphore_t* gate = nullptr;
     iree_hal_semaphore_t* done = nullptr;
     CreateSemaphore(&gate);
     CreateSemaphore(&done);
     uint64_t one = 1, two = 2, three = 3;
-    const auto request = iree_hal_make_pool_reservation_request(64, 4);
+    const auto request =
+        iree_hal_make_pool_reservation_request(8 + binding_length, 1024);
     iree_hal_buffer_t* output = nullptr;
     IREE_ASSERT_OK(iree_hal_queue_alloca(queues_[0], {1, &gate, &one},
                                          {1, &done, &one}, pool_, 1, &request,
@@ -1133,9 +1164,10 @@ TEST_F(GpuNativeRecordingTest, TransfersAndDispatchSharePendingNativeBindings) {
                       : iree_hal_make_buffer_ref(output, 8 + offset, length);
     };
     IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
-    const uint32_t zero = 0, initial = 10, increment = 17;
+    const uint32_t guard = 0x31415926, pattern = 0xDEADC0DE;
+    const uint32_t initial = 10, increment = 17;
     IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer_linear(
-        recording, reference(0, IREE_HAL_WHOLE_BUFFER), &zero, sizeof(zero),
+        recording, reference(0, IREE_HAL_WHOLE_BUFFER), &guard, sizeof(guard),
         0));
     // The fill can use a shader while the update uses a CP write. Their
     // overlapping writes need a memory dependency across those cache paths.
@@ -1152,7 +1184,12 @@ TEST_F(GpuNativeRecordingTest, TransfersAndDispatchSharePendingNativeBindings) {
     IREE_ASSERT_OK(
         iree_hal_command_buffer_barrier(recording, &transfer_dependency));
     IREE_ASSERT_OK(iree_hal_command_buffer_update_buffer_linear(
-        recording, &initial, 0, reference(8, 4), 0));
+        recording, &initial, 0, reference(source_offset, 4), 0));
+    if (copy_length > 4) {
+      IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer_linear(
+          recording, reference(source_offset + 4, copy_length - 4), &pattern,
+          sizeof(pattern), 0));
+    }
     const iree_hal_memory_barrier_t to_shader_memory = {
         .source_scope = IREE_HAL_ACCESS_SCOPE_TRANSFER_WRITE,
         .target_scope = IREE_HAL_ACCESS_SCOPE_DISPATCH_READ |
@@ -1168,7 +1205,7 @@ TEST_F(GpuNativeRecordingTest, TransfersAndDispatchSharePendingNativeBindings) {
     auto config = iree_hal_make_static_dispatch_config(1, 1, 1);
     config.workgroup_size[0] = 32;
     config.workgroup_size[1] = config.workgroup_size[2] = 1;
-    const auto binding = reference(8, 4);
+    const auto binding = reference(source_offset, 4);
     IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
         recording, executable_, function_, config,
         iree_make_const_byte_span(&increment, sizeof(increment)), {1, &binding},
@@ -1185,7 +1222,8 @@ TEST_F(GpuNativeRecordingTest, TransfersAndDispatchSharePendingNativeBindings) {
     };
     IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &to_transfer));
     IREE_ASSERT_OK(iree_hal_command_buffer_copy_buffer_linear(
-        recording, reference(8, 4), reference(16, 4), 0));
+        recording, reference(source_offset, copy_length),
+        reference(target_offset, copy_length), 0));
     const iree_hal_barrier_t release = {
         .source_stage_mask = IREE_HAL_EXECUTION_STAGE_TRANSFER,
         .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
@@ -1194,36 +1232,26 @@ TEST_F(GpuNativeRecordingTest, TransfersAndDispatchSharePendingNativeBindings) {
     IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &release));
     IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
     std::array<iree_hal_buffer_binding_t, 3> table = {};
-    table[2] = {output, 8, 32};
+    table[2] = {output, 8, binding_length};
     IREE_ASSERT_OK(iree_hal_queue_execute(
         queues_[1], {1, &done, &one}, {1, &done, &two}, recording,
         {indirect ? table.size() : 0, table.data()}, 0));
     table.fill({});
     iree_hal_command_buffer_release(recording);
-    std::array<uint32_t, 8> actual;
-    const iree_hal_transfer_region_t download_region = {
-        .row_length = sizeof(actual),
-        .row_count = 1,
-        .slice_count = 1,
-    };
-    const iree_hal_transfer_operation_t download = {
-        .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
-        .download =
-            {
-                .source_buffer = output,
-                .source_offset = 8,
-                .target = actual.data(),
-                .region = &download_region,
-            },
-    };
-    IREE_ASSERT_OK(iree_hal_queue_transfer(queues_[0], {1, &done, &two},
-                                           {1, &done, &three}, 1, &download,
-                                           nullptr));
+    std::vector<uint32_t> actual(binding_length / 4);
+    IREE_ASSERT_OK(iree_hal_queue_download_linear(
+        queues_[0], {1, &done, &two}, {1, &done, &three}, output, 8,
+        actual.data(), binding_length, nullptr));
     iree_hal_buffer_release(output);
     IREE_ASSERT_OK(iree_hal_semaphore_signal(gate, one, nullptr));
     IREE_ASSERT_OK(iree_hal_semaphore_wait(done, three, iree_infinite_timeout(),
                                            IREE_ASYNC_WAIT_FLAG_NONE));
-    EXPECT_EQ(actual, (std::array<uint32_t, 8>{0, 0, 27, 0, 27, 0, 0, 0}));
+    std::vector<uint32_t> expected(actual.size(), guard);
+    for (size_t offset : {source_offset, target_offset}) {
+      std::fill_n(expected.begin() + offset / 4, copy_length / 4, pattern);
+      expected[offset / 4] = initial + increment;
+    }
+    EXPECT_EQ(actual, expected);
     iree_hal_pool_stats_t statistics;
     iree_hal_pool_query_stats(pool_, &statistics);
     EXPECT_EQ(statistics.reservation_count, 0u);

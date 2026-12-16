@@ -577,6 +577,37 @@ TEST(TransferBatchTest, ProgramCopiesAndFillsRespectPublicationBounds) {
   }
 }
 
+TEST(TransferBatchTest, BulkProgramFillResumesWithTheNextPatternByte) {
+  iree_hal_amd_gpu_pm4_launch_t launch;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
+      {11, 0, 0}, 0, &kBlitKernel, 0x10000000, &launch));
+  iree_hal_amd_gpu_transfer_operation_t operation = {
+      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_FILL,
+      .prefer_program = true,
+      .pattern = 0x12345678,
+      .target = {.device = {.offset = 0x1003}},
+      .length = 16 * 1024 * 1024,
+  };
+  iree_hal_amd_gpu_transfer_t transfer = {.count = 1, .operations = &operation};
+  // Room for only one dispatch forces the split across two publications.
+  for (uint32_t i = 0; i < 2; ++i) {
+    iree_hal_amd_gpu_blit_arguments_t arguments;
+    iree_hal_amd_gpu_dma_transfer_chunk_t chunk;
+    uint32_t argument_length = 0;
+    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_transfer_prepare_program_chunk(
+        &transfer, &launch, 31,
+        iree_make_byte_span(&arguments, sizeof(arguments)), 0x2000,
+        iree_byte_span_empty(), 0, &chunk, &argument_length));
+    ASSERT_EQ(argument_length, sizeof(arguments));
+    EXPECT_EQ(arguments.target, i ? 0x1400u : 0x1003u);
+    EXPECT_EQ(arguments.length, i ? operation.length - 1021 : 1021);
+    EXPECT_EQ(arguments.pattern, i ? 0x78123456u : 0x12345678u);
+    EXPECT_EQ(chunk.next.index, i);
+    EXPECT_EQ(chunk.next.offset, i ? 0u : 1021u);
+    transfer.cursor = chunk.next;
+  }
+}
+
 TEST(TransferBatchTest, ProgramRectanglesKeepOneLaunchForCopyAndFill) {
   iree_hal_amd_gpu_pm4_launch_t launch;
   IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(

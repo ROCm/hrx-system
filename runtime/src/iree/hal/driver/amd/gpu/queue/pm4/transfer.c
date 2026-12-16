@@ -127,6 +127,15 @@ iree_status_t iree_hal_amd_gpu_pm4_transfer_prepare_program_chunk(
           iree_hal_amd_gpu_transfer_copy_host(operation, out_chunk->next.offset,
                                               length, bytes);
         }
+      } else if (!operation->rectangular) {
+        if (!out_chunk->next.offset) {
+          length = iree_hal_amd_gpu_blit_linear_first_length(
+              length, blit_arguments.target, IREE_HAL_AMD_GPU_BLIT_GROUP_BYTES);
+          blit_arguments.length = length;
+        } else if (fill) {
+          blit_arguments.pattern = iree_hal_amd_gpu_transfer_pattern_at(
+              operation->pattern, out_chunk->next.offset);
+        }
       }
       memcpy(arguments.data + argument_offset, &blit_arguments,
              sizeof(blit_arguments));

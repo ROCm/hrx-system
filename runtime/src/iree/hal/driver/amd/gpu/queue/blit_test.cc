@@ -10,6 +10,16 @@
 
 namespace {
 
+TEST(BlitGeometryTest, BulkPrefixUsesOnlyKnownDestinationAlignment) {
+  constexpr uint64_t kBulk = 16 * 1024 * 1024;
+  EXPECT_EQ(iree_hal_amd_gpu_blit_linear_first_length(kBulk - 1, 3, 4096),
+            kBulk - 1);
+  EXPECT_EQ(iree_hal_amd_gpu_blit_linear_first_length(kBulk, 3, 4096), 1021u);
+  EXPECT_EQ(iree_hal_amd_gpu_blit_linear_first_length(kBulk, 3, 64), 61u);
+  EXPECT_EQ(iree_hal_amd_gpu_blit_linear_first_length(kBulk, 64, 64), kBulk);
+  EXPECT_EQ(iree_hal_amd_gpu_blit_linear_first_length(kBulk, 3, 1), kBulk);
+}
+
 TEST(BlitGeometryTest, ChunkedGridCoversUsefulBytesWithoutPadding) {
   for (uint64_t width : {1u, 15u, 37u}) {
     for (uint64_t rows : {1u, 3u}) {

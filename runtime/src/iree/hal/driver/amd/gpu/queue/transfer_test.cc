@@ -39,8 +39,8 @@ TEST(TransferTest, ProgramPromotionRespectsSitesAndStagingWindows) {
                              IREE_HAL_MEMORY_ACCESS_ALL,
                              IREE_HAL_BUFFER_USAGE_TRANSFER, &vtable, &buffer);
   buffer.memory = {.contract = contract, .bindings = &native};
-  iree_hal_transfer_region_t region = {4, 2, 1};
-  iree_hal_fill_region_t fill_region = {4, 2, 1};
+  iree_hal_transfer_region_t region = {4, 2, 2};
+  iree_hal_fill_region_t fill_region = {4, 2, 2};
   std::array<uint8_t, 64> host = {};
   const uint32_t pattern = 0;
   const iree_hal_transfer_operation_t operations[] = {
@@ -118,16 +118,27 @@ TEST(TransferTest, ProgramPromotionRespectsSitesAndStagingWindows) {
             .spec = &spec,
             .memory = {.domain = &layout, .queue_scope_id = 1},
         };
-        for (uint32_t pitch : {4u, 8u}) {
-          SCOPED_TRACE(pitch);
-          region.source_strides.row_stride = pitch;
-          region.target_strides.row_stride = pitch;
-          fill_region.target_strides.row_stride = pitch;
+        // Source slice gaps survive a borrowed upload but disappear when an
+        // update is packed. Destination row gaps always survive capture.
+        constexpr std::array<uint32_t, 2> strides[] = {
+            {8, 4}, {16, 4}, {8, 8}, {16, 8}};
+        for (const auto& [source_slice, target_row] : strides) {
+          SCOPED_TRACE(source_slice);
+          SCOPED_TRACE(target_row);
+          region.source_strides = {4, source_slice};
+          region.target_strides = {target_row, target_row * 2};
+          fill_region.target_strides = region.target_strides;
+          const bool rectangular =
+              target_row == 8 ||
+              (source_slice == 16 &&
+               operation.type != IREE_HAL_TRANSFER_OPERATION_TYPE_FILL &&
+               operation.type != IREE_HAL_TRANSFER_OPERATION_TYPE_UPDATE);
           iree_hal_amd_gpu_transfer_layout_t capture_layout;
           IREE_ASSERT_OK(iree_hal_amd_gpu_transfer_measure(1, &operation,
                                                            &capture_layout));
+          EXPECT_EQ(capture_layout.region_count, rectangular ? 1u : 0u);
           std::vector<uint64_t> storage((capture_layout.byte_length + 7) / 8);
-          for (uint32_t capacity : {7u, 8u}) {
+          for (uint32_t capacity : {15u, 16u}) {
             SCOPED_TRACE(capacity);
             iree_hal_amd_gpu_transfer_t transfer;
             IREE_ASSERT_OK(iree_hal_amd_gpu_transfer_initialize(
@@ -135,7 +146,7 @@ TEST(TransferTest, ProgramPromotionRespectsSitesAndStagingWindows) {
                 &operation, capture_layout, storage.data(), &transfer));
             EXPECT_EQ(transfer.operations[0].prefer_program,
                       dispatch && iree_all_bits_set(program_usage, required) &&
-                          (!upload || pitch == 8 || capacity == 8));
+                          (!upload || rectangular || capacity == 16));
             iree_hal_amd_gpu_transfer_deinitialize(&transfer);
           }
         }

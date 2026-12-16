@@ -14,6 +14,44 @@
 extern "C" {
 #endif  // __cplusplus
 
+// After capture, updates read packed bytes and fills have no source. All
+// other operations must be dense at both endpoints to flatten the region.
+static inline bool iree_hal_amd_gpu_transfer_is_rectangular(
+    iree_hal_transfer_operation_type_t type,
+    const iree_hal_transfer_region_t* region) {
+  return !iree_hal_transfer_range_is_linear(
+             region->row_length, region->row_count, region->slice_count,
+             &region->target_strides) ||
+         ((type != IREE_HAL_TRANSFER_OPERATION_TYPE_FILL &&
+           type != IREE_HAL_TRANSFER_OPERATION_TYPE_UPDATE) &&
+          !iree_hal_transfer_range_is_linear(
+              region->row_length, region->row_count, region->slice_count,
+              &region->source_strides));
+}
+
+// Prepared shader address slot for a transfer on the admitted family.
+// Native addresses may still be awaiting queue-ordered commitment.
+static inline uint16_t iree_hal_amd_gpu_transfer_program_slot(
+    const iree_hal_queue_family_t* family, const iree_hal_buffer_t* buffer,
+    iree_hal_buffer_usage_t usage) {
+  const iree_hal_memory_contract_t* contract = buffer->memory.contract;
+  const uint32_t scope = family->memory.queue_scope_id + 1;
+  if (!contract || scope >= contract->scope_count) {
+    return IREE_HAL_BUFFER_NATIVE_BINDING_INDEX_NONE;
+  }
+  const iree_hal_memory_scope_access_t* access = &contract->scopes[scope];
+  return iree_all_bits_set(access->usage, usage)
+             ? access->bindings[IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS]
+             : IREE_HAL_BUFFER_NATIVE_BINDING_INDEX_NONE;
+}
+
+// Rewrite the repeating fill word to start at byte |column| of its row.
+static inline uint32_t iree_hal_amd_gpu_transfer_pattern_at(uint32_t pattern,
+                                                            uint64_t column) {
+  const uint32_t shift = (uint32_t)(column & 3) * 8;
+  return shift ? (pattern >> shift) | (pattern << (32 - shift)) : pattern;
+}
+
 // Captured address source. Native slots are qualified once at capture, while
 // addresses are read only after dependencies permit queue-ordered commitment.
 typedef union iree_hal_amd_gpu_transfer_address_t {

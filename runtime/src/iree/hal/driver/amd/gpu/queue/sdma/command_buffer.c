@@ -9,6 +9,7 @@
 #include "iree/base/internal/arena.h"
 #include "iree/base/internal/memory_copy.h"
 #include "iree/hal/driver/amd/gpu/queue/sdma/recording.h"
+#include "iree/hal/driver/amd/gpu/queue/transfer.h"
 #include "iree/hal/utils/resource_set.h"
 
 enum {
@@ -284,14 +285,7 @@ static iree_status_t iree_hal_amd_gpu_sdma_command_transfer(
     range.length = 0 - target.offset;
   }
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_sdma_command_flush_barrier(buffer));
-  const bool linear =
-      iree_hal_transfer_range_is_linear(region->row_length, region->row_count,
-                                        region->slice_count,
-                                        &region->target_strides) &&
-      (!copy || iree_hal_transfer_range_is_linear(
-                    region->row_length, region->row_count, region->slice_count,
-                    &region->source_strides));
-  if (!linear) {
+  if (iree_hal_amd_gpu_transfer_is_rectangular(type, region)) {
     iree_hal_transfer_region_t* captured_region = NULL;
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_recording_data(
         &buffer->recording.storage, sizeof(*region), 8, &range.region_offset,

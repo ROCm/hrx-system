@@ -79,20 +79,6 @@ void iree_hal_amd_gpu_transfer_profile(
   }
 }
 
-// UPDATE sources become dense at capture; fills have no source endpoint.
-static bool iree_hal_amd_gpu_transfer_is_rectangular(
-    iree_hal_transfer_operation_type_t type,
-    const iree_hal_transfer_region_t* region) {
-  return !iree_hal_transfer_range_is_linear(
-             region->row_length, region->row_count, region->slice_count,
-             &region->target_strides) ||
-         ((type != IREE_HAL_TRANSFER_OPERATION_TYPE_FILL &&
-           type != IREE_HAL_TRANSFER_OPERATION_TYPE_UPDATE) &&
-          !iree_hal_transfer_range_is_linear(
-              region->row_length, region->row_count, region->slice_count,
-              &region->source_strides));
-}
-
 iree_status_t iree_hal_amd_gpu_transfer_measure(
     iree_host_size_t count, const iree_hal_transfer_operation_t* operations,
     iree_hal_amd_gpu_transfer_layout_t* out_layout) {
@@ -129,18 +115,6 @@ iree_status_t iree_hal_amd_gpu_transfer_measure(
   }
   *out_layout = layout;
   return iree_ok_status();
-}
-
-static bool iree_hal_amd_gpu_transfer_program_accessible(
-    const iree_hal_queue_family_t* family,
-    const iree_hal_amd_gpu_buffer_reference_t* reference,
-    iree_hal_buffer_usage_t usage) {
-  const iree_hal_memory_scope_access_t* access =
-      &reference->buffer->memory.contract
-           ->scopes[family->memory.queue_scope_id + 1];
-  return iree_all_bits_set(access->usage, usage) &&
-         access->bindings[IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS] ==
-             reference->slot.index;
 }
 
 static void iree_hal_amd_gpu_transfer_append_operation(
@@ -267,12 +241,14 @@ iree_status_t iree_hal_amd_gpu_transfer_initialize(
            source->type == IREE_HAL_TRANSFER_OPERATION_TYPE_UPDATE);
       operation.prefer_program =
           can_promote && !bulk_upload &&
-          (!source_buffer || iree_hal_amd_gpu_transfer_program_accessible(
-                                 family, &operation.source.device,
-                                 IREE_HAL_BUFFER_USAGE_TRANSFER_SOURCE)) &&
-          (!target_buffer || iree_hal_amd_gpu_transfer_program_accessible(
-                                 family, &operation.target.device,
-                                 IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET));
+          (!source_buffer ||
+           iree_hal_amd_gpu_transfer_program_slot(
+               family, source_buffer, IREE_HAL_BUFFER_USAGE_TRANSFER_SOURCE) ==
+               operation.source.device.slot.index) &&
+          (!target_buffer ||
+           iree_hal_amd_gpu_transfer_program_slot(
+               family, target_buffer, IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET) ==
+               operation.target.device.slot.index);
       iree_hal_amd_gpu_transfer_append_operation(staging_limits, &operation,
                                                  out_transfer);
     }
