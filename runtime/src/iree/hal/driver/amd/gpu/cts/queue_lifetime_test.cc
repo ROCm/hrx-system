@@ -144,14 +144,12 @@ class GpuNativeQueueLifetimeTest
   void MembershipProgress(iree_hal_queue_t* saturated_queue,
                           uint32_t acquired_count);
 
-  void AcquireQueueWhenCapacityReturns(iree_hal_queue_t** out_queue) {
-    iree_status_t status = AcquireQueue(out_queue);
-    while (iree_status_code(status) == IREE_STATUS_RESOURCE_EXHAUSTED) {
-      iree_status_free(status);
-      std::this_thread::yield();
-      status = AcquireQueue(out_queue);
-    }
-    IREE_ASSERT_OK(status);
+  iree_status_t AcquireQueueWhenCapacityReturns(iree_hal_queue_t** out_queue) {
+    iree_hal_queue_params_t params;
+    iree_hal_queue_params_initialize(&params);
+    return iree_hal_queue_acquire_with_flags(
+        iree_hal_queue_family(queues_[0]), &params,
+        IREE_HAL_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY, out_queue);
   }
 
   // Native dependency gate, joined by base teardown before its table expires.
@@ -393,7 +391,7 @@ void GpuNativeQueueLifetimeTest::AllocationReleaseProgress(
                   iree_async_single_frontier_as_frontier(&previous)),
               1);
     Ref<iree_hal_queue_t> reused;
-    AcquireQueueWhenCapacityReturns(reused.out());
+    IREE_ASSERT_OK(AcquireQueueWhenCapacityReturns(reused.out()));
     constexpr uint32_t pattern = 0xCAFED00D;
     IREE_ASSERT_OK(iree_hal_queue_fill_linear(
         reused, {1, &retired_handle, &one}, {1, &filled_handle, &one}, output,
@@ -483,7 +481,7 @@ TEST_P(GpuNativeQueueLifetimeTest, FinalReleaseContinuesEpochsAcrossSlotReuse) {
   iree_async_single_frontier_t previous = {};
   for (uint32_t iteration = 0; iteration < 4; ++iteration) {
     iree_hal_queue_t* queue = nullptr;
-    AcquireQueueWhenCapacityReturns(&queue);
+    IREE_ASSERT_OK(AcquireQueueWhenCapacityReturns(&queue));
     Ref<iree_hal_semaphore_t> done;
     CreateSemaphore(done.out());
     uint64_t one = 1;
@@ -511,6 +509,12 @@ TEST_P(GpuNativeQueueLifetimeTest, FinalReleaseContinuesEpochsAcrossSlotReuse) {
 }
 
 TEST_P(GpuNativeQueueLifetimeTest, NativeSignalReaderSurvivesProducerRelease) {
+  // Occupy every other slot so replacement joins destruction of the producer.
+  // Public semaphore completion alone precedes native signal retirement.
+  std::array<Ref<iree_hal_queue_t>, 2> sentinels;
+  for (auto& sentinel : sentinels) {
+    IREE_ASSERT_OK(AcquireQueue(sentinel.out()));
+  }
   Ref<iree_hal_queue_t> producer;
   IREE_ASSERT_OK(AcquireQueue(producer.out()));
   Ref<iree_hal_semaphore_t> paused, done;
@@ -535,10 +539,12 @@ TEST_P(GpuNativeQueueLifetimeTest, NativeSignalReaderSurvivesProducerRelease) {
       reader(retained.signal, iree_hal_amd_gpu_signal_release);
   ASSERT_EQ(retained.state, IREE_HAL_AMD_GPU_SEMAPHORE_WAIT_NATIVE);
   const uint64_t address = retained.signal->device_address;
-  pause.Join();
   producer.reset();
   Ref<iree_hal_queue_t> replacement;
-  IREE_ASSERT_OK(AcquireQueue(replacement.out()));
+  IREE_ASSERT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        AcquireQueue(replacement.out()));
+  pause.Join();
+  IREE_ASSERT_OK(AcquireQueueWhenCapacityReturns(replacement.out()));
   EXPECT_EQ(retained.signal->device_address, address);
   iree_status_code_t code = IREE_STATUS_UNKNOWN;
   EXPECT_TRUE(iree_hal_amd_gpu_signal_query_retirement(retained.signal, &code));
