@@ -1290,7 +1290,7 @@ iree_status_t iree_hal_streaming_context_order_stream(
   return status;
 }
 
-iree_status_t iree_hal_streaming_context_query(
+iree_status_t iree_hal_streaming_context_query_legacy_default(
     iree_hal_streaming_context_t* context,
     iree_hal_streaming_completion_state_t* out_completion_state) {
   IREE_ASSERT_ARGUMENT(context);

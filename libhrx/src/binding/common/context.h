@@ -367,7 +367,7 @@ iree_status_t iree_hal_streaming_context_order_stream(
 // Queries whether any stream participating in legacy default-stream ordering
 // still has queued work. Non-blocking streams are excluded. On failure
 // |out_completion_state| is unchanged.
-iree_status_t iree_hal_streaming_context_query(
+iree_status_t iree_hal_streaming_context_query_legacy_default(
     iree_hal_streaming_context_t* context,
     iree_hal_streaming_completion_state_t* out_completion_state);
 

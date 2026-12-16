@@ -20,6 +20,12 @@ extern "C" {
 typedef struct iree_hal_streaming_context_t iree_hal_streaming_context_t;
 typedef struct iree_hal_streaming_stream_t iree_hal_streaming_stream_t;
 
+// Per-thread ABI aliases rewrite only the default sentinel. The receiving
+// entry point resolves the handle and owns the HIP call's error state.
+static inline hipStream_t iree_hip_spt_stream_or_explicit(hipStream_t stream) {
+  return !stream || stream == hipStreamLegacy ? hipStreamPerThread : stream;
+}
+
 // Converts between the opaque ABI handle and its binding policy object.
 static inline iree_hal_streaming_stream_t* iree_hip_stream_handle_stream(
     hipStream_t handle) {

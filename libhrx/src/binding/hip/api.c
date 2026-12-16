@@ -8755,12 +8755,6 @@ static hipError_t iree_hip_memcpy2d_from_array_internal(
   return result;
 }
 
-static hipStream_t iree_hip_spt_stream_or_explicit(hipStream_t stream) {
-  return !stream || stream == hipStreamLegacy || stream == hipStreamPerThread
-             ? hipStreamPerThread
-             : stream;
-}
-
 HIPAPI hipError_t hipMemcpy2DToArrayAsync(hipArray_t dst, size_t wOffset,
                                           size_t hOffset, const void* src,
                                           size_t spitch, size_t width,
@@ -10294,36 +10288,8 @@ HIPAPI hipError_t hipMemset3DAsync(hipPitchedPtr dst, int value,
 // Stream management
 //===----------------------------------------------------------------------===//
 
-// Creates a new asynchronous stream for independent command execution.
-//
-// Parameters:
-//  - stream: [OUT] Pointer to receive the created stream handle.
-//
-// Returns:
-//  - hipSuccess: Stream created successfully.
-//  - hipErrorInvalidValue: stream pointer is NULL.
-//  - hipErrorInvalidContext: No active HIP context.
-//  - hipErrorMemoryAllocation: Insufficient memory to create stream.
-//  - hipErrorNotInitialized: HIP runtime not initialized.
-//  - hipErrorUnknown: Internal error during stream creation.
-//
-// Synchronization: This operation is synchronous.
-//
-// Stream behavior:
-// - The new stream is independent of the default stream.
-// - Operations on different streams may execute concurrently.
-// - Operations within a stream execute in order.
-// - Use hipStreamSynchronize() to wait for all operations to complete.
-// - Use hipStreamQuery() to check completion status without blocking.
-// - Stream must be destroyed with hipStreamDestroy() when no longer needed.
-//
-// Multi-GPU: The stream is associated with the current device context.
-//
-// Note: NULL stream (0) represents the default stream which synchronizes
-// with all other streams on the device.
-//
-// See also: hipStreamCreateWithFlags, hipStreamCreateWithPriority,
-//           hipStreamDestroy, hipStreamSynchronize.
+// Creates a blocking stream. Commands run in stream order and participate
+// in implicit ordering with the context's legacy default stream.
 HIPAPI hipError_t hipStreamCreate(hipStream_t* stream) {
   HIP_API_BEGIN();
   HIP_DEBUG_LOG("[HIP_API] hipStreamCreate(stream=%p)\n", (void*)stream);
@@ -10350,43 +10316,8 @@ HIPAPI hipError_t hipStreamCreate(hipStream_t* stream) {
   HIP_RETURN_ERROR(result);
 }
 
-// Creates a new asynchronous stream with specified flags.
-//
-// Parameters:
-//  - stream: [OUT] Pointer to receive the created stream handle.
-//  - flags: [IN] Stream creation flags (hipStreamDefault or
-//                hipStreamNonBlocking).
-//
-// Returns:
-//  - hipSuccess: Stream created successfully.
-//  - hipErrorInvalidValue: stream pointer is NULL or invalid flags.
-//  - hipErrorInvalidContext: No active HIP context.
-//  - hipErrorMemoryAllocation: Insufficient memory to create stream.
-//  - hipErrorNotInitialized: HIP runtime not initialized.
-//  - hipErrorUnknown: Internal error during stream creation.
-//
-// Synchronization: This operation is synchronous.
-//
-// Stream flags:
-// - hipStreamDefault (0): Default stream behavior.
-// - hipStreamNonBlocking: Stream does not synchronize with NULL stream.
-//
-// Stream behavior:
-// - The new stream is independent of other streams.
-// - Operations on different streams may execute concurrently.
-// - Operations within a stream execute in order.
-// - Non-blocking streams do not implicitly synchronize with the NULL
-//   stream, allowing better overlap of host and device execution.
-// - Stream must be destroyed with hipStreamDestroy() when no longer needed.
-//
-// Multi-GPU: Stream is created on the current device and can only
-// execute operations on that device.
-//
-// Warning: Using non-blocking streams requires careful synchronization
-// to avoid race conditions with host code.
-//
-// See also: hipStreamCreate, hipStreamCreateWithPriority,
-//           hipStreamDestroy, hipStreamSynchronize.
+// hipStreamNonBlocking opts out of implicit legacy dependencies in both
+// directions. Stream order and explicit dependencies still apply.
 HIPAPI hipError_t hipStreamCreateWithFlags(hipStream_t* stream,
                                            unsigned int flags) {
   HIP_API_BEGIN();
@@ -10419,49 +10350,8 @@ HIPAPI hipError_t hipStreamCreateWithFlags(hipStream_t* stream,
   HIP_RETURN_ERROR(result);
 }
 
-// Creates a new asynchronous stream with specified flags and priority.
-//
-// Parameters:
-//  - stream: [OUT] Pointer to receive the created stream handle.
-//  - flags: [IN] Stream creation flags (hipStreamDefault or
-//                hipStreamNonBlocking).
-//  - priority: [IN] Stream priority (lower values = higher priority).
-//
-// Returns:
-//  - hipSuccess: Stream created successfully.
-//  - hipErrorInvalidValue: stream pointer is NULL, invalid flags, or
-//                          priority outside valid range.
-//  - hipErrorInvalidContext: No active HIP context.
-//  - hipErrorMemoryAllocation: Insufficient memory to create stream.
-//  - hipErrorNotInitialized: HIP runtime not initialized.
-//  - hipErrorUnknown: Internal error during stream creation.
-//
-// Synchronization: This operation is synchronous.
-//
-// Priority behavior:
-// - Lower numerical values indicate higher priority.
-// - Priority range can be queried with hipDeviceGetStreamPriorityRange().
-// - Work in higher priority streams may preempt lower priority streams.
-// - Priorities are hints; actual scheduling depends on hardware support.
-// - If priorities are not supported, all streams execute with equal
-//   priority.
-//
-// Stream behavior:
-// - The new stream is independent of other streams.
-// - Operations on different streams may execute concurrently.
-// - Operations within a stream execute in order.
-// - Non-blocking streams do not implicitly synchronize with NULL stream.
-// - Stream must be destroyed with hipStreamDestroy() when no longer needed.
-//
-// Multi-GPU: Stream is created on the current device and can only
-// execute operations on that device.
-//
-// Warning: Priority scheduling is a performance hint and may not be
-// supported on all devices. Check device capabilities before relying
-// on priority behavior.
-//
-// See also: hipStreamCreate, hipStreamCreateWithFlags,
-//           hipDeviceGetStreamPriorityRange, hipStreamGetPriority.
+// The requested priority selects a queue class independently of whether
+// this stream participates in legacy ordering.
 HIPAPI hipError_t hipStreamCreateWithPriority(hipStream_t* stream,
                                               unsigned int flags,
                                               int priority) {
@@ -10896,10 +10786,9 @@ HIPAPI int hipGetStreamDeviceId(hipStream_t stream) {
 // previously enqueued operations in the stream have completed.
 //
 // Stream behavior:
-// - If stream is NULL, synchronizes the default stream.
-// - Blocks until all operations enqueued before this call complete.
-// - Operations enqueued after this call are not affected.
-// - Does not synchronize with other streams.
+// - NULL and hipStreamLegacy wait for the legacy and all blocking streams.
+// - An explicit or per-thread stream waits for its own published work,
+//   including dependencies accepted by that work.
 //
 // Multi-GPU: Synchronizes operations on the device associated with the
 // stream.
@@ -10924,7 +10813,7 @@ HIPAPI hipError_t hipStreamSynchronize(hipStream_t stream) {
     HIP_RETURN_ERROR(init_result);
   }
 
-  if (!stream || stream == hipStreamLegacy) {
+  if (resolved_stream.stream == resolved_stream.context->default_stream) {
     if (iree_hip_context_invalidate_visible_captures(resolved_stream.context)) {
       iree_hip_resolved_stream_release(&resolved_stream);
       IREE_TRACE_ZONE_END(z0);
@@ -10971,10 +10860,8 @@ HIPAPI hipError_t hipStreamSynchronize(hipStream_t stream) {
 // the current status.
 //
 // Stream behavior:
-// - If stream is NULL, queries the default stream.
-// - Checks if all operations enqueued before this call have completed.
-// - Does not wait for operations to complete.
-// - Does not affect operations in other streams.
+// - NULL and hipStreamLegacy observe the legacy and all blocking streams.
+// - An explicit or per-thread stream observes only its own timeline.
 //
 // Multi-GPU: Queries operations on the device associated with the stream.
 //
@@ -11007,9 +10894,9 @@ HIPAPI hipError_t hipStreamQuery(hipStream_t stream) {
   iree_hal_streaming_completion_state_t completion_state =
       IREE_HAL_STREAMING_COMPLETION_STATE_PENDING;
   iree_status_t status = iree_ok_status();
-  if (!stream || stream == hipStreamLegacy) {
-    status = iree_hal_streaming_context_query(resolved_stream.context,
-                                              &completion_state);
+  if (resolved_stream.stream == resolved_stream.context->default_stream) {
+    status = iree_hal_streaming_context_query_legacy_default(
+        resolved_stream.context, &completion_state);
   } else {
     status = iree_hal_streaming_stream_query(resolved_stream.stream,
                                              &completion_state);

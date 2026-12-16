@@ -352,7 +352,11 @@ TEST_F(HipMemoryInteropApiTest, ObservationsAndDestructionRespectStreamScope) {
       dso_.Resolve<decltype(&hipStreamSynchronize)>("hipStreamSynchronize");
   const auto wait_context =
       dso_.Resolve<decltype(&hipCtxSynchronize)>("hipCtxSynchronize");
-  ASSERT_TRUE(create && query && wait && wait_context);
+  const auto query_spt =
+      dso_.Resolve<decltype(&hipStreamQuery)>("hipStreamQuery_spt");
+  const auto wait_spt =
+      dso_.Resolve<decltype(&hipStreamSynchronize)>("hipStreamSynchronize_spt");
+  ASSERT_TRUE(create && query && wait && wait_context && query_spt && wait_spt);
   for (unsigned flags : {hipStreamDefault, hipStreamNonBlocking}) {
     SCOPED_TRACE(flags);
     ASSERT_EQ(hipSuccess, create(&copy_stream_, hipStreamNonBlocking));
@@ -365,6 +369,10 @@ TEST_F(HipMemoryInteropApiTest, ObservationsAndDestructionRespectStreamScope) {
     EXPECT_EQ(legacy, wait(hipStreamLegacy));
     EXPECT_EQ(hipSuccess, query(hipStreamPerThread));
     EXPECT_EQ(hipSuccess, wait(hipStreamPerThread));
+    EXPECT_EQ(hipSuccess, query_spt(nullptr));
+    EXPECT_EQ(hipSuccess, wait_spt(hipStreamLegacy));
+    EXPECT_EQ(hipErrorOutOfMemory, query_spt(producer));
+    EXPECT_EQ(hipErrorOutOfMemory, wait_spt(producer));
     EXPECT_EQ(hipSuccess, query(copy_stream_));
     EXPECT_EQ(hipSuccess, wait(copy_stream_));
     EXPECT_EQ(hipSuccess, stream_destroy_(copy_stream_));
