@@ -396,6 +396,13 @@ page IDs can address at most `UINT32_MAX` pages. Physical admission, not the
 logical address range, decides whether competing live demand fits. Offloaded
 histories release resident page IDs and do not consume that address space.
 
+In an elastic pool, registration reserves backing for the model's persistent
+device buffers and the required initial ranges of sparse state together.
+Small buffers can share space in an existing slab. When another slab is
+needed, the whole native allocation must fit alongside work the pool has
+already admitted. A registration that cannot fit fails with
+`RESOURCE_EXHAUSTED`. Other models can keep serving.
+
 Two-epoch continuation requires nonzero draft depth. A source can impose tighter
 shape limits or reject unsupported drafting modes. Endpoint capacities are
 nonnegative and their combined native index space must fit signed 32-bit indices.
@@ -483,8 +490,11 @@ The session maximum controls live ownership, not the number of sessions that
 can visit the deployment over its lifetime. Finished or cancelled requests
 release their owners for reuse. Slow output readers still count while they
 retain a request, and a full pending queue rejects additional requests with
-HTTP 503. Growth stops exactly at the maximum, including non-power-of-two
-limits such as six. A single session can consume the full per-submission token budget.
+HTTP 503. The directory can grow up to the maximum, including non-power-of-two
+limits such as six. If replacement buffers cannot fit alongside the live ones
+in an elastic pool, queued sessions reuse the current rows. A later arrival
+can trigger growth again. A single session can consume the full per-submission
+token budget.
 
 Idle session caches, shared prefix endpoints, and explicit checkpoints have
 their own capacities; the session maximum is not a byte budget for those
