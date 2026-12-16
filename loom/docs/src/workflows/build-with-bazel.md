@@ -142,6 +142,12 @@ template selection, so a target-constrained provider can win before
 unreachable alternatives are discarded. The same profile then drives device
 artifact emission.
 
+Libraries that embed kernels can request a static build-host compiler with
+`host_spirv = True` or `host_amdgpu_targets = ["gfx11-generic", ...]`.
+Give all images in the library the same selection so they share the tools.
+The `target` still selects one profile per binary. Omitting both attributes
+uses the product compiler selection.
+
 ## Kernel binaries are loader-ready executables
 
 `loom_kernel_binary` specializes the selected kernel closure for one immutable

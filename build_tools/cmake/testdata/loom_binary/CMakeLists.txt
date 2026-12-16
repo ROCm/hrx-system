@@ -7,7 +7,8 @@ project(iree_cmake_loom_binary_test C)
 if(LOOM_BUILD)
   # Only the native compiler build enables these profiles.
   if(NOT LOOM_ARCH_AMDGPU_TARGETS STREQUAL "gfx90a;gfx11-generic" OR
-      NOT LOOM_TARGET_ALL_AMD_GPU OR IREE_BUILD_TESTS)
+      NOT LOOM_TARGET_ALL_AMD_GPU OR NOT LOOM_TARGET_ALL_SPIRV OR
+      IREE_BUILD_TESTS OR IREE_HAL_DRIVER_VULKAN)
     message(FATAL_ERROR "Unexpected host compiler configuration")
   endif()
   foreach(_tool IN ITEMS loom-link loom-compile)
@@ -54,6 +55,9 @@ loom_target_profile(NAME gpu FAMILY amdgpu SELECTOR gfx11-generic REQUIRES OFF)
 loom_kernel_binary(NAME embedded
   TARGET ::gpu OUTPUT embedded.hsaco SRCS direct.loom
   HOST_AMDGPU_TARGETS gfx90a gfx11-generic)
+loom_target_profile(NAME shader FAMILY spirv SELECTOR vulkan1.3+bda REQUIRES OFF)
+loom_kernel_binary(NAME embedded_shader
+  TARGET ::shader OUTPUT embedded.spv SRCS direct.loom HOST_SPIRV)
 
 # Forward libraries preserve their transitive closure independently of source
 # assembly. The kernel producer is reached through an ordinary data consumer.
