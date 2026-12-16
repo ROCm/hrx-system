@@ -233,6 +233,18 @@ TEST_F(SourceChatPolicyTest, RenderContextAndAliasedOptionsBelongToOneRequest) {
       std::string(messages) +
           R"(,"tools":[{"type":"function","function":{"name":"find","parameters":{"type":"object"}}}]})",
       "user: a\nassistant: b\nassistant: ");
+
+  // The formatter sees the untouched object slice next to a decoded string.
+  // The request alias above must retain both original wire representations.
+  render(
+      R"({"model":"portable-chat","messages":[{"role":"assistant","tool_calls":[)"
+      R"({"id":"a","function":{"name":"r\u0065ad","arguments":{ "n":1e+03, "n":-0, "a":[9007199254740993,{"s":"\u0061\\b"}] }}},)"
+      R"({"id":"b","type":null,"function":{"name":"next","arguments":"{\"p\":\"a\\nb\"}"}}]},)"
+      R"({"role":"tool","tool_call_id":"a","content":"ok"}]})",
+      R"(assistant> read: { "n":1e+03, "n":-0, "a":[9007199254740993,{"s":"\u0061\\b"}] })"
+      "\n"
+      R"(next: {"p":"a\nb"})"
+      "\n\ntool> ok\nassistant> ");
 }
 
 TEST_F(SourceChatPolicyTest, RejectedHistoryLocatesOnlyTheFailingVisitor) {
@@ -259,6 +271,31 @@ TEST_F(SourceChatPolicyTest, RejectedHistoryLocatesOnlyTheFailingVisitor) {
       {R"({"role":"assistant","tool_calls":[{"type":"function","function":{"arguments":"{}"}}]})",
        LOOM_SERVE_TEXT_REQUEST_STAGE_TOOL_CALL,
        "messages[1].tool_calls[0]: missing chat field 'name'"},
+      {R"({"role":"assistant","tool_calls":[{"type":null,"type":"function","function":{}}]})",
+       LOOM_SERVE_TEXT_REQUEST_STAGE_TOOL_CALL,
+       "messages[1].tool_calls[0]: duplicate chat field 'type'"},
+      {R"({"role":"assistant","tool_calls":[{"t\u0079pe":"custom","function":{}}]})",
+       LOOM_SERVE_TEXT_REQUEST_STAGE_TOOL_CALL,
+       "messages[1].tool_calls[0]: escaped chat field 'type' must be spelled "
+       "literally"},
+      {R"({"role":"assistant","tool_calls":[{"c\u0075stom":{},"function":{}}]})",
+       LOOM_SERVE_TEXT_REQUEST_STAGE_TOOL_CALL,
+       "messages[1].tool_calls[0]: escaped chat field 'custom' must be spelled "
+       "literally"},
+      {R"({"role":"assistant","tool_calls":[{"function":{"name":"f","arguments":{},"arguments":"{}"}}]})",
+       LOOM_SERVE_TEXT_REQUEST_STAGE_TOOL_CALL,
+       "messages[1].tool_calls[0]: duplicate chat field 'arguments'"},
+      {R"({"role":"assistant","tool_calls":[{"function":{"name":"f","arguments":{},"argum\u0065nts":"{}"}}]})",
+       LOOM_SERVE_TEXT_REQUEST_STAGE_TOOL_CALL,
+       "messages[1].tool_calls[0]: escaped chat field 'arguments' must be "
+       "spelled literally"},
+      {R"({"role":"assistant","tool_calls":[{"type":"","function":{"name":"f","arguments":{}}}]})",
+       LOOM_SERVE_TEXT_REQUEST_STAGE_TOOL_CALL,
+       "messages[1].tool_calls[0]: tool call type must be 'function'"},
+      {R"({"role":"assistant","tool_calls":[{"custom":{},"function":{"name":"f","arguments":{}}}]})",
+       LOOM_SERVE_TEXT_REQUEST_STAGE_TOOL_CALL,
+       "messages[1].tool_calls[0]: tool call cannot contain both 'function' "
+       "and 'custom'"},
       {R"({"role":"other","content":[{"type":"text","text":"a"}]})",
        LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT_MESSAGE,
        "messages[1]: text fixture accepts a/b/x messages without tools, "

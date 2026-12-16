@@ -565,6 +565,22 @@ level, and its default must be in the bitmap. Non-reasoning models return
 For example, `(1, 45, 0)` advertises none/low/medium/xhigh with reasoning off by
 default. The [HTTP profile](http-profiles.md) describes the discovery fields.
 
+### Chat request context
+
+A chat formatter can carry information from the whole request into message
+rendering. For example, a template may print a function name in a tool reply
+that supplies only `tool_call_id`. The policy can index calls by ID and message
+position, then resolve the reply against the preceding calls. The host passes
+each message through unchanged.
+
+To keep an index for the duration of rendering,
+return `(fragment: buffer, state: i64, context: buffer)` from `chat_begin`.
+Both `chat_message` and `chat_end` then take `context: buffer` as their last
+argument. The service lends them a read-only view of the same bytes and
+releases it when rendering ends, including on errors. An empty buffer is a
+valid context. Returning just `(fragment, state)` selects the scalar-only
+signatures. The service checks the three signatures together at registration.
+
 ### Tool-call translation
 
 Text policy owns the generated grammar and canonical history. Its
@@ -579,6 +595,14 @@ owns tool execution, permissions, argument validation, and call repair.
 Native admission passes model-specific request fields through without imposing
 a tool-choice or template-option vocabulary. Source policy consumes the fields
 needed for its own prompt, sampling, and output representation.
+
+For [assistant history](http-profiles.md#tools-and-output), `render_tool`
+receives the decoded function name and argument bytes. The host decodes a
+string once. For an object it borrows the original JSON from opening to
+closing brace, preserving whitespace, member order, duplicate names, number
+spellings, and escapes. These inputs last for the call. Policies that parse
+the request in `chat_begin` or the raw message in `chat_message` handle both
+argument forms and omitted or null call types themselves.
 
 When a history call violates a model-specific rule, `render_tool` can use
 `input.require` to explain the rule to the caller. The service supplies the
@@ -901,17 +925,6 @@ inspected frames before committing the plan. Input preparation then maps those
 projections into logical input spans. The
 [ordered-media contract](https://github.com/ROCm/hrx-system/blob/main/loom/src/loom/serve/service/text/media.h)
 defines these records and retained identity.
-
-The chat formatter can carry decisions from the whole request into message
-rendering. For example, a tool reply may name only the ID of a call from
-an earlier turn, while a photo in that reply needs the frame dimensions
-available to `chat_message`. To keep an index for the duration of rendering,
-return `(fragment: buffer, state: i64, context: buffer)` from `chat_begin`.
-Both `chat_message` and `chat_end` then take `context: buffer` as their last
-argument. The service lends them a read-only view of the same bytes and
-releases it when rendering ends, including on errors. An empty buffer is a
-valid context. Returning just `(fragment, state)` selects the scalar-only
-signatures. The service checks the three signatures together at registration.
 
 On a media-prefix miss, codecs realize packed RGB8/RGBA8 pixels without
 resizing or normalizing them. The projector receives an

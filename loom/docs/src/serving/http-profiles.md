@@ -473,6 +473,28 @@ message in the next full conversation history. A bad `read({"q":"file"})` call
 can therefore receive a missing-`path` error and be corrected by the model
 without retrying an earlier successful image-generation call.
 
+In assistant history, `function.arguments` can be a string or a JSON object.
+When a call has a `function` object, an omitted or null `type` means
+`"function"`. For example, a client that already decoded the arguments can
+send the following `messages` array.
+
+```json
+[
+  {"role": "user", "content": "Read the title."},
+  {"role": "assistant", "tool_calls": [
+    {"id": "c1", "function": {"name": "read", "arguments": {"path": "title.txt"}}}
+  ]},
+  {"role": "tool", "tool_call_id": "c1", "content": "The Odyssey"}
+]
+```
+
+An empty or unsupported `type`, a competing `custom` payload, or arguments
+of another JSON type cause a request error. The tool reply can identify its
+call by ID alone. The model program can use the
+[chat request context](model-programs.md#chat-request-context) to format the
+reply with the name of the function.
+Generated calls always carry `"type":"function"` and string arguments.
+
 For model programs selecting the optional XML codec, schema type hints recover
 JSON values from untyped parameter text. Unknown parameters remain literal
 strings; duplicate parameters remain duplicate JSON members in their original

@@ -273,6 +273,8 @@ func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64, b
             {"type": "function", "function": {"name": "read"}},
             {"type": "function", "function": {"arguments": "{}"}},
             {"type": "function", "function": {"name": "read", "arguments": {}}},
+            {"function": {"name": "read", "arguments": "{}"}},
+            {"type": None, "function": {"name": "read", "arguments": "{}"}},
             {"type": "unknown", "function": {"name": "read", "arguments": "{}"}},
             {
                 "type": "function",
@@ -459,6 +461,79 @@ func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64, b
         self.assertEqual(
             json.loads(bytes(value["request_options"]))["messages"], messages
         )
+
+    def test_replay_preserves_prompt_and_tokens_across_call_representations(self):
+        arguments = {"path": "a\\b", "offsets": [0, 3]}
+        encoded = json.dumps(arguments)
+        for stream in (False, True):
+            generated = self.execute(json.dumps([self.call(arguments=encoded)]), stream)
+            self.assertEqual(generated.returncode, 0, generated.stderr)
+            record = json.loads(generated.stdout)["tool_calls"][0]
+            self.assertEqual(record.pop("type"), "function")
+            self.assertEqual(record["function"]["arguments"], encoded)
+            reply = {"role": "tool", "tool_call_id": record["id"], "content": "ok"}
+            for tag in ({"type": "function"}, {}, {"type": None}):
+                for payload in (encoded, arguments):
+                    with self.subTest(stream=stream, tag=tag, payload=payload):
+                        call = {
+                            **record,
+                            **tag,
+                            "function": {**record["function"], "arguments": payload},
+                        }
+                        messages = [
+                            {"role": "user", "content": "hello"},
+                            {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [call],
+                            },
+                            reply,
+                        ]
+                        result = self.execute("[]", stream, messages=messages)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        value = json.loads(result.stdout)
+                        prompt = f"user: hello\nassistant: read: {encoded}\n\ntool: ok\nassistant: "
+                        self.assertEqual(value["prompt"], prompt)
+                        self.assertEqual(value["tokens"], list(b"^" + prompt.encode()))
+                        self.assertEqual(
+                            json.loads(bytes(value["request_options"]))["messages"],
+                            messages,
+                        )
+
+    def test_replay_rejects_ambiguous_or_malformed_calls(self):
+        function = {"function": self.call()["function"]}
+        for call in (
+            {**function, "type": "custom"},
+            {**function, "type": False},
+            {**function, "custom": {"name": "other", "input": ""}},
+            {**function, "type": None, "custom": {}},
+            {**function, "type": "function", "custom": {}},
+            {"type": None},
+            {"function": {"name": "read"}},
+            *(self.call(arguments=a) for a in (None, 1, False, [])),
+        ):
+            with self.subTest(call=call):
+                result = self.execute(
+                    "[]",
+                    messages=[
+                        {"role": "user", "content": "hello"},
+                        {
+                            "role": "assistant",
+                            "tool_calls": [self.call(arguments={}), call],
+                        },
+                    ],
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("INVALID_ARGUMENT", result.stderr)
+                self.assertIn("messages[1].tool_calls[1]:", result.stderr)
+                self.assertEqual(result.stdout, "")
+        for call in (function, self.call(arguments={})):
+            with self.subTest(role="user", call=call):
+                result = self.execute(
+                    "[]", messages=[{"role": "user", "tool_calls": [call]}]
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("INVALID_ARGUMENT", result.stderr)
 
     def test_harness_repairs_read_without_replaying_completed_image(self):
         tools = [
