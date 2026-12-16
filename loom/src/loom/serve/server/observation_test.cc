@@ -203,7 +203,8 @@ TEST_F(ObservationTest, CountersActivityAndAdmissionAreAllChangeSources) {
   Sample(300);
   EXPECT_GT(loom_serve_observation_revision(observation_), revision);
   revision = loom_serve_observation_revision(observation_);
-  loom_serve_registry_at(registry_, 0)->closed = true;
+  loom_serve_registry_set_admission_closed(loom_serve_registry_at(registry_, 0),
+                                           /*closed=*/true);
   Sample(400);
   EXPECT_GT(loom_serve_observation_revision(observation_), revision);
   iree_host_size_t cursor = 1;
@@ -218,7 +219,7 @@ TEST_F(ObservationTest, CountersActivityAndAdmissionAreAllChangeSources) {
 
 TEST_F(ObservationTest, ClosedGateIncludesTokenizerWorkAndRemoval) {
   auto* model = loom_serve_registry_at(registry_, 0);
-  model->closed = true;
+  loom_serve_registry_set_admission_closed(model, /*closed=*/true);
   model->held_count = 2;
   model->tokenizer_count = 1;
   auto admission = [&](iree_time_t time, const char* phase) {
@@ -236,10 +237,10 @@ TEST_F(ObservationTest, ClosedGateIncludesTokenizerWorkAndRemoval) {
   model->tokenizer_count = 0;
   const auto drained = admission(200, "drained");
   EXPECT_GT(drained, draining);
-  model->closed = false;
+  loom_serve_registry_set_admission_closed(model, /*closed=*/false);
   const auto opened = admission(300, "open");
   EXPECT_GT(opened, drained);
-  model->closed = true;
+  loom_serve_registry_set_admission_closed(model, /*closed=*/true);
   model->removal = LOOM_SERVE_REMOVAL_DRAIN;
   EXPECT_GT(admission(400, "removing"), opened);
 }

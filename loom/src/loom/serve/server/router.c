@@ -1571,7 +1571,7 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
               IREE_SV("removing or failed registrations cannot be reopened"),
               output);
         }
-        state->closed = drain;
+        loom_serve_registry_set_admission_closed(state, drain);
         return loom_serve_router_send_model(router, state, claim,
                                             LOOM_SERVE_HTTP_STATUS_OK,
                                             /*include_status=*/true);

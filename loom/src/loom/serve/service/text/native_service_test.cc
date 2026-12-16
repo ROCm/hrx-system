@@ -180,7 +180,7 @@ class NativeTextRegistryTest : public RegisteredSourceTextServiceTest {
   }
 
   void Prepare() {
-    Model()->closed = false;
+    loom_serve_registry_set_admission_closed(Model(), /*closed=*/false);
     ASSERT_NO_FATAL_FAILURE(AdvanceRegistryUntil(
         [&] { return Model()->phase == LOOM_SERVE_REGISTRATION_READY; }));
   }
@@ -716,7 +716,7 @@ TEST_F(NativeTextRegistryTest, NativeCheckpointReleasePassesDrainedAdmission) {
                                 "retained", "conversation", &pinned));
   ASSERT_NO_FATAL_FAILURE(CompleteCheckpoint(pinned));
 
-  Model()->closed = true;
+  loom_serve_registry_set_admission_closed(Model(), /*closed=*/true);
   NativeStream waiting(nullptr, loom_serve_text_stream_close);
   IREE_ASSERT_OK(Open(body_, "waiting", &waiting));
   EXPECT_EQ(waiting, nullptr);

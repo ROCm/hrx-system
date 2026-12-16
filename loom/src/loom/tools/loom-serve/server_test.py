@@ -80,26 +80,21 @@ class ServerTest(unittest.TestCase):
                 self.post(engine, "/v1/models/undrain", selector, expected=403)
                 for client in (monitor, engine):
                     control(client, "GET", "/v1/config", 403)
-                original = control(operator, "GET", "/v1/status", 200)["data"][0][
-                    "loom"
-                ]["admission_revision"]
-                headers = {"X-Loom-If-Admission": original}
-                control(
-                    operator,
-                    "POST",
-                    "/v1/models/undrain",
-                    200,
-                    headers=headers,
-                    body=json.dumps(selector),
-                )
-                control(
-                    operator,
-                    "POST",
-                    "/v1/models/drain",
-                    412,
-                    headers=headers,
-                    body=json.dumps(selector),
-                )
+
+                def confirm(action, revision, expected):
+                    control(
+                        operator,
+                        "POST",
+                        "/v1/models/" + action,
+                        expected,
+                        headers={"X-Loom-If-Admission": revision},
+                        body=json.dumps(selector),
+                    )
+
+                original = control(operator, "GET", "/v1/status", 200)["data"][0]
+                revision = original["loom"]["admission_revision"]
+                confirm("undrain", revision, 200)
+                confirm("drain", revision, 412)
                 wait_status(operator, model="vectors", phase="idle")
                 query = {**selector, "input": ["a"], "dimensions": 2}
                 for client in (operator, monitor):
@@ -159,32 +154,27 @@ class ServerTest(unittest.TestCase):
                         response.read()
                     finally:
                         connection.close()
-                self.post(operator, "/v1/models/unregister", selector, expected=202)
+
+                # A removal confirmed before the model reopened and served
+                # new work stays stale even after the model drains again.
+                self.post(operator, "/v1/models/drain", selector)
+                confirm("unregister", revision, 412)
+                drained = control(operator, "GET", "/v1/status", 200)["data"][0]
+                current = drained["loom"]["admission_revision"]
+                # An idempotent drain preserves the current confirmation.
+                confirm("drain", current, 200)
+                confirm("unregister", current, 202)
                 while control(operator, "GET", "/v1/status", 200)["data"]:
                     pass
                 self.post(operator, "/v1/models/register", body, expected=202)
+                # Both registrations start drained. The first confirmation
+                # cannot apply to a new registration under the same name.
                 for action in ("undrain", "unregister"):
-                    control(
-                        operator,
-                        "POST",
-                        "/v1/models/" + action,
-                        412,
-                        headers=headers,
-                        body=json.dumps(selector),
-                    )
+                    confirm(action, revision, 412)
                 replacement = control(operator, "GET", "/v1/status", 200)["data"][0]
                 self.assertEqual(replacement["id"], selector["model"])
                 self.assertEqual(replacement["loom"]["status"]["admission"], "drained")
-                control(
-                    operator,
-                    "POST",
-                    "/v1/models/unregister",
-                    202,
-                    headers={
-                        "X-Loom-If-Admission": replacement["loom"]["admission_revision"]
-                    },
-                    body=json.dumps(selector),
-                )
+                confirm("unregister", replacement["loom"]["admission_revision"], 202)
                 self.assertEqual(
                     control(operator, "GET", "/v1/config", 200)["models"], []
                 )

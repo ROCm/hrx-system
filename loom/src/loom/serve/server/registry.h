@@ -258,6 +258,9 @@ typedef struct loom_serve_registered_model_t {
   loom_runtime_compilation_report_t compilation;
   // Monotonic registration identity; zero denotes an externally owned service.
   uint64_t incarnation;
+  // Changes on each admission transition, even when a later transition
+  // restores the original gate. Scoped to this incarnation.
+  uint64_t admission_revision;
   // Wall-clock Unix seconds at registration, fixed until deployment retirement.
   int64_t registered_unix_seconds;
   // Elapsed operations follow the serialized owner across worker handoffs.
@@ -330,6 +333,11 @@ const char* loom_serve_registry_admission_phase(
 // Whether new work can enter now. A weight release briefly holds arrivals
 // even when the operator's admission gate is open.
 bool loom_serve_registry_can_admit(const loom_serve_registered_model_t* model);
+
+// Applies a validated drain or reopen on the serialized owner. Repeating the
+// current state preserves outstanding confirmations for this registration.
+void loom_serve_registry_set_admission_closed(
+    loom_serve_registered_model_t* model, bool closed);
 
 // Moves a validated declaration, including its owning allocator, into a
 // stable slot on success, zeroing the caller's value. Failure changes neither.

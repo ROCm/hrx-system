@@ -293,7 +293,7 @@ TEST_F(RegistrySpeechTest, SharedOutputAndFinalHandleSurviveNameReuse) {
   IREE_ASSERT_OK(Open(FLAG_voice, &stream));
   EXPECT_EQ(stream, nullptr);
   EXPECT_EQ(Model()->phase, LOOM_SERVE_REGISTRATION_DECLARED);
-  Model()->closed = false;
+  loom_serve_registry_set_admission_closed(Model(), /*closed=*/false);
   IREE_ASSERT_OK(Open(FLAG_voice, &stream));
   EXPECT_EQ(stream, nullptr);
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
@@ -335,7 +335,7 @@ TEST_F(RegistrySpeechTest, SharedOutputAndFinalHandleSurviveNameReuse) {
       AdvanceUntil([&] { return loom_serve_registry_count(registry_) == 0; }));
   ASSERT_NO_FATAL_FAILURE(Register());
   EXPECT_GT(Model()->incarnation, incarnation);
-  Model()->closed = false;
+  loom_serve_registry_set_admission_closed(Model(), /*closed=*/false);
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
       [&] { return Model()->phase == LOOM_SERVE_REGISTRATION_READY; }));
   SpeechStream replacement(nullptr, loom_serve_speech_stream_close);
@@ -361,7 +361,7 @@ TEST_F(RegistrySpeechTest, SharedOutputAndFinalHandleSurviveNameReuse) {
 }
 
 TEST_F(RegistrySpeechTest, AbortDetachesLiveStreamsBeforeModelRetirement) {
-  Model()->closed = false;
+  loom_serve_registry_set_admission_closed(Model(), /*closed=*/false);
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
       [&] { return Model()->phase == LOOM_SERVE_REGISTRATION_READY; }));
   SpeechStream first(nullptr, loom_serve_speech_stream_close);
@@ -396,7 +396,7 @@ TEST_F(RegistrySpeechTest, AbortDetachesLiveStreamsBeforeModelRetirement) {
 
 TEST_F(RegistrySpeechTest,
        StaggeredStreamsPreserveOutputAcrossCancelledSlotReuse) {
-  Model()->closed = false;
+  loom_serve_registry_set_admission_closed(Model(), /*closed=*/false);
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
       [&] { return Model()->phase == LOOM_SERVE_REGISTRATION_READY; }));
   const std::array<const char*, 4> voices = {

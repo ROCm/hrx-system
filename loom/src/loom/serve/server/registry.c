@@ -6,6 +6,7 @@
 
 #include "loom/serve/server/registry.h"
 
+#include "iree/base/internal/csprng.h"
 #include "iree/base/internal/math.h"
 #include "loom/runtime/host/clock.h"
 #include "loom/runtime/wake.h"
@@ -34,6 +35,9 @@ struct loom_serve_registry_t {
   iree_host_size_t count;
   // Next identity assigned to a managed registration, independent of its name.
   uint64_t next_incarnation;
+  // Initial admission revision for each incarnation. A new registry can
+  // reuse the same incarnation numbers after a server restart.
+  uint64_t admission_seed;
   // Aggregate counter epoch, including borrowed history; zero if unavailable.
   iree_time_t counters_since_ns;
   // Final observations accumulated exactly once before registration slot reuse.
@@ -168,6 +172,11 @@ iree_status_t loom_serve_registry_allocate(
       IREE_STRUCT_FIELD(capacity, loom_serve_registered_model_t,
                         &models_offset),
       IREE_STRUCT_FIELD(capacity, loom_runtime_service_t, &services_offset)));
+  uint64_t admission_seed = 0;
+  if (managed_capacity) {
+    IREE_RETURN_IF_ERROR(iree_csprng_fill(
+        iree_make_byte_span(&admission_seed, sizeof(admission_seed))));
+  }
   loom_serve_registry_t* registry = NULL;
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(host_allocator, total_size, (void**)&registry));
@@ -180,6 +189,7 @@ iree_status_t loom_serve_registry_allocate(
   registry->capacity = capacity;
   registry->count = service_count;
   registry->next_incarnation = 1;
+  registry->admission_seed = admission_seed;
   registry->counters_since_ns = iree_time_now();
   for (iree_host_size_t i = 0; i < capacity; ++i) {
     registry->models[i].registry = registry;
@@ -321,6 +331,14 @@ const char* loom_serve_registry_admission_phase(
 bool loom_serve_registry_can_admit(const loom_serve_registered_model_t* model) {
   return !model->closed && model->phase == LOOM_SERVE_REGISTRATION_READY &&
          !model->deactivating_components;
+}
+
+void loom_serve_registry_set_admission_closed(
+    loom_serve_registered_model_t* model, bool closed) {
+  if (model->closed != closed) {
+    model->closed = closed;
+    ++model->admission_revision;
+  }
 }
 
 static iree_status_t loom_serve_registry_find_admission(
@@ -552,6 +570,7 @@ iree_status_t loom_serve_registry_register(
     model->stream = stream;
     model->closed = model->configuration.start_drained;
     model->incarnation = registry->next_incarnation++;
+    model->admission_revision = registry->admission_seed;
     model->registered_unix_seconds = loom_runtime_clock_now_unix_seconds();
     model->service.name = model->configuration.name;
     // Protocol metadata is known before source preparation, without model
@@ -586,7 +605,7 @@ iree_status_t loom_serve_registry_remove(loom_serve_registered_model_t* model,
         IREE_STATUS_FAILED_PRECONDITION,
         "service lifetime belongs to its application, not this registry");
   }
-  model->closed = true;
+  loom_serve_registry_set_admission_closed(model, true);
   if (model->parameter_operation ==
       LOOM_SERVE_PARAMETER_OPERATION_DEACTIVATING) {
     loom_serve_registry_deactivate_components(model, 0);
