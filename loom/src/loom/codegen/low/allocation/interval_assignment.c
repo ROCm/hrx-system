@@ -152,6 +152,7 @@ loom_low_allocation_interval_assignment_search_context(
       .retained_assignments_by_value_ordinal =
           state->context->retained_assignments_by_value_ordinal,
       .placement = state->context->placement,
+      .concat_affinity = state->context->interval_plan->concat_affinity,
       .preferences = state->context->preferences,
       .preference_workspace = &state->preference_workspace,
       .active_set = &state->active,

@@ -8,7 +8,7 @@
 
 #include <string.h>
 
-#include "iree/base/bitmap.h"
+#include "loom/codegen/low/allocation/content_identity.h"
 #include "loom/util/segmented_storage.h"
 
 // One composed source span inside its terminal concat's storage.
@@ -26,12 +26,20 @@ typedef struct loom_low_allocation_concat_span_t {
 
 #define LOOM_LOW_ALLOCATION_CONCAT_SPANS_PER_SEGMENT 1024u
 
+typedef struct loom_low_allocation_concat_use_t {
+  // Direct operation uses, saturated at two during construction.
+  uint8_t direct_use_count : 2;
+  // This value can trigger a reservation but its storage remains observable.
+  uint8_t reservation_only : 1;
+  // Requested low and high word positions. Conflicting uses set both bits.
+  uint8_t pair_positions : 2;
+} loom_low_allocation_concat_use_t;
+
 struct loom_low_allocation_concat_affinity_t {
   // Composed spans indexed by local value ordinal in fixed pooled segments.
   loom_segmented_storage_t spans;
-  // Values that can trigger an early result reservation but whose storage
-  // remains observable across the downstream concat result.
-  iree_bitmap_t reservation_only_values;
+  // Per-value use facts shared by path propagation and location selection.
+  loom_low_allocation_concat_use_t* uses;
 };
 
 static const loom_low_allocation_concat_span_t*
@@ -65,7 +73,7 @@ static void loom_low_allocation_concat_affinity_merge_span(
     if (retained->result_ordinal != LOOM_VALUE_ORDINAL_INVALID) {
       *retained = span;
       if (!can_alias_storage) {
-        iree_bitmap_set(affinity->reservation_only_values, value_ordinal);
+        affinity->uses[value_ordinal].reservation_only = true;
       }
     }
     return;
@@ -75,7 +83,7 @@ static void loom_low_allocation_concat_affinity_merge_span(
       retained->result_unit_offset == span.result_unit_offset &&
       retained->unit_count == span.unit_count) {
     if (!can_alias_storage) {
-      iree_bitmap_set(affinity->reservation_only_values, value_ordinal);
+      affinity->uses[value_ordinal].reservation_only = true;
     }
     return;
   }
@@ -117,7 +125,7 @@ bool loom_low_allocation_concat_affinity_relation_for_source(
       .priority = 1,
       .source_operand_index = LOOM_LOW_PLACEMENT_SOURCE_OPERAND_NONE,
   };
-  if (!iree_bitmap_test(affinity->reservation_only_values, source_ordinal)) {
+  if (!affinity->uses[source_ordinal].reservation_only) {
     out_relation->flags |= LOOM_LOW_PLACEMENT_RELATION_FLAG_CAN_ALIAS_STORAGE;
   }
   return true;
@@ -153,10 +161,62 @@ bool loom_low_allocation_concat_affinity_project(
   return true;
 }
 
+bool loom_low_allocation_concat_affinity_prefers_pair_word(
+    const loom_low_allocation_concat_affinity_t* affinity,
+    loom_value_ordinal_t value_ordinal, uint32_t base) {
+  return affinity &&
+         affinity->uses[value_ordinal].pair_positions == (1u << (base & 1u));
+}
+
+// Fanout precludes an early aggregate reservation, but several materialized
+// pairs can still agree on which word a scalar should occupy.
+static void loom_low_allocation_concat_affinity_record_part(
+    loom_low_allocation_concat_affinity_t* affinity,
+    const loom_low_descriptor_set_t* descriptor_set,
+    const loom_liveness_analysis_t* liveness,
+    const loom_low_placement_relation_t* part, bool unique) {
+  const loom_value_ordinal_t source = part->source_ordinal;
+  if (!loom_low_placement_relation_can_alias(part) ||
+      iree_any_bit_set(part->flags,
+                       LOOM_LOW_PLACEMENT_RELATION_FLAG_CAPTURED_PART)) {
+    loom_low_allocation_concat_affinity_reject_span(affinity, source);
+    return;
+  }
+  if (part->unit_count == 1 &&
+      iree_any_bit_set(part->flags,
+                       LOOM_LOW_PLACEMENT_RELATION_FLAG_MATERIALIZE_PART)) {
+    const loom_liveness_interval_t* result =
+        loom_liveness_interval_for_value_ordinal(liveness,
+                                                 part->result_ordinal);
+    if (result->unit_count == 2 &&
+        iree_any_bit_set(
+            descriptor_set->reg_classes[result->value_class.register_class_id]
+                .flags,
+            LOOM_LOW_REG_CLASS_FLAG_COMPOSED_EXCHANGE)) {
+      affinity->uses[source].pair_positions |= 1u << part->result_unit_offset;
+    }
+  }
+  if (!unique) {
+    loom_low_allocation_concat_affinity_reject_span(affinity, source);
+    return;
+  }
+  loom_low_placement_relation_t relation = *part;
+  loom_low_allocation_concat_affinity_project(affinity, &relation);
+  loom_low_allocation_concat_affinity_merge_span(
+      affinity, source,
+      (loom_low_allocation_concat_span_t){
+          .result_ordinal = relation.result_ordinal,
+          .source_unit_offset = relation.source_unit_offset,
+          .result_unit_offset = relation.result_unit_offset,
+          .unit_count = relation.unit_count,
+      },
+      /*can_alias_storage=*/true);
+}
+
 static bool loom_low_allocation_concat_affinity_storage_handoff_is_disjoint(
     const loom_low_allocation_unit_liveness_t* unit_liveness,
     loom_value_ordinal_t source_ordinal, uint32_t source_unit_count,
-    loom_value_ordinal_t result_ordinal) {
+    loom_value_ordinal_t result_ordinal, const uint32_t* origins) {
   const uint32_t source_point_start =
       unit_liveness->values[source_ordinal].unit_point_start;
   const uint32_t result_acquisition =
@@ -165,8 +225,10 @@ static bool loom_low_allocation_concat_affinity_storage_handoff_is_disjoint(
     return false;
   }
   for (uint32_t unit = 0; unit < source_unit_count; ++unit) {
-    if (unit_liveness->end_points[source_point_start + unit] >
-        result_acquisition) {
+    const uint32_t index = source_point_start + unit;
+    if (unit_liveness->end_points[index] > result_acquisition ||
+        (origins &&
+         unit_liveness->end_points[origins[index]] > result_acquisition)) {
       return false;
     }
   }
@@ -189,13 +251,20 @@ static iree_status_t loom_low_allocation_concat_affinity_propagate_paths(
     const loom_liveness_operation_point_t* operation =
         loom_liveness_operation_at(liveness, (uint32_t)i);
     max_operation_point = iree_max(max_operation_point, operation->end_point);
+    for (uint32_t use_index = 0; use_index < operation->direct_use_count;
+         ++use_index) {
+      const loom_value_ordinal_t ordinal = loom_liveness_operation_use_ordinal(
+          liveness, operation->use_start + use_index);
+      if (affinity->uses[ordinal].direct_use_count < 2) {
+        ++affinity->uses[ordinal].direct_use_count;
+      }
+    }
   }
 
   iree_arena_allocator_t scratch_arena;
   iree_arena_initialize(arena->block_pool, &scratch_arena);
   uint32_t* result_heads_by_point = NULL;
   uint32_t* next_result_by_ordinal = NULL;
-  uint8_t* direct_use_counts_by_ordinal = NULL;
   iree_status_t status = iree_arena_allocate_array(
       &scratch_arena, (iree_host_size_t)max_operation_point + 1,
       sizeof(*result_heads_by_point), (void**)&result_heads_by_point);
@@ -203,11 +272,6 @@ static iree_status_t loom_low_allocation_concat_affinity_propagate_paths(
     status = iree_arena_allocate_array(&scratch_arena, placement->value_count,
                                        sizeof(*next_result_by_ordinal),
                                        (void**)&next_result_by_ordinal);
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_arena_allocate_array(&scratch_arena, placement->value_count,
-                                       sizeof(*direct_use_counts_by_ordinal),
-                                       (void**)&direct_use_counts_by_ordinal);
   }
   if (!iree_status_is_ok(status)) {
     iree_arena_deinitialize(&scratch_arena);
@@ -218,21 +282,6 @@ static iree_status_t loom_low_allocation_concat_affinity_propagate_paths(
              sizeof(*result_heads_by_point));
   memset(next_result_by_ordinal, 0xFF,
          placement->value_count * sizeof(*next_result_by_ordinal));
-  memset(direct_use_counts_by_ordinal, 0,
-         placement->value_count * sizeof(*direct_use_counts_by_ordinal));
-
-  for (iree_host_size_t i = 0; i < liveness->operation_count; ++i) {
-    const loom_liveness_operation_point_t* operation =
-        loom_liveness_operation_at(liveness, (uint32_t)i);
-    for (uint32_t use_index = 0; use_index < operation->direct_use_count;
-         ++use_index) {
-      const loom_value_ordinal_t ordinal = loom_liveness_operation_use_ordinal(
-          liveness, operation->use_start + use_index);
-      if (direct_use_counts_by_ordinal[ordinal] < 2) {
-        ++direct_use_counts_by_ordinal[ordinal];
-      }
-    }
-  }
 
   for (loom_value_ordinal_t ordinal = 0; ordinal < placement->value_count;
        ++ordinal) {
@@ -261,8 +310,10 @@ static iree_status_t loom_low_allocation_concat_affinity_propagate_paths(
           loom_liveness_interval_for_value_ordinal(liveness, ordinal);
       const loom_low_allocation_concat_span_t* span =
           loom_low_allocation_concat_affinity_span(affinity, ordinal);
-      if (span->unit_count == 0 || span->source_unit_offset != 0 ||
-          span->unit_count != interval->unit_count) {
+      const bool whole_span = span->unit_count != 0 &&
+                              span->source_unit_offset == 0 &&
+                              span->unit_count == interval->unit_count;
+      if (!whole_span && !affinity->uses[ordinal].pair_positions) {
         continue;
       }
       if (result_ordinal != LOOM_VALUE_ORDINAL_INVALID) {
@@ -279,14 +330,23 @@ static iree_status_t loom_low_allocation_concat_affinity_propagate_paths(
 
     const loom_liveness_interval_t* result_interval =
         loom_liveness_interval_for_value_ordinal(liveness, result_ordinal);
-    if (result_interval->value_class.type_kind != LOOM_TYPE_REGISTER ||
-        !loom_low_reg_class_uses_explicit_physical_registers(
-            &descriptor_set->reg_classes[result_interval->value_class
-                                             .register_class_id])) {
+    const uint8_t positions = affinity->uses[result_ordinal].pair_positions;
+    if (positions == 3 ||
+        result_interval->value_class.type_kind != LOOM_TYPE_REGISTER) {
       continue;
     }
+    const loom_low_reg_class_t* result_class =
+        &descriptor_set
+             ->reg_classes[result_interval->value_class.register_class_id];
+    if (!positions &&
+        !loom_low_reg_class_uses_explicit_physical_registers(result_class)) {
+      continue;
+    }
+    // A slice can die here while the word it views remains live. Only a
+    // uniquely dying word is likely to hand its position to the result.
+    const uint32_t* origins =
+        positions ? unit_liveness->content_identity->origins : NULL;
     loom_value_ordinal_t source_ordinal = LOOM_VALUE_ORDINAL_INVALID;
-    bool source_is_ambiguous = false;
     bool source_can_handoff_storage = false;
     for (uint32_t i = 0; i < operation->direct_use_count; ++i) {
       const loom_value_ordinal_t candidate =
@@ -300,31 +360,38 @@ static iree_status_t loom_low_allocation_concat_affinity_propagate_paths(
                                            result_interval->value_class)) {
         continue;
       }
-      if (source_ordinal != LOOM_VALUE_ORDINAL_INVALID) {
-        source_is_ambiguous = true;
-        continue;
-      }
-      source_ordinal = candidate;
-      source_can_handoff_storage =
+      const bool can_handoff =
           loom_low_allocation_concat_affinity_storage_handoff_is_disjoint(
               unit_liveness, candidate, source_interval->unit_count,
-              result_ordinal);
+              result_ordinal, origins);
+      if (positions && (!can_handoff || source_ordinal == candidate)) {
+        continue;
+      }
+      if (source_ordinal != LOOM_VALUE_ORDINAL_INVALID) {
+        source_ordinal = LOOM_VALUE_ORDINAL_INVALID;
+        break;
+      }
+      source_ordinal = candidate;
+      source_can_handoff_storage = can_handoff;
     }
-    bool can_alias_storage = false;
-    if (source_is_ambiguous || source_ordinal == LOOM_VALUE_ORDINAL_INVALID) {
+    if (source_ordinal == LOOM_VALUE_ORDINAL_INVALID) {
       continue;
     }
+    if (positions) {
+      affinity->uses[source_ordinal].pair_positions |= positions;
+      continue;
+    }
+    bool can_alias_storage = false;
     if (source_can_handoff_storage) {
-      if (direct_use_counts_by_ordinal[source_ordinal] > 1) {
-        can_alias_storage = !iree_bitmap_test(affinity->reservation_only_values,
-                                              result_ordinal);
+      if (affinity->uses[source_ordinal].direct_use_count > 1) {
+        can_alias_storage = !affinity->uses[result_ordinal].reservation_only;
       } else {
         // A linear last-use chain has no competing placement to constrain.
         // Acting on every such path turns a copy-elision preference into an
         // early aggregate commitment and can make a feasible allocation fail.
         continue;
       }
-    } else if (direct_use_counts_by_ordinal[source_ordinal] != 1) {
+    } else if (affinity->uses[source_ordinal].direct_use_count != 1) {
       continue;
     }
     loom_low_allocation_concat_affinity_merge_span(
@@ -350,18 +417,10 @@ iree_status_t loom_low_allocation_concat_affinity_build(
   loom_low_allocation_concat_affinity_t* affinity = NULL;
   IREE_RETURN_IF_ERROR(
       iree_arena_allocate(arena, sizeof(*affinity), (void**)&affinity));
-  const iree_host_size_t reservation_word_count =
-      iree_bitmap_calculate_words(placement->value_count);
-  uint64_t* reservation_words = NULL;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, reservation_word_count,
-                                                 sizeof(*reservation_words),
-                                                 (void**)&reservation_words));
-  memset(reservation_words, 0,
-         reservation_word_count * sizeof(*reservation_words));
-  affinity->reservation_only_values = (iree_bitmap_t){
-      .bit_count = placement->value_count,
-      .words = reservation_words,
-  };
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, placement->value_count,
+                                                 sizeof(*affinity->uses),
+                                                 (void**)&affinity->uses));
+  memset(affinity->uses, 0, placement->value_count * sizeof(*affinity->uses));
   loom_segmented_storage_initialize(
       iree_min(placement->value_count,
                LOOM_LOW_ALLOCATION_CONCAT_SPANS_PER_SEGMENT) *
@@ -382,42 +441,15 @@ iree_status_t loom_low_allocation_concat_affinity_build(
     const loom_value_ordinal_t value = placement->storage_value_order[cursor];
     const loom_low_placement_relation_range_t range =
         placement->ranges_by_source_ordinal[value];
-    if (range.count != 1) {
-      for (uint32_t i = 0; i < range.count; ++i) {
-        const uint32_t relation_index =
-            placement->relation_indices_by_source_ordinal[range.start + i];
-        if (placement->relations[relation_index].cause ==
-            LOOM_LOW_PLACEMENT_CAUSE_LOW_CONCAT) {
-          // Authored concat policy remains authoritative even when fanout
-          // prevents retaining one destination span.
-          loom_low_allocation_concat_affinity_reject_span(affinity, value);
-          break;
-        }
+    for (uint32_t i = 0; i < range.count; ++i) {
+      const uint32_t index =
+          placement->relation_indices_by_source_ordinal[range.start + i];
+      const loom_low_placement_relation_t* part = &placement->relations[index];
+      if (part->cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_CONCAT) {
+        loom_low_allocation_concat_affinity_record_part(
+            affinity, descriptor_set, liveness, part, range.count == 1);
       }
-      continue;
     }
-    loom_low_placement_relation_t relation =
-        placement->relations
-            [placement->relation_indices_by_source_ordinal[range.start]];
-    if (relation.cause != LOOM_LOW_PLACEMENT_CAUSE_LOW_CONCAT ||
-        !loom_low_placement_relation_can_alias(&relation) ||
-        iree_any_bit_set(relation.flags,
-                         LOOM_LOW_PLACEMENT_RELATION_FLAG_CAPTURED_PART)) {
-      if (relation.cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_CONCAT) {
-        loom_low_allocation_concat_affinity_reject_span(affinity, value);
-      }
-      continue;
-    }
-    loom_low_allocation_concat_affinity_project(affinity, &relation);
-    loom_low_allocation_concat_affinity_merge_span(
-        affinity, value,
-        (loom_low_allocation_concat_span_t){
-            .result_ordinal = relation.result_ordinal,
-            .source_unit_offset = relation.source_unit_offset,
-            .result_unit_offset = relation.result_unit_offset,
-            .unit_count = relation.unit_count,
-        },
-        /*can_alias_storage=*/true);
   }
   IREE_RETURN_IF_ERROR(loom_low_allocation_concat_affinity_propagate_paths(
       affinity, descriptor_set, placement, liveness, unit_liveness, arena));

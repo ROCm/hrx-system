@@ -16,6 +16,7 @@
 #include "loom/codegen/low/allocation/active_set.h"
 #include "loom/codegen/low/allocation/assignment.h"
 #include "loom/codegen/low/allocation/assignment_map.h"
+#include "loom/codegen/low/allocation/concat_affinity.h"
 #include "loom/codegen/low/allocation/content_identity.h"
 #include "loom/codegen/low/allocation/physical_domains.h"
 #include "loom/codegen/low/allocation/preference.h"
@@ -54,6 +55,8 @@ typedef struct loom_low_allocation_search_context_t {
       retained_assignments_by_value_ordinal;
   // Function-local structural and concrete-location placement relations.
   const loom_low_placement_table_t* placement;
+  // Word order of downstream register pairs, when the function has concats.
+  const loom_low_allocation_concat_affinity_t* concat_affinity;
   // Allocation-owned bound instruction preferences, or NULL when absent.
   const loom_low_placement_preference_index_t* preferences;
   // Reusable attempt-local preference query storage.

@@ -55,6 +55,7 @@ loom_cc_library(
     srcs = ["concat_affinity.c"],
     hdrs = ["concat_affinity.h"],
     deps = [
+        ":content_identity",
         ":unit_liveness",
         "//loom/src/loom/codegen/low:placement",
         "//loom/src/loom/util:segmented_storage",
@@ -360,6 +361,7 @@ loom_cc_library(
         ":active_set",
         ":assignment",
         ":assignment_map",
+        ":concat_affinity",
         ":content_identity",
         ":live_range",
         ":physical_domains",

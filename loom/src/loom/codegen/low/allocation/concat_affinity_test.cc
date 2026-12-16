@@ -29,6 +29,14 @@ class LowConcatAffinityTest : public ::testing::Test {
   iree_status_t Build(std::vector<loom_low_placement_relation_t> relations,
                       const std::vector<loom_value_ordinal_t>& order,
                       loom_low_allocation_concat_affinity_t** out_affinity) {
+    return Build(relations, order, {}, {}, out_affinity);
+  }
+
+  iree_status_t Build(std::vector<loom_low_placement_relation_t>& relations,
+                      const std::vector<loom_value_ordinal_t>& order,
+                      const loom_low_descriptor_set_t& descriptor_set,
+                      const loom_liveness_analysis_t& liveness,
+                      loom_low_allocation_concat_affinity_t** out_affinity) {
     std::vector<loom_low_placement_relation_range_t> ranges(order.size());
     std::vector<uint32_t> indices(relations.size());
     uint32_t edge_count = 0;
@@ -62,12 +70,10 @@ class LowConcatAffinityTest : public ::testing::Test {
         .storage_value_order_count =
             static_cast<loom_value_ordinal_t>(order.size()),
     };
-    const loom_low_descriptor_set_t descriptor_set = {};
-    const loom_liveness_analysis_t empty_liveness = {};
     const loom_low_allocation_unit_liveness_t empty_unit_liveness = {};
     return loom_low_allocation_concat_affinity_build(
-        &descriptor_set, &placement, &empty_liveness, &empty_unit_liveness,
-        &arena_, out_affinity);
+        &descriptor_set, &placement, &liveness, &empty_unit_liveness, &arena_,
+        out_affinity);
   }
 
   static loom_low_placement_relation_t Concat(loom_value_ordinal_t source,
@@ -158,6 +164,56 @@ TEST_F(LowConcatAffinityTest, RejectsAmbiguousUsers) {
   loom_low_placement_relation_t relation;
   EXPECT_FALSE(loom_low_allocation_concat_affinity_relation_for_source(
       affinity, parent.source_ordinal, &relation));
+}
+
+TEST_F(LowConcatAffinityTest, PairUsersCanAgreeWithoutReservingStorage) {
+  const loom_low_reg_class_t scalar = {
+      .flags = LOOM_LOW_REG_CLASS_FLAG_PHYSICAL |
+               LOOM_LOW_REG_CLASS_FLAG_COMPOSED_EXCHANGE,
+      .allocatable_count = 8,
+      .exchange_condition_class = LOOM_LOW_REG_CLASS_NONE,
+  };
+  const loom_low_descriptor_set_t descriptors = {
+      .reg_classes = &scalar,
+      .reg_class_count = 1,
+  };
+  const uint32_t indices[] = {0, 1, 2, 3};
+  loom_liveness_interval_t intervals[4] = {};
+  for (uint32_t i : indices) {
+    intervals[i].value_class.type_kind = LOOM_TYPE_REGISTER;
+    intervals[i].unit_count = i < 2 ? 1 : 2;
+  }
+  const loom_liveness_analysis_t liveness = {
+      .intervals = intervals,
+      .interval_count = IREE_ARRAYSIZE(intervals),
+      .value_count = IREE_ARRAYSIZE(indices),
+      .value_interval_indices = indices,
+  };
+  for (bool reversed : {false, true}) {
+    SCOPED_TRACE(reversed);
+    std::vector<loom_low_placement_relation_t> parts = {
+        Concat(0, 2, 0, 0, 1),
+        Concat(1, 2, 0, 1, 1),
+        Concat(reversed ? 1 : 0, 3, 0, 0, 1),
+        Concat(reversed ? 0 : 1, 3, 0, 1, 1),
+    };
+    for (auto& part : parts) {
+      part.flags |= LOOM_LOW_PLACEMENT_RELATION_FLAG_MATERIALIZE_PART;
+    }
+    loom_low_allocation_concat_affinity_t* affinity = nullptr;
+    IREE_ASSERT_OK(
+        Build(parts, {3, 2, 1, 0}, descriptors, liveness, &affinity));
+    for (uint32_t word : {0u, 1u}) {
+      loom_low_placement_relation_t span;
+      EXPECT_FALSE(loom_low_allocation_concat_affinity_relation_for_source(
+          affinity, word, &span));
+      EXPECT_EQ(loom_low_allocation_concat_affinity_prefers_pair_word(
+                    affinity, word, 6 + word),
+                !reversed);
+      EXPECT_FALSE(loom_low_allocation_concat_affinity_prefers_pair_word(
+          affinity, word, 7 - word));
+    }
+  }
 }
 
 TEST_F(LowConcatAffinityTest, DisjointProjectionLeavesInputUnchanged) {
