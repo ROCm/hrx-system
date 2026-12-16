@@ -101,6 +101,13 @@ that preserves source semantics, then check final resources and runtime.
 Fast-math flags alone do not guarantee cheap output. Source warnings remain
 useful even when later compilation fails; missing counts are not a clean bill.
 
+`suggest kernel.report.json --expand vector.transfer_alignment` lists
+scalarized transfers for which alignment blocked an otherwise eligible vector
+rule. Check the named address, including slice offsets, indices, and every
+caller. An alignment assumption is an unchecked promise. Express it only where
+the program guarantees it, then inspect the native instructions and measure.
+[Alignment findings](https://rocm.github.io/hrx-system/loom/workflows/compile-report-queries/#find-transfers-limited-by-alignment)
+
 `show` also lists explicit source loop pipeline depths and queued SSA values;
 detailed reports include the producer/consumer operation schedule. `suggest`
 combines source policy evidence with the selected target provider's experiments.

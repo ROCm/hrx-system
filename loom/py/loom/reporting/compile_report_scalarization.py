@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import cast
 
 from loom.reporting.compile_report import (
     CompileReportDocument,
@@ -32,6 +33,8 @@ _ACTION_COUNT_FIELDS = {
 }
 
 _LEGALIZER_STRATEGIES = frozenset(("none", "target", "reference"))
+_ADDRESS_SOURCES = frozenset(("buffer", "view", "index", "layout"))
+_ALIGNMENT_SUGGESTION = "vector.transfer_alignment"
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +48,7 @@ class CompileReportScalarizationEvent:
     legalizer_strategy: str
     created_op_count: int
     erased_op_count: int
+    transfer_alignment: dict[str, object] | None
 
     @property
     def net_op_growth(self) -> int:
@@ -59,6 +63,7 @@ class CompileReportScalarizationInventory:
     legalization_op_count: int
     rewritten_op_count: int
     scalarized_op_count: int
+    alignment_limited_op_count: int
     events: tuple[CompileReportScalarizationEvent, ...]
 
 
@@ -84,6 +89,14 @@ def parse_compile_report_scalarization(
         raise CompileReportError(
             f"{path}.scalarized_op_count: exceeds rewritten operation count"
         )
+    alignment_count = _count(
+        section.get("alignment_limited_op_count", 0),
+        f"{path}.alignment_limited_op_count",
+    )
+    if alignment_count > scalarized_op_count:
+        raise CompileReportError(
+            f"{path}.alignment_limited_op_count: exceeds scalarized operation count"
+        )
     target_rewritten_op_count = _count(
         section.get("target_rewritten_op_count"),
         f"{path}.target_rewritten_op_count",
@@ -107,6 +120,7 @@ def parse_compile_report_scalarization(
             legalization_op_count=legalization_op_count,
             rewritten_op_count=rewritten_op_count,
             scalarized_op_count=scalarized_op_count,
+            alignment_limited_op_count=alignment_count,
             events=(),
         )
     if rows_value is None:
@@ -120,6 +134,7 @@ def parse_compile_report_scalarization(
     events = []
     actual_action_counts = {action: 0 for action in _ACTION_COUNT_FIELDS}
     actual_rewrite_strategy_counts = {"target": 0, "reference": 0}
+    actual_alignment_count = 0
     for position, value in enumerate(rows):
         row_path = f"{path}.rows[{position}]"
         row = _object(value, row_path)
@@ -153,6 +168,16 @@ def parse_compile_report_scalarization(
         ):
             actual_rewrite_strategy_counts[legalizer_strategy] += 1
 
+        transfer = None
+        if "transfer_alignment" in row:
+            if not scalarized:
+                raise CompileReportError(
+                    f"{row_path}.transfer_alignment: expected a scalarized transfer"
+                )
+            transfer = _parse_transfer_alignment(
+                row["transfer_alignment"], f"{row_path}.transfer_alignment"
+            )
+            actual_alignment_count += 1
         if not scalarized:
             continue
         if action != "rewritten":
@@ -172,6 +197,7 @@ def parse_compile_report_scalarization(
                 legalizer_strategy=legalizer_strategy,
                 created_op_count=created_op_count,
                 erased_op_count=erased_op_count,
+                transfer_alignment=transfer,
             )
         )
 
@@ -191,12 +217,63 @@ def parse_compile_report_scalarization(
         raise CompileReportError(
             f"{path}.scalarized_op_count: does not match scalarized rows"
         )
+    if actual_alignment_count != alignment_count:
+        raise CompileReportError(
+            f"{path}.alignment_limited_op_count: does not match transfer rows"
+        )
     return CompileReportScalarizationInventory(
         legalization_op_count=legalization_op_count,
         rewritten_op_count=rewritten_op_count,
         scalarized_op_count=scalarized_op_count,
+        alignment_limited_op_count=alignment_count,
         events=tuple(events),
     )
+
+
+def _parse_transfer_alignment(value: object, path: str) -> dict[str, object]:
+    fact = _object(value, path)
+    proven = _count(fact.get("proven_bytes"), f"{path}.proven_bytes")
+    required = _count(fact.get("required_bytes"), f"{path}.required_bytes")
+    if not 0 < proven < required or proven & (proven - 1) or required & (required - 1):
+        raise CompileReportError(f"{path}: expected increasing power-of-two alignments")
+    if _count(fact.get("lane_count"), f"{path}.lane_count") < 2:
+        raise CompileReportError(f"{path}.lane_count: expected a vector transfer")
+    _choice(fact.get("address_source"), f"{path}.address_source", _ADDRESS_SOURCES)
+    _count(fact.get("value_id"), f"{path}.value_id")
+    _optional_string(fact.get("value_name"), f"{path}.value_name")
+    if "argument_index" in fact:
+        _count(fact["argument_index"], f"{path}.argument_index")
+    if _optional_string(fact.get("filename"), f"{path}.filename"):
+        _count(fact.get("line"), f"{path}.line")
+        _count(fact.get("column"), f"{path}.column")
+    elif "line" in fact or "column" in fact:
+        raise CompileReportError(f"{path}.filename: missing for source coordinates")
+    return fact
+
+
+def _event_order(event: CompileReportScalarizationEvent) -> tuple[bool, int, int]:
+    # Prefer specific interventions even for short scalarizations.
+    return event.transfer_alignment is None, -event.net_op_growth, event.row_index
+
+
+def _transfer_site(fact: dict[str, object]) -> str:
+    name = fact.get("value_name")
+    argument = fact.get("argument_index")
+    if name:
+        address = f"%{name}"
+        if argument is not None:
+            address += f" (argument {argument})"
+    elif argument is not None:
+        address = f"argument {argument}"
+    else:
+        address = f"value ID {fact['value_id']}"
+    if fact.get("filename"):
+        address += f" at {fact['filename']}"
+        if fact["line"]:
+            address += f":{fact['line']}"
+            if fact["column"]:
+                address += f":{fact['column']}"
+    return address
 
 
 def build_scalarization_show(
@@ -211,13 +288,11 @@ def build_scalarization_show(
         "rewritten_op_count": inventory.rewritten_op_count,
         "scalarized_op_count": inventory.scalarized_op_count,
     }
+    if inventory.alignment_limited_op_count:
+        view["alignment_limited_op_count"] = inventory.alignment_limited_op_count
     if inventory.events:
         view["rows"] = [
-            _event_json(event)
-            for event in sorted(
-                inventory.events,
-                key=lambda event: (-event.net_op_growth, event.row_index),
-            )
+            _event_json(event) for event in sorted(inventory.events, key=_event_order)
         ]
     return view
 
@@ -235,14 +310,119 @@ def append_scalarization_show_text(lines: list[str], view: dict[str, object]) ->
             ),
         )
     )
-    lines.extend(
-        (
+    if "alignment_limited_op_count" in view:
+        lines.append(f"  alignment_limited={view['alignment_limited_op_count']}")
+    for row in _rows(view.get("rows", [])):
+        lines.append(
             f"  {row['function']} {row['source_op']}: "
             f"{row['created_op_count']} created, {row['erased_op_count']} erased "
             f"({int(row['net_op_growth']):+d} net), rooted at "
             f"{row['legalizer']}/{row['legalizer_strategy']}"
         )
-        for row in _rows(view.get("rows", []))
+        if "transfer_alignment" in row:
+            fact = cast(dict[str, object], row["transfer_alignment"])
+            lines.append(
+                f"    {_transfer_site(fact)} — {fact['proven_bytes']} B proven, "
+                f"{fact['required_bytes']} B required for {fact['lane_count']} lanes "
+                f"({fact['address_source']})"
+            )
+
+
+def _evidence(
+    path: str, **facts: object
+) -> tuple[CompileReportSuggestionEvidence, ...]:
+    return tuple(
+        CompileReportSuggestionEvidence(f"{path}.{field}", value)
+        for field, value in facts.items()
+    )
+
+
+def _suggest_transfer_alignment(
+    event: CompileReportScalarizationEvent, fact: dict[str, object]
+) -> CompileReportSuggestion:
+    source = fact["address_source"]
+    required = fact["required_bytes"]
+    proven = fact["proven_bytes"]
+    lanes = fact["lane_count"]
+    if source in ("buffer", "view"):
+        condition = (
+            "every caller guarantees it at the buffer start, including suballocations"
+            if source == "buffer"
+            else "every slice start satisfies it after all offsets and record strides"
+        )
+        change = (
+            f"Offsets from this {source} preserve {required} B. Carry the proof "
+            f"from the caller or allocation. The unchecked {source}.assume.alignment "
+            f"promise {{minimum_alignment = {required}}} is valid only if {condition}."
+        )
+    elif source == "index":
+        change = (
+            "Aligning the view alone is insufficient. Check the byte offset "
+            "from the indices and strides. Prove alignment for the full address "
+            "or separate aligned accesses from the scalar remainder."
+        )
+    else:
+        change = (
+            "The layout guarantees a misaligned address. Change the offset "
+            "or packing, or retain the scalar transfer."
+        )
+    path = f"{_PATH}.rows[{event.row_index}]"
+    argument = f" argument {fact['argument_index']}" if "argument_index" in fact else ""
+    return CompileReportSuggestion(
+        suggestion_id=_ALIGNMENT_SUGGESTION,
+        entry_name=event.function,
+        variant=f"{source}{argument} {proven} → {required} B",
+        example_magnitude=cast(int, lanes),
+        action=(
+            f"{event.source_op} through {_transfer_site(fact)} scalarized. "
+            f"A {lanes}-lane transfer needs {required} B alignment at the "
+            f"effective address ({proven} B proven). {change} "
+            "Recompile, inspect the native transfers, and measure runtime."
+        ),
+        evidence=_evidence(path, scalarized=True)
+        + _evidence(
+            f"{path}.transfer_alignment",
+            address_source=source,
+            proven_bytes=proven,
+            required_bytes=required,
+            lane_count=lanes,
+        ),
+    )
+
+
+def _suggest_summary(
+    document: CompileReportDocument, inventory: CompileReportScalarizationInventory
+) -> CompileReportSuggestion:
+    count = inventory.scalarized_op_count
+    limited = inventory.alignment_limited_op_count
+    if limited:
+        suggestion_id = _ALIGNMENT_SUGGESTION
+        action = (
+            "Alignment blocked an otherwise eligible vector transfer for "
+            f"{limited} of {count} scalarized operations. Recompile with "
+            "--compile-report=details to see the addresses, proven alignments, "
+            "and target requirements."
+        )
+        evidence = _evidence(
+            _PATH, scalarized_op_count=count, alignment_limited_op_count=limited
+        )
+    else:
+        suggestion_id = "vector.inspect_scalarization"
+        action = (
+            f"{count} source {'operation' if count == 1 else 'operations'} "
+            "expanded into scalar lanes. Recompile with --compile-report=details "
+            "to identify each source operation and inspect the final instructions."
+        )
+        evidence = _evidence(
+            _PATH,
+            scalarized_op_count=count,
+            rewritten_op_count=inventory.rewritten_op_count,
+        )
+    return CompileReportSuggestion(
+        suggestion_id=suggestion_id,
+        entry_name=_summary_entry_name(document),
+        action=action,
+        evidence=evidence,
     )
 
 
@@ -254,39 +434,15 @@ def suggest_scalarization(
     if inventory is None or inventory.scalarized_op_count == 0:
         return ()
     if not inventory.events:
-        entry_name = _summary_entry_name(document)
-        operation_noun = (
-            "operation" if inventory.scalarized_op_count == 1 else "operations"
-        )
-        return (
-            CompileReportSuggestion(
-                suggestion_id="vector.inspect_scalarization",
-                entry_name=entry_name,
-                action=(
-                    f"{inventory.scalarized_op_count} source {operation_noun} "
-                    "expanded through scalar target legalization. Regenerate "
-                    "this compilation with --compile-report=details to identify "
-                    "each source operation, then replace its scalar fallback "
-                    "with a target-vector lowering."
-                ),
-                evidence=(
-                    CompileReportSuggestionEvidence(
-                        f"{_PATH}.scalarized_op_count",
-                        inventory.scalarized_op_count,
-                    ),
-                    CompileReportSuggestionEvidence(
-                        f"{_PATH}.rewritten_op_count",
-                        inventory.rewritten_op_count,
-                    ),
-                ),
-            ),
-        )
+        return (_suggest_summary(document, inventory),)
 
     suggestions = []
-    for event in sorted(
-        inventory.events,
-        key=lambda event: (-event.net_op_growth, event.row_index),
-    ):
+    for event in sorted(inventory.events, key=_event_order):
+        if event.transfer_alignment is not None:
+            suggestions.append(
+                _suggest_transfer_alignment(event, event.transfer_alignment)
+            )
+            continue
         path = f"{_PATH}.rows[{event.row_index}]"
         suggestions.append(
             CompileReportSuggestion(
@@ -298,22 +454,19 @@ def suggest_scalarization(
                     f"{event.function} created {event.created_op_count} "
                     f"operations and erased {event.erased_op_count} "
                     f"({event.net_op_growth:+d} net) while expanding vector "
-                    "semantics into scalar lanes. Keep the rewrite lineage "
-                    "vector-native, recompile until scalarized=false, then "
-                    "compare final code size, register pressure, spills, "
-                    "instruction count, and measured runtime with the workload "
-                    "held fixed."
+                    "semantics into scalar lanes. Check whether the final "
+                    "instructions still operate on individual lanes. Compare "
+                    "vector alternatives at fixed workload, including code size, "
+                    "register pressure, spills, and measured runtime."
                 ),
-                evidence=tuple(
-                    CompileReportSuggestionEvidence(f"{path}.{field}", value)
-                    for field, value in (
-                        ("scalarized", True),
-                        ("source_op", event.source_op),
-                        ("legalizer", event.legalizer),
-                        ("legalizer_strategy", event.legalizer_strategy),
-                        ("created_op_count", event.created_op_count),
-                        ("erased_op_count", event.erased_op_count),
-                    )
+                evidence=_evidence(
+                    path,
+                    scalarized=True,
+                    source_op=event.source_op,
+                    legalizer=event.legalizer,
+                    legalizer_strategy=event.legalizer_strategy,
+                    created_op_count=event.created_op_count,
+                    erased_op_count=event.erased_op_count,
                 ),
             )
         )
@@ -331,7 +484,7 @@ def _summary_entry_name(document: CompileReportDocument) -> str:
 
 
 def _event_json(event: CompileReportScalarizationEvent) -> dict[str, object]:
-    return {
+    row: dict[str, object] = {
         "index": event.row_index,
         "function": event.function,
         "source_op": event.source_op,
@@ -341,6 +494,9 @@ def _event_json(event: CompileReportScalarizationEvent) -> dict[str, object]:
         "erased_op_count": event.erased_op_count,
         "net_op_growth": event.net_op_growth,
     }
+    if event.transfer_alignment is not None:
+        row["transfer_alignment"] = event.transfer_alignment
+    return row
 
 
 def _object(value: object, path: str) -> dict[str, object]:

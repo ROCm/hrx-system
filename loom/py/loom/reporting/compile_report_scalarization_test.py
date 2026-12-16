@@ -10,6 +10,10 @@ import pytest
 
 from loom.reporting.compile_report import CompileReportError, parse_compile_report
 from loom.reporting.compile_report_scalarization import suggest_scalarization
+from loom.reporting.compile_report_suggestions import (
+    CompileReportSuggestionResult,
+    build_compile_report_suggestions,
+)
 from loom.reporting.compile_report_view import (
     build_compile_report_show,
     format_compile_report_show_text,
@@ -165,4 +169,129 @@ def test_rejects_scalarization_count_that_disagrees_with_rows() -> None:
     report["target_legalization"]["scalarized_op_count"] = 2
 
     with pytest.raises(CompileReportError, match="scalarized_op_count"):
+        parse_compile_report(report)
+
+
+def _transfer(source: str, **details: object) -> dict[str, object]:
+    return {
+        "proven_bytes": 2,
+        "required_bytes": 4,
+        "lane_count": 4,
+        "address_source": source,
+        "value_id": 50,
+        **details,
+    }
+
+
+def _transfer_report(*transfers: dict[str, object]) -> dict[str, object]:
+    report = _report()
+    section = report["target_legalization"]
+    section["alignment_limited_op_count"] = len(transfers)
+    for field in (
+        "count",
+        "rewritten_op_count",
+        "scalarized_op_count",
+        "target_rewritten_op_count",
+    ):
+        section[field] += len(transfers)
+    for i, fact in enumerate(transfers, start=2):
+        row = _row(i, "vector.load", scalarized=True, strategy="target", created=5)
+        row["legalizer"] = "spirv"
+        row["contract_outcome"] = "unsupported"
+        row["transfer_alignment"] = fact
+        section["rows"].append(row)
+    return report
+
+
+def test_alignment_advice_groups_repeated_sites_and_keeps_arguments_separate() -> None:
+    first = _transfer(
+        "buffer",
+        value_name="arena",
+        argument_index=0,
+        filename="model.loom",
+        line=42,
+        column=7,
+    )
+    document = parse_compile_report(
+        _transfer_report(
+            first,
+            _transfer("buffer", lane_count=2, argument_index=0),
+            _transfer("buffer", value_id=55, value_name="output", argument_index=1),
+            _transfer("view", value_id=88, value_name="slice"),
+        )
+    )
+    show = build_compile_report_show(document)
+    assert show["scalarization"]["alignment_limited_op_count"] == 4
+    assert show["scalarization"]["rows"][0]["transfer_alignment"] == first
+    text = format_compile_report_show_text(show)
+    assert "%arena (argument 0) at model.loom:42:7" in text
+    assert "2 B proven, 4 B required for 4 lanes" in text
+
+    result = CompileReportSuggestionResult(
+        "source", None, suggest_scalarization(document)
+    )
+    buffer, output, view, gather = build_compile_report_suggestions(document, result)[
+        "findings"
+    ]
+    assert buffer["id"] == view["id"] == "vector.transfer_alignment"
+    assert buffer["match_count"] == 2
+    assert "%output (argument 1)" in output["action"]
+    assert "%arena (argument 0) at model.loom:42:7" in buffer["action"]
+    assert "unchecked buffer.assume.alignment" in buffer["action"]
+    assert "{minimum_alignment = 4} is valid only if every caller" in buffer["action"]
+    evidence = buffer["evidence"]
+    assert (
+        evidence["target_legalization.rows[2].transfer_alignment.required_bytes"] == 4
+    )
+    assert "view.assume.alignment" in view["action"]
+    assert "every slice start" in view["action"]
+    assert gather["id"] == "vector.eliminate_scalarization"
+    expanded = build_compile_report_suggestions(
+        document, result, expand="vector.transfer_alignment"
+    )
+    assert expanded["match_count"] == 4
+    assert "through argument 0" in expanded["findings"][1]["action"]
+
+
+def test_index_and_layout_do_not_suggest_an_alignment_promise() -> None:
+    document = parse_compile_report(
+        _transfer_report(_transfer("index"), _transfer("layout"))
+    )
+    index, layout, _ = suggest_scalarization(document)
+    assert "indices and strides" in index.action
+    assert "value ID 50" in index.action
+    assert "misaligned address" in layout.action
+    assert ".assume" not in index.action + layout.action
+
+
+def test_summary_identifies_alignment_as_actionable_without_inventing_a_proof() -> None:
+    report = _report(details=False)
+    report["target_legalization"]["alignment_limited_op_count"] = 1
+    document = parse_compile_report(report)
+    show = build_compile_report_show(document)
+    assert "alignment_limited=1" in format_compile_report_show_text(show)
+    (suggestion,) = suggest_scalarization(document)
+    assert suggestion.suggestion_id == "vector.transfer_alignment"
+    assert "--compile-report=details" in suggestion.action
+    assert "minimum_alignment" not in suggestion.action
+
+
+def test_invalid_or_inconsistent_transfer_evidence_is_rejected() -> None:
+    for change in (
+        {"proven_bytes": 0},
+        {"required_bytes": 2},
+        {"required_bytes": 7},
+        {"lane_count": 1},
+        {"address_source": "unknown"},
+        {"value_id": None},
+    ):
+        report = _transfer_report(_transfer("buffer", **change))
+        with pytest.raises(CompileReportError, match="transfer_alignment"):
+            parse_compile_report(report)
+    report = _transfer_report(_transfer("buffer"))
+    report["target_legalization"]["alignment_limited_op_count"] = 0
+    with pytest.raises(CompileReportError, match="alignment_limited_op_count"):
+        parse_compile_report(report)
+    report["target_legalization"]["rows"][2]["scalarized"] = False
+    with pytest.raises(CompileReportError, match="transfer_alignment"):
         parse_compile_report(report)

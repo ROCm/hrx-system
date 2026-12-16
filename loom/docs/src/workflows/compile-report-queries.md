@@ -264,6 +264,45 @@ jq '.source_low.selection_summaries.rows[]? |
     with_entries(select(.value != null))' report.json
 ```
 
+## Find transfers limited by alignment
+
+`suggest` identifies scalarized loads and stores where the compiler tried a
+vector transfer and only its address alignment requirement failed. Summaries
+include `target_legalization.alignment_limited_op_count` when at least one
+source operation qualifies. With `--compile-report=details`, the
+default suggestion groups examples by address category, argument position, and
+alignment pair. Expand it to see each access and any retained source location.
+
+```shell
+loom-compile-report suggest kernel.report.json --expand vector.transfer_alignment
+jq '.target_legalization.rows[]? | select(.transfer_alignment) |
+    {function, source_op, transfer_alignment}' kernel.report.json
+```
+
+For example, a load through `%arena` with `proven_bytes = 2`,
+`required_bytes = 4`, and `lane_count = 4` needs a four-byte-aligned start
+for a four-lane rule. This is the smallest requirement among the eligible
+rules the compiler tried. A wide load split into several packets counts once.
+The address category tells you where to investigate.
+
+| `address_source` | What to check |
+| --- | --- |
+| `buffer` | The displacements preserve the required alignment. Check the buffer start at every caller, including any suballocation. |
+| `view` | Check the first byte of the named view after slicing. An aligned allocation can contain unaligned slices. |
+| `index` | The offset from the view may lose alignment. Check indices and strides or separate the aligned region. |
+| `layout` | The address is provably misaligned. Change the layout or keep the scalar transfer. |
+
+A 210-byte record stride preserves two-byte alignment. Even from a
+256-byte-aligned allocation, every other record starts two bytes off a
+four-byte boundary. An unconditional four-byte promise on those slices would
+be incorrect.
+
+[Carry existing alignment guarantees](../guide/buffers-views-memory.md#aligned-bases-enable-wide-transfers)
+from the allocation or caller. `buffer.assume.alignment` and
+`view.assume.alignment` make unchecked promises. Use the result only when
+the named address satisfies the promise on every path. Recompile, check the
+remaining scalarizations and final instructions, and measure the workload.
+
 ## Inspect cache preferences
 
 A valid [cache preference](../guide/buffers-views-memory.md#describe-reuse-on-individual-accesses)

@@ -332,6 +332,10 @@ retained. Explicit **Scalar lane expansion** feedback remains separate: even a
 short scalarization can replace a useful vector path. Retained source warnings
 remain available if compilation subsequently fails.
 
+When address alignment alone excludes a vector transfer, `suggest` shows
+[the smallest useful alignment and the address to check](compile-report-queries.md#find-transfers-limited-by-alignment).
+This finding applies even below the five-operation threshold.
+
 These counts describe operations emitted at one compiler stage, not final
 hardware instructions or elapsed time. A source operation can appear at several
 stages; adding those rows would double-count work. They also do not reconstruct

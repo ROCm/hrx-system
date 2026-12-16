@@ -764,12 +764,12 @@ def format_compile_report_show_text(view: dict[str, object]) -> str:
         append_pipeline_phase_copies_text(
             lines, _expect_list(view["pipeline_phase_copies"])
         )
-    expansions = view.get("expansions")
-    if isinstance(expansions, dict):
-        append_expansion_show_text(lines, expansions)
     scalarization = view.get("scalarization")
     if isinstance(scalarization, dict):
         append_scalarization_show_text(lines, scalarization)
+    expansions = view.get("expansions")
+    if isinstance(expansions, dict):
+        append_expansion_show_text(lines, expansions)
 
     if not entries and commands is None:
         lines.append("  entries: none")
