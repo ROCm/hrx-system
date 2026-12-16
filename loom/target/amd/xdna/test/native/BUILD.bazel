@@ -125,6 +125,17 @@ loom_test(
 )
 
 loom_test(
+    name = "packed_field_execution_test",
+    benchmark_smoke = False,
+    execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
+    module = "//loom/src/loom/test/corpus/memory/packed:memory_packed_transport",
+    workloads = {
+        "exchange": {"case": "exchange_packed_field_bits"},
+        "snapshot": {"case": "packed_field_snapshot"},
+    },
+)
+
+loom_test(
     name = "gated_projection_execution_test",
     srcs = [
         "gated_projection.loom",

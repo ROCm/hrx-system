@@ -54,12 +54,22 @@ static bool loom_aie2p_vector_transfer_carrier(
     return false;
   }
   // An admitted carrier has a static extent of at most four X packets.
-  const uint32_t units_per_lane =
-      loom_scalar_type_bitwidth(element) == 64 ? 2u : 1u;
-  const uint32_t scalar_unit_count =
-      (uint32_t)loom_type_dim_static_size_at(type, 0) * units_per_lane;
+  const uint32_t lane_count = (uint32_t)loom_type_dim_static_size_at(type, 0);
+  const uint32_t element_bytes = loom_scalar_type_bitwidth(element) / 8u;
+  const uint32_t units_per_lane = element_bytes == 8 ? 2u : 1u;
+  const uint32_t scalar_unit_count = lane_count * units_per_lane;
   if (scalar_unit_count <= LOOM_AIE2P_VECTOR_TRANSFER_DISPLACEMENT_COUNT) {
-    return false;
+    // A reduced-alignment field can need several displacements per scalar
+    // register. Let the cursor use the actual address proof for those pieces.
+    const loom_value_id_t view = load ? loom_vector_load_view(source_op)
+                                      : loom_vector_store_view(source_op);
+    const uint32_t alignment =
+        loom_type_view_alignment_override(loom_module_value_type(module, view));
+    if (!alignment ||
+        lane_count * element_bytes <=
+            LOOM_AIE2P_VECTOR_TRANSFER_DISPLACEMENT_COUNT * alignment) {
+      return false;
+    }
   }
   // The scalar budget applies to the captured value, even when legalization
   // is asking whether a single packet of a wider snapshot can be transferred.
@@ -67,14 +77,18 @@ static bool loom_aie2p_vector_transfer_carrier(
       scalar_unit_count <= LOOM_AIE2P_VECTOR_TRANSFER_SCALAR_BUDGET &&
       projection.source_lane_count <=
           LOOM_AIE2P_VECTOR_TRANSFER_SCALAR_BUDGET / units_per_lane) {
-    // Stores and extracts can forward individual scalar lanes. An elementwise
-    // consumer needs the whole packet, often alongside several others. Build
-    // it as we load to avoid keeping a separate register live for each read.
+    // Stores and extracts can forward individual scalar lanes. Elementwise
+    // operations and bitcasts consume a packet. Build it as we load to avoid
+    // keeping a separate register live for each read.
     const loom_value_t* value = loom_module_value(module, payload);
     if (load) {
       const loom_use_t* use = loom_value_single_use(value);
-      if (!use || !iree_any_bit_set(loom_use_user_op(*use)->traits,
-                                    LOOM_TRAIT_ELEMENTWISE)) {
+      if (!use) {
+        return false;
+      }
+      const loom_op_t* user = loom_use_user_op(*use);
+      if (!loom_vector_bitcast_isa(user) &&
+          !iree_any_bit_set(user->traits, LOOM_TRAIT_ELEMENTWISE)) {
         return false;
       }
     } else if (!loom_value_is_block_arg(value)) {

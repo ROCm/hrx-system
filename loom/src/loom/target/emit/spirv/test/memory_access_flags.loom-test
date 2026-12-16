@@ -131,3 +131,115 @@ func.def @streaming_copy(%input: buffer, %output: buffer) {
                OpStore %29 %second Volatile|Aligned 4
                OpReturn
                OpFunctionEnd
+
+// ====
+// RUN: emit spirv-dis target=spirv:vulkan1.3+bda features=STORAGE_BUFFER_8BIT_ACCESS,INT16,STORAGE_BUFFER_16BIT_ACCESS validate
+// REQUIRES: spirv-dis, spirv-val
+
+// A byte pair crosses a halfword boundary without Int8 arithmetic. Each
+// volatile access must address its own component. Two halfwords can travel
+// together at the word-aligned destination, even with a split source.
+low.func.def public target<spirv.logical.core> abi(shader_entry_point) @packed_fields(%base: reg<spirv.ptr.storage_buffer>) asm {
+  %one = OpConstant.offset64 1
+  %bytes = OpPtrAccessChain.storage_buffer.v2u8.byte_offset %base, %one
+  %pair = OpLoad.storage_buffer.v2u8<volatile> %bytes
+  OpStore.storage_buffer.v2u8<volatile> %bytes, %pair
+  %two = OpConstant.offset64 2
+  %source = OpPtrAccessChain.storage_buffer.v2i16.byte_offset %base, %two
+  %halves = OpLoad.storage_buffer.v2i16<non_temporal> %source
+  %four = OpConstant.offset64 4
+  %target = OpPtrAccessChain.storage_buffer.v2i16.byte_offset %base, %four
+  OpStore.storage_buffer.v2i16 %target, %halves {alignment_log2 = 2}
+  return
+}
+
+// ----
+               OpCapability Shader
+               OpCapability VulkanMemoryModel
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability Int64
+               OpCapability Int16
+               OpCapability StorageBuffer8BitAccess
+               OpCapability StorageBuffer16BitAccess
+               OpExtension "SPV_KHR_vulkan_memory_model"
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpExtension "SPV_KHR_8bit_storage"
+               OpExtension "SPV_KHR_16bit_storage"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %packed_fields "packed_fields"
+               OpExecutionMode %packed_fields LocalSize 1 1 1
+               OpName %packed_fields "packed_fields"
+               OpName %base "base"
+               OpName %one "one"
+               OpName %bytes "bytes"
+               OpName %pair "pair"
+               OpName %two "two"
+               OpName %source "source"
+               OpName %halves "halves"
+               OpName %four "four"
+               OpName %target "target"
+               OpMemberDecorate %_struct_6 0 Offset 0
+               OpDecorate %_struct_6 Block
+               OpDecorate %4 DescriptorSet 0
+               OpDecorate %4 Binding 0
+               OpDecorate %_ptr_PhysicalStorageBuffer_v2uchar ArrayStride 2
+               OpDecorate %_ptr_PhysicalStorageBuffer_uchar ArrayStride 1
+               OpDecorate %_ptr_PhysicalStorageBuffer_v2short ArrayStride 4
+               OpDecorate %_ptr_PhysicalStorageBuffer_short ArrayStride 2
+        %int = OpTypeInt 32 1
+      %int_0 = OpConstant %int 0
+      %ulong = OpTypeInt 64 0
+  %_struct_6 = OpTypeStruct %ulong
+%_ptr_StorageBuffer__struct_6 = OpTypePointer StorageBuffer %_struct_6
+%_ptr_StorageBuffer_ulong = OpTypePointer StorageBuffer %ulong
+          %4 = OpVariable %_ptr_StorageBuffer__struct_6 StorageBuffer
+       %void = OpTypeVoid
+         %10 = OpTypeFunction %void
+        %one = OpConstant %ulong 1
+      %uchar = OpTypeInt 8 0
+    %v2uchar = OpTypeVector %uchar 2
+%_ptr_PhysicalStorageBuffer_v2uchar = OpTypePointer PhysicalStorageBuffer %v2uchar
+       %uint = OpTypeInt 32 0
+     %v2uint = OpTypeVector %uint 2
+%_ptr_PhysicalStorageBuffer_uchar = OpTypePointer PhysicalStorageBuffer %uchar
+     %uint_0 = OpConstant %uint 0
+     %uint_1 = OpConstant %uint 1
+        %two = OpConstant %ulong 2
+      %short = OpTypeInt 16 1
+    %v2short = OpTypeVector %short 2
+%_ptr_PhysicalStorageBuffer_v2short = OpTypePointer PhysicalStorageBuffer %v2short
+%_ptr_PhysicalStorageBuffer_short = OpTypePointer PhysicalStorageBuffer %short
+       %four = OpConstant %ulong 4
+%packed_fields = OpFunction %void None %10
+         %11 = OpLabel
+         %12 = OpAccessChain %_ptr_StorageBuffer_ulong %4 %int_0
+       %base = OpLoad %ulong %12 Aligned 8
+         %15 = OpIAdd %ulong %base %one
+      %bytes = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_v2uchar %15
+         %25 = OpAccessChain %_ptr_PhysicalStorageBuffer_uchar %bytes %uint_0
+         %26 = OpLoad %uchar %25 Volatile|Aligned 1
+         %27 = OpUConvert %uint %26
+         %29 = OpAccessChain %_ptr_PhysicalStorageBuffer_uchar %bytes %uint_1
+         %30 = OpLoad %uchar %29 Volatile|Aligned 1
+         %31 = OpUConvert %uint %30
+       %pair = OpCompositeConstruct %v2uint %27 %31
+         %32 = OpAccessChain %_ptr_PhysicalStorageBuffer_uchar %bytes %uint_0
+         %33 = OpCompositeExtract %uint %pair 0
+         %34 = OpUConvert %uchar %33
+               OpStore %32 %34 Volatile|Aligned 1
+         %35 = OpAccessChain %_ptr_PhysicalStorageBuffer_uchar %bytes %uint_1
+         %36 = OpCompositeExtract %uint %pair 1
+         %37 = OpUConvert %uchar %36
+               OpStore %35 %37 Volatile|Aligned 1
+         %39 = OpIAdd %ulong %base %two
+     %source = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_v2short %39
+         %46 = OpAccessChain %_ptr_PhysicalStorageBuffer_short %source %uint_0
+         %47 = OpLoad %short %46 Aligned|Nontemporal 2
+         %48 = OpAccessChain %_ptr_PhysicalStorageBuffer_short %source %uint_1
+         %49 = OpLoad %short %48 Aligned|Nontemporal 2
+     %halves = OpCompositeConstruct %v2short %47 %49
+         %51 = OpIAdd %ulong %base %four
+     %target = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_v2short %51
+               OpStore %target %halves Aligned 4
+               OpReturn
+               OpFunctionEnd

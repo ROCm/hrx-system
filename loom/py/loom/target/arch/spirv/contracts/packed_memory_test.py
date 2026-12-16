@@ -6,7 +6,7 @@
 
 from loom.target.arch.spirv.contracts.packed_memory import (
     packed_storage_buffer_rules,
-    word_vector_storage_rules,
+    packed_vector_storage_rules,
 )
 from loom.target.arch.spirv.features import feature_bits_value
 from loom.target.contracts import GuardKind, SourceMemoryOperation
@@ -132,9 +132,9 @@ def test_byte_pair_register_conversion_requires_only_the_source_format() -> None
     }
 
 
-def test_word_vectors_cover_only_complete_contiguous_words() -> None:
+def test_vector_packets_cover_only_complete_contiguous_payloads() -> None:
     signatures = set()
-    for rule in word_vector_storage_rules():
+    for rule in packed_vector_storage_rules():
         (transfer,) = [step for step in rule.emit if step.descriptor.effects]
         footprint = transfer.source_memory
         assert footprint is not None
@@ -146,7 +146,7 @@ def test_word_vectors_cover_only_complete_contiguous_words() -> None:
         assert view.elements == value.elements
         assert value.lanes == footprint.vector_lane_count
         assert footprint.element_byte_count == footprint.vector_lane_byte_stride
-        assert footprint.minimum_alignment == 4
+        assert footprint.minimum_alignment in (2, 4)
         assert transfer.descriptor.effects[0].width_bits == (
             8 * value.lanes * footprint.element_byte_count
         )
@@ -155,24 +155,39 @@ def test_word_vectors_cover_only_complete_contiguous_words() -> None:
         )
         assert "workgroup" not in footprint.memory_spaces
         features = 0
+        guarded = {
+            guard.descriptor.key
+            for guard in rule.guards
+            if guard.kind is GuardKind.DESCRIPTOR_AVAILABLE
+        }
         for step in rule.emit:
             for mask in step.descriptor.feature_mask_words:
+                assert step.descriptor.key in guarded
                 features |= mask
         signatures.update(
-            (element, value.lanes, footprint.operation, features)
+            (
+                element,
+                value.lanes,
+                footprint.minimum_alignment,
+                footprint.operation,
+                features,
+            )
             for element in value.elements
         )
+    halfwords = feature_bits_value(("int16", "storage_buffer_16bit_access"))
     assert signatures == {
-        (element, lanes, op, feature_bits_value(atoms))
-        for element, counts, atoms in (
-            ("i8", (4,), ("int8",)),
-            ("f8E4M3", (4,), ("int8",)),
-            ("f8E5M2", (4,), ("int8",)),
-            ("i16", (2, 4), ("int16",)),
-            ("f16", (2, 4), ("float16",)),
-            ("bf16", (2, 4), ("bfloat16_type_khr",)),
-            ("bf16", (2, 4), ()),
+        (element, lanes, alignment, op, feature_bits_value(atoms) | memory)
+        for element, size, atoms in (
+            ("i8", 1, ("int8",)),
+            ("f8E4M3", 1, ("int8",)),
+            ("f8E5M2", 1, ("int8",)),
+            ("i16", 2, ("int16",)),
+            ("f16", 2, ("float16",)),
+            ("bf16", 2, ("bfloat16_type_khr",)),
+            ("bf16", 2, ()),
         )
-        for lanes in counts
+        for lanes in (2, 4)
+        for alignment, memory in ((2, halfwords), (4, 0))
+        if size < alignment <= lanes * size
         for op in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
     }

@@ -1,78 +1,88 @@
-// RUN: with-checks emit source-low target=spirv:vulkan1.3+bda+extended-types output=low control-flow=structured-low
+// RUN: emit spirv-low target=spirv:vulkan1.3+bda+extended-types control-flow=structured-low
 
-// Packed byte accesses retain their byte alignment when split into words.
-kernel.def @byte_origin() {
-  %c1 = index.constant 1 : index
-  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
-} launch(%input: buffer, %output: buffer) {
-  %aligned = buffer.assume.alignment %input {minimum_alignment = 64} : buffer
-  %source, %destination = buffer.assume.noalias %aligned, %output : buffer, buffer
-  %start = index.constant 1 : offset
-  %c0 = index.constant 0 : offset
-  %source_view = buffer.view %source[%start] : buffer -> view<32xi8>
-  %value = vector.load %source_view[0] : view<32xi8> -> vector<32xi8>
-  %destination_view = buffer.view %destination[%c0] : buffer -> view<32xi8>
-  vector.store %value, %destination_view[0] : vector<32xi8>, view<32xi8>
-  kernel.return
+// An odd source can only supply bytes. The captured pair can still be
+// written as one halfword even when the ranges overlap.
+func.def @byte_origin(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %aligned[%origin] : buffer -> view<4xi8>
+  %pair = vector.load %bytes[1] : view<4xi8> -> vector<2xi8>
+  vector.store %pair, %bytes[2] : vector<2xi8>, view<4xi8>
+  func.return
 }
 
 // ----
-CHECK: * = OpConstant.offset64 1
-CHECK: * = OpConstant.offset64 32
-CHECK: * = OpConstant.offset64 0
-CHECK: * = OpConstant.offset64 31
-CHECK-COUNT-32: * = OpLoad.storage_buffer.i8 *
-CHECK-COUNT-32: OpStore.storage_buffer.i8 *
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @byte_origin(%aligned: reg<spirv.ptr.storage_buffer>) asm {
+  %9 = OpConstant.offset64 1
+  %10 = OpPtrAccessChain.storage_buffer.i8.byte_offset %aligned, %9
+  %11 = OpLoad.storage_buffer.i8 %10
+  %12 = OpConstant.offset64 2
+  %13 = OpPtrAccessChain.storage_buffer.i8.byte_offset %aligned, %12
+  %14 = OpLoad.storage_buffer.i8 %13 {alignment_log2 = 1}
+  %pair = OpCompositeConstruct.v2i8 %11, %14
+  %16 = OpBitcast.v2i8.i16 %pair
+  %18 = OpPtrAccessChain.storage_buffer.i16.byte_offset %aligned, %12
+  OpStore.storage_buffer.i16 %18, %16
+  return
+}
 
 // ====
 
-// A halfword origin preserves two-byte alignment within a wider payload.
-kernel.def @halfword_origin() {
-  %c1 = index.constant 1 : index
-  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
-} launch(%input: buffer, %output: buffer) {
-  %aligned = buffer.assume.alignment %input {minimum_alignment = 64} : buffer
-  %source, %destination = buffer.assume.noalias %aligned, %output : buffer, buffer
-  %start = index.constant 2 : offset
-  %c0 = index.constant 0 : offset
-  %source_view = buffer.view %source[%start] : buffer -> view<16xi16>
-  %value = vector.load %source_view[0] : view<16xi16> -> vector<16xi16>
-  %destination_view = buffer.view %destination[%c0] : buffer -> view<16xi16>
-  vector.store %value, %destination_view[0] : vector<16xi16>, view<16xi16>
-  kernel.return
+// Byte arithmetic consumes the same word whether the bitcast from a pair
+// of halfwords is explicit or introduced by memory selection.
+func.def @halfword_origin(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
+  %origin = index.constant 0 : offset
+  %halves = buffer.view %aligned[%origin] : buffer -> view<3xi16>
+  %bytes = buffer.view %aligned[%origin] : buffer -> view<6xi8>
+  %pair = vector.load %halves[1] : view<3xi16> -> vector<2xi16>
+  %lanes = vector.bitcast %pair : vector<2xi16> to vector<4xi8>
+  %mask = vector.splati 15 : vector<4xi8>
+  %nibbles = vector.andi %lanes, %mask : vector<4xi8>
+  vector.store %nibbles, %bytes[2] : vector<4xi8>, view<6xi8>
+  func.return
 }
 
 // ----
-CHECK: * = OpConstant.offset64 2
-CHECK: * = OpConstant.offset64 32
-CHECK: * = OpConstant.offset64 0
-CHECK: * = OpConstant.offset64 30
-CHECK-COUNT-16: * = OpLoad.storage_buffer.i16 *
-CHECK-COUNT-16: OpStore.storage_buffer.i16 *
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @halfword_origin(%aligned: reg<spirv.ptr.storage_buffer>) asm {
+  %13 = OpConstant.offset64 2
+  %14 = OpPtrAccessChain.storage_buffer.i16.byte_offset %aligned, %13
+  %15 = OpLoad.storage_buffer.i16 %14
+  %16 = OpConstant.offset64 4
+  %17 = OpPtrAccessChain.storage_buffer.i16.byte_offset %aligned, %16
+  %18 = OpLoad.storage_buffer.i16 %17 {alignment_log2 = 2}
+  %pair = OpCompositeConstruct.v2i16 %15, %18
+  %20 = OpBitcast.v2i16.i32 %pair
+  %22 = OpConstant.i8 15
+  %mask = OpCompositeConstruct.v4i8 %22, %22, %22, %22
+  %25 = OpBitcast.v4i8.i32 %mask
+  %26 = OpBitwiseAnd %20, %25
+  %29 = OpBitcast.i32.v2i16 %26
+  %31 = OpPtrAccessChain.storage_buffer.v2i16.byte_offset %aligned, %13
+  OpStore.storage_buffer.v2i16 %31, %29
+  return
+}
 
 // ====
 
-// The source owns eight aligned words. The destination only proves byte
-// alignment and retains its byte stores.
-kernel.def @word_origin() {
-  %c1 = index.constant 1 : index
-  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
-} launch(%input: buffer, %output: buffer) {
-  %aligned = buffer.assume.alignment %input {minimum_alignment = 64} : buffer
-  %source, %destination = buffer.assume.noalias %aligned, %output : buffer, buffer
-  %start = index.constant 4 : offset
-  %c0 = index.constant 0 : offset
-  %source_view = buffer.view %source[%start] : buffer -> view<32xi8>
-  %value = vector.load %source_view[0] : view<32xi8> -> vector<32xi8>
-  %destination_view = buffer.view %destination[%c0] : buffer -> view<32xi8>
-  vector.store %value, %destination_view[0] : vector<32xi8>, view<32xi8>
-  kernel.return
+// Each endpoint uses its own displacement and keeps its volatile effect.
+func.def @word_origin(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %aligned[%origin] : buffer -> view<8xi8>
+  %payload = vector.load<volatile> %bytes[2] : view<8xi8> -> vector<4xi8>
+  vector.store<volatile> %payload, %bytes[4] : vector<4xi8>, view<8xi8>
+  func.return
 }
 
 // ----
-CHECK: * = OpConstant.offset64 4
-CHECK: * = OpConstant.offset64 32
-CHECK: * = OpConstant.offset64 0
-CHECK: * = OpConstant.offset64 31
-CHECK-COUNT-8: * = OpLoad.storage_buffer.i32 *
-CHECK-COUNT-32: OpStore.storage_buffer.i8 *
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @word_origin(%aligned: reg<spirv.ptr.storage_buffer>) asm {
+  %6 = OpConstant.offset64 2
+  %7 = OpPtrAccessChain.storage_buffer.v2i16.byte_offset %aligned, %6
+  %8 = OpLoad.storage_buffer.v2i16<volatile> %7
+  %9 = OpBitcast.v2i16.i32 %8
+  %12 = OpConstant.offset64 4
+  %13 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %12
+  OpStore.storage_buffer.i32<volatile> %13, %9
+  return
+}

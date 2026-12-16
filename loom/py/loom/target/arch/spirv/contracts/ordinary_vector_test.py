@@ -146,7 +146,22 @@ def test_bit_layout_contract_covers_the_exact_generated_matrix() -> None:
             assert layout_case in ORDINARY_VECTOR_BIT_LAYOUT_DIRECT_CASES
             assert isinstance(contract_case, DescriptorRule)
             assert contract_case.descriptor is not None
-            assert contract_case.descriptor.key == layout_case.key
+            lanes = {layout_case.source.lane_count, layout_case.result.lane_count}
+            if lanes != {2, 4} or layout_case.source.total_bit_width != 32:
+                assert len(contract_case.emit) == 1
+                assert contract_case.descriptor.key == layout_case.key
+            else:
+                first, last = contract_case.emit
+                assert first.result_types["dst"] == TypePattern.scalar("i32")
+                assert first.results["dst"] == last.operands["input"]
+                assert (
+                    first.descriptor.key
+                    == f"spirv.op_bitcast.{layout_case.source.suffix}.i32"
+                )
+                assert (
+                    last.descriptor.key
+                    == f"spirv.op_bitcast.i32.{layout_case.result.suffix}"
+                )
             availability_guards = [
                 guard
                 for guard in contract_case.guards
@@ -529,6 +544,8 @@ def test_vector_scale_uses_same_type_scalar_origins_on_either_side() -> None:
 def test_synthesized_values_and_splat_constants_preserve_exact_types() -> None:
     actual_types: Counter[tuple[str, str, TypePattern]] = Counter()
     for contract_case in SPIRV_ORDINARY_VECTOR_CONTRACT_CASES:
+        if contract_case.source_op is vector.vector_bitcast:
+            continue  # Typed word intermediates are checked by the bit-layout matrix.
         if not isinstance(contract_case, DescriptorRule):
             continue
         for emit in contract_case.emit:

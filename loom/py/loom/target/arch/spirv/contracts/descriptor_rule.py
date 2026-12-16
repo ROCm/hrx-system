@@ -8,6 +8,9 @@
 
 from loom.scalar_type import scalar_type_name
 from loom.target.arch.spirv.descriptors import SPIRV_LOGICAL_CORE_DESCRIPTOR_SET
+from loom.target.arch.spirv.ordinary_vector_bit_layout import (
+    ORDINARY_VECTOR_BIT_LAYOUT_DIRECT_CASES,
+)
 from loom.target.contracts import (
     AttrProject,
     DescriptorEmitForm,
@@ -59,7 +62,7 @@ class IntegerRecipe:
     ) -> ValueRef:
         result = result or ValueRef.temporary(f"bit_pattern_{len(self.emits)}")
         descriptor = logical_core_descriptor(f"spirv.op_{key}")
-        result_type = _recipe_result_type(descriptor)
+        result_type = recipe_result_type(descriptor)
         type_binding = result_type
         if result.kind is SourceValueKind.TEMPORARY and isinstance(
             result_type, TypePattern
@@ -178,7 +181,7 @@ class IntegerRecipe:
             )
 
 
-def _recipe_result_type(descriptor: Descriptor) -> ResultTypeBinding:
+def recipe_result_type(descriptor: Descriptor) -> ResultTypeBinding:
     # A fixed SPIR-V result has the same semantic type in source lowering and
     # readable assembly. Losing that type on temporaries prevents ordinary CSE
     # from sharing otherwise identical source and recipe computations.
@@ -194,6 +197,30 @@ def _recipe_result_type(descriptor: Descriptor) -> ResultTypeBinding:
 
 def logical_core_descriptor(key: str) -> Descriptor:
     return descriptor_by_key(SPIRV_LOGICAL_CORE_DESCRIPTOR_SET, key)
+
+
+_WORD_REPARTITIONS = frozenset(
+    (case.source.suffix, case.result.suffix)
+    for case in ORDINARY_VECTOR_BIT_LAYOUT_DIRECT_CASES
+    if case.source.total_bit_width == 32
+    and {case.source.lane_count, case.result.lane_count} == {2, 4}
+)
+
+
+def vector_bitcast_emits(
+    source_suffix: str, result_suffix: str, source: ValueRef, result: ValueRef
+) -> tuple[EmitDescriptorOp, ...]:
+    # Packed byte ALU and dot operations consume an i32. Expose the same
+    # word when repartitioning it between bytes and halfwords so adjacent
+    # inverse bitcasts fold without unpacking and permuting individual lanes.
+    recipe = IntegerRecipe(32, 1)
+    if (source_suffix, result_suffix) in _WORD_REPARTITIONS:
+        source = recipe.emit(f"bitcast.{source_suffix}.i32", {"input": source})
+        source_suffix = "i32"
+    recipe.emit(
+        f"bitcast.{source_suffix}.{result_suffix}", {"input": source}, result=result
+    )
+    return tuple(recipe.emits)
 
 
 def descriptor_feature_guards(*descriptors: Descriptor) -> tuple[Guard, ...]:

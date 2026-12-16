@@ -572,3 +572,99 @@ func.def target(@core) @unrepresentable_coordinates() -> (index, offset) {
   %offset = index.constant 4294967296 : offset
   func.return %coordinate, %offset : index, offset
 }
+
+// ====
+
+aie4.target<core> @core
+
+// Extracting the only lane leaves a scalar load at the same halfword
+// address. Each half of the replacement keeps the volatile store effect.
+func.def target(@core) @exchange_packed_word(%storage: buffer, %replacement: i32) -> (i32) {
+  %origin = index.constant 2 : offset
+  %field = buffer.view %storage[%origin] : buffer -> view<1xi32, align(2)>
+  %lane = vector.load %field[0] : view<1xi32, align(2)> -> vector<1xi32>
+  %before = vector.extract %lane[0] : vector<1xi32> -> i32
+  view.store<volatile> %replacement, %field[0] : i32, view<1xi32, align(2)>
+  func.return %before : i32
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @exchange_packed_word(%storage: reg<aie4.p>, %replacement: reg<aie4.r>) -> (reg<aie4.r>) asm {
+  %11 = load.r.16 %storage, 2
+  %12 = load.r.16 %storage, 4
+  %13 = mov.r 16
+  %14 = lshl.r %12, %13
+  %before = or.r %11, %14
+  %16 = mov.r -16
+  store.r.16<volatile> %replacement, %storage, 2
+  %17 = lshl.r %replacement, %16
+  store.r.16<volatile> %17, %storage, 4
+  return %before
+}
+
+// ====
+
+aie4.target<core> @core
+
+// The odd view origin and odd indices together place the read on a word
+// boundary and the write on a halfword boundary.
+func.def target(@core) @replace_bytes(%storage: buffer, %replacement: i32) -> (i32) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
+  %origin = index.constant 1 : offset
+  %bytes = buffer.view %aligned[%origin] : buffer -> view<9xi8>
+  %payload = vector.load %bytes[3] : view<9xi8> -> vector<4xi8>
+  %word = vector.bitcast %payload : vector<4xi8> to vector<1xi32>
+  %before = vector.extract %word[0] : vector<1xi32> -> i32
+  %lane = vector.splat %replacement : vector<1xi32>
+  %value = vector.bitcast %lane : vector<1xi32> to vector<4xi8>
+  vector.store %value, %bytes[1] : vector<4xi8>, view<9xi8>
+  func.return %before : i32
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @replace_bytes(%aligned: reg<aie4.p>, %replacement: reg<aie4.r>) -> (reg<aie4.r>) asm {
+  %before = load.r.32 %aligned, 4
+  %lane = vbroadcast.32.x %replacement
+  %22 = mov.r.long 2
+  %23 = mov.r.p %aligned
+  %24 = add.p %23, %22
+  %25 = vextract.16 %lane, 0
+  %26 = store.r.16.post %25, %24, 2
+  %27 = vextract.16 %lane, 1
+  %28 = store.r.16.post %27, %26, 2
+  return %before
+}
+
+// ====
+
+aie4.target<core> @core
+
+// Both captures and the dynamically indexed result are word-aligned. The
+// intervening write must stay between the two reads.
+func.def target(@core) @combine_words(%storage: buffer, %replacement: i8, %ordinal: index) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %aligned[%origin] : buffer -> view<8xi8>
+  %left = vector.load %bytes[0] : view<8xi8> -> vector<4xi8>
+  view.store %replacement, %bytes[0] : i8, view<8xi8>
+  %right = vector.load %bytes[0] : view<8xi8> -> vector<4xi8>
+  %combined = vector.ori %left, %right : vector<4xi8>
+  %record = index.assume %ordinal [range(%ordinal, 0, 1)] : index
+  %stride = index.constant 4 : index
+  %destination = index.mul %record, %stride : index
+  vector.store %combined, %bytes[%destination] : vector<4xi8>, view<8xi8>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @combine_words(%aligned: reg<aie4.p>, %replacement: reg<aie4.r>, %record: reg<aie4.r>) asm {
+  %32 = load.r.32 %aligned, 0
+  store.r.8 %replacement, %aligned, 0
+  %33 = load.r.32 %aligned, 0
+  %34 = or.r %32, %33
+  %35 = mov.r.long 2
+  %36 = lshl.r %record, %35
+  %37 = mov.dj.r %36
+  store.r.32.dj %34, %aligned, %37
+  return
+}

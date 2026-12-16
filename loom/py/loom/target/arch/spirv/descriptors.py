@@ -131,7 +131,6 @@ from loom.target.arch.spirv.scalar_memory import (
     STORAGE_BUFFER_SCALARS,
     STORAGE_BUFFER_TRANSFERS,
     StorageBufferScalar,
-    StorageBufferType,
     StorageBufferVector,
     storage_payload_conversions,
 )
@@ -1334,7 +1333,7 @@ def _storage_buffer_descriptors() -> tuple[Descriptor, ...]:
 
 
 def _storage_payload_conversion(
-    source: StorageBufferType, target: StorageBufferType
+    source: StorageBufferScalar, target: StorageBufferScalar
 ) -> Descriptor:
     key = f"spirv.op_u_convert.storage_buffer.{source.suffix}.{target.suffix}"
     return _unary_typed_descriptor(

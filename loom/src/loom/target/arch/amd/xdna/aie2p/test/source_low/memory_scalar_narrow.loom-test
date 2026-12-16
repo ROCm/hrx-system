@@ -198,3 +198,34 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @exchange_narrow(%
   %word_bits = extend.u16 %previous_word
   return %byte_bits, %word_bits
 }
+
+// ====
+
+// The four halfwords start beyond the immediate displacement range.
+// Keep the base pointer and materialize their fixed displacements.
+func.def @load_packed_pair(%input: buffer) -> (i64) {
+  %origin = index.constant 34 : offset
+  %field = buffer.view %input[%origin] : buffer -> view<1xi64, align(2)>
+  %pair = view.load %field[0] : view<1xi64, align(2)> -> i64
+  func.return %pair : i64
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @load_packed_pair() -> (reg<aie2p.er x2>) asm {
+  %input = resource<native_pointer> {index = 0, source_type = buffer} : reg<aie2p.ep>
+  %7 = mov.static-address-index 34
+  %8 = lda.i16.index %input, %7
+  %9 = mov.static-address-index 36
+  %10 = lda.i16.index %input, %9
+  %11 = mov.short 16
+  %12 = lshl %10, %11
+  %13 = or %8, %12
+  %14 = mov.static-address-index 38
+  %15 = lda.i16.index %input, %14
+  %16 = mov.static-address-index 40
+  %17 = lda.i16.index %input, %16
+  %18 = lshl %17, %11
+  %19 = or %15, %18
+  %pair = concat(%13, %19) : (reg<aie2p.er>, reg<aie2p.er>) -> reg<aie2p.er x2>
+  return %pair
+}

@@ -186,6 +186,7 @@ iree_py_test(
     deps = [
         ":core_contract",
         "//loom/py/loom/dialect/vector",
+        "//loom/py/loom/dialect/view",
         "//loom/py/loom/target/contracts",
     ],
 )

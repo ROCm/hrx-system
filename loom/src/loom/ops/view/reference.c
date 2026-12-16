@@ -737,6 +737,46 @@ iree_status_t loom_view_reference_make_unplaced_view(
   return loom_value_facts_make_view_reference(context, view_reference, out);
 }
 
+// Combine the signed offsets before taking their alignment. A displaced
+// view and a nonzero index can together reach a more aligned address.
+static void loom_view_reference_apply_offsets(
+    const loom_fact_context_t* context, const loom_module_t* module,
+    loom_type_t source_type, loom_attribute_t static_offsets,
+    loom_value_slice_t dynamic_offsets,
+    loom_value_fact_view_reference_t* reference) {
+  loom_value_facts_t additional_byte_offset = loom_value_facts_unknown();
+  if (!loom_view_subview_additional_byte_offset_facts(
+          context, module, source_type, static_offsets, dynamic_offsets,
+          reference->static_element_byte_count, &additional_byte_offset)) {
+    additional_byte_offset = loom_value_facts_unknown();
+  }
+  loom_value_facts_addi(&reference->base_byte_offset, &additional_byte_offset,
+                        &reference->base_byte_offset);
+  reference->minimum_alignment =
+      loom_view_alignment_from_offset_facts(reference->base_byte_offset);
+}
+
+uint64_t loom_view_reference_indexed_alignment(
+    const loom_value_fact_table_t* table, const loom_module_t* module,
+    loom_value_id_t view, loom_attribute_t static_indices,
+    loom_value_slice_t dynamic_indices) {
+  loom_value_fact_view_reference_t reference;
+  if (!table ||
+      !loom_value_facts_query_view_reference(
+          &table->context, loom_value_fact_table_lookup(table, view),
+          &reference) ||
+      !reference.root_minimum_alignment_log2) {
+    return 1;
+  }
+  loom_view_reference_apply_offsets(
+      &table->context, module, loom_module_value_type(module, view),
+      static_indices, dynamic_indices, &reference);
+  const uint64_t root = loom_value_fact_view_root_alignment(&reference);
+  return loom_value_facts_is_zero(reference.base_byte_offset)
+             ? root
+             : iree_min(root, reference.minimum_alignment);
+}
+
 iree_status_t loom_view_reference_make_subview(
     loom_fact_context_t* context, const loom_module_t* module,
     loom_value_id_t source_value_id, loom_value_facts_t source_facts,
@@ -748,20 +788,12 @@ iree_status_t loom_view_reference_make_subview(
       context, source_value_id, source_facts, source_type);
   view_reference.static_element_byte_count =
       loom_view_static_element_byte_count(context, result_type);
-  loom_value_facts_t additional_byte_offset = loom_value_facts_unknown();
-  if (!loom_view_subview_additional_byte_offset_facts(
-          context, module, source_type, static_offsets, dynamic_offsets,
-          view_reference.static_element_byte_count, &additional_byte_offset)) {
-    additional_byte_offset = loom_value_facts_unknown();
-  }
-  loom_value_facts_addi(&view_reference.base_byte_offset,
-                        &additional_byte_offset,
-                        &view_reference.base_byte_offset);
+  loom_view_reference_apply_offsets(context, module, source_type,
+                                    static_offsets, dynamic_offsets,
+                                    &view_reference);
   view_reference.footprint_byte_length = loom_view_footprint_facts(
       context, module, result_type, view_reference.static_element_byte_count,
       result_address_layout);
-  view_reference.minimum_alignment =
-      loom_view_alignment_from_offset_facts(view_reference.base_byte_offset);
   return loom_value_facts_make_view_reference(context, view_reference, out);
 }
 

@@ -130,48 +130,12 @@ static iree_status_t loom_low_lower_source_query_coverage_add_graph(
       priority, alternative, /*out_alternative=*/NULL);
 }
 
-static bool loom_low_lower_source_query_case_has_related_nodes(
-    const loom_low_lower_contract_query_options_t* options,
-    const loom_target_contract_case_t* contract_case) {
-  if (!loom_low_lower_contract_case_queries_target(options->contract_index,
-                                                   contract_case)) {
-    return false;
-  }
-  const loom_target_contract_binding_t* binding =
-      &options->contract_index->bindings[contract_case->binding_index];
-  uint16_t rule_index = UINT16_MAX;
-  if (!loom_low_lower_contract_case_lower_rule_index(
-          options->contract_index, contract_case, &rule_index)) {
-    return false;
-  }
-  const loom_low_lower_rule_set_t* rule_set =
-      options->rule_sets.values[binding->rule_set_index];
-  return loom_low_lower_rule_source_node_count(&rule_set->rules[rule_index]) !=
-         0;
-}
-
 static bool loom_low_lower_source_query_op_participates_in_graphs(
     const loom_low_lower_contract_query_options_t* options,
     loom_op_kind_t op_kind) {
   return options->contract_index != NULL &&
          loom_target_contract_index_has_source_graph_op_kind(
              options->contract_index, op_kind);
-}
-
-static bool loom_low_lower_source_query_op_has_related_rule(
-    const loom_low_lower_contract_query_options_t* options,
-    const loom_op_t* op) {
-  const loom_target_contract_op_entry_t op_entry =
-      loom_target_contract_index_lookup_kind(options->contract_index, op->kind);
-  for (uint16_t i = 0; i < op_entry.case_count; ++i) {
-    const loom_target_contract_case_t* contract_case =
-        &options->contract_index->cases[op_entry.case_start + i];
-    if (loom_low_lower_source_query_case_has_related_nodes(options,
-                                                           contract_case)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 static iree_status_t loom_low_lower_source_query_target_contract(
@@ -253,7 +217,11 @@ static iree_status_t loom_low_lower_source_query_coverage_visit(
   *out_result = LOOM_WALK_CONTINUE;
   loom_low_lower_source_query_coverage_build_state_t* state =
       (loom_low_lower_source_query_coverage_build_state_t*)user_data;
-  if (!loom_low_lower_source_query_op_has_related_rule(state->options, op)) {
+  // Exclude non-roots using the same generated set as source planning. It
+  // includes lowering-only roots. The match visitor below filters their cases
+  // by query visibility and source graph scope.
+  if (!loom_target_contract_index_has_source_graph_root_op_kind(
+          state->options->contract_index, op->kind)) {
     return iree_ok_status();
   }
   loom_target_contract_query_result_t target_result =

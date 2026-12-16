@@ -408,3 +408,137 @@ check.scenario @wide_capture_before_write_values {
   }
   check.return
 }
+
+// Swap two records with the same fields and different padding. Each direction
+// has one naturally aligned endpoint. The half and double begin at odd bytes
+// in the packed record, and the integer starts two bytes into a word.
+func.def @exchange_record_fields(%storage: buffer) {
+  %packed_half_origin = index.constant 1 : offset
+  %packed_double_origin = index.constant 5 : offset
+  %packed_word_origin = index.constant 22 : offset
+  %word_origin = index.constant 36 : offset
+  %half_origin = index.constant 44 : offset
+  %double_origin = index.constant 48 : offset
+  %packed_halves = buffer.view %storage[%packed_half_origin] : buffer -> view<2xf16, align(1)>
+  %packed_doubles = buffer.view %storage[%packed_double_origin] : buffer -> view<2xf64, align(1)>
+  %packed_words = buffer.view %storage[%packed_word_origin] : buffer -> view<2xi32, align(2)>
+  %halves = buffer.view %storage[%half_origin] : buffer -> view<2xf16>
+  %doubles = buffer.view %storage[%double_origin] : buffer -> view<2xf64>
+  %words = buffer.view %storage[%word_origin] : buffer -> view<2xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 2 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %half = view.load %packed_halves[%i] : view<2xf16, align(1)> -> f16
+    %other_half = view.load %halves[%i] : view<2xf16> -> f16
+    view.store %other_half, %packed_halves[%i] : f16, view<2xf16, align(1)>
+    view.store %half, %halves[%i] : f16, view<2xf16>
+    %double = view.load<volatile> %packed_doubles[%i] : view<2xf64, align(1)> -> f64
+    %other_double = view.load %doubles[%i] : view<2xf64> -> f64
+    view.store<volatile> %other_double, %packed_doubles[%i] : f64, view<2xf64, align(1)>
+    view.store %double, %doubles[%i] : f64, view<2xf64>
+    %lane = vector.load %packed_words[%i] : view<2xi32, align(2)> -> vector<1xi32>
+    %word = vector.extract %lane[0] : vector<1xi32> -> i32
+    %other_word = view.load %words[%i] : view<2xi32> -> i32
+    view.store %other_word, %packed_words[%i] : i32, view<2xi32, align(2)>
+    view.store %word, %words[%i] : i32, view<2xi32>
+  }
+  func.return
+}
+
+// The two floating fields are contiguous in both records.
+func.def @exchange_record_bytes(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %storage[%origin] : buffer -> view<64xi8>
+  %packed = vector.load %bytes[1] : view<64xi8> -> vector<20xi8>
+  %aligned = vector.load %bytes[44] : view<64xi8> -> vector<20xi8>
+  vector.store %aligned, %bytes[1] : vector<20xi8>, view<64xi8>
+  vector.store %packed, %bytes[44] : vector<20xi8>, view<64xi8>
+  %left = vector.load %bytes[22] : view<64xi8> -> vector<8xi8>
+  %right = vector.load %bytes[36] : view<64xi8> -> vector<8xi8>
+  vector.store %right, %bytes[22] : vector<8xi8>, view<64xi8>
+  vector.store %left, %bytes[36] : vector<8xi8>, view<64xi8>
+  func.return
+}
+
+check.scenario @exchange_packed_field_bits {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %storage = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<64xi8>
+    check.compare<@exchange_record_fields, @exchange_record_bytes>(%storage) : (tensor<64xi8>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<64xi8>
+    }
+  }
+  check.return
+}
+
+// The two fields have the same layout, spelled as bytes and halfwords.
+// Replacing an overlapping pair must preserve both captured values.
+func.def @combine_packed_fields(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %aligned[%origin] : buffer -> view<16xi8>
+  %halves = buffer.view %aligned[%origin] : buffer -> view<8xi16>
+  %left = vector.load %bytes[2] : view<16xi8> -> vector<4xi8>
+  %pair = vector.load %halves[3] : view<8xi16> -> vector<2xi16>
+  %replacement = vector.load %bytes[1] : view<16xi8> -> vector<2xi8>
+  vector.store %replacement, %bytes[2] : vector<2xi8>, view<16xi8>
+  %right = vector.bitcast %pair : vector<2xi16> to vector<4xi8>
+  %combined = vector.xori %left, %right : vector<4xi8>
+  // Both four-byte fields straddle a word. Preserve bytes 4 and 5 on store.
+  vector.store %combined, %bytes[6] : vector<4xi8>, view<16xi8>
+  // The leading halfword overwrites the source of the trailing byte.
+  %tail = vector.load %bytes[10] : view<16xi8> -> vector<3xi8>
+  vector.store %tail, %bytes[12] : vector<3xi8>, view<16xi8>
+  // Clear one bit per byte across a full word and a final partial word.
+  %result_origin = index.constant 16 : offset
+  %result = buffer.view %aligned[%result_origin] : buffer -> view<16xi8>
+  %captured = vector.load %bytes[0] : view<16xi8> -> vector<9xi8>
+  %mask = vector.splati -17 : vector<9xi8>
+  %masked = vector.andi %captured, %mask : vector<9xi8>
+  vector.store %masked, %result[0] : vector<9xi8>, view<16xi8>
+  func.return
+}
+
+func.def @combine_packed_words(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %field_origin = index.constant 2 : offset
+  %bytes = buffer.view %storage[%origin] : buffer -> view<16xi8>
+  %fields = buffer.view %storage[%field_origin] : buffer -> view<2xi32, align(2)>
+  %left = view.load %fields[0] : view<2xi32, align(2)> -> i32
+  %right = view.load %fields[1] : view<2xi32, align(2)> -> i32
+  %combined = scalar.xori %left, %right : i32
+  %first = view.load %bytes[1] : view<16xi8> -> i8
+  %second = view.load %bytes[2] : view<16xi8> -> i8
+  view.store %first, %bytes[2] : i8, view<16xi8>
+  view.store %second, %bytes[3] : i8, view<16xi8>
+  view.store %combined, %fields[1] : i32, view<2xi32, align(2)>
+  %last = view.load %bytes[12] : view<16xi8> -> i8
+  view.store %last, %bytes[14] : i8, view<16xi8>
+  %halves = buffer.view %storage[%origin] : buffer -> view<8xi16>
+  %head = view.load %halves[5] : view<8xi16> -> i16
+  view.store %head, %halves[6] : i16, view<8xi16>
+  %result_origin = index.constant 16 : offset
+  %result = buffer.view %storage[%result_origin] : buffer -> view<16xi8>
+  %mask = scalar.constant -17 : i8
+  %begin = index.constant 0 : index
+  %length = index.constant 9 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %length step %step] {
+    %byte = view.load %bytes[%i] : view<16xi8> -> i8
+    %masked = scalar.andi %byte, %mask : i8
+    view.store %masked, %result[%i] : i8, view<16xi8>
+  }
+  func.return
+}
+
+check.scenario @packed_field_snapshot {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %storage = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<32xi8>
+    check.compare<@combine_packed_fields, @combine_packed_words>(%storage) : (tensor<32xi8>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<32xi8>
+    }
+  }
+  check.return
+}

@@ -356,6 +356,10 @@ def test_packed_memory_alignment_follows_the_component() -> None:
         assert store.operand_types == (pointer, load.result_type)
         assert "LOOM_SPIRV_VALUE_CLASS_VECTOR" in load.result_type
         assert f".lane_count = {packet.lane_count}" in load.result_type
+        if packet is STORAGE_BUFFER_BYTE_PAIR:
+            assert "LOOM_SPIRV_SCALAR_TYPE_U32" in load.result_type
+        else:
+            assert packet.scalar_enum in load.result_type
         assert load.memory_alignment == store.memory_alignment == packet.component.byte_width
         for operation in ("load", "store"):
             descriptor = _descriptor(f"spirv.op_{operation}.storage_buffer.{packet.suffix}")
@@ -365,15 +369,12 @@ def test_packed_memory_alignment_follows_the_component() -> None:
 def test_storage_payload_conversions_match_the_transfer_and_register_types() -> None:
     for source, target in storage_payload_conversions():
         conversion = _packet_row(f"spirv.op_u_convert.storage_buffer.{source.suffix}.{target.suffix}")
-        if source.suffix in ("u8", "u16", "v2u8"):
+        if source.suffix in ("u8", "u16"):
             load = _packet_row(f"spirv.op_load.storage_buffer.{source.suffix}")
             assert conversion.operand_types == (load.result_type,)
         assert source.scalar_enum in conversion.operand_types[0]
         assert target.scalar_enum in conversion.result_type
-        if source.suffix.startswith("v"):
-            assert ".lane_count = 2" in conversion.operand_types[0]
-            assert ".lane_count = 2" in conversion.result_type
-        if target.suffix in ("u8", "u16", "v2u8"):
+        if target.suffix in ("u8", "u16"):
             store = _packet_row(f"spirv.op_store.storage_buffer.{target.suffix}")
             assert conversion.result_type == store.operand_types[1]
 

@@ -73,6 +73,14 @@ iree_status_t loom_view_reference_make_unplaced_view(
     loom_value_id_t result_value_id, loom_value_facts_t buffer_facts,
     loom_type_t result_type, loom_value_facts_t* out);
 
+// Returns the address alignment at the given coordinates from retained view
+// and index facts. An element access requirement does not strengthen this
+// proof. Missing address facts establish only byte alignment.
+uint64_t loom_view_reference_indexed_alignment(
+    const loom_value_fact_table_t* table, const loom_module_t* module,
+    loom_value_id_t view, loom_attribute_t static_indices,
+    loom_value_slice_t dynamic_indices);
+
 // Constructs view-reference facts for `view.subview`.
 // |result_address_layout| supplies the captured source mapping when the result
 // view references the operation's physical-encoding co-result. NULL resolves

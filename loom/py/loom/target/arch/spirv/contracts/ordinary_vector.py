@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from loom.dialect.scf import defs as scf
 from loom.dialect.vector import defs as vector
+from loom.target.arch.spirv.contracts.descriptor_rule import vector_bitcast_emits
 from loom.target.arch.spirv.descriptors import SPIRV_LOGICAL_CORE_DESCRIPTOR_SET
 from loom.target.arch.spirv.ordinary_vector import (
     BOOLEAN_ORDINARY_VECTOR_COMPONENT_TYPE,
@@ -210,22 +211,21 @@ def _bitcast_alias_rule(case: OrdinaryVectorBitLayoutCase) -> ValueAliasRule:
 
 
 def _bitcast_rule(case: OrdinaryVectorBitLayoutCase) -> DescriptorRule:
-    descriptor = _descriptor(case.key)
+    emits = vector_bitcast_emits(
+        case.source.suffix,
+        case.result.suffix,
+        ValueRef.operand("input"),
+        ValueRef.result("result"),
+    )
     return DescriptorRule(
         source_op=vector.vector_bitcast,
-        descriptor=descriptor,
+        descriptor=emits[0].descriptor,
         guards=(
             Guard.value_type("input", _bit_layout_pattern(case.source)),
             Guard.value_type("result", _bit_layout_pattern(case.result)),
-            *_feature_guards(descriptor),
+            *_feature_guards(*(emit.descriptor for emit in emits)),
         ),
-        emit=(
-            _emit(
-                descriptor,
-                operands={"input": ValueRef.operand("input")},
-                results={"dst": ValueRef.result("result")},
-            ),
-        ),
+        emit=emits,
     )
 
 

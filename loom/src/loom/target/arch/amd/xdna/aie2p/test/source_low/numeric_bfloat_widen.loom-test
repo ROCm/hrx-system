@@ -71,26 +71,20 @@ func.def @bfloat_pair_sum(%input: buffer) -> (f32) {
 // ----
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @bfloat_pair_sum() -> (reg<aie2p.er>) asm {
   %input = resource<native_pointer> {index = 0, source_type = buffer} : reg<aie2p.ep>
-  %14 = lda.u16 %input, 0
-  %15 = lda.u16 %input, 2
-  %16 = vbcst.16 %14
-  %17 = mov.short 1
-  %18 = copy %17 : reg<aie2p.er> -> reg<aie2p.mr29_insert>
-  %19 = vinsert.16.reg %16, %18, %15
-  %first = vextract.16.imm %19, 0
-  %second = vextract.16.imm %19, 1
-  %22 = mov.short 16
-  %first_wide = lshl %first, %22
-  %second_wide = lshl %second, %22
-  %26 = vbcst.32 %first_wide
-  %27 = vbcst.32 %second_wide
-  %28 = vmov.vector512.to.accumulator512.low %26
-  %29 = vmov.vector512.to.accumulator512.low %27
-  %30 = mova.i32 60
-  %31 = vadd.f32x16 %28, %29, %30
-  %32 = slice %31[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
-  %33 = vmov.accumulator512.to.vector512 %32
-  %sum = vextract.32.imm %33, 0
+  %17 = lda.u16 %input, 0
+  %18 = lda.u16 %input, 2
+  %19 = mov.short 16
+  %first_wide = lshl %17, %19
+  %second_wide = lshl %18, %19
+  %23 = vbcst.32 %first_wide
+  %24 = vbcst.32 %second_wide
+  %25 = vmov.vector512.to.accumulator512.low %23
+  %26 = vmov.vector512.to.accumulator512.low %24
+  %27 = mova.i32 60
+  %28 = vadd.f32x16 %25, %26, %27
+  %29 = slice %28[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  %30 = vmov.accumulator512.to.vector512 %29
+  %sum = vextract.32.imm %30, 0
   return %sum
 }
 

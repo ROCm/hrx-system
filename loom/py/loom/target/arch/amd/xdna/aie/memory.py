@@ -10,7 +10,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 
 from loom.dsl import Op
-from loom.target.arch.amd.xdna.aie.arithmetic import register_op
+from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.contracts import (
     ContractEmit,
     DescriptorEmitForm,
@@ -36,6 +36,14 @@ from loom.target.contracts.memory_spaces import MEMORY_SPACE_NAMES
 from loom.target.low_descriptors import Descriptor
 
 _SOURCE_ROOT = ValueRef.source_memory_root()
+
+# AIE scalar transfers preserve payload bits, including the 32-bit coordinates.
+SCALAR_PAYLOADS = {
+    1: ("i8", "f8E4M3", "f8E5M2"),
+    2: ("i16", "f16", "bf16"),
+    4: ("i32", "f32", "index", "offset"),
+    8: ("i64", "f64"),
+}
 
 
 def view_carrier_constraint(
@@ -172,6 +180,23 @@ class PointerArithmetic:
                 source_memory_byte_offset_materializer=self.offset,
             ),
         )
+
+    def part_addresses(self, direct: SourceMemoryConstraint):
+        """Use immediates for every part or rebase once at the field origin."""
+        yield direct, (), None
+        width = direct.element_byte_count * direct.vector_lane_count
+        rebased = replace(
+            direct,
+            static_byte_offset_minimum=-(1 << 31),
+            static_byte_offset_maximum=(1 << 31) - width,
+            dynamic_term_count=None,
+            allow_dynamic_stride_values=True,
+            reuse_view_base=True,
+            byte_offset_bit_count=self.address_bits,
+        )
+        pointer = ValueRef.temporary("pointer")
+        setup = self.emit(rebased, ValueRef.source_memory_byte_offset(), pointer)
+        yield rebased, setup, pointer
 
     def indexed_rules(
         self, rules: Iterable[DescriptorRule]
@@ -354,3 +379,85 @@ def indexed_transfer(
     if split and load:
         emits.append(EmitRegisterConcat(sources=parts, result=value))
     return tuple(emits)
+
+
+@dataclass(frozen=True, slots=True)
+class SubwordTransfer:
+    """Assembles little-endian scalar fields in one or two 32-bit registers."""
+
+    # Materializes a signed shift distance.
+    move: Descriptor
+    # Positive distances shift left and negative distances shift right.
+    shift: Descriptor
+    # Merges disjoint bits of zero-extended loads.
+    bit_or: Descriptor
+
+    def emit(
+        self,
+        descriptor: Descriptor,
+        memory: SourceMemoryConstraint,
+        pointer: ValueRef | None,
+        modifiers: tuple[tuple[tuple[EmitDescriptorOp, ...], ValueRef], ...] = (),
+    ) -> Iterator[ContractEmit]:
+        load = memory.operation is SourceMemoryOperation.LOAD
+        value = ValueRef.result("result") if load else ValueRef.operand("value")
+        part_bytes = transfer_bytes(descriptor)
+        width = memory.element_byte_count
+        words = (
+            (value,)
+            if width <= 4
+            else (ValueRef.temporary("low"), ValueRef.temporary("high"))
+        )
+        count = min(width, 4) // part_bytes
+
+        def access(index: int, piece: ValueRef) -> Iterator[EmitDescriptorOp]:
+            if modifiers:
+                setup, displacement = modifiers[index]
+                yield from setup
+            else:
+                offset = index * part_bytes
+                displacement = offset if pointer else static_displacement(offset)
+            yield indexed_access(
+                descriptor,
+                memory,
+                piece,
+                displacement,
+                pointer=pointer or _SOURCE_ROOT,
+                result_type=DescriptorResultType() if load else None,
+            )
+
+        if not load:
+            distance = ValueRef.temporary("right")
+            yield constant(self.move, distance, -8 * part_bytes)
+            for w, word in enumerate(words):
+                if len(words) > 1:
+                    yield EmitRegisterSlice(value, word, unit_offset=w, unit_count=1)
+                piece = word
+                yield from access(w * count, piece)
+                for i in range(1, count):
+                    shifted = ValueRef.temporary(f"part_{w}_{i}")
+                    yield register_op(self.shift, shifted, piece, distance)
+                    yield from access(w * count + i, shifted)
+                    piece = shifted
+            return
+
+        for w, word in enumerate(words):
+            pieces = [ValueRef.temporary(f"part_{w}_{i}") for i in range(count)]
+            for i, piece in enumerate(pieces):
+                yield from access(w * count + i, piece)
+            for i in range(1, count):
+                distance = ValueRef.temporary(f"left_{i}")
+                if not w:
+                    yield constant(self.move, distance, 8 * i * part_bytes)
+                shifted = ValueRef.temporary(f"shifted_{w}_{i}")
+                yield register_op(self.shift, shifted, pieces[i], distance)
+                pieces[i] = shifted
+            if count == 4:
+                # The two halves of a word can merge independently.
+                halves = [ValueRef.temporary(f"half_{w}_{i}") for i in (0, 1)]
+                yield register_op(self.bit_or, halves[0], *pieces[:2])
+                yield register_op(self.bit_or, halves[1], *pieces[2:])
+                pieces = halves
+            yield register_op(self.bit_or, word, *pieces)
+        if len(words) > 1:
+            yield EmitRegisterConcat(sources=words, result=value)

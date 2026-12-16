@@ -326,7 +326,7 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %12 = OpPtrAccessChain.storage_buffer.v2i32.byte_offset %source, %11
   %13 = OpLoad.storage_buffer.v2i32 %12 {alignment_log2 = 4}
   %v = OpBitcast.v2i32.v4i16 %13
-  %15 = OpBitcast.v4i16.v2i32 %v : reg<spirv.id>
+  %15 = OpBitcast.v4i16.v2i32 %v
   %17 = OpPtrAccessChain.storage_buffer.v2i32.byte_offset %target, %11
   OpStore.storage_buffer.v2i32 %17, %15 {alignment_log2 = 3}
   return

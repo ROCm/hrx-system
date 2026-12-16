@@ -79,8 +79,8 @@ static bool loom_vector_static_shape_memory_is_contiguous(
       loom_type_rank(vector_type) <= 1 ||
       loom_type_rank(vector_type) > loom_type_rank(view_type) ||
       !loom_type_is_all_static(view_type) ||
-      !loom_type_is_all_static(vector_type) || view_type.encoding_id != 0 ||
-      vector_type.encoding_id != 0 ||
+      !loom_type_is_all_static(vector_type) ||
+      loom_type_has_encoding(view_type) ||
       !loom_type_element_type_equals(view_type, vector_type)) {
     return false;
   }
@@ -1479,8 +1479,8 @@ static bool loom_vector_static_shape_row_memory_shape(
   if (!loom_type_is_view(view_type) || !loom_type_is_vector(vector_type) ||
       loom_type_rank(vector_type) <= 1 ||
       loom_type_rank(vector_type) > loom_type_rank(view_type) ||
-      !loom_type_is_all_static(vector_type) || view_type.encoding_id != 0 ||
-      vector_type.encoding_id != 0 ||
+      !loom_type_is_all_static(vector_type) ||
+      loom_type_has_encoding(view_type) ||
       !loom_type_element_type_equals(view_type, vector_type) ||
       static_indices.kind != LOOM_ATTR_I64_ARRAY ||
       static_indices.count != loom_type_rank(view_type)) {
