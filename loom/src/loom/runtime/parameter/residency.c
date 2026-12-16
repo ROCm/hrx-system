@@ -182,12 +182,17 @@ static void loom_runtime_residency_cache_wake(void* user_data) {
   iree_slim_mutex_unlock(&cache->observer_mutex);
 }
 
-bool loom_runtime_residency_cache_is_pending(
+static uint64_t loom_runtime_residency_live_output_bytes(
     loom_runtime_residency_cache_t* cache) {
   iree_slim_mutex_lock(&cache->observer_mutex);
-  const bool pending = cache->output_bytes != 0;
+  const uint64_t bytes = cache->output_bytes;
   iree_slim_mutex_unlock(&cache->observer_mutex);
-  return pending;
+  return bytes;
+}
+
+bool loom_runtime_residency_cache_is_pending(
+    loom_runtime_residency_cache_t* cache) {
+  return loom_runtime_residency_live_output_bytes(cache) != 0;
 }
 
 static void loom_runtime_residency_output_release(
@@ -1133,9 +1138,22 @@ typedef struct loom_runtime_residency_budget_t {
   loom_runtime_memory_headroom_t workspace;
 } loom_runtime_residency_budget_t;
 
-// Forecast against service-owned requirements and live reservation accounting.
-// Unpinned weight groups are reclaimable; shared pinned groups count once.
-// Native allocator availability and idle slab caches are not scheduling inputs.
+// The incoming producer protects its own output in its peak. Neither a
+// consumer's release nor a pending hold can change that obligation. Earlier
+// views from the same producer are independent unless explicitly held.
+static uint64_t loom_runtime_residency_other_output_bytes(
+    const loom_runtime_residency_t* residency, bool include_consumers) {
+  const loom_runtime_residency_output_t* own = residency->output;
+  const uint64_t bytes =
+      include_consumers
+          ? loom_runtime_residency_live_output_bytes(residency->cache)
+          : residency->cache->held_output_bytes;
+  return own && (include_consumers || own->hold_count) ? bytes - own->bytes
+                                                       : bytes;
+}
+
+// Protect pinned working sets even before their queues allocate. When other
+// consumers have live ranges, check placement before relying on slab reuse.
 static bool loom_runtime_residency_state_budget(
     const loom_runtime_residency_t* residency, uint64_t invocation_bytes,
     bool include_consumers, loom_runtime_residency_budget_t* out_budget) {
@@ -1144,50 +1162,48 @@ static bool loom_runtime_residency_state_budget(
   if (!cache->pool) {
     return true;
   }
-  uint64_t parameter_bytes = 0, remaining = 0;
+  uint64_t parameter_bytes = 0, capacity = 0;
   if (!loom_runtime_residency_parameter_budget(residency, include_consumers,
-                                               &parameter_bytes, &remaining)) {
+                                               &parameter_bytes, &capacity)) {
     return false;
   }
-  // The projection retains prerequisite outputs but releases independent
-  // consumers. The live ledger also includes the outputs of pinned peers.
-  const uint64_t capacity = remaining;
-  uint64_t outputs = cache->held_output_bytes;
+  // The projection releases peers and retains every prerequisite view.
+  const uint64_t incoming =
+      loom_runtime_residency_peak(residency, invocation_bytes);
+  uint64_t producers = incoming;
+  uint64_t outputs =
+      loom_runtime_residency_other_output_bytes(residency, include_consumers);
   if (include_consumers) {
-    iree_slim_mutex_lock(&cache->observer_mutex);
-    outputs = cache->output_bytes;
-    iree_slim_mutex_unlock(&cache->observer_mutex);
-  }
-  if (outputs > remaining) {
-    return false;
-  }
-  remaining -= outputs;
-  if (include_consumers) {
-    for (const loom_runtime_residency_t* entry = cache->oldest; entry;
-         entry = entry->next) {
-      if (entry == residency || !entry->pin_count) {
-        continue;
+    // A producer's peak includes its output. Pack each peak intact in the
+    // same order for every nested acquisition. Only detached views remain
+    // in the output ledger after removing these producer obligations.
+    producers = 0;
+    for (const loom_runtime_residency_t* entry = cache->newest; entry;
+         entry = entry->previous) {
+      uint64_t peak = incoming;
+      if (entry != residency) {
+        if (!entry->pin_count) {
+          continue;
+        }
+        peak = loom_runtime_residency_peak(entry, entry->invocation_bytes);
+        if (entry->output) {
+          outputs -= entry->output->bytes;
+        }
       }
-      const uint64_t required =
-          loom_runtime_residency_peak(entry, entry->invocation_bytes) -
-          entry->output_bytes;
-      if (required > remaining) {
-        return false;
-      }
-      remaining -= required;
+      producers =
+          loom_runtime_workspace_prepend(cache->workspace, peak, producers);
     }
   }
-  const uint64_t incoming =
-      loom_runtime_residency_peak(residency, invocation_bytes) -
-      (include_consumers && residency->output ? residency->output_bytes : 0);
-  if (incoming > remaining) {
+  if (outputs > capacity || producers > capacity - outputs) {
     return false;
   }
-  out_budget->workspace = loom_runtime_residency_workspace_headroom(
-      cache, capacity - remaining + incoming);
-  if (include_consumers && remaining < capacity && cache->workspace) {
+  out_budget->workspace =
+      loom_runtime_residency_workspace_headroom(cache, producers + outputs);
+  if (include_consumers && cache->workspace &&
+      (outputs || producers > incoming)) {
     const bool new_reservations =
         !residency->pin_count || residency->input_bytes ||
+        invocation_bytes > residency->invocation_bytes ||
         (residency->output_bytes && !residency->output);
     loom_runtime_workspace_account_live_ranges(cache->workspace,
                                                new_reservations ? incoming : 0,
@@ -1218,10 +1234,8 @@ static bool loom_runtime_residency_can_wait_for_consumers(
           /*include_consumers=*/false, &budget)) {
     return false;
   }
-  iree_slim_mutex_lock(&cache->observer_mutex);
-  const bool independent = cache->output_bytes > cache->held_output_bytes;
-  iree_slim_mutex_unlock(&cache->observer_mutex);
-  if (independent) {
+  if (loom_runtime_residency_other_output_bytes(residency, true) >
+      loom_runtime_residency_other_output_bytes(residency, false)) {
     return true;
   }
   for (const loom_runtime_residency_t* entry = cache->oldest; entry;

@@ -318,11 +318,11 @@ iree_status_t loom_runtime_workspace_reserve(
 uint64_t loom_runtime_workspace_prepend(
     const loom_runtime_workspace_t* workspace, uint64_t bytes,
     uint64_t suffix) {
-  if (workspace && workspace->virtual_pool && bytes < workspace->length) {
+  if (workspace && workspace->virtual_pool && bytes && suffix) {
     const uint64_t available = workspace->length - suffix % workspace->length;
-    if (bytes > available) {
-      // No reservation straddles shared slabs. Charge this gap to the
-      // invocation, never to an output after its producer retires.
+    if (bytes % workspace->length > available) {
+      // A priced transaction consists of whole slabs and at most one
+      // shared prefix. That prefix cannot straddle slabs.
       suffix += iree_min(available, UINT64_MAX - suffix);
     }
   }

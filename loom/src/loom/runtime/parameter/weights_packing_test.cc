@@ -412,12 +412,7 @@ TEST_P(WeightPackingTest,
   loom_runtime_residency_output_t* credit = nullptr;
   IREE_ASSERT_OK(loom_runtime_residency_track_output(
       residencies_[0], output_buffer_, &escaping, &credit));
-  loom_runtime_residency_release(residencies_[0]);
   ASSERT_NO_FATAL_FAILURE(TrimWorkspace());
-  // The next invocation produces no output, but the previous consumer's view
-  // retains its independently charged bound after the producer has finished.
-  IREE_ASSERT_OK(
-      loom_runtime_residency_prepare_invocation(residencies_[0], {}));
   loom_runtime_residency_admission_t admission;
   loom_runtime_memory_operation_t* operation = nullptr;
   loom_runtime_memory_range_t range = {};
@@ -426,22 +421,32 @@ TEST_P(WeightPackingTest,
         pool_, loom_runtime_pool_weight_geometry(storage_owner_), kSlabBytes,
         256, &state_statistics_, &state_));
     range = {state_, 0, kSlabBytes};
+  }
+  auto expect_denial = [&](loom_runtime_residency_admission_t expected) {
+    if (!pool_) {
+      return;
+    }
     IREE_EXPECT_OK(loom_runtime_residency_try_admit_state(
         residencies_[0], 1, &range, nullptr, nullptr, 0, &admission,
         &operation));
-    EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_DEFERRED);
+    EXPECT_EQ(admission, expected);
     EXPECT_EQ(operation, nullptr);
-  }
+  };
+  // A nested pin cannot wait for its own producer. After the producer
+  // retires, a pending borrower still needs the view for admission.
+  expect_denial(LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
+  loom_runtime_residency_output_hold(credit);
+  loom_runtime_residency_release(residencies_[0]);
+  IREE_ASSERT_OK(
+      loom_runtime_residency_prepare_invocation(residencies_[0], {}));
+  expect_denial(LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
+  // The same view is now independent, even on the original residency.
+  loom_runtime_residency_output_unhold(credit);
+  expect_denial(LOOM_RUNTIME_RESIDENCY_ADMISSION_DEFERRED);
   iree_hal_buffer_release(escaping);
   IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
       residencies_[0], {.scratch = {1, 1}}));
-  if (pool_) {
-    IREE_ASSERT_OK(loom_runtime_residency_try_admit_state(
-        residencies_[0], 1, &range, nullptr, nullptr, 0, &admission,
-        &operation));
-    EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
-    EXPECT_EQ(operation, nullptr);
-  }
+  expect_denial(LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
   IREE_ASSERT_OK(
       loom_runtime_residency_prepare_invocation(residencies_[0], {}));
   IREE_ASSERT_OK(loom_runtime_residency_try_admit_state(

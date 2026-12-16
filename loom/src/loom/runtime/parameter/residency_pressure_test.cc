@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include <memory>
+#include <vector>
 
 #include "loom/runtime/parameter/weights_test_base.h"
 
@@ -119,6 +120,48 @@ class ResidencyPressureTest : public WeightsTest {
   // Confirms the held dependency completed at the native observation boundary.
   bool observed_ = false;
 };
+
+TEST_P(ResidencyPressureTest, UnplacedPeersCannotSplitTheirReservations) {
+  // Admit two outputs before either queue reaches its allocation. A third
+  // identical output cannot share either slab despite ample total bytes.
+  const auto large = iree_hal_make_pool_reservation_request(2304, 256);
+  for (size_t i = 0; i < 3; ++i) {
+    IREE_ASSERT_OK(Register(i, 0, 0));
+    IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+        residencies_[i], {.count = 1, .requests = &large, .output = &large}));
+  }
+  IREE_ASSERT_OK(loom_runtime_residency_acquire(residencies_[0]));
+  IREE_ASSERT_OK(loom_runtime_residency_acquire(residencies_[1]));
+  loom_runtime_residency_admission_t admission;
+  IREE_ASSERT_OK(
+      loom_runtime_residency_try_acquire(residencies_[2], &admission));
+  ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_DEFERRED);
+
+  // An output filling either remaining hole still fits. Execute all three
+  // reservations and keep their roots live through allocation completion.
+  const auto small = iree_hal_make_pool_reservation_request(
+      kSlabBytes - large.allocation_size, 256);
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+      residencies_[2], {.count = 1, .requests = &small, .output = &small}));
+  IREE_ASSERT_OK(loom_runtime_residency_acquire(residencies_[2]));
+  std::vector<
+      std::unique_ptr<iree_hal_buffer_t, decltype(&iree_hal_buffer_release)>>
+      buffers;
+  for (const auto& request : {large, large, small}) {
+    iree_hal_buffer_t* buffer = nullptr;
+    IREE_ASSERT_OK(
+        loom_runtime_execution_alloca(execution_, 1, &request, &buffer));
+    buffers.emplace_back(buffer, iree_hal_buffer_release);
+  }
+  ASSERT_NO_FATAL_FAILURE(Fill(buffers.back().get()));
+  // A nested pin shares the same output even with both slabs occupied.
+  IREE_ASSERT_OK(loom_runtime_residency_acquire(residencies_[0]));
+  loom_runtime_residency_release(residencies_[0]);
+  for (size_t i = 0; i < buffers.size(); ++i) {
+    buffers[i].reset();
+    loom_runtime_residency_release(residencies_[i]);
+  }
+}
 
 TEST_P(ResidencyPressureTest, SharedInputRetiresBeforeItsRowPin) {
   IREE_ASSERT_OK(Register(0, 0, 0));

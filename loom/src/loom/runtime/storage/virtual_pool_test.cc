@@ -60,6 +60,12 @@ TEST_F(DeviceMemoryTest, WorkspacePlanChargesIndivisibleReservations) {
       3 * page);
   EXPECT_EQ(loom_runtime_workspace_headroom(owner, output_bytes).minimum_bytes,
             page);
+  // A separate producer needing two of the same reservations has a
+  // whole slab and a partial one. Its partial run is still indivisible.
+  const uint64_t pair =
+      loom_runtime_workspace_prepend(owner, output_bytes, output_bytes);
+  EXPECT_EQ(loom_runtime_workspace_prepend(owner, pair, output_bytes),
+            invocation_bytes);
 
   // Stronger alignment alone forces a separate native range. A regular
   // output can still pack with a later invocation after the producer leaves.

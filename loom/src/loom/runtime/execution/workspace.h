@@ -82,9 +82,8 @@ iree_status_t loom_runtime_workspace_prepare_buffer(
     loom_runtime_workspace_t* workspace,
     const iree_hal_pool_reservation_request_t* request, uint64_t* out_bytes);
 
-// Prepends one already priced reservation to a priced queue transaction.
-// Only the first shared slab of the suffix can absorb the new reservation.
-// An unrepresentable peak saturates to UINT64_MAX.
+// Combines priced reservations or transactions. Only their shared prefixes
+// can occupy the same slab. An unrepresentable peak saturates to UINT64_MAX.
 uint64_t loom_runtime_workspace_prepend(
     const loom_runtime_workspace_t* workspace, uint64_t bytes, uint64_t suffix);
 

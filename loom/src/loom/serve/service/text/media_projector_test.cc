@@ -358,20 +358,31 @@ TEST_F(MediaProjectorTest, RetainedOutputSplitsTheLastWorkspaceSlab) {
   // 256-byte output splits the regular slab. The free bytes add up to 3840
   // but neither side can hold a single reservation of that size.
   auto* residency = loom_service_finite_model_residency(model_);
-  auto check =
-      [&](std::initializer_list<iree_hal_pool_reservation_request_t> requests,
-          loom_runtime_residency_admission_t expected) {
-        IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
-            residency,
-            {.count = requests.size(), .requests = requests.begin()}));
-        loom_runtime_residency_admission_t admission;
-        IREE_ASSERT_OK(
-            loom_runtime_residency_try_acquire(residency, &admission));
-        EXPECT_EQ(admission, expected);
-        if (admission == LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
-          loom_runtime_residency_release(residency);
-        }
-      };
+  auto check = [&](std::initializer_list<iree_hal_pool_reservation_request_t>
+                       requests,
+                   loom_runtime_residency_admission_t expected) {
+    const loom_runtime_workspace_plan_t plan = {
+        .count = requests.size(),
+        .requests = requests.begin(),
+    };
+    IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(residency, plan));
+    loom_runtime_residency_admission_t admission;
+    IREE_ASSERT_OK(loom_runtime_residency_try_acquire(residency, &admission));
+    EXPECT_EQ(admission, expected);
+    if (admission == LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
+      loom_runtime_residency_release(residency);
+    }
+    // Installing a larger command plan under an accepted pin must
+    // respect the same holes as the initial acquisition.
+    IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(residency, {}));
+    IREE_ASSERT_OK(loom_runtime_residency_acquire(residency));
+    IREE_EXPECT_STATUS_IS(
+        expected == LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED
+            ? IREE_STATUS_OK
+            : IREE_STATUS_RESOURCE_EXHAUSTED,
+        loom_runtime_residency_prepare_invocation(residency, plan));
+    loom_runtime_residency_release(residency);
+  };
   check({{12288, 256}, {3840, 256}}, LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
   check({{12288, 256}, {256, 256}}, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
 
