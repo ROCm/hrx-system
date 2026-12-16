@@ -109,7 +109,7 @@ static loom_value_id_t loom_low_lower_rule_emit_source_value(
     const loom_low_lower_rule_emit_state_t* state,
     const loom_low_lower_resolved_emit_t* resolved_emit,
     uint16_t reference_ordinal, uint16_t value_ref_index) {
-  if (resolved_emit->source_value_mask & (1u << reference_ordinal)) {
+  if (resolved_emit->source_value_mask & (UINT64_C(1) << reference_ordinal)) {
     return loom_low_lower_resolved_emit_source_value(resolved_emit,
                                                      reference_ordinal);
   }
@@ -146,7 +146,8 @@ static iree_status_t loom_low_lower_rule_low_value(
         const loom_op_t* materialized_source_op =
             loom_low_lower_rule_emit_source_op(rule_set, state,
                                                value_ref_index);
-        if (resolved_emit->materializer_mask & (1u << operand_ordinal)) {
+        if (resolved_emit->materializer_mask &
+            (UINT64_C(1) << operand_ordinal)) {
           return materializer->emit.planned(
               context, materialized_source_op, source_value_id,
               loom_low_lower_resolved_emit_materializer(resolved_emit,

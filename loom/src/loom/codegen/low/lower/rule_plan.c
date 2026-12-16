@@ -1193,7 +1193,7 @@ static loom_value_id_t loom_low_lower_rule_plan_operand_source(
     const loom_low_lower_rule_source_t* source,
     const loom_low_lower_resolved_emit_t* resolved, uint16_t ordinal) {
   const uint16_t ref_index = resolved->emit->operand_ref_start + ordinal;
-  return resolved->source_value_mask & (1u << ordinal)
+  return resolved->source_value_mask & (UINT64_C(1) << ordinal)
              ? loom_low_lower_resolved_emit_source_value(resolved, ordinal)
              : loom_low_lower_rule_source_value_from_nodes(
                    context->module, rule_set, source->source_op,
@@ -1218,7 +1218,7 @@ static loom_type_t loom_low_lower_rule_plan_operand_type(
     return loom_low_lower_rule_value_materializer(rule_set, ref)
         ->result_type(
             context, value,
-            resolved->materializer_mask & (1u << ordinal)
+            resolved->materializer_mask & (UINT64_C(1) << ordinal)
                 ? loom_low_lower_resolved_emit_materializer(resolved, ordinal)
                 : NULL);
   }
