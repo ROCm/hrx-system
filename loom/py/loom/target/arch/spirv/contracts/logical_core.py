@@ -126,6 +126,7 @@ from loom.target.arch.spirv.contracts.ordinary_vector import (
 )
 from loom.target.arch.spirv.contracts.ordinary_vector_alu import (
     SPIRV_ORDINARY_VECTOR_ALU_CONTRACT_CASES,
+    SPIRV_PACKED_BYTE_ALU_CONTRACT_CASES,
 )
 from loom.target.arch.spirv.contracts.packed_memory import (
     packed_storage_buffer_rules,
@@ -1504,6 +1505,7 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
             for types, suffix in ((BYTE_FLOAT_TYPES, "i8"), (WORD_FLOAT_TYPES, "i32"))
             for lanes in (1, *NATIVE_ORDINARY_VECTOR_LANE_COUNTS)
         ),
+        *SPIRV_PACKED_BYTE_ALU_CONTRACT_CASES,
         *SPIRV_ORDINARY_VECTOR_ALU_CONTRACT_CASES,
         *_compare_rules(),
         # Private reference transport specializes the generic buffer rules.

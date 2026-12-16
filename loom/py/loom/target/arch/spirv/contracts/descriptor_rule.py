@@ -21,6 +21,7 @@ from loom.target.contracts import (
     SourceOpProject,
     SourceValueKind,
     TypePattern,
+    ValueProject,
     ValueRef,
     Vector,
     descriptor_by_key,
@@ -51,7 +52,7 @@ class IntegerRecipe:
         key: str,
         operands: dict[str, ValueRef],
         *,
-        immediates: dict[str, AttrProject | int] | None = None,
+        immediates: dict[str, AttrProject | ValueProject | int] | None = None,
         result: ValueRef | None = None,
         form: DescriptorEmitForm = DescriptorEmitForm.OP,
     ) -> ValueRef:

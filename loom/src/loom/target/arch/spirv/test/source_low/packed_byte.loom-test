@@ -1,0 +1,84 @@
+// RUN: emit spirv-low target=spirv:vulkan1.3+bda+extended-types control-flow=structured-low
+
+// Logical shifts can share one mask per count. The shifted and masked
+// operands fit in seven bits, so the sum and difference stay packed too.
+func.def @shared(%input: i32, %amount: i8) -> (i32) {
+  %word = vector.from_elements %input : vector<1xi32>
+  %bytes = vector.bitcast %word : vector<1xi32> to vector<4xi8>
+  %counts = vector.splat %amount : vector<4xi8>
+  %high_shift = vector.splati 1 : vector<4xi8>
+  %mask = vector.splati 127 : vector<4xi8>
+  %left = vector.shli %bytes, %counts : vector<4xi8>
+  %low = vector.andi %left, %mask : vector<4xi8>
+  %high = vector.shrui %bytes, %high_shift : vector<4xi8>
+  %sum = vector.addi %low, %high : vector<4xi8>
+  %difference = vector.subi %low, %high : vector<4xi8>
+  %combined = vector.xori %sum, %difference : vector<4xi8>
+  %packed = vector.bitcast %combined : vector<4xi8> to vector<1xi32>
+  %result = vector.extract %packed[0] : vector<1xi32> -> i32
+  func.return %result : i32
+}
+
+// ----
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @shared(%word: reg<spirv.id : i32>, %amount: reg<spirv.id : i8>) -> (reg<spirv.id : i32>) asm {
+  %21 = OpConstant.i8 127
+  %mask = OpCompositeConstruct.v4i8 %21, %21, %21, %21
+  %24 = OpSConvert.i8.i32 %amount
+  %25 = OpConstant.i32 255
+  %26 = OpShiftRightLogical %25, %24
+  %27 = OpConstant.i32 16843009
+  %28 = OpIMul %26, %27
+  %29 = OpBitwiseAnd %word, %28
+  %30 = OpShiftLeftLogical %29, %24
+  %33 = OpBitcast.v4i8.i32 %mask
+  %34 = OpBitwiseAnd %30, %33
+  %37 = OpConstant.i32 1
+  %39 = OpShiftRightLogical %25, %37
+  %41 = OpIMul %39, %27
+  %42 = OpShiftRightLogical %word, %37
+  %43 = OpBitwiseAnd %42, %41
+  %47 = OpIAdd %34, %43
+  %51 = OpConstant.i32 -2139062144
+  %52 = OpISub %51, %43
+  %53 = OpIAdd %34, %52
+  %54 = OpBitwiseXor %53, %51
+  %58 = OpBitwiseXor %47, %54
+  return %58
+}
+
+// ====
+
+// A bounded count may still vary across lanes. Either full-range input
+// can carry or borrow across a byte boundary.
+func.def @independent(%input: i32, %shifts: i32) -> (i32) {
+  %word = vector.from_elements %input : vector<1xi32>
+  %bytes = vector.bitcast %word : vector<1xi32> to vector<4xi8>
+  %other = vector.from_elements %shifts : vector<1xi32>
+  %raw = vector.bitcast %other : vector<1xi32> to vector<4xi8>
+  %mask = vector.splati 7 : vector<4xi8>
+  %counts = vector.andi %raw, %mask : vector<4xi8>
+  %shifted = vector.shrui %bytes, %counts : vector<4xi8>
+  %sum = vector.addi %shifted, %counts : vector<4xi8>
+  %difference = vector.subi %counts, %bytes : vector<4xi8>
+  %combined = vector.ori %sum, %difference : vector<4xi8>
+  %packed = vector.bitcast %combined : vector<4xi8> to vector<1xi32>
+  %result = vector.extract %packed[0] : vector<1xi32> -> i32
+  func.return %result : i32
+}
+
+// ----
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @independent(%word: reg<spirv.id : i32>, %other: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
+  %bytes = OpBitcast.i32.v4i8 %word
+  %22 = OpConstant.i8 7
+  %mask = OpCompositeConstruct.v4i8 %22, %22, %22, %22
+  %25 = OpBitcast.v4i8.i32 %mask
+  %26 = OpBitwiseAnd %other, %25
+  %counts = OpBitcast.i32.v4i8 %26
+  %shifted = OpShiftRightLogical.v4i8 %bytes, %counts
+  %sum = OpIAdd.v4i8 %shifted, %counts
+  %difference = OpISub.v4i8 %counts, %bytes
+  %31 = OpBitcast.v4i8.i32 %sum
+  %32 = OpBitcast.v4i8.i32 %difference
+  %33 = OpBitwiseOr %31, %32
+  return %33
+}

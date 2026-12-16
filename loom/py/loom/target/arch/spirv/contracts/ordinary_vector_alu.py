@@ -12,6 +12,9 @@ from loom.dialect.vector import defs as vector
 from loom.dsl import Op
 from loom.target.arch.spirv.contracts.comparison import float_classification_rules
 from loom.target.arch.spirv.contracts.descriptor_rule import (
+    IntegerRecipe,
+)
+from loom.target.arch.spirv.contracts.descriptor_rule import (
     descriptor_feature_guards as _feature_guards,
 )
 from loom.target.arch.spirv.contracts.descriptor_rule import (
@@ -46,12 +49,15 @@ from loom.target.arch.spirv.scalar_alu import (
 )
 from loom.target.contracts import (
     ContractCase,
+    DescriptorEmitForm,
     DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
     Guard,
+    Scalar,
     SourceValueKind,
     TypePattern,
+    ValueProject,
     ValueRef,
     Vector,
 )
@@ -304,6 +310,67 @@ def _unsigned_compare_rule(
     )
 
 
+def _packed_byte_rule(
+    operation: ScalarBinaryOperation, *, literal_shift: bool = False
+) -> DescriptorRule:
+    # Keep four bytes in one word between loads, bit operations, and packed
+    # consumers. Low CSE cancels the inverse views at each shared boundary.
+    recipe = IntegerRecipe(32, 1)
+    guards = list(_typed_guards(("lhs", "rhs", "result"), Vector("i8", lanes=4)))
+    op = operation.source_op_key
+    lhs = recipe.emit("bitcast.v4i8.i32", {"input": ValueRef.operand("lhs")})
+    if op in ("shli", "shrui"):
+        # A word shift needs one count for all lanes. A range alone cannot
+        # prove that. Defined byte shifts have counts in [0, 8).
+        if literal_shift:
+            guards.append(Guard.value_exact_i64("rhs"))
+            count = recipe.emit(
+                "constant.i32",
+                {},
+                immediates={"i32_value": ValueProject.exact_i64("rhs")},
+                form=DescriptorEmitForm.CONST,
+            )
+        else:
+            guards.append(Guard.uniform_element_origin_type("rhs", Scalar("i8")))
+            count = recipe.emit(
+                "s_convert.i8.i32",
+                {"input": ValueRef.uniform_element_origin_operand("rhs")},
+            )
+        # Clear bits that would cross a byte boundary before a left shift
+        # or after a right shift. Both directions use the same repeated mask.
+        mask = recipe.binary("shift_right_logical", recipe.constant(255), count)
+        mask = recipe.binary("imul", mask, recipe.constant(0x01010101))
+        if op == "shli":
+            lhs = recipe.binary("bitwise_and", lhs, mask)
+        value = recipe.binary(operation.descriptor_suffix, lhs, count)
+        if op == "shrui":
+            value = recipe.binary("bitwise_and", value, mask)
+    else:
+        rhs = recipe.emit("bitcast.v4i8.i32", {"input": ValueRef.operand("rhs")})
+        if op in ("addi", "subi"):
+            # Two seven-bit inputs sum to at most 254. For subtraction,
+            # 128 - rhs is borrow-free and lhs + (128 - rhs) fits a byte.
+            # Flipping each high bit then removes the bias modulo 256.
+            guards.extend(
+                Guard.value_i64_range(name, 0, 127) for name in ("lhs", "rhs")
+            )
+            if op == "subi":
+                rhs = recipe.binary("isub", recipe.constant(0x80808080), rhs)
+            value = recipe.binary("iadd", lhs, rhs)
+            if op == "subi":
+                value = recipe.binary("bitwise_xor", value, recipe.constant(0x80808080))
+        else:
+            value = recipe.binary(operation.descriptor_suffix, lhs, rhs)
+    recipe.emit("bitcast.i32.v4i8", {"input": value}, result=ValueRef.result("result"))
+    return DescriptorRule(
+        source_op=_VECTOR_BINARY_SOURCE_OPS[op],
+        descriptor=_descriptor(f"spirv.op_{operation.descriptor_suffix}.i32"),
+        guards=(*guards, *_feature_guards(*(emit.descriptor for emit in recipe.emits))),
+        emit=tuple(recipe.emits),
+        priority=2 if literal_shift else 1,
+    )
+
+
 def _integer_binary_rules() -> tuple[DescriptorRule, ...]:
     rules: list[DescriptorRule] = []
     for component_pair in ORDINARY_VECTOR_INTEGER_COMPONENT_TYPE_PAIRS:
@@ -506,6 +573,24 @@ def _select_rules() -> tuple[DescriptorRule, ...]:
         for component in STRUCTURAL_VECTOR_COMPONENT_TYPES
         for lane_count in _LANE_COUNTS
     )
+
+
+SPIRV_PACKED_BYTE_ALU_CONTRACT_CASES: tuple[ContractCase, ...] = (
+    *(
+        _packed_byte_rule(operation)
+        for operation in (
+            *INTEGER_BITWISE_BINARY_OPERATIONS,
+            *SIGNED_INTEGER_BINARY_OPERATIONS,
+        )
+        if operation.source_op_key
+        in ("andi", "ori", "xori", "shli", "shrui", "addi", "subi")
+    ),
+    *(
+        _packed_byte_rule(operation, literal_shift=True)
+        for operation in INTEGER_BITWISE_BINARY_OPERATIONS
+        if operation.source_op_key in ("shli", "shrui")
+    ),
+)
 
 
 SPIRV_ORDINARY_VECTOR_ALU_CONTRACT_CASES: tuple[ContractCase, ...] = (
