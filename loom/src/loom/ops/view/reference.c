@@ -35,13 +35,8 @@ static loom_value_fact_view_reference_t loom_view_join_reference_fields(
     loom_value_fact_view_rebase_byte_origin(&rhs, LOOM_VALUE_ID_INVALID);
   }
   loom_value_fact_view_reference_t reference = {
-      .minimum_alignment =
-          // Exact zero imposes no relative-alignment constraint. Its stored
-          // alignment is one, just like the integer lattice's zero divisor.
-      loom_value_facts_is_zero(lhs.base_byte_offset) ? rhs.minimum_alignment
-      : loom_value_facts_is_zero(rhs.base_byte_offset)
-          ? lhs.minimum_alignment
-          : iree_math_gcd_u64(lhs.minimum_alignment, rhs.minimum_alignment),
+      .address_alignment_log2 =
+          iree_min(lhs.address_alignment_log2, rhs.address_alignment_log2),
       .root_minimum_alignment_log2 = iree_min(lhs.root_minimum_alignment_log2,
                                               rhs.root_minimum_alignment_log2),
       .static_element_byte_count = lhs.static_element_byte_count,
@@ -174,14 +169,12 @@ static iree_status_t loom_view_narrow_reference_extension(
     reference.base_byte_offset = loom_value_facts_narrow(
         LOOM_SCALAR_TYPE_I64, reference.base_byte_offset,
         incoming.base_byte_offset);
-    if (reference.minimum_alignment == 1) {
-      reference.minimum_alignment = incoming.minimum_alignment;
-    }
-    if (reference.root_minimum_alignment_log2 == 0) {
-      reference.root_minimum_alignment_log2 =
-          incoming.root_minimum_alignment_log2;
-    }
+    reference.root_minimum_alignment_log2 =
+        iree_max(reference.root_minimum_alignment_log2,
+                 incoming.root_minimum_alignment_log2);
   }
+  reference.address_alignment_log2 = iree_max(reference.address_alignment_log2,
+                                              incoming.address_alignment_log2);
   reference.footprint_byte_length = loom_value_facts_narrow(
       LOOM_SCALAR_TYPE_OFFSET, reference.footprint_byte_length,
       incoming.footprint_byte_length);
@@ -258,23 +251,6 @@ static loom_value_facts_t loom_view_scale_by_element_bytes(
   }
   return loom_view_muli_nonnegative(
       element_facts, loom_value_facts_exact_i64(static_element_byte_count));
-}
-
-static uint64_t loom_view_power_of_two_factor(int64_t value) {
-  if (value == 0) {
-    return 1;
-  }
-  uint64_t unsigned_value = (uint64_t)value;
-  return unsigned_value & (~unsigned_value + 1);
-}
-
-static uint64_t loom_view_alignment_from_offset_facts(
-    loom_value_facts_t offset_facts) {
-  if (loom_value_facts_is_exact(offset_facts) &&
-      !loom_value_facts_is_float(offset_facts)) {
-    return loom_view_power_of_two_factor(offset_facts.range_lo);
-  }
-  return loom_view_power_of_two_factor(offset_facts.known_divisor);
 }
 
 static int64_t loom_view_static_element_byte_count(
@@ -579,8 +555,6 @@ static loom_value_fact_view_reference_t loom_view_default_view_reference(
   return (loom_value_fact_view_reference_t){
       .base_byte_offset = loom_value_facts_exact_i64(0),
       .footprint_byte_length = loom_view_nonnegative_unknown_facts(),
-      .minimum_alignment = 1,
-      .root_minimum_alignment_log2 = 0,
       .static_element_byte_count =
           loom_view_static_element_byte_count(context, source_type),
       .memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN,
@@ -619,6 +593,39 @@ iree_status_t loom_view_reference_refine_restrict_access(
   return loom_value_facts_make_view_reference(context, reference, out);
 }
 
+static void loom_view_reference_displace(
+    loom_value_fact_view_reference_t* reference, loom_value_facts_t offset) {
+  loom_value_facts_addi(&reference->base_byte_offset, &offset,
+                        &reference->base_byte_offset);
+  const uint64_t alignment = loom_value_fact_projected_alignment(
+      loom_value_fact_view_root_alignment(reference),
+      loom_value_fact_byte_offset_multiple(reference->base_byte_offset),
+      loom_value_fact_view_address_alignment(reference),
+      loom_value_fact_byte_offset_multiple(offset));
+  reference->address_alignment_log2 =
+      (uint8_t)iree_math_count_trailing_zeros_u64(alignment);
+}
+
+iree_status_t loom_view_reference_refine_alignment(
+    loom_fact_context_t* context, loom_value_id_t source_value_id,
+    loom_value_facts_t source_facts, loom_type_t source_type,
+    uint64_t alignment, loom_value_facts_t* out) {
+  loom_value_fact_view_reference_t reference = loom_view_source_reference(
+      context, source_value_id, source_facts, source_type);
+  reference.address_alignment_log2 =
+      iree_max(reference.address_alignment_log2,
+               (uint8_t)iree_math_count_trailing_zeros_u64(alignment));
+  // Subtracting the displacement proves only the common alignment at byte
+  // zero. Preserve that original coordinate for aliases and parameter.base.
+  const uint64_t origin_alignment = loom_value_fact_displaced_alignment(
+      alignment,
+      loom_value_fact_byte_offset_multiple(reference.base_byte_offset));
+  reference.root_minimum_alignment_log2 =
+      iree_max(reference.root_minimum_alignment_log2,
+               (uint8_t)iree_math_count_trailing_zeros_u64(origin_alignment));
+  return loom_value_facts_make_view_reference(context, reference, out);
+}
+
 iree_status_t loom_view_reference_make_allocation(
     loom_fact_context_t* context, const loom_module_t* module,
     loom_value_id_t result, loom_type_t result_type, uint64_t minimum_alignment,
@@ -628,9 +635,9 @@ iree_status_t loom_view_reference_make_allocation(
   reference.footprint_byte_length = loom_view_footprint_facts(
       context, module, result_type, reference.static_element_byte_count,
       /*address_layout=*/NULL);
-  reference.minimum_alignment = minimum_alignment;
   reference.root_minimum_alignment_log2 =
       (uint8_t)iree_math_count_trailing_zeros_u64(minimum_alignment);
+  reference.address_alignment_log2 = reference.root_minimum_alignment_log2;
   reference.memory_space = memory_space;
   reference.alias_scope_id = result;
   reference.nullability = LOOM_VALUE_FACT_REFERENCE_NULLABILITY_NON_NULL;
@@ -667,10 +674,7 @@ iree_status_t loom_view_reference_make_record(loom_fact_context_t* context,
         loom_view_muli_nonnegative(slot, stride),
         reference.static_element_byte_count);
   }
-  loom_value_facts_addi(&reference.base_byte_offset, &offset,
-                        &reference.base_byte_offset);
-  reference.minimum_alignment =
-      loom_view_alignment_from_offset_facts(reference.base_byte_offset);
+  loom_view_reference_displace(&reference, offset);
   reference.footprint_byte_length = loom_view_suffix_footprint_facts(
       context, module, storage_type, 1, reference.static_element_byte_count,
       /*address_layout=*/NULL);
@@ -699,8 +703,11 @@ iree_status_t loom_view_reference_make_buffer_view(
   view_reference.footprint_byte_length = loom_view_footprint_facts(
       context, module, result_type, view_reference.static_element_byte_count,
       /*address_layout=*/NULL);
-  view_reference.minimum_alignment =
-      loom_view_alignment_from_offset_facts(view_reference.base_byte_offset);
+  view_reference.address_alignment_log2 =
+      (uint8_t)iree_math_count_trailing_zeros_u64(
+          loom_value_fact_displaced_alignment(
+              buffer_reference.minimum_alignment,
+              loom_value_fact_byte_offset_multiple(byte_offset_facts)));
   view_reference.root_minimum_alignment_log2 =
       (uint8_t)iree_math_count_trailing_zeros_u64(
           buffer_reference.minimum_alignment);
@@ -750,10 +757,7 @@ static void loom_view_reference_apply_offsets(
           reference->static_element_byte_count, &additional_byte_offset)) {
     additional_byte_offset = loom_value_facts_unknown();
   }
-  loom_value_facts_addi(&reference->base_byte_offset, &additional_byte_offset,
-                        &reference->base_byte_offset);
-  reference->minimum_alignment =
-      loom_view_alignment_from_offset_facts(reference->base_byte_offset);
+  loom_view_reference_displace(reference, additional_byte_offset);
 }
 
 uint64_t loom_view_reference_indexed_alignment(
@@ -765,16 +769,14 @@ uint64_t loom_view_reference_indexed_alignment(
       !loom_value_facts_query_view_reference(
           &table->context, loom_value_fact_table_lookup(table, view),
           &reference) ||
-      !reference.root_minimum_alignment_log2) {
+      !(reference.root_minimum_alignment_log2 |
+        reference.address_alignment_log2)) {
     return 1;
   }
   loom_view_reference_apply_offsets(
       &table->context, module, loom_module_value_type(module, view),
       static_indices, dynamic_indices, &reference);
-  const uint64_t root = loom_value_fact_view_root_alignment(&reference);
-  return loom_value_facts_is_zero(reference.base_byte_offset)
-             ? root
-             : iree_min(root, reference.minimum_alignment);
+  return loom_value_fact_view_address_alignment(&reference);
 }
 
 iree_status_t loom_view_reference_make_subview(

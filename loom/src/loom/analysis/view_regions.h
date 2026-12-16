@@ -161,9 +161,8 @@ typedef struct loom_view_region_t {
   // Symbolic byte offset one past the conservative footprint envelope.
   loom_symbolic_expr_t end_byte_offset;
 
-  // Minimum provable alignment of begin_byte_offset relative to
-  // byte_origin_value_id.
-  uint64_t minimum_alignment;
+  // Guaranteed alignment of the view's first byte.
+  uint64_t address_alignment;
 
   // Minimum provable alignment of the address supplying byte zero.
   uint64_t root_minimum_alignment;

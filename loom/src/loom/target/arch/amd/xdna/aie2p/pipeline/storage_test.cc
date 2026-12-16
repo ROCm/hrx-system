@@ -113,7 +113,7 @@ class NativeStorageTest : public ::testing::Test {
         loom_value_fact_table_define(&source_.facts, arguments_[0], facts));
     const int64_t offsets[] = {0, 20, 6, 0};
     const int64_t lengths[] = {64, 24, 2, 64};
-    const uint64_t alignments[] = {UINT64_MAX, 4, 2, UINT64_MAX};
+    const uint8_t address_alignment_log2[] = {6, 2, 1, 6};
     for (size_t i = 1; i < 5; ++i) {
       const int16_t static_element_byte_count = i == 3 ? 2 : 4;
       const uint8_t memory_space = i == 4
@@ -122,7 +122,7 @@ class NativeStorageTest : public ::testing::Test {
       const loom_value_fact_view_reference_t view = {
           .base_byte_offset = loom_value_facts_exact_i64(offsets[i - 1]),
           .footprint_byte_length = loom_value_facts_exact_i64(lengths[i - 1]),
-          .minimum_alignment = alignments[i - 1],
+          .address_alignment_log2 = address_alignment_log2[i - 1],
           .root_minimum_alignment_log2 = 6,
           .root_value_id = i == 4 ? arguments_[4] : arguments_[0],
           .byte_origin_value_id = i == 4 ? arguments_[4] : arguments_[0],

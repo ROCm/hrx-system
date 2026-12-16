@@ -17,10 +17,12 @@ from loom.assembly import (
     IndexList,
     OptionalGroup,
     Ref,
+    Refs,
     ResultType,
     TemplateParam,
     TemplateParamFlags,
     TypeOf,
+    TypesOf,
 )
 from loom.dialect.atomic import AtomicAccessFlags, AtomicKind, AtomicLoadOrdering, AtomicMemoryFlags, AtomicOrdering, AtomicScope, AtomicStoreOrdering
 from loom.dialect.cache import CacheScope, CacheTemporal
@@ -32,6 +34,7 @@ from loom.dsl import (
     ATTR_TYPE_I64,
     ATTR_TYPE_I64_ARRAY,
     BYTE_PATTERN_SCALAR,
+    FACT_IDENTITY,
     HINT,
     INDEX,
     OBSERVABLE_EFFECT,
@@ -62,6 +65,7 @@ from loom.dsl import (
     SameElementType,
     SameType,
     TotalBitCountEqual,
+    VariadicValuesMatch,
     Writes,
     value_duplication_op,
     value_refinement_op,
@@ -742,6 +746,26 @@ view_alloca = Op(
     ],
 )
 
+view_assume_alignment = Op(
+    "view.assume.alignment",
+    group=view_ops,
+    doc=(
+        "Promise a minimum byte alignment at the first byte of each view, "
+        "after its displacement from the storage base. Each result preserves "
+        "the corresponding view's type, storage, and byte range. The promise "
+        "does not change the alignment required by element accesses."
+    ),
+    operands=[Operand("views", VIEW, variadic=True, doc="Views whose first byte has the stated alignment.")],
+    results=[Result("results", VIEW, variadic=True, doc="Same views with refined address alignment.")],
+    attrs=[AttrDef("minimum_alignment", ATTR_TYPE_I64, doc="Positive power-of-two alignment in bytes.")],
+    constraints=[VariadicValuesMatch("views", "results")],
+    traits=[PURE, FACT_IDENTITY],
+    verify="loom_view_assume_alignment_verify",
+    facts="loom_view_assume_alignment_facts",
+    format=[Refs("views"), AttrDict(), COLON, TypesOf("results")],
+    examples=["%aligned = view.assume.alignment %payload {minimum_alignment = 16} : view<16xi8>"],
+)
+
 ALL_VIEW_OPS: tuple[Op, ...] = (
     view_subview,
     view_refine,
@@ -756,4 +780,5 @@ ALL_VIEW_OPS: tuple[Op, ...] = (
     view_bitcast,
     view_duplicate,
     view_alloca,
+    view_assume_alignment,
 )

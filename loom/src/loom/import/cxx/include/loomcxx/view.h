@@ -196,6 +196,17 @@ view(loom::type::buffer<T> data, Position byte_offset,
 
 namespace loom::view {
 
+namespace assume {
+
+// Promises alignment of the first byte of the view, after any displacement.
+// For record views the promise applies independently to each storage column.
+template <loom::type::size_type Alignment, class Shape, class T, class Encoding>
+[[loom::op("view.assume.alignment")]]
+loom::type::view<Shape, T, Encoding> alignment(
+    loom::type::view<Shape, T, Encoding> source);
+
+}  // namespace assume
+
 // Adds shallow read-only access to a view without changing its storage,
 // dimensions, encoding, or element identity. Objects referenced by handle
 // elements retain their own independent mutability.

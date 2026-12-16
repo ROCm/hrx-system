@@ -1205,7 +1205,7 @@ test_fact_view_byte_length_hi = Op(
 test_fact_view_min_alignment = Op(
     "test.fact_view_min_alignment",
     group=test_ops,
-    doc="Exposes the minimum provable view byte-offset alignment as an i64 constant.",
+    doc="Exposes the guaranteed alignment of the view's first byte as an i64 constant.",
     operands=[Operand("value", ANY)],
     results=[Result("result", INTEGER)],
     traits=[PURE],

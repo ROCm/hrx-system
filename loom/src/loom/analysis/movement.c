@@ -263,7 +263,7 @@ static void loom_movement_endpoint_from_view_region(
       .begin_byte_offset = region->begin_byte_offset,
       .byte_length = region->byte_length,
       .end_byte_offset = region->end_byte_offset,
-      .minimum_alignment = region->minimum_alignment,
+      .address_alignment = region->address_alignment,
       .root_minimum_alignment = region->root_minimum_alignment,
       .precision_flags = region->precision_flags,
   };
@@ -273,10 +273,6 @@ static void loom_movement_endpoint_from_view_region(
 static iree_status_t loom_movement_endpoint_apply_vector_footprint(
     loom_movement_analysis_t* analysis, const loom_symbolic_expr_t* origin,
     int64_t byte_length, loom_movement_endpoint_t* endpoint) {
-  if (endpoint->kind != LOOM_MOVEMENT_ENDPOINT_VIEW) {
-    return iree_ok_status();
-  }
-
   loom_symbolic_expr_t begin = {0};
   IREE_RETURN_IF_ERROR(loom_symbolic_expr_add(&analysis->expression_context,
                                               &endpoint->begin_byte_offset,
@@ -290,6 +286,11 @@ static iree_status_t loom_movement_endpoint_apply_vector_footprint(
   endpoint->begin_byte_offset = begin;
   endpoint->byte_length = length;
   endpoint->end_byte_offset = end;
+  endpoint->address_alignment = loom_value_fact_projected_alignment(
+      endpoint->root_minimum_alignment,
+      loom_value_fact_byte_offset_multiple(begin.facts),
+      endpoint->address_alignment,
+      loom_value_fact_byte_offset_multiple(origin->facts));
   loom_movement_endpoint_refresh_static_bounds(endpoint);
   return iree_ok_status();
 }
@@ -367,18 +368,15 @@ static void loom_movement_endpoint_for_register(
 }
 
 static iree_status_t loom_movement_apply_vector_access(
-    loom_movement_analysis_t* analysis, loom_value_id_t view_value_id,
-    loom_type_t vector_type, loom_attribute_t static_indices,
-    loom_value_slice_t dynamic_indices,
-    loom_movement_layout_kind_t fallback_layout_kind,
+    loom_movement_analysis_t* analysis, loom_memory_access_t access,
+    loom_movement_endpoint_t* view, loom_movement_endpoint_t* lanes,
     loom_movement_request_t* request, loom_movement_diagnostic_t* diagnostic,
     bool* out_applied) {
   *out_applied = false;
   const loom_module_t* module = analysis->expression_context.module;
-  const loom_type_t view_type = loom_module_value_type(module, view_value_id);
   if (!loom_vector_memory_access_describe(
-          &analysis->expression_context.fact_table->context, module, view_type,
-          vector_type, &request->vector_access)) {
+          &analysis->expression_context.fact_table->context, module, view->type,
+          lanes->type, &request->vector_access)) {
     diagnostic->rejection_bits |= LOOM_MOVEMENT_REJECTION_VECTOR_ACCESS;
     return iree_ok_status();
   }
@@ -400,42 +398,36 @@ static iree_status_t loom_movement_apply_vector_access(
   }
   request->flags |= LOOM_MOVEMENT_REQUEST_STATIC_TRANSFER;
   request->transferred_byte_count = transferred_byte_count;
+  loom_symbolic_expr_constant(transferred_byte_count, &lanes->byte_length);
+  lanes->flags |= LOOM_MOVEMENT_ENDPOINT_STATIC_LENGTH;
+  lanes->static_byte_length = transferred_byte_count;
 
-  request->layout_kind =
-      fallback_layout_kind == LOOM_MOVEMENT_LAYOUT_UNKNOWN
-          ? loom_movement_direct_layout_kind(&request->vector_access)
-          : fallback_layout_kind;
-
-  int64_t endpoint_byte_length = 0;
-  if (loom_movement_vector_footprint_byte_length(&request->vector_access,
-                                                 &endpoint_byte_length)) {
-    loom_symbolic_expr_constant(endpoint_byte_length,
-                                &request->source.byte_length);
-    loom_symbolic_expr_constant(endpoint_byte_length,
-                                &request->dest.byte_length);
-    request->source.flags |= LOOM_MOVEMENT_ENDPOINT_STATIC_LENGTH;
-    request->dest.flags |= LOOM_MOVEMENT_ENDPOINT_STATIC_LENGTH;
-    request->source.static_byte_length = endpoint_byte_length;
-    request->dest.static_byte_length = endpoint_byte_length;
+  if (request->layout_kind == LOOM_MOVEMENT_LAYOUT_UNKNOWN) {
+    request->layout_kind =
+        loom_movement_direct_layout_kind(&request->vector_access);
   }
 
-  if (endpoint_byte_length == 0 ||
-      iree_any_bit_set(request->flags,
-                       LOOM_MOVEMENT_REQUEST_IRREGULAR_OFFSETS)) {
-    *out_applied = true;
-    return iree_ok_status();
-  }
-
+  int64_t footprint_byte_length = 0;
   loom_symbolic_expr_t origin = {0};
   bool origin_known = false;
-  IREE_RETURN_IF_ERROR(loom_movement_vector_origin_byte_offset_expr(
-      analysis, &request->vector_access, static_indices, dynamic_indices,
-      &origin, &origin_known));
+  if (!iree_any_bit_set(request->flags,
+                        LOOM_MOVEMENT_REQUEST_IRREGULAR_OFFSETS) &&
+      loom_movement_vector_footprint_byte_length(&request->vector_access,
+                                                 &footprint_byte_length)) {
+    IREE_RETURN_IF_ERROR(loom_movement_vector_origin_byte_offset_expr(
+        analysis, &request->vector_access,
+        loom_memory_access_static_indices(access),
+        loom_memory_access_dynamic_indices(access), &origin, &origin_known));
+  }
   if (origin_known) {
     IREE_RETURN_IF_ERROR(loom_movement_endpoint_apply_vector_footprint(
-        analysis, &origin, endpoint_byte_length, &request->source));
-    IREE_RETURN_IF_ERROR(loom_movement_endpoint_apply_vector_footprint(
-        analysis, &origin, endpoint_byte_length, &request->dest));
+        analysis, &origin, footprint_byte_length, view));
+  } else {
+    // Unknown lane positions can touch any element. Keep the whole view for
+    // overlap proofs and only promise alignment common to all its elements.
+    view->address_alignment = loom_value_fact_displaced_alignment(
+        view->address_alignment,
+        request->vector_access.static_element_byte_count);
   }
 
   *out_applied = true;
@@ -693,44 +685,28 @@ static iree_status_t loom_movement_describe_vector(
     diagnostic->rejection_bits |= LOOM_MOVEMENT_REJECTION_CACHE_POLICY;
     return loom_movement_describe_result(false, out_described);
   }
-  if (descriptor->writes_view) {
-    loom_movement_endpoint_for_register(module, register_value_id,
-                                        LOOM_MOVEMENT_ENDPOINT_READ,
-                                        &request->source);
-    IREE_RETURN_IF_ERROR(loom_movement_endpoint_for_view(
-        analysis, view_value_id, LOOM_MOVEMENT_ENDPOINT_WRITE, &request->dest));
-    if (request->dest.kind != LOOM_MOVEMENT_ENDPOINT_VIEW) {
-      diagnostic->rejection_bits |= LOOM_MOVEMENT_REJECTION_ENDPOINT;
-      return loom_movement_describe_result(false, out_described);
-    }
-  } else {
-    IREE_RETURN_IF_ERROR(loom_movement_endpoint_for_view(
-        analysis, view_value_id, LOOM_MOVEMENT_ENDPOINT_READ,
-        &request->source));
-    if (request->source.kind != LOOM_MOVEMENT_ENDPOINT_VIEW) {
-      diagnostic->rejection_bits |= LOOM_MOVEMENT_REJECTION_ENDPOINT;
-      return loom_movement_describe_result(false, out_described);
-    }
-    loom_movement_endpoint_for_register(module, register_value_id,
-                                        LOOM_MOVEMENT_ENDPOINT_WRITE,
-                                        &request->dest);
-  }
-
-  loom_memory_access_t access = loom_memory_access_cast(module, op);
-  loom_movement_endpoint_t* view_endpoint =
+  loom_movement_endpoint_t* view =
       descriptor->writes_view ? &request->dest : &request->source;
-  view_endpoint->alias_type = loom_memory_access_alias_type(module, access);
-  bool applied = false;
-  IREE_RETURN_IF_ERROR(loom_movement_apply_vector_access(
+  loom_movement_endpoint_t* lanes =
+      descriptor->writes_view ? &request->source : &request->dest;
+  IREE_RETURN_IF_ERROR(loom_movement_endpoint_for_view(
       analysis, view_value_id,
-      loom_module_value_type(module, register_value_id),
-      loom_memory_access_static_indices(access),
-      loom_memory_access_dynamic_indices(access), descriptor->layout_kind,
-      request, diagnostic, &applied));
-  if (!applied) {
+      descriptor->writes_view ? LOOM_MOVEMENT_ENDPOINT_WRITE
+                              : LOOM_MOVEMENT_ENDPOINT_READ,
+      view));
+  if (view->kind != LOOM_MOVEMENT_ENDPOINT_VIEW) {
+    diagnostic->rejection_bits |= LOOM_MOVEMENT_REJECTION_ENDPOINT;
     return loom_movement_describe_result(false, out_described);
   }
-  return loom_movement_describe_result(true, out_described);
+  loom_movement_endpoint_for_register(module, register_value_id,
+                                      descriptor->writes_view
+                                          ? LOOM_MOVEMENT_ENDPOINT_READ
+                                          : LOOM_MOVEMENT_ENDPOINT_WRITE,
+                                      lanes);
+  loom_memory_access_t access = loom_memory_access_cast(module, op);
+  view->alias_type = loom_memory_access_alias_type(module, access);
+  return loom_movement_apply_vector_access(analysis, access, view, lanes,
+                                           request, diagnostic, out_described);
 }
 
 typedef enum loom_movement_async_transfer_mode_e {
@@ -1063,7 +1039,7 @@ bool loom_movement_endpoint_as_view_region(
       .begin_value_id = LOOM_VALUE_ID_INVALID,
       .byte_length = endpoint->byte_length,
       .end_byte_offset = endpoint->end_byte_offset,
-      .minimum_alignment = endpoint->minimum_alignment,
+      .address_alignment = endpoint->address_alignment,
       .root_minimum_alignment = endpoint->root_minimum_alignment,
       .static_element_byte_count = -1,
       .memory_space = endpoint->memory_space,
@@ -1071,24 +1047,6 @@ bool loom_movement_endpoint_as_view_region(
       .precision_flags = endpoint->precision_flags,
   };
   return true;
-}
-
-uint64_t loom_movement_endpoint_minimum_byte_alignment(
-    const loom_movement_endpoint_t* endpoint) {
-  if (endpoint->kind != LOOM_MOVEMENT_ENDPOINT_VIEW ||
-      endpoint->root_minimum_alignment == 0) {
-    return 0;
-  }
-  if (iree_any_bit_set(endpoint->flags, LOOM_MOVEMENT_ENDPOINT_STATIC_BEGIN) &&
-      endpoint->static_begin_byte_offset == 0) {
-    return endpoint->root_minimum_alignment;
-  }
-  if (endpoint->minimum_alignment == 0) {
-    return 0;
-  }
-  return endpoint->root_minimum_alignment < endpoint->minimum_alignment
-             ? endpoint->root_minimum_alignment
-             : endpoint->minimum_alignment;
 }
 
 iree_status_t loom_movement_request_describe_op(

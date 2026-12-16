@@ -329,8 +329,8 @@ iree_status_t loom_aie2p_native_route_input(
   for (iree_host_size_t i = 0; i < input->source->phase_count; ++i) {
     loom_aie2p_native_input_phase_t* phase = &input->phases[i];
     const loom_pipeline_transport_phase_t* plan = phase->source;
-    if (loom_movement_endpoint_minimum_byte_alignment(
-            &plan->transfer->request.source) < dma->address_alignment) {
+    if (plan->transfer->request.source.address_alignment <
+        dma->address_alignment) {
       return loom_aie2p_native_reject(
           context, plan->transfer->request.op,
           IREE_SV("aligned phased input DMA sources"));

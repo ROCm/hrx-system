@@ -17,6 +17,22 @@
 #include "loom/util/fact_extensions.h"
 #include "loom/util/fact_table.h"
 
+iree_status_t loom_view_assume_alignment_facts(
+    loom_fact_context_t* context, const loom_module_t* module,
+    const loom_op_t* op, const loom_value_facts_t* operand_facts,
+    loom_value_facts_t* result_facts) {
+  const uint64_t alignment =
+      (uint64_t)loom_view_assume_alignment_minimum_alignment(op);
+  const loom_value_slice_t views = loom_view_assume_alignment_views(op);
+  for (uint16_t i = 0; i < views.count; ++i) {
+    const loom_value_id_t source = views.values[i];
+    IREE_RETURN_IF_ERROR(loom_view_reference_refine_alignment(
+        context, source, operand_facts[i],
+        loom_module_value_type(module, source), alignment, &result_facts[i]));
+  }
+  return iree_ok_status();
+}
+
 iree_status_t loom_view_alloca_facts(loom_fact_context_t* context,
                                      const loom_module_t* module,
                                      const loom_op_t* op,

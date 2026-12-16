@@ -402,15 +402,15 @@ static iree_status_t loom_cmd_launch_count_set_value_state(
 // producer so local views and their refinement facts remain local instead of
 // leaking into its ABI as independently bindable arguments.
 static bool loom_cmd_launch_count_is_reference_projection(
-    const loom_op_t* operation) {
-  return loom_buffer_assume_alignment_isa(operation) ||
-         loom_buffer_assume_memory_space_isa(operation) ||
-         loom_buffer_assume_noalias_isa(operation) ||
-         loom_buffer_restrict_begin_isa(operation) ||
-         loom_buffer_restrict_end_isa(operation) ||
+    const loom_op_t* operation, loom_type_t result_type) {
+  if (!loom_type_is_buffer(result_type) && !loom_type_is_view(result_type)) {
+    return false;
+  }
+  return iree_all_bits_set(operation->traits,
+                           LOOM_TRAIT_PURE | LOOM_TRAIT_FACT_IDENTITY) ||
          loom_buffer_assume_same_root_isa(operation) ||
          loom_buffer_view_isa(operation) || loom_view_subview_isa(operation) ||
-         loom_view_refine_isa(operation) || loom_view_bitcast_isa(operation);
+         loom_view_bitcast_isa(operation);
 }
 
 static iree_status_t loom_cmd_launch_count_visit_value(
@@ -570,7 +570,7 @@ static iree_status_t loom_cmd_launch_count_visit_value(
   }
 
   if (defining_op != NULL &&
-      loom_cmd_launch_count_is_reference_projection(defining_op)) {
+      loom_cmd_launch_count_is_reference_projection(defining_op, type)) {
     return loom_cmd_launch_count_visit_operation(closure, defining_op);
   }
 

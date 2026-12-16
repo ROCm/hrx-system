@@ -391,17 +391,10 @@ std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
       return BufferIntrinsic(source_element_type);
     }
     auto arguments = function->templateArguments();
-    auto alignment_value = arguments.size() == 2
-                               ? cxx::template_argument_value(arguments[0])
-                               : std::nullopt;
-    auto* alignment = alignment_value
-                          ? std::get_if<cxx::ConstInt>(&*alignment_value)
-                          : nullptr;
     auto* template_element_type =
         arguments.size() == 2 ? cxx::template_argument_as_type(arguments[1])
                               : nullptr;
-    if (!alignment || alignment->isNegative() ||
-        alignment->toUWide() > INT64_MAX || !template_element_type ||
+    if (!template_element_type ||
         !unit.typeTraits().is_same(template_element_type,
                                    source_element_type)) {
       diagnostics.reject(
@@ -409,15 +402,11 @@ std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
           "buffer.assume.alignment requires an alignment and source element "
           "type");
     }
-    auto alignment_bytes = static_cast<uint64_t>(alignment->toUIntMax());
-    if (alignment_bytes == 0 ||
-        (alignment_bytes & (alignment_bytes - 1)) != 0) {
-      diagnostics.reject(
-          unit, owner,
-          "buffer alignment must be a positive power-of-two byte count");
-    }
-    return BufferIntrinsic(source_element_type,
-                           static_cast<int64_t>(alignment_bytes));
+    return BufferIntrinsic(
+        source_element_type,
+        read_byte_alignment(unit, diagnostics,
+                            cxx::template_argument_value(arguments[0]),
+                            "buffer", owner));
   }
   if (signature->isVariadic() || parameters.empty() || parameters.size() > 2 ||
       !result) {

@@ -552,8 +552,6 @@ static loom_value_fact_view_reference_t loom_test_view_reference_or_empty(
   loom_value_fact_view_reference_t reference = {
       .base_byte_offset = loom_value_facts_exact_i64(INT64_MIN),
       .footprint_byte_length = loom_value_facts_exact_i64(INT64_MIN),
-      .minimum_alignment = 0,
-      .root_minimum_alignment_log2 = 0,
       .static_element_byte_count = -1,
       .memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN,
       .root_value_id = LOOM_VALUE_ID_INVALID,
@@ -635,8 +633,8 @@ iree_status_t loom_test_fact_view_min_alignment_facts(
     loom_value_facts_t* result_facts) {
   loom_value_fact_view_reference_t reference =
       loom_test_view_reference_or_empty(context, operand_facts[0]);
-  result_facts[0] =
-      loom_value_facts_exact_i64((int64_t)reference.minimum_alignment);
+  result_facts[0] = loom_value_facts_exact_i64(
+      (int64_t)loom_value_fact_view_address_alignment(&reference));
   return iree_ok_status();
 }
 

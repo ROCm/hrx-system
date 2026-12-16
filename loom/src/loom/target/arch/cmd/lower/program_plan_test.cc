@@ -318,7 +318,8 @@ kernel.def target(@device) @consume(%count_storage: buffer) {
   %reinterpreted = view.bitcast %raw_bytes : view<8xi8> -> view<2xi32>
   %refined = view.refine %reinterpreted : view<2xi32> -> view<2xi32>
   %raw_counts = view.subview %refined[0] : view<2xi32> -> view<2xi32>
-  %extent_i32 = view.load %raw_counts[%index] : view<2xi32> -> i32
+  %aligned_counts = view.assume.alignment %raw_counts {minimum_alignment = 8} : view<2xi32>
+  %extent_i32 = view.load %aligned_counts[%index] : view<2xi32> -> i32
   %extent_i64 = scalar.extui %extent_i32 : i32 to i64
   %extent = index.cast %extent_i64 : i64 to index
   %counts = buffer.view %same[%base] : buffer -> view<[%extent]xi32>
@@ -471,6 +472,7 @@ command.def public @root() launch(%count_storage: buffer, %first_output: buffer,
   iree_host_size_t load_count = 0;
   iree_host_size_t store_count = 0;
   bool has_alignment = false;
+  bool has_view_alignment = false;
   bool has_memory_space = false;
   bool has_noalias = false;
   bool has_same_root = false;
@@ -488,6 +490,7 @@ command.def public @root() launch(%count_storage: buffer, %first_output: buffer,
       EXPECT_EQ(loom_view_store_view(body_op), generated_arguments[1]);
     }
     has_alignment |= loom_buffer_assume_alignment_isa(body_op);
+    has_view_alignment |= loom_view_assume_alignment_isa(body_op);
     has_memory_space |= loom_buffer_assume_memory_space_isa(body_op);
     has_noalias |= loom_buffer_assume_noalias_isa(body_op);
     has_same_root |= loom_buffer_assume_same_root_isa(body_op);
@@ -498,6 +501,7 @@ command.def public @root() launch(%count_storage: buffer, %first_output: buffer,
   EXPECT_EQ(load_count, 4u);
   EXPECT_EQ(store_count, 6u);
   EXPECT_TRUE(has_alignment);
+  EXPECT_TRUE(has_view_alignment);
   EXPECT_TRUE(has_memory_space);
   EXPECT_TRUE(has_noalias);
   EXPECT_TRUE(has_same_root);

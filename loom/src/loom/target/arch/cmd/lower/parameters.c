@@ -376,9 +376,9 @@ static iree_status_t loom_cmd_parameter_visit(
       .key = key,
       .byte_length = (uint64_t)exact_byte_length,
       .required_byte_length = (uint64_t)exact_byte_length,
-      .minimum_alignment =
-          iree_max(view_reference.minimum_alignment,
-                   (uint64_t)LOOM_CMD_PARAMETER_DEFAULT_ALIGNMENT),
+      // Placement aligns the offset within the supplied binding. The
+      // unplaced parameter carries no absolute address guarantee.
+      .minimum_alignment = LOOM_CMD_PARAMETER_DEFAULT_ALIGNMENT,
   };
   loom_module_value_ordinal_scratch_set(
       build->module, result_value,

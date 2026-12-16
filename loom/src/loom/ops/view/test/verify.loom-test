@@ -1,5 +1,31 @@
 // RUN: verify
 
+func.def @alignment_requires_a_view(%storage: buffer) {
+  // ERROR@+2: TYPE/003 "views[0]" "buffer" "view"
+  // ERROR@+1: TYPE/004 "results[0]" "buffer" "view"
+  %aligned = view.assume.alignment %storage {minimum_alignment = 8} : buffer
+  func.return
+}
+
+// ====
+
+func.def @alignment_preserves_each_view_type(%a: view<4xi8>, %b: view<4xf32>) {
+  // ERROR@+2: TYPE/001 "view<4xi8>" "view<4xf32>"
+  // ERROR@+1: TYPE/001 "view<4xf32>" "view<4xi8>"
+  %first, %second = view.assume.alignment %a, %b {minimum_alignment = 8} : view<4xf32>, view<4xi8>
+  func.return
+}
+
+// ====
+
+func.def @invalid_address_alignment(%source: view<4xi8>) {
+  // ERROR@+1: STRUCTURE/014 "minimum_alignment" "3" "positive power-of-two byte alignment"
+  %aligned = view.assume.alignment %source {minimum_alignment = 3} : view<4xi8>
+  func.return
+}
+
+// ====
+
 func.def @invalid_allocation_alignment() {
   // ERROR@+1: STRUCTURE/014 "base_alignment" "3" "positive power-of-two byte alignment"
   %values = view.alloca<private> align(3) : view<4xi32>

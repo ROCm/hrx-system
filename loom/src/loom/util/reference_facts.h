@@ -168,10 +168,9 @@ typedef struct loom_value_fact_view_reference_t {
   // Conservative byte length facts for the whole-view footprint envelope.
   loom_value_facts_t footprint_byte_length;
 
-  // Minimum provable alignment of base_byte_offset relative to
-  // byte_origin_value_id. The byte origin's absolute alignment is tracked
-  // separately.
-  uint64_t minimum_alignment;
+  // Base-two logarithm of the alignment of the view's first byte, including
+  // guarantees made on a displaced view. Zero means byte alignment.
+  uint8_t address_alignment_log2;
 
   // Base-two logarithm of the byte origin's guaranteed alignment. Zero means
   // byte alignment. All representable power-of-two alignments fit in one byte.
@@ -209,13 +208,48 @@ typedef struct loom_value_fact_view_reference_t {
   uint8_t nullability;
 } loom_value_fact_view_reference_t;
 
-static_assert(sizeof(loom_value_fact_view_reference_t) == 112,
+static_assert(sizeof(loom_value_fact_view_reference_t) == 104,
               "view reference facts must remain compact");
 
 // Minimum byte alignment guaranteed for the address supplying byte zero.
 static inline uint64_t loom_value_fact_view_root_alignment(
     const loom_value_fact_view_reference_t* reference) {
   return UINT64_C(1) << reference->root_minimum_alignment_log2;
+}
+
+// Minimum byte alignment guaranteed for the first byte of the view.
+static inline uint64_t loom_value_fact_view_address_alignment(
+    const loom_value_fact_view_reference_t* reference) {
+  return UINT64_C(1) << reference->address_alignment_log2;
+}
+
+// An exact displacement retains all its low bits, including when it is zero
+// and the integer fact's stored divisor is one.
+static inline int64_t loom_value_fact_byte_offset_multiple(
+    loom_value_facts_t offset) {
+  return loom_value_facts_is_exact(offset) ? offset.range_lo
+                                           : offset.known_divisor;
+}
+
+// The lowest set bit is the common power-of-two divisor of the address
+// guarantee and the displacement. Zero displacement preserves the guarantee.
+static inline uint64_t loom_value_fact_displaced_alignment(
+    uint64_t alignment, int64_t displacement) {
+  const uint64_t bits = alignment | (uint64_t)displacement;
+  return bits & (~bits + 1);
+}
+
+// Project the same address in both coordinates. Offsets +6 and +10 can
+// restore a 16-byte boundary relative to the origin. Conversely, a promise
+// on a displaced view may be stronger than any guarantee at the origin.
+static inline uint64_t loom_value_fact_projected_alignment(
+    uint64_t origin_alignment, int64_t origin_displacement,
+    uint64_t view_alignment, int64_t view_displacement) {
+  const uint64_t from_origin = loom_value_fact_displaced_alignment(
+      origin_alignment, origin_displacement);
+  const uint64_t from_view =
+      loom_value_fact_displaced_alignment(view_alignment, view_displacement);
+  return iree_max(from_origin, from_view);
 }
 
 // Makes the view itself byte zero, retaining the alignment of its address.

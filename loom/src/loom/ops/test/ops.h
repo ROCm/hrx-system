@@ -1595,7 +1595,7 @@ iree_status_t loom_test_fact_view_byte_length_hi_facts(
     const loom_value_facts_t* operand_facts,
     loom_value_facts_t* result_facts);
 
-// LOOM_OP_TEST_FACT_VIEW_MIN_ALIGNMENT: Exposes the minimum provable view byte-offset alignment as an i64 constant.
+// LOOM_OP_TEST_FACT_VIEW_MIN_ALIGNMENT: Exposes the guaranteed alignment of the view's first byte as an i64 constant.
 // %align = test.fact_view_min_alignment %view : view<4xf32, %layout> -> i64
 LOOM_DEFINE_ISA(loom_test_fact_view_min_alignment_isa, LOOM_OP_TEST_FACT_VIEW_MIN_ALIGNMENT)
 LOOM_DEFINE_OPERAND(loom_test_fact_view_min_alignment_value, 0)

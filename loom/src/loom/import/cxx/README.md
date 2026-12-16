@@ -1530,9 +1530,16 @@ remain subject to C++ source checking even though only one is imported.
 
 ## Borrowed storage domains
 
-Buffer-root promises mirror the `buffer.assume.*` IR family under
-`loom::buffer::assume`: `noalias(source)`, `alignment<Bytes>(source)`, and
-`memory_space<Space>(source)`.
+The `loom::buffer::assume` functions `noalias(source)`,
+`alignment<Bytes>(source)`, and `memory_space<Space>(source)` mirror the
+`buffer.assume.*` IR family.
+
+`loom::buffer::assume::alignment<Bytes>(source)` describes the base of a
+borrowed buffer or a zero-origin pointer. To describe a slice, use
+`loom::view::assume::alignment<16>(slice)`. This promises that the slice
+starts at a 16-byte boundary. Further indexing may weaken that guarantee.
+For a record view, each physical column must satisfy the promise. The result
+retains the original shape, encoding, and qualifiers.
 
 `loom::buffer::assume::memory_space<Space>(source)` publishes an existing
 storage-domain contract to Loom. It accepts a pointer or `loom::type::buffer<T>`

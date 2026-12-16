@@ -65,24 +65,24 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @halfword_origin
 
 // ====
 
-// Each endpoint uses its own displacement and keeps its volatile effect.
-func.def @word_origin(%storage: buffer) {
-  %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
-  %origin = index.constant 0 : offset
-  %bytes = buffer.view %aligned[%origin] : buffer -> view<8xi8>
+// Byte 2 is a word boundary. Byte 4 can only supply halfwords, but byte 6
+// accepts one word. Each endpoint keeps its volatile effect.
+func.def @word_origin(%storage: view<10xi8>) {
+  %slice = view.subview %storage[2] : view<10xi8> -> view<8xi8>
+  %bytes = view.assume.alignment %slice {minimum_alignment = 4} : view<8xi8>
   %payload = vector.load<volatile> %bytes[2] : view<8xi8> -> vector<4xi8>
   vector.store<volatile> %payload, %bytes[4] : vector<4xi8>, view<8xi8>
   func.return
 }
 
 // ----
-low.func.def target<spirv.logical.core> abi(shader_entry_point) @word_origin(%aligned: reg<spirv.ptr.storage_buffer>) asm {
-  %6 = OpConstant.offset64 2
-  %7 = OpPtrAccessChain.storage_buffer.v2i16.byte_offset %aligned, %6
-  %8 = OpLoad.storage_buffer.v2i16<volatile> %7
-  %9 = OpBitcast.v2i16.i32 %8
-  %12 = OpConstant.offset64 4
-  %13 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %12
-  OpStore.storage_buffer.i32<volatile> %13, %9
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @word_origin(%storage: reg<spirv.ptr.storage_buffer>) asm {
+  %5 = OpConstant.offset64 4
+  %6 = OpPtrAccessChain.storage_buffer.v2i16.byte_offset %storage, %5
+  %7 = OpLoad.storage_buffer.v2i16<volatile> %6
+  %8 = OpBitcast.v2i16.i32 %7
+  %11 = OpConstant.offset64 6
+  %12 = OpPtrAccessChain.storage_buffer.i32.byte_offset %storage, %11
+  OpStore.storage_buffer.i32<volatile> %12, %8
   return
 }

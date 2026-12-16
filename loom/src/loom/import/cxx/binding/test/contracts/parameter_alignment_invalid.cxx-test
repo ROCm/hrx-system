@@ -158,3 +158,11 @@ LOOM_CHECK_CASE(check_statement_attribute) {
   // ERROR@+1: LOWERING/059 "buffer alignment assumption requires a zero-origin pointer"
   auto* aligned = loom::buffer::assume::alignment<16>(input + 1);
 }
+
+// ====
+#include <loomcxx/view.h>
+using Row = loom::type::view<loom::type::shape<4>, float>;
+Row invalid_view_alignment(Row row) {
+  // ERROR@+1: LOWERING/059 "view alignment must be a positive power-of-two byte count"
+  return loom::view::assume::alignment<3>(row);
+}

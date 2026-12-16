@@ -13,7 +13,7 @@ from typing import Any
 
 from loom.builtin_types import ChannelReadMode
 from loom.dialect.func.defs import ArgumentAccess
-from loom.dsl import EffectKind
+from loom.dsl import FACT_IDENTITY, VIEW, EffectKind, MemoryAccessInterface
 from loom.format.cxx.errors import CxxRenderError
 from loom.format.cxx.value_transport import lookup_columns
 from loom.format.source import source_ops
@@ -24,6 +24,17 @@ _READ_ACCESS = ArgumentAccess.case("read").value
 _WRITE_ACCESS = ArgumentAccess.case("write").value
 _READ_WRITE_ACCESS = ArgumentAccess.case("read_write").value
 _NONE_ACCESS = ArgumentAccess.case("none").value
+
+_VIEW_ACCESSES = {
+    op.name: access
+    for op in source_ops()
+    for access in op.interfaces
+    if isinstance(access, MemoryAccessInterface)
+    and any(
+        field.name == access.view and field.type_constraint == VIEW
+        for field in op.operands
+    )
+}
 
 
 def _walk(
@@ -52,6 +63,7 @@ class ViewAccessPlan:
         self._immutable_sources: dict[int, Operation] = {}
         self._mutable_dependencies: list[tuple[int, int, Operation]] = []
         self._mutable_roots: set[int] | None = None
+        self.signed_views: set[int] = set()
 
     def _find(self, value_id: int) -> int:
         parent = self._parent[value_id]
@@ -193,16 +205,28 @@ def _function_signatures(
     return function_parameters, function_results
 
 
-def plan_view_access(
+def _plan_operation_access(
     module: Module,
+    operations: list[tuple[Operation, Operation | None]],
     resolve: Callable[[Operation], Any],
-    flat_source_parameters: Callable[[Operation, list[int]], list[Any]],
+    signed_values: set[int],
 ) -> ViewAccessPlan:
-    """Builds the source-level access plan for all supported view values."""
+    """Connects view aliases and records how their elements are accessed."""
 
     plan = ViewAccessPlan(module)
     descriptors = {operation.name: operation for operation in source_ops()}
-    operations = list(_walk(module.body))
+    # Subviews and identity results keep the source element interpretation.
+    # A bitcast shares mutability but introduces a new element type.
+    element_origins: dict[int, int] = {}
+
+    def project(source: int, result: int) -> None:
+        result_type = module.values[result].type
+        if (
+            isinstance(result_type, ShapedType)
+            and result_type.type_kind == TypeKind.VIEW
+        ):
+            plan.connect(source, result)
+            element_origins[result] = element_origins.get(source, source)
 
     for operation, _ in operations:
         resolved = resolve(operation)
@@ -214,7 +238,28 @@ def plan_view_access(
                 for value_id in resolved.value_ids(effect.operand):
                     plan.require_mutable(value_id, operation)
 
-        if operation.name in {"view.subview", "view.refine", "view.bitcast"}:
+        if access := _VIEW_ACCESSES.get(operation.name):
+            if (
+                any(result in signed_values for result in operation.results)
+                or any(
+                    value in signed_values
+                    for field in (access.value, access.expected, access.replacement)
+                    if field is not None
+                    for value in resolved.value_ids(field)
+                )
+                or (
+                    access.atomic_kind is not None
+                    and resolved.attr(access.atomic_kind) in {"minsi", "maxsi"}
+                )
+            ):
+                view = resolved.value_id(access.view)
+                plan.signed_views.add(element_origins.get(view, view))
+        elif descriptor is not None and descriptor.has_trait(FACT_IDENTITY.name):
+            for i, result in enumerate(operation.results):
+                project(operation.operands[i], result)
+        elif operation.name == "view.subview":
+            project(resolved.value_id("source"), resolved.value_id("result"))
+        elif operation.name == "view.bitcast":
             plan.connect(resolved.value_id("source"), resolved.value_id("result"))
         elif operation.name == "scf.select":
             plan.connect(
@@ -301,6 +346,22 @@ def plan_view_access(
             else:
                 plan.require_immutable(result, operation)
 
+    plan.signed_views.update(
+        view for view, origin in element_origins.items() if origin in plan.signed_views
+    )
+    return plan
+
+
+def plan_view_access(
+    module: Module,
+    resolve: Callable[[Operation], Any],
+    flat_source_parameters: Callable[[Operation, list[int]], list[Any]],
+    signed_values: set[int],
+) -> ViewAccessPlan:
+    """Resolves source-level access across views, signatures, and calls."""
+
+    operations = list(_walk(module.body))
+    plan = _plan_operation_access(module, operations, resolve, signed_values)
     function_parameters, function_results = _function_signatures(
         plan, module, resolve, flat_source_parameters
     )

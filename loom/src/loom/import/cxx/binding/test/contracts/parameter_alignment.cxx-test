@@ -169,3 +169,22 @@ func.def public @aligned_buffer(%source: buffer) -> (buffer) {
   %3 = buffer.assume.alignment %independent {minimum_alignment = 64} : buffer
   func.return %3 : buffer
 }
+
+// ====
+// A record view retains its shared extent and independent column layouts.
+#include <loomcxx/view.h>
+struct Row {
+  int key;
+  float value;
+};
+using Rows = loom::type::view<loom::type::shape<loom::type::dynamic>, const Row,
+                              loom::type::encoding<loom::encoding::role::layout, 1>>;
+Rows aligned_rows(Rows rows) {
+  return loom::view::assume::alignment<16>(rows);
+}
+
+// ----
+func.def public @aligned_rows(%rows_dim0: index, %rows_key_layout: encoding<layout>, %rows_value_layout: encoding<layout>, %rows_key: view<[%rows_dim0]xi32, %rows_key_layout>, %rows_value: view<[%rows_dim0]xf32, %rows_value_layout>) -> (%5: index, %6: encoding<layout>, %7: encoding<layout>, view<[%5]xi32, %6>, view<[%5]xf32, %7>) {
+  %10, %11 = view.assume.alignment %rows_key, %rows_value {minimum_alignment = 16} : view<[%rows_dim0]xi32, %rows_key_layout>, view<[%rows_dim0]xf32, %rows_value_layout>
+  func.return %rows_dim0, %rows_key_layout, %rows_value_layout, %10, %11 : index, encoding<layout>, encoding<layout>, view<[%rows_dim0]xi32, %rows_key_layout>, view<[%rows_dim0]xf32, %rows_value_layout>
+}

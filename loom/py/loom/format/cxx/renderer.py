@@ -1817,8 +1817,12 @@ class CxxRenderer(CxxFunctionRenderer):
         self.buffer_access = BufferAccessPlan(self.module, self._resolved)
         self._plan_function_projections()
         self.view_access = plan_view_access(
-            self.module, self._resolved, self._flat_source_parameters
+            self.module,
+            self._resolved,
+            self._flat_source_parameters,
+            self.signed_values,
         )
+        self.view_signed = self.view_access.signed_views
         self._plan_config_names()
         if self._render_configs():
             self.writer.line()

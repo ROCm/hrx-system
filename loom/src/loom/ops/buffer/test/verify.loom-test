@@ -90,6 +90,15 @@ func.def @positions_require_addresses(%lhs: buffer, %rhs: buffer, %position: i64
 
 // ====
 
+func.def @alignment_requires_a_buffer(%slice: view<4xi8>) {
+  // ERROR@+2: TYPE/003 "buffers[0]" "view<4xi8>" "buffer"
+  // ERROR@+1: TYPE/004 "results[0]" "view<4xi8>" "buffer"
+  %aligned = buffer.assume.alignment %slice {minimum_alignment = 8} : view<4xi8>
+  func.return
+}
+
+// ====
+
 func.def @restrict_requires_a_restricted_reference(%peer: buffer) -> (buffer) {
   // ERROR@+1: STRUCTURE/014 "restricted operand count" "0" "at least one restricted reference"
   %peer_scoped = buffer.restrict.begin peers %peer : buffer

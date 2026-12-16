@@ -95,6 +95,7 @@ class ViewIntrinsic {
     Alloca,
     BufferView,
     Subview,
+    AssumeAlignment,
     AsConst,
     Bitcast,
     Dim,
@@ -129,7 +130,7 @@ class ViewIntrinsic {
   // Allocation's backing memory domain, admitted from its source selector.
   loom_value_fact_memory_space_t memory_space_ =
       LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE;
-  // Minimum byte alignment of a fresh view allocation.
+  // Minimum byte alignment of allocated storage or an existing view address.
   int64_t alignment_bytes_ = 1;
   // Whether the allocation borrows an explicit backing pool.
   bool has_pool_ = false;
