@@ -2369,6 +2369,16 @@ def test_scalar_descriptors_do_not_get_execution_mask_state_read() -> None:
     assert _with_execution_mask_state_read(descriptor) is descriptor
 
 
+@pytest.mark.parametrize("target", _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS)
+def test_scalar_allocation_stops_before_special_registers(target) -> None:
+    classes = _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].base.reg_classes
+    scalar = next(reg_class for reg_class in classes if reg_class.name == _REG_SGPR)
+    # CDNA reserves 102:105 for FLAT_SCRATCH and XNACK_MASK. RDNA's
+    # ordinary scalar range ends at VCC (106:107).
+    cdna = target in ("cdna2", "cdna3", "cdna4", "gfx9_4_generic")
+    assert scalar.allocatable_count == (102 if cdna else 106)
+
+
 def test_gfx125x_register_classes_expose_mode_and_high_vgprs() -> None:
     reg_classes = {reg_class.name: reg_class for reg_class in _gfx125x_reg_classes()}
 

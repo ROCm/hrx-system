@@ -48,9 +48,10 @@ def _with_matrix_timings(
     )
 
 
-def _cdna_register_classes(sgpr_count: int) -> tuple[RegClass, ...]:
+def _cdna_register_classes() -> tuple[RegClass, ...]:
     return (
-        replace(_SGPR_CLASS, allocatable_count=sgpr_count),
+        # Encodings 102:103 name FLAT_SCRATCH and 104:105 name XNACK_MASK.
+        replace(_SGPR_CLASS, allocatable_count=102),
         replace(
             _VGPR_CLASS,
             flags=(*_VGPR_CLASS.flags, RegClassFlag.EVEN_ALIGNED_TUPLES),
@@ -75,7 +76,7 @@ def _cdna_register_classes(sgpr_count: int) -> tuple[RegClass, ...]:
 
 _AMDGPU_CDNA4_CORE_DESCRIPTOR_SET_BASE = _amdgpu_core_descriptor_set(
     key="amdgpu.cdna4.core",
-    reg_classes=_cdna_register_classes(106),
+    reg_classes=_cdna_register_classes(),
     register_parts=(*_AMDGPU_REGISTER_PARTS, *_AGPR_REGISTER_PARTS),
     enum_domains=(
         _AMDGPU_SOURCE_INLINE_F32_ENUM_DOMAIN,
@@ -149,7 +150,7 @@ _AMDGPU_CDNA4_CORE_DESCRIPTOR_SET_BASE = _with_matrix_timings(
 
 _AMDGPU_CDNA3_CORE_DESCRIPTOR_SET_BASE = _amdgpu_core_descriptor_set(
     key="amdgpu.cdna3.core",
-    reg_classes=_cdna_register_classes(102),
+    reg_classes=_AMDGPU_CDNA4_CORE_DESCRIPTOR_SET_BASE.reg_classes,
     register_parts=_AMDGPU_CDNA4_CORE_DESCRIPTOR_SET_BASE.register_parts,
     resources=_AMDGPU_CDNA4_CORE_DESCRIPTOR_SET_BASE.resources,
     schedule_classes=_AMDGPU_CDNA4_CORE_DESCRIPTOR_SET_BASE.schedule_classes,
