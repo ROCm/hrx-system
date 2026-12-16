@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from loom.reporting.compile_report import CompileReportError, parse_compile_report
+from loom.reporting.compile_report_expansions import suggest_expansions
 from loom.reporting.compile_report_scalarization import suggest_scalarization
 from loom.reporting.compile_report_suggestions import (
     CompileReportSuggestionResult,
@@ -293,5 +294,89 @@ def test_invalid_or_inconsistent_transfer_evidence_is_rejected() -> None:
     with pytest.raises(CompileReportError, match="alignment_limited_op_count"):
         parse_compile_report(report)
     report["target_legalization"]["rows"][2]["scalarized"] = False
+    with pytest.raises(CompileReportError, match="transfer_alignment"):
+        parse_compile_report(report)
+
+
+def _scalar_plan(index: int, payload: int, emitted: int) -> dict[str, object]:
+    return {
+        "index": index,
+        "function": "worker",
+        "selection": "plan",
+        "source_op": "vector.load",
+        "emitted_low_op_count": emitted,
+        "transfer_alignment": {
+            "value_id": 14,
+            "value_name": "tile",
+            "filename": "tile.loom",
+            "line": index + 7,
+            "column": 3,
+            "address_source": "layout",
+            "proven_bytes": 8,
+            "required_bytes": 16,
+            "payload_bytes": payload,
+        },
+    }
+
+
+def test_plan_minimum_does_not_hide_or_overstate_a_matched_rule() -> None:
+    report = _transfer_report(_transfer("layout", proven_bytes=8, required_bytes=16))
+    report["target_legalization"]["rows"][2]["created_op_count"] = 9
+    report["source_low"] = {
+        "selected_op_count": 2,
+        "alignment_limited_op_count": 2,
+        "count": 2,
+        "rows": [_scalar_plan(0, 16, 5), _scalar_plan(1, 64, 19)],
+    }
+    document = parse_compile_report(report)
+    show = build_compile_report_show(document)
+    assert show["scalarization"]["alignment_limited_op_count"] == 1
+    assert show["expansions"]["alignment_limited_op_count"] == 2
+    text = format_compile_report_show_text(show)
+    assert text.index("tile.loom:8:3") < text.index("tile.loom:7:3")
+    assert "16 B via scalar accesses" in text
+    result = CompileReportSuggestionResult(
+        "source", None, suggest_scalarization(document)
+    )
+    plan, rule, _ = build_compile_report_suggestions(document, result)["findings"]
+    assert plan["id"] == rule["id"] == "vector.transfer_alignment"
+    assert plan["match_count"] == 2
+    assert "scalar accesses for 64 B (19 Low operations)" in plan["action"]
+    assert "at least 16 B" in plan["action"]
+    assert ".assume" not in plan["action"]
+    assert "4-lane" in rule["action"]
+    assert plan["evidence"]["source_low.rows[1].emitted_low_op_count"] == 19
+    expanded = build_compile_report_suggestions(document, result, expand=plan["id"])
+    assert expanded["match_count"] == 3
+    # The unrelated gather still deserves an expansion warning.
+    (expansion,) = suggest_expansions(document)
+    assert "vector.gather" in expansion.action
+
+
+def test_plan_summary_requires_no_legalization_section() -> None:
+    report = _report(details=False)
+    del report["target_legalization"]
+    report["source_low"] = {"selected_op_count": 3, "alignment_limited_op_count": 2}
+    document = parse_compile_report(report)
+    (finding,) = suggest_scalarization(document)
+    assert finding.suggestion_id == "vector.transfer_alignment"
+    assert "2 vector transfers" in finding.action
+    assert "--compile-report=details" in finding.action
+    assert "minimum_alignment" not in finding.action
+    assert "scalarization" not in build_compile_report_show(document)
+
+
+def test_rejects_inconsistent_scalar_plan_evidence() -> None:
+    report = _report()
+    row = _scalar_plan(0, 64, 19)
+    report["source_low"] = {"selected_op_count": 1, "count": 1, "rows": [row]}
+    with pytest.raises(CompileReportError, match="alignment_limited_op_count"):
+        parse_compile_report(report)
+    report["source_low"]["alignment_limited_op_count"] = 1
+    row["selection"] = "rule"
+    with pytest.raises(CompileReportError, match="emitted memory plan"):
+        parse_compile_report(report)
+    row["selection"] = "plan"
+    row["transfer_alignment"]["lane_count"] = 16
     with pytest.raises(CompileReportError, match="transfer_alignment"):
         parse_compile_report(report)

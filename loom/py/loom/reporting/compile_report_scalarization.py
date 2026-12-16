@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Scalar target-legalization events retained by Loom compile reports."""
+"""Scalar lane rewrites and alignment-limited memory plans in compile reports."""
 
 from __future__ import annotations
 
@@ -174,7 +174,7 @@ def parse_compile_report_scalarization(
                 raise CompileReportError(
                     f"{row_path}.transfer_alignment: expected a scalarized transfer"
                 )
-            transfer = _parse_transfer_alignment(
+            transfer = parse_transfer_alignment(
                 row["transfer_alignment"], f"{row_path}.transfer_alignment"
             )
             actual_alignment_count += 1
@@ -230,13 +230,25 @@ def parse_compile_report_scalarization(
     )
 
 
-def _parse_transfer_alignment(value: object, path: str) -> dict[str, object]:
+def parse_transfer_alignment(
+    value: object, path: str, *, scalar_plan: bool = False
+) -> dict[str, object]:
+    """Validates an eligible vector rule or the limit of a selected scalar plan."""
     fact = _object(value, path)
     proven = _count(fact.get("proven_bytes"), f"{path}.proven_bytes")
     required = _count(fact.get("required_bytes"), f"{path}.required_bytes")
     if not 0 < proven < required or proven & (proven - 1) or required & (required - 1):
         raise CompileReportError(f"{path}: expected increasing power-of-two alignments")
-    if _count(fact.get("lane_count"), f"{path}.lane_count") < 2:
+    if scalar_plan:
+        if (
+            "lane_count" in fact
+            or _count(fact.get("payload_bytes"), f"{path}.payload_bytes") < required
+        ):
+            raise CompileReportError(f"{path}: expected a vector-sized scalar payload")
+    elif (
+        "payload_bytes" in fact
+        or _count(fact.get("lane_count"), f"{path}.lane_count") < 2
+    ):
         raise CompileReportError(f"{path}.lane_count: expected a vector transfer")
     _choice(fact.get("address_source"), f"{path}.address_source", _ADDRESS_SOURCES)
     _count(fact.get("value_id"), f"{path}.value_id")
@@ -274,6 +286,22 @@ def _transfer_site(fact: dict[str, object]) -> str:
             if fact["column"]:
                 address += f":{fact['column']}"
     return address
+
+
+def describe_transfer_alignment(fact: dict[str, object]) -> str:
+    """Distinguishes a plan's minimum alignment from an eligible rule's width."""
+    required = fact["required_bytes"]
+    if "payload_bytes" in fact:
+        limit = (
+            f"{fact['payload_bytes']} B via scalar accesses, "
+            f"at least {required} B required for vector access"
+        )
+    else:
+        limit = f"{required} B required for {fact['lane_count']} lanes"
+    return (
+        f"{_transfer_site(fact)} — {fact['proven_bytes']} B proven, "
+        f"{limit} ({fact['address_source']})"
+    )
 
 
 def build_scalarization_show(
@@ -321,11 +349,7 @@ def append_scalarization_show_text(lines: list[str], view: dict[str, object]) ->
         )
         if "transfer_alignment" in row:
             fact = cast(dict[str, object], row["transfer_alignment"])
-            lines.append(
-                f"    {_transfer_site(fact)} — {fact['proven_bytes']} B proven, "
-                f"{fact['required_bytes']} B required for {fact['lane_count']} lanes "
-                f"({fact['address_source']})"
-            )
+            lines.append(f"    {describe_transfer_alignment(fact)}")
 
 
 def _evidence(
@@ -338,12 +362,16 @@ def _evidence(
 
 
 def _suggest_transfer_alignment(
-    event: CompileReportScalarizationEvent, fact: dict[str, object]
+    function: str,
+    source_op: str,
+    path: str,
+    fact: dict[str, object],
+    *,
+    emitted_low_op_count: int | None = None,
 ) -> CompileReportSuggestion:
     source = fact["address_source"]
     required = fact["required_bytes"]
     proven = fact["proven_bytes"]
-    lanes = fact["lane_count"]
     if source in ("buffer", "view"):
         condition = (
             "every caller guarantees it at the buffer start, including suballocations"
@@ -366,26 +394,42 @@ def _suggest_transfer_alignment(
             "The layout guarantees a misaligned address. Change the offset "
             "or packing, or retain the scalar transfer."
         )
-    path = f"{_PATH}.rows[{event.row_index}]"
     argument = f" argument {fact['argument_index']}" if "argument_index" in fact else ""
+    site = f"{source_op} through {_transfer_site(fact)}"
+    if emitted_low_op_count is None:
+        lanes = cast(int, fact["lane_count"])
+        variant = f"{source}{argument} {proven} → {required} B"
+        effect = f"{site} scalarized. A {lanes}-lane transfer needs {required} B"
+        evidence = _evidence(path, scalarized=True)
+        width = {"lane_count": lanes}
+        magnitude = lanes
+    else:
+        payload = cast(int, fact["payload_bytes"])
+        variant = f"scalar plan, {source}{argument} {proven} → ≥{required} B"
+        effect = (
+            f"{site} used scalar accesses for {payload} B "
+            f"({emitted_low_op_count} Low operations). "
+            f"Vector access requires at least {required} B"
+        )
+        evidence = _evidence(path, emitted_low_op_count=emitted_low_op_count)
+        width = {"payload_bytes": payload}
+        magnitude = emitted_low_op_count
     return CompileReportSuggestion(
         suggestion_id=_ALIGNMENT_SUGGESTION,
-        entry_name=event.function,
-        variant=f"{source}{argument} {proven} → {required} B",
-        example_magnitude=cast(int, lanes),
+        entry_name=function,
+        variant=variant,
+        example_magnitude=magnitude,
         action=(
-            f"{event.source_op} through {_transfer_site(fact)} scalarized. "
-            f"A {lanes}-lane transfer needs {required} B alignment at the "
-            f"effective address ({proven} B proven). {change} "
-            "Recompile, inspect the native transfers, and measure runtime."
+            f"{effect} alignment at the effective address ({proven} B proven). "
+            f"{change} Recompile, inspect the native transfers, and measure runtime."
         ),
-        evidence=_evidence(path, scalarized=True)
+        evidence=evidence
         + _evidence(
             f"{path}.transfer_alignment",
             address_source=source,
             proven_bytes=proven,
             required_bytes=required,
-            lane_count=lanes,
+            **width,
         ),
     )
 
@@ -426,24 +470,58 @@ def _suggest_summary(
     )
 
 
+def _suggest_scalar_plans(
+    document: CompileReportDocument,
+) -> list[CompileReportSuggestion]:
+    inventory = document.expansion_inventory
+    count = inventory.alignment_limited_op_count
+    if count and not inventory.scalar_transfer_rows:
+        return [
+            CompileReportSuggestion(
+                suggestion_id=_ALIGNMENT_SUGGESTION,
+                entry_name=_summary_entry_name(document),
+                variant="scalar plans",
+                action=(
+                    f"{count} vector {'transfer' if count == 1 else 'transfers'} "
+                    "used scalar accesses below the minimum vector alignment. "
+                    "Recompile with --compile-report=details to see each address, "
+                    "alignment requirement, and Low operation count."
+                ),
+                evidence=_evidence("source_low", alignment_limited_op_count=count),
+            )
+        ]
+    return [
+        _suggest_transfer_alignment(
+            str(row["function"]),
+            str(row["source_op"]),
+            f"source_low.rows[{row['index']}]",
+            cast(dict[str, object], row["transfer_alignment"]),
+            emitted_low_op_count=cast(int, row["emitted_low_op_count"]),
+        )
+        for row in inventory.scalar_transfer_rows
+    ]
+
+
 def suggest_scalarization(
     document: CompileReportDocument,
 ) -> tuple[CompileReportSuggestion, ...]:
-    """Emits one high-confidence finding for every scalarized source op."""
+    """Prioritizes concrete transfer findings from either stage."""
+    suggestions = _suggest_scalar_plans(document)
     inventory = document.scalarization_inventory
     if inventory is None or inventory.scalarized_op_count == 0:
-        return ()
+        return tuple(suggestions)
     if not inventory.events:
-        return (_suggest_summary(document, inventory),)
+        return (*suggestions, _suggest_summary(document, inventory))
 
-    suggestions = []
     for event in sorted(inventory.events, key=_event_order):
+        path = f"{_PATH}.rows[{event.row_index}]"
         if event.transfer_alignment is not None:
             suggestions.append(
-                _suggest_transfer_alignment(event, event.transfer_alignment)
+                _suggest_transfer_alignment(
+                    event.function, event.source_op, path, event.transfer_alignment
+                )
             )
             continue
-        path = f"{_PATH}.rows[{event.row_index}]"
         suggestions.append(
             CompileReportSuggestion(
                 suggestion_id="vector.eliminate_scalarization",

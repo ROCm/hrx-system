@@ -266,24 +266,43 @@ jq '.source_low.selection_summaries.rows[]? |
 
 ## Find transfers limited by alignment
 
-`suggest` identifies scalarized loads and stores where the compiler tried a
-vector transfer and only its address alignment requirement failed. Summaries
-include `target_legalization.alignment_limited_op_count` when at least one
-source operation qualifies. With `--compile-report=details`, the
-default suggestion groups examples by address category, argument position, and
-alignment pair. Expand it to see each access and any retained source location.
+`vector.transfer_alignment` covers two ways a load or store can lose
+vector access. Each stage includes `alignment_limited_op_count` when at
+least one operation qualifies. Scan summary reports for either stage, even
+when the legalization scalarization count is zero.
+
+```shell
+jq -r '(.compile_report // .) |
+    select(.target_legalization.alignment_limited_op_count > 0 or
+           .source_low.alignment_limited_op_count > 0) | input_filename' *.report.json
+```
+
+With `--compile-report=details`, `suggest` groups examples by stage, address
+category, argument position, and alignment pair. Expand the finding to see
+each access and any retained source location.
 
 ```shell
 loom-compile-report suggest kernel.report.json --expand vector.transfer_alignment
-jq '.target_legalization.rows[]? | select(.transfer_alignment) |
-    {function, source_op, transfer_alignment}' kernel.report.json
+jq '(.compile_report // .) | (.target_legalization, .source_low) | .rows[]? |
+    select(.transfer_alignment) |
+    {function, source_op, transfer_alignment, emitted_low_op_count} |
+    with_entries(select(.value != null))' kernel.report.json
 ```
 
-For example, a load through `%arena` with `proven_bytes = 2`,
-`required_bytes = 4`, and `lane_count = 4` needs a four-byte-aligned start
-for a four-lane rule. This is the smallest requirement among the eligible
-rules the compiler tried. A wide load split into several packets counts once.
-The address category tells you where to investigate.
+| Report section | What the compiler established |
+| --- | --- |
+| `target_legalization` | The operation expanded to scalar lanes. Alignment was the only unmet requirement of a rule for `lane_count` lanes. `required_bytes` is the smallest alignment among the eligible rules tried. |
+| `source_low` | The target accepted the vector and chose scalar accesses for `payload_bytes`. `required_bytes` is the minimum alignment for vector access. The row records the actual `emitted_low_op_count`. |
+
+For example, a scalarized load with `proven_bytes = 2`, `required_bytes = 4`,
+and `lane_count = 4` needs a four-byte-aligned start for a four-lane rule.
+Legalization counts the original operation once across projected packets.
+
+On AIE2P and AIE4, a 64-byte load starting one byte into an aligned tile
+can reach source-to-Low intact and then use scalar accesses. The report
+names the tile view and shows 1 B proven and at least 16 B required.
+Moving the load to a 16-byte boundary may allow several smaller vector
+transfers. The Low count includes address arithmetic and vector assembly.
 
 | `address_source` | What to check |
 | --- | --- |

@@ -11,6 +11,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from loom.reporting.compile_report import CompileReportDocument, CompileReportError
+from loom.reporting.compile_report_scalarization import (
+    describe_transfer_alignment,
+    parse_transfer_alignment,
+)
 from loom.reporting.compile_report_suggestions import (
     CompileReportSuggestion,
     CompileReportSuggestionEvidence,
@@ -24,10 +28,14 @@ _SMALL_EXPANSION_LIMIT = 5
 class CompileReportExpansionInventory:
     """Stage-local warnings and explicitly missing per-operation evidence."""
 
-    # Validated rows exceeding the reporting threshold, in capture order.
+    # Large expansions and alignment-limited scalar plans, in capture order.
     warnings: tuple[dict[str, object], ...]
     # Report paths lacking the counts needed to rule out large expansions.
     missing_evidence: tuple[str, ...]
+    # Number of scalar memory plans below the target's vector alignment.
+    alignment_limited_op_count: int
+    # Detailed source rows for those plans, indexed during the expansion walk.
+    scalar_transfer_rows: tuple[dict[str, object], ...]
 
 
 def parse_compile_report_expansions(
@@ -36,6 +44,8 @@ def parse_compile_report_expansions(
     """Indexes existing producer counts without reconstructing IR ancestry."""
     warnings: list[dict[str, object]] = []
     missing: list[str] = []
+    alignment_count = 0
+    scalar_transfers: list[dict[str, object]] = []
 
     def record(
         row: dict[str, object],
@@ -45,12 +55,16 @@ def parse_compile_report_expansions(
         unit: str,
         recipe_field: str,
         source_op_count: int | None = None,
+        *,
+        transfer: object = None,
     ) -> None:
         if field not in row:
             missing.append(f"{path}.{field}")
             return
         count = _count(row[field], f"{source}.{path}.{field}")
-        if count <= _SMALL_EXPANSION_LIMIT:
+        if count <= _SMALL_EXPANSION_LIMIT and not (
+            stage == "source_to_low" and transfer is not None
+        ):
             return
         warning: dict[str, object] = {
             "severity": "warning",
@@ -72,21 +86,50 @@ def parse_compile_report_expansions(
                         f"{source}.{path}.{field_name}: expected nonempty string"
                     )
                 warning[output_name] = value
+        if transfer is not None:
+            warning["transfer_alignment"] = transfer
         warnings.append(warning)
 
     source_low = report.get("source_low")
     if source_low is not None:
         section = _object(source_low, f"{source}.source_low")
+        alignment_path = f"{source}.source_low.alignment_limited_op_count"
+        alignment_count = _count(
+            section.get("alignment_limited_op_count", 0), alignment_path
+        )
+        if alignment_count and alignment_count > _count(
+            section.get("selected_op_count"), f"{source}.source_low.selected_op_count"
+        ):
+            raise CompileReportError(
+                f"{alignment_path}: exceeds selected operation count"
+            )
         if mode == "details" and "rows" in section:
             for position, row in enumerate(_rows(section, f"{source}.source_low")):
+                path = f"source_low.rows[{position}]"
+                transfer = None
+                if "transfer_alignment" in row:
+                    transfer_path = f"{source}.{path}.transfer_alignment"
+                    if row.get("selection") != "plan" or not (
+                        row.get("function")
+                        and row.get("source_op")
+                        and row.get("emitted_low_op_count")
+                    ):
+                        raise CompileReportError(
+                            f"{transfer_path}: expected an emitted memory plan"
+                        )
+                    transfer = parse_transfer_alignment(
+                        row["transfer_alignment"], transfer_path, scalar_plan=True
+                    )
+                    scalar_transfers.append(row)
                 record(
                     row,
-                    f"source_low.rows[{position}]",
+                    path,
                     "source_to_low",
                     "emitted_low_op_count",
                     "Low operations",
                     "plan_key",
                     1,
+                    transfer=transfer,
                 )
         elif "selection_summaries" in section:
             path = "source_low.selection_summaries"
@@ -116,6 +159,8 @@ def parse_compile_report_expansions(
             and "unkeyed_maximum_emitted_op_count" not in section
         ):
             missing.append("source_low.selection_summaries")
+        if mode == "details" and len(scalar_transfers) != alignment_count:
+            raise CompileReportError(f"{alignment_path}: does not match transfer rows")
         if mode == "summary" and "unkeyed_maximum_emitted_op_count" in section:
             record(
                 section,
@@ -145,6 +190,9 @@ def parse_compile_report_expansions(
                         "source IR operations",
                         recipe_field,
                         1,
+                        transfer=row.get("transfer_alignment")
+                        if stage == "target_legalization"
+                        else None,
                     )
         elif "maximum_created_op_count" in section:
             record(
@@ -158,22 +206,38 @@ def parse_compile_report_expansions(
         elif section.get("rewritten_op_count"):
             missing.append(f"{stage}.maximum_created_op_count")
 
-    return CompileReportExpansionInventory(tuple(warnings), tuple(missing))
+    return CompileReportExpansionInventory(
+        warnings=tuple(warnings),
+        missing_evidence=tuple(missing),
+        alignment_limited_op_count=alignment_count,
+        scalar_transfer_rows=tuple(scalar_transfers),
+    )
 
 
 def build_expansion_show(document: CompileReportDocument) -> dict[str, object] | None:
     """Shows expansion alarms even when compilation failed after lowering."""
     inventory = document.expansion_inventory
-    if not inventory.warnings and not inventory.missing_evidence:
+    if not (
+        inventory.warnings
+        or inventory.missing_evidence
+        or inventory.alignment_limited_op_count
+    ):
         return None
-    return {
+    view = {
         "small_expansion_limit": _SMALL_EXPANSION_LIMIT,
         "count_basis": "per_stage_not_final_instructions",
         "rows": sorted(
-            inventory.warnings, key=lambda row: -int(row["maximum_op_count"])
+            inventory.warnings,
+            key=lambda row: (
+                "transfer_alignment" not in row,
+                -int(row["maximum_op_count"]),
+            ),
         ),
         "missing_evidence": list(inventory.missing_evidence),
     }
+    if inventory.alignment_limited_op_count:
+        view["alignment_limited_op_count"] = inventory.alignment_limited_op_count
+    return view
 
 
 def _describe(warning: dict[str, object]) -> str:
@@ -203,8 +267,17 @@ def append_expansion_show_text(lines: list[str], view: dict[str, object]) -> Non
             ),
         )
     )
+    if "alignment_limited_op_count" in view:
+        lines.append(
+            "  Scalar memory plans (any size) "
+            f"alignment_limited={view['alignment_limited_op_count']}"
+        )
     for warning in view["rows"]:
         lines.append(f"  WARNING: {_describe(warning)}")
+        if warning["stage"] == "source_to_low" and "transfer_alignment" in warning:
+            lines.append(
+                f"    {describe_transfer_alignment(warning['transfer_alignment'])}"
+            )
         lines.append(f"    evidence: {warning['evidence_path']}")
     if view["missing_evidence"]:
         lines.append(
@@ -219,6 +292,9 @@ def suggest_expansions(
     """Recommends investigating large realizations without relaxing semantics."""
     suggestions = []
     for warning in document.expansion_inventory.warnings:
+        if "transfer_alignment" in warning:
+            # The source suggestion cites this site and its specific cause.
+            continue
         details = (
             " Capture --compile-report=details to identify the source operation."
             if "source_op" not in warning
