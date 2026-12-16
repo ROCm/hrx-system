@@ -42,7 +42,6 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @floating_select
                OpCapability Shader
                OpCapability VulkanMemoryModel
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Float16
                OpCapability Float64
                OpCapability Int8
@@ -50,6 +49,7 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @floating_select
                OpCapability StorageBuffer8BitAccess
                OpCapability StorageBuffer16BitAccess
                OpCapability BFloat16TypeKHR
+               OpCapability Int64
                OpExtension "SPV_KHR_vulkan_memory_model"
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpExtension "SPV_KHR_8bit_storage"

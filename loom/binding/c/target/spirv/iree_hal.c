@@ -405,11 +405,11 @@ static void loomc_spirv_iree_hal_set_limit_fact(
 
 static void loomc_spirv_iree_hal_set_environment_fact(
     loomc_spirv_iree_hal_profile_facts_t* facts,
-    loomc_spirv_environment_t environment, uint64_t value,
-    loomc_string_view_t provenance) {
+    loomc_spirv_environment_t environment, loomc_target_fact_state_t state,
+    uint64_t value, loomc_string_view_t provenance) {
   facts->environment_facts[environment] = (loomc_spirv_environment_fact_t){
       .environment = environment,
-      .state = LOOMC_TARGET_FACT_STATE_TRUE,
+      .state = state,
       .value = value,
       .provenance = provenance,
   };
@@ -705,12 +705,20 @@ static loomc_status_t loomc_spirv_iree_hal_query_facts(
   }
   loomc_spirv_iree_hal_set_environment_fact(
       out_facts, LOOMC_SPIRV_ENVIRONMENT_MAX_SPIRV_VERSION,
+      LOOMC_TARGET_FACT_STATE_TRUE,
       loomc_spirv_max_version_from_vulkan_api_version(
           loomc_spirv_iree_hal_vulkan_api_version_major(
               vulkan_spec.api_version),
           loomc_spirv_iree_hal_vulkan_api_version_minor(
               vulkan_spec.api_version)),
       api_provenance);
+  const bool memory_model = loomc_spirv_iree_hal_vulkan_feature_enabled(
+      &vulkan_spec, IREE_HAL_VULKAN_FEATURE_ENABLE_VULKAN_MEMORY_MODEL);
+  loomc_spirv_iree_hal_set_environment_fact(
+      out_facts, LOOMC_SPIRV_ENVIRONMENT_VULKAN_MEMORY_MODEL,
+      memory_model ? LOOMC_TARGET_FACT_STATE_TRUE
+                   : LOOMC_TARGET_FACT_STATE_FALSE,
+      memory_model, loomc_make_cstring_view("iree-hal:vulkan_memory_model"));
 
   loomc_spirv_iree_hal_set_bool_feature(
       out_facts, buffer_device_address,

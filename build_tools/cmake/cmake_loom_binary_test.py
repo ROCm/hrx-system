@@ -39,9 +39,21 @@ class CMakeLoomBinaryTest(unittest.TestCase):
                 "fixture_exported",
                 "fixture_checks",
                 "fixture_embedded",
+                "fixture_embedded_shader",
             )
             embedded = build / "embedded.hsaco"
             self.assertIn("--target=amdgpu:gfx11-generic", embedded.read_text())
+            shader = build / "embedded.spv"
+            shader_args = shader.read_text().splitlines()
+            self.assertIn("--target=spirv:vulkan1.3+bda", shader_args)
+            # Both the relocatable and the linked module use the kernel's
+            # component name and preserve debug information only in Debug.
+            self.assertEqual(
+                shader_args.count("--module-name=//fixture:embedded_shader"), 2
+            )
+            self.assertEqual(
+                shader_args.count("--strip-debug"), 0 if CONFIGURATION == "Debug" else 2
+            )
             output = build / "explicit.xdna"
             text = output.read_text()
             for argument in (
@@ -122,9 +134,12 @@ class CMakeLoomBinaryTest(unittest.TestCase):
                     'int failed = fputs("changed tool\\n", output) < 0;',
                 )
             )
-            build_project(build, "kernel_consumer", "fixture_embedded")
+            build_project(
+                build, "kernel_consumer", "fixture_embedded", "fixture_embedded_shader"
+            )
             self.assertIn("changed tool\n", output.read_text())
             self.assertIn("changed tool\n", embedded.read_text())
+            self.assertIn("changed tool\n", shader.read_text())
             (build / "leaf.loombc").unlink()
             (build / "explicit.compile.json").unlink()
             build_project(build, "kernel_consumer")
@@ -148,9 +163,12 @@ class CMakeLoomBinaryTest(unittest.TestCase):
                 "-DLOOM_TEST_CROSS=ON",
                 f"-DIREE_HOST_BIN_DIR={host_tools}",
             )
-            build_project(cross, "kernel_consumer", "fixture_embedded")
+            build_project(
+                cross, "kernel_consumer", "fixture_embedded", "fixture_embedded_shader"
+            )
             self.assertIn("leaf changed", (cross / "explicit.xdna").read_text())
             self.assertIn("changed tool\n", (cross / "embedded.hsaco").read_text())
+            self.assertIn("changed tool\n", (cross / "embedded.spv").read_text())
 
     def test_cross_generation_requires_available_host_tools(self):
         with tempfile.TemporaryDirectory() as temporary:

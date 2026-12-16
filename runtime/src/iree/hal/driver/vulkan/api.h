@@ -286,7 +286,7 @@ typedef enum iree_hal_vulkan_device_extension_bits_t {
   IREE_HAL_VULKAN_DEVICE_EXTENSION_EXT_CALIBRATED_TIMESTAMPS = 1u << 5,
   // VK_EXT_memory_budget.
   IREE_HAL_VULKAN_DEVICE_EXTENSION_EXT_MEMORY_BUDGET = 1u << 6,
-  // VK_KHR_push_descriptor.
+  // VK_KHR_push_descriptor, recognized when wrapping an external device.
   IREE_HAL_VULKAN_DEVICE_EXTENSION_KHR_PUSH_DESCRIPTOR = 1u << 7,
   // VK_KHR_cooperative_matrix.
   IREE_HAL_VULKAN_DEVICE_EXTENSION_KHR_COOPERATIVE_MATRIX = 1u << 8,

@@ -16,7 +16,6 @@ low.kernel.def target<spirv.logical.core>(@wave64) abi_layout({signature = () ->
 // ----
                OpCapability Shader
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpMemoryModel PhysicalStorageBuffer64 GLSL450
                OpEntryPoint GLCompute %entry32 "entry32"
@@ -46,9 +45,9 @@ low.kernel.def target<spirv.logical.core>(@wave64) abi_layout({signature = () ->
                OpMemberDecorate %_struct_10 5 Offset 28
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
-      %ulong = OpTypeInt 64 0
        %uint = OpTypeInt 32 0
- %_struct_10 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint
+     %v2uint = OpTypeVector %uint 2
+ %_struct_10 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint
 %_ptr_PushConstant__struct_10 = OpTypePointer PushConstant %_struct_10
           %2 = OpVariable %_ptr_PushConstant__struct_10 PushConstant
     %entry32 = OpFunction %void None %4

@@ -1,0 +1,166 @@
+// RUN: emit spirv-dis validate
+// REQUIRES: spirv-dis, spirv-val
+
+spirv.target<vulkan1_3> @target {abi = hal_kernel}
+
+// Both the pushed table address and the selected entry are pairs of words.
+// The element index uses the pointer's eight-byte stride. The dispatch does
+// not read the binding table or require 64-bit integer arithmetic.
+low.kernel.def target<spirv.logical.core>(@target) workgroup_size(1, 1, 1) @indirect(%lo: reg<spirv.id : i32>, %hi: reg<spirv.id : i32>, %index: reg<spirv.id : i32>) asm {
+  %address = OpCompositeConstruct.v2i32 %lo, %hi
+  %table = OpBitcast.v2i32.storage_buffer.v2i32 %address
+  %slot = OpPtrAccessChain.storage_buffer.v2i32.element_index %table, %index
+  %destination = OpLoad.storage_buffer.v2i32 %slot {alignment_log2 = 3}
+  %target = OpBitcast.v2i32.storage_buffer.i32 %destination
+  OpStore.storage_buffer.i32 %target, %index
+  return
+}
+
+// ----
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpMemoryModel PhysicalStorageBuffer64 GLSL450
+               OpEntryPoint GLCompute %indirect "indirect"
+               OpExecutionMode %indirect LocalSize 1 1 1
+               OpName %indirect "indirect"
+               OpName %lo "lo"
+               OpName %hi "hi"
+               OpName %index "index"
+               OpName %address "address"
+               OpName %table "table"
+               OpName %slot "slot"
+               OpName %destination "destination"
+               OpName %target "target"
+               OpModuleProcessed "iree.vulkan.bda.v1[indirect].root=0,32"
+               OpModuleProcessed "iree.vulkan.bda.v1[indirect].constant_offset=32"
+               OpModuleProcessed "iree.vulkan.bda.v1[indirect].constant_length=12"
+               OpModuleProcessed "iree.vulkan.bda.v1[indirect].bindings=0"
+               OpDecorate %_ptr_PhysicalStorageBuffer_v2int ArrayStride 8
+               OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
+               OpDecorate %_arr_uint_uint_3 ArrayStride 4
+               OpDecorate %_struct_33 Block
+               OpMemberDecorate %_struct_33 0 Offset 0
+               OpMemberDecorate %_struct_33 1 Offset 8
+               OpMemberDecorate %_struct_33 2 Offset 16
+               OpMemberDecorate %_struct_33 3 Offset 20
+               OpMemberDecorate %_struct_33 4 Offset 24
+               OpMemberDecorate %_struct_33 5 Offset 28
+               OpMemberDecorate %_struct_33 6 Offset 32
+       %void = OpTypeVoid
+          %4 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+       %uint = OpTypeInt 32 0
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+      %int_6 = OpConstant %int 6
+      %int_0 = OpConstant %int 0
+      %int_1 = OpConstant %int 1
+      %int_2 = OpConstant %int 2
+      %v2int = OpTypeVector %int 2
+%_ptr_PhysicalStorageBuffer_v2int = OpTypePointer PhysicalStorageBuffer %v2int
+%_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
+     %v2uint = OpTypeVector %uint 2
+     %uint_3 = OpConstant %uint 3
+%_arr_uint_uint_3 = OpTypeArray %uint %uint_3
+ %_struct_33 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint %_arr_uint_uint_3
+%_ptr_PushConstant__struct_33 = OpTypePointer PushConstant %_struct_33
+          %2 = OpVariable %_ptr_PushConstant__struct_33 PushConstant
+   %indirect = OpFunction %void None %4
+          %5 = OpLabel
+         %11 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
+         %12 = OpLoad %uint %11 Aligned 4
+         %lo = OpBitcast %int %12
+         %15 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
+         %16 = OpLoad %uint %15 Aligned 4
+         %hi = OpBitcast %int %16
+         %19 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_2
+         %20 = OpLoad %uint %19 Aligned 4
+      %index = OpBitcast %int %20
+    %address = OpCompositeConstruct %v2int %lo %hi
+      %table = OpBitcast %_ptr_PhysicalStorageBuffer_v2int %address
+       %slot = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %table %index
+%destination = OpLoad %v2int %slot Aligned 8
+     %target = OpBitcast %_ptr_PhysicalStorageBuffer_int %destination
+               OpStore %target %index Aligned 4
+               OpReturn
+               OpFunctionEnd
+
+// ====
+// RUN: emit spirv-dis target=spirv:vulkan1.3+bda+extended-types validate
+// REQUIRES: spirv-dis, spirv-val
+
+// A wide scalar can start on an odd ABI word. Neither the pointer nor the
+// payload needs Int64 when the only wide operation is a floating-point store.
+low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @publish_double(%lo: reg<spirv.id : i32>, %value: reg<spirv.id : f64>, %hi: reg<spirv.id : i32>) asm {
+  %address = OpCompositeConstruct.v2i32 %lo, %hi
+  %target = OpBitcast.v2i32.storage_buffer.f64 %address
+  OpStore.storage_buffer.f64 %target, %value
+  return
+}
+
+// ----
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability Float64
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpMemoryModel PhysicalStorageBuffer64 GLSL450
+               OpEntryPoint GLCompute %publish_double "publish_double"
+               OpExecutionMode %publish_double LocalSize 1 1 1
+               OpName %publish_double "publish_double"
+               OpName %lo "lo"
+               OpName %value "value"
+               OpName %hi "hi"
+               OpName %address "address"
+               OpName %target "target"
+               OpModuleProcessed "iree.vulkan.bda.v1[publish_double].root=0,32"
+               OpModuleProcessed "iree.vulkan.bda.v1[publish_double].constant_offset=32"
+               OpModuleProcessed "iree.vulkan.bda.v1[publish_double].constant_length=16"
+               OpModuleProcessed "iree.vulkan.bda.v1[publish_double].bindings=0"
+               OpDecorate %_ptr_PhysicalStorageBuffer_double ArrayStride 8
+               OpDecorate %_arr_uint_uint_4 ArrayStride 4
+               OpDecorate %_struct_34 Block
+               OpMemberDecorate %_struct_34 0 Offset 0
+               OpMemberDecorate %_struct_34 1 Offset 8
+               OpMemberDecorate %_struct_34 2 Offset 16
+               OpMemberDecorate %_struct_34 3 Offset 20
+               OpMemberDecorate %_struct_34 4 Offset 24
+               OpMemberDecorate %_struct_34 5 Offset 28
+               OpMemberDecorate %_struct_34 6 Offset 32
+       %void = OpTypeVoid
+          %4 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+       %uint = OpTypeInt 32 0
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+      %int_6 = OpConstant %int 6
+      %int_0 = OpConstant %int 0
+     %double = OpTypeFloat 64
+      %int_1 = OpConstant %int 1
+      %int_2 = OpConstant %int 2
+     %v2uint = OpTypeVector %uint 2
+      %int_3 = OpConstant %int 3
+      %v2int = OpTypeVector %int 2
+%_ptr_PhysicalStorageBuffer_double = OpTypePointer PhysicalStorageBuffer %double
+     %uint_4 = OpConstant %uint 4
+%_arr_uint_uint_4 = OpTypeArray %uint %uint_4
+ %_struct_34 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint %_arr_uint_uint_4
+%_ptr_PushConstant__struct_34 = OpTypePointer PushConstant %_struct_34
+          %2 = OpVariable %_ptr_PushConstant__struct_34 PushConstant
+%publish_double = OpFunction %void None %4
+          %5 = OpLabel
+         %11 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
+         %12 = OpLoad %uint %11 Aligned 4
+         %lo = OpBitcast %int %12
+         %16 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
+         %17 = OpLoad %uint %16 Aligned 4
+         %19 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_2
+         %20 = OpLoad %uint %19 Aligned 4
+         %22 = OpCompositeConstruct %v2uint %17 %20
+      %value = OpBitcast %double %22
+         %25 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_3
+         %26 = OpLoad %uint %25 Aligned 4
+         %hi = OpBitcast %int %26
+    %address = OpCompositeConstruct %v2int %lo %hi
+     %target = OpBitcast %_ptr_PhysicalStorageBuffer_double %address
+               OpStore %target %value Aligned 8
+               OpReturn
+               OpFunctionEnd

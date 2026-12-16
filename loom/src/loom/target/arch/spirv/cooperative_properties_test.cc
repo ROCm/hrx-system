@@ -29,7 +29,8 @@ constexpr loom_spirv_feature_bits_t kIntegerCooperativeMatrixFeatures =
 void PreparePropertySet(loom_spirv_feature_bits_t feature_bits,
                         loom_spirv_cooperative_property_set_t* property_set) {
   loom_spirv_feature_set_t feature_set = {};
-  loom_spirv_feature_set_prepare(feature_bits, &feature_set);
+  loom_spirv_feature_set_prepare(
+      feature_bits, LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED, &feature_set);
   loom_spirv_cooperative_property_set_prepare(&feature_set, property_set);
 }
 

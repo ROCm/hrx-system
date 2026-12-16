@@ -20,7 +20,6 @@ func.def @packed_dot_formats(%left_word: i32, %right_word: i32) -> (i32) {
                OpCapability Shader
                OpCapability VulkanMemoryModel
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Float16
                OpCapability Float64
                OpCapability Int8
@@ -28,6 +27,7 @@ func.def @packed_dot_formats(%left_word: i32, %right_word: i32) -> (i32) {
                OpCapability StorageBuffer8BitAccess
                OpCapability StorageBuffer16BitAccess
                OpCapability BFloat16TypeKHR
+               OpCapability Int64
                OpCapability DotProduct
                OpCapability DotProductInput4x8BitPacked
                OpExtension "SPV_KHR_vulkan_memory_model"

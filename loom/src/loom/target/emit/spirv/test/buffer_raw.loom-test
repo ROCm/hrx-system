@@ -15,8 +15,8 @@ func.def target(@target) @raw_byte_roundtrip(%source: buffer, %source_offset: of
                OpCapability Shader
                OpCapability VulkanMemoryModel
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability StorageBuffer8BitAccess
+               OpCapability Int64
                OpExtension "SPV_KHR_vulkan_memory_model"
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpExtension "SPV_KHR_8bit_storage"

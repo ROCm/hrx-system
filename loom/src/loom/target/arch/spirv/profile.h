@@ -27,6 +27,9 @@ typedef struct loom_spirv_target_profile_t {
   // Compute subgroup capabilities before root execution selection.
   loom_spirv_subgroup_properties_t subgroup;
 
+  // Restrict modules to the memory model available without vulkanMemoryModel.
+  bool requires_glsl450;
+
   // Cooperative operation rows selected for the active target, or NULL to use
   // the static modeled rows implied by the target feature set.
   const loom_spirv_cooperative_property_set_t* cooperative_properties;
@@ -44,10 +47,13 @@ void loom_spirv_target_profile_initialize(
 // Selects the immutable profile matching one SPIR-V target selector.
 //
 // "vulkan1.3+bda" models the baseline Vulkan buffer-device-address environment.
-// "vulkan1.3+bda+extended-types" additionally requires f16/f64/i8/i16/bf16
-// arithmetic, F32 denorm preservation for exact BF16 widening, and narrow
-// storage-buffer access. "vulkan1.3+bda+hal" selects the baseline environment
-// with the HAL kernel entry ABI.
+// "vulkan1.3+bda+glsl450" encodes queue-family atomics for logical devices
+// without vulkanMemoryModel and excludes instructions requiring that feature.
+// "vulkan1.3+bda+device-atomics" admits device scope and 64-bit buffer atomics.
+// An image declares the optional capabilities it uses.
+// "vulkan1.3+bda+extended-types" adds f16/f64/i8/i16/bf16 arithmetic,
+// F32 denorm preservation for exact BF16 widening, and narrow buffer access.
+// "vulkan1.3+bda+hal" selects the baseline with the HAL kernel entry ABI.
 // "vulkan1.3+bda+subgroup32+ballot+hal" additionally requires a fixed
 // subgroup size of 32 and subgroup ballot operations.
 // "vulkan1.3+bda+subgroup32+ballot+vote+hal" also admits native boolean votes.

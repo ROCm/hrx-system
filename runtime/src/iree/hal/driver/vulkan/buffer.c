@@ -30,11 +30,6 @@ VkBufferUsageFlags iree_hal_vulkan_buffer_usage_from_hal(
   if (iree_any_bit_set(hal_usage, IREE_HAL_BUFFER_USAGE_STORAGE)) {
     usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
   }
-  if (iree_any_bit_set(hal_usage, IREE_HAL_BUFFER_USAGE_TRANSFER)) {
-    // Device-side transfer polyfills bind buffers as storage buffers even when
-    // the public HAL usage only exposes transfer operations.
-    usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-  }
   if (iree_any_bit_set(hal_usage,
                        IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS)) {
     usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
@@ -481,32 +476,14 @@ iree_status_t iree_hal_vulkan_buffer_resolve_backing(
   return iree_ok_status();
 }
 
-iree_status_t iree_hal_vulkan_buffer_resolve_backing_offset(
-    iree_hal_buffer_t* buffer, iree_hal_buffer_t* backing_buffer,
-    iree_device_size_t local_byte_offset,
-    iree_device_size_t* out_backing_byte_offset) {
-  IREE_ASSERT_ARGUMENT(buffer);
-  IREE_ASSERT_ARGUMENT(backing_buffer);
-  IREE_ASSERT_ARGUMENT(out_backing_byte_offset);
-  const iree_hal_vulkan_buffer_native_t* native =
-      iree_hal_vulkan_buffer_native(backing_buffer);
-  iree_device_size_t backing_byte_offset =
-      native->bindings[IREE_HAL_VULKAN_BUFFER_BINDING_RESOURCE].vulkan.offset +
-      backing_buffer->memory.binding_offset;
-  if (backing_buffer != buffer &&
-      !iree_device_size_checked_add(backing_byte_offset,
-                                    iree_hal_buffer_byte_offset(buffer),
-                                    &backing_byte_offset)) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "Vulkan buffer backing offset overflows");
-  }
-  if (!iree_device_size_checked_add(backing_byte_offset, local_byte_offset,
-                                    &backing_byte_offset)) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "Vulkan buffer local offset overflows");
-  }
-  *out_backing_byte_offset = backing_byte_offset;
-  return iree_ok_status();
+// Admission bounds |local_offset| by the view. A staged transient view adds
+// its offset to the backing view. Ordinary views already carry that offset
+// in binding_offset. Each native binding adds the same displacement.
+static iree_device_size_t iree_hal_vulkan_buffer_displacement(
+    iree_hal_buffer_t* buffer, iree_hal_buffer_t* backing,
+    iree_device_size_t local_offset) {
+  return backing->memory.binding_offset + local_offset +
+         (backing != buffer ? iree_hal_buffer_byte_offset(buffer) : 0);
 }
 
 iree_status_t iree_hal_vulkan_buffer_resolve_host_span(
@@ -516,14 +493,15 @@ iree_status_t iree_hal_vulkan_buffer_resolve_host_span(
   iree_hal_buffer_t* backing = NULL;
   IREE_RETURN_IF_ERROR(
       iree_hal_vulkan_buffer_resolve_backing(buffer, &backing));
-  iree_hal_buffer_t* allocation =
-      iree_hal_vulkan_buffer_native(backing)->host_allocation;
+  const iree_hal_vulkan_buffer_native_t* native =
+      iree_hal_vulkan_buffer_native(backing);
+  iree_hal_buffer_t* allocation = native->host_allocation;
   if (!allocation) {
     return iree_ok_status();
   }
-  iree_device_size_t allocation_offset = 0;
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve_backing_offset(
-      buffer, backing, offset, &allocation_offset));
+  const iree_device_size_t allocation_offset =
+      native->bindings[IREE_HAL_VULKAN_BUFFER_BINDING_RESOURCE].vulkan.offset +
+      iree_hal_vulkan_buffer_displacement(buffer, backing, offset);
   const iree_hal_vulkan_buffer_t* owner =
       iree_hal_vulkan_buffer_cast(allocation);
   *out_span = (iree_hal_vulkan_buffer_host_span_t){
@@ -538,53 +516,35 @@ iree_status_t iree_hal_vulkan_buffer_resolve_host_span(
   return iree_ok_status();
 }
 
-iree_hal_vulkan_buffer_range_alignment_t
-iree_hal_vulkan_buffer_range_dword_alignment(
-    iree_hal_buffer_t* buffer, iree_device_size_t local_byte_offset,
-    iree_device_size_t local_byte_length) {
-  const iree_device_size_t dword_size = sizeof(uint32_t);
-  const iree_device_size_t buffer_byte_length =
-      iree_hal_buffer_byte_length(buffer);
-  if (local_byte_offset > buffer_byte_length) {
-    return IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_UNKNOWN;
+iree_status_t iree_hal_vulkan_buffer_resolve(
+    iree_hal_buffer_t* buffer, iree_device_size_t local_offset,
+    iree_hal_vulkan_resolved_buffer_t* out_buffer) {
+  iree_hal_buffer_t* backing = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_hal_vulkan_buffer_resolve_backing(buffer, &backing));
+  const iree_device_size_t displacement =
+      iree_hal_vulkan_buffer_displacement(buffer, backing, local_offset);
+  const iree_hal_vulkan_buffer_native_t* native =
+      iree_hal_vulkan_buffer_native(backing);
+  const VkDeviceAddress base_address =
+      native->bindings[IREE_HAL_VULKAN_BUFFER_BINDING_DEVICE_ADDRESS]
+          .device_address;
+  uint64_t address = 0;
+  if (base_address &&
+      !iree_checked_add_u64(base_address, displacement, &address)) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "Vulkan buffer device address overflows");
   }
-  if (local_byte_length == IREE_HAL_WHOLE_BUFFER) {
-    local_byte_length = buffer_byte_length - local_byte_offset;
-  } else if (local_byte_length > buffer_byte_length - local_byte_offset) {
-    return IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_UNKNOWN;
-  }
-  if (local_byte_length == 0) {
-    return IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_ALIGNED;
-  }
-
-  iree_hal_buffer_t* backing_buffer = buffer;
-  iree_hal_buffer_t* allocated_buffer =
-      iree_hal_buffer_allocated_buffer(buffer);
-  if (iree_hal_vulkan_transient_buffer_isa(allocated_buffer)) {
-    backing_buffer =
-        iree_hal_vulkan_transient_buffer_backing_buffer(allocated_buffer);
-    if (!backing_buffer) {
-      return IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_UNKNOWN;
-    }
-  }
-
-  iree_device_size_t offset_remainder = local_byte_offset % dword_size;
-  offset_remainder += backing_buffer->memory.binding_offset % dword_size;
-  allocated_buffer = iree_hal_buffer_allocated_buffer(backing_buffer);
-  if (!iree_hal_vulkan_buffer_is_native(allocated_buffer)) {
-    return IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_UNKNOWN;
-  }
-  offset_remainder += iree_hal_vulkan_buffer_native(backing_buffer)
-                          ->bindings[IREE_HAL_VULKAN_BUFFER_BINDING_RESOURCE]
-                          .vulkan.offset %
-                      dword_size;
-  if (backing_buffer != buffer) {
-    offset_remainder += iree_hal_buffer_byte_offset(buffer) % dword_size;
-  }
-  return offset_remainder % dword_size == 0 &&
-                 local_byte_length % dword_size == 0
-             ? IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_ALIGNED
-             : IREE_HAL_VULKAN_BUFFER_RANGE_ALIGNMENT_UNALIGNED;
+  *out_buffer = (iree_hal_vulkan_resolved_buffer_t){
+      .handle =
+          (VkBuffer)native->bindings[IREE_HAL_VULKAN_BUFFER_BINDING_RESOURCE]
+              .vulkan.buffer,
+      .offset = native->bindings[IREE_HAL_VULKAN_BUFFER_BINDING_RESOURCE]
+                    .vulkan.offset +
+                displacement,
+      .address = address,
+  };
+  return iree_ok_status();
 }
 
 iree_status_t iree_hal_vulkan_buffer_handle(iree_hal_buffer_t* buffer,
@@ -605,46 +565,11 @@ iree_status_t iree_hal_vulkan_buffer_handle(iree_hal_buffer_t* buffer,
   return iree_ok_status();
 }
 
-iree_status_t iree_hal_vulkan_buffer_handle_length(
-    iree_hal_buffer_t* buffer, VkDeviceSize* out_handle_length) {
-  IREE_ASSERT_ARGUMENT(buffer);
-  IREE_ASSERT_ARGUMENT(out_handle_length);
-  iree_hal_buffer_t* backing_buffer = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_hal_vulkan_buffer_resolve_backing(buffer, &backing_buffer));
-  *out_handle_length =
-      iree_hal_vulkan_buffer_native(backing_buffer)->handle_length;
-  return iree_ok_status();
-}
-
 iree_status_t iree_hal_vulkan_buffer_device_address(
     iree_hal_buffer_t* buffer, VkDeviceAddress* out_device_address) {
-  IREE_ASSERT_ARGUMENT(buffer);
-  IREE_ASSERT_ARGUMENT(out_device_address);
-  iree_hal_buffer_t* backing_buffer = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_hal_vulkan_buffer_resolve_backing(buffer, &backing_buffer));
-  const VkDeviceAddress base_address =
-      iree_hal_vulkan_buffer_native(backing_buffer)
-          ->bindings[IREE_HAL_VULKAN_BUFFER_BINDING_DEVICE_ADDRESS]
-          .device_address;
-  if (base_address == 0) {
-    *out_device_address = 0;
-    return iree_ok_status();
-  }
-  iree_device_size_t byte_offset = backing_buffer->memory.binding_offset;
-  if (backing_buffer != buffer &&
-      !iree_device_size_checked_add(byte_offset, buffer->byte_offset,
-                                    &byte_offset)) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "Vulkan buffer view offset overflows");
-  }
-  uint64_t device_address = 0;
-  if (!iree_checked_add_u64(base_address, byte_offset, &device_address)) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "Vulkan buffer device address overflows");
-  }
-  *out_device_address = device_address;
+  iree_hal_vulkan_resolved_buffer_t resolved;
+  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve(buffer, 0, &resolved));
+  *out_device_address = resolved.address;
   return iree_ok_status();
 }
 

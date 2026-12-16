@@ -120,11 +120,11 @@ iree_status_t loom_spirv_emit_type_ptr_push_constant_u32(
     loom_spirv_type_context_t* context, uint32_t* out_type_id);
 iree_status_t loom_spirv_emit_type_ptr_push_constant_u64(
     loom_spirv_type_context_t* context, uint32_t* out_type_id);
-iree_status_t
-loom_spirv_emit_type_ptr_physical_storage_buffer_bda_address_table(
-    loom_spirv_type_context_t* context, uint32_t* out_type_id);
-iree_status_t loom_spirv_emit_type_ptr_physical_storage_buffer_u64(
-    loom_spirv_type_context_t* context, uint32_t* out_type_id);
+// Physical pointer to a read-only array of eight-byte addresses represented
+// by |address_type_id| (u64 or a pair of 32-bit words).
+iree_status_t loom_spirv_emit_type_ptr_bda_address_table(
+    loom_spirv_type_context_t* context, uint32_t address_type_id,
+    uint32_t* out_type_id);
 iree_status_t loom_spirv_emit_type_ptr_physical_storage_buffer_scalar(
     loom_spirv_type_context_t* context, loom_spirv_scalar_type_t scalar_type,
     uint32_t* out_type_id);

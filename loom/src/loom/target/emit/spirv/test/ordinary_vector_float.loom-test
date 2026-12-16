@@ -63,6 +63,7 @@ kernel.def target(@target) @vector_float_rounding_snapshot() {
                OpDecorate %_runtimearr_ulong ArrayStride 8
                OpDecorate %_struct_17 Block
                OpMemberDecorate %_struct_17 0 Offset 0
+               OpMemberDecorate %_struct_17 0 NonWritable
                OpDecorate %_ptr_PhysicalStorageBuffer_float ArrayStride 4
                OpDecorate %product NoContraction
                OpDecorate %next NoContraction

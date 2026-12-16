@@ -45,6 +45,7 @@ kernel.def @subgroup_reductions() {
                OpDecorate %_runtimearr_ulong ArrayStride 8
                OpDecorate %_struct_11 Block
                OpMemberDecorate %_struct_11 0 Offset 0
+               OpMemberDecorate %_struct_11 0 NonWritable
                OpDecorate %local_invocation_id BuiltIn LocalInvocationId
                OpDecorate %_ptr_PhysicalStorageBuffer_float ArrayStride 4
                OpDecorate %47 NoContraction

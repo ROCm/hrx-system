@@ -149,7 +149,7 @@ static void loom_spirv_feature_set_apply_models(
   if (descriptor->addressing_model != LOOM_SPIRV_ADDRESSING_MODEL_UNSPECIFIED) {
     feature_set->addressing_model = descriptor->addressing_model;
   }
-  if (descriptor->memory_model != LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED) {
+  if (feature_set->memory_model == LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED) {
     feature_set->memory_model = descriptor->memory_model;
   }
 }
@@ -160,6 +160,15 @@ static void loom_spirv_feature_set_apply_atom(
   feature_set->minimum_spirv_version = iree_max(
       feature_set->minimum_spirv_version, descriptor->minimum_spirv_version);
   loom_spirv_feature_set_apply_models(descriptor, feature_set);
+  if (descriptor->atom == LOOM_SPIRV_FEATURE_ATOM_VULKAN_SHADER &&
+      feature_set->memory_model == LOOM_SPIRV_MEMORY_MODEL_GLSL450) {
+    // GLSL450 uses the Shader capability without VulkanMemoryModel or its
+    // corresponding extension.
+    loom_spirv_feature_set_append_uint32(feature_set->capabilities,
+                                         &feature_set->capability_count,
+                                         LOOM_SPIRV_CAPABILITY_SHADER);
+    return;
+  }
   for (uint8_t i = 0; i < descriptor->extension_count; ++i) {
     loom_spirv_feature_set_append_extension(feature_set,
                                             descriptor->extension_names[i]);
@@ -188,13 +197,18 @@ static void loom_spirv_feature_set_apply_atom(
 
 void loom_spirv_feature_set_prepare(
     loom_spirv_feature_bits_t requested_atom_bits,
+    loom_spirv_memory_model_t preferred_model,
     loom_spirv_feature_set_t* out_feature_set) {
   requested_atom_bits =
       loom_spirv_feature_bits_with_dependencies(requested_atom_bits);
   memset(out_feature_set, 0, sizeof(*out_feature_set));
   out_feature_set->atom_bits = requested_atom_bits;
   out_feature_set->addressing_model = LOOM_SPIRV_ADDRESSING_MODEL_UNSPECIFIED;
-  out_feature_set->memory_model = LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED;
+  out_feature_set->memory_model =
+      iree_any_bit_set(requested_atom_bits,
+                       LOOM_SPIRV_FEATURE_REQUIRES_VULKAN_MEMORY_MODEL)
+          ? LOOM_SPIRV_MEMORY_MODEL_VULKAN
+          : preferred_model;
   for (uint32_t i = LOOM_SPIRV_FEATURE_ATOM_UNKNOWN + 1;
        i < LOOM_SPIRV_FEATURE_ATOM_COUNT; ++i) {
     const loom_spirv_feature_atom_t atom = (loom_spirv_feature_atom_t)i;

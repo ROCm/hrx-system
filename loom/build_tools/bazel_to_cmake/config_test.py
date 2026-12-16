@@ -382,6 +382,25 @@ loom_generated_file(
                 self.assertIn('"${IREE_BINARY_DIR}/programs/mul.xdna"', converter.body)
                 self.assertNotIn("$<TARGET_FILE:", converter.body)
 
+    def test_host_spirv_kernel_selects_a_source_root(self):
+        converter = SimpleNamespace(body="")
+        functions = _LoomBinaryBuildFileFunctions(
+            converter=converter,
+            targets=bazel_to_cmake_targets.TargetConverter(repo_map={"@hrx": ""}),
+            build_dir="/repo/programs",
+            repo_root="/repo",
+        )
+        functions.loom_kernel_binary(
+            name="atomic_32",
+            srcs=["atomic.loom"],
+            roots=["@atomic_32"],
+            target=":profile",
+            host_spirv=True,
+        )
+        self.assertIn("  HOST_SPIRV\n", converter.body)
+        self.assertIn('SRCS\n    "atomic.loom"', converter.body)
+        self.assertIn('ROOTS\n    "@atomic_32"', converter.body)
+
     def test_loom_rules_are_available_to_other_project_converters(self):
         repo_cfg = SimpleNamespace(
             PROJECTS=[self.project],

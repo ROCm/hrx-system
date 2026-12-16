@@ -67,6 +67,9 @@ typedef struct loom_spirv_module_builder_t {
   iree_allocator_t allocator;
   // Export ABI selected for this module.
   loom_target_abi_kind_t abi_kind;
+  // Memory model required by the target or an emitted QueueFamily scope.
+  // UNSPECIFIED lets the ABI and consumed instruction features select it.
+  loom_spirv_memory_model_t required_memory_model;
   // Feature atoms required by the ABI and emitted packets.
   loom_spirv_feature_bits_t required_feature_bits;
   // Prepared feature set emitted into the module preamble during finalization.

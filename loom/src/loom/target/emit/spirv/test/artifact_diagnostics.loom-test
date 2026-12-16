@@ -36,3 +36,16 @@ low.func.def public target<spirv.logical.core>(@target) abi(shader_entry_point) 
   %value = low.func.call @entry_callee() : () -> (reg<spirv.id : i32>)
   return
 }
+
+// ====
+
+// RUN: emit spirv-dis target=spirv:vulkan1.3+bda+glsl450
+
+// An explicit Device requirement cannot become QueueFamily on GLSL450.
+low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @observe(%lo: reg<spirv.id : i32>, %hi: reg<spirv.id : i32>) asm {
+  %address = OpCompositeConstruct.v2i32 %lo, %hi
+  %ptr = OpBitcast.v2i32.storage_buffer.i32 %address
+  // ERROR@+1: TARGET/046 {function_name="observe", opcode="spirv.atomic.load.storage_buffer.i32.device"}
+  %old = OpAtomicLoad.storage_buffer.i32.device %ptr, "acquire"
+  return
+}

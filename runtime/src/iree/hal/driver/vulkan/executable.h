@@ -41,6 +41,18 @@ typedef struct iree_hal_vulkan_bda_dispatch_root_v1_t {
   uint32_t reserved0;
 } iree_hal_vulkan_bda_dispatch_root_v1_t;
 
+// Creates a descriptor-free compute layout. |push_constant_size| includes
+// the BDA dispatch root and all inline arguments.
+iree_status_t iree_hal_vulkan_create_bda_layout(
+    const iree_hal_vulkan_device_syms_t* syms, VkDevice logical_device,
+    uint32_t push_constant_size, VkPipelineLayout* out_layout);
+
+// Creates the main compute pipeline in the named embedded device program.
+iree_status_t iree_hal_vulkan_create_builtin_pipeline(
+    const iree_hal_vulkan_device_syms_t* syms, VkDevice logical_device,
+    VkPipelineLayout layout, iree_string_view_t file_name,
+    VkPipeline* out_pipeline);
+
 // Per-binding requirements for BDA dispatch table publication.
 typedef struct iree_hal_vulkan_bda_binding_requirement_t {
   // Minimum device address alignment in bytes required by the shader.

@@ -32,7 +32,6 @@ extern "C" {
 #endif  // __cplusplus
 
 #define IREE_HAL_VULKAN_QUEUE_FRONTIER_CAPACITY 64
-#define IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_BLOCK_CAPACITY 4096
 #define IREE_HAL_VULKAN_QUEUE_STAGING_SLOT_COUNT 16
 #define IREE_HAL_VULKAN_QUEUE_STAGING_SLOT_SIZE (1ull << 20)
 
@@ -43,10 +42,6 @@ typedef struct iree_hal_vulkan_queue_pending_submission_t
     iree_hal_vulkan_queue_pending_submission_t;
 typedef struct iree_hal_vulkan_queue_command_buffer_block_t
     iree_hal_vulkan_queue_command_buffer_block_t;
-typedef struct iree_hal_vulkan_queue_descriptor_block_t
-    iree_hal_vulkan_queue_descriptor_block_t;
-typedef struct iree_hal_vulkan_queue_native_descriptor_block_t
-    iree_hal_vulkan_queue_native_descriptor_block_t;
 typedef struct iree_hal_vulkan_queue_bda_publication_block_t
     iree_hal_vulkan_queue_bda_publication_block_t;
 typedef struct iree_hal_vulkan_queue_timestamp_query_block_t
@@ -299,36 +294,6 @@ typedef struct iree_hal_vulkan_queue_t {
   // Wakes the publisher after an empty-to-nonempty ready-list transition.
   iree_notification_t submission_notification;
 
-  // Queue-owned descriptor cache for built-in command packets.
-  struct {
-    // First descriptor block owned by this queue.
-    iree_hal_vulkan_queue_descriptor_block_t* head;
-
-    // Last descriptor block owned by this queue.
-    iree_hal_vulkan_queue_descriptor_block_t* tail;
-
-    // Next descriptor block considered for acquisition.
-    iree_hal_vulkan_queue_descriptor_block_t* cursor;
-
-    // Number of descriptor blocks currently owned by this queue.
-    uint32_t block_count;
-  } descriptor_cache;
-
-  // Queue-owned descriptor pool cache for native command recording.
-  struct {
-    // First native descriptor block owned by this queue.
-    iree_hal_vulkan_queue_native_descriptor_block_t* head;
-
-    // Last native descriptor block owned by this queue.
-    iree_hal_vulkan_queue_native_descriptor_block_t* tail;
-
-    // Next native descriptor block considered for acquisition.
-    iree_hal_vulkan_queue_native_descriptor_block_t* cursor;
-
-    // Number of native descriptor blocks currently owned by this queue.
-    uint32_t block_count;
-  } native_descriptor_cache;
-
   // Queue-owned BDA binding-table publication cache.
   struct {
     // First BDA publication block owned by this queue.
@@ -405,9 +370,6 @@ typedef struct iree_hal_vulkan_queue_t {
 
     // Cached replay hits that republished changed BDA table bytes.
     uint64_t publication_update_count;
-
-    // Cached replay acquisitions bypassed because descriptors were required.
-    uint64_t descriptor_bypass_count;
 
     // Cached replay acquisitions bypassed because profiling was active.
     uint64_t profile_bypass_count;
@@ -533,7 +495,6 @@ iree_status_t iree_hal_vulkan_queue_submit_barrier_with_action(
 iree_status_t iree_hal_vulkan_queue_submit_native_transfer(
     iree_hal_vulkan_queue_t* queue, iree_host_size_t operation_count,
     const iree_hal_transfer_operation_t* operations,
-    uint32_t descriptor_set_count,
     const iree_hal_vulkan_queue_barriers_t* barriers,
     iree_hal_vulkan_queue_completion_action_t completion_action);
 
@@ -582,15 +543,6 @@ iree_status_t iree_hal_vulkan_queue_submit_sparse_bind(
 iree_status_t iree_hal_vulkan_queue_submit_sparse_bind_sync(
     iree_hal_vulkan_queue_t* queue, iree_host_size_t buffer_count,
     const VkSparseBufferMemoryBindInfo* buffer_binds);
-
-// Submits a buffer update ordered by queue semaphores.
-iree_status_t iree_hal_vulkan_queue_submit_update(
-    iree_hal_vulkan_queue_t* queue,
-    const iree_hal_semaphore_list_t wait_semaphore_list,
-    const iree_hal_semaphore_list_t signal_semaphore_list,
-    const void* source_buffer, iree_host_size_t source_offset,
-    iree_hal_buffer_t* target_buffer, iree_device_size_t target_offset,
-    iree_device_size_t length, iree_hal_update_flags_t flags);
 
 // Submits a buffer copy ordered by queue semaphores.
 iree_status_t iree_hal_vulkan_queue_submit_copy(

@@ -148,9 +148,6 @@ typedef struct iree_hal_vulkan_physical_device_snapshot_t {
   // without a dedicated-allocation requirement. Foreign mappings are distinct.
   bool host_allocation_importable;
 
-  // VK_KHR_push_descriptor properties, if the extension is available.
-  VkPhysicalDevicePushDescriptorPropertiesKHR push_descriptor_properties;
-
   // Explicit Workgroup byte layout and independent narrow storage access.
   VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR
       workgroup_memory_features;

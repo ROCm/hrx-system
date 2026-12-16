@@ -11,11 +11,85 @@
 #include <string>
 #include <vector>
 
+#include "iree/hal/driver/vulkan/device/library.h"
+#include "iree/hal/driver/vulkan/executable.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
 namespace iree::hal::vulkan {
 namespace {
+
+// Device programs take inline constants directly. No dispatch table or root
+// contents are published when the driver records one of these dispatches.
+static void CheckDeviceProgram(
+    const char* name, uint32_t constant_count, uint32_t workgroup_width,
+    iree_hal_vulkan_spirv_bda_memory_model_t model,
+    std::initializer_list<uint32_t> expected_capabilities) {
+  SCOPED_TRACE(name);
+  const auto code =
+      iree_hal_vulkan_device_library_lookup(iree_make_cstring_view(name));
+  const auto* words = reinterpret_cast<const uint32_t*>(code.data);
+  const size_t count = code.data_length / sizeof(uint32_t);
+  iree_hal_vulkan_spirv_module_analysis_t analysis;
+  IREE_ASSERT_OK(iree_hal_vulkan_spirv_analyze_module(words, count, &analysis));
+  EXPECT_EQ(model, analysis.bda_memory_model);
+  // OpCapability declarations start immediately after the SPIR-V header.
+  // Check the complete set because a valid image can still require an
+  // optional feature disabled on the logical device.
+  constexpr uint32_t kOpCapability = 0x00020011u;
+  std::vector<uint32_t> capabilities;
+  for (size_t i = 5; i + 1 < count && words[i] == kOpCapability; i += 2) {
+    capabilities.push_back(words[i + 1]);
+  }
+  EXPECT_THAT(capabilities,
+              ::testing::UnorderedElementsAreArray(expected_capabilities));
+  IREE_ASSERT_OK(iree_hal_vulkan_spirv_verify_bda_module_analysis(
+      &analysis, words, count,
+      IREE_HAL_VULKAN_SPIRV_BDA_VERIFICATION_FLAG_REQUIRE_PUSH_CONSTANT_ROOT));
+  iree_hal_vulkan_spirv_compute_entry_point_t entry;
+  IREE_ASSERT_OK(iree_hal_vulkan_spirv_parse_compute_entry_points(words, count,
+                                                                  1, &entry));
+  EXPECT_TRUE(iree_string_view_equal(entry.name, IREE_SV("main")));
+  EXPECT_EQ(workgroup_width, entry.workgroup_size[0]);
+  EXPECT_EQ(1u, entry.workgroup_size[1]);
+  EXPECT_EQ(1u, entry.workgroup_size[2]);
+  iree_hal_vulkan_spirv_bda_dispatch_metadata_t metadata;
+  IREE_ASSERT_OK(iree_hal_vulkan_spirv_parse_bda_dispatch_metadata(
+      words, count, 1, &entry, iree_allocator_system(), &metadata));
+  EXPECT_TRUE(metadata.binding_count_known);
+  EXPECT_EQ(0, metadata.binding_count);
+  EXPECT_EQ(sizeof(iree_hal_vulkan_bda_dispatch_root_v1_t),
+            metadata.constant_push_constant_offset);
+  EXPECT_EQ(constant_count * sizeof(uint32_t), metadata.constant_byte_length);
+  iree_hal_vulkan_spirv_bda_dispatch_metadata_deinitialize(
+      &metadata, iree_allocator_system());
+}
+
+TEST(SpirvTest, EmbeddedDevicePrograms) {
+  constexpr uint32_t kShader = 1;
+  constexpr uint32_t kInt64Atomics = 12;
+  constexpr uint32_t kVulkanMemoryModel = 5345;
+  constexpr uint32_t kVulkanMemoryModelDeviceScope = 5346;
+  constexpr uint32_t kPhysicalStorageBufferAddresses = 5347;
+  CheckDeviceProgram("atomic_32.spv", 6, 1,
+                     IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_VULKAN,
+                     {kShader, kPhysicalStorageBufferAddresses,
+                      kVulkanMemoryModel, kVulkanMemoryModelDeviceScope});
+  CheckDeviceProgram(
+      "atomic_64.spv", 8, 1, IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_VULKAN,
+      {kShader, kPhysicalStorageBufferAddresses, kVulkanMemoryModel,
+       kVulkanMemoryModelDeviceScope, kInt64Atomics});
+  CheckDeviceProgram("fill.spv", 7, 64,
+                     IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_GLSL450,
+                     {kShader, kPhysicalStorageBufferAddresses});
+  CheckDeviceProgram(
+      "fill_queue_family.spv", 7, 64,
+      IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_VULKAN,
+      {kShader, kPhysicalStorageBufferAddresses, kVulkanMemoryModel});
+  CheckDeviceProgram("timestamp_resolve.spv", 5, 64,
+                     IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_GLSL450,
+                     {kShader, kPhysicalStorageBufferAddresses});
+}
 
 static constexpr uint32_t kComputeBdaModule[] = {
     0x07230203u,

@@ -22,24 +22,36 @@ _LOOM_LINK_TOOLCHAIN_TYPE = Label("//loom/build_tools/bazel:link_toolchain_type"
 # An embedded kernel can be part of a library that ships no compiler. All
 # images in that library name the same host profiles so they share one pair
 # of build tools, independent of the compiler configured for the product.
-_HOST_AMDGPU = {
-    str(Label("//loom/config/arch:enable")): ["amdgpu"],
-    str(Label("//loom/config/emit:enable")): ["elf"],
+_HOST_TOOLS = {
     str(Label("//loom/config/execute:enable")): [],
     str(Label("//loom/config/import:enable")): [],
     str(Label("//loom/config:shared_tools")): False,
 }
+_ARCHITECTURES = str(Label("//loom/config/arch:enable"))
+_ARTIFACTS = str(Label("//loom/config/emit:enable"))
 _AMDGPU_TARGETS = str(Label("//loom/config/arch/amdgpu:targets"))
 
 def _kernel_tool_transition_impl(_settings, attr):
-    if not attr.host_amdgpu_targets:
+    if not attr.host_amdgpu_targets and not attr.host_spirv:
         return {}
-    return _HOST_AMDGPU | {_AMDGPU_TARGETS: attr.host_amdgpu_targets}
+    architectures = []
+    artifacts = []
+    if attr.host_amdgpu_targets:
+        architectures.append("amdgpu")
+        artifacts.append("elf")
+    if attr.host_spirv:
+        architectures.append("spirv")
+        artifacts.append("spirv")
+    return _HOST_TOOLS | {
+        _ARCHITECTURES: architectures,
+        _ARTIFACTS: artifacts,
+        _AMDGPU_TARGETS: attr.host_amdgpu_targets,
+    }
 
 _kernel_tool_transition = transition(
     implementation = _kernel_tool_transition_impl,
     inputs = [],
-    outputs = _HOST_AMDGPU.keys() + [_AMDGPU_TARGETS],
+    outputs = _HOST_TOOLS.keys() + [_ARCHITECTURES, _ARTIFACTS, _AMDGPU_TARGETS],
 )
 
 LoomBinaryInfo = provider(
@@ -187,7 +199,10 @@ def _target_binary_attrs():
 def _kernel_binary_attrs():
     attrs = _target_binary_attrs()
     attrs["host_amdgpu_targets"] = attr.string_list(
-        doc = "AMDGPU processors required by build-host tools for embedded kernels. Empty uses the product selection.",
+        doc = "AMDGPU processors required by static build-host tools for embedded kernels.",
+    )
+    attrs["host_spirv"] = attr.bool(
+        doc = "Enable SPIR-V in static build-host tools independently of the product compiler.",
     )
     attrs["_allowlist_function_transition"] = attr.label(
         default = "@bazel_tools//tools/allowlists/function_transition_allowlist",

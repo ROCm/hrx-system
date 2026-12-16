@@ -1192,12 +1192,18 @@ def test_generation_emits_complete_address_conversion_rows() -> None:
 
 def test_generation_emits_atomic_packet_forms_and_immediates() -> None:
     atomic_rows = tuple(row for row in _packet_rows() if row.descriptor_key.startswith("spirv.atomic."))
-    assert len(atomic_rows) == 672
+    assert len(atomic_rows) == 795
 
     i64 = _atomic_model_row(ATOMIC_INTEGER_SCALARS, "source_type", "i64")
     integer_subtract = _atomic_model_row(ATOMIC_INTEGER_OPERATIONS, "source_kind", "subi")
     workgroup = _atomic_model_row(ATOMIC_STORAGE_CLASSES, "suffix", "workgroup")
     subgroup = _atomic_model_row(ATOMIC_SCOPES, "source_keyword", "subgroup")
+    for form, operands, results in (("load", 1, 1), ("store", 2, 0)):
+        row = _packet_row(atomic_descriptor_key(form, i64, workgroup, subgroup))
+        assert row.opcode == f"LOOM_SPIRV_OP_ATOMIC_{form.upper()}"
+        assert len(row.operand_types) == operands
+        assert row.result_count == results
+        assert row.immediate_count == 1
     integer_rmw = _packet_row(
         atomic_descriptor_key(
             "rmw",

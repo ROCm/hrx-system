@@ -159,6 +159,26 @@ ATOMIC_SCOPES = (
     ),
 )
 
+# A queue family is a Vulkan execution domain. Only native storage-buffer
+# packets expose it; the shared source scopes keep their portable meanings.
+_STORAGE_BUFFER_SCOPES = (
+    *ATOMIC_SCOPES,
+    AtomicScope(
+        source_keyword="queue_family",
+        spirv_scope="LOOM_SPIRV_SCOPE_QUEUE_FAMILY",
+        orderings=ATOMIC_ORDERINGS,
+    ),
+)
+
+
+def native_atomic_scopes(storage_class: AtomicStorageClass) -> tuple[AtomicScope, ...]:
+    return (
+        _STORAGE_BUFFER_SCOPES
+        if storage_class.suffix == "storage_buffer"
+        else ATOMIC_SCOPES
+    )
+
+
 ATOMIC_INTEGER_SCALARS = (
     AtomicIntegerScalar(
         source_type="i32",
@@ -356,6 +376,11 @@ def atomic_descriptor_key(
     operation: AtomicIntegerOperation | None = None,
     success_ordering: AtomicOrdering | None = None,
 ) -> str:
+    if form in ("load", "store"):
+        return (
+            f"spirv.atomic.{form}.{storage_class.suffix}."
+            f"{scalar.suffix}.{scope.source_keyword}"
+        )
     if form == "cmpxchg":
         if operation is not None or success_ordering is None:
             raise ValueError("compare-exchange keys require only a success ordering")

@@ -143,8 +143,8 @@ low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @byte_storage(
 // ----
                OpCapability Shader
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Int8
+               OpCapability Int64
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpMemoryModel PhysicalStorageBuffer64 GLSL450
                OpEntryPoint GLCompute %byte_storage "byte_storage"
@@ -189,7 +189,6 @@ low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @byte_storage(
                OpReturn
                OpFunctionEnd
 
-
 // ====
 
 // RUN: emit spirv-dis target=spirv:vulkan1.3+bda+hal features=INT8,INT16,FLOAT16,FLOAT64,BFLOAT16_TYPE_KHR validate
@@ -228,12 +227,12 @@ low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @typed_declara
 // ----
                OpCapability Shader
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Float16
                OpCapability Float64
                OpCapability Int8
                OpCapability Int16
                OpCapability BFloat16TypeKHR
+               OpCapability Int64
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpExtension "SPV_KHR_bfloat16"
                OpMemoryModel PhysicalStorageBuffer64 GLSL450

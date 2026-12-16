@@ -463,12 +463,17 @@ typedef enum loom_spirv_feature_bit_e {
 // Feature bits unconditionally required by Vulkan 1.3 BDA HAL modules.
 #define LOOM_SPIRV_FEATURE_MODULE_VULKAN_1_3_BDA_BASELINE \
   (LOOM_SPIRV_FEATURE_VULKAN_SHADER |                     \
-   LOOM_SPIRV_FEATURE_PHYSICAL_STORAGE_BUFFER | LOOM_SPIRV_FEATURE_INT64)
+   LOOM_SPIRV_FEATURE_PHYSICAL_STORAGE_BUFFER)
+
+// Features that require the Vulkan memory model after dependency closure.
+#define LOOM_SPIRV_FEATURE_REQUIRES_VULKAN_MEMORY_MODEL \
+  (LOOM_SPIRV_FEATURE_COOPERATIVE_MATRIX_KHR |          \
+   LOOM_SPIRV_FEATURE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE)
 
 // Feature bits available in the built-in Vulkan 1.3 BDA target profile.
 #define LOOM_SPIRV_FEATURE_PROFILE_VULKAN_1_3_BDA      \
   (LOOM_SPIRV_FEATURE_MODULE_VULKAN_1_3_BDA_BASELINE | \
-   LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM)
+   LOOM_SPIRV_FEATURE_INT64 | LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM)
 
 // Maximum number of OpExtension rows emitted by all modeled atoms.
 #define LOOM_SPIRV_FEATURE_MAX_EXTENSION_COUNT 14
@@ -581,9 +586,11 @@ bool loom_spirv_feature_set_has_atom(
     loom_spirv_feature_atom_t atom);
 
 // Prepares a deterministic feature-set view including generated dependencies.
-// Target admission must establish that every requested bit is known.
+// The shader baseline uses |preferred_model| unless a feature requires the
+// Vulkan model. UNSPECIFIED uses the model declared by the feature catalog.
 void loom_spirv_feature_set_prepare(
     loom_spirv_feature_bits_t requested_atom_bits,
+    loom_spirv_memory_model_t preferred_model,
     loom_spirv_feature_set_t* out_feature_set);
 
 #ifdef __cplusplus

@@ -119,7 +119,9 @@ static iree_status_t loom_spirv_target_profile_project_facts(
       loom_spirv_target_profile_cast(base_profile);
   IREE_ASSERT(profile != NULL);
   loom_spirv_target_facts_t* facts = (loom_spirv_target_facts_t*)base_facts;
-  facts->base.selector = LOOM_SPIRV_TARGET_KIND_VULKAN1_3;
+  facts->base.selector = profile->requires_glsl450
+                             ? LOOM_SPIRV_TARGET_KIND_VULKAN1_3_GLSL450
+                             : LOOM_SPIRV_TARGET_KIND_VULKAN1_3;
   facts->subgroup = profile->subgroup;
   if (profile->cooperative_properties != NULL) {
     return loom_spirv_target_profile_copy_cooperative_properties(
@@ -218,6 +220,7 @@ static bool loom_spirv_target_profile_equal(const loom_target_profile_t* lhs,
   const loom_spirv_target_profile_t* rhs_profile =
       (const loom_spirv_target_profile_t*)rhs;
   return loom_target_profile_equal_common(lhs, rhs) &&
+         lhs_profile->requires_glsl450 == rhs_profile->requires_glsl450 &&
          lhs_profile->subgroup.default_size ==
              rhs_profile->subgroup.default_size &&
          lhs_profile->subgroup.minimum_size ==
@@ -239,70 +242,52 @@ const loom_target_profile_type_t loom_spirv_target_profile_type = {
     .equal = loom_spirv_target_profile_equal,
 };
 
-static const loom_spirv_target_profile_t kSpirvVulkan13BdaTargetProfile = {
-    .base =
-        {
-            .type = &loom_spirv_target_profile_type,
-            .target_bundle = &loom_spirv_low_target_bundle_vulkan1_3,
-        },
-};
+// Each preset fixes only the facts it names. Kernel declarations can refine
+// the other defaults, including the choice of shader or HAL entry ABI.
+#define LOOM_SPIRV_PRESET(suffix_, bundle_, fields_)                    \
+  {                                                                     \
+      .selector = IREE_SVL("vulkan1.3+bda" suffix_),                    \
+      .profile.base =                                                   \
+          {                                                             \
+              .type = &loom_spirv_target_profile_type,                  \
+              .target_bundle = &loom_spirv_low_target_bundle_##bundle_, \
+              .explicit_fields = (fields_),                             \
+          },                                                            \
+  }
+#define LOOM_SPIRV_PRESET_FEATURES \
+  (UINT64_C(1) << LOOM_TARGET_FACT_FIELD_CONTRACT_FEATURE_BITS)
+#define LOOM_SPIRV_PRESET_ABI (UINT64_C(1) << LOOM_TARGET_FACT_FIELD_ABI)
+#define LOOM_SPIRV_PRESET_SUBGROUP                      \
+  (LOOM_SPIRV_PRESET_ABI | LOOM_SPIRV_PRESET_FEATURES | \
+   (UINT64_C(1) << LOOM_TARGET_FACT_FIELD_SUBGROUP_SIZE))
 
-static const loom_spirv_target_profile_t kSpirvExtendedTypesProfile = {
-    .base =
-        {
-            .type = &loom_spirv_target_profile_type,
-            .target_bundle = &loom_spirv_low_target_bundle_extended_types,
-            .explicit_fields = UINT64_C(1)
-                               << LOOM_TARGET_FACT_FIELD_CONTRACT_FEATURE_BITS,
-        },
-};
-
-static const loom_spirv_target_profile_t kSpirvHalKernelProfile = {
-    .base =
-        {
-            .type = &loom_spirv_target_profile_type,
-            .target_bundle = &loom_spirv_low_target_bundle_hal_kernel,
-            .explicit_fields = UINT64_C(1) << LOOM_TARGET_FACT_FIELD_ABI,
-        },
-};
-
-static const loom_spirv_target_profile_t kSpirvSubgroup32BallotHalProfile = {
-    .base =
-        {
-            .type = &loom_spirv_target_profile_type,
-            .target_bundle =
-                &loom_spirv_low_target_bundle_subgroup32_ballot_hal,
-            .explicit_fields =
-                (UINT64_C(1) << LOOM_TARGET_FACT_FIELD_SUBGROUP_SIZE) |
-                (UINT64_C(1) << LOOM_TARGET_FACT_FIELD_ABI) |
-                (UINT64_C(1) << LOOM_TARGET_FACT_FIELD_CONTRACT_FEATURE_BITS),
-        },
-};
-
-static const loom_spirv_target_profile_t kSpirvSubgroup32PredicateHalProfile = {
-    .base =
-        {
-            .type = &loom_spirv_target_profile_type,
-            .target_bundle =
-                &loom_spirv_low_target_bundle_subgroup32_predicate_hal,
-            .explicit_fields =
-                (UINT64_C(1) << LOOM_TARGET_FACT_FIELD_SUBGROUP_SIZE) |
-                (UINT64_C(1) << LOOM_TARGET_FACT_FIELD_ABI) |
-                (UINT64_C(1) << LOOM_TARGET_FACT_FIELD_CONTRACT_FEATURE_BITS),
-        },
-};
-
-static const loom_spirv_target_profile_t kSpirvSubgroup32ReductionHalProfile = {
-    .base =
-        {
-            .type = &loom_spirv_target_profile_type,
-            .target_bundle =
-                &loom_spirv_low_target_bundle_subgroup32_reduction_hal,
-            .explicit_fields =
-                (UINT64_C(1) << LOOM_TARGET_FACT_FIELD_SUBGROUP_SIZE) |
-                (UINT64_C(1) << LOOM_TARGET_FACT_FIELD_ABI) |
-                (UINT64_C(1) << LOOM_TARGET_FACT_FIELD_CONTRACT_FEATURE_BITS),
-        },
+static const struct {
+  // Spelling accepted by the target selector.
+  iree_string_view_t selector;
+  // Immutable profile projected into compiler-owned facts.
+  loom_spirv_target_profile_t profile;
+} kSpirvPresets[] = {
+    LOOM_SPIRV_PRESET("", vulkan1_3, 0),
+    {
+        .selector = IREE_SVL("vulkan1.3+bda+glsl450"),
+        .profile.base =
+            {
+                .type = &loom_spirv_target_profile_type,
+                .target_bundle = &loom_spirv_low_target_bundle_vulkan1_3,
+            },
+        .profile.requires_glsl450 = true,
+    },
+    LOOM_SPIRV_PRESET("+device-atomics", device_atomics,
+                      LOOM_SPIRV_PRESET_FEATURES),
+    LOOM_SPIRV_PRESET("+extended-types", extended_types,
+                      LOOM_SPIRV_PRESET_FEATURES),
+    LOOM_SPIRV_PRESET("+hal", hal_kernel, LOOM_SPIRV_PRESET_ABI),
+    LOOM_SPIRV_PRESET("+subgroup32+ballot+hal", subgroup32_ballot_hal,
+                      LOOM_SPIRV_PRESET_SUBGROUP),
+    LOOM_SPIRV_PRESET("+subgroup32+ballot+vote+hal", subgroup32_predicate_hal,
+                      LOOM_SPIRV_PRESET_SUBGROUP),
+    LOOM_SPIRV_PRESET("+subgroup32+reductions+hal", subgroup32_reduction_hal,
+                      LOOM_SPIRV_PRESET_SUBGROUP),
 };
 
 void loom_spirv_target_profile_initialize(
@@ -329,33 +314,15 @@ iree_status_t loom_spirv_target_profile_select(
     const loom_spirv_target_profile_t** out_profile) {
   IREE_ASSERT_ARGUMENT(out_profile);
   *out_profile = NULL;
-  if (iree_string_view_equal(selector, IREE_SV("vulkan1.3+bda"))) {
-    *out_profile = &kSpirvVulkan13BdaTargetProfile;
-  } else if (iree_string_view_equal(selector,
-                                    IREE_SV("vulkan1.3+bda+extended-types"))) {
-    *out_profile = &kSpirvExtendedTypesProfile;
-  } else if (iree_string_view_equal(selector, IREE_SV("vulkan1.3+bda+hal"))) {
-    *out_profile = &kSpirvHalKernelProfile;
-  } else if (iree_string_view_equal(
-                 selector, IREE_SV("vulkan1.3+bda+subgroup32+ballot+hal"))) {
-    *out_profile = &kSpirvSubgroup32BallotHalProfile;
-  } else if (iree_string_view_equal(
-                 selector,
-                 IREE_SV("vulkan1.3+bda+subgroup32+ballot+vote+hal"))) {
-    *out_profile = &kSpirvSubgroup32PredicateHalProfile;
-  } else if (iree_string_view_equal(
-                 selector,
-                 IREE_SV("vulkan1.3+bda+subgroup32+reductions+hal"))) {
-    *out_profile = &kSpirvSubgroup32ReductionHalProfile;
-  } else {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "unknown SPIR-V target selector '%.*s'; expected vulkan1.3+bda, "
-        "vulkan1.3+bda+extended-types, vulkan1.3+bda+hal, "
-        "vulkan1.3+bda+subgroup32+ballot+hal, "
-        "vulkan1.3+bda+subgroup32+ballot+vote+hal, or "
-        "vulkan1.3+bda+subgroup32+reductions+hal",
-        (int)selector.size, selector.data);
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(kSpirvPresets); ++i) {
+    if (iree_string_view_equal(selector, kSpirvPresets[i].selector)) {
+      *out_profile = &kSpirvPresets[i].profile;
+      return iree_ok_status();
+    }
   }
-  return iree_ok_status();
+  return iree_make_status(
+      IREE_STATUS_INVALID_ARGUMENT,
+      "unknown SPIR-V target selector '%.*s', expected "
+      "vulkan1.3+bda with an optional feature or ABI preset",
+      (int)selector.size, selector.data);
 }

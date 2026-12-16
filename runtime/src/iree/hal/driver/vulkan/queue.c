@@ -23,15 +23,11 @@
 #include "iree/hal/driver/vulkan/sparse_buffer.h"
 #include "iree/hal/driver/vulkan/transient_buffer.h"
 
-#define IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_SLOT_ABSENT UINT32_MAX
-#define IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_SLOT_RESERVED UINT64_MAX
-#define IREE_HAL_VULKAN_QUEUE_BUILTIN_DESCRIPTOR_SET_COUNT_MAX 2
 #define IREE_HAL_VULKAN_QUEUE_COMMAND_BUFFER_SLOT_ABSENT UINT32_MAX
 #define IREE_HAL_VULKAN_QUEUE_COMMAND_BUFFER_SLOT_RESERVED UINT64_MAX
 #define IREE_HAL_VULKAN_QUEUE_COMMAND_BUFFER_BLOCK_CAPACITY 64
 #define IREE_HAL_VULKAN_QUEUE_FILL_SCRATCH_SIZE 8
 #define IREE_HAL_VULKAN_QUEUE_NATIVE_REPLAY_OWNER_RESERVED UINT64_MAX
-#define IREE_HAL_VULKAN_QUEUE_NATIVE_DESCRIPTOR_BLOCK_SET_CAPACITY 4096
 #define IREE_HAL_VULKAN_QUEUE_BDA_PUBLICATION_BLOCK_SIZE (64ull * 1024ull)
 #define IREE_HAL_VULKAN_QUEUE_BDA_PUBLICATION_ALIGNMENT 8ull
 #define IREE_HAL_VULKAN_QUEUE_TIMESTAMP_QUERY_BLOCK_CAPACITY (64 * 1024)
@@ -81,56 +77,6 @@ typedef struct iree_hal_vulkan_queue_command_buffer_lease_t {
   // Command buffer slot within |block|.
   uint32_t slot;
 } iree_hal_vulkan_queue_command_buffer_lease_t;
-
-struct iree_hal_vulkan_queue_descriptor_block_t {
-  // Next block in the queue-owned descriptor cache.
-  iree_hal_vulkan_queue_descriptor_block_t* next;
-
-  // Descriptor pool backing |sets|.
-  VkDescriptorPool pool;
-
-  // Descriptor sets leased by built-in queue operations.
-  VkDescriptorSet sets[IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_BLOCK_CAPACITY];
-
-  // Owning queue epoch for each descriptor set, or 0 when free.
-  uint64_t owner_epochs[IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_BLOCK_CAPACITY];
-
-  // Next slot considered when acquiring from this block.
-  uint32_t next_slot;
-
-  // Number of descriptor sets whose |owner_epochs| entry is 0.
-  uint32_t free_count;
-};
-
-typedef struct iree_hal_vulkan_queue_descriptor_lease_t {
-  // Descriptor block containing |set|.
-  iree_hal_vulkan_queue_descriptor_block_t* block;
-
-  // Descriptor set slot within |block|.
-  uint32_t slot;
-} iree_hal_vulkan_queue_descriptor_lease_t;
-
-struct iree_hal_vulkan_queue_native_descriptor_block_t {
-  // Next block in the queue-owned native descriptor pool cache.
-  iree_hal_vulkan_queue_native_descriptor_block_t* next;
-
-  // Descriptor pool backing all allocations from this block.
-  VkDescriptorPool pool;
-
-  // Total descriptor capacity before the pool must be reset.
-  iree_hal_vulkan_command_buffer_descriptor_requirements_t capacity;
-
-  // Descriptor capacity allocated since the last pool reset.
-  iree_hal_vulkan_command_buffer_descriptor_requirements_t allocated;
-
-  // Number of submissions still using descriptor sets from this block.
-  uint32_t active_lease_count;
-};
-
-typedef struct iree_hal_vulkan_queue_native_descriptor_lease_t {
-  // Native descriptor block containing this submission's descriptor pool.
-  iree_hal_vulkan_queue_native_descriptor_block_t* block;
-} iree_hal_vulkan_queue_native_descriptor_lease_t;
 
 struct iree_hal_vulkan_queue_bda_publication_block_t {
   // Next block in the queue-owned BDA publication cache.
@@ -234,7 +180,6 @@ typedef iree_status_t(
 typedef enum iree_hal_vulkan_queue_submission_kind_e {
   IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_BARRIER = 0,
   IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_HOST_CALL = 1,
-  IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_UPDATE = 3,
   IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_COPY = 4,
   IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_EXECUTE = 5,
   IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_DISPATCH = 6,
@@ -412,16 +357,6 @@ struct iree_hal_vulkan_queue_pending_submission_t {
   // Command buffer cache lease held by native_command_buffer.
   iree_hal_vulkan_queue_command_buffer_lease_t native_command_buffer_lease;
 
-  // Descriptor cache leases held by built-in queue operations.
-  iree_hal_vulkan_queue_descriptor_lease_t native_descriptor_leases
-      [IREE_HAL_VULKAN_QUEUE_BUILTIN_DESCRIPTOR_SET_COUNT_MAX];
-
-  // Number of entries populated in native_descriptor_leases.
-  uint32_t native_descriptor_slot_count;
-
-  // Descriptor-pool cache lease held by native command recording.
-  iree_hal_vulkan_queue_native_descriptor_lease_t native_descriptor_lease;
-
   // BDA publication cache lease held by native command recording.
   iree_hal_vulkan_queue_bda_publication_lease_t bda_publication_lease;
 
@@ -482,24 +417,6 @@ struct iree_hal_vulkan_queue_pending_submission_t {
       iree_hal_host_call_flags_t flags;
     } host_call;
 
-    // Native buffer update payload.
-    struct {
-      // Source bytes copied from the queue_update caller.
-      void* source_data;
-
-      // Target buffer retained until the update retires.
-      iree_hal_buffer_t* target_buffer;
-
-      // Target byte offset captured from queue_update.
-      iree_device_size_t target_offset;
-
-      // Number of bytes to copy into the target buffer.
-      iree_device_size_t length;
-
-      // HAL update flags captured from queue_update.
-      iree_hal_update_flags_t flags;
-    } update;
-
     // Native subset of a captured transfer transaction.
     struct {
       // Operations borrowed from the transaction completion action resource.
@@ -507,9 +424,6 @@ struct iree_hal_vulkan_queue_pending_submission_t {
 
       // Number of entries in |operations|.
       iree_host_size_t operation_count;
-
-      // Storage-buffer descriptor sets required by all unaligned fill edges.
-      uint32_t descriptor_set_count;
     } transfer;
 
     // Host-mediated buffer copy payload.
@@ -626,418 +540,6 @@ static iree_status_t iree_hal_vulkan_queue_create_command_pool(
   return iree_vkCreateCommandPool(IREE_VULKAN_DEVICE(syms), logical_device,
                                   &create_info, /*pAllocator=*/NULL,
                                   out_command_pool);
-}
-
-static iree_status_t iree_hal_vulkan_queue_descriptor_block_allocate(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_descriptor_block_t** out_block) {
-  *out_block = NULL;
-  iree_hal_vulkan_queue_descriptor_block_t* block = NULL;
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc(queue->host_allocator,
-                                             sizeof(*block), (void**)&block));
-  memset(block, 0, sizeof(*block));
-  block->free_count = IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_BLOCK_CAPACITY;
-
-  VkDescriptorPoolSize pool_size = {
-      .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-      .descriptorCount = IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_BLOCK_CAPACITY,
-  };
-  VkDescriptorPoolCreateInfo pool_create_info = {
-      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-      .maxSets = IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_BLOCK_CAPACITY,
-      .poolSizeCount = 1,
-      .pPoolSizes = &pool_size,
-  };
-  iree_status_t status = iree_vkCreateDescriptorPool(
-      IREE_VULKAN_DEVICE(&queue->syms), queue->logical_device,
-      &pool_create_info, /*pAllocator=*/NULL, &block->pool);
-
-  VkDescriptorSetLayout* set_layouts = NULL;
-  if (iree_status_is_ok(status)) {
-    status = iree_allocator_malloc_array(
-        queue->host_allocator, IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_BLOCK_CAPACITY,
-        sizeof(*set_layouts), (void**)&set_layouts);
-  }
-  if (iree_status_is_ok(status)) {
-    for (uint32_t i = 0; i < IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_BLOCK_CAPACITY;
-         ++i) {
-      set_layouts[i] = queue->builtins->storage_buffer_descriptor_set_layout;
-    }
-    VkDescriptorSetAllocateInfo allocate_info = {
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-        .descriptorPool = block->pool,
-        .descriptorSetCount = IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_BLOCK_CAPACITY,
-        .pSetLayouts = set_layouts,
-    };
-    status = iree_vkAllocateDescriptorSets(IREE_VULKAN_DEVICE(&queue->syms),
-                                           queue->logical_device,
-                                           &allocate_info, block->sets);
-  }
-  iree_allocator_free(queue->host_allocator, set_layouts);
-  if (iree_status_is_ok(status)) {
-    *out_block = block;
-  } else {
-    if (block->pool) {
-      iree_vkDestroyDescriptorPool(IREE_VULKAN_DEVICE(&queue->syms),
-                                   queue->logical_device, block->pool,
-                                   /*pAllocator=*/NULL);
-    }
-    iree_allocator_free(queue->host_allocator, block);
-  }
-  return status;
-}
-
-static void iree_hal_vulkan_queue_descriptor_block_free(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_descriptor_block_t* block) {
-  if (!block) {
-    return;
-  }
-  if (block->pool) {
-    iree_vkDestroyDescriptorPool(IREE_VULKAN_DEVICE(&queue->syms),
-                                 queue->logical_device, block->pool,
-                                 /*pAllocator=*/NULL);
-  }
-  iree_allocator_free(queue->host_allocator, block);
-}
-
-static void iree_hal_vulkan_queue_descriptor_cache_append_block(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_descriptor_block_t* block) {
-  block->next = NULL;
-  if (queue->descriptor_cache.tail) {
-    queue->descriptor_cache.tail->next = block;
-  } else {
-    queue->descriptor_cache.head = block;
-  }
-  queue->descriptor_cache.tail = block;
-  if (!queue->descriptor_cache.cursor) {
-    queue->descriptor_cache.cursor = block;
-  }
-  queue->descriptor_cache.block_count = queue->descriptor_cache.block_count + 1;
-}
-
-static iree_status_t iree_hal_vulkan_queue_descriptor_cache_initialize(
-    iree_hal_vulkan_queue_t* queue) {
-  iree_hal_vulkan_queue_descriptor_block_t* block = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_hal_vulkan_queue_descriptor_block_allocate(queue, &block));
-  iree_hal_vulkan_queue_descriptor_cache_append_block(queue, block);
-  return iree_ok_status();
-}
-
-static void iree_hal_vulkan_queue_descriptor_cache_deinitialize(
-    iree_hal_vulkan_queue_t* queue) {
-  iree_hal_vulkan_queue_descriptor_block_t* block =
-      queue->descriptor_cache.head;
-  while (block) {
-    iree_hal_vulkan_queue_descriptor_block_t* next = block->next;
-    iree_hal_vulkan_queue_descriptor_block_free(queue, block);
-    block = next;
-  }
-  memset(&queue->descriptor_cache, 0, sizeof(queue->descriptor_cache));
-}
-
-static bool iree_hal_vulkan_queue_native_descriptor_requirements_are_zero(
-    const iree_hal_vulkan_command_buffer_descriptor_requirements_t*
-        requirements) {
-  return requirements->set_count == 0 && requirements->sampler_count == 0 &&
-         requirements->uniform_buffer_count == 0 &&
-         requirements->storage_buffer_count == 0;
-}
-
-static bool iree_hal_vulkan_queue_native_descriptor_requirements_fit(
-    const iree_hal_vulkan_command_buffer_descriptor_requirements_t* capacity,
-    const iree_hal_vulkan_command_buffer_descriptor_requirements_t* allocated,
-    const iree_hal_vulkan_command_buffer_descriptor_requirements_t*
-        requirements) {
-  return allocated->set_count <= capacity->set_count &&
-         allocated->sampler_count <= capacity->sampler_count &&
-         allocated->uniform_buffer_count <= capacity->uniform_buffer_count &&
-         allocated->storage_buffer_count <= capacity->storage_buffer_count &&
-         requirements->set_count <=
-             capacity->set_count - allocated->set_count &&
-         requirements->sampler_count <=
-             capacity->sampler_count - allocated->sampler_count &&
-         requirements->uniform_buffer_count <=
-             capacity->uniform_buffer_count - allocated->uniform_buffer_count &&
-         requirements->storage_buffer_count <=
-             capacity->storage_buffer_count - allocated->storage_buffer_count;
-}
-
-static void iree_hal_vulkan_queue_native_descriptor_requirements_add(
-    iree_hal_vulkan_command_buffer_descriptor_requirements_t* inout_value,
-    const iree_hal_vulkan_command_buffer_descriptor_requirements_t* value) {
-  inout_value->set_count = inout_value->set_count + value->set_count;
-  inout_value->sampler_count =
-      inout_value->sampler_count + value->sampler_count;
-  inout_value->uniform_buffer_count =
-      inout_value->uniform_buffer_count + value->uniform_buffer_count;
-  inout_value->storage_buffer_count =
-      inout_value->storage_buffer_count + value->storage_buffer_count;
-}
-
-static void iree_hal_vulkan_queue_calculate_native_descriptor_block_capacity(
-    const iree_hal_vulkan_command_buffer_descriptor_requirements_t*
-        requirements,
-    iree_hal_vulkan_command_buffer_descriptor_requirements_t* out_capacity) {
-  memset(out_capacity, 0, sizeof(*out_capacity));
-  if (requirements->set_count == 0) {
-    return;
-  }
-
-  uint32_t submission_capacity =
-      IREE_HAL_VULKAN_QUEUE_NATIVE_DESCRIPTOR_BLOCK_SET_CAPACITY /
-      requirements->set_count;
-  if (submission_capacity == 0) {
-    submission_capacity = 1;
-  }
-  if (requirements->uniform_buffer_count != 0) {
-    submission_capacity = iree_min(
-        submission_capacity, UINT32_MAX / requirements->uniform_buffer_count);
-  }
-  if (requirements->sampler_count != 0) {
-    submission_capacity =
-        iree_min(submission_capacity, UINT32_MAX / requirements->sampler_count);
-  }
-  if (requirements->storage_buffer_count != 0) {
-    submission_capacity = iree_min(
-        submission_capacity, UINT32_MAX / requirements->storage_buffer_count);
-  }
-
-  out_capacity->set_count = requirements->set_count * submission_capacity;
-  out_capacity->sampler_count =
-      requirements->sampler_count * submission_capacity;
-  out_capacity->uniform_buffer_count =
-      requirements->uniform_buffer_count * submission_capacity;
-  out_capacity->storage_buffer_count =
-      requirements->storage_buffer_count * submission_capacity;
-}
-
-static iree_status_t iree_hal_vulkan_queue_native_descriptor_block_allocate(
-    iree_hal_vulkan_queue_t* queue,
-    const iree_hal_vulkan_command_buffer_descriptor_requirements_t*
-        requirements,
-    iree_hal_vulkan_queue_native_descriptor_block_t** out_block) {
-  *out_block = NULL;
-  iree_hal_vulkan_command_buffer_descriptor_requirements_t capacity;
-  iree_hal_vulkan_queue_calculate_native_descriptor_block_capacity(requirements,
-                                                                   &capacity);
-  if (capacity.set_count == 0) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "Vulkan native descriptor block requires descriptor sets");
-  }
-
-  iree_hal_vulkan_queue_native_descriptor_block_t* block = NULL;
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc(queue->host_allocator,
-                                             sizeof(*block), (void**)&block));
-  memset(block, 0, sizeof(*block));
-  block->capacity = capacity;
-
-  VkDescriptorPoolSize pool_sizes[3];
-  uint32_t pool_size_count = 0;
-  if (capacity.sampler_count != 0) {
-    pool_sizes[pool_size_count++] = (VkDescriptorPoolSize){
-        .type = VK_DESCRIPTOR_TYPE_SAMPLER,
-        .descriptorCount = capacity.sampler_count,
-    };
-  }
-  if (capacity.uniform_buffer_count != 0) {
-    pool_sizes[pool_size_count++] = (VkDescriptorPoolSize){
-        .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-        .descriptorCount = capacity.uniform_buffer_count,
-    };
-  }
-  if (capacity.storage_buffer_count != 0) {
-    pool_sizes[pool_size_count++] = (VkDescriptorPoolSize){
-        .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-        .descriptorCount = capacity.storage_buffer_count,
-    };
-  }
-  VkDescriptorPoolCreateInfo create_info = {
-      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-      .maxSets = capacity.set_count,
-      .poolSizeCount = pool_size_count,
-      .pPoolSizes = pool_sizes,
-  };
-  iree_status_t status = iree_vkCreateDescriptorPool(
-      IREE_VULKAN_DEVICE(&queue->syms), queue->logical_device, &create_info,
-      /*pAllocator=*/NULL, &block->pool);
-  if (iree_status_is_ok(status)) {
-    *out_block = block;
-  } else {
-    iree_allocator_free(queue->host_allocator, block);
-  }
-  return status;
-}
-
-static void iree_hal_vulkan_queue_native_descriptor_block_free(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_native_descriptor_block_t* block) {
-  if (!block) {
-    return;
-  }
-  if (block->pool) {
-    iree_vkDestroyDescriptorPool(IREE_VULKAN_DEVICE(&queue->syms),
-                                 queue->logical_device, block->pool,
-                                 /*pAllocator=*/NULL);
-  }
-  iree_allocator_free(queue->host_allocator, block);
-}
-
-static void iree_hal_vulkan_queue_native_descriptor_cache_append_block(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_native_descriptor_block_t* block) {
-  block->next = NULL;
-  if (queue->native_descriptor_cache.tail) {
-    queue->native_descriptor_cache.tail->next = block;
-  } else {
-    queue->native_descriptor_cache.head = block;
-  }
-  queue->native_descriptor_cache.tail = block;
-  if (!queue->native_descriptor_cache.cursor) {
-    queue->native_descriptor_cache.cursor = block;
-  }
-  queue->native_descriptor_cache.block_count =
-      queue->native_descriptor_cache.block_count + 1;
-}
-
-static void iree_hal_vulkan_queue_native_descriptor_cache_deinitialize(
-    iree_hal_vulkan_queue_t* queue) {
-  iree_hal_vulkan_queue_native_descriptor_block_t* block =
-      queue->native_descriptor_cache.head;
-  while (block) {
-    iree_hal_vulkan_queue_native_descriptor_block_t* next = block->next;
-    iree_hal_vulkan_queue_native_descriptor_block_free(queue, block);
-    block = next;
-  }
-  memset(&queue->native_descriptor_cache, 0,
-         sizeof(queue->native_descriptor_cache));
-}
-
-static iree_status_t iree_hal_vulkan_queue_native_descriptor_block_reset(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_native_descriptor_block_t* block) {
-  IREE_ASSERT(block->active_lease_count == 0,
-              "cannot reset a native descriptor block with active leases");
-  IREE_RETURN_IF_ERROR(iree_vkResetDescriptorPool(
-      IREE_VULKAN_DEVICE(&queue->syms), queue->logical_device, block->pool,
-      /*flags=*/0));
-  memset(&block->allocated, 0, sizeof(block->allocated));
-  return iree_ok_status();
-}
-
-static iree_status_t
-iree_hal_vulkan_queue_acquire_native_descriptor_pool_from_block(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_pending_submission_t* submission,
-    iree_hal_vulkan_queue_native_descriptor_block_t* block,
-    const iree_hal_vulkan_command_buffer_descriptor_requirements_t*
-        requirements,
-    VkDescriptorPool* out_descriptor_pool) {
-  iree_hal_vulkan_queue_native_descriptor_requirements_add(&block->allocated,
-                                                           requirements);
-  block->active_lease_count = block->active_lease_count + 1;
-  submission->native_descriptor_lease.block = block;
-  queue->native_descriptor_cache.cursor = block;
-  *out_descriptor_pool = block->pool;
-  return iree_ok_status();
-}
-
-static iree_status_t
-iree_hal_vulkan_queue_try_acquire_native_descriptor_pool_under_lock(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_pending_submission_t* submission,
-    const iree_hal_vulkan_command_buffer_descriptor_requirements_t*
-        requirements,
-    VkDescriptorPool* out_descriptor_pool, bool* out_acquired) {
-  *out_acquired = false;
-  *out_descriptor_pool = VK_NULL_HANDLE;
-  const iree_hal_vulkan_command_buffer_descriptor_requirements_t zero = {0};
-  iree_hal_vulkan_queue_native_descriptor_block_t* first_block =
-      queue->native_descriptor_cache.cursor
-          ? queue->native_descriptor_cache.cursor
-          : queue->native_descriptor_cache.head;
-  iree_hal_vulkan_queue_native_descriptor_block_t* block = first_block;
-  while (block) {
-    if (iree_hal_vulkan_queue_native_descriptor_requirements_fit(
-            &block->capacity, &zero, requirements)) {
-      if (!iree_hal_vulkan_queue_native_descriptor_requirements_fit(
-              &block->capacity, &block->allocated, requirements) &&
-          block->active_lease_count == 0) {
-        IREE_RETURN_IF_ERROR(
-            iree_hal_vulkan_queue_native_descriptor_block_reset(queue, block));
-      }
-      if (iree_hal_vulkan_queue_native_descriptor_requirements_fit(
-              &block->capacity, &block->allocated, requirements)) {
-        IREE_RETURN_IF_ERROR(
-            iree_hal_vulkan_queue_acquire_native_descriptor_pool_from_block(
-                queue, submission, block, requirements, out_descriptor_pool));
-        *out_acquired = true;
-        return iree_ok_status();
-      }
-    }
-
-    block = block->next;
-    if (!block && first_block != queue->native_descriptor_cache.head) {
-      block = queue->native_descriptor_cache.head;
-      first_block = queue->native_descriptor_cache.head;
-    }
-  }
-  return iree_ok_status();
-}
-
-static iree_status_t
-iree_hal_vulkan_queue_acquire_native_descriptor_pool_under_lock(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_pending_submission_t* submission,
-    const iree_hal_vulkan_command_buffer_descriptor_requirements_t*
-        requirements,
-    VkDescriptorPool* out_descriptor_pool) {
-  *out_descriptor_pool = VK_NULL_HANDLE;
-  if (iree_hal_vulkan_queue_native_descriptor_requirements_are_zero(
-          requirements)) {
-    return iree_ok_status();
-  }
-  if (submission->native_descriptor_lease.block) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "Vulkan queue submission already owns a native descriptor pool");
-  }
-
-  for (;;) {
-    bool acquired = false;
-    iree_status_t status =
-        iree_hal_vulkan_queue_try_acquire_native_descriptor_pool_under_lock(
-            queue, submission, requirements, out_descriptor_pool, &acquired);
-    if (!iree_status_is_ok(status) || acquired) {
-      return status;
-    }
-
-    iree_hal_vulkan_queue_native_descriptor_block_t* block = NULL;
-    IREE_RETURN_IF_ERROR(iree_hal_vulkan_queue_native_descriptor_block_allocate(
-        queue, requirements, &block));
-    iree_hal_vulkan_queue_native_descriptor_cache_append_block(queue, block);
-  }
-}
-
-static void iree_hal_vulkan_queue_release_native_descriptor_pool(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_pending_submission_t* submission) {
-  iree_hal_vulkan_queue_native_descriptor_lease_t* lease =
-      &submission->native_descriptor_lease;
-  if (!lease->block) {
-    return;
-  }
-
-  iree_slim_mutex_lock(&queue->submission_mutex);
-  IREE_ASSERT(lease->block->active_lease_count > 0,
-              "native descriptor block active lease count underflow");
-  lease->block->active_lease_count = lease->block->active_lease_count - 1;
-  queue->native_descriptor_cache.cursor = lease->block;
-  lease->block = NULL;
-  iree_slim_mutex_unlock(&queue->submission_mutex);
 }
 
 static iree_status_t iree_hal_vulkan_queue_bda_publication_block_allocate(
@@ -2034,11 +1536,10 @@ static iree_status_t iree_hal_vulkan_queue_create_native_replay_under_lock(
           &replay->bda_publication_lease);
   if (iree_status_is_ok(status)) {
     status = iree_hal_vulkan_command_buffer_record_native(
-        command_buffer, &queue->syms, queue->logical_device,
-        &queue->debug_utils, queue->builtins, replay->native_command_buffer,
-        /*usage_flags=*/0, VK_NULL_HANDLE, binding_table,
+        command_buffer, &queue->syms, &queue->debug_utils,
+        replay->native_command_buffer, /*usage_flags=*/0, binding_table,
         publication_length != 0 ? &publication : NULL, bda_binding_cache,
-        timestamps, /*profile_marker=*/NULL, queue->host_allocator);
+        timestamps, /*profile_marker=*/NULL);
   }
   if (iree_status_is_ok(status)) {
     status = iree_hal_vulkan_queue_flush_bda_publication_lease(
@@ -2062,16 +1563,9 @@ static iree_status_t iree_hal_vulkan_queue_create_native_replay_under_lock(
 static iree_status_t iree_hal_vulkan_queue_acquire_native_replay_under_lock(
     iree_hal_vulkan_queue_t* queue,
     iree_hal_vulkan_queue_pending_submission_t* submission,
-    iree_hal_vulkan_command_buffer_descriptor_requirements_t
-        descriptor_requirements,
     bool replay_compatible, iree_device_size_t publication_length,
     bool* out_acquired) {
   *out_acquired = false;
-  if (descriptor_requirements.set_count != 0) {
-    queue->native_replay_cache.descriptor_bypass_count =
-        queue->native_replay_cache.descriptor_bypass_count + 1;
-    return iree_ok_status();
-  }
   if (!iree_hal_vulkan_queue_can_cache_native_replay_under_lock(
           queue, publication_length)) {
     queue->native_replay_cache.capacity_bypass_count =
@@ -2455,133 +1949,6 @@ static void iree_hal_vulkan_queue_release_timestamp_queries(
   iree_slim_mutex_unlock(&queue->submission_mutex);
 }
 
-static bool iree_hal_vulkan_queue_try_acquire_descriptor_cache_sets_under_lock(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_pending_submission_t* submission,
-    uint32_t descriptor_set_count, VkDescriptorSet* out_descriptor_sets) {
-  iree_hal_vulkan_queue_descriptor_lease_t
-      leases[IREE_HAL_VULKAN_QUEUE_BUILTIN_DESCRIPTOR_SET_COUNT_MAX];
-  uint32_t lease_count = 0;
-
-  iree_hal_vulkan_queue_descriptor_block_t* first_block =
-      queue->descriptor_cache.cursor ? queue->descriptor_cache.cursor
-                                     : queue->descriptor_cache.head;
-  iree_hal_vulkan_queue_descriptor_block_t* block = first_block;
-  while (block && lease_count < descriptor_set_count) {
-    if (block->free_count != 0) {
-      for (uint32_t probe_ordinal = 0;
-           probe_ordinal < IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_BLOCK_CAPACITY &&
-           lease_count < descriptor_set_count;
-           ++probe_ordinal) {
-        const uint32_t slot = (block->next_slot + probe_ordinal) %
-                              IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_BLOCK_CAPACITY;
-        if (block->owner_epochs[slot] == 0) {
-          leases[lease_count++] = (iree_hal_vulkan_queue_descriptor_lease_t){
-              .block = block,
-              .slot = slot,
-          };
-        }
-      }
-    }
-    block = block->next;
-    if (!block && first_block != queue->descriptor_cache.head) {
-      block = queue->descriptor_cache.head;
-      first_block = queue->descriptor_cache.head;
-    }
-  }
-
-  if (lease_count < descriptor_set_count) {
-    return false;
-  }
-  for (uint32_t i = 0; i < descriptor_set_count; ++i) {
-    iree_hal_vulkan_queue_descriptor_lease_t lease = leases[i];
-    lease.block->owner_epochs[lease.slot] =
-        IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_SLOT_RESERVED;
-    lease.block->next_slot =
-        (lease.slot + 1) % IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_BLOCK_CAPACITY;
-    lease.block->free_count = lease.block->free_count - 1;
-    submission
-        ->native_descriptor_leases[submission->native_descriptor_slot_count++] =
-        lease;
-    out_descriptor_sets[i] = lease.block->sets[lease.slot];
-    queue->descriptor_cache.cursor = lease.block;
-  }
-  return true;
-}
-
-static iree_status_t
-iree_hal_vulkan_queue_acquire_descriptor_cache_sets_under_lock(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_pending_submission_t* submission,
-    uint32_t descriptor_set_count, VkDescriptorSet* out_descriptor_sets) {
-  if (descriptor_set_count == 0) {
-    return iree_ok_status();
-  }
-  if (descriptor_set_count >
-      IREE_HAL_VULKAN_QUEUE_BUILTIN_DESCRIPTOR_SET_COUNT_MAX) {
-    return iree_make_status(
-        IREE_STATUS_OUT_OF_RANGE,
-        "Vulkan queue built-in descriptor set count %u exceeds limit %u",
-        descriptor_set_count,
-        IREE_HAL_VULKAN_QUEUE_BUILTIN_DESCRIPTOR_SET_COUNT_MAX);
-  }
-  if (submission->native_descriptor_slot_count != 0) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "Vulkan queue submission already owns built-in descriptor sets");
-  }
-
-  if (iree_hal_vulkan_queue_try_acquire_descriptor_cache_sets_under_lock(
-          queue, submission, descriptor_set_count, out_descriptor_sets)) {
-    return iree_ok_status();
-  }
-
-  // Recording holds the command-pool lock. Completion draining may recursively
-  // record staged transfers and must remain outside this critical section.
-  iree_hal_vulkan_queue_descriptor_block_t* block = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_hal_vulkan_queue_descriptor_block_allocate(queue, &block));
-  iree_hal_vulkan_queue_descriptor_cache_append_block(queue, block);
-  const bool acquired =
-      iree_hal_vulkan_queue_try_acquire_descriptor_cache_sets_under_lock(
-          queue, submission, descriptor_set_count, out_descriptor_sets);
-  IREE_ASSERT(acquired, "new descriptor block cannot satisfy built-in command");
-  return iree_ok_status();
-}
-
-static void iree_hal_vulkan_queue_publish_descriptor_cache_sets_under_lock(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_pending_submission_t* submission) {
-  (void)queue;
-  for (uint32_t i = 0; i < submission->native_descriptor_slot_count; ++i) {
-    iree_hal_vulkan_queue_descriptor_lease_t lease =
-        submission->native_descriptor_leases[i];
-    lease.block->owner_epochs[lease.slot] = submission->epoch;
-  }
-}
-
-static void iree_hal_vulkan_queue_release_descriptor_cache_sets(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_pending_submission_t* submission) {
-  if (submission->native_descriptor_slot_count == 0) {
-    return;
-  }
-  iree_slim_mutex_lock(&queue->submission_mutex);
-  for (uint32_t i = 0; i < submission->native_descriptor_slot_count; ++i) {
-    iree_hal_vulkan_queue_descriptor_lease_t* lease =
-        &submission->native_descriptor_leases[i];
-    if (lease->slot != IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_SLOT_ABSENT) {
-      lease->block->owner_epochs[lease->slot] = 0;
-      lease->block->free_count = lease->block->free_count + 1;
-      queue->descriptor_cache.cursor = lease->block;
-      lease->block = NULL;
-      lease->slot = IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_SLOT_ABSENT;
-    }
-  }
-  submission->native_descriptor_slot_count = 0;
-  iree_slim_mutex_unlock(&queue->submission_mutex);
-}
-
 static bool iree_hal_vulkan_queue_has_pending(iree_hal_vulkan_queue_t* queue) {
   // Observe publisher exit before its final native-pending list. Reversing
   // these snapshots could miss its last publication during teardown.
@@ -2789,8 +2156,6 @@ static iree_hal_profile_queue_event_type_t iree_hal_vulkan_queue_profile_type(
       return IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_BARRIER;
     case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_HOST_CALL:
       return IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_HOST_CALL;
-    case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_UPDATE:
-      return IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_UPDATE;
     case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_COPY:
       return IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_COPY;
     case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_TRANSFER:
@@ -2866,8 +2231,6 @@ static uint32_t iree_hal_vulkan_queue_profile_operation_count(
 static uint64_t iree_hal_vulkan_queue_profile_payload_length(
     const iree_hal_vulkan_queue_pending_submission_t* submission) {
   switch (submission->kind) {
-    case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_UPDATE:
-      return submission->update.length;
     case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_COPY:
       return iree_hal_transfer_region_length(&submission->copy.region);
     case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_TRANSFER: {
@@ -3030,8 +2393,6 @@ static void iree_hal_vulkan_queue_profile_record_submission(
 static bool iree_hal_vulkan_queue_profile_submission_requires_native_timestamp(
     const iree_hal_vulkan_queue_pending_submission_t* submission) {
   switch (submission->kind) {
-    case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_UPDATE:
-      return submission->update.length != 0;
     case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_COPY:
       return iree_hal_transfer_region_length(&submission->copy.region) != 0;
     case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_TRANSFER:
@@ -3508,11 +2869,6 @@ static iree_status_t iree_hal_vulkan_queue_pending_submission_allocate(
                                             wait_entries_offset);
   submission->native_command_buffer_lease.slot =
       IREE_HAL_VULKAN_QUEUE_COMMAND_BUFFER_SLOT_ABSENT;
-  for (uint32_t i = 0;
-       i < IREE_HAL_VULKAN_QUEUE_BUILTIN_DESCRIPTOR_SET_COUNT_MAX; ++i) {
-    submission->native_descriptor_leases[i].slot =
-        IREE_HAL_VULKAN_QUEUE_DESCRIPTOR_SLOT_ABSENT;
-  }
   submission->profile.queue_start_query = IREE_HAL_VULKAN_PROFILE_QUERY_ABSENT;
   submission->profile.queue_end_query = IREE_HAL_VULKAN_PROFILE_QUERY_ABSENT;
   submission->profile.dispatch_base_query =
@@ -3558,13 +2914,6 @@ static void iree_hal_vulkan_queue_release_operation_resources(
       iree_hal_memory_mapping_batch_release(
           submission->sparse_bind.mapping_batch);
       submission->sparse_bind.mapping_batch = NULL;
-      break;
-    case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_UPDATE:
-      iree_allocator_free(queue->host_allocator,
-                          submission->update.source_data);
-      submission->update.source_data = NULL;
-      iree_hal_buffer_release(submission->update.target_buffer);
-      submission->update.target_buffer = NULL;
       break;
     case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_COPY:
       iree_hal_buffer_release(submission->copy.source_buffer);
@@ -3630,8 +2979,6 @@ static void iree_hal_vulkan_queue_pending_submission_free(
   iree_status_t wait_failure_status = (iree_status_t)iree_atomic_exchange(
       &submission->wait_failure_status, 0, iree_memory_order_acquire);
   iree_status_free(wait_failure_status);
-  iree_hal_vulkan_queue_release_descriptor_cache_sets(queue, submission);
-  iree_hal_vulkan_queue_release_native_descriptor_pool(queue, submission);
   iree_hal_vulkan_queue_release_bda_publication(queue, submission);
   iree_hal_vulkan_queue_release_timestamp_queries(queue, submission);
   iree_hal_vulkan_queue_release_completion_action(submission);
@@ -3769,67 +3116,10 @@ static iree_status_t iree_hal_vulkan_queue_validate_recordable_backing(
       (int)usage.size, usage.data);
 }
 
-typedef struct iree_hal_vulkan_queue_resolved_transfer_buffer_t {
-  // Native Vulkan buffer handle.
-  VkBuffer handle;
-
-  // Absolute byte offset within |handle|.
-  VkDeviceSize offset;
-} iree_hal_vulkan_queue_resolved_transfer_buffer_t;
-
-static iree_status_t iree_hal_vulkan_queue_resolve_transfer_buffer(
-    iree_hal_buffer_t* buffer, iree_device_size_t offset,
-    iree_hal_vulkan_queue_resolved_transfer_buffer_t* out_buffer) {
-  iree_hal_vulkan_queue_resolved_transfer_buffer_t resolved_buffer = {0};
-  iree_hal_buffer_t* backing_buffer = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_hal_vulkan_buffer_resolve_backing(buffer, &backing_buffer));
-  VkDeviceMemory memory_handle = VK_NULL_HANDLE;
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_handle(
-      backing_buffer, &memory_handle, &resolved_buffer.handle));
-  (void)memory_handle;
-  iree_device_size_t backing_offset = 0;
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve_backing_offset(
-      buffer, backing_buffer, offset, &backing_offset));
-  resolved_buffer.offset = (VkDeviceSize)backing_offset;
-  *out_buffer = resolved_buffer;
-  return iree_ok_status();
-}
-
-// Pattern widths are validated by the public transfer entry point.
-static uint32_t iree_hal_vulkan_queue_expand_fill_pattern(
-    const uint8_t* pattern, iree_host_size_t pattern_length,
-    iree_device_size_t pattern_offset) {
-  uint8_t expanded_pattern[sizeof(uint32_t)];
-  const iree_host_size_t pattern_phase =
-      (iree_host_size_t)(pattern_offset % pattern_length);
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(expanded_pattern); ++i) {
-    expanded_pattern[i] = pattern[(pattern_phase + i) % pattern_length];
-  }
-  uint32_t result = 0;
-  memcpy(&result, expanded_pattern, sizeof(result));
-  return result;
-}
-
-static void iree_hal_vulkan_queue_record_native_copy_region(
-    iree_hal_vulkan_queue_t* queue, VkCommandBuffer command_buffer,
-    VkBuffer source_handle, VkDeviceSize source_offset, VkBuffer target_handle,
-    VkDeviceSize target_offset, VkDeviceSize length) {
-  const VkBufferCopy copy_region = {
-      .srcOffset = source_offset,
-      .dstOffset = target_offset,
-      .size = length,
-  };
-  iree_vkCmdCopyBuffer(IREE_VULKAN_DEVICE(&queue->syms), command_buffer,
-                       source_handle, target_handle, /*regionCount=*/1,
-                       &copy_region);
-}
-
 static void iree_hal_vulkan_queue_prepare_fill_scratch(
     iree_hal_vulkan_queue_t* queue,
     iree_hal_vulkan_queue_pending_submission_t* submission,
-    VkBuffer staging_handle, VkDeviceSize staging_offset,
-    const uint8_t* pattern, iree_host_size_t pattern_length,
+    VkBuffer staging_handle, VkDeviceSize staging_offset, uint32_t pattern,
     bool* inout_scratch_used) {
   if (*inout_scratch_used) {
     // All fills in the batch share this command buffer's scratch slot. Finish
@@ -3849,12 +3139,10 @@ static void iree_hal_vulkan_queue_prepare_fill_scratch(
                                &reuse_dependency);
   }
   *inout_scratch_used = true;
-  const uint32_t scratch_pattern = iree_hal_vulkan_queue_expand_fill_pattern(
-      pattern, pattern_length, /*pattern_offset=*/0);
   iree_vkCmdFillBuffer(IREE_VULKAN_DEVICE(&queue->syms),
                        submission->native_command_buffer, staging_handle,
                        staging_offset, IREE_HAL_VULKAN_QUEUE_FILL_SCRATCH_SIZE,
-                       scratch_pattern);
+                       pattern);
   const VkBufferMemoryBarrier2 barrier = {
       .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
       .srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT,
@@ -3876,177 +3164,46 @@ static void iree_hal_vulkan_queue_prepare_fill_scratch(
                              submission->native_command_buffer, &dependency);
 }
 
-static void iree_hal_vulkan_queue_record_staged_fill_ranges(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_pending_submission_t* submission,
-    VkBuffer staging_handle, VkDeviceSize staging_offset,
-    VkBuffer target_handle, VkDeviceSize target_offset,
-    VkDeviceSize target_length, const uint8_t* pattern,
-    iree_host_size_t pattern_length) {
-  const VkDeviceSize target_end = target_offset + target_length;
-  const VkDeviceSize leading_length =
-      (sizeof(uint32_t) - (target_offset % sizeof(uint32_t))) %
-      sizeof(uint32_t);
-  const VkDeviceSize aligned_target_offset = target_offset + leading_length;
-  const VkDeviceSize aligned_target_end =
-      target_end & ~(VkDeviceSize)(sizeof(uint32_t) - 1);
-  if (aligned_target_offset >= aligned_target_end) {
-    iree_hal_vulkan_queue_record_native_copy_region(
-        queue, submission->native_command_buffer, staging_handle,
-        staging_offset, target_handle, target_offset, target_length);
-    return;
-  }
-
-  if (leading_length != 0) {
-    iree_hal_vulkan_queue_record_native_copy_region(
-        queue, submission->native_command_buffer, staging_handle,
-        staging_offset, target_handle, target_offset, leading_length);
-  }
-
-  const uint32_t expanded_pattern = iree_hal_vulkan_queue_expand_fill_pattern(
-      pattern, pattern_length, aligned_target_offset - target_offset);
-  iree_vkCmdFillBuffer(
-      IREE_VULKAN_DEVICE(&queue->syms), submission->native_command_buffer,
-      target_handle, aligned_target_offset,
-      aligned_target_end - aligned_target_offset, expanded_pattern);
-
-  const VkDeviceSize trailing_length = target_end - aligned_target_end;
-  if (trailing_length != 0) {
-    const VkDeviceSize pattern_phase =
-        (aligned_target_end - target_offset) % pattern_length;
-    iree_hal_vulkan_queue_record_native_copy_region(
-        queue, submission->native_command_buffer, staging_handle,
-        staging_offset + pattern_phase, target_handle, aligned_target_end,
-        trailing_length);
-  }
-}
-
 static iree_status_t iree_hal_vulkan_queue_record_transfer_fill(
     iree_hal_vulkan_queue_t* queue,
     iree_hal_vulkan_queue_pending_submission_t* submission,
-    const iree_hal_transfer_operation_t* operation,
-    VkDescriptorPool descriptor_pool,
-    const VkDescriptorSet** inout_descriptor_sets, bool* inout_scratch_used) {
-  iree_hal_vulkan_queue_resolved_transfer_buffer_t target = {0};
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_queue_resolve_transfer_buffer(
+    const iree_hal_transfer_operation_t* operation, bool* inout_scratch_used) {
+  iree_hal_vulkan_resolved_buffer_t target;
+  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve(
       operation->fill.target_buffer, operation->fill.target_offset, &target));
   const iree_hal_fill_region_t* region = operation->fill.region;
-  if (!iree_hal_transfer_range_is_linear(region->row_length, region->row_count,
-                                         region->slice_count,
-                                         &region->target_strides)) {
-    if (iree_all_bits_set(queue->queue_flags, VK_QUEUE_COMPUTE_BIT)) {
-      IREE_RETURN_IF_ERROR(iree_hal_vulkan_builtins_record_fill_region(
-          queue->builtins, submission->native_command_buffer, descriptor_pool,
-          descriptor_pool ? NULL : *inout_descriptor_sets, target.handle,
-          target.offset, operation->fill.pattern,
-          operation->fill.pattern_length, region));
-      if (!descriptor_pool) {
-        const iree_hal_fill_region_t tile =
-            iree_hal_vulkan_builtins_fill_tile(queue->builtins, region);
-        *inout_descriptor_sets +=
-            ((region->row_length - 1) / tile.row_length + 1) *
-            ((region->row_count - 1) / tile.row_count + 1) *
-            ((region->slice_count - 1) / tile.slice_count + 1);
-      }
-      return iree_ok_status();
-    }
+  const uint32_t pattern = iree_hal_vulkan_expand_fill_pattern(
+      operation->fill.pattern, operation->fill.pattern_length);
+  const bool staged =
+      !iree_any_bit_set(queue->queue_flags, VK_QUEUE_COMPUTE_BIT);
+  iree_hal_vulkan_resolved_buffer_t staging = {0};
+  if (staged) {
+    // The native fill handles whole words. Only prepare the scratch slot
+    // when a transfer-only queue needs to copy bytes at a row boundary.
     const uint64_t row_stride =
         region->row_count > 1 ? region->target_strides.row_stride : 0;
     const uint64_t slice_stride =
         region->slice_count > 1 ? region->target_strides.slice_stride : 0;
-    const bool aligned =
-        ((target.offset | region->row_length | row_stride | slice_stride) &
-         3) == 0;
-    iree_hal_vulkan_queue_resolved_transfer_buffer_t staging = {0};
-    if (!aligned) {
+    const uint64_t boundaries =
+        iree_hal_transfer_range_is_linear(region->row_length, region->row_count,
+                                          region->slice_count,
+                                          &region->target_strides)
+            ? iree_hal_transfer_operation_length(operation)
+            : region->row_length | row_stride | slice_stride;
+    if ((target.offset | boundaries) & 3u) {
       const iree_hal_vulkan_queue_command_buffer_lease_t* lease =
           &submission->native_command_buffer_lease;
-      IREE_RETURN_IF_ERROR(iree_hal_vulkan_queue_resolve_transfer_buffer(
+      IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve(
           lease->block->fill_scratch,
           lease->slot * IREE_HAL_VULKAN_QUEUE_FILL_SCRATCH_SIZE, &staging));
-      iree_hal_vulkan_queue_prepare_fill_scratch(
-          queue, submission, staging.handle, staging.offset,
-          operation->fill.pattern, operation->fill.pattern_length,
-          inout_scratch_used);
+      iree_hal_vulkan_queue_prepare_fill_scratch(queue, submission,
+                                                 staging.handle, staging.offset,
+                                                 pattern, inout_scratch_used);
     }
-    const uint32_t pattern = iree_hal_vulkan_queue_expand_fill_pattern(
-        operation->fill.pattern, operation->fill.pattern_length, 0);
-    for (uint64_t z = 0; z < region->slice_count; ++z) {
-      for (uint64_t y = 0; y < region->row_count; ++y) {
-        const VkDeviceSize offset =
-            target.offset + z * slice_stride + y * row_stride;
-        if (aligned) {
-          iree_vkCmdFillBuffer(IREE_VULKAN_DEVICE(&queue->syms),
-                               submission->native_command_buffer, target.handle,
-                               offset, region->row_length, pattern);
-        } else {
-          iree_hal_vulkan_queue_record_staged_fill_ranges(
-              queue, submission, staging.handle, staging.offset, target.handle,
-              offset, region->row_length, operation->fill.pattern,
-              operation->fill.pattern_length);
-        }
-      }
-    }
-    return iree_ok_status();
   }
-  VkDeviceSize fill_offset = target.offset;
-  VkDeviceSize fill_length =
-      (VkDeviceSize)iree_hal_transfer_operation_length(operation);
-  const bool needs_unaligned_fill = fill_offset % sizeof(uint32_t) != 0 ||
-                                    fill_length % sizeof(uint32_t) != 0;
-  if (needs_unaligned_fill &&
-      !iree_all_bits_set(queue->queue_flags, VK_QUEUE_COMPUTE_BIT)) {
-    const iree_hal_vulkan_queue_command_buffer_lease_t* lease =
-        &submission->native_command_buffer_lease;
-    iree_hal_vulkan_queue_resolved_transfer_buffer_t staging = {0};
-    IREE_RETURN_IF_ERROR(iree_hal_vulkan_queue_resolve_transfer_buffer(
-        lease->block->fill_scratch,
-        lease->slot * IREE_HAL_VULKAN_QUEUE_FILL_SCRATCH_SIZE, &staging));
-    iree_hal_vulkan_queue_prepare_fill_scratch(
-        queue, submission, staging.handle, staging.offset,
-        operation->fill.pattern, operation->fill.pattern_length,
-        inout_scratch_used);
-    iree_hal_vulkan_queue_record_staged_fill_ranges(
-        queue, submission, staging.handle, staging.offset, target.handle,
-        target.offset, fill_length, operation->fill.pattern,
-        operation->fill.pattern_length);
-    return iree_ok_status();
-  }
-  if (needs_unaligned_fill) {
-    if (descriptor_pool) {
-      IREE_RETURN_IF_ERROR(iree_hal_vulkan_builtins_record_fill_unaligned(
-          queue->builtins, submission->native_command_buffer, descriptor_pool,
-          target.handle, target.offset, fill_length, operation->fill.pattern,
-          operation->fill.pattern_length));
-    } else {
-      const uint32_t descriptor_set_count =
-          iree_hal_vulkan_builtins_fill_unaligned_descriptor_set_count(
-              target.offset, fill_length);
-      IREE_RETURN_IF_ERROR(
-          iree_hal_vulkan_builtins_record_fill_unaligned_descriptor_sets(
-              queue->builtins, submission->native_command_buffer,
-              *inout_descriptor_sets, descriptor_set_count, target.handle,
-              target.offset, fill_length, operation->fill.pattern,
-              operation->fill.pattern_length));
-      *inout_descriptor_sets += descriptor_set_count;
-    }
-    const VkDeviceSize target_end = target.offset + fill_length;
-    const VkDeviceSize aligned_target_offset =
-        iree_device_align(target.offset, sizeof(uint32_t));
-    const VkDeviceSize aligned_target_end =
-        target_end & ~(VkDeviceSize)(sizeof(uint32_t) - 1);
-    if (aligned_target_offset >= aligned_target_end) {
-      return iree_ok_status();
-    }
-    fill_offset = aligned_target_offset;
-    fill_length = aligned_target_end - aligned_target_offset;
-  }
-  const uint32_t pattern = iree_hal_vulkan_queue_expand_fill_pattern(
-      operation->fill.pattern, operation->fill.pattern_length,
-      fill_offset - target.offset);
-  iree_vkCmdFillBuffer(IREE_VULKAN_DEVICE(&queue->syms),
-                       submission->native_command_buffer, target.handle,
-                       fill_offset, fill_length, pattern);
+  iree_hal_vulkan_builtins_record_fill(
+      &queue->syms, queue->builtins, submission->native_command_buffer, target,
+      pattern, region, staged ? &staging : NULL);
   return iree_ok_status();
 }
 
@@ -4065,166 +3222,6 @@ static void iree_hal_vulkan_queue_complete_operation(
   }
 }
 
-static iree_status_t iree_hal_vulkan_queue_record_update_chunks(
-    iree_hal_vulkan_queue_t* queue, VkCommandBuffer native_command_buffer,
-    VkBuffer target_handle, VkDeviceSize target_offset, VkDeviceSize length,
-    const uint8_t* source_data, iree_host_size_t source_data_offset) {
-  if (length == 0) {
-    return iree_ok_status();
-  }
-  if (length > (VkDeviceSize)(IREE_HOST_SIZE_MAX - source_data_offset)) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "Vulkan native queue update source offset "
-                            "overflows");
-  }
-
-  const VkDeviceSize max_update_length = 65536;
-  VkDeviceSize remaining_length = length;
-  VkDeviceSize update_offset = target_offset;
-  iree_host_size_t update_source_offset = source_data_offset;
-  while (remaining_length != 0) {
-    const VkDeviceSize chunk_length =
-        iree_min(remaining_length, max_update_length);
-    iree_vkCmdUpdateBuffer(IREE_VULKAN_DEVICE(&queue->syms),
-                           native_command_buffer, target_handle, update_offset,
-                           chunk_length, source_data + update_source_offset);
-    update_offset += chunk_length;
-    update_source_offset += (iree_host_size_t)chunk_length;
-    remaining_length -= chunk_length;
-  }
-  return iree_ok_status();
-}
-
-static iree_status_t iree_hal_vulkan_queue_record_update_native(
-    iree_hal_vulkan_queue_t* queue,
-    iree_hal_vulkan_queue_pending_submission_t* submission) {
-  IREE_RETURN_IF_ERROR(iree_hal_buffer_validate_usage(
-      iree_hal_buffer_allowed_usage(submission->update.target_buffer),
-      IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET));
-
-  iree_hal_buffer_t* target_backing = NULL;
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve_backing(
-      submission->update.target_buffer, &target_backing));
-  VkDeviceMemory target_memory = VK_NULL_HANDLE;
-  VkBuffer target_handle = VK_NULL_HANDLE;
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_handle(
-      target_backing, &target_memory, &target_handle));
-  (void)target_memory;
-
-  iree_device_size_t target_offset = 0;
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve_backing_offset(
-      submission->update.target_buffer, target_backing,
-      submission->update.target_offset, &target_offset));
-
-  const bool needs_unaligned_update =
-      target_offset % sizeof(uint32_t) != 0 ||
-      submission->update.length % sizeof(uint32_t) != 0;
-  if (needs_unaligned_update && !queue->builtins) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "Vulkan unaligned native queue update requires built-in pipelines");
-  }
-  if (needs_unaligned_update &&
-      submission->update.length >
-          IREE_DEVICE_SIZE_MAX - (iree_device_size_t)target_offset) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "Vulkan native queue update range overflows");
-  }
-  VkDescriptorSet
-      descriptor_sets[IREE_HAL_VULKAN_QUEUE_BUILTIN_DESCRIPTOR_SET_COUNT_MAX] =
-          {
-              VK_NULL_HANDLE,
-              VK_NULL_HANDLE,
-          };
-  uint32_t descriptor_set_count = 0;
-  if (needs_unaligned_update) {
-    descriptor_set_count =
-        iree_hal_vulkan_builtins_update_unaligned_descriptor_set_count(
-            (VkDeviceSize)target_offset,
-            (VkDeviceSize)submission->update.length);
-    IREE_RETURN_IF_ERROR(
-        iree_hal_vulkan_queue_acquire_descriptor_cache_sets_under_lock(
-            queue, submission, descriptor_set_count, descriptor_sets));
-  }
-
-  VkCommandBufferBeginInfo begin_info = {
-      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-  };
-  IREE_RETURN_IF_ERROR(iree_vkBeginCommandBuffer(
-      IREE_VULKAN_DEVICE(&queue->syms), submission->native_command_buffer,
-      &begin_info));
-  iree_hal_vulkan_queue_profile_reset_native_timestamps(queue, submission);
-  iree_hal_vulkan_queue_profile_write_timestamp_begin(queue, submission);
-  iree_hal_vulkan_barrier_record(&queue->syms, queue->queue_flags,
-                                 submission->native_command_buffer,
-                                 &submission->barriers.before);
-  VkDeviceSize update_offset = (VkDeviceSize)target_offset;
-  VkDeviceSize update_length = (VkDeviceSize)submission->update.length;
-  iree_host_size_t source_data_offset = 0;
-  if (needs_unaligned_update) {
-    IREE_RETURN_IF_ERROR(
-        iree_hal_vulkan_builtins_record_update_unaligned_descriptor_sets(
-            queue->builtins, submission->native_command_buffer, descriptor_sets,
-            descriptor_set_count, target_handle, (VkDeviceSize)target_offset,
-            (VkDeviceSize)submission->update.length,
-            submission->update.source_data,
-            (iree_host_size_t)submission->update.length));
-    const VkDeviceSize target_end =
-        (VkDeviceSize)target_offset + (VkDeviceSize)submission->update.length;
-    const VkDeviceSize aligned_target_offset =
-        iree_device_align(target_offset, sizeof(uint32_t));
-    const VkDeviceSize aligned_target_end =
-        target_end & ~(VkDeviceSize)(sizeof(uint32_t) - 1);
-    if (aligned_target_offset >= aligned_target_end) {
-      update_length = 0;
-    } else {
-      update_offset = aligned_target_offset;
-      update_length = aligned_target_end - aligned_target_offset;
-      source_data_offset =
-          (iree_host_size_t)(aligned_target_offset - target_offset);
-    }
-  }
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_queue_record_update_chunks(
-      queue, submission->native_command_buffer, target_handle, update_offset,
-      update_length, submission->update.source_data, source_data_offset));
-  iree_hal_vulkan_barrier_record(&queue->syms, queue->queue_flags,
-                                 submission->native_command_buffer,
-                                 &submission->barriers.after);
-  iree_hal_vulkan_queue_profile_write_timestamp_end(queue, submission);
-  return iree_vkEndCommandBuffer(IREE_VULKAN_DEVICE(&queue->syms),
-                                 submission->native_command_buffer);
-}
-
-static iree_status_t iree_hal_vulkan_queue_can_record_update_native(
-    iree_hal_buffer_t* target_buffer, iree_device_size_t target_offset,
-    iree_device_size_t length, bool* out_can_record_native) {
-  bool can_record_native = false;
-  if (length == 0) {
-    *out_can_record_native = can_record_native;
-    return iree_ok_status();
-  }
-  if (length > IREE_HAL_COMMAND_BUFFER_MAX_UPDATE_SIZE ||
-      length % sizeof(uint32_t) != 0) {
-    *out_can_record_native = can_record_native;
-    return iree_ok_status();
-  }
-  if (!iree_hal_vulkan_queue_buffer_has_recordable_backing(target_buffer)) {
-    *out_can_record_native = can_record_native;
-    return iree_ok_status();
-  }
-
-  iree_hal_buffer_t* target_backing = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_hal_vulkan_buffer_resolve_backing(target_buffer, &target_backing));
-  iree_device_size_t backing_offset = 0;
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve_backing_offset(
-      target_buffer, target_backing, target_offset, &backing_offset));
-  can_record_native = backing_offset % sizeof(uint32_t) == 0;
-  *out_can_record_native = can_record_native;
-  return iree_ok_status();
-}
-
 static iree_status_t iree_hal_vulkan_queue_record_copy_native_buffers(
     iree_hal_vulkan_queue_t* queue, iree_hal_buffer_t* source_buffer,
     iree_device_size_t source_offset, iree_hal_buffer_t* target_buffer,
@@ -4238,29 +3235,12 @@ static iree_status_t iree_hal_vulkan_queue_record_copy_native_buffers(
       iree_hal_buffer_allowed_usage(target_buffer),
       IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET));
 
-  iree_hal_buffer_t* source_backing = NULL;
+  iree_hal_vulkan_resolved_buffer_t source;
   IREE_RETURN_IF_ERROR(
-      iree_hal_vulkan_buffer_resolve_backing(source_buffer, &source_backing));
-  iree_hal_buffer_t* target_backing = NULL;
+      iree_hal_vulkan_buffer_resolve(source_buffer, source_offset, &source));
+  iree_hal_vulkan_resolved_buffer_t target;
   IREE_RETURN_IF_ERROR(
-      iree_hal_vulkan_buffer_resolve_backing(target_buffer, &target_backing));
-  VkDeviceMemory source_memory = VK_NULL_HANDLE;
-  VkBuffer source_handle = VK_NULL_HANDLE;
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_handle(
-      source_backing, &source_memory, &source_handle));
-  (void)source_memory;
-  VkDeviceMemory target_memory = VK_NULL_HANDLE;
-  VkBuffer target_handle = VK_NULL_HANDLE;
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_handle(
-      target_backing, &target_memory, &target_handle));
-  (void)target_memory;
-
-  iree_device_size_t source_backing_offset = 0;
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve_backing_offset(
-      source_buffer, source_backing, source_offset, &source_backing_offset));
-  iree_device_size_t target_backing_offset = 0;
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve_backing_offset(
-      target_buffer, target_backing, target_offset, &target_backing_offset));
+      iree_hal_vulkan_buffer_resolve(target_buffer, target_offset, &target));
 
   VkCommandBufferBeginInfo begin_info = {
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -4276,8 +3256,8 @@ static iree_status_t iree_hal_vulkan_queue_record_copy_native_buffers(
                                    &submission->barriers.before);
   }
   iree_hal_vulkan_builtins_record_copy_region(
-      &queue->syms, command_buffer, source_handle, source_backing_offset,
-      target_handle, target_backing_offset, region);
+      &queue->syms, command_buffer, source.handle, source.offset, target.handle,
+      target.offset, region);
   if (submission) {
     iree_hal_vulkan_barrier_record(&queue->syms, queue->queue_flags,
                                    submission->native_command_buffer,
@@ -4306,28 +3286,6 @@ static iree_status_t iree_hal_vulkan_queue_record_transfer_native(
   IREE_RETURN_IF_ERROR(
       iree_hal_vulkan_queue_profile_prepare_native_timestamps_under_lock(
           queue, submission));
-  VkDescriptorSet
-      descriptor_sets[IREE_HAL_VULKAN_QUEUE_BUILTIN_DESCRIPTOR_SET_COUNT_MAX];
-  const VkDescriptorSet* descriptor_set_cursor = descriptor_sets;
-  VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
-  const uint32_t descriptor_set_count =
-      submission->transfer.descriptor_set_count;
-  if (descriptor_set_count != 0) {
-    if (descriptor_set_count <= IREE_ARRAYSIZE(descriptor_sets)) {
-      IREE_RETURN_IF_ERROR(
-          iree_hal_vulkan_queue_acquire_descriptor_cache_sets_under_lock(
-              queue, submission, descriptor_set_count, descriptor_sets));
-    } else {
-      const iree_hal_vulkan_command_buffer_descriptor_requirements_t
-          requirements = {
-              .set_count = descriptor_set_count,
-              .storage_buffer_count = descriptor_set_count,
-          };
-      IREE_RETURN_IF_ERROR(
-          iree_hal_vulkan_queue_acquire_native_descriptor_pool_under_lock(
-              queue, submission, &requirements, &descriptor_pool));
-    }
-  }
   VkCommandBufferBeginInfo begin_info = {
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
@@ -4351,8 +3309,7 @@ static iree_status_t iree_hal_vulkan_queue_record_transfer_native(
     switch (operation->type) {
       case IREE_HAL_TRANSFER_OPERATION_TYPE_FILL:
         status = iree_hal_vulkan_queue_record_transfer_fill(
-            queue, submission, operation, descriptor_pool,
-            &descriptor_set_cursor, &scratch_used);
+            queue, submission, operation, &scratch_used);
         break;
       case IREE_HAL_TRANSFER_OPERATION_TYPE_UPDATE:
       case IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD: {
@@ -4370,26 +3327,26 @@ static iree_status_t iree_hal_vulkan_queue_record_transfer_native(
                                        : operation->update.source_buffer;
         const iree_host_size_t source_offset =
             is_upload ? 0 : operation->update.source_offset;
-        iree_hal_vulkan_queue_resolved_transfer_buffer_t target = {0};
-        status = iree_hal_vulkan_queue_resolve_transfer_buffer(
-            target_buffer, target_offset, &target);
+        iree_hal_vulkan_resolved_buffer_t target = {0};
+        status = iree_hal_vulkan_buffer_resolve(target_buffer, target_offset,
+                                                &target);
         if (iree_status_is_ok(status)) {
-          status = iree_hal_vulkan_queue_record_update_chunks(
-              queue, submission->native_command_buffer, target.handle,
-              target.offset, (VkDeviceSize)length, source, source_offset);
+          iree_hal_vulkan_builtins_record_update(
+              &queue->syms, queue->builtins, submission->native_command_buffer,
+              target, (const uint8_t*)source + source_offset, length);
         }
         break;
       }
       case IREE_HAL_TRANSFER_OPERATION_TYPE_COPY: {
-        iree_hal_vulkan_queue_resolved_transfer_buffer_t source = {0};
-        status = iree_hal_vulkan_queue_resolve_transfer_buffer(
-            operation->copy.source_buffer, operation->copy.source_offset,
-            &source);
-        iree_hal_vulkan_queue_resolved_transfer_buffer_t target = {0};
+        iree_hal_vulkan_resolved_buffer_t source = {0};
+        status = iree_hal_vulkan_buffer_resolve(operation->copy.source_buffer,
+                                                operation->copy.source_offset,
+                                                &source);
+        iree_hal_vulkan_resolved_buffer_t target = {0};
         if (iree_status_is_ok(status)) {
-          status = iree_hal_vulkan_queue_resolve_transfer_buffer(
-              operation->copy.target_buffer, operation->copy.target_offset,
-              &target);
+          status = iree_hal_vulkan_buffer_resolve(operation->copy.target_buffer,
+                                                  operation->copy.target_offset,
+                                                  &target);
         }
         if (iree_status_is_ok(status)) {
           iree_hal_vulkan_builtins_record_copy_region(
@@ -4443,7 +3400,6 @@ static void iree_hal_vulkan_queue_complete_submission(
 
   switch (submission->kind) {
     case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_SPARSE_BIND:
-    case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_UPDATE:
     case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_COPY:
     case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_TRANSFER:
     case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_EXECUTE:
@@ -4477,7 +3433,6 @@ static void iree_hal_vulkan_queue_complete_submission(
       iree_hal_vulkan_queue_execute_host_call(queue, submission,
                                               terminal_status);
       break;
-    case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_UPDATE:
     case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_COPY:
     case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_TRANSFER:
     case IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_EXECUTE:
@@ -4774,8 +3729,6 @@ static iree_status_t iree_hal_vulkan_queue_submit_native_under_lock(
     }
   }
   if (iree_status_is_ok(status)) {
-    iree_hal_vulkan_queue_publish_descriptor_cache_sets_under_lock(queue,
-                                                                   submission);
     iree_hal_vulkan_queue_publish_native_command_buffer_under_lock(submission);
     iree_hal_vulkan_queue_publish_native_replay_under_lock(submission);
     if (iree_hal_vulkan_queue_submission_uses_sparse_bind(submission)) {
@@ -5519,8 +4472,6 @@ static void iree_hal_vulkan_queue_deactivate(iree_hal_vulkan_queue_t* queue) {
   queue->download_staging_ring = NULL;
   iree_hal_vulkan_queue_staging_ring_free(queue->upload_staging_ring);
   queue->upload_staging_ring = NULL;
-  iree_hal_vulkan_queue_descriptor_cache_deinitialize(queue);
-  iree_hal_vulkan_queue_native_descriptor_cache_deinitialize(queue);
   iree_hal_vulkan_queue_native_replay_cache_deinitialize(queue);
   iree_hal_vulkan_queue_bda_publication_cache_deinitialize(queue);
   iree_hal_vulkan_queue_timestamp_query_cache_deinitialize(queue);
@@ -5638,9 +4589,6 @@ iree_status_t iree_hal_vulkan_queue_activate(iree_hal_vulkan_queue_t* queue) {
     status = iree_hal_vulkan_queue_create_timeline_semaphore(
         &queue->syms, queue->logical_device, /*initial_value=*/0,
         &queue->wakeup_semaphore);
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_vulkan_queue_descriptor_cache_initialize(queue);
   }
   if (iree_status_is_ok(status)) {
     status = iree_hal_vulkan_queue_staging_ring_allocate(
@@ -5821,8 +4769,6 @@ void iree_hal_vulkan_queue_sample_native_replay_cache_stats(
       queue->native_replay_cache.publication_skip_count;
   out_stats->publication_update_count =
       queue->native_replay_cache.publication_update_count;
-  out_stats->descriptor_bypass_count =
-      queue->native_replay_cache.descriptor_bypass_count;
   out_stats->profile_bypass_count =
       queue->native_replay_cache.profile_bypass_count;
   out_stats->one_shot_bypass_count =
@@ -6367,16 +5313,6 @@ typedef enum iree_hal_vulkan_staged_transfer_kind_e {
   IREE_HAL_VULKAN_STAGED_TRANSFER_WRITE = 1,
 } iree_hal_vulkan_staged_transfer_kind_t;
 
-typedef enum iree_hal_vulkan_staged_transfer_flag_bits_e {
-  // No special transfer behavior.
-  IREE_HAL_VULKAN_STAGED_TRANSFER_FLAG_NONE = 0u,
-
-  // Capture the host range into transfer-owned storage before returning.
-  IREE_HAL_VULKAN_STAGED_TRANSFER_FLAG_CAPTURE_HOST_RANGE = 1u << 0,
-} iree_hal_vulkan_staged_transfer_flag_bits_t;
-
-typedef uint32_t iree_hal_vulkan_staged_transfer_flags_t;
-
 typedef struct iree_hal_vulkan_staged_transfer_t
     iree_hal_vulkan_staged_transfer_t;
 
@@ -6412,9 +5348,6 @@ struct iree_hal_vulkan_staged_transfer_t {
 
   // Host bytes read for uploads or written for downloads.
   iree_byte_span_t host_contents;
-
-  // Byte offset into |host_contents| for the first requested byte.
-  iree_host_size_t host_offset;
 
   // User buffer being copied to or from.
   iree_hal_buffer_t* buffer;
@@ -6455,13 +5388,7 @@ struct iree_hal_vulkan_staged_transfer_t {
   // Waiter queued when all staging slots are temporarily unavailable.
   iree_hal_vulkan_queue_staging_waiter_t slot_waiter;
 
-  // Cloned signal list published after the transfer completes.
-  iree_hal_semaphore_list_t signal_semaphore_list;
-
-  // Captured exit dependency after all host I/O and native copies complete.
-  iree_hal_vulkan_barrier_t after_barrier;
-
-  // Optional transaction callback used instead of signal semaphores.
+  // Publishes the child's status to its owning transfer transaction.
   iree_hal_vulkan_queue_completion_action_t completion_action;
 
   // Chunk records used to pipeline host copies and GPU copies.
@@ -6489,10 +5416,6 @@ static void iree_hal_vulkan_staged_transfer_destroy(
     iree_hal_resource_t* resource) {
   iree_hal_vulkan_staged_transfer_t* transfer =
       (iree_hal_vulkan_staged_transfer_t*)resource;
-  if (!iree_hal_semaphore_list_is_empty(transfer->signal_semaphore_list)) {
-    iree_hal_semaphore_list_free(transfer->signal_semaphore_list,
-                                 transfer->host_allocator);
-  }
   iree_hal_resource_release(transfer->completion_action.resource);
   iree_hal_vulkan_staged_transfer_release_captures(transfer);
   iree_slim_mutex_deinitialize(&transfer->mutex);
@@ -6514,50 +5437,15 @@ static void iree_hal_vulkan_staged_transfer_record_failure(
   iree_slim_mutex_unlock(&transfer->mutex);
 }
 
-static void iree_hal_vulkan_staged_transfer_fail_signals(
-    iree_hal_vulkan_staged_transfer_t* transfer, iree_status_t status) {
-  if (iree_status_is_ok(status)) {
-    return;
-  }
-  if (iree_hal_semaphore_list_is_empty(transfer->signal_semaphore_list)) {
-    iree_status_free(status);
-    return;
-  }
-  iree_hal_semaphore_list_fail(transfer->signal_semaphore_list, status);
-}
-
-static iree_status_t iree_hal_vulkan_staged_transfer_submit_signal_barrier(
-    iree_hal_vulkan_staged_transfer_t* transfer) {
-  if (iree_hal_semaphore_list_is_empty(transfer->signal_semaphore_list) &&
-      iree_hal_vulkan_barrier_is_empty(&transfer->after_barrier)) {
-    return iree_ok_status();
-  }
-  const iree_hal_vulkan_queue_barriers_t barriers = {
-      .after = transfer->after_barrier,
-  };
-  return iree_hal_vulkan_queue_submit_barrier_with_action(
-      transfer->queue, iree_hal_semaphore_list_empty(),
-      transfer->signal_semaphore_list, &barriers,
-      (iree_hal_vulkan_queue_completion_action_t){.resource =
-                                                      &transfer->resource});
-}
-
 static void iree_hal_vulkan_staged_transfer_complete(
     iree_hal_vulkan_staged_transfer_t* transfer, iree_status_t status) {
   iree_hal_vulkan_queue_completion_action_t completion_action =
       transfer->completion_action;
   transfer->completion_action = iree_hal_vulkan_queue_completion_action_null();
   iree_hal_vulkan_staged_transfer_release_captures(transfer);
-  if (completion_action.fn) {
-    completion_action.fn(completion_action.user_data, status);
-    iree_hal_resource_release(completion_action.resource);
-    iree_status_free(status);
-  } else {
-    if (iree_status_is_ok(status)) {
-      status = iree_hal_vulkan_staged_transfer_submit_signal_barrier(transfer);
-    }
-    iree_hal_vulkan_staged_transfer_fail_signals(transfer, status);
-  }
+  completion_action.fn(completion_action.user_data, status);
+  iree_hal_resource_release(completion_action.resource);
+  iree_status_free(status);
   iree_hal_resource_release(&transfer->resource);
 }
 
@@ -6644,10 +5532,10 @@ static void iree_hal_vulkan_staged_transfer_copy_complete(
     status = iree_hal_buffer_mapping_invalidate_range(
         &transfer->ring->mapping, chunk->slot->buffer_offset, chunk->length);
     if (iree_status_is_ok(status)) {
-      iree_hal_transfer_scatter_host(
-          chunk->slot->host_span.data, &transfer->region,
-          chunk->transfer_offset, (iree_host_size_t)chunk->length,
-          transfer->host_contents.data + transfer->host_offset);
+      iree_hal_transfer_scatter_host(chunk->slot->host_span.data,
+                                     &transfer->region, chunk->transfer_offset,
+                                     (iree_host_size_t)chunk->length,
+                                     transfer->host_contents.data);
     }
   }
   if (iree_status_is_ok(status)) {
@@ -6672,9 +5560,8 @@ static iree_status_t iree_hal_vulkan_staged_transfer_submit_copy(
   iree_device_size_t target_offset = 0;
   if (transfer->kind == IREE_HAL_VULKAN_STAGED_TRANSFER_READ) {
     iree_hal_transfer_gather_host(
-        transfer->host_contents.data + transfer->host_offset, &transfer->region,
-        chunk->transfer_offset, (iree_host_size_t)chunk->length,
-        chunk->slot->host_span.data);
+        transfer->host_contents.data, &transfer->region, chunk->transfer_offset,
+        (iree_host_size_t)chunk->length, chunk->slot->host_span.data);
     region.source_strides = (iree_hal_transfer_strides_t){
         .row_stride = region.row_length,
         .slice_stride = region.row_length * region.row_count,
@@ -6772,67 +5659,12 @@ static void iree_hal_vulkan_staged_transfer_pump(
   }
 }
 
-static void iree_hal_vulkan_staged_transfer_start(
-    void* user_data, const iree_status_t completion_status) {
-  iree_hal_vulkan_staged_transfer_t* transfer =
-      (iree_hal_vulkan_staged_transfer_t*)user_data;
-  if (!iree_status_is_ok(completion_status)) {
-    iree_hal_vulkan_staged_transfer_release_captures(transfer);
-    iree_hal_vulkan_staged_transfer_fail_signals(
-        transfer, iree_status_clone(completion_status));
-    return;
-  }
-  iree_hal_resource_retain(&transfer->resource);
-  iree_hal_vulkan_staged_transfer_pump(transfer);
-  iree_hal_vulkan_staged_transfer_try_finish(transfer);
-}
-
 static iree_status_t iree_hal_vulkan_staged_transfer_create(
     iree_hal_vulkan_queue_t* queue, iree_hal_vulkan_staged_transfer_kind_t kind,
-    iree_byte_span_t host_contents, iree_host_size_t host_offset,
-    iree_hal_buffer_t* buffer, iree_device_size_t buffer_offset,
-    const iree_hal_transfer_region_t* region,
-    iree_hal_vulkan_staged_transfer_flags_t flags,
-    const iree_hal_semaphore_list_t signal_semaphore_list,
+    iree_byte_span_t host_contents, iree_hal_buffer_t* buffer,
+    iree_device_size_t buffer_offset, const iree_hal_transfer_region_t* region,
     iree_hal_vulkan_staged_transfer_t** out_transfer) {
   const uint64_t length = iree_hal_transfer_region_length(region);
-  const iree_hal_vulkan_staged_transfer_flags_t known_flags =
-      IREE_HAL_VULKAN_STAGED_TRANSFER_FLAG_CAPTURE_HOST_RANGE;
-  if (iree_any_bit_set(flags, ~known_flags)) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "unsupported Vulkan staged transfer flags: 0x%" PRIx32, flags);
-  }
-  const bool captures_host_range = iree_all_bits_set(
-      flags, IREE_HAL_VULKAN_STAGED_TRANSFER_FLAG_CAPTURE_HOST_RANGE);
-  if (captures_host_range && kind != IREE_HAL_VULKAN_STAGED_TRANSFER_READ) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "Vulkan staged transfer host capture is only valid for uploads");
-  }
-
-  if (length > IREE_HOST_SIZE_MAX) {
-    return iree_make_status(
-        IREE_STATUS_OUT_OF_RANGE,
-        "Vulkan staged transfer length exceeds host addressable size");
-  }
-  const uint64_t host_span_length = iree_hal_transfer_range_length(
-      region->row_length, region->row_count, region->slice_count,
-      kind == IREE_HAL_VULKAN_STAGED_TRANSFER_READ ? &region->source_strides
-                                                   : &region->target_strides);
-  const iree_host_size_t host_length = (iree_host_size_t)length;
-  if (host_offset > host_contents.data_length ||
-      host_span_length > host_contents.data_length - host_offset) {
-    return iree_make_status(
-        IREE_STATUS_OUT_OF_RANGE,
-        "Vulkan staged transfer host range exceeds available contents");
-  }
-  if (length != 0 && !host_contents.data) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "Vulkan staged transfer host range must be non-null");
-  }
-
   IREE_RETURN_IF_ERROR(iree_hal_vulkan_queue_activate(queue));
   iree_hal_vulkan_queue_staging_ring_t* ring =
       kind == IREE_HAL_VULKAN_STAGED_TRANSFER_READ
@@ -6856,28 +5688,12 @@ static iree_status_t iree_hal_vulkan_staged_transfer_create(
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "Vulkan staged transfer allocation overflows");
   }
-  const iree_host_size_t captured_host_length =
-      captures_host_range ? host_length : 0;
-  if (!iree_host_size_checked_add(total_size, captured_host_length,
-                                  &total_size)) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "Vulkan staged transfer allocation overflows");
-  }
 
   iree_hal_vulkan_staged_transfer_t* transfer = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(queue->host_allocator, total_size,
                                              (void**)&transfer));
   memset(transfer, 0, total_size);
   transfer->chunks = (iree_hal_vulkan_staged_transfer_chunk_t*)(transfer + 1);
-  uint8_t* captured_host_data = (uint8_t*)transfer->chunks + chunks_size;
-  if (captures_host_range && captured_host_length != 0) {
-    iree_hal_transfer_gather_host(host_contents.data + host_offset, region, 0,
-                                  captured_host_length, captured_host_data);
-    host_contents =
-        iree_make_byte_span(captured_host_data, captured_host_length);
-    host_offset = 0;
-  }
-
   iree_hal_resource_initialize(&iree_hal_vulkan_staged_transfer_vtable,
                                &transfer->resource);
   transfer->host_allocator = queue->host_allocator;
@@ -6885,17 +5701,10 @@ static iree_status_t iree_hal_vulkan_staged_transfer_create(
   transfer->queue = queue;
   transfer->ring = ring;
   transfer->host_contents = host_contents;
-  transfer->host_offset = host_offset;
   transfer->buffer = buffer;
   iree_hal_buffer_retain(transfer->buffer);
   transfer->buffer_offset = buffer_offset;
   transfer->region = *region;
-  if (captures_host_range) {
-    transfer->region.source_strides = (iree_hal_transfer_strides_t){
-        .row_stride = region->row_length,
-        .slice_stride = region->row_length * region->row_count,
-    };
-  }
   transfer->requested_length = length;
   transfer->chunk_size = (iree_host_size_t)ring->slot_size;
   transfer->kind = kind;
@@ -6903,55 +5712,8 @@ static iree_status_t iree_hal_vulkan_staged_transfer_create(
   for (uint32_t i = 0; i < transfer->chunk_count; ++i) {
     transfer->chunks[i].transfer = transfer;
   }
-  iree_status_t status = iree_hal_semaphore_list_clone(
-      &signal_semaphore_list, transfer->host_allocator,
-      &transfer->signal_semaphore_list);
-  if (iree_status_is_ok(status)) {
-    *out_transfer = transfer;
-  } else {
-    iree_hal_resource_release(&transfer->resource);
-  }
-  return status;
-}
-
-static void iree_hal_vulkan_staged_transfer_set_completion_action(
-    iree_hal_vulkan_staged_transfer_t* transfer,
-    iree_hal_vulkan_queue_completion_action_t completion_action) {
-  transfer->completion_action = completion_action;
-  iree_hal_resource_retain(transfer->completion_action.resource);
-}
-
-static iree_status_t iree_hal_vulkan_queue_submit_staged_update(
-    iree_hal_vulkan_queue_t* queue,
-    const iree_hal_semaphore_list_t wait_semaphore_list,
-    const iree_hal_semaphore_list_t signal_semaphore_list,
-    const void* source_buffer, iree_host_size_t source_offset,
-    iree_hal_buffer_t* target_buffer, iree_device_size_t target_offset,
-    iree_device_size_t length) {
-  const iree_hal_transfer_region_t region = {
-      .row_length = length,
-      .row_count = 1,
-      .slice_count = 1,
-  };
-  iree_byte_span_t source_contents = iree_make_byte_span(
-      (uint8_t*)source_buffer + source_offset, (iree_host_size_t)length);
-  iree_hal_vulkan_staged_transfer_t* transfer = NULL;
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_staged_transfer_create(
-      queue, IREE_HAL_VULKAN_STAGED_TRANSFER_READ, source_contents,
-      /*host_offset=*/0, target_buffer, target_offset, &region,
-      IREE_HAL_VULKAN_STAGED_TRANSFER_FLAG_CAPTURE_HOST_RANGE,
-      signal_semaphore_list, &transfer));
-
-  iree_status_t status = iree_hal_vulkan_queue_submit_barrier_with_action(
-      queue, wait_semaphore_list, iree_hal_semaphore_list_empty(),
-      /*barriers=*/NULL,
-      (iree_hal_vulkan_queue_completion_action_t){
-          .fn = iree_hal_vulkan_staged_transfer_start,
-          .user_data = transfer,
-          .resource = &transfer->resource,
-      });
-  iree_hal_resource_release(&transfer->resource);
-  return status;
+  *out_transfer = transfer;
+  return iree_ok_status();
 }
 
 typedef enum iree_hal_vulkan_transfer_strategy_e {
@@ -6971,9 +5733,6 @@ typedef struct iree_hal_vulkan_transfer_transaction_t {
 
   // Serializes child completion and terminal status ownership.
   iree_slim_mutex_t mutex;
-
-  // Storage-buffer descriptor sets required by the compact native batch.
-  uint32_t native_descriptor_set_count;
 
   // Queue executing all transaction children. Borrowed from the device.
   iree_hal_vulkan_queue_t* queue;
@@ -7130,7 +5889,6 @@ static iree_status_t iree_hal_vulkan_transfer_validate_operation(
 static iree_status_t iree_hal_vulkan_transfer_select_strategy(
     iree_hal_vulkan_queue_t* queue,
     const iree_hal_transfer_operation_t* operation,
-    uint32_t* inout_descriptor_set_count,
     iree_hal_vulkan_transfer_strategy_t* out_strategy) {
   if (iree_hal_transfer_operation_length(operation) == 0) {
     *out_strategy = IREE_HAL_VULKAN_TRANSFER_STRATEGY_NONE;
@@ -7142,33 +5900,6 @@ static iree_status_t iree_hal_vulkan_transfer_select_strategy(
               operation->fill.target_buffer)) {
         *out_strategy = IREE_HAL_VULKAN_TRANSFER_STRATEGY_PENDING;
         return iree_ok_status();
-      }
-      iree_hal_vulkan_queue_resolved_transfer_buffer_t target = {0};
-      IREE_RETURN_IF_ERROR(iree_hal_vulkan_queue_resolve_transfer_buffer(
-          operation->fill.target_buffer, operation->fill.target_offset,
-          &target));
-      if (iree_all_bits_set(queue->queue_flags, VK_QUEUE_COMPUTE_BIT)) {
-        const iree_hal_fill_region_t* region = operation->fill.region;
-        uint64_t descriptor_set_count = 0;
-        if (iree_hal_transfer_range_is_linear(
-                region->row_length, region->row_count, region->slice_count,
-                &region->target_strides)) {
-          descriptor_set_count =
-              iree_hal_vulkan_builtins_fill_unaligned_descriptor_set_count(
-                  target.offset, iree_hal_transfer_operation_length(operation));
-        } else {
-          const iree_hal_fill_region_t tile =
-              iree_hal_vulkan_builtins_fill_tile(queue->builtins, region);
-          descriptor_set_count =
-              ((region->row_length - 1) / tile.row_length + 1) *
-              ((region->row_count - 1) / tile.row_count + 1) *
-              ((region->slice_count - 1) / tile.slice_count + 1);
-        }
-        if (descriptor_set_count > UINT32_MAX - *inout_descriptor_set_count) {
-          return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                  "Vulkan transfer descriptor count overflows");
-        }
-        *inout_descriptor_set_count += (uint32_t)descriptor_set_count;
       }
       *out_strategy = IREE_HAL_VULKAN_TRANSFER_STRATEGY_NATIVE;
       return iree_ok_status();
@@ -7191,17 +5922,22 @@ static iree_status_t iree_hal_vulkan_transfer_select_strategy(
         *out_strategy = IREE_HAL_VULKAN_TRANSFER_STRATEGY_PENDING;
         return iree_ok_status();
       }
-      bool can_record_native = false;
       const iree_hal_transfer_region_t* region =
           is_upload ? operation->upload.region : operation->update.region;
-      if (iree_hal_transfer_range_is_linear(
+      bool can_record_native =
+          length <= IREE_HAL_COMMAND_BUFFER_MAX_UPDATE_SIZE &&
+          iree_hal_transfer_range_is_linear(
               region->row_length, region->row_count, region->slice_count,
               &region->source_strides) &&
           iree_hal_transfer_range_is_linear(
               region->row_length, region->row_count, region->slice_count,
-              &region->target_strides)) {
-        IREE_RETURN_IF_ERROR(iree_hal_vulkan_queue_can_record_update_native(
-            target_buffer, target_offset, length, &can_record_native));
+              &region->target_strides);
+      if (can_record_native &&
+          !iree_any_bit_set(queue->queue_flags, VK_QUEUE_COMPUTE_BIT)) {
+        iree_hal_vulkan_resolved_buffer_t target;
+        IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve(
+            target_buffer, target_offset, &target));
+        can_record_native = ((target.offset | length) & 3u) == 0;
       }
       *out_strategy = can_record_native
                           ? IREE_HAL_VULKAN_TRANSFER_STRATEGY_NATIVE
@@ -7264,24 +6000,17 @@ static iree_status_t iree_hal_vulkan_transfer_create_staged_operation(
     buffer_offset = operation->upload.target_offset;
   }
 
-  iree_hal_vulkan_staged_transfer_t* staged_transfer = NULL;
-  iree_status_t status = iree_hal_vulkan_staged_transfer_create(
-      queue, staged_kind, host_contents, /*host_offset=*/0, buffer,
-      buffer_offset, &region, IREE_HAL_VULKAN_STAGED_TRANSFER_FLAG_NONE,
-      iree_hal_semaphore_list_empty(), &staged_transfer);
-  if (iree_status_is_ok(status)) {
-    *out_staged_transfer = staged_transfer;
-  }
-  return status;
+  return iree_hal_vulkan_staged_transfer_create(
+      queue, staged_kind, host_contents, buffer, buffer_offset, &region,
+      out_staged_transfer);
 }
 
 static void iree_hal_vulkan_queue_prepare_native_transfer(
     iree_hal_vulkan_queue_pending_submission_t* submission,
     const iree_hal_transfer_operation_t* operations,
-    iree_host_size_t operation_count, uint32_t descriptor_set_count) {
+    iree_host_size_t operation_count) {
   submission->transfer.operations = operations;
   submission->transfer.operation_count = operation_count;
-  submission->transfer.descriptor_set_count = descriptor_set_count;
   if (submission->profile.recorder) {
     submission->profile.type = iree_hal_vulkan_queue_profile_type(submission);
     if (submission->profile.type == IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_NONE) {
@@ -7439,7 +6168,7 @@ static iree_status_t iree_hal_vulkan_transfer_transaction_create(
        ++i) {
     status = iree_hal_vulkan_transfer_select_strategy(
         transaction->queue, &transaction->operations[i],
-        &transaction->native_descriptor_set_count, &transaction->strategies[i]);
+        &transaction->strategies[i]);
     requires_host_progress |=
         transaction->strategies[i] != IREE_HAL_VULKAN_TRANSFER_STRATEGY_NONE &&
         transaction->strategies[i] != IREE_HAL_VULKAN_TRANSFER_STRATEGY_NATIVE;
@@ -7473,8 +6202,7 @@ static iree_status_t iree_hal_vulkan_transfer_transaction_create(
   if (iree_status_is_ok(status) && !requires_host_progress) {
     iree_hal_vulkan_queue_prepare_native_transfer(
         transaction->completion_submission, transaction->native_operations,
-        transaction->native_operation_count,
-        transaction->native_descriptor_set_count);
+        transaction->native_operation_count);
     iree_hal_vulkan_queue_capture_barriers(transaction->completion_submission,
                                            barriers);
   } else if (iree_status_is_ok(status) && barriers) {
@@ -7550,7 +6278,6 @@ iree_hal_vulkan_transfer_transaction_child_action(
 iree_status_t iree_hal_vulkan_queue_submit_native_transfer(
     iree_hal_vulkan_queue_t* queue, iree_host_size_t operation_count,
     const iree_hal_transfer_operation_t* operations,
-    uint32_t descriptor_set_count,
     const iree_hal_vulkan_queue_barriers_t* barriers,
     iree_hal_vulkan_queue_completion_action_t completion_action) {
   iree_hal_vulkan_queue_pending_submission_t* submission = NULL;
@@ -7559,8 +6286,8 @@ iree_status_t iree_hal_vulkan_queue_submit_native_transfer(
       IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_TRANSFER, (iree_hal_host_call_t){0},
       /*args=*/NULL, IREE_HAL_HOST_CALL_FLAG_NONE, /*payload_storage_length=*/0,
       /*out_payload_storage=*/NULL, &submission));
-  iree_hal_vulkan_queue_prepare_native_transfer(
-      submission, operations, operation_count, descriptor_set_count);
+  iree_hal_vulkan_queue_prepare_native_transfer(submission, operations,
+                                                operation_count);
   iree_hal_vulkan_queue_capture_barriers(submission, barriers);
   iree_hal_vulkan_queue_set_completion_action(submission, completion_action);
   return iree_hal_vulkan_queue_submit_captured_submission(queue, submission);
@@ -7572,10 +6299,14 @@ static void iree_hal_vulkan_transfer_start_staged_operation(
   iree_hal_vulkan_staged_transfer_t* staged_transfer =
       transaction->staged_transfers[operation_index];
   transaction->staged_transfers[operation_index] = NULL;
-  iree_hal_vulkan_staged_transfer_set_completion_action(
-      staged_transfer,
-      iree_hal_vulkan_transfer_transaction_child_action(transaction));
-  iree_hal_vulkan_staged_transfer_start(staged_transfer, iree_ok_status());
+  staged_transfer->completion_action =
+      iree_hal_vulkan_transfer_transaction_child_action(transaction);
+  iree_hal_resource_retain(staged_transfer->completion_action.resource);
+  // The pump or a concurrent copy callback may finish synchronously.
+  // Keep the caller's reference until both calls have returned.
+  iree_hal_resource_retain(&staged_transfer->resource);
+  iree_hal_vulkan_staged_transfer_pump(staged_transfer);
+  iree_hal_vulkan_staged_transfer_try_finish(staged_transfer);
   iree_hal_resource_release(&staged_transfer->resource);
 }
 
@@ -7591,7 +6322,7 @@ iree_hal_vulkan_transfer_transaction_resolve_pending_strategies(
     }
     status = iree_hal_vulkan_transfer_select_strategy(
         transaction->queue, &transaction->operations[i],
-        &transaction->native_descriptor_set_count, &transaction->strategies[i]);
+        &transaction->strategies[i]);
     if (iree_status_is_ok(status) &&
         transaction->strategies[i] ==
             IREE_HAL_VULKAN_TRANSFER_STRATEGY_PENDING) {
@@ -7658,7 +6389,6 @@ static void iree_hal_vulkan_transfer_transaction_start(
     status = iree_hal_vulkan_queue_submit_native_transfer(
         transaction->queue, transaction->native_operation_count,
         transaction->native_operations,
-        transaction->native_descriptor_set_count,
         /*barriers=*/NULL,
         iree_hal_vulkan_transfer_transaction_child_action(transaction));
     if (!iree_status_is_ok(status)) {
@@ -7723,128 +6453,6 @@ static iree_status_t iree_hal_vulkan_queue_submit_transfer(
   return status;
 }
 
-iree_status_t iree_hal_vulkan_queue_submit_update(
-    iree_hal_vulkan_queue_t* queue,
-    const iree_hal_semaphore_list_t wait_semaphore_list,
-    const iree_hal_semaphore_list_t signal_semaphore_list,
-    const void* source_buffer, iree_host_size_t source_offset,
-    iree_hal_buffer_t* target_buffer, iree_device_size_t target_offset,
-    iree_device_size_t length, iree_hal_update_flags_t flags) {
-  IREE_ASSERT_ARGUMENT(queue);
-  IREE_ASSERT_ARGUMENT(target_buffer);
-  IREE_TRACE_ZONE_BEGIN(z0);
-
-  iree_status_t status = iree_ok_status();
-  if (flags != IREE_HAL_UPDATE_FLAG_NONE) {
-    status = iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "unsupported Vulkan queue update flags: 0x%" PRIx64, flags);
-  }
-  if (iree_status_is_ok(status) && length > IREE_HOST_SIZE_MAX) {
-    status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                              "Vulkan queue update length exceeds host size");
-  }
-  if (iree_status_is_ok(status) &&
-      source_offset > IREE_HOST_SIZE_MAX - (iree_host_size_t)length) {
-    status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                              "Vulkan queue update source range exceeds host "
-                              "size");
-  }
-  if (iree_status_is_ok(status) && length > 0 && !source_buffer) {
-    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "queue update source buffer must be non-null");
-  }
-  if (iree_status_is_ok(status)) {
-    status =
-        iree_hal_buffer_validate_range(target_buffer, target_offset, length);
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_buffer_validate_memory_type(
-        iree_hal_buffer_memory_type(target_buffer),
-        IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE);
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_vulkan_queue_validate_semaphore_list(
-        queue, wait_semaphore_list, IREE_SV("wait"));
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_vulkan_queue_validate_semaphore_list(
-        queue, signal_semaphore_list, IREE_SV("signal"));
-  }
-  if (iree_status_is_ok(status) && length != 0) {
-    status = iree_hal_vulkan_queue_validate_recordable_backing(
-        target_buffer, IREE_SV("update target"));
-  }
-
-  bool use_native_update = false;
-  if (iree_status_is_ok(status) && length != 0) {
-    status = iree_hal_vulkan_queue_can_record_update_native(
-        target_buffer, target_offset, length, &use_native_update);
-  }
-  if (iree_status_is_ok(status) && length != 0 && !use_native_update) {
-    status = iree_hal_vulkan_queue_submit_staged_update(
-        queue, wait_semaphore_list, signal_semaphore_list, source_buffer,
-        source_offset, target_buffer, target_offset, length);
-    IREE_TRACE_ZONE_END(z0);
-    return status;
-  }
-
-  iree_hal_vulkan_queue_pending_submission_t* submission = NULL;
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_vulkan_queue_pending_submission_allocate(
-        queue, wait_semaphore_list, signal_semaphore_list,
-        IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_UPDATE, (iree_hal_host_call_t){0},
-        /*args=*/NULL, IREE_HAL_HOST_CALL_FLAG_NONE,
-        /*payload_storage_length=*/0, /*out_payload_storage=*/NULL,
-        &submission);
-  }
-  if (iree_status_is_ok(status)) {
-    submission->update.target_buffer = target_buffer;
-    iree_hal_buffer_retain(target_buffer);
-    submission->update.target_offset = target_offset;
-    submission->update.length = length;
-    submission->update.flags = flags;
-    if (length > 0) {
-      status =
-          iree_allocator_malloc(queue->host_allocator, (iree_host_size_t)length,
-                                &submission->update.source_data);
-      if (iree_status_is_ok(status)) {
-        memcpy(submission->update.source_data,
-               (const uint8_t*)source_buffer + source_offset,
-               (iree_host_size_t)length);
-      }
-    }
-  }
-  if (iree_status_is_ok(status) && length != 0) {
-    status =
-        iree_hal_vulkan_queue_allocate_native_command_buffer(queue, submission);
-    if (iree_status_is_ok(status)) {
-      status = iree_hal_vulkan_queue_profile_prepare_native_timestamps(
-          queue, submission);
-    }
-    if (iree_status_is_ok(status)) {
-      iree_slim_mutex_lock(&queue->submission_mutex);
-      status = iree_hal_vulkan_queue_record_update_native(queue, submission);
-      iree_slim_mutex_unlock(&queue->submission_mutex);
-    }
-  }
-  if (iree_status_is_ok(status)) {
-    status =
-        iree_hal_vulkan_queue_submit_captured_submission(queue, submission);
-    submission = NULL;
-  }
-  if (submission) {
-    if (!iree_status_is_ok(status)) {
-      iree_hal_vulkan_queue_fail_signal_list(submission->signal_semaphore_list,
-                                             iree_status_clone(status));
-    }
-    iree_hal_vulkan_queue_pending_submission_free(queue, submission);
-  }
-
-  IREE_TRACE_ZONE_END(z0);
-  return status;
-}
-
 static iree_status_t iree_hal_vulkan_queue_validate_dispatch_flags(
     iree_hal_dispatch_flags_t flags) {
   if (iree_hal_dispatch_uses_indirect_arguments(flags) ||
@@ -7884,7 +6492,7 @@ static iree_status_t iree_hal_vulkan_queue_validate_dispatch_shape(
 
 static iree_status_t iree_hal_vulkan_queue_validate_dispatch_binding(
     const iree_hal_queue_family_t* queue_family,
-    const iree_hal_buffer_ref_t* binding, VkDescriptorType descriptor_type) {
+    const iree_hal_buffer_ref_t* binding) {
   if (binding->reserved != 0 || binding->buffer_slot != 0 || !binding->buffer) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
@@ -7894,33 +6502,14 @@ static iree_status_t iree_hal_vulkan_queue_validate_dispatch_binding(
   IREE_RETURN_IF_ERROR(iree_hal_buffer_validate_memory_type(
       iree_hal_buffer_memory_type(binding->buffer),
       IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE));
-  switch (descriptor_type) {
-    case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: {
-      IREE_RETURN_IF_ERROR(iree_hal_buffer_validate_usage(
-          iree_hal_buffer_family_usage(binding->buffer, queue_family),
-          IREE_HAL_BUFFER_USAGE_DISPATCH_UNIFORM_READ));
-      IREE_RETURN_IF_ERROR(iree_hal_buffer_validate_access(
-          iree_hal_buffer_allowed_access(binding->buffer),
-          IREE_HAL_MEMORY_ACCESS_READ));
-      break;
-    }
-    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {
-      IREE_RETURN_IF_ERROR(iree_hal_buffer_validate_usage_any(
-          iree_hal_buffer_family_usage(binding->buffer, queue_family),
-          IREE_HAL_BUFFER_USAGE_STORAGE));
-      break;
-    }
-    default:
-      return iree_make_status(
-          IREE_STATUS_UNIMPLEMENTED,
-          "Vulkan queue_dispatch descriptor type %u is unsupported",
-          (uint32_t)descriptor_type);
-  }
-  iree_device_size_t descriptor_offset = 0;
-  iree_device_size_t descriptor_length = 0;
+  IREE_RETURN_IF_ERROR(iree_hal_buffer_validate_usage_any(
+      iree_hal_buffer_family_usage(binding->buffer, queue_family),
+      IREE_HAL_BUFFER_USAGE_STORAGE));
+  iree_device_size_t offset = 0;
+  iree_device_size_t length = 0;
   return iree_hal_buffer_calculate_range(
-      /*base_offset=*/0, iree_hal_buffer_byte_length(binding->buffer),
-      binding->offset, binding->length, &descriptor_offset, &descriptor_length);
+      0, iree_hal_buffer_byte_length(binding->buffer), binding->offset,
+      binding->length, &offset, &length);
 }
 
 static iree_status_t
@@ -7973,7 +6562,7 @@ static iree_status_t iree_hal_vulkan_queue_validate_dispatch_bda(
   for (iree_host_size_t i = 0; iree_status_is_ok(status) && i < bindings.count;
        ++i) {
     status = iree_hal_vulkan_queue_validate_dispatch_binding(
-        queue_family, &bindings.values[i], VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+        queue_family, &bindings.values[i]);
     if (!iree_status_is_ok(status)) {
       status = iree_status_annotate_f(status, "binding[%" PRIhsz "]", i);
     }
@@ -8049,19 +6638,16 @@ static iree_status_t iree_hal_vulkan_queue_resolve_dispatch_indirect_parameters(
   const iree_hal_buffer_ref_t* workgroup_count_ref =
       &submission->dispatch.config.workgroup_count_ref;
 
-  iree_hal_buffer_t* backing_buffer = NULL;
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve_backing(
-      workgroup_count_ref->buffer, &backing_buffer));
-
-  VkDeviceMemory memory = VK_NULL_HANDLE;
-  IREE_RETURN_IF_ERROR(
-      iree_hal_vulkan_buffer_handle(backing_buffer, &memory, out_handle));
-  (void)memory;
-  iree_device_size_t backing_offset = 0;
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve_backing_offset(
-      workgroup_count_ref->buffer, backing_buffer, workgroup_count_ref->offset,
-      &backing_offset));
-  *out_offset = (VkDeviceSize)backing_offset;
+  iree_hal_vulkan_resolved_buffer_t parameters;
+  IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve(
+      workgroup_count_ref->buffer, workgroup_count_ref->offset, &parameters));
+  if (parameters.offset % sizeof(uint32_t) != 0) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "Vulkan indirect workgroup parameter offset must be 4-byte aligned");
+  }
+  *out_handle = parameters.handle;
+  *out_offset = parameters.offset;
   return iree_ok_status();
 }
 
@@ -8239,9 +6825,9 @@ static iree_status_t iree_hal_vulkan_queue_record_scalar_native(
     iree_hal_vulkan_queue_t* queue,
     iree_hal_vulkan_queue_pending_submission_t* submission) {
   VkDeviceAddress target_address = 0;
-  iree_hal_vulkan_queue_resolved_transfer_buffer_t target = {0};
+  iree_hal_vulkan_resolved_buffer_t target = {0};
   if (submission->kind == IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_TIMESTAMP) {
-    IREE_RETURN_IF_ERROR(iree_hal_vulkan_queue_resolve_transfer_buffer(
+    IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve(
         submission->scalar.target_buffer, submission->scalar.target_offset,
         &target));
   } else {
@@ -8285,7 +6871,7 @@ static iree_status_t iree_hal_vulkan_queue_record_scalar_native(
         IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE, target.handle, target.offset);
   } else {
     iree_hal_vulkan_atomic_record(
-        &queue->builtins->atomic_pipelines, submission->native_command_buffer,
+        &queue->syms, queue->builtins, submission->native_command_buffer,
         target_address, IREE_HAL_VULKAN_ATOMIC_RECORD_FLAG_NONE,
         submission->scalar.params);
   }
@@ -8554,8 +7140,8 @@ iree_status_t iree_hal_vulkan_queue_submit_atomic(
         "Vulkan queue family %u does not support compute atomics",
         queue->queue_family_index);
   }
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_atomic_validate(
-      &queue->builtins->atomic_pipelines, params));
+  IREE_RETURN_IF_ERROR(
+      iree_hal_vulkan_atomic_validate(queue->builtins, params));
   return iree_hal_vulkan_queue_submit_scalar(
       queue, wait_semaphore_list, signal_semaphore_list, target_buffer,
       target_offset, IREE_HAL_VULKAN_QUEUE_SUBMISSION_KIND_ATOMIC, params,
@@ -8573,44 +7159,25 @@ static iree_status_t iree_hal_vulkan_queue_record_execute_native(
       .count = submission->execute.binding_table_count,
       .bindings = submission->execute.binding_table_bindings,
   };
-  iree_hal_vulkan_command_buffer_descriptor_requirements_t
-      descriptor_requirements;
-  iree_status_t status =
-      iree_hal_vulkan_command_buffer_native_descriptor_pool_requirements(
-          submission->execute.command_buffer, &descriptor_requirements);
-  if (iree_status_is_ok(status) && descriptor_requirements.set_count != 0 &&
-      !iree_all_bits_set(queue->queue_flags, VK_QUEUE_COMPUTE_BIT)) {
-    status = iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "Vulkan descriptor-backed commands require a compute-capable queue");
-  }
-  iree_device_size_t bda_publication_length = 0;
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_vulkan_command_buffer_native_bda_publication_length(
-        submission->execute.command_buffer, &bda_publication_length);
-  }
+  const iree_device_size_t bda_publication_length =
+      iree_hal_vulkan_command_buffer_native_bda_publication_length(
+          submission->execute.command_buffer);
   bool acquired_native_replay = false;
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_vulkan_queue_acquire_native_replay_under_lock(
-        queue, submission, descriptor_requirements,
-        iree_hal_vulkan_command_buffer_native_replay_compatible(
-            submission->execute.command_buffer),
-        bda_publication_length, &acquired_native_replay);
-  }
-  if (!iree_status_is_ok(status) || acquired_native_replay) {
-    return status;
+  IREE_RETURN_IF_ERROR(iree_hal_vulkan_queue_acquire_native_replay_under_lock(
+      queue, submission,
+      iree_hal_vulkan_command_buffer_native_replay_compatible(
+          submission->execute.command_buffer),
+      bda_publication_length, &acquired_native_replay));
+  if (acquired_native_replay) {
+    return iree_ok_status();
   }
 
-  status = iree_hal_vulkan_queue_allocate_native_command_buffer_under_lock(
-      queue, submission);
+  iree_status_t status =
+      iree_hal_vulkan_queue_allocate_native_command_buffer_under_lock(
+          queue, submission);
   if (iree_status_is_ok(status)) {
     status = iree_hal_vulkan_queue_profile_prepare_native_timestamps_under_lock(
         queue, submission);
-  }
-  VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
-  if (iree_status_is_ok(status) && descriptor_requirements.set_count != 0) {
-    status = iree_hal_vulkan_queue_acquire_native_descriptor_pool_under_lock(
-        queue, submission, &descriptor_requirements, &descriptor_pool);
   }
   iree_hal_vulkan_command_buffer_bda_publication_t bda_publication = {0};
   const iree_hal_vulkan_command_buffer_bda_publication_t* bda_publication_ptr =
@@ -8652,12 +7219,11 @@ static iree_status_t iree_hal_vulkan_queue_record_execute_native(
             iree_hal_vulkan_queue_profile_command_buffer_id(submission),
     };
     status = iree_hal_vulkan_command_buffer_record_native(
-        submission->execute.command_buffer, &queue->syms, queue->logical_device,
-        &queue->debug_utils, queue->builtins, submission->native_command_buffer,
-        VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, descriptor_pool,
-        binding_table, bda_publication_ptr, &bda_binding_cache, timestamps,
-        profile_marker.query_pool ? &profile_marker : NULL,
-        queue->host_allocator);
+        submission->execute.command_buffer, &queue->syms, &queue->debug_utils,
+        submission->native_command_buffer,
+        VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, binding_table,
+        bda_publication_ptr, &bda_binding_cache, timestamps,
+        profile_marker.query_pool ? &profile_marker : NULL);
   }
   if (iree_status_is_ok(status) && bda_publication_length != 0) {
     status = iree_hal_vulkan_queue_flush_bda_publication_lease(
@@ -8716,11 +7282,9 @@ iree_status_t iree_hal_vulkan_queue_submit_execute(
         "bindings",
         command_buffer->binding_count);
   }
-  iree_device_size_t execute_bda_publication_length = 0;
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_vulkan_command_buffer_native_bda_publication_length(
-        command_buffer, &execute_bda_publication_length);
-  }
+  const iree_device_size_t execute_bda_publication_length =
+      iree_hal_vulkan_command_buffer_native_bda_publication_length(
+          command_buffer);
   const iree_host_size_t execute_bda_binding_slot_count =
       execute_bda_publication_length != 0 ? command_buffer->binding_count : 0;
   iree_host_size_t execute_payload_storage_length = 0;

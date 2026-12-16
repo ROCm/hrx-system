@@ -524,7 +524,8 @@ static void iree_hal_vulkan_logical_device_destroy(
   }
   iree_hal_vulkan_logical_device_clear_topology_info(device);
   iree_hal_allocator_release(device->device_allocator);
-  iree_hal_vulkan_builtins_deinitialize(&device->builtins);
+  iree_hal_vulkan_builtins_deinitialize(&device->syms, device->logical_device,
+                                        &device->builtins);
   if (device->executable_pipeline_cache) {
     iree_vkDestroyPipelineCache(
         IREE_VULKAN_DEVICE(&device->syms), device->logical_device,
@@ -637,8 +638,6 @@ static void iree_hal_vulkan_native_replay_cache_stats_accumulate(
       target->publication_skip_count, source->publication_skip_count);
   target->publication_update_count = iree_hal_vulkan_stats_saturating_add(
       target->publication_update_count, source->publication_update_count);
-  target->descriptor_bypass_count = iree_hal_vulkan_stats_saturating_add(
-      target->descriptor_bypass_count, source->descriptor_bypass_count);
   target->profile_bypass_count = iree_hal_vulkan_stats_saturating_add(
       target->profile_bypass_count, source->profile_bypass_count);
   target->one_shot_bypass_count = iree_hal_vulkan_stats_saturating_add(
@@ -1663,8 +1662,8 @@ static iree_status_t iree_hal_vulkan_logical_device_initialize_from_plan(
   }
   if (iree_status_is_ok(status)) {
     status = iree_hal_vulkan_builtins_initialize(
-        &device->syms, device->logical_device, &device->physical_device,
-        device->enabled_features, &device->builtins);
+        &device->syms, device->logical_device, device->enabled_features,
+        &device->builtins);
   }
   if (iree_status_is_ok(status)) {
     status = iree_hal_vulkan_logical_device_initialize_allocator(device,

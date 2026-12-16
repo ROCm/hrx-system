@@ -80,9 +80,9 @@ kernel.def @classify_f64() {
 // ----
                OpCapability Shader
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Float16
                OpCapability Float64
+               OpCapability Int64
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpMemoryModel PhysicalStorageBuffer64 GLSL450
                OpEntryPoint GLCompute %classify_f16 "classify_f16"
@@ -157,16 +157,17 @@ kernel.def @classify_f64() {
                OpDecorate %_runtimearr_ulong ArrayStride 8
                OpDecorate %_struct_25 Block
                OpMemberDecorate %_struct_25 0 Offset 0
+               OpMemberDecorate %_struct_25 0 NonWritable
                OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
                OpDecorate %_arr_uint_uint_4 ArrayStride 4
-               OpDecorate %_struct_193 Block
-               OpMemberDecorate %_struct_193 0 Offset 0
-               OpMemberDecorate %_struct_193 1 Offset 8
-               OpMemberDecorate %_struct_193 2 Offset 16
-               OpMemberDecorate %_struct_193 3 Offset 20
-               OpMemberDecorate %_struct_193 4 Offset 24
-               OpMemberDecorate %_struct_193 5 Offset 28
-               OpMemberDecorate %_struct_193 6 Offset 32
+               OpDecorate %_struct_187 Block
+               OpMemberDecorate %_struct_187 0 Offset 0
+               OpMemberDecorate %_struct_187 1 Offset 8
+               OpMemberDecorate %_struct_187 2 Offset 16
+               OpMemberDecorate %_struct_187 3 Offset 20
+               OpMemberDecorate %_struct_187 4 Offset 24
+               OpMemberDecorate %_struct_187 5 Offset 28
+               OpMemberDecorate %_struct_187 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
        %half = OpTypeFloat 16
@@ -203,7 +204,7 @@ kernel.def @classify_f64() {
   %ulong_8_0 = OpConstant %ulong 8
  %ulong_12_0 = OpConstant %ulong 12
      %double = OpTypeFloat 64
-   %ulong_32 = OpConstant %ulong 32
+     %v2uint = OpTypeVector %uint 2
       %int_3 = OpConstant %int 3
     %int_1_2 = OpConstant %int 1
     %int_0_2 = OpConstant %int 0
@@ -215,9 +216,9 @@ kernel.def @classify_f64() {
  %ulong_12_1 = OpConstant %ulong 12
      %uint_4 = OpConstant %uint 4
 %_arr_uint_uint_4 = OpTypeArray %uint %uint_4
-%_struct_193 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint %_arr_uint_uint_4
-%_ptr_PushConstant__struct_193 = OpTypePointer PushConstant %_struct_193
-          %2 = OpVariable %_ptr_PushConstant__struct_193 PushConstant
+%_struct_187 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint %_arr_uint_uint_4
+%_ptr_PushConstant__struct_187 = OpTypePointer PushConstant %_struct_187
+          %2 = OpVariable %_ptr_PushConstant__struct_187 PushConstant
 %classify_f16 = OpFunction %void None %4
           %5 = OpLabel
          %12 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
@@ -324,58 +325,52 @@ kernel.def @classify_f64() {
         %129 = OpLoad %uint %128 Aligned 4
         %130 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
         %131 = OpLoad %uint %130 Aligned 4
-        %132 = OpUConvert %ulong %129
-        %133 = OpUConvert %ulong %131
-        %135 = OpShiftLeftLogical %ulong %133 %ulong_32
-        %136 = OpBitwiseOr %ulong %135 %132
-      %lhs_1 = OpBitcast %double %136
-        %138 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_2
+        %133 = OpCompositeConstruct %v2uint %129 %131
+      %lhs_1 = OpBitcast %double %133
+        %135 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_2
+        %136 = OpLoad %uint %135 Aligned 4
+        %138 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_3
         %139 = OpLoad %uint %138 Aligned 4
-        %141 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_3
-        %142 = OpLoad %uint %141 Aligned 4
-        %143 = OpUConvert %ulong %139
-        %144 = OpUConvert %ulong %142
-        %145 = OpShiftLeftLogical %ulong %144 %ulong_32
-        %146 = OpBitwiseOr %ulong %145 %143
-      %rhs_1 = OpBitcast %double %146
-        %148 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
-        %149 = OpLoad %ulong %148 Aligned 8
-        %150 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_25 %149
-        %151 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
-        %152 = OpLoad %uint %151 Aligned 4
-        %153 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %150 %int_0 %152
-   %output_1 = OpLoad %ulong %153 Aligned 8
-        %155 = OpFOrdEqual %bool %lhs_1 %lhs_1
-        %156 = OpFOrdEqual %bool %rhs_1 %rhs_1
-  %ordered_1 = OpLogicalAnd %bool %155 %156
-        %158 = OpFUnordNotEqual %bool %lhs_1 %lhs_1
-        %159 = OpFUnordNotEqual %bool %rhs_1 %rhs_1
-%unordered_1 = OpLogicalOr %bool %158 %159
+        %140 = OpCompositeConstruct %v2uint %136 %139
+      %rhs_1 = OpBitcast %double %140
+        %142 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
+        %143 = OpLoad %ulong %142 Aligned 8
+        %144 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_25 %143
+        %145 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
+        %146 = OpLoad %uint %145 Aligned 4
+        %147 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %144 %int_0 %146
+   %output_1 = OpLoad %ulong %147 Aligned 8
+        %149 = OpFOrdEqual %bool %lhs_1 %lhs_1
+        %150 = OpFOrdEqual %bool %rhs_1 %rhs_1
+  %ordered_1 = OpLogicalAnd %bool %149 %150
+        %152 = OpFUnordNotEqual %bool %lhs_1 %lhs_1
+        %153 = OpFUnordNotEqual %bool %rhs_1 %rhs_1
+%unordered_1 = OpLogicalOr %bool %152 %153
 %ordered_word_1 = OpSelect %int %ordered_1 %int_1_2 %int_0_2
 %unordered_word_1 = OpSelect %int %unordered_1 %int_1_2 %int_0_2
-        %166 = OpIAdd %ulong %output_1 %ulong_0_1
-        %167 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %166
-               OpStore %167 %ordered_word_1 Aligned 4
-        %169 = OpIAdd %ulong %output_1 %ulong_4_1
-        %170 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %169
-               OpStore %170 %unordered_word_1 Aligned 4
+        %160 = OpIAdd %ulong %output_1 %ulong_0_1
+        %161 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %160
+               OpStore %161 %ordered_word_1 Aligned 4
+        %163 = OpIAdd %ulong %output_1 %ulong_4_1
+        %164 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %163
+               OpStore %164 %unordered_word_1 Aligned 4
      %left_1 = OpCompositeConstruct %v4double %lhs_1 %lhs_1 %lhs_1 %lhs_1
     %right_1 = OpCompositeConstruct %v4double %rhs_1 %rhs_1 %rhs_1 %rhs_1
-        %175 = OpFOrdEqual %v4bool %left_1 %left_1
-        %176 = OpFOrdEqual %v4bool %right_1 %right_1
-%ordered_lanes_1 = OpLogicalAnd %v4bool %175 %176
-        %178 = OpFUnordNotEqual %v4bool %left_1 %left_1
-        %179 = OpFUnordNotEqual %v4bool %right_1 %right_1
-%unordered_lanes_1 = OpLogicalOr %v4bool %178 %179
+        %169 = OpFOrdEqual %v4bool %left_1 %left_1
+        %170 = OpFOrdEqual %v4bool %right_1 %right_1
+%ordered_lanes_1 = OpLogicalAnd %v4bool %169 %170
+        %172 = OpFUnordNotEqual %v4bool %left_1 %left_1
+        %173 = OpFUnordNotEqual %v4bool %right_1 %right_1
+%unordered_lanes_1 = OpLogicalOr %v4bool %172 %173
 %ordered_lane_1 = OpCompositeExtract %bool %ordered_lanes_1 0
 %unordered_lane_1 = OpCompositeExtract %bool %unordered_lanes_1 0
 %ordered_lane_word_1 = OpSelect %int %ordered_lane_1 %int_1_2 %int_0_2
 %unordered_lane_word_1 = OpSelect %int %unordered_lane_1 %int_1_2 %int_0_2
-        %186 = OpIAdd %ulong %output_1 %ulong_8_1
-        %187 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %186
-               OpStore %187 %ordered_lane_word_1 Aligned 4
-        %189 = OpIAdd %ulong %output_1 %ulong_12_1
-        %190 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %189
-               OpStore %190 %unordered_lane_word_1 Aligned 4
+        %180 = OpIAdd %ulong %output_1 %ulong_8_1
+        %181 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %180
+               OpStore %181 %ordered_lane_word_1 Aligned 4
+        %183 = OpIAdd %ulong %output_1 %ulong_12_1
+        %184 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %183
+               OpStore %184 %unordered_lane_word_1 Aligned 4
                OpReturn
                OpFunctionEnd

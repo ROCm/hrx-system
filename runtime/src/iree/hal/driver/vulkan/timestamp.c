@@ -6,11 +6,10 @@
 
 #include "iree/hal/driver/vulkan/timestamp.h"
 
-#include "iree/base/internal/debugging.h"
 #include "iree/hal/driver/vulkan/allocator.h"
 #include "iree/hal/driver/vulkan/barrier.h"
 #include "iree/hal/driver/vulkan/buffer.h"
-#include "iree/hal/driver/vulkan/device/library.h"
+#include "iree/hal/driver/vulkan/executable.h"
 
 void iree_hal_vulkan_timestamp_pipeline_initialize(
     VkDriverId driver_id, iree_hal_vulkan_timestamp_pipeline_t* out_pipeline) {
@@ -46,51 +45,14 @@ static iree_status_t iree_hal_vulkan_timestamp_pipeline_prepare(
   if (pipeline->handle) {
     return iree_ok_status();
   }
-  const VkPushConstantRange push_constant_range = {
-      .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
-      .size = sizeof(uint64_t[3]),
-  };
-  const VkPipelineLayoutCreateInfo layout_info = {
-      .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-      .pushConstantRangeCount = 1,
-      .pPushConstantRanges = &push_constant_range,
-  };
-  IREE_LEAK_CHECK_DISABLE_PUSH();
-  iree_status_t status =
-      iree_vkCreatePipelineLayout(IREE_VULKAN_DEVICE(syms), logical_device,
-                                  &layout_info, NULL, &pipeline->layout);
-  const iree_const_byte_span_t code =
-      iree_hal_vulkan_device_library_lookup(IREE_SV("timestamp_resolve.spv"));
-  const VkShaderModuleCreateInfo module_info = {
-      .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-      .codeSize = code.data_length,
-      .pCode = (const uint32_t*)code.data,
-  };
-  VkShaderModule module = VK_NULL_HANDLE;
+  iree_status_t status = iree_hal_vulkan_create_bda_layout(
+      syms, logical_device,
+      sizeof(iree_hal_vulkan_bda_dispatch_root_v1_t) + sizeof(uint32_t[5]),
+      &pipeline->layout);
   if (iree_status_is_ok(status)) {
-    status = iree_vkCreateShaderModule(IREE_VULKAN_DEVICE(syms), logical_device,
-                                       &module_info, NULL, &module);
-  }
-  if (iree_status_is_ok(status)) {
-    const VkComputePipelineCreateInfo pipeline_info = {
-        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-        .stage =
-            {
-                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-                .module = module,
-                .pName = "main",
-            },
-        .layout = pipeline->layout,
-    };
-    status = iree_vkCreateComputePipelines(
-        IREE_VULKAN_DEVICE(syms), logical_device, VK_NULL_HANDLE, 1,
-        &pipeline_info, NULL, &pipeline->handle);
-  }
-  IREE_LEAK_CHECK_DISABLE_POP();
-  if (module) {
-    iree_vkDestroyShaderModule(IREE_VULKAN_DEVICE(syms), logical_device, module,
-                               NULL);
+    status = iree_hal_vulkan_create_builtin_pipeline(
+        syms, logical_device, pipeline->layout,
+        IREE_SV("timestamp_resolve.spv"), &pipeline->handle);
   }
   if (!iree_status_is_ok(status)) {
     iree_hal_vulkan_timestamp_pipeline_deinitialize(syms, logical_device,
@@ -169,23 +131,14 @@ iree_status_t iree_hal_vulkan_timestamp_state_prepare(
   IREE_RETURN_IF_ERROR(iree_hal_vulkan_allocator_allocate_direct_buffer(
       device_allocator, &spec,
       (iree_device_size_t)resolve_count * sizeof(uint64_t), &buffer));
-  VkDeviceMemory memory = VK_NULL_HANDLE;
-  VkBuffer handle = VK_NULL_HANDLE;
-  VkDeviceAddress address = 0;
-  iree_status_t status =
-      iree_hal_vulkan_buffer_handle(buffer, &memory, &handle);
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_vulkan_buffer_device_address(buffer, &address);
-  }
+  iree_hal_vulkan_resolved_buffer_t resolved;
+  iree_status_t status = iree_hal_vulkan_buffer_resolve(buffer, 0, &resolved);
   if (iree_status_is_ok(status)) {
     iree_hal_buffer_release(state->resolve_buffer);
     state->resolve_buffer = buffer;
-    state->resolve_handle = handle;
-    state->resolve_offset =
-        iree_hal_vulkan_buffer_native(buffer)
-            ->bindings[IREE_HAL_VULKAN_BUFFER_BINDING_RESOURCE]
-            .vulkan.offset;
-    state->resolve_address = address;
+    state->resolve_handle = resolved.handle;
+    state->resolve_offset = resolved.offset;
+    state->resolve_address = resolved.address;
     state->resolve_capacity = resolve_count;
   } else {
     iree_hal_buffer_release(buffer);
@@ -295,15 +248,33 @@ static void iree_hal_vulkan_timestamp_record_scatter(
   };
   iree_vkCmdPipelineBarrier2(IREE_VULKAN_DEVICE(syms), command_buffer,
                              &dependency);
-  const uint64_t constants[] = {state->resolve_address + offset,
-                                target_table + offset, count};
   iree_vkCmdBindPipeline(IREE_VULKAN_DEVICE(syms), command_buffer,
                          VK_PIPELINE_BIND_POINT_COMPUTE,
                          state->pipeline->handle);
-  iree_vkCmdPushConstants(IREE_VULKAN_DEVICE(syms), command_buffer,
-                          state->pipeline->layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                          0, sizeof(constants), constants);
-  iree_vkCmdDispatch(IREE_VULKAN_DEVICE(syms), command_buffer, 1, 1, 1);
+  // Stay within Vulkan's guaranteed grid size and a signed 32-bit byte
+  // displacement from each base address. Each invocation delivers one tick.
+  const uint32_t width = 64;
+  while (count) {
+    const uint32_t batch = iree_min(count, width * 65535u);
+    const VkDeviceAddress values = state->resolve_address + offset;
+    const VkDeviceAddress slots = target_table + offset;
+    const uint32_t constants[] = {
+        (uint32_t)values,
+        (uint32_t)(values >> 32),
+        (uint32_t)slots,
+        (uint32_t)(slots >> 32),
+        batch,
+    };
+    iree_vkCmdPushConstants(IREE_VULKAN_DEVICE(syms), command_buffer,
+                            state->pipeline->layout,
+                            VK_SHADER_STAGE_COMPUTE_BIT,
+                            sizeof(iree_hal_vulkan_bda_dispatch_root_v1_t),
+                            sizeof(constants), constants);
+    iree_vkCmdDispatch(IREE_VULKAN_DEVICE(syms), command_buffer,
+                       (batch + width - 1) / width, 1, 1);
+    offset += (VkDeviceSize)batch * sizeof(uint64_t);
+    count -= batch;
+  }
 }
 
 static bool iree_hal_vulkan_timestamp_matches_range(

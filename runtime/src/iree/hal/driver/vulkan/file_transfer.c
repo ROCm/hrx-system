@@ -346,7 +346,7 @@ static void iree_hal_vulkan_file_window_copy(
   }
   if (iree_status_is_ok(status)) {
     status = iree_hal_vulkan_queue_submit_native_transfer(
-        transfer->queue, window->count, window->copies, 0, &barriers,
+        transfer->queue, window->count, window->copies, &barriers,
         (iree_hal_vulkan_queue_completion_action_t){
             .fn = iree_hal_vulkan_file_copy_complete,
             .user_data = window,
@@ -566,7 +566,7 @@ static iree_status_t iree_hal_vulkan_file_metadata_acquire(
                 .target_access_mask = VK_ACCESS_2_HOST_READ_BIT}};
   transfer->metadata.pending = true;
   iree_status_t status = iree_hal_vulkan_queue_submit_native_transfer(
-      transfer->queue, 1, &transfer->metadata.copy, 0, &barriers,
+      transfer->queue, 1, &transfer->metadata.copy, &barriers,
       (iree_hal_vulkan_queue_completion_action_t){
           .fn = iree_hal_vulkan_file_metadata_complete,
           .user_data = transfer,

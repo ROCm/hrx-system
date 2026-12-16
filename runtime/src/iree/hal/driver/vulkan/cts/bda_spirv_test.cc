@@ -498,15 +498,10 @@ static void ExpectNativeBindingRange(iree_hal_buffer_t* root,
   EXPECT_EQ(view_resource.offset, root_resource.offset + offset);
   EXPECT_EQ(view_address, root_address + offset);
 
-  VkDeviceAddress packet_address = 0;
-  IREE_ASSERT_OK(iree_hal_vulkan_buffer_device_address(view, &packet_address));
-  EXPECT_EQ(packet_address, view_address);
-  iree_hal_buffer_t* backing = nullptr;
-  IREE_ASSERT_OK(iree_hal_vulkan_buffer_resolve_backing(view, &backing));
-  iree_device_size_t packet_offset = 0;
-  IREE_ASSERT_OK(iree_hal_vulkan_buffer_resolve_backing_offset(view, backing, 0,
-                                                               &packet_offset));
-  EXPECT_EQ(packet_offset, view_resource.offset);
+  iree_hal_vulkan_resolved_buffer_t resolved;
+  IREE_ASSERT_OK(iree_hal_vulkan_buffer_resolve(view, 0, &resolved));
+  EXPECT_EQ(resolved.address, view_address);
+  EXPECT_EQ(resolved.offset, view_resource.offset);
 }
 
 TEST_P(BdaSpirvTest, OwnedPoolHonorsOveralignedDeviceAddresses) {
@@ -1087,18 +1082,9 @@ TEST_P(BdaSpirvTest, CommandBufferCachesBdaPublicationRequirements) {
       iree_hal_vulkan_command_buffer_has_native_commands(command_buffer));
   EXPECT_EQ(iree_hal_vulkan_command_buffer_dispatch_count(command_buffer), 2u);
 
-  iree_hal_vulkan_command_buffer_descriptor_requirements_t requirements = {0};
-  IREE_ASSERT_OK(
-      iree_hal_vulkan_command_buffer_native_descriptor_pool_requirements(
-          command_buffer, &requirements));
-  EXPECT_EQ(requirements.set_count, 0u);
-  EXPECT_EQ(requirements.sampler_count, 0u);
-  EXPECT_EQ(requirements.uniform_buffer_count, 0u);
-  EXPECT_EQ(requirements.storage_buffer_count, 0u);
-
-  iree_device_size_t bda_publication_length = 0;
-  IREE_ASSERT_OK(iree_hal_vulkan_command_buffer_native_bda_publication_length(
-      command_buffer, &bda_publication_length));
+  const auto bda_publication_length =
+      iree_hal_vulkan_command_buffer_native_bda_publication_length(
+          command_buffer);
   EXPECT_EQ(bda_publication_length,
             (bindings.count + oversized_bindings.size()) * sizeof(uint64_t));
 }

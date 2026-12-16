@@ -18,7 +18,7 @@ function(loom_kernel_binary)
   set(CMAKE_ADD_CUSTOM_COMMAND_DEPENDS_EXPLICIT_ONLY ON)
   cmake_parse_arguments(
     _RULE
-    "TESTONLY"
+    "TESTONLY;HOST_SPIRV"
     "NAME;COMPONENT;TARGET;OUTPUT"
     "SRCS;LIBRARIES;ROOTS;CONFIGS;HOST_AMDGPU_TARGETS"
     ${ARGN}
@@ -46,16 +46,16 @@ function(loom_kernel_binary)
 
   iree_package_target_name(_PROFILE "${_RULE_TARGET}")
   get_target_property(_AVAILABLE "${_PROFILE}" LOOM_PROFILE_AVAILABLE)
-  if(NOT _AVAILABLE AND NOT _RULE_HOST_AMDGPU_TARGETS)
-    message(FATAL_ERROR
-      "loom_kernel_binary ${_RULE_NAME} requires available profile ${_RULE_TARGET}")
-  endif()
   get_target_property(_COMPILER_TARGET "${_PROFILE}" LOOM_COMPILER_TARGET)
-  if(_RULE_HOST_AMDGPU_TARGETS)
-    _loom_amdgpu_host_tools(_LINK_TOOL _COMPILE_TOOL ${_RULE_HOST_AMDGPU_TARGETS})
-  else()
+  if(_RULE_HOST_AMDGPU_TARGETS OR _RULE_HOST_SPIRV)
+    _loom_kernel_host_tools(_LINK_TOOL _COMPILE_TOOL
+      "${_RULE_HOST_AMDGPU_TARGETS}" "${_RULE_HOST_SPIRV}")
+  elseif(_AVAILABLE)
     _loom_host_tool(_LINK_TOOL loom-link)
     _loom_host_tool(_COMPILE_TOOL loom-compile)
+  else()
+    message(FATAL_ERROR
+      "loom_kernel_binary ${_RULE_NAME} requires available profile ${_RULE_TARGET}")
   endif()
   _loom_link_input_paths(_SOURCES _SOURCE_TARGETS _SOURCE_FILES ${_RULE_SRCS})
   _loom_link_input_paths(_LIBRARY_PATHS _LIBRARY_TARGETS _LIBRARY_FILES ${_RULE_LIBRARIES})
@@ -73,6 +73,11 @@ function(loom_kernel_binary)
   get_filename_component(_OUTPUT_DIRECTORY "${_OUTPUT}" DIRECTORY)
   file(MAKE_DIRECTORY "${_OUTPUT_DIRECTORY}")
   set(_DIRECT_MODULES ${_LIBRARIES})
+  set(_BYTECODE_ARGS
+    "--to=bc"
+    "--module-name=${_RULE_COMPONENT}"
+    "$<$<NOT:$<CONFIG:Debug>>:--strip-debug>"
+  )
 
   if(_SOURCES)
     set(_SOURCE_MODULE "${_STEM}.sources.loombc")
@@ -82,7 +87,7 @@ function(loom_kernel_binary)
       "--strict-deps"
       "--dependency-component=${_RULE_COMPONENT}"
       "--dependency-report=${_DEPENDENCY_REPORT}"
-      "--to=bc"
+      ${_BYTECODE_ARGS}
       "--output=${_SOURCE_MODULE}"
       ${_SOURCES}
     )
@@ -103,7 +108,7 @@ function(loom_kernel_binary)
     "--mode=link"
     "--strip-check"
     "--require-resolved-config"
-    "--to=bc"
+    ${_BYTECODE_ARGS}
     "--output=${_LINKED_MODULE}"
   )
   if(_RULE_ROOTS)

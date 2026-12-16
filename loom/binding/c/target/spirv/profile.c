@@ -167,6 +167,8 @@ static loomc_string_view_t loomc_spirv_profile_environment_name(
   switch (environment) {
     case LOOMC_SPIRV_ENVIRONMENT_MAX_SPIRV_VERSION:
       return loomc_make_cstring_view("spirv.max_spirv_version");
+    case LOOMC_SPIRV_ENVIRONMENT_VULKAN_MEMORY_MODEL:
+      return loomc_make_cstring_view("spirv.vulkan.memory_model");
     case LOOMC_SPIRV_ENVIRONMENT_UNKNOWN:
     case LOOMC_SPIRV_ENVIRONMENT_COUNT:
       return loomc_make_cstring_view("spirv.unknown");
@@ -435,11 +437,15 @@ static loomc_status_t loomc_spirv_profile_apply_environment_fact(
     loomc_result_t* result) {
   return loomc_spirv_profile_apply_numeric_fact(
       "environment", loomc_spirv_profile_environment_name(environment), state,
-      value, UINT32_MAX, provenance, &environment_states[environment], result);
+      value,
+      environment == LOOMC_SPIRV_ENVIRONMENT_VULKAN_MEMORY_MODEL ? 1
+                                                                 : UINT32_MAX,
+      provenance, &environment_states[environment], result);
 }
 
 static loomc_status_t loomc_spirv_profile_apply_loom_feature_bits(
-    loom_spirv_feature_bits_t feature_bits, loomc_string_view_t provenance,
+    loom_spirv_feature_bits_t feature_bits, loomc_target_fact_state_t state,
+    loomc_string_view_t provenance,
     loomc_spirv_feature_states_t* feature_states, loomc_result_t* result) {
   for (uint32_t i = LOOMC_SPIRV_FEATURE_UNKNOWN + 1;
        i < LOOMC_SPIRV_FEATURE_COUNT; ++i) {
@@ -450,8 +456,7 @@ static loomc_status_t loomc_spirv_profile_apply_loom_feature_bits(
       continue;
     }
     LOOMC_RETURN_IF_ERROR(loomc_spirv_profile_apply_feature_fact(
-        feature, LOOMC_TARGET_FACT_STATE_TRUE, provenance, feature_states,
-        result));
+        feature, state, provenance, feature_states, result));
     if (!loomc_result_succeeded(result)) {
       return loomc_ok_status();
     }
@@ -468,6 +473,7 @@ static loomc_status_t loomc_spirv_profile_apply_preset(
     case LOOMC_SPIRV_PROFILE_PRESET_VULKAN_1_3_BDA:
       return loomc_spirv_profile_apply_loom_feature_bits(
           LOOM_SPIRV_FEATURE_PROFILE_VULKAN_1_3_BDA,
+          LOOMC_TARGET_FACT_STATE_TRUE,
           loomc_make_cstring_view("preset:vulkan1.3-bda"), feature_states,
           result);
   }
@@ -549,6 +555,15 @@ static loomc_status_t loomc_spirv_profile_apply_options(
   if (loomc_status_is_ok(status) && loomc_result_succeeded(result)) {
     status = loomc_spirv_profile_apply_explicit_environment_facts(
         options, environment_states, result);
+  }
+  const loomc_spirv_numeric_fact_state_t* model =
+      &environment_states[LOOMC_SPIRV_ENVIRONMENT_VULKAN_MEMORY_MODEL];
+  if (loomc_status_is_ok(status) && loomc_result_succeeded(result) &&
+      model->state == LOOMC_TARGET_FACT_STATE_FALSE) {
+    status = loomc_spirv_profile_apply_loom_feature_bits(
+        LOOM_SPIRV_FEATURE_REQUIRES_VULKAN_MEMORY_MODEL,
+        LOOMC_TARGET_FACT_STATE_FALSE, model->provenance, feature_states,
+        result);
   }
   return status;
 }
@@ -817,6 +832,9 @@ static loomc_status_t loomc_spirv_target_profile_create_from_states(
     const loomc_spirv_profile_options_t* options, loomc_result_t* result,
     loomc_allocator_t allocator, loomc_target_profile_t** out_profile) {
   loom_spirv_subgroup_properties_t subgroup = {0};
+  const bool requires_glsl450 =
+      environment_states[LOOMC_SPIRV_ENVIRONMENT_VULKAN_MEMORY_MODEL].state ==
+      LOOMC_TARGET_FACT_STATE_FALSE;
   loomc_spirv_target_profile_storage_t* profile_storage = NULL;
   loomc_status_t status = loomc_allocator_malloc(
       allocator, sizeof(*profile_storage), (void**)&profile_storage);
@@ -844,6 +862,9 @@ static loomc_status_t loomc_spirv_target_profile_create_from_states(
         identifier, feature_bits, result);
     if (loomc_status_is_ok(status) && loomc_result_succeeded(result)) {
       loom_spirv_feature_set_prepare(feature_bits,
+                                     requires_glsl450
+                                         ? LOOM_SPIRV_MEMORY_MODEL_GLSL450
+                                         : LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED,
                                      &profile_storage->feature_set);
     }
   }
@@ -876,6 +897,7 @@ static loomc_status_t loomc_spirv_target_profile_create_from_states(
         has_target_bundle ? &profile_storage->bundle_storage.bundle : NULL,
         explicit_fields, subgroup, cooperative_properties,
         &profile_storage->profile);
+    profile_storage->profile.requires_glsl450 = requires_glsl450;
     status = loomc_target_profile_create(
         target_environment, identifier, &profile_storage->profile.base,
         loomc_spirv_target_profile_destroy, allocator, out_profile);
@@ -931,9 +953,13 @@ static loomc_target_fact_state_t loomc_spirv_profile_feature_state(
     return loomc_spirv_feature_states_get(&query->storage->feature_states,
                                           feature);
   }
-  return (loomc_spirv_profile_query_feature_bits(query) &
-          loom_spirv_feature_atom_bit(
-              loomc_spirv_feature_atom_from_public(feature)))
+  const loom_spirv_feature_bits_t bit = loom_spirv_feature_atom_bit(
+      loomc_spirv_feature_atom_from_public(feature));
+  if (query->profile->requires_glsl450 &&
+      (bit & LOOM_SPIRV_FEATURE_REQUIRES_VULKAN_MEMORY_MODEL)) {
+    return LOOMC_TARGET_FACT_STATE_FALSE;
+  }
+  return (loomc_spirv_profile_query_feature_bits(query) & bit)
              ? LOOMC_TARGET_FACT_STATE_TRUE
              : LOOMC_TARGET_FACT_STATE_UNKNOWN;
 }
@@ -1018,6 +1044,9 @@ static void loomc_spirv_profile_query_feature_set(
     return;
   }
   loom_spirv_feature_set_prepare(loomc_spirv_profile_query_feature_bits(query),
+                                 query->profile->requires_glsl450
+                                     ? LOOM_SPIRV_MEMORY_MODEL_GLSL450
+                                     : LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED,
                                  temporary);
   *out_feature_set = temporary;
 }
@@ -1123,6 +1152,13 @@ loomc_status_t loomc_spirv_target_profile_refine(
     feature_states.true_bits =
         loomc_spirv_profile_query_feature_bits(&base_query);
     feature_states.known_bits = feature_states.true_bits;
+    if (base_query.profile->requires_glsl450) {
+      environment_states[LOOMC_SPIRV_ENVIRONMENT_VULKAN_MEMORY_MODEL] =
+          (loomc_spirv_numeric_fact_state_t){
+              .state = LOOMC_TARGET_FACT_STATE_FALSE,
+              .provenance = provenance,
+          };
+    }
     for (uint32_t i = LOOMC_SPIRV_FEATURE_UNKNOWN + 1;
          i < LOOMC_SPIRV_FEATURE_COUNT; ++i) {
       if (loomc_spirv_feature_states_get(&feature_states,
@@ -1211,6 +1247,9 @@ loomc_status_t loomc_spirv_target_profile_query_environment(
         .state = query.storage->environment_states[environment].state,
         .value = query.storage->environment_states[environment].value,
     };
+  } else if (environment == LOOMC_SPIRV_ENVIRONMENT_VULKAN_MEMORY_MODEL &&
+             query.profile->requires_glsl450) {
+    out_value->state = LOOMC_TARGET_FACT_STATE_FALSE;
   }
   return loomc_ok_status();
 }

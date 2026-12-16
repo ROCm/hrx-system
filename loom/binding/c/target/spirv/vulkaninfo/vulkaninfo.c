@@ -311,8 +311,8 @@ static loomc_status_t loomc_spirv_vulkaninfo_add_limit_fact(
 
 static loomc_status_t loomc_spirv_vulkaninfo_add_environment_fact(
     loomc_spirv_vulkaninfo_import_t* import,
-    loomc_spirv_environment_t environment, uint64_t value,
-    loomc_string_view_t provenance) {
+    loomc_spirv_environment_t environment, loomc_target_fact_state_t state,
+    uint64_t value, loomc_string_view_t provenance) {
   if (!loomc_result_succeeded(import->result)) {
     return loomc_ok_status();
   }
@@ -324,7 +324,7 @@ static loomc_status_t loomc_spirv_vulkaninfo_add_environment_fact(
   import->environment_facts[import->environment_fact_count++] =
       (loomc_spirv_environment_fact_t){
           .environment = environment,
-          .state = LOOMC_TARGET_FACT_STATE_TRUE,
+          .state = state,
           .value = value,
           .provenance = provenance,
       };
@@ -374,19 +374,25 @@ static loomc_status_t loomc_spirv_vulkaninfo_add_bool_feature(
                                                  provenance);
 }
 
-static loomc_status_t loomc_spirv_vulkaninfo_add_bool_pair_feature(
-    loomc_spirv_vulkaninfo_import_t* import, iree_string_view_t object,
-    iree_string_view_t lhs_key, iree_string_view_t rhs_key,
-    loomc_spirv_feature_t feature, loomc_string_view_t provenance) {
-  loomc_target_fact_state_t lhs_state = LOOMC_TARGET_FACT_STATE_UNKNOWN;
+static loomc_status_t loomc_spirv_vulkaninfo_add_memory_model(
+    loomc_spirv_vulkaninfo_import_t* import, iree_string_view_t object) {
+  loomc_target_fact_state_t model = LOOMC_TARGET_FACT_STATE_UNKNOWN;
   LOOMC_RETURN_IF_ERROR(loomc_spirv_vulkaninfo_read_bool_feature(
-      import, object, lhs_key, &lhs_state));
-  loomc_target_fact_state_t rhs_state = LOOMC_TARGET_FACT_STATE_UNKNOWN;
+      import, object, IREE_SV("vulkanMemoryModel"), &model));
+  loomc_target_fact_state_t device = LOOMC_TARGET_FACT_STATE_UNKNOWN;
   LOOMC_RETURN_IF_ERROR(loomc_spirv_vulkaninfo_read_bool_feature(
-      import, object, rhs_key, &rhs_state));
+      import, object, IREE_SV("vulkanMemoryModelDeviceScope"), &device));
+  if (model != LOOMC_TARGET_FACT_STATE_UNKNOWN) {
+    LOOMC_RETURN_IF_ERROR(loomc_spirv_vulkaninfo_add_environment_fact(
+        import, LOOMC_SPIRV_ENVIRONMENT_VULKAN_MEMORY_MODEL, model,
+        model == LOOMC_TARGET_FACT_STATE_TRUE,
+        loomc_make_cstring_view("vulkaninfo:vulkanMemoryModel")));
+  }
   return loomc_spirv_vulkaninfo_add_feature_fact(
-      import, feature,
-      loomc_spirv_vulkaninfo_and_fact_states(lhs_state, rhs_state), provenance);
+      import, LOOMC_SPIRV_FEATURE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE,
+      loomc_spirv_vulkaninfo_and_fact_states(model, device),
+      loomc_make_cstring_view(
+          "vulkaninfo:vulkanMemoryModel+vulkanMemoryModelDeviceScope"));
 }
 
 static loomc_status_t loomc_spirv_vulkaninfo_flag_visitor(
@@ -944,8 +950,8 @@ static loomc_status_t loomc_spirv_vulkaninfo_add_api_version(
       loomc_spirv_max_version_from_vulkan_api_version(vulkan_major,
                                                       vulkan_minor);
   LOOMC_RETURN_IF_ERROR(loomc_spirv_vulkaninfo_add_environment_fact(
-      import, LOOMC_SPIRV_ENVIRONMENT_MAX_SPIRV_VERSION, max_spirv_version,
-      provenance));
+      import, LOOMC_SPIRV_ENVIRONMENT_MAX_SPIRV_VERSION,
+      LOOMC_TARGET_FACT_STATE_TRUE, max_spirv_version, provenance));
   if (vulkan_major > 1 || (vulkan_major == 1 && vulkan_minor >= 1)) {
     return loomc_spirv_vulkaninfo_add_feature_fact(
         import, LOOMC_SPIRV_FEATURE_GROUP_NON_UNIFORM,
@@ -1601,18 +1607,10 @@ static loomc_status_t loomc_spirv_vulkaninfo_import_features_from_structs(
       import, atomic_int64_features, kLoomcSpirvVulkaninfoAtomicInt64Fields,
       sizeof(kLoomcSpirvVulkaninfoAtomicInt64Fields) /
           sizeof(kLoomcSpirvVulkaninfoAtomicInt64Fields[0])));
-  LOOMC_RETURN_IF_ERROR(loomc_spirv_vulkaninfo_add_bool_pair_feature(
-      import, vulkan12_features, IREE_SV("vulkanMemoryModel"),
-      IREE_SV("vulkanMemoryModelDeviceScope"),
-      LOOMC_SPIRV_FEATURE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE,
-      loomc_make_cstring_view(
-          "vulkaninfo:vulkanMemoryModel+vulkanMemoryModelDeviceScope")));
-  LOOMC_RETURN_IF_ERROR(loomc_spirv_vulkaninfo_add_bool_pair_feature(
-      import, memory_model_features, IREE_SV("vulkanMemoryModel"),
-      IREE_SV("vulkanMemoryModelDeviceScope"),
-      LOOMC_SPIRV_FEATURE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE,
-      loomc_make_cstring_view(
-          "vulkaninfo:vulkanMemoryModel+vulkanMemoryModelDeviceScope")));
+  LOOMC_RETURN_IF_ERROR(
+      loomc_spirv_vulkaninfo_add_memory_model(import, vulkan12_features));
+  LOOMC_RETURN_IF_ERROR(
+      loomc_spirv_vulkaninfo_add_memory_model(import, memory_model_features));
   LOOMC_RETURN_IF_ERROR(loomc_spirv_vulkaninfo_add_feature_fields(
       import, atomic_float_features, kLoomcSpirvVulkaninfoAtomicFloatFields,
       sizeof(kLoomcSpirvVulkaninfoAtomicFloatFields) /

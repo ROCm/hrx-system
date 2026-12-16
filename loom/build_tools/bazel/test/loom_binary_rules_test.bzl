@@ -252,7 +252,10 @@ def _test_embedded_binary_without_product_compiler(name, **kwargs):
     analysis_test(
         name = name,
         impl = _test_embedded_binary_without_product_compiler_impl,
-        target = ":kernel_binary_srcs",
+        targets = {
+            "amdgpu": ":kernel_binary_srcs",
+            "spirv": ":kernel_binary_spirv",
+        },
         config_settings = {
             str(Label("//loom/config/arch:enable")): [],
             str(Label("//loom/config/arch/amdgpu:targets")): [],
@@ -261,9 +264,13 @@ def _test_embedded_binary_without_product_compiler(name, **kwargs):
         **kwargs
     )
 
-def _test_embedded_binary_without_product_compiler_impl(env, target):
-    action = _find_action(env, target[TestingAspectInfo].actions, "LoomKernelBinary")
-    env.expect.that_collection(action.argv).contains("--target=amdgpu:gfx11-generic")
+def _test_embedded_binary_without_product_compiler_impl(env, targets):
+    for target, profile in [
+        (targets.amdgpu, "amdgpu:gfx11-generic"),
+        (targets.spirv, "spirv:vulkan1.3+bda"),
+    ]:
+        action = _find_action(env, target[TestingAspectInfo].actions, "LoomKernelBinary")
+        env.expect.that_collection(action.argv).contains("--target=" + profile)
 
 def loom_binary_rules_test_suite(name):
     test_suite(

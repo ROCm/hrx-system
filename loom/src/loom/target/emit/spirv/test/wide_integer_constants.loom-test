@@ -24,8 +24,8 @@ low.kernel.def target<spirv.logical.core>(@hal) workgroup_size(1, 1, 1) @limits(
 // ----
                OpCapability Shader
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability Float64
+               OpCapability Int64
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpMemoryModel PhysicalStorageBuffer64 GLSL450
                OpEntryPoint GLCompute %limits "limits"

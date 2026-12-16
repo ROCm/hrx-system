@@ -33,3 +33,45 @@ identity needed by their operations. A device resource label alone does not
 establish external-memory compatibility with another API. A Vulkan test
 importing a buffer allocated through D3D12 declares both APIs and both device
 resources.
+
+## HAL device programs
+
+Edit the Loom sources and image declarations in the
+[driver's device package](../../runtime/src/iree/hal/driver/vulkan/device/BUILD.bazel).
+Bazel and CMake run `loom_kernel_binary` on the build host and embed its SPIR-V
+outputs with `iree_c_embed_data`. Changing a source or the compiler rebuilds
+the affected images. There is no snapshot to refresh. The installed driver
+needs neither Loom nor an external shader compiler.
+
+| Source | Images | Use |
+| --- | --- | --- |
+| `timestamp_resolve.loom` | `timestamp_resolve` | Scatter query results to the published destination addresses. |
+| `atomic.loom` | `atomic_32`, `atomic_64` | Wait on or update device memory. Both require the Vulkan memory model and device scope. The wide image also requires `shaderBufferInt64Atomics`. |
+| `fill.loom` | `fill`, `fill_queue_family` | Fill strided regions and patch partial words for fills and updates. Each device uses one image. |
+
+Each atomic image links one root, `@atomic_32` or `@atomic_64`, and exports
+it as `main`. The root fixes the types of the value and mask in the push
+constants. Loom specializes the shared wait and update logic to that width.
+
+The driver passes buffer device addresses as pairs of 32-bit push constants.
+Timestamp and transfer programs therefore work without `shaderInt64`. Partial
+words use atomic compare-exchange to preserve neighboring bytes. An imported
+device can enable `vulkanMemoryModel` without `vulkanMemoryModelDeviceScope`.
+Only that combination uses `fill_queue_family`. In the other configurations
+the [Vulkan scope rules](https://docs.vulkan.org/spec/latest/chapters/shaders.html#shaders-scope-queue-family)
+allow `Device` scope, which covers the queue family when the memory model is
+disabled.
+
+With the driver enabled, the CPU tests validate each SPIR-V image and check
+the embedded capabilities, entry points, workgroup sizes, and push layouts.
+The driver CTS exercises the programs on a device.
+
+```bash
+iree-bazel-test --config=asan \
+  //runtime/src/iree/hal/driver/vulkan/device/... \
+  //runtime/src/iree/hal/driver/vulkan:spirv_test
+iree-bazel-test --config=asan //runtime/src/iree/hal/driver/vulkan/cts/...
+```
+
+The hand-authored SPIR-V assembly in `cts/testdata` exercises the driver's
+executable loader, including inputs that Loom would never emit.

@@ -124,6 +124,11 @@ iree_status_t loom_spirv_module_abi_materialize_entry_args(
 iree_status_t loom_spirv_module_abi_load_bda_reserved_zero(
     loom_spirv_type_context_t* types, uint32_t root_id, uint32_t* out_word_id);
 
+// Addresses entry |index_id| of the read-only published address table.
+iree_status_t loom_spirv_module_abi_address_slot(
+    loom_spirv_type_context_t* types, uint32_t address_type_id,
+    uint32_t table_id, uint32_t index_id, uint32_t* out_slot_id);
+
 // Materializes a low.resource operation from the raw-BDA binding table.
 iree_status_t loom_spirv_module_abi_materialize_resource(
     loom_spirv_module_abi_context_t* context,

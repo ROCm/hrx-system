@@ -151,9 +151,20 @@ TEST(SpirvFeaturesTest, ClosesOnlyRequiredFloatingWidthGroups) {
             rte | rte_pair | LOOM_SPIRV_FEATURE_FLOAT32_ROUNDING_RTE);
 }
 
+TEST(SpirvFeaturesTest, PhysicalAddressingDoesNotRequireIntegerArithmetic) {
+  loom_spirv_feature_set_t features;
+  loom_spirv_feature_set_prepare(LOOM_SPIRV_FEATURE_PHYSICAL_STORAGE_BUFFER,
+                                 LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED,
+                                 &features);
+  EXPECT_TRUE(ContainsCapability(
+      features, LOOM_SPIRV_CAPABILITY_PHYSICAL_STORAGE_BUFFER_ADDRESSES));
+  EXPECT_FALSE(ContainsCapability(features, LOOM_SPIRV_CAPABILITY_INT64));
+}
+
 TEST(SpirvFeaturesTest, PreparesVulkanBdaProfile) {
   loom_spirv_feature_set_t feature_set;
   loom_spirv_feature_set_prepare(LOOM_SPIRV_FEATURE_PROFILE_VULKAN_1_3_BDA,
+                                 LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED,
                                  &feature_set);
 
   EXPECT_TRUE(loom_spirv_feature_set_has_atom(
@@ -189,7 +200,7 @@ TEST(SpirvFeaturesTest, PreparesSubgroupBallotCapability) {
   loom_spirv_feature_set_prepare(
       LOOM_SPIRV_FEATURE_PROFILE_VULKAN_1_3_BDA |
           LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_BALLOT,
-      &feature_set);
+      LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED, &feature_set);
 
   EXPECT_TRUE(ContainsCapability(
       feature_set, LOOM_SPIRV_CAPABILITY_GROUP_NON_UNIFORM_BALLOT));
@@ -201,6 +212,7 @@ TEST(SpirvFeaturesTest, PreparesSubgroupVotes) {
   loom_spirv_feature_set_t feature_set;
   loom_spirv_feature_set_prepare(LOOM_SPIRV_FEATURE_PROFILE_VULKAN_1_3_BDA |
                                      LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_VOTE,
+                                 LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED,
                                  &feature_set);
   EXPECT_TRUE(ContainsCapability(feature_set,
                                  LOOM_SPIRV_CAPABILITY_GROUP_NON_UNIFORM_VOTE));
@@ -219,7 +231,7 @@ TEST(SpirvFeaturesTest, PreparesSubgroupShuffleCapabilities) {
       LOOM_SPIRV_FEATURE_PROFILE_VULKAN_1_3_BDA |
           LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_SHUFFLE |
           LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM_SHUFFLE_RELATIVE,
-      &feature_set);
+      LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED, &feature_set);
 
   EXPECT_TRUE(ContainsCapability(
       feature_set, LOOM_SPIRV_CAPABILITY_GROUP_NON_UNIFORM_SHUFFLE));
@@ -245,7 +257,9 @@ TEST(SpirvFeaturesTest, ClosesTransitiveSubgroupBallotDependencies) {
 
 TEST(SpirvFeaturesTest, PreparesAllFloatControlFeatures) {
   loom_spirv_feature_set_t feature_set;
-  loom_spirv_feature_set_prepare(LOOM_SPIRV_FEATURE_KNOWN_BITS, &feature_set);
+  loom_spirv_feature_set_prepare(LOOM_SPIRV_FEATURE_KNOWN_BITS,
+                                 LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED,
+                                 &feature_set);
   EXPECT_TRUE(loom_spirv_feature_set_has_atom(
       &feature_set, LOOM_SPIRV_FEATURE_ATOM_FLOAT32_DENORM_PRESERVE));
   EXPECT_TRUE(loom_spirv_feature_set_has_atom(
@@ -280,6 +294,7 @@ TEST(SpirvFeaturesTest, PreparesCooperativeFeatureAtomsWithoutBda) {
   loom_spirv_feature_set_prepare(LOOM_SPIRV_FEATURE_VULKAN_SHADER |
                                      LOOM_SPIRV_FEATURE_COOPERATIVE_MATRIX_KHR |
                                      LOOM_SPIRV_FEATURE_COOPERATIVE_VECTOR_NV,
+                                 LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED,
                                  &feature_set);
 
   EXPECT_EQ(feature_set.addressing_model, LOOM_SPIRV_ADDRESSING_MODEL_LOGICAL);
@@ -316,7 +331,8 @@ TEST(SpirvFeaturesTest, WorkgroupLayoutClosesOnlyRequiredNarrowAccess) {
   };
   for (uint32_t i = 0; i < 3; ++i) {
     loom_spirv_feature_set_t feature_set;
-    loom_spirv_feature_set_prepare(bits[i], &feature_set);
+    loom_spirv_feature_set_prepare(bits[i], LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED,
+                                   &feature_set);
     EXPECT_EQ(feature_set.minimum_spirv_version, UINT32_C(0x00010400));
     EXPECT_TRUE(ContainsExtension(
         feature_set, IREE_SV("SPV_KHR_workgroup_memory_explicit_layout")));
@@ -333,7 +349,7 @@ TEST(SpirvFeaturesTest, PreparesCooperativeVectorTrainingAtom) {
       LOOM_SPIRV_FEATURE_VULKAN_SHADER |
           LOOM_SPIRV_FEATURE_COOPERATIVE_VECTOR_NV |
           LOOM_SPIRV_FEATURE_COOPERATIVE_VECTOR_TRAINING_NV,
-      &feature_set);
+      LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED, &feature_set);
 
   EXPECT_TRUE(ContainsCapability(feature_set,
                                  LOOM_SPIRV_CAPABILITY_COOPERATIVE_VECTOR_NV));
@@ -350,7 +366,7 @@ TEST(SpirvFeaturesTest, PreparesBfloat16TypeAtom) {
   loom_spirv_feature_set_t feature_set;
   loom_spirv_feature_set_prepare(
       LOOM_SPIRV_FEATURE_VULKAN_SHADER | LOOM_SPIRV_FEATURE_BFLOAT16_TYPE_KHR,
-      &feature_set);
+      LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED, &feature_set);
 
   EXPECT_TRUE(loom_spirv_feature_set_has_atom(
       &feature_set, LOOM_SPIRV_FEATURE_ATOM_BFLOAT16_TYPE_KHR));
@@ -366,7 +382,7 @@ TEST(SpirvFeaturesTest, PreparesBfloat16CooperativeMatrixAtom) {
           LOOM_SPIRV_FEATURE_COOPERATIVE_MATRIX_KHR |
           LOOM_SPIRV_FEATURE_BFLOAT16_TYPE_KHR |
           LOOM_SPIRV_FEATURE_BFLOAT16_COOPERATIVE_MATRIX_KHR,
-      &feature_set);
+      LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED, &feature_set);
 
   EXPECT_TRUE(
       ContainsExtension(feature_set, IREE_SV("SPV_KHR_cooperative_matrix")));
@@ -384,7 +400,7 @@ TEST(SpirvFeaturesTest, PreparesBfloat16DotProductAtom) {
   loom_spirv_feature_set_prepare(
       LOOM_SPIRV_FEATURE_VULKAN_SHADER | LOOM_SPIRV_FEATURE_BFLOAT16_TYPE_KHR |
           LOOM_SPIRV_FEATURE_BFLOAT16_DOT_PRODUCT_KHR,
-      &feature_set);
+      LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED, &feature_set);
 
   EXPECT_TRUE(ContainsExtension(feature_set, IREE_SV("SPV_KHR_bfloat16")));
   EXPECT_TRUE(ContainsCapability(feature_set,
@@ -396,7 +412,8 @@ TEST(SpirvFeaturesTest, PreparesBfloat16DotProductAtom) {
 TEST(SpirvFeaturesTest, ClosesTransitiveDependencies) {
   loom_spirv_feature_set_t feature_set;
   loom_spirv_feature_set_prepare(
-      LOOM_SPIRV_FEATURE_BFLOAT16_COOPERATIVE_MATRIX_KHR, &feature_set);
+      LOOM_SPIRV_FEATURE_BFLOAT16_COOPERATIVE_MATRIX_KHR,
+      LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED, &feature_set);
   EXPECT_TRUE(loom_spirv_feature_set_has_atom(
       &feature_set, LOOM_SPIRV_FEATURE_ATOM_VULKAN_SHADER));
   EXPECT_TRUE(loom_spirv_feature_set_has_atom(
@@ -414,6 +431,7 @@ TEST(SpirvFeaturesTest, TargetRecordSelectsPreparedVulkanBdaProfile) {
 
   loom_spirv_feature_set_t feature_set;
   loom_spirv_feature_set_prepare(target.config->contract_feature_bits,
+                                 LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED,
                                  &feature_set);
   EXPECT_EQ(feature_set.addressing_model,
             LOOM_SPIRV_ADDRESSING_MODEL_PHYSICAL_STORAGE_BUFFER64);

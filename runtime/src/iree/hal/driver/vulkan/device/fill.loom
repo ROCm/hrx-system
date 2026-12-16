@@ -1,0 +1,81 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+// The host aligns the pattern to byte zero of a word. Every used stride is
+// a multiple of the pattern width. An update supplies a single word with
+// the source bytes in their final positions and uses the same masks.
+// Each (y, z) pair owns one row. Neighboring rows and independent transfers
+// may share an edge word, so only stores covering the full word are ordinary.
+low.kernel.def target<spirv.logical.core> export("main") workgroup_size(64, 1, 1) @main(
+    %lo: reg<spirv.id : i32>, %hi: reg<spirv.id : i32>,
+    %pattern: reg<spirv.id : i32>, %offset: reg<spirv.id : i32>,
+    %length: reg<spirv.id : i32>,
+    %row_stride: reg<spirv.id : i32>, %slice_stride: reg<spirv.id : i32>) asm {
+  %address = OpCompositeConstruct.v2i32 %lo, %hi
+  %base = OpBitcast.v2i32.storage_buffer.i32 %address
+  %x = OpLoadBuiltin.global_invocation_id.x
+  %y = OpLoadBuiltin.global_invocation_id.y
+  %z = OpLoadBuiltin.global_invocation_id.z
+  %groups = OpLoadBuiltin.num_workgroups.x
+  %zero = OpConstant.i32 0
+  %one = OpConstant.i32 1
+  %two = OpConstant.i32 2
+  %three = OpConstant.i32 3
+  %mask5 = OpConstant.i32 31
+  %all = OpConstant.i32 -1
+  %lanes = OpConstant.i32 64
+  %stride = OpIMul %groups, %lanes
+
+  %slice = OpIMul %z, %slice_stride
+  %row = OpIMul %y, %row_stride
+  %start = OpIAdd %offset, %slice
+  %begin = OpIAdd %start, %row
+  %end = OpIAdd %begin, %length
+  %last_byte = OpISub %end, %one
+  %first = OpShiftRightLogical %begin, %two
+  %last = OpShiftRightLogical %last_byte, %two
+
+  %low_bits = OpShiftLeftLogical %begin, %three
+  %shift_low = OpBitwiseAnd %low_bits, %mask5
+  %low_mask = OpShiftLeftLogical %all, %shift_low
+  %tail = OpISub %zero, %end
+  %high_bits = OpShiftLeftLogical %tail, %three
+  %shift_high = OpBitwiseAnd %high_bits, %mask5
+  %high_mask = OpShiftRightLogical %all, %shift_high
+
+  %initial = OpIAdd %first, %x
+  %limit = low.scf.while(%index = %initial : reg<spirv.id : i32>) -> (reg<spirv.id : i32>) {
+    %active = OpSLessThanEqual %index, %last
+    low.scf.condition %active, %index : reg<spirv.id : i1>, reg<spirv.id : i32>
+  } do(%index: reg<spirv.id : i32>) {
+    %pointer = OpPtrAccessChain.storage_buffer.i32.element_index %base, %index
+    %head = OpIEqual %index, %first
+    %foot = OpIEqual %index, %last
+    %low = OpSelect %head, %low_mask, %all
+    %high = OpSelect %foot, %high_mask, %all
+    %mask = OpBitwiseAnd %low, %high
+    %whole = OpIEqual %mask, %all
+    low.scf.if %whole {
+      OpStore.storage_buffer.i32 %pointer, %pattern {alignment_log2 = 2}
+    } else {
+      %keep = OpBitwiseXor %mask, %all
+      %patch = OpBitwiseAnd %pattern, %mask
+      %word = OpAtomicLoad.storage_buffer.i32.queue_family %pointer, "relaxed"
+      %patched = low.scf.while(%old = %word : reg<spirv.id : i32>) -> (reg<spirv.id : i32>) {
+        %kept = OpBitwiseAnd %old, %keep
+        %new = OpBitwiseOr %kept, %patch
+        %previous = OpAtomicCompareExchange.relaxed.cmpxchg.storage_buffer.i32.queue_family %pointer, %new, %old, "relaxed"
+        %retry = OpINotEqual %previous, %old
+        low.scf.condition %retry, %previous : reg<spirv.id : i1>, reg<spirv.id : i32>
+      } do(%previous: reg<spirv.id : i32>) {
+        low.scf.yield %previous : reg<spirv.id : i32>
+      }
+    }
+    %next = OpIAdd %index, %stride
+    low.scf.yield %next : reg<spirv.id : i32>
+  }
+  return
+}

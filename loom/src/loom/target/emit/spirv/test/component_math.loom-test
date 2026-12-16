@@ -25,7 +25,6 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @second_entry
                OpCapability Shader
                OpCapability VulkanMemoryModel
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability CooperativeMatrixKHR
                OpCapability DenormPreserve
                OpExtension "SPV_KHR_vulkan_memory_model"
@@ -84,8 +83,8 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @second_entry
      %uint_1 = OpConstant %uint 1
          %42 = OpTypeFunction %13 %13 %13
       %one_0 = OpConstant %float 1
-      %ulong = OpTypeInt 64 0
- %_struct_69 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint
+     %v2uint = OpTypeVector %uint 2
+ %_struct_69 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint
 %_ptr_PushConstant__struct_69 = OpTypePointer PushConstant %_struct_69
           %2 = OpVariable %_ptr_PushConstant__struct_69 PushConstant
 %component_math = OpFunction %void None %4
@@ -184,8 +183,8 @@ kernel.def @unsigned_matrix() {
                OpCapability Shader
                OpCapability VulkanMemoryModel
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability CooperativeMatrixKHR
+               OpCapability Int64
                OpExtension "SPV_KHR_vulkan_memory_model"
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpExtension "SPV_KHR_cooperative_matrix"
@@ -205,6 +204,7 @@ kernel.def @unsigned_matrix() {
                OpDecorate %_runtimearr_ulong ArrayStride 8
                OpDecorate %_struct_17 Block
                OpMemberDecorate %_struct_17 0 Offset 0
+               OpMemberDecorate %_struct_17 0 NonWritable
                OpDecorate %_ptr_PhysicalStorageBuffer_uint ArrayStride 4
                OpDecorate %_struct_70 Block
                OpMemberDecorate %_struct_70 0 Offset 0

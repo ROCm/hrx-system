@@ -16,57 +16,17 @@ void loom_spirv_module_binary_deinitialize(loom_spirv_module_binary_t* module,
   *module = (loom_spirv_module_binary_t){0};
 }
 
-static bool loom_spirv_module_builder_uses_raw_bda_abi(
-    const loom_spirv_module_builder_t* builder) {
-  return builder->abi_kind == LOOM_TARGET_ABI_HAL_KERNEL;
-}
-
-static bool loom_spirv_module_builder_uses_vulkan_memory_model(
-    const loom_spirv_module_builder_t* builder) {
-  if (!loom_spirv_module_builder_uses_raw_bda_abi(builder)) {
-    return true;
-  }
-  return loom_spirv_feature_set_has_atom(
-             &builder->feature_set,
-             LOOM_SPIRV_FEATURE_ATOM_COOPERATIVE_MATRIX_KHR) ||
-         loom_spirv_feature_set_has_atom(
-             &builder->feature_set,
-             LOOM_SPIRV_FEATURE_ATOM_VULKAN_MEMORY_MODEL_DEVICE_SCOPE);
-}
-
 static bool loom_spirv_module_builder_should_emit_capability(
     const loom_spirv_module_builder_t* builder, uint32_t capability) {
-  if (!loom_spirv_module_builder_uses_vulkan_memory_model(builder) &&
-      capability == LOOM_SPIRV_CAPABILITY_VULKAN_MEMORY_MODEL) {
+  // Int64Atomics implies Int64. An explicit Int64 declaration would also
+  // require shaderInt64 on a logical device enabling only 64-bit atomics.
+  if (capability == LOOM_SPIRV_CAPABILITY_INT64 &&
+      iree_any_bit_set(builder->feature_set.atom_bits,
+                       LOOM_SPIRV_FEATURE_STORAGE_BUFFER_INT64_ATOMICS |
+                           LOOM_SPIRV_FEATURE_WORKGROUP_INT64_ATOMICS)) {
     return false;
   }
   return true;
-}
-
-static bool loom_spirv_module_builder_should_emit_extension(
-    const loom_spirv_module_builder_t* builder, iree_string_view_t extension) {
-  if (!loom_spirv_module_builder_uses_vulkan_memory_model(builder) &&
-      iree_string_view_equal(extension,
-                             IREE_SV("SPV_KHR_vulkan_memory_model"))) {
-    return false;
-  }
-  return true;
-}
-
-static void loom_spirv_module_builder_select_memory_model(
-    const loom_spirv_module_builder_t* builder, uint32_t* out_addressing_model,
-    uint32_t* out_memory_model) {
-  if (loom_spirv_module_builder_uses_raw_bda_abi(builder)) {
-    *out_addressing_model =
-        LOOM_SPIRV_ADDRESSING_MODEL_PHYSICAL_STORAGE_BUFFER64;
-    *out_memory_model =
-        loom_spirv_module_builder_uses_vulkan_memory_model(builder)
-            ? LOOM_SPIRV_MEMORY_MODEL_VULKAN
-            : LOOM_SPIRV_MEMORY_MODEL_GLSL450;
-    return;
-  }
-  *out_addressing_model = builder->feature_set.addressing_model;
-  *out_memory_model = builder->feature_set.memory_model;
 }
 
 static loom_spirv_feature_bits_t loom_spirv_module_builder_base_feature_bits(
@@ -81,6 +41,9 @@ static loom_spirv_feature_bits_t loom_spirv_module_builder_base_feature_bits(
   // unused capabilities and extensions.
   const loom_spirv_feature_bits_t demand_driven_feature_bits =
       LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM |
+      LOOM_SPIRV_FEATURE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE |
+      LOOM_SPIRV_FEATURE_STORAGE_BUFFER_INT64_ATOMICS |
+      LOOM_SPIRV_FEATURE_WORKGROUP_INT64_ATOMICS |
       LOOM_SPIRV_FEATURE_FLOAT32_DENORM_PRESERVE |
       LOOM_SPIRV_FEATURE_FLOAT16_64_DENORM_PRESERVE |
       LOOM_SPIRV_FEATURE_FLOAT16_64_ROUNDING_RTE |
@@ -121,10 +84,6 @@ static iree_status_t loom_spirv_module_builder_emit_feature_preamble(
   loom_spirv_binary_writer_t* extension_writer =
       &builder->sections[LOOM_SPIRV_MODULE_SECTION_EXTENSION];
   for (uint8_t i = 0; i < builder->feature_set.extension_count; ++i) {
-    if (!loom_spirv_module_builder_should_emit_extension(
-            builder, builder->feature_set.extension_names[i])) {
-      continue;
-    }
     IREE_RETURN_IF_ERROR(loom_spirv_binary_write_string_instruction(
         extension_writer, LOOM_SPIRV_OP_EXTENSION, NULL, 0,
         builder->feature_set.extension_names[i], NULL, 0));
@@ -132,13 +91,9 @@ static iree_status_t loom_spirv_module_builder_emit_feature_preamble(
 
   loom_spirv_binary_writer_t* memory_model_writer =
       &builder->sections[LOOM_SPIRV_MODULE_SECTION_MEMORY_MODEL];
-  uint32_t addressing_model = LOOM_SPIRV_ADDRESSING_MODEL_LOGICAL;
-  uint32_t memory_model = LOOM_SPIRV_MEMORY_MODEL_GLSL450;
-  loom_spirv_module_builder_select_memory_model(builder, &addressing_model,
-                                                &memory_model);
   const uint32_t memory_model_operands[] = {
-      addressing_model,
-      memory_model,
+      builder->feature_set.addressing_model,
+      builder->feature_set.memory_model,
   };
   return loom_spirv_binary_write_instruction(
       memory_model_writer, LOOM_SPIRV_OP_MEMORY_MODEL, memory_model_operands,
@@ -154,6 +109,7 @@ void loom_spirv_module_builder_initialize(
   *out_builder = (loom_spirv_module_builder_t){
       .allocator = allocator,
       .abi_kind = target->export_plan->abi_kind,
+      .required_memory_model = LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED,
       .required_feature_bits =
           loom_spirv_module_builder_base_feature_bits(target),
       .id_bound = 1,
@@ -270,8 +226,20 @@ iree_status_t loom_spirv_module_builder_prepare(
     iree_diagnostic_emitter_t diagnostic_emitter, bool* out_accepted) {
   IREE_ASSERT_ARGUMENT(builder);
   *out_accepted = false;
+  loom_spirv_memory_model_t preferred_model = builder->required_memory_model;
+  if (preferred_model == LOOM_SPIRV_MEMORY_MODEL_UNSPECIFIED &&
+      builder->abi_kind == LOOM_TARGET_ABI_HAL_KERNEL) {
+    preferred_model = LOOM_SPIRV_MEMORY_MODEL_GLSL450;
+  }
   loom_spirv_feature_set_prepare(builder->required_feature_bits,
-                                 &builder->feature_set);
+                                 preferred_model, &builder->feature_set);
+  if (builder->required_memory_model == LOOM_SPIRV_MEMORY_MODEL_GLSL450 &&
+      builder->feature_set.memory_model == LOOM_SPIRV_MEMORY_MODEL_VULKAN) {
+    return loom_target_artifact_emit_requirement(
+        diagnostic_emitter, NULL, IREE_SV("SPIR-V"),
+        IREE_SV("the Vulkan memory model for device scope or cooperative "
+                "matrices"));
+  }
   if (!loom_spirv_feature_set_has_atom(&builder->feature_set,
                                        LOOM_SPIRV_FEATURE_ATOM_VULKAN_SHADER)) {
     return loom_target_artifact_emit_requirement(

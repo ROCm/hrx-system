@@ -419,8 +419,13 @@ typedef enum loomc_spirv_environment_e {
   /// Maximum SPIR-V binary version accepted by the target.
   LOOMC_SPIRV_ENVIRONMENT_MAX_SPIRV_VERSION = 1,
 
+  /// Vulkan memory model availability, independent of Device scope.
+  /// TRUE has value 1. FALSE restricts emission to GLSL450, where Device
+  /// represents queue-family scope. UNKNOWN leaves the model unconstrained.
+  LOOMC_SPIRV_ENVIRONMENT_VULKAN_MEMORY_MODEL = 2,
+
   /// Number of public SPIR-V environment identifiers.
-  LOOMC_SPIRV_ENVIRONMENT_COUNT = 2,
+  LOOMC_SPIRV_ENVIRONMENT_COUNT = 3,
 } loomc_spirv_environment_t;
 
 /// SPIR-V semantic scalar type fact.

@@ -19,6 +19,7 @@ from loom.target.arch.spirv.atomic import (
     float_atomic_cas_feature_bits,
     float_atomic_descriptor_key,
     float_atomic_native_feature_bits,
+    native_atomic_scopes,
 )
 from loom.target.arch.spirv.descriptors import SPIRV_LOGICAL_CORE_DESCRIPTOR_SET
 from loom.target.arch.spirv.features import atom_by_key, feature_bit_value
@@ -119,6 +120,11 @@ def test_vulkan_scope_and_ordering_boundary_is_explicit() -> None:
         case.keyword for case in AtomicScope.cases if case.keyword != "system"
     )
     assert ATOMIC_SCOPES[0].source_keyword == "thread"
+    for storage in ATOMIC_STORAGE_CLASSES:
+        assert any(
+            scope.source_keyword == "queue_family"
+            for scope in native_atomic_scopes(storage)
+        ) == (storage.suffix == "storage_buffer")
     assert tuple(
         ordering.source_keyword for ordering in ATOMIC_SCOPES[0].orderings
     ) == ("relaxed",)
@@ -145,10 +151,18 @@ def test_integer_atomic_descriptor_matrix_is_complete() -> None:
 
     for scalar in ATOMIC_INTEGER_SCALARS:
         for storage_class in ATOMIC_STORAGE_CLASSES:
-            for scope in ATOMIC_SCOPES:
+            for scope in native_atomic_scopes(storage_class):
                 expected_feature_mask = atomic_feature_bits(
                     scalar, storage_class, scope
                 )
+                for form in ("load", "store"):
+                    key = atomic_descriptor_key(form, scalar, storage_class, scope)
+                    expected_keys.add(key)
+                    descriptor = descriptors[key]
+                    assert descriptor.feature_mask_words == (
+                        (expected_feature_mask,) if expected_feature_mask else ()
+                    )
+                    assert len(descriptor.effects) == 1
                 for operation in ATOMIC_INTEGER_OPERATIONS:
                     forms = ("rmw", "reduce") if operation.supports_reduce else ("rmw",)
                     for form in forms:
@@ -186,7 +200,7 @@ def test_integer_atomic_descriptor_matrix_is_complete() -> None:
             for strategy in (".native.", ".bitcast.", ".cas.", ".cas_preserve.")
         )
     }
-    assert len(expected_keys) == 356
+    assert len(expected_keys) == 438
     assert actual_keys == expected_keys
 
 
@@ -196,7 +210,7 @@ def test_float_atomic_descriptor_matrix_is_complete() -> None:
 
     for scalar in ATOMIC_FLOAT_SCALARS:
         for storage_class in ATOMIC_STORAGE_CLASSES:
-            for scope in ATOMIC_SCOPES:
+            for scope in native_atomic_scopes(storage_class):
                 for operation in ATOMIC_FLOAT_OPERATIONS:
                     if operation.native_opcode is not None:
                         forms = (
@@ -274,9 +288,8 @@ def test_float_atomic_descriptor_matrix_is_complete() -> None:
             for strategy in (".native.", ".bitcast.", ".cas.", ".cas_preserve.")
         )
     }
-    assert len(expected_keys) == 316
+    assert len(expected_keys) == 357
     assert actual_keys == expected_keys
-    assert len(descriptors) == 672
 
 
 def test_workgroup_float_fallback_descriptors_use_integer_pointer_classes() -> None:
