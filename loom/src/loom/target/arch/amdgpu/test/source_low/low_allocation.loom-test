@@ -530,44 +530,44 @@ lifetime %high[0]: [13, 15)
 
 // ====
 
-// Only v0 through v127 can hold the half result. With one of them free,
-// the live tuple can keep its ordinary location.
+// V_FMAAK_F16 has no wider encoding. When v127 is free the live tuple
+// can keep its ordinary location.
 // RUN: emit amdgpu-assembly @one_half_fits
 
 amdgpu.target<gfx1100> @target
 
 low.func.def target<amdgpu.rdna3.core>(@target) @one_half_fits(%wide: reg<amdgpu.vgpr x127>) -> (reg<amdgpu.vgpr x127>, reg<amdgpu.vgpr>) asm {
   %input = slice %wide[0] : reg<amdgpu.vgpr x127> -> reg<amdgpu.vgpr>
-  %half = v_cvt_f16_f32 %input
-  %rounded = v_cvt_f32_f16 %half
-  return %wide, %rounded
+  %half = v_fmaak_f16 %input, %input, 0
+  %expanded = v_cvt_f32_f16 %half
+  return %wide, %expanded
 }
 
 // ----
-  v_cvt_f16_f32 v127, v0
+  v_fmaak_f16 v127.l, v0.l, v0.l, 0x0000
   s_delay_alu instid0(VALU_DEP_1)
-  v_cvt_f32_f16 v127, v127
+  v_cvt_f32_f16 v127, v127.l
   s_endpgm
 
 // ====
 
 // One more live register fills that whole range. The input can start
-// higher in the file and stay in registers across both conversions.
+// higher in the file and stay in registers across the constrained write.
 // RUN: emit amdgpu-assembly @tuple_across_half
 
 amdgpu.target<gfx1100> @target
 
 low.func.def target<amdgpu.rdna3.core>(@target) @tuple_across_half(%wide: reg<amdgpu.vgpr x128>) -> (reg<amdgpu.vgpr x128>, reg<amdgpu.vgpr>) asm {
   %input = slice %wide[0] : reg<amdgpu.vgpr x128> -> reg<amdgpu.vgpr>
-  %half = v_cvt_f16_f32 %input
-  %rounded = v_cvt_f32_f16 %half
-  return %wide, %rounded
+  %half = v_fmaak_f16 %input, %input, 0
+  %expanded = v_cvt_f32_f16 %half
+  return %wide, %expanded
 }
 
 // ----
-  v_cvt_f16_f32 v0, v1
+  v_fmaak_f16 v0.l, v1.l, v1.l, 0x0000
   s_delay_alu instid0(VALU_DEP_1)
-  v_cvt_f32_f16 v129, v0
+  v_cvt_f32_f16 v129, v0.l
   s_endpgm
 
 // ====
@@ -575,20 +575,21 @@ low.func.def target<amdgpu.rdna3.core>(@target) @tuple_across_half(%wide: reg<am
 // An independent integer result competes with the same constrained write.
 // RUN: emit amdgpu-assembly @half_and_offset
 
-amdgpu.target<gfx942> @target
+amdgpu.target<gfx1100> @target
 
-low.func.def target<amdgpu.cdna3.core>(@target) @half_and_offset(%wide: reg<amdgpu.vgpr x128>) -> (reg<amdgpu.vgpr x128>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+low.func.def target<amdgpu.rdna3.core>(@target) @half_and_offset(%wide: reg<amdgpu.vgpr x128>) -> (reg<amdgpu.vgpr x128>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
   %input = slice %wide[0] : reg<amdgpu.vgpr x128> -> reg<amdgpu.vgpr>
   %offset = v_add_u32 %input, %input
-  %half = v_cvt_f16_f32 %input
-  %rounded = v_cvt_f32_f16 %half
-  return %wide, %rounded, %offset
+  %half = v_fmaak_f16 %input, %input, 0
+  %expanded = v_cvt_f32_f16 %half
+  return %wide, %expanded, %offset
 }
 
 // ----
-  v_add_u32 v1, v2, v2
-  v_cvt_f16_f32 v0, v2
-  v_cvt_f32_f16 v130, v0
+  v_add_u32 v129, v1, v1
+  v_fmaak_f16 v0.l, v1.l, v1.l, 0x0000
+  s_delay_alu instid0(VALU_DEP_1)
+  v_cvt_f32_f16 v130, v0.l
   s_endpgm
 
 // ====
@@ -601,15 +602,15 @@ amdgpu.target<gfx1151> @target
 low.func.def target<amdgpu.rdna3_5.core>(@target) @concat_across_half(%left: reg<amdgpu.vgpr x64>, %right: reg<amdgpu.vgpr x64>) -> (reg<amdgpu.vgpr x128>, reg<amdgpu.vgpr>) asm {
   %wide = concat(%left, %right) : (reg<amdgpu.vgpr x64>, reg<amdgpu.vgpr x64>) -> reg<amdgpu.vgpr x128>
   %input = slice %wide[0] : reg<amdgpu.vgpr x128> -> reg<amdgpu.vgpr>
-  %half = v_cvt_f16_f32 %input
-  %rounded = v_cvt_f32_f16 %half
-  return %wide, %rounded
+  %half = v_fmaak_f16 %input, %input, 0
+  %expanded = v_cvt_f32_f16 %half
+  return %wide, %expanded
 }
 
 // ----
-  v_cvt_f16_f32 v0, v1
+  v_fmaak_f16 v0.l, v1.l, v1.l, 0x0000
   s_delay_alu instid0(VALU_DEP_1)
-  v_cvt_f32_f16 v129, v0
+  v_cvt_f32_f16 v129, v0.l
   s_endpgm
 
 // ====
@@ -622,21 +623,21 @@ amdgpu.target<gfx1201> @target
 
 low.func.def target<amdgpu.rdna4.core>(@target) @two_live_halves(%wide: reg<amdgpu.vgpr x127>) -> (reg<amdgpu.vgpr x127>, reg<amdgpu.vgpr>) asm {
   %first = slice %wide[0] : reg<amdgpu.vgpr x127> -> reg<amdgpu.vgpr>
-  %last = slice %wide[126] : reg<amdgpu.vgpr x127> -> reg<amdgpu.vgpr>
-  %first_half = v_cvt_f16_f32 %first
-  %last_half = v_cvt_f16_f32 %last
+  %next = slice %wide[125] : reg<amdgpu.vgpr x127> -> reg<amdgpu.vgpr>
+  %first_half = v_fmaak_f16 %first, %first, 0
+  %next_half = v_fmaak_f16 %next, %next, 0
   %first_float = v_cvt_f32_f16 %first_half
-  %last_float = v_cvt_f32_f16 %last_half
-  %sum = v_add_f32 %first_float, %last_float
+  %next_float = v_cvt_f32_f16 %next_half
+  %sum = v_add_f32 %first_float, %next_float
   return %wide, %sum
 }
 
 // ----
-  v_cvt_f16_f32 v0, v2
-  v_cvt_f16_f32 v1, v128
+  v_fmaak_f16 v0.l, v2.l, v2.l, 0x0000
+  v_fmaak_f16 v1.l, v127.l, v127.l, 0x0000
   s_delay_alu instid0(VALU_DEP_2) | instskip(NEXT) | instid1(VALU_DEP_2)
-  v_cvt_f32_f16 v129, v0
-  v_cvt_f32_f16 v130, v1
+  v_cvt_f32_f16 v129, v0.l
+  v_cvt_f32_f16 v130, v1.l
   s_delay_alu instid0(VALU_DEP_1) | instid1(VALU_DEP_2)
   v_add_f32 v129, v129, v130
   s_endpgm
@@ -655,9 +656,9 @@ low.func.def target<amdgpu.rdna3.core>(@target) @reconstruct_pair_after_half(%wi
   %b = v_mov_b32 22
   %pair = concat(%a, %b) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   %first = slice %wide[0] : reg<amdgpu.vgpr x126> -> reg<amdgpu.vgpr>
-  %half = v_cvt_f16_f32 %first
-  %rounded = v_cvt_f32_f16 %half
-  return %wide, %pair, %rounded
+  %half = v_fmaak_f16 %first, %first, 0
+  %expanded = v_cvt_f32_f16 %half
+  return %wide, %pair, %expanded
 }
 
 // ----
@@ -665,12 +666,12 @@ amdgpu.target<gfx1100> @target
 
 low.func.def target<amdgpu.rdna3.core>(@target) @reconstruct_pair_after_half(%wide: reg<amdgpu.vgpr x126>) -> (reg<amdgpu.vgpr x126>, reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr>) asm {
   %first = slice %wide[0] : reg<amdgpu.vgpr x126> -> reg<amdgpu.vgpr>
-  %half = v_cvt_f16_f32 %first
-  %rounded = v_cvt_f32_f16 %half
+  %half = v_fmaak_f16 %first, %first, 0
+  %expanded = v_cvt_f32_f16 %half
   %a_remat = v_mov_b32 11
   %b_remat = v_mov_b32 22
   %pair_remat = concat(%a_remat, %b_remat) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  return %wide, %pair_remat, %rounded
+  return %wide, %pair_remat, %expanded
 }
 
 // ====

@@ -179,6 +179,7 @@ from loom.target.arch.amdgpu.encoding import (
     AMDGPU_ENCODING_FORMAT_VIMAGE,
     AMDGPU_ENCODING_FORMAT_VOP1_DPP16,
     AMDGPU_GFX125X_VOP_VGPR_MSB_FORMAT_NAMES,
+    AmdgpuRegisterEncodingAdapter,
     AmdgpuVgprMsbSlot,
     amdgpu_dpp_control_is_valid,
     amdgpu_gfx125x_vgpr_msb_slot,
@@ -2130,7 +2131,49 @@ def test_scc_free_scalar_integer_results_are_rematerializable() -> None:
             ), descriptor_key
 
 
-def test_rdna_f16_to_f32_convert_uses_wide_encoding() -> None:
+@pytest.mark.parametrize(
+    "info", sorted_descriptor_set_infos(), ids=lambda info: info.generator_target
+)
+def test_compact_half_register_encoding_domains(info) -> None:
+    builder = _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[info.generator_target]
+    rows = {row.descriptor_key: row for row in builder.overlay_rows()}
+    rdna = info.isa_infos[0].isa_xml_key.startswith("rdna")
+    direct = AmdgpuRegisterEncodingAdapter.DIRECT
+    unary = AmdgpuRegisterEncodingAdapter.TRUE16_VOP1 if rdna else direct
+    binary = AmdgpuRegisterEncodingAdapter.TRUE16_VOP2 if rdna else direct
+
+    def check(name, encoding, selectors):
+        overlay = rows["amdgpu.v_" + name]
+        operands = [row.descriptor_operand for row in overlay.operands]
+        assert overlay.encoding_name == encoding, name
+        assert tuple(op.encoding_adapter_id for op in operands) == selectors, name
+        assert all(
+            op.address_map_kind is OperandAddressMapKind.DIRECT for op in operands
+        ), name
+
+    check("cvt_f16_f32", "ENC_VOP1", (unary, direct))
+    check("cvt_f32_f16", "ENC_VOP1", (direct, unary))
+    for name in ("ceil", "floor", "rndne", "trunc", "frexp_mant", "frexp_exp_i16"):
+        check(name + "_f16", "ENC_VOP1", (unary, unary))
+    for name in ("add", "sub", "mul", "min", "max"):
+        check(name + "_f16", "ENC_VOP2", (binary,) * 3)
+    check("fmac_f16" if rdna else "mac_f16", "ENC_VOP2", (binary,) * 4)
+    check("lshlrev_b32.src0_16_low16", "ENC_VOP2", (direct, direct))
+    check("fma_f16", "ENC_VOP3", (direct,) * 4)
+
+    if not rdna:
+        assert "amdgpu.v_cvt_f32_f16.input_high" not in rows
+        return
+    for key in ("amdgpu.v_fmaak_f16", "amdgpu.v_fmamk_f16"):
+        for row in rows[key].operands:
+            operand = row.descriptor_operand
+            assert operand.address_map_kind is OperandAddressMapKind.LOW_SUBSET
+            assert operand.addressable_unit_count == (
+                _D16_PARTIAL_REGISTER_ADDRESSABLE_UNIT_COUNT
+            )
+
+
+def test_rdna_explicit_high_half_conversion_preserves_op_sel() -> None:
     for overlays, op_sel_field in (
         (_gfx11_core_overlays(), "OP_SEL"),
         (_gfx115x_core_overlays(), "OP_SEL"),
@@ -2139,44 +2182,11 @@ def test_rdna_f16_to_f32_convert_uses_wide_encoding() -> None:
         (_gfx125x_core_overlays(), "OPSEL"),
     ):
         descriptors = {descriptor.descriptor_key: descriptor for descriptor in overlays}
-        low_descriptor = descriptors["amdgpu.v_cvt_f32_f16"]
         high_descriptor = descriptors["amdgpu.v_cvt_f32_f16.input_high"]
-        assert low_descriptor.encoding_name == "ENC_VOP3"
         assert high_descriptor.encoding_name == "ENC_VOP3"
         high_input = high_descriptor.operands[1].descriptor_operand
         assert high_input.reg_alts[0].register_part == _REG_PART_VGPR_HIGH16
         assert high_descriptor.fixed_encoding_fields == ((op_sel_field, 1),)
-
-
-def test_cdna_f16_to_f32_convert_keeps_compact_encoding() -> None:
-    for overlays in (
-        _gfx90a_core_overlays(),
-        _gfx940_core_overlays(),
-        _gfx950_core_overlays(),
-    ):
-        descriptors = {descriptor.descriptor_key: descriptor for descriptor in overlays}
-        descriptor = descriptors["amdgpu.v_cvt_f32_f16"]
-        assert descriptor.encoding_name == "ENC_VOP1"
-        assert "amdgpu.v_cvt_f32_f16.input_high" not in descriptors
-
-
-def test_f32_to_f16_convert_results_use_d16_low_window() -> None:
-    for overlays in (
-        _gfx940_core_overlays(),
-        _gfx950_core_overlays(),
-        _gfx11_core_overlays(),
-        _gfx115x_core_overlays(),
-        _gfx12_core_overlays(),
-        _gfx125x_core_overlays(),
-    ):
-        descriptors = {descriptor.descriptor_key: descriptor for descriptor in overlays}
-        descriptor = descriptors["amdgpu.v_cvt_f16_f32"]
-        result = descriptor.operands[0].descriptor_operand
-        assert result.reg_alts[0].register_part == _REG_PART_VGPR_LOW16
-        assert result.address_map_kind is OperandAddressMapKind.LOW_SUBSET
-        assert result.addressable_unit_count == (
-            _D16_PARTIAL_REGISTER_ADDRESSABLE_UNIT_COUNT
-        )
 
 
 def test_f16_pair_pack_is_available_on_all_targets() -> None:

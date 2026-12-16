@@ -4694,9 +4694,9 @@ def _v_fmaak_f16_overlay() -> AmdgpuDescriptorOverlay:
             operands=("a", "b"),
             immediates=("imm16",),
             native_assembly_values=(
-                _native_result("dst"),
-                _native_operand("a"),
-                _native_operand("b"),
+                _native_register_part("dst"),
+                _native_register_part("a"),
+                _native_register_part("b"),
                 _native_unsigned_hex_immediate("imm16", 16),
             ),
         ),
@@ -4725,10 +4725,10 @@ def _v_fmamk_f16_overlay() -> AmdgpuDescriptorOverlay:
             operands=("a", "c"),
             immediates=("imm16",),
             native_assembly_values=(
-                _native_result("dst"),
-                _native_operand("a"),
+                _native_register_part("dst"),
+                _native_register_part("a"),
                 _native_unsigned_hex_immediate("imm16", 16),
-                _native_operand("c"),
+                _native_register_part("c"),
             ),
         ),
         immediate_fields=("LITERAL",),
@@ -5985,14 +5985,12 @@ def _v_cvt_i32_f32_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
-def _v_cvt_f32_f16_overlay(
-    *, encoding_name: str = "ENC_VOP1"
-) -> AmdgpuDescriptorOverlay:
+def _v_cvt_f32_f16_overlay() -> AmdgpuDescriptorOverlay:
     return AmdgpuDescriptorOverlay(
         descriptor_key="amdgpu.v_cvt_f32_f16",
         instruction_name="V_CVT_F32_F16",
         mnemonic="v_cvt_f32_f16",
-        encoding_name=encoding_name,
+        encoding_name="ENC_VOP1",
         semantic_tag="convert.float.f16.f32",
         schedule_class=_SCHEDULE_VALU,
         operands=(
@@ -6022,6 +6020,15 @@ def _v_cvt_f32_f16_input_high_overlay(
                 "SRC0", _vgpr_operand("input", register_part=_REG_PART_VGPR_HIGH16)
             ),
         ),
+        asm_forms=_asm(
+            results=("dst",),
+            operands=("input",),
+            native_assembly_mnemonic="v_cvt_f32_f16_e64",
+            native_assembly_values=(
+                _native_result("dst"),
+                _native_register_part("input"),
+            ),
+        ),
         fixed_encoding_fields=((op_sel_field, 1),),
         constraints=_REMATERIALIZABLE_RESULT_CONSTRAINTS,
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
@@ -6037,14 +6044,7 @@ def _v_cvt_f16_f32_overlay() -> AmdgpuDescriptorOverlay:
         semantic_tag="convert.float.f32.f16",
         schedule_class=_SCHEDULE_VALU,
         operands=(
-            AmdgpuOperandOverlay(
-                "VDST",
-                _vgpr_result(
-                    register_part=_REG_PART_VGPR_LOW16,
-                    address_map_kind=OperandAddressMapKind.LOW_SUBSET,
-                    addressable_unit_count=_D16_PARTIAL_REGISTER_ADDRESSABLE_UNIT_COUNT,
-                ),
-            ),
+            AmdgpuOperandOverlay("VDST", _f16_vgpr_result()),
             AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("input")),
         ),
         flags=(DescriptorFlag.DEAD_REMOVABLE,),

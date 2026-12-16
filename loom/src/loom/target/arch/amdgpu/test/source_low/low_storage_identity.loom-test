@@ -499,7 +499,7 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @preserved_half_before_full_wr
 
 // ----
   ds_load_u16_d16_hi v0, v2 offset:0
-  v_cvt_f32_f16 v3, v0
+  v_cvt_f32_f16 v3, v0.l
   s_waitcnt vmcnt(63) lgkmcnt(0)
   v_fmac_f32 v0, v1, v1
 .Lbb1:
