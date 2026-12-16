@@ -82,7 +82,7 @@ static const loom_target_math_policy_feature_bits_t
   _(RECIPE_REMAINDER_U32, recipe_remainder_u32, "math.recipe.remainder_u32") \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                          \
     "math.recipe.widen_f32_round")                                           \
-  _(TANH_EXACT_F32, tanh_exact_f32, "math.tanh.exact_f32")
+  _(ACTIVATION_AFN, activation_afn, "math.activation.afn")
 
 enum loom_amdgpu_math_constraint_e {
   LOOM_AMDGPU_MATH_CONSTRAINT_NONE = 0,
@@ -265,8 +265,8 @@ static const loom_target_math_policy_rule_t
     RECIPE_REMAINDER_U32, NONE)                                                \
   _(LOGISTICF, LOOM_SCALAR_TYPE_SET_F32, NONE, LOGISTIC_EXP2_F32, ARCP_AFN,    \
     NONE, RECIPE_LOGISTIC_EXP2_F32, NONE)                                      \
-  _(SILUF, LOOM_SCALAR_TYPE_SET_F32, NONE, SILU_LOGISTIC_F32, NONE, NONE,      \
-    RECIPE_SILU_LOGISTIC_F32, NONE)                                            \
+  _(SILUF, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16, NONE,   \
+    SILU_LOGISTIC_F32, ARCP_AFN, WIDENED_F32, RECIPE_SILU_LOGISTIC_F32, NONE)  \
   _(SOFTPLUSF, LOOM_SCALAR_TYPE_SET_F32, NONE, SOFTPLUS_EXP2_F32, ARCP_AFN,    \
     NONE, RECIPE_SOFTPLUS_EXP2_F32, NONE)                                      \
   _(EXPF, LOOM_SCALAR_TYPE_SET_F32, AFN, EXP_EXP2_F32, NONE, NONE,             \
@@ -275,10 +275,11 @@ static const loom_target_math_policy_rule_t
     RECIPE_ERF_RATIONAL_F32, NONE)                                             \
   _(GELUF_ERF, LOOM_SCALAR_TYPE_SET_F32, NONE, GELU_ERF_F32, ARCP, NONE,       \
     RECIPE_GELU_ERF_F32, NONE)                                                 \
-  _(GELUF_TANH, LOOM_SCALAR_TYPE_SET_F32, NONE, GELU_TANH_F32, NONE, NONE,     \
-    RECIPE_GELU_TANH_F32, NONE)                                                \
-  _(GELUF_LOGISTIC, LOOM_SCALAR_TYPE_SET_F32, NONE, GELU_LOGISTIC_F32, NONE,   \
-    NONE, RECIPE_GELU_LOGISTIC_F32, NONE)                                      \
+  _(GELUF_TANH, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16,    \
+    NONE, GELU_TANH_F32, ARCP_AFN, WIDENED_F32, RECIPE_GELU_TANH_F32, NONE)    \
+  _(GELUF_LOGISTIC,                                                            \
+    LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16, NONE,          \
+    GELU_LOGISTIC_F32, ARCP_AFN, WIDENED_F32, RECIPE_GELU_LOGISTIC_F32, NONE)  \
   _(ADDF,                                                                      \
     LOOM_SCALAR_TYPE_SET_F16 | LOOM_SCALAR_TYPE_SET_F32 |                      \
         LOOM_SCALAR_TYPE_SET_F64,                                              \
@@ -309,8 +310,9 @@ static const loom_target_math_policy_rule_t
     OP_NATIVE_F32, NONE)                                                       \
   _(COSTURNSF, LOOM_SCALAR_TYPE_SET_F32, AFN, UNKNOWN, NONE, NONE,             \
     OP_NATIVE_F32, NONE)                                                       \
-  _(TANHF, LOOM_SCALAR_TYPE_SET_F32, AFN, TANH_LOGISTIC_F32, NONE, NONE,       \
-    RECIPE_TANH_LOGISTIC_F32, TANH_EXACT_F32)                                  \
+  _(TANHF, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16, AFN,    \
+    TANH_LOGISTIC_F32, ARCP_AFN, WIDENED_F32, RECIPE_TANH_LOGISTIC_F32,        \
+    ACTIVATION_AFN)                                                            \
   _(POWF, LOOM_SCALAR_TYPE_SET_F32, AFN, POW_LOG2_EXP2_F32, NONE, NONE,        \
     RECIPE_POW_LOG2_EXP2_F32, NONE)                                            \
   _(CEILF, LOOM_AMDGPU_NATIVE_ROUND_TYPE_MASK, NONE, UNKNOWN, NONE, NONE,      \

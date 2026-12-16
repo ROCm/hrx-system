@@ -87,8 +87,15 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @trailing_and_po
   %10 = OpBitwiseAnd.i16 %value, %9
   %11 = OpConstant.i16 1
   %12 = OpISub.i16 %10, %11
-  %trailing = OpBitCount.i16 %12
-  %population = OpBitCount.i16 %value
+  %13 = OpSConvert.i16.i32 %12
+  %14 = OpConstant.i32 65535
+  %15 = OpBitwiseAnd %13, %14
+  %16 = OpBitCount.i32 %15
+  %trailing = OpSConvert.i32.i16 %16
+  %18 = OpSConvert.i16.i32 %value
+  %20 = OpBitwiseAnd %18, %14
+  %21 = OpBitCount.i32 %20
+  %population = OpSConvert.i32.i16 %21
   return %trailing, %population
 }
 

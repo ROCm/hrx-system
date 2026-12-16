@@ -25,10 +25,23 @@ TEST(MathPolicyTest, ElementaryFamilies) {
   const loom_target_bundle_t bundle = {.config = &config};
   for (auto operation :
        {LOOM_TARGET_MATH_OP_EXPF, LOOM_TARGET_MATH_OP_EXP2F,
-        LOOM_TARGET_MATH_OP_EXPM1F, LOOM_TARGET_MATH_OP_SINF,
+        LOOM_TARGET_MATH_OP_EXPM1F, LOOM_TARGET_MATH_OP_SILUF,
+        LOOM_TARGET_MATH_OP_GELUF_TANH, LOOM_TARGET_MATH_OP_GELUF_LOGISTIC,
+        LOOM_TARGET_MATH_OP_TANHF, LOOM_TARGET_MATH_OP_SINF,
         LOOM_TARGET_MATH_OP_COSF, LOOM_TARGET_MATH_OP_ASINHF,
         LOOM_TARGET_MATH_OP_ACOSHF, LOOM_TARGET_MATH_OP_ATANHF}) {
     SCOPED_TRACE(operation);
+    const auto activation_recipe =
+        operation == LOOM_TARGET_MATH_OP_SILUF
+            ? LOOM_TARGET_MATH_RECIPE_SILU_LOGISTIC_F32
+        : operation == LOOM_TARGET_MATH_OP_GELUF_TANH
+            ? LOOM_TARGET_MATH_RECIPE_GELU_TANH_F32
+        : operation == LOOM_TARGET_MATH_OP_GELUF_LOGISTIC
+            ? LOOM_TARGET_MATH_RECIPE_GELU_LOGISTIC_F32
+        : operation == LOOM_TARGET_MATH_OP_TANHF
+            ? LOOM_TARGET_MATH_RECIPE_TANH_RATIONAL_F32
+            : LOOM_TARGET_MATH_RECIPE_UNKNOWN;
+
     const bool inverse = operation == LOOM_TARGET_MATH_OP_ASINHF ||
                          operation == LOOM_TARGET_MATH_OP_ACOSHF ||
                          operation == LOOM_TARGET_MATH_OP_ATANHF;
@@ -60,6 +73,23 @@ TEST(MathPolicyTest, ElementaryFamilies) {
           };
           loom_target_math_policy_decision_t decision = {};
           loom_target_math_policy_query(policy, &query, &decision);
+          if (activation_recipe != LOOM_TARGET_MATH_RECIPE_UNKNOWN) {
+            if (element == LOOM_SCALAR_TYPE_F64 ||
+                !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)) {
+              EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
+            } else {
+              EXPECT_EQ(decision.action,
+                        LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
+              EXPECT_EQ(decision.recipe, activation_recipe);
+              EXPECT_EQ(decision.evaluation.kind,
+                        LOOM_TARGET_MATH_EVALUATION_WIDENED);
+              EXPECT_EQ(decision.evaluation.accumulator_element_type,
+                        LOOM_SCALAR_TYPE_F32);
+              EXPECT_EQ(decision.recipe_fastmath_flags, 0);
+            }
+            continue;
+          }
+
           if (inverse) {
             if (element == LOOM_SCALAR_TYPE_F64 ||
                 !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)) {

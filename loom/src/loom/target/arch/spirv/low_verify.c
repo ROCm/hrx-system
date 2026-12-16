@@ -11,6 +11,7 @@
 #include "iree/base/internal/arena.h"
 #include "iree/base/internal/math.h"
 #include "loom/codegen/low/diagnostics.h"
+#include "loom/error/error_catalog.h"
 #include "loom/error/parameter.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
@@ -836,6 +837,72 @@ static iree_status_t loom_spirv_low_define_packet_results(
       state->arena);
 }
 
+// The packet contains the opaque signature. Its symbol must name a pure
+// definition with the corresponding ordinary scalar signature. Signless
+// source integers use signed registers even in an unsigned matrix.
+static iree_status_t loom_spirv_low_verify_component_call(
+    loom_low_verify_context_t* context, loom_spirv_low_verify_state_t* state,
+    const loom_low_descriptor_packet_t* packet,
+    const loom_spirv_packet_row_t* row) {
+  const loom_named_attr_slice_t attrs = loom_low_op_attrs(packet->op);
+  if (attrs.count != 1 || attrs.entries[0].value.kind != LOOM_ATTR_SYMBOL) {
+    return iree_ok_status();  // Diagnosed by descriptor verification.
+  }
+  const loom_symbol_ref_t ref = attrs.entries[0].value.symbol;
+  const loom_op_t* callee =
+      ref.module_id == 0 && ref.symbol_id < state->module->symbols.count
+          ? state->module->symbols.entries[ref.symbol_id].defining_op
+          : NULL;
+  const loom_block_t* entry =
+      callee && loom_low_func_def_isa(callee)
+          ? loom_region_const_entry_block(loom_low_func_def_body(callee))
+          : NULL;
+  const uint8_t component = loom_spirv_packet_row_result_type(row).scalar_type;
+  const loom_spirv_value_type_t scalar = {
+      .value_class = LOOM_SPIRV_VALUE_CLASS_SCALAR,
+      .scalar_type =
+          component == LOOM_SPIRV_SCALAR_TYPE_U8    ? LOOM_SPIRV_SCALAR_TYPE_S8
+          : component == LOOM_SPIRV_SCALAR_TYPE_U32 ? LOOM_SPIRV_SCALAR_TYPE_S32
+                                                    : component,
+  };
+  if (!entry || entry->arg_count != row->operand_count ||
+      callee->result_count != 1 ||
+      loom_low_func_def_effect_contract(callee) !=
+          LOOM_CALLABLE_EFFECT_CONTRACT_PURE) {
+    const iree_string_view_t name =
+        loom_spirv_scalar_type_name(scalar.scalar_type);
+    char constraint[128];
+    iree_snprintf(constraint, sizeof(constraint),
+                  "a pure low.func.def taking %u %.*s scalar%s and returning "
+                  "one %.*s scalar",
+                  row->operand_count, (int)name.size, name.data,
+                  row->operand_count == 1 ? "" : "s", (int)name.size,
+                  name.data);
+    const loom_diagnostic_param_t params[] = {
+        loom_param_string(IREE_SV("SPIR-V cooperative matrix component")),
+        loom_param_string(loom_low_diagnostic_symbol_name(state->module, ref)),
+        loom_param_string(iree_make_cstring_view(constraint)),
+    };
+    return loom_spirv_low_emit(context, packet->op, LOOM_ERR_BACKEND_057,
+                               params, IREE_ARRAYSIZE(params));
+  }
+  for (uint8_t i = 0; i <= row->operand_count; ++i) {
+    const bool result = i == row->operand_count;
+    const loom_value_id_t value =
+        result ? loom_op_const_results(callee)[0] : loom_block_arg_id(entry, i);
+    loom_spirv_value_type_t actual;
+    if (loom_spirv_value_type_from_low_register_type(
+            loom_module_value_type(state->module, value), &actual) &&
+        !loom_spirv_value_type_equal(scalar, actual)) {
+      return loom_spirv_low_emit_packet_type_mismatch(
+          context, state, packet,
+          result ? IREE_SV("callee result") : IREE_SV("callee argument"),
+          result ? 0 : i, value, scalar, actual);
+    }
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_spirv_low_verify_packet(
     loom_low_verify_context_t* context, loom_spirv_low_verify_state_t* state,
     const loom_low_descriptor_packet_t* packet) {
@@ -849,6 +916,10 @@ static iree_status_t loom_spirv_low_verify_packet(
   }
   IREE_RETURN_IF_ERROR(
       loom_spirv_low_verify_packet_operands(context, state, packet, row));
+  if (row->form == LOOM_SPIRV_PACKET_FORM_COMPONENT_CALL) {
+    IREE_RETURN_IF_ERROR(
+        loom_spirv_low_verify_component_call(context, state, packet, row));
+  }
   return loom_spirv_low_define_packet_results(state, packet, row);
 }
 

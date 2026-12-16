@@ -5,7 +5,7 @@ kernel.def @matrix_epilogue() {
   %unit = index.constant 1 : index
   %width = target.subgroup.size : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
-} launch(%first: buffer, %second: buffer, %activation: buffer, %minimum: buffer, %rounded: buffer) {
+} launch(%first: buffer, %second: buffer, %activation: buffer, %minimum: buffer, %rounded: buffer, %modulation: buffer) {
   %base = index.constant 0 : offset
   %tile = index.constant 16 : index
   %elements = index.constant 256 : index
@@ -16,25 +16,32 @@ kernel.def @matrix_epilogue() {
   %activation_aligned = buffer.assume.alignment %activation {minimum_alignment = 16} : buffer
   %minimum_aligned = buffer.assume.alignment %minimum {minimum_alignment = 16} : buffer
   %rounded_aligned = buffer.assume.alignment %rounded {minimum_alignment = 16} : buffer
+  %modulation_aligned = buffer.assume.alignment %modulation {minimum_alignment = 16} : buffer
   %first_view = buffer.view %first_aligned[%base] : buffer -> view<16x16xf32>
   %second_view = buffer.view %second_aligned[%base] : buffer -> view<16x16xf32>
   %activation_view = buffer.view %activation_aligned[%base] : buffer -> view<16x16xf32>
   %minimum_view = buffer.view %minimum_aligned[%base] : buffer -> view<16x16xf32>
   %rounded_view = buffer.view %rounded_aligned[%base] : buffer -> view<16x16xf32>
+  %modulation_view = buffer.view %modulation_aligned[%base] : buffer -> view<16x16xf32>
   %a = vector.fragment.load<init> %first_view[0, 0] shape [%tile, %tile] : view<16x16xf32> -> vector<[%lanes]xf32>
   %b = vector.fragment.load<init> %second_view[0, 0] shape [%tile, %tile] : view<16x16xf32> -> vector<[%lanes]xf32>
   %activated = vector.siluf<afn> %a : vector<[%lanes]xf32>
   %selected = vector.minnumf<nnan|ninf|nsz> %a, %b : vector<[%lanes]xf32>
   %floor = vector.floorf %a : vector<[%lanes]xf32>
+  // Ordinary sine and exp2 need intermediate integers. The clamp reads all
+  // three matrix operands at the same coordinate.
+  %sine = vector.sinf %a : vector<[%lanes]xf32>
+  %bounded = vector.clampf<ieee> %sine, %selected, %b : vector<[%lanes]xf32>
+  %gain = vector.exp2f %bounded : vector<[%lanes]xf32>
   vector.fragment.store<result> %activated, %activation_view[0, 0] shape [%tile, %tile] : vector<[%lanes]xf32>, view<16x16xf32>
   vector.fragment.store<result> %selected, %minimum_view[0, 0] shape [%tile, %tile] : vector<[%lanes]xf32>, view<16x16xf32>
   vector.fragment.store<result> %floor, %rounded_view[0, 0] shape [%tile, %tile] : vector<[%lanes]xf32>, view<16x16xf32>
+  vector.fragment.store<result> %gain, %modulation_view[0, 0] shape [%tile, %tile] : vector<[%lanes]xf32>, view<16x16xf32>
   kernel.return
 }
 
-// SiLU is evaluated with f64 exp rather than the target's f32 exp2 recipe.
-// Ordered scalar selection supplies an independent binary-operation oracle.
-func.def @matrix_epilogue_oracle(%first: buffer, %second: buffer, %activation: buffer, %minimum: buffer, %rounded: buffer) {
+// Evaluate transcendentals in F64 and use scalar comparisons for selection.
+func.def @matrix_epilogue_oracle(%first: buffer, %second: buffer, %activation: buffer, %minimum: buffer, %rounded: buffer, %modulation: buffer) {
   %base = index.constant 0 : offset
   %begin = index.constant 0 : index
   %end = index.constant 256 : index
@@ -45,6 +52,7 @@ func.def @matrix_epilogue_oracle(%first: buffer, %second: buffer, %activation: b
   %activation_view = buffer.view %activation[%base] : buffer -> view<256xf32>
   %minimum_view = buffer.view %minimum[%base] : buffer -> view<256xf32>
   %rounded_view = buffer.view %rounded[%base] : buffer -> view<256xf32>
+  %modulation_view = buffer.view %modulation[%base] : buffer -> view<256xf32>
   scf.for %position = [%begin to %end step %step] {
     %a = view.load %first_view[%position] : view<256xf32> -> f32
     %b = view.load %second_view[%position] : view<256xf32> -> f32
@@ -57,9 +65,19 @@ func.def @matrix_epilogue_oracle(%first: buffer, %second: buffer, %activation: b
     %less = scalar.cmpf olt, %a, %b : f32
     %selected = scf.select %less, %a, %b : f32
     %floor = scalar.floorf %a : f32
+    %wide_sine = scalar.sinf %wide : f64
+    %sine = scalar.fptrunc %wide_sine : f64 to f32
+    %below = scalar.cmpf olt, %sine, %selected : f32
+    %above = scalar.cmpf ogt, %sine, %b : f32
+    %at_least_minimum = scf.select %below, %selected, %sine : f32
+    %bounded = scf.select %above, %b, %at_least_minimum : f32
+    %exponent = scalar.extf %bounded : f32 to f64
+    %wide_gain = scalar.exp2f %exponent : f64
+    %gain = scalar.fptrunc %wide_gain : f64 to f32
     view.store %activated, %activation_view[%position] : f32, view<256xf32>
     view.store %selected, %minimum_view[%position] : f32, view<256xf32>
     view.store %floor, %rounded_view[%position] : f32, view<256xf32>
+    view.store %gain, %modulation_view[%position] : f32, view<256xf32>
   }
   func.return
 }
@@ -72,12 +90,37 @@ check.scenario @matrix_epilogue_values {
     %activation = check.generate.fill value(-123.0) : tensor<16x16xf32>
     %minimum = check.generate.fill value(-123.0) : tensor<16x16xf32>
     %rounded = check.generate.fill value(-123.0) : tensor<16x16xf32>
-    check.compare<@matrix_epilogue, @matrix_epilogue_oracle>(%first, %second, %activation, %minimum, %rounded) : (tensor<16x16xf32>, tensor<16x16xf32>, tensor<16x16xf32>, tensor<16x16xf32>, tensor<16x16xf32>) -> () {
+    %modulation = check.generate.fill value(-123.0) : tensor<16x16xf32>
+    check.compare<@matrix_epilogue, @matrix_epilogue_oracle>(%first, %second, %activation, %minimum, %rounded, %modulation) : (tensor<16x16xf32>, tensor<16x16xf32>, tensor<16x16xf32>, tensor<16x16xf32>, tensor<16x16xf32>, tensor<16x16xf32>) -> () {
       check.expect.bitwise actual(%first) expected(%first) : tensor<16x16xf32>
       check.expect.bitwise actual(%second) expected(%second) : tensor<16x16xf32>
       check.expect.approximate actual(%activation) expected(%activation) atol(1.9999999999999999e-06) rtol(1.9999999999999999e-06) nan(different) : tensor<16x16xf32>, tensor<16x16xf32>
       check.expect.bitwise actual(%minimum) expected(%minimum) : tensor<16x16xf32>
       check.expect.bitwise actual(%rounded) expected(%rounded) : tensor<16x16xf32>
+      check.expect.approximate actual(%modulation) expected(%modulation) atol(0.0) rtol(4.9999999999999998e-07) nan(different) : tensor<16x16xf32>, tensor<16x16xf32>
+    }
+  }
+  check.return
+}
+
+// Each input has a normal SiLU result. Forming exp(-x) in F32 first
+// overflows for part of this tile. Zero absolute tolerance detects that
+// loss even for the smallest result.
+check.scenario @matrix_silu_tail {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %first = check.generate.iota offset(-91.0) step(0.015625) : tensor<16x16xf32>
+    %second = check.generate.fill value(1.0) : tensor<16x16xf32>
+    %activation = check.generate.fill value(0.0) : tensor<16x16xf32>
+    %minimum = check.generate.fill value(0.0) : tensor<16x16xf32>
+    %rounded = check.generate.fill value(0.0) : tensor<16x16xf32>
+    %modulation = check.generate.fill value(0.0) : tensor<16x16xf32>
+    check.compare<@matrix_epilogue, @matrix_epilogue_oracle>(%first, %second, %activation, %minimum, %rounded, %modulation) : (tensor<16x16xf32>, tensor<16x16xf32>, tensor<16x16xf32>, tensor<16x16xf32>, tensor<16x16xf32>, tensor<16x16xf32>) -> () {
+      check.expect.bitwise actual(%first) expected(%first) : tensor<16x16xf32>
+      check.expect.bitwise actual(%second) expected(%second) : tensor<16x16xf32>
+      check.expect.approximate actual(%activation) expected(%activation) atol(0.0) rtol(7.62939453125e-06) nan(different) : tensor<16x16xf32>, tensor<16x16xf32>
+      check.expect.bitwise actual(%minimum) expected(%minimum) : tensor<16x16xf32>
+      check.expect.bitwise actual(%rounded) expected(%rounded) : tensor<16x16xf32>
+      check.expect.approximate actual(%modulation) expected(%modulation) atol(0.0) rtol(4.9999999999999998e-07) nan(different) : tensor<16x16xf32>, tensor<16x16xf32>
     }
   }
   check.return

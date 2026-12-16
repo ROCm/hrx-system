@@ -34,6 +34,17 @@ iree_status_t loom_low_target_legalize_create(loom_pass_t* pass,
 iree_status_t loom_low_target_legalize_run(loom_pass_t* pass,
                                            loom_module_t* module);
 
+struct loom_low_source_selection_t;
+struct loom_low_lower_options_t;
+
+// Runs complete target legalization on a newly constructed private scalar
+// function. Its lowering plan owns final legality and diagnostic reporting.
+iree_status_t loom_low_target_legalize_private_function(
+    loom_pass_t* pass, loom_module_t* module,
+    const struct loom_low_source_selection_t* selection,
+    const struct loom_low_lower_options_t* options,
+    iree_arena_allocator_t* arena, bool* out_rejected);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

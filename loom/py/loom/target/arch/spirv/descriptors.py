@@ -1615,6 +1615,30 @@ def _cooperative_matrix_descriptors() -> tuple[Descriptor, ...]:
         _cooperative_matrix_math_descriptor(row)
         for row in COOPERATIVE_MATRIX_MATH_INSTRUCTIONS
     )
+    for matrix_type in COOPERATIVE_MATRIX_TYPES:
+        for arity in range(1, 4):
+            key = matrix_type.component_call_key(arity)
+            names = ("x", "y", "z")[:arity]
+            descriptors.append(
+                Descriptor(
+                    key=key,
+                    mnemonic=key.replace("spirv.op_function_call", "OpFunctionCall"),
+                    semantic_tag=key,
+                    operands=(_id_result(), *(_id_operand(name) for name in names)),
+                    immediates=(
+                        Immediate("callee", ImmediateKind.SYMBOL, bit_width=32),
+                    ),
+                    feature_mask_words=(matrix_type.feature_bits,),
+                    effects=(
+                        Effect(EffectKind.CONVERGENT, flags=(EffectFlag.ORDERED,)),
+                    ),
+                    asm_forms=_asm(
+                        results=("dst",), operands=names, immediates=("callee",)
+                    ),
+                    schedule_class=_SCHEDULE_ALU,
+                    flags=(DescriptorFlag.DEAD_REMOVABLE,),
+                )
+            )
     descriptors.extend(
         descriptor
         for matrix_type in COOPERATIVE_MATRIX_TYPES

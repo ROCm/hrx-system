@@ -128,8 +128,6 @@ typedef uint8_t loom_target_math_fastmath_flags_t;
 // Positive source requirements, independent of fast-math permissions.
 typedef uint8_t loom_target_math_requirement_flags_t;
 enum loom_target_math_requirement_flag_bits_e {
-  // The operation preserves the logical coordinates of a matrix fragment.
-  LOOM_TARGET_MATH_REQUIREMENT_FLAG_MATRIX_COMPONENTS = 1u << 0,
   // Preserve trigonometric zero signs. Matches the source TrigonometryMathFlags
   // bit.
   LOOM_TARGET_MATH_REQUIREMENT_FLAG_PRESERVE = 1u << 7,
@@ -213,11 +211,13 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_ROUND_INTEGRAL = 42,
   // Form the binary64 rounding mask with a 32-bit variable shift.
   LOOM_TARGET_MATH_RECIPE_ROUND_INTEGRAL_U32 = 43,
+  // Evaluate the bounded rational approximation to binary32 tanh.
+  LOOM_TARGET_MATH_RECIPE_TANH_RATIONAL_F32 = 44,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
 #define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_ROUND_INTEGRAL_U32 + 1)
+  ((int)LOOM_TARGET_MATH_RECIPE_TANH_RATIONAL_F32 + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX
@@ -307,8 +307,6 @@ enum loom_target_math_policy_shape_e {
   LOOM_TARGET_MATH_POLICY_SHAPE_STATIC_ELEMENTS = 2,
   // Match a static rank-one vector with an even lane count.
   LOOM_TARGET_MATH_POLICY_SHAPE_RANK_ONE_EVEN = 3,
-  // Match a vector whose elements carry logical matrix coordinates.
-  LOOM_TARGET_MATH_POLICY_SHAPE_MATRIX_COMPONENTS = 4,
 };
 
 typedef uint8_t loom_target_math_policy_feature_bits_t;
@@ -483,6 +481,9 @@ struct loom_target_math_policy_t {
   uint8_t captured_source_lanes;
   // Flat narrow input lanes captured per thread before widening.
   uint8_t captured_widened_lanes;
+  // Matrix component ownership is opaque. Select whole-matrix operations
+  // before expanding recipes on the scalar inside the native traversal.
+  bool opaque_matrix_components;
 };
 
 typedef struct loom_target_math_policy_registry_entry_t {

@@ -48,6 +48,9 @@ typedef struct loom_spirv_function_emission_plan_t {
   const uint32_t* parameter_type_ids;
   // SPIR-V result member type IDs in boundary order.
   const uint32_t* result_type_ids;
+  // Native matrix wrappers of this scalar function, indexed by matrix type.
+  // Allocated only for a callee used by a cooperative component instruction.
+  struct loom_ordinal_map_t* component_functions;
   // Transitive descriptor feature requirements, including called helpers.
   loom_spirv_feature_bits_t required_feature_bits;
   // Transitive Input variables used by this function and called helpers.

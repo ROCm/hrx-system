@@ -822,6 +822,17 @@ def _cooperative_matrix_rows() -> list[_PacketRow]:
             for operation in COOPERATIVE_MATRIX_ARITHMETIC
             if operation.supports(matrix_type)
         )
+        rows.extend(
+            _PacketRow(
+                matrix_type.component_call_key(arity),
+                opcode="LOOM_SPIRV_OP_FUNCTION_CALL",
+                form="LOOM_SPIRV_PACKET_FORM_COMPONENT_CALL",
+                result_type=value,
+                operand_types=(value,) * arity,
+                immediate_count=1,
+            )
+            for arity in range(1, 4)
+        )
         for operation in ("load", "store"):
             is_load = operation == "load"
             for memory in cooperative_matrix_memory_variants(matrix_type.scalar):
@@ -1409,14 +1420,16 @@ def _validate_rows(rows: tuple[_PacketRow, ...], descriptors: tuple[Descriptor, 
         descriptor = descriptors_by_key[row.descriptor_key]
         if (row.trailing_literal is not None) != (row.form == "LOOM_SPIRV_PACKET_FORM_TYPED_LITERAL"):
             raise ValueError(f"{row.descriptor_key}: typed-literal packets require a literal")
-        if row.component_function is not None and (
-            row.form != "LOOM_SPIRV_PACKET_FORM_EXTENDED_INSTRUCTION"
+        primitive = row.component_function is not None
+        component_call = row.form == "LOOM_SPIRV_PACKET_FORM_COMPONENT_CALL"
+        if (primitive or component_call) and (
+            (primitive and row.form != "LOOM_SPIRV_PACKET_FORM_EXTENDED_INSTRUCTION")
             or row.result_type is None
             or "LOOM_SPIRV_VALUE_CLASS_COOPERATIVE_MATRIX" not in row.result_type
-            or not 1 <= len(row.operand_types) <= 2
+            or not 1 <= len(row.operand_types) <= (2 if primitive else 3)
             or any(operand != row.result_type for operand in row.operand_types)
         ):
-            raise ValueError(f"{row.descriptor_key}: component math requires one or two same-typed matrix operands")
+            raise ValueError(f"{row.descriptor_key}: component math requires same-typed matrix operands")
         if row.no_contraction and row.fp_fast_math_none:
             raise ValueError(f"{row.descriptor_key}: incompatible floating-point decorations")
         result_count = sum(operand.role is OperandRole.RESULT for operand in descriptor.operands)
@@ -1436,6 +1449,9 @@ def _validate_rows(rows: tuple[_PacketRow, ...], descriptors: tuple[Descriptor, 
                 and immediates[0].default_value == 0
             )
             expected = "one defaulted 7-bit fastmath immediate"
+        elif component_call:
+            valid_immediates = row.immediate_count == len(immediates) == 1 and immediates[0].kind == ImmediateKind.SYMBOL and not immediates[0].flags
+            expected = "one required callee symbol"
         elif row.form in ("LOOM_SPIRV_PACKET_FORM_LOAD_ALIGNED", "LOOM_SPIRV_PACKET_FORM_STORE_ALIGNED") and row.immediate_count:
             valid_immediates = row.immediate_count == 1 and immediates == (storage_buffer_alignment_immediate(row.memory_alignment),)
             expected = "one defaulted alignment exponent"

@@ -68,6 +68,7 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "float/trigonometry_f8e4m3.loom",
         "float/trigonometry_f8e5m2.loom",
         "float/trigonometry_narrow.loom",
+        "float/weighted_activations.loom",
         "integer/arithmetic.loom",
         "integer/bit_count.loom",
         "integer/bitfield.loom",

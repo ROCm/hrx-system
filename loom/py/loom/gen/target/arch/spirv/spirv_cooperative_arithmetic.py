@@ -47,8 +47,6 @@ def generate_tables() -> str:
     for matrix_type in COOPERATIVE_MATRIX_TYPES:
         keys = {operation.source: matrix_type.arithmetic_key(operation) for operation in COOPERATIVE_MATRIX_ARITHMETIC if operation.supports(matrix_type)}
         keys.update({source: key for (source, value_type), key in math_keys.items() if value_type == matrix_type})
-        if not keys:
-            continue
         lines.extend(
             (
                 "  {",
@@ -60,9 +58,16 @@ def generate_tables() -> str:
                 f"        .scope = LOOM_SPIRV_SCOPE_SUBGROUP, .use = {matrix_type.use_c_expression},",
                 "      },",
                 "    },",
-                "    .descriptors = {",
+                "    .calls = {",
             )
         )
+        for arity in range(1, 4):
+            key = matrix_type.component_call_key(arity)
+            suffix = c_identifier(descriptor_set_relative_name(descriptor_set, key), case=CIdentifierCase.UPPER)
+            lines.append(f"      SPIRV_LOGICAL_CORE_DESCRIPTOR_REF_{suffix},")
+        lines.extend(("    },", "    .descriptors = {"))
+        if not keys:
+            lines.append("      0,")
         for index, source in enumerate(sources):
             key = keys.get(source)
             if key is None:

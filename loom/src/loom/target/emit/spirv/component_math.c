@@ -7,11 +7,13 @@
 #include "loom/target/emit/spirv/component_math.h"
 
 #include "loom/target/emit/spirv/binary_format.h"
+#include "loom/util/ordinal_map.h"
 
 static iree_status_t loom_spirv_emit_component_math_body(
     loom_spirv_function_emission_context_t* context,
     const loom_spirv_packet_row_t* row, uint32_t matrix_type_id,
-    uint32_t instruction_set_id, uint32_t function_id) {
+    uint32_t instruction_set_id,
+    const loom_spirv_function_emission_plan_t* callee, uint32_t function_id) {
   loom_spirv_module_builder_t* builder = context->builder;
   loom_spirv_type_context_t* types = context->type_context;
   loom_spirv_binary_writer_t* writer = loom_spirv_module_builder_section(
@@ -28,7 +30,8 @@ static iree_status_t loom_spirv_emit_component_math_body(
   IREE_RETURN_IF_ERROR(
       loom_spirv_emit_type_pointer(types, LOOM_SPIRV_STORAGE_CLASS_FUNCTION,
                                    scalar_type_id, 0, &scalar_pointer_type_id));
-  const uint32_t parameter_types[] = {matrix_type_id, matrix_type_id};
+  const uint32_t parameter_types[] = {matrix_type_id, matrix_type_id,
+                                      matrix_type_id};
   uint32_t function_type_id = 0;
   IREE_RETURN_IF_ERROR(
       loom_spirv_emit_type_function(types, matrix_type_id, parameter_types,
@@ -47,8 +50,8 @@ static iree_status_t loom_spirv_emit_component_math_body(
                                function_type_id};
   IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
       writer, LOOM_SPIRV_OP_FUNCTION, function, IREE_ARRAYSIZE(function)));
-  uint32_t parameters[2];
-  uint32_t variables[2];
+  uint32_t parameters[IREE_ARRAYSIZE(parameter_types)];
+  uint32_t variables[IREE_ARRAYSIZE(parameter_types)];
   iree_status_t status = iree_ok_status();
   for (uint8_t i = 0; i < row->operand_count && iree_status_is_ok(status);
        ++i) {
@@ -118,29 +121,56 @@ static iree_status_t loom_spirv_emit_component_math_body(
   // Overwrite the first local matrix only after loading every input component.
   // Independent operands of this identical matrix type share the mapping;
   // distinct component types or matrix uses require a conversion contract.
-  uint32_t pointers[2];
-  const uint32_t result = loom_spirv_module_builder_allocate_id(builder);
-  const loom_spirv_packet_payload_t* payload =
-      loom_spirv_packet_row_payload(row);
-  uint32_t instruction[6] = {scalar_type_id, result, instruction_set_id,
-                             payload->extended_instruction.instruction};
+  uint32_t pointers[IREE_ARRAYSIZE(parameter_types)];
+  uint32_t result = loom_spirv_module_builder_allocate_id(builder);
+  const uint32_t computation_type_id =
+      callee ? callee->result_type_id : scalar_type_id;
+  uint32_t instruction[4 + IREE_ARRAYSIZE(parameter_types)] = {
+      computation_type_id, result};
+  uint8_t prefix_count;
+  if (callee) {
+    instruction[2] = callee->function_id;
+    prefix_count = 3;
+  } else {
+    instruction[2] = instruction_set_id;
+    instruction[3] =
+        loom_spirv_packet_row_payload(row)->extended_instruction.instruction;
+    prefix_count = 4;
+  }
   for (uint8_t i = 0; i < row->operand_count && iree_status_is_ok(status);
        ++i) {
     pointers[i] = loom_spirv_module_builder_allocate_id(builder);
-    instruction[4 + i] = loom_spirv_module_builder_allocate_id(builder);
+    uint32_t component = loom_spirv_module_builder_allocate_id(builder);
     const uint32_t access[] = {scalar_pointer_type_id, pointers[i],
                                variables[i], index};
     status = loom_spirv_binary_write_instruction(
         writer, LOOM_SPIRV_OP_ACCESS_CHAIN, access, IREE_ARRAYSIZE(access));
     if (iree_status_is_ok(status)) {
-      const uint32_t load[] = {scalar_type_id, instruction[4 + i], pointers[i]};
+      const uint32_t load[] = {scalar_type_id, component, pointers[i]};
       status = loom_spirv_binary_write_instruction(writer, LOOM_SPIRV_OP_LOAD,
                                                    load, IREE_ARRAYSIZE(load));
     }
+    // Unsigned native matrices and signless scalar integer arguments have
+    // distinct SPIR-V type IDs. Reinterpret only the loaded scalar bits.
+    if (iree_status_is_ok(status) && scalar_type_id != computation_type_id) {
+      const uint32_t converted = loom_spirv_module_builder_allocate_id(builder);
+      const uint32_t cast[] = {computation_type_id, converted, component};
+      status = loom_spirv_binary_write_instruction(
+          writer, LOOM_SPIRV_OP_BITCAST, cast, IREE_ARRAYSIZE(cast));
+      component = converted;
+    }
+    instruction[prefix_count + i] = component;
   }
   IREE_RETURN_IF_ERROR(status);
   IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
-      writer, row->opcode, instruction, 4 + row->operand_count));
+      writer, row->opcode, instruction, prefix_count + row->operand_count));
+  if (scalar_type_id != computation_type_id) {
+    const uint32_t converted = loom_spirv_module_builder_allocate_id(builder);
+    const uint32_t cast[] = {scalar_type_id, converted, result};
+    IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
+        writer, LOOM_SPIRV_OP_BITCAST, cast, IREE_ARRAYSIZE(cast)));
+    result = converted;
+  }
   const uint32_t store[] = {pointers[0], result};
   IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
       writer, LOOM_SPIRV_OP_STORE, store, IREE_ARRAYSIZE(store)));
@@ -168,7 +198,26 @@ static iree_status_t loom_spirv_emit_component_math_body(
 iree_status_t loom_spirv_emit_component_math_function(
     loom_spirv_function_emission_context_t* context,
     const loom_spirv_packet_row_t* row, uint32_t matrix_type_id,
-    uint32_t instruction_set_id, uint32_t* out_function_id) {
+    uint32_t instruction_set_id, loom_spirv_function_emission_plan_t* callee,
+    uint32_t* out_function_id) {
+  if (callee) {
+    if (!callee->component_functions) {
+      IREE_RETURN_IF_ERROR(iree_arena_allocate(
+          context->scratch_arena, sizeof(*callee->component_functions),
+          (void**)&callee->component_functions));
+      loom_ordinal_map_initialize(context->scratch_arena,
+                                  callee->component_functions);
+    }
+    if (loom_ordinal_map_lookup(callee->component_functions, 0,
+                                row->result_type_ref, out_function_id)) {
+      return iree_ok_status();
+    }
+    *out_function_id = loom_spirv_module_builder_allocate_id(context->builder);
+    IREE_RETURN_IF_ERROR(loom_spirv_emit_component_math_body(
+        context, row, matrix_type_id, 0, callee, *out_function_id));
+    return loom_ordinal_map_insert(callee->component_functions, 0,
+                                   row->result_type_ref, *out_function_id);
+  }
   if (*context->component_math_function_ids == NULL) {
     const iree_host_size_t size =
         loom_spirv_component_math_function_count * sizeof(uint32_t);
@@ -185,7 +234,7 @@ iree_status_t loom_spirv_emit_component_math_function(
   if (*function_id == 0) {
     *function_id = loom_spirv_module_builder_allocate_id(context->builder);
     IREE_RETURN_IF_ERROR(loom_spirv_emit_component_math_body(
-        context, row, matrix_type_id, instruction_set_id, *function_id));
+        context, row, matrix_type_id, instruction_set_id, NULL, *function_id));
   }
   *out_function_id = *function_id;
   return iree_ok_status();

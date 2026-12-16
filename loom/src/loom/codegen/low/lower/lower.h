@@ -1237,6 +1237,18 @@ iree_status_t loom_low_lower_call_interface_index_publish(
     loom_low_lower_call_interface_index_t* index, loom_symbol_id_t symbol_id,
     const loom_low_lower_call_interface_t* interface);
 
+// Requests the private scalar equivalent of a same-type elementwise source
+// operation. The returned slot is stable in the module planning arena. Its
+// symbol is assigned after planning succeeds and before any plan executes.
+typedef struct loom_low_lower_component_functions_t {
+  // Interns a specialization in the caller's execution scope.
+  iree_status_t (*request)(void* user_data, loom_low_lower_context_t* context,
+                           const loom_op_t* op,
+                           const loom_symbol_ref_t** out_symbol);
+  // Module planner owning the requested functions.
+  void* user_data;
+} loom_low_lower_component_functions_t;
+
 typedef struct loom_low_lower_options_t {
   // Module-local target record symbol used by the emitted low function.
   loom_symbol_ref_t target_ref;
@@ -1280,6 +1292,8 @@ typedef struct loom_low_lower_options_t {
   // Optional module-scope target state shared by all function lowerings in one
   // source-to-low module pass.
   loom_low_lower_module_state_t* module_state;
+  // Module planner for scalar computations inside opaque native values.
+  const loom_low_lower_component_functions_t* component_functions;
   // Optional allocator enabling production source-low report rows.
   iree_allocator_t report_allocator;
 } loom_low_lower_options_t;
@@ -1589,6 +1603,11 @@ iree_arena_allocator_t* loom_low_lower_context_emission_arena(
 // NULL when the caller is lowering a standalone function.
 loom_low_lower_module_state_t* loom_low_lower_context_module_state(
     loom_low_lower_context_t* context);
+
+// Returns the module's component-function planner, or NULL when only an
+// individual function may be lowered.
+const loom_low_lower_component_functions_t*
+loom_low_lower_context_component_functions(loom_low_lower_context_t* context);
 
 // Allocates state retained for the complete function lowering call.
 iree_status_t loom_low_lower_allocate_function_array(

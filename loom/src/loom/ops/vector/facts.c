@@ -1181,6 +1181,9 @@ iree_status_t loom_vector_fragment_load_facts(
           &content_facts)) {
     result_facts[0].flags |= content_facts.flags;
   }
+  // The origin names the whole tile. The physical payload also depends on
+  // the invocation's implicit position in the matrix layout.
+  loom_value_facts_mark_lane_varying(&result_facts[0]);
   return iree_ok_status();
 }
 
@@ -3349,6 +3352,12 @@ static iree_status_t loom_vector_bit_count_summary_facts(
     loom_fact_context_t* context, const loom_value_facts_t* operand_facts,
     loom_value_facts_t* result_facts, int32_t bitwidth,
     loom_vector_bit_count_fn_t fn) {
+  bool fragment_handled = false;
+  IREE_RETURN_IF_ERROR(loom_vector_try_preserve_lanewise_fragment_facts(
+      context, bitwidth, operand_facts, 1, result_facts, &fragment_handled));
+  if (fragment_handled) {
+    return iree_ok_status();
+  }
   if (bitwidth <= 0) {
     result_facts[0] = loom_value_facts_unknown();
     return iree_ok_status();
@@ -5006,6 +5015,15 @@ static iree_status_t loom_vector_bitfield_extract_summary_facts(
     return loom_vector_make_unknown_facts(result_facts);
   }
 
+  if (source_width == result_width) {
+    bool fragment_handled = false;
+    IREE_RETURN_IF_ERROR(loom_vector_try_preserve_lanewise_fragment_facts(
+        context, result_width, operand_facts, 1, result_facts,
+        &fragment_handled));
+    if (fragment_handled) {
+      return iree_ok_status();
+    }
+  }
   loom_value_facts_t source = {0};
   if (loom_vector_facts_query_uniform_element(context, operand_facts[0],
                                               &source)) {

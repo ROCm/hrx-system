@@ -955,6 +955,8 @@ def test_cooperative_arithmetic_preserves_native_component_shape_and_use() -> No
         expected = floating if matrix_type.scalar.suffix in ("f16", "f32") else integer
         if matrix_type.scalar.suffix == "bf16":
             expected = set()
+        elif matrix_type.scalar.suffix in ("i8", "i32"):
+            expected = integer - {"divui"}
         for operation in COOPERATIVE_MATRIX_ARITHMETIC:
             key = matrix_type.arithmetic_key(operation)
             assert (key in rows) == (operation.source in expected)
@@ -996,12 +998,12 @@ def test_component_math_reuses_scalar_semantics_for_every_native_matrix_type() -
     assert helpers == set(range(1, len(COOPERATIVE_MATRIX_MATH_INSTRUCTIONS) + 1))
 
 
-def test_component_math_rejects_mixed_carriers_at_generation() -> None:
+@pytest.mark.parametrize("key", [COOPERATIVE_MATRIX_MATH_INSTRUCTIONS[0].descriptor_key, COOPERATIVE_MATRIX_TYPES[0].component_call_key(3)])
+def test_component_math_rejects_mixed_carriers_at_generation(key: str) -> None:
     rows = _packet_rows()
-    instruction = COOPERATIVE_MATRIX_MATH_INSTRUCTIONS[0]
-    row = next(row for row in rows if row.descriptor_key == instruction.descriptor_key)
+    row = next(row for row in rows if row.descriptor_key == key)
     ordinary = next(row for row in rows if row.descriptor_key == "spirv.op_ext_inst.glsl_std_450.exp2f.f32")
-    invalid = replace(row, operand_types=(ordinary.result_type,))
+    invalid = replace(row, operand_types=(ordinary.result_type, *row.operand_types[1:]))
     with pytest.raises(ValueError, match="same-typed matrix operands"):
         _validate_rows(tuple(invalid if entry is row else entry for entry in rows), SPIRV_LOGICAL_CORE_DESCRIPTOR_SET.descriptors)
 
@@ -1053,8 +1055,8 @@ def test_generation_emits_complete_extended_math_matrix() -> None:
         assert descriptor.immediates == ()
 
 
-def test_generation_emits_bit_counts_for_all_integer_widths_and_shapes() -> None:
-    assert {row.result_type.suffix for row in INTEGER_BIT_COUNT_INSTRUCTIONS} == {f"{prefix}i{width}" for prefix in ("", "v2", "v3", "v4") for width in (8, 16, 32, 64)}
+def test_native_bit_counts_use_vulkan_core_integer_width() -> None:
+    assert {row.result_type.suffix for row in INTEGER_BIT_COUNT_INSTRUCTIONS} == {"i32", "v2i32", "v3i32", "v4i32"}
     _assert_generated_ordinary_vector_instructions(INTEGER_BIT_COUNT_INSTRUCTIONS)
 
 

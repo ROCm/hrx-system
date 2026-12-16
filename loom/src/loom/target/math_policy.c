@@ -168,17 +168,10 @@ loom_target_math_policy_match_special(
     const loom_target_math_policy_t* policy,
     const loom_target_bundle_t* target_bundle, loom_type_t value_type,
     loom_target_math_lane_domain_t lane_domain,
-    loom_target_math_requirement_flags_t requirements,
     const loom_target_math_policy_match_t* match) {
   if (match->feature_class != 0 &&
       !loom_target_math_policy_match_features(policy, target_bundle, match)) {
     return LOOM_TARGET_MATH_POLICY_SPECIAL_FEATURE_MISMATCH;
-  }
-  if (match->shape == LOOM_TARGET_MATH_POLICY_SHAPE_MATRIX_COMPONENTS) {
-    return iree_any_bit_set(requirements,
-                            LOOM_TARGET_MATH_REQUIREMENT_FLAG_MATRIX_COMPONENTS)
-               ? LOOM_TARGET_MATH_POLICY_SPECIAL_MATCH
-               : LOOM_TARGET_MATH_POLICY_SPECIAL_SHAPE_MISMATCH;
   }
   if (match->shape != LOOM_TARGET_MATH_POLICY_SHAPE_ANY &&
       !loom_target_math_policy_match_shape(value_type, lane_domain, match)) {
@@ -267,7 +260,7 @@ static IREE_ATTRIBUTE_NOINLINE void loom_target_math_policy_query_rules(
             ? LOOM_TARGET_MATH_POLICY_SPECIAL_MATCH
             : loom_target_math_policy_match_special(
                   policy, query->target_bundle, query->value_type,
-                  query->lane_domain, query->requirement_flags, match);
+                  query->lane_domain, match);
     if (special_match != LOOM_TARGET_MATH_POLICY_SPECIAL_MATCH) {
       if (special_match == LOOM_TARGET_MATH_POLICY_SPECIAL_FEATURE_MISMATCH) {
         continue;
@@ -375,8 +368,8 @@ bool loom_target_math_policy_prefers_fma(
         ((match->shape == LOOM_TARGET_MATH_POLICY_SHAPE_ANY &&
           match->feature_class == 0) ||
          loom_target_math_policy_match_special(
-             policy, target_bundle, value_type, lane_domain, /*requirements=*/0,
-             match) == LOOM_TARGET_MATH_POLICY_SPECIAL_MATCH) &&
+             policy, target_bundle, value_type, lane_domain, match) ==
+             LOOM_TARGET_MATH_POLICY_SPECIAL_MATCH) &&
         iree_all_bits_set(fastmath_flags, match->required_fastmath_flags)) {
       return true;
     }
@@ -463,6 +456,7 @@ bool loom_target_math_policy_prefers_fma(
   _(LOG_LOG2_F32, recipe_log_log2_f32, "log-log2-f32")                         \
   _(SIN_TURNS_F32, recipe_sin_turns_f32, "sin-turns-f32")                      \
   _(COS_TURNS_F32, recipe_cos_turns_f32, "cos-turns-f32")                      \
+  _(TANH_RATIONAL_F32, recipe_tanh_rational_f32, "tanh-rational-f32")          \
   _(TANH_LOGISTIC_F32, recipe_tanh_logistic_f32, "tanh-logistic-f32")          \
   _(POW_LOG2_EXP2_F32, recipe_pow_log2_exp2_f32, "pow-log2-exp2-f32")          \
   _(ROUND_INTEGRAL, recipe_round_integral, "round-integral")                   \

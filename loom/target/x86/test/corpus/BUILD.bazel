@@ -85,6 +85,7 @@ loom_corpus_test(
             "numeric/float/scalar_float64.loom",
             "numeric/float/sign.loom",
             "numeric/float/turns.loom",
+            "numeric/float/weighted_activations.loom",
             "numeric/integer/arithmetic.loom",
             "numeric/integer/bit_count.loom",
             "numeric/integer/bitfield.loom",
@@ -132,6 +133,7 @@ loom_corpus_test(
             "numeric/float/activations.loom:@activation_values": "LOWERING/036",
             "numeric/float/activations.loom:@ordinary_activation_values": "LOWERING/036",
             "numeric/float/roots.loom:@cube_root_values": "LOWERING/036",
+            "numeric/float/weighted_activations.loom:@weighted_ordinary_values": "LOWERING/036",
         },
     },
 )

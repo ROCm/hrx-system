@@ -15,6 +15,14 @@
     "math.recipe.range_reduced_exponential")                                 \
   _(ELEMENT_NATIVE_FLOAT, element_native_float, "math.element.native_float") \
   _(OP_NATIVE_FLOAT, op_native_float, "math.op.native_float")                \
+  _(ACTIVATION_AFN, activation_afn, "math.activation.afn")                   \
+  _(RECIPE_SILU_LOGISTIC_F32, recipe_silu_logistic_f32,                      \
+    "math.recipe.silu_logistic_f32")                                         \
+  _(RECIPE_GELU_TANH_F32, recipe_gelu_tanh_f32, "math.recipe.gelu_tanh_f32") \
+  _(RECIPE_GELU_LOGISTIC_F32, recipe_gelu_logistic_f32,                      \
+    "math.recipe.gelu_logistic_f32")                                         \
+  _(RECIPE_TANH_RATIONAL_F32, recipe_tanh_rational_f32,                      \
+    "math.recipe.tanh_rational_f32")                                         \
   _(OP_SUPPORTED, op_supported, "math.op.supported")                         \
   _(RECIPE_ROUND_AWAY, recipe_round_away, "math.recipe.round_away")          \
   _(RECIPE_RSQRT_SQRT_DIV, recipe_rsqrt_sqrt_div,                            \
@@ -135,6 +143,21 @@ static const loom_target_math_policy_direct_rule_t
         LOOM_WASM_MATH_INVERSE_RULE(ACOSHF),
         LOOM_WASM_MATH_INVERSE_RULE(ATANHF),
 #undef LOOM_WASM_MATH_INVERSE_RULE
+#define LOOM_WASM_MATH_ACTIVATION_RULE(op_, recipe_)                         \
+  [LOOM_TARGET_MATH_OP_##op_] = LOOM_TARGET_MATH_POLICY_DIRECT_RULE(         \
+      LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16,            \
+      LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,                                  \
+      LOOM_TARGET_MATH_FASTMATH_FLAG_AFN, LOOM_TARGET_MATH_RECIPE_##recipe_, \
+      LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,                                   \
+      LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,                                   \
+      LOOM_WASM_MATH_EVALUATION_WIDENED_F32,                                 \
+      LOOM_WASM_MATH_CONSTRAINT_RECIPE_##recipe_,                            \
+      LOOM_WASM_MATH_CONSTRAINT_ACTIVATION_AFN)
+        LOOM_WASM_MATH_ACTIVATION_RULE(SILUF, SILU_LOGISTIC_F32),
+        LOOM_WASM_MATH_ACTIVATION_RULE(GELUF_TANH, GELU_TANH_F32),
+        LOOM_WASM_MATH_ACTIVATION_RULE(GELUF_LOGISTIC, GELU_LOGISTIC_F32),
+        LOOM_WASM_MATH_ACTIVATION_RULE(TANHF, TANH_RATIONAL_F32),
+#undef LOOM_WASM_MATH_ACTIVATION_RULE
 #define LOOM_WASM_MATH_RADIAN_RULE(op_)                           \
   [LOOM_TARGET_MATH_OP_##op_] = LOOM_WASM_MATH_DIRECT_RULE(       \
       LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16, \

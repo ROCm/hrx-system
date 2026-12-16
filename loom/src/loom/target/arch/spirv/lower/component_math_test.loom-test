@@ -22,35 +22,53 @@ kernel.def @matrix_silu() {
 low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffer) -> ()}) workgroup_count(1, 1, 1) @matrix_silu() asm {
   %source = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %destination = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
-  %24 = OpConstant.offset64 16
-  %25 = OpUConvert.offset64.u32 %24
-  %26 = OpConstant.offset64 0
-  %27 = OpPtrAccessChain.storage_buffer.f32.byte_offset %source, %26
-  %matrix = OpCooperativeMatrixLoadKHR.accumulator.f32.16x16.subgroup.storage_buffer %27, %25, 0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
-  %29 = OpConstant.f32 3216550459 : reg<spirv.id>
-  %30 = OpCompositeConstruct.cooperative.f32.16x16.accumulator %29 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
-  %31 = OpConstant.f32 1065353216 : reg<spirv.id>
-  %32 = OpCompositeConstruct.cooperative.f32.16x16.accumulator %31 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
-  %33 = OpFMul.cooperative.f32.16x16.accumulator %matrix, %30 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
-  %34 = OpExtInst.GLSL.std.450.Exp2.cooperative.f32.16x16.accumulator %33 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
-  %35 = OpFAdd.cooperative.f32.16x16.accumulator %32, %34 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
-  %36 = OpFDiv.cooperative.f32.16x16.accumulator %32, %35 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
-  %result = OpFMul.cooperative.f32.16x16.accumulator %matrix, %36 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
-  %38 = OpConstant.offset64 16
-  %39 = OpUConvert.offset64.u32 %38
-  %40 = OpConstant.offset64 0
-  %41 = OpPtrAccessChain.storage_buffer.f32.byte_offset %destination, %40
-  OpCooperativeMatrixStoreKHR.accumulator.f32.16x16.subgroup.storage_buffer %41, %result, %39, 0
+  %65 = OpConstant.offset64 16
+  %66 = OpUConvert.offset64.u32 %65
+  %67 = OpConstant.offset64 0
+  %68 = OpPtrAccessChain.storage_buffer.f32.byte_offset %source, %67
+  %matrix = OpCooperativeMatrixLoadKHR.accumulator.f32.16x16.subgroup.storage_buffer %68, %66, 0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
+  %result = OpFunctionCall.cooperative.f32.16x16.accumulator.1 %matrix, @__loom_component_0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
+  %71 = OpConstant.offset64 16
+  %72 = OpUConvert.offset64.u32 %71
+  %73 = OpConstant.offset64 0
+  %74 = OpPtrAccessChain.storage_buffer.f32.byte_offset %destination, %73
+  OpCooperativeMatrixStoreKHR.accumulator.f32.16x16.subgroup.storage_buffer %74, %result, %72, 0
   return
+}
+
+low.func.def pure inline target<spirv.logical.core> @__loom_component_0(%37: reg<spirv.id : f32>) -> (reg<spirv.id : f32>) asm {
+  %39 = OpConstant.f32 3216550459
+  %40 = OpConstant.f32 3238002688
+  %41 = OpConstant.f32 998244352
+  %42 = OpFMul.f32 %37, %39 {fastmath = 32}
+  %43 = OpFAdd.f32 %42, %40 {fastmath = 32}
+  %44 = OpExtInst.GLSL.std.450.Exp2.f32 %43
+  %45 = OpFAdd.f32 %44, %41
+  %46 = OpConstant.f32 4286578687
+  %47 = OpBitcast.f32.i32 %37
+  %48 = OpBitcast.f32.i32 %46
+  %49 = OpBitcast.i32.u32 %47
+  %50 = OpBitcast.i32.u32 %48
+  %51 = OpULessThan.u32 %49, %50
+  %52 = OpSelect %51, %47, %48
+  %53 = OpBitcast.i32.f32 %52
+  %54 = OpFDiv.f32 %53, %45
+  %55 = OpFMul.f32 %54, %41
+  %56 = OpBitcast.f32.i32 %55
+  %58 = OpBitcast.i32.u32 %56
+  %60 = OpULessThan.u32 %58, %49
+  %61 = OpSelect %60, %56, %47
+  %62 = OpBitcast.i32.f32 %61
+  return %62
 }
 
 // ====
 
 // RUN: emit spirv-low target=spirv:vulkan1.3+bda+hal features=COOPERATIVE_MATRIX_KHR
 
-// The integer radian reducer needs addressable lanes. An opaque matrix
-// component has an implementation-defined per-invocation representation.
-kernel.def @strict_sine() {
+// Both sites share one scalar definition. The known exponent must survive
+// the opaque boundary so each square still needs only one multiplication.
+kernel.def @repeated_square() {
   %unit = index.constant 1 : index
   %width = target.subgroup.size : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
@@ -62,10 +80,38 @@ kernel.def @strict_sine() {
   %in = buffer.view %source[%origin] : buffer -> view<16x16xf32>
   %out = buffer.view %destination[%origin] : buffer -> view<16x16xf32>
   %matrix = vector.fragment.load<init> %in[0, 0] shape [%tile, %tile] : view<16x16xf32> -> vector<8xf32>
-  // ERROR@+1: LOWERING/036 "math.radians.requires_independent_lanes"
-  %result = vector.sinf %matrix : vector<8xf32>
+  %exponent_value = vector.splatf 2.0 : vector<8xf32>
+  %exponent = vector.fragment<init> %exponent_value shape [%tile, %tile] : vector<8xf32>
+  %square = vector.powf %matrix, %exponent : vector<8xf32>
+  %result = vector.powf %square, %exponent : vector<8xf32>
   vector.fragment.store<result> %result, %out[0, 0] shape [%tile, %tile] : vector<8xf32>, view<16x16xf32>
   kernel.return
+}
+
+// ----
+low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffer) -> ()}) workgroup_count(1, 1, 1) @repeated_square() asm {
+  %source = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
+  %destination = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
+  %27 = OpConstant.f32 1073741824 : reg<spirv.id>
+  %exponent = OpCompositeConstruct.cooperative.f32.16x16.accumulator %27 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
+  %29 = OpConstant.offset64 16
+  %30 = OpUConvert.offset64.u32 %29
+  %31 = OpConstant.offset64 0
+  %32 = OpPtrAccessChain.storage_buffer.f32.byte_offset %source, %31
+  %matrix = OpCooperativeMatrixLoadKHR.accumulator.f32.16x16.subgroup.storage_buffer %32, %30, 0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
+  %square = OpFunctionCall.cooperative.f32.16x16.accumulator.2 %matrix, %exponent, @__loom_component_0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
+  %result = OpFunctionCall.cooperative.f32.16x16.accumulator.2 %square, %exponent, @__loom_component_0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
+  %36 = OpConstant.offset64 16
+  %37 = OpUConvert.offset64.u32 %36
+  %38 = OpConstant.offset64 0
+  %39 = OpPtrAccessChain.storage_buffer.f32.byte_offset %destination, %38
+  OpCooperativeMatrixStoreKHR.accumulator.f32.16x16.subgroup.storage_buffer %39, %result, %37, 0
+  return
+}
+
+low.func.def pure inline target<spirv.logical.core> @__loom_component_0(%21: reg<spirv.id : f32>, %22: reg<spirv.id : f32>) -> (reg<spirv.id : f32>) asm {
+  %24 = OpFMul.f32 %21, %21
+  return %24
 }
 
 // ====

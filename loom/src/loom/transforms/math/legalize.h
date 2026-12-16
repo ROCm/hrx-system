@@ -74,6 +74,13 @@ iree_status_t loom_math_legalize_create(loom_pass_t* pass,
 iree_status_t loom_math_legalize_run(loom_pass_t* pass, loom_module_t* module,
                                      loom_func_like_t function);
 
+// Legalizes a definition whose execution scope is already resolved. Zero
+// iterations selects the default fixed-point bound.
+iree_status_t loom_math_legalize_function(
+    loom_pass_t* pass, loom_module_t* module, loom_func_like_t function,
+    const loom_target_facts_t* target_facts, uint32_t max_iterations,
+    int64_t* out_rewritten);
+
 #ifdef __cplusplus
 }
 #endif

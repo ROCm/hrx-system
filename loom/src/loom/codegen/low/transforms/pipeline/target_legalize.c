@@ -1788,6 +1788,7 @@ static bool loom_low_target_legalize_function_has_source_vector_carriers(
 IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_low_target_legalize_function(
     loom_pass_t* pass, loom_module_t* module,
     const loom_low_target_legalize_pass_state_t* pass_state,
+    loom_low_target_legalize_statistics_t* statistics,
     const loom_low_source_selection_t* selection,
     const loom_low_source_invocation_facts_t* invocation_facts,
     const loom_target_legalizer_registry_t* legalizer_registry,
@@ -1802,7 +1803,7 @@ IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_low_target_legalize_function(
   loom_low_target_legalize_function_state_t state = {
       .pass = pass,
       .pass_state = pass_state,
-      .statistics = loom_low_target_legalize_statistics(pass),
+      .statistics = statistics,
       .module = module,
       .selection = selection,
       .query_scope_arena = arena,
@@ -1944,11 +1945,31 @@ IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_low_target_legalize_function(
   loom_low_lower_source_query_scope_deinitialize(state.query_scope);
   IREE_RETURN_IF_ERROR(status);
 
-  loom_low_target_legalize_statistics(pass)->errors +=
+  statistics->errors +=
       (int64_t)(state.preflight.error_count + final_error_count);
   *out_emitted_error_diagnostics =
       state.preflight.error_count != 0 || final_error_count != 0;
   return iree_ok_status();
+}
+
+iree_status_t loom_low_target_legalize_private_function(
+    loom_pass_t* pass, loom_module_t* module,
+    const loom_low_source_selection_t* selection,
+    const loom_low_lower_options_t* options, iree_arena_allocator_t* arena,
+    bool* out_rejected) {
+  const loom_low_target_legalize_pass_state_t state = {
+      .mode = LOOM_TARGET_LEGALIZATION_MODE_FINAL,
+      .max_iterations = LOOM_GREEDY_REWRITE_DEFAULT_MAX_ITERATIONS,
+      .max_errors = options->max_errors,
+      .policy = LOOM_TARGET_LEGALIZATION_POLICY_PREFER_NATIVE,
+  };
+  loom_low_target_legalize_statistics_t statistics = {0};
+  const loom_low_source_invocation_facts_t invocation_facts = {0};
+  return loom_low_target_legalize_function(
+      pass, module, &state, &statistics, selection, &invocation_facts,
+      loom_low_pass_capability_legalizer_registry(
+          loom_low_pass_capability_from_pass(pass)),
+      options->legality_provider_list, arena, out_rejected);
 }
 
 iree_status_t loom_low_target_legalize_run(loom_pass_t* pass,
@@ -2011,9 +2032,9 @@ iree_status_t loom_low_target_legalize_run(loom_pass_t* pass,
       continue;
     }
     status = loom_low_target_legalize_function(
-        pass, module, state, &selection_list.values[i], &invocation_facts,
-        legalizer_registry, legality_list, &run_arena,
-        &emitted_error_diagnostics);
+        pass, module, state, loom_low_target_legalize_statistics(pass),
+        &selection_list.values[i], &invocation_facts, legalizer_registry,
+        legality_list, &run_arena, &emitted_error_diagnostics);
     if (iree_status_is_ok(status)) {
       ++function_count;
     }

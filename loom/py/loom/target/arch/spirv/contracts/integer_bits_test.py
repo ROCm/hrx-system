@@ -74,7 +74,11 @@ def test_count_recipes_use_native_scans_and_report_composed_operations() -> None
             assert scans[0].descriptor.key.endswith("i32")
         else:
             assert not scans
-        if rule.source_op.name.endswith("ctpopi"):
+        counts = [step for step in rule.emit if "op_bit_count" in step.descriptor.key]
+        if element != "i1" and rule.source_op.name.endswith(("ctpopi", "cttzi")):
+            assert len(counts) == (2 if element == "i64" else 1)
+            assert all(step.descriptor.key.endswith("i32") for step in counts)
+        if element == "i32" and rule.source_op.name.endswith("ctpopi"):
             assert len(rule.emit) == 1
         elif element != "i1":
             assert rule.report_key == "integer_bit_count"

@@ -68,6 +68,7 @@ class VectorScalarizationRow:
     vector_op: Op
     scalar_op: Op
     seed_operand_index: int
+    same_type: bool
 
 
 def _has_trait(op: Op, name: str) -> bool:
@@ -186,11 +187,16 @@ def collect_vector_scalarization_rows(
         if vector_op.name in _SCALAR_COUNTERPART_EXCLUSIONS:
             raise ValueError(f"{vector_op.name}: scalar counterpart exclusion is stale")
         _validate_pair(vector_op, scalar_op)
+        matching = _same_type_field_names(vector_op, vector_op.results[0].name)
+        same_type = len(vector_op.results) == 1 and all(field.name in matching for field in vector_op.operands)
+        if same_type and not 1 <= len(vector_op.operands) <= 3:
+            raise ValueError(f"{vector_op.name}: same-type scalar functions require one to three operands")
         rows.append(
             VectorScalarizationRow(
                 vector_op=vector_op,
                 scalar_op=scalar_op,
                 seed_operand_index=_seed_operand_index(vector_op),
+                same_type=same_type,
             )
         )
 
@@ -207,7 +213,7 @@ def generate_vector_scalarization_rows() -> str:
     ]
     for row in collect_vector_scalarization_rows():
         seed_operand_index = "UINT8_MAX" if row.seed_operand_index == _NO_SEED_OPERAND else str(row.seed_operand_index)
-        lines.append(f"LOOM_VECTOR_SCALARIZATION_ROW({c_enum_name(row.vector_op)}, {c_enum_name(row.scalar_op)}, {seed_operand_index})")
+        lines.append(f"LOOM_VECTOR_SCALARIZATION_ROW({c_enum_name(row.vector_op)}, {c_enum_name(row.scalar_op)}, {seed_operand_index}, {str(row.same_type).lower()})")
     lines.extend(["", "// clang-format on", ""])
     return "\n".join(lines)
 
