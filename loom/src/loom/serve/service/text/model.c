@@ -1279,11 +1279,15 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
     const loom_serve_text_continuation_t* continuation,
     loom_runtime_residency_admission_t* out_admission,
     loom_serve_text_capture_t** out_capture,
+    loom_serve_text_capture_snapshot_t** out_snapshot,
     loom_runtime_execution_frontier_t* out_frontier) {
   *out_admission = LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY;
   *out_frontier = (loom_runtime_execution_frontier_t){0};
   if (out_capture) {
     *out_capture = NULL;
+  }
+  if (out_snapshot) {
+    *out_snapshot = NULL;
   }
   if (!span_count || span_count > model->span_capacity) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
@@ -1293,7 +1297,7 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
   IREE_RETURN_IF_ERROR(loom_serve_text_validate_verification_stops(
       model, span_count, verification_stops, &has_verification_stops));
   const bool encodes = model->source.mode == LOOM_SERVE_TEXT_MODE_ENCODE;
-  if (encodes != (out_capture != NULL) ||
+  if (encodes != (out_capture || out_snapshot) ||
       (encodes && (output_limits || continuation || has_verification_stops))) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "known-input encoding requires capture ownership "
@@ -1720,7 +1724,10 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
                                     iree_vm_variant_span_from_array(results));
   }
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
-  if (iree_status_is_ok(status) && capture) {
+  if (iree_status_is_ok(status) && out_snapshot) {
+    status = loom_serve_text_capture_submit_snapshot(
+        capture, model->execution, model->state.residual, out_snapshot);
+  } else if (iree_status_is_ok(status) && out_capture) {
     status = loom_serve_text_capture_submit(capture, model->execution,
                                             model->state.residual);
   }
@@ -1749,7 +1756,18 @@ iree_status_t loom_serve_text_model_try_submit_epoch(
     loom_runtime_execution_frontier_t* out_frontier) {
   return loom_serve_text_model_submit_epoch_impl(
       model, span_count, spans, output_limits, NULL, continuation,
-      out_admission, out_capture, out_frontier);
+      out_admission, out_capture, NULL, out_frontier);
+}
+
+iree_status_t loom_serve_text_model_try_submit_snapshot(
+    loom_serve_text_model_t* model, iree_host_size_t span_count,
+    const loom_serve_text_span_t* spans,
+    loom_runtime_residency_admission_t* out_admission,
+    loom_serve_text_capture_snapshot_t** out_snapshot,
+    loom_runtime_execution_frontier_t* out_frontier) {
+  return loom_serve_text_model_submit_epoch_impl(
+      model, span_count, spans, NULL, NULL, NULL, out_admission, NULL,
+      out_snapshot, out_frontier);
 }
 
 iree_status_t loom_serve_text_model_submit_epoch(
@@ -1779,7 +1797,7 @@ iree_status_t loom_serve_text_model_try_submit_epoch_with_verification_stops(
     loom_runtime_execution_frontier_t* out_frontier) {
   return loom_serve_text_model_submit_epoch_impl(
       model, span_count, spans, output_limits, verification_stops, continuation,
-      out_admission, out_capture, out_frontier);
+      out_admission, out_capture, NULL, out_frontier);
 }
 
 iree_status_t loom_serve_text_model_submit_epoch_with_verification_stops(

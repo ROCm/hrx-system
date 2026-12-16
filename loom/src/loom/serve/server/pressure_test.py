@@ -36,9 +36,7 @@ CHECKPOINT_AND_PEER_LIMIT_BYTES = PERMANENT_STORAGE_BYTES + 20 * 1024
 TWO_MODEL_LIMIT_BYTES = PERMANENT_STORAGE_BYTES + 24 * 1024
 
 
-def completion(
-    address, model, messages, session=None, *, checkpoint=None, max_tokens=2
-):
+def post(address, path, body, *, session=None, checkpoint=None):
     connection = http.client.HTTPConnection(address.hostname, address.port)
     headers = {"Content-Type": "application/json"}
     if session is not None:
@@ -46,24 +44,29 @@ def completion(
     if checkpoint is not None:
         headers["X-Loom-Checkpoint"] = checkpoint
     try:
-        connection.request(
-            "POST",
-            "/v1/chat/completions",
-            body=json.dumps(
-                {
-                    "model": model,
-                    "messages": messages,
-                    "max_tokens": max_tokens,
-                    "stream": True,
-                    "stream_options": {"include_usage": True},
-                }
-            ),
-            headers=headers,
-        )
+        connection.request("POST", path, body=json.dumps(body), headers=headers)
         response = connection.getresponse()
         return response.status, response.read().decode()
     finally:
         connection.close()
+
+
+def completion(
+    address, model, messages, session=None, *, checkpoint=None, max_tokens=2
+):
+    return post(
+        address,
+        "/v1/chat/completions",
+        {
+            "model": model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        },
+        session=session,
+        checkpoint=checkpoint,
+    )
 
 
 def records(payload):
@@ -253,7 +256,11 @@ def check(server, source, directory, device, workers, memory_bytes, retention):
                 "draft_depth": 0,
             },
         }
-        if retention in ("none", "features") and name == "alpha":
+        if retention == "sequence" and name == "alpha":
+            model["definition"]["kind"] = "sequence"
+            for field in ("tokenizer", "draft_depth", "max_tokens"):
+                del model["definition"][field]
+        elif retention in ("none", "features") and name == "alpha":
             if retention == "features":
                 model["definition"].update(
                     prefill_capacity=120, max_sessions=32, max_tokens=120
@@ -298,6 +305,19 @@ def check(server, source, directory, device, workers, memory_bytes, retention):
         memory = state["server"]["resources"]["pools"][0]["memory"]
         assert memory["storage"]["committed_bytes"] == PERMANENT_STORAGE_BYTES, memory
         messages = [{"role": "user", "content": "abxa"}]
+        if retention == "sequence":
+            # The admitted row spends the last page. Its two reordered
+            # residual ranges must reach the host without another allocation.
+            status, payload = post(
+                address,
+                "/v1/sequences",
+                {"model": "alpha", "position": 0, "token_ids": [0, 1]},
+            )
+            assert status == 200 and "event: done" in payload, payload
+            assert '"data":"AAANAA=="' in payload, payload
+            status, payload = completion(address, "beta", messages)
+            assert status == 200 and output(payload) == oracle("abxa"), payload
+            return
         if retention == "features":
             check_media(address, memory_bytes, wide=True)
             return
@@ -615,12 +635,13 @@ def run_from_command_line():
     arguments = parser.parse_args()
     server, source = arguments.server.absolute(), arguments.source.absolute().parent
     cases = _STRESS_CASES if arguments.stress else _PRESUBMIT_CASES
-    _run_cases(server, source, arguments.device, cases + _PREFILL_CASES)
+    _run_cases(server, source, arguments.device, cases + _EPOCH_CASES)
 
 
-# The wider prefill specialization also changes recurrent state geometry.
-# Keep its cold packet boundary separate from the history retention matrix.
-_PREFILL_CASES = (
+# Exercise allocations selected after row admission separately from history
+# retention. The wider prefill specialization also changes state geometry.
+_EPOCH_CASES = (
+    (1, ONE_MODEL_LIMIT_BYTES, "sequence"),
     (1, PARAMETER_AND_PEER_LIMIT_BYTES, "features"),
     (1, MEDIA_AND_TEXT_LIMIT_BYTES, "features"),
 )

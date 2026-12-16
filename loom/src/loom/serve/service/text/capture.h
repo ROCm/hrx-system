@@ -53,6 +53,13 @@ iree_hal_buffer_ref_t loom_serve_text_capture_span(
 typedef struct loom_serve_text_capture_snapshot_t
     loom_serve_text_capture_snapshot_t;
 
+// Gathers a checked source plan directly into host storage. The epoch owner
+// joins feedback before reusing residual. No device allocation escapes.
+iree_status_t loom_serve_text_capture_submit_snapshot(
+    const loom_serve_text_capture_t* capture,
+    loom_runtime_execution_t* execution, iree_hal_buffer_t* residual,
+    loom_serve_text_capture_snapshot_t** out_snapshot);
+
 // Enqueues an independent feedback download. Destination storage survives early
 // release or failed readiness until the accepted queue capture actually
 // retires. On success span bytes become readable after the returned frontier

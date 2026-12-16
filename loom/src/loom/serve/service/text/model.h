@@ -680,6 +680,16 @@ iree_status_t loom_serve_text_model_submit_epoch(
     loom_serve_text_capture_t** out_capture,
     loom_runtime_execution_frontier_t* out_frontier);
 
+// Submits a known-input cohort directly into an owned host snapshot, with
+// the same admission and completion contract. The frontier includes every
+// read of mutable residual storage. Snapshot bytes survive later epochs.
+iree_status_t loom_serve_text_model_try_submit_snapshot(
+    loom_serve_text_model_t* model, iree_host_size_t span_count,
+    const loom_serve_text_span_t* spans,
+    loom_runtime_residency_admission_t* out_admission,
+    loom_serve_text_capture_snapshot_t** out_snapshot,
+    loom_runtime_execution_frontier_t* out_frontier);
+
 // Stop-aware speculative submission. verification_stops is indexed by the
 // first-plan spans; NULL or all-empty records are exactly submit_epoch. A
 // nonempty record requires speculative work owned by that first-plan span and

@@ -109,6 +109,51 @@ iree_status_t loom_serve_text_capture_create(
   return status;
 }
 
+// Both destinations concatenate the same checked ranges in source order.
+static iree_status_t loom_serve_text_capture_gather(
+    loom_runtime_execution_t* execution, iree_hal_buffer_t* source,
+    iree_host_size_t range_count, const iree_hal_buffer_range_t* ranges,
+    iree_hal_buffer_t* device_target, uint8_t* host_target) {
+  iree_hal_transfer_operation_t operations[64];
+  iree_hal_transfer_region_t regions[IREE_ARRAYSIZE(operations)];
+  iree_device_size_t offset = 0;
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t first = 0;
+       first < range_count && iree_status_is_ok(status);) {
+    const iree_host_size_t count =
+        iree_min(range_count - first, IREE_ARRAYSIZE(operations));
+    for (iree_host_size_t i = 0; i < count; ++i) {
+      const iree_hal_buffer_range_t range = ranges[first + i];
+      regions[i] = (iree_hal_transfer_region_t){
+          .row_length = range.byte_length, .row_count = 1, .slice_count = 1};
+      if (device_target) {
+        operations[i] = (iree_hal_transfer_operation_t){
+            .type = IREE_HAL_TRANSFER_OPERATION_TYPE_COPY,
+            .copy = {.source_buffer = source,
+                     .source_offset = range.byte_offset,
+                     .target_buffer = device_target,
+                     .target_offset = offset,
+                     .region = &regions[i]}};
+      } else {
+        operations[i] = (iree_hal_transfer_operation_t){
+            .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
+            .download = {.source_buffer = source,
+                         .source_offset = range.byte_offset,
+                         .target = host_target + offset,
+                         .region = &regions[i]}};
+      }
+      offset += range.byte_length;
+    }
+    uint64_t completion = 0;
+    status = device_target ? loom_runtime_execution_transfer(
+                                 execution, count, operations, &completion)
+                           : loom_runtime_execution_feedback(
+                                 execution, count, operations, &completion);
+    first += count;
+  }
+  return status;
+}
+
 iree_status_t loom_serve_text_capture_submit(
     loom_serve_text_capture_t* capture, loom_runtime_execution_t* execution,
     iree_hal_buffer_t* residual) {
@@ -123,37 +168,9 @@ iree_status_t loom_serve_text_capture_submit(
       loom_runtime_execution_alloca(execution, 1, &request, &output));
   capture->buffer = iree_hal_buffer_allocated_buffer(output);
   iree_hal_buffer_retain(capture->buffer);
-  iree_hal_transfer_operation_t operations[64];
-  iree_hal_transfer_region_t operations_regions[IREE_ARRAYSIZE(operations)];
-  iree_host_size_t operation_count = 0;
-  iree_device_size_t offset = 0;
-  uint64_t completion = 0;
-  iree_status_t status = iree_ok_status();
-  for (iree_host_size_t i = 0;
-       i < capture->range_count && iree_status_is_ok(status); ++i) {
-    const iree_hal_buffer_range_t range =
-        capture->ranges[capture->span_count + i];
-    operations_regions[operation_count] = (iree_hal_transfer_region_t){
-        .row_length = range.byte_length, .row_count = 1, .slice_count = 1};
-    operations[operation_count] = (iree_hal_transfer_operation_t){
-        .type = IREE_HAL_TRANSFER_OPERATION_TYPE_COPY,
-        .copy = {.source_buffer = residual,
-                 .source_offset = range.byte_offset,
-                 .target_buffer = output,
-                 .target_offset = offset,
-                 .region = &operations_regions[operation_count]}};
-    ++operation_count;
-    offset += range.byte_length;
-    if (operation_count == IREE_ARRAYSIZE(operations)) {
-      status = loom_runtime_execution_transfer(execution, operation_count,
-                                               operations, &completion);
-      operation_count = 0;
-    }
-  }
-  if (iree_status_is_ok(status) && operation_count) {
-    status = loom_runtime_execution_transfer(execution, operation_count,
-                                             operations, &completion);
-  }
+  iree_status_t status = loom_serve_text_capture_gather(
+      execution, residual, capture->range_count,
+      capture->ranges + capture->span_count, output, NULL);
   iree_hal_buffer_release(output);
   capture->ready = loom_runtime_execution_frontier(execution);
   return status;
@@ -198,12 +215,12 @@ static void loom_serve_text_capture_snapshot_retired(
   loom_serve_text_capture_snapshot_release(user_data);
 }
 
-iree_status_t loom_serve_text_capture_download(
-    loom_serve_text_capture_t* capture,
-    loom_serve_text_capture_snapshot_t** out_snapshot,
-    loom_runtime_execution_frontier_t* out_frontier) {
+static iree_status_t loom_serve_text_capture_download_ranges(
+    const loom_serve_text_capture_t* capture,
+    loom_runtime_execution_t* execution, iree_hal_buffer_t* buffer,
+    iree_host_size_t range_count, const iree_hal_buffer_range_t* ranges,
+    loom_serve_text_capture_snapshot_t** out_snapshot) {
   *out_snapshot = NULL;
-  *out_frontier = (loom_runtime_execution_frontier_t){0};
   const iree_host_size_t range_bytes =
       capture->span_count * sizeof(iree_hal_buffer_range_t);
   iree_host_size_t allocation_size = 0;
@@ -219,40 +236,52 @@ iree_status_t loom_serve_text_capture_download(
       capture->host_allocator, allocation_size, (void**)&snapshot));
   iree_atomic_ref_count_init(&snapshot->ref_count);
   snapshot->host_allocator = capture->host_allocator;
-  snapshot->execution = capture->execution;
+  snapshot->execution = execution;
   loom_runtime_execution_retain(snapshot->execution);
   snapshot->span_count = capture->span_count;
   memcpy(snapshot->ranges, capture->ranges, range_bytes);
   iree_hal_buffer_t* source = NULL;
   iree_status_t status = iree_hal_subspan_buffer_create_with_callback(
-      capture->buffer, 0, capture->length,
+      buffer, iree_hal_buffer_byte_offset(buffer),
+      iree_hal_buffer_byte_length(buffer),
       (iree_hal_buffer_release_callback_t){
           loom_serve_text_capture_snapshot_retired, snapshot},
       capture->host_allocator, &source);
   if (iree_status_is_ok(status)) {
     iree_atomic_ref_count_inc(&snapshot->ref_count);
-    const iree_hal_transfer_region_t download_region = {
-        .row_length = capture->length,
-        .row_count = 1,
-        .slice_count = 1,
-    };
-    const iree_hal_transfer_operation_t download = {
-        .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
-        .download = {.source_buffer = source,
-                     .target = snapshot->ranges + snapshot->span_count,
-                     .region = &download_region}};
-    uint64_t value = 0;
-    status = loom_runtime_execution_feedback(capture->execution, 1, &download,
-                                             &value);
+    status = loom_serve_text_capture_gather(
+        execution, source, range_count, ranges, NULL,
+        (uint8_t*)(snapshot->ranges + snapshot->span_count));
   }
   iree_hal_buffer_release(source);
   if (iree_status_is_ok(status)) {
     *out_snapshot = snapshot;
-    *out_frontier = loom_runtime_execution_frontier(capture->execution);
   } else {
     loom_serve_text_capture_snapshot_release(snapshot);
   }
   return status;
+}
+
+iree_status_t loom_serve_text_capture_submit_snapshot(
+    const loom_serve_text_capture_t* capture,
+    loom_runtime_execution_t* execution, iree_hal_buffer_t* residual,
+    loom_serve_text_capture_snapshot_t** out_snapshot) {
+  return loom_serve_text_capture_download_ranges(
+      capture, execution, residual, capture->range_count,
+      capture->ranges + capture->span_count, out_snapshot);
+}
+
+iree_status_t loom_serve_text_capture_download(
+    loom_serve_text_capture_t* capture,
+    loom_serve_text_capture_snapshot_t** out_snapshot,
+    loom_runtime_execution_frontier_t* out_frontier) {
+  *out_frontier = (loom_runtime_execution_frontier_t){0};
+  const iree_hal_buffer_range_t range =
+      iree_hal_make_buffer_range(0, capture->length);
+  IREE_RETURN_IF_ERROR(loom_serve_text_capture_download_ranges(
+      capture, capture->execution, capture->buffer, 1, &range, out_snapshot));
+  *out_frontier = loom_runtime_execution_frontier(capture->execution);
+  return iree_ok_status();
 }
 
 iree_const_byte_span_t loom_serve_text_capture_snapshot_span(
