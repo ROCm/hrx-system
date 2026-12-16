@@ -201,8 +201,9 @@ needed beyond the lifetime of the queried owners.
 
 ### Sampling pressure
 
-`memory_scope_sample_observation` measures physical storage. When the profile
-supplies a source, callers can sample pressure on the selected route separately.
+`memory_scope_sample_observation` reports physical capacity and an estimate
+of availability for the scope. When the profile supplies a source, callers
+can sample pressure on the selected route separately.
 
 ```c
 if (amdf_status_is_ok(status) && limits.source != NULL) {
@@ -223,6 +224,15 @@ bytes. ALLOCATION_HEADROOM is the independent KFD estimate when its preferred
 domain matches the selected source. The KFD ioctl has no domain selector.
 A discrete GPU's VRAM headroom cannot describe explicit GTT allocation,
 and a compute APU's partition bank can differ from its GTT manager.
+
+On Windows WDDM and Linux DXG, PROCESS_RESIDENCY reports the operating
+system's current budget and usage for this process on the physical adapter.
+An adapter with separate VRAM uses the non-local segment group for SYSTEM
+and the local group for LOCAL. A unified adapter uses the local group for
+both. Usage can exceed the budget, which changes with pressure. Neither
+value contributes an immutable limit. The existing LOCAL scope estimate
+caps availability at the remaining residency budget, or zero when usage
+exceeds the budget. When the native query is absent, the source is NULL.
 
 No observation holds capacity. Other processes, driver overhead and shared
 kernel limits can prevent acquisition even when all reported bounds admit

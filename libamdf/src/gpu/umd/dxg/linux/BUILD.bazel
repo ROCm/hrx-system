@@ -426,6 +426,7 @@ amdf_cc_test(
     deps = [
         ":api_contract",
         ":endpoint_profile",
+        ":memory_profile",
         "//libamdf/src:allocator",
         "//libamdf/src/gpu/umd:endpoint_profile",
         "//libamdf/src/gpu/umd/dxg/wsl:provider",

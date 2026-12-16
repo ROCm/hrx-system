@@ -10,6 +10,50 @@
 
 namespace {
 
+TEST(DxgMemoryProfileTest, BindsProcessQueriesToTheAdaptersSegmentGroups) {
+  amdf_gpu_dxg_memory_capabilities_t capabilities = {
+      .virtual_address_bit_count = 48,
+      .host_registration_granularity = 1,
+      .d3d12_resource_supported = 1,
+  };
+  const amdf_memory_source_sample_fn_t sample =
+      [](const void*, amdf_memory_class_t, amdf_memory_source_observation_t*) {
+        ADD_FAILURE();
+        return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+      };
+  constexpr amdf_memory_scope_flags_t kCases[] = {
+      0,
+      AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES,
+      AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES |
+          AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED,
+  };
+  for (auto flags : kCases) {
+    SCOPED_TRACE(flags);
+    amdf_gpu_dxg_memory_sources_initialize(&capabilities, flags, &capabilities,
+                                           sample);
+    for (uint32_t i = 0; i < 4; ++i) {
+      SCOPED_TRACE(i);
+      amdf_memory_native_profile_t profile = {};
+      ASSERT_EQ(amdf_gpu_dxg_query_memory_profile(&capabilities, i, &profile),
+                AMDF_STATUS_OK);
+      if (!(profile.roles & AMDF_MEMORY_PROFILE_ROLE_CREATE)) {
+        EXPECT_EQ(profile.source, nullptr);
+        continue;
+      }
+      ASSERT_NE(profile.source, nullptr);
+      EXPECT_EQ(profile.source->data, &capabilities);
+      EXPECT_EQ(
+          profile.source->sample_observation,
+          flags & AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES ? sample : nullptr);
+      const bool non_local = profile.memory_class == AMDF_MEMORY_CLASS_SYSTEM &&
+                             !(flags & AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED);
+      EXPECT_EQ(profile.source->domain,
+                non_local ? AMDF_MEMORY_CLASS_SYSTEM : AMDF_MEMORY_CLASS_LOCAL);
+      EXPECT_EQ(profile.source->limit_count, 0u);
+    }
+  }
+}
+
 TEST(DxgMemoryProfileTest, ReportsExactHostMappingFeatures) {
   const amdf_gpu_dxg_memory_capabilities_t capabilities = {
       .virtual_address_bit_count = 48,

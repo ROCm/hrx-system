@@ -20,6 +20,15 @@ amdf_status_t amdf_gpu_wddm_query_memory_capabilities(
     const amdf_platform_endpoint_t* endpoint,
     amdf_gpu_dxg_memory_capabilities_t* out_capabilities);
 
+// Reads the selected physical adapter's local storage capacity in bytes.
+amdf_status_t amdf_gpu_wddm_query_local_capacity(
+    const amdf_platform_endpoint_t* endpoint, uint64_t* out_capacity);
+
+// Samples the current process on the borrowed endpoint and segment group.
+amdf_status_t amdf_gpu_wddm_sample_memory_source(
+    const void* data, amdf_memory_class_t domain,
+    amdf_memory_source_observation_t* out_observation);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

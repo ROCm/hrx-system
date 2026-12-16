@@ -13,6 +13,7 @@
 #include "gtest/gtest.h"
 #include "libamdf/src/allocator.h"
 #include "libamdf/src/gpu/umd/dxg/linux/api.h"
+#include "libamdf/src/gpu/umd/dxg/linux/memory_profile.h"
 #include "libamdf/src/gpu/umd/dxg/wsl/api.h"
 #include "libamdf/src/platform/linux/dxg/endpoint.h"
 
@@ -43,6 +44,9 @@ struct FakeState {
   D3DKMT_HANDLE device = 0x10;
   // Exact local-memory capacity exposed by the selected adapter.
   uint64_t local_capacity = UINT64_C(8) << 30;
+  // Segment group expected by the next process residency query.
+  D3DKMT_MEMORY_SEGMENT_GROUP expected_group =
+      D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL;
   // Current process residency budget for local memory.
   uint64_t budget = UINT64_C(6) << 30;
   // Current process usage charged against the residency budget.
@@ -211,13 +215,18 @@ TEST_F(LinuxDxgEndpointProfileTest,
 
 TEST_F(LinuxDxgEndpointProfileTest,
        LocalObservationUsesCurrentProcessResidencyBudget) {
-  amdf_memory_scope_observation_t observation = {};
+  amdf_memory_scope_observation_t observation = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_OBSERVATION,
+      .structure_size = sizeof(observation),
+  };
 
   ASSERT_EQ(
       amdf_gpu_linux_dxg_sample_memory_scope(
           &endpoint_, AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES, &observation),
       AMDF_STATUS_OK);
 
+  EXPECT_EQ(observation.type, AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_OBSERVATION);
+  EXPECT_EQ(observation.structure_size, sizeof(observation));
   EXPECT_EQ(observation.capacity_byte_length, state_.local_capacity);
   EXPECT_EQ(observation.available_byte_length, UINT64_C(4) << 30);
   EXPECT_EQ(state_.operations,
@@ -242,6 +251,21 @@ TEST_F(LinuxDxgEndpointProfileTest,
   EXPECT_EQ(state_.operations,
             (std::vector<Operation>{Operation::kResidencyQuery,
                                     Operation::kHostMemorySample}));
+}
+
+TEST_F(LinuxDxgEndpointProfileTest, SystemSourceCanExceedItsResidencyBudget) {
+  state_.expected_group = D3DKMT_MEMORY_SEGMENT_GROUP_NON_LOCAL;
+  state_.usage = state_.budget + 1;
+  amdf_memory_source_observation_t observation = {};
+  ASSERT_EQ(amdf_gpu_linux_dxg_sample_memory_source(
+                &endpoint_, AMDF_MEMORY_CLASS_SYSTEM, &observation),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(observation.flags,
+            AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_PROCESS_RESIDENCY);
+  EXPECT_EQ(observation.process_budget_byte_length, state_.budget);
+  EXPECT_EQ(observation.process_usage_byte_length, state_.usage);
+  EXPECT_EQ(state_.operations,
+            (std::vector<Operation>{Operation::kResidencyQuery}));
 }
 
 TEST_F(LinuxDxgEndpointProfileTest, FailedObservationPreservesCallerOutput) {
@@ -313,7 +337,7 @@ extern "C" uint32_t __wrap_amdf_linux_dxg_connection_invoke(void* context,
       EXPECT_EQ(query->hAdapter, current_endpoint->adapter);
       EXPECT_EQ(query->PhysicalAdapterIndex,
                 current_endpoint->physical_adapter_index);
-      EXPECT_EQ(query->MemorySegmentGroup, D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL);
+      EXPECT_EQ(query->MemorySegmentGroup, current_state->expected_group);
       if (current_state->residency_query_result == 0) {
         query->Budget = current_state->budget;
         query->CurrentUsage = current_state->usage;

@@ -165,13 +165,8 @@ amdf_status_t amdf_gpu_umd_device_create(
                                ? AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES
                                : 0);
     if (device->properties.is_discrete) {
-      D3DKMT_SEGMENTGROUPSIZEINFO sizes = {
-          .PhysicalAdapterIndex = endpoint->physical_adapter_index,
-      };
-      status = amdf_kmt_query_adapter_info(device->kmt, endpoint->adapter,
-                                           KMTQAITYPE_GETSEGMENTGROUPSIZE,
-                                           &sizes, sizeof(sizes));
-      result.memory.capacity_byte_length = sizes.LocalMemory;
+      status = amdf_gpu_wddm_query_local_capacity(
+          endpoint, &result.memory.capacity_byte_length);
     }
   }
   if (amdf_status_is_ok(status)) {
@@ -185,6 +180,9 @@ amdf_status_t amdf_gpu_umd_device_create(
       result.features |= AMDF_GPU_DEVICE_FEATURE_HOST_REGISTRATION |
                          AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY;
     }
+    amdf_gpu_dxg_memory_sources_initialize(&device->memory_capabilities,
+                                           result.memory.flags, endpoint,
+                                           amdf_gpu_wddm_sample_memory_source);
     *out_result = result;
     *out_device = device;
   } else {

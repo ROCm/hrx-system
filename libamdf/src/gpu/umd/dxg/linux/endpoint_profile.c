@@ -68,35 +68,23 @@ amdf_status_t amdf_gpu_linux_dxg_create_endpoint_profile(
 amdf_status_t amdf_gpu_linux_dxg_sample_memory_scope(
     const amdf_platform_endpoint_t* endpoint, amdf_memory_scope_flags_t flags,
     amdf_memory_scope_observation_t* out_observation) {
-  D3DKMT_QUERYVIDEOMEMORYINFO query = {
-      // Linux DXG identifies the current process with a zero process handle.
-      .hProcess = 0,
-      .hAdapter = endpoint->adapter,
-      .MemorySegmentGroup = D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL,
-      .PhysicalAdapterIndex = endpoint->physical_adapter_index,
-  };
-  amdf_status_t status =
-      amdf_linux_dxg_kmt_make_status(amdf_linux_dxg_kmt_query_video_memory_info(
-          &endpoint->instance->kmt, &query));
+  amdf_memory_source_observation_t process = {0};
+  amdf_status_t status = amdf_gpu_linux_dxg_sample_memory_source(
+      endpoint, AMDF_MEMORY_CLASS_LOCAL, &process);
+  if (!amdf_status_is_ok(status)) {
+    return status;
+  }
   amdf_memory_scope_observation_t observation = {0};
-  if (amdf_status_is_ok(status)) {
-    if ((flags & AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED) != 0) {
-      status = amdf_host_memory_sample_observation(&observation);
-    } else {
-      status = amdf_gpu_linux_dxg_query_local_capacity(
-          endpoint, &observation.capacity_byte_length);
-      observation.available_byte_length = observation.capacity_byte_length;
-    }
+  if ((flags & AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED) != 0) {
+    status = amdf_host_memory_sample_observation(&observation);
+  } else {
+    status = amdf_gpu_linux_dxg_query_local_capacity(
+        endpoint, &observation.capacity_byte_length);
+    observation.available_byte_length = observation.capacity_byte_length;
   }
   if (amdf_status_is_ok(status)) {
-    const uint64_t headroom = query.CurrentUsage < query.Budget
-                                  ? query.Budget - query.CurrentUsage
-                                  : 0;
-    observation.available_byte_length =
-        observation.available_byte_length < headroom
-            ? observation.available_byte_length
-            : headroom;
-    *out_observation = observation;
+    amdf_gpu_dxg_memory_scope_apply_budget(&observation, &process,
+                                           out_observation);
   }
   return status;
 }

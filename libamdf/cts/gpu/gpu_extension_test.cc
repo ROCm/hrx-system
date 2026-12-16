@@ -232,6 +232,9 @@ TEST_F(GpuMemoryObservationTest, PhysicalStorageReportsCapacityAndHeadroom) {
       }
       EXPECT_LE(observation.available_byte_length,
                 observation.capacity_byte_length);
+      // The same output header remains valid for a subsequent sample.
+      EXPECT_EQ(api_->memory_scope_sample_observation(scope, &observation),
+                AMDF_STATUS_OK);
     } else {
       EXPECT_EQ(api_->memory_scope_sample_observation(scope, &observation),
                 amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
@@ -279,7 +282,21 @@ TEST_F(GpuMemoryObservationTest, SamplesTheSelectedBackingSource) {
     if (!kfd) {
       EXPECT_EQ(limits.count, 0u);
       EXPECT_EQ(limits.values, nullptr);
-      continue;
+      // KMT's optional process query applies to both allocation domains.
+      if (local_scope_) {
+        amdf_memory_scope_info_t local_info = {
+            .type = AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_INFO,
+            .structure_size = sizeof(local_info),
+        };
+        ASSERT_EQ(api_->memory_scope_query_info(local_scope_, &local_info),
+                  AMDF_STATUS_OK);
+        EXPECT_EQ(
+            limits.source != nullptr,
+            (local_info.flags & AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES) != 0);
+      }
+      if (limits.source == nullptr) {
+        continue;
+      }
     }
     ASSERT_NE(limits.source, nullptr);
     amdf_memory_source_observation_t observation = {
@@ -289,6 +306,11 @@ TEST_F(GpuMemoryObservationTest, SamplesTheSelectedBackingSource) {
     ASSERT_EQ(
         api_->memory_source_sample_observation(limits.source, &observation),
         AMDF_STATUS_OK);
+    if (!kfd) {
+      EXPECT_EQ(observation.flags,
+                AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_PROCESS_RESIDENCY);
+      continue;
+    }
     EXPECT_NE(observation.flags & AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_MANAGER,
               0u);
     EXPECT_EQ(observation.flags &

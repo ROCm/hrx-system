@@ -107,6 +107,38 @@ static uint64_t amdf_gpu_dxg_maximum_alignment(
   return alignment;
 }
 
+void amdf_gpu_dxg_memory_sources_initialize(
+    amdf_gpu_dxg_memory_capabilities_t* capabilities,
+    amdf_memory_scope_flags_t local_flags, const void* endpoint,
+    amdf_memory_source_sample_fn_t sample) {
+  capabilities->local_source = (amdf_memory_source_t){
+      .sample_observation =
+          (local_flags & AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES) ? sample
+                                                                 : NULL,
+      .data = endpoint,
+      .domain = AMDF_MEMORY_CLASS_LOCAL,
+  };
+  capabilities->system_source = capabilities->local_source;
+  if (!(local_flags & AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED)) {
+    // Only a discrete adapter has a separate non-local segment group.
+    capabilities->system_source.domain = AMDF_MEMORY_CLASS_SYSTEM;
+  }
+}
+
+void amdf_gpu_dxg_memory_scope_apply_budget(
+    const amdf_memory_scope_observation_t* physical,
+    const amdf_memory_source_observation_t* process,
+    amdf_memory_scope_observation_t* out_observation) {
+  const uint64_t budget = process->process_budget_byte_length;
+  const uint64_t usage = process->process_usage_byte_length;
+  const uint64_t headroom = usage < budget ? budget - usage : 0;
+  out_observation->capacity_byte_length = physical->capacity_byte_length;
+  out_observation->available_byte_length =
+      physical->available_byte_length < headroom
+          ? physical->available_byte_length
+          : headroom;
+}
+
 amdf_status_t amdf_gpu_dxg_query_memory_profile(
     const amdf_gpu_dxg_memory_capabilities_t* capabilities,
     uint32_t memory_profile_ordinal,
@@ -174,6 +206,7 @@ amdf_status_t amdf_gpu_dxg_query_memory_profile(
   };
   if (memory_profile_ordinal == 0) {
     profile.memory_class = AMDF_MEMORY_CLASS_SYSTEM;
+    profile.source = &capabilities->system_source;
     profile.roles =
         AMDF_MEMORY_PROFILE_ROLE_CREATE | AMDF_MEMORY_PROFILE_ROLE_HOST_MAP;
     profile.guaranteed_flags = AMDF_MEMORY_FLAG_HOST_VISIBLE |
@@ -206,6 +239,7 @@ amdf_status_t amdf_gpu_dxg_query_memory_profile(
                                      AMDF_HOST_MAPPING_FEATURE_BUFFERED_FILE_IO;
   } else if (memory_profile_ordinal == 1) {
     profile.memory_class = AMDF_MEMORY_CLASS_LOCAL;
+    profile.source = &capabilities->local_source;
     profile.roles = AMDF_MEMORY_PROFILE_ROLE_CREATE;
     profile.guaranteed_flags =
         AMDF_MEMORY_FLAG_DEVICE_LOCAL | AMDF_MEMORY_FLAG_DEVICE_ADDRESS;

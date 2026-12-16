@@ -41,7 +41,24 @@ typedef struct amdf_gpu_dxg_memory_capabilities_t {
   uint32_t program_host_is_fabric;
   // Qualified host cache-maintenance program for CPU-visible memory.
   amdf_cache_transition_t host_cache_transition;
+  // Per-process residency observations for GPU-created system memory.
+  amdf_memory_source_t system_source;
+  // Per-process residency observations for local storage.
+  amdf_memory_source_t local_source;
 } amdf_gpu_dxg_memory_capabilities_t;
+
+// Binds the activated adapter's storage domains to its live residency query.
+// The endpoint is borrowed by the device. No native operation occurs here.
+void amdf_gpu_dxg_memory_sources_initialize(
+    amdf_gpu_dxg_memory_capabilities_t* capabilities,
+    amdf_memory_scope_flags_t local_flags, const void* endpoint,
+    amdf_memory_source_sample_fn_t sample);
+
+// Constrains the physical estimate by the process's current residency target.
+void amdf_gpu_dxg_memory_scope_apply_budget(
+    const amdf_memory_scope_observation_t* physical,
+    const amdf_memory_source_observation_t* process,
+    amdf_memory_scope_observation_t* out_observation);
 
 // Derives complete memory capabilities from qualified adapter facts.
 // This metadata query performs no native operation or device activation.

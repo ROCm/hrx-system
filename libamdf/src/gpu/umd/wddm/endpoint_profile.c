@@ -11,6 +11,7 @@
 #include "libamdf/src/allocator.h"
 #include "libamdf/src/gpu/umd/dxg/adapter.h"
 #include "libamdf/src/gpu/umd/dxg/endpoint_properties.h"
+#include "libamdf/src/gpu/umd/wddm/memory_profile.h"
 #include "libamdf/src/gpu/umd/wddm/provider/api.h"
 #include "libamdf/src/host_memory.h"
 #include "libamdf/src/platform/windows/endpoint.h"
@@ -105,40 +106,23 @@ amdf_status_t amdf_gpu_umd_create_endpoint_profile(
 amdf_status_t amdf_gpu_umd_sample_memory_scope(
     const amdf_platform_endpoint_t* endpoint, amdf_memory_scope_flags_t flags,
     amdf_memory_scope_observation_t* out_observation) {
-  const amdf_kmt_api_t* kmt = &endpoint->instance->kmt;
-  D3DKMT_QUERYVIDEOMEMORYINFO query = {
-      .hProcess = GetCurrentProcess(),
-      .hAdapter = endpoint->adapter,
-      .MemorySegmentGroup = D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL,
-      .PhysicalAdapterIndex = endpoint->physical_adapter_index,
-  };
-  amdf_status_t status =
-      amdf_kmt_make_status(kmt->query_video_memory_info(&query));
+  amdf_memory_source_observation_t process = {0};
+  amdf_status_t status = amdf_gpu_wddm_sample_memory_source(
+      endpoint, AMDF_MEMORY_CLASS_LOCAL, &process);
   if (!amdf_status_is_ok(status)) {
     return status;
   }
   amdf_memory_scope_observation_t observation = {0};
-  if (flags & AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED) {
+  if ((flags & AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED) != 0) {
     status = amdf_host_memory_sample_observation(&observation);
   } else {
-    D3DKMT_SEGMENTGROUPSIZEINFO sizes = {
-        .PhysicalAdapterIndex = endpoint->physical_adapter_index,
-    };
-    status = amdf_kmt_query_adapter_info(kmt, endpoint->adapter,
-                                         KMTQAITYPE_GETSEGMENTGROUPSIZE, &sizes,
-                                         sizeof(sizes));
-    observation.capacity_byte_length = sizes.LocalMemory;
-    observation.available_byte_length = sizes.LocalMemory;
+    status = amdf_gpu_wddm_query_local_capacity(
+        endpoint, &observation.capacity_byte_length);
+    observation.available_byte_length = observation.capacity_byte_length;
   }
   if (amdf_status_is_ok(status)) {
-    const uint64_t headroom = query.CurrentUsage < query.Budget
-                                  ? query.Budget - query.CurrentUsage
-                                  : 0;
-    out_observation->capacity_byte_length = observation.capacity_byte_length;
-    out_observation->available_byte_length =
-        observation.available_byte_length < headroom
-            ? observation.available_byte_length
-            : headroom;
+    amdf_gpu_dxg_memory_scope_apply_budget(&observation, &process,
+                                           out_observation);
   }
   return status;
 }
