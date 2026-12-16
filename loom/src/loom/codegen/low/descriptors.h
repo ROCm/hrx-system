@@ -326,6 +326,8 @@ typedef uint16_t loom_low_effect_flags_t;
 #define LOOM_LOW_EFFECT_FLAG_ORDERED ((uint16_t)1u << 0)
 // Effect participates in alias-like dependency construction.
 #define LOOM_LOW_EFFECT_FLAG_DEPENDENCY ((uint16_t)1u << 1)
+// The packet accepts the non-temporal modifier on this memory access.
+#define LOOM_LOW_EFFECT_FLAG_SUPPORTS_NON_TEMPORAL ((uint16_t)1u << 2)
 
 typedef enum loom_low_storage_lease_kind_e {
   // Unknown or uninitialized lease kind.

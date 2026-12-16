@@ -38,10 +38,10 @@ amdgpu.target<gfx950> @target
 
 low.func.def schedule(locked) target<amdgpu.cdna4.core>(@target) @atomic_return_flags(%address: reg<amdgpu.vgpr x2>, %offset: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>, %value: reg<amdgpu.vgpr>, %pair: reg<amdgpu.vgpr x2>, %wide_pair: reg<amdgpu.vgpr x4>) asm {
   %loaded = flat_load_dword %address {nt = 1, sc0 = 1, sc1 = 1} : reg<amdgpu.vgpr>
-  flat_atomic_add %address, %value {sc1 = 1}
+  flat_atomic_add %address, %value {nt = 1, sc1 = 1}
   %old = flat_atomic_add_rtn %address, %value {sc1 = 1} : reg<amdgpu.vgpr>
   global_atomic_add_saddr %offset, %value, %base
-  %global_old = global_atomic_add_rtn_saddr %offset, %value, %base {sc1 = 1} : reg<amdgpu.vgpr>
+  %global_old = global_atomic_add_rtn_saddr %offset, %value, %base {nt = 1, sc1 = 1} : reg<amdgpu.vgpr>
   %compared = global_atomic_cmpswap_rtn_saddr %offset, %pair, %base : reg<amdgpu.vgpr>
   %wide_compared = global_atomic_cmpswap_x2_rtn_saddr %offset, %wide_pair, %base : reg<amdgpu.vgpr x2>
   return
@@ -49,13 +49,13 @@ low.func.def schedule(locked) target<amdgpu.cdna4.core>(@target) @atomic_return_
 // ----
   flat_load_dword v6, v[0:1] offset:0 nt sc0 sc1
   s_waitcnt vmcnt(0) lgkmcnt(0)
-  flat_atomic_add v[0:1], v2 offset:0 sc1
+  flat_atomic_add v[0:1], v2 offset:0 nt sc1
   s_waitcnt vmcnt(0) lgkmcnt(0)
   flat_atomic_add v0, v[0:1], v2 offset:0 sc0 sc1
   s_waitcnt vmcnt(63) lgkmcnt(0)
   global_atomic_add v3, v2, s[0:1] offset:0
   s_waitcnt vmcnt(0) lgkmcnt(15)
-  global_atomic_add v0, v3, v2, s[0:1] offset:0 sc0 sc1
+  global_atomic_add v0, v3, v2, s[0:1] offset:0 nt sc0 sc1
   s_nop 0
   global_atomic_cmpswap v0, v3, v[4:5], s[0:1] offset:0 sc0
   s_nop 0
@@ -70,16 +70,16 @@ low.func.def schedule(locked) target<amdgpu.cdna4.core>(@target) @atomic_return_
 amdgpu.target<gfx1100> @target
 
 low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @buffer_operands(%resource: reg<amdgpu.sgpr x4>, %offset: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr>, %value: reg<amdgpu.vgpr>, %pair: reg<amdgpu.vgpr x2>, %wide_pair: reg<amdgpu.vgpr x4>) asm {
-  buffer_atomic_add_u32 %value, %resource, %offset, %base {offset = 4}
+  buffer_atomic_add_u32 %value, %resource, %offset, %base {offset = 4, slc = 1, dlc = 1}
   %old = buffer_atomic_add_u32_rtn %value, %resource, %offset, %base {offset = 8}
-  %compared = buffer_atomic_cmpswap_b32_rtn %pair, %resource, %offset, %base
+  %compared = buffer_atomic_cmpswap_b32_rtn %pair, %resource, %offset, %base {slc = 1, dlc = 1}
   %wide_compared = buffer_atomic_cmpswap_b64_rtn %wide_pair, %resource, %offset, %base
   return
 }
 // ----
-  buffer_atomic_add_u32 v0, v1, s[0:3], s4 offen offset:4
+  buffer_atomic_add_u32 v0, v1, s[0:3], s4 offen offset:4 slc dlc
   buffer_atomic_add_u32 v0, v1, s[0:3], s4 offen offset:8 glc
-  buffer_atomic_cmpswap_b32 v[2:3], v1, s[0:3], s4 offen offset:0 glc
+  buffer_atomic_cmpswap_b32 v[2:3], v1, s[0:3], s4 offen offset:0 glc slc dlc
   buffer_atomic_cmpswap_b64 v[4:7], v1, s[0:3], s4 offen offset:0 glc
   s_waitcnt_vscnt vscnt(0)
   s_endpgm
@@ -329,3 +329,79 @@ low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @scalar_narrow_
   s_load_i16 s2, s[0:1], 12
   s_load_b96 s[4:6], s[0:1], 3430008
   s_endpgm
+
+// ====
+
+// RUN: emit amdgpu-assembly @scalar_outer
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @scalar_outer(%base: reg<amdgpu.sgpr x2>, %offset: reg<amdgpu.sgpr>, %resource: reg<amdgpu.sgpr x4>) asm {
+  %word = s_load_dword %base, %offset {offset = 24, dlc = 1}
+  %tile = s_load_dwordx4_offset_only %base {offset = 64, dlc = 1}
+  %buffer = s_buffer_load_b64 %resource, %offset {dlc = 1}
+  return
+}
+// ----
+  s_load_dword s3, s[0:1], s2 offset:24 dlc
+  s_load_dwordx4 s[8:11], s[0:1], 64 dlc
+  s_buffer_load_b64 s[0:1], s[4:7], s2 offset:0 dlc
+  s_endpgm
+
+// ====
+
+// RUN: emit amdgpu-native-words @scalar_outer
+amdgpu.target<gfx1151> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @scalar_outer(%base: reg<amdgpu.sgpr x2>, %offset: reg<amdgpu.sgpr>, %resource: reg<amdgpu.sgpr x4>) asm {
+  %word = s_load_dword %base, %offset {offset = 24, dlc = 1}
+  %tile = s_load_dwordx4_offset_only %base {offset = 64, dlc = 1}
+  %buffer = s_buffer_load_b64 %resource, %offset {dlc = 1}
+  return
+}
+// ----
+0xF40020C0
+0x04000018
+0xF4082200
+0xF8000040
+0xF4242002
+0x04000000
+0xBFB00000
+
+// ====
+
+// RUN: emit amdgpu-assembly @scalar_temporal
+amdgpu.target<gfx1201> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @scalar_temporal(%base: reg<amdgpu.sgpr x2>, %offset: reg<amdgpu.sgpr>, %resource: reg<amdgpu.sgpr x4>) asm {
+  %byte = s_load_u8 %base, %offset {offset = 12, scope = 2, th = 1}
+  %tile = s_load_dwordx4_offset_only %base {offset = 64, scope = 2, th = 3}
+  %buffer = s_buffer_load_b96 %resource, %offset {scope = 3, th = 3}
+  return
+}
+// ----
+  s_load_u8 s3, s[0:1], s2 offset:12 scope:SCOPE_DEV th:TH_LOAD_NT
+  s_load_dwordx4 s[8:11], s[0:1], 64 scope:SCOPE_DEV th:TH_LOAD_LU
+  s_wait_kmcnt kmcnt(0)
+  s_buffer_load_b96 s[8:10], s[4:7], s2 offset:0 scope:SCOPE_SYS th:TH_LOAD_BYPASS
+  s_endpgm
+
+// ====
+
+// RUN: emit amdgpu-native-words @scalar_temporal
+amdgpu.target<gfx1201> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @scalar_temporal(%base: reg<amdgpu.sgpr x2>, %offset: reg<amdgpu.sgpr>, %resource: reg<amdgpu.sgpr x4>) asm {
+  %byte = s_load_u8 %base, %offset {offset = 12, scope = 2, th = 1}
+  %tile = s_load_dwordx4_offset_only %base {offset = 64, scope = 2, th = 3}
+  %buffer = s_buffer_load_b96 %resource, %offset {scope = 3, th = 3}
+  return
+}
+// ----
+0xF4C120C0
+0x0400000C
+0xF5C04200
+0xF8000040
+0xBFC70000
+0xF5E2A202
+0x04000000
+0xBFB00000

@@ -341,27 +341,6 @@ bool loom_amdgpu_atomic_select_ordering(
   return true;
 }
 
-loom_amdgpu_memory_coherence_attr_t loom_amdgpu_atomic_select_packet_attr(
-    const loom_low_descriptor_set_t* descriptor_set,
-    const loom_low_source_memory_access_plan_t* source) {
-  const loom_amdgpu_memory_coherence_rule_t* rule =
-      loom_amdgpu_memory_coherence_rule(descriptor_set);
-  if (!rule || source->atomic.scope <= LOOM_ATOMIC_SCOPE_SUBGROUP ||
-      !loom_amdgpu_atomic_memory_space_is_device_visible(
-          source->memory_space)) {
-    return (loom_amdgpu_memory_coherence_attr_t){0};
-  }
-  loom_amdgpu_memory_coherence_attr_t
-      attrs[LOOM_AMDGPU_MEMORY_COHERENCE_ATTR_CAPACITY];
-  const loom_cache_scope_t scope =
-      loom_amdgpu_memory_coherence_scope(descriptor_set, source->atomic.scope);
-  const uint8_t count = loom_amdgpu_memory_coherence_select_attrs(
-      rule->atomic_attrs[scope], scope, attrs);
-  // Atomic plans retain one scope field; return control stays in descriptors.
-  IREE_ASSERT_LE(count, 1);
-  return count ? attrs[0] : (loom_amdgpu_memory_coherence_attr_t){0};
-}
-
 static iree_status_t loom_amdgpu_atomic_resolve_explicit_packet_selection(
     loom_low_lower_context_t* context,
     const loom_amdgpu_atomic_explicit_packet_selection_t* selection,

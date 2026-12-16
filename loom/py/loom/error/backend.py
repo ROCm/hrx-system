@@ -882,9 +882,10 @@ ERR_BACKEND_040 = ErrorDef(
         "{decision} cache policy '{cache_scope}/{cache_temporal}' for "
         "'@{function_name}' op '{op_name}' {operation_kind} in "
         "{memory_space}: decision '{decision_key}', encoding "
-        "'{encoding_key}', advisory scope_attr present {scope_attr_present} value "
+        "'{encoding_key}', packet scope_attr present {scope_attr_present} value "
         "{scope_attr}, th_attr present {th_attr_present} value {th_attr}, "
-        "nt_attr present {nt_attr_present} value {nt_attr}"
+        "nt_attr present {nt_attr_present} value {nt_attr}, "
+        "slc {slc}, dlc {dlc}"
     ),
     params=(
         ErrorParam("target_key", ParamKind.STRING),
@@ -905,6 +906,8 @@ ERR_BACKEND_040 = ErrorDef(
         ErrorParam("th_attr", ParamKind.I64),
         ErrorParam("nt_attr_present", ParamKind.BOOL),
         ErrorParam("nt_attr", ParamKind.I64),
+        ErrorParam("slc", ParamKind.BOOL),
+        ErrorParam("dlc", ParamKind.BOOL),
     ),
 )
 

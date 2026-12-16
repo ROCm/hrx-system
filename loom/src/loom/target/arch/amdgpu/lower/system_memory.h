@@ -22,6 +22,7 @@
 #include "loom/ir/location.h"
 #include "loom/ir/types.h"
 #include "loom/ops/cache.h"
+#include "loom/target/arch/amdgpu/lower/memory_coherence.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -65,6 +66,12 @@ iree_status_t loom_amdgpu_system_memory_build_saddr_byte_offset(
     loom_builder_t* builder, const loom_low_descriptor_set_t* descriptor_set,
     loom_value_id_t base_address, uint32_t byte_offset,
     loom_location_id_t location, loom_value_id_t* out_address);
+
+// Appends the coherence fields selected for a physical access.
+iree_status_t loom_amdgpu_system_memory_append_attrs(
+    loom_builder_t* builder, loom_amdgpu_memory_coherence_attrs_t flags,
+    loom_cache_scope_t scope, loom_named_attr_t* attrs,
+    iree_host_size_t attr_capacity, iree_host_size_t* inout_attr_count);
 
 // Appends attrs for a system-scope load cursor read.
 iree_status_t loom_amdgpu_system_memory_append_load_attrs(

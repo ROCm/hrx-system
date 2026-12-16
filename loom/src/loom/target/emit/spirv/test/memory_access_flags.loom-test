@@ -25,3 +25,74 @@ CHECK: %first = OpLoad %int %pointer Volatile|Aligned 4
 CHECK: %second = OpLoad %int %pointer Volatile|Aligned 4
 CHECK: OpStore %pointer %value Aligned 4
 CHECK: %ordinary = OpLoad %int %pointer Aligned 4
+
+// ====
+// RUN: emit spirv-dis input=source-low target=spirv:vulkan1.3+bda @streaming_copy validate
+// REQUIRES: spirv-dis, spirv-val
+
+func.def @streaming_copy(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<2xi32>
+  %result = buffer.view %output[%base] : buffer -> view<2xi32>
+  %first = view.load<volatile> %source[0] {cache_scope = device, cache_temporal = non_temporal} : view<2xi32> -> i32
+  %second = view.load %source[1] {cache_scope = device, cache_temporal = regular_non_temporal} : view<2xi32> -> i32
+  view.store %first, %result[0] {cache_scope = device, cache_temporal = non_temporal} : i32, view<2xi32>
+  view.store<volatile> %second, %result[1] {cache_scope = system, cache_temporal = non_temporal} : i32, view<2xi32>
+  func.return
+}
+
+// ----
+               OpCapability Shader
+               OpCapability VulkanMemoryModel
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability Int64
+               OpExtension "SPV_KHR_vulkan_memory_model"
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %streaming_copy "streaming_copy"
+               OpExecutionMode %streaming_copy LocalSize 1 1 1
+               OpName %streaming_copy "streaming_copy"
+               OpName %input "input"
+               OpName %output "output"
+               OpName %first "first"
+               OpName %second "second"
+               OpMemberDecorate %_struct_6 0 Offset 0
+               OpDecorate %_struct_6 Block
+               OpDecorate %4 DescriptorSet 0
+               OpDecorate %4 Binding 0
+               OpDecorate %9 DescriptorSet 0
+               OpDecorate %9 Binding 1
+               OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
+        %int = OpTypeInt 32 1
+      %int_0 = OpConstant %int 0
+      %ulong = OpTypeInt 64 0
+  %_struct_6 = OpTypeStruct %ulong
+%_ptr_StorageBuffer__struct_6 = OpTypePointer StorageBuffer %_struct_6
+%_ptr_StorageBuffer_ulong = OpTypePointer StorageBuffer %ulong
+          %4 = OpVariable %_ptr_StorageBuffer__struct_6 StorageBuffer
+          %9 = OpVariable %_ptr_StorageBuffer__struct_6 StorageBuffer
+       %void = OpTypeVoid
+         %11 = OpTypeFunction %void
+    %ulong_0 = OpConstant %ulong 0
+%_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
+    %ulong_4 = OpConstant %ulong 4
+%streaming_copy = OpFunction %void None %11
+         %12 = OpLabel
+         %13 = OpAccessChain %_ptr_StorageBuffer_ulong %4 %int_0
+      %input = OpLoad %ulong %13 Aligned 8
+         %15 = OpAccessChain %_ptr_StorageBuffer_ulong %9 %int_0
+     %output = OpLoad %ulong %15 Aligned 8
+         %18 = OpIAdd %ulong %input %ulong_0
+         %20 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %18
+      %first = OpLoad %int %20 Volatile|Aligned|Nontemporal 4
+         %23 = OpIAdd %ulong %input %ulong_4
+         %24 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %23
+     %second = OpLoad %int %24 Aligned 4
+         %26 = OpIAdd %ulong %output %ulong_0
+         %27 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %26
+               OpStore %27 %first Aligned|Nontemporal 4
+         %28 = OpIAdd %ulong %output %ulong_4
+         %29 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %28
+               OpStore %29 %second Volatile|Aligned 4
+               OpReturn
+               OpFunctionEnd

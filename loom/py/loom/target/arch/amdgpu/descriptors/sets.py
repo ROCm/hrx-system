@@ -117,51 +117,9 @@ _RDNA4_VBUFFER_DWORD_WIDTH_OVERLAY_ROWS = (
     (_buffer_store_128_overlay, _buffer_store_128_vaddr_offset_overlay),
 )
 
-_S_LOAD_DWORD_WIDTH_OVERLAY_ROWS = (
-    (_s_load_dword_overlay, "amdgpu.s_load_dword_offset_only", False),
-    (_s_load_dwordx2_overlay, "amdgpu.s_load_dwordx2_offset_only", False),
-    (_s_load_96_overlay, "amdgpu.s_load_b96_offset_only", True),
-    (_s_load_dwordx4_overlay, "amdgpu.s_load_dwordx4_offset_only", False),
-    (_s_load_dwordx8_overlay, "amdgpu.s_load_dwordx8_offset_only", False),
-    (_s_load_dwordx16_overlay, "amdgpu.s_load_dwordx16_offset_only", False),
-)
-
-_S_BUFFER_LOAD_WIDTH_OVERLAY_ROWS = (
-    (_s_buffer_load_dword_overlay, False),
-    (_s_buffer_load_64_overlay, False),
-    (_s_buffer_load_96_overlay, True),
-    (_s_buffer_load_128_overlay, False),
-    (_s_buffer_load_256_overlay, False),
-    (_s_buffer_load_512_overlay, False),
-)
-
-_CDNA_S_BUFFER_LOAD_WIDTH_OVERLAY_ROWS = (
-    (_s_buffer_load_dword_overlay, None, None, None),
-    (
-        _s_buffer_load_64_overlay,
-        "amdgpu.s_buffer_load_dwordx2",
-        "S_BUFFER_LOAD_DWORDX2",
-        "s_buffer_load_dwordx2",
-    ),
-    (
-        _s_buffer_load_128_overlay,
-        "amdgpu.s_buffer_load_dwordx4",
-        "S_BUFFER_LOAD_DWORDX4",
-        "s_buffer_load_dwordx4",
-    ),
-    (
-        _s_buffer_load_256_overlay,
-        "amdgpu.s_buffer_load_dwordx8",
-        "S_BUFFER_LOAD_DWORDX8",
-        "s_buffer_load_dwordx8",
-    ),
-    (
-        _s_buffer_load_512_overlay,
-        "amdgpu.s_buffer_load_dwordx16",
-        "S_BUFFER_LOAD_DWORDX16",
-        "s_buffer_load_dwordx16",
-    ),
-)
+_GFX11_ATOMIC_CACHE_IMMEDIATE_FIELDS = ("SLC", "DLC")
+_GFX11_SCALAR_CACHE_FIELDS = (("DLC", 1),)
+_GFX12_SCALAR_CACHE_FIELDS = (("SCOPE", 2), ("TH", 2))
 
 
 def _amdgpu_descriptor_overlay_intersection(
@@ -208,98 +166,6 @@ def _rdna4_vbuffer_dword_width_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]
                 fixed_soffset_native_spelling="null",
             )
         )
-    return tuple(overlays)
-
-
-def _s_load_dword_width_overlays(
-    offset_field_name: str = "OFFSET",
-    *,
-    offset_bit_width: int = 21,
-    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
-    include_b96: bool = False,
-) -> tuple[AmdgpuDescriptorOverlay, ...]:
-    return tuple(
-        overlay(
-            offset_field_name,
-            offset_bit_width=offset_bit_width,
-            fixed_encoding_fields=fixed_encoding_fields,
-        )
-        for (
-            overlay,
-            _offset_only_descriptor_key,
-            requires_b96,
-        ) in _S_LOAD_DWORD_WIDTH_OVERLAY_ROWS
-        if include_b96 or not requires_b96
-    )
-
-
-def _s_load_dword_offset_only_overlays(
-    offset_field_name: str = "OFFSET",
-    *,
-    offset_bit_width: int = 21,
-    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
-    fixed_soffset: AmdgpuFixedEncodingValue,
-    include_b96: bool = False,
-) -> tuple[AmdgpuDescriptorOverlay, ...]:
-    return tuple(
-        overlay(
-            offset_field_name,
-            offset_bit_width=offset_bit_width,
-            fixed_encoding_fields=fixed_encoding_fields,
-            descriptor_key=offset_only_descriptor_key,
-            fixed_soffset=fixed_soffset,
-        )
-        for (
-            overlay,
-            offset_only_descriptor_key,
-            requires_b96,
-        ) in _S_LOAD_DWORD_WIDTH_OVERLAY_ROWS
-        if include_b96 or not requires_b96
-    )
-
-
-def _s_buffer_load_width_overlays(
-    offset_field_name: str = "OFFSET",
-    *,
-    offset_bit_width: int = 21,
-    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
-    include_b96: bool = False,
-) -> tuple[AmdgpuDescriptorOverlay, ...]:
-    return tuple(
-        overlay(
-            offset_field_name=offset_field_name,
-            offset_bit_width=offset_bit_width,
-            fixed_encoding_fields=fixed_encoding_fields,
-        )
-        for (
-            overlay,
-            requires_b96,
-        ) in _S_BUFFER_LOAD_WIDTH_OVERLAY_ROWS
-        if include_b96 or not requires_b96
-    )
-
-
-def _cdna_s_buffer_load_width_overlays(
-    *,
-    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...],
-) -> tuple[AmdgpuDescriptorOverlay, ...]:
-    overlays: list[AmdgpuDescriptorOverlay] = []
-    for (
-        overlay,
-        descriptor_key,
-        instruction_name,
-        mnemonic,
-    ) in _CDNA_S_BUFFER_LOAD_WIDTH_OVERLAY_ROWS:
-        overlay_kwargs = {"fixed_encoding_fields": fixed_encoding_fields}
-        if descriptor_key is not None:
-            overlay_kwargs.update(
-                {
-                    "descriptor_key": descriptor_key,
-                    "instruction_name": instruction_name,
-                    "mnemonic": mnemonic,
-                }
-            )
-        overlays.append(overlay(**overlay_kwargs))
     return tuple(overlays)
 
 
@@ -358,6 +224,10 @@ def _cdna_core_overlays(
 ) -> tuple[AmdgpuDescriptorOverlay, ...]:
     cache_fields = (
         _GFX950_VECTOR_CACHE_FIELDS if isa_generation >= 3 else (("GLC", 1), ("SLC", 1))
+    )
+    atomic_return_field = "SC0" if isa_generation >= 3 else "GLC"
+    atomic_cache_fields = tuple(
+        name for name, _ in cache_fields if name != atomic_return_field
     )
     packed8_source_semantics = {2: None, 3: "fnuz", 4: "ocp"}[isa_generation]
     global_load_lds_variants = (
@@ -529,7 +399,7 @@ def _cdna_core_overlays(
         *_s_scratch_load_dword_width_overlays(
             fixed_encoding_fields=_CDNA_SMEM_SGPR_IMM_FIXED_FIELDS
         ),
-        *_s_load_dword_offset_only_overlays(
+        *_s_load_dword_width_overlays(
             fixed_encoding_fields=_CDNA_SMEM_OFFSET_ONLY_FIXED_FIELDS,
             fixed_soffset=0,
         ),
@@ -537,8 +407,9 @@ def _cdna_core_overlays(
             fixed_encoding_fields=_CDNA_SMEM_OFFSET_ONLY_FIXED_FIELDS,
             fixed_soffset=0,
         ),
-        *_cdna_s_buffer_load_width_overlays(
-            fixed_encoding_fields=_CDNA_SMEM_SGPR_IMM_FIXED_FIELDS
+        *_s_buffer_load_width_overlays(
+            dword_suffixes=True,
+            fixed_encoding_fields=_CDNA_SMEM_SGPR_IMM_FIXED_FIELDS,
         ),
         *_s_store_dword_width_overlays(
             fixed_encoding_fields=_CDNA_SMEM_SGPR_IMM_FIXED_FIELDS
@@ -915,10 +786,10 @@ def _cdna_core_overlays(
             data_field_name="DATA",
             offset_field_name="OFFSET",
             offset_bit_width=13,
-            return_field_name="SC0" if isa_generation >= 3 else "GLC",
+            return_field_name=atomic_return_field,
             return_field_value=1,
             cache_fields=cache_fields,
-            cache_immediate_field_names=("SC1",) if isa_generation >= 3 else ("SLC",),
+            cache_immediate_field_names=atomic_cache_fields,
             saddr_off=_GLOBAL_GFX950_SADDR_OFF,
             xml_has_m0=True,
         ),
@@ -949,10 +820,10 @@ def _cdna_core_overlays(
             offset_field_name="OFFSET",
             offset_bit_width=12,
             offset_signed=False,
-            return_field_name="SC0" if isa_generation >= 3 else "GLC",
+            return_field_name=atomic_return_field,
             return_field_value=1,
             cache_fields=cache_fields,
-            cache_immediate_field_names=("SC1",) if isa_generation >= 3 else ("SLC",),
+            cache_immediate_field_names=atomic_cache_fields,
             implicit_flat_scratch=True,
             xml_has_m0=True,
         ),
@@ -1242,9 +1113,11 @@ def _gfx11_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
         *_v_cmp_i32_equality_vcc_overlays(),
         *_v_cndmask_b32_overlays(),
         _v_cndmask_b32_dpp16_overlay(),
-        *_s_load_dword_width_overlays(),
-        *_s_load_dword_offset_only_overlays(fixed_soffset=_predefined("NULL")),
-        *_s_buffer_load_width_overlays(),
+        *_s_load_dword_width_overlays(cache_fields=_GFX11_SCALAR_CACHE_FIELDS),
+        *_s_load_dword_width_overlays(
+            fixed_soffset=_predefined("NULL"), cache_fields=_GFX11_SCALAR_CACHE_FIELDS
+        ),
+        *_s_buffer_load_width_overlays(cache_fields=_GFX11_SCALAR_CACHE_FIELDS),
         _buffer_load_dword_overlay(
             encoding_name="ENC_MUBUF",
             resource_field_name="SRSRC",
@@ -1385,6 +1258,7 @@ def _gfx11_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
             return_field_name="GLC",
             return_field_value=1,
             cache_fields=_GFX9_11_VECTOR_CACHE_FIELDS,
+            cache_immediate_field_names=_GFX11_ATOMIC_CACHE_IMMEDIATE_FIELDS,
         ),
         *_global_memory_overlays(
             instruction_suffixes=_BYTE_MEMORY_INSTRUCTION_SUFFIXES,
@@ -1503,6 +1377,7 @@ def _gfx11_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
             return_field_name="GLC",
             return_field_value=1,
             cache_fields=_GFX9_11_VECTOR_CACHE_FIELDS,
+            cache_immediate_field_names=_GFX11_ATOMIC_CACHE_IMMEDIATE_FIELDS,
             saddr_off=_GLOBAL_SADDR_OFF,
         ),
         _s_mov_b64_shared_base_overlay(encoding_condition="Nothas_lit_0_Nothas_lit_1"),
@@ -1532,6 +1407,7 @@ def _gfx11_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
             return_field_name="GLC",
             return_field_value=1,
             cache_fields=_GFX9_11_VECTOR_CACHE_FIELDS,
+            cache_immediate_field_names=_GFX11_ATOMIC_CACHE_IMMEDIATE_FIELDS,
             implicit_flat_scratch=True,
             fixed_saddr=_predefined("NULL", "OPR_SREG"),
         ),
@@ -2118,21 +1994,37 @@ def _rdna4_core_overlays(
         *_v_cmp_i32_equality_vcc_overlays(),
         *_v_cndmask_b32_overlays(),
         _v_cndmask_b32_dpp16_overlay(),
-        *_s_load_dword_width_overlays("IOFFSET", offset_bit_width=24, include_b96=True),
-        *_s_load_narrow_overlays("IOFFSET", offset_bit_width=24),
-        *_s_load_dword_offset_only_overlays(
+        *_s_load_dword_width_overlays(
             "IOFFSET",
             offset_bit_width=24,
+            cache_fields=_GFX12_SCALAR_CACHE_FIELDS,
+            include_b96=True,
+        ),
+        *_s_load_narrow_overlays(
+            "IOFFSET", offset_bit_width=24, cache_fields=_GFX12_SCALAR_CACHE_FIELDS
+        ),
+        *_s_load_dword_width_overlays(
+            "IOFFSET",
+            offset_bit_width=24,
+            cache_fields=_GFX12_SCALAR_CACHE_FIELDS,
             fixed_soffset=_predefined("NULL"),
             include_b96=True,
         ),
         *_s_load_narrow_overlays(
-            "IOFFSET", offset_bit_width=24, fixed_soffset=_predefined("NULL")
+            "IOFFSET",
+            offset_bit_width=24,
+            cache_fields=_GFX12_SCALAR_CACHE_FIELDS,
+            fixed_soffset=_predefined("NULL"),
         ),
         *_s_buffer_load_width_overlays(
-            "IOFFSET", offset_bit_width=24, include_b96=True
+            "IOFFSET",
+            offset_bit_width=24,
+            cache_fields=_GFX12_SCALAR_CACHE_FIELDS,
+            include_b96=True,
         ),
-        *_s_buffer_load_narrow_overlays("IOFFSET", offset_bit_width=24),
+        *_s_buffer_load_narrow_overlays(
+            "IOFFSET", offset_bit_width=24, cache_fields=_GFX12_SCALAR_CACHE_FIELDS
+        ),
         *_rdna4_vbuffer_dword_width_overlays(),
         *_buffer_byte_memory_overlays(
             encoding_name="ENC_VBUFFER",

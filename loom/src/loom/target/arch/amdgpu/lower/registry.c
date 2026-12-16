@@ -1802,8 +1802,8 @@ static iree_status_t loom_amdgpu_describe_plan(
     }
     case LOOM_AMDGPU_REPORT_ATOMIC_MEMORY: {
       const loom_amdgpu_atomic_plan_t* atomic = plan.target_data;
-      out_report->cache_policy =
-          loom_low_source_memory_unencoded_cache_policy(&atomic->source);
+      out_report->cache_policy = loom_amdgpu_memory_cache_policy_report(
+          atomic->source.cache_policy, atomic->cache);
       break;
     }
     case LOOM_AMDGPU_REPORT_ASYNC_GATHER: {

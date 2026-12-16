@@ -280,27 +280,61 @@ static int64_t loom_low_lower_rule_attr_copy_i64_attr_minus_literal(
   return projected_value;
 }
 
+// A single non-temporal bit can describe reuse in the memory space's
+// natural domain. It cannot express split preferences or another scope.
+static bool loom_low_lower_effect_supports_cache_policy(
+    const loom_low_effect_t* effect,
+    const loom_vector_memory_cache_policy_t* policy) {
+  if (!iree_any_bit_set(effect->flags,
+                        LOOM_LOW_EFFECT_FLAG_SUPPORTS_NON_TEMPORAL) ||
+      !policy->build_flags ||
+      (policy->cache_temporal != LOOM_CACHE_TEMPORAL_REGULAR &&
+       policy->cache_temporal != LOOM_CACHE_TEMPORAL_NON_TEMPORAL)) {
+    return false;
+  }
+  return (effect->memory_space == LOOM_LOW_MEMORY_SPACE_GLOBAL &&
+          policy->cache_scope == LOOM_CACHE_SCOPE_DEVICE) ||
+         (effect->memory_space == LOOM_LOW_MEMORY_SPACE_WORKGROUP &&
+          policy->cache_scope == LOOM_CACHE_SCOPE_WORKGROUP);
+}
+
 static loom_memory_access_flags_t loom_low_lower_resolve_emit_access_flags(
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_low_descriptor_t* descriptor, const loom_low_lower_emit_t* emit,
-    loom_memory_access_flags_t access_flags) {
-  // Numerical requirements are consumed by descriptor selection. Only physical
-  // access semantics remain on the selected Low memory instruction.
-  access_flags &=
-      LOOM_MEMORY_ACCESS_FLAG_VOLATILE | LOOM_MEMORY_ACCESS_FLAG_ATOMIC;
-  if (access_flags == 0 || emit->source_memory_ordinal == 0) {
+    const loom_low_source_memory_access_plan_t* source,
+    loom_low_lower_selected_plan_flags_t* plan_flags) {
+  if (!emit->source_memory_ordinal || !source) {
     return 0;
   }
-  // Source-memory rows also describe address materialization. Only actual
-  // memory packets inherit the source operation's observable access.
+  // Numerical and aliasing promises do not survive as physical modifiers.
+  loom_memory_access_flags_t flags =
+      source->access_flags &
+      (LOOM_MEMORY_ACCESS_FLAG_VOLATILE | LOOM_MEMORY_ACCESS_FLAG_ATOMIC);
+  if (!flags && !source->cache_policy.build_flags) {
+    return 0;
+  }
+  // Source-memory rows also describe address materialization. Only the
+  // physical memory packets contribute to the retained selection.
   const loom_low_descriptor_layout_t* layout =
       loom_low_descriptor_layout(descriptor_set, descriptor);
   for (uint16_t i = 0; i < layout->effect_count; ++i) {
     const loom_low_effect_t* effect =
         &descriptor_set->effects[layout->effect_start + i];
-    if (loom_low_effect_is_memory_access(effect)) {
-      return access_flags;
+    if (!loom_low_effect_is_memory_access(effect)) {
+      continue;
     }
+    if (iree_any_bit_set(flags, LOOM_MEMORY_ACCESS_FLAG_VOLATILE)) {
+      *plan_flags |= LOOM_LOW_LOWER_SELECTED_PLAN_RULE_VOLATILE;
+    }
+    if (loom_low_lower_effect_supports_cache_policy(effect,
+                                                    &source->cache_policy)) {
+      *plan_flags |= LOOM_LOW_LOWER_SELECTED_PLAN_RULE_CACHE_POLICY;
+      if (source->cache_policy.cache_temporal ==
+          LOOM_CACHE_TEMPORAL_NON_TEMPORAL) {
+        flags |= LOOM_MEMORY_ACCESS_FLAG_NON_TEMPORAL;
+      }
+    }
+    return flags;
   }
   return 0;
 }
@@ -1159,7 +1193,7 @@ static loom_value_id_t loom_low_lower_rule_plan_operand_source(
     const loom_low_lower_rule_source_t* source,
     const loom_low_lower_resolved_emit_t* resolved, uint16_t ordinal) {
   const uint16_t ref_index = resolved->emit->operand_ref_start + ordinal;
-  return resolved->source_value_mask & (1u << ordinal)
+  return resolved->source_value_mask & (UINT64_C(1) << ordinal)
              ? loom_low_lower_resolved_emit_source_value(resolved, ordinal)
              : loom_low_lower_rule_source_value_from_nodes(
                    context->module, rule_set, source->source_op,
@@ -1184,7 +1218,7 @@ static loom_type_t loom_low_lower_rule_plan_operand_type(
     return loom_low_lower_rule_value_materializer(rule_set, ref)
         ->result_type(
             context, value,
-            resolved->materializer_mask & (1u << ordinal)
+            resolved->materializer_mask & (UINT64_C(1) << ordinal)
                 ? loom_low_lower_resolved_emit_materializer(resolved, ordinal)
                 : NULL);
   }
@@ -1665,7 +1699,8 @@ iree_status_t loom_low_lower_rule_plan_finalize(
   // seven result carriers, fifteen copied carriers, and fifteen source
   // references each, plus fifteen optional materializer recipe pointers.
   // Read-only attributes add at most 32 u32 words and lane plans add at most 24
-  // u32 words per row. The allocation and row-relative offsets fit in u32.
+  // u32 words per row. Even with feedback and alignment each row occupies
+  // less than 2 KiB, so every byte offset fits in the retained 28 bits.
   // Payload alignment permits the next row to carry named attributes.
   const uint32_t rows_size = (uint32_t)iree_host_align(
       rule->emit_count * sizeof(loom_low_lower_resolved_emit_t),
@@ -1711,8 +1746,8 @@ iree_status_t loom_low_lower_rule_plan_finalize(
                   "generated target-low rule references a missing descriptor");
       resolved->descriptor.descriptor = descriptor;
       resolved->access_flags = loom_low_lower_resolve_emit_access_flags(
-          context->descriptor_set, descriptor, emit,
-          source_memory_access ? source_memory_access->access_flags : 0);
+          context->descriptor_set, descriptor, emit, source_memory_access,
+          &selected_plan->flags);
     }
     if (elided) {
       continue;

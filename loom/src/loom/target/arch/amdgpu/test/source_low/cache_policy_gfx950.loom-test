@@ -38,9 +38,9 @@ kernel.def @cache_hints_on_scoped_atomics() {
   %base = index.constant 0 : offset
   %values = buffer.view %input[%base] : buffer -> view<64xi32>
   %result = buffer.view %output[%base] : buffer -> view<64xi32>
-  // REMARK@+1: BACKEND/040 "overridden cache policy 'device/non_temporal'" "decision 'memory_cache_policy.coherence'"
+  // REMARK@+1: BACKEND/040 "selected cache policy 'device/non_temporal'" "nt_attr present true value 1"
   %value = view.atomic.load %values[%lane] {cache_scope = device, cache_temporal = non_temporal, ordering = relaxed, scope = device} : view<64xi32> -> i32
-  // REMARK@+1: BACKEND/040 "overridden cache policy 'device/non_temporal'" "decision 'memory_cache_policy.coherence'"
+  // REMARK@+1: BACKEND/040 "selected cache policy 'device/non_temporal'" "nt_attr present true value 1"
   view.atomic.store %value, %result[%lane] {cache_scope = device, cache_temporal = non_temporal, ordering = release, scope = device} : i32, view<64xi32>
   kernel.return
 }
@@ -51,10 +51,10 @@ low.kernel.def target<amdgpu.cdna4.core> abi_layout({constant_count = 0, direct_
   %values = resource<hal_binding> {extent = 256, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %result = resource<hal_binding> {extent = 256, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %12 = v_lshlrev_b32_src0_inline %lane, 2
-  %value = global_load_dword_saddr<atomic> %12, %values {sc1 = 1} : reg<amdgpu.vgpr>
+  %value = global_load_dword_saddr<atomic> %12, %values {nt = 1, sc1 = 1} : reg<amdgpu.vgpr>
   s_waitcnt {lgkmcnt = 0}
   buffer_wbl2 {sc1 = 1}
   s_waitcnt {vmcnt = 0}
-  global_store_dword_saddr<atomic> %12, %value, %result {sc1 = 1}
+  global_store_dword_saddr<atomic> %12, %value, %result {nt = 1, sc1 = 1}
   return
 }

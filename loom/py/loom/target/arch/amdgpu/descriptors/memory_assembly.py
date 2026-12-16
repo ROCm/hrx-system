@@ -87,9 +87,14 @@ def _native_memory_modifiers(
     *,
     fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
     temporal_operation: Literal["load", "store", "atomic"],
+    positional_offset: bool = False,
 ) -> tuple[NativeAsmValue, ...]:
     fixed_fields = dict(fixed_encoding_fields)
-    modifiers = [_native_amdgpu_required_named_i64_immediate("offset")]
+    modifiers = [
+        _native_i64_immediate("offset")
+        if positional_offset
+        else _native_amdgpu_required_named_i64_immediate("offset")
+    ]
     for name, bit_width in cache_fields:
         spelling = name.lower()
         if name in fixed_fields:

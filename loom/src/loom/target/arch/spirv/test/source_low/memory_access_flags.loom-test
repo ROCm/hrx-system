@@ -28,10 +28,10 @@ func.def @observe_vector(%input: buffer, %output: buffer) {
   %destination_aligned = buffer.assume.alignment %output {minimum_alignment = 4} : buffer
   %source = buffer.view %source_aligned[%base] : buffer -> view<5xi32>
   %destination = buffer.view %destination_aligned[%base] : buffer -> view<10xi32>
-  %first = vector.load<volatile> %source[0] : view<5xi32> -> vector<5xi32>
+  %first = vector.load<volatile> %source[0] {cache_scope = device, cache_temporal = non_temporal} : view<5xi32> -> vector<5xi32>
   %second = vector.load<volatile> %source[0] : view<5xi32> -> vector<5xi32>
   vector.store<volatile> %first, %destination[0] : vector<5xi32>, view<10xi32>
-  vector.store<volatile> %second, %destination[5] : vector<5xi32>, view<10xi32>
+  vector.store<volatile> %second, %destination[5] {cache_scope = device, cache_temporal = non_temporal} : vector<5xi32>, view<10xi32>
   func.return
 }
 
@@ -39,19 +39,19 @@ func.def @observe_vector(%input: buffer, %output: buffer) {
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @observe_vector(%source_aligned: reg<spirv.ptr.storage_buffer>, %destination_aligned: reg<spirv.ptr.storage_buffer>) asm {
   %23 = OpConstant.offset64 0
   %24 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source_aligned, %23
-  %25 = OpLoad.storage_buffer.i32<volatile> %24
+  %25 = OpLoad.storage_buffer.i32<volatile|non_temporal> %24
   %26 = OpConstant.offset64 4
   %27 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source_aligned, %26
-  %28 = OpLoad.storage_buffer.i32<volatile> %27
+  %28 = OpLoad.storage_buffer.i32<volatile|non_temporal> %27
   %29 = OpConstant.offset64 8
   %30 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source_aligned, %29
-  %31 = OpLoad.storage_buffer.i32<volatile> %30
+  %31 = OpLoad.storage_buffer.i32<volatile|non_temporal> %30
   %32 = OpConstant.offset64 12
   %33 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source_aligned, %32
-  %34 = OpLoad.storage_buffer.i32<volatile> %33
+  %34 = OpLoad.storage_buffer.i32<volatile|non_temporal> %33
   %35 = OpConstant.offset64 16
   %36 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source_aligned, %35
-  %37 = OpLoad.storage_buffer.i32<volatile> %36
+  %37 = OpLoad.storage_buffer.i32<volatile|non_temporal> %36
   %40 = OpLoad.storage_buffer.i32<volatile> %24
   %43 = OpLoad.storage_buffer.i32<volatile> %27
   %46 = OpLoad.storage_buffer.i32<volatile> %30
@@ -69,19 +69,19 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @observe_vector(
   OpStore.storage_buffer.i32<volatile> %62, %37
   %63 = OpConstant.offset64 20
   %64 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination_aligned, %63
-  OpStore.storage_buffer.i32<volatile> %64, %40
+  OpStore.storage_buffer.i32<volatile|non_temporal> %64, %40
   %65 = OpConstant.offset64 24
   %66 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination_aligned, %65
-  OpStore.storage_buffer.i32<volatile> %66, %43
+  OpStore.storage_buffer.i32<volatile|non_temporal> %66, %43
   %67 = OpConstant.offset64 28
   %68 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination_aligned, %67
-  OpStore.storage_buffer.i32<volatile> %68, %46
+  OpStore.storage_buffer.i32<volatile|non_temporal> %68, %46
   %69 = OpConstant.offset64 32
   %70 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination_aligned, %69
-  OpStore.storage_buffer.i32<volatile> %70, %49
+  OpStore.storage_buffer.i32<volatile|non_temporal> %70, %49
   %71 = OpConstant.offset64 36
   %72 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination_aligned, %71
-  OpStore.storage_buffer.i32<volatile> %72, %52
+  OpStore.storage_buffer.i32<volatile|non_temporal> %72, %52
   return
 }
 
@@ -170,4 +170,34 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @volatile_overla
   %33 = OpPtrAccessChain.storage_buffer.f32.byte_offset %aligned, %32
   OpStore.storage_buffer.f32<volatile> %33, %27
   return
+}
+
+// ====
+// RUN: with-checks compile-report target=spirv:vulkan1.3+bda pipeline=source-low
+
+func.def @streaming_selections(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<2xi32>
+  %result = buffer.view %output[%base] : buffer -> view<2xi32>
+  %first = view.load %source[0] {cache_scope = device, cache_temporal = non_temporal} : view<2xi32> -> i32
+  %second = view.load %source[1] {cache_scope = device, cache_temporal = regular_non_temporal} : view<2xi32> -> i32
+  view.store %first, %result[0] {cache_scope = system, cache_temporal = non_temporal} : i32, view<2xi32>
+  view.store %second, %result[1] {cache_scope = device, cache_temporal = regular} : i32, view<2xi32>
+  func.return
+}
+
+// ----
+CHECK-COUNT-1: COMPILE-REPORT: source_low[*] function=streaming_selections source_op=view.load *cache_policy=device/non_temporal cache_effect=encoded*
+CHECK-COUNT-1: COMPILE-REPORT: source_low[*] function=streaming_selections source_op=view.load *cache_policy=device/regular_non_temporal cache_effect=unsupported*
+CHECK-COUNT-1: COMPILE-REPORT: source_low[*] function=streaming_selections source_op=view.store *cache_policy=system/non_temporal cache_effect=unsupported*
+CHECK-COUNT-1: COMPILE-REPORT: source_low[*] function=streaming_selections source_op=view.store *cache_policy=device/regular cache_effect=default*
+
+// ====
+// RUN: format bytecode
+
+spirv.target<vulkan1_3> @target
+
+low.func.def target<spirv.logical.core>(@target) @streaming_access_flags(%pointer: reg<spirv.ptr.storage_buffer>) -> (reg<spirv.id : i32>) asm {
+  %value = OpLoad.storage_buffer.i32<volatile|non_temporal> %pointer
+  return %value
 }

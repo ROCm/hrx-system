@@ -340,27 +340,15 @@ iree_status_t loom_amdgpu_append_memory_cache_attrs(
     loom_low_lower_context_t* context, loom_amdgpu_memory_cache_plan_t cache,
     loom_named_attr_t* attrs, iree_host_size_t attr_capacity,
     iree_host_size_t* inout_attr_count) {
-  switch (cache.action) {
-    case LOOM_AMDGPU_MEMORY_CACHE_COHERENT_STORE:
-      return loom_amdgpu_system_memory_append_release_store_attrs_scoped(
-          loom_low_lower_context_builder(context),
-          loom_low_lower_context_descriptor_set(context), cache.scope, attrs,
-          attr_capacity, inout_attr_count);
-    case LOOM_AMDGPU_MEMORY_CACHE_COHERENT_LOAD:
-      return loom_amdgpu_system_memory_append_load_attrs_scoped(
-          loom_low_lower_context_builder(context),
-          loom_low_lower_context_descriptor_set(context), cache.scope, attrs,
-          attr_capacity, inout_attr_count);
-    case LOOM_AMDGPU_MEMORY_CACHE_ENCODED:
-      break;
-    default:
-      return iree_ok_status();
+  if (!cache.flags) {
+    return iree_ok_status();
   }
-  if (iree_any_bit_set(cache.flags,
-                       LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_SCOPE)) {
-    IREE_RETURN_IF_ERROR(
-        loom_amdgpu_append_i64_attr(context, IREE_SV("scope"), cache.scope,
-                                    attrs, attr_capacity, inout_attr_count));
+  const loom_amdgpu_memory_coherence_attrs_t coherence =
+      cache.flags & LOOM_AMDGPU_MEMORY_COHERENCE_ATTR_MASK;
+  if (coherence) {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_system_memory_append_attrs(
+        loom_low_lower_context_builder(context), coherence, cache.scope, attrs,
+        attr_capacity, inout_attr_count));
   }
   if (iree_any_bit_set(cache.flags, LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_TH)) {
     IREE_RETURN_IF_ERROR(
@@ -370,6 +358,14 @@ iree_status_t loom_amdgpu_append_memory_cache_attrs(
   if (iree_any_bit_set(cache.flags, LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_NT)) {
     IREE_RETURN_IF_ERROR(loom_amdgpu_append_i64_attr(
         context, IREE_SV("nt"), 1, attrs, attr_capacity, inout_attr_count));
+  }
+  if (iree_any_bit_set(cache.flags, LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_SLC)) {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_append_i64_attr(
+        context, IREE_SV("slc"), 1, attrs, attr_capacity, inout_attr_count));
+  }
+  if (iree_any_bit_set(cache.flags, LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_DLC)) {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_append_i64_attr(
+        context, IREE_SV("dlc"), 1, attrs, attr_capacity, inout_attr_count));
   }
   return iree_ok_status();
 }

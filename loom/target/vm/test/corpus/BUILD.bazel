@@ -188,6 +188,7 @@ loom_corpus_test(
             "memory/buffer/selection.loom",
             "memory/packed/transport.loom",
             "memory/view/bitcast.loom",
+            "memory/view/cache_policy.loom",
             "memory/view/offset_recurrence.loom",
             "memory/view/scalar_exchange.loom",
             "numeric/conversion/float8_casts.loom",

@@ -299,10 +299,10 @@ jq '.source_low.rows[]? | select(.cache_policy) | {function, source_op, cache_po
 ```
 
 The load reports `scope = device`, `temporal = non_temporal`, and
-`effect = unsupported` on this target. The unhinted store has no
-`cache_policy` field. Each selection carries its decision once, even when
-it emits several memory packets. If an earlier legalization splits the
-operation into narrower accesses, each one has its own selection row.
+`effect = encoded` on this target. The load carries `slc dlc`. The unhinted
+store has no `cache_policy` field. Each selection carries its decision once,
+even when it emits several memory packets. If an earlier legalization splits
+the operation into narrower accesses, each one has its own selection row.
 
 | `effect` | Meaning |
 | --- | --- |
@@ -314,8 +314,11 @@ operation into narrower accesses, each one has its own selection row.
 Interpret scope and temporal policy together. On GFX12, a store with temporal
 field 3 requests writeback at device scope but bypass at system scope.
 Loom therefore reports `system/writeback` as `unsupported` and omits the
-hint. An `encoded` result describes the selected controls. Actual cache
-retention and throughput depend on the workload.
+hint. If a device acquire requires a subsequent load to use device scope,
+the same load can still request `device/non_temporal`. A conflicting
+`system/non_temporal` request reports `overridden_by_coherence` and leaves
+the required device scope intact. An `encoded` result describes the selected
+controls. Actual cache retention and throughput depend on the workload.
 
 ## Inspect an applied loop pipeline
 

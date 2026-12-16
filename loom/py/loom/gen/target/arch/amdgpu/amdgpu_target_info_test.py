@@ -98,11 +98,22 @@ def test_memory_cache_policy_scope_and_temporal_pairs() -> None:
                 if row.encoding == data.AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX12_NV_SCOPE_TH:
                     unavailable = {"last_use", "writeback"} if scope == "system" else {"bypass"}
                     supported = temporal not in unavailable
-                elif row.encoding == data.AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX950_NT_SC0_SC1:
-                    supported = scope == "device" and temporal in ("regular", "non_temporal")
+                elif row.encoding == data.AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX11_GLC_SLC_DLC:
+                    supported = scope == "device" and temporal in ("regular", "non_temporal", "non_temporal_regular", "regular_non_temporal")
                 else:
-                    supported = scope == "device" and temporal == "regular"
+                    supported = scope == "device" and temporal in ("regular", "non_temporal")
                 assert (temporal in by_scope.get(scope, ())) == supported, (row.encoding, scope, temporal)
+
+
+def test_memory_cache_policy_requires_fields_for_each_temporal() -> None:
+    first, *rest = amdgpu_target_info_data.AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_INFOS
+    fields = first.attrs_by_temporal
+    for invalid in (fields[:-1], (*fields, fields[0]), (*fields, ("bypass", ("slc",)))):
+        with _raises_value_error("must specify fields once"):
+            amdgpu_target_info._validate_memory_cache_policy_encoding_infos(
+                descriptor_sets=amdgpu_target_info_data.sorted_descriptor_set_infos(),
+                rows=(replace(first, attrs_by_temporal=invalid), *rest),
+            )
 
 
 def test_lds_bank_service_fragment_is_data_only() -> None:

@@ -68,7 +68,7 @@ kernel.def @uniform_cache_hints_keep_scalar_loads() {
   %tiles = buffer.view %aligned[%base] : buffer -> view<64x4xi32>
   %values = buffer.view %aligned[%base] : buffer -> view<256xi32>
   %result = buffer.view %output[%base] : buffer -> view<64x5xi32>
-  // REMARK@+1: BACKEND/040 "dropped cache policy 'device/regular_non_temporal'" "decision 'memory_cache_policy.unsupported'"
+  // REMARK@+1: BACKEND/040 "selected cache policy 'device/regular_non_temporal'" "slc false, dlc true"
   %tile = vector.load %tiles[0, 0] {cache_scope = device, cache_temporal = regular_non_temporal} : view<64x4xi32> -> vector<4xi32>
   // REMARK@+1: BACKEND/040 "defaulted cache policy 'device/regular'" "decision 'memory_cache_policy.default'"
   %value = view.load %values[4] {cache_scope = device, cache_temporal = regular} : view<256xi32> -> i32
@@ -83,7 +83,7 @@ low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 0, direc
   %tiles = resource<hal_binding> {extent = 1024, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %result = resource<hal_binding> {extent = 1280, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %22 = s_mov_b32 0
-  %tile = s_load_dwordx4 %tiles, %22
+  %tile = s_load_dwordx4 %tiles, %22 {dlc = 1}
   %value = s_load_dword %tiles, %22 {offset = 16}
   %26 = slice %tile[0] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
   %27 = v_mov_b32_copy %26
@@ -99,5 +99,45 @@ low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 0, direc
   global_store_b128_saddr %36, %34, %result
   %37 = v_mov_b32_copy %value
   global_store_b32_saddr %36, %37, %result {offset = 16}
+  return
+}
+
+// ====
+
+kernel.def @streaming_tiles() {
+  %unit = index.constant 1 : index
+  %width = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %lane = kernel.workitem.id<x> : index
+  %base = index.constant 0 : offset
+  %aligned = buffer.assume.alignment %input {minimum_alignment = 64} : buffer
+  %tiles = buffer.view %aligned[%base] : buffer -> view<64x4xi32>
+  %values = buffer.view %aligned[%base] : buffer -> view<256xi32>
+  %result = buffer.view %output[%base] : buffer -> view<64x5xi32>
+  // REMARK@+1: BACKEND/040 "selected cache policy 'device/non_temporal'" "slc true, dlc true"
+  %tile = vector.load %tiles[%lane, 0] {cache_scope = device, cache_temporal = non_temporal} : view<64x4xi32> -> vector<4xi32>
+  // REMARK@+1: BACKEND/040 "selected cache policy 'device/non_temporal_regular'" "slc true, dlc false"
+  %value = view.load %values[4] {cache_scope = device, cache_temporal = non_temporal_regular} : view<256xi32> -> i32
+  // REMARK@+1: BACKEND/040 "selected cache policy 'device/non_temporal'" "slc true, dlc true"
+  vector.store %tile, %result[%lane, 0] {cache_scope = device, cache_temporal = non_temporal} : vector<4xi32>, view<64x5xi32>
+  // REMARK@+1: BACKEND/040 "selected cache policy 'device/regular_non_temporal'" "slc false, dlc true"
+  view.store %value, %result[%lane, 4] {cache_scope = device, cache_temporal = regular_non_temporal} : i32, view<64x5xi32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(64, 1, 1) workgroup_count(1, 1, 1) @streaming_tiles() asm {
+  %lane = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %tiles = resource<hal_binding> {extent = 1024, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %result = resource<hal_binding> {extent = 1280, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %24 = v_lshlrev_b32_src0_inline %lane, 4
+  %tile = global_load_b128_saddr %24, %tiles {slc = 1, dlc = 1}
+  %26 = v_mov_b32 0
+  %value = global_load_b32_saddr %26, %tiles {offset = 16, slc = 1}
+  %28 = v_mov_b32 20
+  %29 = v_mul_lo_u32 %lane, %28
+  global_store_b128_saddr %29, %tile, %result {slc = 1, dlc = 1}
+  global_store_b32_saddr %29, %value, %result {offset = 16, dlc = 1}
   return
 }

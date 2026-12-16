@@ -1813,9 +1813,8 @@ static iree_status_t loom_low_verify_descriptor_features(
 static iree_status_t loom_low_verify_packet_access_flags(
     loom_low_function_verify_state_t* function_state,
     const loom_low_descriptor_packet_t* packet) {
-  if (!iree_any_bit_set(
-          packet->op->instance_flags,
-          LOOM_MEMORY_ACCESS_FLAG_VOLATILE | LOOM_MEMORY_ACCESS_FLAG_ATOMIC)) {
+  const loom_memory_access_flags_t flags = packet->op->instance_flags;
+  if (!flags) {
     return iree_ok_status();
   }
   const loom_low_descriptor_set_t* descriptor_set =
@@ -1826,7 +1825,10 @@ static iree_status_t loom_low_verify_packet_access_flags(
   for (uint16_t i = 0; i < descriptor_layout->effect_count; ++i) {
     const loom_low_effect_t* effect =
         &descriptor_set->effects[descriptor_layout->effect_start + i];
-    if (loom_low_effect_is_memory_access(effect)) {
+    if (loom_low_effect_is_memory_access(effect) &&
+        (!iree_any_bit_set(flags, LOOM_MEMORY_ACCESS_FLAG_NON_TEMPORAL) ||
+         iree_any_bit_set(effect->flags,
+                          LOOM_LOW_EFFECT_FLAG_SUPPORTS_NON_TEMPORAL))) {
       return iree_ok_status();
     }
   }

@@ -27,8 +27,9 @@ typedef struct loom_amdgpu_memory_cache_policy_encoding_row_t {
   iree_string_view_t selected_key;
   // Bitset of representable temporal hints for each logical scope.
   uint16_t temporal_bits[LOOM_CACHE_SCOPE_COUNT_];
-  // Attribute fields materialized by this encoding.
-  loom_amdgpu_memory_cache_policy_attr_flags_t attr_flags;
+  // Descriptor fields selected by each representable temporal hint.
+  loom_amdgpu_memory_cache_policy_attr_flags_t
+      attr_flags[LOOM_CACHE_TEMPORAL_COUNT_];
 } loom_amdgpu_memory_cache_policy_encoding_row_t;
 
 static const uint8_t kAmdgpuGfx12CacheTemporalTh[LOOM_CACHE_TEMPORAL_COUNT_] = {
@@ -66,36 +67,23 @@ iree_string_view_t loom_amdgpu_memory_cache_policy_encoding_key(
 loom_cache_policy_resolution_t loom_amdgpu_memory_cache_policy_report(
     loom_vector_memory_cache_policy_t policy,
     loom_amdgpu_memory_cache_plan_t cache) {
-  if (!loom_amdgpu_memory_cache_policy_is_present(&policy)) {
-    return (loom_cache_policy_resolution_t){0};
-  }
-  static const loom_cache_policy_effect_t effects[] = {
-      [LOOM_AMDGPU_MEMORY_CACHE_DEFAULT] = LOOM_CACHE_POLICY_EFFECT_DEFAULT,
-      [LOOM_AMDGPU_MEMORY_CACHE_DROPPED] = LOOM_CACHE_POLICY_EFFECT_UNSUPPORTED,
-      [LOOM_AMDGPU_MEMORY_CACHE_ENCODED] = LOOM_CACHE_POLICY_EFFECT_ENCODED,
-      [LOOM_AMDGPU_MEMORY_CACHE_COHERENT_LOAD] =
-          LOOM_CACHE_POLICY_EFFECT_COHERENCE,
-      [LOOM_AMDGPU_MEMORY_CACHE_COHERENT_STORE] =
-          LOOM_CACHE_POLICY_EFFECT_COHERENCE,
-  };
   return (loom_cache_policy_resolution_t){
       .scope = policy.cache_scope,
       .temporal = policy.cache_temporal,
-      .effect = effects[cache.action],
+      .effect = cache.effect,
   };
 }
 
 iree_string_view_t loom_amdgpu_memory_cache_action_name(
-    loom_amdgpu_memory_cache_action_t action) {
-  switch (action) {
-    case LOOM_AMDGPU_MEMORY_CACHE_DEFAULT:
+    loom_cache_policy_effect_t effect) {
+  switch (effect) {
+    case LOOM_CACHE_POLICY_EFFECT_DEFAULT:
       return IREE_SV("defaulted");
-    case LOOM_AMDGPU_MEMORY_CACHE_ENCODED:
+    case LOOM_CACHE_POLICY_EFFECT_ENCODED:
       return IREE_SV("selected");
-    case LOOM_AMDGPU_MEMORY_CACHE_COHERENT_LOAD:
-    case LOOM_AMDGPU_MEMORY_CACHE_COHERENT_STORE:
+    case LOOM_CACHE_POLICY_EFFECT_COHERENCE:
       return IREE_SV("overridden");
-    case LOOM_AMDGPU_MEMORY_CACHE_DROPPED:
+    case LOOM_CACHE_POLICY_EFFECT_UNSUPPORTED:
       return IREE_SV("dropped");
     default:
       return iree_string_view_empty();
@@ -104,82 +92,108 @@ iree_string_view_t loom_amdgpu_memory_cache_action_name(
 
 iree_string_view_t loom_amdgpu_memory_cache_decision_key(
     const loom_low_descriptor_set_t* descriptor_set,
-    loom_amdgpu_memory_cache_action_t action) {
-  switch (action) {
-    case LOOM_AMDGPU_MEMORY_CACHE_DEFAULT:
+    loom_cache_policy_effect_t effect) {
+  switch (effect) {
+    case LOOM_CACHE_POLICY_EFFECT_DEFAULT:
       return IREE_SV("memory_cache_policy.default");
-    case LOOM_AMDGPU_MEMORY_CACHE_ENCODED:
+    case LOOM_CACHE_POLICY_EFFECT_ENCODED:
       return loom_amdgpu_memory_cache_policy_encoding_row(descriptor_set)
           ->selected_key;
-    case LOOM_AMDGPU_MEMORY_CACHE_COHERENT_LOAD:
-    case LOOM_AMDGPU_MEMORY_CACHE_COHERENT_STORE:
+    case LOOM_CACHE_POLICY_EFFECT_COHERENCE:
       return IREE_SV("memory_cache_policy.coherence");
-    case LOOM_AMDGPU_MEMORY_CACHE_DROPPED:
+    case LOOM_CACHE_POLICY_EFFECT_UNSUPPORTED:
       return IREE_SV("memory_cache_policy.unsupported");
     default:
       return iree_string_view_empty();
   }
 }
 
+// Select mandatory fields first. An optional hint may add retention controls,
+// but must never change the scope or return mode of an atomic operation.
 loom_amdgpu_memory_cache_plan_t loom_amdgpu_memory_cache_policy_resolve(
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_low_source_memory_access_plan_t* source) {
   const loom_vector_memory_cache_policy_t* policy = &source->cache_policy;
+  const bool requested = loom_amdgpu_memory_cache_policy_is_present(policy);
+  loom_amdgpu_memory_cache_plan_t cache = {0};
+  // Only ordinary reads carry read_visibility_scope. Only atomics carry a
+  // synchronization scope. Both are zero on an ordinary unobserved access.
+  const uint8_t visibility =
+      iree_max(source->read_visibility_scope, source->atomic.scope);
+  if (!requested && visibility <= LOOM_ATOMIC_SCOPE_SUBGROUP) {
+    return cache;
+  }
   if (source->memory_space == LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP) {
-    // LDS participates in ordering but has no global cache controls.
-    return (loom_amdgpu_memory_cache_plan_t){
-        .action = loom_amdgpu_memory_cache_policy_is_present(policy)
-                      ? LOOM_AMDGPU_MEMORY_CACHE_DROPPED
-                      : LOOM_AMDGPU_MEMORY_CACHE_NONE};
+    if (requested) {
+      cache.effect = LOOM_CACHE_POLICY_EFFECT_UNSUPPORTED;
+    }
+    return cache;
   }
-  if (source->operation_kind == LOOM_MEMORY_ACCESS_OPERATION_ATOMIC_STORE &&
-      source->atomic.scope > LOOM_ATOMIC_SCOPE_SUBGROUP) {
-    return (loom_amdgpu_memory_cache_plan_t){
-        .action = LOOM_AMDGPU_MEMORY_CACHE_COHERENT_STORE,
-        .scope = loom_amdgpu_memory_coherence_scope(descriptor_set,
-                                                    source->atomic.scope)};
+
+  const loom_memory_access_operation_kind_t kind = source->operation_kind;
+  const bool update = kind == LOOM_MEMORY_ACCESS_OPERATION_ATOMIC_REDUCE ||
+                      kind == LOOM_MEMORY_ACCESS_OPERATION_ATOMIC_RMW ||
+                      kind == LOOM_MEMORY_ACCESS_OPERATION_ATOMIC_CMPXCHG;
+  if (visibility > LOOM_ATOMIC_SCOPE_SUBGROUP) {
+    const loom_amdgpu_memory_coherence_rule_t* rule =
+        loom_amdgpu_memory_coherence_rule(descriptor_set);
+    cache.scope =
+        loom_amdgpu_memory_coherence_scope(descriptor_set, visibility);
+    if (update) {
+      cache.flags = rule->atomic_attrs[cache.scope];
+    } else if (kind == LOOM_MEMORY_ACCESS_OPERATION_ATOMIC_STORE) {
+      cache.flags = rule->store_attrs[cache.scope];
+    } else {
+      cache.flags = rule->load_attrs[cache.scope];
+    }
   }
-  uint8_t read_scope = source->read_visibility_scope;
-  if (source->operation_kind == LOOM_MEMORY_ACCESS_OPERATION_ATOMIC_LOAD) {
-    read_scope = iree_max(read_scope, source->atomic.scope);
-  }
-  if (read_scope > LOOM_ATOMIC_SCOPE_SUBGROUP) {
-    return (loom_amdgpu_memory_cache_plan_t){
-        .action = LOOM_AMDGPU_MEMORY_CACHE_COHERENT_LOAD,
-        .scope =
-            loom_amdgpu_memory_coherence_scope(descriptor_set, read_scope)};
-  }
-  if (!loom_amdgpu_memory_cache_policy_is_present(policy)) {
-    return (loom_amdgpu_memory_cache_plan_t){0};
+  if (!requested) {
+    return cache;
   }
 
   const loom_amdgpu_memory_cache_policy_encoding_row_t* row =
       loom_amdgpu_memory_cache_policy_encoding_row(descriptor_set);
+  const uint8_t temporal = policy->cache_temporal;
   if (!iree_any_bit_set(row->temporal_bits[policy->cache_scope],
-                        1u << policy->cache_temporal)) {
-    return (loom_amdgpu_memory_cache_plan_t){
-        .action = LOOM_AMDGPU_MEMORY_CACHE_DROPPED};
+                        1u << temporal)) {
+    cache.effect = LOOM_CACHE_POLICY_EFFECT_UNSUPPORTED;
+    return cache;
   }
 
-  loom_amdgpu_memory_cache_plan_t cache = {
-      .action = LOOM_AMDGPU_MEMORY_CACHE_DEFAULT,
-      .flags = row->attr_flags,
-  };
-  if (iree_any_bit_set(cache.flags,
-                       LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_SCOPE)) {
-    cache.scope = policy->cache_scope;
+  uint8_t fields = row->attr_flags[temporal];
+  if (iree_any_bit_set(fields, LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_SCOPE)) {
+    const bool ordered = loom_memory_access_operation_kind_is_atomic(kind) ||
+                         visibility > LOOM_ATOMIC_SCOPE_SUBGROUP;
+    if (ordered && policy->cache_scope != cache.scope) {
+      cache.effect = LOOM_CACHE_POLICY_EFFECT_COHERENCE;
+      return cache;
+    }
+    if (update) {
+      // Atomic TH[1] requests streaming. TH[0] must preserve the descriptor's
+      // return mode and TH[2] must remain clear to avoid deferring scope.
+      if (temporal == LOOM_CACHE_TEMPORAL_NON_TEMPORAL) {
+        cache.th = 2u | (kind != LOOM_MEMORY_ACCESS_OPERATION_ATOMIC_REDUCE);
+        fields = LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_TH;
+      } else {
+        fields = 0;
+      }
+    } else {
+      const uint8_t th = kAmdgpuGfx12CacheTemporalTh[temporal];
+      // Last-use, bypass and writeback change discard or writeback behavior.
+      // A required coherent observation or publication takes precedence.
+      if (ordered && (th == 3 || th == 7)) {
+        cache.effect = LOOM_CACHE_POLICY_EFFECT_COHERENCE;
+        return cache;
+      }
+      cache.scope = policy->cache_scope;
+      cache.th = th;
+      if (!cache.th && (ordered || !cache.scope)) {
+        fields = 0;
+      }
+    }
   }
-  if (iree_any_bit_set(cache.flags, LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_TH)) {
-    cache.th = kAmdgpuGfx12CacheTemporalTh[policy->cache_temporal];
-  }
-  if (policy->cache_temporal != LOOM_CACHE_TEMPORAL_NON_TEMPORAL) {
-    cache.flags &= ~LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_NT;
-  }
-  if (cache.scope || cache.th ||
-      iree_any_bit_set(cache.flags, LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_NT)) {
-    cache.action = LOOM_AMDGPU_MEMORY_CACHE_ENCODED;
-  } else {
-    cache.flags = 0;
-  }
+  cache.flags |= fields;
+  cache.effect = fields ? LOOM_CACHE_POLICY_EFFECT_ENCODED
+                        : LOOM_CACHE_POLICY_EFFECT_DEFAULT;
   return cache;
 }

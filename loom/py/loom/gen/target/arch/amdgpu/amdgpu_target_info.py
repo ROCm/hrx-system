@@ -673,7 +673,12 @@ def _validate_memory_cache_policy_encoding_infos(
                 raise ValueError(f"{owner} has unknown or repeated scope '{scope}'")
             scopes.add(scope)
             _cache_temporal_bits(owner, temporals)
-        _memory_cache_policy_attr_flags_expr(owner, row.attrs)
+        supported = {name for _, names in row.temporals_by_scope for name in names}
+        fields = dict(row.attrs_by_temporal)
+        if fields.keys() != supported or len(fields) != len(row.attrs_by_temporal):
+            raise ValueError(f"{owner} must specify fields once for each supported temporal")
+        for attrs in fields.values():
+            _memory_cache_policy_attr_flags_expr(owner, attrs)
         if row.selected_key in selected_keys:
             raise ValueError(f"{owner} has duplicate selected key '{row.selected_key}'")
         selected_keys.add(row.selected_key)
@@ -735,7 +740,7 @@ def _memory_cache_policy_encoding_info_initializer(
 ) -> str:
     owner = f"AMDGPU memory cache-policy encoding '{row.encoding}'"
     masks = [f"        [LOOM_CACHE_SCOPE_{_c_ident(scope)}] = UINT16_C(0x{_cache_temporal_bits(owner, temporals):04x})," for scope, temporals in row.temporals_by_scope]
-    attr_flags = _memory_cache_policy_attr_flags_expr(owner, row.attrs)
+    flags = [f"        [{_cache_temporal_c_name(temporal)}] = {_memory_cache_policy_attr_flags_expr(owner, attrs)}," for temporal, attrs in row.attrs_by_temporal]
     return "\n".join(
         [
             f"[{_vector_memory_cache_policy_encoding_expr(row.encoding)} - 1] = {{",
@@ -744,7 +749,9 @@ def _memory_cache_policy_encoding_info_initializer(
             "    .temporal_bits = {",
             *masks,
             "    },",
-            f"    .attr_flags = {attr_flags},",
+            "    .attr_flags = {",
+            *flags,
+            "    },",
             "},",
         ]
     )

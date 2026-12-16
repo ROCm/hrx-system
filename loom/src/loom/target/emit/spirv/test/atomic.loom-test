@@ -10,7 +10,7 @@ func.def target(@target) @integer_atomic_probe(%value: i32, %buffer: buffer) {
   %aligned = buffer.assume.alignment %global {minimum_alignment = 4} : buffer
   %view = buffer.view %aligned[%base] : buffer -> view<1xi32>
   %exchange = view.atomic.rmw<xchgi> %value, %view[%index] {ordering = relaxed, scope = thread} : i32, view<1xi32> -> i32
-  view.atomic.reduce<addi> %value, %view[%index] {ordering = relaxed, scope = device} : i32, view<1xi32>
+  view.atomic.reduce<addi> %value, %view[%index] {cache_scope = device, cache_temporal = non_temporal, ordering = relaxed, scope = device} : i32, view<1xi32>
   view.atomic.reduce<subi> %value, %view[%index] {ordering = acquire, scope = subgroup} : i32, view<1xi32>
   view.atomic.reduce<andi> %value, %view[%index] {ordering = release, scope = workgroup} : i32, view<1xi32>
   view.atomic.reduce<ori> %value, %view[%index] {ordering = acq_rel, scope = device} : i32, view<1xi32>

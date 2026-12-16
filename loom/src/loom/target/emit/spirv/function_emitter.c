@@ -873,11 +873,15 @@ static iree_status_t loom_spirv_emit_access_chain_packet(
 
 static uint32_t loom_spirv_emit_packet_memory_access_mask(
     const loom_low_descriptor_packet_t* packet) {
-  return LOOM_SPIRV_MEMORY_ACCESS_ALIGNED_MASK |
-         (iree_any_bit_set(packet->op->instance_flags,
-                           LOOM_MEMORY_ACCESS_FLAG_VOLATILE)
-              ? LOOM_SPIRV_MEMORY_ACCESS_VOLATILE_MASK
-              : 0);
+  const loom_memory_access_flags_t flags = packet->op->instance_flags;
+  uint32_t mask = LOOM_SPIRV_MEMORY_ACCESS_ALIGNED_MASK;
+  if (iree_any_bit_set(flags, LOOM_MEMORY_ACCESS_FLAG_VOLATILE)) {
+    mask |= LOOM_SPIRV_MEMORY_ACCESS_VOLATILE_MASK;
+  }
+  if (iree_any_bit_set(flags, LOOM_MEMORY_ACCESS_FLAG_NON_TEMPORAL)) {
+    mask |= LOOM_SPIRV_MEMORY_ACCESS_NONTEMPORAL_MASK;
+  }
+  return mask;
 }
 
 static iree_status_t loom_spirv_emit_load_aligned_packet(

@@ -43,6 +43,13 @@ from loom.target.arch.amdgpu.descriptors.sets import (
     _gfx940_core_overlays,
     _gfx950_core_overlays,
 )
+from loom.target.arch.amdgpu.target_info import (
+    AMDGPU_DESCRIPTOR_SET_INFOS,
+    AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_CDNA2_GLC_SLC,
+    AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX11_GLC_SLC_DLC,
+    AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX12_NV_SCOPE_TH,
+    AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX950_NT_SC0_SC1,
+)
 from loom.target.low_descriptors import MemorySpace, OperandRole, StorageLeaseKind
 
 
@@ -150,36 +157,57 @@ def test_cdna_global_integer_atomics_preserve_return_and_native_spelling() -> No
                 )
 
 
-def test_cdna_atomic_scope_is_independent_of_return_control() -> None:
-    for overlays in (
-        _gfx940_core_overlays(),
-        _gfx950_core_overlays(),
-        _gfx9_4_generic_core_overlays(),
-    ):
+def test_atomic_cache_fields_preserve_return_control() -> None:
+    independent_fields = {
+        AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_CDNA2_GLC_SLC: ("GLC", ("slc",)),
+        AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX11_GLC_SLC_DLC: (
+            "GLC",
+            ("slc", "dlc"),
+        ),
+        AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX950_NT_SC0_SC1: (
+            "SC0",
+            ("nt", "sc1"),
+        ),
+    }
+    for info in AMDGPU_DESCRIPTOR_SET_INFOS:
+        encoding = info.vector_memory.cache_policy_encoding
+        builder = _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[info.generator_target]
         descriptors = tuple(
             row
-            for row in overlays
+            for row in builder.overlay_rows()
             if row.descriptor_key.startswith(
-                ("amdgpu.global_atomic_", "amdgpu.flat_atomic_")
+                (
+                    "amdgpu.global_atomic_",
+                    "amdgpu.flat_atomic_",
+                    "amdgpu.buffer_atomic_",
+                )
             )
         )
-        assert descriptors
+        assert descriptors, info.key
         for descriptor in descriptors:
             fixed = dict(descriptor.fixed_encoding_fields)
-            returns_old_value = any(
-                operand.descriptor_operand.role is OperandRole.RESULT
-                for operand in descriptor.operands
-            )
-            assert fixed["SC0"] == int(returns_old_value)
-            assert "SC1" not in fixed
             immediates = {row.field_name: row for row in descriptor.immediates}
-            assert "sc0" not in immediates
-            scope = immediates["sc1"]
-            assert (scope.bit_width, scope.unsigned_max, scope.default_value) == (
-                1,
-                1,
-                0,
+            returns_old_value = int(
+                any(
+                    operand.descriptor_operand.role is OperandRole.RESULT
+                    for operand in descriptor.operands
+                )
             )
+            if encoding == AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX12_NV_SCOPE_TH:
+                assert immediates["th"].default_value == returns_old_value
+                assert immediates["scope"].default_value == 0
+                continue
+            control, fields = independent_fields[encoding]
+            assert fixed[control] == returns_old_value
+            assert control.lower() not in immediates
+            for field in fields:
+                assert field.upper() not in fixed
+                immediate = immediates[field]
+                assert (
+                    immediate.bit_width,
+                    immediate.unsigned_max,
+                    immediate.default_value,
+                ) == (1, 1, 0)
 
 
 def test_flat_atomics_complete_both_domains_without_duplicate_accesses() -> None:

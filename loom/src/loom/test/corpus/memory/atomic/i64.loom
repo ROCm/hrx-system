@@ -11,8 +11,8 @@ func.def inline @integer_atomic_i64_cells(%initial: i64, %value: i64, %storage: 
   scf.for %cell = [%begin to %end step %step] {
     view.store %initial, %state[%cell] : i64, view<12xi64>
   }
-  view.atomic.reduce<addi> %value, %state[0] {ordering = relaxed, scope = device} : i64, view<12xi64>
-  %old_add = view.atomic.rmw<addi> %value, %state[0] {ordering = relaxed, scope = device} : i64, view<12xi64> -> i64
+  view.atomic.reduce<addi> %value, %state[0] {cache_scope = device, cache_temporal = non_temporal, ordering = relaxed, scope = device} : i64, view<12xi64>
+  %old_add = view.atomic.rmw<addi> %value, %state[0] {cache_scope = device, cache_temporal = non_temporal, ordering = relaxed, scope = device} : i64, view<12xi64> -> i64
   view.store %old_add, %results[0] : i64, view<12xi64>
   view.atomic.reduce<subi> %value, %state[1] {ordering = relaxed, scope = device} : i64, view<12xi64>
   %old_sub = view.atomic.rmw<subi> %value, %state[1] {ordering = relaxed, scope = device} : i64, view<12xi64> -> i64
@@ -40,10 +40,10 @@ func.def inline @integer_atomic_i64_cells(%initial: i64, %value: i64, %storage: 
   view.store %old_xor, %results[8] : i64, view<12xi64>
   %old_exchange = view.atomic.rmw<xchgi> %value, %state[9] {ordering = relaxed, scope = device} : i64, view<12xi64> -> i64
   view.store %old_exchange, %results[9] : i64, view<12xi64>
-  %old_success = view.atomic.cmpxchg %initial, %value, %state[10] {failure_ordering = relaxed, scope = device, success_ordering = relaxed} : i64, view<12xi64> -> i64
+  %old_success = view.atomic.cmpxchg %initial, %value, %state[10] {cache_scope = device, cache_temporal = non_temporal, failure_ordering = relaxed, scope = device, success_ordering = relaxed} : i64, view<12xi64> -> i64
   view.store %old_success, %results[10] : i64, view<12xi64>
   %wrong = scalar.xori %initial, %inversion_mask : i64
-  %old_failure = view.atomic.cmpxchg %wrong, %value, %state[11] {failure_ordering = relaxed, scope = device, success_ordering = relaxed} : i64, view<12xi64> -> i64
+  %old_failure = view.atomic.cmpxchg %wrong, %value, %state[11] {cache_scope = device, cache_temporal = non_temporal, failure_ordering = relaxed, scope = device, success_ordering = relaxed} : i64, view<12xi64> -> i64
   view.store %old_failure, %results[11] : i64, view<12xi64>
   func.return
 }

@@ -3,32 +3,34 @@
 // the values, the neighboring guard words, or the input.
 func.def @copy_with_cache_hints(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
-  %source = buffer.view %input[%base] : buffer -> view<10xi32>
-  %destination = buffer.view %output[%base] : buffer -> view<12xi32>
-  %tile = vector.load %source[0] {cache_scope = device, cache_temporal = non_temporal} : view<10xi32> -> vector<8xi32>
-  vector.store %tile, %destination[1] {cache_scope = device, cache_temporal = regular_non_temporal} : vector<8xi32>, view<12xi32>
-  %tail = view.load %source[8] {cache_scope = device, cache_temporal = regular} : view<10xi32> -> i32
-  view.store %tail, %destination[9] {cache_scope = system, cache_temporal = writeback} : i32, view<12xi32>
-  %last = view.load %source[9] {cache_scope = device, cache_temporal = last_use} : view<10xi32> -> i32
-  view.store %last, %destination[10] {cache_scope = system, cache_temporal = bypass} : i32, view<12xi32>
+  %source = buffer.view %input[%base] : buffer -> view<11xi32>
+  %destination = buffer.view %output[%base] : buffer -> view<13xi32>
+  %tile = vector.load %source[0] {cache_scope = device, cache_temporal = non_temporal} : view<11xi32> -> vector<8xi32>
+  vector.store %tile, %destination[1] {cache_scope = device, cache_temporal = regular_non_temporal} : vector<8xi32>, view<13xi32>
+  %tail = view.load %source[8] {cache_scope = device, cache_temporal = regular} : view<11xi32> -> i32
+  view.store %tail, %destination[9] {cache_scope = system, cache_temporal = writeback} : i32, view<13xi32>
+  %last = view.load %source[9] {cache_scope = device, cache_temporal = last_use} : view<11xi32> -> i32
+  view.store %last, %destination[10] {cache_scope = system, cache_temporal = bypass} : i32, view<13xi32>
+  %stream = view.load %source[10] {cache_scope = device, cache_temporal = non_temporal_regular} : view<11xi32> -> i32
+  view.store %stream, %destination[11] {cache_scope = device, cache_temporal = non_temporal} : i32, view<13xi32>
   func.return
 }
 
 func.def @copy_word_span(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
   %guard = index.constant 4 : offset
-  %length = index.constant 40 : offset
+  %length = index.constant 44 : offset
   buffer.copy %input[%base], %output[%guard], %length
   func.return
 }
 
 check.scenario @cache_policy_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %input = check.generate.iota offset(-2147483648) step(429496729) : tensor<10xi32>
-    %output = check.generate.fill value(1515870810) : tensor<12xi32>
-    check.compare<@copy_with_cache_hints, @copy_word_span>(%input, %output) : (tensor<10xi32>, tensor<12xi32>) -> () {
-      check.expect.bitwise actual(%input) expected(%input) : tensor<10xi32>
-      check.expect.bitwise actual(%output) expected(%output) : tensor<12xi32>
+    %input = check.generate.iota offset(-2147483648) step(429496729) : tensor<11xi32>
+    %output = check.generate.fill value(1515870810) : tensor<13xi32>
+    check.compare<@copy_with_cache_hints, @copy_word_span>(%input, %output) : (tensor<11xi32>, tensor<13xi32>) -> () {
+      check.expect.bitwise actual(%input) expected(%input) : tensor<11xi32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<13xi32>
     }
   }
   check.return

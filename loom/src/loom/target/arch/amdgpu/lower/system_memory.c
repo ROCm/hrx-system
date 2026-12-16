@@ -296,7 +296,7 @@ bool loom_amdgpu_system_memory_acquire_ordering_available(
       descriptor_set, LOOM_AMDGPU_WAIT_COUNTER_MASK_VMEM_LOAD, 0, &selection);
 }
 
-static iree_status_t loom_amdgpu_system_memory_append_attrs(
+iree_status_t loom_amdgpu_system_memory_append_attrs(
     loom_builder_t* builder, loom_amdgpu_memory_coherence_attrs_t flags,
     loom_cache_scope_t scope, loom_named_attr_t* attrs,
     iree_host_size_t attr_capacity, iree_host_size_t* inout_attr_count) {
