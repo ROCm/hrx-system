@@ -100,12 +100,15 @@ amdf_status_t amdf_gpu_umd_sample_memory_scope(
   }
   if (amdf_status_is_ok(status)) {
     const uint64_t capacity = memory.vram.total_heap_size;
-    const uint64_t limit = memory.vram.usable_heap_size < capacity
-                               ? memory.vram.usable_heap_size
-                               : capacity;
+    // Pinned buffers can appear in both heap_usage and the reservations
+    // excluded from usable_heap_size. These are overlapping bounds.
+    const uint64_t unused = memory.vram.heap_usage < capacity
+                                ? capacity - memory.vram.heap_usage
+                                : 0;
     out_observation->capacity_byte_length = capacity;
     out_observation->available_byte_length =
-        memory.vram.heap_usage < limit ? limit - memory.vram.heap_usage : 0;
+        unused < memory.vram.usable_heap_size ? unused
+                                              : memory.vram.usable_heap_size;
   }
   return status;
 }

@@ -1199,24 +1199,29 @@ TEST_F(KfdTopologyTest, MissingEndpointLeavesOutputUnchanged) {
 }
 
 TEST_F(KfdTopologyTest,
-       LocalMemoryObservationIncludesNativeReservationsAndUsage) {
+       LocalMemoryObservationAccountsForOverlappingReservationsAndUsage) {
   amdf_memory_scope_observation_t observation = {};
   ASSERT_EQ(
       amdf_gpu_umd_sample_memory_scope(
           &endpoint_, AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES, &observation),
       AMDF_STATUS_OK);
   EXPECT_EQ(observation.capacity_byte_length, UINT64_C(2) << 30);
-  EXPECT_EQ(observation.available_byte_length, UINT64_C(1) << 30);
+  EXPECT_EQ(observation.available_byte_length, UINT64_C(1536) << 20);
   EXPECT_EQ(native_.query_count, 1u);
   EXPECT_EQ(fcntl(native_.descriptor, F_GETFD), -1);
   EXPECT_EQ(errno, EBADF);
 
-  native_.memory.vram.heap_usage = UINT64_C(2) << 30;
-  ASSERT_EQ(
-      amdf_gpu_umd_sample_memory_scope(
-          &endpoint_, AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES, &observation),
-      AMDF_STATUS_OK);
-  EXPECT_EQ(observation.available_byte_length, 0u);
+  const uint64_t cases[][2] = {
+      {0, 1536}, {1024, 1024}, {1792, 256}, {2048, 0}, {2049, 0}};
+  for (const auto& [usage, expected] : cases) {
+    SCOPED_TRACE(usage);
+    native_.memory.vram.heap_usage = usage << 20;
+    ASSERT_EQ(
+        amdf_gpu_umd_sample_memory_scope(
+            &endpoint_, AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES, &observation),
+        AMDF_STATUS_OK);
+    EXPECT_EQ(observation.available_byte_length, expected << 20);
+  }
 }
 
 TEST_F(KfdTopologyTest, FailedLocalMemoryObservationPreservesOutput) {
