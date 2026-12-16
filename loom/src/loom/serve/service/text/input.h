@@ -59,12 +59,13 @@ iree_host_size_t loom_serve_text_input_match(
 // Prepares the full request once, before optional history selection. Only an
 // explicit checkpoint prepares a suffix with the original pending ID. The
 // queue protects that checkpoint through admission. On success, records each
-// projection's absolute token position. Input remains unchanged on failure.
+// projection's absolute token position. On failure the input remains unchanged
+// and |out_explained| identifies a caller-visible primary message.
 iree_status_t loom_serve_text_input_prepare(
     loom_serve_text_chat_t* chat,
     const loom_serve_text_input_prefix_t* checkpoint,
     iree_host_size_t context_capacity, loom_serve_text_input_t* input,
-    iree_allocator_t host_allocator);
+    iree_allocator_t host_allocator, bool* out_explained);
 
 #ifdef __cplusplus
 }  // extern "C"

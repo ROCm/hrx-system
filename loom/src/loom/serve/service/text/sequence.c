@@ -117,6 +117,8 @@ typedef struct loom_serve_text_sequence_tokens_t {
   iree_host_size_t capacity;
   // Owned native IDs, with no string terminator or byte-alignment padding.
   int32_t* values;
+  // True on a storage failure while visiting otherwise valid IDs.
+  bool allocation_failed;
   // Allocator owning temporary input storage.
   iree_allocator_t host_allocator;
 } loom_serve_text_sequence_tokens_t;
@@ -141,9 +143,13 @@ static iree_status_t loom_serve_text_sequence_token(void* user_data,
                             "sequence exceeds remaining context capacity");
   }
   if (tokens->count == tokens->capacity) {
-    IREE_RETURN_IF_ERROR(iree_allocator_grow_array(
+    iree_status_t status = iree_allocator_grow_array(
         tokens->host_allocator, tokens->count + 1, sizeof(*tokens->values),
-        &tokens->capacity, (void**)&tokens->values));
+        &tokens->capacity, (void**)&tokens->values);
+    if (!iree_status_is_ok(status)) {
+      tokens->allocation_failed = true;
+      return status;
+    }
   }
   tokens->values[tokens->count++] = (int32_t)token;
   return iree_ok_status();
@@ -153,8 +159,10 @@ iree_status_t loom_serve_text_sequence_prepare(
     loom_serve_text_sequence_t* sequence, loom_serve_text_model_t* model,
     iree_vm_buffer_t* body, uint64_t request_id,
     loom_serve_text_input_prefix_t prefix, bool checkpoint,
-    iree_allocator_t host_allocator, loom_serve_text_input_t* out_input) {
+    iree_allocator_t host_allocator, loom_serve_text_input_t* out_input,
+    bool* out_explained) {
   const bool retained = sequence->append || checkpoint;
+  *out_explained = true;
   if (retained && !prefix.completion) {
     return iree_make_status(
         IREE_STATUS_NOT_FOUND,
@@ -167,6 +175,7 @@ iree_status_t loom_serve_text_sequence_prepare(
                             sequence->position, position);
   }
   if (out_input->token_storage) {
+    *out_explained = false;
     return iree_ok_status();
   }
   const iree_host_size_t capacity =
@@ -180,6 +189,7 @@ iree_status_t loom_serve_text_sequence_prepare(
                               "token_ids must not be empty");
   }
   iree_vm_buffer_t* owned = NULL;
+  *out_explained = !iree_status_is_ok(status) && !tokens.allocation_failed;
   if (iree_status_is_ok(status)) {
     status = iree_vm_buffer_clone(
         IREE_VM_BUFFER_ACCESS_FLAG_READ,
@@ -188,8 +198,8 @@ iree_status_t loom_serve_text_sequence_prepare(
         iree_alignof(int32_t), host_allocator, &owned);
   }
   if (iree_status_is_ok(status)) {
-    status = loom_serve_text_model_prepare_request(model, body, request_id,
-                                                   owned, &sequence->options);
+    status = loom_serve_text_model_prepare_request(
+        model, body, request_id, owned, &sequence->options, out_explained);
   }
   if (iree_status_is_ok(status)) {
     sequence->token_ids = iree_string_view_empty();

@@ -37,6 +37,8 @@ typedef struct loom_service_finite_consumer_vtable_t {
   // Consumes the receipt after source/CPU borrowers retire. status is borrowed;
   // work distinguishes cancellation, a request refusal and a failure even
   // when those carry the same status code.
+  // Only explanation and the code are suitable for returning to a remote
+  // caller. The borrowed status can include shared execution diagnostics.
   // statistics is nonnull only for completed successful work. Output contains
   // successful encoding or is available for an error response. A consumer may
   // move its owning builder, leaving it initialized and empty; otherwise
@@ -46,6 +48,7 @@ typedef struct loom_service_finite_consumer_vtable_t {
   iree_status_t (*end)(
       void* self, const loom_service_finite_protocol_t* protocol,
       const iree_status_t status, loom_service_work_result_t work,
+      iree_string_view_t explanation,
       const loom_service_finite_request_statistics_t* statistics,
       iree_string_builder_t* output, bool* out_delivered);
 } loom_service_finite_consumer_vtable_t;

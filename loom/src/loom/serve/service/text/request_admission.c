@@ -573,8 +573,9 @@ static iree_status_t loom_serve_text_prepare_projector(
 // Prepare only the media that remains after prefix elision.
 static iree_status_t loom_serve_text_prepare_media(
     loom_serve_text_service_t* service, bool* out_ready,
-    bool* out_state_capacity, loom_service_preparation_result_t* out_result) {
-  *out_result = (loom_service_preparation_result_t){0};
+    bool* out_state_capacity, loom_serve_text_preparation_t* out_preparation) {
+  *out_preparation = (loom_serve_text_preparation_t){
+      .location.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_MEDIA};
   *out_ready = true;
   *out_state_capacity = false;
   if (service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
@@ -595,22 +596,24 @@ static iree_status_t loom_serve_text_prepare_media(
       return iree_ok_status();
     }
     if (!service->image) {
-      *out_result = (loom_service_preparation_result_t){
-          LOOM_SERVICE_WORK_DECLINED,
+      loom_serve_text_preparation_decline(
+          out_preparation,
           iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                           "model does not accept image input")};
+                           "model does not accept image input"));
       return iree_ok_status();
     }
     iree_status_t status = loom_serve_text_media_request_allocate(
         &pending->chat, service->host_allocator, &pending->media);
     if (!iree_status_is_ok(status)) {
-      loom_serve_text_preparation_join(out_result, LOOM_SERVICE_WORK_FAILED,
-                                       status);
+      loom_serve_text_preparation_join(
+          out_preparation, LOOM_SERVICE_WORK_FAILED,
+          IREE_SV("image preparation failed"), status);
       return iree_ok_status();
     }
   }
-  *out_result = loom_serve_text_media_request_take_result(pending->media);
-  if (out_result->work != LOOM_SERVICE_WORK_COMPLETED) {
+  *out_preparation =
+      loom_serve_text_media_request_take_preparation(pending->media);
+  if (out_preparation->result.work != LOOM_SERVICE_WORK_COMPLETED) {
     return iree_ok_status();
   }
   const bool projected = loom_serve_text_media_request_bind(
@@ -684,8 +687,9 @@ static iree_status_t loom_serve_text_prepare_media(
   if (!service->projector) {
     iree_status_t status = loom_serve_text_prepare_projector(service, pending);
     if (!iree_status_is_ok(status)) {
-      loom_serve_text_preparation_join(out_result, LOOM_SERVICE_WORK_FAILED,
-                                       status);
+      loom_serve_text_preparation_join(
+          out_preparation, LOOM_SERVICE_WORK_FAILED,
+          IREE_SV("image component is unavailable"), status);
       return iree_ok_status();
     }
     if (!service->projector) {
@@ -697,7 +701,8 @@ static iree_status_t loom_serve_text_prepare_media(
       &pending->continuation.reservation, &consumer_bytes));
   loom_serve_text_media_projector_offer(service->projector, pending->media,
                                         consumer_bytes);
-  *out_result = loom_serve_text_media_request_take_result(pending->media);
+  *out_preparation =
+      loom_serve_text_media_request_take_preparation(pending->media);
   return iree_ok_status();
 }
 
@@ -855,19 +860,14 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
     const iree_host_size_t reservation = pending->reservation;
     bool media_ready = true;
     bool state_capacity = false;
-    loom_service_preparation_result_t media;
+    loom_serve_text_preparation_t media;
     status = loom_serve_text_prepare_media(service, &media_ready,
                                            &state_capacity, &media);
     if (!iree_status_is_ok(status)) {
       break;
     }
-    if (media.work != LOOM_SERVICE_WORK_COMPLETED) {
-      loom_serve_text_end_prepared(
-          service,
-          (loom_serve_text_preparation_t){
-              .result = media,
-              .location.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_MEDIA},
-          /*withdrawn=*/false);
+    if (media.result.work != LOOM_SERVICE_WORK_COMPLETED) {
+      loom_serve_text_end_prepared(service, media, /*withdrawn=*/false);
       continue;
     }
     if (service->completion.work != TEXT_WORK_NONE) {
@@ -988,15 +988,15 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
         }
         break;
       }
-      const loom_serve_text_preparation_t declined = {
-          .result = {.work = LOOM_SERVICE_WORK_DECLINED,
-                     .status = iree_make_status(
-                         IREE_STATUS_RESOURCE_EXHAUSTED,
-                         "retained state leaves insufficient completion "
-                         "capacity; release a checkpoint, lower max_tokens, "
-                         "or use elastic backing with a larger memory budget")},
-          .location.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_ADMISSION,
-      };
+      loom_serve_text_preparation_t declined = {
+          .location.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_ADMISSION};
+      loom_serve_text_preparation_decline(
+          &declined,
+          iree_make_status(
+              IREE_STATUS_RESOURCE_EXHAUSTED,
+              "retained state leaves insufficient completion capacity; "
+              "release a checkpoint, lower max_tokens, or use elastic "
+              "backing with a larger memory budget"));
       loom_serve_text_end_prepared(service, declined, /*withdrawn=*/false);
       continue;
     }

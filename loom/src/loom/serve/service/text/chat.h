@@ -32,6 +32,8 @@ typedef struct loom_serve_text_chat_policy_t {
   iree_vm_ref_types_t types;
   // Invocation borrowed from the model-wide program.
   iree_vm_invocation_t* invocation;
+  // Synchronous input capability borrowed from the same program.
+  iree_vm_module_t* input_module;
   // Owned source-declared public model identity.
   iree_vm_buffer_t* name_storage;
   // UTF-8 identity borrowing name_storage.
@@ -96,7 +98,8 @@ typedef struct loom_serve_text_chat_policy_t {
 // the policy and every chat initialized from it.
 iree_status_t loom_serve_text_chat_policy_initialize(
     iree_vm_environment_t* environment, loom_runtime_program_t* program,
-    iree_vm_buffer_t* options, loom_serve_text_chat_policy_t* out_policy);
+    iree_vm_module_t* input_module, iree_vm_buffer_t* options,
+    loom_serve_text_chat_policy_t* out_policy);
 
 // Releases the owned identity/defaults; functions borrow the model program.
 void loom_serve_text_chat_policy_deinitialize(
@@ -129,7 +132,8 @@ typedef enum loom_serve_text_chat_boundary_e {
 // with two empty buffers and a count above capacity. Only a count query
 // repeats that call with capacity -1 to obtain the full count and spans. All
 // outputs are empty on failure; no source VM references escape. Tokens and
-// media spans use host_allocator.
+// media spans use host_allocator. On failure |out_explained| identifies a
+// primary message intended for the owner of the input.
 iree_status_t loom_serve_text_chat_prepare_input(
     const loom_serve_text_chat_t* chat, iree_host_size_t prompt_offset,
     loom_serve_text_chat_input_format_t format,
@@ -137,7 +141,7 @@ iree_status_t loom_serve_text_chat_prepare_input(
     iree_host_size_t input_shift, iree_allocator_t host_allocator,
     iree_vm_buffer_t** out_tokens, iree_host_size_t* out_count,
     loom_serve_text_media_span_t** out_media_spans,
-    iree_host_size_t* out_media_span_count);
+    iree_host_size_t* out_media_span_count, bool* out_explained);
 
 // One validated chat request independent of its input transport.
 typedef struct loom_serve_text_chat_t {
@@ -213,13 +217,14 @@ iree_status_t loom_serve_text_chat_append_control(loom_serve_text_chat_t* chat,
 // COUNT_INPUT discards each compressed payload immediately after inspection.
 // The caller may release the read-only body after this call. Source options
 // can retain it independently. Failure releases partial storage and sets
-// |out_failure| to the host operation and available history coordinates.
+// |out_failure| to the operation, history coordinates, and whether the
+// primary message is an explanation for the caller.
 iree_status_t loom_serve_text_chat_initialize(
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t model_name,
     loom_serve_text_request_document_t document, uint64_t request_id,
     loom_serve_text_request_flags_t flags, iree_host_size_t default_max_tokens,
     iree_allocator_t host_allocator, loom_serve_text_chat_t* out_chat,
-    loom_serve_text_request_location_t* out_failure);
+    loom_serve_text_request_failure_t* out_failure);
 void loom_serve_text_chat_deinitialize(loom_serve_text_chat_t* chat);
 
 // Releases the inspected frames and any skipped payloads once admission
@@ -236,9 +241,11 @@ void loom_serve_text_chat_initialize_storage(
 
 // Resolves source-owned execution options from the complete original request.
 // The initialized request retains the returned opaque buffer through row bind.
+// Only input.require can supply a caller explanation for an options failure.
 iree_status_t loom_serve_text_chat_resolve_options(loom_serve_text_chat_t* chat,
                                                    iree_vm_buffer_t* body,
-                                                   uint64_t request_id);
+                                                   uint64_t request_id,
+                                                   bool* out_explained);
 
 // Source output phase. Final text releases incomplete marker prefixes; complete
 // tool syntax remains withheld for structured parsing in either phase.
@@ -260,6 +267,8 @@ typedef struct loom_serve_text_chat_output_t {
   // True if this call consumed bytes; false means wait or parse the tool
   // suffix.
   bool advanced;
+  // Whether a final output failure carries a source-authored explanation.
+  bool has_explanation;
   // Destination of text; hidden spans have no visible bytes.
   loom_serve_text_chat_output_kind_t kind;
   // Borrowed response bytes, valid until the caller changes response storage.
@@ -348,6 +357,9 @@ typedef struct loom_serve_text_chat_completion_failure_t {
   iree_host_size_t response_offset;
   // Zero-based returned call ordinal for record-local failures.
   iree_host_size_t call_ordinal;
+  // The returned status has a primary explanation authored for this response.
+  // The coordinates remain independent of its contents and lifetime.
+  bool has_explanation;
 } loom_serve_text_chat_completion_failure_t;
 
 // Initializes empty builders; backing grows lazily and is reused by completion.

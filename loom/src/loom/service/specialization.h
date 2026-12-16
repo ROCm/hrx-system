@@ -31,6 +31,9 @@ typedef struct loom_service_specialization_result_t {
   // Owned cohort diagnostic when specialization failed without invalidating
   // shared model state. Non-OK implies complete; the caller must free it.
   iree_status_t rejection;
+  // Static explanation suitable for every participant in a rejected cohort.
+  // The diagnostic above can contain compiler input or operator settings.
+  const char* rejection_summary;
 } loom_service_specialization_result_t;
 
 #ifdef __cplusplus

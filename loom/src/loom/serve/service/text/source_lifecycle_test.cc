@@ -255,6 +255,36 @@ TEST_F(FailedTextDiagnosticsTest, UnreadRoleCommitsTheStreamBeforeToolFailure) {
 class FailedTextHistoryTest : public FailedTextDiagnosticsTest,
                               public ::testing::WithParamInterface<History> {};
 
+TEST_F(FailedTextDiagnosticsTest, HostInputFailureIsPrivateForBothQueries) {
+  const auto control =
+      iree::testing::MakeTempFilePath("host_input_failure_control", ".loom");
+  ASSERT_NO_FATAL_FAILURE(EditNativeProvider(
+      directory_ + "/control.loom", control,
+      "func.call @require(%c0, %error) : (i32, buffer)",
+      "%flags = scalar.constant 48879 : i32\n"
+      "  %tokens, %count = func.call @encode(%arguments, %flags, %c0_i64) "
+      ": (buffer, i32, i64) -> (buffer, i64)"));
+  ASSERT_NO_FATAL_FAILURE(Load(control, History::kBorrowed));
+  for (const char* path :
+       {"/v1/chat/completions", "/v1/chat/completions/input_tokens"}) {
+    const int client = Send(HistoryRequest(false), "", path);
+    loom_serve_http_claim_t* claim = nullptr;
+    ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &claim));
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+    const auto response = Read(client);
+    EXPECT_EQ(response.find("HTTP/1.1 400"), 0u) << response;
+    EXPECT_NE(response.find(R"("code":"INVALID_ARGUMENT")"), std::string::npos);
+    EXPECT_NE(response.find(R"("message":"model input preparation failed")"),
+              std::string::npos)
+        << response;
+    EXPECT_EQ(response.find("0x0000beef"), std::string::npos) << response;
+  }
+  const auto logs = Logs();
+  EXPECT_NE(logs.find("render_tool failed at messages[1].tool_calls[0]"),
+            std::string::npos);
+  EXPECT_EQ(logs.find("0x0000beef"), std::string::npos);
+}
+
 TEST_P(FailedTextHistoryTest,
        HistoryRejectionPrecedesStreamingAndStaysPrivate) {
   ASSERT_NO_FATAL_FAILURE(PrepareHistory(GetParam()));

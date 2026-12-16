@@ -423,8 +423,13 @@ void loom_serve_text_session_append_tokens(
     session->request.failure = status;
     session->request.publication.pending = false;
     session->request.finish_reason = "error";
+    const iree_string_view_t explanation =
+        session->request.completion_failure.has_explanation
+            ? iree_status_message(session->request.failure)
+            : IREE_SV("response translation failed");
     session->request.publication.failure = loom_serve_text_sink_stage_error(
-        session->request.sink, session->request.failure);
+        session->request.sink, iree_status_code(session->request.failure),
+        explanation);
     session->request.phase =
         iree_status_is_ok(session->request.publication.failure)
             ? LOOM_SERVE_TEXT_REQUEST_DRAIN_ERROR

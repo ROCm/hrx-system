@@ -78,8 +78,12 @@ static iree_status_t loom_serve_text_checkpoint_http_end(
                iree_status_is_cancelled(failure)) {
       response_status = LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE;
     }
+    // end delivers only checkpoint precondition refusals. Model failures
+    // retire the consumer through abort.
+    const iree_string_view_t explanation = iree_status_message(failure);
     return loom_serve_text_http_reply_error(self, response_status, failure,
-                                            scratch->allocator, out_delivered);
+                                            explanation, scratch->allocator,
+                                            out_delivered);
   }
   iree_string_builder_reset(scratch);
   iree_status_t status = iree_string_builder_append_format(

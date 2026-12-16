@@ -193,7 +193,7 @@ static void loom_service_finite_job_fail(loom_service_finite_job_t* job,
 
 static void loom_service_finite_job_destroy(
     loom_service_finite_service_t* service, loom_service_finite_job_t* job,
-    const iree_status_t terminal_status) {
+    const iree_status_t terminal_status, iree_string_view_t explanation) {
   service->generator.vtable->release_request(service->generator.self,
                                              &job->prepared);
   service->protocol->deinitialize(job->request);
@@ -201,6 +201,7 @@ static void loom_service_finite_job_destroy(
                               !iree_status_is_ok(service->failure);
   const bool already_failed = job->work == LOOM_SERVICE_WORK_FAILED;
   if (shared_failure) {
+    explanation = iree_string_view_empty();
     // The shared cause is primary unless this job already failed locally.
     iree_status_t failure = !iree_status_is_ok(terminal_status)
                                 ? iree_status_clone(terminal_status)
@@ -225,6 +226,7 @@ static void loom_service_finite_job_destroy(
   bool delivered = false;
   iree_status_t delivery_status = job->consumer.vtable->end(
       job->consumer.self, service->protocol, job->status, job->work,
+      explanation,
       job->work == LOOM_SERVICE_WORK_COMPLETED ? &job->statistics : NULL,
       &job->response, &delivered);
   const loom_service_request_result_t request_result =
@@ -267,8 +269,9 @@ static void loom_service_finite_job_destroy(
   --service->count;
 }
 
-static void loom_service_finite_finish(loom_service_finite_service_t* service,
-                                       const iree_status_t terminal_status) {
+static void loom_service_finite_retire_cohort(
+    loom_service_finite_service_t* service, const iree_status_t terminal_status,
+    iree_string_view_t explanation) {
   loom_service_finite_result_release(service->result);
   service->result = NULL;
   loom_service_finite_snapshot_release(service->snapshot);
@@ -277,23 +280,30 @@ static void loom_service_finite_finish(loom_service_finite_service_t* service,
       service->generator.vtable->residency(service->generator.self));
   for (iree_host_size_t i = 0; i < service->cohort_count; ++i) {
     loom_service_finite_job_destroy(service, service->cohort[i],
-                                    terminal_status);
+                                    terminal_status, explanation);
   }
   service->cohort_count = 0;
   service->phase = FINITE_IDLE;
 }
 
+static void loom_service_finite_finish(loom_service_finite_service_t* service,
+                                       const iree_status_t terminal_status) {
+  loom_service_finite_retire_cohort(service, terminal_status,
+                                    iree_string_view_empty());
+}
+
 // A prepared cohort can exceed the configured capacity without invalidating
 // the model or its queues. No device work has been submitted for these jobs.
 static void loom_service_finite_reject_cohort(
-    loom_service_finite_service_t* service, const iree_status_t failure) {
+    loom_service_finite_service_t* service, const iree_status_t failure,
+    iree_string_view_t explanation) {
   for (iree_host_size_t i = 0; i < service->cohort_count; ++i) {
     loom_service_finite_job_t* job = service->cohort[i];
     job->work = LOOM_SERVICE_WORK_DECLINED;
     job->status = iree_status_clone(failure);
   }
   service->generator.vtable->release_batch(service->generator.self);
-  loom_service_finite_finish(service, iree_ok_status());
+  loom_service_finite_retire_cohort(service, iree_ok_status(), explanation);
 }
 
 static iree_status_t loom_service_finite_cpu_run(void* user_data) {
@@ -548,7 +558,14 @@ static void loom_service_finite_prepared(
     } else if (job->work != LOOM_SERVICE_WORK_COMPLETED ||
                !job->consumer.vtable->is_open(job->consumer.self) ||
                service->stopping) {
-      loom_service_finite_job_destroy(service, job, iree_ok_status());
+      // Before batching, a refusal describes this job's protocol or source
+      // input. Later refusals belong to the entire cohort.
+      const iree_string_view_t explanation =
+          job->work == LOOM_SERVICE_WORK_DECLINED
+              ? iree_status_message(job->status)
+              : iree_string_view_empty();
+      loom_service_finite_job_destroy(service, job, iree_ok_status(),
+                                      explanation);
     } else {
       job->queue_start = now;
       service->pending[retained++] = job;
@@ -643,7 +660,8 @@ static void loom_service_finite_cancel_peers(
     loom_service_finite_job_t* job = service->pending[i];
     if (service->stopping ||
         !job->consumer.vtable->is_open(job->consumer.self)) {
-      loom_service_finite_job_destroy(service, job, iree_ok_status());
+      loom_service_finite_job_destroy(service, job, iree_ok_status(),
+                                      iree_string_view_empty());
     } else {
       service->pending[retained++] = job;
     }
@@ -783,10 +801,11 @@ static iree_status_t loom_service_finite_advance(
     status = service->generator.vtable->advance_batch(
         service->generator.self, specialization_flags, &result);
     if (iree_status_is_ok(status) && !iree_status_is_ok(result.rejection)) {
-      loom_service_telemetry_error(&service->telemetry, 0,
-                                   IREE_SV("batch preparation declined"),
+      const iree_string_view_t summary =
+          iree_make_cstring_view(result.rejection_summary);
+      loom_service_telemetry_error(&service->telemetry, 0, summary,
                                    iree_status_code(result.rejection));
-      loom_service_finite_reject_cohort(service, result.rejection);
+      loom_service_finite_reject_cohort(service, result.rejection, summary);
       iree_status_free(result.rejection);
       *out_progress = true;
     } else if (!iree_status_is_ok(status)) {
@@ -838,10 +857,11 @@ static iree_status_t loom_service_finite_advance(
         *out_progress = true;
       } else if (iree_status_is_ok(status) &&
                  admission == LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY) {
+        const iree_string_view_t explanation =
+            IREE_SV("model parameters exceed available capacity");
         iree_status_t rejection =
-            iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                             "model parameters exceed available capacity");
-        loom_service_finite_reject_cohort(service, rejection);
+            iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED, explanation.data);
+        loom_service_finite_reject_cohort(service, rejection, explanation);
         iree_status_free(rejection);
         *out_progress = true;
       }

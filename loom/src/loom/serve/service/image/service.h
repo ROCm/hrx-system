@@ -78,7 +78,8 @@ void loom_serve_image_service_decline(loom_serve_image_service_t* service,
                                       iree_time_t arrival_time,
                                       loom_serve_image_consumer_t* consumer,
                                       loom_serve_image_result_t result,
-                                      const iree_status_t request_status);
+                                      const iree_status_t request_status,
+                                      iree_string_view_t explanation);
 
 // Relinquishes host requests after CPU/device callbacks and timer receipts
 // retire. Failed readiness leaves device ownership for outer model destruction;

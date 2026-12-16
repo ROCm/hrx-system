@@ -243,9 +243,15 @@ static iree_status_t loom_serve_transcription_consumer_end(
     loom_serve_transcription_consumer_discard(consumer);
     return iree_ok_status();
   }
+  // Refusals describe a single upload or its stream admission. An execution
+  // failure can combine that upload's cause with a shared batch failure.
+  const iree_string_view_t explanation =
+      work == LOOM_SERVICE_WORK_DECLINED ? iree_status_message(borrowed_status)
+                                         : iree_string_view_empty();
   iree_status_t delivery_status = consumer->vtable->end(
       consumer->self, document, work, stream_statistics, statistics,
-      arrival_time, borrowed_status, &service->delivery_scratch, out_delivered);
+      arrival_time, borrowed_status, explanation, &service->delivery_scratch,
+      out_delivered);
   *consumer = (loom_serve_transcription_consumer_t){0};
   return delivery_status;
 }

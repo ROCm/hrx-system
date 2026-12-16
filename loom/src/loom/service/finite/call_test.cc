@@ -27,7 +27,7 @@ class FiniteCallTest
       bool delivered = false;
       IREE_EXPECT_OK(consumer_.vtable->end(
           consumer_.self, nullptr, iree_status_from_code(IREE_STATUS_CANCELLED),
-          LOOM_SERVICE_WORK_CANCELLED, nullptr, &response_, &delivered));
+          LOOM_SERVICE_WORK_CANCELLED, {}, nullptr, &response_, &delivered));
     }
     iree_string_builder_deinitialize(&body_);
     iree_string_builder_deinitialize(&response_);
@@ -36,8 +36,8 @@ class FiniteCallTest
   void Decline(const iree_status_t status) {
     bool delivered = false;
     IREE_EXPECT_OK(consumer_.vtable->end(consumer_.self, nullptr, status,
-                                         LOOM_SERVICE_WORK_DECLINED, nullptr,
-                                         &response_, &delivered));
+                                         LOOM_SERVICE_WORK_DECLINED, {},
+                                         nullptr, &response_, &delivered));
     consumer_ = {};
     EXPECT_TRUE(delivered);
   }
@@ -157,8 +157,8 @@ TEST(FiniteCallJsonTest, MovesSuccessfulResponseWithoutCopying) {
   };
   bool delivered = false;
   IREE_EXPECT_OK(consumer.vtable->end(consumer.self, nullptr, iree_ok_status(),
-                                      LOOM_SERVICE_WORK_COMPLETED, &statistics,
-                                      &response, &delivered));
+                                      LOOM_SERVICE_WORK_COMPLETED, {},
+                                      &statistics, &response, &delivered));
   EXPECT_TRUE(delivered);
   EXPECT_EQ(iree_string_builder_size(&response), 0u);
   EXPECT_EQ(iree_string_builder_buffer(&response), nullptr);
@@ -191,7 +191,7 @@ TEST(FiniteCallJsonTest, FailureDoesNotPublishPartialEncoding) {
   bool delivered = false;
   IREE_EXPECT_OK(consumer.vtable->end(
       consumer.self, nullptr, iree_status_from_code(IREE_STATUS_DATA_LOSS),
-      LOOM_SERVICE_WORK_FAILED, nullptr, &response, &delivered));
+      LOOM_SERVICE_WORK_FAILED, {}, nullptr, &response, &delivered));
   EXPECT_TRUE(delivered);
   EXPECT_TRUE(loom_service_finite_call_is_complete(call));
   EXPECT_TRUE(

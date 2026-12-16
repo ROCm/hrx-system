@@ -1056,8 +1056,8 @@ TEST_F(SourceTranscriptionTest, WithdrawalCannotHideFailedDeviceReadiness) {
              loom_service_work_result_t,
              const loom_serve_recognition_stream_statistics_t*,
              const loom_serve_transcription_statistics_t*, iree_time_t,
-             const iree_status_t, loom_serve_transcription_consumer_scratch_t*,
-             bool*) {
+             const iree_status_t, iree_string_view_t,
+             loom_serve_transcription_consumer_scratch_t*, bool*) {
             ADD_FAILURE() << "a withdrawn receipt cannot receive a reply";
             return iree_ok_status();
           },

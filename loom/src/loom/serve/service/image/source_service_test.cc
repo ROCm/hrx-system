@@ -1388,6 +1388,9 @@ TEST_P(SourceImageServiceTest, ShapeCompilationFailureLeavesModelReusable) {
       Read(Send("POST", "/v1/images/generations",
                 R"({"model":"fixture-image","prompt":"aba","size":"15x9"})"));
   EXPECT_EQ(rejected.find("HTTP/1.1 422"), 0u) << rejected;
+  EXPECT_NE(rejected.find(R"("message":"model specialization failed")"),
+            std::string::npos)
+      << rejected;
   const auto valid = Read(Send(
       "POST", "/v1/images/generations",
       R"({"model":"fixture-image","prompt":"aba","seed":1,"size":"9x9"})"));

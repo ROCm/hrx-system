@@ -604,6 +604,7 @@ loom_cc_library(
         ":chat_fields",
         ":tool_schemas",
         "//loom/src/loom/runtime/program",
+        "//loom/src/loom/runtime/program:input",
         "//loom/src/loom/serve/service:reasoning",
         "//loom/src/loom/service:json",
         "//loom/src/loom/service:outcome",

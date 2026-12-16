@@ -79,21 +79,20 @@ iree_status_t loom_serve_text_input_count_run(
   IREE_TRACE_ZONE_APPEND_TEXT(z0, name.data, name.size);
   loom_serve_text_input_count_request_t* request = &queue->requests[0];
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, request->receipt.serial);
-  *out_preparation = (loom_serve_text_preparation_t){0};
-  loom_service_preparation_result_t* out_result = &out_preparation->result;
   queue->input_tokens = 0;
   loom_serve_text_chat_t chat = {0};
   loom_serve_text_request_document_t document;
   loom_serve_text_request_take_body(LOOM_SERVE_TEXT_PROTOCOL_CHAT,
                                     &request->body, queue->host_allocator,
-                                    &document, out_result);
-  if (out_result->work != LOOM_SERVICE_WORK_COMPLETED) {
+                                    &document, out_preparation);
+  if (out_preparation->result.work != LOOM_SERVICE_WORK_COMPLETED) {
     IREE_RETURN_AND_END_ZONE(z0, iree_ok_status());
   }
+  loom_serve_text_request_failure_t failure = {0};
   iree_status_t status = loom_serve_text_chat_initialize(
       policy, name, document, request->receipt.serial,
       LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT, default_max_tokens,
-      queue->host_allocator, &chat, &out_preparation->location);
+      queue->host_allocator, &chat, &failure);
   // Counting validates options but never binds them to a row.
   iree_vm_buffer_release(chat.options);
   chat.options = NULL;
@@ -101,17 +100,18 @@ iree_status_t loom_serve_text_input_count_run(
   loom_serve_text_media_span_t* media_spans = NULL;
   iree_host_size_t media_span_count = 0;
   if (iree_status_is_ok(status)) {
-    out_preparation->location.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_INPUT;
+    failure.location.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_INPUT;
     status = loom_serve_text_chat_prepare_input(
         &chat, 0, LOOM_SERVE_TEXT_CHAT_INPUT_RENDERED,
         LOOM_SERVE_TEXT_CHAT_BOUNDARY_FRESH, context_capacity, 0,
         queue->host_allocator, NULL, &queue->input_tokens, &media_spans,
-        &media_span_count);
+        &media_span_count, &failure.has_explanation);
   }
   iree_allocator_free(queue->host_allocator, media_spans);
   loom_serve_text_chat_deinitialize(&chat);
   if (!iree_status_is_ok(status)) {
-    status = loom_serve_text_preparation_finish(status, out_result);
+    status = loom_serve_text_preparation_finish(status, failure, false,
+                                                out_preparation);
   }
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
@@ -168,7 +168,8 @@ iree_status_t loom_serve_text_input_count_complete(
         unsupported ? LOOM_SERVE_HTTP_STATUS_NOT_IMPLEMENTED
         : exhausted ? LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE
                     : LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
-        result.status, queue->host_allocator, &delivered);
+        result.status, preparation.explanation, queue->host_allocator,
+        &delivered);
     loom_serve_text_lifecycle_reply(lifecycle, request.receipt, result.work,
                                     reason, status, delivered);
     return iree_ok_status();

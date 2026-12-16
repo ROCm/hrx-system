@@ -298,7 +298,7 @@ static iree_status_t loom_serve_text_request_check_run(
     status = loom_serve_text_request_parse_document(
         LOOM_SERVE_TEXT_PROTOCOL_CHAT, body, &document);
     if (iree_status_is_ok(status)) {
-      loom_serve_text_request_location_t failure;
+      loom_serve_text_request_failure_t failure;
       status = loom_serve_text_chat_initialize(
           policy, policy->name, document, 1,
           FLAG_count_only && !response_path[0]
@@ -314,11 +314,12 @@ static iree_status_t loom_serve_text_request_check_run(
   loom_serve_text_media_span_t* media_spans = NULL;
   iree_host_size_t media_span_count = 0;
   if (iree_status_is_ok(status)) {
+    bool explained;
     status = loom_serve_text_chat_prepare_input(
         &chat, 0, LOOM_SERVE_TEXT_CHAT_INPUT_RENDERED,
         LOOM_SERVE_TEXT_CHAT_BOUNDARY_FRESH, FLAG_capacity, 0, host_allocator,
         FLAG_count_only ? NULL : &tokens, &token_count, &media_spans,
-        &media_span_count);
+        &media_span_count, &explained);
   }
   iree_io_file_contents_t* response = NULL;
   if (iree_status_is_ok(status) && response_path[0]) {

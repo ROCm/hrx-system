@@ -109,14 +109,15 @@ iree_status_t loom_serve_text_completion_initialize(
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t model_name,
     loom_serve_text_request_document_t document, uint64_t request_id,
     iree_host_size_t default_max_tokens, iree_allocator_t host_allocator,
-    loom_serve_text_chat_t* out_request) {
+    loom_serve_text_chat_t* out_request, bool* out_explained) {
   loom_serve_text_chat_initialize_storage(policy, default_max_tokens,
                                           host_allocator, out_request);
+  *out_explained = true;
   iree_status_t status = loom_serve_text_completion_parse(
       model_name, document.object, out_request);
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_chat_resolve_options(out_request, document.body,
-                                                  request_id);
+                                                  request_id, out_explained);
   }
   if (!iree_status_is_ok(status)) {
     loom_serve_text_chat_deinitialize(out_request);

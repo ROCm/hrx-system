@@ -380,9 +380,14 @@ static void loom_serve_speech_consumer_end(
                               service->options.name.size);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, job->id);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, work);
+  // Only preparation of one voice or one synthesis request can refuse it.
+  // Collection and release can carry shared diagnostics in the same status.
+  const iree_string_view_t explanation = work == LOOM_SERVICE_WORK_DECLINED
+                                             ? iree_status_message(status)
+                                             : iree_string_view_empty();
   bool delivered = false;
-  iree_status_t delivery_status =
-      consumer->vtable->end(consumer, work, statistics, status, &delivered);
+  iree_status_t delivery_status = consumer->vtable->end(
+      consumer, work, statistics, status, explanation, &delivered);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, delivered);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(delivery_status));
   IREE_TRACE_ZONE_END(z0);
@@ -401,7 +406,8 @@ static void loom_serve_speech_reject(loom_serve_speech_service_t* service,
                                      const iree_status_t status) {
   bool delivered = false;
   iree_status_t delivery_status = loom_serve_speech_http_reject(
-      claim, response_status, message, service->host_allocator, &delivered);
+      claim, response_status, iree_status_code(status), message,
+      service->host_allocator, &delivered);
   // A fixed preflight refusal has no status of its own. Keep its public
   // reason if the response fails. Parsed diagnostics were recorded separately.
   const iree_string_view_t reason =
@@ -1191,11 +1197,9 @@ static void loom_serve_speech_admission_error(
   loom_service_telemetry_error(&service->telemetry, job->id,
                                IREE_SV("speech admission failed"),
                                iree_status_code(status));
-  iree_string_view_t message = iree_status_message(status);
-  if (!message.size) {
-    message = iree_make_cstring_view(
-        iree_status_code_string(iree_status_code(status)));
-  }
+  const iree_string_view_t message = work == LOOM_SERVICE_WORK_DECLINED
+                                         ? iree_status_message(status)
+                                         : iree_string_view_empty();
   loom_serve_speech_reject(service, claim, job, work, response_status, message,
                            status);
   iree_status_free(status);

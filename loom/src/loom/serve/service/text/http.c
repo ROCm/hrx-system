@@ -34,20 +34,13 @@ static loom_serve_http_response_head_t loom_serve_text_http_json_head(
   };
 }
 
-// The request owns the original cause through retirement.
-static iree_status_t loom_serve_text_http_error(const iree_status_t failure,
-                                                iree_string_view_t type,
+static iree_status_t loom_serve_text_http_error(iree_string_view_t type,
+                                                iree_status_code_t code,
+                                                iree_string_view_t explanation,
                                                 iree_string_builder_t* output) {
-  iree_string_view_t message = iree_status_message(failure);
-  if (!message.size) {
-    message = iree_make_cstring_view(
-        iree_status_code_string(iree_status_code(failure)));
-  }
   return loom_serve_http_json_error_format(
-      type,
-      iree_make_cstring_view(
-          iree_status_code_string(iree_status_code(failure))),
-      message, output);
+      type, iree_make_cstring_view(iree_status_code_string(code)),
+      loom_serve_http_error_message(code, explanation), output);
 }
 
 iree_status_t loom_serve_text_http_reply_json(
@@ -70,13 +63,14 @@ iree_status_t loom_serve_text_http_reply_json(
 
 iree_status_t loom_serve_text_http_reply_error(
     loom_serve_http_claim_t* claim, loom_serve_http_status_t response_status,
-    iree_status_t failure, iree_allocator_t host_allocator,
-    bool* out_delivered) {
+    iree_status_t failure, iree_string_view_t explanation,
+    iree_allocator_t host_allocator, bool* out_delivered) {
   // An admission error can overlap a CPU output job using model scratch.
   iree_string_builder_t response;
   iree_string_builder_initialize(host_allocator, &response);
   iree_status_t status = loom_serve_text_http_error(
-      failure, IREE_SV("loom_request_error"), &response);
+      IREE_SV("loom_request_error"), iree_status_code(failure), explanation,
+      &response);
   iree_status_free(failure);
   status = loom_serve_text_http_reply_json(claim, response_status, status,
                                            iree_string_builder_view(&response),
@@ -94,9 +88,13 @@ void loom_serve_text_http_answer_error(loom_serve_text_lifecycle_t* lifecycle,
                                        iree_allocator_t host_allocator) {
   loom_service_telemetry_diagnostic_t reason;
   loom_serve_text_lifecycle_capture_reason(lifecycle, failure, &reason);
+  // Preflight refusals are produced before the request joins shared work.
+  const iree_string_view_t explanation = work == LOOM_SERVICE_WORK_DECLINED
+                                             ? iree_status_message(failure)
+                                             : iree_string_view_empty();
   bool delivered = false;
   iree_status_t status = loom_serve_text_http_reply_error(
-      claim, response_status, failure, host_allocator, &delivered);
+      claim, response_status, failure, explanation, host_allocator, &delivered);
   loom_serve_text_lifecycle_reply(lifecycle, receipt, work, &reason, status,
                                   delivered);
 }
@@ -314,12 +312,13 @@ static iree_status_t loom_serve_text_http_complete(
 }
 
 static iree_status_t loom_serve_text_http_stage_error(
-    loom_serve_text_sink_t* base, const iree_status_t failure) {
+    loom_serve_text_sink_t* base, iree_status_code_t code,
+    iree_string_view_t explanation) {
   loom_serve_text_http_consumer_t* consumer =
       (loom_serve_text_http_consumer_t*)base;
   consumer->stage = LOOM_SERVE_TEXT_HTTP_STAGE_ERROR;
-  return loom_serve_text_http_error(failure, IREE_SV("loom_output_error"),
-                                    &consumer->packet);
+  return loom_serve_text_http_error(IREE_SV("loom_output_error"), code,
+                                    explanation, &consumer->packet);
 }
 
 static iree_status_t loom_serve_text_http_begin_sequence(
@@ -422,7 +421,8 @@ static void loom_serve_text_http_release(
 }
 
 static iree_status_t loom_serve_text_http_sink_reply_error(
-    loom_serve_text_sink_t* base, iree_status_t failure, bool* out_delivered) {
+    loom_serve_text_sink_t* base, iree_status_t failure,
+    iree_string_view_t explanation, bool* out_delivered) {
   loom_serve_text_http_consumer_t* consumer =
       (loom_serve_text_http_consumer_t*)base;
   loom_serve_http_status_t response_status =
@@ -445,8 +445,8 @@ static iree_status_t loom_serve_text_http_sink_reply_error(
   }
   // A queued request cannot have published or exchanged its claim yet.
   iree_status_t status = loom_serve_text_http_reply_error(
-      consumer->claim, response_status, failure, consumer->host_allocator,
-      out_delivered);
+      consumer->claim, response_status, failure, explanation,
+      consumer->host_allocator, out_delivered);
   loom_serve_text_http_release(consumer);
   return status;
 }

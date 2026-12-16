@@ -97,8 +97,13 @@ On an `observe` listener, model and component errors identify the failed
 operation and its numeric code. Compilation reports include work and severity
 totals and count all diagnostics as omitted. A `manage` grant also exposes
 available configuration and management errors and retained compiler diagnostics
-in status and control responses. An inference response uses the same error
-policy even when its listener also grants management access.
+in status and control responses.
+
+Inference replies can explain a rejected input or an error translating that
+request's generated text. When the cause belongs to the host or a batch,
+the reply gives the operation or status code. For example, a batch can fail
+model specialization even when each input is valid. The same policy applies
+when the inference listener also grants management access.
 
 Prepared text models declare `reasoning` explicitly. Models with an effort
 selector also publish `supported_reasoning_levels` and

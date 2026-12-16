@@ -10,6 +10,7 @@
 #include "iree/tokenizer/tokenizer.h"
 #include "iree/vm/environment.h"
 #include "iree/vm/module.h"
+#include "iree/vm/sync.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -51,6 +52,18 @@ extern "C" {
 iree_status_t loom_runtime_input_module_create(
     iree_vm_environment_t* environment, const iree_tokenizer_t* tokenizer,
     iree_allocator_t host_allocator, iree_vm_module_t** out_module);
+
+// Invokes one policy function for a single request. Only input.require can
+// explain a source failure to that caller. All other failures, including
+// failures of other input imports, leave |out_explained| false. The original
+// status always transfers to the owner. The owner serializes use of this
+// invocation and its private input module for the duration of the call.
+iree_status_t loom_runtime_input_invoke(iree_vm_module_t* module,
+                                        iree_vm_invocation_t* invocation,
+                                        iree_vm_function_t function,
+                                        iree_vm_variant_span_t arguments,
+                                        iree_vm_variant_span_t results,
+                                        bool* out_explained);
 
 #ifdef __cplusplus
 }  // extern "C"

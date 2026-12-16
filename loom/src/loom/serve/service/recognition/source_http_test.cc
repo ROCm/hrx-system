@@ -397,7 +397,8 @@ TEST_F(SourceRecognitionHttpTest, PressureRejectsWithoutTakingOwnedInput) {
              loom_service_work_result_t,
              const loom_serve_recognition_stream_statistics_t*,
              const loom_serve_transcription_statistics_t*, iree_time_t,
-             const iree_status_t, loom_serve_transcription_consumer_scratch_t*,
+             const iree_status_t, iree_string_view_t,
+             loom_serve_transcription_consumer_scratch_t*,
              bool* out_delivered) {
             *out_delivered = false;
             ADD_FAILURE()
@@ -864,8 +865,9 @@ TEST_P(SourceRecognitionHttpFailureTest, SourceCompletionPreservesServing) {
   std::string response;
   IREE_ASSERT_OK(http_.Read(rejected.release(), false, &response));
   EXPECT_EQ(response.find("HTTP/1.1 400 Bad Request\r\n"), 0u);
-  EXPECT_NE(response.find("recognition fixture accumulator is outside its "
-                          "unsigned index range"),
+  EXPECT_NE(response.find(R"("message":"INVALID_ARGUMENT")"), std::string::npos)
+      << response;
+  EXPECT_EQ(response.find("recognition fixture accumulator"),
             std::string::npos);
   if (concurrent_peer) {
     IREE_ASSERT_OK(http_.Read(peer.release(), false, &response));

@@ -103,13 +103,16 @@ class InputTest : public ::testing::TestWithParam<bool> {
   }
   iree_status_t Invoke(iree_string_view_t entry,
                        iree_vm_variant_span_t arguments,
-                       iree_vm_variant_span_t results) {
+                       iree_vm_variant_span_t results,
+                       bool* out_explained = nullptr) {
     iree_vm_function_t function = {};
     IREE_RETURN_IF_ERROR(
         iree_vm_process_lookup_function(loom_runtime_program_process(program),
                                         IREE_SV("model"), entry, &function));
-    return iree_vm_invoke(loom_runtime_program_invocation(program), function,
-                          arguments, results);
+    bool ignored;
+    return loom_runtime_input_invoke(
+        module, loom_runtime_program_invocation(program), function, arguments,
+        results, out_explained ? out_explained : &ignored);
   }
   iree_vm_variant_t Tokens(const std::vector<int32_t>& tokens) {
     std::string bytes(tokens.size() * 4, '\0');
@@ -306,12 +309,14 @@ TEST_P(InputTest, VocabularyLookupDoesNotInventMissingTokens) {
 }
 
 TEST_P(InputTest, InputRejectionLeavesInvocationReusable) {
+  bool explained = false;
   for (int32_t condition : {0, 1, 0, 1}) {
     iree_vm_variant_t arguments[] = {iree_vm_variant_from_i32(condition),
                                      Text(IREE_SV("model input rejected"))};
     iree_status_t status =
         Invoke(IREE_SV("check"), iree_vm_variant_span_from_array(arguments),
-               iree_vm_variant_span_empty());
+               iree_vm_variant_span_empty(), &explained);
+    EXPECT_EQ(explained, !condition && iree_status_message(status).size != 0);
     IREE_EXPECT_STATUS_IS(
         condition ? IREE_STATUS_OK : IREE_STATUS_INVALID_ARGUMENT, status);
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
@@ -426,10 +431,12 @@ TEST_P(InputTest, DecodeRejectsMissingIdsAndMalformedArguments) {
     iree_vm_variant_t arguments[] = {Tokens({id}), iree_vm_variant_from_i32(0),
                                      iree_vm_variant_from_i64(4)};
     iree_vm_variant_t results[2] = {};
+    bool explained = true;
     IREE_EXPECT_STATUS_IS(
         id ? IREE_STATUS_INVALID_ARGUMENT : IREE_STATUS_OK,
         Invoke(IREE_SV("text"), iree_vm_variant_span_from_array(arguments),
-               iree_vm_variant_span_from_array(results)));
+               iree_vm_variant_span_from_array(results), &explained));
+    EXPECT_FALSE(explained);
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
   }

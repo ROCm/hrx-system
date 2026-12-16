@@ -13,6 +13,7 @@
 #include "iree/base/internal/json.h"
 #include "iree/base/internal/unicode.h"
 #include "iree/vm/sync.h"
+#include "loom/runtime/program/input.h"
 #include "loom/serve/service/text/chat_fields.h"
 #include "loom/serve/service/text/tool_schemas.h"
 #include "loom/util/json.h"
@@ -607,7 +608,8 @@ static iree_status_t loom_serve_text_chat_invoke_renderer(
     iree_host_size_t input_count, const iree_string_view_t* inputs,
     iree_host_size_t scalar_count, const int64_t* scalars,
     iree_vm_buffer_t* context, iree_allocator_t scratch_allocator,
-    iree_vm_variant_span_t results) {
+    iree_vm_variant_span_t results, bool* out_explained) {
+  *out_explained = false;
   // chat_message has the largest signature: seven byte strings, four i64s,
   // and the optional context. Only initialized arguments need releasing.
   iree_vm_variant_t arguments[12];
@@ -634,7 +636,8 @@ static iree_status_t loom_serve_text_chat_invoke_renderer(
   }
   iree_vm_variant_span_t args = iree_vm_variant_span_from_ptr(arguments, count);
   if (iree_status_is_ok(status)) {
-    status = iree_vm_invoke(policy->invocation, function, args, results);
+    status = loom_runtime_input_invoke(policy->input_module, policy->invocation,
+                                       function, args, results, out_explained);
   }
   iree_vm_variant_span_reset(args);
   return status;
@@ -646,13 +649,14 @@ static iree_status_t loom_serve_text_chat_render(
     iree_host_size_t scalar_count, const int64_t* scalars,
     iree_vm_buffer_t* context, iree_string_builder_t* output,
     iree_allocator_t scratch_allocator, int64_t* out_state,
-    iree_vm_buffer_t** out_context) {
+    iree_vm_buffer_t** out_context, bool* out_explained) {
   iree_vm_variant_t results[3] = {0};
   const iree_host_size_t result_count =
       1 + (out_state != NULL) + (out_context != NULL);
   iree_status_t status = loom_serve_text_chat_invoke_renderer(
       policy, function, input_count, inputs, scalar_count, scalars, context,
-      scratch_allocator, iree_vm_variant_span_from_ptr(results, result_count));
+      scratch_allocator, iree_vm_variant_span_from_ptr(results, result_count),
+      out_explained);
   iree_vm_buffer_t* rendered = NULL;
   if (iree_status_is_ok(status)) {
     status = iree_vm_buffer_ptr_from_variant_borrowed(&policy->types,
@@ -705,11 +709,12 @@ static iree_status_t loom_serve_text_chat_render_message(
     const iree_string_view_t* inputs, iree_host_size_t scalar_count,
     const int64_t* scalars, iree_vm_buffer_t* context,
     iree_host_size_t first_image, loom_serve_text_chat_t* chat,
-    int64_t* out_state) {
+    int64_t* out_state, bool* out_explained) {
   iree_vm_variant_t results[4] = {0};
   iree_status_t status = loom_serve_text_chat_invoke_renderer(
       policy, policy->chat_message, input_count, inputs, scalar_count, scalars,
-      context, chat->host_allocator, iree_vm_variant_span_from_array(results));
+      context, chat->host_allocator, iree_vm_variant_span_from_array(results),
+      out_explained);
   iree_vm_buffer_t* fragment = NULL;
   iree_vm_buffer_t* plan = NULL;
   int64_t state = 0;
@@ -775,7 +780,7 @@ static iree_status_t loom_serve_text_chat_invoke_input(
     loom_serve_text_chat_input_format_t format,
     loom_serve_text_chat_boundary_t boundary, int64_t capacity,
     iree_vm_variant_span_t results, iree_vm_buffer_t** out_tokens,
-    int64_t* out_count, iree_vm_buffer_t** out_spans) {
+    int64_t* out_count, iree_vm_buffer_t** out_spans, bool* out_explained) {
   iree_vm_variant_t arguments[] = {
       iree_vm_buffer_variant_from_ptr_borrowed(&policy->types, input),
       iree_vm_buffer_variant_from_ptr_borrowed(&policy->types, media_plan),
@@ -783,9 +788,9 @@ static iree_status_t loom_serve_text_chat_invoke_input(
       iree_vm_variant_from_i32(format),
       iree_vm_variant_from_i32(boundary),
       iree_vm_variant_from_i64(capacity)};
-  IREE_RETURN_IF_ERROR(
-      iree_vm_invoke(policy->invocation, policy->prepare_input,
-                     iree_vm_variant_span_from_array(arguments), results));
+  IREE_RETURN_IF_ERROR(loom_runtime_input_invoke(
+      policy->input_module, policy->invocation, policy->prepare_input,
+      iree_vm_variant_span_from_array(arguments), results, out_explained));
   IREE_RETURN_IF_ERROR(iree_vm_buffer_ptr_from_variant_borrowed(
       &policy->types, results.data[0], out_tokens));
   IREE_RETURN_IF_ERROR(iree_vm_i64_from_variant(results.data[1], out_count));
@@ -800,8 +805,9 @@ iree_status_t loom_serve_text_chat_prepare_input(
     iree_host_size_t input_shift, iree_allocator_t host_allocator,
     iree_vm_buffer_t** out_tokens, iree_host_size_t* out_count,
     loom_serve_text_media_span_t** out_media_spans,
-    iree_host_size_t* out_media_span_count) {
+    iree_host_size_t* out_media_span_count, bool* out_explained) {
   IREE_TRACE_ZONE_BEGIN(z0);
+  *out_explained = false;
   if (out_tokens) {
     *out_tokens = NULL;
   }
@@ -835,14 +841,15 @@ iree_status_t loom_serve_text_chat_prepare_input(
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_chat_invoke_input(
         policy, input, media_plan, marker_count, format, boundary, capacity,
-        iree_vm_variant_span_from_array(results), &output, &count,
-        &media_spans);
+        iree_vm_variant_span_from_array(results), &output, &count, &media_spans,
+        out_explained);
   }
   int64_t minimum_count = 0;
   if (iree_status_is_ok(status) && count > 0 && (uint64_t)count > capacity &&
       output && !iree_vm_buffer_length(output) && media_spans &&
       !iree_vm_buffer_length(media_spans)) {
     if (out_tokens) {
+      *out_explained = true;
       status =
           iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                            "input exceeds the available context size of "
@@ -854,7 +861,7 @@ iree_status_t loom_serve_text_chat_prepare_input(
       status = loom_serve_text_chat_invoke_input(
           policy, input, media_plan, marker_count, format, boundary, -1,
           iree_vm_variant_span_from_array(results), &output, &count,
-          &media_spans);
+          &media_spans, out_explained);
     }
   }
   if (iree_status_is_ok(status) &&
@@ -946,14 +953,15 @@ static iree_status_t loom_serve_text_chat_function_decode(
 static iree_status_t loom_serve_text_chat_function_render(
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t name,
     iree_string_view_t arguments, iree_host_size_t ordinal,
-    iree_string_builder_t* output, iree_allocator_t scratch_allocator) {
+    iree_string_builder_t* output, iree_allocator_t scratch_allocator,
+    bool* out_explained) {
   const iree_string_view_t inputs[] = {name, arguments};
   const int64_t call_ordinal = (int64_t)ordinal;
   iree_vm_variant_t results[2] = {0};
   iree_status_t status = loom_serve_text_chat_invoke_renderer(
       policy, policy->render_tool, IREE_ARRAYSIZE(inputs), inputs, 1,
       &call_ordinal, NULL, scratch_allocator,
-      iree_vm_variant_span_from_array(results));
+      iree_vm_variant_span_from_array(results), out_explained);
   iree_vm_buffer_t* rendered = NULL;
   int64_t length = 0;
   if (iree_status_is_ok(status)) {
@@ -987,6 +995,8 @@ typedef struct loom_serve_text_chat_history_t {
   iree_string_view_t model_name;
   // Failed operation, populated as a rejected visitor unwinds.
   loom_serve_text_request_location_t failure;
+  // Request validation or an explicit explanation from a failed renderer.
+  bool has_explanation;
   // Request being rendered.
   loom_serve_text_chat_t* chat;
   // Request-wide video timing, shared by every content part.
@@ -1073,10 +1083,12 @@ static iree_status_t loom_serve_text_chat_history_tool(
     history->failure.element_ordinal = index;
     return status;
   }
+  bool explained;
   status = loom_serve_text_chat_function_render(
       history->chat->policy, name, arguments, index, &history->calls,
-      history->chat->host_allocator);
+      history->chat->host_allocator, &explained);
   if (!iree_status_is_ok(status)) {
+    history->has_explanation = explained;
     history->failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_RENDER_TOOL;
     history->failure.element_ordinal = index;
   }
@@ -1139,18 +1151,20 @@ static iree_status_t loom_serve_text_chat_process_message(
                                  (fields[3].value.data ? 2 : 0) |
                                  (fields[4].value.data ? 4 : 0),
                              (int64_t)content_count};
+  bool explained;
   status = loom_serve_text_chat_render_message(
       history->chat->policy, IREE_ARRAYSIZE(inputs), inputs,
       IREE_ARRAYSIZE(scalars), scalars, history->context, first_image,
-      history->chat, &history->state);
+      history->chat, &history->state, &explained);
   if (!iree_status_is_ok(status)) {
+    history->has_explanation = explained;
     history->failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT_MESSAGE;
   }
   return status;
 }
 
-// HTTP exposes only the primary status message. Add the path once, after
-// both visitors have contributed their coordinates, and keep the source cause.
+// Add the path after both visitors have contributed their coordinates. If
+// contextual storage failed, the join may promote the full secondary cause.
 static iree_status_t loom_serve_text_chat_history_message(
     void* user_data, iree_host_size_t index, iree_json_value_type_t type,
     iree_string_view_t value) {
@@ -1175,6 +1189,8 @@ static iree_status_t loom_serve_text_chat_history_message(
   iree_status_t contextual = iree_make_status(
       code, "%s: %.*s", path,
       (int)iree_min(message.size, (iree_host_size_t)INT_MAX), message.data);
+  history->has_explanation =
+      history->has_explanation && iree_status_message(contextual).size != 0;
   return iree_status_join(contextual, status);
 }
 
@@ -1268,13 +1284,16 @@ static iree_status_t loom_serve_text_chat_request_render(
       iree_vm_buffer_length(document.body));
   const iree_string_view_t inputs[] = {body, tools};
   IREE_TRACE_ZONE_BEGIN_NAMED(z_begin, "loom_serve_text_chat_begin");
+  bool explained;
   iree_status_t status = loom_serve_text_chat_render(
       history->chat->policy, history->chat->policy->chat_begin,
       IREE_ARRAYSIZE(inputs), inputs, 0, NULL, NULL, &history->chat->prompt,
       history->chat->host_allocator, &history->state,
-      history->chat->policy->has_render_context ? &history->context : NULL);
+      history->chat->policy->has_render_context ? &history->context : NULL,
+      &explained);
   IREE_TRACE_ZONE_END(z_begin);
   if (!iree_status_is_ok(status)) {
+    history->has_explanation = explained;
     history->failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT_BEGIN;
     return status;
   }
@@ -1287,10 +1306,11 @@ static iree_status_t loom_serve_text_chat_request_render(
   status = loom_serve_text_chat_render(
       history->chat->policy, history->chat->policy->chat_end, 0, NULL, 1,
       &history->state, history->context, &history->chat->prompt,
-      history->chat->host_allocator, &history->chat->output.initial_state,
-      NULL);
+      history->chat->host_allocator, &history->chat->output.initial_state, NULL,
+      &explained);
   IREE_TRACE_ZONE_END(z_end);
   if (!iree_status_is_ok(status)) {
+    history->has_explanation = explained;
     history->failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT_END;
     return status;
   }
@@ -1300,6 +1320,7 @@ static iree_status_t loom_serve_text_chat_request_render(
                         LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT)) {
     // Only parse_tools needs these declarations after the render completes.
     char* schemas = NULL;
+    history->has_explanation = false;
     IREE_RETURN_IF_ERROR(iree_allocator_clone(
         history->chat->host_allocator,
         iree_make_const_byte_span(tools.data, tools.size), (void**)&schemas));
@@ -1310,7 +1331,8 @@ static iree_status_t loom_serve_text_chat_request_render(
 
 iree_status_t loom_serve_text_chat_resolve_options(loom_serve_text_chat_t* chat,
                                                    iree_vm_buffer_t* body,
-                                                   uint64_t request_id) {
+                                                   uint64_t request_id,
+                                                   bool* out_explained) {
   const loom_serve_text_chat_policy_t* policy = chat->policy;
   iree_vm_variant_t arguments[] = {
       iree_vm_buffer_variant_from_ptr_borrowed(&policy->types,
@@ -1318,10 +1340,10 @@ iree_status_t loom_serve_text_chat_resolve_options(loom_serve_text_chat_t* chat,
       iree_vm_buffer_variant_from_ptr_borrowed(&policy->types, body),
       iree_vm_variant_from_i64((int64_t)request_id)};
   iree_vm_variant_t result = {0};
-  iree_status_t status =
-      iree_vm_invoke(policy->invocation, policy->request_options,
-                     iree_vm_variant_span_from_array(arguments),
-                     iree_vm_variant_span_from_ptr(&result, 1));
+  iree_status_t status = loom_runtime_input_invoke(
+      policy->input_module, policy->invocation, policy->request_options,
+      iree_vm_variant_span_from_array(arguments),
+      iree_vm_variant_span_from_ptr(&result, 1), out_explained);
   if (iree_status_is_ok(status)) {
     status = iree_vm_buffer_ptr_from_variant_move(&policy->types, &result,
                                                   &chat->options);
@@ -1355,7 +1377,7 @@ iree_status_t loom_serve_text_chat_initialize(
     loom_serve_text_request_document_t document, uint64_t request_id,
     loom_serve_text_request_flags_t flags, iree_host_size_t default_max_tokens,
     iree_allocator_t host_allocator, loom_serve_text_chat_t* out_chat,
-    loom_serve_text_request_location_t* out_failure) {
+    loom_serve_text_request_failure_t* out_failure) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_vm_buffer_length(document.body));
   loom_serve_text_chat_initialize_storage(policy, default_max_tokens,
@@ -1364,6 +1386,7 @@ iree_status_t loom_serve_text_chat_initialize(
   loom_serve_text_chat_history_t history = {
       .model_name = model_name,
       .failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT,
+      .has_explanation = true,
       .chat = out_chat};
   iree_string_builder_initialize(host_allocator, &history.video.timestamps);
   iree_string_builder_initialize(host_allocator, &history.scratch);
@@ -1381,8 +1404,8 @@ iree_status_t loom_serve_text_chat_initialize(
     IREE_TRACE_ZONE_BEGIN_NAMED(z_options,
                                 "loom_serve_text_chat_resolve_options");
     history.failure.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_REQUEST_OPTIONS;
-    status = loom_serve_text_chat_resolve_options(out_chat, document.body,
-                                                  request_id);
+    status = loom_serve_text_chat_resolve_options(
+        out_chat, document.body, request_id, &history.has_explanation);
     IREE_TRACE_ZONE_END(z_options);
   }
   iree_string_builder_deinitialize(&history.calls);
@@ -1393,7 +1416,8 @@ iree_status_t loom_serve_text_chat_initialize(
   iree_string_builder_deinitialize(&history.scratch);
   iree_string_builder_deinitialize(&history.video.timestamps);
   if (!iree_status_is_ok(status)) {
-    *out_failure = history.failure;
+    out_failure->location = history.failure;
+    out_failure->has_explanation = history.has_explanation;
     loom_serve_text_chat_deinitialize(out_chat);
   }
   IREE_RETURN_AND_END_ZONE(z0, status);
@@ -1493,10 +1517,18 @@ iree_status_t loom_serve_text_chat_output_next(
   }
   iree_vm_variant_t results[4] = {0};
   if (iree_status_is_ok(status)) {
-    status =
-        iree_vm_invoke(policy->invocation, policy->output_next,
-                       iree_vm_variant_span_from_ptr(arguments, argument_count),
-                       iree_vm_variant_span_from_array(results));
+    const iree_vm_variant_span_t inputs =
+        iree_vm_variant_span_from_ptr(arguments, argument_count);
+    const iree_vm_variant_span_t outputs =
+        iree_vm_variant_span_from_array(results);
+    if (phase == LOOM_SERVE_TEXT_CHAT_OUTPUT_COMPLETE) {
+      status = loom_runtime_input_invoke(
+          policy->input_module, policy->invocation, policy->output_next, inputs,
+          outputs, &out_output->has_explanation);
+    } else {
+      status = iree_vm_invoke(policy->invocation, policy->output_next, inputs,
+                              outputs);
+    }
   }
   int64_t values[4] = {0};
   for (iree_host_size_t i = 0;
@@ -1572,7 +1604,7 @@ bool loom_serve_text_chat_completion_is_prefix(
 static iree_status_t loom_serve_text_chat_checkpoint(
     const loom_serve_text_chat_t* chat, iree_string_view_t response,
     iree_string_view_t tools, iree_allocator_t host_allocator,
-    loom_serve_text_chat_completion_t* out_completion) {
+    loom_serve_text_chat_completion_t* out_completion, bool* out_explained) {
   const loom_serve_text_chat_policy_t* policy = chat->policy;
   const iree_string_view_t inputs[] = {
       iree_string_builder_view(&chat->prompt), response,
@@ -1596,9 +1628,10 @@ static iree_status_t loom_serve_text_chat_checkpoint(
   arguments[6] = iree_vm_variant_from_i64(chat->output.state);
   iree_vm_variant_t results[2] = {0};
   if (iree_status_is_ok(status)) {
-    status = iree_vm_invoke(policy->invocation, policy->complete_text,
-                            iree_vm_variant_span_from_array(arguments),
-                            iree_vm_variant_span_from_array(results));
+    status = loom_runtime_input_invoke(
+        policy->input_module, policy->invocation, policy->complete_text,
+        iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_array(results), out_explained);
   }
   if (iree_status_is_ok(status)) {
     status = iree_vm_buffer_ptr_from_variant_move(&policy->types, &results[0],
@@ -1652,6 +1685,7 @@ static iree_status_t loom_serve_text_chat_completion_fail(
     iree_host_size_t response_offset, iree_host_size_t call_ordinal,
     loom_serve_text_chat_completion_failure_t* out_failure) {
   const iree_status_code_t code = iree_status_code(status);
+  const bool explained = out_failure->has_explanation;
   *out_failure = (loom_serve_text_chat_completion_failure_t){
       .code = code,
       .stage = stage,
@@ -1708,6 +1742,10 @@ static iree_status_t loom_serve_text_chat_completion_fail(
                            message_length, message.data);
       break;
   }
+  // A code-only contextual status can acquire the entire secondary cause
+  // as its primary message during the join.
+  out_failure->has_explanation =
+      explained && iree_status_message(contextual).size != 0;
   return iree_status_join(contextual, status);
 }
 
@@ -1757,7 +1795,8 @@ static iree_status_t loom_serve_text_chat_completion_tool(
       loom_serve_text_tool_calls_at(tools->calls, index);
   status = loom_serve_text_chat_function_render(
       tools->policy, decoded_call.name, decoded_call.arguments, index,
-      &tools->scratch->rendered, tools->scratch_allocator);
+      &tools->scratch->rendered, tools->scratch_allocator,
+      &tools->failure->has_explanation);
   if (!iree_status_is_ok(status)) {
     status = loom_serve_text_chat_completion_fail(
         status, LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_RENDER_TOOL, 0, index,
@@ -1821,6 +1860,7 @@ iree_status_t loom_serve_text_chat_complete(
         &output);
   } while (iree_status_is_ok(status) && output.advanced);
   if (!iree_status_is_ok(status)) {
+    out_failure->has_explanation = output.has_explanation;
     status = loom_serve_text_chat_completion_fail(
         status, LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_OUTPUT_NEXT, 0, 0,
         out_failure);
@@ -1845,7 +1885,8 @@ iree_status_t loom_serve_text_chat_complete(
         chat->policy, chat->policy->parse_tools,
         IREE_ARRAYSIZE(inputs) - omitted_controls, inputs,
         IREE_ARRAYSIZE(arguments) - omitted_controls, arguments, NULL,
-        &scratch->parsed, scratch_allocator, NULL, NULL);
+        &scratch->parsed, scratch_allocator, NULL, NULL,
+        &out_failure->has_explanation);
     if (!iree_status_is_ok(status)) {
       status = loom_serve_text_chat_completion_fail(
           status, LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_PARSE_TOOLS,
@@ -1865,7 +1906,7 @@ iree_status_t loom_serve_text_chat_complete(
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_chat_checkpoint(
         chat, response, iree_string_builder_view(&scratch->rendered),
-        chat->host_allocator, &result);
+        chat->host_allocator, &result, &out_failure->has_explanation);
     if (!iree_status_is_ok(status)) {
       status = loom_serve_text_chat_completion_fail(
           status, LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_COMPLETE_TEXT, 0, 0,

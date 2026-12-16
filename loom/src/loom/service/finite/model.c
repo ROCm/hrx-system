@@ -1433,6 +1433,10 @@ iree_status_t loom_service_finite_model_advance_batch(
             .scratch = loom_runtime_module_workspace_requirement(
                 model->control.runner),
         });
+    if (!iree_status_is_ok(out_result->rejection)) {
+      out_result->rejection_summary =
+          "could not reserve the invocation working set";
+    }
   }
   return iree_ok_status();
 }

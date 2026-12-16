@@ -67,6 +67,14 @@ typedef struct loom_serve_text_request_location_t {
   iree_host_size_t element_ordinal;
 } loom_serve_text_request_location_t;
 
+// Request feedback accompanying the original status on preparation failure.
+typedef struct loom_serve_text_request_failure_t {
+  // Operation and indices safe to report in shared history.
+  loom_serve_text_request_location_t location;
+  // Whether the primary message explains this caller's input.
+  bool has_explanation;
+} loom_serve_text_request_failure_t;
+
 // The longest path is messages[i].tool_calls[j] with two 20-digit indices
 // and a trailing NUL.
 #define LOOM_SERVE_TEXT_REQUEST_HISTORY_PATH_CAPACITY 64
@@ -80,6 +88,9 @@ const char* loom_serve_text_request_history_path(
 typedef struct loom_serve_text_preparation_t {
   // Work disposition and owned status for the requesting consumer.
   loom_service_preparation_result_t result;
+  // Explanation for this caller, static or borrowed from the primary cause.
+  // Empty when only the code can leave the owner of the operation.
+  iree_string_view_t explanation;
   // Location of the primary cause, meaningful only on error.
   loom_serve_text_request_location_t location;
 } loom_serve_text_preparation_t;
@@ -87,14 +98,21 @@ typedef struct loom_serve_text_preparation_t {
 // Appends a producer's outcome and consumes its status. Sibling image
 // projections can fail independently. An operational failure takes precedence
 // over a validation decline. Returns true if the new cause became primary.
-bool loom_serve_text_preparation_join(loom_service_preparation_result_t* result,
-                                      loom_service_work_result_t work,
-                                      iree_status_t status);
+bool loom_serve_text_preparation_join(
+    loom_serve_text_preparation_t* preparation, loom_service_work_result_t work,
+    iree_string_view_t explanation, iree_status_t status);
 
-// Takes an error after document validation. Request-local failures transfer to
-// |out_result|. A shared failure stays with the caller of advance.
+// Consumes a refusal authored for this request's input. Capture its message
+// before a join can attach an independent cause to a code-only status.
+void loom_serve_text_preparation_decline(
+    loom_serve_text_preparation_t* preparation, iree_status_t status);
+
+// Takes an error after document validation. Only generation resolves session
+// references. Request-local failures transfer to |preparation|. A shared
+// failure stays with the caller of advance.
 iree_status_t loom_serve_text_preparation_finish(
-    iree_status_t status, loom_service_preparation_result_t* out_result);
+    iree_status_t status, loom_serve_text_request_failure_t failure,
+    bool resolves_sessions, loom_serve_text_preparation_t* preparation);
 
 // Source options can retain the original input independently of the protocol's
 // view of the root object. Both views use the same backing storage.
@@ -119,7 +137,7 @@ void loom_serve_text_request_take_body(
     loom_serve_text_protocol_t protocol, iree_byte_sequence_t** inout_body,
     iree_allocator_t host_allocator,
     loom_serve_text_request_document_t* out_document,
-    loom_service_preparation_result_t* out_result);
+    loom_serve_text_preparation_t* out_preparation);
 
 #ifdef __cplusplus
 }  // extern "C"

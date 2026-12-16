@@ -24,6 +24,8 @@ typedef struct loom_runtime_input_module_t {
   iree_vm_ref_types_t types;
   // Optional immutable tokenizer, borrowed from the model owner.
   const iree_tokenizer_t* tokenizer;
+  // Explanation permission borrowed during one synchronous policy invocation.
+  bool* explained;
 } loom_runtime_input_module_t;
 
 enum loom_runtime_input_function_ordinal_e {
@@ -245,9 +247,13 @@ static iree_status_t loom_runtime_input_module_start(
   const iree_string_view_t text =
       iree_make_string_view((const char*)bytes.data, bytes.data_length);
   if (params->function_ordinal == INPUT_FUNCTION_REQUIRE) {
-    return iree_status_allocate_copy(IREE_STATUS_INVALID_ARGUMENT,
-                                     iree_make_cstring_view(__FILE__), __LINE__,
-                                     text);
+    iree_status_t status = iree_status_allocate_copy(
+        IREE_STATUS_INVALID_ARGUMENT, iree_make_cstring_view(__FILE__),
+        __LINE__, text);
+    if (module->explained) {
+      *module->explained = iree_status_message(status).size != 0;
+    }
+    return status;
   }
   if (!module->tokenizer) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
@@ -421,5 +427,20 @@ iree_status_t loom_runtime_input_module_create(
   } else {
     iree_allocator_free(host_allocator, module);
   }
+  return status;
+}
+
+iree_status_t loom_runtime_input_invoke(iree_vm_module_t* base,
+                                        iree_vm_invocation_t* invocation,
+                                        iree_vm_function_t function,
+                                        iree_vm_variant_span_t arguments,
+                                        iree_vm_variant_span_t results,
+                                        bool* out_explained) {
+  loom_runtime_input_module_t* module = (loom_runtime_input_module_t*)base;
+  *out_explained = false;
+  module->explained = out_explained;
+  iree_status_t status =
+      iree_vm_invoke(invocation, function, arguments, results);
+  module->explained = NULL;
   return status;
 }

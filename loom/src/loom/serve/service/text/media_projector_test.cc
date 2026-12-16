@@ -23,21 +23,24 @@ namespace {
 
 TEST(MediaRequestTest, SiblingFailureKeepsBothCausesInEitherOrder) {
   for (bool declined_first : {false, true}) {
-    loom_service_preparation_result_t result = {};
+    loom_serve_text_preparation_t preparation = {};
     for (bool declined : {declined_first, !declined_first}) {
       if (declined) {
         EXPECT_EQ(loom_serve_text_preparation_join(
-                      &result, LOOM_SERVICE_WORK_DECLINED,
+                      &preparation, LOOM_SERVICE_WORK_DECLINED,
+                      IREE_SV("invalid image"),
                       iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                        "invalid image")),
                   declined_first);
       } else {
         EXPECT_TRUE(loom_serve_text_preparation_join(
-            &result, LOOM_SERVICE_WORK_FAILED,
+            &preparation, LOOM_SERVICE_WORK_FAILED, {},
             iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                              "pixel allocation failed")));
       }
     }
+    EXPECT_TRUE(iree_string_view_is_empty(preparation.explanation));
+    const auto result = preparation.result;
     EXPECT_EQ(result.work, LOOM_SERVICE_WORK_FAILED);
     EXPECT_EQ(iree_status_code(result.status), IREE_STATUS_RESOURCE_EXHAUSTED);
 #if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
@@ -47,6 +50,24 @@ TEST(MediaRequestTest, SiblingFailureKeepsBothCausesInEitherOrder) {
 #endif
     iree_status_free(result.status);
   }
+}
+
+TEST(MediaRequestTest, JoinedRefusalCannotSupplyMissingExplanation) {
+  loom_serve_text_preparation_t preparation = {};
+  loom_serve_text_preparation_decline(
+      &preparation, iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT));
+  EXPECT_FALSE(loom_serve_text_preparation_join(
+      &preparation, LOOM_SERVICE_WORK_DECLINED,
+      IREE_SV("model specialization failed"),
+      iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                       "private compiler input")));
+  EXPECT_TRUE(iree_string_view_is_empty(preparation.explanation));
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+  EXPECT_NE(iree::Status::ToString(preparation.result.status)
+                .find("private compiler input"),
+            std::string::npos);
+#endif
+  iree_status_free(preparation.result.status);
 }
 
 TEST(MediaRequestTest, BindsOptionalMetadataAtItsProjectionOffset) {
@@ -146,7 +167,8 @@ class MediaProjectorTest : public ::testing::Test {
         EXPECT_TRUE(
             loom_serve_text_media_projector_cancel(projector_, request));
         iree_status_ignore(
-            loom_serve_text_media_request_take_result(request).status);
+            loom_serve_text_media_request_take_preparation(request)
+                .result.status);
         loom_serve_text_media_request_free(request);
       }
       loom_serve_text_media_projector_free(projector_);
@@ -401,13 +423,18 @@ TEST_F(MediaProjectorTest, CapacityAndForecastAllocationHaveDistinctOutcomes) {
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
     return loom_serve_text_media_projector_is_collecting(projector_);
   }));
-  auto result = loom_serve_text_media_request_take_result(requests_[0]);
-  EXPECT_EQ(result.work, LOOM_SERVICE_WORK_DECLINED);
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, result.status);
-  auto failure = loom_serve_text_media_request_take_result(requests_[1]);
+  auto refusal = loom_serve_text_media_request_take_preparation(requests_[0]);
+  EXPECT_TRUE(iree_string_view_equal(
+      refusal.explanation,
+      IREE_SV("image composition exceeds the serving memory limit")));
+  EXPECT_EQ(refusal.result.work, LOOM_SERVICE_WORK_DECLINED);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, refusal.result.status);
+  auto failure = loom_serve_text_media_request_take_preparation(requests_[1]);
   EXPECT_EQ(forecast_allocator_.allocation_count(), 2u);
-  EXPECT_EQ(failure.work, LOOM_SERVICE_WORK_FAILED);
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, failure.status);
+  EXPECT_TRUE(iree_string_view_equal(failure.explanation,
+                                     IREE_SV("image preparation failed")));
+  EXPECT_EQ(failure.result.work, LOOM_SERVICE_WORK_FAILED);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, failure.result.status);
   EXPECT_FALSE(loom_serve_text_media_request_bind(requests_[0], &input_, 0));
   EXPECT_EQ(loom_service_finite_model_parameters(model_).pin_count, 0u);
 }
@@ -431,7 +458,8 @@ TEST_F(MediaProjectorTest, PrefixReplayConsumesOnlyPreviouslySkippedImages) {
     return loom_serve_text_media_projector_is_collecting(projector_);
   }));
   auto* images = chats_[0].images.values;
-  IREE_ASSERT_OK(loom_serve_text_media_request_take_result(request).status);
+  IREE_ASSERT_OK(
+      loom_serve_text_media_request_take_preparation(request).result.status);
   ASSERT_TRUE(loom_serve_text_media_request_bind(request, &input_, 2));
   auto* second = loom_serve_text_media_request_input(request)->spans[0].result;
   ASSERT_NE(images[0].input.compressed_data, nullptr);
@@ -448,7 +476,8 @@ TEST_F(MediaProjectorTest, PrefixReplayConsumesOnlyPreviouslySkippedImages) {
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
     return loom_serve_text_media_projector_is_collecting(projector_);
   }));
-  IREE_ASSERT_OK(loom_serve_text_media_request_take_result(request).status);
+  IREE_ASSERT_OK(
+      loom_serve_text_media_request_take_preparation(request).result.status);
   ASSERT_TRUE(loom_serve_text_media_request_bind(request, &input_, 0));
   EXPECT_EQ(images[0].input.compressed_data, nullptr);
   EXPECT_EQ(loom_serve_text_media_request_input(request)->spans[1].result,
@@ -472,8 +501,8 @@ TEST_F(MediaProjectorTest, SharesOneCohortAndBatchesRemainingOwnerProjections) {
   }));
   std::array<const loom_serve_text_media_input_t*, 3> inputs = {};
   for (size_t i = 0; i < requests_.size(); ++i) {
-    IREE_ASSERT_OK(
-        loom_serve_text_media_request_take_result(requests_[i]).status);
+    IREE_ASSERT_OK(loom_serve_text_media_request_take_preparation(requests_[i])
+                       .result.status);
     ASSERT_TRUE(loom_serve_text_media_request_bind(requests_[i], &input_, 0));
     inputs[i] = loom_serve_text_media_request_input(requests_[i]);
   }

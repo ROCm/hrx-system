@@ -230,7 +230,9 @@ TEST_P(TextHttpTest, TranslationFailureDiscardsUnpublishedOutput) {
       Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, IREE_SV("unpublished")));
   iree::Status failure =
       iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid \"tool\"");
-  IREE_ASSERT_OK(loom_serve_text_sink_stage_error(sink_, failure.get()));
+  IREE_ASSERT_OK(
+      loom_serve_text_sink_stage_error(sink_, iree_status_code(failure.get()),
+                                       iree_status_message(failure.get())));
   ASSERT_NO_FATAL_FAILURE(Publish());
   const auto response = Finish(failure.release());
   const std::string error =
@@ -260,9 +262,10 @@ TEST_F(TextHttpFixture, OnlyPublishedRawChoicesPrecedeAnError) {
   ASSERT_NO_FATAL_FAILURE(Publish());
   ASSERT_NO_FATAL_FAILURE(
       Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, IREE_SV("partial")));
-  iree::Status failure =
-      iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED, "encoding failed");
-  IREE_ASSERT_OK(loom_serve_text_sink_stage_error(sink_, failure.get()));
+  iree::Status failure = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                                          "private allocator details");
+  IREE_ASSERT_OK(loom_serve_text_sink_stage_error(
+      sink_, iree_status_code(failure.get()), IREE_SV("encoding failed")));
   ASSERT_NO_FATAL_FAILURE(Publish());
   const auto response = Finish(failure.release());
   EXPECT_EQ(response.find("HTTP/1.1 200 OK\r\n"), 0u);
@@ -349,7 +352,7 @@ TEST_P(TextHttpRejectionTest, PreservesFailureCodeAndAvailability) {
   sink_ = nullptr;
   bool delivered = false;
   IREE_ASSERT_OK(loom_serve_text_sink_reply_error(
-      sink, iree_status_from_code(test.status), &delivered));
+      sink, iree_make_status(test.status, "private cause"), {}, &delivered));
   EXPECT_TRUE(delivered);
   std::string response;
   IREE_ASSERT_OK(http_.Read(client_.release(), false, &response));

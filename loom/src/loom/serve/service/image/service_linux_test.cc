@@ -164,8 +164,8 @@ struct ImageConsumerProbe {
     return iree_string_builder_append_cstring(output, "probe");
   }
   static iree_status_t End(void* self, loom_serve_image_result_t result,
-                           const iree_status_t status, iree_string_builder_t*,
-                           bool* out_delivered) {
+                           const iree_status_t status, iree_string_view_t,
+                           iree_string_builder_t*, bool* out_delivered) {
     auto* probe = static_cast<ImageConsumerProbe*>(self);
     ++probe->ends;
     probe->result = result;
@@ -696,9 +696,10 @@ TEST_F(ImageServiceTest,
   ReleaseDependency();
   IREE_ASSERT_OK(http_.Read(failed.release(), false, &response));
   EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
-  EXPECT_NE(response.find("image response allocation witness"),
-            std::string::npos)
+  EXPECT_NE(response.find("image encoding failed"), std::string::npos)
       << response;
+  EXPECT_EQ(response.find("image response allocation witness"),
+            std::string::npos);
   IREE_ASSERT_OK(http_.Read(queued.release(), false, &response));
   EXPECT_NE(response.find("\"b64_json\":\"iVBOR"), std::string::npos)
       << response;

@@ -53,7 +53,7 @@ struct loom_serve_text_media_request_t {
   bool shared_cohort;
   // While preparing, the CPU borrower owns all projection results for this
   // request. The serialized owner regains access at readiness.
-  loom_service_preparation_result_t preparation;
+  loom_serve_text_preparation_t preparation;
 };
 
 static iree_const_byte_span_t loom_serve_text_media_projection_metadata(
@@ -163,14 +163,15 @@ void loom_serve_text_media_request_begin(
   request->chat = NULL;
 }
 
-loom_service_preparation_result_t loom_serve_text_media_request_take_result(
+loom_serve_text_preparation_t loom_serve_text_media_request_take_preparation(
     loom_serve_text_media_request_t* request) {
   if (!request) {
-    return (loom_service_preparation_result_t){0};
+    return (loom_serve_text_preparation_t){0};
   }
-  loom_service_preparation_result_t result = request->preparation;
-  request->preparation = (loom_service_preparation_result_t){0};
-  return result;
+  loom_serve_text_preparation_t preparation = request->preparation;
+  request->preparation = (loom_serve_text_preparation_t){0};
+  preparation.location.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_MEDIA;
+  return preparation;
 }
 
 const loom_serve_text_media_input_t* loom_serve_text_media_request_input(
@@ -209,7 +210,7 @@ void loom_serve_text_media_request_free(
     }
     loom_service_finite_result_release(request->results[i].result);
   }
-  iree_status_free(request->preparation.status);
+  iree_status_free(request->preparation.result.status);
   iree_allocator_free(request->host_allocator, request);
 }
 
@@ -329,7 +330,7 @@ bool loom_serve_text_media_projector_offer(
   if (projector->phase != MEDIA_GATHER) {
     return false;
   }
-  if (request->preparation.work != LOOM_SERVICE_WORK_COMPLETED) {
+  if (request->preparation.result.work != LOOM_SERVICE_WORK_COMPLETED) {
     return true;
   }
   request->consumer_bytes = consumer_bytes;
@@ -348,8 +349,7 @@ bool loom_serve_text_media_projector_offer(
     iree_status_t status =
         loom_service_media_image_request_size(&images, &length);
     if (!iree_status_is_ok(status)) {
-      loom_serve_text_preparation_join(&request->preparation,
-                                       LOOM_SERVICE_WORK_DECLINED, status);
+      loom_serve_text_preparation_decline(&request->preparation, status);
       return true;
     }
     if (projector->count == projector->capacity ||
@@ -379,8 +379,8 @@ static void loom_serve_text_media_request_forecast(
   const uint64_t limit = loom_service_finite_model_memory_limit(model);
   if (!loom_service_finite_model_has_memory_forecast(model)) {
     if (limit != UINT64_MAX) {
-      loom_serve_text_preparation_join(
-          &request->preparation, LOOM_SERVICE_WORK_DECLINED,
+      loom_serve_text_preparation_decline(
+          &request->preparation,
           iree_make_status(
               IREE_STATUS_UNIMPLEMENTED,
               "bounded image composition requires a source memory forecast"));
@@ -393,8 +393,9 @@ static void loom_serve_text_media_request_forecast(
       iree_allocator_malloc_array(request->host_allocator, count,
                                   sizeof(*descriptions), (void**)&descriptions);
   if (!iree_status_is_ok(status)) {
-    loom_serve_text_preparation_join(&request->preparation,
-                                     LOOM_SERVICE_WORK_FAILED, status);
+    loom_serve_text_preparation_join(
+        &request->preparation, LOOM_SERVICE_WORK_FAILED,
+        IREE_SV("image preparation failed"), status);
     return;
   }
   for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
@@ -422,8 +423,9 @@ static void loom_serve_text_media_request_forecast(
   }
   iree_allocator_free(request->host_allocator, descriptions);
   if (!iree_status_is_ok(status)) {
-    loom_serve_text_preparation_join(&request->preparation,
-                                     LOOM_SERVICE_WORK_FAILED, status);
+    loom_serve_text_preparation_join(
+        &request->preparation, LOOM_SERVICE_WORK_FAILED,
+        IREE_SV("image preparation failed"), status);
     return;
   }
   // Reject impossible sequential phases before selecting publication order.
@@ -451,8 +453,9 @@ static void loom_serve_text_media_request_forecast(
     }
   }
   if (!iree_status_is_ok(status)) {
-    loom_serve_text_preparation_join(&request->preparation,
-                                     LOOM_SERVICE_WORK_DECLINED, status);
+    loom_serve_text_preparation_join(
+        &request->preparation, LOOM_SERVICE_WORK_DECLINED,
+        IREE_SV("image composition exceeds the serving memory limit"), status);
   }
 }
 
@@ -467,10 +470,10 @@ static iree_status_t loom_serve_text_media_projector_prepare(void* user_data) {
     // A later sibling can exceed the packet extent during gathering after
     // this job was selected. Keep that result through the CPU loan.
     if (!job->request->forecasted &&
-        job->request->preparation.work == LOOM_SERVICE_WORK_COMPLETED) {
+        job->request->preparation.result.work == LOOM_SERVICE_WORK_COMPLETED) {
       loom_serve_text_media_request_forecast(job->request, projector->model);
     }
-    if (job->request->preparation.work != LOOM_SERVICE_WORK_COMPLETED) {
+    if (job->request->preparation.result.work != LOOM_SERVICE_WORK_COMPLETED) {
       continue;
     }
     projector->cohort[valid_count] = job;
@@ -502,17 +505,20 @@ static iree_status_t loom_serve_text_media_projector_prepare(void* user_data) {
                            iree_status_is_out_of_range(decode) ||
                            iree_status_is_unimplemented(decode) ||
                            iree_status_is_data_loss(decode);
-      loom_serve_text_preparation_join(
-          &job->request->preparation,
-          invalid ? LOOM_SERVICE_WORK_DECLINED : LOOM_SERVICE_WORK_FAILED,
-          decode);
+      if (invalid) {
+        loom_serve_text_preparation_decline(&job->request->preparation, decode);
+      } else {
+        loom_serve_text_preparation_join(
+            &job->request->preparation, LOOM_SERVICE_WORK_FAILED,
+            IREE_SV("image decoding failed"), decode);
+      }
     } else if (iree_status_is_ok(status)) {
       iree_status_t rejection = iree_ok_status();
       status = loom_service_finite_model_prepare_request(
           projector->model, projector->packets[i], &job->prepared, &rejection);
       if (!iree_status_is_ok(rejection)) {
-        loom_serve_text_preparation_join(&job->request->preparation,
-                                         LOOM_SERVICE_WORK_DECLINED, rejection);
+        loom_serve_text_preparation_decline(&job->request->preparation,
+                                            rejection);
       }
     }
     // The packet owns its pixels. A returned VM view retains the packet
@@ -606,7 +612,7 @@ static void loom_serve_text_media_projector_select(
   for (iree_host_size_t i = 0; i < projector->count; ++i) {
     loom_serve_text_media_job_t* job = &projector->jobs[i];
     if (!job->request ||
-        job->request->preparation.work != LOOM_SERVICE_WORK_COMPLETED) {
+        job->request->preparation.result.work != LOOM_SERVICE_WORK_COMPLETED) {
       loom_serve_text_media_job_release(job);
       continue;
     }
@@ -730,7 +736,8 @@ const char* loom_serve_text_media_projector_phase(
 // model. A failure with no remaining requester still propagates to the owner.
 static iree_status_t loom_serve_text_media_projector_end_batch(
     iree_host_size_t count, loom_serve_text_media_job_t* const* jobs,
-    loom_service_work_result_t work, iree_status_t status) {
+    loom_service_work_result_t work, iree_string_view_t summary,
+    iree_status_t status) {
   loom_serve_text_media_request_t* first = NULL;
   for (iree_host_size_t i = 0; i < count; ++i) {
     loom_serve_text_media_request_t* request = jobs[i]->request;
@@ -739,10 +746,12 @@ static iree_status_t loom_serve_text_media_projector_end_batch(
     }
     if (!first) {
       first = request;
-    } else if (request->preparation.work == LOOM_SERVICE_WORK_COMPLETED ||
+    } else if (request->preparation.result.work ==
+                   LOOM_SERVICE_WORK_COMPLETED ||
                (work == LOOM_SERVICE_WORK_FAILED &&
-                request->preparation.work == LOOM_SERVICE_WORK_DECLINED)) {
-      loom_serve_text_preparation_join(&request->preparation, work,
+                request->preparation.result.work ==
+                    LOOM_SERVICE_WORK_DECLINED)) {
+      loom_serve_text_preparation_join(&request->preparation, work, summary,
                                        iree_status_clone(status));
     }
   }
@@ -754,7 +763,7 @@ static iree_status_t loom_serve_text_media_projector_end_batch(
     }
     return status;
   }
-  loom_serve_text_preparation_join(&first->preparation, work, status);
+  loom_serve_text_preparation_join(&first->preparation, work, summary, status);
   return iree_ok_status();
 }
 
@@ -796,7 +805,7 @@ iree_status_t loom_serve_text_media_projector_advance(
         }
         status = loom_serve_text_media_projector_end_batch(
             projector->count, projector->cohort, LOOM_SERVICE_WORK_FAILED,
-            status);
+            IREE_SV("image preparation failed"), status);
       }
       // The CPU loan has published one result per owner. Selection drops
       // every sibling of a terminal request before forming the next cohort.
@@ -804,7 +813,7 @@ iree_status_t loom_serve_text_media_projector_advance(
     } else if (!iree_status_is_ok(status)) {
       status = loom_serve_text_media_projector_end_batch(
           projector->cohort_count, projector->cohort, LOOM_SERVICE_WORK_FAILED,
-          status);
+          IREE_SV("image batch preparation failed"), status);
       loom_serve_text_media_projector_complete(projector);
     } else {
       projector->phase = MEDIA_SPECIALIZING;
@@ -847,7 +856,8 @@ iree_status_t loom_serve_text_media_projector_advance(
       loom_service_finite_model_release_batch(projector->model);
       status = loom_serve_text_media_projector_end_batch(
           projector->cohort_count, projector->cohort,
-          LOOM_SERVICE_WORK_DECLINED, result.rejection);
+          LOOM_SERVICE_WORK_DECLINED,
+          iree_make_cstring_view(result.rejection_summary), result.rejection);
       loom_serve_text_media_projector_complete(projector);
       *out_progress = true;
     } else if (result.complete) {
@@ -881,11 +891,12 @@ iree_status_t loom_serve_text_media_projector_advance(
         *out_progress = true;
       } else if (iree_status_is_ok(status) &&
                  admission == LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY) {
+        const iree_string_view_t explanation =
+            IREE_SV("image projection exceeds available capacity");
         status = loom_serve_text_media_projector_end_batch(
             projector->cohort_count, projector->cohort,
-            LOOM_SERVICE_WORK_DECLINED,
-            iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                             "image projection exceeds available capacity"));
+            LOOM_SERVICE_WORK_DECLINED, explanation,
+            iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED, explanation.data));
         loom_runtime_residency_cancel_admission(
             loom_service_finite_model_residency(projector->model));
         loom_service_finite_model_release_batch(projector->model);

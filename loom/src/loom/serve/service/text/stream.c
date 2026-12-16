@@ -148,7 +148,8 @@ static iree_status_t loom_serve_text_stream_complete(
 }
 
 static iree_status_t loom_serve_text_stream_stage_error(
-    loom_serve_text_sink_t* base, const iree_status_t failure) {
+    loom_serve_text_sink_t* base, iree_status_code_t code,
+    iree_string_view_t explanation) {
   loom_serve_text_stream_t* stream = (loom_serve_text_stream_t*)base;
   loom_serve_text_stream_block_reset(&stream->staging);
   stream->staging.complete = true;
@@ -173,7 +174,8 @@ static iree_status_t loom_serve_text_stream_publish(
 }
 
 static iree_status_t loom_serve_text_stream_reply_error(
-    loom_serve_text_sink_t* base, iree_status_t cause, bool* out_delivered) {
+    loom_serve_text_sink_t* base, iree_status_t cause,
+    iree_string_view_t explanation, bool* out_delivered) {
   loom_serve_text_stream_t* stream = (loom_serve_text_stream_t*)base;
   *out_delivered = stream->caller_open;
   stream->status = cause;

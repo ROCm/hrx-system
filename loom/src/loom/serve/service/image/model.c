@@ -1228,6 +1228,7 @@ iree_status_t loom_serve_image_model_advance_batch(
       !iree_any_bit_set(flags, LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL)) {
     out_result->rejection = loom_serve_image_bind_parameters(model);
     if (!iree_status_is_ok(out_result->rejection)) {
+      out_result->rejection_summary = "could not bind image parameters";
       return iree_ok_status();
     }
     const loom_runtime_stage_launch_t* stage = loom_service_executables_stage(
@@ -1250,6 +1251,10 @@ iree_status_t loom_serve_image_model_advance_batch(
             .count = model->invocation.storage_count,
             .requests = model->invocation.storage,
         });
+    if (!iree_status_is_ok(out_result->rejection)) {
+      out_result->rejection_summary =
+          "could not reserve the invocation working set";
+    }
   }
   return iree_ok_status();
 }
