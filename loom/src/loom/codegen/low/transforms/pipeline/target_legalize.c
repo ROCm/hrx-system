@@ -9,15 +9,14 @@
 #include <string.h>
 
 #include "loom/analysis/contract.h"
+#include "loom/codegen/low/lower/report.h"
 #include "loom/codegen/low/lower/source_query.h"
 #include "loom/codegen/low/lower/source_selection.h"
 #include "loom/codegen/low/pipeline/pass_environment.h"
-#include "loom/codegen/low/source_memory_plan.h"
 #include "loom/codegen/low/transforms/pipeline/source_invocation_facts.h"
 #include "loom/codegen/low/transforms/pipeline/target_legalize_options.h"
 #include "loom/codegen/low/transforms/pipeline/target_legalize_preflight.h"
 #include "loom/error/error_catalog.h"
-#include "loom/error/source.h"
 #include "loom/ir/context.h"
 #include "loom/ir/intern_table.h"
 #include "loom/ops/index/ops.h"
@@ -63,7 +62,7 @@ typedef struct loom_low_target_legalize_report_decision_t {
   // Whether a generated descendant expanded vector semantics into lanes.
   bool descendant_scalarized;
   // Weakest alignment that would admit a native projection of this transfer.
-  loom_target_compile_report_transfer_alignment_t transfer_alignment;
+  loom_low_transfer_alignment_t transfer_alignment;
   // Operations created across this source rewrite lineage.
   uint64_t created_op_count;
   // Operations erased across this source rewrite lineage.
@@ -357,8 +356,7 @@ static void loom_low_target_legalize_observe_alignment(
   if (!decision) {
     return;
   }
-  loom_target_compile_report_transfer_alignment_t* transfer =
-      &decision->transfer_alignment;
+  loom_low_transfer_alignment_t* transfer = &decision->transfer_alignment;
   if (!loom_low_target_legalize_report_wants_rows(state)) {
     // Summary collection needs only the presence of an eligible transfer.
     transfer->required_bytes = required_alignment;
@@ -370,43 +368,10 @@ static void loom_low_target_legalize_observe_alignment(
         transfer->lane_count >= lane_count))) {
     return;
   }
-  const uint32_t mask = required_alignment - 1u;
-  const uint32_t offset = (uint32_t)access->static_byte_offset;
-  loom_value_id_t value_id = access->view_value_id;
-  loom_target_compile_report_alignment_source_t source;
-  if (((offset | access->dynamic_displacement_mask) & mask) == 0) {
-    value_id = access->byte_origin_value_id;
-    source =
-        loom_type_is_buffer(loom_module_value_type(state->module, value_id))
-            ? LOOM_TARGET_COMPILE_REPORT_ALIGNMENT_BUFFER
-            : LOOM_TARGET_COMPILE_REPORT_ALIGNMENT_VIEW;
-  } else {
-    // Any fixed nonzero low bits after adding an aligned origin and dynamic
-    // terms rule out an alignment promise, even on the view itself.
-    const uint32_t multiple = (uint32_t)loom_value_fact_displaced_alignment(
-        access->root_minimum_alignment, access->dynamic_displacement_mask);
-    if ((offset & (multiple - 1u) & mask) != 0) {
-      source = LOOM_TARGET_COMPILE_REPORT_ALIGNMENT_LAYOUT;
-    } else if ((access->view_displacement_mask & mask) == 0) {
-      source = LOOM_TARGET_COMPILE_REPORT_ALIGNMENT_VIEW;
-    } else {
-      source = LOOM_TARGET_COMPILE_REPORT_ALIGNMENT_INDEX;
-    }
-  }
-  const loom_value_t* value = loom_module_value(state->module, value_id);
   const loom_block_t* entry = loom_region_const_entry_block(
       loom_func_like_body(state->selection->func));
-  *transfer = (loom_target_compile_report_transfer_alignment_t){
-      .proven_bytes = (uint16_t)access->minimum_alignment,
-      .required_bytes = required_alignment,
-      .lane_count = lane_count,
-      .value_id = value_id,
-      .argument_index =
-          loom_value_is_block_arg(value) && loom_value_def_block(value) == entry
-              ? loom_value_def_index(value)
-              : UINT16_MAX,
-      .source = source,
-  };
+  *transfer = loom_low_classify_transfer_alignment(
+      state->module, entry, access, lane_count, required_alignment);
 }
 
 static uint32_t loom_low_target_legalize_report_lineage_hash(
@@ -799,16 +764,9 @@ static iree_status_t loom_low_target_legalize_publish_report(
         decision->scalarized ? decision->transfer_alignment.required_bytes : 0;
     if (decision->row) {
       if (required_alignment != 0) {
-        decision->row->transfer_alignment = decision->transfer_alignment;
-        decision->row->address_name = loom_module_value_name(
-            state->module, decision->transfer_alignment.value_id);
-        loom_source_range_t range;
-        if (loom_source_resolve((loom_source_resolver_t){0}, state->module,
-                                decision->op->location, &range)) {
-          decision->row->filename = range.filename;
-          decision->row->line = range.start_line;
-          decision->row->column = range.start_column;
-        }
+        loom_low_transfer_site_initialize(state->module, decision->op,
+                                          decision->transfer_alignment,
+                                          &decision->row->transfer);
       }
       status = loom_target_compile_report_record_legalization_row(
           state->compile_report, decision->row);

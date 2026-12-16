@@ -1031,6 +1031,15 @@ loom_cc_test(
 )
 
 loom_cc_library(
+    name = "transfer_alignment",
+    hdrs = ["transfer_alignment.h"],
+    deps = [
+        "//loom/src/loom/ir",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
     name = "planning_statistics",
     srcs = ["planning_statistics.c"],
     hdrs = ["planning_statistics.h"],

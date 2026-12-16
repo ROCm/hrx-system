@@ -18,6 +18,8 @@
 #define LOOM_CODEGEN_LOW_LOWER_REPORT_H_
 
 #include "iree/base/api.h"
+#include "loom/codegen/low/transfer_alignment.h"
+#include "loom/ir/ir.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,7 +35,6 @@ typedef struct loom_low_lower_report_row_vec_t loom_low_lower_report_row_vec_t;
 typedef struct loom_low_lower_selected_plan_t loom_low_lower_selected_plan_t;
 typedef struct loom_low_source_memory_access_plan_t
     loom_low_source_memory_access_plan_t;
-typedef struct loom_op_t loom_op_t;
 
 // Function-local state used only when report rows are requested.
 typedef struct loom_low_lower_report_state_t {
@@ -51,6 +52,19 @@ typedef struct loom_low_lower_report_state_t {
     uint32_t count;
   } memory_expressions;
 } loom_low_lower_report_state_t;
+
+// Classifies the address at which alignment is lost using the access planner's
+// retained origin- and view-relative displacements.
+loom_low_transfer_alignment_t loom_low_classify_transfer_alignment(
+    const loom_module_t* module, const loom_block_t* entry,
+    const loom_low_source_memory_access_plan_t* access, uint32_t lane_count,
+    uint16_t required_alignment);
+
+// Names the address and locates the operation while the source IR is live.
+void loom_low_transfer_site_initialize(const loom_module_t* module,
+                                       const loom_op_t* op,
+                                       loom_low_transfer_alignment_t alignment,
+                                       loom_low_transfer_site_t* out_site);
 
 // Installs emission accounting on the initialized function builder when
 // selection reports are enabled. Builder copies retain the same report owner.

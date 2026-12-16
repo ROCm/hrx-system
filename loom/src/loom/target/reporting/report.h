@@ -12,6 +12,7 @@
 #include "iree/base/api.h"
 #include "loom/analysis/native_layout.h"
 #include "loom/codegen/low/planning_statistics.h"
+#include "loom/codegen/low/transfer_alignment.h"
 #include "loom/ir/scalar_type.h"
 #include "loom/ir/types.h"
 #include "loom/ops/cache.h"
@@ -140,14 +141,15 @@ typedef enum loom_target_compile_report_move_cause_e {
   LOOM_TARGET_COMPILE_REPORT_MOVE_CAUSE_COUNT,
 } loom_target_compile_report_move_cause_t;
 
-typedef enum loom_target_compile_report_source_low_selection_kind_e {
+typedef uint8_t loom_target_compile_report_source_low_selection_kind_t;
+enum loom_target_compile_report_source_low_selection_kind_e {
   // No source-low selection was recorded.
   LOOM_TARGET_COMPILE_REPORT_SOURCE_LOW_SELECTION_NONE = 0,
   // Selection came from a table-driven lowering rule.
   LOOM_TARGET_COMPILE_REPORT_SOURCE_LOW_SELECTION_RULE = 1,
   // Selection came from a target-owned callback plan.
   LOOM_TARGET_COMPILE_REPORT_SOURCE_LOW_SELECTION_PLAN = 2,
-} loom_target_compile_report_source_low_selection_kind_t;
+};
 
 typedef enum loom_target_compile_report_allocation_failure_blocking_kind_e {
   // No specific blocking constraint was recorded.
@@ -1192,16 +1194,18 @@ typedef struct loom_target_compile_report_source_low_row_t {
   uint32_t source_op_kind;
   // Selection mechanism used for this source operation.
   loom_target_compile_report_source_low_selection_kind_t selection_kind;
+  // Source scalar type for |native_transition_facts| when present.
+  loom_scalar_type_t native_transition_source_type;
+  // Destination scalar type for |native_transition_facts| when present.
+  loom_scalar_type_t native_transition_destination_type;
   // Stable target-owned key identifying the selected plan variant, if any.
   iree_string_view_t plan_key;
   // Generated native contraction placement selected for this source op.
   const loom_native_contraction_facts_t* native_contraction_facts;
   // Generated native source-owner movement selected for this source op.
   const loom_native_transition_facts_t* native_transition_facts;
-  // Source scalar type for |native_transition_facts| when present.
-  loom_scalar_type_t native_transition_source_type;
-  // Destination scalar type for |native_transition_facts| when present.
-  loom_scalar_type_t native_transition_destination_type;
+  // Alignment-limited scalar memory plan, or NULL. Owned by the report.
+  const loom_low_transfer_site_t* transfer;
   // First low descriptor key emitted by this source op, if any.
   iree_string_view_t descriptor_key;
   // First low descriptor semantic tag emitted by this source op, if any.
@@ -1891,35 +1895,6 @@ typedef struct loom_target_compile_report_math_row_t {
   uint64_t erased_op_count;
 } loom_target_compile_report_math_row_t;
 
-// Address coordinate at which a stronger guarantee could reach a transfer.
-typedef uint8_t loom_target_compile_report_alignment_source_t;
-enum loom_target_compile_report_alignment_source_e {
-  // Displacements from this buffer preserve the required alignment.
-  LOOM_TARGET_COMPILE_REPORT_ALIGNMENT_BUFFER,
-  // Displacements from this view preserve the required alignment.
-  LOOM_TARGET_COMPILE_REPORT_ALIGNMENT_VIEW,
-  // An aligned base alone does not prove the indexed address aligned.
-  LOOM_TARGET_COMPILE_REPORT_ALIGNMENT_INDEX,
-  // A fixed byte residue contradicts the required alignment.
-  LOOM_TARGET_COMPILE_REPORT_ALIGNMENT_LAYOUT,
-};
-
-// One otherwise eligible native transfer observed during legalization.
-typedef struct loom_target_compile_report_transfer_alignment_t {
-  // Proven byte alignment of the effective address.
-  uint16_t proven_bytes;
-  // Smallest useful alignment among probed native rules, or zero if absent.
-  uint16_t required_bytes;
-  // Number of source lanes handled by the rule at that alignment.
-  uint32_t lane_count;
-  // Module-local SSA identity of the buffer or view.
-  loom_value_id_t value_id;
-  // Entry argument ordinal when the address is an argument, or UINT16_MAX.
-  uint16_t argument_index;
-  // Address or displacement that limits the transfer.
-  loom_target_compile_report_alignment_source_t source;
-} loom_target_compile_report_transfer_alignment_t;
-
 // One target-legalization decision row copied into a compile report.
 typedef struct loom_target_compile_report_legalization_row_t {
   // Source function symbol containing the legalized source operation.
@@ -1965,15 +1940,7 @@ typedef struct loom_target_compile_report_legalization_row_t {
   // Operations erased by the deciding rewrite and generated descendants.
   uint64_t erased_op_count;
   // Native vector transfer lost to address alignment during scalarization.
-  loom_target_compile_report_transfer_alignment_t transfer_alignment;
-  // Original address name, when retained.
-  iree_string_view_t address_name;
-  // Source file of the transfer, when a single file location is available.
-  iree_string_view_t filename;
-  // One-based source line, or zero when unavailable.
-  uint32_t line;
-  // One-based source column, or zero when unavailable.
-  uint32_t column;
+  loom_low_transfer_site_t transfer;
 } loom_target_compile_report_legalization_row_t;
 
 // Releases storage whose lifetime is retained by a compile report.
@@ -2084,6 +2051,8 @@ typedef struct loom_target_compile_report_t {
   loom_target_compile_report_emission_breakdown_t emission_breakdown;
   // Number of source operations selected during source-to-low lowering.
   uint64_t source_low_selected_op_count;
+  // Vector transfers emitted by scalar plans below their alignment cutoff.
+  uint64_t source_low_alignment_limited_op_count;
   // Number of low operations emitted during source-to-low lowering.
   uint64_t source_low_emitted_op_count;
   // Largest expansion without a plan/descriptor key for a selection summary.
@@ -2185,6 +2154,8 @@ typedef struct loom_target_compile_report_t {
   loom_target_compile_report_row_list_t config_binding_rows;
   // Owned per-selection rows when SOURCE_LOW_ROWS is requested.
   loom_target_compile_report_row_list_t source_low_rows;
+  // Sparse site storage referenced by affected source-to-Low detail rows.
+  loom_target_compile_report_row_list_t source_low_transfer_sites;
   // Owned source function target-selection rows.
   loom_target_compile_report_row_list_t source_low_target_rows;
   // Owned source transform decision rows.

@@ -12,6 +12,7 @@
 #include "loom/codegen/low/source_memory_plan.h"
 #include "loom/ops/low/ops.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/target/arch/amd/xdna/aie/vector_memory.h"
 #include "loom/target/arch/amd/xdna/aie2p/contracts/core_lower_rules.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/vector_packet.h"
@@ -115,7 +116,7 @@ static bool loom_aie2p_vector_transfer_access(
     const loom_low_source_memory_access_plan_t* access) {
   // Local SRAM transfers have no cache fields. A locality hint leaves
   // packet eligibility and the access flags unchanged.
-  if (access->minimum_alignment >= 16 ||
+  if (access->minimum_alignment >= LOOM_AIE_MIN_VECTOR_TRANSFER_BYTES ||
       access->vector_offset_kind != LOOM_LOW_SOURCE_MEMORY_VECTOR_OFFSET_NONE ||
       access->vector_lane_byte_stride != access->element_byte_count) {
     return false;
@@ -229,6 +230,8 @@ void loom_aie2p_describe_vector_transfer_plan(
               ? IREE_SV("memory.load.underaligned.scalar-packets")
               : IREE_SV("memory.store.underaligned.scalar-packets"),
       .cache_policy = loom_low_source_memory_unencoded_cache_policy(access),
+      .minimum_vector_bytes = LOOM_AIE_MIN_VECTOR_TRANSFER_BYTES,
+      .scalar_transfer = access,
   };
 }
 

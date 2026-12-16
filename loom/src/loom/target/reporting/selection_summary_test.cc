@@ -295,6 +295,47 @@ TEST_F(SelectionSummaryTest, MergingOwnsIndexAfterEntryStorageIsReleased) {
   }
 }
 
+TEST_F(SelectionSummaryTest, MergedRowsOwnAlignmentEvidence) {
+  loom_target_compile_report_t entry;
+  loom_target_compile_report_initialize(iree_allocator_system(), &entry);
+  entry.requested_detail_flags =
+      LOOM_TARGET_COMPILE_REPORT_DETAIL_SOURCE_LOW_ROWS;
+  report_.requested_detail_flags = entry.requested_detail_flags;
+  loom_low_transfer_site_t site = {
+      .alignment =
+          {
+              .proven_bytes = 1,
+              .required_bytes = 16,
+              .lane_count = 64,
+              .source = LOOM_LOW_ALIGNMENT_LAYOUT,
+              .scalar_element_bytes = 1,
+          },
+      .address_name = IREE_SVL("tile"),
+  };
+  Selection row = {
+      .function_name = IREE_SVL("copy"),
+      .source_op_name = IREE_SVL("vector.load"),
+      .selection_kind = LOOM_TARGET_COMPILE_REPORT_SOURCE_LOW_SELECTION_PLAN,
+      .plan_key = IREE_SVL("transfer"),
+      .transfer = &site,
+      .emitted_low_op_count = 131,
+  };
+  IREE_ASSERT_OK(
+      loom_target_compile_report_record_source_low_row(&entry, &row));
+  site = {};
+  IREE_ASSERT_OK(loom_target_compile_report_merge_evidence(&report_, &entry));
+  loom_target_compile_report_deinitialize(&entry);
+
+  EXPECT_EQ(report_.source_low_alignment_limited_op_count, 1u);
+  ASSERT_EQ(report_.source_low_rows.count, 1u);
+  const auto* retained = static_cast<const Selection*>(
+      loom_target_compile_report_vec_const_rows(report_.source_low_rows.head));
+  ASSERT_NE(retained->transfer, nullptr);
+  EXPECT_EQ(retained->transfer->alignment.required_bytes, 16u);
+  EXPECT_TRUE(iree_string_view_equal(retained->transfer->address_name,
+                                     IREE_SV("tile")));
+}
+
 TEST_F(SelectionSummaryTest, EvidenceMergeDoesNotRecordAnArtifactEntry) {
   loom_target_compile_report_t source;
   loom_target_compile_report_initialize(iree_allocator_system(), &source);

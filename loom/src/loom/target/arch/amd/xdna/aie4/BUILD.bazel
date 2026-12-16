@@ -402,6 +402,7 @@ loom_check_test_suite(
         "predicates.loom-test",
         "receive.loom-test",
         "stream.loom-test",
+        "transfer_alignment.loom-test",
         "transport.loom-test",
     ],
     target_compatible_with = loom_config_compatible_with(["//loom/config/emit:aie4_elf"]),

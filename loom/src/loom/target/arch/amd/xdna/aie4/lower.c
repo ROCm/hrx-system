@@ -384,6 +384,8 @@ static iree_status_t loom_aie4_describe_plan(
         .plan_key = IREE_SV("memory.vector.cursor"),
         .cache_policy =
             loom_low_source_memory_unencoded_cache_policy(plan.target_data),
+        .minimum_vector_bytes = LOOM_AIE_MIN_VECTOR_TRANSFER_BYTES,
+        .scalar_transfer = plan.target_data,
     };
     return iree_ok_status();
   }

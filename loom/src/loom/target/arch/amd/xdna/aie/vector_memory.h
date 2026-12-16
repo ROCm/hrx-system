@@ -13,6 +13,9 @@
 extern "C" {
 #endif
 
+// Smallest naturally aligned vector access to tile memory on AIE2P and AIE4.
+enum { LOOM_AIE_MIN_VECTOR_TRANSFER_BYTES = 16 };
+
 // Selects tile-memory packets using the core's transfer and compute contracts.
 // Register for unsupported vector loads and all vector stores. A legal store
 // can still carry the result of a computation that needs multiple packets.

@@ -77,6 +77,8 @@ void loom_target_compile_report_deinitialize(
   loom_target_compile_report_row_list_deinitialize(allocator,
                                                    &report->source_low_rows);
   loom_target_compile_report_row_list_deinitialize(
+      allocator, &report->source_low_transfer_sites);
+  loom_target_compile_report_row_list_deinitialize(
       allocator, &report->source_low_target_rows);
   loom_target_compile_report_row_list_deinitialize(
       allocator, &report->source_low_transform_rows);
@@ -809,6 +811,8 @@ static void loom_target_compile_report_merge_evidence_summary(
   report->source_low_unkeyed_maximum_emitted_op_count =
       iree_max(report->source_low_unkeyed_maximum_emitted_op_count,
                entry_report->source_low_unkeyed_maximum_emitted_op_count);
+  report->source_low_alignment_limited_op_count +=
+      entry_report->source_low_alignment_limited_op_count;
   loom_target_compile_report_merge_legalization_summary(report, entry_report);
   if (first_entry) {
     report->function_name = entry_report->function_name;
@@ -1288,6 +1292,27 @@ loom_target_compile_report_record_source_low_selection_summary_row(
   return iree_ok_status();
 }
 
+// Lowering and per-entry reports can be retired immediately after recording.
+// Only scalar memory plans carry a site, which must follow the row's lifetime.
+static iree_status_t loom_target_compile_report_append_source_low_detail(
+    loom_target_compile_report_t* report,
+    const loom_target_compile_report_source_low_row_t* row) {
+  if (!row->transfer || iree_allocator_is_null(report->allocator)) {
+    return loom_target_compile_report_row_list_append(
+        &report->source_low_rows, sizeof(*row), report->allocator, row);
+  }
+  loom_target_compile_report_row_list_t* sites =
+      &report->source_low_transfer_sites;
+  IREE_RETURN_IF_ERROR(loom_target_compile_report_row_list_append(
+      sites, sizeof(*row->transfer), report->allocator, row->transfer));
+  const loom_low_transfer_site_t* tail = (const loom_low_transfer_site_t*)
+      loom_target_compile_report_vec_const_rows(sites->tail);
+  loom_target_compile_report_source_low_row_t copy = *row;
+  copy.transfer = &tail[sites->tail->count - 1];
+  return loom_target_compile_report_row_list_append(
+      &report->source_low_rows, sizeof(copy), report->allocator, &copy);
+}
+
 static iree_status_t loom_target_compile_report_append_evidence_rows(
     loom_target_compile_report_t* report,
     const loom_target_compile_report_t* entry_report,
@@ -1418,10 +1443,18 @@ static iree_status_t loom_target_compile_report_append_evidence_rows(
                        LOOM_TARGET_COMPILE_REPORT_DETAIL_SOURCE_LOW_ROWS)) {
     if (loom_target_compile_report_wants_details(
             report, LOOM_TARGET_COMPILE_REPORT_DETAIL_SOURCE_LOW_ROWS)) {
-      IREE_RETURN_IF_ERROR(loom_target_compile_report_row_list_append_all(
-          &report->source_low_rows, &entry_report->source_low_rows,
-          sizeof(loom_target_compile_report_source_low_row_t),
-          report->allocator));
+      for (const loom_target_compile_report_vec_t* vec =
+               entry_report->source_low_rows.head;
+           vec != NULL; vec = vec->next) {
+        const loom_target_compile_report_source_low_row_t* rows =
+            (const loom_target_compile_report_source_low_row_t*)
+                loom_target_compile_report_vec_const_rows(vec);
+        for (iree_host_size_t i = 0; i < vec->count; ++i) {
+          IREE_RETURN_IF_ERROR(
+              loom_target_compile_report_append_source_low_detail(report,
+                                                                  &rows[i]));
+        }
+      }
       IREE_RETURN_IF_ERROR(loom_target_compile_report_row_list_append_all(
           &report->loop_pipeline_stage_rows,
           &entry_report->loop_pipeline_stage_rows,
@@ -1586,6 +1619,8 @@ iree_status_t loom_target_compile_report_merge_function_evidence(
       &report->subgroup_access_summary,
       &function_report->subgroup_access_summary);
 
+  report->source_low_alignment_limited_op_count +=
+      function_report->source_low_alignment_limited_op_count;
   loom_target_compile_report_merge_legalization_summary(report,
                                                         function_report);
 
@@ -1782,9 +1817,10 @@ iree_status_t loom_target_compile_report_record_source_low_row(
   report->detail_flags |= LOOM_TARGET_COMPILE_REPORT_DETAIL_SOURCE_LOW_ROWS;
   if (loom_target_compile_report_wants_details(
           report, LOOM_TARGET_COMPILE_REPORT_DETAIL_SOURCE_LOW_ROWS)) {
-    IREE_RETURN_IF_ERROR(loom_target_compile_report_row_list_append(
-        &report->source_low_rows, sizeof(*row), report->allocator, row));
+    IREE_RETURN_IF_ERROR(
+        loom_target_compile_report_append_source_low_detail(report, row));
   }
+  report->source_low_alignment_limited_op_count += row->transfer != NULL;
   if (row->emitted_low_op_count == 0) {
     return iree_ok_status();
   }
@@ -1931,7 +1967,7 @@ iree_status_t loom_target_compile_report_record_legalization_row(
     const loom_target_compile_report_legalization_row_t* row) {
   loom_target_compile_report_record_legalization_summary(
       report, row->action, row->legalizer_strategy, row->scalarized,
-      row->transfer_alignment.required_bytes, row->created_op_count);
+      row->transfer.alignment.required_bytes, row->created_op_count);
   return loom_target_compile_report_row_list_append(
       &report->target_legalization_rows, sizeof(*row), report->allocator, row);
 }

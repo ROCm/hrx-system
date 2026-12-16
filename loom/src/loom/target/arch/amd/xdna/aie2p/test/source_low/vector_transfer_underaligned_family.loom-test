@@ -26,7 +26,7 @@ func.def @load_complete_element_family(%i8_source: buffer, %e4m3_source: buffer,
 }
 
 // ----
-CHECK-COUNT-10: COMPILE-REPORT: source_low[*] function=load_complete_element_family source_op=vector.load selection=plan plan_key=memory.load.underaligned.scalar-packets *
+CHECK-COUNT-10: COMPILE-REPORT: source_low[*] function=load_complete_element_family source_op=vector.load selection=plan plan_key=memory.load.underaligned.scalar-packets * required_bytes=16 payload_bytes=* address_source=buffer *
 
 // ====
 
@@ -130,8 +130,9 @@ func.def @load_alignment_boundary(%under_source: buffer, %native_source: buffer)
 
 // ----
 CHECK-NOT: COMPILE-REPORT: target_legalization[*] function=load_alignment_boundary source_op=vector.load * scalarized=true *
+CHECK: COMPILE-REPORT: source_low * alignment_limited=1
 CHECK-COUNT-2: COMPILE-REPORT: source_low[*] function=load_alignment_boundary source_op=vector.load *
-CHECK-COUNT-1: COMPILE-REPORT: source_low[*] function=load_alignment_boundary source_op=vector.load selection=plan plan_key=memory.load.underaligned.scalar-packets *
+CHECK-COUNT-1: COMPILE-REPORT: source_low[*] function=load_alignment_boundary source_op=vector.load selection=plan plan_key=memory.load.underaligned.scalar-packets * proven_bytes=8 required_bytes=16 payload_bytes=32 address_source=buffer *
 
 // ====
 
@@ -172,7 +173,7 @@ func.def @store_packets(%bytes: vector<64xi8>, %halves: vector<32xi16>, %words: 
 }
 
 // ----
-CHECK-COUNT-4: COMPILE-REPORT: source_low[*] function=store_packets source_op=vector.store selection=plan plan_key=memory.store.underaligned.scalar-packets *
+CHECK-COUNT-4: COMPILE-REPORT: source_low[*] function=store_packets source_op=vector.store selection=plan plan_key=memory.store.underaligned.scalar-packets * required_bytes=16 payload_bytes=64 address_source=buffer address=%output *
 
 // ====
 
