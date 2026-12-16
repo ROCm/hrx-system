@@ -25,7 +25,7 @@ typedef struct loom_xdna_worker_capture_t {
 } loom_xdna_worker_capture_t;
 
 typedef struct loom_xdna_worker_storage_t {
-  // Captures in source worker argument order, allocated in the pass arena.
+  // Pass-owned captures grouped by their allocation's load address.
   loom_xdna_worker_capture_t* accesses;
   // Number of captures requiring a core address.
   iree_host_size_t count;
@@ -53,18 +53,21 @@ iree_status_t loom_xdna_worker_cursor_advance(
     loom_value_id_t origin, loom_value_id_t cursor, loom_location_id_t location,
     loom_value_id_t* out_record, loom_value_id_t* out_next);
 
-// Bind a helper returning |address| in the core's load window. The view
-// displacement is relative to that exact allocation or channel slot base.
-iree_status_t loom_xdna_worker_storage_value(
-    loom_builder_t* builder, loom_symbol_ref_t helper, uint32_t address,
-    uint32_t byte_offset, loom_type_t type, loom_location_id_t location,
-    loom_value_id_t* out_value);
+// Invokes the helper for an allocation or channel slot in the core's load
+// window. The returned buffer retains the alignment of the placed address.
+iree_status_t loom_xdna_worker_storage_base(loom_builder_t* builder,
+                                            loom_symbol_ref_t helper,
+                                            uint32_t address,
+                                            loom_location_id_t location,
+                                            loom_value_id_t* out_buffer);
 
-// Fold a selected capture into its clone. No payload moves.
-iree_status_t loom_xdna_worker_bind_capture(
+// Binds all captures of the allocation at |*next_capture| through one base
+// returned by |helper|. Advances to the first capture of the next allocation.
+iree_status_t loom_xdna_worker_bind_allocation(
     loom_rewriter_t* rewriter,
     const loom_pipeline_worker_materialization_t* instance,
-    const loom_xdna_worker_capture_t* capture, loom_symbol_ref_t helper);
+    const loom_xdna_worker_storage_t* storage, loom_symbol_ref_t helper,
+    iree_host_size_t* next_capture);
 
 // Chooses a fresh helper name from the short backend family and a running
 // suffix, without building a second index over the module's symbols.

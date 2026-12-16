@@ -82,20 +82,27 @@ class NativeStorageTest : public ::testing::Test {
                                     loom_dim_pack_static(2), encoding_id);
     types_[3] = loom_type_shaped_1d(LOOM_TYPE_VIEW, LOOM_SCALAR_TYPE_I16,
                                     loom_dim_pack_static(1), 0);
-    types_[4] = types_[5] = types_[1];
+    types_[4] = types_[1];
+    types_[5] = loom_type_buffer();
     source_.function = Function(&source_return_);
     uint16_t count;
     arguments_ = loom_func_like_arg_ids(source_.function, &count);
-    allocation_ = {
-        .root_value_id = arguments_[0],
-        .pool_index = pool,
-        .byte_length = 64,
-        .byte_alignment = 64,
-    };
-    placement_ = {.source = &allocation_, .byte_offset = 128};
-    binding_ = {arguments_[0], &placement_};
-    invocation_.allocations = &binding_;
-    invocation_.allocation_count = 1;
+    const loom_value_id_t roots[] = {arguments_[0], arguments_[5]};
+    for (size_t i = 0; i < IREE_ARRAYSIZE(roots); ++i) {
+      allocations_[i] = {
+          .root_value_id = roots[i],
+          .pool_index = pool,
+          .byte_length = 64,
+          .byte_alignment = 64,
+      };
+      placements_[i] = {
+          .source = &allocations_[i],
+          .byte_offset = 128 + i * 64,
+      };
+      bindings_[i] = {roots[i], &placements_[i]};
+    }
+    invocation_.allocations = bindings_;
+    invocation_.allocation_count = IREE_ARRAYSIZE(bindings_);
     IREE_ASSERT_OK(loom_value_fact_table_initialize(&source_.facts, &arena_,
                                                     module_->values.count));
     loom_type_registry_configure_fact_context(&source_.facts.context);
@@ -111,6 +118,9 @@ class NativeStorageTest : public ::testing::Test {
         &source_.facts.context, buffer, &facts));
     IREE_ASSERT_OK(
         loom_value_fact_table_define(&source_.facts, arguments_[0], facts));
+    // Interleave a separate dense allocation with the first buffer's views.
+    const loom_value_id_t view_roots[] = {roots[1], roots[0], roots[0],
+                                          arguments_[4]};
     const int64_t offsets[] = {0, 20, 6, 0};
     const int64_t lengths[] = {64, 24, 2, 64};
     const uint8_t address_alignment_log2[] = {6, 2, 1, 6};
@@ -124,9 +134,9 @@ class NativeStorageTest : public ::testing::Test {
           .footprint_byte_length = loom_value_facts_exact_i64(lengths[i - 1]),
           .address_alignment_log2 = address_alignment_log2[i - 1],
           .root_minimum_alignment_log2 = 6,
-          .root_value_id = i == 4 ? arguments_[4] : arguments_[0],
-          .byte_origin_value_id = i == 4 ? arguments_[4] : arguments_[0],
-          .buffer_value_id = i == 4 ? LOOM_VALUE_ID_INVALID : arguments_[0],
+          .root_value_id = view_roots[i - 1],
+          .byte_origin_value_id = view_roots[i - 1],
+          .buffer_value_id = i == 4 ? LOOM_VALUE_ID_INVALID : view_roots[i - 1],
           .static_element_byte_count = static_element_byte_count,
           .memory_space = memory_space,
       };
@@ -209,28 +219,30 @@ class NativeStorageTest : public ::testing::Test {
   loom_aie2p_native_worker_t worker_ = {};
   // Shared owner of source arguments and already inferred facts.
   loom_pipeline_worker_t source_ = {};
-  // Buffer, dense/strided/subword views, external view, and dead view.
+  // Buffer, dense/strided/subword views, external view, and unused buffer.
   loom_type_t types_[6] = {};
   // Original immutable formal identities.
   const loom_value_id_t* arguments_ = nullptr;
   // Source uses must remain untouched by consuming materialization.
   loom_op_t* source_return_ = nullptr;
-  // Source-owned allocation extent and alignment.
-  loom_pipeline_resource_allocation_t allocation_ = {};
-  // Final placement includes a nonzero offset in its pool.
-  loom_pipeline_storage_allocation_t placement_ = {};
-  // Indexed root-to-placement binding.
-  loom_pipeline_invocation_allocation_t binding_ = {};
+  // Concurrent allocations in one SRAM pool.
+  loom_pipeline_resource_allocation_t allocations_[2] = {};
+  // Adjacent placements with distinct base alignments.
+  loom_pipeline_storage_allocation_t placements_[2] = {};
+  // Indexed root-to-placement bindings.
+  loom_pipeline_invocation_allocation_t bindings_[2] = {};
   // Construction occurrence owns the root binding.
   loom_pipeline_invocation_t invocation_ = {};
 };
 
 TEST_F(NativeStorageTest, LocalAliasesRetainBaseAndDisplacement) {
   Select();
-  const uint32_t offsets[] = {0, 0, 20, 6};
+  const uint32_t arguments[] = {0, 2, 3, 1};
+  const uint32_t offsets[] = {0, 20, 6, 0};
   for (size_t i = 0; i < 4; ++i) {
-    EXPECT_EQ(worker_.storage.accesses[i].argument, arguments_[i]);
-    EXPECT_EQ(worker_.storage.accesses[i].address, 0x70000u + 128);
+    EXPECT_EQ(worker_.storage.accesses[i].argument, arguments_[arguments[i]]);
+    EXPECT_EQ(worker_.storage.accesses[i].address,
+              0x70000u + (i == 3 ? 192 : 128));
     EXPECT_EQ(worker_.storage.accesses[i].byte_offset, offsets[i]);
   }
 }
@@ -240,9 +252,9 @@ TEST_F(NativeStorageTest, NeighborChangesApertureWithoutMovingStorage) {
   Select();
   EXPECT_EQ(worker_.storage.accesses[0].address, 0x40000u + 128);
   EXPECT_EQ(worker_.storage.accesses[2].address, 0x40000u + 128);
-  EXPECT_EQ(worker_.storage.accesses[2].byte_offset, 20u);
-  EXPECT_EQ(worker_.storage.accesses[3].address, 0x40000u + 128);
-  EXPECT_EQ(worker_.storage.accesses[3].byte_offset, 6u);
+  EXPECT_EQ(worker_.storage.accesses[1].byte_offset, 20u);
+  EXPECT_EQ(worker_.storage.accesses[3].address, 0x40000u + 192);
+  EXPECT_EQ(worker_.storage.accesses[2].byte_offset, 6u);
 }
 
 TEST_F(NativeStorageTest, ReconstructionPreservesTypesAndOnlyRewritesInstance) {
@@ -271,20 +283,25 @@ TEST_F(NativeStorageTest, ReconstructionPreservesTypesAndOnlyRewritesInstance) {
       continue;
     }
     EXPECT_FALSE(loom_module_value_has_uses(module_, arguments[i]));
-    auto* aligned = loom_value_def_op(loom_module_value(module_, replacement));
+    auto root = replacement;
     if (i != 0) {
-      ASSERT_TRUE(loom_buffer_view_isa(aligned));
+      const auto* view =
+          loom_value_def_op(loom_module_value(module_, replacement));
+      ASSERT_TRUE(loom_buffer_view_isa(view));
       const auto* offset = loom_value_def_op(
-          loom_module_value(module_, loom_buffer_view_byte_offset(aligned)));
-      EXPECT_EQ(loom_index_constant_value(offset).i64,
-                worker_.storage.accesses[i].byte_offset);
-      aligned = loom_value_def_op(
-          loom_module_value(module_, loom_buffer_view_buffer(aligned)));
+          loom_module_value(module_, loom_buffer_view_byte_offset(view)));
+      const int64_t offsets[] = {0, 0, 20, 6};
+      EXPECT_EQ(loom_index_constant_value(offset).i64, offsets[i]);
+      root = loom_buffer_view_buffer(view);
+      EXPECT_EQ(root == loom_op_operands(result)[0], i != 1);
     }
+    const auto* scoped = loom_value_def_op(loom_module_value(module_, root));
+    ASSERT_TRUE(loom_buffer_assume_noalias_isa(scoped));
+    const auto* aligned = loom_value_def_op(loom_module_value(
+        module_, loom_buffer_assume_noalias_buffers(scoped).values[0]));
     ASSERT_TRUE(loom_buffer_assume_alignment_isa(aligned));
-    // The placement supplies 128-byte base alignment to all four aliases.
-    // The 20- and 6-byte view offsets remain outside the base assumption.
-    EXPECT_EQ(loom_buffer_assume_alignment_minimum_alignment(aligned), 128);
+    EXPECT_EQ(loom_buffer_assume_alignment_minimum_alignment(aligned),
+              i == 1 ? 64 : 128);
   }
 }
 
