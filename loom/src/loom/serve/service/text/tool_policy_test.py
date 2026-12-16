@@ -268,6 +268,52 @@ func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64, b
                 )
                 self.assertFalse(value["reusable"])
 
+    def test_grouped_xml_calls_have_individual_ids_and_history(self):
+        # Keep the fixture's control-token handling and decode its tool suffix
+        # with the optional XML import before returning records to the host.
+        control = CONTROL.read_text(encoding="utf-8").replace(
+            "func.def public @parse_tools(", "func.def @tool_suffix("
+        )
+        control += """
+func.decl import("tools") @parse_xml(%schemas: buffer, %text: buffer, %truncated: i64) -> (buffer)
+func.def public @parse_tools(%schemas: buffer, %response: buffer, %controls: buffer, %truncated: i64, %origin: i64) -> (buffer) {
+  %suffix = func.call @tool_suffix(%schemas, %response, %controls, %truncated, %origin) : (buffer, buffer, buffer, i64, i64) -> (buffer)
+  %calls = func.call @parse_xml(%schemas, %suffix, %truncated) : (buffer, buffer, i64) -> (buffer)
+  func.return %calls : buffer
+}
+"""
+        group = (
+            b"<tool_call><function=read><parameter=path>a</parameter></function>"
+            b"<function=list></function></tool_call>"
+        )
+        partial = b"<tool_call><function=discard></function><function="
+        for stream in (False, True):
+            for tail in (b"", partial):
+                with self.subTest(stream=stream, truncated=bool(tail)):
+                    result = self.execute(
+                        [*b"Checking.\n", 129, *group, *tail],
+                        stream=stream,
+                        control_source=control,
+                        chunk_size=1,
+                        checker_args=("--response_truncated=true",) if tail else (),
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    value = json.loads(result.stdout)
+                    expected = [
+                        {"id": "call_1_0", **self.call()},
+                        {"id": "call_1_1", **self.call("list", "{}")},
+                    ]
+                    if stream:
+                        for index, call in enumerate(expected):
+                            call["index"] = index
+                    self.assertEqual(value["tool_calls"], expected)
+                    self.assertEqual(value["content"], "Checking.\n")
+                    self.assertEqual(
+                        value["checkpoint"],
+                        value["prompt"] + 'Checking.\nread: {"path":"a"}\nlist: {}\n\n',
+                    )
+                    self.assertFalse(value["reusable"])
+
     def test_later_invalid_record_publishes_no_partial_result(self):
         invalid = (
             {"type": "function", "function": {"name": "read"}},
