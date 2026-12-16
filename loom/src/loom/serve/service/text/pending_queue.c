@@ -212,15 +212,16 @@ iree_status_t loom_serve_text_pending_queue_prepare(
     const loom_serve_text_chat_policy_t* policy =
         loom_serve_text_model_chat_policy(queue->model);
     if (pending->protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION) {
-      out_preparation->stage = LOOM_SERVE_TEXT_REQUEST_STAGE_COMPLETION;
+      out_preparation->location.stage =
+          LOOM_SERVE_TEXT_REQUEST_STAGE_COMPLETION;
       status = loom_serve_text_completion_initialize(
           policy, name, document, pending->receipt.serial, default_max_tokens,
           queue->host_allocator, &pending->chat);
     } else {
-      out_preparation->stage = LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT;
       status = loom_serve_text_chat_initialize(
           policy, name, document, pending->receipt.serial, 0,
-          default_max_tokens, queue->host_allocator, &pending->chat);
+          default_max_tokens, queue->host_allocator, &pending->chat,
+          &out_preparation->location);
     }
     iree_vm_buffer_release(document.body);
     document.body = NULL;
@@ -230,8 +231,9 @@ iree_status_t loom_serve_text_pending_queue_prepare(
         pending->checkpoint || encodes ? loom_serve_text_pending_queue_prefix(
                                              queue, queue->prepared.session)
                                        : (loom_serve_text_input_prefix_t){0};
-    out_preparation->stage = encodes ? LOOM_SERVE_TEXT_REQUEST_STAGE_SEQUENCE
-                                     : LOOM_SERVE_TEXT_REQUEST_STAGE_INPUT;
+    out_preparation->location.stage =
+        encodes ? LOOM_SERVE_TEXT_REQUEST_STAGE_SEQUENCE
+                : LOOM_SERVE_TEXT_REQUEST_STAGE_INPUT;
     status = loom_serve_text_pending_request_prepare(
         pending, queue->model, document.body, prefix, geometry,
         queue->host_allocator);

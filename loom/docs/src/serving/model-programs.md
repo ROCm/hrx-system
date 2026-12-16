@@ -576,6 +576,14 @@ executable arguments, or repair calls. Those operations belong to the harness.
 Native admission passes model-specific request fields through without imposing
 a tool-choice or template-option vocabulary. Source policy consumes the fields
 needed for its own prompt, sampling, and output representation.
+
+When a history call violates a model-specific rule, `render_tool` can use
+`input.require` to explain the rule to the caller. The service supplies the
+message and call indices in the [client error](http-profiles.md#tools-and-output).
+A rejection from `chat_message` refers to the whole message, even if several
+calls have already rendered. A short explanation of the violated rule lets
+the caller correct the request without echoing private argument values.
+
 `render_tool` must preserve the call data when formatting the next turn, and
 `complete_text` can authorize retained state reuse only when its canonical
 bytes match the generated history. For automatic reuse the service also

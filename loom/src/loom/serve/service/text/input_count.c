@@ -90,11 +90,10 @@ iree_status_t loom_serve_text_input_count_run(
   if (out_result->work != LOOM_SERVICE_WORK_COMPLETED) {
     IREE_RETURN_AND_END_ZONE(z0, iree_ok_status());
   }
-  out_preparation->stage = LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT;
   iree_status_t status = loom_serve_text_chat_initialize(
       policy, name, document, request->receipt.serial,
       LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT, default_max_tokens,
-      queue->host_allocator, &chat);
+      queue->host_allocator, &chat, &out_preparation->location);
   // Counting validates options but never binds them to a row.
   iree_vm_buffer_release(chat.options);
   chat.options = NULL;
@@ -102,7 +101,7 @@ iree_status_t loom_serve_text_input_count_run(
   loom_serve_text_media_span_t* media_spans = NULL;
   iree_host_size_t media_span_count = 0;
   if (iree_status_is_ok(status)) {
-    out_preparation->stage = LOOM_SERVE_TEXT_REQUEST_STAGE_INPUT;
+    out_preparation->location.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_INPUT;
     status = loom_serve_text_chat_prepare_input(
         &chat, 0, LOOM_SERVE_TEXT_CHAT_INPUT_RENDERED,
         LOOM_SERVE_TEXT_CHAT_BOUNDARY_FRESH, context_capacity, 0,
@@ -148,7 +147,7 @@ iree_status_t loom_serve_text_input_count_complete(
   loom_service_telemetry_diagnostic_t storage;
   const loom_service_telemetry_diagnostic_t* reason =
       loom_serve_text_lifecycle_preparation_reason(
-          lifecycle, preparation.stage, iree_status_code(result.status),
+          lifecycle, preparation.location, iree_status_code(result.status),
           &storage);
   if (!iree_status_is_ok(task_status) || stopping ||
       !loom_serve_http_claim_is_open(request.claim)) {

@@ -49,12 +49,12 @@ loom_serve_text_receipt_t loom_serve_text_lifecycle_begin(
     loom_serve_text_lifecycle_t* lifecycle);
 
 // Returns a reason in |storage|, or NULL on success or with history disabled.
-// A source diagnostic can contain the entire prompt. Only the code and
-// host-owned stage cross the boundary into shared history.
+// A source diagnostic can contain the entire prompt. Only the code, host
+// operation and available coordinates cross into shared history.
 const loom_service_telemetry_diagnostic_t*
 loom_serve_text_lifecycle_preparation_reason(
     const loom_serve_text_lifecycle_t* lifecycle,
-    loom_serve_text_request_stage_t stage, iree_status_code_t code,
+    loom_serve_text_request_location_t location, iree_status_code_t code,
     loom_service_telemetry_diagnostic_t* storage);
 
 // Saves a host-authored admission or control reason before a consuming reply

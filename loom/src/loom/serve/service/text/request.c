@@ -6,8 +6,36 @@
 
 #include "loom/serve/service/text/request.h"
 
+#include <stdio.h>
+
 #include "iree/base/internal/unicode.h"
 #include "loom/service/json.h"
+
+const char* loom_serve_text_request_history_path(
+    loom_serve_text_request_location_t location,
+    char buffer[LOOM_SERVE_TEXT_REQUEST_HISTORY_PATH_CAPACITY]) {
+  switch (location.stage) {
+    case LOOM_SERVE_TEXT_REQUEST_STAGE_TOOL_CALL:
+    case LOOM_SERVE_TEXT_REQUEST_STAGE_RENDER_TOOL:
+      snprintf(buffer, LOOM_SERVE_TEXT_REQUEST_HISTORY_PATH_CAPACITY,
+               "messages[%" PRIhsz "].tool_calls[%" PRIhsz "]",
+               location.message_ordinal, location.element_ordinal);
+      break;
+    case LOOM_SERVE_TEXT_REQUEST_STAGE_CONTENT_PART:
+      snprintf(buffer, LOOM_SERVE_TEXT_REQUEST_HISTORY_PATH_CAPACITY,
+               "messages[%" PRIhsz "].content[%" PRIhsz "]",
+               location.message_ordinal, location.element_ordinal);
+      break;
+    case LOOM_SERVE_TEXT_REQUEST_STAGE_MESSAGE:
+    case LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT_MESSAGE:
+      snprintf(buffer, LOOM_SERVE_TEXT_REQUEST_HISTORY_PATH_CAPACITY,
+               "messages[%" PRIhsz "]", location.message_ordinal);
+      break;
+    default:
+      return NULL;
+  }
+  return buffer;
+}
 
 bool loom_serve_text_preparation_join(loom_service_preparation_result_t* result,
                                       loom_service_work_result_t work,

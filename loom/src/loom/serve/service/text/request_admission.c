@@ -838,7 +838,8 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
       loom_serve_text_end_prepared(
           service,
           (loom_serve_text_preparation_t){
-              .result = media, .stage = LOOM_SERVE_TEXT_REQUEST_STAGE_MEDIA},
+              .result = media,
+              .location.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_MEDIA},
           /*withdrawn=*/false);
       continue;
     }
@@ -963,7 +964,7 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                          "retained state leaves insufficient completion "
                          "capacity; release a checkpoint, lower max_tokens, "
                          "or use elastic backing with a larger memory budget")},
-          .stage = LOOM_SERVE_TEXT_REQUEST_STAGE_ADMISSION,
+          .location.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_ADMISSION,
       };
       loom_serve_text_end_prepared(service, declined, /*withdrawn=*/false);
       continue;

@@ -296,7 +296,22 @@ func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64, b
             "source parse_tools returned invalid tool-call records", result.stderr
         )
 
-    def test_source_renderer_failure_identifies_later_call(self):
+    def test_renderer_owns_name_policy_for_history_and_generated_calls(self):
+        calls = [self.call(), self.call("", "{}")]
+        messages = [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": None, "tool_calls": calls},
+        ]
+        # The portable formatter accepts both names. The same request must
+        # reach a stricter renderer without losing either call.
+        result = self.execute("[]", messages=messages)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        value = json.loads(result.stdout)
+        self.assertIn('read: {"path":"a"}\n: {}\n', value["prompt"])
+        self.assertEqual(
+            json.loads(bytes(value["request_options"]))["messages"], messages
+        )
+
         control = CONTROL.read_text(encoding="utf-8")
         declaration = (
             'func.decl import("input") @encode(%text: buffer, %flags: i32, '
@@ -317,22 +332,25 @@ func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64, b
         control = control.replace(
             signature,
             signature
-            + "  %c1_i64 = scalar.constant 1 : i64\n"
-            + "  %valid = scalar.cmpi ne, %ordinal, %c1_i64 : i64\n"
+            + "  %name_length = buffer.length %name\n"
+            + "  %bytes = index.cast %name_length : offset to i64\n"
+            + "  %zero = scalar.constant 0 : i64\n"
+            + "  %valid = scalar.cmpi ne, %bytes, %zero : i64\n"
             + "  %condition = scalar.extui %valid : i1 to i32\n"
-            + '  %diagnostic = buffer.constant utf8("generated-private-canary") '
-            ": buffer\n"
+            + '  %diagnostic = buffer.constant utf8("empty tool name") : buffer\n'
             + "  func.call @require(%condition, %diagnostic) : (i32, buffer)\n",
             1,
         )
-        result = self.execute(
-            json.dumps([self.call(), self.call("list", "{}")]),
-            control_source=control,
-        )
+        result = self.execute("[]", control_source=control, messages=messages)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("messages[1].tool_calls[1]: empty tool name", result.stderr)
+
+        result = self.execute(json.dumps(calls), control_source=control)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
         self.assertIn(
-            "source render_tool failed for tool call 1: generated-private-canary",
+            "source render_tool failed for tool call 1: empty tool name",
             result.stderr,
         )
 
@@ -546,7 +564,9 @@ func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64, b
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
-        self.assertIn("missing chat field 'name'", result.stderr)
+        self.assertIn(
+            "messages[0].tool_calls[0]: missing chat field 'name'", result.stderr
+        )
 
 
 if __name__ == "__main__":

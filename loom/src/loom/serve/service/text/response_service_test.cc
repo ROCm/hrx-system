@@ -437,9 +437,10 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
                                     &submission.body, host_allocator_,
                                     &document, &result);
   IREE_ASSERT_OK(result.status);
+  loom_serve_text_request_location_t location;
   status = loom_serve_text_chat_initialize(
       loom_serve_text_model_chat_policy(model_), IREE_SV("fixture-text"),
-      document, 1, 0, 9, host_allocator_, &session_.request.chat);
+      document, 1, 0, 9, host_allocator_, &session_.request.chat, &location);
   iree_vm_buffer_release(document.body);
   IREE_ASSERT_OK(status);
   loom_serve_text_input_t input = {};

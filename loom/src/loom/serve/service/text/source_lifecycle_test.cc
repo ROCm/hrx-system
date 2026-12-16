@@ -272,8 +272,10 @@ TEST_P(FailedTextHistoryTest,
                 std::string::npos);
       EXPECT_NE(response.find(R"("code":"INVALID_ARGUMENT")"),
                 std::string::npos);
-      EXPECT_NE(response.find(R"("message":"request-private-canary")"),
-                std::string::npos)
+      EXPECT_NE(
+          response.find(
+              R"("message":"messages[1].tool_calls[1]: request-private-canary")"),
+          std::string::npos)
           << response;
     }
   }
@@ -282,8 +284,51 @@ TEST_P(FailedTextHistoryTest,
   CheckHistory(GetParam(), stream_, interface_.telemetry.stream);
   if (GetParam() == History::kBorrowed) {
     const auto logs = Logs();
-    EXPECT_NE(logs.find("chat rendering failed"), std::string::npos);
+    EXPECT_NE(logs.find("render_tool failed at messages[1].tool_calls[1]"),
+              std::string::npos);
     EXPECT_EQ(logs.find("request-private-canary"), std::string::npos);
+  }
+}
+
+TEST_F(FailedTextDiagnosticsTest, OnlyHistoryFailuresHaveCoordinates) {
+  ASSERT_NO_FATAL_FAILURE(PrepareHistory(History::kBorrowed));
+  // The first call renders successfully. Native decoding rejects the second
+  // before the renderer runs. Later requests fail outside the message loop.
+  const struct {
+    // Request fields following the model selection.
+    const char* fields;
+    // Start of the primary client reason.
+    const char* reason;
+    // Full bounded diagnostic published for this rejection.
+    const char* diagnostic;
+  } cases[] = {
+      {R"("messages":[{"role":"assistant","tool_calls":[)"
+       R"({"type":"function","function":{"name":"a","arguments":"{}"}},)"
+       R"({"type":"function"}]}])",
+       "messages[0].tool_calls[1]: missing chat field 'function'",
+       "tool call decoding failed at messages[0].tool_calls[1]"},
+      {R"("messages":[{"role":"user","content":"a"}],"enable_thinking":true)",
+       "text fixture accepts", "chat_begin failed"},
+      {R"("messages":[{"role":"user","content":"a"}],"temperature":1)",
+       "text fixture supports", "request_options failed"},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(test.fields);
+    const int client = Send(
+        std::string(R"({"model":"fixture-text",)") + test.fields + "}", "");
+    loom_serve_http_claim_t* claim = nullptr;
+    ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &claim));
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+    const auto response = Read(client);
+    EXPECT_EQ(response.find("HTTP/1.1 400"), 0u) << response;
+    EXPECT_NE(response.find(std::string(R"("message":")") + test.reason),
+              std::string::npos)
+        << response;
+    const auto logs = Logs();
+    EXPECT_NE(logs.find(std::string(R"("message":")") + test.diagnostic + "\""),
+              std::string::npos)
+        << logs;
+    EXPECT_EQ(logs.find(test.reason), std::string::npos);
   }
 }
 
@@ -302,7 +347,8 @@ TEST_F(FailedTextDiagnosticsTest,
   }
   EXPECT_EQ(interface_.telemetry.counters->failed, 2u);
   const auto logs = Logs();
-  EXPECT_NE(logs.find("chat rendering failed"), std::string::npos);
+  EXPECT_NE(logs.find("render_tool failed at messages[1].tool_calls[1]"),
+            std::string::npos);
   EXPECT_NE(logs.find("response allocation witness"), std::string::npos);
   EXPECT_EQ(logs.find("request-private-canary"), std::string::npos);
 }
@@ -335,7 +381,8 @@ TEST_F(FailedTextDiagnosticsTest, WithdrawalKeepsHistoryRejectionPrivate) {
   }
   EXPECT_EQ(interface_.telemetry.counters->cancelled, 2u);
   const auto logs = Logs();
-  EXPECT_NE(logs.find("chat rendering failed"), std::string::npos);
+  EXPECT_NE(logs.find("render_tool failed at messages[1].tool_calls[1]"),
+            std::string::npos);
   EXPECT_EQ(logs.find("request-private-canary"), std::string::npos);
 }
 

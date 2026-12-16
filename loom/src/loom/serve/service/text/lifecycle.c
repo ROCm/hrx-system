@@ -31,6 +31,17 @@ loom_serve_text_receipt_t loom_serve_text_lifecycle_begin(
       .arrival_time = now};
 }
 
+static void loom_serve_text_diagnostic_set_length(
+    int length, loom_service_telemetry_diagnostic_t* out_diagnostic) {
+  if (length < 0) {
+    length = 0;
+  }
+  out_diagnostic->length =
+      iree_min((iree_host_size_t)length, sizeof(out_diagnostic->message) - 1);
+  out_diagnostic->truncated =
+      (iree_host_size_t)length >= sizeof(out_diagnostic->message);
+}
+
 // Formats only producer-owned stage and coordinate metadata. Source status
 // text and generated response bytes must never enter the shared telemetry
 // record through this path.
@@ -85,13 +96,7 @@ static void loom_serve_text_completion_failure_capture(
                    "generated response translation failed");
       break;
   }
-  if (length < 0) {
-    length = 0;
-  }
-  out_diagnostic->length =
-      iree_min((iree_host_size_t)length, sizeof(out_diagnostic->message) - 1);
-  out_diagnostic->truncated =
-      (iree_host_size_t)length >= sizeof(out_diagnostic->message);
+  loom_serve_text_diagnostic_set_length(length, out_diagnostic);
 }
 
 void loom_serve_text_lifecycle_diagnose(loom_serve_text_lifecycle_t* lifecycle,
@@ -112,28 +117,37 @@ void loom_serve_text_lifecycle_fail(loom_serve_text_lifecycle_t* lifecycle,
 const loom_service_telemetry_diagnostic_t*
 loom_serve_text_lifecycle_preparation_reason(
     const loom_serve_text_lifecycle_t* lifecycle,
-    loom_serve_text_request_stage_t stage, iree_status_code_t code,
+    loom_serve_text_request_location_t location, iree_status_code_t code,
     loom_service_telemetry_diagnostic_t* storage) {
   if (code == IREE_STATUS_OK || !lifecycle->telemetry.stream) {
     return NULL;
   }
-  static const iree_string_view_t operations[] = {
-      [LOOM_SERVE_TEXT_REQUEST_STAGE_DOCUMENT] =
-          IREE_SVL("request decoding failed"),
-      [LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT] = IREE_SVL("chat rendering failed"),
-      [LOOM_SERVE_TEXT_REQUEST_STAGE_COMPLETION] =
-          IREE_SVL("completion request failed"),
-      [LOOM_SERVE_TEXT_REQUEST_STAGE_INPUT] =
-          IREE_SVL("input preparation failed"),
-      [LOOM_SERVE_TEXT_REQUEST_STAGE_SEQUENCE] =
-          IREE_SVL("sequence preparation failed"),
-      [LOOM_SERVE_TEXT_REQUEST_STAGE_MEDIA] =
-          IREE_SVL("media preparation failed"),
-      [LOOM_SERVE_TEXT_REQUEST_STAGE_ADMISSION] =
-          IREE_SVL("request admission failed"),
+  static const char* const operations[] = {
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_DOCUMENT] = "request decoding",
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT] = "chat request",
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT_BEGIN] = "chat_begin",
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_MESSAGE] = "message decoding",
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_CONTENT_PART] = "content part",
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_TOOL_CALL] = "tool call decoding",
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_RENDER_TOOL] = "render_tool",
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT_MESSAGE] = "chat_message",
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_CHAT_END] = "chat_end",
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_REQUEST_OPTIONS] = "request_options",
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_COMPLETION] = "completion request",
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_INPUT] = "input preparation",
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_SEQUENCE] = "sequence preparation",
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_MEDIA] = "media preparation",
+      [LOOM_SERVE_TEXT_REQUEST_STAGE_ADMISSION] = "request admission",
   };
-  loom_service_telemetry_diagnostic_capture_scoped(
-      operations[stage], iree_status_from_code(code), storage);
+  const char* operation = operations[location.stage];
+  *storage = (loom_service_telemetry_diagnostic_t){.code = code};
+  char buffer[LOOM_SERVE_TEXT_REQUEST_HISTORY_PATH_CAPACITY];
+  const char* path = loom_serve_text_request_history_path(location, buffer);
+  const int length = path ? snprintf(storage->message, sizeof(storage->message),
+                                     "%s failed at %s", operation, path)
+                          : snprintf(storage->message, sizeof(storage->message),
+                                     "%s failed", operation);
+  loom_serve_text_diagnostic_set_length(length, storage);
   return storage;
 }
 

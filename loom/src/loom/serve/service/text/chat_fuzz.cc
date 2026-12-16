@@ -214,9 +214,10 @@ void Exercise(const loom_serve_text_chat_policy_t* policy,
   iree_status_t status = loom_serve_text_request_parse_document(
       LOOM_SERVE_TEXT_PROTOCOL_CHAT, document, &input);
   if (iree_status_is_ok(status)) {
-    status =
-        loom_serve_text_chat_initialize(policy, policy->name, input, body.size,
-                                        0, 128, iree_allocator_system(), &chat);
+    loom_serve_text_request_location_t failure;
+    status = loom_serve_text_chat_initialize(
+        policy, policy->name, input, body.size, 0, 128, iree_allocator_system(),
+        &chat, &failure);
   }
   iree_vm_buffer_release(document);
   if (require_success && !iree_status_is_ok(status)) {

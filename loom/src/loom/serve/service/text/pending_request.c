@@ -81,12 +81,13 @@ void loom_serve_text_pending_request_end(
       loom_serve_text_pending_request_release(request, host_allocator);
   loom_service_preparation_result_t result = preparation.result;
   if (loom_serve_text_preparation_join(&result, media.work, media.status)) {
-    preparation.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_MEDIA;
+    preparation.location = (loom_serve_text_request_location_t){
+        .stage = LOOM_SERVE_TEXT_REQUEST_STAGE_MEDIA};
   }
   loom_service_telemetry_diagnostic_t storage;
   const loom_service_telemetry_diagnostic_t* reason =
       loom_serve_text_lifecycle_preparation_reason(
-          lifecycle, preparation.stage, iree_status_code(result.status),
+          lifecycle, preparation.location, iree_status_code(result.status),
           &storage);
   if (withdrawn) {
     loom_serve_text_lifecycle_withdraw(lifecycle, receipt, result.work, reason,
