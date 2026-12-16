@@ -995,16 +995,23 @@ TEST_P(HttpRouterTest, UtilityRejectionsAndResetPeersPreserveTheOwner) {
       0u);
   // This deployment has an encoder but no decoder. Its CPU failure belongs
   // to this request and must leave every model and later utility usable.
-  EXPECT_EQ(Read(Send("POST", "/detokenize", R"({"model":"b","tokens":[0]})"))
-                .find("HTTP/1.1 500"),
-            0u);
-  EXPECT_EQ(Read(Send("POST", "/tokenize",
-                      R"({"model":"a","content":"a","with_pieces":true})"))
-                .find("HTTP/1.1 400"),
-            0u);
-  EXPECT_EQ(Read(Send("POST", "/detokenize", R"({"model":"a","tokens":[2]})"))
-                .find("HTTP/1.1 400"),
-            0u);
+  const auto failed =
+      Read(Send("POST", "/detokenize", R"({"model":"b","tokens":[0]})"));
+  EXPECT_EQ(failed.find("HTTP/1.1 500"), 0u);
+  EXPECT_NE(failed.find(R"("message":"tokenization failed")"),
+            std::string::npos)
+      << failed;
+  const auto pieces =
+      Read(Send("POST", "/tokenize",
+                R"({"model":"a","content":"a","with_pieces":true})"));
+  EXPECT_EQ(pieces.find("HTTP/1.1 400"), 0u);
+  EXPECT_NE(pieces.find("raw token pieces are not supported"),
+            std::string::npos);
+  const auto missing =
+      Read(Send("POST", "/detokenize", R"({"model":"a","tokens":[2]})"));
+  EXPECT_EQ(missing.find("HTTP/1.1 400"), 0u);
+  EXPECT_NE(missing.find("token ID 2 is not in the vocabulary"),
+            std::string::npos);
   for (int i = 0; i < 8; ++i) {
     const int client = Send("POST", "/tokenize",
                             "{\"model\":\"a\",\"content\":\"" +
@@ -1354,7 +1361,7 @@ TEST_P(HttpRouterTest, ProgramTrimCannotSelectAnExternallyOwnedDevice) {
       std::string::npos);
 }
 
-class HttpRouterTrimTest : public HttpRouterTest {
+class HttpRouterAllocationFailureTest : public HttpRouterTest {
  protected:
   void SetUp() override {
     IREE_ASSERT_OK(loom_runtime_host_create(1, nullptr, nullptr,
@@ -1382,10 +1389,13 @@ class HttpRouterTrimTest : public HttpRouterTest {
                                          iree_allocator_command_t command,
                                          const void* parameters,
                                          void** inout_pointer) {
-    auto* fixture = static_cast<HttpRouterTrimTest*>(self);
-    if (command == IREE_ALLOCATOR_COMMAND_REALLOC &&
-        fixture->fail_growth_.exchange(false)) {
-      return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+    auto* fixture = static_cast<HttpRouterAllocationFailureTest*>(self);
+    if ((command == IREE_ALLOCATOR_COMMAND_REALLOC &&
+         fixture->fail_growth_.exchange(false)) ||
+        (command == IREE_ALLOCATOR_COMMAND_CALLOC &&
+         fixture->fail_allocation_.exchange(false))) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "router allocator detail");
     }
     const auto allocator = iree_allocator_system();
     return allocator.ctl(allocator.self, command, parameters, inout_pointer);
@@ -1403,18 +1413,52 @@ class HttpRouterTrimTest : public HttpRouterTest {
   loom_runtime_host_t* host_ = nullptr;
   // Reject one output growth, leaving error delivery and later requests live.
   std::atomic<bool> fail_growth_{false};
+  // Refuse the initial live observation allocation after router startup.
+  std::atomic<bool> fail_allocation_{false};
 };
 
-TEST_P(HttpRouterTrimTest, PoolAccountingFailurePreservesAdmission) {
+TEST_P(HttpRouterAllocationFailureTest,
+       SelectorAndObservationFailuresKeepTheirCausesLocal) {
+  ASSERT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
+  const std::string name(1024, 'a');
+  for (bool path : {true, false}) {
+    fail_growth_.store(true);
+    const auto response =
+        Read(path ? Send("GET", "/v1/models/%61" + name)
+                  : Send("POST", "/v1/test", "{\"model\":\"" + name + "\"}"));
+    ASSERT_EQ(response.find("HTTP/1.1 429"), 0u) << response;
+    EXPECT_NE(response.find("\r\nCache-Control: no-store\r\n"),
+              std::string::npos);
+    EXPECT_NE(response.find("model lookup failed"), std::string::npos);
+    EXPECT_EQ(response.find("router allocator detail"), std::string::npos);
+  }
+  fail_allocation_.store(true);
+  const auto response = Read(Send("GET", "/v1/observe"));
+  ASSERT_EQ(response.find("HTTP/1.1 429"), 0u) << response;
+  EXPECT_NE(response.find("live observation is unavailable"),
+            std::string::npos);
+  EXPECT_EQ(response.find("router allocator detail"), std::string::npos);
+  EXPECT_NE(Read(Send("GET", "/v1/models/a%00"))
+                .find("model ID must not contain NUL"),
+            std::string::npos);
+  EXPECT_NE(
+      Read(Send("POST", "/v1/test", R"({"model":"a"})")).find("a:/v1/test:"),
+      std::string::npos);
+}
+
+TEST_P(HttpRouterAllocationFailureTest,
+       PoolAccountingFailurePreservesAdmission) {
   CheckAccountingFailure("/v1/pools/trim",
                          R"({"pool":"pool","target_bytes":0})");
 }
 
-TEST_P(HttpRouterTrimTest, DeviceAccountingFailurePreservesAdmission) {
+TEST_P(HttpRouterAllocationFailureTest,
+       DeviceAccountingFailurePreservesAdmission) {
   CheckAccountingFailure("/v1/devices/trim", R"({"device":"cpu"})");
 }
 
-TEST_P(HttpRouterTrimTest, FailedRejectionClosesOnlyTheOffendingClaim) {
+TEST_P(HttpRouterAllocationFailureTest,
+       FailedRejectionClosesOnlyTheOffendingClaim) {
   ASSERT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
   fail_growth_.store(true);
   EXPECT_TRUE(Read(Send("POST", "/v1/pools/trim", "--x--", "",
@@ -1853,7 +1897,8 @@ TEST_P(HttpRouterCountersTest, LiveCountersPreservePrecisionOnTheWire) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterTest, ::testing::Values(4));
-INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterTrimTest, ::testing::Values(4));
+INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterAllocationFailureTest,
+                         ::testing::Values(4));
 INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterSingleWorkerSchedulingTest,
                          ::testing::Values(1));
 INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterTokenizationOwnershipTest,

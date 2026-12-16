@@ -42,12 +42,6 @@ void loom_serve_http_tokenization_input_initialize(
 void loom_serve_http_tokenization_input_deinitialize(
     loom_serve_http_tokenization_input_t* input);
 
-// Executes the captured operation against independently retained input.
-iree_status_t loom_serve_http_tokenization_execute(
-    const loom_serve_http_tokenization_input_t* input,
-    const iree_tokenizer_t* tokenizer, iree_string_builder_t* output,
-    iree_allocator_t host_allocator);
-
 // CPU-only raw tokenizer protocol. The caller has already routed the required
 // model selector. Requests accept content/string, add_special=false,
 // parse_special=true and with_pieces=false; exact raw pieces are not exposed by
@@ -58,17 +52,13 @@ iree_status_t loom_serve_http_tokenization_execute(
 // success. Partial output on failure is discarded by the caller.
 // Transport admission owns request-body and connection limits. These utilities
 // impose no separate token or decoded-text quota, and drain complete output
-// through reusable scratch. INVALID_ARGUMENT denotes bad input. Allocation,
-// representation, output-sink, and tokenizer failures retain their diagnostics.
-// No device/model call occurs.
-iree_status_t loom_serve_http_tokenize(const iree_tokenizer_t* tokenizer,
-                                       iree_string_view_t body,
-                                       iree_string_builder_t* output,
-                                       iree_allocator_t host_allocator);
-iree_status_t loom_serve_http_detokenize(const iree_tokenizer_t* tokenizer,
-                                         iree_string_view_t body,
-                                         iree_string_builder_t* output,
-                                         iree_allocator_t host_allocator);
+// through reusable scratch. Only an input validation error sets
+// |out_input_error| and has a primary message suitable for the caller.
+// Allocation, output, and tokenizer failures retain their original status.
+iree_status_t loom_serve_http_tokenization_execute(
+    const loom_serve_http_tokenization_input_t* input,
+    const iree_tokenizer_t* tokenizer, iree_string_builder_t* output,
+    iree_allocator_t host_allocator, bool* out_input_error);
 
 #ifdef __cplusplus
 }  // extern "C"

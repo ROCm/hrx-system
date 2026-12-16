@@ -55,6 +55,8 @@ typedef struct loom_serve_router_tokenization_t {
   iree_slim_mutex_t mutex;
   // Owned outcome, transferred by completion and consumed after release.
   iree_status_t status;
+  // The sole CPU drain rejected the caller's input before running the utility.
+  bool input_error;
   // The executor and its callbacks have relinquished job storage.
   bool released;
 } loom_serve_router_tokenization_t;
@@ -200,7 +202,8 @@ static iree_status_t loom_serve_router_tokenization_run(
   result->did_work = true;
   result->completed = true;
   const iree_status_t status = loom_serve_http_tokenization_execute(
-      &job->input, job->tokenizer, &job->output, job->host_allocator);
+      &job->input, job->tokenizer, &job->output, job->host_allocator,
+      &job->input_error);
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
 
@@ -295,7 +298,9 @@ static void loom_serve_router_tokenizations_collect(loom_serve_router_t* router,
     if (!iree_status_is_ok(status)) {
       const bool invalid = iree_status_is_invalid_argument(status);
       const bool too_large = iree_status_is_out_of_range(status);
-      iree_string_view_t message = iree_status_message(status);
+      iree_string_view_t message = job->input_error
+                                       ? iree_status_message(status)
+                                       : iree_string_view_empty();
       if (!message.size) {
         message = IREE_SV("tokenization failed");
       }
@@ -337,8 +342,10 @@ static void loom_serve_router_tokenizations_collect(loom_serve_router_t* router,
 }
 
 typedef struct loom_serve_router_selector_t {
-  // Undecoded selected name borrowed from the request body.
+  // Undecoded selected name borrowed from a JSON body.
   iree_string_view_t model;
+  // Unescaped model name borrowed from a multipart body.
+  const loom_serve_http_part_t* model_part;
   // Control bodies contain only the selector, unlike modality-specific bodies.
   bool control;
   // Optional unregister mode destination; other controls reject this field.
@@ -414,13 +421,10 @@ static iree_status_t loom_serve_router_model_visit(void* user_data,
   return iree_ok_status();
 }
 
-// Returns the selector borrowed from the request or decoded into |scratch|.
-// An omitted JSON field has NULL data. A present selector must be nonempty.
-static iree_status_t loom_serve_router_read_model(
-    const loom_serve_http_request_t* request, bool control,
-    loom_serve_removal_t* removal, loom_serve_model_component_t* component,
-    iree_string_builder_t* scratch, iree_string_view_t* out_model) {
-  *out_model = iree_string_view_empty();
+// Validates only the request. All diagnostics belong to its caller.
+static iree_status_t loom_serve_router_parse_selector(
+    const loom_serve_http_request_t* request,
+    loom_serve_router_selector_t* selector) {
   if (request->multipart) {
     const loom_serve_http_part_list_t parts =
         loom_serve_http_multipart_parts(request->multipart);
@@ -448,23 +452,12 @@ static iree_status_t loom_serve_router_read_model(
       return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                               "multipart model exceeds host storage");
     }
-    iree_string_builder_reset(scratch);
-    char* data = NULL;
-    iree_host_size_t capacity = 0;
-    IREE_RETURN_IF_ERROR(iree_string_builder_reserve_for_append(
-        scratch, (iree_host_size_t)model_length, &data, &capacity));
-    IREE_RETURN_IF_ERROR(iree_byte_sequence_read(
-        model_part->contents, 0,
-        iree_make_byte_span(data, (iree_host_size_t)model_length)));
-    iree_string_builder_commit_append(scratch, (iree_host_size_t)model_length);
-    *out_model = iree_string_builder_view(scratch);
+    selector->model_part = model_part;
     return iree_ok_status();
   }
   const iree_string_view_t body = loom_serve_http_request_body_text(request);
   iree_string_view_t cursor = body;
   iree_string_view_t object;
-  loom_serve_router_selector_t selector = {
-      .control = control, .removal = removal, .component = component};
   iree_status_t status = iree_json_consume_object(&cursor, &object);
   if (iree_status_is_ok(status)) {
     status = iree_json_consume_insignificant(&cursor);
@@ -483,22 +476,55 @@ static iree_status_t loom_serve_router_read_model(
                             "trailing request JSON");
   }
   IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
-      object, loom_serve_router_model_visit, &selector));
-  const iree_string_view_t model = selector.model;
-  if (!model.data) {
-    return iree_ok_status();
-  }
-  if (!model.size) {
+      object, loom_serve_router_model_visit, selector));
+  if (selector->model.data && !selector->model.size) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "request requires a nonempty model string");
   }
+  return iree_ok_status();
+}
+
+// Returns a present selector in scratch. An omitted JSON field has NULL data.
+static iree_status_t loom_serve_router_read_model(
+    const loom_serve_http_request_t* request, bool control,
+    loom_serve_removal_t* removal, loom_serve_model_component_t* component,
+    iree_string_builder_t* scratch, iree_string_view_t* out_model,
+    iree_string_view_t* out_explanation) {
+  *out_model = iree_string_view_empty();
+  loom_serve_router_selector_t selector = {
+      .control = control, .removal = removal, .component = component};
+  iree_status_t status = loom_serve_router_parse_selector(request, &selector);
+  if (!iree_status_is_ok(status)) {
+    *out_explanation = iree_status_message(status);
+    return status;
+  }
+  if (!selector.model.data && !selector.model_part) {
+    return iree_ok_status();
+  }
+  iree_host_size_t length = selector.model_part
+                                ? (iree_host_size_t)iree_byte_sequence_length(
+                                      selector.model_part->contents)
+                                : selector.model.size;
   iree_string_builder_reset(scratch);
   char* data = NULL;
-  iree_host_size_t capacity = 0, length = 0;
-  IREE_RETURN_IF_ERROR(iree_string_builder_reserve_for_append(
-      scratch, model.size, &data, &capacity));
-  IREE_RETURN_IF_ERROR(
-      iree_json_unescape_string(model, capacity, data, &length));
+  iree_host_size_t capacity = 0;
+  status =
+      iree_string_builder_reserve_for_append(scratch, length, &data, &capacity);
+  if (iree_status_is_ok(status) && selector.model_part) {
+    status = iree_byte_sequence_read(selector.model_part->contents, 0,
+                                     iree_make_byte_span(data, length));
+  }
+  if (!iree_status_is_ok(status)) {
+    *out_explanation = IREE_SV("model lookup failed");
+    return status;
+  }
+  if (!selector.model_part) {
+    status = iree_json_unescape_string(selector.model, capacity, data, &length);
+    if (!iree_status_is_ok(status)) {
+      *out_explanation = iree_status_message(status);
+      return status;
+    }
+  }
   iree_string_builder_commit_append(scratch, length);
   *out_model = iree_string_builder_view(scratch);
   return iree_ok_status();
@@ -913,8 +939,8 @@ static iree_status_t loom_serve_router_register(
   }
   loom_serve_model_configuration_deinitialize(&configuration);
   if (!iree_status_is_ok(status)) {
-    return loom_serve_http_response_error(router->server, claim, status,
-                                          &router->output);
+    return loom_serve_http_response_management_error(router->server, claim,
+                                                     status, &router->output);
   }
   return loom_serve_router_send_model(
       router, loom_serve_router_model_at(router, index), claim,
@@ -942,8 +968,8 @@ static iree_status_t loom_serve_router_trim(
                                             router->host_allocator,
                                             &resource_index, &target_bytes);
   if (!iree_status_is_ok(status)) {
-    return loom_serve_http_response_error(router->server, claim, status,
-                                          &router->output);
+    return loom_serve_http_response_management_error(router->server, claim,
+                                                     status, &router->output);
   }
   iree_string_builder_reset(&router->output);
   loom_output_stream_t output;
@@ -1085,7 +1111,7 @@ static bool loom_serve_router_model_is_published(
 // scratch until lookup completes. A '+' is literal in a path component.
 static iree_status_t loom_serve_router_decode_model_id(
     iree_string_view_t encoded, iree_string_builder_t* scratch,
-    iree_string_view_t* out_name) {
+    iree_string_view_t* out_name, iree_string_view_t* out_explanation) {
   if (iree_string_view_find_char(encoded, '%', 0) == IREE_STRING_VIEW_NPOS) {
     *out_name = encoded;
     return iree_ok_status();
@@ -1093,32 +1119,40 @@ static iree_status_t loom_serve_router_decode_model_id(
   iree_string_builder_reset(scratch);
   char* data = NULL;
   iree_host_size_t capacity = 0;
-  IREE_RETURN_IF_ERROR(iree_string_builder_reserve_for_append(
-      scratch, encoded.size, &data, &capacity));
+  iree_status_t status = iree_string_builder_reserve_for_append(
+      scratch, encoded.size, &data, &capacity);
+  if (!iree_status_is_ok(status)) {
+    *out_explanation = IREE_SV("model lookup failed");
+    return status;
+  }
+  const char* invalid = NULL;
   iree_host_size_t length = 0;
   for (iree_host_size_t i = 0; i < encoded.size; ++i) {
     uint8_t byte = (uint8_t)encoded.data[i];
     if (byte == '%') {
       if (!iree_string_view_parse_hex_bytes(
               iree_string_view_substr(encoded, i + 1, 2), 1, &byte)) {
-        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "invalid percent escape in model ID");
+        invalid = "invalid percent escape in model ID";
+        break;
       }
       if (!byte) {
-        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "model ID must not contain NUL");
+        invalid = "model ID must not contain NUL";
+        break;
       }
       i += 2;
     }
     data[length++] = (char)byte;
   }
-  iree_string_builder_commit_append(scratch, length);
-  const iree_string_view_t name = iree_string_builder_view(scratch);
-  if (!iree_unicode_utf8_validate(name)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "model ID must be valid UTF-8");
+  if (!invalid &&
+      !iree_unicode_utf8_validate(iree_make_string_view(data, length))) {
+    invalid = "model ID must be valid UTF-8";
   }
-  *out_name = name;
+  if (invalid) {
+    *out_explanation = iree_make_cstring_view(invalid);
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, invalid);
+  }
+  iree_string_builder_commit_append(scratch, length);
+  *out_name = iree_string_builder_view(scratch);
   return iree_ok_status();
 }
 
@@ -1126,11 +1160,12 @@ static iree_status_t loom_serve_router_retrieve_model(
     loom_serve_router_t* router, loom_serve_http_claim_t* claim,
     iree_string_view_t encoded_name) {
   iree_string_view_t name;
-  iree_status_t status =
-      loom_serve_router_decode_model_id(encoded_name, &router->output, &name);
+  iree_string_view_t explanation = iree_string_view_empty();
+  iree_status_t status = loom_serve_router_decode_model_id(
+      encoded_name, &router->output, &name, &explanation);
   if (!iree_status_is_ok(status)) {
     return loom_serve_http_response_error(router->server, claim, status,
-                                          &router->output);
+                                          explanation, &router->output);
   }
   for (iree_host_size_t i = 0; i < router->driver.runtime.capacity; ++i) {
     const loom_serve_registered_model_t* model =
@@ -1217,8 +1252,8 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
     iree_status_t status =
         loom_serve_registry_write_catalog(router->driver.registry, output);
     if (!iree_status_is_ok(status)) {
-      return loom_serve_http_response_error(router->server, claim, status,
-                                            output);
+      return loom_serve_http_response_management_error(router->server, claim,
+                                                       status, output);
     }
     const iree_string_pair_t fields[] = {
         {.key = IREE_SV("Content-Disposition"),
@@ -1271,8 +1306,9 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
           (loom_runtime_wake_callback_t){loom_serve_router_wake, router},
           router->host_allocator, &router->live);
       if (!iree_status_is_ok(status)) {
-        return loom_serve_http_response_error(router->server, claim, status,
-                                              output);
+        return loom_serve_http_response_error(
+            router->server, claim, status,
+            IREE_SV("live observation is unavailable"), output);
       }
     }
     loom_serve_http_live_accept(router->live, claim);
@@ -1475,9 +1511,10 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
           IREE_SV("checkpoint operations require X-Loom-Model"), output);
     }
   } else {
+    iree_string_view_t explanation = iree_string_view_empty();
     iree_status_t status = loom_serve_router_read_model(
         request, model_control, unregister ? &removal : NULL,
-        component_control ? &component : NULL, output, &name);
+        component_control ? &component : NULL, output, &name, &explanation);
     has_name = name.data != NULL;
     if (iree_status_is_ok(status) && !has_name) {
       const iree_host_size_t count =
@@ -1493,10 +1530,11 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
                                   "multiple models are registered. Specify a "
                                   "model ID from GET /v1/models");
       }
+      explanation = iree_status_message(status);
     }
     if (!iree_status_is_ok(status)) {
       return loom_serve_http_response_error(router->server, claim, status,
-                                            output);
+                                            explanation, output);
     }
   }
   // An omitted selector reaches this lookup only for a single registration.
@@ -1527,8 +1565,8 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
                                    ? loom_serve_registry_remove(state, removal)
                                    : loom_serve_registry_trim(state);
         if (!iree_status_is_ok(status)) {
-          return loom_serve_http_response_error(router->server, claim, status,
-                                                output);
+          return loom_serve_http_response_management_error(
+              router->server, claim, status, output);
         }
         return loom_serve_router_send_model(
             router, state, claim,
@@ -1541,8 +1579,8 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
         iree_status_t status =
             loom_serve_registry_set_pinned(state, component, pin);
         if (!iree_status_is_ok(status)) {
-          return loom_serve_http_response_error(router->server, claim, status,
-                                                &router->output);
+          return loom_serve_http_response_management_error(
+              router->server, claim, status, &router->output);
         }
         return loom_serve_router_send_model(router, state, claim,
                                             LOOM_SERVE_HTTP_STATUS_OK,
@@ -1553,8 +1591,8 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
             activate ? loom_serve_registry_activate(state, component)
                      : loom_serve_registry_deactivate(state, component);
         if (!iree_status_is_ok(status)) {
-          return loom_serve_http_response_error(router->server, claim, status,
-                                                &router->output);
+          return loom_serve_http_response_management_error(
+              router->server, claim, status, &router->output);
         }
         return loom_serve_router_send_model(router, state, claim,
                                             LOOM_SERVE_HTTP_STATUS_ACCEPTED,

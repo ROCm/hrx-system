@@ -45,17 +45,26 @@ class TokenizationTest : public ::testing::Test {
     iree_string_builder_deinitialize(&output_);
     iree_tokenizer_free(tokenizer_);
   }
+  iree_status_t Execute(loom_serve_http_tokenization_operation_t operation,
+                        iree_string_view_t body, iree_string_builder_t* output,
+                        iree_allocator_t allocator) {
+    const loom_serve_http_tokenization_input_t input = {
+        .body = body,
+        .operation = operation,
+    };
+    iree_string_builder_reset(output);
+    return loom_serve_http_tokenization_execute(&input, tokenizer_, output,
+                                                allocator, &input_error_);
+  }
   iree_status_t Encode(const std::string& body) {
-    iree_string_builder_reset(&output_);
-    return loom_serve_http_tokenize(
-        tokenizer_, iree_make_string_view(body.data(), body.size()), &output_,
-        host_allocator_);
+    return Execute(LOOM_SERVE_HTTP_TOKENIZATION_ENCODE,
+                   iree_make_string_view(body.data(), body.size()), &output_,
+                   host_allocator_);
   }
   iree_status_t Decode(const std::string& body) {
-    iree_string_builder_reset(&output_);
-    return loom_serve_http_detokenize(
-        tokenizer_, iree_make_string_view(body.data(), body.size()), &output_,
-        host_allocator_);
+    return Execute(LOOM_SERVE_HTTP_TOKENIZATION_DECODE,
+                   iree_make_string_view(body.data(), body.size()), &output_,
+                   host_allocator_);
   }
   std::string Output() {
     const auto value = iree_string_builder_view(&output_);
@@ -77,6 +86,8 @@ class TokenizationTest : public ::testing::Test {
   iree_tokenizer_t* tokenizer_ = nullptr;
   // Response builder reset between requests, including rejected inputs.
   iree_string_builder_t output_ = {};
+  // Whether input validation authored the most recent failure.
+  bool input_error_ = false;
 };
 
 TEST_F(TokenizationTest, DefaultsSpecialFlagsAndIndependentStates) {
@@ -129,7 +140,7 @@ TEST_F(TokenizationTest, RetainedHttpInputOutlivesRequestParser) {
 
   iree_string_builder_reset(&output_);
   IREE_ASSERT_OK(loom_serve_http_tokenization_execute(
-      &input, tokenizer_, &output_, host_allocator_));
+      &input, tokenizer_, &output_, host_allocator_, &input_error_));
   EXPECT_EQ(Output(), R"({"tokens":[0,3,1]})");
   loom_serve_http_tokenization_input_deinitialize(&input);
 }
@@ -165,6 +176,7 @@ TEST_F(TokenizationTest, UnicodeEscapesAndSparseVocabulary) {
     SCOPED_TRACE(ids);
     IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
                           Decode(std::string("{\"tokens\":") + ids + "}"));
+    EXPECT_TRUE(input_error_);
   }
   IREE_ASSERT_OK(Decode(R"({"model":"m","tokens":[12]})"));
   EXPECT_EQ(Output(), R"({"content":"abcdefghijklmnop"})");
@@ -183,6 +195,7 @@ TEST_F(TokenizationTest, StrictFieldsAndUnsupportedProfiles) {
         R"({"content":"\ud800"})", R"({"content":"a"}true)"}) {
     SCOPED_TRACE(body);
     IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Encode(body));
+    EXPECT_TRUE(input_error_);
   }
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
@@ -192,8 +205,10 @@ TEST_F(TokenizationTest, StrictFieldsAndUnsupportedProfiles) {
         R"({"tokens":[],"skip_special_tokens":true})", R"({"tokens":[]}[])"}) {
     SCOPED_TRACE(body);
     IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Decode(body));
+    EXPECT_TRUE(input_error_);
   }
   IREE_ASSERT_OK(Encode(" \n{\"content\":\"a\"} \r\n"));
+  EXPECT_FALSE(input_error_);
   EXPECT_EQ(Output(), R"({"tokens":[0]})");
 }
 
@@ -354,14 +369,15 @@ TEST_F(TokenizationTest, OutputFailureIsNotSuccessfulTruncation) {
                                               &bounded);
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_RESOURCE_EXHAUSTED,
-      loom_serve_http_tokenize(tokenizer_,
-                               IREE_SV(R"({"content":"aaaaaaaaaaaaaaaaaaaa"})"),
-                               &bounded, host_allocator_));
-  iree_string_builder_reset(&bounded);
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
-                        loom_serve_http_detokenize(
-                            tokenizer_, IREE_SV(R"({"tokens":[12,12,12]})"),
-                            &bounded, host_allocator_));
+      Execute(LOOM_SERVE_HTTP_TOKENIZATION_ENCODE,
+              IREE_SV(R"({"content":"aaaaaaaaaaaaaaaaaaaa"})"), &bounded,
+              host_allocator_));
+  EXPECT_FALSE(input_error_);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      Execute(LOOM_SERVE_HTTP_TOKENIZATION_DECODE,
+              IREE_SV(R"({"tokens":[12,12,12]})"), &bounded, host_allocator_));
+  EXPECT_FALSE(input_error_);
   iree_string_builder_deinitialize(&bounded);
   IREE_ASSERT_OK(Encode(R"({"content":"ab"})"));
   EXPECT_EQ(Output(), R"({"tokens":[0,1]})");
@@ -408,14 +424,12 @@ TEST_F(TokenizationTest, AllocationFailuresRetireRequestScratch) {
       SCOPED_TRACE(fail_at);
       AllocationState state{.fail_at = fail_at};
       const iree_allocator_t allocator{&state, allocate};
-      iree_string_builder_reset(&output_);
       iree_status_t status =
-          encode ? loom_serve_http_tokenize(tokenizer_,
-                                            IREE_SV(R"({"content":"ab"})"),
-                                            &output_, allocator)
-                 : loom_serve_http_detokenize(tokenizer_,
-                                              IREE_SV(R"({"tokens":[0,1]})"),
-                                              &output_, allocator);
+          encode ? Execute(LOOM_SERVE_HTTP_TOKENIZATION_ENCODE,
+                           IREE_SV(R"({"content":"ab"})"), &output_, allocator)
+                 : Execute(LOOM_SERVE_HTTP_TOKENIZATION_DECODE,
+                           IREE_SV(R"({"tokens":[0,1]})"), &output_, allocator);
+      EXPECT_FALSE(input_error_);
       EXPECT_EQ(state.live, 0u);
       if (iree_status_is_ok(status)) {
         EXPECT_EQ(state.attempts, fail_at);
