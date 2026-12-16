@@ -33,6 +33,13 @@ typedef struct loom_vector_packet_insert_materializer_t {
       loom_location_id_t location, loom_value_id_t* out_result);
 } loom_vector_packet_insert_materializer_t;
 
+// Partitions a rank-one constructor that has no whole-vector carrier.
+// The context provides a packet policy. Each piece must have a carrier,
+// and all constructors plus their concatenation must fit the static bound.
+iree_status_t loom_vector_packet_legalize_from_elements(
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_type_t result_type, bool* out_rewritten);
+
 // Packetizes a static rank-one scalar insertion whose result spans more than
 // one target-native packet. Static insertion updates only the owning packet.
 // Dynamic insertion builds one native candidate per packet and selects the

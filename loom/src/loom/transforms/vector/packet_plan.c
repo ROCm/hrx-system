@@ -1030,21 +1030,36 @@ static bool loom_vector_packet_uniform_shape_from_type(
   return true;
 }
 
+// Pure producers share a linear interval of lanes. Only the transfer and
+// captured-value boundaries require a one-dimensional packet origin.
 static bool loom_vector_packet_shape_constrain(
     const loom_target_vector_packet_policy_t* policy, loom_type_t vector_type,
     loom_vector_packet_shape_t* inout_shape) {
-  uint32_t lane_count = 0;
+  if (!loom_type_is_vector(vector_type)) {
+    return false;
+  }
+  if (loom_type_rank(vector_type) == 1) {
+    if (loom_type_dim(vector_type, 0) !=
+        loom_dim_pack_static(inout_shape->lane_count)) {
+      return false;
+    }
+  } else {
+    uint64_t lane_count = 0;
+    if (vector_type.encoding_id ||
+        !loom_type_static_element_count(vector_type, &lane_count) ||
+        lane_count != inout_shape->lane_count) {
+      return false;
+    }
+  }
   uint32_t chunk_lane_count = 0;
-  if (!loom_vector_packet_static_lane_count(vector_type, &lane_count) ||
-      lane_count != inout_shape->lane_count ||
-      !loom_vector_packet_maximum_chunk_lane_count(policy, vector_type,
+  if (!loom_vector_packet_maximum_chunk_lane_count(policy, vector_type,
                                                    &chunk_lane_count)) {
     return false;
   }
   inout_shape->chunk_lane_count =
       iree_min(inout_shape->chunk_lane_count, chunk_lane_count);
   inout_shape->chunk_count =
-      (lane_count - 1u) / inout_shape->chunk_lane_count + 1u;
+      (inout_shape->lane_count - 1u) / inout_shape->chunk_lane_count + 1u;
   return true;
 }
 
@@ -1300,13 +1315,6 @@ const loom_fact_context_t* loom_vector_packet_fact_context(
   return context->fact_table ? &context->fact_table->context : NULL;
 }
 
-static bool loom_vector_packet_type_shape_matches(
-    loom_type_t type, const loom_vector_packet_shape_t* shape) {
-  uint32_t lane_count = 0;
-  return loom_vector_packet_static_lane_count(type, &lane_count) &&
-         lane_count == shape->lane_count;
-}
-
 void loom_vector_packetization_initialize(
     loom_target_legalization_context_t* context,
     const loom_target_vector_packet_policy_t* policy,
@@ -1398,6 +1406,9 @@ static iree_status_t loom_vector_packet_record_captured(
     loom_vector_packetization_t* packetization, loom_value_id_t source,
     loom_type_t source_type, bool* out_selected) {
   loom_target_legalization_context_t* context = packetization->context;
+  if (loom_type_rank(source_type) != 1) {
+    return iree_ok_status();
+  }
   if (!loom_target_legalization_has_source_vector_carrier(context, source_type,
                                                           source)) {
     // A selected native operation owns its complete result even when general
@@ -1422,10 +1433,6 @@ static iree_status_t loom_vector_packet_record_captured(
   *out_selected = true;
   return iree_ok_status();
 }
-
-iree_status_t loom_vector_packet_select_value_shape(
-    loom_vector_packetization_t* packetization, loom_value_id_t source,
-    loom_vector_packet_shape_t* inout_shape, bool* out_selected);
 
 static iree_status_t loom_vector_packet_select_memory_load_shape(
     const loom_vector_packetization_t* packetization, const loom_op_t* op,
@@ -1517,19 +1524,8 @@ static iree_status_t loom_vector_packet_select_decomposable_op_shape(
     loom_vector_packetization_t* packetization, const loom_op_t* op,
     loom_vector_packet_shape_t* inout_shape, bool* out_selected) {
   *out_selected = false;
-  const loom_target_legalization_context_t* context = packetization->context;
-  const loom_type_t result_type =
-      loom_module_value_type(context->module, loom_op_results(op)[0]);
-  if (!loom_vector_packet_type_shape_matches(result_type, inout_shape)) {
-    return iree_ok_status();
-  }
   const loom_value_id_t* operands = loom_op_const_operands(op);
   for (uint16_t i = 0; i < op->operand_count; ++i) {
-    const loom_type_t operand_type =
-        loom_module_value_type(context->module, operands[i]);
-    if (!loom_vector_packet_type_shape_matches(operand_type, inout_shape)) {
-      return iree_ok_status();
-    }
     bool operand_selected = false;
     IREE_RETURN_IF_ERROR(loom_vector_packet_select_value_shape(
         packetization, operands[i], inout_shape, &operand_selected));
@@ -1585,7 +1581,8 @@ iree_status_t loom_vector_packet_select_value_shape(
   }
   const loom_type_t source_type =
       loom_module_value_type(context->module, source);
-  if (!loom_vector_packet_type_shape_matches(source_type, inout_shape)) {
+  if (!loom_vector_packet_shape_constrain(packetization->policy, source_type,
+                                          inout_shape)) {
     return iree_ok_status();
   }
   if (loom_value_is_block_arg(value)) {
@@ -1593,16 +1590,8 @@ iree_status_t loom_vector_packet_select_value_shape(
                           LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_EXTERNAL)) {
       return iree_ok_status();
     }
-    if (!loom_vector_packet_shape_constrain(packetization->policy, source_type,
-                                            inout_shape)) {
-      return iree_ok_status();
-    }
     return loom_vector_packet_record_captured(packetization, source,
                                               source_type, out_selected);
-  }
-  if (!loom_vector_packet_shape_constrain(packetization->policy, source_type,
-                                          inout_shape)) {
-    return iree_ok_status();
   }
   const loom_op_t* op = loom_value_def_op(value);
   if (op == NULL) {
@@ -1617,6 +1606,11 @@ iree_status_t loom_vector_packet_select_value_shape(
       LOOM_VECTOR_PACKET_SOURCE_MODE_STREAMED;
   switch (op->kind) {
     case LOOM_OP_VECTOR_LOAD: {
+      // Shape legalization must prove and flatten the view before a
+      // packet offset can advance along its last axis.
+      if (loom_type_rank(source_type) != 1) {
+        return iree_ok_status();
+      }
       source_action = LOOM_VECTOR_PACKET_SOURCE_ACTION_MEMORY_LOAD;
       if (has_snapshot) {
         *out_selected = true;
@@ -1659,10 +1653,36 @@ iree_status_t loom_vector_packet_select_value_shape(
         return loom_vector_packet_record_captured(packetization, source,
                                                   source_type, out_selected);
       }
-      if (!iree_any_bit_set(
+      bool lane_bitcast = false;
+      if (loom_vector_bitcast_isa(op) &&
+          !iree_any_bit_set(
               packetization->selection_flags,
-              LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_BITCASTS) &&
-          loom_vector_lane_bitcast_isa(context->module, op, source_type)) {
+              LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_BITCASTS)) {
+        const loom_value_id_t input = loom_vector_bitcast_input(op);
+        const loom_type_t input_type =
+            loom_module_value_type(context->module, input);
+        const bool all_lanes = iree_any_bit_set(
+            packetization->selection_flags,
+            LOOM_VECTOR_PACKET_SELECTION_FLAG_CONSUME_ALL_LANES);
+        if ((all_lanes || loom_type_shape_equals(input_type, source_type)) &&
+            loom_vector_bitcast_has_plain_payloads(input_type, source_type)) {
+          const loom_scalar_type_t input_element =
+              loom_type_element_type(input_type);
+          const loom_scalar_type_t element =
+              loom_type_element_type(source_type);
+          if (input_element == element) {
+            source_action = LOOM_VECTOR_PACKET_SOURCE_ACTION_RESHAPE;
+            IREE_RETURN_IF_ERROR(loom_vector_packet_select_value_shape(
+                packetization, input, inout_shape, out_selected));
+            break;
+          }
+          // A change of element type needs a bitcast in each packet. A
+          // change of width regroups lanes and remains a separate boundary.
+          lane_bitcast = loom_scalar_type_bitwidth(input_element) ==
+                         loom_scalar_type_bitwidth(element);
+        }
+      }
+      if (lane_bitcast) {
         const loom_value_id_t input = loom_vector_bitcast_input(op);
         const loom_value_fact_vector_partition_t partition =
             loom_value_fact_table_query_vector_partition(context->fact_table,
@@ -1697,7 +1717,8 @@ iree_status_t loom_vector_packet_select_value_shape(
         return loom_vector_packet_record_captured(packetization, source,
                                                   source_type, out_selected);
       }
-      if (iree_any_bit_set(
+      if (loom_type_rank(source_type) == 1 &&
+          iree_any_bit_set(
               packetization->selection_flags,
               LOOM_VECTOR_PACKET_SELECTION_FLAG_CONSUME_ALL_LANES)) {
         loom_target_contract_query_result_t query_result =

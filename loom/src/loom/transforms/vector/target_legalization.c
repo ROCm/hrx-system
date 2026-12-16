@@ -27,6 +27,7 @@
 #include "loom/transforms/vector/combine_patterns.h"
 #include "loom/transforms/vector/integer_arithmetic_legalization.h"
 #include "loom/transforms/vector/memory_legalization.h"
+#include "loom/transforms/vector/packet_insert_legalization.h"
 #include "loom/transforms/vector/packet_legalization.h"
 #include "loom/transforms/vector/packet_plan.h"
 #include "loom/transforms/vector/reduction_legalization.h"
@@ -750,9 +751,8 @@ iree_status_t loom_vector_from_elements_linearize_rewrite_op(
   return iree_ok_status();
 }
 
-// Expands a variadic rank-one vector constructor into the fixed-arity
-// structural ops that targets commonly select for linear register vectors.
-// Splatting a most frequent value minimizes the number of insertions.
+// Build splats and inserts only at widths that the target can carry.
+// Wider constructors expose their packets to structural consumers.
 static iree_status_t loom_vector_legalize_from_elements(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
@@ -773,24 +773,15 @@ static iree_status_t loom_vector_legalize_from_elements(
   if (loom_type_rank(result_type) != 1) {
     return iree_ok_status();
   }
-  // Linear construction must terminate in native vectors or native packets.
-  // Otherwise partition insertion reconstructs this logical constructor and
-  // creates a rewrite cycle. Retain it for consumer projection or diagnostics.
-  if (!loom_target_legalization_has_source_vector_carrier(
-          context, result_type, loom_vector_from_elements_result(op))) {
-    loom_vector_packet_shape_t shape = {0};
-    if (context->vector_packet_policy == NULL ||
-        !loom_vector_packet_shape_from_type(
-            context, context->vector_packet_policy, result_type, &shape) ||
-        !loom_vector_packet_shape_has_source_carriers(context, result_type,
-                                                      &shape)) {
-      return iree_ok_status();
-    }
-  }
-
   bool rewritten = false;
-  IREE_RETURN_IF_ERROR(loom_vector_from_elements_linearize_rewrite_op(
-      context->rewriter, op, &rewritten));
+  if (loom_target_legalization_has_source_vector_carrier(
+          context, result_type, loom_vector_from_elements_result(op))) {
+    IREE_RETURN_IF_ERROR(loom_vector_from_elements_linearize_rewrite_op(
+        context->rewriter, op, &rewritten));
+  } else if (context->vector_packet_policy != NULL) {
+    IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_from_elements(
+        context, op, result_type, &rewritten));
+  }
   if (rewritten) {
     out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
   }

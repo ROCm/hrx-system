@@ -568,3 +568,66 @@ check.scenario @float64_sign_values {
   }
   check.return
 }
+
+// A dense tile is larger than a register carrier. Its sign operation can
+// consume consecutive packets across row boundaries without holding the whole
+// tile live. Integer payloads preserve zeros, subnormals, and NaN payloads.
+func.def @ranked_float64_absolute(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %source[%base] : buffer -> view<3x32xf64>
+  %outputs = buffer.view %destination[%base] : buffer -> view<3x32xf64>
+  %values = vector.load %inputs[0, 0] : view<3x32xf64> -> vector<3x32xf64>
+  %absolute = vector.absf %values : vector<3x32xf64>
+  vector.store %absolute, %outputs[0, 0] : vector<3x32xf64>, view<3x32xf64>
+  func.return
+}
+
+func.def @ranked_float64_absolute_oracle(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<96xi64>
+  %outputs = buffer.view %output[%base] : buffer -> view<96xi64>
+  %begin = index.constant 0 : index
+  %end = index.constant 96 : index
+  %step = index.constant 1 : index
+  %magnitude_mask = scalar.constant 9223372036854775807 : i64
+  scf.for %lane = [%begin to %end step %step] {
+    %bits = view.load %inputs[%lane] : view<96xi64> -> i64
+    %magnitude = scalar.andi %bits, %magnitude_mask : i64
+    view.store %magnitude, %outputs[%lane] : i64, view<96xi64>
+  }
+  func.return
+}
+
+func.def @ranked_float64_sign_inputs(%input: buffer) {
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<96xi64>
+  %payloads = vector.constanti [0, -9223372036854775808, 1, -9223372036854775807, 4503599627370495, -9218868437227405313, 4503599627370496, -9218868437227405312, 4607182418800017408, -4616189618054758400, 9218868437227405312, -4503599627370496, 9218868437227405313, -4503599627370495, 9221120237041090561, -2251799813685247] : vector<16xi64>
+  %begin = index.constant 0 : index
+  %end = index.constant 96 : index
+  %packet_width = index.constant 16 : index
+  scf.for %lane = [%begin to %end step %packet_width] {
+    vector.store %payloads, %inputs[%lane] : vector<16xi64>, view<96xi64>
+  }
+  func.return
+}
+
+check.scenario @ranked_float64_absolute_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<3x32xi64>
+    check.generate<@ranked_float64_sign_inputs>(%input) : (tensor<3x32xi64>) -> ()
+    %output = check.generate.fill value(-1) : tensor<3x32xi64>
+    check.compare<@ranked_float64_absolute, @ranked_float64_absolute_oracle>(%input, %output) : (tensor<3x32xi64>, tensor<3x32xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<3x32xi64>
+    }
+  }
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-9223372036854775808 to 9223372036854775807) : tensor<3x32xi64>
+    %output = check.generate.fill value(-1) : tensor<3x32xi64>
+    check.compare<@ranked_float64_absolute, @ranked_float64_absolute_oracle>(%input, %output) : (tensor<3x32xi64>, tensor<3x32xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<3x32xi64>
+    }
+  }
+  check.return
+}

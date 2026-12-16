@@ -19,6 +19,59 @@
 #include "loom/transforms/vector/packet_plan.h"
 #include "loom/util/fact_table.h"
 
+static iree_status_t loom_vector_packet_join_construction(
+    loom_rewriter_t* rewriter, loom_op_t* op, loom_type_t result_type,
+    loom_value_id_t value_checkpoint, const loom_value_id_t* packets,
+    uint32_t packet_count, bool* out_rewritten) {
+  loom_op_t* concat_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_concat_build(
+      &rewriter->builder, /*axis=*/0, packets, packet_count, result_type,
+      op->location, &concat_op));
+  const loom_value_id_t replacement = loom_vector_concat_result(concat_op);
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &replacement, 1, value_checkpoint));
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
+  *out_rewritten = true;
+  return iree_ok_status();
+}
+
+iree_status_t loom_vector_packet_legalize_from_elements(
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_type_t result_type, bool* out_rewritten) {
+  *out_rewritten = false;
+  loom_vector_packet_shape_t shape = {0};
+  if (!loom_vector_packet_shape_from_type(
+          context, context->vector_packet_policy, result_type, &shape) ||
+      shape.chunk_count >= LOOM_VECTOR_PACKET_STATIC_OP_LIMIT ||
+      !loom_vector_packet_shape_has_source_carriers(context, result_type,
+                                                    &shape)) {
+    return iree_ok_status();
+  }
+
+  // Each operand belongs to one packet. Expanding the whole constructor
+  // into inserts first would slice every packet again for each scalar.
+  loom_rewriter_t* rewriter = context->rewriter;
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t value_checkpoint =
+      loom_rewriter_value_checkpoint(rewriter);
+  const loom_value_slice_t elements = loom_vector_from_elements_elements(op);
+  loom_value_id_t packets[LOOM_VECTOR_PACKET_STATIC_OP_LIMIT];
+  for (uint32_t i = 0; i < shape.chunk_count; ++i) {
+    const uint32_t offset = i * shape.chunk_lane_count;
+    const uint32_t count =
+        iree_min(shape.lane_count - offset, shape.chunk_lane_count);
+    loom_op_t* packet_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_from_elements_build(
+        &rewriter->builder, elements.values + offset, count,
+        loom_vector_packet_type(result_type, count), op->location, &packet_op));
+    packets[i] = loom_vector_from_elements_result(packet_op);
+  }
+  return loom_vector_packet_join_construction(rewriter, op, result_type,
+                                              value_checkpoint, packets,
+                                              shape.chunk_count, out_rewritten);
+}
+
 // Rewrites an insertion over a retained exact partition without reconstructing
 // the logical vector through slices. Vector components stay in native target
 // carriers, and adjacent scalar components are rebuilt as one structural tail.
@@ -452,15 +505,7 @@ iree_status_t loom_vector_packet_legalize_insert(
     packets[chunk_index] = selected_packet;
   }
 
-  loom_op_t* concat_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_concat_build(builder, /*axis=*/0, packets,
-                                                shape.chunk_count, result_type,
-                                                op->location, &concat_op));
-  const loom_value_id_t replacement = loom_vector_concat_result(concat_op);
-  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
-      rewriter, op, &replacement, 1, value_checkpoint));
-  IREE_RETURN_IF_ERROR(
-      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
-  *out_rewritten = true;
-  return iree_ok_status();
+  return loom_vector_packet_join_construction(rewriter, op, result_type,
+                                              value_checkpoint, packets,
+                                              shape.chunk_count, out_rewritten);
 }
