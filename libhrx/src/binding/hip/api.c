@@ -1278,53 +1278,6 @@ static hipError_t iree_hip_ensure_context(
 static __thread hipStreamCaptureMode tls_stream_capture_mode =
     hipStreamCaptureModeGlobal;
 
-static iree_status_t iree_hip_context_snapshot_streams(
-    iree_hal_streaming_context_t* context,
-    iree_hal_streaming_stream_t*** out_streams,
-    iree_host_size_t* out_stream_count) {
-  *out_streams = NULL;
-  *out_stream_count = 0;
-
-  iree_slim_mutex_lock(&context->stream_list_mutex);
-  const iree_host_size_t stream_count = context->stream_count;
-  iree_hal_streaming_stream_t** streams = NULL;
-  iree_status_t status = iree_ok_status();
-  if (stream_count > 0) {
-    iree_host_size_t streams_size = 0;
-    if (IREE_UNLIKELY(!iree_host_size_checked_mul(
-            stream_count, sizeof(*streams), &streams_size))) {
-      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                "stream snapshot allocation size overflow");
-    } else {
-      status = iree_allocator_malloc(context->host_allocator, streams_size,
-                                     (void**)&streams);
-    }
-    if (iree_status_is_ok(status)) {
-      for (iree_host_size_t i = 0; i < stream_count; ++i) {
-        streams[i] = context->streams[i];
-        iree_hal_streaming_stream_retain(streams[i]);
-      }
-    }
-  }
-  iree_slim_mutex_unlock(&context->stream_list_mutex);
-
-  if (!iree_status_is_ok(status)) {
-    return status;
-  }
-  *out_streams = streams;
-  *out_stream_count = stream_count;
-  return iree_ok_status();
-}
-
-static void iree_hip_context_release_stream_snapshot(
-    iree_hal_streaming_context_t* context,
-    iree_hal_streaming_stream_t** streams, iree_host_size_t stream_count) {
-  for (iree_host_size_t i = 0; i < stream_count; ++i) {
-    iree_hal_streaming_stream_release(streams[i]);
-  }
-  iree_allocator_free(context->host_allocator, streams);
-}
-
 static hipError_t iree_hip_context_has_visible_capture(
     iree_hal_streaming_context_t* context, bool* out_has_visible_capture) {
   IREE_ASSERT_ARGUMENT(context);
@@ -1334,8 +1287,8 @@ static hipError_t iree_hip_context_has_visible_capture(
   const uintptr_t thread_id = iree_hal_streaming_current_thread_token();
   iree_hal_streaming_stream_t** streams = NULL;
   iree_host_size_t stream_count = 0;
-  iree_status_t status =
-      iree_hip_context_snapshot_streams(context, &streams, &stream_count);
+  iree_status_t status = iree_hal_streaming_context_snapshot_streams(
+      context, &streams, &stream_count);
   if (!iree_status_is_ok(status)) {
     return iree_status_to_hip_result(status);
   }
@@ -1350,7 +1303,8 @@ static hipError_t iree_hip_context_has_visible_capture(
     }
     iree_slim_mutex_unlock(&stream->mutex);
   }
-  iree_hip_context_release_stream_snapshot(context, streams, stream_count);
+  iree_hal_streaming_context_release_stream_snapshot(context, streams,
+                                                     stream_count);
   return hipSuccess;
 }
 
@@ -1387,8 +1341,8 @@ static bool iree_hip_context_invalidate_visible_captures(
   const uintptr_t thread_id = iree_hal_streaming_current_thread_token();
   iree_hal_streaming_stream_t** streams = NULL;
   iree_host_size_t stream_count = 0;
-  iree_status_t status =
-      iree_hip_context_snapshot_streams(context, &streams, &stream_count);
+  iree_status_t status = iree_hal_streaming_context_snapshot_streams(
+      context, &streams, &stream_count);
   if (!iree_status_is_ok(status)) {
     return iree_hip_status_to_capture_invalidation_failure(status);
   }
@@ -1411,7 +1365,8 @@ static bool iree_hip_context_invalidate_visible_captures(
       iree_hal_streaming_graph_release(graph);
     }
   }
-  iree_hip_context_release_stream_snapshot(context, streams, stream_count);
+  iree_hal_streaming_context_release_stream_snapshot(context, streams,
+                                                     stream_count);
   return invalidated;
 }
 
@@ -1420,8 +1375,8 @@ static bool iree_hip_context_invalidate_non_relaxed_visible_captures(
   const uintptr_t thread_id = iree_hal_streaming_current_thread_token();
   iree_hal_streaming_stream_t** streams = NULL;
   iree_host_size_t stream_count = 0;
-  iree_status_t status =
-      iree_hip_context_snapshot_streams(context, &streams, &stream_count);
+  iree_status_t status = iree_hal_streaming_context_snapshot_streams(
+      context, &streams, &stream_count);
   if (!iree_status_is_ok(status)) {
     return iree_hip_status_to_capture_invalidation_failure(status);
   }
@@ -1445,7 +1400,8 @@ static bool iree_hip_context_invalidate_non_relaxed_visible_captures(
       iree_hal_streaming_graph_release(graph);
     }
   }
-  iree_hip_context_release_stream_snapshot(context, streams, stream_count);
+  iree_hal_streaming_context_release_stream_snapshot(context, streams,
+                                                     stream_count);
   return invalidated;
 }
 
@@ -1459,8 +1415,8 @@ static hipError_t iree_hip_context_invalidate_all_active_captures(
   }
   iree_hal_streaming_stream_t** streams = NULL;
   iree_host_size_t stream_count = 0;
-  iree_status_t status =
-      iree_hip_context_snapshot_streams(context, &streams, &stream_count);
+  iree_status_t status = iree_hal_streaming_context_snapshot_streams(
+      context, &streams, &stream_count);
   if (!iree_status_is_ok(status)) {
     return iree_status_to_hip_result(status);
   }
@@ -1469,7 +1425,8 @@ static hipError_t iree_hip_context_invalidate_all_active_captures(
     *out_invalidated |= iree_hal_streaming_capture_invalidate(streams[i]) !=
                         IREE_HAL_STREAMING_CAPTURE_STATUS_NONE;
   }
-  iree_hip_context_release_stream_snapshot(context, streams, stream_count);
+  iree_hal_streaming_context_release_stream_snapshot(context, streams,
+                                                     stream_count);
   return hipSuccess;
 }
 
@@ -1556,8 +1513,8 @@ static bool iree_hip_context_invalidate_stream_blocking_capture(
   const uintptr_t thread_id = iree_hal_streaming_current_thread_token();
   iree_hal_streaming_stream_t** streams = NULL;
   iree_host_size_t stream_count = 0;
-  iree_status_t status =
-      iree_hip_context_snapshot_streams(context, &streams, &stream_count);
+  iree_status_t status = iree_hal_streaming_context_snapshot_streams(
+      context, &streams, &stream_count);
   if (!iree_status_is_ok(status)) {
     return iree_hip_status_to_capture_invalidation_failure(status);
   }
@@ -1586,7 +1543,8 @@ static bool iree_hip_context_invalidate_stream_blocking_capture(
       iree_hal_streaming_graph_release(graph);
     }
   }
-  iree_hip_context_release_stream_snapshot(context, streams, stream_count);
+  iree_hal_streaming_context_release_stream_snapshot(context, streams,
+                                                     stream_count);
   return invalidated;
 }
 
@@ -1948,23 +1906,8 @@ static bool iree_hip_event_unregister(hipEvent_t event) {
 static hipError_t iree_hip_order_legacy_stream_dependencies(
     iree_hal_streaming_context_t* context,
     iree_hal_streaming_stream_t* stream) {
-  if (!context || !stream || !context->default_stream ||
-      iree_hip_stream_capture_status(stream) !=
-          IREE_HAL_STREAMING_CAPTURE_STATUS_NONE) {
-    return hipSuccess;
-  }
-
-  iree_status_t status = iree_ok_status();
-  if (stream == context->default_stream) {
-    status = iree_hal_streaming_context_wait_blocking_streams(context, stream);
-  } else if (!iree_any_bit_set(stream->flags,
-                               IREE_HAL_STREAMING_STREAM_FLAG_NON_BLOCKING) &&
-             iree_hip_stream_capture_status(context->default_stream) ==
-                 IREE_HAL_STREAMING_CAPTURE_STATUS_NONE) {
-    status =
-        iree_hal_streaming_stream_wait_stream(stream, context->default_stream);
-  }
-  return iree_status_to_hip_result(status);
+  return iree_status_to_hip_result(
+      iree_hal_streaming_context_order_stream(context, stream));
 }
 
 //===----------------------------------------------------------------------===//
@@ -7163,8 +7106,8 @@ static iree_status_t iree_hip_memcpy_execute(
 // work. Explicit streams carry their own dependencies across the switch.
 static iree_status_t iree_hip_join_memory_owner(
     iree_hal_streaming_context_t* owner) {
-  IREE_RETURN_IF_ERROR(iree_hal_streaming_context_wait_blocking_streams(
-      owner, owner->default_stream));
+  IREE_RETURN_IF_ERROR(
+      iree_hal_streaming_context_order_stream(owner, owner->default_stream));
   return iree_hal_streaming_stream_synchronize_flushed(owner->default_stream);
 }
 

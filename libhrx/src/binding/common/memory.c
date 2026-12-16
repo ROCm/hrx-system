@@ -2969,8 +2969,8 @@ static iree_status_t iree_hal_streaming_prepare_host_transfer(
                                                       out_ref->offset, size);
   }
   if (iree_status_is_ok(status) && !stream) {
-    status = iree_hal_streaming_context_wait_blocking_streams(
-        context, context->default_stream);
+    status = iree_hal_streaming_context_order_stream(context,
+                                                     context->default_stream);
   }
   return status;
 }

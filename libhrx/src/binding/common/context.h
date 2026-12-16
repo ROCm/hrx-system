@@ -341,15 +341,6 @@ bool iree_hal_streaming_context_has_peer_contexts(
 iree_status_t iree_hal_streaming_context_wait_idle(
     iree_hal_streaming_context_t* context, iree_timeout_t timeout);
 
-// Flushes pending command buffers in all streams in the context without
-// waiting for completion.
-iree_status_t iree_hal_streaming_context_flush(
-    iree_hal_streaming_context_t* context);
-
-// Flushes pending command buffers in every active context without waiting for
-// completion.
-iree_status_t iree_hal_streaming_context_flush_all(void);
-
 // Synchronization: all streams (blocks until all streams idle).
 // This flushes and waits for all streams and context-wide event records on the
 // device.
@@ -367,10 +358,10 @@ iree_status_t iree_hal_streaming_context_synchronize_event_records(
 iree_status_t iree_hal_streaming_context_synchronize_legacy_default(
     iree_hal_streaming_context_t* context);
 
-// Orders future work on |stream| after work already enqueued on each blocking,
-// non-capturing stream in the context. Null entries, the legacy default stream,
-// |stream| itself, and non-blocking or capturing streams are excluded.
-iree_status_t iree_hal_streaming_context_wait_blocking_streams(
+// Orders an immediate submission. The legacy stream follows earlier blocking
+// streams, which in turn follow earlier legacy work. Non-blocking streams
+// participate only through explicit dependencies. Capture has its own edges.
+iree_status_t iree_hal_streaming_context_order_stream(
     iree_hal_streaming_context_t* context, iree_hal_streaming_stream_t* stream);
 
 // Queries whether any stream participating in legacy default-stream ordering

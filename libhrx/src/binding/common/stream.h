@@ -172,10 +172,11 @@ iree_status_t iree_hal_streaming_stream_query(
     iree_hal_streaming_stream_t* stream,
     iree_hal_streaming_completion_state_t* out_completion_state);
 
-// Synchronization: stream (blocks until stream idle).
+// Publishes and waits for the accepted tail of this stream only.
 iree_status_t iree_hal_streaming_stream_synchronize(
     iree_hal_streaming_stream_t* stream);
-// Synchronizes stream work that the caller has already flushed/submitted.
+// Drains a retained stream, including after detachment or a failed flush.
+// A caller draining a set of streams handles profile collection once.
 iree_status_t iree_hal_streaming_stream_synchronize_flushed(
     iree_hal_streaming_stream_t* stream);
 

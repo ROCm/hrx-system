@@ -1123,6 +1123,35 @@ TEST_F(CpuStreamingMemoryTest, BulkCopiesPreserveExplicitStreamQueue) {
   EXPECT_EQ(0, std::memcmp(host.data(), buffer_->host_ptr, kLength));
 }
 
+TEST_F(CpuStreamingMemoryTest, SnapshotFailureDrainsOnlyLegacyStreams) {
+  IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_device(
+      context_, 8, IREE_HAL_STREAMING_MEMORY_FLAG_NONE, &buffer_));
+  iree_hal_streaming_stream_t* independent = nullptr;
+  IREE_ASSERT_OK(iree_hal_streaming_stream_create(
+      context_, /*queue_params=*/nullptr,
+      IREE_HAL_STREAMING_STREAM_FLAG_NON_BLOCKING, /*priority=*/0,
+      iree_allocator_system(), &independent));
+  const uint32_t pattern = 0x12345678;
+  IREE_EXPECT_OK(HRX_CALL(hrx_stream_fill_buffer_linear(
+      stream_->hrx_stream, buffer_->hrx_buf, 0, 4, &pattern, sizeof(pattern))));
+  IREE_EXPECT_OK(HRX_CALL(
+      hrx_stream_fill_buffer_linear(independent->hrx_stream, buffer_->hrx_buf,
+                                    4, 4, &pattern, sizeof(pattern))));
+  const uint64_t blocking_before = StreamPosition(stream_);
+  const uint64_t independent_before = StreamPosition(independent);
+  snapshot_allocator_.fail_next_allocation.store(true,
+                                                 std::memory_order_release);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_hal_streaming_context_synchronize_legacy_default(context_));
+  EXPECT_GT(StreamPosition(stream_), blocking_before);
+  EXPECT_EQ(StreamPosition(independent), independent_before);
+  IREE_EXPECT_OK(iree_hal_streaming_context_synchronize(context_));
+  EXPECT_GT(StreamPosition(independent), independent_before);
+  iree_hal_streaming_context_unregister_stream(context_, independent);
+  iree_hal_streaming_stream_release(independent);
+}
+
 TEST_F(CpuStreamingMemoryTest, SynchronizeRetainedDetachedStream) {
   // Model context synchronization retaining a snapshot before another thread
   // destroys the public stream. The snapshot remains valid after detachment.

@@ -677,7 +677,7 @@ iree_status_t iree_hal_streaming_stream_wait_coordination_points(
 }
 
 static iree_status_t iree_hal_streaming_stream_synchronize_impl(
-    iree_hal_streaming_stream_t* stream, bool flush_context) {
+    iree_hal_streaming_stream_t* stream, bool require_context) {
   IREE_ASSERT_ARGUMENT(stream);
   IREE_TRACE_ZONE_BEGIN(z0);
 
@@ -689,17 +689,14 @@ static iree_status_t iree_hal_streaming_stream_synchronize_impl(
                              ? iree_hal_streaming_context_wait_flags(context)
                              : IREE_ASYNC_WAIT_FLAG_NONE);
   iree_status_t status = iree_ok_status();
-  if (flush_context) {
-    // HIP launches are logically submitted work even when HRX batches command
-    // buffer recording. A flush error may be reported after queue submission
-    // has already advanced this stream's accepted tail, so retain that error
-    // while still draining the published point below.
-    status = has_context ? iree_hal_streaming_context_flush(context)
-                         : iree_make_status(
-                               IREE_STATUS_FAILED_PRECONDITION,
-                               "stream execution context has been destroyed");
+  if (require_context && !has_context) {
+    status = iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                              "stream execution context has been destroyed");
   }
 
+  // Explicit and implicit joins publish their producers when the dependency
+  // is accepted. Flushing another stream here could import an unrelated
+  // failure and cannot add a missing edge to already accepted work.
   // Publish and snapshot under one lock, including when the caller already
   // flushed: a concurrent producer may have accepted work since that flush.
   // The host wait itself cannot retain this frontend mutex: later producers
@@ -734,7 +731,7 @@ static iree_status_t iree_hal_streaming_stream_synchronize_impl(
 iree_status_t iree_hal_streaming_stream_synchronize(
     iree_hal_streaming_stream_t* stream) {
   iree_status_t status = iree_hal_streaming_stream_synchronize_impl(
-      stream, /*flush_context=*/true);
+      stream, /*require_context=*/true);
   return iree_status_join(
       status, hrx_runtime_profile_flush(stream->hrx_stream->queue->device));
 }
@@ -742,7 +739,7 @@ iree_status_t iree_hal_streaming_stream_synchronize(
 iree_status_t iree_hal_streaming_stream_synchronize_flushed(
     iree_hal_streaming_stream_t* stream) {
   return iree_hal_streaming_stream_synchronize_impl(stream,
-                                                    /*flush_context=*/false);
+                                                    /*require_context=*/false);
 }
 
 iree_status_t iree_hal_streaming_execute_host_operation(
