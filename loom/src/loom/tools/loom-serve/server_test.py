@@ -564,6 +564,36 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(process.returncode, 0, log.read_text())
             self.assertGreater(profile.stat().st_size, 0)
 
+    def test_late_pool_failure_retires_device_profiling_once(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            devices = Path(temporary) / "devices.json"
+            pool = {"devices": ["cpu"], "pool_backing": "fixed"}
+            devices.write_text(
+                json.dumps(
+                    {
+                        "devices": {"cpu": {"uri": "task"}},
+                        "pools": {
+                            "first": pool,
+                            "second": {**pool, "placement": {"host_numa": 0xFFFFFFFE}},
+                        },
+                    }
+                )
+            )
+            result = subprocess.run(
+                [
+                    str(SERVER),
+                    f"--devices={devices}",
+                    "--workers=1",
+                    "--print_device_statistics",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("creating serving pool 'second'", result.stderr)
+            self.assertEqual(result.stderr.count("IREE HAL device statistics"), 1)
+            self.assertNotIn('"event":"ready"', result.stderr)
+
     def test_byte_size_flags_publish_exact_limits(self):
         with tempfile.TemporaryDirectory() as temporary:
             log = Path(temporary) / "server.log"

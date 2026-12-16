@@ -48,6 +48,7 @@ TEST(RequestOutcomeTest, WorkAndDeliverySettleOnce) {
           work, work_status, delivery == LOOM_SERVICE_DELIVERY_ACCEPTED,
           delivery_status);
       EXPECT_EQ(expected[work][delivery], result.outcome);
+      EXPECT_EQ(delivery, result.delivery);
       const auto expected_code =
           expected[work][delivery] == LOOM_SERVICE_TELEMETRY_FAILED &&
                   work != LOOM_SERVICE_WORK_FAILED

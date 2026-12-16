@@ -18,6 +18,7 @@ loom_cc_library_group(
     name = "execution_contracts",
     testonly = True,
     deps = [
+        ":diagnostic",
         ":inspection",
         ":outcome",
         "//loom/src/loom/runtime:driver",
@@ -38,6 +39,13 @@ iree_assert_dependency_boundary(
         "//loom/src/loom/service/telemetry/...",
     ],
     target = ":execution_contracts",
+)
+
+loom_cc_library(
+    name = "diagnostic",
+    hdrs = ["diagnostic.h"],
+    visibility = ["//visibility:public"],
+    deps = [":outcome"],
 )
 
 loom_cc_library(

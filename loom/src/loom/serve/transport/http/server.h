@@ -174,16 +174,22 @@ loom_serve_http_request_limits_t loom_serve_http_server_request_limits(
 const loom_runtime_telemetry_stream_t* loom_serve_http_server_diagnostics(
     const loom_serve_http_server_t* server);
 
+// Copies one public, self-contained record to the shared history and wakes
+// idle readers. Concurrent host publishers are serialized independently of
+// connections. The host joins them before freeing the server.
+void loom_serve_http_server_publish_diagnostic(
+    loom_serve_http_server_t* server,
+    const loom_runtime_telemetry_record_t* record);
+
 // Publishes an operation label and code to every reader of server history.
 // The label must be independent of request contents and private status text.
-// The transport mutex serializes publication and wakes the application
-// observer even when there is no request or model activity.
+// Wakes the application observer even when there is no other activity.
 void loom_serve_http_server_record_error(loom_serve_http_server_t* server,
                                          iree_string_view_t operation,
                                          iree_status_code_t code);
 
-// Single application wakeup target. The callback only publishes a task wake;
-// it never calls back into the transport or waits. Registration immediately
+// Single application wakeup target. Concurrent callbacks only publish a task
+// wake and never call back into the transport or wait. Registration immediately
 // wakes the observer so requests published before registration are consumed.
 // Replacing with an empty callback joins all prior callback accesses. The
 // observer's storage remains live until replacement or server destruction.

@@ -177,14 +177,9 @@ iree_status_t loom_serve_device_configuration_initialize_from_options(
   return status;
 }
 
-iree_status_t loom_serve_device_group_allocate_from_flags(
-    loom_runtime_host_t* host, iree_hal_driver_registry_t* driver_registry,
+iree_status_t loom_serve_device_configuration_initialize_from_flags(
     iree_allocator_t host_allocator,
-    loom_serve_device_configuration_t* out_configuration,
-    loom_runtime_device_group_t** out_group,
-    iree_hal_profiling_from_flags_t** out_profiling) {
-  *out_group = NULL;
-  *out_profiling = NULL;
+    loom_serve_device_configuration_t* out_configuration) {
   const loom_serve_device_configuration_options_t configuration_options = {
       .configuration_path = iree_make_cstring_view(FLAG_devices),
       .device_uris = iree_hal_device_flag_list(),
@@ -197,8 +192,17 @@ iree_status_t loom_serve_device_group_allocate_from_flags(
       .workspace_idle_ms = iree_make_cstring_view(FLAG_workspace_idle_ms),
       .parameter_idle_ms = iree_make_cstring_view(FLAG_parameter_idle_ms),
   };
-  IREE_RETURN_IF_ERROR(loom_serve_device_configuration_initialize_from_options(
-      &configuration_options, host_allocator, out_configuration));
+  return loom_serve_device_configuration_initialize_from_options(
+      &configuration_options, host_allocator, out_configuration);
+}
+
+iree_status_t loom_serve_device_group_allocate(
+    loom_runtime_host_t* host, iree_hal_driver_registry_t* driver_registry,
+    loom_serve_device_configuration_t* configuration,
+    iree_allocator_t host_allocator, loom_runtime_device_group_t** out_group,
+    iree_hal_profiling_from_flags_t** out_profiling) {
+  *out_group = NULL;
+  *out_profiling = NULL;
   bool retain_profile_metadata = false;
   IREE_RETURN_IF_ERROR(
       iree_hal_profiling_from_flags_requires_retained_command_buffer_metadata(
@@ -211,9 +215,9 @@ iree_status_t loom_serve_device_group_allocate_from_flags(
     iree_hal_driver_t* handle;
   } drivers[IREE_HAL_TOPOLOGY_MAX_DEVICE_COUNT] = {0};
   iree_host_size_t driver_count = 0;
-  loom_runtime_device_options_t* options = out_configuration->options;
+  loom_runtime_device_options_t* options = configuration->options;
   for (iree_host_size_t i = 0;
-       i < out_configuration->count && iree_status_is_ok(status); ++i) {
+       i < configuration->count && iree_status_is_ok(status); ++i) {
     const iree_string_view_t name = iree_uri_schema(options[i].uri);
     iree_host_size_t driver_index = 0;
     while (driver_index < driver_count &&
@@ -238,12 +242,11 @@ iree_status_t loom_serve_device_group_allocate_from_flags(
       }
     }
     options[i].driver = drivers[driver_index].handle;
-    options[i].event_sink = iree_hal_device_event_sink_stderr();
     options[i].retain_profile_metadata = retain_profile_metadata;
   }
   if (iree_status_is_ok(status)) {
     status = loom_runtime_device_group_allocate(
-        host, out_configuration->count, options, host_allocator, out_group);
+        host, configuration->count, options, host_allocator, out_group);
   }
   if (iree_status_is_ok(status)) {
     status = iree_hal_begin_device_group_profiling_from_flags(
@@ -251,9 +254,9 @@ iree_status_t loom_serve_device_group_allocate_from_flags(
         out_profiling);
   }
   for (iree_host_size_t i = 0;
-       i < out_configuration->pool_count && iree_status_is_ok(status); ++i) {
+       i < configuration->pool_count && iree_status_is_ok(status); ++i) {
     const loom_serve_pool_configuration_t* declaration =
-        &out_configuration->pools[i];
+        &configuration->pools[i];
     loom_runtime_pool_t* pool = NULL;
     status = loom_runtime_device_group_create_pool(
         *out_group, declaration->binding, &declaration->options, &pool);
@@ -261,16 +264,8 @@ iree_status_t loom_serve_device_group_allocate_from_flags(
   for (iree_host_size_t i = 0; i < driver_count; ++i) {
     iree_hal_driver_release(drivers[i].handle);
   }
-  for (iree_host_size_t i = 0; i < out_configuration->count; ++i) {
+  for (iree_host_size_t i = 0; i < configuration->count; ++i) {
     options[i].driver = NULL;
-  }
-  if (!iree_status_is_ok(status)) {
-    status = iree_status_join(
-        status, iree_hal_end_profiling_from_flags(*out_profiling));
-    *out_profiling = NULL;
-    status =
-        iree_status_join(status, loom_runtime_device_group_free(*out_group));
-    *out_group = NULL;
   }
   return status;
 }

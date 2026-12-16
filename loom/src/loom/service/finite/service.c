@@ -147,6 +147,8 @@ struct loom_service_finite_service_t {
   loom_runtime_timer_t timer;
   // Producer-owned observation; neither counters nor publication wait on sinks.
   loom_service_telemetry_t telemetry;
+  // Optional trusted host destination, borrowed through retirement.
+  loom_service_request_diagnostic_sink_t diagnostic_sink;
 };
 
 static void loom_service_finite_batch_event(
@@ -163,28 +165,54 @@ static void loom_service_finite_batch_event(
   loom_runtime_telemetry_stream_append(service->telemetry.stream, &record);
 }
 
+// Build the borrowed view after final accounting, off the successful request's
+// stack. Both causes still belong to the owner.
+IREE_ATTRIBUTE_NOINLINE IREE_ATTRIBUTE_COLD static void
+loom_service_finite_report_request(const loom_service_finite_service_t* service,
+                                   uint64_t id, loom_service_work_result_t work,
+                                   iree_string_view_t work_summary,
+                                   const iree_status_t work_status,
+                                   loom_service_delivery_result_t delivery,
+                                   const iree_status_t delivery_status) {
+  if (!service->diagnostic_sink.fn) {
+    return;
+  }
+  const loom_service_request_diagnostic_t diagnostic = {
+      .model = service->name,
+      .stream_ordinal = service->telemetry.stream
+                            ? loom_runtime_telemetry_stream_identity(
+                                  service->telemetry.stream)
+                                  .ordinal
+                            : 0,
+      .request = id,
+      .work = work,
+      .delivery = delivery,
+      .work_summary = work_summary,
+      .work_status = work_status,
+      .delivery_status = delivery_status};
+  service->diagnostic_sink.fn(service->diagnostic_sink.user_data, &diagnostic);
+}
+
 void loom_service_finite_service_record_admission(
     loom_service_finite_service_t* service, iree_time_t arrival_time,
-    loom_service_work_result_t work, iree_string_view_t reason, bool delivered,
-    const iree_status_t status) {
+    loom_service_work_result_t work, const iree_status_t work_status,
+    iree_string_view_t reason, bool delivered,
+    const iree_status_t delivery_status) {
   const uint64_t id =
       loom_service_telemetry_request_begin(&service->telemetry, arrival_time);
-  if (!iree_status_is_ok(status)) {
-    loom_service_telemetry_error(
-        &service->telemetry, id,
-        reason.size ? reason : IREE_SV("request admission failed"),
-        iree_status_code(status));
+  const loom_service_request_result_t result = loom_service_request_result(
+      work, work_status, delivered, delivery_status);
+  const iree_status_code_t code = iree_status_code(result.primary_status);
+  if (result.outcome == LOOM_SERVICE_TELEMETRY_FAILED) {
+    loom_service_telemetry_error(&service->telemetry, id, reason, code);
   }
-  const loom_service_delivery_result_t delivery =
-      work == LOOM_SERVICE_WORK_FAILED
-          ? LOOM_SERVICE_DELIVERY_WITHDRAWN
-          : loom_service_delivery_result(delivered, status);
   const loom_service_telemetry_completion_t completion = {
-      .request = id,
-      .arrival_time = arrival_time,
-      .outcome = loom_service_request_outcome(work, delivery)};
-  loom_service_telemetry_request_end(&service->telemetry, &completion,
-                                     iree_status_code(status));
+      .request = id, .arrival_time = arrival_time, .outcome = result.outcome};
+  loom_service_telemetry_request_end(&service->telemetry, &completion, code);
+  if (result.outcome == LOOM_SERVICE_TELEMETRY_FAILED) {
+    loom_service_finite_report_request(service, id, work, reason, work_status,
+                                       result.delivery, delivery_status);
+  }
 }
 
 static void loom_service_finite_job_fail(loom_service_finite_job_t* job,
@@ -225,43 +253,57 @@ static void loom_service_finite_job_destroy(
     }
   }
 
+  const loom_service_work_result_t work = job->work;
   bool delivered = false;
   iree_status_t delivery_status = job->consumer.vtable->end(
-      job->consumer.self, service->protocol, job->status, job->work,
-      explanation,
-      job->work == LOOM_SERVICE_WORK_COMPLETED ? &job->statistics : NULL,
+      job->consumer.self, service->protocol, job->status, work, explanation,
+      work == LOOM_SERVICE_WORK_COMPLETED ? &job->statistics : NULL,
       &job->response, &delivered);
   const loom_service_request_result_t request_result =
-      loom_service_request_result(job->work, job->status, delivered,
+      loom_service_request_result(work, job->status, delivered,
                                   delivery_status);
-  if (request_result.outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
-    loom_service_telemetry_latency_publish_output(&service->telemetry.latency,
-                                                  service->telemetry.stream,
-                                                  job->id, job->arrival_time);
-  }
-  if (already_failed ||
-      (job->work == LOOM_SERVICE_WORK_FAILED && !shared_failure) ||
-      (job->work == LOOM_SERVICE_WORK_DECLINED &&
-       !iree_status_is_ok(delivery_status))) {
-    loom_service_telemetry_error(&service->telemetry, job->id,
-                                 job->work == LOOM_SERVICE_WORK_DECLINED
-                                     ? IREE_SV("request declined")
-                                     : IREE_SV("request failed"),
-                                 iree_status_code(job->status));
-  }
-  if (!iree_status_is_ok(delivery_status)) {
-    loom_service_telemetry_error(&service->telemetry, job->id,
-                                 IREE_SV("response delivery failed"),
-                                 iree_status_code(delivery_status));
-  }
   const loom_service_telemetry_completion_t completion = {
       .request = job->id,
       .arrival_time = job->arrival_time,
       .input_tokens = job->statistics.input_tokens,
       .outcome = request_result.outcome};
+  if (request_result.outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
+    loom_service_telemetry_latency_publish_output(&service->telemetry.latency,
+                                                  service->telemetry.stream,
+                                                  job->id, job->arrival_time);
+  }
+  const bool has_diagnostic =
+      work == LOOM_SERVICE_WORK_DECLINED ||
+      request_result.outcome == LOOM_SERVICE_TELEMETRY_FAILED;
+  iree_string_view_t work_summary = iree_string_view_empty();
+  if (has_diagnostic) {
+    const bool delivery_failed =
+        request_result.delivery == LOOM_SERVICE_DELIVERY_FAILED;
+    if (work == LOOM_SERVICE_WORK_DECLINED) {
+      work_summary = IREE_SV("request declined");
+    } else if (work == LOOM_SERVICE_WORK_FAILED) {
+      work_summary = IREE_SV("request failed");
+    }
+    if (already_failed ||
+        (work == LOOM_SERVICE_WORK_FAILED && !shared_failure) ||
+        (work == LOOM_SERVICE_WORK_DECLINED && delivery_failed)) {
+      loom_service_telemetry_error(&service->telemetry, job->id, work_summary,
+                                   iree_status_code(job->status));
+    }
+    if (delivery_failed) {
+      loom_service_telemetry_error(&service->telemetry, job->id,
+                                   IREE_SV("response delivery failed"),
+                                   iree_status_code(delivery_status));
+    }
+  }
   loom_service_telemetry_request_end(
       &service->telemetry, &completion,
       iree_status_code(request_result.primary_status));
+  if (has_diagnostic) {
+    loom_service_finite_report_request(service, job->id, work, work_summary,
+                                       job->status, request_result.delivery,
+                                       delivery_status);
+  }
   iree_status_free(delivery_status);
   iree_status_free(job->status);
   iree_string_builder_deinitialize(&job->response);
@@ -1083,6 +1125,7 @@ iree_status_t loom_service_finite_service_allocate(
   service->generator = generator;
   service->protocol = options->protocol;
   service->name = options->name;
+  service->diagnostic_sink = options->diagnostic_sink;
   service->capacity = capacity;
   loom_runtime_readiness_initialize(loom_runtime_host_executor(host), proactor,
                                     &service->readiness);

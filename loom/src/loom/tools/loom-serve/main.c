@@ -11,8 +11,10 @@
 
 #include "iree/async/proactor.h"
 #include "iree/base/tooling/flags.h"
+#include "iree/hal/device_event.h"
 #include "iree/tooling/device_profiling.h"
 #include "loom/serve/server/configuration.h"
+#include "loom/serve/server/device_log.h"
 #include "loom/serve/server/model_registration.h"
 #include "loom/serve/server/router.h"
 #include "loom/serve/transport/http/listener.h"
@@ -292,6 +294,7 @@ int loom_serve_main(int argc, char** argv,
   loom_runtime_device_group_t* group = NULL;
   iree_hal_profiling_from_flags_t* profiling = NULL;
   loom_serve_device_configuration_t devices = {0};
+  loom_serve_device_log_t* device_logs = NULL;
   loom_runtime_host_t* host = NULL;
   loom_serve_http_server_t* server = NULL;
   loom_serve_http_listener_t** listeners = NULL;
@@ -307,8 +310,38 @@ int loom_serve_main(int argc, char** argv,
                                                host_allocator, &host);
   }
   if (iree_status_is_ok(status)) {
-    status = loom_serve_device_group_allocate_from_flags(
-        host, configuration->driver_registry, host_allocator, &devices, &group,
+    status = loom_serve_device_configuration_initialize_from_flags(
+        host_allocator, &devices);
+  }
+  // Drivers can publish before the first listener opens and after the router
+  // joins. Keep their bindings and the shared history alive across both.
+  if (iree_status_is_ok(status)) {
+    loom_serve_http_server_options_t options =
+        loom_serve_http_server_options_default();
+    options.connection_capacity = (iree_host_size_t)FLAG_connections;
+    options.allowed_origins = FLAG_http_allowed_origin_list();
+    options.request_limits.body_byte_capacity =
+        (iree_host_size_t)FLAG_request_body_bytes;
+    status =
+        loom_serve_http_server_allocate(loom_runtime_host_proactor_pool(host),
+                                        &options, host_allocator, &server);
+  }
+  if (iree_status_is_ok(status)) {
+    status =
+        iree_allocator_malloc_array(host_allocator, devices.count,
+                                    sizeof(*device_logs), (void**)&device_logs);
+  }
+  if (iree_status_is_ok(status)) {
+    for (iree_host_size_t i = 0; i < devices.count; ++i) {
+      device_logs[i] = (loom_serve_device_log_t){
+          .server = server,
+          .device_index = i,
+          .details = iree_hal_device_event_sink_stderr()};
+      devices.options[i].event_sink =
+          loom_serve_device_log_sink(&device_logs[i]);
+    }
+    status = loom_serve_device_group_allocate(
+        host, configuration->driver_registry, &devices, host_allocator, &group,
         &profiling);
   }
   if (iree_status_is_ok(status)) {
@@ -325,17 +358,6 @@ int loom_serve_main(int argc, char** argv,
     loom_serve_model_configuration_t* entry = &configurations[i];
     iree_host_size_t index = 0;
     status = loom_serve_registry_register(registry, entry, &index);
-  }
-  if (iree_status_is_ok(status)) {
-    loom_serve_http_server_options_t options =
-        loom_serve_http_server_options_default();
-    options.connection_capacity = (iree_host_size_t)FLAG_connections;
-    options.allowed_origins = FLAG_http_allowed_origin_list();
-    options.request_limits.body_byte_capacity =
-        (iree_host_size_t)FLAG_request_body_bytes;
-    status =
-        loom_serve_http_server_allocate(loom_runtime_host_proactor_pool(host),
-                                        &options, host_allocator, &server);
   }
   if (iree_status_is_ok(status)) {
     status = loom_serve_signals_allocate(
@@ -380,7 +402,6 @@ int loom_serve_main(int argc, char** argv,
         iree_status_join(status, loom_serve_http_listener_free(listeners[i]));
   }
   iree_allocator_free(host_allocator, listeners);
-  loom_serve_http_server_free(server);
   iree_status_t registry_status = loom_serve_registry_free(registry);
   bool retained_resources = !iree_status_is_ok(registry_status);
   status = iree_status_join(status, registry_status);
@@ -394,9 +415,11 @@ int loom_serve_main(int argc, char** argv,
     status = iree_status_join(status, group_status);
   }
   if (!retained_resources) {
+    iree_allocator_free(host_allocator, device_logs);
+    loom_serve_http_server_free(server);
+    loom_serve_device_configuration_deinitialize(&devices);
     loom_runtime_host_release(host);
   }
-  loom_serve_device_configuration_deinitialize(&devices);
   for (iree_host_size_t i = 0; configurations && i < model_count; ++i) {
     loom_serve_model_configuration_deinitialize(&configurations[i]);
   }

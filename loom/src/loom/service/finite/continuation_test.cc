@@ -579,7 +579,8 @@ class ContinuingSource {
 class FiniteContinuation : public ::testing::Test {
  protected:
   void SetUp() override { Initialize(History::kPrivate); }
-  void Initialize(History history) {
+  void Initialize(History history,
+                  loom_service_request_diagnostic_sink_t diagnostic_sink = {}) {
     iree_notification_initialize(&notification_);
     auto options = loom_runtime_test_application_options_default();
     loom_runtime_test_application_t* application = nullptr;
@@ -601,6 +602,7 @@ class FiniteContinuation : public ::testing::Test {
         .capacity = 4,
         .history_mode = history_mode,
         .stream = history_,
+        .diagnostic_sink = diagnostic_sink,
     };
     IREE_ASSERT_OK(loom_service_finite_service_allocate(
         loom_runtime_device_host(device_), source_.generator(),
@@ -879,13 +881,98 @@ TEST_F(FiniteContinuation, MixedJsonAndDeviceWithSourceRejection) {
   EXPECT_EQ(source_.released, 2u);
 }
 
+class FailedReply : public FiniteContinuation {
+ protected:
+  void SetUp() override { Initialize(History::kDisabled, {Observe, this}); }
+
+  static iree_status_t End(void* self, const loom_service_finite_protocol_t*,
+                           iree_status_t status,
+                           loom_service_work_result_t work, iree_string_view_t,
+                           const loom_service_finite_request_statistics_t*,
+                           iree_string_builder_t*, bool* out_delivered) {
+    auto& test = *static_cast<FailedReply*>(self);
+    EXPECT_EQ(work, LOOM_SERVICE_WORK_DECLINED);
+    EXPECT_EQ(iree_status_code(status), IREE_STATUS_INVALID_ARGUMENT);
+    *out_delivered = false;
+    test.work_ = status;
+    test.delivery_ = iree_status_join(
+        iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                         "consumer refused reply"),
+        iree_make_status(IREE_STATUS_DATA_LOSS, "closing output failed"));
+    test.original_ = iree::Status::ToString(test.delivery_);
+    return test.delivery_;
+  }
+
+  static void Observe(void* self,
+                      const loom_service_request_diagnostic_t* diagnostic) {
+    auto& test = *static_cast<FailedReply*>(self);
+    EXPECT_TRUE(loom_service_delivery_is_primary(diagnostic->work,
+                                                 diagnostic->delivery));
+    EXPECT_EQ(diagnostic->work_status, std::exchange(test.work_, nullptr));
+    EXPECT_EQ(diagnostic->delivery_status,
+              std::exchange(test.delivery_, nullptr));
+    test.reported_ = iree::Status::ToString(diagnostic->delivery_status);
+  }
+
+  // Borrowed work handle, live through the host callback.
+  iree_status_t work_ = nullptr;
+  // Reply failure transferred to the owner and borrowed through observation.
+  iree_status_t delivery_ = nullptr;
+  // Consumer's full rendering at the point of transfer.
+  std::string original_;
+  // Independent rendering retained by the host.
+  std::string reported_;
+};
+
+TEST_F(FailedReply, EqualCodesPreserveBothCausesAndJoinedCleanup) {
+  static const loom_service_finite_consumer_vtable_t consumer = {
+      .is_open = [](void*) { return true; },
+      .end = End,
+  };
+  bool accepted = false;
+  IREE_ASSERT_OK(loom_service_finite_service_try_accept(
+      service_, IREE_SV("{}"), iree_time_now(), {this, &consumer}, &accepted));
+  ASSERT_TRUE(accepted);
+  ASSERT_NO_FATAL_FAILURE(Drain([&] {
+    return !interface_.runtime.vtable->is_pending(interface_.runtime.self);
+  }));
+  EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
+  ASSERT_NO_FATAL_FAILURE(RemoveService());
+  EXPECT_EQ(reported_, original_);
+  EXPECT_NE(reported_.find("consumer refused reply"), std::string::npos);
+  EXPECT_NE(reported_.find("closing output failed"), std::string::npos);
+}
+
 enum class CollectionExit { kReceive, kClose, kStop };
 
 class FiniteCollection : public FiniteContinuation,
                          public ::testing::WithParamInterface<
                              std::tuple<CollectionExit, bool, History>> {
  protected:
-  void SetUp() override { Initialize(std::get<2>(GetParam())); }
+  void SetUp() override {
+    Initialize(std::get<2>(GetParam()), {Observe, this});
+  }
+
+  static void Observe(void* self,
+                      const loom_service_request_diagnostic_t* diagnostic) {
+    auto& test = *static_cast<FiniteCollection*>(self);
+    EXPECT_TRUE(test.work_status_.empty());
+    EXPECT_TRUE(iree_string_view_equal(diagnostic->model, IREE_SV("sum")));
+    const auto* stream = test.interface_.telemetry.stream;
+    EXPECT_EQ(
+        diagnostic->stream_ordinal,
+        stream ? loom_runtime_telemetry_stream_identity(stream).ordinal : 0u);
+    EXPECT_EQ(diagnostic->request, 1u);
+    EXPECT_EQ(diagnostic->work, LOOM_SERVICE_WORK_FAILED);
+    EXPECT_EQ(diagnostic->delivery, test.calls_[0]
+                                        ? LOOM_SERVICE_DELIVERY_ACCEPTED
+                                        : LOOM_SERVICE_DELIVERY_WITHDRAWN);
+    IREE_EXPECT_OK(iree_status_clone(diagnostic->delivery_status));
+    test.work_status_ = iree::Status::ToString(diagnostic->work_status);
+  }
+
+  // The host's copy remains readable after service and caller retirement.
+  std::string work_status_;
 };
 
 TEST_P(FiniteCollection, WorkSurvivesWithdrawalAndStop) {
@@ -958,9 +1045,17 @@ TEST_P(FiniteCollection, WorkSurvivesWithdrawalAndStop) {
             counters.completed);
   EXPECT_EQ(counters.completed, stop ? 0u : (fail || cancelled) ? 2u : 3u);
   ASSERT_NO_FATAL_FAILURE(RemoveService());
+  EXPECT_EQ(work_status_.empty(), !fail);
+  if (fail) {
+    EXPECT_NE(work_status_.find("finite response allocation witness"),
+              std::string::npos);
+  }
   if (calls_[0]) {
     iree_status_t status = loom_service_finite_call_status(calls_[0]);
     EXPECT_EQ(iree_status_code(status), code);
+    if (fail) {
+      EXPECT_EQ(iree::Status::ToString(status), work_status_);
+    }
     iree_status_free(status);
   }
   if (stop) {

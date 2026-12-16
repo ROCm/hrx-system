@@ -9,6 +9,7 @@
 
 #include "loom/runtime/service.h"
 #include "loom/runtime/telemetry/stream.h"
+#include "loom/service/diagnostic.h"
 #include "loom/service/finite/call.h"
 #include "loom/service/finite/consumer.h"
 #include "loom/service/finite/generator.h"
@@ -71,6 +72,8 @@ typedef struct loom_service_finite_service_options_t {
   loom_service_history_mode_t history_mode;
   // Borrowed registration history. NULL creates private history by default.
   loom_runtime_telemetry_stream_t* stream;
+  // Optional host observation of status-bearing refusals and request failures.
+  loom_service_request_diagnostic_sink_t diagnostic_sink;
 } loom_service_finite_service_options_t;
 
 // Bounded finite-vector admission. The borrowed generator, protocol and
@@ -106,11 +109,13 @@ iree_status_t loom_service_finite_service_try_accept(
 
 // Ends a frontend request that did not transfer a receipt. A preflight
 // refusal carries its public reason and any failure delivering it. Admission
-// failure carries the original status and owes no further delivery.
+// failure carries its original work status and owes no further delivery.
+// Both causes are borrowed. Only |reason| can reach shared history.
 void loom_service_finite_service_record_admission(
     loom_service_finite_service_t* service, iree_time_t arrival_time,
-    loom_service_work_result_t work, iree_string_view_t reason, bool delivered,
-    const iree_status_t status);
+    loom_service_work_result_t work, const iree_status_t work_status,
+    iree_string_view_t reason, bool delivered,
+    const iree_status_t delivery_status);
 
 // Native admission on the same serialized owner as advance. Acceptance moves
 // the owning input builder and returns a call; success with NULL means bounded

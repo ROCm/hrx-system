@@ -106,8 +106,13 @@ class ActivityEnvironment : public ::testing::Environment {
   void SetUp() override {
     IREE_ASSERT_OK(loom_serve_host_create_from_flags(
         compiler_options_, iree_allocator_system(), &host_));
-    IREE_ASSERT_OK(loom_serve_device_group_allocate_from_flags(
-        host_, driver_registry_, iree_allocator_system(), &devices_, &group_,
+    IREE_ASSERT_OK(loom_serve_device_configuration_initialize_from_flags(
+        iree_allocator_system(), &devices_));
+    for (iree_host_size_t i = 0; i < devices_.count; ++i) {
+      devices_.options[i].event_sink = iree_hal_device_event_sink_stderr();
+    }
+    IREE_ASSERT_OK(loom_serve_device_group_allocate(
+        host_, driver_registry_, &devices_, iree_allocator_system(), &group_,
         &profiling_));
   }
 
