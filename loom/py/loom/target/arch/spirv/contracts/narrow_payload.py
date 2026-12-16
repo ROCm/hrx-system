@@ -39,6 +39,7 @@ from loom.target.contracts import (
     Scalar,
     SourceMemoryAddressCoordinateType,
     SourceMemoryOperation,
+    SourceMemoryProject,
     TypePattern,
     ValueAliasRule,
     ValueRef,
@@ -153,6 +154,11 @@ def narrow_payload_memory_rules() -> tuple[DescriptorRule, ...]:
                 operands=operands,
                 results={"dst": bits} if is_load else None,
                 result_types={"dst": DescriptorResultType()} if is_load else None,
+                immediates={
+                    "alignment_log2": SourceMemoryProject.minimum_alignment_log2()
+                }
+                if space == "storage_buffer"
+                else None,
                 source_memory=source_memory(operation, scalar),
                 source_memory_address_materializer=address_materializer,
             )

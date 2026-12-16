@@ -116,6 +116,28 @@ TEST_F(LowImmediatesTest, ResolvesSemanticValuesWithoutMutatingSharedInput) {
   }
 }
 
+TEST_F(LowImmediatesTest, OmitsOnlyTheSoleNumericDefault) {
+  loom_named_attr_t value = {Intern(IREE_SV("mode")), 0, loom_attr_i64(7)};
+  const auto attrs = loom_make_named_attr_slice(&value, 1);
+  const auto project = [&]() {
+    return loom_low_omit_default_immediate(&descriptor_set_, &descriptor_,
+                                           attrs);
+  };
+  immediate_.flags = LOOM_LOW_IMMEDIATE_FLAG_DEFAULT_VALUE;
+  immediate_.default_value = 7;
+  EXPECT_EQ(project().count, 0u);
+  value.value = loom_attr_i64(-5);
+  EXPECT_EQ(project().entries, &value);
+  value.value = loom_attr_string(Intern(IREE_SV("reverse")));
+  EXPECT_EQ(project().entries, &value);
+  immediate_.kind = LOOM_LOW_IMMEDIATE_KIND_UNSIGNED;
+  immediate_.flags = 0;
+  descriptor_.flags = 0;
+  immediate_.default_value = 0;
+  value.value = loom_attr_i64(0);
+  EXPECT_EQ(project().entries, &value);
+}
+
 TEST_F(LowImmediatesTest, BindsEverySparseDictionaryShape) {
   static const char strings[] = "zamb";
   loom_low_immediate_t fields[4] = {};
@@ -148,6 +170,12 @@ TEST_F(LowImmediatesTest, BindsEverySparseDictionaryShape) {
     loom_attribute_t attrs = {};
     IREE_ASSERT_OK(loom_module_make_canonical_attr_dict(
         module_, loom_make_named_attr_slice(entries, count), &attrs));
+    // A single supplied value can be any of the four fields. Even when
+    // equal to a default, it cannot be identified from position alone.
+    EXPECT_EQ(loom_low_omit_default_immediate(&descriptor_set_, &descriptor_,
+                                              loom_attr_as_dict(attrs))
+                  .count,
+              count);
     const loom_named_attr_t* original_entries = attrs.dict_entries;
     EXPECT_EQ(
         loom_low_bind_immediate_presence(

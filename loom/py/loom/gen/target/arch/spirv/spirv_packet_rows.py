@@ -55,7 +55,10 @@ from loom.target.arch.spirv.cooperative_matrix import (  # noqa: E402
     CooperativeMatrixCase,
     cooperative_matrix_memory_variants,
 )
-from loom.target.arch.spirv.descriptors import SPIRV_LOGICAL_CORE_DESCRIPTOR_SET  # noqa: E402
+from loom.target.arch.spirv.descriptors import (  # noqa: E402
+    SPIRV_LOGICAL_CORE_DESCRIPTOR_SET,
+    storage_buffer_alignment_immediate,
+)
 from loom.target.arch.spirv.extended_math import (  # noqa: E402
     COOPERATIVE_MATRIX_MATH_INSTRUCTIONS,
     EXTENDED_MATH_INSTRUCTIONS,
@@ -639,7 +642,6 @@ def _storage_value_type(scalar: StorageBufferType) -> str:
 
 def _storage_buffer_rows_for_type(scalar: StorageBufferType) -> tuple[_PacketRow, ...]:
     value_type = _storage_value_type(scalar)
-    alignment = scalar.component.byte_width if isinstance(scalar, StorageBufferVector) else scalar.byte_width
     return (
         _PacketRow(
             f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.byte_offset",
@@ -657,7 +659,8 @@ def _storage_buffer_rows_for_type(scalar: StorageBufferType) -> tuple[_PacketRow
             form="LOOM_SPIRV_PACKET_FORM_LOAD_ALIGNED",
             result_type=value_type,
             operand_types=(_physical_storage_buffer_pointer_value(scalar),),
-            memory_alignment=alignment,
+            immediate_count=1,
+            memory_alignment=scalar.minimum_alignment,
         ),
         _PacketRow(
             f"spirv.op_store.storage_buffer.{scalar.suffix}",
@@ -667,7 +670,8 @@ def _storage_buffer_rows_for_type(scalar: StorageBufferType) -> tuple[_PacketRow
                 _physical_storage_buffer_pointer_value(scalar),
                 value_type,
             ),
-            memory_alignment=alignment,
+            immediate_count=1,
+            memory_alignment=scalar.minimum_alignment,
         ),
     )
 
@@ -1432,6 +1436,9 @@ def _validate_rows(rows: tuple[_PacketRow, ...], descriptors: tuple[Descriptor, 
                 and immediates[0].default_value == 0
             )
             expected = "one defaulted 7-bit fastmath immediate"
+        elif row.form in ("LOOM_SPIRV_PACKET_FORM_LOAD_ALIGNED", "LOOM_SPIRV_PACKET_FORM_STORE_ALIGNED") and row.immediate_count:
+            valid_immediates = row.immediate_count == 1 and immediates == (storage_buffer_alignment_immediate(row.memory_alignment),)
+            expected = "one defaulted alignment exponent"
         else:
             valid_immediates = len(immediates) == row.immediate_count and all(
                 immediate.kind in (ImmediateKind.SIGNED, ImmediateKind.UNSIGNED, ImmediateKind.ENUM) and ImmediateFlag.DEFAULT_VALUE not in immediate.flags for immediate in immediates

@@ -1063,6 +1063,13 @@ static iree_status_t loom_low_lower_rule_build_attrs(
         attrs[i].value =
             loom_attr_i64(static_byte_offset % attr_copy->literal_i64);
         break;
+      case LOOM_LOW_LOWER_ATTR_COPY_SOURCE_MEMORY_MINIMUM_ALIGNMENT_LOG2:
+        // A displaced packet retains the low zero bits shared by the source
+        // address and the packet's byte displacement.
+        attrs[i].value = loom_attr_i64(iree_math_count_trailing_zeros_u64(
+            source_memory_access->minimum_alignment |
+            (uint64_t)attr_copy->literal_i64));
+        break;
       case LOOM_LOW_LOWER_ATTR_COPY_SOURCE_MEMORY_DYNAMIC_BYTE_STRIDE:
         attrs[i].value = loom_attr_i64(
             source_memory_access->dynamic_terms[attr_copy->dynamic_term_index]

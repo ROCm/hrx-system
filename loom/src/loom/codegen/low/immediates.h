@@ -25,6 +25,30 @@ iree_status_t loom_low_resolve_immediate_enums(
     loom_module_t* module, const loom_low_descriptor_set_t* descriptor_set,
     const loom_low_descriptor_t* descriptor, loom_attribute_t* attrs);
 
+// Omits a resolved operation's entire attribute dictionary when its only
+// immediate equals the descriptor default. With multiple fields an attribute
+// can name any subset, so leave those dictionaries intact and avoid a search.
+static inline loom_named_attr_slice_t loom_low_omit_default_immediate(
+    const loom_low_descriptor_set_t* descriptor_set,
+    const loom_low_descriptor_t* descriptor, loom_named_attr_slice_t attrs) {
+  if (attrs.count != 1 || attrs.entries[0].value.kind != LOOM_ATTR_I64) {
+    return attrs;
+  }
+  const loom_low_descriptor_layout_t* layout =
+      loom_low_descriptor_layout(descriptor_set, descriptor);
+  if (layout->immediate_count != 1) {
+    return attrs;
+  }
+  const loom_low_immediate_t* immediate =
+      &descriptor_set->immediates[layout->immediate_start];
+  if (iree_any_bit_set(immediate->flags,
+                       LOOM_LOW_IMMEDIATE_FLAG_DEFAULT_VALUE) &&
+      attrs.entries[0].value.i64 == immediate->default_value) {
+    return loom_named_attr_slice_empty();
+  }
+  return attrs;
+}
+
 // Binds a verified dictionary to its descriptor for an immutable compilation
 // snapshot. Each set bit identifies a present field in canonical key order.
 // Full and empty dictionaries require no spelling work or allocation. Sparse

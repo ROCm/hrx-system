@@ -121,6 +121,7 @@ iree_status_t loom_low_build_resolved_descriptor_op(
   loom_low_op_initialize_descriptor(*out_op,
                                     loom_attr_scoped_enum(descriptor_ordinal));
   loom_attribute_t attributes = loom_attr_absent();
+  attrs = loom_low_omit_default_immediate(descriptor_set, descriptor, attrs);
   if (attrs.count > 0) {
     IREE_RETURN_IF_ERROR(loom_module_make_canonical_attr_dict(
         builder->module, attrs, &attributes));

@@ -884,6 +884,16 @@ static uint32_t loom_spirv_emit_packet_memory_access_mask(
   return mask;
 }
 
+// Physical transfers can carry a stronger per-address guarantee. Other
+// aligned transfers and packets without a proof use the component alignment.
+static uint32_t loom_spirv_emit_packet_memory_alignment(
+    const loom_low_descriptor_packet_t* packet,
+    const loom_spirv_packet_row_t* row) {
+  const loom_named_attr_slice_t attrs = loom_spirv_emit_packet_attrs(packet);
+  return attrs.count ? UINT32_C(1) << attrs.entries[0].value.i64
+                     : row->memory_alignment;
+}
+
 static iree_status_t loom_spirv_emit_load_aligned_packet(
     loom_spirv_emit_state_t* state, const loom_low_descriptor_packet_t* packet,
     const loom_spirv_packet_row_t* row) {
@@ -899,9 +909,11 @@ static iree_status_t loom_spirv_emit_load_aligned_packet(
       state, packet, result_type_id, loom_spirv_packet_row_result_type(row),
       &result_id));
   const uint32_t instruction_operands[] = {
-      result_type_id,        result_id,
-      operands[0].id,        loom_spirv_emit_packet_memory_access_mask(packet),
-      row->memory_alignment,
+      result_type_id,
+      result_id,
+      operands[0].id,
+      loom_spirv_emit_packet_memory_access_mask(packet),
+      loom_spirv_emit_packet_memory_alignment(packet, row),
   };
   IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
       loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
@@ -921,7 +933,7 @@ static iree_status_t loom_spirv_emit_store_aligned_packet(
       operands[0].id,
       operands[1].id,
       loom_spirv_emit_packet_memory_access_mask(packet),
-      row->memory_alignment,
+      loom_spirv_emit_packet_memory_alignment(packet, row),
   };
   return loom_spirv_binary_write_instruction(
       loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),

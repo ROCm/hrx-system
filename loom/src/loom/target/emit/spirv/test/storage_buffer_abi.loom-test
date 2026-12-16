@@ -984,3 +984,17 @@ low.kernel.def target<spirv.logical.core>(@hal_target) workgroup_size(1, 1, 1) @
                OpStore %add_view %sum Aligned 4
                OpReturn
                OpFunctionEnd
+
+// ====
+// RUN: verify
+
+spirv.target<vulkan1_3> @target
+
+low.func.def target<spirv.logical.core>(@target) @invalid_alignment(%base: reg<spirv.ptr.storage_buffer>, %offset: reg<spirv.offset64>) asm {
+  %ptr = OpPtrAccessChain.storage_buffer.i32.byte_offset %base, %offset
+  // ERROR@+1: STRUCTURE/014 "alignment_log2" "1" "2..31"
+  %weak = OpLoad.storage_buffer.i32 %ptr {alignment_log2 = 1}
+  // ERROR@+1: STRUCTURE/014 "alignment_log2" "32" "2..31"
+  OpStore.storage_buffer.i32 %ptr, %weak {alignment_log2 = 32}
+  return
+}

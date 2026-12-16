@@ -18,6 +18,7 @@ from loom.target.contracts import (
     Scalar,
     SourceMemoryAddressMaterializer,
     SourceMemoryConstraint,
+    SourceMemoryProject,
     SourceOpProject,
     SourceValueKind,
     TypePattern,
@@ -259,7 +260,8 @@ def emit_descriptor_op(
     operands: dict[str, ValueRef] | None = None,
     results: dict[str, ValueRef] | None = None,
     result_types: dict[str, ResultTypeBinding] | None = None,
-    immediates: dict[str, AttrProject | SourceOpProject | int] | None = None,
+    immediates: dict[str, AttrProject | SourceMemoryProject | SourceOpProject | int]
+    | None = None,
     source_memory: SourceMemoryConstraint | None = None,
     source_memory_address_materializer: SourceMemoryAddressMaterializer | None = None,
 ) -> EmitDescriptorOp:

@@ -22,7 +22,7 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @copy_wide_origi
   %source_offset = OpBitcast.i64.offset64 %source_origin
   %destination_offset = OpBitcast.i64.offset64 %byte_offset
   %37 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %source_offset
-  %38 = OpLoad.storage_buffer.i32 %37
+  %38 = OpLoad.storage_buffer.i32 %37 {alignment_log2 = 6}
   %39 = OpConstant.offset64 4
   %40 = OpIAdd.offset64 %source_offset, %39
   %41 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %40
@@ -30,7 +30,7 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @copy_wide_origi
   %43 = OpConstant.offset64 8
   %44 = OpIAdd.offset64 %source_offset, %43
   %45 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %44
-  %46 = OpLoad.storage_buffer.i32 %45
+  %46 = OpLoad.storage_buffer.i32 %45 {alignment_log2 = 3}
   %47 = OpConstant.offset64 12
   %48 = OpIAdd.offset64 %source_offset, %47
   %49 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %48
@@ -38,7 +38,7 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @copy_wide_origi
   %51 = OpConstant.offset64 16
   %52 = OpIAdd.offset64 %source_offset, %51
   %53 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %52
-  %54 = OpLoad.storage_buffer.i32 %53
+  %54 = OpLoad.storage_buffer.i32 %53 {alignment_log2 = 4}
   %55 = OpConstant.offset64 20
   %56 = OpIAdd.offset64 %source_offset, %55
   %57 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %56
@@ -46,7 +46,7 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @copy_wide_origi
   %59 = OpConstant.offset64 24
   %60 = OpIAdd.offset64 %source_offset, %59
   %61 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %60
-  %62 = OpLoad.storage_buffer.i32 %61
+  %62 = OpLoad.storage_buffer.i32 %61 {alignment_log2 = 3}
   %63 = OpConstant.offset64 28
   %64 = OpIAdd.offset64 %source_offset, %63
   %65 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %64
@@ -54,7 +54,7 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @copy_wide_origi
   %67 = OpConstant.offset64 32
   %68 = OpIAdd.offset64 %source_offset, %67
   %69 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %68
-  %70 = OpLoad.storage_buffer.i32 %69
+  %70 = OpLoad.storage_buffer.i32 %69 {alignment_log2 = 5}
   %71 = OpConstant.offset64 36
   %72 = OpIAdd.offset64 %source_offset, %71
   %73 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %72
@@ -62,7 +62,7 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @copy_wide_origi
   %75 = OpConstant.offset64 40
   %76 = OpIAdd.offset64 %source_offset, %75
   %77 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %76
-  %78 = OpLoad.storage_buffer.i32 %77
+  %78 = OpLoad.storage_buffer.i32 %77 {alignment_log2 = 3}
   %79 = OpConstant.offset64 44
   %80 = OpIAdd.offset64 %source_offset, %79
   %81 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %80
@@ -70,7 +70,7 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @copy_wide_origi
   %83 = OpConstant.offset64 48
   %84 = OpIAdd.offset64 %source_offset, %83
   %85 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %84
-  %86 = OpLoad.storage_buffer.i32 %85
+  %86 = OpLoad.storage_buffer.i32 %85 {alignment_log2 = 4}
   %87 = OpConstant.offset64 52
   %88 = OpIAdd.offset64 %source_offset, %87
   %89 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %88
@@ -78,55 +78,55 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @copy_wide_origi
   %91 = OpConstant.offset64 56
   %92 = OpIAdd.offset64 %source_offset, %91
   %93 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %92
-  %94 = OpLoad.storage_buffer.i32 %93
+  %94 = OpLoad.storage_buffer.i32 %93 {alignment_log2 = 3}
   %95 = OpConstant.offset64 60
   %96 = OpIAdd.offset64 %source_offset, %95
   %97 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %96
   %98 = OpLoad.storage_buffer.i32 %97
   %99 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %destination_offset
-  OpStore.storage_buffer.i32 %99, %38
+  OpStore.storage_buffer.i32 %99, %38 {alignment_log2 = 6}
   %101 = OpIAdd.offset64 %destination_offset, %39
   %102 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %101
   OpStore.storage_buffer.i32 %102, %42
   %104 = OpIAdd.offset64 %destination_offset, %43
   %105 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %104
-  OpStore.storage_buffer.i32 %105, %46
+  OpStore.storage_buffer.i32 %105, %46 {alignment_log2 = 3}
   %107 = OpIAdd.offset64 %destination_offset, %47
   %108 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %107
   OpStore.storage_buffer.i32 %108, %50
   %110 = OpIAdd.offset64 %destination_offset, %51
   %111 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %110
-  OpStore.storage_buffer.i32 %111, %54
+  OpStore.storage_buffer.i32 %111, %54 {alignment_log2 = 4}
   %113 = OpIAdd.offset64 %destination_offset, %55
   %114 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %113
   OpStore.storage_buffer.i32 %114, %58
   %116 = OpIAdd.offset64 %destination_offset, %59
   %117 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %116
-  OpStore.storage_buffer.i32 %117, %62
+  OpStore.storage_buffer.i32 %117, %62 {alignment_log2 = 3}
   %119 = OpIAdd.offset64 %destination_offset, %63
   %120 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %119
   OpStore.storage_buffer.i32 %120, %66
   %122 = OpIAdd.offset64 %destination_offset, %67
   %123 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %122
-  OpStore.storage_buffer.i32 %123, %70
+  OpStore.storage_buffer.i32 %123, %70 {alignment_log2 = 5}
   %125 = OpIAdd.offset64 %destination_offset, %71
   %126 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %125
   OpStore.storage_buffer.i32 %126, %74
   %128 = OpIAdd.offset64 %destination_offset, %75
   %129 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %128
-  OpStore.storage_buffer.i32 %129, %78
+  OpStore.storage_buffer.i32 %129, %78 {alignment_log2 = 3}
   %131 = OpIAdd.offset64 %destination_offset, %79
   %132 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %131
   OpStore.storage_buffer.i32 %132, %82
   %134 = OpIAdd.offset64 %destination_offset, %83
   %135 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %134
-  OpStore.storage_buffer.i32 %135, %86
+  OpStore.storage_buffer.i32 %135, %86 {alignment_log2 = 4}
   %137 = OpIAdd.offset64 %destination_offset, %87
   %138 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %137
   OpStore.storage_buffer.i32 %138, %90
   %140 = OpIAdd.offset64 %destination_offset, %91
   %141 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %140
-  OpStore.storage_buffer.i32 %141, %94
+  OpStore.storage_buffer.i32 %141, %94 {alignment_log2 = 3}
   %143 = OpIAdd.offset64 %destination_offset, %95
   %144 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %143
   OpStore.storage_buffer.i32 %144, %98
@@ -157,9 +157,9 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @copy_wide_origi
   %source_offset = OpBitcast.i64.offset64 %source_origin
   %destination_offset = OpBitcast.i64.offset64 %byte_offset
   %20 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %source_offset
-  %value = OpLoad.storage_buffer.i32 %20
+  %value = OpLoad.storage_buffer.i32 %20 {alignment_log2 = 6}
   %22 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %destination_offset
-  OpStore.storage_buffer.i32 %22, %value
+  OpStore.storage_buffer.i32 %22, %value {alignment_log2 = 6}
   return
 }
 

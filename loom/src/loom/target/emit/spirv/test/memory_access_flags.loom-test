@@ -1,4 +1,4 @@
-// RUN: with-checks emit spirv-dis validate
+// RUN: emit spirv-dis validate
 // REQUIRES: spirv-dis, spirv-val
 
 // The final SPIR-V retains the access semantics for the downstream compiler.
@@ -20,11 +20,44 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @memory
 }
 
 // ----
-CHECK: OpStore %pointer %value Volatile|Aligned 4
-CHECK: %first = OpLoad %int %pointer Volatile|Aligned 4
-CHECK: %second = OpLoad %int %pointer Volatile|Aligned 4
-CHECK: OpStore %pointer %value Aligned 4
-CHECK: %ordinary = OpLoad %int %pointer Aligned 4
+               OpCapability Shader
+               OpCapability VulkanMemoryModel
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability Int64
+               OpExtension "SPV_KHR_vulkan_memory_model"
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %memory_observations "memory_observations"
+               OpExecutionMode %memory_observations LocalSize 1 1 1
+               OpName %memory_observations "memory_observations"
+               OpName %base "base"
+               OpName %index "index"
+               OpName %value "value"
+               OpName %pointer "pointer"
+               OpName %first "first"
+               OpName %second "second"
+               OpName %ordinary "ordinary"
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+       %uint = OpTypeInt 32 0
+     %uint_4 = OpConstant %uint 4
+%_arr_int_uint_4 = OpTypeArray %int %uint_4
+%_ptr_Workgroup__arr_int_uint_4 = OpTypePointer Workgroup %_arr_int_uint_4
+       %base = OpVariable %_ptr_Workgroup__arr_int_uint_4 Workgroup
+      %index = OpConstant %int 0
+      %value = OpConstant %int 7
+%_ptr_Workgroup_int = OpTypePointer Workgroup %int
+%memory_observations = OpFunction %void None %3
+          %4 = OpLabel
+    %pointer = OpAccessChain %_ptr_Workgroup_int %base %index
+               OpStore %pointer %value Volatile|Aligned 4
+      %first = OpLoad %int %pointer Volatile|Aligned 4
+     %second = OpLoad %int %pointer Volatile|Aligned 4
+               OpStore %pointer %value Aligned 4
+   %ordinary = OpLoad %int %pointer Aligned 4
+               OpReturn
+               OpFunctionEnd
 
 // ====
 // RUN: emit spirv-dis input=source-low target=spirv:vulkan1.3+bda @streaming_copy validate
@@ -32,8 +65,10 @@ CHECK: %ordinary = OpLoad %int %pointer Aligned 4
 
 func.def @streaming_copy(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
-  %source = buffer.view %input[%base] : buffer -> view<2xi32>
-  %result = buffer.view %output[%base] : buffer -> view<2xi32>
+  %read_base = buffer.assume.alignment %input {minimum_alignment = 16} : buffer
+  %write_base = buffer.assume.alignment %output {minimum_alignment = 8} : buffer
+  %source = buffer.view %read_base[%base] : buffer -> view<2xi32>
+  %result = buffer.view %write_base[%base] : buffer -> view<2xi32>
   %first = view.load<volatile> %source[0] {cache_scope = device, cache_temporal = non_temporal} : view<2xi32> -> i32
   %second = view.load %source[1] {cache_scope = device, cache_temporal = regular_non_temporal} : view<2xi32> -> i32
   view.store %first, %result[0] {cache_scope = device, cache_temporal = non_temporal} : i32, view<2xi32>
@@ -52,8 +87,8 @@ func.def @streaming_copy(%input: buffer, %output: buffer) {
                OpEntryPoint GLCompute %streaming_copy "streaming_copy"
                OpExecutionMode %streaming_copy LocalSize 1 1 1
                OpName %streaming_copy "streaming_copy"
-               OpName %input "input"
-               OpName %output "output"
+               OpName %read_base "read_base"
+               OpName %write_base "write_base"
                OpName %first "first"
                OpName %second "second"
                OpMemberDecorate %_struct_6 0 Offset 0
@@ -79,19 +114,19 @@ func.def @streaming_copy(%input: buffer, %output: buffer) {
 %streaming_copy = OpFunction %void None %11
          %12 = OpLabel
          %13 = OpAccessChain %_ptr_StorageBuffer_ulong %4 %int_0
-      %input = OpLoad %ulong %13 Aligned 8
+  %read_base = OpLoad %ulong %13 Aligned 8
          %15 = OpAccessChain %_ptr_StorageBuffer_ulong %9 %int_0
-     %output = OpLoad %ulong %15 Aligned 8
-         %18 = OpIAdd %ulong %input %ulong_0
+ %write_base = OpLoad %ulong %15 Aligned 8
+         %18 = OpIAdd %ulong %read_base %ulong_0
          %20 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %18
-      %first = OpLoad %int %20 Volatile|Aligned|Nontemporal 4
-         %23 = OpIAdd %ulong %input %ulong_4
+      %first = OpLoad %int %20 Volatile|Aligned|Nontemporal 16
+         %23 = OpIAdd %ulong %read_base %ulong_4
          %24 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %23
      %second = OpLoad %int %24 Aligned 4
-         %26 = OpIAdd %ulong %output %ulong_0
+         %26 = OpIAdd %ulong %write_base %ulong_0
          %27 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %26
-               OpStore %27 %first Aligned|Nontemporal 4
-         %28 = OpIAdd %ulong %output %ulong_4
+               OpStore %27 %first Aligned|Nontemporal 8
+         %28 = OpIAdd %ulong %write_base %ulong_4
          %29 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %28
                OpStore %29 %second Volatile|Aligned 4
                OpReturn

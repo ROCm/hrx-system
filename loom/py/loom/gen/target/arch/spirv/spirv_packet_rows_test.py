@@ -93,6 +93,8 @@ from loom.target.arch.spirv.scalar_memory import (
     PACKED_STORAGE_BUFFER_VECTORS,
     STORAGE_BUFFER_BYTE_PAIR,
     STORAGE_BUFFER_SCALARS,
+    STORAGE_BUFFER_TRANSFERS,
+    StorageBufferVector,
     storage_payload_conversions,
 )
 from loom.target.arch.spirv.subgroup import (
@@ -321,6 +323,18 @@ def test_generation_emits_scalar_memory_packet_rows() -> None:
 
     assert "LOOM_SPIRV_VALUE_CLASS_STORAGE_BUFFER_ADDRESS" in tables
     assert "LOOM_SPIRV_VALUE_CLASS_PTR_PHYSICAL_STORAGE_BUFFER" in tables
+
+
+def test_storage_alignment_promises_start_at_the_component_width() -> None:
+    for packet in STORAGE_BUFFER_TRANSFERS:
+        component = packet.component if isinstance(packet, StorageBufferVector) else packet
+        for operation in ("load", "store"):
+            key = f"spirv.op_{operation}.storage_buffer.{packet.suffix}"
+            row = _packet_row(key)
+            (alignment,) = _descriptor(key).immediates
+            assert row.memory_alignment == 1 << alignment.default_value == component.byte_width
+            assert alignment.signed_min == alignment.default_value
+            assert alignment.unsigned_max == 31
 
 
 def test_packed_memory_alignment_follows_the_component() -> None:

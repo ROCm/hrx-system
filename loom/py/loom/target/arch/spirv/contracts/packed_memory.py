@@ -42,6 +42,7 @@ from loom.target.contracts import (
     Guard,
     Scalar,
     SourceMemoryOperation,
+    SourceMemoryProject,
     SourceValueKind,
     ValueRef,
     Vector,
@@ -182,7 +183,9 @@ def _packed_rule(
             address=logical_core_descriptor("spirv.op_iadd.storage_buffer.byte_offset"),
         )
 
-    def transfer(value: ValueRef, address: ValueRef) -> EmitDescriptorOp:
+    def transfer(
+        value: ValueRef, address: ValueRef, byte_offset: int = 0
+    ) -> EmitDescriptorOp:
         # Both packets of a byte-aligned 64-bit value retain the enclosing
         # source footprint. Each issued access is a subset of that interval.
         return emit_descriptor_op(
@@ -190,6 +193,11 @@ def _packed_rule(
             operands={"ptr": address} | ({} if is_load else {"value": value}),
             results={"dst": value} if is_load else None,
             result_types={"dst": DescriptorResultType()} if is_load else None,
+            immediates={
+                "alignment_log2": SourceMemoryProject.minimum_alignment_log2(
+                    byte_offset=byte_offset
+                )
+            },
             source_memory=source_memory,
             source_memory_address_materializer=address_materializer,
         )
@@ -214,6 +222,7 @@ def _packed_rule(
             )
         word_values = []
         for part in range(packet_count):
+            byte_offset = part * packet.byte_width
             displacement = ValueRef.temporary(f"packet_displacement_{part}")
             address = ValueRef.temporary(f"packet_address_{part}")
             emits.extend(
@@ -224,7 +233,7 @@ def _packed_rule(
                         ),
                         results={"dst": displacement},
                         result_types={"dst": DescriptorResultType()},
-                        immediates={"offset64_value": part * packet.byte_width},
+                        immediates={"offset64_value": byte_offset},
                         form=DescriptorEmitForm.CONST,
                     ),
                     emit_descriptor_op(
@@ -248,7 +257,7 @@ def _packed_rule(
             if is_load:
                 emits.extend(
                     (
-                        transfer(packed, address),
+                        transfer(packed, address, byte_offset),
                         _bitcast(packet.suffix, "i32", packed, word),
                     )
                 )
@@ -265,7 +274,7 @@ def _packed_rule(
                             immediates={"component_index": part},
                         ),
                         _bitcast("i32", packet.suffix, word, packed),
-                        transfer(packed, address),
+                        transfer(packed, address, byte_offset),
                     )
                 )
         if is_load:
@@ -417,6 +426,7 @@ def _word_vector_rule(
         | ({} if is_load else {"value": packed}),
         results={"dst": packed} if is_load else None,
         result_types={"dst": DescriptorResultType()} if is_load else None,
+        immediates={"alignment_log2": SourceMemoryProject.minimum_alignment_log2()},
         source_memory=footprint,
         source_memory_address_materializer=address,
     )

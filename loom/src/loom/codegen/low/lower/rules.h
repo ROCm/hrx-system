@@ -398,6 +398,8 @@ enum loom_low_lower_attr_copy_kind_e {
   // Rounds an F64 source attribute to source_element_bit_width (32 or 64),
   // then emits zero-extended F32 or signed F64 bits as an integer attribute.
   LOOM_LOW_LOWER_ATTR_COPY_FLOAT_BITS = 52,
+  // Emits the log2 alignment at the selected address plus literal_i64 bytes.
+  LOOM_LOW_LOWER_ATTR_COPY_SOURCE_MEMORY_MINIMUM_ALIGNMENT_LOG2 = 53,
   // Maximum attribute-copy kind plus one.
   LOOM_LOW_LOWER_ATTR_COPY_COUNT_,
 };
