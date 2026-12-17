@@ -178,22 +178,88 @@ TEST(VocabBuilderTest, ExplicitIdGrowthFailurePreservesCapacity) {
   iree_tokenizer_vocab_free(vocab);
 }
 
+TEST(VocabBuilderTest, ExplicitRanksPreserveEarlierAndLaterOrderedRules) {
+  iree_tokenizer_vocab_builder_t* builder = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_allocate(
+      0, iree_allocator_system(), &builder));
+  for (uint32_t i = 0; i <= 130; ++i) {
+    std::string text(i + 1, 'a');
+    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token(
+        builder, iree_make_string_view(text.data(), text.size()), 0.0,
+        IREE_TOKENIZER_TOKEN_ATTR_NONE));
+  }
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        iree_tokenizer_vocab_builder_add_merge_with_rank(
+                            builder, 0, 0, UINT32_MAX));
+  // Begin with implicit ranks and grow both arrays after introducing ties.
+  for (uint32_t i = 0; i < 130; ++i) {
+    if (i % 3 == 2) {
+      IREE_ASSERT_OK(
+          iree_tokenizer_vocab_builder_add_merge_with_rank(builder, 0, i, 0));
+    } else {
+      IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_merge(builder, 0, i));
+    }
+  }
+  iree_tokenizer_vocab_t* vocab = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_build(builder, &vocab));
+  ASSERT_EQ(iree_tokenizer_vocab_merge_count(vocab), 130u);
+  const uint32_t* ranks = iree_tokenizer_vocab_merge_ranks(vocab);
+  ASSERT_NE(ranks, nullptr);
+  for (uint32_t i = 0; i < 130; ++i) {
+    EXPECT_EQ(ranks[i], i % 3 == 2 ? 0 : i);
+    EXPECT_EQ(iree_tokenizer_vocab_merge(vocab, i).right_id, i);
+  }
+  iree_tokenizer_vocab_free(vocab);
+}
+
+// Fails the nth allocation after arming the counter, leaving frees enabled.
+static iree_allocator_t FailNthAllocation(int& counter) {
+  return {&counter,
+          [](void* self, iree_allocator_command_t command, const void* params,
+             void** inout_ptr) -> iree_status_t {
+            int& remaining = *static_cast<int*>(self);
+            if (command != IREE_ALLOCATOR_COMMAND_FREE && remaining > 0 &&
+                --remaining == 0) {
+              return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED);
+            }
+            auto system = iree_allocator_system();
+            return system.ctl(system.self, command, params, inout_ptr);
+          }};
+}
+
+TEST(VocabBuilderTest, FailedRankedAppendPreservesRuleCount) {
+  for (int fail_at : {1, 2}) {
+    SCOPED_TRACE(fail_at);
+    int remaining = 0;
+    iree_tokenizer_vocab_builder_t* builder = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_allocate(
+        0, FailNthAllocation(remaining), &builder));
+    for (const char* text : {"x", "xx"}) {
+      IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token(
+          builder, iree_make_cstring_view(text), 0.0,
+          IREE_TOKENIZER_TOKEN_ATTR_NONE));
+    }
+    // Fail either the pair or rank allocation, then retry with a new rank.
+    remaining = fail_at;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        iree_tokenizer_vocab_builder_add_merge_with_rank(builder, 0, 0, 4));
+    IREE_ASSERT_OK(
+        iree_tokenizer_vocab_builder_add_merge_with_rank(builder, 0, 0, 7));
+    iree_tokenizer_vocab_t* vocab = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_build(builder, &vocab));
+    ASSERT_EQ(iree_tokenizer_vocab_merge_count(vocab), 1u);
+    ASSERT_NE(iree_tokenizer_vocab_merge_ranks(vocab), nullptr);
+    EXPECT_EQ(iree_tokenizer_vocab_merge_ranks(vocab)[0], 7u);
+    iree_tokenizer_vocab_free(vocab);
+  }
+}
+
 TEST(VocabBuilderTest, FailedSealLeavesSparseIdsMutable) {
   for (int fail_at : {1, 2}) {
     SCOPED_TRACE(fail_at);
     int remaining = 0;
-    iree_allocator_t allocator = {
-        &remaining,
-        [](void* self, iree_allocator_command_t command, const void* params,
-           void** inout_ptr) -> iree_status_t {
-          int& remaining = *static_cast<int*>(self);
-          if (command != IREE_ALLOCATOR_COMMAND_FREE && remaining > 0 &&
-              --remaining == 0) {
-            return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED);
-          }
-          auto system = iree_allocator_system();
-          return system.ctl(system.self, command, params, inout_ptr);
-        }};
+    iree_allocator_t allocator = FailNthAllocation(remaining);
     iree_tokenizer_vocab_builder_t* builder = nullptr;
     IREE_ASSERT_OK(
         iree_tokenizer_vocab_builder_allocate(0, allocator, &builder));
@@ -348,6 +414,7 @@ TEST(VocabBuilderTest, SealedTokensProvideFinalLookupIndex) {
   EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab, IREE_SVL("alpha")), 0);
   EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab, IREE_SVL("gamma")), 2);
   EXPECT_EQ(iree_tokenizer_vocab_merge_count(vocab), 1u);
+  EXPECT_EQ(iree_tokenizer_vocab_merge_ranks(vocab), nullptr);
   EXPECT_EQ(iree_tokenizer_vocab_special_ids(vocab).unk, 0);
   iree_tokenizer_vocab_free(vocab);
 }

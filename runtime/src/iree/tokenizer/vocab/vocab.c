@@ -95,12 +95,17 @@ iree_const_byte_span_t iree_tokenizer_vocab_string_table(
 }
 
 iree_tokenizer_merge_t iree_tokenizer_vocab_merge(
-    const iree_tokenizer_vocab_t* vocab, iree_host_size_t rank) {
+    const iree_tokenizer_vocab_t* vocab, iree_host_size_t index) {
   iree_tokenizer_merge_t empty = {0, 0};
-  if (!vocab || !vocab->merges || rank >= vocab->merge_count) {
+  if (!vocab || !vocab->merges || index >= vocab->merge_count) {
     return empty;
   }
-  return vocab->merges[rank];
+  return vocab->merges[index];
+}
+
+const uint32_t* iree_tokenizer_vocab_merge_ranks(
+    const iree_tokenizer_vocab_t* vocab) {
+  return vocab ? vocab->merge_ranks : NULL;
 }
 
 iree_host_size_t iree_tokenizer_vocab_max_token_length(
@@ -120,6 +125,7 @@ void iree_tokenizer_vocab_free(iree_tokenizer_vocab_t* vocab) {
   iree_allocator_free(allocator, vocab->token_slab);
   iree_allocator_free(allocator, vocab->string_data);
   iree_allocator_free(allocator, vocab->merges);
+  iree_allocator_free(allocator, vocab->merge_ranks);
 
   // Free vocab struct (hash is embedded and freed with it).
   iree_allocator_free(allocator, vocab);

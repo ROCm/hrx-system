@@ -71,19 +71,27 @@ static iree_status_t iree_tokenizer_model_json_unescape(
 // Shared Parsing Helpers
 //===----------------------------------------------------------------------===//
 
-// Context for vocab object enumeration.
+// Shared vocabulary and merge list visitor state.
 typedef struct iree_tokenizer_vocab_parse_context_t {
   // Borrowed destination for vocabulary entries and resolved merges.
   iree_tokenizer_vocab_builder_t* builder;
   // Borrowed reusable spelling storage owned by the model parser.
   iree_string_builder_t* scratch;
+  // True when enumerating triples in an explicit BPE rank list.
+  bool ranked_merges;
   // Callback failure retained because JSON treats CANCELLED as early success.
   iree_status_t status;
 } iree_tokenizer_vocab_parse_context_t;
 
 // Visitor callback for parsing vocab object entries.
 static iree_status_t iree_tokenizer_vocab_entry_visitor(
-    void* user_data, iree_string_view_t key, iree_string_view_t value) {
+    void* user_data, iree_string_view_t key, iree_json_value_type_t type,
+    iree_string_view_t value) {
+  if (type != IREE_JSON_VALUE_TYPE_NUMBER) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "expected an integer token ID for '%.*s'",
+                            (int)key.size, key.data);
+  }
   iree_tokenizer_vocab_parse_context_t* context =
       (iree_tokenizer_vocab_parse_context_t*)user_data;
 
@@ -133,7 +141,7 @@ static iree_status_t iree_tokenizer_parse_vocab_object(
       .builder = builder,
       .scratch = scratch,
   };
-  iree_status_t status = iree_json_enumerate_object(
+  iree_status_t status = iree_json_enumerate_object_typed(
       vocab_json, iree_tokenizer_vocab_entry_visitor, &context);
   return iree_status_join(context.status, status);
 }
@@ -215,127 +223,115 @@ static iree_status_t iree_tokenizer_parse_word_vocab(
   return status;
 }
 
-// Parses a merge in "left right" string format.
-static iree_status_t iree_tokenizer_parse_merge_string(
-    iree_tokenizer_vocab_parse_context_t* context, iree_host_size_t index,
-    iree_string_view_t merge_str) {
-  // Unescape the merge string.
-  iree_string_view_t unescaped = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_tokenizer_model_json_unescape(
-      merge_str, context->scratch, &unescaped));
+// The two spellings in a tuple are separate JSON strings. A legacy
+// "left right" entry instead splits one already-unescaped string.
+typedef struct iree_tokenizer_merge_fields_t {
+  // Left and right spellings in input order.
+  iree_string_view_t operands[2];
+  // Borrowed numeric literal in an explicitly ranked triple.
+  iree_string_view_t rank;
+} iree_tokenizer_merge_fields_t;
 
-  // Find the space separator between left and right tokens.
-  iree_host_size_t space_pos = iree_string_view_find_char(unescaped, ' ', 0);
-  if (space_pos == IREE_STRING_VIEW_NPOS) {
+static iree_status_t iree_tokenizer_merge_field(void* user_data,
+                                                iree_host_size_t index,
+                                                iree_json_value_type_t type,
+                                                iree_string_view_t value) {
+  iree_tokenizer_merge_fields_t* fields = user_data;
+  if (index < 2 && type == IREE_JSON_VALUE_TYPE_STRING) {
+    fields->operands[index] = value;
+  } else if (index == 2 && type == IREE_JSON_VALUE_TYPE_NUMBER) {
+    fields->rank = value;
+  } else {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "merge at index %" PRIhsz
-                            " has invalid format '%.*s' (expected "
-                            "'left right')",
-                            index, (int)unescaped.size, unescaped.data);
+                            "unexpected merge element at index %" PRIhsz,
+                            index);
   }
-
-  iree_string_view_t left_text =
-      iree_string_view_substr(unescaped, 0, space_pos);
-  iree_string_view_t right_text = iree_string_view_substr(
-      unescaped, space_pos + 1, unescaped.size - space_pos - 1);
-
-  // Look up token IDs.
-  iree_tokenizer_token_id_t left_id =
-      iree_tokenizer_vocab_builder_lookup(context->builder, left_text);
-  if (left_id == IREE_TOKENIZER_TOKEN_ID_INVALID) {
-    return iree_make_status(IREE_STATUS_NOT_FOUND,
-                            "merge at index %" PRIhsz
-                            " references unknown left token '%.*s'",
-                            index, (int)left_text.size, left_text.data);
-  }
-
-  iree_tokenizer_token_id_t right_id =
-      iree_tokenizer_vocab_builder_lookup(context->builder, right_text);
-  if (right_id == IREE_TOKENIZER_TOKEN_ID_INVALID) {
-    return iree_make_status(IREE_STATUS_NOT_FOUND,
-                            "merge at index %" PRIhsz
-                            " references unknown right token '%.*s'",
-                            index, (int)right_text.size, right_text.data);
-  }
-
-  return iree_tokenizer_vocab_builder_add_merge(
-      context->builder, (uint32_t)left_id, (uint32_t)right_id);
+  return iree_ok_status();
 }
 
-// Parses a merge in ["left", "right"] tuple format.
-static iree_status_t iree_tokenizer_parse_merge_tuple(
-    iree_tokenizer_vocab_parse_context_t* context, iree_host_size_t index,
-    iree_string_view_t merge_array) {
-  // Get the two elements.
-  iree_string_view_t left_json = iree_string_view_empty();
-  iree_string_view_t right_json = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_array_get(merge_array, 0, &left_json));
-  IREE_RETURN_IF_ERROR(iree_json_array_get(merge_array, 1, &right_json));
-
-  // Resolve the left spelling before reusing scratch for the right spelling.
-  iree_string_view_t left_text = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_tokenizer_model_json_unescape(
-      left_json, context->scratch, &left_text));
-
-  // Look up token IDs.
-  iree_tokenizer_token_id_t left_id =
-      iree_tokenizer_vocab_builder_lookup(context->builder, left_text);
-  if (left_id == IREE_TOKENIZER_TOKEN_ID_INVALID) {
-    return iree_make_status(IREE_STATUS_NOT_FOUND,
-                            "merge at index %" PRIhsz
-                            " references unknown left token '%.*s'",
-                            index, (int)left_text.size, left_text.data);
+static iree_status_t iree_tokenizer_parse_merge(
+    iree_tokenizer_vocab_parse_context_t* context, iree_json_value_type_t type,
+    iree_string_view_t value) {
+  iree_tokenizer_merge_fields_t fields = {0};
+  if (type == IREE_JSON_VALUE_TYPE_ARRAY) {
+    IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
+        value, iree_tokenizer_merge_field, &fields));
+  } else if (type == IREE_JSON_VALUE_TYPE_STRING && !context->ranked_merges) {
+    iree_string_view_t text = iree_string_view_empty();
+    IREE_RETURN_IF_ERROR(
+        iree_tokenizer_model_json_unescape(value, context->scratch, &text));
+    if (iree_string_view_split(text, ' ', &fields.operands[0],
+                               &fields.operands[1]) < 0) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "expected a 'left right' merge");
+    }
+  }
+  if (!fields.operands[0].size || !fields.operands[1].size ||
+      (fields.rank.data != NULL) != context->ranked_merges) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT, "expected %s with nonempty spellings",
+        context->ranked_merges ? "[left, right, rank]" : "[left, right]");
   }
 
-  iree_string_view_t right_text = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_tokenizer_model_json_unescape(
-      right_json, context->scratch, &right_text));
-  iree_tokenizer_token_id_t right_id =
-      iree_tokenizer_vocab_builder_lookup(context->builder, right_text);
-  if (right_id == IREE_TOKENIZER_TOKEN_ID_INVALID) {
-    return iree_make_status(IREE_STATUS_NOT_FOUND,
-                            "merge at index %" PRIhsz
-                            " references unknown right token '%.*s'",
-                            index, (int)right_text.size, right_text.data);
+  // Resolve each tuple element before reusing the scratch storage for the
+  // next. The legacy string already occupies that storage.
+  uint32_t ids[2];
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0; i < 2 && iree_status_is_ok(status); ++i) {
+    iree_string_view_t text = fields.operands[i];
+    if (type == IREE_JSON_VALUE_TYPE_ARRAY) {
+      status = iree_tokenizer_model_json_unescape(fields.operands[i],
+                                                  context->scratch, &text);
+    }
+    if (iree_status_is_ok(status)) {
+      int32_t id = iree_tokenizer_vocab_builder_lookup(context->builder, text);
+      if (id < 0) {
+        status = iree_make_status(
+            IREE_STATUS_NOT_FOUND, "unknown %s token '%.*s'",
+            i == 0 ? "left" : "right", (int)text.size, text.data);
+      } else {
+        ids[i] = (uint32_t)id;
+      }
+    }
   }
+  IREE_RETURN_IF_ERROR(status);
 
-  return iree_tokenizer_vocab_builder_add_merge(
-      context->builder, (uint32_t)left_id, (uint32_t)right_id);
+  if (!context->ranked_merges) {
+    return iree_tokenizer_vocab_builder_add_merge(context->builder, ids[0],
+                                                  ids[1]);
+  }
+  uint64_t rank = 0;
+  IREE_RETURN_IF_ERROR(iree_json_parse_uint64(fields.rank, &rank));
+  if (rank > UINT32_MAX) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "BPE rank %" PRIu64 " exceeds UINT32_MAX", rank);
+  }
+  return iree_tokenizer_vocab_builder_add_merge_with_rank(
+      context->builder, ids[0], ids[1], (uint32_t)rank);
 }
 
-// Visitor callback for parsing merge array elements (typed version).
 static iree_status_t iree_tokenizer_merge_visitor(void* user_data,
                                                   iree_host_size_t index,
                                                   iree_json_value_type_t type,
                                                   iree_string_view_t value) {
-  iree_tokenizer_vocab_parse_context_t* context =
-      (iree_tokenizer_vocab_parse_context_t*)user_data;
-
-  iree_status_t status = iree_ok_status();
-  if (type == IREE_JSON_VALUE_TYPE_STRING) {
-    status = iree_tokenizer_parse_merge_string(context, index, value);
-  } else if (type == IREE_JSON_VALUE_TYPE_ARRAY) {
-    status = iree_tokenizer_parse_merge_tuple(context, index, value);
-  } else {
-    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "merge at index %" PRIhsz
-                              " has unexpected type (expected string or array)",
-                              index);
+  iree_tokenizer_vocab_parse_context_t* context = user_data;
+  iree_status_t status = iree_tokenizer_parse_merge(context, type, value);
+  if (!iree_status_is_ok(status)) {
+    context->status =
+        iree_status_annotate_f(status, "BPE merge at index %" PRIhsz, index);
+    return iree_status_from_code(IREE_STATUS_CANCELLED);
   }
-
-  context->status = status;
-  return iree_status_is_ok(context->status)
-             ? iree_ok_status()
-             : iree_status_from_code(IREE_STATUS_CANCELLED);
+  return iree_ok_status();
 }
 
 // Parses merges array into a vocab builder.
 static iree_status_t iree_tokenizer_parse_merges_array(
-    iree_string_view_t merges_json, iree_tokenizer_vocab_builder_t* builder,
-    iree_string_builder_t* scratch) {
+    iree_string_view_t merges_json, bool ranked_merges,
+    iree_tokenizer_vocab_builder_t* builder, iree_string_builder_t* scratch) {
   iree_tokenizer_vocab_parse_context_t context = {
       .builder = builder,
       .scratch = scratch,
+      .ranked_merges = ranked_merges,
   };
 
   iree_status_t status = iree_json_enumerate_array_typed(
@@ -370,6 +366,7 @@ typedef enum iree_tokenizer_bpe_field_e {
   IREE_TOKENIZER_BPE_FIELD_TYPE,
   IREE_TOKENIZER_BPE_FIELD_VOCAB,
   IREE_TOKENIZER_BPE_FIELD_MERGES,
+  IREE_TOKENIZER_BPE_FIELD_RANKED_MERGES,
   IREE_TOKENIZER_BPE_FIELD_UNK_TOKEN,
   IREE_TOKENIZER_BPE_FIELD_CONTINUING_SUBWORD_PREFIX,
   IREE_TOKENIZER_BPE_FIELD_END_OF_WORD_SUFFIX,
@@ -383,6 +380,7 @@ static const iree_string_view_t kBPEFieldNames[] = {
     [IREE_TOKENIZER_BPE_FIELD_TYPE] = IREE_SVL("type"),
     [IREE_TOKENIZER_BPE_FIELD_VOCAB] = IREE_SVL("vocab"),
     [IREE_TOKENIZER_BPE_FIELD_MERGES] = IREE_SVL("merges"),
+    [IREE_TOKENIZER_BPE_FIELD_RANKED_MERGES] = IREE_SVL("ranked_merges"),
     [IREE_TOKENIZER_BPE_FIELD_UNK_TOKEN] = IREE_SVL("unk_token"),
     [IREE_TOKENIZER_BPE_FIELD_CONTINUING_SUBWORD_PREFIX] =
         IREE_SVL("continuing_subword_prefix"),
@@ -401,7 +399,7 @@ typedef struct iree_tokenizer_bpe_fields_t {
   bool seen[IREE_ARRAYSIZE(kBPEFieldNames)];
   // Original model spellings and IDs, before the added-token overlay.
   iree_string_view_t vocab;
-  // Ordered pair list in tuple or legacy string form.
+  // The single declared list of ordered pairs or explicitly ranked triples.
   iree_string_view_t merges;
   // Borrowed escaped spelling, or a null view if unknowns are disabled.
   iree_string_view_t unknown;
@@ -448,9 +446,16 @@ static iree_status_t iree_tokenizer_bpe_field(void* user_data,
       fields->vocab = value;
       break;
     case IREE_TOKENIZER_BPE_FIELD_MERGES:
+    case IREE_TOKENIZER_BPE_FIELD_RANKED_MERGES:
+      if (fields->merges.data) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "BPE merges and ranked_merges are mutually exclusive");
+      }
       if (type != IREE_JSON_VALUE_TYPE_ARRAY) {
         return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "BPE merges must be an array");
+                                "BPE %.*s must be an array", (int)key.size,
+                                key.data);
       }
       fields->merges = value;
       break;
@@ -562,6 +567,13 @@ iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
         z0, iree_make_status(IREE_STATUS_NOT_FOUND, "BPE model missing %s",
                              fields.vocab.data ? "merges" : "vocab"));
   }
+  bool ranked_merges = fields.seen[IREE_TOKENIZER_BPE_FIELD_RANKED_MERGES];
+  if (ranked_merges && !fields.seen[IREE_TOKENIZER_BPE_FIELD_TYPE]) {
+    IREE_RETURN_AND_END_ZONE(
+        z0,
+        iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                         "ranked_merges requires an explicit BPE model type"));
+  }
   iree_tokenizer_bpe_flags_t flags = extra_flags | fields.flags;
 
   // Resources that need cleanup from this point forward.
@@ -607,8 +619,8 @@ iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
 
   // Resolve merge token IDs against the same index transferred at build().
   if (iree_status_is_ok(status)) {
-    status =
-        iree_tokenizer_parse_merges_array(fields.merges, builder, &scratch);
+    status = iree_tokenizer_parse_merges_array(fields.merges, ranked_merges,
+                                               builder, &scratch);
   }
 
   // Build final vocab.

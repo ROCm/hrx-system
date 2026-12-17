@@ -73,6 +73,11 @@ struct iree_tokenizer_vocab_builder_t {
   // Allocated capacity of the merge array.
   iree_host_size_t merge_capacity;
 
+  // Optional explicit rank per merge, materialized at the first ranked rule.
+  uint32_t* merge_ranks;
+  // Capacity of merge_ranks, independent of merges across allocation failures.
+  iree_host_size_t merge_rank_capacity;
+
   // Maximum token text length seen so far.
   iree_host_size_t max_token_length;
 
@@ -236,22 +241,6 @@ static iree_status_t iree_tokenizer_vocab_builder_reserve_strings(
       iree_allocator_grow_array(builder->allocator, iree_max(256, min_capacity),
                                 /*element_size=*/1, &builder->string_capacity,
                                 (void**)&builder->string_data));
-  IREE_TRACE_ZONE_END(z0);
-  return iree_ok_status();
-}
-
-// Ensures merge array has capacity for at least |min_capacity| merges.
-static iree_status_t iree_tokenizer_vocab_builder_reserve_merges(
-    iree_tokenizer_vocab_builder_t* builder, iree_host_size_t min_capacity) {
-  if (builder->merge_capacity >= min_capacity) {
-    return iree_ok_status();
-  }
-  IREE_TRACE_ZONE_BEGIN(z0);
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_allocator_grow_array(
-              builder->allocator, iree_max(64, min_capacity),
-              sizeof(iree_tokenizer_merge_t), &builder->merge_capacity,
-              (void**)&builder->merges));
   IREE_TRACE_ZONE_END(z0);
   return iree_ok_status();
 }
@@ -698,21 +687,59 @@ int32_t iree_tokenizer_vocab_builder_lookup_model_token(
   return id;
 }
 
+// Reserve both columns before committing the new rule. A NULL rank leaves
+// ordinary ordered vocabularies in their compact two-ID representation.
+static iree_status_t iree_tokenizer_vocab_builder_append_merge(
+    iree_tokenizer_vocab_builder_t* builder, uint32_t left_id,
+    uint32_t right_id, const uint32_t* rank) {
+  iree_host_size_t index = builder->merge_count;
+  if (index >= UINT32_MAX) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "too many BPE merge rules");
+  }
+  if (index == builder->merge_capacity) {
+    IREE_RETURN_IF_ERROR(iree_allocator_grow_array(
+        builder->allocator, iree_max(64, index + 1), sizeof(*builder->merges),
+        &builder->merge_capacity, (void**)&builder->merges));
+  }
+  if (rank || builder->merge_ranks) {
+    if (index >= builder->merge_rank_capacity) {
+      bool populate_indices = !builder->merge_ranks;
+      IREE_RETURN_IF_ERROR(iree_allocator_grow_array(
+          builder->allocator, builder->merge_capacity,
+          sizeof(*builder->merge_ranks), &builder->merge_rank_capacity,
+          (void**)&builder->merge_ranks));
+      if (populate_indices) {
+        for (iree_host_size_t i = 0; i < index; ++i) {
+          builder->merge_ranks[i] = (uint32_t)i;
+        }
+      }
+    }
+    builder->merge_ranks[index] = rank ? *rank : (uint32_t)index;
+  }
+  builder->merges[index] = (iree_tokenizer_merge_t){left_id, right_id};
+  ++builder->merge_count;
+  return iree_ok_status();
+}
+
 iree_status_t iree_tokenizer_vocab_builder_add_merge(
     iree_tokenizer_vocab_builder_t* builder, uint32_t left_id,
     uint32_t right_id) {
   IREE_ASSERT_ARGUMENT(builder);
+  return iree_tokenizer_vocab_builder_append_merge(builder, left_id, right_id,
+                                                   NULL);
+}
 
-  // Ensure capacity for one more merge.
-  IREE_RETURN_IF_ERROR(iree_tokenizer_vocab_builder_reserve_merges(
-      builder, builder->merge_count + 1));
-
-  // Add the merge.
-  builder->merges[builder->merge_count].left_id = left_id;
-  builder->merges[builder->merge_count].right_id = right_id;
-  builder->merge_count++;
-
-  return iree_ok_status();
+iree_status_t iree_tokenizer_vocab_builder_add_merge_with_rank(
+    iree_tokenizer_vocab_builder_t* builder, uint32_t left_id,
+    uint32_t right_id, uint32_t rank) {
+  IREE_ASSERT_ARGUMENT(builder);
+  if (rank == UINT32_MAX) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "UINT32_MAX is reserved for absent BPE merges");
+  }
+  return iree_tokenizer_vocab_builder_append_merge(builder, left_id, right_id,
+                                                   &rank);
 }
 
 iree_status_t iree_tokenizer_vocab_builder_build(
@@ -748,6 +775,7 @@ iree_status_t iree_tokenizer_vocab_builder_build(
   vocab->hash = hash;
   vocab->special_ids = builder->special_ids;
   vocab->merges = builder->merges;
+  vocab->merge_ranks = builder->merge_ranks;
   vocab->merge_count = builder->merge_count;
   vocab->max_token_length = builder->max_token_length;
 
@@ -755,6 +783,7 @@ iree_status_t iree_tokenizer_vocab_builder_build(
   builder->token_slab = NULL;
   builder->string_data = NULL;
   builder->merges = NULL;
+  builder->merge_ranks = NULL;
   builder->sealed_vocab = NULL;
   builder->lookup_hash = NULL;
 
@@ -778,6 +807,7 @@ void iree_tokenizer_vocab_builder_free(
   iree_allocator_free(allocator, builder->id_index);
   iree_allocator_free(allocator, builder->string_data);
   iree_allocator_free(allocator, builder->merges);
+  iree_allocator_free(allocator, builder->merge_ranks);
   iree_allocator_free(allocator, builder->sealed_vocab);
   iree_allocator_free(allocator, builder);
   IREE_TRACE_ZONE_END(z0);

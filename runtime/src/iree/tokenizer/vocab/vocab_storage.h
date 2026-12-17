@@ -46,7 +46,6 @@ struct iree_tokenizer_vocab_t {
   iree_tokenizer_special_ids_t special_ids;
 
   // BPE merge rules (owned, NULL for non-BPE vocabs).
-  // Stored in rank order: index 0 = highest priority merge.
   iree_tokenizer_merge_t* merges;
   // Number of merge rules.
   iree_host_size_t merge_count;
@@ -55,6 +54,9 @@ struct iree_tokenizer_vocab_t {
   // Computed during vocab build by tracking max(string_length).
   // Useful for buffer sizing and BPE window bounds.
   iree_host_size_t max_token_length;
+
+  // Owned rank per merge, or NULL when insertion order determines priority.
+  uint32_t* merge_ranks;
 };
 
 #ifdef __cplusplus

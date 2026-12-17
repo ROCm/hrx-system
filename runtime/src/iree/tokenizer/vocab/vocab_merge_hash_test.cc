@@ -115,6 +115,37 @@ TEST_F(VocabMergeHashTest, MergeOrderPreserved) {
   EXPECT_LT(bc_result.rank, ab_result.rank);
 }
 
+TEST_F(VocabMergeHashTest, OrderedPairKeepsFirstRank) {
+  for (const char* text : {"a", "aa"}) {
+    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token(
+        builder_, iree_make_cstring_view(text), 0.0,
+        IREE_TOKENIZER_TOKEN_ATTR_NONE));
+  }
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_merge(builder_, 0, 0));
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_merge(builder_, 0, 0));
+  BuildVocabAndHash();
+  EXPECT_EQ(hash_->count, 1u);
+  EXPECT_EQ(iree_tokenizer_vocab_merge_hash_lookup(hash_, 0, 0).rank, 0u);
+}
+
+TEST_F(VocabMergeHashTest, RejectsDuplicateRankedPair) {
+  for (const char* text : {"a", "aa"}) {
+    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token(
+        builder_, iree_make_cstring_view(text), 0.0,
+        IREE_TOKENIZER_TOKEN_ATTR_NONE));
+  }
+  IREE_ASSERT_OK(
+      iree_tokenizer_vocab_builder_add_merge_with_rank(builder_, 0, 0, 7));
+  IREE_ASSERT_OK(
+      iree_tokenizer_vocab_builder_add_merge_with_rank(builder_, 0, 0, 0));
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_build(builder_, &vocab_));
+  builder_ = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_tokenizer_vocab_merge_hash_build(
+                            vocab_, iree_allocator_system(), &hash_));
+  EXPECT_EQ(hash_, nullptr);
+}
+
 TEST_F(VocabMergeHashTest, MultipleMerges) {
   // Tokens: a=0, b=1, c=2, d=3, ab=4, cd=5, abcd=6
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token(
@@ -223,6 +254,35 @@ TEST_F(VocabMergeHashTest, MergeResultLongerThanVocabulary) {
                             vocab_, iree_allocator_system(), &hash_));
   EXPECT_EQ(hash_, nullptr);
 }
+
+class SupplementalMergeTokenTest : public VocabMergeHashTest,
+                                   public ::testing::WithParamInterface<int> {};
+
+TEST_P(SupplementalMergeTokenTest, RequiresBothOperandsAndResultInModel) {
+  const char* spellings[] = {"a", "b", "ab"};
+  for (int id = 0; id < 3; ++id) {
+    if (id == GetParam()) {
+      continue;
+    }
+    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_with_id(
+        builder_, id, iree_make_cstring_view(spellings[id]), 0.0,
+        IREE_TOKENIZER_TOKEN_ATTR_NONE));
+  }
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_ensure_token(
+      builder_, GetParam(), iree_make_cstring_view(spellings[GetParam()]), 0.0,
+      IREE_TOKENIZER_TOKEN_ATTR_NONE));
+  IREE_ASSERT_OK(
+      iree_tokenizer_vocab_builder_add_merge_with_rank(builder_, 0, 1, 0));
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_build(builder_, &vocab_));
+  builder_ = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_tokenizer_vocab_merge_hash_build(
+                            vocab_, iree_allocator_system(), &hash_));
+  EXPECT_EQ(hash_, nullptr);
+}
+
+INSTANTIATE_TEST_SUITE_P(VocabMergeHash, SupplementalMergeTokenTest,
+                         ::testing::Values(0, 1, 2));
 
 class InvalidMergeOperandTest : public VocabMergeHashTest,
                                 public ::testing::WithParamInterface<uint32_t> {

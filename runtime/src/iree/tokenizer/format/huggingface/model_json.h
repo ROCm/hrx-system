@@ -11,7 +11,7 @@
 // algorithm-specific configuration (BPE merges, WordPiece prefixes, etc.).
 //
 // Supported model types:
-//   - BPE: Full implementation with vocab, merges, and all flags
+//   - BPE with ordered or explicitly ranked merges
 //   - WordLevel: Whole-segment vocabulary lookup and a required unk_token
 //   - WordPiece: Full implementation with vocab, unk_token, prefix, max chars
 //   - Unigram: Full implementation with vocab array, unk_id, byte_fallback
@@ -40,7 +40,10 @@ extern "C" {
 //
 // The BPE model contains:
 //   - vocab: Object mapping token strings to IDs
-//   - merges: Array of merge rules (string "a b" or tuple ["a","b"] format)
+//   - merges: Array of ordered rules (string "a b" or tuple ["a","b"])
+//   - ranked_merges: IREE extension replacing merges for type "BPE". Each
+//     ["a","b",rank] triple assigns a priority in [0, UINT32_MAX). Lower ranks
+//     win, with ties resolved by the leftmost eligible pair after each merge.
 //   - Optional flags: byte_fallback, fuse_unk, ignore_merges
 //   - Optional end_of_word_suffix (nonempty prefixes are unsupported)
 //   - Optional unk_token spelling from the original model vocabulary

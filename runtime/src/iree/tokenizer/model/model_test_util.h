@@ -91,6 +91,12 @@ class ScopedVocabBuilder {
         iree_tokenizer_vocab_builder_add_merge(builder_, left_id, right_id));
   }
 
+  // Adds a BPE rule with an explicit priority.
+  void AddMergeWithRank(uint32_t left_id, uint32_t right_id, uint32_t rank) {
+    IREE_CHECK_OK(iree_tokenizer_vocab_builder_add_merge_with_rank(
+        builder_, left_id, right_id, rank));
+  }
+
   // Sets a special token.
   void SetSpecialToken(iree_tokenizer_special_token_t type, int32_t id) {
     IREE_CHECK_OK(

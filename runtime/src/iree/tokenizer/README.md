@@ -324,6 +324,42 @@ pattern and special tokens for each standard encoding (cl100k_base, o200k_base,
 r50k_base, p50k_base). Cross-validated against HuggingFace's explicit merge
 lists with 100% token-for-token accuracy.
 
+#### Explicit BPE merge priorities
+
+The standard Hugging Face `merges` list assigns a different rank to each
+entry, starting at zero. Some BPE models, including SentencePiece models,
+use the score of the resulting piece. When scores tie, the leftmost
+eligible pair wins. A fixed ordering of two overlapping rules cannot
+reproduce this choice in both directions.
+
+To export these priorities to IREE, declare `"type": "BPE"` and use
+`ranked_merges` in place of `merges`. This is an IREE extension to
+`tokenizer.json`. Readers that require the standard list will reject it.
+
+```json
+{
+  "model": {
+    "type": "BPE",
+    "vocab": {"a": 0, "b": 1, "ab": 2, "ba": 3},
+    "ranked_merges": [["a", "b", 0], ["b", "a", 0]]
+  }
+}
+```
+
+Here `aba` produces `[2, 0]` and `bab` produces `[3, 1]` in either
+order of the two rules. Each triple gives the left spelling, right spelling,
+and an integer rank from 0 to 4294967294. Lower ranks win. Each pair may
+appear once, and both spellings and their concatenation must belong to
+`vocab`. Positions and competing pairs are reconsidered after every merge.
+
+For score-based BPE, sort the distinct piece scores from highest to lowest
+and number them starting at zero. Emit every eligible pair with the rank
+of its result, including all eligible ways to form the same piece. Keep
+the original token IDs and the model's normalization, segmentation, and
+special token configuration. Leave `ignore_merges` off for greedy BPE.
+The C vocabulary builder accepts the same priorities via
+`iree_tokenizer_vocab_builder_add_merge_with_rank`.
+
 ### Offset Tracking
 
 Model-level spans refer to the supplied transform buffer. The public pipeline

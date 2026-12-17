@@ -103,6 +103,32 @@ void ExpectStreamingEncoding(iree_tokenizer_t* tokenizer,
   }
 }
 
+TEST(TokenizerAddedTokensTest, RankedBpeResolvesTiesInEachSegment) {
+  // The literal delimits two opposite overlaps. Repeating both segments
+  // exercises the word cache with sparse IDs and single-token output credit.
+  const std::string prefix = R"({
+    "pre_tokenizer":{"type":"WhitespaceSplit"},
+    "added_tokens":[
+      {"id":2,"content":"🙂","special":false,"normalized":false,
+       "single_word":false,"lstrip":false,"rstrip":false}],
+    "model":{"type":"BPE","vocab":{"a":0,"é":1,"aé":3,"éa":256},)";
+  const std::string text = "🙂aéa🙂éaé aéa éaé";
+  for (const char* rules : {
+           R"("ranked_merges":[["a","\u00e9",7],["\u00e9","a",7]])",
+           R"("ranked_merges":[["é","a",7],["a","é",7]])",
+       }) {
+    std::string json = prefix + rules + "}}";
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+        iree_make_cstring_view(json.c_str()), iree_allocator_system(),
+        &tokenizer));
+    const std::vector<int32_t> ids = {2, 3, 0, 2, 256, 1, 3, 0, 256, 1};
+    ExpectEncoding(tokenizer, text, ids);
+    ExpectStreamingEncoding(tokenizer, text, ids);
+    iree_tokenizer_free(tokenizer);
+  }
+}
+
 TEST(TokenizerAddedTokensTest, WordLevelLooksUpWholeBaseSpellings) {
   static constexpr char kModel[] = R"({
     "model":{"type":"WordLevel","vocab":{"?":0,"cat":1,"cats":2,"dog":3},

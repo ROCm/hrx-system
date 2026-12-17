@@ -81,7 +81,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   // Phase 1: Parse fuzz input structure
   //===--------------------------------------------------------------------===//
 
-  // Byte 0: BPE flags (masked to valid range).
+  // Byte 0: BPE flags and merge priority mode.
+  bool explicit_ranks = (data[pos] & 0x20) != 0;
   iree_tokenizer_bpe_flags_t flags = data[pos++] & 0x1F;
 
   // Byte 1: Token count.
@@ -162,12 +163,18 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     consumed = parse_u16(data + pos, size - pos, &right_id);
     pos += consumed;
 
-    // Clamp IDs to valid token range.
+    // In the ranked variant, use the high bits for frequent score ties.
+    uint32_t rank = left_id >> 14;
+    if (explicit_ranks) {
+      left_id &= 0x3FFF;
+    }
     left_id = left_id % tokens_added;
     right_id = right_id % tokens_added;
 
-    status = iree_tokenizer_vocab_builder_add_merge(builder, left_id, right_id);
-    // Ignore errors (duplicate merges, etc.).
+    status = explicit_ranks ? iree_tokenizer_vocab_builder_add_merge_with_rank(
+                                  builder, left_id, right_id, rank)
+                            : iree_tokenizer_vocab_builder_add_merge(
+                                  builder, left_id, right_id);
     iree_status_ignore(status);
   }
 

@@ -88,10 +88,16 @@ iree_host_size_t iree_tokenizer_vocab_merge_count(
 iree_const_byte_span_t iree_tokenizer_vocab_string_table(
     const iree_tokenizer_vocab_t* vocab);
 
-// Returns a merge rule by rank (0 = highest priority).
-// Returns {0, 0} if rank is out of range or vocab has no merges.
+// Returns a merge rule by insertion index.
+// Returns {0, 0} if the index is out of range or vocab has no merges.
 iree_tokenizer_merge_t iree_tokenizer_vocab_merge(
-    const iree_tokenizer_vocab_t* vocab, iree_host_size_t rank);
+    const iree_tokenizer_vocab_t* vocab, iree_host_size_t index);
+
+// Returns the BPE ranks in insertion order. NULL means to use each rule's
+// index as its rank. Lower ranks win. The array, if present, contains one
+// entry per merge and is borrowed for the lifetime of the vocabulary.
+const uint32_t* iree_tokenizer_vocab_merge_ranks(
+    const iree_tokenizer_vocab_t* vocab);
 
 // Returns the maximum token text length in bytes.
 // This is the longest string_length across all tokens in the vocabulary.
