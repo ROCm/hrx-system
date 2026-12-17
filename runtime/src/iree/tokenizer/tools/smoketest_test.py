@@ -49,7 +49,12 @@ class SmokeTest(unittest.TestCase):
         self.write_corpus(
             "test",
             [
-                {"name": "drain", "input": "a" * 257, "golden_ids": [0] * 257},
+                {
+                    "name": "drain",
+                    "input": "a" * 257,
+                    "golden_ids": [0] * 257,
+                    "golden_offsets": [[i, i + 1] for i in range(257)],
+                },
                 {"name": "empty", "input": "", "golden_ids": []},
                 {
                     "name": "grow_and_finalize",
@@ -113,6 +118,32 @@ class SmokeTest(unittest.TestCase):
         (failure,) = result["failures"]
         self.assertEqual(failure["actual"], {"ids": [0, 1]})
         self.assertEqual(failure["expected"], {"ids": [2]})
+
+    def test_generated_decodes_replay_reference_ids_and_visibility(self):
+        # The reference inserts and hides a BOS marker. The native vocabulary
+        # has the same token, but neither the template nor its special flag.
+        self.write_hf_model({"<s>": 0})
+        self.write_corpus("test", [])
+        args = self.args + [
+            "--decode-outputs",
+            "--fuzz",
+            "--fuzz-generators=custom_text",
+            "--fuzz-limit=1",
+            "--fuzz-add-failures",
+        ]
+        with patch.object(huggingface_smoketest, "load_reference") as reference:
+            reference.return_value.encode_batch.return_value = [
+                SimpleNamespace(ids=[0])
+            ]
+            reference.return_value.decode_batch.side_effect = (
+                lambda ids, skip_special_tokens: ["" if skip_special_tokens else "<s>"]
+            )
+            self.assertEqual(huggingface_smoketest.main(args), 1)
+        encode, decode = json.loads(self.corpus.read_bytes())["models"]["test"]["tests"]
+        self.assertEqual(encode["golden_ids"], [0])
+        self.assertEqual(decode["decode_ids"], [0])
+        self.assertTrue(decode["skip_special_tokens"])
+        self.assertEqual(decode["golden_text"], "")
 
     def test_pinned_file_and_reference(self):
         self.write_hf_model({"a": 0})

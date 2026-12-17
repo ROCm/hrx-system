@@ -9,7 +9,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["tokenizers==0.23.3", "huggingface-hub>=1"]
 # ///
-r"""Compare token IDs and decoded text with Hugging Face tokenizers.
+r"""Compare token IDs, source spans, type IDs and text with Hugging Face tokenizers.
 
 Both libraries load the same tokenizer.json. In dev mode the reference
 calculates each expected result. In verify mode the corpus supplies it.
@@ -40,7 +40,7 @@ import shutil
 import tempfile
 import unicodedata
 from collections.abc import Iterator
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 
 import smoketest
@@ -115,6 +115,10 @@ def reference_outputs(reference, options, inputs):
     # added tokens. Report differences under that policy without changing IDs.
     reference.encode_special_tokens = not options.match_special
     entries = reference.encode_batch(inputs, add_special_tokens=options.special)
+    if len(entries) != len(inputs):
+        raise ValueError(
+            f"reference returned {len(entries)} encodings for {len(inputs)} inputs"
+        )
     outputs = []
     for text, entry in zip(inputs, entries, strict=True):
         output = {"ids": entry.ids}
@@ -299,6 +303,35 @@ def generate(name, seed, limit, tokenizer):
             yield form.format(x=x, y=y, l=left, r=right)
 
 
+def save_failures(tests, failures):
+    """Append replayable cases, deduplicating by request and comparison policy."""
+
+    def requests(cases):
+        for options, group, inputs in smoketest.batches(cases):
+            for test, value in zip(group, inputs, strict=True):
+                key = tuple(value) if isinstance(value, list) else value
+                yield (options, key), test
+
+    existing = dict(requests(tests))
+    replay = []
+    for failure in failures:
+        test = {k: v for k, v in failure.items() if k not in ("expected", "actual")}
+        test.update({f"golden_{k}": v for k, v in failure["expected"].items()})
+        replay.append(test)
+    for key, test in requests(replay):
+        if key not in existing:
+            tests.append(test)
+            existing[key] = test
+        elif any(
+            existing[key].get(k) != v
+            for k, v in test.items()
+            if k.startswith("golden_")
+        ):
+            raise ValueError(
+                f"{existing[key]['name']} has a conflicting golden for {test['name']}"
+            )
+
+
 def check_model(args, corpus, result):
     """Check saved or generated cases, keeping the exact mismatch for replay."""
     name = result.model
@@ -326,39 +359,11 @@ def check_model(args, corpus, result):
         else:
             tests = config["tests"]
 
-        for options, group, inputs in smoketest.batches(tests, offsets=args.offsets):
-            expected = (
-                reference_outputs(reference, options, inputs)
-                if reference is not None
-                else smoketest.goldens(group, options)
-            )
-            actual = smoketest.tokenize(args.iree_tokenize, path, inputs, options)
-            result.compare(
-                options, group, expected, actual, args.verbose, args.update_goldens
-            )
-
-        if args.fuzz_add_failures:
-            existing = {
-                t["input"]
-                for t in config["tests"]
-                if "input" in t
-                and "text_pair" not in t
-                and t.get("add_special_tokens", True)
-                and t.get("match_special_tokens", True)
-                and (not args.offsets or "golden_offsets" in t)
-            }
-            for failure in result.failures:
-                if failure["input"] not in existing:
-                    config["tests"].append(
-                        {
-                            "name": failure["name"],
-                            "input": failure["input"],
-                            **{
-                                f"golden_{k}": v for k, v in failure["expected"].items()
-                            },
-                        }
-                    )
-                    existing.add(failure["input"])
+        smoketest.check_cases(
+            args, result, tests, {"": path}, partial(reference_outputs, reference)
+        )
+        if args.fuzz_add_failures and result.failures:
+            save_failures(config["tests"], result.failures)
 
 
 def main(argv=None):
@@ -394,7 +399,7 @@ def main(argv=None):
     parser.add_argument(
         "--fuzz-add-failures",
         action="store_true",
-        help="Save mismatches and reference IDs in the corpus",
+        help="Save mismatching inputs and reference outputs in the corpus",
     )
     args = parser.parse_args(argv)
     if args.update_model is not None:

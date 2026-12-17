@@ -65,6 +65,11 @@ def argument_parser(description, cache=None):
         help="Compare source byte spans on every encode (otherwise only golden_offsets cases)",
     )
     parser.add_argument(
+        "--decode-outputs",
+        action="store_true",
+        help="Also decode every live reference encoding with special tokens hidden and visible",
+    )
+    parser.add_argument(
         "--json-output",
         type=Path,
         help="Write comparison counts, errors and exact mismatch inputs and outputs",
@@ -83,6 +88,8 @@ def load_corpus(parser, args):
         parser.error("--mode=ci requires --tokenizer-cache")
     if args.mode != "dev" and args.update_goldens:
         parser.error("updating goldens requires --mode=dev")
+    if args.mode != "dev" and args.decode_outputs:
+        parser.error("--decode-outputs requires --mode=dev")
     if args.json_output and args.json_output.resolve() == args.corpus.resolve():
         parser.error("the report would overwrite the corpus")
     return json.loads(args.corpus.read_bytes())
@@ -363,6 +370,50 @@ class ModelResult:
                 failure.pop(f"golden_{key}", None)
             self.failures.append(failure)
             print(f"  FAIL {json.dumps(failure)}")
+
+
+def check_cases(args, result, tests, loaders, reference):
+    """Compare each native loader to the same saved or live reference."""
+    ranked = result.model.startswith("tiktoken/")
+    encodes = [t for t in tests if "input" in t]
+    decodes = [t for t in tests if "input" not in t]
+    if args.decode_outputs:
+        result.required += 2 * len(encodes) * len(loaders)
+
+    # Complete all encodes first. This lets the explicit and generated
+    # decodes share a model load for each visibility policy.
+    for cases in (encodes, decodes):
+        for options, group, inputs in batches(
+            cases, ranked=ranked, offsets=args.offsets
+        ):
+            expected = (
+                reference(options, inputs)
+                if args.mode == "dev"
+                else goldens(group, options)
+            )
+            for source, path in loaders.items():
+                actual = tokenize(args.iree_tokenize, path, inputs, options)
+                result.compare(
+                    options,
+                    group,
+                    expected,
+                    actual,
+                    args.verbose,
+                    update=args.update_goldens and not source,
+                    source=source,
+                )
+            if args.decode_outputs and options.decode_special is None:
+                # Feed both decoders the reference IDs even when an encode
+                # differs. A successful round trip can hide a missing merge.
+                for test, encoding in zip(group, expected, strict=True):
+                    for skip in (True, False):
+                        decodes.append(
+                            {
+                                "name": f"{test['name']}_decode_{'hidden' if skip else 'visible'}",
+                                "decode_ids": encoding["ids"],
+                                "skip_special_tokens": skip,
+                            }
+                        )
 
 
 def run(args, corpus, names, check, *, fuzz=False, save_failures=False):

@@ -776,6 +776,11 @@ fail a source-span comparison even when every ID matches. Offline runs with
 
 ### Generated inputs
 
+In live mode, `--decode-outputs` feeds each reference encoding to both
+decoders twice, with special tokens hidden and visible. An encoder mismatch
+still fails the run, and both decoders see identical input IDs. This covers
+saved and generated texts without storing two more goldens per encode.
+
 The Hugging Face runner accepts `--fuzz --fuzz-seed=42 --fuzz-limit=48`
 to compare up to 48 generated inputs per generator and model. Use
 `--json-output=PATH` to record both results on a mismatch.

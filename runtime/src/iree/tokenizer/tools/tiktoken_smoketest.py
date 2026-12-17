@@ -32,6 +32,7 @@ import itertools
 import os
 import tempfile
 import urllib.request
+from functools import partial
 from pathlib import Path
 
 import smoketest
@@ -105,6 +106,7 @@ def check_encoding(args, corpus, result):
     encoding = result.model.removeprefix("tiktoken/")
     if encoding not in CROSS_VALIDATION_HF_REPOS:
         raise ValueError(f"unsupported ranked vocabulary {encoding}")
+    loaders = {"": encoding_file(args, encoding, result.assets.get(result.model))}
     if args.cross_validate:
         result.required *= 2
         repo = CROSS_VALIDATION_HF_REPOS[encoding]
@@ -113,24 +115,14 @@ def check_encoding(args, corpus, result):
         if args.mode != "ci" and not hf_path.is_file():
             hf_path = smoketest.download_json(repo, asset or {})
         smoketest.check_asset(hf_path, asset)
-    path = encoding_file(args, encoding, result.assets.get(result.model))
-    for options, group, inputs in smoketest.batches(
-        corpus["models"][result.model]["tests"], ranked=True, offsets=args.offsets
-    ):
-        expected = (
-            reference_outputs(encoding, options, inputs)
-            if args.mode == "dev"
-            else smoketest.goldens(group, options)
-        )
-        actual = smoketest.tokenize(args.iree_tokenize, path, inputs, options)
-        result.compare(
-            options, group, expected, actual, args.verbose, args.update_goldens
-        )
-        if args.cross_validate:
-            other = smoketest.tokenize(args.iree_tokenize, hf_path, inputs, options)
-            result.compare(
-                options, group, expected, other, args.verbose, source=f"{repo}/"
-            )
+        loaders[f"{repo}/"] = hf_path
+    smoketest.check_cases(
+        args,
+        result,
+        corpus["models"][result.model]["tests"],
+        loaders,
+        partial(reference_outputs, encoding),
+    )
 
 
 def main(argv=None):
