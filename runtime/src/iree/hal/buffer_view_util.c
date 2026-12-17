@@ -9,6 +9,7 @@
 #include <inttypes.h>
 
 #include "iree/base/api.h"
+#include "iree/base/checked_math.h"
 #include "iree/hal/resource.h"
 #include "iree/hal/string_util.h"
 
@@ -16,38 +17,77 @@
 // Buffer view math
 //===----------------------------------------------------------------------===//
 
-IREE_API_EXPORT iree_status_t iree_hal_buffer_compute_view_size(
+// Walk from the innermost dimension out. At each step stride is the
+// byte length of a full inner block and length is the selected part.
+static iree_status_t iree_hal_buffer_compute_view_span(
     iree_host_size_t shape_rank, const iree_hal_dim_t* shape,
     iree_hal_element_type_t element_type,
-    iree_hal_encoding_type_t encoding_type,
-    iree_device_size_t* out_allocation_size) {
+    iree_hal_encoding_type_t encoding_type, iree_host_size_t indices_count,
+    const iree_hal_dim_t* indices, const iree_hal_dim_t* lengths,
+    iree_device_size_t* out_offset, iree_device_size_t* out_length) {
   IREE_ASSERT_ARGUMENT(!shape_rank || shape);
-  IREE_ASSERT_ARGUMENT(out_allocation_size);
-  *out_allocation_size = 0;
-
-  iree_device_size_t byte_length = 0;
-
-  switch (encoding_type) {
-    case IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR: {
-      if (IREE_UNLIKELY(iree_hal_element_bit_count(element_type) == 0)) {
-        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "opaque element types cannot be indexed");
-      }
-      iree_device_size_t element_count = 1;
-      for (iree_host_size_t i = 0; i < shape_rank; ++i) {
-        element_count *= shape[i];
-      }
-      byte_length =
-          iree_hal_element_packed_byte_count(element_type, element_count);
-      break;
-    }
-    default:
-      return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                              "unimplemented encoding type size calculation");
+  IREE_ASSERT_ARGUMENT(!indices_count || indices);
+  if (IREE_UNLIKELY(encoding_type != IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "only dense row-major views can be indexed");
+  }
+  if (IREE_UNLIKELY(!iree_hal_element_bit_count(element_type) ||
+                    !iree_hal_element_is_byte_aligned(element_type))) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "indexing requires a whole number of bytes per element");
+  }
+  if (IREE_UNLIKELY(shape_rank != indices_count)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "shape rank/indices mismatch: %" PRIhsz
+                            " != %" PRIhsz,
+                            shape_rank, indices_count);
   }
 
-  *out_allocation_size = byte_length;
-  return iree_ok_status();
+  iree_device_size_t stride = iree_hal_element_dense_byte_count(element_type);
+  iree_device_size_t offset = 0;
+  iree_device_size_t length = stride;
+  bool contiguous = true;
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = shape_rank; i > 0 && iree_status_is_ok(status);) {
+    --i;
+    const iree_hal_dim_t dim = shape[i];
+    const iree_hal_dim_t start = indices[i];
+    const iree_hal_dim_t extent = lengths ? lengths[i] : 1;
+    iree_device_size_t outer_stride = 0;
+    if (IREE_UNLIKELY(start >= dim || extent > dim - start)) {
+      status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                                "slice of dimension %" PRIhsz
+                                " exceeds size %" PRIdim " (start=%" PRIdim
+                                ", length=%" PRIdim ")",
+                                i, dim, start, extent);
+    } else if (IREE_UNLIKELY(
+                   !iree_device_size_checked_mul(stride, dim, &outer_stride))) {
+      status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                                "buffer view byte length overflows");
+    } else {
+      // offset < stride and length <= stride. The dimension bounds keep
+      // both results within the checked outer stride. Repeating a partial
+      // inner block would leave gaps between consecutive blocks.
+      offset += start * stride;
+      if (extent > 1 && length != stride) {
+        contiguous = false;
+      }
+      length *= extent;
+      stride = outer_stride;
+    }
+  }
+  if (iree_status_is_ok(status) && length && !contiguous) {
+    status = iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                              "non-contiguous buffer view range");
+  }
+  if (iree_status_is_ok(status)) {
+    *out_offset = offset;
+    if (out_length) {
+      *out_length = length;
+    }
+  }
+  return status;
 }
 
 IREE_API_EXPORT iree_status_t iree_hal_buffer_compute_view_offset(
@@ -55,44 +95,11 @@ IREE_API_EXPORT iree_status_t iree_hal_buffer_compute_view_offset(
     iree_hal_element_type_t element_type,
     iree_hal_encoding_type_t encoding_type, iree_host_size_t indices_count,
     const iree_hal_dim_t* indices, iree_device_size_t* out_offset) {
-  IREE_ASSERT_ARGUMENT(!shape_rank || shape);
-  IREE_ASSERT_ARGUMENT(!indices_count || indices);
   IREE_ASSERT_ARGUMENT(out_offset);
   *out_offset = 0;
-  if (IREE_UNLIKELY(encoding_type != IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR)) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "only dense encodings support view range computation");
-  } else if (IREE_UNLIKELY(iree_hal_element_bit_count(element_type) == 0) ||
-             IREE_UNLIKELY(!iree_hal_element_is_byte_aligned(element_type))) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "opaque and sub-byte aligned element types cannot be indexed");
-  } else if (IREE_UNLIKELY(shape_rank != indices_count)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "shape rank/indices mismatch: %" PRIhsz
-                            " != %" PRIhsz,
-                            shape_rank, indices_count);
-  }
-
-  iree_device_size_t offset = 0;
-  for (iree_host_size_t i = 0; i < indices_count; ++i) {
-    if (IREE_UNLIKELY(indices[i] >= shape[i])) {
-      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                              "index[%" PRIhsz "] out of bounds: %" PRIdim
-                              " >= %" PRIdim,
-                              i, indices[i], shape[i]);
-    }
-    iree_device_size_t axis_offset = indices[i];
-    for (iree_host_size_t j = i + 1; j < shape_rank; ++j) {
-      axis_offset *= shape[j];
-    }
-    offset += axis_offset;
-  }
-  offset *= iree_hal_element_dense_byte_count(element_type);
-
-  *out_offset = offset;
-  return iree_ok_status();
+  return iree_hal_buffer_compute_view_span(shape_rank, shape, element_type,
+                                           encoding_type, indices_count,
+                                           indices, NULL, out_offset, NULL);
 }
 
 IREE_API_EXPORT iree_status_t iree_hal_buffer_compute_view_range(
@@ -102,110 +109,24 @@ IREE_API_EXPORT iree_status_t iree_hal_buffer_compute_view_range(
     const iree_hal_dim_t* start_indices, iree_host_size_t lengths_count,
     const iree_hal_dim_t* lengths, iree_device_size_t* out_start_offset,
     iree_device_size_t* out_length) {
-  IREE_ASSERT_ARGUMENT(!shape_rank || shape);
-  IREE_ASSERT_ARGUMENT(!indices_count || start_indices);
   IREE_ASSERT_ARGUMENT(!lengths_count || lengths);
   IREE_ASSERT_ARGUMENT(out_start_offset);
   IREE_ASSERT_ARGUMENT(out_length);
   *out_start_offset = 0;
   *out_length = 0;
-  if (IREE_UNLIKELY(encoding_type != IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR)) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "only dense encodings support view range computation");
-  } else if (IREE_UNLIKELY(iree_hal_element_bit_count(element_type) == 0) ||
-             IREE_UNLIKELY(!iree_hal_element_is_byte_aligned(element_type))) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "opaque and sub-byte aligned element types cannot be indexed");
-  } else if (IREE_UNLIKELY(indices_count != lengths_count)) {
+  if (IREE_UNLIKELY(indices_count != lengths_count)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "indices/lengths mismatch: %" PRIhsz " != %" PRIhsz,
                             indices_count, lengths_count);
-  } else if (IREE_UNLIKELY(shape_rank != indices_count)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "shape rank/indices mismatch: %" PRIhsz
-                            " != %" PRIhsz,
-                            shape_rank, indices_count);
   }
-
-  iree_hal_dim_t* end_indices =
-      iree_alloca(shape_rank * sizeof(iree_hal_dim_t));
-  iree_device_size_t element_size =
-      iree_hal_element_dense_byte_count(element_type);
-  iree_device_size_t subspan_length = element_size;
-  for (iree_host_size_t i = 0; i < lengths_count; ++i) {
-    subspan_length *= lengths[i];
-    end_indices[i] = start_indices[i] + lengths[i] - 1;
-  }
-
-  iree_device_size_t start_byte_offset = 0;
-  IREE_RETURN_IF_ERROR(iree_hal_buffer_compute_view_offset(
-      shape_rank, shape, element_type, encoding_type, shape_rank, start_indices,
-      &start_byte_offset));
-  iree_device_size_t end_byte_offset = 0;
-  IREE_RETURN_IF_ERROR(iree_hal_buffer_compute_view_offset(
-      shape_rank, shape, element_type, encoding_type, shape_rank, end_indices,
-      &end_byte_offset));
-
-  // Non-contiguous regions not yet implemented. Will be easier to detect when
-  // we have strides.
-  iree_device_size_t offset_length =
-      end_byte_offset - start_byte_offset + element_size;
-  if (subspan_length != offset_length) {
-    return iree_make_status(
-        IREE_STATUS_UNIMPLEMENTED,
-        "non-contiguous range region computation not implemented");
-  }
-
-  *out_start_offset = start_byte_offset;
-  *out_length = subspan_length;
-  return iree_ok_status();
+  return iree_hal_buffer_compute_view_span(
+      shape_rank, shape, element_type, encoding_type, indices_count,
+      start_indices, lengths, out_start_offset, out_length);
 }
 
 //===----------------------------------------------------------------------===//
 // Buffer view allocation and generation
 //===----------------------------------------------------------------------===//
-
-IREE_API_EXPORT iree_status_t iree_hal_buffer_view_create_uninitialized(
-    iree_hal_pool_t* pool, iree_device_size_t min_alignment,
-    iree_host_size_t shape_rank, const iree_hal_dim_t* shape,
-    iree_hal_element_type_t element_type,
-    iree_hal_encoding_type_t encoding_type,
-    iree_hal_buffer_view_t** out_buffer_view) {
-  IREE_ASSERT_ARGUMENT(pool);
-  IREE_ASSERT_ARGUMENT(out_buffer_view);
-  IREE_TRACE_ZONE_BEGIN(z0);
-
-  iree_device_size_t allocation_size = 0;
-  iree_status_t status = iree_hal_buffer_compute_view_size(
-      shape_rank, shape, element_type, encoding_type, &allocation_size);
-
-  iree_hal_buffer_t* buffer = NULL;
-  if (iree_status_is_ok(status)) {
-    const iree_device_size_t reservation_size = iree_max(allocation_size, 1u);
-    status = iree_hal_pool_allocate_buffer(
-        pool,
-        iree_hal_make_pool_reservation_request(reservation_size, min_alignment),
-        iree_infinite_timeout(), &buffer);
-  }
-
-  iree_hal_buffer_view_t* buffer_view = NULL;
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_buffer_view_create(
-        buffer, shape_rank, shape, element_type, encoding_type,
-        iree_hal_pool_host_allocator(pool), &buffer_view);
-  }
-
-  iree_hal_buffer_release(buffer);
-  if (iree_status_is_ok(status)) {
-    *out_buffer_view = buffer_view;
-  } else {
-    iree_hal_buffer_view_release(buffer_view);
-  }
-  IREE_TRACE_ZONE_END(z0);
-  return status;
-}
 
 IREE_API_EXPORT iree_status_t iree_hal_buffer_view_create_uninitialized_like(
     iree_hal_pool_t* pool, iree_device_size_t min_alignment,
@@ -411,13 +332,10 @@ static iree_status_t iree_hal_buffer_view_format_impl(
   iree_host_size_t buffer_length = 0;
   if (iree_hal_buffer_view_shape_rank(buffer_view) > 0) {
     // Shape: 1x2x3
-    iree_host_size_t shape_length = 0;
-    iree_status_t status = iree_hal_format_shape(
-        iree_hal_buffer_view_shape_rank(buffer_view),
-        iree_hal_buffer_view_shape_dims(buffer_view),
-        buffer ? buffer_capacity - buffer_length : 0,
-        buffer ? buffer + buffer_length : NULL, &shape_length);
-    buffer_length += shape_length;
+    iree_status_t status =
+        iree_hal_format_shape(iree_hal_buffer_view_shape_rank(buffer_view),
+                              iree_hal_buffer_view_shape_dims(buffer_view),
+                              buffer_capacity, buffer, &buffer_length);
     if (iree_status_is_out_of_range(status)) {
       iree_status_free(status);
       buffer = NULL;
@@ -435,13 +353,18 @@ static iree_status_t iree_hal_buffer_view_format_impl(
       iree_hal_buffer_view_element_type(buffer_view),
       buffer ? buffer_capacity - buffer_length : 0,
       buffer ? buffer + buffer_length : NULL, &element_type_length);
-  buffer_length += element_type_length;
   if (iree_status_is_out_of_range(status)) {
     iree_status_free(status);
     buffer = NULL;
   } else if (!iree_status_is_ok(status)) {
     return status;
   }
+
+  if (element_type_length >= IREE_HOST_SIZE_MAX - buffer_length) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "formatted buffer view length overflows");
+  }
+  buffer_length += element_type_length;
 
   // TODO(benvanik): allow printing the encoding.
 
@@ -456,7 +379,6 @@ static iree_status_t iree_hal_buffer_view_format_impl(
       iree_hal_buffer_view_element_type(buffer_view), max_element_count,
       buffer ? buffer_capacity - buffer_length : 0,
       buffer ? buffer + buffer_length : NULL, &elements_length);
-  buffer_length += elements_length;
   if (iree_status_is_out_of_range(status)) {
     iree_status_free(status);
     buffer = NULL;
@@ -464,6 +386,12 @@ static iree_status_t iree_hal_buffer_view_format_impl(
     return status;
   }
 
+  if (!iree_host_size_checked_add(buffer_length, elements_length,
+                                  &buffer_length) ||
+      buffer_length == IREE_HOST_SIZE_MAX) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "formatted buffer view length overflows");
+  }
   if (out_buffer_length) {
     *out_buffer_length = buffer_length;
   }

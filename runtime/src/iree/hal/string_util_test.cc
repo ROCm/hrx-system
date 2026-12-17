@@ -580,6 +580,18 @@ TEST(ShapeStringUtilTest, ParseShapeInvalid) {
   EXPECT_THAT(ParseShape("0x-1"), StatusIs(StatusCode::kInvalidArgument));
 }
 
+TEST(ShapeStringUtilTest, ScalarRequiresOnlyTheTerminator) {
+  char output = '!';
+  iree_host_size_t length = 1;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        iree_hal_format_shape(0, nullptr, 0, &output, &length));
+  EXPECT_EQ(output, '!');
+  EXPECT_EQ(length, 0u);
+  IREE_ASSERT_OK(iree_hal_format_shape(0, nullptr, 1, &output, &length));
+  EXPECT_EQ(output, '\0');
+  EXPECT_EQ(length, 0u);
+}
+
 TEST(ShapeStringUtilTest, FormatShape) {
   EXPECT_THAT(FormatShape(Shape{}), IsOkAndHolds(Eq("")));
   EXPECT_THAT(FormatShape(Shape{0}), IsOkAndHolds(Eq("0")));
@@ -1037,6 +1049,64 @@ TEST(BufferElementsStringUtilTest, FormatBufferElements) {
           "-99]"));
 }
 
+TEST(BufferElementsStringUtilTest, RejectsShortAndOverflowingShapes) {
+  const uint8_t data[] = {7, 99};
+  const auto span = iree_make_const_byte_span(data, 1);
+  const iree_hal_dim_t shapes[][2] = {{1, 2},
+                                      {2, IREE_DEVICE_SIZE_MAX / 2 + 1}};
+  for (const auto& shape : shapes) {
+    char output[32] = {};
+    iree_host_size_t length = 0;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_hal_format_buffer_elements(
+                              span, 2, shape, IREE_HAL_ELEMENT_TYPE_UINT_8, 2,
+                              sizeof(output), output, &length));
+    EXPECT_EQ(length, 0u);
+    EXPECT_STREQ(output, "");
+  }
+}
+
+TEST(BufferElementsStringUtilTest, FormatNestedElisionAtEveryCapacity) {
+  const uint8_t data[] = {1, 20, 3, 4, 5, 6, 7, 8};
+  const iree_hal_dim_t shape[] = {2, 2, 2};
+  const std::string expected = "[[1 20][3...]][[...][...]]";
+  for (size_t capacity = 0; capacity <= expected.size() + 1; ++capacity) {
+    std::vector<char> output(capacity + 1, '!');
+    iree_host_size_t length = 0;
+    iree_status_t status = iree_hal_format_buffer_elements(
+        iree_make_const_byte_span(data, sizeof(data)), 3, shape,
+        IREE_HAL_ELEMENT_TYPE_UINT_8, 3, capacity, output.data(), &length);
+    if (capacity > expected.size()) {
+      IREE_ASSERT_OK(status);
+      EXPECT_EQ(output.data(), expected);
+    } else {
+      IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE, status);
+    }
+    EXPECT_EQ(length, expected.size());
+    EXPECT_EQ(output[capacity], '!');
+  }
+}
+
+TEST(BufferElementsStringUtilTest, EmptyInnerDimensions) {
+  EXPECT_THAT(FormatBufferElements<uint8_t>({}, Shape{0, 2}), IsOkAndHolds(""));
+  EXPECT_THAT(FormatBufferElements<uint8_t>({}, Shape{2, 0, 3}),
+              IsOkAndHolds("[][]"));
+  EXPECT_THAT(FormatBufferElements<uint8_t>({}, Shape{2, 1, 0}),
+              IsOkAndHolds("[[]][[]]"));
+
+  // Size queries count empty brackets without visiting each row.
+  const iree_hal_dim_t rows =
+      iree_min(IREE_HOST_SIZE_MAX, IREE_DEVICE_SIZE_MAX) / 2;
+  const iree_hal_dim_t shape[] = {rows, 0};
+  iree_host_size_t length = 0;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_hal_format_buffer_elements(iree_const_byte_span_empty(), 2, shape,
+                                      IREE_HAL_ELEMENT_TYPE_UINT_8, 0, 0,
+                                      nullptr, &length));
+  EXPECT_EQ(length, rows * 2);
+}
+
 TEST(BufferElementsStringUtilTest, FormatBufferElementsElided) {
   std::vector<int8_t> buffer = {1};
   EXPECT_THAT(FormatBufferElements<int8_t>(buffer, Shape{}, 0),
@@ -1114,6 +1184,90 @@ TEST_F(BufferViewStringUtilTest, Parse) {
                             BufferView::Parse("4xi16=[[0][1][2]][3]", pool_));
   EXPECT_THAT(bv5.buffer().CloneData<int16_t>(),
               IsOkAndHolds(Eq(std::vector<int16_t>{0, 1, 2, 3})));
+}
+
+TEST_F(BufferViewStringUtilTest, RejectsUnrepresentableShapeBeforeAllocation) {
+  const std::string shape = std::to_string(IREE_DEVICE_SIZE_MAX / 4 + 1);
+  EXPECT_THAT(BufferView::Parse(shape + "x4xi8", pool_),
+              StatusIs(StatusCode::kOutOfRange));
+  EXPECT_THAT(BufferView::Parse(shape + "xi32", pool_),
+              StatusIs(StatusCode::kOutOfRange));
+}
+
+TEST_F(BufferViewStringUtilTest, ChecksBackingLengthAndReshape) {
+  IREE_ASSERT_OK_AND_ASSIGN(auto view, BufferView::Parse("2x2xi8", pool_));
+  Buffer short_buffer;
+  IREE_ASSERT_OK(iree_hal_buffer_subspan(
+      view.buffer(), 1, 3, iree_allocator_system(), &short_buffer));
+  BufferView copy;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_hal_buffer_view_create_like(short_buffer, view,
+                                       iree_allocator_system(), &copy));
+  EXPECT_EQ(copy.get(), nullptr);
+  const iree_hal_dim_t oversized[] = {view.buffer().byte_length() + 1};
+  EXPECT_THAT(
+      BufferView::Create(view.buffer(), oversized, IREE_HAL_ELEMENT_TYPE_INT_8),
+      StatusIs(StatusCode::kOutOfRange));
+  const iree_hal_dim_t overflow[] = {IREE_DEVICE_SIZE_MAX / 4 + 2, 4};
+  EXPECT_THAT(
+      BufferView::Create(view.buffer(), overflow, IREE_HAL_ELEMENT_TYPE_INT_8),
+      StatusIs(StatusCode::kOutOfRange));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        iree_hal_buffer_view_reshape(view, overflow, 2));
+  EXPECT_EQ(view.shape(), (Shape{2, 2}));
+  const iree_hal_dim_t valid[] = {1, 4};
+  IREE_ASSERT_OK(iree_hal_buffer_view_reshape(view, valid, 2));
+  EXPECT_EQ(view.shape(), (Shape{1, 4}));
+  EXPECT_EQ(iree_hal_buffer_view_shape_dim(view, 2), 0u);
+
+  const iree_hal_dim_t packed_shape[] = {3};
+  IREE_ASSERT_OK_AND_ASSIGN(auto packed,
+                            BufferView::Create(view.buffer(), packed_shape,
+                                               IREE_HAL_ELEMENT_TYPE_INT_4));
+  EXPECT_EQ(iree_hal_buffer_view_byte_length(packed), 2u);
+  EXPECT_EQ(iree_hal_buffer_view_element_count(packed), 3u);
+  const iree_hal_dim_t same_bytes[] = {4};
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_hal_buffer_view_reshape(packed, same_bytes, 1));
+}
+
+TEST_F(BufferViewStringUtilTest, EmptyAndScalarShapes) {
+  const iree_hal_dim_t empty[] = {IREE_DEVICE_SIZE_MAX, 2, 0};
+  BufferView view;
+  IREE_ASSERT_OK(iree_hal_buffer_view_create_uninitialized(
+      pool_, 0, 3, empty, IREE_HAL_ELEMENT_TYPE_UINT_8,
+      IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR, &view));
+  EXPECT_EQ(iree_hal_buffer_view_byte_length(view), 0u);
+  EXPECT_EQ(view.element_count(), 0u);
+  const iree_hal_dim_t reshaped[] = {0, 1, 1};
+  IREE_ASSERT_OK(iree_hal_buffer_view_reshape(view, reshaped, 3));
+  EXPECT_EQ(view.shape(), (Shape{0, 1, 1}));
+
+  IREE_ASSERT_OK_AND_ASSIGN(
+      auto scalar,
+      BufferView::Create(view.buffer(), {}, IREE_HAL_ELEMENT_TYPE_INT_8));
+  EXPECT_EQ(scalar.element_count(), 1u);
+  EXPECT_EQ(iree_hal_buffer_view_shape_dim(scalar, 0), 0u);
+  IREE_ASSERT_OK(iree_hal_buffer_view_reshape(scalar, nullptr, 0));
+}
+
+TEST_F(BufferViewStringUtilTest, UnrepresentableFormattedLength) {
+  // Doubling each successive index prefix produces SIZE_MAX - 3 brackets.
+  Shape shape(8 * sizeof(iree_host_size_t) - 1, 2);
+  shape.back() = 0;
+  BufferView view;
+  IREE_ASSERT_OK(iree_hal_buffer_view_create_uninitialized(
+      pool_, 0, shape.size(), shape.data(), IREE_HAL_ELEMENT_TYPE_UINT_8,
+      IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR, &view));
+  // All the empty brackets fit in a host size by themselves. Including
+  // the shape, type and separators makes the result unrepresentable.
+  iree_host_size_t length = 0;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_hal_buffer_view_format_contents(view, iree_const_byte_span_empty(),
+                                           0, 0, nullptr, &length));
+  EXPECT_EQ(length, 0u);
 }
 
 TEST_F(BufferViewStringUtilTest, ParseInvalid) {

@@ -107,7 +107,9 @@ IREE_API_EXPORT iree_status_t iree_hal_parse_buffer_elements(
 // 2x3 the elements will be formatted as `[1 2 3][4 5 6]`.
 //
 // |max_element_count| can be used to limit the total number of elements printed
-// when the count may be large. Elided elements will be replaced with `...`.
+// when the count may be large. Each elided row suffix is printed as `...`.
+// |data| must contain the displayed prefix in whole, byte-addressable
+// elements. A short input span returns IREE_STATUS_INVALID_ARGUMENT.
 //
 // |buffer_capacity| defines the size of |buffer| in bytes and
 // |out_buffer_length| will return the string length in characters. Returns

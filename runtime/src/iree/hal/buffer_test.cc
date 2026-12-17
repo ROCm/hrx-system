@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "iree/hal/buffer_view_util.h"
 #include "iree/hal/memory_scope.h"
 #include "iree/hal/testing/mapped_transfer_buffer.h"
 #include "iree/testing/gtest.h"
@@ -18,6 +19,143 @@
 namespace {
 
 using iree::hal::testing::MakeMappedTransferBuffer;
+
+TEST(BufferViewMathTest, PackedSizes) {
+  const auto dense = IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR;
+  iree_device_size_t size = 0;
+  IREE_ASSERT_OK(iree_hal_buffer_compute_view_size(
+      0, nullptr, IREE_HAL_ELEMENT_TYPE_INT_32, dense, &size));
+  EXPECT_EQ(size, 4u);
+  // Exercise complete groups of eight and every partial group at each width.
+  for (uint32_t bits = 1; bits <= UINT8_MAX; ++bits) {
+    const auto type =
+        iree_hal_make_element_type(IREE_HAL_NUMERICAL_TYPE_UNKNOWN, bits);
+    for (iree_hal_dim_t count = 0; count <= 16; ++count) {
+      IREE_ASSERT_OK(
+          iree_hal_buffer_compute_view_size(1, &count, type, dense, &size));
+      EXPECT_EQ(size, (bits * count + 7) / 8);
+    }
+  }
+}
+
+TEST(BufferViewMathTest, LargeRepresentableByteCounts) {
+  const auto dense = IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR;
+  const iree_hal_dim_t count =
+      iree_min(IREE_DEVICE_SIZE_MAX, IREE_HOST_SIZE_MAX);
+  iree_device_size_t size = 0;
+  IREE_ASSERT_OK(iree_hal_buffer_compute_view_size(
+      1, &count, IREE_HAL_ELEMENT_TYPE_UINT_8, dense, &size));
+  EXPECT_EQ(size, count);
+  EXPECT_EQ(
+      iree_hal_element_packed_byte_count(IREE_HAL_ELEMENT_TYPE_UINT_8, count),
+      size);
+  IREE_ASSERT_OK(iree_hal_buffer_compute_view_size(
+      1, &count, IREE_HAL_ELEMENT_TYPE_INT_4, dense, &size));
+  EXPECT_EQ(size, count / 2 + 1);
+  EXPECT_EQ(
+      iree_hal_element_packed_byte_count(IREE_HAL_ELEMENT_TYPE_INT_4, count),
+      size);
+}
+
+TEST(BufferViewMathTest, ShapeProductAndByteCountOverflows) {
+  const auto dense = IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR;
+  const iree_hal_dim_t shape[] = {IREE_DEVICE_SIZE_MAX / 2 + 2, 2, 0};
+  iree_device_size_t size = 3;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_hal_buffer_compute_view_size(2, shape, IREE_HAL_ELEMENT_TYPE_UINT_8,
+                                        dense, &size));
+  EXPECT_EQ(size, 0u);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_hal_buffer_compute_view_size(1, shape, IREE_HAL_ELEMENT_TYPE_UINT_16,
+                                        dense, &size));
+  EXPECT_EQ(size, 0u);
+  // A zero dimension makes the full product zero even after a large prefix.
+  IREE_ASSERT_OK(iree_hal_buffer_compute_view_size(
+      3, shape, IREE_HAL_ELEMENT_TYPE_UINT_16, dense, &size));
+  EXPECT_EQ(size, 0u);
+}
+
+TEST(BufferViewMathTest, ContiguousRanges) {
+  const auto dense = IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR;
+  const auto type = IREE_HAL_ELEMENT_TYPE_UINT_16;
+  iree_device_size_t offset = 0;
+  iree_device_size_t length = 0;
+  IREE_ASSERT_OK(iree_hal_buffer_compute_view_range(
+      0, nullptr, type, dense, 0, nullptr, 0, nullptr, &offset, &length));
+  EXPECT_EQ(offset, 0u);
+  EXPECT_EQ(length, 2u);
+
+  const iree_hal_dim_t shape[] = {3, 4, 5};
+  const iree_hal_dim_t start[] = {1, 1, 0};
+  IREE_ASSERT_OK(iree_hal_buffer_compute_view_offset(3, shape, type, dense, 3,
+                                                     start, &offset));
+  EXPECT_EQ(offset, 50u);
+  const iree_hal_dim_t whole_rows[] = {1, 2, 5};
+  IREE_ASSERT_OK(iree_hal_buffer_compute_view_range(
+      3, shape, type, dense, 3, start, 3, whole_rows, &offset, &length));
+  EXPECT_EQ(offset, 50u);
+  EXPECT_EQ(length, 20u);
+  const iree_hal_dim_t partial_rows[] = {1, 2, 4};
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_UNIMPLEMENTED,
+      iree_hal_buffer_compute_view_range(3, shape, type, dense, 3, start, 3,
+                                         partial_rows, &offset, &length));
+  EXPECT_EQ(offset, 0u);
+  EXPECT_EQ(length, 0u);
+  const iree_hal_dim_t empty[] = {2, 3, 0};
+  IREE_ASSERT_OK(iree_hal_buffer_compute_view_range(
+      3, shape, type, dense, 3, start, 3, empty, &offset, &length));
+  EXPECT_EQ(offset, 50u);
+  EXPECT_EQ(length, 0u);
+}
+
+TEST(BufferViewMathTest, InvalidIndicesAndExtents) {
+  const auto dense = IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR;
+  const auto type = IREE_HAL_ELEMENT_TYPE_UINT_8;
+  const iree_hal_dim_t dim = 3;
+  const iree_hal_dim_t start = 2;
+  const iree_hal_dim_t extent = IREE_DEVICE_SIZE_MAX;
+  iree_device_size_t offset = 1;
+  iree_device_size_t length = 1;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_hal_buffer_compute_view_range(1, &dim, type, dense, 1, &start, 1,
+                                         &extent, &offset, &length));
+  EXPECT_EQ(offset, 0u);
+  EXPECT_EQ(length, 0u);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        iree_hal_buffer_compute_view_offset(
+                            1, &dim, type, dense, 1, &dim, &offset));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_hal_buffer_compute_view_offset(
+                            1, &dim, type, dense, 0, nullptr, &offset));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_hal_buffer_compute_view_offset(1, &dim, IREE_HAL_ELEMENT_TYPE_INT_4,
+                                          dense, 1, &start, &offset));
+}
+
+TEST(BufferViewMathTest, UnrepresentableStrides) {
+  const auto dense = IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR;
+  const iree_hal_dim_t shape[] = {IREE_DEVICE_SIZE_MAX / 2 + 2, 2};
+  const iree_hal_dim_t start[] = {shape[0] - 1, 0};
+  const iree_hal_dim_t lengths[] = {1, 2};
+  iree_device_size_t offset = 1;
+  iree_device_size_t length = 1;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_hal_buffer_compute_view_offset(
+          2, shape, IREE_HAL_ELEMENT_TYPE_UINT_8, dense, 2, start, &offset));
+  EXPECT_EQ(offset, 0u);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        iree_hal_buffer_compute_view_range(
+                            1, shape, IREE_HAL_ELEMENT_TYPE_UINT_16, dense, 1,
+                            start, 1, lengths, &offset, &length));
+  EXPECT_EQ(offset, 0u);
+  EXPECT_EQ(length, 0u);
+}
 
 TEST(BufferBindingTest, PublishesEveryInterfaceAndPreservesNativeFacts) {
   uint8_t storage[256] = {};

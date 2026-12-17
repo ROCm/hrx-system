@@ -120,8 +120,11 @@ typedef uint8_t iree_hal_numerical_type_t;
 // |element_type|. For sub-byte types, multiple elements share a byte
 // (e.g. 8 i4 elements = 4 bytes). For byte-aligned types, this is equivalent
 // to element_count * iree_hal_element_dense_byte_count(element_type).
+// The arguments must be side-effect free and the byte count must fit.
+// Use iree_hal_buffer_compute_view_size to check an arbitrary shape.
 #define iree_hal_element_packed_byte_count(element_type, element_count) \
-  (((element_count) * iree_hal_element_bit_count(element_type) + 7) / 8)
+  (((element_count) / 8) * iree_hal_element_bit_count(element_type) +   \
+   (((element_count) % 8) * iree_hal_element_bit_count(element_type) + 7) / 8)
 
 // Returns true if the given |element_type| represents an integer of exactly
 // |bit_width|. This ignores the signedness of the integer type.
@@ -208,7 +211,8 @@ typedef iree_device_size_t iree_hal_dim_t;
 // be ignored.
 typedef struct iree_hal_buffer_view_t iree_hal_buffer_view_t;
 
-// Creates a buffer view with the given |buffer|.
+// Creates a buffer view with the given |buffer|. The packed elements must fit
+// within the visible byte length of the buffer.
 // |out_buffer_view| must be released by the caller.
 IREE_API_EXPORT iree_status_t iree_hal_buffer_view_create(
     iree_hal_buffer_t* buffer, iree_host_size_t shape_rank,
@@ -249,7 +253,7 @@ iree_hal_buffer_view_shape_rank(const iree_hal_buffer_view_t* buffer_view);
 IREE_API_EXPORT const iree_hal_dim_t* iree_hal_buffer_view_shape_dims(
     const iree_hal_buffer_view_t* buffer_view);
 
-// Returns the value of the given dimension.
+// Returns the value of the given dimension, or 0 if |index| is out of range.
 IREE_API_EXPORT iree_hal_dim_t iree_hal_buffer_view_shape_dim(
     const iree_hal_buffer_view_t* buffer_view, iree_host_size_t index);
 

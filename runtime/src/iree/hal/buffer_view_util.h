@@ -22,7 +22,9 @@ extern "C" {
 // Buffer view math
 //===----------------------------------------------------------------------===//
 
-// Calculates the allocation size of a buffer view.
+// Calculates the byte length of a dense row-major buffer view. The element
+// count and packed byte length must be representable. A scalar has one
+// element and a shape with any zero dimension is empty.
 IREE_API_EXPORT iree_status_t iree_hal_buffer_compute_view_size(
     iree_host_size_t shape_rank, const iree_hal_dim_t* shape,
     iree_hal_element_type_t element_type,
@@ -30,15 +32,16 @@ IREE_API_EXPORT iree_status_t iree_hal_buffer_compute_view_size(
     iree_device_size_t* out_allocation_size);
 
 // Calculates a byte offset into a buffer at the given indices.
-// Only works with densely-packed representations.
+// Requires dense row-major storage and byte-aligned elements.
 IREE_API_EXPORT iree_status_t iree_hal_buffer_compute_view_offset(
     iree_host_size_t shape_rank, const iree_hal_dim_t* shape,
     iree_hal_element_type_t element_type,
     iree_hal_encoding_type_t encoding_type, iree_host_size_t indices_count,
     const iree_hal_dim_t* indices, iree_device_size_t* out_offset);
 
-// Calculates a byte range into a buffer of the given contiguous range.
-// Only works with densely-packed representations.
+// Calculates the byte offset and length of a contiguous slice. Each start
+// index must be in bounds even when a zero extent makes the slice empty.
+// Requires dense row-major storage and byte-aligned elements.
 IREE_API_EXPORT iree_status_t iree_hal_buffer_compute_view_range(
     iree_host_size_t shape_rank, const iree_hal_dim_t* shape,
     iree_hal_element_type_t element_type,

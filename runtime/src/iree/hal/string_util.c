@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "iree/base/api.h"
+#include "iree/base/checked_math.h"
 #include "iree/base/internal/math.h"
 #include "iree/hal/buffer_view.h"
 
@@ -87,19 +88,36 @@ iree_hal_format_shape(iree_host_size_t shape_rank, const iree_hal_dim_t* shape,
   if (out_buffer_length) {
     *out_buffer_length = 0;
   }
+  if (!buffer_capacity) {
+    buffer = NULL;
+  }
+  if (buffer) {
+    buffer[0] = '\0';
+  }
   iree_host_size_t buffer_length = 0;
-  for (iree_host_size_t i = 0; i < shape_rank; ++i) {
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0; i < shape_rank && iree_status_is_ok(status);
+       ++i) {
     int n = iree_snprintf(buffer ? buffer + buffer_length : NULL,
                           buffer ? buffer_capacity - buffer_length : 0,
                           (i < shape_rank - 1) ? "%" PRIdim "x" : "%" PRIdim,
                           shape[i]);
     if (IREE_UNLIKELY(n < 0)) {
-      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                              "snprintf failed to write dimension %" PRIhsz, i);
-    } else if (buffer && n >= buffer_capacity - buffer_length) {
-      buffer = NULL;
+      status =
+          iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                           "snprintf failed to write dimension %" PRIhsz, i);
+    } else if ((iree_host_size_t)n >= IREE_HOST_SIZE_MAX - buffer_length) {
+      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                                "formatted shape length overflows");
+    } else {
+      buffer_length += (iree_host_size_t)n;
+      if (buffer_length >= buffer_capacity) {
+        buffer = NULL;
+      }
     }
-    buffer_length += n;
+  }
+  if (!iree_status_is_ok(status)) {
+    return status;
   }
   if (out_buffer_length) {
     *out_buffer_length = buffer_length;
@@ -744,109 +762,20 @@ IREE_API_EXPORT iree_status_t iree_hal_parse_buffer_elements(
   return iree_ok_status();
 }
 
-#define APPEND_CHAR(c)                           \
-  {                                              \
-    if (buffer) {                                \
-      if (buffer_length < buffer_capacity - 1) { \
-        buffer[buffer_length] = c;               \
-        buffer[buffer_length + 1] = '\0';        \
-      } else {                                   \
-        buffer = NULL;                           \
-      }                                          \
-    }                                            \
-    ++buffer_length;                             \
+// At a row boundary each completed inner dimension closes and reopens one
+// additional pair of brackets. The first row opens every enclosing bracket.
+static iree_host_size_t iree_hal_row_bracket_count(iree_host_size_t depth,
+                                                   const iree_hal_dim_t* shape,
+                                                   iree_host_size_t row) {
+  if (!row) {
+    return depth;
   }
-
-static iree_status_t iree_hal_format_buffer_elements_recursive(
-    iree_const_byte_span_t data, iree_host_size_t shape_rank,
-    const iree_hal_dim_t* shape, iree_hal_element_type_t element_type,
-    iree_host_size_t* max_element_count, iree_host_size_t buffer_capacity,
-    char* buffer, iree_host_size_t* out_buffer_length) {
-  iree_host_size_t buffer_length = 0;
-  if (shape_rank == 0) {
-    // Scalar value; recurse to get on to the leaf dimension path.
-    const iree_hal_dim_t one = 1;
-    return iree_hal_format_buffer_elements_recursive(
-        data, 1, &one, element_type, max_element_count, buffer_capacity, buffer,
-        out_buffer_length);
-  } else if (shape_rank > 1) {
-    // Nested dimension; recurse into the next innermost dimension.
-    iree_hal_dim_t dim_length = 1;
-    for (iree_host_size_t i = 1; i < shape_rank; ++i) {
-      dim_length *= shape[i];
-    }
-    iree_device_size_t dim_stride =
-        dim_length * iree_hal_element_dense_byte_count(element_type);
-    if (data.data_length < dim_stride * shape[0]) {
-      return iree_make_status(
-          IREE_STATUS_OUT_OF_RANGE,
-          "input data underflow: data_length=%" PRIhsz " < expected=%" PRIhsz,
-          data.data_length, (iree_host_size_t)(dim_stride * shape[0]));
-    }
-    iree_const_byte_span_t subdata;
-    subdata.data = data.data;
-    subdata.data_length = dim_stride;
-    for (iree_hal_dim_t i = 0; i < shape[0]; ++i) {
-      APPEND_CHAR('[');
-      iree_host_size_t actual_length = 0;
-      iree_status_t status = iree_hal_format_buffer_elements_recursive(
-          subdata, shape_rank - 1, shape + 1, element_type, max_element_count,
-          buffer ? buffer_capacity - buffer_length : 0,
-          buffer ? buffer + buffer_length : NULL, &actual_length);
-      buffer_length += actual_length;
-      if (iree_status_is_out_of_range(status)) {
-        iree_status_free(status);
-        buffer = NULL;
-      } else if (!iree_status_is_ok(status)) {
-        return status;
-      }
-      subdata.data += dim_stride;
-      APPEND_CHAR(']');
-    }
-  } else {
-    // Leaf dimension; output data.
-    iree_host_size_t max_count =
-        iree_min(*max_element_count, (iree_host_size_t)shape[0]);
-    iree_device_size_t element_stride =
-        iree_hal_element_dense_byte_count(element_type);
-    if (data.data_length < max_count * element_stride) {
-      return iree_make_status(
-          IREE_STATUS_OUT_OF_RANGE,
-          "input data underflow; data_length=%" PRIhsz " < expected=%" PRIhsz,
-          data.data_length, (iree_host_size_t)(max_count * element_stride));
-    }
-    *max_element_count -= max_count;
-    iree_const_byte_span_t subdata;
-    subdata.data = data.data;
-    subdata.data_length = element_stride;
-    for (iree_hal_dim_t i = 0; i < max_count; ++i) {
-      if (i > 0) {
-        APPEND_CHAR(' ');
-      }
-      iree_host_size_t actual_length = 0;
-      iree_status_t status = iree_hal_format_element(
-          subdata, element_type, buffer ? buffer_capacity - buffer_length : 0,
-          buffer ? buffer + buffer_length : NULL, &actual_length);
-      subdata.data += element_stride;
-      buffer_length += actual_length;
-      if (iree_status_is_out_of_range(status)) {
-        iree_status_free(status);
-        buffer = NULL;
-      } else if (!iree_status_is_ok(status)) {
-        return status;
-      }
-    }
-    if (max_count < shape[0]) {
-      APPEND_CHAR('.');
-      APPEND_CHAR('.');
-      APPEND_CHAR('.');
-    }
+  iree_host_size_t count = 1;
+  while (count < depth && row % shape[depth - count] == 0) {
+    row /= shape[depth - count];
+    ++count;
   }
-  if (out_buffer_length) {
-    *out_buffer_length = buffer_length;
-  }
-  return buffer ? iree_ok_status()
-                : iree_status_from_code(IREE_STATUS_OUT_OF_RANGE);
+  return count;
 }
 
 IREE_API_EXPORT iree_status_t iree_hal_format_buffer_elements(
@@ -854,13 +783,128 @@ IREE_API_EXPORT iree_status_t iree_hal_format_buffer_elements(
     const iree_hal_dim_t* shape, iree_hal_element_type_t element_type,
     iree_host_size_t max_element_count, iree_host_size_t buffer_capacity,
     char* buffer, iree_host_size_t* out_buffer_length) {
+  IREE_ASSERT_ARGUMENT(!shape_rank || shape);
   if (out_buffer_length) {
     *out_buffer_length = 0;
   }
   if (buffer && buffer_capacity) {
     buffer[0] = '\0';
   }
-  return iree_hal_format_buffer_elements_recursive(
-      data, shape_rank, shape, element_type, &max_element_count,
-      buffer_capacity, buffer, out_buffer_length);
+  const iree_host_size_t element_size =
+      iree_hal_element_dense_byte_count(element_type);
+  if (!element_size) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "missing element width");
+  }
+
+  // Flatten the shape into rows. Each non-leaf dimension contributes one
+  // bracket pair per index prefix. There are no children past an empty axis.
+  iree_host_size_t row_count = 1;
+  iree_host_size_t depth = 0;
+  iree_host_size_t text_length = 0;
+  bool fits = true;
+  while (fits && depth + 1 < shape_rank && shape[depth]) {
+    fits =
+        shape[depth] <= IREE_HOST_SIZE_MAX &&
+        iree_host_size_checked_mul(row_count, shape[depth], &row_count) &&
+        iree_host_size_checked_mul_add(text_length, row_count, 2, &text_length);
+    ++depth;
+  }
+  if (!fits) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "formatted dimensions overflow");
+  }
+  const iree_hal_dim_t columns = shape_rank ? shape[depth] : 1;
+  iree_host_size_t element_count = 0;
+  if (columns > IREE_HOST_SIZE_MAX ||
+      !iree_host_size_checked_mul(row_count, columns, &element_count)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "buffer element count overflows");
+  }
+  iree_host_size_t remaining = iree_min(max_element_count, element_count);
+  if (remaining &&
+      (!data.data || remaining > data.data_length / element_size)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "input span is too short for the displayed elements");
+  }
+
+  // Reserve punctuation up front. Once the output fills or during a size
+  // query, only the displayed elements need to be visited.
+  const iree_host_size_t elisions =
+      columns ? row_count - remaining / columns : 0;
+  // Every displayed element after the first needs a space except at
+  // multiples of the row width.
+  const iree_host_size_t spaces =
+      remaining ? remaining - 1 - (remaining - 1) / columns : 0;
+  if (!iree_host_size_checked_mul_add(text_length, elisions, 3, &text_length) ||
+      !iree_host_size_checked_add(text_length, spaces, &text_length)) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "formatted dimensions overflow");
+  }
+  char* cursor = text_length < buffer_capacity ? buffer : NULL;
+  const uint8_t* source = data.data;
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t row = 0;
+       row < row_count && (cursor || remaining) && iree_status_is_ok(status);
+       ++row) {
+    if (cursor && depth) {
+      const iree_host_size_t brackets =
+          iree_hal_row_bracket_count(depth, shape, row);
+      if (row) {
+        memset(cursor, ']', brackets);
+        cursor += brackets;
+      }
+      memset(cursor, '[', brackets);
+      cursor += brackets;
+    }
+    const iree_host_size_t count = iree_min(remaining, columns);
+    for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
+      if (cursor && i) {
+        *cursor++ = ' ';
+      }
+      iree_host_size_t length = 0;
+      status = iree_hal_format_element(
+          iree_make_const_byte_span(source, element_size), element_type,
+          cursor ? buffer_capacity - text_length : 0, cursor, &length);
+      if (iree_status_is_out_of_range(status)) {
+        status = iree_status_ignore(status);
+        cursor = NULL;
+      }
+      if (iree_status_is_ok(status) &&
+          !iree_host_size_checked_add(text_length, length, &text_length)) {
+        status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                                  "formatted elements overflow");
+      }
+      if (cursor) {
+        cursor += length;
+      }
+      source += element_size;
+    }
+    remaining -= count;
+    if (cursor && count < columns) {
+      memcpy(cursor, "...", 3);
+      cursor += 3;
+    }
+  }
+  if (!iree_status_is_ok(status)) {
+    return status;
+  }
+  if (text_length == IREE_HOST_SIZE_MAX) {
+    return iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "formatted elements leave no room for a terminator");
+  }
+  if (out_buffer_length) {
+    *out_buffer_length = text_length;
+  }
+  if (!cursor) {
+    if (buffer && buffer_capacity) {
+      buffer[0] = '\0';
+    }
+    return iree_status_from_code(IREE_STATUS_OUT_OF_RANGE);
+  }
+  memset(cursor, ']', depth);
+  cursor[depth] = '\0';
+  return iree_ok_status();
 }
