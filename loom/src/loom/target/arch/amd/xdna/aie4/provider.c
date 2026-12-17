@@ -25,6 +25,7 @@ enum loom_aie4_math_rule_e {
   LOOM_AIE4_MATH_RULE_INTEGRAL,
   LOOM_AIE4_MATH_RULE_ANGLE,
   LOOM_AIE4_MATH_RULE_RADIANS,
+  LOOM_AIE4_MATH_RULE_HYPERBOLIC,
 };
 #define LOOM_AIE4_MATH_SPAN(first_, count_) \
   {.rule_start = LOOM_AIE4_MATH_RULE_##first_, .rule_count = (count_)}
@@ -35,6 +36,8 @@ static const loom_target_math_policy_rule_span_t
         [LOOM_TARGET_MATH_OP_ACOSF] = LOOM_AIE4_MATH_SPAN(ANGLE, 1),
         [LOOM_TARGET_MATH_OP_ATANF] = LOOM_AIE4_MATH_SPAN(ANGLE, 1),
         [LOOM_TARGET_MATH_OP_ATAN2F] = LOOM_AIE4_MATH_SPAN(ANGLE, 1),
+        [LOOM_TARGET_MATH_OP_SINHF] = LOOM_AIE4_MATH_SPAN(HYPERBOLIC, 1),
+        [LOOM_TARGET_MATH_OP_COSHF] = LOOM_AIE4_MATH_SPAN(HYPERBOLIC, 1),
         [LOOM_TARGET_MATH_OP_ADDF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
         [LOOM_TARGET_MATH_OP_SUBF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
         [LOOM_TARGET_MATH_OP_MULF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
@@ -55,6 +58,8 @@ static const loom_target_math_policy_rule_span_t
   _(FIXED_RADIANS_F32, fixed_radians_f32, "math.recipe.fixed_radians_f32") \
   _(INVERSE_TRIGONOMETRY, inverse_trigonometry,                            \
     "math.recipe.inverse_trigonometry")                                    \
+  _(RANGE_REDUCED_EXPONENTIAL, range_reduced_exponential,                  \
+    "math.recipe.range_reduced_exponential")                               \
   _(SUPPORTED, supported, "math.op.supported")                             \
   _(F32_PACKET, f32_packet, "math.shape.aie4_f32_arithmetic")              \
   _(AFN, afn, "math.subnormal.afn")                                        \
@@ -119,6 +124,8 @@ static const loom_target_math_policy_rule_t kRules[] = {
         LOOM_AIE4_MATH_PACKET_RULE(INVERSE_TRIGONOMETRY),
     [LOOM_AIE4_MATH_RULE_RADIANS] =
         LOOM_AIE4_MATH_PACKET_RULE(FIXED_RADIANS_F32),
+    [LOOM_AIE4_MATH_RULE_HYPERBOLIC] =
+        LOOM_AIE4_MATH_PACKET_RULE(RANGE_REDUCED_EXPONENTIAL),
 #undef LOOM_AIE4_MATH_PACKET_RULE
     // Check arithmetic permissions on the logical shape. Packetization
     // splits wide vectors at the 32-lane limit of the native Y operations.

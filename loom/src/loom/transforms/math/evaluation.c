@@ -936,20 +936,26 @@ iree_status_t loom_math_evaluation_build_multiply_add(
                                            &product, accumulator, out_value);
 }
 
-iree_status_t loom_math_evaluation_build_polynomial(
+iree_status_t loom_math_evaluation_build_strided_polynomial(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* argument,
-    const double* coefficients, int coefficient_count,
+    const double* coefficients, int coefficient_count, int stride,
     loom_math_evaluation_value_t* out_value) {
-  int term = coefficient_count - 1;
+  int term = (coefficient_count - 1) * stride;
+  // In a split dot product the last pair reuses the leading and residual
+  // parts of the left operand. Keep that pair invariant between terms.
+  const bool split = loom_math_packet_uses_split_products(evaluation);
+  loom_math_evaluation_value_t* lhs = split ? argument : out_value;
+  loom_math_evaluation_value_t* rhs = split ? out_value : argument;
   iree_status_t status = loom_math_evaluation_build_constant(
       evaluation, coefficients[term], out_value);
   while (term > 0 && iree_status_is_ok(status)) {
     loom_math_evaluation_value_t coefficient;
-    status = loom_math_evaluation_build_constant(
-        evaluation, coefficients[--term], &coefficient);
+    term -= stride;
+    status = loom_math_evaluation_build_constant(evaluation, coefficients[term],
+                                                 &coefficient);
     if (iree_status_is_ok(status)) {
-      status = loom_math_evaluation_build_multiply_add(
-          evaluation, out_value, argument, &coefficient, out_value);
+      status = loom_math_evaluation_build_multiply_add(evaluation, lhs, rhs,
+                                                       &coefficient, out_value);
     }
   }
   return status;
@@ -1152,8 +1158,8 @@ iree_status_t loom_math_evaluation_build_product_head(
 iree_status_t loom_math_evaluation_build_normal_power_of_two(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* exponent,
     loom_math_evaluation_value_t* out_value) {
-  const loom_type_t type = loom_math_evaluation_encoding_type(evaluation);
-  const bool wide = loom_type_element_type(type) == LOOM_SCALAR_TYPE_I64;
+  const bool wide =
+      loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
   // Adding an exact integer to 1.5*2^p puts it in the low significand bits.
   // Include the exponent bias in the same exact sum before shifting it into
   // the exponent field.
@@ -1162,13 +1168,22 @@ iree_status_t loom_math_evaluation_build_normal_power_of_two(
       evaluation, wide ? 0x1.8p52 + 1023 : 0x1.8p23 + 127, &magic));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
       evaluation, LOOM_MATH_EVALUATION_BINARY_ADDF, exponent, &magic, &biased));
+  return loom_math_evaluation_build_shifted_encoding(evaluation, &biased,
+                                                     wide ? 52 : 23, out_value);
+}
+
+iree_status_t loom_math_evaluation_build_shifted_encoding(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* input, uint8_t count,
+    loom_math_evaluation_value_t* out_value) {
+  const loom_type_t type = loom_math_evaluation_encoding_type(evaluation);
   loom_value_id_t bits;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_bitcast(
-      evaluation, biased.accumulator, evaluation->value_type, type, &bits));
+      evaluation, input->accumulator, evaluation->value_type, type, &bits));
   loom_builder_t* builder = &evaluation->rewriter->builder;
   loom_op_t* shift = NULL;
   IREE_RETURN_IF_ERROR(evaluation->lane_ops->constanti(
-      builder, wide ? 52 : 23, type, evaluation->location, &shift));
+      builder, count, type, evaluation->location, &shift));
   loom_op_t* encoded = NULL;
   IREE_RETURN_IF_ERROR((loom_type_is_vector(type) ? loom_vector_shli_build
                                                   : loom_scalar_shli_build)(
@@ -1431,15 +1446,16 @@ iree_status_t loom_math_evaluation_build_finite_result(
   return iree_ok_status();
 }
 
-iree_status_t loom_math_evaluation_build_positive_normal_finite_condition(
+iree_status_t loom_math_evaluation_build_finite_interval(
     loom_math_evaluation_t* evaluation,
-    const loom_math_evaluation_value_t* input, loom_value_id_t* out_condition) {
+    const loom_math_evaluation_value_t* input, double minimum,
+    loom_value_id_t* out_condition) {
   const bool wide =
       loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
-  const int64_t minimum_normal_bits =
-      wide ? INT64_C(0x0010000000000000) : INT64_C(0x00800000);
-  const int64_t finite_normal_span =
-      wide ? INT64_C(0x7FDFFFFFFFFFFFFF) : INT64_C(0x7EFFFFFF);
+  const int64_t lower = wide ? (int64_t)iree_math_f64_to_bits(minimum)
+                             : iree_math_f32_to_bits((float)minimum);
+  const int64_t upper =
+      wide ? INT64_C(0x7FEFFFFFFFFFFFFF) : INT64_C(0x7F7FFFFF);
   loom_builder_t* builder = &evaluation->rewriter->builder;
   const bool is_scalar_condition = loom_type_is_scalar(evaluation->value_type);
   const loom_type_t integer_type =
@@ -1447,32 +1463,36 @@ iree_status_t loom_math_evaluation_build_positive_normal_finite_condition(
   const loom_type_t mask_type = loom_math_evaluation_type_with_element(
       evaluation->value_type, LOOM_SCALAR_TYPE_I1);
   loom_op_t* minimum_op = NULL;
-  IREE_RETURN_IF_ERROR(evaluation->lane_ops->constanti(
-      builder, (int64_t)minimum_normal_bits, integer_type, evaluation->location,
-      &minimum_op));
+  if (lower) {
+    IREE_RETURN_IF_ERROR(evaluation->lane_ops->constanti(
+        builder, lower, integer_type, evaluation->location, &minimum_op));
+  }
   loom_op_t* span_op = NULL;
   IREE_RETURN_IF_ERROR(evaluation->lane_ops->constanti(
-      builder, (int64_t)finite_normal_span, integer_type, evaluation->location,
-      &span_op));
+      builder, upper - lower, integer_type, evaluation->location, &span_op));
 
   loom_value_id_t bits;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_bitcast(
       evaluation, input->accumulator, evaluation->value_type, integer_type,
       &bits));
-  loom_op_t *offset_op = NULL, *condition_op = NULL;
-  IREE_RETURN_IF_ERROR(
-      (is_scalar_condition ? loom_scalar_subi_build : loom_vector_subi_build)(
-          builder, 0, bits, loom_op_results(minimum_op)[0], integer_type,
-          evaluation->location, &offset_op));
+  if (lower) {
+    loom_op_t* offset_op = NULL;
+    IREE_RETURN_IF_ERROR(
+        (is_scalar_condition ? loom_scalar_subi_build : loom_vector_subi_build)(
+            builder, 0, bits, loom_op_results(minimum_op)[0], integer_type,
+            evaluation->location, &offset_op));
+    bits = loom_op_results(offset_op)[0];
+  }
+  loom_op_t* condition_op = NULL;
   if (is_scalar_condition) {
     IREE_RETURN_IF_ERROR(loom_scalar_cmpi_build(
-        builder, LOOM_SCALAR_CMPI_PREDICATE_ULE, loom_op_results(offset_op)[0],
+        builder, LOOM_SCALAR_CMPI_PREDICATE_ULE, bits,
         loom_op_results(span_op)[0], evaluation->location, &condition_op));
   } else {
-    IREE_RETURN_IF_ERROR(loom_vector_cmpi_build(
-        builder, LOOM_VECTOR_CMPI_PREDICATE_ULE, loom_op_results(offset_op)[0],
-        loom_op_results(span_op)[0], integer_type, mask_type,
-        evaluation->location, &condition_op));
+    IREE_RETURN_IF_ERROR(
+        loom_vector_cmpi_build(builder, LOOM_VECTOR_CMPI_PREDICATE_ULE, bits,
+                               loom_op_results(span_op)[0], integer_type,
+                               mask_type, evaluation->location, &condition_op));
   }
   *out_condition = loom_op_results(condition_op)[0];
   return iree_ok_status();

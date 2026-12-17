@@ -6,6 +6,7 @@
 
 #include "loom/transforms/math/packet_arithmetic.h"
 
+#include "iree/base/internal/math.h"
 #include "loom/ops/scalar/ops.h"
 
 typedef loom_math_evaluation_value_t loom_math_value_t;
@@ -129,6 +130,53 @@ iree_status_t loom_math_packet_split_product(loom_math_evaluation_t* evaluation,
   loom_value_id_t product;
   IREE_RETURN_IF_ERROR(loom_math_split_dot(evaluation, a, b, &product));
   *out_result = loom_math_evaluation_value_from_id(product);
+  return iree_ok_status();
+}
+
+// The duplicated integer multiplies both components of a constant in one
+// dot product. Split the constants at construction time.
+static iree_status_t loom_math_packet_integer_multiple(
+    loom_math_evaluation_t* evaluation, loom_value_id_t integer_pair,
+    float coefficient, loom_value_id_t* out_product) {
+  const float high = iree_math_round_to_nearest_bf16(coefficient);
+  const float low = iree_math_round_to_nearest_bf16(coefficient - high);
+  loom_value_id_t leading, trailing, pair;
+  LOOM_VECTOR(splatf, leading, high, evaluation->product_type);
+  LOOM_VECTOR(splatf, trailing, low, evaluation->product_type);
+  LOOM_VECTOR(interleave, pair, 0, leading, trailing,
+              evaluation->paired_product_type);
+  LOOM_VECTOR(dot2f, *out_product, integer_pair, pair,
+              evaluation->zero_accumulator, evaluation->value_type);
+  return iree_ok_status();
+}
+
+iree_status_t loom_math_packet_reduce_multiple(
+    loom_math_evaluation_t* evaluation, loom_math_value_t x,
+    loom_math_value_t k, float high, float low,
+    loom_math_value_t* out_residual) {
+  const loom_type_t type = evaluation->value_type;
+  loom_value_id_t integer, pair, half, tail;
+  LOOM_VECTOR(fptrunc, integer, evaluation->descriptor.conversion.product_flags,
+              k.accumulator, type, evaluation->product_type);
+  LOOM_VECTOR(interleave, pair, 0, integer, integer,
+              evaluation->paired_product_type);
+  if (evaluation->zero_accumulator == LOOM_VALUE_ID_INVALID) {
+    LOOM_VECTOR(splatf, evaluation->zero_accumulator, 0.0, type);
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_math_packet_integer_multiple(evaluation, pair, -0.5f * high, &half));
+  // An adder aligning both operands to the coarser exponent can drop a bit
+  // of x when k*high lies in the next binade. Each half fits on x's
+  // precision grid. The first difference is still a multiple of that
+  // spacing, so aligning it with the other half loses no significant bit.
+  loom_value_id_t residual;
+  LOOM_VECTOR(addf, residual, evaluation->fastmath_flags, x.accumulator, half,
+              type);
+  LOOM_VECTOR(addf, residual, evaluation->fastmath_flags, residual, half, type);
+  IREE_RETURN_IF_ERROR(
+      loom_math_packet_integer_multiple(evaluation, pair, -low, &tail));
+  LOOM_VECTOR(addf, residual, evaluation->fastmath_flags, residual, tail, type);
+  *out_residual = loom_math_evaluation_value_from_id(residual);
   return iree_ok_status();
 }
 

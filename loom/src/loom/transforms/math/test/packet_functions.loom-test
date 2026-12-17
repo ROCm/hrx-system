@@ -46,6 +46,40 @@ CHECK-NOT: * @__loom_math_1(*
 
 // ====
 
+// A split multiplier needs one short and one full-precision body. F16
+// and BF16 share the short one despite their different exponent ranges.
+// RUN: with-checks pass materialize-math-functions
+aie2p.target<core> @core
+
+func.def public target(@core) @split_sinh(%half: vector<16xf16>, %brain: vector<16xbf16>, %single: vector<16xf32>) -> (vector<16xf16>, vector<16xbf16>, vector<16xf32>) {
+  %half_sine = vector.sinhf %half : vector<16xf16>
+  %brain_sine = vector.sinhf<afn> %brain : vector<16xbf16>
+  %single_sine = vector.sinhf %single : vector<16xf32>
+  func.return %half_sine, %brain_sine, %single_sine : vector<16xf16>, vector<16xbf16>, vector<16xf32>
+}
+
+// ----
+CHECK: %single_sine = func.call pure @__loom_math_1(%single) : (vector<16xf32>) -> (vector<16xf32>)
+CHECK-NOT: * @__loom_math_2(*
+
+// ====
+
+// Native multiplication uses the same body across source formats.
+// RUN: with-checks pass materialize-math-functions
+aie4.target<core> @core
+
+func.def public target(@core) @native_cosh(%half: vector<16xf16>, %single: vector<16xf32>) -> (vector<16xf16>, vector<16xf32>) {
+  %half_cosine = vector.coshf %half : vector<16xf16>
+  %single_cosine = vector.coshf<afn> %single : vector<16xf32>
+  func.return %half_cosine, %single_cosine : vector<16xf16>, vector<16xf32>
+}
+
+// ----
+CHECK: %single_cosine = func.call pure @__loom_math_0(%single) : (vector<16xf32>) -> (vector<16xf32>)
+CHECK-NOT: * @__loom_math_1(*
+
+// ====
+
 // Empty vectors export no values and require no private body.
 // RUN: pass materialize-math-functions
 aie4.target<core> @core

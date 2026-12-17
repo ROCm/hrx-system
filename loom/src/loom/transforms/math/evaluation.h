@@ -227,12 +227,21 @@ iree_status_t loom_math_evaluation_build_multiply_add(
     loom_math_evaluation_value_t* accumulator,
     loom_math_evaluation_value_t* out_value);
 
-// Evaluates coefficients in ascending power order with Horner's rule. Each
-// term permits the target to contract its multiply and add.
-iree_status_t loom_math_evaluation_build_polynomial(
+// Evaluates a polynomial with coefficients in ascending power order.
+// A stride of two evaluates the even or odd terms at the squared argument.
+iree_status_t loom_math_evaluation_build_strided_polynomial(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* argument,
+    const double* coefficients, int coefficient_count, int stride,
+    loom_math_evaluation_value_t* out_value);
+
+// Each Horner step permits the target to contract its multiply and add.
+static inline iree_status_t loom_math_evaluation_build_polynomial(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* argument,
     const double* coefficients, int coefficient_count,
-    loom_math_evaluation_value_t* out_value);
+    loom_math_evaluation_value_t* out_value) {
+  return loom_math_evaluation_build_strided_polynomial(
+      evaluation, argument, coefficients, coefficient_count, 1, out_value);
+}
 
 // Builds a fused product and sum in the selected evaluation representation.
 iree_status_t loom_math_evaluation_build_fma(
@@ -285,6 +294,12 @@ iree_status_t loom_math_evaluation_build_normal_power_of_two(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* exponent,
     loom_math_evaluation_value_t* out_value);
 
+// Shifts an IEEE encoding left by the specified bit count.
+iree_status_t loom_math_evaluation_build_shifted_encoding(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* input, uint8_t count,
+    loom_math_evaluation_value_t* out_value);
+
 // Subtracts two IEEE encodings as integers and returns the resulting bits.
 iree_status_t loom_math_evaluation_build_subtract_encodings(
     loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
@@ -306,7 +321,7 @@ iree_status_t loom_math_evaluation_build_minimum_encoding(
     const loom_math_evaluation_value_t* rhs, bool is_signed,
     loom_math_evaluation_value_t* out_value);
 
-// Caps a nonnegative magnitude at a finite limit. Unordered magnitudes
+// Caps a nonnegative magnitude in unsigned encoding order. Unordered magnitudes
 // select the limit, so callers propagate NaNs from their original input.
 iree_status_t loom_math_evaluation_build_capped_magnitude(
     loom_math_evaluation_t* evaluation,
@@ -341,10 +356,12 @@ iree_status_t loom_math_evaluation_build_finite_result(
     const loom_math_evaluation_value_t* finite_result,
     loom_math_evaluation_value_t* out_value);
 
-// Classifies positive normal finite lanes using their IEEE bit interval.
-iree_status_t loom_math_evaluation_build_positive_normal_finite_condition(
+// Tests the IEEE encoding interval [minimum, largest finite]. The lower
+// bound is nonnegative. Negative inputs, including -0, are outside it.
+iree_status_t loom_math_evaluation_build_finite_interval(
     loom_math_evaluation_t* evaluation,
-    const loom_math_evaluation_value_t* input, loom_value_id_t* out_condition);
+    const loom_math_evaluation_value_t* input, double minimum,
+    loom_value_id_t* out_condition);
 
 // Selects between two values using a scalar or lane-wise condition.
 iree_status_t loom_math_evaluation_build_select(

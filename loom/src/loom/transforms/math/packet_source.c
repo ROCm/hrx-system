@@ -22,11 +22,19 @@ static iree_status_t loom_math_require_packet_function(
   // Source formats and floating-point multipliers can share the same body.
   const bool fixed =
       context->decision.recipe == LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32;
-  const loom_scalar_type_t element =
-      fixed ? descriptor.accumulator_element_type : context->query.element_type;
   const loom_target_math_op_t math_op = context->query.math_op;
   const bool split =
       !fixed && descriptor.product_element_type == LOOM_SCALAR_TYPE_BF16;
+  loom_scalar_type_t element =
+      fixed ? descriptor.accumulator_element_type : context->query.element_type;
+  if (math_op == LOOM_TARGET_MATH_OP_SINHF ||
+      math_op == LOOM_TARGET_MATH_OP_COSHF) {
+    // All sources use the full exponent range. Only split products have
+    // a shorter narrow-significand variant. Key and build the same body
+    // regardless of which source type first requested it.
+    element = split && element != LOOM_SCALAR_TYPE_F32 ? LOOM_SCALAR_TYPE_BF16
+                                                       : LOOM_SCALAR_TYPE_F32;
+  }
   // Domain zero holds scalar adapters, 1..3 native products and 4..6 split
   // products. Each domain holds (operation, physical width) keys.
   const uint8_t precision = element == LOOM_SCALAR_TYPE_F32    ? 2
@@ -55,8 +63,8 @@ static iree_status_t loom_math_require_packet_function(
   loom_math_evaluation_t evaluation;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_initialize(
       rewriter, op, inputs, type, 0, &context->decision, NULL, &evaluation));
-  // Only the caller converts representations. The authored precision still
-  // selects the polynomial and the required exponent range inside the body.
+  // Only the caller converts representations. The selected precision
+  // determines the polynomial and exponent range inside the shared body.
   evaluation.source_result_type =
       loom_math_evaluation_type_with_element(type, element);
   loom_math_evaluation_value_t value;

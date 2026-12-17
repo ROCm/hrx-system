@@ -66,6 +66,13 @@ static double iree_math_hyperbolic_half_exp_f64(double value) {
 // Permission to use, copy, modify, and distribute this software is freely
 // granted, provided that this notice is preserved.
 
+// For |x| < 1, rounding expm1 before reconstructing sinh can cost two
+// neighbors. Keep x exact until the final addition of the odd Taylor terms.
+// Pair reciprocal factorials in a balanced tree to shorten the dependency
+// chain. With m = 4 (F32) or 8 (F64), term x^(2j+1)/(2j+1)! accumulates at
+// most 2j+2+log2(m) roundings before that addition. For unit roundoff u, the
+// summed error including the Taylor tail is below 0.99*u*|x| through 0.89
+// and below 1.5*u*|x| thereafter, where the result spacing is 2*u.
 IREE_API_EXPORT float iree_math_sinh_f32(float value) {
   const uint32_t bits = iree_math_f32_to_bits(value);
   const uint32_t magnitude = bits & IREE_MATH_F32_MAGNITUDE_MASK;
@@ -76,14 +83,17 @@ IREE_API_EXPORT float iree_math_sinh_f32(float value) {
   if (magnitude < UINT32_C(0x39800000)) {
     return value;
   }
+  if (magnitude < UINT32_C(0x3F800000)) {
+    const float square = value * value;
+    const float fourth = square * square;
+    const float terms_3_5 = 0x1.555556p-3f + square * 0x1.111112p-7f;
+    const float terms_7_9 = 0x1.a01a02p-13f + square * 0x1.71de3ap-19f;
+    return value + (value * square) * (terms_3_5 + fourth * terms_7_9);
+  }
   const float absolute = iree_math_f32_from_bits(magnitude);
   const float half = (bits & IREE_MATH_F32_SIGN_BIT) ? -0.5f : 0.5f;
   if (magnitude < UINT32_C(0x41100000)) {
     const float difference = iree_math_expm1_f32(absolute);
-    if (magnitude < UINT32_C(0x3F800000)) {
-      return half * (2.0f * difference -
-                     difference * difference / (difference + 1.0f));
-    }
     return half * (difference + difference / (difference + 1.0f));
   }
   if (magnitude < UINT32_C(0x42B17217)) {
@@ -107,14 +117,26 @@ IREE_API_EXPORT double iree_math_sinh_f64(double value) {
   if (high < UINT32_C(0x3E300000)) {
     return value;
   }
+  if (high < UINT32_C(0x3FF00000)) {
+    const double square = value * value;
+    const double fourth = square * square;
+    const double eighth = fourth * fourth;
+    const double terms_3_5 =
+        0x1.5555555555555p-3 + square * 0x1.1111111111111p-7;
+    const double terms_7_9 =
+        0x1.a01a01a01a01ap-13 + square * 0x1.71de3a556c734p-19;
+    const double terms_11_13 =
+        0x1.ae64567f544e4p-26 + square * 0x1.6124613a86d09p-33;
+    const double terms_15_17 =
+        0x1.ae7f3e733b81fp-41 + square * 0x1.952c77030ad4ap-49;
+    const double lower = terms_3_5 + fourth * terms_7_9;
+    const double upper = terms_11_13 + fourth * terms_15_17;
+    return value + (value * square) * (lower + eighth * upper);
+  }
   const double absolute = iree_math_f64_from_bits(magnitude);
   const double half = (bits & IREE_MATH_F64_SIGN_BIT) ? -0.5 : 0.5;
   if (high < UINT32_C(0x40360000)) {
     const double difference = iree_math_expm1_f64(absolute);
-    if (high < UINT32_C(0x3FF00000)) {
-      return half *
-             (2.0 * difference - difference * difference / (difference + 1.0));
-    }
     return half * (difference + difference / (difference + 1.0));
   }
   if (high < UINT32_C(0x40862E42)) {

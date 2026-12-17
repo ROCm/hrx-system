@@ -35,6 +35,7 @@ loom_corpus_test(
             "numeric/float/classification.loom",
             "numeric/float/decomposition.loom",
             "numeric/float/extrema.loom",
+            "numeric/float/hyperbolic_pair.loom",
             "numeric/float/inverse_trigonometry.loom",
             "numeric/float/remainder_f16.loom",
             "numeric/float/remainder_fp8.loom",

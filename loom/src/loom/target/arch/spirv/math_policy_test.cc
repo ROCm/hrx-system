@@ -444,8 +444,10 @@ TEST(MathPolicyTest, ExponentialFamily) {
   for (iree_host_size_t i = 0; i < registry.entry_count; ++i) {
     const auto& entry = registry.entries[i];
     SCOPED_TRACE(entry.contract_set_stable_id);
-    for (auto operation : {LOOM_TARGET_MATH_OP_EXPF, LOOM_TARGET_MATH_OP_EXP2F,
-                           LOOM_TARGET_MATH_OP_EXPM1F}) {
+    for (auto operation :
+         {LOOM_TARGET_MATH_OP_EXPF, LOOM_TARGET_MATH_OP_EXP2F,
+          LOOM_TARGET_MATH_OP_EXPM1F, LOOM_TARGET_MATH_OP_SINHF,
+          LOOM_TARGET_MATH_OP_COSHF}) {
       SCOPED_TRACE(operation);
       for (auto element : {LOOM_SCALAR_TYPE_F8E4M3, LOOM_SCALAR_TYPE_F8E5M2,
                            LOOM_SCALAR_TYPE_F16, LOOM_SCALAR_TYPE_BF16,

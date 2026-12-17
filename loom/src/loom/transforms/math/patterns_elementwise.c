@@ -151,9 +151,12 @@ static iree_status_t loom_math_legalize_build_rsqrt_newton(
     return iree_ok_status();
   }
   loom_value_id_t condition = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_positive_normal_finite_condition(
-          source, &source->input, &condition));
+  const double minimum_normal =
+      loom_type_element_type(source->value_type) == LOOM_SCALAR_TYPE_F64
+          ? 0x1p-1022
+          : 0x1p-126;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_finite_interval(
+      source, &source->input, minimum_normal, &condition));
   return loom_math_evaluation_build_select(source, condition, &refined,
                                            &estimate, out_value);
 }
