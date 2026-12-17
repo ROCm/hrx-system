@@ -4,10 +4,10 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Model interface for subword tokenization.
+// Model interface for segment tokenization.
 //
-// Models implement the core tokenization step: converting segments
-// (from the segmenter) to token IDs. Examples: BPE, WordPiece, Unigram.
+// BPE, WordLevel, WordPiece, and Unigram models convert normalized
+// segments to token IDs.
 //
 // The encode pipeline is:
 //   Input → Normalizer → Segmenter → Model → Token IDs

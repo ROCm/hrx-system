@@ -16,8 +16,7 @@ void iree_tokenizer_special_tokens_initialize(
     iree_tokenizer_special_tokens_t* out_special_tokens) {
   IREE_TRACE_ZONE_BEGIN(z0);
   memset(out_special_tokens, 0, sizeof(*out_special_tokens));
-  memset(out_special_tokens->first_byte_to_bucket,
-         IREE_TOKENIZER_SPECIAL_TOKENS_NO_BUCKET,
+  memset(out_special_tokens->first_byte_to_bucket, UINT8_MAX,
          sizeof(out_special_tokens->first_byte_to_bucket));
   IREE_TRACE_ZONE_END(z0);
 }
@@ -143,78 +142,216 @@ void iree_tokenizer_special_tokens_builder_deinitialize(
   IREE_TRACE_ZONE_END(z0);
 }
 
-// Compares two entries for sorting: first byte ascending, then length
-// descending (for longest-match), then lexicographic for determinism.
-// |string_data| is passed explicitly for thread safety.
-static int iree_tokenizer_special_tokens_compare_entries(
-    const iree_tokenizer_special_tokens_builder_entry_t* ea,
-    const iree_tokenizer_special_tokens_builder_entry_t* eb,
-    const uint8_t* string_data) {
-  // Primary: first byte ascending.
-  uint8_t first_a = string_data[ea->string_offset];
-  uint8_t first_b = string_data[eb->string_offset];
-  if (first_a != first_b) {
-    return (int)first_a - (int)first_b;
-  }
+// A literal's byte length bounds the depth of the radix tree. Each edge
+// borrows its bytes from the longest spelling below it. Terminals and forks
+// are the only nodes, even for long paths with no common prefix.
+typedef struct iree_tokenizer_special_tokens_branch_t {
+  // Preferred spelling if the input ends partway through this edge.
+  uint32_t longest;
+  // First entry ending here, or UINT32_MAX at a fork with no terminal.
+  uint32_t terminal;
+  // First such entry without a word constraint, or UINT32_MAX.
+  uint32_t unconditional;
+  // First edge out of this node, indexed by its distinguishing byte.
+  uint32_t first_child;
+  // Number of outgoing edges, at most one per byte.
+  uint16_t child_count;
+  // Spelling bytes from the root through the end of this edge.
+  uint8_t length;
+} iree_tokenizer_special_tokens_branch_t;
 
-  // Secondary: length descending (longer first for longest-match).
-  if (ea->string_length != eb->string_length) {
-    return (int)eb->string_length - (int)ea->string_length;
-  }
+// The slab doubles as a breadth-first work queue at construction. Each
+// contiguous range of sorted spellings becomes one node in place.
+typedef union iree_tokenizer_special_tokens_node_t {
+  // Range waiting for construction.
+  struct {
+    // First entry sharing this edge.
+    uint32_t begin;
+    // First entry outside this edge.
+    uint32_t end;
+  } range;
+  // Immutable node after construction.
+  iree_tokenizer_special_tokens_branch_t branch;
+} iree_tokenizer_special_tokens_node_t;
 
-  // Tertiary: lexicographic for determinism.
-  return memcmp(string_data + ea->string_offset,
-                string_data + eb->string_offset, ea->string_length);
+static iree_string_view_t iree_tokenizer_special_tokens_builder_content(
+    const iree_tokenizer_special_tokens_builder_t* builder,
+    iree_host_size_t index) {
+  const iree_tokenizer_special_tokens_builder_entry_t* entry =
+      &builder->entries[index];
+  return iree_make_string_view(
+      (const char*)builder->string_data + entry->string_offset,
+      entry->string_length);
 }
 
-// Thread-safe insertion sort with explicit context. Uses O(n²) insertion sort
-// which is fast for small arrays (special tokens are typically <1000 entries).
-// Avoids qsort global variable thread safety issues.
+// Bytewise lexical order puts each spelling before all of its extensions.
+// Offsets preserve insertion precedence when multiple entries normalize to
+// the same spelling.
+static bool iree_tokenizer_special_tokens_less(
+    const uint8_t* strings,
+    const iree_tokenizer_special_tokens_builder_entry_t* a,
+    const iree_tokenizer_special_tokens_builder_entry_t* b) {
+  int cmp = memcmp(strings + a->string_offset, strings + b->string_offset,
+                   iree_min(a->string_length, b->string_length));
+  if (cmp != 0) {
+    return cmp < 0;
+  }
+  if (a->string_length != b->string_length) {
+    return a->string_length < b->string_length;
+  }
+  return a->string_offset < b->string_offset;
+}
+
+static void iree_tokenizer_special_tokens_sift_down(
+    iree_tokenizer_special_tokens_builder_t* builder, iree_host_size_t index,
+    iree_host_size_t count) {
+  iree_tokenizer_special_tokens_builder_entry_t* entries = builder->entries;
+  iree_tokenizer_special_tokens_builder_entry_t parent = entries[index];
+  while (index < count / 2) {
+    iree_host_size_t child = index * 2 + 1;
+    if (child + 1 < count &&
+        iree_tokenizer_special_tokens_less(
+            builder->string_data, &entries[child], &entries[child + 1])) {
+      ++child;
+    }
+    if (!iree_tokenizer_special_tokens_less(builder->string_data, &parent,
+                                            &entries[child])) {
+      break;
+    }
+    entries[index] = entries[child];
+    index = child;
+  }
+  entries[index] = parent;
+}
+
+// In-place heapsort bounds comparisons without a second entry array or a
+// global pointer to the builder's string pool.
 static void iree_tokenizer_special_tokens_sort_entries(
-    iree_tokenizer_special_tokens_builder_entry_t* entries,
-    iree_host_size_t entry_count, const uint8_t* string_data) {
-  for (iree_host_size_t i = 1; i < entry_count; ++i) {
-    iree_tokenizer_special_tokens_builder_entry_t key = entries[i];
-    iree_host_size_t j = i;
-    while (j > 0 && iree_tokenizer_special_tokens_compare_entries(
-                        &key, &entries[j - 1], string_data) < 0) {
-      entries[j] = entries[j - 1];
-      --j;
-    }
-    entries[j] = key;
+    iree_tokenizer_special_tokens_builder_t* builder) {
+  iree_host_size_t count = builder->entry_count;
+  for (iree_host_size_t i = count / 2; i > 0; --i) {
+    iree_tokenizer_special_tokens_sift_down(builder, i - 1, count);
+  }
+  while (count > 1) {
+    iree_tokenizer_special_tokens_builder_entry_t last =
+        builder->entries[--count];
+    builder->entries[count] = builder->entries[0];
+    builder->entries[0] = last;
+    iree_tokenizer_special_tokens_sift_down(builder, 0, count);
   }
 }
 
-// Computes longest common prefix between two strings, capped at 4 bytes.
-static iree_host_size_t iree_tokenizer_compute_common_prefix(
-    const uint8_t* a, iree_host_size_t a_length, const uint8_t* b,
-    iree_host_size_t b_length) {
-  iree_host_size_t max_length = iree_min(iree_min(a_length, b_length), 4);
-  for (iree_host_size_t i = 0; i < max_length; ++i) {
-    if (a[i] != b[i]) {
-      return i;
-    }
+static iree_host_size_t iree_tokenizer_special_tokens_common_length(
+    iree_string_view_t a, iree_string_view_t b) {
+  iree_host_size_t limit = iree_min(a.size, b.size);
+  iree_host_size_t i = 0;
+  while (i < limit && a.data[i] == b.data[i]) {
+    ++i;
   }
-  return max_length;
+  return i;
 }
 
-// Counts distinct first bytes in sorted entries to validate bucket limit.
-static iree_host_size_t iree_tokenizer_special_tokens_count_buckets(
-    const iree_tokenizer_special_tokens_builder_entry_t* entries,
-    iree_host_size_t entry_count, const uint8_t* string_data) {
-  if (entry_count == 0) {
-    return 0;
-  }
-  iree_host_size_t bucket_count = 1;
-  uint8_t prev_first = string_data[entries[0].string_offset];
-  for (iree_host_size_t i = 1; i < entry_count; ++i) {
-    uint8_t curr_first = string_data[entries[i].string_offset];
-    if (curr_first != prev_first) {
-      ++bucket_count;
-      prev_first = curr_first;
+// Insert each new spelling along the previous one's path. Lexical order
+// means a closed subtree cannot be revisited. Count the new terminal and,
+// if the common prefix ends partway along an edge, the new fork.
+static iree_host_size_t iree_tokenizer_special_tokens_count_nodes(
+    const iree_tokenizer_special_tokens_builder_t* builder) {
+  uint8_t lengths[UINT8_MAX];
+  iree_host_size_t depth = 0;
+  iree_host_size_t count = 0;
+  iree_string_view_t previous = iree_string_view_empty();
+  for (iree_host_size_t i = 0; i < builder->entry_count; ++i) {
+    iree_string_view_t current =
+        iree_tokenizer_special_tokens_builder_content(builder, i);
+    iree_host_size_t common =
+        iree_tokenizer_special_tokens_common_length(previous, current);
+    while (depth > 0 && lengths[depth - 1] > common) {
+      --depth;
     }
+    if (common && (!depth || lengths[depth - 1] != common)) {
+      lengths[depth++] = (uint8_t)common;
+      ++count;
+    }
+    if (current.size > common) {
+      lengths[depth++] = (uint8_t)current.size;
+      ++count;
+    }
+    previous = current;
   }
-  return bucket_count;
+  return count;
+}
+
+// Partition a lexical range by the first byte after its shared prefix.
+// Entries ending here precede all children. Choose terminal and continuation
+// priorities once so even colliding spellings need no scan at match time.
+static iree_tokenizer_special_tokens_branch_t
+iree_tokenizer_special_tokens_build_branch(
+    const iree_tokenizer_special_tokens_builder_t* builder, uint32_t begin,
+    uint32_t end, uint8_t length, iree_tokenizer_special_tokens_t* tokens,
+    uint32_t* next_node) {
+  iree_tokenizer_special_tokens_branch_t branch = {
+      .longest = begin,
+      .terminal = UINT32_MAX,
+      .unconditional = UINT32_MAX,
+      .first_child = *next_node,
+      .length = length,
+  };
+  for (uint32_t i = begin; i < end; ++i) {
+    const iree_tokenizer_special_tokens_builder_entry_t* entry =
+        &builder->entries[i];
+    if (entry->string_length == length) {
+      if (branch.terminal == UINT32_MAX) {
+        branch.terminal = i;
+      }
+      if (branch.unconditional == UINT32_MAX &&
+          !iree_any_bit_set(entry->flags,
+                            IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD)) {
+        branch.unconditional = i;
+      }
+      continue;
+    }
+    if (entry->string_length > builder->entries[branch.longest].string_length) {
+      branch.longest = i;
+    }
+    uint8_t byte = builder->string_data[entry->string_offset + length];
+    if (!branch.child_count || tokens->edge_bytes[*next_node - 1] != byte) {
+      tokens->edge_bytes[*next_node] = byte;
+      tokens->nodes[*next_node].range.begin = i;
+      ++*next_node;
+      ++branch.child_count;
+    }
+    tokens->nodes[*next_node - 1].range.end = i + 1;
+  }
+  return branch;
+}
+
+static void iree_tokenizer_special_tokens_build_index(
+    const iree_tokenizer_special_tokens_builder_t* builder,
+    iree_tokenizer_special_tokens_t* tokens) {
+  uint32_t next_node = 0;
+  iree_tokenizer_special_tokens_branch_t root =
+      iree_tokenizer_special_tokens_build_branch(
+          builder, 0, (uint32_t)builder->entry_count, 0, tokens, &next_node);
+  tokens->bucket_count = root.child_count;
+  tokens->first_byte = tokens->edge_bytes[0];
+  for (uint32_t i = 0; i < next_node; ++i) {
+    tokens->first_byte_to_bucket[tokens->edge_bytes[i]] = (uint8_t)i;
+  }
+  // Every child is queued after its parent. In a sorted range the first
+  // and last spellings determine the entire common prefix.
+  for (uint32_t i = 0; i < next_node; ++i) {
+    iree_tokenizer_special_tokens_node_t* node = &tokens->nodes[i];
+    uint32_t begin = node->range.begin;
+    uint32_t end = node->range.end;
+    iree_string_view_t first =
+        iree_tokenizer_special_tokens_builder_content(builder, begin);
+    iree_string_view_t last =
+        iree_tokenizer_special_tokens_builder_content(builder, end - 1);
+    uint8_t length =
+        (uint8_t)iree_tokenizer_special_tokens_common_length(first, last);
+    node->branch = iree_tokenizer_special_tokens_build_branch(
+        builder, begin, end, length, tokens, &next_node);
+  }
 }
 
 iree_status_t iree_tokenizer_special_tokens_builder_build(
@@ -233,57 +370,22 @@ iree_status_t iree_tokenizer_special_tokens_builder_build(
     return iree_ok_status();
   }
 
-  // Validate entry count fits in uint16_t (bucket start/end indices).
-  if (builder->entry_count > UINT16_MAX) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "too many special tokens: %" PRIhsz " > %u",
-                            builder->entry_count, (unsigned)UINT16_MAX);
+  // Every spelling contributes a length byte and at least one content byte.
+  // Bounding the packed bytes also bounds entry and radix indices: every
+  // non-root node accounts for at least one distinct spelling prefix.
+  if (builder->entry_count > UINT32_MAX - builder->string_size) {
+    return iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "special token spelling table exceeds 32-bit offsets");
   }
-
   IREE_TRACE_ZONE_BEGIN(z0);
-
-  // Sort entries by first byte, then by length descending.
-  // Uses thread-safe insertion sort with explicit context (no global variable).
-  iree_tokenizer_special_tokens_sort_entries(
-      builder->entries, builder->entry_count, builder->string_data);
-
-  // Validate bucket count before allocating.
-  iree_host_size_t bucket_count = 0;
-  bucket_count = iree_tokenizer_special_tokens_count_buckets(
-      builder->entries, builder->entry_count, builder->string_data);
-  if (bucket_count > IREE_TOKENIZER_SPECIAL_TOKENS_MAX_BUCKETS) {
-    IREE_RETURN_AND_END_ZONE(
-        z0, iree_make_status(
-                IREE_STATUS_RESOURCE_EXHAUSTED,
-                "too many distinct special token prefixes: %" PRIhsz " > %d",
-                bucket_count, IREE_TOKENIZER_SPECIAL_TOKENS_MAX_BUCKETS));
-  }
-
-  // Compute B-string data size and min/max lengths.
-  iree_host_size_t bstring_data_size = 0;
-  iree_host_size_t min_length = IREE_HOST_SIZE_MAX;
-  iree_host_size_t max_length = 0;
-  for (iree_host_size_t i = 0; i < builder->entry_count; ++i) {
-    iree_host_size_t length = builder->entries[i].string_length;
-    iree_host_size_t entry_size = 0;
-    if (!iree_host_size_checked_add(1, length, &entry_size) ||
-        !iree_host_size_checked_add(bstring_data_size, entry_size,
-                                    &bstring_data_size)) {
-      IREE_RETURN_AND_END_ZONE(z0,
-                               iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                                "B-string data size overflow"));
-    }
-    if (length < min_length) {
-      min_length = length;
-    }
-    if (length > max_length) {
-      max_length = length;
-    }
-  }
-
-  // Keep typed arrays before byte arrays so every token count preserves
-  // natural alignment without padding the slab.
+  iree_tokenizer_special_tokens_sort_entries(builder);
+  iree_host_size_t node_count =
+      iree_tokenizer_special_tokens_count_nodes(builder);
+  iree_host_size_t data_size = builder->string_size + builder->entry_count;
   iree_host_size_t slab_size = 0;
+  iree_host_size_t nodes_offset = 0;
+  iree_host_size_t edges_offset = 0;
   iree_host_size_t ids_offset = 0;
   iree_host_size_t flags_offset = 0;
   iree_host_size_t offsets_offset = 0;
@@ -292,113 +394,53 @@ iree_status_t iree_tokenizer_special_tokens_builder_build(
       z0,
       IREE_STRUCT_LAYOUT(
           /*base_size=*/0, &slab_size,
+          IREE_STRUCT_FIELD(node_count, iree_tokenizer_special_tokens_node_t,
+                            &nodes_offset),
           IREE_STRUCT_FIELD(builder->entry_count, iree_tokenizer_token_id_t,
                             &ids_offset),
           IREE_STRUCT_FIELD(builder->entry_count, uint32_t, &offsets_offset),
           IREE_STRUCT_FIELD(builder->entry_count,
                             iree_tokenizer_special_token_flags_t,
                             &flags_offset),
-          IREE_STRUCT_FIELD(bstring_data_size, uint8_t, &data_offset)));
-
-  // Allocate slab.
-  void* slab = NULL;
+          IREE_STRUCT_FIELD(node_count, uint8_t, &edges_offset),
+          IREE_STRUCT_FIELD(data_size, uint8_t, &data_offset)));
+  uint8_t* slab = NULL;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_allocator_malloc(allocator, slab_size, &slab));
+      z0, iree_allocator_malloc(allocator, slab_size, (void**)&slab));
+  out_special_tokens->allocator = allocator;
+  out_special_tokens->slab = slab;
+  out_special_tokens->count = builder->entry_count;
+  out_special_tokens->nodes =
+      (iree_tokenizer_special_tokens_node_t*)(slab + nodes_offset);
+  out_special_tokens->edge_bytes = slab + edges_offset;
+  out_special_tokens->ids = (iree_tokenizer_token_id_t*)(slab + ids_offset);
+  out_special_tokens->flags =
+      (iree_tokenizer_special_token_flags_t*)(slab + flags_offset);
+  out_special_tokens->bstring_offsets = (uint32_t*)(slab + offsets_offset);
+  out_special_tokens->data = iree_make_byte_span(slab + data_offset, data_size);
 
-  // Set up pointers into slab.
-  uint8_t* base = (uint8_t*)slab;
-  iree_tokenizer_token_id_t* ids =
-      (iree_tokenizer_token_id_t*)(base + ids_offset);
-  iree_tokenizer_special_token_flags_t* flags =
-      (iree_tokenizer_special_token_flags_t*)(base + flags_offset);
-  uint32_t* bstring_offsets = (uint32_t*)(base + offsets_offset);
-  uint8_t* bstring_data = base + data_offset;
-
-  // Build buckets and populate slab data.
-  uint8_t built_bucket_count = 0;
-  iree_host_size_t data_write_pos = 0;
-  iree_host_size_t token_index = 0;
-
-  while (token_index < builder->entry_count) {
-    // Start new bucket for this first byte.
-    iree_tokenizer_special_tokens_bucket_t* bucket =
-        &out_special_tokens->buckets[built_bucket_count];
-    iree_host_size_t bucket_start = token_index;
-    uint8_t first_byte =
-        builder->string_data[builder->entries[token_index].string_offset];
-
-    // Find all entries with same first byte.
-    iree_host_size_t bucket_end = token_index;
-    while (bucket_end < builder->entry_count) {
-      uint8_t entry_first =
-          builder->string_data[builder->entries[bucket_end].string_offset];
-      if (entry_first != first_byte) {
-        break;
-      }
-      ++bucket_end;
-    }
-
-    // Compute common prefix for bucket (up to 4 bytes).
-    const uint8_t* first_content =
-        builder->string_data + builder->entries[bucket_start].string_offset;
-    iree_host_size_t first_len = builder->entries[bucket_start].string_length;
-    iree_host_size_t prefix_length = iree_min(first_len, 4);
-
-    for (iree_host_size_t i = bucket_start + 1; i < bucket_end; ++i) {
-      const uint8_t* content =
-          builder->string_data + builder->entries[i].string_offset;
-      iree_host_size_t length = builder->entries[i].string_length;
-      iree_host_size_t common = iree_tokenizer_compute_common_prefix(
-          first_content, prefix_length, content, length);
-      if (common < prefix_length) {
-        prefix_length = common;
-      }
-    }
-    if (prefix_length == 0) {
-      prefix_length = 1;
-    }
-
-    // Populate bucket metadata.
-    memcpy(bucket->prefix, first_content, prefix_length);
-    bucket->prefix_length = (uint8_t)prefix_length;
-    bucket->start = (uint16_t)bucket_start;
-    bucket->end = (uint16_t)bucket_end;
-
-    // Set first-byte index.
-    out_special_tokens->first_byte_to_bucket[first_byte] = built_bucket_count;
-
-    // Copy tokens to slab as B-strings, recording offsets for O(1) lookup.
-    for (iree_host_size_t i = bucket_start; i < bucket_end; ++i) {
-      iree_tokenizer_special_tokens_builder_entry_t* entry =
-          &builder->entries[i];
-      ids[i] = entry->id;
-      flags[i] = entry->flags;
-      out_special_tokens->has_lstrip |= iree_any_bit_set(
-          entry->flags, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP);
-      bstring_offsets[i] = (uint32_t)data_write_pos;  // O(1) lookup index.
-      bstring_data[data_write_pos] = (uint8_t)entry->string_length;
-      memcpy(&bstring_data[data_write_pos + 1],
-             builder->string_data + entry->string_offset, entry->string_length);
-      data_write_pos += 1 + entry->string_length;
-    }
-
-    ++built_bucket_count;
-    token_index = bucket_end;
+  out_special_tokens->min_length = IREE_HOST_SIZE_MAX;
+  uint32_t offset = 0;
+  for (iree_host_size_t i = 0; i < builder->entry_count; ++i) {
+    const iree_tokenizer_special_tokens_builder_entry_t* entry =
+        &builder->entries[i];
+    uint8_t length = (uint8_t)entry->string_length;
+    out_special_tokens->min_length =
+        iree_min(out_special_tokens->min_length, length);
+    out_special_tokens->max_length =
+        iree_max(out_special_tokens->max_length, length);
+    out_special_tokens->has_lstrip |= iree_any_bit_set(
+        entry->flags, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP);
+    out_special_tokens->ids[i] = entry->id;
+    out_special_tokens->flags[i] = entry->flags;
+    out_special_tokens->bstring_offsets[i] = offset;
+    uint8_t* data = out_special_tokens->data.data + offset;
+    data[0] = length;
+    memcpy(data + 1, builder->string_data + entry->string_offset, length);
+    offset += 1 + length;
   }
 
-  // Commit to output.
-  out_special_tokens->count = builder->entry_count;
-  out_special_tokens->max_length = max_length;
-  out_special_tokens->min_length = min_length;
-  out_special_tokens->bucket_count = built_bucket_count;
-  out_special_tokens->slab = slab;
-  out_special_tokens->ids = ids;
-  out_special_tokens->flags = flags;
-  out_special_tokens->bstring_offsets = bstring_offsets;
-  out_special_tokens->data =
-      iree_make_byte_span(bstring_data, bstring_data_size);
-  out_special_tokens->allocator = allocator;
-
+  iree_tokenizer_special_tokens_build_index(builder, out_special_tokens);
   IREE_TRACE_ZONE_END(z0);
   return iree_ok_status();
 }
@@ -442,35 +484,60 @@ iree_tokenizer_special_token_match_t iree_tokenizer_special_tokens_find(
     }
     const uint8_t* bytes = (const uint8_t*)input.data + position;
     iree_host_size_t remaining = input.size - position;
-    const iree_tokenizer_special_tokens_bucket_t* bucket =
-        &tokens->buckets[tokens->first_byte_to_bucket[bytes[0]]];
-    // The first byte is known. Comparing a common prefix only pays off
-    // when it can reject multiple entries.
-    if (bucket->prefix_length == 1 || bucket->end - bucket->start == 1 ||
-        memcmp(bytes, bucket->prefix,
-               iree_min(remaining, bucket->prefix_length)) == 0) {
-      // Entries are ordered longest first. A viable longer spelling takes
-      // precedence over an exact shorter one until the span ends.
-      for (uint16_t i = bucket->start; i < bucket->end; ++i) {
-        iree_string_view_t content =
-            iree_tokenizer_special_tokens_content(tokens, i);
-        if (span_complete && content.size > remaining) {
-          continue;
-        }
-        if (memcmp(bytes, content.data, iree_min(remaining, content.size)) ==
-            0) {
-          if (content.size <= remaining &&
-              !iree_tokenizer_special_tokens_flags_allow_match(
-                  tokens->flags[i], input, position, position + content.size)) {
-            continue;
-          }
-          return (iree_tokenizer_special_token_match_t){
-              .offset = position,
-              .index = i,
-              .complete = content.size <= remaining,
-          };
+    uint32_t node = tokens->first_byte_to_bucket[bytes[0]];
+    iree_host_size_t known = 1;
+    uint32_t best = UINT32_MAX;
+    for (;;) {
+      const iree_tokenizer_special_tokens_branch_t* branch =
+          &tokens->nodes[node].branch;
+      iree_host_size_t length = iree_min(branch->length, remaining);
+      if (length > known) {
+        iree_string_view_t spelling =
+            iree_tokenizer_special_tokens_content(tokens, branch->longest);
+        if (memcmp(bytes + known, spelling.data + known, length - known) != 0) {
+          break;
         }
       }
+      // A viable extension outranks any earlier terminal until the span
+      // closes. The caller can borrow all matched bytes from this entry.
+      if (remaining < branch->length ||
+          (remaining == branch->length && branch->child_count)) {
+        if (!span_complete) {
+          return (iree_tokenizer_special_token_match_t){
+              .offset = position, .index = branch->longest};
+        }
+        if (remaining < branch->length) {
+          break;
+        }
+      }
+      // Each visited terminal is longer than its predecessor. Distinct
+      // entries that normalize to one spelling keep insertion precedence.
+      uint32_t terminal = branch->terminal;
+      if (terminal != UINT32_MAX) {
+        if (!iree_tokenizer_special_tokens_flags_allow_match(
+                tokens->flags[terminal], input, position, position + length)) {
+          terminal = branch->unconditional;
+        }
+        if (terminal != UINT32_MAX) {
+          best = terminal;
+        }
+      }
+      if (!branch->child_count || remaining == length) {
+        break;
+      }
+      // At most 256 contiguous bytes, independent of dictionary size.
+      const uint8_t* next =
+          (const uint8_t*)memchr(tokens->edge_bytes + branch->first_child,
+                                 bytes[length], branch->child_count);
+      if (!next) {
+        break;
+      }
+      node = (uint32_t)(next - tokens->edge_bytes);
+      known = length + 1;
+    }
+    if (best != UINT32_MAX) {
+      return (iree_tokenizer_special_token_match_t){
+          .offset = position, .index = best, .complete = true};
     }
     // A later match can start anywhere in the rejected prefix.
     ++position;

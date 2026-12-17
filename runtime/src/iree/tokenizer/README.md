@@ -2,7 +2,7 @@
 
 A high-performance streaming tokenizer library for ML inference and training,
 written in C. Loads HuggingFace `tokenizer.json` and OpenAI tiktoken
-`.tiktoken` files and implements BPE, WordPiece, and Unigram models.
+`.tiktoken` files and implements BPE, WordLevel, WordPiece, and Unigram models.
 
 ## What This Is
 
@@ -106,8 +106,9 @@ Input ──┐
                 │ segments (byte ranges)
                 v
  ┌──────────────────────────────┐
- │ BPE / WordPiece / Unigram    │
- │ (subword tokenization)       │
+ │ Model                        │
+ │ (BPE, WordLevel, WordPiece,  │
+ │  Unigram)                    │
  └──────────────┬───────────────┘
                 │
                 v
@@ -268,7 +269,10 @@ Incremental input and output have independent ownership:
 
 - **BPE** (Byte-Pair Encoding): GPT-2, Llama, Gemma, Qwen, Mistral,
   DeepSeek, BLOOM, Whisper, etc.
-- **WordPiece**: BERT and variants (DistilBERT, RoBERTa, DeBERTa, etc.)
+- **WordLevel** selects one base vocabulary entry per complete segment and
+  uses the model's unknown ID when that spelling is absent. Surya OCR uses
+  this model with an isolated character split and added literals.
+- **WordPiece** performs greedy subword matching for BERT and DistilBERT.
 - **Unigram**: T5, XLM-RoBERTa, CamemBERT, etc.
 
 ### Normalizers
@@ -296,11 +300,18 @@ HuggingFace-compatible template pair support and type ID assignment.
 
 ### Format Loaders
 
-**HuggingFace `tokenizer.json`**: Loads normalizer and pre-tokenizer
-configurations, model types (BPE, WordPiece, Unigram), decoder chains, added
+**HuggingFace `tokenizer.json`** supplies normalizer and pre-tokenizer
+configurations, a BPE, WordLevel, WordPiece, or Unigram model, decoders, added
 tokens, and post-processor templates. A single `tokenizer.json` is
 self-contained — it carries the vocabulary, merge list, regex patterns, special
 tokens, and all pipeline configuration.
+
+Both ordinary and special added tokens can be literals. The loader indexes
+each spelling before or after normalization as requested. Each index covers
+every possible first byte and shares common prefixes in a compressed radix
+tree. An open input window can borrow a viable spelling from the index while
+waiting for enough bytes to choose the longest match. Each matching spelling
+can contain up to 255 bytes after any normalization.
 
 **OpenAI tiktoken `.tiktoken`**: Loads the `.tiktoken` BPE vocabulary format
 used by GPT-4, GPT-4o, GPT-3, and Codex models. Tiktoken files store only
@@ -343,6 +354,7 @@ tokenizer/
 
   model/                 Tokenization algorithms
     bpe.h/c              BPE with priority-queue merge
+    word_level.h/c       WordLevel whole-segment lookup
     wordpiece.h/c        WordPiece greedy longest-match
     unigram.h/c          Unigram (Viterbi) model
 
@@ -374,7 +386,7 @@ tokenizer/
   format/                Format loaders (tokenizer core is format-agnostic)
     huggingface/         HuggingFace tokenizer.json loader
       tokenizer_json.h/c   Top-level JSON parser
-      model_json.h/c       BPE/WordPiece/Unigram JSON
+      model_json.h/c       BPE, WordLevel, WordPiece, and Unigram JSON
       normalizer_json.h/c  Normalizer chain JSON
       segmenter_json.h/c   Pre-tokenizer JSON
       decoder_json.h/c     Decoder chain JSON

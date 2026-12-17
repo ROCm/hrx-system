@@ -371,6 +371,58 @@ TEST(Regex, BloomStylePattern) {
 // Shorthand Class Tests
 //===----------------------------------------------------------------------===//
 
+TEST(Regex, ShorthandUnionsWithTheirComplementsMatchEachCodepoint) {
+  // Include ASCII whitespace runs and every non-ASCII category. A miss
+  // would allow Split to coalesce adjacent codepoints into one gap.
+  const std::vector<std::string> expected = {
+      "a",  "9",  "_", "!",  " ",      " ",  "\t",     "\r",     "\n",    "\f",
+      "\v", "水", "٣", "、", "\u0301", "🙂", "\u00A0", "\u3000", "\u200B"};
+  std::string text;
+  for (const auto& unit : expected) {
+    text.append(unit);
+  }
+  for (const char* pattern : {R"([\s\S])", R"([\S\s])", R"([\d\D])",
+                              R"([\D\d])", R"([\w\W])", R"([\W\w])"}) {
+    SCOPED_TRACE(pattern);
+    CompiledPattern re(pattern);
+    ASSERT_TRUE(re.ok()) << re.error_message();
+    EXPECT_EQ(re.FindMatchTexts(text.c_str()), expected);
+  }
+}
+
+TEST(Regex, ShorthandComplementsPreserveOtherClassMembers) {
+  for (const char* pattern : {R"([1-3\D])", R"([\D1-3])", R"([[1-3]\D])"}) {
+    SCOPED_TRACE(pattern);
+    CompiledPattern re(pattern);
+    ASSERT_TRUE(re.ok()) << re.error_message();
+    EXPECT_EQ(re.FindMatchTexts("13a04水٣"),
+              (std::vector<std::string>{"1", "3", "a", "水", "٣"}));
+  }
+  CompiledPattern negated(R"([^1-3\D])");
+  ASSERT_TRUE(negated.ok()) << negated.error_message();
+  EXPECT_EQ(negated.FindMatchTexts("13a04水٣"),
+            (std::vector<std::string>{"0", "4"}));
+}
+
+TEST(Regex, ShorthandConsumesTheSameAlphabetInsideAndOutsideAClass) {
+  // The digit and word classes use ASCII. Their complements also accept
+  // non-ASCII letters and digits. Whitespace includes non-ASCII spaces.
+  for (const char* pattern : {R"(\D)", R"([\D])", R"(\W)", R"([\W])"}) {
+    SCOPED_TRACE(pattern);
+    CompiledPattern re(pattern);
+    ASSERT_TRUE(re.ok()) << re.error_message();
+    EXPECT_EQ(re.FindMatchTexts("0水٣\u3000"),
+              (std::vector<std::string>{"水", "٣", "\u3000"}));
+  }
+  for (const char* pattern : {R"(\S)", R"([\S])"}) {
+    SCOPED_TRACE(pattern);
+    CompiledPattern re(pattern);
+    ASSERT_TRUE(re.ok()) << re.error_message();
+    EXPECT_EQ(re.FindMatchTexts("0水٣\u3000"),
+              (std::vector<std::string>{"0", "水", "٣"}));
+  }
+}
+
 TEST(Regex, ShorthandDigit) {
   CompiledPattern pat("\\d+");
   ASSERT_TRUE(pat.ok()) << pat.error_message();

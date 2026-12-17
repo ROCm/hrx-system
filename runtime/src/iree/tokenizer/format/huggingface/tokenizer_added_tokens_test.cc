@@ -103,6 +103,74 @@ void ExpectStreamingEncoding(iree_tokenizer_t* tokenizer,
   }
 }
 
+TEST(TokenizerAddedTokensTest, WordLevelLooksUpWholeBaseSpellings) {
+  static constexpr char kModel[] = R"({
+    "model":{"type":"WordLevel","vocab":{"?":0,"cat":1,"cats":2,"dog":3},
+             "unk_token":"?"},
+    "normalizer":{"type":"Lowercase"},
+    "pre_tokenizer":{"type":"WhitespaceSplit"},
+    "added_tokens":[
+      {"id":4,"content":"owl","special":false,"normalized":false,
+       "single_word":false,"lstrip":false,"rstrip":false},
+      {"id":3,"content":"dog","special":true,"normalized":true,
+       "single_word":false,"lstrip":false,"rstrip":false}]})";
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      IREE_SV(kModel), iree_allocator_system(), &tokenizer));
+  // "OWL" missed the raw matcher. Normalizing it to "owl" cannot make a
+  // supplemental entry a model token. A rejected word produces one unknown.
+  const std::string text = "CATS catCAT OWL owl DOG";
+  ExpectEncoding(tokenizer, text, {2, 0, 0, 4, 3});
+  ExpectStreamingEncoding(tokenizer, text, {2, 0, 0, 4, 3});
+  iree_tokenizer_free(tokenizer);
+}
+
+TEST(TokenizerAddedTokensTest, WordLevelBetweenRawAndNormalizedLiterals) {
+  static constexpr char kModel[] = R"({
+    "model":{"type":"WordLevel","vocab":{"?":0,"水":1,"x":2,"xx":3," ":4},
+             "unk_token":"?"},
+    "pre_tokenizer":{"type":"Split","pattern":{"Regex":"[\\s\\S]"},
+                     "behavior":"Isolated","invert":false},
+    "decoder":{"type":"Fuse"},
+    "added_tokens":[
+      {"id":5,"content":"[label]","special":false,"normalized":false,
+       "single_word":false,"lstrip":false,"rstrip":false},
+      {"id":6,"content":" Layout","special":false,"normalized":true,
+       "single_word":false,"lstrip":false,"rstrip":false}]})";
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      IREE_SV(kModel), iree_allocator_system(), &tokenizer));
+  // Only the literals bypass the character split. The base entry "xx"
+  // cannot combine separate segments, including across an input boundary.
+  const std::string text = "水  [label]xx Layout🚀";
+  const std::vector<int32_t> ids = {1, 4, 4, 5, 2, 2, 6, 0};
+  ExpectEncoding(tokenizer, text, ids);
+  ExpectStreamingEncoding(tokenizer, text, ids);
+  char buffer[64];
+  iree_host_size_t written = 0;
+  IREE_ASSERT_OK(iree_tokenizer_decode(
+      tokenizer, {ids.size(), ids.data()}, IREE_TOKENIZER_DECODE_FLAG_NONE,
+      iree_make_mutable_string_view(buffer, sizeof(buffer)),
+      iree_allocator_system(), &written));
+  EXPECT_EQ(std::string(buffer, written), "水  [label]xx Layout?");
+  iree_tokenizer_free(tokenizer);
+}
+
+TEST(TokenizerAddedTokensTest, WordLevelUsesByteLevelSpellingsForLookup) {
+  static constexpr char kModel[] = R"({
+    "model":{"type":"WordLevel","vocab":{"?":0,"cat":1,"Ġcat":2,"ĠÃ©":3},
+             "unk_token":"?"},
+    "pre_tokenizer":{"type":"ByteLevel","add_prefix_space":false,
+                     "trim_offsets":false,"use_regex":true}})";
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      IREE_SV(kModel), iree_allocator_system(), &tokenizer));
+  const std::string text = "cat cat é éé cats";
+  ExpectEncoding(tokenizer, text, {1, 2, 3, 0, 0});
+  ExpectStreamingEncoding(tokenizer, text, {1, 2, 3, 0, 0});
+  iree_tokenizer_free(tokenizer);
+}
+
 TEST(TokenizerAddedTokensTest, DeclaredNormalizerProducesMatchingSpelling) {
   // Independent tokenizers 0.23.3 oracle: the declared normalizer applies to
   // normalized added-token patterns as well as unmatched input spans. The
@@ -236,26 +304,71 @@ TEST(TokenizerAddedTokensTest, ComposedExpansionThenContractionMatches) {
   iree_tokenizer_free(tokenizer);
 }
 
-TEST(TokenizerAddedTokensTest,
-     FailedNormalizedCollectionReleasesRawCollection) {
-  // The raw collection is built first. Exceed the normalized collection's
-  // prefix capacity to exercise cleanup after only that first build succeeds.
-  std::string json = R"({"normalizer":{"type":"Lowercase"},"added_tokens":[
-    {"id":100,"content":"[RAW]","single_word":false,"lstrip":false,
-     "rstrip":false,"normalized":false,"special":true})";
-  for (int index = 0; index < 17; ++index) {
-    json += R"(,{"id":)" + std::to_string(101 + index) + R"(,"content":")" +
-            std::string(1, 'A' + index) +
-            R"(","single_word":false,"lstrip":false,"rstrip":false,
-                "normalized":true,"special":false})";
+TEST(TokenizerAddedTokensTest, WideDictionariesOnBothSidesOfNormalization) {
+  std::string json = R"({"normalizer":{"type":"Lowercase"},"added_tokens":[)";
+  std::string text;
+  std::vector<int32_t> ids;
+  for (char letter = 'A'; letter <= 'Z'; ++letter) {
+    for (bool normalized : {false, true}) {
+      std::string spelling(1, letter);
+      spelling += normalized ? "#" : "@";
+      if (!ids.empty()) {
+        json += ",";
+      }
+      ids.push_back(static_cast<int32_t>(ids.size()) + 1);
+      json += R"({"id":)" + std::to_string(ids.back()) + R"(,"content":")" +
+              spelling +
+              R"(","single_word":false,"lstrip":false,"rstrip":false,
+                   "special":false,"normalized":)" +
+              (normalized ? "true" : "false") + "}";
+      text += spelling;
+    }
   }
-  json += R"(],"model":{"type":"BPE","vocab":{"a":0},"merges":[]}})";
+  json += R"(],"model":{"type":"WordLevel","vocab":{"?":0},"unk_token":"?"}})";
   iree_tokenizer_t* tokenizer = nullptr;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
-                        iree_tokenizer_from_huggingface_json(
-                            iree_make_string_view(json.data(), json.size()),
-                            iree_allocator_system(), &tokenizer));
-  EXPECT_EQ(tokenizer, nullptr);
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      iree_make_string_view(json.data(), json.size()), iree_allocator_system(),
+      &tokenizer));
+  ExpectEncoding(tokenizer, text, ids);
+  ExpectStreamingEncoding(tokenizer, text, ids);
+  iree_tokenizer_free(tokenizer);
+}
+
+TEST(TokenizerAddedTokensTest, AllocationFailureReleasesBothCollections) {
+  // Exercise every allocation including failure of the normalized index after
+  // the raw index is complete, without relying on either collection's layout.
+  auto allocate = [](void* self, iree_allocator_command_t command,
+                     const void* params,
+                     void** inout_pointer) -> iree_status_t {
+    auto& remaining = *static_cast<size_t*>(self);
+    if (command != IREE_ALLOCATOR_COMMAND_FREE) {
+      if (!remaining) {
+        return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+      }
+      --remaining;
+    }
+    auto allocator = iree_allocator_system();
+    return allocator.ctl(allocator.self, command, params, inout_pointer);
+  };
+  const std::string json = TokenizerJson(R"({"type":"Lowercase"})", "ABC");
+  const auto input = iree_make_string_view(json.data(), json.size());
+  size_t remaining = SIZE_MAX;
+  iree_allocator_t allocator = {&remaining, allocate};
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(
+      iree_tokenizer_from_huggingface_json(input, allocator, &tokenizer));
+  iree_tokenizer_free(tokenizer);
+  const size_t allocations = SIZE_MAX - remaining;
+  for (size_t i = 0; i < allocations; ++i) {
+    SCOPED_TRACE(i);
+    remaining = i;
+    tokenizer = nullptr;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        iree_tokenizer_from_huggingface_json(input, allocator, &tokenizer));
+    EXPECT_EQ(tokenizer, nullptr);
+    iree_tokenizer_free(tokenizer);
+  }
 }
 
 }  // namespace

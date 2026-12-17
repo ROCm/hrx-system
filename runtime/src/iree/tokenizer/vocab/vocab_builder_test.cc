@@ -155,7 +155,7 @@ TEST(VocabBuilderTest, ExplicitIdGrowthFailurePreservesCapacity) {
   for (int i = 0; i < 16; ++i) {
     std::string text = "token" + std::to_string(i);
     IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_with_id(
-        builder, i, iree_make_string_view(text.data(), text.size()), 0.0,
+        builder, 15 - i, iree_make_string_view(text.data(), text.size()), 0.0,
         IREE_TOKENIZER_TOKEN_ATTR_NONE));
   }
 
@@ -176,6 +176,42 @@ TEST(VocabBuilderTest, ExplicitIdGrowthFailurePreservesCapacity) {
   EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab, IREE_SVL("scored")), 16);
   EXPECT_EQ(iree_tokenizer_vocab_token_score(vocab, 16), -2.00000001);
   iree_tokenizer_vocab_free(vocab);
+}
+
+TEST(VocabBuilderTest, FailedSealLeavesSparseIdsMutable) {
+  for (int fail_at : {1, 2}) {
+    SCOPED_TRACE(fail_at);
+    int remaining = 0;
+    iree_allocator_t allocator = {
+        &remaining,
+        [](void* self, iree_allocator_command_t command, const void* params,
+           void** inout_ptr) -> iree_status_t {
+          int& remaining = *static_cast<int*>(self);
+          if (command != IREE_ALLOCATOR_COMMAND_FREE && remaining > 0 &&
+              --remaining == 0) {
+            return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED);
+          }
+          auto system = iree_allocator_system();
+          return system.ctl(system.self, command, params, inout_ptr);
+        }};
+    iree_tokenizer_vocab_builder_t* builder = nullptr;
+    IREE_ASSERT_OK(
+        iree_tokenizer_vocab_builder_allocate(0, allocator, &builder));
+    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_with_id(
+        builder, 17, IREE_SV("original"), -1, IREE_TOKENIZER_TOKEN_ATTR_NONE));
+    remaining = fail_at;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                          iree_tokenizer_vocab_builder_seal_tokens(builder));
+    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_attrs(
+        builder, 17, IREE_TOKENIZER_TOKEN_ATTR_SPECIAL));
+    iree_tokenizer_vocab_t* vocab = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_build(builder, &vocab));
+    EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab, IREE_SV("original")), 17);
+    EXPECT_EQ(iree_tokenizer_vocab_token_score(vocab, 17), -1);
+    EXPECT_EQ(iree_tokenizer_vocab_token_attrs(vocab, 17),
+              IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
+    iree_tokenizer_vocab_free(vocab);
+  }
 }
 
 TEST(VocabBuilderTest, SpecialTokens) {
@@ -705,7 +741,7 @@ TEST(VocabBuilderTest, MixedAddTokenThenAddTokenWithId) {
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token(
       builder, IREE_SVL("implicit_one"), 1.0f, IREE_TOKENIZER_TOKEN_ATTR_NONE));
 
-  // Now add with explicit ID. This triggers target_ids allocation and backfill.
+  // A nonsequential ID activates the index, including earlier implicit IDs.
   // Give it ID 4 to create a gap that we'll fill.
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_with_id(
       builder, 4, IREE_SVL("explicit_four"), 4.0f,
@@ -877,6 +913,8 @@ TEST(VocabBuilderTest, EnsureTokenInsertsNewToken) {
   EXPECT_TRUE(iree_string_view_equal(text, IREE_SVL("<special>")));
   EXPECT_TRUE(iree_tokenizer_vocab_token_attrs(vocab, 5) &
               IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
+  EXPECT_TRUE(iree_tokenizer_vocab_token_attrs(vocab, 5) &
+              IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY);
   // Verify gaps are empty.
   EXPECT_EQ(iree_tokenizer_vocab_token_text(vocab, 0).size, 0u);
   EXPECT_EQ(iree_tokenizer_vocab_token_text(vocab, 4).size, 0u);
@@ -907,8 +945,47 @@ TEST(VocabBuilderTest, EnsureTokenUpdatesExistingToken) {
   EXPECT_TRUE(iree_string_view_equal(text, IREE_SVL("hello")));
   EXPECT_TRUE(iree_tokenizer_vocab_token_attrs(vocab, 3) &
               IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
+  EXPECT_FALSE(iree_tokenizer_vocab_token_attrs(vocab, 3) &
+               IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY);
 
   iree_tokenizer_vocab_free(vocab);
+}
+
+TEST(VocabBuilderTest, OverlayPreservesModelMembershipAcrossIndexGrowth) {
+  // Start with ordered IDs. The reverse overlay includes existing tokens,
+  // new IDs, and, at larger strides, sparse IDs in the same bucket.
+  for (int stride : {1, 2, 32}) {
+    SCOPED_TRACE(stride);
+    iree_tokenizer_vocab_builder_t* builder = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_allocate(
+        0, iree_allocator_system(), &builder));
+    for (int i = 0; i < 10; ++i) {
+      std::string text = std::to_string(i);
+      IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_with_id(
+          builder, stride * i, iree_make_cstring_view(text.c_str()), -1,
+          IREE_TOKENIZER_TOKEN_ATTR_NONE));
+    }
+    for (int i = 64; i >= 0; --i) {
+      std::string text = std::to_string(i);
+      IREE_ASSERT_OK(iree_tokenizer_vocab_builder_ensure_token(
+          builder, stride * i, iree_make_cstring_view(text.c_str()), 0,
+          IREE_TOKENIZER_TOKEN_ATTR_SPECIAL));
+    }
+    iree_tokenizer_vocab_t* vocab = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_build(builder, &vocab));
+    EXPECT_EQ(iree_tokenizer_vocab_token_count(vocab), 65u);
+    for (int i = 0; i <= 64; ++i) {
+      const int id = stride * i;
+      EXPECT_EQ(iree_tokenizer_vocab_lookup(
+                    vocab, iree_make_cstring_view(std::to_string(i).c_str())),
+                id);
+      auto attrs = iree_tokenizer_vocab_token_attrs(vocab, id);
+      EXPECT_TRUE(attrs & IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
+      EXPECT_EQ((attrs & IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY) != 0, i >= 10);
+      EXPECT_EQ(iree_tokenizer_vocab_token_score(vocab, id), i < 10 ? -1 : 0);
+    }
+    iree_tokenizer_vocab_free(vocab);
+  }
 }
 
 }  // namespace

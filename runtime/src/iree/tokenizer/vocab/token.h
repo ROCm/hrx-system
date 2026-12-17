@@ -31,6 +31,8 @@ enum iree_tokenizer_token_attr_bits_e {
   IREE_TOKENIZER_TOKEN_ATTR_BYTE = 1u << 2,     // Single byte fallback <0xNN>
   IREE_TOKENIZER_TOKEN_ATTR_SPECIAL = 1u << 3,  // Special token (BOS/EOS/etc)
   IREE_TOKENIZER_TOKEN_ATTR_UNUSED = 1u << 4,   // Placeholder/unused slot
+  // Supplemental spelling absent from the model's own vocabulary.
+  IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY = 1u << 5,
 };
 typedef uint16_t iree_tokenizer_token_attr_t;
 

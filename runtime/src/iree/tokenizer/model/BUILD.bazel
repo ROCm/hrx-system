@@ -162,6 +162,18 @@ iree_runtime_cc_benchmark(
 )
 
 iree_runtime_cc_library(
+    name = "word_level",
+    srcs = ["word_level.c"],
+    hdrs = ["word_level.h"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/tokenizer:byte_level_tables",
+        "//runtime/src/iree/tokenizer:model",
+        "//runtime/src/iree/tokenizer/vocab",
+    ],
+)
+
+iree_runtime_cc_library(
     name = "wordpiece",
     srcs = ["wordpiece.c"],
     hdrs = ["wordpiece.h"],

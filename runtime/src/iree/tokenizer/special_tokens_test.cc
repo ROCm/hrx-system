@@ -127,10 +127,10 @@ TEST(SpecialTokensBuild, SingleToken) {
   EXPECT_NE(special_tokens.slab, nullptr);
 
   // Verify bucket setup.
-  EXPECT_NE(special_tokens.first_byte_to_bucket['<'],
-            IREE_TOKENIZER_SPECIAL_TOKENS_NO_BUCKET);
-  EXPECT_EQ(special_tokens.first_byte_to_bucket['a'],
-            IREE_TOKENIZER_SPECIAL_TOKENS_NO_BUCKET);
+  EXPECT_LT(special_tokens.first_byte_to_bucket['<'],
+            special_tokens.bucket_count);
+  EXPECT_GE(special_tokens.first_byte_to_bucket['a'],
+            special_tokens.bucket_count);
 
   iree_tokenizer_special_tokens_deinitialize(&special_tokens);
   iree_tokenizer_special_tokens_builder_deinitialize(&builder);
@@ -158,16 +158,16 @@ TEST(SpecialTokensBuild, MultipleBuckets) {
   EXPECT_EQ(special_tokens.bucket_count, 2u);  // '<' and '['
 
   // Verify both first bytes have buckets.
-  EXPECT_NE(special_tokens.first_byte_to_bucket['<'],
-            IREE_TOKENIZER_SPECIAL_TOKENS_NO_BUCKET);
-  EXPECT_NE(special_tokens.first_byte_to_bucket['['],
-            IREE_TOKENIZER_SPECIAL_TOKENS_NO_BUCKET);
+  EXPECT_LT(special_tokens.first_byte_to_bucket['<'],
+            special_tokens.bucket_count);
+  EXPECT_LT(special_tokens.first_byte_to_bucket['['],
+            special_tokens.bucket_count);
 
   iree_tokenizer_special_tokens_deinitialize(&special_tokens);
   iree_tokenizer_special_tokens_builder_deinitialize(&builder);
 }
 
-TEST(SpecialTokensBuild, SortsByLengthDescending) {
+TEST(SpecialTokensBuild, LongerSpellingsWinAnOpenPrefix) {
   iree_tokenizer_special_tokens_builder_t builder;
   iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
                                                    &builder);
@@ -190,14 +190,11 @@ TEST(SpecialTokensBuild, SortsByLengthDescending) {
   EXPECT_EQ(special_tokens.min_length, 3u);
   EXPECT_EQ(special_tokens.max_length, 13u);
 
-  // First token in bucket should be longest (for longest-match semantics).
-  const iree_tokenizer_special_tokens_bucket_t* bucket =
-      &special_tokens.buckets[0];
-  EXPECT_EQ(bucket->start, 0u);
-  EXPECT_EQ(bucket->end, 3u);
-
-  // Verify longest token's ID is first.
-  EXPECT_EQ(special_tokens.ids[0], 50256);  // <|endoftext|> (13 bytes)
+  auto match =
+      iree_tokenizer_special_tokens_find(&special_tokens, IREE_SV("<"), false);
+  ASSERT_EQ(match.offset, 0u);
+  EXPECT_FALSE(match.complete);
+  EXPECT_EQ(special_tokens.ids[match.index], 50256);
 
   iree_tokenizer_special_tokens_deinitialize(&special_tokens);
   iree_tokenizer_special_tokens_builder_deinitialize(&builder);
@@ -255,6 +252,115 @@ TEST_P(SpecialTokensLayoutTest, AlignedMetadataMatchesEveryToken) {
 
 INSTANTIATE_TEST_SUITE_P(TokenCounts, SpecialTokensLayoutTest,
                          ::testing::Range(1u, 9u));
+
+TEST(SpecialTokensBuild, FullByteAlphabetAtRootAndBranch) {
+  // Every possible pair of bytes, including NUL and 0xff. The extra
+  // spelling is both past a 16-bit index and an extension of the last pair.
+  iree_tokenizer_special_tokens_builder_t builder;
+  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
+                                                   &builder);
+  const char last[] = {'\xff', '\xff', '!'};
+  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
+      &builder, iree_make_string_view(last, sizeof(last)), 65536,
+      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
+  for (int32_t pair = 65535; pair >= 0; --pair) {
+    const char bytes[] = {static_cast<char>(pair >> 8),
+                          static_cast<char>(pair & 0xff)};
+    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
+        &builder, iree_make_string_view(bytes, sizeof(bytes)), pair,
+        IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
+  }
+  iree_tokenizer_special_tokens_t tokens;
+  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
+      &builder, iree_allocator_system(), &tokens));
+  iree_tokenizer_special_tokens_builder_deinitialize(&builder);
+  EXPECT_EQ(tokens.bucket_count, 256u);
+  for (int32_t pair = 0; pair < 65536; ++pair) {
+    const char bytes[] = {static_cast<char>(pair >> 8),
+                          static_cast<char>(pair & 0xff)};
+    auto match = iree_tokenizer_special_tokens_find(
+        &tokens, iree_make_string_view(bytes, sizeof(bytes)), true);
+    ASSERT_TRUE(match.complete) << pair;
+    EXPECT_EQ(match.offset, 0u);
+    EXPECT_EQ(tokens.ids[match.index], pair);
+  }
+  for (size_t length = 1; length <= sizeof(last); ++length) {
+    auto match = iree_tokenizer_special_tokens_find(
+        &tokens, iree_make_string_view(last, length), false);
+    ASSERT_EQ(match.offset, 0u);
+    EXPECT_EQ(match.complete, length == sizeof(last));
+    EXPECT_EQ(tokens.ids[match.index], 65536);
+  }
+  iree_tokenizer_special_tokens_deinitialize(&tokens);
+}
+
+TEST(SpecialTokensSearch, TerminalAtEveryDepth) {
+  iree_tokenizer_special_tokens_builder_t builder;
+  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
+                                                   &builder);
+  char spelling[UINT8_MAX];
+  memset(spelling, 'x', sizeof(spelling));
+  for (int32_t i = 1; i <= UINT8_MAX; ++i) {
+    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
+        &builder, iree_make_string_view(spelling, i), i,
+        IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
+  }
+  iree_tokenizer_special_tokens_t tokens;
+  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
+      &builder, iree_allocator_system(), &tokens));
+  iree_tokenizer_special_tokens_builder_deinitialize(&builder);
+  for (int32_t i = 1; i <= UINT8_MAX; ++i) {
+    auto input = iree_make_string_view(spelling, i);
+    auto closed = iree_tokenizer_special_tokens_find(&tokens, input, true);
+    ASSERT_TRUE(closed.complete);
+    EXPECT_EQ(tokens.ids[closed.index], i);
+    auto open = iree_tokenizer_special_tokens_find(&tokens, input, false);
+    ASSERT_EQ(open.offset, 0u);
+    EXPECT_EQ(open.complete, i == UINT8_MAX);
+    EXPECT_EQ(tokens.ids[open.index], UINT8_MAX);
+  }
+  iree_tokenizer_special_tokens_deinitialize(&tokens);
+}
+
+TEST(SpecialTokensSearch, CollisionAndPrefixPrecedence) {
+  iree_tokenizer_special_tokens_builder_t builder;
+  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
+                                                   &builder);
+  auto add = [&](const char* content, int32_t id,
+                 iree_tokenizer_special_token_flags_t flags) {
+    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
+        &builder, iree_make_cstring_view(content), id, flags));
+  };
+  add("abc", 9, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD);
+  add("abc", 8, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD);
+  add("abc", 7, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_RSTRIP);
+  add("abc", 6, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE);
+  add("abcd", 5, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD);
+  add("abcxyz", 4, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE);
+  add("abcuvw", 3, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP);
+  iree_tokenizer_special_tokens_t tokens;
+  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
+      &builder, iree_allocator_system(), &tokens));
+  iree_tokenizer_special_tokens_builder_deinitialize(&builder);
+  auto check = [&](const char* input, bool final, bool complete, int32_t id) {
+    SCOPED_TRACE(input);
+    auto match = iree_tokenizer_special_tokens_find(
+        &tokens, iree_make_cstring_view(input), final);
+    ASSERT_EQ(match.offset, 0u);
+    EXPECT_EQ(match.complete, complete);
+    EXPECT_EQ(tokens.ids[match.index], id);
+  };
+  // Incomplete entries supply their flags too. Ties among the longest
+  // extensions choose the lexical first. Identical spellings retain order.
+  check("abc", false, false, 3);
+  check("abcx", false, false, 4);
+  check("abc", true, true, 9);
+  check("abc?", true, true, 9);
+  check("abcd?", true, true, 5);
+  check("abcdz", true, true, 7);
+  check("abcxy", true, true, 7);
+  iree_tokenizer_special_tokens_deinitialize(&tokens);
+}
 
 TEST(SpecialTokensSearch, EarliestStartThenLongestSpelling) {
   iree_tokenizer_special_tokens_builder_t builder;
@@ -382,11 +488,9 @@ TEST(SpecialTokensLifecycle, InitializeDeinitialize) {
   EXPECT_EQ(special_tokens.count, 0u);
   EXPECT_EQ(special_tokens.slab, nullptr);
 
-  // All first bytes should map to NO_BUCKET.
-  for (int i = 0; i < 256; ++i) {
-    EXPECT_EQ(special_tokens.first_byte_to_bucket[i],
-              IREE_TOKENIZER_SPECIAL_TOKENS_NO_BUCKET);
-  }
+  EXPECT_EQ(iree_tokenizer_special_tokens_safe_prefix_length(&special_tokens,
+                                                             IREE_SV("x")),
+            1u);
 
   iree_tokenizer_special_tokens_deinitialize(&special_tokens);
 
