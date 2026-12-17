@@ -30,7 +30,6 @@ static void iree_tokenizer_regex_ast_propagate_case_insensitive(
     case IREE_TOKENIZER_UTIL_REGEX_AST_DOT:
     case IREE_TOKENIZER_UTIL_REGEX_AST_CHAR_CLASS:
     case IREE_TOKENIZER_UTIL_REGEX_AST_SHORTHAND:
-    case IREE_TOKENIZER_UTIL_REGEX_AST_UNICODE_PROP:
     case IREE_TOKENIZER_UTIL_REGEX_AST_ANCHOR_START:
     case IREE_TOKENIZER_UTIL_REGEX_AST_ANCHOR_END:
       break;  // Leaf nodes.

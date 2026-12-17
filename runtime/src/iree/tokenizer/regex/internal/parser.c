@@ -47,7 +47,7 @@ static void iree_tokenizer_regex_parser_set_error(
     const char* message) {
   if (iree_status_is_ok(parser->status)) {
     parser->error.position = position;
-    parser->error.length = 1;
+    parser->error.length = position < parser->lexer.input.size ? 1 : 0;
     parser->error.message = message;
     parser->status =
         iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -252,19 +252,6 @@ static iree_tokenizer_regex_ast_node_t* iree_tokenizer_regex_parser_parse_atom(
         return NULL;
       }
       node->data.shorthand = (uint8_t)tok->value.shorthand;
-      iree_tokenizer_regex_parser_advance(parser);
-      return node;
-    }
-
-    case IREE_TOKENIZER_UTIL_REGEX_TOKEN_UNICODE_PROP: {
-      iree_tokenizer_regex_ast_node_t* node =
-          iree_tokenizer_regex_parser_node_allocate(
-              parser, IREE_TOKENIZER_UTIL_REGEX_AST_UNICODE_PROP,
-              tok->position);
-      if (!node) {
-        return NULL;
-      }
-      node->data.unicode_pseudo_byte = tok->value.unicode_pseudo_byte;
       iree_tokenizer_regex_parser_advance(parser);
       return node;
     }

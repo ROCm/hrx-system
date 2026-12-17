@@ -623,9 +623,32 @@ TEST_F(TokenizerJsonTest, NullPreTokenizer) {
   iree_tokenizer_builder_deinitialize(&builder);
 }
 
+TEST_F(TokenizerJsonTest, SplitConsumesTheEntireDecodedRegex) {
+  // JSON unescapes U+0000 before the regex compiler sees the pattern.
+  const iree_string_view_t json = IREE_SV(R"({
+    "model":{"type":"BPE","vocab":{"a":0,"b":1,"é":2,"<unk>":3},
+             "merges":[],"unk_token":"<unk>"},
+    "pre_tokenizer":{"type":"Split","pattern":{"Regex":"a\u0000b|é"},
+                     "behavior":"Removed","invert":false}
+  })");
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(
+      iree_tokenizer_from_huggingface_json(json, allocator_, &tokenizer));
+  const iree_string_view_t text = IREE_SVL("aa\0béb");
+  int32_t tokens[8] = {};
+  iree_host_size_t count = 0;
+  IREE_EXPECT_OK(iree_tokenizer_encode(
+      tokenizer, text, IREE_TOKENIZER_ENCODE_FLAG_NONE,
+      iree_tokenizer_make_token_output(tokens, nullptr, nullptr,
+                                       IREE_ARRAYSIZE(tokens)),
+      allocator_, &count));
+  EXPECT_EQ(count, 2u);
+  EXPECT_EQ(tokens[0], 0);
+  EXPECT_EQ(tokens[1], 1);
+  iree_tokenizer_free(tokenizer);
+}
+
 TEST_F(TokenizerJsonTest, PreTokenizerSuccess) {
-  // Uses Split (not Metaspace) since Metaspace requires the space→replacement
-  // normalizer which is gated as UNIMPLEMENTED.
   iree_string_view_t json = IREE_SV(R"({
     "model": {"type": "BPE", "vocab": {"a": 0}, "merges": []},
     "pre_tokenizer": {"type": "Split", "pattern": {"Regex": "\\s+"}, "behavior": "Removed", "invert": false}
