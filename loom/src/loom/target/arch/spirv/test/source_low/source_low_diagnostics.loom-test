@@ -456,14 +456,3 @@ func.def target(@target) @vector_f64_requires_target_features(%lhs: f64, %rhs: f
   %result = vector.extract %sum[0] : vector<1xf64> -> f64
   func.return %result : f64
 }
-
-// ====
-
-spirv.target<vulkan1_3> @target
-
-// Required single-rounding FMA cannot become separate multiply and add.
-func.def target(@target) @explicit_fma_requires_fused_instruction(%a: f32, %b: f32, %c: f32) -> (f32) {
-  // ERROR@+1: TARGET/003 {op_name="scalar.fmaf", subject_role="descriptor", subject_name="spirv.op_fma.f32", constraint_key="descriptor_available"}
-  %result = scalar.fmaf %a, %b, %c : f32
-  func.return %result : f32
-}

@@ -441,6 +441,16 @@ typedef struct loom_target_math_policy_table_t {
   const loom_target_math_policy_match_t* fma_forms;
   // Number of rows in |fma_forms|.
   uint16_t fma_form_count;
+  // One group of this many F32 lanes uses separate scalar FMAs. Larger
+  // whole groups fill one integer packet. Zero disables this grouping.
+  uint8_t scalar_f32_fma_lanes;
+  // Maximum width of integer FMA intermediates. Zero keeps all lanes.
+  uint8_t integer_fma_packet_lanes;
+  // Required FMA forms composed from integer lanes after native selection.
+  loom_scalar_type_set_t integer_fma_types;
+  // Required FMA forms composed in a wider floating-point format. Neither
+  // set authorizes contracting an ordinary multiply and add.
+  loom_scalar_type_set_t wide_fma_types;
   // One-based constraint ordinal reported for operations without a span.
   uint8_t default_constraint;
   // Source permissions required before ordered-rule and fallback queries.
@@ -582,6 +592,19 @@ bool loom_target_math_policy_prefers_fma(
     const loom_target_math_policy_t* policy,
     const loom_target_bundle_t* target_bundle, loom_type_t value_type,
     loom_target_math_fastmath_flags_t fastmath_flags);
+
+// A partial F32 packet made of several complete groups is cheaper to
+// evaluate once than to replay separately for each smaller transfer.
+static inline uint8_t loom_target_math_fma_padding_lanes(
+    const loom_target_math_policy_table_t* table, loom_scalar_type_t element,
+    uint64_t lanes) {
+  const uint8_t group = table->scalar_f32_fma_lanes;
+  if (!group || element != LOOM_SCALAR_TYPE_F32 || lanes <= group ||
+      lanes >= table->integer_fma_packet_lanes || lanes % group != 0) {
+    return 0;
+  }
+  return (uint8_t)(table->integer_fma_packet_lanes - lanes);
+}
 
 // Returns the assembly spelling for |math_op| used in diagnostics.
 iree_string_view_t loom_target_math_op_name(loom_target_math_op_t math_op);

@@ -9,13 +9,14 @@
 import argparse
 from pathlib import Path
 
+from fma import fma_module
 from loom.format.source import load_module
 from loom.ir import Block, Module
 
 # These operations have identical scalar and vector semantics on every lane.
-_INTEGER_OPS = frozenset(
-    "addi subi muli minui maxui maxsi andi ori xori shli shrui ctlzi "
-    "bitcast extui trunci".split()
+_ELEMENTWISE_OPS = frozenset(
+    "addi subi muli minui maxui minsi maxsi andi ori xori shli shrui shrsi ctlzi "
+    "bitcast extui trunci extf fptrunc addf subf mulf fmaf".split()
 )
 
 
@@ -49,17 +50,19 @@ def lower_program(
             if name == "constant":
                 scalar, vector = "SCALAR_CONSTANT", "VECTOR_SPLATI"
                 literal = op.attributes["value"]
+                if not isinstance(literal, int):
+                    raise ValueError(f"expected an integer literal, got {literal}")
                 attribute = "INTEGER_LITERAL"
                 payload = (literals.setdefault(literal, len(literals)),)
-            elif name == "cmpi":
-                scalar, vector = "SCALAR_CMPI", "VECTOR_CMPI"
+            elif name in ("cmpi", "cmpf") and op.attributes.keys() == {"predicate"}:
+                scalar, vector = "SCALAR_" + name.upper(), "VECTOR_" + name.upper()
                 attribute = "ENUM"
                 payload += (
-                    "LOOM_SCALAR_CMPI_PREDICATE_" + op.attributes["predicate"].upper(),
+                    f"LOOM_{scalar}_PREDICATE_{op.attributes['predicate'].upper()}",
                 )
             elif name == "scf.select":
                 scalar, vector = "SCF_SELECT", "VECTOR_SELECT"
-            elif name in _INTEGER_OPS and not op.attributes and not op.regions:
+            elif name in _ELEMENTWISE_OPS and not op.attributes and not op.regions:
                 scalar, vector = "SCALAR_" + name.upper(), "VECTOR_" + name.upper()
             else:
                 raise ValueError(f"unsupported elementwise operation {op.name}")
@@ -79,15 +82,21 @@ def lower_program(
     return input_count, list(instructions)[: result + 1 - input_count]
 
 
+def programs(sources: list[Path]):
+    for source in sources:
+        yield source.stem, load_module(source.read_bytes(), filename=str(source))
+    module = fma_module()
+    for symbol in module.symbols:
+        yield symbol.name, module
+
+
 def encode(sources: list[Path]) -> str:
     literals: dict[int, int] = {}
     descriptors: dict[tuple, int] = {}
     instructions = []
-    programs = []
+    spans = []
     capacity = 0
-    for source in sources:
-        entry = source.stem
-        module = load_module(source.read_bytes(), filename=str(source))
+    for entry, module in programs(sources):
         inputs, body = lower_program(module, entry, literals, descriptors)
         capacity = max(capacity, inputs + len(body))
         if (
@@ -97,19 +106,22 @@ def encode(sources: list[Path]) -> str:
             raise ValueError(f"@{entry} exceeds the byte-sized program indices")
         if len(instructions) > 65535:
             raise ValueError(f"@{entry} exceeds the 16-bit instruction offset")
-        name = "k" + "".join(word.capitalize() for word in entry.split("_"))
-        programs.append(
+        name = "k" + "".join(word[0].upper() + word[1:] for word in entry.split("_"))
+        spans.append(
             f"static const loom_math_program_t {name} = "
             f"{{{len(instructions)}, {len(body)}, {inputs}}};"
         )
         instructions.extend(body)
     lines = [
-        f"enum {{ kFixedF32ValueCapacity = {capacity} }};",
-        *programs,
-        "static const int64_t kFixedF32Literals[] = {",
-        *(f"    {value}," for value in literals),
+        f"enum {{ kElementwiseValueCapacity = {capacity} }};",
+        *spans,
+        "static const int64_t kElementwiseLiterals[] = {",
+        *(
+            f"    {'INT64_MIN' if value == -(1 << 63) else value},"
+            for value in literals
+        ),
         "};",
-        "static const loom_math_program_descriptor_t kFixedF32Descriptors[] = {",
+        "static const loom_math_program_descriptor_t kElementwiseDescriptors[] = {",
     ]
     for scalar, vector, arity, element, attribute in descriptors:
         lines.append(
@@ -117,7 +129,7 @@ def encode(sources: list[Path]) -> str:
         )
     lines += [
         "};",
-        "static const loom_math_program_instruction_t kFixedF32Instructions[] = {",
+        "static const loom_math_program_instruction_t kElementwiseInstructions[] = {",
     ]
     for opcode, payload in instructions:
         args = ", ".join(map(str, (*payload, *((0,) * (3 - len(payload))))))

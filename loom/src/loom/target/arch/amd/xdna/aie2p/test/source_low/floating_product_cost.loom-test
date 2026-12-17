@@ -1,24 +1,30 @@
-// RUN: emit source-low target=amd.xdna.aie2p:core output=none
+// RUN: with-checks emit source-low target=amd.xdna.aie2p:core output=low
 
 // Widened operands alone do not authorize ignoring the sign of zero.
 func.def @missing_permission(%a: vector<16xbf16>, %b: vector<16xbf16>, %c: vector<16xf32>) -> (vector<16xf32>) {
   %lhs = vector.extf %a : vector<16xbf16> to vector<16xf32>
   %rhs = vector.extf %b : vector<16xbf16> to vector<16xf32>
-  // ERROR@+1: XDNA/067 {multiplies="0", fmas="16", capacity="16384"}
   %result = vector.fmaf<nnan|ninf|afn> %lhs, %rhs, %c : vector<16xf32>
   func.return %result : vector<16xf32>
 }
 
+// ----
+CHECK: * = vmul.i16*
+CHECK-NOT: * = vmac.bf16*
+
 // ====
 
-// RUN: emit source-low target=amd.xdna.aie2p:core output=none
+// RUN: with-checks emit source-low target=amd.xdna.aie2p:core output=low
 
 // Permissions do not authorize rounding arbitrary F32 inputs to BF16.
 func.def @full_width_factors(%a: vector<16xf32>, %b: vector<16xf32>, %c: vector<16xf32>) -> (vector<16xf32>) {
-  // ERROR@+1: XDNA/067 {fmas="16"}
   %result = vector.fmaf<nnan|ninf|nsz|afn> %a, %b, %c : vector<16xf32>
   func.return %result : vector<16xf32>
 }
+
+// ----
+CHECK: * = vmul.i16*
+CHECK-NOT: * = vmac.bf16*
 
 // ====
 
@@ -66,10 +72,14 @@ func.def @broadcast_factor(%a: vector<28xf32>, %factor: f32) -> (vector<28xf32>)
 
 // RUN: emit source-low target=amd.xdna.aie2p:core diagnostics=all output=none
 
-func.def @reuse_all_fma_inputs(%a: vector<16xf32>) -> (vector<16xf32>) {
+// Short packets use scalar FMAs. Each lane reuses all three inputs.
+func.def @reuse_all_fma_inputs(%a: vector<4xf32>) -> (vector<4xf32>) {
+  %first = vector.fmaf %a, %a, %a : vector<4xf32>
   // REMARK@+1: XDNA/068 {fmas="16"}
-  %result = vector.fmaf %a, %a, %a : vector<16xf32>
-  func.return %result : vector<16xf32>
+  %second = vector.fmaf %first, %first, %first : vector<4xf32>
+  %third = vector.fmaf %second, %second, %second : vector<4xf32>
+  %result = vector.fmaf %third, %third, %third : vector<4xf32>
+  func.return %result : vector<4xf32>
 }
 
 // ====
@@ -90,11 +100,11 @@ func.def @chained_scales(%row: f32, %columns: vector<16xf32>, %values: vector<16
 // RUN: emit source-low target=amd.xdna.aie2p:core output=none
 
 // Each operation fits individually. Together they exhaust the product budget.
-func.def @mixed_products(%a: vector<12xf32>, %b: vector<12xf32>, %c: vector<12xf32>) -> (vector<12xf32>) {
+func.def @mixed_products(%a: vector<12xf32>, %b: vector<12xf32>, %seed: f32) -> (f32) {
   %first = vector.mulf %a, %b : vector<12xf32>
   // ERROR@+1: XDNA/067 {multiplies="12", fmas="12"}
-  %second = vector.fmaf %first, %a, %c : vector<12xf32>
-  func.return %second : vector<12xf32>
+  %result = vector.dotf %first, %a, %seed : vector<12xf32>, vector<12xf32>, f32
+  func.return %result : f32
 }
 
 // ====

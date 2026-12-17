@@ -1,0 +1,55 @@
+// Round the F32 fused result once to BF16. Ordinary narrowing is correct
+// except when F32 rounding hides a tiny addend at a BF16 midpoint.
+//
+// Let e be the midpoint's unbiased exponent, floored at -126. Half an
+// F32 ulp is 2^(e-24). For |c| >= 2^(e-16) and |a*b| >= 2^(e-8) both
+// terms are multiples of a full F32 ulp (8 and at most 16 significant
+// bits). A smaller product would have to reach within half an F32 ulp
+// of half a BF16 step. That requires the 16-bit significand 65535, which
+// exceeds 255*255. In either case a midpoint must be exact.
+//
+// With smaller nonzero c the product itself must be the midpoint for
+// the sum to round there. A gap of 17 in the encoded exponents covers
+// every |c| <= 2^(e-24), including subnormals, and implies |c| < 2^(e-16).
+// The addend's sign then decides which neighbor wins. Changing the
+// rounding bias by one can only affect midpoint encodings.
+func.def @wide_fma_bf16(%a: bf16, %b: bf16, %c: bf16) -> (bf16) {
+  %lhs = scalar.extf %a : bf16 to f32
+  %rhs = scalar.extf %b : bf16 to f32
+  %addend = scalar.extf %c : bf16 to f32
+  %sum = scalar.fmaf %lhs, %rhs, %addend : f32
+  %bits = scalar.bitcast %sum : f32 to i32
+  %addend_bits = scalar.bitcast %addend : f32 to i32
+  %magnitude_mask = scalar.constant 2147483647 : i32
+  %magnitude = scalar.andi %bits, %magnitude_mask : i32
+  %addend_magnitude = scalar.andi %addend_bits, %magnitude_mask : i32
+  %gap = scalar.subi %magnitude, %addend_magnitude : i32
+  %minimum_gap = scalar.constant 142606336 : i32
+  %small = scalar.cmpi sge, %gap, %minimum_gap : i32
+  %zero_magnitude = scalar.constant 0 : i32
+  %nonzero = scalar.cmpi ne, %addend_magnitude, %zero_magnitude : i32
+  %directed = scalar.andi %small, %nonzero : i1
+
+  %different = scalar.xori %bits, %addend_bits : i32
+  %all_bits = scalar.constant -1 : i32
+  %same = scalar.xori %different, %all_bits : i32
+  %sign_shift = scalar.constant 31 : i32
+  %outward = scalar.shrui %same, %sign_shift : i32
+  %low_width = scalar.constant 16 : i32
+  %upper = scalar.shrui %bits, %low_width : i32
+  %parity_mask = scalar.constant 1 : i32
+  %odd = scalar.andi %upper, %parity_mask : i32
+  %bias = scf.select %directed, %outward, %odd : i32
+  %below_half = scalar.constant 32767 : i32
+  %biased = scalar.addi %bits, %below_half : i32
+  %rounded = scalar.addi %biased, %bias : i32
+  %encoded = scalar.shrui %rounded, %low_width : i32
+
+  %infinity = scalar.constant 2139095040 : i32
+  %is_nan = scalar.cmpi ugt, %magnitude, %infinity : i32
+  %quiet_nan = scalar.constant 32704 : i32
+  %result = scf.select %is_nan, %quiet_nan, %encoded : i32
+  %narrow = scalar.trunci %result : i32 to i16
+  %value = scalar.bitcast %narrow : i16 to bf16
+  func.return %value : bf16
+}

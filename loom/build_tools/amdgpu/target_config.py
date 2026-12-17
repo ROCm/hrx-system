@@ -380,15 +380,6 @@ class TargetConfig:
     def descriptor_set_info(self, key: str):
         return self._descriptor_set_infos[key]
 
-    @property
-    def native_packed_bf16_capabilities(self) -> list[str]:
-        flag = self._target_info.AMDGPU_DESCRIPTOR_SET_INFO_FLAG_NATIVE_PACKED_BF16_ARITHMETIC
-        return [
-            descriptor_set_capability(key)
-            for key in self.descriptor_set_keys
-            if self.descriptor_set_info(key).flags & flag
-        ]
-
 
 def bzl_list(name: str, values: list[str]) -> str:
     lines = [f"{name} = ["]
@@ -438,10 +429,6 @@ def render_bzl(config: TargetConfig) -> str:
                 ),
                 bzl_list("GENERIC_PROCESSORS", config.supported_code_object_processors),
                 bzl_list("DUAL_WAVE_KERNEL_PROFILES", config.dual_wave_kernel_profiles),
-                bzl_list(
-                    "NATIVE_PACKED_BF16_CAPABILITIES",
-                    config.native_packed_bf16_capabilities,
-                ),
                 "\n".join(descriptors),
                 bzl_dict("ISA_XML_BY_CAPABILITY", isa_xml.items()),
             ]

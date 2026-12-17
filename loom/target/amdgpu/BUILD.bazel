@@ -12,7 +12,6 @@ load(
     "//loom/build_tools/amdgpu:target_config.bzl",
     "LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITIES",
     "LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET",
-    "LOOM_AMDGPU_NATIVE_PACKED_BF16_CAPABILITIES",
     "LOOM_AMDGPU_SUPPORTED_TARGETS",
 )
 load("//loom/build_tools/bazel:build_defs.bzl", "loom_config_compatible_with")
@@ -48,15 +47,4 @@ loom_target_set(
     name = "all",
     allow_empty = True,
     targets = loom_amdgpu_selected_descriptor_set_deps(_TARGETS_BY_CAPABILITY),
-)
-
-loom_target_set(
-    name = "without_bf16_fma",
-    allow_empty = True,
-    targets = loom_amdgpu_selected_descriptor_set_deps({
-        capability: targets
-        for capability, targets in _TARGETS_BY_CAPABILITY.items()
-        if capability not in LOOM_AMDGPU_NATIVE_PACKED_BF16_CAPABILITIES
-    }),
-    visibility = ["//loom/target/amdgpu/test/corpus:__pkg__"],
 )

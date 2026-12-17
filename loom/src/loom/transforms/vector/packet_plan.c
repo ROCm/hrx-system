@@ -20,6 +20,7 @@
 #include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/vector/scalarization.h"
+#include "loom/target/math_policy.h"
 #include "loom/transforms/vector/packet_legalization.h"
 #include "loom/util/fact_vector_partition.h"
 
@@ -1785,11 +1786,20 @@ iree_status_t loom_vector_packet_select_value_shape(
             loom_target_contract_query_result_empty();
         IREE_RETURN_IF_ERROR(loom_target_legalization_query_contract(
             packetization->context, op, &query_result));
-        if (query_result.outcome == LOOM_TARGET_CONTRACT_QUERY_LEGAL &&
-            query_result.selected_descriptor != NULL &&
+        const bool native =
+            query_result.outcome == LOOM_TARGET_CONTRACT_QUERY_LEGAL &&
+            query_result.selected_descriptor != NULL;
+        const bool fills_packet = !native && loom_vector_fmaf_isa(op) &&
+                                  context->math_policy &&
+                                  context->math_policy->table &&
+                                  loom_target_math_fma_padding_lanes(
+                                      context->math_policy->table,
+                                      loom_type_element_type(source_type),
+                                      loom_type_dim(source_type, 0));
+        if ((native || fills_packet) &&
             loom_target_legalization_op_has_source_vector_carriers(context,
                                                                    op)) {
-          // Native computation owns its width. A narrower memory or reduction
+          // Packet computation owns its width. A narrower memory or reduction
           // packet consumes slices instead of replaying the entire producer
           // closure at that packet width. A native recipe alone does not
           // establish carriers for its operands and result; those values must

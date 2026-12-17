@@ -19,8 +19,6 @@ loom_corpus_test(
         X86_TASK_HARDWARE_PROFILE.name: {
             "function/rodata.loom:@immutable_gather_values": "X86/005",
             "numeric/conversion/f32_narrowing.loom:@f32_narrowing_values": "TARGET/031",
-            # Base profiles lack FP16 rules; feature profiles can disable them.
-            "numeric/float/fused_arithmetic.loom:@fma_f16_values": "TARGET/002,TARGET/003",
             "numeric/vector/floating.loom:@bfloat_lookup_arithmetic_values": "X86/005",
             "numeric/vector/floating.loom:@vector_scale_f16_values": "LOWERING/036",
         },
@@ -72,6 +70,7 @@ loom_corpus_test(
             "numeric/float/extrema.loom",
             "numeric/float/power_f32.loom",
             "numeric/float/fused_arithmetic.loom",
+            "numeric/float/fused_rounding.loom",
             "numeric/float/half_extrema.loom",
             "numeric/float/hyperbolic.loom",
             "numeric/float/hyperbolic_pair.loom",
@@ -96,6 +95,7 @@ loom_corpus_test(
             "numeric/float/rounding.loom",
             "numeric/float/scalar_f32.loom",
             "numeric/float/scalar_float64.loom",
+            "numeric/float/selectors.loom",
             "numeric/float/sign.loom",
             "numeric/float/turns.loom",
             "numeric/float/weighted_activations.loom",
@@ -118,6 +118,7 @@ loom_corpus_test(
             "numeric/vector/conversion.loom",
             "numeric/vector/coordinates.loom",
             "numeric/vector/dynamic_windows.loom",
+            "numeric/vector/f32.loom",
             "numeric/vector/float_comparison.loom",
             "numeric/vector/float_extrema.loom",
             "numeric/vector/floating.loom",

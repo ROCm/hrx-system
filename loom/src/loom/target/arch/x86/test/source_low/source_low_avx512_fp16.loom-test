@@ -380,3 +380,33 @@ low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_
   %as_half = vmovd.xmm.gpr32 %bfloat
   return %as_bfloat, %as_half
 }
+
+// ====
+
+// The odd lane can use scalar half FMA after the native two-lane packet.
+x86.target<avx512> @target {features = [avx512fp16]}
+
+func.def target(@target) @fp16_fma_tail(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %inputs = buffer.view %input[%origin] : buffer -> view<3xf16>
+  %outputs = buffer.view %output[%origin] : buffer -> view<3xf16>
+  %x = vector.load %inputs[0] : view<3xf16> -> vector<3xf16>
+  %rounded = vector.fmaf %x, %x, %x : vector<3xf16>
+  vector.store %rounded, %outputs[0] : vector<3xf16>, view<3xf16>
+  func.return
+}
+
+// ----
+low.func.def target<x86.avx512_features.core>(@target) abi(object_function) @fp16_fma_tail(%input: reg<x86.gpr64>, %output: reg<x86.gpr64>) asm {
+  %20 = avx512.vmovss.load.xmm %input {disp32 = 0}
+  %21 = movzx.load.u16.gpr32 %input {disp32 = 4}
+  %22 = vmovd.xmm.gpr32 %21
+  %23 = copy %20 : reg<x86.xmm> -> reg<x86.xmm>
+  %24 = vfmadd231ph.xmm %23, %20, %20
+  %25 = copy %22 : reg<x86.xmm> -> reg<x86.xmm>
+  %26 = vfmadd231sh.xmm %25, %22, %22
+  avx512.vmovss.store.xmm %24, %output {disp32 = 0}
+  %27 = vmovd.gpr32.xmm %26
+  mov.store.u16.gpr32 %27, %output {disp32 = 4}
+  return
+}

@@ -1899,6 +1899,10 @@ IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_low_target_legalize_function(
       .module = module,
       .function = selection->func,
       .target_facts = selection->target_facts,
+      .math_policy = loom_target_math_policy_registry_lookup_for_bundle(
+          loom_target_math_pass_capability_policy_registry(
+              loom_target_math_pass_capability_from_pass(pass)),
+          loom_low_source_selection_target_bundle(selection)),
       .descriptor_set = state.source_binding.descriptor_set,
       .vector_packet_policy = selection->policy->vector_packet_policy,
       .bitstream_policy = selection->policy->bitstream_policy,
@@ -1937,10 +1941,7 @@ IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_low_target_legalize_function(
                                         &rewrite_driver);
   const loom_greedy_rewrite_options_t rewrite_options = {
       .max_iterations = pass_state->max_iterations,
-      .math_policy = loom_target_math_policy_registry_lookup_for_bundle(
-          loom_target_math_pass_capability_policy_registry(
-              loom_target_math_pass_capability_from_pass(pass)),
-          loom_low_source_selection_target_bundle(selection)),
+      .math_policy = state.legalization_context.math_policy,
       .math_target_bundle = loom_low_source_selection_target_bundle(selection),
   };
   const loom_greedy_rewrite_callbacks_t rewrite_callbacks = {

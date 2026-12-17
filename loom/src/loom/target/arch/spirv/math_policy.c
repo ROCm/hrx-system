@@ -658,6 +658,7 @@ static const loom_target_math_policy_rule_span_t
 
 static const loom_target_math_policy_table_t kSpirvMathPolicyTable = {
     .operation_spans = kSpirvMathOperationSpans,
+    .integer_fma_types = LOOM_SCALAR_TYPE_SET_FLOAT,
     .rules = kSpirvMathRules,
     .default_constraint = LOOM_SPIRV_MATH_CONSTRAINT_OP_NATIVE_ARITHMETIC,
     .constraints = kSpirvMathConstraints,

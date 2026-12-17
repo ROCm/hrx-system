@@ -48,7 +48,7 @@ typedef struct loom_vector_component_record_t {
   uint64_t union_last_block_ordinal;
   // Compact component ordinal assigned after classification.
   uint32_t component_index;
-  // Next component member in dominance order.
+  // Next member of the early store batch, then of the compact component.
   uint32_t next_member_index;
   // Previous component member in dominance order.
   uint32_t previous_member_index;
@@ -79,6 +79,8 @@ typedef struct loom_vector_component_record_t {
   bool origin_requires_packets;
   // Strongest partition requirement in the union.
   loom_vector_component_partition_t union_partition;
+  // Computation width for a store terminal selected before compaction.
+  uint8_t store_packet_lanes;
 } loom_vector_component_record_t;
 
 typedef struct loom_vector_component_producer_closure_t {
@@ -164,6 +166,8 @@ struct loom_vector_component_plan_t {
   uint32_t component_count;
   // Number of authored operations requiring packet legalization.
   uint32_t demanded_record_count;
+  // First terminal in the batch of stores with a selected computation width.
+  uint32_t first_computation_store_index;
 };
 
 static inline bool loom_vector_component_static_lane_count(

@@ -154,6 +154,12 @@ iree_status_t loom_math_packet_concat(loom_builder_t* builder,
                                       const loom_value_id_t* packets,
                                       loom_value_id_t* out_result);
 
+// Fills the inactive lanes of each floating-point input with a shared zero
+// suffix. Replaces each input with a packet of evaluation->value_type.
+iree_status_t loom_math_evaluation_pad_packet(
+    const loom_math_evaluation_t* evaluation, uint64_t inactive_lanes,
+    uint16_t input_count, loom_value_id_t* inputs);
+
 // Begins a scalar binary recipe in a private function with software arithmetic.
 void loom_math_evaluation_initialize_scalar_function(
     loom_rewriter_t* rewriter, loom_type_t type, loom_value_id_t lhs,

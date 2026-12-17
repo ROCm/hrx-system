@@ -419,6 +419,10 @@ static const loom_target_math_policy_rule_span_t
 
 static const loom_target_math_policy_table_t kWasmMathPolicyTable = {
     .operation_spans = kWasmMathOperationSpans,
+    .integer_fma_types =
+        LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F64,
+    .wide_fma_types =
+        LOOM_SCALAR_TYPE_SET_16BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F32,
     .rules = kWasmMathRules,
     .evaluations = kWasmMathEvaluations,
     .default_constraint = LOOM_WASM_MATH_CONSTRAINT_OP_SUPPORTED,

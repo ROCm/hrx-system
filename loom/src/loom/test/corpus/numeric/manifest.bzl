@@ -42,6 +42,7 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "float/exponential.loom",
         "float/extrema.loom",
         "float/fused_arithmetic.loom",
+        "float/fused_rounding.loom",
         "float/half_extrema.loom",
         "float/hyperbolic.loom",
         "float/hyperbolic_pair.loom",

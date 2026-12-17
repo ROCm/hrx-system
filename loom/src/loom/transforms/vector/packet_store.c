@@ -957,3 +957,26 @@ iree_status_t loom_vector_packet_legalize_store(
       &packetization, &shape, &destination, NULL,
       overlap_bitcasts && !has_snapshots, out_rewritten);
 }
+
+iree_status_t loom_vector_packet_partition_computation_store(
+    loom_rewriter_t* rewriter, loom_op_t* store, uint16_t packet_bits,
+    loom_motion_read_barrier_table_t** read_barriers, bool* out_rewritten) {
+  const loom_target_vector_packet_policy_t policy = {
+      .native_bit_counts = &packet_bits,
+      .native_bit_count_count = 1,
+      .maximum_unpacketized_bit_count = packet_bits,
+      .flags = LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING};
+  // Work at source level. Capturing an otherwise native operation between
+  // the expensive producer and its store would require the whole wide result.
+  loom_target_legalization_context_t context = {
+      .module = rewriter->module,
+      .rewriter = rewriter,
+      .fact_table = rewriter->fact_table,
+      .arena = rewriter->arena,
+      .read_motion_barriers = *read_barriers,
+      .vector_packet_policy = &policy};
+  iree_status_t status = loom_vector_packet_legalize_store(
+      &context, store, &policy, out_rewritten);
+  *read_barriers = context.read_motion_barriers;
+  return status;
+}

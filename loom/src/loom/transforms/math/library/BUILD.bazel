@@ -29,7 +29,11 @@ iree_py_binary(
 
 iree_py_binary(
     name = "elementwise_program",
-    srcs = ["elementwise_program.py"],
+    srcs = [
+        "elementwise_program.py",
+        "fma.py",
+    ],
+    imports = ["."],
     deps = [
         "//loom/py/loom:core",
         "//loom/py/loom/format:source",
@@ -37,19 +41,21 @@ iree_py_binary(
 )
 
 loom_generated_source(
-    name = "fixed_f32_programs",
+    name = "elementwise_programs",
     args = [
         "$(rootpath periodic_f32.loom)",
         "$(rootpath radian_f32.loom)",
         "$(rootpath tangent_f32.loom)",
+        "$(rootpath wide_fma_bf16.loom)",
     ],
     generator = ":elementwise_program",
     inputs = [
         "periodic_f32.loom",
         "radian_f32.loom",
         "tangent_f32.loom",
+        "wide_fma_bf16.loom",
     ],
-    output = "fixed_f32.inl",
+    output = "elementwise.inl",
     output_flag = "--output",
 )
 

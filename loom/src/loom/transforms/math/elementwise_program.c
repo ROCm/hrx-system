@@ -572,10 +572,8 @@ static iree_status_t loom_math_program_emit(
     loom_math_evaluation_t* evaluation,
     const loom_math_program_descriptor_t* descriptor,
     const loom_math_program_instruction_t* instruction,
-    const int64_t* integer_literals, const loom_value_id_t* values,
+    const int64_t* integer_literals, bool wide, const loom_value_id_t* values,
     loom_value_id_t* out_result) {
-  const bool wide =
-      loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
   const bool is_vector = loom_type_is_vector(evaluation->value_type);
   loom_builder_t* builder = &evaluation->rewriter->builder;
   const loom_op_kind_t op_kind =
@@ -615,12 +613,31 @@ static iree_status_t loom_math_program_emit_instruction(
     loom_math_evaluation_t* evaluation,
     const loom_math_program_instruction_t* instruction,
     const loom_value_id_t* values, loom_value_id_t* out_result) {
+  const bool wide =
+      loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
   return loom_math_program_emit(
       evaluation, &kApproximateF32InstructionDescriptors[instruction->opcode],
-      instruction, NULL, values, out_result);
+      instruction, NULL, wide, values, out_result);
 }
 
-#include "loom/transforms/math/library/fixed_f32.inl"
+#include "loom/transforms/math/library/elementwise.inl"
+
+// Input slots are initialized by the recipe. The generated instruction
+// program defines every remaining slot in order and returns the last one.
+static iree_status_t loom_math_emit_elementwise_program(
+    loom_math_evaluation_t* evaluation, const loom_math_program_t* program,
+    loom_value_id_t* values, loom_value_id_t* out_value) {
+  for (uint8_t i = 0; i < program->instruction_count; ++i) {
+    const loom_math_program_instruction_t* instruction =
+        &kElementwiseInstructions[program->instruction_offset + i];
+    IREE_RETURN_IF_ERROR(loom_math_program_emit(
+        evaluation, &kElementwiseDescriptors[instruction->opcode], instruction,
+        kElementwiseLiterals, /*wide=*/false, values,
+        &values[program->input_count + i]));
+  }
+  *out_value = values[program->input_count + program->instruction_count - 1];
+  return iree_ok_status();
+}
 
 iree_status_t loom_math_build_fixed_trigonometry(
     loom_target_math_op_t math_op, loom_math_evaluation_t* evaluation,
@@ -631,7 +648,7 @@ iree_status_t loom_math_build_fixed_trigonometry(
                       math_op == LOOM_TARGET_MATH_OP_COSTURNSF ||
                       math_op == LOOM_TARGET_MATH_OP_COSPIF;
   const loom_math_program_t* program;
-  loom_value_id_t values[kFixedF32ValueCapacity];
+  loom_value_id_t values[kElementwiseValueCapacity];
   values[0] = evaluation->input.accumulator;
   if (math_op == LOOM_TARGET_MATH_OP_TANF) {
     program = &kTangentF32;
@@ -648,16 +665,42 @@ iree_status_t loom_math_build_fixed_trigonometry(
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_i32_constant(
         evaluation, cosine ? (1 << 24) : 0, &values[2]));
   }
-  for (uint8_t i = 0; i < program->instruction_count; ++i) {
-    const loom_math_program_instruction_t* instruction =
-        &kFixedF32Instructions[program->instruction_offset + i];
-    IREE_RETURN_IF_ERROR(loom_math_program_emit(
-        evaluation, &kFixedF32Descriptors[instruction->opcode], instruction,
-        kFixedF32Literals, values, &values[program->input_count + i]));
-  }
-  *out_value = loom_math_evaluation_value_from_id(
-      values[program->input_count + program->instruction_count - 1]);
+  loom_value_id_t result;
+  IREE_RETURN_IF_ERROR(
+      loom_math_emit_elementwise_program(evaluation, program, values, &result));
+  *out_value = loom_math_evaluation_value_from_id(result);
   return iree_ok_status();
+}
+
+static const loom_math_program_t* loom_math_fma_program(
+    loom_scalar_type_t element, bool wide) {
+  switch (element) {
+    case LOOM_SCALAR_TYPE_F8E4M3:
+      return &kIntegerFmaF8E4M3;
+    case LOOM_SCALAR_TYPE_F8E5M2:
+      return &kIntegerFmaF8E5M2;
+    case LOOM_SCALAR_TYPE_F16:
+      return wide ? &kWideFmaF16 : &kIntegerFmaF16;
+    case LOOM_SCALAR_TYPE_BF16:
+      return wide ? &kWideFmaBf16 : &kIntegerFmaBf16;
+    case LOOM_SCALAR_TYPE_F32:
+      return wide ? &kWideFmaF32 : &kIntegerFmaF32;
+    case LOOM_SCALAR_TYPE_F64:
+      return &kIntegerFmaF64;
+    default:
+      IREE_BUILTIN_UNREACHABLE();
+  }
+}
+
+iree_status_t loom_math_build_fma(loom_math_evaluation_t* evaluation, bool wide,
+                                  const loom_value_id_t operands[3],
+                                  loom_value_id_t* out_value) {
+  const loom_math_program_t* program = loom_math_fma_program(
+      loom_type_element_type(evaluation->value_type), wide);
+  loom_value_id_t values[kElementwiseValueCapacity];
+  memcpy(values, operands, 3 * sizeof(values[0]));
+  return loom_math_emit_elementwise_program(evaluation, program, values,
+                                            out_value);
 }
 
 iree_status_t loom_math_approximate_f32_build(

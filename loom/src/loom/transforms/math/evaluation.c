@@ -371,6 +371,27 @@ iree_status_t loom_math_packet_concat(loom_builder_t* builder,
   return iree_ok_status();
 }
 
+iree_status_t loom_math_evaluation_pad_packet(
+    const loom_math_evaluation_t* evaluation, uint64_t inactive_lanes,
+    uint16_t input_count, loom_value_id_t* inputs) {
+  loom_builder_t* builder = &evaluation->rewriter->builder;
+  const loom_type_t padding_type = loom_math_evaluation_packet_type(
+      loom_type_element_type(evaluation->value_type), inactive_lanes);
+  loom_op_t* padding_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_splatf_build(
+      builder, 0.0, padding_type, evaluation->location, &padding_op));
+  for (uint16_t i = 0; i < input_count; ++i) {
+    const loom_value_id_t pieces[] = {inputs[i],
+                                      loom_vector_splatf_result(padding_op)};
+    loom_op_t* concat_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_concat_build(
+        builder, 0, pieces, IREE_ARRAYSIZE(pieces), evaluation->value_type,
+        evaluation->location, &concat_op));
+    inputs[i] = loom_vector_concat_result(concat_op);
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_math_evaluation_import_packet(
     loom_math_evaluation_t* evaluation, loom_value_id_t source,
     loom_math_evaluation_value_t* out_value) {
@@ -407,29 +428,13 @@ static iree_status_t loom_math_evaluation_import_packet(
       builder, evaluation->descriptor.conversion.input_flags, flat_source,
       flat_source_type, flat_accumulator_type, evaluation->location,
       &flat_accumulator));
-  if (evaluation->source_element_count ==
-      evaluation->descriptor.packet_lane_count) {
-    *out_value = loom_math_evaluation_value_from_id(flat_accumulator);
-    return iree_ok_status();
+  const uint64_t inactive_lanes = evaluation->descriptor.packet_lane_count -
+                                  evaluation->source_element_count;
+  if (inactive_lanes) {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_pad_packet(
+        evaluation, inactive_lanes, 1, &flat_accumulator));
   }
-
-  const loom_type_t padding_type = loom_math_evaluation_packet_type(
-      evaluation->descriptor.accumulator_element_type,
-      evaluation->descriptor.packet_lane_count -
-          evaluation->source_element_count);
-  loom_op_t* padding_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_splatf_build(
-      builder, 0.0, padding_type, evaluation->location, &padding_op));
-  const loom_value_id_t inputs[] = {
-      flat_accumulator,
-      loom_vector_splatf_result(padding_op),
-  };
-  loom_op_t* concat_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_concat_build(
-      builder, 0, inputs, IREE_ARRAYSIZE(inputs), evaluation->value_type,
-      evaluation->location, &concat_op));
-  *out_value =
-      loom_math_evaluation_value_from_id(loom_vector_concat_result(concat_op));
+  *out_value = loom_math_evaluation_value_from_id(flat_accumulator);
   return iree_ok_status();
 }
 

@@ -113,6 +113,14 @@ iree_status_t loom_vector_packet_legalize_store(
     loom_target_legalization_context_t* context, loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy, bool* out_rewritten);
 
+// Partitions an expression at its computation width before native transfers
+// and intermediate operations are selected. Ordinary read-motion and aliasing
+// rules still apply. Shares the lazy read barriers across a batch of stores
+// and never introduces private storage to make an early split possible.
+iree_status_t loom_vector_packet_partition_computation_store(
+    loom_rewriter_t* rewriter, loom_op_t* store, uint16_t packet_bits,
+    loom_motion_read_barrier_table_t** read_barriers, bool* out_rewritten);
+
 // Packetizes a vector reduction's decomposable producer graph and carries the
 // scalar accumulator across native-width packets. A bounded reduction whose
 // producer graph cannot be decomposed requests a captured-input scalar

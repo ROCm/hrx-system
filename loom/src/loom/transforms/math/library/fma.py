@@ -1,0 +1,257 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+"""Builds single-rounding scalar FMA programs for elementwise legalization."""
+
+from functools import partial
+
+from loom.builder import ValueRef
+from loom.builders import LoomBuilder
+from loom.ir import BF16, F16, F32, F64, I8, I16, I32, I64, Module, ScalarType
+from loom.scalar_type import ScalarTypeKind
+
+import loom
+
+_FRACTION_BITS = {
+    ScalarType(ScalarTypeKind.F8E4M3): 3,
+    ScalarType(ScalarTypeKind.F8E5M2): 2,
+    BF16: 7,
+    F16: 10,
+    F32: 23,
+    F64: 52,
+}
+
+
+def _integer_fma(
+    builder: LoomBuilder, a: ValueRef, b: ValueRef, c: ValueRef
+) -> ValueRef:
+    """Adds the exact product and signed addend in two fixed-point limbs."""
+    element = a.type
+    fraction = _FRACTION_BITS[element]
+    sign = 1 << (element.bitwidth - 1)
+    bias = (sign >> (fraction + 1)) - 1
+    finite_only = element.kind == ScalarTypeKind.F8E4M3
+    limit = sign - 2 if finite_only else sign - (1 << fraction)
+    nan = limit + (1 if finite_only else 1 << (fraction - 1))
+    last_exponent = (limit if finite_only else limit - 1) >> fraction
+    storage = {8: I8, 16: I16, 32: I32, 64: I64}[element.bitwidth]
+    # Two 16-bit limbs share one word for FP8, F16 and BF16.
+    limb = max(element.bitwidth, 16)
+    split = limb >= 32
+    word = I64 if element == F64 else I32
+    width = word.bitwidth
+
+    def value(x: ValueRef | int) -> ValueRef:
+        if isinstance(x, ValueRef):
+            return x
+        if x >= 1 << (width - 1):
+            x -= 1 << width
+        return builder.scalar.constant(value=x, results=[word])
+
+    def binary(op, x, y):
+        lhs, rhs = value(x), value(y)
+        return op(lhs=lhs, rhs=rhs, results=[lhs.type])
+
+    add = partial(binary, builder.scalar.addi)
+    sub = partial(binary, builder.scalar.subi)
+    mul = partial(binary, builder.scalar.muli)
+    left = partial(binary, builder.scalar.shli)
+    right = partial(binary, builder.scalar.shrui)
+    signed_right = partial(binary, builder.scalar.shrsi)
+    mask = partial(binary, builder.scalar.andi)
+    merge = partial(binary, builder.scalar.ori)
+    xor = partial(binary, builder.scalar.xori)
+    maximum = partial(binary, builder.scalar.maxsi)
+    minimum = partial(binary, builder.scalar.minsi)
+
+    def compare(predicate, x, y):
+        return builder.scalar.cmpi(predicate=predicate, lhs=value(x), rhs=value(y))
+
+    def select(condition, x, y):
+        return builder.scf.select(
+            condition=condition,
+            true_value=value(x),
+            false_value=value(y),
+            results=[word],
+        )
+
+    def bit(condition):
+        return builder.scalar.extui(input=condition, results=[word])
+
+    def nonzero(x):
+        return bit(compare("ne", x, 0))
+
+    def discarded(x, shift):
+        return nonzero(mask(x, sub(left(1, shift), 1)))
+
+    def decode(x):
+        raw = builder.scalar.bitcast(input=x, results=[storage])
+        if storage != word:
+            raw = builder.scalar.extui(input=raw, results=[word])
+        magnitude = mask(raw, sign - 1)
+        exponent = maximum(right(magnitude, fraction), 1)
+        significand = sub(magnitude, left(sub(exponent, 1), fraction))
+        return raw, magnitude, exponent, significand
+
+    a_bits, a_mag, a_exp, a_sig = decode(a)
+    b_bits, b_mag, b_exp, b_sig = decode(b)
+    c_bits, c_mag, c_exp, c_sig = decode(c)
+    product_sign = mask(xor(a_bits, b_bits), sign)
+    opposite = compare("ne", mask(c_bits, sign), product_sign)
+    product_exp = sub(add(a_exp, b_exp), bias + fraction)
+
+    # Retain the exact significand product and three low guard bits. Each
+    # factor occupies fewer than width-1 bits, so the two cross products
+    # and the carry from the low half fit in a single word.
+    guarded = left(a_sig, 3)
+    product = mul(guarded, b_sig)
+    if split:
+        half = width // 2
+        low_mask = (1 << half) - 1
+        a_low, a_high = mask(guarded, low_mask), right(guarded, half)
+        b_low, b_high = mask(b_sig, low_mask), right(b_sig, half)
+        carry = right(mul(a_low, b_low), half)
+        cross = add(mul(a_low, b_high), mul(a_high, b_low))
+        product_high = add(mul(a_high, b_high), right(add(cross, carry), half))
+        product_low = product
+    else:
+        product_high = right(product, limb)
+        product_low = mask(product, (1 << limb) - 1)
+
+    # Align at the product quantum throughout the cancellation region. If C
+    # starts at least a limb higher, shift the window up one limb and jam
+    # discarded product bits into its low bit. Beyond two limbs the product
+    # is smaller than a quarter ulp of C even at a binade boundary.
+    gap = sub(c_exp, product_exp)
+    upper = compare("sge", gap, limb)
+    offset = select(upper, sub(gap, limb), gap)
+    up = minimum(maximum(offset, 0), limb - 1)
+    down = minimum(maximum(sub(0, gap), 0), limb - 1)
+    scale = maximum(product_exp, sub(c_exp, up))
+    product = select(upper, merge(product_high, nonzero(product_low)), product)
+
+    # Only a right shift larger than three can lose bits of C. Then at
+    # least one factor is normal and C can cancel at most one leading bit.
+    # Arithmetic shift rounds a negative contribution down. Setting its low
+    # bit on loss therefore rounds to odd for either sign.
+    term = left(select(opposite, sub(0, c_sig), c_sig), 3)
+    term_low = merge(signed_right(left(term, up), down), discarded(term, down))
+    low = add(product, term_low)
+    if split:
+        # Split complementary shifts so neither can equal the word width.
+        term_high = signed_right(signed_right(term, 1), sub(width - 1, up))
+        carry = bit(compare("ult", low, term_low))
+        high = add(add(select(upper, 0, product_high), term_high), carry)
+        negative = compare("slt", high, 0)
+        high = select(negative, sub(sub(0, high), nonzero(low)), high)
+        low = select(negative, sub(0, low), low)
+        has_high = compare("ne", high, 0)
+        scale = select(has_high, add(scale, width), scale)
+        top = select(has_high, high, low)
+        tail = select(has_high, low, 0)
+    else:
+        negative = compare("slt", low, 0)
+        top = select(negative, sub(0, low), low)
+
+    # Normalize into one word, retaining a sticky bit below the rounding
+    # position even when the result uses the minimum subnormal quantum.
+    lead = builder.scalar.ctlzi(input=merge(top, 1), results=[word])
+    head = left(top, lead)
+    if split:
+        extra = right(right(tail, 1), sub(width - 1, lead))
+        head = merge(head, merge(extra, nonzero(left(tail, lead))))
+    exponent = add(sub(scale, lead), width - 4 - fraction)
+    down = minimum(maximum(sub(1, exponent), 0), width - 1)
+    head = merge(right(head, down), discarded(head, down))
+    cut = width - 1 - fraction
+    retained = right(head, cut)
+    remainder = add(mask(head, (1 << cut) - 1), mask(retained, 1))
+    rounded = add(retained, bit(compare("ugt", remainder, 1 << (cut - 1))))
+    result = add(left(maximum(sub(exponent, 1), 0), fraction), rounded)
+    result = select(compare("sgt", exponent, last_exponent), limit, result)
+    if finite_only:
+        result = binary(builder.scalar.minui, result, limit)
+    result_sign = select(negative, xor(product_sign, sign), product_sign)
+    zero_sign = mask(product_sign, c_bits)
+    result = select(compare("eq", top, 0), zero_sign, merge(result_sign, result))
+
+    # Exact cancellation gives +0. A pair of negative zeros gives -0.
+    zero_product = compare("eq", minimum(a_mag, b_mag), 0)
+    result = select(
+        zero_product, select(compare("eq", c_mag, 0), zero_sign, c_bits), result
+    )
+    largest = maximum(a_mag, b_mag)
+    if not finite_only:
+        infinite_c = compare("eq", c_mag, limit)
+        invalid = merge(zero_product, mask(infinite_c, opposite))
+        infinite_product = select(invalid, nan, merge(product_sign, limit))
+        result = select(
+            compare("eq", largest, limit),
+            infinite_product,
+            select(infinite_c, c_bits, result),
+        )
+    result = select(compare("ugt", maximum(c_mag, largest), limit), nan, result)
+    if storage != word:
+        result = builder.scalar.trunci(input=result, results=[storage])
+    return builder.scalar.bitcast(input=result, results=[element])
+
+
+def _wide_fma(builder: LoomBuilder, a: ValueRef, b: ValueRef, c: ValueRef) -> ValueRef:
+    """Widens enough for an exact product and recovers the addition error."""
+    element = a.type
+    wide, word = (F32, I32) if element == F16 else (F64, I64)
+    scalar = builder.scalar
+    a, b, c = (scalar.extf(input=v, results=[wide]) for v in (a, b, c))
+    product = scalar.mulf(lhs=a, rhs=b, results=[wide])
+    rounded = scalar.addf(lhs=product, rhs=c, results=[wide])
+
+    # TwoSum makes rounded + error equal to the exact sum for finite inputs,
+    # even under cancellation. Its operations must remain uncontracted.
+    from_product = scalar.subf(lhs=rounded, rhs=c, results=[wide])
+    from_addend = scalar.subf(lhs=rounded, rhs=from_product, results=[wide])
+    lost_product = scalar.subf(lhs=product, rhs=from_product, results=[wide])
+    lost_addend = scalar.subf(lhs=c, rhs=from_addend, results=[wide])
+    error = scalar.addf(lhs=lost_addend, rhs=lost_product, results=[wide])
+
+    # On loss select the adjacent odd encoding in the direction of error.
+    # This preserves the side of every destination midpoint. An exact sum,
+    # infinity or NaN takes the ordinary conversion.
+    bits = scalar.bitcast(input=rounded, results=[word])
+    error_bits = scalar.bitcast(input=error, results=[word])
+    signs = scalar.xori(lhs=bits, rhs=error_bits, results=[word])
+    shift = scalar.constant(value=word.bitwidth - 1, results=[word])
+    inward = scalar.shrui(lhs=signs, rhs=shift, results=[word])
+    low = scalar.subi(lhs=bits, rhs=inward, results=[word])
+    one = scalar.constant(value=1, results=[word])
+    odd = scalar.ori(lhs=low, rhs=one, results=[word])
+    zero = scalar.bitcast(
+        input=scalar.constant(value=0, results=[word]), results=[wide]
+    )
+    inexact = scalar.cmpf(predicate="one", lhs=error, rhs=zero)
+    result = builder.scf.select(
+        condition=inexact, true_value=odd, false_value=bits, results=[word]
+    )
+    result = scalar.bitcast(input=result, results=[wide])
+    return scalar.fptrunc(input=result, results=[element])
+
+
+def fma_module() -> Module:
+    """Specializes and verifies each homogeneous triple before C generation."""
+    module, builder = loom.module_builder()
+    for name, recipe, types in (
+        ("integer_fma", _integer_fma, _FRACTION_BITS),
+        ("wide_fma", _wide_fma, (F16, F32)),
+    ):
+        for element in types:
+            body = builder.region()
+            args = [builder.value(v, element) for v in ("a", "b", "c")]
+            builder.func.def_(
+                callee=f"{name}_{element}", args=args, results=[element], body=body
+            )
+            with builder.insertion_block(body.blocks[0]):
+                builder.func.return_(operands=[recipe(builder, *args)])
+    loom.verify_module(module, ops=loom.default_ops()).raise_if_errors()
+    return module
