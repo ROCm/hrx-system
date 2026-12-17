@@ -39,6 +39,13 @@ iree_status_t loom_math_packet_split_product(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t lhs,
     loom_math_evaluation_value_t rhs, loom_math_evaluation_value_t* out_result);
 
+// Reduces x by k*(high+low). The integer k fits in one BF16, and k*high
+// is exact in F32. Split the high subtraction to retain the low bits of x.
+iree_status_t loom_math_packet_reduce_multiple(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t x,
+    loom_math_evaluation_value_t k, float high, float low,
+    loom_math_evaluation_value_t* out_residual);
+
 // Builds z*P(z), sharing the interleaved form of z across all Horner steps.
 iree_status_t loom_math_packet_split_correction(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t z,

@@ -1,0 +1,130 @@
+// The references round directed MPFR evaluations of each represented input.
+// At 12 both functions saturate in E4M3, overflow in E5M2 and F16, and
+// remain finite in BF16. Each pair of rows holds sinh followed by cosh.
+func.def @narrow_examples(%input: buffer, %reference: buffer) {
+  %origin = index.constant 0 : offset
+  %arguments = buffer.view %input[%origin] : buffer -> view<4xf32>
+  %results = buffer.view %reference[%origin] : buffer -> view<4x8xf32>
+  %positions = vector.constantf [-0.0, -1.90625, 6.875, 12.0] : vector<4xf32>
+  %e4 = vector.constantf [-0.0, -3.25, 448.0, 448.0, 1.0, 3.25, 448.0, 448.0] : vector<8xf32>
+  %e5 = vector.constantf [-0.0, -3.5, 512.0, inf, 1.0, 4.0, 512.0, inf] : vector<8xf32>
+  %half = vector.constantf [-0.0, -3.2890625, 484.0, inf, 1.0, 3.4375, 484.0, inf] : vector<8xf32>
+  %brain = vector.constantf [-0.0, -3.296875, 484.0, 81408.0, 1.0, 3.4375, 484.0, 81408.0] : vector<8xf32>
+  vector.store %positions, %arguments[0] : vector<4xf32>, view<4xf32>
+  vector.store %e4, %results[0, 0] : vector<8xf32>, view<4x8xf32>
+  vector.store %e5, %results[1, 0] : vector<8xf32>, view<4x8xf32>
+  vector.store %half, %results[2, 0] : vector<8xf32>, view<4x8xf32>
+  vector.store %brain, %results[3, 0] : vector<8xf32>, view<4x8xf32>
+  func.return
+}
+
+func.def @narrow_pairs(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %arguments = buffer.view %source[%origin] : buffer -> view<2x2xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<8x2x2xf32>
+  %x = vector.load %arguments[0, 0] : view<2x2xf32> -> vector<2x2xf32>
+  %e4 = vector.fptrunc %x : vector<2x2xf32> to vector<2x2xf8E4M3>
+  %e4_odd = vector.sinhf %e4 : vector<2x2xf8E4M3>
+  %e4_even = vector.coshf<afn> %e4 : vector<2x2xf8E4M3>
+  %e4_sine = vector.extf %e4_odd : vector<2x2xf8E4M3> to vector<2x2xf32>
+  %e4_cosine = vector.extf %e4_even : vector<2x2xf8E4M3> to vector<2x2xf32>
+  vector.store %e4_sine, %results[0, 0, 0] : vector<2x2xf32>, view<8x2x2xf32>
+  vector.store %e4_cosine, %results[1, 0, 0] : vector<2x2xf32>, view<8x2x2xf32>
+  %e5 = vector.fptrunc %x : vector<2x2xf32> to vector<2x2xf8E5M2>
+  %e5_odd = vector.sinhf<afn> %e5 : vector<2x2xf8E5M2>
+  %e5_even = vector.coshf %e5 : vector<2x2xf8E5M2>
+  %e5_sine = vector.extf %e5_odd : vector<2x2xf8E5M2> to vector<2x2xf32>
+  %e5_cosine = vector.extf %e5_even : vector<2x2xf8E5M2> to vector<2x2xf32>
+  vector.store %e5_sine, %results[2, 0, 0] : vector<2x2xf32>, view<8x2x2xf32>
+  vector.store %e5_cosine, %results[3, 0, 0] : vector<2x2xf32>, view<8x2x2xf32>
+  %half = vector.fptrunc %x : vector<2x2xf32> to vector<2x2xf16>
+  %half_odd = vector.sinhf %half : vector<2x2xf16>
+  %half_even = vector.coshf<afn> %half : vector<2x2xf16>
+  %half_sine = vector.extf %half_odd : vector<2x2xf16> to vector<2x2xf32>
+  %half_cosine = vector.extf %half_even : vector<2x2xf16> to vector<2x2xf32>
+  vector.store %half_sine, %results[4, 0, 0] : vector<2x2xf32>, view<8x2x2xf32>
+  vector.store %half_cosine, %results[5, 0, 0] : vector<2x2xf32>, view<8x2x2xf32>
+  %brain = vector.fptrunc %x : vector<2x2xf32> to vector<2x2xbf16>
+  %brain_odd = vector.sinhf<afn> %brain : vector<2x2xbf16>
+  %brain_even = vector.coshf %brain : vector<2x2xbf16>
+  %brain_sine = vector.extf %brain_odd : vector<2x2xbf16> to vector<2x2xf32>
+  %brain_cosine = vector.extf %brain_even : vector<2x2xbf16> to vector<2x2xf32>
+  vector.store %brain_sine, %results[6, 0, 0] : vector<2x2xf32>, view<8x2x2xf32>
+  vector.store %brain_cosine, %results[7, 0, 0] : vector<2x2xf32>, view<8x2x2xf32>
+  func.return
+}
+
+check.scenario @rounded_hyperbolic_pairs {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<4xf32>
+    %expected = check.generate.fill value(0.0) : tensor<32xf32>
+    check.generate<@narrow_examples>(%input, %expected) : (tensor<4xf32>, tensor<32xf32>) -> ()
+    %output = check.generate.fill value(7.0) : tensor<32xf32>
+    check.compare<@narrow_pairs>(%input, %output) : (tensor<4xf32>, tensor<32xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<32xf32>
+    }
+  }
+  check.return
+}
+
+// Cover the tiny interval, both sides of ln(2)/2, and the last finite
+// inputs. At 3.8123095 and 1.9075481, subtracting the nearest multiple
+// of ln(2) needs a bit below the spacing of that multiple.
+func.def @hyperbolic_examples(%input: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %arguments = buffer.view %input[%origin] : buffer -> view<18xf32>
+  %reference = buffer.view %expected[%origin] : buffer -> view<2x18xf32>
+  %x = vector.constantf [nan, -inf, inf, -89.415992736816406, -0.0, 0.0, 1.4012984643248171e-45, -1.4012984643248171e-45, 9.3132257461547852e-10, 0.000244140625, 0.34657356142997742, -0.34657362103462219, 3.8123095035552979, 1.9075480699539185, -8.3099117279052734, 89.0, 89.415985107421875, -89.415985107421875] : vector<18xf32>
+  %odd = vector.constantf [nan, -inf, inf, -inf, -0.0, 0.0, 1.4012984643248171e-45, -1.4012984643248171e-45, 9.3132257461547852e-10, 0.000244140625, 0.35355335474014282, -0.3535534143447876, 22.616369247436523, 3.2940535545349121, -2031.97705078125, 2.2448063889081578e+38, 3.4028196127274639e+38, -3.4028196127274639e+38] : vector<18xf32>
+  %even = vector.constantf [nan, inf, inf, inf, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0606601238250732, 1.0606601238250732, 22.638465881347656, 3.4424974918365479, 2031.977294921875, 2.2448063889081578e+38, 3.4028196127274639e+38, 3.4028196127274639e+38] : vector<18xf32>
+  vector.store %x, %arguments[0] : vector<18xf32>, view<18xf32>
+  vector.store %odd, %reference[0, 0] : vector<18xf32>, view<2x18xf32>
+  vector.store %even, %reference[1, 0] : vector<18xf32>, view<2x18xf32>
+  func.return
+}
+
+func.def @hyperbolic_pairs(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %arguments = buffer.view %source[%origin] : buffer -> view<18xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<2x18xf32>
+  %x = vector.load %arguments[0] : view<18xf32> -> vector<17xf32>
+  %odd = vector.sinhf %x : vector<17xf32>
+  vector.store %odd, %results[0, 0] : vector<17xf32>, view<2x18xf32>
+  %even = vector.coshf<afn> %x : vector<17xf32>
+  vector.store %even, %results[1, 0] : vector<17xf32>, view<2x18xf32>
+  %last = view.load %arguments[17] : view<18xf32> -> f32
+  %last_odd = scalar.sinhf<afn> %last : f32
+  %last_even = scalar.coshf %last : f32
+  view.store %last_odd, %results[0, 17] : f32, view<2x18xf32>
+  view.store %last_even, %results[1, 17] : f32, view<2x18xf32>
+  func.return
+}
+
+check.scenario @hyperbolic_range_f32 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<18xf32>
+    %expected = check.generate.fill value(0.0) : tensor<36xf32>
+    check.generate<@hyperbolic_examples>(%input, %expected) : (tensor<18xf32>, tensor<36xf32>) -> ()
+    %output = check.generate.fill value(7.0) : tensor<36xf32>
+    %odd_special = check.tensor.view %output offset(0) : tensor<36xf32> -> tensor<4xf32>
+    %odd_classes = check.tensor.view %expected offset(0) : tensor<36xf32> -> tensor<4xf32>
+    %tiny = check.tensor.view %output offset(16) : tensor<36xf32> -> tensor<5xf32>
+    %tiny_reference = check.tensor.view %expected offset(16) : tensor<36xf32> -> tensor<5xf32>
+    %odd = check.tensor.view %output offset(36) : tensor<36xf32> -> tensor<9xi32>
+    %odd_reference = check.tensor.view %expected offset(36) : tensor<36xf32> -> tensor<9xi32>
+    %even_special = check.tensor.view %output offset(72) : tensor<36xf32> -> tensor<9xf32>
+    %even_classes = check.tensor.view %expected offset(72) : tensor<36xf32> -> tensor<9xf32>
+    %even = check.tensor.view %output offset(108) : tensor<36xf32> -> tensor<9xi32>
+    %even_reference = check.tensor.view %expected offset(108) : tensor<36xf32> -> tensor<9xi32>
+    check.compare<@hyperbolic_pairs>(%input, %output) : (tensor<18xf32>, tensor<36xf32>) -> () {
+      check.expect.approximate actual(%odd_special) expected(%odd_classes) atol(0.0) rtol(0.0) nan(same) : tensor<4xf32>, tensor<4xf32>
+      check.expect.bitwise actual(%tiny) expected(%tiny_reference) : tensor<5xf32>
+      check.expect.close.signed actual(%odd) expected(%odd_reference) max_distance(2) : tensor<9xi32>, tensor<9xi32>
+      check.expect.approximate actual(%even_special) expected(%even_classes) atol(0.0) rtol(0.0) nan(same) : tensor<9xf32>, tensor<9xf32>
+      check.expect.close.signed actual(%even) expected(%even_reference) max_distance(2) : tensor<9xi32>, tensor<9xi32>
+    }
+  }
+  check.return
+}

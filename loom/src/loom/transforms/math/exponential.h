@@ -54,9 +54,9 @@ iree_status_t loom_math_build_exponential_product(
     loom_math_expansion_t logarithm, bool fused, double max_abs_product,
     loom_math_evaluation_value_t* out_value);
 
-// Evaluates exp, exp2, or expm1 in binary32 or binary64. Normal scale factors
-// retain gradual underflow and finite overflow-edge results. expm1 reconstructs
-// the difference without cancellation near zero.
+// Evaluates exp, exp2, expm1, sinh, or cosh in binary32 or binary64.
+// Scale factors retain gradual underflow and the last finite binade.
+// The expm1 and sinh reconstructions also preserve small differences.
 iree_status_t loom_math_build_exponential(
     loom_target_math_op_t math_op, loom_math_evaluation_t* evaluation,
     loom_math_evaluation_value_t* out_value);

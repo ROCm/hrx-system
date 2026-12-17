@@ -43,6 +43,8 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "float/fused_arithmetic.loom",
         "float/half_extrema.loom",
         "float/hyperbolic.loom",
+        "float/hyperbolic_pair.loom",
+        "float/hyperbolic_pair_f64.loom",
         "float/inverse_hyperbolic.loom",
         "float/inverse_hyperbolic_narrow.loom",
         "float/error_functions.loom",

@@ -40,6 +40,7 @@ TEST(MathPolicyTest, ElementaryFamilies) {
       LOOM_TARGET_MATH_OP_LOG10F,     LOOM_TARGET_MATH_OP_LOG1PF,
       LOOM_TARGET_MATH_OP_EXPF,       LOOM_TARGET_MATH_OP_EXP2F,
       LOOM_TARGET_MATH_OP_EXPM1F,     LOOM_TARGET_MATH_OP_SILUF,
+      LOOM_TARGET_MATH_OP_SINHF,      LOOM_TARGET_MATH_OP_COSHF,
       LOOM_TARGET_MATH_OP_GELUF_TANH, LOOM_TARGET_MATH_OP_GELUF_LOGISTIC,
       LOOM_TARGET_MATH_OP_TANHF,      LOOM_TARGET_MATH_OP_ASINHF,
       LOOM_TARGET_MATH_OP_ACOSHF,     LOOM_TARGET_MATH_OP_ATANHF,
@@ -140,7 +141,9 @@ TEST(MathPolicyTest, ElementaryFamilies) {
             }
             const bool exponential = operation == LOOM_TARGET_MATH_OP_EXPM1F ||
                                      operation == LOOM_TARGET_MATH_OP_EXPF ||
-                                     operation == LOOM_TARGET_MATH_OP_EXP2F;
+                                     operation == LOOM_TARGET_MATH_OP_EXP2F ||
+                                     operation == LOOM_TARGET_MATH_OP_SINHF ||
+                                     operation == LOOM_TARGET_MATH_OP_COSHF;
             EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
             loom_target_math_recipe_t recipe =
                 LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM;

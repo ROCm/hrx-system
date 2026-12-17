@@ -1,0 +1,60 @@
+// Directed MPFR references. The scalar input is the last magnitude with
+// finite results. The vector includes its overflowing neighbor and 710,
+// where exp would already overflow.
+func.def @double_examples(%input: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %arguments = buffer.view %input[%origin] : buffer -> view<9xf64>
+  %reference = buffer.view %expected[%origin] : buffer -> view<2x9xf64>
+  %x = vector.constantf [nan, -710.47586007394398, -0.0, -4.9406564584124654e-324, 8.6736173798840355e-19, -0.3465735902799727, 18.368400284838554, 710.0, -710.47586007394386] : vector<9xf64>
+  %odd = vector.constantf [nan, -inf, -0.0, -4.9406564584124654e-324, 8.6736173798840355e-19, -0.35355339059327379, 47453132.812125921, 1.1169973830808555e+308, -1.7976931348621744e+308] : vector<9xf64>
+  %even = vector.constantf [nan, inf, 1.0, 1.0, 1.0, 1.0606601717798212, 47453132.812125936, 1.1169973830808555e+308, 1.7976931348621744e+308] : vector<9xf64>
+  vector.store %x, %arguments[0] : vector<9xf64>, view<9xf64>
+  vector.store %odd, %reference[0, 0] : vector<9xf64>, view<2x9xf64>
+  vector.store %even, %reference[1, 0] : vector<9xf64>, view<2x9xf64>
+  func.return
+}
+
+func.def @double_pairs(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %arguments = buffer.view %source[%origin] : buffer -> view<9xf64>
+  %results = buffer.view %destination[%origin] : buffer -> view<2x9xf64>
+  %x = vector.load %arguments[0] : view<9xf64> -> vector<8xf64>
+  %odd = vector.sinhf<afn> %x : vector<8xf64>
+  %even = vector.coshf %x : vector<8xf64>
+  vector.store %odd, %results[0, 0] : vector<8xf64>, view<2x9xf64>
+  vector.store %even, %results[1, 0] : vector<8xf64>, view<2x9xf64>
+  %last = view.load %arguments[8] : view<9xf64> -> f64
+  %last_odd = scalar.sinhf %last : f64
+  %last_even = scalar.coshf<afn> %last : f64
+  view.store %last_odd, %results[0, 8] : f64, view<2x9xf64>
+  view.store %last_even, %results[1, 8] : f64, view<2x9xf64>
+  func.return
+}
+
+check.scenario @hyperbolic_range_f64 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<9xf64>
+    %expected = check.generate.fill value(0.0) : tensor<18xf64>
+    check.generate<@double_examples>(%input, %expected) : (tensor<9xf64>, tensor<18xf64>) -> ()
+    %output = check.generate.fill value(7.0) : tensor<18xf64>
+    %odd_special = check.tensor.view %output offset(0) : tensor<18xf64> -> tensor<2xf64>
+    %odd_classes = check.tensor.view %expected offset(0) : tensor<18xf64> -> tensor<2xf64>
+    %tiny = check.tensor.view %output offset(16) : tensor<18xf64> -> tensor<3xf64>
+    %tiny_reference = check.tensor.view %expected offset(16) : tensor<18xf64> -> tensor<3xf64>
+    %odd = check.tensor.view %output offset(40) : tensor<18xf64> -> tensor<4xi64>
+    %odd_reference = check.tensor.view %expected offset(40) : tensor<18xf64> -> tensor<4xi64>
+    %even_special = check.tensor.view %output offset(72) : tensor<18xf64> -> tensor<5xf64>
+    %even_classes = check.tensor.view %expected offset(72) : tensor<18xf64> -> tensor<5xf64>
+    %even = check.tensor.view %output offset(112) : tensor<18xf64> -> tensor<4xi64>
+    %even_reference = check.tensor.view %expected offset(112) : tensor<18xf64> -> tensor<4xi64>
+    check.compare<@double_pairs>(%input, %output) : (tensor<9xf64>, tensor<18xf64>) -> () {
+      check.expect.approximate actual(%odd_special) expected(%odd_classes) atol(0.0) rtol(0.0) nan(same) : tensor<2xf64>, tensor<2xf64>
+      check.expect.bitwise actual(%tiny) expected(%tiny_reference) : tensor<3xf64>
+      check.expect.close.signed actual(%odd) expected(%odd_reference) max_distance(2) : tensor<4xi64>, tensor<4xi64>
+      check.expect.approximate actual(%even_special) expected(%even_classes) atol(0.0) rtol(0.0) nan(same) : tensor<5xf64>, tensor<5xf64>
+      check.expect.close.signed actual(%even) expected(%even_reference) max_distance(2) : tensor<4xi64>, tensor<4xi64>
+    }
+  }
+  check.return
+}

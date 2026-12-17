@@ -101,6 +101,8 @@ _ADAPTER_ONLY_SCENARIOS = [
     "numeric/float/fused_arithmetic.loom",
     "numeric/float/half_extrema.loom",
     "numeric/float/hyperbolic.loom",
+    "numeric/float/hyperbolic_pair.loom",
+    "numeric/float/hyperbolic_pair_f64.loom",
     "numeric/float/inverse_trigonometry.loom",
     "numeric/float/tangent.loom",
     "numeric/float/trigonometry.loom",
