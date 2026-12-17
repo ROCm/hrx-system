@@ -91,6 +91,17 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "rodata",
+    srcs = ["rodata.c"],
+    hdrs = ["rodata.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        "//loom/src/loom/codegen/low/lower",
+        "//loom/src/loom/ops/global",
+    ],
+)
+
+loom_cc_library(
     name = "vector_decode",
     srcs = ["vector_decode.c"],
     hdrs = ["vector_decode.h"],

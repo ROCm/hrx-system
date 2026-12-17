@@ -9,6 +9,7 @@
 #ifndef LOOM_TARGET_ARCH_AMD_XDNA_AIE2P_LOWER_GATHER_H_
 #define LOOM_TARGET_ARCH_AMD_XDNA_AIE2P_LOWER_GATHER_H_
 
+#include "loom/target/arch/amd/xdna/aie/rodata.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/lower.h"
 
 #ifdef __cplusplus
@@ -32,9 +33,10 @@ void loom_aie2p_describe_gather_plan(loom_low_lower_context_t* context,
                                      loom_low_lower_plan_report_t* out_report);
 
 // Emits a selected immutable gather plan into target Low.
-iree_status_t loom_aie2p_emit_gather_plan(loom_low_lower_context_t* context,
-                                          const loom_op_t* source_op,
-                                          loom_low_lower_plan_t plan);
+iree_status_t loom_aie2p_emit_gather_plan(
+    const loom_aie_rodata_rule_t* address_rule,
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_low_lower_plan_t plan);
 
 // Materializes module-owned payloads reserved by immutable gather plans.
 iree_status_t loom_aie2p_finalize_gather_module(

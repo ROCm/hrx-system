@@ -209,6 +209,8 @@ class Operation:
     register_transfer: bool = False
     # Consumes a record from a slave stream selected by a P register.
     stream_read: bool = False
+    # The immediate is resolved against the linked worker's immutable data.
+    read_only_address: bool = False
 
 
 def _locks() -> Iterator[Operation]:
@@ -661,6 +663,12 @@ _OPERATIONS = (
         )
     ),
     Operation("mov.p", "MOVXM_lng_cg", (Register("dst", "p"),)),
+    Operation(
+        "mov.local-address",
+        "MOVXM_lng_cg",
+        (Register("dst", "p"),),
+        read_only_address=True,
+    ),
     Operation("mov.rv8", "MOVA", (Register("dst", "rv8"),)),
     Operation("mov.dj", "MOVXM_lng_cg", (Register("dst", "dj"),)),
     *_transfers(register_offset=False),
@@ -1080,7 +1088,16 @@ def _project(op: Operation):
         argument = operands[order.index(field.name)]
         if argument.kind is MachineOperandKind.IMMEDIATE:
             ordinal, immediate = _IMMEDIATES[argument.type_name]
-            immediates.append(immediate_descriptor(op.form, field, immediate, ordinal))
+            immediates.append(
+                immediate_descriptor(
+                    op.form,
+                    field,
+                    immediate,
+                    ordinal,
+                    source_symbolic=op.read_only_address,
+                    read_only_data=op.read_only_address,
+                )
+            )
             continue
         owner = owners[field.name]
         reg = registers[owner]
@@ -1327,7 +1344,10 @@ def _descriptors():
         constraints = tuple(constraints)
         op_kind = (
             d.DescriptorOpKind.CONST
-            if op.results and not op.sources and not effects
+            if op.results
+            and not op.sources
+            and not effects
+            and not op.read_only_address
             else d.DescriptorOpKind.OP
         )
         branch = _ENCODINGS[op.form].delay_slot_count != 0
@@ -1346,7 +1366,7 @@ def _descriptors():
             # Blocking receives and acquires gate subsequent execution.
             # Release allows independent register work to advance.
             flags = (d.DescriptorFlag.BARRIER,)
-        elif op_kind is d.DescriptorOpKind.CONST:
+        elif op_kind is d.DescriptorOpKind.CONST or op.read_only_address:
             flags = (d.DescriptorFlag.DEAD_REMOVABLE,)
             constraints += (d.Constraint(d.ConstraintKind.REMATERIALIZABLE, 0),)
         elif op.register_transfer:
@@ -1435,6 +1455,7 @@ def _descriptors():
         ),
         supports_native_scheduling=True,
         requires_explicit_asm_surface=True,
+        requires_function_data_layout=True,
     )
     return spec, tuple(instructions)
 

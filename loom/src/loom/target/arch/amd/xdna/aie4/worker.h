@@ -17,9 +17,20 @@ extern "C" {
 // Both instruction images and their installation chunks span whole fetches.
 enum { LOOM_AIE4_FETCH_BYTES = 32 };
 
+typedef struct loom_aie4_worker_data_t {
+  // Definition bytes borrowed from the immutable module.
+  iree_const_byte_span_t contents;
+  // Byte offset from the beginning of tile data SRAM.
+  uint32_t offset;
+} loom_aie4_worker_data_t;
+
 typedef struct loom_aie4_worker_image_t {
   // Final instructions with core-local storage addresses resolved.
   iree_const_byte_span_t contents;
+  // Referenced definitions in placement order, shared with all callees.
+  const loom_aie4_worker_data_t* data;
+  // Number of data regions to install on each placement.
+  uint32_t data_count;
   // Bytes available for pipeline data below the worker's local reservations.
   uint32_t resident_capacity;
 } loom_aie4_worker_image_t;
@@ -27,7 +38,7 @@ typedef struct loom_aie4_worker_image_t {
 typedef struct loom_aie4_workers_t {
   // Indexed target facts and Low versions for this ELF.
   loom_xdna_sources_t* sources;
-  // Completed instruction images indexed by symbol. Empty until the first run.
+  // Completed worker images indexed by symbol. Empty until the first run.
   loom_aie4_worker_image_t* images;
 } loom_aie4_workers_t;
 

@@ -7,12 +7,14 @@
 #include "loom/target/arch/amd/xdna/aie4/lower.h"
 
 #include "loom/codegen/low/source_memory_plan.h"
+#include "loom/ops/global/ops.h"
 #include "loom/ops/low/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/target/arch/amd/xdna/aie/interleave.h"
 #include "loom/target/arch/amd/xdna/aie/matrix.h"
 #include "loom/target/arch/amd/xdna/aie/register_op.h"
+#include "loom/target/arch/amd/xdna/aie/rodata.h"
 #include "loom/target/arch/amd/xdna/aie/vector_decode.h"
 #include "loom/target/arch/amd/xdna/aie/vector_memory.h"
 #include "loom/target/arch/amd/xdna/aie/vector_scalarization.h"
@@ -76,6 +78,11 @@ static iree_status_t loom_aie4_emit_saturating_add(
   *out_result = loom_low_concat_result(concat);
   return iree_ok_status();
 }
+
+static const loom_aie_rodata_rule_t kRodata = {
+    .move = AIE4_CORE_DESCRIPTOR_REF_CORE_MOV_LOCAL_ADDRESS,
+    .pointer_class = AIE4_CORE_REG_CLASS_ID_AIE4_P,
+};
 
 static const loom_aie_matrix_assignment_t kBankBroadcast[] = {
     {AIE4_CORE_DESCRIPTOR_REF_CORE_BROADCAST_ZA,
@@ -314,6 +321,7 @@ enum {
   LOOM_AIE4_PLAN_MATRIX = 0,
   LOOM_AIE4_PLAN_INTERLEAVE,
   LOOM_AIE4_PLAN_VECTOR_TRANSFER,
+  LOOM_AIE4_PLAN_RODATA,
 };
 
 static iree_status_t loom_aie4_preselect(void* user_data,
@@ -321,6 +329,10 @@ static iree_status_t loom_aie4_preselect(void* user_data,
                                          const loom_op_t* source_op,
                                          loom_low_lower_plan_t* out_plan) {
   *out_plan = loom_low_lower_plan_empty();
+  if (loom_global_load_isa(source_op)) {
+    return loom_aie_select_rodata_plan(&kRodata, LOOM_AIE4_PLAN_RODATA, context,
+                                       source_op, out_plan);
+  }
   if (loom_vector_load_isa(source_op) || loom_vector_store_isa(source_op)) {
     loom_aie4_select_vector_transfer(context, source_op,
                                      LOOM_AIE4_PLAN_VECTOR_TRANSFER, out_plan);
@@ -378,7 +390,9 @@ static void loom_aie4_mark_demands(void* user_data,
     loom_low_lower_require_source_operands_storage(context, source_op);
     return;
   }
-  loom_aie_mark_matrix_plan_demands(context, source_op, plan);
+  if (plan.id == LOOM_AIE4_PLAN_MATRIX) {
+    loom_aie_mark_matrix_plan_demands(context, source_op, plan);
+  }
 }
 
 static iree_status_t loom_aie4_describe_plan(
@@ -402,6 +416,11 @@ static iree_status_t loom_aie4_describe_plan(
     };
     return iree_ok_status();
   }
+  if (plan.id == LOOM_AIE4_PLAN_RODATA) {
+    *out_report = (loom_low_lower_plan_report_t){
+        .plan_key = IREE_SV("read-only-data.address")};
+    return iree_ok_status();
+  }
   loom_aie_describe_matrix_plan(context, source_op, plan, out_report);
   return iree_ok_status();
 }
@@ -415,6 +434,9 @@ static iree_status_t loom_aie4_emit_op(void* user_data,
   }
   if (plan.id == LOOM_AIE4_PLAN_INTERLEAVE) {
     return loom_aie4_emit_interleave(context, source_op, plan.target_data);
+  }
+  if (plan.id == LOOM_AIE4_PLAN_RODATA) {
+    return loom_aie_emit_rodata_plan(context, source_op, plan);
   }
   return loom_aie_emit_matrix_plan(context, source_op, plan);
 }

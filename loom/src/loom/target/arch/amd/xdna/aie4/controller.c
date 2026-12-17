@@ -77,7 +77,7 @@ typedef struct loom_aie4_controller_t {
   // Shim, memory and compute switch state across successive drained groups.
   loom_aie4_switch_t
       switches[LOOM_AIE4_COLUMN_LIMIT * (2 + LOOM_AIE4_COMPUTE_ROWS)];
-  // Last image written to each physical core by this straight-line entry.
+  // Instruction image still resident on each physical core.
   const loom_aie4_worker_image_t* installed[LOOM_AIE4_COLUMN_LIMIT]
                                            [LOOM_AIE4_COMPUTE_ROWS];
   // Exclusive upper bound on binding indices in the selected ABI.
@@ -1517,14 +1517,44 @@ static void loom_aie4_reset_core(loom_aie4_controller_t* job, uint32_t base) {
 typedef struct loom_aie4_placement_t {
   // Configuration aperture used to enable, join and reset this core.
   uint32_t base;
-  // First programmable byte in the core's instruction memory.
-  uint32_t destination;
-  // Immutable image still to install, or NULL when already resident.
+  // Configuration address of the first byte of core data memory.
+  uint32_t data_base;
+  // First instruction byte to install, or zero for resident instructions.
+  uint32_t program_base;
+  // Worker whose instructions or data still need installation.
   const loom_aie4_worker_image_t* install;
 } loom_aie4_placement_t;
 
-// Install one copy of each fetch-aligned chunk on all cores that need it.
-// Worker images are interned by symbol and each core has one placement.
+// Install one copy of each chunk on every destination. Full pages split on
+// a fetch boundary. A final data word and its page padding can be partial.
+static iree_status_t loom_aie4_install_bytes(loom_aie4_controller_t* job,
+                                             uint32_t count,
+                                             const uint32_t* addresses,
+                                             uint32_t base,
+                                             iree_const_byte_span_t contents) {
+  const uint32_t prefix = count * AIE4_UC_DMA_BD_BYTES;
+  const uint32_t total = (uint32_t)contents.data_length;
+  for (uint32_t offset = 0; offset < total;) {
+    IREE_RETURN_IF_ERROR(
+        loom_aie4_reserve(job, 4, prefix + LOOM_AIE4_FETCH_BYTES));
+    const uint32_t start =
+        (uint32_t)iree_host_align(job->text_size + 4 + AIE4_TRAILER_BYTES, 16);
+    const uint32_t available =
+        (AIE4_PAGE_BYTES - start - job->data_size - prefix) &
+        ~(LOOM_AIE4_FETCH_BYTES - 1u);
+    const uint32_t length = iree_min(available, total - offset);
+    uint8_t* chunk =
+        loom_aie4_inline_chain(job, count, addresses, base + offset,
+                               (uint32_t)iree_host_align(length, 4));
+    memcpy(chunk, contents.data + offset, length);
+    memset(chunk + length, 0, iree_host_align(length, 16) - length);
+    offset += length;
+  }
+  return iree_ok_status();
+}
+
+// Instruction memory survives a joined group. Pipeline phases can reuse
+// data SRAM between runs of the very same worker.
 static iree_status_t loom_aie4_install_workers(
     loom_aie4_controller_t* job, uint32_t count,
     loom_aie4_placement_t* placements) {
@@ -1533,29 +1563,27 @@ static iree_status_t loom_aie4_install_workers(
     if (!image) {
       continue;
     }
-    uint32_t addresses[LOOM_AIE4_CORE_LIMIT];
-    uint32_t destinations = 0;
+    uint32_t programs[LOOM_AIE4_CORE_LIMIT];
+    uint32_t program_count = 0;
+    uint32_t tiles[LOOM_AIE4_CORE_LIMIT];
+    uint32_t tile_count = 0;
     for (uint32_t j = i; j < count; ++j) {
       if (placements[j].install == image) {
-        addresses[destinations++] = placements[j].destination;
+        if (placements[j].program_base) {
+          programs[program_count++] = placements[j].program_base;
+        }
+        tiles[tile_count++] = placements[j].data_base;
         placements[j].install = NULL;
       }
     }
-    const uint32_t prefix = destinations * AIE4_UC_DMA_BD_BYTES;
-    const uint32_t total = (uint32_t)image->contents.data_length;
-    for (uint32_t offset = 0; offset < total;) {
-      IREE_RETURN_IF_ERROR(
-          loom_aie4_reserve(job, 4, prefix + LOOM_AIE4_FETCH_BYTES));
-      const uint32_t start = (uint32_t)iree_host_align(
-          job->text_size + 4 + AIE4_TRAILER_BYTES, 16);
-      const uint32_t available =
-          (AIE4_PAGE_BYTES - start - job->data_size - prefix) &
-          ~(LOOM_AIE4_FETCH_BYTES - 1u);
-      const uint32_t length = iree_min(available, total - offset);
-      memcpy(
-          loom_aie4_inline_chain(job, destinations, addresses, offset, length),
-          image->contents.data + offset, length);
-      offset += length;
+    if (program_count) {
+      IREE_RETURN_IF_ERROR(loom_aie4_install_bytes(job, program_count, programs,
+                                                   0, image->contents));
+    }
+    for (uint32_t j = 0; j < image->data_count; ++j) {
+      IREE_RETURN_IF_ERROR(loom_aie4_install_bytes(job, tile_count, tiles,
+                                                   image->data[j].offset,
+                                                   image->data[j].contents));
     }
   }
   return iree_ok_status();
@@ -1623,10 +1651,13 @@ static iree_status_t loom_aie4_prepare_worker(
     IREE_RETURN_IF_ERROR(loom_aie4_reserve(job, 32, 0));
     loom_aie4_reset_core(job, base);
   }
+  const bool load_program = *installed != image;
   *placement = (loom_aie4_placement_t){
       .base = base,
-      .destination = base + tile->memory.program_configuration_offset,
-      .install = *installed == image ? NULL : image};
+      .data_base = base + tile->memory.data_configuration_offset,
+      .program_base =
+          load_program ? base + tile->memory.program_configuration_offset : 0,
+      .install = load_program || image->data_count ? image : NULL};
   *installed = image;
   loom_aie4_core_usage_t usage = {0};
   while (loom_aie4_is_fifo((*command)->next_op)) {

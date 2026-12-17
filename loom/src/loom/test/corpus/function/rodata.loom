@@ -162,7 +162,8 @@ check.scenario @rodata_extent_values {
 // One immutable table is observed as packed BF16 pairs, individual halfwords,
 // and raw 64-bit values. Runtime masks define each lookup domain.
 func.def @immutable_gather(%input: buffer, %output: buffer) {
-  %source, %destination = buffer.assume.alignment %input, %output {minimum_alignment = 64} : buffer, buffer
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %source, %destination = buffer.assume.alignment %src, %dst {minimum_alignment = 64} : buffer, buffer
   %table = buffer.constant align(32) bytes("803f004040408040a040c040e040004110412041304140415041604170418041884190419841a041a841b041b841c041c841d041d841e041e841f041f8410042") : buffer
   %origin = index.constant 0 : offset
   %table_i32 = buffer.view %table[%origin] : buffer -> view<16xi32>
@@ -401,9 +402,10 @@ func.def noinline @retained_rodata_word(%seed: i32) -> (i32) {
 }
 
 func.def @retained_rodata(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
   %origin = index.constant 0 : offset
-  %source = buffer.view %input[%origin] : buffer -> view<64xi32>
-  %destination = buffer.view %output[%origin] : buffer -> view<192xi32>
+  %source = buffer.view %src[%origin] : buffer -> view<64xi32>
+  %destination = buffer.view %dst[%origin] : buffer -> view<192xi32>
   %table = global.load @retained_words : buffer
   %words = buffer.view %table[%origin] : buffer -> view<64xi32>
   %c0 = index.constant 0 : index
@@ -411,12 +413,19 @@ func.def @retained_rodata(%input: buffer, %output: buffer) {
   %c64 = index.constant 64 : index
   %c128 = index.constant 128 : index
   %mask = scalar.constant 63 : i32
-  %shift = scalar.constant 17 : i32
+  // The caller also reads the first and last bytes of a partial word.
+  %payload = buffer.constant bytes("11ff15") : buffer
+  %shifts = buffer.view %payload[%origin] : buffer -> view<3xi8>
+  %bit = scalar.constant 2 : i32
   scf.for %i = [%c0 to %c64 step %c1] {
     %seed = view.load %source[%i] : view<64xi32> -> i32
     %value = func.call readonly @retained_rodata_word(%seed) : (i32) -> (i32)
     view.store %value, %destination[%i] : i32, view<192xi32>
     %again = func.call readonly @retained_rodata_word(%seed) : (i32) -> (i32)
+    %selector = scalar.andi %seed, %bit : i32
+    %slot = index.cast %selector : i32 to index
+    %byte = view.load %shifts[%slot] : view<3xi8> -> i8
+    %shift = scalar.extui %byte : i8 to i32
     %shifted = scalar.addi %again, %shift : i32
     %bounded = scalar.andi %shifted, %mask : i32
     %position = index.cast %bounded : i32 to index
@@ -440,7 +449,8 @@ func.def @retained_rodata_oracle(%input: buffer, %output: buffer) {
   %c64 = index.constant 64 : index
   %c128 = index.constant 128 : index
   %mask = scalar.constant 63 : i32
-  %shift = scalar.constant 17 : i32
+  %base = scalar.constant 17 : i32
+  %c2 = scalar.constant 2 : i32
   %multiplier = scalar.constant 1103515245 : i32
   %bias = scalar.constant 12345 : i32
   scf.for %i = [%c0 to %c64 step %c1] {
@@ -449,6 +459,9 @@ func.def @retained_rodata_oracle(%input: buffer, %output: buffer) {
     %product = scalar.muli %bounded, %multiplier : i32
     %value = scalar.addi %product, %bias : i32
     view.store %value, %destination[%i] : i32, view<192xi32>
+    %selector = scalar.andi %seed, %c2 : i32
+    %delta = scalar.muli %selector, %c2 : i32
+    %shift = scalar.addi %base, %delta : i32
     %shifted = scalar.addi %value, %shift : i32
     %own_index = scalar.andi %shifted, %mask : i32
     %own_product = scalar.muli %own_index, %multiplier : i32

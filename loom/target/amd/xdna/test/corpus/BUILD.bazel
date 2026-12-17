@@ -29,6 +29,7 @@ loom_corpus_test(
     ],
     profile_sources = {
         _PORTABLE_PROFILE.name: [
+            "function/rodata.loom",
             "numeric/conversion/float8_casts.loom",
             "numeric/conversion/float8_dequantization.loom",
             "numeric/conversion/payload_bitcasts.loom",
@@ -57,7 +58,6 @@ loom_corpus_test(
             "control/branch/convergence.loom",
             "control/loop/invariant_reads.loom",
             "control/loop/memory_effects.loom",
-            "function/rodata.loom",
             "memory/address/origins.loom",
             "memory/address/strided_walk.loom",
             "memory/address/tiled_channel.loom",
@@ -91,6 +91,9 @@ loom_corpus_test(
     },
     xfails = {
         _PORTABLE_PROFILE.name: {
+            "function/rodata.loom:@rodata_copy_values": "XDNA/051",
+            "function/rodata.loom:@rodata_gather_values": "XDNA/051",
+            "function/rodata.loom:@rodata_values": "XDNA/051",
             "numeric/conversion/float8_dequantization.loom:@float8_dequantization_values": "XDNA/051",
             "numeric/float/inverse_trigonometry.loom:@angle_boundaries_f64": "LOWERING/036",
             "numeric/float/inverse_trigonometry.loom:@ordinary_angles_f64": "LOWERING/036",
@@ -112,9 +115,6 @@ loom_corpus_test(
             "control/branch/convergence.loom:@return_convergence_values": "XDNA/051",
             "control/branch/convergence.loom:@row_convergence_values": "XDNA/051",
             "control/branch/convergence.loom:@switch_return_convergence_values": "XDNA/051",
-            "function/rodata.loom:@rodata_copy_values": "XDNA/051",
-            "function/rodata.loom:@rodata_gather_values": "XDNA/051",
-            "function/rodata.loom:@rodata_values": "XDNA/051",
             "memory/address/origins.loom:@call_signed_origin_values": "XDNA/051",
             "memory/address/origins.loom:@signed_origin_values": "XDNA/051",
             "memory/buffer/null.loom:@nullable_buffer_values": "XDNA/051",

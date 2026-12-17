@@ -264,6 +264,7 @@ static const loom_xdna_tile_facts_t kTiles[] = {
      .memory = {.local_capacity = AIE4_LOCAL_CAPACITY,
                 .local_load_base = AIE4_LOCAL_ADDRESS,
                 .window_count = IREE_ARRAYSIZE(kWindows),
+                .bank_count = 4,
                 .vector_alignment = 64,
                 .accumulator_alignment = 128,
                 .program_capacity = 32 * 1024,

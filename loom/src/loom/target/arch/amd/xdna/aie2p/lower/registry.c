@@ -12,6 +12,7 @@
 #include "loom/ops/vector/fragment.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/target/arch/amd/xdna/aie/matrix.h"
+#include "loom/target/arch/amd/xdna/aie/rodata.h"
 #include "loom/target/arch/amd/xdna/aie2p/contracts/core.h"
 #include "loom/target/arch/amd/xdna/aie2p/contracts/core_lower_rules.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
@@ -21,7 +22,6 @@
 #include "loom/target/arch/amd/xdna/aie2p/lower/gather.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/interleave.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/lower.h"
-#include "loom/target/arch/amd/xdna/aie2p/lower/rodata.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/shuffle.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/transpose.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/vector_construct.h"
@@ -32,6 +32,11 @@
 #include "loom/target/arch/amd/xdna/aie2p/vector_carrier.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/contract.h"
+
+static const loom_aie_rodata_rule_t kRodata = {
+    .move = AIE2P_CORE_DESCRIPTOR_REF_MATERIALIZE_LOCAL_ADDRESS_I32,
+    .pointer_class = AIE2P_CORE_REG_CLASS_ID_AIE2P_EP,
+};
 
 static const loom_aie_matrix_rules_t kMatrix = {
     .constant = AIE2P_CORE_DESCRIPTOR_REF_CONSTANT_I32_MOVA,
@@ -343,7 +348,9 @@ static iree_status_t loom_aie2p_preselect_op(void* user_data,
     case LOOM_OP_VECTOR_GATHER:
       return loom_aie2p_select_gather_plan(context, source_op, out_plan);
     case LOOM_OP_GLOBAL_LOAD:
-      return loom_aie2p_select_rodata_plan(context, source_op, out_plan);
+      return loom_aie_select_rodata_plan(&kRodata,
+                                         LOOM_AIE2P_PLAN_RODATA_ADDRESS,
+                                         context, source_op, out_plan);
     default:
       *out_plan = loom_low_lower_plan_empty();
       return iree_ok_status();
@@ -377,7 +384,6 @@ static void loom_aie2p_mark_plan_storage_demands(
       loom_aie2p_mark_gather_plan_demands(context, source_op, plan);
       return;
     case LOOM_AIE2P_PLAN_RODATA_ADDRESS:
-      loom_aie2p_mark_rodata_plan_demands(context, source_op, plan);
       return;
     default:
       IREE_ASSERT_UNREACHABLE("AIE2P storage demand has unknown plan kind");
@@ -419,7 +425,8 @@ static iree_status_t loom_aie2p_describe_plan(
       loom_aie2p_describe_gather_plan(context, source_op, plan, out_report);
       break;
     case LOOM_AIE2P_PLAN_RODATA_ADDRESS:
-      loom_aie2p_describe_rodata_plan(context, source_op, plan, out_report);
+      *out_report = (loom_low_lower_plan_report_t){
+          .plan_key = IREE_SV("read-only-data.address")};
       break;
     default:
       IREE_ASSERT_UNREACHABLE("AIE2P report has unknown plan kind");
@@ -449,9 +456,9 @@ static iree_status_t loom_aie2p_emit_op(void* user_data,
     case LOOM_AIE2P_PLAN_SHUFFLE_FIXED:
       return loom_aie2p_emit_shuffle_plan(context, source_op, plan);
     case LOOM_AIE2P_PLAN_GATHER_IMMUTABLE:
-      return loom_aie2p_emit_gather_plan(context, source_op, plan);
+      return loom_aie2p_emit_gather_plan(&kRodata, context, source_op, plan);
     case LOOM_AIE2P_PLAN_RODATA_ADDRESS:
-      return loom_aie2p_emit_rodata_plan(context, source_op, plan);
+      return loom_aie_emit_rodata_plan(context, source_op, plan);
     default:
       IREE_ASSERT_UNREACHABLE("AIE2P emission has unknown plan kind");
       IREE_BUILTIN_UNREACHABLE();

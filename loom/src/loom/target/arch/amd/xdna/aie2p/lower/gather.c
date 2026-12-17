@@ -19,7 +19,6 @@
 #include "loom/ops/vector/ops.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie2p/gather.h"
-#include "loom/target/arch/amd/xdna/aie2p/lower/rodata.h"
 
 typedef struct loom_aie2p_gather_table_state_t {
   // True once this original symbol has one planned derived pair.
@@ -376,9 +375,10 @@ static iree_status_t loom_aie2p_gather_publish_symbols(
       &table->cd_symbol);
 }
 
-iree_status_t loom_aie2p_emit_gather_plan(loom_low_lower_context_t* context,
-                                          const loom_op_t* source_op,
-                                          loom_low_lower_plan_t plan) {
+iree_status_t loom_aie2p_emit_gather_plan(
+    const loom_aie_rodata_rule_t* address_rule,
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_low_lower_plan_t plan) {
   const loom_aie2p_gather_plan_t* gather_plan =
       (const loom_aie2p_gather_plan_t*)plan.target_data;
   IREE_RETURN_IF_ERROR(loom_aie2p_gather_publish_symbols(
@@ -401,10 +401,12 @@ iree_status_t loom_aie2p_emit_gather_plan(loom_low_lower_context_t* context,
 
   loom_value_id_t ab_pointer = LOOM_VALUE_ID_INVALID;
   loom_value_id_t cd_pointer = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_aie2p_emit_rodata_address(
-      context, gather_plan->table->ab_symbol, location, &ab_pointer));
-  IREE_RETURN_IF_ERROR(loom_aie2p_emit_rodata_address(
-      context, gather_plan->table->cd_symbol, location, &cd_pointer));
+  IREE_RETURN_IF_ERROR(loom_aie_emit_rodata_address(
+      address_rule, context, gather_plan->table->ab_symbol, location,
+      &ab_pointer));
+  IREE_RETURN_IF_ERROR(loom_aie_emit_rodata_address(
+      address_rule, context, gather_plan->table->cd_symbol, location,
+      &cd_pointer));
 
   loom_value_id_t ab_scalar = LOOM_VALUE_ID_INVALID;
   loom_value_id_t cd_scalar = LOOM_VALUE_ID_INVALID;
