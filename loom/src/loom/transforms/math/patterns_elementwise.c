@@ -16,6 +16,7 @@
 #include "loom/transforms/math/elementwise_program.h"
 #include "loom/transforms/math/error_functions.h"
 #include "loom/transforms/math/evaluation.h"
+#include "loom/transforms/math/exponent.h"
 #include "loom/transforms/math/exponential.h"
 #include "loom/transforms/math/fixed_power.h"
 #include "loom/transforms/math/inverse_hyperbolic.h"
@@ -1015,6 +1016,8 @@ iree_status_t loom_math_legalize_build_evaluated_recipe(
           loom_rewriter_float_element_facts(rewriter, source->input.accumulator,
                                             source->value_type),
           out_value);
+    case LOOM_TARGET_MATH_RECIPE_CUBE_ROOT:
+      return loom_math_build_cube_root(source, out_value);
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL:
       return loom_math_build_exponential(context->query.math_op, source,
                                          out_value);
@@ -1284,6 +1287,7 @@ static iree_status_t loom_math_legalize_evaluate_packets(
   } else if (power_of_two && loom_type_rank(type) == 1 && count > width &&
              (context->decision.recipe ==
                   LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY ||
+              context->decision.recipe == LOOM_TARGET_MATH_RECIPE_CUBE_ROOT ||
               context->decision.recipe == LOOM_TARGET_MATH_RECIPE_ERF ||
               context->decision.recipe ==
                   LOOM_TARGET_MATH_RECIPE_SCALED_ERFC)) {
@@ -1325,6 +1329,7 @@ iree_status_t loom_math_legalize_build_elementwise_recipe(
       break;
     }
     case LOOM_TARGET_MATH_RECIPE_GRADUAL_EXP2_F32:
+    case LOOM_TARGET_MATH_RECIPE_CUBE_ROOT:
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL:
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM:
     case LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32:

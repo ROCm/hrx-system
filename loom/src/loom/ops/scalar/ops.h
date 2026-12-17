@@ -1028,7 +1028,7 @@ iree_status_t loom_scalar_rsqrtf_facts(
     const loom_value_facts_t* operand_facts,
     loom_value_facts_t* result_facts);
 
-// LOOM_OP_SCALAR_CBRTF: Cube root.
+// LOOM_OP_SCALAR_CBRTF: Real cube root, preserving the sign of finite inputs and zero.
 // %result = scalar.cbrtf %input : f32
 LOOM_DEFINE_ISA(loom_scalar_cbrtf_isa, LOOM_OP_SCALAR_CBRTF)
 LOOM_DEFINE_OPERAND(loom_scalar_cbrtf_input, 0)

@@ -36,6 +36,7 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "float/classification.loom",
         "float/clamp.loom",
         "float/comparison.loom",
+        "float/cube_root.loom",
         "float/decomposition.loom",
         "float/exponent.loom",
         "float/exponential.loom",

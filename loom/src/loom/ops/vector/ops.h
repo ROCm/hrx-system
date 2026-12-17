@@ -2474,7 +2474,7 @@ iree_status_t loom_vector_rsqrtf_facts(
     const loom_value_facts_t* operand_facts,
     loom_value_facts_t* result_facts);
 
-// LOOM_OP_VECTOR_CBRTF: Lanewise cube root.
+// LOOM_OP_VECTOR_CBRTF: Lanewise real cube root, preserving the sign of finite inputs and zero.
 // vector.cbrtf
 LOOM_DEFINE_ISA(loom_vector_cbrtf_isa, LOOM_OP_VECTOR_CBRTF)
 LOOM_DEFINE_OPERAND(loom_vector_cbrtf_input, 0)

@@ -53,6 +53,7 @@ static const loom_target_math_policy_feature_bits_t
   _(RECIPE_EXP_EXP2_F32, recipe_exp_exp2_f32, "math.recipe.exp_exp2_f32")    \
   _(RECIPE_INVERSE_TRIGONOMETRY, recipe_inverse_trigonometry,                \
     "math.recipe.inverse_trigonometry")                                      \
+  _(RECIPE_CUBE_ROOT, recipe_cube_root, "math.recipe.cube_root")             \
   _(RECIPE_ERF, recipe_erf, "math.recipe.erf")                               \
   _(RECIPE_SCALED_ERFC, recipe_scaled_erfc, "math.recipe.scaled_erfc")       \
   _(RECIPE_GELU_LOGISTIC_F32, recipe_gelu_logistic_f32,                      \
@@ -182,6 +183,10 @@ static const loom_target_math_evaluation_t kAmdgpuMathEvaluations[] = {
     RECIPE_INVERSE_TRIGONOMETRY, NONE)                                         \
   _(ANGLE_F64, LOOM_SCALAR_TYPE_SET_F64, ALL, ANY, 0, 0, NONE, NONE,           \
     INVERSE_TRIGONOMETRY, NONE, NONE, NONE, RECIPE_INVERSE_TRIGONOMETRY, NONE) \
+  _(CUBE_ROOT_NARROW, LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, 0, 0, NONE,   \
+    NONE, CUBE_ROOT, NONE, NONE, WIDENED_F32, RECIPE_CUBE_ROOT, NONE)          \
+  _(CUBE_ROOT_F64, LOOM_SCALAR_TYPE_SET_F64, ALL, ANY, 0, 0, NONE, NONE,       \
+    CUBE_ROOT, NONE, NONE, NONE, RECIPE_CUBE_ROOT, NONE)                       \
   _(ERF_NARROW, LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, 0, 0, NONE, NONE,   \
     ERF, ARCP, NONE, WIDENED_F32, RECIPE_ERF, NONE)                            \
   _(ERF_F64, LOOM_SCALAR_TYPE_SET_F64, ALL, ANY, 0, 0, NONE, NONE, ERF, NONE,  \
@@ -293,6 +298,8 @@ static const loom_target_math_policy_rule_t
     SOURCE_F32, RECIPE_INVERSE_TRIGONOMETRY, NONE)                             \
   _(ATAN2F, LOOM_SCALAR_TYPE_SET_F32, NONE, INVERSE_TRIGONOMETRY, ARCP_AFN,    \
     SOURCE_F32, RECIPE_INVERSE_TRIGONOMETRY, NONE)                             \
+  _(CBRTF, LOOM_SCALAR_TYPE_SET_F32, NONE, CUBE_ROOT, NONE, SOURCE_F32,        \
+    RECIPE_CUBE_ROOT, NONE)                                                    \
   _(ERFF, LOOM_SCALAR_TYPE_SET_F32, NONE, ERF, ARCP, SOURCE_F32, RECIPE_ERF,   \
     NONE)                                                                      \
   _(ERFCF, LOOM_SCALAR_TYPE_SET_F32, NONE, SCALED_ERFC, ARCP_AFN, SOURCE_F32,  \
@@ -398,6 +405,7 @@ static const loom_target_math_policy_direct_rule_t
   RANGE(ACOSF, ANGLE_NARROW, ANGLE_F64, 2, OP_SUPPORTED)                 \
   RANGE(ATANF, ANGLE_NARROW, ANGLE_F64, 2, OP_SUPPORTED)                 \
   RANGE(ATAN2F, ANGLE_NARROW, ANGLE_F64, 2, OP_SUPPORTED)                \
+  RANGE(CBRTF, CUBE_ROOT_NARROW, CUBE_ROOT_F64, 2, OP_SUPPORTED)         \
   RANGE(ERFF, ERF_NARROW, ERF_F64, 2, OP_SUPPORTED)                      \
   RANGE(ERFCF, SCALED_ERFC_NARROW, SCALED_ERFC_F64, 2, OP_SUPPORTED)     \
   RANGE(GELUF_ERF, SCALED_ERFC_NARROW, SCALED_ERFC_F64, 2, OP_SUPPORTED) \

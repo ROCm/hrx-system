@@ -21,6 +21,7 @@
   _(RECIPE_GELU_TANH_F32, recipe_gelu_tanh_f32, "math.recipe.gelu_tanh_f32") \
   _(RECIPE_INVERSE_TRIGONOMETRY, recipe_inverse_trigonometry,                \
     "math.recipe.inverse_trigonometry")                                      \
+  _(RECIPE_CUBE_ROOT, recipe_cube_root, "math.recipe.cube_root")             \
   _(RECIPE_ERF, recipe_erf, "math.recipe.erf")                               \
   _(RECIPE_SCALED_ERFC, recipe_scaled_erfc, "math.recipe.scaled_erfc")       \
   _(RECIPE_GELU_LOGISTIC_F32, recipe_gelu_logistic_f32,                      \
@@ -162,6 +163,7 @@ static const loom_target_math_policy_direct_rule_t
         LOOM_WASM_MATH_F32_RECIPE_RULE(ATANF, INVERSE_TRIGONOMETRY, NONE, NONE),
         LOOM_WASM_MATH_F32_RECIPE_RULE(ATAN2F, INVERSE_TRIGONOMETRY, NONE,
                                        NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(CBRTF, CUBE_ROOT, NONE, NONE),
         LOOM_WASM_MATH_F32_RECIPE_RULE(ERFF, ERF, NONE, NONE),
         LOOM_WASM_MATH_F32_RECIPE_RULE(ERFCF, SCALED_ERFC, NONE, NONE),
         LOOM_WASM_MATH_F32_RECIPE_RULE(GELUF_ERF, SCALED_ERFC, NONE, NONE),
@@ -268,6 +270,7 @@ enum loom_wasm_math_rule_e {
   LOOM_WASM_MATH_RULE_ROUND_AWAY_NARROW,
   LOOM_WASM_MATH_RULE_INVERSE_NARROW,
   LOOM_WASM_MATH_RULE_INVERSE_TRIGONOMETRY_F64,
+  LOOM_WASM_MATH_RULE_CUBE_ROOT_F64,
   LOOM_WASM_MATH_RULE_ERF_F64,
   LOOM_WASM_MATH_RULE_SCALED_ERFC_F64,
   LOOM_WASM_MATH_RULE_COUNT_,
@@ -284,6 +287,7 @@ static const loom_target_math_policy_rule_t
       .decision_constraint = LOOM_WASM_MATH_CONSTRAINT_RECIPE_##recipe_, \
   }
         LOOM_WASM_MATH_F64_RECIPE_RULE(INVERSE_TRIGONOMETRY, NONE),
+        LOOM_WASM_MATH_F64_RECIPE_RULE(CUBE_ROOT, NONE),
         LOOM_WASM_MATH_F64_RECIPE_RULE(ERF, NONE),
         LOOM_WASM_MATH_F64_RECIPE_RULE(SCALED_ERFC, NONE),
 #undef LOOM_WASM_MATH_F64_RECIPE_RULE
@@ -344,6 +348,7 @@ static const loom_target_math_policy_rule_span_t
         LOOM_WASM_MATH_F64_RECIPE_SPAN(ACOSF, INVERSE_TRIGONOMETRY),
         LOOM_WASM_MATH_F64_RECIPE_SPAN(ATANF, INVERSE_TRIGONOMETRY),
         LOOM_WASM_MATH_F64_RECIPE_SPAN(ATAN2F, INVERSE_TRIGONOMETRY),
+        LOOM_WASM_MATH_F64_RECIPE_SPAN(CBRTF, CUBE_ROOT),
         LOOM_WASM_MATH_F64_RECIPE_SPAN(ERFF, ERF),
         LOOM_WASM_MATH_F64_RECIPE_SPAN(ERFCF, SCALED_ERFC),
         LOOM_WASM_MATH_F64_RECIPE_SPAN(GELUF_ERF, SCALED_ERFC),

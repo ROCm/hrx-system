@@ -195,6 +195,7 @@ loom_corpus_test(
             "numeric/conversion/narrow_arithmetic.loom",
             "numeric/conversion/payload_bitcasts.loom",
             "numeric/float/activations.loom",
+            "numeric/float/cube_root.loom",
             "numeric/float/decomposition.loom",
             "numeric/float/exponent.loom",
             "numeric/float/exponential.loom",

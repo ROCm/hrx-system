@@ -33,6 +33,7 @@
     "math.recipe.inverse_hyperbolic_f32")                                    \
   _(RECIPE_INVERSE_TRIGONOMETRY, recipe_inverse_trigonometry,                \
     "math.recipe.inverse_trigonometry")                                      \
+  _(RECIPE_CUBE_ROOT, recipe_cube_root, "math.recipe.cube_root")             \
   _(RECIPE_ERF, recipe_erf, "math.recipe.erf")                               \
   _(RECIPE_SCALED_ERFC, recipe_scaled_erfc, "math.recipe.scaled_erfc")       \
   _(RECIPE_GELU_LOGISTIC_F32, recipe_gelu_logistic_f32,                      \
@@ -174,6 +175,13 @@ static const loom_target_math_policy_direct_rule_t
         LOOM_SPIRV_MATH_F32_RECIPE_RULE(ERFCF, SCALED_ERFC),
         LOOM_SPIRV_MATH_F32_RECIPE_RULE(GELUF_ERF, SCALED_ERFC),
 #undef LOOM_SPIRV_MATH_F32_RECIPE_RULE
+        [LOOM_TARGET_MATH_OP_CBRTF] = LOOM_SPIRV_MATH_DIRECT_RULE(
+            LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
+            LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
+            LOOM_TARGET_MATH_RECIPE_CUBE_ROOT,
+            LOOM_SPIRV_MATH_EVALUATION_WIDENED_F32,
+            LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_CUBE_ROOT,
+            LOOM_SPIRV_MATH_CONSTRAINT_NONE),
         [LOOM_TARGET_MATH_OP_POWF] = LOOM_SPIRV_MATH_DIRECT_RULE(
             LOOM_SCALAR_TYPE_SET_FLOAT, LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
             LOOM_TARGET_MATH_RECIPE_EXTENDED_POWER,
@@ -362,6 +370,7 @@ enum loom_spirv_math_rule_e {
   LOOM_SPIRV_MATH_RULE_FIXED_RADIANS_F32,
   LOOM_SPIRV_MATH_RULE_RADIANS_F32_WORD,
   LOOM_SPIRV_MATH_RULE_INVERSE_TRIGONOMETRY_F64,
+  LOOM_SPIRV_MATH_RULE_CUBE_ROOT_F64,
   LOOM_SPIRV_MATH_RULE_ERF_F64,
   LOOM_SPIRV_MATH_RULE_SCALED_ERFC_F64,
 #define LOOM_SPIRV_MATH_ACTIVATION_RULE_ENUM(op_, recipe_, required_fastmath_, \
@@ -383,6 +392,7 @@ static const loom_target_math_policy_rule_t
       .decision_constraint = LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_##recipe_, \
   }
         LOOM_SPIRV_MATH_F64_RECIPE_RULE(INVERSE_TRIGONOMETRY, AFN),
+        LOOM_SPIRV_MATH_F64_RECIPE_RULE(CUBE_ROOT, NONE),
         LOOM_SPIRV_MATH_F64_RECIPE_RULE(ERF, NONE),
         LOOM_SPIRV_MATH_F64_RECIPE_RULE(SCALED_ERFC, NONE),
 #undef LOOM_SPIRV_MATH_F64_RECIPE_RULE
@@ -590,6 +600,7 @@ static const loom_target_math_policy_rule_span_t
         LOOM_SPIRV_MATH_F64_RECIPE_SPAN(ACOSF, INVERSE_TRIGONOMETRY),
         LOOM_SPIRV_MATH_F64_RECIPE_SPAN(ATANF, INVERSE_TRIGONOMETRY),
         LOOM_SPIRV_MATH_F64_RECIPE_SPAN(ATAN2F, INVERSE_TRIGONOMETRY),
+        LOOM_SPIRV_MATH_F64_RECIPE_SPAN(CBRTF, CUBE_ROOT),
         LOOM_SPIRV_MATH_F64_RECIPE_SPAN(ERFF, ERF),
         LOOM_SPIRV_MATH_F64_RECIPE_SPAN(ERFCF, SCALED_ERFC),
         LOOM_SPIRV_MATH_F64_RECIPE_SPAN(GELUF_ERF, SCALED_ERFC),

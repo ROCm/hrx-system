@@ -1,0 +1,107 @@
+// The first four magnitudes are powers of eight chosen to reach a
+// subnormal in each source format. The remaining lanes distinguish
+// rounding the input before taking its real cube root. Each reference is
+// rounded from directed MPFR evaluations of the represented input.
+func.def @narrow_cases(%input: buffer, %expected: buffer) {
+  %base = index.constant 0 : offset
+  %arguments = buffer.view %input[%base] : buffer -> view<8xf32>
+  %results = buffer.view %expected[%base] : buffer -> view<4x8xf32>
+  %values = vector.constantf [-1.8367099231598242e-40, 5.9604644775390625e-08, -3.0517578125e-05, 0.001953125, 2.0, -4.0, 3.375, -7.5] : vector<8xf32>
+  %e4 = vector.constantf [-0.0, 0.0, -0.0, 0.125, 1.25, -1.625, 1.5, -2.0] : vector<8xf32>
+  %e5 = vector.constantf [-0.0, 0.0, -0.03125, 0.125, 1.25, -1.5, 1.5, -2.0] : vector<8xf32>
+  %half = vector.constantf [-0.0, 0.00390625, -0.03125, 0.125, 1.259765625, -1.5869140625, 1.5, -1.95703125] : vector<8xf32>
+  %brain = vector.constantf [-5.6843418860808015e-14, 0.00390625, -0.03125, 0.125, 1.2578125, -1.5859375, 1.5, -1.9609375] : vector<8xf32>
+  vector.store %values, %arguments[0] : vector<8xf32>, view<8xf32>
+  vector.store %e4, %results[0, 0] : vector<8xf32>, view<4x8xf32>
+  vector.store %e5, %results[1, 0] : vector<8xf32>, view<4x8xf32>
+  vector.store %half, %results[2, 0] : vector<8xf32>, view<4x8xf32>
+  vector.store %brain, %results[3, 0] : vector<8xf32>, view<4x8xf32>
+  func.return
+}
+
+func.def @narrow_cube_roots(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %arguments = buffer.view %src[%base] : buffer -> view<2x4xf32>
+  %results = buffer.view %dst[%base] : buffer -> view<4x2x4xf32>
+  %values = vector.load %arguments[0, 0] : view<2x4xf32> -> vector<2x4xf32>
+  %e4 = vector.fptrunc %values : vector<2x4xf32> to vector<2x4xf8E4M3>
+  %e4_root = vector.cbrtf %e4 : vector<2x4xf8E4M3>
+  %e4_observed = vector.extf %e4_root : vector<2x4xf8E4M3> to vector<2x4xf32>
+  vector.store %e4_observed, %results[0, 0, 0] : vector<2x4xf32>, view<4x2x4xf32>
+  %e5 = vector.fptrunc %values : vector<2x4xf32> to vector<2x4xf8E5M2>
+  %e5_root = vector.cbrtf<afn> %e5 : vector<2x4xf8E5M2>
+  %e5_observed = vector.extf %e5_root : vector<2x4xf8E5M2> to vector<2x4xf32>
+  vector.store %e5_observed, %results[1, 0, 0] : vector<2x4xf32>, view<4x2x4xf32>
+  %half = vector.fptrunc %values : vector<2x4xf32> to vector<2x4xf16>
+  %half_root = vector.cbrtf %half : vector<2x4xf16>
+  %half_observed = vector.extf %half_root : vector<2x4xf16> to vector<2x4xf32>
+  vector.store %half_observed, %results[2, 0, 0] : vector<2x4xf32>, view<4x2x4xf32>
+  %brain = vector.fptrunc %values : vector<2x4xf32> to vector<2x4xbf16>
+  %brain_root = vector.cbrtf<afn> %brain : vector<2x4xbf16>
+  %brain_observed = vector.extf %brain_root : vector<2x4xbf16> to vector<2x4xf32>
+  vector.store %brain_observed, %results[3, 0, 0] : vector<2x4xf32>, view<4x2x4xf32>
+  func.return
+}
+
+check.scenario @represented_cube_roots {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<8xf32>
+    %expected = check.generate.fill value(0.0) : tensor<32xf32>
+    check.generate<@narrow_cases>(%input, %expected) : (tensor<8xf32>, tensor<32xf32>) -> ()
+    %output = check.generate.fill value(7.0) : tensor<32xf32>
+    check.compare<@narrow_cube_roots>(%input, %output) : (tensor<8xf32>, tensor<32xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<32xf32>
+    }
+  }
+  check.return
+}
+
+// The rounding boundaries of the MPFR results can also be checked by
+// cubing the two adjacent midpoints using integer significands. Exercise
+// all three exponent remainders and both sides of the 4/3 reduction.
+func.def @single_cases(%input: buffer, %expected: buffer) {
+  %base = index.constant 0 : offset
+  %arguments = buffer.view %input[%base] : buffer -> view<18xf32>
+  %reference = buffer.view %expected[%base] : buffer -> view<18xf32>
+  %values = vector.constantf [nan, -0.0, 0.0, -inf, inf, 5.6051938572992683e-45, -1.1754943508222875e-38, -8.5070591730234616e+37, 1.4012984643248171e-45, -4.2038953929744512e-45, 1.1754942106924411e-38, 2.0, -4.0, 1.3333332538604736, 1.3333333730697632, 1.3333334922790527, 3.4028234663852886e+38, -27.0] : vector<18xf32>
+  %roots = vector.constantf [nan, -0.0, 0.0, -inf, inf, 1.7763568394002505e-15, -2.2737367544323206e-13, -4398046511104.0, 1.119034708375443e-15, -1.6139272603359241e-15, 2.273736618907049e-13, 1.2599210739135742, -1.5874010324478149, 1.1006424427032471, 1.1006424427032471, 1.1006424427032471, 6981463572480.0, -3.0] : vector<18xf32>
+  vector.store %values, %arguments[0] : vector<18xf32>, view<18xf32>
+  vector.store %roots, %reference[0] : vector<18xf32>, view<18xf32>
+  func.return
+}
+
+func.def @single_cube_roots(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %arguments = buffer.view %src[%base] : buffer -> view<18xf32>
+  %results = buffer.view %dst[%base] : buffer -> view<18xf32>
+  %x = vector.load %arguments[0] : view<18xf32> -> vector<17xf32>
+  %roots = vector.cbrtf %x : vector<17xf32>
+  vector.store %roots, %results[0] : vector<17xf32>, view<18xf32>
+  %last = view.load %arguments[17] : view<18xf32> -> f32
+  %root = scalar.cbrtf<afn> %last : f32
+  view.store %root, %results[17] : f32, view<18xf32>
+  func.return
+}
+
+check.scenario @full_range_cube_roots {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<18xf32>
+    %expected = check.generate.fill value(0.0) : tensor<18xf32>
+    check.generate<@single_cases>(%input, %expected) : (tensor<18xf32>, tensor<18xf32>) -> ()
+    %output = check.generate.fill value(7.0) : tensor<18xf32>
+    %special = check.tensor.view %output offset(0) : tensor<18xf32> -> tensor<1xf32>
+    %nan = check.tensor.view %expected offset(0) : tensor<18xf32> -> tensor<1xf32>
+    %exact = check.tensor.view %output offset(4) : tensor<18xf32> -> tensor<7xf32>
+    %powers = check.tensor.view %expected offset(4) : tensor<18xf32> -> tensor<7xf32>
+    %finite = check.tensor.view %output offset(32) : tensor<18xf32> -> tensor<10xi32>
+    %reference = check.tensor.view %expected offset(32) : tensor<18xf32> -> tensor<10xi32>
+    check.compare<@single_cube_roots>(%input, %output) : (tensor<18xf32>, tensor<18xf32>) -> () {
+      check.expect.approximate actual(%special) expected(%nan) atol(0.0) rtol(0.0) nan(same) : tensor<1xf32>, tensor<1xf32>
+      check.expect.bitwise actual(%exact) expected(%powers) : tensor<7xf32>
+      check.expect.close.signed actual(%finite) expected(%reference) max_distance(1) : tensor<10xi32>, tensor<10xi32>
+    }
+  }
+  check.return
+}
