@@ -871,15 +871,15 @@ ERR_XDNA_057 = ErrorDef(
     fix_hint="Place one complete measurement interval in the invocation function.",
 )
 
-# ERR_XDNA_058: An AIE2P tile program exceeds core program memory.
+# ERR_XDNA_058: A tile program exceeds the core's executable capacity.
 ERR_XDNA_058 = ErrorDef(
     domain=ErrorDomain.XDNA,
     code=58,
     severity=Severity.ERROR,
-    summary="AIE2P tile program exceeds core program memory.",
+    summary="Tile program exceeds executable capacity.",
     message=(
-        "AIE2P tile program '@{function_name}' requires {required} code bytes, "
-        "but the core has {capacity} bytes of program memory"
+        "tile program '@{function_name}' needs at least {required} code bytes, "
+        "exceeding the {capacity} bytes available for execution"
     ),
     params=(
         ErrorParam("function_name", ParamKind.STRING),

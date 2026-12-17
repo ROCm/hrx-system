@@ -11,7 +11,6 @@
 #include "loom/analysis/pipeline/entries.h"
 #include "loom/ops/low/ops.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/leaf_program.h"
-#include "loom/target/arch/amd/xdna/aie2p/emit/program_capacity.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/program_loading.h"
 
 typedef struct loom_aie2p_body_owners_t {

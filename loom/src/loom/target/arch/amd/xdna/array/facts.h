@@ -110,7 +110,7 @@ typedef struct loom_xdna_tile_memory_facts_t {
   uint32_t local_load_base;
   // Core address of program memory byte zero.
   uint32_t program_base;
-  // Addressable program-memory bytes.
+  // Bytes available for code, including linked helpers and alignment padding.
   uint32_t program_capacity;
   // Tile-relative configuration offset of byte zero of program memory.
   uint32_t program_configuration_offset;

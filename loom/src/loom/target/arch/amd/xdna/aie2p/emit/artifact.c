@@ -11,15 +11,16 @@
 #include "loom/analysis/source_storage_packing.h"
 #include "loom/ir/module.h"
 #include "loom/ops/op_defs.h"
+#include "loom/target/arch/amd/xdna/aie/program_capacity.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/plan.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/program.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/resident.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/array_report.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/configuration.h"
-#include "loom/target/arch/amd/xdna/aie2p/emit/program_capacity.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/program_compile.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/tile_link.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/xdna_product.h"
+#include "loom/target/arch/amd/xdna/aie2p/machine/machine.h"
 #include "loom/target/arch/amd/xdna/aie2p/profile.h"
 #include "loom/target/arch/amd/xdna/aie2p/program_source.h"
 #include "loom/target/arch/amd/xdna/aie2p/records/target_records.h"
@@ -334,11 +335,14 @@ static iree_status_t loom_aie2p_xdna_compile_resident_tiles(
         },
         &resident->program_data, &worker_compile_options, NULL,
         &program_compiled, program);
-    if (iree_status_is_ok(status) && program_compiled) {
-      status = loom_aie2p_program_capacity_admit(
+    if (iree_status_is_ok(status) && program_compiled &&
+        contribution->realization.code.byte_length >
+            LOOM_AIE2P_CORE_PROGRAM_MEMORY_SIZE) {
+      program_compiled = false;
+      status = loom_aie_report_program_overflow(
           resident_module, resident->function_op,
           contribution->realization.code.byte_length,
-          request->diagnostic_emitter, &program_compiled);
+          LOOM_AIE2P_CORE_PROGRAM_MEMORY_SIZE, request->diagnostic_emitter);
     }
     if (worker_report_ptr != NULL) {
       iree_status_t report_status =

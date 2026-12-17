@@ -229,6 +229,12 @@ for data. The model exposes 3 MiB of memory in that aperture.
 | Memory | 1 | 1–5 | Registers at row 1, data starting at offset `0x100000` |
 | Compute, worker row `r = 0..3` | `2 + r` | `6 + r` | 128 KiB of data at offset 0, 32 KiB of program memory at `0x80000` |
 
+An AIE4 worker has **32,512 bytes** (`0x7f00`) for its entry, linked
+helpers, delay slots, and alignment padding. Executing near the end of
+program memory can fault the hardware context. Loom leaves the last 256
+bytes unused and reports oversized workers at compile time.
+[Program memory reserve][aie4-program-limit]
+
 For example, worker row 1 in column 2 has tile base `0x04700000`. Its
 instruction at PC 0 goes at `0x04780000`. A byte at local offset `0x1000`
 has array address `0x04701000`, core address `0xe1000` in its own east
@@ -372,6 +378,7 @@ which resources remain owned around it.
 [core-relocs]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/MCTargetDesc/AIEELFObjectWriter.cpp#L134-L170
 [matrix-block]: https://github.com/Xilinx/aie_api/blob/4b0abcc41499082de953a112d0ab4a389ee303b3/include/aie_api/detail/aie4/mmul_8_8.hpp#L17-L51
 [aie4-model]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/include/aie/Dialect/AIE/IR/AIETargetModel.h#L1534-L1767
+[aie4-program-limit]: https://github.com/Xilinx/mlir-aie/pull/4204
 [aie4-local]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/include/aie/Dialect/AIE/IR/AIETargetModel.h#L1573-L1602
 [aie4-addresses]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/lib/Dialect/AIE/IR/AIETargetModel.cpp#L1953-L1987
 [aie4-windows]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/lib/Dialect/AIE/IR/AIETargetModel.cpp#L2353-L2392
