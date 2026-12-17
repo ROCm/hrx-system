@@ -60,7 +60,7 @@ iree_status_t iree_tokenizer_vocab_builder_add_token(
 //
 // Use this when importing from sources where tokens aren't ordered by ID
 // (e.g., JSON objects). Can be mixed freely with add_token() - the builder
-// automatically sorts tokens by ID during build() when explicit IDs are used.
+// orders nonsequential IDs when sealing the vocabulary.
 //
 // |token_id| is the target ID for this token.
 // |text| is the token string (copied into the builder's string table).
@@ -95,11 +95,9 @@ iree_status_t iree_tokenizer_vocab_builder_add_token_attrs(
     iree_tokenizer_vocab_builder_t* builder, int32_t token_id,
     iree_tokenizer_token_attr_t attrs);
 
-// Ensures a token exists with the given ID and attributes.
-//
-// This is an "upsert" operation:
-// - If the token ID already exists: ORs in |attrs| to existing attributes.
-// - If the token ID doesn't exist: inserts with given |text|, |score|, |attrs|.
+// Overlays an added token on the model vocabulary. An existing ID keeps its
+// original spelling and score and gains |attrs|. A new ID is inserted with
+// |attrs| and IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY.
 //
 // Use this when merging tokens from multiple sources where some tokens may
 // already exist in the vocabulary (e.g., special tokens that may or may not

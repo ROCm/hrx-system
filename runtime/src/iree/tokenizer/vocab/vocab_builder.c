@@ -26,6 +26,18 @@
 // Internal Structure
 //===----------------------------------------------------------------------===//
 
+// An out-of-order vocabulary needs both insertion order and lookup by ID.
+// Each allocated position holds one entry and heads one bucket. Dense ID
+// permutations have no collisions, and sparse IDs never drive allocation.
+typedef struct iree_tokenizer_vocab_id_entry_t {
+  // Requested ID of the token at this insertion position.
+  int32_t id;
+  // First insertion position in this bucket, or -1 for an empty bucket.
+  int32_t first;
+  // Next insertion position in the same bucket, or -1 at the end.
+  int32_t next;
+} iree_tokenizer_vocab_id_entry_t;
+
 struct iree_tokenizer_vocab_builder_t {
   // Allocator owning builder storage until build transfers it to the vocab.
   iree_allocator_t allocator;
@@ -41,11 +53,8 @@ struct iree_tokenizer_vocab_builder_t {
   // Allocated capacity of each present token array.
   iree_host_size_t token_capacity;
 
-  // Target IDs for out-of-order insertion (lazily allocated, separate).
-  // NULL unless add_token_with_id() used.
-  int32_t* target_ids;
-  // True if target_ids are in use.
-  bool needs_sort;
+  // Optional index of token_capacity entries. Absent while ID == position.
+  iree_tokenizer_vocab_id_entry_t* id_index;
 
   // Growable string table.
   uint8_t* string_data;
@@ -79,6 +88,42 @@ struct iree_tokenizer_vocab_builder_t {
 // Helper Functions
 //===----------------------------------------------------------------------===//
 
+// Link the token at |position| into the bucket for its requested ID.
+static void iree_tokenizer_vocab_builder_index_id(
+    iree_tokenizer_vocab_id_entry_t* index, iree_host_size_t capacity,
+    int32_t position) {
+  iree_host_size_t bucket = (uint32_t)index[position].id % capacity;
+  index[position].next = index[bucket].first;
+  index[bucket].first = position;
+}
+
+// Rebuild links when the bucket count changes, preserving every requested ID.
+static void iree_tokenizer_vocab_builder_reindex_ids(
+    iree_tokenizer_vocab_id_entry_t* index, iree_host_size_t count,
+    iree_host_size_t capacity) {
+  for (iree_host_size_t i = 0; i < capacity; ++i) {
+    index[i].first = -1;
+  }
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    iree_tokenizer_vocab_builder_index_id(index, capacity, (int32_t)i);
+  }
+}
+
+// Find an insertion position without depending on the external ID order.
+static int32_t iree_tokenizer_vocab_builder_find_id(
+    const iree_tokenizer_vocab_builder_t* builder, int32_t token_id) {
+  const iree_tokenizer_vocab_id_entry_t* index = builder->id_index;
+  if (!index) {
+    return (uint32_t)token_id < builder->token_count ? token_id : -1;
+  }
+  iree_host_size_t bucket = (uint32_t)token_id % builder->token_capacity;
+  int32_t position = index[bucket].first;
+  while (position >= 0 && index[position].id != token_id) {
+    position = index[position].next;
+  }
+  return position;
+}
+
 // Rejects token mutations after their lookup index has been constructed.
 static iree_status_t iree_tokenizer_vocab_builder_require_mutable_tokens(
     const iree_tokenizer_vocab_builder_t* builder) {
@@ -92,7 +137,7 @@ static iree_status_t iree_tokenizer_vocab_builder_require_mutable_tokens(
 // Ensures token arrays have capacity for at least |min_capacity| tokens.
 // Materializes scores only when needed; absent scores are implicitly zero.
 // Tokens and scores are stored in a single slab.
-// target_ids is managed separately (lazily allocated for explicit ID mode).
+// The optional ID index uses the same capacity as the token slab.
 static iree_status_t iree_tokenizer_vocab_builder_reserve_tokens(
     iree_tokenizer_vocab_builder_t* builder, iree_host_size_t min_capacity,
     bool needs_scores) {
@@ -152,16 +197,18 @@ static iree_status_t iree_tokenizer_vocab_builder_reserve_tokens(
     }
   }
 
-  // Grow explicit IDs before publishing the new shared token capacity.
-  if (builder->target_ids && new_capacity > builder->token_capacity) {
+  // Publish the new shared capacity only after all allocations succeed.
+  if (builder->id_index && new_capacity > builder->token_capacity) {
     status = iree_allocator_realloc_array(builder->allocator, new_capacity,
-                                          sizeof(int32_t),
-                                          (void**)&builder->target_ids);
+                                          sizeof(*builder->id_index),
+                                          (void**)&builder->id_index);
     if (!iree_status_is_ok(status)) {
       iree_allocator_free(builder->allocator, new_slab);
       IREE_TRACE_ZONE_END(z0);
       return status;
     }
+    iree_tokenizer_vocab_builder_reindex_ids(
+        builder->id_index, builder->token_count, new_capacity);
   }
 
   // Free old slab and commit new pointers.
@@ -316,6 +363,14 @@ iree_status_t iree_tokenizer_vocab_builder_add_token(
     iree_tokenizer_vocab_builder_t* builder, iree_string_view_t text,
     double score, iree_tokenizer_token_attr_t attrs) {
   IREE_ASSERT_ARGUMENT(builder);
+  return iree_tokenizer_vocab_builder_add_token_with_id(
+      builder, (int32_t)builder->token_count, text, score, attrs);
+}
+
+iree_status_t iree_tokenizer_vocab_builder_add_token_with_id(
+    iree_tokenizer_vocab_builder_t* builder, int32_t token_id,
+    iree_string_view_t text, double score, iree_tokenizer_token_attr_t attrs) {
+  IREE_ASSERT_ARGUMENT(builder);
   IREE_RETURN_IF_ERROR(
       iree_tokenizer_vocab_builder_require_mutable_tokens(builder));
 
@@ -332,7 +387,7 @@ iree_status_t iree_tokenizer_vocab_builder_add_token(
                             "string table overflow");
   }
 
-  // Ensure token count fits in int32_t (used for target_ids and token IDs).
+  // Ensure token count fits in int32_t (used for positions and token IDs).
   if (builder->token_count >= INT32_MAX) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "vocabulary size limit exceeded");
@@ -351,6 +406,19 @@ iree_status_t iree_tokenizer_vocab_builder_add_token(
   IREE_RETURN_IF_ERROR(iree_tokenizer_vocab_builder_reserve_strings(
       builder, min_string_capacity));
 
+  // An explicit ID equal to its insertion position needs no permutation.
+  // Materialize the identity prefix only when an ID first breaks that order.
+  if (!builder->id_index && token_id != (int32_t)builder->token_count) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+        builder->allocator, builder->token_capacity, sizeof(*builder->id_index),
+        (void**)&builder->id_index));
+    for (iree_host_size_t i = 0; i < builder->token_count; ++i) {
+      builder->id_index[i].id = (int32_t)i;
+    }
+    iree_tokenizer_vocab_builder_reindex_ids(
+        builder->id_index, builder->token_count, builder->token_capacity);
+  }
+
   // Append string to string table.
   if (text.size > 0) {
     memcpy(builder->string_data + builder->string_size, text.data, text.size);
@@ -368,10 +436,11 @@ iree_status_t iree_tokenizer_vocab_builder_add_token(
     builder->scores[builder->token_count] = score;
   }
 
-  // If explicit IDs are being used (target_ids exists), record implicit ID.
-  // This allows mixing add_token() and add_token_with_id() freely.
-  if (builder->target_ids) {
-    builder->target_ids[builder->token_count] = (int32_t)builder->token_count;
+  if (builder->id_index) {
+    builder->id_index[builder->token_count].id = token_id;
+    iree_tokenizer_vocab_builder_index_id(builder->id_index,
+                                          builder->token_capacity,
+                                          (int32_t)builder->token_count);
   }
 
   builder->string_size += text.size;
@@ -385,45 +454,11 @@ iree_status_t iree_tokenizer_vocab_builder_add_token(
   return iree_ok_status();
 }
 
-iree_status_t iree_tokenizer_vocab_builder_add_token_with_id(
-    iree_tokenizer_vocab_builder_t* builder, int32_t token_id,
-    iree_string_view_t text, double score, iree_tokenizer_token_attr_t attrs) {
-  IREE_ASSERT_ARGUMENT(builder);
-  IREE_RETURN_IF_ERROR(
-      iree_tokenizer_vocab_builder_require_mutable_tokens(builder));
-
-  // Lazily allocate target_ids array on first use.
-  if (!builder->target_ids) {
-    iree_host_size_t capacity =
-        builder->token_capacity > 0 ? builder->token_capacity : 16;
-    IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
-        builder->allocator, capacity, sizeof(int32_t),
-        (void**)&builder->target_ids));
-    // Backfill implicit IDs for any tokens already added via add_token().
-    for (iree_host_size_t i = 0; i < builder->token_count; ++i) {
-      builder->target_ids[i] = (int32_t)i;
-    }
-    builder->needs_sort = true;
-  }
-
-  // Add the token using the base function.
-  IREE_RETURN_IF_ERROR(
-      iree_tokenizer_vocab_builder_add_token(builder, text, score, attrs));
-
-  // Record the target ID for the just-added token.
-  builder->target_ids[builder->token_count - 1] = token_id;
-
-  return iree_ok_status();
-}
-
-// Sorts tokens by their target ID (internal helper).
-// Called automatically by build() when explicit IDs were used.
-// Supports sparse/non-contiguous IDs - gaps are filled with ATTR_UNUSED.
-// Returns max_token_id via out parameter.
-static iree_status_t iree_tokenizer_vocab_builder_sort(
-    iree_tokenizer_vocab_builder_t* builder, int32_t* out_max_token_id) {
+// Validate sparse IDs before any allocation sized by the external ID range.
+static iree_status_t iree_tokenizer_vocab_builder_validate_ids(
+    const iree_tokenizer_vocab_builder_t* builder, int32_t* out_max_token_id) {
   *out_max_token_id = (int32_t)builder->token_count - 1;
-  if (!builder->needs_sort || builder->token_count == 0) {
+  if (!builder->id_index) {
     return iree_ok_status();
   }
   IREE_TRACE_ZONE_BEGIN(z0);
@@ -431,7 +466,7 @@ static iree_status_t iree_tokenizer_vocab_builder_sort(
   // Find max ID and validate no negative IDs.
   int32_t max_id = -1;
   for (iree_host_size_t i = 0; i < builder->token_count; ++i) {
-    int32_t id = builder->target_ids[i];
+    int32_t id = builder->id_index[i].id;
     if (id < 0) {
       IREE_RETURN_AND_END_ZONE(z0,
                                iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -463,7 +498,7 @@ static iree_status_t iree_tokenizer_vocab_builder_sort(
   // Check for excessive sparsity to prevent memory exhaustion DoS.
   // The gap between max_id and token_count represents unused ID slots.
   // Only check when max_id + 1 > token_count (no duplicates); duplicate IDs
-  // are caught by the permutation check below.
+  // are caught by the index check below.
   if (array_size > builder->token_count) {
     iree_host_size_t gap = array_size - builder->token_count;
     if (gap > IREE_TOKENIZER_MAX_VOCAB_SPARSITY) {
@@ -477,88 +512,61 @@ static iree_status_t iree_tokenizer_vocab_builder_sort(
     }
   }
 
-  // Allocate permutation array sized for max_id + 1 (not token_count).
-  // This allows sparse IDs - gaps will have IREE_HOST_SIZE_MAX sentinel.
-  iree_host_size_t* perm = NULL;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_allocator_malloc_array(builder->allocator, array_size,
-                                      sizeof(iree_host_size_t), (void**)&perm));
-
-  // Initialize permutation to invalid sentinel (marks gaps).
-  for (iree_host_size_t i = 0; i < array_size; ++i) {
-    perm[i] = IREE_HOST_SIZE_MAX;
-  }
-
-  // Build permutation: perm[target_id] = source_index.
+  // Duplicate IDs shadow an earlier source position in the index.
   for (iree_host_size_t i = 0; i < builder->token_count; ++i) {
-    int32_t target = builder->target_ids[i];
-    if (perm[target] != IREE_HOST_SIZE_MAX) {
-      iree_allocator_free(builder->allocator, perm);
-      IREE_TRACE_ZONE_END(z0);
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "duplicate token ID %d", target);
+    int32_t id = builder->id_index[i].id;
+    if (iree_tokenizer_vocab_builder_find_id(builder, id) != (int32_t)i) {
+      IREE_RETURN_AND_END_ZONE(z0,
+                               iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                                "duplicate token ID %d", id));
     }
-    perm[target] = i;
+  }
+  *out_max_token_id = max_id;
+  IREE_TRACE_ZONE_END(z0);
+  return iree_ok_status();
+}
+
+// Place validated entries into ID order, marking any intervening unused IDs.
+static iree_status_t iree_tokenizer_vocab_builder_order_tokens(
+    iree_tokenizer_vocab_builder_t* builder, iree_host_size_t array_size) {
+  if (!builder->id_index) {
+    return iree_ok_status();
   }
 
-  // Allocate new slab sized for max_id + 1 (including gaps).
   iree_host_size_t total_size = 0;
   iree_host_size_t tokens_offset = 0;
   iree_host_size_t scores_offset = 0;
-  iree_status_t status = IREE_STRUCT_LAYOUT(
+  IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
       /*base_size=*/0, &total_size,
       IREE_STRUCT_FIELD(array_size, iree_tokenizer_token_t, &tokens_offset),
       IREE_STRUCT_FIELD(builder->scores ? array_size : 0, double,
-                        &scores_offset));
-  void* new_slab = NULL;
-  if (iree_status_is_ok(status)) {
-    status = iree_allocator_malloc(builder->allocator, total_size, &new_slab);
-  }
-  if (iree_status_is_ok(status)) {
-    uint8_t* base = (uint8_t*)new_slab;
-    iree_tokenizer_token_t* new_tokens =
-        (iree_tokenizer_token_t*)(base + tokens_offset);
-    double* new_scores =
-        builder->scores ? (double*)(base + scores_offset) : NULL;
-
-    // Populate arrays - real tokens from perm, gaps marked UNUSED.
+                        &scores_offset)));
+  void* slab = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_allocator_malloc(builder->allocator, total_size, &slab));
+  iree_tokenizer_token_t* tokens =
+      (iree_tokenizer_token_t*)((uint8_t*)slab + tokens_offset);
+  double* scores =
+      builder->scores ? (double*)((uint8_t*)slab + scores_offset) : NULL;
+  if (array_size > builder->token_count) {
     for (iree_host_size_t i = 0; i < array_size; ++i) {
-      iree_host_size_t src = perm[i];
-      if (src != IREE_HOST_SIZE_MAX) {
-        // Real token at this ID.
-        new_tokens[i] = builder->tokens[src];
-        if (new_scores) {
-          new_scores[i] = builder->scores[src];
-        }
-      } else {
-        // Gap in ID space - mark as unused.
-        new_tokens[i].string_offset = 0;
-        new_tokens[i].string_length = 0;
-        new_tokens[i].attributes = IREE_TOKENIZER_TOKEN_ATTR_UNUSED;
-      }
+      tokens[i].attributes = IREE_TOKENIZER_TOKEN_ATTR_UNUSED;
     }
-
-    // Free old slab and commit new one.
-    iree_allocator_free(builder->allocator, builder->token_slab);
-    builder->token_slab = new_slab;
-    builder->tokens = new_tokens;
-    builder->scores = new_scores;
-    builder->token_capacity = array_size;
   }
-  iree_allocator_free(builder->allocator, perm);
-
-  if (!iree_status_is_ok(status)) {
-    IREE_TRACE_ZONE_END(z0);
-    return status;
+  for (iree_host_size_t i = 0; i < builder->token_count; ++i) {
+    int32_t id = builder->id_index[i].id;
+    tokens[id] = builder->tokens[i];
+    if (scores) {
+      scores[id] = builder->scores[i];
+    }
   }
-
-  // Clear sort state.
-  iree_allocator_free(builder->allocator, builder->target_ids);
-  builder->target_ids = NULL;
-  builder->needs_sort = false;
-
-  *out_max_token_id = max_id;
-  IREE_TRACE_ZONE_END(z0);
+  iree_allocator_free(builder->allocator, builder->id_index);
+  builder->id_index = NULL;
+  iree_allocator_free(builder->allocator, builder->token_slab);
+  builder->token_slab = slab;
+  builder->tokens = tokens;
+  builder->scores = scores;
+  builder->token_capacity = array_size;
   return iree_ok_status();
 }
 
@@ -575,22 +583,11 @@ iree_status_t iree_tokenizer_vocab_builder_set_special_token(
 static bool iree_tokenizer_vocab_builder_try_add_token_attrs(
     iree_tokenizer_vocab_builder_t* builder, int32_t token_id,
     iree_tokenizer_token_attr_t attrs) {
-  // When target_ids is NULL, tokens are in sequential order (index == ID).
-  // When target_ids is set, we need to search for the matching ID.
-  if (builder->target_ids) {
-    for (iree_host_size_t i = 0; i < builder->token_count; ++i) {
-      if (builder->target_ids[i] == token_id) {
-        builder->tokens[i].attributes |= attrs;
-        return true;
-      }
-    }
+  int32_t position = iree_tokenizer_vocab_builder_find_id(builder, token_id);
+  if (position < 0) {
     return false;
   }
-  // Sequential mode: ID == index.
-  if (token_id < 0 || (iree_host_size_t)token_id >= builder->token_count) {
-    return false;
-  }
-  builder->tokens[token_id].attributes |= attrs;
+  builder->tokens[position].attributes |= attrs;
   return true;
 }
 
@@ -619,9 +616,11 @@ iree_status_t iree_tokenizer_vocab_builder_ensure_token(
                                                        attrs)) {
     return iree_ok_status();
   }
-  // Token doesn't exist - insert it.
-  return iree_tokenizer_vocab_builder_add_token_with_id(builder, token_id, text,
-                                                        score, attrs);
+  // An added spelling is always available for decoding. Only existing
+  // entries belong to the original model's vocabulary.
+  return iree_tokenizer_vocab_builder_add_token_with_id(
+      builder, token_id, text, score,
+      attrs | IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY);
 }
 
 iree_status_t iree_tokenizer_vocab_builder_seal_tokens(
@@ -632,12 +631,9 @@ iree_status_t iree_tokenizer_vocab_builder_seal_tokens(
   }
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  // Sort explicit IDs and make sparse gaps concrete before indexing them.
-  int32_t max_token_id = (int32_t)builder->token_count - 1;
-  if (builder->needs_sort) {
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0, iree_tokenizer_vocab_builder_sort(builder, &max_token_id));
-  }
+  int32_t max_token_id = -1;
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, iree_tokenizer_vocab_builder_validate_ids(builder, &max_token_id));
   const iree_host_size_t array_size =
       max_token_id >= 0 ? (iree_host_size_t)max_token_id + 1 : 0;
 
@@ -660,6 +656,15 @@ iree_status_t iree_tokenizer_vocab_builder_seal_tokens(
   void* slab = NULL;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_allocator_malloc(builder->allocator, total_size, &slab));
+  // Reordering replaces the source index. Commit it last so an allocation
+  // failure leaves the mutable builder and every sparse ID intact.
+  iree_status_t status =
+      iree_tokenizer_vocab_builder_order_tokens(builder, array_size);
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(builder->allocator, slab);
+    IREE_TRACE_ZONE_END(z0);
+    return status;
+  }
   builder->sealed_vocab = (iree_tokenizer_vocab_t*)slab;
   builder->lookup_hash =
       (iree_tokenizer_vocab_hash_t*)((uint8_t*)slab + hash_offset);
@@ -759,7 +764,7 @@ void iree_tokenizer_vocab_builder_free(
   iree_allocator_t allocator = builder->allocator;
 
   iree_allocator_free(allocator, builder->token_slab);
-  iree_allocator_free(allocator, builder->target_ids);
+  iree_allocator_free(allocator, builder->id_index);
   iree_allocator_free(allocator, builder->string_data);
   iree_allocator_free(allocator, builder->merges);
   iree_allocator_free(allocator, builder->sealed_vocab);
