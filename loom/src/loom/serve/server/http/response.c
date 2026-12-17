@@ -43,8 +43,11 @@ static iree_status_t loom_serve_http_write_rejection(
 
 iree_status_t loom_serve_http_response_reject(loom_serve_http_claim_t* claim,
                                               loom_serve_http_status_t status,
-                                              iree_string_view_t message,
+                                              iree_string_view_t explanation,
                                               iree_string_builder_t* scratch) {
+  const iree_string_view_t message = iree_string_view_is_empty(explanation)
+                                         ? loom_serve_http_status_line(status)
+                                         : explanation;
   return loom_serve_http_write_rejection(claim, status, message, NULL, scratch);
 }
 

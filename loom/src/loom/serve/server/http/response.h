@@ -19,11 +19,11 @@ iree_status_t loom_serve_http_response_send(
     loom_serve_http_claim_t* claim, const loom_serve_http_response_head_t* head,
     iree_string_view_t body, bool* out_delivered);
 
-// Formats a JSON routing error in scratch and relinquishes the claim. Only
-// response allocation failure propagates to the serving owner.
+// Sends a JSON routing error with the public |explanation|, or the HTTP code
+// and reason phrase when empty. Consumes the claim even on framing failure.
 iree_status_t loom_serve_http_response_reject(loom_serve_http_claim_t* claim,
                                               loom_serve_http_status_t status,
-                                              iree_string_view_t message,
+                                              iree_string_view_t explanation,
                                               iree_string_builder_t* scratch);
 
 // Consumes the failure after sending the producer's explanation and recording

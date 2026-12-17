@@ -841,7 +841,7 @@ bool loom_serve_http_upgrade_is_open(const loom_serve_http_claim_t* claim) {
   return loom_serve_http_connection_is_open(claim);
 }
 
-static iree_string_view_t loom_serve_http_status_line(
+iree_string_view_t loom_serve_http_status_line(
     loom_serve_http_status_t status) {
   switch (status) {
     case LOOM_SERVE_HTTP_STATUS_OK:
@@ -884,9 +884,8 @@ static iree_string_view_t loom_serve_http_status_line(
       return IREE_SV("501 Not Implemented");
     case LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE:
       return IREE_SV("503 Service Unavailable");
-    default:
-      return iree_string_view_empty();
   }
+  return iree_string_view_empty();
 }
 
 static bool loom_serve_http_header_is_reserved(iree_string_view_t name) {

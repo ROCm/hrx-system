@@ -57,6 +57,10 @@ typedef enum loom_serve_http_status_e {
   LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE = 503,
 } loom_serve_http_status_t;
 
+// Returns the static code and reason phrase (e.g. "409 Conflict"), or an
+// empty view for an unsupported status.
+iree_string_view_t loom_serve_http_status_line(loom_serve_http_status_t status);
+
 // Capabilities established by a transport binding, independent of headers.
 // Page publication is independent from API-only access on the same listener.
 typedef uint32_t loom_serve_http_access_t;

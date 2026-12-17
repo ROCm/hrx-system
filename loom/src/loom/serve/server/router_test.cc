@@ -13,6 +13,7 @@
 #include "loom/runtime/device/device.h"
 #include "loom/runtime/telemetry/stream.h"
 #include "loom/serve/dashboard/files.h"
+#include "loom/serve/server/http/response.h"
 #include "loom/serve/server/router_test_fixture.h"
 #include "loom/serve/service/reasoning.h"
 #include "loom/serve/transport/http/multipart.h"
@@ -328,7 +329,7 @@ TEST_P(HttpRouterTest, IdleObserverDoesNotProduceCompletionDrivenEmptyFrames) {
 TEST_P(HttpRouterTest, FinishedErrorResponseRetainsTransportUntilSent) {
   ObservationClient client;
   ASSERT_NO_FATAL_FAILURE(client.Open(server_, "Last-Event-ID: bad\r\n"));
-  client.WaitCredit(false);
+  ASSERT_NO_FATAL_FAILURE(client.WaitCredit(false));
   // A subsequent owner turn has finished the rejected request. Its response
   // still belongs to the transport because the client has not consumed it.
   EXPECT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
@@ -338,6 +339,44 @@ TEST_P(HttpRouterTest, FinishedErrorResponseRetainsTransportUntilSent) {
   owner_.join();
   EXPECT_FALSE(loom_serve_http_server_has_pending_responses(server_));
 }
+
+class HttpRouterRejectionTest : public HttpRouterTest {
+ protected:
+  void SetUp() override {
+    connection_capacity_ = 1;
+    holding_capacity_ = 0;
+    a_.accept = [](void*, loom_serve_http_claim_t* claim,
+                   loom_runtime_service_flags_t) {
+      const iree_status_t status =
+          iree_status_from_code(IREE_STATUS_FAILED_PRECONDITION);
+      char storage[128];
+      iree_string_builder_t scratch;
+      iree_string_builder_initialize_with_storage(storage, sizeof(storage),
+                                                  &scratch);
+      IREE_EXPECT_OK(loom_serve_http_response_reject(
+          claim, LOOM_SERVE_HTTP_STATUS_CONFLICT, iree_status_message(status),
+          &scratch));
+      iree_string_builder_deinitialize(&scratch);
+      iree_status_free(status);
+    };
+    HttpRouterTest::SetUp();
+  }
+};
+
+TEST_P(HttpRouterRejectionTest, CodeOnlyRejectionReleasesTheOnlySlot) {
+  EXPECT_EQ(
+      Read(Send("POST", "/v1/test", R"({"model":"a"})")),
+      "HTTP/1.1 409 Conflict\r\n"
+      "Content-Type: application/json\r\n"
+      "Content-Length: 62\r\n"
+      "Cache-Control: no-store\r\n"
+      "Connection: close\r\n\r\n"
+      R"({"error":{"message":"409 Conflict","type":"loom_route_error"}})");
+  EXPECT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
+}
+
+INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterRejectionTest,
+                         ::testing::Values(1));
 
 TEST_P(HttpRouterTest, MetricsCopyHeldAndQueuedOwnershipWithEscapedLabels) {
   const int held = Send("POST", "/v1/test", R"({"model":"held"})");
