@@ -14,6 +14,10 @@ from __future__ import annotations
 
 from enum import IntEnum
 
+# FMT_NUM_M64 reserves a register pair in Low. Its active bits follow the wave
+# size, unlike a fixed-width FMT_NUM_B64 operand.
+AMDGPU_DATA_FORMAT_M64 = 1
+
 
 class AmdgpuRegisterEncodingAdapter(IntEnum):
     """Physical register selectors for AMDGPU instruction encodings."""

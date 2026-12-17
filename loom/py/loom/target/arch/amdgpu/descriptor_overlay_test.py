@@ -21,6 +21,7 @@ from loom.target.arch.amdgpu.descriptor_overlay import (
     materialize_amdgpu_descriptor_overlays,
 )
 from loom.target.arch.amdgpu.encoding import (
+    AMDGPU_DATA_FORMAT_M64,
     AMDGPU_ENCODING_FORMAT_SOP2,
     AMDGPU_ENCODING_FORMAT_SOP2_LITERAL,
     AMDGPU_ENCODING_FORMAT_SOPP,
@@ -1340,6 +1341,21 @@ def test_materialize_rejects_implicit_mapping_without_implicit_flag() -> None:
 
 
 @pytest.mark.parametrize(
+    ("data_format", "expected"),
+    [("FMT_NUM_M64", AMDGPU_DATA_FORMAT_M64), ("FMT_NUM_B64", 0)],
+)
+def test_wave_mask_and_bit_vector_preserve_distinct_formats(
+    data_format, expected
+) -> None:
+    operand = Operand("value", OperandRole.RESULT, _SGPR_ALT, unit_count=2)
+    result = _materialize_operand_overlay(
+        AmdgpuOperandOverlay("VDST", operand), "ENC_VOP3", "OPR_SDST", data_format
+    )
+    assert result.data_format_id == expected
+    assert result.unit_count == 2
+
+
+@pytest.mark.parametrize(
     ("field", "xml_type", "role"),
     [
         ("VDST", "OPR_ACCVGPR", OperandRole.RESULT),
@@ -1349,7 +1365,7 @@ def test_materialize_rejects_implicit_mapping_without_implicit_flag() -> None:
 def test_fixed_accumulator_bank_needs_no_selector(field, xml_type, role) -> None:
     operand = Operand("value", role, (RegClassAlt("amdgpu.agpr"),))
     result = _materialize_operand_overlay(
-        AmdgpuOperandOverlay(field, operand), "ENC_VOP1", xml_type
+        AmdgpuOperandOverlay(field, operand), "ENC_VOP1", xml_type, "FMT_NUM_B32"
     )
     assert result.encoding_adapter_id == 0
     assert result.reg_alts == operand.reg_alts
@@ -1371,6 +1387,7 @@ def test_fixed_accumulator_bank_rejects_vector_alternatives(xml_type) -> None:
             ),
             "ENC_VOP1",
             xml_type,
+            "FMT_NUM_B32",
         )
 
 
@@ -1388,4 +1405,5 @@ def test_fixed_accumulator_bank_rejects_a_switchable_selector() -> None:
             ),
             "ENC_VOP3P",
             "OPR_ACCVGPR",
+            "FMT_NUM_B32",
         )

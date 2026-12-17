@@ -289,6 +289,7 @@ def _s_mul_hi_literal_overlay(
         ),
         asm_forms=_asm(
             mnemonic=f"{mnemonic}_lit",
+            native_assembly_mnemonic=mnemonic,
             results=("dst",),
             operands=("lhs",),
             immediates=("imm32",),
@@ -433,6 +434,7 @@ def _s_binary_u32_literal_overlay(
         implicit_operands=(_SCC_CLOBBER_OUTPUT,),
         asm_forms=_asm(
             mnemonic=f"{mnemonic}_lit",
+            native_assembly_mnemonic=mnemonic,
             results=("dst",),
             operands=("lhs",),
             immediates=("imm32",),
@@ -690,6 +692,11 @@ def _s_cmp_i32_src1_inline_overlay(
         implicit_operands=(_scc_output(_scc_result()),),
         asm_forms=_asm(
             mnemonic=f"{mnemonic}_src1_inline",
+            native_assembly_mnemonic=mnemonic,
+            native_assembly_values=(
+                _native_operand("lhs"),
+                _native_i64_immediate("rhs"),
+            ),
             results=("scc",),
             operands=("lhs",),
             immediates=("rhs",),
@@ -752,6 +759,11 @@ def _s_cmp_u64_src1_inline_overlay(
         implicit_operands=(_scc_output(_scc_result()),),
         asm_forms=_asm(
             mnemonic=f"{mnemonic}_src1_inline",
+            native_assembly_mnemonic=mnemonic,
+            native_assembly_values=(
+                _native_operand("lhs"),
+                _native_i64_immediate("rhs"),
+            ),
             results=("scc",),
             operands=("lhs",),
             immediates=("rhs",),
@@ -848,14 +860,14 @@ def _v_binary_literal_overlay(
             AmdgpuOperandOverlay("VDST", _vgpr_result()),
             AmdgpuOperandOverlay("VSRC1", _vgpr_operand(rhs_name)),
         ),
-        asm_forms=_asm(
+        asm_forms=_v_source_immediate_asm(
+            mnemonic,
+            "SRC0",
             mnemonic=f"{mnemonic}_lit",
-            results=("dst",),
             operands=(rhs_name,),
-            immediates=("imm32",),
         ),
         immediate_fields=("LITERAL",),
-        immediates=(_U32_IMMEDIATE,),
+        immediates=(_LITERAL_U32_IMMEDIATE,),
         fixed_encoding_fields=(("SRC0", _predefined("SRC_LITERAL", "OPR_SRC")),),
         constraints=constraints,
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
@@ -882,11 +894,11 @@ def _v_binary_src0_inline_overlay(
             AmdgpuOperandOverlay("VDST", _vgpr_result()),
             AmdgpuOperandOverlay("VSRC1", _vgpr_operand(rhs_name)),
         ),
-        asm_forms=_asm(
+        asm_forms=_v_source_immediate_asm(
+            mnemonic,
+            "SRC0",
             mnemonic=f"{mnemonic}_src0_inline",
-            results=("dst",),
             operands=(rhs_name,),
-            immediates=("imm32",),
         ),
         immediate_fields=("SRC0",),
         immediates=(_SOURCE_INLINE_U32_IMMEDIATE,),
@@ -915,11 +927,11 @@ def _v_binary_src0_inline_f32_overlay(
             AmdgpuOperandOverlay("VDST", _vgpr_result()),
             AmdgpuOperandOverlay("VSRC1", _vgpr_operand(rhs_name)),
         ),
-        asm_forms=_asm(
+        asm_forms=_v_source_immediate_asm(
+            mnemonic,
+            "SRC0",
             mnemonic=f"{mnemonic}_src0_inline",
-            results=("dst",),
             operands=(rhs_name,),
-            immediates=("imm32",),
         ),
         immediate_fields=("SRC0",),
         immediates=(_SOURCE_INLINE_F32_IMMEDIATE,),
@@ -1033,10 +1045,10 @@ def _v_add3_u32_literal_overlay(literal_source: str) -> AmdgpuDescriptorOverlay:
         semantic_tag="integer.add3.u32",
         schedule_class=_SCHEDULE_VALU,
         operands=tuple(operands),
-        asm_forms=_asm(
-            results=("dst",),
+        asm_forms=_v_source_immediate_asm(
+            "v_add3_u32",
+            literal_field,
             operands=tuple(asm_operands),
-            immediates=("imm32",),
         ),
         immediates=(_LITERAL_U32_IMMEDIATE,),
         fixed_encoding_fields=((literal_field, _predefined("SRC_LITERAL", "OPR_SRC")),),
@@ -1356,10 +1368,10 @@ def _v_mad_u32_u24_inline_overlay(
         semantic_tag="integer.mad.lo.u24.u32",
         schedule_class=_SCHEDULE_VALU,
         operands=operands,
-        asm_forms=_asm(
-            results=("dst",),
+        asm_forms=_v_source_immediate_asm(
+            "v_mad_u32_u24",
+            inline_field,
             operands=asm_operands,
-            immediates=("imm32",),
         ),
         immediate_fields=(inline_field,),
         immediates=(_SOURCE_INLINE_U32_IMMEDIATE,),
@@ -1381,10 +1393,10 @@ def _v_mad_u32_u24_literal_overlay(literal_source: str) -> AmdgpuDescriptorOverl
         semantic_tag="integer.mad.lo.u24.u32",
         schedule_class=_SCHEDULE_VALU,
         operands=operands,
-        asm_forms=_asm(
-            results=("dst",),
+        asm_forms=_v_source_immediate_asm(
+            "v_mad_u32_u24",
+            literal_field,
             operands=asm_operands,
-            immediates=("imm32",),
         ),
         immediates=(_LITERAL_U32_IMMEDIATE,),
         fixed_encoding_fields=((literal_field, _predefined("SRC_LITERAL", "OPR_SRC")),),
@@ -1462,10 +1474,10 @@ def _v_sad_u8_variant_overlays(
                 semantic_tag=semantic_tag,
                 schedule_class=_SCHEDULE_VALU,
                 operands=operands,
-                asm_forms=_asm(
-                    results=("dst",),
+                asm_forms=_v_source_immediate_asm(
+                    mnemonic,
+                    inline_field,
                     operands=asm_operands,
-                    immediates=("imm32",),
                 ),
                 immediate_fields=(inline_field,),
                 immediates=(_SOURCE_INLINE_U32_IMMEDIATE,),
@@ -1484,10 +1496,10 @@ def _v_sad_u8_variant_overlays(
                     semantic_tag=semantic_tag,
                     schedule_class=_SCHEDULE_VALU,
                     operands=operands,
-                    asm_forms=_asm(
-                        results=("dst",),
+                    asm_forms=_v_source_immediate_asm(
+                        mnemonic,
+                        inline_field,
                         operands=asm_operands,
-                        immediates=("imm32",),
                     ),
                     immediates=(_LITERAL_U32_IMMEDIATE,),
                     fixed_encoding_fields=(
@@ -1852,6 +1864,7 @@ def _s_and_b64_scc_overlay() -> AmdgpuDescriptorOverlay:
         implicit_operands=(_scc_output(_scc_result("nonzero")),),
         asm_forms=_asm(
             mnemonic="s_and_b64_scc",
+            native_assembly_mnemonic="s_and_b64",
             results=("dst", "nonzero"),
             operands=("lhs", "rhs"),
         ),
@@ -2194,6 +2207,7 @@ def _s_bfe_b32_literal_overlay(*, is_signed: bool) -> AmdgpuDescriptorOverlay:
         implicit_operands=(_SCC_CLOBBER_OUTPUT,),
         asm_forms=_asm(
             mnemonic=f"s_bfe_{type_suffix}_lit",
+            native_assembly_mnemonic=f"s_bfe_{type_suffix}",
             results=("dst",),
             operands=("value",),
             immediates=("imm32",),
@@ -2348,11 +2362,11 @@ def _v_lshlrev_b32_src0_16_low16_overlay() -> AmdgpuDescriptorOverlay:
                 size_exception_reason=_D16_PARTIAL_REGISTER_SIZE_REASON,
             ),
         ),
-        asm_forms=_asm(
+        asm_forms=_v_source_immediate_asm(
+            "v_lshlrev_b32",
+            "SRC0",
             mnemonic="v_lshlrev_b32_src0_16_low16",
-            results=("dst",),
             operands=("value",),
-            immediates=("imm32",),
         ),
         immediate_fields=("SRC0",),
         immediates=(_SOURCE_INLINE_U32_16_IMMEDIATE,),
@@ -2383,11 +2397,11 @@ def _v_lshlrev_b32_vop3_immediate_overlay() -> AmdgpuDescriptorOverlay:
             AmdgpuOperandOverlay("VDST", _vgpr_result()),
             AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("value")),
         ),
-        asm_forms=_asm(
+        asm_forms=_v_source_immediate_asm(
+            "v_lshlrev_b32_e64",
+            "SRC0",
             mnemonic="v_lshlrev_b32_vop3_imm",
-            results=("dst",),
             operands=("value",),
-            immediates=("imm32",),
         ),
         immediate_fields=("SRC0",),
         immediates=(_SOURCE_INLINE_U32_IMMEDIATE,),
@@ -2418,6 +2432,11 @@ def _v_shift_b64_overlay(
             AmdgpuOperandOverlay("SRC0", shift),
             AmdgpuOperandOverlay("SRC1", _vgpr_operand("value", units=2)),
         ),
+        asm_forms=_asm(
+            native_assembly_mnemonic=f"{mnemonic}_e64",
+            results=("dst",),
+            operands=("shift", "value"),
+        ),
         operand_forms=(
             _literal_operand_form(
                 replacement_descriptor=f"amdgpu.{mnemonic}.src0_inline",
@@ -2442,11 +2461,11 @@ def _v_shift_b64_src0_inline_overlay(
             AmdgpuOperandOverlay("VDST", _vgpr_result(units=2)),
             AmdgpuOperandOverlay("SRC1", _vgpr_operand("value", units=2)),
         ),
-        asm_forms=_asm(
+        asm_forms=_v_source_immediate_asm(
+            f"{mnemonic}_e64",
+            "SRC0",
             mnemonic=f"{mnemonic}_src0_inline",
-            results=("dst",),
             operands=("value",),
-            immediates=("imm32",),
         ),
         immediate_fields=("SRC0",),
         immediates=(_SOURCE_INLINE_U32_IMMEDIATE,),
@@ -2469,11 +2488,12 @@ def _v_lshl_add_u32_shift_immediate_overlay(
             AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("value")),
             AmdgpuOperandOverlay("SRC2", _sgpr_vgpr_operand("addend")),
         ),
-        asm_forms=_asm(
+        asm_forms=_v_source_immediate_asm(
+            "v_lshl_add_u32",
+            "SRC1",
             mnemonic="v_lshl_add_u32_shift_imm",
-            results=("dst",),
             operands=("value", "addend"),
-            immediates=("shift",),
+            immediate="shift",
         ),
         operand_forms=(
             (
@@ -2516,7 +2536,7 @@ def _v_lshl_add_u32_shift_immediate_src2_literal_overlay() -> AmdgpuDescriptorOv
                 _native_result("dst"),
                 _native_operand("value"),
                 _native_i64_immediate("shift"),
-                _native_unsigned_hex_immediate("imm32", 32),
+                _native_i64_immediate("imm32"),
             ),
         ),
         immediate_fields=("SRC1", "LITERAL"),
@@ -2656,11 +2676,11 @@ def _v_bfi_b32_src0_literal_overlay() -> AmdgpuDescriptorOverlay:
             AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("insert")),
             AmdgpuOperandOverlay("SRC2", _sgpr_vgpr_operand("base")),
         ),
-        asm_forms=_asm(
+        asm_forms=_v_source_immediate_asm(
+            "v_bfi_b32",
+            "SRC0",
             mnemonic="v_bfi_b32_src0_lit",
-            results=("dst",),
             operands=("insert", "base"),
-            immediates=("imm32",),
         ),
         immediates=(_LITERAL_U32_IMMEDIATE,),
         fixed_encoding_fields=(("SRC0", _predefined("SRC_LITERAL", "OPR_SRC")),),
@@ -2741,10 +2761,10 @@ def _v_perm_b32_src2_literal_overlay() -> AmdgpuDescriptorOverlay:
             AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("src0")),
             AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("src1")),
         ),
-        asm_forms=_asm(
-            results=("dst",),
+        asm_forms=_v_source_immediate_asm(
+            "v_perm_b32",
+            "SRC2",
             operands=("src0", "src1"),
-            immediates=("imm32",),
         ),
         immediates=(_LITERAL_U32_IMMEDIATE,),
         fixed_encoding_fields=(("SRC2", _predefined("SRC_LITERAL", "OPR_SRC")),),
@@ -2803,9 +2823,16 @@ def _v_perm_b32_src1_zero_src2_literal_overlay() -> AmdgpuDescriptorOverlay:
             AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("src0")),
         ),
         asm_forms=_asm(
+            native_assembly_mnemonic="v_perm_b32",
             results=("dst",),
             operands=("src0",),
             immediates=("imm32",),
+            native_assembly_values=(
+                _native_result("dst"),
+                _native_operand("src0"),
+                _native_literal("0"),
+                _native_i64_immediate("imm32"),
+            ),
         ),
         immediates=(_LITERAL_U32_IMMEDIATE,),
         fixed_encoding_fields=(
@@ -3766,6 +3793,33 @@ def _v_mix_source_selectors(source_parts: tuple[str, str, str]) -> tuple[int, in
     return op_sel, op_sel_hi
 
 
+def _v_mix_asm(
+    op_sel: int,
+    op_sel_hi: int,
+    *,
+    result_part: str | None = None,
+    literal: bool = False,
+) -> tuple[AsmForm, ...]:
+    # The CDNA XML names these instructions V_MAD_MIX. The assembler
+    # spells them v_fma_mix and encodes the same half selectors as RDNA.
+    mnemonic = f"v_fma_mix{result_part}_f16" if result_part else "v_fma_mix_f32"
+    operands = ("a", "b") if literal else ("a", "b", "c")
+    values = [_native_result("dst"), *(_native_operand(name) for name in operands)]
+    if literal:
+        values.append(_native_i64_immediate("imm32"))
+    for name, bits in (("op_sel", op_sel), ("op_sel_hi", op_sel_hi)):
+        if bits:
+            selectors = ",".join(str((bits >> i) & 1) for i in range(3))
+            values.append(_native_modifier_literal(f"{name}:[{selectors}]"))
+    return _asm(
+        native_assembly_mnemonic=mnemonic,
+        results=("dst",),
+        operands=("acc", *operands) if result_part else operands,
+        immediates=("imm32",) if literal else (),
+        native_assembly_values=tuple(values),
+    )
+
+
 def _v_mix_ternary_overlay(
     source_parts: tuple[str, str, str],
     *,
@@ -3810,6 +3864,7 @@ def _v_mix_ternary_overlay(
                 size_exception_reason=_v_mix_source_size_reason(source_parts[2]),
             ),
         ),
+        asm_forms=_v_mix_asm(op_sel, op_sel_hi),
         fixed_encoding_fields=(
             (op_sel_field, op_sel),
             (op_sel_hi_field, op_sel_hi),
@@ -3892,11 +3947,7 @@ def _v_fma_mix_f32_src2_literal_overlay(
                 size_exception_reason=_v_mix_source_size_reason(source_parts[1]),
             ),
         ),
-        asm_forms=_asm(
-            results=("dst",),
-            operands=("a", "b"),
-            immediates=("imm32",),
-        ),
+        asm_forms=_v_mix_asm(op_sel, op_sel_hi, literal=True),
         immediates=(_LITERAL_U32_IMMEDIATE,),
         fixed_encoding_fields=(
             (op_sel_field, op_sel),
@@ -3995,7 +4046,7 @@ def _v_mix_half_result_overlay(
             Constraint(ConstraintKind.TIED, 0, 1),
             Constraint(ConstraintKind.DESTRUCTIVE, 0, 1),
         ),
-        asm_forms=_asm(results=("dst",), operands=("acc", "a", "b", "c")),
+        asm_forms=_v_mix_asm(op_sel, op_sel_hi, result_part=result_part),
         operand_forms=operand_forms,
         fixed_encoding_fields=(
             (op_sel_field, op_sel),
@@ -4065,11 +4116,7 @@ def _v_mix_half_result_src2_literal_overlay(
             Constraint(ConstraintKind.TIED, 0, 1),
             Constraint(ConstraintKind.DESTRUCTIVE, 0, 1),
         ),
-        asm_forms=_asm(
-            results=("dst",),
-            operands=("acc", "a", "b"),
-            immediates=("imm32",),
-        ),
+        asm_forms=_v_mix_asm(op_sel, op_sel_hi, result_part=result_part, literal=True),
         immediates=(_LITERAL_U32_IMMEDIATE,),
         fixed_encoding_fields=(
             (op_sel_field, op_sel),
@@ -6977,12 +7024,14 @@ def _v_cmp_source_inline_overlay(
                 for xml_field, _, operand in remaining_operands
             ),
         ),
-        asm_forms=_asm(
+        asm_forms=_v_source_immediate_asm(
+            f"v_cmp_{instruction_predicate}_{type_suffix}",
+            literal_field,
             mnemonic=f"v_cmp_{instruction_predicate}_{type_suffix}_{literal_source}_inline",
-            results=("mask",),
+            result="mask",
             operands=tuple(field_name for _, field_name, _ in remaining_operands),
-            immediates=(literal_operand,),
-            named_immediates=True,
+            immediate=literal_operand,
+            named_immediate=True,
         ),
         immediate_fields=(literal_field,),
         immediates=(replace(immediate, field_name=literal_operand),),
@@ -7006,83 +7055,43 @@ def _v_cmp_i32_source_overlays(
     )
 
 
-def _v_cmp_i32_source0_inline_vcc_overlay(
-    *, predicate: str, instruction_suffix: str, semantic_suffix: str
-) -> AmdgpuDescriptorOverlay:
-    instruction_predicate = instruction_suffix.lower()
-    return AmdgpuDescriptorOverlay(
-        descriptor_key=f"amdgpu.v_cmp_{predicate}_i32.src0_inline_vcc",
-        instruction_name=f"V_CMP_{instruction_suffix}_I32",
-        mnemonic=f"v_cmp_{instruction_predicate}_i32",
-        encoding_name="ENC_VOPC",
-        semantic_tag=f"cmp.i32.{semantic_suffix}",
-        schedule_class=_SCHEDULE_VALU,
-        operands=(AmdgpuOperandOverlay("VSRC1", _vgpr_operand("rhs")),),
-        implicit_operands=(_vcc_output(_vcc_result("mask"), operand_type="OPR_VCC"),),
-        asm_forms=_asm(
-            mnemonic=f"v_cmp_{instruction_predicate}_i32_src0_inline_vcc",
-            native_assembly_mnemonic=f"v_cmp_{instruction_predicate}_i32",
-            results=("mask",),
-            operands=("rhs",),
-            immediates=("lhs",),
-            named_immediates=True,
-            native_assembly_values=(
-                _native_result("mask"),
-                _native_i64_immediate("lhs"),
-                _native_operand("rhs"),
-            ),
-        ),
-        immediate_fields=("SRC0",),
-        immediates=(_source_inline_u32_immediate("lhs"),),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
-    )
-
-
-def _v_cmp_i32_source1_inline_vcc_overlay(
-    *, predicate: str, instruction_suffix: str, semantic_suffix: str
-) -> AmdgpuDescriptorOverlay:
-    instruction_predicate = instruction_suffix.lower()
-    return AmdgpuDescriptorOverlay(
-        descriptor_key=f"amdgpu.v_cmp_{predicate}_i32.src1_inline_vcc",
-        instruction_name=f"V_CMP_{instruction_suffix}_I32",
-        mnemonic=f"v_cmp_{instruction_predicate}_i32",
-        encoding_name="ENC_VOPC",
-        semantic_tag=f"cmp.i32.{semantic_suffix}",
-        schedule_class=_SCHEDULE_VALU,
-        operands=(AmdgpuOperandOverlay("VSRC1", _vgpr_operand("lhs")),),
-        implicit_operands=(_vcc_output(_vcc_result("mask"), operand_type="OPR_VCC"),),
-        asm_forms=_asm(
-            mnemonic=f"v_cmp_{instruction_predicate}_i32_src1_inline_vcc",
-            native_assembly_mnemonic=f"v_cmp_{instruction_predicate}_i32",
-            results=("mask",),
-            operands=("lhs",),
-            immediates=("rhs",),
-            named_immediates=True,
-            native_assembly_values=(
-                _native_result("mask"),
-                _native_i64_immediate("rhs"),
-                _native_operand("lhs"),
-            ),
-        ),
-        immediate_fields=("SRC0",),
-        immediates=(_source_inline_u32_immediate("rhs"),),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
-    )
-
-
 def _v_cmp_i32_equality_vcc_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
-    return tuple(
-        overlay_builder(
-            predicate=predicate,
-            instruction_suffix=instruction_suffix,
-            semantic_suffix=predicate,
-        )
-        for predicate, instruction_suffix in (("eq", "EQ"), ("ne", "NE"))
-        for overlay_builder in (
-            _v_cmp_i32_source0_inline_vcc_overlay,
-            _v_cmp_i32_source1_inline_vcc_overlay,
-        )
-    )
+    # Compact VOPC takes an immediate only in SRC0. EQ and NE can commute
+    # either Low operand into that slot while retaining the named argument.
+    overlays = []
+    for predicate in ("eq", "ne"):
+        mnemonic = f"v_cmp_{predicate}_i32"
+        for source, immediate, operand in (
+            ("src0", "lhs", "rhs"),
+            ("src1", "rhs", "lhs"),
+        ):
+            overlays.append(
+                AmdgpuDescriptorOverlay(
+                    descriptor_key=f"amdgpu.{mnemonic}.{source}_inline_vcc",
+                    instruction_name=mnemonic.upper(),
+                    mnemonic=mnemonic,
+                    encoding_name="ENC_VOPC",
+                    semantic_tag=f"cmp.i32.{predicate}",
+                    schedule_class=_SCHEDULE_VALU,
+                    operands=(AmdgpuOperandOverlay("VSRC1", _vgpr_operand(operand)),),
+                    implicit_operands=(
+                        _vcc_output(_vcc_result("mask"), operand_type="OPR_VCC"),
+                    ),
+                    asm_forms=_v_source_immediate_asm(
+                        mnemonic,
+                        "SRC0",
+                        mnemonic=f"{mnemonic}_{source}_inline_vcc",
+                        result="mask",
+                        operands=(operand,),
+                        immediate=immediate,
+                        named_immediate=True,
+                    ),
+                    immediate_fields=("SRC0",),
+                    immediates=(_source_inline_u32_immediate(immediate),),
+                    flags=(DescriptorFlag.DEAD_REMOVABLE,),
+                )
+            )
+    return tuple(overlays)
 
 
 def _v_cmp_u32_source_overlays(
@@ -7269,6 +7278,45 @@ def _v_cmp_class_mnemonic(bit_width: int, input_part: str) -> str:
     return f"{mnemonic}_input_high" if input_part == "high" else mnemonic
 
 
+def _v_cmp_class_asm(
+    bit_width: int,
+    input_part: str,
+    *,
+    immediate: str | None = None,
+    sdwa: bool = False,
+) -> tuple[AsmForm, ...]:
+    native_mnemonic = f"v_cmp_class_f{bit_width}"
+    mnemonic = _v_cmp_class_mnemonic(bit_width, input_part)
+    input_value = _native_operand("input")
+    modifiers = ()
+    if sdwa:
+        native_mnemonic += "_sdwa"
+        mnemonic += "_sdwa"
+        modifiers = (_native_modifier_literal("src0_sel:WORD_1 src1_sel:DWORD"),)
+    elif input_part == "high":
+        input_value = _native_register_part("input")
+    if immediate:
+        mnemonic += "_classes_inline" if immediate == "classes" else "_classes_lit"
+    return _asm(
+        mnemonic=mnemonic,
+        native_assembly_mnemonic=native_mnemonic
+        if mnemonic != native_mnemonic
+        else None,
+        results=("mask",),
+        operands=("input",) if immediate else ("input", "classes"),
+        immediates=(immediate,) if immediate else (),
+        named_immediates=immediate == "classes",
+        native_assembly_values=(
+            _native_result("mask"),
+            input_value,
+            _native_i64_immediate(immediate)
+            if immediate
+            else _native_operand("classes"),
+            *modifiers,
+        ),
+    )
+
+
 def _v_cmp_class_overlay(
     bit_width: int,
     *,
@@ -7311,6 +7359,7 @@ def _v_cmp_class_overlay(
                 ),
             ),
         ),
+        asm_forms=_v_cmp_class_asm(bit_width, input_part),
         fixed_encoding_fields=_v_cmp_class_fixed_fields(
             bit_width, input_part, op_sel_field
         ),
@@ -7336,13 +7385,7 @@ def _v_cmp_class_inline_overlay(
                 "SRC0", _v_cmp_class_input_operand(bit_width, input_part)
             ),
         ),
-        asm_forms=_asm(
-            mnemonic=(f"{_v_cmp_class_mnemonic(bit_width, input_part)}_classes_inline"),
-            results=("mask",),
-            operands=("input",),
-            immediates=("classes",),
-            named_immediates=True,
-        ),
+        asm_forms=_v_cmp_class_asm(bit_width, input_part, immediate="classes"),
         immediate_fields=("SRC1",),
         immediates=(replace(_SOURCE_INLINE_U32_IMMEDIATE, field_name="classes"),),
         fixed_encoding_fields=_v_cmp_class_fixed_fields(
@@ -7370,11 +7413,7 @@ def _v_cmp_class_literal_overlay(
                 "SRC0", _v_cmp_class_input_operand(bit_width, input_part)
             ),
         ),
-        asm_forms=_asm(
-            results=("mask",),
-            operands=("input",),
-            immediates=("imm32",),
-        ),
+        asm_forms=_v_cmp_class_asm(bit_width, input_part, immediate="imm32"),
         immediates=(_LITERAL_U32_IMMEDIATE,),
         fixed_encoding_fields=(
             *_v_cmp_class_fixed_fields(bit_width, input_part, op_sel_field),
@@ -7406,6 +7445,7 @@ def _v_cmp_class_f16_high_sdwa_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]
                 size_exception_reason=_V_CMP_CLASS_MASK_SOURCE_SIZE_REASON,
             ),
         ),
+        asm_forms=_v_cmp_class_asm(16, "high", sdwa=True),
         fixed_encoding_fields=_V_CMP_CLASS_F16_HIGH_SDWA_FIXED_FIELDS,
         operand_forms=(
             _literal_operand_form(
@@ -7421,12 +7461,7 @@ def _v_cmp_class_f16_high_sdwa_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]
         descriptor_key=f"{descriptor_key}.classes_inline",
         mnemonic="v_cmp_class_f16_input_high_sdwa_classes_inline",
         operands=register_overlay.operands[:2],
-        asm_forms=_asm(
-            results=("mask",),
-            operands=("input",),
-            immediates=("classes",),
-            named_immediates=True,
-        ),
+        asm_forms=_v_cmp_class_asm(16, "high", immediate="classes", sdwa=True),
         immediate_fields=("VSRC1",),
         immediates=(replace(_SOURCE_INLINE_U32_IMMEDIATE, field_name="classes"),),
         operand_forms=(),
@@ -7618,15 +7653,16 @@ def _v_cndmask_b32_source_inline_overlay(
             ),
             AmdgpuOperandOverlay("SRC2", _sgpr_predicate("mask", units=2)),
         ),
-        asm_forms=_asm(
+        asm_forms=_v_source_immediate_asm(
+            "v_cndmask_b32",
+            literal_field,
             mnemonic=f"v_cndmask_b32_{literal_source}_inline",
-            results=("dst",),
             operands=(
                 *(field_name for _, field_name, _ in remaining_operands),
                 "mask",
             ),
-            immediates=(literal_operand,),
-            named_immediates=True,
+            immediate=literal_operand,
+            named_immediate=True,
         ),
         immediate_fields=(literal_field,),
         immediates=(_source_inline_u32_immediate(literal_operand),),
@@ -7663,13 +7699,13 @@ def _v_cndmask_b32_source_literal_overlay(
             ),
             AmdgpuOperandOverlay("SRC2", _sgpr_predicate("mask", units=2)),
         ),
-        asm_forms=_asm(
-            results=("dst",),
+        asm_forms=_v_source_immediate_asm(
+            "v_cndmask_b32",
+            literal_field,
             operands=(
                 *(field_name for _, field_name, _ in remaining_operands),
                 "mask",
             ),
-            immediates=("imm32",),
         ),
         immediates=(_LITERAL_U32_IMMEDIATE,),
         fixed_encoding_fields=((literal_field, _predefined("SRC_LITERAL", "OPR_SRC")),),
@@ -7702,10 +7738,21 @@ def _v_cndmask_b32_literal_inline_overlay(
             AmdgpuOperandOverlay("SRC2", _sgpr_predicate("mask", units=2)),
         ),
         asm_forms=_asm(
+            native_assembly_mnemonic="v_cndmask_b32",
             results=("dst",),
             operands=("mask",),
             immediates=("imm32", inline_operand),
             named_immediates=True,
+            native_assembly_values=(
+                _native_result("dst"),
+                *(
+                    _native_i64_immediate(
+                        "imm32" if source == literal_source else inline_operand
+                    )
+                    for source in source_fields
+                ),
+                _native_operand("mask"),
+            ),
         ),
         immediate_fields=("LITERAL", inline_field),
         immediates=(
@@ -7775,19 +7822,13 @@ def _v_cndmask_b32_src0_inline_vcc_overlay() -> AmdgpuDescriptorOverlay:
             AmdgpuOperandOverlay("VSRC1", _vgpr_operand("true_value")),
         ),
         implicit_operands=(_vcc_input(_vcc_predicate("mask")),),
-        asm_forms=_asm(
+        asm_forms=_v_source_immediate_asm(
+            "v_cndmask_b32",
+            "SRC0",
             mnemonic="v_cndmask_b32_src0_inline_vcc",
-            native_assembly_mnemonic="v_cndmask_b32",
-            results=("dst",),
             operands=("true_value", "mask"),
-            immediates=("false_value",),
-            named_immediates=True,
-            native_assembly_values=(
-                _native_result("dst"),
-                _native_i64_immediate("false_value"),
-                _native_operand("true_value"),
-                _native_operand("mask"),
-            ),
+            immediate="false_value",
+            named_immediate=True,
         ),
         immediate_fields=("SRC0",),
         immediates=(_source_inline_u32_immediate("false_value"),),
@@ -7809,18 +7850,11 @@ def _v_cndmask_b32_src0_literal_vcc_overlay() -> AmdgpuDescriptorOverlay:
             AmdgpuOperandOverlay("VSRC1", _vgpr_operand("true_value")),
         ),
         implicit_operands=(_vcc_input(_vcc_predicate("mask")),),
-        asm_forms=_asm(
+        asm_forms=_v_source_immediate_asm(
+            "v_cndmask_b32",
+            "SRC0",
             mnemonic="v_cndmask_b32_src0_lit_vcc",
-            native_assembly_mnemonic="v_cndmask_b32",
-            results=("dst",),
             operands=("true_value", "mask"),
-            immediates=("imm32",),
-            native_assembly_values=(
-                _native_result("dst"),
-                _native_i64_immediate("imm32"),
-                _native_operand("true_value"),
-                _native_operand("mask"),
-            ),
         ),
         immediate_fields=("LITERAL",),
         immediates=(_LITERAL_U32_IMMEDIATE,),
@@ -8353,8 +8387,6 @@ __all__ = (
     "_v_cmp_f32_source_overlays",
     "_v_cmp_signed_overlay",
     "_v_cmp_i32_equality_vcc_overlays",
-    "_v_cmp_i32_source0_inline_vcc_overlay",
-    "_v_cmp_i32_source1_inline_vcc_overlay",
     "_v_cmp_i32_source_overlays",
     "_v_cmp_inline_operand_forms",
     "_v_cmp_overlays",

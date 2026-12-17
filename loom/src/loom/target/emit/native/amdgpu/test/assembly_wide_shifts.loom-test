@@ -1,3 +1,21 @@
+// GFX12 also accepts an e32 left shift. Both Low forms encode VOP3.
+// RUN: emit amdgpu-assembly @wide_shift_forms
+
+amdgpu.target<gfx1201> @target
+
+low.func.def target<amdgpu.rdna4.core>(@target) @wide_shift_forms(%value: reg<amdgpu.vgpr x2>, %count: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) asm {
+  %fixed = v_lshlrev_b64_src0_inline %value, 32
+  %varying = v_lshlrev_b64 %count, %value
+  return %fixed, %varying
+}
+
+// ----
+  v_lshlrev_b64_e64 v[0:1], v0, v[2:3]
+  v_lshlrev_b64_e64 v[2:3], 32, v[2:3]
+  s_endpgm
+
+// ====
+
 // RUN: emit amdgpu-native-words @wide_shifts_gfx942
 
 amdgpu.target<gfx942> @target

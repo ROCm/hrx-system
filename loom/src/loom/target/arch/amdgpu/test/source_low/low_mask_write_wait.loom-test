@@ -67,7 +67,7 @@ low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @scalar_compl
 .Lbb1:
   s_or_b64 s[2:3], s[0:1], s[0:1]
   s_and_b64 s[4:5], s[2:3], s[0:1]
-  v_cndmask_b32 v1, 0, v0, s[2:3]
+  v_cndmask_b32 v1, 0, v0, s2
   s_branch .Lbb1
 
 // ====
@@ -353,7 +353,7 @@ low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @reuse(%value
 
 // ----
   v_cndmask_b32 v0, 0, v0, vcc
-  s_mov_b32 vcc_lo, 1
+  s_mov_b32 vcc_lo, lit(0x1)
   s_waitcnt_depctr 0xff9e
   s_delay_alu instid0(VALU_DEP_1)
   v_cndmask_b32 v0, 0, v0, vcc
@@ -377,7 +377,7 @@ low.func.def schedule(locked) target<amdgpu.rdna3_5.core>(@target) @partial_vcc(
 
 // ----
   v_cndmask_b32 v1, 0, v0, vcc
-  s_mov_b32 vcc_lo, 1
+  s_mov_b32 vcc_lo, lit(0x1)
   s_waitcnt_depctr 0xff9e
   v_cmp_eq_i32 vcc, 0, v0
   s_waitcnt_depctr 0xff9d

@@ -534,7 +534,7 @@ low.func.def target<amdgpu.gfx11.generic.core>(@target) @uniform_branch_conditio
   s_cselect_b32 s8, s7, s6
   s_cmp_lt_i32 s0, s1
   s_delay_alu instid0(VALU_DEP_1)
-  v_cmp_lt_i32 s[0:1], v0, v1
+  v_cmp_lt_i32 s0, v0, v1
   s_cselect_b32 s7, s7, s6
   s_and_b32 s7, s8, s7
   s_cmp_lg_i32 s7, s6
@@ -552,7 +552,7 @@ low.func.def target<amdgpu.gfx11.generic.core>(@target) @uniform_branch_conditio
   v_mov_b32 v1, s2
   s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
   v_add_u32 v1, v1, v0
-  v_cndmask_b32 v1, v0, v1, s[0:1]
+  v_cndmask_b32 v1, v0, v1, s0
   global_store_b32 v0, v1, s[4:5] offset:0
   s_waitcnt_vscnt vscnt(0)
   s_endpgm

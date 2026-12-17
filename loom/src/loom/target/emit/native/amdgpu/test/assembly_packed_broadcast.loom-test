@@ -64,7 +64,7 @@ low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @half_literal(%
 }
 
 // ----
-  v_pk_fma_f16 v0, v0, v1, 13653 op_sel_hi:[0,1,0]
+  v_pk_fma_f16 v0, v0, v1, lit(0x3555) op_sel_hi:[0,1,0]
   s_endpgm
 
 // ====

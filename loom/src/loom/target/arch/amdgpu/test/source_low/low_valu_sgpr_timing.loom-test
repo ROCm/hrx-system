@@ -13,8 +13,8 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @compare_masks(%lhs: reg<amdgp
 }
 
 // ----
-  v_cmp_eq_f32 s[2:3], v0, v1
-  v_cmp_gt_f32 s[4:5], v0, v1
+  v_cmp_eq_f32 s2, v0, v1
+  v_cmp_gt_f32 s4, v0, v1
   s_delay_alu instid0(VALU_DEP_2) | instskip(NEXT) | instid1(VALU_DEP_1)
   s_and_b64 s[0:1], s[2:3], s[0:1]
   s_or_b64 s[0:1], s[4:5], s[0:1]
