@@ -1050,6 +1050,36 @@ TEST(StringViewTest, ParseDecimalRoundTripsEveryExponent) {
   }
 }
 
+TEST(StringViewTest, ParseFloatInRangeChecksRoundedMagnitude) {
+  auto check = [](const char* text, bool fits_f32, bool fits_f64) {
+    SCOPED_TRACE(text);
+    const iree_string_view_t input = iree_make_cstring_view(text);
+    float f32, checked_f32 = 42.0f;
+    double f64, checked_f64 = 42.0;
+    ASSERT_TRUE(iree_string_view_atof(input, &f32));
+    ASSERT_TRUE(iree_string_view_atod(input, &f64));
+    EXPECT_EQ(iree_string_view_atof_in_range(input, &checked_f32), fits_f32);
+    EXPECT_EQ(iree_string_view_atod_in_range(input, &checked_f64), fits_f64);
+    EXPECT_EQ(FloatBits(checked_f32), FloatBits(fits_f32 ? f32 : 42.0f));
+    EXPECT_EQ(DoubleBits(checked_f64), DoubleBits(fits_f64 ? f64 : 42.0));
+  };
+  // Explicit zero and nonfinite values have no rounding range error.
+  for (const char* text : {"-0e9999", "-0x0p-9999", " \t+inf\n", "-nan(42)",
+                           "1.4e-45", "0x1.000001p-150", "0x1.fffffeffp127"}) {
+    check(text, /*fits_f32=*/true, /*fits_f64=*/true);
+  }
+  // The same literal can be out of range at only the narrower width.
+  for (const char* text :
+       {"-1e39", "1e-46", "-0x1p-150", "0x1.ffffffp127", "-5e-324",
+        "0x1.0000000000001p-1075", "0x1.fffffffffffff7p1023"}) {
+    check(text, /*fits_f32=*/false, /*fits_f64=*/true);
+  }
+  for (const char* text :
+       {"1e309", "-1e-324", "0x1p-1075", "-0x1.fffffffffffff8p1023"}) {
+    check(text, /*fits_f32=*/false, /*fits_f64=*/false);
+  }
+}
+
 TEST(StringViewTest, ParseFloatRequiresCompleteValidSpelling) {
   const char* invalid_values[] = {
       "0x",    "0xp0",   "0x.p0",      "0x1",     "0x1.",     "0x1p", "0x1p+",
@@ -1057,26 +1087,25 @@ TEST(StringViewTest, ParseFloatRequiresCompleteValidSpelling) {
       ".",     ".e1",    "1e",         "99.9.9",  "1e999+",   "0,7",  "inf.",
       "infin", "nan(",   "nan(a-b)",   "nan(1)2", "nan(a b)",
   };
-  const std::string enormous = "0e-" + std::string(1000, '9') + "x";
-  for (iree_string_view_t text :
-       {iree_make_string_view("1\0.0", 4), iree_make_string_view(nullptr, 1),
-        iree_make_cstring_view(enormous.c_str())}) {
+  auto expect_invalid = [](iree_string_view_t text) {
     float f32 = 42;
     double f64 = 42;
     EXPECT_FALSE(iree_string_view_atof(text, &f32));
     EXPECT_FALSE(iree_string_view_atod(text, &f64));
     EXPECT_EQ(f32, 42);
     EXPECT_EQ(f64, 42);
-  }
+    EXPECT_FALSE(iree_string_view_atof_in_range(text, &f32));
+    EXPECT_FALSE(iree_string_view_atod_in_range(text, &f64));
+    EXPECT_EQ(f32, 42);
+    EXPECT_EQ(f64, 42);
+  };
+  const std::string enormous = "0e-" + std::string(1000, '9') + "x";
+  expect_invalid(iree_make_string_view("1\0.0", 4));
+  expect_invalid(iree_make_string_view(nullptr, 1));
+  expect_invalid(iree_make_cstring_view(enormous.c_str()));
   for (const char* text : invalid_values) {
-    float f32 = 42.0f;
-    double f64 = 42.0;
-    EXPECT_FALSE(iree_string_view_atof(iree_make_cstring_view(text), &f32))
-        << text;
-    EXPECT_FALSE(iree_string_view_atod(iree_make_cstring_view(text), &f64))
-        << text;
-    EXPECT_EQ(42.0f, f32) << text;
-    EXPECT_EQ(42.0, f64) << text;
+    SCOPED_TRACE(text);
+    expect_invalid(iree_make_cstring_view(text));
   }
 }
 

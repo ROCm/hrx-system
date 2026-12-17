@@ -17,6 +17,7 @@
 #if IREE_FLAGS_ENABLE_CLI == 1
 
 #include "iree/base/internal/debugging.h"
+#include "iree/base/internal/math.h"
 
 //===----------------------------------------------------------------------===//
 // Flag manipulation utilities
@@ -291,11 +292,20 @@ static iree_status_t iree_flag_parse(iree_flag_t* flag,
       *(int64_t*)flag->storage = value.size ? atoll(str_value) : 0;
       break;
     case IREE_FLAG_TYPE_float:
-      *(float*)flag->storage = value.size ? (float)atof(str_value) : 0.0f;
+    case IREE_FLAG_TYPE_double: {
+      const bool narrow = flag->type == IREE_FLAG_TYPE_float;
+      const bool parsed =
+          narrow ? iree_string_view_atof_in_range(value, flag->storage)
+                 : iree_string_view_atod_in_range(value, flag->storage);
+      if (!parsed) {
+        status = iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "flag '--%.*s' requires a representable %s value such as 1.0 "
+            "or 0x1p0",
+            (int)flag->name.size, flag->name.data, narrow ? "f32" : "f64");
+      }
       break;
-    case IREE_FLAG_TYPE_double:
-      *(double*)flag->storage = value.size ? atof(str_value) : 0.0;
-      break;
+    }
     case IREE_FLAG_TYPE_string: {
       iree_host_size_t str_length = value.size;
       if (str_length > 2) {
@@ -319,6 +329,38 @@ static iree_status_t iree_flag_parse(iree_flag_t* flag,
   return status;
 }
 
+// Flag dumps are valid flag files. Widen binary32 in integer arithmetic to
+// keep subnormals even on threads that flush denormal operands to zero.
+static void iree_flag_print_float(FILE* file, const iree_flag_t* flag) {
+  const bool narrow = flag->type == IREE_FLAG_TYPE_float;
+  uint64_t bits;
+  if (narrow) {
+    uint32_t narrow_bits;
+    memcpy(&narrow_bits, flag->storage, sizeof(narrow_bits));
+    bits = iree_math_make_f64_bits_from_f32_bits(narrow_bits);
+  } else {
+    memcpy(&bits, flag->storage, sizeof(bits));
+  }
+  double value;
+  memcpy(&value, &bits, sizeof(value));
+  // 9 or 17 significant digits suffice for a binary32 or binary64 round trip.
+  // At most 24 characters are needed including the sign, point, and exponent.
+  char literal[32];
+  iree_snprintf(literal, sizeof(literal), "%.*g", narrow ? 9 : 17, value);
+  fprintf(file, "=%s", literal);
+
+  // %g preserves the NaN sign but omits the payload. Widening moved binary32
+  // payload bits left by the difference in fraction widths.
+  const uint64_t exponent_mask = UINT64_C(0x7FF0000000000000);
+  if ((bits & exponent_mask) == exponent_mask) {
+    const uint64_t payload =
+        (bits & UINT64_C(0x0007FFFFFFFFFFFF)) >> (narrow ? 52 - 23 : 0);
+    if (payload) {
+      fprintf(file, "(0x%" PRIx64 ")", payload);
+    }
+  }
+}
+
 // Prints a flag value to |file| (like 'true' or '5.43').
 static void iree_flag_print(FILE* file, iree_flag_t* flag) {
   if (flag->type == IREE_FLAG_TYPE_callback) {
@@ -340,10 +382,8 @@ static void iree_flag_print(FILE* file, iree_flag_t* flag) {
       fprintf(file, "=%" PRId64, *(int64_t*)flag->storage);
       break;
     case IREE_FLAG_TYPE_float:
-      fprintf(file, "=%g", *(float*)flag->storage);
-      break;
     case IREE_FLAG_TYPE_double:
-      fprintf(file, "=%g", *(double*)flag->storage);
+      iree_flag_print_float(file, flag);
       break;
     case IREE_FLAG_TYPE_string:
       fprintf(file, "=\"%s\"", *(const char**)flag->storage);

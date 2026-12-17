@@ -165,6 +165,8 @@ iree_runtime_cc_test(
     deps = [
         ":value_io",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:fpu_state",
+        "//runtime/src/iree/base/tooling:flags",
         "//runtime/src/iree/hal",
         "//runtime/src/iree/hal/memory:heap_pool",
         "//runtime/src/iree/io:file_handle",

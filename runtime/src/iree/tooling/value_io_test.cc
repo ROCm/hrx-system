@@ -6,11 +6,14 @@
 
 #include "iree/tooling/value_io.h"
 
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
 #include "iree/base/api.h"
+#include "iree/base/internal/fpu_state.h"
+#include "iree/base/tooling/flags.h"
 #include "iree/hal/memory/heap_pool.h"
 #include "iree/io/file_contents.h"
 #include "iree/testing/gtest.h"
@@ -165,6 +168,123 @@ TEST_F(ValueIOTest, WritesAbiWords) {
   float round_trip_f32 = 0.0f;
   memcpy(&round_trip_f32, words, sizeof(round_trip_f32));
   EXPECT_EQ(round_trip_f32, 3.5f);
+}
+
+// Both ordinary flags and typed kernel inputs consume the same numeric text.
+IREE_FLAG(float, scalar_f32, 0.0f, "Binary32 scalar.");
+IREE_FLAG(double, scalar_f64, 0.0, "Binary64 scalar.");
+
+static Status ParseFlag(std::string argument) {
+  char program[] = "value_io_test";
+  char* args[] = {program, argument.data(), nullptr};
+  char** argv = args;
+  int argc = 2;
+  return Status(iree_flags_parse(IREE_FLAGS_PARSE_MODE_DEFAULT, &argc, &argv));
+}
+
+template <typename T>
+static T LoadBits(const void* storage) {
+  T bits;
+  std::memcpy(&bits, storage, sizeof(bits));
+  return bits;
+}
+
+static void ExpectScalarBits(const std::string& spec, uint64_t expected) {
+  SCOPED_TRACE(spec);
+  IREE_ASSERT_OK(ParseFlag("--scalar_" + spec));
+  iree_tooling_value_t value;
+  IREE_ASSERT_OK(iree_tooling_value_spec_parse(
+      iree_make_string_view(spec.data(), spec.size()), &value));
+  uint32_t words[2];
+  iree_host_size_t word_count;
+  IREE_ASSERT_OK(iree_tooling_value_write_abi_words(
+      &value, IREE_ARRAYSIZE(words), words, &word_count));
+  if (value.kind == IREE_TOOLING_VALUE_KIND_F32) {
+    ASSERT_EQ(word_count, 1u);
+    EXPECT_EQ(words[0], expected);
+    EXPECT_EQ(LoadBits<uint32_t>(&FLAG_scalar_f32), expected);
+  } else {
+    ASSERT_EQ(value.kind, IREE_TOOLING_VALUE_KIND_F64);
+    ASSERT_EQ(word_count, 2u);
+    EXPECT_EQ(LoadBits<uint64_t>(words), expected);
+    EXPECT_EQ(LoadBits<uint64_t>(&FLAG_scalar_f64), expected);
+  }
+}
+
+TEST(ToolingFloatTest, FlagsAndKernelArgumentsAgreeBitForBit) {
+  // Rounding through double would make this an exact binary32 tie.
+  ExpectScalarBits("f32=1.0000000596046448", 0x3F800001);
+  ExpectScalarBits("f32=.7", 0x3F333333);
+  ExpectScalarBits("f64=+7e-1", UINT64_C(0x3FE6666666666666));
+  ExpectScalarBits("f32=1.4e-45", 1);
+  ExpectScalarBits("f64=-5e-324", UINT64_C(0x8000000000000001));
+  ExpectScalarBits("f32=-0e9999", 0x80000000);
+  ExpectScalarBits("f64=-0x0p-9999", UINT64_C(0x8000000000000000));
+  ExpectScalarBits("f32=0X1P0", 0x3F800000);
+  ExpectScalarBits("f64=-0x1.8p0", UINT64_C(0xBFF8000000000000));
+  ExpectScalarBits("f32=0x1.000001p-150", 1);
+  ExpectScalarBits("f64=0x1.0000000000001p-1075", 1);
+  ExpectScalarBits("f32=-infinity", 0xFF800000);
+  ExpectScalarBits("f64=+inf", UINT64_C(0x7FF0000000000000));
+  ExpectScalarBits("f32=NaN(42)", 0x7FC0002A);
+  ExpectScalarBits("f64=-nan(0x7b)", UINT64_C(0xFFF800000000007B));
+
+  const std::string zeros(1024, '0');
+  ExpectScalarBits("f32=1.000000059604644775390625" + zeros + "1", 0x3F800001);
+  ExpectScalarBits("f64=7" + zeros + "e-1025", UINT64_C(0x3FE6666666666666));
+}
+
+TEST(ToolingFloatTest, RejectsMalformedAndOutOfRangeInput) {
+  FLAG_scalar_f32 = 2.0f;
+  FLAG_scalar_f64 = 3.0;
+  iree_tooling_value_t value;
+  for (const char* spec :
+       {"f32=", "f64=oops", "f32=0,7", "f64=0,7", "f32=1x", "f64=1e", "f32=0x",
+        "f64=0x1p", "f32=1e39", "f64=-1e309", "f32=1e-46", "f64=-1e-324",
+        "f32=0x1p-150", "f64=-0x1p-1075", "f32=0x1.ffffffp127", "f64=-0x1p1024",
+        "f32=0x3f800000", "f64=-0x1.8"}) {
+    SCOPED_TRACE(spec);
+    EXPECT_THAT(Status(iree_tooling_value_spec_parse(IREE_SV(spec), &value)),
+                StatusIs(StatusCode::kInvalidArgument));
+    EXPECT_THAT(ParseFlag(std::string("--scalar_") + spec),
+                StatusIs(StatusCode::kInvalidArgument));
+    EXPECT_EQ(FLAG_scalar_f32, 2.0f);
+    EXPECT_EQ(FLAG_scalar_f64, 3.0);
+  }
+  EXPECT_THAT(
+      Status(iree_tooling_value_spec_parse(IREE_SVL("f64=1\0x"), &value)),
+      StatusIs(StatusCode::kInvalidArgument));
+}
+
+TEST_F(ValueIOTest, FloatingPointFlagsRoundTripThroughFlagFile) {
+  temp_paths_.emplace_back("iree_float_flags");
+  const std::string& path = temp_paths_.back().path();
+  const char* const literals[][2] = {
+      {"0x1.000002p0", "0x1.0000000000001p0"},      {"0x1p-149", "0x1p-1074"},
+      {"0x1.fffffep127", "0x1.fffffffffffffp1023"}, {"-0", "-inf"},
+      {"-nan(0x123456)", "nan(0x123456789abcd)"},
+  };
+  for (const auto& pair : literals) {
+    SCOPED_TRACE(pair[0]);
+    IREE_ASSERT_OK(ParseFlag(std::string("--scalar_f32=") + pair[0]));
+    IREE_ASSERT_OK(ParseFlag(std::string("--scalar_f64=") + pair[1]));
+    const uint32_t expected32 = LoadBits<uint32_t>(&FLAG_scalar_f32);
+    const uint64_t expected64 = LoadBits<uint64_t>(&FLAG_scalar_f64);
+    FILE* file = fopen(path.c_str(), "w");
+    ASSERT_NE(file, nullptr);
+    // Even the widening of a float for printing must preserve subnormals.
+    const iree_fpu_state_t saved =
+        iree_fpu_state_push(IREE_FPU_STATE_FLAG_FLUSH_DENORMALS_TO_ZERO);
+    iree_flags_dump(IREE_FLAG_DUMP_MODE_DEFAULT, file);
+    iree_fpu_state_pop(saved);
+    ASSERT_EQ(fclose(file), 0);
+
+    FLAG_scalar_f32 = 0;
+    FLAG_scalar_f64 = 0;
+    IREE_ASSERT_OK(ParseFlag("--flagfile=" + path));
+    EXPECT_EQ(LoadBits<uint32_t>(&FLAG_scalar_f32), expected32);
+    EXPECT_EQ(LoadBits<uint64_t>(&FLAG_scalar_f64), expected64);
+  }
 }
 
 TEST_F(ValueIOTest, ParsesInlineBufferView) {
