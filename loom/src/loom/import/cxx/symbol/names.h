@@ -18,6 +18,10 @@ namespace loom::cxx_import {
 // Whether a nonempty spelling can be printed and parsed as one Loom symbol.
 bool is_symbol_name(std::string_view name);
 
+// Replaces bytes outside [A-Za-z0-9_] with underscores in a generated
+// symbol or value name. Resolve symbol collisions after normalization.
+void normalize_private_name(std::string& name);
+
 // Owns the shared output namespace for functions and configuration symbols.
 // Declaration admission reserves explicit names before any reachable private
 // helper receives a generated name. Source objects outlive this owner; output
