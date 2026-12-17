@@ -36,6 +36,7 @@ loom_check_test_suite(
         "f32_wide_arithmetic.loom-test",
         "f32_wide_nonlinear.loom-test",
         "floating_fma.loom-test",
+        "floating_product_cost.loom-test",
         "function_storage.loom-test",
         "fused_packet_memory.loom-test",
         "immutable_gather.loom-test",

@@ -15,6 +15,9 @@
 extern "C" {
 #endif
 
+// Architectural core program-memory capacity in bytes.
+#define LOOM_AIE2P_CORE_PROGRAM_MEMORY_SIZE 16384u
+
 // Dense build-local physical-register identifier. Machine register IDs form
 // the stable prefix of the Low descriptor physical-register rows; Low may
 // append allocation-only aggregate rows that have no native encoding.

@@ -1,0 +1,131 @@
+// RUN: emit source-low target=amd.xdna.aie2p:core output=none
+
+// Widened operands alone do not authorize ignoring the sign of zero.
+func.def @missing_permission(%a: vector<16xbf16>, %b: vector<16xbf16>, %c: vector<16xf32>) -> (vector<16xf32>) {
+  %lhs = vector.extf %a : vector<16xbf16> to vector<16xf32>
+  %rhs = vector.extf %b : vector<16xbf16> to vector<16xf32>
+  // ERROR@+1: XDNA/067 {multiplies="0", fmas="16", capacity="16384"}
+  %result = vector.fmaf<nnan|ninf|afn> %lhs, %rhs, %c : vector<16xf32>
+  func.return %result : vector<16xf32>
+}
+
+// ====
+
+// RUN: emit source-low target=amd.xdna.aie2p:core output=none
+
+// Permissions do not authorize rounding arbitrary F32 inputs to BF16.
+func.def @full_width_factors(%a: vector<16xf32>, %b: vector<16xf32>, %c: vector<16xf32>) -> (vector<16xf32>) {
+  // ERROR@+1: XDNA/067 {fmas="16"}
+  %result = vector.fmaf<nnan|ninf|nsz|afn> %a, %b, %c : vector<16xf32>
+  func.return %result : vector<16xf32>
+}
+
+// ====
+
+// RUN: emit source-low target=amd.xdna.aie2p:core output=none
+
+func.def @fused_reduction(%a: vector<17xf32>, %b: vector<17xf32>, %c: f32) -> (f32) {
+  // ERROR@+1: XDNA/067 {fmas="17"}
+  %result = vector.dotf %a, %b, %c : vector<17xf32>, vector<17xf32>, f32
+  func.return %result : f32
+}
+
+// ====
+
+// RUN: emit source-low target=amd.xdna.aie2p:core output=none
+
+// Reassembling 31 independent products costs more code than chaining 31.
+func.def @independent_products(%a: vector<31xf32>, %b: vector<31xf32>) -> (vector<31xf32>) {
+  // ERROR@+1: XDNA/067 {multiplies="31", fmas="0"}
+  %result = vector.mulf %a, %b : vector<31xf32>
+  func.return %result : vector<31xf32>
+}
+
+// ====
+
+// RUN: emit source-low target=amd.xdna.aie2p:core diagnostics=all output=none
+
+func.def @squares(%a: vector<31xf32>) -> (vector<31xf32>) {
+  // REMARK@+1: XDNA/068 {multiplies="31", fmas="0"}
+  %result = vector.mulf %a, %a : vector<31xf32>
+  func.return %result : vector<31xf32>
+}
+
+// ====
+
+// RUN: emit source-low target=amd.xdna.aie2p:core diagnostics=all output=none
+
+func.def @broadcast_factor(%a: vector<28xf32>, %factor: f32) -> (vector<28xf32>) {
+  %b = vector.splat %factor : vector<28xf32>
+  // REMARK@+1: XDNA/068 {multiplies="28"}
+  %result = vector.mulf %a, %b : vector<28xf32>
+  func.return %result : vector<28xf32>
+}
+
+// ====
+
+// RUN: emit source-low target=amd.xdna.aie2p:core diagnostics=all output=none
+
+func.def @reuse_all_fma_inputs(%a: vector<16xf32>) -> (vector<16xf32>) {
+  // REMARK@+1: XDNA/068 {fmas="16"}
+  %result = vector.fmaf %a, %a, %a : vector<16xf32>
+  func.return %result : vector<16xf32>
+}
+
+// ====
+
+// RUN: emit source-low target=amd.xdna.aie2p:core output=none
+
+// Only the final product in each lane is assembled. Both copies cost code.
+func.def @chained_scales(%row: f32, %columns: vector<16xf32>, %values: vector<16xf32>) -> (vector<16xf32>) {
+  %rows = vector.splat %row : vector<16xf32>
+  %scales = vector.mulf %rows, %columns : vector<16xf32>
+  // ERROR@+1: XDNA/067 {multiplies="32", fmas="0"}
+  %result = vector.mulf %scales, %values : vector<16xf32>
+  func.return %result : vector<16xf32>
+}
+
+// ====
+
+// RUN: emit source-low target=amd.xdna.aie2p:core output=none
+
+// Each operation fits individually. Together they exhaust the product budget.
+func.def @mixed_products(%a: vector<12xf32>, %b: vector<12xf32>, %c: vector<12xf32>) -> (vector<12xf32>) {
+  %first = vector.mulf %a, %b : vector<12xf32>
+  // ERROR@+1: XDNA/067 {multiplies="12", fmas="12"}
+  %second = vector.fmaf %first, %a, %c : vector<12xf32>
+  func.return %second : vector<12xf32>
+}
+
+// ====
+
+// RUN: emit source-low target=amd.xdna.aie2p:core diagnostics=all output=none
+
+// The smaller reduction stays below the remark threshold.
+func.def @short_reduction(%a: vector<7xf32>) -> (f32) {
+  %identity = scalar.constant 1.0 : f32
+  %result = vector.reduce<mulf> %a, %identity : vector<7xf32>, f32
+  func.return %result : f32
+}
+
+// ====
+
+// RUN: emit source-low target=amd.xdna.aie2p:core diagnostics=all output=none
+
+func.def @product_reduction(%a: vector<32xf32>) -> (f32) {
+  %identity = scalar.constant 1.0 : f32
+  // REMARK@+1: XDNA/068 {multiplies="31", fmas="0"}
+  %result = vector.reduce<mulf> %a, %identity : vector<32xf32>, f32
+  func.return %result : f32
+}
+
+// ====
+
+// RUN: emit source-low target=amd.xdna.aie2p:core diagnostics=all output=none
+
+// Only the extracted lane needs a product.
+func.def @single_lane(%a: vector<16xf32>, %b: vector<16xf32>, %c: vector<16xf32>) -> (f32) {
+  %values = vector.fmaf %a, %b, %c : vector<16xf32>
+  %result = vector.extract %values[0] : vector<16xf32> -> f32
+  func.return %result : f32
+}

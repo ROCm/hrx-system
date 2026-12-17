@@ -296,14 +296,11 @@ static iree_status_t loom_low_lower_report_prepare_selected_plan(
       loom_low_lower_selected_plan_rule_set(selected_plan);
   const loom_low_lower_rule_t* rule =
       loom_low_lower_selected_plan_rule(selected_plan);
-  const bool is_elided = iree_any_bit_set(selected_plan->flags,
-                                          LOOM_LOW_LOWER_SELECTED_PLAN_ELIDED);
-  const bool has_target_plan =
-      selected_plan->kind == LOOM_LOW_LOWER_SELECTED_PLAN_CALLBACK ||
-      selected_plan->kind == LOOM_LOW_LOWER_SELECTED_PLAN_DESCRIPTOR_MATRIX;
-  const loom_low_lower_plan_t target_plan =
-      has_target_plan ? loom_low_lower_selected_plan_target(selected_plan)
-                      : loom_low_lower_plan_empty();
+  const loom_low_lower_selected_plan_view_t selection =
+      loom_low_lower_selected_plan_view(selected_plan);
+  const bool is_elided = selection.elided;
+  const loom_low_lower_plan_t target_plan = selection.plan;
+  const bool has_target_plan = !loom_low_lower_plan_is_empty(target_plan);
   if (has_target_plan) {
     row.plan_id = target_plan.id;
   }
@@ -333,7 +330,7 @@ static iree_status_t loom_low_lower_report_prepare_selected_plan(
       row.plan_key = loom_low_lower_rule_set_string(
           rule_set, rule_set->report_key_string_refs[report_key_index]);
     }
-    if (rule->emit_count != 0 &&
+    if (selection.rule_emit_count != 0 &&
         selected_plan->data.rule.resolved_emits != NULL) {
       const uint16_t primary_emit_ordinal =
           loom_low_lower_rule_primary_emit_ordinal(rule);

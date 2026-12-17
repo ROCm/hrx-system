@@ -332,6 +332,14 @@ retained. Explicit **Scalar lane expansion** feedback remains separate: even a
 short scalarization can replace a useful vector path. Retained source warnings
 remain available if compilation subsequently fails.
 
+On AIE2P, `suggest` estimates the share of each linked function's code
+used by scalar software products from their share of its static Low
+operations. Above 4 KiB, a quarter of tile program memory,
+`aie2p.software_products` cites the counts and encoded size in either report
+mode. Instruction packing and register moves make the byte share approximate.
+The finding explains when [native F32 products](../targets/xdna.md#f32-products-on-aie2p)
+are possible and how to reuse the software sequence for strict results.
+
 [Alignment findings](compile-report-queries.md#find-transfers-limited-by-alignment)
 identify the address to check when alignment ruled out an otherwise eligible
 vector transfer or a target used scalar accesses below its minimum vector

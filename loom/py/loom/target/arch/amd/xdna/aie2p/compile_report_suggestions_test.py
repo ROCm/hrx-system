@@ -129,6 +129,61 @@ def test_experimental_mode_surfaces_small_repeated_dma_tasks() -> None:
     )
 
 
+def test_software_products_are_priced_per_placed_function() -> None:
+    report = _compile_report()
+    report["mode"] = "summary"
+    report["entries"]["rows"][0]["code_byte_count"] = 898 + 8192
+    helper = {"function": "projection_body", "worker_index": 0, "code_byte_count": 8192}
+    report["pipeline_plans"][0]["placed_functions"] = [
+        {"function": "projection", "worker_index": 0, "code_byte_count": 898},
+        helper,
+    ]
+    rows = [
+        {
+            "index": index,
+            "function": name,
+            "source_op": op,
+            "selection": "rule",
+            "selected_op_count": count,
+            "emitted_low_op_count": count * length,
+            "maximum_emitted_low_op_count": length,
+        }
+        for index, (name, op, count, length) in enumerate(
+            [
+                ("projection_body", "scalar.mulf", 8, 121),
+                ("projection_body", "scalar.fmaf", 4, 234),
+                ("projection_body", "vector.mulf", 24, 4),
+                ("projection", "scalar.fmaf", 1, 234),
+            ]
+        )
+    ]
+    report["source_low"] = {"selection_summaries": {"count": len(rows), "rows": rows}}
+
+    def products():
+        result = suggest_compile_report(parse_compile_report(report))
+        return [
+            row
+            for row in result.suggestions
+            if row.suggestion_id == "aie2p.software_products"
+        ]
+
+    (product,) = products()
+    assert product.entry_name == "projection_body (worker 0)"
+    assert "1,904 of 2,000" in product.action
+    assert "BF16-exact" in product.action and "nnan|ninf|nsz|afn" in product.action
+    assert [item.value for item in product.evidence] == [8192, 968, 936]
+
+    del helper["code_byte_count"]
+    assert not products()
+    helper["code_byte_count"] = 8192
+
+    # Exactly a quarter tile. Neither runtime repetitions, native packets,
+    # nor a different function's products should count against this body.
+    rows[0]["dynamic_emitted_low_op_count"] = 96800
+    rows[2].update(selected_op_count=476, emitted_low_op_count=1904)
+    assert not products()
+
+
 def test_empty_packets_are_scoped_to_one_repeated_native_loop() -> None:
     report = _compile_report()
     report["pipeline_plans"][0]["placed_functions"] = [

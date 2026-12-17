@@ -22,9 +22,6 @@ extern "C" {
 // Sentinel used when a physical slot was synthesized by the target planner.
 #define LOOM_AIE2P_BUNDLE_PLAN_PACKET_NONE UINT32_MAX
 
-// Architectural core program-memory capacity in bytes.
-#define LOOM_AIE2P_CORE_PROGRAM_MEMORY_SIZE 16384u
-
 enum loom_aie2p_planned_slot_flag_bits_e {
   // Slot is a planner-synthesized architectural NOP.
   LOOM_AIE2P_PLANNED_SLOT_FLAG_SYNTHETIC_NOP = 1u << 0,

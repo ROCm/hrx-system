@@ -358,3 +358,21 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @flushed_widening_
   %result = vmac.bf16x64 %seed, %25, %30, %31
   return %result
 }
+
+// ====
+
+// RUN: emit source-low target=amd.xdna.aie2p:core output=low
+
+func.def @widened_product(%left: vector<4x16xbf16>, %right: vector<4x16xbf16>) -> (vector<4x16xf32>) {
+  %a = vector.extf %left : vector<4x16xbf16> to vector<4x16xf32>
+  %b = vector.extf %right : vector<4x16xbf16> to vector<4x16xf32>
+  %result = vector.mulf<nnan|ninf|nsz|afn> %a, %b : vector<4x16xf32>
+  func.return %result : vector<4x16xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @widened_product(%left: reg<aie2p.vec256 x4>, %right: reg<aie2p.vec256 x4>) -> (reg<aie2p.mbms x4>) asm {
+  %9 = mova.i32 60
+  %result = vmul.bf16x64 %left, %right, %9
+  return %result
+}

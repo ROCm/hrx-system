@@ -4,9 +4,10 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Native widened BF16 fused arithmetic on AIE2P."""
+"""Native widened BF16 products and fused multiply-add on AIE2P."""
 
 from itertools import product
+from typing import Literal
 
 from loom.dialect.vector import defs as vector
 from loom.scalar_type import ScalarTypeKind
@@ -49,18 +50,21 @@ def _operation(key: str, source: ValueRef, result: ValueRef) -> EmitDescriptorOp
     )
 
 
-def _fma_rule(
+def _product_rule(
     minimum: int,
     maximum: int,
     *,
-    zero: bool,
+    addend: Literal["absent", "zero", "input"],
     origins: tuple[bool, bool],
     seed_in_accumulator: bool,
     result_in_accumulator: bool,
     operands_in_accumulator: tuple[bool, bool],
 ) -> DescriptorRule:
     width = 64 if maximum > 32 else 32
-    operation = "multiply" if zero else "accumulate"
+    multiply = addend == "absent"
+    accumulate = addend == "input"
+    inputs = ("lhs", "rhs") if multiply else ("a", "b", "c")
+    operation = "accumulate" if accumulate else "multiply"
     descriptor = _descriptor(f"{operation}.bf16x{width}.configured")
     f32_type = Vector(
         "f32", minimum_static_elements=minimum, maximum_static_elements=maximum
@@ -70,12 +74,12 @@ def _fma_rule(
     )
     emits: list[ContractEmit] = []
     guards = [
-        *(Guard.value_type(name, f32_type) for name in ("a", "b", "c", "result")),
+        *(Guard.value_type(name, f32_type) for name in (*inputs, "result")),
         *(
             Guard.instance_flags_has_all("fastmath", flag)
             for flag in ("afn", "nnan", "ninf", "nsz")
         ),
-        *((Guard.value_float_equals("c", 0.0),) if zero else ()),
+        *((Guard.value_float_equals("c", 0.0),) if addend == "zero" else ()),
     ]
     operands = {"acc": ValueRef.temporary("control")}
     if maximum <= 16:
@@ -84,13 +88,13 @@ def _fma_rule(
                 "result", "aie2p.ebmll" if result_in_accumulator else "aie2p.vec256"
             )
         )
-        if not zero:
+        if accumulate:
             guards.append(
                 Guard.low_value_register_class(
                     "c", "aie2p.ebmll" if seed_in_accumulator else "aie2p.vec256"
                 )
             )
-    if not zero:
+    if accumulate:
         operands["acc1"] = emit_f32_full_accumulator_operand(
             ValueRef.operand("c"), "seed", maximum, seed_in_accumulator, emits
         )
@@ -103,7 +107,7 @@ def _fma_rule(
             )
         )
     for name, field, origin, in_accumulator in zip(
-        ("a", "b"), ("s1", "s2"), origins, operands_in_accumulator, strict=True
+        inputs[:2], ("s1", "s2"), origins, operands_in_accumulator, strict=True
     ):
         if origin:
             guards.append(Guard.exact_lane_origin_type(name, bf16_type))
@@ -169,28 +173,30 @@ def _fma_rule(
             emits,
         )
     return DescriptorRule(
-        source_op=vector.vector_fmaf,
+        source_op=vector.vector_mulf if multiply else vector.vector_fmaf,
         descriptor=descriptor,
-        priority=sum(origins) + int(zero),
+        priority=sum(origins) + int(addend == "zero"),
         guards=tuple(guards),
         emit=tuple(emits),
-        report_key="native_bf16_widening_fma",
+        report_key="native_bf16_widening_mul"
+        if multiply
+        else "native_bf16_widening_fma",
     )
 
 
-AIE2P_FLOATING_FMA_RULES = (
+AIE2P_FLOATING_PRODUCT_RULES = (
     *(
-        _fma_rule(
+        _product_rule(
             minimum,
             maximum,
-            zero=zero,
+            addend=addend,
             origins=origins,
             seed_in_accumulator=seed,
             result_in_accumulator=result,
             operands_in_accumulator=carriers,
         )
         for minimum, maximum in ((1, 16), (17, 31), (32, 32), (33, 64))
-        for zero in (False, True)
+        for addend in ("input", "zero", "absent")
         for origins in product((False, True), repeat=2)
         for carriers in product(
             *(
@@ -198,7 +204,7 @@ AIE2P_FLOATING_FMA_RULES = (
                 for origin in origins
             )
         )
-        for seed in ((False, True) if maximum <= 16 and not zero else (False,))
+        for seed in ((False, True) if maximum <= 16 and addend == "input" else (False,))
         for result in ((False, True) if maximum <= 16 else (False,))
     ),
 )

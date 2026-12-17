@@ -282,6 +282,42 @@ view offset. It adds no alignment requirement to the external binding.
 The [conversion example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/floating_conversion.loom)
 compares the result bit for bit with a backwards scalar loop.
 
+## F32 products on AIE2P
+
+AIE2P can multiply two BF16 vectors into F32 or add their product to
+an F32 accumulator. Widen the factors and put the floating-point
+permissions on the operation that uses them.
+
+```loom
+%a = vector.extf %left : vector<16xbf16> to vector<16xf32>
+%b = vector.extf %right : vector<16xbf16> to vector<16xf32>
+%product = vector.mulf<nnan|ninf|nsz|afn> %a, %b : vector<16xf32>
+%next = vector.fmaf<nnan|ninf|nsz|afn> %a, %b, %sum : vector<16xf32>
+```
+
+Use these flags only when inputs and results are finite, the sign of
+zero is immaterial, and the native approximation, including subnormal
+flushing, is acceptable. In C++, a statement can carry
+`[[loom::fastmath("nnan", "ninf", "nsz", "afn")]]`. Loom also needs
+proof that **both** factors are exactly representable in BF16. A
+widening like the one above or a constant such as `1.5` supplies that
+proof. The F32 constant `0.123` would lose precision in BF16. The
+flags alone never authorize that rounding.
+
+Strict multiplication and FMA can require long sequences of integer
+instructions. For a strict calculation or an ordered reduction, a
+scalar loop without unrolling reuses one copy of the sequence for all
+iterations.
+
+Each tile has 16 KiB of program memory. After native selection, Loom
+estimates the total size of the scalar software products in each function.
+Above 4 KiB, optional operand-form diagnostics include the `XDNA/068`
+remark. At 14 KiB or more, compilation stops with `XDNA/067` at the
+expression that crossed the limit. The complete linked worker must
+also fit in 16 KiB.
+[Compile report suggestions](../workflows/compile-reports.md#spot-expensive-math-and-scalar-fallback)
+identify expensive software products in successfully compiled workers.
+
 ## Floating-point dot products
 
 Use `vector.dot2f` to accumulate adjacent pairs of BF16 or FP16
