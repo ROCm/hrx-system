@@ -269,6 +269,12 @@ TEST_F(RegexBranches, NestedPrioritiesFollowThePreviousSibling) {
   CheckAllBoundaries("\u00E9x!\u00E9x", {"\u00E9", "\u00E9x"});
 }
 
+// Each term can match empty, but each also has a real path or assertion.
+TEST_F(RegexBranches, OptionalAndConditionalPathsArePreserved) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(a(?:x{0}|é)b?c|q(?:$))"));
+  CheckAllBoundaries("ac aéc abc aébc q!q", {"ac", "aéc", "abc", "aébc", "q"});
+}
+
 TEST_F(RegexBranches, RepeatedLookaheadGuardsTheNextIteration) {
   ASSERT_NO_FATAL_FAILURE(Compile(R"((?i:(\p{L}(?!x))+))"));
   CheckAllBoundaries("\u00E9aXb\u00E9x", {"\u00E9", "Xb", "x"});

@@ -125,8 +125,11 @@ static bool iree_tokenizer_regex_parser_add_child(
     iree_tokenizer_regex_parser_t* parser,
     iree_tokenizer_regex_ast_node_t* parent,
     iree_tokenizer_regex_ast_node_t* child) {
-  if (!child) {
-    return false;
+  // An empty term in a sequence cannot hide the preceding lookahead.
+  // In an alternation the same empty term is still a viable path.
+  if (parent->type == IREE_TOKENIZER_UTIL_REGEX_AST_CONCAT &&
+      child->type == IREE_TOKENIZER_UTIL_REGEX_AST_EMPTY) {
+    return true;
   }
 
   iree_host_size_t count = parent->data.compound.child_count;
@@ -287,6 +290,9 @@ static iree_tokenizer_regex_ast_node_t* iree_tokenizer_regex_parser_parse_atom(
                       : "unbalanced parentheses");
         return NULL;
       }
+      if (!lookahead && inner->type == IREE_TOKENIZER_UTIL_REGEX_AST_EMPTY) {
+        return inner;
+      }
       iree_tokenizer_regex_ast_node_t* node =
           iree_tokenizer_regex_parser_node_allocate(
               parser,
@@ -355,25 +361,24 @@ iree_tokenizer_regex_parser_parse_quantified(
     return atom;
   }
 
-  // Check for nested quantifiers: (expr+)+ or similar.
-  // These cause exponential DFA state explosion and are never needed for
-  // tokenizer patterns. Reject with a clear error.
-  if (atom->type == IREE_TOKENIZER_UTIL_REGEX_AST_GROUP) {
-    iree_tokenizer_regex_ast_node_t* group_child = atom->data.group_child;
-    // Unwrap through single-element CONCAT if present.
-    if (group_child &&
-        group_child->type == IREE_TOKENIZER_UTIL_REGEX_AST_CONCAT &&
-        group_child->data.compound.child_count == 1) {
-      group_child = group_child->data.compound.children[0];
-    }
-    if (group_child &&
-        group_child->type == IREE_TOKENIZER_UTIL_REGEX_AST_QUANTIFIER) {
-      iree_tokenizer_regex_parser_set_error(
-          parser, atom->source_position,
-          "nested quantifiers like (a+)+ cause exponential state explosion; "
-          "rewrite pattern");
-      return NULL;
-    }
+  // Neither zero copies nor copies of an unconditional empty expression
+  // can consume input or impose an assertion. Fold before repeat expansion.
+  if (!tok->value.quantifier.max ||
+      atom->type == IREE_TOKENIZER_UTIL_REGEX_AST_EMPTY) {
+    iree_tokenizer_regex_parser_advance(parser);
+    return iree_tokenizer_regex_parser_node_allocate(
+        parser, IREE_TOKENIZER_UTIL_REGEX_AST_EMPTY, atom->source_position);
+  }
+
+  // Directly quantifying an already quantified group is outside the
+  // supported grammar. A compound group can still contain quantified terms.
+  if (atom->type == IREE_TOKENIZER_UTIL_REGEX_AST_GROUP &&
+      atom->data.group_child->type ==
+          IREE_TOKENIZER_UTIL_REGEX_AST_QUANTIFIER) {
+    iree_tokenizer_regex_parser_set_error(
+        parser, atom->source_position,
+        "nested quantifiers like (a+)+ are unsupported");
+    return NULL;
   }
 
   iree_tokenizer_regex_ast_node_t* node =
@@ -383,9 +388,7 @@ iree_tokenizer_regex_parser_parse_quantified(
   if (!node) {
     return NULL;
   }
-  if (tok->value.quantifier.max) {
-    node->lookahead = atom->lookahead;
-  }
+  node->lookahead = atom->lookahead;
   node->data.quantifier.child = atom;
   node->data.quantifier.min = tok->value.quantifier.min;
   node->data.quantifier.max = tok->value.quantifier.max;
@@ -453,8 +456,9 @@ iree_tokenizer_regex_parser_parse_concat(
     }
   }
 
-  // Return first directly if no additional items were parsed.
-  if (!concat) {
+  // Return a lone term directly. If every term was empty the first
+  // already represents the whole sequence.
+  if (!concat || !concat->data.compound.child_count) {
     return first;
   }
 
@@ -511,6 +515,7 @@ iree_tokenizer_regex_parser_parse_alternation(
     return NULL;
   }
 
+  bool all_empty = first->type == IREE_TOKENIZER_UTIL_REGEX_AST_EMPTY;
   alt->lookahead = first->lookahead;
   if (!iree_tokenizer_regex_parser_add_child(parser, alt, first)) {
     return NULL;
@@ -523,6 +528,7 @@ iree_tokenizer_regex_parser_parse_alternation(
     if (!branch) {
       return NULL;
     }
+    all_empty &= branch->type == IREE_TOKENIZER_UTIL_REGEX_AST_EMPTY;
     if (branch->lookahead.type != alt->lookahead.type ||
         branch->lookahead.data != alt->lookahead.data) {
       alt->lookahead.type = IREE_TOKENIZER_REGEX_MIXED_LOOKAHEAD;
@@ -533,7 +539,7 @@ iree_tokenizer_regex_parser_parse_alternation(
     }
   }
 
-  return alt;
+  return all_empty ? first : alt;
 }
 
 //===----------------------------------------------------------------------===//

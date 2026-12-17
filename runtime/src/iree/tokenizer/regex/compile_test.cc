@@ -486,6 +486,7 @@ TEST(Compile, MaximalLiteralRunProducesIdenticalDfa) {
   } cases[] = {
       {R"((?:\r?\n)+(?!\r?\n))", R"((?:\r?\n)+)"},
       {R"((?:ab){2,}(?!ab))", R"((?:ab){2,})"},
+      {R"((?:a{0}bc)+(?!a{0}bc))", R"((?:bc)+)"},
       {R"((?i:(?:ab?ac{1,3}a)+(?!ab?ac{1,3}a)))", R"((?i:(?:ab?ac{1,3}a)+))"},
       {R"(((?:x?y)+(?!((x){0,1}y))))", R"((?:x?y)+)"},
   };
@@ -995,6 +996,29 @@ TEST(Compile, Qwen2PatternCompiles) {
 //===----------------------------------------------------------------------===//
 // Parser API Tests
 //===----------------------------------------------------------------------===//
+
+// A compound of unconditional no-ops must collapse before counted terms
+// are expanded by the NFA builder. Exercise large counts in the parser only.
+TEST(Parse, UnconditionalEmptyTermsReduceToOneEmptyExpression) {
+  iree_arena_block_pool_t pool;
+  iree_arena_block_pool_initialize(4096, iree_allocator_system(), &pool);
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(&pool, &arena);
+  for (const char* pattern :
+       {"()", "a{0}", "(?:b{0}c{0})+", "(?:b{0}|){1,4}",
+        "(?:()|(?:a{0}b{0})*)?", "((a{0}b{0}){65534}c{0}){65534}"}) {
+    SCOPED_TRACE(pattern);
+    iree_tokenizer_regex_ast_node_t* ast = nullptr;
+    IREE_EXPECT_OK(iree_tokenizer_regex_parse(IREE_SV(pattern), false, &arena,
+                                              &ast, nullptr));
+    EXPECT_NE(ast, nullptr);
+    if (ast) {
+      EXPECT_EQ(ast->type, IREE_TOKENIZER_UTIL_REGEX_AST_EMPTY);
+    }
+  }
+  iree_arena_deinitialize(&arena);
+  iree_arena_block_pool_deinitialize(&pool);
+}
 
 TEST(Parse, NullArenaReturnsError) {
   iree_tokenizer_regex_ast_node_t* ast = nullptr;

@@ -190,6 +190,8 @@ TEST(TokenizerRegexTest, OverlappingClassesPreserveBpeInput) {
       {R"([\u0080-\u00FF]x|\\p{L}y)", "aéxéy±x±yb", {0, 5, 4, 1}},
       {R"((?i:[^a\u00E9])+)", "xA±aéyb", {6, 0, 2}},
       {R"(\u00E9x$|\u00E9(?!q)|\\p{L}x)", "aéxbéx", {0, 3, 1}},
+      {R"((é(?!q))b{0}|éx)", "aéxb", {0, 3, 1}},
+      {R"(é(?!q)(?:()|b{0}c{0}){1,4}|éx)", "aéxb", {0, 3, 1}},
       {R"(\\p{Z}|\\p{C})", "a\u00A0é\u0085b", {0, 2, 1}},
   };
   // With no merges, removing delimiters before BPE and deleting their text
