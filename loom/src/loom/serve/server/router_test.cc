@@ -1256,11 +1256,23 @@ TEST_P(HttpRouterTest, RejectsAmbiguousSelectorsWithoutInvokingModels) {
 }
 
 TEST_P(HttpRouterTest, SelectorErrorsBelongToTheirCaller) {
+  // The decoded selector borrows router scratch. Its prefix is a real model.
+  const std::string selector =
+      R"(a\u0000caller-selector\"\\)" + std::string(2048, 'x');
   const auto reply =
-      Read(Send("POST", "/v1/test", R"({"model":"caller-selector"})"));
-  ASSERT_EQ(reply.find("HTTP/1.1 404"), 0u);
-  EXPECT_NE(reply.find("caller-selector"), std::string::npos);
-  EXPECT_NE(reply.find("model_not_found"), std::string::npos);
+      Read(Send("POST", "/v1/test", R"({"model":")" + selector + R"("})"));
+  ASSERT_EQ(reply.find("HTTP/1.1 404"), 0u) << reply;
+  EXPECT_NE(
+      reply.find(
+          R"("message":"model ')" + selector +
+          R"(' was not found. List available model IDs with GET /v1/models","code":"model_not_found")"),
+      std::string::npos)
+      << reply;
+
+  const auto ambiguous = Read(Send("POST", "/tokenize", R"({"content":"a"})"));
+  EXPECT_EQ(ambiguous.find("HTTP/1.1 400"), 0u);
+  EXPECT_NE(ambiguous.find("Specify a model ID from GET /v1/models"),
+            std::string::npos);
 
   ObservationClient observer;
   ASSERT_NO_FATAL_FAILURE(observer.Open(server_));
@@ -1431,7 +1443,8 @@ class HttpRouterAllocationFailureTest : public HttpRouterTest {
     auto* fixture = static_cast<HttpRouterAllocationFailureTest*>(self);
     if ((command == IREE_ALLOCATOR_COMMAND_REALLOC &&
          fixture->fail_growth_.exchange(false)) ||
-        (command == IREE_ALLOCATOR_COMMAND_CALLOC &&
+        ((command == IREE_ALLOCATOR_COMMAND_CALLOC ||
+          command == IREE_ALLOCATOR_COMMAND_MALLOC) &&
          fixture->fail_allocation_.exchange(false))) {
       return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                               "router allocator detail");
@@ -1452,9 +1465,24 @@ class HttpRouterAllocationFailureTest : public HttpRouterTest {
   loom_runtime_host_t* host_ = nullptr;
   // Reject one output growth, leaving error delivery and later requests live.
   std::atomic<bool> fail_growth_{false};
-  // Refuse the initial live observation allocation after router startup.
+  // Refuse one router allocation after startup.
   std::atomic<bool> fail_allocation_{false};
 };
+
+TEST_P(HttpRouterAllocationFailureTest,
+       MissingModelKeepsItsCodeIfTheExplanationCannotBeAllocated) {
+  ASSERT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
+  fail_allocation_.store(true);
+  const auto reply = Read(Send("GET", "/v1/models/" + std::string(1024, 'x')));
+  ASSERT_EQ(reply.find("HTTP/1.1 404"), 0u) << reply;
+  EXPECT_NE(reply.find(R"("message":"NOT_FOUND","code":"model_not_found")"),
+            std::string::npos);
+  EXPECT_EQ(reply.find("router allocator detail"), std::string::npos);
+  const auto history = Read(Send("GET", "/logz"));
+  EXPECT_NE(history.find(R"("status":5)"), std::string::npos);
+  EXPECT_NE(history.find(R"("status":8)"), std::string::npos);
+  EXPECT_EQ(history.find("router allocator detail"), std::string::npos);
+}
 
 TEST_P(HttpRouterAllocationFailureTest,
        SelectorAndObservationFailuresKeepTheirCausesLocal) {
