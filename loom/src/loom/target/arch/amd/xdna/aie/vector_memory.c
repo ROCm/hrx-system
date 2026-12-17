@@ -14,6 +14,30 @@
 #include "loom/transforms/vector/to_scalar.h"
 #include "loom/util/fact_vector_partition.h"
 
+// A full Y store can terminate a narrowing expression. Wider native
+// stores consume computed partitions or decomposable arithmetic that
+// needs indexed lanes. Leave intact matrix products and copies in CM.
+static bool loom_aie_native_store_uses_packets(
+    const loom_target_legalization_context_t* context, loom_value_id_t value,
+    uint64_t bit_count) {
+  if (bit_count <= 1024) {
+    return bit_count == 1024;
+  }
+  if (bit_count > context->vector_packet_policy->maximum_indexed_bit_count) {
+    const loom_op_t* producer =
+        loom_rewriter_value_defining_op(context->rewriter, value);
+    if (producer &&
+        iree_any_bit_set(loom_op_effective_traits(context->module, producer),
+                         LOOM_TRAIT_DECOMPOSABLE)) {
+      return true;
+    }
+  }
+  const loom_value_fact_vector_partition_t partition =
+      loom_value_fact_table_query_vector_partition(context->fact_table, value);
+  return iree_any_bit_set(
+      partition.flags, LOOM_VALUE_FACT_VECTOR_PARTITION_FLAG_COMPUTED_PACKETS);
+}
+
 iree_status_t loom_aie_legalize_vector_memory(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
@@ -36,23 +60,11 @@ iree_status_t loom_aie_legalize_vector_memory(
   const bool native_store = store && context->contract_query_result->outcome ==
                                          LOOM_TARGET_CONTRACT_QUERY_LEGAL;
   if (native_store) {
-    // A full vector can terminate a wider expression, e.g. 64 F32 lanes
-    // narrowed to BF16. Wider native stores move intact accumulators directly
-    // unless a computed partition can write the packets without reassembly.
     const uint64_t width =
         (uint64_t)loom_type_dim_static_size_at(type, 0) * bits;
-    if (width < 1024) {
+    if (!loom_aie_native_store_uses_packets(
+            context, loom_vector_store_value(op), width)) {
       return iree_ok_status();
-    }
-    if (width > 1024) {
-      const loom_value_fact_vector_partition_t partition =
-          loom_value_fact_table_query_vector_partition(
-              context->fact_table, loom_vector_store_value(op));
-      if (!iree_any_bit_set(
-              partition.flags,
-              LOOM_VALUE_FACT_VECTOR_PARTITION_FLAG_COMPUTED_PACKETS)) {
-        return iree_ok_status();
-      }
     }
   } else {
     out_result->action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT;
@@ -72,6 +84,13 @@ iree_status_t loom_aie_legalize_vector_memory(
   const bool can_expand =
       (!shaped || context->mode == LOOM_TARGET_LEGALIZATION_MODE_FINAL) &&
       loom_target_legalization_op_has_source_vector_carriers(context, op);
+  // Accumulator transfers must be legal over the entire authored extent.
+  // Projected memory contracts check this before an invalid address could
+  // be split into many independently illegal scalar accesses.
+  const bool accumulator =
+      can_expand && loom_type_rank(type) == 1 &&
+      (uint64_t)loom_type_dim_static_size_at(type, 0) * bits >
+          policy->maximum_indexed_bit_count;
   bool rewritten = false;
   if (shaped && can_expand) {
     IREE_RETURN_IF_ERROR(
@@ -83,10 +102,11 @@ iree_status_t loom_aie_legalize_vector_memory(
           loom_vector_packet_legalize_store(context, op, policy, &rewritten));
     } else {
       IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_load(
-          context, op, policy, /*require_native_memory=*/false, &rewritten));
+          context, op, policy, /*require_native_memory=*/accumulator,
+          &rewritten));
     }
   }
-  if (!rewritten && !native_store && can_expand) {
+  if (!rewritten && !native_store && can_expand && !accumulator) {
     if (context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER) {
       out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
     } else if (store) {

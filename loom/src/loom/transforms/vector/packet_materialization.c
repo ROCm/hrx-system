@@ -492,17 +492,38 @@ static iree_status_t loom_vector_packet_materialize_memory_load(
   return iree_ok_status();
 }
 
+iree_status_t loom_vector_packet_allocate_op(loom_builder_t* builder,
+                                             const loom_op_t* source,
+                                             loom_type_t result_type,
+                                             loom_op_t** out_op) {
+  loom_op_t* packet = NULL;
+  IREE_RETURN_IF_ERROR(loom_builder_allocate_op(
+      builder, source->kind, source->operand_count, source->result_count,
+      /*region_count=*/0, /*tied_result_count=*/0, source->attribute_count,
+      source->location, &packet));
+  packet->instance_flags = source->instance_flags;
+  if (source->attribute_count) {
+    memcpy(loom_op_attrs(packet), loom_op_const_attrs(source),
+           source->attribute_count * sizeof(loom_attribute_t));
+  }
+  for (uint16_t i = 0; i < source->result_count; ++i) {
+    IREE_RETURN_IF_ERROR(loom_builder_define_value(
+        builder, result_type, &loom_op_results(packet)[i]));
+  }
+  *out_op = packet;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_vector_packet_materialize_simple_op(
     loom_vector_packetization_t* packetization, loom_op_t* op,
     const loom_vector_packet_slice_t* slice,
     loom_vector_packetized_value_t* packetized_value) {
   loom_builder_t* builder = &packetization->context->rewriter->builder;
   loom_op_t* packet_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_builder_allocate_op(
-      builder, op->kind, op->operand_count, op->result_count,
-      /*region_count=*/0, /*tied_result_count=*/0, op->attribute_count,
-      op->location, &packet_op));
-  packet_op->instance_flags = op->instance_flags;
+  IREE_RETURN_IF_ERROR(loom_vector_packet_allocate_op(
+      builder, op,
+      loom_vector_packet_type(packetized_value->source_type, slice->lane_count),
+      &packet_op));
   const loom_value_id_t* source_operands = loom_op_const_operands(op);
   for (uint16_t operand_index = 0; operand_index < op->operand_count;
        ++operand_index) {
@@ -512,17 +533,8 @@ static iree_status_t loom_vector_packet_materialize_simple_op(
     IREE_ASSERT(operand->packet.vector != LOOM_VALUE_ID_INVALID);
     loom_op_operands(packet_op)[operand_index] = operand->packet.vector;
   }
-  if (op->attribute_count != 0) {
-    memcpy(loom_op_attrs(packet_op), loom_op_const_attrs(op),
-           op->attribute_count * sizeof(loom_attribute_t));
-  }
-  const loom_type_t packet_type =
-      loom_vector_packet_type(packetized_value->source_type, slice->lane_count);
-  IREE_RETURN_IF_ERROR(loom_builder_define_value(
-      builder, packet_type, &packetized_value->packet.vector));
-  loom_op_results(packet_op)[0] = packetized_value->packet.vector;
-  IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, packet_op));
-  return iree_ok_status();
+  packetized_value->packet.vector = loom_op_const_results(packet_op)[0];
+  return loom_builder_finalize_op(builder, packet_op);
 }
 
 static iree_status_t loom_vector_packet_materialize_literal_splat(

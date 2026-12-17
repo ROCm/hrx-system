@@ -34,6 +34,14 @@ typedef struct loom_vector_packet_dynamic_lane_domain_t {
   uint32_t lane_offset_count;
 } loom_vector_packet_dynamic_lane_domain_t;
 
+// Allocates a packet-sized instance of a decomposable operation, retaining
+// its flags, attributes, and location. The caller supplies packet operands
+// and finalizes the operation after all their definitions dominate it.
+iree_status_t loom_vector_packet_allocate_op(loom_builder_t* builder,
+                                             const loom_op_t* source,
+                                             loom_type_t result_type,
+                                             loom_op_t** out_op);
+
 // Intersects retained dynamic-offset facts with the valid origins for a packet
 // of |packet_lane_count| lanes within a |source_lane_count|-lane vector.
 bool loom_vector_packet_dynamic_lane_domain(

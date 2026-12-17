@@ -478,6 +478,7 @@ static_assert(IREE_ARRAYSIZE(kAie2pVectorPacketLaneCounts) <=
               "packet lane candidates exceed the shared planner capacity");
 
 static const loom_target_vector_packet_policy_t kAie2pVectorPacketPolicy = {
+    .maximum_indexed_bit_count = 2048,
     .native_bit_counts = kAie2pVectorPacketBitCounts,
     .native_lane_counts = kAie2pVectorPacketLaneCounts,
     .index_bit_count = LOOM_AIE2P_INDEX_CARRIER_BIT_COUNT,

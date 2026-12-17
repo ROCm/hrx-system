@@ -527,3 +527,67 @@ func.def target(@core) @divmod(%v: vector<4xi64>) -> (vector<4xi64>, vector<4xi6
   }
   func.return %q, %r : vector<4xi64>, vector<4xi64>
 }
+
+// ====
+
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,cse,dce
+
+// Matrix storage holds all 64 lanes. A generated lane loop can only
+// index ordinary vector registers. Keep a single packet live per store.
+func.def @word_products(%input: buffer, %output: buffer) {
+  %a, %b = buffer.assume.alignment %input, %output {minimum_alignment = 128} : buffer, buffer
+  %src, %dst = buffer.assume.noalias %a, %b : buffer, buffer
+  %base = index.constant 0 : offset
+  %lhs = buffer.view %src[%base] : buffer -> view<64xi32>
+  %out = buffer.view %dst[%base] : buffer -> view<64xi32>
+  %x = vector.load %lhs[0] : view<64xi32> -> vector<64xi32>
+  %product = vector.muli %x, %x : vector<64xi32>
+  vector.store %product, %out[0] : vector<64xi32>, view<64xi32>
+  func.return
+}
+
+// ----
+func.def @word_products(%input: buffer, %output: buffer) {
+  %a, %b = buffer.assume.alignment %input, %output {minimum_alignment = 128} : buffer, buffer
+  %src, %dst = buffer.assume.noalias %a, %b : buffer, buffer
+  %base = index.constant 0 : offset
+  %lhs = buffer.view %src[%base] : buffer -> view<64xi32>
+  %out = buffer.view %dst[%base] : buffer -> view<64xi32>
+  %11 = index.constant 0 : index
+  %12 = index.constant 64 : index
+  %13 = index.constant 32 : index
+  scf.for %14 = [%11 to %12 step %13] {
+    %15 = vector.load %lhs[%14] : view<64xi32> -> vector<32xi32>
+    %16 = vector.muli %15, %15 : vector<32xi32>
+    vector.store %16, %out[%14] : vector<32xi32>, view<64xi32>
+  }
+  func.return
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,cse,dce
+
+// The pair escapes to the caller. Project contiguous intervals together,
+// then restore both row-major result shapes.
+func.def @divide_tile(%x: vector<8x8xi32>, %y: vector<8x8xi32>) -> (vector<8x8xi32>, vector<8x8xi32>) {
+  %q, %r = vector.divremui %x, %y : vector<8x8xi32>
+  func.return %q, %r : vector<8x8xi32>, vector<8x8xi32>
+}
+
+// ----
+func.def @divide_tile(%x: vector<8x8xi32>, %y: vector<8x8xi32>) -> (vector<8x8xi32>, vector<8x8xi32>) {
+  %6 = vector.bitcast %x : vector<8x8xi32> to vector<64xi32>
+  %7 = vector.bitcast %y : vector<8x8xi32> to vector<64xi32>
+  %8 = vector.slice %6[0] : vector<64xi32> -> vector<32xi32>
+  %9 = vector.slice %7[0] : vector<64xi32> -> vector<32xi32>
+  %10, %11 = vector.divremui %8, %9 : vector<32xi32>
+  %12 = vector.slice %6[32] : vector<64xi32> -> vector<32xi32>
+  %13 = vector.slice %7[32] : vector<64xi32> -> vector<32xi32>
+  %14, %15 = vector.divremui %12, %13 : vector<32xi32>
+  %16 = vector.concat<0> %10, %14 : vector<32xi32>, vector<32xi32> -> vector<64xi32>
+  %q = vector.bitcast %16 : vector<64xi32> to vector<8x8xi32>
+  %18 = vector.concat<0> %11, %15 : vector<32xi32>, vector<32xi32> -> vector<64xi32>
+  %r = vector.bitcast %18 : vector<64xi32> to vector<8x8xi32>
+  func.return %q, %r : vector<8x8xi32>, vector<8x8xi32>
+}

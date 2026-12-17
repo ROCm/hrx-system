@@ -15,6 +15,7 @@
 #include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
+#include "loom/ops/view/reference.h"
 #include "loom/transforms/vector/packet_load.h"
 #include "loom/transforms/vector/packet_materialization.h"
 #include "loom/transforms/vector/packet_plan.h"
@@ -1574,6 +1575,19 @@ iree_status_t loom_vector_packet_legalize_store(
   packetization.selection_flags =
       LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_NON_DECOMPOSABLE |
       LOOM_VECTOR_PACKET_SELECTION_FLAG_CONSUME_ALL_LANES;
+  if (policy->maximum_indexed_bit_count) {
+    const uint32_t bits = loom_vector_packet_element_bit_count(
+        policy, loom_type_element_type(store_footprint.vector_type));
+    if ((uint64_t)shape.lane_count * bits > policy->maximum_indexed_bit_count) {
+      packetization.selection_flags |=
+          LOOM_VECTOR_PACKET_SELECTION_FLAG_BOUNDED_LANES;
+    }
+    if (shape.lane_count < (LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT + 1u) *
+                               shape.chunk_lane_count) {
+      packetization.selection_flags |=
+          LOOM_VECTOR_PACKET_SELECTION_FLAG_STATIC_PREFIX;
+    }
+  }
   packetization.captured_value_location = op->location;
   if (scalar_memory_for_compute &&
       support == LOOM_VECTOR_PACKET_MEMORY_NATIVE &&
@@ -1698,10 +1712,30 @@ iree_status_t loom_vector_packet_legalize_store(
       loom_vector_packet_requires_static_slices(&packetization);
   const bool overlap_bitcasts =
       prefer_static_bitcasts && packetization.contains_lane_bitcast;
+  // A short native prefix leaves the independent transfers visible to
+  // scheduling. Its partial tail is emitted once in either case.
+  const bool short_native =
+      iree_any_bit_set(packetization.selection_flags,
+                       LOOM_VECTOR_PACKET_SELECTION_FLAG_STATIC_PREFIX) &&
+      shape.lane_count < (LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT + 1u) *
+                             shape.chunk_lane_count;
   if (static_expansion_is_bounded &&
       (!can_interleave || has_snapshots || has_captured_values ||
-       requires_static_slices || overlap_bitcasts)) {
-    if (can_interleave && (has_snapshots || has_captured_values)) {
+       requires_static_slices || overlap_bitcasts || short_native)) {
+    // A split transfer needs additional registers to assemble its pieces.
+    // Consume each packet immediately when the destination may need those
+    // registers, rather than keeping all results live through the stores.
+    const bool split_store =
+        short_native && can_interleave &&
+        loom_view_reference_indexed_alignment(
+            context->fact_table, context->module, store_footprint.view,
+            store_footprint.static_indices, store_footprint.dynamic_indices) <
+            ((uint64_t)shape.chunk_lane_count *
+                 store_footprint.vector_access.element_bit_count +
+             7u) /
+                8u;
+    if (can_interleave &&
+        (has_snapshots || has_captured_values || split_store)) {
       IREE_RETURN_IF_ERROR(loom_vector_packet_static_interleaved_store(
           &packetization, &store_footprint, &shape, store_cache_policy, op));
     } else {
@@ -1749,7 +1783,8 @@ iree_status_t loom_vector_packet_legalize_store(
   // the full packets evenly so the short suffix is unchanged.
   uint32_t loop_chunks = 1;
   if (overlap_bitcasts && !has_snapshots) {
-    for (uint32_t group = 4; group > 1; group >>= 1) {
+    for (uint32_t group = LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT; group > 1;
+         group >>= 1) {
       if (full_chunks % group == 0 &&
           packetization.value_count <=
               (LOOM_VECTOR_PACKET_DYNAMIC_WINDOW_OP_LIMIT + 2u) / group - 3u) {

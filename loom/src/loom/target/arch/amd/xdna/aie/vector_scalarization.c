@@ -1,0 +1,75 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "loom/target/arch/amd/xdna/aie/vector_scalarization.h"
+
+#include "loom/transforms/vector/shape_legalization.h"
+#include "loom/transforms/vector/target_legalization.h"
+
+// Only homogeneous binary operations reach this policy. Give a store first
+// claim on the full graph. If a tuple escapes, partition the producer while
+// the separate consumers can still use its contiguous result intervals.
+iree_status_t loom_aie_legalize_indexed_binary(
+    uint32_t max_unrolled_lanes, loom_target_legalization_context_t* context,
+    loom_op_t* op, loom_target_legalizer_result_t* out_result) {
+  if ((context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL &&
+       op->result_count == 1) ||
+      context->source_function_has_unsupported_vector_carrier) {
+    return loom_vector_legalize_bounded_lanes(max_unrolled_lanes, context, op,
+                                              out_result);
+  }
+  const loom_type_t type =
+      loom_module_value_type(context->module, loom_op_const_results(op)[0]);
+  const uint32_t bits = loom_scalar_type_bitwidth(loom_type_element_type(type));
+  uint64_t lanes = 0;
+  if (loom_type_static_element_count(type, &lanes) && lanes &&
+      lanes <= UINT32_MAX) {
+    uint32_t capacity =
+        context->vector_packet_policy->maximum_indexed_bit_count / bits;
+    // Both cores index X/Y registers. AIE2P can also index a larger
+    // accumulator, but only for payloads with an accumulator carrier.
+    if (capacity > 1024u / bits && lanes > 1024u / bits &&
+        !loom_target_legalization_has_source_vector_carrier(
+            context,
+            loom_type_shaped_1d(LOOM_TYPE_VECTOR, loom_type_element_type(type),
+                                loom_dim_pack_static(capacity), 0),
+            LOOM_VALUE_ID_INVALID)) {
+      capacity = 1024u / bits;
+    }
+    if (lanes > capacity || loom_type_rank(type) > 1) {
+      bool rewritten = false;
+      IREE_RETURN_IF_ERROR(loom_vector_static_shape_project_binary(
+          context, op, (uint32_t)lanes, capacity, &rewritten));
+      *out_result = (loom_target_legalizer_result_t){
+          .action = rewritten ? LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN
+                              : LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT};
+      return iree_ok_status();
+    }
+  }
+  return loom_vector_legalize_bounded_lanes(max_unrolled_lanes, context, op,
+                                            out_result);
+}
+
+// Even narrow scalar division expands into estimates and corrections.
+// Reuse the divider and its scalar registers across all lanes of the packet.
+iree_status_t loom_aie_legalize_lane_division(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  const loom_scalar_type_t element = loom_type_element_type(
+      loom_module_value_type(context->module, loom_op_const_results(op)[0]));
+  const uint32_t limit = element == LOOM_SCALAR_TYPE_I64 ? 1 : 4;
+  return loom_aie_legalize_indexed_binary(limit, context, op, out_result);
+}
+
+// Up to four scalar products or word-pair shifts can overlap in registers.
+// Keep larger inputs packed and extract just the current lane in a loop.
+iree_status_t loom_aie_legalize_lane_arithmetic(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  return loom_aie_legalize_indexed_binary(4, context, op, out_result);
+}

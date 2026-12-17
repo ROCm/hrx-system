@@ -221,18 +221,55 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @slide(%a: r
 
 // ====
 
-// RUN: emit source-low output=none
+// RUN: emit source-low output=module
 
 aie4.target<core> @core
 
-// The second half would wrap the signed index at 2^19.
-func.def target(@core) @index_overflow(%input: buffer, %output: buffer) {
+// The high half exceeds the signed displacement but fits an SRAM pointer.
+func.def target(@core) @large_tile_offset(%input: buffer, %output: buffer) {
   %a, %b = buffer.assume.alignment %input, %output {minimum_alignment = 128} : buffer, buffer
   %origin = index.constant 0 : offset
   %source = buffer.view %a[%origin] : buffer -> view<131104xi32>
   %destination = buffer.view %b[%origin] : buffer -> view<64xi32>
-  // ERROR@+1: TARGET/003 {constraint_key="source_memory.static_offset"}
   %tile = vector.load %source[131040] : view<131104xi32> -> vector<64xi32>
+  vector.store %tile, %destination[0] : vector<64xi32>, view<64xi32>
+  func.return
+}
+
+// ----
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @large_tile_offset(%a: reg<aie4.p>, %b: reg<aie4.p>) asm {
+  %2 = mov.dj 524160
+  %3 = load.y.dj %a, %2
+  %4 = mov.r.p %a
+  %5 = mov.r.long 524288
+  %6 = add.p %4, %5
+  %7 = load.x %6, 0
+  %8 = load.x %6, 64
+  %9 = concat(%7, %8) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
+  %10 = vmov.y %3
+  %11 = vmov.y %9
+  %tile = concat(%10, %11) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  store.dm.low %tile, %b, 0
+  store.dm.high %tile, %b, 128
+  return
+}
+
+// ====
+
+// RUN: emit source-low output=none
+
+aie4.target<core> @core
+
+// The high half crosses the end of the 32-bit address space.
+func.def target(@core) @address_overflow(%input: buffer, %output: buffer) {
+  %a, %b = buffer.assume.alignment %input, %output {minimum_alignment = 128} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %source = buffer.view %a[%origin] : buffer -> view<1073741856xi32>
+  %destination = buffer.view %b[%origin] : buffer -> view<64xi32>
+  // ERROR@+1: TARGET/003 {constraint_key="source_memory.static_offset"}
+  %tile = vector.load %source[1073741792] : view<1073741856xi32> -> vector<64xi32>
   vector.store %tile, %destination[0] : vector<64xi32>, view<64xi32>
   func.return
 }

@@ -23,6 +23,9 @@ extern "C" {
 // product of graph size and packet count.
 #define LOOM_VECTOR_PACKET_STATIC_OP_LIMIT 64u
 
+// Keep short runs of independent native transfers in one scheduling region.
+#define LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT 4u
+
 typedef struct loom_vector_packet_shape_t {
   // Number of logical lanes in every vector carried by the producer graph.
   uint32_t lane_count;
@@ -102,6 +105,12 @@ typedef enum loom_vector_packet_selection_flag_bits_e {
   // The store can consume a reinterpreted register tuple as independent
   // transfers. Keep that tuple intact through producer selection.
   LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_BITCASTS = 1u << 3,
+  // The whole expression exceeds the indexed register width. Projected
+  // operations can use bounded lane loops when they have no native contract.
+  LOOM_VECTOR_PACKET_SELECTION_FLAG_BOUNDED_LANES = 1u << 4,
+  // Keep a short native prefix together. Clear this when a full packet
+  // needs further arithmetic legalization.
+  LOOM_VECTOR_PACKET_SELECTION_FLAG_STATIC_PREFIX = 1u << 5,
 } loom_vector_packet_selection_flag_bits_t;
 typedef uint8_t loom_vector_packet_selection_flags_t;
 
