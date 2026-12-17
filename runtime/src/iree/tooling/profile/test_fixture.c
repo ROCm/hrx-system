@@ -65,7 +65,7 @@ static iree_status_t write_profile_chunk(
 
 static iree_status_t write_smoke_counters(
     const iree_profile_fixture_writer_t* writer) {
-  const uint64_t values[] = {UINT64_C(0x102030405), 17};
+  uint64_t values[] = {UINT64_C(0x102030405), 17};
   iree_hal_profile_counter_set_record_t set =
       iree_hal_profile_counter_set_record_default();
   set.counter_set_id = kSmokeCounterSetId;
@@ -98,10 +98,7 @@ static iree_status_t write_smoke_counters(
       iree_hal_profile_counter_sample_record_default();
   sample.flags = IREE_HAL_PROFILE_COUNTER_SAMPLE_FLAG_DEVICE_TICK_RANGE;
   sample.scope = IREE_HAL_PROFILE_COUNTER_SAMPLE_SCOPE_DEVICE_TIME_RANGE;
-  sample.sample_id = 1;
   sample.counter_set_id = kSmokeCounterSetId;
-  sample.start_tick = 120;
-  sample.end_tick = 160;
   sample.physical_device_ordinal = kSmokePhysicalDevice;
   sample.sample_value_count = IREE_ARRAYSIZE(values);
   sample.record_length += sizeof(values);
@@ -109,9 +106,19 @@ static iree_status_t write_smoke_counters(
       iree_make_const_byte_span(&sample, sizeof(sample)),
       iree_make_const_byte_span(values, sizeof(values)),
   };
-  return write_profile_chunk_iovecs(
-      writer, IREE_HAL_PROFILE_CONTENT_TYPE_COUNTER_SAMPLES,
-      IREE_SV("counter-samples"), IREE_ARRAYSIZE(sample_iovecs), sample_iovecs);
+  // Three equally spaced sums have a sample deviation equal to the spacing.
+  iree_status_t status = iree_ok_status();
+  for (uint64_t i = 0; iree_status_is_ok(status) && i < 3; ++i) {
+    sample.sample_id = i + 1;
+    sample.start_tick = 120 + i * 10;
+    sample.end_tick = sample.start_tick + 10;
+    values[1] = 17 + (i << 40);
+    status = write_profile_chunk_iovecs(
+        writer, IREE_HAL_PROFILE_CONTENT_TYPE_COUNTER_SAMPLES,
+        IREE_SV("counter-samples"), IREE_ARRAYSIZE(sample_iovecs),
+        sample_iovecs);
+  }
+  return status;
 }
 
 static iree_status_t write_smoke_session(
@@ -273,10 +280,14 @@ static iree_status_t write_smoke_session(
     dispatch.workgroup_size[2] = 9;
     dispatch.start_tick = 120;
     dispatch.end_tick = 160;
+    iree_hal_profile_dispatch_event_t events[] = {dispatch, dispatch};
+    events[1].event_id = 201;
+    events[1].start_tick = 160;
+    events[1].end_tick = 164;
     status = write_profile_chunk(
         &writer, IREE_HAL_PROFILE_CONTENT_TYPE_DISPATCH_EVENTS,
         IREE_SV("dispatch-events"),
-        iree_make_const_byte_span(&dispatch, sizeof(dispatch)));
+        iree_make_const_byte_span(events, sizeof(events)));
   }
 
   if (iree_status_is_ok(status)) {
@@ -342,7 +353,7 @@ static iree_status_t write_smoke_session(
   }
 
   if (iree_status_is_ok(status)) {
-    iree_hal_profile_host_execution_event_t host_events[2];
+    iree_hal_profile_host_execution_event_t host_events[3];
     host_events[0] = iree_hal_profile_host_execution_event_default();
     host_events[0].type = IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_EXECUTE;
     host_events[0].status_code = IREE_STATUS_OK;
@@ -374,6 +385,11 @@ static iree_status_t write_smoke_session(
     host_events[1].workgroup_size[2] = 9;
     host_events[1].tile_count = 4;
     host_events[1].tile_duration_sum_ns = 30;
+    host_events[2] = host_events[1];
+    host_events[2].event_id = 106;
+    host_events[2].start_host_time_ns = 3140;
+    host_events[2].end_host_time_ns = 3150;
+    host_events[2].tile_duration_sum_ns = 10;
     status = write_profile_chunk(
         &writer, IREE_HAL_PROFILE_CONTENT_TYPE_HOST_EXECUTION_EVENTS,
         IREE_SV("host-execution-events"),

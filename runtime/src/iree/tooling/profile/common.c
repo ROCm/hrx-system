@@ -9,6 +9,10 @@
 #include <stdarg.h>
 #include <string.h>
 
+#include "iree/base/internal/math.h"
+#include "iree/math/roots.h"
+#include "iree/math/scaling.h"
+
 const char* iree_profile_record_type_name(
     iree_hal_profile_file_record_type_t record_type) {
   switch (record_type) {
@@ -113,16 +117,80 @@ bool iree_profile_key_matches(iree_string_view_t key,
   return iree_string_view_match_pattern(key, filter);
 }
 
-double iree_profile_sqrt_f64(double value) {
-  if (value <= 0.0) {
+double iree_profile_sample_mean(uint64_t count,
+                                iree_profile_sample_sum_t total) {
+  if (count == 0 || (total.low == 0 && total.high == 0)) {
     return 0.0;
   }
-  // Keep this standalone C tool free of libm linkage.
-  double estimate = value >= 1.0 ? value : 1.0;
-  for (int i = 0; i < 32; ++i) {
-    estimate = 0.5 * (estimate + value / estimate);
+  // Binary64 division rounds once if both operands convert exactly.
+  const uint64_t exact_limit = UINT64_C(1) << 53;
+  if (total.high == 0 && total.low <= exact_limit && count <= exact_limit) {
+    return (double)total.low / (double)count;
   }
-  return estimate;
+
+  // Scale the numerator to 63 more bits than the divisor. The integer
+  // quotient then has 63 or 64 significant bits, leaving room below the
+  // binary64 rounding bit for any discarded bits and division remainder.
+  const int total_bits =
+      total.high ? 128 - iree_math_count_leading_zeros_u64(total.high)
+                 : 64 - iree_math_count_leading_zeros_u64(total.low);
+  const int count_bits = 64 - iree_math_count_leading_zeros_u64(count);
+  const int shift = 63 + count_bits - total_bits;
+  bool sticky = false;
+  if (shift >= 64) {
+    total.high = total.low << (shift - 64);
+    total.low = 0;
+  } else if (shift > 0) {
+    total.high = (total.high << shift) | (total.low >> (64 - shift));
+    total.low <<= shift;
+  } else if (shift < 0) {
+    const unsigned right = (unsigned)-shift;
+    sticky = (total.low << (64 - right)) != 0;
+    total.low = iree_shr(total.low, right) | (total.high << (64 - right));
+    total.high = iree_shr(total.high, right);
+  }
+
+  uint64_t quotient = total.low;
+  if (count != 1) {
+    // Scaling guarantees total.high < count. The remainder fits in one
+    // word, so the low product alone distinguishes an exact quotient.
+    iree_math_div_u128_by_u64_to_u64(total.high, total.low, count, &quotient);
+    sticky |= quotient * count != total.low;
+  }
+  return iree_math_ldexp_f64((double)(quotient | sticky), -shift);
+}
+
+double iree_profile_sample_m2_increment(uint64_t count,
+                                        iree_profile_sample_sum_t sample,
+                                        iree_profile_sample_sum_t total) {
+  if (count == 1) {
+    return 0.0;
+  }
+
+  // In Welford's update, x - previous_mean and x - new_mean have the
+  // same numerator n*x - total and denominators n-1 and n. Subtract
+  // before converting to double so adjacent large integers stay distinct.
+  // Each counter has a fixed slot count, so n*x and total both sum at
+  // most the file's number of uint64_t slots and fit in two words.
+  iree_profile_sample_sum_t scaled;
+  iree_math_mul_u64_to_u128(count, sample.low, &scaled.high, &scaled.low);
+  scaled.high += count * sample.high;
+  if (scaled.high < total.high ||
+      (scaled.high == total.high && scaled.low < total.low)) {
+    const iree_profile_sample_sum_t swap = scaled;
+    scaled = total;
+    total = swap;
+  }
+  const iree_profile_sample_sum_t difference = {
+      .low = scaled.low - total.low,
+      .high = scaled.high - total.high - (scaled.low < total.low),
+  };
+  const double numerator = iree_profile_sample_sum_as_f64(difference);
+  return numerator * numerator / ((double)count * (double)(count - 1));
+}
+
+double iree_profile_sample_stddev(uint64_t count, double m2) {
+  return count > 1 ? iree_math_sqrt_f64(m2 / (double)(count - 1)) : 0.0;
 }
 
 uint64_t iree_profile_index_mix_u64(uint64_t value) {

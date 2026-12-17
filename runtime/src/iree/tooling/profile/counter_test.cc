@@ -71,7 +71,8 @@ static void AppendCounter(std::vector<uint8_t>* payload,
                           uint64_t counter_set_id, uint32_t counter_ordinal,
                           uint32_t sample_value_offset,
                           iree_string_view_t block_name,
-                          iree_string_view_t name) {
+                          iree_string_view_t name,
+                          uint32_t sample_value_count = 1) {
   iree_hal_profile_counter_record_t record =
       iree_hal_profile_counter_record_default();
   record.record_length =
@@ -82,7 +83,7 @@ static void AppendCounter(std::vector<uint8_t>* payload,
   record.counter_set_id = counter_set_id;
   record.counter_ordinal = counter_ordinal;
   record.sample_value_offset = sample_value_offset;
-  record.sample_value_count = 1;
+  record.sample_value_count = sample_value_count;
   record.block_name_length = (uint32_t)block_name.size;
   record.name_length = (uint32_t)name.size;
 
@@ -290,6 +291,50 @@ TEST(ProfileCounterTest, ProcessesDeviceTimeRangeSamplesWithoutDispatch) {
   EXPECT_EQ(260u, collector.last_end_tick);
   EXPECT_EQ(19.0, collector.value_sum);
 
+  iree_profile_counter_context_deinitialize(&context);
+  iree_profile_model_deinitialize(&model);
+}
+
+TEST(ProfileCounterTest, MeasuresSpreadOfExactSlotSums) {
+  std::vector<uint8_t> sets;
+  std::vector<uint8_t> counters;
+  std::vector<uint8_t> samples;
+  AppendCounterSet(&sets, 9, 2, 4, IREE_SV("cycles"));
+  AppendCounter(&counters, 9, 0, 0, IREE_SV("SQ"), IREE_SV("A"), 2);
+  AppendCounter(&counters, 9, 1, 2, IREE_SV("SQ"), IREE_SV("B"), 2);
+  // A straddles 2^64. B has the same sum in every sample, split into
+  // different slots near the limit of consecutive binary64 integers.
+  constexpr uint64_t kBase = UINT64_C(1) << 53;
+  AppendDispatchCounterSample(&samples, 1, 9, {UINT64_MAX, 0, kBase, 2});
+  AppendDispatchCounterSample(&samples, 2, 9, {UINT64_MAX, 1, kBase + 1, 1});
+  AppendDispatchCounterSample(&samples, 3, 9, {UINT64_MAX - 2, 4, 2, kBase});
+
+  iree_profile_model_t model;
+  iree_profile_model_initialize(iree_allocator_system(), &model);
+  iree_profile_counter_context_t context;
+  iree_profile_counter_context_initialize(iree_allocator_system(), &context);
+  auto set_chunk = MakeCounterSetsChunk(sets);
+  auto counter_chunk = MakeCountersChunk(counters);
+  auto sample_chunk = MakeCounterSamplesChunk(samples);
+  IREE_ASSERT_OK(
+      iree_profile_counter_process_metadata_record(&context, &set_chunk));
+  IREE_ASSERT_OK(
+      iree_profile_counter_process_metadata_record(&context, &counter_chunk));
+  IREE_ASSERT_OK(iree_profile_counter_process_sample_records(
+      &context, &model, &sample_chunk, IREE_SV("*"), -1, {}));
+
+  ASSERT_EQ(2u, context.aggregate_count);
+  for (size_t i = 0; i < context.aggregate_count; ++i) {
+    const auto& aggregate = context.aggregates[i];
+    EXPECT_EQ(3u, aggregate.sample_count);
+    EXPECT_EQ(6u, aggregate.raw_value_count);
+    const bool varying = aggregate.counter_ordinal == 0;
+    EXPECT_EQ(varying ? 3u : 0u, aggregate.total_value.high);
+    EXPECT_EQ(varying ? 0u : 3 * (kBase + 2), aggregate.total_value.low);
+    EXPECT_EQ(
+        varying ? 1.0 : 0.0,
+        iree_profile_sample_stddev(aggregate.sample_count, aggregate.m2_value));
+  }
   iree_profile_counter_context_deinitialize(&context);
   iree_profile_model_deinitialize(&model);
 }

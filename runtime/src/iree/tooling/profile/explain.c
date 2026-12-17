@@ -290,7 +290,8 @@ static iree_status_t iree_profile_explain_collect_function_ranks(
         rank->invalid_count = aggregate->invalid_count;
         rank->maximum_ns = aggregate->maximum_ns;
         rank->total_ns = aggregate->total_ns;
-        rank->average_ns = aggregate->mean_ns;
+        rank->average_ns = iree_profile_duration_mean(aggregate->valid_count,
+                                                      aggregate->total_ns);
         rank->total_tile_count = aggregate->total_tile_count;
         rank->total_tile_duration_sum_ns =
             aggregate->total_tile_duration_sum_ns;
@@ -333,7 +334,8 @@ static iree_status_t iree_profile_explain_collect_function_ranks(
                 &duration_scale, aggregate->total_ticks, &rank->total_ns)) {
           rank->has_duration_ns = true;
           rank->average_ns =
-              aggregate->mean_ticks *
+              iree_profile_duration_mean(aggregate->valid_count,
+                                         aggregate->total_ticks) *
               iree_profile_model_duration_scale_ns_per_tick(&duration_scale);
         }
       }

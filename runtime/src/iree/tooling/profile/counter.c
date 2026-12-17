@@ -557,11 +557,17 @@ static iree_status_t iree_profile_counter_resolve_sample_key(
       out_key);
 }
 
+static void iree_profile_counter_add_value(iree_profile_sample_sum_t* sum,
+                                           iree_profile_sample_sum_t value) {
+  sum->low += value.low;
+  sum->high += value.high + (sum->low < value.low);
+}
+
 static iree_status_t iree_profile_counter_sum_value(
     const iree_profile_counter_t* counter,
     const iree_hal_profile_counter_sample_record_t* sample,
-    const uint8_t* sample_values, double* out_value_sum) {
-  *out_value_sum = 0.0;
+    const uint8_t* sample_values, iree_profile_sample_sum_t* out_value_sum) {
+  *out_value_sum = (iree_profile_sample_sum_t){0};
   if (counter->record.sample_value_offset > sample->sample_value_count ||
       sample->sample_value_count - counter->record.sample_value_offset <
           counter->record.sample_value_count) {
@@ -572,11 +578,12 @@ static iree_status_t iree_profile_counter_sum_value(
         counter->record.counter_set_id, counter->record.counter_ordinal);
   }
 
-  double value_sum = 0.0;
+  iree_profile_sample_sum_t value_sum = {0};
   for (uint32_t i = 0; i < counter->record.sample_value_count; ++i) {
     const uint64_t raw_value = iree_profile_counter_sample_value(
         sample_values, counter->record.sample_value_offset + i);
-    value_sum += (double)raw_value;
+    iree_profile_counter_add_value(
+        &value_sum, (iree_profile_sample_sum_t){.low = raw_value});
   }
   *out_value_sum = value_sum;
   return iree_ok_status();
@@ -597,24 +604,25 @@ static void iree_profile_counter_print_sample_values_jsonl(
   fputc(']', file);
 }
 
-static void iree_profile_counter_record_aggregate_sample(
+// Returns the projected value used for min, max, and the detailed sample row.
+static double iree_profile_counter_record_aggregate_sample(
     iree_profile_counter_aggregate_t* aggregate,
     const iree_profile_counter_t* counter,
-    const iree_hal_profile_counter_sample_record_t* sample, double value_sum) {
+    const iree_hal_profile_counter_sample_record_t* sample,
+    iree_profile_sample_sum_t value_sum) {
   ++aggregate->sample_count;
   aggregate->raw_value_count += counter->record.sample_value_count;
   if (aggregate->first_sample_id == 0) {
     aggregate->first_sample_id = sample->sample_id;
   }
   aggregate->last_sample_id = sample->sample_id;
-  aggregate->minimum_value = iree_min(aggregate->minimum_value, value_sum);
-  aggregate->maximum_value = iree_max(aggregate->maximum_value, value_sum);
-  aggregate->total_value += value_sum;
-
-  const double delta = value_sum - aggregate->mean_value;
-  aggregate->mean_value += delta / (double)aggregate->sample_count;
-  const double delta2 = value_sum - aggregate->mean_value;
-  aggregate->m2_value += delta * delta2;
+  const double value = iree_profile_sample_sum_as_f64(value_sum);
+  aggregate->minimum_value = iree_min(aggregate->minimum_value, value);
+  aggregate->maximum_value = iree_max(aggregate->maximum_value, value);
+  iree_profile_counter_add_value(&aggregate->total_value, value_sum);
+  aggregate->m2_value += iree_profile_sample_m2_increment(
+      aggregate->sample_count, value_sum, aggregate->total_value);
+  return value;
 }
 
 static void iree_profile_counter_print_sample_jsonl(
@@ -772,7 +780,7 @@ static iree_status_t iree_profile_counter_process_sample_counter(
     return iree_ok_status();
   }
 
-  double value_sum = 0.0;
+  iree_profile_sample_sum_t value_sum = {0};
   IREE_RETURN_IF_ERROR(iree_profile_counter_sum_value(
       counter, &state->sample, state->sample_values.data, &value_sum));
 
@@ -783,8 +791,8 @@ static iree_status_t iree_profile_counter_process_sample_counter(
       state->sample.counter_set_id, counter->record.counter_ordinal,
       state->sample.executable_id, state->sample.function_ordinal,
       state->sample.command_buffer_id, &aggregate));
-  iree_profile_counter_record_aggregate_sample(aggregate, counter,
-                                               &state->sample, value_sum);
+  const double value = iree_profile_counter_record_aggregate_sample(
+      aggregate, counter, &state->sample, value_sum);
 
   if (sample_callback.fn) {
     const iree_profile_counter_sample_row_t sample_row = {
@@ -794,7 +802,7 @@ static iree_status_t iree_profile_counter_process_sample_counter(
         .counter = counter,
         .key = state->key,
         .sample_values = state->sample_values,
-        .value_sum = value_sum,
+        .value_sum = value,
         .is_truncated = state->is_truncated,
     };
     IREE_RETURN_IF_ERROR(
@@ -940,18 +948,11 @@ typedef struct iree_profile_counter_aggregate_row_t {
   const iree_profile_counter_t* counter;
   // Resolved executable function key for the aggregate.
   iree_string_view_t key;
+  // Total raw count projected to the report's floating-point representation.
+  double total;
   // Sample standard deviation for the aggregate's summed counter value.
   double stddev;
 } iree_profile_counter_aggregate_row_t;
-
-static double iree_profile_counter_aggregate_stddev(
-    const iree_profile_counter_aggregate_t* aggregate) {
-  const double variance =
-      aggregate->sample_count > 1
-          ? aggregate->m2_value / (double)(aggregate->sample_count - 1)
-          : 0.0;
-  return iree_profile_sqrt_f64(variance);
-}
 
 static iree_status_t iree_profile_counter_resolve_aggregate_row(
     const iree_profile_counter_context_t* counter_context,
@@ -978,7 +979,9 @@ static iree_status_t iree_profile_counter_resolve_aggregate_row(
   IREE_RETURN_IF_ERROR(iree_profile_counter_resolve_aggregate_key(
       model, aggregate, numeric_buffer, numeric_buffer_capacity,
       &out_row->key));
-  out_row->stddev = iree_profile_counter_aggregate_stddev(aggregate);
+  out_row->total = iree_profile_sample_sum_as_f64(aggregate->total_value);
+  out_row->stddev =
+      iree_profile_sample_stddev(aggregate->sample_count, aggregate->m2_value);
   return iree_ok_status();
 }
 
@@ -1123,10 +1126,9 @@ static void iree_profile_counter_print_text_group(
       "unit=%s first_sample=%" PRIu64 " last_sample=%" PRIu64 "\n",
       aggregate->sample_count, aggregate->raw_value_count,
       aggregate->sample_count ? aggregate->minimum_value : 0.0,
-      aggregate->sample_count ? aggregate->mean_value : 0.0, row->stddev,
-      aggregate->sample_count ? aggregate->maximum_value : 0.0,
-      aggregate->total_value,
-      iree_profile_counter_unit_name(counter->record.unit),
+      iree_profile_sample_mean(aggregate->sample_count, aggregate->total_value),
+      row->stddev, aggregate->sample_count ? aggregate->maximum_value : 0.0,
+      row->total, iree_profile_counter_unit_name(counter->record.unit),
       aggregate->first_sample_id, aggregate->last_sample_id);
 }
 
@@ -1226,10 +1228,9 @@ static void iree_profile_counter_print_jsonl_group(
       ",\"first_sample_id\":%" PRIu64 ",\"last_sample_id\":%" PRIu64 "}\n",
       aggregate->sample_count, aggregate->raw_value_count,
       aggregate->sample_count ? aggregate->minimum_value : 0.0,
-      aggregate->sample_count ? aggregate->mean_value : 0.0, row->stddev,
-      aggregate->sample_count ? aggregate->maximum_value : 0.0,
-      aggregate->total_value, aggregate->first_sample_id,
-      aggregate->last_sample_id);
+      iree_profile_sample_mean(aggregate->sample_count, aggregate->total_value),
+      row->stddev, aggregate->sample_count ? aggregate->maximum_value : 0.0,
+      row->total, aggregate->first_sample_id, aggregate->last_sample_id);
 }
 
 static iree_status_t iree_profile_counter_print_jsonl_groups(

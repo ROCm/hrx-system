@@ -220,7 +220,10 @@ class IreeProfileCliTest(unittest.TestCase):
 
         dispatches = _find_rows(dispatch_rows, "dispatch_event")
         self.assertEqual({row["session_id"] for row in dispatches}, {1, 2})
-        self.assertEqual({row["event_id"] for row in dispatches}, {200})
+        self.assertEqual(
+            {(row["session_id"], row["event_id"]) for row in dispatches},
+            {(1, 200), (1, 201), (2, 200), (2, 201)},
+        )
 
         memory_devices = _find_rows(memory_rows, "memory_device")
         self.assertEqual({row["session_id"] for row in memory_devices}, {1, 2})

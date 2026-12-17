@@ -42,8 +42,41 @@ void iree_profile_fprint_hash_hex(FILE* file, const uint64_t hash[2]);
 bool iree_profile_key_matches(iree_string_view_t key,
                               iree_string_view_t filter);
 
-// Returns sqrt(value) without requiring this standalone tool to link libm.
-double iree_profile_sqrt_f64(double value);
+// Exact sum of unsigned 64-bit measurements. A counter can have multiple raw
+// slots per sample, so even a single sample can exceed UINT64_MAX.
+typedef struct iree_profile_sample_sum_t {
+  // Low 64 bits of the sum.
+  uint64_t low;
+  // Carry from adding the low words.
+  uint64_t high;
+} iree_profile_sample_sum_t;
+
+// Rounds the exact total divided by |count| to binary64. Empty groups
+// report a zero mean.
+double iree_profile_sample_mean(uint64_t count,
+                                iree_profile_sample_sum_t total);
+
+// Projects a sum to binary64, including sums wider than a single slot.
+static inline double iree_profile_sample_sum_as_f64(
+    iree_profile_sample_sum_t sum) {
+  return sum.high ? iree_profile_sample_mean(1, sum) : (double)sum.low;
+}
+
+// Returns the increase in the sum of squared deviations from the mean (M2).
+// Both |count| and |total| include |sample|.
+double iree_profile_sample_m2_increment(uint64_t count,
+                                        iree_profile_sample_sum_t sample,
+                                        iree_profile_sample_sum_t total);
+
+// Returns the sample standard deviation, or zero for fewer than two samples.
+double iree_profile_sample_stddev(uint64_t count, double m2);
+
+// Durations have checked 64-bit totals in either device ticks or host ns.
+static inline double iree_profile_duration_mean(uint64_t count,
+                                                uint64_t total) {
+  const iree_profile_sample_sum_t sum = {total, 0};
+  return iree_profile_sample_mean(count, sum);
+}
 
 // One entry in an iree_profile_index_t.
 typedef struct iree_profile_index_entry_t {
