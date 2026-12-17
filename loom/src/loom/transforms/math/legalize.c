@@ -30,6 +30,7 @@
 #include "loom/transforms/math/exponent.h"
 #include "loom/transforms/math/narrow_arithmetic.h"
 #include "loom/transforms/math/patterns.h"
+#include "loom/transforms/vector/packet_legalization.h"
 #include "loom/transforms/vector/packet_plan.h"
 #include "loom/util/numeric_format.h"
 
@@ -68,6 +69,15 @@ typedef struct loom_math_legalize_options_t {
   uint32_t max_iterations;
 } loom_math_legalize_options_t;
 
+typedef struct loom_math_packet_store_t {
+  // Next store to partition after pending value substitutions have committed.
+  struct loom_math_packet_store_t* next;
+  // Memory consumer of a wide callable operation.
+  loom_op_t* op;
+  // Size of one packet at the authored precision.
+  uint16_t packet_bits;
+} loom_math_packet_store_t;
+
 typedef struct loom_math_legalize_state_t {
   // Current pass invocation.
   loom_pass_t* pass;
@@ -81,6 +91,8 @@ typedef struct loom_math_legalize_state_t {
   const loom_target_math_policy_t* policy;
   // Optional target compile report receiving math legalization rows.
   loom_target_compile_report_t* compile_report;
+  // Collect consuming stores during the first semantic rewrite sweep.
+  loom_math_packet_store_t** packet_stores;
 } loom_math_legalize_state_t;
 
 #define LOOM_MATH_LEGALIZE_FASTMATH_FLAG_ASSERT(dialect, flag) \
@@ -588,6 +600,75 @@ static bool loom_math_legalize_policy_action_is_known(
   return false;
 }
 
+// Each packet needs its inputs, a call, and a result transfer. A narrow
+// source also converts each input and the result at the call boundary.
+// Above the static expansion budget, let the memory planner see the
+// lanewise operation before private calls make the graph opaque.
+static iree_status_t loom_math_select_packet_store(
+    loom_math_legalize_state_t* state, loom_rewriter_t* rewriter, loom_op_t* op,
+    const loom_target_math_query_t* query,
+    const loom_target_math_evaluation_t* evaluation) {
+  uint32_t count;
+  if (!loom_vector_packet_static_lane_count(query->value_type, &count)) {
+    return iree_ok_status();
+  }
+  const uint32_t width = evaluation->packet_lane_count;
+  const bool convert =
+      query->element_type != evaluation->accumulator_element_type;
+  const uint32_t per_packet = 1 + (op->operand_count + 1) * (1 + convert);
+  if (count <= width * (LOOM_VECTOR_PACKET_STATIC_OP_LIMIT / per_packet)) {
+    return iree_ok_status();
+  }
+  const loom_value_t* value =
+      loom_module_value(state->module, loom_op_results(op)[0]);
+  const loom_use_t* use = loom_value_single_use(value);
+  if (!use || loom_use_user_op(*use)->kind != LOOM_OP_VECTOR_STORE) {
+    return iree_ok_status();
+  }
+  loom_math_packet_store_t* store;
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate(rewriter->arena, sizeof(*store), (void**)&store));
+  *store = (loom_math_packet_store_t){
+      .next = *state->packet_stores,
+      .op = loom_use_user_op(*use),
+      .packet_bits = width * loom_scalar_type_bitwidth(query->element_type)};
+  *state->packet_stores = store;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_math_partition_stores(
+    loom_math_legalize_state_t* state, loom_rewriter_t* rewriter,
+    loom_math_packet_store_t* stores, loom_greedy_rewrite_result_t* result) {
+  // Partition by the call width while preserving the authored precision.
+  // Native memory selection still runs after outlining, including for the
+  // suffix. Never stage a snapshot just to make this early partition possible.
+  loom_target_vector_packet_policy_t policy = {
+      .native_bit_count_count = 1,
+      .flags = LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING};
+  loom_target_legalization_context_t context = {
+      .pass = state->pass,
+      .module = state->module,
+      .function = state->function,
+      .target_facts = state->target_facts,
+      .vector_packet_policy = &policy,
+      .rewriter = rewriter,
+      .fact_table = rewriter->fact_table,
+      .arena = rewriter->arena};
+  for (loom_math_packet_store_t* store = stores; store; store = store->next) {
+    policy.native_bit_counts = &store->packet_bits;
+    policy.maximum_unpacketized_bit_count = store->packet_bits;
+    bool changed;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_store(&context, store->op,
+                                                           &policy, &changed));
+    if (changed) {
+      IREE_RETURN_IF_ERROR(loom_rewriter_propagate_value_facts(rewriter));
+      loom_greedy_rewrite_result_record_change(
+          result, rewriter, LOOM_GREEDY_REWRITE_CHANGE_FLAG_COUNT_MODIFIED_OP);
+    }
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_math_legalize_build_value(
     void* user_data, loom_rewriter_t* rewriter, loom_op_t* op,
     loom_value_id_t* out_value) {
@@ -686,6 +767,10 @@ static iree_status_t loom_math_legalize_build_value(
   uint16_t projection;
   if (loom_math_recipe_source(state->policy, &query, &decision, &definition,
                               &projection)) {
+    if (definition == LOOM_TARGET_MATH_SOURCE_PACKET && state->packet_stores) {
+      return loom_math_select_packet_store(state, rewriter, op, &query,
+                                           &decision.evaluation);
+    }
     return iree_ok_status();
   }
   const loom_math_legalize_recipe_context_t context = {
@@ -1247,6 +1332,7 @@ iree_status_t loom_math_legalize_function(
       policy_registry ? loom_target_math_policy_registry_lookup_for_bundle(
                             policy_registry, &target_facts->storage.bundle)
                       : NULL;
+  loom_math_packet_store_t* packet_stores = NULL;
   loom_math_legalize_state_t state = {
       .pass = pass,
       .module = module,
@@ -1254,6 +1340,7 @@ iree_status_t loom_math_legalize_function(
       .target_facts = target_facts,
       .policy = policy,
       .compile_report = compile_report,
+      .packet_stores = &packet_stores,
   };
   loom_value_fact_table_t* fact_table = NULL;
   IREE_RETURN_IF_ERROR(loom_pass_value_facts_acquire(
@@ -1277,9 +1364,16 @@ iree_status_t loom_math_legalize_function(
     status = loom_greedy_rewrite_values(
         &rewriter, loom_func_like_body(function),
         loom_math_legalize_build_value, &state, &result);
+    state.packet_stores = NULL;
     if (result.ops_modified == previous) {
       break;
     }
+  }
+  // Stores have no results, so committing value substitutions never erases
+  // the queued roots. Their new producers are visible to the packet planner.
+  if (iree_status_is_ok(status) && packet_stores) {
+    status =
+        loom_math_partition_stores(&state, &rewriter, packet_stores, &result);
   }
   loom_rewriter_deinitialize(&rewriter);
   iree_arena_deinitialize(&scratch);

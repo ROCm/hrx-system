@@ -38,3 +38,74 @@ aie4.target<core> @core
 func.def public target(@core) @empty(%y: vector<0xf32>, %x: vector<0xf32>) -> (vector<0xf32>) {
   func.return %y : vector<0xf32>
 }
+
+// ====
+
+// Move both reads into the loop before outlining hides the lanewise
+// relationship. The one-point tail must use the same input coordinates.
+// RUN: pass legalize-math,canonicalize,cse
+aie4.target<core> @core
+
+func.def public target(@core) @stream(%imaginary: buffer, %real: buffer, %result: buffer) {
+  %im_buffer, %re_buffer, %phase_buffer = buffer.assume.noalias %imaginary, %real, %result : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %im = buffer.view %im_buffer[%origin] : buffer -> view<1025xf32>
+  %re = buffer.view %re_buffer[%origin] : buffer -> view<1025xf32>
+  %phase = buffer.view %phase_buffer[%origin] : buffer -> view<1025xf32>
+  %y = vector.load %im[0] : view<1025xf32> -> vector<1025xf32>
+  %x = vector.load %re[0] : view<1025xf32> -> vector<1025xf32>
+  %angles = vector.atan2f %y, %x : vector<1025xf32>
+  vector.store %angles, %phase[0] : vector<1025xf32>, view<1025xf32>
+  func.return
+}
+
+// ----
+aie4.target<core> @core
+
+func.def public target(@core) @stream(%imaginary: buffer, %real: buffer, %result: buffer) {
+  %im_buffer, %re_buffer, %phase_buffer = buffer.assume.noalias %imaginary, %real, %result : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %im = buffer.view %im_buffer[%origin] : buffer -> view<1025xf32>
+  %re = buffer.view %re_buffer[%origin] : buffer -> view<1025xf32>
+  %phase = buffer.view %phase_buffer[%origin] : buffer -> view<1025xf32>
+  %13 = index.constant 0 : index
+  %14 = index.constant 1024 : index
+  %15 = index.constant 16 : index
+  scf.for %16 = [%13 to %14 step %15] {
+    %17 = vector.load %im[%16] : view<1025xf32> -> vector<16xf32>
+    %18 = vector.load %re[%16] : view<1025xf32> -> vector<16xf32>
+    %19 = vector.atan2f %17, %18 : vector<16xf32>
+    vector.store %19, %phase[%16] : vector<16xf32>, view<1025xf32>
+  }
+  %20 = view.load %im[1024] : view<1025xf32> -> f32
+  %21 = vector.splat %20 : vector<1xf32>
+  %22 = view.load %re[1024] : view<1025xf32> -> f32
+  %23 = vector.splat %22 : vector<1xf32>
+  %24 = vector.atan2f %21, %23 : vector<1xf32>
+  %25 = vector.extract %24[0] : vector<1xf32> -> f32
+  view.store %25, %phase[1024] : f32, view<1025xf32>
+  func.return
+}
+
+// ====
+
+// The first packet would overwrite the next input. Keep the snapshot.
+// RUN: pass legalize-math
+aie2p.target<core> @core
+
+func.def public target(@core) @overlap(%values: view<1026xf16>) {
+  %x = vector.load %values[0] : view<1026xf16> -> vector<1024xf16>
+  %angles = vector.asinf %x : vector<1024xf16>
+  vector.store %angles, %values[2] : vector<1024xf16>, view<1026xf16>
+  func.return
+}
+
+// ----
+aie2p.target<core> @core
+
+func.def public target(@core) @overlap(%values: view<1026xf16>) {
+  %x = vector.load %values[0] : view<1026xf16> -> vector<1024xf16>
+  %angles = vector.asinf %x : vector<1024xf16>
+  vector.store %angles, %values[2] : vector<1024xf16>, view<1026xf16>
+  func.return
+}
