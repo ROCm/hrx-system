@@ -12,6 +12,7 @@
 //
 // Supported model types:
 //   - BPE: Full implementation with vocab, merges, and all flags
+//   - WordLevel: Whole-segment vocabulary lookup and a required unk_token
 //   - WordPiece: Full implementation with vocab, unk_token, prefix, max chars
 //   - Unigram: Full implementation with vocab array, unk_id, byte_fallback
 
@@ -126,7 +127,7 @@ iree_status_t iree_tokenizer_huggingface_parse_unigram_model(
 // Parses the model section from a HuggingFace tokenizer.json, auto-detecting
 // the model type from the JSON structure (explicit "type" field, or inferred
 // from presence of "merges" for BPE, "continuing_subword_prefix" for WordPiece,
-// or "unk_id" for Unigram).
+// "unk_id" for Unigram, or just "vocab" and "unk_token" for WordLevel).
 //
 // The |model_json| is the model object's JSON text (the value of the "model"
 // key, not the full file). The |pre_tokenizer_flags| carry format-level

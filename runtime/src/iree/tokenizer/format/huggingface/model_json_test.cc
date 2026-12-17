@@ -7,6 +7,7 @@
 #include "iree/tokenizer/format/huggingface/model_json.h"
 
 #include <string>
+#include <vector>
 
 #include "iree/base/api.h"
 #include "iree/testing/gtest.h"
@@ -108,6 +109,7 @@ TEST_F(ModelJsonTest, LongSpellingsSurviveScratchReuseAcrossModelFormats) {
             left_json + " " + right_json + "\"]}",
         "{\"type\":\"BPE\"," + vocabulary + unknown + ",\"merges\":[[\"" +
             left_json + "\",\"" + right_json + "\"]]}",
+        "{\"type\":\"WordLevel\"," + vocabulary + unknown + "}",
         "{\"type\":\"WordPiece\"," + vocabulary + unknown + "}",
         "{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"" + left_json +
             "\",-2],[\"" + right_json + "\",-3],[\"" + left_json + right_json +
@@ -178,6 +180,8 @@ TEST_F(ModelJsonTest,
   for (const std::string& json :
        {"{\"type\":\"BPE\",\"vocab\":{\"" + spelling + "\":0,\"b\":1,\"" +
             spelling + "b\":2},\"merges\":[[\"" + spelling + "\",\"b\"]]}",
+        "{\"type\":\"WordLevel\",\"vocab\":{\"" + spelling +
+            "\":0},\"unk_token\":\"" + spelling + "\"}",
         "{\"type\":\"WordPiece\",\"vocab\":{\"" + spelling +
             "\":0},\"unk_token\":\"" + spelling + "\"}",
         "{\"type\":\"Unigram\",\"vocab\":[[\"" + spelling + "\",-1]]}"}) {
@@ -718,6 +722,105 @@ TEST_F(ModelJsonTest, AutoDetectWordPiece) {
   ASSERT_NE(model_, nullptr);
   ASSERT_NE(vocab_, nullptr);
   EXPECT_EQ(iree_tokenizer_vocab_token_count(vocab_), 3u);
+}
+
+TEST_F(ModelJsonTest, WordLevelWaitsForWholeSegmentsAndOutputCredit) {
+  // Untagged WordLevel has no subword parameters. Even though "a" is
+  // present, committing that prefix before its segment ends would be wrong.
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_model(
+      IREE_SV(R"({"vocab":{"ab":2,"a":1,"?":0},"unk_token":"?"})"), nullptr,
+      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_, &model_,
+      &vocab_));
+  EXPECT_TRUE(iree_string_view_equal(model_->type_name, IREE_SV("WordLevel")));
+  std::vector<uint8_t> storage(iree_tokenizer_model_state_size(model_));
+  iree_tokenizer_model_state_t* state = nullptr;
+  iree_tokenizer_model_state_initialize(model_, storage.data(),
+                                        iree_allocator_null(), &state);
+  const uint8_t input[] = {'a', 'a', 'b', 'b', 'a'};
+  iree_tokenizer_segment_t segments[] = {{32, 33}, {33, 34}, {35, 37}};
+  iree_tokenizer_segment_list_t list = {2, segments, true, 32};
+  int32_t id = -1;
+  iree_tokenizer_offset_t offset = {};
+  auto encode = [&](size_t credit, size_t expected) {
+    size_t consumed = 0, written = 0;
+    IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
+        state, iree_make_const_byte_span(input, sizeof(input)), list,
+        iree_tokenizer_make_token_output(&id, &offset, nullptr, credit),
+        &consumed, &written));
+    EXPECT_EQ(consumed, expected);
+    EXPECT_EQ(written, expected);
+  };
+  encode(0, 0);
+  EXPECT_EQ(id, -1);
+  encode(1, 1);
+  EXPECT_EQ(id, 1);
+  list = {1, segments + 1, true, 32};
+  encode(1, 0);
+  segments[1].end = 35;
+  list = {2, segments + 1, false, 32};
+  encode(1, 1);
+  EXPECT_EQ(id, 2);
+  EXPECT_EQ(offset.start, 33u);
+  EXPECT_EQ(offset.end, 35u);
+  list = {1, segments + 2, false, 32};
+  encode(1, 1);
+  EXPECT_EQ(id, 0);
+  EXPECT_EQ(offset.start, 35u);
+  EXPECT_EQ(offset.end, 37u);
+  EXPECT_FALSE(iree_tokenizer_model_state_has_pending(state));
+  iree_tokenizer_model_state_deinitialize(state);
+}
+
+TEST_F(ModelJsonTest, WordLevelRequiresAnUnknownSpellingInTheBaseModel) {
+  for (
+      const char* json : {
+          R"({"type":"WordLevel","vocab":{"?":0}})",
+          R"({"type":"WordLevel","unk_token":"?"})",
+          R"({"type":"WordLevel","vocab":[],"unk_token":"?"})",
+          R"({"type":"WordLevel","vocab":{"null":0},"unk_token":null})",
+          R"({"type":"WordLevel","vocab":{"0":0},"unk_token":0})",
+          R"({"type":"WordLevel","vocab":{"?":0},"unk_token":"?","merges":[]})",
+      }) {
+    SCOPED_TRACE(json);
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_huggingface_parse_model(
+            iree_make_cstring_view(json), nullptr,
+            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_,
+            &model_, &vocab_));
+    EXPECT_EQ(model_, nullptr);
+    EXPECT_EQ(vocab_, nullptr);
+  }
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens_json(
+      IREE_SV(R"({"added_tokens":[{"id":1,"content":"?","special":true,
+        "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}]})"),
+      allocator_, &added_tokens_));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_NOT_FOUND,
+      iree_tokenizer_huggingface_parse_model(
+          IREE_SV(R"({"type":"WordLevel","vocab":{"a":0},"unk_token":"?"})"),
+          &added_tokens_, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE,
+          allocator_, &model_, &vocab_));
+  EXPECT_EQ(model_, nullptr);
+  EXPECT_EQ(vocab_, nullptr);
+}
+
+TEST_F(ModelJsonTest, WordLevelUnknownIsARequiredString) {
+  for (const char* spelling : {"", "null"}) {
+    SCOPED_TRACE(spelling);
+    const std::string name = std::string("\"") + spelling + "\"";
+    const std::string json = "{\"type\":\"WordLevel\",\"vocab\":{" + name +
+                             ":0},\"unk_token\":" + name + "}";
+    IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_model(
+        iree_make_string_view(json.data(), json.size()), nullptr,
+        IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_, &model_,
+        &vocab_));
+    EXPECT_EQ(iree_tokenizer_vocab_special_ids(vocab_).unk, 0);
+    iree_tokenizer_model_free(model_);
+    model_ = nullptr;
+    iree_tokenizer_vocab_free(vocab_);
+    vocab_ = nullptr;
+  }
 }
 
 TEST_F(ModelJsonTest, AutoDetectUnigram) {
