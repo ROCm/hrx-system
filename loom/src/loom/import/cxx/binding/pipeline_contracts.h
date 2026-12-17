@@ -10,7 +10,6 @@
 #include <cxx/ast_fwd.h>
 #include <cxx/symbols_fwd.h>
 
-#include <memory>
 #include <optional>
 #include <unordered_map>
 #include <vector>
@@ -66,8 +65,6 @@ class PipelineContracts {
     std::optional<size_t> launch_parameter_ordinal;
     // Best parameter source ranges, preferring a later redeclaration.
     std::vector<cxx::ParameterDeclarationAST*> parameter_sources;
-    // Final immutable projection, constructed on first signature use.
-    std::unique_ptr<StagedSignatureProjection> projection;
   };
 
   cxx::AST* parameter_source(const Contract& contract, size_t ordinal,
@@ -79,6 +76,10 @@ class PipelineContracts {
   Diagnostics& diagnostics_;
   // Canonical source pipeline contracts, including composable children.
   std::unordered_map<cxx::FunctionSymbol*, Contract> contracts_;
+  // Each concrete parameter list has its own projection. Implicit template
+  // instantiations can share a launch boundary but have different bindings.
+  std::unordered_map<cxx::FunctionSymbol*, StagedSignatureProjection>
+      projections_;
 };
 
 }  // namespace loom::cxx_import

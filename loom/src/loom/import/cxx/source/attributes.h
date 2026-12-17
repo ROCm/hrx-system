@@ -35,8 +35,12 @@ inline const cxx::Attribute* annotation(cxx::Symbol* symbol,
   return semantic_attribute(symbol, "loom", spelling);
 }
 
-// An implicit kernel specialization takes its role from all declarations of
-// its primary template. An explicit specialization declares its own role.
+// The canonical declaration owning a function's execution role. Implicit
+// specializations inherit their primary template's contract. Explicit
+// specializations declare their own.
+cxx::FunctionSymbol* callable_declaration(cxx::FunctionSymbol* function);
+
+// Whether the function declares a kernel or instantiates a kernel template.
 bool is_kernel_function(cxx::FunctionSymbol* function);
 
 // Whether the declaration binds exactly this operation and optional selector.

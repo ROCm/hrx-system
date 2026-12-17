@@ -132,13 +132,12 @@ void PipelineContracts::finish() {
     auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
     const bool valid_owner =
         cxx::symbol_cast<cxx::NamespaceSymbol>(function->parent()) &&
-        !function->isTemplatePattern() &&
         !function->isImplicitObjectMemberFunction();
     if (!valid_owner || !signature || signature->isVariadic() ||
         !unit_.typeTraits().is_void(signature->returnType())) {
       diagnostics_.reject(
           unit_, contract.source,
-          "pipeline requires a concrete non-variadic void namespace-scope "
+          "pipeline requires a non-variadic void namespace-scope "
           "function declaration");
     }
     if (is_kernel_function(function) ||
@@ -153,6 +152,13 @@ void PipelineContracts::finish() {
           unit_, contract.source,
           "pipeline cannot be combined with another callable kind");
     }
+    for (auto* parameter : contract.parameter_sources) {
+      if (parameter->isPack) {
+        diagnostics_.reject(unit_, parameter,
+                            "pipeline launch boundaries require a fixed "
+                            "parameter list");
+      }
+    }
     const size_t parameter_count = function->parameters().size();
     if (contract.launch_parameter_ordinal &&
         *contract.launch_parameter_ordinal >= parameter_count) {
@@ -166,12 +172,12 @@ bool PipelineContracts::contains(cxx::FunctionSymbol* function) const {
   if (!function) {
     return false;
   }
-  auto found = contracts_.find(function->canonical());
+  auto found = contracts_.find(callable_declaration(function));
   return found != contracts_.end() && found->second.source;
 }
 
 bool PipelineContracts::has_kernel_scope(cxx::FunctionSymbol* function) const {
-  return contracts_.at(function->canonical()).kernel_scope;
+  return contracts_.at(callable_declaration(function)).kernel_scope;
 }
 
 cxx::AST* PipelineContracts::parameter_source(const Contract& contract,
@@ -184,23 +190,24 @@ cxx::AST* PipelineContracts::parameter_source(const Contract& contract,
 
 const StagedSignatureProjection& PipelineContracts::project(
     cxx::FunctionSymbol* function, Types& types, cxx::AST* owner) {
-  auto found = contracts_.find(function->canonical());
+  auto* concrete = function->canonical();
+  if (auto it = projections_.find(concrete); it != projections_.end()) {
+    return it->second;
+  }
+  auto found = contracts_.find(callable_declaration(function));
   if (found == contracts_.end() || !found->second.source) {
     diagnostics_.reject(unit_, owner,
                         "pipeline signature requires a pipeline contract");
   }
-  auto& contract = found->second;
-  if (contract.projection) {
-    return *contract.projection;
-  }
+  const auto& contract = found->second;
 
   auto parameters = function->parameters();
   const size_t launch_parameter_ordinal =
       contract.launch_parameter_ordinal.value_or(parameters.size());
-  auto projection = std::make_unique<StagedSignatureProjection>();
-  projection->launch_parameter_ordinal = launch_parameter_ordinal;
-  projection->source_types.reserve(parameters.size());
-  projection->parameters.reserve(parameters.size());
+  auto& projection = projections_[concrete];
+  projection.launch_parameter_ordinal = launch_parameter_ordinal;
+  projection.source_types.reserve(parameters.size());
+  projection.parameters.reserve(parameters.size());
   for (size_t ordinal = 0; ordinal < parameters.size(); ++ordinal) {
     auto* parameter = parameters[ordinal];
     auto* source = parameter_source(contract, ordinal, owner);
@@ -222,7 +229,7 @@ const StagedSignatureProjection& PipelineContracts::project(
           "source pointers, records, or arrays");
     }
     const bool requires_binding = types.requires_binding(source_type, source);
-    projection->requires_binding |= requires_binding;
+    projection.requires_binding |= requires_binding;
     const bool binding = ordinal >= launch_parameter_ordinal;
     size_t parameter_specializations = partition.component_count;
     size_t parameter_bindings = 0;
@@ -234,11 +241,10 @@ const StagedSignatureProjection& PipelineContracts::project(
     }
     IREE_ASSERT_EQ(parameter_specializations + parameter_bindings,
                    partition.component_count);
-    projection->append(source_type, partition.component_count,
-                       parameter_specializations);
+    projection.append(source_type, partition.component_count,
+                      parameter_specializations);
   }
-  contract.projection = std::move(projection);
-  return *contract.projection;
+  return projection;
 }
 
 BoundStagedSignature PipelineContracts::bind(

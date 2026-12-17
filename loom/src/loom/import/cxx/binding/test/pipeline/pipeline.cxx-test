@@ -260,3 +260,73 @@ pipeline.def<kernel> public target(@worker_target) @resident(%factor: i32, %colu
 }
 
 pipeline.decl<kernel> @child(%13: i32) run(%14: buffer)
+
+// ====
+
+#include <loomcxx/pipeline.h>
+
+template <unsigned N>
+using Rows = loom::type::channel<loom::type::tile<loom::type::shape<N>, float>>;
+
+template <unsigned N>
+[[loom::pipeline]] void consume(loom::type::index tile, [[loom::launch]] Rows<N> input);
+
+template <unsigned N>
+void consume(loom::type::index tile, Rows<N> input) {
+  [[loom::strand(loom::type::indices{tile}, loom::type::indices{loom::type::index{1}}, loom::type::indices{loom::type::index{1}})]] {
+    auto row = loom::channel::acquire(input);
+    loom::channel::release(row.read);
+  }
+}
+
+[[loom::pipeline]] void consume_both(loom::type::index tile, [[loom::launch]] Rows<32> left, Rows<64> right) {
+  loom::pipeline::compose<consume<32>>(tile, left);
+  loom::pipeline::compose<consume<64>>(tile, right);
+}
+
+// ----
+pipeline.def public @consume_both(%tile: index) run(%left: channel<tile<32xf32>>, %right: channel<tile<64xf32>>) {
+  pipeline.compose @consume_32[%tile](%left) : [index](channel<tile<32xf32>>)
+  pipeline.compose @consume_64[%tile](%right) : [index](channel<tile<64xf32>>)
+}
+
+pipeline.def @consume_32(%tile: index) run(%input: channel<tile<32xf32>>) {
+  pipeline.strand workers([%tile], [1], [1]) {
+    %row_read, %row_payload = channel.acquire %input : channel<tile<32xf32>> -> (read<tile<32xf32>>, view<32xf32>)
+    channel.release %row_read : read<tile<32xf32>>
+  }
+}
+
+pipeline.def @consume_64(%tile: index) run(%input: channel<tile<64xf32>>) {
+  pipeline.strand workers([%tile], [1], [1]) {
+    %row_read, %row_payload = channel.acquire %input : channel<tile<64xf32>> -> (read<tile<64xf32>>, view<64xf32>)
+    channel.release %row_read : read<tile<64xf32>>
+  }
+}
+
+// ====
+
+#include <loomcxx/pipeline.h>
+
+template <int Mode>
+[[loom::pipeline]] void stage(unsigned argument) {}
+
+template <>
+[[loom::pipeline("kernel"), loom::symbol("stage.bound")]] void stage<1>([[loom::launch]] unsigned argument) {}
+
+[[loom::pipeline]] void choose(unsigned factor, [[loom::launch]] unsigned value) {
+  loom::pipeline::compose<stage<0>>(factor);
+  loom::pipeline::compose<stage<1>>(value);
+}
+
+// ----
+pipeline.def<kernel> public @stage.bound() run(%argument: i32) {
+}
+
+pipeline.def public @choose(%factor: i32) run(%value: i32) {
+  pipeline.compose @stage_0[%factor]() : [i32]()
+  pipeline.compose @stage.bound(%value) : (i32)
+}
+
+pipeline.def @stage_0(%argument: i32) run() {
+}
