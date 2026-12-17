@@ -63,6 +63,172 @@ class VirtualBufferContractTest : public MemoryBackendTest {
   std::array<iree_hal_pool_family_access_t, 3> accesses_ = {};
 };
 
+TEST_F(AmdFirstMemoryBackendTest, TaskAloneReservesOnePrivateHostView) {
+  native_.host_placement_enabled = true;
+  native_.host_reservation_enabled = true;
+  native_.host_source_enabled = true;
+  native_.required_flags |= AMDF_MEMORY_FLAG_HOST_MAPPING_SOURCE;
+  iree_hal_pool_family_access_t cpu = {
+      .family = iree_hal_device_queue_family(cpu_device_, 0),
+      .usage = IREE_HAL_BUFFER_USAGE_STORAGE,
+      .interfaces = UINT64_C(1) << IREE_HAL_BUFFER_INTERFACE_MAPPING_SOURCE,
+  };
+  const iree_hal_pool_scope_t scope = {1, &cpu, {}};
+  iree_hal_pool_t* source = nullptr;
+  IREE_ASSERT_OK(iree_hal_slab_pool_create(group_, scope, &pool_options_,
+                                           allocator_, &source));
+  EXPECT_EQ(source->memory_contract->mapping_source.type,
+            IREE_HAL_MEMORY_BACKEND_AMDF);
+  cpu.interfaces = 0;
+  iree_hal_virtual_buffer_capabilities_t capabilities;
+  IREE_ASSERT_OK(iree_hal_virtual_buffer_query_capabilities(
+      group_, scope, {1, &source}, allocator_, &capabilities));
+  EXPECT_EQ(capabilities.mapping_granularity, 4096u);
+  EXPECT_EQ(capabilities.operations, IREE_HAL_MEMORY_MAPPING_OPERATIONS_ALL);
+  // A Task binding alone cannot supply a requested public host mapping.
+  const iree_hal_pool_scope_t public_scope = {
+      1, &cpu, {IREE_HAL_MEMORY_ACCESS_READ, IREE_HAL_MAPPING_MODE_PERSISTENT}};
+  IREE_ASSERT_OK(iree_hal_virtual_buffer_query_capabilities(
+      group_, public_scope, {1, &source}, allocator_, &capabilities));
+  EXPECT_EQ(capabilities.max_byte_length, 0u);
+  EXPECT_EQ(native_.reservation_count, 0);
+  EXPECT_EQ(native_.create_count, 0);
+
+  iree_hal_buffer_t* backing = nullptr;
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      source, iree_hal_make_pool_reservation_request(4096, 4096),
+      iree_infinite_timeout(), &backing));
+  EXPECT_EQ(native_.created_scope, native_.scope());
+  EXPECT_TRUE(native_.created_accesses.empty());
+  iree_hal_buffer_release(backing);
+  const iree_hal_virtual_buffer_options_t options = {.byte_length = 4096};
+  iree_hal_buffer_t* target = nullptr;
+  auto status = iree_hal_virtual_buffer_create(group_, scope, {1, &source},
+                                               &options, allocator_, &target);
+  iree_hal_pool_release(source);
+  IREE_ASSERT_OK(status);
+  iree_hal_virtual_buffer_info_t info;
+  IREE_ASSERT_OK(iree_hal_virtual_buffer_query_info(target, &info));
+  EXPECT_EQ(info.projection_count, 1u);
+  uint32_t projection;
+  for (auto kind : {IREE_HAL_MEMORY_SITE_QUEUE, IREE_HAL_MEMORY_SITE_PROGRAM}) {
+    IREE_EXPECT_OK(iree_hal_virtual_buffer_resolve_projection(
+        target, ResolveScope(kind, cpu.family), &projection));
+    EXPECT_EQ(projection, 0u);
+    for (const auto* family : families_) {
+      IREE_EXPECT_STATUS_IS(
+          IREE_STATUS_PERMISSION_DENIED,
+          iree_hal_virtual_buffer_resolve_projection(
+              target, ResolveScope(kind, family), &projection));
+    }
+  }
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_PERMISSION_DENIED,
+      iree_hal_virtual_buffer_resolve_projection(
+          target, ResolveScope(IREE_HAL_MEMORY_SITE_HOST), &projection));
+  iree_hal_buffer_release(target);
+}
+
+TEST_F(VirtualBufferContractTest, TaskAndHostPreserveRequiredPlacement) {
+  // Task is first, but only the fabric can enforce the physical placement.
+  native_.host_placement_enabled = true;
+  iree_hal_pool_t* automatic = nullptr;
+  IREE_ASSERT_OK(CreateSource(&automatic));
+  pool_options_.placement = {IREE_HAL_POOL_PLACEMENT_REQUIRED, HostNode()};
+  auto cpu = accesses_[2];
+  cpu.interfaces = UINT64_C(1) << IREE_HAL_BUFFER_INTERFACE_MAPPING_SOURCE;
+  iree_hal_pool_scope_t scope = {1, &cpu, Scope().host};
+  iree_hal_pool_t* placed = nullptr;
+  IREE_ASSERT_OK(iree_hal_slab_pool_create(group_, scope, &pool_options_,
+                                           allocator_, &placed));
+  cpu.interfaces = 0;
+  scope.host.access = IREE_HAL_MEMORY_ACCESS_READ;
+  iree_hal_virtual_buffer_capabilities_t capabilities;
+  IREE_ASSERT_OK(iree_hal_virtual_buffer_query_capabilities(
+      group_, scope, {1, &placed}, allocator_, &capabilities));
+  EXPECT_NE(capabilities.max_byte_length, 0u);
+  const iree_hal_virtual_buffer_options_t options = {.byte_length = 4096};
+  iree_hal_buffer_t* target = nullptr;
+  auto status = iree_hal_virtual_buffer_create(group_, scope, {1, &placed},
+                                               &options, allocator_, &target);
+  if (iree_status_is_ok(status)) {
+    EXPECT_EQ(target->memory.contract->placement.mode,
+              IREE_HAL_POOL_PLACEMENT_REQUIRED);
+    EXPECT_EQ(target->memory.contract->placement.node, HostNode());
+    const auto host = ResolveScope(IREE_HAL_MEMORY_SITE_HOST);
+    uint32_t host_projection, cpu_projection;
+    IREE_EXPECT_OK(iree_hal_virtual_buffer_resolve_projection(
+        target, host, &host_projection));
+    IREE_EXPECT_OK(iree_hal_virtual_buffer_resolve_projection(
+        target, ResolveScope(IREE_HAL_MEMORY_SITE_QUEUE, cpu.family),
+        &cpu_projection));
+    EXPECT_EQ(cpu_projection, host_projection);
+    // Task can write the shared address, but public access stays read-only.
+    iree_hal_buffer_mapping_t mapping;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_PERMISSION_DENIED,
+        iree_hal_buffer_map_range(target, IREE_HAL_MAPPING_MODE_PERSISTENT,
+                                  IREE_HAL_MEMORY_ACCESS_WRITE, 0, 0,
+                                  IREE_HAL_WHOLE_BUFFER, &mapping));
+    EXPECT_TRUE(
+        iree_hal_virtual_buffer_query_pool_compatibility(target, host, placed));
+    EXPECT_FALSE(iree_hal_virtual_buffer_query_pool_compatibility(target, host,
+                                                                  automatic));
+    iree_hal_buffer_release(target);
+  }
+  iree_hal_pool_release(automatic);
+  iree_hal_pool_release(placed);
+  IREE_ASSERT_OK(status);
+}
+
+TEST_F(VirtualBufferContractTest, HostReservationsRejectMixedSourceFormats) {
+  // Both pools grant public host access with automatic placement. Only the
+  // pool shared with native consumers needs a libamdf mapping descriptor.
+  iree_hal_pool_t* sources[2] = {};
+  auto cpu = accesses_[2];
+  cpu.interfaces = UINT64_C(1) << IREE_HAL_BUFFER_INTERFACE_MAPPING_SOURCE;
+  IREE_ASSERT_OK(iree_hal_slab_pool_create(group_, {1, &cpu, Scope().host},
+                                           &pool_options_, allocator_,
+                                           &sources[0]));
+  IREE_ASSERT_OK(CreateSource(&sources[1]));
+  EXPECT_EQ(sources[0]->memory_contract->mapping_source.type,
+            IREE_HAL_MEMORY_BACKEND_HOST);
+  EXPECT_EQ(sources[1]->memory_contract->mapping_source.type,
+            IREE_HAL_MEMORY_BACKEND_AMDF);
+  const iree_hal_pool_scope_t scope = {0, nullptr, Scope().host};
+  const iree_hal_virtual_buffer_options_t options = {.byte_length = 4096};
+  iree_hal_buffer_t* target = nullptr;
+  IREE_EXPECT_OK(iree_hal_virtual_buffer_create(group_, scope, {1, &sources[1]},
+                                                &options, allocator_, &target));
+  const auto host = ResolveScope(IREE_HAL_MEMORY_SITE_HOST);
+  EXPECT_TRUE(iree_hal_virtual_buffer_query_pool_compatibility(target, host,
+                                                               sources[1]));
+  EXPECT_FALSE(iree_hal_virtual_buffer_query_pool_compatibility(target, host,
+                                                                sources[0]));
+  for (const auto& access : accesses_) {
+    EXPECT_FALSE(iree_hal_virtual_buffer_query_pool_compatibility(
+        target, ResolveScope(IREE_HAL_MEMORY_SITE_QUEUE, access.family),
+        sources[1]));
+  }
+  iree_hal_buffer_release(target);
+  for (int i = 0; i < 2; ++i) {
+    iree_hal_virtual_buffer_capabilities_t capabilities;
+    IREE_ASSERT_OK(iree_hal_virtual_buffer_query_capabilities(
+        group_, scope, {2, sources}, allocator_, &capabilities));
+    EXPECT_EQ(capabilities.max_byte_length, 0u);
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_UNAVAILABLE,
+        iree_hal_virtual_buffer_create(group_, scope, {2, sources}, &options,
+                                       allocator_, &target));
+    EXPECT_EQ(target, nullptr);
+    iree_hal_buffer_release(target);
+    std::swap(sources[0], sources[1]);
+  }
+  for (auto* pool : sources) {
+    iree_hal_pool_release(pool);
+  }
+}
+
 TEST_F(VirtualBufferContractTest, AtomicsIntersectSourcesAtEachExecutionSite) {
   std::array<iree_hal_pool_t*, 2> sources = {};
   IREE_ASSERT_OK(CreateSource(&sources[0]));

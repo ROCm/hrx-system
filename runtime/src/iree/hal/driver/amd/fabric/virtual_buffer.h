@@ -23,10 +23,10 @@ iree_status_t iree_hal_amd_fabric_virtual_buffer_query_capabilities(
     iree_allocator_t host_allocator,
     iree_hal_virtual_buffer_capabilities_t* out_capabilities);
 
-// Qualifies explicit native device address domains and creates the complete
-// reservation. Unsupported scopes return OK with no output. Source alias
-// guarantees are captured before any backing is installed; physical backing
-// stays caller-owned.
+// Qualifies the requested host and device addresses against the declared
+// libamdf sources and creates the complete reservation. Unsupported
+// combinations return OK with no output. Source alias guarantees are captured
+// before any backing is installed. Physical backing stays caller-owned.
 iree_status_t iree_hal_amd_fabric_virtual_buffer_create(
     const iree_hal_memory_backend_t* backend, iree_hal_device_group_t* group,
     iree_hal_pool_scope_t scope, iree_hal_virtual_buffer_sources_t sources,

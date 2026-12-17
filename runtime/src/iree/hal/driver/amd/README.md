@@ -460,13 +460,15 @@ require backing on one physical GPU while exposing that allocation only to a
 peer's families or CPU families. Construction qualifies any private native owner
 attachment without publishing extra HAL scopes or bindings.
 Required placement selects the corresponding physical GPU or host NUMA node
-in the sealed group when the native profile can enforce it; an unavailable
+in the sealed group when the native profile can enforce it. An unavailable
 route yields no candidate. Preferred placement can select another qualified
-route and reports the achieved placement. Automatic selection favors qualified
-device-local backing, including SYSTEM allocations that libamdf qualifies as
-local to every consumer on unified-memory systems. Explicit host requirements
-and preferences participate in that selection. Placement identifies the native
-allocation domain; it does not prevent native eviction or imply cache coherence.
+route and reports the achieved placement. When the scope includes a GPU or
+NPU, the AMD backend favors device-local backing, including SYSTEM memory
+that libamdf qualifies as local to every participating accelerator. For Task
+or public host access alone, it favors backing that needs no device attachment.
+Requested placement, interop requirements, and host access preferences take
+precedence. Placement identifies the native allocation domain. It does not
+prevent native eviction or imply cache coherence.
 
 One allocation can publish several address interfaces for several native
 devices. A host mapping is acquired only when public or engine-private access
@@ -523,6 +525,12 @@ addresses. Sources contribute at the sites they support: a GPU-local pool
 can back GPU-only ranges, while a shared pool can back CPU+GPU ranges in the
 same virtual buffer. Each requested site needs at least one source. Each
 source must serve at least one requested site.
+
+An elastic pool used only by Task can have libamdf backing, for example
+to enforce host NUMA placement. Its Task devices and any explicitly granted
+public host access share one host address. No accelerator needs access to
+the reservation. Generic host and libamdf sources use different mapping
+descriptors and cannot back the same reservation.
 
 The resulting host properties, atomic guarantees, and transition requirements
 remain fixed for the virtual buffer's lifetime. Site guarantees intersect the

@@ -310,7 +310,6 @@ static iree_status_t iree_hal_amd_fabric_virtual_buffer_prepare(
     reservation->projections[i] = IREE_HAL_MEMORY_SCOPE_INVALID;
   }
   bool supported = true;
-  bool has_native_device = false;
   iree_hal_virtual_buffer_capabilities_t capabilities = {
       .max_byte_length = IREE_DEVICE_SIZE_MAX,
       .reservation_granularity = 1,
@@ -387,7 +386,6 @@ static iree_status_t iree_hal_amd_fabric_virtual_buffer_prepare(
         device = backend->native.device;
         address_domain = backend->native.address_domain_ordinal;
         minimum_access = family->minimum_access;
-        has_native_device = true;
       } else {
         supported = false;
       }
@@ -470,9 +468,7 @@ static iree_status_t iree_hal_amd_fabric_virtual_buffer_prepare(
   }
   capabilities.reservation_granularity = iree_max(
       capabilities.reservation_granularity, capabilities.mapping_granularity);
-  // CPU-only scopes retain the host backend's prepared backing format.
   supported &=
-      has_native_device &&
       capabilities.reservation_granularity <= capabilities.max_byte_length &&
       capabilities.reservation_granularity <= capabilities.max_alignment;
   for (uint32_t a = 0;
@@ -538,6 +534,8 @@ static iree_status_t iree_hal_amd_fabric_virtual_buffer_prepare(
       contract->scopes[id].usage = scope.families[i].usage;
       contract->scopes[id + 1].usage = scope.families[i].usage;
     }
+    // The declared sources determine the backing format even when every
+    // requested site shares the native host address.
     status = iree_hal_virtual_buffer_initialize_contract(
         scope, sources, IREE_HAL_MEMORY_BACKEND_AMDF, 0, contract,
         &capabilities);
