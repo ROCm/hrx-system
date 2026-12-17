@@ -183,6 +183,10 @@ typedef struct loom_target_vector_packet_policy_t {
   // Elements whose single lanes need vector carriers. A legal one-lane
   // memory projection covers every lane in the dense source transfer.
   loom_scalar_type_set_t singleton_vector_elements;
+  // Largest payload a generated lane loop can index in one carrier. Zero
+  // imposes no extra bound. A wider matrix carrier may still support native
+  // computation and whole-value transfers.
+  uint16_t maximum_indexed_bit_count;
   // Sparse per-element lane ceilings for structural packet widths.
   const loom_target_vector_packet_lane_limit_t* structural_lane_limits;
   // Largest payload in bits that remains owned by ordinary structural

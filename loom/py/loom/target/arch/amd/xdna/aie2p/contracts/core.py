@@ -11,7 +11,6 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from enum import Enum
 
-from loom.dialect.scalar import bitwise as scalar_bitwise
 from loom.dialect.scf import defs as scf
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
@@ -1324,91 +1323,6 @@ def _rotate_rule(
         descriptor=bitwise_or,
         guards=_typed_guards(("lhs", "rhs", "result"), type_pattern),
         emit=tuple(emits),
-    )
-
-
-def _narrow_left_shift_rule(
-    type_pattern: TypePattern,
-    count_extend_descriptor_key: str,
-) -> DescriptorRule:
-    count_extend = _descriptor(count_extend_descriptor_key)
-    logical_shift = _descriptor("amd.xdna.aie2p.lshl.i32")
-    return DescriptorRule(
-        source_op=scalar_bitwise.scalar_shli,
-        descriptor=logical_shift,
-        guards=_typed_guards(("lhs", "rhs", "result"), type_pattern),
-        emit=(
-            _op_emit(
-                count_extend,
-                operands={"s0": ValueRef.operand("rhs")},
-                results={"d0": ValueRef.temporary("shift_count")},
-                result_types={"d0": _I32},
-            ),
-            _op_emit(
-                logical_shift,
-                operands={
-                    "s0": ValueRef.operand("lhs"),
-                    "s1": ValueRef.temporary("shift_count"),
-                },
-                results={"d0": ValueRef.result("result")},
-            ),
-        ),
-    )
-
-
-def _narrow_right_shift_rule(
-    source_op: Op,
-    type_pattern: TypePattern,
-    value_extend_descriptor_key: str,
-    count_extend_descriptor_key: str,
-    shift_descriptor_key: str,
-) -> DescriptorRule:
-    value_extend = _descriptor(value_extend_descriptor_key)
-    count_extend = _descriptor(count_extend_descriptor_key)
-    zero = _descriptor("amd.xdna.aie2p.constant.i32.short")
-    subtract = _descriptor("amd.xdna.aie2p.sub.i32")
-    shift = _descriptor(shift_descriptor_key)
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=shift,
-        guards=_typed_guards(("lhs", "rhs", "result"), type_pattern),
-        emit=(
-            _op_emit(
-                value_extend,
-                operands={"s0": ValueRef.operand("lhs")},
-                results={"d0": ValueRef.temporary("extended_lhs")},
-                result_types={"d0": _I32},
-            ),
-            _op_emit(
-                count_extend,
-                operands={"s0": ValueRef.operand("rhs")},
-                results={"d0": ValueRef.temporary("shift_count")},
-                result_types={"d0": _I32},
-            ),
-            _const_emit(
-                zero,
-                ValueRef.temporary("zero"),
-                0,
-                result_type=_I32,
-            ),
-            _op_emit(
-                subtract,
-                operands={
-                    "s0": ValueRef.temporary("zero"),
-                    "s1": ValueRef.temporary("shift_count"),
-                },
-                results={"d0": ValueRef.temporary("negative_shift")},
-                result_types={"d0": _I32},
-            ),
-            _op_emit(
-                shift,
-                operands={
-                    "s0": ValueRef.temporary("extended_lhs"),
-                    "s1": ValueRef.temporary("negative_shift"),
-                },
-                results={"d0": ValueRef.result("result")},
-            ),
-        ),
     )
 
 

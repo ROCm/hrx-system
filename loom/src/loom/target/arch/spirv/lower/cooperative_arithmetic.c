@@ -64,7 +64,8 @@ static bool loom_spirv_cooperative_arithmetic_candidate(const loom_op_t* op) {
       loom_vector_scalarization_lookup(op->kind);
   // Bitfield extraction also permits changing width. Only equal native
   // matrix types survive the representation match below.
-  return lane && (lane->same_type || loom_vector_bitfield_extracts_isa(op) ||
+  return lane && (lane->same_type_result_count == 1 ||
+                  loom_vector_bitfield_extracts_isa(op) ||
                   loom_vector_bitfield_extractu_isa(op));
 }
 

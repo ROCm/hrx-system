@@ -24,6 +24,13 @@ typedef struct loom_vector_packet_slice_t {
   uint32_t lane_count;
 } loom_vector_packet_slice_t;
 
+// Select one native packet from a window starting at a dynamic origin.
+// The first packet uses the origin directly and only the last can be short.
+iree_status_t loom_vector_packet_build_dynamic_slice(
+    loom_builder_t* builder, const loom_vector_packet_shape_t* shape,
+    loom_value_id_t origin, uint32_t chunk_index, loom_location_id_t location,
+    loom_vector_packet_slice_t* out_slice);
+
 // Fact-bounded possible origins for a dynamic packet within a source vector.
 typedef struct loom_vector_packet_dynamic_lane_domain_t {
   // First possible source lane selected by the dynamic offset.
@@ -33,6 +40,14 @@ typedef struct loom_vector_packet_dynamic_lane_domain_t {
   // Number of possible source lanes.
   uint32_t lane_offset_count;
 } loom_vector_packet_dynamic_lane_domain_t;
+
+// Allocates a packet-sized instance of a decomposable operation, retaining
+// its flags, attributes, and location. The caller supplies packet operands
+// and finalizes the operation after all their definitions dominate it.
+iree_status_t loom_vector_packet_allocate_op(loom_builder_t* builder,
+                                             const loom_op_t* source,
+                                             loom_type_t result_type,
+                                             loom_op_t** out_op);
 
 // Intersects retained dynamic-offset facts with the valid origins for a packet
 // of |packet_lane_count| lanes within a |source_lane_count|-lane vector.

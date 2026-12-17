@@ -181,3 +181,29 @@ func.def @native_mask_between_packet_operations(%high: vector<64xi16>, %shift: v
   %result = vector.concat<0> %31, %34 : vector<32xi16>, vector<32xi16> -> vector<64xi16>
   func.return %result : vector<64xi16>
 }
+
+// ====
+
+// The add fits one byte packet. The two halfword multiplies must be
+// visible before the planner chooses their width. Widen the factor once.
+// RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=eager},canonicalize,cse
+func.def @scaled_bytes(%input: vector<64xi8>, %factor: i8) -> (vector<64xi8>) {
+  %scale = vector.splat %factor : vector<64xi8>
+  %result = vector.fmai %input, %scale, %input : vector<64xi8>
+  func.return %result : vector<64xi8>
+}
+
+// ----
+func.def @scaled_bytes(%input: vector<64xi8>, %factor: i8) -> (vector<64xi8>) {
+  %7 = scalar.extui %factor : i8 to i16
+  %8 = vector.extui %input : vector<64xi8> to vector<64xi16>
+  %12 = vector.splat %7 : vector<32xi16>
+  %13 = vector.slice %8[0] : vector<64xi16> -> vector<32xi16>
+  %14 = vector.muli %13, %12 : vector<32xi16>
+  %16 = vector.slice %8[32] : vector<64xi16> -> vector<32xi16>
+  %17 = vector.muli %16, %12 : vector<32xi16>
+  %18 = vector.concat<0> %14, %17 : vector<32xi16>, vector<32xi16> -> vector<64xi16>
+  %11 = vector.trunci %18 : vector<64xi16> to vector<64xi8>
+  %result = vector.addi %input, %11 : vector<64xi8>
+  func.return %result : vector<64xi8>
+}

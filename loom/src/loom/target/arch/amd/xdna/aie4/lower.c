@@ -431,21 +431,6 @@ static const loom_low_lower_function_storage_mapping_t kStorage[] = {
      LOOM_LOW_LOWER_FUNCTION_STORAGE_SOURCE_SCALAR_VIEW},
 };
 
-// The integer matrix contract owns both halves of a CM transfer, including
-// the displacement range of the second half. F32 also admits independent Y
-// packets and goes through the shared store planner.
-static bool loom_aie4_match_vector_memory(
-    const loom_target_legalizer_entry_t* entry,
-    const loom_target_legalization_context_t* context, const loom_op_t* op) {
-  const loom_type_t type = loom_module_value_type(
-      context->module, entry->root_kind == LOOM_OP_VECTOR_STORE
-                           ? loom_vector_store_value(op)
-                           : loom_vector_load_result(op));
-  return loom_type_rank(type) != 1 ||
-         loom_type_element_type(type) != LOOM_SCALAR_TYPE_I32 ||
-         loom_type_dim_static_size_at(type, 0) != 64;
-}
-
 // Four FP8 lanes fit with one division per lane. Binary16 carries a partial
 // remainder into a second division, so only two lanes fit unrolled. Wider
 // exponent ranges need a loop per lane. Keep all other shapes packed in X
@@ -461,8 +446,8 @@ static iree_status_t loom_aie4_legalize_remainder(
                                           ? 4
                                       : element == LOOM_SCALAR_TYPE_F16 ? 2
                                                                         : 1;
-  return loom_vector_legalize_bounded_lanes(max_unrolled_lanes, context, op,
-                                            out_result);
+  return loom_aie_legalize_indexed_lanes(max_unrolled_lanes, context, op,
+                                         out_result);
 }
 
 static const loom_target_legalizer_rule_t kCoreRules[] = {
@@ -474,17 +459,19 @@ static const loom_target_legalizer_rule_t kCoreRules[] = {
      .legalize = loom_aie_legalize_vector_decode},
     {.root_kind = LOOM_OP_VECTOR_REMF,
      .legalize = loom_aie4_legalize_remainder},
+    LOOM_AIE_LANE_RULE(CTLZI, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD, arithmetic),
+    LOOM_AIE_LANE_RULE(CTTZI, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD, arithmetic),
+    LOOM_AIE_LANE_RULE(CTPOPI, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD,
+                       arithmetic),
     LOOM_AIE_INTEGER_LANE_RULES(LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD),
     {.flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
      .root_kind = LOOM_OP_SCALAR_MULI,
      .first_operand_element_types = LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32,
      .legalize = loom_scalar_fuse_multiply_add},
     {.root_kind = LOOM_OP_VECTOR_LOAD,
-     .match = loom_aie4_match_vector_memory,
      .legalize = loom_aie_legalize_vector_memory},
     {.flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
      .root_kind = LOOM_OP_VECTOR_STORE,
-     .match = loom_aie4_match_vector_memory,
      .legalize = loom_aie_legalize_vector_memory},
 };
 const loom_target_legalizer_provider_t loom_aie4_core_legalizer = {
@@ -500,6 +487,7 @@ const loom_target_legalizer_provider_t loom_aie4_core_legalizer = {
 static const uint16_t kPacketBitCounts[] = {128, 256, 512, 1024};
 static const uint16_t kPacketLaneCounts[] = {128, 64, 32, 16, 8, 4, 2};
 static const loom_target_vector_packet_policy_t kPacketPolicy = {
+    .maximum_indexed_bit_count = 1024,
     .native_bit_counts = kPacketBitCounts,
     .native_lane_counts = kPacketLaneCounts,
     .native_bit_count_count = IREE_ARRAYSIZE(kPacketBitCounts),

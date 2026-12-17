@@ -46,13 +46,13 @@ iree_status_t loom_aie2p_native_materialize_storage_accesses(
     loom_aie2p_native_context_t* context, loom_rewriter_t* rewriter,
     const loom_aie2p_native_worker_t* worker,
     const loom_pipeline_worker_materialization_t* instance) {
-  for (iree_host_size_t i = 0; i < worker->storage.count; ++i) {
+  for (iree_host_size_t i = 0; i < worker->storage.count;) {
     const loom_xdna_worker_capture_t* access = &worker->storage.accesses[i];
     loom_symbol_ref_t helper;
     IREE_RETURN_IF_ERROR(
         loom_aie2p_native_address_helper(context, access->address, &helper));
-    IREE_RETURN_IF_ERROR(
-        loom_xdna_worker_bind_capture(rewriter, instance, access, helper));
+    IREE_RETURN_IF_ERROR(loom_xdna_worker_bind_allocation(
+        rewriter, instance, &worker->storage, helper, &i));
   }
   return iree_ok_status();
 }

@@ -445,3 +445,369 @@ func.def target(@core) @one_bit(%n: i64) -> (i64) {
   %q = scalar.assume %64 [range(%64, 0, 1)] : i64
   func.return %q : i64
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Narrow arguments may have arbitrary high bits. Right shifts must
+// interpret the payload's sign before shifting those bits into view.
+func.def target(@core) @narrow_shifts(%x: i8, %y: i16, %a: i8, %b: i16) -> (i8, i16, i8) {
+  %left = scalar.shli %x, %a : i8
+  %signed = scalar.shrsi %y, %b : i16
+  %unsigned = scalar.shrui %x, %a : i8
+  func.return %left, %signed, %unsigned : i8, i16, i8
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @narrow_shifts(%x: reg<aie4.r>, %y: reg<aie4.r>, %a: reg<aie4.r>, %b: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>, reg<aie4.r>) asm {
+  %17 = extend.u8 %a
+  %left = lshl.r %x, %17
+  %19 = extend.s16 %y
+  %20 = extend.u16 %b
+  %21 = mov.r 0
+  %22 = sub.r %21, %20
+  %signed = ashl.r %19, %22
+  %24 = extend.u8 %x
+  %27 = sub.r %21, %17
+  %unsigned = lshl.r %24, %27
+  return %left, %signed, %unsigned
+}
+
+// ====
+
+// Each generated iteration replaces its own lane. Repeated operands read
+// that lane from the carried packet, and a uniform divisor stays scalar.
+// RUN: pass target-legalize{mode=final},canonicalize,cse,dce
+aie4.target<core> @core
+
+func.def target(@core) @square_words(%v: vector<16xi32>) -> (vector<16xi32>) {
+  %w = vector.muli %v, %v : vector<16xi32>
+  func.return %w : vector<16xi32>
+}
+
+func.def target(@core) @divmod(%v: vector<4xi64>) -> (vector<4xi64>, vector<4xi64>) {
+  %d = vector.splati 8 : vector<4xi64>
+  %q, %r = vector.divremui %v, %d : vector<4xi64>
+  func.return %q, %r : vector<4xi64>, vector<4xi64>
+}
+
+// ----
+aie4.target<core> @core
+
+func.def target(@core) @square_words(%v: vector<16xi32>) -> (vector<16xi32>) {
+  %9 = index.constant 0 : index
+  %10 = index.constant 1 : index
+  %11 = index.constant 16 : index
+  %w = scf.for %12 = [%9 to %11 step %10](%13 = %v : vector<16xi32>) -> (vector<16xi32>) {
+    %15 = vector.extract %13[%12] : vector<16xi32> -> i32
+    %17 = scalar.muli %15, %15 : i32
+    %18 = vector.insert %17 into %13[%12] : i32, vector<16xi32>
+    scf.yield %18 : vector<16xi32>
+  }
+  func.return %w : vector<16xi32>
+}
+
+func.def target(@core) @divmod(%v: vector<4xi64>) -> (vector<4xi64>, vector<4xi64>) {
+  %d = vector.splati 8 : vector<4xi64>
+  %19 = index.constant 0 : index
+  %20 = index.constant 1 : index
+  %21 = index.constant 4 : index
+  %q, %r = scf.for %22 = [%19 to %21 step %20](%23 = %v : vector<4xi64>, %24 = %d : vector<4xi64>) -> (vector<4xi64>, vector<4xi64>) {
+    %28 = vector.extract %23[%22] : vector<4xi64> -> i64
+    %37 = scalar.constant 3 : i64
+    %38 = scalar.shrui %28, %37 : i64
+    %35 = scalar.constant 7 : i64
+    %36 = scalar.andi %28, %35 : i64
+    %31 = vector.insert %38 into %23[%22] : i64, vector<4xi64>
+    %32 = vector.insert %36 into %24[%22] : i64, vector<4xi64>
+    scf.yield %31, %32 : vector<4xi64>, vector<4xi64>
+  }
+  func.return %q, %r : vector<4xi64>, vector<4xi64>
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,cse,dce
+
+// Matrix storage holds all 64 lanes. A generated lane loop can only
+// index ordinary vector registers. Keep a single packet live per store.
+func.def @word_products(%input: buffer, %output: buffer) {
+  %a, %b = buffer.assume.alignment %input, %output {minimum_alignment = 128} : buffer, buffer
+  %src, %dst = buffer.assume.noalias %a, %b : buffer, buffer
+  %base = index.constant 0 : offset
+  %lhs = buffer.view %src[%base] : buffer -> view<64xi32>
+  %out = buffer.view %dst[%base] : buffer -> view<64xi32>
+  %x = vector.load %lhs[0] : view<64xi32> -> vector<64xi32>
+  %product = vector.muli %x, %x : vector<64xi32>
+  vector.store %product, %out[0] : vector<64xi32>, view<64xi32>
+  func.return
+}
+
+// ----
+func.def @word_products(%input: buffer, %output: buffer) {
+  %a, %b = buffer.assume.alignment %input, %output {minimum_alignment = 128} : buffer, buffer
+  %src, %dst = buffer.assume.noalias %a, %b : buffer, buffer
+  %base = index.constant 0 : offset
+  %lhs = buffer.view %src[%base] : buffer -> view<64xi32>
+  %out = buffer.view %dst[%base] : buffer -> view<64xi32>
+  %11 = index.constant 0 : index
+  %12 = index.constant 64 : index
+  %13 = index.constant 32 : index
+  scf.for %14 = [%11 to %12 step %13] {
+    %15 = vector.load %lhs[%14] : view<64xi32> -> vector<32xi32>
+    %16 = vector.muli %15, %15 : vector<32xi32>
+    vector.store %16, %out[%14] : vector<32xi32>, view<64xi32>
+  }
+  func.return
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,cse,dce
+
+// The pair escapes to the caller. Project contiguous intervals together,
+// then restore both row-major result shapes.
+func.def @divide_tile(%x: vector<8x8xi32>, %y: vector<8x8xi32>) -> (vector<8x8xi32>, vector<8x8xi32>) {
+  %q, %r = vector.divremui %x, %y : vector<8x8xi32>
+  func.return %q, %r : vector<8x8xi32>, vector<8x8xi32>
+}
+
+// ----
+func.def @divide_tile(%x: vector<8x8xi32>, %y: vector<8x8xi32>) -> (vector<8x8xi32>, vector<8x8xi32>) {
+  %6 = vector.bitcast %x : vector<8x8xi32> to vector<64xi32>
+  %7 = vector.bitcast %y : vector<8x8xi32> to vector<64xi32>
+  %8 = vector.slice %6[0] : vector<64xi32> -> vector<32xi32>
+  %9 = vector.slice %7[0] : vector<64xi32> -> vector<32xi32>
+  %10, %11 = vector.divremui %8, %9 : vector<32xi32>
+  %12 = vector.slice %6[32] : vector<64xi32> -> vector<32xi32>
+  %13 = vector.slice %7[32] : vector<64xi32> -> vector<32xi32>
+  %14, %15 = vector.divremui %12, %13 : vector<32xi32>
+  %16 = vector.concat<0> %10, %14 : vector<32xi32>, vector<32xi32> -> vector<64xi32>
+  %q = vector.bitcast %16 : vector<64xi32> to vector<8x8xi32>
+  %18 = vector.concat<0> %11, %15 : vector<32xi32>, vector<32xi32> -> vector<64xi32>
+  %r = vector.bitcast %18 : vector<64xi32> to vector<8x8xi32>
+  func.return %q, %r : vector<8x8xi32>, vector<8x8xi32>
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,cse,dce
+
+// Visit the remainder first. Two disjoint destinations share a divider
+// and the in-place dividend must be observed before its lane is replaced.
+func.def @divide_in_place(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 128} : buffer
+  %base = index.constant 0 : offset
+  %data = buffer.view %aligned[%base] : buffer -> view<192xi32>
+  %x = vector.load %data[0] : view<192xi32> -> vector<64xi32>
+  %y = vector.load %data[128] : view<192xi32> -> vector<64xi32>
+  %q, %r = vector.divremsi %x, %y : vector<64xi32>
+  vector.store %r, %data[64] : vector<64xi32>, view<192xi32>
+  vector.store %q, %data[0] : vector<64xi32>, view<192xi32>
+  func.return
+}
+
+// ----
+func.def @divide_in_place(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 128} : buffer
+  %base = index.constant 0 : offset
+  %data = buffer.view %aligned[%base] : buffer -> view<192xi32>
+  %8 = index.constant 0 : index
+  %9 = index.constant 64 : index
+  %10 = index.constant 32 : index
+  scf.for %11 = [%8 to %9 step %10] {
+    %12 = vector.load %data[%11] : view<192xi32> -> vector<32xi32>
+    %13 = index.constant 128 : index
+    %14 = index.add %13, %11 : index
+    %15 = vector.load %data[%14] : view<192xi32> -> vector<32xi32>
+    %16, %17 = vector.divremsi %12, %15 : vector<32xi32>
+    %19 = index.add %9, %11 : index
+    vector.store %17, %data[%19] : vector<32xi32>, view<192xi32>
+    vector.store %16, %data[%11] : vector<32xi32>, view<192xi32>
+  }
+  func.return
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,cse,dce
+
+// The later store must overwrite all overlapping lanes of the first.
+// Keep both input snapshots and preserve the order of the complete writes.
+func.def @overlapping_results(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 128} : buffer
+  %base = index.constant 0 : offset
+  %data = buffer.view %aligned[%base] : buffer -> view<128xi32>
+  %x = vector.load %data[0] : view<128xi32> -> vector<64xi32>
+  %y = vector.load %data[64] : view<128xi32> -> vector<64xi32>
+  %q, %r = vector.divremui %x, %y : vector<64xi32>
+  vector.store %q, %data[0] : vector<64xi32>, view<128xi32>
+  vector.store %r, %data[32] : vector<64xi32>, view<128xi32>
+  func.return
+}
+
+// ----
+func.def @overlapping_results(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 128} : buffer
+  %base = index.constant 0 : offset
+  %data = buffer.view %aligned[%base] : buffer -> view<128xi32>
+  %x = vector.load %data[0] : view<128xi32> -> vector<64xi32>
+  %y = vector.load %data[64] : view<128xi32> -> vector<64xi32>
+  %8 = vector.slice %x[0] : vector<64xi32> -> vector<32xi32>
+  %9 = vector.slice %y[0] : vector<64xi32> -> vector<32xi32>
+  %10, %11 = vector.divremui %8, %9 : vector<32xi32>
+  %12 = vector.slice %x[32] : vector<64xi32> -> vector<32xi32>
+  %13 = vector.slice %y[32] : vector<64xi32> -> vector<32xi32>
+  %14, %15 = vector.divremui %12, %13 : vector<32xi32>
+  vector.store %10, %data[0] : vector<32xi32>, view<128xi32>
+  vector.store %14, %data[32] : vector<32xi32>, view<128xi32>
+  vector.store %11, %data[32] : vector<32xi32>, view<128xi32>
+  vector.store %15, %data[64] : vector<32xi32>, view<128xi32>
+  func.return
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,cse,dce
+
+// A word difference fits one register. Its doubleword inputs and output
+// cross the boundary. A split at the last conversion would strand the two
+// narrowing operations with operands that have no whole-register carrier.
+func.def @low_word_difference(%a: buffer, %b: buffer) {
+  %aa, %bb = buffer.assume.alignment %a, %b {minimum_alignment = 128} : buffer, buffer
+  %src, %dst = buffer.assume.noalias %aa, %bb : buffer, buffer
+  %base = index.constant 0 : offset
+  %input = buffer.view %src[%base] : buffer -> view<64xi64>
+  %out = buffer.view %dst[%base] : buffer -> view<32xi64>
+  %x = vector.load %input[0] : view<64xi64> -> vector<32xi64>
+  %y = vector.load %input[32] : view<64xi64> -> vector<32xi64>
+  %l = vector.trunci %x : vector<32xi64> to vector<32xi32>
+  %r = vector.trunci %y : vector<32xi64> to vector<32xi32>
+  %word = vector.subi %l, %r : vector<32xi32>
+  %wide = vector.extui %word : vector<32xi32> to vector<32xi64>
+  vector.store %wide, %out[0] : vector<32xi64>, view<32xi64>
+  func.return
+}
+
+// ----
+func.def @low_word_difference(%a: buffer, %b: buffer) {
+  %aa, %bb = buffer.assume.alignment %a, %b {minimum_alignment = 128} : buffer, buffer
+  %src, %dst = buffer.assume.noalias %aa, %bb : buffer, buffer
+  %base = index.constant 0 : offset
+  %input = buffer.view %src[%base] : buffer -> view<64xi64>
+  %out = buffer.view %dst[%base] : buffer -> view<32xi64>
+  %18 = vector.load %input[0] : view<64xi64> -> vector<16xi64>
+  %19 = vector.load %input[16] : view<64xi64> -> vector<16xi64>
+  %x = vector.concat<0> %18, %19 : vector<16xi64>, vector<16xi64> -> vector<32xi64>
+  %15 = vector.load %input[32] : view<64xi64> -> vector<16xi64>
+  %16 = vector.load %input[48] : view<64xi64> -> vector<16xi64>
+  %y = vector.concat<0> %15, %16 : vector<16xi64>, vector<16xi64> -> vector<32xi64>
+  %l = vector.trunci %x : vector<32xi64> to vector<32xi32>
+  %r = vector.trunci %y : vector<32xi64> to vector<32xi32>
+  %word = vector.subi %l, %r : vector<32xi32>
+  %wide = vector.extui %word : vector<32xi32> to vector<32xi64>
+  vector.store %wide, %out[0] : vector<32xi64>, view<32xi64>
+  func.return
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,cse,dce
+
+// Keep a native consumer in the same interval as both divide results.
+// Sinking only the XOR would hold eight input and output vectors live.
+func.def @combine_doublewords(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 128} : buffer
+  %base = index.constant 0 : offset
+  %data = buffer.view %aligned[%base] : buffer -> view<128xi64>
+  %x = vector.load %data[0] : view<128xi64> -> vector<64xi64>
+  %y = vector.load %data[64] : view<128xi64> -> vector<64xi64>
+  %q, %r = vector.divremui %x, %y : vector<64xi64>
+  %word = vector.xori %q, %r : vector<64xi64>
+  vector.store %word, %data[0] : vector<64xi64>, view<128xi64>
+  func.return
+}
+
+// ----
+func.def @combine_doublewords(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 128} : buffer
+  %base = index.constant 0 : offset
+  %data = buffer.view %aligned[%base] : buffer -> view<128xi64>
+  %9 = index.constant 0 : index
+  %10 = index.constant 64 : index
+  %11 = index.constant 16 : index
+  scf.for %12 = [%9 to %10 step %11] {
+    %13 = vector.load %data[%12] : view<128xi64> -> vector<16xi64>
+    %15 = index.add %10, %12 : index
+    %16 = vector.load %data[%15] : view<128xi64> -> vector<16xi64>
+    %17, %18 = vector.divremui %13, %16 : vector<16xi64>
+    %19 = vector.xori %17, %18 : vector<16xi64>
+    vector.store %19, %data[%12] : vector<16xi64>, view<128xi64>
+  }
+  func.return
+}
+
+// ====
+
+// RUN: pass target-legalize{mode=final},canonicalize,cse,dce
+aie4.target<core> @core
+
+// Unrolling a full packet of byte counts exceeds the scalar registers.
+// Carry the packet and replace only the lane just read.
+func.def target(@core) @count_bytes(%v: vector<64xi8>) -> (vector<64xi8>) {
+  %r = vector.cttzi %v : vector<64xi8>
+  func.return %r : vector<64xi8>
+}
+
+// ----
+aie4.target<core> @core
+
+func.def target(@core) @count_bytes(%v: vector<64xi8>) -> (vector<64xi8>) {
+  %3 = index.constant 0 : index
+  %4 = index.constant 1 : index
+  %5 = index.constant 64 : index
+  %r = scf.for %6 = [%3 to %5 step %4](%7 = %v : vector<64xi8>) -> (vector<64xi8>) {
+    %9 = vector.extract %7[%6] : vector<64xi8> -> i8
+    %12 = scalar.extui %9 : i8 to i32
+    %13 = scalar.constant 256 : i32
+    %14 = scalar.ori %12, %13 : i32
+    %15 = scalar.cttzi %14 : i32
+    %16 = scalar.trunci %15 : i32 to i8
+    %11 = vector.insert %16 into %7[%6] : i8, vector<64xi8>
+    scf.yield %11 : vector<64xi8>
+  }
+  func.return %r : vector<64xi8>
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,cse,dce
+
+// Negation exposes native subtraction before the short store is planned.
+func.def @negate_words(%storage: buffer) {
+  %a = buffer.assume.alignment %storage {minimum_alignment = 128} : buffer
+  %base = index.constant 0 : offset
+  %v = buffer.view %a[%base] : buffer -> view<64xi32>
+  %x = vector.load %v[0] : view<64xi32> -> vector<64xi32>
+  %r = vector.negi %x : vector<64xi32>
+  vector.store %r, %v[0] : vector<64xi32>, view<64xi32>
+  func.return
+}
+
+// ----
+func.def @negate_words(%storage: buffer) {
+  %a = buffer.assume.alignment %storage {minimum_alignment = 128} : buffer
+  %base = index.constant 0 : offset
+  %v = buffer.view %a[%base] : buffer -> view<64xi32>
+  %8 = vector.splati 0 : vector<32xi32>
+  %10 = vector.load %v[0] : view<64xi32> -> vector<32xi32>
+  %11 = vector.load %v[32] : view<64xi32> -> vector<32xi32>
+  %12 = vector.subi %8, %10 : vector<32xi32>
+  %13 = vector.subi %8, %11 : vector<32xi32>
+  vector.store %12, %v[0] : vector<32xi32>, view<64xi32>
+  vector.store %13, %v[32] : vector<32xi32>, view<64xi32>
+  func.return
+}

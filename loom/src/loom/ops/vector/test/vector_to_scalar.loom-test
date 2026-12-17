@@ -1030,8 +1030,7 @@ func.def @static_constant_poison(%x: f32, %y: f32) -> (vector<2xi32>, vector<2xf
 // ----
 func.def @static_constant_poison(%x: f32, %y: f32) -> (vector<2xi32>, vector<2xf32>) {
   %9 = scalar.constant 7 : i32
-  %10 = scalar.constant 7 : i32
-  %c = vector.from_elements %9, %10 : vector<2xi32>
+  %c = vector.from_elements %9, %9 : vector<2xi32>
   %filled = vector.from_elements %x, %y : vector<2xf32>
   func.return %c, %filled : vector<2xi32>, vector<2xf32>
 }

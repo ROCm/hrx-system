@@ -23,6 +23,21 @@ extern "C" {
 // product of graph size and packet count.
 #define LOOM_VECTOR_PACKET_STATIC_OP_LIMIT 64u
 
+// Keep short runs of independent native transfers in one scheduling region.
+#define LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT 4u
+
+// Dynamic windows also materialize one constant/add pair for every packet
+// after the first. The wider bound covers a 64-lane predicate snapshot feeding
+// signed and unsigned 64-bit consumers while keeping malformed or enormous
+// aggregate types from expanding without limit.
+#define LOOM_VECTOR_PACKET_DYNAMIC_WINDOW_OP_LIMIT 384u
+
+static inline bool loom_vector_packet_private_staging_allowed(
+    const loom_target_vector_packet_policy_t* policy) {
+  return !iree_any_bit_set(
+      policy->flags, LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING);
+}
+
 typedef struct loom_vector_packet_shape_t {
   // Number of logical lanes in every vector carried by the producer graph.
   uint32_t lane_count;
@@ -71,6 +86,8 @@ enum loom_vector_packet_source_action_e {
   LOOM_VECTOR_PACKET_SOURCE_ACTION_SPLAT = 4,
   // Forwards the input packet of a shape-only bitcast.
   LOOM_VECTOR_PACKET_SOURCE_ACTION_RESHAPE = 5,
+  // Already materialized with the first result of the same operation.
+  LOOM_VECTOR_PACKET_SOURCE_ACTION_ADDITIONAL_RESULT = 6,
   // Clones a pure producer with packet operands and result types.
   LOOM_VECTOR_PACKET_SOURCE_ACTION_OPERATION = UINT8_MAX,
 };
@@ -102,6 +119,12 @@ typedef enum loom_vector_packet_selection_flag_bits_e {
   // The store can consume a reinterpreted register tuple as independent
   // transfers. Keep that tuple intact through producer selection.
   LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_BITCASTS = 1u << 3,
+  // The whole expression exceeds the indexed register width. Projected
+  // operations can use bounded lane loops when they have no native contract.
+  LOOM_VECTOR_PACKET_SELECTION_FLAG_BOUNDED_LANES = 1u << 4,
+  // Keep a short native prefix together. Clear this when a full packet
+  // needs further arithmetic legalization.
+  LOOM_VECTOR_PACKET_SELECTION_FLAG_STATIC_PREFIX = 1u << 5,
 } loom_vector_packet_selection_flag_bits_t;
 typedef uint8_t loom_vector_packet_selection_flags_t;
 
@@ -154,8 +177,9 @@ typedef struct loom_vector_packetization_t {
   uint32_t value_count;
   // Number of allocated value entries.
   uint32_t value_capacity;
-  // Whether selection retained streamed or captured decomposable computation.
-  bool contains_vector_computation;
+  // Zero for transfers alone, one for independent computations, and the
+  // largest number of jointly produced results for a streamed tuple.
+  uint16_t maximum_result_count;
   // Whether the selected packets reinterpret individual lane payloads.
   bool contains_lane_bitcast;
   // Whether private storage can address every selected snapshot lane.
@@ -323,13 +347,15 @@ iree_status_t loom_vector_packet_classify_memory_loads(
     loom_vector_packetization_t* packetization, const loom_op_t* root_op,
     bool allow_streaming);
 
+// After load classification, proves that a tuple and its consumers can run
+// exactly once per interval without retaining another copy of the computation.
+bool loom_vector_packet_tuple_is_exclusive(
+    loom_vector_packetization_t* packetization, const loom_op_t* store,
+    const loom_op_t* sibling_store);
+
 bool loom_vector_packet_can_materialize(
     const loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape);
-
-bool loom_vector_packet_store_can_interleave(
-    const loom_vector_packetization_t* packetization,
-    const loom_vector_memory_footprint_t* store_footprint);
 
 #ifdef __cplusplus
 }  // extern "C"

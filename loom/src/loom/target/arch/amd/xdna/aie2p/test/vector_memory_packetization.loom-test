@@ -132,9 +132,9 @@ func.def @copy_i32x17_source_aligned16(%input: buffer, %output: buffer) {
 
 // ====
 
-// RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=final},canonicalize
+// RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=final},canonicalize,cse
 
-// Generated loops step by a full packet across all element widths.
+// A two-packet fill reuses the same constant at both static offsets.
 // The outer coordinates preserve the alignment needed for each transfer.
 func.def @generated_constant_store_packets(%i8_output: buffer, %bf16_output: buffer, %i32_output: buffer, %i64_output: buffer, %row: index, %column: index) {
   %i8_aligned = buffer.assume.alignment %i8_output {minimum_alignment = 16} : buffer
@@ -168,34 +168,18 @@ func.def @generated_constant_store_packets(%i8_output: buffer, %bf16_output: buf
   %bf16_view = buffer.view %bf16_aligned[%origin] : buffer -> view<3x2x64xbf16>
   %i32_view = buffer.view %i32_aligned[%origin] : buffer -> view<3x2x32xi32>
   %i64_view = buffer.view %i64_aligned[%origin] : buffer -> view<3x2x16xi64>
-  %34 = index.constant 0 : index
-  %35 = index.constant 128 : index
-  %36 = index.constant 64 : index
-  scf.for %37 = [%34 to %35 step %36] {
-    %38 = vector.splati 0 : vector<64xi8>
-    vector.store %38, %i8_view[%row, %column, %37] : vector<64xi8>, view<3x2x128xi8>
-  }
-  %29 = index.constant 0 : index
-  %30 = index.constant 64 : index
-  %31 = index.constant 32 : index
-  scf.for %32 = [%29 to %30 step %31] {
-    %33 = vector.splatf 0.0 : vector<32xbf16>
-    vector.store %33, %bf16_view[%row, %column, %32] : vector<32xbf16>, view<3x2x64xbf16>
-  }
-  %24 = index.constant 0 : index
-  %25 = index.constant 32 : index
-  %26 = index.constant 16 : index
-  scf.for %27 = [%24 to %25 step %26] {
-    %28 = vector.splati 0 : vector<16xi32>
-    vector.store %28, %i32_view[%row, %column, %27] : vector<16xi32>, view<3x2x32xi32>
-  }
-  %19 = index.constant 0 : index
-  %20 = index.constant 16 : index
-  %21 = index.constant 8 : index
-  scf.for %22 = [%19 to %20 step %21] {
-    %23 = vector.splati 0 : vector<8xi64>
-    vector.store %23, %i64_view[%row, %column, %22] : vector<8xi64>, view<3x2x16xi64>
-  }
+  %25 = vector.splati 0 : vector<64xi8>
+  vector.store %25, %i8_view[%row, %column, 0] : vector<64xi8>, view<3x2x128xi8>
+  vector.store %25, %i8_view[%row, %column, 64] : vector<64xi8>, view<3x2x128xi8>
+  %23 = vector.splatf 0.0 : vector<32xbf16>
+  vector.store %23, %bf16_view[%row, %column, 0] : vector<32xbf16>, view<3x2x64xbf16>
+  vector.store %23, %bf16_view[%row, %column, 32] : vector<32xbf16>, view<3x2x64xbf16>
+  %21 = vector.splati 0 : vector<16xi32>
+  vector.store %21, %i32_view[%row, %column, 0] : vector<16xi32>, view<3x2x32xi32>
+  vector.store %21, %i32_view[%row, %column, 16] : vector<16xi32>, view<3x2x32xi32>
+  %19 = vector.splati 0 : vector<8xi64>
+  vector.store %19, %i64_view[%row, %column, 0] : vector<8xi64>, view<3x2x16xi64>
+  vector.store %19, %i64_view[%row, %column, 8] : vector<8xi64>, view<3x2x16xi64>
   func.return
 }
 

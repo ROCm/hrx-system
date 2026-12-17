@@ -76,6 +76,14 @@ iree_status_t loom_vector_legalize_index_cast(
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result);
 
+// Widens a sub-halfword shift or modular product to i16 in packets that
+// fit both carriers. Targets with packed halfword multiplication can opt
+// narrow products in alongside the generic shift rules.
+iree_status_t loom_vector_legalize_widened_binary(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result);
+
 // Returns the generic vector legalizer provider. Pipelines should compose this
 // after target-specific providers so native target rewrites win before scalar
 // reference decomposition.

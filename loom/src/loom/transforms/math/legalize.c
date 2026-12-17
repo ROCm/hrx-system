@@ -600,10 +600,9 @@ static bool loom_math_legalize_policy_action_is_known(
   return false;
 }
 
-// Each packet needs its inputs, a call, and a result transfer. A narrow
-// source also converts each input and the result at the call boundary.
-// Above the static expansion budget, let the memory planner see the
-// lanewise operation before private calls make the graph opaque.
+// Repeated calls can keep entire inputs and earlier results live across
+// clobbers. Let the memory planner see the lane correspondence before
+// outlining whenever at least two full packets can share a loop body.
 static iree_status_t loom_math_select_packet_store(
     loom_math_legalize_state_t* state, loom_rewriter_t* rewriter, loom_op_t* op,
     const loom_target_math_query_t* query,
@@ -613,10 +612,7 @@ static iree_status_t loom_math_select_packet_store(
     return iree_ok_status();
   }
   const uint32_t width = evaluation->packet_lane_count;
-  const bool convert =
-      query->element_type != evaluation->accumulator_element_type;
-  const uint32_t per_packet = 1 + (op->operand_count + 1) * (1 + convert);
-  if (count <= width * (LOOM_VECTOR_PACKET_STATIC_OP_LIMIT / per_packet)) {
+  if (count < 2u * width) {
     return iree_ok_status();
   }
   const loom_value_t* value =

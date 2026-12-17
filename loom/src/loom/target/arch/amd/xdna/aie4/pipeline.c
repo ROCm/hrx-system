@@ -1221,9 +1221,8 @@ static iree_status_t loom_aie4_bind_streams(loom_aie4_bindings_t* bindings,
     loom_symbol_ref_t base;
     IREE_RETURN_IF_ERROR(
         loom_aie4_address_helper(bindings, rewriter, address, location, &base));
-    IREE_RETURN_IF_ERROR(loom_xdna_worker_storage_value(
-        &rewriter->builder, base, address, 0, loom_type_buffer(), location,
-        &endpoint->buffer));
+    IREE_RETURN_IF_ERROR(loom_xdna_worker_storage_base(
+        &rewriter->builder, base, address, location, &endpoint->buffer));
     const uint16_t selector = window->lock_selector_base + stream->free_lock;
     const bool ingress = loom_aie4_ingress(stream);
     IREE_RETURN_IF_ERROR(loom_aie4_lock_helper(
@@ -1272,7 +1271,7 @@ static iree_status_t loom_aie4_bind_channel(
   const loom_value_id_t payload = loom_op_results(action->op)[payload_index];
   const bool borrowed = loom_module_value_has_uses(rewriter->module, payload);
   const loom_type_t type = loom_module_value_type(rewriter->module, payload);
-  const uint32_t base = worker->window->base + channel->storage.offset;
+  uint32_t base = worker->window->base + channel->storage.offset;
   loom_value_id_t record;
   if (wait) {
     // The read handle already owns this record, even across a CFG edge.
@@ -1299,14 +1298,8 @@ static iree_status_t loom_aie4_bind_channel(
           loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET), location, &constant));
       results[0] = loom_index_constant_result(constant);
     }
-    if (!borrowed) {
-      return iree_ok_status();
-    }
-    loom_symbol_ref_t helper;
-    IREE_RETURN_IF_ERROR(loom_aie4_address_helper(
-        bindings, rewriter, base + offset, location, &helper));
-    return loom_xdna_worker_storage_value(builder, helper, base + offset, 0,
-                                          type, location, &results[1]);
+    base += offset;
+    record = bindings->origin;
   }
   if (!borrowed) {
     return iree_ok_status();
@@ -1318,8 +1311,8 @@ static iree_status_t loom_aie4_bind_channel(
     loom_symbol_ref_t helper;
     IREE_RETURN_IF_ERROR(
         loom_aie4_address_helper(bindings, rewriter, base, location, &helper));
-    IREE_RETURN_IF_ERROR(loom_xdna_worker_storage_value(
-        builder, helper, base, 0, loom_type_buffer(), location, &buffer));
+    IREE_RETURN_IF_ERROR(loom_xdna_worker_storage_base(builder, helper, base,
+                                                       location, &buffer));
   }
   loom_op_t* view;
   IREE_RETURN_IF_ERROR(
@@ -1347,14 +1340,14 @@ static iree_status_t loom_aie4_worker(
       &rewriter->builder,
       loom_region_entry_block(loom_func_like_body(instance->function))
           ->first_op);
-  for (iree_host_size_t i = 0; i < captures->count; ++i) {
+  for (iree_host_size_t i = 0; i < captures->count;) {
     const loom_xdna_worker_capture_t* capture = &captures->accesses[i];
     loom_symbol_ref_t helper;
     IREE_RETURN_IF_ERROR(
         loom_aie4_address_helper(&bindings, rewriter, capture->address,
                                  instance->function.op->location, &helper));
-    IREE_RETURN_IF_ERROR(loom_xdna_worker_bind_capture(
-        rewriter, &realization->instances[worker_index], capture, helper));
+    IREE_RETURN_IF_ERROR(loom_xdna_worker_bind_allocation(
+        rewriter, &realization->instances[worker_index], captures, helper, &i));
   }
   if (!plan->action_count) {
     return iree_ok_status();
@@ -1396,10 +1389,8 @@ static iree_status_t loom_aie4_worker(
   }
   loom_value_id_t initial_state[LOOM_AIE4_CORE_STREAM_LIMIT];
   iree_host_size_t state_count = 0;
-  if (worker->streams) {
-    IREE_RETURN_IF_ERROR(loom_aie4_bind_streams(&bindings, rewriter, worker,
-                                                initial_state, &state_count));
-  }
+  IREE_RETURN_IF_ERROR(loom_aie4_bind_streams(&bindings, rewriter, worker,
+                                              initial_state, &state_count));
   const loom_channel_materialization_options_t options = {
       .erased_values = erased,
       .carrier_types = carriers,

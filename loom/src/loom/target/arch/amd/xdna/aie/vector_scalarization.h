@@ -8,44 +8,49 @@
 #define LOOM_TARGET_ARCH_AMD_XDNA_AIE_VECTOR_SCALARIZATION_H_
 
 #include "loom/ops/vector/ops.h"
-#include "loom/transforms/vector/target_legalization.h"
+#include "loom/target/legalization.h"
 
-// An i64 divide can take several quotient digit estimates and corrections.
-// Reuse the divider and its scalar registers across all lanes of the packet.
-static inline iree_status_t loom_aie_legalize_lane_division(
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Project a homogeneous unary or binary operation with one or two results
+// onto indexable carriers, then scalarize with a target-selected unroll limit.
+iree_status_t loom_aie_legalize_indexed_lanes(
+    uint32_t max_unrolled_lanes, loom_target_legalization_context_t* context,
+    loom_op_t* op, loom_target_legalizer_result_t* out_result);
+
+// Bound both the indexed operand width and the number of unrolled lanes.
+// Division uses a tighter unroll limit for doubleword scalar programs.
+iree_status_t loom_aie_legalize_lane_division(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
-    loom_target_legalizer_result_t* out_result) {
-  return loom_vector_legalize_bounded_lanes(1, context, op, out_result);
-}
-
-// Up to four scalar products or word-pair shifts can overlap in registers.
-// Keep larger inputs packed and extract just the current lane in a loop.
-static inline iree_status_t loom_aie_legalize_lane_arithmetic(
+    loom_target_legalizer_result_t* out_result);
+iree_status_t loom_aie_legalize_lane_arithmetic(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
-    loom_target_legalizer_result_t* out_result) {
-  return loom_vector_legalize_bounded_lanes(4, context, op, out_result);
-}
+    loom_target_legalizer_result_t* out_result);
 
-#define LOOM_AIE_WIDE_LANE_RULE(kind_, legalizer_)          \
-  {.root_kind = LOOM_OP_VECTOR_##kind_,                     \
-   .first_operand_element_types = LOOM_SCALAR_TYPE_SET_I64, \
+#ifdef __cplusplus
+}  // extern "C"
+#endif
+
+#define LOOM_AIE_LANE_RULE(kind_, types_, legalizer_) \
+  {.root_kind = LOOM_OP_VECTOR_##kind_,               \
+   .first_operand_element_types = (types_),           \
    .legalize = loom_aie_legalize_lane_##legalizer_}
 
+#define LOOM_AIE_DIVISION_RULE(kind_) \
+  LOOM_AIE_LANE_RULE(kind_, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD, division)
+
 // Both core descriptor sets give native packet contracts first claim.
-#define LOOM_AIE_INTEGER_LANE_RULES(product_types_)     \
-  LOOM_AIE_WIDE_LANE_RULE(DIVSI, division),             \
-      LOOM_AIE_WIDE_LANE_RULE(DIVUI, division),         \
-      LOOM_AIE_WIDE_LANE_RULE(REMSI, division),         \
-      LOOM_AIE_WIDE_LANE_RULE(REMUI, division),         \
-      LOOM_AIE_WIDE_LANE_RULE(DIVREMSI, division),      \
-      LOOM_AIE_WIDE_LANE_RULE(DIVREMUI, division),      \
-      {.root_kind = LOOM_OP_VECTOR_MULI,                \
-       .first_operand_element_types = (product_types_), \
-       .legalize = loom_aie_legalize_lane_arithmetic},  \
-      LOOM_AIE_WIDE_LANE_RULE(SHLI, arithmetic),        \
-      LOOM_AIE_WIDE_LANE_RULE(SHRSI, arithmetic),       \
-      LOOM_AIE_WIDE_LANE_RULE(SHRUI, arithmetic)
+#define LOOM_AIE_INTEGER_LANE_RULES(product_types_)                       \
+  LOOM_AIE_DIVISION_RULE(DIVSI), LOOM_AIE_DIVISION_RULE(DIVUI),           \
+      LOOM_AIE_DIVISION_RULE(REMSI), LOOM_AIE_DIVISION_RULE(REMUI),       \
+      LOOM_AIE_DIVISION_RULE(DIVREMSI), LOOM_AIE_DIVISION_RULE(DIVREMUI), \
+      LOOM_AIE_LANE_RULE(MULI, product_types_, arithmetic),               \
+      LOOM_AIE_LANE_RULE(SHLI, LOOM_SCALAR_TYPE_SET_I64, arithmetic),     \
+      LOOM_AIE_LANE_RULE(SHRSI, LOOM_SCALAR_TYPE_SET_I64, arithmetic),    \
+      LOOM_AIE_LANE_RULE(SHRUI, LOOM_SCALAR_TYPE_SET_I64, arithmetic)
 
 #endif  // LOOM_TARGET_ARCH_AMD_XDNA_AIE_VECTOR_SCALARIZATION_H_

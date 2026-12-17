@@ -17,6 +17,7 @@
 #include "loom/target/contract.h"
 #include "loom/transforms/vector/packet_legalization.h"
 #include "loom/transforms/vector/packet_load.h"
+#include "loom/transforms/vector/packet_materialization.h"
 #include "loom/transforms/vector/packet_plan.h"
 #include "loom/util/fact_origin.h"
 #include "loom/util/fact_vector_partition.h"
@@ -1963,8 +1964,33 @@ static iree_status_t loom_vector_component_prepare_memory_roots(
   if (component->packet_lane_count == 0) {
     return iree_ok_status();
   }
+  const loom_target_vector_packet_policy_t* policy =
+      plan->context->vector_packet_policy;
+  const loom_vector_component_record_t* terminal =
+      &plan->records[component->last_member_index];
+  // A multi-input root can keep two entire sets of operand packets live.
+  // When the two sets exceed one transfer group and the result outgrows
+  // an indexed carrier, give the store first claim on the expression.
+  // Unary roots can consume two groups in straight-line code. Beyond that
+  // the store can reuse one packet body instead of duplicating it.
+  if (policy->maximum_indexed_bit_count && terminal->packet_terminal_owned &&
+      plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
+      component->packet_count > LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT / 2 &&
+      (component->packet_count > 2 * LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT ||
+       plan->records[component->first_member_index].op->operand_count > 1)) {
+    const loom_type_t type = loom_module_value_type(
+        plan->context->module, loom_op_const_results(terminal->op)[0]);
+    const uint32_t bits = loom_vector_packet_element_bit_count(
+        policy, loom_type_element_type(type));
+    if ((uint64_t)component->lane_count * bits >
+        policy->maximum_indexed_bit_count) {
+      // Final legalization can still expand the component if an intervening
+      // write or another consumer requires a snapshot.
+      return iree_ok_status();
+    }
+  }
   const bool owns_memory_roots = iree_any_bit_set(
-      plan->context->vector_packet_policy->flags,
+      policy->flags,
       LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_MEMORY_ROOT_COMPONENTS);
   if (owns_memory_roots) {
     bool stores_supported = false;
@@ -2128,28 +2154,18 @@ static iree_status_t loom_vector_component_materialize(
         record->packet = packet_operands[0];
       } else {
         loom_op_t* packet_op = NULL;
-        IREE_RETURN_IF_ERROR(loom_builder_allocate_op(
-            builder, source_op->kind, source_op->operand_count,
-            source_op->result_count, /*region_count=*/0,
-            /*tied_result_count=*/0, source_op->attribute_count,
-            source_op->location, &packet_op));
-        packet_op->instance_flags = source_op->instance_flags;
-        if (source_op->operand_count != 0) {
+        const loom_type_t source_result_type = loom_module_value_type(
+            plan->context->module, loom_op_const_results(source_op)[0]);
+        IREE_RETURN_IF_ERROR(loom_vector_packet_allocate_op(
+            builder, source_op,
+            loom_vector_component_packet_type(source_result_type,
+                                              packet_lane_count),
+            &packet_op));
+        if (source_op->operand_count) {
           memcpy(loom_op_operands(packet_op), packet_operands,
                  source_op->operand_count * sizeof(*packet_operands));
         }
-        if (source_op->attribute_count != 0) {
-          memcpy(loom_op_attrs(packet_op), loom_op_const_attrs(source_op),
-                 source_op->attribute_count * sizeof(loom_attribute_t));
-        }
-        const loom_type_t source_result_type = loom_module_value_type(
-            plan->context->module, loom_op_const_results(source_op)[0]);
-        const loom_type_t packet_result_type =
-            loom_vector_component_packet_type(source_result_type,
-                                              packet_lane_count);
-        IREE_RETURN_IF_ERROR(loom_builder_define_value(
-            builder, packet_result_type, &record->packet));
-        loom_op_results(packet_op)[0] = record->packet;
+        record->packet = loom_op_const_results(packet_op)[0];
         IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, packet_op));
       }
       if (record->escapes) {

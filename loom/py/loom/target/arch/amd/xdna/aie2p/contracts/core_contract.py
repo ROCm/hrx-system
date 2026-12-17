@@ -38,6 +38,7 @@ from loom.target.arch.amd.xdna.aie2p.contracts.bfp import (
 from loom.target.arch.amd.xdna.aie2p.contracts.carrier import VECTOR_CARRIER_SPECS
 from loom.target.arch.amd.xdna.aie2p.contracts.conversion import (
     AIE2P_CONVERSION_RULES,
+    AIE2P_WORD_CASTS,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.f32 import AIE2P_F32_RULES
 from loom.target.arch.amd.xdna.aie2p.contracts.f32_compare import (
@@ -834,41 +835,9 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
             core_rules._I32,
             rotate_left=False,
         ),
-        core_rules._narrow_left_shift_rule(
-            core_rules._I8,
-            "amd.xdna.aie2p.extend.unsigned.i8",
-        ),
-        core_rules._narrow_right_shift_rule(
-            scalar_bitwise.scalar_shrsi,
-            core_rules._I8,
-            "amd.xdna.aie2p.extend.signed.i8",
-            "amd.xdna.aie2p.extend.unsigned.i8",
-            "amd.xdna.aie2p.ashl.i32",
-        ),
-        core_rules._narrow_right_shift_rule(
-            scalar_bitwise.scalar_shrui,
-            core_rules._I8,
-            "amd.xdna.aie2p.extend.unsigned.i8",
-            "amd.xdna.aie2p.extend.unsigned.i8",
-            "amd.xdna.aie2p.lshl.i32",
-        ),
-        core_rules._narrow_left_shift_rule(
-            core_rules._I16,
-            "amd.xdna.aie2p.extend.unsigned.i16",
-        ),
-        core_rules._narrow_right_shift_rule(
-            scalar_bitwise.scalar_shrsi,
-            core_rules._I16,
-            "amd.xdna.aie2p.extend.signed.i16",
-            "amd.xdna.aie2p.extend.unsigned.i16",
-            "amd.xdna.aie2p.ashl.i32",
-        ),
-        core_rules._narrow_right_shift_rule(
-            scalar_bitwise.scalar_shrui,
-            core_rules._I16,
-            "amd.xdna.aie2p.extend.unsigned.i16",
-            "amd.xdna.aie2p.extend.unsigned.i16",
-            "amd.xdna.aie2p.lshl.i32",
+        *AIE2P_WORD_CASTS.narrow_shifts(
+            logical=shift_left,
+            subtract=core_rules._descriptor("amd.xdna.aie2p.sub.i32"),
         ),
         core_rules._bitfield_rule(
             scalar_bitwise.scalar_bitfield_extractu,

@@ -269,6 +269,7 @@ loom_cc_library(
         "packet_load.c",
         "packet_materialization.c",
         "packet_plan.c",
+        "packet_store.c",
         "packet_transfer.c",
     ],
     hdrs = [

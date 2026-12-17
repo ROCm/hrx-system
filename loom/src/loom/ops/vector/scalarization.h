@@ -23,8 +23,9 @@ typedef struct loom_vector_scalarization_t {
   // Preferred result-compatible operand for dynamic reconstruction, or
   // UINT8_MAX when reconstruction should start from an empty aggregate.
   uint8_t seed_operand_index;
-  // All operands and the single result have the same verified type.
-  bool same_type;
+  // Number of results when all operands and results have the same type.
+  // Zero identifies a mixed signature, such as a conversion or a carry.
+  uint8_t same_type_result_count;
 } loom_vector_scalarization_t;
 
 static_assert(sizeof(loom_vector_scalarization_t) <= 4,

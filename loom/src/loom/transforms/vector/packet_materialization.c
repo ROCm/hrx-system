@@ -24,6 +24,30 @@
 #include "loom/transforms/vector/packet_load.h"
 #include "loom/util/fact_vector_partition.h"
 
+iree_status_t loom_vector_packet_build_dynamic_slice(
+    loom_builder_t* builder, const loom_vector_packet_shape_t* shape,
+    loom_value_id_t origin, uint32_t chunk_index, loom_location_id_t location,
+    loom_vector_packet_slice_t* out_slice) {
+  const uint32_t offset = chunk_index * shape->chunk_lane_count;
+  if (offset) {
+    const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
+    loom_op_t* constant_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_index_constant_build(
+        builder, loom_attr_i64(offset), index_type, location, &constant_op));
+    loom_op_t* add_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_index_add_build(
+        builder, origin, loom_index_constant_result(constant_op), index_type,
+        location, &add_op));
+    origin = loom_index_add_result(add_op);
+  }
+  *out_slice = (loom_vector_packet_slice_t){
+      .dynamic_lane_offset = origin,
+      .lane_count =
+          iree_min(shape->lane_count - offset, shape->chunk_lane_count),
+  };
+  return iree_ok_status();
+}
+
 // Intersects a dynamic lane offset's retained facts with the source vector's
 // valid packet starts. Divisibility facts remove starts the offset cannot take,
 // keeping register-authored packet selection proportional to the actual loop
@@ -492,17 +516,38 @@ static iree_status_t loom_vector_packet_materialize_memory_load(
   return iree_ok_status();
 }
 
+iree_status_t loom_vector_packet_allocate_op(loom_builder_t* builder,
+                                             const loom_op_t* source,
+                                             loom_type_t result_type,
+                                             loom_op_t** out_op) {
+  loom_op_t* packet = NULL;
+  IREE_RETURN_IF_ERROR(loom_builder_allocate_op(
+      builder, source->kind, source->operand_count, source->result_count,
+      /*region_count=*/0, /*tied_result_count=*/0, source->attribute_count,
+      source->location, &packet));
+  packet->instance_flags = source->instance_flags;
+  if (source->attribute_count) {
+    memcpy(loom_op_attrs(packet), loom_op_const_attrs(source),
+           source->attribute_count * sizeof(loom_attribute_t));
+  }
+  for (uint16_t i = 0; i < source->result_count; ++i) {
+    IREE_RETURN_IF_ERROR(loom_builder_define_value(
+        builder, result_type, &loom_op_results(packet)[i]));
+  }
+  *out_op = packet;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_vector_packet_materialize_simple_op(
     loom_vector_packetization_t* packetization, loom_op_t* op,
     const loom_vector_packet_slice_t* slice,
     loom_vector_packetized_value_t* packetized_value) {
   loom_builder_t* builder = &packetization->context->rewriter->builder;
   loom_op_t* packet_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_builder_allocate_op(
-      builder, op->kind, op->operand_count, op->result_count,
-      /*region_count=*/0, /*tied_result_count=*/0, op->attribute_count,
-      op->location, &packet_op));
-  packet_op->instance_flags = op->instance_flags;
+  IREE_RETURN_IF_ERROR(loom_vector_packet_allocate_op(
+      builder, op,
+      loom_vector_packet_type(packetized_value->source_type, slice->lane_count),
+      &packet_op));
   const loom_value_id_t* source_operands = loom_op_const_operands(op);
   for (uint16_t operand_index = 0; operand_index < op->operand_count;
        ++operand_index) {
@@ -512,17 +557,10 @@ static iree_status_t loom_vector_packet_materialize_simple_op(
     IREE_ASSERT(operand->packet.vector != LOOM_VALUE_ID_INVALID);
     loom_op_operands(packet_op)[operand_index] = operand->packet.vector;
   }
-  if (op->attribute_count != 0) {
-    memcpy(loom_op_attrs(packet_op), loom_op_const_attrs(op),
-           op->attribute_count * sizeof(loom_attribute_t));
+  for (uint16_t i = 0; i < op->result_count; ++i) {
+    packetized_value[i].packet.vector = loom_op_const_results(packet_op)[i];
   }
-  const loom_type_t packet_type =
-      loom_vector_packet_type(packetized_value->source_type, slice->lane_count);
-  IREE_RETURN_IF_ERROR(loom_builder_define_value(
-      builder, packet_type, &packetized_value->packet.vector));
-  loom_op_results(packet_op)[0] = packetized_value->packet.vector;
-  IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, packet_op));
-  return iree_ok_status();
+  return loom_builder_finalize_op(builder, packet_op);
 }
 
 static iree_status_t loom_vector_packet_materialize_literal_splat(
@@ -761,6 +799,10 @@ static iree_status_t loom_vector_packet_materialize_value(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_slice_t* slice,
     loom_vector_packetized_value_t* packetized_value) {
+  if (packetized_value->source_action ==
+      LOOM_VECTOR_PACKET_SOURCE_ACTION_ADDITIONAL_RESULT) {
+    return iree_ok_status();
+  }
   loom_target_legalization_record_component_packet_materialization(
       packetization->context);
   loom_vector_packet_reset_value(packetized_value);
@@ -1914,6 +1956,10 @@ iree_status_t loom_vector_packet_erase_dead_sources(
   for (uint32_t i = packetization->value_count; i > 0; --i) {
     const loom_vector_packetized_value_t* packetized_value =
         &packetization->values[i - 1];
+    if (packetized_value->source_action ==
+        LOOM_VECTOR_PACKET_SOURCE_ACTION_ADDITIONAL_RESULT) {
+      continue;
+    }
     const loom_value_t* value = loom_module_value(
         packetization->context->module, packetized_value->source);
     if (value == NULL || loom_value_is_block_arg(value)) {

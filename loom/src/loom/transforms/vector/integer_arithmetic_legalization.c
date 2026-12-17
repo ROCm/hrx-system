@@ -214,7 +214,11 @@ iree_status_t loom_vector_legalize_integer_multiply_add(
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result) {
   (void)entry;
-  if (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
+  // On indexed targets the product can require a different packet width
+  // from the sum. Expose both before the store partitions the expression.
+  if (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL &&
+      (!context->vector_packet_policy ||
+       !context->vector_packet_policy->maximum_indexed_bit_count)) {
     out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
     return iree_ok_status();
   }

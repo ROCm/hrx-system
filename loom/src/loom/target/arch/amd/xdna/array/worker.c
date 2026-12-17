@@ -13,6 +13,7 @@
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/type_registry.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
+#include "loom/util/adaptive_sort.h"
 #include "loom/util/fact_extensions.h"
 
 iree_status_t loom_xdna_worker_symbol(loom_module_t* module, const char* family,
@@ -69,6 +70,14 @@ iree_status_t loom_xdna_worker_reject(loom_pass_t* pass, const loom_op_t* op,
   };
   return iree_diagnostic_emit(pass->diagnostic_emitter, &emission);
 }
+
+static bool loom_xdna_capture_less(const loom_xdna_worker_capture_t* lhs,
+                                   const loom_xdna_worker_capture_t* rhs) {
+  return lhs->address < rhs->address;
+}
+
+LOOM_DEFINE_ADAPTIVE_SORT(loom_xdna_capture_sort, loom_xdna_worker_capture_t,
+                          loom_xdna_capture_less)
 
 iree_status_t loom_xdna_worker_select_storage(
     loom_pass_t* pass, const loom_module_t* module,
@@ -164,6 +173,12 @@ iree_status_t loom_xdna_worker_select_storage(
     access->address = window->base + (uint32_t)allocation->byte_offset;
     access->byte_offset = (uint32_t)offset;
   }
+  // Concurrent allocations occupy disjoint ranges. Group aliases by the
+  // placed base, keeping each view's displacement out of the key. Up to two
+  // captures are already grouped in either order.
+  if (storage->count > 2) {
+    loom_xdna_capture_sort(storage->accesses, storage->count);
+  }
   *out_valid = true;
   return iree_ok_status();
 }
@@ -223,10 +238,11 @@ iree_status_t loom_xdna_worker_cursor_advance(
   return iree_ok_status();
 }
 
-iree_status_t loom_xdna_worker_storage_value(
-    loom_builder_t* builder, loom_symbol_ref_t helper, uint32_t address,
-    uint32_t byte_offset, loom_type_t type, loom_location_id_t location,
-    loom_value_id_t* out_value) {
+iree_status_t loom_xdna_worker_storage_base(loom_builder_t* builder,
+                                            loom_symbol_ref_t helper,
+                                            uint32_t address,
+                                            loom_location_id_t location,
+                                            loom_value_id_t* out_buffer) {
   const loom_type_t buffer_type = loom_type_buffer();
   loom_op_t *invoke, *aligned;
   IREE_RETURN_IF_ERROR(loom_low_invoke_build(builder, 0, 0, 0, 0, helper, NULL,
@@ -239,30 +255,51 @@ iree_status_t loom_xdna_worker_storage_value(
   IREE_RETURN_IF_ERROR(loom_buffer_assume_alignment_build(
       builder, loom_op_results(invoke), 1, alignment, &buffer_type, 1, location,
       &aligned));
-  *out_value = loom_op_results(aligned)[0];
-  if (loom_type_is_view(type)) {
-    loom_op_t *origin, *view;
-    IREE_RETURN_IF_ERROR(loom_index_constant_build(
-        builder, loom_attr_i64(byte_offset),
-        loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET), location, &origin));
-    IREE_RETURN_IF_ERROR(loom_buffer_view_build(
-        builder, *out_value, loom_index_constant_result(origin), type, location,
-        &view));
-    *out_value = loom_buffer_view_result(view);
-  }
+  *out_buffer = loom_buffer_assume_alignment_results(aligned).values[0];
   return iree_ok_status();
 }
 
-iree_status_t loom_xdna_worker_bind_capture(
+iree_status_t loom_xdna_worker_bind_allocation(
     loom_rewriter_t* rewriter,
     const loom_pipeline_worker_materialization_t* instance,
-    const loom_xdna_worker_capture_t* capture, loom_symbol_ref_t helper) {
-  const loom_value_id_t argument =
-      loom_pipeline_worker_materialization_value(instance, capture->argument);
-  loom_value_id_t value;
-  IREE_RETURN_IF_ERROR(loom_xdna_worker_storage_value(
-      &rewriter->builder, helper, capture->address, capture->byte_offset,
-      loom_module_value_type(rewriter->module, argument), LOOM_LOCATION_UNKNOWN,
-      &value));
-  return loom_rewriter_replace_all_uses_with(rewriter, argument, value);
+    const loom_xdna_worker_storage_t* storage, loom_symbol_ref_t helper,
+    iree_host_size_t* next_capture) {
+  iree_host_size_t i = *next_capture;
+  const uint32_t address = storage->accesses[i].address;
+  loom_builder_t* builder = &rewriter->builder;
+  loom_value_id_t buffer;
+  IREE_RETURN_IF_ERROR(loom_xdna_worker_storage_base(
+      builder, helper, address, LOOM_LOCATION_UNKNOWN, &buffer));
+  // Restore the comparable roots of the pipeline's buffer.alloca operations.
+  // Channel slots can share these allocations and have no such scope.
+  if (storage->accesses[0].address !=
+      storage->accesses[storage->count - 1].address) {
+    const loom_type_t type = loom_type_buffer();
+    loom_op_t* scoped;
+    IREE_RETURN_IF_ERROR(loom_buffer_assume_noalias_build(
+        builder, &buffer, 1, &type, 1, LOOM_LOCATION_UNKNOWN, &scoped));
+    buffer = loom_buffer_assume_noalias_results(scoped).values[0];
+  }
+  do {
+    const loom_xdna_worker_capture_t* capture = &storage->accesses[i++];
+    const loom_value_id_t argument =
+        loom_pipeline_worker_materialization_value(instance, capture->argument);
+    loom_value_id_t value = buffer;
+    const loom_type_t type = loom_module_value_type(rewriter->module, argument);
+    if (loom_type_is_view(type)) {
+      loom_op_t *origin, *view;
+      IREE_RETURN_IF_ERROR(loom_index_constant_build(
+          builder, loom_attr_i64(capture->byte_offset),
+          loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET), LOOM_LOCATION_UNKNOWN,
+          &origin));
+      IREE_RETURN_IF_ERROR(loom_buffer_view_build(
+          builder, buffer, loom_index_constant_result(origin), type,
+          LOOM_LOCATION_UNKNOWN, &view));
+      value = loom_buffer_view_result(view);
+    }
+    IREE_RETURN_IF_ERROR(
+        loom_rewriter_replace_all_uses_with(rewriter, argument, value));
+  } while (i < storage->count && storage->accesses[i].address == address);
+  *next_capture = i;
+  return iree_ok_status();
 }

@@ -9,7 +9,6 @@
 #include <string.h>
 
 #include "loom/analysis/motion.h"
-#include "loom/analysis/view_regions.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ir/scalar_type.h"
@@ -20,6 +19,7 @@
 #include "loom/ops/vector/construction.h"
 #include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/ops/vector/scalarization.h"
 #include "loom/transforms/vector/packet_legalization.h"
 #include "loom/util/fact_vector_partition.h"
 
@@ -1537,9 +1537,22 @@ static iree_status_t loom_vector_packet_select_decomposable_op_shape(
     }
   }
 
-  if (iree_any_bit_set(
-          packetization->policy->flags,
-          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_REPLAY_REQUIRES_CONTRACT)) {
+  bool require_native = iree_any_bit_set(
+      packetization->policy->flags,
+      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_REPLAY_REQUIRES_CONTRACT);
+  if (require_native &&
+      iree_any_bit_set(packetization->selection_flags,
+                       LOOM_VECTOR_PACKET_SELECTION_FLAG_BOUNDED_LANES)) {
+    // A scalar lane program can reuse its indexed inputs as accumulators
+    // only when every operand and result shares their type. Keep conversion
+    // boundaries intact unless the projected operation is itself native.
+    const loom_vector_scalarization_t* lane =
+        loom_vector_scalarization_lookup(op->kind);
+    require_native = !lane || !lane->same_type_result_count;
+  }
+  if (require_native ||
+      iree_any_bit_set(packetization->selection_flags,
+                       LOOM_VECTOR_PACKET_SELECTION_FLAG_STATIC_PREFIX)) {
     loom_target_contract_query_result_t packet_result =
         loom_target_contract_query_result_empty();
     IREE_RETURN_IF_ERROR(loom_vector_packet_component_query(
@@ -1548,11 +1561,22 @@ static iree_status_t loom_vector_packet_select_decomposable_op_shape(
     if (packet_result.outcome != LOOM_TARGET_CONTRACT_QUERY_LEGAL ||
         !loom_vector_packet_component_has_carriers(
             packetization->context, op, inout_shape->chunk_lane_count)) {
-      return iree_ok_status();
+      // Signed unary arithmetic expands to vector subtract, compare, and
+      // select. Let the eager rewrite expose those native packet contracts
+      // before committing a short prefix to a loop.
+      if (require_native ||
+          (packetization->context->mode !=
+               LOOM_TARGET_LEGALIZATION_MODE_FINAL &&
+           (loom_vector_negi_isa(op) || loom_vector_absi_isa(op) ||
+            loom_vector_signi_isa(op)))) {
+        return iree_ok_status();
+      }
+      packetization->selection_flags &=
+          ~LOOM_VECTOR_PACKET_SELECTION_FLAG_STATIC_PREFIX;
     }
     const uint32_t tail_lane_count =
         inout_shape->lane_count % inout_shape->chunk_lane_count;
-    if (tail_lane_count != 0) {
+    if (require_native && tail_lane_count != 0) {
       loom_target_contract_query_result_t tail_result =
           loom_target_contract_query_result_empty();
       IREE_RETURN_IF_ERROR(loom_vector_packet_component_query(
@@ -1702,7 +1726,11 @@ iree_status_t loom_vector_packet_select_value_shape(
         packetization->contains_lane_bitcast = true;
       } else if (!iree_all_bits_set(
                      loom_op_effective_traits(context->module, op),
-                     LOOM_TRAIT_DECOMPOSABLE)) {
+                     LOOM_TRAIT_DECOMPOSABLE) ||
+                 (op->result_count > 1 &&
+                  !iree_any_bit_set(
+                      packetization->selection_flags,
+                      LOOM_VECTOR_PACKET_SELECTION_FLAG_BOUNDED_LANES))) {
         if (!iree_any_bit_set(
                 packetization->selection_flags,
                 LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_NON_DECOMPOSABLE)) {
@@ -1739,14 +1767,32 @@ iree_status_t loom_vector_packet_select_value_shape(
           // establish carriers for its operands and result; those values must
           // remain materializable across the captured boundary.
           source_mode = LOOM_VECTOR_PACKET_SOURCE_MODE_CAPTURED;
-          packetization->contains_vector_computation = true;
+          packetization->maximum_result_count =
+              iree_max(packetization->maximum_result_count, 1u);
           *out_selected = true;
           break;
         }
       }
       IREE_RETURN_IF_ERROR(loom_vector_packet_select_decomposable_op_shape(
           packetization, op, inout_shape, out_selected));
-      packetization->contains_vector_computation |= *out_selected;
+      if (!*out_selected) {
+        return iree_ok_status();
+      }
+      packetization->maximum_result_count =
+          iree_max(packetization->maximum_result_count, op->result_count);
+      if (op->result_count > 1) {
+        // Index the complete tuple in definition order regardless of which
+        // result the consumer visited first. One packet owns all results.
+        const loom_value_id_t* results = loom_op_const_results(op);
+        for (uint16_t i = 0; i < op->result_count; ++i) {
+          IREE_RETURN_IF_ERROR(loom_vector_packet_record(
+              packetization, results[i], source_type,
+              i == 0 ? LOOM_VECTOR_PACKET_SOURCE_ACTION_OPERATION
+                     : LOOM_VECTOR_PACKET_SOURCE_ACTION_ADDITIONAL_RESULT,
+              LOOM_VECTOR_PACKET_SOURCE_MODE_STREAMED));
+        }
+        return iree_ok_status();
+      }
       break;
     }
   }
@@ -1804,11 +1850,30 @@ static bool loom_vector_packet_value_is_exclusive(
   return true;
 }
 
-static bool loom_vector_packet_graph_is_exclusive(
-    loom_vector_packetization_t* packetization, const loom_op_t* root_op) {
+bool loom_vector_packet_tuple_is_exclusive(
+    loom_vector_packetization_t* packetization, const loom_op_t* store,
+    const loom_op_t* sibling_store) {
   for (uint32_t i = 0; i < packetization->value_count; ++i) {
-    if (!loom_vector_packet_value_is_exclusive(
-            packetization, &packetization->values[i], root_op)) {
+    const loom_vector_packetized_value_t* value = &packetization->values[i];
+    if (value->source_mode != LOOM_VECTOR_PACKET_SOURCE_MODE_STREAMED ||
+        value->source_action ==
+            LOOM_VECTOR_PACKET_SOURCE_ACTION_FROM_ELEMENTS) {
+      return false;
+    }
+    // Loads already passed their own motion and exclusivity checks.
+    // Invariant splats and literals need no retained vector computation.
+    if (value->source_action != LOOM_VECTOR_PACKET_SOURCE_ACTION_OPERATION &&
+        value->source_action !=
+            LOOM_VECTOR_PACKET_SOURCE_ACTION_ADDITIONAL_RESULT &&
+        value->source_action != LOOM_VECTOR_PACKET_SOURCE_ACTION_RESHAPE) {
+      continue;
+    }
+    const loom_op_t* consumer =
+        sibling_store && value->source == loom_vector_store_value(sibling_store)
+            ? sibling_store
+            : store;
+    if (!loom_vector_packet_value_is_exclusive(packetization, value,
+                                               consumer)) {
       return false;
     }
   }
@@ -1891,8 +1956,6 @@ iree_status_t loom_vector_packet_classify_memory_loads(
   }
 
   const loom_module_t* module = packetization->context->module;
-  const bool graph_is_exclusive =
-      loom_vector_packet_graph_is_exclusive(packetization, root_op);
   for (uint32_t i = 0; i < packetization->value_count; ++i) {
     loom_vector_packetized_value_t* packetized_value =
         &packetization->values[i];
@@ -1906,8 +1969,8 @@ iree_status_t loom_vector_packet_classify_memory_loads(
     if (!loom_motion_op_is_ordinary_load(module, load_op)) {
       continue;
     }
-    if (!graph_is_exclusive && !loom_vector_packet_value_is_exclusive(
-                                   packetization, packetized_value, root_op)) {
+    if (!loom_vector_packet_value_is_exclusive(packetization, packetized_value,
+                                               root_op)) {
       continue;
     }
     if (packetization->context->read_motion_barriers == NULL) {
@@ -1966,82 +2029,6 @@ bool loom_vector_packet_can_materialize(
           packet_lane_count % shape->chunk_lane_count != 0) {
         return false;
       }
-    }
-  }
-  return true;
-}
-
-static bool loom_vector_packet_footprints_match(
-    const loom_vector_memory_footprint_t* left,
-    const loom_vector_memory_footprint_t* right) {
-  return left->view == right->view &&
-         loom_type_equal(left->vector_type, right->vector_type) &&
-         loom_attribute_equal(&left->static_indices, &right->static_indices) &&
-         left->dynamic_indices.count == right->dynamic_indices.count &&
-         (left->dynamic_indices.count == 0 ||
-          memcmp(left->dynamic_indices.values, right->dynamic_indices.values,
-                 left->dynamic_indices.count * sizeof(loom_value_id_t)) == 0);
-}
-
-static bool loom_vector_packet_views_are_nonconflicting(
-    const loom_target_legalization_context_t* context, loom_value_id_t left,
-    loom_value_id_t right) {
-  loom_value_fact_view_reference_t left_reference = {0};
-  loom_value_fact_view_reference_t right_reference = {0};
-  if (!loom_value_facts_query_view_reference(
-          &context->fact_table->context,
-          loom_value_fact_table_lookup(context->fact_table, left),
-          &left_reference) ||
-      !loom_value_facts_query_view_reference(
-          &context->fact_table->context,
-          loom_value_fact_table_lookup(context->fact_table, right),
-          &right_reference)) {
-    return false;
-  }
-  if (loom_value_fact_reference_origins_are_disjoint(left_reference.origin,
-                                                     right_reference.origin)) {
-    return true;
-  }
-  if (loom_value_fact_restrict_accesses_are_independent(
-          left_reference.restrict_access, right_reference.restrict_access)) {
-    return true;
-  }
-  if (left_reference.root_value_id == LOOM_VALUE_ID_INVALID ||
-      right_reference.root_value_id == LOOM_VALUE_ID_INVALID ||
-      left_reference.root_value_id == right_reference.root_value_id) {
-    return false;
-  }
-  return loom_view_memory_spaces_are_disjoint(left_reference.memory_space,
-                                              right_reference.memory_space) ||
-         (left_reference.alias_scope_id !=
-              LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
-          right_reference.alias_scope_id !=
-              LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
-          left_reference.alias_scope_id != right_reference.alias_scope_id);
-}
-
-bool loom_vector_packet_store_can_interleave(
-    const loom_vector_packetization_t* packetization,
-    const loom_vector_memory_footprint_t* store_footprint) {
-  for (uint32_t i = 0; i < packetization->value_count; ++i) {
-    const loom_vector_packetized_value_t* value = &packetization->values[i];
-    if (value->source_action != LOOM_VECTOR_PACKET_SOURCE_ACTION_MEMORY_LOAD) {
-      continue;
-    }
-    const loom_op_t* op = loom_value_def_op(
-        loom_module_value(packetization->context->module, value->source));
-
-    loom_vector_memory_footprint_t load_footprint = {0};
-    const bool footprint_described = loom_vector_memory_footprint_describe(
-        loom_vector_packet_fact_context(packetization->context),
-        packetization->context->module, op, &load_footprint);
-    IREE_ASSERT_TRUE(footprint_described);
-    if (!loom_vector_packet_footprints_match(&load_footprint,
-                                             store_footprint) &&
-        !loom_vector_packet_views_are_nonconflicting(packetization->context,
-                                                     load_footprint.view,
-                                                     store_footprint->view)) {
-      return false;
     }
   }
   return true;
