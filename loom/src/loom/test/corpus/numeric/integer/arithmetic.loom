@@ -225,6 +225,30 @@ check.scenario @wide_arithmetic_lane_values {
   check.return
 }
 
+// A runtime factor and wrapping sum exercise both packed bytes and a tail.
+func.def @scale_bytes(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %src = buffer.view %input[%base] : buffer -> view<68xi8>
+  %dst = buffer.view %output[%base] : buffer -> view<68xi8>
+  %factor = view.load %src[0] : view<68xi8> -> i8
+  %scale = vector.splat %factor : vector<68xi8>
+  %x = vector.load %src[0] : view<68xi8> -> vector<68xi8>
+  %scaled = vector.fmai %x, %scale, %x : vector<68xi8>
+  vector.store %scaled, %dst[0] : vector<68xi8>, view<68xi8>
+  func.return
+}
+
+check.scenario @scale_byte_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-122) step(13) period(19) : tensor<68xi8>
+    %output = check.generate.fill value(1) : tensor<68xi8>
+    check.compare<@scale_bytes>(%input, %output) : (tensor<68xi8>, tensor<68xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<68xi8>
+    }
+  }
+  check.return
+}
+
 // Square a full tile with wrapping word arithmetic. The same input also
 // supplies both operands if a target carries the result one lane at a time.
 func.def @square_words(%input: buffer, %output: buffer) {

@@ -525,12 +525,28 @@ static iree_status_t loom_aie2p_legalize_remainder(
   return loom_aie_legalize_indexed_lanes(1, context, op, out_result);
 }
 
+// Below a 128-bit transfer, packing, widening and unpacking short byte
+// tails costs more than multiplying the lanes already in scalar registers.
+static bool loom_aie2p_match_packed_byte_product(
+    const loom_target_legalizer_entry_t* entry,
+    const loom_target_legalization_context_t* context, const loom_op_t* op) {
+  const loom_type_t type =
+      loom_module_value_type(context->module, loom_vector_muli_result(op));
+  uint64_t lanes;
+  return loom_type_static_element_count(type, &lanes) && lanes >= 16;
+}
+
 static const loom_target_legalizer_rule_t kAie2pLegalizerRules[] = {
     {.root_kind = LOOM_OP_VECTOR_DECODE,
      .legalize = loom_aie_legalize_vector_decode},
     {.root_kind = LOOM_OP_VECTOR_REMF,
      .legalize = loom_aie2p_legalize_remainder},
-    LOOM_AIE_INTEGER_LANE_RULES(LOOM_SCALAR_TYPE_SET_I64),
+    {.root_kind = LOOM_OP_VECTOR_MULI,
+     .first_operand_element_types = LOOM_SCALAR_TYPE_SET_I8,
+     .match = loom_aie2p_match_packed_byte_product,
+     .legalize = loom_vector_legalize_widened_binary},
+    LOOM_AIE_INTEGER_LANE_RULES(LOOM_SCALAR_TYPE_SET_I32 |
+                                LOOM_SCALAR_TYPE_SET_I64),
     LOOM_MATH_ENCODED_EXTREMA_RULES(
         SCALAR, LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F64),
     LOOM_MATH_ENCODED_EXTREMA_REDUCTION_RULE(

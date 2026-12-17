@@ -374,32 +374,21 @@ static iree_status_t loom_vector_legalize_cast(
              : loom_vector_legalize_descriptor(entry, context, op, out_result);
 }
 
-// Bounds packet-local widening independently of the authored lane count.
-#define LOOM_VECTOR_SHIFT_PACKET_OP_LIMIT 64u
-
-static loom_type_t loom_vector_shift_packet_type(loom_type_t source_type,
-                                                 uint32_t lane_count) {
-  return loom_type_shaped_1d(
-      LOOM_TYPE_VECTOR, loom_type_element_type(source_type),
-      loom_dim_pack_static(lane_count),
-      loom_type_rank(source_type) == 1 ? source_type.encoding_id : 0);
-}
-
-static bool loom_vector_shift_packet_carriers_supported(
+static bool loom_vector_widening_carriers_supported(
     const loom_target_legalization_context_t* context, loom_type_t source_type,
     loom_type_t working_type, uint32_t lane_count) {
   return loom_target_legalization_has_source_vector_carrier(
-             context, loom_vector_shift_packet_type(source_type, lane_count),
+             context, loom_vector_packet_type(source_type, lane_count),
              LOOM_VALUE_ID_INVALID) &&
          loom_target_legalization_has_source_vector_carrier(
-             context, loom_vector_shift_packet_type(working_type, lane_count),
+             context, loom_vector_packet_type(working_type, lane_count),
              LOOM_VALUE_ID_INVALID);
 }
 
 // Selects the widest declared packet width that admits both the authored
 // narrow carrier and the widened working carrier, including the final tail.
 // A zero result leaves the ordinary descriptor fallback responsible.
-static uint32_t loom_vector_shift_select_packet_lane_count(
+static uint32_t loom_vector_widening_lane_count(
     const loom_target_legalization_context_t* context, loom_type_t source_type,
     loom_type_t working_type) {
   const loom_target_vector_packet_policy_t* policy =
@@ -421,22 +410,21 @@ static uint32_t loom_vector_shift_select_packet_lane_count(
     if (candidate_lane_count == 0 ||
         candidate_lane_count >= source_lane_count ||
         candidate_lane_count <= selected_lane_count ||
-        !loom_vector_shift_packet_carriers_supported(
+        !loom_vector_widening_carriers_supported(
             context, source_type, working_type, candidate_lane_count)) {
       continue;
     }
     const uint32_t tail_lane_count = source_lane_count % candidate_lane_count;
     if (tail_lane_count != 0 &&
-        !loom_vector_shift_packet_carriers_supported(
+        !loom_vector_widening_carriers_supported(
             context, source_type, working_type, tail_lane_count)) {
       continue;
     }
     const uint32_t packet_count =
         (source_lane_count - 1u) / candidate_lane_count + 1u;
-    // At most two slices, two extensions, a shift, and a truncation per
-    // packet, plus the final concat. A shared count replaces each pair of
-    // count operations with a splat and one extension for all packets.
-    if ((uint64_t)packet_count * 6u + 1u > LOOM_VECTOR_SHIFT_PACKET_OP_LIMIT) {
+    // At most two slices, two extensions, one binary op, and a truncation
+    // per packet, plus the final concat.
+    if ((uint64_t)packet_count * 6u + 1u > LOOM_VECTOR_PACKET_STATIC_OP_LIMIT) {
       continue;
     }
     selected_lane_count = candidate_lane_count;
@@ -444,28 +432,29 @@ static uint32_t loom_vector_shift_select_packet_lane_count(
   return selected_lane_count;
 }
 
-static iree_status_t loom_vector_build_widened_shift(
+static iree_status_t loom_vector_build_widened_binary(
     loom_builder_t* builder, const loom_op_t* source_op,
-    const loom_value_id_t operands[2], loom_value_id_t shared_count,
+    const loom_value_id_t operands[2], loom_value_id_t shared_rhs,
     loom_type_t source_type, loom_type_t working_type,
     loom_value_id_t* out_result) {
-  // Truncation discards the high bits of a left shift. Match scalar
-  // legalization so it can reuse the arithmetic right shift's payload
-  // extension even when a packet is split into individual lanes.
-  const bool sign_extend = source_op->kind != LOOM_OP_VECTOR_SHRUI;
-  loom_op_t* value_op = NULL;
+  // Left shifts can reuse the arithmetic right shift's signed payload.
+  // Products keep the low bits of either extension. Use the same
+  // unsigned extension on both operands so squares can reuse one input.
+  const bool sign_extend = source_op->kind == LOOM_OP_VECTOR_SHRSI ||
+                           source_op->kind == LOOM_OP_VECTOR_SHLI;
+  loom_op_t* lhs_op = NULL;
   IREE_RETURN_IF_ERROR(
       (sign_extend ? loom_vector_extsi_build : loom_vector_extui_build)(
           builder, operands[0], source_type, working_type, source_op->location,
-          &value_op));
-  loom_op_t* count_op = NULL;
-  if (shared_count != LOOM_VALUE_ID_INVALID) {
+          &lhs_op));
+  loom_op_t* rhs_op = NULL;
+  if (shared_rhs != LOOM_VALUE_ID_INVALID) {
     IREE_RETURN_IF_ERROR(loom_vector_splat_build(
-        builder, shared_count, working_type, source_op->location, &count_op));
+        builder, shared_rhs, working_type, source_op->location, &rhs_op));
   } else {
-    IREE_RETURN_IF_ERROR(
-        loom_vector_extui_build(builder, operands[1], source_type, working_type,
-                                source_op->location, &count_op));
+    IREE_RETURN_IF_ERROR(loom_vector_extui_build(builder, operands[1],
+                                                 source_type, working_type,
+                                                 source_op->location, &rhs_op));
   }
 
   // Narrow no-wrap flags do not describe the widened intermediate.
@@ -473,8 +462,8 @@ static iree_status_t loom_vector_build_widened_shift(
   IREE_RETURN_IF_ERROR(loom_builder_allocate_op(builder, source_op->kind, 2, 1,
                                                 0, 0, 0, source_op->location,
                                                 &widened_op));
-  loom_op_operands(widened_op)[0] = loom_op_results(value_op)[0];
-  loom_op_operands(widened_op)[1] = loom_op_results(count_op)[0];
+  loom_op_operands(widened_op)[0] = loom_op_results(lhs_op)[0];
+  loom_op_operands(widened_op)[1] = loom_op_results(rhs_op)[0];
   IREE_RETURN_IF_ERROR(loom_builder_define_result(
       builder, working_type, &loom_op_results(widened_op)[0]));
   IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, widened_op));
@@ -486,9 +475,7 @@ static iree_status_t loom_vector_build_widened_shift(
   return iree_ok_status();
 }
 
-// Widen sub-halfword shifts in packets that fit the target carriers.
-// Wider shifts use the target's own native or composed shift contract.
-static iree_status_t loom_vector_legalize_shift(
+iree_status_t loom_vector_legalize_widened_binary(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result) {
@@ -512,17 +499,17 @@ static iree_status_t loom_vector_legalize_shift(
       loom_target_legalization_has_source_vector_carrier(context, working_type,
                                                          LOOM_VALUE_ID_INVALID);
   const uint32_t packet_lane_count =
-      working_carrier_supported ? 0
-                                : loom_vector_shift_select_packet_lane_count(
-                                      context, result_type, working_type);
+      working_carrier_supported
+          ? 0
+          : loom_vector_widening_lane_count(context, result_type, working_type);
   if (!working_carrier_supported && packet_lane_count == 0) {
     return loom_vector_legalize_descriptor(entry, context, op, out_result);
   }
 
-  // Widen a shared count once before splitting the payload. Widening the
-  // splat itself would lose the scalar origin used by native count forms.
+  // Widen a shared factor or shift count once. Preserve the scalar origin
+  // for targets with a native uniform operand.
   loom_value_id_t origin = LOOM_VALUE_ID_INVALID;
-  loom_value_id_t shared_count = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t shared_rhs = LOOM_VALUE_ID_INVALID;
   if (loom_value_fact_table_query_uniform_element_origin(
           rewriter->fact_table, rewriter->module, loom_op_operands(op)[1],
           &origin)) {
@@ -530,13 +517,13 @@ static iree_status_t loom_vector_legalize_shift(
     IREE_RETURN_IF_ERROR(loom_scalar_extui_build(
         builder, origin, loom_type_scalar(loom_type_element_type(result_type)),
         loom_type_scalar(LOOM_SCALAR_TYPE_I16), op->location, &extension_op));
-    shared_count = loom_scalar_extui_result(extension_op);
+    shared_rhs = loom_scalar_extui_result(extension_op);
   }
 
   loom_value_id_t replacement = LOOM_VALUE_ID_INVALID;
   if (packet_lane_count == 0) {
-    IREE_RETURN_IF_ERROR(loom_vector_build_widened_shift(
-        builder, op, loom_op_operands(op), shared_count, result_type,
+    IREE_RETURN_IF_ERROR(loom_vector_build_widened_binary(
+        builder, op, loom_op_operands(op), shared_rhs, result_type,
         working_type, &replacement));
   } else {
     const uint32_t source_lane_count =
@@ -548,14 +535,14 @@ static iree_status_t loom_vector_legalize_shift(
                                                    sizeof(*packet_results),
                                                    (void**)&packet_results));
     const iree_host_size_t operand_count =
-        shared_count == LOOM_VALUE_ID_INVALID ? 2 : 1;
+        shared_rhs == LOOM_VALUE_ID_INVALID ? 2 : 1;
     uint32_t lane_offset = 0;
     for (uint32_t i = 0; i < packet_count; ++i) {
       const uint32_t lane_count =
           iree_min(source_lane_count - lane_offset, packet_lane_count);
       const int64_t static_lane_offset = lane_offset;
       const loom_type_t packet_source_type =
-          loom_vector_shift_packet_type(result_type, lane_count);
+          loom_vector_packet_type(result_type, lane_count);
       loom_value_id_t packet_operands[2] = {0};
       for (iree_host_size_t j = 0; j < operand_count; ++j) {
         loom_op_t* slice_op = NULL;
@@ -567,9 +554,9 @@ static iree_status_t loom_vector_legalize_shift(
         packet_operands[j] = loom_vector_slice_result(slice_op);
       }
       const loom_type_t packet_working_type =
-          loom_vector_shift_packet_type(working_type, lane_count);
-      IREE_RETURN_IF_ERROR(loom_vector_build_widened_shift(
-          builder, op, packet_operands, shared_count, packet_source_type,
+          loom_vector_packet_type(working_type, lane_count);
+      IREE_RETURN_IF_ERROR(loom_vector_build_widened_binary(
+          builder, op, packet_operands, shared_rhs, packet_source_type,
           packet_working_type, &packet_results[i]));
       lane_offset += lane_count;
     }
@@ -2014,15 +2001,15 @@ static const loom_target_legalizer_rule_t kVectorLegalizerRules[] = {
     },
     {
         .root_kind = LOOM_OP_VECTOR_SHLI,
-        .legalize = loom_vector_legalize_shift,
+        .legalize = loom_vector_legalize_widened_binary,
     },
     {
         .root_kind = LOOM_OP_VECTOR_SHRSI,
-        .legalize = loom_vector_legalize_shift,
+        .legalize = loom_vector_legalize_widened_binary,
     },
     {
         .root_kind = LOOM_OP_VECTOR_SHRUI,
-        .legalize = loom_vector_legalize_shift,
+        .legalize = loom_vector_legalize_widened_binary,
     },
     {
         .root_kind = LOOM_OP_VECTOR_ROTLI,
