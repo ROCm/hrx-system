@@ -26,26 +26,27 @@ enum iree_tokenizer_bert_normalizer_flag_bits_e {
   IREE_TOKENIZER_BERT_NORMALIZER_FLAG_NONE = 0,
 
   // clean_text: Remove control characters and normalize whitespace.
-  //   - Removes: null (U+0000), replacement char (U+FFFD), and control chars
-  //   - Control chars use is_other() (Cc/Cf/Cn/Co) EXCEPT \t, \n, \r
-  //   - Maps all whitespace to standard space ' '
+  //   - Filters U+FFFD and Unicode 8.0 control, format and private-use
+  //     characters, including NUL but excluding tab, LF and CR.
+  //   - Preserves unassigned codepoints.
+  //   - Maps remaining whitespace to ASCII space.
   IREE_TOKENIZER_BERT_NORMALIZER_FLAG_CLEAN_TEXT = 1u << 0,
 
   // handle_chinese_chars: Add spaces around CJK ideographs.
   //   - Inserts space before AND after each CJK character
-  //   - Uses HuggingFace's CJK ranges (see is_chinese_char in bert.rs)
+  //   - Uses iree_unicode_is_han, including all of CJK Extension E
   //   - Does not affect Japanese hiragana/katakana or Korean hangul
   IREE_TOKENIZER_BERT_NORMALIZER_FLAG_HANDLE_CHINESE_CHARS = 1u << 1,
 
   // strip_accents: Remove combining marks after NFD decomposition.
   //   - First performs NFD decomposition on each codepoint
-  //   - Then removes characters with category Mn (Nonspacing Mark)
-  //   - Unlike standalone StripAccents which filters Mn+Mc+Me, BERT's
-  //     strip_accents only filters Mn marks
+  //   - Removes only Unicode 8.0 Mn (Nonspacing Mark) characters.
+  //     Standalone StripAccents filters all three mark categories.
   IREE_TOKENIZER_BERT_NORMALIZER_FLAG_STRIP_ACCENTS = 1u << 2,
 
   // lowercase: Convert text to lowercase.
-  //   - Uses full Unicode case folding (handles İ → i etc.)
+  //   - Uses Unicode lowercase mappings, including expansions such as
+  //     U+0130 to i followed by a combining dot when accents are retained.
   IREE_TOKENIZER_BERT_NORMALIZER_FLAG_LOWERCASE = 1u << 3,
 };
 
@@ -65,10 +66,9 @@ enum iree_tokenizer_bert_normalizer_flag_bits_e {
 
 // Allocates a BERT normalizer with the specified configuration flags.
 //
-// The BERT normalizer combines multiple transformations in a single pass,
-// matching HuggingFace's BertNormalizer behavior exactly. Transformations
-// are applied in order: clean_text → handle_chinese_chars → strip_accents →
-// lowercase.
+// The BERT normalizer combines multiple transformations in a single pass.
+// As in Hugging Face's BertNormalizer, the order is clean_text →
+// handle_chinese_chars → strip_accents → lowercase.
 //
 // Example usage:
 //   // Standard BERT (cased model, no lowercasing or accent stripping):

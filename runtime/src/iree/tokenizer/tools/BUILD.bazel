@@ -32,7 +32,9 @@ iree_py_test(
     name = "smoketest_test",
     size = "small",
     srcs = [
+        "fuzz_cases.py",
         "huggingface_smoketest.py",
+        "minimize.py",
         "smoketest.py",
         "smoketest_test.py",
         "tiktoken_smoketest.py",

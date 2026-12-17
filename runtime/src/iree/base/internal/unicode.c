@@ -276,14 +276,13 @@ static const iree_unicode_nfd_mapping_t* iree_unicode_nfd_lookup(
 //===----------------------------------------------------------------------===//
 
 // Direct lookup table for Latin-1 Supplement (U+0080-U+00FF).
-// Eliminates binary search (~9 comparisons) for the most common non-ASCII
-// range. This is the hot path for ByteLevel pre-tokenizers (GPT-2, Llama-3,
-// etc.) which map raw bytes 0x80-0xFF to codepoints in this range.
+// Avoids a binary search when classifying common accented letters and
+// punctuation, for example in the regex used by ByteLevel pre-tokenizers.
 //
-// Categories from Unicode 15.0 General_Category property:
+// Entries mirror the General_Category ranges in unicode_tables.c.
 //   U+0080-009F: Cc (Control)           → OTHER
 //   U+00A0:      Zs (Space Separator)   → SEPARATOR
-//   U+00A1-00BF: Mixed Po/Sc/So/Sk/Sm/Pi/Pf/No/Lo/Cf
+//   U+00A1-00BF: Mixed Po/Sc/So/Sk/Sm/Pi/Pf/No/Lo/Ll/Cf
 //   U+00C0-00D6: Lu (Uppercase Letter)  → LETTER
 //   U+00D7:      Sm (Math Symbol)       → SYMBOL  (×)
 //   U+00D8-00F6: Lu/Ll (Letter)         → LETTER
@@ -303,9 +302,9 @@ const uint8_t iree_unicode_latin1_categories[128] = {
     0x20, 0x08, 0x10, 0x10, 0x10, 0x10, 0x10, 0x08,
     0x10, 0x10, 0x01, 0x08, 0x10, 0x40, 0x10, 0x10,
     // U+00B0-00BF:
-    //   B0=So  B1=Sm  B2=No  B3=No  B4=Sk  B5=Ll  B6=So  B7=Po
+    //   B0=So  B1=Sm  B2=No  B3=No  B4=Sk  B5=Ll  B6=Po  B7=Po
     //   B8=Sk  B9=No  BA=Lo  BB=Pf  BC=No  BD=No  BE=No  BF=Po
-    0x10, 0x10, 0x04, 0x04, 0x10, 0x01, 0x10, 0x08,
+    0x10, 0x10, 0x04, 0x04, 0x10, 0x01, 0x08, 0x08,
     0x10, 0x04, 0x01, 0x08, 0x04, 0x04, 0x04, 0x08,
     // U+00C0-00CF: Lu (Uppercase Letter).
     0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,

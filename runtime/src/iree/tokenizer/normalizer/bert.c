@@ -53,33 +53,47 @@ static inline bool iree_tokenizer_bert_is_ascii(uint8_t byte) {
   return (byte & 0x80) == 0;
 }
 
-// HuggingFace-compatible whitespace check.
-// Treats \t, \n, \r as whitespace (NOT control characters).
-static inline bool iree_tokenizer_bert_is_whitespace(uint32_t codepoint) {
-  // These are technically control characters but HF treats them as whitespace.
-  if (codepoint == '\t' || codepoint == '\n' || codepoint == '\r') {
-    return true;
-  }
-  return iree_unicode_is_whitespace(codepoint);
-}
-
-// HuggingFace-compatible control character check.
-// Returns true for "other" category (Cc/Cf/Cn/Co) EXCEPT \t, \n, \r.
+// BertNormalizer filters Cc, Cf and Co from unicode_categories 0.1.1.
+// The general Other property also includes unassigned scalars, and newer
+// Unicode tables classify additional scalars such as U+08E2 as format
+// characters. Either change can silently turn an unknown word into a known
+// one. Keep BERT's assigned set independent of the regex property tables.
 static inline bool iree_tokenizer_bert_is_control(uint32_t codepoint) {
-  // \t, \n, \r are treated as whitespace, not control.
-  if (codepoint == '\t' || codepoint == '\n' || codepoint == '\r') {
-    return false;
+  if (codepoint < 0x20) {
+    return codepoint != '\t' && codepoint != '\n' && codepoint != '\r';
   }
-  // HuggingFace uses is_other() which includes Cc, Cf, Cn, Co.
-  return iree_unicode_is_other(codepoint);
+  if (codepoint < 0x600) {
+    // DEL, C1 controls, and soft hyphen.
+    return (codepoint >= 0x7F && codepoint <= 0x9F) || codepoint == 0xAD;
+  }
+  // Remaining format and private-use characters, in inclusive ranges.
+  static const uint32_t ranges[][2] = {
+      {0x600, 0x605},       {0x61C, 0x61C},     {0x6DD, 0x6DD},
+      {0x70F, 0x70F},       {0x180E, 0x180E},   {0x200B, 0x200F},
+      {0x202A, 0x202E},     {0x2060, 0x2064},   {0x2066, 0x206F},
+      {0xE000, 0xF8FF},     {0xFEFF, 0xFEFF},   {0xFFF9, 0xFFFB},
+      {0x110BD, 0x110BD},   {0x1BCA0, 0x1BCA3}, {0x1D173, 0x1D17A},
+      {0xE0001, 0xE0001},   {0xE0020, 0xE007F}, {0xF0000, 0xFFFFD},
+      {0x100000, 0x10FFFD},
+  };
+  iree_host_size_t low = 0;
+  iree_host_size_t high = IREE_ARRAYSIZE(ranges);
+  while (low < high) {
+    iree_host_size_t mid = low + (high - low) / 2;
+    if (codepoint < ranges[mid][0]) {
+      high = mid;
+    } else if (codepoint > ranges[mid][1]) {
+      low = mid + 1;
+    } else {
+      return true;
+    }
+  }
+  return false;
 }
 
-// HuggingFace-compatible Chinese character check.
-// This matches HuggingFace's is_chinese_char() ranges exactly.
-//
-// Note: HuggingFace uses 0x2B920 for the Extension E/F start, but the actual
-// Unicode block starts at 0x2B820. We use 0x2B820 (correct per Unicode spec).
-// This difference affects 256 codepoints in a rarely-used extension block.
+// The shared Han predicate includes CJK Extension E starting at U+2B820.
+// Hugging Face's is_chinese_char starts this range at U+2B920, so spacing
+// differs for the first 256 codepoints of the block.
 static inline bool iree_tokenizer_bert_is_chinese_char(uint32_t codepoint) {
   return iree_unicode_is_han(codepoint);
 }
@@ -145,16 +159,14 @@ static void iree_tokenizer_bert_process_codepoint(
   // Phase 1: clean_text (character filtering and mapping)
   //-------------------------------------------------------------------------
   if (flags & IREE_TOKENIZER_BERT_NORMALIZER_FLAG_CLEAN_TEXT) {
-    // Remove null and replacement char explicitly.
-    if (codepoint == 0 || codepoint == IREE_UNICODE_REPLACEMENT_CHAR) {
-      return;  // Filtered out, no output.
+    // Filtering precedes whitespace mapping. VT, FF and NEL have both
+    // properties, but only tab, LF and CR are exempt from the filter.
+    if (codepoint == IREE_UNICODE_REPLACEMENT_CHAR ||
+        iree_tokenizer_bert_is_control(codepoint)) {
+      return;
     }
-
-    // Check whitespace FIRST - \t, \n, \r are whitespace, NOT control chars.
-    if (iree_tokenizer_bert_is_whitespace(codepoint)) {
-      codepoint = ' ';  // Map all whitespace to space.
-    } else if (iree_tokenizer_bert_is_control(codepoint)) {
-      return;  // Control chars (excluding whitespace) are removed.
+    if (iree_unicode_is_whitespace(codepoint)) {
+      codepoint = ' ';
     }
   }
 

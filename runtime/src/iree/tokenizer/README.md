@@ -287,12 +287,21 @@ NFC, NFD, NFKD, lowercase, strip, strip accents, BERT normalization,
 precompiled (HuggingFace format), prepend, replace, regex replace, sequences
 of the above.
 
+BERT's normalizer can surround CJK ideographs with spaces. Its text
+cleanup and accent stripping use the Unicode 8.0 assignments from
+Hugging Face's `unicode_categories` dependency. Unassigned characters
+survive cleanup and can produce an unknown token.
+
 ### Segmenters (Pre-tokenizers)
 
-ByteLevel (GPT-2), Metaspace (SentencePiece), BERT (whitespace + punctuation +
-CJK), whitespace, digits, punctuation, regex split, sequences of the above.
+ByteLevel (GPT-2), Metaspace (SentencePiece), BERT (whitespace and punctuation),
+whitespace, digits, punctuation, regex split, sequences of the above.
 All five HuggingFace split behaviors (Removed, Isolated, MergedWithPrevious,
 MergedWithNext, Contiguous) are supported.
+
+`BertPreTokenizer` and `Punctuation` both split on ASCII punctuation
+(including symbols such as `+`) and Unicode 8.0 category P. A regex
+split on `\p{P}` uses the runtime's general Unicode categories.
 
 ### Decoders
 
@@ -781,11 +790,69 @@ decoders twice, with special tokens hidden and visible. An encoder mismatch
 still fails the run, and both decoders see identical input IDs. This covers
 saved and generated texts without storing two more goldens per encode.
 
-The Hugging Face runner accepts `--fuzz --fuzz-seed=42 --fuzz-limit=48`
-to compare up to 48 generated inputs per generator and model. Use
-`--json-output=PATH` to record both results on a mismatch.
-`--fuzz-add-failures` writes new cases to the selected corpus. Pass
-`--corpus=PATH` with a working copy to keep the checked-in corpus unchanged.
+Both runners accept `--fuzz`. In addition to text and added-token
+boundaries, `mixed_text` combines spellings, Unicode edge cases, and
+matching policies. Hugging Face inputs include pairs, with template
+insertion when the reference has tokens to add. `decode_ids` samples
+ordinary IDs, byte fragments, and markers from the actual vocabulary.
+It checks each sequence with markers both visible and hidden. These
+sequences can end a byte run mid-character.
+
+For repeated checks, use a fresh process and report per seed. This
+example compares up to 48 inputs per generator and model in each round.
+`--fuzz-generators mixed_text decode_ids` selects just the two families
+above. Add `--decode-outputs` to check the reference encodings as well.
+
+```sh
+tools=runtime/src/iree/tokenizer/tools
+reports=$(mktemp -d)
+failed=0
+for seed in 42 43 44; do
+  for runner in huggingface tiktoken; do
+    uv run "$tools/${runner}_smoketest.py" --pinned --fuzz \
+      --iree-tokenize="$tokenize" --tokenizer-cache=/tmp/tokenizer-cache \
+      --fuzz-seed="$seed" --fuzz-limit=48 \
+      --json-output="$reports/$runner-$seed.json" || failed=1
+  done
+done
+test "$failed" -eq 0
+```
+
+Each completed model reports comparison and token counts. With
+`--json-output`, the console shows the first mismatch per model and
+the report keeps them all. Missing replies, process failures, and
+timeouts fail the run separately from mismatches. The Hugging Face
+option `--fuzz-add-failures` appends unfiltered cases and requires a
+working copy supplied with `--corpus=PATH`.
+
+### Reducing a mismatch
+
+Run either reference check with `--pinned --json-output=/tmp/report.json`.
+Choose a model and failure name from the report. For a Hugging Face model,
+
+```sh
+tools=runtime/src/iree/tokenizer/tools
+uv run "$tools/minimize.py" /tmp/report.json /tmp/replay.json \
+  --iree-tokenize="$tokenize" --tokenizer-cache=/tmp/tokenizer-cache \
+  --model="$model" --case="$case"
+python3 "$tools/huggingface_smoketest.py" --pinned --mode=ci \
+  --iree-tokenize="$tokenize" --tokenizer-cache=/tmp/tokenizer-cache \
+  --corpus=/tmp/replay.json
+```
+
+For ranked vocabularies, use `tiktoken_smoketest.py` for replay. The
+reducer checks the file digests and live reference version. It deletes
+Unicode characters or token IDs while preserving the failing columns and
+their first differing value, relative offset error, or unwritten slot. It
+stops at a single-deletion minimum or the `--budget` limit. Both the
+original and the reduced request must reproduce alone. The new file contains
+one case with fresh goldens and the pins needed for offline replay.
+
+Matching symptoms can have different causes. Check the original and the
+reduced example against the fix, then keep the smallest regression at the
+component that owns the behavior.
+
+### Native fuzzing
 
 The native [libFuzzer targets](BUILD.bazel) exercise individual components
 and complete pipelines without downloads. To build them all, run
@@ -798,9 +865,26 @@ optional offset tracking. For example, on a fuzzing host,
 IREE_TOKENIZER_FUZZ_TOKENIZER_JSON=/tmp/tokenizer-cache/r50k_base.tiktoken \
 IREE_TOKENIZER_FUZZ_TRACK_OFFSETS=1 \
 build_tools/bin/iree-bazel-fuzz --mutation-time=5 \
-  //runtime/src/iree/tokenizer:tokenizer_ringbuffer_fuzz
+  //runtime/src/iree/tokenizer:tokenizer_roundtrip_fuzz
 ```
 
+The [round-trip target](tokenizer_roundtrip_fuzz.cc) compares one-shot
+and streaming token IDs, type IDs, optional spans, and decoded bytes.
+Two control bytes before the UTF-8 input select the policies, reset,
+input chunk size, initial ring size, and output credit. For example,
+the bytes `89 00` in hex exercise a reset with template insertion,
+an 8-byte starting ring, one-byte input chunks, and zero then one
+output slot. The final count excludes mutations rejected as invalid
+UTF-8. The other integration targets also exercise malformed input.
+
 The launcher stores the corpus and crash artifacts under the user's cache
-directory or `IREE_FUZZ_CACHE`. Keep the model file and both settings with
-a reproducer. The bytes alone do not identify the pipeline to replay.
+directory or `IREE_FUZZ_CACHE`. Keep the model digest, environment, and
+build revision with an artifact. With the same settings, replay and
+minimize a failing schedule on a fuzzing host.
+
+```sh
+target=//runtime/src/iree/tokenizer:tokenizer_roundtrip_fuzz
+build_tools/bin/iree-bazel-run --config=fuzzer "$target" -- "$artifact"
+build_tools/bin/iree-bazel-run --config=fuzzer "$target" -- \
+  -minimize_crash=1 -runs=1000 -exact_artifact_path=/tmp/reduced "$artifact"
+```

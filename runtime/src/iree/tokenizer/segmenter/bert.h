@@ -22,8 +22,8 @@ extern "C" {
 // character becomes its own segment; whitespace is consumed between segments.
 //
 // Punctuation is defined as ASCII punctuation (ranges 33-47, 58-64, 91-96,
-// 123-126) OR Unicode general category P. This matches HuggingFace's
-// tokenizers library definition exactly.
+// 123-126) or Unicode 8.0 general category P. Hugging Face uses this
+// historical category for both BertPreTokenizer and Punctuation.
 //
 // Note: CJK character isolation is NOT part of this segmenter. CJK handling is
 // performed by the BertNormalizer (handle_chinese_chars=true) which wraps CJK

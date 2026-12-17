@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "iree/base/internal/unicode.h"
+#include "iree/tokenizer/segmenter/punctuation_class.h"
 
 //===----------------------------------------------------------------------===//
 // Character Classification
@@ -21,27 +22,6 @@ typedef enum {
   IREE_TOKENIZER_BERT_CHAR_WORD,
   IREE_TOKENIZER_BERT_CHAR_INCOMPLETE,
 } iree_tokenizer_bert_char_class_t;
-
-// Returns true if the codepoint is BERT punctuation.
-// Matches HuggingFace's is_bert_punc(): ASCII punctuation OR Unicode P.
-//
-// ASCII punctuation (matching Rust's char::is_ascii_punctuation):
-//   33-47:   ! " # $ % & ' ( ) * + , - . /
-//   58-64:   : ; < = > ? @
-//   91-96:   [ \ ] ^ _ `
-//   123-126: { | } ~
-static inline bool iree_tokenizer_is_bert_punctuation(uint32_t codepoint) {
-  if ((codepoint >= 33 && codepoint <= 47) ||
-      (codepoint >= 58 && codepoint <= 64) ||
-      (codepoint >= 91 && codepoint <= 96) ||
-      (codepoint >= 123 && codepoint <= 126)) {
-    return true;
-  }
-  if (codepoint >= 0x80) {
-    return iree_unicode_is_punctuation(codepoint);
-  }
-  return false;
-}
 
 // Decodes the next codepoint at |position| in |data[0..size)| and returns its
 // BERT character class. On success, |*out_byte_length| is set to the number of
@@ -67,7 +47,7 @@ iree_tokenizer_bert_classify_next(const char* data, iree_host_size_t position,
   if (iree_unicode_is_whitespace(codepoint)) {
     return IREE_TOKENIZER_BERT_CHAR_WHITESPACE;
   }
-  if (iree_tokenizer_is_bert_punctuation(codepoint)) {
+  if (iree_tokenizer_is_punctuation(codepoint)) {
     return IREE_TOKENIZER_BERT_CHAR_PUNCTUATION;
   }
   return IREE_TOKENIZER_BERT_CHAR_WORD;

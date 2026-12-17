@@ -24,9 +24,10 @@ and replay the T5 cases from this directory.
   python3 huggingface_smoketest.py --iree-tokenize="$tool" \
     --model=google-t5/t5-small --mode=ci --tokenizer-cache=/tmp/tokenizers
 
-Add --fuzz to a dev run to generate inputs. Keep the model, seed, limit
-and generator selection together to repeat the run. --fuzz-add-failures
-and --update-goldens write to the selected corpus.
+Add --fuzz to a dev run to generate text, pairs and decode IDs.
+Use --pinned --json-output=PATH to save failures for minimize.py.
+--fuzz-add-failures appends unfiltered mismatches to a working copy.
+--update-goldens writes to the selected corpus.
 
 For repositories with only a legacy vocabulary, add --with transformers
 to uv run. Some conversions also need sentencepiece or a language-specific
@@ -34,15 +35,12 @@ package such as fugashi.
 """
 
 import itertools
-import math
-import random
 import shutil
 import tempfile
-import unicodedata
-from collections.abc import Iterator
-from functools import cache, partial
+from functools import partial
 from pathlib import Path
 
+import fuzz_cases
 import smoketest
 
 
@@ -130,179 +128,6 @@ def reference_outputs(reference, options, inputs):
     return outputs
 
 
-def generator_custom_text() -> Iterator[str]:
-    """Basic sanity tests covering common tokenization scenarios."""
-    yield from [
-        "",
-        " ",
-        "  ",
-        "   ",
-        "\t",
-        "\n",
-        "\n\n",
-        "\n\n\n",
-        "\t\n",
-        "Hello world",
-        " Hello world",
-        "Hello World",
-        " Hello World",
-        " Hello World!",
-        "Hello, world!",
-        " Hello, world!",
-        " this is 🦙.cpp",
-        "w048 7tuijk dsdfhu",
-        "нещо на Български",
-        "កាន់តែពិសេសអាចខលចេញ",
-        "🚀 (normal) 😶‍🌫️ (multiple emojis) ✅ (emoji)",
-        "Hello",
-        " Hello",
-        "  Hello",
-        "   Hello",
-        "    Hello",
-        "    Hello\n    Hello",
-        " (",
-        "\n =",
-        "' era",
-        "Hello, y'all! How are you 😁 ?我想在apple工作1314151天～",
-        "3",
-        "33",
-        "333",
-        "3333",
-        "33333",
-        "333333",
-        "3333333",
-        "33333333",
-        "333333333",
-        "a" * 100,
-        " " * 50,
-        "🎉" * 10,
-        "Test\x00String",
-        "Line1\r\nLine2",
-        "Tab\there",
-    ]
-
-
-def generator_edge_cases() -> Iterator[str]:
-    """Known edge cases from llama.cpp that have caused tokenizer bugs."""
-    yield from [
-        "\x1f-a",
-        "¼-a",
-        "½-a",
-        "¾-a",
-        "a 〇b",
-        "Ⅵ-a",
-        "\ufeff//",
-        "Cửa Việt",
-        "<s>a",
-        "<unk><|endoftext|><s>",
-        "a\na",
-        '"`',
-        " \u2e4e",
-        "\n\x0b  ",
-        "a\xa0\xa0\x00b",
-        "one <mask>",
-        "a </s> b",
-        "a <mask> b",
-        "\xa0aC",
-        "\u2029 \ua3e4",
-        "a ?",
-        "å",
-        "\U000ac517",
-        "\U000522f4",
-        "<s><s><unk><s>a<s>b<s>c<unk>d<unk></s>",
-        "<s> <s> <unk><s>a<s>b<s>c<unk>d<unk></s>",
-        "café",
-        "cafe\u0301",
-        "\u200b",
-        "\u200c",
-        "\u200d",
-        "👨‍👩‍👧‍👦",
-        "🏳️‍🌈",
-        "\ufeff",
-        "test\uffffreplace",
-        "𝕳𝖊𝖑𝖑𝖔",
-        "ﬁ",
-        "①②③",
-        "™®©",
-    ]
-
-
-def sample_combinations(seed, limit, *choices):
-    """Sample indices in the Cartesian product without constructing every string."""
-    count = math.prod(map(len, choices))
-    for index in random.Random(seed).sample(range(count), min(count, limit)):
-        values = []
-        for choice in choices:
-            index, offset = divmod(index, len(choice))
-            values.append(choice[offset])
-        yield values
-
-
-@cache
-def unicode_sample(seed, limit):
-    # Sample assigned code points through plane 2, excluding surrogates and
-    # private use. Bias small samples toward both ends of the filtered range.
-    # Reuse the same sample across models.
-    points = [
-        chr(i)
-        for i in range(0x30000)
-        if unicodedata.category(chr(i)) not in ("Cn", "Cs", "Co")
-    ]
-    edges = points[:100] + points[-100:]
-    randomizer = random.Random(seed)
-    if limit <= len(edges):
-        return randomizer.sample(edges, limit)
-    return edges + randomizer.sample(
-        points[100:-100], min(limit, len(points)) - len(edges)
-    )
-
-
-GENERATORS = (
-    "custom_text",
-    "edge_cases",
-    "ascii_lr_strip",
-    "apostrophe",
-    "unicodes",
-    "added_tokens",
-)
-
-
-def generate(name, seed, limit, tokenizer):
-    """Yield at most limit inputs for one generator and vocabulary."""
-    if name == "custom_text":
-        yield from itertools.islice(generator_custom_text(), limit)
-    elif name == "edge_cases":
-        yield from itertools.islice(generator_edge_cases(), limit)
-    elif name == "unicodes":
-        yield from unicode_sample(seed, limit)
-    elif name == "added_tokens":
-        # A spelling next to letters tests single_word. Surrounding whitespace
-        # also exercises lstrip, rstrip and the start of the following word.
-        tokens = sorted(
-            {t.content for t in tokenizer.get_added_tokens_decoder().values()}
-        )
-        if not tokens:
-            print("  SKIP added_tokens (empty added vocabulary)")
-        spaces = ("", " ", "  ", "\n", "\r\n", "\n\n", "\t", "\t\t")
-        for token, left, right, prefix, suffix in sample_combinations(
-            seed, limit, tokens, spaces, spaces, ("", "a"), ("", "z")
-        ):
-            yield prefix + left + token + right + suffix
-    else:
-        characters = [""] + [chr(i) for i in range(1, 0x80)]
-        spaces = ("", " ", "  ")
-        if name == "ascii_lr_strip":
-            forms = ("{l}{x}{y}{r}", "{l}{x}{r}{y}", "{x}{l}{y}{r}")
-        elif name == "apostrophe":
-            forms = ("{x}{l}'{r}{y}", "{x}{y}{l}'{r}z", "a{l}'{r}{x}{y}")
-        else:
-            raise ValueError(f"unknown generator {name}")
-        for x, y, left, right, form in sample_combinations(
-            seed, limit, characters, characters, spaces, spaces, forms
-        ):
-            yield form.format(x=x, y=y, l=left, r=right)
-
-
 def save_failures(tests, failures):
     """Append replayable cases, deduplicating by request and comparison policy."""
 
@@ -313,12 +138,7 @@ def save_failures(tests, failures):
                 yield (options, key), test
 
     existing = dict(requests(tests))
-    replay = []
-    for failure in failures:
-        test = {k: v for k, v in failure.items() if k not in ("expected", "actual")}
-        test.update({f"golden_{k}": v for k, v in failure["expected"].items()})
-        replay.append(test)
-    for key, test in requests(replay):
+    for key, test in requests(map(smoketest.replay_case, failures)):
         if key not in existing:
             tests.append(test)
             existing[key] = test
@@ -348,14 +168,16 @@ def check_model(args, corpus, result):
             shutil.copyfile(path, smoketest.cached_json(args.save_tokenizers, name))
         reference = load_reference(path) if args.mode == "dev" else None
         if args.fuzz:
-            tests = [
-                {"name": f"fuzz_{gen}_{args.fuzz_seed}_{i}", "input": text}
-                for gen in args.fuzz_generators
-                for i, text in enumerate(
-                    generate(gen, args.fuzz_seed, args.fuzz_limit, reference)
-                )
-            ]
-            result.required = len(tests)
+            added = {
+                token.content: i
+                for i, token in reference.get_added_tokens_decoder().items()
+            }
+            tests = fuzz_cases.generate(
+                args,
+                added,
+                lambda: reference.get_vocab().items(),
+                pair_specials=reference.num_special_tokens_to_add(True),
+            )
         else:
             tests = config["tests"]
 
@@ -378,25 +200,6 @@ def main(argv=None):
         "--save-tokenizers", type=Path, help="Save files as owner_model.json for replay"
     )
     parser.add_argument(
-        "--fuzz",
-        action="store_true",
-        help="Compare generated inputs to the live reference",
-    )
-    parser.add_argument(
-        "--fuzz-generators",
-        choices=GENERATORS,
-        nargs="+",
-        default=GENERATORS,
-        help="Input families to sample (all by default)",
-    )
-    parser.add_argument("--fuzz-seed", type=int, default=42, help="Sampling seed (42)")
-    parser.add_argument(
-        "--fuzz-limit",
-        type=int,
-        default=1000,
-        help="Max inputs per generator and model (1000)",
-    )
-    parser.add_argument(
         "--fuzz-add-failures",
         action="store_true",
         help="Save mismatching inputs and reference outputs in the corpus",
@@ -404,12 +207,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.update_model is not None:
         args.update_goldens = True
-    if args.fuzz and (args.mode != "dev" or args.update_goldens):
-        parser.error("--fuzz requires --mode=dev and cannot update existing goldens")
     if args.fuzz_add_failures and not args.fuzz:
         parser.error("--fuzz-add-failures requires --fuzz")
-    if args.limit < 0 or args.fuzz_limit <= 0:
-        parser.error("--limit must be nonnegative and --fuzz-limit must be positive")
+    if (
+        args.fuzz_add_failures
+        and args.corpus.resolve() == smoketest.DEFAULT_CORPUS.resolve()
+    ):
+        parser.error(
+            "--fuzz-add-failures requires a working copy supplied with --corpus"
+        )
+    if args.limit < 0:
+        parser.error("--limit must be nonnegative")
     if args.save_tokenizers and args.tokenizer_cache:
         parser.error(
             "select a tokenizer cache to read or a directory to save downloads"
@@ -424,16 +232,11 @@ def main(argv=None):
     ]
     if args.limit:
         models = models[: args.limit]
-    if args.fuzz:
-        print(
-            f"Generators {', '.join(args.fuzz_generators)}, seed {args.fuzz_seed}, limit {args.fuzz_limit}"
-        )
     return smoketest.run(
         args,
         corpus,
         models,
         check_model,
-        fuzz=args.fuzz,
         save_failures=args.fuzz_add_failures,
     )
 

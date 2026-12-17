@@ -222,8 +222,8 @@ iree_host_size_t iree_unicode_utf8_incomplete_tail_length(
 
 // General category flags.
 // Bits 0-6 encode the major category (first letter of Unicode
-// General_Category). Bit 7 encodes the Mn (Nonspacing Mark) subcategory for
-// BERT accent stripping.
+// General_Category). Bit 7 records Unicode 8.0 Mn (Nonspacing Mark) for
+// BERT accent stripping, independently of newer major categories.
 typedef enum iree_unicode_category_e {
   IREE_UNICODE_CATEGORY_NONE = 0,
   IREE_UNICODE_CATEGORY_LETTER = 1 << 0,       // L (Lu, Ll, Lt, Lm, Lo)
@@ -233,10 +233,10 @@ typedef enum iree_unicode_category_e {
   IREE_UNICODE_CATEGORY_SYMBOL = 1 << 4,       // S (Sm, Sc, Sk, So)
   IREE_UNICODE_CATEGORY_SEPARATOR = 1 << 5,    // Z (Zs, Zl, Zp)
   IREE_UNICODE_CATEGORY_OTHER = 1 << 6,        // C (Cc, Cf, Cs, Co, Cn)
-  // Subcategory flag: set for Mn (Mark, Nonspacing) only.
-  // Combined with MARK, so Mn codepoints have both MARK and MARK_NONSPACING
-  // set.
-  IREE_UNICODE_CATEGORY_MARK_NONSPACING = 1 << 7,  // Mn only
+  // Marks assigned Mn in Unicode 8.0 carry this flag alongside MARK.
+  // U+111C9, for example, carries only MARK. Regex sees a mark while
+  // BERT preserves the character for its punctuation splitter.
+  IREE_UNICODE_CATEGORY_MARK_NONSPACING = 1 << 7,
 } iree_unicode_category_t;
 
 //===----------------------------------------------------------------------===//
@@ -384,10 +384,10 @@ static inline bool iree_unicode_is_mark(uint32_t codepoint) {
   return (iree_unicode_category(codepoint) & IREE_UNICODE_CATEGORY_MARK) != 0;
 }
 
-// Returns true if |codepoint| is a nonspacing mark (Mn category only).
-// This is specifically the Mn subcategory, NOT Mc (Spacing Combining) or
-// Me (Enclosing). Used for BERT accent stripping where only Mn should be
-// stripped (HuggingFace uses is_mark_nonspacing() from unicode_categories).
+// Returns true if |codepoint| is a nonspacing mark in Unicode 8.0.
+// Like unicode_categories 0.1.1, BERT's accent stripping uses only Mn.
+// It preserves spacing combining marks (Mc), enclosing marks (Me), and
+// characters first assigned Mn in later Unicode versions.
 static inline bool iree_unicode_is_mark_nonspacing(uint32_t codepoint) {
   return (iree_unicode_category(codepoint) &
           IREE_UNICODE_CATEGORY_MARK_NONSPACING) != 0;
