@@ -6,11 +6,16 @@
 
 #include "loom/ops/vector/memory.h"
 
+#include <string.h>
+
 #include "loom/ir/scalar_type.h"
 #include "loom/ops/cache.h"
 #include "loom/ops/encoding/storage.h"
+#include "loom/ops/index/ops.h"
+#include "loom/ops/vector/construction.h"
 #include "loom/ops/vector/fragment.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/ops/view/ops.h"
 #include "loom/util/fact_table.h"
 
 static loom_vector_memory_layout_kind_t loom_vector_memory_layout_kind(
@@ -396,6 +401,135 @@ bool loom_vector_memory_cache_policy_from_op(
   return loom_vector_memory_cache_policy_from_attrs(
       loom_cache_policy_scope(policy), loom_cache_policy_temporal(policy),
       out_policy);
+}
+
+loom_op_t* loom_vector_memory_load_projection(const loom_module_t* module,
+                                              const loom_op_t* load) {
+  const loom_value_id_t source = loom_vector_load_result(load);
+  const loom_value_t* value = loom_module_value(module, source);
+  const loom_use_t* use = loom_value_single_use(value);
+  if (!use) {
+    return NULL;
+  }
+  loom_op_t* projection = loom_use_user_op(*use);
+  if ((!loom_vector_extract_isa(projection) &&
+       !loom_vector_slice_isa(projection)) ||
+      iree_any_bit_set(loom_vector_load_memory_flags(load),
+                       LOOM_MEMORY_ACCESS_FLAG_VOLATILE) ||
+      loom_value_has_attribute_uses(value) ||
+      loom_module_value_has_type_uses(module, source)) {
+    return NULL;
+  }
+  const loom_type_t type =
+      loom_module_value_type(module, loom_op_const_results(projection)[0]);
+  if (loom_type_is_vector(type) && (!loom_type_is_all_static(type) ||
+                                    loom_type_has_static_zero_extent(type))) {
+    return NULL;
+  }
+  return projection;
+}
+
+iree_status_t loom_vector_memory_project_load(loom_rewriter_t* rewriter,
+                                              loom_op_t* load,
+                                              loom_op_t* projection,
+                                              bool* out_rewritten) {
+  *out_rewritten = false;
+  loom_builder_t* builder = &rewriter->builder;
+  loom_vector_memory_cache_policy_t cache;
+  if (!loom_vector_memory_cache_policy_from_op(builder->module, load, &cache)) {
+    return iree_ok_status();
+  }
+  const loom_attribute_t origins = loom_vector_load_static_indices(load);
+  const bool extract = loom_vector_extract_isa(projection);
+  const loom_attribute_t offsets =
+      extract ? loom_vector_extract_static_indices(projection)
+              : loom_vector_slice_static_offsets(projection);
+  const loom_type_t source_type =
+      loom_module_value_type(builder->module, loom_vector_load_result(load));
+  const uint32_t first_axis = origins.count - loom_type_rank(source_type);
+
+  // A vector covers the trailing axes of its view. An extract indexes a
+  // prefix of those axes, while a slice supplies an offset on every axis.
+  int64_t static_indices[LOOM_TYPE_MAX_RANK];
+  memcpy(static_indices, origins.i64_array, origins.count * sizeof(int64_t));
+  for (uint32_t i = 0; i < offsets.count; ++i) {
+    int64_t* index = &static_indices[first_axis + i];
+    const int64_t offset = offsets.i64_array[i];
+    if (*index == INT64_MIN || offset == INT64_MIN) {
+      *index = INT64_MIN;
+    } else if (!iree_checked_add_i64(*index, offset, index)) {
+      return iree_ok_status();
+    }
+  }
+
+  const loom_value_slice_t load_indices = loom_vector_load_indices(load);
+  const loom_value_slice_t projection_indices =
+      extract ? loom_vector_extract_indices(projection)
+              : loom_vector_slice_offsets(projection);
+  loom_builder_set_before(builder,
+                          projection_indices.count ? projection : load);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  loom_value_id_t dynamic_indices[LOOM_TYPE_MAX_RANK];
+  uint16_t dynamic_count = 0;
+  uint16_t load_position = 0;
+  uint16_t projection_position = 0;
+  const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
+  for (uint32_t axis = 0; axis < origins.count; ++axis) {
+    if (static_indices[axis] != INT64_MIN) {
+      continue;
+    }
+    const int64_t origin = origins.i64_array[axis];
+    const int64_t offset =
+        axis >= first_axis && axis - first_axis < offsets.count
+            ? offsets.i64_array[axis - first_axis]
+            : 0;
+    // At least one coordinate is dynamic. When both are, the load supplies
+    // the base index and the projection supplies its displacement.
+    loom_value_id_t index =
+        origin == INT64_MIN ? load_indices.values[load_position++]
+                            : projection_indices.values[projection_position++];
+    const int64_t displacement = origin == INT64_MIN ? offset : origin;
+    if (displacement != 0) {
+      loom_value_id_t delta;
+      if (displacement == INT64_MIN) {
+        delta = projection_indices.values[projection_position++];
+      } else {
+        loom_op_t* constant = NULL;
+        IREE_RETURN_IF_ERROR(
+            loom_index_constant_build(builder, loom_attr_i64(displacement),
+                                      index_type, load->location, &constant));
+        delta = loom_index_constant_result(constant);
+      }
+      loom_op_t* sum = NULL;
+      IREE_RETURN_IF_ERROR(loom_index_add_build(
+          builder, index, delta, index_type, load->location, &sum));
+      index = loom_index_add_result(sum);
+    }
+    dynamic_indices[dynamic_count++] = index;
+  }
+
+  const loom_type_t result_type = loom_module_value_type(
+      builder->module, loom_op_const_results(projection)[0]);
+  const loom_value_id_t view = loom_vector_load_view(load);
+  loom_op_t* narrowed = NULL;
+  if (loom_type_is_scalar(result_type)) {
+    IREE_RETURN_IF_ERROR(loom_view_load_build(
+        builder, cache.build_flags, loom_vector_load_memory_flags(load), view,
+        dynamic_indices, dynamic_count, static_indices, origins.count,
+        cache.cache_scope, cache.cache_temporal, result_type, load->location,
+        &narrowed));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_vector_load_build(
+        builder, cache.build_flags, loom_vector_load_memory_flags(load), view,
+        dynamic_indices, dynamic_count, static_indices, origins.count,
+        cache.cache_scope, cache.cache_temporal, result_type, load->location,
+        &narrowed));
+  }
+  IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_new_op(
+      projection, rewriter, narrowed, checkpoint));
+  IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, load));
+  *out_rewritten = true;
+  return iree_ok_status();
 }
 
 iree_status_t loom_vector_memory_build_unmasked(

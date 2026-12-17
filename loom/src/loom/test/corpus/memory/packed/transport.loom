@@ -543,30 +543,32 @@ check.scenario @packed_field_snapshot {
   check.return
 }
 
-// Advance x to x * (x + 1) three times. Both the immediate write and the
-// overlapping destination would corrupt a replay of the original load.
+// Advance a window of the snapshot to x * (x + 1) three times. Both the
+// write before the slice and the overlapping destination would corrupt a
+// replay of the original load. Bytes outside the window are also compared.
 func.def @advance_window(%storage: buffer) {
   %base = index.constant 0 : offset
-  %words = buffer.view %storage[%base] : buffer -> view<112xi32>
-  %x = vector.load %words[0] : view<112xi32> -> vector<96xi32>
+  %words = buffer.view %storage[%base] : buffer -> view<256xi32>
+  %block = vector.load %words[0] : view<256xi32> -> vector<256xi32>
   %marker = scalar.constant -1 : i32
-  view.store %marker, %words[0] : i32, view<112xi32>
+  view.store %marker, %words[48] : i32, view<256xi32>
+  %x = vector.slice %block[48] : vector<256xi32> -> vector<96xi32>
   %xx = vector.muli %x, %x : vector<96xi32>
   %y = vector.addi %xx, %x : vector<96xi32>
   %yy = vector.muli %y, %y : vector<96xi32>
   %z = vector.addi %yy, %y : vector<96xi32>
   %zz = vector.muli %z, %z : vector<96xi32>
   %result = vector.addi %zz, %z : vector<96xi32>
-  vector.store %result, %words[16] : vector<96xi32>, view<112xi32>
+  vector.store %result, %words[64] : vector<96xi32>, view<256xi32>
   func.return
 }
 
 func.def @advance_window_backwards(%storage: buffer) {
   %base = index.constant 0 : offset
-  %words = buffer.view %storage[%base] : buffer -> view<112xi32>
+  %words = buffer.view %storage[%base] : buffer -> view<256xi32>
   %begin = index.constant 0 : index
   %end = index.constant 96 : index
-  %last = index.constant 95 : index
+  %last = index.constant 143 : index
   %shift = index.constant 16 : index
   %step = index.constant 1 : index
   %count = index.constant 3 : index
@@ -574,24 +576,24 @@ func.def @advance_window_backwards(%storage: buffer) {
   scf.for %i = [%begin to %end step %step] {
     %source = index.sub %last, %i : index
     %destination = index.add %source, %shift : index
-    %original = view.load %words[%source] : view<112xi32> -> i32
+    %original = view.load %words[%source] : view<256xi32> -> i32
     %result = scf.for %round = [%begin to %count step %step](%x = %original : i32) -> (i32) {
       %next = scalar.addi %x, %increment : i32
       %product = scalar.muli %x, %next : i32
       scf.yield %product : i32
     }
-    view.store %result, %words[%destination] : i32, view<112xi32>
+    view.store %result, %words[%destination] : i32, view<256xi32>
   }
   %marker = scalar.constant -1 : i32
-  view.store %marker, %words[0] : i32, view<112xi32>
+  view.store %marker, %words[48] : i32, view<256xi32>
   func.return
 }
 
 check.scenario @arithmetic_window_snapshot {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %storage = check.generate.iota offset(-197) step(13) : tensor<112xi32>
-    check.compare<@advance_window, @advance_window_backwards>(%storage) : (tensor<112xi32>) -> () {
-      check.expect.bitwise actual(%storage) expected(%storage) : tensor<112xi32>
+    %storage = check.generate.iota offset(-197) step(13) : tensor<256xi32>
+    check.compare<@advance_window, @advance_window_backwards>(%storage) : (tensor<256xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<256xi32>
     }
   }
   check.return

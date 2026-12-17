@@ -17,6 +17,57 @@ func.def @intervening_write(%view: view<4xi32>, %replacement: i32) -> (i32) {
 
 // ====
 
+// A slice consumes a rectangle of the snapshot, even across a write.
+func.def @rectangle_before_write(%view: view<8x16xi32>, %replacement: i32) -> (vector<2x4xi32>) {
+  %block = vector.load<type_disjoint> %view[1, 2] : view<8x16xi32> -> vector<6x12xi32>
+  view.store %replacement, %view[4, 7] : i32, view<8x16xi32>
+  %window = vector.slice %block[3, 4] : vector<6x12xi32> -> vector<2x4xi32>
+  func.return %window : vector<2x4xi32>
+}
+
+// ----
+func.def @rectangle_before_write(%view: view<8x16xi32>, %replacement: i32) -> (vector<2x4xi32>) {
+  %window = vector.load<type_disjoint> %view[4, 6] : view<8x16xi32> -> vector<2x4xi32>
+  view.store %replacement, %view[4, 7] : i32, view<8x16xi32>
+  func.return %window : vector<2x4xi32>
+}
+
+// ====
+
+// Packet selection can keep aligned reads for an unaligned window.
+func.def @interior_packet(%view: view<32xi32>) -> (vector<8xi32>) {
+  %row = vector.load %view[0] : view<32xi32> -> vector<32xi32>
+  %window = vector.slice %row[1] : vector<32xi32> -> vector<8xi32>
+  func.return %window : vector<8xi32>
+}
+
+// ----
+func.def @interior_packet(%view: view<32xi32>) -> (vector<8xi32>) {
+  %row = vector.load %view[0] : view<32xi32> -> vector<32xi32>
+  %window = vector.slice %row[1] : vector<32xi32> -> vector<8xi32>
+  func.return %window : vector<8xi32>
+}
+
+// ====
+
+// A subvector extract indexes the leading vector axis. The other view
+// coordinates, including the trailing column origin, stay in place.
+func.def @row_extract(%view: view<2x8x16xi32>, %batch: index, %row: index, %column: index) -> (vector<4xi32>) {
+  %block = vector.load %view[%batch, %row, %column] : view<2x8x16xi32> -> vector<3x4xi32>
+  %selected = vector.extract %block[2] : vector<3x4xi32> -> vector<4xi32>
+  func.return %selected : vector<4xi32>
+}
+
+// ----
+func.def @row_extract(%view: view<2x8x16xi32>, %batch: index, %row: index, %column: index) -> (vector<4xi32>) {
+  %7 = index.constant 2 : index
+  %8 = index.add %row, %7 : index
+  %selected = vector.load %view[%batch, %8, %column] : view<2x8x16xi32> -> vector<4xi32>
+  func.return %selected : vector<4xi32>
+}
+
+// ====
+
 // A nested use cannot turn one read into one read per loop iteration.
 func.def @nested_loop(%view: view<4xi32>, %count: index, %replacement: i32) -> (i32) {
   %begin = index.constant 0 : index

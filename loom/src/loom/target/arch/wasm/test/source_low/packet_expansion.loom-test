@@ -90,9 +90,8 @@ func.def @overlapping_store(%storage: buffer) -> (i32) {
 func.def @overlapping_store(%storage: buffer) -> (i32) {
   %origin = index.constant 0 : offset
   %words = buffer.view %storage[%origin] : buffer -> view<24xi32>
-  %last = vector.load %words[16] : view<24xi32> -> vector<8xi32>
-  %28 = vector.slice %last[0] : vector<8xi32> -> vector<4xi32>
-  %29 = vector.addi %28, %28 : vector<4xi32>
+  %39 = vector.load %words[16] : view<24xi32> -> vector<4xi32>
+  %29 = vector.addi %39, %39 : vector<4xi32>
   %previous = vector.extract %29[0] : vector<4xi32> -> i32
   %input = vector.load %words[0] : view<24xi32> -> vector<20xi32>
   %next = vector.muli %input, %input : vector<20xi32>

@@ -1120,6 +1120,23 @@ iree_status_t loom_vector_packet_legalize_load(
   IREE_RETURN_IF_ERROR(loom_vector_packet_load_plan_select(
       context, op, policy, /*maximum_lane_count=*/0, require_native_memory,
       &plan));
+  // Use the selected transfer width to narrow a fixed window at the original
+  // read. Keep aligned packets for register slicing when the window cuts
+  // through one. With no whole-load plan, only the window needs a carrier.
+  loom_op_t* slice = loom_vector_memory_load_projection(context->module, op);
+  if (slice && loom_vector_slice_isa(slice) &&
+      loom_vector_slice_offsets(slice).count == 0 &&
+      loom_vector_slice_static_offsets(slice).count == 1) {
+    const uint64_t offset =
+        loom_vector_slice_static_offsets(slice).i64_array[0];
+    if (!plan || offset % plan->lane_counts[0] == 0) {
+      IREE_RETURN_IF_ERROR(loom_vector_memory_project_load(
+          context->rewriter, op, slice, out_rewritten));
+      if (*out_rewritten) {
+        return iree_ok_status();
+      }
+    }
+  }
   if (plan == NULL) {
     return iree_ok_status();
   }

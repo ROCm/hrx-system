@@ -610,114 +610,31 @@ static iree_status_t loom_vector_static_shape_broadcast_rewrite(
 // move only across the shared motion analysis's ordinary-read intervals.
 static iree_status_t loom_vector_static_shape_slice_load_rewrite(
     loom_target_legalization_context_t* context, loom_op_t* op,
-    loom_type_t source_type, loom_type_t result_type, bool* out_rewritten) {
+    bool* out_rewritten) {
   const loom_value_id_t source = loom_vector_slice_source(op);
   const loom_value_t* source_value = loom_module_value(context->module, source);
   if (loom_value_is_block_arg(source_value)) {
     return iree_ok_status();
   }
   loom_op_t* source_op = loom_value_def_op(source_value);
-  if (!loom_vector_load_isa(source_op) || source_type.encoding_id != 0 ||
-      !loom_value_has_single_use(source_value) ||
-      loom_value_has_attribute_uses(source_value) ||
-      loom_module_value_has_type_uses(context->module, source) ||
-      !loom_motion_op_is_ordinary_load(context->module, source_op)) {
+  if (!loom_vector_load_isa(source_op) ||
+      !loom_vector_memory_load_projection(context->module, source_op)) {
     return iree_ok_status();
   }
-  loom_vector_memory_cache_policy_t cache_policy = {0};
-  if (!loom_vector_memory_cache_policy_from_op(context->module, source_op,
-                                               &cache_policy)) {
-    return iree_ok_status();
-  }
-  if (context->read_motion_barriers == NULL) {
-    IREE_RETURN_IF_ERROR(loom_motion_read_barrier_table_allocate(
-        context->module, context->arena, &context->read_motion_barriers));
-  }
-  bool can_cross = false;
-  IREE_RETURN_IF_ERROR(loom_motion_read_barrier_table_can_cross(
-      context->read_motion_barriers, source_op, op, &can_cross));
-  if (!can_cross) {
-    return iree_ok_status();
-  }
-
-  const loom_value_id_t view = loom_vector_load_view(source_op);
-  const loom_type_t view_type = loom_module_value_type(context->module, view);
-  const uint8_t view_rank = loom_type_rank(view_type);
-  const uint8_t first_vector_axis = view_rank - loom_type_rank(source_type);
-  const loom_attribute_t load_origins =
-      loom_vector_load_static_indices(source_op);
-  const loom_value_slice_t load_indices = loom_vector_load_indices(source_op);
-  const loom_attribute_t slice_origins = loom_vector_slice_static_offsets(op);
-  const loom_value_slice_t slice_indices = loom_vector_slice_offsets(op);
-  int64_t static_indices[LOOM_TYPE_MAX_RANK];
-  loom_value_id_t dynamic_indices[LOOM_TYPE_MAX_RANK];
-  uint16_t load_index_position = 0;
-  uint16_t slice_index_position = 0;
-  uint16_t dynamic_index_count = 0;
-  loom_rewriter_t* rewriter = context->rewriter;
-  loom_builder_t* builder = &rewriter->builder;
-  loom_builder_set_before(builder, op);
-  const loom_value_id_t value_checkpoint =
-      loom_rewriter_value_checkpoint(rewriter);
-  const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
-  for (uint8_t axis = 0; axis < view_rank; ++axis) {
-    int64_t static_index = load_origins.i64_array[axis];
-    loom_value_id_t dynamic_index = LOOM_VALUE_ID_INVALID;
-    if (static_index == INT64_MIN) {
-      dynamic_index = load_indices.values[load_index_position++];
-      static_index = 0;
+  if (loom_vector_slice_offsets(op).count != 0) {
+    if (context->read_motion_barriers == NULL) {
+      IREE_RETURN_IF_ERROR(loom_motion_read_barrier_table_allocate(
+          context->module, context->arena, &context->read_motion_barriers));
     }
-    if (axis >= first_vector_axis) {
-      const int64_t slice_origin =
-          slice_origins.i64_array[axis - first_vector_axis];
-      if (slice_origin == INT64_MIN) {
-        const loom_value_id_t slice_index =
-            slice_indices.values[slice_index_position++];
-        if (dynamic_index == LOOM_VALUE_ID_INVALID) {
-          dynamic_index = slice_index;
-        } else {
-          loom_op_t* add_op = NULL;
-          IREE_RETURN_IF_ERROR(loom_index_add_build(builder, dynamic_index,
-                                                    slice_index, index_type,
-                                                    op->location, &add_op));
-          dynamic_index = loom_index_add_result(add_op);
-        }
-      } else {
-        static_index += slice_origin;
-      }
-    }
-    static_indices[axis] = static_index;
-    if (dynamic_index != LOOM_VALUE_ID_INVALID) {
-      if (static_index != 0) {
-        loom_op_t* constant_op = NULL;
-        IREE_RETURN_IF_ERROR(
-            loom_index_constant_build(builder, loom_attr_i64(static_index),
-                                      index_type, op->location, &constant_op));
-        loom_op_t* add_op = NULL;
-        IREE_RETURN_IF_ERROR(loom_index_add_build(
-            builder, dynamic_index, loom_index_constant_result(constant_op),
-            index_type, op->location, &add_op));
-        dynamic_index = loom_index_add_result(add_op);
-      }
-      static_indices[axis] = INT64_MIN;
-      dynamic_indices[dynamic_index_count++] = dynamic_index;
+    bool can_cross = false;
+    IREE_RETURN_IF_ERROR(loom_motion_read_barrier_table_can_cross(
+        context->read_motion_barriers, source_op, op, &can_cross));
+    if (!can_cross) {
+      return iree_ok_status();
     }
   }
-
-  loom_op_t* load_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_load_build(
-      builder, cache_policy.build_flags,
-      loom_vector_load_memory_flags(source_op), view, dynamic_indices,
-      dynamic_index_count, static_indices, view_rank, cache_policy.cache_scope,
-      cache_policy.cache_temporal, result_type, op->location, &load_op));
-  const loom_value_id_t replacement = loom_vector_load_result(load_op);
-  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
-      rewriter, op, &replacement, 1, value_checkpoint));
-  IREE_RETURN_IF_ERROR(
-      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
-  IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, source_op));
-  *out_rewritten = true;
-  return iree_ok_status();
+  return loom_vector_memory_project_load(context->rewriter, source_op, op,
+                                         out_rewritten);
 }
 
 // Maps a result-relative ordinal to its displacement in the source rectangle.
@@ -812,8 +729,8 @@ static iree_status_t loom_vector_static_shape_slice_rewrite(
     return iree_ok_status();
   }
 
-  IREE_RETURN_IF_ERROR(loom_vector_static_shape_slice_load_rewrite(
-      context, op, source_type, result_type, out_rewritten));
+  IREE_RETURN_IF_ERROR(
+      loom_vector_static_shape_slice_load_rewrite(context, op, out_rewritten));
   if (*out_rewritten) {
     return iree_ok_status();
   }
