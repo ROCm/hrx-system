@@ -23,6 +23,7 @@ using testing::ProcessAndFinalize;
 using testing::ProcessBatchedAndFinalize;
 using testing::ScopedDecoder;
 using testing::ScopedDecoderState;
+using testing::TestLimitedOutputCapacity;
 using testing::TestWithAllBatchSizes;
 using testing::TestZeroCapacityOutput;
 using testing::ToStringViews;
@@ -156,6 +157,12 @@ TEST_F(ByteFallbackDecoderTest, InvalidLeadByte_BF) {
                         /*expect_pending_after_process=*/false);
 }
 
+TEST_F(ByteFallbackDecoderTest, LiteralReplacementCharacter) {
+  TestWithAllBatchSizes(decoder(), {"<0xEF>", "<0xBF>", "<0xBD>"},
+                        kReplacementChar,
+                        /*expect_pending_after_process=*/false);
+}
+
 TEST_F(ByteFallbackDecoderTest, IncompleteSequenceAtFinalize) {
   // C3 alone is incomplete (expects continuation) -> replacement on finalize.
   ScopedDecoderState state(decoder());
@@ -285,139 +292,45 @@ TEST_F(ByteFallbackDecoderTest, HasPendingAfterPartialSequence) {
 //===----------------------------------------------------------------------===//
 
 TEST_F(ByteFallbackDecoderTest, BufferFullMidValidSequence) {
-  // Buffer fills while writing valid UTF-8 sequence output.
-  // With 4-byte buffer, first token is consumed (pending) but second can't emit
-  // until we have enough room.
   ScopedDecoderState state(decoder());
-
-  std::vector<std::string> tokens = {"<0xC3>", "<0xA9>"};
-  auto views = ToStringViews(tokens);
-  iree_tokenizer_string_list_t token_list = {views.size(), views.data()};
-
-  // First call: accumulate first byte, second byte can't emit yet.
-  char small[4];
-  iree_host_size_t strings_consumed = 0;
-  iree_host_size_t bytes_written = 0;
-  IREE_ASSERT_OK(iree_tokenizer_decoder_state_process(
-      state.get(), token_list,
-      iree_make_mutable_string_view(small, sizeof(small)), &strings_consumed,
-      &bytes_written));
-
-  // Both tokens consumed, sequence emitted (2 bytes fit in 4-byte buffer).
-  EXPECT_EQ(strings_consumed, 2u);
-  EXPECT_EQ(bytes_written, 2u);
-  EXPECT_EQ(std::string(small, bytes_written), "é");
+  const iree_string_view_t tokens[] = {IREE_SV("<0xC3>"), IREE_SV("<0xA9>"),
+                                       IREE_SV("<0x41>")};
+  auto remaining =
+      iree_tokenizer_make_string_list(tokens, IREE_ARRAYSIZE(tokens));
+  // Retain C3, then complete é with no room left for A. Retrying the
+  // unconsumed 41 must emit A once and leave nothing pending.
+  std::string result;
+  for (size_t capacity : {1, 2, 1}) {
+    char output[2];
+    size_t consumed = 0, written = 0;
+    IREE_ASSERT_OK(iree_tokenizer_decoder_state_process(
+        state.get(), remaining, {output, capacity}, &consumed, &written));
+    ASSERT_EQ(consumed, 1u);
+    result.append(output, written);
+    remaining.values += consumed;
+    remaining.count -= consumed;
+  }
+  EXPECT_EQ(result, "éA");
   EXPECT_FALSE(iree_tokenizer_decoder_state_has_pending(state.get()));
 }
 
 TEST_F(ByteFallbackDecoderTest, BufferFullDuringReplacementOutput) {
-  // Buffer fills while writing replacement characters for invalid sequence.
-  // Each replacement is 3 bytes (U+FFFD = EF BF BD).
-  ScopedDecoderState state(decoder());
-
-  // Invalid 3-byte overlong sequence: C1 81 41 (C1 81 is overlong 'A').
-  // Should produce 2 replacement chars (6 bytes) + 'A' (1 byte).
-  std::vector<std::string> tokens = {"<0xC1>", "<0x81>", "<0x41>"};
-
-  // Buffer only fits 1 replacement (3 bytes) but we need 2 (6 bytes).
-  char small_buffer[4];
-  iree_host_size_t total_consumed = 0;
-  iree_host_size_t bytes_written = 0;
-  std::string result;
-
-  // Process tokens incrementally, tracking how many we've consumed.
-  while (total_consumed < tokens.size()) {
-    // Build views for remaining tokens - keep vector alive in this scope.
-    std::vector<std::string> remaining_tokens(tokens.begin() + total_consumed,
-                                              tokens.end());
-    auto views = ToStringViews(remaining_tokens);
-    iree_tokenizer_string_list_t token_list = {views.size(), views.data()};
-
-    iree_host_size_t consumed = 0;
-    IREE_ASSERT_OK(iree_tokenizer_decoder_state_process(
-        state.get(), token_list,
-        iree_make_mutable_string_view(small_buffer, sizeof(small_buffer)),
-        &consumed, &bytes_written));
-    result.append(small_buffer, bytes_written);
-    total_consumed += consumed;
-    ASSERT_TRUE(bytes_written > 0 || consumed > 0) << "No progress";
-  }
-
-  // Final result: 2 replacements + 'A'.
-  EXPECT_EQ(result, kReplacementChar + kReplacementChar + "A");
+  // C1 81 is an overlong encoding of A. A valid byte after it stays valid.
+  TestLimitedOutputCapacity(decoder(), {"<0xC1>", "<0x81>", "<0x41>"}, "��A",
+                            4);
+  // C3 interrupts a three-byte prefix. Drain one replacement at a time
+  // before accepting the new lead and its continuation.
+  TestLimitedOutputCapacity(
+      decoder(), {"<0xF0>", "<0x9F>", "<0x98>", "<0xC3>", "<0xA9>"}, "���é", 3);
 }
 
 TEST_F(ByteFallbackDecoderTest, FinalizeIncompleteSequence) {
-  // Finalize with incomplete pending sequence emits replacement char.
-  ScopedDecoderState state(decoder());
-
-  // Start a 2-byte sequence but don't complete it.
-  std::vector<std::string> tokens = {"<0xC3>"};
-  auto views = ToStringViews(tokens);
-  iree_tokenizer_string_list_t token_list = {views.size(), views.data()};
-
-  char output[64];
-  iree_host_size_t strings_consumed = 0;
-  iree_host_size_t bytes_written = 0;
-  IREE_ASSERT_OK(iree_tokenizer_decoder_state_process(
-      state.get(), token_list,
-      iree_make_mutable_string_view(output, sizeof(output)), &strings_consumed,
-      &bytes_written));
-  EXPECT_TRUE(iree_tokenizer_decoder_state_has_pending(state.get()));
-
-  // Finalize emits replacement character for incomplete sequence.
-  char finalize_buffer[4];
-  iree_host_size_t finalize_written = 0;
-  IREE_ASSERT_OK(iree_tokenizer_decoder_state_finalize(
-      state.get(),
-      iree_make_mutable_string_view(finalize_buffer, sizeof(finalize_buffer)),
-      &finalize_written));
-  EXPECT_EQ(finalize_written, 3u);
-  EXPECT_EQ(std::string(finalize_buffer, 3), kReplacementChar);
-  EXPECT_FALSE(iree_tokenizer_decoder_state_has_pending(state.get()));
+  TestLimitedOutputCapacity(decoder(), {"<0xE2>", "<0x97>"}, "��", 3);
 }
 
 TEST_F(ByteFallbackDecoderTest, SmallOutputBuffer) {
-  // Stress test streaming with small buffer (4 bytes = max UTF-8 sequence).
-  // UTF-8 characters must be emitted atomically, so buffer must be at least
-  // as large as the maximum character size to guarantee progress.
-  ScopedDecoderState state(decoder());
-
-  // "café" with byte fallback for é.
-  std::vector<std::string> all_tokens = {"caf", "<0xC3>", "<0xA9>"};
-  std::string result;
-
-  for (const auto& token : all_tokens) {
-    std::vector<std::string> token_vec = {token};
-    auto views = ToStringViews(token_vec);
-    bool consumed = false;
-
-    while (!consumed) {
-      char small_buf[4];  // Min viable: max UTF-8 sequence length.
-      iree_host_size_t strings_consumed = 0;
-      iree_host_size_t bytes_written = 0;
-
-      IREE_ASSERT_OK(iree_tokenizer_decoder_state_process(
-          state.get(), iree_tokenizer_make_string_list(views.data(), 1),
-          iree_make_mutable_string_view(small_buf, sizeof(small_buf)),
-          &strings_consumed, &bytes_written));
-
-      if (bytes_written > 0) {
-        result.append(small_buf, bytes_written);
-      }
-      if (strings_consumed > 0) {
-        consumed = true;
-      }
-      // Handle pending bytes that produce no output yet.
-      if (bytes_written == 0 && strings_consumed == 0) {
-        // Pending - try again with same token.
-        continue;
-      }
-      ASSERT_TRUE(bytes_written > 0 || strings_consumed > 0) << "No progress";
-    }
-  }
-
-  EXPECT_EQ(result, "café");
+  // Only one byte remains after the literal. The next call completes é.
+  TestLimitedOutputCapacity(decoder(), {"caf", "<0xC3>", "<0xA9>"}, "café", 4);
 }
 
 //===----------------------------------------------------------------------===//

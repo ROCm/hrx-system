@@ -6,6 +6,8 @@
 
 #include "iree/tokenizer/decoder/decoder_test_util.h"
 
+#include <algorithm>
+
 namespace iree::tokenizer::testing {
 
 std::string ProcessAndFinalize(iree_tokenizer_decoder_t* decoder,
@@ -132,27 +134,21 @@ void TestWithAllBatchSizes(iree_tokenizer_decoder_t* decoder,
 
 void TestLimitedOutputCapacity(iree_tokenizer_decoder_t* decoder,
                                const std::vector<std::string>& tokens,
-                               const std::string& expected_output) {
+                               const std::string& expected_output,
+                               size_t capacity) {
   ScopedDecoderState state(decoder);
-
-  // Build string views for tokens.
   auto views = ToStringViews(tokens);
-
-  std::string result;
-  size_t position = 0;
-
-  // Find the max token size to ensure our buffer can fit at least one token.
-  size_t max_token_size = 1;
-  for (const auto& token : tokens) {
-    if (token.size() > max_token_size) {
-      max_token_size = token.size();
+  if (!capacity) {
+    capacity = 1;
+    for (const auto& token : tokens) {
+      capacity = std::max(capacity, token.size());
     }
   }
+  std::vector<char> output(capacity);
+  std::string result;
 
-  // Use a small buffer that can fit one token but forces multiple iterations.
-  std::vector<char> output(max_token_size);
-
-  // Process tokens one at a time with limited output capacity.
+  // A pending character can fill the output before any new spelling fits.
+  size_t position = 0;
   while (position < tokens.size()) {
     iree_tokenizer_string_list_t token_list = iree_tokenizer_make_string_list(
         views.data() + position, tokens.size() - position);
@@ -165,28 +161,31 @@ void TestLimitedOutputCapacity(iree_tokenizer_decoder_t* decoder,
         iree_make_mutable_string_view(output.data(), output.size()),
         &strings_consumed, &bytes_written));
 
-    // With limited capacity, we should consume at least one token per call.
-    ASSERT_GE(strings_consumed, 1u)
-        << "Should consume at least one token per call";
-
+    ASSERT_TRUE(strings_consumed || bytes_written) << "No progress";
+    ASSERT_LE(strings_consumed, tokens.size() - position);
+    ASSERT_LE(bytes_written, output.size());
+    ASSERT_LE(bytes_written, expected_output.size() - result.size());
     result.append(output.data(), bytes_written);
     position += strings_consumed;
   }
 
-  // Finalize to flush any pending data.
-  while (iree_tokenizer_decoder_state_has_pending(state.get())) {
-    iree_host_size_t finalize_written = 0;
-    IREE_CHECK_OK(iree_tokenizer_decoder_state_finalize(
-        state.get(),
-        iree_make_mutable_string_view(output.data(), output.size()),
-        &finalize_written));
-
-    if (finalize_written > 0) {
-      result.append(output.data(), finalize_written);
+  // An exhausted finalize can still emit a complete prefix.
+  bool pending;
+  do {
+    iree_host_size_t written = 0;
+    iree_status_t status = iree_tokenizer_decoder_state_finalize(
+        state.get(), {output.data(), output.size()}, &written);
+    pending = iree_tokenizer_decoder_state_has_pending(state.get());
+    if (pending && written && iree_status_is_resource_exhausted(status)) {
+      iree_status_free(status);
     } else {
-      break;  // No more data to produce.
+      IREE_ASSERT_OK(status);
     }
-  }
+    ASSERT_TRUE(!pending || written) << "No progress";
+    ASSERT_LE(written, output.size());
+    ASSERT_LE(written, expected_output.size() - result.size());
+    result.append(output.data(), written);
+  } while (pending);
 
   EXPECT_EQ(result, expected_output);
 }

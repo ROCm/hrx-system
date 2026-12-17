@@ -13,27 +13,31 @@
 extern "C" {
 #endif
 
-// Incremental lossy UTF-8 decoding with one replacement per maximal subpart.
-// Every retained byte belongs to a valid, incomplete prefix. A byte that
-// interrupts the prefix starts a new sequence. Zero initialization starts
-// an empty stream.
+// Incremental UTF-8 decoding. Zero initialization selects one replacement
+// per maximal subpart (ByteLevel). ByteFallback replaces each invalid byte.
+// Both policies preserve complete characters and retry an interrupting byte
+// after draining all replacements for the preceding prefix.
 typedef struct iree_tokenizer_utf8_state_t {
   // All but the last byte of a UTF-8 character, in source order.
   uint8_t pending[3];
-  // Number of retained bytes, zero when no sequence is incomplete.
+  // Prefix bytes retained or replacements still due. Zero means idle.
   uint8_t pending_count;
+  // While pending, the character width or zero to drain replacements.
+  uint8_t width;
+  // True to replace each invalid byte. Fixed for the lifetime of a stream.
+  bool replace_each_byte;
 } iree_tokenizer_utf8_state_t;
 
 // Appends complete characters at |*position|, advancing it for every byte
 // written. False means retry |byte| with more space. Even then the call may
-// have written a replacement for a prefix interrupted by |byte|.
+// have emitted replacements for the prefix interrupted by |byte|.
 bool iree_tokenizer_utf8_feed(iree_tokenizer_utf8_state_t* state, uint8_t byte,
                               iree_mutable_string_view_t output,
                               iree_host_size_t* position);
 
-// Ends the byte stream, replacing any incomplete prefix once. Insufficient
-// output credit returns false without discarding the prefix. Repeated
-// successful flushes produce no output until another byte is accepted.
+// Ends a byte run. Insufficient space returns false with a complete output
+// prefix and retains the balance for a retry. Flushing an empty state is
+// a no-op.
 bool iree_tokenizer_utf8_flush(iree_tokenizer_utf8_state_t* state,
                                iree_mutable_string_view_t output,
                                iree_host_size_t* position);

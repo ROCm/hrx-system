@@ -90,10 +90,12 @@ void TestWithAllBatchSizes(iree_tokenizer_decoder_t* decoder,
                            const std::string& expected_output,
                            bool expect_pending_after_process);
 
-// Tests output buffer overflow handling with capacity=1.
+// Compares the full output with fixed credit on each call. By default, the
+// longest spelling sets the capacity. An explicit value tests shorter writes.
 void TestLimitedOutputCapacity(iree_tokenizer_decoder_t* decoder,
                                const std::vector<std::string>& tokens,
-                               const std::string& expected_output);
+                               const std::string& expected_output,
+                               size_t capacity = 0);
 
 // Tests that zero-capacity output produces no output and consumes nothing.
 void TestZeroCapacityOutput(iree_tokenizer_decoder_t* decoder,

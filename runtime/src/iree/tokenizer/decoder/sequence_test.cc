@@ -399,16 +399,17 @@ TEST_F(SequenceDecoderTest, ResumedFinalizationPreservesTransformOrder) {
       state.get(), {2, tokens}, {output, sizeof(output)}, &consumed, &written));
   EXPECT_EQ(consumed, 2u);
   EXPECT_EQ(written, 0u);
-  // Byte fallback flushes the complete invalid sequence atomically: six
-  // intermediate bytes are needed before the downstream shrinking transforms.
+  // Only one three-byte replacement fits. It must pass through both
+  // downstream transforms before publication, even when finalize runs
+  // out of space. Resume at the next replacement.
   IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
                         iree_tokenizer_decoder_state_finalize(
                             state.get(), {output, 3}, &written));
-  EXPECT_EQ(written, 0u);
+  EXPECT_EQ(std::string(output, written), "!");
   EXPECT_TRUE(iree_tokenizer_decoder_state_has_pending(state.get()));
-  IREE_ASSERT_OK(iree_tokenizer_decoder_state_finalize(state.get(), {output, 6},
+  IREE_ASSERT_OK(iree_tokenizer_decoder_state_finalize(state.get(), {output, 3},
                                                        &written));
-  EXPECT_EQ(std::string(output, written), "!!");
+  EXPECT_EQ(std::string(output, written), "!");
   EXPECT_FALSE(iree_tokenizer_decoder_state_has_pending(state.get()));
 }
 

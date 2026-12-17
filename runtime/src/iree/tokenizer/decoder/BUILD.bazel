@@ -77,8 +77,8 @@ iree_runtime_cc_library(
     srcs = ["byte_fallback.c"],
     hdrs = ["byte_fallback.h"],
     deps = [
+        ":utf8",
         "//runtime/src/iree/base",
-        "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer:decoder",
         "//runtime/src/iree/tokenizer:normalizer",
     ],
