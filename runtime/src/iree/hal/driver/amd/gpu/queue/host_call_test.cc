@@ -274,8 +274,11 @@ class HostCallTest : public ::testing::Test {
             {
                 .fn =
                     [](void* user_data, const iree_hal_device_event_t* event) {
-                      EXPECT_EQ(event->type,
-                                IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE);
+                      iree_hal_device_driver_failure_view_t failure;
+                      ASSERT_TRUE(iree_hal_device_event_read_driver_failure(
+                          event, &failure));
+                      EXPECT_EQ(failure.status,
+                                iree_status_from_code(IREE_STATUS_ABORTED));
                       ++*static_cast<uint32_t*>(user_data);
                     },
                 .user_data = &failures,
@@ -441,6 +444,12 @@ TEST_F(HostCallTest, RelaxedDeferredCompletionRemainsOrdered) {
 }
 TEST_F(HostCallTest, NonBlockingPublishesAtInvocation) {
   Run({.flags = IREE_HAL_HOST_CALL_FLAG_NON_BLOCKING});
+}
+TEST_F(HostCallTest, NonBlockingFailureReportsWithoutChangingPublishedOutputs) {
+  Run({
+      .flags = IREE_HAL_HOST_CALL_FLAG_NON_BLOCKING,
+      .failure = IREE_STATUS_ABORTED,
+  });
 }
 TEST_F(HostCallTest, NonBlockingDeferredCallbackHasNoCompletionObligation) {
   Run({

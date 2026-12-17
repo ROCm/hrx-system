@@ -1336,12 +1336,6 @@ static bool loom_testbench_event_match_optional_string(
   return !expected_present || iree_string_view_equal(actual, expected);
 }
 
-static bool loom_testbench_event_payload_has_prefix(
-    const iree_hal_device_event_t* event, iree_host_size_t prefix_length) {
-  return event->payload.data != NULL &&
-         event->payload.data_length >= prefix_length;
-}
-
 static iree_status_t loom_testbench_event_match_asan(
     const loom_module_t* module, loom_named_attr_slice_t attrs,
     const iree_hal_device_event_t* event, bool* out_matches) {
@@ -1355,8 +1349,9 @@ static iree_status_t loom_testbench_event_match_asan(
   IREE_RETURN_IF_ERROR(loom_testbench_validate_event_attrs(
       module, attrs, keys, IREE_ARRAYSIZE(keys), IREE_SV("asan")));
   if (event->type != IREE_HAL_DEVICE_EVENT_TYPE_ASAN_REPORT ||
-      !loom_testbench_event_payload_has_prefix(
-          event, sizeof(iree_hal_device_asan_report_t))) {
+      !iree_hal_device_event_payload_has_prefix(
+          event->payload, IREE_HAL_DEVICE_ASAN_REPORT_ABI_VERSION_0,
+          sizeof(iree_hal_device_asan_report_t))) {
     return iree_ok_status();
   }
   iree_hal_device_asan_report_t report = {0};
@@ -1406,8 +1401,9 @@ static iree_status_t loom_testbench_event_match_ubsan(
   IREE_RETURN_IF_ERROR(loom_testbench_validate_event_attrs(
       module, attrs, keys, IREE_ARRAYSIZE(keys), IREE_SV("ubsan")));
   if (event->type != IREE_HAL_DEVICE_EVENT_TYPE_UBSAN_REPORT ||
-      !loom_testbench_event_payload_has_prefix(
-          event, sizeof(iree_hal_device_ubsan_report_t))) {
+      !iree_hal_device_event_payload_has_prefix(
+          event->payload, IREE_HAL_DEVICE_UBSAN_REPORT_ABI_VERSION_0,
+          sizeof(iree_hal_device_ubsan_report_t))) {
     return iree_ok_status();
   }
   iree_hal_device_ubsan_report_t report = {0};
@@ -1462,8 +1458,9 @@ static iree_status_t loom_testbench_event_match_tsan(
   IREE_RETURN_IF_ERROR(loom_testbench_validate_event_attrs(
       module, attrs, keys, IREE_ARRAYSIZE(keys), IREE_SV("tsan")));
   if (event->type != IREE_HAL_DEVICE_EVENT_TYPE_TSAN_REPORT ||
-      !loom_testbench_event_payload_has_prefix(
-          event, sizeof(iree_hal_device_tsan_report_t))) {
+      !iree_hal_device_event_payload_has_prefix(
+          event->payload, IREE_HAL_DEVICE_TSAN_REPORT_ABI_VERSION_0,
+          sizeof(iree_hal_device_tsan_report_t))) {
     return iree_ok_status();
   }
   iree_hal_device_tsan_report_t report = {0};

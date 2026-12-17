@@ -42,11 +42,13 @@ static bool loom_testbench_device_event_copy_bytes(
   return true;
 }
 
-static bool loom_testbench_device_event_record_copy(
+static bool loom_testbench_device_event_copy_metadata(
     const iree_hal_device_event_t* source,
     loom_testbench_device_event_record_t* target) {
   memset(target, 0, sizeof(*target));
   target->event = *source;
+  target->event.source.device = NULL;
+  target->event.payload = iree_const_byte_span_empty();
   if (!loom_testbench_device_event_copy_string(
           source->source.device_id, target->source_device_id_storage,
           sizeof(target->source_device_id_storage),
@@ -59,47 +61,6 @@ static bool loom_testbench_device_event_record_copy(
           &target->event.source.driver_id)) {
     return false;
   }
-  if (!loom_testbench_device_event_copy_bytes(
-          source->payload, target->payload_storage,
-          sizeof(target->payload_storage), &target->event.payload)) {
-    return false;
-  }
-  // Standard payloads can themselves reference callback-scoped storage.
-  // Preserve any extension bytes while replacing their borrowed spans.
-  if (source->type == IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE &&
-      source->payload.data_length >=
-          sizeof(iree_hal_device_driver_failure_event_t)) {
-    iree_hal_device_driver_failure_event_t failure;
-    memcpy(&failure, target->payload_storage, sizeof(failure));
-    if (!loom_testbench_device_event_copy_string(
-            failure.message, target->payload_string_storage,
-            sizeof(target->payload_string_storage), &failure.message)) {
-      return false;
-    }
-    memcpy(target->payload_storage, &failure, sizeof(failure));
-  } else if (source->type == IREE_HAL_DEVICE_EVENT_TYPE_PRINTF &&
-             source->payload.data_length >=
-                 sizeof(iree_hal_device_printf_event_t)) {
-    iree_hal_device_printf_event_t printf_event;
-    memcpy(&printf_event, target->payload_storage, sizeof(printf_event));
-    if (!loom_testbench_device_event_copy_string(
-            printf_event.text, target->payload_string_storage,
-            sizeof(target->payload_string_storage), &printf_event.text) ||
-        !loom_testbench_device_event_copy_bytes(
-            printf_event.arguments, target->payload_data_storage,
-            sizeof(target->payload_data_storage), &printf_event.arguments)) {
-      return false;
-    }
-    memcpy(target->payload_storage, &printf_event, sizeof(printf_event));
-  }
-  if (!loom_testbench_device_event_copy_bytes(
-          source->implementation_payload,
-          target->implementation_payload_storage,
-          sizeof(target->implementation_payload_storage),
-          &target->event.implementation_payload)) {
-    return false;
-  }
-
   target->has_site = source->site != NULL;
   target->event.site = NULL;
   if (!source->site) {
@@ -134,65 +95,140 @@ static bool loom_testbench_device_event_record_copy(
   return true;
 }
 
-static iree_string_view_t loom_testbench_device_event_rebind_string(
-    iree_string_view_t source, const char* target_storage) {
-  return iree_string_view_is_empty(source)
-             ? iree_string_view_empty()
-             : iree_make_string_view(target_storage, source.size);
+typedef struct loom_testbench_failure_writer_t {
+  // Starts in the record so short messages need no allocation.
+  iree_string_builder_t builder;
+  // Allocator used only when the complete text outgrows inline storage.
+  iree_allocator_t host_allocator;
+  // First allocation error, returned to the owner of the record.
+  iree_status_t status;
+} loom_testbench_failure_writer_t;
+
+static bool loom_testbench_device_event_append(iree_string_view_t chunk,
+                                               void* user_data) {
+  loom_testbench_failure_writer_t* writer = user_data;
+  iree_string_builder_t* builder = &writer->builder;
+  if (iree_allocator_is_null(builder->allocator) &&
+      chunk.size >= builder->capacity - builder->size) {
+    // The builder reserves a NUL byte. Move the prefix once and continue
+    // streaming without rerunning status payload formatters.
+    const iree_string_view_t prefix = iree_string_builder_view(builder);
+    iree_string_builder_initialize(writer->host_allocator, builder);
+    if (!iree_string_view_is_empty(prefix)) {
+      writer->status = iree_string_builder_append_string(builder, prefix);
+      if (!iree_status_is_ok(writer->status)) {
+        return false;
+      }
+    }
+  }
+  writer->status = iree_string_builder_append_string(builder, chunk);
+  return iree_status_is_ok(writer->status);
 }
 
-static iree_const_byte_span_t loom_testbench_device_event_rebind_bytes(
-    iree_const_byte_span_t source, const uint8_t* target_storage) {
-  return iree_const_byte_span_is_empty(source)
-             ? iree_const_byte_span_empty()
-             : iree_make_const_byte_span(target_storage, source.data_length);
-}
-
-static void loom_testbench_device_event_record_clone(
-    const loom_testbench_device_event_record_t* source,
+// Retain only the fixed failure prefix and its complete text. In particular
+// no bytes of a callback-scoped status handle may survive in the record.
+static iree_status_t loom_testbench_device_event_copy_failure(
+    const iree_hal_device_event_t* source, iree_allocator_t host_allocator,
     loom_testbench_device_event_record_t* target) {
-  *target = *source;
-  target->event.source.device_id = loom_testbench_device_event_rebind_string(
-      source->event.source.device_id, target->source_device_id_storage);
-  target->event.source.driver_id = loom_testbench_device_event_rebind_string(
-      source->event.source.driver_id, target->source_driver_id_storage);
-  target->event.payload = loom_testbench_device_event_rebind_bytes(
-      source->event.payload, target->payload_storage);
-  if (source->event.type == IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE &&
-      source->event.payload.data_length >=
-          sizeof(iree_hal_device_driver_failure_event_t)) {
-    iree_hal_device_driver_failure_event_t failure;
-    memcpy(&failure, target->payload_storage, sizeof(failure));
-    failure.message = loom_testbench_device_event_rebind_string(
-        failure.message, target->payload_string_storage);
-    memcpy(target->payload_storage, &failure, sizeof(failure));
-  } else if (source->event.type == IREE_HAL_DEVICE_EVENT_TYPE_PRINTF &&
-             source->event.payload.data_length >=
-                 sizeof(iree_hal_device_printf_event_t)) {
+  iree_hal_device_driver_failure_view_t failure;
+  if (!iree_hal_device_event_read_driver_failure(source, &failure)) {
+    return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
+  }
+  loom_testbench_failure_writer_t writer = {.host_allocator = host_allocator};
+  iree_string_builder_initialize_with_storage(
+      target->payload_string_storage, sizeof(target->payload_string_storage),
+      &writer.builder);
+  if (!iree_hal_device_driver_failure_format_to(
+          &failure, loom_testbench_device_event_append, &writer)) {
+    iree_string_builder_deinitialize(&writer.builder);
+    return writer.status;
+  }
+  iree_hal_device_driver_failure_event_t report = failure.report;
+  report.message = iree_string_builder_view(&writer.builder);
+  if (!iree_allocator_is_null(writer.builder.allocator)) {
+    target->failure_message_storage =
+        iree_string_builder_take_storage(&writer.builder);
+  }
+  iree_string_builder_deinitialize(&writer.builder);
+  report.record_length = sizeof(report);
+  report.flags &= ~IREE_HAL_DEVICE_DRIVER_FAILURE_FLAG_HAS_STATUS;
+  static_assert(sizeof(report) <= sizeof(target->payload_storage),
+                "failure prefix capacity");
+  memcpy(target->payload_storage, &report, sizeof(report));
+  target->event.payload =
+      iree_make_const_byte_span(target->payload_storage, sizeof(report));
+  return iree_ok_status();
+}
+
+// Capture and snapshot use the same deep copy. A snapshot sees an ordinary
+// driver failure message and never has to reformat the original status.
+static iree_status_t loom_testbench_device_event_record_copy(
+    const iree_hal_device_event_t* source, iree_allocator_t host_allocator,
+    loom_testbench_device_event_record_t* target) {
+  if (!loom_testbench_device_event_copy_metadata(source, target)) {
+    return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+  }
+  if (!loom_testbench_device_event_copy_bytes(
+          source->implementation_payload,
+          target->implementation_payload_storage,
+          sizeof(target->implementation_payload_storage),
+          &target->event.implementation_payload)) {
+    if (source->type != IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE) {
+      return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+    }
+    // A terminal queue observation can describe multiple outstanding captures.
+    IREE_RETURN_IF_ERROR(iree_allocator_clone(host_allocator,
+                                              source->implementation_payload,
+                                              &target->failure_native_storage));
+    target->event.implementation_payload =
+        iree_make_const_byte_span(target->failure_native_storage,
+                                  source->implementation_payload.data_length);
+  }
+  if (iree_const_byte_span_is_empty(source->payload)) {
+    return iree_ok_status();
+  }
+  if (source->type == IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE) {
+    iree_status_t status = loom_testbench_device_event_copy_failure(
+        source, host_allocator, target);
+    if (!iree_status_is_ok(status)) {
+      iree_allocator_free(host_allocator, target->failure_native_storage);
+      target->failure_native_storage = NULL;
+    }
+    return status;
+  }
+  if (!loom_testbench_device_event_copy_bytes(
+          source->payload, target->payload_storage,
+          sizeof(target->payload_storage), &target->event.payload)) {
+    return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+  }
+  if (source->type == IREE_HAL_DEVICE_EVENT_TYPE_PRINTF) {
     iree_hal_device_printf_event_t printf_event;
+    if (!iree_hal_device_event_payload_has_prefix(
+            source->payload, IREE_HAL_DEVICE_PRINTF_EVENT_ABI_VERSION_0,
+            sizeof(printf_event))) {
+      return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
+    }
     memcpy(&printf_event, target->payload_storage, sizeof(printf_event));
-    printf_event.text = loom_testbench_device_event_rebind_string(
-        printf_event.text, target->payload_string_storage);
-    printf_event.arguments = loom_testbench_device_event_rebind_bytes(
-        printf_event.arguments, target->payload_data_storage);
+    if (!loom_testbench_device_event_copy_string(
+            printf_event.text, target->payload_string_storage,
+            sizeof(target->payload_string_storage), &printf_event.text) ||
+        !loom_testbench_device_event_copy_bytes(
+            printf_event.arguments, target->payload_data_storage,
+            sizeof(target->payload_data_storage), &printf_event.arguments)) {
+      return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+    }
     memcpy(target->payload_storage, &printf_event, sizeof(printf_event));
   }
-  target->event.implementation_payload =
-      loom_testbench_device_event_rebind_bytes(
-          source->event.implementation_payload,
-          target->implementation_payload_storage);
-  target->event.site = target->has_site ? &target->site : NULL;
-  if (!target->has_site) {
-    return;
+  return iree_ok_status();
+}
+
+static void loom_testbench_device_event_release_storage(
+    iree_allocator_t host_allocator,
+    loom_testbench_device_event_record_t* records, iree_host_size_t count) {
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    iree_allocator_free(host_allocator, records[i].failure_message_storage);
+    iree_allocator_free(host_allocator, records[i].failure_native_storage);
   }
-  target->site.source_file = loom_testbench_device_event_rebind_string(
-      source->site.source_file, target->site_source_file_storage);
-  target->site.function_name = loom_testbench_device_event_rebind_string(
-      source->site.function_name, target->site_function_name_storage);
-  target->site.operation_name = loom_testbench_device_event_rebind_string(
-      source->site.operation_name, target->site_operation_name_storage);
-  target->site.producer_payload = loom_testbench_device_event_rebind_bytes(
-      source->site.producer_payload, target->site_producer_payload_storage);
 }
 
 static void loom_testbench_device_event_capture_callback(
@@ -202,11 +238,16 @@ static void loom_testbench_device_event_capture_callback(
   iree_slim_mutex_lock(&capture->mutex);
   if (capture->record_count >= capture->record_capacity) {
     ++capture->dropped_count;
-  } else if (loom_testbench_device_event_record_copy(
-                 event, &capture->records[capture->record_count])) {
-    ++capture->record_count;
   } else {
-    ++capture->dropped_count;
+    iree_status_t status = loom_testbench_device_event_record_copy(
+        event, capture->host_allocator,
+        &capture->records[capture->record_count]);
+    if (iree_status_is_ok(status)) {
+      ++capture->record_count;
+    } else {
+      ++capture->dropped_count;
+      iree_status_free(status);
+    }
   }
   iree_slim_mutex_unlock(&capture->mutex);
 }
@@ -239,6 +280,8 @@ void loom_testbench_device_event_capture_deinitialize(
   if (capture == NULL) {
     return;
   }
+  loom_testbench_device_event_release_storage(
+      capture->host_allocator, capture->records, capture->record_count);
   iree_allocator_free(capture->host_allocator, capture->records);
   if (capture->mutex_initialized) {
     iree_slim_mutex_deinitialize(&capture->mutex);
@@ -249,6 +292,8 @@ void loom_testbench_device_event_capture_deinitialize(
 void loom_testbench_device_event_capture_reset(
     loom_testbench_device_event_capture_t* capture) {
   iree_slim_mutex_lock(&capture->mutex);
+  loom_testbench_device_event_release_storage(
+      capture->host_allocator, capture->records, capture->record_count);
   capture->record_count = 0;
   capture->dropped_count = 0;
   iree_slim_mutex_unlock(&capture->mutex);
@@ -283,9 +328,7 @@ void loom_testbench_device_event_capture_dump(
     iree_hal_device_event_sink_publish(sink, &capture->records[i].event);
   }
   if (capture->dropped_count != 0) {
-    fprintf(stderr,
-            "device event capture: dropped %" PRIhsz
-            " events exceeding capture capacity\n",
+    fprintf(stderr, "device event capture: dropped %" PRIhsz " events\n",
             capture->dropped_count);
   }
   iree_slim_mutex_unlock(&capture->mutex);
@@ -311,11 +354,16 @@ iree_status_t loom_testbench_device_event_capture_snapshot(
         iree_allocator_malloc_array(resolved_allocator, capture->record_count,
                                     sizeof(*records), (void**)&records);
   }
-  if (iree_status_is_ok(status)) {
-    for (iree_host_size_t i = 0; i < capture->record_count; ++i) {
-      loom_testbench_device_event_record_clone(&capture->records[i],
-                                               &records[i]);
+  iree_host_size_t copied_count = 0;
+  while (iree_status_is_ok(status) && copied_count < capture->record_count) {
+    status = loom_testbench_device_event_record_copy(
+        &capture->records[copied_count].event, resolved_allocator,
+        &records[copied_count]);
+    if (iree_status_is_ok(status)) {
+      ++copied_count;
     }
+  }
+  if (iree_status_is_ok(status)) {
     *out_snapshot = (loom_testbench_device_event_snapshot_t){
         .host_allocator = resolved_allocator,
         .records = records,
@@ -326,6 +374,10 @@ iree_status_t loom_testbench_device_event_capture_snapshot(
                 .dropped_count = capture->dropped_count,
             },
     };
+  } else {
+    loom_testbench_device_event_release_storage(resolved_allocator, records,
+                                                copied_count);
+    iree_allocator_free(resolved_allocator, records);
   }
   iree_slim_mutex_unlock(&capture->mutex);
   return status;
@@ -336,6 +388,8 @@ void loom_testbench_device_event_snapshot_deinitialize(
   if (snapshot == NULL) {
     return;
   }
+  loom_testbench_device_event_release_storage(
+      snapshot->host_allocator, snapshot->records, snapshot->events.count);
   iree_allocator_free(snapshot->host_allocator, snapshot->records);
   *snapshot = (loom_testbench_device_event_snapshot_t){0};
 }
@@ -437,6 +491,18 @@ static iree_status_t loom_testbench_device_event_write_json(
       &object, IREE_SV("driver"), event->source.driver_id));
   IREE_RETURN_IF_ERROR(loom_json_object_write_string_field_if_nonempty(
       &object, IREE_SV("device"), event->source.device_id));
+  // An unhandled event can fail a sample whose execution returned OK. In
+  // that case this result is the only diagnostic the tool writes.
+  iree_hal_device_driver_failure_view_t failure;
+  if (iree_hal_device_event_read_driver_failure(event, &failure)) {
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+        &object, IREE_SV("status_code"), failure.report.status_code));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+        &object, IREE_SV("backend_result_code"),
+        failure.report.backend_result_code));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_string_field_if_nonempty(
+        &object, IREE_SV("message"), failure.report.message));
+  }
   if (event->site != NULL) {
     IREE_RETURN_IF_ERROR(
         loom_json_object_begin_field(&object, IREE_SV("site")));

@@ -18,6 +18,7 @@ using iree::StatusCode;
 using testing::HasSubstr;
 
 TEST(AmdfStatusTest, PreservesSuccess) {
+  EXPECT_EQ(iree_hal_amd_status_code_from_amdf(AMDF_STATUS_OK), IREE_STATUS_OK);
   Status status(iree_hal_amd_status_from_amdf_status(
       __FILE__, __LINE__, AMDF_STATUS_OK, "operation"));
   EXPECT_TRUE(status.ok());
@@ -47,9 +48,12 @@ TEST(AmdfStatusTest, MapsPortableApiCodes) {
   };
   for (const TestCase& test_case : kTestCases) {
     SCOPED_TRACE(test_case.amdf_code);
-    Status status(iree_hal_amd_status_from_amdf_status(
-        __FILE__, __LINE__, amdf_make_api_status(test_case.amdf_code),
-        "operation"));
+    const amdf_status_t native = amdf_make_api_status(test_case.amdf_code);
+    EXPECT_EQ(
+        static_cast<StatusCode>(iree_hal_amd_status_code_from_amdf(native)),
+        test_case.iree_code);
+    Status status(iree_hal_amd_status_from_amdf_status(__FILE__, __LINE__,
+                                                       native, "operation"));
     EXPECT_EQ(status.code(), test_case.iree_code);
   }
 }

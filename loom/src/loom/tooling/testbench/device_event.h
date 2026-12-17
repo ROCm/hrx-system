@@ -26,9 +26,9 @@ extern "C" {
 enum {
   // Default maximum number of retained device events per checked sample.
   LOOM_TESTBENCH_DEVICE_EVENT_DEFAULT_CAPACITY = 256,
-  // Maximum copied byte length for each event string field.
+  // Inline capacity for event strings. Driver failure text may grow beyond it.
   LOOM_TESTBENCH_DEVICE_EVENT_STRING_CAPACITY = IREE_MAX_PATH,
-  // Maximum copied byte length for event payloads and implementation payloads.
+  // Inline byte capacity. Native driver failure observations may exceed it.
   LOOM_TESTBENCH_DEVICE_EVENT_PAYLOAD_CAPACITY = 512,
 };
 
@@ -56,6 +56,10 @@ typedef struct loom_testbench_device_event_record_t {
       payload_storage[LOOM_TESTBENCH_DEVICE_EVENT_PAYLOAD_CAPACITY];
   // Inline storage for a driver failure message or device printf text.
   char payload_string_storage[LOOM_TESTBENCH_DEVICE_EVENT_STRING_CAPACITY];
+  // Optional complete driver failure text owned with the container allocator.
+  char* failure_message_storage;
+  // Optional native observation that outgrew implementation_payload_storage.
+  void* failure_native_storage;
   // Inline storage for encoded device printf arguments.
   uint8_t payload_data_storage[LOOM_TESTBENCH_DEVICE_EVENT_PAYLOAD_CAPACITY];
   // Inline storage for |event.implementation_payload|. Preserves alignment for
@@ -98,7 +102,7 @@ typedef struct loom_testbench_device_event_capture_t {
 
 // Owned immutable copy of one completed capture interval.
 typedef struct loom_testbench_device_event_snapshot_t {
-  // Host allocator owning |records|.
+  // Host allocator owning |records| and per-record retained storage.
   iree_allocator_t host_allocator;
   // Owned records backing |events|.
   loom_testbench_device_event_record_t* records;

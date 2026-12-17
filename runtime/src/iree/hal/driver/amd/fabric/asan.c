@@ -576,10 +576,8 @@ static void iree_hal_amd_fabric_asan_notify_failure(
   iree_hal_amd_report_failure(state->event_sink, IREE_SV("amd"), status,
                               operation);
   if (state->failure_callback) {
-    iree_status_t failure = IREE_HAL_AMD_STATUS_FROM_AMDF(status, operation);
     state->failure_callback(state->failure_user_data,
-                            iree_status_code(failure));
-    iree_status_free(failure);
+                            iree_hal_amd_status_code_from_amdf(status));
   }
 }
 

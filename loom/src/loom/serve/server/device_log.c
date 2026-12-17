@@ -76,15 +76,13 @@ static void loom_serve_device_log_failure(
   // The family payload is a versioned byte span with no alignment guarantee.
   // Keep the envelope even when this reader cannot interpret the cause.
   iree_hal_device_driver_failure_event_t payload;
-  if (event->payload.data_length >= sizeof(payload)) {
+  if (iree_hal_device_event_payload_has_prefix(
+          event->payload, IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0,
+          sizeof(payload))) {
     memcpy(&payload, event->payload.data,
            offsetof(iree_hal_device_driver_failure_event_t, message));
-    if (payload.abi_version ==
-            IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0 &&
-        payload.record_length >= sizeof(payload)) {
-      failure.status = payload.status_code;
-      failure.backend_result_code = payload.backend_result_code;
-    }
+    failure.status = payload.status_code;
+    failure.backend_result_code = payload.backend_result_code;
   }
   loom_runtime_telemetry_record_t record = {
       .time_ns = iree_time_now(), .event = &loom_serve_device_failure};

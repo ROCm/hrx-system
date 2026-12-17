@@ -44,13 +44,12 @@ enum iree_hal_amd_xdna_direct_wait_flag_bits_e {
 
 static const iree_hal_queue_vtable_t iree_hal_amd_xdna_queue_vtable;
 
-void iree_hal_amd_xdna_queue_report(iree_hal_amd_xdna_queue_t* queue,
-                                    iree_status_code_t status_code,
-                                    iree_string_view_t message) {
+static void iree_hal_amd_xdna_queue_report_shutdown_failure(
+    iree_hal_amd_xdna_queue_t* queue, iree_string_view_t message) {
   const iree_hal_device_driver_failure_event_t payload = {
       .record_length = sizeof(payload),
       .abi_version = IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0,
-      .status_code = status_code,
+      .status_code = IREE_STATUS_INTERNAL,
       .message = message,
   };
   iree_hal_device_event_t event = iree_hal_device_event_default();
@@ -61,11 +60,19 @@ void iree_hal_amd_xdna_queue_report(iree_hal_amd_xdna_queue_t* queue,
   iree_hal_device_event_sink_publish(queue->context->event_sink, &event);
 }
 
-// Reports and consumes a cold-path failure that has no public status channel.
-static void iree_hal_amd_xdna_queue_report_status(
+void iree_hal_amd_xdna_queue_report_status(iree_hal_amd_xdna_queue_t* queue,
+                                           const iree_status_t status) {
+  iree_hal_device_event_source_t source =
+      iree_hal_device_event_source_default();
+  source.driver_id = IREE_SV("xdna");
+  iree_hal_device_event_sink_publish_status(queue->context->event_sink, &source,
+                                            status, iree_string_view_empty());
+}
+
+// Reports and consumes a failure that has no public status channel.
+static void iree_hal_amd_xdna_queue_report_and_free(
     iree_hal_amd_xdna_queue_t* queue, iree_status_t status) {
-  iree_hal_amd_xdna_queue_report(queue, iree_status_code(status),
-                                 iree_status_message(status));
+  iree_hal_amd_xdna_queue_report_status(queue, status);
   iree_status_free(status);
 }
 
@@ -198,9 +205,7 @@ static void iree_hal_amd_xdna_queue_record_failure(
     iree_atomic_store(&queue->failure_status, (intptr_t)status,
                       iree_memory_order_release);
   } else {
-    iree_hal_amd_xdna_queue_report(queue, iree_status_code(status),
-                                   iree_status_message(status));
-    iree_status_free(status);
+    iree_hal_amd_xdna_queue_report_and_free(queue, status);
   }
   iree_atomic_store(&queue->native_admission_open, 0,
                     iree_memory_order_release);
@@ -211,9 +216,8 @@ static void iree_hal_amd_xdna_queue_record_failure(
 // edges. Native progress is never inferred from a failure signal.
 static void iree_hal_amd_xdna_queue_abandon_pending(
     iree_hal_amd_xdna_queue_t* queue) {
-  iree_hal_amd_xdna_queue_report(
-      queue, iree_status_code(iree_hal_amd_xdna_queue_failure_status(queue)),
-      iree_status_message(iree_hal_amd_xdna_queue_failure_status(queue)));
+  iree_hal_amd_xdna_queue_report_status(
+      queue, iree_hal_amd_xdna_queue_failure_status(queue));
   queue->operations_retained |= queue->pending.count != 0;
   while (queue->pending.count) {
     iree_hal_amd_xdna_pending_t* pending =
@@ -542,8 +546,7 @@ static void iree_hal_amd_xdna_service_abandon(
   operation->native.publication.status = iree_ok_status();
   operation->native.phase = IREE_HAL_AMD_XDNA_NATIVE_PHASE_ABANDONED;
   operation->status = iree_ok_status();
-  iree_hal_amd_xdna_queue_report(queue, iree_status_code(status),
-                                 iree_status_message(status));
+  iree_hal_amd_xdna_queue_report_status(queue, status);
   iree_hal_semaphore_list_fail(operation->signals, status);
   iree_slim_mutex_unlock(&queue->state_mutex);
 }
@@ -1044,7 +1047,7 @@ static void iree_hal_amd_xdna_queue_finalize(
   const bool complete = iree_status_is_ok(status) && !queue->handle &&
                         !queue->operations_retained;
   if (!iree_status_is_ok(status)) {
-    iree_hal_amd_xdna_queue_report_status(queue, status);
+    iree_hal_amd_xdna_queue_report_and_free(queue, status);
   }
   iree_hal_amd_xdna_queue_finish_shutdown(queue, complete);
 }
@@ -1057,7 +1060,7 @@ static void iree_hal_amd_xdna_queue_schedule_finalization(
   iree_status_t status = iree_async_proactor_submit_one(
       queue->proactor, &queue->finalization_operation);
   if (!iree_status_is_ok(status)) {
-    iree_hal_amd_xdna_queue_report_status(queue, status);
+    iree_hal_amd_xdna_queue_report_and_free(queue, status);
     iree_hal_amd_xdna_queue_finish_shutdown(queue, false);
   }
 }
@@ -1067,7 +1070,7 @@ static void iree_hal_amd_xdna_queue_observer_unregistered(
   iree_hal_amd_xdna_queue_t* queue = user_data;
   if (!iree_status_is_ok(status)) {
     queue->observer_state = IREE_HAL_AMD_XDNA_OBSERVER_STATE_RETAINED;
-    iree_hal_amd_xdna_queue_report_status(queue, status);
+    iree_hal_amd_xdna_queue_report_and_free(queue, status);
     iree_hal_amd_xdna_queue_finish_shutdown(queue, false);
     return;
   }
@@ -1107,8 +1110,8 @@ static void iree_hal_amd_xdna_queue_shutdown_on_proactor(
   }
   if (queue->observer_state != IREE_HAL_AMD_XDNA_OBSERVER_STATE_REGISTERED ||
       !queue->event_source) {
-    iree_hal_amd_xdna_queue_report(
-        queue, IREE_STATUS_INTERNAL,
+    iree_hal_amd_xdna_queue_report_shutdown_failure(
+        queue,
         IREE_SV("XDNA queue shutdown lost persistent observer ownership"));
     iree_hal_amd_xdna_queue_finish_shutdown(queue, false);
     return;
@@ -1161,7 +1164,7 @@ static void iree_hal_amd_xdna_queue_shutdown_handoff(
   (void)flags;
   iree_hal_amd_xdna_queue_t* queue = user_data;
   if (!iree_status_is_ok(status)) {
-    iree_hal_amd_xdna_queue_report_status(queue, status);
+    iree_hal_amd_xdna_queue_report_and_free(queue, status);
     iree_hal_amd_xdna_queue_finish_shutdown(queue, false);
     return;
   }
@@ -1425,7 +1428,7 @@ bool iree_hal_amd_xdna_queue_shutdown(iree_hal_queue_t* base) {
   iree_status_t status = iree_async_proactor_submit_one(
       queue->proactor, &queue->shutdown_operation);
   if (!iree_status_is_ok(status)) {
-    iree_hal_amd_xdna_queue_report_status(queue, status);
+    iree_hal_amd_xdna_queue_report_and_free(queue, status);
     iree_hal_amd_xdna_queue_finish_shutdown(queue, false);
   }
   iree_notification_await(&notification,
@@ -1439,8 +1442,8 @@ static void iree_hal_amd_xdna_queue_destroy(iree_hal_queue_t* base) {
   iree_hal_amd_xdna_queue_t* queue = (iree_hal_amd_xdna_queue_t*)base;
   if (!queue->shutdown_complete &&
       queue->observer_state != IREE_HAL_AMD_XDNA_OBSERVER_STATE_UNINITIALIZED) {
-    iree_hal_amd_xdna_queue_report(
-        queue, IREE_STATUS_INTERNAL,
+    iree_hal_amd_xdna_queue_report_shutdown_failure(
+        queue,
         IREE_SV("XDNA queue released before terminal observer shutdown"));
     return;
   }
@@ -1467,7 +1470,7 @@ static void iree_hal_amd_xdna_queue_destroy(iree_hal_queue_t* base) {
   }
   iree_status_t profile_status = iree_hal_amd_xdna_queue_profiling_end(base);
   if (!iree_status_is_ok(profile_status)) {
-    iree_hal_amd_xdna_queue_report_status(queue, profile_status);
+    iree_hal_amd_xdna_queue_report_and_free(queue, profile_status);
   }
   iree_status_free(iree_hal_amd_xdna_queue_failure_status(queue));
   iree_async_event_release(queue->event);

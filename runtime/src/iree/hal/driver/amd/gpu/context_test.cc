@@ -46,7 +46,9 @@ struct NativeState {
   std::vector<std::string> released;
   // Native teardown boundary to reject, or empty for successful cleanup.
   std::string fail_release;
-  // Original native failures delivered through the device's event sink.
+  // Borrowed identity when the allocation worker supplies a rich failure.
+  iree_status_t allocation_failure = iree_ok_status();
+  // Text delivered through the device's event sink.
   std::vector<std::string> reports;
   // Live backings borrowing the native address domain.
   uint32_t memory_count = 0;
@@ -299,15 +301,26 @@ class ContextTest : public ::testing::Test {
         .fn =
             [](void* user_data, const iree_hal_device_event_t* event) {
               auto* state = static_cast<NativeState*>(user_data);
-              EXPECT_EQ(event->type, IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE);
-              const auto* payload = reinterpret_cast<
-                  const iree_hal_device_driver_failure_event_t*>(
-                  event->payload.data);
-              EXPECT_EQ(
-                  payload->backend_result_code,
-                  amdf_make_api_status(AMDF_STATUS_CODE_PERMISSION_DENIED));
-              state->reports.emplace_back(payload->message.data,
-                                          payload->message.size);
+              iree_hal_device_driver_failure_view_t failure;
+              ASSERT_TRUE(
+                  iree_hal_device_event_read_driver_failure(event, &failure));
+              if (iree_status_is_ok(state->allocation_failure)) {
+                EXPECT_EQ(failure.report.flags,
+                          IREE_HAL_DEVICE_DRIVER_FAILURE_FLAG_NONE);
+                EXPECT_EQ(
+                    failure.report.backend_result_code,
+                    amdf_make_api_status(AMDF_STATUS_CODE_PERMISSION_DENIED));
+              } else {
+                EXPECT_EQ(failure.status, state->allocation_failure);
+              }
+              ASSERT_TRUE(iree_hal_device_driver_failure_format_to(
+                  &failure,
+                  [](iree_string_view_t chunk, void* text) {
+                    static_cast<std::string*>(text)->append(chunk.data,
+                                                            chunk.size);
+                    return true;
+                  },
+                  &state->reports.emplace_back()));
             },
         .user_data = &native_,
     };
@@ -697,6 +710,28 @@ TEST_F(ContextMemoryTest, FailedBatchReturnsEveryPartialOwnerBeforeCompletion) {
   }
   EXPECT_EQ(native_backing_.free_count, 2u);
   EXPECT_EQ(native_.memory_count, 0u);
+}
+
+TEST_F(ContextMemoryTest, ReportsOriginalAllocationAndScopeQueryFailures) {
+  native_backing_.fail_allocate = 1;
+  api_.memory_scope_query_info = [](amdf_memory_scope_t*,
+                                    amdf_memory_scope_info_t*) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
+  };
+  const iree_hal_amd_fabric_memory_request_t request = {&options_, 192, 64};
+  iree_hal_amd_fabric_memory_t memory = {};
+  iree_status_t status = Acquire(1, &request, &memory);
+  const std::string expected = iree::Status::ToString(status);
+  native_.allocation_failure = status;
+  iree_hal_amd_gpu_context_report_status(context_, nullptr, status);
+  native_.allocation_failure = iree_ok_status();
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
+  ASSERT_EQ(native_.reports.size(), 1u);
+  EXPECT_EQ(native_.reports.front(), expected);
+  if constexpr (IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS) {
+    EXPECT_NE(expected.find("byte_length=192"), std::string::npos);
+    EXPECT_NE(expected.find("memory_scope_query_info"), std::string::npos);
+  }
 }
 
 TEST_F(ContextMemoryTest, CallbackCanReuseAndFreeItsCapture) {

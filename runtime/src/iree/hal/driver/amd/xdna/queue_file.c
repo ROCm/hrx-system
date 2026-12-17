@@ -439,8 +439,7 @@ static void iree_hal_amd_xdna_file_finish(iree_hal_amd_xdna_file_t* transfer,
     iree_slim_mutex_lock(&operation->queue->state_mutex);
     operation->queue->operations_retained = true;
     iree_slim_mutex_unlock(&operation->queue->state_mutex);
-    iree_hal_amd_xdna_queue_report(operation->queue, iree_status_code(status),
-                                   iree_status_message(status));
+    iree_hal_amd_xdna_queue_report_status(operation->queue, status);
     iree_hal_semaphore_list_fail(operation->signals, status);
   }
 }

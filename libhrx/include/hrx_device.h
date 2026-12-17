@@ -126,13 +126,16 @@ typedef struct hrx_device_event_t {
 typedef uint32_t hrx_device_driver_failure_flags_t;
 enum hrx_device_driver_failure_flag_bits_t {
   HRX_DEVICE_DRIVER_FAILURE_FLAG_NONE = 0u,
+  // An opaque callback-scoped status follows the fixed prefix. Its detail
+  // is available through hrx_device_event_format_driver_failure.
+  HRX_DEVICE_DRIVER_FAILURE_FLAG_HAS_STATUS = 1u << 0,
 };
 
-// Payload of HRX_DEVICE_EVENT_TYPE_DRIVER_FAILURE. This can be the only
+// Fixed prefix of HRX_DEVICE_EVENT_TYPE_DRIVER_FAILURE. This can be the only
 // report of an error during asynchronous execution or final resource release.
 // It does not establish that native access to the resources has stopped.
 typedef struct hrx_device_driver_failure_event_t {
-  // Size of this record in bytes.
+  // Byte length of the complete record, including any extensions.
   uint32_t record_length;
   // ABI version of this failure payload.
   uint32_t abi_version;
@@ -142,9 +145,23 @@ typedef struct hrx_device_driver_failure_event_t {
   hrx_device_driver_failure_flags_t flags;
   // Backend-native result code, or 0 when unavailable.
   uint64_t backend_result_code;
-  // Optional message borrowed for the duration of the callback.
+  // Borrowed operation context or primary message. Status annotations and
+  // stack traces are available through hrx_device_event_format_driver_failure.
   hrx_string_view_t message;
 } hrx_device_driver_failure_event_t;
+
+// Receives one borrowed chunk of text. Return false to stop formatting.
+typedef bool (*hrx_device_event_output_fn_t)(void* user_data,
+                                             hrx_string_view_t chunk);
+
+// Streams a driver failure's private message and any original status detail.
+// Call inside the event sink. Output chunks are valid only while |output_fn|
+// runs. Returns false for an unsupported or incomplete failure event or
+// when |output_fn| stops. Formatting may allocate temporary storage for large
+// status payloads. No hrx_status_t is created or transferred.
+HRX_API bool hrx_device_event_format_driver_failure(
+    const hrx_device_event_t* event, hrx_device_event_output_fn_t output_fn,
+    void* user_data);
 
 // Device printf stream classification.
 typedef uint32_t hrx_device_printf_stream_t;

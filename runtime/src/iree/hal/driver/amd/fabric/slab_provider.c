@@ -1119,19 +1119,12 @@ static void iree_hal_amd_fabric_slab_io_release_detached(void* user_data,
   iree_hal_amd_fabric_slab_provider_t* provider = release->provider;
   iree_hal_slab_release_request_t* request = release->request;
   if (!iree_status_is_ok(status)) {
-    const iree_hal_device_driver_failure_event_t payload = {
-        .record_length = sizeof(payload),
-        .abi_version = IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0,
-        .status_code = iree_status_code(status),
-        .message =
-            IREE_SV("registered I/O detachment failed; retaining backing"),
-    };
-    iree_hal_device_event_t event = iree_hal_device_event_default();
-    event.type = IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE;
-    event.severity = IREE_HAL_DEVICE_EVENT_SEVERITY_ERROR;
-    event.source.driver_id = IREE_SV("amd");
-    event.payload = iree_make_const_byte_span(&payload, sizeof(payload));
-    iree_hal_device_event_sink_publish(provider->event_sink, &event);
+    iree_hal_device_event_source_t source =
+        iree_hal_device_event_source_default();
+    source.driver_id = IREE_SV("amd");
+    iree_hal_device_event_sink_publish_status(
+        provider->event_sink, &source, status,
+        IREE_SV("registered I/O detachment failed; retaining backing"));
   }
   request->release_info.status =
       iree_status_join(request->release_info.status, status);

@@ -10,6 +10,75 @@
 #include <stdio.h>
 #include <string.h>
 
+IREE_API_EXPORT void iree_hal_device_event_sink_publish_status(
+    iree_hal_device_event_sink_t sink,
+    const iree_hal_device_event_source_t* source, const iree_status_t status,
+    iree_string_view_t context) {
+  const iree_hal_device_driver_failure_view_t failure = {
+      .report =
+          {
+              .record_length = sizeof(failure),
+              .abi_version = IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0,
+              .status_code = iree_status_code(status),
+              .flags = IREE_HAL_DEVICE_DRIVER_FAILURE_FLAG_HAS_STATUS,
+              .message = iree_string_view_is_empty(context)
+                             ? iree_status_message(status)
+                             : context,
+          },
+      .status = status,
+  };
+  iree_hal_device_event_t event = iree_hal_device_event_default();
+  event.type = IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE;
+  event.severity = IREE_HAL_DEVICE_EVENT_SEVERITY_ERROR;
+  event.source = *source;
+  event.payload = iree_make_const_byte_span(&failure, sizeof(failure));
+  iree_hal_device_event_sink_publish(sink, &event);
+}
+
+IREE_API_EXPORT bool iree_hal_device_event_read_driver_failure(
+    const iree_hal_device_event_t* event,
+    iree_hal_device_driver_failure_view_t* out_failure) {
+  if (event->abi_version != IREE_HAL_DEVICE_EVENT_ABI_VERSION_0 ||
+      event->record_length < sizeof(*event) ||
+      event->type != IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE ||
+      !iree_hal_device_event_payload_has_prefix(
+          event->payload, IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0,
+          sizeof(out_failure->report))) {
+    return false;
+  }
+  iree_hal_device_driver_failure_event_t report;
+  memcpy(&report, event->payload.data, sizeof(report));
+  if (iree_any_bit_set(report.flags,
+                       IREE_HAL_DEVICE_DRIVER_FAILURE_FLAG_HAS_STATUS)) {
+    if (report.record_length < sizeof(*out_failure)) {
+      return false;
+    }
+    memcpy(out_failure, event->payload.data, sizeof(*out_failure));
+  } else {
+    out_failure->report = report;
+    out_failure->status = iree_status_from_code(report.status_code);
+  }
+  return true;
+}
+
+IREE_API_EXPORT bool iree_hal_device_driver_failure_format_to(
+    const iree_hal_device_driver_failure_view_t* failure,
+    iree_status_output_fn_t output_fn, void* user_data) {
+  const iree_string_view_t message = failure->report.message;
+  if (!iree_any_bit_set(failure->report.flags,
+                        IREE_HAL_DEVICE_DRIVER_FAILURE_FLAG_HAS_STATUS)) {
+    return iree_string_view_is_empty(message) || output_fn(message, user_data);
+  }
+  if (!iree_string_view_is_empty(message) &&
+      !iree_string_view_equal(message, iree_status_message(failure->status))) {
+    if (!output_fn(message, user_data) ||
+        !output_fn(IREE_SV(": "), user_data)) {
+      return false;
+    }
+  }
+  return iree_status_format_to(failure->status, output_fn, user_data);
+}
+
 static const char* iree_hal_device_event_type_string(
     iree_hal_device_event_type_t type) {
   switch (type) {
@@ -131,11 +200,6 @@ static const char* iree_hal_device_tsan_access_kind_string(
     default:
       return "unknown";
   }
-}
-
-static bool iree_hal_device_event_payload_has_prefix(
-    iree_const_byte_span_t payload, iree_host_size_t prefix_length) {
-  return payload.data && payload.data_length >= prefix_length;
 }
 
 static void iree_hal_device_event_sink_stderr_print_string_or_na(
@@ -358,16 +422,25 @@ static void iree_hal_device_event_sink_stderr_print_printf(
   }
 }
 
+static bool iree_hal_device_event_sink_stderr_write(iree_string_view_t chunk,
+                                                    void* user_data) {
+  return fwrite(chunk.data, 1, chunk.size, stderr) == chunk.size;
+}
+
 static void iree_hal_device_event_sink_stderr_print_driver_failure(
-    const iree_hal_device_driver_failure_event_t* event) {
+    const iree_hal_device_driver_failure_view_t* failure) {
+  const iree_hal_device_driver_failure_event_t* event = &failure->report;
   fprintf(stderr,
           "  driver_failure: status=%s(%d)"
           " backend_result=0x%016" PRIx64,
           iree_status_code_string(event->status_code), event->status_code,
           event->backend_result_code);
-  if (!iree_string_view_is_empty(event->message)) {
+  if (iree_any_bit_set(event->flags,
+                       IREE_HAL_DEVICE_DRIVER_FAILURE_FLAG_HAS_STATUS) ||
+      !iree_string_view_is_empty(event->message)) {
     fprintf(stderr, " message=\"");
-    iree_hal_device_event_sink_stderr_print_string_or_na(event->message);
+    iree_hal_device_driver_failure_format_to(
+        failure, iree_hal_device_event_sink_stderr_write, NULL);
     fprintf(stderr, "\"");
   }
   fprintf(stderr, "\n");
@@ -386,7 +459,8 @@ static void iree_hal_device_event_sink_stderr_callback(
   switch (event->type) {
     case IREE_HAL_DEVICE_EVENT_TYPE_ASAN_REPORT:
       if (iree_hal_device_event_payload_has_prefix(
-              event->payload, sizeof(iree_hal_device_asan_report_t))) {
+              event->payload, IREE_HAL_DEVICE_ASAN_REPORT_ABI_VERSION_0,
+              sizeof(iree_hal_device_asan_report_t))) {
         iree_hal_device_asan_report_t report = {0};
         memcpy(&report, event->payload.data, sizeof(report));
         iree_hal_device_event_sink_stderr_print_asan(&report, event->site);
@@ -394,7 +468,8 @@ static void iree_hal_device_event_sink_stderr_callback(
       break;
     case IREE_HAL_DEVICE_EVENT_TYPE_UBSAN_REPORT:
       if (iree_hal_device_event_payload_has_prefix(
-              event->payload, sizeof(iree_hal_device_ubsan_report_t))) {
+              event->payload, IREE_HAL_DEVICE_UBSAN_REPORT_ABI_VERSION_0,
+              sizeof(iree_hal_device_ubsan_report_t))) {
         iree_hal_device_ubsan_report_t report = {0};
         memcpy(&report, event->payload.data, sizeof(report));
         iree_hal_device_event_sink_stderr_print_ubsan(&report, event->site);
@@ -402,7 +477,8 @@ static void iree_hal_device_event_sink_stderr_callback(
       break;
     case IREE_HAL_DEVICE_EVENT_TYPE_TSAN_REPORT:
       if (iree_hal_device_event_payload_has_prefix(
-              event->payload, sizeof(iree_hal_device_tsan_report_t))) {
+              event->payload, IREE_HAL_DEVICE_TSAN_REPORT_ABI_VERSION_0,
+              sizeof(iree_hal_device_tsan_report_t))) {
         iree_hal_device_tsan_report_t report = {0};
         memcpy(&report, event->payload.data, sizeof(report));
         iree_hal_device_event_sink_stderr_print_tsan(&report, event->site);
@@ -410,20 +486,24 @@ static void iree_hal_device_event_sink_stderr_callback(
       break;
     case IREE_HAL_DEVICE_EVENT_TYPE_PRINTF:
       if (iree_hal_device_event_payload_has_prefix(
-              event->payload, sizeof(iree_hal_device_printf_event_t))) {
+              event->payload, IREE_HAL_DEVICE_PRINTF_EVENT_ABI_VERSION_0,
+              sizeof(iree_hal_device_printf_event_t))) {
         iree_hal_device_printf_event_t printf_event = {0};
         memcpy(&printf_event, event->payload.data, sizeof(printf_event));
         iree_hal_device_event_sink_stderr_print_printf(&printf_event);
       }
       break;
-    case IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE:
-      if (iree_hal_device_event_payload_has_prefix(
-              event->payload, sizeof(iree_hal_device_driver_failure_event_t))) {
-        iree_hal_device_driver_failure_event_t failure_event = {0};
-        memcpy(&failure_event, event->payload.data, sizeof(failure_event));
-        iree_hal_device_event_sink_stderr_print_driver_failure(&failure_event);
+    case IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE: {
+      iree_hal_device_driver_failure_view_t failure;
+      if (iree_hal_device_event_read_driver_failure(event, &failure)) {
+        iree_hal_device_event_sink_stderr_print_driver_failure(&failure);
+      } else {
+        fprintf(stderr,
+                "  driver_failure: unsupported payload (%" PRIhsz " bytes)\n",
+                event->payload.data_length);
       }
       break;
+    }
     default:
       if (!iree_const_byte_span_is_empty(event->payload)) {
         fprintf(stderr, "  payload: bytes=%" PRIhsz "\n",

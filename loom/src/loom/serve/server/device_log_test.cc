@@ -106,6 +106,42 @@ TEST_P(DeviceLogTest, DriverFailureWakesReadersAndKeepsPrivateDetailsBorrowed) {
   EXPECT_EQ(loom_runtime_telemetry_stream_head(stream), retired + 1);
 }
 
+TEST_P(DeviceLogTest, OnlyTheHostReceivesTheBorrowedStatus) {
+  struct Host {
+    // Original status owned by the producer through publication.
+    iree_status_t status;
+    // Number of synchronous reports observed by the private sink.
+    size_t count;
+  } host = {
+      iree_status_join(
+          iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED, "private request"),
+          iree_make_status(IREE_STATUS_UNAVAILABLE, "private query")),
+      0};
+  loom_serve_device_log_t log = {
+      .server = server_,
+      .details = {[](void* self, const iree_hal_device_event_t* event) {
+                    auto& host = *static_cast<Host*>(self);
+                    iree_hal_device_driver_failure_view_t failure;
+                    ASSERT_TRUE(iree_hal_device_event_read_driver_failure(
+                        event, &failure));
+                    EXPECT_EQ(failure.status, host.status);
+                    ++host.count;
+                  },
+                  &host},
+  };
+  const auto source = iree_hal_device_event_source_default();
+  iree_hal_device_event_sink_publish_status(loom_serve_device_log_sink(&log),
+                                            &source, host.status,
+                                            IREE_SV("private context"));
+  iree_status_free(host.status);
+  EXPECT_EQ(host.count, 1u);
+  const auto history = Read(Send("GET", "/logz"));
+  EXPECT_NE(history.find(R"("status_name":"RESOURCE_EXHAUSTED")"),
+            std::string::npos);
+  EXPECT_EQ(history.find("private"), std::string::npos);
+  EXPECT_EQ(history.find("UNAVAILABLE"), std::string::npos);
+}
+
 TEST_P(DeviceLogTest, UnknownDriverPayloadRetainsOnlyKnownFacts) {
   loom_serve_device_log_t log = {.server = server_};
   const auto sink = loom_serve_device_log_sink(&log);

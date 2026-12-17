@@ -179,10 +179,9 @@ static inline iree_status_t iree_hal_amd_xdna_queue_failure_status(
                                          iree_memory_order_acquire);
 }
 
-// Publishes a driver failure event without consuming a status.
-void iree_hal_amd_xdna_queue_report(iree_hal_amd_xdna_queue_t* queue,
-                                    iree_status_code_t status_code,
-                                    iree_string_view_t message);
+// Lends |status| to the device event sink. The caller retains ownership.
+void iree_hal_amd_xdna_queue_report_status(iree_hal_amd_xdna_queue_t* queue,
+                                           const iree_status_t status);
 
 // Returns the current publisher under its atomic lifetime handoff. The caller
 // holds the queue state mutex while attaching acceptance waiters.
