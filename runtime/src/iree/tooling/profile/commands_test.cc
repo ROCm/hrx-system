@@ -189,8 +189,18 @@ TEST(ProfileCommandTest, PackedStatistics) {
 }
 
 TEST(ProfileCommandTest, PackedCounters) {
-  CheckPackedReport(iree_profile_counter_command(),
-                    {R"("values":[4328719365,17])"});
+  CheckPackedReport(
+      iree_profile_counter_command(),
+      {R"("values":[4328719365,17])", R"("stddev":1099511627776.000,)"});
+}
+
+TEST(ProfileCommandTest, PackedDispatch) {
+  // Device durations are 40 and 4 ticks at 10 ns/tick. Host durations are
+  // 30 and 10 ns. Each pair's sample deviation is its range divided by sqrt(2).
+  CheckPackedReport(iree_profile_dispatch_command(),
+                    {R"("avg_ticks":22.000,"stddev_ticks":25.456,)",
+                     R"("avg_ns":220.000,"stddev_ns":254.558,)",
+                     R"("avg_ns":20.000,"stddev_ns":14.142,)"});
 }
 
 TEST(ProfileCommandTest, PackedExport) {

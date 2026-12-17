@@ -78,11 +78,9 @@ typedef struct iree_profile_counter_aggregate_t {
   double minimum_value;
   // Maximum per-sample counter value sum.
   double maximum_value;
-  // Sum of per-sample counter value sums.
-  double total_value;
-  // Running mean of per-sample counter value sums.
-  double mean_value;
-  // Running sum of squares of differences from |mean_value|.
+  // Exact sum of all raw slots contributing to this aggregate.
+  iree_profile_sample_sum_t total_value;
+  // Sum of squared deviations of per-sample slot sums from their mean.
   double m2_value;
 } iree_profile_counter_aggregate_t;
 

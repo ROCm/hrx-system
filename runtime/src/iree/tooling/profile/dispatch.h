@@ -53,9 +53,7 @@ typedef struct iree_profile_dispatch_aggregate_t {
   uint64_t maximum_ticks;
   // Sum of valid dispatch durations in raw device ticks.
   uint64_t total_ticks;
-  // Running mean of valid dispatch durations in raw device ticks.
-  double mean_ticks;
-  // Running sum of squares of differences from |mean_ticks|.
+  // Sum of squared deviations from the mean duration in device ticks.
   double m2_ticks;
   // Last observed workgroup count for this dispatch key.
   uint32_t last_workgroup_count[3];
@@ -144,9 +142,7 @@ typedef struct iree_profile_host_dispatch_aggregate_t {
   uint64_t total_tile_count;
   // Sum of valid per-tile duration totals in nanoseconds.
   int64_t total_tile_duration_sum_ns;
-  // Running mean of valid dispatch durations in nanoseconds.
-  double mean_ns;
-  // Running sum of squares of differences from |mean_ns|.
+  // Sum of squared deviations from the mean duration in nanoseconds.
   double m2_ns;
   // Last observed workgroup count for this dispatch key.
   uint32_t last_workgroup_count[3];

@@ -25,7 +25,9 @@ iree_runtime_cc_library(
     hdrs = ["common.h"],
     deps = [
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
         "//runtime/src/iree/hal/utils:profile_file",
+        "//runtime/src/iree/math",
     ],
 )
 

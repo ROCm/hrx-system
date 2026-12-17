@@ -616,11 +616,10 @@ static bool iree_profile_dispatch_record_aggregate_event(
     return false;
   }
 
-  const double duration = (double)duration_ticks;
-  const double delta = duration - aggregate->mean_ticks;
-  aggregate->mean_ticks += delta / (double)aggregate->valid_count;
-  const double delta2 = duration - aggregate->mean_ticks;
-  aggregate->m2_ticks += delta * delta2;
+  aggregate->m2_ticks += iree_profile_sample_m2_increment(
+      aggregate->valid_count,
+      (iree_profile_sample_sum_t){.low = duration_ticks},
+      (iree_profile_sample_sum_t){.low = aggregate->total_ticks});
   return true;
 }
 
@@ -695,11 +694,9 @@ static bool iree_profile_dispatch_record_host_aggregate_event(
   }
   aggregate->total_tile_count += event->tile_count;
 
-  const double duration = (double)duration_ns;
-  const double delta = duration - aggregate->mean_ns;
-  aggregate->mean_ns += delta / (double)aggregate->valid_count;
-  const double delta2 = duration - aggregate->mean_ns;
-  aggregate->m2_ns += delta * delta2;
+  aggregate->m2_ns += iree_profile_sample_m2_increment(
+      aggregate->valid_count, (iree_profile_sample_sum_t){.low = duration_ns},
+      (iree_profile_sample_sum_t){.low = aggregate->total_ns});
   return true;
 }
 
