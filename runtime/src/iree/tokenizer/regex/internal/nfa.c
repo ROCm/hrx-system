@@ -792,45 +792,16 @@ static iree_status_t iree_tokenizer_regex_nfa_build_node(
       IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_add_patch(
           nfa, out_frag, &state->data.epsilon.out1));
 
-      // Extract lookahead info from the child node and store on fragment.
+      // The parser has discharged or rejected every compound assertion.
       const iree_tokenizer_regex_ast_node_t* child = node->data.lookahead_child;
-      if (child) {
-        switch (child->type) {
-          case IREE_TOKENIZER_UTIL_REGEX_AST_LITERAL:
-            out_frag->lookahead_type =
-                IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CHAR;
-            out_frag->lookahead_data = child->data.literal;
-            break;
-          case IREE_TOKENIZER_UTIL_REGEX_AST_SHORTHAND:
-            out_frag->lookahead_type =
-                IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND;
-            out_frag->lookahead_data = child->data.shorthand;
-            break;
-          case IREE_TOKENIZER_UTIL_REGEX_AST_CHAR_CLASS:
-            // Character class lookahead requires bitmap storage which isn't
-            // implemented. Fail at compile time rather than load time.
-            return iree_make_status(
-                IREE_STATUS_UNIMPLEMENTED,
-                "negative lookahead with character class not supported; "
-                "use shorthand (\\S, \\d, \\w) or single character instead");
-          case IREE_TOKENIZER_UTIL_REGEX_AST_DOT:
-            return iree_make_status(
-                IREE_STATUS_UNIMPLEMENTED,
-                "negative lookahead with dot (.) not supported; "
-                "dot lookahead only makes sense at end-of-string");
-          case IREE_TOKENIZER_UTIL_REGEX_AST_UNICODE_PROP:
-            return iree_make_status(
-                IREE_STATUS_UNIMPLEMENTED,
-                "negative lookahead with Unicode property not supported; "
-                "use shorthand (\\S, \\d, \\w) or single character instead");
-          default:
-            return iree_make_status(
-                IREE_STATUS_INVALID_ARGUMENT,
-                "unsupported node type %d in negative lookahead",
-                (int)child->type);
-        }
+      if (child->type == IREE_TOKENIZER_UTIL_REGEX_AST_LITERAL) {
+        out_frag->lookahead_type = IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CHAR;
+        out_frag->lookahead_data = child->data.literal;
+      } else {
+        out_frag->lookahead_type =
+            IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND;
+        out_frag->lookahead_data = child->data.shorthand;
       }
-
       return iree_ok_status();
     }
 

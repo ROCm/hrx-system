@@ -1245,12 +1245,11 @@ const char kMinimalGPT2Config[] = R"({
   "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": false, "use_regex": true}
 })";
 
-// Helper: encodes text with the minimal GPT-2 config and returns token IDs.
-std::vector<int32_t> EncodeWithMinimalGPT2(const char* text) {
+std::vector<int32_t> EncodeByteLevel(const char* config, const char* text) {
   iree_allocator_t allocator = iree_allocator_system();
   iree_tokenizer_t* tokenizer = nullptr;
   iree_status_t status = iree_tokenizer_from_huggingface_json(
-      iree_make_cstring_view(kMinimalGPT2Config), allocator, &tokenizer);
+      iree_make_cstring_view(config), allocator, &tokenizer);
   IREE_CHECK_OK(status);
 
   std::vector<int32_t> tokens(64);
@@ -1264,6 +1263,29 @@ std::vector<int32_t> EncodeWithMinimalGPT2(const char* text) {
   tokens.resize(token_count);
   iree_tokenizer_free(tokenizer);
   return tokens;
+}
+
+std::vector<int32_t> EncodeWithMinimalGPT2(const char* text) {
+  return EncodeByteLevel(kMinimalGPT2Config, text);
+}
+
+TEST_F(TokenizerJsonTest, NewlineSplitConstrainsLaterSplitsAndByteLevelMerges) {
+  const char* json = R"json({
+    "pre_tokenizer":{"type":"Sequence","pretokenizers":[
+      {"type":"Split","pattern":{"Regex":"(?:\\r?\\n)+(?!\\r?\\n)"},
+       "behavior":"MergedWithNext","invert":false},
+      {"type":"Split","pattern":{"Regex":";[\\r\\n]*|[\\r\\n]+|\\w+"},
+       "behavior":"Isolated","invert":false},
+      {"type":"ByteLevel","add_prefix_space":false,"trim_offsets":true,"use_regex":false}
+    ]},
+    "model":{"type":"BPE","unk_token":"null",
+      "vocab":{";":0,"\u010d":1,"\u010a":2,";\u010d":3,"\u010a\u010a":4,"null":5},
+      "merges":[[";","\u010d"],["\u010a","\u010a"]]}
+  })json";
+  // Punctuation can merge with a bare CR but cannot take one from a CRLF.
+  // A is absent from the model and emits the token literally named "null".
+  EXPECT_EQ(EncodeByteLevel(json, ";\r\n\n;\rA"),
+            (std::vector<int32_t>{0, 1, 4, 3, 5}));
 }
 
 // Tests single newline before text. The GPT-2 regex emits one whitespace

@@ -1002,6 +1002,25 @@ static bool iree_tokenizer_regex_lexer_parse_char_class(
 // Quantifier Handling
 //===----------------------------------------------------------------------===//
 
+// Record the same bounds and modifier for shorthand and braced quantifiers.
+// Execution uses longest matches. Compile-time rewrites that depend on
+// ordinary greedy repetition must still distinguish lazy and possessive syntax.
+static void iree_tokenizer_regex_lexer_finish_quantifier(
+    iree_tokenizer_regex_lexer_t* lexer, iree_host_size_t start, uint16_t min,
+    uint16_t max) {
+  char modifier = iree_tokenizer_regex_lexer_peek_char(lexer);
+  bool greedy = modifier != '+' && modifier != '?';
+  if (!greedy) {
+    iree_tokenizer_regex_lexer_advance_char(lexer);
+  }
+  lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_QUANTIFIER;
+  lexer->current.position = start;
+  lexer->current.length = lexer->position - start;
+  lexer->current.value.quantifier.min = min;
+  lexer->current.value.quantifier.max = max;
+  lexer->current.value.quantifier.greedy = greedy;
+}
+
 // Parses a quantifier {n}, {n,}, {n,m}.
 // Assumes position is at the opening '{'.
 static bool iree_tokenizer_regex_lexer_parse_quantifier(
@@ -1075,19 +1094,8 @@ static bool iree_tokenizer_regex_lexer_parse_quantifier(
   }
   iree_tokenizer_regex_lexer_advance_char(lexer);
 
-  // Check for possessive ({n,m}+) or lazy ({n,m}?) modifiers.
-  // DFA-based engines are inherently greedy/possessive, so we accept these
-  // syntaxes but they have no effect on matching behavior.
-  char modifier = iree_tokenizer_regex_lexer_peek_char(lexer);
-  if (modifier == '+' || modifier == '?') {
-    iree_tokenizer_regex_lexer_advance_char(lexer);
-  }
-
-  lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_QUANTIFIER;
-  lexer->current.position = start_pos;
-  lexer->current.length = lexer->position - start_pos;
-  lexer->current.value.quantifier.min = (uint16_t)min;
-  lexer->current.value.quantifier.max = (uint16_t)max;
+  iree_tokenizer_regex_lexer_finish_quantifier(lexer, start_pos, (uint16_t)min,
+                                               (uint16_t)max);
   return true;
 }
 
@@ -1126,44 +1134,17 @@ static void iree_tokenizer_regex_lexer_scan(
       iree_tokenizer_regex_lexer_set_simple(
           lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_PIPE, start_pos, 1);
       return;
-    case '*': {
-      // Check for possessive (*+) or lazy (*?) modifiers.
-      // DFA-based engines are inherently greedy/possessive, so we accept these
-      // syntaxes but they have no effect on matching behavior.
-      iree_host_size_t length = 1;
-      char next = iree_tokenizer_regex_lexer_peek_char(lexer);
-      if (next == '+' || next == '?') {
-        iree_tokenizer_regex_lexer_advance_char(lexer);
-        length = 2;
-      }
-      iree_tokenizer_regex_lexer_set_simple(
-          lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_STAR, start_pos, length);
+    case '*':
+      iree_tokenizer_regex_lexer_finish_quantifier(lexer, start_pos, 0,
+                                                   UINT16_MAX);
       return;
-    }
-    case '+': {
-      // Check for possessive (++) or lazy (+?) modifiers.
-      iree_host_size_t length = 1;
-      char next = iree_tokenizer_regex_lexer_peek_char(lexer);
-      if (next == '+' || next == '?') {
-        iree_tokenizer_regex_lexer_advance_char(lexer);
-        length = 2;
-      }
-      iree_tokenizer_regex_lexer_set_simple(
-          lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_PLUS, start_pos, length);
+    case '+':
+      iree_tokenizer_regex_lexer_finish_quantifier(lexer, start_pos, 1,
+                                                   UINT16_MAX);
       return;
-    }
-    case '?': {
-      // Check for possessive (?+) or lazy (??) modifiers.
-      iree_host_size_t length = 1;
-      char next = iree_tokenizer_regex_lexer_peek_char(lexer);
-      if (next == '+' || next == '?') {
-        iree_tokenizer_regex_lexer_advance_char(lexer);
-        length = 2;
-      }
-      iree_tokenizer_regex_lexer_set_simple(
-          lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_QUESTION, start_pos, length);
+    case '?':
+      iree_tokenizer_regex_lexer_finish_quantifier(lexer, start_pos, 0, 1);
       return;
-    }
     case ')':
       iree_tokenizer_regex_lexer_set_simple(
           lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_RPAREN, start_pos, 1);

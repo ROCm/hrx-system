@@ -314,7 +314,19 @@ TEST(VocabBuilderTest, SealedTokensProvideFinalLookupIndex) {
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_with_id(
       builder, 0, IREE_SVL("alpha"), 0.0, IREE_TOKENIZER_TOKEN_ATTR_NONE));
 
+  // Preserve model membership when adding flags, even for out-of-order IDs.
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_ensure_token(
+      builder, 2, IREE_SVL("gamma"), 0.0, IREE_TOKENIZER_TOKEN_ATTR_SPECIAL));
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_ensure_token(
+      builder, 1, IREE_SVL("beta"), 0.0, IREE_TOKENIZER_TOKEN_ATTR_NONE));
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_seal_tokens(builder));
+  EXPECT_EQ(iree_tokenizer_vocab_builder_lookup(builder, IREE_SVL("beta")), 1);
+  EXPECT_EQ(iree_tokenizer_vocab_builder_lookup_model_token(builder,
+                                                            IREE_SVL("beta")),
+            -1);
+  EXPECT_EQ(iree_tokenizer_vocab_builder_lookup_model_token(builder,
+                                                            IREE_SVL("gamma")),
+            2);
   EXPECT_EQ(iree_tokenizer_vocab_builder_lookup(builder, IREE_SVL("alpha")), 0);
   EXPECT_EQ(iree_tokenizer_vocab_builder_lookup(builder, IREE_SVL("gamma")), 2);
   EXPECT_EQ(iree_tokenizer_vocab_builder_lookup(builder, IREE_SVL("missing")),

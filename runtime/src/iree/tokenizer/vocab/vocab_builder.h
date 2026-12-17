@@ -126,6 +126,12 @@ iree_status_t iree_tokenizer_vocab_builder_seal_tokens(
 int32_t iree_tokenizer_vocab_builder_lookup(
     const iree_tokenizer_vocab_builder_t* builder, iree_string_view_t text);
 
+// Looks up an original model spelling in a sealed builder. Returns -1 for
+// absent, unused, or added-only entries. Attributes overlaid on a model
+// entry preserve its membership in the model.
+int32_t iree_tokenizer_vocab_builder_lookup_model_token(
+    const iree_tokenizer_vocab_builder_t* builder, iree_string_view_t text);
+
 // Adds a BPE merge rule.
 //
 // Merges are stored in the order added (rank order). Index 0 = highest

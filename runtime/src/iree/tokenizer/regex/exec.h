@@ -287,16 +287,8 @@ static_assert(sizeof(iree_tokenizer_regex_dfa_header_t) == 16,
 // Lookahead Support
 //===----------------------------------------------------------------------===//
 
-// Lookahead is used to implement negative lookahead assertions like (?!\S).
-// Instead of compiling the lookahead pattern to a separate DFA (complex), we
-// support only single-character or character-class lookaheads, which covers
-// all known HuggingFace tokenizer patterns.
-//
-// Research finding (via analysis of tiktoken, GPT-2, SentencePiece, custom):
-//   - tiktoken/GPT-4, GPT-2, StarCoder: Only use \s+(?!\S)
-//   - SentencePiece models: Don't use regex lookahead at all
-//   - Custom tokenizers: May use (?!\]), (?![a-zA-Z]) - single char/class
-//   - No evidence of complex lookaheads like (?!foo|bar+) in production
+// The executor tests a single literal or shorthand such as (?!\S).
+// Compile-time simplification of maximal runs needs no lookahead table.
 enum iree_tokenizer_regex_lookahead_type_e {
   IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE = 0,
   // Negative lookahead for single character: (?!x)

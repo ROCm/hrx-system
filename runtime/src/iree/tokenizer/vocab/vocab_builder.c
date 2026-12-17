@@ -687,6 +687,17 @@ int32_t iree_tokenizer_vocab_builder_lookup(
   return iree_tokenizer_vocab_hash_lookup(builder->lookup_hash, text);
 }
 
+int32_t iree_tokenizer_vocab_builder_lookup_model_token(
+    const iree_tokenizer_vocab_builder_t* builder, iree_string_view_t text) {
+  int32_t id = iree_tokenizer_vocab_builder_lookup(builder, text);
+  if (id < 0 || iree_any_bit_set(builder->tokens[id].attributes,
+                                 IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY |
+                                     IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
+    return -1;
+  }
+  return id;
+}
+
 iree_status_t iree_tokenizer_vocab_builder_add_merge(
     iree_tokenizer_vocab_builder_t* builder, uint32_t left_id,
     uint32_t right_id) {

@@ -39,7 +39,7 @@ typedef struct iree_tokenizer_regex_parse_error_t {
 // Returns:
 //   - IREE_STATUS_OK on success.
 //   - IREE_STATUS_INVALID_ARGUMENT for syntax errors.
-//   - IREE_STATUS_FAILED_PRECONDITION for unsupported features.
+//   - IREE_STATUS_UNIMPLEMENTED for unsupported lookahead.
 iree_status_t iree_tokenizer_regex_parse(
     iree_string_view_t pattern, iree_arena_allocator_t* arena,
     iree_tokenizer_regex_ast_node_t** out_ast,

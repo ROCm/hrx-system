@@ -89,14 +89,14 @@ typedef struct iree_tokenizer_regex_ast_node_t {
       struct iree_tokenizer_regex_ast_node_t* child;
       uint16_t min;
       uint16_t max;  // UINT16_MAX = unbounded.
-      bool greedy;   // Always true for now.
+      bool greedy;   // No lazy or possessive modifier.
     } quantifier;
 
     // AST_GROUP: child node.
     struct iree_tokenizer_regex_ast_node_t* group_child;
 
     // AST_NEG_LOOKAHEAD: the lookahead expression.
-    // Restricted to single char/shorthand/class.
+    // Only literal and shorthand checks remain after parsing.
     struct iree_tokenizer_regex_ast_node_t* lookahead_child;
   } data;
 } iree_tokenizer_regex_ast_node_t;

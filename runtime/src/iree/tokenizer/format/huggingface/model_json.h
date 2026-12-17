@@ -42,7 +42,12 @@ extern "C" {
 //   - vocab: Object mapping token strings to IDs
 //   - merges: Array of merge rules (string "a b" or tuple ["a","b"] format)
 //   - Optional flags: byte_fallback, fuse_unk, ignore_merges
-//   - Optional affixes: continuing_subword_prefix, end_of_word_suffix
+//   - Optional end_of_word_suffix (nonempty prefixes are unsupported)
+//   - Optional unk_token spelling from the original model vocabulary
+//
+// A missing unknown is allowed only for undecorated ByteLevel input when the
+// model supplies all 256 initial symbol spellings. Added tokens alone cannot
+// establish this coverage. All other missing configured unknowns fail at load.
 //
 // The vocabulary is parsed once, then its text index resolves merges before
 // the final vocabulary is built. Unescaped spellings borrow the JSON source;
