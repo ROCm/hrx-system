@@ -191,14 +191,14 @@ check.scenario @multiply_add_lane_values {
 }
 
 // Each input independently determines the sign of its high halfword.
-// Preserve both halves of a mixed product and project the other products
-// with both shift kinds. Lane 7 of the partial packet must stay untouched.
+// Preserve both halves of mixed products, project with both shift kinds,
+// and compute wrapping products directly. Lane 7 of each tail stays untouched.
 func.def @widening_products(%input: buffer, %wide: buffer, %words: buffer) {
   %src, %dst64, %dst32 = buffer.assume.noalias %input, %wide, %words : buffer, buffer, buffer
   %base = index.constant 0 : offset
   %inputs = buffer.view %src[%base] : buffer -> view<32xi32>
   %products = buffer.view %dst64[%base] : buffer -> view<56xi64>
-  %parts = buffer.view %dst32[%base] : buffer -> view<40xi32>
+  %parts = buffer.view %dst32[%base] : buffer -> view<64xi32>
   %lhs = vector.load %inputs[0] : view<32xi32> -> vector<16xi32>
   %rhs = vector.load %inputs[16] : view<32xi32> -> vector<16xi32>
   %lhs_signed = vector.extsi %lhs : vector<16xi32> to vector<16xi64>
@@ -215,8 +215,10 @@ func.def @widening_products(%input: buffer, %wide: buffer, %words: buffer) {
   %shifted = vector.shrui %unsigned, %word_bits : vector<16xi64>
   %low = vector.trunci %unsigned : vector<16xi64> to vector<16xi32>
   %high = vector.trunci %shifted : vector<16xi64> to vector<16xi32>
-  vector.store %low, %parts[0] : vector<16xi32>, view<40xi32>
-  vector.store %high, %parts[16] : vector<16xi32>, view<40xi32>
+  vector.store %low, %parts[0] : vector<16xi32>, view<64xi32>
+  vector.store %high, %parts[16] : vector<16xi32>, view<64xi32>
+  %wrapped = vector.muli %lhs, %rhs : vector<16xi32>
+  vector.store %wrapped, %parts[32] : vector<16xi32>, view<64xi32>
   %tail_lhs = vector.load %inputs[0] : view<32xi32> -> vector<7xi32>
   %tail_rhs = vector.load %inputs[16] : view<32xi32> -> vector<7xi32>
   %tail_left = vector.extsi %tail_lhs : vector<7xi32> to vector<7xi64>
@@ -226,7 +228,9 @@ func.def @widening_products(%input: buffer, %wide: buffer, %words: buffer) {
   %tail_word_bits = vector.splati 32 : vector<7xi64>
   %tail_shifted = vector.shrsi %signed, %tail_word_bits : vector<7xi64>
   %tail_high = vector.trunci %tail_shifted : vector<7xi64> to vector<7xi32>
-  vector.store %tail_high, %parts[32] : vector<7xi32>, view<40xi32>
+  vector.store %tail_high, %parts[48] : vector<7xi32>, view<64xi32>
+  %tail_wrapped = vector.muli %tail_lhs, %tail_rhs : vector<7xi32>
+  vector.store %tail_wrapped, %parts[56] : vector<7xi32>, view<64xi32>
   func.return
 }
 
@@ -246,10 +250,10 @@ check.scenario @widening_product_values {
     %input = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<32xi32>
     check.generate<@product_boundaries>(%input) : (tensor<32xi32>) -> ()
     %wide = check.generate.fill value(0) : tensor<56xi64>
-    %words = check.generate.fill value(-123) : tensor<40xi32>
-    check.compare<@widening_products>(%input, %wide, %words) : (tensor<32xi32>, tensor<56xi64>, tensor<40xi32>) -> () {
+    %words = check.generate.fill value(-123) : tensor<64xi32>
+    check.compare<@widening_products>(%input, %wide, %words) : (tensor<32xi32>, tensor<56xi64>, tensor<64xi32>) -> () {
       check.expect.bitwise actual(%wide) expected(%wide) : tensor<56xi64>
-      check.expect.bitwise actual(%words) expected(%words) : tensor<40xi32>
+      check.expect.bitwise actual(%words) expected(%words) : tensor<64xi32>
     }
   }
   check.return

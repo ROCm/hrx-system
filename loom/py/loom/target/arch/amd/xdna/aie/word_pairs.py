@@ -41,8 +41,30 @@ _I64 = Scalar("i64")
 _RESULT = ValueRef.result("result")
 
 
-def packed_word_rules(multiply, project, *, extend=None) -> Iterator[DescriptorRule]:
-    """Select packed widening products and projections of doubleword lanes."""
+def packed_word_rules(
+    multiply, project, *, minimum_wrapping_lanes: int, extend=None
+) -> Iterator[DescriptorRule]:
+    """Select packed word products and projections of doubleword lanes."""
+    # The low word is independent of how the two inputs are signed. For
+    # short vectors, unrolled scalar products cost less than packing.
+    words = Vector(
+        "i32",
+        minimum_static_elements=minimum_wrapping_lanes,
+        maximum_static_elements=16,
+    )
+    operation, emits = multiply(
+        (ValueRef.operand("lhs"), ValueRef.operand("rhs")),
+        (False, False),
+        wide=True,
+        low_word=True,
+    )
+    yield DescriptorRule(
+        source_op=vector.vector_muli,
+        descriptor=operation,
+        guards=(Guard.value_type("result", words),),
+        emit=emits,
+        report_key="integer_product.wrapping",
+    )
     for first, last in ((1, 8), (9, 16)):
         wide = last > 8
         word = Vector(

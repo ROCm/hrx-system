@@ -483,9 +483,9 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @narrow_shif
 // RUN: pass target-legalize{mode=final},canonicalize,cse,dce
 aie4.target<core> @core
 
-func.def target(@core) @square_words(%v: vector<16xi32>) -> (vector<16xi32>) {
-  %w = vector.muli %v, %v : vector<16xi32>
-  func.return %w : vector<16xi32>
+func.def target(@core) @square_doublewords(%v: vector<8xi64>) -> (vector<8xi64>) {
+  %w = vector.muli %v, %v : vector<8xi64>
+  func.return %w : vector<8xi64>
 }
 
 func.def target(@core) @divmod(%v: vector<4xi64>) -> (vector<4xi64>, vector<4xi64>) {
@@ -497,17 +497,17 @@ func.def target(@core) @divmod(%v: vector<4xi64>) -> (vector<4xi64>, vector<4xi6
 // ----
 aie4.target<core> @core
 
-func.def target(@core) @square_words(%v: vector<16xi32>) -> (vector<16xi32>) {
+func.def target(@core) @square_doublewords(%v: vector<8xi64>) -> (vector<8xi64>) {
   %9 = index.constant 0 : index
   %10 = index.constant 1 : index
-  %11 = index.constant 16 : index
-  %w = scf.for %12 = [%9 to %11 step %10](%13 = %v : vector<16xi32>) -> (vector<16xi32>) {
-    %15 = vector.extract %13[%12] : vector<16xi32> -> i32
-    %17 = scalar.muli %15, %15 : i32
-    %18 = vector.insert %17 into %13[%12] : i32, vector<16xi32>
-    scf.yield %18 : vector<16xi32>
+  %11 = index.constant 8 : index
+  %w = scf.for %12 = [%9 to %11 step %10](%13 = %v : vector<8xi64>) -> (vector<8xi64>) {
+    %15 = vector.extract %13[%12] : vector<8xi64> -> i64
+    %17 = scalar.muli %15, %15 : i64
+    %18 = vector.insert %17 into %13[%12] : i64, vector<8xi64>
+    scf.yield %18 : vector<8xi64>
   }
-  func.return %w : vector<16xi32>
+  func.return %w : vector<8xi64>
 }
 
 func.def target(@core) @divmod(%v: vector<4xi64>) -> (vector<4xi64>, vector<4xi64>) {
@@ -532,34 +532,34 @@ func.def target(@core) @divmod(%v: vector<4xi64>) -> (vector<4xi64>, vector<4xi6
 
 // RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,cse,dce
 
-// Matrix storage holds all 64 lanes. A generated lane loop can only
+// Matrix storage holds all 32 doublewords. A generated lane loop can only
 // index ordinary vector registers. Keep a single packet live per store.
-func.def @word_products(%input: buffer, %output: buffer) {
+func.def @doubleword_products(%input: buffer, %output: buffer) {
   %a, %b = buffer.assume.alignment %input, %output {minimum_alignment = 128} : buffer, buffer
   %src, %dst = buffer.assume.noalias %a, %b : buffer, buffer
   %base = index.constant 0 : offset
-  %lhs = buffer.view %src[%base] : buffer -> view<64xi32>
-  %out = buffer.view %dst[%base] : buffer -> view<64xi32>
-  %x = vector.load %lhs[0] : view<64xi32> -> vector<64xi32>
-  %product = vector.muli %x, %x : vector<64xi32>
-  vector.store %product, %out[0] : vector<64xi32>, view<64xi32>
+  %lhs = buffer.view %src[%base] : buffer -> view<32xi64>
+  %out = buffer.view %dst[%base] : buffer -> view<32xi64>
+  %x = vector.load %lhs[0] : view<32xi64> -> vector<32xi64>
+  %product = vector.muli %x, %x : vector<32xi64>
+  vector.store %product, %out[0] : vector<32xi64>, view<32xi64>
   func.return
 }
 
 // ----
-func.def @word_products(%input: buffer, %output: buffer) {
+func.def @doubleword_products(%input: buffer, %output: buffer) {
   %a, %b = buffer.assume.alignment %input, %output {minimum_alignment = 128} : buffer, buffer
   %src, %dst = buffer.assume.noalias %a, %b : buffer, buffer
   %base = index.constant 0 : offset
-  %lhs = buffer.view %src[%base] : buffer -> view<64xi32>
-  %out = buffer.view %dst[%base] : buffer -> view<64xi32>
+  %lhs = buffer.view %src[%base] : buffer -> view<32xi64>
+  %out = buffer.view %dst[%base] : buffer -> view<32xi64>
   %11 = index.constant 0 : index
-  %12 = index.constant 64 : index
-  %13 = index.constant 32 : index
+  %12 = index.constant 32 : index
+  %13 = index.constant 16 : index
   scf.for %14 = [%11 to %12 step %13] {
-    %15 = vector.load %lhs[%14] : view<64xi32> -> vector<32xi32>
-    %16 = vector.muli %15, %15 : vector<32xi32>
-    vector.store %16, %out[%14] : vector<32xi32>, view<64xi32>
+    %15 = vector.load %lhs[%14] : view<32xi64> -> vector<16xi64>
+    %16 = vector.muli %15, %15 : vector<16xi64>
+    vector.store %16, %out[%14] : vector<16xi64>, view<32xi64>
   }
   func.return
 }

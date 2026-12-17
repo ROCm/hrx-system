@@ -286,16 +286,17 @@ class LaneProgram:
 
 
 def _word_products(descriptor):
-    def multiply(inputs, signs, wide):
+    def multiply(inputs, signs, wide, *, low_word=False):
         program = LaneProgram(descriptor)
         # VMAC_32x32, with independent sign bits on the two ports.
         control = (signs[0] << 9) | (signs[1] << 8) | (3 << 3)
         mode = program.literal("mode", "mov.rv8", control)
         wrap = program.literal("wrap", "mov.vecsat", 0)
-        result = program.op(
-            _RESULT if wide else "product", "vmul.i", *inputs, mode, wrap
-        )
-        if not wide:
+        destination = _RESULT if wide and not low_word else "product"
+        result = program.op(destination, "vmul.i", *inputs, mode, wrap)
+        if low_word:
+            program.emits.extend(project(result, wide, high=False))
+        elif not wide:
             program.emits.append(EmitRegisterSlice(result, _RESULT))
         return descriptor("vmul.i"), program.emits
 
@@ -326,7 +327,9 @@ def _word_products(descriptor):
         )
         return program.emits
 
-    yield from word_pairs.packed_word_rules(multiply, project, extend=extend)
+    yield from word_pairs.packed_word_rules(
+        multiply, project, minimum_wrapping_lanes=4, extend=extend
+    )
 
 
 def _packed_integer_dot(descriptor, bits, lhs_signed, rhs_signed, *, narrow):
