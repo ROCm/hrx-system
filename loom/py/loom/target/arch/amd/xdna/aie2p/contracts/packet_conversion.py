@@ -18,6 +18,7 @@ from loom.target.arch.amd.xdna.aie.lanes import nibble_unpack_guards
 from loom.target.arch.amd.xdna.aie2p.contracts.bfloat_widening import (
     AIE2P_BFLOAT_WIDENING_RULES,
 )
+from loom.target.arch.amd.xdna.aie2p.contracts.carrier import float_carrier_type
 from loom.target.arch.amd.xdna.aie2p.contracts.data_path import (
     BF16_CONVERSION_ROUNDING,
     I8_INTERLEAVE_CONTROL,
@@ -273,13 +274,11 @@ class FloatPacketRuleShape:
         ):
             raise ValueError("float packet logical lane interval is invalid")
 
-    def vector_type(self, element: str) -> Vector:
+    def vector_type(self, element: str) -> TypePattern:
         """Source-visible type interval for one side of the conversion."""
 
-        return Vector(
-            element,
-            minimum_lanes=self.minimum_lane_count,
-            maximum_lanes=self.maximum_lane_count,
+        return float_carrier_type(
+            element, self.minimum_lane_count, self.maximum_lane_count
         )
 
     @property

@@ -10,7 +10,7 @@ from loom.target.arch.amd.xdna.aie.vector_views import VectorViews
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
     AIE2P_CORE_DESCRIPTOR_SET,
 )
-from loom.target.contracts import descriptor_by_key
+from loom.target.contracts import TypePattern, Vector, descriptor_by_key
 
 # Ordinary vectors retain one or two full X carriers independently of their
 # logical extent. F32 excludes vector<32xf32>, whose accumulator contract uses
@@ -29,6 +29,17 @@ VECTOR_CARRIER_SPECS = (
     *BITCAST_VECTOR_CARRIER_SPECS,
     (("index", "offset"), 4, 32),
 )
+
+
+def float_carrier_type(element: str, minimum: int, maximum: int) -> TypePattern:
+    """Matches static shapes sharing the packet program's physical registers."""
+    # Only the flat 32-lane F32 type takes a two-unit accumulator.
+    # Ranked F32 shapes of that extent retain ordinary vector registers.
+    if element == "f32" and minimum == maximum == 32:
+        return Vector(element, lanes=32)
+    return Vector(
+        element, minimum_static_elements=minimum, maximum_static_elements=maximum
+    )
 
 
 VECTOR_VIEWS = VectorViews(

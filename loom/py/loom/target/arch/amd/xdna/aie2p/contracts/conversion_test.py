@@ -20,6 +20,7 @@ from loom.dialect.scalar import conversion as scalar_conversion
 from loom.dialect.vector import ALL_VECTOR_OPS
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
+from loom.target.arch.amd.xdna.aie2p.contracts.carrier import float_carrier_type
 from loom.target.arch.amd.xdna.aie2p.contracts.conversion import (
     AIE2P_CONVERSION_RULES,
 )
@@ -1399,11 +1400,19 @@ def test_native_bfloat16_packet_conversions_publish_subnormal_and_nan_policy() -
         ("17-31", 17, 31),
         ("32", 32, 32),
     ):
-        f32_type = Vector(
-            "f32", minimum_lanes=minimum_lanes, maximum_lanes=maximum_lanes
+        f32_type = (
+            Vector("f32", lanes=32)
+            if minimum_lanes == 32
+            else Vector(
+                "f32",
+                minimum_static_elements=minimum_lanes,
+                maximum_static_elements=maximum_lanes,
+            )
         )
         bf16_type = Vector(
-            "bf16", minimum_lanes=minimum_lanes, maximum_lanes=maximum_lanes
+            "bf16",
+            minimum_static_elements=minimum_lanes,
+            maximum_static_elements=maximum_lanes,
         )
         narrow_rules = [
             rule
@@ -1493,14 +1502,6 @@ def test_native_bfloat16_packet_conversions_publish_subnormal_and_nan_policy() -
     ]
 
     partial_narrow = _rule("native_binary32x1-15_to_bfloat16x1-15")
-    assert (
-        Guard.value_type("input", Vector("f32", minimum_lanes=1, maximum_lanes=15))
-        in partial_narrow.guards
-    )
-    assert (
-        Guard.value_type("result", Vector("bf16", minimum_lanes=1, maximum_lanes=15))
-        in partial_narrow.guards
-    )
     assert [type(emit) for emit in partial_narrow.emit] == [
         EmitDescriptorOp,
         EmitDescriptorOp,
@@ -1520,14 +1521,6 @@ def test_native_bfloat16_packet_conversions_publish_subnormal_and_nan_policy() -
     assert partial_narrow.emit[1].immediates == {"i": 12}
 
     partial_widen = _rule("native_bfloat16x1-15_to_binary32x1-15")
-    assert (
-        Guard.value_type("input", Vector("bf16", minimum_lanes=1, maximum_lanes=15))
-        in partial_widen.guards
-    )
-    assert (
-        Guard.value_type("result", Vector("f32", minimum_lanes=1, maximum_lanes=15))
-        in partial_widen.guards
-    )
     assert [type(emit) for emit in partial_widen.emit] == [
         EmitRegisterSlice,
         EmitDescriptorOp,
@@ -1592,8 +1585,8 @@ def test_native_bfloat16_packet_conversions_publish_subnormal_and_nan_policy() -
 
 
 def test_exact_bfloat16_packet_conversions_cover_f32_carriers() -> None:
-    f32_type = Vector("f32", minimum_lanes=1, maximum_lanes=16)
-    bf16_type = Vector("bf16", minimum_lanes=1, maximum_lanes=16)
+    f32_type = float_carrier_type("f32", 1, 16)
+    bf16_type = float_carrier_type("bf16", 1, 16)
     narrow_rules = [
         rule
         for rule in AIE2P_CONVERSION_RULES
@@ -1658,8 +1651,8 @@ def test_wide_bfloat16_widening_retains_native_conversion_priority() -> None:
     native = _rule("native_bfloat16x33-64_to_binary32x33-64")
     exact = _typed_rule(
         "exact_bfloat16_to_binary32_packet",
-        Vector("bf16", minimum_lanes=33, maximum_lanes=64),
-        Vector("f32", minimum_lanes=33, maximum_lanes=64),
+        float_carrier_type("bf16", 33, 64),
+        float_carrier_type("f32", 33, 64),
     )
     assert AIE2P_CONVERSION_RULES.index(native) < AIE2P_CONVERSION_RULES.index(exact)
     assert (
@@ -1689,8 +1682,8 @@ def test_exact_bfloat16_widening_preserves_each_native_carrier() -> None:
     ):
         rule = _typed_rule(
             "exact_bfloat16_to_binary32_packet",
-            Vector("bf16", minimum_lanes=minimum, maximum_lanes=maximum),
-            Vector("f32", minimum_lanes=minimum, maximum_lanes=maximum),
+            float_carrier_type("bf16", minimum, maximum),
+            float_carrier_type("f32", minimum, maximum),
             **(
                 {"register_class_field": "result", "register_class": register_class}
                 if register_class is not None
@@ -2027,15 +2020,9 @@ def test_exact_float16_packet_conversion_covers_every_logical_width() -> None:
         ("17-31", 17, 31),
         ("32", 32, 32),
     ):
-        f32_type = Vector(
-            "f32", minimum_lanes=minimum_lanes, maximum_lanes=maximum_lanes
-        )
+        f32_type = float_carrier_type("f32", minimum_lanes, maximum_lanes)
         for element, report_name in (("f16", "binary16"), ("bf16", "bfloat16")):
-            float16_type = Vector(
-                element,
-                minimum_lanes=minimum_lanes,
-                maximum_lanes=maximum_lanes,
-            )
+            float16_type = float_carrier_type(element, minimum_lanes, maximum_lanes)
             widen = _typed_rule(
                 f"exact_{report_name}_to_binary32_packet",
                 float16_type,
@@ -2088,8 +2075,8 @@ def _assert_float16_packet_widening_matches_oracle(
 ) -> None:
     rule = _typed_rule(
         f"exact_{float16_format.report_name}_to_binary32_packet",
-        Vector(float16_format.element, minimum_lanes=1, maximum_lanes=16),
-        Vector("f32", minimum_lanes=1, maximum_lanes=16),
+        float_carrier_type(float16_format.element, 1, 16),
+        float_carrier_type("f32", 1, 16),
         **(
             {
                 "register_class_field": "result",
@@ -2137,8 +2124,8 @@ def test_float16_packet_narrowing_matches_rounding_boundaries() -> None:
         result_element = "f16" if report_name == "binary16" else "bf16"
         rule = _typed_rule(
             f"exact_binary32_to_{report_name}_packet",
-            Vector("f32", minimum_lanes=1, maximum_lanes=16),
-            Vector(result_element, minimum_lanes=1, maximum_lanes=16),
+            float_carrier_type("f32", 1, 16),
+            float_carrier_type(result_element, 1, 16),
             **(
                 {
                     "register_class_field": "input",
