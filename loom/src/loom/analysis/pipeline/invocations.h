@@ -121,6 +121,8 @@ typedef struct loom_pipeline_invocations_t {
   iree_host_size_t channel_count;
   // Channel ordinals sorted by canonical identity address for indexed lookup.
   const iree_host_size_t* channel_order;
+  // Each owned channel points directly into this occurrence-ordered inventory.
+  loom_pipeline_construction_storage_t storage;
   // Complete construction coexistence tree, owned by this invocation graph.
   loom_pipeline_lifetimes_t lifetimes;
 } loom_pipeline_invocations_t;

@@ -22,6 +22,13 @@ typedef struct loom_pipeline_storage_allocation_t {
   uint64_t byte_offset;
 } loom_pipeline_storage_allocation_t;
 
+typedef struct loom_pipeline_construction_storage_t {
+  // Placements in occurrence order, then local resource allocation order.
+  const loom_pipeline_storage_allocation_t* allocations;
+  // Total number of distinct allocation identities, including reused ranges.
+  iree_host_size_t count;
+} loom_pipeline_construction_storage_t;
+
 // Places construction-owned storage from the retained lifetime tree. Concurrent
 // branches occupy distinct ranges; serial branches share a range large enough
 // for their maximum extent and strongest alignment. Parent-owned allocations
@@ -29,15 +36,15 @@ typedef struct loom_pipeline_storage_allocation_t {
 // reservations and retains the resulting footprint for later worker/service
 // allocations. No allocation or invocation identity is encoded as an SSA value.
 //
-// Returns one immutable array per invocation, indexed like its source
-// allocation table. Placement is completed before the invocation graph is
-// published. Source discovery does not reserve storage; independently placed
+// Returns one contiguous inventory. Each invocation borrows its own slice,
+// indexed like its source allocation table. Placement precedes publication
+// of the graph. Source discovery does not reserve storage. Independently placed
 // graphs sharing a canonical backing remain disjoint. Status carries allocation
 // or authored extent arithmetic failure.
 iree_status_t loom_pipeline_construction_storage_build(
     const struct loom_pipeline_invocations_t* invocations,
     iree_arena_allocator_t* arena,
-    const loom_pipeline_storage_allocation_t*** out_allocations);
+    loom_pipeline_construction_storage_t* out_storage);
 
 #ifdef __cplusplus
 }  // extern "C"

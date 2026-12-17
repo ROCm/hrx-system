@@ -253,6 +253,8 @@ loom_cc_library(
     name = "pipeline",
     srcs = [
         "pipeline.c",
+        "schedule.c",
+        "schedule.h",
         "stream_group.c",
         "stream_group.h",
     ],

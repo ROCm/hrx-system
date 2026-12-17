@@ -145,17 +145,20 @@ static iree_status_t loom_pipeline_invocations_finish(
   }
   IREE_RETURN_IF_ERROR(loom_pipeline_lifetimes_build(invocations, arena,
                                                      &invocations->lifetimes));
-  const loom_pipeline_storage_allocation_t** storage = NULL;
-  IREE_RETURN_IF_ERROR(
-      loom_pipeline_construction_storage_build(invocations, arena, &storage));
-  iree_host_size_t worker_index = 0, channel_index = 0;
+  IREE_RETURN_IF_ERROR(loom_pipeline_construction_storage_build(
+      invocations, arena, &invocations->storage));
+  iree_host_size_t worker_index = 0, channel_index = 0, allocation_index = 0;
   for (loom_pipeline_invocation_frame_t* frame = root; frame;
        frame = frame->ordered_next) {
     loom_pipeline_invocation_t* invocation = &frame->invocation;
-    invocation->storage = storage[invocation->ordinal];
+    const loom_pipeline_resources_t* resources = invocation->resources;
+    invocation->storage =
+        resources->allocation_count
+            ? &invocations->storage.allocations[allocation_index]
+            : NULL;
+    allocation_index += resources->allocation_count;
     IREE_RETURN_IF_ERROR(
         loom_pipeline_invocations_bind_allocations(invocation, arena));
-    const loom_pipeline_resources_t* resources = invocation->resources;
     for (iree_host_size_t i = 0; i < resources->strand_count; ++i) {
       workers[worker_index++] = (loom_pipeline_invocation_worker_t){
           .invocation = invocation, .strand = &resources->strands[i]};

@@ -172,6 +172,7 @@ iree_status_t loom_pipeline_lifetimes_build(
     iree_arena_allocator_t* arena, loom_pipeline_lifetimes_t* out_lifetimes) {
   loom_pipeline_lifetime_builder_t builder = {
       .arena = arena, .owner_count = invocations->count};
+  const loom_pipeline_schedule_step_t* control_step = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, invocations->count,
                                                  sizeof(*builder.owners),
                                                  (void**)&builder.owners));
@@ -214,15 +215,20 @@ iree_status_t loom_pipeline_lifetimes_build(
         for (iree_host_size_t s = 0; s < block->step_count; ++s) {
           const loom_pipeline_invocation_step_t binding =
               schedule->blocks[b][s];
-          if (block->steps[s].kind == LOOM_PIPELINE_SCHEDULE_STEP_COMPOSITION) {
+          const loom_pipeline_schedule_step_t* step = &block->steps[s];
+          if (step->kind == LOOM_PIPELINE_SCHEDULE_STEP_COMPOSITION) {
             IREE_RETURN_IF_ERROR(loom_pipeline_lifetime_append(
                 &builder, pending.node, &last,
                 LOOM_PIPELINE_LIFETIME_CONCURRENT, binding.child, NULL, depth));
-          } else if (block->steps[s].kind ==
-                     LOOM_PIPELINE_SCHEDULE_STEP_SERIAL) {
+          } else if (step->kind == LOOM_PIPELINE_SCHEDULE_STEP_SERIAL) {
             IREE_RETURN_IF_ERROR(loom_pipeline_lifetime_append(
                 &builder, pending.node, &last, LOOM_PIPELINE_LIFETIME_SERIAL,
                 NULL, binding.nested, depth));
+          } else if (!control_step &&
+                     step->kind != LOOM_PIPELINE_SCHEDULE_STEP_DATAFLOW &&
+                     step->kind != LOOM_PIPELINE_SCHEDULE_STEP_MEMORY &&
+                     step->kind != LOOM_PIPELINE_SCHEDULE_STEP_YIELD) {
+            control_step = step;
           }
         }
       }
@@ -233,6 +239,7 @@ iree_status_t loom_pipeline_lifetimes_build(
                                   .count = builder.count,
                                   .owners = builder.owners,
                                   .has_serial = builder.has_serial,
+                                  .control_step = control_step,
                                   .loop_depths = builder.loop_depths};
   return loom_pipeline_lifetimes_index(arena, out_lifetimes);
 }
