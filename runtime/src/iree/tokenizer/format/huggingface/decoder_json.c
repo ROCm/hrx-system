@@ -18,6 +18,7 @@
 #include "iree/tokenizer/decoder/strip.h"
 #include "iree/tokenizer/decoder/wordpiece.h"
 #include "iree/tokenizer/decoder/wordpiece_cleanup.h"
+#include "iree/tokenizer/format/huggingface/pattern_json.h"
 #include "iree/tokenizer/normalizer/replace.h"
 #include "iree/tokenizer/normalizer/sequence.h"
 #include "iree/tokenizer/normalizer/strip.h"
@@ -55,40 +56,22 @@ static iree_status_t iree_tokenizer_parse_ctc_decoder(
     iree_string_view_t decoder_value, iree_allocator_t allocator,
     iree_tokenizer_decoder_t** out_decoder) {
   *out_decoder = NULL;
-  // Parse and unescape pad_token field (required).
-  iree_string_view_t pad_token_json = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_lookup_object_value(
-      decoder_value, IREE_SV("pad_token"), &pad_token_json));
-
   char pad_token_buffer[IREE_TOKENIZER_DECODER_CTC_MAX_TOKEN_SIZE];
-  iree_host_size_t pad_token_length = 0;
-  IREE_RETURN_IF_ERROR(
-      iree_json_unescape_string(pad_token_json, sizeof(pad_token_buffer),
-                                pad_token_buffer, &pad_token_length));
-
-  // Parse and unescape word_delimiter_token field (required).
-  iree_string_view_t word_delimiter_json = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_lookup_object_value(
-      decoder_value, IREE_SV("word_delimiter_token"), &word_delimiter_json));
-
   char word_delimiter_buffer[IREE_TOKENIZER_DECODER_CTC_MAX_TOKEN_SIZE];
+  iree_host_size_t pad_token_length = 0;
   iree_host_size_t word_delimiter_length = 0;
-  IREE_RETURN_IF_ERROR(iree_json_unescape_string(
-      word_delimiter_json, sizeof(word_delimiter_buffer), word_delimiter_buffer,
+  IREE_RETURN_IF_ERROR(iree_json_lookup_string(
+      decoder_value, IREE_SV("pad_token"),
+      iree_make_mutable_string_view(pad_token_buffer, sizeof(pad_token_buffer)),
+      &pad_token_length));
+  IREE_RETURN_IF_ERROR(iree_json_lookup_string(
+      decoder_value, IREE_SV("word_delimiter_token"),
+      iree_make_mutable_string_view(word_delimiter_buffer,
+                                    sizeof(word_delimiter_buffer)),
       &word_delimiter_length));
-
-  // Parse cleanup flag (required - no default).
-  iree_string_view_t cleanup_value = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_lookup_object_value(
-      decoder_value, IREE_SV("cleanup"), &cleanup_value));
   bool cleanup = false;
-  if (iree_string_view_equal(cleanup_value, IREE_SV("true"))) {
-    cleanup = true;
-  } else if (!iree_string_view_equal(cleanup_value, IREE_SV("false"))) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "CTC cleanup must be 'true' or 'false', got '%.*s'",
-                            (int)cleanup_value.size, cleanup_value.data);
-  }
+  IREE_RETURN_IF_ERROR(
+      iree_json_lookup_bool(decoder_value, IREE_SV("cleanup"), &cleanup));
 
   return iree_tokenizer_decoder_ctc_allocate(
       iree_make_string_view(pad_token_buffer, pad_token_length),
@@ -165,6 +148,29 @@ static iree_status_t iree_tokenizer_parse_metaspace_decoder(
 // byte). 16 bytes provides 5x headroom.
 #define IREE_TOKENIZER_REPLACE_DECODER_MAX_STRING_LENGTH 16
 
+static iree_status_t iree_tokenizer_parse_decoder_replacement(
+    iree_string_view_t decoder_value, iree_mutable_string_view_t pattern_buffer,
+    iree_mutable_string_view_t content_buffer, iree_string_view_t* out_pattern,
+    iree_string_view_t* out_content) {
+  iree_tokenizer_huggingface_pattern_t pattern;
+  IREE_RETURN_IF_ERROR(
+      iree_tokenizer_huggingface_lookup_pattern(decoder_value, &pattern));
+  if (pattern.is_regex) {
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "Replace decoder requires a literal pattern");
+  }
+  iree_host_size_t pattern_length = 0;
+  IREE_RETURN_IF_ERROR(
+      iree_json_unescape_string(pattern.escaped, pattern_buffer.size,
+                                pattern_buffer.data, &pattern_length));
+  iree_host_size_t content_length = 0;
+  IREE_RETURN_IF_ERROR(iree_json_lookup_string(
+      decoder_value, IREE_SV("content"), content_buffer, &content_length));
+  *out_pattern = iree_make_string_view(pattern_buffer.data, pattern_length);
+  *out_content = iree_make_string_view(content_buffer.data, content_length);
+  return iree_ok_status();
+}
+
 // Parses a Replace decoder.
 // JSON structure:
 //   {
@@ -180,58 +186,47 @@ static iree_status_t iree_tokenizer_parse_replace_decoder(
     iree_string_view_t decoder_value, iree_allocator_t allocator,
     iree_tokenizer_decoder_t** out_decoder) {
   *out_decoder = NULL;
-  // Parse pattern field (tagged enum object).
-  iree_string_view_t pattern_object = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_lookup_object_value(
-      decoder_value, IREE_SV("pattern"), &pattern_object));
-
-  // Check for Regex variant (reject it).
-  iree_string_view_t regex_value = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_try_lookup_object_value(
-      pattern_object, IREE_SV("Regex"), &regex_value));
-  if (regex_value.size > 0) {
-    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                            "Replace decoder with regex pattern not "
-                            "supported (cannot verify shrinking statically)");
-  }
-
-  // Look up the String variant.
-  iree_string_view_t pattern_json_string = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_try_lookup_object_value(
-      pattern_object, IREE_SV("String"), &pattern_json_string));
-  if (pattern_json_string.size == 0) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "Replace pattern must be tagged enum with 'String' or 'Regex' key");
-  }
-
-  // Unescape the pattern string.
   char pattern_buffer[IREE_TOKENIZER_REPLACE_DECODER_MAX_STRING_LENGTH];
-  iree_host_size_t pattern_length = 0;
-  IREE_RETURN_IF_ERROR(
-      iree_json_unescape_string(pattern_json_string, sizeof(pattern_buffer),
-                                pattern_buffer, &pattern_length));
-
-  // Parse and unescape content field.
-  iree_string_view_t content_json_string = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_lookup_object_value(
-      decoder_value, IREE_SV("content"), &content_json_string));
-
   char content_buffer[IREE_TOKENIZER_REPLACE_DECODER_MAX_STRING_LENGTH];
-  iree_host_size_t content_length = 0;
-  IREE_RETURN_IF_ERROR(
-      iree_json_unescape_string(content_json_string, sizeof(content_buffer),
-                                content_buffer, &content_length));
-
-  return iree_tokenizer_decoder_replace_allocate(
-      iree_make_string_view(pattern_buffer, pattern_length),
-      iree_make_string_view(content_buffer, content_length), allocator,
-      out_decoder);
+  iree_string_view_t pattern;
+  iree_string_view_t content;
+  IREE_RETURN_IF_ERROR(iree_tokenizer_parse_decoder_replacement(
+      decoder_value,
+      iree_make_mutable_string_view(pattern_buffer, sizeof(pattern_buffer)),
+      iree_make_mutable_string_view(content_buffer, sizeof(content_buffer)),
+      &pattern, &content));
+  return iree_tokenizer_decoder_replace_allocate(pattern, content, allocator,
+                                                 out_decoder);
 }
 
 //===----------------------------------------------------------------------===//
 // Strip Decoder
 //===----------------------------------------------------------------------===//
+
+// Strip has the same field types and count range on either side of Fuse.
+static iree_status_t iree_tokenizer_parse_strip_options(
+    iree_string_view_t decoder_value, iree_mutable_string_view_t buffer,
+    iree_string_view_t* out_content, iree_host_size_t* out_start,
+    iree_host_size_t* out_stop) {
+  iree_host_size_t length = 0;
+  IREE_RETURN_IF_ERROR(iree_json_lookup_string(
+      decoder_value, IREE_SV("content"), buffer, &length));
+  int64_t start = 0;
+  int64_t stop = 0;
+  IREE_RETURN_IF_ERROR(
+      iree_json_lookup_int64(decoder_value, IREE_SV("start"), &start));
+  IREE_RETURN_IF_ERROR(
+      iree_json_lookup_int64(decoder_value, IREE_SV("stop"), &stop));
+  if (start < 0 || stop < 0 || (uint64_t)start > IREE_HOST_SIZE_MAX ||
+      (uint64_t)stop > IREE_HOST_SIZE_MAX) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "Strip counts must fit nonnegative host sizes");
+  }
+  *out_content = iree_make_string_view(buffer.data, length);
+  *out_start = (iree_host_size_t)start;
+  *out_stop = (iree_host_size_t)stop;
+  return iree_ok_status();
+}
 
 // Parses a Strip decoder.
 // JSON structure:
@@ -245,45 +240,15 @@ static iree_status_t iree_tokenizer_parse_strip_decoder(
     iree_string_view_t decoder_value, iree_allocator_t allocator,
     iree_tokenizer_decoder_t** out_decoder) {
   *out_decoder = NULL;
-  // Parse and unescape content field.
-  iree_string_view_t content_json_string = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_lookup_object_value(
-      decoder_value, IREE_SV("content"), &content_json_string));
-
-  char content_buffer[IREE_TOKENIZER_DECODER_STRIP_MAX_CONTENT_LENGTH];
-  iree_host_size_t content_length = 0;
-  IREE_RETURN_IF_ERROR(
-      iree_json_unescape_string(content_json_string, sizeof(content_buffer),
-                                content_buffer, &content_length));
-
-  // Parse start count (required, no serde default in HF).
-  iree_string_view_t start_value = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_lookup_object_value(
-      decoder_value, IREE_SV("start"), &start_value));
-  int64_t start_count = 0;
-  IREE_RETURN_IF_ERROR(iree_json_parse_int64(start_value, &start_count));
-  if (start_count < 0) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "Strip start must be non-negative, got %" PRId64,
-                            start_count);
-  }
-
-  // Parse stop count (required, no serde default in HF).
-  iree_string_view_t stop_value = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_lookup_object_value(
-      decoder_value, IREE_SV("stop"), &stop_value));
-  int64_t stop_count = 0;
-  IREE_RETURN_IF_ERROR(iree_json_parse_int64(stop_value, &stop_count));
-  if (stop_count < 0) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "Strip stop must be non-negative, got %" PRId64,
-                            stop_count);
-  }
-
-  return iree_tokenizer_decoder_strip_allocate(
-      iree_make_string_view(content_buffer, content_length),
-      (iree_host_size_t)start_count, (iree_host_size_t)stop_count, allocator,
-      out_decoder);
+  char buffer[IREE_TOKENIZER_DECODER_STRIP_MAX_CONTENT_LENGTH];
+  iree_string_view_t content;
+  iree_host_size_t start;
+  iree_host_size_t stop;
+  IREE_RETURN_IF_ERROR(iree_tokenizer_parse_strip_options(
+      decoder_value, iree_make_mutable_string_view(buffer, sizeof(buffer)),
+      &content, &start, &stop));
+  return iree_tokenizer_decoder_strip_allocate(content, start, stop, allocator,
+                                               out_decoder);
 }
 
 //===----------------------------------------------------------------------===//
@@ -537,58 +502,28 @@ static iree_status_t iree_tokenizer_parse_text_decoder(
                                                  out_transform);
   }
   if (iree_string_view_equal(type, IREE_SV("Strip"))) {
-    iree_string_view_t content = iree_string_view_empty();
-    IREE_RETURN_IF_ERROR(
-        iree_json_lookup_object_value(value, IREE_SV("content"), &content));
     char buffer[4];
-    iree_host_size_t length = 0;
-    IREE_RETURN_IF_ERROR(
-        iree_json_unescape_string(content, sizeof(buffer), buffer, &length));
-    iree_string_view_t start = iree_string_view_empty();
-    iree_string_view_t stop = iree_string_view_empty();
-    IREE_RETURN_IF_ERROR(
-        iree_json_lookup_object_value(value, IREE_SV("start"), &start));
-    IREE_RETURN_IF_ERROR(
-        iree_json_lookup_object_value(value, IREE_SV("stop"), &stop));
-    int64_t start_count = 0;
-    int64_t stop_count = 0;
-    IREE_RETURN_IF_ERROR(iree_json_parse_int64(start, &start_count));
-    IREE_RETURN_IF_ERROR(iree_json_parse_int64(stop, &stop_count));
-    if (start_count < 0 || stop_count < 0 ||
-        (uint64_t)start_count > IREE_HOST_SIZE_MAX ||
-        (uint64_t)stop_count > IREE_HOST_SIZE_MAX) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "Strip counts must fit nonnegative host sizes");
-    }
+    iree_string_view_t content;
+    iree_host_size_t start;
+    iree_host_size_t stop;
+    IREE_RETURN_IF_ERROR(iree_tokenizer_parse_strip_options(
+        value, iree_make_mutable_string_view(buffer, sizeof(buffer)), &content,
+        &start, &stop));
     return iree_tokenizer_normalizer_strip_literal_allocate(
-        iree_make_string_view(buffer, length), (iree_host_size_t)start_count,
-        (iree_host_size_t)stop_count, allocator, out_transform);
+        content, start, stop, allocator, out_transform);
   }
   if (iree_string_view_equal(type, IREE_SV("Replace"))) {
-    iree_string_view_t pattern = iree_string_view_empty();
-    iree_string_view_t literal = iree_string_view_empty();
-    IREE_RETURN_IF_ERROR(
-        iree_json_lookup_object_value(value, IREE_SV("pattern"), &pattern));
-    IREE_RETURN_IF_ERROR(iree_json_try_lookup_object_value(
-        pattern, IREE_SV("String"), &literal));
-    if (iree_string_view_is_empty(literal)) {
-      return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                              "joined-text Replace requires a literal pattern");
-    }
     char pattern_buffer[IREE_TOKENIZER_REPLACE_MAX_PATTERN];
     char content_buffer[IREE_TOKENIZER_REPLACE_MAX_CONTENT];
-    iree_host_size_t pattern_length = 0;
-    iree_host_size_t content_length = 0;
-    IREE_RETURN_IF_ERROR(iree_json_unescape_string(
-        literal, sizeof(pattern_buffer), pattern_buffer, &pattern_length));
-    IREE_RETURN_IF_ERROR(iree_json_lookup_string(
-        value, IREE_SV("content"),
+    iree_string_view_t pattern;
+    iree_string_view_t content;
+    IREE_RETURN_IF_ERROR(iree_tokenizer_parse_decoder_replacement(
+        value,
+        iree_make_mutable_string_view(pattern_buffer, sizeof(pattern_buffer)),
         iree_make_mutable_string_view(content_buffer, sizeof(content_buffer)),
-        &content_length));
-    return iree_tokenizer_normalizer_replace_allocate(
-        iree_make_string_view(pattern_buffer, pattern_length),
-        iree_make_string_view(content_buffer, content_length), allocator,
-        out_transform);
+        &pattern, &content));
+    return iree_tokenizer_normalizer_replace_allocate(pattern, content,
+                                                      allocator, out_transform);
   }
   return iree_make_status(
       IREE_STATUS_UNIMPLEMENTED,

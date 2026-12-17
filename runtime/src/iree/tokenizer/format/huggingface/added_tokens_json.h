@@ -19,14 +19,8 @@
 //     "special": true
 //   }
 //
-// Fields:
-//   - id: Required. The token ID in the vocabulary.
-//   - content: Required. The token string content.
-//   - single_word: Match only whole words, not substrings. Default: false.
-//   - lstrip: Strip whitespace on the left when matching. Default: false.
-//   - rstrip: Strip whitespace on the right when matching. Default: false.
-//   - normalized: Apply normalizer before matching. Default: true (!special).
-//   - special: Mark as special token (skipped during decode). Default: false.
+// All seven fields are required. Matching and whitespace flags govern
+// segmentation. The special flag also controls filtering during decode.
 
 #ifndef IREE_TOKENIZER_FORMAT_HUGGINGFACE_ADDED_TOKENS_JSON_H_
 #define IREE_TOKENIZER_FORMAT_HUGGINGFACE_ADDED_TOKENS_JSON_H_
@@ -129,19 +123,11 @@ static inline iree_string_view_t iree_tokenizer_huggingface_added_token_content(
 // Added Tokens Parser
 //===----------------------------------------------------------------------===//
 
-// Parses the added_tokens array from a tokenizer.json root object.
-//
-// |json_root| is the full tokenizer.json object (must include braces).
-// |allocator| is used for all allocations; stored for cleanup.
-// |out_tokens| receives the parsed tokens on success.
-//
-// If the added_tokens field is absent or null, returns success with count=0.
-//
-// Returns:
-//   - IREE_STATUS_OK on success
-//   - IREE_STATUS_INVALID_ARGUMENT for malformed JSON or invalid field values
-iree_status_t iree_tokenizer_huggingface_parse_added_tokens_json(
-    iree_string_view_t json_root, iree_allocator_t allocator,
+// Parses the bracketed added_tokens array. On success the caller owns
+// |out_tokens| and releases it with
+// iree_tokenizer_huggingface_added_tokens_free.
+iree_status_t iree_tokenizer_huggingface_parse_added_tokens(
+    iree_string_view_t added_tokens_array, iree_allocator_t allocator,
     iree_tokenizer_huggingface_added_tokens_t* out_tokens);
 
 #ifdef __cplusplus

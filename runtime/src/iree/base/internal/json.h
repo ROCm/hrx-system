@@ -28,8 +28,9 @@
 // - Number parsing is basic (use iree_json_parse_* helpers for conversion)
 //
 // Object and array visitors expect a single value span and may stop early.
-// To establish a complete document, consume the root value followed by
-// iree_json_consume_insignificant and require the cursor to be empty.
+// A complete walk permits only whitespace and comments after the container.
+// When using a cursor, consume the root value and trailing insignificant
+// input, then require the cursor to be empty.
 //
 // Usage:
 //   iree_string_view_t json = IREE_SV("{\"key\": 123}");
@@ -354,44 +355,40 @@ iree_status_t iree_json_parse_double_in_range(iree_string_view_t value,
 // Returns error for any other value including "null".
 iree_status_t iree_json_parse_bool(iree_string_view_t value, bool* out);
 
-// Looks up a required boolean field.
-// Returns error if the key is not found, the value is "null", or the value is
-// not a valid boolean ("true" or "false").
+// Scalar lookups use the first exact key match, as with object value lookup.
+// Required fields report NOT_FOUND when absent. Optional fields use the
+// caller's default for absence or JSON null. All other values must have the
+// requested JSON type. A type mismatch leaves the output unchanged.
+
+// Reads a required JSON boolean.
 iree_status_t iree_json_lookup_bool(iree_string_view_t object_value,
                                     iree_string_view_t key, bool* out);
 
-// Looks up a required string field, unescapes it, and writes to |buffer|.
-// Returns error if the key is not found, the value is "null", or the buffer is
-// too small for the unescaped content.
-//
-// |buffer| provides the output storage (data and capacity via size).
-// |out_length| receives the actual length written (not NUL-terminated).
+// Reads a required JSON integer in the signed 64-bit range.
+iree_status_t iree_json_lookup_int64(iree_string_view_t object_value,
+                                     iree_string_view_t key, int64_t* out);
+
+// Decodes a required JSON string into |buffer| without a NUL terminator.
+// |out_length| receives the required byte length even on RESOURCE_EXHAUSTED.
+// Pass iree_mutable_string_view_empty() to measure without writing.
 iree_status_t iree_json_lookup_string(iree_string_view_t object_value,
                                       iree_string_view_t key,
                                       iree_mutable_string_view_t buffer,
                                       iree_host_size_t* out_length);
 
-// Looks up an optional boolean field with a default value.
-// Returns |default_value| if the key is not found or the value is "null".
-// Returns error if the value is present but not a valid boolean.
+// Reads an optional JSON boolean.
 iree_status_t iree_json_try_lookup_bool(iree_string_view_t object_value,
                                         iree_string_view_t key,
                                         bool default_value, bool* out);
 
-// Looks up an optional int64 field with a default value.
-// Returns |default_value| if the key is not found or the value is "null".
-// Returns error if the value is present but not a valid integer.
+// Reads an optional JSON integer in the signed 64-bit range.
 iree_status_t iree_json_try_lookup_int64(iree_string_view_t object_value,
                                          iree_string_view_t key,
                                          int64_t default_value, int64_t* out);
 
-// Looks up an optional string field, unescapes it, and writes to |buffer|.
-// Returns |default_value| copied to buffer if key is not found or value is
-// "null". Returns error if value is present but not a string, or if the buffer
-// is too small for the unescaped content.
-//
-// |buffer| provides the output storage (data and capacity via size).
-// |out_length| receives the actual length written (not NUL-terminated).
+// Decodes an optional JSON string, with the same buffer and length contract
+// as iree_json_lookup_string. The default is already decoded. Both "" and
+// "null" are string values.
 iree_status_t iree_json_try_lookup_string(iree_string_view_t object_value,
                                           iree_string_view_t key,
                                           iree_string_view_t default_value,

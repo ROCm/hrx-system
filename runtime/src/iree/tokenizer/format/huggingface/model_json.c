@@ -30,15 +30,6 @@ typedef enum iree_tokenizer_model_type_e {
   IREE_TOKENIZER_MODEL_TYPE_UNIGRAM,
 } iree_tokenizer_model_type_t;
 
-// Reference: tokenizers/src/models/wordpiece/serialization.rs
-static const iree_string_view_t kWordPieceAllowedKeys[] = {
-    IREE_SVL("type"),                       // "WordPiece"
-    IREE_SVL("vocab"),                      // {token: id, ...}
-    IREE_SVL("unk_token"),                  // string (default "[UNK]")
-    IREE_SVL("continuing_subword_prefix"),  // string (default "##")
-    IREE_SVL("max_input_chars_per_word"),   // integer (default 100)
-};
-
 // Matches a named model field and rejects ambiguous duplicate declarations,
 // including fields whose first value was null.
 static iree_status_t iree_tokenizer_model_json_field_index(
@@ -727,6 +718,102 @@ static iree_status_t iree_tokenizer_huggingface_parse_word_level_model(
 // WordPiece Model Parser
 //===----------------------------------------------------------------------===//
 
+typedef enum iree_tokenizer_wordpiece_field_e {
+  IREE_TOKENIZER_WORDPIECE_FIELD_TYPE,
+  IREE_TOKENIZER_WORDPIECE_FIELD_VOCAB,
+  IREE_TOKENIZER_WORDPIECE_FIELD_UNK_TOKEN,
+  IREE_TOKENIZER_WORDPIECE_FIELD_PREFIX,
+  IREE_TOKENIZER_WORDPIECE_FIELD_MAX_CHARS,
+} iree_tokenizer_wordpiece_field_t;
+
+static const iree_string_view_t kWordPieceFieldNames[] = {
+    [IREE_TOKENIZER_WORDPIECE_FIELD_TYPE] = IREE_SVL("type"),
+    [IREE_TOKENIZER_WORDPIECE_FIELD_VOCAB] = IREE_SVL("vocab"),
+    [IREE_TOKENIZER_WORDPIECE_FIELD_UNK_TOKEN] = IREE_SVL("unk_token"),
+    [IREE_TOKENIZER_WORDPIECE_FIELD_PREFIX] =
+        IREE_SVL("continuing_subword_prefix"),
+    [IREE_TOKENIZER_WORDPIECE_FIELD_MAX_CHARS] =
+        IREE_SVL("max_input_chars_per_word"),
+};
+
+typedef struct iree_tokenizer_wordpiece_fields_t {
+  // Presence is independent of the value, including explicit nulls.
+  bool seen[IREE_ARRAYSIZE(kWordPieceFieldNames)];
+  // Borrowed object mapping token spellings to IDs.
+  iree_string_view_t vocab;
+  // Escaped spelling to resolve in the vocabulary.
+  iree_string_view_t unknown_token;
+  // Escaped continuation prefix, including an explicitly empty prefix.
+  iree_string_view_t prefix;
+  // Maximum Unicode characters in a word before emitting the unknown token.
+  iree_host_size_t max_input_chars_per_word;
+} iree_tokenizer_wordpiece_fields_t;
+
+static iree_status_t iree_tokenizer_wordpiece_field(void* user_data,
+                                                    iree_string_view_t key,
+                                                    iree_json_value_type_t type,
+                                                    iree_string_view_t value) {
+  iree_tokenizer_wordpiece_fields_t* fields = user_data;
+  iree_host_size_t field;
+  IREE_RETURN_IF_ERROR(iree_tokenizer_model_json_field_index(
+      "WordPiece", key, kWordPieceFieldNames,
+      IREE_ARRAYSIZE(kWordPieceFieldNames), fields->seen, &field));
+  switch ((iree_tokenizer_wordpiece_field_t)field) {
+    case IREE_TOKENIZER_WORDPIECE_FIELD_TYPE:
+      if (type != IREE_JSON_VALUE_TYPE_STRING ||
+          !iree_string_view_equal(value, IREE_SV("WordPiece"))) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "expected a WordPiece model");
+      }
+      break;
+    case IREE_TOKENIZER_WORDPIECE_FIELD_VOCAB:
+      if (type != IREE_JSON_VALUE_TYPE_OBJECT) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "WordPiece vocab must be an object");
+      }
+      fields->vocab = value;
+      break;
+    case IREE_TOKENIZER_WORDPIECE_FIELD_UNK_TOKEN:
+      if (type != IREE_JSON_VALUE_TYPE_STRING) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "WordPiece unk_token must be a string");
+      }
+      fields->unknown_token = value;
+      break;
+    case IREE_TOKENIZER_WORDPIECE_FIELD_PREFIX:
+      if (type == IREE_JSON_VALUE_TYPE_NULL) {
+        break;
+      }
+      if (type != IREE_JSON_VALUE_TYPE_STRING) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "WordPiece continuing_subword_prefix must be a string or null");
+      }
+      fields->prefix = value;
+      break;
+    case IREE_TOKENIZER_WORDPIECE_FIELD_MAX_CHARS: {
+      if (type == IREE_JSON_VALUE_TYPE_NULL) {
+        break;
+      }
+      if (type != IREE_JSON_VALUE_TYPE_NUMBER) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "WordPiece max_input_chars_per_word must be an integer or null");
+      }
+      int64_t limit = 0;
+      IREE_RETURN_IF_ERROR(iree_json_parse_int64(value, &limit));
+      if (limit <= 0 || (uint64_t)limit > IREE_HOST_SIZE_MAX) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "WordPiece max_input_chars_per_word must fit a positive host size");
+      }
+      fields->max_input_chars_per_word = (iree_host_size_t)limit;
+      break;
+    }
+  }
+  return iree_ok_status();
+}
+
 iree_status_t iree_tokenizer_huggingface_parse_wordpiece_model(
     iree_string_view_t model_json,
     const iree_tokenizer_huggingface_added_tokens_t* added_tokens,
@@ -738,63 +825,34 @@ iree_status_t iree_tokenizer_huggingface_parse_wordpiece_model(
   *out_vocab = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  // Validate allowed keys.
+  iree_tokenizer_wordpiece_fields_t fields = {
+      .unknown_token = IREE_SV("[UNK]"),
+      .prefix = IREE_SV("##"),
+      .max_input_chars_per_word = 100,
+  };
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0,
-      iree_json_validate_object_keys(model_json, kWordPieceAllowedKeys,
-                                     IREE_ARRAYSIZE(kWordPieceAllowedKeys)),
-      "in WordPiece model object");
-
-  // Look up required fields.
-  iree_string_view_t vocab_json = iree_string_view_empty();
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0,
-      iree_json_lookup_object_value(model_json, IREE_SV("vocab"), &vocab_json),
-      "WordPiece model missing vocab");
-
-  // Parse unk_token: not present -> default "[UNK]", null -> disabled, else use
-  // the string value.
-  iree_string_view_t unk_token_raw = iree_string_view_empty();
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_json_try_lookup_object_value(model_json, IREE_SV("unk_token"),
-                                            &unk_token_raw));
-  if (unk_token_raw.size == 0) {
-    unk_token_raw = IREE_SV("[UNK]");
-  } else if (iree_string_view_equal(unk_token_raw, IREE_SV("null"))) {
-    unk_token_raw = iree_string_view_empty();
+      z0, iree_json_enumerate_object_typed(
+              model_json, iree_tokenizer_wordpiece_field, &fields));
+  if (!fields.vocab.data) {
+    IREE_RETURN_AND_END_ZONE(z0,
+                             iree_make_status(IREE_STATUS_NOT_FOUND,
+                                              "WordPiece model missing vocab"));
   }
-
   char prefix_buffer[16];
   iree_host_size_t prefix_length = 0;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0,
-      iree_json_try_lookup_string(
-          model_json, IREE_SV("continuing_subword_prefix"), IREE_SV("##"),
-          iree_make_mutable_string_view(prefix_buffer, sizeof(prefix_buffer)),
-          &prefix_length));
-
-  int64_t max_input_chars_per_word = 0;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_json_try_lookup_int64(model_json,
-                                     IREE_SV("max_input_chars_per_word"), 100,
-                                     &max_input_chars_per_word));
-  if (max_input_chars_per_word <= 0) {
-    IREE_RETURN_AND_END_ZONE(
-        z0,
-        iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                         "max_input_chars_per_word must be > 0, got %" PRId64,
-                         max_input_chars_per_word));
-  }
+      z0, iree_json_unescape_string(fields.prefix, sizeof(prefix_buffer),
+                                    prefix_buffer, &prefix_length));
 
   iree_tokenizer_vocab_t* vocab = NULL;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0,
-      iree_tokenizer_parse_word_vocab("WordPiece", vocab_json, unk_token_raw,
-                                      added_tokens, allocator, &vocab));
+      z0, iree_tokenizer_parse_word_vocab("WordPiece", fields.vocab,
+                                          fields.unknown_token, added_tokens,
+                                          allocator, &vocab));
   iree_status_t status = iree_tokenizer_wordpiece_model_allocate(
       vocab, iree_make_string_view(prefix_buffer, prefix_length),
-      (iree_host_size_t)max_input_chars_per_word,
-      IREE_TOKENIZER_WORDPIECE_FLAG_NONE, allocator, out_model);
+      fields.max_input_chars_per_word, IREE_TOKENIZER_WORDPIECE_FLAG_NONE,
+      allocator, out_model);
   if (iree_status_is_ok(status)) {
     *out_vocab = vocab;
   } else {

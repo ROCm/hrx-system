@@ -15,7 +15,7 @@
 // Value Consumption
 //===----------------------------------------------------------------------===//
 
-// Forward declaration for mutual recursion.
+// Consumes the value at the current non-whitespace, non-comment byte.
 static iree_status_t iree_json_consume_value_impl(
     iree_string_view_t* str, iree_host_size_t depth,
     iree_string_view_t* out_value);
@@ -320,7 +320,7 @@ static iree_status_t iree_json_consume_object_impl(
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "missing object member separator");
     }
-    // Scan ahead to get the value span.
+    IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(str));
     iree_string_view_t value = iree_string_view_empty();
     IREE_RETURN_IF_ERROR(iree_json_consume_value_impl(str, depth + 1, &value));
     // Skip whitespace/comments before comma or closing brace.
@@ -401,8 +401,6 @@ iree_status_t iree_json_consume_array(iree_string_view_t* str,
 static iree_status_t iree_json_consume_value_impl(
     iree_string_view_t* str, iree_host_size_t depth,
     iree_string_view_t* out_value) {
-  *out_value = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(str));
   if (str->size == 0) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "expected JSON value");
@@ -431,7 +429,8 @@ static iree_status_t iree_json_consume_value_impl(
 
 iree_status_t iree_json_consume_value(iree_string_view_t* str,
                                       iree_string_view_t* out_value) {
-  iree_json_skip_bom(str);
+  *out_value = iree_string_view_empty();
+  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(str));
   return iree_json_consume_value_impl(str, /*depth=*/0, out_value);
 }
 
@@ -439,128 +438,122 @@ iree_status_t iree_json_consume_value(iree_string_view_t* str,
 // Object Operations
 //===----------------------------------------------------------------------===//
 
-iree_status_t iree_json_enumerate_object(iree_string_view_t object_value,
-                                         iree_json_object_visitor_fn_t visitor,
-                                         void* user_data) {
-  iree_string_view_t str = object_value;
+// Consume a complete object member value or array element before exposing it
+// to a visitor. A visitor can stop the walk, so checking the separator after
+// the callback would let lookup accept a prefix of a malformed token.
+static iree_status_t iree_json_consume_element(iree_string_view_t* str,
+                                               char terminator,
+                                               iree_string_view_t* out_value) {
+  IREE_RETURN_IF_ERROR(
+      iree_json_consume_value_impl(str, /*depth=*/1, out_value));
+  IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(str));
+  if (!iree_string_view_consume_prefix_char(str, ',') &&
+      !iree_string_view_starts_with_char(*str, terminator)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "expected ',' or '%c' after JSON value",
+                            terminator);
+  }
+  return iree_ok_status();
+}
+
+// A complete walk stops on the closing delimiter. The common case is a
+// borrowed value span ending exactly there. A document may have a JSONC tail.
+static iree_status_t iree_json_finish_container(iree_string_view_t tail,
+                                                iree_status_t status) {
+  if (iree_status_is_cancelled(status)) {
+    iree_status_ignore(status);
+    return iree_ok_status();
+  }
+  if (!iree_status_is_ok(status) || tail.size == 1) {
+    return status;
+  }
+  tail = iree_string_view_remove_prefix(tail, 1);
+  IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&tail));
+  if (tail.size) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "unexpected content after JSON container");
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t iree_json_enumerate_object_impl(
+    iree_string_view_t str, iree_json_object_visitor_fn_t visitor,
+    iree_json_object_visitor_typed_fn_t typed_visitor, void* user_data) {
   if (!iree_string_view_consume_prefix_char(&str, '{')) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "missing object {");
   }
   IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-  bool cancelled = false;
-  while (!iree_string_view_is_empty(str)) {
-    // Check for end of object.
-    if (iree_string_view_starts_with_char(str, '}')) {
-      break;
-    }
-    // Try to parse key string.
+  iree_status_t status = iree_ok_status();
+  while (!iree_string_view_starts_with_char(str, '}')) {
     iree_string_view_t key = iree_string_view_empty();
     IREE_RETURN_IF_ERROR(iree_json_consume_string(&str, &key));
     IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-    // Expect : separator.
     if (!iree_string_view_consume_prefix_char(&str, ':')) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "missing object member separator");
     }
-    // Scan ahead to get the value span.
+    IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
+    const char* token = str.data;
     iree_string_view_t value = iree_string_view_empty();
-    IREE_RETURN_IF_ERROR(iree_json_consume_value(&str, &value));
-    // Emit the key-value pair.
-    iree_status_t status = visitor(user_data, key, value);
-    if (iree_status_is_cancelled(status)) {
-      iree_status_ignore(status);
-      cancelled = true;
-      break;
-    }
-    IREE_RETURN_IF_ERROR(status);
-    // Skip whitespace/comments before comma or closing brace.
-    IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-    // If there's a comma then continue to next member (trailing commas
-    // allowed).
-    if (!iree_string_view_consume_prefix_char(&str, ',')) {
+    IREE_RETURN_IF_ERROR(iree_json_consume_element(&str, '}', &value));
+    status = typed_visitor
+                 ? typed_visitor(user_data, key,
+                                 iree_json_infer_value_type(*token), value)
+                 : visitor(user_data, key, value);
+    if (!iree_status_is_ok(status)) {
       break;
     }
     IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
   }
-  // Verify closing brace (unless cancelled early).
-  if (!cancelled && !iree_string_view_starts_with_char(str, '}')) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "missing object }");
-  }
-  return iree_ok_status();
+  return iree_json_finish_container(str, status);
+}
+
+iree_status_t iree_json_enumerate_object(iree_string_view_t object_value,
+                                         iree_json_object_visitor_fn_t visitor,
+                                         void* user_data) {
+  return iree_json_enumerate_object_impl(object_value, visitor, NULL,
+                                         user_data);
 }
 
 iree_status_t iree_json_enumerate_object_typed(
     iree_string_view_t object_value,
     iree_json_object_visitor_typed_fn_t visitor, void* user_data) {
-  iree_string_view_t str = object_value;
-  if (!iree_string_view_consume_prefix_char(&str, '{')) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "missing object {");
-  }
-  IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-  bool cancelled = false;
-  while (!iree_string_view_is_empty(str)) {
-    // Check for end of object.
-    if (iree_string_view_starts_with_char(str, '}')) {
-      break;
-    }
-    // Try to parse key string.
-    iree_string_view_t key = iree_string_view_empty();
-    IREE_RETURN_IF_ERROR(iree_json_consume_string(&str, &key));
-    IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-    // Expect : separator.
-    if (!iree_string_view_consume_prefix_char(&str, ':')) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "missing object member separator");
-    }
-    IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-    if (iree_string_view_is_empty(str)) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "expected object member value");
-    }
-    // Infer the value type from the first character BEFORE consuming.
-    // This allows distinguishing string "{" from object { at the lexical level.
-    iree_json_value_type_t type = iree_json_infer_value_type(str.data[0]);
-    // Scan ahead to get the value span.
-    iree_string_view_t value = iree_string_view_empty();
-    IREE_RETURN_IF_ERROR(iree_json_consume_value(&str, &value));
-    // Emit the key-value pair with its type.
-    iree_status_t status = visitor(user_data, key, type, value);
-    if (iree_status_is_cancelled(status)) {
-      iree_status_ignore(status);
-      cancelled = true;
-      break;
-    }
-    IREE_RETURN_IF_ERROR(status);
-    // Skip whitespace/comments before comma or closing brace.
-    IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-    // If there's a comma then continue to next member (trailing commas
-    // allowed).
-    if (!iree_string_view_consume_prefix_char(&str, ',')) {
-      break;
-    }
-    IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-  }
-  // Verify closing brace (unless cancelled early).
-  if (!cancelled && !iree_string_view_starts_with_char(str, '}')) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "missing object }");
+  return iree_json_enumerate_object_impl(object_value, NULL, visitor,
+                                         user_data);
+}
+
+typedef struct iree_json_member_t {
+  // Exact key spelling to match.
+  iree_string_view_t key;
+  // Source type, defaulting to JSON null for an absent member.
+  iree_json_value_type_t type;
+  // Borrowed value. Even "" has a data pointer, so NULL denotes absence.
+  iree_string_view_t value;
+} iree_json_member_t;
+
+static iree_status_t iree_json_lookup_member_visitor(
+    void* user_data, iree_string_view_t key, iree_json_value_type_t type,
+    iree_string_view_t value) {
+  iree_json_member_t* member = (iree_json_member_t*)user_data;
+  if (iree_string_view_equal(key, member->key)) {
+    member->type = type;
+    member->value = value;
+    return iree_status_from_code(IREE_STATUS_CANCELLED);
   }
   return iree_ok_status();
 }
 
-typedef struct iree_json_lookup_object_value_state_t {
-  iree_string_view_t key;
-  iree_string_view_t* value;
-  bool found;
-} iree_json_lookup_object_value_state_t;
-
-static iree_status_t iree_json_lookup_object_value_visitor(
-    void* user_data, iree_string_view_t key, iree_string_view_t value) {
-  iree_json_lookup_object_value_state_t* state =
-      (iree_json_lookup_object_value_state_t*)user_data;
-  if (iree_string_view_equal(key, state->key)) {
-    *state->value = value;
-    state->found = true;
-    return iree_status_from_code(IREE_STATUS_CANCELLED);
+static iree_status_t iree_json_lookup_member(iree_string_view_t object_value,
+                                             iree_string_view_t key,
+                                             bool required,
+                                             iree_json_member_t* out_member) {
+  *out_member =
+      (iree_json_member_t){.key = key, .type = IREE_JSON_VALUE_TYPE_NULL};
+  IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
+      object_value, iree_json_lookup_member_visitor, out_member));
+  if (required && !out_member->value.data) {
+    return iree_make_status(IREE_STATUS_NOT_FOUND, "JSON key '%.*s' not found",
+                            (int)key.size, key.data);
   }
   return iree_ok_status();
 }
@@ -568,125 +561,63 @@ static iree_status_t iree_json_lookup_object_value_visitor(
 iree_status_t iree_json_lookup_object_value(iree_string_view_t object_value,
                                             iree_string_view_t key,
                                             iree_string_view_t* out_value) {
-  *out_value = iree_string_view_empty();
-  iree_json_lookup_object_value_state_t state = {
-      .key = key,
-      .value = out_value,
-      .found = false,
-  };
-  IREE_RETURN_IF_ERROR(iree_json_enumerate_object(
-      object_value, iree_json_lookup_object_value_visitor, &state));
-  if (!state.found) {
-    return iree_make_status(IREE_STATUS_NOT_FOUND, "JSON key '%.*s' not found",
-                            (int)key.size, key.data);
-  }
-  return iree_ok_status();
+  iree_json_member_t member;
+  iree_status_t status =
+      iree_json_lookup_member(object_value, key, /*required=*/true, &member);
+  *out_value = member.value;
+  return status;
 }
 
 iree_status_t iree_json_try_lookup_object_value(iree_string_view_t object_value,
                                                 iree_string_view_t key,
                                                 iree_string_view_t* out_value) {
-  *out_value = iree_string_view_empty();
-  iree_json_lookup_object_value_state_t state = {
-      .key = key,
-      .value = out_value,
-      .found = false,
-  };
-  return iree_json_enumerate_object(
-      object_value, iree_json_lookup_object_value_visitor, &state);
+  iree_json_member_t member;
+  iree_status_t status =
+      iree_json_lookup_member(object_value, key, /*required=*/false, &member);
+  *out_value = member.value;
+  return status;
 }
 
 //===----------------------------------------------------------------------===//
 // Array Operations
 //===----------------------------------------------------------------------===//
 
-iree_status_t iree_json_enumerate_array(iree_string_view_t array_value,
-                                        iree_json_array_visitor_fn_t visitor,
-                                        void* user_data) {
-  iree_string_view_t str = array_value;
+static iree_status_t iree_json_enumerate_array_impl(
+    iree_string_view_t str, iree_json_array_visitor_fn_t visitor,
+    iree_json_array_visitor_typed_fn_t typed_visitor, void* user_data) {
   if (!iree_string_view_consume_prefix_char(&str, '[')) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "missing array [");
   }
   IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
   iree_host_size_t index = 0;
-  bool cancelled = false;
-  while (!iree_string_view_is_empty(str)) {
-    // Check for end of array.
-    if (iree_string_view_starts_with_char(str, ']')) {
-      break;
-    }
-    // Get the array element.
+  iree_status_t status = iree_ok_status();
+  while (!iree_string_view_starts_with_char(str, ']')) {
+    const char* token = str.data;
     iree_string_view_t value = iree_string_view_empty();
-    IREE_RETURN_IF_ERROR(iree_json_consume_value(&str, &value));
-    // Emit the element.
-    iree_status_t status = visitor(user_data, index, value);
-    if (iree_status_is_cancelled(status)) {
-      iree_status_ignore(status);
-      cancelled = true;
+    IREE_RETURN_IF_ERROR(iree_json_consume_element(&str, ']', &value));
+    status = typed_visitor
+                 ? typed_visitor(user_data, index,
+                                 iree_json_infer_value_type(*token), value)
+                 : visitor(user_data, index, value);
+    if (!iree_status_is_ok(status)) {
       break;
     }
-    IREE_RETURN_IF_ERROR(status);
     ++index;
-    // Skip whitespace/comments before comma or closing bracket.
-    IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-    // If there's a comma then continue to next element (trailing commas
-    // allowed).
-    if (!iree_string_view_consume_prefix_char(&str, ',')) {
-      break;
-    }
     IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
   }
-  // Verify closing bracket (unless cancelled early).
-  if (!cancelled && !iree_string_view_starts_with_char(str, ']')) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "missing array ]");
-  }
-  return iree_ok_status();
+  return iree_json_finish_container(str, status);
+}
+
+iree_status_t iree_json_enumerate_array(iree_string_view_t array_value,
+                                        iree_json_array_visitor_fn_t visitor,
+                                        void* user_data) {
+  return iree_json_enumerate_array_impl(array_value, visitor, NULL, user_data);
 }
 
 iree_status_t iree_json_enumerate_array_typed(
     iree_string_view_t array_value, iree_json_array_visitor_typed_fn_t visitor,
     void* user_data) {
-  iree_string_view_t str = array_value;
-  if (!iree_string_view_consume_prefix_char(&str, '[')) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "missing array [");
-  }
-  IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-  iree_host_size_t index = 0;
-  bool cancelled = false;
-  while (!iree_string_view_is_empty(str)) {
-    // Check for end of array.
-    if (iree_string_view_starts_with_char(str, ']')) {
-      break;
-    }
-    // Infer the value type from the first character BEFORE consuming.
-    // This allows distinguishing string "[" from array [ at the lexical level.
-    iree_json_value_type_t type = iree_json_infer_value_type(str.data[0]);
-    // Get the array element.
-    iree_string_view_t value = iree_string_view_empty();
-    IREE_RETURN_IF_ERROR(iree_json_consume_value(&str, &value));
-    // Emit the element with its type.
-    iree_status_t status = visitor(user_data, index, type, value);
-    if (iree_status_is_cancelled(status)) {
-      iree_status_ignore(status);
-      cancelled = true;
-      break;
-    }
-    IREE_RETURN_IF_ERROR(status);
-    ++index;
-    // Skip whitespace/comments before comma or closing bracket.
-    IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-    // If there's a comma then continue to next element (trailing commas
-    // allowed).
-    if (!iree_string_view_consume_prefix_char(&str, ',')) {
-      break;
-    }
-    IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-  }
-  // Verify closing bracket (unless cancelled early).
-  if (!cancelled && !iree_string_view_starts_with_char(str, ']')) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "missing array ]");
-  }
-  return iree_ok_status();
+  return iree_json_enumerate_array_impl(array_value, NULL, visitor, user_data);
 }
 
 typedef struct iree_json_array_length_state_t {
@@ -1133,62 +1064,90 @@ iree_status_t iree_json_parse_bool(iree_string_view_t value, bool* out) {
                           (int)value.size, value.data);
 }
 
+static iree_status_t iree_json_member_as_bool(const iree_json_member_t* member,
+                                              bool* out) {
+  if (member->type != IREE_JSON_VALUE_TYPE_TRUE &&
+      member->type != IREE_JSON_VALUE_TYPE_FALSE) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "expected boolean for JSON key '%.*s'",
+                            (int)member->key.size, member->key.data);
+  }
+  *out = member->type == IREE_JSON_VALUE_TYPE_TRUE;
+  return iree_ok_status();
+}
+
+static iree_status_t iree_json_member_as_int64(const iree_json_member_t* member,
+                                               int64_t* out) {
+  if (member->type != IREE_JSON_VALUE_TYPE_NUMBER) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "expected integer for JSON key '%.*s'",
+                            (int)member->key.size, member->key.data);
+  }
+  return iree_json_parse_int64(member->value, out);
+}
+
+static iree_status_t iree_json_member_as_string(
+    const iree_json_member_t* member, iree_mutable_string_view_t buffer,
+    iree_host_size_t* out_length) {
+  if (member->type != IREE_JSON_VALUE_TYPE_STRING) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "expected string for JSON key '%.*s'",
+                            (int)member->key.size, member->key.data);
+  }
+  return iree_json_unescape_string(member->value, buffer.size, buffer.data,
+                                   out_length);
+}
+
 iree_status_t iree_json_lookup_bool(iree_string_view_t object_value,
                                     iree_string_view_t key, bool* out) {
-  iree_string_view_t value = iree_string_view_empty();
+  iree_json_member_t member;
   IREE_RETURN_IF_ERROR(
-      iree_json_lookup_object_value(object_value, key, &value));
-  if (iree_string_view_equal(value, IREE_SV("null"))) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "required field '%.*s' must not be null",
-                            (int)key.size, key.data);
-  }
-  return iree_json_parse_bool(value, out);
+      iree_json_lookup_member(object_value, key, /*required=*/true, &member));
+  return iree_json_member_as_bool(&member, out);
+}
+
+iree_status_t iree_json_lookup_int64(iree_string_view_t object_value,
+                                     iree_string_view_t key, int64_t* out) {
+  iree_json_member_t member;
+  IREE_RETURN_IF_ERROR(
+      iree_json_lookup_member(object_value, key, /*required=*/true, &member));
+  return iree_json_member_as_int64(&member, out);
 }
 
 iree_status_t iree_json_lookup_string(iree_string_view_t object_value,
                                       iree_string_view_t key,
                                       iree_mutable_string_view_t buffer,
                                       iree_host_size_t* out_length) {
-  iree_string_view_t value = iree_string_view_empty();
+  iree_json_member_t member;
   IREE_RETURN_IF_ERROR(
-      iree_json_lookup_object_value(object_value, key, &value));
-  if (iree_string_view_equal(value, IREE_SV("null"))) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "required field '%.*s' must not be null",
-                            (int)key.size, key.data);
-  }
-  // The value from iree_json_lookup_object_value for strings is the content
-  // between quotes (inner content with escape sequences still present).
-  return iree_json_unescape_string(value, buffer.size, buffer.data, out_length);
+      iree_json_lookup_member(object_value, key, /*required=*/true, &member));
+  return iree_json_member_as_string(&member, buffer, out_length);
 }
 
 iree_status_t iree_json_try_lookup_bool(iree_string_view_t object_value,
                                         iree_string_view_t key,
                                         bool default_value, bool* out) {
-  iree_string_view_t value = iree_string_view_empty();
+  iree_json_member_t member;
   IREE_RETURN_IF_ERROR(
-      iree_json_try_lookup_object_value(object_value, key, &value));
-  if (iree_string_view_is_empty(value) ||
-      iree_string_view_equal(value, IREE_SV("null"))) {
+      iree_json_lookup_member(object_value, key, /*required=*/false, &member));
+  if (member.type == IREE_JSON_VALUE_TYPE_NULL) {
     *out = default_value;
     return iree_ok_status();
   }
-  return iree_json_parse_bool(value, out);
+  return iree_json_member_as_bool(&member, out);
 }
 
 iree_status_t iree_json_try_lookup_int64(iree_string_view_t object_value,
                                          iree_string_view_t key,
                                          int64_t default_value, int64_t* out) {
-  iree_string_view_t value = iree_string_view_empty();
+  iree_json_member_t member;
   IREE_RETURN_IF_ERROR(
-      iree_json_try_lookup_object_value(object_value, key, &value));
-  if (iree_string_view_is_empty(value) ||
-      iree_string_view_equal(value, IREE_SV("null"))) {
+      iree_json_lookup_member(object_value, key, /*required=*/false, &member));
+  if (member.type == IREE_JSON_VALUE_TYPE_NULL) {
     *out = default_value;
     return iree_ok_status();
   }
-  return iree_json_parse_int64(value, out);
+  return iree_json_member_as_int64(&member, out);
 }
 
 iree_status_t iree_json_try_lookup_string(iree_string_view_t object_value,
@@ -1196,68 +1155,21 @@ iree_status_t iree_json_try_lookup_string(iree_string_view_t object_value,
                                           iree_string_view_t default_value,
                                           iree_mutable_string_view_t buffer,
                                           iree_host_size_t* out_length) {
-  // Manually parse to get raw value (with quotes for strings).
-  iree_string_view_t str = object_value;
-  if (!iree_string_view_consume_prefix_char(&str, '{')) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "missing object {");
-  }
-  IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-
-  bool found = false;
-  iree_string_view_t raw_value = iree_string_view_empty();
-  while (!iree_string_view_is_empty(str)) {
-    if (iree_string_view_starts_with_char(str, '}')) {
-      break;
-    }
-    // Parse key.
-    iree_string_view_t member_key = iree_string_view_empty();
-    IREE_RETURN_IF_ERROR(iree_json_consume_string(&str, &member_key));
-    IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-    if (!iree_string_view_consume_prefix_char(&str, ':')) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "missing object member separator");
-    }
-    IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-    // Record raw value span before consuming.
-    const char* value_start = str.data;
-    iree_string_view_t value = iree_string_view_empty();
-    IREE_RETURN_IF_ERROR(iree_json_consume_value(&str, &value));
-    if (iree_string_view_equal(member_key, key)) {
-      raw_value = iree_make_string_view(value_start, str.data - value_start);
-      found = true;
-      break;
-    }
-    IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-    if (!iree_string_view_consume_prefix_char(&str, ',')) {
-      break;
-    }
-    IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
-  }
-
-  // If not found or null, use default.
-  if (!found || iree_string_view_equal(raw_value, IREE_SV("null"))) {
-    if (default_value.size > buffer.size) {
-      *out_length = default_value.size;
+  iree_json_member_t member;
+  IREE_RETURN_IF_ERROR(
+      iree_json_lookup_member(object_value, key, /*required=*/false, &member));
+  if (member.type == IREE_JSON_VALUE_TYPE_NULL) {
+    *out_length = default_value.size;
+    if (buffer.data && default_value.size > buffer.size) {
       return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                               "buffer too small for default value");
     }
-    memcpy(buffer.data, default_value.data, default_value.size);
-    *out_length = default_value.size;
+    if (buffer.data && default_value.size) {
+      memcpy(buffer.data, default_value.data, default_value.size);
+    }
     return iree_ok_status();
   }
-
-  // Value must be a string (starts with quote).
-  if (raw_value.size < 2 || raw_value.data[0] != '"') {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "expected string value for key '%.*s'",
-                            (int)key.size, key.data);
-  }
-
-  // Strip surrounding quotes and unescape.
-  iree_string_view_t content =
-      iree_string_view_substr(raw_value, 1, raw_value.size - 2);
-  return iree_json_unescape_string(content, buffer.size, buffer.data,
-                                   out_length);
+  return iree_json_member_as_string(&member, buffer, out_length);
 }
 
 //===----------------------------------------------------------------------===//

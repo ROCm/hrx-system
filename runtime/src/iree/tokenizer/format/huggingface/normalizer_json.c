@@ -7,6 +7,7 @@
 #include "iree/tokenizer/format/huggingface/normalizer_json.h"
 
 #include "iree/base/internal/json.h"
+#include "iree/tokenizer/format/huggingface/pattern_json.h"
 #include "iree/tokenizer/normalizer/bert.h"
 #include "iree/tokenizer/normalizer/lowercase.h"
 #include "iree/tokenizer/normalizer/nfc.h"
@@ -447,20 +448,10 @@ static iree_status_t iree_tokenizer_parse_bert_normalizer(
     flags |= IREE_TOKENIZER_BERT_NORMALIZER_FLAG_LOWERCASE;
   }
 
-  // Parse strip_accents (default null, meaning same as lowercase).
-  // HuggingFace serializes this as: true, false, or null.
-  bool strip_accents = lowercase;
-  iree_string_view_t strip_accents_value = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_try_lookup_object_value(
-      normalizer_value, IREE_SV("strip_accents"), &strip_accents_value));
-  if (strip_accents_value.size > 0) {
-    if (iree_string_view_equal(strip_accents_value, IREE_SV("true"))) {
-      strip_accents = true;
-    } else if (iree_string_view_equal(strip_accents_value, IREE_SV("false"))) {
-      strip_accents = false;
-    }
-    // "null" or missing: strip_accents stays as lowercase value.
-  }
+  // Missing and null strip_accents inherit the lowercase setting.
+  bool strip_accents;
+  IREE_RETURN_IF_ERROR(iree_json_try_lookup_bool(
+      normalizer_value, IREE_SV("strip_accents"), lowercase, &strip_accents));
   if (strip_accents) {
     flags |= IREE_TOKENIZER_BERT_NORMALIZER_FLAG_STRIP_ACCENTS;
   }
@@ -473,12 +464,7 @@ static iree_status_t iree_tokenizer_parse_bert_normalizer(
 // Replace Normalizer
 //===----------------------------------------------------------------------===//
 
-// Maximum regex pattern length for Replace normalizer parsing.
-// This is a parsing buffer limit, not a runtime constraint. HuggingFace regex
-// patterns in Replace normalizers are typically short (e.g., "\s+" for
-// whitespace normalization). 64 bytes provides room for most patterns.
-// Note: Regex Replace is currently UNIMPLEMENTED; this limit only affects
-// validation before the UNIMPLEMENTED error is returned.
+// Maximum unescaped regex pattern size for a Replace normalizer.
 #define IREE_TOKENIZER_REPLACE_MAX_REGEX_PATTERN 64
 
 // Parses a Replace normalizer.
@@ -488,9 +474,6 @@ static iree_status_t iree_tokenizer_parse_bert_normalizer(
 //     "pattern": {"String": "..."} or {"Regex": "..."},
 //     "content": "..."
 //   }
-//
-// Only String patterns are currently supported; Regex patterns return
-// IREE_STATUS_UNIMPLEMENTED.
 static iree_status_t iree_tokenizer_parse_replace_normalizer(
     iree_string_view_t normalizer_value, iree_allocator_t allocator,
     iree_tokenizer_normalizer_t** out_normalizer) {
@@ -504,92 +487,39 @@ static iree_status_t iree_tokenizer_parse_replace_normalizer(
   IREE_RETURN_IF_ERROR(iree_json_validate_object_keys(
       normalizer_value, kAllowedKeys, IREE_ARRAYSIZE(kAllowedKeys)));
 
-  // Look up the pattern object.
-  iree_string_view_t pattern_obj = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_lookup_object_value(
-      normalizer_value, IREE_SV("pattern"), &pattern_obj));
+  iree_tokenizer_huggingface_pattern_t source;
+  IREE_RETURN_IF_ERROR(
+      iree_tokenizer_huggingface_lookup_pattern(normalizer_value, &source));
+  char pattern_buffer[iree_max(IREE_TOKENIZER_REPLACE_MAX_PATTERN,
+                               IREE_TOKENIZER_REPLACE_MAX_REGEX_PATTERN)];
+  iree_host_size_t pattern_capacity =
+      source.is_regex ? IREE_TOKENIZER_REPLACE_MAX_REGEX_PATTERN
+                      : IREE_TOKENIZER_REPLACE_MAX_PATTERN;
+  iree_host_size_t pattern_length = 0;
+  IREE_RETURN_IF_ERROR(iree_json_unescape_string(
+      source.escaped, pattern_capacity, pattern_buffer, &pattern_length));
+  iree_string_view_t pattern =
+      iree_make_string_view(pattern_buffer, pattern_length);
 
-  // Validate pattern object keys (only String or Regex allowed).
-  static const iree_string_view_t kPatternAllowedKeys[] = {
-      IREE_SVL("String"),
-      IREE_SVL("Regex"),
-  };
-  IREE_RETURN_IF_ERROR(iree_json_validate_object_keys(
-      pattern_obj, kPatternAllowedKeys, IREE_ARRAYSIZE(kPatternAllowedKeys)));
+  char content_buffer[iree_max(IREE_TOKENIZER_REPLACE_MAX_CONTENT,
+                               IREE_TOKENIZER_REGEX_REPLACE_MAX_CONTENT)];
+  iree_host_size_t content_capacity =
+      source.is_regex ? IREE_TOKENIZER_REGEX_REPLACE_MAX_CONTENT
+                      : IREE_TOKENIZER_REPLACE_MAX_CONTENT;
+  iree_host_size_t content_length = 0;
+  IREE_RETURN_IF_ERROR(iree_json_lookup_string(
+      normalizer_value, IREE_SV("content"),
+      iree_make_mutable_string_view(content_buffer, content_capacity),
+      &content_length));
+  iree_string_view_t content =
+      iree_make_string_view(content_buffer, content_length);
 
-  // Check if "String" key exists (literal string replacement).
-  // Use iree_json_try_lookup_object_value to detect presence (returns empty
-  // string_view if key not found), then unescape the value separately.
-  iree_string_view_t string_value = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_try_lookup_object_value(
-      pattern_obj, IREE_SV("String"), &string_value));
-  if (string_value.size > 0) {
-    // String key exists - unescape and validate.
-    char pattern_buffer[IREE_TOKENIZER_REPLACE_MAX_PATTERN];
-    iree_host_size_t pattern_length = 0;
-    IREE_RETURN_IF_ERROR(iree_json_unescape_string(
-        string_value, sizeof(pattern_buffer), pattern_buffer, &pattern_length));
-
-    if (pattern_length == 0) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "Replace normalizer String pattern cannot be "
-          "empty; use content \"\" with a non-empty pattern "
-          "to delete occurrences");
-    }
-    iree_string_view_t pattern =
-        iree_make_string_view(pattern_buffer, pattern_length);
-
-    // Parse the content field.
-    char content_buffer[IREE_TOKENIZER_REPLACE_MAX_CONTENT];
-    iree_host_size_t content_length = 0;
-    IREE_RETURN_IF_ERROR(iree_json_lookup_string(
-        normalizer_value, IREE_SV("content"),
-        iree_make_mutable_string_view(content_buffer, sizeof(content_buffer)),
-        &content_length));
-    iree_string_view_t content =
-        iree_make_string_view(content_buffer, content_length);
-
-    return iree_tokenizer_normalizer_replace_allocate(
+  if (source.is_regex) {
+    return iree_tokenizer_normalizer_regex_replace_allocate(
         pattern, content, allocator, out_normalizer);
   }
-
-  // Check if "Regex" key exists.
-  iree_string_view_t regex_value = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_try_lookup_object_value(
-      pattern_obj, IREE_SV("Regex"), &regex_value));
-  if (regex_value.size > 0) {
-    // Regex key exists - unescape and validate.
-    char regex_buffer[IREE_TOKENIZER_REPLACE_MAX_REGEX_PATTERN];
-    iree_host_size_t regex_length = 0;
-    IREE_RETURN_IF_ERROR(iree_json_unescape_string(
-        regex_value, sizeof(regex_buffer), regex_buffer, &regex_length));
-
-    if (regex_length == 0) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "Replace normalizer Regex pattern cannot be empty");
-    }
-    iree_string_view_t regex_pattern =
-        iree_make_string_view(regex_buffer, regex_length);
-
-    // Parse content.
-    char content_buffer[IREE_TOKENIZER_REGEX_REPLACE_MAX_CONTENT];
-    iree_host_size_t content_length = 0;
-    IREE_RETURN_IF_ERROR(iree_json_lookup_string(
-        normalizer_value, IREE_SV("content"),
-        iree_make_mutable_string_view(content_buffer, sizeof(content_buffer)),
-        &content_length));
-    iree_string_view_t content =
-        iree_make_string_view(content_buffer, content_length);
-
-    return iree_tokenizer_normalizer_regex_replace_allocate(
-        regex_pattern, content, allocator, out_normalizer);
-  }
-
-  return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                          "Replace normalizer pattern must be either "
-                          "{\"String\": \"...\"} or {\"Regex\": \"...\"}");
+  return iree_tokenizer_normalizer_replace_allocate(pattern, content, allocator,
+                                                    out_normalizer);
 }
 
 //===----------------------------------------------------------------------===//
