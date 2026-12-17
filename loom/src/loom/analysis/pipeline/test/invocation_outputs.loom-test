@@ -1,0 +1,106 @@
+// RUN: with-checks emit pipeline-invocations @ordered phases
+
+// The writes at 0 and 4 overlap in address but finish in order. An
+// opaque outer worker and an independent reader only observe their
+// respective workers. Finally an independent writer overlaps both
+// ordered children, so the cut between them cannot separate its writes.
+func.decl @inspect()
+
+func.def @observe() {
+  func.call @inspect() : ()
+  func.return
+}
+
+func.def @produce(%records: channel<tile<4xi32>>) {
+  %writer, %target = channel.reserve %records : channel<tile<4xi32>> -> (write<tile<4xi32>>, view<4xi32>)
+  %v = scalar.constant 1 : i32
+  %data = vector.splat %v : vector<4xi32>
+  vector.store %data, %target[0] : vector<4xi32>, view<4xi32>
+  channel.publish %writer : write<tile<4xi32>>
+  func.return
+}
+
+func.def @write(%records: channel<tile<4xi32>>, %output: buffer, %origin: offset) {
+  %read, %record = channel.acquire %records : channel<tile<4xi32>> -> (read<tile<4xi32>>, view<4xi32>)
+  %destination = buffer.view %output[%origin] : buffer -> view<4xi32>
+  %copy = kernel.async.copy %record to %destination {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<4xi32> to view<4xi32> -> kernel.async.token
+  %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+  kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+  channel.release %read : read<tile<4xi32>>
+  func.return
+}
+
+pipeline.def @phase() run(%pool: pool, %output: buffer, %origin: offset) {
+  %base = index.constant 0 : offset
+  %bytes = index.constant 16 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%pool) align(16) %bytes : buffer
+  %slot = buffer.view %storage[%base] : buffer -> view<1x4xi32>
+  %records = channel.bind<fifo> %slot, %capacity : view<1x4xi32>, index -> channel<tile<4xi32>>
+  pipeline.strand workers([0], [1], [1]) {
+    func.call @produce(%records) : (channel<tile<4xi32>>)
+  }
+  pipeline.strand workers([1], [1], [1]) {
+    func.call @write(%records, %output, %origin) : (channel<tile<4xi32>>, buffer, offset)
+  }
+}
+
+pipeline.def @observed() run(%pool: pool, %output: buffer, %origin: offset) {
+  pipeline.serial {
+    pipeline.compose @phase(%pool, %output, %origin) : (pool, buffer, offset)
+  }
+  pipeline.strand workers([2], [1], [1]) {
+    func.call @observe() : ()
+  }
+}
+
+func.def @peek(%output: buffer, %origin: offset) {
+  %source = buffer.view %output[%origin] : buffer -> view<4xi32>
+  %value = view.load %source[0] : view<4xi32> -> i32
+  func.return
+}
+
+pipeline.def @reader() run(%output: buffer, %origin: offset) {
+  pipeline.strand workers([2], [1], [1]) {
+    func.call @peek(%output, %origin) : (buffer, offset)
+  }
+}
+
+pipeline.def @shared() run(%pool: pool, %output: buffer, %origin: offset) {
+  pipeline.compose @phase(%pool, %output, %origin) : (pool, buffer, offset)
+  pipeline.compose @reader(%output, %origin) : (buffer, offset)
+}
+
+pipeline.def @overlap() run(%pool: pool, %output: buffer) {
+  %outer = index.constant 16 : offset
+  %first = index.constant 20 : offset
+  %last = index.constant 24 : offset
+  pipeline.compose @phase(%pool, %output, %outer) : (pool, buffer, offset)
+  pipeline.serial {
+    pipeline.compose @phase(%pool, %output, %first) : (pool, buffer, offset)
+    pipeline.compose @phase(%pool, %output, %last) : (pool, buffer, offset)
+  }
+}
+
+pipeline.def public @ordered() run(%pool: pool, %result: buffer) {
+  %scope = buffer.assume.noalias %result : buffer
+  %output = buffer.assume.memory_space<global> %scope : buffer
+  %start = index.constant 0 : offset
+  %shifted = index.constant 4 : offset
+  %left = index.constant 8 : offset
+  %right = index.constant 12 : offset
+  pipeline.serial {
+    pipeline.compose @observed(%pool, %output, %left) : (pool, buffer, offset)
+    pipeline.compose @phase(%pool, %output, %start) : (pool, buffer, offset)
+    pipeline.compose @phase(%pool, %output, %shifted) : (pool, buffer, offset)
+    pipeline.compose @shared(%pool, %output, %right) : (pool, buffer, offset)
+    pipeline.compose @overlap(%pool, %output) : (pool, buffer)
+  }
+}
+
+// ----
+CHECK: *destination_offset=8 * exclusive=no
+CHECK: *destination_offset=0 * exclusive=yes
+CHECK: *destination_offset=4 * exclusive=yes
+CHECK: *destination_offset=12 * exclusive=no
+CHECK: *destination_offset=24 * exclusive=no

@@ -48,10 +48,16 @@ typedef struct loom_aie4_switch_t {
   uint32_t base;
   // Sources already put into circuit mode by this entry.
   uint32_t enabled;
-  // Programmable destinations covered by the master table.
-  uint32_t master_mask;
-  // Destinations to disconnect once this group of transfers drains.
-  uint32_t active;
+  // Programmable masters with unknown selections on first use.
+  uint32_t inherited;
+  // Masters left connected by this entry, including idle circuits.
+  uint32_t connected;
+  // Physical slave selected by each connected master.
+  uint8_t selectors[32];
+  // Masters needed by the group being established.
+  uint32_t requested;
+  // Slaves that will carry traffic in that group.
+  uint32_t flowing;
 } loom_aie4_switch_t;
 
 typedef struct loom_aie4_controller_t {
@@ -63,8 +69,10 @@ typedef struct loom_aie4_controller_t {
   loom_aie4_page_t* tail;
   // Circuit planner reused after each group of transfers drains.
   loom_xdna_array_route_builder_t routes;
-  // Switches traversed by the current group, indexed by physical tile.
-  uint64_t active_switches;
+  // Switches with connected masters, indexed by physical tile.
+  uint64_t connected_switches;
+  // DMA channels released from reset, indexed by direction and array ordinal.
+  uint64_t enabled_channels[2];
   // Shim, memory and compute switch state across successive drained groups.
   loom_aie4_switch_t
       switches[LOOM_AIE4_COLUMN_LIMIT * (2 + LOOM_AIE4_COMPUTE_ROWS)];
@@ -222,8 +230,8 @@ typedef struct loom_aie4_endpoint_t {
   loom_aie4_dma_engine_t engine;
   // Selector within this engine's native descriptor pool.
   uint8_t slot;
-  // Sender channel retained when a circuit has multiple receivers.
-  uint8_t channel;
+  // Channel ordinal in this direction across the whole partition.
+  uint8_t ordinal;
   // Additional executions of this descriptor across the entire queue.
   uint16_t repeats;
 } loom_aie4_endpoint_t;
@@ -328,7 +336,8 @@ static bool loom_aie4_connect(loom_aie4_controller_t* job, uint64_t occupied[2],
   // A nonempty tree extends the existing sender's route. Its engine and
   // descriptor stay reserved, including a memory engine with a private pool.
   const bool extend = tree->root_index != 0;
-  const uint8_t first = extend ? endpoints[0].channel : 0;
+  const uint8_t first =
+      extend ? (uint8_t)(endpoints[0].ordinal - send_base) : 0;
   const uint8_t end = extend ? first + 1 : src->dma.channel_counts[0];
   for (uint8_t i = first; i < end; ++i) {
     const uint64_t sender = UINT64_C(1) << (send_base + i);
@@ -346,7 +355,8 @@ static bool loom_aie4_connect(loom_aie4_controller_t* job, uint64_t occupied[2],
       }
       occupied[0] |= sender;
       occupied[1] |= receiver;
-      endpoints[0].channel = i;
+      endpoints[0].ordinal = (uint8_t)(send_base + i);
+      endpoints[1].ordinal = (uint8_t)(receive_base + j);
       endpoints[0].engine = loom_aie4_dma_engine(
           src->kind, LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM, i);
       endpoints[1].engine = loom_aie4_dma_engine(
@@ -363,23 +373,26 @@ static bool loom_aie4_connect(loom_aie4_controller_t* job, uint64_t occupied[2],
   return false;
 }
 
-static void loom_aie4_disable_masters(loom_aie4_controller_t* job,
-                                      const loom_aie4_switch_t* ports,
-                                      uint32_t mask) {
+static iree_status_t loom_aie4_disable_masters(loom_aie4_controller_t* job,
+                                               loom_aie4_switch_t* ports,
+                                               uint32_t mask) {
+  IREE_RETURN_IF_ERROR(
+      loom_aie4_reserve(job, 12 * iree_math_count_ones_u32(mask), 0));
+  ports->connected &= ~mask;
   for (; mask; mask &= mask - 1) {
     const uint32_t dst = iree_math_count_trailing_zeros_u32(mask);
     loom_aie4_write(job, ports->base + ports->masters[dst].offset, 0);
   }
+  return iree_ok_status();
 }
 
-// A previous program can leave several masters selecting one source. Even
-// an idle destination backpressures a multicast. Establish every data master
-// on each traversed switch before arming any endpoint, including SRAM fills.
+// Between drained groups the controller is the sole writer of switch
+// configuration. Each flowing slave must reach exactly the requested masters:
+// even one extra, idle receiver can backpressure the whole multicast.
 static iree_status_t loom_aie4_establish_routes(loom_aie4_controller_t* job) {
   const loom_xdna_array_family_t* family = job->routes.family;
   const uint32_t edges = (uint32_t)job->routes.route_count;
-  IREE_RETURN_IF_ERROR(loom_aie4_reserve(job, 24 * edges, 0));
-  uint64_t first = 0;
+  uint64_t traversed = 0;
   for (uint32_t i = 0; i < edges; ++i) {
     const loom_xdna_array_route_plan_t* edge = &job->routes.routes[i];
     const loom_xdna_tile_kind_t kind =
@@ -387,12 +400,10 @@ static iree_status_t loom_aie4_establish_routes(loom_aie4_controller_t* job) {
     const iree_host_size_t tile =
         loom_xdna_array_physical_tile_index(family, edge->coordinate);
     loom_aie4_switch_t* ports = &job->switches[tile];
-    const uint64_t bit = UINT64_C(1) << tile;
-    job->active_switches |= bit;
+    traversed |= UINT64_C(1) << tile;
     if (!ports->masters) {
-      ports->masters = loom_aie4_switch_masters(kind, &ports->master_mask);
+      ports->masters = loom_aie4_switch_masters(kind, &ports->inherited);
       ports->base = loom_xdna_array_tile_address(family, edge->coordinate, 0);
-      first |= bit;
     }
     const loom_xdna_stream_port_range_t* destinations =
         loom_xdna_array_stream_port_range(family, kind,
@@ -403,36 +414,56 @@ static iree_status_t loom_aie4_establish_routes(loom_aie4_controller_t* job) {
         loom_xdna_array_stream_port_range(
             family, kind, LOOM_XDNA_STREAM_DIRECTION_SLAVE, edge->source_port),
         edge->source_channel);
-    ports->active |= 1u << dst;
+    const uint32_t master_bit = 1u << dst;
+    const uint32_t source_bit = 1u << src.selector;
+    ports->requested |= master_bit;
+    ports->flowing |= source_bit;
+    if ((ports->connected & master_bit) &&
+        ports->selectors[dst] == src.selector) {
+      continue;
+    }
+    IREE_RETURN_IF_ERROR(loom_aie4_reserve(job, 24, 0));
     loom_aie4_write(job, ports->base + ports->masters[dst].offset,
                     0x80000000u | src.selector);
-    const uint32_t source_bit = 1u << src.selector;
+    ports->connected |= master_bit;
+    ports->selectors[dst] = src.selector;
     if (!(ports->enabled & source_bit)) {
       loom_aie4_write(job, ports->base + src.offset, 0x80000000u);
       ports->enabled |= source_bit;
     }
   }
-  for (; first; first &= first - 1) {
-    const loom_aie4_switch_t* ports =
-        &job->switches[iree_math_count_trailing_zeros_u64(first)];
-    const uint32_t unused = ports->master_mask & ~ports->active;
-    IREE_RETURN_IF_ERROR(
-        loom_aie4_reserve(job, 12 * iree_math_count_ones_u32(unused), 0));
-    loom_aie4_disable_masters(job, ports, unused);
+  job->connected_switches |= traversed;
+  for (; traversed; traversed &= traversed - 1) {
+    loom_aie4_switch_t* ports =
+        &job->switches[iree_math_count_trailing_zeros_u64(traversed)];
+    // On first use overwrite every inherited data selection. Later, an
+    // unused master can stay connected as long as its source is silent.
+    uint32_t unwanted = ports->inherited & ~ports->requested;
+    for (uint32_t idle = ports->connected & ~ports->requested; idle;
+         idle &= idle - 1) {
+      const uint32_t dst = iree_math_count_trailing_zeros_u32(idle);
+      if (ports->flowing & (1u << ports->selectors[dst])) {
+        unwanted |= 1u << dst;
+      }
+    }
+    if (unwanted) {
+      IREE_RETURN_IF_ERROR(loom_aie4_disable_masters(job, ports, unwanted));
+    }
+    ports->inherited = ports->requested = ports->flowing = 0;
   }
   return iree_ok_status();
 }
 
-// All consumers have drained. Enabled slaves cannot forward traffic without
-// a selecting master, and can be reused by subsequent groups in this entry.
-static void loom_aie4_close_circuits(loom_aie4_controller_t* job) {
-  for (uint64_t mask = job->active_switches; mask; mask &= mask - 1) {
+// Leave no connected data masters at return or on entry to standalone cores.
+static iree_status_t loom_aie4_close_circuits(loom_aie4_controller_t* job) {
+  for (uint64_t mask = job->connected_switches; mask; mask &= mask - 1) {
     loom_aie4_switch_t* ports =
         &job->switches[iree_math_count_trailing_zeros_u64(mask)];
-    loom_aie4_disable_masters(job, ports, ports->active);
-    ports->active = 0;
+    IREE_RETURN_IF_ERROR(
+        loom_aie4_disable_masters(job, ports, ports->connected));
   }
-  job->active_switches = 0;
+  job->connected_switches = 0;
+  return iree_ok_status();
 }
 
 // The receive side exchanges free credits for ready credits. The send
@@ -497,7 +528,13 @@ static void loom_aie4_descriptor(loom_aie4_controller_t* job,
   const uint32_t stride = tile->kind == LOOM_XDNA_TILE_KIND_COMPUTE ? 32 : 48;
   const uint32_t destination =
       endpoint->base + endpoint->engine.pool_base + endpoint->slot * stride;
-  loom_aie4_write(job, endpoint->base + endpoint->engine.control, 0);
+  // Draining a finite task leaves the channel enabled. Stopping a cyclic
+  // endpoint also releases reset before the idle poll.
+  const uint64_t channel = UINT64_C(1) << endpoint->ordinal;
+  if (!(job->enabled_channels[side] & channel)) {
+    loom_aie4_write(job, endpoint->base + endpoint->engine.control, 0);
+    job->enabled_channels[side] |= channel;
+  }
   const uint32_t words = length / 4;
   switch (tile->kind) {
     case LOOM_XDNA_TILE_KIND_SHIM_NOC: {
@@ -608,9 +645,8 @@ static iree_status_t loom_aie4_issue_transfers(loom_aie4_controller_t* job,
   IREE_RETURN_IF_ERROR(loom_aie4_open_circuits(job, count));
   // Standalone transfers use one task per endpoint. Only the shim may
   // repeat during a column gather or scatter, in a single direction.
-  const uint32_t edges = (uint32_t)job->routes.route_count;
-  IREE_RETURN_IF_ERROR(loom_aie4_reserve(
-      job, 64 * count + task_bytes + 12 * edges, 128 * count));
+  IREE_RETURN_IF_ERROR(
+      loom_aie4_reserve(job, 64 * count + task_bytes, 128 * count));
   for (uint32_t t = 0; t < count; ++t) {
     loom_aie4_transfer_t* transfer = transfers[t];
     const uint32_t length = iree_min(transfer->remaining, transfer->maximum);
@@ -635,7 +671,6 @@ static iree_status_t loom_aie4_issue_transfers(loom_aie4_controller_t* job,
   for (uint32_t i = 0; i < count; ++i) {
     loom_aie4_drain(job, transfers[i], false);
   }
-  loom_aie4_close_circuits(job);
   return iree_ok_status();
 }
 
@@ -1363,9 +1398,7 @@ static iree_status_t loom_aie4_start_fifos(loom_aie4_controller_t* job,
   }
   // Keep startup, DONE polls, drains and teardown together. Large groups
   // can prepost each direction on its own page while cores are disabled.
-  const uint32_t edges = (uint32_t)job->routes.route_count;
-  const uint32_t run_bytes =
-      64 * workers + 16 * endpoints + 12 * edges + finish_bytes;
+  const uint32_t run_bytes = 64 * workers + 16 * endpoints + finish_bytes;
   const uint32_t total_bytes = run_bytes + task_bytes[0] + task_bytes[1];
   const uint32_t limit =
       AIE4_PAGE_BYTES - AIE4_PREFIX_BYTES - AIE4_TRAILER_BYTES;
@@ -1643,6 +1676,7 @@ static iree_status_t loom_aie4_run_workers(
     }
     IREE_RETURN_IF_ERROR(loom_aie4_start_fifos(job, &fifos, count));
   } else {
+    IREE_RETURN_IF_ERROR(loom_aie4_close_circuits(job));
     IREE_RETURN_IF_ERROR(loom_aie4_reserve(job, 64 * count, 0));
   }
   for (uint32_t i = 0; i < count; ++i) {
@@ -1673,7 +1707,6 @@ static iree_status_t loom_aie4_run_workers(
     for (uint32_t i = 0; i < fifos.count; ++i) {
       loom_aie4_finish_fifo(job, &fifos.members[i], i);
     }
-    loom_aie4_close_circuits(job);
     for (uint32_t i = 0; i < count; ++i) {
       loom_aie4_reset_core(job, placements[i].base);
     }
@@ -1769,6 +1802,7 @@ iree_status_t loom_aie4_build_controller(
       return iree_ok_status();
     }
   }
+  IREE_RETURN_IF_ERROR(loom_aie4_close_circuits(&job));
   IREE_RETURN_IF_ERROR(loom_aie4_seal(&job));
   *out_valid = true;
   return iree_ok_status();

@@ -41,7 +41,7 @@ func.def @amplify(%lhs: channel<tile<16xf32>>, %rhs: channel<tile<16xf32>>, %res
   func.return
 }
 
-pipeline.def<kernel> @receiver(%column: index, %row: index, %rounds: index, %base: index) run(%lhs: channel<tile<16xf32>>, %rhs: channel<tile<16xf32>>, %output: buffer) {
+pipeline.def @receiver(%column: index, %row: index, %rounds: index, %base: index) run(%lhs: channel<tile<16xf32>>, %rhs: channel<tile<16xf32>>, %output: buffer) {
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %count = config.get @records : index
@@ -68,7 +68,7 @@ pipeline.def<kernel> @receiver(%column: index, %row: index, %rounds: index, %bas
   }
 }
 
-pipeline.def<kernel> @forward(%column: index, %near_row: index, %plane: index, %period: index) run(%input: buffer, %left: channel<tile<16xf32>>, %right: channel<tile<16xf32>>) {
+pipeline.def @forward(%column: index, %near_row: index, %plane: index, %period: index) run(%input: buffer, %left: channel<tile<16xf32>>, %right: channel<tile<16xf32>>) {
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c2 = index.constant 2 : index
@@ -104,7 +104,7 @@ pipeline.def<kernel> @forward(%column: index, %near_row: index, %plane: index, %
   }
 }
 
-pipeline.def<kernel> @distribute(%column: index, %far_column: index, %pair: index, %period: index) run(%input: buffer, %output: buffer) {
+pipeline.def @distribute(%column: index, %far_column: index, %pair: index, %period: index) run(%input: buffer, %output: buffer) {
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c2 = index.constant 2 : index
@@ -187,6 +187,46 @@ check.scenario @shared_records {
     check.compare<@scale, @scale_reference>(%input, %output) : (tensor<2040xf32>, tensor<4080xf32>) -> () {
       check.expect.bitwise actual(%input) expected(%input) : tensor<2040xf32>
       check.expect.bitwise actual(%output) expected(%output) : tensor<4080xf32>
+    }
+  }
+  check.return
+}
+
+// Two scratch buffers exchange roles across three passes. With four
+// writers the next input can include records drained from SRAM. The
+// middle pass moves the same two senders between different receiver
+// pairs. Leaving either previous receiver connected can stall the group.
+pipeline.def<kernel> public retain @repeated_scale() run(%first: buffer, %second: buffer) {
+  %x, %y = buffer.assume.noalias %first, %second : buffer, buffer
+  %a, %b = buffer.assume.alignment %x, %y {minimum_alignment = 64} : buffer, buffer
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %full = index.constant 51 : index
+  %short = index.constant 17 : index
+  %inner = config.get @inner_column : index
+  pipeline.serial {
+    pipeline.compose @scale(%first, %second) : (buffer, buffer)
+    pipeline.compose @distribute[%c0, %inner, %c0, %full](%b, %a) : [index, index, index, index](buffer, buffer)
+    pipeline.compose @distribute[%inner, %c0, %c1, %short](%b, %a) : [index, index, index, index](buffer, buffer)
+    pipeline.compose @scale(%first, %second) : (buffer, buffer)
+  }
+}
+
+func.def @repeated_reference(%first: buffer, %second: buffer) {
+  func.call @scale_reference(%first, %second) : (buffer, buffer)
+  func.call @scale_reference(%second, %first) : (buffer, buffer)
+  func.call @scale_reference(%first, %second) : (buffer, buffer)
+  func.return
+}
+
+check.scenario @reused_records {
+  check.requires<hal.target.family> {family = "amd.xdna.aie4"}
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %first = check.generate.iota offset(1.0) step(1.0) : tensor<4080xf32>
+    %second = check.generate.fill value(-13.0) : tensor<4080xf32>
+    check.compare<@repeated_scale, @repeated_reference>(%first, %second) : (tensor<4080xf32>, tensor<4080xf32>) -> () {
+      check.expect.bitwise actual(%first) expected(%first) : tensor<4080xf32>
+      check.expect.bitwise actual(%second) expected(%second) : tensor<4080xf32>
     }
   }
   check.return

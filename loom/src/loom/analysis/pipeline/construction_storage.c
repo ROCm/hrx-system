@@ -41,14 +41,14 @@ LOOM_DEFINE_ADAPTIVE_SORT(loom_pipeline_storage_sort_requests,
 iree_status_t loom_pipeline_construction_storage_build(
     const loom_pipeline_invocations_t* invocations,
     iree_arena_allocator_t* arena,
-    const loom_pipeline_storage_allocation_t*** out_allocations) {
-  const loom_pipeline_storage_allocation_t** owners = NULL;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      arena, invocations->count, sizeof(*owners), (void**)&owners));
-  *out_allocations = owners;
+    loom_pipeline_construction_storage_t* out_storage) {
+  *out_storage = (loom_pipeline_construction_storage_t){0};
   iree_host_size_t allocation_count = 0;
   for (iree_host_size_t i = 0; i < invocations->count; ++i) {
     allocation_count += invocations->entries[i]->resources->allocation_count;
+  }
+  if (!allocation_count) {
+    return iree_ok_status();
   }
   loom_pipeline_storage_allocation_t* allocations = NULL;
   loom_pipeline_storage_request_t* requests = NULL;
@@ -60,7 +60,6 @@ iree_status_t loom_pipeline_construction_storage_build(
   for (iree_host_size_t i = 0; i < invocations->count; ++i) {
     const loom_pipeline_resources_t* resources =
         invocations->entries[i]->resources;
-    owners[i] = resources->allocation_count ? &allocations[next] : NULL;
     for (iree_host_size_t a = 0; a < resources->allocation_count; ++a) {
       const loom_pipeline_resource_allocation_t* source =
           &resources->allocations[a];
@@ -74,9 +73,8 @@ iree_status_t loom_pipeline_construction_storage_build(
     }
     next += resources->allocation_count;
   }
-  if (!allocation_count) {
-    return iree_ok_status();
-  }
+  *out_storage = (loom_pipeline_construction_storage_t){
+      .allocations = allocations, .count = allocation_count};
   // Without serial lifetimes, preserve the existing individual first-fit
   // placements, including holes between fixed transport/service reservations.
   // There is no subtree sizing or placement work to perform in this case.

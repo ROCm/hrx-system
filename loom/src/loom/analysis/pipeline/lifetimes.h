@@ -15,6 +15,7 @@ extern "C" {
 #endif
 
 struct loom_pipeline_invocations_t;
+struct loom_pipeline_schedule_step_t;
 
 typedef enum loom_pipeline_lifetime_kind_t {
   // State owned by one construction remains live throughout its descendants.
@@ -62,6 +63,9 @@ typedef struct loom_pipeline_lifetimes_t {
   const loom_pipeline_lifetime_ancestry_t* ancestry;
   // Whether any serial scope can establish reusable construction lifetimes.
   bool has_serial;
+  // First control transfer or scope-local effect requiring more than the
+  // ordered child visits in this tree. NULL for straight-line compositions.
+  const struct loom_pipeline_schedule_step_t* control_step;
   // Natural-loop nesting at each construction's entry across enclosing
   // schedules. NULL when all entries are outside loops.
   const uint32_t* loop_depths;

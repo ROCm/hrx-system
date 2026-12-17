@@ -518,6 +518,15 @@ are free. Workers that need the same tile or exceed the available
 channels run in successive groups. Each group finishes its workers
 and transfers before the next uses those resources.
 
+Suppose two consecutive groups read different weight panels into the
+same tiles. The controller writes new DMA descriptors and reuses the
+channels and switch connections. If the second group omits a receiver,
+the controller disconnects it before sending more data on that stream.
+An idle receiver could otherwise stall all the others. On first use
+of a switch the controller establishes every data output. It disconnects
+the remaining routes before returning. These decisions add no host work
+at dispatch and require no retained configuration across invocations.
+
 ### Share an input between workers
 
 Two workers computing different rows of a matrix can use the same
@@ -649,9 +658,11 @@ On AIE2P and AIE4, a worker can send successive output panels through
 its FIFO without a second core to supervise the writes. Give the output
 a distinct alias scope with `buffer.assume.noalias` when the caller can
 guarantee it. Several workers can share that output if their records
-occupy disjoint bytes and no other strand observes the writes. Returning
-a FIFO slot allows the producer to reuse SRAM. Completion of the array
-program covers the final write to the external binding.
+occupy disjoint bytes and no concurrent strand observes the writes.
+Returning a FIFO slot allows the producer to reuse SRAM. The external
+write finishes before the enclosing child joins. A later child in a
+`pipeline.serial` scope can read the result and reuse the same binding
+for scratch.
 
 When an AIE4 column needs a third or fourth writer, Loom chooses the
 smallest exclusive output still using a direct route. If its payload

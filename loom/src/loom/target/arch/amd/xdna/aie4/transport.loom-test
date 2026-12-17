@@ -116,3 +116,81 @@ pipeline.def<kernel> public retain target(@array) @repeat() run(%output: buffer)
     channel.release %b : read<tile<1xi32>>
   }
 }
+
+// ====
+
+// RUN: emit source-low output=none
+
+// A conditional schedule cannot be emitted as an unconditional visit.
+aie4.target<array> @array {device_profile = "amd.xdna.aie4:1x6"}
+
+pipeline.def @child() run() {
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+  }
+}
+
+pipeline.def<kernel> public retain target(@array) @choose() run(%enabled: i1) {
+  pipeline.serial {
+    // ERROR@+1: XDNA/051 {requirement="straight-line AIE4 child composition with storage and channel actions in the child or its enclosing construction"}
+    cfg.cond_br %enabled, ^active, ^done
+  ^active:
+    pipeline.compose @child() : ()
+    cfg.br ^done
+  ^done:
+  }
+}
+
+// ====
+
+// RUN: emit source-low output=none
+
+// This writer needs a live stream to return the sole slot. The reader
+// can only start after the writer finishes.
+aie4.target<array> @array {device_profile = "amd.xdna.aie4:1x6"}
+
+pipeline.def @produce() run(%records: channel<tile<1xi32>>) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %count = index.constant 2 : index
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    scf.for %i = [%begin to %count step %step] {
+      // ERROR@+1: XDNA/051 {requirement="a core and its DMA stream in the same ordered child"}
+      %write, %slot = channel.reserve %records : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+      %value = index.cast %i : index to i32
+      view.store %value, %slot[0] : i32, view<1xi32>
+      channel.publish %write : write<tile<1xi32>>
+    }
+  }
+}
+
+pipeline.def @drain() run(%records: channel<tile<1xi32>>, %destination: buffer) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %count = index.constant 2 : index
+  %origin = index.constant 0 : offset
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %out = buffer.view %destination[%origin] : buffer -> view<1xi32>
+    scf.for %i = [%begin to %count step %step] {
+      %read, %slot = channel.acquire %records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+      %put = kernel.async.copy %slot to %out {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+      %group = kernel.async.group %put : kernel.async.token -> kernel.async.group
+      kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+      channel.release %read : read<tile<1xi32>>
+    }
+  }
+}
+
+pipeline.def<kernel> public retain target(@array) @late_drain() run(%output: buffer) {
+  %destination = buffer.assume.alignment %output {minimum_alignment = 4} : buffer
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 4 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x1xi32>
+  %records = channel.bind<fifo> %slots, %capacity : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.serial {
+    pipeline.compose @produce(%records) : (channel<tile<1xi32>>)
+    pipeline.compose @drain(%records, %destination) : (channel<tile<1xi32>>, buffer)
+  }
+}

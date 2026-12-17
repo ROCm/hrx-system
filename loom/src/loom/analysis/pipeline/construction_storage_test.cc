@@ -166,15 +166,15 @@ TEST_F(PipelineConstructionStorageTest,
         .byte_alignment = 8,
     };
   }
-  const loom_pipeline_storage_allocation_t** placed = nullptr;
+  loom_pipeline_construction_storage_t placed = {};
   IREE_ASSERT_OK(loom_pipeline_construction_storage_build(&invocations_,
                                                           &arena_, &placed));
   const uint64_t offsets[] = {128, 256, 304, 384, 384};
   for (size_t i = 0; i < 5; ++i) {
-    EXPECT_EQ(placed[i][0].source, &allocations[i][0]);
-    EXPECT_EQ(placed[i][0].byte_offset, offsets[i]);
-    EXPECT_EQ(placed[i][0].byte_offset % alignments[i], 0u);
-    occurrences_[i].storage = placed[i];
+    const auto& placement = placed.allocations[2 * i];
+    EXPECT_EQ(placement.source, &allocations[i][0]);
+    EXPECT_EQ(placement.byte_offset, offsets[i]);
+    EXPECT_EQ(placement.byte_offset % alignments[i], 0u);
     for (size_t j = 0; j < i; ++j) {
       if (i == 4 && j == 3) {
         continue;
@@ -233,13 +233,13 @@ TEST_F(PipelineConstructionStorageTest,
   };
   resources_[0].allocations = root_allocations;
   resources_[0].allocation_count = IREE_ARRAYSIZE(root_allocations);
-  const loom_pipeline_storage_allocation_t** placed = nullptr;
+  loom_pipeline_construction_storage_t placed = {};
   IREE_ASSERT_OK(loom_pipeline_construction_storage_build(&invocations_,
                                                           &arena_, &placed));
-  EXPECT_EQ(placed[0][0].byte_offset, 128u);
-  EXPECT_EQ(placed[0][1].byte_offset, 0u);
-  EXPECT_EQ(placed[1][0].byte_offset, 256u);
-  EXPECT_EQ(placed[2][0].byte_offset, 320u);
+  EXPECT_EQ(placed.allocations[0].byte_offset, 128u);
+  EXPECT_EQ(placed.allocations[1].byte_offset, 0u);
+  EXPECT_EQ(placed.allocations[2].byte_offset, 256u);
+  EXPECT_EQ(placed.allocations[3].byte_offset, 320u);
   EXPECT_EQ(loom_source_storage_packing_requirement(pool.packing).byte_length,
             384u);
 }

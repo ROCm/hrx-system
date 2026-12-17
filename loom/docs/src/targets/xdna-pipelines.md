@@ -207,11 +207,23 @@ these boundaries. This is one device invocation; the host submits no intermediat
 phases. In C++, the matching scopes are `[[loom::serial]]` and
 `[[loom::concurrent]]`, with `loom::pipeline::compose<callee>(...)` for each child.
 
-Runtime loops and conditions belong in serial schedules. Repeating a concurrent
-group calls the same resident phase bodies; it does not stamp out more workers
-per iteration. Group-owned channels start a fresh protocol lifetime on each
-visit, while outer channels keep their published records and cursor state.
-Direct strands belong in a concurrent graph or a composed child definition.
+On both AIE2P and AIE4, the next child can read the preceding child's
+external writes and reuse its tiles and private SRAM. Allocate a channel
+inside a child to start fresh on each visit. A FIFO in the enclosing
+pipeline keeps its published records and position across calls. The
+[four-pass example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/serial_streams.loom)
+passes a changing offset through an outer FIFO. Each pass reuses the same
+40 KiB of private tile storage and exchanges the external input and output.
+
+On AIE2P a resident core can start and retire a child's output transfers.
+The example assigns that strand to a neighboring tile so the arithmetic
+worker can run concurrently. Serial schedules can loop or select children
+at runtime. Repeating a concurrent group calls the same resident phase
+bodies each time.
+
+On AIE4 the array controller runs a fixed sequence of children. A live DMA
+stream and the core that exchanges its records run in the same child.
+Runtime loops and conditions belong inside the workers.
 
 A serial completion boundary waits for the child's strands and transfers. Its
 children must be able to finish without work from a later phase: for example,
