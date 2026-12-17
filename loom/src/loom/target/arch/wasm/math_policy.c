@@ -11,6 +11,8 @@
 #define LOOM_WASM_MATH_CONSTRAINTS(_)                                        \
   _(RECIPE_EXTENDED_POWER, recipe_extended_power,                            \
     "math.recipe.extended_power")                                            \
+  _(RECIPE_RANGE_REDUCED_ACTIVATION, recipe_range_reduced_activation,        \
+    "math.recipe.range_reduced_activation")                                  \
   _(RECIPE_RANGE_REDUCED_EXPONENTIAL, recipe_range_reduced_exponential,      \
     "math.recipe.range_reduced_exponential")                                 \
   _(ELEMENT_NATIVE_FLOAT, element_native_float, "math.element.native_float") \
@@ -167,12 +169,14 @@ static const loom_target_math_policy_direct_rule_t
         LOOM_WASM_MATH_F32_RECIPE_RULE(ERFF, ERF, NONE, NONE),
         LOOM_WASM_MATH_F32_RECIPE_RULE(ERFCF, SCALED_ERFC, NONE, NONE),
         LOOM_WASM_MATH_F32_RECIPE_RULE(GELUF_ERF, SCALED_ERFC, NONE, NONE),
-        LOOM_WASM_MATH_F32_RECIPE_RULE(SILUF, SILU_LOGISTIC_F32, AFN,
-                                       ACTIVATION_AFN),
-        LOOM_WASM_MATH_F32_RECIPE_RULE(GELUF_TANH, GELU_TANH_F32, AFN,
-                                       ACTIVATION_AFN),
-        LOOM_WASM_MATH_F32_RECIPE_RULE(GELUF_LOGISTIC, GELU_LOGISTIC_F32, AFN,
-                                       ACTIVATION_AFN),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(LOGISTICF, RANGE_REDUCED_ACTIVATION,
+                                       NONE, NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(SOFTPLUSF, RANGE_REDUCED_ACTIVATION,
+                                       NONE, NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(SILUF, SILU_LOGISTIC_F32, NONE, NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(GELUF_TANH, GELU_TANH_F32, NONE, NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(GELUF_LOGISTIC, GELU_LOGISTIC_F32, NONE,
+                                       NONE),
         LOOM_WASM_MATH_F32_RECIPE_RULE(TANHF, TANH_RATIONAL_F32, AFN,
                                        ACTIVATION_AFN),
 #undef LOOM_WASM_MATH_F32_RECIPE_RULE
@@ -273,6 +277,7 @@ enum loom_wasm_math_rule_e {
   LOOM_WASM_MATH_RULE_CUBE_ROOT_F64,
   LOOM_WASM_MATH_RULE_ERF_F64,
   LOOM_WASM_MATH_RULE_SCALED_ERFC_F64,
+  LOOM_WASM_MATH_RULE_RANGE_REDUCED_ACTIVATION_F64,
   LOOM_WASM_MATH_RULE_COUNT_,
 };
 
@@ -290,6 +295,7 @@ static const loom_target_math_policy_rule_t
         LOOM_WASM_MATH_F64_RECIPE_RULE(CUBE_ROOT, NONE),
         LOOM_WASM_MATH_F64_RECIPE_RULE(ERF, NONE),
         LOOM_WASM_MATH_F64_RECIPE_RULE(SCALED_ERFC, NONE),
+        LOOM_WASM_MATH_F64_RECIPE_RULE(RANGE_REDUCED_ACTIVATION, NONE),
 #undef LOOM_WASM_MATH_F64_RECIPE_RULE
         [LOOM_WASM_MATH_RULE_WIDEN_F32_NARROW] =
             {
@@ -352,6 +358,12 @@ static const loom_target_math_policy_rule_span_t
         LOOM_WASM_MATH_F64_RECIPE_SPAN(ERFF, ERF),
         LOOM_WASM_MATH_F64_RECIPE_SPAN(ERFCF, SCALED_ERFC),
         LOOM_WASM_MATH_F64_RECIPE_SPAN(GELUF_ERF, SCALED_ERFC),
+        LOOM_WASM_MATH_F64_RECIPE_SPAN(LOGISTICF, RANGE_REDUCED_ACTIVATION),
+        LOOM_WASM_MATH_F64_RECIPE_SPAN(SOFTPLUSF, RANGE_REDUCED_ACTIVATION),
+        LOOM_WASM_MATH_F64_RECIPE_SPAN(SILUF, RANGE_REDUCED_ACTIVATION),
+        LOOM_WASM_MATH_F64_RECIPE_SPAN(GELUF_TANH, RANGE_REDUCED_ACTIVATION),
+        LOOM_WASM_MATH_F64_RECIPE_SPAN(GELUF_LOGISTIC,
+                                       RANGE_REDUCED_ACTIVATION),
 #undef LOOM_WASM_MATH_F64_RECIPE_SPAN
 #define LOOM_WASM_MATH_INVERSE_SPAN          \
   LOOM_WASM_MATH_SPAN(                       \

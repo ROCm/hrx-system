@@ -39,7 +39,8 @@ TEST(MathPolicyTest, ElementaryFamilies) {
       LOOM_TARGET_MATH_OP_LOGF,       LOOM_TARGET_MATH_OP_LOG2F,
       LOOM_TARGET_MATH_OP_LOG10F,     LOOM_TARGET_MATH_OP_LOG1PF,
       LOOM_TARGET_MATH_OP_EXPF,       LOOM_TARGET_MATH_OP_EXP2F,
-      LOOM_TARGET_MATH_OP_EXPM1F,     LOOM_TARGET_MATH_OP_SILUF,
+      LOOM_TARGET_MATH_OP_EXPM1F,     LOOM_TARGET_MATH_OP_LOGISTICF,
+      LOOM_TARGET_MATH_OP_SOFTPLUSF,  LOOM_TARGET_MATH_OP_SILUF,
       LOOM_TARGET_MATH_OP_SINHF,      LOOM_TARGET_MATH_OP_COSHF,
       LOOM_TARGET_MATH_OP_GELUF_TANH, LOOM_TARGET_MATH_OP_GELUF_LOGISTIC,
       LOOM_TARGET_MATH_OP_TANHF,      LOOM_TARGET_MATH_OP_ASINHF,
@@ -57,7 +58,10 @@ TEST(MathPolicyTest, ElementaryFamilies) {
     for (loom_target_math_op_t operation : operations) {
       SCOPED_TRACE(operation);
       const auto activation_recipe =
-          operation == LOOM_TARGET_MATH_OP_SILUF
+          operation == LOOM_TARGET_MATH_OP_LOGISTICF ||
+                  operation == LOOM_TARGET_MATH_OP_SOFTPLUSF
+              ? LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION
+          : operation == LOOM_TARGET_MATH_OP_SILUF
               ? LOOM_TARGET_MATH_RECIPE_SILU_LOGISTIC_F32
           : operation == LOOM_TARGET_MATH_OP_GELUF_TANH
               ? LOOM_TARGET_MATH_RECIPE_GELU_TANH_F32
@@ -94,10 +98,19 @@ TEST(MathPolicyTest, ElementaryFamilies) {
             loom_target_math_policy_decision_t decision = {};
             loom_target_math_policy_query(policy, &query, &decision);
             if (activation_recipe != LOOM_TARGET_MATH_RECIPE_UNKNOWN) {
-              if (element == LOOM_SCALAR_TYPE_F64 ||
-                  !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)) {
+              if (operation == LOOM_TARGET_MATH_OP_TANHF &&
+                  (element == LOOM_SCALAR_TYPE_F64 ||
+                   !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN))) {
                 EXPECT_EQ(decision.action,
                           LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
+              } else if (element == LOOM_SCALAR_TYPE_F64) {
+                EXPECT_EQ(decision.action,
+                          LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
+                EXPECT_EQ(decision.recipe,
+                          LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION);
+                EXPECT_EQ(decision.evaluation.kind,
+                          LOOM_TARGET_MATH_EVALUATION_SOURCE);
+                EXPECT_EQ(decision.recipe_fastmath_flags, 0);
               } else {
                 EXPECT_EQ(decision.action,
                           LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);

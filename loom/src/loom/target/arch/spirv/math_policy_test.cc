@@ -172,36 +172,35 @@ TEST(MathPolicyTest, ActivationAndInverseAngleFamilies) {
   struct Operation {
     // Semantic operation queried with each source format and lane shape.
     loom_target_math_op_t operation;
-    // Shared formula used to implement the operation.
+    // Formula evaluated at binary32 for narrow and single-precision inputs.
     loom_target_math_recipe_t recipe;
-    // Whether the source must explicitly permit an approximation.
-    bool requires_approximate;
+    // Binary64 may reuse the same formula, substitute one, or be unsupported.
+    loom_target_math_recipe_t f64_recipe = recipe;
+    // Whether binary32 evaluation requires explicit approximation permission.
+    bool requires_approximate = false;
   };
   const Operation operations[] = {
       {LOOM_TARGET_MATH_OP_LOGISTICF, LOOM_TARGET_MATH_RECIPE_LOGISTIC_EXP2_F32,
-       false},
+       LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION},
       {LOOM_TARGET_MATH_OP_SILUF, LOOM_TARGET_MATH_RECIPE_SILU_LOGISTIC_F32,
-       false},
+       LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION},
       {LOOM_TARGET_MATH_OP_SOFTPLUSF, LOOM_TARGET_MATH_RECIPE_SOFTPLUS_EXP2_F32,
-       false},
+       LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION},
       {LOOM_TARGET_MATH_OP_GELUF_TANH, LOOM_TARGET_MATH_RECIPE_GELU_TANH_F32,
-       false},
+       LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION},
       {LOOM_TARGET_MATH_OP_GELUF_LOGISTIC,
-       LOOM_TARGET_MATH_RECIPE_GELU_LOGISTIC_F32, false},
-      {LOOM_TARGET_MATH_OP_ERFF, LOOM_TARGET_MATH_RECIPE_ERF, false},
-      {LOOM_TARGET_MATH_OP_ERFCF, LOOM_TARGET_MATH_RECIPE_SCALED_ERFC, false},
-      {LOOM_TARGET_MATH_OP_GELUF_ERF, LOOM_TARGET_MATH_RECIPE_SCALED_ERFC,
-       false},
-      {LOOM_TARGET_MATH_OP_ASINF, LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY,
-       false},
-      {LOOM_TARGET_MATH_OP_ACOSF, LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY,
-       false},
-      {LOOM_TARGET_MATH_OP_ATANF, LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY,
-       false},
-      {LOOM_TARGET_MATH_OP_ATAN2F, LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY,
-       false},
+       LOOM_TARGET_MATH_RECIPE_GELU_LOGISTIC_F32,
+       LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION},
+      {LOOM_TARGET_MATH_OP_ERFF, LOOM_TARGET_MATH_RECIPE_ERF},
+      {LOOM_TARGET_MATH_OP_ERFCF, LOOM_TARGET_MATH_RECIPE_SCALED_ERFC},
+      {LOOM_TARGET_MATH_OP_GELUF_ERF, LOOM_TARGET_MATH_RECIPE_SCALED_ERFC},
+      {LOOM_TARGET_MATH_OP_ASINF, LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY},
+      {LOOM_TARGET_MATH_OP_ACOSF, LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY},
+      {LOOM_TARGET_MATH_OP_ATANF, LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY},
+      {LOOM_TARGET_MATH_OP_ATAN2F,
+       LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY},
       {LOOM_TARGET_MATH_OP_TANHF, LOOM_TARGET_MATH_RECIPE_TANH_LOGISTIC_F32,
-       true},
+       LOOM_TARGET_MATH_RECIPE_UNKNOWN, true},
   };
   const loom_scalar_type_t elements[] = {
       LOOM_SCALAR_TYPE_F8E4M3, LOOM_SCALAR_TYPE_F8E5M2, LOOM_SCALAR_TYPE_F16,
@@ -216,11 +215,10 @@ TEST(MathPolicyTest, ActivationAndInverseAngleFamilies) {
     SCOPED_TRACE(operation.operation);
     const bool inverse_angle =
         operation.recipe == LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY;
-    const bool all_precisions =
-        inverse_angle || operation.recipe == LOOM_TARGET_MATH_RECIPE_ERF ||
-        operation.recipe == LOOM_TARGET_MATH_RECIPE_SCALED_ERFC;
     for (auto element : elements) {
       SCOPED_TRACE(element);
+      const bool wide = element == LOOM_SCALAR_TYPE_F64;
+      const auto recipe = wide ? operation.f64_recipe : operation.recipe;
       for (int shape = 0; shape < 5; ++shape) {
         SCOPED_TRACE(shape);
         const loom_target_math_lane_domain_t lane_domain =
@@ -260,17 +258,15 @@ TEST(MathPolicyTest, ActivationAndInverseAngleFamilies) {
           };
           loom_target_math_policy_decision_t decision = {};
           loom_target_math_policy_query(policy, &query, &decision);
-          const bool supported =
-              (element != LOOM_SCALAR_TYPE_F64 || all_precisions) &&
-              (!operation.requires_approximate ||
-               (flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN) != 0);
-          if (!supported) {
+          if (recipe == LOOM_TARGET_MATH_RECIPE_UNKNOWN ||
+              (!wide && operation.requires_approximate &&
+               !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN))) {
             EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
             continue;
           }
           EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
-          EXPECT_EQ(decision.recipe, operation.recipe);
-          if (element == LOOM_SCALAR_TYPE_F64) {
+          EXPECT_EQ(decision.recipe, recipe);
+          if (wide) {
             EXPECT_EQ(decision.recipe_fastmath_flags,
                       inverse_angle ? LOOM_TARGET_MATH_FASTMATH_FLAG_AFN
                                     : LOOM_TARGET_MATH_FASTMATH_FLAG_NONE);
@@ -284,9 +280,7 @@ TEST(MathPolicyTest, ActivationAndInverseAngleFamilies) {
           EXPECT_EQ(decision.evaluation.accumulator_element_type,
                     LOOM_SCALAR_TYPE_F32);
           EXPECT_EQ(decision.evaluation.kind,
-                    element == LOOM_SCALAR_TYPE_F32 && !all_precisions
-                        ? LOOM_TARGET_MATH_EVALUATION_SOURCE
-                        : LOOM_TARGET_MATH_EVALUATION_WIDENED);
+                    LOOM_TARGET_MATH_EVALUATION_WIDENED);
         }
       }
     }

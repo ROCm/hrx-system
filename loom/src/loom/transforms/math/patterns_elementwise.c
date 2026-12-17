@@ -485,14 +485,17 @@ static iree_status_t loom_math_legalize_build_shifted_sigmoid(
 // exponential directly. Neither path requires a runtime branch.
 static iree_status_t loom_math_legalize_build_split_sigmoid(
     loom_math_legalize_source_t* source, loom_math_legalize_value_t* argument,
-    float scale, loom_math_legalize_value_t* out_value) {
+    double scale, bool weighted, bool fused,
+    loom_math_legalize_value_t* out_value) {
   // The half exponential becomes subnormal past |z| = 252 * ln(2).
   // For |scale| >= 2^-118 the fading tail there is already bounded by
   // (252 * ln(2)) * 2^118 * 2^-252 < 2^-126 and only decreases.
-  const bool quarter = scale != 0.0f && fabsf(scale) < 0x1p-118f;
-  const bool fused =
-      loom_rewriter_prefers_fma(source->rewriter, source->value_type,
-                                LOOM_TARGET_MATH_FASTMATH_FLAG_CONTRACT);
+  // In binary64 the corresponding bound is
+  // (2044 * ln(2)) * 2^1010 * 2^-2044 < 2^-1022.
+  const bool wide =
+      loom_type_element_type(source->value_type) == LOOM_SCALAR_TYPE_F64;
+  const bool quarter =
+      scale != 0.0 && fabs(scale) < (wide ? 0x1p-1010 : 0x1p-118);
   loom_math_legalize_value_t magnitude, rate, power, exponential;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
       source, LOOM_MATH_EVALUATION_UNARY_ABSF, argument, &magnitude));
@@ -506,11 +509,10 @@ static iree_status_t loom_math_legalize_build_split_sigmoid(
         source, LOOM_MATH_EVALUATION_UNARY_EXP2F, &power, &exponential));
   } else {
     loom_math_legalize_source_t natural = *source;
-    natural.input = power;
     natural.fastmath_flags = 0;
     natural.recipe_fastmath_flags = 0;
-    IREE_RETURN_IF_ERROR(loom_math_build_exponential(LOOM_TARGET_MATH_OP_EXPF,
-                                                     &natural, &exponential));
+    IREE_RETURN_IF_ERROR(loom_math_exponential_nonpositive(
+        &natural, power, false, &exponential));
   }
   // Four factors cover the full finite input domain for extremely small
   // authored scales, where even a half exponential may underflow first.
@@ -525,9 +527,11 @@ static iree_status_t loom_math_legalize_build_split_sigmoid(
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(source, 0.0, &zero));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
       source, &half, &half, &one, &denominator));
-  loom_math_legalize_value_t tail = source->input;
+  loom_math_legalize_value_t numerator_weight = weighted ? source->input : one;
+  loom_math_legalize_value_t tail = weighted ? numerator_weight : exponential;
   iree_status_t status = iree_ok_status();
-  for (int i = 0; i < (quarter ? 4 : 2) && iree_status_is_ok(status); ++i) {
+  for (int i = weighted ? 0 : 1;
+       i < (quarter ? 4 : 2) && iree_status_is_ok(status); ++i) {
     status = loom_math_evaluation_build_binary(
         source, LOOM_MATH_EVALUATION_BINARY_MULF, &tail, &exponential, &tail);
   }
@@ -555,43 +559,47 @@ static iree_status_t loom_math_legalize_build_split_sigmoid(
   }
   // Infinity*zero and the correction at infinite arguments are unselected.
   // Observe the uncorrected tail's sign to preserve the fading signed limit.
-  const bool negative_scale = scale < 0.0f;
-  loom_math_legalize_value_t signed_zero, finite, numerator;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
-      source, negative_scale ? 0.0 : -0.0, &signed_zero));
+  const bool positive_tail = !weighted || scale < 0.0;
+  loom_math_legalize_value_t signed_zero = zero, finite, numerator;
+  if (!positive_tail) {
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_constant(source, -0.0, &signed_zero));
+  }
   loom_value_id_t nonzero_tail, nonnegative;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater(
-      source, negative_scale ? &tail : &zero, negative_scale ? &zero : &tail,
+      source, positive_tail ? &tail : &zero, positive_tail ? &zero : &tail,
       &nonzero_tail));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
       source, nonzero_tail, &corrected, &signed_zero, &finite));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
       source, argument, &zero, &nonnegative));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
-      source, nonnegative, &source->input, &finite, &numerator));
+      source, nonnegative, &numerator_weight, &finite, &numerator));
   return loom_math_evaluation_build_binary(source,
                                            LOOM_MATH_EVALUATION_BINARY_DIVF,
                                            &numerator, &denominator, out_value);
 }
 
-// Source/widened binary32 weighted sigmoid. Grouped-product policies retain
+// Source or widened weighted sigmoid. Grouped-product policies retain
 // their own product ordering and native nonlinear leaves.
 static iree_status_t loom_math_legalize_build_weighted_sigmoid(
     loom_target_math_op_t math_op, loom_math_legalize_source_t* source,
     double authored_scale, loom_math_legalize_value_t* out_value) {
-  const bool approximate =
-      source->fastmath_flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN;
-  const bool narrow = loom_type_element_type(source->source_result_type) !=
-                      LOOM_SCALAR_TYPE_F32;
+  const loom_scalar_type_t element =
+      loom_type_element_type(source->source_result_type);
+  const bool wide = element == LOOM_SCALAR_TYPE_F64;
+  const bool direct =
+      !wide && (element != LOOM_SCALAR_TYPE_F32 ||
+                (source->fastmath_flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN));
   // Finite inputs may overflow the cubic or exponential, and unselected
   // products may be NaN. Reassociation would recombine split exponentials.
   source->fastmath_flags &= ~(LOOM_TARGET_MATH_FASTMATH_FLAG_REASSOC |
                               LOOM_TARGET_MATH_FASTMATH_FLAG_NINF |
                               LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN);
   loom_math_legalize_value_t argument = source->input;
-  float scale = 1.0f;
+  double scale = 1.0;
   if (math_op == LOOM_TARGET_MATH_OP_GELUF_LOGISTIC) {
-    scale = (float)authored_scale;
+    scale = wide ? authored_scale : (float)authored_scale;
     loom_math_legalize_value_t factor;
     IREE_RETURN_IF_ERROR(
         loom_math_evaluation_build_constant(source, scale, &factor));
@@ -618,12 +626,15 @@ static iree_status_t loom_math_legalize_build_weighted_sigmoid(
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
         source, LOOM_MATH_EVALUATION_BINARY_MULF, &sum, &slope, &argument));
   }
-  if ((approximate || narrow) && isfinite(scale) && fabsf(scale) >= 1.0f) {
+  if (direct && isfinite(scale) && fabs(scale) >= 1.0) {
     return loom_math_legalize_build_shifted_sigmoid(source, &argument,
-                                                    scale < 0.0f, out_value);
+                                                    scale < 0.0, out_value);
   }
-  return loom_math_legalize_build_split_sigmoid(source, &argument, scale,
-                                                out_value);
+  const bool fused = !wide && loom_rewriter_prefers_fma(
+                                  source->rewriter, source->value_type,
+                                  LOOM_TARGET_MATH_FASTMATH_FLAG_CONTRACT);
+  return loom_math_legalize_build_split_sigmoid(source, &argument, scale, true,
+                                                fused, out_value);
 }
 
 static iree_status_t loom_math_legalize_build_silu_logistic(
@@ -642,93 +653,134 @@ static iree_status_t loom_math_legalize_build_silu_logistic(
                                          &source->input, &logistic, out_value);
 }
 
-static iree_status_t loom_math_legalize_build_softplus_exp2(
-    loom_builder_t* builder, loom_math_legalize_source_t* source,
+// In binary32, t = exp(-abs(x)) lies in [0, 1]. Fit (log1p(t) - t) / t^2
+// at the nine Chebyshev roots on that interval. The relative interpolation
+// error in log1p(t) is below 3e-8 before rounding. Factor out t to preserve
+// the negative tail without squaring a normal t into the subnormal range.
+static iree_status_t loom_math_legalize_build_softplus_tail(
+    loom_math_legalize_source_t* source, loom_math_legalize_value_t* t,
     loom_math_legalize_value_t* out_value) {
-  // softplus(x) = max(x, 0) + log1p(exp(-abs(x))). The exponential cannot
-  // overflow, and its argument may become -infinity for a finite input.
-  // Reassociation would erase the rounding correction in (1 + t) - 1.
-  source->fastmath_flags &= ~(LOOM_TARGET_MATH_FASTMATH_FLAG_REASSOC |
-                              LOOM_TARGET_MATH_FASTMATH_FLAG_NINF);
-  loom_math_legalize_value_t negative_log2_e =
-      loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t ln2 = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t zero = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t one = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t next_one = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t magnitude = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t scaled = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t exponent = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t sum = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t increment = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t safe_increment =
-      loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t correction = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t log_argument =
-      loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t log2_sum = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t log_sum = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t corrected = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t tail = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t positive = loom_math_evaluation_value_invalid();
-  loom_value_id_t has_increment = LOOM_VALUE_ID_INVALID;
-  loom_value_id_t is_nonnegative = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_constant(
-      builder, source, -1.44269504088896340736, &negative_log2_e));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_constant(
-      builder, source, 0.69314718055994530942, &ln2));
-  IREE_RETURN_IF_ERROR(
-      loom_math_legalize_build_constant(builder, source, 0.0, &zero));
-  IREE_RETURN_IF_ERROR(
-      loom_math_legalize_build_constant(builder, source, 1.0, &one));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_constant(
-      builder, source, 1.00000011920928955078125, &next_one));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_unary(
-      builder, source, LOOM_MATH_EVALUATION_UNARY_ABSF, &source->input,
-      &magnitude));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_MULF, &magnitude,
-      &negative_log2_e, &scaled));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_unary(
-      builder, source, LOOM_MATH_EVALUATION_UNARY_EXP2F, &scaled, &exponent));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_ADDF, &one, &exponent,
-      &sum));
-  // For t in [0, 1], u = round(1 + t) is in [1, 2], so u - 1 is exact.
-  // log(u) * t / (u - 1) corrects the rounded increment. If u rounds to 1,
-  // log1p(t) rounds to t. Select a nonzero denominator before division so
-  // this path never evaluates 0/0, including at either input infinity.
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_SUBF, &sum, &one,
-      &increment));
+  static const double kBinary32[] = {
+      1.0,           -0x1.fffffep-2, 0x1.55540cp-2, -0x1.ffb95cp-3,
+      0x1.969cb2p-3, -0x1.448ee2p-3, 0x1.d992bcp-4, -0x1.11708cp-4,
+      0x1.9d455ap-6, -0x1.24b298p-8,
+  };
+  // For binary64 use u = t/(1 + t/2) and log1p(t) = 2*atanh(u/2).
+  // Interpolate (2*atanh(u/2)/u - 1)/u^2 at ten Chebyshev roots
+  // in u^2 on [0, 4/9]. Relative error before rounding is below 1e-17.
+  // The change of variable halves the degree at the cost of one division.
+  static const double kBinary64[] = {
+      1.0,
+      0x1.5555555555555p-4,
+      0x1.999999999a3ddp-7,
+      0x1.24924923d44c6p-9,
+      0x1.c71c727143318p-12,
+      0x1.745cf0b0e03bdp-14,
+      0x1.3b18b294bebf9p-16,
+      0x1.10ac75dc602b1p-18,
+      0x1.eb905e8575054p-21,
+      0x1.687a6e7c95176p-23,
+      0x1.4b0a26c5f2af0p-24,
+  };
+  const bool wide =
+      loom_type_element_type(source->value_type) == LOOM_SCALAR_TYPE_F64;
+  loom_math_legalize_value_t linear = *t, argument = *t;
+  if (wide) {
+    loom_math_legalize_value_t one, half, denominator;
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_constant(source, 1.0, &one));
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_constant(source, 0.5, &half));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+        source, t, &half, &one, &denominator));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        source, LOOM_MATH_EVALUATION_BINARY_DIVF, t, &denominator, &linear));
+    // Keep u^2 normal throughout the polynomial. At u >= 2^-27 the
+    // increment rounds away. Below that, the factor rounds to exactly one
+    // either way and the final multiply still uses the original u.
+    loom_math_legalize_value_t increment, bounded;
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_constant(source, 0x1p-81, &increment));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        source, LOOM_MATH_EVALUATION_BINARY_ADDF, &linear, &increment,
+        &bounded));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        source, LOOM_MATH_EVALUATION_BINARY_MULF, &bounded, &bounded,
+        &argument));
+  }
+  loom_math_legalize_value_t factor;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(
+      source, &argument, wide ? kBinary64 : kBinary32,
+      wide ? IREE_ARRAYSIZE(kBinary64) : IREE_ARRAYSIZE(kBinary32), &factor));
+  return loom_math_evaluation_build_binary(
+      source, LOOM_MATH_EVALUATION_BINARY_MULF, &linear, &factor, out_value);
+}
+
+// One nonpositive exponential serves both signs. This prevents overflow
+// at negative logistic inputs and cancellation at negative softplus inputs.
+static iree_status_t loom_math_legalize_build_activation(
+    loom_math_legalize_source_t* source, loom_target_math_op_t math_op,
+    bool native_exp2, loom_math_legalize_value_t* out_value) {
+  const bool direct_exp2 =
+      native_exp2 &&
+      ((source->fastmath_flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN) ||
+       loom_type_element_type(source->source_result_type) !=
+           LOOM_SCALAR_TYPE_F32);
+  if (direct_exp2 && math_op == LOOM_TARGET_MATH_OP_LOGISTICF) {
+    return loom_math_legalize_build_logistic_exp2(source, 1.0, out_value);
+  }
+  // Reassociation would erase the reduction. Even finite inputs can
+  // overflow the direct base conversion.
+  source->fastmath_flags = 0;
+  // A unit numerator reuses the weighted sigmoid's fused correction.
+  if (native_exp2 && math_op == LOOM_TARGET_MATH_OP_LOGISTICF &&
+      loom_rewriter_prefers_fma(source->rewriter, source->value_type,
+                                LOOM_TARGET_MATH_FASTMATH_FLAG_CONTRACT)) {
+    return loom_math_legalize_build_split_sigmoid(source, &source->input, 1.0f,
+                                                  false, true, out_value);
+  }
+  loom_math_legalize_value_t zero, magnitude, t;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(source, 0.0, &zero));
+  loom_value_id_t nonnegative;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
-      source, &sum, &next_one, &has_increment));
+      source, &source->input, &zero, &nonnegative));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+      source, LOOM_MATH_EVALUATION_UNARY_ABSF, &source->input, &magnitude));
+  if (direct_exp2) {
+    loom_math_legalize_value_t slope, exponent;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+        source, -1.44269504088896340736, &slope));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        source, LOOM_MATH_EVALUATION_BINARY_MULF, &magnitude, &slope,
+        &exponent));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+        source, LOOM_MATH_EVALUATION_UNARY_EXP2F, &exponent, &t));
+  } else {
+    loom_math_legalize_value_t negative;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+        source, LOOM_MATH_EVALUATION_UNARY_NEGF, &magnitude, &negative));
+    IREE_RETURN_IF_ERROR(
+        loom_math_exponential_nonpositive(source, negative, native_exp2, &t));
+  }
+  if (math_op == LOOM_TARGET_MATH_OP_LOGISTICF) {
+    loom_math_legalize_value_t one, numerator, denominator;
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_constant(source, 1.0, &one));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
+        source, nonnegative, &one, &t, &numerator));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        source, LOOM_MATH_EVALUATION_BINARY_ADDF, &one, &t, &denominator));
+    return loom_math_evaluation_build_binary(
+        source, LOOM_MATH_EVALUATION_BINARY_DIVF, &numerator, &denominator,
+        out_value);
+  }
+  loom_math_legalize_value_t positive, tail;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
-      source, has_increment, &increment, &one, &safe_increment));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_division(
-      builder, source, &exponent, &safe_increment, &correction));
-  // A numeric sum lies in [1, 2]. The tail select returns the original
-  // exponential on NaN. Its unused logarithm still needs a valid operand.
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_clamped_encoding(
-      source, &sum, 0x3F800000, 0x40000000, &log_argument));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_unary(
-      builder, source, LOOM_MATH_EVALUATION_UNARY_LOG2F, &log_argument,
-      &log2_sum));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_MULF, &log2_sum, &ln2,
-      &log_sum));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_MULF, &log_sum, &correction,
-      &corrected));
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
-      source, has_increment, &corrected, &exponent, &tail));
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
-      source, &source->input, &zero, &is_nonnegative));
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
-      source, is_nonnegative, &source->input, &zero, &positive));
-  return loom_math_legalize_build_binary(builder, source,
-                                         LOOM_MATH_EVALUATION_BINARY_ADDF,
-                                         &positive, &tail, out_value);
+      source, nonnegative, &source->input, &zero, &positive));
+  IREE_RETURN_IF_ERROR(
+      loom_math_legalize_build_softplus_tail(source, &t, &tail));
+  return loom_math_evaluation_build_binary(
+      source, LOOM_MATH_EVALUATION_BINARY_ADDF, &positive, &tail, out_value);
 }
 
 static iree_status_t loom_math_legalize_build_gelu_tanh(
@@ -1080,13 +1132,25 @@ iree_status_t loom_math_legalize_build_evaluated_recipe(
     case LOOM_TARGET_MATH_RECIPE_SCALED_ERFC:
       return loom_math_build_error_function(context->query.math_op, source,
                                             out_value);
+    case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION: {
+      const loom_target_math_op_t math_op = context->query.math_op;
+      if (math_op == LOOM_TARGET_MATH_OP_LOGISTICF ||
+          math_op == LOOM_TARGET_MATH_OP_SOFTPLUSF) {
+        return loom_math_legalize_build_activation(source, math_op, false,
+                                                   out_value);
+      }
+      const double scale = math_op == LOOM_TARGET_MATH_OP_GELUF_LOGISTIC
+                               ? loom_math_legalize_gelu_logistic_scale(op)
+                               : 1.0;
+      return loom_math_legalize_build_weighted_sigmoid(math_op, source, scale,
+                                                       out_value);
+    }
     case LOOM_TARGET_MATH_RECIPE_LOGISTIC_EXP2_F32:
-      return loom_math_legalize_build_logistic_exp2(source, 1.0, out_value);
+    case LOOM_TARGET_MATH_RECIPE_SOFTPLUS_EXP2_F32:
+      return loom_math_legalize_build_activation(source, context->query.math_op,
+                                                 true, out_value);
     case LOOM_TARGET_MATH_RECIPE_SILU_LOGISTIC_F32:
       return loom_math_legalize_build_silu_logistic(&rewriter->builder, source,
-                                                    out_value);
-    case LOOM_TARGET_MATH_RECIPE_SOFTPLUS_EXP2_F32:
-      return loom_math_legalize_build_softplus_exp2(&rewriter->builder, source,
                                                     out_value);
     case LOOM_TARGET_MATH_RECIPE_GELU_TANH_F32:
       return loom_math_legalize_build_gelu_tanh(&rewriter->builder, source,
@@ -1351,6 +1415,8 @@ iree_status_t loom_math_legalize_build_elementwise_recipe(
     case LOOM_TARGET_MATH_RECIPE_GELU_LOGISTIC_F32:
     case LOOM_TARGET_MATH_RECIPE_ERF:
     case LOOM_TARGET_MATH_RECIPE_SCALED_ERFC:
+    case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION:
+    case LOOM_TARGET_MATH_RECIPE_LOGISTIC_EXP2_F32:
     case LOOM_TARGET_MATH_RECIPE_SOFTPLUS_EXP2_F32: {
       IREE_RETURN_IF_ERROR(loom_math_legalize_evaluate_packets(
           context, op, rewriter, out_value));
@@ -1365,7 +1431,6 @@ iree_status_t loom_math_legalize_build_elementwise_recipe(
     case LOOM_TARGET_MATH_RECIPE_TANH_RATIONAL_F32:
     case LOOM_TARGET_MATH_RECIPE_LOGISTIC_TANH_F32:
     case LOOM_TARGET_MATH_RECIPE_ROUND_AWAY:
-    case LOOM_TARGET_MATH_RECIPE_LOGISTIC_EXP2_F32:
     case LOOM_TARGET_MATH_RECIPE_RSQRT_SQRT_DIV: {
       // Ordinary floating-point chains can stream through the store planner.
       // Any nested mixed-domain recipe chooses its own packet shape.

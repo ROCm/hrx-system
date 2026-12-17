@@ -217,11 +217,13 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY = 45,
   // Divide the binary exponent into thirds and correct a centered significand.
   LOOM_TARGET_MATH_RECIPE_CUBE_ROOT = 46,
+  // Reduce sigmoid, its weighted forms and softplus to a bounded exponential.
+  LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION = 47,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
 #define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_CUBE_ROOT + 1)
+  ((int)LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX

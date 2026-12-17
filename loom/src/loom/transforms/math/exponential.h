@@ -19,6 +19,12 @@ iree_status_t loom_math_build_gradual_exp2_f32(
     loom_math_evaluation_t* evaluation, loom_value_facts_t input_facts,
     loom_math_evaluation_value_t* out_value);
 
+// Evaluates exp(argument) for a nonpositive argument or NaN. Native exp2
+// may evaluate the reduced binary32 significand when the policy supplies it.
+iree_status_t loom_math_exponential_nonpositive(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t argument,
+    bool native_exp2, loom_math_evaluation_value_t* out_value);
+
 // Returns exp(r) - 1 - r on the reduced interval |r| <= 0.347.
 iree_status_t loom_math_exponential_correction(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* residual,

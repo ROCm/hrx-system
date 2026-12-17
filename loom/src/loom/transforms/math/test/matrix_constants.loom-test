@@ -6,7 +6,7 @@ func.def @accumulator_and_vector(%input: vector<8xf32>) -> (vector<8xf32>, vecto
   %tile = index.constant 16 : index
   %matrix = vector.fragment<init> %input shape [%tile, %tile] : vector<8xf32>
   %activated = vector.siluf<afn> %matrix : vector<8xf32>
-  %ordinary = vector.logisticf %input : vector<8xf32>
+  %ordinary = vector.logisticf<afn> %input : vector<8xf32>
   func.return %activated, %ordinary : vector<8xf32>, vector<8xf32>
 }
 
@@ -38,9 +38,9 @@ func.def @accumulator_and_vector(%input: vector<8xf32>) -> (vector<8xf32>, vecto
   %activated = vector.bitcast %33 : vector<8xi32> to vector<8xf32>
   %7 = vector.splatf -1.4426950408889634 : vector<8xf32>
   %8 = vector.splatf 1.0 : vector<8xf32>
-  %9 = vector.mulf %input, %7 : vector<8xf32>
+  %9 = vector.mulf<afn> %input, %7 : vector<8xf32>
   %10 = vector.exp2f<afn> %9 : vector<8xf32>
-  %11 = vector.addf %8, %10 : vector<8xf32>
+  %11 = vector.addf<afn> %8, %10 : vector<8xf32>
   %ordinary = vector.divf<arcp|afn> %8, %11 : vector<8xf32>
   func.return %activated, %ordinary : vector<8xf32>, vector<8xf32>
 }
@@ -57,14 +57,32 @@ func.def @blocked_rhs(%input: vector<16xf32>, %blocks: index, %rows: index, %col
 // ----
 func.def @blocked_rhs(%input: vector<16xf32>, %blocks: index, %rows: index, %columns: index) -> (vector<16xf32>) {
   %matrix = vector.fragment<rhs> %input shape [blocks(%blocks), %rows, %columns] : vector<16xf32>
-  %7 = vector.splatf -1.4426950408889634 : vector<16xf32>
-  %8 = vector.fragment<rhs> %7 shape [blocks(%blocks), %rows, %columns] : vector<16xf32>
-  %9 = vector.splatf 1.0 : vector<16xf32>
-  %10 = vector.fragment<rhs> %9 shape [blocks(%blocks), %rows, %columns] : vector<16xf32>
-  %11 = vector.mulf %matrix, %8 : vector<16xf32>
-  %12 = vector.exp2f<afn> %11 : vector<16xf32>
-  %13 = vector.addf %10, %12 : vector<16xf32>
-  %result = vector.divf<arcp|afn> %10, %13 : vector<16xf32>
+  %7 = vector.absf<afn> %matrix : vector<16xf32>
+  %8 = vector.splatf -0.72134752044448169 : vector<16xf32>
+  %9 = vector.fragment<rhs> %8 shape [blocks(%blocks), %rows, %columns] : vector<16xf32>
+  %10 = vector.mulf %7, %9 : vector<16xf32>
+  %11 = vector.exp2f<afn> %10 : vector<16xf32>
+  %12 = vector.splatf 1.0 : vector<16xf32>
+  %13 = vector.fragment<rhs> %12 shape [blocks(%blocks), %rows, %columns] : vector<16xf32>
+  %14 = vector.splatf 0.0 : vector<16xf32>
+  %15 = vector.fragment<rhs> %14 shape [blocks(%blocks), %rows, %columns] : vector<16xf32>
+  %16 = vector.mulf<contract> %11, %11 : vector<16xf32>
+  %17 = vector.addf<contract> %16, %13 : vector<16xf32>
+  %18 = vector.mulf %11, %11 : vector<16xf32>
+  %19 = vector.splatf 1.3862943611198906 : vector<16xf32>
+  %20 = vector.fragment<rhs> %19 shape [blocks(%blocks), %rows, %columns] : vector<16xf32>
+  %21 = vector.splatf 3.809308646296472e-09 : vector<16xf32>
+  %22 = vector.fragment<rhs> %21 shape [blocks(%blocks), %rows, %columns] : vector<16xf32>
+  %23 = vector.fmaf %10, %20, %7 : vector<16xf32>
+  %24 = vector.negf<afn> %23 : vector<16xf32>
+  %25 = vector.fmaf %10, %22, %24 : vector<16xf32>
+  %26 = vector.mulf<contract> %18, %25 : vector<16xf32>
+  %27 = vector.addf<contract> %26, %18 : vector<16xf32>
+  %28 = vector.cmpf ogt, %18, %15 : vector<16xf32> -> vector<16xi1>
+  %29 = vector.select %28, %27, %15 : vector<16xf32>
+  %30 = vector.cmpf oge, %matrix, %15 : vector<16xf32> -> vector<16xi1>
+  %31 = vector.select %30, %13, %29 : vector<16xf32>
+  %result = vector.divf<arcp|afn> %31, %17 : vector<16xf32>
   func.return %result : vector<16xf32>
 }
 

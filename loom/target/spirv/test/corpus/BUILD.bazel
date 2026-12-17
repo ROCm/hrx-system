@@ -561,7 +561,6 @@ _SPIRV_EXECUTION_XFAILS = {
     # reject the byte-vector construction feeding the decode.
     "numeric/conversion/float8_dequantization.loom:@float8_dequantization_values": "TARGET/001,TARGET/003",
     "numeric/conversion/float8_schema_conversion.loom:@float8_schema_conversion_values": "TARGET/002",
-    "numeric/float/activations.loom:@ordinary_activation_values": "LOWERING/036",
     "numeric/float/exponential.loom:@fixed_cube_gradual_underflow": "EXPECT/002",
     "numeric/float/hyperbolic.loom:@ordinary_hyperbolic": "LOWERING/036",
     "numeric/float/scalar_f32.loom:@scalar_f32_denormal_values": "EXPECT/002",

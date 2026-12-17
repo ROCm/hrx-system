@@ -53,6 +53,8 @@ static const loom_target_math_policy_feature_bits_t
   _(RECIPE_EXP_EXP2_F32, recipe_exp_exp2_f32, "math.recipe.exp_exp2_f32")    \
   _(RECIPE_INVERSE_TRIGONOMETRY, recipe_inverse_trigonometry,                \
     "math.recipe.inverse_trigonometry")                                      \
+  _(RECIPE_RANGE_REDUCED_ACTIVATION, recipe_range_reduced_activation,        \
+    "math.recipe.range_reduced_activation")                                  \
   _(RECIPE_CUBE_ROOT, recipe_cube_root, "math.recipe.cube_root")             \
   _(RECIPE_ERF, recipe_erf, "math.recipe.erf")                               \
   _(RECIPE_SCALED_ERFC, recipe_scaled_erfc, "math.recipe.scaled_erfc")       \
@@ -191,6 +193,9 @@ static const loom_target_math_evaluation_t kAmdgpuMathEvaluations[] = {
     ERF, ARCP, NONE, WIDENED_F32, RECIPE_ERF, NONE)                            \
   _(ERF_F64, LOOM_SCALAR_TYPE_SET_F64, ALL, ANY, 0, 0, NONE, NONE, ERF, NONE,  \
     NONE, NONE, RECIPE_ERF, NONE)                                              \
+  _(RANGE_REDUCED_ACTIVATION_F64, LOOM_SCALAR_TYPE_SET_F64, ALL, ANY, 0, 0,    \
+    NONE, NONE, RANGE_REDUCED_ACTIVATION, NONE, NONE, NONE,                    \
+    RECIPE_RANGE_REDUCED_ACTIVATION, NONE)                                     \
   _(SCALED_ERFC_NARROW, LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, 0, 0, NONE, \
     NONE, SCALED_ERFC, ARCP_AFN, NONE, WIDENED_F32, RECIPE_SCALED_ERFC, NONE)  \
   _(SCALED_ERFC_F64, LOOM_SCALAR_TYPE_SET_F64, ALL, ANY, 0, 0, NONE, NONE,     \
@@ -282,12 +287,14 @@ static const loom_target_math_policy_rule_t
 #define LOOM_AMDGPU_MATH_DIRECT_RULES(_)                                       \
   _(REMF, LOOM_SCALAR_TYPE_SET_FLOAT, NONE, REMAINDER_U32, NONE, NONE,         \
     RECIPE_REMAINDER_U32, NONE)                                                \
-  _(LOGISTICF, LOOM_SCALAR_TYPE_SET_F32, NONE, LOGISTIC_EXP2_F32, ARCP_AFN,    \
-    NONE, RECIPE_LOGISTIC_EXP2_F32, NONE)                                      \
+  _(LOGISTICF, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16,     \
+    NONE, LOGISTIC_EXP2_F32, ARCP_AFN, WIDENED_F32, RECIPE_LOGISTIC_EXP2_F32,  \
+    NONE)                                                                      \
   _(SILUF, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16, NONE,   \
     SILU_LOGISTIC_F32, ARCP_AFN, WIDENED_F32, RECIPE_SILU_LOGISTIC_F32, NONE)  \
-  _(SOFTPLUSF, LOOM_SCALAR_TYPE_SET_F32, NONE, SOFTPLUS_EXP2_F32, ARCP_AFN,    \
-    NONE, RECIPE_SOFTPLUS_EXP2_F32, NONE)                                      \
+  _(SOFTPLUSF, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16,     \
+    NONE, SOFTPLUS_EXP2_F32, ARCP_AFN, WIDENED_F32, RECIPE_SOFTPLUS_EXP2_F32,  \
+    NONE)                                                                      \
   _(EXPF, LOOM_SCALAR_TYPE_SET_F32, AFN, EXP_EXP2_F32, NONE, NONE,             \
     RECIPE_EXP_EXP2_F32, NONE)                                                 \
   _(ASINF, LOOM_SCALAR_TYPE_SET_F32, NONE, INVERSE_TRIGONOMETRY, ARCP_AFN,     \
@@ -397,9 +404,9 @@ static const loom_target_math_policy_direct_rule_t
 // Operations can share overlapping rule spans. Name both endpoints of
 // each range to catch accidental insertions when building the compiler.
 #define LOOM_AMDGPU_MATH_SPANS(EMPTY, SINGLE, RANGE)                     \
-  EMPTY(LOGISTICF, ELEMENT_F32)                                          \
-  EMPTY(SILUF, ELEMENT_F32)                                              \
-  EMPTY(SOFTPLUSF, ELEMENT_F32)                                          \
+  SINGLE(LOGISTICF, RANGE_REDUCED_ACTIVATION_F64, OP_SUPPORTED)          \
+  SINGLE(SILUF, RANGE_REDUCED_ACTIVATION_F64, OP_SUPPORTED)              \
+  SINGLE(SOFTPLUSF, RANGE_REDUCED_ACTIVATION_F64, OP_SUPPORTED)          \
   RANGE(EXPF, EXPONENTIAL, ROUNDING_NARROW, 2, OP_SUPPORTED)             \
   RANGE(ASINF, ANGLE_NARROW, ANGLE_F64, 2, OP_SUPPORTED)                 \
   RANGE(ACOSF, ANGLE_NARROW, ANGLE_F64, 2, OP_SUPPORTED)                 \
@@ -409,8 +416,8 @@ static const loom_target_math_policy_direct_rule_t
   RANGE(ERFF, ERF_NARROW, ERF_F64, 2, OP_SUPPORTED)                      \
   RANGE(ERFCF, SCALED_ERFC_NARROW, SCALED_ERFC_F64, 2, OP_SUPPORTED)     \
   RANGE(GELUF_ERF, SCALED_ERFC_NARROW, SCALED_ERFC_F64, 2, OP_SUPPORTED) \
-  EMPTY(GELUF_TANH, ELEMENT_F32)                                         \
-  EMPTY(GELUF_LOGISTIC, ELEMENT_F32)                                     \
+  SINGLE(GELUF_TANH, RANGE_REDUCED_ACTIVATION_F64, OP_SUPPORTED)         \
+  SINGLE(GELUF_LOGISTIC, RANGE_REDUCED_ACTIVATION_F64, OP_SUPPORTED)     \
   RANGE(ADDF, BINARY_NATIVE_BF16, BINARY_WIDEN, 2, BASIC_KEEP)           \
   RANGE(SUBF, BINARY_NATIVE_BF16, BINARY_WIDEN, 2, BASIC_KEEP)           \
   RANGE(MULF, BINARY_NATIVE_BF16, BINARY_WIDEN, 2, BASIC_KEEP)           \

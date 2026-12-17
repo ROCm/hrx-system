@@ -177,7 +177,7 @@ low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @vector_
 amdgpu.target<gfx11-generic> @target
 
 func.def target(@target) @vector_logistic_exp2(%input: vector<4xf32>) -> (vector<4xf32>) {
-  %result = vector.logisticf %input : vector<4xf32>
+  %result = vector.logisticf<afn> %input : vector<4xf32>
   func.return %result : vector<4xf32>
 }
 // ----
@@ -211,15 +211,26 @@ low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @vector_
 amdgpu.target<gfx11-generic> @target
 
 func.def target(@target) @scalar_logistic_exp2(%input: f32) -> (f32) {
-  %result = scalar.logisticf<afn> %input : f32
+  %result = scalar.logisticf %input : f32
   func.return %result : f32
 }
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_logistic_exp2(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %11 = v_mul_f32_lit %input, 3216550459
-  %12 = v_exp_f32 %11
-  %13 = v_add_f32_src0_inline %12, "f32_1_0"
-  %result = v_rcp_f32 %13
+  %28 = v_and_b32_lit %input, 2147483647
+  %29 = v_mul_f32_lit %28, 3208161851
+  %30 = v_exp_f32 %29
+  %33 = v_fmaak_f32 %30, %30, 1065353216
+  %34 = v_mul_f32 %30, %30
+  %35 = v_fmamk_f32 %29, %28, 1068593688
+  %36 = v_xor_b32_lit %35, 2147483648
+  %37 = v_fmamk_f32 %29, %36, 830661384
+  %38 = v_fma_f32 %34, %37, %34
+  %39 = v_cmp_gt_f32_src1_inline %34 {rhs = "f32_0_0"}
+  %40 = v_cndmask_b32_src0_inline %38, %39 {false_value = 0}
+  %41 = v_cmp_ge_f32_src1_inline %input {rhs = "f32_0_0"}
+  %42 = v_cndmask_b32_src1_lit %40, %41, 1065353216
+  %43 = v_rcp_f32 %33
+  %result = v_mul_f32 %42, %43
   return %result
 }
 
@@ -301,26 +312,36 @@ func.def target(@target) @scalar_softplus_exp2(%input: f32) -> (f32) {
 
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_softplus_exp2(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %32 = v_mov_b32 1065353216
-  %33 = v_mov_b32 1065353217
-  %34 = v_and_b32_lit %input, 2147483647
-  %35 = v_mul_f32_lit %34, 3216550459
-  %36 = v_exp_f32 %35
-  %37 = v_add_f32_src0_inline %36, "f32_1_0"
-  %38 = v_sub_f32 %37, %32
-  %39 = v_cmp_ge_f32 %37, %33
-  %40 = v_cndmask_b32_src0_lit %38, %39, 1065353216
-  %41 = v_rcp_f32 %40
-  %42 = v_mul_f32 %36, %41
-  %43 = v_max_i32_lit %37, 1065353216
-  %44 = v_min_i32_lit %43, 1073741824
-  %45 = v_log_f32 %44
-  %46 = v_mul_f32_lit %45, 1060205080
-  %47 = v_mul_f32 %46, %42
-  %48 = v_cndmask_b32 %36, %47, %39
-  %49 = v_cmp_ge_f32_src1_inline %input {rhs = "f32_0_0"}
-  %50 = v_cndmask_b32_src0_inline %input, %49 {false_value = 0}
-  %result = v_add_f32 %50, %48
+  %76 = v_cmp_ge_f32_src1_inline %input {rhs = "f32_0_0"}
+  %77 = v_and_b32_lit %input, 2147483647
+  %78 = v_xor_b32_lit %77, 2147483648
+  %79 = v_mov_b32 3268542464
+  %80 = v_cmp_gt_f32 %79, %78
+  %81 = v_cndmask_b32_src1_lit %78, %80, 3268542464
+  %82 = v_mov_b32 1069066811
+  %83 = v_mov_b32 1262485695
+  %84 = v_fmaak_f32 %81, %82, 1262485695
+  %85 = v_sub_f32 %84, %83
+  %86 = v_fmamk_f32 %85, %81, 3207688704
+  %87 = v_fmamk_f32 %85, %86, 3049242254
+  %88 = v_lshlrev_b32_src0_inline %84, 23
+  %89 = v_mul_f32_lit %87, 1069066811
+  %90 = v_exp_f32 %89
+  %91 = v_mul_f32_lit %90, 528482304
+  %92 = v_mul_f32 %91, %88
+  %93 = v_cndmask_b32_src0_inline %input, %76 {false_value = 0}
+  %94 = v_mov_b32 3146930508
+  %95 = v_fmaak_f32 %94, %92, 1020175021
+  %96 = v_fmaak_f32 %95, %92, 3179853894
+  %97 = v_fmaak_f32 %96, %92, 1038928222
+  %98 = v_fmaak_f32 %97, %92, 3189917553
+  %99 = v_fmaak_f32 %98, %92, 1045122649
+  %100 = v_fmaak_f32 %99, %92, 3196050606
+  %101 = v_fmaak_f32 %100, %92, 1051372038
+  %102 = v_fmaak_f32 %101, %92, 3204448255
+  %103 = v_fmaak_f32 %102, %92, 1065353216
+  %104 = v_mul_f32 %92, %103
+  %result = v_add_f32 %93, %104
   return %result
 }
 
@@ -335,60 +356,23 @@ func.def target(@target) @scalar_softplus_exp2_fast(%input: f32) -> (f32) {
 
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_softplus_exp2_fast(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %32 = v_mov_b32 1065353216
-  %33 = v_mov_b32 1065353217
-  %34 = v_and_b32_lit %input, 2147483647
-  %35 = v_mul_f32_lit %34, 3216550459
-  %36 = v_exp_f32 %35
-  %37 = v_add_f32_src0_inline %36, "f32_1_0"
-  %38 = v_sub_f32 %37, %32
-  %39 = v_cmp_ge_f32 %37, %33
-  %40 = v_cndmask_b32_src0_lit %38, %39, 1065353216
-  %41 = v_rcp_f32 %40
-  %42 = v_mul_f32 %36, %41
-  %43 = v_max_i32_lit %37, 1065353216
-  %44 = v_min_i32_lit %43, 1073741824
-  %45 = v_log_f32 %44
-  %46 = v_mul_f32_lit %45, 1060205080
-  %47 = v_mul_f32 %46, %42
-  %48 = v_cndmask_b32 %36, %47, %39
-  %49 = v_cmp_ge_f32_src1_inline %input {rhs = "f32_0_0"}
-  %50 = v_cndmask_b32_src0_inline %input, %49 {false_value = 0}
-  %result = v_add_f32 %50, %48
-  return %result
-}
-
-// ====
-
-amdgpu.target<gfx11-generic> @target
-
-func.def target(@target) @vector_softplus_exp2(%input: vector<1xf32>) -> (vector<1xf32>) {
-  %result = vector.softplusf<afn> %input : vector<1xf32>
-  func.return %result : vector<1xf32>
-}
-// ----
-low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @vector_softplus_exp2(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %32 = v_mov_b32 1065353216
-  %33 = v_mov_b32 1065353217
-  %34 = v_and_b32_lit %input, 2147483647
-  %35 = v_mul_f32_lit %34, 3216550459
-  %36 = v_exp_f32 %35
-  %37 = v_add_f32_src0_inline %36, "f32_1_0"
-  %38 = v_sub_f32 %37, %32
-  %39 = v_cmp_ge_f32 %37, %33
-  %40 = v_cndmask_b32_src0_lit %38, %39, 1065353216
-  %41 = v_rcp_f32 %40
-  %42 = v_mul_f32 %36, %41
-  %44 = v_max_i32 %37, %32
-  %45 = v_mov_b32 1073741824
-  %46 = v_min_i32 %44, %45
-  %47 = v_log_f32 %46
-  %48 = v_mul_f32_lit %47, 1060205080
-  %49 = v_mul_f32 %48, %42
-  %50 = v_cndmask_b32 %36, %49, %39
-  %51 = v_cmp_ge_f32_src1_inline %input {rhs = "f32_0_0"}
-  %52 = v_cndmask_b32_src0_inline %input, %51 {false_value = 0}
-  %result = v_add_f32 %52, %50
+  %52 = v_cmp_ge_f32_src1_inline %input {rhs = "f32_0_0"}
+  %53 = v_and_b32_lit %input, 2147483647
+  %54 = v_mul_f32_lit %53, 3216550459
+  %55 = v_exp_f32 %54
+  %56 = v_cndmask_b32_src0_inline %input, %52 {false_value = 0}
+  %57 = v_mov_b32 3146930508
+  %58 = v_fmaak_f32 %57, %55, 1020175021
+  %59 = v_fmaak_f32 %58, %55, 3179853894
+  %60 = v_fmaak_f32 %59, %55, 1038928222
+  %61 = v_fmaak_f32 %60, %55, 3189917553
+  %62 = v_fmaak_f32 %61, %55, 1045122649
+  %63 = v_fmaak_f32 %62, %55, 3196050606
+  %64 = v_fmaak_f32 %63, %55, 1051372038
+  %65 = v_fmaak_f32 %64, %55, 3204448255
+  %66 = v_fmaak_f32 %65, %55, 1065353216
+  %67 = v_mul_f32 %55, %66
+  %result = v_add_f32 %56, %67
   return %result
 }
 
@@ -791,46 +775,6 @@ low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_
   %20 = v_or_b32_lit %14, 64
   %result = v_cndmask_b32 %18, %20, %19
   return %result
-}
-
-// ====
-
-amdgpu.target<gfx11-generic> @target
-
-func.def target(@target) @rejects_non_f32_math(%input: f64) -> (f64) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.softplusf", phase_name="legalize-math", policy_name="amdgpu-math", math_op="softplusf", lane_domain="scalar", element_type="f64", constraint_key="math.element.f32"}
-  %result = scalar.softplusf %input : f64
-  func.return %result : f64
-}
-
-// ====
-
-amdgpu.target<gfx11-generic> @target
-
-func.def target(@target) @rejects_softplus_f16(%input: f16) -> (f16) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.softplusf", phase_name="legalize-math", policy_name="amdgpu-math", math_op="softplusf", lane_domain="scalar", element_type="f16", constraint_key="math.element.f32"}
-  %result = scalar.softplusf %input : f16
-  func.return %result : f16
-}
-
-// ====
-
-amdgpu.target<gfx11-generic> @target
-
-func.def target(@target) @rejects_softplus_bf16_vector(%input: vector<3xbf16>) -> (vector<3xbf16>) {
-  // ERROR@+1: LOWERING/036 {op_name="vector.softplusf", phase_name="legalize-math", policy_name="amdgpu-math", math_op="softplusf", lane_domain="vector", element_type="bf16", constraint_key="math.element.f32"}
-  %result = vector.softplusf<afn> %input : vector<3xbf16>
-  func.return %result : vector<3xbf16>
-}
-
-// ====
-
-amdgpu.target<gfx11-generic> @target
-
-func.def target(@target) @rejects_softplus_f64_vector(%input: vector<2xf64>) -> (vector<2xf64>) {
-  // ERROR@+1: LOWERING/036 {op_name="vector.softplusf", phase_name="legalize-math", policy_name="amdgpu-math", math_op="softplusf", lane_domain="vector", element_type="f64", constraint_key="math.element.f32"}
-  %result = vector.softplusf<reassoc|nnan|ninf|nsz|arcp|contract|afn> %input : vector<2xf64>
-  func.return %result : vector<2xf64>
 }
 
 // ====
