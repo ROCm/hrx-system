@@ -13,11 +13,13 @@
 #include "loom/analysis/view_regions.h"
 #include "loom/codegen/low/memory_access.h"
 #include "loom/ir/facts.h"
+#include "loom/ir/integer_cast.h"
 #include "loom/ir/module.h"
 #include "loom/ops/buffer/ops.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
+#include "loom/util/fact_cast.h"
 
 static bool loom_low_source_memory_static_view_vector_type(
     loom_type_t view_type, loom_type_t* out_vector_type,
@@ -138,16 +140,17 @@ static uint32_t loom_low_source_memory_clamp_alignment(uint64_t alignment) {
 }
 
 static void loom_low_source_memory_access_finalize(
-    loom_low_source_memory_access_plan_t* plan) {
+    loom_low_source_memory_access_plan_t* plan, int64_t view_base_offset,
+    uint8_t view_base_term_count) {
   loom_value_fact_uniform_scope_t uniform_scope =
       (loom_value_fact_uniform_scope_t)plan->uniform_scope;
   // Only the low bits constrain power-of-two alignments. Fold all terms into
   // each coordinate's displacement mask while visiting them for uniformity.
-  // The prefix already contributes to the view's first-byte guarantee.
+  // A view's first-byte guarantee includes its base. A buffer's guarantee
+  // applies at byte zero, before the entire displacement.
   const uint32_t static_offset = (uint32_t)plan->static_byte_offset;
   uint32_t dynamic_offsets = 0;
-  uint32_t view_offsets =
-      static_offset - (uint32_t)plan->static_view_base_byte_offset;
+  uint32_t view_offsets = static_offset - (uint32_t)view_base_offset;
   if (plan->materialized_base_region != NULL) {
     dynamic_offsets |= (uint32_t)loom_value_fact_byte_offset_multiple(
         plan->materialized_base_region->base_begin_byte_offset.facts);
@@ -159,7 +162,7 @@ static void loom_low_source_memory_access_finalize(
     const uint32_t multiple =
         (uint32_t)loom_value_fact_byte_offset_multiple(facts);
     dynamic_offsets |= multiple;
-    if (i >= plan->dynamic_view_base_term_count) {
+    if (i >= view_base_term_count) {
       view_offsets |= multiple;
     }
   }
@@ -927,24 +930,46 @@ static loom_value_id_t loom_low_source_memory_symbolic_term_materialized_value(
              : expression_term->value_id;
 }
 
-typedef enum loom_low_source_memory_view_expression_role_e {
-  // Root-relative byte terms have no logical view axis.
-  LOOM_LOW_SOURCE_MEMORY_VIEW_EXPRESSION_ROOT_BASE = 0,
-  // Projection-relative byte terms may inherit a logical view axis.
-  LOOM_LOW_SOURCE_MEMORY_VIEW_EXPRESSION_PROJECTION = 1,
-} loom_low_source_memory_view_expression_role_t;
+// A bound on an unsigned cast result can prove that the sign bit of its
+// input was clear at this access. The proof only runs backwards through a
+// cast that retained every input bit. Keep using the result's scoped facts.
+static loom_value_id_t loom_low_source_memory_byte_term_index(
+    const loom_symbolic_expr_context_t* expression_context,
+    loom_value_id_t term_value, loom_value_id_t fact_value) {
+  if (term_value == fact_value) {
+    return fact_value;
+  }
+  // Use the immediate input. A composed interpretation may reach past an
+  // earlier truncation whose discarded bits are unconstrained.
+  const loom_integer_cast_t cast =
+      loom_value_fact_table_query_integer_cast(expression_context->fact_table,
+                                               term_value)
+          .immediate;
+  if (cast.kind != LOOM_INTEGER_CAST_UNSIGNED) {
+    return fact_value;
+  }
+  const loom_scalar_type_t source_type = loom_type_element_type(
+      loom_module_value_type(expression_context->module, cast.source_value_id));
+  if (loom_scalar_type_is_integer(source_type) &&
+      loom_scalar_type_bitwidth(source_type) == cast.bit_count &&
+      loom_value_facts_unsigned_wrap_is_identity(
+          loom_value_fact_table_lookup(expression_context->fact_table,
+                                       fact_value),
+          cast.bit_count - 1)) {
+    return cast.source_value_id;
+  }
+  return fact_value;
+}
 
-// Appends canonical terms for one analyzed view expression. When provided,
-// |inout_combined_byte_facts| accumulates independent term facts during the
-// append so aggregate refinement requires no later term traversal.
-static bool loom_low_source_memory_access_add_view_region_expression_terms(
-    const loom_value_fact_table_t* fact_table,
-    const loom_vector_memory_access_t* vector_access,
-    loom_low_source_memory_view_expression_role_t expression_role,
+// Only terms from a view projection inherit logical axes. Terms in a byte
+// position relative to a buffer can have either sign and have no view axis.
+static bool loom_low_source_memory_access_add_byte_terms(
+    const loom_symbolic_expr_context_t* expression_context,
     const loom_symbolic_expr_t* expression,
+    const loom_vector_memory_access_t* projection,
     loom_low_source_memory_access_plan_t* plan,
-    loom_low_source_memory_access_diagnostic_t* diagnostic,
-    loom_value_facts_t* inout_combined_byte_facts) {
+    loom_low_source_memory_access_diagnostic_t* diagnostic) {
+  const loom_value_fact_table_t* fact_table = expression_context->fact_table;
   if (!loom_symbolic_expr_is_linear(expression)) {
     diagnostic->rejection_bits |=
         LOOM_LOW_SOURCE_MEMORY_ACCESS_REJECTION_VIEW_BASE;
@@ -953,43 +978,38 @@ static bool loom_low_source_memory_access_add_view_region_expression_terms(
 
   for (iree_host_size_t i = 0; i < expression->term_count; ++i) {
     const loom_symbolic_term_t* expression_term = &expression->terms[i];
-    // Byte-coordinate expressions can contain subtraction even when the
-    // layout's element strides are non-negative.
-    loom_value_id_t materialized_value =
+    const loom_value_id_t fact_value =
         loom_low_source_memory_symbolic_term_materialized_value(
             fact_table, expression_term);
-    const uint8_t dynamic_axis =
-        expression_role == LOOM_LOW_SOURCE_MEMORY_VIEW_EXPRESSION_PROJECTION
-            ? loom_low_source_memory_access_axis_from_byte_stride(
-                  fact_table, vector_access, expression_term->coefficient)
-            : LOOM_LOW_SOURCE_MEMORY_DYNAMIC_TERM_AXIS_NONE;
     loom_low_source_memory_dynamic_term_t term = {
-        .index = materialized_value,
-        .axis = dynamic_axis,
+        .index = loom_low_source_memory_byte_term_index(
+            expression_context, expression_term->value_id, fact_value),
+        .axis = projection
+                    ? loom_low_source_memory_access_axis_from_byte_stride(
+                          fact_table, projection, expression_term->coefficient)
+                    : LOOM_LOW_SOURCE_MEMORY_DYNAMIC_TERM_AXIS_NONE,
         .byte_stride = expression_term->coefficient,
         .byte_shift = LOOM_LOW_SOURCE_MEMORY_ACCESS_BYTE_SHIFT_NONE,
     };
     loom_low_source_memory_access_dynamic_index_source(
-        fact_table, materialized_value, &term.source, &term.dimension);
+        fact_table, fact_value, &term.source, &term.dimension);
     (void)loom_low_source_memory_query_byte_shift(term.byte_stride,
                                                   &term.byte_shift);
     loom_value_facts_t byte_facts = loom_value_facts_unknown();
     if (loom_low_source_memory_access_single_term_dynamic_facts(expression,
                                                                 &byte_facts)) {
-      if (expression_role ==
-          LOOM_LOW_SOURCE_MEMORY_VIEW_EXPRESSION_PROJECTION) {
+      if (projection) {
         loom_low_source_memory_access_refine_projection_term_byte_facts(
-            fact_table, vector_access, expression_term, term.axis, &byte_facts);
+            fact_table, projection, expression_term, term.axis, &byte_facts);
       }
-    } else if (expression_role ==
-               LOOM_LOW_SOURCE_MEMORY_VIEW_EXPRESSION_PROJECTION) {
+    } else if (projection) {
       loom_low_source_memory_dynamic_term_compute_byte_facts(
-          fact_table, vector_access, materialized_value, term.axis,
+          fact_table, projection, fact_value, term.axis,
           /*index_multiplier=*/1, /*index_offset=*/0, term.byte_stride,
           /*stride_values=*/NULL, /*stride_value_count=*/0, &byte_facts);
     } else {
       loom_low_source_memory_dynamic_term_compute_scaled_byte_facts(
-          fact_table, materialized_value, term.byte_stride,
+          fact_table, fact_value, term.byte_stride,
           /*stride_values=*/NULL, /*stride_value_count=*/0, &byte_facts);
     }
     term.byte_facts = byte_facts;
@@ -997,12 +1017,77 @@ static bool loom_low_source_memory_access_add_view_region_expression_terms(
                                                            diagnostic)) {
       return false;
     }
-    if (inout_combined_byte_facts != NULL) {
-      loom_value_facts_addi(inout_combined_byte_facts, &term.byte_facts,
-                            inout_combined_byte_facts);
+    if (plan->dynamic_term_count == 1) {
+      plan->dynamic_view_base_byte_facts = term.byte_facts;
+    } else {
+      loom_value_facts_addi(&plan->dynamic_view_base_byte_facts,
+                            &term.byte_facts,
+                            &plan->dynamic_view_base_byte_facts);
     }
   }
   return true;
+}
+
+// The byte position precedes any logical indices. An unexpanded position
+// occupies the first address term and is already in its source carrier.
+static void loom_low_source_memory_set_byte_position(
+    const loom_value_fact_table_t* fact_table, loom_value_id_t value_id,
+    loom_value_facts_t facts, loom_low_source_memory_access_plan_t* plan) {
+  plan->dynamic_view_base_value_id = value_id;
+  plan->dynamic_view_base_byte_facts = facts;
+  plan->dynamic_view_base_term_count = 1;
+  plan->dynamic_term_count = 1;
+  loom_low_source_memory_dynamic_term_t* term = &plan->dynamic_terms[0];
+  term->index = value_id;
+  term->axis = LOOM_LOW_SOURCE_MEMORY_DYNAMIC_TERM_AXIS_NONE;
+  term->byte_stride = 1;
+  term->byte_shift = 0;
+  term->byte_facts = facts;
+  loom_low_source_memory_access_dynamic_index_source(
+      fact_table, value_id, &term->source, &term->dimension);
+}
+
+// A target can use the expanded terms or reuse the materialized position.
+static void loom_low_source_memory_retain_byte_position(
+    const loom_module_t* module, const loom_symbolic_expr_t* position,
+    loom_value_id_t position_value_id, loom_value_id_t dynamic_value_id,
+    loom_low_source_memory_access_plan_t* plan) {
+  plan->static_view_base_byte_offset = position->constant;
+  plan->dynamic_view_base_term_count = plan->dynamic_term_count;
+  if (plan->dynamic_term_count == 0) {
+    return;
+  }
+  // The complete position can carry relational bounds absent from its
+  // independent terms. Remove the bias already represented in the plan.
+  if (plan->dynamic_term_count >= 2 &&
+      !loom_value_facts_is_unknown(position->facts)) {
+    loom_value_facts_t dynamic = position->facts;
+    const loom_value_facts_t bias =
+        loom_value_facts_exact_i64(position->constant);
+    loom_value_facts_subi(&dynamic, &bias, &dynamic);
+    const loom_value_facts_t refined =
+        loom_low_source_memory_access_intersect_index_facts(
+            plan->dynamic_view_base_byte_facts, dynamic);
+    if (loom_low_source_memory_facts_are_stronger(
+            refined, plan->dynamic_view_base_byte_facts)) {
+      plan->dynamic_view_base_byte_facts = refined;
+    }
+  }
+  if (position_value_id != LOOM_VALUE_ID_INVALID) {
+    // A constant-free prefix in the same coordinate type preserves any
+    // conversion required by the target's offset carrier.
+    if (position->constant != 0 && dynamic_value_id != LOOM_VALUE_ID_INVALID &&
+        loom_type_equal(loom_module_value_type(module, dynamic_value_id),
+                        loom_module_value_type(module, position_value_id))) {
+      plan->dynamic_view_base_value_id = dynamic_value_id;
+    } else {
+      plan->dynamic_view_base_value_id = position_value_id;
+      plan->dynamic_view_base_value_static_byte_offset = position->constant;
+    }
+  } else if (plan->dynamic_term_count == 1 &&
+             plan->dynamic_terms[0].byte_stride == 1) {
+    plan->dynamic_view_base_value_id = plan->dynamic_terms[0].index;
+  }
 }
 
 static bool loom_low_source_memory_access_add_view_region_byte_offset(
@@ -1040,22 +1125,9 @@ static bool loom_low_source_memory_access_add_view_region_byte_offset(
   // contract even when the complete root-relative address is nonnegative.
   if (!materialized_base && begin->constant < 0 &&
       view_region->begin_value_id != LOOM_VALUE_ID_INVALID) {
-    loom_low_source_memory_dynamic_term_t term = {
-        .index = view_region->begin_value_id,
-        .axis = LOOM_LOW_SOURCE_MEMORY_DYNAMIC_TERM_AXIS_NONE,
-        .byte_stride = 1,
-        .byte_shift = 0,
-        .byte_facts = begin->facts,
-    };
-    loom_low_source_memory_access_dynamic_index_source(
-        fact_table, term.index, &term.source, &term.dimension);
-    plan->static_view_base_byte_offset = 0;
-    plan->dynamic_view_base_term_count = 1;
-    plan->dynamic_view_base_value_id = term.index;
-    plan->dynamic_view_base_value_static_byte_offset = 0;
-    plan->dynamic_view_base_byte_facts = term.byte_facts;
-    return loom_low_source_memory_access_append_dynamic_term(plan, &term,
-                                                             diagnostic);
+    loom_low_source_memory_set_byte_position(
+        fact_table, view_region->begin_value_id, begin->facts, plan);
+    return true;
   }
   int64_t static_byte_offset = 0;
   if (!iree_checked_add_i64(*inout_static_byte_offset, begin->constant,
@@ -1064,86 +1136,30 @@ static bool loom_low_source_memory_access_add_view_region_byte_offset(
         LOOM_LOW_SOURCE_MEMORY_ACCESS_REJECTION_VIEW_BASE_OVERFLOW;
     return false;
   }
-  plan->static_view_base_byte_offset = begin->constant;
   *inout_static_byte_offset = static_byte_offset;
 
-  const uint8_t dynamic_view_base_begin = plan->dynamic_term_count;
-  // Retain the complete canonical facts while constructing the term prefix so
-  // later consumers never have to recover them with another traversal.
-  // Multi-term bases can additionally carry relational bounds in the analyzed
-  // complete expression that independent canonical terms cannot represent.
-  const bool can_refine_dynamic_view_base_facts =
-      (materialized_base ? 0 : view_region->base_begin_byte_offset.term_count) +
-              view_region->projection_byte_offset.term_count >=
-          2 &&
-      !loom_value_facts_is_unknown(begin->facts);
-  loom_value_facts_t canonical_view_base_byte_facts =
-      loom_value_facts_exact_i64(0);
   if ((!materialized_base &&
-       !loom_low_source_memory_access_add_view_region_expression_terms(
-           fact_table, vector_access,
-           LOOM_LOW_SOURCE_MEMORY_VIEW_EXPRESSION_ROOT_BASE,
-           &view_region->base_begin_byte_offset, plan, diagnostic,
-           &canonical_view_base_byte_facts)) ||
-      !loom_low_source_memory_access_add_view_region_expression_terms(
-          fact_table, vector_access,
-          LOOM_LOW_SOURCE_MEMORY_VIEW_EXPRESSION_PROJECTION,
-          &view_region->projection_byte_offset, plan, diagnostic,
-          &canonical_view_base_byte_facts)) {
+       !loom_low_source_memory_access_add_byte_terms(
+           expression_context, &view_region->base_begin_byte_offset,
+           /*projection=*/NULL, plan, diagnostic)) ||
+      !loom_low_source_memory_access_add_byte_terms(
+          expression_context, &view_region->projection_byte_offset,
+          vector_access, plan, diagnostic)) {
     return false;
   }
-  const uint8_t dynamic_view_base_count =
-      (uint8_t)(plan->dynamic_term_count - dynamic_view_base_begin);
-  plan->dynamic_view_base_term_count = dynamic_view_base_count;
-  if (dynamic_view_base_count != 0) {
-    plan->dynamic_view_base_byte_facts = canonical_view_base_byte_facts;
+  const loom_value_id_t position_value_id =
+      materialized_base ? LOOM_VALUE_ID_INVALID : view_region->begin_value_id;
+  loom_symbolic_expr_summary_t summary;
+  loom_value_id_t dynamic_value_id = LOOM_VALUE_ID_INVALID;
+  if (position_value_id != LOOM_VALUE_ID_INVALID && begin->constant != 0 &&
+      plan->dynamic_term_count != 0 &&
+      loom_symbolic_expr_context_try_lookup_summary(
+          expression_context, position_value_id, &summary)) {
+    dynamic_value_id = summary.materialized_dynamic_value_id;
   }
-  if (can_refine_dynamic_view_base_facts) {
-    // The canonical static contribution is already represented separately in
-    // the access plan, so retain only the analyzed dynamic contribution.
-    loom_value_facts_t analyzed_view_base_byte_facts = begin->facts;
-    const loom_value_facts_t static_view_base_byte_facts =
-        loom_value_facts_exact_i64(plan->static_view_base_byte_offset);
-    loom_value_facts_subi(&analyzed_view_base_byte_facts,
-                          &static_view_base_byte_facts,
-                          &analyzed_view_base_byte_facts);
-    const loom_value_facts_t refined_view_base_byte_facts =
-        loom_low_source_memory_access_intersect_index_facts(
-            canonical_view_base_byte_facts, analyzed_view_base_byte_facts);
-    if (dynamic_view_base_count != 0 &&
-        loom_low_source_memory_facts_are_stronger(
-            refined_view_base_byte_facts, canonical_view_base_byte_facts)) {
-      plan->dynamic_view_base_byte_facts = refined_view_base_byte_facts;
-    }
-  }
-  if (!materialized_base && dynamic_view_base_count != 0 &&
-      view_region->begin_value_id != LOOM_VALUE_ID_INVALID) {
-    plan->dynamic_view_base_value_id = view_region->begin_value_id;
-    plan->dynamic_view_base_value_static_byte_offset =
-        plan->static_view_base_byte_offset;
-    // Prefer the exact constant-free prefix retained by symbolic analysis.
-    // A neighboring access may reuse the complete SSA expression, keeping
-    // this prefix live even when this access uses scaled indexed addressing.
-    // Preserve the coordinate type: a numerically equal integer prefix may
-    // bypass a required conversion to the target's offset carrier.
-    loom_symbolic_expr_summary_t summary = {0};
-    if (plan->static_view_base_byte_offset != 0 &&
-        loom_symbolic_expr_context_try_lookup_summary(
-            expression_context, view_region->begin_value_id, &summary) &&
-        summary.materialized_dynamic_value_id != LOOM_VALUE_ID_INVALID &&
-        loom_type_equal(
-            loom_module_value_type(expression_context->module,
-                                   summary.materialized_dynamic_value_id),
-            loom_module_value_type(expression_context->module,
-                                   view_region->begin_value_id))) {
-      plan->dynamic_view_base_value_id = summary.materialized_dynamic_value_id;
-      plan->dynamic_view_base_value_static_byte_offset = 0;
-    }
-  } else if (dynamic_view_base_count == 1 &&
-             plan->dynamic_terms[dynamic_view_base_begin].byte_stride == 1) {
-    plan->dynamic_view_base_value_id =
-        plan->dynamic_terms[dynamic_view_base_begin].index;
-  }
+  loom_low_source_memory_retain_byte_position(expression_context->module, begin,
+                                              position_value_id,
+                                              dynamic_value_id, plan);
   return true;
 }
 
@@ -1681,7 +1697,9 @@ static bool loom_low_source_memory_access_plan_from_components(
     }
   }
   out_plan->static_byte_offset = static_byte_offset;
-  loom_low_source_memory_access_finalize(out_plan);
+  loom_low_source_memory_access_finalize(
+      out_plan, out_plan->static_view_base_byte_offset,
+      out_plan->dynamic_view_base_term_count);
   if (operation_kind != LOOM_LOW_SOURCE_MEMORY_OPERATION_VIEW_CARRIER &&
       operation_kind != LOOM_LOW_SOURCE_MEMORY_OPERATION_PREFETCH) {
     // An executed typed access requires its declared element alignment. This
@@ -1752,26 +1770,36 @@ static bool loom_low_source_memory_access_plan_build_byte_offset_impl(
   const loom_value_facts_t byte_offset_facts =
       loom_value_fact_table_lookup(fact_table, byte_offset_value_id);
   int64_t static_byte_offset = 0;
+  loom_symbolic_expr_summary_t summary;
   if (loom_value_facts_as_exact_i64(byte_offset_facts, &static_byte_offset)) {
     out_plan->static_byte_offset = static_byte_offset;
-  } else {
-    loom_low_source_memory_dynamic_term_t term = {
-        .index = byte_offset_value_id,
-        .source = LOOM_LOW_SOURCE_MEMORY_DYNAMIC_INDEX_SOURCE_VALUE,
-        .dimension = LOOM_KERNEL_DIMENSION_COUNT_,
-        .axis = LOOM_LOW_SOURCE_MEMORY_DYNAMIC_TERM_AXIS_NONE,
-        .byte_stride = 1,
-        .byte_facts = byte_offset_facts,
-        .byte_shift = 0,
-    };
-    loom_low_source_memory_access_dynamic_index_source(
-        fact_table, byte_offset_value_id, &term.source, &term.dimension);
-    if (!loom_low_source_memory_access_append_dynamic_term(out_plan, &term,
-                                                           out_diagnostic)) {
+    out_plan->static_view_base_byte_offset = static_byte_offset;
+  } else if (!loom_value_is_block_arg(
+                 loom_module_value(module, byte_offset_value_id)) &&
+             loom_symbolic_expr_context_try_lookup_summary(
+                 view_regions->expression_context, byte_offset_value_id,
+                 &summary) &&
+             loom_symbolic_expr_is_linear(&summary.expression) &&
+             summary.expression.constant >= 0 &&
+             summary.expression.term_count <=
+                 LOOM_LOW_SOURCE_MEMORY_DYNAMIC_TERM_CAPACITY) {
+    out_plan->static_byte_offset = summary.expression.constant;
+    if (!loom_low_source_memory_access_add_byte_terms(
+            view_regions->expression_context, &summary.expression,
+            /*projection=*/NULL, out_plan, out_diagnostic)) {
       return false;
     }
+    loom_low_source_memory_retain_byte_position(
+        module, &summary.expression, byte_offset_value_id,
+        summary.materialized_dynamic_value_id, out_plan);
+  } else {
+    // Incoming block arguments already have a carrier. Keep the complete
+    // position here too when its terms or bias cannot fit the address plan.
+    loom_low_source_memory_set_byte_position(fact_table, byte_offset_value_id,
+                                             byte_offset_facts, out_plan);
   }
-  loom_low_source_memory_access_finalize(out_plan);
+  loom_low_source_memory_access_finalize(out_plan, /*view_base_offset=*/0,
+                                         /*view_base_term_count=*/0);
   return true;
 }
 

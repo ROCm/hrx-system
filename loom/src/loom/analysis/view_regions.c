@@ -1554,10 +1554,13 @@ static iree_status_t loom_view_region_table_analyze_op_memory(
         .op = op,
         .op_vtable = vtable,
     };
-    const loom_value_slice_t dynamic_indices =
-        loom_memory_access_dynamic_indices(access);
-    for (uint16_t i = 0; i < dynamic_indices.count; ++i) {
-      const loom_value_id_t value_id = dynamic_indices.values[i];
+    loom_value_id_t byte_offset = loom_memory_access_byte_offset(access);
+    const loom_value_slice_t coordinates =
+        byte_offset != LOOM_VALUE_ID_INVALID
+            ? (loom_value_slice_t){.values = &byte_offset, .count = 1}
+            : loom_memory_access_dynamic_indices(access);
+    for (uint16_t i = 0; i < coordinates.count; ++i) {
+      const loom_value_id_t value_id = coordinates.values[i];
       int64_t exact_value = 0;
       if (loom_view_region_facts_exact_i64(
               loom_view_region_lookup_facts(table, value_id), &exact_value)) {

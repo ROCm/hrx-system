@@ -568,6 +568,68 @@ TEST_F(SourceMemoryPlanTest, PhysicalByteStoreRetainsDynamicOffset) {
   EXPECT_EQ(plan.dynamic_terms[0].byte_shift, 0u);
 }
 
+TEST_F(SourceMemoryPlanTest, UnsignedBytePositionProofBelongsToOneAccess) {
+  const loom_type_t word = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  const loom_type_t offset = loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET);
+  const loom_value_id_t buffer = DefineBufferArg();
+  const loom_value_id_t input = DefineArg(word);
+  loom_op_t* cast = nullptr;
+  IREE_ASSERT_OK(loom_index_cast_build(&builder_, input, word, offset,
+                                       LOOM_LOCATION_UNKNOWN, &cast));
+  const loom_value_id_t position = loom_index_cast_result(cast);
+  const loom_value_id_t bounded =
+      BuildOffsetAssumeRange(position, 0, INT32_MAX);
+  loom_op_t* load = nullptr;
+  IREE_ASSERT_OK(loom_buffer_load_i8_u_build(&builder_, buffer, bounded,
+                                             LOOM_LOCATION_UNKNOWN, &load));
+  loom_op_t* store = nullptr;
+  IREE_ASSERT_OK(loom_buffer_store_i8_build(
+      &builder_, loom_buffer_load_i8_u_result(load), buffer, position,
+      LOOM_LOCATION_UNKNOWN, &store));
+
+  loom_value_fact_table_t facts = {};
+  ComputeFacts(&facts);
+  loom_low_source_memory_access_plan_t plan = {};
+  loom_low_source_memory_access_diagnostic_t diagnostic = {};
+  ASSERT_TRUE(BuildPlan(&facts, load, &plan, &diagnostic));
+  ASSERT_EQ(plan.dynamic_term_count, 1u);
+  EXPECT_EQ(plan.dynamic_terms[0].index, input);
+  EXPECT_EQ(plan.dynamic_terms[0].byte_facts.range_hi, INT32_MAX);
+  EXPECT_EQ(plan.dynamic_view_base_value_id, bounded);
+  ASSERT_TRUE(BuildPlan(&facts, store, &plan, &diagnostic));
+  ASSERT_EQ(plan.dynamic_term_count, 1u);
+  EXPECT_EQ(plan.dynamic_terms[0].index, position);
+  EXPECT_EQ(plan.dynamic_terms[0].byte_facts.range_hi, UINT32_MAX);
+}
+
+TEST_F(SourceMemoryPlanTest, BoundedBytePositionKeepsTruncatedInput) {
+  const loom_type_t word = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  const loom_type_t offset = loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET);
+  const loom_value_id_t buffer = DefineBufferArg();
+  const loom_value_id_t input = DefineOffsetArg();
+  loom_op_t* truncate = nullptr;
+  IREE_ASSERT_OK(loom_index_cast_build(&builder_, input, offset, word,
+                                       LOOM_LOCATION_UNKNOWN, &truncate));
+  const loom_value_id_t low_word = loom_index_cast_result(truncate);
+  loom_op_t* extend = nullptr;
+  IREE_ASSERT_OK(loom_index_cast_build(&builder_, low_word, word, offset,
+                                       LOOM_LOCATION_UNKNOWN, &extend));
+  const loom_value_id_t position =
+      BuildOffsetAssumeRange(loom_index_cast_result(extend), 0, 63);
+  loom_op_t* load = nullptr;
+  IREE_ASSERT_OK(loom_buffer_load_i8_u_build(&builder_, buffer, position,
+                                             LOOM_LOCATION_UNKNOWN, &load));
+
+  loom_value_fact_table_t facts = {};
+  ComputeFacts(&facts);
+  loom_low_source_memory_access_plan_t plan = {};
+  loom_low_source_memory_access_diagnostic_t diagnostic = {};
+  ASSERT_TRUE(BuildPlan(&facts, load, &plan, &diagnostic));
+  ASSERT_EQ(plan.dynamic_term_count, 1u);
+  EXPECT_EQ(plan.dynamic_terms[0].index, low_word);
+  EXPECT_EQ(plan.dynamic_terms[0].byte_facts.range_hi, 63);
+}
+
 TEST_F(SourceMemoryPlanTest, StaticStridedLayoutClassifiesCompactness) {
   loom_value_id_t buffer = DefineBufferArg();
   loom_value_id_t base_offset =
@@ -1444,7 +1506,7 @@ TEST_F(SourceMemoryPlanTest, RetreatingViewBaseRetainsCompleteOrigin) {
 }
 
 TEST_F(SourceMemoryPlanTest,
-       DynamicDenseLoadPreservesConstrainedAffineViewBaseWithStaticSuffix) {
+       TypedAndRawLoadsPreserveConstrainedAffinePositionWithStaticSuffix) {
   loom_value_id_t buffer = DefineBufferArg();
   loom_value_id_t base = DefineIndexArg();
   loom_value_id_t local = DefineIndexArg();
@@ -1472,6 +1534,9 @@ TEST_F(SourceMemoryPlanTest,
   const loom_value_id_t payload_offset =
       loom_index_add_result(payload_offset_op);
 
+  loom_op_t* raw_load = nullptr;
+  IREE_ASSERT_OK(loom_buffer_load_i8_u_build(&builder_, buffer, payload_offset,
+                                             LOOM_LOCATION_UNKNOWN, &raw_load));
   loom_op_t* view_op = nullptr;
   IREE_ASSERT_OK(
       loom_buffer_view_build(&builder_, buffer, payload_offset,
@@ -1488,36 +1553,39 @@ TEST_F(SourceMemoryPlanTest,
   ComputeFacts(&facts);
   loom_low_source_memory_access_plan_t plan = {};
   loom_low_source_memory_access_diagnostic_t diagnostic = {0};
-  ASSERT_TRUE(BuildPlan(&facts, load_op, &plan, &diagnostic));
-  EXPECT_EQ(plan.static_byte_offset, 16);
-  EXPECT_EQ(plan.dynamic_view_base_value_id, byte_offset);
-  EXPECT_EQ(plan.dynamic_view_base_value_static_byte_offset, 0);
-  ASSERT_EQ(plan.dynamic_term_count, 2u);
-  EXPECT_EQ(plan.dynamic_view_base_term_count, 2u);
-  EXPECT_EQ(plan.dynamic_terms[0].index, base);
-  EXPECT_EQ(plan.dynamic_terms[0].byte_stride, 4);
-  EXPECT_EQ(plan.dynamic_terms[1].index, local);
-  EXPECT_EQ(plan.dynamic_terms[1].byte_stride, 4);
-  EXPECT_FALSE(loom_low_source_memory_dynamic_term_fits_unsigned_bit_count(
-      &plan.dynamic_terms[0], 13));
-  EXPECT_FALSE(loom_low_source_memory_dynamic_term_fits_unsigned_bit_count(
-      &plan.dynamic_terms[1], 13));
-  EXPECT_EQ(plan.dynamic_realization_count, 0u);
-  EXPECT_EQ(plan.dynamic_view_base_byte_facts.range_lo, 0);
-  EXPECT_EQ(plan.dynamic_view_base_byte_facts.range_hi, 4092);
-  const loom_value_facts_t offset_facts =
-      loom_low_source_memory_dynamic_offset_facts(&plan,
-                                                  plan.static_byte_offset);
-  EXPECT_EQ(offset_facts.range_lo, 16);
-  EXPECT_EQ(offset_facts.range_hi, 4108);
-  EXPECT_EQ(offset_facts.known_divisor, 4);
-  const loom_value_facts_t base_facts =
-      loom_low_source_memory_dynamic_offset_facts(&plan, 0);
-  EXPECT_EQ(base_facts.range_lo, 0);
-  EXPECT_EQ(base_facts.range_hi, 4092);
-  EXPECT_EQ(base_facts.known_divisor, 4);
-  EXPECT_TRUE(loom_low_source_memory_dynamic_offset_fits_unsigned_bit_count(
-      &plan, plan.static_byte_offset, 13));
+  for (const loom_op_t* op : {load_op, raw_load}) {
+    ASSERT_TRUE(BuildPlan(&facts, op, &plan, &diagnostic));
+    EXPECT_EQ(plan.static_byte_offset, 16);
+    EXPECT_EQ(plan.view_displacement_mask, op == raw_load ? (16 | 4) : 0);
+    EXPECT_EQ(plan.dynamic_view_base_value_id, byte_offset);
+    EXPECT_EQ(plan.dynamic_view_base_value_static_byte_offset, 0);
+    ASSERT_EQ(plan.dynamic_term_count, 2u);
+    EXPECT_EQ(plan.dynamic_view_base_term_count, 2u);
+    EXPECT_EQ(plan.dynamic_terms[0].index, base);
+    EXPECT_EQ(plan.dynamic_terms[0].byte_stride, 4);
+    EXPECT_EQ(plan.dynamic_terms[1].index, local);
+    EXPECT_EQ(plan.dynamic_terms[1].byte_stride, 4);
+    EXPECT_FALSE(loom_low_source_memory_dynamic_term_fits_unsigned_bit_count(
+        &plan.dynamic_terms[0], 13));
+    EXPECT_FALSE(loom_low_source_memory_dynamic_term_fits_unsigned_bit_count(
+        &plan.dynamic_terms[1], 13));
+    EXPECT_EQ(plan.dynamic_realization_count, 0u);
+    EXPECT_EQ(plan.dynamic_view_base_byte_facts.range_lo, 0);
+    EXPECT_EQ(plan.dynamic_view_base_byte_facts.range_hi, 4092);
+    const loom_value_facts_t offset_facts =
+        loom_low_source_memory_dynamic_offset_facts(&plan,
+                                                    plan.static_byte_offset);
+    EXPECT_EQ(offset_facts.range_lo, 16);
+    EXPECT_EQ(offset_facts.range_hi, 4108);
+    EXPECT_EQ(offset_facts.known_divisor, 4);
+    const loom_value_facts_t base_facts =
+        loom_low_source_memory_dynamic_offset_facts(&plan, 0);
+    EXPECT_EQ(base_facts.range_lo, 0);
+    EXPECT_EQ(base_facts.range_hi, 4092);
+    EXPECT_EQ(base_facts.known_divisor, 4);
+    EXPECT_TRUE(loom_low_source_memory_dynamic_offset_fits_unsigned_bit_count(
+        &plan, plan.static_byte_offset, 13));
+  }
 }
 
 TEST_F(SourceMemoryPlanTest,
