@@ -203,3 +203,37 @@ unsigned invalid(Values source, unsigned first, unsigned second) {
   // ERROR@+1: LOWERING/059 "vector.extract must consume one or more leading source axes"
   return loom::vector::extract<unsigned>(source, first, second);
 }
+
+// ====
+#include <loomcxx/vector.h>
+using Lanes = unsigned char __attribute__((ext_vector_type(4)));
+Lanes invalid(Lanes fields) {
+  // ERROR@+1: LOWERING/059 "vector bit fields must exactly fill the packed storage"
+  return loom::vector::bitpack<4, Lanes>(fields);
+}
+
+// ====
+#include <loomcxx/vector.h>
+using Bytes = signed char __attribute__((ext_vector_type(2)));
+using Words = unsigned short __attribute__((ext_vector_type(2)));
+Bytes invalid(Words packed) {
+  // ERROR@+1: LOWERING/059 "vector bit field width must be positive and fit the unpacked element"
+  return loom::vector::bitunpacks<16, Bytes>(packed);
+}
+
+// ====
+#include <loomcxx/vector.h>
+using Floats = float __attribute__((ext_vector_type(4)));
+using Bytes = unsigned char __attribute__((ext_vector_type(2)));
+Floats invalid(Bytes packed) {
+  // ERROR@+1: LOWERING/059 "vector bit packing requires integer elements"
+  return loom::vector::bitunpacku<4, Floats>(packed);
+}
+
+// ====
+#include <loomcxx/vector.h>
+using Bytes = unsigned char __attribute__((ext_vector_type(4)));
+Bytes invalid(Bytes packed) {
+  // ERROR@+1: LOWERING/059 "vector bit field width must be positive and fit the unpacked element"
+  return loom::vector::bitunpacku<0, Bytes>(packed);
+}

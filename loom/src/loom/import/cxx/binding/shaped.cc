@@ -277,6 +277,17 @@ std::optional<ShapedIntrinsic::Operation> ShapedIntrinsic::admit(
     }
     return Bitcast{};
   }
+  if (name == "vector.bitpack" || name == "vector.bitunpacku" ||
+      name == "vector.bitunpacks") {
+    if (attribute.arguments.size() != 1) {
+      diagnostics.reject(unit, owner,
+                         "vector bit packing has no semantic arguments");
+    }
+    return BitFields{name == "vector.bitpack" ? BitFields::Kind::Pack
+                     : name == "vector.bitunpacku"
+                         ? BitFields::Kind::UnpackUnsigned
+                         : BitFields::Kind::UnpackSigned};
+  }
   if (name == "vector.extract") {
     if (attribute.arguments.size() != 1) {
       diagnostics.reject(unit, owner,
@@ -711,6 +722,51 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
     }
     return ShapedIntrinsic(operation, result.type, result.partition, {},
                            source.type);
+  }
+  if (auto* fields = std::get_if<BitFields>(&operation)) {
+    if (signature->isVariadic() || signature->parameterTypes().size() != 1) {
+      diagnostics.reject(unit, owner,
+                         "vector bit packing requires one vector operand");
+    }
+    auto source = require_static_vector(unit, diagnostics, types,
+                                        signature->parameterTypes()[0],
+                                        "vector bit packing source", owner);
+    auto result =
+        require_static_vector(unit, diagnostics, types, signature->returnType(),
+                              "vector bit packing result", owner);
+    const bool packing = fields->kind == BitFields::Kind::Pack;
+    const auto& payload = packing ? source : result;
+    const auto& storage = packing ? result : source;
+    const auto element = loom_type_element_type(payload.type);
+    if (!loom_scalar_type_is_integer(element) ||
+        !loom_scalar_type_is_integer(loom_type_element_type(storage.type))) {
+      diagnostics.reject(unit, owner,
+                         "vector bit packing requires integer elements");
+    }
+    auto arguments = expanded_template_arguments(function);
+    if (arguments.empty()) {
+      diagnostics.reject(unit, owner,
+                         "vector bit packing requires a constant field width");
+    }
+    fields->width = constant_template_index(unit, diagnostics, arguments[0],
+                                            "vector bit field width", owner);
+    if (fields->width == 0 ||
+        fields->width > loom_scalar_type_bitwidth(element)) {
+      diagnostics.reject(unit, owner,
+                         "vector bit field width must be positive and fit the "
+                         "unpacked element");
+    }
+    uint64_t count = static_element_count(unit, diagnostics, payload,
+                                          "unpacked fields", owner);
+    uint64_t bits =
+        static_bit_count(unit, diagnostics, storage, "packed storage", owner);
+    if (bits % fields->width || bits / fields->width != count) {
+      diagnostics.reject(
+          unit, owner,
+          "vector bit fields must exactly fill the packed storage");
+    }
+    return ShapedIntrinsic(operation, result.type, result.partition,
+                           {source.partition});
   }
   if (auto* extract = std::get_if<Extract>(&operation)) {
     auto parameters = signature->parameterTypes();
@@ -1208,6 +1264,14 @@ Value ShapedIntrinsic::call(std::span<const Value> arguments, ValueArena& arena,
           IREE_ASSERT_UNREACHABLE(
               "shaped result handled before static dispatch");
           IREE_BUILTIN_UNREACHABLE();
+        } else if constexpr (std::is_same_v<T, BitFields>) {
+          auto build = operation.kind == BitFields::Kind::Pack
+                           ? loom_vector_bitpack_build
+                       : operation.kind == BitFields::Kind::UnpackSigned
+                           ? loom_vector_bitunpacks_build
+                           : loom_vector_bitunpacku_build;
+          return build(builder, operation.width, vector_value(0), result_type_,
+                       location, &op);
         } else if constexpr (std::is_same_v<T, TableLookup>) {
           return loom_vector_table_lookup_build(builder, arguments[0].ssa(),
                                                 arguments[1].ssa(),

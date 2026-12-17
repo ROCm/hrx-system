@@ -642,6 +642,28 @@ Pointers, aggregates and padded vectors produce source diagnostics. Runtime
 casts between `bool` and byte-sized values are also rejected: Loom represents
 `bool` as an `i1` predicate rather than its C++ object byte.
 
+### Fixed-width integer fields
+
+Use `loom::vector::bitpack<Width, Result>` to concatenate the low `Width`
+bits of each lane in row-major order. The first lane starts at the low bit
+of the first storage word. Fields can cross word boundaries. The source
+and result are static integer vectors, and the fields fill the storage
+exactly.
+
+```cpp
+using Codes = unsigned char __attribute__((ext_vector_type(64)));
+using Deltas = signed char __attribute__((ext_vector_type(128)));
+
+Deltas expand(Codes packed) {
+  return loom::vector::bitunpacks<4, Deltas>(packed);
+}
+```
+
+`bitunpacks` sign-extends each field and `bitunpacku` zero-extends it.
+For example, the byte `0x8f` supplies the first two signed deltas
+`-1, -8` or the unsigned codes `15, 8`. The C++ type of a storage
+word does not affect the interpretation.
+
 ### Constant bit casts
 
 Bit casts also work in `constexpr` initializers and `static_assert`. Packed

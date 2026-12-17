@@ -247,6 +247,18 @@ template <loom::type::size_type Axis, class Result, class Vector>
 template <class Result, class Source>
 [[loom::op("vector.bitcast")]] Result bitcast(Source source);
 
+// Packs the low Width bits of each integer lane into a little-endian
+// bitstream. The static integer Result must hold the stream exactly.
+template <loom::type::size_type Width, class Result, class Source>
+[[loom::op("vector.bitpack")]] Result bitpack(Source source);
+
+// Expands consecutive Width-bit fields into zero- or sign-extended lanes.
+// The operation determines extension independently of C++ signedness.
+template <loom::type::size_type Width, class Result, class Source>
+[[loom::op("vector.bitunpacku")]] Result bitunpacku(Source source);
+template <loom::type::size_type Width, class Result, class Source>
+[[loom::op("vector.bitunpacks")]] Result bitunpacks(Source source);
+
 // Extracts a scalar or tail vector at compile-time leading coordinates.
 template <class Result, loom::type::size_type... StaticIndices, class Source>
   requires(sizeof...(StaticIndices) > 0)

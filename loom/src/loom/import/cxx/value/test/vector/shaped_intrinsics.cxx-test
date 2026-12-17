@@ -257,3 +257,30 @@ func.def public @comparisons(%signed_lhs: vector<4xi32>, %signed_rhs: vector<4xi
   %72 = vector.ori %result$70, %71 : vector<4xi1>
   func.return %72 : vector<4xi1>
 }
+
+// ====
+// Eight three-bit fields cross storage lanes. Both extension operations
+// have the same C++ result type and retain distinct numerical meanings.
+#include <loomcxx/vector.h>
+using Fields = loom::type::vector<loom::type::shape<2, 4>, short>;
+using Packed = unsigned char __attribute__((ext_vector_type(3)));
+struct Decoded {
+  // Three-bit magnitudes in the range [0, 7].
+  Fields zero_extended;
+  // The same bit patterns interpreted in the range [-4, 3].
+  Fields sign_extended;
+};
+
+Decoded roundtrip(Fields fields) {
+  auto bytes = loom::vector::bitpack<3, Packed>(fields);
+  return {loom::vector::bitunpacku<3, Fields>(bytes),
+          loom::vector::bitunpacks<3, Fields>(bytes)};
+}
+
+// ----
+func.def public @roundtrip(%fields: vector<2x4xi16>) -> (vector<2x4xi16>, vector<2x4xi16>) {
+  %bytes = vector.bitpack<3> %fields : vector<2x4xi16> -> vector<3xi8>
+  %4 = vector.bitunpacku<3> %bytes : vector<3xi8> -> vector<2x4xi16>
+  %5 = vector.bitunpacks<3> %bytes : vector<3xi8> -> vector<2x4xi16>
+  func.return %4, %5 : vector<2x4xi16>, vector<2x4xi16>
+}

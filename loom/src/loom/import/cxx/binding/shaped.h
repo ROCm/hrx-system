@@ -58,6 +58,14 @@ class ShapedIntrinsic {
   struct Bitcast {
     bool operator==(const Bitcast&) const = default;
   };
+  struct BitFields {
+    enum class Kind { Pack, UnpackUnsigned, UnpackSigned };
+    // Field direction and interpretation supplied by the operation.
+    Kind kind;
+    // Bits per field in the contiguous integer stream.
+    int64_t width = 0;
+    bool operator==(const BitFields&) const = default;
+  };
   struct Extract {
     // Compile-time leading indices. An empty list selects runtime operands.
     std::vector<int64_t> static_indices;
@@ -130,8 +138,8 @@ class ShapedIntrinsic {
   };
   using Operation =
       std::variant<Splat, Slice, Iota, Concat, Transpose, Interleave, Bitcast,
-                   Extract, Select, Comparison, TableLookup, Absolute,
-                   FloatExtremum, Dot4i, IntegerExtremum, Dot2f, Dotf,
+                   BitFields, Extract, Select, Comparison, TableLookup,
+                   Absolute, FloatExtremum, Dot4i, IntegerExtremum, Dot2f, Dotf,
                    Reduction>;
 
   // Admits a string-only loom::op attribute independently of source types.
