@@ -157,3 +157,99 @@ check.scenario @separate_fields {
   }
   check.return
 }
+
+// Apply FP16 units to signed coefficients. An expanding read advances
+// by the packed byte count. Convert both products together on the DM port.
+low.func.def inline target<amd.xdna.aie4.core> @coefficients(%fields: reg<aie4.p>) -> (reg<aie4.x x2>) asm {
+  %shift = mov.s 0
+  %ups = mov.ups 0
+  %sat = mov.sat 0
+  %mixed = mov.rv8 796
+  %rnd = mov.rnd 12
+  %conv = mov.fpconv 0
+  %scale = load.extf.f16.dm %fields, 128
+  %a, %next = load.ups.2x.signed.y.post %fields, %shift, %ups, %sat, 64
+  %b = load.ups.2x.signed.y %next, %shift, %ups, %sat, 0
+  %left = vmov.dm.low %scale
+  %right = vmov.dm.high %scale
+  %x = vmul.f32 %a, %left, %mixed
+  %y = vmul.f32 %b, %right, %mixed
+  %lo = vmov.y %x
+  %hi = vmov.y %y
+  %pair = concat(%lo, %hi) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  %value = vfptrunc.bf16.dm %pair, %rnd, %conv
+  return %value
+}
+
+pipeline.def<kernel> public retain @scale_fields() run(%input_arg: buffer, %output_arg: buffer) {
+  %input, %output = buffer.assume.alignment %input_arg, %output_arg {minimum_alignment = 64} : buffer, buffer
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %input_bytes = index.constant 256 : offset
+  %output_bytes = index.constant 128 : offset
+  %capacity = index.constant 1 : index
+  %input_storage = buffer.alloca<workgroup> pool(%memory) align(128) %input_bytes : buffer
+  %input_slots = buffer.view %input_storage[%origin] : buffer -> view<1x128xf16>
+  %incoming = channel.bind<fifo> %input_slots, %capacity : view<1x128xf16>, index -> channel<tile<128xf16>>
+  %output_storage = buffer.alloca<workgroup> pool(%memory) align(128) %output_bytes : buffer
+  %output_slots = buffer.view %output_storage[%origin] : buffer -> view<1x64xbf16>
+  %outgoing = channel.bind<fifo> %output_slots, %capacity : view<1x64xbf16>, index -> channel<tile<64xbf16>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %external_input = buffer.view %input[%origin] : buffer -> view<128xf16>
+    %write, %destination = channel.reserve %incoming : channel<tile<128xf16>> -> (write<tile<128xf16>>, view<128xf16>)
+    %ingress = kernel.async.copy %external_input to %destination {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<128xf16> to view<128xf16> -> kernel.async.token
+    %incoming_group = kernel.async.group %ingress : kernel.async.token -> kernel.async.group
+    kernel.async.wait %incoming_group {newer_groups = 0} : kernel.async.group
+    channel.publish %write : write<tile<128xf16>>
+    %read, %source = channel.acquire %outgoing : channel<tile<64xbf16>> -> (read<tile<64xbf16>>, view<64xbf16>)
+    %external_output = buffer.view %output[%origin] : buffer -> view<64xbf16>
+    %egress = kernel.async.copy %source to %external_output {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<64xbf16> to view<64xbf16> -> kernel.async.token
+    %outgoing_group = kernel.async.group %egress : kernel.async.token -> kernel.async.group
+    kernel.async.wait %outgoing_group {newer_groups = 0} : kernel.async.group
+    channel.release %read : read<tile<64xbf16>>
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %read, %input_view = channel.acquire %incoming : channel<tile<128xf16>> -> (read<tile<128xf16>>, view<128xf16>)
+    %write, %output_view = channel.reserve %outgoing : channel<tile<64xbf16>> -> (write<tile<64xbf16>>, view<64xbf16>)
+    %scaled = low.invoke inline @coefficients(%input_storage) : (buffer) -> (vector<64xbf16>)
+    vector.store %scaled, %output_view[0] : vector<64xbf16>, view<64xbf16>
+    channel.publish %write : write<tile<64xbf16>>
+    channel.release %read : read<tile<128xf16>>
+  }
+}
+
+func.def @scalar_coefficients(%fields: buffer, %result: buffer) {
+  %origin = index.constant 0 : offset
+  %offset = index.constant 128 : offset
+  %unit = buffer.view %fields[%offset] : buffer -> view<64xf16>
+  %field = buffer.view %fields[%origin] : buffer -> view<64xi16>
+  %output = buffer.view %result[%origin] : buffer -> view<64xbf16>
+  %begin = index.constant 0 : index
+  %end = index.constant 64 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %a = view.load %unit[%i] : view<64xf16> -> f16
+    %b = view.load %field[%i] : view<64xi16> -> i16
+    %x = scalar.extf %a : f16 to f32
+    %y = scalar.sitofp %b : i16 to f32
+    %product = scalar.mulf %x, %y : f32
+    %rounded = scalar.fptrunc %product : f32 to bf16
+    view.store %rounded, %output[%i] : bf16, view<64xbf16>
+  }
+  func.return
+}
+
+check.scenario @scaled_pair {
+  check.requires<hal.target.family> {family = "amd.xdna.aie4"}
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    // Interpret the first 128 bytes as signed coefficients. The second
+    // half contains finite FP16 units.
+    %input = check.generate.random.uniform seed(%seed) range(-2.0 to 2.0) : tensor<128xf16>
+    %output = check.generate.fill value(-17.0) : tensor<64xbf16>
+    check.compare<@scale_fields, @scalar_coefficients>(%input, %output) : (tensor<128xf16>, tensor<64xbf16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<64xbf16>
+    }
+  }
+  check.return
+}

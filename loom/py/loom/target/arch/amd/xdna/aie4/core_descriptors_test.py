@@ -124,6 +124,29 @@ def test_unpack_cursors_charge_the_packed_read_and_advance_in_place() -> None:
             assert d.Constraint(d.ConstraintKind.DESTRUCTIVE, 1, 2) in op.constraints
 
 
+def test_widening_loads_charge_the_source_width_in_each_address_mode() -> None:
+    descriptors = {op.mnemonic: op for op in AIE4_CORE_DESCRIPTOR_SET.descriptors}
+    for bank, result_bits in (("x", 512), ("y", 1024), ("dm", 2048)):
+        modes = [
+            (f"ups.{ratio}x.{sign}", ratio)
+            for ratio in ((2,) if bank == "x" else (2, 4))
+            for sign in ("signed", "unsigned")
+        ]
+        if bank != "x":
+            modes.extend((f"extf.{element}", 2) for element in ("bf16", "f16"))
+        for name, ratio in modes:
+            for suffix in ("", ".dj", ".post"):
+                op = descriptors[f"load.{name}.{bank}{suffix}"]
+                (effect,) = op.effects
+                assert effect.kind is d.EffectKind.READ
+                assert effect.width_bits * ratio == result_bits
+                if suffix == ".post":
+                    assert (
+                        d.Constraint(d.ConstraintKind.DESTRUCTIVE, 1, 2)
+                        in op.constraints
+                    )
+
+
 def test_pressure_repair_can_recreate_literals_and_whole_register_transfers() -> None:
     descriptors = {op.mnemonic: op for op in AIE4_CORE_DESCRIPTOR_SET.descriptors}
     repeatable = d.ConstraintKind.REMATERIALIZABLE

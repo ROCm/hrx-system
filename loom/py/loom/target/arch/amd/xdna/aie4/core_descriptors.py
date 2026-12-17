@@ -284,6 +284,50 @@ def vector_transfer_view(bits: int, *, pair: bool) -> str:
     return bank if bits == capacity else f"{bank}.{bits}"
 
 
+# The widening load and register routes share the same arithmetic ports.
+_UPS_PORTS = (
+    (2, "w", "b", "x"),
+    (2, "x", "c", "y"),
+    (2, "y", "d", "dm"),
+    (4, "w", "c", "y"),
+    (4, "x", "d", "dm"),
+)
+
+
+def _widening_loads(
+    suffix: str,
+    form: str,
+    address: tuple[Register, ...],
+    updated: tuple[Register, ...] = (),
+) -> Iterator[Operation]:
+    for factor, port, up, bank in _UPS_PORTS:
+        bits = {"w": 256, "x": 512, "y": 1024}[port]
+        result = (Register("dst", bank), *updated)
+        mode = form + ("_mDM_imm" if bank == "dm" else "")
+        for bit, sign in enumerate(("unsigned", "signed")):
+            yield Operation(
+                f"load.ups.{factor}x.{sign}.{bank}{suffix}",
+                f"VLDA_UPS_{factor}x_dm{port}_lda_ups_{port}2{up}_{mode}_upsSign{bit}",
+                result,
+                (
+                    *address,
+                    Register("base", "s"),
+                    Register("crUPSMode", "ups"),
+                    Register("crSat", "sat"),
+                ),
+                access_bits=bits,
+            )
+        if factor == 2 and bank != "x":
+            for element, native in (("bf16", "bf16"), ("f16", "fp16")):
+                yield Operation(
+                    f"load.extf.{element}.{bank}{suffix}",
+                    f"VLDA_CONV_fp32_{native}_dm{port}_lda_ups_f16_{mode}",
+                    result,
+                    address,
+                    access_bits=bits,
+                )
+
+
 def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
     suffix = ".dj" if register_offset else ""
     form = "idx" if register_offset else "idx_imm"
@@ -346,6 +390,7 @@ def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
             for bits, bank, _, store in _SCALAR_TRANSFERS
         ),
         *vectors,
+        *_widening_loads(suffix, form, address),
         Operation(
             f"load.cm{suffix}",
             f"VLDA_dmy_lda_cm_ld_{form}_mCM_imm",
@@ -369,6 +414,7 @@ def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
 def _cursor_transfers() -> Iterator[Operation]:
     pointer = Register("ptr", "p")
     advanced = Register("ptr_out", "p")
+    yield from _widening_loads(".post", "pstm_nrm_imm", (pointer,), (advanced,))
     # The scalar and vector A-port forms advance the same pointer class.
     for bits, form in (
         (128, "VLDA_128_dmv_lda_w"),
@@ -502,13 +548,12 @@ def _vector_logic() -> Iterator[Operation]:
 def _integer_shifts() -> Iterator[Operation]:
     # UPS and SRS have matching ports. Low owns the enclosing X for W
     # subregisters. DM uses the directly addressed accumulator pair.
-    for factor, vector, accumulator, port, up, down, suffix in (
-        (2, "x", "x", "w", "b", "x", ".x"),
-        (2, "x", "y", "x", "c", "y", ""),
-        (2, "y", "dm", "y", "d_mDM_imm", "dm_mDM_imm", ".dm"),
-        (4, "x", "y", "w", "c", "y", ""),
-        (4, "x", "dm", "x", "d_mDM_imm", "dm_mDM_imm", ".dm"),
-    ):
+    for factor, port, up, accumulator in _UPS_PORTS:
+        vector = "x" if port == "w" else port
+        suffix = "" if accumulator == "y" else f".{accumulator}"
+        direct = "_mDM_imm" if accumulator == "dm" else ""
+        up += direct
+        down = accumulator + direct
         for bit, sign in enumerate(("unsigned", "signed")):
             yield Operation(
                 f"vups.{factor}x.{sign}{suffix}",
@@ -849,6 +894,22 @@ _OPERATIONS = (
                 f"VCONV_fp32_{native}_mv_x_ups_f16",
                 (Register("dst", "y"),),
                 (Register("src", "x"),),
+            ),
+            Operation(
+                f"vextf.{element}.dm",
+                f"VCONV_fp32_{native}_mv_y_ups_f16_mDM_imm",
+                (Register("dst", "dm"),),
+                (Register("src", "y"),),
+            ),
+            Operation(
+                f"vfptrunc.{element}.dm",
+                f"VCONV_{native}_fp32_mv_y_srs_{native}_mDM_imm",
+                (Register("dst", "y"),),
+                (
+                    Register("src", "dm"),
+                    Register("crRnd", "rnd"),
+                    Register("crFPConvSat", "fpconv"),
+                ),
             ),
             *(
                 Operation(
