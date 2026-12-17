@@ -4,17 +4,10 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// HuggingFace tokenizer.json parser for tokenizer.
-//
-// This header provides the main entry point for parsing HuggingFace tokenizer
-// JSON format files. The parser is designed for 100% compatibility with the
-// HuggingFace `tokenizers` Rust library.
-//
-// Key features:
-// - Strict field validation: unknown fields cause immediate failure
-// - Auto-detects model type from model.type or infers from structure
-// - Supports BPE, WordPiece, and Unigram models
-// - Full support for normalizers, pre-tokenizers, decoders, post-processors
+// Loads a Hugging Face tokenizer.json pipeline. The model can be declared
+// explicitly or inferred from its fields. Supported models are BPE,
+// WordLevel, WordPiece, and Unigram. Added literals are indexed separately
+// for matching before and after normalization.
 //
 // Example usage:
 //   iree_tokenizer_t* tokenizer = NULL;

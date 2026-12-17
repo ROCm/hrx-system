@@ -4,32 +4,9 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Special token matching for pre-normalization literal token recognition.
-//
-// Special tokens (like <|endoftext|>, [CLS], <bos>) must be matched in raw
-// input BEFORE normalization runs, otherwise pre-tokenizers like ByteLevel
-// would split them (e.g., treating | as a word boundary).
-//
-// This component provides:
-// - Two-level prefix index for O(1) rejection of non-matching bytes
-// - B-string layout for cache-efficient token storage
-// - Longest-match semantics with streaming support
-//
-// Design principles:
-// - Hot path (99.9%): 1 cache line, 1 dependent fetch (first byte not in any
-//   bucket)
-// - Warm path (0.09%): 2 cache lines (first byte matches but prefix doesn't,
-//   e.g., `<` in code/XML)
-// - Cold path (0.01%): linear scan of bucket (actual special token match)
-//
-// Real-world data (from HuggingFace tokenizers):
-// - DeepSeek-V3: 804 special tokens, all start with `<｜` (fullwidth pipe)
-// - Llama-3.1: 256 special tokens, all start with `<|`
-// - BERT: 5 special tokens, all start with `[`
-//
-// The two-level prefix index means:
-// - For code/XML with many `<`: second byte check rejects immediately
-// - DeepSeek's 804 tokens only scan when input has `<｜` (never in normal text)
+// Literal recognition for both raw and normalized added tokens. The same
+// immutable index supports streaming, longest matches, and speculative
+// prefixes without retaining caller storage.
 
 #ifndef IREE_TOKENIZER_SPECIAL_TOKENS_H_
 #define IREE_TOKENIZER_SPECIAL_TOKENS_H_
@@ -65,66 +42,40 @@ typedef uint8_t iree_tokenizer_special_token_flags_t;
 // Special Tokens Type
 //===----------------------------------------------------------------------===//
 
-// Maximum number of distinct prefix buckets. Real-world tokenizers have at
-// most 2-3 distinct first bytes for special tokens.
-#define IREE_TOKENIZER_SPECIAL_TOKENS_MAX_BUCKETS 16
-
-// Sentinel value indicating no bucket exists for a first byte.
-#define IREE_TOKENIZER_SPECIAL_TOKENS_NO_BUCKET 0xFF
-
-// A bucket groups tokens sharing a common prefix for efficient matching.
-// Tokens within a bucket are sorted by length (descending) so the first match
-// found is the longest match.
-typedef struct iree_tokenizer_special_tokens_bucket_t {
-  // Common prefix bytes (up to 4).
-  uint8_t prefix[4];
-  // Number of prefix bytes to check (1-4).
-  uint8_t prefix_length;
-  // First token index in this bucket.
-  uint16_t start;
-  // One past last token index.
-  uint16_t end;
-} iree_tokenizer_special_tokens_bucket_t;
-
-// Special tokens collection with two-level prefix index.
-//
-// Token strings are stored in B-string layout: [length:uint8][content:bytes].
-// No NUL terminators, enabling direct memcmp. Tokens are sorted by prefix
-// bucket, then by length (descending) within each bucket.
-//
-// The two-level index provides O(1) rejection:
-//   Level 1: first_byte_to_bucket[byte] -> bucket index (0xFF = none)
-//   Level 2: bucket.prefix -> multi-byte prefix check before scanning
+// Immutable radix tree. There is one root for each distinct leading byte
+// and one node where spellings branch or end. A node's shared bytes are
+// borrowed from a spelling; single-child paths need no per-byte storage.
 typedef struct iree_tokenizer_special_tokens_t {
-  iree_host_size_t count;       // Total number of special tokens.
-  iree_host_size_t max_length;  // Longest token (for buffer sizing).
-  iree_host_size_t min_length;  // Shortest token (for early rejection).
-
-  // Level 1 index: first byte -> bucket index (0xFF = no bucket).
+  // Number of literal entries, including any with identical spellings.
+  iree_host_size_t count;
+  // Longest spelling in bytes.
+  iree_host_size_t max_length;
+  // Shortest spelling in bytes.
+  iree_host_size_t min_length;
+  // Root index for each byte. An index >= bucket_count means absent.
   uint8_t first_byte_to_bucket[256];
-
-  // Level 2 index: bucket prefix and token range.
-  iree_tokenizer_special_tokens_bucket_t
-      buckets[IREE_TOKENIZER_SPECIAL_TOKENS_MAX_BUCKETS];
-  // Number of populated first-byte buckets.
-  uint8_t bucket_count;
+  // Number of distinct leading bytes, including 256 for a full alphabet.
+  uint16_t bucket_count;
+  // Byte to search for with memchr in a single-root table.
+  uint8_t first_byte;
   // Whether a match can affect text before the start of its spelling.
   bool has_lstrip;
 
-  // Single slab allocation containing
-  // [ids][bstring_offsets][flags][bstring_data]. NULL if empty (no allocation
-  // made).
+  // Single allocation for the tree and token data. NULL for an empty table.
   void* slab;
-
-  // Pointers into slab (do not free separately).
-  // ids[i] = token ID for i-th B-string.
+  // Internal radix nodes, beginning with the populated roots.
+  union iree_tokenizer_special_tokens_node_t* nodes;
+  // First byte of each edge. Siblings form a contiguous, unique byte set.
+  uint8_t* edge_bytes;
+  // Vocabulary ID of each spelling.
   iree_tokenizer_token_id_t* ids;
-  iree_tokenizer_special_token_flags_t* flags;  // flags[i] = matching flags.
-  // bstring_offsets[i] = byte offset of token i in data.
+  // Matching policy of each spelling.
+  iree_tokenizer_special_token_flags_t* flags;
+  // Offsets of length-prefixed spellings in data.
   uint32_t* bstring_offsets;
-  iree_byte_span_t data;  // B-strings: [len0][str0...][len1][str1...]
-
-  // Allocator used for slab allocation.
+  // Packed [length:uint8][content:bytes] strings.
+  iree_byte_span_t data;
+  // Allocator owning the slab.
   iree_allocator_t allocator;
 } iree_tokenizer_special_tokens_t;
 
@@ -150,10 +101,14 @@ void iree_tokenizer_special_tokens_deinitialize(
 
 // Entry for a token being built. References into the shared string table.
 typedef struct iree_tokenizer_special_tokens_builder_entry_t {
+  // Vocabulary ID emitted on a match.
   iree_tokenizer_token_id_t id;
-  uint32_t string_offset;                      // Offset into string_data.
-  uint16_t string_length;                      // Length of token content.
-  iree_tokenizer_special_token_flags_t flags;  // Matching behavior flags.
+  // Byte offset in string_data, also ordering identical spellings.
+  uint32_t string_offset;
+  // Byte length of the spelling.
+  uint16_t string_length;
+  // Matching policy for this entry.
+  iree_tokenizer_special_token_flags_t flags;
 } iree_tokenizer_special_tokens_builder_entry_t;
 
 // Builder for constructing a special tokens collection.
@@ -165,16 +120,21 @@ typedef struct iree_tokenizer_special_tokens_builder_entry_t {
 //   3. Build final collection with _builder_build()
 //   4. Deinitialize builder with _builder_deinitialize()
 typedef struct iree_tokenizer_special_tokens_builder_t {
+  // Allocator owning both growable arrays.
   iree_allocator_t allocator;
 
   // Token entries (offset/length pairs into string_data).
   iree_tokenizer_special_tokens_builder_entry_t* entries;
+  // Number of initialized token entries.
   iree_host_size_t entry_count;
+  // Allocated capacity of entries.
   iree_host_size_t entry_capacity;
 
   // Shared string table for all token contents.
   uint8_t* string_data;
+  // Number of spelling bytes in use.
   iree_host_size_t string_size;
+  // Allocated capacity of string_data in bytes.
   iree_host_size_t string_capacity;
 } iree_tokenizer_special_tokens_builder_t;
 
@@ -188,7 +148,8 @@ void iree_tokenizer_special_tokens_builder_initialize(
 // |content| is the literal token string (not NUL-terminated).
 // |token_id| is the vocabulary ID for this token.
 // |flags| controls matching behavior (lstrip/rstrip/single_word).
-// Tokens can be added in any order; they will be sorted during build.
+// Spellings contain 1 to 255 bytes. For identical spellings the first
+// eligible entry in insertion order wins.
 iree_status_t iree_tokenizer_special_tokens_builder_add(
     iree_tokenizer_special_tokens_builder_t* builder,
     iree_string_view_t content, iree_tokenizer_token_id_t token_id,
@@ -219,14 +180,14 @@ typedef struct iree_tokenizer_special_token_match_t {
   // Bytes ruled out as match starts. Equal to the input size if none remain.
   iree_host_size_t offset;
   // Table entry for a match or a viable continuation. Valid if offset < size.
-  uint16_t index;
+  uint32_t index;
   // Whether the longest spelling at offset is fully determined.
   bool complete;
 } iree_tokenizer_special_token_match_t;
 
 // Borrows one spelling for the lifetime of the immutable collection.
 static inline iree_string_view_t iree_tokenizer_special_tokens_content(
-    const iree_tokenizer_special_tokens_t* tokens, uint16_t index) {
+    const iree_tokenizer_special_tokens_t* tokens, uint32_t index) {
   const uint8_t* bstring = tokens->data.data + tokens->bstring_offsets[index];
   return iree_make_string_view((const char*)bstring + 1, bstring[0]);
 }
@@ -264,7 +225,7 @@ static inline iree_host_size_t iree_tokenizer_special_tokens_safe_prefix_length(
   // Fast path: single bucket means all special tokens share the same first
   // byte. Use memchr which is SIMD-optimized (16-32 bytes per instruction).
   if (IREE_LIKELY(special_tokens->bucket_count == 1)) {
-    uint8_t first_byte = special_tokens->buckets[0].prefix[0];
+    uint8_t first_byte = special_tokens->first_byte;
     if ((uint8_t)input.data[0] == first_byte) {
       return 0;
     }
@@ -276,8 +237,8 @@ static inline iree_host_size_t iree_tokenizer_special_tokens_safe_prefix_length(
   // General path: multiple possible first bytes. Scan using lookup table.
   // The fixed 256-byte index stays hot while scanning the input.
   for (iree_host_size_t i = 0; i < input.size; ++i) {
-    if (special_tokens->first_byte_to_bucket[(uint8_t)input.data[i]] !=
-        IREE_TOKENIZER_SPECIAL_TOKENS_NO_BUCKET) {
+    if (special_tokens->first_byte_to_bucket[(uint8_t)input.data[i]] <
+        special_tokens->bucket_count) {
       return i;
     }
   }
