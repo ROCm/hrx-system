@@ -8,7 +8,7 @@
 #define LOOM_RUNTIME_TESTING_STORAGE_H_
 
 #include "loom/runtime/execution/workspace.h"
-#include "loom/runtime/program/storage.h"
+#include "loom/runtime/storage/load.h"
 
 namespace loom_runtime::testing {
 
@@ -34,10 +34,7 @@ iree_status_t LoadStorage(loom_runtime_workspace_t* workspace, Start start) {
   if (loom_runtime_storage_load_is_pending(&wait.load)) {
     const auto progress = [](void* data) {
       auto* wait = static_cast<Wait*>(data);
-      const bool cancel = !iree_status_is_ok(wait->status);
-      wait->status = iree_status_join(
-          wait->status, loom_runtime_storage_load_advance(&wait->load, cancel));
-      return !loom_runtime_storage_load_is_pending(&wait->load);
+      return loom_runtime_storage_load_advance(&wait->load, &wait->status);
     };
     iree_status_t status =
         loom_runtime_workspace_await(workspace, &notification, progress, &wait);

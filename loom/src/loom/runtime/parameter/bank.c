@@ -32,8 +32,9 @@ static uint8_t* loom_runtime_parameter_bank_alignments(
 static iree_status_t loom_runtime_parameter_bank_allocate_range(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
     const loom_cmd_program_t* program, uint32_t first, uint32_t count,
-    loom_runtime_memory_arena_t* arena, iree_allocator_t host_allocator,
-    loom_runtime_parameter_bank_t** out_bank) {
+    loom_runtime_memory_arena_t* arena,
+    const loom_runtime_native_batch_t** batches,
+    iree_allocator_t host_allocator, loom_runtime_parameter_bank_t** out_bank) {
   *out_bank = NULL;
   if (!count) {
     return iree_ok_status();
@@ -61,7 +62,7 @@ static iree_status_t loom_runtime_parameter_bank_allocate_range(
         loom_runtime_device_handle(device),
         loom_runtime_device_transfer_queue(device),
         loom_runtime_device_dispatch_queue(device),
-        loom_runtime_pool_fixed_source(pool), NULL,
+        loom_runtime_pool_fixed_source(pool), batches,
         loom_runtime_pool_memory(pool), loom_runtime_pool_weight_geometry(pool),
         arena, loom_runtime_pool_workspace(pool), 0, 1, &root, host_allocator,
         &plans[i]);
@@ -76,11 +77,12 @@ static iree_status_t loom_runtime_parameter_bank_allocate_range(
 
 iree_status_t loom_runtime_parameter_bank_allocate(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
-    const loom_cmd_program_t* program, iree_allocator_t host_allocator,
-    loom_runtime_parameter_bank_t** out_bank) {
+    const loom_cmd_program_t* program,
+    const loom_runtime_native_batch_t** batches,
+    iree_allocator_t host_allocator, loom_runtime_parameter_bank_t** out_bank) {
   return loom_runtime_parameter_bank_allocate_range(
       device, pool, program, 0,
-      program ? program->requirements.fixed_buffer_count : 0, NULL,
+      program ? program->requirements.fixed_buffer_count : 0, NULL, batches,
       host_allocator, out_bank);
 }
 
@@ -90,7 +92,7 @@ iree_status_t loom_runtime_parameter_bank_allocate_domain(
     loom_runtime_memory_arena_t* arena, iree_allocator_t host_allocator,
     loom_runtime_parameter_bank_t** out_bank) {
   return loom_runtime_parameter_bank_allocate_range(
-      device, pool, program, domain, 1, arena, host_allocator, out_bank);
+      device, pool, program, domain, 1, arena, NULL, host_allocator, out_bank);
 }
 
 iree_host_size_t loom_runtime_parameter_bank_count(

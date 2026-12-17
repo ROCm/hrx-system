@@ -96,9 +96,7 @@ static iree_status_t loom_runtime_storage_prepare(
       targets[batch->count++] = &storage->buffers[i];
     }
   }
-  return load->native ? loom_runtime_native_acquisition_quote(
-                            load->native, &load->registration.fresh)
-                      : iree_ok_status();
+  return iree_ok_status();
 }
 
 // Fixed device roots acquire on the execution timeline. Transfer every
@@ -134,23 +132,6 @@ iree_status_t loom_runtime_storage_allocate_fixed(
   return status;
 }
 
-iree_status_t loom_runtime_storage_load_advance(
-    loom_runtime_storage_load_t* load, bool cancel) {
-  iree_status_t status =
-      loom_runtime_storage_acquisition_advance(&load->placement, cancel);
-  cancel |= !iree_status_is_ok(status);
-  if (load->native && (cancel || !load->placement)) {
-    // Placement owns no further admission attempts after cancellation. Return
-    // unsent credit even if an accepted device mapping is still retiring.
-    status = iree_status_join(
-        status, loom_runtime_native_acquisition_advance(&load->native, cancel));
-    if (!load->native) {
-      load->registration.fresh = (loom_runtime_allocation_requests_t){0};
-    }
-  }
-  return status;
-}
-
 iree_status_t loom_runtime_storage_initialize(
     const loom_runtime_preparation_t* preparation,
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
@@ -165,20 +146,23 @@ iree_status_t loom_runtime_storage_initialize(
   iree_status_t status = loom_runtime_storage_prepare(
       preparation, device, fixed, retirement, out_storage, load, host_allocator,
       &batch, &scratch);
-  if (iree_status_is_ok(status) && !fixed) {
+  if (iree_status_is_ok(status) && fixed) {
+    return loom_runtime_storage_load_acquire_fixed(
+        load, load->registration.group, host_allocator);
+  }
+  if (iree_status_is_ok(status) && load->native) {
+    status = loom_runtime_native_acquisition_quote(load->native,
+                                                   &load->registration.fresh);
+  }
+  if (iree_status_is_ok(status)) {
     batch.registration = &load->registration;
     status = loom_runtime_residency_acquire_storage(
         loom_runtime_pool_residency_cache(pool), retirement, batch,
         &load->placement);
-  } else if (iree_status_is_ok(status) && load->native) {
-    status =
-        loom_runtime_memory_admit_registration(NULL, 0, &load->registration);
   }
   iree_allocator_free(host_allocator, scratch);
   if (load->native && !load->placement) {
-    const bool cancel = !iree_status_is_ok(status);
-    status = iree_status_join(status,
-                              loom_runtime_storage_load_advance(load, cancel));
+    loom_runtime_storage_load_advance(load, &status);
   }
   return status;
 }

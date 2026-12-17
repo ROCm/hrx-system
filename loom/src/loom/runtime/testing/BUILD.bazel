@@ -33,7 +33,7 @@ loom_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//loom/src/loom/runtime/execution:workspace",
-        "//loom/src/loom/runtime/program:storage",
+        "//loom/src/loom/runtime/storage:load",
     ],
 )
 

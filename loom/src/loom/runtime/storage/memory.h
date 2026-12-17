@@ -102,7 +102,7 @@ typedef struct loom_runtime_memory_registration_t {
   loom_runtime_memory_demand_t weights;
 } loom_runtime_memory_registration_t;
 
-// Also called for fully reused placements and for entirely fixed storage.
+// Checks a placement even if all of its elastic ranges are reused.
 // |placed_bytes| is new, already charged and still unsubmitted device backing.
 iree_status_t loom_runtime_memory_admit_registration(
     const loom_runtime_memory_pool_t* pool, uint64_t placed_bytes,

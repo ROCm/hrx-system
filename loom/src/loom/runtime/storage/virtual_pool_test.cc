@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "loom/runtime/program/storage.h"
+#include "loom/runtime/storage/load.h"
 #include "loom/runtime/storage/memory_test_fixture.h"
 #include "loom/runtime/storage/native_batch.h"
 
@@ -422,7 +422,9 @@ TEST_F(PermanentStorageTest, CancelledPlacementProtectsHolesThroughMapping) {
   EXPECT_EQ(iree_hal_memory_budget_charged(host->budget),
             before + load.registration.fresh.values[0].cost);
   load.placement = pending[0];
-  IREE_ASSERT_OK(loom_runtime_storage_load_advance(&load, true));
+  iree_status_t cancelled = iree_status_from_code(IREE_STATUS_CANCELLED);
+  EXPECT_FALSE(loom_runtime_storage_load_advance(&load, &cancelled));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_CANCELLED, cancelled);
   EXPECT_NE(load.placement, nullptr);
   EXPECT_EQ(load.native, nullptr);
   EXPECT_EQ(host_buffer, nullptr);

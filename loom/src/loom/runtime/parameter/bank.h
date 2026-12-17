@@ -21,17 +21,16 @@ extern "C" {
 // exclusive source preparation of individual plans on the shared cold worker.
 typedef struct loom_runtime_parameter_bank_t loom_runtime_parameter_bank_t;
 
-// Allocates roots from a checked command layout without loading checkpoint
-// payloads or compiling preparation policy. Parameter-free programs, including
-// NULL, return a NULL bank without allocating storage.
-// Device and pool outlive the bank and every borrowing residency. Reflection is
-// borrowed only during this call. On failure a non-NULL output remains
-// caller-owned: fixed backing may already have been accepted and requires
-// normal retirement.
+// Resolves all roots from a checked command layout and adds fixed bindings
+// to |batches| for joint admission before recording. Parameter-free programs,
+// including NULL, return a NULL bank. Reflection is borrowed only during this
+// call. Device and pool outlive the bank and every borrowing residency.
+// A partial bank remains caller-owned through normal retirement.
 iree_status_t loom_runtime_parameter_bank_allocate(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
-    const loom_cmd_program_t* program, iree_allocator_t host_allocator,
-    loom_runtime_parameter_bank_t** out_bank);
+    const loom_cmd_program_t* program,
+    const loom_runtime_native_batch_t** batches,
+    iree_allocator_t host_allocator, loom_runtime_parameter_bank_t** out_bank);
 
 // Allocates only the selected domain of a checked program. The resulting bank
 // has one domain at index zero, independent of its original binding ordinal.
@@ -55,8 +54,8 @@ iree_host_size_t loom_runtime_parameter_bank_count(
 loom_runtime_weights_t* loom_runtime_parameter_bank_weights(
     const loom_runtime_parameter_bank_t* bank, iree_host_size_t index);
 
-// Borrowed immutable bindings, valid until retirement begins. Recordings retain
-// the views independently and must be released before bank retirement can join.
+// Borrowed immutable bindings, valid from storage publication until retirement.
+// Recordings retain the views and must retire before bank retirement can join.
 // A NULL bank has no bindings.
 iree_hal_buffer_t* const* loom_runtime_parameter_bank_buffers(
     const loom_runtime_parameter_bank_t* bank);

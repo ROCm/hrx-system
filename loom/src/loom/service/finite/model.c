@@ -682,31 +682,23 @@ static iree_status_t loom_service_finite_model_bind_storage(
   return status;
 }
 
-static iree_status_t loom_service_finite_model_acquire_storage(
+static iree_status_t loom_service_finite_model_bind(
     loom_service_finite_model_t* model, loom_runtime_storage_load_t* load) {
   IREE_RETURN_IF_ERROR(loom_service_finite_check_layouts(model));
   IREE_RETURN_IF_ERROR(loom_runtime_device_create_execution(
       model->owner, model->pool, &model->execution));
-  return loom_runtime_storage_initialize(
-      model->preparation, model->owner, model->pool, &model->storage_retirement,
-      (loom_runtime_storage_batch_t){0}, load, model->host_allocator,
-      &model->storage);
-}
-
-static iree_status_t loom_service_finite_model_bind(
-    loom_service_finite_model_t* model) {
-  IREE_RETURN_IF_ERROR(loom_service_finite_model_bind_storage(model));
   const loom_cmd_program_t* program =
       loom_runtime_jit_stage_program(model->stages.values[0]);
-  return loom_runtime_parameter_bank_allocate(model->owner, model->pool,
-                                              program, model->host_allocator,
-                                              &model->parameters);
+  return loom_runtime_parameter_bank_allocate(
+      model->owner, model->pool, program, &load->bindings,
+      model->host_allocator, &model->parameters);
 }
 
 static iree_status_t loom_service_finite_model_link(
     loom_service_finite_model_t* model, iree_vm_module_t* module,
     const loom_runtime_sources_t* sources,
     iree_hal_command_buffer_mode_t command_mode) {
+  IREE_RETURN_IF_ERROR(loom_service_finite_model_bind_storage(model));
   const iree_allocator_t host_allocator = model->host_allocator;
   iree_hal_queue_t* dispatch = loom_runtime_device_dispatch_queue(model->owner);
   loom_runtime_residency_group_t* group =
@@ -751,9 +743,9 @@ loom_service_execution_update_t loom_service_finite_model_execution_update(
 typedef enum loom_service_finite_load_phase_e {
   FINITE_LOAD_PREPARE,
   FINITE_LOAD_STAGES,
-  FINITE_LOAD_STORAGE,
   FINITE_LOAD_BIND,
   FINITE_LOAD_WEIGHTS,
+  FINITE_LOAD_STORAGE,
   FINITE_LOAD_LINK,
   FINITE_LOAD_COMPLETE,
 } loom_service_finite_load_phase_t;
@@ -939,14 +931,9 @@ iree_status_t loom_service_finite_load_advance(
   if (iree_status_is_ok(status) && load->cancelled) {
     status = iree_make_status(IREE_STATUS_CANCELLED, "model load cancelled");
   }
-  if (loom_runtime_storage_load_is_pending(&load->storage)) {
-    const bool cancel = !iree_status_is_ok(status);
-    status = iree_status_join(
-        status, loom_runtime_storage_load_advance(&load->storage, cancel));
-    if (loom_runtime_storage_load_is_pending(&load->storage)) {
-      load->terminal_status = status;
-      return iree_ok_status();
-    }
+  if (!loom_runtime_storage_load_advance(&load->storage, &status)) {
+    load->terminal_status = status;
+    return iree_ok_status();
   }
   loom_service_finite_model_t* model = load->model;
   loom_runtime_host_t* host = loom_runtime_device_host(model->owner);
@@ -964,7 +951,7 @@ iree_status_t loom_service_finite_load_advance(
         submitted = iree_status_is_ok(status);
         break;
       case FINITE_LOAD_STAGES:
-        load->phase = FINITE_LOAD_STORAGE;
+        load->phase = FINITE_LOAD_BIND;
         iree_slim_mutex_lock(&load->event.mutex);
         load->event.pending = true;
         iree_slim_mutex_unlock(&load->event.mutex);
@@ -973,16 +960,8 @@ iree_status_t loom_service_finite_load_advance(
             loom_service_finite_load_compiled, load, load->host_allocator);
         submitted = iree_status_is_ok(status);
         break;
-      case FINITE_LOAD_STORAGE:
-        load->storage.observer = (loom_runtime_wake_callback_t){
-            load->event.wake, load->event.user_data};
-        status =
-            loom_service_finite_model_acquire_storage(model, &load->storage);
-        submitted = loom_runtime_storage_load_is_pending(&load->storage);
-        load->phase = FINITE_LOAD_BIND;
-        break;
       case FINITE_LOAD_BIND:
-        status = loom_service_finite_model_bind(model);
+        status = loom_service_finite_model_bind(model, &load->storage);
         load->phase = FINITE_LOAD_WEIGHTS;
         break;
       case FINITE_LOAD_WEIGHTS:
@@ -1003,8 +982,18 @@ iree_status_t loom_service_finite_load_advance(
               load);
           submitted = iree_status_is_ok(status);
         } else {
-          load->phase = FINITE_LOAD_LINK;
+          load->phase = FINITE_LOAD_STORAGE;
         }
+        break;
+      case FINITE_LOAD_STORAGE:
+        load->storage.observer = (loom_runtime_wake_callback_t){
+            load->event.wake, load->event.user_data};
+        status = loom_runtime_storage_initialize(
+            model->preparation, model->owner, model->pool,
+            &model->storage_retirement, (loom_runtime_storage_batch_t){0},
+            &load->storage, model->host_allocator, &model->storage);
+        submitted = loom_runtime_storage_load_is_pending(&load->storage);
+        load->phase = FINITE_LOAD_LINK;
         break;
       case FINITE_LOAD_LINK:
         if (!loom_runtime_tokenizer_load_take(&load->tokenizer_load, &status,
@@ -1035,8 +1024,7 @@ iree_status_t loom_service_finite_load_advance(
     return iree_ok_status();
   }
   if (!iree_status_is_ok(status)) {
-    // Binding may already have queued backing allocation. Failure of a later
-    // preparation step does not retire that accepted ownership.
+    // Partial recordings can retain published roots through native retirement.
     loom_service_finite_model_retire(model, load->event.wake,
                                      load->event.user_data);
     if (!loom_service_finite_model_is_retired(model)) {

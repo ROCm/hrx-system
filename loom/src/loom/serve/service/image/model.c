@@ -20,6 +20,7 @@
 #include "loom/runtime/program/program.h"
 #include "loom/runtime/program/stage_set.h"
 #include "loom/runtime/program/tokenizer_load.h"
+#include "loom/runtime/storage/load.h"
 #include "loom/service/executables.h"
 #include "loomc/iree.h"
 
@@ -519,15 +520,15 @@ static iree_status_t loom_serve_image_create_control(
 }
 
 static iree_status_t loom_serve_image_model_bind(
-    loom_serve_image_model_t* model) {
+    loom_serve_image_model_t* model, loom_runtime_storage_load_t* load) {
   IREE_RETURN_IF_ERROR(loom_serve_image_check_layouts(model));
   IREE_RETURN_IF_ERROR(loom_runtime_device_create_execution(
       model->owner, model->pool, &model->execution));
   const loom_cmd_program_t* program =
       loom_runtime_jit_stage_program(model->stages.values[0]);
-  return loom_runtime_parameter_bank_allocate(model->owner, model->pool,
-                                              program, model->host_allocator,
-                                              &model->parameters);
+  return loom_runtime_parameter_bank_allocate(
+      model->owner, model->pool, program, &load->bindings,
+      model->host_allocator, &model->parameters);
 }
 
 static iree_status_t loom_serve_image_model_link(
@@ -606,6 +607,8 @@ struct loom_serve_image_load_t {
   iree_status_t task_status;
   // Tokenizer construction overlaps control/native compilation and indexing.
   loom_runtime_tokenizer_load_t* tokenizer_load;
+  // Joint purchase of the selected checkpoint domains before recording.
+  loom_runtime_storage_load_t storage;
   // Terminal outcome retained until tokenizer and backing ownership retire.
   iree_status_t terminal_status;
   // Completion publication shared with workers; owner consumes under mutex.
@@ -729,6 +732,7 @@ iree_status_t loom_serve_image_load_allocate(
   load->command_mode = loom_runtime_device_command_mode(device);
   load->event.wake = wake;
   load->event.user_data = user_data;
+  load->storage.observer = (loom_runtime_wake_callback_t){wake, user_data};
   iree_slim_mutex_initialize(&load->event.mutex);
   loomc_task_initialize(&image_load_vtable, &load->task);
   iree_status_t status = iree_allocator_malloc(
@@ -767,6 +771,10 @@ iree_status_t loom_serve_image_load_advance(loom_serve_image_load_t* load,
   if (iree_status_is_ok(status) && load->cancelled) {
     status = iree_make_status(IREE_STATUS_CANCELLED, "model load cancelled");
   }
+  if (!loom_runtime_storage_load_advance(&load->storage, &status)) {
+    load->terminal_status = status;
+    return iree_ok_status();
+  }
   loom_serve_image_model_t* model = load->model;
   loom_runtime_host_t* host = loom_runtime_device_host(model->owner);
   bool submitted = false;
@@ -793,7 +801,7 @@ iree_status_t loom_serve_image_load_advance(loom_serve_image_load_t* load,
         submitted = iree_status_is_ok(status);
         break;
       case IMAGE_LOAD_BIND:
-        status = loom_serve_image_model_bind(model);
+        status = loom_serve_image_model_bind(model, &load->storage);
         load->phase = IMAGE_LOAD_WEIGHTS;
         break;
       case IMAGE_LOAD_WEIGHTS:
@@ -813,6 +821,11 @@ iree_status_t loom_serve_image_load_advance(loom_serve_image_load_t* load,
               model->parameter_sources, loom_serve_image_load_complete, load);
           submitted = iree_status_is_ok(status);
         } else {
+          status = loom_runtime_storage_load_acquire_fixed(
+              &load->storage,
+              loom_runtime_device_allocation_group(model->owner),
+              load->host_allocator);
+          submitted = loom_runtime_storage_load_is_pending(&load->storage);
           load->phase = IMAGE_LOAD_LINK;
         }
         break;
@@ -845,8 +858,7 @@ iree_status_t loom_serve_image_load_advance(loom_serve_image_load_t* load,
     return iree_ok_status();
   }
   if (!iree_status_is_ok(status)) {
-    // Binding may already have queued backing allocation. Failure of a later
-    // preparation step does not retire that accepted ownership.
+    // Partial recordings can retain published roots through native retirement.
     loom_serve_image_model_retire(model, load->event.wake,
                                   load->event.user_data);
     if (!loom_serve_image_model_is_retired(model)) {

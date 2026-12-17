@@ -172,9 +172,8 @@ class ExecutablesTest : public loom_runtime::testing::WeightsTest {
         nullptr, &sources_, source_count, paths, host_allocator_,
         &parameter_sources_));
     IREE_RETURN_IF_ERROR(Compile(0, root_name));
-    IREE_RETURN_IF_ERROR(loom_runtime_parameter_bank_allocate(
-        device_owner_, storage_owner_,
-        loom_runtime_jit_stage_program(compiled_[0]), host_allocator_, &bank_));
+    IREE_RETURN_IF_ERROR(
+        AllocateBank(loom_runtime_jit_stage_program(compiled_[0]), &bank_));
     const auto* declaration = loom_runtime_preparation_stage(preparation_, 0);
     iree_status_t status = iree_ok_status();
     for (size_t i = 0;

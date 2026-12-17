@@ -1773,6 +1773,7 @@ loom_cc_test(
         "//loom/src/loom/runtime/testing:compiler",
         "//loom/src/loom/runtime/testing:device",
         "//loom/src/loom/runtime/testing:native_allocator",
+        "//loom/src/loom/runtime/testing:storage",
         "//loom/src/loom/runtime/testing:worker_gate",
         "//loom/src/loom/service:executables",
         "//runtime/src/iree/async",

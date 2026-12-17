@@ -529,14 +529,9 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
   if (iree_status_is_ok(status) && load->cancelled) {
     status = iree_make_status(IREE_STATUS_CANCELLED, "model load cancelled");
   }
-  if (loom_runtime_storage_load_is_pending(&load->storage)) {
-    const bool cancel = !iree_status_is_ok(status);
-    status = iree_status_join(
-        status, loom_runtime_storage_load_advance(&load->storage, cancel));
-    if (loom_runtime_storage_load_is_pending(&load->storage)) {
-      load->terminal_status = status;
-      return iree_ok_status();
-    }
+  if (!loom_runtime_storage_load_advance(&load->storage, &status)) {
+    load->terminal_status = status;
+    return iree_ok_status();
   }
   // After placement, demand can arrive on any owner turn, including while
   // recording or initialization still owns a foreground callback.
@@ -686,8 +681,7 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
     model->jit = NULL;
   }
   if (!iree_status_is_ok(status)) {
-    // Binding may already have queued backing allocation. Failure of a later
-    // preparation step does not retire that accepted ownership.
+    // Partial recordings can retain published roots through native retirement.
     loom_serve_text_model_retire(model, load->event.wake,
                                  load->event.user_data);
     if (!loom_serve_text_model_is_retired(model)) {
