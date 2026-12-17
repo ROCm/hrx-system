@@ -23,6 +23,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <variant>
 #include <vector>
 
 #include "loom/import/cxx/binding/constant_attributes.h"
@@ -123,10 +124,10 @@ class CheckBody {
         fail(statement, "check case statements must be direct calls");
       }
       auto* function = callee(call);
-      if (auto* binding = intrinsics_.check_binding(function, call)) {
-        check_call(call, *binding);
-      } else if (auto* launch =
-                     intrinsics_.kernel_launch_binding(function, call)) {
+      const auto* binding = intrinsics_.lookup(function, call);
+      if (auto* operation = std::get_if<CheckIntrinsic>(binding)) {
+        check_call(call, *operation);
+      } else if (auto* launch = std::get_if<KernelLaunchIntrinsic>(binding)) {
         kernel_launch(call, *launch);
       } else {
         invocation(call, function);

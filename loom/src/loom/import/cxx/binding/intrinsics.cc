@@ -16,7 +16,6 @@
 #include <array>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 #include "loom/import/cxx/binding/math.h"
 #include "loom/import/cxx/source/attributes.h"
@@ -41,30 +40,6 @@ const cxx::Attribute* operation_attribute(const cxx::AttributeMap* attributes) {
     }
   }
   return nullptr;
-}
-
-std::span<const loom_value_id_t> flatten(
-    std::span<const Value> arguments,
-    std::array<loom_value_id_t, 8>& inline_values,
-    std::vector<loom_value_id_t>& overflow) {
-  size_t count = 0;
-  for (auto argument : arguments) {
-    count += argument.partition().component_count;
-  }
-  if (count <= inline_values.size()) {
-    size_t index = 0;
-    for (auto argument : arguments) {
-      for (auto component : argument.components()) {
-        inline_values[index++] = component;
-      }
-    }
-    return {inline_values.data(), count};
-  }
-  overflow.reserve(count);
-  for (auto argument : arguments) {
-    argument.append_to(overflow);
-  }
-  return overflow;
 }
 
 }  // namespace
@@ -608,9 +583,8 @@ Intrinsics::Binding* Intrinsics::lookup(cxx::FunctionSymbol* function,
 
 Intrinsics::TemplateFamily Intrinsics::bind_template_family(
     cxx::FunctionSymbol* function, cxx::AST* owner, loom_builder_t* builder) {
-  auto* binding = concrete_binding(function, owner);
   auto* application =
-      binding ? std::get_if<TemplateApplyIntrinsic>(binding) : nullptr;
+      std::get_if<TemplateApplyIntrinsic>(concrete_binding(function, owner));
   if (!application) {
     diagnostics_.reject(
         unit_, owner,
@@ -624,20 +598,7 @@ Intrinsics::TemplateFamily Intrinsics::bind_template_family(
 
 const CheckIntrinsic* Intrinsics::check_binding(cxx::FunctionSymbol* function,
                                                 cxx::AST* owner) {
-  auto* binding = lookup(function, owner);
-  return binding ? std::get_if<CheckIntrinsic>(binding) : nullptr;
-}
-
-const KernelLaunchIntrinsic* Intrinsics::kernel_launch_binding(
-    cxx::FunctionSymbol* function, cxx::AST* owner) {
-  auto* binding = lookup(function, owner);
-  return binding ? std::get_if<KernelLaunchIntrinsic>(binding) : nullptr;
-}
-
-const CommandLaunchIntrinsic* Intrinsics::command_launch_binding(
-    cxx::FunctionSymbol* function, cxx::AST* owner) {
-  auto* binding = lookup(function, owner);
-  return binding ? std::get_if<CommandLaunchIntrinsic>(binding) : nullptr;
+  return std::get_if<CheckIntrinsic>(lookup(function, owner));
 }
 
 IntrinsicCallResult Intrinsics::call(const Binding& admitted,
@@ -724,15 +685,18 @@ IntrinsicCallResult Intrinsics::call(const Binding& admitted,
     return {
         output->call(arguments, storage, math_flags, owner, builder, location)};
   }
-  std::array<loom_value_id_t, 8> inline_values;
-  std::vector<loom_value_id_t> overflow;
-  auto flattened = flatten(arguments, inline_values, overflow);
   const auto& scalar = std::get<ScalarBinding>(admitted);
+  // Generated scalar projections fit all fields in an eight-bit mask.
+  // Admission guarantees one SSA value per operand, even for record results.
+  std::array<loom_value_id_t, 8> operands;
+  for (size_t i = 0; i < arguments.size(); ++i) {
+    operands[i] = arguments[i].ssa();
+  }
   const uint8_t flags =
       scalar.operation.flags |
       (scalar.operation.scalar->has_fastmath ? math_flags : 0);
   loom_op_t* op;
-  check(scalar.operation.scalar->build(builder, flags, flattened.data(),
+  check(scalar.operation.scalar->build(builder, flags, operands.data(),
                                        scalar.type, location, &op));
   return {arena.capture(*scalar.result,
                         {loom_op_results(op), scalar.result->component_count})};

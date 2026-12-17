@@ -129,16 +129,6 @@ class Intrinsics {
   const CheckIntrinsic* check_binding(cxx::FunctionSymbol* function,
                                       cxx::AST* owner);
 
-  // Returns an admitted explicit kernel launch, or null for another
-  // declaration. Check and command bodies consume the same source contract.
-  const KernelLaunchIntrinsic* kernel_launch_binding(
-      cxx::FunctionSymbol* function, cxx::AST* owner);
-
-  // Returns an admitted explicit command-program launch, or null for another
-  // declaration.
-  const CommandLaunchIntrinsic* command_launch_binding(
-      cxx::FunctionSymbol* function, cxx::AST* owner);
-
   // Resolves a concrete operation once for call admission. The returned binding
   // remains stable until this invocation ends, including across nested calls.
   // NULL means an ordinary source function rather than an owned operation.
