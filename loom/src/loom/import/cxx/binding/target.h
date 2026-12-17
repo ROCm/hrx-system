@@ -10,8 +10,6 @@
 #include <cxx/attributes.h>
 #include <cxx/symbols_fwd.h>
 
-#include <optional>
-
 #include "loom/import/cxx/value/types.h"
 
 namespace loom::cxx_import {
@@ -22,14 +20,12 @@ namespace loom::cxx_import {
 // inputs alongside explicit read-only workloads.
 class TargetIntrinsic {
  public:
-  // Admits one target query. Unknown operations return nullopt; a recognized
-  // query with an invalid source signature diagnoses at owner.
-  static std::optional<TargetIntrinsic> resolve(cxx::TranslationUnit& unit,
-                                                Diagnostics& diagnostics,
-                                                Types& types,
-                                                cxx::FunctionSymbol* function,
-                                                const cxx::Attribute& attribute,
-                                                cxx::AST* owner);
+  // Admits the signature of the target subgroup size query.
+  static TargetIntrinsic resolve(cxx::TranslationUnit& unit,
+                                 Diagnostics& diagnostics, Types& types,
+                                 cxx::FunctionSymbol* function,
+                                 const cxx::Attribute& attribute,
+                                 cxx::AST* owner);
 
   // Emits the query and projects High's index result to unsigned i32.
   loom_value_id_t call(loom_builder_t* builder,

@@ -45,12 +45,11 @@ class AssemblyFragments {
 // types. Both survive as the ordinary low.invoke/low.func.def boundary.
 class AssemblyIntrinsic {
  public:
-  static bool supports(std::string_view name) { return name == "low.assembly"; }
-
-  static std::optional<AssemblyIntrinsic> resolve(
-      cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-      cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-      cxx::AST* owner);
+  static AssemblyIntrinsic resolve(cxx::TranslationUnit& unit,
+                                   Diagnostics& diagnostics, Types& types,
+                                   cxx::FunctionSymbol* function,
+                                   const cxx::Attribute& attribute,
+                                   cxx::AST* owner);
 
   // Admits a raw literal once, owning its parsed IR in |module|. The input
   // AST/source remain borrowed only for this import invocation. Retains the

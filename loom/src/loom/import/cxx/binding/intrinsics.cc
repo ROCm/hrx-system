@@ -25,7 +25,6 @@
 #include "loom/import/cxx/symbol/names.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
-#include "loom/ops/pipeline/ops.h"
 
 namespace loom::cxx_import {
 namespace {
@@ -192,79 +191,80 @@ Intrinsics::Operation Intrinsics::admit(cxx::FunctionSymbol* function,
                                         const cxx::Attribute& attribute,
                                         cxx::AST* owner) {
   const auto& name = attribute.arguments[0]->name();
+  OperationProjection projection;
   loom_op_kind_t kind;
   if (loom_context_lookup_op_by_name(module_->context, view(name), &kind)) {
     if (auto* scalar = loom_cxx_scalar_binding_for_op(kind)) {
       return resolve_scalar_operation(scalar, attribute, owner);
     }
-    if (loom_op_dialect_id(kind) == LOOM_DIALECT_PIPELINE) {
-      static constexpr auto operations = [] {
-        std::array<DeferredOperation, LOOM_OP_PIPELINE_COUNT_> entries{};
-        entries[static_cast<uint8_t>(LOOM_OP_PIPELINE_MEMORY)] =
-            DeferredOperation::PipelineMemory;
-        entries[static_cast<uint8_t>(LOOM_OP_PIPELINE_COMPOSE)] =
-            DeferredOperation::PipelineCompose;
-        return entries;
-      }();
-      auto operation = operations[loom_op_dialect_index(kind)];
-      if (operation != DeferredOperation::Unclassified) {
-        if (function->isTemplatePattern() && attribute.arguments.size() != 1) {
+    projection = project_registered_operation(kind);
+  } else {
+    projection = project_source_operation(name);
+  }
+
+  const bool pattern = function->isTemplatePattern();
+  if (std::holds_alternative<std::monostate>(projection)) {
+    diagnostics_.reject(
+        unit_, owner,
+        pattern ? "function template operation has no C++ projection"
+                : "operation has no C++ projection");
+  }
+  if (auto* arithmetic =
+          std::get_if<VectorArithmeticIntrinsic::Family>(&projection)) {
+    return VectorArithmeticIntrinsic::admit(*arithmetic, unit_, diagnostics_,
+                                            attribute, owner);
+  }
+  if (auto* shaped = std::get_if<ShapedIntrinsic::Member>(&projection)) {
+    return ShapedIntrinsic::admit(*shaped, unit_, diagnostics_, attribute,
+                                  owner);
+  }
+  if (auto* fixed = std::get_if<FixedOperation>(&projection)) {
+    switch (*fixed) {
+      case FixedOperation::Encoding:
+        return EncodingIntrinsic::admit(unit_, diagnostics_, module_->context,
+                                        function, attribute, owner);
+      case FixedOperation::NumericConversion:
+        NumericConversionIntrinsic::admit(unit_, diagnostics_, attribute,
+                                          owner);
+        return projection;
+      case FixedOperation::TemplateApply: {
+        // An explicit application names the family in a template argument.
+        if (attribute.arguments.size() == 1) {
+          return projection;
+        }
+        auto spelling = TemplateApplyIntrinsic::admit(unit_, diagnostics_,
+                                                      attribute, owner);
+        if (pattern) {
+          diagnostics_.reject(unit_, owner,
+                              "template.apply requires an ordinary function");
+        }
+        return intern_template_family(spelling, owner);
+      }
+      case FixedOperation::Target:
+        if (pattern) {
           diagnostics_.reject(
               unit_, owner,
               "function template operation has no C++ projection");
         }
-        return operation;
-      }
+        return projection;
+      case FixedOperation::SubgroupShuffle:
+        return projection;
+      default:
+        break;
     }
   }
-  if (auto arithmetic = VectorArithmeticIntrinsic::admit(unit_, diagnostics_,
-                                                         attribute, owner)) {
-    return *arithmetic;
+  // These families, like subgroup shuffle, bind selectors only when the
+  // template arguments and the complete source signature are available.
+  if (pattern && attribute.arguments.size() != 1 &&
+      !std::holds_alternative<BufferIntrinsic::Operation>(projection) &&
+      !std::holds_alternative<ChannelIntrinsic::Operation>(projection) &&
+      !std::holds_alternative<FragmentIntrinsic::Operation>(projection) &&
+      !std::holds_alternative<KernelCollectiveIntrinsic::Operation>(
+          projection)) {
+    diagnostics_.reject(unit_, owner,
+                        "function template operation has no C++ projection");
   }
-  if (auto conversion = NumericConversionIntrinsic::admit(unit_, diagnostics_,
-                                                          attribute, owner)) {
-    return *conversion;
-  }
-  if (auto shaped =
-          ShapedIntrinsic::admit(unit_, diagnostics_, attribute, owner)) {
-    return *shaped;
-  }
-  if (auto encoding = EncodingIntrinsic::admit(
-          unit_, diagnostics_, module_->context, function, attribute, owner)) {
-    return *encoding;
-  }
-  if (function->isTemplatePattern()) {
-    if (!TemplateApplyIntrinsic::is_explicit(attribute) &&
-        TemplateApplyIntrinsic::admit(unit_, diagnostics_, attribute, owner)) {
-      diagnostics_.reject(unit_, owner,
-                          "template.apply requires an ordinary function");
-    }
-    if (KernelCollectiveIntrinsic::supports(name) ||
-        SubgroupShuffleIntrinsic::supports(name) ||
-        BufferIntrinsic::supports(name) || ChannelIntrinsic::supports(name) ||
-        FragmentIntrinsic::supports(name)) {
-      // These families validate selectors against concrete template arguments.
-      return DeferredOperation::Unclassified;
-    }
-    if (attribute.arguments.size() != 1 ||
-        (!RefinementIntrinsic::supports(name) &&
-         !ViewIntrinsic::supports(name) &&
-         !VectorMemoryIntrinsic::supports(name) &&
-         !AddressIntrinsic::supports(name) &&
-         !ObjectIntrinsic::supports(name) && !DecodeIntrinsic::supports(name) &&
-         !AsyncIntrinsic::supports(name) && !AtomicIntrinsic::supports(name) &&
-         !FenceIntrinsic::supports(name) && !BarrierIntrinsic::supports(name) &&
-         !KernelLaunchIntrinsic::supports(name) &&
-         !CommandLaunchIntrinsic::supports(name) &&
-         !CommandParameterIntrinsic::supports(name) &&
-         !CheckIntrinsic::parse_operation(name) &&
-         !AssemblyIntrinsic::supports(name) &&
-         !TemplateApplyIntrinsic::supports(name))) {
-      diagnostics_.reject(unit_, owner,
-                          "function template operation has no C++ projection");
-    }
-  }
-  return DeferredOperation::Unclassified;
+  return projection;
 }
 
 Intrinsics::Binding Intrinsics::resolve(const Operation& operation,
@@ -280,11 +280,6 @@ Intrinsics::Binding Intrinsics::resolve(const Operation& operation,
     return VectorArithmeticIntrinsic::resolve(*arithmetic, unit_, diagnostics_,
                                               types_, signature, owner);
   }
-  if (auto* conversion =
-          std::get_if<NumericConversionIntrinsic::Operation>(&operation)) {
-    return NumericConversionIntrinsic::resolve(*conversion, unit_, diagnostics_,
-                                               types_, function, owner);
-  }
   if (auto* shaped = std::get_if<ShapedIntrinsic::Operation>(&operation)) {
     return ShapedIntrinsic::resolve(*shaped, unit_, diagnostics_, types_,
                                     function, owner);
@@ -293,126 +288,127 @@ Intrinsics::Binding Intrinsics::resolve(const Operation& operation,
     return EncodingIntrinsic::resolve(*encoding, unit_, diagnostics_, types_,
                                       function, module_, owner);
   }
-  switch (std::get<DeferredOperation>(operation)) {
-    case DeferredOperation::PipelineMemory:
-      return PipelineMemoryIntrinsic::resolve(unit_, diagnostics_, types_,
-                                              function, attribute, owner);
-    case DeferredOperation::PipelineCompose:
+  if (auto* family = std::get_if<TemplateApplyIntrinsic::Family*>(&operation)) {
+    return TemplateApplyIntrinsic::resolve(
+        unit_, diagnostics_, types_, function_contracts_, function, *family,
+        locations_.get(owner), owner);
+  }
+
+  const auto& projection = std::get<OperationProjection>(operation);
+  if (auto* member = std::get_if<AddressIntrinsic::Operation>(&projection)) {
+    return AddressIntrinsic::resolve(*member, unit_, diagnostics_, types_,
+                                     function, attribute, owner);
+  }
+  if (auto* member = std::get_if<AsyncIntrinsic::Operation>(&projection)) {
+    return AsyncIntrinsic::resolve(*member, unit_, diagnostics_, types_,
+                                   function, attribute, owner);
+  }
+  if (auto* member = std::get_if<AtomicIntrinsic::Operation>(&projection)) {
+    return AtomicIntrinsic::resolve(*member, unit_, diagnostics_, types_,
+                                    function, attribute, owner);
+  }
+  if (auto* member = std::get_if<BufferIntrinsic::Operation>(&projection)) {
+    return BufferIntrinsic::resolve(*member, unit_, diagnostics_, types_,
+                                    function, attribute, owner);
+  }
+  if (auto* member = std::get_if<ChannelIntrinsic::Operation>(&projection)) {
+    return ChannelIntrinsic::resolve(*member, unit_, diagnostics_, types_,
+                                     function, attribute, owner);
+  }
+  if (auto* member = std::get_if<CheckIntrinsic::Operation>(&projection)) {
+    return CheckIntrinsic::resolve(*member, unit_, diagnostics_, types_,
+                                   launches_, function, attribute, owner);
+  }
+  if (auto* member =
+          std::get_if<CommandParameterIntrinsic::Operation>(&projection)) {
+    return CommandParameterIntrinsic::resolve(
+        *member, unit_, diagnostics_, types_, function, attribute, owner);
+  }
+  if (auto* member = std::get_if<FragmentIntrinsic::Operation>(&projection)) {
+    return FragmentIntrinsic::resolve(*member, unit_, diagnostics_, types_,
+                                      function, attribute, module_, owner);
+  }
+  if (auto* member =
+          std::get_if<KernelCollectiveIntrinsic::Operation>(&projection)) {
+    return KernelCollectiveIntrinsic::resolve(
+        *member, unit_, diagnostics_, types_, function, attribute, owner);
+  }
+  if (auto* member = std::get_if<ObjectIntrinsic::Operation>(&projection)) {
+    return ObjectIntrinsic::resolve(*member, unit_, diagnostics_, types_,
+                                    function, attribute, owner);
+  }
+  if (auto* member = std::get_if<RefinementIntrinsic::Carrier>(&projection)) {
+    return RefinementIntrinsic::resolve(*member, unit_, diagnostics_, types_,
+                                        function, attribute, owner);
+  }
+  if (auto* member =
+          std::get_if<VectorMemoryIntrinsic::Operation>(&projection)) {
+    return VectorMemoryIntrinsic::resolve(*member, unit_, diagnostics_, types_,
+                                          function, attribute, owner);
+  }
+  if (auto* member = std::get_if<ViewIntrinsic::Operation>(&projection)) {
+    return ViewIntrinsic::resolve(*member, unit_, diagnostics_, types_,
+                                  function, attribute, owner);
+  }
+  switch (std::get<FixedOperation>(projection)) {
+    case FixedOperation::Assembly:
+      return AssemblyIntrinsic::resolve(unit_, diagnostics_, types_, function,
+                                        attribute, owner);
+    case FixedOperation::Barrier:
+      return BarrierIntrinsic::resolve(unit_, diagnostics_, function, attribute,
+                                       owner);
+    case FixedOperation::CommandLaunch:
+      return CommandLaunchIntrinsic::resolve(unit_, diagnostics_, types_,
+                                             command_programs_, function,
+                                             attribute, owner);
+    case FixedOperation::Decode:
+      return DecodeIntrinsic::resolve(unit_, diagnostics_, types_, signature,
+                                      attribute, module_, owner);
+    case FixedOperation::Fence:
+      return FenceIntrinsic::resolve(unit_, diagnostics_, function, attribute,
+                                     owner);
+    case FixedOperation::KernelLaunch:
+      return KernelLaunchIntrinsic::resolve(unit_, diagnostics_, types_,
+                                            launches_, pipeline_contracts_,
+                                            function, attribute, owner);
+    case FixedOperation::NumericConversion:
+      return NumericConversionIntrinsic::resolve(unit_, diagnostics_, types_,
+                                                 function, owner);
+    case FixedOperation::PipelineCompose:
       return PipelineComposeIntrinsic::resolve(unit_, diagnostics_, types_,
                                                pipeline_contracts_, function,
                                                attribute, owner);
-    case DeferredOperation::Unclassified:
-      break;
-  }
-  if (TemplateApplyIntrinsic::is_explicit(attribute)) {
-    auto* family = TemplateApplyIntrinsic::resolve_family_argument(
-        unit_, diagnostics_, function, owner);
-    auto entry = bindings_.find(family->canonical());
-    auto* application =
-        entry != bindings_.end()
-            ? std::get_if<TemplateApplyIntrinsic>(&entry->second)
-            : nullptr;
-    if (!application || application->source_function() != family->canonical()) {
-      diagnostics_.reject(
-          unit_, owner,
-          "template.apply family requires a LOOM_TEMPLATE_DECL declaration");
+    case FixedOperation::PipelineMemory:
+      return PipelineMemoryIntrinsic::resolve(unit_, diagnostics_, types_,
+                                              function, attribute, owner);
+    case FixedOperation::SubgroupShuffle:
+      return SubgroupShuffleIntrinsic::resolve(unit_, diagnostics_, types_,
+                                               function, attribute, owner);
+    case FixedOperation::Target:
+      return TargetIntrinsic::resolve(unit_, diagnostics_, types_, function,
+                                      attribute, owner);
+    case FixedOperation::TemplateApply: {
+      auto* family = TemplateApplyIntrinsic::resolve_family_argument(
+          unit_, diagnostics_, function, owner);
+      auto entry = bindings_.find(family->canonical());
+      auto* application =
+          entry != bindings_.end()
+              ? std::get_if<TemplateApplyIntrinsic>(&entry->second)
+              : nullptr;
+      if (!application ||
+          application->source_function() != family->canonical()) {
+        diagnostics_.reject(
+            unit_, owner,
+            "template.apply family requires a LOOM_TEMPLATE_DECL declaration");
+      }
+      return application->bind_application(unit_, diagnostics_, types_,
+                                           function, owner);
     }
-    return application->bind_application(unit_, diagnostics_, types_, function,
-                                         owner);
+    case FixedOperation::Encoding:
+      // Admission retained the encoding family descriptor above.
+      IREE_BUILTIN_UNREACHABLE();
   }
-  if (auto family = TemplateApplyIntrinsic::admit(unit_, diagnostics_,
-                                                  attribute, owner)) {
-    return TemplateApplyIntrinsic::resolve(
-        unit_, diagnostics_, types_, function_contracts_, function,
-        intern_template_family(*family, owner), locations_.get(owner), owner);
-  }
-  if (auto decode = DecodeIntrinsic::resolve(
-          unit_, diagnostics_, types_, signature, attribute, module_, owner)) {
-    return *decode;
-  }
-  if (auto fragment = FragmentIntrinsic::resolve(
-          unit_, diagnostics_, types_, function, attribute, module_, owner)) {
-    return *fragment;
-  }
-  if (auto launch = KernelLaunchIntrinsic::resolve(
-          unit_, diagnostics_, types_, launches_, pipeline_contracts_, function,
-          attribute, owner)) {
-    return *launch;
-  }
-  if (auto launch = CommandLaunchIntrinsic::resolve(unit_, diagnostics_, types_,
-                                                    command_programs_, function,
-                                                    attribute, owner)) {
-    return *launch;
-  }
-  if (auto parameter = CommandParameterIntrinsic::resolve(
-          unit_, diagnostics_, types_, function, attribute, owner)) {
-    return *parameter;
-  }
-  if (auto binding = CheckIntrinsic::resolve(
-          unit_, diagnostics_, types_, launches_, function, attribute, owner)) {
-    return *binding;
-  }
-  if (auto index = AddressIntrinsic::resolve(unit_, diagnostics_, types_,
-                                             function, attribute, owner)) {
-    return *index;
-  }
-  if (auto object = ObjectIntrinsic::resolve(unit_, diagnostics_, types_,
-                                             function, attribute, owner)) {
-    return *object;
-  }
-  if (auto assembly = AssemblyIntrinsic::resolve(unit_, diagnostics_, types_,
-                                                 function, attribute, owner)) {
-    return *assembly;
-  }
-  if (auto async = AsyncIntrinsic::resolve(unit_, diagnostics_, types_,
-                                           function, attribute, owner)) {
-    return *async;
-  }
-  if (auto atomic = AtomicIntrinsic::resolve(unit_, diagnostics_, types_,
-                                             function, attribute, owner)) {
-    return *atomic;
-  }
-  if (auto buffer = BufferIntrinsic::resolve(unit_, diagnostics_, types_,
-                                             function, attribute, owner)) {
-    return *buffer;
-  }
-  if (auto channel = ChannelIntrinsic::resolve(unit_, diagnostics_, types_,
-                                               function, attribute, owner)) {
-    return *channel;
-  }
-  if (auto fence = FenceIntrinsic::resolve(unit_, diagnostics_, function,
-                                           attribute, owner)) {
-    return *fence;
-  }
-  if (auto refinement = RefinementIntrinsic::resolve(
-          unit_, diagnostics_, types_, function, attribute, owner)) {
-    return *refinement;
-  }
-  if (auto view = ViewIntrinsic::resolve(unit_, diagnostics_, types_, function,
-                                         attribute, owner)) {
-    return *view;
-  }
-  if (auto memory = VectorMemoryIntrinsic::resolve(
-          unit_, diagnostics_, types_, function, attribute, owner)) {
-    return *memory;
-  }
-  if (auto shuffle = SubgroupShuffleIntrinsic::resolve(
-          unit_, diagnostics_, types_, function, attribute, owner)) {
-    return *shuffle;
-  }
-  if (auto collective = KernelCollectiveIntrinsic::resolve(
-          unit_, diagnostics_, types_, function, attribute, owner)) {
-    return *collective;
-  }
-  if (auto target = TargetIntrinsic::resolve(unit_, diagnostics_, types_,
-                                             function, attribute, owner)) {
-    return *target;
-  }
-  if (auto barrier = BarrierIntrinsic::resolve(unit_, diagnostics_, function,
-                                               attribute, owner)) {
-    return *barrier;
-  }
-  diagnostics_.reject(unit_, owner, "operation has no C++ projection");
+  IREE_BUILTIN_UNREACHABLE();
 }
 
 Intrinsics::ScalarOperation Intrinsics::resolve_scalar_operation(
@@ -528,16 +524,12 @@ Intrinsics::ScalarBinding Intrinsics::resolve_scalar(
 
 TemplateApplyIntrinsic::Family* Intrinsics::intern_template_family(
     std::string_view spelling, cxx::AST* owner) {
-  if (auto found = template_families_.find(std::string(spelling));
-      found != template_families_.end()) {
-    return &found->second;
+  auto [entry, inserted] = template_families_.try_emplace(spelling);
+  if (inserted) {
+    names_.reserve(spelling, owner);
+    check(loom_module_intern_string(module_, view(spelling),
+                                    &entry->second.name));
   }
-  names_.reserve(spelling, owner);
-  TemplateApplyIntrinsic::Family family = {};
-  check(loom_module_intern_string(module_, view(spelling), &family.name));
-  auto [entry, inserted] =
-      template_families_.emplace(std::string(spelling), family);
-  (void)inserted;
   return &entry->second;
 }
 
@@ -604,16 +596,13 @@ Intrinsics::Binding* Intrinsics::lookup(cxx::FunctionSymbol* function,
   // ordinary primary-template binding above.
   auto* attribute = operation_attribute(function->attributes());
   if (!attribute || attribute->arguments.size() != 1 ||
-      attribute->arguments[0]->name() != "view.element") {
+      attribute->arguments[0]->name() != kViewElementOperation) {
     return nullptr;
   }
-  auto view = ViewIntrinsic::resolve(unit_, diagnostics_, types_, function,
-                                     *attribute, owner);
-  if (!view || !view->is_element()) {
-    diagnostics_.reject(unit_, owner,
-                        "view.element has no source lvalue projection");
-  }
-  return &bindings_.try_emplace(function->canonical(), std::move(*view))
+  auto binding =
+      ViewIntrinsic::resolve(ViewIntrinsic::Operation::Element, unit_,
+                             diagnostics_, types_, function, *attribute, owner);
+  return &bindings_.try_emplace(function->canonical(), std::move(binding))
               .first->second;
 }
 

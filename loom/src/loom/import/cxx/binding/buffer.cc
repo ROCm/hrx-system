@@ -29,31 +29,18 @@
 
 namespace loom::cxx_import {
 
-bool BufferIntrinsic::supports(std::string_view name) {
-  return name == "buffer.constant" || name == "buffer.alloca.init" ||
-         name == "buffer.alloca" || name == "buffer.assume.alignment" ||
-         name == "buffer.assume.noalias" ||
-         name == "buffer.assume.memory_space" || name == "buffer.cast" ||
-         name == "buffer.root" || name == "buffer.null" ||
-         name == "buffer.compare.null" || name == "buffer.compare.address" ||
-         name == "buffer.distance" || name == "buffer.length" ||
-         name == "buffer.copy" || name == "buffer.fill" ||
-         name == "buffer.compare";
-}
-
-std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  std::string_view name = attribute.arguments[0]->name();
-  if (!supports(name)) {
-    return std::nullopt;
-  }
+BufferIntrinsic BufferIntrinsic::resolve(Operation operation,
+                                         cxx::TranslationUnit& unit,
+                                         Diagnostics& diagnostics, Types& types,
+                                         cxx::FunctionSymbol* function,
+                                         const cxx::Attribute& attribute,
+                                         cxx::AST* owner) {
+  const auto& name = attribute.arguments[0]->name();
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
   const auto& parameters = signature->parameterTypes();
   auto* result = cxx::type_cast<cxx::PointerType>(
       types.unqualified(signature->returnType()));
-  if (name == "buffer.length") {
+  if (operation == Operation::Length) {
     if (attribute.arguments.size() != 1 || signature->isVariadic() ||
         parameters.size() != 1 ||
         types.partition(parameters[0], owner).kind != ValueKind::Buffer ||
@@ -66,37 +53,31 @@ std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
     return BufferIntrinsic(Operation::Length,
                            &types.partition(signature->returnType(), owner));
   }
-  if (name == "buffer.copy" || name == "buffer.fill" ||
-      name == "buffer.compare") {
-    const auto operation = name == "buffer.copy"   ? Operation::Copy
-                           : name == "buffer.fill" ? Operation::Fill
-                                                   : Operation::CompareBytes;
+  if (operation == Operation::Copy || operation == Operation::Fill ||
+      operation == Operation::CompareBytes) {
     const size_t parameter_count = operation == Operation::Fill ? 4 : 5;
     if (attribute.arguments.size() != 1 || signature->isVariadic() ||
         parameters.size() != parameter_count) {
       diagnostics.reject(
           unit, owner,
-          std::string(name) +
-              (operation == Operation::Fill
-                   ? " requires a pattern, typed buffer, byte position, and "
-                     "byte length"
-                   : " requires two typed buffer and byte position pairs "
-                     "and a byte length"));
+          name + (operation == Operation::Fill
+                      ? " requires a pattern, typed buffer, byte position, and "
+                        "byte length"
+                      : " requires two typed buffer and byte position pairs "
+                        "and a byte length"));
     }
     if (types.address_domain(parameters.back(), owner) !=
         LOOM_SCALAR_TYPE_OFFSET) {
-      diagnostics.reject(unit, owner,
-                         std::string(name) + " requires an offset byte length");
+      diagnostics.reject(unit, owner, name + " requires an offset byte length");
     }
     auto* return_type = types.unqualified(signature->returnType());
     if (operation == Operation::CompareBytes
             ? return_type != unit.control()->getIntType()
             : return_type->kind() != cxx::TypeKind::kVoid) {
-      diagnostics.reject(
-          unit, owner,
-          std::string(name) + (operation == Operation::CompareBytes
-                                   ? " requires an int result"
-                                   : " requires a void result"));
+      diagnostics.reject(unit, owner,
+                         name + (operation == Operation::CompareBytes
+                                     ? " requires an int result"
+                                     : " requires a void result"));
     }
     auto require_range = [&](size_t buffer_index) -> const BufferPartition& {
       const auto& partition = types.partition(parameters[buffer_index], owner);
@@ -104,15 +85,14 @@ std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
           types.address_domain(parameters[buffer_index + 1], owner) ==
               LOOM_SCALAR_TYPE_NONE) {
         diagnostics.reject(unit, owner,
-                           std::string(name) +
+                           name +
                                " requires typed buffers with index or offset "
                                "byte positions");
       }
       const auto& buffer = static_cast<const BufferPartition&>(partition);
       if (unit.typeTraits().is_volatile(buffer.element_type)) {
-        diagnostics.reject(
-            unit, owner,
-            std::string(name) + " does not support volatile byte accesses");
+        diagnostics.reject(unit, owner,
+                           name + " does not support volatile byte accesses");
       }
       return buffer;
     };
@@ -130,20 +110,18 @@ std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
     const auto& target = require_range(operation == Operation::Fill ? 1 : 2);
     if (operation != Operation::CompareBytes &&
         unit.typeTraits().is_const(target.element_type)) {
-      diagnostics.reject(unit, owner,
-                         std::string(name) + " requires a mutable target");
+      diagnostics.reject(unit, owner, name + " requires a mutable target");
     }
     return BufferIntrinsic(operation, nullptr);
   }
-  if (name == "buffer.null" || name == "buffer.compare.null") {
-    const bool construct = name == "buffer.null";
+  if (operation == Operation::Null || operation == Operation::CompareNull) {
+    const bool construct = operation == Operation::Null;
     if (attribute.arguments.size() != 1 || signature->isVariadic() ||
         parameters.size() != (construct ? 0u : 1u)) {
       diagnostics.reject(
           unit, owner,
-          std::string(name) + (construct
-                                   ? " requires no operands"
-                                   : " requires one typed buffer operand"));
+          name + (construct ? " requires no operands"
+                            : " requires one typed buffer operand"));
     }
     const auto& partition = types.partition(
         construct ? signature->returnType() : parameters[0], owner);
@@ -152,16 +130,17 @@ std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
                            cxx::TypeKind::kBool)) {
       diagnostics.reject(
           unit, owner,
-          std::string(name) +
-              (construct ? " requires a typed buffer result"
-                         : " requires a typed buffer operand and bool result"));
+          name + (construct
+                      ? " requires a typed buffer result"
+                      : " requires a typed buffer operand and bool result"));
     }
     return BufferIntrinsic(
-        construct ? Operation::Null : Operation::CompareNull,
+        operation,
         construct ? &static_cast<const BufferPartition&>(partition) : nullptr);
   }
-  if (name == "buffer.compare.address" || name == "buffer.distance") {
-    const bool distance = name == "buffer.distance";
+  if (operation == Operation::CompareAddress ||
+      operation == Operation::Distance) {
+    const bool distance = operation == Operation::Distance;
     const bool valid_result =
         distance ? unit.typeTraits().is_integral(signature->returnType())
                  : types.unqualified(signature->returnType())->kind() ==
@@ -175,8 +154,7 @@ std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
         !valid_result) {
       diagnostics.reject(
           unit, owner,
-          std::string(name) +
-              " requires two typed buffer and index/offset pairs " +
+          name + " requires two typed buffer and index/offset pairs " +
               (distance ? "and an integer result" : "and a bool result"));
     }
     if (distance) {
@@ -192,37 +170,34 @@ std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
                          "buffer.compare.address requires an eq or ne "
                          "predicate as its first template argument");
     }
-    return BufferIntrinsic(predicate->toUWide() == 0
-                               ? Operation::CompareAddressEqual
-                               : Operation::CompareAddressUnequal,
-                           nullptr);
+    BufferIntrinsic binding(operation, nullptr);
+    binding.compare_equal_ = predicate->toUWide() == 0;
+    return binding;
   }
-  if (name == "buffer.cast" || name == "buffer.root") {
+  if (operation == Operation::Cast || operation == Operation::Root) {
     if (attribute.arguments.size() != 1 || signature->isVariadic() ||
         parameters.size() != 1) {
-      diagnostics.reject(
-          unit, owner,
-          std::string(name) + " requires one typed storage operand");
+      diagnostics.reject(unit, owner,
+                         name + " requires one typed storage operand");
     }
     const auto& source_partition = types.partition(parameters[0], owner);
     const auto& result_partition =
         types.partition(signature->returnType(), owner);
     const auto expected_source_kind =
-        name == "buffer.root" ? ValueKind::Pointer : ValueKind::Buffer;
+        operation == Operation::Root ? ValueKind::Pointer : ValueKind::Buffer;
     if (source_partition.kind != expected_source_kind ||
         result_partition.kind != ValueKind::Buffer) {
       diagnostics.reject(
           unit, owner,
-          std::string(name) +
-              (name == "buffer.root"
-                   ? " requires a pointer source and typed buffer result"
-                   : " requires typed buffer source and result"));
+          name + (operation == Operation::Root
+                      ? " requires a pointer source and typed buffer result"
+                      : " requires typed buffer source and result"));
     }
     const auto& result_buffer =
         static_cast<const BufferPartition&>(result_partition);
     auto traits = unit.typeTraits();
     const cxx::Type* source_element_type = nullptr;
-    if (name == "buffer.root") {
+    if (operation == Operation::Root) {
       auto* pointer =
           cxx::type_cast<cxx::PointerType>(types.unqualified(parameters[0]));
       source_element_type = pointer ? pointer->elementType() : nullptr;
@@ -231,10 +206,9 @@ std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
           static_cast<const BufferPartition&>(source_partition).element_type;
     }
     if (!source_element_type) {
-      diagnostics.reject(unit, owner,
-                         std::string(name) + " has no source element type");
+      diagnostics.reject(unit, owner, name + " has no source element type");
     }
-    if (name == "buffer.root") {
+    if (operation == Operation::Root) {
       if (!traits.is_same(source_element_type, result_buffer.element_type)) {
         diagnostics.reject(unit, owner,
                            "buffer.root must preserve its source element type");
@@ -246,12 +220,10 @@ std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
       diagnostics.reject(unit, owner,
                          "buffer.cast cannot discard element qualifiers");
     }
-    return BufferIntrinsic(
-        name == "buffer.root" ? Operation::Root : Operation::Cast,
-        &result_buffer);
+    return BufferIntrinsic(operation, &result_buffer);
   }
-  if (name == "buffer.constant" || name == "buffer.alloca.init") {
-    const bool immutable = name == "buffer.constant";
+  if (operation == Operation::Constant || operation == Operation::AllocaInit) {
+    const bool immutable = operation == Operation::Constant;
     if (attribute.arguments.size() != 2 ||
         (attribute.arguments[1]->name() != "bytes" &&
          attribute.arguments[1]->name() != "utf8")) {
@@ -305,14 +277,12 @@ std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
     const auto alignment = read_byte_alignment(
         unit, diagnostics,
         cxx::template_argument_value(arguments[alignment_index]), name, owner);
-    return BufferIntrinsic(
-        immutable ? Operation::Constant : Operation::AllocaInit, space,
-        alignment, is_utf8);
+    return BufferIntrinsic(operation, space, alignment, is_utf8);
   }
   if (attribute.arguments.size() != 1) {
     diagnostics.reject(unit, owner, "buffer operation accepts no selectors");
   }
-  if (name == "buffer.assume.memory_space") {
+  if (operation == Operation::AssumeMemorySpace) {
     if (signature->isVariadic() || parameters.size() != 1 ||
         !unit.typeTraits().is_same(
             types.unqualified(parameters[0]),
@@ -363,7 +333,8 @@ std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
         element_type,
         static_cast<loom_value_fact_memory_space_t>(space->toUIntMax()));
   }
-  if (name == "buffer.assume.noalias" || name == "buffer.assume.alignment") {
+  if (operation == Operation::AssumeNoalias ||
+      operation == Operation::AssumeAlignment) {
     if (signature->isVariadic() || parameters.size() != 1 ||
         !unit.typeTraits().is_same(
             types.unqualified(parameters[0]),
@@ -387,7 +358,7 @@ std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
       source_element_type =
           static_cast<const BufferPartition&>(partition).element_type;
     }
-    if (name == "buffer.assume.noalias") {
+    if (operation == Operation::AssumeNoalias) {
       return BufferIntrinsic(source_element_type);
     }
     auto arguments = function->templateArguments();
@@ -508,12 +479,10 @@ std::optional<Value> BufferIntrinsic::call(std::span<const Value> arguments,
                                  {arguments[2].ssa(), arguments[3].ssa()},
                                  result_scalar_, owner);
   }
-  if (operation_ == Operation::CompareAddressEqual ||
-      operation_ == Operation::CompareAddressUnequal) {
+  if (operation_ == Operation::CompareAddress) {
     return storage.compare_address({arguments[0].ssa(), arguments[1].ssa()},
                                    {arguments[2].ssa(), arguments[3].ssa()},
-                                   operation_ == Operation::CompareAddressEqual,
-                                   owner);
+                                   compare_equal_, owner);
   }
   if (operation_ == Operation::Cast) {
     return arena.capture(*result_partition_, arguments[0].components());
@@ -548,7 +517,7 @@ std::optional<Value> BufferIntrinsic::call(std::span<const Value> arguments,
     auto root = storage.assume_alignment(source.ssa(), alignment_, owner);
     return arena.capture(source.partition(), {&root, 1});
   }
-  if (operation_ == Operation::AllocaBytes) {
+  if (!element_type_) {
     return Value(storage.allocate_bytes(
         arguments[0].ssa(), memory_space_, alignment_,
         has_pool_ ? arguments[1].ssa() : LOOM_VALUE_ID_INVALID, owner));
@@ -583,6 +552,7 @@ Value BufferIntrinsic::call_literal(cxx::TranslationUnit& unit,
 
 bool BufferIntrinsic::equivalent(const BufferIntrinsic& other) const {
   return operation_ == other.operation_ && is_utf8_ == other.is_utf8_ &&
+         compare_equal_ == other.compare_equal_ &&
          result_scalar_ == other.result_scalar_ &&
          element_type_ == other.element_type_ &&
          element_count_type_ == other.element_count_type_ &&

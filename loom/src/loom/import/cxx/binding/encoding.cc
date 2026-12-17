@@ -13,6 +13,7 @@
 #include <cxx/types.h>
 
 #include <iterator>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -62,13 +63,10 @@ loom_attribute_t scalar_parameter(cxx::TranslationUnit& unit,
 
 }  // namespace
 
-std::optional<EncodingIntrinsic::Family> EncodingIntrinsic::admit(
+EncodingIntrinsic::Family EncodingIntrinsic::admit(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics,
     const loom_context_t* context, cxx::FunctionSymbol* function,
     const cxx::Attribute& attribute, cxx::AST* owner) {
-  if (attribute.arguments[0]->name() != "encoding.define") {
-    return std::nullopt;
-  }
   if (attribute.arguments.size() == 1) {
     auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
     if (signature && !signature->isVariadic() &&

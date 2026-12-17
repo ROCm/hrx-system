@@ -10,9 +10,9 @@
 #include <cxx/attributes.h>
 #include <cxx/symbols_fwd.h>
 
+#include <cstdint>
 #include <optional>
 #include <span>
-#include <string_view>
 
 #include "loom/import/cxx/value/types.h"
 
@@ -22,13 +22,21 @@ namespace loom::cxx_import {
 // moves, and destruction; these bindings emit their explicit High primitives.
 class ObjectIntrinsic {
  public:
-  static bool supports(std::string_view name);
-  static std::optional<ObjectIntrinsic> resolve(cxx::TranslationUnit& unit,
-                                                Diagnostics& diagnostics,
-                                                Types& types,
-                                                cxx::FunctionSymbol* function,
-                                                const cxx::Attribute& attribute,
-                                                cxx::AST* owner);
+  enum class Operation : uint8_t {
+    Null,
+    Duplicate,
+    Borrow,
+    Release,
+    CompareNull,
+    CompareEqual
+  };
+
+  static ObjectIntrinsic resolve(Operation operation,
+                                 cxx::TranslationUnit& unit,
+                                 Diagnostics& diagnostics, Types& types,
+                                 cxx::FunctionSymbol* function,
+                                 const cxx::Attribute& attribute,
+                                 cxx::AST* owner);
 
   std::optional<Value> call(std::span<const Value> arguments, ValueArena& arena,
                             loom_builder_t* builder,
@@ -40,16 +48,6 @@ class ObjectIntrinsic {
   }
 
  private:
-  enum class Operation {
-    Null,
-    Duplicate,
-    Borrow,
-    Release,
-    CompareNull,
-    CompareEqual
-  };
-  static std::optional<Operation> find(std::string_view name);
-
   ObjectIntrinsic(Operation operation, const Partition* result,
                   loom_type_t result_type)
       : operation_(operation), result_(result), result_type_(result_type) {}

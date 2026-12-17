@@ -12,7 +12,7 @@
 
 #include <optional>
 #include <span>
-#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <variant>
 
@@ -34,6 +34,7 @@
 #include "loom/import/cxx/binding/math.h"
 #include "loom/import/cxx/binding/numeric_conversion.h"
 #include "loom/import/cxx/binding/object.h"
+#include "loom/import/cxx/binding/operation_projection.h"
 #include "loom/import/cxx/binding/pipeline.h"
 #include "loom/import/cxx/binding/pipeline_contracts.h"
 #include "loom/import/cxx/binding/refinement.h"
@@ -61,9 +62,9 @@ struct IntrinsicCallResult {
   std::optional<Value> value;
 };
 
-// Resolves annotated source declarations against operation contracts at
-// admission. Calls consume the retained binding directly; typed builders
-// consume the resulting trusted signature.
+// Admits an operation and its type-independent selectors at each annotated
+// declaration. Ordinary declarations and first uses of template instances
+// bind that operation to a concrete signature. Later uses share the binding.
 class Intrinsics {
  public:
   struct TemplateFamily {
@@ -163,18 +164,13 @@ class Intrinsics {
                            loom_location_id_t location);
 
  private:
-  enum class DeferredOperation : uint8_t {
-    Unclassified,
-    PipelineMemory,
-    PipelineCompose
-  };
-
   // Shared type-independent admission result for ordinary declarations and
   // template patterns. Source arguments remain available at specialization.
-  using Operation = std::variant<
-      DeferredOperation, ScalarOperation, ShapedIntrinsic::Operation,
-      VectorArithmeticIntrinsic::Operation, EncodingIntrinsic::Family,
-      NumericConversionIntrinsic::Operation>;
+  using Operation =
+      std::variant<OperationProjection, ScalarOperation,
+                   ShapedIntrinsic::Operation,
+                   VectorArithmeticIntrinsic::Operation,
+                   EncodingIntrinsic::Family, TemplateApplyIntrinsic::Family*>;
 
   struct TemplateBinding {
     // Immutable source binding interned by the owning translation unit.
@@ -225,8 +221,9 @@ class Intrinsics {
   std::unordered_map<cxx::FunctionSymbol*, Binding> bindings_;
   // Template source contracts indexed by admitted primary declaration.
   std::unordered_map<cxx::FunctionSymbol*, TemplateBinding> template_bindings_;
-  // Distinct linked family names interned once in the output symbol table.
-  std::unordered_map<std::string, TemplateApplyIntrinsic::Family>
+  // Family names borrow frontend attribute storage for the lifetime of the
+  // invocation. Each linked name is interned once in the output module.
+  std::unordered_map<std::string_view, TemplateApplyIntrinsic::Family>
       template_families_;
 };
 

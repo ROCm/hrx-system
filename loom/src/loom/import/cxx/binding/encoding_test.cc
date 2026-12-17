@@ -31,14 +31,13 @@ TEST_F(EncodingTest, RetainsTheRegisteredFamilyAndItsCanonicalAlias) {
   auto family =
       EncodingIntrinsic::admit(source.unit(), source.diagnostics(), &context_,
                                function, attribute, source.unit().ast());
-  ASSERT_TRUE(family);
-  EXPECT_EQ(family->operation, EncodingIntrinsic::Operation::StaticSchema);
-  EXPECT_EQ(family->name, "encoding.f4e2m1");
-  ASSERT_NE(family->alias, nullptr);
-  EXPECT_TRUE(loom_bstring_equal(family->descriptor->name,
-                                 IREE_SV("encoding.operand")));
-  EXPECT_EQ(family->descriptor->role, LOOM_ENCODING_ROLE_STORAGE_SCHEMA);
-  EXPECT_EQ(family->descriptor,
+  EXPECT_EQ(family.operation, EncodingIntrinsic::Operation::StaticSchema);
+  EXPECT_EQ(family.name, "encoding.f4e2m1");
+  ASSERT_NE(family.alias, nullptr);
+  EXPECT_TRUE(
+      loom_bstring_equal(family.descriptor->name, IREE_SV("encoding.operand")));
+  EXPECT_EQ(family.descriptor->role, LOOM_ENCODING_ROLE_STORAGE_SCHEMA);
+  EXPECT_EQ(family.descriptor,
             loom_context_resolve_encoding_vtable(
                 &context_, loom_context_resolve_encoding_name(
                                &context_, IREE_SV("encoding.operand"))
@@ -57,11 +56,10 @@ TEST_F(EncodingTest, IdentifiesDynamicPhysicalStorageComposition) {
   auto family =
       EncodingIntrinsic::admit(source.unit(), source.diagnostics(), &context_,
                                function, attribute, source.unit().ast());
-  ASSERT_TRUE(family);
-  EXPECT_EQ(family->operation, EncodingIntrinsic::Operation::PhysicalStorage);
-  EXPECT_EQ(family->name, "encoding.storage");
-  EXPECT_EQ(family->descriptor, nullptr);
-  EXPECT_EQ(family->alias, nullptr);
+  EXPECT_EQ(family.operation, EncodingIntrinsic::Operation::PhysicalStorage);
+  EXPECT_EQ(family.name, "encoding.storage");
+  EXPECT_EQ(family.descriptor, nullptr);
+  EXPECT_EQ(family.alias, nullptr);
 }
 
 }  // namespace

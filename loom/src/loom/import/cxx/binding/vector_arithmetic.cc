@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <array>
-#include <string_view>
 
 #include "iree/base/api.h"
 #include "loom/import/cxx/binding/scalar_bindings.h"
@@ -24,46 +23,6 @@ namespace {
 using Family = VectorArithmeticIntrinsic::Family;
 using Kind = VectorArithmeticIntrinsic::Kind;
 using Operation = VectorArithmeticIntrinsic::Operation;
-
-std::optional<Family> parse_operation(std::string_view name) {
-  if (name == "vector.add") {
-    return Family::Add;
-  }
-  if (name == "vector.sub") {
-    return Family::Sub;
-  }
-  if (name == "vector.mul") {
-    return Family::Mul;
-  }
-  if (name == "vector.div") {
-    return Family::Div;
-  }
-  if (name == "vector.rem") {
-    return Family::Rem;
-  }
-  if (name == "vector.neg") {
-    return Family::Neg;
-  }
-  if (name == "vector.and") {
-    return Family::And;
-  }
-  if (name == "vector.or") {
-    return Family::Or;
-  }
-  if (name == "vector.xor") {
-    return Family::Xor;
-  }
-  if (name == "vector.complement") {
-    return Family::Complement;
-  }
-  if (name == "vector.shl") {
-    return Family::Shl;
-  }
-  if (name == "vector.shr") {
-    return Family::Shr;
-  }
-  return std::nullopt;
-}
 
 bool is_unary(Family family) {
   return family == Family::Neg || family == Family::Complement;
@@ -141,17 +100,11 @@ Kind resolve_integer(Family family, bool is_unsigned) {
 
 }  // namespace
 
-std::optional<VectorArithmeticIntrinsic::Operation>
-VectorArithmeticIntrinsic::admit(cxx::TranslationUnit& unit,
-                                 Diagnostics& diagnostics,
-                                 const cxx::Attribute& attribute,
-                                 cxx::AST* owner) {
-  auto kind = parse_operation(attribute.arguments[0]->name());
-  if (!kind) {
-    return std::nullopt;
-  }
-  Operation operation{*kind};
-  if (requires_integer(*kind) && attribute.arguments.size() != 1) {
+VectorArithmeticIntrinsic::Operation VectorArithmeticIntrinsic::admit(
+    Family family, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+    const cxx::Attribute& attribute, cxx::AST* owner) {
+  Operation operation{family};
+  if (requires_integer(family) && attribute.arguments.size() != 1) {
     diagnostics.reject(unit, owner,
                        "integer vector arithmetic has no semantic arguments");
   }

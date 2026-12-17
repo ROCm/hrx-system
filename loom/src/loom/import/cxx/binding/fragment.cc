@@ -13,6 +13,7 @@
 
 #include <array>
 #include <string>
+#include <string_view>
 
 #include "loom/import/cxx/binding/index_values.h"
 #include "loom/import/cxx/binding/memory_access.h"
@@ -116,26 +117,6 @@ loom_value_id_t view_component(Value value) {
 
 }  // namespace
 
-std::optional<FragmentIntrinsic::Operation> FragmentIntrinsic::parse_operation(
-    std::string_view name) {
-  if (name == "vector.fragment") {
-    return Operation::Attach;
-  }
-  if (name == "vector.fragment.repack") {
-    return Operation::Repack;
-  }
-  if (name == "vector.fragment.load") {
-    return Operation::Load;
-  }
-  if (name == "vector.fragment.store") {
-    return Operation::Store;
-  }
-  if (name == "vector.mma") {
-    return Operation::Mma;
-  }
-  return std::nullopt;
-}
-
 FragmentIntrinsic::Shape FragmentIntrinsic::require_shape(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
     const cxx::Type* type, cxx::AST* owner) {
@@ -170,25 +151,14 @@ FragmentIntrinsic::Shape FragmentIntrinsic::require_shape(
   };
 }
 
-bool FragmentIntrinsic::supports(std::string_view name) {
-  return parse_operation(name).has_value();
-}
-
-std::optional<FragmentIntrinsic> FragmentIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    loom_module_t* module, cxx::AST* owner) {
-  if (attribute.arguments.empty()) {
-    return std::nullopt;
-  }
-  auto operation = parse_operation(attribute.arguments[0]->name());
-  if (!operation) {
-    return std::nullopt;
-  }
+FragmentIntrinsic FragmentIntrinsic::resolve(
+    Operation operation, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+    Types& types, cxx::FunctionSymbol* function,
+    const cxx::Attribute& attribute, loom_module_t* module, cxx::AST* owner) {
   const bool has_memory_access_selector =
       attribute.arguments.size() == 2 &&
       attribute.arguments[1]->name() == "memory_access" &&
-      (*operation == Operation::Load || *operation == Operation::Store);
+      (operation == Operation::Load || operation == Operation::Store);
   if (attribute.arguments.size() != 1 && !has_memory_access_selector) {
     diagnostics.reject(unit, owner, "fragment operation has unknown binding");
   }
@@ -198,9 +168,9 @@ std::optional<FragmentIntrinsic> FragmentIntrinsic::resolve(
                        "fragment operations require fixed source signatures");
   }
   const auto& parameters = signature->parameterTypes();
-  FragmentIntrinsic result(*operation);
+  FragmentIntrinsic result(operation);
 
-  if (*operation == Operation::Mma) {
+  if (operation == Operation::Mma) {
     if (parameters.size() != 3) {
       diagnostics.reject(unit, owner,
                          "vector.mma requires lhs, rhs, and init vectors");
@@ -230,7 +200,7 @@ std::optional<FragmentIntrinsic> FragmentIntrinsic::resolve(
   result.role_ = static_cast<loom_vector_role_t>(role);
 
   size_t shape_index = 0;
-  switch (*operation) {
+  switch (operation) {
     case Operation::Attach: {
       if (parameters.size() != 2 && parameters.size() != 3) {
         diagnostics.reject(
@@ -336,7 +306,7 @@ std::optional<FragmentIntrinsic> FragmentIntrinsic::resolve(
   }
   result.shape_ = require_shape(unit, diagnostics, types,
                                 parameters[result.shape_argument_], owner);
-  if (*operation != Operation::Store) {
+  if (operation != Operation::Store) {
     result.result_type_ = types.get(signature->returnType(), owner);
   }
   return result;

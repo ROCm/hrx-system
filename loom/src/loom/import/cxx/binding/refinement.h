@@ -12,7 +12,6 @@
 #include <array>
 #include <optional>
 #include <span>
-#include <string_view>
 
 #include "loom/import/cxx/value/types.h"
 
@@ -69,11 +68,18 @@ loom_value_id_t refine_value(loom_value_id_t value, loom_type_t type,
 // calls consume the retained partition and supplied result dependencies.
 class RefinementIntrinsic {
  public:
-  static bool supports(std::string_view name);
-  static std::optional<RefinementIntrinsic> resolve(
-      cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-      cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-      cxx::AST* owner);
+  enum class Carrier : loom_type_kind_t {
+    Tile = LOOM_TYPE_TILE,
+    Vector = LOOM_TYPE_VECTOR,
+    View = LOOM_TYPE_VIEW,
+  };
+
+  static RefinementIntrinsic resolve(Carrier carrier,
+                                     cxx::TranslationUnit& unit,
+                                     Diagnostics& diagnostics, Types& types,
+                                     cxx::FunctionSymbol* function,
+                                     const cxx::Attribute& attribute,
+                                     cxx::AST* owner);
 
   Value call(std::span<const Value> arguments, ValueArena& arena,
              loom_builder_t* builder, loom_location_id_t location) const;

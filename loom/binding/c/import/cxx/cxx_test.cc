@@ -479,10 +479,13 @@ TEST_F(CxxTest, PreambleRequiresAReusableIncludePrefix) {
 
 TEST_F(CxxTest, OptionsAndSharedIncludeProviderAcrossWorkers) {
   HeaderCache cache;
-  auto source = Source("unit.cpp",
-                       "#include <helper.h>\n"
-                       "int first(int x) { return helper<FACTOR>(x); }"
-                       "int second(int x) { return x + 2; }");
+  auto source = Source("unit.cpp", R"(
+    #include <helper.h>
+    [[loom::op("template.apply", "library.transform")]] int transform(int);
+    [[loom::op("template.apply", "library.transform")]] int transform(int);
+    int first(int x) { return transform(helper<FACTOR>(x)); }
+    int second(int x) { return x + 2; }
+  )");
   const auto include_path = loomc_make_cstring_view("/headers");
   const auto root = loomc_make_cstring_view("first");
   const loomc_cxx_define_t define = {loomc_make_cstring_view("FACTOR"),
@@ -527,6 +530,8 @@ TEST_F(CxxTest, OptionsAndSharedIncludeProviderAcrossWorkers) {
     auto text = Print(module.get());
     EXPECT_NE(text.find("@first"), std::string::npos);
     EXPECT_NE(text.find("scalar.constant 7"), std::string::npos);
+    EXPECT_NE(text.find("template.apply<@library.transform>"),
+              std::string::npos);
     EXPECT_EQ(text.find("@second"), std::string::npos);
   }
 }

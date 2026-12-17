@@ -17,14 +17,11 @@
 
 namespace loom::cxx_import {
 
-std::optional<TargetIntrinsic> TargetIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  if (attribute.arguments.empty() ||
-      attribute.arguments[0]->name() != "target.subgroup.size") {
-    return std::nullopt;
-  }
+TargetIntrinsic TargetIntrinsic::resolve(cxx::TranslationUnit& unit,
+                                         Diagnostics& diagnostics, Types& types,
+                                         cxx::FunctionSymbol* function,
+                                         const cxx::Attribute& attribute,
+                                         cxx::AST* owner) {
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
   auto* result = types.unqualified(signature->returnType());
   auto result_type = types.get(result, owner);

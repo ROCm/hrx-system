@@ -43,6 +43,12 @@ cxx::FunctionSymbol* callable_declaration(cxx::FunctionSymbol* function);
 // Whether the function declares a kernel or instantiates a kernel template.
 bool is_kernel_function(cxx::FunctionSymbol* function);
 
+// Source-only operations also recognized during constant evaluation or source
+// analysis, before a concrete signature is bound.
+inline constexpr std::string_view kNumericConvertOperation = "numeric.convert";
+inline constexpr std::string_view kViewDimOperation = "view.dim";
+inline constexpr std::string_view kViewElementOperation = "view.element";
+
 // Whether the declaration binds exactly this operation and optional selector.
 bool has_op_binding(cxx::Symbol* symbol, std::string_view operation,
                     std::string_view selector = {});

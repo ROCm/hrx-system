@@ -77,7 +77,7 @@ std::optional<cxx::ConstValue> NumericConversionConstantEvaluator::evaluate(
     std::span<const cxx::ConstValue> arguments) {
   const auto* operation = annotation(function, "op");
   if (!operation || operation->arguments.size() != 1 ||
-      operation->arguments[0]->name() != "numeric.convert" ||
+      operation->arguments[0]->name() != kNumericConvertOperation ||
       arguments.size() != 1 || permits_subnormal_replacement(function)) {
     return std::nullopt;
   }
@@ -120,26 +120,19 @@ std::optional<cxx::ConstValue> NumericConversionConstantEvaluator::evaluate(
   return cxx::ConstValue{std::move(output)};
 }
 
-std::optional<NumericConversionIntrinsic::Operation>
-NumericConversionIntrinsic::admit(cxx::TranslationUnit& unit,
-                                  Diagnostics& diagnostics,
-                                  const cxx::Attribute& attribute,
-                                  cxx::AST* owner) {
-  if (attribute.arguments.empty() ||
-      attribute.arguments[0]->name() != "numeric.convert") {
-    return std::nullopt;
-  }
+void NumericConversionIntrinsic::admit(cxx::TranslationUnit& unit,
+                                       Diagnostics& diagnostics,
+                                       const cxx::Attribute& attribute,
+                                       cxx::AST* owner) {
   if (attribute.arguments.size() != 1) {
     diagnostics.reject(unit, owner,
                        "numeric conversion has no semantic arguments");
   }
-  return Operation{};
 }
 
 NumericConversionIntrinsic NumericConversionIntrinsic::resolve(
-    Operation operation, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
-    Types& types, cxx::FunctionSymbol* function, cxx::AST* owner) {
-  (void)operation;
+    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
+    cxx::FunctionSymbol* function, cxx::AST* owner) {
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
   if (signature->isVariadic() || signature->parameterTypes().size() != 1) {
     diagnostics.reject(unit, owner,

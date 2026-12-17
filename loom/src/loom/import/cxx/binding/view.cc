@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "iree/base/api.h"
@@ -157,51 +158,6 @@ uint64_t static_view_bit_count(cxx::TranslationUnit& unit,
 
 }  // namespace
 
-bool ViewIntrinsic::supports(std::string_view name) {
-  return parse_operation(name).has_value();
-}
-
-std::optional<ViewIntrinsic::Operation> ViewIntrinsic::parse_operation(
-    std::string_view name) {
-  if (name == "encoding.layout.dense") {
-    return Operation::LayoutDense;
-  }
-  if (name == "encoding.layout.strided") {
-    return Operation::LayoutStrided;
-  }
-  if (name == "buffer.view") {
-    return Operation::BufferView;
-  }
-  if (name == "view.alloca") {
-    return Operation::Alloca;
-  }
-  if (name == "view.subview") {
-    return Operation::Subview;
-  }
-  if (name == "view.assume.alignment") {
-    return Operation::AssumeAlignment;
-  }
-  if (name == "view.as_const") {
-    return Operation::AsConst;
-  }
-  if (name == "view.bitcast") {
-    return Operation::Bitcast;
-  }
-  if (name == "view.dim") {
-    return Operation::Dim;
-  }
-  if (name == "view.element") {
-    return Operation::Element;
-  }
-  if (name == "view.load") {
-    return Operation::Load;
-  }
-  if (name == "view.store") {
-    return Operation::Store;
-  }
-  return std::nullopt;
-}
-
 ViewDimension ViewDimension::resolve(cxx::TranslationUnit& unit,
                                      Diagnostics& diagnostics, Types& types,
                                      cxx::FunctionSymbol* function,
@@ -227,17 +183,12 @@ ViewDimension ViewDimension::resolve(cxx::TranslationUnit& unit,
   return {view.extents[index], static_cast<uint8_t>(component)};
 }
 
-std::optional<ViewIntrinsic> ViewIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  if (attribute.arguments.empty()) {
-    return std::nullopt;
-  }
-  auto selected = parse_operation(attribute.arguments[0]->name());
-  if (!selected) {
-    return std::nullopt;
-  }
+ViewIntrinsic ViewIntrinsic::resolve(Operation operation,
+                                     cxx::TranslationUnit& unit,
+                                     Diagnostics& diagnostics, Types& types,
+                                     cxx::FunctionSymbol* function,
+                                     const cxx::Attribute& attribute,
+                                     cxx::AST* owner) {
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
   if (attribute.arguments.size() != 1 || signature->isVariadic()) {
     diagnostics.reject(unit, owner,
@@ -258,8 +209,8 @@ std::optional<ViewIntrinsic> ViewIntrinsic::resolve(
     }
   };
 
-  ViewIntrinsic result(*selected);
-  switch (*selected) {
+  ViewIntrinsic result(operation);
+  switch (operation) {
     case Operation::Dim: {
       require_count(1);
       result.source_view_ =

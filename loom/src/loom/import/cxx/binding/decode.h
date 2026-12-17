@@ -10,9 +10,7 @@
 #include <cxx/attributes.h>
 #include <cxx/types_fwd.h>
 
-#include <optional>
 #include <span>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -26,14 +24,11 @@ namespace loom::cxx_import {
 // independently of the schema's runtime identity or any particular scale value.
 class DecodeIntrinsic {
  public:
-  static bool supports(std::string_view name) {
-    return name == "vector.decode";
-  }
-
-  static std::optional<DecodeIntrinsic> resolve(
-      cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-      const cxx::FunctionType* signature, const cxx::Attribute& attribute,
-      loom_module_t* module, cxx::AST* owner);
+  static DecodeIntrinsic resolve(cxx::TranslationUnit& unit,
+                                 Diagnostics& diagnostics, Types& types,
+                                 const cxx::FunctionType* signature,
+                                 const cxx::Attribute& attribute,
+                                 loom_module_t* module, cxx::AST* owner);
 
   // Binds admitted keys directly to the evaluated record's SSA components.
   // Schema semantics and required keys remain owned by normal IR verification.

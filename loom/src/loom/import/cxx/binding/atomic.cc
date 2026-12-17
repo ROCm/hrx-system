@@ -121,25 +121,12 @@ void require_compare_exchange_orderings(cxx::TranslationUnit& unit,
 
 }  // namespace
 
-bool AtomicIntrinsic::supports(std::string_view name) {
-  return name == "view.atomic.load" || name == "view.atomic.store" ||
-         name == "view.atomic.rmw" || name == "view.atomic.reduce" ||
-         name == "view.atomic.cmpxchg";
-}
-
-std::optional<AtomicIntrinsic> AtomicIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  std::string_view name = attribute.arguments[0]->name();
-  if (!supports(name)) {
-    return std::nullopt;
-  }
-  auto operation = name == "view.atomic.load"     ? Operation::Load
-                   : name == "view.atomic.store"  ? Operation::Store
-                   : name == "view.atomic.rmw"    ? Operation::Rmw
-                   : name == "view.atomic.reduce" ? Operation::Reduce
-                                                  : Operation::CompareExchange;
+AtomicIntrinsic AtomicIntrinsic::resolve(Operation operation,
+                                         cxx::TranslationUnit& unit,
+                                         Diagnostics& diagnostics, Types& types,
+                                         cxx::FunctionSymbol* function,
+                                         const cxx::Attribute& attribute,
+                                         cxx::AST* owner) {
   size_t selector_count =
       operation == Operation::Load || operation == Operation::Store ? 2 : 3;
   std::array<uint8_t, 3> selectors;
@@ -529,17 +516,11 @@ bool AtomicIntrinsic::equivalent(const AtomicIntrinsic& other) const {
          unsigned_index_mask_ == other.unsigned_index_mask_;
 }
 
-bool FenceIntrinsic::supports(std::string_view name) {
-  return name == "buffer.fence";
-}
-
-std::optional<FenceIntrinsic> FenceIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  if (!supports(attribute.arguments[0]->name())) {
-    return std::nullopt;
-  }
+FenceIntrinsic FenceIntrinsic::resolve(cxx::TranslationUnit& unit,
+                                       Diagnostics& diagnostics,
+                                       cxx::FunctionSymbol* function,
+                                       const cxx::Attribute& attribute,
+                                       cxx::AST* owner) {
   std::array<uint8_t, 2> selectors;
   read_selectors(unit, diagnostics, function, attribute, owner, selectors);
   if (!loom_atomic_ordering_is_valid(selectors[0])) {

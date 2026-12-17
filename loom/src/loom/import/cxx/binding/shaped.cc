@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -229,199 +230,161 @@ std::optional<uint8_t> float_comparison_predicate(std::string_view name) {
 
 }  // namespace
 
-std::optional<ShapedIntrinsic::Operation> ShapedIntrinsic::admit(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+ShapedIntrinsic::Operation ShapedIntrinsic::admit(
+    Member member, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
     const cxx::Attribute& attribute, cxx::AST* owner) {
-  std::string_view name = attribute.arguments[0]->name();
-  if (name == "vector.splat") {
+  auto require_plain = [&](std::string_view message) {
     if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner, "vector splat has no semantic arguments");
+      diagnostics.reject(unit, owner, message);
     }
-    return Splat{};
-  }
-  if (name == "vector.slice") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner, "vector slice has no semantic arguments");
-    }
-    return Slice{};
-  }
-  if (name == "vector.iota") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner, "vector iota has no semantic arguments");
-    }
-    return Iota{};
-  }
-  if (name == "vector.concat") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "vector concat has no semantic arguments");
-    }
-    return Concat{};
-  }
-  if (name == "vector.transpose") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "vector transpose has no semantic arguments");
-    }
-    return Transpose{};
-  }
-  if (name == "vector.interleave") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "vector interleave has no semantic arguments");
-    }
-    return Interleave{};
-  }
-  if (name == "vector.bitcast") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "vector bitcast has no semantic arguments");
-    }
-    return Bitcast{};
-  }
-  if (name == "vector.bitpack" || name == "vector.bitunpacku" ||
-      name == "vector.bitunpacks") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "vector bit packing has no semantic arguments");
-    }
-    return BitFields{name == "vector.bitpack" ? BitFields::Kind::Pack
-                     : name == "vector.bitunpacku"
-                         ? BitFields::Kind::UnpackUnsigned
-                         : BitFields::Kind::UnpackSigned};
-  }
-  if (name == "vector.extract") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "vector extract has no semantic arguments");
-    }
-    return Extract{};
-  }
-  if (name == "vector.select") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "vector select has no semantic arguments");
-    }
-    return Select{};
-  }
-  if (name == "vector.cmpi" || name == "vector.cmpf") {
-    const bool floating = name == "vector.cmpf";
-    if (attribute.arguments.size() < 2) {
-      diagnostics.reject(unit, owner, "vector comparison requires a predicate");
-    }
-    auto predicate =
-        floating ? float_comparison_predicate(attribute.arguments[1]->name())
-                 : integer_comparison_predicate(attribute.arguments[1]->name());
-    if (!predicate) {
-      diagnostics.reject(unit, owner,
-                         "vector comparison has an unsupported predicate");
-    }
-    if (!floating && attribute.arguments.size() != 2) {
-      diagnostics.reject(unit, owner,
-                         "integer vector comparison has no fast-math flags");
-    }
-    return Comparison{
-        *predicate,
-        floating ? Comparison::Kind::Float : Comparison::Kind::Integer,
-        floating ? math_permissions(unit, diagnostics, attribute, 2, owner)
-                 : uint8_t{0},
-    };
-  }
-  if (name == "vector.table.lookup") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "register table lookup has no semantic arguments");
-    }
-    return TableLookup{};
-  }
-  if (name == "vector.absf" || name == "vector.absi") {
-    const bool floating = name == "vector.absf";
-    if (!floating && attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "integer vector absolute value has no semantic "
-                         "arguments");
-    }
-    return Absolute{
-        floating ? Absolute::Kind::Float : Absolute::Kind::Integer,
-        floating ? math_permissions(unit, diagnostics, attribute, 1, owner)
-                 : uint8_t{0},
-    };
-  }
-  if (name == "vector.minimumf" || name == "vector.maximumf" ||
-      name == "vector.minnumf" || name == "vector.maxnumf") {
-    const FloatExtremum::Kind kind =
-        name == "vector.minimumf"   ? FloatExtremum::Kind::Minimum
-        : name == "vector.maximumf" ? FloatExtremum::Kind::Maximum
-        : name == "vector.minnumf"  ? FloatExtremum::Kind::MinNumber
-                                    : FloatExtremum::Kind::MaxNumber;
+  };
+  auto bit_fields = [&](BitFields::Kind kind) {
+    require_plain("vector bit packing has no semantic arguments");
+    return BitFields{kind};
+  };
+  auto float_extremum = [&](FloatExtremum::Kind kind) {
     return FloatExtremum{
         kind, math_permissions(unit, diagnostics, attribute, 1, owner)};
-  }
-  if (name == "vector.minsi" || name == "vector.maxsi" ||
-      name == "vector.minui" || name == "vector.maxui") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "integer vector extrema have no semantic arguments");
-    }
-    const IntegerExtremum::Kind kind =
-        name == "vector.minsi"   ? IntegerExtremum::Kind::MinSigned
-        : name == "vector.maxsi" ? IntegerExtremum::Kind::MaxSigned
-        : name == "vector.minui" ? IntegerExtremum::Kind::MinUnsigned
-                                 : IntegerExtremum::Kind::MaxUnsigned;
+  };
+  auto integer_extremum = [&](IntegerExtremum::Kind kind) {
+    require_plain("integer vector extrema have no semantic arguments");
     return IntegerExtremum{kind};
+  };
+
+  switch (member) {
+    case Member::Splat:
+      require_plain("vector splat has no semantic arguments");
+      return Splat{};
+    case Member::Slice:
+      require_plain("vector slice has no semantic arguments");
+      return Slice{};
+    case Member::Iota:
+      require_plain("vector iota has no semantic arguments");
+      return Iota{};
+    case Member::Concat:
+      require_plain("vector concat has no semantic arguments");
+      return Concat{};
+    case Member::Transpose:
+      require_plain("vector transpose has no semantic arguments");
+      return Transpose{};
+    case Member::Interleave:
+      require_plain("vector interleave has no semantic arguments");
+      return Interleave{};
+    case Member::Bitcast:
+      require_plain("vector bitcast has no semantic arguments");
+      return Bitcast{};
+    case Member::BitPack:
+      return bit_fields(BitFields::Kind::Pack);
+    case Member::BitUnpackUnsigned:
+      return bit_fields(BitFields::Kind::UnpackUnsigned);
+    case Member::BitUnpackSigned:
+      return bit_fields(BitFields::Kind::UnpackSigned);
+    case Member::Extract:
+      require_plain("vector extract has no semantic arguments");
+      return Extract{};
+    case Member::Select:
+      require_plain("vector select has no semantic arguments");
+      return Select{};
+    case Member::CompareInteger:
+    case Member::CompareFloat: {
+      const bool floating = member == Member::CompareFloat;
+      if (attribute.arguments.size() < 2) {
+        diagnostics.reject(unit, owner,
+                           "vector comparison requires a predicate");
+      }
+      auto predicate =
+          floating
+              ? float_comparison_predicate(attribute.arguments[1]->name())
+              : integer_comparison_predicate(attribute.arguments[1]->name());
+      if (!predicate) {
+        diagnostics.reject(unit, owner,
+                           "vector comparison has an unsupported predicate");
+      }
+      if (!floating && attribute.arguments.size() != 2) {
+        diagnostics.reject(unit, owner,
+                           "integer vector comparison has no fast-math flags");
+      }
+      return Comparison{
+          *predicate,
+          floating ? Comparison::Kind::Float : Comparison::Kind::Integer,
+          floating ? math_permissions(unit, diagnostics, attribute, 2, owner)
+                   : uint8_t{0},
+      };
+    }
+    case Member::TableLookup:
+      require_plain("register table lookup has no semantic arguments");
+      return TableLookup{};
+    case Member::AbsoluteFloat:
+      return Absolute{Absolute::Kind::Float,
+                      math_permissions(unit, diagnostics, attribute, 1, owner)};
+    case Member::AbsoluteInteger:
+      require_plain("integer vector absolute value has no semantic arguments");
+      return Absolute{Absolute::Kind::Integer, 0};
+    case Member::MinimumFloat:
+      return float_extremum(FloatExtremum::Kind::Minimum);
+    case Member::MaximumFloat:
+      return float_extremum(FloatExtremum::Kind::Maximum);
+    case Member::MinNumber:
+      return float_extremum(FloatExtremum::Kind::MinNumber);
+    case Member::MaxNumber:
+      return float_extremum(FloatExtremum::Kind::MaxNumber);
+    case Member::MinSigned:
+      return integer_extremum(IntegerExtremum::Kind::MinSigned);
+    case Member::MaxSigned:
+      return integer_extremum(IntegerExtremum::Kind::MaxSigned);
+    case Member::MinUnsigned:
+      return integer_extremum(IntegerExtremum::Kind::MinUnsigned);
+    case Member::MaxUnsigned:
+      return integer_extremum(IntegerExtremum::Kind::MaxUnsigned);
+    case Member::Dot4i: {
+      if (attribute.arguments.size() == 1) {
+        return Dot4i{std::nullopt};
+      }
+      if (attribute.arguments.size() != 2) {
+        diagnostics.reject(unit, owner,
+                           "dot4i accepts no semantic arguments or one "
+                           "signedness argument: s8s8, u8s8, s8u8, or u8u8");
+      }
+      std::string_view kind = attribute.arguments[1]->name();
+      if (kind == "s8s8") {
+        return Dot4i{LOOM_VECTOR_DOT4I_KIND_S8S8};
+      }
+      if (kind == "u8s8") {
+        return Dot4i{LOOM_VECTOR_DOT4I_KIND_U8S8};
+      }
+      if (kind == "s8u8") {
+        return Dot4i{LOOM_VECTOR_DOT4I_KIND_S8U8};
+      }
+      if (kind == "u8u8") {
+        return Dot4i{LOOM_VECTOR_DOT4I_KIND_U8U8};
+      }
+      diagnostics.reject(unit, owner, "unsupported dot4i signedness argument");
+    }
+    case Member::Dot2f:
+      require_plain("dot2f has no semantic arguments");
+      return Dot2f{};
+    case Member::Dotf:
+      return Dotf{math_permissions(unit, diagnostics, attribute, 1, owner)};
+    case Member::Reduce: {
+      if (attribute.arguments.size() < 2) {
+        diagnostics.reject(unit, owner,
+                           "vector reduction requires a combining kind");
+      }
+      auto kind = parse_combining_kind(attribute.arguments[1]->name());
+      if (!kind) {
+        diagnostics.reject(unit, owner,
+                           "unsupported vector reduction combining kind");
+      }
+      if (loom_combining_kind_accepts_integer(*kind) &&
+          attribute.arguments.size() != 2) {
+        diagnostics.reject(unit, owner,
+                           "integer vector reduction has no fast-math flags");
+      }
+      return Reduction{
+          *kind, math_permissions(unit, diagnostics, attribute, 2, owner)};
+    }
   }
-  if (name == "vector.dot4i") {
-    if (attribute.arguments.size() == 1) {
-      return Dot4i{std::nullopt};
-    }
-    if (attribute.arguments.size() != 2) {
-      diagnostics.reject(unit, owner,
-                         "dot4i accepts no semantic arguments or one "
-                         "signedness argument: s8s8, u8s8, s8u8, or u8u8");
-    }
-    std::string_view kind = attribute.arguments[1]->name();
-    if (kind == "s8s8") {
-      return Dot4i{LOOM_VECTOR_DOT4I_KIND_S8S8};
-    }
-    if (kind == "u8s8") {
-      return Dot4i{LOOM_VECTOR_DOT4I_KIND_U8S8};
-    }
-    if (kind == "s8u8") {
-      return Dot4i{LOOM_VECTOR_DOT4I_KIND_S8U8};
-    }
-    if (kind == "u8u8") {
-      return Dot4i{LOOM_VECTOR_DOT4I_KIND_U8U8};
-    }
-    diagnostics.reject(unit, owner, "unsupported dot4i signedness argument");
-  }
-  if (name == "vector.dot2f") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner, "dot2f has no semantic arguments");
-    }
-    return Dot2f{};
-  }
-  if (name == "vector.dotf") {
-    return Dotf{math_permissions(unit, diagnostics, attribute, 1, owner)};
-  }
-  if (name == "vector.reduce") {
-    if (attribute.arguments.size() < 2) {
-      diagnostics.reject(unit, owner,
-                         "vector reduction requires a combining kind");
-    }
-    auto kind = parse_combining_kind(attribute.arguments[1]->name());
-    if (!kind) {
-      diagnostics.reject(unit, owner,
-                         "unsupported vector reduction combining kind");
-    }
-    if (loom_combining_kind_accepts_integer(*kind) &&
-        attribute.arguments.size() != 2) {
-      diagnostics.reject(unit, owner,
-                         "integer vector reduction has no fast-math flags");
-    }
-    return Reduction{*kind,
-                     math_permissions(unit, diagnostics, attribute, 2, owner)};
-  }
-  return std::nullopt;
+  IREE_BUILTIN_UNREACHABLE();
 }
 
 ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,

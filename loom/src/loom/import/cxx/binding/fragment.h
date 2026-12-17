@@ -13,7 +13,6 @@
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <string_view>
 #include <vector>
 
 #include "loom/import/cxx/value/representation.h"
@@ -27,15 +26,17 @@ namespace loom::cxx_import {
 // physical fragment carriers remain ordinary source vectors.
 class FragmentIntrinsic {
  public:
-  static bool supports(std::string_view name);
+  enum class Operation : uint8_t { Attach, Repack, Load, Store, Mma };
 
   // Resolves a concrete source specialization. Leading constant template
   // arguments select the fragment role, memory observation, or MMA flags;
   // source records describe logical shapes, origins, and named parameters.
-  static std::optional<FragmentIntrinsic> resolve(
-      cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-      cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-      loom_module_t* module, cxx::AST* owner);
+  static FragmentIntrinsic resolve(Operation operation,
+                                   cxx::TranslationUnit& unit,
+                                   Diagnostics& diagnostics, Types& types,
+                                   cxx::FunctionSymbol* function,
+                                   const cxx::Attribute& attribute,
+                                   loom_module_t* module, cxx::AST* owner);
 
   // Emits the admitted operation from already evaluated source values. Store
   // has no result; every other operation returns one physical vector value.
@@ -46,8 +47,6 @@ class FragmentIntrinsic {
   bool equivalent(const FragmentIntrinsic& other) const;
 
  private:
-  enum class Operation { Attach, Repack, Load, Store, Mma };
-
   struct Shape {
     // Two for [rows, columns], or three for [blocks, rows, columns].
     uint8_t rank = 0;
@@ -57,7 +56,6 @@ class FragmentIntrinsic {
     bool operator==(const Shape&) const = default;
   };
 
-  static std::optional<Operation> parse_operation(std::string_view name);
   static Shape require_shape(cxx::TranslationUnit& unit,
                              Diagnostics& diagnostics, Types& types,
                              const cxx::Type* type, cxx::AST* owner);

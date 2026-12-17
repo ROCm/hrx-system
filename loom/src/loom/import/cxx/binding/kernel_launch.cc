@@ -13,6 +13,7 @@
 #include <cxx/types.h>
 
 #include <memory>
+#include <optional>
 #include <utility>
 #include <variant>
 
@@ -53,19 +54,11 @@ const KernelRecordProjection* admit_kernel_record_argument(
   return projection;
 }
 
-bool KernelLaunchIntrinsic::supports(std::string_view name) {
-  return name == "kernel.launch";
-}
-
-std::optional<KernelLaunchIntrinsic> KernelLaunchIntrinsic::resolve(
+KernelLaunchIntrinsic KernelLaunchIntrinsic::resolve(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
     LaunchContracts& launches, PipelineContracts& pipelines,
     cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
     cxx::AST* owner) {
-  if (attribute.arguments.empty() ||
-      !supports(attribute.arguments[0]->name())) {
-    return std::nullopt;
-  }
   auto fail = [&](const char* message) {
     diagnostics.reject(unit, owner, message);
   };
@@ -96,15 +89,14 @@ std::optional<KernelLaunchIntrinsic> KernelLaunchIntrinsic::resolve(
   }
   if (pipeline) {
     const auto& projection = pipelines.project(kernel, types, owner);
-    auto source_parameters = kernel->parameters();
+    const auto& source_types = projection.source_types;
     const auto& parameters = signature->parameterTypes();
-    std::vector<uint8_t> buffer_materializations(parameters.size());
-    if (source_parameters.size() != parameters.size()) {
+    std::vector<uint8_t> buffer_materializations;
+    if (source_types.size() != parameters.size()) {
       fail("kernel.launch arguments must match the pipeline signature");
     }
-    for (size_t index = 0; index < source_parameters.size(); ++index) {
-      auto* expected =
-          types.unqualified_value(source_parameters[index]->type());
+    for (size_t index = 0; index < source_types.size(); ++index) {
+      auto* expected = source_types[index];
       auto* actual = types.unqualified_value(parameters[index]);
       if (expected == actual) {
         continue;
@@ -120,6 +112,9 @@ std::optional<KernelLaunchIntrinsic> KernelLaunchIntrinsic::resolve(
       if (!materializes_buffer) {
         fail("kernel.launch arguments must match the pipeline source types");
       }
+      if (buffer_materializations.empty()) {
+        buffer_materializations.resize(parameters.size());
+      }
       buffer_materializations[index] = 1;
     }
     return KernelLaunchIntrinsic{kernel, /*configuration=*/nullptr, &projection,
@@ -130,7 +125,9 @@ std::optional<KernelLaunchIntrinsic> KernelLaunchIntrinsic::resolve(
   const bool has_workload =
       !parameters.empty() && is_workload_type(types, parameters[0]);
   const bool requires_workload =
-      configuration && !configuration->parameters().empty();
+      configuration && !cxx::type_cast<cxx::FunctionType>(configuration->type())
+                            ->parameterTypes()
+                            .empty();
   if (requires_workload && !has_workload) {
     fail(
         "configured kernel launches require loom::kernel::workload(...) "

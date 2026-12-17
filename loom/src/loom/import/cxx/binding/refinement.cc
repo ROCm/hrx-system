@@ -11,6 +11,7 @@
 #include <cxx/types.h>
 
 #include <algorithm>
+#include <vector>
 
 #include "loom/import/cxx/binding/index_values.h"
 #include "loom/import/cxx/source/error.h"
@@ -139,38 +140,11 @@ loom_value_id_t refine_value(loom_value_id_t value, loom_type_t type,
   return loom_op_results(refined)[0];
 }
 
-namespace {
-
-std::optional<loom_type_kind_t> refinement_kind(std::string_view name) {
-  if (name == "vector.refine") {
-    return LOOM_TYPE_VECTOR;
-  }
-  if (name == "view.refine") {
-    return LOOM_TYPE_VIEW;
-  }
-  if (name == "tile.refine") {
-    return LOOM_TYPE_TILE;
-  }
-  return std::nullopt;
-}
-
-}  // namespace
-
-bool RefinementIntrinsic::supports(std::string_view name) {
-  return refinement_kind(name).has_value();
-}
-
-std::optional<RefinementIntrinsic> RefinementIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  if (attribute.arguments.empty()) {
-    return std::nullopt;
-  }
-  const auto kind = refinement_kind(attribute.arguments[0]->name());
-  if (!kind) {
-    return std::nullopt;
-  }
+RefinementIntrinsic RefinementIntrinsic::resolve(
+    Carrier carrier, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+    Types& types, cxx::FunctionSymbol* function,
+    const cxx::Attribute& attribute, cxx::AST* owner) {
+  const auto kind = static_cast<loom_type_kind_t>(carrier);
   const auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
   const auto& parameters = signature->parameterTypes();
   if (attribute.arguments.size() != 1 || signature->isVariadic() ||
@@ -181,7 +155,7 @@ std::optional<RefinementIntrinsic> RefinementIntrinsic::resolve(
   }
   const auto source = shaped_signature(types, parameters[0], owner);
   const auto result = shaped_signature(types, signature->returnType(), owner);
-  if (!source || !result || source->kind != *kind || result->kind != *kind ||
+  if (!source || !result || source->kind != kind || result->kind != kind ||
       source->element != result->element || source->rank != result->rank) {
     diagnostics.reject(unit, owner,
                        "refinement must preserve the carrier, element type, "

@@ -11,9 +11,9 @@
 #include <cxx/attributes.h>
 #include <cxx/symbols_fwd.h>
 
+#include <cstdint>
 #include <optional>
 #include <span>
-#include <string_view>
 
 #include "loom/import/cxx/value/storage.h"
 
@@ -25,16 +25,33 @@ namespace loom::cxx_import {
 // buffer root while preserving the source pointer's byte origin.
 class BufferIntrinsic {
  public:
-  static bool supports(std::string_view name);
+  enum class Operation : uint8_t {
+    Constant,
+    AllocaInit,
+    Alloca,
+    AssumeAlignment,
+    AssumeMemorySpace,
+    AssumeNoalias,
+    Cast,
+    Root,
+    Null,
+    CompareNull,
+    CompareAddress,
+    Distance,
+    Length,
+    Copy,
+    Fill,
+    CompareBytes,
+  };
 
-  // Unknown operations return nullopt. Invalid signatures and selectors
-  // diagnose at owner. The translation unit owns the retained source types.
-  static std::optional<BufferIntrinsic> resolve(cxx::TranslationUnit& unit,
-                                                Diagnostics& diagnostics,
-                                                Types& types,
-                                                cxx::FunctionSymbol* function,
-                                                const cxx::Attribute& attribute,
-                                                cxx::AST* owner);
+  // Selects the concrete form from the signature and template arguments. The
+  // translation unit owns the retained source types.
+  static BufferIntrinsic resolve(Operation operation,
+                                 cxx::TranslationUnit& unit,
+                                 Diagnostics& diagnostics, Types& types,
+                                 cxx::FunctionSymbol* function,
+                                 const cxx::Attribute& attribute,
+                                 cxx::AST* owner);
 
   // Emits the selected buffer operation after arguments have been evaluated
   // using normal C++ rules.
@@ -53,27 +70,6 @@ class BufferIntrinsic {
   bool equivalent(const BufferIntrinsic& other) const;
 
  private:
-  enum class Operation {
-    Constant,
-    AllocaInit,
-    AllocaBytes,
-    AllocaElements,
-    AssumeAlignment,
-    AssumeMemorySpace,
-    AssumeNoalias,
-    Cast,
-    Root,
-    Null,
-    CompareNull,
-    CompareAddressEqual,
-    CompareAddressUnequal,
-    Distance,
-    Length,
-    Copy,
-    Fill,
-    CompareBytes,
-  };
-
   BufferIntrinsic(Operation operation,
                   loom_value_fact_memory_space_t memory_space,
                   int64_t alignment, bool is_utf8)
@@ -85,7 +81,7 @@ class BufferIntrinsic {
                   const cxx::Type* element_count_type,
                   loom_value_fact_memory_space_t memory_space,
                   int64_t alignment, bool has_pool)
-      : operation_(Operation::AllocaElements),
+      : operation_(Operation::Alloca),
         element_type_(element_type),
         element_count_type_(element_count_type),
         memory_space_(memory_space),
@@ -93,7 +89,7 @@ class BufferIntrinsic {
         has_pool_(has_pool) {}
   BufferIntrinsic(loom_value_fact_memory_space_t memory_space,
                   int64_t alignment, bool has_pool)
-      : operation_(Operation::AllocaBytes),
+      : operation_(Operation::Alloca),
         memory_space_(memory_space),
         alignment_(alignment),
         has_pool_(has_pool) {}
@@ -117,10 +113,12 @@ class BufferIntrinsic {
   Operation operation_;
   // Literal payload form selected by the source binding, never inferred.
   bool is_utf8_ = false;
+  // Equality or inequality selected for buffer.compare.address.
+  bool compare_equal_ = false;
   // Integer result width selected by a byte-distance declaration.
   loom_scalar_type_t result_scalar_ = LOOM_SCALAR_TYPE_NONE;
 
-  // Source object type named by T and by the result pointee.
+  // Source element type for typed operations, null for byte allocations.
   const cxx::Type* element_type_ = nullptr;
   // Source size or native index type accepted by the runtime operand.
   const cxx::Type* element_count_type_ = nullptr;

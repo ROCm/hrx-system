@@ -10,7 +10,6 @@
 #include <cxx/attributes.h>
 #include <cxx/symbols_fwd.h>
 
-#include <optional>
 #include <span>
 #include <string_view>
 
@@ -43,13 +42,11 @@ class EncodingIntrinsic {
   };
 
   // Resolves the family once when admitting the declaration, including an
-  // unused template. Other operation names remain unclaimed.
-  static std::optional<Family> admit(cxx::TranslationUnit& unit,
-                                     Diagnostics& diagnostics,
-                                     const loom_context_t* context,
-                                     cxx::FunctionSymbol* function,
-                                     const cxx::Attribute& attribute,
-                                     cxx::AST* owner);
+  // unused template.
+  static Family admit(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+                      const loom_context_t* context,
+                      cxx::FunctionSymbol* function,
+                      const cxx::Attribute& attribute, cxx::AST* owner);
 
   // Admits either a static schema definition or dynamic physical-storage
   // composition. The module interner owns encoding normalization and the

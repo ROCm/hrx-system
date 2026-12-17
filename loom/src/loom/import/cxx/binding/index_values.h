@@ -13,7 +13,6 @@
 
 #include <array>
 #include <cstdint>
-#include <optional>
 #include <span>
 #include <string_view>
 
@@ -76,7 +75,7 @@ loom_value_id_t cast_index(Value value, bool unsigned_source,
 // retained operation.
 class AddressIntrinsic {
  public:
-  enum class Operation {
+  enum class Operation : uint8_t {
     Cast,
     Add,
     Sub,
@@ -102,14 +101,13 @@ class AddressIntrinsic {
     Compare,
   };
 
-  static bool supports(std::string_view name);
-
-  // Unknown operations return nullopt. A recognized operation with an invalid
-  // source signature diagnoses at owner.
-  static std::optional<AddressIntrinsic> resolve(
-      cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-      cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-      cxx::AST* owner);
+  // Validates the selected address operation against the source signature.
+  static AddressIntrinsic resolve(Operation operation,
+                                  cxx::TranslationUnit& unit,
+                                  Diagnostics& diagnostics, Types& types,
+                                  cxx::FunctionSymbol* function,
+                                  const cxx::Attribute& attribute,
+                                  cxx::AST* owner);
 
   // Emits the retained High operation and preserves the nominal C++ result
   // partition, including the two-component divrem result record.

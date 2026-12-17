@@ -11,6 +11,7 @@
 #include <cxx/types.h>
 
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <utility>
@@ -28,6 +29,39 @@ namespace loom::cxx_import {
 // the retained result type and semantic kind without reexamining source types.
 class ShapedIntrinsic {
  public:
+  // Declaration identity before predicates, permissions, and types are bound.
+  enum class Member : uint8_t {
+    Splat,
+    Slice,
+    Iota,
+    Concat,
+    Transpose,
+    Interleave,
+    Bitcast,
+    BitPack,
+    BitUnpackUnsigned,
+    BitUnpackSigned,
+    Extract,
+    Select,
+    CompareInteger,
+    CompareFloat,
+    TableLookup,
+    AbsoluteFloat,
+    AbsoluteInteger,
+    MinimumFloat,
+    MaximumFloat,
+    MinNumber,
+    MaxNumber,
+    MinSigned,
+    MaxSigned,
+    MinUnsigned,
+    MaxUnsigned,
+    Dot4i,
+    Dot2f,
+    Dotf,
+    Reduce,
+  };
+
   struct Splat {
     bool operator==(const Splat&) const = default;
   };
@@ -143,14 +177,11 @@ class ShapedIntrinsic {
                    Absolute, FloatExtremum, Dot4i, IntegerExtremum, Dot2f, Dotf,
                    Reduction>;
 
-  // Admits a string-only loom::op attribute independently of source types.
-  // Unknown names return nullopt; recognized names with invalid declarations
-  // diagnose at owner and throw SourceRejected. Templates retain this operation
-  // until a concrete specialization supplies the signature.
-  static std::optional<Operation> admit(cxx::TranslationUnit& unit,
-                                        Diagnostics& diagnostics,
-                                        const cxx::Attribute& attribute,
-                                        cxx::AST* owner);
+  // Admits semantic selectors once. Templates retain this operation until a
+  // concrete specialization supplies the signature.
+  static Operation admit(Member member, cxx::TranslationUnit& unit,
+                         Diagnostics& diagnostics,
+                         const cxx::Attribute& attribute, cxx::AST* owner);
 
   // Validates a concrete signature for an admitted operation. Source objects
   // are borrowed during admission; the binding owns no frontend storage.

@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <array>
-#include <string_view>
 
 #include "loom/import/cxx/binding/index_values.h"
 #include "loom/import/cxx/binding/memory_access.h"
@@ -88,33 +87,6 @@ loom_value_id_t view_component(Value value) {
 
 }  // namespace
 
-std::optional<VectorMemoryIntrinsic::Operation>
-VectorMemoryIntrinsic::parse_operation(std::string_view name) {
-  if (name == "vector.load") {
-    return Operation::Load;
-  }
-  if (name == "vector.store") {
-    return Operation::Store;
-  }
-  if (name == "vector.load.mask") {
-    return Operation::LoadMask;
-  }
-  if (name == "vector.store.mask") {
-    return Operation::StoreMask;
-  }
-  if (name == "vector.load.expand") {
-    return Operation::LoadExpand;
-  }
-  if (name == "vector.store.compress") {
-    return Operation::StoreCompress;
-  }
-  return std::nullopt;
-}
-
-bool VectorMemoryIntrinsic::supports(std::string_view name) {
-  return parse_operation(name).has_value();
-}
-
 bool VectorMemoryIntrinsic::is_load() const {
   return operation_ == Operation::Load || operation_ == Operation::LoadMask ||
          operation_ == Operation::LoadExpand;
@@ -127,17 +99,10 @@ bool VectorMemoryIntrinsic::has_mask() const {
          operation_ == Operation::StoreCompress;
 }
 
-std::optional<VectorMemoryIntrinsic> VectorMemoryIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  if (attribute.arguments.empty()) {
-    return std::nullopt;
-  }
-  auto operation = parse_operation(attribute.arguments[0]->name());
-  if (!operation) {
-    return std::nullopt;
-  }
+VectorMemoryIntrinsic VectorMemoryIntrinsic::resolve(
+    Operation operation, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+    Types& types, cxx::FunctionSymbol* function,
+    const cxx::Attribute& attribute, cxx::AST* owner) {
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
   if (attribute.arguments.size() != 1 || signature->isVariadic()) {
     diagnostics.reject(unit, owner,
@@ -146,13 +111,13 @@ std::optional<VectorMemoryIntrinsic> VectorMemoryIntrinsic::resolve(
   }
 
   const auto& parameters = signature->parameterTypes();
-  VectorMemoryIntrinsic result(*operation);
+  VectorMemoryIntrinsic result(operation);
   size_t view_index;
   size_t origin_index;
   size_t mask_index = 0;
   size_t passthrough_index = 0;
   VectorContract vector;
-  switch (*operation) {
+  switch (operation) {
     case Operation::Load:
       if (parameters.size() != 2 && parameters.size() != 3) {
         diagnostics.reject(unit, owner,
@@ -230,7 +195,7 @@ std::optional<VectorMemoryIntrinsic> VectorMemoryIntrinsic::resolve(
       unit.typeTraits().is_const(result.view_->element_type)) {
     diagnostics.reject(
         unit, owner,
-        *operation == Operation::Store
+        operation == Operation::Store
             ? "vector.store requires a mutable destination view"
             : "masked vector store requires a mutable destination view");
   }

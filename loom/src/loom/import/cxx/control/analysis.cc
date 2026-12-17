@@ -301,7 +301,7 @@ cxx::SubscriptExpressionAST* view_element_origin(
     return view_element_origin(unit, member->baseExpression);
   }
   auto* subscript = cxx::ast_cast<cxx::SubscriptExpressionAST>(expression);
-  return subscript && has_op_binding(subscript->symbol, "view.element")
+  return subscript && has_op_binding(subscript->symbol, kViewElementOperation)
              ? subscript
              : nullptr;
 }
@@ -2293,7 +2293,7 @@ void ControlFlow::visit(cxx::LambdaExpressionAST* ast) {
 }
 
 void ControlFlow::visit(cxx::SubscriptExpressionAST* ast) {
-  if (has_op_binding(ast->symbol, "view.element")) {
+  if (has_op_binding(ast->symbol, kViewElementOperation)) {
     accept(ast->baseExpression);
     for (auto* index : cxx::ListView{ast->expressionList}) {
       accept(index);

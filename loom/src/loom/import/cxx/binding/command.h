@@ -9,8 +9,7 @@
 
 #include <cxx/attributes.h>
 
-#include <optional>
-#include <string_view>
+#include <cstdint>
 
 #include "loom/import/cxx/binding/command_programs.h"
 
@@ -24,11 +23,12 @@ struct Partition;
 // emission never rediscovers which shaped components are specializations or
 // launch bindings.
 struct CommandLaunchIntrinsic {
-  static bool supports(std::string_view name);
-  static std::optional<CommandLaunchIntrinsic> resolve(
-      cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-      CommandPrograms& programs, cxx::FunctionSymbol* function,
-      const cxx::Attribute& attribute, cxx::AST* owner);
+  static CommandLaunchIntrinsic resolve(cxx::TranslationUnit& unit,
+                                        Diagnostics& diagnostics, Types& types,
+                                        CommandPrograms& programs,
+                                        cxx::FunctionSymbol* function,
+                                        const cxx::Attribute& attribute,
+                                        cxx::AST* owner);
 
   bool equivalent(const CommandLaunchIntrinsic& other) const {
     return program == other.program && projection == other.projection;
@@ -45,13 +45,12 @@ struct CommandLaunchIntrinsic {
 // pattern, allowing dynamic extents and encodings to bind the result view
 // without hiding type reconstruction in the importer.
 struct CommandParameterIntrinsic {
-  enum class Operation { Parameter, Base };
+  enum class Operation : uint8_t { Parameter, Base };
 
-  static bool supports(std::string_view name);
-  static std::optional<CommandParameterIntrinsic> resolve(
-      cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-      cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-      cxx::AST* owner);
+  static CommandParameterIntrinsic resolve(
+      Operation operation, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+      Types& types, cxx::FunctionSymbol* function,
+      const cxx::Attribute& attribute, cxx::AST* owner);
 
   bool equivalent(const CommandParameterIntrinsic& other) const {
     return operation == other.operation && result == other.result &&

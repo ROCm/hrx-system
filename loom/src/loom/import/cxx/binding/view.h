@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <string_view>
 
 #include "loom/import/cxx/source/source.h"
 #include "loom/import/cxx/value/representation.h"
@@ -46,20 +45,30 @@ struct ViewDimension {
 // here. Calls consume that contract without reexamining source declarations.
 class ViewIntrinsic {
  public:
-  // Returns whether |name| belongs to this binding family.
-  static bool supports(std::string_view name);
+  enum class Operation : uint8_t {
+    LayoutDense,
+    LayoutStrided,
+    Alloca,
+    BufferView,
+    Subview,
+    AssumeAlignment,
+    AsConst,
+    Bitcast,
+    Dim,
+    Element,
+    Load,
+    Store,
+  };
 
-  // Resolves a concrete specialization. Unknown operation names return no
-  // value; malformed recognized declarations diagnose at |owner|.
-  static std::optional<ViewIntrinsic> resolve(cxx::TranslationUnit& unit,
-                                              Diagnostics& diagnostics,
-                                              Types& types,
-                                              cxx::FunctionSymbol* function,
-                                              const cxx::Attribute& attribute,
-                                              cxx::AST* owner);
+  // Validates the selected operation against the concrete specialization.
+  static ViewIntrinsic resolve(Operation operation, cxx::TranslationUnit& unit,
+                               Diagnostics& diagnostics, Types& types,
+                               cxx::FunctionSymbol* function,
+                               const cxx::Attribute& attribute,
+                               cxx::AST* owner);
 
   // Emits the admitted operation. Value absence is the result of a handled
-  // void store, not an unrecognized intrinsic.
+  // void store.
   std::optional<Value> call(std::span<const Value> arguments, Types& types,
                             ValueArena& arena, Storage& storage,
                             cxx::AST* owner, loom_builder_t* builder,
@@ -89,23 +98,6 @@ class ViewIntrinsic {
   bool equivalent(const ViewIntrinsic& other) const;
 
  private:
-  enum class Operation {
-    LayoutDense,
-    LayoutStrided,
-    Alloca,
-    BufferView,
-    Subview,
-    AssumeAlignment,
-    AsConst,
-    Bitcast,
-    Dim,
-    Element,
-    Load,
-    Store,
-  };
-
-  static std::optional<Operation> parse_operation(std::string_view name);
-
   Value build_load(Value source, std::span<const Value> indices,
                    size_t index_argument_offset, const Partition& result,
                    size_t component_offset, ValueArena& arena,

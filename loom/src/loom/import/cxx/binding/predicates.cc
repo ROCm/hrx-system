@@ -23,6 +23,7 @@
 #include <bit>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <utility>
 #include <variant>
 
@@ -450,7 +451,7 @@ std::optional<PredicateValue> predicate_value(
   PredicateValue value = {};
   if (auto* call = cxx::ast_cast<cxx::CallExpressionAST>(identity);
       call && expression_policy == PredicateExpressionPolicy::RetainedValues &&
-      has_op_binding(direct_callee(call), "view.dim")) {
+      has_op_binding(direct_callee(call), kViewDimOperation)) {
     if (!call->expressionList || call->expressionList->next) {
       diagnostics.reject(unit, call, "view.dim requires one source view");
     }

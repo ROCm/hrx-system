@@ -13,6 +13,7 @@
 #include <cxx/types.h>
 
 #include <memory>
+#include <optional>
 #include <variant>
 
 #include "iree/base/api.h"
@@ -30,18 +31,10 @@ bool is_string_type(Types& types, const cxx::Type* type) {
 
 }  // namespace
 
-bool CommandLaunchIntrinsic::supports(std::string_view name) {
-  return name == "command.launch";
-}
-
-std::optional<CommandLaunchIntrinsic> CommandLaunchIntrinsic::resolve(
+CommandLaunchIntrinsic CommandLaunchIntrinsic::resolve(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
     CommandPrograms& programs, cxx::FunctionSymbol* function,
     const cxx::Attribute& attribute, cxx::AST* owner) {
-  if (attribute.arguments.empty() ||
-      !supports(attribute.arguments[0]->name())) {
-    return std::nullopt;
-  }
   auto fail = [&](const char* message) {
     diagnostics.reject(unit, owner, message);
   };
@@ -86,18 +79,10 @@ std::optional<CommandLaunchIntrinsic> CommandLaunchIntrinsic::resolve(
   return CommandLaunchIntrinsic{program, &projection};
 }
 
-bool CommandParameterIntrinsic::supports(std::string_view name) {
-  return name == "command.parameter" || name == "command.parameter.base";
-}
-
-std::optional<CommandParameterIntrinsic> CommandParameterIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  if (attribute.arguments.empty() ||
-      !supports(attribute.arguments[0]->name())) {
-    return std::nullopt;
-  }
+CommandParameterIntrinsic CommandParameterIntrinsic::resolve(
+    Operation operation, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+    Types& types, cxx::FunctionSymbol* function,
+    const cxx::Attribute& attribute, cxx::AST* owner) {
   auto fail = [&](const char* message) {
     diagnostics.reject(unit, owner, message);
   };
@@ -109,7 +94,7 @@ std::optional<CommandParameterIntrinsic> CommandParameterIntrinsic::resolve(
         "signature");
   }
   const auto& parameters = signature->parameterTypes();
-  if (attribute.arguments[0]->name() == "command.parameter.base") {
+  if (operation == Operation::Base) {
     if (parameters.size() != 1) {
       fail("command.parameter.base requires one typed view operand");
     }

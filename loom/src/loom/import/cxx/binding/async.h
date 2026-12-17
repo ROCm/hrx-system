@@ -13,7 +13,6 @@
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <string_view>
 
 #include "loom/import/cxx/value/representation.h"
 #include "loom/import/cxx/value/types.h"
@@ -27,27 +26,7 @@ namespace loom::cxx_import {
 // transfer legality, token/group lifetime, and target realization.
 class AsyncIntrinsic {
  public:
-  static bool supports(std::string_view name);
-
-  // Unknown operations return nullopt. Invalid selectors, signatures, and
-  // endpoint qualifiers diagnose at owner and throw SourceRejected.
-  static std::optional<AsyncIntrinsic> resolve(cxx::TranslationUnit& unit,
-                                               Diagnostics& diagnostics,
-                                               Types& types,
-                                               cxx::FunctionSymbol* function,
-                                               const cxx::Attribute& attribute,
-                                               cxx::AST* owner);
-
-  // Emits one admitted transfer, group, or wait from already evaluated source
-  // values. Transfer and group results retain their opaque dialect partition.
-  std::optional<Value> call(std::span<const Value> arguments, ValueArena& arena,
-                            loom_builder_t* builder,
-                            loom_location_id_t location) const;
-
-  bool equivalent(const AsyncIntrinsic& other) const;
-
- private:
-  enum class Operation {
+  enum class Operation : uint8_t {
     Copy,
     CopyMask,
     Gather,
@@ -58,6 +37,23 @@ class AsyncIntrinsic {
     Wait,
   };
 
+  // Binds the transfer policy and validates the signature and endpoint
+  // qualifiers of the selected operation.
+  static AsyncIntrinsic resolve(Operation operation, cxx::TranslationUnit& unit,
+                                Diagnostics& diagnostics, Types& types,
+                                cxx::FunctionSymbol* function,
+                                const cxx::Attribute& attribute,
+                                cxx::AST* owner);
+
+  // Emits one admitted transfer, group, or wait from already evaluated source
+  // values. Transfer and group results retain their opaque dialect partition.
+  std::optional<Value> call(std::span<const Value> arguments, ValueArena& arena,
+                            loom_builder_t* builder,
+                            loom_location_id_t location) const;
+
+  bool equivalent(const AsyncIntrinsic& other) const;
+
+ private:
   AsyncIntrinsic(Operation operation, loom_cache_scope_t cache_scope,
                  loom_cache_temporal_t cache_temporal,
                  loom_kernel_direction_t direction, uint16_t newer_groups,
@@ -69,9 +65,7 @@ class AsyncIntrinsic {
         newer_groups_(newer_groups),
         result_(result) {}
 
-  static std::optional<Operation> find(std::string_view name);
-
-  // Semantic operation selected at concrete specialization admission.
+  // Semantic operation selected by the declaration.
   Operation operation_;
   // Advisory logical cache-policy scope; unused by group and wait.
   loom_cache_scope_t cache_scope_;

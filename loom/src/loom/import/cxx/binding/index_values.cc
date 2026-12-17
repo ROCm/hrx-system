@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,43 +27,6 @@ namespace loom::cxx_import {
 namespace {
 
 static_assert(LOOM_TYPE_MAX_RANK <= std::numeric_limits<uint16_t>::digits);
-
-using AddressOperation = AddressIntrinsic::Operation;
-
-std::optional<AddressOperation> parse_operation(std::string_view name) {
-  static constexpr std::pair<std::string_view, AddressOperation> operations[] =
-      {
-          {"index.add", AddressOperation::Add},
-          {"index.andi", AddressOperation::And},
-          {"index.cast", AddressOperation::Cast},
-          {"index.cmp", AddressOperation::Compare},
-          {"index.ctlzi", AddressOperation::CountLeadingZeros},
-          {"index.ctpopi", AddressOperation::CountPopulation},
-          {"index.cttzi", AddressOperation::CountTrailingZeros},
-          {"index.div", AddressOperation::Div},
-          {"index.divrem", AddressOperation::DivRem},
-          {"index.madd", AddressOperation::Madd},
-          {"index.max", AddressOperation::Max},
-          {"index.min", AddressOperation::Min},
-          {"index.mul", AddressOperation::Mul},
-          {"index.ori", AddressOperation::Or},
-          {"index.rem", AddressOperation::Rem},
-          {"index.rotli", AddressOperation::RotateLeft},
-          {"index.rotri", AddressOperation::RotateRight},
-          {"index.scale", AddressOperation::Scale},
-          {"index.shli", AddressOperation::ShiftLeft},
-          {"index.shrsi", AddressOperation::ShiftRightSigned},
-          {"index.shrui", AddressOperation::ShiftRightUnsigned},
-          {"index.sub", AddressOperation::Sub},
-          {"index.xori", AddressOperation::Xor},
-      };
-  for (auto [candidate, operation] : operations) {
-    if (name == candidate) {
-      return operation;
-    }
-  }
-  return std::nullopt;
-}
 
 std::optional<loom_index_cmp_predicate_t> parse_predicate(
     std::string_view name) {
@@ -224,21 +188,10 @@ loom_value_id_t cast_index(Value value, bool unsigned_source,
   return loom_op_results(op)[0];
 }
 
-bool AddressIntrinsic::supports(std::string_view name) {
-  return parse_operation(name).has_value();
-}
-
-std::optional<AddressIntrinsic> AddressIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  if (attribute.arguments.empty()) {
-    return std::nullopt;
-  }
-  auto operation = parse_operation(attribute.arguments[0]->name());
-  if (!operation) {
-    return std::nullopt;
-  }
+AddressIntrinsic AddressIntrinsic::resolve(
+    Operation operation, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+    Types& types, cxx::FunctionSymbol* function,
+    const cxx::Attribute& attribute, cxx::AST* owner) {
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
   if (signature->isVariadic()) {
     diagnostics.reject(unit, owner,
@@ -268,7 +221,7 @@ std::optional<AddressIntrinsic> AddressIntrinsic::resolve(
   };
 
   auto predicate = LOOM_INDEX_CMP_PREDICATE_EQ;
-  if (*operation == Operation::Compare) {
+  if (operation == Operation::Compare) {
     auto selected = attribute.arguments.size() == 2
                         ? parse_predicate(attribute.arguments[1]->name())
                         : std::nullopt;
@@ -284,13 +237,13 @@ std::optional<AddressIntrinsic> AddressIntrinsic::resolve(
   }
 
   const auto& result = types.partition(signature->returnType(), owner);
-  auto result_type = *operation == Operation::Cast
+  auto result_type = operation == Operation::Cast
                          ? types.get(signature->returnType(), owner)
                          : loom_type_none();
   auto result_domain = domain(signature->returnType());
   bool unsigned_source = false;
   loom_scalar_type_t source_domain = LOOM_SCALAR_TYPE_NONE;
-  if (*operation == Operation::Cast) {
+  if (operation == Operation::Cast) {
     require_count(1);
     source_domain = domain(parameters[0]);
     bool result_is_address = result_domain == LOOM_SCALAR_TYPE_INDEX ||
@@ -312,7 +265,7 @@ std::optional<AddressIntrinsic> AddressIntrinsic::resolve(
     if (source_is_address) {
       unsigned_source = source_domain == LOOM_SCALAR_TYPE_OFFSET;
     }
-  } else if (*operation == Operation::Compare) {
+  } else if (operation == Operation::Compare) {
     require_count(2);
     auto left_domain = domain(parameters[0]);
     auto right_domain = domain(parameters[1]);
@@ -325,12 +278,12 @@ std::optional<AddressIntrinsic> AddressIntrinsic::resolve(
           unit, owner,
           "index.cmp requires matching address operands and a bool result");
     }
-  } else if (*operation == Operation::Scale) {
+  } else if (operation == Operation::Scale) {
     require_count(2);
     require_domain(parameters[0], LOOM_SCALAR_TYPE_INDEX);
     require_domain(parameters[1], LOOM_SCALAR_TYPE_OFFSET);
     require_domain(signature->returnType(), LOOM_SCALAR_TYPE_OFFSET);
-  } else if (*operation == Operation::Add || *operation == Operation::Sub) {
+  } else if (operation == Operation::Add || operation == Operation::Sub) {
     require_count(2);
     auto left_domain = domain(parameters[0]);
     if ((left_domain != LOOM_SCALAR_TYPE_INDEX &&
@@ -340,7 +293,7 @@ std::optional<AddressIntrinsic> AddressIntrinsic::resolve(
           unit, owner,
           "index.add/sub require one matching address-domain type");
     }
-  } else if (*operation == Operation::DivRem) {
+  } else if (operation == Operation::DivRem) {
     require_count(2);
     require_domain(parameters[0], LOOM_SCALAR_TYPE_INDEX);
     require_domain(parameters[1], LOOM_SCALAR_TYPE_INDEX);
@@ -356,11 +309,11 @@ std::optional<AddressIntrinsic> AddressIntrinsic::resolve(
     }
   } else {
     size_t expected =
-        *operation == Operation::Madd
+        operation == Operation::Madd
             ? 3
-            : (*operation == Operation::CountLeadingZeros ||
-                       *operation == Operation::CountTrailingZeros ||
-                       *operation == Operation::CountPopulation
+            : (operation == Operation::CountLeadingZeros ||
+                       operation == Operation::CountTrailingZeros ||
+                       operation == Operation::CountPopulation
                    ? 1
                    : 2);
     require_count(expected);
@@ -369,7 +322,7 @@ std::optional<AddressIntrinsic> AddressIntrinsic::resolve(
     }
     require_domain(signature->returnType(), LOOM_SCALAR_TYPE_INDEX);
   }
-  return AddressIntrinsic(*operation, predicate, unsigned_source, source_domain,
+  return AddressIntrinsic(operation, predicate, unsigned_source, source_domain,
                           result_type, &result);
 }
 
