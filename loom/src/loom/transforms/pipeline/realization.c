@@ -12,7 +12,9 @@
 #include "loom/analysis/kernel_synchronization_legality.h"
 #include "loom/analysis/movement.h"
 #include "loom/analysis/storage_geometry.h"
+#include "loom/ir/intern_table.h"
 #include "loom/ir/local_value_domain.h"
+#include "loom/ir/structural_hash.h"
 #include "loom/ir/symbol_map.h"
 #include "loom/ops/channel/ops.h"
 #include "loom/ops/func/ops.h"
@@ -422,6 +424,50 @@ static const loom_target_facts_t* loom_pipeline_realization_child_target(
   return version ? version->function_target_facts : NULL;
 }
 
+// Key for the constants substituted before analyzing a multi-block worker.
+// Channel identities and physical storage still belong to each occurrence.
+typedef struct loom_pipeline_worker_key_t {
+  // Original calls and their invocation-local operand facts.
+  const loom_pipeline_invocation_worker_t* workers;
+  // Occurrence whose specialization is being looked up.
+  const loom_pipeline_invocation_worker_t* worker;
+  // Formal argument types and uses in the immutable source definition.
+  const loom_module_t* module;
+  // Common entry block for calls to the same source.
+  const loom_block_t* entry;
+} loom_pipeline_worker_key_t;
+
+static bool loom_pipeline_worker_key_equal(const void* context,
+                                           uint32_t index) {
+  const loom_pipeline_worker_key_t* key = context;
+  const loom_pipeline_invocation_worker_t* a = key->worker;
+  const loom_pipeline_invocation_worker_t* b = &key->workers[index];
+  if (loom_func_call_callee(a->strand->call).symbol_id !=
+      loom_func_call_callee(b->strand->call).symbol_id) {
+    return false;
+  }
+  const loom_value_slice_t x = loom_func_call_operands(a->strand->call);
+  const loom_value_slice_t y = loom_func_call_operands(b->strand->call);
+  for (uint16_t i = 0; i < key->entry->arg_count; ++i) {
+    const loom_value_id_t argument = key->entry->arg_ids[i];
+    const loom_type_t type = loom_module_value_type(key->module, argument);
+    if (!loom_type_is_scalar(type) ||
+        !loom_module_value_has_uses(key->module, argument)) {
+      continue;
+    }
+    const loom_value_facts_t left =
+        loom_value_fact_table_lookup(a->invocation->facts, x.values[i]);
+    const loom_value_facts_t right =
+        loom_value_fact_table_lookup(b->invocation->facts, y.values[i]);
+    const bool constant = loom_value_facts_can_materialize_constant(left, type);
+    if (constant != loom_value_facts_can_materialize_constant(right, type) ||
+        (constant && left.range_lo != right.range_lo)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Occurrence facts can make whole branches unreachable in a shared worker
 // definition. Establish that program before channel, movement, and physical
 // planning: assumptions inside a dead branch need not hold for this caller.
@@ -440,6 +486,9 @@ static iree_status_t loom_pipeline_realization_prepare_workers(
       (void**)&prepared));
   memset(prepared, 0,
          realization->invocations.worker_count * sizeof(*prepared));
+  loom_intern_table_t specializations;
+  IREE_RETURN_IF_ERROR(
+      loom_intern_table_initialize(rewriter->arena, 0, &specializations));
   loom_pass_value_fact_owner_t value_facts;
   loom_pass_value_fact_owner_initialize(rewriter->arena->block_pool,
                                         &value_facts);
@@ -465,17 +514,43 @@ static iree_status_t loom_pipeline_realization_prepare_workers(
     }
     loom_block_t* entry = loom_region_entry_block(body);
     bool specialized = false;
+    uint32_t hash = loom_structural_hash_mix_u32(
+        loom_structural_hash_initialize(), source.symbol_id);
     for (uint16_t j = 0; j < entry->arg_count; ++j) {
       const loom_value_id_t argument = entry->arg_ids[j];
       const loom_value_facts_t facts = loom_value_fact_table_lookup(
           occurrence->invocation->facts, actuals.values[j]);
-      specialized |= loom_module_value_has_uses(module, argument) &&
-                     loom_value_facts_can_materialize_constant(
-                         facts, loom_module_value_type(module, argument));
+      if (loom_module_value_has_uses(module, argument) &&
+          loom_value_facts_can_materialize_constant(
+              facts, loom_module_value_type(module, argument))) {
+        specialized = true;
+        hash = loom_structural_hash_mix_u32(hash, j);
+        hash = loom_structural_hash_mix_u64(hash, (uint64_t)facts.range_lo);
+      }
     }
     if (!specialized) {
       continue;
     }
+    hash = loom_structural_hash_finalize(hash);
+    const loom_pipeline_worker_key_t key = {
+        .workers = realization->invocations.workers,
+        .worker = occurrence,
+        .module = module,
+        .entry = entry,
+    };
+    loom_intern_probe_t probe = loom_intern_table_probe(
+        &specializations, hash, loom_pipeline_worker_key_equal, &key);
+    if (probe.index != UINT32_MAX) {
+      // Only the occurrence that created the definition owns its erasure.
+      functions[i] = functions[probe.index];
+      continue;
+    }
+    status = loom_intern_table_reserve_insert(rewriter->arena, &specializations,
+                                              hash, 1, &probe.slot);
+    if (!iree_status_is_ok(status)) {
+      break;
+    }
+    loom_intern_table_insert(&specializations, probe.slot, hash, (uint32_t)i);
     // Specialized sources are ordinary callable definitions, even while
     // their consuming instances are being selected. Keep their symbol names
     // valid through erasure so snapshots can still project the module.
@@ -524,9 +599,8 @@ static iree_status_t loom_pipeline_realization_prepare_workers(
         status = loom_rewriter_replace_all_uses_except(rewriter, argument,
                                                        constant, NULL);
       }
-      specialized = true;
     }
-    if (iree_status_is_ok(status) && specialized) {
+    if (iree_status_is_ok(status)) {
       bool changed = false;
       const loom_target_function_version_t* version =
           loom_target_function_version_snapshot_at(versions, source.symbol_id);

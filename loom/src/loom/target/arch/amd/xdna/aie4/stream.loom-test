@@ -1,3 +1,46 @@
+// RUN: with-checks emit source-low @initialize target=amd.xdna.aie4:1x6 output=low
+
+// All three occurrences specialize the same branch. Separate tiles see
+// their own allocation at the same core address. Changing just the view
+// displacement requires a second image.
+func.def @stamp(%slot: view<1xi32>, %enabled: i1) {
+  cfg.cond_br %enabled, ^write, ^exit
+^write:
+  %value = scalar.constant 42 : i32
+  view.store %value, %slot[0] : i32, view<1xi32>
+  cfg.br ^exit
+^exit:
+  func.return
+}
+
+pipeline.def<kernel> @place(%row: index, %offset: offset) run() {
+  %pool = pipeline.memory<workgroup>[0, %row] : pool
+  %bytes = index.constant 8 : offset
+  %storage = buffer.alloca<workgroup> pool(%pool) align(4) %bytes : buffer
+  %slot = buffer.view %storage[%offset] : buffer -> view<1xi32>
+  %enabled = scalar.constant true : i1
+  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+    func.call @stamp(%slot, %enabled) : (view<1xi32>, i1)
+  }
+}
+
+pipeline.def<kernel> public retain @initialize() run() {
+  %first = index.constant 0 : offset
+  %next = index.constant 4 : offset
+  %r2 = index.constant 2 : index
+  %r3 = index.constant 3 : index
+  %r4 = index.constant 4 : index
+  pipeline.compose @place[%r2, %first]() : [index, offset]()
+  pipeline.compose @place[%r3, %first]() : [index, offset]()
+  pipeline.compose @place[%r4, %next]() : [index, offset]()
+}
+
+// ----
+CHECK: program.run @__pipeline_worker_0, 0, 3 {storage_bytes = 8}
+CHECK: program.run @__pipeline_worker_2, 0, 4 {storage_bytes = 8}
+
+// ====
+
 // RUN: emit source-low @wide_displacement target=amd.xdna.aie4:1x6 output=none
 
 // The relocated binding can be larger than 4 GiB. The controller only

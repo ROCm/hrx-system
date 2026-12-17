@@ -1021,10 +1021,49 @@ static iree_status_t loom_aie4_schedule_transport(
   return iree_ok_status();
 }
 
-// Instances of a channel-only function close the same actions in the same
-// order. Each action embeds an SRAM address, a lock operation, or both.
-// The tile and its external DMA bindings stay with the controller.
+// Compare the constants that worker materialization substitutes into a body.
+// A pointer can arrive as a local buffer and a separate scalar displacement.
+static bool loom_aie4_same_constants(const loom_module_t* module,
+                                     const loom_pipeline_worker_t* a,
+                                     const loom_pipeline_worker_t* b,
+                                     iree_host_size_t capture_count) {
+  uint16_t argument_count;
+  const loom_value_id_t* arguments =
+      loom_func_like_arg_ids(a->function, &argument_count);
+  if (a->binding_count + capture_count == argument_count) {
+    return true;
+  }
+  for (uint16_t i = 0; i < argument_count; ++i) {
+    const loom_value_id_t argument = arguments[i];
+    const loom_type_t type = loom_module_value_type(module, argument);
+    if (loom_channel_type_isa(type) || loom_type_is_buffer(type) ||
+        loom_type_is_view(type) ||
+        !loom_module_value_has_uses(module, argument)) {
+      continue;
+    }
+    if (a->literal_captures && a->literal_captures[i]) {
+      if (!b->literal_captures ||
+          a->literal_captures[i] != b->literal_captures[i]) {
+        return false;
+      }
+      continue;
+    }
+    const loom_value_facts_t x =
+        loom_value_fact_table_lookup(&a->facts, argument);
+    if (!loom_type_is_scalar(type) || !loom_value_facts_is_exact(x) ||
+        !loom_value_facts_equal(
+            x, loom_value_fact_table_lookup(&b->facts, argument))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Instances of the same worker can share an image when their materialized
+// constants, local addresses, channel actions and locks are identical.
+// Physical tiles and their external DMA bindings stay with the controller.
 static bool loom_aie4_same_program(const loom_aie4_pipeline_t* pipeline,
+                                   const loom_module_t* module,
                                    const loom_pipeline_realization_t* source,
                                    iree_host_size_t lhs, iree_host_size_t rhs) {
   const loom_pipeline_worker_t* a = &source->workers[lhs];
@@ -1034,10 +1073,15 @@ static bool loom_aie4_same_program(const loom_aie4_pipeline_t* pipeline,
   if (a->function.op != b->function.op || left->window != right->window) {
     return false;
   }
-  uint16_t argument_count;
-  loom_func_like_arg_ids(a->function, &argument_count);
-  if (a->binding_count != argument_count) {
-    return false;
+  // Storage selection groups the same formals by their placed address. A
+  // permutation can preserve the addresses while exchanging their operands.
+  for (iree_host_size_t i = 0; i < left->captures.count; ++i) {
+    const loom_xdna_worker_capture_t* x = &left->captures.accesses[i];
+    const loom_xdna_worker_capture_t* y = &right->captures.accesses[i];
+    if (x->argument != y->argument || x->address != y->address ||
+        x->byte_offset != y->byte_offset) {
+      return false;
+    }
   }
   for (iree_host_size_t i = 0; i < a->channels.action_count; ++i) {
     const loom_aie4_channel_t* x = &pipeline->channels[left->channels[i]];
@@ -1067,7 +1111,7 @@ static bool loom_aie4_same_program(const loom_aie4_pipeline_t* pipeline,
       }
     }
   }
-  return true;
+  return loom_aie4_same_constants(module, a, b, left->captures.count);
 }
 
 static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
@@ -1231,7 +1275,8 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
       // before considering shared output routes or cloning the core body.
       for (const loom_aie4_action_t* prior = group.first; prior && prior < run;
            ++prior) {
-        if (loom_aie4_same_program(pipeline, source, prior->ordinal, i)) {
+        if (loom_aie4_same_program(pipeline, module, source, prior->ordinal,
+                                   i)) {
           cursor->program = pipeline->workers[prior->ordinal].program;
           break;
         }
