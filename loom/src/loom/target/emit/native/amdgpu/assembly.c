@@ -202,13 +202,17 @@ static iree_status_t loom_amdgpu_append_sgpr_range_units(
                                                  register_count);
 }
 
+static bool loom_amdgpu_assembly_is_wave32(
+    const loom_native_assembly_packet_context_t* context) {
+  return loom_low_resolved_target_bundle(&context->schedule->target)
+             ->snapshot->subgroup_size == 32;
+}
+
 static iree_status_t loom_amdgpu_append_vcc(
     const loom_native_assembly_packet_context_t* context) {
-  const uint32_t wave_size =
-      loom_low_resolved_target_bundle(&context->schedule->target)
-          ->snapshot->subgroup_size;
-  return iree_string_builder_append_cstring(context->builder,
-                                            wave_size == 32 ? "vcc_lo" : "vcc");
+  return iree_string_builder_append_cstring(
+      context->builder,
+      loom_amdgpu_assembly_is_wave32(context) ? "vcc_lo" : "vcc");
 }
 
 static iree_status_t loom_amdgpu_append_assignment(
@@ -250,6 +254,15 @@ static iree_status_t loom_amdgpu_append_descriptor_register(
   const loom_low_allocation_assignment_t* assignment =
       loom_low_packet_descriptor_operand_assignment(
           context->allocation, context->packet, descriptor_operand_index);
+  // Low reserves a pair for a lane mask on both wave sizes. Wave32
+  // instructions name just its low SGPR. Fixed-width pairs still name both.
+  if (operand->data_format_id == LOOM_AMDGPU_DATA_FORMAT_M64 &&
+      assignment->descriptor_reg_class_id == LOOM_AMDGPU_REG_CLASS_ID_SGPR &&
+      loom_amdgpu_assembly_is_wave32(context)) {
+    return loom_amdgpu_append_sgpr_range_units(context,
+                                               assignment->location_base,
+                                               /*register_count=*/1);
+  }
   if (descriptor_operand_index >= descriptor->result_count &&
       iree_any_bit_set(
           loom_amdgpu_descriptor_traits(descriptor_set, descriptor),
@@ -330,22 +343,6 @@ static iree_status_t loom_amdgpu_append_move_location(
   IREE_BUILTIN_UNREACHABLE();
 }
 
-static iree_status_t loom_amdgpu_append_result(
-    const loom_native_assembly_packet_context_t* context,
-    uint16_t result_index) {
-  return loom_amdgpu_append_assignment(
-      context, loom_low_packet_result_assignment(
-                   context->allocation, context->packet, result_index));
-}
-
-static iree_status_t loom_amdgpu_append_operand(
-    const loom_native_assembly_packet_context_t* context,
-    uint16_t operand_index) {
-  return loom_amdgpu_append_assignment(
-      context, loom_low_packet_operand_assignment(
-                   context->allocation, context->packet, operand_index));
-}
-
 static const loom_low_immediate_t* loom_amdgpu_packet_immediate(
     const loom_native_assembly_packet_context_t* context,
     uint16_t descriptor_immediate_index) {
@@ -375,6 +372,13 @@ static iree_status_t loom_amdgpu_append_packet_immediate(
   }
   const int64_t value =
       attr.kind == LOOM_ATTR_ABSENT ? immediate->default_value : attr.i64;
+  // A fixed literal word can have the same bits as an inline constant.
+  // Preserve the selector and packet length when reassembling the listing.
+  if (immediate->encoding_id ==
+      LOOM_AMDGPU_IMMEDIATE_ENCODING_ID_SOURCE_LITERAL_U32) {
+    return iree_string_builder_append_format(
+        context->builder, "lit(0x%" PRIx32 ")", (uint32_t)value);
+  }
   return iree_string_builder_append_format(context->builder, "%" PRId64, value);
 }
 
@@ -387,14 +391,6 @@ static iree_status_t loom_amdgpu_append_packet_immediate_unsigned_hex(
   const int hex_digit_count = (int)((bit_width + 3) / 4);
   return iree_string_builder_append_format(context->builder, "0x%0*" PRIx64,
                                            hex_digit_count, (uint64_t)value);
-}
-
-static iree_status_t loom_amdgpu_append_packet_immediate_i64(
-    const loom_native_assembly_packet_context_t* context,
-    uint16_t descriptor_immediate_index) {
-  const int64_t value = loom_amdgpu_read_packet_immediate_by_index_i64(
-      context, descriptor_immediate_index);
-  return iree_string_builder_append_format(context->builder, "%" PRId64, value);
 }
 
 static iree_status_t loom_amdgpu_append_delay_alu_dependency(
@@ -669,27 +665,6 @@ static iree_status_t loom_amdgpu_append_comma(
   return iree_string_builder_append_cstring(context->builder, ", ");
 }
 
-static iree_status_t loom_amdgpu_append_result_operand_list(
-    const loom_native_assembly_packet_context_t* context,
-    iree_host_size_t result_count, iree_host_size_t operand_count) {
-  bool needs_comma = false;
-  for (iree_host_size_t i = 0; i < result_count; ++i) {
-    if (needs_comma) {
-      IREE_RETURN_IF_ERROR(loom_amdgpu_append_comma(context));
-    }
-    IREE_RETURN_IF_ERROR(loom_amdgpu_append_result(context, i));
-    needs_comma = true;
-  }
-  for (iree_host_size_t i = 0; i < operand_count; ++i) {
-    if (needs_comma) {
-      IREE_RETURN_IF_ERROR(loom_amdgpu_append_comma(context));
-    }
-    IREE_RETURN_IF_ERROR(loom_amdgpu_append_operand(context, i));
-    needs_comma = true;
-  }
-  return iree_ok_status();
-}
-
 static const loom_low_asm_form_t* loom_amdgpu_canonical_asm_form(
     const loom_native_assembly_packet_context_t* context) {
   return loom_low_descriptor_set_asm_form_at(
@@ -760,75 +735,6 @@ static iree_status_t loom_amdgpu_append_asm_form_separator(
   return iree_string_builder_append_cstring(context->builder, " ");
 }
 
-typedef enum loom_amdgpu_assembly_value_kind_e {
-  LOOM_AMDGPU_ASSEMBLY_VALUE_KIND_RESULT,
-  LOOM_AMDGPU_ASSEMBLY_VALUE_KIND_OPERAND,
-  LOOM_AMDGPU_ASSEMBLY_VALUE_KIND_PACKET_IMMEDIATE_I64,
-} loom_amdgpu_assembly_value_kind_t;
-
-typedef struct loom_amdgpu_assembly_value_spec_t {
-  // Kind of value appended at this position.
-  loom_amdgpu_assembly_value_kind_t kind;
-  // Result, operand, or immediate index for indexed value kinds.
-  uint16_t index;
-} loom_amdgpu_assembly_value_spec_t;
-
-#define LOOM_AMDGPU_ASSEMBLY_PACKET_FORM_VALUE_CAPACITY 8
-
-typedef struct loom_amdgpu_assembly_packet_form_t {
-  // Number of rows in |values|.
-  iree_host_size_t value_count;
-  // Ordered values appended after the mnemonic.
-  loom_amdgpu_assembly_value_spec_t
-      values[LOOM_AMDGPU_ASSEMBLY_PACKET_FORM_VALUE_CAPACITY];
-} loom_amdgpu_assembly_packet_form_t;
-
-#define LOOM_AMDGPU_ASM_VALUE_RESULT(value_index)     \
-  {                                                   \
-      .kind = LOOM_AMDGPU_ASSEMBLY_VALUE_KIND_RESULT, \
-      .index = value_index,                           \
-  }
-#define LOOM_AMDGPU_ASM_VALUE_OPERAND(value_index)     \
-  {                                                    \
-      .kind = LOOM_AMDGPU_ASSEMBLY_VALUE_KIND_OPERAND, \
-      .index = value_index,                            \
-  }
-#define LOOM_AMDGPU_ASM_VALUE_IMMEDIATE_I64(value_index)            \
-  {                                                                 \
-      .kind = LOOM_AMDGPU_ASSEMBLY_VALUE_KIND_PACKET_IMMEDIATE_I64, \
-      .index = value_index,                                         \
-  }
-
-static iree_status_t loom_amdgpu_append_assembly_value(
-    const loom_native_assembly_packet_context_t* context,
-    const loom_amdgpu_assembly_value_spec_t* value) {
-  switch (value->kind) {
-    case LOOM_AMDGPU_ASSEMBLY_VALUE_KIND_RESULT:
-      return loom_amdgpu_append_result(context, value->index);
-    case LOOM_AMDGPU_ASSEMBLY_VALUE_KIND_OPERAND:
-      return loom_amdgpu_append_operand(context, value->index);
-    case LOOM_AMDGPU_ASSEMBLY_VALUE_KIND_PACKET_IMMEDIATE_I64:
-      return loom_amdgpu_append_packet_immediate_i64(context, value->index);
-    default:
-      IREE_BUILTIN_UNREACHABLE();
-  }
-}
-
-static iree_status_t loom_amdgpu_append_assembly_packet_form(
-    const loom_native_assembly_packet_context_t* context,
-    const loom_amdgpu_assembly_packet_form_t* form) {
-  IREE_RETURN_IF_ERROR(loom_amdgpu_append_mnemonic(context));
-  bool in_list = false;
-  IREE_ASSERT_LE(form->value_count, IREE_ARRAYSIZE(form->values));
-  for (iree_host_size_t i = 0; i < form->value_count; ++i) {
-    IREE_RETURN_IF_ERROR(
-        loom_amdgpu_append_asm_form_separator(context, &in_list));
-    IREE_RETURN_IF_ERROR(
-        loom_amdgpu_append_assembly_value(context, &form->values[i]));
-  }
-  return iree_ok_status();
-}
-
 static iree_status_t loom_amdgpu_append_asm_form_values(
     const loom_native_assembly_packet_context_t* context,
     const loom_low_descriptor_t* descriptor, bool* in_list) {
@@ -879,7 +785,8 @@ static iree_status_t loom_amdgpu_append_native_asm_form_value(
       return loom_amdgpu_append_descriptor_register(context, value->index,
                                                     /*explicit_part=*/true);
     case LOOM_LOW_NATIVE_ASM_VALUE_KIND_IMMEDIATE_I64:
-      return loom_amdgpu_append_packet_immediate_i64(context, value->index);
+      return loom_amdgpu_append_packet_immediate(
+          context, loom_amdgpu_packet_immediate(context, value->index));
     case LOOM_LOW_NATIVE_ASM_VALUE_KIND_IMMEDIATE_UNSIGNED_HEX:
       return loom_amdgpu_append_packet_immediate_unsigned_hex(
           context, value->index, value->bit_width);
@@ -1019,19 +926,6 @@ static iree_status_t loom_amdgpu_append_canonical_asm_form_packet(
                                                 &in_list);
 }
 
-static iree_status_t loom_amdgpu_append_basic_packet(
-    const loom_native_assembly_packet_context_t* context,
-    iree_host_size_t result_count, iree_host_size_t operand_count) {
-  IREE_RETURN_IF_ERROR(loom_amdgpu_append_mnemonic(context));
-  if (result_count + operand_count == 0) {
-    return iree_ok_status();
-  }
-  IREE_RETURN_IF_ERROR(
-      iree_string_builder_append_cstring(context->builder, " "));
-  return loom_amdgpu_append_result_operand_list(context, result_count,
-                                                operand_count);
-}
-
 static iree_status_t loom_amdgpu_append_memory_immediate_suffixes(
     const loom_native_assembly_packet_context_t* context) {
   const loom_low_descriptor_set_t* descriptor_set =
@@ -1124,25 +1018,6 @@ static iree_status_t loom_amdgpu_append_memory_packet(
         loom_amdgpu_append_asm_form_values(context, descriptor, &in_list));
   }
   return loom_amdgpu_append_memory_immediate_suffixes(context);
-}
-
-static iree_host_size_t loom_amdgpu_explicit_packet_operand_count(
-    const loom_native_assembly_packet_context_t* context) {
-  const loom_low_descriptor_t* descriptor = context->packet->descriptor;
-  const loom_low_descriptor_set_t* descriptor_set =
-      context->schedule->target.descriptor_set;
-  iree_host_size_t explicit_operand_count = 0;
-  for (uint16_t i = descriptor->result_count; i < descriptor->operand_count;
-       ++i) {
-    const loom_low_operand_t* operand =
-        loom_low_descriptor_operand(descriptor_set, descriptor, i);
-    if (iree_any_bit_set(operand->flags, LOOM_LOW_OPERAND_FLAG_IMPLICIT) ||
-        !loom_low_operand_role_is_packet_operand(operand->role)) {
-      continue;
-    }
-    ++explicit_operand_count;
-  }
-  return explicit_operand_count;
 }
 
 static iree_status_t loom_amdgpu_append_waitcnt_packet(
@@ -1280,9 +1155,9 @@ static iree_status_t loom_amdgpu_append_descriptor_packet_route(
   }
 }
 
-static iree_status_t loom_amdgpu_try_append_descriptor_packet_route(
-    const loom_native_assembly_packet_context_t* context,
-    loom_amdgpu_descriptor_packet_route_flags_t flags, bool* out_matched) {
+static loom_amdgpu_descriptor_packet_route_kind_t
+loom_amdgpu_descriptor_packet_route_kind(
+    loom_amdgpu_descriptor_packet_route_flags_t flags) {
   static const loom_amdgpu_descriptor_packet_route_t kRoutes[] = {
       {
           .required_flags =
@@ -1352,17 +1227,13 @@ static iree_status_t loom_amdgpu_try_append_descriptor_packet_route(
           .route_kind = LOOM_AMDGPU_DESCRIPTOR_PACKET_ROUTE_WAITCNT,
       },
   };
-  *out_matched = false;
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(kRoutes); ++i) {
     const loom_amdgpu_descriptor_packet_route_t* route = &kRoutes[i];
-    if (!loom_amdgpu_descriptor_packet_route_matches(route, flags)) {
-      continue;
+    if (loom_amdgpu_descriptor_packet_route_matches(route, flags)) {
+      return route->route_kind;
     }
-    *out_matched = true;
-    return loom_amdgpu_append_descriptor_packet_route(context,
-                                                      route->route_kind);
   }
-  return iree_ok_status();
+  return LOOM_AMDGPU_DESCRIPTOR_PACKET_ROUTE_CANONICAL;
 }
 
 static iree_status_t loom_amdgpu_append_materialized_wait_packet(
@@ -2028,487 +1899,6 @@ static iree_status_t loom_amdgpu_append_storage_address_packet(
   return loom_amdgpu_append_vgpr_msb_mode(&move_state, saved_mode);
 }
 
-typedef struct loom_amdgpu_assembly_packet_shape_t {
-  // Number of expected low results.
-  uint16_t result_count;
-  // Number of expected explicit packet operands.
-  iree_host_size_t explicit_operand_count;
-  // Number of expected descriptor immediates.
-  uint16_t immediate_count;
-} loom_amdgpu_assembly_packet_shape_t;
-
-static bool loom_amdgpu_assembly_packet_matches_shape(
-    const loom_native_assembly_packet_context_t* context,
-    const loom_amdgpu_assembly_packet_shape_t* shape) {
-  const loom_low_descriptor_t* descriptor = context->packet->descriptor;
-  return descriptor->result_count == shape->result_count &&
-         loom_amdgpu_explicit_packet_operand_count(context) ==
-             shape->explicit_operand_count &&
-         loom_low_descriptor_layout(context->schedule->target.descriptor_set,
-                                    descriptor)
-                 ->immediate_count == shape->immediate_count;
-}
-
-static bool loom_amdgpu_source0_immediate_asm_form(
-    iree_string_view_t canonical_mnemonic) {
-  const bool plain_literal =
-      iree_string_view_ends_with(canonical_mnemonic, IREE_SV("_lit")) &&
-      !iree_string_view_ends_with(canonical_mnemonic, IREE_SV("_src0_lit")) &&
-      !iree_string_view_ends_with(canonical_mnemonic, IREE_SV("_src1_lit")) &&
-      !iree_string_view_ends_with(canonical_mnemonic, IREE_SV("_src2_lit"));
-  return iree_string_view_ends_with(canonical_mnemonic,
-                                    IREE_SV("_src0_16_low16")) ||
-         iree_string_view_ends_with(canonical_mnemonic, IREE_SV("_vop3_imm")) ||
-         plain_literal;
-}
-
-enum {
-  LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_CAPACITY = 3,
-};
-
-typedef struct loom_amdgpu_source_immediate_suffix_t {
-  // Canonical low mnemonic suffix component identifying a source operand.
-  const char* suffix;
-  // Native source operand position named by the suffix component.
-  uint8_t source_index;
-  // True when the suffix component is backed by a descriptor immediate.
-  bool supplies_immediate;
-} loom_amdgpu_source_immediate_suffix_t;
-
-static bool loom_amdgpu_match_source_immediate_asm_form(
-    iree_string_view_t canonical_mnemonic,
-    iree_string_view_t* out_base_mnemonic, uint8_t* out_immediate_count,
-    uint8_t out_immediate_source_indices
-        [LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_CAPACITY]) {
-  static const loom_amdgpu_source_immediate_suffix_t
-      kSourceImmediateSuffixes[] = {
-          {.suffix = "_src0_lit",
-           .source_index = 0,
-           .supplies_immediate = true},
-          {.suffix = "_src1_lit",
-           .source_index = 1,
-           .supplies_immediate = true},
-          {.suffix = "_src2_lit",
-           .source_index = 2,
-           .supplies_immediate = true},
-          {.suffix = "_src0_inline",
-           .source_index = 0,
-           .supplies_immediate = true},
-          {.suffix = "_src1_inline",
-           .source_index = 1,
-           .supplies_immediate = true},
-          {.suffix = "_src2_inline",
-           .source_index = 2,
-           .supplies_immediate = true},
-          {.suffix = "_src0_zero", .source_index = 0},
-          {.suffix = "_src1_zero", .source_index = 1},
-          {.suffix = "_src2_zero", .source_index = 2},
-      };
-  iree_string_view_t base_mnemonic = canonical_mnemonic;
-  uint8_t reversed_immediate_source_indices
-      [LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_CAPACITY] = {0};
-  uint8_t immediate_count = 0;
-  bool matched_any_suffix = false;
-  while (true) {
-    bool matched_suffix = false;
-    for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(kSourceImmediateSuffixes);
-         ++i) {
-      iree_string_view_t next_base_mnemonic = base_mnemonic;
-      if (!iree_string_view_consume_suffix(
-              &next_base_mnemonic,
-              iree_make_cstring_view(kSourceImmediateSuffixes[i].suffix))) {
-        continue;
-      }
-      if (kSourceImmediateSuffixes[i].supplies_immediate) {
-        if (immediate_count ==
-            IREE_ARRAYSIZE(reversed_immediate_source_indices)) {
-          return false;
-        }
-        reversed_immediate_source_indices[immediate_count++] =
-            kSourceImmediateSuffixes[i].source_index;
-      }
-      base_mnemonic = next_base_mnemonic;
-      matched_any_suffix = true;
-      matched_suffix = true;
-      break;
-    }
-    if (!matched_suffix) {
-      break;
-    }
-  }
-  if (!matched_any_suffix) {
-    return false;
-  }
-  *out_base_mnemonic = base_mnemonic;
-  *out_immediate_count = immediate_count;
-  for (uint8_t i = 0; i < immediate_count; ++i) {
-    out_immediate_source_indices[i] =
-        reversed_immediate_source_indices[immediate_count - 1 - i];
-  }
-  return true;
-}
-
-static iree_status_t loom_amdgpu_source_immediate_unsupported_shape(
-    const loom_native_assembly_packet_context_t* context) {
-  return loom_native_assembly_emit_unsupported_operation(
-      IREE_SV("AMDGPU assembly"), context);
-}
-
-static bool loom_amdgpu_source_encoding_field_index(uint16_t encoding_field_id,
-                                                    uint8_t* out_source_index) {
-  switch (encoding_field_id) {
-    case LOOM_AMDGPU_ENCODING_FIELD_SRC0:
-    case LOOM_AMDGPU_ENCODING_FIELD_SSRC0:
-    case LOOM_AMDGPU_ENCODING_FIELD_VSRC0:
-      *out_source_index = 0;
-      return true;
-    case LOOM_AMDGPU_ENCODING_FIELD_SRC1:
-    case LOOM_AMDGPU_ENCODING_FIELD_SSRC1:
-    case LOOM_AMDGPU_ENCODING_FIELD_VSRC1:
-      *out_source_index = 1;
-      return true;
-    case LOOM_AMDGPU_ENCODING_FIELD_SRC2:
-    case LOOM_AMDGPU_ENCODING_FIELD_VSRC2:
-      *out_source_index = 2;
-      return true;
-    default:
-      return false;
-  }
-}
-
-typedef enum loom_amdgpu_source_immediate_slot_kind_e {
-  LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_EMPTY = 0,
-  LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_OPERAND = 1,
-  LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_IMMEDIATE = 2,
-  LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_FIXED = 3,
-} loom_amdgpu_source_immediate_slot_kind_t;
-
-typedef struct loom_amdgpu_source_immediate_slot_t {
-  // Source value kind occupying this native source position.
-  loom_amdgpu_source_immediate_slot_kind_t kind;
-  // Packet operand index, descriptor immediate index, or fixed source selector.
-  uint16_t value;
-} loom_amdgpu_source_immediate_slot_t;
-
-static bool loom_amdgpu_occupy_source_immediate_slot(
-    loom_amdgpu_source_immediate_slot_t* slots, uint8_t source_index,
-    loom_amdgpu_source_immediate_slot_kind_t kind, uint16_t value) {
-  if (source_index >= LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_CAPACITY ||
-      slots[source_index].kind != LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_EMPTY) {
-    return false;
-  }
-  slots[source_index].kind = kind;
-  slots[source_index].value = value;
-  return true;
-}
-
-static iree_status_t loom_amdgpu_append_fixed_source_selector(
-    const loom_native_assembly_packet_context_t* context,
-    const loom_amdgpu_encoding_table_t* table, uint16_t source_selector) {
-  if (table != NULL && source_selector >= table->scalar_inline_u32_zero &&
-      source_selector <
-          table->scalar_inline_u32_zero + table->scalar_inline_u32_count) {
-    return iree_string_builder_append_format(
-        context->builder, "%" PRIu32,
-        (uint32_t)(source_selector - table->scalar_inline_u32_zero));
-  }
-  if (table != NULL) {
-    for (uint16_t i = 0; i < table->inline_f32_source_count; ++i) {
-      const loom_amdgpu_encoding_inline_f32_source_t* source =
-          &table->inline_f32_sources[i];
-      if (source->source == source_selector) {
-        return iree_string_builder_append_format(context->builder, "%" PRIu32,
-                                                 source->bit_pattern);
-      }
-    }
-  }
-  return loom_amdgpu_source_immediate_unsupported_shape(context);
-}
-
-static iree_status_t loom_amdgpu_append_source_immediate_asm_form_packet(
-    const loom_native_assembly_packet_context_t* context,
-    iree_string_view_t base_mnemonic, uint8_t immediate_count,
-    const uint8_t
-        immediate_source_indices[LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_CAPACITY]) {
-  const loom_low_descriptor_t* descriptor = context->packet->descriptor;
-  const loom_low_descriptor_set_t* descriptor_set =
-      context->schedule->target.descriptor_set;
-  loom_amdgpu_source_immediate_slot_t
-      slots[LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_CAPACITY] = {0};
-  const loom_low_descriptor_layout_t* descriptor_layout =
-      loom_low_descriptor_layout(descriptor_set, descriptor);
-  if (descriptor->result_count != 1 ||
-      descriptor_layout->immediate_count != immediate_count) {
-    return loom_amdgpu_source_immediate_unsupported_shape(context);
-  }
-  for (uint8_t immediate_index = 0; immediate_index < immediate_count;
-       ++immediate_index) {
-    if (!loom_amdgpu_occupy_source_immediate_slot(
-            slots, immediate_source_indices[immediate_index],
-            LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_IMMEDIATE, immediate_index)) {
-      return loom_amdgpu_source_immediate_unsupported_shape(context);
-    }
-  }
-
-  for (uint16_t descriptor_operand_index = descriptor->result_count;
-       descriptor_operand_index < descriptor->operand_count;
-       ++descriptor_operand_index) {
-    const loom_low_operand_t* operand = loom_low_descriptor_operand(
-        descriptor_set, descriptor, descriptor_operand_index);
-    if (iree_any_bit_set(operand->flags, LOOM_LOW_OPERAND_FLAG_IMPLICIT) ||
-        !loom_low_operand_role_is_packet_operand(operand->role)) {
-      continue;
-    }
-    uint8_t source_index = 0;
-    if (!loom_amdgpu_source_encoding_field_index(operand->encoding_field_id,
-                                                 &source_index)) {
-      return loom_amdgpu_source_immediate_unsupported_shape(context);
-    }
-    if (!loom_amdgpu_occupy_source_immediate_slot(
-            slots, source_index, LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_OPERAND,
-            operand->source_value_index)) {
-      return loom_amdgpu_source_immediate_unsupported_shape(context);
-    }
-  }
-
-  const loom_amdgpu_encoding_table_t* encoding_table =
-      loom_amdgpu_encoding_table_for_descriptor_set_ordinal(
-          descriptor_set->descriptor_set_ordinal);
-  for (uint16_t i = 0; i < descriptor_layout->encoding_field_value_count; ++i) {
-    const loom_low_encoding_field_value_t* field_value =
-        &descriptor_set->encoding_field_values
-             [descriptor_layout->encoding_field_value_start + i];
-    uint8_t source_index = 0;
-    if (!loom_amdgpu_source_encoding_field_index(field_value->encoding_field_id,
-                                                 &source_index)) {
-      continue;
-    }
-    if (field_value->value > UINT16_MAX || encoding_table == NULL) {
-      return loom_amdgpu_source_immediate_unsupported_shape(context);
-    }
-    const uint16_t source_selector = (uint16_t)field_value->value;
-    if (source_selector == encoding_table->source_literal) {
-      if (slots[source_index].kind ==
-          LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_IMMEDIATE) {
-        continue;
-      }
-      return loom_amdgpu_source_immediate_unsupported_shape(context);
-    }
-    if (!loom_amdgpu_occupy_source_immediate_slot(
-            slots, source_index, LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_FIXED,
-            source_selector)) {
-      return loom_amdgpu_source_immediate_unsupported_shape(context);
-    }
-  }
-
-  iree_host_size_t source_count = 0;
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(slots); ++i) {
-    if (slots[i].kind != LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_EMPTY) {
-      source_count = i + 1;
-    }
-  }
-  if (source_count == 0) {
-    return loom_amdgpu_source_immediate_unsupported_shape(context);
-  }
-  for (iree_host_size_t source_index = 0; source_index < source_count;
-       ++source_index) {
-    if (slots[source_index].kind == LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_EMPTY) {
-      return loom_amdgpu_source_immediate_unsupported_shape(context);
-    }
-  }
-
-  IREE_RETURN_IF_ERROR(
-      iree_string_builder_append_string(context->builder, base_mnemonic));
-  bool in_list = false;
-  if (!iree_any_bit_set(
-          loom_low_descriptor_operand(descriptor_set, descriptor, 0)->flags,
-          LOOM_LOW_OPERAND_FLAG_IMPLICIT)) {
-    IREE_RETURN_IF_ERROR(
-        loom_amdgpu_append_asm_form_separator(context, &in_list));
-    IREE_RETURN_IF_ERROR(loom_amdgpu_append_result(context, 0));
-  }
-  for (iree_host_size_t source_index = 0; source_index < source_count;
-       ++source_index) {
-    IREE_RETURN_IF_ERROR(
-        loom_amdgpu_append_asm_form_separator(context, &in_list));
-    switch (slots[source_index].kind) {
-      case LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_OPERAND: {
-        IREE_RETURN_IF_ERROR(
-            loom_amdgpu_append_operand(context, slots[source_index].value));
-        break;
-      }
-      case LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_IMMEDIATE: {
-        IREE_RETURN_IF_ERROR(loom_amdgpu_append_packet_immediate_i64(
-            context, slots[source_index].value));
-        break;
-      }
-      case LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_FIXED: {
-        IREE_RETURN_IF_ERROR(loom_amdgpu_append_fixed_source_selector(
-            context, encoding_table, slots[source_index].value));
-        break;
-      }
-      default:
-        return loom_amdgpu_source_immediate_unsupported_shape(context);
-    }
-  }
-  return iree_ok_status();
-}
-
-static const loom_amdgpu_assembly_packet_form_t kSource0ImmediatePacketForm = {
-    .value_count = 3,
-    .values =
-        {
-            LOOM_AMDGPU_ASM_VALUE_RESULT(0),
-            LOOM_AMDGPU_ASM_VALUE_IMMEDIATE_I64(0),
-            LOOM_AMDGPU_ASM_VALUE_OPERAND(0),
-        },
-};
-
-static const loom_amdgpu_assembly_packet_shape_t kSource0ImmediatePacketShape =
-    {
-        .result_count = 1,
-        .explicit_operand_count = 1,
-        .immediate_count = 1,
-};
-
-static iree_status_t loom_amdgpu_try_append_asm_form_rule_packet(
-    const loom_native_assembly_packet_context_t* context,
-    iree_string_view_t canonical_mnemonic, bool* out_matched) {
-  iree_string_view_t base_mnemonic = iree_string_view_empty();
-  uint8_t immediate_count = 0;
-  uint8_t immediate_source_indices[LOOM_AMDGPU_SOURCE_IMMEDIATE_SLOT_CAPACITY] =
-      {0};
-  if (loom_amdgpu_match_source_immediate_asm_form(
-          canonical_mnemonic, &base_mnemonic, &immediate_count,
-          immediate_source_indices)) {
-    *out_matched = true;
-    return loom_amdgpu_append_source_immediate_asm_form_packet(
-        context, base_mnemonic, immediate_count, immediate_source_indices);
-  }
-
-  *out_matched = false;
-  if (loom_amdgpu_source0_immediate_asm_form(canonical_mnemonic)) {
-    *out_matched = true;
-    if (!loom_amdgpu_assembly_packet_matches_shape(
-            context, &kSource0ImmediatePacketShape)) {
-      return loom_amdgpu_source_immediate_unsupported_shape(context);
-    }
-    return loom_amdgpu_append_assembly_packet_form(
-        context, &kSource0ImmediatePacketForm);
-  }
-  return iree_ok_status();
-}
-
-static bool loom_amdgpu_fma_mix_source_part_selectors(
-    iree_string_view_t source_part, uint8_t bit, uint8_t* op_sel,
-    uint8_t* op_sel_hi) {
-  if (iree_string_view_equal(source_part, IREE_SV("f32"))) {
-    return true;
-  }
-  if (iree_string_view_equal(source_part, IREE_SV("f16lo"))) {
-    *op_sel_hi |= bit;
-    return true;
-  }
-  if (iree_string_view_equal(source_part, IREE_SV("f16hi"))) {
-    *op_sel |= bit;
-    *op_sel_hi |= bit;
-    return true;
-  }
-  return false;
-}
-
-static bool loom_amdgpu_fma_mix_src2_literal_selectors(
-    iree_string_view_t mnemonic, uint8_t* out_op_sel, uint8_t* out_op_sel_hi) {
-  *out_op_sel = 0;
-  *out_op_sel_hi = 0;
-  if (!iree_string_view_consume_prefix(&mnemonic, IREE_SV("v_fma_mix_f32_")) ||
-      !iree_string_view_consume_suffix(&mnemonic, IREE_SV("_src2_lit"))) {
-    return false;
-  }
-
-  iree_string_view_t source_parts[3] = {0};
-  iree_string_view_t remaining = mnemonic;
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(source_parts); ++i) {
-    iree_string_view_t part = iree_string_view_empty();
-    if (i + 1 == IREE_ARRAYSIZE(source_parts)) {
-      part = remaining;
-      remaining = iree_string_view_empty();
-    } else if (iree_string_view_split(remaining, '_', &part, &remaining) < 0) {
-      return false;
-    }
-    source_parts[i] = part;
-  }
-  if (!iree_string_view_is_empty(remaining) ||
-      !iree_string_view_equal(source_parts[2], IREE_SV("f32"))) {
-    return false;
-  }
-
-  uint8_t op_sel = 0;
-  uint8_t op_sel_hi = 0;
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(source_parts); ++i) {
-    if (!loom_amdgpu_fma_mix_source_part_selectors(
-            source_parts[i], (uint8_t)(1u << i), &op_sel, &op_sel_hi)) {
-      return false;
-    }
-  }
-  *out_op_sel = op_sel;
-  *out_op_sel_hi = op_sel_hi;
-  return true;
-}
-
-static iree_status_t loom_amdgpu_append_fma_mix_selector_modifier(
-    const loom_native_assembly_packet_context_t* context,
-    iree_string_view_t name, uint8_t selectors) {
-  if (selectors == 0) {
-    return iree_ok_status();
-  }
-  return iree_string_builder_append_format(
-      context->builder, " %.*s:[%u,%u,%u]", (int)name.size, name.data,
-      selectors & 1u ? 1u : 0u, selectors & 2u ? 1u : 0u,
-      selectors & 4u ? 1u : 0u);
-}
-
-static iree_status_t loom_amdgpu_append_fma_mix_src2_literal_packet(
-    const loom_native_assembly_packet_context_t* context, uint8_t op_sel,
-    uint8_t op_sel_hi) {
-  IREE_RETURN_IF_ERROR(
-      iree_string_builder_append_cstring(context->builder, "v_fma_mix_f32 "));
-  IREE_RETURN_IF_ERROR(loom_amdgpu_append_result(context, 0));
-  IREE_RETURN_IF_ERROR(loom_amdgpu_append_comma(context));
-  IREE_RETURN_IF_ERROR(loom_amdgpu_append_operand(context, 0));
-  IREE_RETURN_IF_ERROR(loom_amdgpu_append_comma(context));
-  IREE_RETURN_IF_ERROR(loom_amdgpu_append_operand(context, 1));
-  IREE_RETURN_IF_ERROR(loom_amdgpu_append_comma(context));
-
-  const loom_amdgpu_descriptor_immediate_slots_t slots =
-      loom_amdgpu_descriptor_immediate_slots(
-          context->schedule->target.descriptor_set,
-          context->packet->descriptor);
-  const int64_t value =
-      loom_amdgpu_read_packet_immediate_by_index_i64(context, slots.literal);
-  IREE_RETURN_IF_ERROR(
-      iree_string_builder_append_format(context->builder, "%" PRId64, value));
-  IREE_RETURN_IF_ERROR(loom_amdgpu_append_fma_mix_selector_modifier(
-      context, IREE_SV("op_sel"), op_sel));
-  return loom_amdgpu_append_fma_mix_selector_modifier(
-      context, IREE_SV("op_sel_hi"), op_sel_hi);
-}
-
-static iree_status_t loom_amdgpu_try_append_mnemonic_rule_packet(
-    const loom_native_assembly_packet_context_t* context,
-    iree_string_view_t mnemonic, bool* out_matched) {
-  *out_matched = false;
-  uint8_t op_sel = 0;
-  uint8_t op_sel_hi = 0;
-  if (!loom_amdgpu_fma_mix_src2_literal_selectors(mnemonic, &op_sel,
-                                                  &op_sel_hi)) {
-    return iree_ok_status();
-  }
-  *out_matched = true;
-  return loom_amdgpu_append_fma_mix_src2_literal_packet(context, op_sel,
-                                                        op_sel_hi);
-}
-
 static iree_status_t loom_amdgpu_append_vopd_mnemonic(
     const loom_native_assembly_packet_context_t* context,
     iree_string_view_t mnemonic) {
@@ -2664,48 +2054,6 @@ static iree_status_t loom_amdgpu_append_vopd_pair_packet(
   return loom_amdgpu_append_vopd_component(context, &pair->y);
 }
 
-static iree_status_t loom_amdgpu_try_append_mnemonic_dispatch_packet(
-    const loom_native_assembly_packet_context_t* context, bool* out_matched) {
-  const iree_string_view_t mnemonic = loom_native_assembly_descriptor_string(
-      context->schedule->target.descriptor_set,
-      context->packet->descriptor->mnemonic_string_ref);
-  return loom_amdgpu_try_append_mnemonic_rule_packet(context, mnemonic,
-                                                     out_matched);
-}
-
-static iree_status_t loom_amdgpu_try_append_canonical_asm_form_dispatch_packet(
-    const loom_native_assembly_packet_context_t* context, bool* out_matched) {
-  *out_matched = false;
-  const loom_low_descriptor_view_t* descriptor_view =
-      loom_amdgpu_descriptor_view(context);
-  if (descriptor_view->canonical_asm_form_ordinal ==
-      LOOM_LOW_ASM_FORM_ORDINAL_NONE) {
-    return iree_ok_status();
-  }
-  const loom_low_asm_form_t* canonical_form =
-      loom_amdgpu_canonical_asm_form(context);
-  const loom_low_asm_layout_t* layout =
-      &context->schedule->target.descriptor_set
-           ->asm_layouts[canonical_form->layout_index];
-  if (layout->native_assembly_value_count > 0) {
-    // Explicit native values are the terminal canonical spelling. Leave them
-    // to the final canonical fallback after route-specific dispatchers run.
-    return iree_ok_status();
-  }
-  const iree_string_view_t canonical_mnemonic =
-      loom_native_assembly_descriptor_string(
-          context->schedule->target.descriptor_set,
-          canonical_form->mnemonic_string_ref);
-  return loom_amdgpu_try_append_asm_form_rule_packet(
-      context, canonical_mnemonic, out_matched);
-}
-
-static iree_status_t loom_amdgpu_try_append_effect_route_dispatch_packet(
-    const loom_native_assembly_packet_context_t* context, bool* out_matched) {
-  return loom_amdgpu_try_append_descriptor_packet_route(
-      context, loom_amdgpu_descriptor_packet_route_flags(context), out_matched);
-}
-
 static iree_status_t loom_amdgpu_append_symbol_address(
     const loom_native_assembly_packet_context_t* context) {
   const loom_low_allocation_assignment_t* result =
@@ -2749,24 +2097,10 @@ static iree_status_t loom_amdgpu_append_descriptor_packet(
           LOOM_AMDGPU_DESCRIPTOR_REF_S_MOV_B64_SYMBOL)) {
     return loom_amdgpu_append_symbol_address(context);
   }
-  bool matched = false;
-  IREE_RETURN_IF_ERROR(
-      loom_amdgpu_try_append_mnemonic_dispatch_packet(context, &matched));
-  if (matched) {
-    return iree_ok_status();
-  }
-  IREE_RETURN_IF_ERROR(
-      loom_amdgpu_try_append_canonical_asm_form_dispatch_packet(context,
-                                                                &matched));
-  if (matched) {
-    return iree_ok_status();
-  }
-  IREE_RETURN_IF_ERROR(
-      loom_amdgpu_try_append_effect_route_dispatch_packet(context, &matched));
-  if (matched) {
-    return iree_ok_status();
-  }
-  return loom_amdgpu_append_canonical_asm_form_packet(context);
+  const loom_amdgpu_descriptor_packet_route_flags_t flags =
+      loom_amdgpu_descriptor_packet_route_flags(context);
+  return loom_amdgpu_append_descriptor_packet_route(
+      context, loom_amdgpu_descriptor_packet_route_kind(flags));
 }
 
 static void loom_amdgpu_update_vgpr_msb_mode_after_descriptor(

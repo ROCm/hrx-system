@@ -728,7 +728,7 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @v_add_co_u32_uniform_lhs_gfx1
 }
 
 // ----
-  v_add_co_u32 v0, s[0:1], s0, v0
+  v_add_co_u32 v0, s0, s0, v0
   s_endpgm
 
 // ====
@@ -743,7 +743,7 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @v_add_co_u32_uniform_rhs_gfx1
 }
 
 // ----
-  v_add_co_u32 v0, s[0:1], v0, s0
+  v_add_co_u32 v0, s0, v0, s0
   s_endpgm
 
 // ====
@@ -758,7 +758,7 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @v_add_co_u32_vector_only_gfx1
 }
 
 // ----
-  v_add_co_u32 v0, s[0:1], v0, v1
+  v_add_co_u32 v0, s0, v0, v1
   s_endpgm
 
 // ====
@@ -773,7 +773,7 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @v_add_co_ci_u32_uniform_lhs_g
 }
 
 // ----
-  v_add_co_ci_u32 v0, s[0:1], s0, v0, s[2:3]
+  v_add_co_ci_u32 v0, s0, s0, v0, s2
   s_endpgm
 
 // ====
@@ -788,7 +788,7 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @v_add_co_ci_u32_uniform_rhs_g
 }
 
 // ----
-  v_add_co_ci_u32 v0, s[0:1], v0, s0, s[2:3]
+  v_add_co_ci_u32 v0, s0, v0, s0, s2
   s_endpgm
 
 // ====
@@ -803,7 +803,7 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @v_add_co_ci_u32_vector_only_g
 }
 
 // ----
-  v_add_co_ci_u32 v0, s[0:1], v0, v1, s[0:1]
+  v_add_co_ci_u32 v0, s0, v0, v1, s0
   s_endpgm
 
 // ====
@@ -818,7 +818,7 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @v_sub_co_u32_uniform_lhs_gfx1
 }
 
 // ----
-  v_sub_co_u32 v0, s[0:1], s0, v0
+  v_sub_co_u32 v0, s0, s0, v0
   s_endpgm
 
 // ====
@@ -833,7 +833,7 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @v_sub_co_u32_uniform_rhs_gfx1
 }
 
 // ----
-  v_sub_co_u32 v0, s[0:1], v0, s0
+  v_sub_co_u32 v0, s0, v0, s0
   s_endpgm
 
 // ====
@@ -848,7 +848,7 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @v_sub_co_u32_vector_only_gfx1
 }
 
 // ----
-  v_sub_co_u32 v0, s[0:1], v0, v1
+  v_sub_co_u32 v0, s0, v0, v1
   s_endpgm
 
 // ====
@@ -863,7 +863,7 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @v_sub_co_ci_u32_uniform_lhs_g
 }
 
 // ----
-  v_sub_co_ci_u32 v0, s[0:1], s0, v0, s[2:3]
+  v_sub_co_ci_u32 v0, s0, s0, v0, s2
   s_endpgm
 
 // ====
@@ -878,7 +878,7 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @v_sub_co_ci_u32_uniform_rhs_g
 }
 
 // ----
-  v_sub_co_ci_u32 v0, s[0:1], v0, s0, s[2:3]
+  v_sub_co_ci_u32 v0, s0, v0, s0, s2
   s_endpgm
 
 // ====
@@ -893,7 +893,7 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @v_sub_co_ci_u32_vector_only_g
 }
 
 // ----
-  v_sub_co_ci_u32 v0, s[0:1], v0, v1, s[0:1]
+  v_sub_co_ci_u32 v0, s0, v0, v1, s0
   s_endpgm
 
 // ====
@@ -1268,7 +1268,7 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @v_add_co_u32_uniform_lh
 }
 
 // ----
-  v_add_co_u32 v0, s[0:1], s0, v0
+  v_add_co_u32 v0, s0, s0, v0
   s_endpgm
 
 // ====
@@ -1283,7 +1283,7 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @v_add_co_u32_uniform_rh
 }
 
 // ----
-  v_add_co_u32 v0, s[0:1], v0, s0
+  v_add_co_u32 v0, s0, v0, s0
   s_endpgm
 
 // ====
@@ -1298,7 +1298,7 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @v_add_co_u32_vector_onl
 }
 
 // ----
-  v_add_co_u32 v0, s[0:1], v0, v1
+  v_add_co_u32 v0, s0, v0, v1
   s_endpgm
 
 // ====
@@ -1313,7 +1313,7 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @v_add_co_ci_u32_uniform
 }
 
 // ----
-  v_add_co_ci_u32 v0, s[0:1], s0, v0, s[2:3]
+  v_add_co_ci_u32 v0, s0, s0, v0, s2
   s_endpgm
 
 // ====
@@ -1328,7 +1328,7 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @v_add_co_ci_u32_uniform
 }
 
 // ----
-  v_add_co_ci_u32 v0, s[0:1], v0, s0, s[2:3]
+  v_add_co_ci_u32 v0, s0, v0, s0, s2
   s_endpgm
 
 // ====
@@ -1343,7 +1343,7 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @v_add_co_ci_u32_vector_
 }
 
 // ----
-  v_add_co_ci_u32 v0, s[0:1], v0, v1, s[0:1]
+  v_add_co_ci_u32 v0, s0, v0, v1, s0
   s_endpgm
 
 // ====
@@ -1358,7 +1358,7 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @v_sub_co_u32_uniform_lh
 }
 
 // ----
-  v_sub_co_u32 v0, s[0:1], s0, v0
+  v_sub_co_u32 v0, s0, s0, v0
   s_endpgm
 
 // ====
@@ -1373,7 +1373,7 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @v_sub_co_u32_uniform_rh
 }
 
 // ----
-  v_sub_co_u32 v0, s[0:1], v0, s0
+  v_sub_co_u32 v0, s0, v0, s0
   s_endpgm
 
 // ====
@@ -1388,7 +1388,7 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @v_sub_co_u32_vector_onl
 }
 
 // ----
-  v_sub_co_u32 v0, s[0:1], v0, v1
+  v_sub_co_u32 v0, s0, v0, v1
   s_endpgm
 
 // ====
@@ -1403,7 +1403,7 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @v_sub_co_ci_u32_uniform
 }
 
 // ----
-  v_sub_co_ci_u32 v0, s[0:1], s0, v0, s[2:3]
+  v_sub_co_ci_u32 v0, s0, s0, v0, s2
   s_endpgm
 
 // ====
@@ -1418,7 +1418,7 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @v_sub_co_ci_u32_uniform
 }
 
 // ----
-  v_sub_co_ci_u32 v0, s[0:1], v0, s0, s[2:3]
+  v_sub_co_ci_u32 v0, s0, v0, s0, s2
   s_endpgm
 
 // ====
@@ -1433,7 +1433,7 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @v_sub_co_ci_u32_vector_
 }
 
 // ----
-  v_sub_co_ci_u32 v0, s[0:1], v0, v1, s[0:1]
+  v_sub_co_ci_u32 v0, s0, v0, v1, s0
   s_endpgm
 
 // ====

@@ -157,7 +157,7 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_valu_dependency_del
 }
 
 // ----
-  v_lshl_add_u32_shift_imm v0, s0, v0, 10
+  v_lshl_add_u32 v0, s0, 10, v0
   s_add_u32 s0, s1, s1
   s_add_u32 s0, s0, s1
   s_add_u32 s0, s0, s1

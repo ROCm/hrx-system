@@ -33,10 +33,10 @@ low.func.def target<amdgpu.rdna3.core>(@target) @retained_mask_mode(%value: reg<
 }
 
 // ----
-  v_cmp_eq_i32 s[0:1], v0, v0
+  v_cmp_eq_i32 s0, v0, v0
   s_mov_b32 s2, 1
   s_delay_alu instid0(VALU_DEP_1)
-  v_cndmask_b32 v0, v0, v0, s[0:1]
+  v_cndmask_b32 v0, v0, v0, s0
   s_endpgm
 
 // ====
@@ -73,10 +73,10 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @retained_mask_mode(%value: re
 }
 
 // ----
-  v_cmp_eq_i32 s[0:1], v0, v0
+  v_cmp_eq_i32 s0, v0, v0
   s_mov_b32 s2, 1
   s_delay_alu instid0(VALU_DEP_1)
-  v_cndmask_b32 v0, v0, v0, s[0:1]
+  v_cndmask_b32 v0, v0, v0, s0
   s_endpgm
 
 // ====
@@ -113,10 +113,10 @@ low.func.def target<amdgpu.rdna4m.core>(@target) @retained_mask_mode(%value: reg
 }
 
 // ----
-  v_cmp_eq_i32 s[0:1], v0, v0
+  v_cmp_eq_i32 s0, v0, v0
   s_mov_b32 s2, 1
   s_delay_alu instid0(VALU_DEP_1)
-  v_cndmask_b32 v0, v0, v0, s[0:1]
+  v_cndmask_b32 v0, v0, v0, s0
   s_endpgm
 
 // ====
@@ -153,10 +153,10 @@ low.func.def target<amdgpu.gfx11.generic.core>(@target) @retained_mask_mode(%val
 }
 
 // ----
-  v_cmp_eq_i32 s[0:1], v0, v0
+  v_cmp_eq_i32 s0, v0, v0
   s_mov_b32 s2, 1
   s_delay_alu instid0(VALU_DEP_1)
-  v_cndmask_b32 v0, v0, v0, s[0:1]
+  v_cndmask_b32 v0, v0, v0, s0
   s_endpgm
 
 // ====
@@ -193,10 +193,10 @@ low.func.def target<amdgpu.rdna4.core>(@target) @retained_mask_mode(%value: reg<
 }
 
 // ----
-  v_cmp_eq_i32 s[0:1], v0, v0
+  v_cmp_eq_i32 s0, v0, v0
   s_mov_b32 s2, 1
   s_delay_alu instid0(VALU_DEP_1)
-  v_cndmask_b32 v0, v0, v0, s[0:1]
+  v_cndmask_b32 v0, v0, v0, s0
   s_endpgm
 
 // ====
@@ -213,10 +213,10 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @retained_mask_mode(%val
 }
 
 // ----
-  v_cmp_eq_i32 s[0:1], v0, v0
+  v_cmp_eq_i32 s0, v0, v0
   s_mov_b32 s2, 1
   s_delay_alu instid0(VALU_DEP_1)
-  v_cndmask_b32 v0, v0, v0, s[0:1]
+  v_cndmask_b32 v0, v0, v0, s0
   s_endpgm
 
 // ====

@@ -20,6 +20,7 @@ from loom.target.arch.amdgpu.contracts.materializers import (
     ADDRESS_SGPR64_MATERIALIZER,
     ADDRESS_VGPR64_MATERIALIZER,
     REGISTERS_VGPR_MATERIALIZER,
+    native_i1_mask_guards,
 )
 from loom.target.arch.amdgpu.contracts.memory import BYTE_ADDRESSABLE_SCALAR_ELEMENTS
 from loom.target.arch.amdgpu.descriptors import build_amdgpu_contract_descriptor_set
@@ -236,8 +237,7 @@ def _mask_null_compare_rule(bank: str, unit_count: int) -> DescriptorRule:
             Guard.value_type("result", Scalar("i1")),
             Guard.low_value_register_class("buffer", f"amdgpu.{bank}"),
             Guard.low_value_register_unit_count("buffer", unit_count),
-            Guard.low_value_register_class("result", "amdgpu.sgpr"),
-            Guard.low_value_register_unit_count("result", 2),
+            *native_i1_mask_guards("result"),
         ),
         emit=tuple(emit),
     )
@@ -417,15 +417,17 @@ def _address_rules() -> Iterator[DescriptorRule]:
     for (spaces, units), (bank, result_kind), predicate in product(
         _DOMAINS, (("sgpr", "scc"), ("sgpr", "bool"), ("vgpr", "mask")), ("eq", "ne")
     ):
-        guards = [
-            Guard.enum_attr_equals("predicate", predicate),
-            Guard.low_value_register_class(
-                "result", "amdgpu.scc" if result_kind == "scc" else "amdgpu.sgpr"
-            ),
-            Guard.low_value_register_unit_count(
-                "result", 2 if result_kind == "mask" else 1
-            ),
-        ]
+        result_guards = (
+            native_i1_mask_guards("result")
+            if result_kind == "mask"
+            else (
+                Guard.low_value_register_class(
+                    "result", "amdgpu.scc" if result_kind == "scc" else "amdgpu.sgpr"
+                ),
+                Guard.low_value_register_unit_count("result", 1),
+            )
+        )
+        guards = [Guard.enum_attr_equals("predicate", predicate), *result_guards]
         for side in ("lhs", "rhs"):
             guards.extend(
                 (
@@ -534,8 +536,7 @@ def _cross_domain_address_rules() -> Iterator[DescriptorRule]:
                     Guard.value_memory_space("rhs", right_spaces),
                     Guard.low_value_register_unit_count("lhs", left_units),
                     Guard.low_value_register_unit_count("rhs", right_units),
-                    Guard.low_value_register_class("result", "amdgpu.sgpr"),
-                    Guard.low_value_register_unit_count("result", 2),
+                    *native_i1_mask_guards("result"),
                     *(
                         Guard.value_materializable(
                             side, REGISTERS_VGPR_MATERIALIZER.name

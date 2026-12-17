@@ -94,10 +94,10 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_wmma_concat_resourc
 }
 
 // ----
-  v_and_b32 v1, 15, v0
-  v_lshlrev_b32 v0, 2, v0
+  v_and_b32 v1, lit(0xf), v0
+  v_lshlrev_b32 v0, lit(0x2), v0
   s_delay_alu instid0(VALU_DEP_2)
-  v_lshlrev_b32 v1, 5, v1
+  v_lshlrev_b32 v1, lit(0x5), v1
   global_load_b32 v8, v0, s[4:5] offset:0
   global_load_b32 v9, v0, s[4:5] offset:128
   global_load_b32 v10, v0, s[4:5] offset:256

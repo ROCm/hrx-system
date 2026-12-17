@@ -1,0 +1,75 @@
+// A wave32 compare names one mask SGPR and a full 64-bit data pair.
+// Scalar mask arithmetic acts on both words and writes SCC implicitly.
+// RUN: emit amdgpu-assembly @wide_comparison
+
+amdgpu.target<gfx1100> @target {subgroup_size = 32}
+
+low.func.def target<amdgpu.rdna3.core>(@target) @wide_comparison(%value: reg<amdgpu.vgpr x2>, %limit: reg<amdgpu.sgpr x2>, %active: reg<amdgpu.sgpr x2>, %fallback: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %below = v_cmp_lt_i64 %value, %limit
+  %mask, %nonzero = s_and_b64_scc %below, %active
+  %result = v_cndmask_b32_src1_inline %fallback, %mask {true_value = 1}
+  return %result
+}
+
+// ----
+  v_cmp_lt_i64 s0, v[0:1], s[0:1]
+  s_delay_alu instid0(VALU_DEP_1)
+  s_and_b64 s[0:1], s[0:1], s[2:3]
+  v_cndmask_b32 v0, v2, 1, s0
+  s_endpgm
+
+// ====
+
+// The move can inline 1, but these selected literal packets reserve a word
+// even for the bit pattern of 2.0f or the same small integer.
+// RUN: emit amdgpu-assembly @literal_select
+
+amdgpu.target<gfx1100> @target {subgroup_size = 32}
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @literal_select(%active: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %one = v_mov_b32 1
+  %selected = v_cndmask_b32_src0_lit %one, %active, 1073741824
+  %result = v_add_u32_lit %selected, 1
+  return %result
+}
+
+// ----
+  v_mov_b32 v0, 1
+  s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
+  v_cndmask_b32 v0, lit(0x40000000), v0, s0
+  v_add_u32 v0, lit(0x1), v0
+  s_endpgm
+
+// ====
+
+// The class bitmap is the second source, even when encoded as a literal.
+// RUN: emit amdgpu-assembly @classify_halves
+
+amdgpu.target<gfx1100> @target {subgroup_size = 32}
+
+low.func.def target<amdgpu.rdna3.core>(@target) @classify_halves(%packed: reg<amdgpu.vgpr>) -> (reg<amdgpu.sgpr x2>, reg<amdgpu.sgpr x2>) asm {
+  %low = v_cmp_class_f16_classes_inline %packed {classes = 3}
+  %high = v_cmp_class_f16_input_high_classes_lit %packed, 512
+  return %low, %high
+}
+
+// ----
+  v_cmp_class_f16 s0, v0, 3
+  v_cmp_class_f16 s2, v0.h, lit(0x200)
+  s_endpgm
+
+// ====
+
+// SDWA selects the upper half of the input and the full class bitmap.
+// RUN: emit amdgpu-assembly @classify_high
+
+amdgpu.target<gfx942> @target {subgroup_size = 64}
+
+low.func.def target<amdgpu.cdna3.core>(@target) @classify_high(%packed: reg<amdgpu.vgpr>, %classes: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr x2>) asm {
+  %mask = v_cmp_class_f16_input_high_sdwa %packed, %classes
+  return %mask
+}
+
+// ----
+  v_cmp_class_f16_sdwa s[0:1], v0, s0 src0_sel:WORD_1 src1_sel:DWORD
+  s_endpgm

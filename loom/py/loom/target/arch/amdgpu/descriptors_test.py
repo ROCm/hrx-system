@@ -83,6 +83,7 @@ from loom.target.arch.amdgpu.descriptors import (
     _SCHEDULE_WMMA,
     _SOURCE_INLINE_F32_ENCODING_ID,
     _SOURCE_INLINE_U32_ENCODING_ID,
+    _SOURCE_LITERAL_U32_ENCODING_ID,
     _VBUFFER_SOFFSET_NULL,
     _WAIT_COUNTER_ASYNC_ENCODING_ID,
     _WAIT_COUNTER_TENSOR_ENCODING_ID,
@@ -182,6 +183,7 @@ from loom.target.arch.amdgpu.encoding import (
     AmdgpuRegisterEncodingAdapter,
     AmdgpuVgprMsbSlot,
     amdgpu_dpp_control_is_valid,
+    amdgpu_encoding_field_name,
     amdgpu_gfx125x_vgpr_msb_slot,
 )
 from loom.target.arch.amdgpu.isa_xml import AmdgpuIsaEncoding, AmdgpuIsaSpec
@@ -3774,6 +3776,47 @@ def test_vop3_integer_mad_uses_inline_then_literal_operand_forms() -> None:
             assert inline.immediate_fields == (field,)
             assert len(inline.immediates) == 1
             assert inline.immediates[0].encoding_id == _SOURCE_INLINE_U32_ENCODING_ID
+
+
+@pytest.mark.parametrize("target", _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS)
+def test_native_predicate_sources_match_the_encoded_slots(target) -> None:
+    # A compact VOPC equality can commute a right-hand immediate into SRC0.
+    # The native operands must follow the encoding even when Low keeps that
+    # immediate on the right.
+    for overlay in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].overlay_rows():
+        if not overlay.immediates or not overlay.instruction_name.startswith(
+            ("V_CMP_", "V_CNDMASK_")
+        ):
+            continue
+        fields = {
+            operand.xml_field_name: operand.descriptor_operand.field_name
+            for operand in overlay.operands
+        }
+        for i, immediate in enumerate(overlay.immediates):
+            if overlay.immediate_fields:
+                field = overlay.immediate_fields[i]
+            elif immediate.encoding_field_id:
+                field = amdgpu_encoding_field_name(immediate.encoding_field_id)
+            else:
+                continue
+            if field == "LITERAL":
+                assert immediate.encoding_id == _SOURCE_LITERAL_U32_ENCODING_ID
+            fields[field] = immediate.field_name
+        for field, value in overlay.fixed_encoding_fields:
+            if (
+                isinstance(value, AmdgpuOperandPredefinedValueRef)
+                and value.value_name == "SRC_LITERAL"
+            ):
+                fields[field] = fields["LITERAL"]
+
+        assert overlay.asm_forms, overlay.descriptor_key
+        values = overlay.asm_forms[0].native_assembly_values
+        for i in range(3):
+            for field in (f"SRC{i}", f"VSRC{i}"):
+                if field in fields:
+                    assert values[1 + i].field_name == fields[field], (
+                        overlay.descriptor_key
+                    )
 
 
 def test_vop3_mixed_inline_literal_immediates_name_both_encoding_fields() -> None:

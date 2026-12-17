@@ -27,13 +27,13 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @poll(%address: reg<amdgpu.vgp
 .Lbb1:
   global_load_b32 v2, v0, s[0:1] offset:0 glc
   s_waitcnt vmcnt(0) lgkmcnt(63)
-  v_cmp_eq_i32 s[6:7], v2, v1
+  v_cmp_eq_i32 s6, v2, v1
   s_delay_alu instid0(VALU_DEP_1)
   s_cmp_eq_i32 s6, s4
   s_delay_alu instid0(SALU_CYCLE_1)
   s_cbranch_scc0 .Lbb1
 .Lbb2:
-  v_add_u32 v1, 1, v2
+  v_add_u32 v1, lit(0x1), v2
   global_store_b32 v0, v1, s[2:3] offset:0
   s_waitcnt_vscnt vscnt(0)
   s_endpgm

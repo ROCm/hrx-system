@@ -147,6 +147,16 @@ def _v_bcnt_u32_b32_src1_zero_overlay() -> AmdgpuDescriptorOverlay:
             AmdgpuOperandOverlay("VDST", _vgpr_result()),
             AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("input")),
         ),
+        asm_forms=_asm(
+            native_assembly_mnemonic="v_bcnt_u32_b32",
+            results=("dst",),
+            operands=("input",),
+            native_assembly_values=(
+                _native_result("dst"),
+                _native_operand("input"),
+                _native_literal("0"),
+            ),
+        ),
         fixed_encoding_fields=(("SRC1", _predefined("0", "OPR_SRC")),),
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
     )

@@ -12,16 +12,18 @@ from loom.dialect.buffer import defs as buffer
 from loom.dialect.index import defs as index
 from loom.dialect.scalar import comparison as scalar
 from loom.dialect.vector import defs as vector
-from loom.dsl import Op
+from loom.dsl import I1, Op
 from loom.target.arch.amdgpu.contracts.buffer import AMDGPU_BUFFER_CONTRACT_FRAGMENT
 from loom.target.arch.amdgpu.contracts.compare import (
     AMDGPU_COMPARE_CONTRACT_DIALECT_OPS,
     AMDGPU_COMPARE_CONTRACT_FRAGMENT,
 )
+from loom.target.contract_fragments import iter_contract_fragment_registrations
 from loom.target.contracts import (
     CompiledLowerRuleSet,
     DescriptorRule,
     EmitDescriptorOp,
+    Guard,
     GuardKind,
     LowerRule,
     Scalar,
@@ -54,6 +56,49 @@ def _descriptor_sequences(
         )
         for rule in _rules_for_source_op(compiled, source_op)
     )
+
+
+def test_native_mask_results_require_the_descriptor_register_shape() -> None:
+    # A source i1 can also be a saved uniform Boolean in a single SGPR.
+    # Check every direct binding, including carry/borrow and bitwise results.
+    rules = (
+        rule
+        for registration in iter_contract_fragment_registrations()
+        if registration.key.startswith("amdgpu.")
+        for rule in registration.load().cases
+        if isinstance(rule, DescriptorRule)
+    )
+    for rule in rules:
+        predicates = {
+            result.name
+            for result in rule.source_op.results
+            if result.type_constraint is I1
+            or Guard.value_type(result.name, Scalar("i1")) in rule.guards
+        }
+        if not predicates:
+            continue
+        for emit in rule.emit:
+            if not isinstance(emit, EmitDescriptorOp):
+                continue
+            for operand in emit.descriptor.operands:
+                result = emit.results.get(operand.field_name)
+                if (
+                    result is None
+                    or result.kind is not SourceValueKind.RESULT
+                    or result.field not in predicates
+                    or operand.unit_count != 2
+                ):
+                    continue
+                (alternative,) = operand.reg_alts
+                assert alternative.reg_class == "amdgpu.sgpr", emit.descriptor.key
+                shape = (
+                    Guard.low_value_register_class(result.field, alternative.reg_class),
+                    Guard.low_value_register_unit_count(
+                        result.field, operand.unit_count
+                    ),
+                )
+                for guard in shape:
+                    assert guard in rule.guards, (emit.descriptor.key, guard)
 
 
 def test_scalar_float_classification_selects_cheapest_constant_form() -> None:

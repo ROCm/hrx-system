@@ -742,6 +742,7 @@ _ADDRESS_OFFSET_QWORD_STRIDE64_ENCODING_ID = 5
 _ADDRESS_OFFSET_DS16_ENCODING_ID = 6
 _SOURCE_INLINE_U32_ENCODING_ID = 7
 _SOURCE_INLINE_F32_ENCODING_ID = 8
+_SOURCE_LITERAL_U32_ENCODING_ID = 9
 _WAIT_COUNTER_VMEM_ENCODING_ID = 16
 _WAIT_COUNTER_LGKM_ENCODING_ID = 17
 _WAIT_COUNTER_VMEM_LOAD_ENCODING_ID = 18
@@ -1335,6 +1336,31 @@ def _native_i64_immediate(field_name: str) -> NativeAsmValue:
     return NativeAsmValue(NativeAsmValueKind.IMMEDIATE_I64, field_name=field_name)
 
 
+def _v_source_immediate_asm(
+    native_mnemonic: str,
+    source_field: str,
+    *,
+    operands: tuple[str, ...],
+    mnemonic: str | None = None,
+    result: str = "dst",
+    immediate: str = "imm32",
+    named_immediate: bool = False,
+) -> tuple[AsmForm, ...]:
+    """Place the immediate in its encoded source slot in native assembly."""
+    sources = [_native_operand(name) for name in operands]
+    source_index = ("SRC0", "SRC1", "SRC2")[: len(sources) + 1].index(source_field)
+    sources.insert(source_index, _native_i64_immediate(immediate))
+    return _asm(
+        mnemonic=mnemonic,
+        native_assembly_mnemonic=native_mnemonic,
+        results=(result,),
+        operands=operands,
+        immediates=(immediate,),
+        named_immediates=named_immediate,
+        native_assembly_values=(_native_result(result), *sources),
+    )
+
+
 def _native_unsigned_hex_immediate(field_name: str, bit_width: int) -> NativeAsmValue:
     return NativeAsmValue(
         NativeAsmValueKind.IMMEDIATE_UNSIGNED_HEX,
@@ -1909,7 +1935,9 @@ _DPP_BANK_MASK_IMMEDIATE = Immediate(
 )
 
 _LITERAL_U32_IMMEDIATE = replace(
-    _U32_IMMEDIATE, encoding_field_id=amdgpu_encoding_field_id("LITERAL")
+    _U32_IMMEDIATE,
+    encoding_field_id=amdgpu_encoding_field_id("LITERAL"),
+    encoding_id=_SOURCE_LITERAL_U32_ENCODING_ID,
 )
 
 _HAL_BUFFER_DESCRIPTOR_EXTENT_IMMEDIATE = Immediate(
@@ -3765,6 +3793,7 @@ __all__ = (
     "_SOURCE_INLINE_U32_16_IMMEDIATE",
     "_SOURCE_INLINE_U32_ENCODING_ID",
     "_SOURCE_INLINE_U32_IMMEDIATE",
+    "_SOURCE_LITERAL_U32_ENCODING_ID",
     "_STORECNT_IMMEDIATE",
     "_U24_SOURCE_SIZE_REASON",
     "_U32_IMMEDIATE",
@@ -3900,6 +3929,7 @@ __all__ = (
     "_source_inline_u32_immediate",
     "_stack_memory_effect",
     "_u32_immediate",
+    "_v_source_immediate_asm",
     "_vcc_input",
     "_vcc_output",
     "_vcc_predicate",

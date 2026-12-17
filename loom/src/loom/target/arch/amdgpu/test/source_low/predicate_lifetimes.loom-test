@@ -257,3 +257,114 @@ low.kernel.def target<amdgpu.rdna3_5.core>(@target) abi_layout({constant_count =
   global_store_b32_saddr %25, %word, %outputs
   return
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+amdgpu.target<gfx11-generic> @target {subgroup_size = 32}
+
+// A signed test of an unsigned count must preserve bit 31. Save the uniform
+// result across the branch, then combine it with a genuine inline lane mask.
+kernel.def target(@target) @saved_count_and_lane() {
+  %unit = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%size, %unit, %unit) : index
+} launch(%count: i32, %output: buffer) {
+  %lane = kernel.workitem.id<x> : index
+  %base = index.constant 0 : offset
+  %results = buffer.view %output[%base] : buffer -> view<2x64xi32>
+  %positive = scalar.extui %count : i32 to i64
+  %rows = index.cast %positive : i64 to index
+  %c4 = index.constant 4 : index
+  %active = index.cmp sgt, %rows, %c4 : index
+  scf.if %active {
+    view.store %count, %results[0, %lane] : i32, view<2x64xi32>
+  }
+  %first = index.cmp ult, %lane, %c4 : index
+  %both = scalar.andi %active, %first : i1
+  %flag = scalar.extui %both : i1 to i32
+  view.store %flag, %results[1, %lane] : i32, view<2x64xi32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_count = 1, direct_arg_count = 1, direct_arg_names = {arg0 = "count"}, direct_arg_offsets = [0], direct_arg_parameter_indices = [0], direct_arg_sizes = [4], parameter_count = 2, resource_count = 1, resource_offsets = [8], resource_parameter_indices = [1], uses_kernarg_segment_ptr = true}) workgroup_size(64, 1, 1) workgroup_count(1, 1, 1) @saved_count_and_lane(%count: reg<amdgpu.sgpr>) asm {
+  %lane = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %results = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %c4 = s_mov_b32 4
+  %30 = s_mov_b32 0
+  %39 = s_xor_b32_lit %30, 2147483648
+  %41 = s_cmp_gt_u32 %count, %c4
+  %42, %43 = s_subb_u32 %39, %39, %41
+  %45 = s_mov_b32 1
+  %active = s_cselect_b32 %45, %30, %43
+  %48 = s_cmp_lg_i32 %active, %30
+  low.cond_br %48, ^_bb1, ^_bb2 : reg<amdgpu.scc>
+^_bb1:
+  %49 = v_mov_b32_copy %count
+  %50 = v_lshlrev_b32_src0_inline %lane, 2
+  global_store_b32_saddr %50, %49, %results
+  low.br ^_bb2
+^_bb2:
+  %first = v_cmp_lt_u32_src1_inline %lane {rhs = 4}
+  %53 = s_cmp_lg_i32_src1_inline %active {rhs = 0}
+  %54 = slice %first[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %55 = s_cselect_b32 %54, %30, %53
+  %56 = slice %first[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %57 = s_cselect_b32 %56, %30, %53
+  %both = concat(%55, %57) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %flag = v_cndmask_b32_src0_lit_src1_inline %both {imm32 = 0, true_value = 1}
+  %62 = v_lshlrev_b32_src0_inline %lane, 2
+  global_store_b32_saddr %62, %flag, %results {offset = 256}
+  return
+}
+
+// ====
+
+// RUN: emit source-low output=low
+
+amdgpu.target<gfx942> @target {subgroup_size = 64}
+
+// The outer comparison has an inline left operand. Its result must survive
+// the inner comparison, which uses the scalar condition bit directly.
+kernel.def target(@target) @nested_window_budget() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%count: i64, %output: buffer) {
+  %base = index.constant 0 : offset
+  %counts = buffer.view %output[%base] : buffer -> view<1xi32>
+  %bounded = scalar.assume %count [range(%count, 0, 8589934591)] : i64
+  %rows = index.cast %bounded : i64 to offset
+  %limit = index.constant 64 : offset
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %full = index.cmp ule, %limit, %rows : offset
+  %nonempty = index.cmp ne, %rows, %base : offset
+  %available = scf.select %nonempty, %c1, %c0 : i32
+  %tail = scf.select %full, %c0, %available : i32
+  view.store %tail, %counts[0] : i32, view<1xi32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.cdna3.core>(@target) abi_layout({constant_count = 2, direct_arg_count = 1, direct_arg_names = {arg0 = "count"}, direct_arg_offsets = [0], direct_arg_parameter_indices = [0], direct_arg_sizes = [8], parameter_count = 2, resource_count = 1, resource_offsets = [8], resource_parameter_indices = [1], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @nested_window_budget(%rows: reg<amdgpu.sgpr x2>) asm {
+  %counts = resource<hal_binding> {extent = 4, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %base = s_mov_b32 0
+  %limit = s_mov_b32 64
+  %c1 = s_mov_b32 1
+  %26 = slice %rows[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %27 = slice %rows[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %28 = s_cmp_le_u32 %limit, %26
+  %29, %30 = s_subb_u32 %base, %27, %28
+  %full = s_cselect_b32 %c1, %base, %30
+  %35 = concat(%base, %base) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %nonempty = s_cmp_lg_u64 %rows, %35
+  %available = s_cselect_b32 %c1, %base, %nonempty
+  %38 = s_cmp_lg_i32_src1_inline %full {rhs = 0}
+  %tail = s_cselect_b32 %base, %available, %38
+  %40 = v_mov_b32_copy %tail
+  %41 = v_mov_b32 0
+  global_store_dword_saddr %41, %40, %counts
+  return
+}

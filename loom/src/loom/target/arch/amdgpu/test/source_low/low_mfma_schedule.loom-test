@@ -194,10 +194,10 @@ low.func.def target<amdgpu.cdna3.core>(@target) @gfx942_fp8_materialized_bf16_tw
   v_and_b32 v3, 1, v3
   v_and_b32 v16, 1, v16
   v_and_b32 v17, 1, v17
-  v_add_u32 v1, 32767, v1
-  v_add_u32 v3, 32767, v3
-  v_add_u32 v16, 32767, v16
-  v_add_u32 v17, 32767, v17
+  v_add_u32 v1, lit(0x7fff), v1
+  v_add_u32 v3, lit(0x7fff), v3
+  v_add_u32 v16, lit(0x7fff), v16
+  v_add_u32 v17, lit(0x7fff), v17
   v_add_u32 v1, v12, v1
   v_add_u32 v3, v13, v3
   v_add_u32 v12, v14, v16
@@ -222,10 +222,10 @@ low.func.def target<amdgpu.cdna3.core>(@target) @gfx942_fp8_materialized_bf16_tw
   v_and_b32 v12, 1, v12
   v_and_b32 v13, 1, v13
   v_and_b32 v14, 1, v14
-  v_add_u32 v1, 32767, v1
-  v_add_u32 v12, 32767, v12
-  v_add_u32 v13, 32767, v13
-  v_add_u32 v14, 32767, v14
+  v_add_u32 v1, lit(0x7fff), v1
+  v_add_u32 v12, lit(0x7fff), v12
+  v_add_u32 v13, lit(0x7fff), v13
+  v_add_u32 v14, lit(0x7fff), v14
   v_add_u32 v1, v2, v1
   v_add_u32 v2, v3, v12
   v_add_u32 v3, v4, v13

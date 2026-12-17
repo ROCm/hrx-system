@@ -13,7 +13,7 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_constants(%resource
   v_mov_b32 v1, 9
   s_mov_b32 s4, 7
   s_delay_alu instid0(VALU_DEP_1)
-  v_add_u32 v1, 123, v1
+  v_add_u32 v1, lit(0x7b), v1
   buffer_store_dword v1, v0, s[0:3], s4 offen offset:12
   s_waitcnt_vscnt vscnt(0)
   s_endpgm
@@ -272,13 +272,13 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_fma_mix_f16_lanes(%
   ds_load_u16_d16 v3, v2 offset:0
   ds_load_u16_d16_hi v3, v2 offset:2
   s_waitcnt vmcnt(63) lgkmcnt(1)
-  v_fma_mix_f32_f16lo_f32_f32 v4, v3, v0, v1
+  v_fma_mix_f32 v4, v3, v0, v1 op_sel_hi:[1,0,0]
   s_waitcnt vmcnt(63) lgkmcnt(0)
   s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
-  v_fma_mix_f32_f16hi_f32_f32 v4, v3, v4, v1
-  v_fma_mix_f32_f32_f16hi_f32 v0, v0, v3, v4
+  v_fma_mix_f32 v4, v3, v4, v1 op_sel:[1,0,0] op_sel_hi:[1,0,0]
+  v_fma_mix_f32 v0, v0, v3, v4 op_sel:[0,1,0] op_sel_hi:[0,1,0]
   s_delay_alu instid0(VALU_DEP_1)
-  v_fma_mix_f32_f32_f32_f16lo v0, v0, v1, v3
+  v_fma_mix_f32 v0, v0, v1, v3 op_sel_hi:[0,0,1]
   ds_write_b32 v2, v0 offset:0
   s_endpgm
 
@@ -302,13 +302,13 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_fma_mix_f16_lanes_a
   ds_load_u16_d16 v3, v2 offset:0
   ds_load_u16_d16_hi v3, v2 offset:2
   s_waitcnt vmcnt(63) lgkmcnt(1)
-  v_fma_mix_f32_f16lo_f32_f32 v4, v3, v0, v1
+  v_fma_mix_f32 v4, v3, v0, v1 op_sel_hi:[1,0,0]
   s_waitcnt vmcnt(63) lgkmcnt(0)
   s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
-  v_fma_mix_f32_f16hi_f32_f32 v4, v3, v4, v1
-  v_fma_mix_f32_f32_f16hi_f32 v0, v0, v3, v4
+  v_fma_mix_f32 v4, v3, v4, v1 op_sel:[1,0,0] op_sel_hi:[1,0,0]
+  v_fma_mix_f32 v0, v0, v3, v4 op_sel:[0,1,0] op_sel_hi:[0,1,0]
   s_delay_alu instid0(VALU_DEP_1)
-  v_fma_mix_f32_f32_f32_f16lo v0, v0, v1, v3
+  v_fma_mix_f32 v0, v0, v1, v3 op_sel_hi:[0,0,1]
   ds_write_b32 v2, v0 offset:0
   s_endpgm
 
@@ -331,11 +331,11 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_d16_high_consumer_b
   ds_load_u16_d16 v3, v2 offset:0
   ds_load_u16_d16_hi v3, v2 offset:2
   s_waitcnt vmcnt(63) lgkmcnt(0)
-  v_fma_mix_f32_f16hi_f32_f32 v0, v3, v0, v1
+  v_fma_mix_f32 v0, v3, v0, v1 op_sel:[1,0,0] op_sel_hi:[1,0,0]
   ds_load_u16_d16_hi v3, v2 offset:4
   s_waitcnt vmcnt(63) lgkmcnt(0)
   s_delay_alu instid0(VALU_DEP_1)
-  v_fma_mix_f32_f16hi_f32_f32 v0, v3, v0, v1
+  v_fma_mix_f32 v0, v3, v0, v1 op_sel:[1,0,0] op_sel_hi:[1,0,0]
   ds_write_b32 v2, v0 offset:0
   s_endpgm
 
@@ -362,7 +362,7 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_d16_full_consumer_b
   ds_load_u16_d16_hi v3, v2 offset:4
   s_waitcnt vmcnt(63) lgkmcnt(0)
   s_delay_alu instid0(VALU_DEP_1)
-  v_fma_mix_f32_f16hi_f32_f32 v0, v3, v0, v1
+  v_fma_mix_f32 v0, v3, v0, v1 op_sel:[1,0,0] op_sel_hi:[1,0,0]
   ds_write_b32 v2, v0 offset:0
   s_endpgm
 
@@ -377,7 +377,7 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_fma_mix_source2_lit
 }
 
 // ----
-  v_fma_mix_f32 v0, v0, v1, 0 op_sel_hi:[0,1,0]
+  v_fma_mix_f32 v0, v0, v1, lit(0x0) op_sel_hi:[0,1,0]
   s_endpgm
 
 // ====
@@ -391,7 +391,7 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_fma_mix_source0_hal
 }
 
 // ----
-  v_fma_mix_f32 v0, v0, v1, 0 op_sel_hi:[1,0,0]
+  v_fma_mix_f32 v0, v0, v1, lit(0x0) op_sel_hi:[1,0,0]
   s_endpgm
 
 // ====
@@ -405,12 +405,12 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_fma_mix_source2_lit
 }
 
 // ----
-  v_fma_mix_f32 v0, v0, v1, 0 op_sel_hi:[0,1,0]
+  v_fma_mix_f32 v0, v0, v1, lit(0x0) op_sel_hi:[0,1,0]
   s_endpgm
 
 // ====
 
-// RUN: emit amdgpu-assembly @gfx11_fma_mix_half_result_lanes
+// RUN: emit amdgpu-native-words @gfx11_fma_mix_half_result_lanes
 amdgpu.target<gfx1100> @gfx11_target
 
 low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_fma_mix_half_result_lanes(%acc: reg<amdgpu.vgpr>, %a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %c: reg<amdgpu.vgpr>) asm {
@@ -421,11 +421,14 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_fma_mix_half_result
 }
 
 // ----
-  v_fma_mixlo_f16_f32_f32_f32 v0, v2, v3, v1
-  s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
-  v_fma_mixhi_f16_f16lo_f32_f32 v0, v2, v3, v1
-  v_fma_mixlo_f16_f16lo_f32_f16hi v0, v2, v3, v2
-  s_endpgm
+0xCC210000
+0x04060702
+0xBF870091
+0xCC220000
+0x0C060702
+0xCC216000
+0x0C0A0702
+0xBFB00000
 
 // ====
 
@@ -440,10 +443,10 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_fma_mix_half_result
 }
 
 // ----
-  v_fma_mixlo_f16_f32_f32_f32 v0, v2, v3, v1
+  v_fma_mixlo_f16 v0, v2, v3, v1
   s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
-  v_fma_mixhi_f16_f16lo_f32_f32 v0, v2, v3, v1
-  v_fma_mixlo_f16_f16lo_f32_f16hi v0, v2, v3, v2
+  v_fma_mixhi_f16 v0, v2, v3, v1 op_sel_hi:[1,0,0]
+  v_fma_mixlo_f16 v0, v2, v3, v2 op_sel:[0,0,1] op_sel_hi:[1,0,1]
   s_endpgm
 
 // ====
@@ -479,9 +482,9 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_packed_fma_mad_lite
 }
 
 // ----
-  v_pk_fma_f16 v3, v0, v1, 1006632960
-  v_pk_mad_i16 v0, v0, 305419896, v2
-  v_pk_mad_u16 v0, 305419896, v1, v2
+  v_pk_fma_f16 v3, v0, v1, lit(0x3c000000)
+  v_pk_mad_i16 v0, v0, lit(0x12345678), v2
+  v_pk_mad_u16 v0, lit(0x12345678), v1, v2
   s_endpgm
 
 // ====
@@ -495,7 +498,7 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_perm_zero_source_se
 }
 
 // ----
-  v_perm_b32 v0, v0, 0, 327684
+  v_perm_b32 v0, v0, 0, lit(0x50004)
   s_endpgm
 
 // ====
@@ -562,7 +565,7 @@ low.func.def target<amdgpu.cdna3.core>(@gfx942_target) @gfx942_packed_fma_f32_as
 
 // ====
 
-// RUN: emit amdgpu-assembly @gfx942_mad_mix_half_result_lanes
+// RUN: emit amdgpu-native-words @gfx942_mad_mix_half_result_lanes
 amdgpu.target<gfx942> @gfx942_target
 
 low.func.def target<amdgpu.cdna3.core>(@gfx942_target) @gfx942_mad_mix_half_result_lanes(%acc: reg<amdgpu.vgpr>, %a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %c: reg<amdgpu.vgpr>) asm {
@@ -573,10 +576,13 @@ low.func.def target<amdgpu.cdna3.core>(@gfx942_target) @gfx942_mad_mix_half_resu
 }
 
 // ----
-  v_mad_mixlo_f16_f32_f32_f32 v0, v2, v3, v1
-  v_mad_mixhi_f16_f16lo_f32_f32 v0, v2, v3, v1
-  v_mad_mix_f32_f16lo_f32_f16hi v0, v2, v3, v0
-  s_endpgm
+0xD3A10000
+0x04060702
+0xD3A20000
+0x0C060702
+0xD3A06000
+0x0C020702
+0xBF810000
 
 // ====
 
@@ -591,9 +597,9 @@ low.func.def target<amdgpu.cdna3.core>(@gfx942_target) @gfx942_mad_mix_half_resu
 }
 
 // ----
-  v_mad_mixlo_f16_f32_f32_f32 v0, v2, v3, v1
-  v_mad_mixhi_f16_f16lo_f32_f32 v0, v2, v3, v1
-  v_mad_mix_f32_f16lo_f32_f16hi v0, v2, v3, v0
+  v_fma_mixlo_f16 v0, v2, v3, v1
+  v_fma_mixhi_f16 v0, v2, v3, v1 op_sel_hi:[1,0,0]
+  v_fma_mix_f32 v0, v2, v3, v0 op_sel:[0,0,1] op_sel_hi:[1,0,1]
   s_endpgm
 
 // ====
@@ -1172,7 +1178,7 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_sgpr_shift_immediat
 }
 
 // ----
-  v_lshlrev_b32 v0, 6, s0
+  v_lshlrev_b32_e64 v0, 6, s0
   s_endpgm
 
 // ====
@@ -1214,7 +1220,7 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_lshl_add_shift_imme
 }
 
 // ----
-  v_lshl_add_u32_shift_imm v0, s0, v0, 5
+  v_lshl_add_u32 v0, s0, 5, v0
   s_endpgm
 
 // ====
@@ -1265,7 +1271,7 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_mad_u32_u24_literal
 }
 
 // ----
-  v_mad_u32_u24 v0, s0, 224, v0
+  v_mad_u32_u24 v0, s0, lit(0xe0), v0
   s_endpgm
 
 // ====
@@ -1279,7 +1285,7 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_bfi_b32_literal(%in
 }
 
 // ----
-  v_bfi_b32 v0, 3840, v0, v1
+  v_bfi_b32 v0, lit(0xf00), v0, v1
   s_endpgm
 
 // ====
@@ -1491,7 +1497,7 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_concat_source_exist
   global_load_b32 v1, v1, s[2:3] offset:0
   s_cmp_lt_i32 s0, s1
   s_waitcnt vmcnt(0) lgkmcnt(63)
-  v_cmp_lt_i32 s[0:1], v1, v0
+  v_cmp_lt_i32 s0, v1, v0
   s_endpgm
 
 // ====
@@ -1938,8 +1944,8 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_vop3_cmp_f32_inline
 }
 
 // ----
-  v_cmp_lt_f32 s[0:1], v0, 1065353216
-  v_cmp_gt_f32 s[0:1], 3212836864, v1
+  v_cmp_lt_f32 s0, v0, 1065353216
+  v_cmp_gt_f32 s0, 3212836864, v1
   s_endpgm
 
 // ====
@@ -1954,8 +1960,8 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_vop3_cmp_f32_inline
 }
 
 // ----
-  v_cmp_lt_f32 s[0:1], v0, 1065353216
-  v_cmp_gt_f32 s[0:1], 3212836864, v1
+  v_cmp_lt_f32 s0, v0, 1065353216
+  v_cmp_gt_f32 s0, 3212836864, v1
   s_endpgm
 
 // ====
@@ -2021,7 +2027,7 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_exec_mask_branch(%l
 }
 
 // ----
-  v_cmp_lt_i32 s[0:1], v0, v1
+  v_cmp_lt_i32 s0, v0, v1
   s_delay_alu instid0(VALU_DEP_1)
   s_and_saveexec_b64 s[0:1], s[0:1]
   s_cbranch_scc0 .Lbb2
@@ -2096,20 +2102,20 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_predicated_tile_swe
 .Lbb3:
   v_mov_b32 v4, 256
   s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
-  v_cmp_lt_i32 s[10:11], v2, v4
+  v_cmp_lt_i32 s10, v2, v4
   s_and_saveexec_b64 s[10:11], s[10:11]
   s_cbranch_scc0 .Lbb5
 .Lbb4:
   v_dual_mov_b32 v4, 15 :: v_dual_mov_b32 v5, 64
   v_mov_b32 v6, s6
-  v_lshrrev_b32 v7, 4, v2
+  v_lshrrev_b32 v7, lit(0x4), v2
   s_delay_alu instid0(VALU_DEP_3)
   v_and_b32 v4, v2, v4
   s_delay_alu instid0(VALU_DEP_1) | instid1(VALU_DEP_3)
   v_add_u32 v4, v6, v4
   v_add_u32 v2, v2, v5
   s_delay_alu instid0(VALU_DEP_2) | instid1(VALU_DEP_4)
-  v_mad_u32_u24 v4, v7, 3072, v4
+  v_mad_u32_u24 v4, v7, lit(0xc00), v4
   s_delay_alu instid0(VALU_DEP_1)
   v_lshlrev_b32 v4, 2, v4
   global_load_b32 v4, v4, s[2:3] offset:0
@@ -2194,9 +2200,9 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_mask_select(%lhs: r
 }
 
 // ----
-  v_cmp_lt_i32 s[6:7], v0, v1
+  v_cmp_lt_i32 s6, v0, v1
   s_delay_alu instid0(VALU_DEP_1)
-  v_cndmask_b32 v0, v3, v2, s[6:7]
+  v_cndmask_b32 v0, v3, v2, s6
   buffer_store_dword v0, v4, s[0:3], s4 offen offset:0
   s_waitcnt_vscnt vscnt(0)
   s_endpgm
@@ -2214,9 +2220,9 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_mask_select_inline(
 }
 
 // ----
-  v_cmp_lt_i32 s[6:7], v0, v1
+  v_cmp_lt_i32 s6, v0, v1
   s_delay_alu instid0(VALU_DEP_1)
-  v_cndmask_b32 v0, v2, 3, s[6:7]
+  v_cndmask_b32 v0, v2, 3, s6
   buffer_store_dword v0, v3, s[0:3], s4 offen offset:0
   s_waitcnt_vscnt vscnt(0)
   s_endpgm
@@ -2234,9 +2240,9 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_mask_select_src0_li
 }
 
 // ----
-  v_cmp_lt_i32 s[6:7], v0, v1
+  v_cmp_lt_i32 s6, v0, v1
   s_delay_alu instid0(VALU_DEP_1)
-  v_cndmask_b32 v0, 2147483647, 1, s[6:7]
+  v_cndmask_b32 v0, lit(0x7fffffff), 1, s6
   buffer_store_dword v0, v2, s[0:3], s4 offen offset:0
   s_waitcnt_vscnt vscnt(0)
   s_endpgm
@@ -2254,9 +2260,9 @@ low.func.def target<amdgpu.rdna3.core>(@gfx11_target) @gfx11_mask_select_src1_li
 }
 
 // ----
-  v_cmp_lt_i32 s[6:7], v0, v1
+  v_cmp_lt_i32 s6, v0, v1
   s_delay_alu instid0(VALU_DEP_1)
-  v_cndmask_b32 v0, 1, 2147483647, s[6:7]
+  v_cndmask_b32 v0, 1, lit(0x7fffffff), s6
   buffer_store_dword v0, v2, s[0:3], s4 offen offset:0
   s_waitcnt_vscnt vscnt(0)
   s_endpgm

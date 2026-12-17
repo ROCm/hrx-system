@@ -37,6 +37,7 @@ from loom.target.arch.amdgpu.contracts.materializers import (
     REGISTERS_SGPR_MATERIALIZER,
     WIDE_INDEX_SGPR_MATERIALIZER,
     WIDE_INDEX_VGPR_MATERIALIZER,
+    native_i1_mask_guards,
 )
 from loom.target.arch.amdgpu.contracts.memory import BYTE_ADDRESSABLE_SCALAR_ELEMENTS
 from loom.target.arch.amdgpu.descriptors import build_amdgpu_contract_descriptor_set
@@ -625,8 +626,7 @@ def _i32_carry_borrow_vgpr_rule(
             *_carry_borrow_typed_guards(_I32, value_result, predicate_result),
             Guard.low_value_register_class(value_result, "amdgpu.vgpr"),
             Guard.low_value_register_unit_count(value_result, 1),
-            Guard.low_value_register_class(predicate_result, "amdgpu.sgpr"),
-            Guard.low_value_register_unit_count(predicate_result, 2),
+            *native_i1_mask_guards(predicate_result),
             Guard.value_materializable("lhs", I32_VGPR_MATERIALIZER.name),
             Guard.value_materializable("rhs", I32_VGPR_MATERIALIZER.name),
             Guard.descriptor_available(descriptor),
@@ -775,7 +775,7 @@ def _i1_sgpr_mask_rule(
         descriptor=descriptor,
         guards=(
             *_typed_binary_guards(_I1),
-            Guard.low_value_register_class("result", "amdgpu.sgpr"),
+            *native_i1_mask_guards("result"),
             Guard.value_materializable("lhs", I1_NATIVE_MASK_MATERIALIZER.name),
             Guard.value_materializable("rhs", I1_NATIVE_MASK_MATERIALIZER.name),
             Guard.descriptor_available(descriptor),
@@ -875,12 +875,10 @@ def _i1_mixed_bool_mask_rule(
         descriptor=select,
         guards=(
             *_typed_binary_guards(_I1),
-            Guard.low_value_register_class(mask_field, "amdgpu.sgpr"),
-            Guard.low_value_register_unit_count(mask_field, 2),
+            *native_i1_mask_guards(mask_field),
             Guard.low_value_register_class(bool_field, bool_class),
             Guard.low_value_register_unit_count(bool_field, 1),
-            Guard.low_value_register_class("result", "amdgpu.sgpr"),
-            Guard.low_value_register_unit_count("result", 2),
+            *native_i1_mask_guards("result"),
             *_descriptor_available_guards(*setup_descriptors, select),
         ),
         emit=(

@@ -497,7 +497,7 @@ low.func.def target<amdgpu.gfx11.generic.core>(@gfx11_retired_lane_target) @wave
   s_delay_alu instid0(VALU_DEP_1)
   v_mov_b32 v3, v1
 .Lbb1:
-  v_cmp_lt_i32 s[4:5], v3, v0
+  v_cmp_lt_i32 s4, v3, v0
   s_delay_alu instid0(VALU_DEP_1)
   s_and_saveexec_b64 s[4:5], s[4:5]
   s_cbranch_scc1 .Lbb3
@@ -562,7 +562,7 @@ low.func.def target<amdgpu.cdna2.core>(@target) @cdna2_loop_defined_tuple(%upper
   s_mov_b64_exec_read s[2:3]
 .Lbb1:
   v_cmp_lt_i32 s[4:5], v1, v0
-  v_lshlrev_b64 v[6:7], v1, v[2:3]
+  v_lshlrev_b64_e64 v[6:7], v1, v[2:3]
   s_and_saveexec_b64 s[4:5], s[4:5]
   s_cbranch_scc1 .Lbb3
 .Lbb2:

@@ -18,6 +18,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from loom.target.arch.amdgpu.encoding import (
+    AMDGPU_DATA_FORMAT_M64,
     AMDGPU_ENCODING_FORMAT_XML_NAMES_BY_ID,
     AMDGPU_MEMORY_REGISTER_ENCODING_ADAPTERS,
     AMDGPU_REGISTER_ENCODING_ADAPTERS,
@@ -228,6 +229,7 @@ def materialize_amdgpu_descriptor_overlay(
             operand_overlay,
             overlay.encoding_name,
             xml_operands[operand_overlay.xml_field_name].operand_type,
+            xml_operands[operand_overlay.xml_field_name].data_format_name,
         )
         for operand_overlay in overlay.operands
     ) + tuple(
@@ -333,12 +335,20 @@ def _encoding_field_is_synthetic_literal(
 
 
 def _materialize_operand_overlay(
-    operand_overlay: AmdgpuOperandOverlay, encoding_name: str, xml_operand_type: str
+    operand_overlay: AmdgpuOperandOverlay,
+    encoding_name: str,
+    xml_operand_type: str,
+    xml_data_format_name: str | None,
 ) -> Operand:
     try:
         operand = replace(
             operand_overlay.descriptor_operand,
             encoding_field_id=amdgpu_encoding_field_id(operand_overlay.xml_field_name),
+            data_format_id=(
+                AMDGPU_DATA_FORMAT_M64
+                if xml_data_format_name == "FMT_NUM_M64"
+                else operand_overlay.descriptor_operand.data_format_id
+            ),
         )
     except KeyError as exc:
         raise AmdgpuDescriptorOverlayError(

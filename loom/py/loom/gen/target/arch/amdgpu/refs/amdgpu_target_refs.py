@@ -50,6 +50,7 @@ from loom.target.arch.amdgpu.descriptors.memory import (  # noqa: E402
     _FLAT_STORE_DESCRIPTOR_KEYS,
 )
 from loom.target.arch.amdgpu.encoding import (  # noqa: E402
+    AMDGPU_DATA_FORMAT_M64,
     AMDGPU_DPP_ENCODING_FORMAT_IDS,
     AMDGPU_ENCODING_FIELD_IDS,
     AMDGPU_ENCODING_FORMAT_IDS,
@@ -863,6 +864,7 @@ def _emit_tables_header(descriptor_sets: Sequence[DescriptorSet]) -> str:
         "",
         "#define LOOM_AMDGPU_DESCRIPTOR_ORDINAL_NONE UINT16_MAX",
         "#define LOOM_AMDGPU_DESCRIPTOR_REF_NONE UINT16_MAX",
+        f"#define LOOM_AMDGPU_DATA_FORMAT_M64 {_u16_literal(AMDGPU_DATA_FORMAT_M64)}",
         f"#define LOOM_AMDGPU_DESCRIPTOR_REF_COUNT {_u16_literal(len(descriptor_ref_keys))}",
         f"#define LOOM_AMDGPU_TARGET_REF_DESCRIPTOR_SET_ORDINAL_COUNT {_u16_literal(len(sorted_descriptor_set_infos()))}",
         f"#define LOOM_AMDGPU_REL32_SYMBOL_IMMEDIATE_SLOT {_u16_literal(_REL32_SYMBOL_IMMEDIATE_SLOT)}",

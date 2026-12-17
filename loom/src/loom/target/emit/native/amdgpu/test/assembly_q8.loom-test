@@ -37,7 +37,7 @@ low.func.def target<amdgpu.rdna3.core>(@target) @gfx11_q8_native(%lane: reg<amdg
 
 // ----
   v_lshlrev_b32 v1, 2, v0
-  v_lshrrev_b32 v2, 3, v0
+  v_lshrrev_b32 v2, lit(0x3), v0
   v_lshlrev_b32 v0, 4, v0
   v_mov_b32 v3, 0
   global_load_b32 v4, v1, s[2:3] offset:0
@@ -57,11 +57,11 @@ low.func.def target<amdgpu.rdna3.core>(@target) @gfx11_q8_native(%lane: reg<amdg
   v_cvt_f32_i32 v4, v4
   s_waitcnt vmcnt(0) lgkmcnt(63)
   s_delay_alu instid0(VALU_DEP_4) | instskip(NEXT) | instid1(VALU_DEP_4)
-  v_fma_mix_f32 v2, v0, v2, 0 op_sel_hi:[1,0,0]
-  v_fma_mix_f32 v5, v0, v5, 0 op_sel_hi:[1,0,0]
+  v_fma_mix_f32 v2, v0, v2, lit(0x0) op_sel_hi:[1,0,0]
+  v_fma_mix_f32 v5, v0, v5, lit(0x0) op_sel_hi:[1,0,0]
   s_delay_alu instid0(VALU_DEP_4) | instskip(NEXT) | instid1(VALU_DEP_4)
-  v_fma_mix_f32 v6, v0, v6, 0 op_sel_hi:[1,0,0]
-  v_fma_mix_f32 v0, v0, v4, 0 op_sel_hi:[1,0,0]
+  v_fma_mix_f32 v6, v0, v6, lit(0x0) op_sel_hi:[1,0,0]
+  v_fma_mix_f32 v0, v0, v4, lit(0x0) op_sel_hi:[1,0,0]
   s_delay_alu instid0(VALU_DEP_4)
   v_fmac_f32 v3, v2, v8
   s_delay_alu instid0(VALU_DEP_1) | instid1(VALU_DEP_4)

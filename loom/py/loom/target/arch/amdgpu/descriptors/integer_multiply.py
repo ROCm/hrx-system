@@ -85,11 +85,11 @@ def _v_mul_integer_constant_overlay(
                 for field, _, operand in remaining_operands
             ),
         ),
-        asm_forms=_asm(
+        asm_forms=_v_source_immediate_asm(
+            mnemonic,
+            constant_field,
             mnemonic=f"{mnemonic}_{source}_{mode}",
-            results=("dst",),
             operands=tuple(name for _, name, _ in remaining_operands),
-            immediates=("imm32",),
         ),
         constraints=_RESULT_CONSTRAINTS,
         flags=(DescriptorFlag.DEAD_REMOVABLE,),

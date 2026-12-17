@@ -23,6 +23,7 @@ from loom.target.arch.amdgpu.contracts.materializers import (
     I32_VGPR_MATERIALIZER,
     REGISTERS_SGPR_MATERIALIZER,
     REGISTERS_VGPR_MATERIALIZER,
+    native_i1_mask_guards,
 )
 from loom.target.arch.amdgpu.descriptors import (
     AMDGPU_SOURCE_INLINE_F32_VALUES,
@@ -491,8 +492,7 @@ def _mask_rule(
             Guard.value_type("lhs", type_pattern),
             Guard.value_type("rhs", type_pattern),
             Guard.value_type("result", _I1),
-            Guard.low_value_register_class("result", "amdgpu.sgpr"),
-            Guard.low_value_register_unit_count("result", 2),
+            *native_i1_mask_guards("result"),
             Guard.value_materializable("lhs", materializer_name),
             Guard.value_materializable("rhs", materializer_name),
             Guard.descriptor_available(descriptor),
@@ -531,8 +531,7 @@ def _float_mask_inline_rule(
             Guard.value_type("lhs", _F32),
             Guard.value_type("rhs", _F32),
             Guard.value_type("result", _I1),
-            Guard.low_value_register_class("result", "amdgpu.sgpr"),
-            Guard.low_value_register_unit_count("result", 2),
+            *native_i1_mask_guards("result"),
             Guard.value_materializable(
                 nonliteral_source,
                 F32_VGPR_MATERIALIZER.name,
@@ -624,8 +623,7 @@ def _float_classification_immediate_rule(
         guards=(
             Guard.value_type("input", type_pattern),
             Guard.value_type("result", _I1),
-            Guard.low_value_register_class("result", "amdgpu.sgpr"),
-            Guard.low_value_register_unit_count("result", 2),
+            *native_i1_mask_guards("result"),
             Guard.value_materializable("input", REGISTERS_VGPR_MATERIALIZER.name),
             Guard.descriptor_available(descriptor),
         ),
@@ -658,8 +656,7 @@ def _float_classification_register_rule(
         guards=(
             Guard.value_type("input", type_pattern),
             Guard.value_type("result", _I1),
-            Guard.low_value_register_class("result", "amdgpu.sgpr"),
-            Guard.low_value_register_unit_count("result", 2),
+            *native_i1_mask_guards("result"),
             Guard.value_materializable("input", REGISTERS_VGPR_MATERIALIZER.name),
             Guard.descriptor_available(move_descriptor),
             Guard.descriptor_available(descriptor),
@@ -770,7 +767,7 @@ def _mask_inline_rule(
             Guard.value_type("lhs", type_pattern),
             Guard.value_type("rhs", type_pattern),
             Guard.value_type("result", _I1),
-            Guard.low_value_register_class("result", "amdgpu.sgpr"),
+            *native_i1_mask_guards("result"),
             Guard.value_materializable(
                 nonliteral_source,
                 materializer_name,

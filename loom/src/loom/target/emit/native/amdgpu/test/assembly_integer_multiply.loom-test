@@ -13,8 +13,8 @@ low.func.def target<amdgpu.cdna3.core>(@target) @multiply_gfx942(%vector: reg<am
 // ----
   v_mul_hi_u32 v0, 64, v0
   v_mul_hi_u32 v1, s0, 64
-  s_mul_hi_u32 s1, 2166572391, s0
-  s_mul_hi_i32 s0, 1717986919, s0
+  s_mul_hi_u32 s1, s0, lit(0x81234567)
+  s_mul_hi_i32 s0, s0, lit(0x66666667)
   s_endpgm
 
 // ====
@@ -60,11 +60,11 @@ low.func.def target<amdgpu.rdna3.core>(@target) @multiply_gfx1100(%vector: reg<a
 
 // ----
   v_mul_hi_u32 v1, 64, v0
-  v_mul_hi_u32 v0, 2166572391, v0
+  v_mul_hi_u32 v0, lit(0x81234567), v0
   v_mul_hi_u32 v2, s0, 64
-  v_mul_hi_u32 v3, s0, 2166572391
-  s_mul_hi_u32 s1, 2166572391, s0
-  s_mul_hi_i32 s0, 1717986919, s0
+  v_mul_hi_u32 v3, s0, lit(0x81234567)
+  s_mul_hi_u32 s1, s0, lit(0x81234567)
+  s_mul_hi_i32 s0, s0, lit(0x66666667)
   s_endpgm
 
 // ====
@@ -118,11 +118,11 @@ low.func.def target<amdgpu.rdna4.core>(@target) @multiply_gfx1201(%vector: reg<a
 
 // ----
   v_mul_hi_u32 v1, 64, v0
-  v_mul_hi_u32 v0, 2166572391, v0
+  v_mul_hi_u32 v0, lit(0x81234567), v0
   v_mul_hi_u32 v2, s0, 64
-  v_mul_hi_u32 v3, s0, 2166572391
-  s_mul_hi_u32 s1, 2166572391, s0
-  s_mul_hi_i32 s0, 1717986919, s0
+  v_mul_hi_u32 v3, s0, lit(0x81234567)
+  s_mul_hi_u32 s1, s0, lit(0x81234567)
+  s_mul_hi_i32 s0, s0, lit(0x66666667)
   s_endpgm
 
 // ====
@@ -176,11 +176,11 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @multiply_gfx1250(%vecto
 
 // ----
   v_mul_hi_u32 v1, 64, v0
-  v_mul_hi_u32 v0, 2166572391, v0
+  v_mul_hi_u32 v0, lit(0x81234567), v0
   v_mul_hi_u32 v2, s0, 64
-  v_mul_hi_u32 v3, s0, 2166572391
-  s_mul_hi_u32 s1, 2166572391, s0
-  s_mul_hi_i32 s0, 1717986919, s0
+  v_mul_hi_u32 v3, s0, lit(0x81234567)
+  s_mul_hi_u32 s1, s0, lit(0x81234567)
+  s_mul_hi_i32 s0, s0, lit(0x66666667)
   s_endpgm
 
 // ====
@@ -268,9 +268,9 @@ low.func.def target<amdgpu.rdna3.core>(@target) @multiply_low_gfx1100(%vector: r
 
 // ----
   v_mul_lo_u32 v1, 64, v0
-  v_mul_lo_u32 v0, 2166572391, v0
+  v_mul_lo_u32 v0, lit(0x81234567), v0
   v_mul_lo_u32 v2, s0, 64
-  v_mul_lo_u32 v3, s0, 2166572391
+  v_mul_lo_u32 v3, s0, lit(0x81234567)
   s_endpgm
 
 // ====
@@ -316,9 +316,9 @@ low.func.def target<amdgpu.rdna4.core>(@target) @multiply_low_gfx1201(%vector: r
 
 // ----
   v_mul_lo_u32 v1, 64, v0
-  v_mul_lo_u32 v0, 2166572391, v0
+  v_mul_lo_u32 v0, lit(0x81234567), v0
   v_mul_lo_u32 v2, s0, 64
-  v_mul_lo_u32 v3, s0, 2166572391
+  v_mul_lo_u32 v3, s0, lit(0x81234567)
   s_endpgm
 
 // ====
@@ -364,9 +364,9 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @multiply_low_gfx1250(%v
 
 // ----
   v_mul_lo_u32 v1, 64, v0
-  v_mul_lo_u32 v0, 2166572391, v0
+  v_mul_lo_u32 v0, lit(0x81234567), v0
   v_mul_lo_u32 v2, s0, 64
-  v_mul_lo_u32 v3, s0, 2166572391
+  v_mul_lo_u32 v3, s0, lit(0x81234567)
   s_endpgm
 
 // ====

@@ -34,7 +34,7 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @gfx1250_vcc_dpp_fanout(
   v_cmp_eq_i32 vcc_lo, 0, v5
   v_cndmask_b32_dpp v5, v2, v3, vcc_lo, quad_perm:[2,3,0,1], row_mask:0xf, bank_mask:0xf, bound_ctrl:1
   v_cndmask_b32_dpp v0, v0, v1, vcc_lo, quad_perm:[2,3,0,1], row_mask:0xf, bank_mask:0xf, bound_ctrl:1
-  s_mov_b32 vcc_lo, 3435973836
+  s_mov_b32 vcc_lo, lit(0xcccccccc)
   s_delay_alu instid0(VALU_DEP_1) | instid1(VALU_DEP_2)
   v_cndmask_b32_dpp v1, v5, v0, vcc_lo, quad_perm:[2,3,0,1], row_mask:0xf, bank_mask:0xf, bound_ctrl:1
   s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
@@ -79,7 +79,7 @@ low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) @gfx1250_vcc_compact_for
   v_cmp_eq_i32 vcc_lo, 0, v1
   v_cndmask_b32 v0, 0, v0, vcc_lo
   s_delay_alu instid0(VALU_DEP_1)
-  v_cndmask_b32 v0, 305419896, v0, vcc_lo
+  v_cndmask_b32 v0, lit(0x12345678), v0, vcc_lo
   global_store_b32 v1, v0, s[0:1] offset:0
   s_wait_storecnt storecnt(0)
   s_endpgm

@@ -9,7 +9,7 @@ low.func.def target<amdgpu.rdna3.core>(@target) @vop3_lshl_add_shift_src2_litera
 }
 
 // ----
-  v_lshl_add_u32 v0, v0, 4, 0x3c003c00
+  v_lshl_add_u32 v0, v0, 4, lit(0x3c003c00)
   global_store_b32 v1, v0, s[0:1] offset:0
   s_waitcnt_vscnt vscnt(0)
   s_endpgm

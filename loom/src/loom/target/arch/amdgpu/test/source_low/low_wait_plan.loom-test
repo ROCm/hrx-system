@@ -267,7 +267,7 @@ low.func.def target<amdgpu.rdna4m.core>(@target) @gfx1170_vcc_dependency_delay(%
 // insertion pass for the family. Loom must preserve the same dependent VCC
 // scheduling contract rather than treating RDNA 4m as hazard-free.
 // ----
-  v_cmp_lt_i32 s[0:1], v0, v1
+  v_cmp_lt_i32 s0, v0, v1
   s_delay_alu instid0(VALU_DEP_1)
   s_and_saveexec_b64 s[0:1], s[0:1]
   s_endpgm

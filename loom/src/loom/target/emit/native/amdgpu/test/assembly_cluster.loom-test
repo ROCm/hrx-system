@@ -36,11 +36,11 @@ cluster_identity_abi:
   s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1
   s_and_b32 s0, ttmp6, 15
   s_lshl1_add_u32 s0, ttmp9, s0
-  s_and_b32 s1, 65535, ttmp7
-  s_bfe_u32 s2, 262148, ttmp6
+  s_and_b32 s1, ttmp7, lit(0xffff)
+  s_bfe_u32 s2, ttmp6, lit(0x40004)
   s_lshl1_add_u32 s1, s1, s2
   s_lshr_b32 s2, ttmp7, 16
-  s_bfe_u32 s3, 262152, ttmp6
+  s_bfe_u32 s3, ttmp6, lit(0x40008)
   s_lshl1_add_u32 s2, s2, s3
   s_add_u32 s0, s0, s1
   s_add_u32 s0, s0, s2
@@ -273,7 +273,7 @@ cluster_local_y_only:
   global_prefetch_b8 v0, s[0:1] scope:SCOPE_SE
   v_nop
   s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1
-  s_bfe_u32 s0, 262148, ttmp6
+  s_bfe_u32 s0, ttmp6, lit(0x40004)
   s_endpgm
 .Lfunc_end0:
 .size cluster_local_y_only, .Lfunc_end0-cluster_local_y_only
@@ -373,7 +373,7 @@ cluster_local_z_only:
   global_prefetch_b8 v0, s[0:1] scope:SCOPE_SE
   v_nop
   s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1
-  s_bfe_u32 s0, 262152, ttmp6
+  s_bfe_u32 s0, ttmp6, lit(0x40008)
   s_endpgm
 .Lfunc_end0:
 .size cluster_local_z_only, .Lfunc_end0-cluster_local_z_only
@@ -783,7 +783,7 @@ ordinary_workgroup_y:
   global_prefetch_b8 v0, s[0:1] scope:SCOPE_SE
   v_nop
   s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 25, 1), 1
-  s_and_b32 s0, 65535, ttmp7
+  s_and_b32 s0, ttmp7, lit(0xffff)
   s_endpgm
 .Lfunc_end0:
 .size ordinary_workgroup_y, .Lfunc_end0-ordinary_workgroup_y

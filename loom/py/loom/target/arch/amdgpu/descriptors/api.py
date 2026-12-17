@@ -803,6 +803,7 @@ def amdgpu_immediate_encoding_id_items() -> tuple[tuple[str, int], ...]:
         ("address_offset_ds16", _ADDRESS_OFFSET_DS16_ENCODING_ID),
         ("source_inline_u32", _SOURCE_INLINE_U32_ENCODING_ID),
         ("source_inline_f32", _SOURCE_INLINE_F32_ENCODING_ID),
+        ("source_literal_u32", _SOURCE_LITERAL_U32_ENCODING_ID),
         ("wait_counter_vmem", _WAIT_COUNTER_VMEM_ENCODING_ID),
         ("wait_counter_lgkm", _WAIT_COUNTER_LGKM_ENCODING_ID),
         ("wait_counter_vmem_load", _WAIT_COUNTER_VMEM_LOAD_ENCODING_ID),
