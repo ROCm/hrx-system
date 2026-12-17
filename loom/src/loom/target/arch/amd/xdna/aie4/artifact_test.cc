@@ -114,6 +114,7 @@ low.func.def retain target<amd.xdna.aie4.array>(@device) abi(array_program) abi_
 // An issue window starts with its first queued DMA and ends with the
 // last endpoint drain. Only preposting can cross a page boundary.
 struct DmaWindow {
+  size_t installs;    // Controller DMA waits to install this window.
   size_t endpoints;   // Concurrent DMA endpoints.
   size_t executions;  // Total task iterations on those endpoints.
   size_t workers;     // Cores enabled and joined with those endpoints.
@@ -189,6 +190,7 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
     uint32_t external_words;  // Words per shim execution, zero on SRAM engines.
   };
   std::map<uint32_t, Descriptor> descriptors;
+  size_t installs = 0;
   for (uint32_t page = 0; page < allocation.load_count; ++page) {
     const auto* base = bytes.data() + page * IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
     const uint32_t length = iree_unaligned_load_le_u16(base + 8);
@@ -199,29 +201,41 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
         break;
       }
       if ((command & 0xff) == 9) {
-        const uint32_t descriptor = 16 + (command >> 16);
-        ASSERT_LE(descriptor + 16, length);
-        const auto address = iree_unaligned_load_le_u32(base + descriptor + 8);
-        const uint32_t offset = address & ((1u << family->row_shift) - 1);
-        if (offset >= core_memory.program_configuration_offset &&
-            offset - core_memory.program_configuration_offset <
-                core_memory.program_capacity) {
-          EXPECT_TRUE(active.empty());
-        } else {
+        ++installs;
+        for (uint32_t descriptor = 16 + (command >> 16);; descriptor += 16) {
+          ASSERT_LE(descriptor + 16, length);
           const uint32_t words = iree_unaligned_load_le_u16(base + descriptor);
+          const uint32_t flags =
+              iree_unaligned_load_le_u16(base + descriptor + 2);
           const uint32_t prefix =
               iree_unaligned_load_le_u32(base + descriptor + 4);
+          ASSERT_TRUE(flags == 4 || flags == 5);
+          ASSERT_EQ(iree_unaligned_load_le_u32(base + descriptor + 12), 0u);
+          ASSERT_GE(prefix, 16u);
+          ASSERT_LE(prefix, length - descriptor);
           ASSERT_LE(descriptor + prefix + 4 * words, length);
-          const auto* payload = base + descriptor + prefix;
-          const uint32_t link =
-              words == 6 || words == 11
-                  ? iree_unaligned_load_le_u32(payload + 4 * (words - 1))
-                  : 0;
-          const uint32_t external_words =
-              words == 9 ? iree_unaligned_load_le_u32(payload + 8) : 0;
-          EXPECT_TRUE(
-              descriptors.emplace(address, Descriptor{link, external_words})
-                  .second);
+          const auto address =
+              iree_unaligned_load_le_u32(base + descriptor + 8);
+          const uint32_t offset = address & ((1u << family->row_shift) - 1);
+          if (offset >= core_memory.program_configuration_offset &&
+              offset - core_memory.program_configuration_offset <
+                  core_memory.program_capacity) {
+            EXPECT_TRUE(active.empty());
+          } else {
+            const auto* payload = base + descriptor + prefix;
+            const uint32_t link =
+                words == 6 || words == 11
+                    ? iree_unaligned_load_le_u32(payload + 4 * (words - 1))
+                    : 0;
+            const uint32_t external_words =
+                words == 9 ? iree_unaligned_load_le_u32(payload + 8) : 0;
+            EXPECT_TRUE(
+                descriptors.emplace(address, Descriptor{link, external_words})
+                    .second);
+          }
+          if (flags == 4) {
+            break;
+          }
         }
         i += 4;
       } else if (command == 5) {
@@ -259,6 +273,8 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
             selections = 0;
           }
           DmaWindow& window = windows->back();
+          window.installs += installs;
+          installs = 0;
           EXPECT_EQ(window.endpoints, active.size());
           EXPECT_EQ(window.workers, 0u);
           const auto [pending, inserted] =
@@ -407,6 +423,8 @@ TEST_F(ControllerTest, JoinsIndependentTransfersBeforeReusingDescriptors) {
   EXPECT_EQ(windows[1].endpoints, 12u * 2);
   size_t drains = 0;
   for (const auto& window : windows) {
+    // Idle descriptors install together, including in the tail windows.
+    EXPECT_EQ(window.installs, 1u);
     EXPECT_EQ(window.executions, window.endpoints);
     drains += window.endpoints;
   }
