@@ -269,6 +269,7 @@ class GpuXdnaMemoryInteropTest : public ::testing::Test {
       amdf_memory_profile_t profile = {
           .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
           .structure_size = sizeof(profile),
+          .next = out_profile->next,
       };
       for (uint32_t i = 0; i < 2; ++i) {
         out_capabilities[i] = {};
@@ -789,11 +790,28 @@ TEST_F(GpuXdnaMemoryInteropTest,
   // therefore checks that backing selection does not reorder public accesses.
   amdf_endpoint_t* endpoints[] = {xdna_endpoint_, gpu_endpoint_};
   const amdf_memory_device_access_t devices[] = {xdna_access_, gpu_access_};
-  amdf_memory_profile_t profile = {};
+  amdf_memory_profile_limits_t limits = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+      .structure_size = sizeof(limits),
+  };
+  amdf_memory_profile_t profile = {.next = &limits};
   amdf_memory_access_capabilities_t capabilities[2] = {};
   ASSERT_NO_FATAL_FAILURE(FindJointProfile(AMDF_MEMORY_PROFILE_ROLE_CREATE,
                                            &profile, capabilities));
   ASSERT_NE(profile.ordinal, AMDF_MEMORY_PROFILE_ORDINAL_UNKNOWN);
+  ASSERT_EQ(limits.count, 1u);
+  ASSERT_NE(limits.source, nullptr);
+  const amdf_memory_limit_t joint_limit = limits.values[0];
+  amdf_memory_profile_t gpu_profile = profile;
+  amdf_memory_access_capabilities_t gpu_capability = capabilities[1];
+  ASSERT_EQ(api_->memory_scope_query_device_profile(
+                system_scope_, profile.ordinal, 1, &gpu_access_, &gpu_profile,
+                &gpu_capability),
+            AMDF_STATUS_OK);
+  ASSERT_EQ(limits.count, 1u);
+  EXPECT_TRUE(
+      amdf_memory_limit_id_is_equal(&joint_limit.id, &limits.values[0].id));
+  EXPECT_EQ(joint_limit.byte_length, limits.values[0].byte_length);
   const amdf_memory_create_info_t create_info = {
       .type = AMDF_STRUCTURE_TYPE_MEMORY_CREATE_INFO,
       .structure_size = sizeof(create_info),
@@ -1082,10 +1100,33 @@ TEST_F(GpuXdnaMemoryInteropTest,
       {additional_gpu_device_, gpu_access_.requirements},
   };
   amdf_memory_profile_t shared = profile;
+  amdf_memory_profile_limits_t limits = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+      .structure_size = sizeof(limits),
+  };
+  shared.next = &limits;
+  // Separate activations of the same PCI function share one GTT manager.
+  ASSERT_NO_FATAL_FAILURE(
+      FindJointProfile(AMDF_MEMORY_PROFILE_ROLE_CREATE, &shared, capabilities));
+  ASSERT_EQ(limits.count, 1u);
+  const auto first_limit = limits.values[0];
+  ASSERT_EQ(api_->memory_scope_query_device_profile(
+                system_scope_, shared.ordinal, 1, &gpu_devices[1], &shared,
+                capabilities),
+            AMDF_STATUS_OK);
+  ASSERT_EQ(limits.count, 1u);
+  EXPECT_TRUE(
+      amdf_memory_limit_id_is_equal(&first_limit.id, &limits.values[0].id));
+  EXPECT_EQ(first_limit.byte_length, limits.values[0].byte_length);
+
+  // Reusing the output for registration clears the previous creator's facts.
   ASSERT_EQ(api_->memory_scope_query_device_profile(
                 system_scope_, profile.ordinal, 2, gpu_devices, &shared,
                 capabilities),
             AMDF_STATUS_OK);
+  EXPECT_EQ(limits.source, nullptr);
+  EXPECT_EQ(limits.count, 0u);
+  EXPECT_EQ(limits.values, nullptr);
   gpu_devices[1].requirements.access = AMDF_MEMORY_ACCESS_READ;
   amdf_memory_profile_t rejected = profile;
   EXPECT_EQ(amdf_status_code(api_->memory_scope_query_device_profile(
@@ -1260,9 +1301,10 @@ TEST_F(GpuXdnaMemoryInteropTest,
         SCOPED_TRACE(generation);
         auto* const sentinel = reinterpret_cast<amdf_memory_t*>(uintptr_t{1});
         amdf_memory_t* output = sentinel;
+        amdf_memory_create_result_t failure;
         ASSERT_EQ(setrlimit(RLIMIT_MEMLOCK, &restricted_limit), 0);
         const amdf_status_t status =
-            api_->memory_create(system_scope_, &create_info, &output, nullptr);
+            api_->memory_create(system_scope_, &create_info, &output, &failure);
         const int restored = setrlimit(RLIMIT_MEMLOCK, &saved_limit);
         if (amdf_status_is_ok(status)) {
           gpu_memory_ = output;
@@ -1270,6 +1312,10 @@ TEST_F(GpuXdnaMemoryInteropTest,
         ASSERT_EQ(restored, 0);
         ASSERT_EQ(amdf_status_domain(status), AMDF_STATUS_DOMAIN_ERRNO);
         ASSERT_EQ(amdf_status_code(status), ENOMEM);
+        EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_REGISTER);
+        EXPECT_EQ(failure.access_ordinal, 1u - gpu_ordinal);
+        EXPECT_EQ(failure.rollback.status, AMDF_STATUS_OK);
+        EXPECT_EQ(failure.rollback.abandoned_byte_length, 0u);
         ASSERT_EQ(output, sentinel);
         ASSERT_EQ(std::memcmp(pages, expected.data(), expected.size()), 0);
 

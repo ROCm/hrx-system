@@ -110,6 +110,9 @@ amdf_status_t amdf_gpu_linux_dxg_device_create(
                       AMDF_GPU_DEVICE_FEATURE_HOST_REGISTRATION |
                       AMDF_GPU_DEVICE_FEATURE_DEVICE_RECREATION |
                       AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY;
+    amdf_gpu_dxg_memory_sources_initialize(
+        &device->memory_capabilities, result.memory.flags, endpoint,
+        amdf_gpu_linux_dxg_sample_memory_source);
     *out_result = result;
     *out_device = device;
   } else {

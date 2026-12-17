@@ -9,6 +9,7 @@
 
 #include <stdint.h>
 
+#include "amdf/memory.h"
 #include "libamdf/src/xdna/umd/mcdm/device.h"
 
 #ifdef __cplusplus
@@ -63,8 +64,8 @@ typedef struct amdf_windows_xdna_private_allocation_t {
   uint64_t pending_paging_fence;
   // Device address returned by an accepted mapping operation.
   uint64_t pending_device_address;
-  // Completed native realization phase.
-  uint32_t realization_phase;
+  // Next native realization operation, or NONE after realization.
+  amdf_memory_create_step_t pending_step;
   // One while an accepted paging operation remains to be observed.
   uint32_t paging_operation_pending;
   // One when the accepted paging operation returned a valid result.

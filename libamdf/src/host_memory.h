@@ -31,7 +31,7 @@ amdf_status_t amdf_host_memory_sample_observation(
 amdf_status_t amdf_host_memory_prepare(
     amdf_memory_t* memory, const amdf_memory_native_profile_t* profile,
     bool export_backing, const amdf_memory_create_info_t* create_info,
-    amdf_memory_info_t* out_info);
+    amdf_memory_create_result_t* result, amdf_memory_info_t* out_info);
 
 // Returns the persistent range of prepared platform-owned host backing.
 // The caller holds the memory resource and has already prepared its host slot.
@@ -43,7 +43,8 @@ void* amdf_host_memory_pointer(const amdf_memory_t* memory);
 // transaction.
 amdf_status_t amdf_host_memory_export(
     amdf_memory_t* memory, const amdf_platform_host_export_t* service,
-    bool first_export, amdf_external_memory_t* out_memory);
+    bool first_export, amdf_memory_create_result_t* result,
+    amdf_external_memory_t* out_memory);
 
 // Creates a lightweight WRITE_BACK view borrowing a persistent host range.
 // memory is NULL for a reservation-owned range. Cache operations need only

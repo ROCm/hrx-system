@@ -86,9 +86,9 @@ class QueueTest : public ::testing::Test {
     api_.memory_create = [](amdf_memory_scope_t* scope,
                             const amdf_memory_create_info_t* info,
                             amdf_memory_t** out_memory,
-                            amdf_memory_release_info_t* out_release_info) {
-      if (out_release_info) {
-        *out_release_info = {};
+                            amdf_memory_create_result_t* out_result) {
+      if (out_result) {
+        *out_result = {.access_ordinal = UINT32_MAX};
       }
       auto* self = reinterpret_cast<QueueTest*>(scope);
       self->storage_.resize((info->byte_length + 7) / 8);

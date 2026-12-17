@@ -103,7 +103,9 @@ amdf_cc_test(
     ],
     target_compatible_with = KFD_COMPATIBILITY,
     deps = [
+        ":device_state",
         ":endpoint_profile",
+        ":memory_source",
         ":topology",
         "//libamdf/src:allocator",
         "//libamdf/src/gpu/umd:endpoint_profile",
@@ -112,6 +114,7 @@ amdf_cc_test(
         "//third_party:google_test",
         "//third_party:google_test_main",
         "//third_party:linux_amdgpu_uapi",
+        "//third_party:linux_kfd_uapi",
     ],
 )
 
@@ -199,6 +202,7 @@ amdf_cc_library(
     deps = [
         ":memory_lock",
         ":topology",
+        "//libamdf/src:memory_profile",
         "//libamdf/src/gpu/umd:device",
     ],
 )
@@ -349,6 +353,7 @@ amdf_cc_library(
         ":device_state",
         ":hdp",
         ":instance",
+        ":memory_source",
         ":topology",
         ":user_queue_native",
         "//libamdf/src:allocator",
@@ -415,6 +420,7 @@ amdf_cc_test(
         "-Wl,--wrap=amdf_linux_host_cache_transfer",
         "-Wl,--wrap=close",
         "-Wl,--wrap=ioctl",
+        "-Wl,--wrap=mmap",
         "-Wl,--wrap=munmap",
     ],
     target_compatible_with = KFD_COMPATIBILITY,
@@ -430,6 +436,22 @@ amdf_cc_test(
         "//third_party:google_test",
         "//third_party:google_test_main",
         "//third_party:linux_drm_uapi",
+        "//third_party:linux_kfd_uapi",
+    ],
+)
+
+amdf_cc_library(
+    name = "memory_source",
+    srcs = ["memory_source.c"],
+    hdrs = ["memory_source.h"],
+    target_compatible_with = KFD_COMPATIBILITY,
+    deps = [
+        ":device_state",
+        "//libamdf/src/gpu/umd:device",
+        "//libamdf/src/gpu/umd:endpoint_profile",
+        "//libamdf/src/platform/linux:endpoint",
+        "//libamdf/src/platform/linux:file",
+        "//third_party:linux_amdgpu_uapi",
         "//third_party:linux_kfd_uapi",
     ],
 )
@@ -522,14 +544,11 @@ amdf_cc_library(
     deps = [
         ":topology",
         "//libamdf/src:allocator",
-        "//libamdf/src:host_memory",
         "//libamdf/src/gpu:endpoint_profile",
         "//libamdf/src/gpu/umd:endpoint_profile",
         "//libamdf/src/gpu/umd/kfd/target:user_queue",
-        "//libamdf/src/platform/linux:endpoint",
         "//libamdf/src/platform/linux:file",
         "//libamdf/src/platform/linux:host_cache",
-        "//third_party:linux_amdgpu_uapi",
     ],
 )
 
@@ -625,6 +644,7 @@ amdf_cc_library(
         ":instance",
         ":kernel_queue",
         ":memory",
+        ":memory_source",
         ":user_queue",
         "//libamdf/src/gpu/umd:api",
     ],

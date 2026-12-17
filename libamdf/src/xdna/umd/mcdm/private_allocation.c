@@ -126,6 +126,7 @@ void amdf_windows_xdna_private_allocation_initialize(
   memset(allocation, 0, sizeof(*allocation));
   allocation->device = device;
   allocation->descriptor = *descriptor;
+  allocation->pending_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
 }
 
 amdf_status_t amdf_windows_xdna_private_allocation_realize(
@@ -142,7 +143,7 @@ amdf_status_t amdf_windows_xdna_private_allocation_realize(
   private_data.xcl_flags = descriptor->xcl_flags;
 
   amdf_status_t status = AMDF_STATUS_OK;
-  if (allocation->realization_phase == 0) {
+  if (allocation->pending_step == AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING) {
     D3DDDI_ALLOCATIONINFO2 allocation_info = {0};
     allocation_info.pPrivateDriverData = &private_data;
     allocation_info.PrivateDriverDataSize = sizeof(private_data);
@@ -161,39 +162,29 @@ amdf_status_t amdf_windows_xdna_private_allocation_realize(
       allocation->resource = create.hResource;
       allocation->allocation = allocation_info.hAllocation;
       allocation->firmware_address = private_data.firmware_address;
-      allocation->realization_phase = 1;
-      if (allocation->allocation == 0) {
-        status = amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
-      }
+      allocation->pending_step =
+          (descriptor->flags &
+           AMDF_WINDOWS_XDNA_PRIVATE_ALLOCATION_FLAG_DEVICE_ADDRESS) != 0
+              ? AMDF_MEMORY_CREATE_STEP_MAP_DEVICE
+              : AMDF_MEMORY_CREATE_STEP_NONE;
     }
   }
-  if (amdf_status_is_ok(status) && allocation->realization_phase != 0 &&
-      allocation->allocation == 0) {
+  if (amdf_status_is_ok(status) && allocation->allocation == 0) {
     status = amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
   }
   if (amdf_status_is_ok(status) &&
-      (descriptor->flags &
-       AMDF_WINDOWS_XDNA_PRIVATE_ALLOCATION_FLAG_DEVICE_ADDRESS) != 0 &&
-      allocation->realization_phase == 1) {
+      allocation->pending_step == AMDF_MEMORY_CREATE_STEP_MAP_DEVICE) {
     status = amdf_windows_xdna_private_allocation_map(allocation);
     if (amdf_status_is_ok(status)) {
-      allocation->realization_phase = 2;
+      allocation->pending_step = AMDF_MEMORY_CREATE_STEP_MAKE_RESIDENT;
     }
   }
   if (amdf_status_is_ok(status) &&
-      (descriptor->flags &
-       AMDF_WINDOWS_XDNA_PRIVATE_ALLOCATION_FLAG_DEVICE_ADDRESS) != 0 &&
-      allocation->realization_phase == 2) {
+      allocation->pending_step == AMDF_MEMORY_CREATE_STEP_MAKE_RESIDENT) {
     status = amdf_windows_xdna_private_allocation_make_resident(allocation);
     if (amdf_status_is_ok(status)) {
-      allocation->realization_phase = 3;
+      allocation->pending_step = AMDF_MEMORY_CREATE_STEP_NONE;
     }
-  }
-  if (amdf_status_is_ok(status) &&
-      (descriptor->flags &
-       AMDF_WINDOWS_XDNA_PRIVATE_ALLOCATION_FLAG_DEVICE_ADDRESS) == 0 &&
-      allocation->realization_phase == 1) {
-    allocation->realization_phase = 3;
   }
   return status;
 }
@@ -289,7 +280,7 @@ amdf_status_t amdf_windows_xdna_private_allocation_destroy(
   allocation->device_address = 0;
   allocation->firmware_address = 0;
   memset(&allocation->descriptor, 0, sizeof(allocation->descriptor));
-  allocation->realization_phase = 0;
+  allocation->pending_step = AMDF_MEMORY_CREATE_STEP_NONE;
   allocation->device = NULL;
   return AMDF_STATUS_OK;
 }

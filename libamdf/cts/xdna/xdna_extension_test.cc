@@ -341,9 +341,14 @@ TEST_F(XdnaMemoryDiscoveryTest, SelectsLiveProfileAndUsesNativeLimits) {
               .address_kinds = UINT64_C(1) << AMDF_MEMORY_ADDRESS_XDNA_DMA,
           },
   };
+  amdf_memory_profile_limits_t limits = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+      .structure_size = sizeof(limits),
+  };
   amdf_memory_profile_t live = {
       .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
       .structure_size = sizeof(live),
+      .next = &limits,
   };
   amdf_memory_access_capabilities_t live_access = {
       .type = AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_CAPABILITIES,
@@ -368,6 +373,9 @@ TEST_F(XdnaMemoryDiscoveryTest, SelectsLiveProfileAndUsesNativeLimits) {
   }
   ASSERT_NE(selected_ordinal, AMDF_MEMORY_PROFILE_ORDINAL_UNKNOWN);
   ASSERT_EQ(live.ordinal, selected_ordinal);
+  EXPECT_EQ(limits.count, 0u);
+  EXPECT_EQ(limits.values, nullptr);
+  EXPECT_EQ(limits.source, nullptr);
   ASSERT_GT(live_access.device_address.address_bit_count, 0u);
   ASSERT_LE(live_access.device_address.address_bit_count, 64u);
   ASSERT_EQ(

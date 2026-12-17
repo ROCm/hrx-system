@@ -207,6 +207,10 @@ typedef struct amdf_api_t {
   /// its complete profile with a non-OK availability status. Other profiles
   /// remain queryable; construction returns the selected route's reason.
   ///
+  /// Chain amdf_memory_profile_limits_t to out_profile for any aggregate
+  /// limits and live sampling source. Only an available CREATE route supplies
+  /// these. The scope and devices must outlive all uses of borrowed outputs.
+  ///
   /// This thread-safe cold planning query consumes native facts retained at
   /// activation. It performs no native operation, mapping or synchronization.
   /// Temporary host storage scales with the access set. The result is not a
@@ -246,11 +250,12 @@ typedef struct amdf_api_t {
   /// device-wide synchronization. Failure leaves out_memory unchanged and
   /// creates no public cleanup owner.
   /// The original construction error is returned even if rollback also fails.
-  /// Optional out_release_info is written on every call with the independent
-  /// cleanup status and abandoned allocation charge. It never owns resources.
+  /// Optional out_result is written on every call. It identifies the failed
+  /// operation and any attributable input access independently of the rollback
+  /// status and abandoned allocation charge. It never owns resources.
   amdf_status_t(AMDF_CALL* memory_create)(
       amdf_memory_scope_t* scope, const amdf_memory_create_info_t* create_info,
-      amdf_memory_t** out_memory, amdf_memory_release_info_t* out_release_info);
+      amdf_memory_t** out_memory, amdf_memory_create_result_t* out_result);
 
   /// Acquires external backing and establishes the requested live access set.
   ///
@@ -263,8 +268,8 @@ typedef struct amdf_api_t {
   /// device-wide wait. Import does not release a foreign producer's cache
   /// ownership: the caller completes the external transport's publication and
   /// synchronization protocol before native use.
-  /// Optional out_release_info follows memory_create's result-bearing failure
-  /// protocol. Its allocation charge is zero for imported backing; cleanup
+  /// Optional out_release_info reports the independent cleanup outcome on
+  /// every call. Its allocation charge is zero for imported backing. Cleanup
   /// failure still does not authorize recycling the external source.
   amdf_status_t(AMDF_CALL* memory_import)(
       amdf_memory_scope_t* scope, const amdf_memory_import_info_t* import_info,
@@ -896,6 +901,16 @@ typedef struct amdf_api_t {
   amdf_status_t(AMDF_CALL* memory_scope_sample_observation)(
       amdf_memory_scope_t* scope,
       amdf_memory_scope_observation_t* out_observation);
+
+  /// Samples the selected creator returned by
+  /// memory_scope_query_device_profile. The caller initializes the output
+  /// header. Failure leaves it unchanged. This thread-safe cold query may enter
+  /// the OS or driver. It neither waits for submitted work nor reserves
+  /// capacity. No profile query or successful creation implicitly samples a
+  /// source.
+  amdf_status_t(AMDF_CALL* memory_source_sample_observation)(
+      const amdf_memory_source_t* source,
+      amdf_memory_source_observation_t* out_observation);
 } amdf_api_t;
 
 /// Function type used to acquire the immutable API table.

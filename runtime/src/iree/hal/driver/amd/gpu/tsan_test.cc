@@ -144,11 +144,18 @@ class TsanPlacementTest : public ::testing::TestWithParam<bool> {
         };
     api_.memory_create = [](amdf_memory_scope_t* scope,
                             const amdf_memory_create_info_t* info,
-                            amdf_memory_t** out, amdf_memory_release_info_t*) {
+                            amdf_memory_t** out,
+                            amdf_memory_create_result_t* out_result) {
+      if (out_result) {
+        *out_result = {.access_ordinal = UINT32_MAX};
+      }
       auto* storage = reinterpret_cast<Scope*>(scope);
       EXPECT_EQ(storage->publication_status, AMDF_STATUS_OK);
       ++storage->allocation_count;
       if (!amdf_status_is_ok(storage->allocation_status)) {
+        if (out_result) {
+          out_result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
+        }
         return storage->allocation_status;
       }
       storage->bytes.resize(info->byte_length, 0xcc);

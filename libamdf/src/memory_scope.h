@@ -61,6 +61,8 @@ typedef struct amdf_memory_access_query_t {
   uint32_t count;
   // Borrowed live consumers, kept alive by the caller.
   const amdf_memory_device_access_t* accesses;
+  // Optional construction diagnostic. Queries and external imports omit it.
+  amdf_memory_create_result_t* failure;
 } amdf_memory_access_query_t;
 
 // Cold construction selection. Native profiles are retained through setup so
@@ -121,6 +123,11 @@ amdf_status_t AMDF_CALL amdf_memory_scope_query_info(
 amdf_status_t AMDF_CALL amdf_memory_scope_sample_observation(
     amdf_memory_scope_t* scope,
     amdf_memory_scope_observation_t* out_observation);
+
+// Explicitly samples pressure on a previously qualified backing source.
+amdf_status_t AMDF_CALL amdf_memory_source_sample_observation(
+    const amdf_memory_source_t* source,
+    amdf_memory_source_observation_t* out_observation);
 
 // Queries complete backing and caller-ordered live access capabilities.
 amdf_status_t AMDF_CALL amdf_memory_scope_query_device_profile(

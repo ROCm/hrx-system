@@ -33,9 +33,11 @@ uint64_t amdf_windows_xdna_instruction_prefix_size(
 // Realizes and binds caller-owned instruction backing to this context. The
 // allocation owns partial progress on failure. The context admits one such
 // binding in its lifetime and records failed bootstrap as terminal.
+// out_failed_step reports the operation returning the error or NONE.
 amdf_status_t amdf_windows_xdna_kernel_execution_prepare_memory(
     amdf_windows_xdna_kernel_execution_t* execution,
-    amdf_windows_xdna_private_allocation_t* allocation);
+    amdf_windows_xdna_private_allocation_t* allocation,
+    amdf_memory_create_step_t* out_failed_step);
 
 // Observes any accepted bootstrap before private memory can be released. This
 // does not wait for application work: the caller has already retired that work.

@@ -12,6 +12,7 @@
 #include "libamdf/src/allocator.h"
 #include "libamdf/src/gpu/umd/kfd/hdp.h"
 #include "libamdf/src/gpu/umd/kfd/instance.h"
+#include "libamdf/src/gpu/umd/kfd/memory_source.h"
 #include "libamdf/src/gpu/umd/kfd/target/user_queue.h"
 #include "libamdf/src/gpu/umd/kfd/user_queue_native.h"
 #include "libamdf/src/platform/linux/endpoint.h"
@@ -75,6 +76,7 @@ amdf_status_t amdf_gpu_umd_device_create(
     status = amdf_gpu_kfd_hdp_create(device, &device->hdp);
   }
   if (amdf_status_is_ok(status)) {
+    amdf_gpu_kfd_memory_sources_initialize(device);
     amdf_gpu_umd_device_result_t result = {
         .id = {.words = {endpoint->info.id.words[0], (uintptr_t)device}},
         .reset_epoch = 1,
@@ -86,10 +88,9 @@ amdf_status_t amdf_gpu_umd_device_create(
                          : 0),
         .memory =
             {
-                .flags = AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES |
-                         (device->topology.integrated
-                              ? AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED
-                              : 0),
+                // KFD exposes LOCAL only when allocations use distinct VRAM,
+                // including the firmware carveout on an integrated GPU.
+                .flags = AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES,
                 .capacity_byte_length = device->topology.vram.total_byte_length,
             },
     };

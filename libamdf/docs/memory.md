@@ -142,13 +142,102 @@ the allocator honors it. Equal totals admit LOCAL. Discovery does not allocate
 memory or sample current free space, and changing a module parameter after
 driver initialization does not change the cached decision.
 
-This is capability discovery, not pool placement policy. SYSTEM remains
-available independently. Callers select a domain and query the complete
+Placement policy belongs to the caller. SYSTEM remains available
+independently. Callers select a domain and query the complete
 consumer set, required host properties, atomic operations, and interop needs
 before allocating. A host-visible LOCAL allocation does not imply cached CPU
 access or file-I/O support. KFD may restore ordinary VRAM allocations in cached
 GTT after eviction; LOCAL host-property guarantees and cache operations cover
 both states. CPU-connected XGMI LOCAL memory retains cached CPU guarantees.
+
+### Physical capacity and shared limits
+
+A scope reports the physical capacity shared by its profiles.
+`AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED` identifies an alias of general RAM.
+An available CREATE profile can also report aggregate limits on the particular
+route that creates backing for the requested consumers.
+
+```c
+amdf_memory_profile_limits_t limits = {
+    .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+    .structure_size = sizeof(limits),
+};
+amdf_memory_profile_t profile = {
+    .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
+    .structure_size = sizeof(profile),
+    .next = &limits,
+};
+amdf_status_t status = api->memory_scope_query_device_profile(
+    scope, ordinal, access_count, accesses, &profile, access_capabilities);
+```
+
+Check both `status` and `profile.availability`. Charge the rounded native
+payload once against its physical store and once against each returned limit.
+Use `amdf_memory_limit_id_is_equal` within the instance to recognize shared
+limits. The capacity of a shared limit applies to the sum of allocations
+across all profiles and pools using it. An empty list means there is no
+additional qualified bound. A record of zero bytes admits no backing.
+`profile.allocation.maximum_byte_length` still bounds one request.
+
+For example, a discrete KFD GPU might have 24 GiB of VRAM, 128 GiB of
+general RAM and a 64 GiB graphics translation table (GTT) manager.
+
+| Backing creator | Physical store | Additional aggregate bound |
+| --- | --- | --- |
+| GPU LOCAL | 24 GiB of VRAM | None reported |
+| GPU SYSTEM | 128 GiB of RAM | 64 GiB for the GPU's GTT manager |
+| CPU SYSTEM, including pages later registered with a GPU | The same 128 GiB of RAM | No GPU creation charge |
+
+Two pools creating 40 GiB each through this GPU's SYSTEM route exceed the
+manager's capacity even though their combined payload fits in RAM. Changing
+cache policy or the order of accesses to the same backing does not create
+another manager. Registering or importing backing can have separate pinning
+and mapping costs. Limits on creation account for owned payload alone.
+
+The query uses cached facts. `limits.values` and `limits.source` borrow the
+live scope and devices. Clear `profile.next` before retaining the profile
+beyond the lifetime of the extension structure. Copy any immutable limits
+needed beyond the lifetime of the queried owners.
+
+### Sampling pressure
+
+`memory_scope_sample_observation` reports physical capacity and an estimate
+of availability for the scope. When the profile supplies a source, callers
+can sample pressure on the selected route separately.
+
+```c
+if (amdf_status_is_ok(status) && limits.source != NULL) {
+  amdf_memory_source_observation_t observation = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_SOURCE_OBSERVATION,
+      .structure_size = sizeof(observation),
+  };
+  amdf_status_t sample_status =
+      api->memory_source_sample_observation(limits.source, &observation);
+  // Check sample_status and observation.flags before using individual readings.
+}
+```
+
+On Linux KFD, MANAGER reports the DRM manager's total, usable and used
+bytes. Usage can include pinned bytes already deducted from usable capacity.
+The LOCAL scope estimate takes the smaller of usable capacity and unused
+bytes. ALLOCATION_HEADROOM is the independent KFD estimate when its preferred
+domain matches the selected source. The KFD ioctl has no domain selector.
+A discrete GPU's VRAM headroom cannot describe explicit GTT allocation,
+and a compute APU's partition bank can differ from its GTT manager.
+
+On Windows WDDM and Linux DXG, PROCESS_RESIDENCY reports the operating
+system's current budget and usage for this process on the physical adapter.
+An adapter with separate VRAM uses the non-local segment group for SYSTEM
+and the local group for LOCAL. A unified adapter uses the local group for
+both. Usage can exceed the budget, which changes with pressure. Neither
+value contributes an immutable limit. The existing LOCAL scope estimate
+caps availability at the remaining residency budget, or zero when usage
+exceeds the budget. When the native query is absent, the source is NULL.
+
+No observation holds capacity. Other processes, driver overhead and shared
+kernel limits can prevent acquisition even when all reported bounds admit
+the request. A later sample can help diagnose pressure but cannot establish
+the cause of an earlier failure.
 
 ### Required host placement
 
@@ -174,7 +263,9 @@ amdf_memory_create_info_t create_info = {
     .placement = {AMDF_MEMORY_PLACEMENT_KIND_HOST_NUMA, os_numa_node},
 };
 amdf_memory_t* memory = NULL;
-amdf_status_t status = api->memory_create(system_scope, &create_info, &memory);
+amdf_memory_create_result_t result;
+amdf_status_t status =
+    api->memory_create(system_scope, &create_info, &memory, &result);
 ```
 
 Linux supplies this through platform-owned host pages with qualified native
@@ -408,8 +499,9 @@ amdf_memory_import_info_t import_info = {
     .accesses = &access,
     .required_flags = AMDF_MEMORY_FLAG_SHAREABLE,
 };
+amdf_memory_release_info_t rollback;
 amdf_status_t status = api->memory_import(local_scope, &import_info,
-                                          &external, &memory);
+                                          &external, &memory, &rollback);
 ```
 
 Here `import_profile` is the local scope's queried IMPORT/EXPORT profile and
@@ -1136,7 +1228,8 @@ const amdf_memory_create_info_t create = {
     .minimum_alignment = profile.allocation.minimum_alignment,
     .accesses = &access,
 };
-status = api->memory_create(system_scope, &create, &pool);
+amdf_memory_create_result_t result;
+status = api->memory_create(system_scope, &create, &pool, &result);
 ```
 
 The slab length satisfies the profile's granularity and maximum length. Adding
@@ -1500,9 +1593,27 @@ possible uses, and a successful destruction is not proof of device retirement.
 
 Caller lifetime obligations do not remove public range and capability
 validation or native error reporting. Constructors own rollback of the resources
-they acquire before publication. They publish complete outputs only on success;
-failure leaves caller output storage unchanged and creates no caller cleanup
-obligation. A cleanup error does not transfer memory ownership to the instance.
+they acquire before publication. Failure leaves the output handle unchanged and
+creates no caller cleanup obligation. A cleanup error does not transfer memory
+ownership to the instance.
+
+`memory_create` returns the original status. Its optional fourth argument,
+`amdf_memory_create_result_t`, receives the failed operation, the index in the
+caller's access array when attributable, and the independent rollback outcome.
+On success `failed_step` is `AMDF_MEMORY_CREATE_STEP_NONE`. `access_ordinal`
+is `UINT32_MAX` on success and for failures without a single consumer.
+For example, an address reservation can fail before the GPU acquires backing.
+A device mapping can fail after acquisition. Both can return the same native
+error. The step identifies the operation. A later memory sample cannot establish
+why that operation failed.
+
+Starting with ABI 21, callers that supplied an `amdf_memory_release_info_t` to
+`memory_create` pass an `amdf_memory_create_result_t` and read `result.rollback`.
+`memory_import` and `memory_destroy` still accept an optional
+`amdf_memory_release_info_t` directly. Each operation initializes its result
+even when the request is invalid. A caller budgeting physical allocations keeps
+the charge for `abandoned_byte_length` bytes when rollback or destruction cannot
+establish that the backing was released.
 
 Native error handling follows the particular operation's resource-consumption
 and progress contract. An interrupted operation with documented resumable

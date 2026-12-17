@@ -12,6 +12,7 @@
 #include "libamdf/src/gpu/umd/device.h"
 #include "libamdf/src/gpu/umd/kfd/memory_lock.h"
 #include "libamdf/src/gpu/umd/kfd/topology.h"
+#include "libamdf/src/memory_profile.h"
 
 typedef struct amdf_gpu_kfd_user_queue_native_api_t
     amdf_gpu_kfd_user_queue_native_api_t;
@@ -38,6 +39,10 @@ struct amdf_gpu_umd_device_t {
   amdf_native_lifetime_t native_lifetime;
   // Native identity, geometry and address limits established at creation.
   amdf_gpu_kfd_topology_t topology;
+  // All owned SYSTEM profiles charge this function's GTT manager.
+  amdf_memory_source_t system_memory_source;
+  // Distinct VRAM source when the native allocator accepts LOCAL requests.
+  amdf_memory_source_t local_memory_source;
   // Native CPU page length in bytes.
   size_t page_size;
   // Qualified host cache-line length in bytes.

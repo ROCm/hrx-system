@@ -245,7 +245,9 @@ amdf_status_t amdf_gpu_memory_prepare(
         memory->host_allocator, peer_count, sizeof(*peer_devices),
         amdf_alignof(amdf_gpu_umd_device_t*), (void**)&peer_devices);
     if (!amdf_status_is_ok(status)) {
-      return status;
+      return amdf_memory_native_create_error(
+          create_info, status, AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA,
+          UINT32_MAX);
     }
     for (uint32_t i = 0; i < peer_count; ++i) {
       peer_devices[i] = amdf_gpu_device_get_umd(

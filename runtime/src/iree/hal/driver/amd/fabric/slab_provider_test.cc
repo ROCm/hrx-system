@@ -92,13 +92,11 @@ struct FakeNative {
 
   static amdf_status_t AMDF_CALL MemoryCreate(
       amdf_memory_scope_t* scope, const amdf_memory_create_info_t* info,
-      amdf_memory_t** out_memory,
-      amdf_memory_release_info_t* out_release_info) {
-    if (out_release_info) {
-      *out_release_info = {};
+      amdf_memory_t** out_memory, amdf_memory_create_result_t* out_result) {
+    if (out_result) {
+      *out_result = {.access_ordinal = UINT32_MAX};
     }
     auto* self = reinterpret_cast<FakeNative*>(scope);
-    *out_memory = nullptr;
     const bool registered = info->registered_host_pointer != nullptr;
     EXPECT_EQ(info->memory_profile_ordinal, registered ? 8u : 7u);
     EXPECT_EQ(info->access_count, 2u);
@@ -116,6 +114,9 @@ struct FakeNative {
     EXPECT_LE(info->minimum_alignment, 4096u);
     EXPECT_TRUE(iree_device_size_is_power_of_two(info->minimum_alignment));
     if (self->create_count == self->fail_after_create_count) {
+      if (out_result) {
+        out_result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
+      }
       return amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
     }
     self->created_lengths.push_back(info->byte_length);
@@ -129,7 +130,11 @@ struct FakeNative {
         info->minimum_alignment,
         !registered};
     if (++self->create_attempt_count == self->fail_create_at) {
-      MemoryDestroy(reinterpret_cast<amdf_memory_t*>(memory), out_release_info);
+      MemoryDestroy(reinterpret_cast<amdf_memory_t*>(memory),
+                    out_result ? &out_result->rollback : nullptr);
+      if (out_result) {
+        out_result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
+      }
       return amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
     }
     ++self->create_count;

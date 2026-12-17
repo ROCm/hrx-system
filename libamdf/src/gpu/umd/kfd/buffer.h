@@ -74,12 +74,14 @@ typedef struct amdf_gpu_kfd_buffer_result_t {
 // Prepares a KFD buffer in an already-live owner's initially NULL native slot.
 // Partial allocation, mapping and reservation state remains in `buffer_state`
 // on error for explicit destruction; preparation performs no rollback. The
-// result is written only on success. This transition is one-shot.
+// result is written only on success. Optional out_failed_step identifies the
+// original failed operation or NONE on success. This transition is one-shot.
 amdf_status_t amdf_gpu_kfd_buffer_prepare(
     amdf_gpu_umd_device_t* device,
     const amdf_gpu_kfd_buffer_create_info_t* create_info,
     amdf_gpu_kfd_buffer_t** buffer_state,
-    amdf_gpu_kfd_buffer_result_t* out_result);
+    amdf_gpu_kfd_buffer_result_t* out_result,
+    amdf_memory_create_step_t* out_failed_step);
 
 // Prepares addressless residency for a fresh, exclusively imported DMA-BUF.
 // The descriptor is borrowed for this call; KFD retains its own reference.

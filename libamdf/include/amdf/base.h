@@ -75,7 +75,7 @@ typedef uint32_t amdf_abi_version_t;
 #define AMDF_ABI_VERSION(N) ((amdf_abi_version_t)(N))
 
 /// Latest ABI version implemented by these headers.
-#define AMDF_ABI_VERSION_LATEST AMDF_ABI_VERSION(20)
+#define AMDF_ABI_VERSION_LATEST AMDF_ABI_VERSION(21)
 
 /// The unmangled symbol used to acquire the immutable API table.
 #define AMDF_QUERY_API_SYMBOL "amdf_query_api"
@@ -275,6 +275,10 @@ enum amdf_structure_type_e {
   AMDF_STRUCTURE_TYPE_QUEUE_FAMILY_PLACEMENT_INFO = 30,
   /// An optional CPU observation of native kernel-queue progress.
   AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_PROGRESS_OBSERVATION = 31,
+  /// Aggregate backing limits of the selected memory construction route.
+  AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS = 32,
+  /// Explicit snapshot of allocation pressure on that route.
+  AMDF_STRUCTURE_TYPE_MEMORY_SOURCE_OBSERVATION = 33,
 };
 
 /// Identifier of an optional API table compiled into the providing library.
@@ -319,6 +323,9 @@ typedef struct amdf_device_t amdf_device_t;
 
 /// Borrowed storage contract embedded in an instance, endpoint or native owner.
 typedef struct amdf_memory_scope_t amdf_memory_scope_t;
+
+/// Borrowed source of observations for a selected memory creation route.
+typedef struct amdf_memory_source_t amdf_memory_source_t;
 
 /// Physical backing and its established device accesses.
 typedef struct amdf_memory_t amdf_memory_t;

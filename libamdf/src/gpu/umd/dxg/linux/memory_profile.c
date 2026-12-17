@@ -34,6 +34,31 @@ amdf_status_t amdf_gpu_linux_dxg_query_local_capacity(
   return status;
 }
 
+amdf_status_t amdf_gpu_linux_dxg_sample_memory_source(
+    const void* data, amdf_memory_class_t domain,
+    amdf_memory_source_observation_t* out_observation) {
+  const amdf_platform_endpoint_t* endpoint = data;
+  D3DKMT_QUERYVIDEOMEMORYINFO query = {
+      // Linux DXG identifies the current process with a zero process handle.
+      .hProcess = 0,
+      .hAdapter = endpoint->adapter,
+      .MemorySegmentGroup = domain == AMDF_MEMORY_CLASS_LOCAL
+                                ? D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL
+                                : D3DKMT_MEMORY_SEGMENT_GROUP_NON_LOCAL,
+      .PhysicalAdapterIndex = endpoint->physical_adapter_index,
+  };
+  const amdf_status_t status =
+      amdf_linux_dxg_kmt_make_status(amdf_linux_dxg_kmt_query_video_memory_info(
+          &endpoint->instance->kmt, &query));
+  if (amdf_status_is_ok(status)) {
+    out_observation->flags =
+        AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_PROCESS_RESIDENCY;
+    out_observation->process_budget_byte_length = query.Budget;
+    out_observation->process_usage_byte_length = query.CurrentUsage;
+  }
+  return status;
+}
+
 amdf_status_t amdf_gpu_linux_dxg_query_memory_capabilities(
     const amdf_platform_endpoint_t* endpoint,
     amdf_gpu_dxg_memory_capabilities_t* out_capabilities) {

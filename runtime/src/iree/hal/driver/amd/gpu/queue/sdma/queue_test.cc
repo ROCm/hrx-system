@@ -97,9 +97,9 @@ class QueueTest : public MemoryBackendTest,
     native_.api.memory_create = [](amdf_memory_scope_t* scope,
                                    const amdf_memory_create_info_t* info,
                                    amdf_memory_t** out_memory,
-                                   amdf_memory_release_info_t* out_release) {
-      if (out_release) {
-        *out_release = {};
+                                   amdf_memory_create_result_t* out_result) {
+      if (out_result) {
+        *out_result = {.access_ordinal = UINT32_MAX};
       }
       auto* storage = reinterpret_cast<FakeNative::Scope*>(scope);
       auto* native = storage->owner;
@@ -107,6 +107,9 @@ class QueueTest : public MemoryBackendTest,
         native->before_create();
       }
       if (!amdf_status_is_ok(native->create_failure)) {
+        if (out_result) {
+          out_result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
+        }
         return native->create_failure;
       }
       FakeNative::CheckAccesses(storage, info->access_count, info->accesses);

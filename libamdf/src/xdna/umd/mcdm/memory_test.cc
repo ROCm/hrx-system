@@ -562,6 +562,8 @@ TEST_F(WindowsXdnaMemoryTest, RequiresAddressGeometryBeforeAdvertisingMemory) {
 
 TEST_F(WindowsXdnaMemoryTest,
        ReclaimsEveryFailurePrefixThroughAllocationDestruction) {
+  amdf_memory_create_result_t failure;
+  create_info_.failure = &failure;
   for (FailurePoint failure_point :
        {FailurePoint::kCreate, FailurePoint::kMap,
         FailurePoint::kInvalidMapAddress, FailurePoint::kFirstWait,
@@ -569,6 +571,7 @@ TEST_F(WindowsXdnaMemoryTest,
         FailurePoint::kSecondWait}) {
     state_ = {};
     state_.failure_point = failure_point;
+    failure = {};
     amdf_xdna_umd_memory_t* memory = nullptr;
     amdf_xdna_umd_memory_result_t result;
     std::memset(&result, 0xA5, sizeof(result));
@@ -578,6 +581,7 @@ TEST_F(WindowsXdnaMemoryTest,
         &device_, &profile_, &create_info_, &memory, &result);
 
     EXPECT_FALSE(amdf_status_is_ok(status));
+    EXPECT_EQ(failure.access_ordinal, 0u);
     ASSERT_NE(memory, nullptr);
     EXPECT_EQ(std::memcmp(&result, &original_result, sizeof(result)), 0);
     EXPECT_EQ(state_.metadata_free_count, 0u);
@@ -586,21 +590,25 @@ TEST_F(WindowsXdnaMemoryTest,
     EXPECT_EQ(state_.metadata_free_count, 1u);
     switch (failure_point) {
       case FailurePoint::kCreate:
+        EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_REGISTER);
         EXPECT_EQ(state_.operations,
                   (std::vector<Operation>{Operation::kCreate}));
         break;
       case FailurePoint::kMap:
+        EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_MAP_DEVICE);
         EXPECT_EQ(state_.operations,
                   (std::vector<Operation>{Operation::kCreate, Operation::kMap,
                                           Operation::kDestroy}));
         break;
       case FailurePoint::kInvalidMapAddress:
+        EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_MAP_DEVICE);
         EXPECT_EQ(
             state_.operations,
             (std::vector<Operation>{Operation::kCreate, Operation::kMap,
                                     Operation::kWait, Operation::kDestroy}));
         break;
       case FailurePoint::kFirstWait:
+        EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_MAP_DEVICE);
         EXPECT_EQ(
             state_.operations,
             (std::vector<Operation>{Operation::kCreate, Operation::kMap,
@@ -608,12 +616,14 @@ TEST_F(WindowsXdnaMemoryTest,
         EXPECT_EQ(state_.wait_targets, (std::vector<uint64_t>{1}));
         break;
       case FailurePoint::kResident:
+        EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_MAKE_RESIDENT);
         EXPECT_EQ(state_.operations,
                   (std::vector<Operation>{
                       Operation::kCreate, Operation::kMap, Operation::kWait,
                       Operation::kResident, Operation::kDestroy}));
         break;
       case FailurePoint::kPartialResident:
+        EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_MAKE_RESIDENT);
         EXPECT_EQ(
             state_.operations,
             (std::vector<Operation>{Operation::kCreate, Operation::kMap,
@@ -621,6 +631,7 @@ TEST_F(WindowsXdnaMemoryTest,
                                     Operation::kWait, Operation::kDestroy}));
         break;
       case FailurePoint::kSecondWait:
+        EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_MAKE_RESIDENT);
         EXPECT_EQ(
             state_.operations,
             (std::vector<Operation>{Operation::kCreate, Operation::kMap,

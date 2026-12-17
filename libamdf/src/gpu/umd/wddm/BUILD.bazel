@@ -126,6 +126,7 @@ amdf_cc_library(
     target_compatible_with = ["@platforms//os:windows"],
     visibility = ["//libamdf/src/gpu/umd:__pkg__"],
     deps = [
+        ":memory_profile",
         "//libamdf/src:allocator",
         "//libamdf/src:host_memory",
         "//libamdf/src/gpu:endpoint_profile",
@@ -215,6 +216,7 @@ amdf_cc_test(
     target_compatible_with = ["@platforms//os:windows"],
     deps = [
         ":endpoint_profile",
+        ":memory_profile",
         "//libamdf/src:allocator",
         "//libamdf/src/gpu/umd:endpoint_profile",
         "//libamdf/src/gpu/umd/wddm/provider:fake_api",

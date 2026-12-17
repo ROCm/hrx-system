@@ -199,17 +199,20 @@ void* amdf_host_memory_pointer(const amdf_memory_t* memory) {
 
 amdf_status_t amdf_host_memory_export(
     amdf_memory_t* memory, const amdf_platform_host_export_t* service,
-    bool first_export, amdf_external_memory_t* out_memory) {
+    bool first_export, amdf_memory_create_result_t* result,
+    amdf_external_memory_t* out_memory) {
   const amdf_platform_host_backing_t* backing =
       memory->accesses[memory->backing_access_ordinal].native;
   amdf_external_memory_t exported = {0};
   amdf_status_t status = AMDF_STATUS_OK;
   if (first_export) {
+    result->failed_step = AMDF_MEMORY_CREATE_STEP_PLACE_BACKING;
     status = amdf_platform_host_backing_populate(
         backing, memory->info.native_allocation_byte_length,
         memory->info.placement, memory->host_allocator);
   }
   if (amdf_status_is_ok(status)) {
+    result->failed_step = AMDF_MEMORY_CREATE_STEP_EXPORT;
     status = amdf_platform_host_export_memory(
         service, backing, memory->info.byte_length, &exported);
   }
@@ -236,7 +239,7 @@ amdf_status_t amdf_host_memory_export(
 amdf_status_t amdf_host_memory_prepare(
     amdf_memory_t* memory, const amdf_memory_native_profile_t* profile,
     bool export_backing, const amdf_memory_create_info_t* create_info,
-    amdf_memory_info_t* out_info) {
+    amdf_memory_create_result_t* result, amdf_memory_info_t* out_info) {
   const bool registration =
       (profile->roles & AMDF_MEMORY_PROFILE_ROLE_REGISTER) != 0;
   const uint64_t granularity =
@@ -256,6 +259,7 @@ amdf_status_t amdf_host_memory_prepare(
         create_info->registered_host_pointer;
   } else if (mapping_source) {
     amdf_platform_host_backing_t* backing = NULL;
+    result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA;
     status = amdf_calloc(memory->host_allocator, sizeof(*backing),
                          amdf_alignof(amdf_platform_host_backing_t),
                          (void**)&backing);
@@ -264,9 +268,11 @@ amdf_status_t amdf_host_memory_prepare(
           &amdf_host_backing_vtable;
       memory->accesses[memory->backing_access_ordinal].native = backing;
       memory->info.native_allocation_byte_length = native_length;
+      result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
       status = amdf_platform_host_backing_prepare(native_length, 0, backing);
     }
   } else {
+    result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
     status = amdf_platform_host_memory_allocate(
         native_length, 0,
         &memory->accesses[memory->backing_access_ordinal].native);
@@ -291,6 +297,7 @@ amdf_status_t amdf_host_memory_prepare(
     };
     if (!export_backing &&
         create_info->placement.kind != AMDF_MEMORY_PLACEMENT_KIND_NONE) {
+      result->failed_step = AMDF_MEMORY_CREATE_STEP_PLACE_BACKING;
       status = amdf_platform_host_memory_place(
           amdf_host_memory_pointer(memory), native_length,
           create_info->placement, memory->host_allocator);

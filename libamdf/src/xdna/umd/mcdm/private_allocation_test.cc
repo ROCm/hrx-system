@@ -212,9 +212,10 @@ TEST_F(WindowsXdnaPrivateAllocationTest,
   EXPECT_EQ(allocation.device, &device_);
   EXPECT_EQ(allocation.descriptor.requested_byte_length,
             descriptor.requested_byte_length);
-  EXPECT_EQ(allocation.realization_phase, 0u);
+  EXPECT_EQ(allocation.pending_step, AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING);
   ASSERT_TRUE(amdf_status_is_ok(
       amdf_windows_xdna_private_allocation_realize(&allocation)));
+  EXPECT_EQ(allocation.pending_step, AMDF_MEMORY_CREATE_STEP_NONE);
 
   EXPECT_EQ(state_.operations,
             (std::vector<Operation>{Operation::kCreate, Operation::kMap,
@@ -271,6 +272,9 @@ TEST_P(WindowsXdnaFailedPagingTest,
   EXPECT_EQ(amdf_windows_xdna_private_allocation_realize(&allocation),
             amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION,
                              D3DKMT_DEVICEEXECUTION_STOPPED));
+  EXPECT_EQ(allocation.pending_step,
+            GetParam() == 1 ? AMDF_MEMORY_CREATE_STEP_MAP_DEVICE
+                            : AMDF_MEMORY_CREATE_STEP_MAKE_RESIDENT);
   EXPECT_EQ(allocation.paging_operation_pending, 1u);
 
   state_.destroy_status = kStatusUnsuccessful;

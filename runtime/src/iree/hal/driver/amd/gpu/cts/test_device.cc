@@ -237,16 +237,18 @@ amdf_status_t AMDF_CALL NativeMemoryGate::QueryProfilePair(
 
 amdf_status_t AMDF_CALL NativeMemoryGate::CreateMemory(
     amdf_memory_scope_t* scope, const amdf_memory_create_info_t* info,
-    amdf_memory_t** out_memory, amdf_memory_release_info_t* out_release_info) {
-  if (out_release_info) {
-    *out_release_info = {};
-  }
+    amdf_memory_t** out_memory, amdf_memory_create_result_t* out_result) {
   auto* self = active_.load();
   if (!self) {
-    return native_api_->memory_create(scope, info, out_memory,
-                                      out_release_info);
+    return native_api_->memory_create(scope, info, out_memory, out_result);
   }
   if (info->byte_length > self->maximum_byte_length_.load()) {
+    if (out_result) {
+      *out_result = {
+          .failed_step = AMDF_MEMORY_CREATE_STEP_VALIDATE,
+          .access_ordinal = UINT32_MAX,
+      };
+    }
     return amdf_make_api_status(AMDF_STATUS_CODE_OUT_OF_RANGE);
   }
   const bool held = self->hold_.exchange(false);
@@ -255,28 +257,31 @@ amdf_status_t AMDF_CALL NativeMemoryGate::CreateMemory(
     self->entered_.release();
     self->resume_.acquire();
   }
-  amdf_status_t status = self->native_api_->memory_create(
-      scope, info, out_memory, out_release_info);
+  amdf_memory_t* memory = nullptr;
+  amdf_status_t status =
+      self->native_api_->memory_create(scope, info, &memory, out_result);
   if (amdf_status_is_ok(status)) {
     amdf_memory_info_t native = {
         .type = AMDF_STRUCTURE_TYPE_MEMORY_INFO,
         .structure_size = sizeof(native),
     };
-    status = self->native_api_->memory_query_info(*out_memory, &native);
+    status = self->native_api_->memory_query_info(memory, &native);
     if (amdf_status_is_ok(status)) {
       std::lock_guard<std::mutex> lock(self->usage_mutex_);
-      self->allocations_.emplace(*out_memory,
-                                 native.native_allocation_byte_length);
+      self->allocations_.emplace(memory, native.native_allocation_byte_length);
       self->usage_.live_bytes += native.native_allocation_byte_length;
       self->usage_.peak_bytes =
           iree_max(self->usage_.peak_bytes, self->usage_.live_bytes);
       ++self->usage_.allocation_count;
       self->usage_.last_allocation = native;
+      *out_memory = memory;
     } else {
-      EXPECT_EQ(
-          self->native_api_->memory_destroy(*out_memory, out_release_info),
-          AMDF_STATUS_OK);
-      *out_memory = nullptr;
+      if (out_result) {
+        out_result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA;
+      }
+      EXPECT_EQ(self->native_api_->memory_destroy(
+                    memory, out_result ? &out_result->rollback : nullptr),
+                AMDF_STATUS_OK);
     }
   }
   if (held) {

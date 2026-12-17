@@ -17,7 +17,7 @@ extern "C" {
 // Obtains one scoped backing and all requested live-device accesses.
 amdf_status_t AMDF_CALL amdf_memory_create(
     amdf_memory_scope_t* scope, const amdf_memory_create_info_t* create_info,
-    amdf_memory_t** out_memory, amdf_memory_release_info_t* out_release_info);
+    amdf_memory_t** out_memory, amdf_memory_create_result_t* out_result);
 
 // Imports one backing and establishes all requested live-device accesses.
 amdf_status_t AMDF_CALL amdf_memory_import(

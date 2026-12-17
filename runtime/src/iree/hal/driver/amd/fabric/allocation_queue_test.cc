@@ -46,9 +46,9 @@ struct NativeAllocator {
 
   static amdf_status_t AMDF_CALL QueryScope(amdf_memory_scope_t* scope,
                                             amdf_memory_scope_info_t* out_info);
-  static amdf_status_t AMDF_CALL Allocate(
-      amdf_memory_scope_t* scope, const amdf_memory_create_info_t* info,
-      amdf_memory_t** out_memory, amdf_memory_release_info_t* out_release_info);
+  static amdf_status_t AMDF_CALL
+  Allocate(amdf_memory_scope_t* scope, const amdf_memory_create_info_t* info,
+           amdf_memory_t** out_memory, amdf_memory_create_result_t* out_result);
   static amdf_status_t AMDF_CALL Query(amdf_memory_t* memory,
                                        amdf_memory_info_t* out_info);
   static amdf_status_t AMDF_CALL
@@ -106,9 +106,9 @@ struct NativeMemory {
 
 amdf_status_t AMDF_CALL NativeAllocator::Allocate(
     amdf_memory_scope_t* scope, const amdf_memory_create_info_t* info,
-    amdf_memory_t** out_memory, amdf_memory_release_info_t* out_release_info) {
-  if (out_release_info) {
-    *out_release_info = {};
+    amdf_memory_t** out_memory, amdf_memory_create_result_t* out_result) {
+  if (out_result) {
+    *out_result = {.access_ordinal = UINT32_MAX};
   }
   auto* self = reinterpret_cast<NativeAllocator*>(scope);
   self->threads.push_back(std::this_thread::get_id());
@@ -121,6 +121,9 @@ amdf_status_t AMDF_CALL NativeAllocator::Allocate(
     self->entered = nullptr;
   }
   if (self->allocate_count == self->fail_on_allocate) {
+    if (out_result) {
+      out_result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
+    }
     return amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
   }
   EXPECT_EQ(info->memory_profile_ordinal, 7u);

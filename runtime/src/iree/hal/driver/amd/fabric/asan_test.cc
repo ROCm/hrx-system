@@ -180,25 +180,28 @@ struct Native {
       delete reservation;
       return AMDF_STATUS_OK;
     };
-    api.memory_create =
-        [](amdf_memory_scope_t* scope, const amdf_memory_create_info_t* info,
-           amdf_memory_t** out, amdf_memory_release_info_t* out_release_info) {
-          *out = nullptr;
-          if (out_release_info) {
-            *out_release_info = {};
-          }
-          auto* selected_scope = reinterpret_cast<Scope*>(scope);
-          auto* self = selected_scope->owner;
-          self->Pause(Step::kAllocate);
-          if (self->fail_allocate) {
-            return amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
-          }
-          ++selected_scope->allocation_count;
-          ++self->live_memory;
-          *out = reinterpret_cast<amdf_memory_t*>(
-              new Memory{self, std::vector<uint8_t>(info->byte_length, 0xcc)});
-          return AMDF_STATUS_OK;
-        };
+    api.memory_create = [](amdf_memory_scope_t* scope,
+                           const amdf_memory_create_info_t* info,
+                           amdf_memory_t** out,
+                           amdf_memory_create_result_t* out_result) {
+      if (out_result) {
+        *out_result = {.access_ordinal = UINT32_MAX};
+      }
+      auto* selected_scope = reinterpret_cast<Scope*>(scope);
+      auto* self = selected_scope->owner;
+      self->Pause(Step::kAllocate);
+      if (self->fail_allocate) {
+        if (out_result) {
+          out_result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
+        }
+        return amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
+      }
+      ++selected_scope->allocation_count;
+      ++self->live_memory;
+      *out = reinterpret_cast<amdf_memory_t*>(
+          new Memory{self, std::vector<uint8_t>(info->byte_length, 0xcc)});
+      return AMDF_STATUS_OK;
+    };
     api.memory_query_info = [](amdf_memory_t* handle, amdf_memory_info_t* out) {
       out->byte_length = reinterpret_cast<Memory*>(handle)->bytes.size();
       out->native_allocation_byte_length = out->byte_length;

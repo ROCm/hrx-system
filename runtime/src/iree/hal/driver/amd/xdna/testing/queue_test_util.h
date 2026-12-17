@@ -331,10 +331,9 @@ struct NativeProvider {
 
   static amdf_status_t AMDF_CALL MemoryCreate(
       amdf_memory_scope_t* scope, const amdf_memory_create_info_t* info,
-      amdf_memory_t** out_memory,
-      amdf_memory_release_info_t* out_release_info) {
-    if (out_release_info) {
-      *out_release_info = {};
+      amdf_memory_t** out_memory, amdf_memory_create_result_t* out_result) {
+    if (out_result) {
+      *out_result = {.access_ordinal = UINT32_MAX};
     }
     auto* self = reinterpret_cast<NativeProvider*>(scope);
     self->allocation_gate.Enter(info->byte_length);
@@ -344,6 +343,9 @@ struct NativeProvider {
                          UINT64_C(1) << AMDF_MEMORY_ADDRESS_XDNA_FIRMWARE);
     if (is_command_memory && self->enforce_single_command_memory &&
         self->command_memory_create_count != 0) {
+      if (out_result) {
+        out_result->failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
+      }
       return amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
     }
     auto* memory = new Memory{self, std::vector<uint8_t>(info->byte_length),

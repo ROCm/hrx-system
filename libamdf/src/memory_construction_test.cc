@@ -310,6 +310,41 @@ TEST_F(MemoryConstructionTest,
   }
 }
 
+TEST_F(MemoryConstructionTest, GroupFailurePreservesInputAccessOrder) {
+  FakeDevice devices[3];
+  amdf_memory_device_access_t accesses[3];
+  for (uint32_t i = 0; i < 3; ++i) {
+    InitializeFakeDevice(i + 1, &instance_, &devices[i]);
+    accesses[i] = devices[i].request;
+  }
+  devices[0].profile.roles &= ~AMDF_MEMORY_PROFILE_ROLE_CREATE;
+  devices[1].profile.construction = {QueryGroupAccess, devices};
+  devices[2].profile.construction = {QueryGroupAccess, devices};
+  auto vtable = *devices[1].base.vtable;
+  vtable.memory_prepare =
+      [](amdf_memory_t*, const amdf_memory_native_group_t* group,
+         const amdf_memory_native_create_info_t* info, amdf_memory_info_t*) {
+        EXPECT_EQ(group->access_count, 2u);
+        return amdf_memory_native_create_error(
+            info, amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED),
+            AMDF_MEMORY_CREATE_STEP_PREPARE_MAPPING_SOURCE, 1);
+      };
+  devices[1].base.vtable = &vtable;
+  amdf_memory_create_info_t info = MakeMemoryCreateInfo(devices[1]);
+  info.access_count = 3;
+  info.accesses = accesses;
+  amdf_memory_t* memory = nullptr;
+  amdf_memory_create_result_t result;
+  EXPECT_EQ(amdf_memory_create(&instance_.system_memory_scope, &info, &memory,
+                               &result),
+            amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED));
+  EXPECT_EQ(memory, nullptr);
+  EXPECT_EQ(result.failed_step, AMDF_MEMORY_CREATE_STEP_PREPARE_MAPPING_SOURCE);
+  EXPECT_EQ(result.access_ordinal, 2u);
+  EXPECT_EQ(devices[0].import_call_count, 0u);
+  EXPECT_EQ(result.rollback.status, AMDF_STATUS_OK);
+}
+
 TEST_P(MemoryGroupTest, NativeGroupFailureRollsBackOneOwner) {
   FakeDevice devices[2];
   amdf_memory_device_access_t accesses[2];
@@ -398,24 +433,38 @@ TEST_F(MemoryConstructionTest, OptionalAvailabilityPrecedesNativeAcquisition) {
   }
   devices[1].profile.availability =
       amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, 13);
+  const amdf_memory_limit_t bound = {.id = {{17, 23}}, .byte_length = 65536};
+  amdf_memory_source_t source = {.limit_count = 1, .limits = &bound};
+  devices[0].profile.source = &source;
+  amdf_memory_profile_limits_t limits = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+      .structure_size = sizeof(limits),
+  };
   amdf_memory_profile_t profile = {
       .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
       .structure_size = sizeof(profile),
+      .next = &limits,
   };
   ASSERT_EQ(amdf_memory_scope_query_device_profile(
                 &instance_.system_memory_scope, 0, 2, accesses, &profile,
                 capabilities),
             AMDF_STATUS_OK);
   EXPECT_EQ(profile.availability, devices[1].profile.availability);
+  EXPECT_EQ(limits.count, 0u);
+  EXPECT_EQ(limits.values, nullptr);
+  EXPECT_EQ(limits.source, nullptr);
   EXPECT_NE(profile.roles & AMDF_MEMORY_PROFILE_ROLE_CREATE, 0u);
   auto create = MakeMemoryCreateInfo(devices[0]);
   create.access_count = 2;
   create.accesses = accesses;
   auto* const sentinel = reinterpret_cast<amdf_memory_t*>(uintptr_t{1});
   amdf_memory_t* memory = sentinel;
+  amdf_memory_create_result_t result;
   EXPECT_EQ(amdf_memory_create(&instance_.system_memory_scope, &create, &memory,
-                               nullptr),
+                               &result),
             devices[1].profile.availability);
+  EXPECT_EQ(result.failed_step, AMDF_MEMORY_CREATE_STEP_VALIDATE);
+  EXPECT_EQ(result.access_ordinal, 1u);
   EXPECT_EQ(memory, sentinel);
   EXPECT_EQ(devices[0].create_call_count, 0u);
   EXPECT_EQ(devices[1].import_call_count, 0u);
@@ -423,6 +472,13 @@ TEST_F(MemoryConstructionTest, OptionalAvailabilityPrecedesNativeAcquisition) {
   // The independent route remains usable; optional absence is not instance
   // failure and does not mutate the native device's other capabilities.
   create.access_count = 1;
+  ASSERT_EQ(amdf_memory_scope_query_device_profile(
+                &instance_.system_memory_scope, 0, 1, accesses, &profile,
+                capabilities),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(limits.count, 1u);
+  EXPECT_EQ(limits.values, &bound);
+  EXPECT_EQ(limits.source, nullptr);
   ASSERT_EQ(amdf_memory_create(&instance_.system_memory_scope, &create, &memory,
                                nullptr),
             AMDF_STATUS_OK);
@@ -442,9 +498,29 @@ TEST_F(MemoryConstructionTest, LiveProfilePreservesBackingPayloadGeometry) {
   devices[0].profile.import.native_byte_length_granularity = 65536;
   devices[0].profile.import.maximum_byte_length = 8192;
   devices[1].profile.allocation.native_byte_length_prefix = 32768;
+  const amdf_memory_limit_t bounds[] = {
+      {.id = {{1, 2}}, .byte_length = 65536},
+      {.id = {{1, 3}}, .byte_length = 0},
+  };
+  amdf_memory_source_t source = {
+      .sample_observation =
+          [](const void*, amdf_memory_class_t,
+             amdf_memory_source_observation_t* observation) {
+            observation->manager_usage_byte_length = 42;
+            return amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+          },
+      .limit_count = 2,
+      .limits = bounds,
+  };
+  devices[1].profile.source = &source;
+  amdf_memory_profile_limits_t limits = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+      .structure_size = sizeof(limits),
+  };
   amdf_memory_profile_t profile = {
       .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
       .structure_size = sizeof(profile),
+      .next = &limits,
   };
   amdf_memory_access_capabilities_t capabilities[2] = {};
   for (auto& capability : capabilities) {
@@ -458,6 +534,29 @@ TEST_F(MemoryConstructionTest, LiveProfilePreservesBackingPayloadGeometry) {
   EXPECT_EQ(profile.allocation.maximum_byte_length, 8192u);
   EXPECT_EQ(profile.allocation.native_byte_length_granularity, 4096u);
   EXPECT_EQ(profile.allocation.native_byte_length_prefix, 32768u);
+  EXPECT_EQ(profile.next, &limits);
+  EXPECT_EQ(limits.source, &source);
+  ASSERT_EQ(limits.count, 2u);
+  ASSERT_EQ(limits.values, bounds);
+  EXPECT_EQ(limits.values[0].byte_length, 65536u);
+  EXPECT_EQ(limits.values[1].byte_length, 0u);
+  amdf_memory_source_observation_t observation = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_SOURCE_OBSERVATION,
+      .structure_size = sizeof(observation),
+      .manager_usage_byte_length = 93,
+  };
+  observation.next = &observation;
+  EXPECT_EQ(amdf_memory_source_sample_observation(limits.source, &observation),
+            amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+  observation.next = nullptr;
+  const auto original = observation;
+  EXPECT_EQ(amdf_memory_source_sample_observation(nullptr, &observation),
+            amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
+  EXPECT_EQ(amdf_memory_source_sample_observation(limits.source, nullptr),
+            amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
+  EXPECT_EQ(amdf_memory_source_sample_observation(limits.source, &observation),
+            amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
+  EXPECT_EQ(std::memcmp(&observation, &original, sizeof(observation)), 0);
   for (const auto& device : devices) {
     EXPECT_EQ(device.create_call_count, 0u);
     EXPECT_EQ(device.import_call_count, 0u);
@@ -620,24 +719,38 @@ TEST_F(MemoryConstructionTest, LiveProfileFailurePublishesNoPartialOutputs) {
     capabilities[i].structure_size = sizeof(capabilities[i]);
     capabilities[i].device_address.maximum_address = 73 + i;
   }
+  amdf_memory_profile_limits_t limits = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+      .structure_size = sizeof(limits),
+      .count = 34,
+  };
   amdf_memory_profile_t profile = {
       .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
       .structure_size = sizeof(profile),
+      .next = &limits,
       .ordinal = 91,
   };
   const amdf_memory_profile_t original_profile = profile;
   amdf_memory_access_capabilities_t original_capabilities[2];
   std::memcpy(original_capabilities, capabilities, sizeof(capabilities));
   const auto expect_failure = [&](amdf_status_code_t code) {
+    const auto original_limits = limits;
     EXPECT_EQ(amdf_status_code(amdf_memory_scope_query_device_profile(
                   &instance_.system_memory_scope, 0, 2, accesses, &profile,
                   capabilities)),
               code);
     EXPECT_EQ(std::memcmp(&profile, &original_profile, sizeof(profile)), 0);
+    EXPECT_EQ(std::memcmp(&limits, &original_limits, sizeof(limits)), 0);
     EXPECT_EQ(
         std::memcmp(capabilities, original_capabilities, sizeof(capabilities)),
         0);
   };
+  --limits.structure_size;
+  expect_failure(AMDF_STATUS_CODE_INVALID_ARGUMENT);
+  ++limits.structure_size;
+  limits.next = &limits;
+  expect_failure(AMDF_STATUS_CODE_UNSUPPORTED);
+  limits.next = nullptr;
   accesses[1].device = nullptr;
   expect_failure(AMDF_STATUS_CODE_INVALID_ARGUMENT);
   accesses[1].device = accesses[0].device;
@@ -778,12 +891,14 @@ TEST_F(MemoryConstructionTest,
       create_info.accesses = accesses.data();
       auto* const sentinel = reinterpret_cast<amdf_memory_t*>(uintptr_t{1});
       amdf_memory_t* memory = sentinel;
-      amdf_memory_release_info_t release_info;
+      amdf_memory_create_result_t result;
       EXPECT_EQ(amdf_memory_create(&instance_.system_memory_scope, &create_info,
-                                   &memory, &release_info),
+                                   &memory, &result),
                 devices[2].import_status);
-      EXPECT_EQ(release_info.status, destroy_status);
-      EXPECT_EQ(release_info.abandoned_byte_length,
+      EXPECT_EQ(result.failed_step, AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS);
+      EXPECT_EQ(result.access_ordinal, 2u);
+      EXPECT_EQ(result.rollback.status, destroy_status);
+      EXPECT_EQ(result.rollback.abandoned_byte_length,
                 amdf_status_is_ok(destroy_status) ? 0u : 4096u);
       EXPECT_EQ(memory, sentinel);
       EXPECT_EQ(devices[1].export_release.count, 1u);
@@ -983,16 +1098,21 @@ TEST_F(MemoryConstructionTest,
   create_info.accesses = accesses.data();
   auto* const sentinel = reinterpret_cast<amdf_memory_t*>(uintptr_t{1});
   amdf_memory_t* memory = sentinel;
+  amdf_memory_create_result_t result;
   EXPECT_EQ(amdf_memory_create(&instance_.system_memory_scope, &create_info,
-                               &memory, nullptr),
+                               &memory, &result),
             amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
+  EXPECT_EQ(result.failed_step, AMDF_MEMORY_CREATE_STEP_VALIDATE);
+  EXPECT_EQ(result.access_ordinal, 1u);
   EXPECT_EQ(memory, sentinel);
   amdf_instance_t other_instance = {};
   device.base.provider_instance = &other_instance;
   create_info.access_count = 1;
   EXPECT_EQ(amdf_memory_create(&instance_.system_memory_scope, &create_info,
-                               &memory, nullptr),
+                               &memory, &result),
             amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
+  EXPECT_EQ(result.failed_step, AMDF_MEMORY_CREATE_STEP_VALIDATE);
+  EXPECT_EQ(result.access_ordinal, 0u);
   EXPECT_EQ(memory, sentinel);
   EXPECT_EQ(device.create_call_count, 0u);
   EXPECT_EQ(device.import_call_count, 0u);
@@ -1009,13 +1129,15 @@ TEST_F(MemoryConstructionTest, AllocationFailureHasNoNativeReleaseObligation) {
     const amdf_memory_create_info_t create_info = MakeMemoryCreateInfo(device);
     auto* const sentinel = reinterpret_cast<amdf_memory_t*>(uintptr_t{1});
     amdf_memory_t* memory = sentinel;
-    amdf_memory_release_info_t release_info;
-    std::memset(&release_info, 0xA5, sizeof(release_info));
+    amdf_memory_create_result_t result;
+    std::memset(&result, 0xA5, sizeof(result));
     EXPECT_EQ(amdf_memory_create(&instance_.system_memory_scope, &create_info,
-                                 &memory, &release_info),
+                                 &memory, &result),
               amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED));
-    EXPECT_EQ(release_info.status, AMDF_STATUS_OK);
-    EXPECT_EQ(release_info.abandoned_byte_length, 0u);
+    EXPECT_EQ(result.failed_step, AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA);
+    EXPECT_EQ(result.access_ordinal, failure_ordinal == 2 ? 0u : UINT32_MAX);
+    EXPECT_EQ(result.rollback.status, AMDF_STATUS_OK);
+    EXPECT_EQ(result.rollback.abandoned_byte_length, 0u);
     EXPECT_EQ(memory, sentinel);
     EXPECT_EQ(device.create_call_count, failure_ordinal == 2 ? 1u : 0u);
     EXPECT_EQ(device.destroy_call_count, 0u);
@@ -1061,8 +1183,13 @@ TEST_F(MemoryConstructionTest,
             MakeMemoryCreateInfo(devices[1]);
         create_info.access_count = accesses.size();
         create_info.accesses = accesses.data();
+        amdf_memory_create_result_t result;
         status = amdf_memory_create(&instance_.system_memory_scope,
-                                    &create_info, &memory, nullptr);
+                                    &create_info, &memory, &result);
+        // Consumer 1 owns the backing. Consumer 0 attaches before consumer 2.
+        const uint32_t ordinals[] = {UINT32_MAX, UINT32_MAX, 1,
+                                     0,          2,          UINT32_MAX};
+        EXPECT_EQ(result.access_ordinal, ordinals[failure_ordinal]);
         EXPECT_EQ(devices[1].export_release.count,
                   failure_ordinal >= 3 ? 1u : 0u);
       } else {
@@ -1111,12 +1238,14 @@ TEST_F(MemoryConstructionTest, FailedPrepareDiscardsUnpublishedNativeMetadata) {
     const amdf_memory_create_info_t create_info = MakeMemoryCreateInfo(device);
     auto* const sentinel = reinterpret_cast<amdf_memory_t*>(uintptr_t{1});
     amdf_memory_t* memory = sentinel;
-    amdf_memory_release_info_t release_info;
+    amdf_memory_create_result_t result;
     EXPECT_EQ(amdf_memory_create(&instance_.system_memory_scope, &create_info,
-                                 &memory, &release_info),
+                                 &memory, &result),
               device.create_status);
-    EXPECT_EQ(release_info.status, destroy_status);
-    EXPECT_EQ(release_info.abandoned_byte_length,
+    EXPECT_EQ(result.failed_step, AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING);
+    EXPECT_EQ(result.access_ordinal, 0u);
+    EXPECT_EQ(result.rollback.status, destroy_status);
+    EXPECT_EQ(result.rollback.abandoned_byte_length,
               amdf_status_is_ok(destroy_status) ? 0u : 4096u);
     EXPECT_EQ(memory, sentinel);
     EXPECT_EQ(device.destroy_call_count, 1u);
@@ -1133,19 +1262,22 @@ TEST_F(MemoryConstructionTest, ReleaseReportsOnlySurvivingOwnedPayload) {
     auto create_info = MakeMemoryCreateInfo(device);
     create_info.byte_length = 4097;
     amdf_memory_t* memory = nullptr;
-    amdf_memory_release_info_t release_info;
-    std::memset(&release_info, 0xA5, sizeof(release_info));
+    amdf_memory_create_result_t result;
+    std::memset(&result, 0xA5, sizeof(result));
     ASSERT_EQ(amdf_memory_create(&instance_.system_memory_scope, &create_info,
-                                 &memory, &release_info),
+                                 &memory, &result),
               AMDF_STATUS_OK);
-    EXPECT_EQ(release_info.status, AMDF_STATUS_OK);
-    EXPECT_EQ(release_info.abandoned_byte_length, 0u);
+    EXPECT_EQ(result.failed_step, AMDF_MEMORY_CREATE_STEP_NONE);
+    EXPECT_EQ(result.access_ordinal, UINT32_MAX);
+    EXPECT_EQ(result.rollback.status, AMDF_STATUS_OK);
+    EXPECT_EQ(result.rollback.abandoned_byte_length, 0u);
     auto* native = static_cast<FakeMemory*>(memory->accesses[0].native);
     EXPECT_EQ(native->remaining_backing_byte_length, 8192u);
     // An error releasing empty VA is distinct from retained payload, even
     // though both consume the public owner and return the same native error.
     native->remaining_backing_byte_length = remaining_bytes;
     native->destroy_status = amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+    amdf_memory_release_info_t release_info;
     EXPECT_EQ(amdf_memory_destroy(memory, &release_info),
               amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
     EXPECT_EQ(release_info.status,
@@ -1181,15 +1313,17 @@ TEST_F(MemoryConstructionTest, FailedRegistrationDoesNotChargeCallerStorage) {
       amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
   device.destroy_status = amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
   amdf_memory_t* memory = nullptr;
-  amdf_memory_release_info_t release_info;
+  amdf_memory_create_result_t result;
   EXPECT_EQ(amdf_memory_create(&instance_.system_memory_scope, &create_info,
-                               &memory, &release_info),
+                               &memory, &result),
             device.create_status);
   EXPECT_EQ(memory, nullptr);
   EXPECT_EQ(device.destroy_call_count, 1u);
   EXPECT_EQ(device.abandon_call_count, 1u);
-  EXPECT_EQ(release_info.status, device.destroy_status);
-  EXPECT_EQ(release_info.abandoned_byte_length, 0u);
+  EXPECT_EQ(result.failed_step, AMDF_MEMORY_CREATE_STEP_REGISTER);
+  EXPECT_EQ(result.access_ordinal, 0u);
+  EXPECT_EQ(result.rollback.status, device.destroy_status);
+  EXPECT_EQ(result.rollback.abandoned_byte_length, 0u);
 }
 
 TEST_F(MemoryConstructionTest, FailedImportPreservesInputOnReleaseError) {

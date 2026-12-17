@@ -186,6 +186,12 @@ TEST_F(GpuQueuePriorityTest, ConstructsEveryAdvertisedPriority) {
 }
 
 TEST_F(GpuMemoryObservationTest, PhysicalStorageReportsCapacityAndHeadroom) {
+  amdf_endpoint_info_t endpoint_info = {
+      .type = AMDF_STRUCTURE_TYPE_ENDPOINT_INFO,
+      .structure_size = sizeof(endpoint_info),
+  };
+  ASSERT_EQ(api_->endpoint_query_info(endpoint_, &endpoint_info),
+            AMDF_STATUS_OK);
   amdf_memory_scope_info_t system_info = {
       .type = AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_INFO,
       .structure_size = sizeof(system_info),
@@ -203,6 +209,13 @@ TEST_F(GpuMemoryObservationTest, PhysicalStorageReportsCapacityAndHeadroom) {
     ASSERT_EQ(api_->memory_scope_query_info(scope, &info), AMDF_STATUS_OK);
     SCOPED_TRACE(info.kind);
     EXPECT_GT(info.capacity_byte_length, 0u);
+    if (scope == local_scope_ &&
+        endpoint_info.native_identity.type ==
+            AMDF_ENDPOINT_NATIVE_IDENTITY_TYPE_LINUX_DEVICE) {
+      // A KFD LOCAL scope always describes distinct VRAM. An integrated GPU
+      // that redirects allocations to GTT exposes only the SYSTEM scope.
+      EXPECT_EQ(info.flags & AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED, 0u);
+    }
     if (info.flags & AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED) {
       EXPECT_EQ(info.capacity_byte_length, system_info.capacity_byte_length);
     }
@@ -219,9 +232,121 @@ TEST_F(GpuMemoryObservationTest, PhysicalStorageReportsCapacityAndHeadroom) {
       }
       EXPECT_LE(observation.available_byte_length,
                 observation.capacity_byte_length);
+      // The same output header remains valid for a subsequent sample.
+      EXPECT_EQ(api_->memory_scope_sample_observation(scope, &observation),
+                AMDF_STATUS_OK);
     } else {
       EXPECT_EQ(api_->memory_scope_sample_observation(scope, &observation),
                 amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+    }
+  }
+}
+
+TEST_F(GpuMemoryObservationTest, SamplesTheSelectedBackingSource) {
+  amdf_endpoint_info_t endpoint = {
+      .type = AMDF_STRUCTURE_TYPE_ENDPOINT_INFO,
+      .structure_size = sizeof(endpoint),
+  };
+  ASSERT_EQ(api_->endpoint_query_info(endpoint_, &endpoint), AMDF_STATUS_OK);
+  const bool kfd = endpoint.native_identity.type ==
+                   AMDF_ENDPOINT_NATIVE_IDENTITY_TYPE_LINUX_DEVICE;
+  for (amdf_memory_scope_t* scope : {system_scope_, local_scope_}) {
+    if (!scope) {
+      continue;
+    }
+    amdf_memory_scope_info_t info = {
+        .type = AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_INFO,
+        .structure_size = sizeof(info),
+    };
+    ASSERT_EQ(api_->memory_scope_query_info(scope, &info), AMDF_STATUS_OK);
+    SCOPED_TRACE(info.kind);
+    const uint32_t ordinal = FindMemoryProfileOrdinal(
+        scope, AMDF_MEMORY_PROFILE_ROLE_CREATE, 0, memory_access_.requirements);
+    ASSERT_NE(ordinal, AMDF_MEMORY_PROFILE_ORDINAL_UNKNOWN);
+    amdf_memory_profile_limits_t limits = {
+        .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+        .structure_size = sizeof(limits),
+    };
+    amdf_memory_profile_t profile = {
+        .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
+        .structure_size = sizeof(profile),
+        .next = &limits,
+    };
+    amdf_memory_access_capabilities_t access = {
+        .type = AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_CAPABILITIES,
+        .structure_size = sizeof(access),
+    };
+    ASSERT_EQ(QueryMemoryProfile(scope, ordinal, memory_access_.requirements,
+                                 &profile, &access),
+              AMDF_STATUS_OK);
+    if (!kfd) {
+      EXPECT_EQ(limits.count, 0u);
+      EXPECT_EQ(limits.values, nullptr);
+      // KMT's optional process query applies to both allocation domains.
+      if (local_scope_) {
+        amdf_memory_scope_info_t local_info = {
+            .type = AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_INFO,
+            .structure_size = sizeof(local_info),
+        };
+        ASSERT_EQ(api_->memory_scope_query_info(local_scope_, &local_info),
+                  AMDF_STATUS_OK);
+        EXPECT_EQ(
+            limits.source != nullptr,
+            (local_info.flags & AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES) != 0);
+      }
+      if (limits.source == nullptr) {
+        continue;
+      }
+    }
+    ASSERT_NE(limits.source, nullptr);
+    amdf_memory_source_observation_t observation = {
+        .type = AMDF_STRUCTURE_TYPE_MEMORY_SOURCE_OBSERVATION,
+        .structure_size = sizeof(observation),
+    };
+    ASSERT_EQ(
+        api_->memory_source_sample_observation(limits.source, &observation),
+        AMDF_STATUS_OK);
+    if (!kfd) {
+      EXPECT_EQ(observation.flags,
+                AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_PROCESS_RESIDENCY);
+      continue;
+    }
+    EXPECT_NE(observation.flags & AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_MANAGER,
+              0u);
+    EXPECT_EQ(observation.flags &
+                  AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_PROCESS_RESIDENCY,
+              0u);
+    const amdf_memory_limit_id_t empty_id = {};
+    if (scope == local_scope_) {
+      EXPECT_EQ(limits.count, 0u);
+      EXPECT_EQ(limits.values, nullptr);
+      EXPECT_TRUE(amdf_memory_limit_id_is_equal(&observation.manager_limit_id,
+                                                &empty_id));
+      EXPECT_EQ(observation.manager_capacity_byte_length,
+                info.capacity_byte_length);
+      EXPECT_NE(observation.flags &
+                    AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_ALLOCATION_HEADROOM,
+                0u);
+    } else {
+      ASSERT_EQ(limits.count, 1u);
+      ASSERT_NE(limits.values, nullptr);
+      const amdf_memory_limit_t gtt = limits.values[0];
+      EXPECT_FALSE(amdf_memory_limit_id_is_equal(&gtt.id, &empty_id));
+      EXPECT_TRUE(amdf_memory_limit_id_is_equal(&observation.manager_limit_id,
+                                                &gtt.id));
+      EXPECT_EQ(observation.manager_capacity_byte_length, gtt.byte_length);
+      if (local_scope_) {
+        EXPECT_EQ(observation.flags &
+                      AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_ALLOCATION_HEADROOM,
+                  0u);
+      }
+      amdf_memory_access_requirements_t uncached = memory_access_.requirements;
+      uncached.flags |= AMDF_MEMORY_FLAG_DEVICE_UNCACHED;
+      ASSERT_EQ(QueryMemoryProfile(scope, ordinal, uncached, &profile, &access),
+                AMDF_STATUS_OK);
+      ASSERT_EQ(limits.count, 1u);
+      EXPECT_TRUE(amdf_memory_limit_id_is_equal(&limits.values[0].id, &gtt.id));
+      EXPECT_EQ(limits.values[0].byte_length, gtt.byte_length);
     }
   }
 }

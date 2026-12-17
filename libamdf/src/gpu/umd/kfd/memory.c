@@ -304,6 +304,11 @@ amdf_status_t amdf_gpu_umd_device_query_memory_profile(
   if (amdf_status_is_ok(status)) {
     out_profile->visibility.describe_host = amdf_gpu_umd_memory_describe_host;
     out_profile->visibility.data = device;
+    if ((out_profile->roles & AMDF_MEMORY_PROFILE_ROLE_CREATE) != 0) {
+      out_profile->source = out_profile->memory_class == AMDF_MEMORY_CLASS_LOCAL
+                                ? &device->local_memory_source
+                                : &device->system_memory_source;
+    }
   }
   return status;
 }
@@ -434,14 +439,17 @@ amdf_status_t amdf_gpu_umd_memory_prepare(
           : 0;
   if (source_capacity >
       (SIZE_MAX - sizeof(*memory)) / sizeof(memory->sources[0])) {
-    return amdf_make_api_status(AMDF_STATUS_CODE_OUT_OF_RANGE);
+    return amdf_memory_native_create_error(
+        create_info, amdf_make_api_status(AMDF_STATUS_CODE_OUT_OF_RANGE),
+        AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA, 0);
   }
   amdf_status_t status = amdf_calloc(
       device->host_allocator,
       sizeof(*memory) + source_capacity * sizeof(memory->sources[0]),
       amdf_alignof(amdf_gpu_umd_memory_t), (void**)&memory);
   if (!amdf_status_is_ok(status)) {
-    return status;
+    return amdf_memory_native_create_error(
+        create_info, status, AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA, 0);
   }
   memory->device = device;
   memory->host_properties = profile->host_mapping.properties;
@@ -451,6 +459,8 @@ amdf_status_t amdf_gpu_umd_memory_prepare(
   const bool registered =
       (profile->roles & AMDF_MEMORY_PROFILE_ROLE_REGISTER) != 0;
   amdf_gpu_kfd_buffer_result_t buffer_result = {0};
+  amdf_memory_create_step_t step = AMDF_MEMORY_CREATE_STEP_REGISTER;
+  uint32_t member = 0;
   const bool svm_registration = registered && device->topology.supports_svm_api;
   if (svm_registration) {
     const amdf_gpu_kfd_svm_registration_info_t registration = {
@@ -464,6 +474,9 @@ amdf_status_t amdf_gpu_umd_memory_prepare(
         .flags = plan.flags,
     };
     status = amdf_gpu_kfd_svm_register_host_memory(device, &registration);
+    if (!amdf_status_is_ok(status) && peer_count != 0) {
+      member = UINT32_MAX;
+    }
     if (amdf_status_is_ok(status)) {
       buffer_result = (amdf_gpu_kfd_buffer_result_t){
           .device_address = (uintptr_t)create_info->registered_host_pointer,
@@ -485,8 +498,14 @@ amdf_status_t amdf_gpu_umd_memory_prepare(
         .host_pointer = create_info->registered_host_pointer,
         .host_byte_offset = plan.host_byte_offset,
     };
-    status = amdf_gpu_kfd_buffer_prepare(device, &buffer_create_info,
-                                         &memory->buffer, &buffer_result);
+    status = amdf_gpu_kfd_buffer_prepare(
+        device, &buffer_create_info, &memory->buffer, &buffer_result, &step);
+    // Reservation honors the whole group's address envelope. A completed
+    // mapping prefix cannot locate a failure in the final native wait.
+    if (peer_count != 0 && (step == AMDF_MEMORY_CREATE_STEP_RESERVE_ADDRESS ||
+                            step == AMDF_MEMORY_CREATE_STEP_MAP_DEVICE)) {
+      member = UINT32_MAX;
+    }
   }
   if (amdf_status_is_ok(status)) {
     memory->host_pointer = buffer_result.host_pointer;
@@ -495,6 +514,7 @@ amdf_status_t amdf_gpu_umd_memory_prepare(
   if (amdf_status_is_ok(status) &&
       (profile->roles & AMDF_MEMORY_PROFILE_ROLE_EXPORT) != 0) {
     amdf_linux_dma_buf_info_t info;
+    step = AMDF_MEMORY_CREATE_STEP_EXPORT;
     status = amdf_gpu_kfd_memory_prepare_export(memory, &info);
     if (amdf_status_is_ok(status)) {
       memory->physical_backing_id = info.physical_backing_id;
@@ -512,6 +532,8 @@ amdf_status_t amdf_gpu_umd_memory_prepare(
       continue;
     }
     memory->sources[j].descriptor = descriptor;
+    step = AMDF_MEMORY_CREATE_STEP_PREPARE_MAPPING_SOURCE;
+    member = (uint32_t)i;
     status = amdf_gpu_kfd_buffer_prepare_gem(memory->buffer, descriptor,
                                              &memory->sources[j].handle);
     if (memory->sources[j].handle != 0) {
@@ -551,6 +573,8 @@ amdf_status_t amdf_gpu_umd_memory_prepare(
       // teardown. Supply the actual view without inferring it from a GPU VA.
       *create_info->out_host_backing = memory->host_pointer;
     }
+  } else {
+    status = amdf_memory_native_create_error(create_info, status, step, member);
   }
   return status;
 }

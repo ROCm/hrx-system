@@ -318,7 +318,8 @@ amdf_status_t amdf_xdna_umd_memory_prepare_private(
       amdf_calloc(device->host_allocator, sizeof(*memory),
                   amdf_alignof(amdf_xdna_umd_memory_t), (void**)&memory);
   if (!amdf_status_is_ok(status)) {
-    return status;
+    return amdf_memory_native_create_error(
+        create_info, status, AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA, 0);
   }
   memory->device = device;
   memory->context = context;
@@ -334,8 +335,9 @@ amdf_status_t amdf_xdna_umd_memory_prepare_private(
   };
   amdf_windows_xdna_private_allocation_initialize(device, &descriptor,
                                                   &memory->private_allocation);
+  amdf_memory_create_step_t step;
   status = amdf_windows_xdna_kernel_execution_prepare_memory(
-      context->kernel_execution, &memory->private_allocation);
+      context->kernel_execution, &memory->private_allocation, &step);
   const uint64_t prefix = profile->allocation.native_byte_length_prefix;
   if (amdf_status_is_ok(status)) {
     memory->host_pointer =
@@ -353,6 +355,8 @@ amdf_status_t amdf_xdna_umd_memory_prepare_private(
         .device_address = memory->device_address,
         .address_kinds = profile->address_kinds,
     };
+  } else {
+    status = amdf_memory_native_create_error(create_info, status, step, 0);
   }
   return status;
 }
@@ -421,11 +425,13 @@ amdf_status_t amdf_xdna_umd_memory_prepare(
       amdf_calloc(device->host_allocator, sizeof(*memory),
                   amdf_alignof(amdf_xdna_umd_memory_t), (void**)&memory);
   if (!amdf_status_is_ok(status)) {
-    return status;
+    return amdf_memory_native_create_error(
+        create_info, status, AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA, 0);
   }
   memory->device = device;
   *memory_state = memory;
   memory->byte_length = byte_length;
+  amdf_memory_create_step_t step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
   if ((profile->roles & AMDF_MEMORY_PROFILE_ROLE_REGISTER) != 0) {
     memory->host_pointer = create_info->registered_host_pointer;
   } else {
@@ -437,14 +443,17 @@ amdf_status_t amdf_xdna_umd_memory_prepare(
     }
   }
   if (amdf_status_is_ok(status)) {
+    step = AMDF_MEMORY_CREATE_STEP_REGISTER;
     status = amdf_windows_xdna_memory_register_pages(
         device, memory->host_pointer, byte_length, &memory->allocation);
   }
   if (amdf_status_is_ok(status)) {
+    step = AMDF_MEMORY_CREATE_STEP_MAP_DEVICE;
     status = amdf_windows_xdna_memory_map_device_address(
         memory, &profile->device_address, create_info->device_access);
   }
   if (amdf_status_is_ok(status)) {
+    step = AMDF_MEMORY_CREATE_STEP_MAKE_RESIDENT;
     status = amdf_windows_xdna_memory_make_resident(memory);
   }
 
@@ -465,6 +474,8 @@ amdf_status_t amdf_xdna_umd_memory_prepare(
     result.dma_address =
         memory->device_address + device->profile->dma.byte_offset;
     *out_result = result;
+  } else {
+    status = amdf_memory_native_create_error(create_info, status, step, 0);
   }
   return status;
 }

@@ -425,18 +425,21 @@ amdf_status_t amdf_gpu_dxg_memory_prepare(
   amdf_status_t status = amdf_gpu_dxg_adapter_query_allocation_layout(
       device->provider_adapter, plan.byte_length, &allocation_count,
       &maximum_native_allocation_byte_length);
-  if (!amdf_status_is_ok(status)) {
-    return status;
+  if (amdf_status_is_ok(status) &&
+      (allocation_count == 0 || maximum_native_allocation_byte_length == 0)) {
+    status = amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
   }
-  if (allocation_count == 0 || maximum_native_allocation_byte_length == 0) {
-    return amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
+  if (!amdf_status_is_ok(status)) {
+    return amdf_memory_native_create_error(create_info, status,
+                                           AMDF_MEMORY_CREATE_STEP_VALIDATE, 0);
   }
 
   amdf_gpu_dxg_memory_t* memory = NULL;
   status =
       amdf_gpu_dxg_memory_allocate_state(device, allocation_count, &memory);
   if (!amdf_status_is_ok(status)) {
-    return status;
+    return amdf_memory_native_create_error(
+        create_info, status, AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA, 0);
   }
   *memory_state = memory;
   memory->maximum_native_allocation_byte_length =
@@ -449,23 +452,31 @@ amdf_status_t amdf_gpu_dxg_memory_prepare(
 
   const bool registered =
       (profile->roles & AMDF_MEMORY_PROFILE_ROLE_REGISTER) != 0;
+  amdf_memory_create_step_t step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
   if (registered) {
     memory->host_pointer = create_info->registered_host_pointer;
   } else if (profile->memory_class == AMDF_MEMORY_CLASS_SYSTEM) {
     status = amdf_gpu_dxg_memory_allocate_host_storage(&plan, memory);
   }
   if (amdf_status_is_ok(status)) {
+    step = AMDF_MEMORY_CREATE_STEP_RESERVE_ADDRESS;
     status = amdf_gpu_dxg_memory_reserve_device_address(
         plan.byte_length, plan.alignment,
         profile->device_address.maximum_address, memory);
   }
   if (amdf_status_is_ok(status)) {
+    step =
+        plan.allocation_domain == AMDF_DXG_PROVIDER_GPU_ALLOCATION_DOMAIN_LOCAL
+            ? AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING
+            : AMDF_MEMORY_CREATE_STEP_REGISTER;
     status = amdf_gpu_dxg_memory_create_allocations(&plan, memory);
   }
   if (amdf_status_is_ok(status)) {
+    step = AMDF_MEMORY_CREATE_STEP_MAP_DEVICE;
     status = amdf_gpu_dxg_memory_map_device_address(memory);
   }
   if (amdf_status_is_ok(status)) {
+    step = AMDF_MEMORY_CREATE_STEP_MAKE_RESIDENT;
     status = amdf_gpu_dxg_memory_make_resident(memory);
   }
 
@@ -497,6 +508,8 @@ amdf_status_t amdf_gpu_dxg_memory_prepare(
           memory->allocation_handles[memory->allocation_count - 1];
     }
     *out_result = result;
+  } else {
+    status = amdf_memory_native_create_error(create_info, status, step, 0);
   }
   return status;
 }

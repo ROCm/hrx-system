@@ -27,6 +27,26 @@
    AMDF_MEMORY_FLAG_DEVICE_ADDRESS | AMDF_MEMORY_FLAG_MAPPING_SOURCE | \
    AMDF_MEMORY_FLAG_DEVICE_UNCACHED | AMDF_MEMORY_FLAG_HOST_ADDRESS_IDENTITY)
 
+// Reads a native allocation domain for one live source.
+typedef amdf_status_t (*amdf_memory_source_sample_fn_t)(
+    const void* data, amdf_memory_class_t domain,
+    amdf_memory_source_observation_t* out_observation);
+
+// Immutable facts and cold sampling operation embedded in a live backing
+// owner. No field may refer to temporary profile-selection storage.
+struct amdf_memory_source_t {
+  // Native sample operation, or NULL for a source with only static limits.
+  amdf_memory_source_sample_fn_t sample_observation;
+  // Borrowed provider state used by the sampling operation.
+  const void* data;
+  // Observed native storage domain. Unified aliases sample one domain.
+  amdf_memory_class_t domain;
+  // Number of qualified shared limits on owned native bytes.
+  uint32_t limit_count;
+  // Immutable limit records borrowed from the live owner, or NULL.
+  const amdf_memory_limit_t* limits;
+};
+
 // One native placement/acquisition contract for a single consumer. Scope
 // selection composes these native facts into backing and access capabilities;
 // this is not a public allocation owner or an independently owned attachment.
@@ -62,6 +82,8 @@ typedef struct amdf_memory_native_profile_t {
   amdf_memory_address_capabilities_t device_address;
   // Native allocation limits, or zero without CREATE.
   amdf_memory_construction_capabilities_t allocation;
+  // Owner-lifetime aggregate limits and observations, or NULL if unknown.
+  const amdf_memory_source_t* source;
   // Borrowed-page registration limits, or zero without REGISTER.
   amdf_memory_construction_capabilities_t registration;
   // External backing import limits, or zero without IMPORT.
@@ -149,7 +171,23 @@ typedef struct amdf_memory_native_create_info_t {
   // Optional construction-local output for a shared allocation. The owner
   // may publish a permanent host view of byte zero to peer attachments.
   void** out_host_backing;
+  // Construction-local diagnostic, or NULL for a private native caller.
+  // A native failure indexes its owner-first group. Common construction
+  // translates that index back to the caller's access order before rollback.
+  amdf_memory_create_result_t* failure;
 } amdf_memory_native_create_info_t;
+
+// Refines the failing operation without altering the native status. Member
+// zero is the native owner. UINT32_MAX denotes a group-wide failure.
+static inline amdf_status_t amdf_memory_native_create_error(
+    const amdf_memory_native_create_info_t* create_info, amdf_status_t status,
+    amdf_memory_create_step_t step, uint32_t member) {
+  if (create_info->failure != NULL) {
+    create_info->failure->failed_step = step;
+    create_info->failure->access_ordinal = member;
+  }
+  return status;
+}
 
 // Cache-ownership boundary of a native backing attachment.
 typedef enum amdf_memory_native_import_origin_e {

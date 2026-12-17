@@ -12,6 +12,7 @@
 
 #include "gtest/gtest.h"
 #include "libamdf/src/allocator.h"
+#include "libamdf/src/gpu/umd/wddm/memory_profile.h"
 #include "libamdf/src/gpu/umd/wddm/provider/fake_api.h"
 #include "libamdf/src/platform/windows/endpoint.h"
 
@@ -33,6 +34,9 @@ struct FakeKmtState {
   uint32_t memory_query_count = 0;
   // Exact native local segment capacity for the selected physical adapter.
   uint64_t local_capacity = UINT64_C(8) << 30;
+  // Segment group expected by the next process residency query.
+  D3DKMT_MEMORY_SEGMENT_GROUP expected_group =
+      D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL;
   // Current per-process native residency budget.
   uint64_t budget = UINT64_C(6) << 30;
   // Current resident usage charged against the native budget.
@@ -77,7 +81,7 @@ NTSTATUS APIENTRY FakeQueryVideoMemoryInfo(D3DKMT_QUERYVIDEOMEMORYINFO* query) {
   EXPECT_EQ(query->hProcess, GetCurrentProcess());
   EXPECT_EQ(query->hAdapter, 0x08u);
   EXPECT_EQ(query->PhysicalAdapterIndex, 0u);
-  EXPECT_EQ(query->MemorySegmentGroup, D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL);
+  EXPECT_EQ(query->MemorySegmentGroup, current_state->expected_group);
   query->Budget = current_state->budget;
   query->CurrentUsage = current_state->usage;
   return current_state->observation_status;
@@ -256,6 +260,20 @@ TEST_F(WindowsGpuEndpointProfileTest,
   EXPECT_LE(observation.available_byte_length,
             observation.capacity_byte_length);
   EXPECT_LE(observation.available_byte_length, state_.budget - state_.usage);
+}
+
+TEST_F(WindowsGpuEndpointProfileTest, SystemSourceCanExceedItsResidencyBudget) {
+  state_.expected_group = D3DKMT_MEMORY_SEGMENT_GROUP_NON_LOCAL;
+  state_.usage = state_.budget + 1;
+  amdf_memory_source_observation_t observation = {};
+  ASSERT_EQ(amdf_gpu_wddm_sample_memory_source(
+                endpoint_, AMDF_MEMORY_CLASS_SYSTEM, &observation),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(observation.flags,
+            AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_PROCESS_RESIDENCY);
+  EXPECT_EQ(observation.process_budget_byte_length, state_.budget);
+  EXPECT_EQ(observation.process_usage_byte_length, state_.usage);
+  EXPECT_EQ(state_.local_capacity_query_count, 0u);
 }
 
 TEST_F(WindowsGpuEndpointProfileTest, FailedObservationPreservesCallerOutput) {

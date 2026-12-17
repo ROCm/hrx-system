@@ -173,10 +173,16 @@ class LinuxXdnaMemoryRollbackTest : public ::testing::Test {
 
 TEST_F(LinuxXdnaMemoryRollbackTest, RetainsFailedPreparationUntilOwnerCleanup) {
   const amdf_memory_native_profile_t profile = QueryProfile(0);
-  const amdf_memory_native_create_info_t create_info = {.byte_length = 4096};
+  amdf_memory_create_result_t failure = {};
+  const amdf_memory_native_create_info_t create_info = {
+      .byte_length = 4096,
+      .failure = &failure,
+  };
   EXPECT_EQ(amdf_xdna_umd_memory_prepare(&device_, &profile, &create_info,
                                          &memory_, &result_),
             amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO));
+  EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS);
+  EXPECT_EQ(failure.access_ordinal, 0u);
   ReleasePreparedState();
 }
 
@@ -218,13 +224,16 @@ TEST_F(LinuxXdnaMemoryRollbackTest, FailedRegistrationLeavesCallerPagesAlone) {
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   ASSERT_NE(pages, MAP_FAILED);
   const amdf_memory_native_profile_t profile = QueryProfile(2);
+  amdf_memory_create_result_t failure = {};
   const amdf_memory_native_create_info_t create_info = {
       .byte_length = 4096,
       .registered_host_pointer = pages,
+      .failure = &failure,
   };
   EXPECT_EQ(amdf_xdna_umd_memory_prepare(&device_, &profile, &create_info,
                                          &memory_, &result_),
             amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO));
+  EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS);
   ReleasePreparedState();
   unsigned char residency = 0;
   EXPECT_EQ(mincore(pages, 4096, &residency), 0);

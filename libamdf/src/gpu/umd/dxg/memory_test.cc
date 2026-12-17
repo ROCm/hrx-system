@@ -541,12 +541,16 @@ TEST_F(DxgMemoryTest, PartialMappingFailureRetainsCompleteRollbackOwner) {
   state_.allocation_count = 2;
   state_.maximum_allocation_byte_length = 32768;
   state_.failing_map_ordinal = 1;
+  amdf_memory_create_result_t failure = {};
+  create_info_.failure = &failure;
   const amdf_memory_native_profile_t profile = Profile(1);
   amdf_gpu_dxg_memory_t* memory = nullptr;
   amdf_gpu_umd_memory_result_t result = {};
   EXPECT_EQ(amdf_gpu_dxg_memory_prepare(&device_, &profile, &create_info_,
                                         &memory, &result),
             amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED));
+  EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_MAP_DEVICE);
+  EXPECT_EQ(failure.access_ordinal, 0u);
   ASSERT_NE(memory, nullptr);
   EXPECT_EQ(amdf_gpu_dxg_memory_destroy(memory), AMDF_STATUS_OK);
   EXPECT_EQ(state_.destroy_count, 1u);

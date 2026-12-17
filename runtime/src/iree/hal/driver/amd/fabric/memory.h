@@ -214,6 +214,15 @@ iree_status_t iree_hal_amd_fabric_memory_query_host_publication(
     uint32_t access_ordinal, uint32_t queue_family_ordinal,
     bool* out_supported);
 
+// Creates the bare native handle from a fully qualified request. Failure
+// leaves out_memory unchanged and reports native rollback errors to the sink.
+// Optional out_rollback receives the independent cleanup outcome on every call.
+iree_status_t iree_hal_amd_fabric_memory_create(
+    const amdf_api_t* api, const iree_hal_amd_fabric_memory_options_t* options,
+    const amdf_memory_create_info_t* create_info,
+    iree_hal_device_event_sink_t event_sink, amdf_memory_t** out_memory,
+    amdf_memory_release_info_t* out_rollback);
+
 // Allocates native backing, rounding the extent to the profile granularity.
 // A nonzero host_access creates the requested view before publication.
 // Requested I/O pins are prepared against that view but remain detached. The

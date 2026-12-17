@@ -597,6 +597,54 @@ typedef struct amdf_host_mapping_capabilities_t {
   uint32_t reserved;
 } amdf_host_mapping_capabilities_t;
 
+/// Opaque, nonzero identity of an aggregate limit within a live instance.
+/// Equal identities share the same capacity even across distinct profiles,
+/// access sets and device activations. Compare only within one instance.
+typedef struct amdf_memory_limit_id_t {
+  /// Provider-defined identity words.
+  uint64_t words[2];
+} amdf_memory_limit_id_t;
+
+/// Returns true when two aggregate limit identities are equal.
+static inline bool amdf_memory_limit_id_is_equal(
+    const amdf_memory_limit_id_t* lhs, const amdf_memory_limit_id_t* rhs) {
+  return lhs->words[0] == rhs->words[0] && lhs->words[1] == rhs->words[1];
+}
+
+/// Immutable aggregate bound on native backing created through a resource.
+/// Other users and native overhead may consume part of the capacity.
+typedef struct amdf_memory_limit_t {
+  /// Shared resource to account for once per owned native allocation.
+  amdf_memory_limit_id_t id;
+  /// Capacity in bytes. A known zero admits no backing.
+  uint64_t byte_length;
+} amdf_memory_limit_t;
+
+/// Optional output of memory_scope_query_device_profile for the selected
+/// creator. Each limit applies in addition to the scope's physical capacity
+/// and the allocation's single-object maximum. Charge native allocation bytes
+/// once against each identity, independent of the number of device accesses.
+/// Registration and import incur no new owned payload charge.
+///
+/// Keep the scope and all queried devices live while using the source or
+/// values. Neither requires release. The caller may copy the limits by value.
+typedef struct amdf_memory_profile_limits_t {
+  /// Must be AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS.
+  amdf_structure_type_t type;
+  /// Must be at least sizeof(amdf_memory_profile_limits_t).
+  uint32_t structure_size;
+  /// Must be NULL.
+  void* next;
+  /// Borrowed sampling source, or NULL without a qualified observation.
+  const amdf_memory_source_t* source;
+  /// Number of known additional limits. Zero gives no assurance of capacity.
+  uint32_t count;
+  /// Reserved. Always zero.
+  uint32_t reserved;
+  /// Borrowed immutable array of count distinct limits, or NULL when empty.
+  const amdf_memory_limit_t* values;
+} amdf_memory_profile_limits_t;
+
 /// Immutable construction and transport capabilities of one memory profile.
 ///
 /// A profile is one valid physical placement and operation combination, not a
@@ -609,7 +657,7 @@ typedef struct amdf_memory_profile_t {
   amdf_structure_type_t type;
   /// Must be at least `sizeof(amdf_memory_profile_t)`.
   uint32_t structure_size;
-  /// Optional output extension chain. No extensions are currently defined.
+  /// Optional amdf_memory_profile_limits_t for the selected creator.
   void* next;
   /// Dense query ordinal reported by attachments and selected for construction
   /// or import.
@@ -705,6 +753,48 @@ typedef struct amdf_memory_scope_observation_t {
   /// Current native allocation headroom, no greater than physical capacity.
   uint64_t available_byte_length;
 } amdf_memory_scope_observation_t;
+
+/// Independently valid measurements returned by
+/// memory_source_sample_observation.
+typedef uint32_t amdf_memory_source_observation_flags_t;
+enum amdf_memory_source_observation_flag_bits_e {
+  /// Capacity, usable capacity and current usage of a native memory manager.
+  AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_MANAGER = UINT32_C(1) << 0,
+  /// The native allocator estimates headroom in the selected backing domain.
+  AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_ALLOCATION_HEADROOM = UINT32_C(1) << 1,
+  /// Residency budget and usage for this process in the native segment group.
+  AMDF_MEMORY_SOURCE_OBSERVATION_FLAG_PROCESS_RESIDENCY = UINT32_C(1) << 2,
+};
+
+/// Advisory readings for one selected creator. They can change independently
+/// and need not be simultaneous. Absent quantities are zero. A valid reading
+/// of zero has its flag set. No reading guarantees an allocation or residency.
+typedef struct amdf_memory_source_observation_t {
+  /// Must be AMDF_STRUCTURE_TYPE_MEMORY_SOURCE_OBSERVATION.
+  amdf_structure_type_t type;
+  /// Must be at least sizeof(amdf_memory_source_observation_t).
+  uint32_t structure_size;
+  /// Must be NULL.
+  void* next;
+  /// Measurements available in this sample.
+  amdf_memory_source_observation_flags_t flags;
+  /// Reserved. Always zero.
+  uint32_t reserved;
+  /// Aggregate limit measured by MANAGER, or zero without a matching limit.
+  amdf_memory_limit_id_t manager_limit_id;
+  /// Current total bytes managed across all processes.
+  uint64_t manager_capacity_byte_length;
+  /// Manager capacity after native reservations, which may overlap usage.
+  uint64_t manager_usable_byte_length;
+  /// Current bytes used across the manager, including other processes.
+  uint64_t manager_usage_byte_length;
+  /// Native estimate in bytes, potentially subject to additional shared limits.
+  uint64_t allocation_headroom_byte_length;
+  /// Current process residency target in bytes. This can drop below usage.
+  uint64_t process_budget_byte_length;
+  /// Current process usage in bytes against that residency target.
+  uint64_t process_usage_byte_length;
+} amdf_memory_source_observation_t;
 
 /// Parameters obtaining one backing and all requested live-device accesses.
 typedef struct amdf_memory_create_info_t {
@@ -814,6 +904,51 @@ typedef struct amdf_memory_release_info_t {
   /// applies.
   uint64_t abandoned_byte_length;
 } amdf_memory_release_info_t;
+
+/// Operation returning the original construction error. A native operation
+/// can combine several steps. The step describes the call that failed and
+/// does not identify which underlying resource, if any, was exhausted.
+typedef uint32_t amdf_memory_create_step_t;
+enum amdf_memory_create_step_e {
+  /// Construction succeeded.
+  AMDF_MEMORY_CREATE_STEP_NONE = 0,
+  /// Validate the request and qualify a profile for the complete access set.
+  AMDF_MEMORY_CREATE_STEP_VALIDATE = 1,
+  /// Allocate host metadata for selection or ownership.
+  AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA = 2,
+  /// Reserve a virtual address range satisfying the address requirements.
+  AMDF_MEMORY_CREATE_STEP_RESERVE_ADDRESS = 3,
+  /// Acquire the native allocation.
+  AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING = 4,
+  /// Register existing pages with a device.
+  AMDF_MEMORY_CREATE_STEP_REGISTER = 5,
+  /// Establish physical placement or populate the backing.
+  AMDF_MEMORY_CREATE_STEP_PLACE_BACKING = 6,
+  /// Establish a host view.
+  AMDF_MEMORY_CREATE_STEP_MAP_HOST = 7,
+  /// Establish device addressing.
+  AMDF_MEMORY_CREATE_STEP_MAP_DEVICE = 8,
+  /// Make the allocation resident.
+  AMDF_MEMORY_CREATE_STEP_MAKE_RESIDENT = 9,
+  /// Prepare backing for export to another consumer.
+  AMDF_MEMORY_CREATE_STEP_EXPORT = 10,
+  /// Attach a consumer to the backing.
+  AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS = 11,
+  /// Prepare a source for subsequent address-space mappings.
+  AMDF_MEMORY_CREATE_STEP_PREPARE_MAPPING_SOURCE = 12,
+};
+
+/// Optional result of memory_create. Owns no resources and is fully
+/// initialized on every call, including invalid requests and success.
+typedef struct amdf_memory_create_result_t {
+  /// First failing operation, or NONE on success.
+  amdf_memory_create_step_t failed_step;
+  /// Index in create_info->accesses, or UINT32_MAX on success or when the
+  /// operation cannot be attributed to a single input access.
+  uint32_t access_ordinal;
+  /// Independent cleanup outcome. Zero when rollback was unnecessary.
+  amdf_memory_release_info_t rollback;
+} amdf_memory_create_result_t;
 
 /// Immutable facts of one established device access to a memory resource.
 typedef struct amdf_memory_access_info_t {
