@@ -844,3 +844,34 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @word_extrem
   %least = xor.r %16, %12
   return %peak, %least
 }
+
+// ====
+
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,cse,dce
+
+// Keep the native product even though the suffix needs scalar arithmetic.
+// Read the suffix before the shifted prefix overwrites its first input.
+func.def @square_prefix(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %v = buffer.view %storage[%base] : buffer -> view<20xi32>
+  %x = vector.load %v[0] : view<20xi32> -> vector<19xi32>
+  %squares = vector.muli %x, %x : vector<19xi32>
+  vector.store %squares, %v[1] : vector<19xi32>, view<20xi32>
+  func.return
+}
+
+// ----
+func.def @square_prefix(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %v = buffer.view %storage[%base] : buffer -> view<20xi32>
+  %5 = vector.load %v[0] : view<20xi32> -> vector<16xi32>
+  %6 = view.load %v[16] : view<20xi32> -> i32
+  %7 = view.load %v[17] : view<20xi32> -> i32
+  %8 = view.load %v[18] : view<20xi32> -> i32
+  %9 = vector.from_elements %6, %7, %8 : vector<3xi32>
+  %11 = vector.muli %5, %5 : vector<16xi32>
+  %12 = vector.muli %9, %9 : vector<3xi32>
+  %squares = vector.concat<0> %11, %12 : vector<16xi32>, vector<3xi32> -> vector<19xi32>
+  vector.store %squares, %v[1] : vector<19xi32>, view<20xi32>
+  func.return
+}

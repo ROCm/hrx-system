@@ -234,6 +234,16 @@ func.def @widening_products(%input: buffer, %wide: buffer, %words: buffer) {
   func.return
 }
 
+// The first store into a shifted window must not clobber a later input.
+func.def @shifted_squares(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %storage[%base] : buffer -> view<32xi32>
+  %input = vector.load %words[0] : view<32xi32> -> vector<19xi32>
+  %squares = vector.muli %input, %input : vector<19xi32>
+  vector.store %squares, %words[1] : vector<19xi32>, view<32xi32>
+  func.return
+}
+
 func.def @product_boundaries(%input: buffer) {
   %base = index.constant 0 : offset
   %inputs = buffer.view %input[%base] : buffer -> view<32xi32>
@@ -254,6 +264,13 @@ check.scenario @widening_product_values {
     check.compare<@widening_products>(%input, %wide, %words) : (tensor<32xi32>, tensor<56xi64>, tensor<64xi32>) -> () {
       check.expect.bitwise actual(%wide) expected(%wide) : tensor<56xi64>
       check.expect.bitwise actual(%words) expected(%words) : tensor<64xi32>
+    }
+  }
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<32xi32>
+    check.compare<@shifted_squares>(%input) : (tensor<32xi32>) -> () {
+      check.expect.bitwise actual(%input) expected(%input) : tensor<32xi32>
     }
   }
   check.return
