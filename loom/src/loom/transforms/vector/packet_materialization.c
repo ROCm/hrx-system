@@ -150,8 +150,11 @@ static iree_status_t loom_vector_packet_preserve_memory_loads_impl(
   for (uint32_t i = 0; i < packetization->value_count; ++i) {
     loom_vector_packetized_value_t* packetized_value =
         &packetization->values[i];
-    if (packetized_value->source_mode !=
-        LOOM_VECTOR_PACKET_SOURCE_MODE_PRESERVE_LOAD) {
+    if (packetized_value->source_action !=
+            LOOM_VECTOR_PACKET_SOURCE_ACTION_MEMORY_LOAD ||
+        (!exact_components &&
+         packetized_value->source_mode !=
+             LOOM_VECTOR_PACKET_SOURCE_MODE_PRESERVE_LOAD)) {
       continue;
     }
     const loom_value_t* value = loom_module_value(
@@ -768,7 +771,8 @@ iree_status_t loom_vector_packet_store(
   IREE_RETURN_IF_ERROR(loom_vector_packet_build_memory_origin(
       context, store_footprint, store_op, slice, &dynamic_indices,
       &dynamic_index_count, &static_indices, &static_index_count));
-  if (loom_vector_packet_is_scalar_lane(packetization->policy,
+  if (packet.vector == LOOM_VALUE_ID_INVALID ||
+      loom_vector_packet_is_scalar_lane(packetization->policy,
                                         store_footprint->vector_type,
                                         slice->lane_count)) {
     loom_value_id_t scalar = LOOM_VALUE_ID_INVALID;

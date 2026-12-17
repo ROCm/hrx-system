@@ -204,3 +204,36 @@ low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_
   %result = vpblendmd %condition, %true_value, %false_value
   return %result
 }
+
+// ====
+
+// RUN: emit source-low output=module
+
+x86.target<avx2> @target
+
+// The four-lane prefix and one-lane suffix both select from the original
+// register. The intermediate five-lane window needs no physical carrier.
+func.def target(@target) @square_window(%source: vector<8xi32>, %out: buffer) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %out[%origin] : buffer -> view<5xi32>
+  %window = vector.slice %source[1] : vector<8xi32> -> vector<5xi32>
+  %square = vector.muli %window, %window : vector<5xi32>
+  vector.store %square, %words[0] : vector<5xi32>, view<5xi32>
+  func.return
+}
+
+// ----
+x86.target<avx2> @target
+
+low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (vector<8xi32>, buffer) -> ()}) @square_window(%source: reg<x86.ymm>, %out: reg<x86.gpr64>) asm {
+  %2 = slice %source[0] : reg<x86.ymm> -> reg<x86.xmm>
+  %3 = vextractf128.xmm %source, 1
+  %4 = vpalignr.xmm %3, %2, 4
+  %5 = vpmulld.xmm %4, %4
+  %6 = vpsrldq.xmm %3, 4
+  %7 = vpmulld.xmm %6, %6
+  vmovdqu32.store.xmm %5, %out {disp32 = 0}
+  %8 = vpextrd.xmm %7, 0
+  mov.store.gpr32 %8, %out {disp32 = 16}
+  return
+}

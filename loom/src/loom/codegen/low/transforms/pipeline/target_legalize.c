@@ -136,14 +136,8 @@ typedef struct loom_low_target_legalize_function_state_t {
     // Allocated entry capacity.
     iree_host_size_t capacity;
   } pending_packet_plan_values;
-  // Selected operations retained across eager legalization so the later view
-  // linearizer can expose their shaped load roots as row packets.
-  struct {
-    // Dense deferral markers indexed by stable module value ID.
-    uint8_t* by_value_id;
-    // Number of value IDs backed by |by_value_id|.
-    iree_host_size_t capacity;
-  } deferred_shaped_component_ops;
+  // Component results retained across eager legalization, by stable SSA ID.
+  loom_target_deferred_values_t* deferred_component_ops;
   // Optional compile report receiving cold legalization decision rows.
   loom_target_compile_report_t* compile_report;
   // Original source decisions, indexed once before the function is mutated.
@@ -381,15 +375,12 @@ static uint32_t loom_low_target_legalize_report_lineage_hash(
   return (uint32_t)(value * UINT64_C(0x9e3779b97f4a7c15));
 }
 
-static bool loom_low_target_legalize_op_is_deferred_for_shaped_load(
+static bool loom_low_target_legalize_is_deferred_component_op(
     const loom_low_target_legalize_function_state_t* state,
     const loom_op_t* op) {
-  if (op->result_count != 1) {
-    return false;
-  }
-  const loom_value_id_t result = loom_op_const_results(op)[0];
-  return result < state->deferred_shaped_component_ops.capacity &&
-         state->deferred_shaped_component_ops.by_value_id[result] != 0;
+  return state->deferred_component_ops && op->result_count == 1 &&
+         loom_target_deferred_values_contains(state->deferred_component_ops,
+                                              loom_op_const_results(op)[0]);
 }
 
 static bool loom_low_target_legalize_op_has_shaped_vector_access(
@@ -405,28 +396,12 @@ static bool loom_low_target_legalize_op_has_shaped_vector_access(
   return loom_type_rank(loom_module_value_type(module, bank)) > 1;
 }
 
-static iree_status_t loom_low_target_legalize_defer_shaped_component_op(
+static iree_status_t loom_low_target_legalize_defer_component_op(
     void* user_data, const loom_op_t* op) {
-  loom_low_target_legalize_function_state_t* state =
-      (loom_low_target_legalize_function_state_t*)user_data;
-  IREE_ASSERT_EQ(op->result_count, 1u);
-  const loom_value_id_t result = loom_op_const_results(op)[0];
-  if (result >= state->deferred_shaped_component_ops.capacity) {
-    const iree_host_size_t old_capacity =
-        state->deferred_shaped_component_ops.capacity;
-    const iree_host_size_t minimum_capacity =
-        iree_max(state->module->values.count, (iree_host_size_t)result + 1u);
-    IREE_RETURN_IF_ERROR(iree_arena_grow_array(
-        state->query_scope_arena, old_capacity, minimum_capacity,
-        sizeof(*state->deferred_shaped_component_ops.by_value_id),
-        &state->deferred_shaped_component_ops.capacity,
-        (void**)&state->deferred_shaped_component_ops.by_value_id));
-    memset(state->deferred_shaped_component_ops.by_value_id + old_capacity, 0,
-           (state->deferred_shaped_component_ops.capacity - old_capacity) *
-               sizeof(*state->deferred_shaped_component_ops.by_value_id));
-  }
-  state->deferred_shaped_component_ops.by_value_id[result] = 1;
-  return iree_ok_status();
+  loom_low_target_legalize_function_state_t* state = user_data;
+  return loom_target_defer_value(state->query_scope_arena,
+                                 loom_op_const_results(op)[0],
+                                 &state->deferred_component_ops);
 }
 
 static bool loom_low_target_legalize_report_lineage_equal(const void* context,
@@ -1405,12 +1380,12 @@ static iree_status_t loom_low_target_legalize_rewrite_op(
   }
   // Unrolling exposes static bank slots before boundary projection. Preserve
   // multidimensional access structure until complete legalization; flattening
-  // it here hides independent recurrence values. Linear packet accesses retain
-  // their native legalization alongside their memory producers and consumers.
+  // it here hides independent recurrence values. Also retain consumers the
+  // packet planner deferred until their input representation is available.
   if (state->legalization_context.mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
       (loom_low_target_legalize_op_has_shaped_vector_access(state->module,
                                                             op) ||
-       loom_low_target_legalize_op_is_deferred_for_shaped_load(state, op))) {
+       loom_low_target_legalize_is_deferred_component_op(state, op))) {
     if (is_report_source) {
       IREE_RETURN_IF_ERROR(loom_low_target_legalize_retain_report_decision(
           state, report_decision, source_op_name, source_op_kind,
@@ -1725,7 +1700,7 @@ static iree_status_t loom_low_target_legalize_begin_iteration(
           .rewritten_fn = state->compile_report != NULL
                               ? loom_low_target_legalize_report_packet_rewrite
                               : NULL,
-          .deferred_fn = loom_low_target_legalize_defer_shaped_component_op,
+          .deferred_fn = loom_low_target_legalize_defer_component_op,
       },
       &state->packet_query_cache, &rewritten_op_count);
   if (state->report_lineage.initialized) {

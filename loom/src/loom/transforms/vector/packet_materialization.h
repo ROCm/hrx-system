@@ -60,9 +60,9 @@ iree_status_t loom_vector_packet_preserve_memory_loads(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape, bool* out_rewritten);
 
-// Preserves loads for a consumer that can combine exact scalar/vector leaves.
-// Legal memory packets are retained directly; a terminal suffix smaller than
-// every legal packet is published as scalar components.
+// Captures selected loads at their authored positions regardless of whether
+// motion to the consumer is possible. A suffix smaller than every legal
+// memory packet is published as scalar components.
 iree_status_t loom_vector_packet_preserve_memory_load_components(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape, bool* out_rewritten);

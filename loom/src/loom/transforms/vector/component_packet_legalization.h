@@ -26,8 +26,8 @@ typedef struct loom_vector_component_packet_callbacks_t {
       void* user_data, const loom_op_t* source_op,
       const loom_target_contract_query_result_t* authored_query_result,
       uint64_t created_op_count, uint64_t erased_op_count);
-  // Optional handoff for an operation that eager legalization must retain
-  // until shaped view accesses have been linearized.
+  // Optional handoff for single-result operations that must survive eager
+  // legalization until their loads or composed inputs can be partitioned.
   iree_status_t (*deferred_fn)(void* user_data, const loom_op_t* source_op);
 } loom_vector_component_packet_callbacks_t;
 
@@ -77,10 +77,10 @@ loom_vector_component_packet_query_cache_lookup(
 // operations and fanout.
 //
 // |callbacks| observes completed packet rewrites and hands eager deferrals to
-// the enclosing legalization pipeline. When deferred_fn is present, a shaped
-// load root and every member of its selected component are deferred together so
-// view access linearization can expose row packets before the later complete
-// legalization pass. Without deferred_fn, eager materialization is unchanged.
+// the enclosing legalization pipeline. A shaped load and its selected
+// component wait for view access linearization to expose row packets. An
+// over-budget consumer of a composed producer waits for that producer to be
+// legalized if the store cannot stream it.
 //
 // |out_query_cache| retains every authored target contract result established
 // by the plan so later legalization consumes the same classification. The

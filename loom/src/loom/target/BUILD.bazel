@@ -632,6 +632,7 @@ loom_cc_library(
         "//loom/src/loom/pass:types",
         "//loom/src/loom/rewrite:rewriter",
         "//loom/src/loom/util:fact_table",
+        "//loom/src/loom/util:ordinal_map",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:arena",
     ],
@@ -643,6 +644,7 @@ loom_cc_test(
     deps = [
         ":legalization",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],

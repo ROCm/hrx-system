@@ -909,8 +909,7 @@ iree_status_t loom_vector_packet_legalize_dynamic_slice(
     return iree_ok_status();
   }
   IREE_RETURN_IF_ERROR(
-      loom_vector_packet_classify_memory_loads(&packetization, op,
-                                               /*allow_streaming=*/true));
+      loom_vector_packet_classify_memory_loads(&packetization, op));
   if (!loom_vector_packet_can_materialize(&packetization, &source_shape)) {
     return iree_ok_status();
   }
@@ -1018,8 +1017,7 @@ iree_status_t loom_vector_packet_legalize_table_lookup(
       &packetization, indices, &shape, &producer_selected));
   if (producer_selected) {
     IREE_RETURN_IF_ERROR(
-        loom_vector_packet_classify_memory_loads(&packetization, op,
-                                                 /*allow_streaming=*/true));
+        loom_vector_packet_classify_memory_loads(&packetization, op));
     if (!loom_vector_packet_can_materialize(&packetization, &shape)) {
       return iree_ok_status();
     }
@@ -1170,8 +1168,6 @@ static iree_status_t loom_vector_packet_preserve_reduce_loads(
   if (!producer_selected) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(loom_vector_packet_classify_memory_loads(
-      &packetization, reduce_op, /*allow_streaming=*/false));
   if (!loom_vector_packet_can_materialize(&packetization, &shape)) {
     return iree_ok_status();
   }
@@ -1284,8 +1280,7 @@ iree_status_t loom_vector_packet_legalize_reduce(
     return iree_ok_status();
   }
   IREE_RETURN_IF_ERROR(
-      loom_vector_packet_classify_memory_loads(&packetization, op,
-                                               /*allow_streaming=*/true));
+      loom_vector_packet_classify_memory_loads(&packetization, op));
   if (!loom_vector_packet_can_materialize(&packetization, &shape)) {
     return iree_ok_status();
   }

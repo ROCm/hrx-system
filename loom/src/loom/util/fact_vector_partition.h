@@ -101,9 +101,10 @@ iree_status_t loom_value_fact_table_define_vector_partition(
     loom_value_fact_vector_partition_t partition, bool* inout_changed);
 
 // Returns the retained partition, or an empty record when none is available.
-// Both component views borrow fact-table storage until the populated scope is
-// cleared. Full SSA replacement updates their value IDs in place. A query must
-// be repeated after erasure, which can withdraw either view independently.
+// Identical component lists share the same pointer when retained. Both views
+// borrow storage until the populated scope is cleared. Full SSA replacement
+// updates their value IDs in place. A query must be repeated after erasure,
+// which can withdraw either view independently.
 // This is an indexed query and does not inspect source IR.
 loom_value_fact_vector_partition_t loom_value_fact_table_query_vector_partition(
     const loom_value_fact_table_t* table, loom_value_id_t value_id);
