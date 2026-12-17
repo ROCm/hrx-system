@@ -47,13 +47,12 @@ iree_status_t loom_math_packet_compare_encodings(
 }
 
 typedef struct loom_math_split_factor_t {
-  // Leading BF16 approximation paired with its residual.
-  loom_value_id_t high_low;
-  // For F32, second residual paired with the first. For narrow inputs,
-  // the first residual paired with the leading approximation.
-  loom_value_id_t cross;
-  // Duplicated leading approximation, or the leading term paired with zero.
-  loom_value_id_t leading;
+  // Leading BF16 approximation.
+  loom_value_id_t high;
+  // First residual rounded to BF16.
+  loom_value_id_t low;
+  // Second residual for F32 results.
+  loom_value_id_t tail;
 } loom_math_split_factor_t;
 
 static bool loom_math_packet_full_precision(
@@ -67,54 +66,48 @@ static iree_status_t loom_math_split_factor(loom_math_evaluation_t* evaluation,
                                             loom_math_split_factor_t* out) {
   const loom_type_t wide = evaluation->value_type;
   const loom_type_t narrow = evaluation->product_type;
-  const loom_type_t pair = evaluation->paired_product_type;
   const uint8_t flags = evaluation->descriptor.conversion.product_flags;
   const uint8_t residual_flags =
       evaluation->fastmath_flags & LOOM_MATH_PACKET_FINITE;
-  loom_value_id_t high, low, extended, residual;
-  LOOM_VECTOR(fptrunc, high, flags, value, wide, narrow);
-  LOOM_VECTOR(extf, extended, flags, high, narrow, wide);
+  loom_value_id_t extended, residual;
+  LOOM_VECTOR(fptrunc, out->high, flags, value, wide, narrow);
+  LOOM_VECTOR(extf, extended, flags, out->high, narrow, wide);
   LOOM_VECTOR(subf, residual, residual_flags, value, extended, wide);
-  LOOM_VECTOR(fptrunc, low, flags, residual, wide, narrow);
-  LOOM_VECTOR(interleave, out->high_low, 0, high, low, pair);
+  LOOM_VECTOR(fptrunc, out->low, flags, residual, wide, narrow);
+  out->tail = LOOM_VALUE_ID_INVALID;
   if (loom_math_packet_full_precision(evaluation)) {
-    loom_value_id_t tail;
-    LOOM_VECTOR(extf, extended, flags, low, narrow, wide);
+    LOOM_VECTOR(extf, extended, flags, out->low, narrow, wide);
     LOOM_VECTOR(subf, residual, residual_flags, residual, extended, wide);
-    LOOM_VECTOR(fptrunc, tail, flags, residual, wide, narrow);
-    LOOM_VECTOR(interleave, out->cross, 0, tail, low, pair);
-    LOOM_VECTOR(interleave, out->leading, 0, high, high, pair);
-  } else {
-    if (evaluation->zero_product == LOOM_VALUE_ID_INVALID) {
-      LOOM_VECTOR(splatf, evaluation->zero_product, 0.0, narrow);
-    }
-    LOOM_VECTOR(interleave, out->cross, 0, low, high, pair);
-    LOOM_VECTOR(interleave, out->leading, 0, high, evaluation->zero_product,
-                pair);
+    LOOM_VECTOR(fptrunc, out->tail, flags, residual, wide, narrow);
   }
   return iree_ok_status();
 }
 
-// Writing a = a0+a1+a2 in descending significance, keep a_i*b_j for
-// i+j <= 2 in F32 and i+j <= 1 for narrower results. Pairing the terms
-// lets successive Horner steps reuse the same three versions of b.
+// For F32, keep all six products a_i*b_j with i+j <= 2, numbering
+// components from the most significant. Narrow results use all four
+// high/low products. Accumulate smaller terms first and reuse the last
+// left pair for both rows of the high/low product.
 static iree_status_t loom_math_split_dot(loom_math_evaluation_t* evaluation,
                                          loom_math_split_factor_t a,
                                          loom_math_split_factor_t b,
                                          loom_value_id_t* out) {
   const loom_type_t type = evaluation->value_type;
+  const loom_type_t pair = evaluation->paired_product_type;
   if (evaluation->zero_accumulator == LOOM_VALUE_ID_INVALID) {
     LOOM_VECTOR(splatf, evaluation->zero_accumulator, 0.0, type);
   }
   loom_value_id_t sum = evaluation->zero_accumulator;
+  loom_value_id_t left, right;
   if (loom_math_packet_full_precision(evaluation)) {
-    LOOM_VECTOR(dot2f, sum, a.cross, b.high_low, sum, type);
-    LOOM_VECTOR(dot2f, sum, a.leading, b.cross, sum, type);
-    LOOM_VECTOR(dot2f, sum, a.high_low, b.leading, sum, type);
-  } else {
-    LOOM_VECTOR(dot2f, sum, a.high_low, b.cross, sum, type);
-    LOOM_VECTOR(dot2f, sum, a.leading, b.leading, sum, type);
+    LOOM_VECTOR(interleave, left, 0, a.tail, a.high, pair);
+    LOOM_VECTOR(interleave, right, 0, b.high, b.tail, pair);
+    LOOM_VECTOR(dot2f, sum, left, right, sum, type);
   }
+  LOOM_VECTOR(interleave, left, 0, a.low, a.high, pair);
+  LOOM_VECTOR(interleave, right, 0, b.low, b.low, pair);
+  LOOM_VECTOR(dot2f, sum, left, right, sum, type);
+  LOOM_VECTOR(interleave, right, 0, b.high, b.high, pair);
+  LOOM_VECTOR(dot2f, sum, left, right, sum, type);
   *out = sum;
   return iree_ok_status();
 }
@@ -180,31 +173,6 @@ iree_status_t loom_math_packet_reduce_multiple(
       loom_math_packet_integer_multiple(evaluation, pair, -low, &tail));
   LOOM_VECTOR(addf, residual, evaluation->fastmath_flags, residual, tail, type);
   *out_residual = loom_math_evaluation_value_from_id(residual);
-  return iree_ok_status();
-}
-
-iree_status_t loom_math_packet_split_correction(
-    loom_math_evaluation_t* evaluation, loom_math_value_t z,
-    const double* coefficients, int count, loom_math_value_t* out_result) {
-  loom_math_split_factor_t argument;
-  IREE_RETURN_IF_ERROR(
-      loom_math_split_factor(evaluation, z.accumulator, &argument));
-  loom_value_id_t value;
-  LOOM_VECTOR(splatf, value, coefficients[count - 1], evaluation->value_type);
-  for (int i = count - 1; i >= 0; --i) {
-    loom_math_split_factor_t term;
-    IREE_RETURN_IF_ERROR(loom_math_split_factor(evaluation, value, &term));
-    IREE_RETURN_IF_ERROR(
-        loom_math_split_dot(evaluation, term, argument, &value));
-    if (i) {
-      loom_value_id_t coefficient;
-      LOOM_VECTOR(splatf, coefficient, coefficients[i - 1],
-                  evaluation->value_type);
-      LOOM_VECTOR(addf, value, evaluation->fastmath_flags, value, coefficient,
-                  evaluation->value_type);
-    }
-  }
-  *out_result = loom_math_evaluation_value_from_id(value);
   return iree_ok_status();
 }
 
@@ -369,6 +337,7 @@ iree_status_t loom_math_packet_phase_ratio(loom_math_evaluation_t* evaluation,
                                            loom_math_value_t* out_result) {
   const loom_type_t type = evaluation->value_type;
   const uint8_t flags = evaluation->fastmath_flags;
+  const bool split = loom_math_packet_uses_split_products(evaluation);
   loom_math_value_t numerator = smaller, denominator = larger;
   loom_value_id_t numerator_exponent, denominator_exponent;
   if (wide_exponent) {
@@ -376,6 +345,12 @@ iree_status_t loom_math_packet_phase_ratio(loom_math_evaluation_t* evaluation,
         loom_math_split_binade(evaluation, &numerator, &numerator_exponent));
     IREE_RETURN_IF_ERROR(loom_math_split_binade(evaluation, &denominator,
                                                 &denominator_exponent));
+    // Normalization replaces both exponent fields with that of one,
+    // even for exceptional coordinates. Splitting either significand
+    // or the inverse divisor cannot overflow BF16.
+    if (split) {
+      evaluation->fastmath_flags |= LOOM_MATH_PACKET_FINITE;
+    }
   }
   loom_math_value_t inverse, quotient;
   IREE_RETURN_IF_ERROR(loom_math_packet_reciprocal(
@@ -383,9 +358,9 @@ iree_status_t loom_math_packet_phase_ratio(loom_math_evaluation_t* evaluation,
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
       evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, &numerator, &inverse,
       &quotient));
+  evaluation->fastmath_flags = flags;
   loom_value_id_t ratio = quotient.accumulator;
-  if (loom_math_packet_full_precision(evaluation) &&
-      !loom_math_packet_uses_split_products(evaluation)) {
+  if (loom_math_packet_full_precision(evaluation) && !split) {
     loom_value_id_t negative, residual;
     LOOM_VECTOR(negf, negative, 0, denominator.accumulator, type);
     LOOM_VECTOR(fmaf, residual, flags, negative, ratio, numerator.accumulator,

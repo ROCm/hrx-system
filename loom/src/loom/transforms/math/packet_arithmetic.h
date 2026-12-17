@@ -53,12 +53,6 @@ iree_status_t loom_math_packet_reduce_multiple(
     loom_math_evaluation_value_t k, float high, float low,
     loom_math_evaluation_value_t* out_residual);
 
-// Builds z*P(z), sharing the interleaved form of z across all Horner steps.
-iree_status_t loom_math_packet_split_correction(
-    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t z,
-    const double* coefficients, int count,
-    loom_math_evaluation_value_t* out_result);
-
 typedef enum loom_math_packet_reciprocal_mode_e {
   // Both the divisor and its reciprocal stay in the normal range.
   LOOM_MATH_PACKET_RECIPROCAL_NORMAL,

@@ -1,5 +1,7 @@
 // The two products need different numerical bodies in the same module.
 // Ordinary and approximate callers on one target share the first body.
+// The reduced slope gives finite split residuals, even at an unordered
+// coordinate. Restoring the sign must still admit an unordered result.
 // RUN: with-checks pass materialize-math-functions
 aie2p.target<core> @split
 
@@ -20,6 +22,8 @@ func.def public target(@native) @native_pair(%imaginary: vector<16xf32>, %real: 
 CHECK: %yx = func.call pure @__loom_math_0(%y, %x) : (vector<16xf32>, vector<16xf32>) -> (vector<16xf32>)
 CHECK: %xy = func.call pure @__loom_math_0(%x, %y) : (vector<16xf32>, vector<16xf32>) -> (vector<16xf32>)
 CHECK: %angle = func.call pure @__loom_math_1(%imaginary, %real) : (vector<16xf32>, vector<16xf32>) -> (vector<16xf32>)
+CHECK: * = vector.subf<nnan|ninf> *
+CHECK-NOT: * = vector.copysignf<nnan*
 
 // ====
 

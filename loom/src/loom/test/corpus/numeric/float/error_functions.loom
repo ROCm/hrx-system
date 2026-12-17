@@ -53,7 +53,9 @@ func.def @narrow_error_functions(%input: buffer, %output: buffer) {
 
 check.scenario @represented_error_functions {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %input = check.generate.iota offset(-2.125) step(0.5625) : tensor<8xf32>
+    // Lane 2 is -1. In lane 6, erfc(2.2109375) is close enough to an F16
+    // midpoint that dropping the product of two BF16 residuals changes it.
+    %input = check.generate.iota offset(-2.60546875) step(0.802734375) : tensor<8xf32>
     %output = check.generate.fill value(123.0) : tensor<96xf32>
     check.compare<@narrow_error_functions>(%input, %output) : (tensor<8xf32>, tensor<96xf32>) -> () {
       check.expect.bitwise actual(%output) expected(%output) : tensor<96xf32>
