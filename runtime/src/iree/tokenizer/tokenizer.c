@@ -55,10 +55,10 @@ enum iree_tokenizer_encode_phase_e {
 // Internal encode state structure.
 // Layout in state_storage:
 //   [encode_state_t]
+//   [segment_buffer (segment_batch_size * sizeof(segment_t))]
 //   [normalizer_state (normalizer->state_size bytes)]
 //   [segmenter_state (segmenter->state_size bytes)]
 //   [model_state (model->state_size bytes)]
-//   [segment_buffer (segment_batch_size * sizeof(segment_t))]
 struct iree_tokenizer_encode_state_t {
   // Borrowed immutable tokenizer, which outlives this state.
   const iree_tokenizer_t* tokenizer;
@@ -105,14 +105,16 @@ struct iree_tokenizer_encode_state_t {
   // growth resume after the last batch. NULL data means no span is draining.
   iree_string_view_t finalizing_span;
 
-  // Segment buffer (points into state_storage after stage states).
-  iree_tokenizer_segment_t* segments;
+  // Number of segments queued for the model.
   iree_host_size_t segment_count;
+  // Prefix of the queued segments already consumed by the model.
   iree_host_size_t segments_consumed;
 
-  // Pipeline stage states (point into state_storage).
+  // Normalizer in trailing stage storage, or NULL.
   iree_tokenizer_normalizer_state_t* normalizer_state;
+  // Segmenter in trailing stage storage, or NULL.
   iree_tokenizer_segmenter_state_t* segmenter_state;
+  // Model in trailing stage storage.
   iree_tokenizer_model_state_t* model_state;
 
   // Postprocessor state. When phase is IDLE, all postprocessor operations are
@@ -141,6 +143,8 @@ struct iree_tokenizer_encode_state_t {
 
   // Producer completion frontier, retained across output backpressure.
   iree_tokenizer_encode_phase_t phase;
+  // Batch of segment_batch_size slots, followed by aligned pipeline states.
+  iree_tokenizer_segment_t segments[];
 };
 
 //===----------------------------------------------------------------------===//
@@ -912,12 +916,12 @@ iree_status_t iree_tokenizer_encode_batch(
 // Streaming Encode
 //===----------------------------------------------------------------------===//
 
-iree_status_t iree_tokenizer_encode_state_calculate_size(
-    const iree_tokenizer_t* tokenizer, iree_host_size_t* out_size) {
-  IREE_ASSERT_ARGUMENT(tokenizer);
-  IREE_ASSERT_ARGUMENT(out_size);
-  *out_size = 0;
-
+// The typed batch precedes opaque stage states, which may end on any byte.
+static iree_status_t iree_tokenizer_encode_state_layout(
+    const iree_tokenizer_t* tokenizer, iree_host_size_t* out_size,
+    iree_host_size_t* out_normalizer_offset,
+    iree_host_size_t* out_segmenter_offset,
+    iree_host_size_t* out_model_offset) {
   iree_host_size_t normalizer_state_size =
       tokenizer->normalizer
           ? iree_tokenizer_normalizer_state_size(tokenizer->normalizer)
@@ -931,14 +935,23 @@ iree_status_t iree_tokenizer_encode_state_calculate_size(
 
   return IREE_STRUCT_LAYOUT(
       sizeof(iree_tokenizer_encode_state_t), out_size,
+      IREE_STRUCT_FIELD_FAM(tokenizer->segment_batch_size,
+                            iree_tokenizer_segment_t),
       IREE_STRUCT_FIELD_ALIGNED(normalizer_state_size, uint8_t,
-                                iree_max_align_t, NULL),
+                                iree_max_align_t, out_normalizer_offset),
       IREE_STRUCT_FIELD_ALIGNED(segmenter_state_size, uint8_t, iree_max_align_t,
-                                NULL),
+                                out_segmenter_offset),
       IREE_STRUCT_FIELD_ALIGNED(model_state_size, uint8_t, iree_max_align_t,
-                                NULL),
-      IREE_STRUCT_FIELD(tokenizer->segment_batch_size, iree_tokenizer_segment_t,
-                        NULL));
+                                out_model_offset));
+}
+
+iree_status_t iree_tokenizer_encode_state_calculate_size(
+    const iree_tokenizer_t* tokenizer, iree_host_size_t* out_size) {
+  IREE_ASSERT_ARGUMENT(tokenizer);
+  IREE_ASSERT_ARGUMENT(out_size);
+  *out_size = 0;
+  return iree_tokenizer_encode_state_layout(tokenizer, out_size, NULL, NULL,
+                                            NULL);
 }
 
 iree_status_t iree_tokenizer_encode_state_initialize(
@@ -948,46 +961,20 @@ iree_status_t iree_tokenizer_encode_state_initialize(
     iree_tokenizer_encode_flags_t flags, iree_allocator_t workspace_allocator,
     iree_tokenizer_encode_state_t** out_state) {
   IREE_ASSERT_ARGUMENT(tokenizer);
-  IREE_ASSERT_ARGUMENT(state_storage.data);
-  IREE_ASSERT_ARGUMENT(transform_buffer.data);
   IREE_ASSERT_ARGUMENT(out_state);
-
+  *out_state = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
-
-  // Calculate layout with offsets. Must match calculate_size exactly.
-  iree_host_size_t normalizer_state_size =
-      tokenizer->normalizer
-          ? iree_tokenizer_normalizer_state_size(tokenizer->normalizer)
-          : 0;
-  iree_host_size_t segmenter_state_size =
-      tokenizer->segmenter
-          ? iree_tokenizer_segmenter_state_size(tokenizer->segmenter)
-          : 0;
-  iree_host_size_t model_state_size =
-      tokenizer->model ? iree_tokenizer_model_state_size(tokenizer->model) : 0;
 
   iree_host_size_t total_size = 0;
   iree_host_size_t normalizer_offset = 0;
   iree_host_size_t segmenter_offset = 0;
   iree_host_size_t model_offset = 0;
-  iree_host_size_t segments_offset = 0;
-  iree_status_t status = IREE_STRUCT_LAYOUT(
-      sizeof(iree_tokenizer_encode_state_t), &total_size,
-      IREE_STRUCT_FIELD_ALIGNED(normalizer_state_size, uint8_t,
-                                iree_max_align_t, &normalizer_offset),
-      IREE_STRUCT_FIELD_ALIGNED(segmenter_state_size, uint8_t, iree_max_align_t,
-                                &segmenter_offset),
-      IREE_STRUCT_FIELD_ALIGNED(model_state_size, uint8_t, iree_max_align_t,
-                                &model_offset),
-      IREE_STRUCT_FIELD(tokenizer->segment_batch_size, iree_tokenizer_segment_t,
-                        &segments_offset));
-
-  if (iree_status_is_ok(status) && state_storage.data_length < total_size) {
-    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "state_storage too small: need %" PRIhsz
-                              " bytes, got %" PRIhsz,
-                              total_size, state_storage.data_length);
-  }
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, iree_tokenizer_encode_state_layout(tokenizer, &total_size,
+                                             &normalizer_offset,
+                                             &segmenter_offset, &model_offset));
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, iree_tokenizer_validate_state_storage(state_storage, total_size));
 
   // Validate transform buffer allocation for double-buffer mode.
   // Allocation must be a power of two. Logical capacity is half the allocation:
@@ -1000,65 +987,42 @@ iree_status_t iree_tokenizer_encode_state_initialize(
   // codepoint. In practice, 8KB-16KB is recommended for streaming.
   iree_host_size_t allocation = transform_buffer.data_length;
   iree_host_size_t min_allocation = 2 * IREE_UNICODE_UTF8_MAX_BYTE_LENGTH;
-  if (iree_status_is_ok(status) &&
-      (allocation < min_allocation ||
-       !iree_host_size_is_power_of_two(allocation))) {
-    status = iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "transform buffer allocation must be a power of two >= %" PRIhsz
-        ", got %" PRIhsz,
-        min_allocation, allocation);
-  }
-  iree_host_size_t capacity = allocation / 2;
-
-  // Initialize state struct at base of storage.
-  iree_tokenizer_encode_state_t* state = NULL;
-  if (iree_status_is_ok(status)) {
-    uint8_t* base = (uint8_t*)state_storage.data;
-    state = (iree_tokenizer_encode_state_t*)base;
-    memset(state, 0, sizeof(*state));
-
-    state->tokenizer = tokenizer;
-    state->workspace_allocator = workspace_allocator;
-    state->transform_buffer = transform_buffer;
-    state->offset_runs = offset_runs;
-    state->flags = flags;
-    state->capacity_mask = capacity - 1;
-    state->read_position = 0;
-    state->write_position = 0;
-    state->segmenter_view_start = 0;
-    state->segment_count = 0;
-    state->segments_consumed = 0;
+  if (!transform_buffer.data || allocation < min_allocation ||
+      !iree_host_size_is_power_of_two(allocation)) {
+    IREE_RETURN_AND_END_ZONE(
+        z0, iree_make_status(
+                IREE_STATUS_INVALID_ARGUMENT,
+                "transform buffer must provide a power of two >= %" PRIhsz
+                " bytes, got %" PRIhsz,
+                min_allocation, transform_buffer.data ? allocation : 0));
   }
 
-  // Initialize normalizer state at computed offset.
-  if (iree_status_is_ok(status) && tokenizer->normalizer) {
-    uint8_t* base = (uint8_t*)state_storage.data;
+  uint8_t* base = state_storage.data;
+  iree_tokenizer_encode_state_t* state = (iree_tokenizer_encode_state_t*)base;
+  memset(state, 0, sizeof(*state));
+  state->tokenizer = tokenizer;
+  state->workspace_allocator = workspace_allocator;
+  state->transform_buffer = transform_buffer;
+  state->offset_runs = offset_runs;
+  state->flags = flags;
+  state->capacity_mask = allocation / 2 - 1;
+
+  iree_status_t status = iree_ok_status();
+  if (tokenizer->normalizer) {
     status = iree_tokenizer_normalizer_state_initialize(
         tokenizer->normalizer, base + normalizer_offset,
         &state->normalizer_state);
   }
-
-  // Initialize segmenter state at computed offset.
   if (iree_status_is_ok(status) && tokenizer->segmenter) {
-    uint8_t* base = (uint8_t*)state_storage.data;
     status = iree_tokenizer_segmenter_state_initialize(
         tokenizer->segmenter, base + segmenter_offset, &state->segmenter_state);
   }
-
-  // Initialize model state at computed offset.
   if (iree_status_is_ok(status) && tokenizer->model) {
-    uint8_t* base = (uint8_t*)state_storage.data;
     iree_tokenizer_model_state_initialize(tokenizer->model, base + model_offset,
                                           workspace_allocator,
                                           &state->model_state);
   }
-
   if (iree_status_is_ok(status)) {
-    // Set up segment buffer at computed offset.
-    uint8_t* base = (uint8_t*)state_storage.data;
-    state->segments = (iree_tokenizer_segment_t*)(base + segments_offset);
-
     // Set up postprocessor state if ADD_SPECIAL_TOKENS is requested.
     // The initializer is a no-op when the template has no special tokens.
     if (iree_all_bits_set(flags,

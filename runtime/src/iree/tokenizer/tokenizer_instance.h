@@ -56,4 +56,21 @@ struct iree_tokenizer_t {
   iree_tokenizer_special_tokens_t special_tokens_post_norm;
 };
 
+// Both streaming directions place typed states in caller-owned storage.
+static inline iree_status_t iree_tokenizer_validate_state_storage(
+    iree_byte_span_t storage, iree_host_size_t required_size) {
+  if (!storage.data || storage.data_length < required_size) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "state_storage too small: need %" PRIhsz " bytes, got %" PRIhsz,
+        required_size, storage.data ? storage.data_length : 0);
+  }
+  if (!iree_host_ptr_has_alignment(storage.data, iree_max_align_t)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "state_storage requires %" PRIhsz "-byte alignment",
+                            (iree_host_size_t)iree_max_align_t);
+  }
+  return iree_ok_status();
+}
+
 #endif  // IREE_TOKENIZER_TOKENIZER_INSTANCE_H_

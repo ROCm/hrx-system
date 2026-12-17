@@ -416,9 +416,9 @@ typedef struct iree_tokenizer_encode_batch_item_t {
 // |flags| controls encoding behavior (same as iree_tokenizer_encode).
 // AT_INPUT_START and TRACK_OFFSETS are set automatically per-item.
 //
-// Caller provides |state_storage| (at least encode_state_calculate_size bytes)
-// and |transform_buffer| for scratch space. For offset tracking across all
-// items, provide |offset_runs| storage; otherwise pass an empty list.
+// |state_storage| and |transform_buffer| follow the storage requirements of
+// iree_tokenizer_encode_state_initialize. Provide |offset_runs| for offset
+// tracking across all items or pass an empty list.
 // |workspace_allocator| owns model workspace growth and remains valid for this
 // call. Capacity is reused across items and released before returning.
 //
@@ -455,9 +455,10 @@ typedef struct iree_tokenizer_decode_batch_item_t {
 //
 // |flags| controls decode behavior (same as iree_tokenizer_decode).
 //
-// Caller provides |state_storage| (at least decode_state_calculate_size bytes).
-// Each item in |items| must have valid tokens (or empty if no tokens) and a
-// valid text_output buffer with capacity in text_output.size.
+// |state_storage| follows the requirements of
+// iree_tokenizer_decode_state_initialize. Each item in |items| must have valid
+// tokens (or empty if no tokens) and a valid text_output buffer with capacity
+// in text_output.size.
 //
 // On success, each item's out_text_length is set to the number of bytes
 // produced. Returns IREE_STATUS_RESOURCE_EXHAUSTED if any item's output would
@@ -473,7 +474,7 @@ iree_status_t iree_tokenizer_decode_batch(
 //===----------------------------------------------------------------------===//
 
 // Calculates the number of bytes required for encode state storage. Callers
-// must allocate at least this many bytes and pass them to
+// must provide at least this many bytes aligned to iree_max_align_t to
 // iree_tokenizer_encode_state_initialize.
 // Returns IREE_STATUS_OUT_OF_RANGE on overflow.
 iree_status_t iree_tokenizer_encode_state_calculate_size(
@@ -535,11 +536,10 @@ static inline iree_host_size_t iree_tokenizer_transform_buffer_oneshot_size(
 // Initializes encode state for streaming tokenization. The |tokenizer| must
 // outlive the state.
 //
-// Caller provides |state_storage| (at least calculate_size bytes) and
-// |transform_buffer| for scratch space during normalization. For offset
-// tracking, provide |offset_runs| storage and set
-// IREE_TOKENIZER_ENCODE_FLAG_TRACK_OFFSETS in |flags|; otherwise pass an empty
-// list.
+// |state_storage| must have iree_max_align_t alignment and at least the size
+// returned by iree_tokenizer_encode_state_calculate_size. |transform_buffer|
+// is byte-aligned scratch. For offset tracking, provide |offset_runs| storage
+// and set IREE_TOKENIZER_ENCODE_FLAG_TRACK_OFFSETS in |flags|.
 //
 // The initialized state is returned in |out_state|. The state does not own the
 // initial storage buffers; the caller keeps them valid until deinitialize.
@@ -626,7 +626,7 @@ iree_status_t iree_tokenizer_encode_state_finalize(
 #define IREE_TOKENIZER_DECODE_OUTPUT_RECOMMENDED_SIZE 2048
 
 // Calculates the number of bytes required for decode state storage. Callers
-// must allocate at least this many bytes and pass them to
+// must provide at least this many bytes aligned to iree_max_align_t to
 // iree_tokenizer_decode_state_initialize.
 // Returns IREE_STATUS_OUT_OF_RANGE on overflow.
 iree_status_t iree_tokenizer_decode_state_calculate_size(
@@ -638,10 +638,9 @@ iree_status_t iree_tokenizer_decode_state_calculate_size(
 // |flags| controls decode behavior (e.g., SKIP_SPECIAL_TOKENS). Flags are
 // stored in the state and apply to all subsequent feed() calls.
 //
-// Caller provides |state_storage| (at least calculate_size bytes). The
-// initialized state is returned in |out_state|. The state does not own the
-// storage buffer; the caller is responsible for keeping it valid until
-// deinitialize is called.
+// |state_storage| must have iree_max_align_t alignment and at least the size
+// returned by iree_tokenizer_decode_state_calculate_size. The initialized
+// state in |out_state| borrows the buffer until deinitialization.
 iree_status_t iree_tokenizer_decode_state_initialize(
     const iree_tokenizer_t* tokenizer, iree_tokenizer_decode_flags_t flags,
     iree_byte_span_t state_storage, iree_tokenizer_decode_state_t** out_state);

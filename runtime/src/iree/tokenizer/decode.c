@@ -55,10 +55,6 @@ struct iree_tokenizer_decode_state_t {
   // NULL when using the pre-decoded fast path.
   iree_tokenizer_decoder_state_t* decoder_state;
 
-  // String buffer for batching vocab lookups (points into state_storage).
-  // Filled from vocab lookup, consumed by decoder.
-  // NULL when using the pre-decoded fast path.
-  iree_string_view_t* string_buffer;
   // Number of token strings currently retained in the lookup batch.
   iree_host_size_t string_count;
   // Prefix of the lookup batch accepted by the decoder.
@@ -74,6 +70,8 @@ struct iree_tokenizer_decode_state_t {
   iree_host_size_t transform_write;
   // Finalization frontier; feed never advances it.
   iree_tokenizer_decode_phase_t phase;
+  // Batch of string_batch_size lookup slots, omitted on the pre-decoded path.
+  iree_string_view_t string_buffer[];
 };
 
 iree_status_t iree_tokenizer_decode(const iree_tokenizer_t* tokenizer,
@@ -220,12 +218,12 @@ iree_status_t iree_tokenizer_decode_batch(
 // Streaming Decode
 //===----------------------------------------------------------------------===//
 
-iree_status_t iree_tokenizer_decode_state_calculate_size(
-    const iree_tokenizer_t* tokenizer, iree_host_size_t* out_size) {
-  IREE_ASSERT_ARGUMENT(tokenizer);
-  IREE_ASSERT_ARGUMENT(out_size);
-  *out_size = 0;
-
+// The lookup batch precedes opaque stage states, which may end on any byte.
+static iree_status_t iree_tokenizer_decode_state_layout(
+    const iree_tokenizer_t* tokenizer, iree_host_size_t* out_size,
+    iree_host_size_t* out_decoder_offset,
+    iree_host_size_t* out_transform_offset,
+    iree_host_size_t* out_buffer_offset) {
   const bool predecoded = tokenizer->pre_decoded.slab != NULL;
   iree_host_size_t decoder_size =
       !predecoded && tokenizer->decoder
@@ -237,51 +235,41 @@ iree_status_t iree_tokenizer_decode_state_calculate_size(
           : 0;
   return IREE_STRUCT_LAYOUT(
       sizeof(iree_tokenizer_decode_state_t), out_size,
-      IREE_STRUCT_FIELD_ALIGNED(decoder_size, uint8_t, iree_max_align_t, NULL),
-      IREE_STRUCT_FIELD(predecoded ? 0 : tokenizer->string_batch_size,
-                        iree_string_view_t, NULL),
+      IREE_STRUCT_FIELD_FAM(predecoded ? 0 : tokenizer->string_batch_size,
+                            iree_string_view_t),
+      IREE_STRUCT_FIELD_ALIGNED(decoder_size, uint8_t, iree_max_align_t,
+                                out_decoder_offset),
       IREE_STRUCT_FIELD_ALIGNED(transform_size, uint8_t, iree_max_align_t,
-                                NULL),
-      IREE_STRUCT_FIELD(tokenizer->decode_transform_capacity, char, NULL));
+                                out_transform_offset),
+      IREE_STRUCT_FIELD(tokenizer->decode_transform_capacity, char,
+                        out_buffer_offset));
+}
+
+iree_status_t iree_tokenizer_decode_state_calculate_size(
+    const iree_tokenizer_t* tokenizer, iree_host_size_t* out_size) {
+  IREE_ASSERT_ARGUMENT(tokenizer);
+  IREE_ASSERT_ARGUMENT(out_size);
+  *out_size = 0;
+  return iree_tokenizer_decode_state_layout(tokenizer, out_size, NULL, NULL,
+                                            NULL);
 }
 
 iree_status_t iree_tokenizer_decode_state_initialize(
     const iree_tokenizer_t* tokenizer, iree_tokenizer_decode_flags_t flags,
     iree_byte_span_t state_storage, iree_tokenizer_decode_state_t** out_state) {
   IREE_ASSERT_ARGUMENT(tokenizer);
-  IREE_ASSERT_ARGUMENT(state_storage.data);
   IREE_ASSERT_ARGUMENT(out_state);
   *out_state = NULL;
-  const bool predecoded = tokenizer->pre_decoded.slab != NULL;
-  iree_host_size_t decoder_size =
-      !predecoded && tokenizer->decoder
-          ? iree_tokenizer_decoder_state_size(tokenizer->decoder)
-          : 0;
-  iree_host_size_t transform_size =
-      tokenizer->decode_transform
-          ? iree_tokenizer_normalizer_state_size(tokenizer->decode_transform)
-          : 0;
+
   iree_host_size_t total_size = 0;
   iree_host_size_t decoder_offset = 0;
-  iree_host_size_t strings_offset = 0;
   iree_host_size_t transform_offset = 0;
   iree_host_size_t buffer_offset = 0;
-  IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
-      sizeof(iree_tokenizer_decode_state_t), &total_size,
-      IREE_STRUCT_FIELD_ALIGNED(decoder_size, uint8_t, iree_max_align_t,
-                                &decoder_offset),
-      IREE_STRUCT_FIELD(predecoded ? 0 : tokenizer->string_batch_size,
-                        iree_string_view_t, &strings_offset),
-      IREE_STRUCT_FIELD_ALIGNED(transform_size, uint8_t, iree_max_align_t,
-                                &transform_offset),
-      IREE_STRUCT_FIELD(tokenizer->decode_transform_capacity, char,
-                        &buffer_offset)));
-  if (state_storage.data_length < total_size) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "state_storage too small: need %" PRIhsz
-                            " bytes, got %" PRIhsz,
-                            total_size, state_storage.data_length);
-  }
+  IREE_RETURN_IF_ERROR(iree_tokenizer_decode_state_layout(
+      tokenizer, &total_size, &decoder_offset, &transform_offset,
+      &buffer_offset));
+  IREE_RETURN_IF_ERROR(
+      iree_tokenizer_validate_state_storage(state_storage, total_size));
 
   uint8_t* base = state_storage.data;
   iree_tokenizer_decode_state_t* state = (iree_tokenizer_decode_state_t*)base;
@@ -289,14 +277,12 @@ iree_status_t iree_tokenizer_decode_state_initialize(
   state->tokenizer = tokenizer;
   state->flags = flags;
   state->is_first_token = true;
-  state->string_buffer =
-      predecoded ? NULL : (iree_string_view_t*)(base + strings_offset);
   iree_status_t status = iree_ok_status();
-  if (decoder_size) {
+  if (tokenizer->decoder && !tokenizer->pre_decoded.slab) {
     status = iree_tokenizer_decoder_state_initialize(
         tokenizer->decoder, base + decoder_offset, &state->decoder_state);
   }
-  if (iree_status_is_ok(status) && transform_size) {
+  if (iree_status_is_ok(status) && tokenizer->decode_transform) {
     state->transform_buffer = (char*)base + buffer_offset;
     status = iree_tokenizer_normalizer_state_initialize(
         tokenizer->decode_transform, base + transform_offset,
