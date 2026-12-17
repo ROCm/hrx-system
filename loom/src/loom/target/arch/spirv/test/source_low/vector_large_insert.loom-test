@@ -19,12 +19,8 @@ func.def target(@target) @insert_tail(%input: buffer, %output: buffer, %value: i
   %base = index.constant 0 : offset
   %source = buffer.view %input[%base] : buffer -> view<5xi32>
   %destination = buffer.view %output[%base] : buffer -> view<5xi32>
-  %15 = view.load %source[0] : view<5xi32> -> i32
-  %16 = view.load %source[1] : view<5xi32> -> i32
-  %17 = view.load %source[2] : view<5xi32> -> i32
-  %18 = view.load %source[3] : view<5xi32> -> i32
-  %21 = vector.from_elements %15, %16, %17, %18 : vector<4xi32>
-  vector.store %21, %destination[0] : vector<4xi32>, view<5xi32>
+  %15 = vector.load %source[0] : view<5xi32> -> vector<4xi32>
+  vector.store %15, %destination[0] : vector<4xi32>, view<5xi32>
   view.store %value, %destination[4] : i32, view<5xi32>
   func.return
 }
@@ -50,23 +46,19 @@ func.def target(@target) @insert_dynamic(%input: buffer, %output: buffer, %value
   %base = index.constant 0 : offset
   %source = buffer.view %input[%base] : buffer -> view<5xi64>
   %destination = buffer.view %output[%base] : buffer -> view<5xi64>
-  %31 = view.load %source[0] : view<5xi64> -> i64
-  %32 = view.load %source[1] : view<5xi64> -> i64
-  %33 = view.load %source[2] : view<5xi64> -> i64
-  %34 = view.load %source[3] : view<5xi64> -> i64
-  %35 = view.load %source[4] : view<5xi64> -> i64
+  %31 = vector.load %source[0] : view<5xi64> -> vector<4xi64>
+  %32 = view.load %source[4] : view<5xi64> -> i64
+  %36 = vector.splat %32 : vector<1xi64>
   %12 = index.constant 0 : index
   %13 = index.constant 4 : index
   %14 = index.cmp ult, %position, %13 : index
   %17 = index.cmp uge, %position, %13 : index
-  %38 = vector.from_elements %31, %32, %33, %34 : vector<4xi64>
   %20 = scf.select %14, %position, %12 : index
   %21 = index.assume %20 [range(%20, 0, 3)] : index
-  %22 = vector.insert %value into %38[%21] : i64, vector<4xi64>
-  %23 = scf.select %14, %22, %38 : vector<4xi64>
-  %40 = vector.splat %35 : vector<1xi64>
-  %37 = vector.insert %value into %40[0] : i64, vector<1xi64>
-  %29 = scf.select %17, %37, %40 : vector<1xi64>
+  %22 = vector.insert %value into %31[%21] : i64, vector<4xi64>
+  %23 = scf.select %14, %22, %31 : vector<4xi64>
+  %35 = vector.insert %value into %36[0] : i64, vector<1xi64>
+  %29 = scf.select %17, %35, %36 : vector<1xi64>
   vector.store %23, %destination[0] : vector<4xi64>, view<5xi64>
   %11 = vector.extract %29[0] : vector<1xi64> -> i64
   view.store %11, %destination[4] : i64, view<5xi64>
@@ -122,24 +114,14 @@ func.def target(@target) @insert_tail(%input: buffer, %output: buffer, %value: i
 
 // ----
 low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @insert_tail(%input: reg<spirv.ptr.storage_buffer>, %output: reg<spirv.ptr.storage_buffer>, %value: reg<spirv.id : i32>) asm {
-  %25 = OpConstant.i32 0 : reg<spirv.id : index>
-  %26 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %25
-  %27 = OpLoad.storage_buffer.i32 %26
-  %28 = OpConstant.i32 1 : reg<spirv.id : index>
-  %29 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %28
-  %30 = OpLoad.storage_buffer.i32 %29
-  %31 = OpConstant.i32 2 : reg<spirv.id : index>
-  %32 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %31
-  %33 = OpLoad.storage_buffer.i32 %32
-  %34 = OpConstant.i32 3 : reg<spirv.id : index>
-  %35 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %34
-  %36 = OpLoad.storage_buffer.i32 %35
-  %37 = OpCompositeConstruct.v4i32 %27, %30, %33, %36
-  %39 = OpPtrAccessChain.storage_buffer.v4i32.address_index %output, %25
-  OpStore.storage_buffer.v4i32 %39, %37
-  %40 = OpConstant.i32 4 : reg<spirv.id : index>
-  %41 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %40
-  OpStore.storage_buffer.i32 %41, %value
+  %22 = OpConstant.i32 0 : reg<spirv.id : index>
+  %23 = OpPtrAccessChain.storage_buffer.v4i32.address_index %input, %22
+  %24 = OpLoad.storage_buffer.v4i32 %23 : reg<spirv.id : vector<4xi32>>
+  %26 = OpPtrAccessChain.storage_buffer.v4i32.address_index %output, %22
+  OpStore.storage_buffer.v4i32 %26, %24
+  %27 = OpConstant.i32 4 : reg<spirv.id : index>
+  %28 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %27
+  OpStore.storage_buffer.i32 %28, %value
   return
 }
 
@@ -160,34 +142,24 @@ func.def target(@target) @insert_dynamic(%input: buffer, %output: buffer, %value
 
 // ----
 low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @insert_dynamic(%input: reg<spirv.ptr.storage_buffer>, %output: reg<spirv.ptr.storage_buffer>, %value: reg<spirv.id : i64>, %position: reg<spirv.id : index>) where [range(%position, 0, 4)] asm {
-  %45 = OpConstant.i32 0 : reg<spirv.id : index>
-  %46 = OpPtrAccessChain.storage_buffer.i64.address_index %input, %45
-  %47 = OpLoad.storage_buffer.i64 %46
-  %48 = OpConstant.i32 1 : reg<spirv.id : index>
-  %49 = OpPtrAccessChain.storage_buffer.i64.address_index %input, %48
-  %50 = OpLoad.storage_buffer.i64 %49
-  %51 = OpConstant.i32 2 : reg<spirv.id : index>
-  %52 = OpPtrAccessChain.storage_buffer.i64.address_index %input, %51
-  %53 = OpLoad.storage_buffer.i64 %52
-  %54 = OpConstant.i32 3 : reg<spirv.id : index>
-  %55 = OpPtrAccessChain.storage_buffer.i64.address_index %input, %54
-  %56 = OpLoad.storage_buffer.i64 %55
-  %57 = OpConstant.i32 4 : reg<spirv.id : index>
-  %58 = OpPtrAccessChain.storage_buffer.i64.address_index %input, %57
-  %59 = OpLoad.storage_buffer.i64 %58
-  %62 = OpBitcast.i32.u32 %position
-  %63 = OpBitcast.i32.u32 %57
-  %64 = OpULessThan.u32 %62, %63
-  %67 = OpUGreaterThanEqual.u32 %62, %63
-  %68 = OpCompositeConstruct.v4i64 %47, %50, %53, %56
-  %69 = OpSelect %64, %position, %45 : reg<spirv.id : index>
-  %70 = OpVectorInsertDynamic.i64.v4i64 %68, %value, %69
-  %71 = OpCompositeConstruct.v4bool %64, %64, %64, %64
-  %72 = OpSelect.v4i64 %71, %70, %68
-  %73 = OpSelect.i64 %67, %value, %59
-  %75 = OpPtrAccessChain.storage_buffer.v4i64.address_index %output, %45
-  OpStore.storage_buffer.v4i64 %75, %72
-  %77 = OpPtrAccessChain.storage_buffer.i64.address_index %output, %57
-  OpStore.storage_buffer.i64 %77, %73
+  %41 = OpConstant.i32 0 : reg<spirv.id : index>
+  %42 = OpPtrAccessChain.storage_buffer.v4i64.address_index %input, %41
+  %43 = OpLoad.storage_buffer.v4i64 %42 : reg<spirv.id : vector<4xi64>>
+  %44 = OpConstant.i32 4 : reg<spirv.id : index>
+  %45 = OpPtrAccessChain.storage_buffer.i64.address_index %input, %44
+  %46 = OpLoad.storage_buffer.i64 %45
+  %49 = OpBitcast.i32.u32 %position
+  %50 = OpBitcast.i32.u32 %44
+  %51 = OpULessThan.u32 %49, %50
+  %54 = OpUGreaterThanEqual.u32 %49, %50
+  %55 = OpSelect %51, %position, %41 : reg<spirv.id : index>
+  %56 = OpVectorInsertDynamic.i64.v4i64 %43, %value, %55
+  %57 = OpCompositeConstruct.v4bool %51, %51, %51, %51
+  %58 = OpSelect.v4i64 %57, %56, %43
+  %59 = OpSelect.i64 %54, %value, %46
+  %61 = OpPtrAccessChain.storage_buffer.v4i64.address_index %output, %41
+  OpStore.storage_buffer.v4i64 %61, %58
+  %63 = OpPtrAccessChain.storage_buffer.i64.address_index %output, %44
+  OpStore.storage_buffer.i64 %63, %59
   return
 }

@@ -544,22 +544,22 @@ check.scenario @packed_field_snapshot {
 }
 
 // Advance a window of the snapshot to x * (x + 1) three times. The window
-// starts one word past a 64-byte boundary. Both the intervening write and
-// the overlapping destination would corrupt a replay.
+// starts one word past a 64-byte boundary and ends with a single lane
+// after 32 four-word packets. Both writes would corrupt a replay.
 func.def @advance_window(%storage: buffer) {
   %base = index.constant 0 : offset
   %words = buffer.view %storage[%base] : buffer -> view<256xi32>
   %block = vector.load %words[0] : view<256xi32> -> vector<256xi32>
   %marker = scalar.constant -1 : i32
   view.store %marker, %words[49] : i32, view<256xi32>
-  %x = vector.slice %block[49] : vector<256xi32> -> vector<96xi32>
-  %xx = vector.muli %x, %x : vector<96xi32>
-  %y = vector.addi %xx, %x : vector<96xi32>
-  %yy = vector.muli %y, %y : vector<96xi32>
-  %z = vector.addi %yy, %y : vector<96xi32>
-  %zz = vector.muli %z, %z : vector<96xi32>
-  %result = vector.addi %zz, %z : vector<96xi32>
-  vector.store %result, %words[64] : vector<96xi32>, view<256xi32>
+  %x = vector.slice %block[49] : vector<256xi32> -> vector<129xi32>
+  %xx = vector.muli %x, %x : vector<129xi32>
+  %y = vector.addi %xx, %x : vector<129xi32>
+  %yy = vector.muli %y, %y : vector<129xi32>
+  %z = vector.addi %yy, %y : vector<129xi32>
+  %zz = vector.muli %z, %z : vector<129xi32>
+  %result = vector.addi %zz, %z : vector<129xi32>
+  vector.store %result, %words[64] : vector<129xi32>, view<256xi32>
   func.return
 }
 
@@ -567,8 +567,8 @@ func.def @advance_window_backwards(%storage: buffer) {
   %base = index.constant 0 : offset
   %words = buffer.view %storage[%base] : buffer -> view<256xi32>
   %begin = index.constant 0 : index
-  %end = index.constant 96 : index
-  %last = index.constant 144 : index
+  %end = index.constant 129 : index
+  %last = index.constant 177 : index
   %shift = index.constant 15 : index
   %step = index.constant 1 : index
   %count = index.constant 3 : index

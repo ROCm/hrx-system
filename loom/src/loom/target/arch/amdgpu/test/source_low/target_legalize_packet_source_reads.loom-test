@@ -234,3 +234,26 @@ kernel.def target(@target) @preserve_unpacketized_source_type() {
   vector.store %27, %destination_view[32] : vector<4xf32>, view<36xf32>
   kernel.return
 }
+
+// ====
+
+amdgpu.target<gfx11-generic> @target
+
+// Words 8 through 10 fit in the aligned read at word 8. Trimming that
+// transfer would require two uniform reads for the three-word result.
+func.def target(@target) @packet_prefix_before_write(%words: view<64xi32>, %marker: i32) -> (vector<3xi32>) {
+  %block = vector.load %words[0] : view<64xi32> -> vector<64xi32>
+  view.store %marker, %words[9] : i32, view<64xi32>
+  %window = vector.slice %block[8] : vector<64xi32> -> vector<3xi32>
+  func.return %window : vector<3xi32>
+}
+
+// ----
+amdgpu.target<gfx11-generic> @target
+
+func.def target(@target) @packet_prefix_before_write(%words: view<64xi32>, %marker: i32) -> (vector<3xi32>) {
+  %7 = vector.load %words[8] : view<64xi32> -> vector<4xi32>
+  view.store %marker, %words[9] : i32, view<64xi32>
+  %window = vector.slice %7[0] : vector<4xi32> -> vector<3xi32>
+  func.return %window : vector<3xi32>
+}

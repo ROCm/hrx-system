@@ -63,6 +63,14 @@ iree_status_t loom_vector_normalize_coordinates(loom_op_t* op,
                                                 loom_rewriter_t* rewriter,
                                                 bool* out_changed);
 
+// Composes a full-rank static extract or slice with its input |slice|.
+// Target legalization can bypass even a shared window it cannot represent.
+iree_status_t loom_vector_project_from_slice(loom_op_t* op,
+                                             loom_rewriter_t* rewriter,
+                                             loom_op_t* slice,
+                                             loom_type_t result_type,
+                                             bool* out_changed);
+
 // Folds extract/insert/slice and flattening bitcasts through their direct
 // structural producers without querying facts. Suitable both for observing
 // rewrites and unpublished batches.

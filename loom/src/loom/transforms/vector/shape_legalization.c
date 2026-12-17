@@ -671,13 +671,6 @@ static iree_status_t loom_vector_static_shape_partition_slice_rewrite(
       result_count == 0) {
     return iree_ok_status();
   }
-  const loom_value_fact_vector_partition_t partition =
-      loom_value_fact_table_query_vector_partition(context->fact_table, source);
-  // A dense tuple of individual lanes projects directly through its
-  // constructor without building a tree of singleton vectors.
-  if (!partition.snapshot_count && partition.count == partition.lane_count) {
-    return iree_ok_status();
-  }
   // An unanswered contract can still have native structural lowering. Only
   // decompose an explicitly rejected window; native packed alignment can be
   // substantially cheaper than rebuilding individual lane fragments.
@@ -686,8 +679,21 @@ static iree_status_t loom_vector_static_shape_partition_slice_rewrite(
           LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED) {
     return iree_ok_status();
   }
-  const uint64_t offset = loom_vector_slice_static_offsets(op).i64_array[0];
   loom_rewriter_t* rewriter = context->rewriter;
+  loom_op_t* window = loom_rewriter_value_defining_op(rewriter, source);
+  if (window && loom_vector_slice_isa(window) &&
+      loom_vector_slice_offsets(window).count == 0) {
+    return loom_vector_project_from_slice(op, rewriter, window, result_type,
+                                          out_rewritten);
+  }
+  const loom_value_fact_vector_partition_t partition =
+      loom_value_fact_table_query_vector_partition(context->fact_table, source);
+  // A dense tuple of individual lanes projects directly through its
+  // constructor without building a tree of singleton vectors.
+  if (!partition.snapshot_count && partition.count == partition.lane_count) {
+    return iree_ok_status();
+  }
+  const uint64_t offset = loom_vector_slice_static_offsets(op).i64_array[0];
   loom_builder_set_before(&rewriter->builder, op);
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
   loom_value_id_t replacement = LOOM_VALUE_ID_INVALID;

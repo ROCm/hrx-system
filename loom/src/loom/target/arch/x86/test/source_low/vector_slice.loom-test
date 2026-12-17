@@ -237,3 +237,31 @@ low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({sig
   mov.store.gpr32 %8, %out {disp32 = 16}
   return
 }
+
+// ====
+
+// RUN: emit source-low output=module
+
+x86.target<avx2> @target
+
+// One unaligned read spans the two original packets. It must precede
+// the scalar write even though the slice follows it.
+func.def target(@target) @shifted_read(%storage: buffer, %marker: i32) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %storage[%origin] : buffer -> view<32xi32>
+  %input = vector.load %words[0] : view<32xi32> -> vector<32xi32>
+  view.store %marker, %words[9] : i32, view<32xi32>
+  %window = vector.slice %input[9] : vector<32xi32> -> vector<8xi32>
+  vector.store %window, %words[12] : vector<8xi32>, view<32xi32>
+  func.return
+}
+
+// ----
+x86.target<avx2> @target
+
+low.func.def target<x86.avx2.core>(@target) abi(object_function) @shifted_read(%storage: reg<x86.gpr64>, %marker: reg<x86.gpr32>) asm {
+  %window = vmovdqu32.load.ymm %storage {disp32 = 36}
+  mov.store.gpr32 %marker, %storage {disp32 = 36}
+  vmovdqu32.store.ymm %window, %storage {disp32 = 48}
+  return
+}

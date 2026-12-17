@@ -479,6 +479,9 @@ static iree_status_t loom_amdgpu_legalize_vector_load(
     IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_load(
         context, op, context->vector_packet_policy,
         /*require_native_memory=*/false, &rewritten));
+  } else if (!rewritten) {
+    IREE_RETURN_IF_ERROR(
+        loom_vector_packet_project_deferred_load(context, op, &rewritten));
   }
   // Eager legalization lets store-root plans retain shared producers or stage
   // fanout. Final legalization must also complete loads feeding structural

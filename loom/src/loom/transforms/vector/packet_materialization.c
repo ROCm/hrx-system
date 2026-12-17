@@ -998,7 +998,18 @@ static iree_status_t loom_vector_packet_stage_snapshot(
     loom_vector_packetized_value_t* packetized_value, loom_op_t* snapshot_op,
     bool dynamic_windows_only, loom_value_id_t* out_staging_view) {
   loom_builder_t* builder = &packetization->context->rewriter->builder;
-  if (dynamic_windows_only) {
+  const loom_value_fact_vector_partition_t partition =
+      packetized_value->source_partition;
+  // When each input fills a slot, start its lifetime in private storage
+  // at that input's definition. Dynamic windows also admit multiple
+  // consecutive slots per input at their selected transfer width.
+  const loom_value_fact_vector_partition_component_t* input =
+      dynamic_windows_only ||
+              (partition.snapshot_count > 1 &&
+               partition.snapshot_lane_count == shape->chunk_lane_count)
+          ? partition.snapshot_components
+          : NULL;
+  if (input) {
     loom_builder_set_before(builder, snapshot_op->parent_block->first_op);
   } else {
     loom_builder_set_after(builder, snapshot_op);
@@ -1007,6 +1018,7 @@ static iree_status_t loom_vector_packet_stage_snapshot(
   IREE_RETURN_IF_ERROR(loom_vector_packet_build_staging_view(
       packetization, packetized_value->source_type, shape, snapshot_op,
       &staging_view));
+  uint32_t input_offset = 0;
   for (uint32_t chunk_index = 0; chunk_index < shape->chunk_count;
        ++chunk_index) {
     const uint32_t lane_offset = chunk_index * shape->chunk_lane_count;
@@ -1016,20 +1028,20 @@ static iree_status_t loom_vector_packet_stage_snapshot(
         .lane_count =
             iree_min(shape->lane_count - lane_offset, shape->chunk_lane_count),
     };
-    if (dynamic_windows_only) {
-      // The selected chunk divides the regular captured packet width. Store
-      // it as soon as that packet exists instead of extending every packet's
-      // lifetime to the aggregate definition.
-      const loom_value_fact_vector_partition_t partition =
-          packetized_value->source_partition;
-      const uint32_t packet_index = lane_offset / partition.snapshot_lane_count;
+    if (input && lane_offset == input_offset) {
       const loom_value_t* packet_value =
-          loom_module_value(packetization->context->module,
-                            partition.snapshot_components[packet_index].value);
-      if (loom_value_is_block_arg(packet_value)) {
-        loom_builder_set_before(builder, snapshot_op);
+          loom_module_value(packetization->context->module, input->value);
+      input_offset += input->lane_count;
+      ++input;
+      loom_op_t* producer = loom_value_is_block_arg(packet_value)
+                                ? NULL
+                                : loom_value_def_op(packet_value);
+      // Keep the allocation and its stores in one block, including when
+      // the tuple draws on an enclosing region or a predecessor.
+      if (producer && producer->parent_block == snapshot_op->parent_block) {
+        loom_builder_set_after(builder, producer);
       } else {
-        loom_builder_set_after(builder, loom_value_def_op(packet_value));
+        loom_builder_set_before(builder, snapshot_op);
       }
     }
     loom_vector_packet_reset_value(packetized_value);

@@ -250,11 +250,12 @@ static iree_status_t loom_vector_project_constructor(
 
 // A scalar extract or a slice addresses every source axis. Compose both
 // static origins so a short intermediate window needs no carrier of its own.
-static iree_status_t loom_vector_project_from_slice(loom_op_t* op,
-                                                    loom_rewriter_t* rewriter,
-                                                    loom_op_t* slice,
-                                                    loom_type_t result_type,
-                                                    bool* out_changed) {
+iree_status_t loom_vector_project_from_slice(loom_op_t* op,
+                                             loom_rewriter_t* rewriter,
+                                             loom_op_t* slice,
+                                             loom_type_t result_type,
+                                             bool* out_changed) {
+  *out_changed = false;
   const bool extract = loom_vector_extract_isa(op);
   const loom_attribute_t indices = extract
                                        ? loom_vector_extract_static_indices(op)
@@ -418,6 +419,12 @@ static iree_status_t loom_vector_project_slice_structure(
         op, rewriter, source_def_op, source_type, result_type, out_changed);
   }
   if (source_def_op && loom_vector_slice_isa(source_def_op)) {
+    // Several smaller windows may share one register shift. Let the target
+    // bypass it if its intermediate carrier is unavailable.
+    if (!loom_value_has_single_use(
+            loom_module_value(rewriter->module, source))) {
+      return iree_ok_status();
+    }
     return loom_vector_project_from_slice(op, rewriter, source_def_op,
                                           result_type, out_changed);
   }

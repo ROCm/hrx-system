@@ -19,98 +19,98 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @preserve_large_ol
   %source_aligned = resource<native_pointer> {index = 0, source_type = buffer} : reg<aie2p.ep>
   %destination_aligned = resource<native_pointer> {index = 1, source_type = buffer} : reg<aie2p.ep>
   %62 = storage {byte_alignment = 64, byte_length = 2112} : low.storage<private>
-  %65 = vlda.512.i32x16 %source_aligned, 0
-  %66 = vlda.512.i32x16 %source_aligned, 64
-  %67 = vlda.512.i32x16 %source_aligned, 128
-  %68 = vlda.512.i32x16 %source_aligned, 192
-  %69 = vlda.512.i32x16 %source_aligned, 256
-  %70 = vlda.512.i32x16 %source_aligned, 320
-  %71 = vlda.512.i32x16 %source_aligned, 384
-  %72 = vlda.512.i32x16 %source_aligned, 448
-  %73 = mov.static-address-index 512
-  %74 = vlda.512.i32x16.index %source_aligned, %73
-  %75 = mov.static-address-index 576
-  %76 = vlda.512.i32x16.index %source_aligned, %75
-  %77 = mov.static-address-index 640
+  %65 = storage_address %62 : low.storage<private> -> reg<aie2p.ep>
+  %66 = vlda.512.i32x16 %source_aligned, 0
+  vst.512.i32x16 %66, %65, 0
+  %67 = vlda.512.i32x16 %source_aligned, 64
+  vst.512.i32x16 %67, %65, 64
+  %68 = vlda.512.i32x16 %source_aligned, 128
+  vst.512.i32x16 %68, %65, 128
+  %69 = vlda.512.i32x16 %source_aligned, 192
+  vst.512.i32x16 %69, %65, 192
+  %70 = vlda.512.i32x16 %source_aligned, 256
+  vst.512.i32x16 %70, %65, 256
+  %71 = vlda.512.i32x16 %source_aligned, 320
+  vst.512.i32x16 %71, %65, 320
+  %72 = vlda.512.i32x16 %source_aligned, 384
+  vst.512.i32x16 %72, %65, 384
+  %73 = vlda.512.i32x16 %source_aligned, 448
+  vst.512.i32x16 %73, %65, 448
+  %74 = mov.static-address-index 512
+  %75 = vlda.512.i32x16.index %source_aligned, %74
+  vst.512.i32x16.index %75, %65, %74
+  %77 = mov.static-address-index 576
   %78 = vlda.512.i32x16.index %source_aligned, %77
-  %79 = mov.static-address-index 704
-  %80 = vlda.512.i32x16.index %source_aligned, %79
-  %81 = mov.static-address-index 768
-  %82 = vlda.512.i32x16.index %source_aligned, %81
-  %83 = mov.static-address-index 832
+  vst.512.i32x16.index %78, %65, %77
+  %80 = mov.static-address-index 640
+  %81 = vlda.512.i32x16.index %source_aligned, %80
+  vst.512.i32x16.index %81, %65, %80
+  %83 = mov.static-address-index 704
   %84 = vlda.512.i32x16.index %source_aligned, %83
-  %85 = mov.static-address-index 896
-  %86 = vlda.512.i32x16.index %source_aligned, %85
-  %87 = mov.static-address-index 960
-  %88 = vlda.512.i32x16.index %source_aligned, %87
-  %89 = mov.static-address-index 1024
+  vst.512.i32x16.index %84, %65, %83
+  %86 = mov.static-address-index 768
+  %87 = vlda.512.i32x16.index %source_aligned, %86
+  vst.512.i32x16.index %87, %65, %86
+  %89 = mov.static-address-index 832
   %90 = vlda.512.i32x16.index %source_aligned, %89
-  %91 = mov.static-address-index 1088
-  %92 = vlda.512.i32x16.index %source_aligned, %91
-  %93 = mov.static-address-index 1152
-  %94 = vlda.512.i32x16.index %source_aligned, %93
-  %95 = mov.static-address-index 1216
+  vst.512.i32x16.index %90, %65, %89
+  %92 = mov.static-address-index 896
+  %93 = vlda.512.i32x16.index %source_aligned, %92
+  vst.512.i32x16.index %93, %65, %92
+  %95 = mov.static-address-index 960
   %96 = vlda.512.i32x16.index %source_aligned, %95
-  %97 = mov.static-address-index 1280
-  %98 = vlda.512.i32x16.index %source_aligned, %97
-  %99 = mov.static-address-index 1344
-  %100 = vlda.512.i32x16.index %source_aligned, %99
-  %101 = mov.static-address-index 1408
+  vst.512.i32x16.index %96, %65, %95
+  %98 = mov.static-address-index 1024
+  %99 = vlda.512.i32x16.index %source_aligned, %98
+  vst.512.i32x16.index %99, %65, %98
+  %101 = mov.static-address-index 1088
   %102 = vlda.512.i32x16.index %source_aligned, %101
-  %103 = mov.static-address-index 1472
-  %104 = vlda.512.i32x16.index %source_aligned, %103
-  %105 = mov.static-address-index 1536
-  %106 = vlda.512.i32x16.index %source_aligned, %105
-  %107 = mov.static-address-index 1600
+  vst.512.i32x16.index %102, %65, %101
+  %104 = mov.static-address-index 1152
+  %105 = vlda.512.i32x16.index %source_aligned, %104
+  vst.512.i32x16.index %105, %65, %104
+  %107 = mov.static-address-index 1216
   %108 = vlda.512.i32x16.index %source_aligned, %107
-  %109 = mov.static-address-index 1664
-  %110 = vlda.512.i32x16.index %source_aligned, %109
-  %111 = mov.static-address-index 1728
-  %112 = vlda.512.i32x16.index %source_aligned, %111
-  %113 = mov.static-address-index 1792
+  vst.512.i32x16.index %108, %65, %107
+  %110 = mov.static-address-index 1280
+  %111 = vlda.512.i32x16.index %source_aligned, %110
+  vst.512.i32x16.index %111, %65, %110
+  %113 = mov.static-address-index 1344
   %114 = vlda.512.i32x16.index %source_aligned, %113
-  %115 = mov.static-address-index 1856
-  %116 = vlda.512.i32x16.index %source_aligned, %115
-  %117 = mov.static-address-index 1920
-  %118 = vlda.512.i32x16.index %source_aligned, %117
-  %119 = mov.static-address-index 1984
+  vst.512.i32x16.index %114, %65, %113
+  %116 = mov.static-address-index 1408
+  %117 = vlda.512.i32x16.index %source_aligned, %116
+  vst.512.i32x16.index %117, %65, %116
+  %119 = mov.static-address-index 1472
   %120 = vlda.512.i32x16.index %source_aligned, %119
-  %121 = mov.static-address-index 2048
-  %122 = vlda.512.i32x16.index %source_aligned, %121
-  %123 = storage_address %62 : low.storage<private> -> reg<aie2p.ep>
-  vst.512.i32x16 %65, %123, 0
-  vst.512.i32x16 %66, %123, 64
-  vst.512.i32x16 %67, %123, 128
-  vst.512.i32x16 %68, %123, 192
-  vst.512.i32x16 %69, %123, 256
-  vst.512.i32x16 %70, %123, 320
-  vst.512.i32x16 %71, %123, 384
-  vst.512.i32x16 %72, %123, 448
-  vst.512.i32x16.index %74, %123, %73
-  vst.512.i32x16.index %76, %123, %75
-  vst.512.i32x16.index %78, %123, %77
-  vst.512.i32x16.index %80, %123, %79
-  vst.512.i32x16.index %82, %123, %81
-  vst.512.i32x16.index %84, %123, %83
-  vst.512.i32x16.index %86, %123, %85
-  vst.512.i32x16.index %88, %123, %87
-  vst.512.i32x16.index %90, %123, %89
-  vst.512.i32x16.index %92, %123, %91
-  vst.512.i32x16.index %94, %123, %93
-  vst.512.i32x16.index %96, %123, %95
-  vst.512.i32x16.index %98, %123, %97
-  vst.512.i32x16.index %100, %123, %99
-  vst.512.i32x16.index %102, %123, %101
-  vst.512.i32x16.index %104, %123, %103
-  vst.512.i32x16.index %106, %123, %105
-  vst.512.i32x16.index %108, %123, %107
-  vst.512.i32x16.index %110, %123, %109
-  vst.512.i32x16.index %112, %123, %111
-  vst.512.i32x16.index %114, %123, %113
-  vst.512.i32x16.index %116, %123, %115
-  vst.512.i32x16.index %118, %123, %117
-  vst.512.i32x16.index %120, %123, %119
-  vst.512.i32x16.index %122, %123, %121
+  vst.512.i32x16.index %120, %65, %119
+  %122 = mov.static-address-index 1536
+  %123 = vlda.512.i32x16.index %source_aligned, %122
+  vst.512.i32x16.index %123, %65, %122
+  %125 = mov.static-address-index 1600
+  %126 = vlda.512.i32x16.index %source_aligned, %125
+  vst.512.i32x16.index %126, %65, %125
+  %128 = mov.static-address-index 1664
+  %129 = vlda.512.i32x16.index %source_aligned, %128
+  vst.512.i32x16.index %129, %65, %128
+  %131 = mov.static-address-index 1728
+  %132 = vlda.512.i32x16.index %source_aligned, %131
+  vst.512.i32x16.index %132, %65, %131
+  %134 = mov.static-address-index 1792
+  %135 = vlda.512.i32x16.index %source_aligned, %134
+  vst.512.i32x16.index %135, %65, %134
+  %137 = mov.static-address-index 1856
+  %138 = vlda.512.i32x16.index %source_aligned, %137
+  vst.512.i32x16.index %138, %65, %137
+  %140 = mov.static-address-index 1920
+  %141 = vlda.512.i32x16.index %source_aligned, %140
+  vst.512.i32x16.index %141, %65, %140
+  %143 = mov.static-address-index 1984
+  %144 = vlda.512.i32x16.index %source_aligned, %143
+  vst.512.i32x16.index %144, %65, %143
+  %146 = mov.static-address-index 2048
+  %147 = vlda.512.i32x16.index %source_aligned, %146
+  vst.512.i32x16.index %147, %65, %146
   st %replacement, %source_aligned, 0
   %149 = mov.short 0
   %150 = mov.short 528
@@ -123,7 +123,7 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @preserve_large_ol
   %153 = mov.i32 2
   %154 = lshl %61, %153
   %155 = mov.address-index %154
-  %156 = vlda.512.i32x16.index %123, %155
+  %156 = vlda.512.i32x16.index %65, %155
   vst.512.i32x16.index %156, %destination_aligned, %155
   %158 = add.nc %61, %151
   low.br ^_bb1(%158: reg<aie2p.er>)
