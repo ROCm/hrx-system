@@ -10,13 +10,15 @@ from __future__ import annotations
 
 from loom.dialect.scalar import conversion as scalar_conversion
 from loom.dialect.vector import defs as vector
-from loom.dsl import Op
 from loom.target.arch.amd.xdna.aie.word_casts import WordCasts, WordToFloat
 from loom.target.arch.amd.xdna.aie2p.contracts.data_path import (
     BF16_CONVERSION_ROUNDING,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.packet_conversion import (
     AIE2P_PACKET_CONVERSION_RULES,
+    F16_HIGH_MASK,
+    F16_INTEGER_LIMIT,
+    F16_LOW_MASK,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.scalar_program import ScalarProgram
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
@@ -39,8 +41,6 @@ from loom.target.contracts import (
 )
 from loom.target.low_descriptors import Descriptor
 
-_I8 = Scalar("i8")
-_I16 = Scalar("i16")
 _I32 = Scalar("i32")
 _F8E4M3 = Scalar("f8E4M3")
 _F8E5M2 = Scalar("f8E5M2")
@@ -660,6 +660,19 @@ def _f16_to_f32_rule() -> DescriptorRule:
     )
 
 
+def _round_normal_f16(
+    program: ScalarProgram, payload: ValueRef, shift: ValueRef, one: ValueRef
+) -> ValueRef:
+    """Discards thirteen fraction bits, rounding ties to an even significand."""
+
+    truncated = program.binary("normal_truncated", "lshl.i32", payload, shift)
+    parity = program.binary("normal_lsb", "and.i32", truncated, one)
+    bias = program.constant("normal_round_bias", 0x0FFF)
+    bias = program.binary("normal_tie_bias", "add.i32", bias, parity)
+    rounded = program.binary("normal_rounded", "add.i32", payload, bias)
+    return program.binary("normal_result", "lshl.i32", rounded, shift)
+
+
 def emit_f32_to_f16(
     program: ScalarProgram,
     input_value: ValueRef,
@@ -690,20 +703,7 @@ def emit_f32_to_f16(
     normal_payload = program.binary(
         "normal_payload", "sub.i32", nonsign, normal_exponent_bias
     )
-    normal_truncated = program.binary(
-        "normal_truncated", "lshl.i32", normal_payload, shift_13
-    )
-    normal_lsb = program.binary("normal_lsb", "and.i32", normal_truncated, one)
-    normal_round_bias = program.constant("normal_round_bias", 0x0FFF)
-    normal_round_bias = program.binary(
-        "normal_tie_bias", "add.i32", normal_round_bias, normal_lsb
-    )
-    normal_rounded = program.binary(
-        "normal_rounded", "add.i32", normal_payload, normal_round_bias
-    )
-    normal_result = program.binary(
-        "normal_result", "lshl.i32", normal_rounded, shift_13
-    )
+    normal_result = _round_normal_f16(program, normal_payload, shift_13, one)
 
     # A binary16 subnormal has an exponent-dependent shift. Clamp the exponent
     # before forming that shift because every descriptor in the straight-line
@@ -1125,53 +1125,54 @@ def _float_to_fp8_rule(
     )
 
 
-def _integer_to_f16_rule(
-    source_op: Op,
-    input_type: Scalar,
-    extend_descriptor_key: str | None,
-    report_key: str,
-) -> DescriptorRule:
-    """Converts an integer to binary16 without a double-rounding ambiguity."""
+def _integer_to_f16_rule(element: str, signed: bool) -> DescriptorRule:
+    """Packs an exact binary32 integer into the binary16 exponent and fraction."""
 
-    # Every integer in binary16's finite range is represented exactly by
-    # binary32. Any integer that binary32 could round first is already beyond
-    # binary16's finite rounding boundary and therefore maps to infinity.
+    sign = "signed" if signed else "unsigned"
     program = ScalarProgram()
-    converted = emit_signed_integer_to_f32(
-        program,
-        ValueRef.operand("input"),
-        extend_descriptor_key,
-        "integer_as_f32",
-    )
-    emit_f32_to_f16(program, converted, None)
+    value = ValueRef.operand("input")
+    extend = None
+    if element == "i32":
+        ceiling = program.constant("ceiling", F16_INTEGER_LIMIT)
+        compare = "cmp.slt.i32" if signed else "cmp.ult.i32"
+        above = program.binary("above", compare, ceiling, value)
+        value = program.select("capped", ceiling, value, above)
+        if signed:
+            floor = program.constant("floor", -F16_INTEGER_LIMIT)
+            below = program.binary("below", "cmp.slt.i32", value, floor)
+            value = program.select("bounded", floor, value, below)
+    else:
+        extend = f"amd.xdna.aie2p.extend.{sign}.{element}"
+    bits = emit_signed_integer_to_f32(program, value, extend, "integer_as_f32")
+
+    # The top two bits carry the sign and the high exponent bit. Rounding
+    # only affects the other fourteen bits, including the carry to infinity.
+    shift = program.constant("upper_shift", -16)
+    upper = program.binary("upper", "lshl.i32", bits, shift)
+    high_mask = program.constant("high_mask", F16_HIGH_MASK)
+    high = program.binary("high", "and.i32", upper, high_mask)
+    shift = program.constant("fraction_shift", -13)
+    if element == "i8":
+        rounded = program.binary("exact", "lshl.i32", bits, shift)
+    else:
+        rounded = _round_normal_f16(program, bits, shift, program.constant("one", 1))
+    low_mask = program.constant("low_mask", F16_LOW_MASK)
+    low = program.binary("low", "and.i32", rounded, low_mask)
+    program.binary(None, "or.i32", high, low)
+
     return DescriptorRule(
-        source_op=source_op,
+        source_op=(
+            scalar_conversion.scalar_sitofp
+            if signed
+            else scalar_conversion.scalar_uitofp
+        ),
         descriptor=program.emits[-1].descriptor,
         guards=(
-            Guard.value_type("input", input_type),
+            Guard.value_type("input", Scalar(element)),
             Guard.value_type("result", _F16),
         ),
         emit=tuple(program.emits),
-        report_key=report_key,
-    )
-
-
-def _unsigned_i32_to_f16_rule() -> DescriptorRule:
-    program = ScalarProgram()
-    converted = program.temporary("integer_as_f32")
-    program.emits.extend(
-        _WORD_TO_FLOAT.unsigned_word(ValueRef.operand("input"), converted)
-    )
-    emit_f32_to_f16(program, converted, None)
-    return DescriptorRule(
-        source_op=scalar_conversion.scalar_uitofp,
-        descriptor=program.emits[-1].descriptor,
-        guards=(
-            Guard.value_type("input", _I32),
-            Guard.value_type("result", _F16),
-        ),
-        emit=tuple(program.emits),
-        report_key="exact_unsigned_i32_to_f16",
+        report_key=f"exact_{sign}_{element}_to_f16",
     )
 
 
@@ -1412,37 +1413,11 @@ AIE2P_CONVERSION_RULES = (
     *AIE2P_PACKET_CONVERSION_RULES,
     *AIE2P_WORD_CASTS.scalar_rules(),
     *_WORD_TO_FLOAT.rules(),
-    _integer_to_f16_rule(
-        scalar_conversion.scalar_sitofp,
-        _I8,
-        "amd.xdna.aie2p.extend.signed.i8",
-        "exact_signed_i8_to_f16",
+    *(
+        _integer_to_f16_rule(element, signed)
+        for signed in (True, False)
+        for element in _SIGNED_INTEGERS
     ),
-    _integer_to_f16_rule(
-        scalar_conversion.scalar_sitofp,
-        _I16,
-        "amd.xdna.aie2p.extend.signed.i16",
-        "exact_signed_i16_to_f16",
-    ),
-    _integer_to_f16_rule(
-        scalar_conversion.scalar_sitofp,
-        _I32,
-        None,
-        "exact_signed_i32_to_f16",
-    ),
-    _integer_to_f16_rule(
-        scalar_conversion.scalar_uitofp,
-        _I8,
-        "amd.xdna.aie2p.extend.unsigned.i8",
-        "exact_unsigned_i8_to_f16",
-    ),
-    _integer_to_f16_rule(
-        scalar_conversion.scalar_uitofp,
-        _I16,
-        "amd.xdna.aie2p.extend.unsigned.i16",
-        "exact_unsigned_i16_to_f16",
-    ),
-    _unsigned_i32_to_f16_rule(),
     _f32_to_signed_integer_rule(),
     _f32_to_narrow_unsigned_integer_rule(),
     _f32_to_unsigned_i32_rule(),

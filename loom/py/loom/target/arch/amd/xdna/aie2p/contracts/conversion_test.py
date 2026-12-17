@@ -275,7 +275,9 @@ _PACKET_LANE_DESCRIPTOR_KEYS = frozenset(
         "cmp.lt.unsigned.i32x16.el.low32",
         "cmp.lt.unsigned.i32x16.native",
         "max.signed.i16x32",
+        "max.signed.i32x16",
         "max.unsigned.i16x32",
+        "min.signed.i32x16",
         "min.unsigned.i16x32",
         "min.unsigned.i32x16",
         "narrow.2x.c-to-x.signed.configured",
@@ -319,6 +321,10 @@ def _evaluate_packet_lane_descriptor(
         return min(operands["s1"] & 0xFFFF, operands["s2"] & 0xFFFF)
     if descriptor_key == "min.unsigned.i32x16":
         return min(operands["s1"] & 0xFFFFFFFF, operands["s2"] & 0xFFFFFFFF)
+    if descriptor_key == "min.signed.i32x16":
+        return _u32(min(_s32(operands["s1"]), _s32(operands["s2"])))
+    if descriptor_key == "max.signed.i32x16":
+        return _u32(max(_s32(operands["s1"]), _s32(operands["s2"])))
     if descriptor_key == "max.unsigned.i16x32":
         return max(operands["s1"] & 0xFFFF, operands["s2"] & 0xFFFF)
     if descriptor_key == "and.bits512":
@@ -3101,22 +3107,28 @@ def test_binary32_to_f16_program_matches_rounding_oracle() -> None:
         assert _evaluate(rule, bits) == _reference_f32_to_f16(bits), hex(bits)
 
 
-def _assert_small_integer_to_f16_oracles(bit_width: int, values: Iterable[int]) -> None:
+def _assert_integer_to_f16_oracles(bit_width: int, values: Iterable[int]) -> None:
     signed_rule = _rule(f"exact_signed_i{bit_width}_to_f16")
     unsigned_rule = _rule(f"exact_unsigned_i{bit_width}_to_f16")
+    signed_packet = _rule(f"exact_signed_i{bit_width}_to_binary16")
+    unsigned_packet = _rule(f"exact_unsigned_i{bit_width}_to_binary16")
     sign_bit = 1 << (bit_width - 1)
     modulus = 1 << bit_width
     for bits in values:
         signed = bits - modulus if bits & sign_bit else bits
-        assert _evaluate(signed_rule, bits) == _reference_integer_to_f16(signed)
-        assert _evaluate(unsigned_rule, bits) == _reference_integer_to_f16(bits)
+        signed_half = _reference_integer_to_f16(signed)
+        unsigned_half = _reference_integer_to_f16(bits)
+        assert _evaluate(signed_rule, bits) == signed_half
+        assert _evaluate(unsigned_rule, bits) == unsigned_half
+        assert _evaluate_packet_lane(signed_packet, bits) == signed_half
+        assert _evaluate_packet_lane(unsigned_packet, bits) == unsigned_half
 
 
 def test_integer_to_f16_programs_match_direct_rounding_boundaries() -> None:
     i8_values = set()
     for center in (0x00, 0x7F, 0x80, 0xFF):
         i8_values.update(_encoding_neighbors(center, 8))
-    _assert_small_integer_to_f16_oracles(8, i8_values)
+    _assert_integer_to_f16_oracles(8, i8_values)
 
     i16_values = {
         0x0000,
@@ -3136,32 +3148,31 @@ def test_integer_to_f16_programs_match_direct_rounding_boundaries() -> None:
         0xF801,
         0xFFFF,
     }
-    _assert_small_integer_to_f16_oracles(16, i16_values)
+    _assert_integer_to_f16_oracles(16, i16_values)
 
-    signed_i32 = _rule("exact_signed_i32_to_f16")
-    unsigned_i32 = _rule("exact_unsigned_i32_to_f16")
     values = {
         0,
         1,
         2047,
         2048,
         2049,
+        2051,
         65503,
         65504,
         65519,
         65520,
         65521,
+        65535,
+        65536,
+        65537,
         2**31 - 1,
         2**31,
         2**32 - 1,
     }
-    for bits in values:
-        signed = _s32(bits)
-        assert _evaluate(signed_i32, bits) == _reference_integer_to_f16(signed)
-        assert _evaluate(unsigned_i32, bits) == _reference_integer_to_f16(bits)
+    _assert_integer_to_f16_oracles(32, values | {_u32(-v) for v in values})
 
 
 @pytest.mark.exhaustive
 def test_small_integer_to_f16_programs_match_exhaustive_oracles() -> None:
     for bit_width in (8, 16):
-        _assert_small_integer_to_f16_oracles(bit_width, range(1 << bit_width))
+        _assert_integer_to_f16_oracles(bit_width, range(1 << bit_width))

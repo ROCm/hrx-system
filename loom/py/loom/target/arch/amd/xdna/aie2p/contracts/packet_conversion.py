@@ -1378,12 +1378,52 @@ def _widen_integer_packet_to_i32(
     )
 
 
-def _integer_to_f32_packet_rule(
+# At ±2^16 the rounded binary16 result is already infinite. Clipping words
+# here puts every integer, including the two endpoints, exactly in binary32.
+F16_INTEGER_LIMIT = 1 << 16
+
+# For nonzero integers in that interval the binary32 exponent is 127..143.
+# Subtracting the bias difference (112) keeps bit 7 as bit 4 and the bottom
+# four bits unchanged. Zero has both fields clear. A carry from rounding the
+# fraction cannot cross the high-bit transition at 2 for integer inputs.
+F16_HIGH_MASK = 0xC000
+F16_LOW_MASK = 0x3FFF
+
+
+def _integer_accumulator_to_f16(source: ValueRef) -> tuple[ContractEmit, ...]:
+    """Packs the two binary16 fields directly from a binary32 accumulator."""
+
+    program = PacketProgram(16, "integer_to_f16_")
+    accumulator = program.temporary("accumulator")
+    program.emits.append(
+        EmitRegisterSlice(source=source, result=accumulator, unit_count=1)
+    )
+    program.state("saturation", 0)
+    program.state("rounding", BF16_CONVERSION_ROUNDING)
+    program.state("srs-mode", 0)
+    high_mask = program.splat("high_mask", F16_HIGH_MASK)
+    low_mask = program.splat("low_mask", F16_LOW_MASK)
+    filler = program.temporary("filler")
+    program.emits.append(
+        EmitRegisterSlice(source=high_mask, result=filler, unit_count=1)
+    )
+    # Rounding the upper word also leaves the sign and high exponent bit
+    # intact. Both shifts can share the same nearest-even control setting.
+    upper = _round_i32_packet_to_i16(program, "upper", accumulator, filler, 16)
+    rounded = _round_i32_packet_to_i16(program, "rounded", accumulator, filler, 13)
+    high = program.binary("high", "and.bits512", upper, high_mask)
+    low = program.binary("low", "and.bits512", rounded, low_mask)
+    program.operation(None, "or.bits512", "d", s1=high, s2=low)
+    return tuple(program.emits)
+
+
+def _integer_to_float_packet_rule(
     source_op: Op,
     input_element: str,
     signedness: IntegerSignedness,
+    result_format: FloatPacketFormat,
 ) -> DescriptorRule:
-    """Converts one integer packet to correctly rounded binary32 lanes."""
+    """Converts one integer packet with one rounding in the result format."""
 
     input_value = ValueRef.operand("input")
     input_emits: tuple[ContractEmit, ...] = ()
@@ -1394,11 +1434,20 @@ def _integer_to_f32_packet_rule(
 
     packet = PacketProgram(32, temporary_prefix="integer_to_f32_")
     accumulator = F32AccumulatorProgram(temporary_prefix="integer_to_f32_")
-    if input_element != "i32":
-        # The interior mantissa leaves the complete signed or unsigned i8/i16
-        # domain in one unit-spaced F32 binade. Integer addition to the bit
-        # pattern and floating subtraction therefore recover every lane
-        # exactly.
+    narrow = result_format == _F16_PACKET_FORMAT
+    if input_element != "i32" or narrow:
+        if input_element == "i32":
+            ceiling = packet.splat("ceiling", F16_INTEGER_LIMIT)
+            input_value = packet.binary(
+                "capped", f"min.{signedness}.i32x16", input_value, ceiling
+            )
+            if signedness == "signed":
+                floor = packet.splat("floor", -F16_INTEGER_LIMIT)
+                input_value = packet.binary(
+                    "bounded", "max.signed.i32x16", input_value, floor
+                )
+        # An integer displacement of ±2^16 stays within this unit-spaced
+        # binade. Floating subtraction recovers each integer exactly.
         bias = packet.splat("bias", 0x4B010000)
         biased = packet.binary("biased", "add.i32x16", input_value, bias)
         biased_accumulator = accumulator.vector_to_accumulator("biased", biased)
@@ -1474,16 +1523,20 @@ def _integer_to_f32_packet_rule(
         )
         primary_descriptor = _descriptor("amd.xdna.aie2p.add.f32x64.configured")
 
-    accumulator.accumulator_to_vector(
-        "result", result_accumulator, ValueRef.result("result")
-    )
+    if narrow:
+        accumulator.emits.extend(_integer_accumulator_to_f16(result_accumulator))
+    else:
+        accumulator.accumulator_to_vector(
+            "result", result_accumulator, ValueRef.result("result")
+        )
+    # A one-lane tail must remain legal to split widths such as 17 and 33.
     packet_type = Vector(
         input_element,
         minimum_static_elements=1,
         maximum_static_elements=16,
     )
     result_type = Vector(
-        "f32",
+        result_format.element,
         minimum_static_elements=1,
         maximum_static_elements=16,
     )
@@ -1495,7 +1548,7 @@ def _integer_to_f32_packet_rule(
             Guard.value_type("result", result_type),
         ),
         emit=(*input_emits, *packet.emits, *accumulator.emits),
-        report_key=f"exact_{signedness}_{input_element}_to_binary32",
+        report_key=f"exact_{signedness}_{input_element}_to_{result_format.report_name}",
     )
 
 
@@ -3513,12 +3566,13 @@ AIE2P_PACKET_CONVERSION_RULES = (
         for rule_shape in INTEGER_WIDEN_RULE_SHAPES
     ),
     *(
-        _integer_to_f32_packet_rule(source_op, input_element, signedness)
+        _integer_to_float_packet_rule(source_op, input_element, signedness, result)
         for source_op, signedness in (
             (vector.vector_sitofp, "signed"),
             (vector.vector_uitofp, "unsigned"),
         )
         for input_element in ("i8", "i16", "i32")
+        for result in (_F32_PACKET_FORMAT, _F16_PACKET_FORMAT)
     ),
     *(
         integer_truncation_rule(rule_shape)

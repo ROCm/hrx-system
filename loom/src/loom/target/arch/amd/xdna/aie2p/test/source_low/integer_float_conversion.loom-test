@@ -1,5 +1,42 @@
 // RUN: emit source-low target=amd.xdna.aie2p:core output=low
 
+func.def @signed_word_to_half(%input: i32) -> (f16) {
+  %result = scalar.sitofp %input : i32 to f16
+  func.return %result : f16
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @signed_word_to_half(%input: reg<aie2p.er>) -> (reg<aie2p.er>) asm {
+  %5 = mov.i32 65536
+  %6 = lt %5, %input
+  %7 = copy %6 : reg<aie2p.er> -> reg<aie2p.mr27_select>
+  %8 = sel.nez %5, %input, %7
+  %9 = mov.i32 -65536
+  %10 = lt %8, %9
+  %11 = copy %10 : reg<aie2p.er> -> reg<aie2p.mr27_select>
+  %12 = sel.nez %9, %8, %11
+  %13 = mov.fx2flt-scale 0
+  %14 = convert.signed.i32.to.f32 %12, %13
+  %15 = mov.short -16
+  %16 = lshl %14, %15
+  %17 = mov.i32 49152
+  %18 = and %16, %17
+  %19 = mov.short -13
+  %20 = mov.short 1
+  %21 = lshl %14, %19
+  %22 = and %21, %20
+  %23 = mov.i32 4095
+  %24 = add.nc %23, %22
+  %25 = add.nc %14, %24
+  %26 = lshl %25, %19
+  %27 = mov.i32 16383
+  %28 = and %26, %27
+  %result = or %18, %28
+  return %result
+}
+
+// ====
+
 func.def @sitofp_i8x16(%input: vector<16xi8>) -> (vector<16xf32>) {
   %result = vector.sitofp %input : vector<16xi8> to vector<16xf32>
   func.return %result : vector<16xf32>
