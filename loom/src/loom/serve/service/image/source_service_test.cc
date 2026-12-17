@@ -849,11 +849,10 @@ TEST_P(SourceImageServiceTest,
   ASSERT_EQ(SelectVariant(original, candidate).find("HTTP/1.1 200"), 0u);
   generate(1);
   const auto metrics = Read(Send("GET", "/metrics"));
-  const std::string batches = "\nloom_serve_server_batches_total ";
-  const auto position = metrics.find(batches);
-  ASSERT_NE(position, std::string::npos) << metrics;
-  EXPECT_EQ(std::stoull(metrics.substr(position + batches.size())),
-            GetParam() ? 9u : 4u);
+  EXPECT_NE(metrics.find(GetParam() ? "\nloom_serve_server_batches_total 9\n"
+                                    : "\nloom_serve_server_batches_total 4\n"),
+            std::string::npos)
+      << metrics;
   loom_serve::testing::SourcePackage broken;
   broken.Add("model/generate.loom", "not a Loom program");
   IREE_ASSERT_OK(http_.Send(
@@ -1299,9 +1298,11 @@ TEST_P(SourceImageServiceTest, RequestGeometryOwnsPixelsAndPreservesDefault) {
   const std::string pixel_count = "\"generated_pixels\":";
   const size_t position = events.rfind(pixel_count);
   ASSERT_NE(position, std::string::npos) << events;
-  const uint64_t recorded_pixels =
-      std::stoull(events.substr(position + pixel_count.size()));
-  EXPECT_EQ(recorded_pixels, generated_pixels);
+  const auto start = position + pixel_count.size();
+  const auto end = events.find_first_of(",}", start);
+  ASSERT_NE(end, std::string::npos);
+  EXPECT_EQ(events.substr(start, end - start),
+            std::to_string(generated_pixels));
 }
 
 TEST_P(SourceImageServiceTest, ResponseReportsCompletedHostWork) {

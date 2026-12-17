@@ -558,9 +558,16 @@ uint64_t SourceEmbeddingServiceTest::CompletedRequests() {
   const std::string prefix = "\nloom_serve_server_completed_total ";
   const size_t position = metrics.find(prefix);
   EXPECT_NE(position, std::string::npos);
-  return position == std::string::npos
-             ? 0
-             : std::stoull(metrics.substr(position + prefix.size()));
+  uint64_t completed = 0;
+  if (position != std::string::npos) {
+    const auto start = position + prefix.size();
+    const auto end = metrics.find('\n', start);
+    EXPECT_TRUE(end != std::string::npos &&
+                iree_string_view_atoi_uint64_base(
+                    iree_make_string_view(metrics.data() + start, end - start),
+                    10, &completed));
+  }
+  return completed;
 }
 
 uint64_t SourceEmbeddingServiceTest::Number(const std::string& response,

@@ -25,6 +25,13 @@ std::string Field(const std::string& object, const char* name) {
   return std::string(value.data ? value.data : "", value.size);
 }
 
+void ExpectPositiveDuration(const std::string& value) {
+  uint64_t duration = 0;
+  IREE_ASSERT_OK(iree_json_parse_uint64(
+      iree_make_string_view(value.data(), value.size()), &duration));
+  EXPECT_GT(duration, 0u);
+}
+
 bool HasField(const std::string& object, const char* name) {
   iree_string_view_t value = iree_string_view_empty();
   IREE_EXPECT_OK(iree_json_try_lookup_object_value(
@@ -281,7 +288,7 @@ TEST_P(ManagedMediaServiceTest, ExplicitWarmupAndPinPolicyAreComponentScoped) {
   const auto declared_duration = Field(State(), "preparation_duration_ns");
   if (GetParam()) {
     // Resolving a card consumes preparation time, then stops while declared.
-    EXPECT_GT(std::stoull(declared_duration), 0u);
+    ExpectPositiveDuration(declared_duration);
   } else {
     EXPECT_EQ(declared_duration, "0");
   }
@@ -309,7 +316,7 @@ TEST_P(ManagedMediaServiceTest, ExplicitWarmupAndPinPolicyAreComponentScoped) {
   ASSERT_NO_FATAL_FAILURE(Activate("\\u0069mage"));
   const auto image = Parameters("image");
   EXPECT_EQ(Field(image, "phase"), "ready") << image;
-  EXPECT_GT(std::stoull(Field(image, "preparation_duration_ns")), 0u);
+  ExpectPositiveDuration(Field(image, "preparation_duration_ns"));
   EXPECT_EQ(Field(Parameters("image"), "preparation_duration_ns"),
             Field(image, "preparation_duration_ns"));
   EXPECT_EQ(Field(image, "active"), "true") << image;
@@ -502,7 +509,7 @@ TEST_P(ManagedMediaServiceTest, FailedImageWarmupLeavesTextAvailable) {
   EXPECT_FALSE(HasField(State(), "error"));
   const auto image = Parameters("image");
   EXPECT_EQ(Field(image, "phase"), "failed") << image;
-  EXPECT_GT(std::stoull(Field(image, "preparation_duration_ns")), 0u);
+  ExpectPositiveDuration(Field(image, "preparation_duration_ns"));
   EXPECT_TRUE(HasField(image, "error")) << image;
   EXPECT_FALSE(HasField(image, "active")) << image;
   const auto metrics = Read(Send("", "", "/metrics", "GET"));

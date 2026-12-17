@@ -9,7 +9,7 @@
 
 #include <array>
 #include <atomic>
-#include <cstdlib>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -18,6 +18,7 @@
 
 #include "iree/async/proactor.h"
 #include "iree/base/status_cc.h"
+#include "iree/base/string_view.h"
 #include "iree/base/threading/notification.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -572,6 +573,20 @@ class ImageServiceTestBase : public SharedImageServiceFixture<WorkerCount, 1> {
     this->Start(1, 1);
   }
 
+  static void ExpectPositiveAge(const std::string& response, const char* key,
+                                const char* delimiters) {
+    const auto offset = response.find(key);
+    ASSERT_NE(offset, std::string::npos);
+    const auto start = offset + strlen(key);
+    const auto end = response.find_first_of(delimiters, start);
+    ASSERT_NE(end, std::string::npos);
+    double seconds = 0.0;
+    ASSERT_TRUE(iree_string_view_atod_in_range(
+        iree_make_string_view(response.data() + start, end - start), &seconds));
+    EXPECT_TRUE(std::isfinite(seconds));
+    EXPECT_GT(seconds, 0.0);
+  }
+
   void ExerciseCompletion(CompletionMode mode) {
     std::string response;
     // Denial follows preparation but precedes the held device frontier.
@@ -601,11 +616,7 @@ class ImageServiceTestBase : public SharedImageServiceFixture<WorkerCount, 1> {
                 R"("status":{"phase":"generating","queued_requests":0,"active_requests":1,"oldest_queued_age_seconds":0.000000000,"oldest_active_age_seconds":)"),
             std::string::npos)
             << response;
-        const std::string key = "\"oldest_active_age_seconds\":";
-        const auto offset = response.find(key);
-        ASSERT_NE(offset, std::string::npos);
-        EXPECT_GT(std::strtod(response.c_str() + offset + key.size(), nullptr),
-                  0.0);
+        ExpectPositiveAge(response, "\"oldest_active_age_seconds\":", ",}");
       } else if (target == "/v1/requests") {
         EXPECT_EQ(response.find("HTTP/1.1 200"), 0u);
         EXPECT_NE(
@@ -625,14 +636,11 @@ class ImageServiceTestBase : public SharedImageServiceFixture<WorkerCount, 1> {
             response.find("loom_serve_model_phase{model=\"image-witness\","
                           "kind=\"image\",phase=\"generating\"} 1\n"),
             std::string::npos);
-        const std::string key =
-            "loom_serve_model_oldest_active_age_seconds{model=\"image-"
-            "witness\","
-            "kind=\"image\"} ";
-        const auto offset = response.find(key);
-        ASSERT_NE(offset, std::string::npos);
-        EXPECT_GT(std::strtod(response.c_str() + offset + key.size(), nullptr),
-                  0.0);
+        ExpectPositiveAge(response,
+                          "loom_serve_model_oldest_active_age_seconds{model="
+                          "\"image-witness\","
+                          "kind=\"image\"} ",
+                          "\n");
       } else {
         EXPECT_NE(response.find("\"status\":\"ready\""), std::string::npos);
       }
