@@ -18,6 +18,7 @@
 #include "iree/tokenizer/decoder/strip.h"
 #include "iree/tokenizer/decoder/wordpiece.h"
 #include "iree/tokenizer/decoder/wordpiece_cleanup.h"
+#include "iree/tokenizer/format/huggingface/metaspace_json.h"
 #include "iree/tokenizer/format/huggingface/pattern_json.h"
 #include "iree/tokenizer/normalizer/replace.h"
 #include "iree/tokenizer/normalizer/sequence.h"
@@ -83,60 +84,17 @@ static iree_status_t iree_tokenizer_parse_ctc_decoder(
 // Metaspace Decoder
 //===----------------------------------------------------------------------===//
 
-// Parses a Metaspace decoder.
-// JSON structure:
-//   {
-//     "type": "Metaspace",
-//     "replacement": "▁",         // Required (char, no serde default in HF)
-//     "prepend_scheme": "always", // Optional, default "always"
-//     "split": true               // Ignored for decoders
-//   }
-static iree_status_t iree_tokenizer_parse_metaspace_options(
-    iree_string_view_t decoder_value, uint32_t* out_codepoint,
-    iree_tokenizer_decoder_metaspace_prepend_scheme_t* out_prepend_scheme) {
-  // Parse replacement character (required, no serde default in HF).
-  uint32_t replacement_codepoint = 0;  // 0 means use default.
-  iree_string_view_t replacement_value = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_lookup_object_value(
-      decoder_value, IREE_SV("replacement"), &replacement_value));
-  IREE_RETURN_IF_ERROR(iree_json_parse_codepoint(replacement_value, 0x2581,
-                                                 &replacement_codepoint));
-
-  // Parse prepend_scheme (optional, default "always").
-  iree_tokenizer_decoder_metaspace_prepend_scheme_t prepend_scheme =
-      IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS;
-  iree_string_view_t prepend_value = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_try_lookup_object_value(
-      decoder_value, IREE_SV("prepend_scheme"), &prepend_value));
-  if (prepend_value.size > 0 &&
-      !iree_string_view_equal(prepend_value, IREE_SV("null"))) {
-    if (iree_string_view_equal(prepend_value, IREE_SV("always"))) {
-      prepend_scheme = IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS;
-    } else if (iree_string_view_equal(prepend_value, IREE_SV("never"))) {
-      prepend_scheme = IREE_TOKENIZER_DECODER_METASPACE_PREPEND_NEVER;
-    } else if (iree_string_view_equal(prepend_value, IREE_SV("first"))) {
-      prepend_scheme = IREE_TOKENIZER_DECODER_METASPACE_PREPEND_FIRST;
-    } else {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "invalid Metaspace prepend_scheme: '%.*s'",
-                              (int)prepend_value.size, prepend_value.data);
-    }
-  }
-
-  *out_codepoint = replacement_codepoint;
-  *out_prepend_scheme = prepend_scheme;
-  return iree_ok_status();
-}
-
 static iree_status_t iree_tokenizer_parse_metaspace_decoder(
     iree_string_view_t value, iree_allocator_t allocator,
     iree_tokenizer_decoder_t** out_decoder) {
-  uint32_t codepoint = 0;
-  iree_tokenizer_decoder_metaspace_prepend_scheme_t scheme;
+  iree_tokenizer_huggingface_metaspace_t options;
   IREE_RETURN_IF_ERROR(
-      iree_tokenizer_parse_metaspace_options(value, &codepoint, &scheme));
-  return iree_tokenizer_decoder_metaspace_allocate(codepoint, scheme, allocator,
-                                                   out_decoder);
+      iree_tokenizer_huggingface_parse_metaspace(value, &options));
+  return iree_tokenizer_decoder_metaspace_allocate(
+      options.replacement,
+      options.prepend ? IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS
+                      : IREE_TOKENIZER_DECODER_METASPACE_PREPEND_NEVER,
+      allocator, out_decoder);
 }
 
 //===----------------------------------------------------------------------===//
@@ -469,18 +427,17 @@ static iree_status_t iree_tokenizer_parse_text_decoder(
         allocator, out_transform);
   }
   if (iree_string_view_equal(type, IREE_SV("Metaspace"))) {
-    uint32_t codepoint = 0;
-    iree_tokenizer_decoder_metaspace_prepend_scheme_t scheme;
+    iree_tokenizer_huggingface_metaspace_t options;
     IREE_RETURN_IF_ERROR(
-        iree_tokenizer_parse_metaspace_options(value, &codepoint, &scheme));
+        iree_tokenizer_huggingface_parse_metaspace(value, &options));
     char encoded[4];
-    int length = iree_unicode_utf8_encode(codepoint, encoded);
+    int length = iree_unicode_utf8_encode(options.replacement, encoded);
+    // Fuse produces one logical string. The prepend schemes remove every
+    // marker in that joined text.
     return iree_tokenizer_normalizer_replace_allocate(
         iree_make_string_view(encoded, (iree_host_size_t)length),
-        scheme == IREE_TOKENIZER_DECODER_METASPACE_PREPEND_NEVER
-            ? IREE_SV(" ")
-            : iree_string_view_empty(),
-        allocator, out_transform);
+        options.prepend ? iree_string_view_empty() : IREE_SV(" "), allocator,
+        out_transform);
   }
   if (iree_string_view_equal(type, IREE_SV("WordPiece"))) {
     char prefix[IREE_TOKENIZER_WORDPIECE_MAX_PREFIX_LENGTH];

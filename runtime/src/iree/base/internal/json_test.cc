@@ -1609,6 +1609,44 @@ TEST(JsonScalarLookupTest, RequiresMatchingTypes) {
   }
 }
 
+TEST(JsonScalarLookupTest, SingleUnicodeScalar) {
+  const std::pair<const char*, uint32_t> cases[] = {
+      {R"({"m":"1"})", '1'},
+      {R"({"m":"\u0000"})", 0},
+      {R"({"m":"\""})", '"'},
+      {R"({"m":"\n"})", '\n'},
+      {R"({"m":"é"})", 0xE9},
+      {R"({"m":"\u2581"})", 0x2581},
+      {R"({"m":"\ufffd"})", 0xFFFD},
+      {R"({"m":"📦"})", 0x1F4E6},
+      {R"({"m":"\udbff\udfff"})", 0x10FFFF}};
+  for (const auto& [json, expected] : cases) {
+    uint32_t value = 42;
+    IREE_ASSERT_OK(iree_json_lookup_codepoint(iree_make_cstring_view(json),
+                                              IREE_SV("m"), &value));
+    EXPECT_EQ(value, expected);
+  }
+}
+
+TEST(JsonScalarLookupTest, InvalidUnicodeScalar) {
+  const auto key = IREE_SV("m");
+  uint32_t value = 42;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND,
+                        iree_json_lookup_codepoint(IREE_SV("{}"), key, &value));
+  for (const auto object :
+       {IREE_SV(R"({"m":null})"), IREE_SV(R"({"m":1})"), IREE_SV(R"({"m":""})"),
+        IREE_SV(R"({"m":"ab"})"), IREE_SV(R"({"m":"e\u0301"})"),
+        IREE_SV(R"({"m":"ab\u2581"})"), IREE_SV(R"({"m":"\ud800"})"),
+        IREE_SV(R"({"m":"\udfff"})"), IREE_SVL("{\"m\":\"\0\"}"),
+        IREE_SV("{\"m\":\"\xC2\x41\"}"), IREE_SV("{\"m\":\"\xC0\xAF\"}"),
+        IREE_SV("{\"m\":\"\x61\xFF\"}"), IREE_SV("{\"m\":\"\xED\xA0\x80\"}"),
+        IREE_SV("{\"m\":\"\xF4\x90\x80\x80\"}")}) {
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_json_lookup_codepoint(object, key, &value));
+    EXPECT_EQ(value, 42u);
+  }
+}
+
 TEST(JsonScalarLookupTest, EmptyLiteralAndEscapedStrings) {
   auto json = IREE_SV(R"({"a":"","b":"null","c":"n\u0075ll","d":"1\n"})");
   char storage[4];

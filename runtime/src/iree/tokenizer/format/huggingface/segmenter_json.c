@@ -7,6 +7,7 @@
 #include "iree/tokenizer/format/huggingface/segmenter_json.h"
 
 #include "iree/base/internal/json.h"
+#include "iree/tokenizer/format/huggingface/metaspace_json.h"
 #include "iree/tokenizer/format/huggingface/pattern_json.h"
 #include "iree/tokenizer/regex/compile.h"
 #include "iree/tokenizer/segmenter/bert.h"
@@ -16,6 +17,11 @@
 #include "iree/tokenizer/segmenter/sequence.h"
 #include "iree/tokenizer/segmenter/split.h"
 #include "iree/tokenizer/segmenter/whitespace.h"
+
+static iree_status_t iree_tokenizer_parse_pre_tokenizer(
+    iree_string_view_t pre_tokenizer_value, iree_allocator_t allocator,
+    iree_tokenizer_huggingface_pre_tokenizer_info_t* info,
+    iree_tokenizer_segmenter_t** out_segmenter);
 
 //===----------------------------------------------------------------------===//
 // ByteLevel Pre-Tokenizer
@@ -259,8 +265,8 @@ static iree_status_t iree_tokenizer_parse_punctuation_pre_tokenizer(
 // without wrapping in a Sequence.
 static iree_status_t iree_tokenizer_parse_sequence_pre_tokenizer(
     iree_string_view_t pre_tokenizer_value, iree_allocator_t allocator,
-    iree_tokenizer_segmenter_t** out_segmenter,
-    iree_tokenizer_huggingface_pre_tokenizer_flags_t* out_flags) {
+    iree_tokenizer_huggingface_pre_tokenizer_info_t* info,
+    iree_tokenizer_segmenter_t** out_segmenter) {
   *out_segmenter = NULL;
 
   // Get the pretokenizers array (required).
@@ -297,8 +303,8 @@ static iree_status_t iree_tokenizer_parse_sequence_pre_tokenizer(
     }
 
     iree_tokenizer_segmenter_t* child = NULL;
-    status = iree_tokenizer_huggingface_parse_segmenter(
-        element_value, allocator, &child, out_flags);
+    status = iree_tokenizer_parse_pre_tokenizer(element_value, allocator, info,
+                                                &child);
     if (iree_status_is_ok(status) && child) {
       children[child_count++] = child;
     }
@@ -329,96 +335,45 @@ static iree_status_t iree_tokenizer_parse_sequence_pre_tokenizer(
 // Metaspace Pre-Tokenizer
 //===----------------------------------------------------------------------===//
 
-// Parses a Metaspace pre_tokenizer and creates the segmenter.
-// JSON structure:
-//   {
-//     "type": "Metaspace",
-//     "replacement": "▁",        // Required (char, no serde default in HF)
-//     "prepend_scheme": "first", // Optional, default "always"
-//     "split": true              // Optional, default true
-//   }
-//
-// The prepend_scheme field controls whether the replacement character is
-// prepended to input before tokenization. "first" and "always" both require a
-// prepend normalizer (signaled via out_flags); "never" skips prepending.
+// Keep normalization and splitting on the same authored marker. Space
+// replacement runs once before segmentation, including when split is false.
 static iree_status_t iree_tokenizer_parse_metaspace_pre_tokenizer(
-    iree_string_view_t pre_tokenizer_value, iree_allocator_t allocator,
-    iree_tokenizer_segmenter_t** out_segmenter,
-    iree_tokenizer_huggingface_pre_tokenizer_flags_t* out_flags) {
-  *out_segmenter = NULL;
-  // ALL Metaspace pre_tokenizers require space→replacement substitution.
-  *out_flags |= IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_REPLACE;
-
-  // Parse replacement character (required, no serde default in HF).
-  uint32_t replacement_codepoint = IREE_TOKENIZER_METASPACE_DEFAULT_REPLACEMENT;
-  iree_string_view_t replacement_value = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_lookup_object_value(
-      pre_tokenizer_value, IREE_SV("replacement"), &replacement_value));
-  IREE_RETURN_IF_ERROR(iree_json_parse_codepoint(
-      replacement_value, IREE_TOKENIZER_METASPACE_DEFAULT_REPLACEMENT,
-      &replacement_codepoint));
-
-  // Parse prepend_scheme (optional, default "always").
-  // "first" or "always": signal that a prepend normalizer is needed.
-  // "never": no prepend. Any other value is invalid.
-  //
-  // Legacy: add_prefix_space=true is equivalent to prepend_scheme="always".
-  // Some older tokenizer.json files use add_prefix_space instead of
-  // prepend_scheme. We check add_prefix_space only if prepend_scheme is absent.
-  iree_string_view_t prepend_scheme_value = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_try_lookup_object_value(
-      pre_tokenizer_value, IREE_SV("prepend_scheme"), &prepend_scheme_value));
-
-  // Handle legacy add_prefix_space field if prepend_scheme is absent.
-  bool use_legacy_add_prefix_space = false;
-  if (prepend_scheme_value.size == 0) {
-    bool add_prefix_space = false;
-    IREE_RETURN_IF_ERROR(iree_json_try_lookup_bool(
-        pre_tokenizer_value, IREE_SV("add_prefix_space"),
-        /*default_value=*/false, &add_prefix_space));
-    use_legacy_add_prefix_space = add_prefix_space;
-  }
-
-  if (use_legacy_add_prefix_space || prepend_scheme_value.size == 0 ||
-      iree_string_view_equal(prepend_scheme_value, IREE_SV("null")) ||
-      iree_string_view_equal(prepend_scheme_value, IREE_SV("always")) ||
-      iree_string_view_equal(prepend_scheme_value, IREE_SV("first"))) {
-    *out_flags |=
-        IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_PREPEND;
-  } else if (!iree_string_view_equal(prepend_scheme_value, IREE_SV("never"))) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "invalid Metaspace prepend_scheme: '%.*s'",
-                            (int)prepend_scheme_value.size,
-                            prepend_scheme_value.data);
-  }
-
-  // Parse split field (optional, default true).
-  bool split_enabled = true;
+    iree_string_view_t value, iree_allocator_t allocator,
+    iree_tokenizer_huggingface_pre_tokenizer_info_t* info,
+    iree_tokenizer_segmenter_t** out_segmenter) {
+  iree_tokenizer_huggingface_metaspace_t options;
   IREE_RETURN_IF_ERROR(
-      iree_json_try_lookup_bool(pre_tokenizer_value, IREE_SV("split"),
-                                /*default_value=*/true, &split_enabled));
-
-  // Metaspace with split=true produces word-level segments by splitting on
-  // spaces, enabling the word cache optimization in the BPE model.
-  if (split_enabled) {
-    *out_flags |=
+      iree_tokenizer_huggingface_parse_metaspace(value, &options));
+  if (iree_any_bit_set(
+          info->flags,
+          IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_REPLACE) &&
+      info->metaspace_replacement != options.replacement) {
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "cannot combine different Metaspace markers");
+  }
+  info->metaspace_replacement = options.replacement;
+  info->flags |=
+      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_REPLACE;
+  if (options.prepend) {
+    info->flags |=
+        IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_PREPEND;
+  }
+  if (options.split) {
+    info->flags |=
         IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT;
   }
-
   return iree_tokenizer_segmenter_metaspace_allocate(
-      replacement_codepoint, split_enabled, allocator, out_segmenter);
+      options.replacement, options.split, allocator, out_segmenter);
 }
 
 //===----------------------------------------------------------------------===//
 // Top-Level Segmenter Dispatcher
 //===----------------------------------------------------------------------===//
 
-iree_status_t iree_tokenizer_huggingface_parse_segmenter(
+static iree_status_t iree_tokenizer_parse_pre_tokenizer(
     iree_string_view_t pre_tokenizer_value, iree_allocator_t allocator,
-    iree_tokenizer_segmenter_t** out_segmenter,
-    iree_tokenizer_huggingface_pre_tokenizer_flags_t* out_flags) {
-  IREE_ASSERT_ARGUMENT(out_segmenter);
-  IREE_ASSERT_ARGUMENT(out_flags);
+    iree_tokenizer_huggingface_pre_tokenizer_info_t* info,
+    iree_tokenizer_segmenter_t** out_segmenter) {
   *out_segmenter = NULL;
 
   // Handle null pre_tokenizer.
@@ -435,16 +390,16 @@ iree_status_t iree_tokenizer_huggingface_parse_segmenter(
   if (iree_string_view_equal(type_value, IREE_SV("BertPreTokenizer"))) {
     // BertPreTokenizer produces word-level segments (whitespace + punctuation
     // splitting). No additional JSON fields to parse.
-    *out_flags |=
+    info->flags |=
         IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT;
     return iree_tokenizer_segmenter_bert_allocate(allocator, out_segmenter);
   } else if (iree_string_view_equal(type_value, IREE_SV("ByteLevel"))) {
     return iree_tokenizer_parse_byte_level_pre_tokenizer(
-        pre_tokenizer_value, allocator, out_segmenter, out_flags);
+        pre_tokenizer_value, allocator, out_segmenter, &info->flags);
   } else if (iree_string_view_equal(type_value, IREE_SV("Digits"))) {
     // Digits pre-tokenizer splits on digit boundaries. Produces word-level
     // segments separating digits from non-digits.
-    *out_flags |=
+    info->flags |=
         IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT;
     bool individual_digits = false;
     IREE_RETURN_IF_ERROR(iree_json_try_lookup_bool(
@@ -454,31 +409,31 @@ iree_status_t iree_tokenizer_huggingface_parse_segmenter(
                                                     allocator, out_segmenter);
   } else if (iree_string_view_equal(type_value, IREE_SV("Metaspace"))) {
     return iree_tokenizer_parse_metaspace_pre_tokenizer(
-        pre_tokenizer_value, allocator, out_segmenter, out_flags);
+        pre_tokenizer_value, allocator, info, out_segmenter);
   } else if (iree_string_view_equal(type_value, IREE_SV("Punctuation"))) {
     // Punctuation pre-tokenizer produces word-level segments by isolating
     // punctuation characters.
-    *out_flags |=
+    info->flags |=
         IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT;
     return iree_tokenizer_parse_punctuation_pre_tokenizer(
         pre_tokenizer_value, allocator, out_segmenter);
   } else if (iree_string_view_equal(type_value, IREE_SV("Split"))) {
     // Split pre-tokenizer always produces word-level segments via regex.
-    *out_flags |=
+    info->flags |=
         IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT;
     return iree_tokenizer_parse_split_pre_tokenizer(pre_tokenizer_value,
                                                     allocator, out_segmenter);
   } else if (iree_string_view_equal(type_value, IREE_SV("Sequence"))) {
     return iree_tokenizer_parse_sequence_pre_tokenizer(
-        pre_tokenizer_value, allocator, out_segmenter, out_flags);
+        pre_tokenizer_value, allocator, info, out_segmenter);
   } else if (iree_string_view_equal(type_value, IREE_SV("Whitespace")) ||
              iree_string_view_equal(type_value, IREE_SV("WhitespaceSplit"))) {
     // Whitespace and WhitespaceSplit are equivalent: split on whitespace,
     // discard whitespace, keep non-whitespace segments. No additional JSON
     // fields to parse.
-    *out_flags |=
+    info->flags |=
         IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT;
-    *out_flags |=
+    info->flags |=
         IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_HAS_WHITESPACE_SPLIT;
     return iree_tokenizer_segmenter_whitespace_allocate(allocator,
                                                         out_segmenter);
@@ -487,4 +442,15 @@ iree_status_t iree_tokenizer_huggingface_parse_segmenter(
   return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
                           "pre_tokenizer type not yet supported: '%.*s'",
                           (int)type_value.size, type_value.data);
+}
+
+iree_status_t iree_tokenizer_huggingface_parse_segmenter(
+    iree_string_view_t pre_tokenizer_value, iree_allocator_t allocator,
+    iree_tokenizer_segmenter_t** out_segmenter,
+    iree_tokenizer_huggingface_pre_tokenizer_info_t* out_info) {
+  IREE_ASSERT_ARGUMENT(out_segmenter);
+  IREE_ASSERT_ARGUMENT(out_info);
+  *out_info = (iree_tokenizer_huggingface_pre_tokenizer_info_t){0};
+  return iree_tokenizer_parse_pre_tokenizer(pre_tokenizer_value, allocator,
+                                            out_info, out_segmenter);
 }

@@ -33,6 +33,15 @@ extern "C" {
 // Segmenter Parser (HuggingFace "pre_tokenizer")
 //===----------------------------------------------------------------------===//
 
+// Properties needed when building the model and its input normalizers.
+typedef struct iree_tokenizer_huggingface_pre_tokenizer_info_t {
+  // Properties accumulated across all components of the pre-tokenizer.
+  iree_tokenizer_huggingface_pre_tokenizer_flags_t flags;
+  // Unicode scalar selected by a Metaspace component when METASPACE_REPLACE
+  // is set. Zero can be an explicitly configured marker.
+  uint32_t metaspace_replacement;
+} iree_tokenizer_huggingface_pre_tokenizer_info_t;
+
 // Parses a pre_tokenizer from its JSON value (the object containing "type").
 //
 // Dispatches to type-specific parsers based on the "type" field:
@@ -46,9 +55,8 @@ extern "C" {
 // (e.g., '{"type":"Metaspace","replacement":"▁","split":true}').
 // Pass "null" to get a NULL (passthrough) segmenter.
 //
-// On success, |out_flags| receives format-level properties discovered during
-// parsing (e.g., ByteLevel presence). These flags are for the orchestrator to
-// route to other section parsers; they do not affect the segmenter itself.
+// On success, |out_info| holds the properties of this pre-tokenizer and its
+// children needed to assemble the enclosing tokenizer.
 //
 // Returns:
 //   - IREE_STATUS_OK on success (out_segmenter may be NULL for passthrough)
@@ -57,7 +65,7 @@ extern "C" {
 iree_status_t iree_tokenizer_huggingface_parse_segmenter(
     iree_string_view_t pre_tokenizer_value, iree_allocator_t allocator,
     iree_tokenizer_segmenter_t** out_segmenter,
-    iree_tokenizer_huggingface_pre_tokenizer_flags_t* out_flags);
+    iree_tokenizer_huggingface_pre_tokenizer_info_t* out_info);
 
 #ifdef __cplusplus
 }  // extern "C"

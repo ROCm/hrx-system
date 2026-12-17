@@ -53,6 +53,7 @@ iree_runtime_cc_library(
     srcs = ["decoder_json.c"],
     hdrs = ["decoder_json.h"],
     deps = [
+        ":metaspace_json",
         ":pattern_json",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
@@ -84,6 +85,17 @@ iree_runtime_cc_test(
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
         "//runtime/src/iree/tokenizer:normalizer",
+    ],
+)
+
+iree_runtime_cc_library(
+    name = "metaspace_json",
+    srcs = ["metaspace_json.c"],
+    hdrs = ["metaspace_json.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:json",
     ],
 )
 
@@ -211,6 +223,7 @@ iree_runtime_cc_library(
     srcs = ["segmenter_json.c"],
     hdrs = ["segmenter_json.h"],
     deps = [
+        ":metaspace_json",
         ":pattern_json",
         ":types",
         "//runtime/src/iree/base",
@@ -251,6 +264,7 @@ iree_runtime_cc_library(
         ":segmenter_json",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
+        "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer",
         "//runtime/src/iree/tokenizer:normalizer",
         "//runtime/src/iree/tokenizer:special_tokens",

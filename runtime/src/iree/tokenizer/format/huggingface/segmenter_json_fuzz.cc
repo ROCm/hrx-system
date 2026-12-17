@@ -156,9 +156,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
   // Try parsing the JSON as a segmenter.
   iree_tokenizer_segmenter_t* segmenter = NULL;
-  iree_tokenizer_huggingface_pre_tokenizer_flags_t flags = 0;
+  iree_tokenizer_huggingface_pre_tokenizer_info_t info = {};
   iree_status_t status = iree_tokenizer_huggingface_parse_segmenter(
-      segmenter_json, iree_allocator_system(), &segmenter, &flags);
+      segmenter_json, iree_allocator_system(), &segmenter, &info);
 
   if (iree_status_is_ok(status) && segmenter != NULL) {
     // Successfully parsed - exercise the segmenter.

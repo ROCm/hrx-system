@@ -656,6 +656,88 @@ TEST_F(TokenizerJsonTest, MetaspaceSynthesizesNormalizer) {
   iree_tokenizer_builder_deinitialize(&builder);
 }
 
+TEST_F(TokenizerJsonTest, MetaspaceMarkerDrivesNormalizationAndSplitting) {
+  enum Mode { kSplit, kUnsplit, kWhitespaceSplit };
+  for (const std::string marker :
+       {"#", "\\u0000", "é", "\\u2581", "\\uD83D\\uDCE6"}) {
+    SCOPED_TRACE(marker);
+    for (Mode mode : {kSplit, kUnsplit, kWhitespaceSplit}) {
+      SCOPED_TRACE(mode);
+      const bool split = mode != kUnsplit;
+      const char* before =
+          mode == kWhitespaceSplit ? R"({"type":"WhitespaceSplit"},)" : "";
+      const std::string json =
+          R"({"model":{"type":"BPE","vocab":{"a":0,"b":1,")" + marker +
+          R"(":2,"a)" + marker + R"(":3},"merges":[["a",")" + marker +
+          R"("]]},"pre_tokenizer":{"type":"Sequence","pretokenizers":[)" +
+          before + R"({"type":"Metaspace","replacement":")" + marker +
+          R"(","split":)" + (split ? "true" : "false") + "}]}}";
+      iree_tokenizer_t* tokenizer = nullptr;
+      IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+          iree_make_string_view(json.data(), json.size()), allocator_,
+          &tokenizer));
+      std::unique_ptr<iree_tokenizer_t, decltype(&iree_tokenizer_free)> owner(
+          tokenizer, iree_tokenizer_free);
+      int32_t tokens[4] = {};
+      iree_host_size_t count = 0;
+      IREE_ASSERT_OK(iree_tokenizer_encode(
+          tokenizer,
+          mode == kWhitespaceSplit ? IREE_SV(" a \t b  ") : IREE_SV("a b"),
+          IREE_TOKENIZER_ENCODE_FLAG_NONE,
+          iree_tokenizer_make_token_output(tokens, nullptr, nullptr,
+                                           IREE_ARRAYSIZE(tokens)),
+          allocator_, &count));
+      // Only the unsplit input may merge 'a' with the following marker.
+      const std::vector<int32_t> expected =
+          split ? std::vector<int32_t>{2, 0, 2, 1}
+                : std::vector<int32_t>{2, 3, 1};
+      EXPECT_EQ(std::vector<int32_t>(tokens, tokens + count), expected);
+    }
+  }
+}
+
+TEST_F(TokenizerJsonTest, MetaspaceZeroSurvivesBothDecoderPaths) {
+  const std::string start =
+      R"({"model":{"type":"BPE","vocab":{"a\u0000b":0,"\u0000":1},)"
+      R"("merges":[]},"decoder":)";
+  const std::string component =
+      R"({"type":"Metaspace","replacement":"\u0000",)"
+      R"("prepend_scheme":"f\u0069rst","split":null})";
+  ExpectDecodedAcrossCredit(start + component + "}", {1, 0, 1, 0}, "a b a b");
+  ExpectDecodedAcrossCredit(
+      start + R"({"type":"Sequence","decoders":[{"type":"Fuse"},)" + component +
+          "]}}",
+      {1, 0, 1, 0}, "abab");
+}
+
+TEST_F(TokenizerJsonTest, MetaspaceOptionsAreValidatedInBothRoles) {
+  for (const std::string field : {"pre_tokenizer", "decoder"}) {
+    for (
+        const std::string options :
+        {R"("replacement":1)", R"("replacement":null)", R"("replacement":"")",
+         R"("replacement":"ab")", R"("replacement":"\ud800")",
+         R"("replacement":"#","split":"false")",
+         R"("replacement":"#","prepend_scheme":null)",
+         R"("replacement":"#","prepend_scheme":"")",
+         R"("replacement":"#","prepend_scheme":"unknown")",
+         R"("replacement":"#","add_prefix_space":false)",
+         R"("replacement":"#","add_prefix_space":false,"prepend_scheme":"first")"}) {
+      SCOPED_TRACE(field);
+      SCOPED_TRACE(options);
+      const std::string json =
+          R"({"model":{"type":"BPE","vocab":{"a":0},"merges":[]},")" + field +
+          R"(":{"type":"Metaspace",)" + options + "}}";
+      iree_tokenizer_t* tokenizer = nullptr;
+      IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                            iree_tokenizer_from_huggingface_json(
+                                iree_make_string_view(json.data(), json.size()),
+                                allocator_, &tokenizer));
+      EXPECT_EQ(tokenizer, nullptr);
+      iree_tokenizer_free(tokenizer);
+    }
+  }
+}
+
 TEST_F(TokenizerJsonTest, PreTokenizerErrorPropagation) {
   iree_string_view_t json = IREE_SV(R"({
     "model": {"type": "BPE", "vocab": {"a": 0}, "merges": []},

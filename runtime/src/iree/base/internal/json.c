@@ -1124,6 +1124,33 @@ iree_status_t iree_json_lookup_string(iree_string_view_t object_value,
   return iree_json_member_as_string(&member, buffer, out_length);
 }
 
+iree_status_t iree_json_lookup_codepoint(iree_string_view_t object_value,
+                                         iree_string_view_t key,
+                                         uint32_t* out) {
+  char bytes[4];
+  iree_host_size_t length = 0;
+  iree_status_t status = iree_json_lookup_string(
+      object_value, key, iree_make_mutable_string_view(bytes, sizeof(bytes)),
+      &length);
+  if (!iree_status_is_ok(status)) {
+    if (!iree_status_is_resource_exhausted(status) || length <= sizeof(bytes)) {
+      return status;
+    }
+    iree_status_free(status);
+  }
+  if (!length || length > sizeof(bytes) ||
+      length != iree_unicode_utf8_sequence_length((uint8_t)bytes[0]) ||
+      !iree_unicode_utf8_is_valid_sequence((const uint8_t*)bytes, length)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "JSON key '%.*s' requires a single Unicode scalar",
+                            (int)key.size, key.data);
+  }
+  iree_host_size_t position = 0;
+  *out =
+      iree_unicode_utf8_decode(iree_make_string_view(bytes, length), &position);
+  return iree_ok_status();
+}
+
 iree_status_t iree_json_try_lookup_bool(iree_string_view_t object_value,
                                         iree_string_view_t key,
                                         bool default_value, bool* out) {
@@ -1265,62 +1292,4 @@ iree_status_t iree_json_validate_object_keys(
         (int)state.unknown_keys[2].size, state.unknown_keys[2].data,
         state.unknown_key_count > 3 ? ", ..." : "", allowed_key_count);
   }
-}
-
-//===----------------------------------------------------------------------===//
-// Unicode Codepoint Parsing
-//===----------------------------------------------------------------------===//
-
-iree_status_t iree_json_parse_codepoint(iree_string_view_t value,
-                                        uint32_t default_codepoint,
-                                        uint32_t* out_codepoint) {
-  if (value.size == 0) {
-    *out_codepoint = default_codepoint;
-    return iree_ok_status();
-  }
-
-  // First unescape the string to handle \u sequences.
-  iree_host_size_t unescaped_length = 0;
-  iree_status_t status =
-      iree_json_unescape_string(value, 0, NULL, &unescaped_length);
-  if (!iree_status_is_ok(status)) {
-    if (!iree_status_is_resource_exhausted(status)) {
-      return status;
-    }
-    iree_status_ignore(status);
-  }
-
-  // Allocate a small stack buffer for the unescaped character.
-  char buffer[8];
-  if (unescaped_length > sizeof(buffer)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "codepoint string too long");
-  }
-
-  IREE_RETURN_IF_ERROR(iree_json_unescape_string(value, sizeof(buffer), buffer,
-                                                 &unescaped_length));
-
-  // Decode the first UTF-8 codepoint.
-  if (unescaped_length == 0) {
-    *out_codepoint = default_codepoint;
-    return iree_ok_status();
-  }
-
-  const uint8_t* bytes = (const uint8_t*)buffer;
-  if (bytes[0] < 0x80) {
-    *out_codepoint = bytes[0];
-  } else if ((bytes[0] & 0xE0) == 0xC0 && unescaped_length >= 2) {
-    *out_codepoint = ((bytes[0] & 0x1F) << 6) | (bytes[1] & 0x3F);
-  } else if ((bytes[0] & 0xF0) == 0xE0 && unescaped_length >= 3) {
-    *out_codepoint = ((bytes[0] & 0x0F) << 12) | ((bytes[1] & 0x3F) << 6) |
-                     (bytes[2] & 0x3F);
-  } else if ((bytes[0] & 0xF8) == 0xF0 && unescaped_length >= 4) {
-    *out_codepoint = ((bytes[0] & 0x07) << 18) | ((bytes[1] & 0x3F) << 12) |
-                     ((bytes[2] & 0x3F) << 6) | (bytes[3] & 0x3F);
-  } else {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "invalid UTF-8 in codepoint");
-  }
-
-  return iree_ok_status();
 }

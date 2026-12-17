@@ -376,6 +376,11 @@ iree_status_t iree_json_lookup_string(iree_string_view_t object_value,
                                       iree_mutable_string_view_t buffer,
                                       iree_host_size_t* out_length);
 
+// Reads a required JSON string encoding exactly one Unicode scalar.
+// An escaped U+0000 is valid. Failure leaves |out| unchanged.
+iree_status_t iree_json_lookup_codepoint(iree_string_view_t object_value,
+                                         iree_string_view_t key, uint32_t* out);
+
 // Reads an optional JSON boolean.
 iree_status_t iree_json_try_lookup_bool(iree_string_view_t object_value,
                                         iree_string_view_t key,
@@ -411,19 +416,6 @@ iree_status_t iree_json_try_lookup_string(iree_string_view_t object_value,
 iree_status_t iree_json_validate_object_keys(
     iree_string_view_t object_value, const iree_string_view_t* allowed_keys,
     iree_host_size_t allowed_key_count);
-
-//===----------------------------------------------------------------------===//
-// Unicode Codepoint Parsing
-//===----------------------------------------------------------------------===//
-
-// Parses a single Unicode codepoint from a JSON string value.
-// First unescapes the string to handle \uNNNN sequences, then decodes the first
-// UTF-8 codepoint from the result.
-// Returns |default_codepoint| if |value| is empty or results in empty string.
-// Returns error if the string contains invalid UTF-8 or is too long.
-iree_status_t iree_json_parse_codepoint(iree_string_view_t value,
-                                        uint32_t default_codepoint,
-                                        uint32_t* out_codepoint);
 
 #ifdef __cplusplus
 }  // extern "C"
