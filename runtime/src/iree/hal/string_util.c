@@ -6,7 +6,6 @@
 
 #include "iree/hal/string_util.h"
 
-#include <ctype.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -340,115 +339,92 @@ IREE_API_EXPORT iree_status_t iree_hal_append_shape_and_element_type_string(
   return iree_hal_append_element_type_string(element_type, string_builder);
 }
 
-// Parses a string of two character pairs representing hex numbers into bytes.
-static void iree_hal_hex_string_to_bytes(const char* from, uint8_t* to,
-                                         ptrdiff_t num) {
-  /* clang-format off */
-  static const char kHexValue[256] = {
-      0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-      0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-      0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-      0,  1,  2,  3,  4,  5,  6, 7, 8, 9, 0, 0, 0, 0, 0, 0,  // '0'..'9'
-      0, 10, 11, 12, 13, 14, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0,  // 'A'..'F'
-      0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-      0, 10, 11, 12, 13, 14, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0,  // 'a'..'f'
-      0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-      0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-      0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-      0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-      0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-      0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-      0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-      0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-      0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-  };
-  /* clang-format on */
-  for (int i = 0; i < num; i++) {
-    to[i] = (kHexValue[from[i * 2] & 0xFF] << 4) +
-            (kHexValue[from[i * 2 + 1] & 0xFF]);
+// Signless integers accept either a signed value or a full-width bit
+// pattern. Explicitly signed and unsigned integers use only their own range.
+static bool iree_hal_parse_integer_bits(iree_string_view_t text,
+                                        iree_hal_element_type_t element_type,
+                                        uint64_t unsigned_max,
+                                        uint64_t* out_bits) {
+  iree_hal_numerical_type_t type =
+      iree_hal_element_numerical_type(element_type);
+  if (type == IREE_HAL_NUMERICAL_TYPE_INTEGER_SIGNED ||
+      (type == IREE_HAL_NUMERICAL_TYPE_INTEGER &&
+       iree_string_view_starts_with_char(text, '-'))) {
+    int64_t value;
+    const int64_t signed_max = (int64_t)(unsigned_max >> 1);
+    if (!iree_string_view_atoi_int64(text, &value) || value < -signed_max - 1 ||
+        value > signed_max) {
+      return false;
+    }
+    *out_bits = (uint64_t)value;
+  } else {
+    if (type == IREE_HAL_NUMERICAL_TYPE_INTEGER) {
+      iree_string_view_consume_prefix_char(&text, '+');
+    }
+    uint64_t value;
+    if (!iree_string_view_atoi_uint64(text, &value) || value > unsigned_max) {
+      return false;
+    }
+    *out_bits = value;
   }
+  return true;
 }
 
-// Parses a signal element string, assuming that the caller has validated that
-// |out_data| has enough storage space for the parsed element data.
+// Parses one element into a sufficiently large, possibly unaligned span.
+// Fixed-size copies preserve the native representation of each scalar.
 static iree_status_t iree_hal_parse_element_unsafe(
     iree_string_view_t data_str, iree_hal_element_type_t element_type,
     uint8_t* out_data) {
+  uint64_t bits;
   switch (element_type) {
-    case IREE_HAL_ELEMENT_TYPE_INT_8: {
-      int32_t temp = 0;
-      if (!iree_string_view_atoi_int32(data_str, &temp) || temp < INT8_MIN ||
-          temp > UINT8_MAX) {
-        return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
-      }
-      *(int8_t*)out_data = (int8_t)temp;
-      return iree_ok_status();
-    }
-    case IREE_HAL_ELEMENT_TYPE_SINT_8: {
-      int32_t temp = 0;
-      if (!iree_string_view_atoi_int32(data_str, &temp) || temp > INT8_MAX) {
-        return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
-      }
-      *(int8_t*)out_data = (int8_t)temp;
-      return iree_ok_status();
-    }
+    case IREE_HAL_ELEMENT_TYPE_INT_8:
+    case IREE_HAL_ELEMENT_TYPE_SINT_8:
     case IREE_HAL_ELEMENT_TYPE_UINT_8: {
-      uint32_t temp = 0;
-      if (!iree_string_view_atoi_uint32(data_str, &temp) || temp > UINT8_MAX) {
+      if (!iree_hal_parse_integer_bits(data_str, element_type, UINT8_MAX,
+                                       &bits)) {
         return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
       }
-      *(uint8_t*)out_data = (uint8_t)temp;
+      *out_data = (uint8_t)bits;
       return iree_ok_status();
     }
-    case IREE_HAL_ELEMENT_TYPE_INT_16: {
-      int32_t temp = 0;
-      if (!iree_string_view_atoi_int32(data_str, &temp) || temp < INT16_MIN ||
-          temp > UINT16_MAX) {
-        return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
-      }
-      *(int16_t*)out_data = (int16_t)temp;
-      return iree_ok_status();
-    }
-    case IREE_HAL_ELEMENT_TYPE_SINT_16: {
-      int32_t temp = 0;
-      if (!iree_string_view_atoi_int32(data_str, &temp) || temp > INT16_MAX) {
-        return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
-      }
-      *(int16_t*)out_data = (int16_t)temp;
-      return iree_ok_status();
-    }
+    case IREE_HAL_ELEMENT_TYPE_INT_16:
+    case IREE_HAL_ELEMENT_TYPE_SINT_16:
     case IREE_HAL_ELEMENT_TYPE_UINT_16: {
-      uint32_t temp = 0;
-      if (!iree_string_view_atoi_uint32(data_str, &temp) || temp > UINT16_MAX) {
+      if (!iree_hal_parse_integer_bits(data_str, element_type, UINT16_MAX,
+                                       &bits)) {
         return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
       }
-      *(uint16_t*)out_data = (uint16_t)temp;
+      uint16_t value = (uint16_t)bits;
+      memcpy(out_data, &value, sizeof(value));
       return iree_ok_status();
     }
     case IREE_HAL_ELEMENT_TYPE_INT_32:
     case IREE_HAL_ELEMENT_TYPE_SINT_32:
-      return iree_string_view_atoi_int32(data_str, (int32_t*)out_data)
-                 ? iree_ok_status()
-                 : iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
-    case IREE_HAL_ELEMENT_TYPE_UINT_32:
-      return iree_string_view_atoi_uint32(data_str, (uint32_t*)out_data)
-                 ? iree_ok_status()
-                 : iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
+    case IREE_HAL_ELEMENT_TYPE_UINT_32: {
+      if (!iree_hal_parse_integer_bits(data_str, element_type, UINT32_MAX,
+                                       &bits)) {
+        return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
+      }
+      uint32_t value = (uint32_t)bits;
+      memcpy(out_data, &value, sizeof(value));
+      return iree_ok_status();
+    }
     case IREE_HAL_ELEMENT_TYPE_INT_64:
     case IREE_HAL_ELEMENT_TYPE_SINT_64:
-      return iree_string_view_atoi_int64(data_str, (int64_t*)out_data)
-                 ? iree_ok_status()
-                 : iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
-    case IREE_HAL_ELEMENT_TYPE_UINT_64:
-      return iree_string_view_atoi_uint64(data_str, (uint64_t*)out_data)
-                 ? iree_ok_status()
-                 : iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
+    case IREE_HAL_ELEMENT_TYPE_UINT_64: {
+      if (!iree_hal_parse_integer_bits(data_str, element_type, UINT64_MAX,
+                                       &bits)) {
+        return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
+      }
+      memcpy(out_data, &bits, sizeof(bits));
+      return iree_ok_status();
+    }
     case IREE_HAL_ELEMENT_TYPE_FLOAT_8_E5M2: {
       float temp_float = 0;
       if (!iree_string_view_atof(data_str, &temp_float)) {
         return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
       }
-      *(uint8_t*)out_data = (uint8_t)iree_math_f32_to_f8e5m2(temp_float);
+      *out_data = iree_math_f32_to_f8e5m2(temp_float);
       return iree_ok_status();
     }
     case IREE_HAL_ELEMENT_TYPE_FLOAT_8_E4M3_FN: {
@@ -456,7 +432,7 @@ static iree_status_t iree_hal_parse_element_unsafe(
       if (!iree_string_view_atof(data_str, &temp_float)) {
         return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
       }
-      *(uint8_t*)out_data = (uint8_t)iree_math_f32_to_f8e4m3fn(temp_float);
+      *out_data = iree_math_f32_to_f8e4m3fn(temp_float);
       return iree_ok_status();
     }
     case IREE_HAL_ELEMENT_TYPE_FLOAT_8_E5M2_FNUZ: {
@@ -464,7 +440,7 @@ static iree_status_t iree_hal_parse_element_unsafe(
       if (!iree_string_view_atof(data_str, &temp_float)) {
         return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
       }
-      *(uint8_t*)out_data = (uint8_t)iree_math_f32_to_f8e5m2fnuz(temp_float);
+      *out_data = iree_math_f32_to_f8e5m2fnuz(temp_float);
       return iree_ok_status();
     }
     case IREE_HAL_ELEMENT_TYPE_FLOAT_8_E4M3_FNUZ: {
@@ -472,7 +448,7 @@ static iree_status_t iree_hal_parse_element_unsafe(
       if (!iree_string_view_atof(data_str, &temp_float)) {
         return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
       }
-      *(uint8_t*)out_data = (uint8_t)iree_math_f32_to_f8e4m3fnuz(temp_float);
+      *out_data = iree_math_f32_to_f8e4m3fnuz(temp_float);
       return iree_ok_status();
     }
     case IREE_HAL_ELEMENT_TYPE_FLOAT_8_E8M0_FNU: {
@@ -480,44 +456,49 @@ static iree_status_t iree_hal_parse_element_unsafe(
       if (!iree_string_view_atof(data_str, &temp_float)) {
         return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
       }
-      *(uint8_t*)out_data = (uint8_t)iree_math_f32_to_f8e8m0fnu(temp_float);
+      *out_data = iree_math_f32_to_f8e8m0fnu(temp_float);
       return iree_ok_status();
     }
-    case IREE_HAL_ELEMENT_TYPE_BFLOAT_16: {
-      float temp = 0;
-      if (!iree_string_view_atof(data_str, &temp)) {
-        return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
-      }
-      *(uint16_t*)out_data = iree_math_f32_to_bf16(temp);
-      return iree_ok_status();
-    }
+    case IREE_HAL_ELEMENT_TYPE_BFLOAT_16:
     case IREE_HAL_ELEMENT_TYPE_FLOAT_16: {
-      float temp = 0;
-      if (!iree_string_view_atof(data_str, &temp)) {
+      float value;
+      if (!iree_string_view_atof(data_str, &value)) {
         return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
       }
-      *(uint16_t*)out_data = iree_math_f32_to_f16(temp);
+      uint16_t half = element_type == IREE_HAL_ELEMENT_TYPE_BFLOAT_16
+                          ? iree_math_f32_to_bf16(value)
+                          : iree_math_f32_to_f16(value);
+      memcpy(out_data, &half, sizeof(half));
       return iree_ok_status();
     }
-    case IREE_HAL_ELEMENT_TYPE_FLOAT_32:
-      return iree_string_view_atof(data_str, (float*)out_data)
-                 ? iree_ok_status()
-                 : iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
-    case IREE_HAL_ELEMENT_TYPE_FLOAT_64:
-      return iree_string_view_atod(data_str, (double*)out_data)
-                 ? iree_ok_status()
-                 : iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
-    default: {
-      // Treat any unknown format as binary.
-      iree_host_size_t element_size =
-          iree_hal_element_dense_byte_count(element_type);
-      if (data_str.size != element_size * 2) {
-        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "binary hex element count mismatch: buffer "
-                                "length=%" PRIhsz " < expected=%" PRIhsz,
-                                data_str.size, element_size * 2);
+    case IREE_HAL_ELEMENT_TYPE_FLOAT_32: {
+      float value;
+      if (!iree_string_view_atof(data_str, &value)) {
+        return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
       }
-      iree_hal_hex_string_to_bytes(data_str.data, out_data, element_size);
+      memcpy(out_data, &value, sizeof(value));
+      return iree_ok_status();
+    }
+    case IREE_HAL_ELEMENT_TYPE_FLOAT_64: {
+      double value;
+      if (!iree_string_view_atod(data_str, &value)) {
+        return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
+      }
+      memcpy(out_data, &value, sizeof(value));
+      return iree_ok_status();
+    }
+    default: {
+      // The bit-count field is one byte. Validate the complete hex encoding
+      // before replacing any part of the destination element.
+      uint8_t bytes[iree_hal_element_dense_byte_count(UINT8_MAX)];
+      iree_host_size_t size = iree_hal_element_dense_byte_count(element_type);
+      if (data_str.size != size * 2 ||
+          !iree_string_view_parse_hex_bytes(data_str, size, bytes)) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "expected exactly %" PRIhsz " hex digits",
+                                size * 2);
+      }
+      memcpy(out_data, bytes, size);
       return iree_ok_status();
     }
   }
@@ -528,11 +509,14 @@ IREE_API_EXPORT iree_status_t iree_hal_parse_element(
     iree_byte_span_t data_ptr) {
   iree_host_size_t element_size =
       iree_hal_element_dense_byte_count(element_type);
-  if (data_ptr.data_length < element_size) {
+  if (!element_size) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "output data buffer overflow: data_length=%" PRIhsz
-                            " < element_size=%" PRIhsz,
-                            data_ptr.data_length, element_size);
+                            "missing element width");
+  }
+  if (!data_ptr.data || data_ptr.data_length < element_size) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "expected at least %" PRIhsz " output bytes",
+                            element_size);
   }
   return iree_hal_parse_element_unsafe(data_str, element_type, data_ptr.data);
 }
@@ -570,6 +554,13 @@ IREE_API_EXPORT iree_status_t iree_hal_format_element(
     iree_host_size_t* out_buffer_length) {
   iree_host_size_t element_size =
       iree_hal_element_dense_byte_count(element_type);
+  if (!element_size) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "missing element width");
+  }
+  if (data.data_length && !data.data) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "missing input data");
+  }
   if (data.data_length < element_size) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "data buffer underflow: data_length=%" PRIhsz
@@ -585,65 +576,83 @@ IREE_API_EXPORT iree_status_t iree_hal_format_element(
       break;
     case IREE_HAL_ELEMENT_TYPE_UINT_8:
       n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%" PRIu8,
-                        *(const uint8_t*)data.data);
+                        *data.data);
       break;
     case IREE_HAL_ELEMENT_TYPE_INT_16:
-    case IREE_HAL_ELEMENT_TYPE_SINT_16:
+    case IREE_HAL_ELEMENT_TYPE_SINT_16: {
+      int16_t value;
+      memcpy(&value, data.data, sizeof(value));
       n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%" PRIi16,
-                        *(const int16_t*)data.data);
+                        value);
       break;
-    case IREE_HAL_ELEMENT_TYPE_UINT_16:
+    }
+    case IREE_HAL_ELEMENT_TYPE_UINT_16: {
+      uint16_t value;
+      memcpy(&value, data.data, sizeof(value));
       n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%" PRIu16,
-                        *(const uint16_t*)data.data);
+                        value);
       break;
+    }
     case IREE_HAL_ELEMENT_TYPE_INT_32:
-    case IREE_HAL_ELEMENT_TYPE_SINT_32:
+    case IREE_HAL_ELEMENT_TYPE_SINT_32: {
+      int32_t value;
+      memcpy(&value, data.data, sizeof(value));
       n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%" PRIi32,
-                        *(const int32_t*)data.data);
+                        value);
       break;
-    case IREE_HAL_ELEMENT_TYPE_UINT_32:
+    }
+    case IREE_HAL_ELEMENT_TYPE_UINT_32: {
+      uint32_t value;
+      memcpy(&value, data.data, sizeof(value));
       n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%" PRIu32,
-                        *(const uint32_t*)data.data);
+                        value);
       break;
+    }
     case IREE_HAL_ELEMENT_TYPE_INT_64:
-    case IREE_HAL_ELEMENT_TYPE_SINT_64:
+    case IREE_HAL_ELEMENT_TYPE_SINT_64: {
+      int64_t value;
+      memcpy(&value, data.data, sizeof(value));
       n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%" PRIi64,
-                        *(const int64_t*)data.data);
+                        value);
       break;
-    case IREE_HAL_ELEMENT_TYPE_UINT_64:
+    }
+    case IREE_HAL_ELEMENT_TYPE_UINT_64: {
+      uint64_t value;
+      memcpy(&value, data.data, sizeof(value));
       n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%" PRIu64,
-                        *(const uint64_t*)data.data);
+                        value);
       break;
+    }
     case IREE_HAL_ELEMENT_TYPE_FLOAT_8_E4M3_FN:
       n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%G",
-                        iree_math_f8e4m3fn_to_f64(*(const uint8_t*)data.data));
+                        iree_math_f8e4m3fn_to_f64(*data.data));
       break;
     case IREE_HAL_ELEMENT_TYPE_FLOAT_8_E4M3_FNUZ:
-      n = iree_snprintf(
-          buffer, buffer ? buffer_capacity : 0, "%G",
-          iree_math_f8e4m3fnuz_to_f64(*(const uint8_t*)data.data));
+      n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%G",
+                        iree_math_f8e4m3fnuz_to_f64(*data.data));
       break;
     case IREE_HAL_ELEMENT_TYPE_FLOAT_8_E5M2:
       n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%G",
-                        iree_math_f8e5m2_to_f64(*(const uint8_t*)data.data));
+                        iree_math_f8e5m2_to_f64(*data.data));
       break;
     case IREE_HAL_ELEMENT_TYPE_FLOAT_8_E5M2_FNUZ:
-      n = iree_snprintf(
-          buffer, buffer ? buffer_capacity : 0, "%G",
-          iree_math_f8e5m2fnuz_to_f64(*(const uint8_t*)data.data));
+      n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%G",
+                        iree_math_f8e5m2fnuz_to_f64(*data.data));
       break;
     case IREE_HAL_ELEMENT_TYPE_FLOAT_8_E8M0_FNU:
       n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%G",
-                        iree_math_f8e8m0fnu_to_f64(*(const uint8_t*)data.data));
+                        iree_math_f8e8m0fnu_to_f64(*data.data));
       break;
     case IREE_HAL_ELEMENT_TYPE_BFLOAT_16:
-      n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%G",
-                        iree_math_bf16_to_f64(*(const uint16_t*)data.data));
+    case IREE_HAL_ELEMENT_TYPE_FLOAT_16: {
+      uint16_t half;
+      memcpy(&half, data.data, sizeof(half));
+      double value = element_type == IREE_HAL_ELEMENT_TYPE_BFLOAT_16
+                         ? iree_math_bf16_to_f64(half)
+                         : iree_math_f16_to_f64(half);
+      n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%G", value);
       break;
-    case IREE_HAL_ELEMENT_TYPE_FLOAT_16:
-      n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%G",
-                        iree_math_f16_to_f64(*(const uint16_t*)data.data));
-      break;
+    }
     case IREE_HAL_ELEMENT_TYPE_FLOAT_32: {
       uint32_t f32_bits = 0;
       memcpy(&f32_bits, data.data, sizeof(f32_bits));
@@ -651,10 +660,12 @@ IREE_API_EXPORT iree_status_t iree_hal_format_element(
                         iree_math_make_f64_from_f32_bits(f32_bits));
       break;
     }
-    case IREE_HAL_ELEMENT_TYPE_FLOAT_64:
-      n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%G",
-                        *(const double*)data.data);
+    case IREE_HAL_ELEMENT_TYPE_FLOAT_64: {
+      double value;
+      memcpy(&value, data.data, sizeof(value));
+      n = iree_snprintf(buffer, buffer ? buffer_capacity : 0, "%G", value);
       break;
+    }
     default: {
       // Treat any unknown format as binary.
       n = 2 * (int)element_size;
@@ -676,70 +687,70 @@ IREE_API_EXPORT iree_status_t iree_hal_format_element(
                 : iree_status_from_code(IREE_STATUS_OUT_OF_RANGE);
 }
 
+// Separators in the text form of a shaped buffer are ASCII.
+static inline bool iree_hal_is_element_separator(char c) {
+  return c == ' ' || (c >= '\t' && c <= '\r') || c == ',' || c == '[' ||
+         c == ']';
+}
+
 IREE_API_EXPORT iree_status_t iree_hal_parse_buffer_elements(
     iree_string_view_t data_str, iree_hal_element_type_t element_type,
     iree_byte_span_t data_ptr) {
   iree_host_size_t element_size =
       iree_hal_element_dense_byte_count(element_type);
-  iree_host_size_t element_capacity = data_ptr.data_length / element_size;
+  if (data_ptr.data_length && !data_ptr.data) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "missing output storage");
+  }
+  if (!element_size || data_ptr.data_length % element_size != 0) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "buffer must contain whole, nonzero-sized elements");
+  }
   if (iree_string_view_is_empty(data_str)) {
     if (data_ptr.data_length > 0) {
       memset(data_ptr.data, 0, data_ptr.data_length);
     }
     return iree_ok_status();
   }
-  iree_host_size_t src_i = 0;
-  iree_host_size_t dst_i = 0;
-  iree_host_size_t token_start = IREE_STRING_VIEW_NPOS;
-  while (src_i < data_str.size) {
-    char c = data_str.data[src_i++];
-    bool is_separator = isspace(c) || c == ',' || c == '[' || c == ']';
-    if (token_start == IREE_STRING_VIEW_NPOS) {
-      if (!is_separator) {
-        token_start = src_i - 1;
-      }
-      continue;
-    } else if (token_start != IREE_STRING_VIEW_NPOS && !is_separator) {
+
+  iree_host_size_t capacity = data_ptr.data_length / element_size;
+  iree_host_size_t count = 0;
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0;
+       i < data_str.size && iree_status_is_ok(status);) {
+    if (iree_hal_is_element_separator(data_str.data[i])) {
+      ++i;
       continue;
     }
-    if (dst_i >= element_capacity) {
-      return iree_make_status(
-          IREE_STATUS_OUT_OF_RANGE,
-          "output data buffer overflow: element_capacity=%" PRIhsz
-          " < dst_i=%" PRIhsz "+",
-          element_capacity, dst_i);
+    if (count == capacity) {
+      status =
+          iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                           "expected at most %" PRIhsz " elements", capacity);
+      break;
     }
-    IREE_RETURN_IF_ERROR(iree_hal_parse_element_unsafe(
-        iree_make_string_view(data_str.data + token_start,
-                              src_i - 2 - token_start + 1),
-        element_type, data_ptr.data + dst_i * element_size));
-    ++dst_i;
-    token_start = IREE_STRING_VIEW_NPOS;
+    iree_host_size_t start = i++;
+    while (i < data_str.size &&
+           !iree_hal_is_element_separator(data_str.data[i])) {
+      ++i;
+    }
+    status = iree_hal_parse_element_unsafe(
+        iree_make_string_view(data_str.data + start, i - start), element_type,
+        data_ptr.data + count * element_size);
+    ++count;
   }
-  if (token_start != IREE_STRING_VIEW_NPOS) {
-    if (dst_i >= element_capacity) {
-      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                              "output data overflow: element_capacity=%" PRIhsz
-                              " < dst_i=%" PRIhsz,
-                              element_capacity, dst_i);
-    }
-    IREE_RETURN_IF_ERROR(iree_hal_parse_element_unsafe(
-        iree_make_string_view(data_str.data + token_start,
-                              data_str.size - token_start),
-        element_type, data_ptr.data + dst_i * element_size));
-    ++dst_i;
+  if (!iree_status_is_ok(status)) {
+    return status;
   }
-  if (dst_i == 1 && element_capacity > 1) {
-    // Splat the single value we got to the entire buffer.
-    uint8_t* p = data_ptr.data + element_size;
-    for (int i = 1; i < element_capacity; ++i, p += element_size) {
-      memcpy(p, data_ptr.data, element_size);
+  if (count == 1) {
+    // Splat one value over the remaining elements.
+    for (iree_host_size_t i = 1; i < capacity; ++i) {
+      memcpy(data_ptr.data + i * element_size, data_ptr.data, element_size);
     }
-  } else if (dst_i < element_capacity) {
+  } else if (count < capacity) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "input data string underflow: dst_i=%" PRIhsz
-                            " < element_capacity=%" PRIhsz,
-                            dst_i, element_capacity);
+                            "expected %" PRIhsz " elements but got %" PRIhsz,
+                            capacity, count);
   }
   return iree_ok_status();
 }

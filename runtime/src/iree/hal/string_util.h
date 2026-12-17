@@ -73,14 +73,16 @@ IREE_API_EXPORT iree_status_t iree_hal_append_shape_and_element_type_string(
     iree_string_builder_t* string_builder);
 
 // Parses a serialized element of |element_type| to its in-memory form.
-// |data_ptr| must be at least large enough to contain the bytes of the element.
-// For example, "1.2" of type IREE_HAL_ELEMENT_TYPE_FLOAT32 will write the 4
-// byte float value of 1.2 to |data_ptr|.
+// |data_ptr| must hold a complete element and may be unaligned. Byte-aligned
+// 8-, 16-, 32-, and 64-bit integers accept decimal or 0x-prefixed hexadecimal
+// in the element's range. Signless integers also accept unsigned bit patterns.
+// Opaque elements require two hex digits per byte, in memory order.
+// On failure the destination element is unchanged.
 IREE_API_EXPORT iree_status_t iree_hal_parse_element(
     iree_string_view_t data_str, iree_hal_element_type_t element_type,
     iree_byte_span_t data_ptr);
 
-// Converts a single element of |element_type| to a string.
+// Converts a single, possibly unaligned element of |element_type| to a string.
 //
 // |buffer_capacity| defines the size of |buffer| in bytes and
 // |out_buffer_length| will return the string length in characters. Returns
@@ -94,10 +96,10 @@ IREE_API_EXPORT iree_status_t iree_hal_format_element(
     iree_host_size_t* out_buffer_length);
 
 // Parses a serialized set of elements of the given |element_type|.
-// The resulting parsed data is written to |data_ptr|, which must be at least
-// large enough to contain the parsed elements. The format is the same as
-// produced by iree_hal_format_buffer_elements. Supports additional inputs of
-// empty to denote a 0 fill and a single element to denote a splat.
+// |data_ptr| contains a whole number of byte-addressable elements. Commas,
+// brackets and ASCII whitespace separate their literals. Empty input fills
+// the span with zeros and a single literal fills it with copies of that
+// element. Otherwise the number of literals must match the span exactly.
 IREE_API_EXPORT iree_status_t iree_hal_parse_buffer_elements(
     iree_string_view_t data_str, iree_hal_element_type_t element_type,
     iree_byte_span_t data_ptr);

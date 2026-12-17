@@ -775,19 +775,83 @@ TEST(ElementStringUtilTest, ParseElementOutOfRange) {
               StatusIs(StatusCode::kInvalidArgument));
   EXPECT_THAT(ParseElement<uint16_t>("-32768"),
               StatusIs(StatusCode::kInvalidArgument));
-  // TODO(benvanik): these don't seem to work the same across all stdlib
-  // implementations. The current implementation works with MSVC but fails under
-  // clang. The fact that these failed like they did at all may have just been
-  // an artifact of abseil and I'm not too concerned about matching that
-  // behavior exactly enough to spend any more time on it now.
-  // EXPECT_THAT(ParseElement<int32_t>("4294967295"),
-  //             StatusIs(StatusCode::kInvalidArgument));
-  // EXPECT_THAT(ParseElement<uint32_t>("4294967296"),
-  //             StatusIs(StatusCode::kInvalidArgument));
+  EXPECT_THAT(ParseElement<int32_t>("4294967295"),
+              StatusIs(StatusCode::kInvalidArgument));
+  EXPECT_THAT(ParseElement<uint32_t>("4294967296"),
+              StatusIs(StatusCode::kInvalidArgument));
   EXPECT_THAT(ParseElement<int32_t>("18446744073709551615"),
               StatusIs(StatusCode::kInvalidArgument));
   EXPECT_THAT(ParseElement<uint32_t>("-9223372036854775808"),
               StatusIs(StatusCode::kInvalidArgument));
+}
+
+TEST(ElementStringUtilTest, IntegerDomains) {
+  for (int width : {8, 16, 32, 64}) {
+    SCOPED_TRACE(width);
+    const uint64_t high = UINT64_C(1) << (width - 1);
+    const std::string minimum = "-" + std::to_string(high);
+    const std::string maximum = std::to_string(high + (high - 1));
+    const auto signless_type =
+        iree_hal_make_element_type(IREE_HAL_NUMERICAL_TYPE_INTEGER, width);
+    const auto signed_type = iree_hal_make_element_type(
+        IREE_HAL_NUMERICAL_TYPE_INTEGER_SIGNED, width);
+    const auto unsigned_type = iree_hal_make_element_type(
+        IREE_HAL_NUMERICAL_TYPE_INTEGER_UNSIGNED, width);
+
+    std::vector<uint8_t> buffer(width / 8);
+    auto bytes = iree::span<uint8_t>(buffer);
+    IREE_ASSERT_OK(ParseElement(minimum, signed_type, bytes));
+    auto sign_bit = buffer;
+    IREE_ASSERT_OK(ParseElement(std::to_string(high), signless_type, bytes));
+    EXPECT_EQ(buffer, sign_bit);
+    IREE_ASSERT_OK(ParseElement(minimum, signless_type, bytes));
+    EXPECT_EQ(buffer, sign_bit);
+    IREE_ASSERT_OK(ParseElement(maximum, unsigned_type, bytes));
+    const std::vector<uint8_t> all_ones(width / 8, 0xFF);
+    EXPECT_EQ(buffer, all_ones);
+    for (const std::string& literal :
+         {maximum, "+" + maximum, std::string("-1")}) {
+      IREE_ASSERT_OK(ParseElement(literal, signless_type, bytes));
+      EXPECT_EQ(buffer, all_ones);
+    }
+
+    EXPECT_THAT(ParseElement(std::to_string(high), signed_type, bytes),
+                StatusIs(StatusCode::kInvalidArgument));
+    EXPECT_THAT(ParseElement("-1", unsigned_type, bytes),
+                StatusIs(StatusCode::kInvalidArgument));
+    for (auto type : {signed_type, signless_type, unsigned_type}) {
+      EXPECT_THAT(ParseElement("-" + std::to_string(high + 1), type, bytes),
+                  StatusIs(StatusCode::kInvalidArgument));
+      EXPECT_THAT(ParseElement(maximum + "0", type, bytes),
+                  StatusIs(StatusCode::kInvalidArgument));
+      EXPECT_THAT(ParseElement("12x", type, bytes),
+                  StatusIs(StatusCode::kInvalidArgument));
+      EXPECT_EQ(buffer, all_ones);
+    }
+  }
+}
+
+TEST(ElementStringUtilTest, UnalignedSpans) {
+  for (auto type :
+       {IREE_HAL_ELEMENT_TYPE_SINT_16, IREE_HAL_ELEMENT_TYPE_UINT_16,
+        IREE_HAL_ELEMENT_TYPE_SINT_32, IREE_HAL_ELEMENT_TYPE_UINT_32,
+        IREE_HAL_ELEMENT_TYPE_SINT_64, IREE_HAL_ELEMENT_TYPE_UINT_64,
+        IREE_HAL_ELEMENT_TYPE_FLOAT_16, IREE_HAL_ELEMENT_TYPE_BFLOAT_16,
+        IREE_HAL_ELEMENT_TYPE_FLOAT_32, IREE_HAL_ELEMENT_TYPE_FLOAT_64}) {
+    SCOPED_TRACE(type);
+    const auto size = iree_hal_element_dense_byte_count(type);
+    alignas(8) uint8_t data[sizeof(uint64_t) + 2];
+    memset(data, 0x5A, sizeof(data));
+    IREE_ASSERT_OK(iree_hal_parse_element(IREE_SV("42"), type,
+                                          iree_make_byte_span(data + 1, size)));
+    EXPECT_EQ(data[0], 0x5A);
+    EXPECT_EQ(data[1 + size], 0x5A);
+    char formatted[8] = {};
+    IREE_ASSERT_OK(
+        iree_hal_format_element(iree_make_const_byte_span(data + 1, size), type,
+                                sizeof(formatted), formatted, nullptr));
+    EXPECT_STREQ(formatted, "42");
+  }
 }
 
 TEST(ElementStringUtilTest, ParseElementInvalid) {
@@ -802,9 +866,9 @@ TEST(ElementStringUtilTest, ParseElementInvalid) {
               StatusIs(StatusCode::kInvalidArgument));
   EXPECT_THAT(ParseElement<uint32_t>(""),
               StatusIs(StatusCode::kInvalidArgument));
-  EXPECT_THAT(ParseElement<int32_t>(""),
+  EXPECT_THAT(ParseElement<int64_t>(""),
               StatusIs(StatusCode::kInvalidArgument));
-  EXPECT_THAT(ParseElement<uint32_t>(""),
+  EXPECT_THAT(ParseElement<uint64_t>(""),
               StatusIs(StatusCode::kInvalidArgument));
   EXPECT_THAT(ParseElement<float>(""), StatusIs(StatusCode::kInvalidArgument));
   EXPECT_THAT(ParseElement<double>(""), StatusIs(StatusCode::kInvalidArgument));
@@ -821,9 +885,9 @@ TEST(ElementStringUtilTest, ParseElementInvalid) {
               StatusIs(StatusCode::kInvalidArgument));
   EXPECT_THAT(ParseElement<uint32_t>("asdfasdf"),
               StatusIs(StatusCode::kInvalidArgument));
-  EXPECT_THAT(ParseElement<int32_t>("asdfasdf"),
+  EXPECT_THAT(ParseElement<int64_t>("asdfasdf"),
               StatusIs(StatusCode::kInvalidArgument));
-  EXPECT_THAT(ParseElement<uint32_t>("asdfasdf"),
+  EXPECT_THAT(ParseElement<uint64_t>("asdfasdf"),
               StatusIs(StatusCode::kInvalidArgument));
   EXPECT_THAT(ParseElementBF16("asdfasdf"),
               StatusIs(StatusCode::kInvalidArgument));
@@ -878,6 +942,51 @@ TEST(ElementStringUtilTest, ParseOpaqueElementInvalid) {
   EXPECT_THAT(ParseElement("FFC", IREE_HAL_ELEMENT_TYPE_OPAQUE_8,
                            iree::span<uint8_t>(buffer1)),
               StatusIs(StatusCode::kInvalidArgument));
+}
+
+TEST(ElementStringUtilTest, InvalidHexLeavesElementUnchanged) {
+  std::vector<uint8_t> data{0xAA, 0xBB};
+  for (const std::string& literal :
+       {std::string("Z000"), std::string("001G"), std::string("00-1"),
+        std::string("00\0F", 4), std::string("00\xFF\xFF", 4)}) {
+    EXPECT_THAT(ParseElement(literal, IREE_HAL_ELEMENT_TYPE_OPAQUE_16,
+                             iree::span<uint8_t>(data)),
+                StatusIs(StatusCode::kInvalidArgument));
+    EXPECT_THAT(data, Eq(std::vector<uint8_t>({0xAA, 0xBB})));
+  }
+}
+
+TEST(ElementStringUtilTest, ZeroWidthIsInvalid) {
+  const auto type = IREE_HAL_ELEMENT_TYPE_NONE;
+  uint8_t byte = 0xAA;
+  auto output = iree_make_byte_span(&byte, 1);
+  auto input = iree_make_const_byte_span(&byte, 1);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_hal_parse_element(IREE_SV(""), type, output));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_hal_parse_buffer_elements(IREE_SV(""), type, output));
+  EXPECT_EQ(byte, 0xAA);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_hal_format_element(input, type, 0, nullptr, nullptr));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_hal_format_buffer_elements(
+                            input, 0, nullptr, type, 1, 0, nullptr, nullptr));
+}
+
+TEST(ElementStringUtilTest, MissingStorage) {
+  const auto type = IREE_HAL_ELEMENT_TYPE_INT_16;
+  const auto output = iree_make_byte_span(nullptr, 2);
+  const auto input = iree_make_const_byte_span(nullptr, 2);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_hal_parse_element(IREE_SV("1"), type, output));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_hal_parse_buffer_elements(IREE_SV(""), type, output));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_hal_format_element(input, type, 0, nullptr, nullptr));
 }
 
 TEST(ElementStringUtilTest, FormatElement) {
@@ -995,6 +1104,28 @@ TEST(BufferElementsStringUtilTest, ParseBufferElementsInvalid) {
   std::vector<int8_t> buffer4(4);
   EXPECT_THAT(ParseBufferElements("1 2 3 4 5", iree::span<int8_t>(buffer4)),
               StatusIs(StatusCode::kOutOfRange));
+}
+
+TEST(BufferElementsStringUtilTest, DelimitersAndExtents) {
+  alignas(8) uint8_t bytes[6] = {0xAA, 0, 0, 0, 0, 0xBB};
+  const auto type = IREE_HAL_ELEMENT_TYPE_UINT_16;
+  IREE_ASSERT_OK(
+      iree_hal_parse_buffer_elements(IREE_SV("[0xFFFF,\t\r\n\v\f255]"), type,
+                                     iree_make_byte_span(bytes + 1, 4)));
+  uint16_t values[2];
+  memcpy(values, bytes + 1, sizeof(values));
+  EXPECT_EQ(values[0], UINT16_MAX);
+  EXPECT_EQ(values[1], 255);
+  EXPECT_EQ(bytes[0], 0xAA);
+  EXPECT_EQ(bytes[5], 0xBB);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_hal_parse_buffer_elements(IREE_SV("1\xA0"), type,
+                                     iree_make_byte_span(bytes + 1, 4)));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_hal_parse_buffer_elements(IREE_SV("1"), type,
+                                     iree_make_byte_span(bytes + 1, 3)));
 }
 
 TEST(BufferElementsStringUtilTest, ParseBufferElementsShaped) {
