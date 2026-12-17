@@ -71,3 +71,89 @@ check.scenario @adjacent_columns {
   }
   check.return
 }
+
+// Fields for two coefficient rows occupy four separate X vectors. Load
+// each pair into one Y, add the byte offsets, and zip the two rows.
+low.func.def inline target<amd.xdna.aie4.core> @fields(%page: reg<aie4.p>) -> (reg<aie4.x x2>) asm {
+  %first = load.y.512 %page, 0
+  %bias = load.y.high %page, %first, 192
+  %second = load.y.512 %page, 128
+  %byte_offset = mov.r 64
+  %index = mov.dj.r %byte_offset
+  %delta = load.y.high.dj %page, %index, %second
+  %fields = vadd.8.y %bias, %delta
+  return %fields
+}
+
+pipeline.def<kernel> public retain @assemble() run(%input_arg: buffer, %output_arg: buffer) {
+  %input, %output = buffer.assume.alignment %input_arg, %output_arg {minimum_alignment = 64} : buffer, buffer
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %input_bytes = index.constant 256 : offset
+  %output_bytes = index.constant 128 : offset
+  %capacity = index.constant 1 : index
+  %input_storage = buffer.alloca<workgroup> pool(%memory) align(128) %input_bytes : buffer
+  %input_slots = buffer.view %input_storage[%origin] : buffer -> view<1x256xi8>
+  %incoming = channel.bind<fifo> %input_slots, %capacity : view<1x256xi8>, index -> channel<tile<256xi8>>
+  %output_storage = buffer.alloca<workgroup> pool(%memory) align(128) %output_bytes : buffer
+  %output_slots = buffer.view %output_storage[%origin] : buffer -> view<1x128xi8>
+  %outgoing = channel.bind<fifo> %output_slots, %capacity : view<1x128xi8>, index -> channel<tile<128xi8>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %external_input = buffer.view %input[%origin] : buffer -> view<256xi8>
+    %write, %destination = channel.reserve %incoming : channel<tile<256xi8>> -> (write<tile<256xi8>>, view<256xi8>)
+    %ingress = kernel.async.copy %external_input to %destination {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<256xi8> to view<256xi8> -> kernel.async.token
+    %incoming_group = kernel.async.group %ingress : kernel.async.token -> kernel.async.group
+    kernel.async.wait %incoming_group {newer_groups = 0} : kernel.async.group
+    channel.publish %write : write<tile<256xi8>>
+    %read, %source = channel.acquire %outgoing : channel<tile<128xi8>> -> (read<tile<128xi8>>, view<128xi8>)
+    %external_output = buffer.view %output[%origin] : buffer -> view<128xi8>
+    %egress = kernel.async.copy %source to %external_output {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<128xi8> to view<128xi8> -> kernel.async.token
+    %outgoing_group = kernel.async.group %egress : kernel.async.token -> kernel.async.group
+    kernel.async.wait %outgoing_group {newer_groups = 0} : kernel.async.group
+    channel.release %read : read<tile<128xi8>>
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %read, %input_view = channel.acquire %incoming : channel<tile<256xi8>> -> (read<tile<256xi8>>, view<256xi8>)
+    %write, %output_view = channel.reserve %outgoing : channel<tile<128xi8>> -> (write<tile<128xi8>>, view<128xi8>)
+    %sum = low.invoke inline @fields(%input_storage) : (buffer) -> (vector<128xi8>)
+    %a = vector.slice %sum[0] : vector<128xi8> -> vector<64xi8>
+    %b = vector.slice %sum[64] : vector<128xi8> -> vector<64xi8>
+    %zipped = vector.interleave<0> %a, %b : vector<64xi8>, vector<64xi8> -> vector<128xi8>
+    vector.store %zipped, %output_view[0] : vector<128xi8>, view<128xi8>
+    channel.publish %write : write<tile<128xi8>>
+    channel.release %read : read<tile<256xi8>>
+  }
+}
+
+func.def @coefficient_bytes(%source: buffer, %destination: buffer) {
+  %origin = index.constant 0 : offset
+  %input = buffer.view %source[%origin] : buffer -> view<4x64xi8>
+  %output = buffer.view %destination[%origin] : buffer -> view<64x2xi8>
+  %begin = index.constant 0 : index
+  %end = index.constant 64 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %a = view.load %input[0, %i] : view<4x64xi8> -> i8
+    %b = view.load %input[1, %i] : view<4x64xi8> -> i8
+    %c = view.load %input[2, %i] : view<4x64xi8> -> i8
+    %d = view.load %input[3, %i] : view<4x64xi8> -> i8
+    %even = scalar.addi %a, %c : i8
+    %odd = scalar.addi %d, %b : i8
+    view.store %even, %output[%i, 0] : i8, view<64x2xi8>
+    view.store %odd, %output[%i, 1] : i8, view<64x2xi8>
+  }
+  func.return
+}
+
+check.scenario @separate_fields {
+  check.requires<hal.target.family> {family = "amd.xdna.aie4"}
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %source = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<256xi8>
+    %result = check.generate.fill value(-17) : tensor<128xi8>
+    check.compare<@assemble, @coefficient_bytes>(%source, %result) : (tensor<256xi8>, tensor<128xi8>) -> () {
+      check.expect.bitwise actual(%result) expected(%result) : tensor<128xi8>
+    }
+  }
+  check.return
+}

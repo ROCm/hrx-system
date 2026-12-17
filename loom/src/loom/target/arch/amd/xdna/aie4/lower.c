@@ -367,6 +367,23 @@ static iree_status_t loom_aie4_emit_interleave(
   const loom_type_t result_type =
       loom_low_lower_value_binding_type(context, results[0]);
   const bool pair = plan->route.result_packet_count == 2;
+  if (pair && plan->low_control != LOOM_AIE_INTERLEAVE_NO_SHUFFLE) {
+    // A zip spanning two X registers writes one Y. The high shuffle
+    // takes the low result as its fourth, tied operand.
+    loom_value_id_t args[4] = {inputs[0], inputs[1]};
+    for (uint32_t half = 0; half < 2; ++half) {
+      IREE_RETURN_IF_ERROR(loom_aie_emit_control(
+          context, op->location, kInterleave.constant,
+          kInterleave.control_class, plan->low_control + half, &args[2]));
+      const uint32_t shuffle =
+          half ? AIE4_CORE_DESCRIPTOR_REF_CORE_VSHUFFLE_Y_HIGH
+               : AIE4_CORE_DESCRIPTOR_REF_CORE_VSHUFFLE_Y_LOW;
+      IREE_RETURN_IF_ERROR(loom_aie_emit_register_op(context, op->location,
+                                                     shuffle, args, 3 + half,
+                                                     result_type, &args[3]));
+    }
+    return loom_low_lower_bind_value(context, results[0], args[3]);
+  }
   const bool prefix =
       !pair && loom_low_register_type_unit_count(result_type) == 2;
   loom_value_id_t outputs[2];

@@ -314,6 +314,16 @@ def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
                     access_bits=bits,
                 )
             )
+        if bits == 512:
+            vectors.append(
+                Operation(
+                    f"load.y.high{suffix}",
+                    f"{load}_{form}",
+                    (Register("dst", "x", 1),),
+                    address,
+                    access_bits=bits,
+                )
+            )
     return (
         *(
             Operation(
@@ -737,7 +747,7 @@ _OPERATIONS = (
             (Register("dst", "x", part),),
             (Register("s1", "x"), Register("s2", "x"), Register("mod", "rv8")),
         )
-        for target, part in (("x", None), ("y.low", 0))
+        for target, part in (("x", None), ("y.low", 0), ("y.high", 1))
     ),
     *(
         Operation(
