@@ -107,12 +107,19 @@ bool loom_aie4_bindings_independent(const loom_aie4_action_t* a,
     if (!fixed_origins || !a->pattern || !b->pattern) {
       return false;
     }
+    // One side may move a whole row per record while the other streams
+    // smaller records through a window with the same pitch. Either pair
+    // of disjoint bands proves separation of the complete traversals.
     loom_storage_geometry_band_t band = a->pattern->band;
     loom_storage_geometry_band_t windows = a->pattern->windows;
     return loom_storage_geometry_band_append(&band, distance,
                                              b->pattern->band) ||
            loom_storage_geometry_band_append(&windows, distance,
-                                             b->pattern->windows);
+                                             b->pattern->windows) ||
+           loom_storage_geometry_band_append(&band, distance,
+                                             b->pattern->windows) ||
+           loom_storage_geometry_band_append(&windows, distance,
+                                             b->pattern->band);
   }
   return a->binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
          b->binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&

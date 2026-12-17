@@ -1,0 +1,92 @@
+// Publish the two boundary samples into the last two words of each row.
+// The input consumes a full block per row. The output visits the same
+// rows with two single-word transfers, leaving the input blocks intact.
+pipeline.def<kernel> public retain @endpoints() run(%binding: buffer) {
+  %data = buffer.assume.alignment %binding {minimum_alignment = 4} : buffer
+  %memory = pipeline.memory<workgroup>[0, 3] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 16384 : offset
+  %word = index.constant 4 : offset
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %rows = index.constant 65 : index
+  %stride = index.constant 16392 : index
+  %samples = index.constant 2 : index
+  %block = buffer.alloca<workgroup> pool(%memory) align(64) %bytes : buffer
+  %value = buffer.alloca<workgroup> pool(%memory) align(4) %word : buffer
+  %in = buffer.view %block[%origin] : buffer -> view<1x4096xi32>
+  %out = buffer.view %value[%origin] : buffer -> view<1x1xi32>
+  %inputs = channel.bind<fifo> %in, %step : view<1x4096xi32>, index -> channel<tile<4096xi32>>
+  %outputs = channel.bind<fifo> %out, %step : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    scf.for %row = [%begin to %rows step %step] {
+      %start = index.mul %row, %stride : index
+      %offset = index.cast %start : index to offset
+      %src = buffer.view %data[%offset] : buffer -> view<4096xi32>
+      %write, %dst = channel.reserve %inputs : channel<tile<4096xi32>> -> (write<tile<4096xi32>>, view<4096xi32>)
+      %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<4096xi32> to view<4096xi32> -> kernel.async.token
+      %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+      channel.publish %write : write<tile<4096xi32>>
+    }
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %last = index.constant 4095 : index
+    scf.for %i = [%begin to %rows step %step] {
+      %r, %src = channel.acquire %inputs : channel<tile<4096xi32>> -> (read<tile<4096xi32>>, view<4096xi32>)
+      scf.for %sample = [%begin to %samples step %step] {
+        %position = index.mul %sample, %last : index
+        %v = view.load %src[%position] : view<4096xi32> -> i32
+        %w, %dst = channel.reserve %outputs : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+        view.store %v, %dst[0] : i32, view<1xi32>
+        channel.publish %w : write<tile<1xi32>>
+      }
+      channel.release %r : read<tile<4096xi32>>
+    }
+  }
+  pipeline.strand workers([0, 4], [1, 1], [1, 1]) {
+    %total = index.mul %rows, %samples : index
+    %tail = index.constant 16384 : index
+    %scale = index.constant 4 : index
+    scf.for %i = [%begin to %total step %step] {
+      %row = index.div %i, %samples : index
+      %sample = index.rem %i, %samples : index
+      %start = index.mul %row, %stride : index
+      %delta = index.mul %sample, %scale : index
+      %suffix = index.add %start, %tail : index
+      %pos = index.add %suffix, %delta : index
+      %offset = index.cast %pos : index to offset
+      %dst = buffer.view %data[%offset] : buffer -> view<1xi32>
+      %read, %src = channel.acquire %outputs : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+      %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+      %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+      channel.release %read : read<tile<1xi32>>
+    }
+  }
+}
+
+func.def @boundaries(%data: buffer) {
+  %origin = index.constant 0 : offset
+  %rows = buffer.view %data[%origin] : buffer -> view<65x4098xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 65 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %first = view.load %rows[%i, 0] : view<65x4098xi32> -> i32
+    %last = view.load %rows[%i, 4095] : view<65x4098xi32> -> i32
+    view.store %first, %rows[%i, 4096] : i32, view<65x4098xi32>
+    view.store %last, %rows[%i, 4097] : i32, view<65x4098xi32>
+  }
+  func.return
+}
+
+check.scenario @samples_follow_each_block {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(0) step(1) : tensor<266370xi32>
+    check.compare<@endpoints, @boundaries>(%data) : (tensor<266370xi32>) -> () {
+      check.expect.bitwise actual(%data) expected(%data) : tensor<266370xi32>
+    }
+  }
+  check.return
+}
