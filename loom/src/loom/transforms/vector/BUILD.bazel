@@ -229,7 +229,11 @@ loom_cc_library(
 
 loom_cc_library(
     name = "component_packet_legalization",
-    srcs = ["component_packet_legalization.c"],
+    srcs = [
+        "component_packet_legalization.c",
+        "component_packet_rewrite.c",
+        "component_packet_rewrite.h",
+    ],
     hdrs = ["component_packet_legalization.h"],
     deps = [
         ":packet_legalization",
