@@ -125,13 +125,11 @@ static iree_host_size_t iree_tokenizer_decoder_ctc_remove_substr(
   return write_pos;
 }
 
-// Applies the HF CTC filter_map transformation to a token.
-// Returns the transformed length (may be 0 if token became empty).
+// Applies the non-expanding CTC substitutions to the completed run in place.
 static iree_host_size_t iree_tokenizer_decoder_ctc_filter_map(
-    const iree_tokenizer_decoder_ctc_state_t* state, const uint8_t* token,
-    iree_host_size_t token_length, uint8_t* output) {
-  memcpy(output, token, token_length);
-  iree_host_size_t length = token_length;
+    iree_tokenizer_decoder_ctc_state_t* state) {
+  uint8_t* output = state->prev_token;
+  iree_host_size_t length = state->prev_token_length;
 
   // Step 1: Remove pad_token substring.
   length = iree_tokenizer_decoder_ctc_remove_substr(
@@ -191,9 +189,8 @@ static iree_host_size_t iree_tokenizer_decoder_ctc_drain_pending(
   return written;
 }
 
-// Transforms prev_token via filter_map and writes to output.
-// Buffers remainder in pending if output is too small.
-// Clears prev_token if fully written. Returns bytes written.
+// The raw token is needed only until its run ends. Emit its transformed form
+// and save any unwritten suffix before reusing prev_token for the next run.
 static iree_host_size_t iree_tokenizer_decoder_ctc_emit_prev_token(
     iree_tokenizer_decoder_ctc_state_t* state,
     iree_mutable_string_view_t* output) {
@@ -201,26 +198,15 @@ static iree_host_size_t iree_tokenizer_decoder_ctc_emit_prev_token(
     return 0;
   }
 
-  uint8_t transformed[IREE_TOKENIZER_DECODER_CTC_MAX_TOKEN_SIZE];
-  iree_host_size_t transformed_length = iree_tokenizer_decoder_ctc_filter_map(
-      state, state->prev_token, state->prev_token_length, transformed);
-
-  if (transformed_length == 0) {
-    state->prev_token_length = 0;
-    return 0;
-  }
-
-  iree_host_size_t written = iree_tokenizer_decoder_ctc_try_write(
-      transformed, transformed_length, output);
-
-  if (written < transformed_length) {
-    // Buffer remainder.
-    iree_host_size_t remainder = transformed_length - written;
-    memcpy(state->pending_output, transformed + written, remainder);
+  const iree_host_size_t length = iree_tokenizer_decoder_ctc_filter_map(state);
+  const iree_host_size_t written =
+      iree_tokenizer_decoder_ctc_try_write(state->prev_token, length, output);
+  if (written < length) {
+    const iree_host_size_t remainder = length - written;
+    memcpy(state->pending_output, state->prev_token + written, remainder);
     state->pending_length = remainder;
     state->pending_written = 0;
   }
-
   state->prev_token_length = 0;
   return written;
 }
@@ -358,13 +344,10 @@ static iree_status_t iree_tokenizer_decoder_ctc_state_process(
     // Different token - emit prev_token first.
     bytes_written += iree_tokenizer_decoder_ctc_emit_prev_token(state, &output);
 
-    // Update prev_token with current.
-    if (token.size == 0 ||
-        (token.size == state->pad_token_length &&
-         memcmp(token.data, state->pad_token, token.size) == 0)) {
-      // Empty and pad tokens separate runs of identical tokens.
-      state->prev_token_length = 0;
-    } else {
+    // Empty and pad tokens end a run without starting another.
+    if (token.size != 0 &&
+        (token.size != state->pad_token_length ||
+         memcmp(token.data, state->pad_token, token.size) != 0)) {
       memcpy(state->prev_token, token.data, token.size);
       state->prev_token_length = token.size;
     }

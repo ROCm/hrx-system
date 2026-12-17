@@ -228,6 +228,17 @@ TEST_F(CTCDecoderTest, EmptyTokenBreaksDedup) {
                         /*expect_pending_after_process=*/true);
 }
 
+TEST_F(CTCDecoderTest, DedupUsesRawTokensBeforeCleanup) {
+  // Distinct runs can clean up to identical text. A short write must retain
+  // the transformed suffix while the next run still holds its raw spelling.
+  const std::vector<std::string> tokens = {"ab !", "ab !", "ab!",
+                                           "ab !", "",     "ab !"};
+  const std::string expected = "ab!ab!ab!ab!";
+  TestWithAllBatchSizes(decoder(), tokens, expected,
+                        /*expect_pending_after_process=*/true);
+  TestLimitedOutputCapacity(decoder(), tokens, expected);
+}
+
 TEST_F(CTCDecoderTest, ConsecutivePads) {
   // Multiple consecutive pads are removed (deduped then filtered).
   // Last token is pad which clears prev_token, so has_pending=false.
