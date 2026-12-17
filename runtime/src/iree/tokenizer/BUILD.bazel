@@ -107,11 +107,8 @@ iree_runtime_cc_library(
     hdrs = ["decode_table.h"],
     visibility = [":__pkg__"],
     deps = [
-        ":byte_level_tables",
         ":decoder",
         "//runtime/src/iree/base",
-        "//runtime/src/iree/base/internal:unicode",
-        "//runtime/src/iree/tokenizer/decoder:byte_fallback",
         "//runtime/src/iree/tokenizer/vocab",
     ],
 )
@@ -254,7 +251,9 @@ iree_runtime_cc_test(
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
         "//runtime/src/iree/tokenizer/decoder:byte_fallback",
+        "//runtime/src/iree/tokenizer/decoder:byte_level",
         "//runtime/src/iree/tokenizer/decoder:metaspace",
+        "//runtime/src/iree/tokenizer/decoder:replace",
         "//runtime/src/iree/tokenizer/decoder:sequence",
         "//runtime/src/iree/tokenizer/decoder:wordpiece",
     ],

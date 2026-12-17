@@ -19,18 +19,21 @@ extern "C" {
 typedef struct iree_tokenizer_decoded_span_t {
   // Byte origin relative to the table's data base.
   uint32_t offset;
-  // Exact decoded byte count, including zero-output tokens.
-  uint32_t length;
+  // Exact byte count, including empty forms. A 16-bit vocabulary spelling
+  // expands by at most 3x during UTF-8 repair.
+  uint32_t length : 31;
+  // The first spelling can be raw even when the ordinary spelling is text.
+  uint32_t is_raw : 1;
 } iree_tokenizer_decoded_span_t;
 
-// Pre-decoded token string table. Built at tokenizer construction time when
-// the decoder has STATELESS capability, eliminating runtime decoder work.
+// Immutable pre-decoded token table for independent vocabulary spellings
+// optionally followed by a byte decoder.
 //
 // Single slab: [offsets][first spans][ordinary bytes][distinct first bytes]
 //              [raw token bitmap]
 // Token id occupies data[offsets[id] .. offsets[id+1]). A set bit means
 // the span contains raw bytes that can form UTF-8 characters across IDs.
-// Ordinary spans are complete text. Offsets have no reserved flag bits.
+// Unmarked spans are complete text. Offsets have no reserved flag bits.
 typedef struct iree_tokenizer_pre_decoded_t {
   // Combined allocation (NULL if not pre-decodable).
   void* slab;
@@ -43,6 +46,8 @@ typedef struct iree_tokenizer_pre_decoded_t {
   iree_tokenizer_decoded_span_t* first_tokens;
   // Largest complete token form (ordinary or first-position), in bytes.
   iree_host_size_t maximum_token_length;
+  // At least one first or ordinary form needs the UTF-8 accumulator.
+  bool has_raw;
   // Raw ByteLevel spans may contain several bytes. ByteFallback spans
   // contain exactly one byte recognized from a <0xHH> spelling.
   bool is_byte_level;
@@ -51,7 +56,7 @@ typedef struct iree_tokenizer_pre_decoded_t {
   // Number of slots covered, including gaps and aliases of the same byte.
   // Gemma, for example, has a literal tab inside its byte-token interval.
   uint32_t raw_id_span;
-  // Bit N selects ID raw_first_id + N. NULL if every span is complete text.
+  // Bit N selects ID raw_first_id + N. NULL if all ordinary forms are text.
   const uint8_t* raw_bitmap;
 } iree_tokenizer_pre_decoded_t;
 

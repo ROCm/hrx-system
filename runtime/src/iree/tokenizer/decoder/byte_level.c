@@ -300,6 +300,42 @@ static bool iree_tokenizer_decoder_byte_level_state_has_pending(
   return state->stream.pending_count > 0;
 }
 
+static void iree_tokenizer_decoder_byte_level_predecode(
+    const iree_tokenizer_decoder_t* base_decoder, bool first,
+    iree_mutable_string_view_t scratch, iree_tokenizer_decoder_form_t* form) {
+  const iree_string_view_t input = form->bytes;
+  // Even the last character can make the whole spelling literal. Map into
+  // disjoint storage so a preceding substitution remains intact.
+  const iree_host_size_t capacity = 3 * input.size;
+  char* mapped = scratch.data + scratch.size - capacity;
+  iree_host_size_t position = 0;
+  iree_host_size_t length = 0;
+  uint8_t bits = 0;
+  while (position < input.size) {
+    uint32_t codepoint = iree_unicode_utf8_decode(input, &position);
+    int32_t byte = iree_tokenizer_byte_level_decode_byte(codepoint);
+    if (byte < 0) {
+      // A valid literal can be borrowed. Native vocabularies may also
+      // contain malformed UTF-8. Use the streaming decoder's repair.
+      if (!iree_unicode_utf8_validate(input)) {
+        iree_tokenizer_utf8_state_t stream = {0};
+        position = length = 0;
+        iree_tokenizer_byte_level_process_token(
+            &stream, input, true, &position,
+            iree_make_mutable_string_view(mapped, capacity), &length);
+        form->bytes = iree_make_string_view(mapped, length);
+      }
+      return;
+    }
+    mapped[length++] = (char)byte;
+    bits |= (uint8_t)byte;
+  }
+  form->bytes = iree_make_string_view(mapped, length);
+  // Complete UTF-8 always starts and ends at character boundaries. Any
+  // other spelling enters the accumulator with its exact mapped bytes.
+  form->is_raw = (bits & 0x80) && !iree_unicode_utf8_validate(form->bytes);
+}
+
 static const iree_tokenizer_decoder_vtable_t
     iree_tokenizer_decoder_byte_level_vtable = {
         .destroy = iree_tokenizer_decoder_byte_level_destroy,
@@ -310,6 +346,7 @@ static const iree_tokenizer_decoder_vtable_t
         .state_finalize = iree_tokenizer_decoder_byte_level_state_finalize,
         .state_has_pending =
             iree_tokenizer_decoder_byte_level_state_has_pending,
+        .predecode = iree_tokenizer_decoder_byte_level_predecode,
         .state_step = iree_tokenizer_decoder_byte_level_step,
 };
 

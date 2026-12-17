@@ -108,6 +108,22 @@ static iree_status_t iree_tokenizer_decoder_strip_state_initialize(
 static void iree_tokenizer_decoder_strip_state_deinitialize(
     iree_tokenizer_decoder_state_t* state) {}
 
+static iree_host_size_t iree_tokenizer_decoder_strip_prefix(
+    const iree_tokenizer_decoder_strip_t* decoder, iree_string_view_t input,
+    iree_host_size_t* remaining) {
+  iree_host_size_t position = 0;
+  while (*remaining && input.size - position >= decoder->content_length) {
+    if (memcmp(input.data + position, decoder->content,
+               decoder->content_length) != 0) {
+      *remaining = 0;
+      break;
+    }
+    position += decoder->content_length;
+    --*remaining;
+  }
+  return position;
+}
+
 static iree_status_t iree_tokenizer_decoder_strip_step(
     iree_tokenizer_decoder_state_t* base_state, iree_string_view_t input,
     iree_tokenizer_decoder_boundary_t boundary,
@@ -116,18 +132,8 @@ static iree_status_t iree_tokenizer_decoder_strip_step(
       (iree_tokenizer_decoder_strip_state_t*)base_state;
   const iree_tokenizer_decoder_strip_t* decoder =
       (const iree_tokenizer_decoder_strip_t*)base_state->decoder;
-  while (state->remaining && step->consumed < input.size) {
-    if (input.size - step->consumed < decoder->content_length) {
-      break;
-    }
-    if (memcmp(input.data + step->consumed, decoder->content,
-               decoder->content_length) != 0) {
-      state->remaining = 0;
-      break;
-    }
-    step->consumed += decoder->content_length;
-    --state->remaining;
-  }
+  step->consumed =
+      iree_tokenizer_decoder_strip_prefix(decoder, input, &state->remaining);
   if (state->remaining && boundary == IREE_TOKENIZER_DECODER_CONTINUE) {
     return iree_ok_status();  // The input edge owns any incomplete prefix.
   }
@@ -153,6 +159,18 @@ static bool iree_tokenizer_decoder_strip_state_has_pending(
   return false;
 }
 
+static void iree_tokenizer_decoder_strip_predecode(
+    const iree_tokenizer_decoder_t* base_decoder, bool first,
+    iree_mutable_string_view_t scratch, iree_tokenizer_decoder_form_t* form) {
+  const iree_tokenizer_decoder_strip_t* decoder =
+      (const iree_tokenizer_decoder_strip_t*)base_decoder;
+  iree_host_size_t remaining = decoder->start_count;
+  const iree_host_size_t prefix =
+      iree_tokenizer_decoder_strip_prefix(decoder, form->bytes, &remaining);
+  form->bytes.data += prefix;
+  form->bytes.size -= prefix;
+}
+
 static const iree_tokenizer_decoder_vtable_t
     iree_tokenizer_decoder_strip_vtable = {
         .destroy = iree_tokenizer_decoder_strip_destroy,
@@ -161,5 +179,6 @@ static const iree_tokenizer_decoder_vtable_t
         .state_process = iree_tokenizer_decoder_process_strings,
         .state_finalize = iree_tokenizer_decoder_strip_state_finalize,
         .state_has_pending = iree_tokenizer_decoder_strip_state_has_pending,
+        .predecode = iree_tokenizer_decoder_strip_predecode,
         .state_step = iree_tokenizer_decoder_strip_step,
 };

@@ -103,6 +103,10 @@ iree_status_t iree_tokenizer_decoder_sequence_allocate(
       IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS;
   for (iree_host_size_t i = 0; i < child_count; ++i) {
     const iree_tokenizer_decoder_t* child = children[i];
+    if (!child->vtable->predecode) {
+      capabilities = IREE_TOKENIZER_DECODER_CAPABILITY_NONE;
+      break;
+    }
     if (child->vtable->state_step == iree_tokenizer_decoder_copy_fragment) {
       continue;  // Identity.
     }
@@ -115,16 +119,6 @@ iree_status_t iree_tokenizer_decoder_sequence_allocate(
     capabilities =
         child->capabilities |
         (capabilities & IREE_TOKENIZER_DECODER_CAPABILITY_POSITION_SENSITIVE);
-  }
-
-  // Reverse-mapping raw ByteLevel token text cannot retain a composed
-  // position-dependent transform. Keep that decoder chain active instead of
-  // substituting untransformed raw bytes for its first-token output.
-  if (iree_all_bits_set(
-          capabilities,
-          IREE_TOKENIZER_DECODER_CAPABILITY_POSITION_SENSITIVE |
-              IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS_EXCEPT_PARTIAL_UTF8)) {
-    capabilities = IREE_TOKENIZER_DECODER_CAPABILITY_NONE;
   }
 
   // Each child's byte extent may include a variable-sized tail. Derive
@@ -363,6 +357,17 @@ static bool iree_tokenizer_decoder_sequence_state_has_pending(
   return false;
 }
 
+static void iree_tokenizer_decoder_sequence_predecode(
+    const iree_tokenizer_decoder_t* base_decoder, bool first,
+    iree_mutable_string_view_t scratch, iree_tokenizer_decoder_form_t* form) {
+  const iree_tokenizer_decoder_sequence_t* decoder =
+      (const iree_tokenizer_decoder_sequence_t*)base_decoder;
+  for (iree_host_size_t i = 0; i < decoder->child_count; ++i) {
+    const iree_tokenizer_decoder_t* child = decoder->children[i];
+    child->vtable->predecode(child, first, scratch, form);
+  }
+}
+
 static const iree_tokenizer_decoder_vtable_t
     iree_tokenizer_decoder_sequence_vtable = {
         .destroy = iree_tokenizer_decoder_sequence_destroy,
@@ -372,5 +377,6 @@ static const iree_tokenizer_decoder_vtable_t
         .state_process = iree_tokenizer_decoder_process_strings,
         .state_finalize = iree_tokenizer_decoder_finalize_strings,
         .state_has_pending = iree_tokenizer_decoder_sequence_state_has_pending,
+        .predecode = iree_tokenizer_decoder_sequence_predecode,
         .state_step = iree_tokenizer_decoder_sequence_step,
 };

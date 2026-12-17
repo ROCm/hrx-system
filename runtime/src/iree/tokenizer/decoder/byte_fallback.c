@@ -85,7 +85,7 @@ static void iree_tokenizer_decoder_byte_fallback_state_deinitialize(
 
 // Parses a token matching the `<0xHH>` pattern.
 // Returns true if the token matches, with the byte value in |out_byte|.
-bool iree_tokenizer_decoder_byte_fallback_parse_byte_token(
+static bool iree_tokenizer_decoder_byte_fallback_parse_byte_token(
     iree_string_view_t token, uint8_t* out_byte) {
   if (token.size != 6 || memcmp(token.data, "<0x", 3) != 0 ||
       token.data[5] != '>') {
@@ -167,6 +167,16 @@ static bool iree_tokenizer_decoder_byte_fallback_state_has_pending(
   return state->stream.pending_count != 0;
 }
 
+static void iree_tokenizer_decoder_byte_fallback_predecode(
+    const iree_tokenizer_decoder_t* base_decoder, bool first,
+    iree_mutable_string_view_t scratch, iree_tokenizer_decoder_form_t* form) {
+  if (iree_tokenizer_decoder_byte_fallback_parse_byte_token(
+          form->bytes, (uint8_t*)scratch.data)) {
+    form->bytes = iree_make_string_view(scratch.data, 1);
+    form->is_raw = true;
+  }
+}
+
 static const iree_tokenizer_decoder_vtable_t
     iree_tokenizer_decoder_byte_fallback_vtable = {
         .destroy = iree_tokenizer_decoder_byte_fallback_destroy,
@@ -178,6 +188,7 @@ static const iree_tokenizer_decoder_vtable_t
         .state_finalize = iree_tokenizer_decoder_byte_fallback_state_finalize,
         .state_has_pending =
             iree_tokenizer_decoder_byte_fallback_state_has_pending,
+        .predecode = iree_tokenizer_decoder_byte_fallback_predecode,
         .state_step = iree_tokenizer_decoder_byte_fallback_step,
 };
 

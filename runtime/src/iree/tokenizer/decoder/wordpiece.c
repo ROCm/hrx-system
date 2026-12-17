@@ -32,10 +32,6 @@ typedef struct iree_tokenizer_decoder_wordpiece_t {
 
 typedef struct iree_tokenizer_decoder_wordpiece_state_t {
   iree_tokenizer_decoder_state_t base;
-  // Config copied for cache locality during hot path.
-  char prefix[IREE_TOKENIZER_WORDPIECE_MAX_PREFIX_LENGTH];
-  uint8_t prefix_length;
-  bool cleanup;
   // Per-stream state.
   bool is_first_token;
   // Per-token state (reset when token fully consumed).
@@ -97,18 +93,11 @@ static void iree_tokenizer_decoder_wordpiece_destroy(
 static iree_status_t iree_tokenizer_decoder_wordpiece_state_initialize(
     const iree_tokenizer_decoder_t* base_decoder, void* storage,
     iree_tokenizer_decoder_state_t** out_state) {
-  const iree_tokenizer_decoder_wordpiece_t* decoder =
-      (const iree_tokenizer_decoder_wordpiece_t*)base_decoder;
   iree_tokenizer_decoder_wordpiece_state_t* state =
       (iree_tokenizer_decoder_wordpiece_state_t*)storage;
 
   memset(state, 0, sizeof(*state));
   state->base.decoder = base_decoder;
-
-  // Copy config for cache-friendly hot path.
-  memcpy(state->prefix, decoder->prefix, decoder->prefix_length);
-  state->prefix_length = decoder->prefix_length;
-  state->cleanup = decoder->cleanup;
 
   // Initialize per-stream state.
   state->is_first_token = true;
@@ -128,6 +117,8 @@ static void iree_tokenizer_decoder_wordpiece_state_deinitialize(
 static bool iree_tokenizer_decoder_wordpiece_process_token(
     iree_tokenizer_decoder_wordpiece_state_t* state, iree_string_view_t token,
     iree_mutable_string_view_t output, iree_host_size_t* write_position) {
+  const iree_tokenizer_decoder_wordpiece_t* decoder =
+      (const iree_tokenizer_decoder_wordpiece_t*)state->base.decoder;
   // Phase 1: TOKEN_START - Determine prefix/space, apply cleanup.
   if (state->phase == IREE_TOKENIZER_DECODER_WORDPIECE_PHASE_TOKEN_START) {
     bool need_space = false;
@@ -135,10 +126,10 @@ static bool iree_tokenizer_decoder_wordpiece_process_token(
 
     // For non-first tokens, determine if we strip prefix or prepend space.
     if (!state->is_first_token) {
-      if (token.size >= state->prefix_length && state->prefix_length > 0 &&
-          memcmp(token.data, state->prefix, state->prefix_length) == 0) {
+      if (token.size >= decoder->prefix_length && decoder->prefix_length > 0 &&
+          memcmp(token.data, decoder->prefix, decoder->prefix_length) == 0) {
         // Token has continuation prefix (e.g., "##") - strip it.
-        effective_start = state->prefix_length;
+        effective_start = decoder->prefix_length;
       } else {
         // Token needs space separator.
         need_space = true;
@@ -167,7 +158,7 @@ static bool iree_tokenizer_decoder_wordpiece_process_token(
 
     // Try the shared cleanup rules at the token prefix.
     bool pattern_matched = false;
-    if (state->cleanup && need_space) {
+    if (decoder->cleanup && need_space) {
       for (iree_host_size_t i = 0;
            i < IREE_TOKENIZER_WORDPIECE_CLEANUP_RULE_COUNT; ++i) {
         const iree_tokenizer_wordpiece_cleanup_rule_t* p =
@@ -265,6 +256,19 @@ static bool iree_tokenizer_decoder_wordpiece_state_has_pending(
   return state->phase == IREE_TOKENIZER_DECODER_WORDPIECE_PHASE_COPY_BYTES;
 }
 
+static void iree_tokenizer_decoder_wordpiece_predecode(
+    const iree_tokenizer_decoder_t* decoder, bool first,
+    iree_mutable_string_view_t scratch, iree_tokenizer_decoder_form_t* form) {
+  iree_tokenizer_decoder_wordpiece_state_t state = {0};
+  state.base.decoder = decoder;
+  state.is_first_token = first;
+  iree_host_size_t written = 0;
+  // Scratch covers the complete spelling plus an optional separator.
+  iree_tokenizer_decoder_wordpiece_process_token(&state, form->bytes, scratch,
+                                                 &written);
+  form->bytes = iree_make_string_view(scratch.data, written);
+}
+
 static const iree_tokenizer_decoder_vtable_t
     iree_tokenizer_decoder_wordpiece_vtable = {
         .destroy = iree_tokenizer_decoder_wordpiece_destroy,
@@ -273,5 +277,6 @@ static const iree_tokenizer_decoder_vtable_t
             iree_tokenizer_decoder_wordpiece_state_deinitialize,
         .state_process = iree_tokenizer_decoder_wordpiece_state_process,
         .state_finalize = iree_tokenizer_decoder_wordpiece_state_finalize,
+        .predecode = iree_tokenizer_decoder_wordpiece_predecode,
         .state_has_pending = iree_tokenizer_decoder_wordpiece_state_has_pending,
 };

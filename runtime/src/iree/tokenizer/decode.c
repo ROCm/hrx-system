@@ -455,20 +455,21 @@ static bool iree_tokenizer_decode_pre_decoded_first_token(
       continue;
     }
     *out_tokens_consumed = i;
-    // Raw bytes have the same form at every position. Preserve their token
-    // ownership for the hybrid loop, including a lead byte producing no output.
-    if (iree_tokenizer_decode_is_raw_token(table, id)) {
-      return true;
-    }
     const iree_tokenizer_decoded_span_t first = table->first_tokens[id];
     const uint32_t length = first.length;
-    if (length > output_capacity) {
-      return false;
+    if (first.is_raw) {
+      // The slab owns this exact form until all its bytes have drained.
+      state->partial_byte_token_offset = first.offset;
+      state->partial_byte_token_end = first.offset + length;
+    } else {
+      if (length > output_capacity) {
+        return false;
+      }
+      memcpy(output, table->data + first.offset, length);
+      *out_bytes_written = length;
     }
-    memcpy(output, table->data + first.offset, length);
     state->is_first_token = false;
     *out_tokens_consumed = i + 1;
-    *out_bytes_written = length;
     return true;
   }
   *out_tokens_consumed = tokens.count;
@@ -536,7 +537,7 @@ iree_tokenizer_decode_state_feed_pre_decoded_with_byte_accumulator(
   if (state->partial_byte_token_end &&
       !iree_tokenizer_decode_drain_raw_token(state, text_output,
                                              &total_written)) {
-    *out_tokens_consumed = 0;
+    *out_tokens_consumed = i;
     *out_text_length = total_written;
     return iree_ok_status();
   }
@@ -613,7 +614,7 @@ static iree_status_t iree_tokenizer_decode_state_feed_pre_decoded(
     iree_tokenizer_decode_state_t* state, iree_tokenizer_token_id_list_t tokens,
     iree_mutable_string_view_t text_output,
     iree_host_size_t* out_tokens_consumed, iree_host_size_t* out_text_length) {
-  if (state->tokenizer->pre_decoded.raw_bitmap) {
+  if (state->tokenizer->pre_decoded.has_raw) {
     return iree_tokenizer_decode_state_feed_pre_decoded_with_byte_accumulator(
         state, tokens, text_output, out_tokens_consumed, out_text_length);
   }

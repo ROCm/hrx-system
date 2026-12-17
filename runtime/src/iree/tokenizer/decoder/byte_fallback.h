@@ -15,12 +15,6 @@
 extern "C" {
 #endif
 
-// Parses a token matching `<0xHH>`. The two-character hexadecimal field
-// accepts either case of digit and an optional leading plus.
-// Returns true if the token matches, with the byte value in |out_byte|.
-bool iree_tokenizer_decoder_byte_fallback_parse_byte_token(
-    iree_string_view_t token, uint8_t* out_byte);
-
 // Allocates a ByteFallback decoder for byte-level tokenizers.
 //
 // Transforms tokens matching the pattern `<0xHH>` (where HH is a hex byte)

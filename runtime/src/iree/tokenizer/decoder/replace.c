@@ -215,6 +215,22 @@ static bool iree_tokenizer_decoder_replace_state_has_pending(
   return false;
 }
 
+static void iree_tokenizer_decoder_replace_predecode(
+    const iree_tokenizer_decoder_t* base_decoder, bool first,
+    iree_mutable_string_view_t scratch, iree_tokenizer_decoder_form_t* form) {
+  const iree_tokenizer_decoder_replace_t* decoder =
+      (const iree_tokenizer_decoder_replace_t*)base_decoder;
+  if (!memchr(form->bytes.data, decoder->pattern[0], form->bytes.size)) {
+    return;  // Borrow unchanged vocabulary bytes.
+  }
+  uint8_t content_offset = 0;
+  iree_tokenizer_decoder_step_t step = {0};
+  iree_tokenizer_decoder_replace_apply(decoder, first && decoder->omit_first,
+                                       form->bytes, true, scratch,
+                                       &content_offset, &step);
+  form->bytes = iree_make_string_view(scratch.data, step.written);
+}
+
 static const iree_tokenizer_decoder_vtable_t
     iree_tokenizer_decoder_replace_vtable = {
         .destroy = iree_tokenizer_decoder_replace_destroy,
@@ -223,5 +239,6 @@ static const iree_tokenizer_decoder_vtable_t
         .state_process = iree_tokenizer_decoder_process_strings,
         .state_finalize = iree_tokenizer_decoder_replace_state_finalize,
         .state_has_pending = iree_tokenizer_decoder_replace_state_has_pending,
+        .predecode = iree_tokenizer_decoder_replace_predecode,
         .state_step = iree_tokenizer_decoder_replace_step,
 };

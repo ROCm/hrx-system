@@ -111,11 +111,19 @@ enum iree_tokenizer_decoder_capability_e {
   // partial UTF-8 bytes that must accumulate across token boundaries.
   // Unlike BYTE_TOKENS where byte tokens are identifiable by <0xHH> syntax,
   // partial UTF-8 tokens look like normal tokens (e.g., GPT-2's "Ã" maps to
-  // byte 0xC3 which is a UTF-8 lead byte). The build step trial-decodes each
-  // token and marks partial ones in a slab-embedded bitmap.
+  // byte 0xC3 which is a UTF-8 lead byte). The byte decoder marks those
+  // forms when the tokenizer builds its vocabulary table.
   // Examples: ByteLevel (GPT-2 family).
   IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS_EXCEPT_PARTIAL_UTF8 = 1u << 3,
 };
+
+// One vocabulary spelling after the independent stages of the decoder.
+typedef struct iree_tokenizer_decoder_form_t {
+  // Borrows the original spelling or the scratch storage for this form.
+  iree_string_view_t bytes;
+  // A terminal byte stage produced bytes that must enter the UTF-8 stream.
+  bool is_raw;
+} iree_tokenizer_decoder_form_t;
 
 //===----------------------------------------------------------------------===//
 // Decoder Base Type
@@ -170,6 +178,14 @@ struct iree_tokenizer_decoder_vtable_t {
                                   iree_mutable_string_view_t output,
                                   iree_host_size_t* out_written);
   bool (*state_has_pending)(const iree_tokenizer_decoder_state_t* state);
+  // Maps one complete spelling at tokenizer construction. Required for
+  // pre-decodable stages. Prefix stages can share the start of scratch:
+  // they never expand. Scratch fits the longest spelling and a separator;
+  // ByteLevel also reserves three disjoint output bytes per source byte.
+  // Only a terminal byte stage sets is_raw. No stream is created.
+  void (*predecode)(const iree_tokenizer_decoder_t* decoder, bool first,
+                    iree_mutable_string_view_t scratch,
+                    iree_tokenizer_decoder_form_t* form);
   // Optional composition interface. The caller initializes *step to zero
   // and retains unaccepted bytes and boundaries until the next step. Output
   // never aliases input. A short fragment can be extended for lookahead.
