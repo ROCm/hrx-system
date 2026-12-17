@@ -1,0 +1,80 @@
+// RUN: pass canonicalize
+
+func.def @inspect(%incoming: error) -> (i32, error) {
+  %code = error.code %incoming : error -> i32
+  func.return %code, %incoming : i32, error
+}
+
+func.def @inspect_literals() -> (i32, i32, error) {
+  %none = error.none : error
+  %ok = error.code %none : error -> i32
+  %cause = error.constant<out_of_range> "no last row" : error
+  %code = error.code %cause : error -> i32
+  func.return %ok, %code, %cause : i32, i32, error
+}
+
+func.def @join_empty(%cause: error) -> (error) {
+  %none = error.none : error
+  %left = error.join %none, %cause : error
+  %right = error.join %left, %none : error
+  func.return %right : error
+}
+
+// ----
+func.def @inspect(%incoming: error) -> (i32, error) {
+  %code = error.code %incoming : error -> i32
+  func.return %code, %incoming : i32, error
+}
+
+func.def @inspect_literals() -> (i32, i32, error) {
+  %ok = scalar.constant 0 : i32
+  %cause = error.constant<out_of_range> "no last row" : error
+  %code = scalar.constant 11 : i32
+  func.return %ok, %code, %cause : i32, i32, error
+}
+
+func.def @join_empty(%cause: error) -> (error) {
+  func.return %cause : error
+}
+
+// ====
+
+// RUN: pass canonicalize,cse,dce
+
+func.def @join_in_order(%first: error, %second: error) -> (error, error, error) {
+  %forward = error.join %first, %second : error
+  %reverse = error.join %second, %first : error
+  %repeated = error.join %first, %first : error
+  func.return %forward, %reverse, %repeated : error, error, error
+}
+
+func.def @two_origins() -> (error) {
+  %first = error.constant<invalid_argument> "invalid row count" : error
+  %second = error.constant<invalid_argument> "invalid row count" : error
+  %both = error.join %first, %second : error
+  func.return %both : error
+}
+
+// ====
+
+// RUN: with-locations pass inline-callables,canonicalize,cse,dce
+
+func.def inline @reject() -> (error) {
+  %cause = error.constant<invalid_argument> "invalid row count" : error loc("helper.loom":2:3)
+  func.return %cause : error loc("helper.loom":3:3)
+} loc("helper.loom":1:1)
+
+func.def public @compare_origins() -> (error, error, i32) {
+  %helper = func.call @reject() : () -> (error) loc("caller.loom":2:3)
+  %local = error.constant<invalid_argument> "invalid row count" : error loc("caller.loom":3:3)
+  %code = error.code %helper : error -> i32 loc("caller.loom":4:3)
+  func.return %helper, %local, %code : error, error, i32 loc("caller.loom":5:3)
+} loc("caller.loom":1:1)
+
+// ----
+func.def public @compare_origins() -> (error, error, i32) {
+  %cause = error.constant<invalid_argument> "invalid row count" : error loc("helper.loom":2:3)
+  %local = error.constant<invalid_argument> "invalid row count" : error loc("caller.loom":3:3)
+  %code = scalar.constant 3 : i32 loc("caller.loom":4:3)
+  func.return %cause, %local, %code : error, error, i32 loc("caller.loom":5:3)
+} loc("caller.loom":1:1)

@@ -17,6 +17,7 @@ from pathlib import Path
 from loom.builder import IRBuilder
 from loom.builtin_types import ALL_BUILTIN_TYPES
 from loom.dialect.cfg import ALL_CFG_OPS
+from loom.dialect.error import ALL_ERROR_OPS
 from loom.dialect.func import ALL_FUNC_OPS, ALL_FUNC_PARAMETERIZED_ATTRS
 from loom.dialect.globals import ALL_GLOBAL_OPS
 from loom.dialect.index import ALL_INDEX_OPS
@@ -45,6 +46,7 @@ from loom.ir import (
     DynamicDim,
     DynamicEncoding,
     EnumArrayAttr,
+    FileLocation,
     FloatArrayAttr,
     FunctionType,
     Module,
@@ -993,7 +995,7 @@ def _test_managed_type_interop(
 def _test_error_interop(loom_format: Path, fixture: Path) -> None:
     parser = Parser()
     printer = Printer()
-    for operations in (ALL_CFG_OPS, ALL_FUNC_OPS):
+    for operations in (ALL_CFG_OPS, ALL_ERROR_OPS, ALL_FUNC_OPS):
         parser.register_ops(operations)
         printer.register_ops(operations)
     parser.register_types(ALL_BUILTIN_TYPES)
@@ -1001,12 +1003,28 @@ def _test_error_interop(loom_format: Path, fixture: Path) -> None:
     for source in _fixture_sources(fixture):
         module = parser.parse(source)
         canonical = printer.print_module(module)
+        origin_lines = [
+            line
+            for line, text in enumerate(source.splitlines(), 1)
+            if "error.constant<" in text
+        ]
         for candidate in (
             read_module(write_module(module)),
             _roundtrip_through_c(loom_format, source),
             _roundtrip_through_c(loom_format, module),
         ):
             assert printer.print_module(candidate) == canonical
+            origins = [
+                candidate.locations.get(op.location_id)
+                for function in candidate.body.ops
+                for region in function.regions
+                for block in region.blocks
+                for op in block.ops
+                if op.name == "error.constant"
+            ]
+            for origin, line in zip(origins, origin_lines, strict=True):
+                assert isinstance(origin, FileLocation)
+                assert origin.start_line == line
 
 
 def main() -> None:

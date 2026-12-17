@@ -16,6 +16,7 @@ from __future__ import annotations
 import keyword
 from dataclasses import dataclass
 from enum import Enum, auto
+from types import MappingProxyType
 
 from loom.assembly import (
     AlignedRefs,
@@ -57,8 +58,10 @@ from loom.assembly import (
 )
 from loom.dsl import AttrDef, Op, Result, TypeConstraint
 from loom.fields import FieldKind, compute_layout
+from loom.ir import ERROR_TYPE, I1, I32, INDEX, OFFSET, Type
 
 __all__ = [
+    "FIXED_RESULT_TYPES",
     "BuilderParam",
     "BuilderParamKind",
     "BuilderSignature",
@@ -85,12 +88,14 @@ _LOOM_BUILDER_MEMBER_NAMES = frozenset(
     }
 )
 
-_FIXED_RESULT_TYPE_CONSTRAINTS = frozenset(
+# Exact constraints let both Python and C builders supply the result type.
+FIXED_RESULT_TYPES: MappingProxyType[TypeConstraint, Type] = MappingProxyType(
     {
-        TypeConstraint.I1,
-        TypeConstraint.I32,
-        TypeConstraint.INDEX,
-        TypeConstraint.OFFSET,
+        TypeConstraint.ERROR: ERROR_TYPE,
+        TypeConstraint.I1: I1,
+        TypeConstraint.I32: I32,
+        TypeConstraint.INDEX: INDEX,
+        TypeConstraint.OFFSET: OFFSET,
     }
 )
 
@@ -278,7 +283,7 @@ def fixed_result_type_constraints(op: Op) -> tuple[TypeConstraint, ...] | None:
     if any(
         not isinstance(result, Result)
         or result.variadic
-        or result.type_constraint not in _FIXED_RESULT_TYPE_CONSTRAINTS
+        or result.type_constraint not in FIXED_RESULT_TYPES
         for result in op.results
     ):
         return None

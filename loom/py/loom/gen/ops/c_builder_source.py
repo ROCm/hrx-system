@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from loom.assembly import BINDING_TYPE_BLOCK_ARG, StableKeyRef
-from loom.builder_model import fixed_result_type_constraints
+from loom.builder_model import FIXED_RESULT_TYPES, fixed_result_type_constraints
 from loom.dsl import (
     EncodingFamilyDef,
     LoopLikeInterface,
@@ -34,6 +34,7 @@ from loom.gen.ops.c_parameterized_attrs import (
     generate_parameterized_attr_source_lines as _generate_parameterized_attr_source_lines,
 )
 from loom.gen.support.generated_file import line_comment_header
+from loom.ir import ErrorType, ScalarType
 
 
 def _emit_builder_count_check(
@@ -206,17 +207,17 @@ def _emit_builder_bytes_storage(
     lines.append(f"{indent}        &{storage}));")
 
 
-_FIXED_RESULT_TYPE_C_EXPRS: dict[TypeConstraint, str] = {
-    TypeConstraint.I1: "loom_type_scalar(LOOM_SCALAR_TYPE_I1)",
-    TypeConstraint.I32: "loom_type_scalar(LOOM_SCALAR_TYPE_I32)",
-    TypeConstraint.INDEX: "loom_type_scalar(LOOM_SCALAR_TYPE_INDEX)",
-    TypeConstraint.OFFSET: "loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET)",
-}
-
-
 def _fixed_result_type_c_expr(result_constraint: TypeConstraint) -> str | None:
     """Returns a C expression for a result type fixed by the op declaration."""
-    return _FIXED_RESULT_TYPE_C_EXPRS.get(result_constraint)
+    match FIXED_RESULT_TYPES.get(result_constraint):
+        case None:
+            return None
+        case ScalarType(kind=kind):
+            return f"loom_type_scalar(LOOM_SCALAR_TYPE_{kind.name})"
+        case ErrorType():
+            return "loom_type_error()"
+        case result_type:
+            raise ValueError(f"no C builder expression for fixed type {result_type}")
 
 
 def _c_parameter_name(name: object) -> str:

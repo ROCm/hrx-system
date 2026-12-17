@@ -165,6 +165,13 @@ iree_py_binary(
 )
 
 iree_py_binary(
+    name = "c_tables_error_generator",
+    main_module = "loom.gen.ops.c_tables",
+    visibility = GENERATOR_VISIBILITY,
+    deps = C_TABLES_BASE_DEPS + ["//loom/py/loom/dialect/error"],
+)
+
+iree_py_binary(
     name = "c_tables_ref_generator",
     main_module = "loom.gen.ops.c_tables",
     visibility = GENERATOR_VISIBILITY,

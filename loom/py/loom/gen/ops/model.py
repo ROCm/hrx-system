@@ -231,6 +231,12 @@ def _load_type_generation() -> DialectGeneration:
     return DialectGeneration(type_ops, list(ALL_TYPE_OPS), None)
 
 
+def _load_error_generation() -> DialectGeneration:
+    from loom.dialect.error import ALL_ERROR_OPS, error_ops
+
+    return DialectGeneration(error_ops, list(ALL_ERROR_OPS), None)
+
+
 def _load_ref_generation() -> DialectGeneration:
     from loom.dialect.ref import ALL_REF_OPS, ref_ops
 
@@ -324,6 +330,7 @@ _DIALECT_GENERATION_LOADERS: tuple[tuple[str, DialectGenerationLoader], ...] = (
     ("config", _load_config_generation),
     ("type", _load_type_generation),
     ("ref", _load_ref_generation),
+    ("error", _load_error_generation),
     ("sanitizer", _load_sanitizer_generation),
     ("amdgpu", _load_amdgpu_generation),
     ("aie2p", _load_aie2p_generation),

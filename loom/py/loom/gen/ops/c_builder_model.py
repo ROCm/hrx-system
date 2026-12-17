@@ -47,8 +47,8 @@ from loom.assembly import (
     TypesOf,
 )
 from loom.assembly import Region as RegionFmt
-from loom.builder_model import fixed_result_type_constraints
-from loom.dsl import ATTR_TYPE_FLAGS, AttrDef, FuncLikeInterface, Op, RegionDef, TiedResult, TypeConstraint
+from loom.builder_model import FIXED_RESULT_TYPES, fixed_result_type_constraints
+from loom.dsl import ATTR_TYPE_FLAGS, AttrDef, FuncLikeInterface, Op, RegionDef, TiedResult
 from loom.fields import FieldKind, FieldLayout, compute_layout
 from loom.gen.ops import c_queries
 from loom.gen.ops.c_enum_attrs import SharedEnumMap
@@ -202,15 +202,6 @@ IMPLICIT_ARG_TYPE_MAP: dict[str, str] = {
     "f64": "LOOM_SCALAR_TYPE_F64",
 }
 
-_FIXED_RESULT_TYPE_CONSTRAINTS = frozenset(
-    {
-        TypeConstraint.I1,
-        TypeConstraint.I32,
-        TypeConstraint.INDEX,
-        TypeConstraint.OFFSET,
-    }
-)
-
 _BUILD_FLAG_OPTIONAL_ATTR_TYPES = frozenset(
     {
         "i64",
@@ -309,14 +300,14 @@ def fixed_result_types_fit_single_builder_type(op: Op) -> bool:
     Fixed non-variadic ResultTypeList builders expose a compact C signature
     with one caller-provided result_type when at most one result type is not
     statically known from the op declaration. Remaining results must be
-    concrete scalar constraints that the generated builder can synthesize.
+    concrete types that the generated builder can synthesize.
     """
     layout = compute_layout(op)
     if layout.variadic_result or layout.fixed_result_count <= 1:
         return True
     dynamic_result_count = 0
     for result in op.results:
-        if result.type_constraint in _FIXED_RESULT_TYPE_CONSTRAINTS:
+        if result.type_constraint in FIXED_RESULT_TYPES:
             continue
         dynamic_result_count += 1
     return dynamic_result_count <= 1

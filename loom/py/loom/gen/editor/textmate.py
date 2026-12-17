@@ -416,6 +416,7 @@ def _default_grammar_inputs() -> tuple[tuple[Op, ...], tuple[TypeDef, ...]]:
     from loom.dialect.command import ALL_COMMAND_OPS
     from loom.dialect.config import ALL_CONFIG_OPS
     from loom.dialect.encoding import ALL_ENCODING_OPS
+    from loom.dialect.error import ALL_ERROR_OPS
     from loom.dialect.func import ALL_FUNC_OPS
     from loom.dialect.globals import ALL_GLOBAL_OPS
     from loom.dialect.hal import ALL_HAL_TYPES
@@ -436,6 +437,7 @@ def _default_grammar_inputs() -> tuple[tuple[Op, ...], tuple[TypeDef, ...]]:
         *ALL_SCALAR_OPS,
         *ALL_FUNC_OPS,
         *ALL_ENCODING_OPS,
+        *ALL_ERROR_OPS,
         *ALL_POOL_OPS,
         *ALL_SANITIZER_OPS,
         *ALL_GLOBAL_OPS,

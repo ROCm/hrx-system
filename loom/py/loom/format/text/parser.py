@@ -3572,6 +3572,11 @@ class Parser:
                 if op_decl is not None:
                     attr_def = op_decl.attr(attr_name)
                     if attr_def is not None:
+                        if (
+                            attr_def.attr_type == "string"
+                            and not attr_def.bare_identifier
+                        ):
+                            return tok.at(TokenKind.STRING)
                         if attr_def.attr_type == "enum_array":
                             return tok.at(TokenKind.LBRACKET)
                         # Adjacent optional enum groups must only consume a

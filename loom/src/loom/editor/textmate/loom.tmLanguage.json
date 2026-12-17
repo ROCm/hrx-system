@@ -137,6 +137,18 @@
         },
         {
           "name": "meta.operation-name.loom",
+          "match": "\\b(error)\\.(constant|code|join|none)\\b",
+          "captures": {
+            "1": {
+              "name": "support.namespace.dialect.loom"
+            },
+            "2": {
+              "name": "entity.name.function.operation.loom"
+            }
+          }
+        },
+        {
+          "name": "meta.operation-name.loom",
           "match": "\\b(func)\\.(unreachable|location|return|call|decl|exit|def)\\b",
           "captures": {
             "1": {

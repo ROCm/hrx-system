@@ -30,6 +30,7 @@ def default_op_decls() -> tuple[Any, ...]:
     from loom.dialect.cfg import ALL_CFG_OPS
     from loom.dialect.command import ALL_COMMAND_OPS
     from loom.dialect.encoding import ALL_ENCODING_OPS
+    from loom.dialect.error import ALL_ERROR_OPS
     from loom.dialect.func import ALL_FUNC_OPS
     from loom.dialect.globals import ALL_GLOBAL_OPS
     from loom.dialect.group import ALL_GROUP_OPS
@@ -55,6 +56,7 @@ def default_op_decls() -> tuple[Any, ...]:
         *ALL_TYPE_OPS,
         *ALL_TEMPLATE_OPS,
         *ALL_ENCODING_OPS,
+        *ALL_ERROR_OPS,
         *ALL_POOL_OPS,
         *ALL_GLOBAL_OPS,
         *ALL_GROUP_OPS,
