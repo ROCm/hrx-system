@@ -574,16 +574,6 @@ low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @vector_
 
 amdgpu.target<gfx11-generic> @target
 
-func.def target(@target) @rejects_strict_tanh(%input: f32) -> (f32) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.tanhf", phase_name="legalize-math", policy_name="amdgpu-math", math_op="tanhf", lane_domain="scalar", element_type="f32", constraint_key="math.activation.afn"}
-  %result = scalar.tanhf %input : f32
-  func.return %result : f32
-}
-
-// ====
-
-amdgpu.target<gfx11-generic> @target
-
 func.def target(@target) @scalar_gelu_erf(%input: f32) -> (f32) {
   %result = scalar.geluf<erf, afn> %input : f32
   func.return %result : f32

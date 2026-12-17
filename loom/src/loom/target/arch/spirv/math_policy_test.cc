@@ -174,10 +174,8 @@ TEST(MathPolicyTest, ActivationAndInverseAngleFamilies) {
     loom_target_math_op_t operation;
     // Formula evaluated at binary32 for narrow and single-precision inputs.
     loom_target_math_recipe_t recipe;
-    // Binary64 may reuse the same formula, substitute one, or be unsupported.
+    // Binary64 formula, also used for ordinary hyperbolic functions.
     loom_target_math_recipe_t f64_recipe = recipe;
-    // Whether binary32 evaluation requires explicit approximation permission.
-    bool requires_approximate = false;
   };
   const Operation operations[] = {
       {LOOM_TARGET_MATH_OP_LOGISTICF, LOOM_TARGET_MATH_RECIPE_LOGISTIC_EXP2_F32,
@@ -200,7 +198,16 @@ TEST(MathPolicyTest, ActivationAndInverseAngleFamilies) {
       {LOOM_TARGET_MATH_OP_ATAN2F,
        LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY},
       {LOOM_TARGET_MATH_OP_TANHF, LOOM_TARGET_MATH_RECIPE_TANH_LOGISTIC_F32,
-       LOOM_TARGET_MATH_RECIPE_UNKNOWN, true},
+       LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC},
+      {LOOM_TARGET_MATH_OP_ASINHF,
+       LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32,
+       LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC},
+      {LOOM_TARGET_MATH_OP_ACOSHF,
+       LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32,
+       LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC},
+      {LOOM_TARGET_MATH_OP_ATANHF,
+       LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32,
+       LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC},
   };
   const loom_scalar_type_t elements[] = {
       LOOM_SCALAR_TYPE_F8E4M3, LOOM_SCALAR_TYPE_F8E5M2, LOOM_SCALAR_TYPE_F16,
@@ -218,7 +225,8 @@ TEST(MathPolicyTest, ActivationAndInverseAngleFamilies) {
     for (auto element : elements) {
       SCOPED_TRACE(element);
       const bool wide = element == LOOM_SCALAR_TYPE_F64;
-      const auto recipe = wide ? operation.f64_recipe : operation.recipe;
+      const bool hyperbolic = operation.f64_recipe ==
+                              LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC;
       for (int shape = 0; shape < 5; ++shape) {
         SCOPED_TRACE(shape);
         const loom_target_math_lane_domain_t lane_domain =
@@ -258,12 +266,10 @@ TEST(MathPolicyTest, ActivationAndInverseAngleFamilies) {
           };
           loom_target_math_policy_decision_t decision = {};
           loom_target_math_policy_query(policy, &query, &decision);
-          if (recipe == LOOM_TARGET_MATH_RECIPE_UNKNOWN ||
-              (!wide && operation.requires_approximate &&
-               !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN))) {
-            EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
-            continue;
-          }
+          const bool reduced =
+              hyperbolic && !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN);
+          const auto recipe =
+              wide || reduced ? operation.f64_recipe : operation.recipe;
           EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
           EXPECT_EQ(decision.recipe, recipe);
           if (wide) {
@@ -274,13 +280,19 @@ TEST(MathPolicyTest, ActivationAndInverseAngleFamilies) {
                       LOOM_TARGET_MATH_EVALUATION_SOURCE);
             continue;
           }
+          const bool inverse =
+              recipe == LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32;
           EXPECT_EQ(decision.recipe_fastmath_flags,
-                    LOOM_TARGET_MATH_FASTMATH_FLAG_AFN |
-                        LOOM_TARGET_MATH_FASTMATH_FLAG_ARCP);
+                    reduced || inverse
+                        ? LOOM_TARGET_MATH_FASTMATH_FLAG_NONE
+                        : LOOM_TARGET_MATH_FASTMATH_FLAG_AFN |
+                              LOOM_TARGET_MATH_FASTMATH_FLAG_ARCP);
           EXPECT_EQ(decision.evaluation.accumulator_element_type,
                     LOOM_SCALAR_TYPE_F32);
           EXPECT_EQ(decision.evaluation.kind,
-                    LOOM_TARGET_MATH_EVALUATION_WIDENED);
+                    inverse && element == LOOM_SCALAR_TYPE_F32
+                        ? LOOM_TARGET_MATH_EVALUATION_SOURCE
+                        : LOOM_TARGET_MATH_EVALUATION_WIDENED);
         }
       }
     }

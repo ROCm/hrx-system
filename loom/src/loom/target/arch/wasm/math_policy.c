@@ -17,7 +17,6 @@
     "math.recipe.range_reduced_exponential")                                 \
   _(ELEMENT_NATIVE_FLOAT, element_native_float, "math.element.native_float") \
   _(OP_NATIVE_FLOAT, op_native_float, "math.op.native_float")                \
-  _(ACTIVATION_AFN, activation_afn, "math.activation.afn")                   \
   _(RECIPE_SILU_LOGISTIC_F32, recipe_silu_logistic_f32,                      \
     "math.recipe.silu_logistic_f32")                                         \
   _(RECIPE_GELU_TANH_F32, recipe_gelu_tanh_f32, "math.recipe.gelu_tanh_f32") \
@@ -44,10 +43,8 @@
   _(RECIPE_REMAINDER_U32, recipe_remainder_u32, "math.recipe.remainder_u32") \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                          \
     "math.recipe.widen_f32_round")                                           \
-  _(INVERSE_HYPERBOLIC_AFN, inverse_hyperbolic_afn,                          \
-    "math.inverse_hyperbolic.afn")                                           \
-  _(INVERSE_HYPERBOLIC_F32_EVALUATION, inverse_hyperbolic_f32_evaluation,    \
-    "math.inverse_hyperbolic.f32_evaluation")                                \
+  _(RECIPE_RANGE_REDUCED_HYPERBOLIC, recipe_range_reduced_hyperbolic,        \
+    "math.recipe.range_reduced_hyperbolic")                                  \
   _(RECIPE_INVERSE_HYPERBOLIC_F32, recipe_inverse_hyperbolic_f32,            \
     "math.recipe.inverse_hyperbolic_f32")
 
@@ -145,12 +142,12 @@ static const loom_target_math_policy_direct_rule_t
       LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,                                 \
       LOOM_TARGET_MATH_FASTMATH_FLAG_NONE, LOOM_WASM_MATH_EVALUATION_NONE, \
       LOOM_WASM_MATH_CONSTRAINT_RECIPE_INVERSE_HYPERBOLIC_F32,             \
-      LOOM_WASM_MATH_CONSTRAINT_INVERSE_HYPERBOLIC_AFN)
+      LOOM_WASM_MATH_CONSTRAINT_NONE)
         LOOM_WASM_MATH_INVERSE_RULE(ASINHF),
         LOOM_WASM_MATH_INVERSE_RULE(ACOSHF),
         LOOM_WASM_MATH_INVERSE_RULE(ATANHF),
 #undef LOOM_WASM_MATH_INVERSE_RULE
-#define LOOM_WASM_MATH_F32_RECIPE_RULE(op_, recipe_, required_, permission_)  \
+#define LOOM_WASM_MATH_F32_RECIPE_RULE(op_, recipe_, required_)               \
   [LOOM_TARGET_MATH_OP_##op_] = LOOM_TARGET_MATH_POLICY_DIRECT_RULE(          \
       LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16,             \
       LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,                                   \
@@ -159,26 +156,23 @@ static const loom_target_math_policy_direct_rule_t
       LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,                                    \
       LOOM_WASM_MATH_EVALUATION_WIDENED_F32,                                  \
       LOOM_WASM_MATH_CONSTRAINT_RECIPE_##recipe_,                             \
-      LOOM_WASM_MATH_CONSTRAINT_##permission_)
-        LOOM_WASM_MATH_F32_RECIPE_RULE(ASINF, INVERSE_TRIGONOMETRY, NONE, NONE),
-        LOOM_WASM_MATH_F32_RECIPE_RULE(ACOSF, INVERSE_TRIGONOMETRY, NONE, NONE),
-        LOOM_WASM_MATH_F32_RECIPE_RULE(ATANF, INVERSE_TRIGONOMETRY, NONE, NONE),
-        LOOM_WASM_MATH_F32_RECIPE_RULE(ATAN2F, INVERSE_TRIGONOMETRY, NONE,
-                                       NONE),
-        LOOM_WASM_MATH_F32_RECIPE_RULE(CBRTF, CUBE_ROOT, NONE, NONE),
-        LOOM_WASM_MATH_F32_RECIPE_RULE(ERFF, ERF, NONE, NONE),
-        LOOM_WASM_MATH_F32_RECIPE_RULE(ERFCF, SCALED_ERFC, NONE, NONE),
-        LOOM_WASM_MATH_F32_RECIPE_RULE(GELUF_ERF, SCALED_ERFC, NONE, NONE),
+      LOOM_WASM_MATH_CONSTRAINT_NONE)
+        LOOM_WASM_MATH_F32_RECIPE_RULE(ASINF, INVERSE_TRIGONOMETRY, NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(ACOSF, INVERSE_TRIGONOMETRY, NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(ATANF, INVERSE_TRIGONOMETRY, NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(ATAN2F, INVERSE_TRIGONOMETRY, NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(CBRTF, CUBE_ROOT, NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(ERFF, ERF, NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(ERFCF, SCALED_ERFC, NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(GELUF_ERF, SCALED_ERFC, NONE),
         LOOM_WASM_MATH_F32_RECIPE_RULE(LOGISTICF, RANGE_REDUCED_ACTIVATION,
-                                       NONE, NONE),
-        LOOM_WASM_MATH_F32_RECIPE_RULE(SOFTPLUSF, RANGE_REDUCED_ACTIVATION,
-                                       NONE, NONE),
-        LOOM_WASM_MATH_F32_RECIPE_RULE(SILUF, SILU_LOGISTIC_F32, NONE, NONE),
-        LOOM_WASM_MATH_F32_RECIPE_RULE(GELUF_TANH, GELU_TANH_F32, NONE, NONE),
-        LOOM_WASM_MATH_F32_RECIPE_RULE(GELUF_LOGISTIC, GELU_LOGISTIC_F32, NONE,
                                        NONE),
-        LOOM_WASM_MATH_F32_RECIPE_RULE(TANHF, TANH_RATIONAL_F32, AFN,
-                                       ACTIVATION_AFN),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(SOFTPLUSF, RANGE_REDUCED_ACTIVATION,
+                                       NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(SILUF, SILU_LOGISTIC_F32, NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(GELUF_TANH, GELU_TANH_F32, NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(GELUF_LOGISTIC, GELU_LOGISTIC_F32, NONE),
+        LOOM_WASM_MATH_F32_RECIPE_RULE(TANHF, TANH_RATIONAL_F32, AFN),
 #undef LOOM_WASM_MATH_F32_RECIPE_RULE
 #define LOOM_WASM_MATH_RADIAN_RULE(op_)                           \
   [LOOM_TARGET_MATH_OP_##op_] = LOOM_WASM_MATH_DIRECT_RULE(       \
@@ -273,6 +267,8 @@ enum loom_wasm_math_rule_e {
   LOOM_WASM_MATH_RULE_WIDEN_F32_NARROW = 0,
   LOOM_WASM_MATH_RULE_ROUND_AWAY_NARROW,
   LOOM_WASM_MATH_RULE_INVERSE_NARROW,
+  LOOM_WASM_MATH_RULE_RANGE_REDUCED_HYPERBOLIC_F32,
+  LOOM_WASM_MATH_RULE_RANGE_REDUCED_HYPERBOLIC_F64,
   LOOM_WASM_MATH_RULE_INVERSE_TRIGONOMETRY_F64,
   LOOM_WASM_MATH_RULE_CUBE_ROOT_F64,
   LOOM_WASM_MATH_RULE_ERF_F64,
@@ -296,6 +292,7 @@ static const loom_target_math_policy_rule_t
         LOOM_WASM_MATH_F64_RECIPE_RULE(ERF, NONE),
         LOOM_WASM_MATH_F64_RECIPE_RULE(SCALED_ERFC, NONE),
         LOOM_WASM_MATH_F64_RECIPE_RULE(RANGE_REDUCED_ACTIVATION, NONE),
+        LOOM_WASM_MATH_F64_RECIPE_RULE(RANGE_REDUCED_HYPERBOLIC, NONE),
 #undef LOOM_WASM_MATH_F64_RECIPE_RULE
         [LOOM_WASM_MATH_RULE_WIDEN_F32_NARROW] =
             {
@@ -322,8 +319,16 @@ static const loom_target_math_policy_rule_t
                 .evaluation = LOOM_WASM_MATH_EVALUATION_WIDENED_F32,
                 .decision_constraint =
                     LOOM_WASM_MATH_CONSTRAINT_RECIPE_INVERSE_HYPERBOLIC_F32,
-                .permission_constraint =
-                    LOOM_WASM_MATH_CONSTRAINT_INVERSE_HYPERBOLIC_AFN,
+            },
+        [LOOM_WASM_MATH_RULE_RANGE_REDUCED_HYPERBOLIC_F32] =
+            {
+                .match = {.element_types = LOOM_SCALAR_TYPE_SET_F32 |
+                                           LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
+                          .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL},
+                .recipe = LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC,
+                .evaluation = LOOM_WASM_MATH_EVALUATION_WIDENED_F32,
+                .decision_constraint =
+                    LOOM_WASM_MATH_CONSTRAINT_RECIPE_RANGE_REDUCED_HYPERBOLIC,
             },
 };
 
@@ -365,14 +370,16 @@ static const loom_target_math_policy_rule_span_t
         LOOM_WASM_MATH_F64_RECIPE_SPAN(GELUF_LOGISTIC,
                                        RANGE_REDUCED_ACTIVATION),
 #undef LOOM_WASM_MATH_F64_RECIPE_SPAN
-#define LOOM_WASM_MATH_INVERSE_SPAN          \
-  LOOM_WASM_MATH_SPAN(                       \
-      LOOM_WASM_MATH_RULE_INVERSE_NARROW, 1, \
-      LOOM_WASM_MATH_CONSTRAINT_INVERSE_HYPERBOLIC_F32_EVALUATION)
+#define LOOM_WASM_MATH_INVERSE_SPAN                          \
+  LOOM_WASM_MATH_SPAN(LOOM_WASM_MATH_RULE_INVERSE_NARROW, 3, \
+                      LOOM_WASM_MATH_CONSTRAINT_ELEMENT_NATIVE_FLOAT)
         [LOOM_TARGET_MATH_OP_ASINHF] = LOOM_WASM_MATH_INVERSE_SPAN,
         [LOOM_TARGET_MATH_OP_ACOSHF] = LOOM_WASM_MATH_INVERSE_SPAN,
         [LOOM_TARGET_MATH_OP_ATANHF] = LOOM_WASM_MATH_INVERSE_SPAN,
 #undef LOOM_WASM_MATH_INVERSE_SPAN
+        [LOOM_TARGET_MATH_OP_TANHF] = LOOM_WASM_MATH_SPAN(
+            LOOM_WASM_MATH_RULE_RANGE_REDUCED_HYPERBOLIC_F32, 2,
+            LOOM_WASM_MATH_CONSTRAINT_ELEMENT_NATIVE_FLOAT),
         [LOOM_TARGET_MATH_OP_SINF] = LOOM_WASM_MATH_SPAN(
             0, 0, LOOM_WASM_MATH_CONSTRAINT_RADIANS_BINARY32),
         [LOOM_TARGET_MATH_OP_COSF] = LOOM_WASM_MATH_SPAN(

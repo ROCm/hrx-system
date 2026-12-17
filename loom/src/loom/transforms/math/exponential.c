@@ -232,11 +232,11 @@ iree_status_t loom_math_build_exponential_product(
 
 // The leading product is exact throughout the finite reconstruction range.
 static iree_status_t loom_math_exponential_residual(
-    loom_math_evaluation_t* evaluation, bool wide,
+    loom_math_evaluation_t* evaluation, bool wide, double step,
     loom_math_exponential_value_t input, loom_math_exponential_value_t exponent,
     loom_math_exponential_value_t* out_residual) {
-  const double leading = wide ? 0x1.62e42fep-1 : 0x1.62e4p-1;
-  const double trailing = wide ? 0x1.f473de6af278fp-30 : 0x1.7f7d1cp-20;
+  const double leading = step * loom_math_ln2_high(wide);
+  const double trailing = step * loom_math_ln2_low(wide);
   if (loom_math_packet_uses_split_products(evaluation)) {
     return loom_math_packet_reduce_multiple(evaluation, input, exponent,
                                             (float)leading, (float)trailing,
@@ -278,8 +278,8 @@ iree_status_t loom_math_exponential_nonpositive(
       evaluation, &input, &log2_e, &grid, &rounded));
   loom_math_exponential_value_t exponent, residual, factor;
   LOOM_EXP_STEP(SUBF, rounded, grid, exponent);
-  IREE_RETURN_IF_ERROR(loom_math_exponential_residual(evaluation, wide, input,
-                                                      exponent, &residual));
+  IREE_RETURN_IF_ERROR(loom_math_exponential_residual(
+      evaluation, wide, 1.0, input, exponent, &residual));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_shifted_encoding(
       evaluation, &rounded, wide ? 52 : 23, &factor));
 
@@ -347,8 +347,8 @@ static iree_status_t loom_math_exponential_reduce(
                                              LOOM_MATH_EVALUATION_BINARY_MULF,
                                              &fraction, &ln_two, out_residual);
   }
-  return loom_math_exponential_residual(arithmetic, wide, input, *out_exponent,
-                                        out_residual);
+  return loom_math_exponential_residual(arithmetic, wide, 1.0, input,
+                                        *out_exponent, out_residual);
 }
 
 // Write |x| = k*ln(2) + r. If exp(r) = 1 + r + t*(P(t) + r*Q(t)),
@@ -391,8 +391,8 @@ static iree_status_t loom_math_build_hyperbolic(
   LOOM_EXP_STEP(ADDF, scaled, grid, rounded);
   loom_math_exponential_value_t exponent, residual, field;
   LOOM_EXP_STEP(SUBF, rounded, grid, exponent);
-  IREE_RETURN_IF_ERROR(loom_math_exponential_residual(evaluation, wide, input,
-                                                      exponent, &residual));
+  IREE_RETURN_IF_ERROR(loom_math_exponential_residual(
+      evaluation, wide, 1.0, input, exponent, &residual));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_shifted_encoding(
       evaluation, &rounded, wide ? 52 : 23, &field));
 
@@ -488,6 +488,95 @@ static iree_status_t loom_math_build_hyperbolic(
   return loom_math_evaluation_build_select(
       evaluation, regular, &result, odd ? &evaluation->input : &magnitude,
       out_value);
+}
+
+// Write x = k*ln(2)/2 + r, p = 2^-k, and t = tanh(r). The addition
+// formula gives tanh(x) = B + p*((3-p)*t-B)/(1+p+B*t) for B = 1-p.
+// This reduces to t when k = 0. Bias the intervals by 3/8 to delay the
+// first change of center, where subtracting from B would lose accuracy.
+iree_status_t loom_math_build_reduced_tanh(
+    loom_math_evaluation_t* evaluation,
+    loom_math_exponential_value_t* out_value) {
+  const bool wide =
+      loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
+  loom_math_exponential_value_t magnitude, input;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+      evaluation, LOOM_MATH_EVALUATION_UNARY_ABSF, &evaluation->input,
+      &magnitude));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_capped_magnitude(
+      evaluation, &magnitude, wide ? 22 : 11, &input));
+
+  // The same rounded integer supplies k and the biased exponent of p.
+  loom_math_exponential_value_t slope, shift, grid, scaled, rounded;
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, -2 * kLog2E, &slope));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 0.375, &shift));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, wide ? 0x1.8p52 + 1023 : 0x1.8p23 + 127, &grid));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+      evaluation, &input, &slope, &shift, &scaled));
+  LOOM_EXP_STEP(ADDF, grid, scaled, rounded);
+  loom_math_exponential_value_t k, power, residual;
+  LOOM_EXP_STEP(SUBF, grid, rounded, k);
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_shifted_encoding(
+      evaluation, &rounded, wide ? 52 : 23, &power));
+  IREE_RETURN_IF_ERROR(loom_math_exponential_residual(evaluation, wide, 0.5,
+                                                      input, k, &residual));
+
+  // Interpolate (tanh(r)/r-1)/r^2 at the Chebyshev roots in r^2 on
+  // [0, 3/32]. Before rounding, the relative error in t is below
+  // 0.005 epsilon in binary32 and 0.020 epsilon in binary64.
+  static const double kBinary32[] = {
+      -0x1.555556p-2,
+      0x1.11102ep-3,
+      -0x1.b95cbap-5,
+      0x1.4c7168p-6,
+  };
+  static const double kBinary64[] = {
+      -0x1.5555555555555p-2,  0x1.11111111109ddp-3,  -0x1.ba1ba1b88787bp-5,
+      0x1.664f47748f652p-6,   -0x1.226ddc79d094dp-7, 0x1.d6b3f367974a5p-9,
+      -0x1.7a745e1ff6089p-10, 0x1.0a4aca7fd3ab7p-11,
+  };
+  loom_math_exponential_value_t square, cubic, polynomial, t;
+  LOOM_EXP_STEP(MULF, residual, residual, square);
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(
+      evaluation, &square, wide ? kBinary64 : kBinary32,
+      wide ? IREE_ARRAYSIZE(kBinary64) : IREE_ARRAYSIZE(kBinary32),
+      &polynomial));
+  LOOM_EXP_STEP(MULF, square, residual, cubic);
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+      evaluation, &cubic, &polynomial, &residual, &t));
+
+  loom_math_exponential_value_t one, three, center, negative_center, factor;
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 1, &one));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 3, &three));
+  LOOM_EXP_STEP(SUBF, one, power, center);
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+      evaluation, LOOM_MATH_EVALUATION_UNARY_NEGF, &center, &negative_center));
+  LOOM_EXP_STEP(SUBF, three, power, factor);
+  loom_math_exponential_value_t numerator, denominator, result;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+      evaluation, &factor, &t, &negative_center, &numerator));
+  LOOM_EXP_STEP(MULF, power, numerator, numerator);
+  LOOM_EXP_STEP(ADDF, one, power, denominator);
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+      evaluation, &center, &t, &denominator, &denominator));
+  LOOM_EXP_STEP(DIVF, numerator, denominator, result);
+  LOOM_EXP_STEP(ADDF, center, result, result);
+  LOOM_EXP_STEP(COPYSIGNF, result, evaluation->input, result);
+  // Tiny inputs round to themselves. NaNs are unordered and take the
+  // same path. Either infinity uses the signed saturated result.
+  loom_math_exponential_value_t tiny;
+  loom_value_id_t regular;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, wide ? 0x1p-27 : 0x1p-12, &tiny));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
+      evaluation, &magnitude, &tiny, &regular));
+  return loom_math_evaluation_build_select(evaluation, regular, &result,
+                                           &evaluation->input, out_value);
 }
 #undef LOOM_EXP_STEP
 

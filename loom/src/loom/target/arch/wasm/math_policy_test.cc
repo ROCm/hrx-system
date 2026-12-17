@@ -80,49 +80,23 @@ TEST(MathPolicyTest, ElementaryFamilies) {
           };
           loom_target_math_policy_decision_t decision = {};
           loom_target_math_policy_query(policy, &query, &decision);
-          if (activation_recipe != LOOM_TARGET_MATH_RECIPE_UNKNOWN) {
-            if (operation == LOOM_TARGET_MATH_OP_TANHF &&
-                (element == LOOM_SCALAR_TYPE_F64 ||
-                 !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN))) {
-              EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
-            } else if (element == LOOM_SCALAR_TYPE_F64) {
-              EXPECT_EQ(decision.action,
-                        LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
-              EXPECT_EQ(decision.recipe,
-                        LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION);
-              EXPECT_EQ(decision.evaluation.kind,
-                        LOOM_TARGET_MATH_EVALUATION_SOURCE);
-              EXPECT_EQ(decision.recipe_fastmath_flags, 0);
-            } else {
-              EXPECT_EQ(decision.action,
-                        LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
-              EXPECT_EQ(decision.recipe, activation_recipe);
-              EXPECT_EQ(decision.evaluation.kind,
-                        LOOM_TARGET_MATH_EVALUATION_WIDENED);
-              EXPECT_EQ(decision.evaluation.accumulator_element_type,
-                        LOOM_SCALAR_TYPE_F32);
-              EXPECT_EQ(decision.recipe_fastmath_flags, 0);
-            }
-            continue;
-          }
-
-          if (inverse) {
-            if (element == LOOM_SCALAR_TYPE_F64 ||
-                !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)) {
-              EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
-              const auto key = loom_target_math_policy_constraint_key(
-                  policy, decision.constraint);
-              EXPECT_EQ(std::string_view(key.data, key.size),
-                        element == LOOM_SCALAR_TYPE_F64
-                            ? "math.inverse_hyperbolic.f32_evaluation"
-                            : "math.inverse_hyperbolic.afn");
-              continue;
-            }
+          if (inverse || activation_recipe != LOOM_TARGET_MATH_RECIPE_UNKNOWN) {
+            const bool wide = element == LOOM_SCALAR_TYPE_F64;
+            const bool hyperbolic =
+                inverse || operation == LOOM_TARGET_MATH_OP_TANHF;
+            const bool reduced =
+                hyperbolic &&
+                (wide || !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN));
+            const auto recipe =
+                reduced   ? LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC
+                : wide    ? LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION
+                : inverse ? LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32
+                          : activation_recipe;
             EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
-            EXPECT_EQ(decision.recipe,
-                      LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32);
+            EXPECT_EQ(decision.recipe, recipe);
             EXPECT_EQ(decision.recipe_fastmath_flags, 0);
-            if (element == LOOM_SCALAR_TYPE_F32) {
+            if (wide ||
+                (inverse && !reduced && element == LOOM_SCALAR_TYPE_F32)) {
               EXPECT_EQ(decision.evaluation.kind,
                         LOOM_TARGET_MATH_EVALUATION_SOURCE);
             } else {

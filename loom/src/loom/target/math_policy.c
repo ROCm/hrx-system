@@ -475,6 +475,8 @@ bool loom_target_math_policy_prefers_fma(
   _(CUBE_ROOT, recipe_cube_root, "cube-root")                                  \
   _(RANGE_REDUCED_ACTIVATION, recipe_range_reduced_activation,                 \
     "range-reduced-activation")                                                \
+  _(RANGE_REDUCED_HYPERBOLIC, recipe_range_reduced_hyperbolic,                 \
+    "range-reduced-hyperbolic")                                                \
   _(RSQRT_NEWTON_ONE, recipe_rsqrt_newton_one, "rsqrt-newton-one")             \
   _(RSQRT_NEWTON_TWO, recipe_rsqrt_newton_two, "rsqrt-newton-two")             \
   _(TRIGONOMETRIC_F32, recipe_trigonometric_f32, "trigonometric-f32")          \

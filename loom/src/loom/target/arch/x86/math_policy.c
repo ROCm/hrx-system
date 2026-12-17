@@ -50,7 +50,6 @@ static const uint64_t kX86MathTargetFeatureMasks[] = {
 #define LOOM_X86_MATH_CONSTRAINTS(_)                                         \
   _(RECIPE_EXTENDED_POWER, recipe_extended_power,                            \
     "math.recipe.extended_power")                                            \
-  _(ELEMENT_F32, element_f32, "math.element.f32")                            \
   _(ELEMENT_NATIVE_FLOAT, element_native_float, "math.element.native_float") \
   _(OP_NATIVE_FLOAT, op_native_float, "math.op.native_float")                \
   _(OP_NATIVE_RSQRT_ESTIMATE, op_native_rsqrt_estimate,                      \
@@ -97,11 +96,8 @@ static const uint64_t kX86MathTargetFeatureMasks[] = {
   _(RECIPE_SIN_TURNS_F32, recipe_sin_turns_f32, "math.recipe.sin_turns_f32") \
   _(RECIPE_TANH_RATIONAL_F32, recipe_tanh_rational_f32,                      \
     "math.recipe.tanh_rational_f32")                                         \
-  _(ACTIVATION_AFN, activation_afn, "math.activation.afn")                   \
-  _(INVERSE_HYPERBOLIC_AFN, inverse_hyperbolic_afn,                          \
-    "math.inverse_hyperbolic.afn")                                           \
-  _(INVERSE_HYPERBOLIC_F32_EVALUATION, inverse_hyperbolic_f32_evaluation,    \
-    "math.inverse_hyperbolic.f32_evaluation")                                \
+  _(RECIPE_RANGE_REDUCED_HYPERBOLIC, recipe_range_reduced_hyperbolic,        \
+    "math.recipe.range_reduced_hyperbolic")                                  \
   _(RECIPE_INVERSE_HYPERBOLIC_F32, recipe_inverse_hyperbolic_f32,            \
     "math.recipe.inverse_hyperbolic_f32")
 
@@ -173,7 +169,7 @@ static const loom_target_math_evaluation_t kX86MathEvaluations[] = {
       LOOM_X86_MATH_CONSTRAINT_##recipe_constraint_,                          \
       LOOM_X86_MATH_CONSTRAINT_##exact_constraint_)
 
-#define LOOM_X86_MATH_F32_RECIPE_RULE(op_, recipe_, required_, permission_)   \
+#define LOOM_X86_MATH_F32_RECIPE_RULE(op_, recipe_, required_)                \
   [LOOM_TARGET_MATH_OP_##op_] = LOOM_TARGET_MATH_POLICY_DIRECT_RULE(          \
       LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16,             \
       LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,                                   \
@@ -182,7 +178,7 @@ static const loom_target_math_evaluation_t kX86MathEvaluations[] = {
       LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,                                    \
       LOOM_X86_MATH_EVALUATION_WIDENED_F32,                                   \
       LOOM_X86_MATH_CONSTRAINT_RECIPE_##recipe_,                              \
-      LOOM_X86_MATH_CONSTRAINT_##permission_)
+      LOOM_X86_MATH_CONSTRAINT_NONE)
 
 static const loom_target_math_policy_direct_rule_t
     kX86MathDirectRules[LOOM_TARGET_MATH_OP_COUNT] = {
@@ -217,24 +213,23 @@ static const loom_target_math_policy_direct_rule_t
             LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
             LOOM_X86_MATH_CONSTRAINT_OP_NATIVE_RSQRT_ESTIMATE,
             LOOM_X86_MATH_CONSTRAINT_NONE),
-        LOOM_X86_MATH_F32_RECIPE_RULE(ASINF, INVERSE_TRIGONOMETRY, NONE, NONE),
-        LOOM_X86_MATH_F32_RECIPE_RULE(ACOSF, INVERSE_TRIGONOMETRY, NONE, NONE),
-        LOOM_X86_MATH_F32_RECIPE_RULE(ATANF, INVERSE_TRIGONOMETRY, NONE, NONE),
-        LOOM_X86_MATH_F32_RECIPE_RULE(ATAN2F, INVERSE_TRIGONOMETRY, NONE, NONE),
-        LOOM_X86_MATH_F32_RECIPE_RULE(CBRTF, CUBE_ROOT, NONE, NONE),
-        LOOM_X86_MATH_F32_RECIPE_RULE(ERFF, ERF, NONE, NONE),
-        LOOM_X86_MATH_F32_RECIPE_RULE(ERFCF, SCALED_ERFC, NONE, NONE),
-        LOOM_X86_MATH_F32_RECIPE_RULE(GELUF_ERF, SCALED_ERFC, NONE, NONE),
-        LOOM_X86_MATH_F32_RECIPE_RULE(LOGISTICF, RANGE_REDUCED_ACTIVATION, NONE,
+        LOOM_X86_MATH_F32_RECIPE_RULE(ASINF, INVERSE_TRIGONOMETRY, NONE),
+        LOOM_X86_MATH_F32_RECIPE_RULE(ACOSF, INVERSE_TRIGONOMETRY, NONE),
+        LOOM_X86_MATH_F32_RECIPE_RULE(ATANF, INVERSE_TRIGONOMETRY, NONE),
+        LOOM_X86_MATH_F32_RECIPE_RULE(ATAN2F, INVERSE_TRIGONOMETRY, NONE),
+        LOOM_X86_MATH_F32_RECIPE_RULE(CBRTF, CUBE_ROOT, NONE),
+        LOOM_X86_MATH_F32_RECIPE_RULE(ERFF, ERF, NONE),
+        LOOM_X86_MATH_F32_RECIPE_RULE(ERFCF, SCALED_ERFC, NONE),
+        LOOM_X86_MATH_F32_RECIPE_RULE(GELUF_ERF, SCALED_ERFC, NONE),
+        LOOM_X86_MATH_F32_RECIPE_RULE(LOGISTICF, RANGE_REDUCED_ACTIVATION,
                                       NONE),
-        LOOM_X86_MATH_F32_RECIPE_RULE(SOFTPLUSF, RANGE_REDUCED_ACTIVATION, NONE,
+        LOOM_X86_MATH_F32_RECIPE_RULE(SOFTPLUSF, RANGE_REDUCED_ACTIVATION,
                                       NONE),
-        LOOM_X86_MATH_F32_RECIPE_RULE(SILUF, SILU_LOGISTIC_F32, NONE, NONE),
+        LOOM_X86_MATH_F32_RECIPE_RULE(SILUF, SILU_LOGISTIC_F32, NONE),
         LOOM_X86_MATH_APPROXIMATE_RULE(EXPF, EXP_EXP2_F32, RECIPE_EXP_EXP2_F32,
                                        NONE),
-        LOOM_X86_MATH_F32_RECIPE_RULE(GELUF_TANH, GELU_TANH_F32, NONE, NONE),
-        LOOM_X86_MATH_F32_RECIPE_RULE(GELUF_LOGISTIC, GELU_LOGISTIC_F32, NONE,
-                                      NONE),
+        LOOM_X86_MATH_F32_RECIPE_RULE(GELUF_TANH, GELU_TANH_F32, NONE),
+        LOOM_X86_MATH_F32_RECIPE_RULE(GELUF_LOGISTIC, GELU_LOGISTIC_F32, NONE),
         LOOM_X86_MATH_APPROXIMATE_RULE(SINF, SIN_TURNS_F32,
                                        RECIPE_SIN_TURNS_F32, NONE),
         LOOM_X86_MATH_APPROXIMATE_RULE(SINPIF, SIN_TURNS_F32,
@@ -247,8 +242,7 @@ static const loom_target_math_policy_direct_rule_t
                                        RECIPE_APPROXIMATE_SIN_TURNS_F32, NONE),
         LOOM_X86_MATH_APPROXIMATE_RULE(COSTURNSF, APPROXIMATE_COS_TURNS_F32,
                                        RECIPE_APPROXIMATE_COS_TURNS_F32, NONE),
-        LOOM_X86_MATH_F32_RECIPE_RULE(TANHF, TANH_RATIONAL_F32, AFN,
-                                      ACTIVATION_AFN),
+        LOOM_X86_MATH_F32_RECIPE_RULE(TANHF, TANH_RATIONAL_F32, AFN),
         LOOM_X86_MATH_APPROXIMATE_RULE(EXP2F, APPROXIMATE_EXP2_F32,
                                        RECIPE_APPROXIMATE_EXP2_F32, NONE),
 #define LOOM_X86_MATH_LOGARITHM_RULE(op_)                      \
@@ -264,10 +258,9 @@ static const loom_target_math_policy_direct_rule_t
         LOOM_X86_MATH_LOGARITHM_RULE(LOG10F),
         LOOM_X86_MATH_LOGARITHM_RULE(LOG1PF),
 #undef LOOM_X86_MATH_LOGARITHM_RULE
-#define LOOM_X86_MATH_INVERSE_RULE(op_)                         \
-  LOOM_X86_MATH_APPROXIMATE_RULE(op_, INVERSE_HYPERBOLIC_F32,   \
-                                 RECIPE_INVERSE_HYPERBOLIC_F32, \
-                                 INVERSE_HYPERBOLIC_AFN)
+#define LOOM_X86_MATH_INVERSE_RULE(op_)                       \
+  LOOM_X86_MATH_APPROXIMATE_RULE(op_, INVERSE_HYPERBOLIC_F32, \
+                                 RECIPE_INVERSE_HYPERBOLIC_F32, NONE)
         LOOM_X86_MATH_INVERSE_RULE(ASINHF),
         LOOM_X86_MATH_INVERSE_RULE(ACOSHF),
         LOOM_X86_MATH_INVERSE_RULE(ATANHF),
@@ -323,6 +316,8 @@ enum loom_x86_math_rule_e {
   LOOM_X86_MATH_RULE_ROOT_EXP_WIDEN,
   LOOM_X86_MATH_RULE_EXPONENTIAL,
   LOOM_X86_MATH_RULE_INVERSE_NARROW,
+  LOOM_X86_MATH_RULE_RANGE_REDUCED_HYPERBOLIC_F32,
+  LOOM_X86_MATH_RULE_RANGE_REDUCED_HYPERBOLIC_F64,
   LOOM_X86_MATH_RULE_INVERSE_TRIGONOMETRY_F64,
   LOOM_X86_MATH_RULE_CUBE_ROOT_F64,
   LOOM_X86_MATH_RULE_ERF_F64,
@@ -346,6 +341,7 @@ static const loom_target_math_policy_rule_t
         LOOM_X86_MATH_F64_RECIPE_RULE(ERF, NONE),
         LOOM_X86_MATH_F64_RECIPE_RULE(SCALED_ERFC, NONE),
         LOOM_X86_MATH_F64_RECIPE_RULE(RANGE_REDUCED_ACTIVATION, NONE),
+        LOOM_X86_MATH_F64_RECIPE_RULE(RANGE_REDUCED_HYPERBOLIC, NONE),
 #undef LOOM_X86_MATH_F64_RECIPE_RULE
         [LOOM_X86_MATH_RULE_F16_REMAINDER] =
             {
@@ -528,8 +524,16 @@ static const loom_target_math_policy_rule_t
                 .evaluation = LOOM_X86_MATH_EVALUATION_WIDENED_F32,
                 .decision_constraint =
                     LOOM_X86_MATH_CONSTRAINT_RECIPE_INVERSE_HYPERBOLIC_F32,
-                .permission_constraint =
-                    LOOM_X86_MATH_CONSTRAINT_INVERSE_HYPERBOLIC_AFN,
+            },
+        [LOOM_X86_MATH_RULE_RANGE_REDUCED_HYPERBOLIC_F32] =
+            {
+                .match = {.element_types = LOOM_SCALAR_TYPE_SET_F32 |
+                                           LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
+                          .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL},
+                .recipe = LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC,
+                .evaluation = LOOM_X86_MATH_EVALUATION_WIDENED_F32,
+                .decision_constraint =
+                    LOOM_X86_MATH_CONSTRAINT_RECIPE_RANGE_REDUCED_HYPERBOLIC,
             },
 };
 
@@ -560,14 +564,16 @@ static const loom_target_math_policy_rule_span_t
         LOOM_X86_MATH_F64_RECIPE_SPAN(GELUF_TANH, RANGE_REDUCED_ACTIVATION),
         LOOM_X86_MATH_F64_RECIPE_SPAN(GELUF_LOGISTIC, RANGE_REDUCED_ACTIVATION),
 #undef LOOM_X86_MATH_F64_RECIPE_SPAN
-#define LOOM_X86_MATH_INVERSE_SPAN          \
-  LOOM_X86_MATH_SPAN(                       \
-      LOOM_X86_MATH_RULE_INVERSE_NARROW, 1, \
-      LOOM_X86_MATH_CONSTRAINT_INVERSE_HYPERBOLIC_F32_EVALUATION)
+#define LOOM_X86_MATH_INVERSE_SPAN                         \
+  LOOM_X86_MATH_SPAN(LOOM_X86_MATH_RULE_INVERSE_NARROW, 3, \
+                     LOOM_X86_MATH_CONSTRAINT_ELEMENT_NATIVE_FLOAT)
         [LOOM_TARGET_MATH_OP_ASINHF] = LOOM_X86_MATH_INVERSE_SPAN,
         [LOOM_TARGET_MATH_OP_ACOSHF] = LOOM_X86_MATH_INVERSE_SPAN,
         [LOOM_TARGET_MATH_OP_ATANHF] = LOOM_X86_MATH_INVERSE_SPAN,
 #undef LOOM_X86_MATH_INVERSE_SPAN
+        [LOOM_TARGET_MATH_OP_TANHF] = LOOM_X86_MATH_SPAN(
+            LOOM_X86_MATH_RULE_RANGE_REDUCED_HYPERBOLIC_F32, 2,
+            LOOM_X86_MATH_CONSTRAINT_ELEMENT_NATIVE_FLOAT),
         [LOOM_TARGET_MATH_OP_REMF] =
             LOOM_X86_MATH_SPAN(LOOM_X86_MATH_RULE_F16_REMAINDER, 1,
                                LOOM_X86_MATH_CONSTRAINT_OP_SUPPORTED),
@@ -598,11 +604,6 @@ static const loom_target_math_policy_rule_span_t
                                LOOM_X86_MATH_RULE_ROOT_EXP_WIDEN -
                                    LOOM_X86_MATH_RULE_RSQRT_ESTIMATE_F64 + 1,
                                LOOM_X86_MATH_CONSTRAINT_ELEMENT_NATIVE_FLOAT),
-#define LOOM_X86_MATH_F32_SPAN(op_) \
-  [LOOM_TARGET_MATH_OP_##op_] =     \
-      LOOM_X86_MATH_SPAN(0, 0, LOOM_X86_MATH_CONSTRAINT_ELEMENT_F32)
-        LOOM_X86_MATH_F32_SPAN(TANHF),
-#undef LOOM_X86_MATH_F32_SPAN
 #define LOOM_X86_MATH_PERIODIC_SPAN(op_)                     \
   [LOOM_TARGET_MATH_OP_##op_] =                              \
       LOOM_X86_MATH_SPAN(LOOM_X86_MATH_RULE_WIDEN_NARROW, 2, \

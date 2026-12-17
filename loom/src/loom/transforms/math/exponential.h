@@ -14,6 +14,16 @@
 extern "C" {
 #endif
 
+// The leading part times any binary32 or binary64 exponent is exact.
+// Round the residual independently in the same working precision.
+static inline double loom_math_ln2_high(bool wide) {
+  return wide ? 0x1.62e42fep-1 : 0x1.62e4p-1;
+}
+
+static inline double loom_math_ln2_low(bool wide) {
+  return wide ? 0x1.f473de6af278fp-30 : 0x1.7f7d1cp-20;
+}
+
 // Scales native exp2 when the input can produce a subnormal result.
 iree_status_t loom_math_build_gradual_exp2_f32(
     loom_math_evaluation_t* evaluation, loom_value_facts_t input_facts,
@@ -58,6 +68,11 @@ iree_status_t loom_math_exponential_apply_scale(
 iree_status_t loom_math_build_exponential_product(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t exponent,
     loom_math_expansion_t logarithm, bool fused, double max_abs_product,
+    loom_math_evaluation_value_t* out_value);
+
+// Evaluates ordinary tanh about multiples of half log(2).
+iree_status_t loom_math_build_reduced_tanh(
+    loom_math_evaluation_t* evaluation,
     loom_math_evaluation_value_t* out_value);
 
 // Evaluates exp, exp2, expm1, sinh, or cosh in binary32 or binary64.

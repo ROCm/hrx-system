@@ -34,16 +34,6 @@ func.def target(@target) @unresolved_apply_rejected_at_source_low(%value: i32) -
 
 spirv.target<vulkan1_3> @target
 
-func.def target(@target) @tanh_requires_approximation_permission(%input: f32) -> (f32) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.tanhf", phase_name="legalize-math", policy_name="spirv-math", math_op="tanhf", lane_domain="scalar", element_type="f32", constraint_key="math.activation.afn"}
-  %result = scalar.tanhf %input : f32
-  func.return %result : f32
-}
-
-// ====
-
-spirv.target<vulkan1_3> @target
-
 func.def target(@target) @fp8_arithmetic_requires_int8(%lhs: f8E4M3, %rhs: f8E4M3) -> (f8E4M3) {
   // ERROR@+1: LOWERING/036 {op_name="scalar.addf", element_type="f8E4M3", constraint_key="math.fp8.requires_int8"}
   %result = scalar.addf %lhs, %rhs : f8E4M3
