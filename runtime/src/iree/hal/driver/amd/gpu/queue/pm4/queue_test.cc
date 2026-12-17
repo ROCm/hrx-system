@@ -644,7 +644,8 @@ class KernelQueueTest : public MemoryBackendTest {
     }
   }
 
-  iree_hal_amd_gpu_completion_wait_t Poll(uint32_t index) {
+  iree_hal_amd_gpu_completion_wait_t Poll(
+      uint32_t index, amdf_status_t wait_status = AMDF_STATUS_OK) {
     auto source = iree_hal_amd_gpu_pm4_queue_completion_source(queues_[index]);
     bool ready = true;
     iree_hal_amd_gpu_completion_wait_t wait = {};
@@ -656,8 +657,7 @@ class KernelQueueTest : public MemoryBackendTest {
           .fn = source.fn,
       };
       wait = {};
-      ready =
-          source.fn(source.user_data, AMDF_STATUS_OK, &scope, &wait, nullptr);
+      ready = source.fn(source.user_data, wait_status, &scope, &wait, nullptr);
       EXPECT_FALSE(iree_hal_amd_gpu_completion_scope_finish(&scope));
       iree_slim_mutex_unlock(&completion_.drain_mutex);
     }
@@ -2031,6 +2031,8 @@ TEST_F(KernelQueueTest, FailureReleasesCapacityWaitersBeforeNativeRetirement) {
             std::string::npos);
   EXPECT_EQ(failure_message_.find("culprit"), std::string::npos);
   EXPECT_EQ(failure_message_.find("originating dispatch"), std::string::npos);
+  // A later wait error must preserve the original loss for issued work.
+  Poll(0, amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL));
   amdf_status_t status = AMDF_STATUS_OK;
   ASSERT_TRUE(iree_hal_amd_gpu_pm4_queue_try_inactivate(queues_[0], &status));
   ASSERT_EQ(status, AMDF_STATUS_OK);

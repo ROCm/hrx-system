@@ -77,9 +77,8 @@ static void iree_hal_amd_gpu_device_failure_join(void* user_data,
   // broadcast has joined before this callback; source-table setters do not
   // observe native state. Native joins need no observer mutex, so publishers
   // and cold acquired-queue releases can make their final host handoffs.
-  iree_status_t status = IREE_HAL_AMD_STATUS_FROM_AMDF(native_error, NULL);
-  const iree_status_code_t code = iree_status_code(status);
-  iree_status_free(status);
+  const iree_status_code_t code =
+      iree_hal_amd_status_code_from_amdf(native_error);
   const amdf_status_t close_status =
       iree_hal_amd_gpu_code_queue_close(failure->code, native_error);
   if (!amdf_status_is_ok(close_status)) {

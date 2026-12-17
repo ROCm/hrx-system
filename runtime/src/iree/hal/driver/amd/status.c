@@ -39,8 +39,7 @@ static iree_status_code_t iree_hal_amd_status_code_from_amdf_api(
   }
 }
 
-static iree_status_code_t iree_hal_amd_status_code_from_amdf(
-    amdf_status_t status) {
+iree_status_code_t iree_hal_amd_status_code_from_amdf(amdf_status_t status) {
   if (amdf_status_is_device_lost(status)) {
     return IREE_STATUS_DATA_LOSS;
   }

@@ -207,6 +207,12 @@ static iree_status_code_t iree_hal_amd_gpu_pm4_feedback_failure(
                                  : IREE_STATUS_OK;
 }
 
+static bool iree_hal_amd_gpu_pm4_has_failed(
+    const iree_hal_amd_gpu_pm4_queue_t* queue) {
+  return iree_atomic_load(&queue->native_failure, iree_memory_order_acquire) ||
+         iree_hal_amd_gpu_pm4_feedback_failure(queue);
+}
+
 static iree_status_t iree_hal_amd_gpu_pm4_check_failure(
     const iree_hal_amd_gpu_pm4_queue_t* queue) {
   IREE_RETURN_IF_ERROR(IREE_HAL_AMD_STATUS_FROM_AMDF(
@@ -292,8 +298,7 @@ static void iree_hal_amd_gpu_pm4_await_capacity(
                        iree_memory_order_acq_rel);
   if ((uint64_t)iree_atomic_load(&queue->completed.count,
                                  iree_memory_order_acquire) != completed ||
-      iree_atomic_load(&queue->native_failure, iree_memory_order_acquire) ||
-      iree_hal_amd_gpu_pm4_feedback_failure(queue)) {
+      iree_hal_amd_gpu_pm4_has_failed(queue)) {
     iree_hal_amd_gpu_pm4_capacity_available(queue);
   }
 }
@@ -1103,8 +1108,7 @@ static void iree_hal_amd_gpu_pm4_enqueue_entry(
   if (iree_hal_amd_gpu_pm4_handoff(
           queue, remainder, result == IREE_HAL_AMD_GPU_PM4_PUBLICATION_CAPACITY,
           completed) ||
-      (iree_atomic_load(&queue->native_failure, iree_memory_order_acquire) ||
-       iree_hal_amd_gpu_pm4_feedback_failure(queue))) {
+      iree_hal_amd_gpu_pm4_has_failed(queue)) {
     iree_hal_amd_gpu_publication_notify(queue->options.publication,
                                         queue->options.source_ordinal);
   }
@@ -1166,11 +1170,9 @@ static bool iree_hal_amd_gpu_pm4_progress(void* user_data) {
   // A completed native callback can return its final queue borrow after the
   // consumer drained its result. That hint must still wake shutdown.
   iree_hal_amd_gpu_pm4_wake_shutdown(queue);
-  iree_status_t failure = iree_hal_amd_gpu_pm4_check_failure(queue);
-  if (!iree_status_is_ok(failure)) {
+  if (iree_hal_amd_gpu_pm4_has_failed(queue)) {
     iree_hal_host_wait_set_cancel(&queue->pending.waits);
   }
-  iree_status_free(failure);
   return more;
 }
 
@@ -1220,9 +1222,10 @@ static bool iree_hal_amd_gpu_pm4_retire(
                                        "GPU completion wait");
     }
     if (iree_hal_amd_gpu_publisher_is_idle(&queue->publisher)) {
-      iree_status_t status = iree_hal_amd_gpu_pm4_check_failure(queue);
-      iree_hal_amd_gpu_pm4_queue_fail_issued(queue, iree_status_code(status));
-      iree_status_free(status);
+      const amdf_status_t failure = (amdf_status_t)iree_atomic_load(
+          &queue->native_failure, iree_memory_order_acquire);
+      iree_hal_amd_gpu_pm4_queue_fail_issued(
+          queue, iree_hal_amd_status_code_from_amdf(failure));
     }
     return false;
   }
@@ -1693,8 +1696,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_submit_dispatch(
     if (iree_hal_amd_gpu_pm4_handoff(
             queue, remainder,
             result == IREE_HAL_AMD_GPU_PM4_PUBLICATION_CAPACITY, completed) ||
-        iree_atomic_load(&queue->native_failure, iree_memory_order_acquire) ||
-        iree_hal_amd_gpu_pm4_feedback_failure(queue)) {
+        iree_hal_amd_gpu_pm4_has_failed(queue)) {
       iree_hal_amd_gpu_publication_notify(queue->options.publication,
                                           queue->options.source_ordinal);
     }

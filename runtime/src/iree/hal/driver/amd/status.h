@@ -20,6 +20,9 @@ extern "C" {
 // Returns the static diagnostic name for a native status domain.
 const char* iree_hal_amd_status_domain_string(amdf_status_domain_t domain);
 
+// Maps the native domain and code without constructing a diagnostic status.
+iree_status_code_t iree_hal_amd_status_code_from_amdf(amdf_status_t status);
+
 // Converts |amdf_status| to an IREE status attributed to |operation|.
 //
 // Success is returned without allocating. Failures preserve the complete

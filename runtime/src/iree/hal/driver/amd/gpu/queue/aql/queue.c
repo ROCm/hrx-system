@@ -592,9 +592,8 @@ void iree_hal_amd_gpu_aql_queue_fail_native(iree_hal_queue_t* base,
                                             const char* operation) {
   iree_hal_amd_gpu_aql_queue_t* queue = (void*)base;
   iree_hal_amd_gpu_context_fail_execution(queue->context, status, operation);
-  iree_status_t hal_status = IREE_HAL_AMD_STATUS_FROM_AMDF(status, NULL);
-  iree_hal_amd_gpu_aql_record_failure(queue, iree_status_code(hal_status));
-  iree_status_free(hal_status);
+  iree_hal_amd_gpu_aql_record_failure(
+      queue, iree_hal_amd_status_code_from_amdf(status));
 }
 
 iree_status_t iree_hal_amd_gpu_aql_queue_set_profile(
