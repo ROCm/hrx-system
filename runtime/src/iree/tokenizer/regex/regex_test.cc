@@ -12,6 +12,7 @@
 
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -29,12 +30,12 @@ namespace {
 // Helper to compile a pattern and verify it succeeds.
 class CompiledPattern {
  public:
-  explicit CompiledPattern(const char* pattern,
+  explicit CompiledPattern(std::string_view pattern,
                            iree_tokenizer_regex_compile_flags_t flags = 0) {
     iree_tokenizer_regex_compile_error_t error = {0};
-    status_ = iree_tokenizer_regex_compile_and_load(IREE_SV(pattern), flags,
-                                                    iree_allocator_system(),
-                                                    &dfa_, &storage_, &error);
+    status_ = iree_tokenizer_regex_compile_and_load(
+        iree_make_string_view(pattern.data(), pattern.size()), flags,
+        iree_allocator_system(), &dfa_, &storage_, &error);
     if (!iree_status_is_ok(status_) && error.message) {
       error_message_ = error.message;
       error_position_ = error.position;
@@ -58,22 +59,23 @@ class CompiledPattern {
   }
 
   // Match collection for easy testing.
-  std::vector<std::pair<size_t, size_t>> FindMatches(const char* text) {
+  std::vector<std::pair<size_t, size_t>> FindMatches(std::string_view text) {
     matches_.clear();
     if (!ok()) {
       return {};
     }
-    IREE_EXPECT_OK(
-        iree_tokenizer_regex_exec(&dfa_, IREE_SV(text), MatchCallback, this));
+    IREE_EXPECT_OK(iree_tokenizer_regex_exec(
+        &dfa_, iree_make_string_view(text.data(), text.size()), MatchCallback,
+        this));
     return matches_;
   }
 
   // Match texts for easy assertions.
-  std::vector<std::string> FindMatchTexts(const char* text) {
+  std::vector<std::string> FindMatchTexts(std::string_view text) {
     auto matches = FindMatches(text);
     std::vector<std::string> result;
     for (auto& m : matches) {
-      result.push_back(std::string(text + m.first, m.second - m.first));
+      result.emplace_back(text.substr(m.first, m.second - m.first));
     }
     return result;
   }
@@ -105,6 +107,97 @@ TEST(Regex, SingleLiteral) {
   auto matches = pat.FindMatchTexts("abc");
   ASSERT_EQ(matches.size(), 1);
   EXPECT_EQ(matches[0], "a");
+}
+
+TEST(Regex, ZeroByteIsLiteralThroughEndOfPattern) {
+  const std::string match("a\0b", 3);
+  const std::string text = "a " + match + " a";
+  for (const std::string& pattern :
+       {match, std::string(R"(a\0b)"), std::string(R"(a\u0000b)")}) {
+    CompiledPattern pat(pattern);
+    ASSERT_TRUE(pat.ok()) << pat.error_message();
+    EXPECT_EQ(pat.FindMatchTexts(text), std::vector<std::string>{match});
+  }
+  CompiledPattern malformed(match + "[");
+  EXPECT_FALSE(malformed.ok());
+}
+
+TEST(Regex, ZeroByteInCharacterClassAndRange) {
+  const std::string match("\0\1\2", 3);
+  for (const std::string& pattern :
+       {std::string("[\0-\2]+", 6), std::string(R"([\0-\u0002]+)")}) {
+    CompiledPattern pat(pattern);
+    ASSERT_TRUE(pat.ok()) << pat.error_message();
+    EXPECT_EQ(pat.FindMatchTexts("a" + match + "b"),
+              std::vector<std::string>{match});
+  }
+  CompiledPattern descending(std::string("[a-\0]", 5));
+  EXPECT_FALSE(descending.ok());
+}
+
+TEST(Regex, Utf8LiteralIsOneExactAtom) {
+  for (const std::string& atom :
+       {std::string("é"), std::string("中"), std::string("😀"),
+        std::string("\xEF\xBF\xBD")}) {
+    CompiledPattern pat(atom + "{2}");
+    ASSERT_TRUE(pat.ok()) << pat.error_message();
+    EXPECT_EQ(pat.FindMatchTexts("x" + atom + "y" + atom + atom + "z"),
+              std::vector<std::string>{atom + atom});
+  }
+}
+
+TEST(Regex, UnicodeRangeEndpointsUseTheSameScalars) {
+  for (const char* pattern :
+       {"[α-δ]+", R"([\u03B1-δ]+)", R"([α-\u03B4]+)", R"([\u03B1-\u03B4]+)"}) {
+    CompiledPattern pat(pattern);
+    ASSERT_TRUE(pat.ok()) << pat.error_message();
+    EXPECT_EQ(pat.FindMatchTexts("-αβγδε-"), std::vector<std::string>{"αβγδ"})
+        << pattern;
+  }
+}
+
+TEST(Regex, NulAtEitherPatternBoundary) {
+  const std::string zero(1, '\0');
+  for (const std::string& pattern : {zero, zero + "a", "a" + zero}) {
+    CompiledPattern pat(pattern);
+    ASSERT_TRUE(pat.ok()) << pat.error_message();
+    EXPECT_EQ(pat.FindMatchTexts("b" + pattern + "b"),
+              std::vector<std::string>{pattern});
+  }
+  CompiledPattern property(std::string("[\\p{L") + zero + "}]");
+  EXPECT_EQ(property.status_code(), IREE_STATUS_INVALID_ARGUMENT);
+}
+
+TEST(Regex, EscapedControlCharactersAndTerminalHyphen) {
+  CompiledPattern pat(R"([\a\e\0-]+)");
+  ASSERT_TRUE(pat.ok()) << pat.error_message();
+  const std::string controls("\a\x1B\0-", 4);
+  EXPECT_EQ(pat.FindMatchTexts("a" + controls + "e"),
+            std::vector<std::string>{controls});
+}
+
+TEST(Regex, NestedClassesDoNotJoinRangeEndpoints) {
+  CompiledPattern pat("[[α]-δ]+");
+  ASSERT_TRUE(pat.ok()) << pat.error_message();
+  EXPECT_EQ(pat.FindMatchTexts("βα-δγ"), std::vector<std::string>{"α-δ"});
+  CompiledPattern supplementary("[😀-😃]+");
+  ASSERT_TRUE(supplementary.ok()) << supplementary.error_message();
+  EXPECT_EQ(supplementary.FindMatchTexts("a😀😁😂😃😄"),
+            std::vector<std::string>{"😀😁😂😃"});
+}
+
+TEST(Regex, GeneralCategoriesMatchAloneAndInClasses) {
+  const std::string text = std::string("a9_ $") + '\0' + "é９。€\xCC\x81";
+  for (const char* name : {"L", "N", "P", "M", "S", "Z", "C"}) {
+    const std::string property = std::string("\\p{") + name + "}";
+    CompiledPattern standalone(property + "+");
+    CompiledPattern bracketed("[" + property + "]+");
+    ASSERT_TRUE(standalone.ok()) << standalone.error_message();
+    ASSERT_TRUE(bracketed.ok()) << bracketed.error_message();
+    const auto expected = standalone.FindMatches(text);
+    EXPECT_FALSE(expected.empty()) << property;
+    EXPECT_EQ(expected, bracketed.FindMatches(text)) << property;
+  }
 }
 
 TEST(Regex, MultipleLiterals) {
@@ -1005,6 +1098,17 @@ TEST(Regex, BothAnchorsFullMatch) {
   // Should NOT match with both.
   matches = pat.FindMatchTexts("xabcy");
   EXPECT_EQ(matches.size(), 0);
+}
+
+TEST(Regex, AnchoredRepetitionCanStartWithOnlyExactRanges) {
+  for (const std::string& atom :
+       {std::string("é"), std::string("α"), std::string("😀")}) {
+    CompiledPattern pattern("^" + atom + "*$");
+    ASSERT_TRUE(pattern.ok()) << pattern.error_message();
+    EXPECT_EQ(pattern.FindMatchTexts(atom + atom),
+              std::vector<std::string>{atom + atom});
+    EXPECT_TRUE(pattern.FindMatchTexts(atom + "a").empty());
+  }
 }
 
 TEST(Regex, StartAnchorWithQuantifier) {

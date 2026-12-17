@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include "iree/base/api.h"
+#include "iree/base/internal/unicode.h"
 #include "iree/tokenizer/regex/compile.h"
 #include "iree/tokenizer/regex/exec.h"
 
@@ -69,32 +70,27 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       iree_allocator_system(), &dfa_data, &dfa_size, &compile_error);
 
   if (!iree_status_is_ok(status)) {
-    // Compilation failed - expected for malformed patterns.
     iree_status_ignore(status);
+    // A rejected pattern must leave no partial result and its diagnostic
+    // must refer to bytes within the original input (or its end).
+    if (dfa_data || dfa_size || !compile_error.message ||
+        compile_error.position > pattern.size ||
+        compile_error.length > pattern.size - compile_error.position) {
+      iree_abort();
+    }
     return 0;
+  }
+  if (!iree_unicode_utf8_validate(pattern)) {
+    iree_abort();
   }
 
   //===--------------------------------------------------------------------===//
-  // Test 2: Load and validate DFA
+  // Test 2: Every successful compilation must pass the validating loader.
   //===--------------------------------------------------------------------===//
 
   iree_tokenizer_regex_dfa_t dfa;
-  status = iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(dfa_data, dfa_size), &dfa);
-  if (!iree_status_is_ok(status)) {
-    // Load failed - internal error, should not happen.
-    iree_status_ignore(status);
-    iree_allocator_free(iree_allocator_system(), dfa_data);
-    return 0;
-  }
-
-  // Validate the DFA for internal consistency.
-  status = iree_tokenizer_regex_dfa_validate(&dfa);
-  if (!iree_status_is_ok(status)) {
-    iree_status_ignore(status);
-    iree_allocator_free(iree_allocator_system(), dfa_data);
-    return 0;
-  }
+  IREE_CHECK_OK(iree_tokenizer_regex_dfa_load(
+      iree_make_const_byte_span(dfa_data, dfa_size), &dfa));
 
   //===--------------------------------------------------------------------===//
   // Test 3: Execute DFA on input (streaming mode)

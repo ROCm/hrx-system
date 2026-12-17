@@ -6,7 +6,6 @@
 
 #include "iree/tokenizer/regex/internal/lexer.h"
 
-#include <ctype.h>
 #include <string.h>
 
 #include "iree/base/internal/unicode.h"
@@ -18,10 +17,6 @@
 
 // Set bitmap bit for byte value.
 #define BITMAP_SET(bitmap, byte) ((bitmap)[(byte) >> 3] |= (1u << ((byte) & 7)))
-
-// Test bitmap bit for byte value.
-#define BITMAP_TEST(bitmap, byte) \
-  (((bitmap)[(byte) >> 3] & (1u << ((byte) & 7))) != 0)
 
 //===----------------------------------------------------------------------===//
 // Character Class Range Utilities
@@ -54,23 +49,6 @@ static bool iree_tokenizer_regex_insert_sorted_range(
   ranges[insert_pos].end = end;
   ++(*range_count);
   return true;
-}
-
-// Adds a single codepoint to the character class.
-// ASCII codepoints (< 0x80) are added to the bitmap.
-// Non-ASCII codepoints are added as single-element ranges for exact matching.
-// Returns true on success, false if adding a non-ASCII codepoint exceeds the
-// 4-range limit.
-static bool iree_tokenizer_regex_char_class_add_codepoint(
-    uint8_t* bitmap, iree_tokenizer_regex_codepoint_range_t* ranges,
-    uint8_t* range_count, uint32_t codepoint) {
-  if (codepoint < 0x80) {
-    BITMAP_SET(bitmap, codepoint);
-    return true;
-  }
-  // Non-ASCII: use exact codepoint range for precise matching.
-  return iree_tokenizer_regex_insert_sorted_range(ranges, range_count,
-                                                  codepoint, codepoint);
 }
 
 static void iree_tokenizer_regex_lexer_scan(
@@ -119,31 +97,14 @@ iree_host_size_t iree_tokenizer_regex_lexer_position(
 // Internal Helpers
 //===----------------------------------------------------------------------===//
 
-// Peeks at the current character without advancing.
-static inline char iree_tokenizer_regex_lexer_peek_char(
+// Returns an unsigned pattern byte or -1 at end of input. Zero is a
+// literal U+0000, including in patterns unescaped from JSON.
+static inline int iree_tokenizer_regex_lexer_peek_char(
     const iree_tokenizer_regex_lexer_t* lexer) {
-  if (lexer->position >= lexer->input.size) {
-    return '\0';
+  if (lexer->position == lexer->input.size) {
+    return -1;
   }
-  return lexer->input.data[lexer->position];
-}
-
-// Peeks at the next character (position + 1).
-static inline char iree_tokenizer_regex_lexer_peek_char_at(
-    const iree_tokenizer_regex_lexer_t* lexer, iree_host_size_t offset) {
-  iree_host_size_t position = lexer->position + offset;
-  if (position >= lexer->input.size) {
-    return '\0';
-  }
-  return lexer->input.data[position];
-}
-
-// Advances position by one character.
-static inline void iree_tokenizer_regex_lexer_advance_char(
-    iree_tokenizer_regex_lexer_t* lexer) {
-  if (lexer->position < lexer->input.size) {
-    ++lexer->position;
-  }
+  return (uint8_t)lexer->input.data[lexer->position];
 }
 
 // Sets the current token to an error.
@@ -152,7 +113,7 @@ static void iree_tokenizer_regex_lexer_set_error(
     const char* message) {
   lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_ERROR;
   lexer->current.position = position;
-  lexer->current.length = 1;
+  lexer->current.length = position < lexer->input.size ? 1 : 0;
   lexer->current.value.error_message = message;
 }
 
@@ -165,98 +126,53 @@ static void iree_tokenizer_regex_lexer_set_simple(
   lexer->current.length = length;
 }
 
-// Sets the current token to a literal.
+// ASCII has direct byte transitions. The other DFA byte values represent
+// Unicode properties, so a non-ASCII literal requires an exact scalar range.
 static void iree_tokenizer_regex_lexer_set_literal(
-    iree_tokenizer_regex_lexer_t* lexer, uint8_t byte,
+    iree_tokenizer_regex_lexer_t* lexer, uint32_t codepoint,
     iree_host_size_t position, iree_host_size_t length) {
-  lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_LITERAL;
   lexer->current.position = position;
   lexer->current.length = length;
-  lexer->current.value.literal = byte;
+  if (codepoint < 0x80) {
+    lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_LITERAL;
+    lexer->current.value.literal = (uint8_t)codepoint;
+  } else {
+    lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_CHAR_CLASS;
+    memset(&lexer->current.value.char_class, 0,
+           sizeof(lexer->current.value.char_class));
+    lexer->current.value.char_class.range_count = 1;
+    lexer->current.value.char_class.ranges[0].start = codepoint;
+    lexer->current.value.char_class.ranges[0].end = codepoint;
+  }
 }
 
-//===----------------------------------------------------------------------===//
-// Hex Digit Parsing
-//===----------------------------------------------------------------------===//
-
-// Converts a hex character to its numeric value (0-15), or -1 if invalid.
-static inline int iree_tokenizer_regex_hex_digit_value(char c) {
-  if (c >= '0' && c <= '9') {
-    return c - '0';
+// Consume one scalar, distinguishing malformed input (one byte replaced)
+// from an explicitly encoded U+FFFD (three bytes consumed).
+static bool iree_tokenizer_regex_lexer_consume_scalar(
+    iree_tokenizer_regex_lexer_t* lexer, uint32_t* out_codepoint) {
+  iree_host_size_t start = lexer->position;
+  uint32_t codepoint = iree_unicode_utf8_decode(lexer->input, &lexer->position);
+  if (codepoint == IREE_UNICODE_REPLACEMENT_CHAR &&
+      lexer->position - start == 1) {
+    iree_tokenizer_regex_lexer_set_error(lexer, start,
+                                         "invalid UTF-8 in regex pattern");
+    return false;
   }
-  if (c >= 'a' && c <= 'f') {
-    return c - 'a' + 10;
-  }
-  if (c >= 'A' && c <= 'F') {
-    return c - 'A' + 10;
-  }
-  return -1;
-}
-
-// Parses |count| hex digits from lexer, advancing position.
-// Returns the parsed value, or -1 if not enough valid hex digits.
-static int iree_tokenizer_regex_lexer_parse_hex_digits(
-    iree_tokenizer_regex_lexer_t* lexer, int count) {
-  int value = 0;
-  for (int i = 0; i < count; i++) {
-    char c = iree_tokenizer_regex_lexer_peek_char(lexer);
-    int digit = iree_tokenizer_regex_hex_digit_value(c);
-    if (digit < 0) {
-      return -1;
-    }
-    value = (value << 4) | digit;
-    iree_tokenizer_regex_lexer_advance_char(lexer);
-  }
-  return value;
+  *out_codepoint = codepoint;
+  return true;
 }
 
 //===----------------------------------------------------------------------===//
 // Escape Sequence Handling
 //===----------------------------------------------------------------------===//
 
-// Parses an escape sequence starting after the backslash.
-// Returns true on success, sets token and advances position.
-static bool iree_tokenizer_regex_lexer_parse_escape(
-    iree_tokenizer_regex_lexer_t* lexer, iree_host_size_t start_pos) {
-  char c = iree_tokenizer_regex_lexer_peek_char(lexer);
-  if (c == '\0') {
-    iree_tokenizer_regex_lexer_set_error(lexer, start_pos,
-                                         "trailing backslash");
-    return false;
-  }
-
-  iree_tokenizer_regex_lexer_advance_char(lexer);
-  iree_host_size_t length = lexer->position - start_pos;
-
-  switch (c) {
-    // Simple escapes.
-    case 'n':
-      iree_tokenizer_regex_lexer_set_literal(lexer, '\n', start_pos, length);
-      return true;
-    case 'r':
-      iree_tokenizer_regex_lexer_set_literal(lexer, '\r', start_pos, length);
-      return true;
-    case 't':
-      iree_tokenizer_regex_lexer_set_literal(lexer, '\t', start_pos, length);
-      return true;
-    case 'f':
-      iree_tokenizer_regex_lexer_set_literal(lexer, '\f', start_pos, length);
-      return true;
-    case 'v':
-      iree_tokenizer_regex_lexer_set_literal(lexer, '\v', start_pos, length);
-      return true;
-    case 'a':
-      iree_tokenizer_regex_lexer_set_literal(lexer, '\a', start_pos, length);
-      return true;
-    case 'e':
-      iree_tokenizer_regex_lexer_set_literal(lexer, 0x1B, start_pos,
-                                             length);  // ESC
-      return true;
-    case '0':
-      iree_tokenizer_regex_lexer_set_literal(lexer, '\0', start_pos, length);
-      return true;
-
-    // Escaped meta-characters (become literals).
+// Parses control characters and four-digit Unicode escapes identically
+// inside and outside a character class.
+static bool iree_tokenizer_regex_lexer_parse_scalar_escape(
+    iree_tokenizer_regex_lexer_t* lexer, int escape, iree_host_size_t start,
+    uint32_t* out_codepoint) {
+  switch (escape) {
+    // Escaped metacharacters denote themselves.
     case '\\':
     case '.':
     case '^':
@@ -273,177 +189,204 @@ static bool iree_tokenizer_regex_lexer_parse_escape(
     case '}':
     case '-':
     case '/':
-      iree_tokenizer_regex_lexer_set_literal(lexer, (uint8_t)c, start_pos,
-                                             length);
+      *out_codepoint = (uint32_t)escape;
       return true;
-
-    // Shorthand classes.
-    case 'd':
-      lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_SHORTHAND;
-      lexer->current.position = start_pos;
-      lexer->current.length = length;
-      lexer->current.value.shorthand = IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_d;
+    case '0':
+      *out_codepoint = 0;
       return true;
-    case 'D':
-      lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_SHORTHAND;
-      lexer->current.position = start_pos;
-      lexer->current.length = length;
-      lexer->current.value.shorthand = IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_D;
+    case 'a':
+      *out_codepoint = '\a';
       return true;
-    case 'w':
-      lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_SHORTHAND;
-      lexer->current.position = start_pos;
-      lexer->current.length = length;
-      lexer->current.value.shorthand = IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_w;
+    case 'e':
+      *out_codepoint = 0x1B;
       return true;
-    case 'W':
-      lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_SHORTHAND;
-      lexer->current.position = start_pos;
-      lexer->current.length = length;
-      lexer->current.value.shorthand = IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_W;
+    case 'f':
+      *out_codepoint = '\f';
       return true;
-    case 's':
-      lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_SHORTHAND;
-      lexer->current.position = start_pos;
-      lexer->current.length = length;
-      lexer->current.value.shorthand = IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_s;
+    case 'n':
+      *out_codepoint = '\n';
       return true;
-    case 'S':
-      lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_SHORTHAND;
-      lexer->current.position = start_pos;
-      lexer->current.length = length;
-      lexer->current.value.shorthand = IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S;
+    case 'r':
+      *out_codepoint = '\r';
       return true;
-
-    // Unicode property \p{...}.
-    case 'p':
-    case 'P': {
-      bool negated = (c == 'P');
-      if (iree_tokenizer_regex_lexer_peek_char(lexer) != '{') {
-        iree_tokenizer_regex_lexer_set_error(lexer, start_pos,
-                                             "expected '{' after \\p");
-        return false;
-      }
-      iree_tokenizer_regex_lexer_advance_char(lexer);  // Skip '{'.
-
-      // Read property name.
-      iree_host_size_t prop_start = lexer->position;
-      while (iree_tokenizer_regex_lexer_peek_char(lexer) != '}' &&
-             iree_tokenizer_regex_lexer_peek_char(lexer) != '\0') {
-        iree_tokenizer_regex_lexer_advance_char(lexer);
-      }
-      if (iree_tokenizer_regex_lexer_peek_char(lexer) != '}') {
-        iree_tokenizer_regex_lexer_set_error(lexer, start_pos,
-                                             "unterminated \\p{...}");
-        return false;
-      }
-      iree_host_size_t prop_end = lexer->position;
-      iree_tokenizer_regex_lexer_advance_char(lexer);  // Skip '}'.
-
-      iree_host_size_t prop_length = prop_end - prop_start;
-      const char* prop = lexer->input.data + prop_start;
-
-      // Map property to pseudo-byte.
-      uint8_t pseudo = 0;
-      if (prop_length == 1) {
-        switch (prop[0]) {
-          case 'L':
-            pseudo = IREE_TOKENIZER_UTIL_REGEX_PSEUDO_LETTER;
-            break;
-          case 'N':
-            pseudo = IREE_TOKENIZER_UTIL_REGEX_PSEUDO_NUMBER;
-            break;
-          case 'P':
-            pseudo = IREE_TOKENIZER_UTIL_REGEX_PSEUDO_PUNCT;
-            break;
-          case 'M':
-            pseudo = IREE_TOKENIZER_UTIL_REGEX_PSEUDO_MARK;
-            break;
-          case 'S':
-            pseudo = IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SYMBOL;
-            break;
-          case 'Z':
-            pseudo = IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SEPARATOR;
-            break;
-          case 'C':
-            pseudo = IREE_TOKENIZER_UTIL_REGEX_PSEUDO_OTHER;
-            break;
-          default:
-            iree_tokenizer_regex_lexer_set_error(lexer, prop_start,
-                                                 "unknown Unicode property");
-            return false;
-        }
-      } else {
-        // Unicode subcategories (Lu, Ll, Nd, etc.) are not supported.
-        // Only general categories (L, N, P, M, S, Z, C) are available.
-        // Use \p{L} instead of \p{Lu}, etc.
-        iree_tokenizer_regex_lexer_set_error(lexer, prop_start,
-                                             "unknown Unicode property");
-        return false;
-      }
-
-      // For \P{...}, we need to negate. This is complex because we'd need
-      // to set all OTHER pseudo-bytes. For now, we only support \p{}, not \P{}.
-      if (negated) {
-        iree_tokenizer_regex_lexer_set_error(
-            lexer, start_pos, "\\P{} not supported, use [^\\p{}]");
-        return false;
-      }
-
-      lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_UNICODE_PROP;
-      lexer->current.position = start_pos;
-      lexer->current.length = lexer->position - start_pos;
-      lexer->current.value.unicode_pseudo_byte = pseudo;
+    case 't':
+      *out_codepoint = '\t';
       return true;
-    }
-
-    // \uXXXX Unicode escape.
+    case 'v':
+      *out_codepoint = '\v';
+      return true;
     case 'u': {
-      int codepoint = iree_tokenizer_regex_lexer_parse_hex_digits(lexer, 4);
-      if (codepoint < 0) {
+      // Two bytes require all four characters to be hex digits.
+      uint8_t bytes[2];
+      if (lexer->input.size - lexer->position < 4 ||
+          !iree_string_view_parse_hex_bytes(
+              iree_make_string_view(lexer->input.data + lexer->position, 4),
+              sizeof(bytes), bytes)) {
         iree_tokenizer_regex_lexer_set_error(
-            lexer, start_pos, "invalid \\u escape: expected 4 hex digits");
+            lexer, start, "invalid \\u escape: expected 4 hex digits");
         return false;
       }
-      if (codepoint > IREE_UNICODE_MAX_CODEPOINT) {
-        iree_tokenizer_regex_lexer_set_error(lexer, start_pos,
-                                             "invalid Unicode codepoint");
-        return false;
-      }
-      // Surrogate codepoints (0xD800-0xDFFF) are not valid Unicode scalars.
-      // They are reserved for UTF-16 encoding pairs and cannot appear alone.
-      if ((codepoint & 0xFFFFF800) == 0xD800) {
+      lexer->position += 4;
+      uint32_t codepoint = (uint32_t)bytes[0] << 8 | bytes[1];
+      if (codepoint >= 0xD800 && codepoint <= 0xDFFF) {
         iree_tokenizer_regex_lexer_set_error(
-            lexer, start_pos,
-            "surrogate codepoints (U+D800-U+DFFF) not allowed");
+            lexer, start, "surrogate codepoints (U+D800-U+DFFF) not allowed");
         return false;
       }
-
-      // ASCII codepoints become literals.
-      if (codepoint < 0x80) {
-        iree_tokenizer_regex_lexer_set_literal(
-            lexer, (uint8_t)codepoint, start_pos, lexer->position - start_pos);
-        return true;
-      }
-
-      // Non-ASCII: emit as CHAR_CLASS with single-element range for exact
-      // matching. This ensures \u4E2D matches only 中, not all CJK characters.
-      memset(&lexer->current.value.char_class, 0,
-             sizeof(lexer->current.value.char_class));
-      lexer->current.value.char_class.ranges[0].start = (uint32_t)codepoint;
-      lexer->current.value.char_class.ranges[0].end = (uint32_t)codepoint;
-      lexer->current.value.char_class.range_count = 1;
-      lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_CHAR_CLASS;
-      lexer->current.position = start_pos;
-      lexer->current.length = lexer->position - start_pos;
+      *out_codepoint = codepoint;
       return true;
     }
-
     default:
-      // Unknown escape - reject with error for strict validation.
-      iree_tokenizer_regex_lexer_set_error(lexer, start_pos,
+      iree_tokenizer_regex_lexer_set_error(lexer, start,
                                            "unknown escape sequence");
       return false;
+  }
+}
+
+// Maps shorthand escapes both inside and outside character classes.
+static bool iree_tokenizer_regex_lexer_try_shorthand(
+    int escape, iree_tokenizer_regex_shorthand_t* out_shorthand) {
+  switch (escape) {
+    case 'd':
+      *out_shorthand = IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_d;
+      return true;
+    case 'D':
+      *out_shorthand = IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_D;
+      return true;
+    case 'w':
+      *out_shorthand = IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_w;
+      return true;
+    case 'W':
+      *out_shorthand = IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_W;
+      return true;
+    case 's':
+      *out_shorthand = IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_s;
+      return true;
+    case 'S':
+      *out_shorthand = IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S;
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Standalone properties and class members use the same bitmap and Unicode
+// category transitions. Tokenizers such as o200k also name subcategories in
+// classes, which the current DFA alphabet represents by the general category.
+static bool iree_tokenizer_regex_lexer_add_property(
+    iree_tokenizer_regex_lexer_t* lexer, iree_host_size_t start,
+    bool in_class) {
+  if (iree_tokenizer_regex_lexer_peek_char(lexer) != '{') {
+    iree_tokenizer_regex_lexer_set_error(lexer, start,
+                                         "expected '{' after \\p");
+    return false;
+  }
+  ++lexer->position;
+  const iree_host_size_t name_start = lexer->position;
+  while (lexer->position < lexer->input.size &&
+         lexer->input.data[lexer->position] != '}') {
+    ++lexer->position;
+  }
+  if (lexer->position == lexer->input.size) {
+    iree_tokenizer_regex_lexer_set_error(lexer, start, "unterminated \\p{...}");
+    return false;
+  }
+  iree_string_view_t name = iree_make_string_view(
+      lexer->input.data + name_start, lexer->position - name_start);
+  ++lexer->position;
+
+  static const struct {
+    // One-letter Unicode general category name.
+    char name;
+    // Its transition selector for non-ASCII input.
+    uint8_t pseudo;
+    // Its classification bit for matching ASCII input.
+    uint8_t category;
+    // Recognized second letters for bracketed subcategories.
+    char suffixes[8];
+  } properties[] = {
+      {'L', IREE_TOKENIZER_UTIL_REGEX_PSEUDO_LETTER,
+       IREE_UNICODE_CATEGORY_LETTER, "ultmoc"},
+      {'N', IREE_TOKENIZER_UTIL_REGEX_PSEUDO_NUMBER,
+       IREE_UNICODE_CATEGORY_NUMBER, "dlo"},
+      {'P', IREE_TOKENIZER_UTIL_REGEX_PSEUDO_PUNCT,
+       IREE_UNICODE_CATEGORY_PUNCTUATION, "cdseifo"},
+      {'M', IREE_TOKENIZER_UTIL_REGEX_PSEUDO_MARK, IREE_UNICODE_CATEGORY_MARK,
+       "nce"},
+      {'S', IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SYMBOL,
+       IREE_UNICODE_CATEGORY_SYMBOL, "mcko"},
+      {'Z', IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SEPARATOR,
+       IREE_UNICODE_CATEGORY_SEPARATOR, "slp"},
+      {'C', IREE_TOKENIZER_UTIL_REGEX_PSEUDO_OTHER, IREE_UNICODE_CATEGORY_OTHER,
+       "cfson"},
+  };
+  iree_host_size_t i = 0;
+  while (i < IREE_ARRAYSIZE(properties)) {
+    if (name.size && name.data[0] == properties[i].name) {
+      if (name.size == 1) {
+        break;
+      }
+      if (in_class && name.size == 2) {
+        uint8_t suffix = (uint8_t)name.data[1];
+        if (suffix >= 'A' && suffix <= 'Z') {
+          suffix += 'a' - 'A';
+        }
+        if (suffix && strchr(properties[i].suffixes, suffix)) {
+          break;
+        }
+      }
+    }
+    ++i;
+  }
+  if (i == IREE_ARRAYSIZE(properties)) {
+    iree_tokenizer_regex_lexer_set_error(lexer, name_start,
+                                         "unknown Unicode property");
+    return false;
+  }
+
+  for (uint32_t c = 0; c < 0x80; ++c) {
+    if (iree_unicode_category(c) & properties[i].category) {
+      BITMAP_SET(lexer->current.value.char_class.bitmap, c);
+    }
+  }
+  lexer->current.value.char_class.pseudo_mask |=
+      1u << (properties[i].pseudo - 0x80);
+  return true;
+}
+
+// Parses an escaped atom following the backslash.
+static void iree_tokenizer_regex_lexer_parse_escape(
+    iree_tokenizer_regex_lexer_t* lexer, iree_host_size_t start) {
+  int c = iree_tokenizer_regex_lexer_peek_char(lexer);
+  if (c < 0) {
+    iree_tokenizer_regex_lexer_set_error(lexer, start, "trailing backslash");
+    return;
+  }
+  ++lexer->position;
+
+  iree_tokenizer_regex_shorthand_t shorthand;
+  if (iree_tokenizer_regex_lexer_try_shorthand(c, &shorthand)) {
+    iree_tokenizer_regex_lexer_set_simple(
+        lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_SHORTHAND, start, 2);
+    lexer->current.value.shorthand = shorthand;
+  } else if (c == 'p') {
+    memset(&lexer->current.value.char_class, 0,
+           sizeof(lexer->current.value.char_class));
+    if (iree_tokenizer_regex_lexer_add_property(lexer, start, false)) {
+      iree_tokenizer_regex_lexer_set_simple(
+          lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_CHAR_CLASS, start,
+          lexer->position - start);
+    }
+  } else if (c == 'P') {
+    iree_tokenizer_regex_lexer_set_error(lexer, start,
+                                         "\\P{} not supported, use [^\\p{}]");
+  } else {
+    uint32_t codepoint;
+    if (iree_tokenizer_regex_lexer_parse_scalar_escape(lexer, c, start,
+                                                       &codepoint)) {
+      iree_tokenizer_regex_lexer_set_literal(lexer, codepoint, start,
+                                             lexer->position - start);
+    }
   }
 }
 
@@ -500,502 +443,159 @@ void iree_tokenizer_regex_bitmap_add_shorthand(
   *pseudo_mask |= complement ? all_properties ^ properties : properties;
 }
 
-// Parses a character class [...].
-// Assumes position is at the opening '['.
-static bool iree_tokenizer_regex_lexer_parse_char_class(
-    iree_tokenizer_regex_lexer_t* lexer) {
-  iree_host_size_t start_pos = lexer->position;
-  iree_tokenizer_regex_lexer_advance_char(lexer);  // Skip '['.
+// Read one range endpoint. Punctuation in a class can also be escaped
+// when it has no special meaning (as in SigLIP patterns).
+static bool iree_tokenizer_regex_lexer_read_class_scalar(
+    iree_tokenizer_regex_lexer_t* lexer, uint32_t* out_codepoint) {
+  if (iree_tokenizer_regex_lexer_peek_char(lexer) != '\\') {
+    return iree_tokenizer_regex_lexer_consume_scalar(lexer, out_codepoint);
+  }
+  const iree_host_size_t start = lexer->position++;
+  int c = iree_tokenizer_regex_lexer_peek_char(lexer);
+  if (c < 0) {
+    iree_tokenizer_regex_lexer_set_error(lexer, start,
+                                         "trailing backslash in char class");
+    return false;
+  }
+  ++lexer->position;
+  if ((c >= '!' && c <= '/') || (c >= ':' && c <= '@') ||
+      (c >= '[' && c <= '`') || (c >= '{' && c <= '~')) {
+    *out_codepoint = (uint32_t)c;
+    return true;
+  }
+  return iree_tokenizer_regex_lexer_parse_scalar_escape(lexer, c, start,
+                                                        out_codepoint);
+}
 
+// A terminal '-' is a literal. Elsewhere it can join two scalars.
+static bool iree_tokenizer_regex_lexer_at_range(
+    const iree_tokenizer_regex_lexer_t* lexer) {
+  return iree_tokenizer_regex_lexer_peek_char(lexer) == '-' &&
+         lexer->position + 1 < lexer->input.size &&
+         lexer->input.data[lexer->position + 1] != ']';
+}
+
+// Consume a singleton or both endpoints of a range. No pending scalar
+// survives across a class member, so nested unions and sets cannot turn
+// an unrelated member into the start of a range.
+static bool iree_tokenizer_regex_lexer_add_class_member(
+    iree_tokenizer_regex_lexer_t* lexer) {
+  const iree_host_size_t start = lexer->position;
+  uint8_t* bitmap = lexer->current.value.char_class.bitmap;
+  if (lexer->input.data[start] == '\\' && start + 1 < lexer->input.size) {
+    int escape = (uint8_t)lexer->input.data[start + 1];
+    iree_tokenizer_regex_shorthand_t shorthand;
+    if (escape == 'p' ||
+        iree_tokenizer_regex_lexer_try_shorthand(escape, &shorthand)) {
+      lexer->position += 2;
+      if (escape == 'p') {
+        if (!iree_tokenizer_regex_lexer_add_property(lexer, start, true)) {
+          return false;
+        }
+      } else {
+        iree_tokenizer_regex_bitmap_add_shorthand(
+            bitmap, &lexer->current.value.char_class.pseudo_mask, shorthand);
+      }
+      if (iree_tokenizer_regex_lexer_at_range(lexer)) {
+        iree_tokenizer_regex_lexer_set_error(lexer, start,
+                                             "expected scalar range endpoint");
+        return false;
+      }
+      return true;
+    }
+  }
+
+  uint32_t first;
+  if (!iree_tokenizer_regex_lexer_read_class_scalar(lexer, &first)) {
+    return false;
+  }
+  uint32_t last = first;
+  if (iree_tokenizer_regex_lexer_at_range(lexer)) {
+    const iree_host_size_t end_start = ++lexer->position;
+    if (lexer->input.data[end_start] == '[') {
+      iree_tokenizer_regex_lexer_set_error(lexer, end_start,
+                                           "expected scalar range endpoint");
+      return false;
+    }
+    if (!iree_tokenizer_regex_lexer_read_class_scalar(lexer, &last)) {
+      return false;
+    }
+    if (last < first) {
+      iree_tokenizer_regex_lexer_set_error(lexer, end_start, "invalid range");
+      return false;
+    }
+    if (first < 0x80 && last >= 0x80) {
+      iree_tokenizer_regex_lexer_set_error(
+          lexer, end_start,
+          "range between ASCII and Unicode characters not supported");
+      return false;
+    }
+  }
+  if (first < 0x80) {
+    for (uint32_t c = first; c <= last; ++c) {
+      BITMAP_SET(bitmap, c);
+    }
+  } else if (!iree_tokenizer_regex_insert_sorted_range(
+                 lexer->current.value.char_class.ranges,
+                 &lexer->current.value.char_class.range_count, first, last)) {
+    iree_tokenizer_regex_lexer_set_error(
+        lexer, start, "character class has too many Unicode ranges");
+    return false;
+  }
+  return true;
+}
+
+// Union the members following the opening '['. Treat ']' at the start
+// of the class as a literal, e.g. []a]. Nested classes are pure unions.
+static void iree_tokenizer_regex_lexer_parse_char_class(
+    iree_tokenizer_regex_lexer_t* lexer, iree_host_size_t start) {
   memset(&lexer->current.value.char_class, 0,
          sizeof(lexer->current.value.char_class));
-  uint8_t* bitmap = lexer->current.value.char_class.bitmap;
-  uint16_t* pseudo_mask = &lexer->current.value.char_class.pseudo_mask;
-  iree_tokenizer_regex_codepoint_range_t* ranges =
-      lexer->current.value.char_class.ranges;
-  uint8_t* range_count = &lexer->current.value.char_class.range_count;
-
-  // Check for negation.
-  bool negated = false;
-  if (iree_tokenizer_regex_lexer_peek_char(lexer) == '^') {
-    negated = true;
-    iree_tokenizer_regex_lexer_advance_char(lexer);
+  const bool negated = iree_tokenizer_regex_lexer_peek_char(lexer) == '^';
+  if (negated) {
+    ++lexer->position;
   }
 
-  // Track if we've seen any content (for validation).
-  bool has_content = false;
-  // Track pending codepoint for range handling. -1 = none, 0-127 = ASCII (goes
-  // in bitmap), 128+ = Unicode codepoint (gets pseudo_mask bit based on script
-  // or category).
-  int32_t prev_codepoint = -1;
-  bool in_range = false;
-
-  // Track nesting depth for nested character classes like [a[bc]].
-  // We start at depth 1 since we're already inside the initial '['.
-  int nesting_depth = 1;
-
-  while (true) {
-    char c = iree_tokenizer_regex_lexer_peek_char(lexer);
-
-    if (c == '\0') {
-      iree_tokenizer_regex_lexer_set_error(lexer, start_pos,
+  const iree_host_size_t first_member = lexer->position;
+  iree_host_size_t depth = 1;
+  while (depth) {
+    int c = iree_tokenizer_regex_lexer_peek_char(lexer);
+    if (c < 0) {
+      iree_tokenizer_regex_lexer_set_error(lexer, start,
                                            "unterminated character class");
-      return false;
-    }
-
-    // Handle closing bracket - may close nested class or outer class.
-    // Special case: ']' at the start of a character class (when has_content is
-    // false) is treated as a literal character, not as closing the class.
-    // This matches standard regex behavior: []a] matches ']' or 'a'.
-    if (c == ']' && has_content) {
-      if (nesting_depth > 1) {
-        // Closing a nested class - continue parsing outer class.
-        nesting_depth--;
-        iree_tokenizer_regex_lexer_advance_char(lexer);
-        // Don't reset has_content or prev_codepoint - we're still in the same
-        // class and the nested class counts as content.
-        continue;
-      }
-      // nesting_depth == 1: this closes the outermost class.
-      iree_tokenizer_regex_lexer_advance_char(lexer);
       break;
-    }
-
-    // Handle escape sequences inside character class.
-    if (c == '\\') {
-      iree_tokenizer_regex_lexer_advance_char(lexer);
-      c = iree_tokenizer_regex_lexer_peek_char(lexer);
-      if (c == '\0') {
-        iree_tokenizer_regex_lexer_set_error(
-            lexer, start_pos, "trailing backslash in char class");
-        return false;
-      }
-      iree_tokenizer_regex_lexer_advance_char(lexer);
-
-      int escape_char = -1;
-      switch (c) {
-        case 'n':
-          escape_char = '\n';
-          break;
-        case 'r':
-          escape_char = '\r';
-          break;
-        case 't':
-          escape_char = '\t';
-          break;
-        case 'f':
-          escape_char = '\f';
-          break;
-        case 'v':
-          escape_char = '\v';
-          break;
-        case '\\':
-        case '-':
-        case ']':
-        case '[':
-        case '^':
-          escape_char = c;
-          break;
-
-        // Common punctuation that doesn't need escaping in character classes
-        // but is often escaped anyway (e.g., SigLIP patterns). Treat as
-        // literal.
-        case '!':
-        case '"':
-        case '#':
-        case '$':
-        case '%':
-        case '&':
-        case '\'':
-        case '(':
-        case ')':
-        case '*':
-        case '+':
-        case ',':
-        case '.':
-        case '/':
-        case ':':
-        case ';':
-        case '<':
-        case '=':
-        case '>':
-        case '?':
-        case '@':
-        case '_':
-        case '`':
-        case '{':
-        case '|':
-        case '}':
-        case '~':
-          escape_char = c;
-          break;
-
-          // Shorthand classes in character class.
-          // These reset prev_codepoint, so we must flush any pending
-          // character.
-#define FLUSH_PREV_CODEPOINT()                                             \
-  do {                                                                     \
-    if (prev_codepoint >= 0) {                                             \
-      if (!iree_tokenizer_regex_char_class_add_codepoint(                  \
-              bitmap, ranges, range_count, (uint32_t)prev_codepoint)) {    \
-        iree_tokenizer_regex_lexer_set_error(                              \
-            lexer, start_pos,                                              \
-            "character class has too many Unicode ranges; use \\p{L} for " \
-            "broad matching");                                             \
-        return false;                                                      \
-      }                                                                    \
-    }                                                                      \
-  } while (0)
-        case 'd':
-          FLUSH_PREV_CODEPOINT();
-          iree_tokenizer_regex_bitmap_add_shorthand(
-              bitmap, pseudo_mask, IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_d);
-          has_content = true;
-          prev_codepoint = -1;
-          in_range = false;
-          continue;
-        case 'D':
-          FLUSH_PREV_CODEPOINT();
-          iree_tokenizer_regex_bitmap_add_shorthand(
-              bitmap, pseudo_mask, IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_D);
-          has_content = true;
-          prev_codepoint = -1;
-          in_range = false;
-          continue;
-        case 'w':
-          FLUSH_PREV_CODEPOINT();
-          iree_tokenizer_regex_bitmap_add_shorthand(
-              bitmap, pseudo_mask, IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_w);
-          has_content = true;
-          prev_codepoint = -1;
-          in_range = false;
-          continue;
-        case 'W':
-          FLUSH_PREV_CODEPOINT();
-          iree_tokenizer_regex_bitmap_add_shorthand(
-              bitmap, pseudo_mask, IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_W);
-          has_content = true;
-          prev_codepoint = -1;
-          in_range = false;
-          continue;
-        case 's':
-          FLUSH_PREV_CODEPOINT();
-          iree_tokenizer_regex_bitmap_add_shorthand(
-              bitmap, pseudo_mask, IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_s);
-          has_content = true;
-          prev_codepoint = -1;
-          in_range = false;
-          continue;
-        case 'S':
-          FLUSH_PREV_CODEPOINT();
-          iree_tokenizer_regex_bitmap_add_shorthand(
-              bitmap, pseudo_mask, IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S);
-          has_content = true;
-          prev_codepoint = -1;
-          in_range = false;
-          continue;
-
-        // Unicode property in character class.
-        case 'p': {
-          if (iree_tokenizer_regex_lexer_peek_char(lexer) != '{') {
-            iree_tokenizer_regex_lexer_set_error(lexer, lexer->position - 2,
-                                                 "expected '{' after \\p");
-            return false;
-          }
-          iree_tokenizer_regex_lexer_advance_char(lexer);  // Skip '{'.
-          iree_host_size_t prop_start = lexer->position;
-          while (iree_tokenizer_regex_lexer_peek_char(lexer) != '}' &&
-                 iree_tokenizer_regex_lexer_peek_char(lexer) != '\0') {
-            iree_tokenizer_regex_lexer_advance_char(lexer);
-          }
-          if (iree_tokenizer_regex_lexer_peek_char(lexer) != '}') {
-            iree_tokenizer_regex_lexer_set_error(lexer, prop_start,
-                                                 "unterminated \\p{...}");
-            return false;
-          }
-          iree_host_size_t prop_length = lexer->position - prop_start;
-          const char* prop = lexer->input.data + prop_start;
-          iree_tokenizer_regex_lexer_advance_char(lexer);  // Skip '}'.
-
-          // Validate property name length: 1-char (L, N, P, M, S, Z, C) or
-          // 2-char subcategory (Lu, Nd, etc.). Reject 0-char or 3+ char names.
-          if (prop_length != 1 && prop_length != 2) {
-            iree_tokenizer_regex_lexer_set_error(lexer, prop_start,
-                                                 "unknown Unicode property");
-            return false;
-          }
-          uint8_t pseudo = 0;
-          switch (prop[0]) {
-            case 'L':
-              pseudo = IREE_TOKENIZER_UTIL_REGEX_PSEUDO_LETTER;
-              break;
-            case 'N':
-              pseudo = IREE_TOKENIZER_UTIL_REGEX_PSEUDO_NUMBER;
-              break;
-            case 'P':
-              pseudo = IREE_TOKENIZER_UTIL_REGEX_PSEUDO_PUNCT;
-              break;
-            case 'M':
-              pseudo = IREE_TOKENIZER_UTIL_REGEX_PSEUDO_MARK;
-              break;
-            case 'S':
-              pseudo = IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SYMBOL;
-              break;
-            case 'Z':
-              pseudo = IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SEPARATOR;
-              break;
-            case 'C':
-              pseudo = IREE_TOKENIZER_UTIL_REGEX_PSEUDO_OTHER;
-              break;
-            default:
-              iree_tokenizer_regex_lexer_set_error(lexer, prop_start,
-                                                   "unknown Unicode property");
-              return false;
-          }
-          // Add ASCII characters matching this category using the Unicode lib.
-          for (int cc = 0; cc < 128; ++cc) {
-            bool matches = false;
-            switch (pseudo) {
-              case IREE_TOKENIZER_UTIL_REGEX_PSEUDO_LETTER:
-                matches = iree_unicode_is_letter((uint32_t)cc);
-                break;
-              case IREE_TOKENIZER_UTIL_REGEX_PSEUDO_NUMBER:
-                matches = iree_unicode_is_number((uint32_t)cc);
-                break;
-              case IREE_TOKENIZER_UTIL_REGEX_PSEUDO_PUNCT:
-                matches = iree_unicode_is_punctuation((uint32_t)cc);
-                break;
-              case IREE_TOKENIZER_UTIL_REGEX_PSEUDO_MARK:
-                matches = iree_unicode_is_mark((uint32_t)cc);
-                break;
-              case IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SYMBOL:
-                matches = iree_unicode_is_symbol((uint32_t)cc);
-                break;
-              case IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SEPARATOR:
-                matches = iree_unicode_is_separator((uint32_t)cc);
-                break;
-              case IREE_TOKENIZER_UTIL_REGEX_PSEUDO_OTHER:
-                matches = iree_unicode_is_other((uint32_t)cc);
-                break;
-            }
-            if (matches) {
-              BITMAP_SET(bitmap, cc);
-            }
-          }
-          *pseudo_mask |= (1u << (pseudo - 0x80));
-          // Flush any pending character before resetting prev_codepoint.
-          FLUSH_PREV_CODEPOINT();
-          has_content = true;
-          prev_codepoint = -1;
-          in_range = false;
-          continue;
-        }
-
-        // \uXXXX Unicode escape in character class.
-        case 'u': {
-          iree_host_size_t escape_start = lexer->position - 2;
-          int codepoint = iree_tokenizer_regex_lexer_parse_hex_digits(lexer, 4);
-          if (codepoint < 0) {
-            iree_tokenizer_regex_lexer_set_error(
-                lexer, escape_start,
-                "invalid \\u escape: expected 4 hex digits");
-            return false;
-          }
-          if (codepoint > IREE_UNICODE_MAX_CODEPOINT) {
-            iree_tokenizer_regex_lexer_set_error(lexer, escape_start,
-                                                 "invalid Unicode codepoint");
-            return false;
-          }
-
-          // ASCII codepoints can be added to bitmap directly.
-          if (codepoint < 0x80) {
-            escape_char = codepoint;
-            break;
-          }
-
-          // Non-ASCII: use exact codepoint range for precise matching.
-          // This ensures \u4E2D in [xyz\u4E2D] matches only 中, not all CJK.
-          FLUSH_PREV_CODEPOINT();
-          // Insert current codepoint as single-element range.
-          if (!iree_tokenizer_regex_char_class_add_codepoint(
-                  bitmap, ranges, range_count, (uint32_t)codepoint)) {
-            iree_tokenizer_regex_lexer_set_error(
-                lexer, escape_start,
-                "character class has too many Unicode ranges; use \\p{L} for "
-                "broad matching");
-            return false;
-          }
-          has_content = true;
-          prev_codepoint = -1;
-          in_range = false;
-          continue;
-        }
-
-        default:
-          // Unknown escape - reject with error for strict validation.
-          iree_tokenizer_regex_lexer_set_error(
-              lexer, lexer->position - 2,
-              "unknown escape sequence in character class");
-          return false;
-      }
-
-      if (in_range) {
-        // Complete the range.
-        if (prev_codepoint < 0 || escape_char < prev_codepoint) {
-          iree_tokenizer_regex_lexer_set_error(lexer, lexer->position - 2,
-                                               "invalid range");
-          return false;
-        }
-        for (int ch = prev_codepoint; ch <= escape_char; ++ch) {
-          BITMAP_SET(bitmap, ch);
-        }
-        in_range = false;
-        prev_codepoint = -1;
-      } else {
-        // Add the previous character before setting the new one.
-        // This matches the behavior of regular character handling.
-        FLUSH_PREV_CODEPOINT();
-        prev_codepoint = escape_char;
-      }
-      has_content = true;
-      continue;
-    }
-
-    // Handle '-' for ranges.
-    if (c == '-' && prev_codepoint >= 0 && !in_range) {
-      // Peek ahead to see if this is a range or literal '-'.
-      char next = iree_tokenizer_regex_lexer_peek_char_at(lexer, 1);
-      if (next != ']' && next != '\0') {
-        in_range = true;
-        iree_tokenizer_regex_lexer_advance_char(lexer);
-        continue;
-      }
-    }
-
-    // Handle nested character class like [a[bc]].
-    // Nested classes are pure unions: [a[bc]] = [abc].
-    if (c == '[') {
-      FLUSH_PREV_CODEPOINT();
-      iree_host_size_t nested_start = lexer->position;
-      iree_tokenizer_regex_lexer_advance_char(lexer);  // Skip '['.
-
-      // Check for nested negation - not supported.
+    } else if (c == ']' && lexer->position != first_member) {
+      ++lexer->position;
+      --depth;
+    } else if (c == '[') {
+      ++lexer->position;
       if (iree_tokenizer_regex_lexer_peek_char(lexer) == '^') {
         iree_tokenizer_regex_lexer_set_error(
-            lexer, nested_start,
-            "negated character class inside character class not supported");
-        return false;
-      }
-
-      nesting_depth++;
-      has_content = true;  // Nested class counts as content.
-      prev_codepoint = -1;
-      in_range = false;
-      continue;
-    }
-
-    // Regular character - may be ASCII or UTF-8 multi-byte sequence.
-    uint32_t current_codepoint;
-    if ((uint8_t)c < 0x80) {
-      // ASCII: single byte.
-      current_codepoint = (uint8_t)c;
-      iree_tokenizer_regex_lexer_advance_char(lexer);
-    } else {
-      // UTF-8 multi-byte sequence: decode the full codepoint.
-      // Create a string_view from current position to end for decoding.
-      iree_string_view_t remaining = {
-          .data = lexer->input.data + lexer->position,
-          .size = lexer->input.size - lexer->position,
-      };
-      iree_host_size_t decode_pos = 0;
-      current_codepoint = iree_unicode_utf8_decode(remaining, &decode_pos);
-      // Check for decode failure (prevents infinite loop on invalid UTF-8).
-      if (decode_pos == 0) {
-        iree_tokenizer_regex_lexer_set_error(
-            lexer, lexer->position, "invalid UTF-8 in character class");
-        return false;
-      }
-      // Advance by the number of bytes consumed.
-      for (iree_host_size_t i = 0; i < decode_pos; ++i) {
-        iree_tokenizer_regex_lexer_advance_char(lexer);
-      }
-    }
-
-    if (in_range) {
-      // Complete the range.
-      if (prev_codepoint < 0 || current_codepoint < (uint32_t)prev_codepoint) {
-        iree_tokenizer_regex_lexer_set_error(lexer, lexer->position - 1,
-                                             "invalid range");
-        return false;
-      }
-
-      // Determine range handling based on whether endpoints are ASCII or
-      // Unicode.
-      bool prev_is_ascii = (uint32_t)prev_codepoint < 0x80;
-      bool curr_is_ascii = current_codepoint < 0x80;
-
-      if (prev_is_ascii && curr_is_ascii) {
-        // ASCII range: fill bitmap.
-        for (uint32_t ch = (uint32_t)prev_codepoint; ch <= current_codepoint;
-             ++ch) {
-          BITMAP_SET(bitmap, ch);
-        }
-      } else if (!prev_is_ascii && !curr_is_ascii) {
-        // Unicode range: store as exact codepoint range for precise matching.
-        // This allows patterns like [一-龥] to match only U+4E00-U+9FA5 instead
-        // of over-approximating with the entire CJK block.
-        if (!iree_tokenizer_regex_insert_sorted_range(ranges, range_count,
-                                                      (uint32_t)prev_codepoint,
-                                                      current_codepoint)) {
-          iree_tokenizer_regex_lexer_set_error(
-              lexer, lexer->position - 1,
-              "character class has too many Unicode ranges; use \\p{L} for "
-              "broad matching");
-          return false;
-        }
-      } else {
-        // Mixed ASCII/Unicode range - not supported.
-        iree_tokenizer_regex_lexer_set_error(
             lexer, lexer->position - 1,
-            "range between ASCII and Unicode characters not supported");
-        return false;
+            "negated character class inside character class not supported");
+        break;
       }
-      in_range = false;
-      prev_codepoint = -1;
-    } else {
-      // Just add this character.
-      FLUSH_PREV_CODEPOINT();
-      prev_codepoint = (int32_t)current_codepoint;
-    }
-    has_content = true;
-  }
-
-  // Don't forget the last character if not in a range.
-  if (prev_codepoint >= 0 && !in_range) {
-    if (!iree_tokenizer_regex_char_class_add_codepoint(
-            bitmap, ranges, range_count, (uint32_t)prev_codepoint)) {
-      iree_tokenizer_regex_lexer_set_error(
-          lexer, start_pos,
-          "character class has too many Unicode ranges; use \\p{L} for "
-          "broad matching");
-      return false;
+      ++depth;
+    } else if (!iree_tokenizer_regex_lexer_add_class_member(lexer)) {
+      break;
     }
   }
-#undef FLUSH_PREV_CODEPOINT
+  if (depth) {
+    return;
+  }
 
-  // Apply negation.
   if (negated) {
+    uint8_t* bitmap = lexer->current.value.char_class.bitmap;
     for (int i = 0; i < 32; ++i) {
       bitmap[i] = ~bitmap[i];
     }
-    *pseudo_mask = ~(*pseudo_mask);
+    lexer->current.value.char_class.pseudo_mask =
+        ~lexer->current.value.char_class.pseudo_mask;
     lexer->current.value.char_class.negated = true;
   }
-
-  lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_CHAR_CLASS;
-  lexer->current.position = start_pos;
-  lexer->current.length = lexer->position - start_pos;
-  return true;
+  iree_tokenizer_regex_lexer_set_simple(
+      lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_CHAR_CLASS, start,
+      lexer->position - start);
 }
 
 //===----------------------------------------------------------------------===//
@@ -1008,10 +608,10 @@ static bool iree_tokenizer_regex_lexer_parse_char_class(
 static void iree_tokenizer_regex_lexer_finish_quantifier(
     iree_tokenizer_regex_lexer_t* lexer, iree_host_size_t start, uint16_t min,
     uint16_t max) {
-  char modifier = iree_tokenizer_regex_lexer_peek_char(lexer);
+  int modifier = iree_tokenizer_regex_lexer_peek_char(lexer);
   bool greedy = modifier != '+' && modifier != '?';
   if (!greedy) {
-    iree_tokenizer_regex_lexer_advance_char(lexer);
+    ++lexer->position;
   }
   lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_QUANTIFIER;
   lexer->current.position = start;
@@ -1021,82 +621,64 @@ static void iree_tokenizer_regex_lexer_finish_quantifier(
   lexer->current.value.quantifier.greedy = greedy;
 }
 
-// Parses a quantifier {n}, {n,}, {n,m}.
-// Assumes position is at the opening '{'.
-static bool iree_tokenizer_regex_lexer_parse_quantifier(
-    iree_tokenizer_regex_lexer_t* lexer) {
-  iree_host_size_t start_pos = lexer->position;
-  iree_tokenizer_regex_lexer_advance_char(lexer);  // Skip '{'.
-
-  // Parse min - require at least one digit.
-  uint32_t min = 0;
-  bool has_min_digit = false;
-  while (isdigit(iree_tokenizer_regex_lexer_peek_char(lexer))) {
-    has_min_digit = true;
-    min = min * 10 + (iree_tokenizer_regex_lexer_peek_char(lexer) - '0');
-    if (min >= UINT16_MAX) {
-      // UINT16_MAX (65535) is reserved as the "unbounded" marker.
-      iree_tokenizer_regex_lexer_set_error(lexer, start_pos,
-                                           "quantifier min too large");
-      return false;
+// Parses a non-empty ASCII count. UINT16_MAX represents an open upper
+// bound and cannot be supplied as a literal.
+static bool iree_tokenizer_regex_lexer_parse_count(
+    iree_tokenizer_regex_lexer_t* lexer, uint16_t* out_count) {
+  const iree_host_size_t start = lexer->position;
+  uint32_t count = 0;
+  int c = iree_tokenizer_regex_lexer_peek_char(lexer);
+  while (c >= '0' && c <= '9') {
+    count = count * 10 + (uint32_t)(c - '0');
+    if (count >= UINT16_MAX) {
+      break;
     }
-    iree_tokenizer_regex_lexer_advance_char(lexer);
-  }
-
-  // Validate that min was provided (reject {} and {,N}).
-  char c = iree_tokenizer_regex_lexer_peek_char(lexer);
-  if (!has_min_digit) {
-    if (c == '}') {
-      iree_tokenizer_regex_lexer_set_error(lexer, start_pos,
-                                           "empty quantifier {}");
-      return false;
-    } else if (c == ',') {
-      iree_tokenizer_regex_lexer_set_error(
-          lexer, start_pos, "quantifier missing count before comma");
-      return false;
-    }
-    // Other chars will be caught by "expected '}'" check below.
-  }
-
-  uint32_t max = min;
-
-  if (c == ',') {
-    iree_tokenizer_regex_lexer_advance_char(lexer);
+    ++lexer->position;
     c = iree_tokenizer_regex_lexer_peek_char(lexer);
-    if (c == '}') {
-      // {n,} - unbounded.
+  }
+  if (count >= UINT16_MAX) {
+    iree_tokenizer_regex_lexer_set_error(lexer, start,
+                                         "quantifier count too large");
+    return false;
+  } else if (lexer->position == start) {
+    iree_tokenizer_regex_lexer_set_error(lexer, start,
+                                         "expected decimal quantifier count");
+    return false;
+  }
+  *out_count = (uint16_t)count;
+  return true;
+}
+
+// Parses a quantifier {n}, {n,}, or {n,m} following '{'.
+static void iree_tokenizer_regex_lexer_parse_quantifier(
+    iree_tokenizer_regex_lexer_t* lexer, iree_host_size_t start_pos) {
+  uint16_t min = 0;
+  if (!iree_tokenizer_regex_lexer_parse_count(lexer, &min)) {
+    return;
+  }
+  uint16_t max = min;
+  if (iree_tokenizer_regex_lexer_peek_char(lexer) == ',') {
+    ++lexer->position;
+    if (iree_tokenizer_regex_lexer_peek_char(lexer) == '}') {
       max = UINT16_MAX;
-    } else {
-      // {n,m}
-      max = 0;
-      while (isdigit(iree_tokenizer_regex_lexer_peek_char(lexer))) {
-        max = max * 10 + (iree_tokenizer_regex_lexer_peek_char(lexer) - '0');
-        if (max >= UINT16_MAX) {
-          // UINT16_MAX (65535) is reserved as the "unbounded" marker.
-          iree_tokenizer_regex_lexer_set_error(lexer, start_pos,
-                                               "quantifier max too large");
-          return false;
-        }
-        iree_tokenizer_regex_lexer_advance_char(lexer);
-      }
-      if (max < min) {
-        iree_tokenizer_regex_lexer_set_error(lexer, start_pos,
-                                             "quantifier max < min");
-        return false;
-      }
+    } else if (!iree_tokenizer_regex_lexer_parse_count(lexer, &max)) {
+      return;
+    }
+    if (max < min) {
+      iree_tokenizer_regex_lexer_set_error(lexer, start_pos,
+                                           "quantifier max < min");
+      return;
     }
   }
 
   if (iree_tokenizer_regex_lexer_peek_char(lexer) != '}') {
     iree_tokenizer_regex_lexer_set_error(lexer, start_pos,
                                          "expected '}' in quantifier");
-    return false;
+    return;
   }
-  iree_tokenizer_regex_lexer_advance_char(lexer);
+  ++lexer->position;
 
-  iree_tokenizer_regex_lexer_finish_quantifier(lexer, start_pos, (uint16_t)min,
-                                               (uint16_t)max);
-  return true;
+  iree_tokenizer_regex_lexer_finish_quantifier(lexer, start_pos, min, max);
 }
 
 //===----------------------------------------------------------------------===//
@@ -1106,15 +688,24 @@ static bool iree_tokenizer_regex_lexer_parse_quantifier(
 static void iree_tokenizer_regex_lexer_scan(
     iree_tokenizer_regex_lexer_t* lexer) {
   iree_host_size_t start_pos = lexer->position;
-  char c = iree_tokenizer_regex_lexer_peek_char(lexer);
+  int c = iree_tokenizer_regex_lexer_peek_char(lexer);
 
-  if (c == '\0') {
+  if (c < 0) {
     iree_tokenizer_regex_lexer_set_simple(
         lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_EOF, start_pos, 0);
     return;
   }
 
-  iree_tokenizer_regex_lexer_advance_char(lexer);
+  if (c >= 0x80) {
+    uint32_t codepoint;
+    if (iree_tokenizer_regex_lexer_consume_scalar(lexer, &codepoint)) {
+      iree_tokenizer_regex_lexer_set_literal(lexer, codepoint, start_pos,
+                                             lexer->position - start_pos);
+    }
+    return;
+  }
+
+  ++lexer->position;
 
   switch (c) {
     // Simple meta-characters.
@@ -1152,25 +743,25 @@ static void iree_tokenizer_regex_lexer_scan(
 
     // Opening parenthesis - check for special groups.
     case '(': {
-      char next = iree_tokenizer_regex_lexer_peek_char(lexer);
+      int next = iree_tokenizer_regex_lexer_peek_char(lexer);
       if (next == '?') {
-        iree_tokenizer_regex_lexer_advance_char(lexer);
-        char spec = iree_tokenizer_regex_lexer_peek_char(lexer);
+        ++lexer->position;
+        int spec = iree_tokenizer_regex_lexer_peek_char(lexer);
         if (spec == ':') {
-          iree_tokenizer_regex_lexer_advance_char(lexer);
+          ++lexer->position;
           iree_tokenizer_regex_lexer_set_simple(
               lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_GROUP_NC, start_pos, 3);
           return;
         } else if (spec == '!') {
-          iree_tokenizer_regex_lexer_advance_char(lexer);
+          ++lexer->position;
           iree_tokenizer_regex_lexer_set_simple(
               lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_GROUP_NEG_LA, start_pos,
               3);
           return;
         } else if (spec == 'i') {
-          iree_tokenizer_regex_lexer_advance_char(lexer);
+          ++lexer->position;
           if (iree_tokenizer_regex_lexer_peek_char(lexer) == ':') {
-            iree_tokenizer_regex_lexer_advance_char(lexer);
+            ++lexer->position;
             iree_tokenizer_regex_lexer_set_simple(
                 lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_GROUP_CASE_I, start_pos,
                 4);
@@ -1193,14 +784,12 @@ static void iree_tokenizer_regex_lexer_scan(
 
     // Character class.
     case '[':
-      lexer->position = start_pos;  // Reset to include '['.
-      iree_tokenizer_regex_lexer_parse_char_class(lexer);
+      iree_tokenizer_regex_lexer_parse_char_class(lexer, start_pos);
       return;
 
     // Quantifier.
     case '{':
-      lexer->position = start_pos;  // Reset to include '{'.
-      iree_tokenizer_regex_lexer_parse_quantifier(lexer);
+      iree_tokenizer_regex_lexer_parse_quantifier(lexer, start_pos);
       return;
 
     // Escape sequence.

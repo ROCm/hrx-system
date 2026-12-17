@@ -9,7 +9,6 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "iree/base/internal/unicode.h"
 #include "iree/tokenizer/regex/internal/lexer.h"
 
 //===----------------------------------------------------------------------===//
@@ -695,54 +694,6 @@ static iree_status_t iree_tokenizer_regex_nfa_build_node(
       // Shorthands have no ranges - they use bitmap + pseudo_mask.
       return iree_tokenizer_regex_nfa_build_char_class(
           nfa, bitmap, pseudo_mask, NULL, 0, node->case_insensitive, out_frag);
-    }
-
-    case IREE_TOKENIZER_UTIL_REGEX_AST_UNICODE_PROP: {
-      // Unicode property - matches both ASCII chars AND pseudo-byte.
-      iree_tokenizer_regex_nfa_state_t* state = NULL;
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-          nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_CLASS, &state));
-      memset(state->data.match_class.bitmap, 0, 32);
-
-      // Use the Unicode library to classify ASCII characters.
-      uint8_t pseudo = node->data.unicode_pseudo_byte;
-      for (int c = 0; c < 128; ++c) {
-        bool matches = false;
-        switch (pseudo) {
-          case IREE_TOKENIZER_UTIL_REGEX_PSEUDO_LETTER:
-            matches = iree_unicode_is_letter((uint32_t)c);
-            break;
-          case IREE_TOKENIZER_UTIL_REGEX_PSEUDO_NUMBER:
-            matches = iree_unicode_is_number((uint32_t)c);
-            break;
-          case IREE_TOKENIZER_UTIL_REGEX_PSEUDO_PUNCT:
-            matches = iree_unicode_is_punctuation((uint32_t)c);
-            break;
-          case IREE_TOKENIZER_UTIL_REGEX_PSEUDO_MARK:
-            matches = iree_unicode_is_mark((uint32_t)c);
-            break;
-          case IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SYMBOL:
-            matches = iree_unicode_is_symbol((uint32_t)c);
-            break;
-          case IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SEPARATOR:
-            matches = iree_unicode_is_separator((uint32_t)c);
-            break;
-          case IREE_TOKENIZER_UTIL_REGEX_PSEUDO_OTHER:
-            matches = iree_unicode_is_other((uint32_t)c);
-            break;
-        }
-        if (matches) {
-          state->data.match_class.bitmap[c >> 3] |= (1u << (c & 7));
-        }
-      }
-
-      state->data.match_class.pseudo_mask = (1u << (pseudo - 0x80));
-      state->data.match_class.range_count = 0;
-      nfa->uses_unicode = true;
-      iree_tokenizer_regex_nfa_fragment_initialize(out_frag, state);
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_add_patch(
-          nfa, out_frag, &state->data.match_class.out));
-      return iree_ok_status();
     }
 
     case IREE_TOKENIZER_UTIL_REGEX_AST_ANCHOR_START: {

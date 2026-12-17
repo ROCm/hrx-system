@@ -21,11 +21,10 @@ extern "C" {
 typedef enum iree_tokenizer_regex_ast_type_e {
   // Leaf nodes.
   IREE_TOKENIZER_UTIL_REGEX_AST_EMPTY,       // Empty expression.
-  IREE_TOKENIZER_UTIL_REGEX_AST_LITERAL,     // Single byte literal.
+  IREE_TOKENIZER_UTIL_REGEX_AST_LITERAL,     // ASCII literal.
   IREE_TOKENIZER_UTIL_REGEX_AST_DOT,         // . (any character except newline)
   IREE_TOKENIZER_UTIL_REGEX_AST_CHAR_CLASS,  // Character class [abc].
   IREE_TOKENIZER_UTIL_REGEX_AST_SHORTHAND,   // \d, \w, \s, etc.
-  IREE_TOKENIZER_UTIL_REGEX_AST_UNICODE_PROP,  // \p{L}, \p{N}, etc.
   IREE_TOKENIZER_UTIL_REGEX_AST_ANCHOR_START,  // ^
   IREE_TOKENIZER_UTIL_REGEX_AST_ANCHOR_END,    // $
 
@@ -54,7 +53,7 @@ typedef struct iree_tokenizer_regex_ast_node_t {
   bool case_insensitive;  // Set when inside (?i:...).
 
   union {
-    // AST_LITERAL: single byte.
+    // AST_LITERAL: ASCII scalar.
     uint8_t literal;
 
     // AST_DOT: no extra data.
@@ -73,9 +72,6 @@ typedef struct iree_tokenizer_regex_ast_node_t {
 
     // AST_SHORTHAND: which shorthand class.
     uint8_t shorthand;  // iree_tokenizer_regex_shorthand_t
-
-    // AST_UNICODE_PROP: pseudo-byte value.
-    uint8_t unicode_pseudo_byte;
 
     // AST_CONCAT, AST_ALTERNATION: list of children.
     struct {

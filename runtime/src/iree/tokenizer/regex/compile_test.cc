@@ -139,13 +139,13 @@ TEST(Compile, UnicodeSubcategoriesNotSupported) {
 TEST(Compile, SurrogateCodepointsRejected) {
   // Surrogate codepoints (U+D800-U+DFFF) are reserved for UTF-16 encoding
   // and are not valid Unicode scalar values.
-  CompiledPattern low("\\uD800");  // Low surrogate start.
+  CompiledPattern low("\\uD800");  // Start of the surrogate range.
   EXPECT_FALSE(low.ok());
   EXPECT_EQ(low.status_code(), IREE_STATUS_INVALID_ARGUMENT);
   EXPECT_NE(strstr(low.error_message(), "surrogate"), nullptr)
       << "Expected 'surrogate' in error, got: " << low.error_message();
 
-  CompiledPattern high("\\uDFFF");  // High surrogate end.
+  CompiledPattern high("\\uDFFF");  // End of the surrogate range.
   EXPECT_FALSE(high.ok());
   EXPECT_EQ(high.status_code(), IREE_STATUS_INVALID_ARGUMENT);
 
@@ -159,6 +159,70 @@ TEST(Compile, SurrogateCodepointsRejected) {
 
   CompiledPattern after("\\uE000");  // Just after surrogates.
   EXPECT_TRUE(after.ok()) << after.error_message();
+}
+
+TEST(Compile, RejectsMalformedUtf8AndNonScalarEscapes) {
+  for (const char* scalar :
+       {"\xFF", "\x80", "\xE2\x82", "\xC0\x80", "\xED\xA0\x80",
+        "\xF4\x90\x80\x80", R"(\uD800)", R"(\uDFFF)"}) {
+    for (const std::string& pattern :
+         {std::string("a") + scalar, std::string("[") + scalar + "]"}) {
+      CompiledPattern pat(pattern.c_str());
+      EXPECT_EQ(pat.status_code(), IREE_STATUS_INVALID_ARGUMENT);
+      EXPECT_EQ(pat.error_position(), 1u);
+    }
+  }
+}
+
+TEST(Compile, QuantifierBoundsRequireAsciiDigits) {
+  for (const char* pattern :
+       {"a{１}", "a{1,٣}", "a{\xFF}", "a{1,\xFF}", "a{65535}", "a{1,65535}"}) {
+    CompiledPattern pat(pattern);
+    EXPECT_EQ(pat.status_code(), IREE_STATUS_INVALID_ARGUMENT);
+  }
+  CompiledPattern decimal("a{0002,0003}");
+  EXPECT_TRUE(decimal.ok()) << decimal.error_message();
+}
+
+TEST(Compile, BracketedPropertiesRequireRecognizedNames) {
+  for (const char* property : {"Lu", "Ll", "Lt", "Lm", "Lo", "LC", "Nd", "Pc",
+                               "Mc", "Sc", "Zl", "Cn"}) {
+    const std::string pattern = std::string("[\\p{") + property + "}]";
+    CompiledPattern pat(pattern.c_str());
+    EXPECT_TRUE(pat.ok()) << property << ": " << pat.error_message();
+  }
+  for (const char* property : {"Lx", "NdL", "Pq", "S!", "M\xFF", ""}) {
+    const std::string pattern = std::string("[\\p{") + property + "}]";
+    CompiledPattern pat(pattern.c_str());
+    EXPECT_EQ(pat.status_code(), IREE_STATUS_INVALID_ARGUMENT);
+  }
+}
+
+TEST(Compile, MalformedEscapesAndSetEndpointsAreErrors) {
+  for (const char* pattern :
+       {R"(\u000)", R"(\u0x20)", R"(\u 100)", R"([\uFF-0])", R"([α-\uDFFF])",
+        R"([\u03B4-α])", R"([a-\d])", R"([\d-a])", R"([a-\p{L}])",
+        R"([\p{L}-a])"}) {
+    CompiledPattern pat(pattern);
+    EXPECT_EQ(pat.status_code(), IREE_STATUS_INVALID_ARGUMENT) << pattern;
+  }
+}
+
+TEST(Compile, TruncatedCountReportsEndOfInput) {
+  for (const char* pattern : {"a{", "é{2,"}) {
+    uint8_t* data = nullptr;
+    iree_host_size_t size = 0;
+    iree_tokenizer_regex_compile_error_t error;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_tokenizer_regex_compile(IREE_SV(pattern), 0,
+                                                       iree_allocator_system(),
+                                                       &data, &size, &error));
+    EXPECT_EQ(error.position, strlen(pattern));
+    EXPECT_EQ(error.length, 0u);
+    EXPECT_EQ(size, 0u);
+    EXPECT_EQ(data, nullptr);
+    iree_allocator_free(iree_allocator_system(), data);
+  }
 }
 
 TEST(Compile, QuantifierWithoutPrecedingElement) {
@@ -617,6 +681,19 @@ TEST(Compile, DfaValidates) {
 
   iree_status_t validation = iree_tokenizer_regex_dfa_validate(pat.dfa());
   IREE_EXPECT_OK(validation);
+}
+
+TEST(Compile, ExactRangeCannotHideAnInvalidCategoryTransition) {
+  CompiledPattern pattern(R"([\u0080-\u00FF])");
+  ASSERT_TRUE(pattern.ok()) << pattern.error_message();
+  const auto* dfa = pattern.dfa();
+  const uint16_t start = dfa->header->start_state;
+  auto* row = const_cast<uint16_t*>(dfa->transitions) + start * 256;
+  // U+0080 takes the exact range, but other codepoints such as U+03B1
+  // still use the letter category at byte 0x80.
+  row[IREE_TOKENIZER_UTIL_REGEX_PSEUDO_LETTER] = dfa->header->num_states;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_DATA_LOSS,
+                        iree_tokenizer_regex_dfa_validate(dfa));
 }
 
 TEST(Compile, DfaUnicodeFlag) {

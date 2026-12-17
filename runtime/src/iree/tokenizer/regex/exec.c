@@ -400,13 +400,14 @@ iree_status_t iree_tokenizer_regex_dfa_validate(
     }
     // Even with end anchor, if start has no transitions, pattern only matches
     // empty strings (e.g., ^$).
+    const uint16_t start = dfa->header->start_state;
+    const uint16_t* row = dfa->transitions + (iree_host_size_t)start * 256;
     bool has_transition = false;
     for (int byte = 0; byte < 256 && !has_transition; ++byte) {
-      if (iree_tokenizer_regex_dfa_step(dfa, dfa->header->start_state,
-                                        (uint8_t)byte, (uint8_t)byte) !=
-          IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION) {
-        has_transition = true;
-      }
+      has_transition = row[byte] != IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION;
+    }
+    for (uint16_t i = 0; i < dfa->num_ranges && !has_transition; ++i) {
+      has_transition = dfa->ranges[i].from_state == start;
     }
     if (!has_transition) {
       return iree_make_status(
@@ -417,11 +418,13 @@ iree_status_t iree_tokenizer_regex_dfa_validate(
     }
   }
 
-  // Validate all transitions reference valid states.
+  // Check the stored byte and category references directly. An exact range
+  // can override a codepoint with the same numeric value as a category byte
+  // while other codepoints still reach that category's transition.
   for (uint16_t state = 0; state < num_states; ++state) {
+    const uint16_t* row = dfa->transitions + (iree_host_size_t)state * 256;
     for (int byte = 0; byte < 256; ++byte) {
-      uint16_t next = iree_tokenizer_regex_dfa_step(dfa, state, (uint8_t)byte,
-                                                    (uint8_t)byte);
+      const uint16_t next = row[byte];
       if (next != IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION &&
           next >= num_states) {
         return iree_make_status(IREE_STATUS_DATA_LOSS,

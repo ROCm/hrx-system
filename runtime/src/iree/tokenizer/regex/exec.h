@@ -706,18 +706,14 @@ static inline uint64_t iree_tokenizer_regex_branch_mask(
 // Checks exact codepoint range transitions first (for patterns like [一-龥]),
 // then falls back to byte/pseudo-byte transitions.
 //
-// |codepoint| is the Unicode codepoint (or byte value for validation).
-// |byte| is the category pseudo-byte for |codepoint| (from codepoint_to_byte).
-//
-// For validation/iteration over the byte table, pass (byte, byte) - the range
-// check will not match (ranges are for codepoints > 255) and falls through.
+// |byte| is the ASCII byte or Unicode category for |codepoint|. Exact
+// ranges can overlap the numeric values of category bytes.
 //
 // Returns the next state or IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION.
 static inline uint16_t iree_tokenizer_regex_dfa_step(
     const iree_tokenizer_regex_dfa_t* dfa, uint16_t current_state,
     uint32_t codepoint, uint8_t byte) {
   // Check exact codepoint range transitions first.
-  // Ranges are sorted by start codepoint for early exit.
   if (dfa->num_ranges > 0) {
     for (uint16_t i = 0; i < dfa->num_ranges; ++i) {
       const iree_tokenizer_regex_dfa_range_transition_t* range =

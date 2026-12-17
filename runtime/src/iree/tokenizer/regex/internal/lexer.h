@@ -19,7 +19,7 @@ extern "C" {
 //===----------------------------------------------------------------------===//
 
 typedef enum iree_tokenizer_regex_token_type_e {
-  // Literal byte value (after escape processing).
+  // Literal ASCII byte, including U+0000.
   IREE_TOKENIZER_UTIL_REGEX_TOKEN_LITERAL,
 
   // Meta-characters.
@@ -39,14 +39,11 @@ typedef enum iree_tokenizer_regex_token_type_e {
   IREE_TOKENIZER_UTIL_REGEX_TOKEN_GROUP_CASE_I,  // (?i:
   IREE_TOKENIZER_UTIL_REGEX_TOKEN_GROUP_NEG_LA,  // (?!
 
-  // Character class (parsed to bitmap in lexer).
+  // A class, Unicode property, or exact non-ASCII scalar.
   IREE_TOKENIZER_UTIL_REGEX_TOKEN_CHAR_CLASS,
 
   // Shorthand classes (\d, \D, \w, \W, \s, \S).
   IREE_TOKENIZER_UTIL_REGEX_TOKEN_SHORTHAND,
-
-  // Unicode property (\p{L}, \p{N}, etc.).
-  IREE_TOKENIZER_UTIL_REGEX_TOKEN_UNICODE_PROP,
 
   // Quantifier *, +, ?, {n}, {n,}, or {n,m}.
   IREE_TOKENIZER_UTIL_REGEX_TOKEN_QUANTIFIER,
@@ -63,21 +60,19 @@ typedef enum iree_tokenizer_regex_token_type_e {
 //===----------------------------------------------------------------------===//
 
 typedef struct iree_tokenizer_regex_token_t {
+  // Discriminant for the token payload.
   iree_tokenizer_regex_token_type_t type;
-
-  // Position in source pattern (for error reporting).
+  // Starting byte offset in the original UTF-8 pattern.
   iree_host_size_t position;
+  // Number of pattern bytes represented by the token.
   iree_host_size_t length;
 
   union {
-    // For TOKEN_LITERAL: the literal byte value.
+    // ASCII scalar for TOKEN_LITERAL.
     uint8_t literal;
 
     // For TOKEN_SHORTHAND: which shorthand class.
     iree_tokenizer_regex_shorthand_t shorthand;
-
-    // For TOKEN_UNICODE_PROP: the pseudo-byte value (0x80-0x87).
-    uint8_t unicode_pseudo_byte;
 
     // For TOKEN_QUANTIFIER: min and max bounds.
     struct {
@@ -91,12 +86,15 @@ typedef struct iree_tokenizer_regex_token_t {
 
     // For TOKEN_CHAR_CLASS: bitmap + pseudo-byte mask + exact codepoint ranges.
     struct {
-      // Bitmap for ASCII bytes 0-255.
+      // Byte transition bitmap. ASCII uses the low 128 bits.
       uint8_t bitmap[32];
-      uint16_t pseudo_mask;  // Pseudo-bytes 0x80-0x87.
+      // Category transitions for non-ASCII input.
+      uint16_t pseudo_mask;
       // Number of exact codepoint ranges.
       uint8_t range_count;
+      // True for a complemented class.
       bool negated;
+      // Inclusive, sorted non-ASCII intervals.
       iree_tokenizer_regex_codepoint_range_t
           ranges[IREE_TOKENIZER_UTIL_REGEX_MAX_CHAR_CLASS_RANGES];
     } char_class;
@@ -111,9 +109,13 @@ typedef struct iree_tokenizer_regex_token_t {
 //===----------------------------------------------------------------------===//
 
 typedef struct iree_tokenizer_regex_lexer_t {
+  // Borrowed pattern bytes.
   iree_string_view_t input;
+  // First unscanned byte or input.size at the end.
   iree_host_size_t position;
+  // Most recently scanned token.
   iree_tokenizer_regex_token_t current;
+  // Whether current is still available to the parser.
   bool has_peeked;
 } iree_tokenizer_regex_lexer_t;
 

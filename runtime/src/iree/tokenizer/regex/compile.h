@@ -12,14 +12,15 @@
 //
 //   Pattern string → Lexer → Parser → AST → NFA → DFA → Binary
 //
-// Supported Features (covers 95%+ of HuggingFace tokenizers):
-//   - Literals: a, ab, abc
+// Supported pattern syntax:
+//   - UTF-8 literals, including U+0000 and four-digit \uXXXX escapes
 //   - Any character: .
 //   - Character classes: [abc], [a-z], [^abc]
 //   - Escapes: \r, \n, \t, \f, \v, \a, \e, \0, \\, \[, etc.
 //   - Shorthand classes: \d, \D, \w, \W, \s, \S
 //   - Unicode categories: \p{L}, \p{N}, \p{P}, \p{M}, \p{S}, \p{Z}, \p{C}
-//     (Two-letter subcategories like Lu, Nd map to their general category)
+//     Bracketed subcategories like [\p{Lu}] map to their general category.
+//     Standalone subcategories are unsupported.
 //   - Quantifiers: *, +, ?, {n}, {n,}, {n,m}
 //   - Alternation: a|b|c
 //   - Grouping: (...), (?:...)
@@ -29,7 +30,7 @@
 //
 // Negative Lookahead Restrictions:
 //   - Must be at end of alternation branch (not mid-pattern)
-//   - Supports: single literal char, shorthand class (\s, \S, \d, etc.)
+//   - Supports: single ASCII literal, shorthand class (\s, \S, \d, etc.)
 //   - A standalone greedy run (?:E)+(?!E) also compiles when E is a finite
 //     sequence of ASCII literals and bounded repeats with a fixed positive
 //     count of its final byte, ignoring ASCII case. The repeated and asserted
@@ -113,7 +114,7 @@ typedef struct iree_tokenizer_regex_compile_error_t {
 
 // Compiles a regex pattern to binary DFA format.
 //
-// |pattern| is the regex pattern to compile.
+// |pattern| is a complete UTF-8 pattern. A zero byte denotes U+0000.
 // |flags| controls compilation behavior.
 // |allocator| is used to allocate the output buffer.
 // |out_dfa_data| receives the binary DFA data.
