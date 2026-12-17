@@ -90,6 +90,8 @@ loom_cc_library(
     name = "lower",
     srcs = [
         "registry.c",
+        "vector_packet.c",
+        "vector_packet.h",
         "vector_structural.c",
     ],
     hdrs = [
