@@ -288,14 +288,18 @@ TEST_P(HttpRouterTest,
   EXPECT_NE(resumed.Frame().find("\"event\":\"gap\""), std::string::npos);
   EXPECT_NE(slow.Frame().find("stream probe"), std::string::npos);
   EXPECT_NE(slow.Frame().find("\"event\":\"gap\""), std::string::npos);
-  EXPECT_EQ(Read(Send("GET", "/logz/stream", "", "Last-Event-ID: bad\r\n"))
-                .find("HTTP/1.1 400"),
-            0u);
-  EXPECT_EQ(Read(Send("GET", "/logz/stream", "",
-                      "Last-Event-ID: " + cursor +
-                          "\r\nX-Loom-Cursor: different\r\n"))
-                .find("HTTP/1.1 400"),
-            0u);
+  const auto malformed = RouteError(
+      "400 Bad Request",
+      StatusMessage("malformed telemetry cursor", "400 Bad Request"));
+  EXPECT_EQ(Read(Send("GET", "/logz", "", "X-Loom-Cursor: bad\r\n")),
+            malformed);
+  EXPECT_EQ(Read(Send("GET", "/logz/stream", "", "Last-Event-ID: bad\r\n")),
+            malformed);
+  EXPECT_EQ(
+      Read(Send(
+          "GET", "/logz/stream", "",
+          "Last-Event-ID: " + cursor + "\r\nX-Loom-Cursor: different\r\n")),
+      RouteError("400 Bad Request", "conflicting telemetry resume cursors"));
   EXPECT_EQ(Read(Send("GET", "/logz/stream", "", "X-Loom-Model: a\r\n"))
                 .find("HTTP/1.1 501"),
             0u);
@@ -364,14 +368,8 @@ class HttpRouterRejectionTest : public HttpRouterTest {
 };
 
 TEST_P(HttpRouterRejectionTest, CodeOnlyRejectionReleasesTheOnlySlot) {
-  EXPECT_EQ(
-      Read(Send("POST", "/v1/test", R"({"model":"a"})")),
-      "HTTP/1.1 409 Conflict\r\n"
-      "Content-Type: application/json\r\n"
-      "Content-Length: 62\r\n"
-      "Cache-Control: no-store\r\n"
-      "Connection: close\r\n\r\n"
-      R"({"error":{"message":"409 Conflict","type":"loom_route_error"}})");
+  EXPECT_EQ(Read(Send("POST", "/v1/test", R"({"model":"a"})")),
+            RouteError("409 Conflict", "409 Conflict"));
   EXPECT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
 }
 
@@ -922,15 +920,25 @@ TEST_P(HttpRouterTest, SameOriginBrowserLiveNeedsNoConfiguration) {
 }
 
 TEST_P(HttpRouterTest, CrossOriginBrowserLiveRequiresExplicitAdmission) {
-  EXPECT_EQ(Read(Send("GET", "/v1/observe", "",
-                      "Connection: Upgrade\r\nUpgrade: websocket\r\n"
-                      "Sec-WebSocket-Version: 13\r\n"
-                      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
-                      "Sec-WebSocket-Protocol: loom.observe.v1\r\n"
-                      "Origin: http://untrusted.example\r\n"))
-                .find("HTTP/1.1 403"),
-            0u);
+  EXPECT_EQ(
+      Read(Send("GET", "/v1/observe", "",
+                "Connection: Upgrade\r\nUpgrade: websocket\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Protocol: loom.observe.v1\r\n"
+                "Origin: http://untrusted.example\r\n")),
+      RouteError("403 Forbidden",
+                 StatusMessage("browser Origin is not an allowed server origin",
+                               "403 Forbidden")));
   EXPECT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
+}
+
+TEST_P(HttpRouterTest, IncompleteUpgradeReturnsAnOrdinaryHttpError) {
+  EXPECT_EQ(Read(Send("GET", "/v1/observe")),
+            RouteError("400 Bad Request",
+                       StatusMessage(
+                           "WebSocket requires Upgrade and Connection tokens",
+                           "400 Bad Request")));
 }
 
 class HttpRouterLiveOriginTest : public HttpRouterTest {
@@ -1043,14 +1051,16 @@ TEST_P(HttpRouterTest, UtilityRejectionsAndResetPeersPreserveTheOwner) {
   const auto pieces =
       Read(Send("POST", "/tokenize",
                 R"({"model":"a","content":"a","with_pieces":true})"));
-  EXPECT_EQ(pieces.find("HTTP/1.1 400"), 0u);
-  EXPECT_NE(pieces.find("raw token pieces are not supported"),
-            std::string::npos);
+  EXPECT_EQ(pieces,
+            RouteError("400 Bad Request",
+                       StatusMessage("raw token pieces are not supported",
+                                     "tokenization failed")));
   const auto missing =
       Read(Send("POST", "/detokenize", R"({"model":"a","tokens":[2]})"));
-  EXPECT_EQ(missing.find("HTTP/1.1 400"), 0u);
-  EXPECT_NE(missing.find("token ID 2 is not in the vocabulary"),
-            std::string::npos);
+  EXPECT_EQ(missing,
+            RouteError("400 Bad Request",
+                       StatusMessage("token ID 2 is not in the vocabulary",
+                                     "tokenization failed")));
   for (int i = 0; i < 8; ++i) {
     const int client = Send("POST", "/tokenize",
                             "{\"model\":\"a\",\"content\":\"" +
@@ -1232,7 +1242,12 @@ TEST_P(HttpRouterReasoningTest, DiscoveryUsesEachModelsDeclaration) {
 }
 
 TEST_P(HttpRouterTest, RejectsAmbiguousSelectorsWithoutInvokingModels) {
-  for (const auto* body : {"{}", R"({"model":null})", R"({"model":4})",
+  const auto required =
+      RouteError("400 Bad Request", "request requires a nonempty model string");
+  EXPECT_EQ(Read(Send("POST", "/v1/chat/completions", "{}")), required);
+  EXPECT_EQ(Read(Send("POST", "/tokenize", R"({"model":"","content":"a"})")),
+            required);
+  for (const auto* body : {R"({"model":null})", R"({"model":4})",
                            R"({"model":""})", R"({"model":"a","model":"b"})",
                            R"({"model":"a"} trailing)", R"({"model":"\q"})"}) {
     SCOPED_TRACE(body);
@@ -1269,10 +1284,12 @@ TEST_P(HttpRouterTest, SelectorErrorsBelongToTheirCaller) {
       std::string::npos)
       << reply;
 
-  const auto ambiguous = Read(Send("POST", "/tokenize", R"({"content":"a"})"));
-  EXPECT_EQ(ambiguous.find("HTTP/1.1 400"), 0u);
-  EXPECT_NE(ambiguous.find("Specify a model ID from GET /v1/models"),
-            std::string::npos);
+  EXPECT_EQ(Read(Send("GET", "/v1/models/a%00suffix")),
+            RouteError("400 Bad Request", "model ID must not contain NUL"));
+  EXPECT_EQ(Read(Send("POST", "/tokenize", R"({"content":"a"})")),
+            RouteError("400 Bad Request",
+                       "multiple models are registered. "
+                       "Specify a model ID from GET /v1/models"));
 
   ObservationClient observer;
   ASSERT_NO_FATAL_FAILURE(observer.Open(server_));

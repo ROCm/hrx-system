@@ -602,6 +602,23 @@ class HttpRouterTest : public ::testing::TestWithParam<int> {
     return Read(Send("POST", std::string("/v1/models/") + operation,
                      std::string("{\"model\":\"") + name + "\"}"));
   }
+  static constexpr const char* StatusMessage(const char* primary,
+                                             const char* without_annotations) {
+    return (IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS)
+               ? primary
+               : without_annotations;
+  }
+
+  // Expected complete response for a literal message with no JSON escapes.
+  static std::string RouteError(const char* status, const char* message) {
+    const std::string body = std::string(R"({"error":{"message":")") + message +
+                             R"(","type":"loom_route_error"}})";
+    return std::string("HTTP/1.1 ") + status +
+           "\r\nContent-Type: application/json\r\nContent-Length: " +
+           std::to_string(body.size()) +
+           "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + body;
+  }
+
   // Repeated drain is idempotent. Its copied response acknowledges the
   // serialized owner and observes admission without reading private state.
   std::string WaitHeld(const char* name, size_t count) {

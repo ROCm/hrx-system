@@ -410,6 +410,17 @@ class HttpRouterRegistrationTest : public HttpRouterTest {
                ? 0
                : std::stoull(status.substr(position + key.size()));
   }
+  static auto HasModelError(iree_status_code_t code, const char* primary,
+                            const char* summary) {
+    return ::testing::HasSubstr(R"("error":{"code":)" + std::to_string(code) +
+                                R"(,"message":")" +
+                                StatusMessage(primary, summary) + R"("})");
+  }
+  static std::string PreconditionError(const char* primary) {
+    return RouteError("409 Conflict",
+                      StatusMessage(primary, "FAILED_PRECONDITION"));
+  }
+
   // The model alone is a dependency; every control/transport path is
   // production.
   loom_serve_test_registration_dependency_t managed_;
@@ -482,9 +493,10 @@ TEST_P(HttpRouterRegistrationTest, StalledObserverDoesNotRetainRemovedModel) {
   // The replacement registration never accepts the old incarnation's cursor.
   EXPECT_EQ(
       Read(Send("GET", "/logz/stream", "",
-                "X-Loom-Model: dynamic\r\nLast-Event-ID: " + cursor + "\r\n"))
-          .find("HTTP/1.1 409"),
-      0u);
+                "X-Loom-Model: dynamic\r\nLast-Event-ID: " + cursor + "\r\n")),
+      RouteError("409 Conflict",
+                 StatusMessage("telemetry stream incarnation changed",
+                               "409 Conflict")));
   EXPECT_EQ(Control("unregister", "dynamic").find("HTTP/1.1 202"), 0u);
 }
 
@@ -854,8 +866,9 @@ TEST_P(HttpRouterRegistrationTest,
   EXPECT_EQ(Control("undrain", "dynamic").find("HTTP/1.1 200"), 0u);
   managed_.WaitRetiring();
   const auto state = Read(Send("GET", "/v1/status"));
-  EXPECT_NE(state.find("registration cannot pin parameters"),
-            std::string::npos);
+  EXPECT_THAT(state, HasModelError(IREE_STATUS_UNIMPLEMENTED,
+                                   "registration cannot pin parameters",
+                                   "model preparation failed"));
   EXPECT_NE(state.find(R"("registration":"retiring")"), std::string::npos);
   EXPECT_EQ(Control("pin", "dynamic").find("HTTP/1.1 409"), 0u);
   EXPECT_EQ(Control("unpin", "dynamic").find("HTTP/1.1 409"), 0u);
@@ -906,9 +919,10 @@ TEST_P(HttpRouterRegistrationTest, UnsupportedWarmupKeepsFailureModelLocal) {
   Declare();
   EXPECT_EQ(Control("activate", "dynamic").find("HTTP/1.1 202"), 0u);
   managed_.WaitRetiring();
-  EXPECT_NE(Read(Send("GET", "/v1/status"))
-                .find("registration cannot activate parameters"),
-            std::string::npos);
+  EXPECT_THAT(Read(Send("GET", "/v1/status")),
+              HasModelError(IREE_STATUS_UNIMPLEMENTED,
+                            "registration cannot activate parameters",
+                            "model preparation failed"));
   EXPECT_EQ(
       Read(Send("POST", "/v1/test", R"({"model":"a"})")).find("HTTP/1.1 200"),
       0u);
@@ -927,8 +941,9 @@ TEST_P(HttpRouterRegistrationTest, ActivationFailureRetiresOnlyItsModel) {
   managed_.WaitRetiring();
   EXPECT_EQ(managed_.destroyed.load(), 0u);
   EXPECT_FALSE(returned_.load());
-  EXPECT_NE(Read(Send("GET", "/v1/status")).find("parameter read failed"),
-            std::string::npos);
+  EXPECT_THAT(Read(Send("GET", "/v1/status")),
+              HasModelError(IREE_STATUS_UNAVAILABLE, "parameter read failed",
+                            "parameter activation failed"));
   EXPECT_EQ(Read(Send("POST", "/v1/test", R"({"model":"dynamic"})"))
                 .find("HTTP/1.1 503"),
             0u);
@@ -1030,13 +1045,12 @@ TEST_P(HttpRouterRegistrationTest,
     managed_.parameters.elastic = false;
   }
   Register();
-  EXPECT_NE(Control("trim", "dynamic").find("Weights have fixed backing"),
-            std::string::npos);
+  EXPECT_EQ(Control("trim", "dynamic"),
+            PreconditionError("Weights have fixed backing"));
   EXPECT_EQ(Control("drain", "dynamic").find("HTTP/1.1 200"), 0u);
-  const auto rejected = Control("deactivate", "dynamic");
-  EXPECT_EQ(rejected.find("HTTP/1.1 409"), 0u);
-  EXPECT_NE(rejected.find("cannot release its parameter backing"),
-            std::string::npos);
+  EXPECT_EQ(
+      Control("deactivate", "dynamic"),
+      PreconditionError("component cannot release its parameter backing"));
   const auto state = Read(Send("GET", "/v1/status"));
   EXPECT_NE(state.find(R"("active":true,"backing":"fixed")"),
             std::string::npos);
@@ -1053,13 +1067,12 @@ TEST_P(HttpRouterRegistrationTest, TrimKeepsOpenAdmissionAcrossNativeRelease) {
   Register();
   const int first = Send("POST", "/v1/test", R"({"model":"dynamic"})");
   managed_.service.WaitSubmitted();
-  EXPECT_NE(Control("trim", "dynamic").find("Model is busy"),
-            std::string::npos);
+  EXPECT_EQ(Control("trim", "dynamic"), PreconditionError("Model is busy"));
   managed_.service.Release();
   EXPECT_EQ(Read(first).find("HTTP/1.1 200"), 0u);
   EXPECT_EQ(Control("pin", "dynamic").find("HTTP/1.1 200"), 0u);
-  EXPECT_NE(Control("trim", "dynamic").find("Weights are pinned"),
-            std::string::npos);
+  EXPECT_EQ(Control("trim", "dynamic"),
+            PreconditionError("Weights are pinned"));
   EXPECT_EQ(Control("unpin", "dynamic").find("HTTP/1.1 200"), 0u);
   managed_.hold_deactivation = true;
   const auto accepted = Control("trim", "dynamic");
@@ -1092,9 +1105,8 @@ TEST_P(HttpRouterRegistrationTest, SharedPinDuringTrimKeepsModelAvailable) {
   managed_.service.WaitSubmitted();
   managed_.service.Release();
   EXPECT_EQ(Read(request).find("HTTP/1.1 200"), 0u);
-  const auto protected_weights = Control("trim", "dynamic");
-  EXPECT_EQ(protected_weights.find("HTTP/1.1 409"), 0u);
-  EXPECT_NE(protected_weights.find("Weights are in use"), std::string::npos);
+  EXPECT_EQ(Control("trim", "dynamic"),
+            PreconditionError("Weights are in use"));
   managed_.shared_pin = false;
   EXPECT_EQ(Control("trim", "dynamic").find("HTTP/1.1 202"), 0u);
   EXPECT_EQ(managed_.destroyed.load(), 0u);
@@ -1110,8 +1122,10 @@ TEST_P(HttpRouterRegistrationTest, DeactivationFailureRetiresOnlyItsModel) {
   EXPECT_EQ(Control("deactivate", "dynamic").find("HTTP/1.1 202"), 0u);
   managed_.WaitRetiring();
   EXPECT_EQ(managed_.destroyed.load(), 0u);
-  EXPECT_NE(Read(Send("GET", "/v1/status")).find("parameter release failed"),
-            std::string::npos);
+  EXPECT_THAT(
+      Read(Send("GET", "/v1/status")),
+      HasModelError(IREE_STATUS_FAILED_PRECONDITION, "parameter release failed",
+                    "parameter deactivation failed"));
   EXPECT_EQ(Read(Send("POST", "/v1/test", R"({"model":"dynamic"})"))
                 .find("HTTP/1.1 503"),
             0u);
@@ -1145,7 +1159,9 @@ TEST_P(HttpRouterRegistrationTest, LocalPreparationFailureKeepsPeersServing) {
   }
   const auto failed = Read(Send("GET", "/v1/status"));
   EXPECT_NE(failed.find("\r\nCache-Control: no-store\r\n"), std::string::npos);
-  EXPECT_NE(failed.find("model prepare failed"), std::string::npos);
+  EXPECT_THAT(failed,
+              HasModelError(IREE_STATUS_UNAVAILABLE, "model prepare failed",
+                            "model preparation failed"));
   const auto duration = PreparationDuration(failed);
   EXPECT_GT(duration, 0u);
   EXPECT_EQ(PreparationDuration(Read(Send("GET", "/v1/status"))), duration);
@@ -1176,7 +1192,8 @@ TEST_P(HttpRouterRegistrationTest, SharedPreparationFailureDrainsEveryOwner) {
   EXPECT_TRUE(Read(peer).empty());
   owner_.join();
   EXPECT_EQ(managed_.destroyed.load(), 1u);
-  EXPECT_NE(iree::Status::ToString(status_).find("shared reclamation failed"),
+  EXPECT_NE(iree::Status::ToString(status_).find(
+                StatusMessage("shared reclamation failed", "UNAVAILABLE")),
             std::string::npos);
 }
 
@@ -1350,7 +1367,9 @@ TEST_P(HttpRouterRegistrationTest,
     status = Read(Send("GET", "/v1/status"));
   } while (status.find(R"("registration":"release_failed")") ==
            std::string::npos);
-  EXPECT_NE(status.find("platform release failed"), std::string::npos);
+  EXPECT_THAT(status,
+              HasModelError(IREE_STATUS_UNAVAILABLE, "platform release failed",
+                            "model release failed"));
   EXPECT_EQ(managed_.destroyed.load(), 0u);
   EXPECT_EQ(Control("undrain", "dynamic").find("HTTP/1.1 409"), 0u);
   EXPECT_EQ(

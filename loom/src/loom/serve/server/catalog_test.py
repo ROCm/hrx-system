@@ -772,8 +772,8 @@ def check_empty_server(server_command, directory, driver, backing):
             assert actual["idle"] == {"workspace_ms": 0, "parameter_ms": 0}, actual
             memory = actual["memory"]
             assert memory["backing"] == backing, memory
-            # The elastic workspace reserves reusable addresses at device
-            # creation, but no physical backing before the first allocation.
+            # Elastic pool creation reserves one reusable address range to
+            # discover its capabilities, without committing any backing.
             reserved_bytes = (
                 memory["retained"]["reserved_bytes"] if backing == "elastic" else 0
             )
@@ -806,7 +806,7 @@ def check_empty_server(server_command, directory, driver, backing):
                 "quarantined_bytes": 0,
                 "budget_limit": 0,
                 "reservation_count": 0,
-                "slab_count": 0,
+                "slab_count": 1 if backing == "elastic" else 0,
                 "reserve_count": 0,
                 "release_count": 0,
                 "reuse_count": 0,
@@ -829,6 +829,11 @@ def check_empty_server(server_command, directory, driver, backing):
                 {"pool": "pool", "target_bytes": 2**64},
             ):
                 client.request("/v1/pools/trim", value, status=400)
+            error = client.request("/tokenize", {"content": "a"}, status=404)["error"]
+            assert error == {
+                "message": "no models are registered",
+                "type": "loom_route_error",
+            }, error
             check_model_lookup_errors(client)
             observer = LogClient("http://" + address, timeout=None)
             assert observer.models() == []
