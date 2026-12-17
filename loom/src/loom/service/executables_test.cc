@@ -648,7 +648,7 @@ TEST_P(ExecutablesTest, ParameterByteBudgetRetiresRecordingsAndBank) {
 
 TEST_P(ExecutablesTest, RetainedCheckpointsDoNotAddIndependentPeaks) {
   if (!GetParam()) {
-    GTEST_SKIP() << "Fixed storage has no physical-pool accounting";
+    GTEST_SKIP() << "Only elastic pools track peak residency";
   }
   IREE_ASSERT_OK(Create(4, 16 * 1024 * 1024, 4, 1024 * 1024, true));
   iree::testing::TempFilePath first("loom_first", ".safetensors");

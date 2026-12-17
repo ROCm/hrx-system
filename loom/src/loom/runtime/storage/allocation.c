@@ -123,14 +123,13 @@ static iree_status_t loom_runtime_allocation_check(
     return iree_ok_status();
   }
   const uint64_t deficit = total - limit;
-  iree_status_t status =
-      iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                       "shared %s limit of %" PRIu64 " bytes has %" PRIu64
-                       " bytes already charged. Registration needs %" PRIu64
-                       " new bytes and cold weights need at least %" PRIu64
-                       " more, exceeding the limit by %" PRIu64 " bytes",
-                       index ? "native allocation" : "physical storage", limit,
-                       charged, needed, cold, deficit);
+  iree_status_t status = iree_make_status(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      "shared %s exceeds its %" PRIu64 "-byte limit (shortfall %" PRIu64
+      ", already charged %" PRIu64 ", new backing %" PRIu64
+      ", minimum for cold elastic weights %" PRIu64 ")",
+      index ? "native allocation" : "physical storage", limit, deficit, charged,
+      needed, cold);
   if (abandoned >= deficit) {
     status = iree_status_join(iree_hal_memory_budget_query_loss(loss), status);
   }

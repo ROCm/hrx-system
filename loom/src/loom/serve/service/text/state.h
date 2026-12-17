@@ -422,7 +422,7 @@ iree_status_t loom_serve_text_state_row_prepare_reserve(
 // Whole continuation's unique physical slab footprint, including shared
 // epoch/proposal storage and COW sources through retirement. Materialized once
 // on demand, independently of current backing. Only host allocation can fail.
-// Fixed backing has no finite budget and returns zero.
+// Fixed roots are already backed at registration and report zero bytes.
 iree_status_t loom_serve_text_state_reservation_footprint(
     loom_serve_text_state_reservation_t* reservation, uint64_t* out_bytes);
 

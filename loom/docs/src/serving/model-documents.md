@@ -401,18 +401,29 @@ weights and the temporary workspace needed to load them alongside that
 persistent storage. This early check excludes host storage and unused
 cache pages.
 
-Registration reserves the persistent buffers and initial ranges together
-before activating weights for a waiting request or an explicit warmup.
-Small buffers can share an existing slab. A new slab must fit in full
-alongside work the pool has already admitted. Before acquiring that backing,
-registration also checks declared host buffers and elastic pools in the
-same device group against each physical capacity or allocation limit they
-share. For text models, it includes the least additional backing known to
-be needed for cold weights after the persistent buffers take their slots.
-Those weights remain lazy and receive no credit for a future activation.
-Exceeding a bound fails registration with `RESOURCE_EXHAUSTED` and leaves
-other models serving. A successful check cannot guarantee a later native
-allocation or cover future workspace and cache growth.
+Registration checks new backing against each physical capacity or native
+allocation limit shared with other pools in the device group. It includes
+device-accessible host buffers declared by the model. A capacity shortfall
+returns `RESOURCE_EXHAUSTED` before Loom acquires that backing. If a failed
+native release accounts for the shortfall, Loom reports the release error.
+Other models retain their storage.
+
+- With elastic backing, persistent buffers and initial ranges reserve space
+  together. Small buffers can share existing slabs. A new slab must fit in
+  full. Text registration also checks the minimum additional backing for
+  cold weights after placing those buffers. It reserves no capacity for
+  future activation.
+- With fixed backing, registration includes the native cost of the required
+  weight buffers alongside persistent storage. Stages sharing a tensor in
+  one checkpoint can use the same buffer. Identical tensor names in separate
+  checkpoints need separate storage. When a request selects additional
+  checkpoints, Loom checks the missing ones together. Cached checkpoints
+  retain their existing charges.
+
+Reserving weight storage is separate from reading the checkpoint. A waiting
+request or explicit warmup can activate the weights after registration has
+secured the buffers. A successful check cannot guarantee native allocation
+or cover future workspace and cache growth.
 
 Two-epoch continuation requires nonzero draft depth. A source can impose tighter
 shape limits or reject unsupported drafting modes. Endpoint capacities are
@@ -464,12 +475,13 @@ The selected declaration alone proceeds to device JIT and parameter loading.
 native checkpoint maps over the explicit configuration, including initial
 copy-on-write headroom. The estimate allows a full-context map per endpoint;
 map memory is allocated only when an endpoint is captured, in proportion to its
-consumed context, and released with that endpoint. It is neither a physical
-reservation nor a lifetime
-memory cap. Elastic backing commits slabs as they are used, subject to the
-shared physical budget; fixed backing allocates the declared extents. Growing
-resident sessions adds working-set headroom through ordinary admission. KV
-pages remain shared with active sessions and are reclaimed under pressure.
+consumed context, and released with that endpoint. The sizing target
+reserves no capacity and sets no lifetime memory cap. Elastic backing
+commits slabs as they are used, subject to the pool budget. Fixed backing
+allocates the declared extents at registration. Growing the number of
+resident sessions later may require space for both the live buffers and
+their replacements. KV pages remain shared with active sessions. Elastic
+pools can reclaim idle pages under pressure.
 
 For example, setting `definition.cache_target_bytes` to `536870912` selects a
 512 MiB soft target.
@@ -510,10 +522,10 @@ can trigger growth again. A single session can consume the full per-submission
 token budget.
 
 Idle session caches, shared prefix endpoints, and explicit checkpoints have
-their own capacities; the session maximum is not a byte budget for those
-caches, model weights, or workspace. The shared physical memory budget still
-governs backing. `text_activity` telemetry reports `session_capacity` and
-`max_sessions`; zero in that telemetry field means no configured count limit.
+their own capacities. On an elastic pool the physical budget also covers
+resident state, model weights, and workspace. `text_activity` telemetry
+reports `session_capacity` and `max_sessions`. A zero `max_sessions`
+means no configured session limit.
 
 ### Image input
 
