@@ -6,9 +6,7 @@
 
 #include "loom/target/tool/process.h"
 
-#include <climits>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <string>
@@ -398,10 +396,12 @@ int wmain(int argc, wchar_t** argv) {
   }
   if (argc == 2 && std::wcsncmp(argv[1], kHandleProbePrefixWide,
                                 std::wcslen(kHandleProbePrefixWide)) == 0) {
-    wchar_t* end = NULL;
-    unsigned long long value =
-        std::wcstoull(argv[1] + std::wcslen(kHandleProbePrefixWide), &end, 10);
-    if (end == NULL || *end != L'\0') {
+    const std::string suffix =
+        Win32WideToUtf8(argv[1] + std::wcslen(kHandleProbePrefixWide));
+    uint64_t value = 0;
+    if (!iree_string_view_atoi_uint64_base(
+            iree_make_string_view(suffix.data(), suffix.size()), 10, &value) ||
+        value > UINTPTR_MAX) {
       return 1;
     }
     HANDLE handle =
@@ -427,15 +427,16 @@ int main(int argc, char** argv) {
     }
     return 0;
   }
-  if (argc == 2 && strncmp(argv[1], kDescriptorProbePrefix,
-                           strlen(kDescriptorProbePrefix)) == 0) {
-    char* end = NULL;
-    long fd = strtol(argv[1] + strlen(kDescriptorProbePrefix), &end, 10);
-    if (end == NULL || *end != '\0' || fd < 0 || fd > INT_MAX) {
+  iree_string_view_t argument =
+      argc == 2 ? IREE_SV(argv[1]) : iree_string_view_empty();
+  if (iree_string_view_consume_prefix(&argument,
+                                      IREE_SV(kDescriptorProbePrefix))) {
+    int32_t fd = 0;
+    if (!iree_string_view_atoi_int32_base(argument, 10, &fd) || fd < 0) {
       return 1;
     }
     char marker = 'x';
-    ssize_t write_result = write(static_cast<int>(fd), &marker, sizeof(marker));
+    ssize_t write_result = write(fd, &marker, sizeof(marker));
     (void)write_result;
     return 0;
   }

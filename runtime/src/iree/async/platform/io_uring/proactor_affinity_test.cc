@@ -36,8 +36,9 @@ int FindNativeWorker() {
   }
   int worker = 0;
   for (dirent* entry; !worker && (entry = readdir(tasks));) {
-    int tid = atoi(entry->d_name);
-    if (!tid) {
+    int32_t tid = 0;
+    if (!iree_string_view_atoi_int32_base(IREE_SV(entry->d_name), 10, &tid) ||
+        tid <= 0) {
       continue;
     }
     char path[128];
