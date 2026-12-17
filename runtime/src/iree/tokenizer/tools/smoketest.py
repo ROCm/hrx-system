@@ -291,6 +291,30 @@ def valid_output(value, columns, *, native):
     return True
 
 
+def comparisons(options, tests, expected, actual):
+    """Yield complete results only. A missing answer is never a mismatch."""
+    for side, values in (("reference", expected), ("iree-tokenize", actual)):
+        if len(values) != len(tests):
+            raise ValueError(
+                f"{side} returned {len(values)} results for {len(tests)} inputs"
+            )
+    columns = options.columns()
+    for test, want, got in zip(tests, expected, actual, strict=True):
+        for side, value in (("reference", want), ("iree-tokenize", got)):
+            if not valid_output(value, columns, native=side == "iree-tokenize"):
+                raise ValueError(
+                    f"{test['name']} expected {columns} from {side}, got {value!r}"
+                )
+        yield test, want, got
+
+
+def replay_case(failure):
+    """Restore the comparison policy and reference outputs from a report."""
+    case = {k: v for k, v in failure.items() if k not in ("expected", "actual")}
+    case.update({f"golden_{k}": v for k, v in failure["expected"].items()})
+    return case
+
+
 @dataclass
 class ModelResult:
     """Accumulate one model's comparisons across batches and optional loaders."""
@@ -335,19 +359,8 @@ class ModelResult:
     def compare(
         self, options, tests, expected, actual, verbose, update=False, source=""
     ):
-        for side, values in (("reference", expected), ("iree-tokenize", actual)):
-            if len(values) != len(tests):
-                raise ValueError(
-                    f"{side} returned {len(values)} results for {len(tests)} inputs"
-                )
-        columns = options.columns()
-        for test, want, got in zip(tests, expected, actual, strict=True):
+        for test, want, got in comparisons(options, tests, expected, actual):
             name = source + test["name"]
-            for side, value in (("reference", want), ("iree-tokenize", got)):
-                if not valid_output(value, columns, native=side == "iree-tokenize"):
-                    raise ValueError(
-                        f"{name} expected {columns} from {side}, got {value!r}"
-                    )
             if "ids" in want:
                 self.encoded_tokens += len(want["ids"])
             else:
@@ -366,7 +379,9 @@ class ModelResult:
                 "expected": want,
                 "actual": got,
             }
-            for key in columns:
+            if source:
+                failure["loader"] = source.removesuffix("/")
+            for key in want:
                 failure.pop(f"golden_{key}", None)
             self.failures.append(failure)
             print(f"  FAIL {json.dumps(failure)}")

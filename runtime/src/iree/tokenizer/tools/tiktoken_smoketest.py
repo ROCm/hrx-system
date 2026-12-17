@@ -107,7 +107,9 @@ def check_encoding(args, corpus, result):
     if encoding not in CROSS_VALIDATION_HF_REPOS:
         raise ValueError(f"unsupported ranked vocabulary {encoding}")
     loaders = {"": encoding_file(args, encoding, result.assets.get(result.model))}
-    if args.cross_validate:
+    # A reproducer for the JSON loader must also replay that loader offline.
+    config = corpus["models"][result.model]
+    if args.cross_validate or config.get("cross_validate"):
         result.required *= 2
         repo = CROSS_VALIDATION_HF_REPOS[encoding]
         asset = result.asset(corpus, repo, args.pinned)
@@ -119,7 +121,7 @@ def check_encoding(args, corpus, result):
     smoketest.check_cases(
         args,
         result,
-        corpus["models"][result.model]["tests"],
+        config["tests"],
         loaders,
         partial(reference_outputs, encoding),
     )

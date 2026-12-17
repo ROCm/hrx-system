@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import huggingface_smoketest
+import minimize
 import tiktoken_smoketest
 
 
@@ -118,6 +119,43 @@ class SmokeTest(unittest.TestCase):
         (failure,) = result["failures"]
         self.assertEqual(failure["actual"], {"ids": [0, 1]})
         self.assertEqual(failure["expected"], {"ids": [2]})
+
+    def test_minimize_missing_merge_and_replay_offline(self):
+        self.write_hf_model({"a": 0, "b": 1, "ab": 2})
+        digest = hashlib.sha256((self.directory / "test.json").read_bytes()).hexdigest()
+        corpus = {
+            "references": {"tokenizers": "0.0"},
+            "assets": {"test": {"revision": "1" * 40, "sha256": digest}},
+            "models": {"test": {"tests": [{"name": "merge", "input": "baaba"}]}},
+        }
+        self.corpus.write_text(json.dumps(corpus))
+        report = self.directory / "report.json"
+        replay = self.directory / "replay.json"
+        with patch.dict(sys.modules, tokenizers=SimpleNamespace(__version__="0.0")):
+            with patch.object(huggingface_smoketest, "load_reference") as ref:
+                # Supply the missing merge. An independent mismatch on the
+                # empty input must never replace the token split as the cause.
+                ref.return_value.encode_batch.side_effect = lambda texts, **_: [
+                    SimpleNamespace(
+                        ids=["abX".index(c) for c in s.replace("ab", "X")] or [1]
+                    )
+                    for s in texts
+                ]
+                args = self.args + ["--pinned", f"--json-output={report}"]
+                self.assertEqual(huggingface_smoketest.main(args), 1)
+                reduce_args = self.args[:2] + [str(report), str(replay)]
+                minimize.main(reduce_args)
+                ref.return_value.encode_batch.side_effect = lambda texts, **_: [
+                    SimpleNamespace(ids=[]) for s in texts
+                ]
+                with self.assertRaisesRegex(ValueError, "did not reproduce"):
+                    minimize.main(reduce_args)
+        corpus["models"]["test"]["tests"] = [
+            {"name": "merge", "input": "ab", "golden_ids": [2]}
+        ]
+        self.assertEqual(json.loads(replay.read_bytes()), corpus)
+        args = self.args[:2] + ["--pinned", "--mode=ci", f"--corpus={replay}"]
+        self.assertEqual(huggingface_smoketest.main(args), 1)
 
     def test_generated_decodes_replay_reference_ids_and_visibility(self):
         # The reference inserts and hides a BOS marker. The native vocabulary

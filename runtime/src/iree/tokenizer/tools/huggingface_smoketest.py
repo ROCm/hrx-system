@@ -313,12 +313,7 @@ def save_failures(tests, failures):
                 yield (options, key), test
 
     existing = dict(requests(tests))
-    replay = []
-    for failure in failures:
-        test = {k: v for k, v in failure.items() if k not in ("expected", "actual")}
-        test.update({f"golden_{k}": v for k, v in failure["expected"].items()})
-        replay.append(test)
-    for key, test in requests(replay):
+    for key, test in requests(map(smoketest.replay_case, failures)):
         if key not in existing:
             tests.append(test)
             existing[key] = test

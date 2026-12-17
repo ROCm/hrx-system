@@ -787,6 +787,35 @@ to compare up to 48 generated inputs per generator and model. Use
 `--fuzz-add-failures` writes new cases to the selected corpus. Pass
 `--corpus=PATH` with a working copy to keep the checked-in corpus unchanged.
 
+### Reducing a mismatch
+
+Run either reference check with `--pinned --json-output=/tmp/report.json`.
+Choose a model and failure name from the report. For a Hugging Face model,
+
+```sh
+tools=runtime/src/iree/tokenizer/tools
+uv run "$tools/minimize.py" /tmp/report.json /tmp/replay.json \
+  --iree-tokenize="$tokenize" --tokenizer-cache=/tmp/tokenizer-cache \
+  --model="$model" --case="$case"
+python3 "$tools/huggingface_smoketest.py" --pinned --mode=ci \
+  --iree-tokenize="$tokenize" --tokenizer-cache=/tmp/tokenizer-cache \
+  --corpus=/tmp/replay.json
+```
+
+For ranked vocabularies, use `tiktoken_smoketest.py` for replay. The
+reducer checks the file digests and live reference version. It deletes
+Unicode characters or token IDs while preserving the failing columns and
+their first differing value, relative offset error, or unwritten slot. It
+stops at a single-deletion minimum or the `--budget` limit. Both the
+original and the reduced request must reproduce alone. The new file contains
+one case with fresh goldens and the pins needed for offline replay.
+
+Matching symptoms can have different causes. Check the original and the
+reduced example against the fix, then keep the smallest regression at the
+component that owns the behavior.
+
+### Native fuzzing
+
 The native [libFuzzer targets](BUILD.bazel) exercise individual components
 and complete pipelines without downloads. To build them all, run
 `build_tools/bin/iree-bazel-fuzz --compile-only //runtime/src/iree/tokenizer/...`.
