@@ -395,7 +395,10 @@ iree_tokenizer_regex_parser_parse_concat(
   iree_tokenizer_regex_ast_node_t* first =
       iree_tokenizer_regex_parser_parse_quantified(parser);
   if (!first) {
-    // Empty sequence is valid (e.g., in alternation branch).
+    if (!iree_status_is_ok(parser->status)) {
+      return NULL;
+    }
+    // An empty sequence is valid, for example at an alternation boundary.
     return iree_tokenizer_regex_parser_node_allocate(
         parser, IREE_TOKENIZER_UTIL_REGEX_AST_EMPTY,
         iree_tokenizer_regex_lexer_position(&parser->lexer));
@@ -511,16 +514,7 @@ iree_tokenizer_regex_parser_parse_alternation(
     iree_tokenizer_regex_ast_node_t* branch =
         iree_tokenizer_regex_parser_parse_concat(parser);
     if (!branch) {
-      if (!iree_status_is_ok(parser->status)) {
-        return NULL;
-      }
-      // Empty branch is valid.
-      branch = iree_tokenizer_regex_parser_node_allocate(
-          parser, IREE_TOKENIZER_UTIL_REGEX_AST_EMPTY,
-          iree_tokenizer_regex_lexer_position(&parser->lexer));
-      if (!branch) {
-        return NULL;
-      }
+      return NULL;
     }
     if (!iree_tokenizer_regex_parser_add_child(parser, alt, branch)) {
       return NULL;

@@ -6,55 +6,16 @@
 
 #include "iree/tokenizer/vocab/vocab_trie.h"
 
-#include <cstring>
-#include <limits>
+#include <string>
+#include <vector>
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/tokenizer/testing/build_allocator.h"
 
 namespace {
 
-// Observes the actual allocator boundary, including every allocation failure.
-// Uninitialized backing is poisoned so construction cannot rely on zeroed
-// temporary storage. The allocator must outlive the returned trie.
-struct BuildAllocator {
-  // Number of allocation/reallocation commands attempted.
-  size_t allocation_count = 0;
-  // Number of independently owned allocations still live.
-  size_t live_count = 0;
-  // Allocation command to fail, or the maximum value to allow all allocations.
-  size_t fail_at = std::numeric_limits<size_t>::max();
-
-  iree_allocator_t allocator() { return {this, Control}; }
-
-  static iree_status_t Control(void* self, iree_allocator_command_t command,
-                               const void* params, void** inout_pointer) {
-    auto* state = static_cast<BuildAllocator*>(self);
-    const bool is_free = command == IREE_ALLOCATOR_COMMAND_FREE;
-    if (!is_free && state->allocation_count++ == state->fail_at) {
-      return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
-    }
-    const bool had_allocation =
-        (is_free || command == IREE_ALLOCATOR_COMMAND_REALLOC) &&
-        *inout_pointer != nullptr;
-    const iree_allocator_t backing_allocator = iree_allocator_system();
-    iree_status_t status = backing_allocator.ctl(
-        backing_allocator.self, command, params, inout_pointer);
-    if (iree_status_is_ok(status)) {
-      if (is_free) {
-        state->live_count -= had_allocation;
-      } else {
-        state->live_count += !had_allocation;
-        if (command == IREE_ALLOCATOR_COMMAND_MALLOC) {
-          const auto* allocation =
-              static_cast<const iree_allocator_alloc_params_t*>(params);
-          std::memset(*inout_pointer, 0xCD, allocation->byte_length);
-        }
-      }
-    }
-    return status;
-  }
-};
+using iree::tokenizer::testing::BuildAllocator;
 
 // Helper to build a string table from a list of strings.
 // Returns the string table and populates tokens with offsets/lengths.

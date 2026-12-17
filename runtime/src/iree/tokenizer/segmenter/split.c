@@ -586,24 +586,22 @@ iree_status_t iree_tokenizer_segmenter_split_allocate(
       z0,
       iree_allocator_malloc(allocator, sizeof(*segmenter), (void**)&segmenter));
 
-  iree_tokenizer_segmenter_initialize(
-      &segmenter->base, &iree_tokenizer_segmenter_split_vtable,
-      sizeof(iree_tokenizer_segmenter_split_state_t));
-  segmenter->allocator = allocator;
-  segmenter->behavior = behavior;
-  segmenter->invert = invert;
-  segmenter->is_literal = false;
-  segmenter->regex.dfa = dfa;
-  segmenter->regex.dfa_data = dfa_data;
-
-  // Compute stride acceleration data for the DFA.
+  // Borrow the DFA until the segmenter can take ownership of its storage.
   iree_status_t status = iree_tokenizer_regex_stride_allocate(
-      &segmenter->regex.dfa, allocator, &segmenter->regex.stride);
+      &dfa, allocator, &segmenter->regex.stride);
 
   if (iree_status_is_ok(status)) {
+    iree_tokenizer_segmenter_initialize(
+        &segmenter->base, &iree_tokenizer_segmenter_split_vtable,
+        sizeof(iree_tokenizer_segmenter_split_state_t));
+    segmenter->allocator = allocator;
+    segmenter->behavior = behavior;
+    segmenter->invert = invert;
+    segmenter->is_literal = false;
+    segmenter->regex.dfa = dfa;
+    segmenter->regex.dfa_data = dfa_data;
     *out_segmenter = &segmenter->base;
   } else {
-    iree_allocator_free(allocator, dfa_data);
     iree_allocator_free(allocator, segmenter);
   }
   IREE_TRACE_ZONE_END(z0);

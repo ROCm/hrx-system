@@ -160,6 +160,7 @@ iree_runtime_cc_test(
         ":vocab_trie",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/tokenizer/testing:test_util",
     ],
 )
 

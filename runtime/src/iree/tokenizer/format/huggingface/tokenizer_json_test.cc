@@ -15,6 +15,7 @@
 #include "iree/base/api.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/tokenizer/testing/build_allocator.h"
 
 namespace {
 
@@ -106,6 +107,32 @@ TEST_F(TokenizerJsonTest, EmptyInputError) {
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
 
   iree_tokenizer_builder_deinitialize(&builder);
+}
+
+TEST_F(TokenizerJsonTest, ReleasesPartialPipelineOnAllocationFailure) {
+  // Both Split and ByteLevel transfer a compiled DFA to a child segmenter.
+  // Later failures must also tear down children already owned by a sequence.
+  const auto json = IREE_SV(R"({
+    "model": {"type": "BPE", "vocab": {"a": 0, "b": 1, "ab": 2},
+              "merges": [["a", "b"]]},
+    "normalizer": {"type": "Replace", "pattern": {"Regex": "a+"},
+                   "content": "b"},
+    "pre_tokenizer": {
+      "type": "Sequence",
+      "pretokenizers": [
+        {"type": "Split", "pattern": {"Regex": "(b|a)+"},
+         "behavior": "Isolated", "invert": false},
+        {"type": "ByteLevel", "add_prefix_space": false,
+         "trim_offsets": false, "use_regex": true}
+      ]
+    }
+  })");
+  iree::tokenizer::testing::TestAllocationFailures(
+      [json](iree_allocator_t allocator, iree_tokenizer_t** out_tokenizer) {
+        return iree_tokenizer_from_huggingface_json(json, allocator,
+                                                    out_tokenizer);
+      },
+      iree_tokenizer_free);
 }
 
 TEST_F(TokenizerJsonTest, MissingModelError) {
