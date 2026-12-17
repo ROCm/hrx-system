@@ -1255,8 +1255,6 @@ static iree_status_t iree_profile_export_process_counter_sample_records(
           "counter sample value count is inconsistent with record length");
     }
     if (iree_status_is_ok(status)) {
-      const uint64_t* values =
-          (const uint64_t*)typed_record.inline_payload.data;
       const bool has_device_tick_range = iree_all_bits_set(
           sample_record.flags,
           IREE_HAL_PROFILE_COUNTER_SAMPLE_FLAG_DEVICE_TICK_RANGE);
@@ -1324,7 +1322,9 @@ static iree_status_t iree_profile_export_process_counter_sample_records(
         if (i != 0) {
           fputc(',', file);
         }
-        fprintf(file, "%" PRIu64, values[i]);
+        fprintf(file, "%" PRIu64,
+                iree_profile_counter_sample_value(
+                    typed_record.inline_payload.data, i));
       }
       fputs("]}\n", file);
     }
@@ -1470,6 +1470,14 @@ iree_profile_export_process_device_metric_descriptor_records(
   return status;
 }
 
+static iree_hal_profile_device_metric_value_t
+iree_profile_export_load_metric_value(const uint8_t* values,
+                                      iree_host_size_t index) {
+  iree_hal_profile_device_metric_value_t value;
+  memcpy(&value, values + index * sizeof(value), sizeof(value));
+  return value;
+}
+
 static iree_status_t iree_profile_export_process_device_metric_sample_records(
     const iree_profile_model_t* model,
     const iree_hal_profile_file_record_t* record, iree_host_size_t record_index,
@@ -1500,21 +1508,18 @@ static iree_status_t iree_profile_export_process_device_metric_sample_records(
                                 "inconsistent with record length");
     }
     if (iree_status_is_ok(status)) {
-      const iree_hal_profile_device_metric_value_t* values =
-          (const iree_hal_profile_device_metric_value_t*)
-              typed_record.inline_payload.data;
       for (uint32_t i = 0;
            i < sample_record.value_count && iree_status_is_ok(status); ++i) {
+        const iree_hal_profile_device_metric_value_t value =
+            iree_profile_export_load_metric_value(
+                typed_record.inline_payload.data, i);
         const iree_profile_model_metric_descriptor_t* descriptor = NULL;
         status = iree_profile_model_resolve_metric_descriptor(
             model, record->header.session_id, sample_record.source_id,
-            values[i].metric_id, &descriptor);
+            value.metric_id, &descriptor);
       }
     }
     if (iree_status_is_ok(status)) {
-      const iree_hal_profile_device_metric_value_t* values =
-          (const iree_hal_profile_device_metric_value_t*)
-              typed_record.inline_payload.data;
       const int64_t host_time_uncertainty_ns =
           sample_record.host_time_end_ns >= sample_record.host_time_begin_ns
               ? sample_record.host_time_end_ns -
@@ -1546,12 +1551,14 @@ static iree_status_t iree_profile_export_process_device_metric_sample_records(
         if (i != 0) {
           fputc(',', file);
         }
+        const iree_hal_profile_device_metric_value_t value =
+            iree_profile_export_load_metric_value(
+                typed_record.inline_payload.data, i);
         const iree_profile_model_metric_descriptor_t* descriptor =
             iree_profile_model_find_metric_descriptor(
                 model, record->header.session_id, sample_record.source_id,
-                values[i].metric_id);
-        fprintf(file,
-                "{\"metric_id\":%" PRIu64 ",\"name\":", values[i].metric_id);
+                value.metric_id);
+        fprintf(file, "{\"metric_id\":%" PRIu64 ",\"name\":", value.metric_id);
         iree_profile_fprint_json_string(file, descriptor->name);
         fprintf(file, ",\"unit\":");
         iree_profile_fprint_json_string(
@@ -1571,10 +1578,10 @@ static iree_status_t iree_profile_export_process_device_metric_sample_records(
         fprintf(file,
                 ",\"flags\":%u"
                 ",\"value\":",
-                values[i].flags);
+                value.flags);
         iree_profile_export_print_device_metric_value(
-            file, descriptor->record.value_kind, values[i].value_bits);
-        fprintf(file, ",\"value_bits\":%" PRIu64 "}", values[i].value_bits);
+            file, descriptor->record.value_kind, value.value_bits);
+        fprintf(file, ",\"value_bits\":%" PRIu64 "}", value.value_bits);
       }
       fputs("]}\n", file);
     }

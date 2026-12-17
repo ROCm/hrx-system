@@ -115,6 +115,34 @@ class IreeProfileCliTest(unittest.TestCase):
             [self.iree_profile, "--format=jsonl", *flags, command, profile_path]
         )
 
+    def _export_jsonl(self, profile_path):
+        output_path = f"{profile_path}.jsonl"
+        _run_checked(
+            [
+                self.iree_profile,
+                "--format=ireeperf-jsonl",
+                f"--output={output_path}",
+                "export",
+                profile_path,
+            ]
+        )
+        with open(output_path, "r", encoding="utf-8") as file:
+            return [json.loads(line) for line in file if line.strip()]
+
+    def test_packed_records_at_every_byte_alignment(self):
+        # The session name shifts all subsequent records by its byte length.
+        with tempfile.TemporaryDirectory() as directory:
+            profile_path = self._create_profile(directory, "--session_name=x")
+            statistics = self._profile_jsonl(profile_path, "statistics")
+            export = self._export_jsonl(profile_path)
+            for offset in range(1, 8):
+                with self.subTest(offset=offset):
+                    self._create_profile(directory, "--session_name=x" + "x" * offset)
+                    self.assertEqual(
+                        self._profile_jsonl(profile_path, "statistics"), statistics
+                    )
+                    self.assertEqual(self._export_jsonl(profile_path), export)
+
     def test_report_commands_load_production_sink_bundle(self):
         with tempfile.TemporaryDirectory() as directory:
             profile_path = self._create_profile(directory)
@@ -124,6 +152,9 @@ class IreeProfileCliTest(unittest.TestCase):
             executable_rows = self._profile_jsonl(profile_path, "executable")
             dispatch_rows = self._profile_jsonl(profile_path, "dispatch")
             statistics_rows = self._profile_jsonl(profile_path, "statistics")
+            counter_rows = self._profile_jsonl(
+                profile_path, "counter", "--counter_samples"
+            )
 
         self.assertIn("summary", _row_type_set(summary_rows))
         self.assertIn("device_summary", _row_type_set(summary_rows))
@@ -141,6 +172,9 @@ class IreeProfileCliTest(unittest.TestCase):
         self.assertIn("host_dispatch_group", _row_type_set(dispatch_rows))
         self.assertIn("statistics_summary", _row_type_set(statistics_rows))
         self.assertIn("statistics_row", _row_type_set(statistics_rows))
+        counter_sample = _find_row(counter_rows, "counter_sample")
+        self.assertEqual(counter_sample["values"], [0x102030405, 17])
+        self.assertEqual(counter_sample["value"], 0x102030405 + 17)
 
     def test_producer_local_ids_are_scoped_to_their_session(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -159,18 +193,7 @@ class IreeProfileCliTest(unittest.TestCase):
             )
             statistics_rows = self._profile_jsonl(profile_path, "statistics")
 
-            output_path = os.path.join(directory, "sessions.ireeperf.jsonl")
-            _run_checked(
-                [
-                    self.iree_profile,
-                    "--format=ireeperf-jsonl",
-                    f"--output={output_path}",
-                    "export",
-                    profile_path,
-                ]
-            )
-            with open(output_path, "r", encoding="utf-8") as file:
-                export_rows = [json.loads(line) for line in file if line.strip()]
+            export_rows = self._export_jsonl(profile_path)
 
         device_rows = _find_rows(summary_rows, "device_summary")
         self.assertEqual({row["session_id"] for row in device_rows}, {1, 2})
@@ -321,18 +344,7 @@ class IreeProfileCliTest(unittest.TestCase):
             memory_rows = self._profile_jsonl(profile_path, "memory")
             statistics_rows = self._profile_jsonl(profile_path, "statistics")
 
-            output_path = os.path.join(directory, "unaligned.ireeperf.jsonl")
-            _run_checked(
-                [
-                    self.iree_profile,
-                    "--format=ireeperf-jsonl",
-                    f"--output={output_path}",
-                    "export",
-                    profile_path,
-                ]
-            )
-            with open(output_path, "r", encoding="utf-8") as file:
-                export_rows = [json.loads(line) for line in file if line.strip()]
+            export_rows = self._export_jsonl(profile_path)
 
         device_summary = _find_row(summary_rows, "device_summary")
         self.assertFalse(device_summary["clock_fit_available"])
@@ -405,18 +417,7 @@ class IreeProfileCliTest(unittest.TestCase):
     def test_export_ireeperf_jsonl_decodes_record_families(self):
         with tempfile.TemporaryDirectory() as directory:
             profile_path = self._create_profile(directory)
-            output_path = os.path.join(directory, "smoke.ireeperf.jsonl")
-            _run_checked(
-                [
-                    self.iree_profile,
-                    "--format=ireeperf-jsonl",
-                    f"--output={output_path}",
-                    "export",
-                    profile_path,
-                ]
-            )
-            with open(output_path, "r", encoding="utf-8") as file:
-                rows = [json.loads(line) for line in file if line.strip()]
+            rows = self._export_jsonl(profile_path)
 
         schema = _find_row(rows, "schema")
         self.assertEqual(schema["format"], "ireeperf-jsonl")
@@ -437,6 +438,9 @@ class IreeProfileCliTest(unittest.TestCase):
         self.assertEqual(relationship["source_type"], "queue_event")
         self.assertEqual(relationship["target_type"], "host_execution_event")
 
+        counter_sample = _find_row(rows, "counter_sample")
+        self.assertEqual(counter_sample["values"], [0x102030405, 17])
+
         metric_source = _find_row(rows, "device_metric_source")
         self.assertEqual(metric_source["device_class"], "gpu")
         self.assertEqual(metric_source["name"], "smoke.metrics")
@@ -447,10 +451,10 @@ class IreeProfileCliTest(unittest.TestCase):
         metric_sample = _find_row(rows, "device_metric_sample")
         self.assertEqual(metric_sample["host_time_domain"], "iree_host_time_ns")
         self.assertEqual(len(metric_sample["values"]), 2)
-        value_names = {value["name"] for value in metric_sample["values"]}
-        self.assertIn("activity.compute", value_names)
-        self.assertIn("smoke.source_specific", value_names)
-        self.assertTrue(all("value" in value for value in metric_sample["values"]))
+        self.assertEqual(
+            [(v["name"], v["value"]) for v in metric_sample["values"]],
+            [("activity.compute", 87500), ("smoke.source_specific", 12345)],
+        )
 
 
 if __name__ == "__main__":

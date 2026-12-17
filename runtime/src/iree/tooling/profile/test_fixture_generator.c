@@ -14,6 +14,7 @@
 #include "iree/io/file_handle.h"
 
 IREE_FLAG(string, output, "", "Output .ireeprof file path.");
+IREE_FLAG(string, session_name, "cli-smoke", "Name of the first session.");
 IREE_FLAG(bool, omit_dispatch_events, false,
           "Omits device dispatch events from the generated profile.");
 IREE_FLAG(bool, unaligned_device_clock, false,
@@ -36,6 +37,7 @@ static const uint32_t kSmokeCommandIndex = 2;
 static const uint64_t kSmokeExecutableId = 13;
 static const uint32_t kSmokeFunctionOrdinal = 1;
 static const uint64_t kSmokeAllocationId = 31;
+static const uint64_t kSmokeCounterSetId = 37;
 static const uint64_t kSmokeMetricSourceId = 41;
 static const uint64_t kSmokeSourceSpecificMetricId =
     IREE_HAL_PROFILE_METRIC_ID_PRODUCER_BASE + 1;
@@ -43,7 +45,9 @@ static const uint64_t kSmokeSubmissionId = 77;
 static const uint64_t kSmokeTimestampFrequencyHz = 100000000;
 
 typedef struct iree_profile_fixture_writer_t {
+  // Borrowed file sink receiving all chunks in this session.
   iree_hal_profile_sink_t* sink;
+  // Session owning the producer-local identifiers.
   iree_hal_profile_session_id_t session_id;
 } iree_profile_fixture_writer_t;
 
@@ -76,9 +80,61 @@ static iree_status_t write_profile_chunk(
   return write_profile_chunk_iovecs(writer, content_type, name, 1, &payload);
 }
 
+static iree_status_t write_smoke_counters(
+    const iree_profile_fixture_writer_t* writer) {
+  const uint64_t values[] = {UINT64_C(0x102030405), 17};
+  iree_hal_profile_counter_set_record_t set =
+      iree_hal_profile_counter_set_record_default();
+  set.counter_set_id = kSmokeCounterSetId;
+  set.physical_device_ordinal = kSmokePhysicalDevice;
+  set.counter_count = 1;
+  set.sample_value_count = IREE_ARRAYSIZE(values);
+  IREE_RETURN_IF_ERROR(write_profile_chunk(
+      writer, IREE_HAL_PROFILE_CONTENT_TYPE_COUNTER_SETS,
+      IREE_SV("counter-sets"), iree_make_const_byte_span(&set, sizeof(set))));
+
+  const char name[] = "smoke.cycles";
+  iree_hal_profile_counter_record_t counter =
+      iree_hal_profile_counter_record_default();
+  counter.flags = IREE_HAL_PROFILE_COUNTER_FLAG_RAW;
+  counter.unit = IREE_HAL_PROFILE_COUNTER_UNIT_CYCLES;
+  counter.physical_device_ordinal = kSmokePhysicalDevice;
+  counter.counter_set_id = kSmokeCounterSetId;
+  counter.sample_value_count = IREE_ARRAYSIZE(values);
+  counter.name_length = sizeof(name) - 1;
+  counter.record_length += counter.name_length;
+  iree_const_byte_span_t counter_iovecs[] = {
+      iree_make_const_byte_span(&counter, sizeof(counter)),
+      iree_make_const_byte_span(name, counter.name_length),
+  };
+  IREE_RETURN_IF_ERROR(write_profile_chunk_iovecs(
+      writer, IREE_HAL_PROFILE_CONTENT_TYPE_COUNTERS, IREE_SV("counters"),
+      IREE_ARRAYSIZE(counter_iovecs), counter_iovecs));
+
+  iree_hal_profile_counter_sample_record_t sample =
+      iree_hal_profile_counter_sample_record_default();
+  sample.flags = IREE_HAL_PROFILE_COUNTER_SAMPLE_FLAG_DEVICE_TICK_RANGE;
+  sample.scope = IREE_HAL_PROFILE_COUNTER_SAMPLE_SCOPE_DEVICE_TIME_RANGE;
+  sample.sample_id = 1;
+  sample.counter_set_id = kSmokeCounterSetId;
+  sample.start_tick = 120;
+  sample.end_tick = 160;
+  sample.physical_device_ordinal = kSmokePhysicalDevice;
+  sample.sample_value_count = IREE_ARRAYSIZE(values);
+  sample.record_length += sizeof(values);
+  iree_const_byte_span_t sample_iovecs[] = {
+      iree_make_const_byte_span(&sample, sizeof(sample)),
+      iree_make_const_byte_span(values, sizeof(values)),
+  };
+  return write_profile_chunk_iovecs(
+      writer, IREE_HAL_PROFILE_CONTENT_TYPE_COUNTER_SAMPLES,
+      IREE_SV("counter-samples"), IREE_ARRAYSIZE(sample_iovecs), sample_iovecs);
+}
+
 static iree_status_t write_smoke_session(
     iree_hal_profile_sink_t* sink, iree_hal_profile_session_id_t session_id,
-    bool include_dispatch_events, bool unaligned_device_clock) {
+    iree_string_view_t session_name, bool include_dispatch_events,
+    bool unaligned_device_clock) {
   const bool is_second_session = session_id == kSecondSmokeSessionId;
   const iree_profile_fixture_writer_t writer = {
       .sink = sink,
@@ -87,8 +143,7 @@ static iree_status_t write_smoke_session(
   iree_hal_profile_chunk_metadata_t session_metadata =
       iree_hal_profile_chunk_metadata_default();
   session_metadata.content_type = IREE_HAL_PROFILE_CONTENT_TYPE_SESSION;
-  session_metadata.name =
-      is_second_session ? IREE_SV("cli-smoke-second") : IREE_SV("cli-smoke");
+  session_metadata.name = session_name;
   session_metadata.session_id = session_id;
   iree_status_t status =
       iree_hal_profile_sink_begin_session(sink, &session_metadata);
@@ -505,6 +560,10 @@ static iree_status_t write_smoke_session(
   }
 
   if (iree_status_is_ok(status)) {
+    status = write_smoke_counters(&writer);
+  }
+
+  if (iree_status_is_ok(status)) {
     iree_hal_profile_event_relationship_record_t relationship =
         iree_hal_profile_event_relationship_record_default();
     relationship.type =
@@ -532,6 +591,7 @@ static iree_status_t write_smoke_session(
 }
 
 static iree_status_t write_smoke_profile(iree_string_view_t path,
+                                         iree_string_view_t session_name,
                                          bool include_dispatch_events,
                                          bool unaligned_device_clock,
                                          bool duplicate_local_ids) {
@@ -545,13 +605,14 @@ static iree_status_t write_smoke_profile(iree_string_view_t path,
       file_handle, iree_allocator_system(), &sink);
   iree_io_file_handle_release(file_handle);
   if (iree_status_is_ok(status)) {
-    status = write_smoke_session(sink, kSmokeSessionId, include_dispatch_events,
-                                 unaligned_device_clock);
+    status =
+        write_smoke_session(sink, kSmokeSessionId, session_name,
+                            include_dispatch_events, unaligned_device_clock);
   }
   if (iree_status_is_ok(status) && duplicate_local_ids) {
-    status =
-        write_smoke_session(sink, kSecondSmokeSessionId,
-                            include_dispatch_events, unaligned_device_clock);
+    status = write_smoke_session(
+        sink, kSecondSmokeSessionId, IREE_SV("cli-smoke-second"),
+        include_dispatch_events, unaligned_device_clock);
   }
   iree_hal_profile_sink_release(sink);
   return status;
@@ -572,7 +633,8 @@ int main(int argc, char** argv) {
 
   if (iree_status_is_ok(status)) {
     status = write_smoke_profile(
-        iree_make_cstring_view(FLAG_output), !FLAG_omit_dispatch_events,
+        iree_make_cstring_view(FLAG_output),
+        iree_make_cstring_view(FLAG_session_name), !FLAG_omit_dispatch_events,
         FLAG_unaligned_device_clock, FLAG_duplicate_local_ids);
   }
   if (!iree_status_is_ok(status)) {

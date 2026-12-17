@@ -574,11 +574,8 @@ static iree_status_t iree_profile_counter_sum_value(
 
   double value_sum = 0.0;
   for (uint32_t i = 0; i < counter->record.sample_value_count; ++i) {
-    uint64_t raw_value = 0;
-    const iree_host_size_t value_offset =
-        ((iree_host_size_t)counter->record.sample_value_offset + i) *
-        sizeof(raw_value);
-    memcpy(&raw_value, sample_values + value_offset, sizeof(raw_value));
+    const uint64_t raw_value = iree_profile_counter_sample_value(
+        sample_values, counter->record.sample_value_offset + i);
     value_sum += (double)raw_value;
   }
   *out_value_sum = value_sum;
@@ -590,11 +587,8 @@ static void iree_profile_counter_print_sample_values_jsonl(
     FILE* file) {
   fputc('[', file);
   for (uint32_t i = 0; i < counter->record.sample_value_count; ++i) {
-    uint64_t raw_value = 0;
-    const iree_host_size_t value_offset =
-        ((iree_host_size_t)counter->record.sample_value_offset + i) *
-        sizeof(raw_value);
-    memcpy(&raw_value, sample_values + value_offset, sizeof(raw_value));
+    const uint64_t raw_value = iree_profile_counter_sample_value(
+        sample_values, counter->record.sample_value_offset + i);
     if (i != 0) {
       fputc(',', file);
     }
