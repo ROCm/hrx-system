@@ -26,6 +26,7 @@ class PhysicalDeviceSnapshotBuilder {
     snapshot_.features12.sType =
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
     snapshot_.features12.bufferDeviceAddress = VK_TRUE;
+    snapshot_.features12.storageBuffer8BitAccess = VK_TRUE;
     snapshot_.features12.timelineSemaphore = VK_TRUE;
     snapshot_.features12.scalarBlockLayout = VK_TRUE;
     snapshot_.features11.sType =
@@ -72,8 +73,11 @@ class PhysicalDeviceSnapshotBuilder {
     snapshot_.features13.computeFullSubgroups = VK_FALSE;
   }
 
+  void DisableByteStorage() {
+    snapshot_.features12.storageBuffer8BitAccess = VK_FALSE;
+  }
+
   void EnableScalarShaderFeatures() {
-    snapshot_.features12.storageBuffer8BitAccess = VK_TRUE;
     snapshot_.features11.storageBuffer16BitAccess = VK_TRUE;
     snapshot_.features12.shaderFloat16 = VK_TRUE;
     snapshot_.features2.features.shaderFloat64 = VK_TRUE;
@@ -487,6 +491,23 @@ TEST(DevicePlanTest, OwnedCreateRequiresComputeFullSubgroupsBaseline) {
           NoFeatures(), &plan));
 }
 
+TEST(DevicePlanTest, ShaderInt8DoesNotReplaceByteStorage) {
+  PhysicalDeviceSnapshotBuilder builder;
+  builder.AddQueueFamily(VK_QUEUE_COMPUTE_BIT, 1);
+  builder.EnableScalarShaderFeatures();
+  builder.DisableByteStorage();
+  EXPECT_STREQ(
+      "storageBuffer8BitAccess",
+      iree_hal_vulkan_physical_device_missing_requirement(builder.snapshot()));
+  iree_hal_vulkan_device_options_t options = DefaultDeviceOptions();
+  ScopedDevicePlan plan;
+  IREE_EXPECT_STATUS_IS(
+      StatusCode::kUnavailable,
+      iree_hal_vulkan_device_plan_initialize_for_create(
+          builder.snapshot(), &options, IREE_HAL_VULKAN_REQUEST_FLAG_NONE,
+          NoFeatures(), &plan));
+}
+
 TEST(DevicePlanTest, OwnedCreateEnablesBaselineFeatures) {
   PhysicalDeviceSnapshotBuilder builder;
   builder.AddQueueFamily(VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT, 1);
@@ -499,6 +520,9 @@ TEST(DevicePlanTest, OwnedCreateEnablesBaselineFeatures) {
       NoFeatures(), &plan));
 
   EXPECT_TRUE(plan.enabled_features12.bufferDeviceAddress);
+  EXPECT_TRUE(plan.enabled_features12.storageBuffer8BitAccess);
+  EXPECT_FALSE(plan.enabled_features12.shaderInt8);
+  EXPECT_FALSE(plan.enabled_features2.features.shaderInt64);
   EXPECT_TRUE(plan.enabled_features13.computeFullSubgroups);
   EXPECT_TRUE(iree_all_bits_set(plan.enabled_features.general,
                                 IREE_HAL_VULKAN_FEATURE_REQUIRED_BASELINE));
@@ -516,9 +540,6 @@ TEST(DevicePlanTest, OwnedCreateReportsAvailableScalarShaderFeatures) {
       builder.snapshot(), &options, IREE_HAL_VULKAN_REQUEST_FLAG_NONE,
       NoFeatures(), &plan));
 
-  EXPECT_TRUE(iree_all_bits_set(
-      plan.enabled_features.general,
-      IREE_HAL_VULKAN_FEATURE_ENABLE_STORAGE_BUFFER_8BIT_ACCESS));
   EXPECT_TRUE(iree_all_bits_set(
       plan.enabled_features.general,
       IREE_HAL_VULKAN_FEATURE_ENABLE_STORAGE_BUFFER_16BIT_ACCESS));
@@ -547,7 +568,6 @@ TEST(DevicePlanTest, OwnedCreateReportsAvailableScalarShaderFeatures) {
   EXPECT_TRUE(iree_all_bits_set(
       plan.enabled_features.general,
       IREE_HAL_VULKAN_FEATURE_ENABLE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE));
-  EXPECT_TRUE(plan.enabled_features12.storageBuffer8BitAccess);
   EXPECT_TRUE(plan.enabled_features11.storageBuffer16BitAccess);
   EXPECT_TRUE(plan.enabled_features12.shaderFloat16);
   EXPECT_TRUE(plan.enabled_features2.features.shaderFloat64);
@@ -1144,6 +1164,7 @@ TEST(DevicePlanTest, WrapRequiresEnabledBaselineFeatures) {
            IREE_HAL_VULKAN_FEATURE_ENABLE_SYNCHRONIZATION2,
            IREE_HAL_VULKAN_FEATURE_ENABLE_SCALAR_BLOCK_LAYOUT,
            IREE_HAL_VULKAN_FEATURE_ENABLE_BUFFER_DEVICE_ADDRESSES,
+           IREE_HAL_VULKAN_FEATURE_ENABLE_STORAGE_BUFFER_8BIT_ACCESS,
            IREE_HAL_VULKAN_FEATURE_ENABLE_COMPUTE_FULL_SUBGROUPS,
        }) {
     SCOPED_TRACE(feature);

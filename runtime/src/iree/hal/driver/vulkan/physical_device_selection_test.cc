@@ -28,6 +28,7 @@ class PhysicalDeviceSnapshotBuilder {
     snapshot_.features12.timelineSemaphore = VK_TRUE;
     snapshot_.features12.scalarBlockLayout = VK_TRUE;
     snapshot_.features12.bufferDeviceAddress = VK_TRUE;
+    snapshot_.features12.storageBuffer8BitAccess = VK_TRUE;
     snapshot_.features13.sType =
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     snapshot_.features13.synchronization2 = VK_TRUE;

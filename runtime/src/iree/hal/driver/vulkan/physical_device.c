@@ -1019,17 +1019,27 @@ bool iree_hal_vulkan_physical_device_has_compute_queue(
   return false;
 }
 
-bool iree_hal_vulkan_physical_device_supports_baseline(
+#define IREE_HAL_VULKAN_BASELINE_BIT(version, member, bit) \
+  | IREE_HAL_VULKAN_FEATURE_ENABLE_##bit
+static_assert(
+    (0 IREE_HAL_VULKAN_BASELINE_FEATURES(IREE_HAL_VULKAN_BASELINE_BIT)) ==
+        IREE_HAL_VULKAN_FEATURE_REQUIRED_BASELINE,
+    "required Vulkan features must match the public HAL baseline");
+#undef IREE_HAL_VULKAN_BASELINE_BIT
+
+const char* iree_hal_vulkan_physical_device_missing_requirement(
     const iree_hal_vulkan_physical_device_snapshot_t* snapshot) {
-  const VkPhysicalDeviceProperties* properties =
-      &snapshot->properties2.properties;
-  return properties->apiVersion >= VK_API_VERSION_1_3 &&
-         snapshot->features12.bufferDeviceAddress &&
-         snapshot->features12.timelineSemaphore &&
-         snapshot->features12.scalarBlockLayout &&
-         snapshot->features13.synchronization2 &&
-         snapshot->features13.computeFullSubgroups &&
-         iree_hal_vulkan_physical_device_has_compute_queue(snapshot);
+  if (snapshot->properties2.properties.apiVersion < VK_API_VERSION_1_3) {
+    return "Vulkan API 1.3";
+  }
+#define IREE_HAL_VULKAN_CHECK_FEATURE(version, member, bit) \
+  if (!snapshot->features##version.member) return #member;
+  IREE_HAL_VULKAN_BASELINE_FEATURES(IREE_HAL_VULKAN_CHECK_FEATURE)
+#undef IREE_HAL_VULKAN_CHECK_FEATURE
+  if (!iree_hal_vulkan_physical_device_has_compute_queue(snapshot)) {
+    return "compute queue family";
+  }
+  return NULL;
 }
 
 bool iree_hal_vulkan_physical_device_has_extension(
@@ -1068,9 +1078,11 @@ static iree_status_t iree_hal_vulkan_append_device_name(
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_string(builder, IREE_SV(")")));
   }
-  if (!iree_hal_vulkan_physical_device_supports_baseline(snapshot)) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_string(
-        builder, IREE_SV(" [below baseline]")));
+  const char* missing =
+      iree_hal_vulkan_physical_device_missing_requirement(snapshot);
+  if (missing) {
+    IREE_RETURN_IF_ERROR(
+        iree_string_builder_append_format(builder, " [missing %s]", missing));
   }
   iree_string_builder_intern(builder, &intern_offset, out_view);
   return iree_ok_status();
@@ -1276,7 +1288,7 @@ static iree_status_t iree_hal_vulkan_append_baseline_report(
   const VkPhysicalDeviceProperties* properties =
       &snapshot->properties2.properties;
   const bool supported =
-      iree_hal_vulkan_physical_device_supports_baseline(snapshot);
+      !iree_hal_vulkan_physical_device_missing_requirement(snapshot);
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
       builder, "feature_tier[vulkan-1.3]: %s\n",
       supported ? "supported" : "unsupported"));
@@ -1288,22 +1300,13 @@ static iree_status_t iree_hal_vulkan_append_baseline_report(
     IREE_RETURN_IF_ERROR(iree_string_builder_append_string(
         builder, IREE_SV("  missing: Vulkan API 1.3\n")));
   }
-  if (!snapshot->features12.timelineSemaphore) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_string(
-        builder, IREE_SV("  missing: timelineSemaphore\n")));
+#define IREE_HAL_VULKAN_REPORT_FEATURE(version, member, bit) \
+  if (!snapshot->features##version.member) {                 \
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_string(  \
+        builder, IREE_SV("  missing: " #member "\n")));      \
   }
-  if (!snapshot->features12.bufferDeviceAddress) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_string(
-        builder, IREE_SV("  missing: bufferDeviceAddress\n")));
-  }
-  if (!snapshot->features12.scalarBlockLayout) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_string(
-        builder, IREE_SV("  missing: scalarBlockLayout\n")));
-  }
-  if (!snapshot->features13.synchronization2) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_string(
-        builder, IREE_SV("  missing: synchronization2\n")));
-  }
+  IREE_HAL_VULKAN_BASELINE_FEATURES(IREE_HAL_VULKAN_REPORT_FEATURE)
+#undef IREE_HAL_VULKAN_REPORT_FEATURE
   if (!iree_hal_vulkan_physical_device_has_compute_queue(snapshot)) {
     IREE_RETURN_IF_ERROR(iree_string_builder_append_string(
         builder, IREE_SV("  missing: compute queue family\n")));

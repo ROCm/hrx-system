@@ -34,6 +34,26 @@ establish external-memory compatibility with another API. A Vulkan test
 importing a buffer allocated through D3D12 declares both APIs and both device
 resources.
 
+## HAL device requirements
+
+The Vulkan HAL requires Vulkan 1.3, a compute queue, and the following
+logical-device features.
+
+| Feature struct | Required members |
+| --- | --- |
+| `VkPhysicalDeviceVulkan12Features` | `timelineSemaphore`, `scalarBlockLayout`, `bufferDeviceAddress`, `storageBuffer8BitAccess` |
+| `VkPhysicalDeviceVulkan13Features` | `synchronization2`, `computeFullSubgroups` |
+
+The driver enables these features when creating a device. An application
+calling `iree_hal_vulkan_wrap_device` must enable them at `vkCreateDevice`
+and report `IREE_HAL_VULKAN_FEATURE_REQUIRED_BASELINE` in
+`enabled_features.general`. Byte storage permits loads and stores of individual
+bytes. The `shaderInt8` and `shaderInt64` arithmetic features remain optional.
+
+The registered driver also requests sparse buffer mappings by default. For
+dense allocations on devices without sparse buffers, pass
+`--vulkan_sparse_binding=false --vulkan_sparse_residency=false`.
+
 ## HAL device programs
 
 Edit the Loom sources and image declarations in the
