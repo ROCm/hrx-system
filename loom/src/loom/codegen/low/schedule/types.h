@@ -205,6 +205,9 @@ enum loom_low_schedule_flag_bits_e {
   LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER = 1u << 10,
   // Records whether each block fits its register budgets in source order.
   LOOM_LOW_SCHEDULE_FLAG_RETAIN_SOURCE_REGISTER_FIT = 1u << 11,
+  // Holds private transfers of input-free values near their consumers after
+  // ordinary ordering exhausts a register-first bank.
+  LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_TRANSFERS = 1u << 12,
 };
 typedef uint32_t loom_low_schedule_flags_t;
 
@@ -838,6 +841,8 @@ typedef struct loom_low_schedule_table_t {
   const loom_value_id_t* value_ids;
   // Number of entries in |value_ids|.
   loom_value_ordinal_t value_count;
+  // Additional lifetime repairs applicable to this schedule.
+  loom_low_schedule_flags_t available_repairs;
   // Borrowed canonical physical storage owners indexed by local ordinal.
   // NULL when every value has independent storage.
   const loom_value_ordinal_t* storage_origins;

@@ -827,6 +827,7 @@ TEST_F(SetupOrderTest, OrdersSharedCompletionAfterItsPrerequisites) {
   EXPECT_EQ(state_.setup_order.completion_nodes[1], 3u);
   EXPECT_EQ(state_.setup_order.completion_nodes[2], 3u);
   EXPECT_EQ(state_.setup_order.entry_nodes[3], 1u);
+  EXPECT_EQ(state_.available_repairs, 0u);
 }
 
 TEST_F(SetupOrderTest, PrivateConstantsShareTheirConsumersPrerequisites) {
@@ -984,6 +985,9 @@ TEST_F(SetupOrderTest, RepairRequiresASoleValueConsumerAndAnImpliedSideEdge) {
         } else {
           ExpectAddedOrder({});
         }
+        EXPECT_EQ(iree_any_bit_set(state_.available_repairs,
+                                   LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_SETUP),
+                  !repair && side_kind != LOOM_LOW_SCHEDULE_DEPENDENCY_SSA);
       }
     }
   }

@@ -81,6 +81,13 @@ typedef struct loom_low_rematerialization_state_t {
   iree_bitmap_t* required_register_values;
 } loom_low_rematerialization_state_t;
 
+// The placement map grows only when repair marks a definition.
+static inline bool loom_low_rematerialization_is_private(
+    const loom_low_rematerialization_state_t* state, loom_value_id_t value_id) {
+  return value_id < state->per_user_values.bit_count &&
+         iree_bitmap_test(state->per_user_values, value_id);
+}
+
 // Repairs a scheduler's architectural-state failure by recreating the selected
 // value privately for each user. The failed schedule supplies its retained
 // function-local value domain and CFG. Recipe planning consumes verified SSA,
@@ -95,15 +102,16 @@ iree_status_t loom_low_schedule_rematerialize_failure(
 // Repairs pressure from unspillable classes and register-required spill
 // traffic. Selects cross-block demand in over-budget unspillable classes first,
 // then the complete physical failure frontier if that demand cannot be
-// repaired. Coupled register requirements include blockers of peers that have
-// not yet received assignments, using their retained storage lifetimes. Each
-// set tries input-free repairs before captured-input recipes. If neither set
-// repairs the failure, values live in the blockers' classes can release room
-// for moving non-replayable blockers. Each successful tier retries allocation,
-// including after input-free repairs. Consumers are repaired before producers
-// within each tier. Private placements retain the completed schedule until the
-// first clone invalidates it. Subsequent clones capture fresh operand uses
-// without consulting the allocation or schedule snapshot. One optional
+// repaired. A blocked private definition permits replaying whole closed
+// constants in the frontier. Coupled requirements include blockers of peers
+// that have not yet received assignments, using their retained storage
+// lifetimes. Each set tries input-free repairs before captured-input recipes.
+// If neither set repairs the failure, values live in the blockers' classes can
+// release room for moving non-replayable blockers. Each successful tier retries
+// allocation, including after input-free repairs. Consumers are repaired before
+// producers within each tier. Private placements retain the completed schedule
+// until the first clone invalidates it. Subsequent clones capture fresh operand
+// uses without consulting the allocation or schedule snapshot. One optional
 // diagnostic summarizes the complete batch. |schedule| is the completed order
 // that failed allocation when the caller will rebuild scheduling with retained
 // placement. Source-order allocation callers pass NULL and only consume

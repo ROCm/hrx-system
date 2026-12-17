@@ -619,7 +619,7 @@ TEST_P(PhysicalCandidateRangeTest,
                LOOM_LOW_REG_CLASS_FLAG_EXPLICIT_PHYSICAL_REGISTERS |
                LOOM_LOW_REG_CLASS_FLAG_CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES,
       .allocatable_count = kCandidateCount,
-      .physical_atomic_unit_count = 1,
+      .storage = {.explicit_registers = {.atomic_unit_count = 1}},
   };
   const bool even_tuples = GetParam();
   if (even_tuples) {

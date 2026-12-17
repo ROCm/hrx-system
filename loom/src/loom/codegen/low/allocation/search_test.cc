@@ -942,14 +942,14 @@ TEST_F(LowAllocationSearchTest,
       .register_base = 0,
       .register_count = 2,
   };
-  reg_classes[0].physical_atomic_unit_count = 1;
+  reg_classes[0].storage.explicit_registers.atomic_unit_count = 1;
   reg_classes[1].physical_register_candidate_start = 2;
   reg_classes[1].candidate_lookup = {
       .ordinal_start = 2,
       .register_base = 2,
       .register_count = 2,
   };
-  reg_classes[1].physical_atomic_unit_count = 1;
+  reg_classes[1].storage.explicit_registers.atomic_unit_count = 1;
   const loom_low_physical_register_t physical_registers[] = {
       {0, 0, 1, 0}, {0, 1, 1, 0}, {0, 2, 1, 0}, {0, 3, 1, 0}};
   const uint16_t physical_atomic_units[] = {0, 1, 2, 3};

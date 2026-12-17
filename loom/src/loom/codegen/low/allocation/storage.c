@@ -149,13 +149,14 @@ static bool loom_low_allocation_storage_resolve_explicit_register_location(
     }
   }
 
+  const uint32_t candidate_width =
+      reg_class->storage.explicit_registers.atomic_unit_count;
   *out_location = (loom_low_allocation_explicit_register_location_t){
       .atomic_units = physical_atomic_units,
       .unit_candidate_ordinals = unit_candidate_ordinals,
-      .atomic_unit_count =
-          uses_candidate_ordinals
-              ? (uint32_t)reg_class->physical_atomic_unit_count * unit_count
-              : physical_register->atomic_unit_count,
+      .atomic_unit_count = uses_candidate_ordinals
+                               ? candidate_width * unit_count
+                               : physical_register->atomic_unit_count,
       .unit_count = (uint16_t)unit_count,
       .first_candidate_ordinal = first_candidate_ordinal,
       .uses_candidate_ordinals = uses_candidate_ordinals,
@@ -718,7 +719,7 @@ uint32_t loom_low_allocation_storage_assignment_atomic_unit_count(
       &descriptor_set->reg_classes[assignment->descriptor_reg_class_id];
   if (loom_low_allocation_storage_assignment_uses_physical_candidate_ordinals(
           descriptor_set, assignment)) {
-    return (uint32_t)reg_class->physical_atomic_unit_count *
+    return (uint32_t)reg_class->storage.explicit_registers.atomic_unit_count *
            assignment->location_count;
   }
   return descriptor_set->physical_registers[assignment->location_base]
@@ -749,10 +750,10 @@ void loom_low_allocation_storage_assignment_atomic_unit(
   }
   const loom_low_reg_class_t* reg_class =
       &descriptor_set->reg_classes[assignment->descriptor_reg_class_id];
-  const uint32_t allocation_unit =
-      atomic_unit_ordinal / reg_class->physical_atomic_unit_count;
-  const uint32_t unit_atomic_ordinal =
-      atomic_unit_ordinal % reg_class->physical_atomic_unit_count;
+  const uint32_t candidate_width =
+      reg_class->storage.explicit_registers.atomic_unit_count;
+  const uint32_t allocation_unit = atomic_unit_ordinal / candidate_width;
+  const uint32_t unit_atomic_ordinal = atomic_unit_ordinal % candidate_width;
   uint32_t physical_register_id = 0;
   const bool resolved =
       loom_low_allocation_storage_assignment_unit_physical_register(

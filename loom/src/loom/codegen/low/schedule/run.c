@@ -1907,6 +1907,7 @@ static iree_status_t loom_low_schedule_build(
         .requirements = model->context.requirements,
         .value_ids = model->context.value_domain.value_ids,
         .value_count = model->context.value_domain.value_count,
+        .available_repairs = state.available_repairs,
         .storage_origins = model->context.storage_origins,
         .register_requirements = model->register_requirements,
         .value_producer_nodes =

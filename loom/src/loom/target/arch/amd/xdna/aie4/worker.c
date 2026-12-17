@@ -562,16 +562,31 @@ static iree_status_t loom_aie4_issue_moves(
     loom_aie4_core_program_t* program, loom_low_move_range_t moves,
     uint32_t* cycle, bool* accepted) {
   for (iree_host_size_t m = 0; m < moves.count; ++m) {
+    const loom_low_move_t* move =
+        &program->frame->allocation.moves[moves.start + m];
     uint16_t registers[2];
-    const uint32_t ordinal = loom_aie4_resolve_move(
-        &program->frame->allocation.moves[moves.start + m], registers);
+    const uint32_t ordinal = loom_aie4_resolve_move(move, registers);
     if (ordinal == LOOM_LOW_DESCRIPTOR_ORDINAL_NONE) {
       *accepted = false;
       return loom_aie4_bad_worker(
           request, op, IREE_SV("a physical copy within one register bank"));
     }
-    IREE_RETURN_IF_ERROR(
-        loom_aie4_issue(program, ordinal, registers, 0, cycle));
+    if (IREE_UNLIKELY(move->kind == LOOM_LOW_MOVE_KIND_EXCHANGE)) {
+      // Only homogeneous R and X cycles without scratch use exchanges.
+      // Issue all three writes through the normal dependency and port model.
+      const uint32_t bit_xor = ordinal == AIE4_CORE_DESCRIPTOR_REF_CORE_COPY_X
+                                   ? AIE4_CORE_DESCRIPTOR_REF_CORE_VBXOR_X
+                                   : AIE4_CORE_DESCRIPTOR_REF_CORE_XOR_R;
+      for (uint32_t step = 0; step < 3; ++step) {
+        const uint16_t operands[] = {registers[step & 1], registers[0],
+                                     registers[1]};
+        IREE_RETURN_IF_ERROR(
+            loom_aie4_issue(program, bit_xor, operands, 0, cycle));
+      }
+    } else {
+      IREE_RETURN_IF_ERROR(
+          loom_aie4_issue(program, ordinal, registers, 0, cycle));
+    }
   }
   return iree_ok_status();
 }

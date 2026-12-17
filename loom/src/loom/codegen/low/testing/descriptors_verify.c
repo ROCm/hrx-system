@@ -3143,7 +3143,12 @@ static iree_status_t loom_low_verify_reg_class(
           LOOM_LOW_REG_CLASS_FLAG_UNSPILLABLE |
           LOOM_LOW_REG_CLASS_FLAG_EXPLICIT_PHYSICAL_REGISTERS |
           LOOM_LOW_REG_CLASS_FLAG_EVEN_ALIGNED_TUPLES |
-          LOOM_LOW_REG_CLASS_FLAG_CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES,
+          LOOM_LOW_REG_CLASS_FLAG_CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES |
+          LOOM_LOW_REG_CLASS_FLAG_EXCHANGE |
+          LOOM_LOW_REG_CLASS_FLAG_LANE_MASKED |
+          LOOM_LOW_REG_CLASS_FLAG_EXECUTION_MASK |
+          LOOM_LOW_REG_CLASS_FLAG_COMPOSED_EXCHANGE |
+          LOOM_LOW_REG_CLASS_FLAG_DEFERRED_SPILL,
       "register class", reg_class_index));
   IREE_RETURN_IF_ERROR(loom_low_verify_required_string(
       descriptor_set, reg_class->name_string_ref, "reg_class.name"));
@@ -3231,13 +3236,6 @@ static iree_status_t loom_low_verify_reg_class(
                             " has a linear alias contract",
                             reg_class_index);
   }
-  if (uses_explicit_physical_registers &&
-      reg_class->storage.explicit_registers.reserved != 0) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "low explicit physical register class %" PRIu32
-                            " has non-zero reserved storage metadata",
-                            reg_class_index);
-  }
   if (uses_explicit_physical_registers) {
     IREE_RETURN_IF_ERROR(
         loom_low_verify_span(reg_class->physical_register_candidate_start,
@@ -3256,6 +3254,15 @@ static iree_status_t loom_low_verify_reg_class(
                                 " but only %" PRIu32 " registers exist",
                                 reg_class_index, i, physical_register_id,
                                 descriptor_set->physical_register_count);
+      }
+      if (reg_class->storage.explicit_registers.atomic_unit_count !=
+          descriptor_set->physical_registers[physical_register_id]
+              .atomic_unit_count) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "low register class %" PRIu32
+                                " candidate %" PRIu16
+                                " has inconsistent atomic unit count",
+                                reg_class_index, i);
       }
     }
   } else if (reg_class->physical_register_candidate_start != 0) {

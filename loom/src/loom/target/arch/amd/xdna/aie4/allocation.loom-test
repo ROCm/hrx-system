@@ -1,0 +1,106 @@
+// Both banks are full at the join. Reverse each pair in place without
+// disturbing the values carried across the branch.
+// RUN: emit low-allocation-query @swap spill-count edge-moves
+
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @swap(%r: reg<aie4.r x30>, %a: reg<aie4.r>, %b: reg<aie4.r>, %x: reg<aie4.x x14>, %u: reg<aie4.x>, %v: reg<aie4.x>) -> (reg<aie4.r x30>, reg<aie4.r>, reg<aie4.r>, reg<aie4.x x14>, reg<aie4.x>, reg<aie4.x>) asm {
+  low.cond_br %a, ^forward, ^reverse : reg<aie4.r>
+^forward:
+  low.br ^join(%a: reg<aie4.r>, %b: reg<aie4.r>, %u: reg<aie4.x>, %v: reg<aie4.x>)
+^reverse:
+  low.br ^join(%b: reg<aie4.r>, %a: reg<aie4.r>, %v: reg<aie4.x>, %u: reg<aie4.x>)
+^join(%left: reg<aie4.r>, %right: reg<aie4.r>, %head: reg<aie4.x>, %tail: reg<aie4.x>):
+  return %r, %left, %right, %x, %head, %tail
+}
+
+// ----
+spills: 0
+payload edges: 2
+edge forward -> join: moves=0
+edge reverse -> join: moves=2
+move aie4.r:physical_register[1] <-> aie4.r:physical_register[0]
+move aie4.x:physical_register[45] <-> aie4.x:physical_register[44]
+
+// ====
+
+// Three X registers remain. Both register-only orders overflow when they
+// start scaling %x before %mask retires %y. Once the bank allows spills,
+// pricing source order must still be able to eliminate the traffic.
+// RUN: emit low-allocation-query @price_deferred_spills strategy=resource-stall spill-free=compare-traffic repair-counts spill-count
+
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @price_deferred_spills(%held: reg<aie4.x x13>, %x: reg<aie4.x>, %y: reg<aie4.x>) -> (reg<aie4.x x13>, reg<aie4.x>) asm {
+  %delta = vsub.32.x %x, %y
+  %mask = vband.x %y, %x
+  %bias = vadd.32.x %x, %mask
+  %twice = vadd.32.x %x, %x
+  %scaled = vadd.32.x %twice, %twice
+  %masked = vband.x %delta, %scaled
+  %result = vadd.32.x %bias, %masked
+  return %held, %result
+}
+
+// ----
+repair: frames=4 rematerialized_operands=0
+spills: 0
+materialized traffic: stores=0 reloads=0
+
+// ====
+
+// Each Y value occupies two of the four remaining X registers. Replaying
+// the bias only helps if the second broadcast can wait until %sum retires
+// %x. Its scalar input is a private literal in a different register bank.
+// RUN: emit low-allocation-query @private_broadcast strategy=resource-stall spill-free=compare-traffic repair-counts spill-count
+
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @private_broadcast(%held: reg<aie4.x x12>, %x: reg<aie4.x x2>) -> (reg<aie4.x x12>, reg<aie4.x x2>) asm {
+  %bits = mov.r.long 1078530011
+  %bias = vbroadcast.32.y %bits
+  %add = mov.rv8 0
+  %biased = vadd.f32 %x, %bias, %add
+  %mul = mov.rv8 794
+  %square = vmul.f32 %bias, %bias, %mul
+  %sum = vadd.f32 %biased, %x, %add
+  %result = vsub.f32 %sum, %square, %add
+  return %held, %result
+}
+
+// ----
+repair: frames=5 rematerialized_operands=3
+spills: 0
+materialized traffic: stores=0 reloads=0
+
+// ====
+
+// The private %lo_mask and %hi_mask compete with a two-use broadcast.
+// Replaying %pattern alone would capture an unspillable R pair. Rebuild both
+// literal words at its uses to fit the three remaining X registers.
+// RUN: emit low-allocation-query @closed_broadcast strategy=resource-stall spill-free=compare-traffic repair-counts spill-count
+
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @closed_broadcast(%held: reg<aie4.x x13>, %x: reg<aie4.x>) -> (reg<aie4.x x13>, reg<aie4.x>) asm {
+  %low = mov.r.long 12345
+  %lo_mask = vbroadcast.32.x %low
+  %high = mov.r.long 12346
+  %hi_mask = vbroadcast.32.x %high
+  %even = mov.r.long 12347
+  %odd = mov.r.long 1048501
+  %pair = concat(%even, %odd) : (reg<aie4.r>, reg<aie4.r>) -> reg<aie4.r x2>
+  %pattern = vbroadcast.64.x %pair
+  %mask = vband.x %lo_mask, %hi_mask
+  %bits = vband.x %x, %pattern
+  %delta = vsub.32.x %bits, %x
+  %biased = vadd.32.x %pattern, %bits
+  %offset = vsub.32.x %delta, %mask
+  %result = vband.x %biased, %offset
+  return %held, %result
+}
+
+// ----
+repair: frames=7 rematerialized_operands=4
+spills: 0
+materialized traffic: stores=0 reloads=0

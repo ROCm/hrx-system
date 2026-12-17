@@ -214,7 +214,7 @@ static iree_status_t loom_low_allocation_active_capacity_build(
         &descriptor_set->reg_classes[interval->value_class.register_class_id];
     const uint32_t width =
         loom_low_reg_class_uses_explicit_physical_registers(reg_class)
-            ? reg_class->physical_atomic_unit_count
+            ? reg_class->storage.explicit_registers.atomic_unit_count
             : 1;
     const uint64_t units = (uint64_t)interval->unit_count * width;
     if (units > INT64_MAX - total_units) {
