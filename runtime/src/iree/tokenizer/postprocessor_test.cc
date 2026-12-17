@@ -272,6 +272,21 @@ TEST(Postprocessor, AddPrefixSpaceStored) {
   iree_tokenizer_postprocessor_deinitialize(&pp);
 }
 
+TEST(Postprocessor, OnlyThePairCanEmitAnInfix) {
+  const auto with_infix = MakeTemplate({}, {17}, {});
+  iree_tokenizer_postprocessor_t result;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_tokenizer_postprocessor_initialize(
+                            &with_infix, nullptr,
+                            IREE_TOKENIZER_POSTPROCESSOR_FLAG_NONE, &result));
+  const iree_tokenizer_postprocessor_template_t single = {};
+  IREE_ASSERT_OK(iree_tokenizer_postprocessor_initialize(
+      &single, &with_infix, IREE_TOKENIZER_POSTPROCESSOR_FLAG_NONE, &result));
+  EXPECT_EQ(result.pair.infix_count, 1);
+  EXPECT_EQ(result.pair.token_ids[0], 17);
+  iree_tokenizer_postprocessor_deinitialize(&result);
+}
+
 TEST(Postprocessor, ValidateMaxPiecesExceeded) {
   // Build a template that exceeds MAX_PIECES (7).
   iree_tokenizer_postprocessor_template_t too_many = {

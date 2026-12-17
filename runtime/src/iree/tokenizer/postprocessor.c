@@ -14,14 +14,19 @@
 //===----------------------------------------------------------------------===//
 
 static iree_status_t iree_tokenizer_postprocessor_validate_template(
-    const iree_tokenizer_postprocessor_template_t* t,
-    const char* template_name) {
+    const iree_tokenizer_postprocessor_template_t* t, bool is_pair) {
+  const char* template_name = is_pair ? "pair" : "single";
   uint32_t total = iree_tokenizer_postprocessor_template_total_count(t);
   if (total > IREE_TOKENIZER_POSTPROCESSOR_MAX_PIECES) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "postprocessor %s template has %u total pieces (max %u)", template_name,
         (unsigned)total, (unsigned)IREE_TOKENIZER_POSTPROCESSOR_MAX_PIECES);
+  }
+  if (!is_pair && t->infix_count != 0) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "single postprocessor template cannot emit an infix");
   }
   uint32_t i = 0;
   while (i < total && t->token_ids[i] >= 0) {
@@ -54,11 +59,11 @@ iree_status_t iree_tokenizer_postprocessor_initialize(
   // Validate both templates before publishing either one.
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_tokenizer_postprocessor_validate_template(single_template,
-                                                         "single"));
+                                                         /*is_pair=*/false));
   if (pair_template) {
     IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0,
-        iree_tokenizer_postprocessor_validate_template(pair_template, "pair"));
+        z0, iree_tokenizer_postprocessor_validate_template(pair_template,
+                                                           /*is_pair=*/true));
   }
 
   // Copy templates (fixed-size inline structs).

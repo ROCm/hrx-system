@@ -48,15 +48,16 @@ extern "C" {
 //
 // sizeof = 44 bytes. Fits in one cache line (64 bytes).
 typedef struct iree_tokenizer_postprocessor_template_t {
-  // Counts (accessed first during phase transitions).
+  // Number of special tokens before sequence A.
   uint8_t prefix_count;
+  // Number between A and B. Must be zero for a single input.
   uint8_t infix_count;
+  // Number following the last input sequence.
   uint8_t suffix_count;
 
-  // Type IDs assigned to sequence tokens (not special tokens).
-  // sequence_a_type_id applies to all model-produced tokens in sequence A.
-  // sequence_b_type_id applies to all model-produced tokens in sequence B.
+  // Type ID assigned to all model-produced tokens in sequence A.
   uint8_t sequence_a_type_id;
+  // Type ID assigned to all model-produced tokens in sequence B.
   uint8_t sequence_b_type_id;
 
   // Padding to align token_ids to 4 bytes.
@@ -125,7 +126,7 @@ static inline bool iree_tokenizer_postprocessor_supports_pair(
 }
 
 // Initializes a postprocessor from precomputed template data.
-// |single_template| is required and specifies the single-sequence template.
+// |single_template| is required and must have no infix tokens.
 // |pair_template| is optional (NULL if pair encoding is not supported).
 // |flags| controls offset trimming and prefix space behavior.
 // Validates the total piece count and nonnegative IDs of all occupied slots.
