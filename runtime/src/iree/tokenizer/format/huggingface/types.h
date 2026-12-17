@@ -37,7 +37,7 @@ typedef enum iree_tokenizer_huggingface_pre_tokenizer_flag_bits_e {
   IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_ADD_PREFIX_SPACE = 1u << 1,
   // The Metaspace pre_tokenizer has prepend_scheme="first" or "always".
   // Signals that a prepend normalizer should be synthesized to emit the
-  // replacement character (▁) before the first byte of input. This is required
+  // configured marker before the first byte of input. This is required
   // for SentencePiece-style tokenizers where the vocabulary assumes
   // word-initial tokens start with the metaspace marker.
   IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_PREPEND = 1u << 2,

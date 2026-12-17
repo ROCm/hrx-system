@@ -7,6 +7,7 @@
 #include "iree/tokenizer/segmenter/metaspace.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "iree/testing/gtest.h"
@@ -20,6 +21,14 @@ namespace {
 // UTF-8 encoding: 0xE2 0x96 0x81 (3 bytes).
 constexpr const char* kDelimiter = "\xE2\x96\x81";
 
+static ScopedSegmenter MakeMetaspaceSegmenter(bool split_enabled = true) {
+  ScopedSegmenter segmenter;
+  IREE_CHECK_OK(iree_tokenizer_segmenter_metaspace_allocate(
+      IREE_TOKENIZER_METASPACE_DEFAULT_REPLACEMENT, split_enabled,
+      iree_allocator_system(), segmenter.put()));
+  return segmenter;
+}
+
 // Helper to create input strings with the delimiter.
 std::string D(const std::string& str) { return std::string(kDelimiter) + str; }
 
@@ -30,19 +39,14 @@ std::string D(const std::string& str) { return std::string(kDelimiter) + str; }
 TEST(MetaspaceSegmenterTest, CreateAndDestroy) {
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-      0, /*split_enabled=*/true, iree_allocator_system(), &segmenter));
+      IREE_TOKENIZER_METASPACE_DEFAULT_REPLACEMENT, /*split_enabled=*/true,
+      iree_allocator_system(), &segmenter));
   ASSERT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
 
 TEST(MetaspaceSegmenterTest, StateSizeIsReasonable) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   iree_host_size_t state_size =
       iree_tokenizer_segmenter_state_size(segmenter.get());
@@ -56,13 +60,7 @@ TEST(MetaspaceSegmenterTest, StateSizeIsReasonable) {
 //===----------------------------------------------------------------------===//
 
 TEST(MetaspaceSegmenterTest, EmptyInput) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   auto segments = ProcessAndFinalize(segmenter.get(), iree_string_view_empty(),
                                      /*expect_pending_after_process=*/false);
@@ -70,13 +68,7 @@ TEST(MetaspaceSegmenterTest, EmptyInput) {
 }
 
 TEST(MetaspaceSegmenterTest, ZeroCapacityOutput) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   TestZeroCapacityOutput(segmenter.get(), IREE_SVL("hello"));
 }
@@ -86,13 +78,7 @@ TEST(MetaspaceSegmenterTest, ZeroCapacityOutput) {
 //===----------------------------------------------------------------------===//
 
 TEST(MetaspaceSegmenterTest, OnlyDelimiters) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // Three consecutive delimiters should produce three segments.
   std::string input =
@@ -105,13 +91,7 @@ TEST(MetaspaceSegmenterTest, OnlyDelimiters) {
 }
 
 TEST(MetaspaceSegmenterTest, SingleNonDelimiterChar) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   TestWithAllChunkSizes(segmenter.get(), IREE_SVL("a"), {"a"},
                         /*expect_pending_after_process=*/true);
@@ -122,26 +102,14 @@ TEST(MetaspaceSegmenterTest, SingleNonDelimiterChar) {
 //===----------------------------------------------------------------------===//
 
 TEST(MetaspaceSegmenterTest, NoDelimiter) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   TestWithAllChunkSizes(segmenter.get(), IREE_SVL("hello"), {"hello"},
                         /*expect_pending_after_process=*/true);
 }
 
 TEST(MetaspaceSegmenterTest, StartsWithDelimiter) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // "▁hello" -> ["▁hello"]
   std::string input = D("hello");
@@ -151,13 +119,7 @@ TEST(MetaspaceSegmenterTest, StartsWithDelimiter) {
 }
 
 TEST(MetaspaceSegmenterTest, EndsWithDelimiter) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // "hello▁" -> ["hello", "▁"]
   std::string input = std::string("hello") + kDelimiter;
@@ -168,13 +130,7 @@ TEST(MetaspaceSegmenterTest, EndsWithDelimiter) {
 }
 
 TEST(MetaspaceSegmenterTest, MiddleDelimiter) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // "hello▁world" -> ["hello", "▁world"]
   std::string input = std::string("hello") + kDelimiter + "world";
@@ -185,13 +141,7 @@ TEST(MetaspaceSegmenterTest, MiddleDelimiter) {
 }
 
 TEST(MetaspaceSegmenterTest, ConsecutiveDelimiters) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // "▁▁" -> ["▁", "▁"]
   std::string input = std::string(kDelimiter) + kDelimiter;
@@ -202,13 +152,7 @@ TEST(MetaspaceSegmenterTest, ConsecutiveDelimiters) {
 }
 
 TEST(MetaspaceSegmenterTest, MultipleSegments) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // "▁Hey▁friend▁" -> ["▁Hey", "▁friend", "▁"]
   std::string input = D("Hey") + kDelimiter + "friend" + kDelimiter;
@@ -219,13 +163,7 @@ TEST(MetaspaceSegmenterTest, MultipleSegments) {
 }
 
 TEST(MetaspaceSegmenterTest, RealWorldLlama) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // Simulating Llama-style input after normalization:
   // "▁Hello▁world▁!" -> ["▁Hello", "▁world", "▁!"]
@@ -241,13 +179,7 @@ TEST(MetaspaceSegmenterTest, RealWorldLlama) {
 //===----------------------------------------------------------------------===//
 
 TEST(MetaspaceSegmenterTest, HasPendingCorrectness) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
   ScopedSegmenterState state(segmenter.get());
 
   // Initially no pending.
@@ -273,13 +205,7 @@ TEST(MetaspaceSegmenterTest, HasPendingCorrectness) {
 }
 
 TEST(MetaspaceSegmenterTest, FinalizeEmitsPending) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   auto segments = ProcessAndFinalize(segmenter.get(), IREE_SVL("hello"),
                                      /*expect_pending_after_process=*/true);
@@ -288,13 +214,7 @@ TEST(MetaspaceSegmenterTest, FinalizeEmitsPending) {
 }
 
 TEST(MetaspaceSegmenterTest, ByteAtATime) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // Process "▁Hi▁!" byte by byte.
   // Input: "▁Hi▁!" = kDelimiter + "Hi" + kDelimiter + "!"
@@ -317,13 +237,7 @@ TEST(MetaspaceSegmenterTest, DelimiterSplitAtChunkBoundary) {
   // split the UTF-8 delimiter (▁ = \xE2\x96\x81). The test utility
   // TestWithAllChunkSizes will test all chunk sizes from 1 to 64 bytes,
   // naturally testing cases where the delimiter is split after 1 or 2 bytes.
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // "ab▁cd" - when chunked at position 3 ("ab\xE2"), the segmenter should
   // rewind and not consume the partial delimiter byte.
@@ -338,13 +252,7 @@ TEST(MetaspaceSegmenterTest, DelimiterSplitAtChunkBoundary) {
 }
 
 TEST(MetaspaceSegmenterTest, FalsePositiveStart) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // 0xE2 0x80 0x99 is RIGHT SINGLE QUOTATION MARK ('), not our delimiter.
   // This should NOT be treated as a segment boundary.
@@ -357,13 +265,7 @@ TEST(MetaspaceSegmenterTest, FalsePositiveStart) {
 }
 
 TEST(MetaspaceSegmenterTest, MixedUTF8Content) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // Unicode content with delimiters: "▁日本語▁test"
   std::string japanese = "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E";  // 日本語
@@ -379,13 +281,7 @@ TEST(MetaspaceSegmenterTest, MixedUTF8Content) {
 //===----------------------------------------------------------------------===//
 
 TEST(MetaspaceSegmenterTest, LimitedOutputCapacity) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // "a▁b▁c" with capacity=1 should work correctly.
   std::string input = std::string("a") + kDelimiter + "b" + kDelimiter + "c";
@@ -399,13 +295,7 @@ TEST(MetaspaceSegmenterTest, LimitedOutputCapacity) {
 //===----------------------------------------------------------------------===//
 
 TEST(MetaspaceSegmenterTest, SplitDisabled) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/false, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter(/*split_enabled=*/false);
 
   // With split disabled, entire input is one segment.
   std::string input = D("Hey") + kDelimiter + "friend" + kDelimiter;
@@ -417,10 +307,10 @@ TEST(MetaspaceSegmenterTest, SplitDisabled) {
 }
 
 TEST(MetaspaceSegmenterTest, DefaultReplacementChar) {
-  // 0 means use default (U+2581).
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-      0, /*split_enabled=*/true, iree_allocator_system(), &segmenter));
+      IREE_TOKENIZER_METASPACE_DEFAULT_REPLACEMENT, /*split_enabled=*/true,
+      iree_allocator_system(), &segmenter));
   ASSERT_NE(segmenter, nullptr);
 
   ScopedSegmenter scoped(segmenter);
@@ -439,13 +329,7 @@ TEST(MetaspaceSegmenterTest, FalsePositiveDelimiterByte) {
   // Tests that a lone 0xE2 byte (first byte of our delimiter ▁) followed by
   // non-matching continuation bytes is treated as regular content, not split.
   // This is similar to FalsePositiveStart but with a shorter false positive.
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // "A\xE2BC" - the \xE2 is followed by 'B' (0x42), not 0x96.
   // This is NOT a valid UTF-8 sequence, but should still be preserved as one
@@ -461,13 +345,7 @@ TEST(MetaspaceSegmenterTest, FalsePositiveDelimiterByte) {
 // Cross-validation test: multiple consecutive false-positive delimiter starts.
 // Tests 0xE2 appearing multiple times but never forming the actual delimiter.
 TEST(MetaspaceSegmenterTest, MultipleFalsePositives) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // Input with multiple 0xE2 bytes that are NOT delimiters (not followed by
   // 0x96 0x81). 0xE2 0x80 0x99 = RIGHT SINGLE QUOTATION MARK (') 0xE2 0x80 0x9C
@@ -483,13 +361,7 @@ TEST(MetaspaceSegmenterTest, MultipleFalsePositives) {
 
 // Cross-validation test: delimiter immediately after false positive.
 TEST(MetaspaceSegmenterTest, FalsePositiveThenRealDelimiter) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // "a'▁b" - curly quote (0xE2 0x80 0x99) followed by real delimiter (0xE2 0x96
   // 0x81)
@@ -503,13 +375,7 @@ TEST(MetaspaceSegmenterTest, FalsePositiveThenRealDelimiter) {
 
 // Cross-validation test: capacity exhaustion and resumption.
 TEST(MetaspaceSegmenterTest, CapacityExhaustionResumption) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // Input with 4 segments: "▁a▁b▁c▁d"
   std::string input = D("a") + D("b") + D("c") + D("d");
@@ -537,14 +403,31 @@ TEST(MetaspaceSegmenterTest, CustomReplacementChar) {
   EXPECT_EQ(segments[1], "_world");
 }
 
-TEST(MetaspaceSegmenterTest, InvalidReplacementChar) {
-  // Invalid Unicode codepoint should fail.
-  iree_tokenizer_segmenter_t* segmenter = nullptr;
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      iree_tokenizer_segmenter_metaspace_allocate(
-          0x110000,  // Beyond Unicode max (U+10FFFF).
-          /*split_enabled=*/true, iree_allocator_system(), &segmenter));
+TEST(MetaspaceSegmenterTest, ZeroAndSupplementaryMarkers) {
+  const std::pair<uint32_t, std::string> markers[] = {
+      {0, std::string(1, '\0')}, {0x1F4E6, "\xF0\x9F\x93\xA6"}};
+  for (const auto& [scalar, marker] : markers) {
+    iree_tokenizer_segmenter_t* raw = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
+        scalar, /*split_enabled=*/true, iree_allocator_system(), &raw));
+    ScopedSegmenter segmenter(raw);
+    const std::string input = "a" + marker + marker + "b";
+    TestWithAllChunkSizes(segmenter.get(),
+                          iree_make_string_view(input.data(), input.size()),
+                          {"a", marker, marker + "b"},
+                          /*expect_pending_after_process=*/true);
+  }
+}
+
+TEST(MetaspaceSegmenterTest, RejectsNonScalarValues) {
+  for (uint32_t value : {0xD800u, 0xDFFFu, 0x110000u, UINT32_MAX}) {
+    iree_tokenizer_segmenter_t* segmenter = nullptr;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_tokenizer_segmenter_metaspace_allocate(
+                              value, /*split_enabled=*/true,
+                              iree_allocator_system(), &segmenter));
+    EXPECT_EQ(segmenter, nullptr);
+  }
 }
 
 //===----------------------------------------------------------------------===//
@@ -559,13 +442,7 @@ TEST(MetaspaceSegmenterTest, InvalidReplacementChar) {
 //   prepend_scheme="never").pre_tokenize_str("ab▁cd") → [("ab", (0, 2)),
 //   ("▁cd", (2, 7))]  (byte offsets)
 TEST(MetaspaceSegmenterTest, StreamingOffsets_ProcessAndFinalize) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
   ScopedSegmenterState state(segmenter.get());
 
   iree_tokenizer_segment_t segments[8];
@@ -610,13 +487,7 @@ TEST(MetaspaceSegmenterTest, StreamingOffsets_ProcessAndFinalize) {
 //   prepend_scheme="never").pre_tokenize_str("ab▁cd") → [("ab", (0, 2)),
 //   ("▁cd", (2, 7))]  (byte offsets)
 TEST(MetaspaceSegmenterTest, StreamingOffsets_PartialDelimiterRewind) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
   ScopedSegmenterState state(segmenter.get());
 
   iree_tokenizer_segment_t segments[8];
@@ -657,13 +528,7 @@ TEST(MetaspaceSegmenterTest, StreamingOffsets_PartialDelimiterRewind) {
 //   prepend_scheme="never").pre_tokenize_str("a▁b▁c") → [("a", (0, 1)), ("▁b",
 //   (1, 5)), ("▁c", (5, 9))]  (byte offsets)
 TEST(MetaspaceSegmenterTest, StreamingOffsets_MultiChunkDelimiters) {
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
   ScopedSegmenterState state(segmenter.get());
 
   iree_tokenizer_segment_t segments[8];
@@ -712,13 +577,7 @@ TEST(MetaspaceSegmenterTest, ConsecutiveDelimiters_FourInARow) {
   // Four consecutive delimiters should produce four separate segments.
   // This is critical for models like ALBERT/XLNet where "    " (4 spaces)
   // normalizes to "▁▁▁▁" and each delimiter starts a new segment.
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   std::string input =
       std::string(kDelimiter) + kDelimiter + kDelimiter + kDelimiter;  // "▁▁▁▁"
@@ -731,13 +590,7 @@ TEST(MetaspaceSegmenterTest, ConsecutiveDelimiters_FourInARow) {
 TEST(MetaspaceSegmenterTest, ConsecutiveDelimiters_ThenWord) {
   // Multiple consecutive delimiters followed by a word.
   // Tests that the word properly merges with the preceding delimiter.
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // "▁▁▁word" -> ["▁", "▁", "▁word"]
   std::string input =
@@ -751,13 +604,7 @@ TEST(MetaspaceSegmenterTest, ConsecutiveDelimiters_ThenWord) {
 TEST(MetaspaceSegmenterTest, WordThenConsecutiveDelimiters) {
   // Word followed by multiple consecutive delimiters.
   // Relevant to inputs like "word   " which normalize to "▁word▁▁▁".
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // "▁word▁▁▁" -> ["▁word", "▁", "▁", "▁"]
   std::string input = D("word") + kDelimiter + kDelimiter + kDelimiter;
@@ -770,13 +617,7 @@ TEST(MetaspaceSegmenterTest, WordThenConsecutiveDelimiters) {
 TEST(MetaspaceSegmenterTest, InterleaveWordAndConsecutiveDelimiters) {
   // Tests the "  multiple   spaces  " pattern that fails in smoketests.
   // After normalization, this becomes "▁▁multiple▁▁▁spaces▁▁".
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // "▁▁word▁▁▁other▁▁" (simulating "  word   other  " after normalization)
   std::string input = std::string(kDelimiter) + kDelimiter + "word" +
@@ -798,13 +639,7 @@ TEST(MetaspaceSegmenterTest, InterleaveWordAndConsecutiveDelimiters) {
 TEST(MetaspaceSegmenterTest, SimulatedTabNormalization) {
   // Simulates input after normalizing "word\tword" where \t becomes ▁.
   // The segmenter receives "▁word▁word" (with initial ▁ from prepend).
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // "▁word▁word" -> ["▁word", "▁word"]
   std::string input = D("word") + D("word");
@@ -817,13 +652,7 @@ TEST(MetaspaceSegmenterTest, SimulatedTabNormalization) {
 TEST(MetaspaceSegmenterTest, SimulatedNewlineNormalization) {
   // Simulates input after normalizing "line1\nline2\nline3" where each \n
   // becomes ▁. With prepend, this becomes "▁line1▁line2▁line3".
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   std::string input = D("line1") + D("line2") + D("line3");
   TestWithAllChunkSizes(segmenter.get(),
@@ -836,13 +665,7 @@ TEST(MetaspaceSegmenterTest, SimulatedMixedWhitespaceNormalization) {
   // Simulates "  multiple   spaces   and\ttabs\nand\nnewlines  " after
   // normalization, which would become a sequence of ▁ and text.
   // This matches the actual failing smoketest input pattern.
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
 
   // Simplified version: "▁▁multiple▁▁▁spaces▁and▁tabs▁"
   std::string input = std::string(kDelimiter) + D("multiple") + kDelimiter +
@@ -863,13 +686,7 @@ TEST(MetaspaceSegmenterTest, SimulatedMixedWhitespaceNormalization) {
 
 TEST(MetaspaceSegmenterTest, SegmentBoundaries_SingleDelimiter) {
   // Verify exact byte offsets for a simple case with single delimiter.
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
   ScopedSegmenterState state(segmenter.get());
 
   iree_tokenizer_segment_t segments[8];
@@ -906,13 +723,7 @@ TEST(MetaspaceSegmenterTest, SegmentBoundaries_SingleDelimiter) {
 TEST(MetaspaceSegmenterTest, SegmentBoundaries_ConsecutiveDelimiters) {
   // Verify exact byte offsets when multiple consecutive delimiters appear.
   // Each ▁ is 3 bytes.
-  ScopedSegmenter segmenter;
-  {
-    iree_tokenizer_segmenter_t* raw = nullptr;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw));
-    segmenter = ScopedSegmenter(raw);
-  }
+  auto segmenter = MakeMetaspaceSegmenter();
   ScopedSegmenterState state(segmenter.get());
 
   iree_tokenizer_segment_t segments[8];

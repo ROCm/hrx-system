@@ -49,7 +49,7 @@ testing::TokenizerPtr BuildTokenizer(DecoderKind kind) {
         iree_allocator_system(), &decoder));
   } else {
     IREE_CHECK_OK(iree_tokenizer_decoder_metaspace_allocate(
-        0, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
+        0x2581, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
         iree_allocator_system(), &decoder));
     if (kind == DecoderKind::MetaspaceByteFallback) {
       iree_tokenizer_decoder_t* byte_fallback = nullptr;

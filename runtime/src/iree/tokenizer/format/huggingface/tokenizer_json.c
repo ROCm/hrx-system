@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "iree/base/internal/json.h"
+#include "iree/base/internal/unicode.h"
 #include "iree/tokenizer/format/huggingface/added_tokens_json.h"
 #include "iree/tokenizer/format/huggingface/decoder_json.h"
 #include "iree/tokenizer/format/huggingface/model_json.h"
@@ -343,31 +344,27 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
 
   // Parse pre_tokenizer section → segmenter + format-level flags (optional).
   iree_tokenizer_segmenter_t* segmenter = NULL;
-  iree_tokenizer_huggingface_pre_tokenizer_flags_t pre_tokenizer_flags =
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE;
+  iree_tokenizer_huggingface_pre_tokenizer_info_t pre_tokenizer = {0};
   if (iree_status_is_ok(status) &&
       sections[IREE_TOKENIZER_SECTION_PRE_TOKENIZER].size) {
     status = iree_tokenizer_huggingface_parse_segmenter(
         sections[IREE_TOKENIZER_SECTION_PRE_TOKENIZER], allocator, &segmenter,
-        &pre_tokenizer_flags);
+        &pre_tokenizer);
   }
   if (iree_status_is_ok(status) && segmenter) {
     iree_tokenizer_builder_set_segmenter(builder, segmenter);
   }
 
-  // Synthesize normalizers from Metaspace pre_tokenizer flags.
-  // Chain order: [existing_normalizer, strip_right, replace, prepend].
-  // U+2581 LOWER ONE EIGHTH BLOCK = 0xE2 0x96 0x81 in UTF-8.
-  static const char kMetaspaceReplacement[] = "\xE2\x96\x81";
+  // Materialize the marker once for the synthesized normalizers. They copy
+  // the bytes and honor the byte length even for a literal U+0000.
+  char marker_bytes[4];
+  iree_string_view_t marker = iree_string_view_empty();
 
-  // When WhitespaceSplit and Metaspace are both present, strip trailing
-  // whitespace BEFORE the space→▁ replacement. This matches HuggingFace's
-  // behavior where WhitespaceSplit discards trailing whitespace before
-  // Metaspace runs. Without this, trailing spaces become trailing ▁ segments
-  // that produce spurious tokens.
+  // WhitespaceSplit drops trailing whitespace before Metaspace runs.
+  // Strip it here so replacement does not produce extra trailing tokens.
   if (iree_status_is_ok(status) &&
       iree_all_bits_set(
-          pre_tokenizer_flags,
+          pre_tokenizer.flags,
           IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_HAS_WHITESPACE_SPLIT |
               IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_REPLACE)) {
     iree_tokenizer_normalizer_t* strip_normalizer = NULL;
@@ -392,36 +389,24 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
     }
   }
 
-  // Synthesize a replace normalizer for space→▁ substitution. The Metaspace
-  // pre_tokenizer requires all 0x20 bytes to be replaced with the replacement
-  // character so that the vocabulary can distinguish word boundaries.
-  //
-  // When WhitespaceSplit is also present, consecutive whitespace must collapse
-  // to a single ▁. HuggingFace's Sequence[WhitespaceSplit, Metaspace] works by:
-  //   1. WhitespaceSplit removes whitespace, producing ["word1", "word2"]
-  //   2. Metaspace adds ▁ prefix per segment: ["▁word1", "▁word2"]
-  // Our architecture runs normalizers before segmenters, so we collapse during
-  // replacement: "  multiple   spaces" → "▁multiple▁spaces" (not
-  // "▁▁multiple▁▁▁spaces").
+  // Metaspace replaces each ASCII space. With WhitespaceSplit, each run of
+  // Unicode whitespace between words becomes a single boundary instead.
   if (iree_status_is_ok(status) &&
       iree_any_bit_set(
-          pre_tokenizer_flags,
+          pre_tokenizer.flags,
           IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_REPLACE)) {
+    int length = iree_unicode_utf8_encode(pre_tokenizer.metaspace_replacement,
+                                          marker_bytes);
+    marker = iree_make_string_view(marker_bytes, (iree_host_size_t)length);
     iree_tokenizer_normalizer_t* replace_normalizer = NULL;
     if (iree_any_bit_set(
-            pre_tokenizer_flags,
+            pre_tokenizer.flags,
             IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_HAS_WHITESPACE_SPLIT)) {
-      // Collapse consecutive whitespace to single ▁ (regex: "\s+" → "▁").
-      // WhitespaceSplit treats all Unicode whitespace as word boundaries, so
-      // spaces, tabs, and newlines all become ▁ prefix on the following word.
       status = iree_tokenizer_normalizer_regex_replace_allocate(
-          IREE_SV("\\s+"), iree_make_string_view(kMetaspaceReplacement, 3),
-          allocator, &replace_normalizer);
+          IREE_SV("\\s+"), marker, allocator, &replace_normalizer);
     } else {
-      // Simple 1:1 replacement (each space becomes ▁).
       status = iree_tokenizer_normalizer_replace_allocate(
-          IREE_SV(" "), iree_make_string_view(kMetaspaceReplacement, 3),
-          allocator, &replace_normalizer);
+          IREE_SV(" "), marker, allocator, &replace_normalizer);
     }
     if (iree_status_is_ok(status)) {
       if (normalizer) {
@@ -441,18 +426,14 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
     }
   }
 
-  // Synthesize a prepend normalizer when the Metaspace pre_tokenizer has
-  // prepend_scheme="first" or "always". The prepend emits the replacement
-  // character (▁) before the first byte of input, which is required for
-  // SentencePiece-style vocabularies where word-initial tokens include the
-  // metaspace marker.
+  // Prepend the same marker unless replacement already produced it.
   if (iree_status_is_ok(status) &&
       iree_any_bit_set(
-          pre_tokenizer_flags,
+          pre_tokenizer.flags,
           IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_PREPEND)) {
     iree_tokenizer_normalizer_t* prepend_normalizer = NULL;
     status = iree_tokenizer_normalizer_prepend_allocate(
-        iree_make_string_view(kMetaspaceReplacement, 3),
+        marker,
         /*skip_if_prefix_matches=*/true, allocator, &prepend_normalizer);
     if (iree_status_is_ok(status)) {
       if (normalizer) {
@@ -478,7 +459,7 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
   // style vocabularies.
   if (iree_status_is_ok(status) &&
       iree_any_bit_set(
-          pre_tokenizer_flags,
+          pre_tokenizer.flags,
           IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_ADD_PREFIX_SPACE)) {
     iree_tokenizer_normalizer_t* prepend_normalizer = NULL;
     status = iree_tokenizer_normalizer_prepend_allocate(
@@ -539,7 +520,7 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
   if (iree_status_is_ok(status)) {
     status = iree_tokenizer_huggingface_parse_model(
         sections[IREE_TOKENIZER_SECTION_MODEL], &added_tokens,
-        pre_tokenizer_flags, allocator, &parsed_model, &parsed_vocab);
+        pre_tokenizer.flags, allocator, &parsed_model, &parsed_vocab);
   }
   if (iree_status_is_ok(status) && parsed_model) {
     iree_tokenizer_builder_set_model(builder, parsed_model);
