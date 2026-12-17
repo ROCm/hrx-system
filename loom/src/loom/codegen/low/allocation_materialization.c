@@ -802,9 +802,18 @@ static iree_status_t loom_low_allocation_apply_spill_materialization_plan(
             traffic_arena, &last_traffic_op, &materialized_action));
         const loom_value_id_t reload_value_id = materialized_action.value_id;
         reload_results[action_index] = reload_value_id;
-        IREE_RETURN_IF_ERROR(loom_value_replace_all_uses_with(
-            module, slice_result, reload_value_id));
-        IREE_RETURN_IF_ERROR(loom_op_erase(module, slice_op));
+        const loom_use_t target = action->value.narrow_slice_reload.target;
+        if (loom_use_user_op(target) == slice_op) {
+          IREE_RETURN_IF_ERROR(loom_value_replace_all_uses_with(
+              module, slice_result, reload_value_id));
+        } else {
+          IREE_RETURN_IF_ERROR(loom_op_set_operand(
+              module, loom_use_user_op(target), loom_use_operand_index(target),
+              reload_value_id));
+        }
+        if (!loom_module_value(module, slice_result)->use_count) {
+          IREE_RETURN_IF_ERROR(loom_op_erase(module, slice_op));
+        }
         break;
       }
       case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_SHARED_SLICE_RELOAD: {

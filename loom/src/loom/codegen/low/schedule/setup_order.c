@@ -28,26 +28,27 @@ iree_status_t loom_low_schedule_setup_order_initialize(
   return iree_ok_status();
 }
 
-static bool loom_low_schedule_setup_order_has_per_user_placement(
+static bool loom_low_schedule_setup_order_contains_result(
     const loom_low_schedule_build_state_t* state,
-    const loom_low_schedule_node_t* node, bool* out_requires_register) {
-  *out_requires_register = false;
-  const iree_bitmap_t per_user_placement_values =
-      state->options->per_user_placement_values;
-  if (node->result_count != 1 || per_user_placement_values.bit_count == 0) {
+    const loom_low_schedule_node_t* node, iree_bitmap_t values) {
+  if (node->result_count != 1 || values.bit_count == 0) {
     return false;
   }
   const loom_value_id_t value_id =
       state->value_domain
           ->value_ids[loom_low_schedule_node_const_result_ordinals(node)[0]];
-  if (value_id >= per_user_placement_values.bit_count ||
-      !iree_bitmap_test(per_user_placement_values, value_id)) {
-    return false;
-  }
+  return value_id < values.bit_count && iree_bitmap_test(values, value_id);
+}
+
+static bool loom_low_schedule_setup_order_has_per_user_placement(
+    const loom_low_schedule_build_state_t* state,
+    const loom_low_schedule_node_t* node, bool* out_requires_register) {
+  const bool placed = loom_low_schedule_setup_order_contains_result(
+      state, node, state->options->per_user_placement_values);
   *out_requires_register =
-      value_id < state->options->required_register_values.bit_count &&
-      iree_bitmap_test(state->options->required_register_values, value_id);
-  return true;
+      placed && loom_low_schedule_setup_order_contains_result(
+                    state, node, state->options->required_register_values);
+  return placed;
 }
 
 static bool loom_low_schedule_setup_order_is_member(
@@ -324,13 +325,28 @@ static iree_status_t loom_low_schedule_setup_order_append(
 static iree_status_t loom_low_schedule_setup_order_call_interval(
     loom_low_schedule_build_state_t* state, uint32_t begin, uint32_t end,
     uint32_t previous_call, uint32_t next_call) {
+  const bool repair = iree_any_bit_set(
+      state->options->flags, LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_SETUP);
   iree_status_t status = iree_ok_status();
   for (uint32_t producer = begin; producer < end && iree_status_is_ok(status);
        ++producer) {
     bool requires_register = false;
+    const loom_low_schedule_node_t* node = &state->nodes[producer];
     if (!loom_low_schedule_setup_order_has_per_user_placement(
-            state, &state->nodes[producer], &requires_register)) {
-      continue;
+            state, node, &requires_register)) {
+      // A spilled definition is free to move until its carrier cannot be
+      // allocated. On repair, the dependency index identifies definitions
+      // now private to a single store on this side of the call.
+      if (!repair ||
+          !loom_low_schedule_setup_order_contains_result(
+              state, node, state->options->required_register_values)) {
+        continue;
+      }
+      const uint32_t user = state->setup_order.entry_nodes[producer];
+      if (user <= producer || user >= end) {
+        continue;
+      }
+      requires_register = true;
     }
     if (previous_call != LOOM_LOW_SCHEDULE_NODE_NONE) {
       loom_low_schedule_setup_order_record_dependency(
@@ -353,7 +369,9 @@ static iree_status_t loom_low_schedule_setup_order_call_interval(
 
 static iree_status_t loom_low_schedule_setup_order_retain_call_boundaries(
     loom_low_schedule_build_state_t* state) {
-  if (state->options->per_user_placement_values.bit_count == 0) {
+  if (state->options->per_user_placement_values.bit_count == 0 &&
+      !iree_any_bit_set(state->options->flags,
+                        LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_SETUP)) {
     return iree_ok_status();
   }
   iree_status_t status = iree_ok_status();

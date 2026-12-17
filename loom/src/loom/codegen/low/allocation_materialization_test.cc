@@ -127,12 +127,14 @@ low.func.def target<test.low.core>(@test_target) @stale_slice_plan(%wide: reg<te
   low.br ^middle
 ^middle:
   %lane = slice %wide[1] : reg<test.i32 x4> -> reg<test.i32>
+  %prefix = test.add.i32 %lane, %early_use
   low.br ^late
 ^late:
   %late = test.const.i32 3
   %late_rhs = test.const.i32 4
   %late_use = test.add.i32 %late, %late_rhs
-  %result = test.add.i32 %lane, %late_use
+  %suffix = test.add.i32 %lane, %late_use
+  %result = test.add.i32 %prefix, %suffix
   return %result
 }
 )");
@@ -256,11 +258,23 @@ low.func.def target<test.low.core>(@test_target) @stale_slice_plan(%wide: reg<te
   EXPECT_EQ(result.storage_minimum_alignment, 16u);
   EXPECT_EQ(result.spill_count, 3u);
   EXPECT_EQ(result.spill_bytes, 24u);
-  EXPECT_EQ(result.reload_count, 3u);
-  EXPECT_EQ(result.reload_bytes, 12u);
+  EXPECT_EQ(result.reload_count, 4u);
+  EXPECT_EQ(result.reload_bytes, 16u);
   ASSERT_EQ(result.materialized_spill_count, 4u);
   ASSERT_NE(result.materialized_spills, nullptr);
   EXPECT_EQ(result.materialized_spills[2].value_id, wide);
+  // The lane's two readers reload its four bytes from the entry slot in
+  // their own blocks. Neither needs an intervening register or another slot.
+  EXPECT_EQ(result.materialized_spills[2].reload_count, 2u);
+  for (const iree_string_view_t name : {IREE_SV("prefix"), IREE_SV("suffix")}) {
+    const loom_op_t* reader = loom_value_def_op(
+        loom_module_value(module.get(), FindValueByName(module.get(), name)));
+    const loom_op_t* reload = loom_value_def_op(
+        loom_module_value(module.get(), loom_op_const_operands(reader)[0]));
+    ASSERT_TRUE(loom_low_reload_isa(reload));
+    EXPECT_EQ(reload->parent_block, reader->parent_block);
+    EXPECT_EQ(loom_low_reload_offset(reload), 4);
+  }
   EXPECT_TRUE(iree_all_bits_set(
       result.materialized_spills[2].flags,
       LOOM_LOW_ALLOCATION_MATERIALIZED_SPILL_FLAG_VALUE_WAS_BLOCK_ARGUMENT));
@@ -268,7 +282,7 @@ low.func.def target<test.low.core>(@test_target) @stale_slice_plan(%wide: reg<te
   EXPECT_EQ(result.materialized_spills[0].store_count, 0u);
   EXPECT_EQ(result.materialized_spills[0].reload_count, 0u);
 
-  ASSERT_EQ(result.required_register_values.count, 6u);
+  ASSERT_EQ(result.required_register_values.count, 7u);
   iree_host_size_t spill_source_count = 0;
   iree_host_size_t reload_result_count = 0;
   for (iree_host_size_t i = 0; i < result.required_register_values.count; ++i) {
@@ -283,8 +297,8 @@ low.func.def target<test.low.core>(@test_target) @stale_slice_plan(%wide: reg<te
     ++reload_result_count;
   }
   EXPECT_EQ(spill_source_count, 3u);
-  EXPECT_EQ(reload_result_count, 3u);
-  ASSERT_EQ(result.per_user_placement_values.count, 3u);
+  EXPECT_EQ(reload_result_count, 4u);
+  ASSERT_EQ(result.per_user_placement_values.count, 4u);
   for (iree_host_size_t i = 0; i < result.per_user_placement_values.count;
        ++i) {
     const loom_value_t* value = loom_module_value(

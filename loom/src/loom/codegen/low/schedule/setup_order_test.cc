@@ -560,6 +560,34 @@ TEST_F(SetupOrderTest, APrivateReloadIsConsumedInsideItsCallScope) {
   }
 }
 
+TEST_F(SetupOrderTest, RepairKeepsSpilledDefinitionAndStoreBetweenCalls) {
+  for (bool repair : {false, true}) {
+    SCOPED_TRACE(repair);
+    Initialize({4}, /*has_setup_chains=*/false);
+    loom_value_id_t value_ids[] = {17};
+    const loom_local_value_domain_t domain = {
+        .value_ids = value_ids,
+        .value_count = IREE_ARRAYSIZE(value_ids),
+    };
+    state_.value_domain = &domain;
+    nodes_[1].result_count = 1;
+    nodes_[1].value_ordinals.inline_value_ordinals[0] = 0;
+    uint32_t calls[] = {0, 3};
+    state_.call_node_indices = calls;
+    state_.call_node_count = IREE_ARRAYSIZE(calls);
+    uint64_t registers = 0;
+    options_.required_register_values = {64, &registers};
+    iree_bitmap_set(options_.required_register_values, value_ids[0]);
+    Append(1, 2);
+    if (repair) {
+      options_.flags = LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_SETUP;
+      ExpectAddedOrder({{0, 1}, {2, 3}});
+    } else {
+      ExpectAddedOrder({});
+    }
+  }
+}
+
 TEST_F(SetupOrderTest, ContinuationsConsumeRetainedStorageIdentity) {
   enum SourceKind {
     kComputed,

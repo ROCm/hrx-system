@@ -62,7 +62,7 @@ typedef enum loom_low_spill_materialization_action_kind_e {
   LOOM_LOW_SPILL_MATERIALIZATION_ACTION_EDGE_STORE = 1,
   // Reload a complete spilled value for one operand occurrence.
   LOOM_LOW_SPILL_MATERIALIZATION_ACTION_OPERAND_RELOAD = 2,
-  // Reload one addressable slice and erase the original slice operation.
+  // Reload addressable units for one slice or an operand consuming it.
   LOOM_LOW_SPILL_MATERIALIZATION_ACTION_NARROW_SLICE_RELOAD = 3,
   // Reload a complete spilled value shared by a call-free slice group.
   LOOM_LOW_SPILL_MATERIALIZATION_ACTION_SHARED_SLICE_RELOAD = 4,
@@ -87,10 +87,10 @@ typedef struct loom_low_spill_materialization_action_t {
     // Operand replaced by a reload before its user.
     loom_use_t operand_reload;
     struct {
-      // Slice operation replaced and erased by this reload.
+      // Slice defining the selected units in the backing reservation.
       loom_op_t* slice_op;
-      // First logical register unit within the complete spilled value.
-      uint32_t unit_offset;
+      // Original slice input or one use of its independently spilled result.
+      loom_use_t target;
     } narrow_slice_reload;
     struct {
       // Earliest slice operation anchoring the shared reload.
