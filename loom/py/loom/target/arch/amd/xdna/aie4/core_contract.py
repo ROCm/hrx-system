@@ -190,6 +190,9 @@ def _word_rules():
     ):
         yield arithmetic.binary(op, element, _descriptor(form))
     yield from _WORD_CASTS.address_rules()
+    yield from _WORD_CASTS.narrow_shifts(
+        logical=_descriptor("lshl.r"), subtract=_descriptor("sub.r")
+    )
 
 
 _WORD_CASTS = WordCasts(

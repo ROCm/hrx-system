@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from loom.dialect.index import defs as index
-from loom.dialect.scalar import conversion
+from loom.dialect.scalar import bitwise, conversion
 from loom.dsl import Op
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.contracts import (
@@ -80,6 +80,47 @@ class WordCasts:
             guards=(Guard.value_type("input", source), Guard.value_type("result", _I1)),
             emit=self.low_bit(_INPUT),
         )
+
+    def narrow_shifts(
+        self, *, logical: Descriptor, subtract: Descriptor
+    ) -> Iterator[DescriptorRule]:
+        """Interpret narrow payloads and counts in the word shifter."""
+        lhs, rhs = ValueRef.operand("lhs"), ValueRef.operand("rhs")
+        count = ValueRef.temporary("shift_count")
+        extended = ValueRef.temporary("extended_lhs")
+        zero = ValueRef.temporary("zero")
+        negative = ValueRef.temporary("negative_shift")
+        for element, signed, unsigned in (
+            (_I8, self.signed_byte, self.unsigned_byte),
+            (_I16, self.signed_halfword, self.unsigned_halfword),
+        ):
+            guards = tuple(
+                Guard.value_type(f, element) for f in ("lhs", "rhs", "result")
+            )
+            extend_count = register_op(unsigned, count, rhs)
+            # High input bits cannot enter the low result bits on a left shift.
+            yield DescriptorRule(
+                source_op=bitwise.scalar_shli,
+                descriptor=logical,
+                guards=guards,
+                emit=(extend_count, register_op(logical, _RESULT, lhs, count)),
+            )
+            for op, extend, shift in (
+                (bitwise.scalar_shrsi, signed, self.arithmetic_shift),
+                (bitwise.scalar_shrui, unsigned, logical),
+            ):
+                yield DescriptorRule(
+                    source_op=op,
+                    descriptor=shift,
+                    guards=guards,
+                    emit=(
+                        register_op(extend, extended, lhs),
+                        extend_count,
+                        constant(self.move, zero, 0),
+                        register_op(subtract, negative, zero, count),
+                        register_op(shift, _RESULT, extended, negative),
+                    ),
+                )
 
     def scalar_rules(self) -> Iterator[DescriptorRule | ValueAliasRule]:
         # The verifier guarantees equal widths. A bitcast preserves the

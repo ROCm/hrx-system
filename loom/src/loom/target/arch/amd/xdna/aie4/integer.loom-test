@@ -445,3 +445,33 @@ func.def target(@core) @one_bit(%n: i64) -> (i64) {
   %q = scalar.assume %64 [range(%64, 0, 1)] : i64
   func.return %q : i64
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Narrow arguments may have arbitrary high bits. Right shifts must
+// interpret the payload's sign before shifting those bits into view.
+func.def target(@core) @narrow_shifts(%x: i8, %y: i16, %a: i8, %b: i16) -> (i8, i16, i8) {
+  %left = scalar.shli %x, %a : i8
+  %signed = scalar.shrsi %y, %b : i16
+  %unsigned = scalar.shrui %x, %a : i8
+  func.return %left, %signed, %unsigned : i8, i16, i8
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @narrow_shifts(%x: reg<aie4.r>, %y: reg<aie4.r>, %a: reg<aie4.r>, %b: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>, reg<aie4.r>) asm {
+  %17 = extend.u8 %a
+  %left = lshl.r %x, %17
+  %19 = extend.s16 %y
+  %20 = extend.u16 %b
+  %21 = mov.r 0
+  %22 = sub.r %21, %20
+  %signed = ashl.r %19, %22
+  %24 = extend.u8 %x
+  %27 = sub.r %21, %17
+  %unsigned = lshl.r %24, %27
+  return %left, %signed, %unsigned
+}
