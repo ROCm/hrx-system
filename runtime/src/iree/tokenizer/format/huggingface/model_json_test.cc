@@ -110,6 +110,9 @@ TEST_F(ModelJsonTest, LongSpellingsSurviveScratchReuseAcrossModelFormats) {
             left_json + " " + right_json + "\"]}",
         "{\"type\":\"BPE\"," + vocabulary + unknown + ",\"merges\":[[\"" +
             left_json + "\",\"" + right_json + "\"]]}",
+        "{\"type\":\"BPE\"," + vocabulary + unknown +
+            ",\"ranked_merges\":[[\"" + left_json + "\",\"" + right_json +
+            "\",4294967294]]}",
         "{\"type\":\"WordLevel\"," + vocabulary + unknown + "}",
         "{\"type\":\"WordPiece\"," + vocabulary + unknown + "}",
         "{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"" + left_json +
@@ -134,6 +137,13 @@ TEST_F(ModelJsonTest, LongSpellingsSurviveScratchReuseAcrossModelFormats) {
       const auto merge = iree_tokenizer_vocab_merge(vocab_, 0);
       EXPECT_EQ(merge.left_id, 0u);
       EXPECT_EQ(merge.right_id, 1u);
+      const uint32_t* ranks = iree_tokenizer_vocab_merge_ranks(vocab_);
+      if (json.find("ranked_merges") != std::string::npos) {
+        ASSERT_NE(ranks, nullptr);
+        EXPECT_EQ(ranks[0], UINT32_MAX - 1);
+      } else {
+        EXPECT_EQ(ranks, nullptr);
+      }
     } else {
       EXPECT_EQ(iree_tokenizer_vocab_merge_count(vocab_), 0u);
     }
@@ -181,6 +191,9 @@ TEST_F(ModelJsonTest,
   for (const std::string& json :
        {"{\"type\":\"BPE\",\"vocab\":{\"" + spelling + "\":0,\"b\":1,\"" +
             spelling + "b\":2},\"merges\":[[\"" + spelling + "\",\"b\"]]}",
+        "{\"type\":\"BPE\",\"vocab\":{\"" + spelling + "\":0,\"b\":1,\"" +
+            spelling + "b\":2},\"ranked_merges\":[[\"" + spelling +
+            "\",\"b\",0]]}",
         "{\"type\":\"WordLevel\",\"vocab\":{\"" + spelling +
             "\":0},\"unk_token\":\"" + spelling + "\"}",
         "{\"type\":\"WordPiece\",\"vocab\":{\"" + spelling +
@@ -242,6 +255,77 @@ TEST_F(ModelJsonTest, BPEModelWithMergesTupleFormat) {
   ASSERT_NE(model_, nullptr);
   ASSERT_NE(vocab_, nullptr);
   EXPECT_EQ(iree_tokenizer_vocab_token_count(vocab_), 3u);
+}
+
+TEST_F(ModelJsonTest, RejectMalformedMergeDeclarations) {
+  // Numeric and boolean spellings exist, so silently treating a JSON
+  // number or boolean as a string would resolve a real token.
+  const std::string prefix =
+      R"({"type":"BPE","vocab":{"1":0,"true":1,"1true":2},)";
+  for (const char* fields : {
+           R"("merges":[[1,"true"]])",
+           R"("merges":[["1",true]])",
+           R"("merges":[["1"]])",
+           R"("merges":[["1","true",0]])",
+           R"("ranked_merges":[],"merges":[])",
+           R"("merges":[],"ranked_merges":[])",
+           R"("ranked_merges":[],"ranked_merges":[])",
+           R"("ranked_merges":{})",
+           R"("ranked_merges":["1 true"])",
+           R"("ranked_merges":[["1","true"]])",
+           R"("ranked_merges":[["1","true",0,1]])",
+           R"("ranked_merges":[["","true",0]])",
+           R"("ranked_merges":[["1",true,0]])",
+           R"("ranked_merges":[["1","true","0"]])",
+           R"("ranked_merges":[["1","true",null]])",
+           R"("ranked_merges":[["1","true",-1]])",
+           R"("ranked_merges":[["1","true",0.5]])",
+           R"("ranked_merges":[["1","true",1e1]])",
+           R"("ranked_merges":[["1","true",1],["1","true",0]])",
+       }) {
+    SCOPED_TRACE(fields);
+    std::string json = prefix + fields + '}';
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_huggingface_parse_model(
+            iree_make_cstring_view(json.c_str()), &added_tokens_,
+            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_,
+            &model_, &vocab_));
+    ASSERT_EQ(model_, nullptr);
+    ASSERT_EQ(vocab_, nullptr);
+  }
+}
+
+TEST_F(ModelJsonTest, RejectOverflowingMergeRanks) {
+  for (const char* literal :
+       {"4294967295", "4294967296", "18446744073709551616"}) {
+    SCOPED_TRACE(literal);
+    std::string json = std::string(R"({"type":"BPE","vocab":{"x":0,"xx":1},)") +
+                       R"("ranked_merges":[["x","x",)" + literal + "]]}";
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_OUT_OF_RANGE,
+        iree_tokenizer_huggingface_parse_model(
+            iree_make_cstring_view(json.c_str()), &added_tokens_,
+            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_,
+            &model_, &vocab_));
+    ASSERT_EQ(model_, nullptr);
+    ASSERT_EQ(vocab_, nullptr);
+  }
+}
+
+TEST_F(ModelJsonTest, ExplicitRanksRequireModelTypeAndNumericIds) {
+  for (const char* json :
+       {R"({"vocab":{"x":0},"ranked_merges":[]})",
+        R"({"type":"BPE","vocab":{"x":"0"},"ranked_merges":[]})"}) {
+    SCOPED_TRACE(json);
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_huggingface_parse_bpe_model(
+            iree_make_cstring_view(json), &added_tokens_,
+            IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+    ASSERT_EQ(model_, nullptr);
+    ASSERT_EQ(vocab_, nullptr);
+  }
 }
 
 TEST_F(ModelJsonTest, BPEModelWithMultipleMerges) {
