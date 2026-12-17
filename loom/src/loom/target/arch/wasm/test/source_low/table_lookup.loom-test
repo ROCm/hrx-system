@@ -1,0 +1,90 @@
+// RUN: emit source-low target=wasm:simd128 output=low
+
+// A full byte table and sixteen independent selectors need one swizzle.
+func.def @byte_table(%table: vector<16xi8>, %indices: vector<16xi8>) -> (vector<16xi8>) {
+  %selected = vector.table.lookup %table[%indices] : vector<16xi8>, vector<16xi8> -> vector<16xi8>
+  func.return %selected : vector<16xi8>
+}
+
+// ----
+low.func.def target<wasm.core.simd128> abi(wasm_function) @byte_table(%table: reg<wasm.v128>, %indices: reg<wasm.v128>) -> (reg<wasm.v128>) asm {
+  %selected = i8x16.swizzle %table, %indices
+  return %selected
+}
+
+// ====
+
+// Each F32 selection copies four consecutive bytes from the same entry.
+func.def @word_table(%table: vector<4xf32>, %indices: vector<4xi32>) -> (vector<4xf32>) {
+  %selected = vector.table.lookup %table[%indices] : vector<4xf32>, vector<4xi32> -> vector<4xf32>
+  func.return %selected : vector<4xf32>
+}
+
+// ----
+low.func.def target<wasm.core.simd128> abi(wasm_function) @word_table(%table: reg<wasm.v128>, %indices: reg<wasm.v128>) -> (reg<wasm.v128>) asm {
+  %7 = i32.const 2
+  %8 = v128.const 216736831629295872, 216736831629295872
+  %9 = i8x16.shuffle %indices, %indices, 0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12
+  %10 = i8x16.shl %9, %7
+  %11 = v128.or %10, %8
+  %selected = i8x16.swizzle %table, %11
+  return %selected
+}
+
+// ====
+
+// A set predicate in a byte table must fill the entire 32-bit result lane.
+func.def @mask_table(%table: vector<16xi1>, %indices: vector<4xi32>) -> (vector<4xi1>) {
+  %selected = vector.table.lookup %table[%indices] : vector<16xi1>, vector<4xi32> -> vector<4xi1>
+  func.return %selected : vector<4xi1>
+}
+
+// ----
+low.func.def target<wasm.core.simd128> abi(wasm_function) @mask_table(%table: reg<wasm.v128>, %indices: reg<wasm.v128>) -> (reg<wasm.v128>) asm {
+  %7 = i8x16.shuffle %indices, %indices, 0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12
+  %selected = i8x16.swizzle %table, %7
+  return %selected
+}
+
+// ====
+
+// Only entries 0 and 32 are reachable. Skip the register between them.
+func.def @spaced_packets(%first: vector<16xi8>, %middle: vector<16xi8>, %last: vector<16xi8>, %input: vector<16xi8>) -> (vector<16xi8>) {
+  %table = vector.concat<0> %first, %middle, %last : vector<16xi8>, vector<16xi8>, vector<16xi8> -> vector<48xi8>
+  %mask = vector.splati 32 : vector<16xi8>
+  %indices = vector.andi %input, %mask : vector<16xi8>
+  %selected = vector.table.lookup %table[%indices] : vector<48xi8>, vector<16xi8> -> vector<16xi8>
+  func.return %selected : vector<16xi8>
+}
+
+// ----
+low.func.def target<wasm.core.simd128> abi(wasm_function) @spaced_packets(%first: reg<wasm.v128>, %middle: reg<wasm.v128>, %last: reg<wasm.v128>, %input: reg<wasm.v128>) -> (reg<wasm.v128>) asm {
+  %20 = i32.const 32
+  %mask = i8x16.splat %20
+  %indices = v128.and %input, %mask
+  %23 = v128.const 2314885530818453536, 2314885530818453536
+  %24 = i8x16.sub %indices, %23
+  %26 = i8x16.swizzle %first, %indices
+  %28 = i8x16.swizzle %last, %24
+  %selected = v128.or %26, %28
+  return %selected
+}
+
+// ====
+
+// Literal selectors into a larger table are static projections.
+func.def @known_entries(%first: vector<2xi64>, %second: vector<2xi64>) -> (vector<2xi64>) {
+  %table = vector.concat<0> %first, %second : vector<2xi64>, vector<2xi64> -> vector<4xi64>
+  %indices = vector.constanti [3, 0] : vector<2xi8>
+  %selected = vector.table.lookup %table[%indices] : vector<4xi64>, vector<2xi8> -> vector<2xi64>
+  func.return %selected : vector<2xi64>
+}
+
+// ----
+low.func.def target<wasm.core.simd128> abi(wasm_function) @known_entries(%first: reg<wasm.v128>, %second: reg<wasm.v128>) -> (reg<wasm.v128>) asm {
+  %18 = i64x2.extract_lane %second, 1
+  %19 = i64x2.extract_lane %first, 0
+  %20 = i64x2.splat %18
+  %selected = i64x2.replace_lane %20, %19, 1
+  return %selected
+}

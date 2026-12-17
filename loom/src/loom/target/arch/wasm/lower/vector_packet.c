@@ -17,6 +17,7 @@ iree_status_t loom_wasm_packet_emitter_initialize(
   *out_emitter = (loom_wasm_packet_emitter_t){
       .context = context,
       .source_op = source_op,
+      .source_carriers = source_carriers,
       .source_count = source_count,
       .packet_type = loom_type_none(),
   };
@@ -27,9 +28,6 @@ iree_status_t loom_wasm_packet_emitter_initialize(
       context, source_count, sizeof(*out_emitter->low_sources),
       (void**)&out_emitter->low_sources));
   IREE_RETURN_IF_ERROR(loom_low_lower_allocate_emission_array(
-      context, source_count, sizeof(*out_emitter->source_packet_counts),
-      (void**)&out_emitter->source_packet_counts));
-  IREE_RETURN_IF_ERROR(loom_low_lower_allocate_emission_array(
       context, source_count, sizeof(*out_emitter->source_packet_starts),
       (void**)&out_emitter->source_packet_starts));
 
@@ -38,7 +36,6 @@ iree_status_t loom_wasm_packet_emitter_initialize(
     out_emitter->low_sources[i] =
         loom_low_lower_lookup_value(context, source_values[i]);
     IREE_ASSERT_NE(source_carriers[i].packet_count, 0);
-    out_emitter->source_packet_counts[i] = source_carriers[i].packet_count;
     out_emitter->source_packet_starts[i] = total_packet_count;
     total_packet_count += source_carriers[i].packet_count;
   }
@@ -55,12 +52,13 @@ iree_status_t loom_wasm_packet_emitter_source_packet(
     loom_wasm_packet_emitter_t* emitter, uint16_t source_index,
     uint16_t packet_index, loom_value_id_t* out_packet) {
   IREE_ASSERT_LT(source_index, emitter->source_count);
-  IREE_ASSERT_LT(packet_index, emitter->source_packet_counts[source_index]);
+  IREE_ASSERT_LT(packet_index,
+                 emitter->source_carriers[source_index].packet_count);
   loom_value_id_t* cached =
       &emitter->source_packets[emitter->source_packet_starts[source_index] +
                                packet_index];
   if (*cached == LOOM_VALUE_ID_INVALID) {
-    if (emitter->source_packet_counts[source_index] == 1) {
+    if (emitter->source_carriers[source_index].packet_count == 1) {
       *cached = emitter->low_sources[source_index];
     } else {
       loom_op_t* slice_op = NULL;
@@ -215,6 +213,43 @@ iree_status_t loom_wasm_packet_emitter_route_packet(
         emitter, *out_packet, source_packet, lanes, out_packet));
   }
   return iree_ok_status();
+}
+
+iree_status_t loom_wasm_packet_emitter_replicate_lane_byte(
+    loom_wasm_packet_emitter_t* emitter, uint16_t source_index,
+    uint8_t lane_byte, loom_wasm_vector_carrier_t result_carrier,
+    uint16_t result_packet, loom_value_id_t* out_packet) {
+  const uint8_t source_width =
+      emitter->source_carriers[source_index].element_bit_count / 8;
+  const uint8_t result_width = result_carrier.element_bit_count / 8;
+  if (source_width == 1 && result_width == 1) {
+    return loom_wasm_packet_emitter_source_packet(emitter, source_index,
+                                                  result_packet, out_packet);
+  }
+  const uint32_t start =
+      result_packet * LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT;
+  const uint8_t live_byte_count =
+      (uint8_t)iree_min((uint32_t)LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT,
+                        result_carrier.payload_byte_count - start);
+  loom_wasm_packet_byte_source_t
+      byte_sources[LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT];
+  // Every live lane is whole, including the last lane of a partial packet.
+  uint32_t offset = (start / result_width) * source_width + lane_byte;
+  for (uint8_t byte = 0; byte < live_byte_count; byte += result_width) {
+    const loom_wasm_packet_byte_source_t source = {
+        .source_index = source_index,
+        .source_packet =
+            (uint16_t)(offset / LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT),
+        .source_byte =
+            (uint8_t)(offset % LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT),
+    };
+    for (uint8_t i = 0; i < result_width; ++i) {
+      byte_sources[byte + i] = source;
+    }
+    offset += source_width;
+  }
+  return loom_wasm_packet_emitter_route_packet(emitter, byte_sources,
+                                               live_byte_count, out_packet);
 }
 
 iree_status_t loom_wasm_bind_packets(loom_low_lower_context_t* context,

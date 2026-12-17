@@ -17,6 +17,7 @@ typedef enum loom_wasm_predicate_representation_action_e {
   LOOM_WASM_PREDICATE_REPRESENTATION_ACTION_SELECT = 4,
   LOOM_WASM_PREDICATE_REPRESENTATION_ACTION_COMPARE = 5,
   LOOM_WASM_PREDICATE_REPRESENTATION_ACTION_EXTEND = 6,
+  LOOM_WASM_PREDICATE_REPRESENTATION_ACTION_TABLE_LOOKUP = 7,
 } loom_wasm_predicate_representation_action_t;
 
 static const loom_low_representation_id_t kWasmPredicateRepresentations[] = {
@@ -480,6 +481,20 @@ static void loom_wasm_predicate_observe_boundary(
     case LOOM_WASM_PREDICATE_REPRESENTATION_ACTION_EXTEND:
       loom_wasm_predicate_observe_extension(context, source_op, recorder);
       return;
+    case LOOM_WASM_PREDICATE_REPRESENTATION_ACTION_TABLE_LOOKUP: {
+      // Swizzle can replicate a mask byte into any result width. Prefer
+      // compact tables without forcing the producer and consumer widths to
+      // agree or inserting a separate mask conversion.
+      const loom_module_t* module = loom_low_lower_context_module(context);
+      loom_wasm_predicate_contribute_costs(
+          module, loom_vector_table_lookup_table(source_op),
+          LOOM_WASM_PREDICATE_REPRESENTATION_I8X16, recorder);
+      loom_low_lower_representation_claim_operand(recorder, 0);
+      loom_wasm_predicate_constrain_value(
+          module, loom_vector_table_lookup_result(source_op),
+          LOOM_LOW_REPRESENTATION_ID_NONE, recorder);
+      return;
+    }
   }
   IREE_ASSERT_UNREACHABLE("unknown Wasm predicate representation action");
 }
@@ -573,6 +588,9 @@ static const loom_low_lower_representation_boundary_t
         {LOOM_OP_VECTOR_DEINTERLEAVE,
          LOOM_WASM_PREDICATE_REPRESENTATION_ACTION_PRESERVE_STRUCTURE,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_ALL},
+        {LOOM_OP_VECTOR_TABLE_LOOKUP,
+         LOOM_WASM_PREDICATE_REPRESENTATION_ACTION_TABLE_LOOKUP,
+         LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_ALL},
         {LOOM_OP_VECTOR_SELECT,
          LOOM_WASM_PREDICATE_REPRESENTATION_ACTION_SELECT,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_OPERANDS},
@@ -611,6 +629,8 @@ static_assert((loom_op_kind_t)LOOM_OP_VECTOR_SPLATI <
                   (loom_op_kind_t)LOOM_OP_VECTOR_INTERLEAVE <
                       (loom_op_kind_t)LOOM_OP_VECTOR_DEINTERLEAVE &&
                   (loom_op_kind_t)LOOM_OP_VECTOR_DEINTERLEAVE <
+                      (loom_op_kind_t)LOOM_OP_VECTOR_TABLE_LOOKUP &&
+                  (loom_op_kind_t)LOOM_OP_VECTOR_TABLE_LOOKUP <
                       (loom_op_kind_t)LOOM_OP_VECTOR_SELECT &&
                   (loom_op_kind_t)LOOM_OP_VECTOR_SELECT <
                       (loom_op_kind_t)LOOM_OP_VECTOR_CMPI &&

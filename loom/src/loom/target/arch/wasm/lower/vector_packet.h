@@ -32,8 +32,8 @@ typedef struct loom_wasm_packet_emitter_t {
   const loom_op_t* source_op;
   // Low values corresponding to each semantic source value.
   loom_value_id_t* low_sources;
-  // Physical packet count for each semantic source value.
-  uint16_t* source_packet_counts;
+  // Selected source widths and packet counts, borrowed during emission.
+  const loom_wasm_vector_carrier_t* source_carriers;
   // First cache entry for each semantic source value.
   uint32_t* source_packet_starts;
   // Lazily projected one-unit packet values.
@@ -48,7 +48,8 @@ typedef struct loom_wasm_packet_emitter_t {
   bool has_lane_names;
 } loom_wasm_packet_emitter_t;
 
-// Opens a packet cache in the emission arena for the given source carriers.
+// Opens a packet cache in the emission arena. |source_carriers| must outlive
+// the emitter.
 iree_status_t loom_wasm_packet_emitter_initialize(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_value_id_t* source_values,
@@ -74,6 +75,13 @@ iree_status_t loom_wasm_packet_emitter_route_packet(
     const loom_wasm_packet_byte_source_t
         byte_sources[LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT],
     uint8_t live_byte_count, loom_value_id_t* out_packet);
+
+// Repeats one byte of each source lane across its corresponding result lane.
+// The two values have the same number of lanes, possibly of different widths.
+iree_status_t loom_wasm_packet_emitter_replicate_lane_byte(
+    loom_wasm_packet_emitter_t* emitter, uint16_t source_index,
+    uint8_t lane_byte, loom_wasm_vector_carrier_t result_carrier,
+    uint16_t result_packet, loom_value_id_t* out_packet);
 
 // Binds the physical packets to the semantic result, forming a tuple only
 // when the result occupies more than one register.
