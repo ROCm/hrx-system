@@ -11,6 +11,7 @@
 #include "loom/ops/low/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/target/arch/amd/xdna/aie/gather.h"
 #include "loom/target/arch/amd/xdna/aie/interleave.h"
 #include "loom/target/arch/amd/xdna/aie/matrix.h"
 #include "loom/target/arch/amd/xdna/aie/register_op.h"
@@ -23,6 +24,7 @@
 #include "loom/target/arch/amd/xdna/aie4/core_contract_lower_rules.h"
 #include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie4/core_index.inl"
+#include "loom/target/arch/amd/xdna/aie4/layout.h"
 #include "loom/target/arch/amd/xdna/aie4/vector_transfer.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/registers.h"
@@ -82,6 +84,70 @@ static iree_status_t loom_aie4_emit_saturating_add(
 static const loom_aie_rodata_rule_t kRodata = {
     .move = AIE4_CORE_DESCRIPTOR_REF_CORE_MOV_LOCAL_ADDRESS,
     .pointer_class = AIE4_CORE_REG_CLASS_ID_AIE4_P,
+};
+
+// VUPS shifts each byte or halfword as it expands into a 32-bit lane.
+// Both halves are available to consumers of the same packed vector.
+static iree_status_t loom_aie4_scale_gather_indices(
+    loom_low_lower_context_t* context, loom_location_id_t location,
+    loom_value_id_t indices, uint8_t bits, uint8_t shift,
+    loom_value_id_t* out_offsets) {
+  loom_value_id_t operands[4] = {indices};
+  IREE_RETURN_IF_ERROR(loom_aie_emit_control(
+      context, location, AIE4_CORE_DESCRIPTOR_REF_CORE_MOV_S,
+      AIE4_CORE_REG_CLASS_ID_AIE4_S, shift, &operands[1]));
+  IREE_RETURN_IF_ERROR(loom_aie_emit_control(
+      context, location, AIE4_CORE_DESCRIPTOR_REF_CORE_MOV_UPS,
+      AIE4_CORE_REG_CLASS_ID_AIE4_UPS, 0, &operands[2]));
+  IREE_RETURN_IF_ERROR(loom_aie_emit_control(
+      context, location, AIE4_CORE_DESCRIPTOR_REF_CORE_MOV_SAT,
+      AIE4_CORE_REG_CLASS_ID_AIE4_SAT, 0, &operands[3]));
+  loom_type_t words;
+  IREE_RETURN_IF_ERROR(loom_low_lower_make_register_type(
+      context, AIE4_CORE_REG_CLASS_ID_AIE4_X, 2, &words));
+  const uint32_t descriptor =
+      bits == 8 ? AIE4_CORE_DESCRIPTOR_REF_CORE_VUPS_4X_UNSIGNED
+                : AIE4_CORE_DESCRIPTOR_REF_CORE_VUPS_2X_UNSIGNED;
+  return loom_aie_emit_register_op(context, location, descriptor, operands,
+                                   IREE_ARRAYSIZE(operands), words,
+                                   out_offsets);
+}
+
+static const loom_aie_gather_rules_t kGather = {
+    .bank_bytes = LOOM_AIE4_CORE_BANK_BYTES,
+    .stripe_bytes = 64,
+    .vector_units = 1,
+    .vector_class = AIE4_CORE_REG_CLASS_ID_AIE4_X,
+    .word_class = AIE4_CORE_REG_CLASS_ID_AIE4_R,
+    .mode_class = AIE4_CORE_REG_CLASS_ID_AIE4_RV8,
+    .read_address = AIE4_CORE_DESCRIPTOR_REF_CORE_MOV_R_P,
+    .broadcast = AIE4_CORE_DESCRIPTOR_REF_CORE_VBROADCAST_32_X,
+    .add = AIE4_CORE_DESCRIPTOR_REF_CORE_VADD_32_X,
+    .mode = AIE4_CORE_DESCRIPTOR_REF_CORE_MOV_RV8,
+    .shuffle = AIE4_CORE_DESCRIPTOR_REF_CORE_VSHUFFLE_X,
+    .f32_shuffle = AIE4_CORE_DESCRIPTOR_REF_CORE_VSHUFFLE_Y_LOW,
+    .f32_shuffle_class = AIE4_CORE_REG_CLASS_ID_AIE4_X,
+    .base_mode = 50,
+    .join_mode = 18,
+    .scale_indices = loom_aie4_scale_gather_indices,
+    .widths =
+        {
+            {.loads = {{AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X16_LO,
+                        AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X16_HI},
+                       {AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X16_LO_WH,
+                        AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X16_HI_WH}},
+             .shuffle_mode = 40},
+            {.loads = {{AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X32_LO,
+                        AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X32_HI},
+                       {AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X32_LO_WH,
+                        AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X32_HI_WH}},
+             .shuffle_mode = 24},
+            {.loads = {{AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X64_LO,
+                        AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X64_HI},
+                       {AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X64_LO_WH,
+                        AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X64_HI_WH}}},
+        },
+    .suffixes = {IREE_SVL("$aie4$lookup$ab"), IREE_SVL("$aie4$lookup$cd")},
 };
 
 static const loom_aie_matrix_assignment_t kBankBroadcast[] = {
@@ -237,6 +303,10 @@ static iree_status_t loom_aie4_query_core_op(
   if (loom_vector_load_isa(source_op) || loom_vector_store_isa(source_op)) {
     return loom_aie4_query_vector_transfer(environment, source_op, out_result);
   }
+  if (loom_vector_gather_isa(source_op)) {
+    return loom_aie_query_gather_contract(&kGather, environment, source_op,
+                                          out_result);
+  }
   if (!loom_vector_interleave_isa(source_op) &&
       !loom_vector_deinterleave_isa(source_op)) {
     *out_result = loom_target_contract_query_result_empty();
@@ -322,6 +392,7 @@ enum {
   LOOM_AIE4_PLAN_INTERLEAVE,
   LOOM_AIE4_PLAN_VECTOR_TRANSFER,
   LOOM_AIE4_PLAN_RODATA,
+  LOOM_AIE4_PLAN_GATHER,
 };
 
 static iree_status_t loom_aie4_preselect(void* user_data,
@@ -331,6 +402,10 @@ static iree_status_t loom_aie4_preselect(void* user_data,
   *out_plan = loom_low_lower_plan_empty();
   if (loom_global_load_isa(source_op)) {
     return loom_aie_select_rodata_plan(&kRodata, LOOM_AIE4_PLAN_RODATA, context,
+                                       source_op, out_plan);
+  }
+  if (loom_vector_gather_isa(source_op)) {
+    return loom_aie_select_gather_plan(&kGather, LOOM_AIE4_PLAN_GATHER, context,
                                        source_op, out_plan);
   }
   if (loom_vector_load_isa(source_op) || loom_vector_store_isa(source_op)) {
@@ -386,6 +461,10 @@ static void loom_aie4_mark_demands(void* user_data,
     loom_aie4_mark_vector_transfer(context, source_op, plan);
     return;
   }
+  if (plan.id == LOOM_AIE4_PLAN_GATHER) {
+    loom_aie_mark_gather_demands(context, plan);
+    return;
+  }
   if (plan.id == LOOM_AIE4_PLAN_INTERLEAVE) {
     loom_low_lower_require_source_operands_storage(context, source_op);
     return;
@@ -421,6 +500,10 @@ static iree_status_t loom_aie4_describe_plan(
         .plan_key = IREE_SV("read-only-data.address")};
     return iree_ok_status();
   }
+  if (plan.id == LOOM_AIE4_PLAN_GATHER) {
+    *out_report = loom_aie_describe_gather_plan(plan);
+    return iree_ok_status();
+  }
   loom_aie_describe_matrix_plan(context, source_op, plan, out_report);
   return iree_ok_status();
 }
@@ -437,6 +520,10 @@ static iree_status_t loom_aie4_emit_op(void* user_data,
   }
   if (plan.id == LOOM_AIE4_PLAN_RODATA) {
     return loom_aie_emit_rodata_plan(context, source_op, plan);
+  }
+  if (plan.id == LOOM_AIE4_PLAN_GATHER) {
+    return loom_aie_emit_gather_plan(&kGather, &kRodata, context, source_op,
+                                     plan);
   }
   return loom_aie_emit_matrix_plan(context, source_op, plan);
 }
@@ -583,7 +670,7 @@ static const loom_low_lower_policy_t kCore = {
     .single_memory_participant = true,
     .query_op_contract = {.fn = loom_aie4_query_core_op,
                           .first_op_kind = LOOM_OP_VECTOR_INTERLEAVE,
-                          .op_kind_count = LOOM_OP_VECTOR_STORE -
+                          .op_kind_count = LOOM_OP_VECTOR_GATHER -
                                            LOOM_OP_VECTOR_INTERLEAVE + 1},
     .descriptor_matrix =
         {
@@ -595,6 +682,8 @@ static const loom_low_lower_policy_t kCore = {
     .mark_plan_storage_demands = {.fn = loom_aie4_mark_demands},
     .describe_plan = {.fn = loom_aie4_describe_plan},
     .emit_op = {.fn = loom_aie4_emit_op},
+    .finalize_module = {.fn = loom_aie_finalize_gather_module,
+                        .user_data = (void*)&kGather},
 };
 
 void loom_aie4_low_lower_policy_registry_initialize(

@@ -33,6 +33,27 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "gather",
+    srcs = ["gather.c"],
+    hdrs = ["gather.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":register_op",
+        ":rodata",
+        "//loom/src/loom/codegen/low:source_memory_plan",
+        "//loom/src/loom/codegen/low/lower",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ir:facts",
+        "//loom/src/loom/ops/global",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/ops/vector",
+        "//loom/src/loom/target:contract",
+        "//loom/src/loom/target:registers",
+        "//loom/src/loom/util:fact_table",
+    ],
+)
+
+loom_cc_library(
     name = "instruction",
     hdrs = ["instruction.h"],
     visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],

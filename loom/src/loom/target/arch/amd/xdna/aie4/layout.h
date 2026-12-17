@@ -18,6 +18,9 @@ extern "C" {
 #define LOOM_AIE4_PARTITIONS(X) X(1), X(2), X(3)
 extern const loom_xdna_array_family_t loom_aie4_partitions[];
 
+// Addressable banks of a compute tile's local data memory.
+enum { LOOM_AIE4_CORE_BANK_COUNT = 4, LOOM_AIE4_CORE_BANK_BYTES = 32 * 1024 };
+
 // Group membership uses the dense physical tile ordinal. All admitted
 // controller partitions fit in one word.
 enum { LOOM_AIE4_TILE_LIMIT = 64 };

@@ -1332,6 +1332,60 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   }
 }
 
+// Place a word from each pair in the top bank and its peer just below it.
+// Both pairs must fit when only two words of the lower bank are available.
+TEST_F(ControllerTest, ReusesBanksAcrossIndependentConstantPairs) {
+  const auto& memory =
+      loom_xdna_array_tile_facts(&loom_aie4_partitions[2], {0, 2})->memory;
+  const uint32_t top =
+      memory.local_capacity - memory.local_capacity / memory.bank_count;
+  for (uint32_t resident : {top - 8, top - 4}) {
+    const std::string source = std::string(kTarget) + R"(@run() asm {
+  program.run @tile, 0, 2 {storage_bytes = )" +
+                               std::to_string(resident) + R"(}
+  return
+}
+global.rodata.def @a = conflicts([@b]) bytes("01000000")
+global.rodata.def @b = conflicts([@a]) bytes("02000000")
+global.rodata.def @c = conflicts([@d]) bytes("03000000")
+global.rodata.def @d = conflicts([@c]) bytes("04000000")
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  %out = mov.p 917504
+  %p = mov.local-address @a
+  %q = mov.local-address @b
+  %r = mov.local-address @c
+  %s = mov.local-address @d
+  %left = load.r.32 %p, 0
+  %right = load.r.32 %q, 0
+  %first = load.r.32 %r, 0
+  %second = load.r.32 %s, 0
+  store.r.32 %left, %out, 0
+  store.r.32 %right, %out, 4
+  store.r.32 %first, %out, 8
+  store.r.32 %second, %out, 12
+  return
+}
+)";
+    ModulePtr module;
+    IREE_ASSERT_OK(
+        ParseModule(iree_make_cstring_view(source.c_str()), &module));
+    DiagnosticEmissionCapture capture;
+    bool emitted = false;
+    IREE_ASSERT_OK(Compile(module.get(), capture.emitter(), nullptr,
+                           iree_allocator_system(), &emitted));
+    loom_target_emit_artifact_release(&artifact_);
+    if (resident == top - 8) {
+      EXPECT_TRUE(emitted);
+      EXPECT_TRUE(capture.emissions.empty());
+    } else {
+      EXPECT_FALSE(emitted);
+      ASSERT_EQ(capture.emissions.size(), 1u);
+      EXPECT_EQ(capture.emissions[0].error, LOOM_ERR_XDNA_049);
+    }
+  }
+}
+
 // Each reachable helper has one statically placed frame. A recursive helper
 // would overwrite its own saved link and private storage on its second entry.
 TEST_F(ControllerTest, DiagnosesRecursiveHelperAtItsDefinition) {

@@ -202,7 +202,10 @@ static const loom_xdna_dma_channel_t kChannels[] = {
     {0x2, 1},  {0x4, 2},  {0x8, 3},   {0x0, 4}, {0x10, 5}, {0x20, 6}, {0x40, 7},
     {0x80, 8}, {0x0, 9},  {0x1, 0},   {0x2, 1}, {0x4, 2},  {0x8, 3},  {0x20, 4},
     {0x40, 5}, {0x80, 6}, {0x100, 7}, {0x1, 0}, {0x1, 0},  {0x0, 1}};
-enum { AIE4_LOCAL_ADDRESS = 0xe0000, AIE4_LOCAL_CAPACITY = 128 * 1024 };
+enum {
+  AIE4_LOCAL_ADDRESS = 0xe0000,
+  AIE4_LOCAL_CAPACITY = LOOM_AIE4_CORE_BANK_BYTES * LOOM_AIE4_CORE_BANK_COUNT,
+};
 
 static const loom_xdna_address_window_t kWindows[] = {
     {.name = "local",
@@ -264,7 +267,7 @@ static const loom_xdna_tile_facts_t kTiles[] = {
      .memory = {.local_capacity = AIE4_LOCAL_CAPACITY,
                 .local_load_base = AIE4_LOCAL_ADDRESS,
                 .window_count = IREE_ARRAYSIZE(kWindows),
-                .bank_count = 4,
+                .bank_count = LOOM_AIE4_CORE_BANK_COUNT,
                 .vector_alignment = 64,
                 .accumulator_alignment = 128,
                 .program_capacity = 32 * 1024,

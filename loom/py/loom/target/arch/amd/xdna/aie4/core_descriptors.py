@@ -184,6 +184,8 @@ class Register:
     bank: str
     # A native field may address one half of a two-unit Low operand.
     part: int | None = None
+    # A gather reads or defines one 256-bit W half of an allocated X.
+    subregister: int | None = None
 
     @property
     def candidates(self) -> tuple[str, ...]:
@@ -1023,6 +1025,20 @@ _OPERATIONS = (
     *_locks(),
     *_stream_reads(),
     *_vector_logic(),
+    # Two four-pointer loads build one X from either W in the address
+    # vector. The second load preserves the first four 64-bit windows.
+    *(
+        Operation(
+            f"vldb.4x{width}.{half}{suffix}",
+            f"VLDB_4x{width}_load_4x_pointer_{half}",
+            (Register("dst", "x", subregister=result),),
+            (Register("src", "x", subregister=source),),
+            access_bits=256,
+        )
+        for width in (16, 32, 64)
+        for source, suffix in enumerate(("", ".wh"))
+        for result, half in enumerate(("lo", "hi"))
+    ),
     Operation(
         "store.cm",
         "VST_dmy_sts_cm_st_idx_imm_mCM_imm",
@@ -1109,7 +1125,7 @@ def _project(op: Operation):
             # Narrow transfers and shifts encode the low W subregister.
             # Low owns the enclosing X, preventing independent aliases.
             if reg.bank == "x" and argument.type_name.startswith("OP_mW"):
-                physical = _REGISTERS[physical].subregisters[0]
+                physical = _REGISTERS[physical].subregisters[reg.subregister or 0]
             if argument.kind is MachineOperandKind.REGISTER_ADAPTER:
                 code = CORE_REGISTER_ENCODINGS.adapter_value(
                     argument.type_name, physical
@@ -1210,7 +1226,14 @@ def _reg_class(bank: str, layout: _RegisterBank) -> d.RegClass:
         target_bank_id=layout.class_id + 1,
         allocatable_count=0 if bank in _EXPLICIT_BANKS else len(layout.candidates),
         physical_registers=layout.candidates if bank in _EXPLICIT_BANKS else (),
+        full_register_part_mask=3 if bank == "x" else 1,
     )
+
+
+_X_PARTS = tuple(
+    d.RegisterPart(f"aie4.x.{half}", "aie4.x", 1 << index)
+    for index, half in enumerate(("low", "high"))
+)
 
 
 def _descriptors():
@@ -1254,11 +1277,14 @@ def _descriptors():
                 flags += (d.OperandFlag.IMPLICIT,)
             pair = reg.bank in _PAIRS
             bank = _PAIRS[reg.bank][0] if pair else reg.bank
+            part = (
+                _X_PARTS[reg.subregister].name if reg.subregister is not None else None
+            )
             operands.append(
                 d.Operand(
                     reg.field,
                     role,
-                    (d.RegClassAlt(f"aie4.{bank}"),),
+                    (d.RegClassAlt(f"aie4.{bank}", register_part=part),),
                     unit_count=2 if pair or reg.part is not None else 1,
                     flags=flags,
                     ready_stage=stage if result else 0,
@@ -1335,6 +1361,18 @@ def _descriptors():
         # retain their other uses. Fixed state already carries register
         # ownership through its explicit sequence of reads and writes.
         constraints = []
+        asm_sources = tuple(r.field for r in op.sources)
+        if op.results and op.results[0].subregister == 1:
+            constraints.append(d.Constraint(d.ConstraintKind.TIED, 0, len(operands)))
+            operands.append(
+                d.Operand(
+                    "low",
+                    d.OperandRole.OPERAND,
+                    (d.RegClassAlt("aie4.x", register_part=_X_PARTS[0].name),),
+                    flags=(d.OperandFlag.IMPLICIT, d.OperandFlag.STORAGE_CONTINUATION),
+                )
+            )
+            asm_sources += ("low",)
         for tie in _FORMS[op.form].ties:
             dst = operand_names.index(tie.definition)
             src = operand_names.index(tie.use)
@@ -1400,7 +1438,7 @@ def _descriptors():
                     d.AsmForm(
                         mnemonic=op.name,
                         results=tuple(r.field for r in op.results),
-                        operands=tuple(r.field for r in op.sources),
+                        operands=asm_sources,
                         immediates=tuple(
                             d.AsmImmediate(i.field_name) for i in immediates
                         ),
@@ -1445,6 +1483,7 @@ def _descriptors():
             ),
         ),
         reg_classes=tuple(_reg_class(bank, layout) for bank, layout in _BANKS.items()),
+        register_parts=_X_PARTS,
         resources=tuple(d.Resource(n, 1, d.ResourceKind.PIPELINE) for n in resources),
         schedule_classes=tuple(classes.values()),
         descriptors=tuple(descriptors),

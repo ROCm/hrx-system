@@ -21,6 +21,7 @@
 #include "loom/target/arch/amd/xdna/aie/spill.h"
 #include "loom/target/arch/amd/xdna/aie4/call_abi.h"
 #include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
+#include "loom/target/arch/amd/xdna/aie4/layout.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/reporting/low.h"
 #include "loom/util/call_graph.h"
@@ -1437,42 +1438,79 @@ static iree_status_t loom_aie4_record_worker_report(
   return loom_target_compile_report_record_entry_report(report, entry);
 }
 
-// Place each definition once below all reachable frames. A conflicting
-// definition already placed above the cursor excludes its entire lowest
-// bank. The source verifier guarantees reciprocal conflicts.
+// Place definitions below all reachable frames, packing each bank from
+// its high end. A bank exclusion applies only to the current definition.
+// Later tables can still occupy the free prefix of either bank.
 static bool loom_aie4_place_data(const loom_xdna_tile_memory_facts_t* memory,
                                  const loom_low_read_only_data_set_t* data,
                                  loom_aie4_worker_data_t* placements,
                                  uint32_t* capacity) {
   const uint32_t bank_bytes = memory->local_capacity / memory->bank_count;
-  uint32_t end = *capacity;
+  uint32_t ends[LOOM_AIE4_CORE_BANK_COUNT];
+  for (uint32_t bank = 0; bank < memory->bank_count; ++bank) {
+    // The controller installs whole words, including a short final word.
+    ends[bank] = iree_min((bank + 1) * bank_bytes, *capacity) & ~UINT32_C(3);
+  }
   for (uint32_t i = 0; i < data->count; ++i) {
     const loom_low_read_only_data_requirement_t* item = &data->values[i];
+    bool excluded[LOOM_AIE4_CORE_BANK_COUNT] = {false};
     for (iree_host_size_t j = 0; j < item->bank_conflicts.count; ++j) {
       const uint32_t other =
           loom_low_read_only_data_ordinal(data, item->bank_conflicts.values[j]);
-      if (other < i && placements[other].contents.data_length) {
-        const uint32_t bank = placements[other].offset / bank_bytes;
-        end = iree_min(end, bank * bank_bytes);
+      if (other >= i || !placements[other].contents.data_length) {
+        continue;
+      }
+      const uint32_t first = placements[other].offset;
+      const uint32_t last =
+          first + (uint32_t)placements[other].contents.data_length - 1;
+      for (uint32_t bank = first / bank_bytes; bank <= last / bank_bytes;
+           ++bank) {
+        excluded[bank] = true;
       }
     }
-    // The controller installs whole words, including a short final word.
-    end &= ~UINT32_C(3);
-    if (item->contents.data_length > end) {
-      return false;
-    }
+
+    const iree_host_size_t length = item->contents.data_length;
     const uint64_t alignment = iree_max(item->minimum_alignment, 4);
-    const uint64_t address =
-        ((uint64_t)memory->local_load_base + end - item->contents.data_length) &
-        ~(alignment - 1);
-    if (address < memory->local_load_base) {
+    const bool single_bank = item->bank_conflicts.count && length <= bank_bytes;
+    uint32_t end = 0;
+    bool placed = false;
+    for (uint32_t b = memory->bank_count; b > 0; --b) {
+      const uint32_t bank = b - 1;
+      const uint32_t begin = bank * bank_bytes;
+      if (excluded[bank]) {
+        end = 0;
+        continue;
+      }
+      // Adjacent free banks can hold a single larger constant. Any used
+      // suffix interrupts that contiguous span.
+      if (single_bank || !end || ends[bank] != b * bank_bytes) {
+        end = ends[bank];
+      }
+      if (end < begin || length > end - begin) {
+        continue;
+      }
+      const uint64_t address =
+          ((uint64_t)memory->local_load_base + end - length) & ~(alignment - 1);
+      if (address < (uint64_t)memory->local_load_base + begin) {
+        continue;
+      }
+      const uint32_t offset = (uint32_t)(address - memory->local_load_base);
+      placements[i] = (loom_aie4_worker_data_t){.contents = item->contents,
+                                                .offset = offset};
+      if (length) {
+        ends[bank] = offset;
+        for (uint32_t next = b; next * bank_bytes < offset + length; ++next) {
+          ends[next] = next * bank_bytes;
+        }
+        *capacity = iree_min(*capacity, offset);
+      }
+      placed = true;
+      break;
+    }
+    if (!placed) {
       return false;
     }
-    end = (uint32_t)(address - memory->local_load_base);
-    placements[i] =
-        (loom_aie4_worker_data_t){.contents = item->contents, .offset = end};
   }
-  *capacity = end;
   return true;
 }
 

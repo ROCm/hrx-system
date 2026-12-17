@@ -17,7 +17,6 @@ loom_cc_library(
     srcs = [
         "f32_representation.c",
         "fifo_state.c",
-        "gather.c",
         "interleave.c",
         "registry.c",
         "shuffle.c",
@@ -29,7 +28,6 @@ loom_cc_library(
     hdrs = [
         "f32_representation.h",
         "fifo_state.h",
-        "gather.h",
         "interleave.h",
         "lower.h",
         "shuffle.h",
@@ -58,11 +56,11 @@ loom_cc_library(
         "//loom/src/loom/target:contract",
         "//loom/src/loom/target:registers",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/aie:gather",
         "//loom/src/loom/target/arch/amd/xdna/aie:interleave",
         "//loom/src/loom/target/arch/amd/xdna/aie:matrix",
         "//loom/src/loom/target/arch/amd/xdna/aie:rodata",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_memory",
-        "//loom/src/loom/target/arch/amd/xdna/aie2p:gather",
         "//loom/src/loom/target/arch/amd/xdna/aie2p:vector_carrier",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/contracts:core",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/contracts:core_lower_rules",

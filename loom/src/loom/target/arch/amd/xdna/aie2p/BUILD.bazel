@@ -115,23 +115,6 @@ loom_cc_test(
 )
 
 loom_cc_library(
-    name = "gather",
-    srcs = ["gather.c"],
-    hdrs = ["gather.h"],
-    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2p:implementation"],
-    deps = [
-        "//loom/src/loom/codegen/low:source_memory_plan",
-        "//loom/src/loom/ir",
-        "//loom/src/loom/ir:facts",
-        "//loom/src/loom/ops/global",
-        "//loom/src/loom/ops/vector",
-        "//loom/src/loom/target:contract",
-        "//loom/src/loom/util:fact_table",
-        "//runtime/src/iree/base",
-    ],
-)
-
-loom_cc_library(
     name = "legalization",
     srcs = [
         "legalization.c",
@@ -142,9 +125,7 @@ loom_cc_library(
         "legalization_float.h",
     ],
     deps = [
-        ":gather",
         ":vector_carrier",
-        "//loom/src/loom/codegen/low:source_memory_plan",
         "//loom/src/loom/ir",
         "//loom/src/loom/ir:facts",
         "//loom/src/loom/ops/scalar",
