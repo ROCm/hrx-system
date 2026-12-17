@@ -1039,6 +1039,12 @@ TEST(ReplayRecorderTest, WrappedPoolRecordsBuffersAndMapping) {
   IREE_ASSERT_OK(CreateTestPool(wrapped_group, IREE_HAL_BUFFER_USAGE_NONE,
                                 IREE_HAL_MAPPING_MODE_SCOPED,
                                 IREE_SV("replay.mapping"), &pool));
+  iree_hal_pool_capabilities_t capabilities;
+  iree_hal_pool_query_capabilities(pool, &capabilities);
+  ASSERT_NE(capabilities.allocation_limits, nullptr);
+  EXPECT_TRUE(iree_hal_memory_limit_id_equal(
+      capabilities.allocation_limits->storage_id,
+      iree_hal_pool_host_allocation_limits()->storage_id));
   iree_hal_buffer_t* buffer = nullptr;
   IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
       pool, iree_hal_make_pool_reservation_request(16, 1),

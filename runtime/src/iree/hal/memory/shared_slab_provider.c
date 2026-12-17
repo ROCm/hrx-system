@@ -194,6 +194,7 @@ static void iree_hal_shared_slab_provider_query_properties(
       .supported_usage = IREE_HAL_CPU_SLAB_PROVIDER_BUFFER_USAGE,
       .queue_family_affinity = IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY,
       .physical_capacity = provider->physical_capacity,
+      .allocation_limits = iree_hal_pool_host_allocation_limits(),
       .allocation_alignment = provider->page_size,
       .max_allocation_alignment =
           iree_min(IREE_HOST_SIZE_MAX, IREE_DEVICE_SIZE_MAX) / 2 + 1,

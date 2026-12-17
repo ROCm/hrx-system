@@ -167,6 +167,12 @@ void FabricHostNumaMemoryTest::RunPlacement(bool with_gpu) {
     iree_hal_pool_query_capabilities(pool, &capabilities);
     EXPECT_EQ(capabilities.placement.mode, IREE_HAL_POOL_PLACEMENT_REQUIRED);
     EXPECT_EQ(capabilities.placement.node, node->ordinal);
+    EXPECT_EQ(capabilities.physical_capacity, scope_info.capacity_byte_length);
+    ASSERT_NE(capabilities.allocation_limits, nullptr);
+    EXPECT_TRUE(iree_hal_memory_limit_id_equal(
+        capabilities.allocation_limits->storage_id,
+        iree_hal_pool_host_allocation_limits()->storage_id));
+    EXPECT_EQ(capabilities.allocation_limits->count, 0u);
     Ref<iree_hal_buffer_t> buffer;
     IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
         pool,

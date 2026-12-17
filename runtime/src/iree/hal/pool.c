@@ -23,6 +23,14 @@
 
 IREE_HAL_API_RETAIN_RELEASE(pool);
 
+IREE_API_EXPORT const iree_hal_pool_allocation_limits_t*
+iree_hal_pool_host_allocation_limits(void) {
+  static const iree_hal_pool_allocation_limits_t limits = {
+      .storage_id = {.domain = &limits},
+  };
+  return &limits;
+}
+
 IREE_API_EXPORT iree_status_t iree_hal_pool_initialize(
     const iree_hal_pool_vtable_t* vtable,
     iree_hal_memory_contract_t* memory_contract,

@@ -475,6 +475,7 @@ IREE_API_EXPORT iree_status_t iree_hal_heap_pool_create(
       .atomic_operations = iree_hal_atomic_operation_capabilities_for_host(
           IREE_HAL_ATOMIC_OPERATION_FLAGS_ALL),
       .physical_capacity = iree_memory_query_physical_capacity(),
+      .allocation_limits = iree_hal_pool_host_allocation_limits(),
       .min_allocation_size = 1,
       .max_allocation_size = IREE_HOST_SIZE_MAX,
       .max_allocation_alignment =

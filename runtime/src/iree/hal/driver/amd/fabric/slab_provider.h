@@ -46,6 +46,20 @@ typedef struct iree_hal_amd_fabric_import_route_t {
   iree_hal_memory_type_t memory_type;
 } iree_hal_amd_fabric_import_route_t;
 
+// Borrowed only while constructing the provider for the selected CREATE route.
+typedef struct iree_hal_amd_fabric_slab_limits_t {
+  // Physical storage shared by all profiles of the native scope.
+  iree_hal_memory_limit_id_t storage_id;
+  // Capacity of that storage in bytes, or zero when unknown.
+  uint64_t physical_capacity;
+  // Live instance defining the namespace of the native limit IDs.
+  amdf_instance_t* instance;
+  // Number of additional aggregate bounds on the selected creator.
+  uint32_t count;
+  // Immutable bounds borrowed from the scope and its access devices.
+  const amdf_memory_limit_t* values;
+} iree_hal_amd_fabric_slab_limits_t;
+
 // Cold native construction contract copied into one slab provider.
 typedef struct iree_hal_amd_fabric_slab_provider_options_t {
   // Static physical domain prefix, independent of logical pool names.
@@ -54,8 +68,6 @@ typedef struct iree_hal_amd_fabric_slab_provider_options_t {
   uint32_t trace_ordinal;
   // Qualified construction policy; the provider copies the access array.
   iree_hal_amd_fabric_memory_options_t memory;
-  // Physical capacity of the selected native scope in bytes; zero if unknown.
-  uint64_t physical_capacity;
   // Optional distinct import access set, with memory.access_count entries.
   // ASAN-owned alias preparation must not constrain external registrations.
   const amdf_memory_device_access_t* import_accesses;
@@ -98,7 +110,8 @@ iree_status_t iree_hal_amd_fabric_slab_provider_create(
     iree_hal_device_event_sink_t event_sink,
     iree_hal_amd_fabric_allocation_queue_t* allocation_queue,
     const iree_hal_amd_fabric_slab_provider_options_t* options,
-    iree_allocator_t host_allocator, iree_hal_slab_provider_t** out_provider);
+    iree_hal_amd_fabric_slab_limits_t limits, iree_allocator_t host_allocator,
+    iree_hal_slab_provider_t** out_provider);
 
 // Native steps used by the fabric allocation worker. The worker keeps batch
 // progress privately and reconsiders priority between slabs. No completion is

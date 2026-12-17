@@ -226,6 +226,13 @@ typedef struct iree_hal_vulkan_physical_device_snapshot_t {
   iree_hal_vulkan_time_domain_flags_t calibrated_timestamp_time_domains;
 } iree_hal_vulkan_physical_device_snapshot_t;
 
+// Resolves a qualified memory type to its physical heap. All types using that
+// heap share its capacity regardless of their memory properties.
+void iree_hal_vulkan_physical_device_query_memory_heap(
+    const iree_hal_vulkan_physical_device_snapshot_t* snapshot,
+    uint32_t memory_type_index, iree_hal_memory_limit_id_t* out_storage_id,
+    uint64_t* out_capacity);
+
 // Queries a reported active CU, SM, or shader-core count from the available
 // physical-device extensions. Returns zero when no such property is available.
 // Nominal topology and queue creation limits do not establish this count.

@@ -71,6 +71,10 @@ struct FakeNative {
     std::array<amdf_status_t, 3> profile_availability = {};
     // Physical domain size independent of its allocation profile limits.
     uint64_t physical_capacity = 0;
+    // Whether the endpoint-local scope is also backed by system RAM.
+    bool system_backed = false;
+    // Native bounds on device-created allocations, excluding host placement.
+    std::vector<amdf_memory_limit_t> limits = {};
   };
 
   FakeNative() {
@@ -145,6 +149,13 @@ struct FakeNative {
                          : AMDF_MEMORY_SCOPE_KIND_SYSTEM;
     out_info->memory_profile_count = self->ProfileCount(storage);
     out_info->capacity_byte_length = storage->physical_capacity;
+    if (out_info->kind == AMDF_MEMORY_SCOPE_KIND_LOCAL) {
+      out_info->physical_endpoint_id.words[1] = storage->device_ordinal + 1;
+    }
+    if (out_info->kind == AMDF_MEMORY_SCOPE_KIND_SYSTEM ||
+        storage->system_backed) {
+      out_info->flags |= AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED;
+    }
     return AMDF_STATUS_OK;
   }
 
@@ -207,6 +218,16 @@ struct FakeNative {
     ++self->profile_query_count;
     out_profile->ordinal = profile_ordinal;
     out_profile->availability = storage->profile_availability[profile_ordinal];
+    if (out_profile->next) {
+      auto* limits =
+          static_cast<amdf_memory_profile_limits_t*>(out_profile->next);
+      EXPECT_EQ(limits->type, AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS);
+      if (profile_ordinal == 0 &&
+          amdf_status_is_ok(out_profile->availability)) {
+        limits->count = static_cast<uint32_t>(storage->limits.size());
+        limits->values = storage->limits.data();
+      }
+    }
     out_profile->memory_class = storage->memory_class;
     out_profile->roles =
         AMDF_MEMORY_PROFILE_ROLE_CREATE |

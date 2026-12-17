@@ -31,6 +31,11 @@ TEST(HeapPoolTest, AllocatesMappedHostStorageWithoutProgressOwner) {
   iree_hal_pool_query_capabilities(pool, &capabilities);
   EXPECT_EQ(capabilities.physical_capacity,
             iree_memory_query_physical_capacity());
+  ASSERT_NE(capabilities.allocation_limits, nullptr);
+  EXPECT_TRUE(iree_hal_memory_limit_id_equal(
+      capabilities.allocation_limits->storage_id,
+      iree_hal_pool_host_allocation_limits()->storage_id));
+  EXPECT_EQ(capabilities.allocation_limits->count, 0u);
   const iree_hal_pool_host_access_t actual_host_access =
       iree_hal_pool_query_host_access(pool);
   EXPECT_EQ(actual_host_access.access, host_access.access);

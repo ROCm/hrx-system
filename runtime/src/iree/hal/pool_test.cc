@@ -23,6 +23,18 @@
 
 namespace {
 
+TEST(PoolTest, SharedLimitRequiresAKnownNamespaceAndBothIdentityWords) {
+  int domains[2];
+  const iree_hal_memory_limit_id_t unknown = {};
+  const iree_hal_memory_limit_id_t known = {&domains[0], {0, 0}};
+  EXPECT_FALSE(iree_hal_memory_limit_id_equal(unknown, unknown));
+  EXPECT_FALSE(iree_hal_memory_limit_id_equal(known, unknown));
+  EXPECT_TRUE(iree_hal_memory_limit_id_equal(known, known));
+  EXPECT_FALSE(iree_hal_memory_limit_id_equal(known, {&domains[1], {0, 0}}));
+  EXPECT_FALSE(iree_hal_memory_limit_id_equal(known, {&domains[0], {1, 0}}));
+  EXPECT_FALSE(iree_hal_memory_limit_id_equal(known, {&domains[0], {0, 1}}));
+}
+
 static iree_async_frontier_tracker_t* test_frontier_tracker() {
   static iree_async_frontier_tracker_t* tracker = nullptr;
   if (!tracker) {

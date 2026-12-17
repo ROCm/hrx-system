@@ -257,6 +257,49 @@ enum iree_hal_pool_trim_flag_bits_e {
   IREE_HAL_POOL_TRIM_FLAG_EXCESS = 1u << 1,
 };
 
+// Opaque identity of shared physical storage or an aggregate allocation limit.
+// Compare storage IDs with storage IDs and limit IDs with limit IDs within one
+// live device group. Copies remain valid until group destruction. Standalone
+// host pools also share the system RAM identity. IDs cannot be serialized.
+typedef struct iree_hal_memory_limit_id_t {
+  // Namespace of the identity. NULL means unknown.
+  const void* domain;
+  // Opaque identity within the namespace.
+  uint64_t words[2];
+} iree_hal_memory_limit_id_t;
+
+// Returns true when both IDs identify the same resource. Unknown IDs never
+// match. Different resources can still draw from overlapping physical storage.
+static inline bool iree_hal_memory_limit_id_equal(
+    iree_hal_memory_limit_id_t lhs, iree_hal_memory_limit_id_t rhs) {
+  return lhs.domain && lhs.domain == rhs.domain &&
+         lhs.words[0] == rhs.words[0] && lhs.words[1] == rhs.words[1];
+}
+
+// Immutable aggregate bound on native backing created through a resource.
+typedef struct iree_hal_memory_limit_t {
+  // Known identity shared by all pools drawing from this resource.
+  iree_hal_memory_limit_id_t id;
+  // Aggregate limit in native allocation bytes. Zero admits no bytes.
+  uint64_t limit_bytes;
+} iree_hal_memory_limit_t;
+
+// Resources supplying new backing for a pool. For example, GPU allocations
+// from system RAM may also share a smaller limit imposed by the GPU driver.
+// Count the native cost from iree_hal_slab_pool_query_allocation_cost once
+// against each resource. Additional device accesses, imports, mappings, and
+// suballocations of those bytes incur no further payload charge.
+typedef struct iree_hal_pool_allocation_limits_t {
+  // Identity of the storage described by physical_capacity, even when its
+  // size is unknown.
+  iree_hal_memory_limit_id_t storage_id;
+  // Number of known bounds in addition to the physical capacity.
+  iree_host_size_t count;
+  // Distinct bounds on this route, or NULL when empty. Neither their
+  // presence nor absence guarantees current availability.
+  const iree_hal_memory_limit_t* values;
+} iree_hal_pool_allocation_limits_t;
+
 // Describes the memory capabilities fixed when a pool is created.
 typedef struct iree_hal_pool_capabilities_t {
   // Achieved owned-backing placement. AUTOMATIC promises no particular node;
@@ -288,6 +331,11 @@ typedef struct iree_hal_pool_capabilities_t {
   // when unknown. This capacity is shared with other pools and users, not
   // reserved for this pool. It is neither free memory nor an allocation limit.
   uint64_t physical_capacity;
+
+  // Shared resources for owned backing, or NULL if none are reported.
+  // The descriptor and its values are immutable and borrowed for the pool
+  // lifetime. Growable children inherit their backing pool's resources.
+  const iree_hal_pool_allocation_limits_t* allocation_limits;
 
   // Minimum user-visible allocation size in bytes. Suballocating pools may
   // round internally and report 0 or 1 when they have no practical lower bound.
@@ -860,6 +908,12 @@ IREE_API_EXPORT iree_status_t iree_hal_pool_allocate_buffer(
 //===----------------------------------------------------------------------===//
 // iree_hal_pool_t implementation details
 //===----------------------------------------------------------------------===//
+
+// Common identity for general system RAM with no additional known bounds.
+// Backends imposing additional limits on system-backed allocations copy the
+// storage_id into their own descriptor. The returned storage is static.
+IREE_API_EXPORT const iree_hal_pool_allocation_limits_t*
+iree_hal_pool_host_allocation_limits(void);
 
 typedef struct iree_hal_pool_vtable_t {
   // Destroys a concrete pool implementation.

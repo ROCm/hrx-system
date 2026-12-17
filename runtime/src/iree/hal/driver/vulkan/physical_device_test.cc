@@ -166,4 +166,42 @@ TEST(PhysicalDeviceTest, DeviceOnlyUnifiedMemoryIsNotHostLocal) {
   EXPECT_FALSE(iree_all_bits_set(memory_type, IREE_HAL_MEMORY_TYPE_HOST_LOCAL));
 }
 
+TEST(PhysicalDeviceTest, MemoryTypesShareCapacityByDeviceAndHeap) {
+  iree_hal_vulkan_physical_device_snapshot_t snapshot = {};
+  snapshot.handle = reinterpret_cast<VkPhysicalDevice>(&snapshot);
+  snapshot.properties2.properties.deviceType =
+      VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+  auto& memory = snapshot.memory_properties2.memoryProperties;
+  memory.memoryHeapCount = 2;
+  constexpr uint64_t kCapacity = UINT64_C(16) << 30;
+  memory.memoryHeaps[0].size = kCapacity;
+  memory.memoryHeaps[1] = {kCapacity, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
+  memory.memoryTypeCount = 3;
+  memory.memoryTypes[0] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1};
+  memory.memoryTypes[1] = {VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                           0};
+  memory.memoryTypes[2] = {
+      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+      1};
+
+  iree_hal_memory_limit_id_t ids[3];
+  uint64_t capacity = 0;
+  for (uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
+    iree_hal_vulkan_physical_device_query_memory_heap(&snapshot, i, &ids[i],
+                                                      &capacity);
+    EXPECT_EQ(capacity, kCapacity);
+    EXPECT_FALSE(iree_hal_memory_limit_id_equal(
+        ids[i], iree_hal_pool_host_allocation_limits()->storage_id));
+  }
+  EXPECT_TRUE(iree_hal_memory_limit_id_equal(ids[0], ids[2]));
+  EXPECT_FALSE(iree_hal_memory_limit_id_equal(ids[0], ids[1]));
+
+  iree_hal_memory_limit_id_t other;
+  snapshot.handle = reinterpret_cast<VkPhysicalDevice>(&memory);
+  iree_hal_vulkan_physical_device_query_memory_heap(&snapshot, 0, &other,
+                                                    &capacity);
+  EXPECT_FALSE(iree_hal_memory_limit_id_equal(ids[0], other));
+}
+
 }  // namespace

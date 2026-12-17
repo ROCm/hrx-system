@@ -295,6 +295,7 @@ static void iree_hal_cpu_slab_provider_query_properties(
       (const iree_hal_cpu_slab_provider_t*)base_provider;
   out_properties->memory_type = IREE_HAL_CPU_SLAB_PROVIDER_MEMORY_TYPE;
   out_properties->physical_capacity = provider->physical_capacity;
+  out_properties->allocation_limits = iree_hal_pool_host_allocation_limits();
   out_properties->allocation_alignment = provider->allocation_alignment;
   out_properties->max_allocation_alignment =
       iree_min(IREE_HOST_SIZE_MAX, IREE_DEVICE_SIZE_MAX) / 2 + 1;

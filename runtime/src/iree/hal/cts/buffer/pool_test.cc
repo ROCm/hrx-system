@@ -224,6 +224,10 @@ TEST_P(PoolTest, ImportHostAllocationNullCallback) {
     GTEST_SKIP() << FormatSkipStatus(unavailable_status);
   }
   IREE_ASSERT_OK(create_status);
+  iree_hal_pool_capabilities_t capabilities;
+  iree_hal_pool_query_capabilities(pool, &capabilities);
+  EXPECT_EQ(capabilities.physical_capacity, 0u);
+  EXPECT_EQ(capabilities.allocation_limits, nullptr);
   const iree_hal_external_storage_class_t storage_class =
       iree_hal_make_external_storage_class(
           IREE_HAL_EXTERNAL_STORAGE_TYPE_HOST_POINTER);

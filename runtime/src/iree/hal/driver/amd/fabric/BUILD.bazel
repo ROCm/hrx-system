@@ -298,6 +298,7 @@ iree_runtime_cc_test(
     name = "memory_backend_test",
     srcs = [
         "memory_backend_atomic_test.cc",
+        "memory_backend_limits_test.cc",
         "memory_backend_mapping_test.cc",
         "memory_backend_test.cc",
         "transient_buffer_native_test.cc",

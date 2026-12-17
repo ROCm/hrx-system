@@ -30,6 +30,8 @@ typedef struct iree_hal_amd_fabric_slab_provider_t {
   iree_hal_amd_fabric_slab_provider_options_t options;
   // Immutable HAL capabilities of all slabs.
   iree_hal_slab_provider_properties_t properties;
+  // Immutable owned-backing limits with values stored inline in the provider.
+  iree_hal_pool_allocation_limits_t allocation_limits;
   // Physical backing ledger shared across providers in this domain.
   iree_hal_memory_trace_t trace;
   // Whether slabs need one shared prepared source descriptor.
@@ -150,7 +152,8 @@ iree_status_t iree_hal_amd_fabric_slab_provider_create(
     iree_hal_device_event_sink_t event_sink,
     iree_hal_amd_fabric_allocation_queue_t* allocation_queue,
     const iree_hal_amd_fabric_slab_provider_options_t* options,
-    iree_allocator_t host_allocator, iree_hal_slab_provider_t** out_provider) {
+    iree_hal_amd_fabric_slab_limits_t limits, iree_allocator_t host_allocator,
+    iree_hal_slab_provider_t** out_provider) {
   *out_provider = NULL;
   iree_host_size_t total_size = 0;
   iree_host_size_t accesses_offset = 0;
@@ -164,6 +167,7 @@ iree_status_t iree_hal_amd_fabric_slab_provider_create(
         options->bindings[i].type == IREE_HAL_BUFFER_INTERFACE_REGISTERED_IO;
   }
   iree_host_size_t scope_facts_offset = 0;
+  iree_host_size_t limits_offset = 0;
   iree_host_size_t imports_offset = 0;
   iree_host_size_t exports_offset = 0;
   iree_host_size_t export_count = options->memory.exports.class_count;
@@ -196,6 +200,7 @@ iree_status_t iree_hal_amd_fabric_slab_provider_create(
       IREE_STRUCT_FIELD(options->scope_count,
                         iree_hal_amd_fabric_memory_scope_facts_t,
                         &scope_facts_offset),
+      IREE_STRUCT_FIELD(limits.count, iree_hal_memory_limit_t, &limits_offset),
       IREE_STRUCT_FIELD(options->import_count,
                         iree_hal_amd_fabric_import_route_t, &imports_offset),
       IREE_STRUCT_FIELD(export_count, iree_hal_external_storage_class_t,
@@ -305,11 +310,27 @@ iree_status_t iree_hal_amd_fabric_slab_provider_create(
     common_type &= imports[i].memory_type;
   }
   provider->options.imports = imports;
+  iree_hal_memory_limit_t* values =
+      (iree_hal_memory_limit_t*)((uint8_t*)provider + limits_offset);
+  for (uint32_t i = 0; i < limits.count; ++i) {
+    const amdf_memory_limit_t* native = &limits.values[i];
+    values[i] = (iree_hal_memory_limit_t){
+        .id = {.domain = limits.instance,
+               .words = {native->id.words[0], native->id.words[1]}},
+        .limit_bytes = native->byte_length,
+    };
+  }
+  provider->allocation_limits = (iree_hal_pool_allocation_limits_t){
+      .storage_id = limits.storage_id,
+      .count = limits.count,
+      .values = limits.count ? values : NULL,
+  };
   provider->properties = (iree_hal_slab_provider_properties_t){
       .memory_type = common_type,
       .supported_usage = options->supported_usage,
       .queue_family_affinity = IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY,
-      .physical_capacity = owned ? options->physical_capacity : 0,
+      .physical_capacity = limits.physical_capacity,
+      .allocation_limits = owned ? &provider->allocation_limits : NULL,
       .max_allocation_size =
           owned
               ? options->memory.profile.allocation.maximum_byte_length /
@@ -764,6 +785,7 @@ static iree_status_t iree_hal_amd_fabric_slab_provider_import_slab(
     out_import->properties = provider->properties;
     out_import->properties.memory_type = handle->memory_type;
     out_import->properties.physical_capacity = 0;
+    out_import->properties.allocation_limits = NULL;
     out_import->properties.allocation_alignment = handle->memory.info.alignment;
     out_import->properties.max_allocation_alignment =
         handle->memory.info.alignment;
