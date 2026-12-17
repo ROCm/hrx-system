@@ -973,9 +973,8 @@ static iree_status_t loom_spirv_emit_cooperative_matrix_load_packet(
       operands[1].id,        loom_spirv_emit_packet_memory_access_mask(packet),
       row->memory_alignment,
   };
-  IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
-      loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
-      row->opcode, instruction_operands, IREE_ARRAYSIZE(instruction_operands)));
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_aligned_instruction(
+      state, row, instruction_operands, IREE_ARRAYSIZE(instruction_operands)));
   return loom_spirv_emit_define_packet_result(
       state, packet, result_id, result_type_id,
       loom_spirv_packet_row_result_type(row));
@@ -999,9 +998,8 @@ static iree_status_t loom_spirv_emit_cooperative_matrix_store_packet(
       loom_spirv_emit_packet_memory_access_mask(packet),
       row->memory_alignment,
   };
-  return loom_spirv_binary_write_instruction(
-      loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
-      row->opcode, instruction_operands, IREE_ARRAYSIZE(instruction_operands));
+  return loom_spirv_emit_aligned_instruction(
+      state, row, instruction_operands, IREE_ARRAYSIZE(instruction_operands));
 }
 
 static iree_status_t loom_spirv_emit_cooperative_matrix_mul_add_packet(
@@ -1048,9 +1046,8 @@ static iree_status_t loom_spirv_emit_control_barrier_packet(
   IREE_RETURN_IF_ERROR(loom_spirv_emit_u32_constant(
       state->type_context, payload->barrier.memory_scope, &memory_scope_id));
   uint32_t memory_semantics_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_u32_constant(
-      state->type_context, payload->barrier.memory_semantics,
-      &memory_semantics_id));
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_memory_semantics(
+      state, payload->barrier.memory_semantics, &memory_semantics_id));
   const uint32_t instruction_operands[] = {
       execution_scope_id,
       memory_scope_id,
@@ -1125,10 +1122,12 @@ static loom_spirv_function_emission_plan_t* loom_spirv_emit_lookup_function(
 
 static iree_status_t loom_spirv_emit_merge_function_requirements(
     loom_spirv_emit_state_t* state,
-    const loom_spirv_function_emission_plan_t* callee) {
+    loom_spirv_function_emission_plan_t* callee) {
   IREE_ASSERT(callee->emission_complete,
               "SPIR-V functions must be emitted callee-before-caller");
   state->required_feature_bits |= callee->required_feature_bits;
+  IREE_RETURN_IF_ERROR(
+      loom_spirv_include_function_memory(state, &callee->memory));
   state->emission_plan->uses_implicit_workgroup |=
       callee->uses_implicit_workgroup;
   for (iree_host_size_t i = 0; i < LOOM_SPIRV_BUILTIN_VARIABLE_COUNT; ++i) {
@@ -1305,7 +1304,7 @@ static iree_status_t loom_spirv_emit_descriptor_packet(
 
 static iree_status_t loom_spirv_emit_low_func_call(
     loom_spirv_emit_state_t* state, const loom_op_t* op) {
-  const loom_spirv_function_emission_plan_t* callee =
+  loom_spirv_function_emission_plan_t* callee =
       loom_spirv_emit_lookup_function(state, loom_low_func_call_callee(op));
   const loom_value_slice_t arguments = loom_low_func_call_operands(op);
   const iree_host_size_t operand_count = arguments.count + 3;
@@ -1776,6 +1775,8 @@ static iree_status_t loom_spirv_emit_function_contents(
       loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
       state->function_variable_position, state->function_variables.words,
       state->function_variables.word_count));
+  state->emission_plan->memory.prefix_word_count =
+      state->function_variables.word_count;
   state->required_feature_bits = loom_spirv_feature_bits_with_float_modes(
       state->required_feature_bits,
       loom_spirv_function_plan_target_bundle(state->function_plan)

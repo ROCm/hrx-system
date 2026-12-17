@@ -8,6 +8,7 @@
 
 #include "loom/target/arch/spirv/records/target_records.h"
 #include "loom/target/emit/spirv/function_emitter.h"
+#include "loom/target/emit/spirv/function_memory.h"
 #include "loom/target/emit/spirv/module_abi.h"
 #include "loom/target/emit/spirv/module_types.h"
 
@@ -116,6 +117,12 @@ static iree_status_t loom_spirv_emit_module_state_finalize(
       &state->builder, diagnostic_emitter, &interfaces_accepted));
   if (!interfaces_accepted) {
     return iree_ok_status();
+  }
+  // Callee requirements flowed into each entry during emission. Resolve in
+  // the opposite order so shared helpers inherit all their calling contexts.
+  for (iree_host_size_t i = state->program->function_count; i > 0; --i) {
+    loom_spirv_resolve_function_memory(&state->emission_plans[i - 1].memory,
+                                       &state->builder);
   }
   IREE_RETURN_IF_ERROR(loom_spirv_emit_entry_interfaces(
       state->program, state->emission_plans, &state->builder,

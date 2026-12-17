@@ -67,8 +67,8 @@ low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @observe(%lo: 
 %_ptr_PhysicalStorageBuffer_v2int = OpTypePointer PhysicalStorageBuffer %v2int
 %_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
      %uint_1 = OpConstant %uint 1
-    %uint_66 = OpConstant %uint 66
-    %uint_68 = OpConstant %uint 68
+ %uint_16450 = OpConstant %uint 16450
+  %uint_8260 = OpConstant %uint 8260
      %v2uint = OpTypeVector %uint 2
      %uint_2 = OpConstant %uint 2
 %_arr_uint_uint_2 = OpTypeArray %uint %uint_2
@@ -88,9 +88,9 @@ low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @observe(%lo: 
          %26 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %24 %int_0 %index
     %address = OpLoad %v2int %26 Aligned 8
     %pointer = OpBitcast %_ptr_PhysicalStorageBuffer_int %address
-     %before = OpAtomicLoad %int %pointer %uint_1 %uint_66
-    %current = OpAtomicLoad %int %pointer %uint_1 %uint_66
-               OpAtomicStore %pointer %uint_1 %uint_68 %current
+     %before = OpAtomicLoad %int %pointer %uint_1 %uint_16450
+    %current = OpAtomicLoad %int %pointer %uint_1 %uint_16450
+               OpAtomicStore %pointer %uint_1 %uint_8260 %current
                OpReturn
                OpFunctionEnd
 

@@ -43,12 +43,12 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @spirv_
       %value = OpConstant %int 7
 %_ptr_Workgroup_int = OpTypePointer Workgroup %int
      %uint_2 = OpConstant %uint 2
-   %uint_264 = OpConstant %uint 264
+ %uint_24840 = OpConstant %uint 24840
 %spirv_workgroup_storage_i32_roundtrip = OpFunction %void None %3
           %4 = OpLabel
         %ptr = OpAccessChain %_ptr_Workgroup_int %base %index
-               OpStore %ptr %value Aligned 4
-               OpControlBarrier %uint_2 %uint_2 %uint_264
-     %loaded = OpLoad %int %ptr Aligned 4
+               OpStore %ptr %value Aligned|NonPrivatePointer 4
+               OpControlBarrier %uint_2 %uint_2 %uint_24840
+     %loaded = OpLoad %int %ptr Aligned|NonPrivatePointer 4
                OpReturn
                OpFunctionEnd

@@ -172,7 +172,7 @@ typedef union loom_spirv_packet_payload_t {
   struct {
     // SPIR-V memory Scope enumerant.
     uint32_t memory_scope;
-    // Storage-class Memory Semantics bit used for ordered accesses.
+    // Memory Semantics bit for the atomic pointer's storage class.
     uint32_t storage_semantics;
     // Success ordering ordinal for compare-exchange packets.
     uint8_t success_ordering;

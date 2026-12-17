@@ -6,20 +6,11 @@
 
 #include "loom/target/emit/spirv/function_atomic.h"
 
+#include "loom/ops/atomic.h"
 #include "loom/target/emit/spirv/binary_format.h"
+#include "loom/target/emit/spirv/function_memory.h"
 #include "loom/target/emit/spirv/module_instructions.h"
 #include "loom/target/emit/spirv/module_types.h"
-
-// Atomic ordering ordinals match loom_atomic_ordering_t and the descriptor
-// enum domains. Sequentially consistent ordering is deliberately absent from
-// every SPIR-V atomic descriptor because the Vulkan environment forbids it.
-enum loom_spirv_atomic_ordering_e {
-  LOOM_SPIRV_ATOMIC_ORDERING_RELAXED = 0,
-  LOOM_SPIRV_ATOMIC_ORDERING_ACQUIRE = 1,
-  LOOM_SPIRV_ATOMIC_ORDERING_RELEASE = 2,
-  LOOM_SPIRV_ATOMIC_ORDERING_ACQUIRE_RELEASE = 3,
-};
-typedef uint8_t loom_spirv_atomic_ordering_t;
 
 // Floating-point CAS operation ordinals match the generated packet rows.
 enum loom_spirv_atomic_float_operation_e {
@@ -31,31 +22,31 @@ enum loom_spirv_atomic_float_operation_e {
   LOOM_SPIRV_ATOMIC_FLOAT_OPERATION_MAXNUM = 5,
 };
 
-static uint32_t loom_spirv_atomic_memory_semantics(
-    loom_spirv_atomic_ordering_t ordering, uint32_t storage_semantics) {
-  switch (ordering) {
-    case LOOM_SPIRV_ATOMIC_ORDERING_RELAXED:
-      // Vulkan requires relaxed atomics to use None, without a storage-class
-      // semantics bit.
-      return LOOM_SPIRV_MEMORY_SEMANTICS_NONE;
-    case LOOM_SPIRV_ATOMIC_ORDERING_ACQUIRE:
-      return LOOM_SPIRV_MEMORY_SEMANTICS_ACQUIRE_MASK | storage_semantics;
-    case LOOM_SPIRV_ATOMIC_ORDERING_RELEASE:
-      return LOOM_SPIRV_MEMORY_SEMANTICS_RELEASE_MASK | storage_semantics;
-    case LOOM_SPIRV_ATOMIC_ORDERING_ACQUIRE_RELEASE:
-      return LOOM_SPIRV_MEMORY_SEMANTICS_ACQUIRE_RELEASE_MASK |
-             storage_semantics;
-  }
-  IREE_CHECK_UNREACHABLE("verified SPIR-V atomic ordering");
-  return LOOM_SPIRV_MEMORY_SEMANTICS_NONE;
-}
+// The verified ordering domain excludes sequential consistency in Vulkan.
+static const uint32_t kAtomicSemantics[] = {
+    [LOOM_ATOMIC_ORDERING_RELAXED] = LOOM_SPIRV_MEMORY_SEMANTICS_NONE,
+    [LOOM_ATOMIC_ORDERING_ACQUIRE] = LOOM_SPIRV_MEMORY_SEMANTICS_ACQUIRE_MASK,
+    [LOOM_ATOMIC_ORDERING_RELEASE] = LOOM_SPIRV_MEMORY_SEMANTICS_RELEASE_MASK,
+    [LOOM_ATOMIC_ORDERING_ACQ_REL] =
+        LOOM_SPIRV_MEMORY_SEMANTICS_ACQUIRE_RELEASE_MASK,
+};
+
+typedef struct loom_spirv_atomic_constants_t {
+  // Memory scope for every atomic instruction in the packet.
+  uint32_t scope_id;
+  // Ordering of the operation or successful comparison.
+  uint32_t semantics_id;
+  // Ordering of an unsuccessful comparison, also used by the retry loop load.
+  uint32_t failure_semantics_id;
+} loom_spirv_atomic_constants_t;
 
 static iree_status_t loom_spirv_emit_atomic_constants(
-    loom_spirv_emit_state_t* state, const loom_spirv_packet_row_t* row,
-    loom_spirv_atomic_ordering_t ordering, uint32_t* out_scope_id,
-    uint32_t* out_semantics_id) {
+    loom_spirv_emit_state_t* state, const loom_low_descriptor_packet_t* packet,
+    const loom_spirv_packet_row_t* row, loom_spirv_atomic_constants_t* out) {
   const loom_spirv_packet_payload_t* payload =
       loom_spirv_packet_row_payload(row);
+  state->emission_plan->memory.accessed_classes |=
+      payload->atomic.storage_semantics;
   uint32_t scope = payload->atomic.memory_scope;
   if (scope == LOOM_SPIRV_SCOPE_QUEUE_FAMILY) {
     // Device denotes the queue family when vulkanMemoryModel is disabled.
@@ -68,12 +59,44 @@ static iree_status_t loom_spirv_emit_atomic_constants(
     }
   }
   IREE_RETURN_IF_ERROR(
-      loom_spirv_emit_u32_constant(state->type_context, scope, out_scope_id));
-  return loom_spirv_emit_u32_constant(
-      state->type_context,
-      loom_spirv_atomic_memory_semantics(ordering,
-                                         payload->atomic.storage_semantics),
-      out_semantics_id);
+      loom_spirv_emit_u32_constant(state->type_context, scope, &out->scope_id));
+  const uint32_t ordering = (uint32_t)loom_spirv_emit_packet_immediate(packet);
+  const bool compare_exchange =
+      row->form == LOOM_SPIRV_PACKET_FORM_ATOMIC_COMPARE_EXCHANGE ||
+      row->form == LOOM_SPIRV_PACKET_FORM_ATOMIC_FLOAT_COMPARE_EXCHANGE;
+  const uint32_t success =
+      compare_exchange ? payload->atomic.success_ordering : ordering;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_memory_semantics(
+      state, kAtomicSemantics[success], &out->semantics_id));
+  // A source comparison has an independent failure order. A retry loop
+  // orders only the successful update and keeps all probes relaxed.
+  if (row->opcode == LOOM_SPIRV_OP_ATOMIC_COMPARE_EXCHANGE) {
+    const uint32_t failure =
+        compare_exchange ? ordering : LOOM_ATOMIC_ORDERING_RELAXED;
+    IREE_RETURN_IF_ERROR(loom_spirv_emit_memory_semantics(
+        state, kAtomicSemantics[failure], &out->failure_semantics_id));
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_spirv_emit_compare_exchange(
+    loom_spirv_emit_state_t* state, const loom_spirv_atomic_constants_t* atomic,
+    uint32_t type_id, uint32_t result_id, uint32_t pointer_id,
+    uint32_t replacement, uint32_t expected) {
+  const uint32_t operands[] = {
+      type_id,
+      result_id,
+      pointer_id,
+      atomic->scope_id,
+      atomic->semantics_id,
+      atomic->failure_semantics_id,
+      replacement,
+      expected,
+  };
+  return loom_spirv_binary_write_instruction(
+      loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
+      LOOM_SPIRV_OP_ATOMIC_COMPARE_EXCHANGE, operands,
+      IREE_ARRAYSIZE(operands));
 }
 
 static iree_status_t loom_spirv_emit_atomic_result(
@@ -120,16 +143,12 @@ iree_status_t loom_spirv_emit_atomic_packet(
         loom_spirv_emit_lookup_value(state, operand_values[1], &value));
   }
 
-  const int64_t ordering_value = loom_spirv_emit_packet_immediate(packet);
-  const loom_spirv_atomic_ordering_t ordering =
-      (loom_spirv_atomic_ordering_t)ordering_value;
-  uint32_t scope_id = 0;
-  uint32_t semantics_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_atomic_constants(
-      state, row, ordering, &scope_id, &semantics_id));
-
+  loom_spirv_atomic_constants_t atomic = {0};
+  IREE_RETURN_IF_ERROR(
+      loom_spirv_emit_atomic_constants(state, packet, row, &atomic));
   if (row->opcode == LOOM_SPIRV_OP_ATOMIC_STORE) {
-    const uint32_t operands[] = {pointer.id, scope_id, semantics_id, value.id};
+    const uint32_t operands[] = {pointer.id, atomic.scope_id,
+                                 atomic.semantics_id, value.id};
     return loom_spirv_binary_write_instruction(
         loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
         row->opcode, operands, IREE_ARRAYSIZE(operands));
@@ -138,7 +157,8 @@ iree_status_t loom_spirv_emit_atomic_packet(
   IREE_RETURN_IF_ERROR(
       loom_spirv_emit_atomic_result(state, packet, row, value, &result_id));
   const uint32_t instruction_operands[] = {
-      value.type_id, result_id, pointer.id, scope_id, semantics_id, value.id,
+      value.type_id,   result_id,           pointer.id,
+      atomic.scope_id, atomic.semantics_id, value.id,
   };
   // Loads omit the trailing value. Both forms prefix the packet operands
   // with a result type and ID and insert a scope and memory semantics.
@@ -164,37 +184,15 @@ iree_status_t loom_spirv_emit_atomic_compare_exchange_packet(
       loom_spirv_emit_lookup_value(state, operand_values[2], &expected));
   IREE_ASSERT_EQ(replacement.type_id, expected.type_id);
 
-  const int64_t failure_ordering_value =
-      loom_spirv_emit_packet_immediate(packet);
-  const loom_spirv_packet_payload_t* payload =
-      loom_spirv_packet_row_payload(row);
-  const loom_spirv_atomic_ordering_t success_ordering =
-      (loom_spirv_atomic_ordering_t)payload->atomic.success_ordering;
-  const loom_spirv_atomic_ordering_t failure_ordering =
-      (loom_spirv_atomic_ordering_t)failure_ordering_value;
-  uint32_t scope_id = 0;
-  uint32_t success_semantics_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_atomic_constants(
-      state, row, success_ordering, &scope_id, &success_semantics_id));
-  uint32_t failure_semantics_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_u32_constant(
-      state->type_context,
-      loom_spirv_atomic_memory_semantics(failure_ordering,
-                                         payload->atomic.storage_semantics),
-      &failure_semantics_id));
-
+  loom_spirv_atomic_constants_t atomic = {0};
+  IREE_RETURN_IF_ERROR(
+      loom_spirv_emit_atomic_constants(state, packet, row, &atomic));
   uint32_t result_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_atomic_result(state, packet, row,
                                                      replacement, &result_id));
-  const uint32_t instruction_operands[] = {
-      replacement.type_id,  result_id,
-      pointer.id,           scope_id,
-      success_semantics_id, failure_semantics_id,
-      replacement.id,       expected.id,
-  };
-  IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
-      loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
-      row->opcode, instruction_operands, IREE_ARRAYSIZE(instruction_operands)));
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_compare_exchange(
+      state, &atomic, replacement.type_id, result_id, pointer.id,
+      replacement.id, expected.id));
   return loom_spirv_emit_define_atomic_result(state, packet, row, result_id,
                                               replacement);
 }
@@ -270,12 +268,9 @@ iree_status_t loom_spirv_emit_atomic_float_bitcast_packet(
   IREE_RETURN_IF_ERROR(
       loom_spirv_emit_lookup_value(state, operand_values[1], &value));
 
-  const int64_t ordering_value = loom_spirv_emit_packet_immediate(packet);
-  uint32_t scope_id = 0;
-  uint32_t semantics_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_atomic_constants(
-      state, row, (loom_spirv_atomic_ordering_t)ordering_value, &scope_id,
-      &semantics_id));
+  loom_spirv_atomic_constants_t atomic = {0};
+  IREE_RETURN_IF_ERROR(
+      loom_spirv_emit_atomic_constants(state, packet, row, &atomic));
 
   uint32_t integer_type_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_atomic_integer_type(state, row, &pointer,
@@ -287,8 +282,8 @@ iree_status_t loom_spirv_emit_atomic_float_bitcast_packet(
 
   const uint32_t integer_result_id = loom_spirv_emit_allocate_id(state);
   const uint32_t operands[] = {
-      integer_type_id, integer_result_id, pointer.id,
-      scope_id,        semantics_id,      integer_value_id,
+      integer_type_id, integer_result_id,   pointer.id,
+      atomic.scope_id, atomic.semantics_id, integer_value_id,
   };
   IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
       loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
@@ -312,23 +307,9 @@ iree_status_t loom_spirv_emit_atomic_float_compare_exchange_packet(
       loom_spirv_emit_lookup_value(state, operand_values[2], &expected));
   IREE_ASSERT_EQ(replacement.type_id, expected.type_id);
 
-  const int64_t failure_ordering_value =
-      loom_spirv_emit_packet_immediate(packet);
-  const loom_spirv_packet_payload_t* payload =
-      loom_spirv_packet_row_payload(row);
-  uint32_t scope_id = 0;
-  uint32_t success_semantics_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_atomic_constants(
-      state, row,
-      (loom_spirv_atomic_ordering_t)payload->atomic.success_ordering, &scope_id,
-      &success_semantics_id));
-  uint32_t failure_semantics_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_u32_constant(
-      state->type_context,
-      loom_spirv_atomic_memory_semantics(
-          (loom_spirv_atomic_ordering_t)failure_ordering_value,
-          payload->atomic.storage_semantics),
-      &failure_semantics_id));
+  loom_spirv_atomic_constants_t atomic = {0};
+  IREE_RETURN_IF_ERROR(
+      loom_spirv_emit_atomic_constants(state, packet, row, &atomic));
 
   uint32_t integer_type_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_atomic_integer_type(state, row, &pointer,
@@ -343,13 +324,9 @@ iree_status_t loom_spirv_emit_atomic_float_compare_exchange_packet(
       &expected_id));
 
   const uint32_t integer_result_id = loom_spirv_emit_allocate_id(state);
-  const uint32_t operands[] = {
-      integer_type_id,      integer_result_id,    pointer.id,     scope_id,
-      success_semantics_id, failure_semantics_id, replacement_id, expected_id,
-  };
-  IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
-      loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
-      row->opcode, operands, IREE_ARRAYSIZE(operands)));
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_compare_exchange(
+      state, &atomic, integer_type_id, integer_result_id, pointer.id,
+      replacement_id, expected_id));
   return loom_spirv_emit_float_atomic_result(state, packet, row, &replacement,
                                              integer_result_id);
 }
@@ -441,16 +418,9 @@ iree_status_t loom_spirv_emit_atomic_float_cas_packet(
   IREE_RETURN_IF_ERROR(
       loom_spirv_emit_lookup_value(state, operand_values[1], &value));
 
-  const int64_t ordering_value = loom_spirv_emit_packet_immediate(packet);
-  uint32_t scope_id = 0;
-  uint32_t success_semantics_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_atomic_constants(
-      state, row, (loom_spirv_atomic_ordering_t)ordering_value, &scope_id,
-      &success_semantics_id));
-  uint32_t relaxed_semantics_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_u32_constant(
-      state->type_context, LOOM_SPIRV_MEMORY_SEMANTICS_NONE,
-      &relaxed_semantics_id));
+  loom_spirv_atomic_constants_t atomic = {0};
+  IREE_RETURN_IF_ERROR(
+      loom_spirv_emit_atomic_constants(state, packet, row, &atomic));
 
   uint32_t integer_type_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_atomic_integer_type(state, row, &pointer,
@@ -462,7 +432,11 @@ iree_status_t loom_spirv_emit_atomic_float_cas_packet(
 
   const uint32_t initial_id = loom_spirv_emit_allocate_id(state);
   const uint32_t load_operands[] = {
-      integer_type_id, initial_id, pointer.id, scope_id, relaxed_semantics_id,
+      integer_type_id,
+      initial_id,
+      pointer.id,
+      atomic.scope_id,
+      atomic.failure_semantics_id,
   };
   IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
       loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
@@ -508,20 +482,9 @@ iree_status_t loom_spirv_emit_atomic_float_cas_packet(
         &replacement_integer_id));
   }
 
-  const uint32_t compare_exchange_operands[] = {
-      integer_type_id,
-      observed_id,
-      pointer.id,
-      scope_id,
-      success_semantics_id,
-      relaxed_semantics_id,
-      replacement_integer_id,
-      expected_id,
-  };
-  IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
-      loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
-      row->opcode, compare_exchange_operands,
-      IREE_ARRAYSIZE(compare_exchange_operands)));
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_compare_exchange(
+      state, &atomic, integer_type_id, observed_id, pointer.id,
+      replacement_integer_id, expected_id));
   uint32_t bool_type_id = 0;
   IREE_RETURN_IF_ERROR(
       loom_spirv_emit_type_bool(state->type_context, &bool_type_id));

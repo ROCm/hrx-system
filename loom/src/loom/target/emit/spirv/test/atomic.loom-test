@@ -70,10 +70,10 @@ func.def target(@target) @integer_atomic_probe(%value: i32, %buffer: buffer) {
      %uint_0 = OpConstant %uint 0
      %uint_1 = OpConstant %uint 1
      %uint_3 = OpConstant %uint 3
-    %uint_66 = OpConstant %uint 66
+ %uint_16450 = OpConstant %uint 16450
      %uint_2 = OpConstant %uint 2
-    %uint_68 = OpConstant %uint 68
-    %uint_72 = OpConstant %uint 72
+  %uint_8260 = OpConstant %uint 8260
+ %uint_24648 = OpConstant %uint 24648
 %integer_atomic_probe = OpFunction %void None %14
          %15 = OpLabel
          %16 = OpAccessChain %_ptr_StorageBuffer_int %4 %int_0
@@ -84,15 +84,15 @@ func.def target(@target) @integer_atomic_probe(%value: i32, %buffer: buffer) {
          %23 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %21
    %exchange = OpAtomicExchange %int %23 %uint_4 %uint_0 %value
          %29 = OpAtomicIAdd %int %23 %uint_1 %uint_0 %value
-         %32 = OpAtomicISub %int %23 %uint_3 %uint_66 %value
-         %35 = OpAtomicAnd %int %23 %uint_2 %uint_68 %value
-         %37 = OpAtomicOr %int %23 %uint_1 %uint_72 %value
+         %32 = OpAtomicISub %int %23 %uint_3 %uint_16450 %value
+         %35 = OpAtomicAnd %int %23 %uint_2 %uint_8260 %value
+         %37 = OpAtomicOr %int %23 %uint_1 %uint_24648 %value
          %38 = OpAtomicXor %int %23 %uint_4 %uint_0 %value
-         %39 = OpAtomicSMin %int %23 %uint_3 %uint_66 %value
-         %40 = OpAtomicSMax %int %23 %uint_2 %uint_68 %value
-         %41 = OpAtomicUMin %int %23 %uint_1 %uint_72 %value
-        %old = OpAtomicUMax %int %23 %uint_3 %uint_66 %value
-      %prior = OpAtomicCompareExchange %int %23 %uint_2 %uint_72 %uint_66 %value %old
+         %39 = OpAtomicSMin %int %23 %uint_3 %uint_16450 %value
+         %40 = OpAtomicSMax %int %23 %uint_2 %uint_8260 %value
+         %41 = OpAtomicUMin %int %23 %uint_1 %uint_24648 %value
+        %old = OpAtomicUMax %int %23 %uint_3 %uint_16450 %value
+      %prior = OpAtomicCompareExchange %int %23 %uint_2 %uint_24648 %uint_16450 %value %old
                OpReturn
                OpFunctionEnd
 
@@ -155,16 +155,16 @@ func.def target(@workgroup_mixed_alias_target) @workgroup_mixed_alias_atomics(%v
 %_ptr_Workgroup_int = OpTypePointer Workgroup %int
      %uint_2 = OpConstant %uint 2
      %uint_0 = OpConstant %uint 0
-   %uint_258 = OpConstant %uint 258
+ %uint_16642 = OpConstant %uint 16642
        %bool = OpTypeBool
-   %uint_264 = OpConstant %uint 264
+ %uint_24840 = OpConstant %uint 24840
 %workgroup_mixed_alias_atomics = OpFunction %void None %10
          %11 = OpLabel
          %12 = OpAccessChain %_ptr_StorageBuffer_float %4 %int_0
       %value = OpLoad %float %12 Aligned 4
          %19 = OpBitcast %int %value
          %22 = OpAccessChain %_ptr_Workgroup_int %native_view %int_0_0
-               OpStore %22 %19 Aligned 4
+               OpStore %22 %19 Aligned|NonPrivatePointer 4
          %25 = OpBitcast %int %value
          %26 = OpAtomicExchange %int %22 %uint_2 %uint_0 %25
    %exchange = OpBitcast %float %26
@@ -176,7 +176,7 @@ func.def target(@workgroup_mixed_alias_target) @workgroup_mixed_alias_atomics(%v
          %36 = OpBitcast %float %34
          %37 = OpFAdd %float %36 %exchange
          %38 = OpBitcast %int %37
-         %35 = OpAtomicCompareExchange %int %22 %uint_2 %uint_258 %uint_0 %38 %34
+         %35 = OpAtomicCompareExchange %int %22 %uint_2 %uint_16642 %uint_0 %38 %34
          %40 = OpIEqual %bool %35 %34
                OpLoopMerge %33 %32 None
                OpBranchConditional %40 %33 %32
@@ -200,7 +200,7 @@ func.def target(@workgroup_mixed_alias_target) @workgroup_mixed_alias_atomics(%v
          %58 = OpLogicalOr %bool %56 %57
          %59 = OpSelect %int %56 %48 %43
          %60 = OpSelect %int %58 %59 %55
-         %49 = OpAtomicCompareExchange %int %22 %uint_2 %uint_264 %uint_0 %60 %48
+         %49 = OpAtomicCompareExchange %int %22 %uint_2 %uint_24840 %uint_0 %60 %48
          %61 = OpIEqual %bool %49 %48
                OpLoopMerge %47 %46 None
                OpBranchConditional %61 %47 %46
@@ -263,15 +263,15 @@ func.def target(@workgroup_i64_target) @workgroup_i64_atomics(%value: i64) {
     %int_0_0 = OpConstant %int 0
 %_ptr_Workgroup_long = OpTypePointer Workgroup %long
      %uint_2 = OpConstant %uint 2
-   %uint_258 = OpConstant %uint 258
-   %uint_264 = OpConstant %uint 264
+ %uint_16642 = OpConstant %uint 16642
+ %uint_24840 = OpConstant %uint 24840
 %workgroup_i64_atomics = OpFunction %void None %10
          %11 = OpLabel
          %12 = OpAccessChain %_ptr_StorageBuffer_long %4 %int_0
       %value = OpLoad %long %12 Aligned 8
          %21 = OpAccessChain %_ptr_Workgroup_long %view %int_0_0
-        %old = OpAtomicIAdd %long %21 %uint_2 %uint_258 %value
-      %prior = OpAtomicCompareExchange %long %21 %uint_2 %uint_264 %uint_258 %value %old
+        %old = OpAtomicIAdd %long %21 %uint_2 %uint_16642 %value
+      %prior = OpAtomicCompareExchange %long %21 %uint_2 %uint_24840 %uint_16642 %value %old
                OpReturn
                OpFunctionEnd
 
@@ -350,9 +350,9 @@ func.def target(@f32_fallback_target) @f32_atomic_fallbacks(%value: f32, %buffer
        %bool = OpTypeBool
      %uint_4 = OpConstant %uint 4
      %uint_3 = OpConstant %uint 3
-    %uint_66 = OpConstant %uint 66
-    %uint_68 = OpConstant %uint 68
-    %uint_72 = OpConstant %uint 72
+ %uint_16450 = OpConstant %uint 16450
+  %uint_8260 = OpConstant %uint 8260
+ %uint_24648 = OpConstant %uint 24648
 %f32_atomic_fallbacks = OpFunction %void None %15
          %16 = OpLabel
          %17 = OpAccessChain %_ptr_StorageBuffer_float %4 %int_0
@@ -387,7 +387,7 @@ func.def target(@f32_fallback_target) @f32_atomic_fallbacks(%value: f32, %buffer
          %53 = OpBitcast %float %51
          %54 = OpFAdd %float %53 %value
          %55 = OpBitcast %int %54
-         %52 = OpAtomicCompareExchange %int %24 %uint_3 %uint_66 %uint_0 %55 %51
+         %52 = OpAtomicCompareExchange %int %24 %uint_3 %uint_16450 %uint_0 %55 %51
          %56 = OpIEqual %bool %52 %51
                OpLoopMerge %50 %49 None
                OpBranchConditional %56 %50 %49
@@ -411,7 +411,7 @@ func.def target(@f32_fallback_target) @f32_atomic_fallbacks(%value: f32, %buffer
          %74 = OpLogicalOr %bool %72 %73
          %75 = OpSelect %int %72 %64 %59
          %76 = OpSelect %int %74 %75 %71
-         %65 = OpAtomicCompareExchange %int %24 %uint_2 %uint_68 %uint_0 %76 %64
+         %65 = OpAtomicCompareExchange %int %24 %uint_2 %uint_8260 %uint_0 %76 %64
          %77 = OpIEqual %bool %65 %64
                OpLoopMerge %63 %62 None
                OpBranchConditional %77 %63 %62
@@ -435,7 +435,7 @@ func.def target(@f32_fallback_target) @f32_atomic_fallbacks(%value: f32, %buffer
          %95 = OpLogicalOr %bool %93 %94
          %96 = OpSelect %int %93 %85 %80
          %97 = OpSelect %int %95 %96 %92
-         %86 = OpAtomicCompareExchange %int %24 %uint_2 %uint_72 %uint_0 %97 %85
+         %86 = OpAtomicCompareExchange %int %24 %uint_2 %uint_24648 %uint_0 %97 %85
          %98 = OpIEqual %bool %86 %85
                OpLoopMerge %84 %83 None
                OpBranchConditional %98 %84 %83
@@ -481,7 +481,7 @@ func.def target(@f32_fallback_target) @f32_atomic_fallbacks(%value: f32, %buffer
         %133 = OpIsNan %bool %value
         %134 = OpSelect %int %132 %119 %131
         %135 = OpSelect %int %133 %124 %134
-        %125 = OpAtomicCompareExchange %int %24 %uint_2 %uint_66 %uint_0 %135 %124
+        %125 = OpAtomicCompareExchange %int %24 %uint_2 %uint_16450 %uint_0 %135 %124
         %136 = OpIEqual %bool %125 %124
                OpLoopMerge %123 %122 None
                OpBranchConditional %136 %123 %122
@@ -491,7 +491,7 @@ func.def target(@f32_fallback_target) @f32_atomic_fallbacks(%value: f32, %buffer
      %maxnum = OpBitcast %float %125
         %138 = OpBitcast %int %value
         %139 = OpBitcast %int %exchange
-        %140 = OpAtomicCompareExchange %int %24 %uint_2 %uint_72 %uint_66 %138 %139
+        %140 = OpAtomicCompareExchange %int %24 %uint_2 %uint_24648 %uint_16450 %138 %139
       %prior = OpBitcast %float %140
                OpReturn
                OpFunctionEnd
@@ -581,10 +581,10 @@ func.def target(@native_float_target) @native_float_atomics(%buffer: buffer) {
        %uint = OpTypeInt 32 0
      %uint_2 = OpConstant %uint 2
      %uint_0 = OpConstant %uint 0
-    %uint_68 = OpConstant %uint 68
-    %uint_66 = OpConstant %uint 66
+  %uint_8260 = OpConstant %uint 8260
+ %uint_16450 = OpConstant %uint 16450
 %_ptr_PhysicalStorageBuffer_float = OpTypePointer PhysicalStorageBuffer %float
-    %uint_72 = OpConstant %uint 72
+ %uint_24648 = OpConstant %uint 24648
 %_ptr_PhysicalStorageBuffer_double = OpTypePointer PhysicalStorageBuffer %double
 %native_float_atomics = OpFunction %void None %10
          %11 = OpLabel
@@ -593,16 +593,16 @@ func.def target(@native_float_target) @native_float_atomics(%buffer: buffer) {
          %21 = OpIAdd %ulong %aligned %ulong_0
          %23 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_half %21
  %exchange16 = OpAtomicExchange %half %23 %uint_2 %uint_0 %value16
-         %29 = OpAtomicFAddEXT %half %23 %uint_2 %uint_68 %value16
-      %add16 = OpAtomicFAddEXT %half %23 %uint_2 %uint_66 %value16
+         %29 = OpAtomicFAddEXT %half %23 %uint_2 %uint_8260 %value16
+      %add16 = OpAtomicFAddEXT %half %23 %uint_2 %uint_16450 %value16
          %32 = OpIAdd %ulong %aligned %ulong_0
          %34 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_float %32
  %exchange32 = OpAtomicExchange %float %34 %uint_2 %uint_0 %value32
-      %add32 = OpAtomicFAddEXT %float %34 %uint_2 %uint_72 %value32
+      %add32 = OpAtomicFAddEXT %float %34 %uint_2 %uint_24648 %value32
          %38 = OpIAdd %ulong %aligned %ulong_0
          %40 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_double %38
  %exchange64 = OpAtomicExchange %double %40 %uint_2 %uint_0 %value64
-      %add64 = OpAtomicFAddEXT %double %40 %uint_2 %uint_72 %value64
+      %add64 = OpAtomicFAddEXT %double %40 %uint_2 %uint_24648 %value64
                OpReturn
                OpFunctionEnd
 
@@ -661,14 +661,14 @@ func.def target(@workgroup_native_float_target) @workgroup_native_float_atomics(
 %_ptr_Workgroup_float = OpTypePointer Workgroup %float
      %uint_2 = OpConstant %uint 2
      %uint_0 = OpConstant %uint 0
-   %uint_264 = OpConstant %uint 264
+ %uint_24840 = OpConstant %uint 24840
 %workgroup_native_float_atomics = OpFunction %void None %10
          %11 = OpLabel
          %12 = OpAccessChain %_ptr_StorageBuffer_float %4 %int_0
       %value = OpLoad %float %12 Aligned 4
          %21 = OpAccessChain %_ptr_Workgroup_float %view %int_0_0
    %exchange = OpAtomicExchange %float %21 %uint_2 %uint_0 %value
-        %add = OpAtomicFAddEXT %float %21 %uint_2 %uint_264 %value
+        %add = OpAtomicFAddEXT %float %21 %uint_2 %uint_24840 %value
                OpReturn
                OpFunctionEnd
 
@@ -739,11 +739,11 @@ func.def target(@f64_fallback_target) @f64_atomic_fallbacks(%buffer: buffer) {
      %uint_4 = OpConstant %uint 4
      %uint_0 = OpConstant %uint 0
      %uint_3 = OpConstant %uint 3
-    %uint_66 = OpConstant %uint 66
+ %uint_16450 = OpConstant %uint 16450
        %bool = OpTypeBool
      %uint_2 = OpConstant %uint 2
-    %uint_68 = OpConstant %uint 68
-    %uint_72 = OpConstant %uint 72
+  %uint_8260 = OpConstant %uint 8260
+ %uint_24648 = OpConstant %uint 24648
 %f64_atomic_fallbacks = OpFunction %void None %10
          %11 = OpLabel
          %12 = OpAccessChain %_ptr_StorageBuffer_ulong %4 %int_0
@@ -761,7 +761,7 @@ func.def target(@f64_fallback_target) @f64_atomic_fallbacks(%buffer: buffer) {
          %36 = OpBitcast %double %34
          %37 = OpFAdd %double %36 %value
          %38 = OpBitcast %long %37
-         %35 = OpAtomicCompareExchange %long %20 %uint_3 %uint_66 %uint_0 %38 %34
+         %35 = OpAtomicCompareExchange %long %20 %uint_3 %uint_16450 %uint_0 %38 %34
          %40 = OpIEqual %bool %35 %34
                OpLoopMerge %33 %32 None
                OpBranchConditional %40 %33 %32
@@ -785,7 +785,7 @@ func.def target(@f64_fallback_target) @f64_atomic_fallbacks(%buffer: buffer) {
          %59 = OpLogicalOr %bool %57 %58
          %60 = OpSelect %long %57 %49 %44
          %61 = OpSelect %long %59 %60 %56
-         %50 = OpAtomicCompareExchange %long %20 %uint_2 %uint_68 %uint_0 %61 %49
+         %50 = OpAtomicCompareExchange %long %20 %uint_2 %uint_8260 %uint_0 %61 %49
          %62 = OpIEqual %bool %50 %49
                OpLoopMerge %48 %47 None
                OpBranchConditional %62 %48 %47
@@ -808,7 +808,7 @@ func.def target(@f64_fallback_target) @f64_atomic_fallbacks(%buffer: buffer) {
          %79 = OpLogicalOr %bool %77 %78
          %80 = OpSelect %long %77 %69 %64
          %81 = OpSelect %long %79 %80 %76
-         %70 = OpAtomicCompareExchange %long %20 %uint_2 %uint_72 %uint_0 %81 %69
+         %70 = OpAtomicCompareExchange %long %20 %uint_2 %uint_24648 %uint_0 %81 %69
          %82 = OpIEqual %bool %70 %69
                OpLoopMerge %68 %67 None
                OpBranchConditional %82 %68 %67
@@ -854,7 +854,7 @@ func.def target(@f64_fallback_target) @f64_atomic_fallbacks(%buffer: buffer) {
         %117 = OpIsNan %bool %value
         %118 = OpSelect %long %116 %103 %115
         %119 = OpSelect %long %117 %108 %118
-        %109 = OpAtomicCompareExchange %long %20 %uint_2 %uint_66 %uint_0 %119 %108
+        %109 = OpAtomicCompareExchange %long %20 %uint_2 %uint_16450 %uint_0 %119 %108
         %120 = OpIEqual %bool %109 %108
                OpLoopMerge %107 %106 None
                OpBranchConditional %120 %107 %106
@@ -864,7 +864,7 @@ func.def target(@f64_fallback_target) @f64_atomic_fallbacks(%buffer: buffer) {
      %maxnum = OpBitcast %double %109
         %122 = OpBitcast %long %value
         %123 = OpBitcast %long %exchange
-        %124 = OpAtomicCompareExchange %long %20 %uint_2 %uint_72 %uint_66 %122 %123
+        %124 = OpAtomicCompareExchange %long %20 %uint_2 %uint_24648 %uint_16450 %122 %123
       %prior = OpBitcast %double %124
                OpReturn
                OpFunctionEnd
@@ -924,18 +924,18 @@ func.def target(@workgroup_float_target) @workgroup_float_fallback(%value: f32) 
     %int_0_0 = OpConstant %int 0
 %_ptr_Workgroup_int = OpTypePointer Workgroup %int
      %uint_2 = OpConstant %uint 2
-   %uint_258 = OpConstant %uint 258
+ %uint_16642 = OpConstant %uint 16642
      %uint_0 = OpConstant %uint 0
        %bool = OpTypeBool
-   %uint_260 = OpConstant %uint 260
+  %uint_8452 = OpConstant %uint 8452
 %workgroup_float_fallback = OpFunction %void None %10
          %11 = OpLabel
          %12 = OpAccessChain %_ptr_StorageBuffer_float %4 %int_0
       %value = OpLoad %float %12 Aligned 4
          %19 = OpBitcast %int %value
          %22 = OpAccessChain %_ptr_Workgroup_int %view %int_0_0
-               OpStore %22 %19 Aligned 4
-         %23 = OpLoad %int %22 Aligned 4
+               OpStore %22 %19 Aligned|NonPrivatePointer 4
+         %23 = OpLoad %int %22 Aligned|NonPrivatePointer 4
      %loaded = OpBitcast %float %23
          %28 = OpBitcast %int %loaded
          %29 = OpAtomicLoad %int %22 %uint_2 %uint_0
@@ -953,7 +953,7 @@ func.def target(@workgroup_float_target) @workgroup_float_fallback(%value: f32) 
          %44 = OpLogicalOr %bool %42 %43
          %45 = OpSelect %int %42 %33 %28
          %46 = OpSelect %int %44 %45 %41
-         %34 = OpAtomicCompareExchange %int %22 %uint_2 %uint_258 %uint_0 %46 %33
+         %34 = OpAtomicCompareExchange %int %22 %uint_2 %uint_16642 %uint_0 %46 %33
          %47 = OpIEqual %bool %34 %33
                OpLoopMerge %32 %31 None
                OpBranchConditional %47 %32 %31
@@ -963,7 +963,7 @@ func.def target(@workgroup_float_target) @workgroup_float_fallback(%value: f32) 
         %old = OpBitcast %float %34
          %50 = OpBitcast %int %value
          %51 = OpBitcast %int %old
-         %52 = OpAtomicCompareExchange %int %22 %uint_2 %uint_260 %uint_0 %50 %51
+         %52 = OpAtomicCompareExchange %int %22 %uint_2 %uint_8452 %uint_0 %50 %51
       %prior = OpBitcast %float %52
                OpReturn
                OpFunctionEnd
@@ -1041,9 +1041,9 @@ func.def target(@vector_atomic_target) @vector_atomic_forms(%value: i32, %expect
        %uint = OpTypeInt 32 0
      %uint_2 = OpConstant %uint 2
      %uint_0 = OpConstant %uint 0
-    %uint_68 = OpConstant %uint 68
-    %uint_66 = OpConstant %uint 66
-    %uint_72 = OpConstant %uint 72
+  %uint_8260 = OpConstant %uint 8260
+ %uint_16450 = OpConstant %uint 16450
+ %uint_24648 = OpConstant %uint 24648
 %vector_atomic_forms = OpFunction %void None %16
          %17 = OpLabel
          %18 = OpAccessChain %_ptr_StorageBuffer_int %4 %int_0
@@ -1058,13 +1058,13 @@ func.def target(@vector_atomic_target) @vector_atomic_forms(%value: i32, %expect
          %29 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %27
          %33 = OpAtomicIAdd %int %29 %uint_2 %uint_0 %value
          %34 = OpAtomicIAdd %int %29 %uint_2 %uint_0 %value
-         %36 = OpAtomicOr %int %29 %uint_2 %uint_68 %value
-         %37 = OpAtomicOr %int %29 %uint_2 %uint_68 %value
-         %39 = OpAtomicExchange %int %29 %uint_2 %uint_66 %value
-         %40 = OpAtomicExchange %int %29 %uint_2 %uint_66 %value
-         %42 = OpAtomicXor %int %29 %uint_2 %uint_72 %value
-         %43 = OpAtomicXor %int %29 %uint_2 %uint_72 %value
-         %44 = OpAtomicCompareExchange %int %29 %uint_2 %uint_72 %uint_66 %replacement %expected
-         %45 = OpAtomicCompareExchange %int %29 %uint_2 %uint_72 %uint_66 %replacement %expected
+         %36 = OpAtomicOr %int %29 %uint_2 %uint_8260 %value
+         %37 = OpAtomicOr %int %29 %uint_2 %uint_8260 %value
+         %39 = OpAtomicExchange %int %29 %uint_2 %uint_16450 %value
+         %40 = OpAtomicExchange %int %29 %uint_2 %uint_16450 %value
+         %42 = OpAtomicXor %int %29 %uint_2 %uint_24648 %value
+         %43 = OpAtomicXor %int %29 %uint_2 %uint_24648 %value
+         %44 = OpAtomicCompareExchange %int %29 %uint_2 %uint_24648 %uint_16450 %replacement %expected
+         %45 = OpAtomicCompareExchange %int %29 %uint_2 %uint_24648 %uint_16450 %replacement %expected
                OpReturn
                OpFunctionEnd

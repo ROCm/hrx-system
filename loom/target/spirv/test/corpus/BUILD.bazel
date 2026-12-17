@@ -255,6 +255,9 @@ _ALL_PROFILE_XFAILS = {
     "memory/atomic/global_add_f32.loom:@global_atomic_cmpxchg_i64": "TARGET/003",
     "memory/atomic/global_add_f32.loom:@global_atomic_reduce_add_f32": "TARGET/003",
     "memory/atomic/global_add_f32.loom:@global_atomic_rmw_add_f32": "TARGET/003",
+    # The offline profiles omit device scope. Vulkan 1.3 hardware runs the
+    # publication scenario with the enabled logical-device features.
+    "memory/atomic/i32.loom:@atomic_publication_i32": "TARGET/003",
     "memory/atomic/i32.loom:@indirect_integer_atomic_i32": "TARGET/003",
     "memory/atomic/i32.loom:@integer_atomic_i32": "TARGET/003",
     "memory/atomic/i64.loom:@contended_atomic_i64": "TARGET/003",
