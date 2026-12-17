@@ -6,8 +6,7 @@
 
 #include "loom/target/arch/wasm/lower/vector_structural.h"
 
-#include <string.h>
-
+#include "iree/base/internal/math.h"
 #include "loom/codegen/low/diagnostics.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
@@ -22,6 +21,8 @@
 #include "loom/target/arch/wasm/lower/predicate_representation.h"
 #include "loom/target/arch/wasm/lower/vector_carrier.h"
 #include "loom/target/arch/wasm/lower/vector_dynamic_slice.h"
+#include "loom/target/arch/wasm/lower/vector_packet.h"
+#include "loom/util/fact_table.h"
 
 enum {
   LOOM_WASM_VECTOR_STRUCTURAL_PLAN_INTERLEAVE = 0x501,
@@ -34,6 +35,7 @@ enum {
   LOOM_WASM_VECTOR_STRUCTURAL_PLAN_PREDICATE_EXTENSION = 0x508,
   LOOM_WASM_VECTOR_STRUCTURAL_PLAN_PREDICATE_LOGIC = 0x509,
   LOOM_WASM_VECTOR_STRUCTURAL_PLAN_SELECT = 0x50A,
+  LOOM_WASM_VECTOR_STRUCTURAL_PLAN_TABLE_LOOKUP = 0x50B,
 };
 
 typedef struct loom_wasm_vector_slice_plan_t {
@@ -125,6 +127,25 @@ typedef struct loom_wasm_vector_shuffle_plan_t {
   // Selected source/result carrier retained before source IR mutation.
   loom_wasm_vector_carrier_t carrier;
 } loom_wasm_vector_shuffle_plan_t;
+
+// One swizzle selector byte spans this many v128 registers before wrapping.
+enum {
+  LOOM_WASM_LOOKUP_GROUP_PACKET_COUNT =
+      (UINT8_MAX + 1) / LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT,
+};
+
+typedef struct loom_wasm_table_lookup_plan_t {
+  // Physical table and selector representations, in operand order.
+  loom_wasm_vector_carrier_t operands[2];
+  // Result representation, independent of the selector width.
+  loom_wasm_vector_carrier_t result;
+  // First potentially reachable table register.
+  uint16_t first_packet;
+  // Last potentially reachable table register, inclusive.
+  uint16_t last_packet;
+  // Power-of-two spacing between potentially reachable table registers.
+  uint16_t packet_stride;
+} loom_wasm_table_lookup_plan_t;
 
 static loom_wasm_vector_carrier_t
 loom_wasm_vector_carrier_for_source_value_with_representation(
@@ -654,6 +675,80 @@ static bool loom_wasm_shuffle_plan_from_op(
   return true;
 }
 
+static bool loom_wasm_table_lookup_plan_from_op(
+    const loom_module_t* module, loom_low_lower_context_t* context,
+    const loom_op_t* source_op, loom_wasm_table_lookup_plan_t* out_plan) {
+  if (!loom_vector_table_lookup_isa(source_op)) {
+    return false;
+  }
+  // Literal selectors fold to static projections in vector legalization.
+  // Keep those projections independent of the size of the entire table.
+  const loom_value_t* selectors =
+      loom_module_value(module, loom_vector_table_lookup_indices(source_op));
+  if (!loom_value_is_block_arg(selectors) &&
+      iree_any_bit_set(loom_value_def_op(selectors)->traits,
+                       LOOM_TRAIT_CONSTANT_LIKE)) {
+    return false;
+  }
+  const loom_wasm_vector_carrier_t table =
+      loom_wasm_vector_carrier_for_source_value(
+          module, context, loom_vector_table_lookup_table(source_op));
+  const loom_wasm_vector_carrier_t indices =
+      loom_wasm_vector_carrier_for_source_value(
+          module, context, loom_vector_table_lookup_indices(source_op));
+  const loom_wasm_vector_carrier_t result =
+      loom_wasm_vector_carrier_for_source_value(
+          module, context, loom_vector_table_lookup_result(source_op));
+  if (table.packet_count == 0 || indices.packet_count == 0 ||
+      result.packet_count == 0) {
+    return false;
+  }
+  *out_plan = (loom_wasm_table_lookup_plan_t){
+      .operands = {table, indices},
+      .result = result,
+      .last_packet = table.packet_count - 1,
+      .packet_stride = 1,
+  };
+  return true;
+}
+
+// Only selection needs the index bounds. Legality is independent of them.
+static void loom_wasm_plan_table_packets(const loom_value_fact_table_t* facts,
+                                         loom_value_id_t selectors,
+                                         loom_wasm_table_lookup_plan_t* plan) {
+  if (plan->last_packet == 0) {
+    return;
+  }
+  const uint32_t width = plan->operands[0].element_bit_count / 8;
+  const uint32_t lanes = LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT / width;
+  if (plan->operands[1].element_bit_count == 8) {
+    plan->last_packet =
+        (uint16_t)iree_min(plan->last_packet, UINT8_MAX / lanes);
+  }
+  loom_value_facts_t index;
+  if (!facts ||
+      !loom_value_facts_query_all_equal_element(
+          &facts->context, loom_value_fact_table_lookup(facts, selectors),
+          &index) ||
+      index.range_lo < 0) {
+    return;
+  }
+  // A common power-of-two divisor can rule out entire registers, including
+  // all but the first register of each 256-byte group.
+  const uint64_t alignment = UINT64_C(1) << iree_math_count_trailing_zeros_u64(
+                                 (uint64_t)index.known_divisor);
+  const uint16_t stride = (uint16_t)iree_min(
+      (UINT16_MAX + 1u) / LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT,
+      iree_max(1u, alignment / lanes));
+  const uint16_t first =
+      (uint16_t)iree_min(plan->last_packet, index.range_lo / lanes);
+  const uint16_t last =
+      (uint16_t)iree_min(plan->last_packet, index.range_hi / lanes);
+  plan->first_packet = first & ~(stride - 1u);
+  plan->last_packet = last & ~(stride - 1u);
+  plan->packet_stride = stride;
+}
+
 iree_status_t loom_wasm_query_vector_structural_contract(
     void* user_data,
     const loom_target_contract_query_environment_t* environment,
@@ -672,6 +767,7 @@ iree_status_t loom_wasm_query_vector_structural_contract(
   loom_wasm_predicate_extension_plan_t predicate_extension_plan;
   loom_wasm_predicate_logic_plan_t predicate_logic_plan;
   loom_wasm_vector_shuffle_plan_t shuffle_plan;
+  loom_wasm_table_lookup_plan_t lookup_plan;
   if (loom_wasm_from_elements_plan_from_op(environment->module,
                                            /*context=*/NULL, source_op,
                                            &from_elements_plan) ||
@@ -706,6 +802,8 @@ iree_status_t loom_wasm_query_vector_structural_contract(
       loom_wasm_select_plan_from_op(environment->module, source_op) ||
       loom_wasm_shuffle_plan_from_op(environment->module, /*context=*/NULL,
                                      source_op, &shuffle_plan) ||
+      loom_wasm_table_lookup_plan_from_op(environment->module, /*context=*/NULL,
+                                          source_op, &lookup_plan) ||
       loom_wasm_bitcast_plan_from_op(environment->module, source_op)) {
     out_result->outcome = LOOM_TARGET_CONTRACT_QUERY_LEGAL;
   }
@@ -714,7 +812,7 @@ iree_status_t loom_wasm_query_vector_structural_contract(
 
 bool loom_wasm_vector_structural_plan_isa(loom_low_lower_plan_t plan) {
   return plan.id >= LOOM_WASM_VECTOR_STRUCTURAL_PLAN_INTERLEAVE &&
-         plan.id <= LOOM_WASM_VECTOR_STRUCTURAL_PLAN_SELECT;
+         plan.id <= LOOM_WASM_VECTOR_STRUCTURAL_PLAN_TABLE_LOOKUP;
 }
 
 iree_status_t loom_wasm_select_vector_structural_plan(
@@ -826,6 +924,20 @@ iree_status_t loom_wasm_select_vector_structural_plan(
         LOOM_WASM_VECTOR_STRUCTURAL_PLAN_SHUFFLE, retained_plan);
     return iree_ok_status();
   }
+  loom_wasm_table_lookup_plan_t lookup_plan;
+  if (loom_wasm_table_lookup_plan_from_op(module, context, source_op,
+                                          &lookup_plan)) {
+    loom_wasm_table_lookup_plan_t* retained_plan = NULL;
+    IREE_RETURN_IF_ERROR(loom_low_lower_allocate_plan_data(
+        context, sizeof(*retained_plan), (void**)&retained_plan));
+    *retained_plan = lookup_plan;
+    loom_wasm_plan_table_packets(loom_low_lower_context_fact_table(context),
+                                 loom_vector_table_lookup_indices(source_op),
+                                 retained_plan);
+    *out_plan = loom_low_lower_plan_make(
+        LOOM_WASM_VECTOR_STRUCTURAL_PLAN_TABLE_LOOKUP, retained_plan);
+    return iree_ok_status();
+  }
   if (loom_wasm_bitcast_plan_from_op(module, source_op)) {
     *out_plan = loom_low_lower_plan_make(
         LOOM_WASM_VECTOR_STRUCTURAL_PLAN_BITCAST, NULL);
@@ -891,6 +1003,9 @@ void loom_wasm_describe_vector_structural_plan(
     case LOOM_WASM_VECTOR_STRUCTURAL_PLAN_SELECT:
       out_report->plan_key = IREE_SV("select.v128");
       return;
+    case LOOM_WASM_VECTOR_STRUCTURAL_PLAN_TABLE_LOOKUP:
+      out_report->plan_key = IREE_SV("table.lookup.i8x16-swizzle");
+      return;
     default:
       IREE_ASSERT_UNREACHABLE("unknown Wasm vector structural plan");
   }
@@ -910,38 +1025,6 @@ iree_status_t loom_wasm_finalize_vector_structural_plan(
   }
   return iree_ok_status();
 }
-
-typedef struct loom_wasm_packet_byte_source_t {
-  // Source vector ordinal for this result byte.
-  uint16_t source_index;
-  // v128 packet ordinal within the source vector.
-  uint16_t source_packet;
-  // Byte ordinal within the source v128 packet.
-  uint8_t source_byte;
-} loom_wasm_packet_byte_source_t;
-
-typedef struct loom_wasm_packet_emitter_t {
-  // Active source-to-low lowering context.
-  loom_low_lower_context_t* context;
-  // Source operation owning emitted Low instructions.
-  const loom_op_t* source_op;
-  // Low values corresponding to each semantic source value.
-  loom_value_id_t* low_sources;
-  // Physical packet count for each semantic source value.
-  uint16_t* source_packet_counts;
-  // First cache entry for each semantic source value.
-  uint32_t* source_packet_starts;
-  // Lazily projected one-unit packet values.
-  loom_value_id_t* source_packets;
-  // Number of semantic source values.
-  uint16_t source_count;
-  // One-unit wasm.v128 Low register type.
-  loom_type_t packet_type;
-  // Interned i8x16.shuffle immediate names.
-  loom_string_id_t lane_names[LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT];
-  // Whether |lane_names| has been initialized.
-  bool has_lane_names;
-} loom_wasm_packet_emitter_t;
 
 static iree_status_t loom_wasm_emit_structural_op(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
@@ -1020,233 +1103,200 @@ static iree_status_t loom_wasm_emit_structural_v128_const(
   return iree_ok_status();
 }
 
-static iree_status_t loom_wasm_packet_emitter_initialize(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    const loom_value_id_t* source_values,
-    const loom_wasm_vector_carrier_t* source_carriers, uint16_t source_count,
-    loom_wasm_packet_emitter_t* out_emitter) {
-  *out_emitter = (loom_wasm_packet_emitter_t){
-      .context = context,
-      .source_op = source_op,
-      .source_count = source_count,
-      .packet_type = loom_type_none(),
-  };
-  IREE_RETURN_IF_ERROR(loom_low_lower_make_register_type(
-      context, WASM_CORE_SIMD128_REG_CLASS_ID_V128, 1,
-      &out_emitter->packet_type));
-  IREE_RETURN_IF_ERROR(loom_low_lower_allocate_emission_array(
-      context, source_count, sizeof(*out_emitter->low_sources),
-      (void**)&out_emitter->low_sources));
-  IREE_RETURN_IF_ERROR(loom_low_lower_allocate_emission_array(
-      context, source_count, sizeof(*out_emitter->source_packet_counts),
-      (void**)&out_emitter->source_packet_counts));
-  IREE_RETURN_IF_ERROR(loom_low_lower_allocate_emission_array(
-      context, source_count, sizeof(*out_emitter->source_packet_starts),
-      (void**)&out_emitter->source_packet_starts));
-
-  uint32_t total_packet_count = 0;
-  for (uint16_t i = 0; i < source_count; ++i) {
-    out_emitter->low_sources[i] =
-        loom_low_lower_lookup_value(context, source_values[i]);
-    IREE_ASSERT_NE(source_carriers[i].packet_count, 0);
-    out_emitter->source_packet_counts[i] = source_carriers[i].packet_count;
-    out_emitter->source_packet_starts[i] = total_packet_count;
-    total_packet_count += source_carriers[i].packet_count;
-  }
-  IREE_RETURN_IF_ERROR(loom_low_lower_allocate_emission_array(
-      context, total_packet_count, sizeof(*out_emitter->source_packets),
-      (void**)&out_emitter->source_packets));
-  for (uint32_t i = 0; i < total_packet_count; ++i) {
-    out_emitter->source_packets[i] = LOOM_VALUE_ID_INVALID;
-  }
-  return iree_ok_status();
-}
-
-static iree_status_t loom_wasm_packet_emitter_source_packet(
-    loom_wasm_packet_emitter_t* emitter, uint16_t source_index,
-    uint16_t packet_index, loom_value_id_t* out_packet) {
-  IREE_ASSERT_LT(source_index, emitter->source_count);
-  IREE_ASSERT_LT(packet_index, emitter->source_packet_counts[source_index]);
-  loom_value_id_t* cached =
-      &emitter->source_packets[emitter->source_packet_starts[source_index] +
-                               packet_index];
-  if (*cached == LOOM_VALUE_ID_INVALID) {
-    if (emitter->source_packet_counts[source_index] == 1) {
-      *cached = emitter->low_sources[source_index];
-    } else {
-      loom_op_t* slice_op = NULL;
-      IREE_RETURN_IF_ERROR(loom_low_slice_build(
-          loom_low_lower_context_builder(emitter->context),
-          emitter->low_sources[source_index], packet_index,
-          emitter->packet_type, emitter->source_op->location, &slice_op));
-      *cached = loom_low_slice_result(slice_op);
-    }
-  }
-  *out_packet = *cached;
-  return iree_ok_status();
-}
-
-static bool loom_wasm_packet_byte_source_same_packet(
-    loom_wasm_packet_byte_source_t lhs, loom_wasm_packet_byte_source_t rhs) {
-  return lhs.source_index == rhs.source_index &&
-         lhs.source_packet == rhs.source_packet;
-}
-
-static uint8_t loom_wasm_packet_source_ordinal(
-    const loom_wasm_packet_byte_source_t* sources, uint8_t source_count,
-    loom_wasm_packet_byte_source_t source) {
-  for (uint8_t i = 0; i < source_count; ++i) {
-    if (loom_wasm_packet_byte_source_same_packet(sources[i], source)) {
-      return i;
-    }
-  }
-  return UINT8_MAX;
-}
-
-static iree_status_t loom_wasm_packet_emitter_initialize_lane_names(
-    loom_wasm_packet_emitter_t* emitter) {
-  if (emitter->has_lane_names) {
-    return iree_ok_status();
-  }
-  static const char* kLaneNames[] = {
-      "lane0",  "lane1",  "lane2",  "lane3",  "lane4",  "lane5",
-      "lane6",  "lane7",  "lane8",  "lane9",  "lane10", "lane11",
-      "lane12", "lane13", "lane14", "lane15",
-  };
-  static_assert(
-      IREE_ARRAYSIZE(kLaneNames) == LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT,
-      "Wasm shuffle names must cover every result byte");
-  loom_builder_t* builder = loom_low_lower_context_builder(emitter->context);
-  for (uint8_t i = 0; i < IREE_ARRAYSIZE(kLaneNames); ++i) {
-    IREE_RETURN_IF_ERROR(loom_builder_intern_string(
-        builder, iree_make_cstring_view(kLaneNames[i]),
-        &emitter->lane_names[i]));
-  }
-  emitter->has_lane_names = true;
-  return iree_ok_status();
-}
-
-static iree_status_t loom_wasm_packet_emitter_shuffle(
-    loom_wasm_packet_emitter_t* emitter, loom_value_id_t lhs,
-    loom_value_id_t rhs,
-    const uint8_t lanes[LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT],
-    loom_value_id_t* out_result) {
-  IREE_RETURN_IF_ERROR(loom_wasm_packet_emitter_initialize_lane_names(emitter));
-  loom_named_attr_t attrs[LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT];
-  for (uint8_t i = 0; i < IREE_ARRAYSIZE(attrs); ++i) {
-    attrs[i] = (loom_named_attr_t){
-        .name_id = emitter->lane_names[i],
-        .value = loom_attr_i64(lanes[i]),
-    };
-  }
-  const loom_low_lower_resolved_descriptor_t descriptor = {
-      .descriptor =
-          &loom_low_lower_context_descriptor_set(emitter->context)
-               ->descriptors[WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_SHUFFLE],
-  };
+static iree_status_t loom_wasm_packet_binary(
+    const loom_wasm_packet_emitter_t* emitter, uint16_t descriptor_ref,
+    loom_value_id_t lhs, loom_value_id_t rhs, loom_value_id_t* out_result) {
   const loom_value_id_t operands[] = {lhs, rhs};
-  loom_op_t* low_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
-      emitter->context, &descriptor, operands, IREE_ARRAYSIZE(operands),
-      loom_make_named_attr_slice(attrs, IREE_ARRAYSIZE(attrs)),
-      &emitter->packet_type, 1, /*tied_results=*/NULL,
-      /*tied_result_count=*/0, emitter->source_op->location, &low_op));
-  *out_result = loom_value_slice_get(loom_low_op_results(low_op), 0);
+  return loom_wasm_emit_structural_op(
+      emitter->context, emitter->source_op, descriptor_ref, operands,
+      IREE_ARRAYSIZE(operands), emitter->packet_type, out_result);
+}
+
+static iree_status_t loom_wasm_packet_bitselect(
+    const loom_wasm_packet_emitter_t* emitter, loom_value_id_t mask,
+    loom_value_id_t true_value, loom_value_id_t false_value,
+    loom_value_id_t* out_result) {
+  const loom_value_id_t operands[] = {true_value, false_value, mask};
+  return loom_wasm_emit_structural_op(
+      emitter->context, emitter->source_op,
+      WASM_CORE_SIMD128_DESCRIPTOR_REF_V128_BITSELECT, operands,
+      IREE_ARRAYSIZE(operands), emitter->packet_type, out_result);
+}
+
+static iree_status_t loom_wasm_packet_splat_byte(
+    const loom_wasm_packet_emitter_t* emitter, uint8_t byte,
+    loom_value_id_t* out_result) {
+  const uint64_t repeated = byte * UINT64_C(0x0101010101010101);
+  return loom_wasm_emit_structural_v128_const(
+      emitter->context, emitter->source_op, repeated, repeated,
+      emitter->packet_type, out_result);
+}
+
+// i8x16.swizzle returns zero for selectors >= 16. Subtracting 16 per
+// packet and ORing the contributions selects one byte from 256 table bytes.
+// Subtraction wraps at 256, so larger tables need a separate group selector.
+static iree_status_t loom_wasm_lookup_group(
+    loom_wasm_packet_emitter_t* emitter,
+    const loom_wasm_table_lookup_plan_t* plan, uint16_t group,
+    const loom_value_id_t* selectors, loom_value_id_t* out_result) {
+  const uint16_t base = group * LOOM_WASM_LOOKUP_GROUP_PACKET_COUNT;
+  const uint16_t first = iree_max(base, plan->first_packet);
+  const uint16_t last = iree_min(base + LOOM_WASM_LOOKUP_GROUP_PACKET_COUNT - 1,
+                                 plan->last_packet);
+  for (uint16_t i = first; i <= last; i += plan->packet_stride) {
+    loom_value_id_t table;
+    IREE_RETURN_IF_ERROR(loom_wasm_packet_emitter_source_packet(
+        emitter, /*source_index=*/0, i, &table));
+    loom_value_id_t selected;
+    IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+        emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_SWIZZLE, table,
+        selectors[i - base], &selected));
+    if (i == first) {
+      *out_result = selected;
+    } else {
+      IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+          emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_V128_OR, *out_result,
+          selected, out_result));
+    }
+  }
   return iree_ok_status();
 }
 
-static iree_status_t loom_wasm_packet_emitter_route_packet(
-    loom_wasm_packet_emitter_t* emitter,
-    const loom_wasm_packet_byte_source_t
-        byte_sources[LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT],
-    uint8_t live_byte_count, loom_value_id_t* out_packet) {
-  IREE_ASSERT_GT(live_byte_count, 0);
-  IREE_ASSERT_LE(live_byte_count, LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT);
-  loom_wasm_packet_byte_source_t
-      packet_sources[LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT];
-  uint8_t packet_source_count = 0;
-  for (uint8_t byte = 0; byte < live_byte_count; ++byte) {
-    if (loom_wasm_packet_source_ordinal(packet_sources, packet_source_count,
-                                        byte_sources[byte]) == UINT8_MAX) {
-      packet_sources[packet_source_count++] = byte_sources[byte];
+static iree_status_t loom_wasm_emit_table_lookup(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    const loom_wasm_table_lookup_plan_t* plan) {
+  loom_wasm_packet_emitter_t emitter;
+  IREE_RETURN_IF_ERROR(loom_wasm_packet_emitter_initialize(
+      context, source_op, loom_op_const_operands(source_op), plan->operands,
+      IREE_ARRAYSIZE(plan->operands), &emitter));
+  const uint8_t width = plan->operands[0].element_bit_count / 8;
+  const uint16_t first_group =
+      plan->first_packet / LOOM_WASM_LOOKUP_GROUP_PACKET_COUNT;
+  const uint16_t last_group =
+      plan->last_packet / LOOM_WASM_LOOKUP_GROUP_PACKET_COUNT;
+  const uint16_t group_stride =
+      iree_max(1, plan->packet_stride / LOOM_WASM_LOOKUP_GROUP_PACKET_COUNT);
+  const uint16_t first_slot =
+      plan->first_packet % LOOM_WASM_LOOKUP_GROUP_PACKET_COUNT;
+  const uint16_t slot_span = iree_min(plan->last_packet - plan->first_packet,
+                                      LOOM_WASM_LOOKUP_GROUP_PACKET_COUNT - 1);
+  loom_value_id_t origin = LOOM_VALUE_ID_INVALID;
+  if (first_slot != 0) {
+    IREE_RETURN_IF_ERROR(loom_wasm_packet_splat_byte(
+        &emitter, first_slot * LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT,
+        &origin));
+  }
+  loom_value_id_t step = LOOM_VALUE_ID_INVALID;
+  if (plan->packet_stride <= slot_span) {
+    IREE_RETURN_IF_ERROR(loom_wasm_packet_splat_byte(
+        &emitter,
+        plan->packet_stride * LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT,
+        &step));
+  }
+
+  loom_value_id_t shift = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t carry_shift = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t offsets = LOOM_VALUE_ID_INVALID;
+  if (width > 1) {
+    const int scale = iree_math_count_trailing_zeros_u32(width);
+    loom_type_t i32_type;
+    IREE_RETURN_IF_ERROR(loom_low_lower_make_register_type(
+        context, WASM_CORE_SIMD128_REG_CLASS_ID_I32, 1, &i32_type));
+    IREE_RETURN_IF_ERROR(loom_wasm_emit_structural_i32_const(
+        context, source_op, scale, i32_type, &shift));
+    if (last_group > first_group) {
+      IREE_RETURN_IF_ERROR(loom_wasm_emit_structural_i32_const(
+          context, source_op, 8 - scale, i32_type, &carry_shift));
+    }
+    // For a four-byte entry the offsets repeat 0, 1, 2, 3. Only predicate
+    // masks can change width. All their bytes agree, so replicating the
+    // first byte fills a result lane of any width.
+    if (plan->result.element_bit_count == plan->operands[0].element_bit_count) {
+      const uint64_t pattern = UINT64_C(0x0706050403020100) &
+                               ((width - 1) * UINT64_C(0x0101010101010101));
+      IREE_RETURN_IF_ERROR(loom_wasm_emit_structural_v128_const(
+          context, source_op, pattern, pattern, emitter.packet_type, &offsets));
     }
   }
-  IREE_ASSERT_GT(packet_source_count, 0);
 
-  loom_value_id_t first_packet = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_wasm_packet_emitter_source_packet(
-      emitter, packet_sources[0].source_index, packet_sources[0].source_packet,
-      &first_packet));
-  bool is_identity = packet_source_count == 1;
-  for (uint8_t byte = 0; is_identity && byte < live_byte_count; ++byte) {
-    is_identity = byte_sources[byte].source_byte == byte;
-  }
-  if (is_identity) {
-    *out_packet = first_packet;
-    return iree_ok_status();
-  }
-
-  loom_value_id_t second_packet = first_packet;
-  if (packet_source_count > 1) {
-    IREE_RETURN_IF_ERROR(loom_wasm_packet_emitter_source_packet(
-        emitter, packet_sources[1].source_index,
-        packet_sources[1].source_packet, &second_packet));
-  }
-  uint8_t lanes[LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT] = {0};
-  for (uint8_t byte = 0; byte < live_byte_count; ++byte) {
-    const uint8_t source_ordinal = loom_wasm_packet_source_ordinal(
-        packet_sources, packet_source_count, byte_sources[byte]);
-    if (source_ordinal == 0) {
-      lanes[byte] = byte_sources[byte].source_byte;
-    } else if (source_ordinal == 1) {
-      lanes[byte] = LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT +
-                    byte_sources[byte].source_byte;
+  loom_value_id_t* packets = NULL;
+  IREE_RETURN_IF_ERROR(loom_low_lower_allocate_emission_array(
+      context, plan->result.packet_count, sizeof(*packets), (void**)&packets));
+  for (uint16_t i = 0; i < plan->result.packet_count; ++i) {
+    // A carrier has at most UINT16_MAX bytes. For each in-range index,
+    // form the two bytes of index * width, omitting any provably zero part.
+    loom_value_id_t low;
+    IREE_RETURN_IF_ERROR(loom_wasm_packet_emitter_replicate_lane_byte(
+        &emitter, /*source_index=*/1, /*lane_byte=*/0, plan->result, i, &low));
+    loom_value_id_t high = LOOM_VALUE_ID_INVALID;
+    // The first 256 entries fill exactly |width| groups of 256 bytes.
+    if (last_group > first_group && last_group >= width) {
+      IREE_RETURN_IF_ERROR(loom_wasm_packet_emitter_replicate_lane_byte(
+          &emitter, /*source_index=*/1, /*lane_byte=*/1, plan->result, i,
+          &high));
     }
-  }
-  IREE_RETURN_IF_ERROR(loom_wasm_packet_emitter_shuffle(
-      emitter, first_packet, second_packet, lanes, out_packet));
-
-  for (uint8_t source_ordinal = 2; source_ordinal < packet_source_count;
-       ++source_ordinal) {
-    loom_value_id_t source_packet = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_wasm_packet_emitter_source_packet(
-        emitter, packet_sources[source_ordinal].source_index,
-        packet_sources[source_ordinal].source_packet, &source_packet));
-    for (uint8_t byte = 0; byte < IREE_ARRAYSIZE(lanes); ++byte) {
-      lanes[byte] = byte;
-    }
-    for (uint8_t byte = 0; byte < live_byte_count; ++byte) {
-      if (loom_wasm_packet_byte_source_same_packet(
-              packet_sources[source_ordinal], byte_sources[byte])) {
-        lanes[byte] = LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT +
-                      byte_sources[byte].source_byte;
+    if (width > 1) {
+      if (carry_shift != LOOM_VALUE_ID_INVALID) {
+        loom_value_id_t carry;
+        IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+            &emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_SHR_U, low,
+            carry_shift, &carry));
+        if (high != LOOM_VALUE_ID_INVALID) {
+          IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+              &emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_SHL, high, shift,
+              &high));
+          IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+              &emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_V128_OR, high, carry,
+              &high));
+        } else {
+          high = carry;
+        }
+      }
+      IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+          &emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_SHL, low, shift,
+          &low));
+      if (offsets != LOOM_VALUE_ID_INVALID) {
+        IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+            &emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_V128_OR, low, offsets,
+            &low));
       }
     }
-    IREE_RETURN_IF_ERROR(loom_wasm_packet_emitter_shuffle(
-        emitter, *out_packet, source_packet, lanes, out_packet));
+    // All groups share the same within-register selectors. Prepare only
+    // the positions needed by the bounded, possibly strided table window.
+    if (origin != LOOM_VALUE_ID_INVALID) {
+      IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+          &emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_SUB, low, origin,
+          &low));
+    }
+    loom_value_id_t selectors[LOOM_WASM_LOOKUP_GROUP_PACKET_COUNT];
+    selectors[first_slot] = low;
+    for (uint16_t j = plan->packet_stride; j <= slot_span;
+         j += plan->packet_stride) {
+      IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+          &emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_SUB, low, step,
+          &low));
+      selectors[(first_slot + j) % LOOM_WASM_LOOKUP_GROUP_PACKET_COUNT] = low;
+    }
+    IREE_RETURN_IF_ERROR(loom_wasm_lookup_group(&emitter, plan, first_group,
+                                                selectors, &packets[i]));
+    for (uint16_t group = first_group + group_stride; group <= last_group;
+         group += group_stride) {
+      loom_value_id_t next;
+      IREE_RETURN_IF_ERROR(
+          loom_wasm_lookup_group(&emitter, plan, group, selectors, &next));
+      loom_value_id_t ordinal;
+      IREE_RETURN_IF_ERROR(
+          loom_wasm_packet_splat_byte(&emitter, (uint8_t)group, &ordinal));
+      loom_value_id_t mask;
+      IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+          &emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_EQ, high, ordinal,
+          &mask));
+      IREE_RETURN_IF_ERROR(loom_wasm_packet_bitselect(&emitter, mask, next,
+                                                      packets[i], &packets[i]));
+    }
   }
-  return iree_ok_status();
-}
-
-static iree_status_t loom_wasm_bind_packets(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    const loom_value_id_t* packets, loom_wasm_vector_carrier_t result_carrier,
-    loom_value_id_t result_value) {
-  IREE_ASSERT_NE(result_carrier.packet_count, 0);
-  loom_value_id_t low_result = packets[0];
-  if (result_carrier.packet_count > 1) {
-    loom_type_t result_type = loom_type_none();
-    IREE_RETURN_IF_ERROR(loom_low_lower_make_register_type(
-        context, WASM_CORE_SIMD128_REG_CLASS_ID_V128,
-        result_carrier.packet_count, &result_type));
-    loom_op_t* concat_op = NULL;
-    IREE_RETURN_IF_ERROR(
-        loom_low_concat_build(loom_low_lower_context_builder(context), packets,
-                              result_carrier.packet_count, result_type,
-                              source_op->location, &concat_op));
-    low_result = loom_low_concat_result(concat_op);
-  }
-  return loom_low_lower_bind_value(context, result_value, low_result);
+  return loom_wasm_bind_packets(context, source_op, packets, plan->result,
+                                loom_vector_table_lookup_result(source_op));
 }
 
 static iree_status_t loom_wasm_emit_predicate_logic(
@@ -1624,26 +1674,20 @@ static iree_status_t loom_wasm_emit_dynamic_slice(
   IREE_RETURN_IF_ERROR(loom_wasm_emit_structural_v128_const(
       context, source_op, UINT64_C(0x0706050403020100),
       UINT64_C(0x0F0E0D0C0B0A0908), emitter.packet_type, &byte_iota));
-  const loom_value_id_t index_operands[] = {local_offsets, byte_iota};
-  loom_value_id_t low_indices = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_wasm_emit_structural_op(
-      context, source_op, WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_ADD,
-      index_operands, IREE_ARRAYSIZE(index_operands), emitter.packet_type,
-      &low_indices));
-  loom_value_id_t sixteen_bytes = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_wasm_emit_structural_v128_const(
-      context, source_op, UINT64_C(0x1010101010101010),
-      UINT64_C(0x1010101010101010), emitter.packet_type, &sixteen_bytes));
-  const loom_value_id_t high_index_operands[] = {low_indices, sixteen_bytes};
-  loom_value_id_t high_indices = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_wasm_emit_structural_op(
-      context, source_op, WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_SUB,
-      high_index_operands, IREE_ARRAYSIZE(high_index_operands),
-      emitter.packet_type, &high_indices));
+  loom_value_id_t low_indices;
+  IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+      &emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_ADD, local_offsets,
+      byte_iota, &low_indices));
+  loom_value_id_t sixteen_bytes;
+  IREE_RETURN_IF_ERROR(loom_wasm_packet_splat_byte(
+      &emitter, LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT, &sixteen_bytes));
+  loom_value_id_t high_indices;
+  IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+      &emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_SUB, low_indices,
+      sixteen_bytes, &high_indices));
 
-  loom_value_id_t zero_packet = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_wasm_emit_structural_v128_const(
-      context, source_op, 0, 0, emitter.packet_type, &zero_packet));
+  loom_value_id_t zero_packet;
+  IREE_RETURN_IF_ERROR(loom_wasm_packet_splat_byte(&emitter, 0, &zero_packet));
   const uint32_t comparison_count =
       loom_wasm_dynamic_slice_comparison_count(source_carrier, result_carrier);
   loom_value_id_t* selection_masks = NULL;
@@ -1705,43 +1749,25 @@ static iree_status_t loom_wasm_emit_dynamic_slice(
             &emitter, /*source_index=*/0, (uint16_t)(candidate_index + 1u),
             &candidate_high));
       }
-      const loom_value_id_t low_select_operands[] = {
-          candidate_low,
-          low_packet,
-          selection_masks[i],
-      };
-      IREE_RETURN_IF_ERROR(loom_wasm_emit_structural_op(
-          context, source_op, WASM_CORE_SIMD128_DESCRIPTOR_REF_V128_BITSELECT,
-          low_select_operands, IREE_ARRAYSIZE(low_select_operands),
-          emitter.packet_type, &low_packet));
-      const loom_value_id_t high_select_operands[] = {
-          candidate_high,
-          high_packet,
-          selection_masks[i],
-      };
-      IREE_RETURN_IF_ERROR(loom_wasm_emit_structural_op(
-          context, source_op, WASM_CORE_SIMD128_DESCRIPTOR_REF_V128_BITSELECT,
-          high_select_operands, IREE_ARRAYSIZE(high_select_operands),
-          emitter.packet_type, &high_packet));
+      IREE_RETURN_IF_ERROR(
+          loom_wasm_packet_bitselect(&emitter, selection_masks[i],
+                                     candidate_low, low_packet, &low_packet));
+      IREE_RETURN_IF_ERROR(loom_wasm_packet_bitselect(
+          &emitter, selection_masks[i], candidate_high, high_packet,
+          &high_packet));
     }
 
-    const loom_value_id_t low_swizzle_operands[] = {low_packet, low_indices};
-    loom_value_id_t low_bytes = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_wasm_emit_structural_op(
-        context, source_op, WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_SWIZZLE,
-        low_swizzle_operands, IREE_ARRAYSIZE(low_swizzle_operands),
-        emitter.packet_type, &low_bytes));
-    const loom_value_id_t high_swizzle_operands[] = {high_packet, high_indices};
-    loom_value_id_t high_bytes = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_wasm_emit_structural_op(
-        context, source_op, WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_SWIZZLE,
-        high_swizzle_operands, IREE_ARRAYSIZE(high_swizzle_operands),
-        emitter.packet_type, &high_bytes));
-    const loom_value_id_t merge_operands[] = {low_bytes, high_bytes};
-    IREE_RETURN_IF_ERROR(loom_wasm_emit_structural_op(
-        context, source_op, WASM_CORE_SIMD128_DESCRIPTOR_REF_V128_OR,
-        merge_operands, IREE_ARRAYSIZE(merge_operands), emitter.packet_type,
-        &packets[result_packet]));
+    loom_value_id_t low_bytes;
+    loom_value_id_t high_bytes;
+    IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+        &emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_SWIZZLE, low_packet,
+        low_indices, &low_bytes));
+    IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+        &emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_I8X16_SWIZZLE, high_packet,
+        high_indices, &high_bytes));
+    IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+        &emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_V128_OR, low_bytes,
+        high_bytes, &packets[result_packet]));
   }
   return loom_wasm_bind_packets(context, source_op, packets, result_carrier,
                                 result);
@@ -1762,42 +1788,6 @@ static uint64_t loom_wasm_predicate_unsigned_one_pattern(
       IREE_ASSERT_UNREACHABLE("invalid predicate representation width");
       IREE_BUILTIN_UNREACHABLE();
   }
-}
-
-static iree_status_t loom_wasm_emit_predicate_mask_packets(
-    loom_wasm_packet_emitter_t* emitter,
-    loom_wasm_vector_carrier_t source_carrier,
-    loom_wasm_vector_carrier_t result_carrier, loom_value_id_t* out_packets) {
-  const uint8_t source_lane_byte_count = source_carrier.element_bit_count / 8u;
-  const uint8_t result_lane_byte_count = result_carrier.element_bit_count / 8u;
-  IREE_ASSERT_EQ(source_carrier.payload_byte_count / source_lane_byte_count,
-                 result_carrier.payload_byte_count / result_lane_byte_count);
-  for (uint16_t packet = 0; packet < result_carrier.packet_count; ++packet) {
-    const uint32_t result_packet_byte_offset =
-        (uint32_t)packet * LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT;
-    const uint8_t live_byte_count =
-        (uint8_t)iree_min((uint32_t)LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT,
-                          (uint32_t)result_carrier.payload_byte_count -
-                              result_packet_byte_offset);
-    loom_wasm_packet_byte_source_t
-        byte_sources[LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT];
-    for (uint8_t byte = 0; byte < live_byte_count; ++byte) {
-      const uint32_t result_byte = result_packet_byte_offset + byte;
-      const uint32_t logical_lane = result_byte / result_lane_byte_count;
-      const uint32_t source_byte = logical_lane * source_lane_byte_count;
-      byte_sources[byte] = (loom_wasm_packet_byte_source_t){
-          .source_index = 0,
-          .source_packet =
-              (uint16_t)(source_byte /
-                         LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT),
-          .source_byte = (uint8_t)(source_byte %
-                                   LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT),
-      };
-    }
-    IREE_RETURN_IF_ERROR(loom_wasm_packet_emitter_route_packet(
-        emitter, byte_sources, live_byte_count, &out_packets[packet]));
-  }
-  return iree_ok_status();
 }
 
 static iree_status_t loom_wasm_emit_predicate_extension(
@@ -1830,8 +1820,12 @@ static iree_status_t loom_wasm_emit_predicate_extension(
           &emitter, /*source_index=*/0, packet, &packets[packet]));
     }
   } else {
-    IREE_RETURN_IF_ERROR(loom_wasm_emit_predicate_mask_packets(
-        &emitter, plan->source_carrier, plan->result_carrier, packets));
+    for (uint16_t packet = 0; packet < plan->result_carrier.packet_count;
+         ++packet) {
+      IREE_RETURN_IF_ERROR(loom_wasm_packet_emitter_replicate_lane_byte(
+          &emitter, /*source_index=*/0, /*lane_byte=*/0, plan->result_carrier,
+          packet, &packets[packet]));
+    }
   }
   if (!is_signed) {
     const uint64_t one_pattern = loom_wasm_predicate_unsigned_one_pattern(
@@ -1842,11 +1836,9 @@ static iree_status_t loom_wasm_emit_predicate_extension(
         &one_packet));
     for (uint16_t packet = 0; packet < plan->result_carrier.packet_count;
          ++packet) {
-      const loom_value_id_t operands[] = {packets[packet], one_packet};
-      IREE_RETURN_IF_ERROR(loom_wasm_emit_structural_op(
-          context, source_op, WASM_CORE_SIMD128_DESCRIPTOR_REF_V128_AND,
-          operands, IREE_ARRAYSIZE(operands), emitter.packet_type,
-          &packets[packet]));
+      IREE_RETURN_IF_ERROR(loom_wasm_packet_binary(
+          &emitter, WASM_CORE_SIMD128_DESCRIPTOR_REF_V128_AND, packets[packet],
+          one_packet, &packets[packet]));
     }
   }
   return loom_wasm_bind_packets(context, source_op, packets,
@@ -1967,6 +1959,10 @@ iree_status_t loom_wasm_emit_vector_structural_plan(
           (const loom_wasm_predicate_logic_plan_t*)plan.target_data);
     case LOOM_WASM_VECTOR_STRUCTURAL_PLAN_SELECT:
       return loom_wasm_emit_select(context, source_op);
+    case LOOM_WASM_VECTOR_STRUCTURAL_PLAN_TABLE_LOOKUP:
+      return loom_wasm_emit_table_lookup(
+          context, source_op,
+          (const loom_wasm_table_lookup_plan_t*)plan.target_data);
     default:
       IREE_ASSERT_UNREACHABLE("unknown Wasm vector structural plan");
       IREE_BUILTIN_UNREACHABLE();

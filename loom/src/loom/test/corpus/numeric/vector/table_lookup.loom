@@ -123,3 +123,51 @@ check.scenario @predicate_lookup {
   }
   check.return
 }
+
+// All four selectors here have the same low byte after scaling to a byte
+// address. Bits from both bytes of the selector distinguish the four entries.
+func.def @spaced_entries(%input: buffer, %codes: buffer, %output: buffer) {
+  %a, %b, %c = buffer.assume.noalias %input, %codes, %output : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %words = buffer.view %a[%origin] : buffer -> view<386xi16>
+  %selectors = buffer.view %b[%origin] : buffer -> view<4xi16>
+  %out = buffer.view %c[%origin] : buffer -> view<4xi16>
+  %table = vector.load %words[0] : view<386xi16> -> vector<385xi16>
+  %raw = vector.load %selectors[0] : view<4xi16> -> vector<4xi16>
+  %mask = vector.splati 384 : vector<4xi16>
+  %indices = vector.andi %raw, %mask : vector<4xi16>
+  %value = vector.table.lookup %table[%indices] : vector<385xi16>, vector<4xi16> -> vector<4xi16>
+  vector.store %value, %out[0] : vector<4xi16>, view<4xi16>
+  func.return
+}
+
+func.def @spaced_reference(%input: buffer, %codes: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %input[%origin] : buffer -> view<386xi16>
+  %selectors = buffer.view %codes[%origin] : buffer -> view<4xi16>
+  %out = buffer.view %output[%origin] : buffer -> view<4xi16>
+  %begin = index.constant 0 : index
+  %stride = index.constant 1 : index
+  %end = index.constant 4 : index
+  %mask = scalar.constant 384 : i16
+  scf.for %i = [%begin to %end step %stride] {
+    %raw = view.load %selectors[%i] : view<4xi16> -> i16
+    %code = scalar.andi %raw, %mask : i16
+    %lane = index.cast %code : i16 to index
+    %value = view.load %words[%lane] : view<386xi16> -> i16
+    view.store %value, %out[%i] : i16, view<4xi16>
+  }
+  func.return
+}
+
+check.scenario @wide_lookup {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %table = check.generate.iota offset(-30000) step(129) : tensor<386xi16>
+    %selectors = check.generate.iota offset(384) step(-128) : tensor<4xi16>
+    %result = check.generate.fill value(0) : tensor<4xi16>
+    check.compare<@spaced_entries, @spaced_reference>(%table, %selectors, %result) : (tensor<386xi16>, tensor<4xi16>, tensor<4xi16>) -> () {
+      check.expect.bitwise actual(%result) expected(%result) : tensor<4xi16>
+    }
+  }
+  check.return
+}
