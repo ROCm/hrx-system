@@ -6,6 +6,8 @@
 
 #include "iree/tokenizer/format/huggingface/postprocessor_json.h"
 
+#include <string>
+
 #include "iree/base/api.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -55,6 +57,40 @@ TEST(PostprocessorJson, BertProcessing) {
       pp.flags, IREE_TOKENIZER_POSTPROCESSOR_FLAG_ADD_PREFIX_SPACE));
 
   iree_tokenizer_postprocessor_deinitialize(&pp);
+}
+
+TEST(PostprocessorJson, RequiredTuplesAreTypedAndRepresentable) {
+  for (
+      const char* processor :
+      {R"("type":"BertProcessing")",
+       R"("type":"RobertaProcessing","trim_offsets":true,"add_prefix_space":false)"}) {
+    for (bool test_sep : {false, true}) {
+      for (const char* invalid :
+           {R"([0,1])", R"([null,1])", R"(["s",true])", R"(["s","1"])",
+            R"(["s",1.0])", R"(["s",-0])", R"(["s",-1])", R"(["s",2147483648])",
+            R"(["s",4294967297])", R"(["s"])", R"(["s",0,1])", "[]"}) {
+        const std::string json = std::string("{") + processor +
+                                 (test_sep ? R"(,"cls":["c",0],"sep":)"
+                                           : R"(,"sep":["s",0],"cls":)") +
+                                 invalid + "}";
+        SCOPED_TRACE(json);
+        iree_tokenizer_postprocessor_t result;
+        IREE_EXPECT_STATUS_IS(
+            IREE_STATUS_INVALID_ARGUMENT,
+            iree_tokenizer_huggingface_parse_postprocessor(
+                iree_make_cstring_view(json.c_str()), &result));
+        EXPECT_FALSE(result.has_pair);
+      }
+    }
+    const std::string json = std::string("{") + processor +
+                             R"(,"sep":["",0],"cls":["null",2147483647]})";
+    iree_tokenizer_postprocessor_t result;
+    IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(
+        iree_make_cstring_view(json.c_str()), &result));
+    EXPECT_EQ(result.single.token_ids[0], INT32_MAX);
+    EXPECT_EQ(result.single.token_ids[1], 0);
+    iree_tokenizer_postprocessor_deinitialize(&result);
+  }
 }
 
 TEST(PostprocessorJson, BertProcessingUnknownKey) {
@@ -308,6 +344,141 @@ TEST(PostprocessorJson, TemplateProcessingMultiTokenSpecial) {
   iree_tokenizer_postprocessor_deinitialize(&pp);
 }
 
+// Construct both templates so that each malformed piece or ID list must pass
+// through the actual single or pair import path.
+static std::string Template(const std::string& single, const std::string& pair,
+                            const std::string& ids,
+                            const std::string& tokens = R"(["tag"])") {
+  return R"({"type":"TemplateProcessing","single":[)" + single +
+         R"(],"pair":[)" + pair +
+         R"(],"special_tokens":{"tag":{"id":"tag","ids":)" + ids +
+         R"(,"tokens":)" + tokens + "}}}";
+}
+
+TEST(PostprocessorJson, TemplateIdsAreTypedAndRepresentable) {
+  const std::string a = R"({"Sequence":{"id":"A","type_id":0}})";
+  const std::string b = R"({"Sequence":{"id":"B","type_id":255}})";
+  const std::string tag = R"({"SpecialToken":{"id":"tag","type_id":255}})";
+  for (const char* ids : {R"("[1]")", R"(["1"])", "[1,null]", "[-1]",
+                          "[2147483648]", "[0,4294967297]", "[]", "[1.0]"}) {
+    SCOPED_TRACE(ids);
+    std::string json = Template(a, a + "," + tag + "," + b, ids);
+    iree_tokenizer_postprocessor_t result;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_tokenizer_huggingface_parse_postprocessor(
+                              iree_make_cstring_view(json.c_str()), &result));
+    EXPECT_FALSE(result.has_pair);
+  }
+  for (const char* type_id : {"-1", "-0", "256", "4294967297", R"("1")", "null",
+                              "true", "1.0", "1e0"}) {
+    const std::string sequence =
+        std::string(R"({"Sequence":{"id":"A","type_id":)") + type_id + "}}";
+    const std::string special =
+        std::string(R"({"SpecialToken":{"id":"tag","type_id":)") + type_id +
+        "}}";
+    for (const auto& json : {Template(sequence, a + "," + b, "[1]"),
+                             Template(a, a + "," + b + "," + special, "[1]")}) {
+      SCOPED_TRACE(json);
+      iree_tokenizer_postprocessor_t result;
+      IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                            iree_tokenizer_huggingface_parse_postprocessor(
+                                iree_make_cstring_view(json.c_str()), &result));
+      EXPECT_FALSE(result.has_pair);
+    }
+  }
+
+  // Multiple IDs and repeated references keep their phase order and full
+  // int32/uint8 ranges, independent of vocabulary size.
+  const std::string json =
+      Template(tag + "," + a, a + "," + tag + "," + b + "," + tag,
+               "[0,2147483647]", R"(["a","b"])");
+  iree_tokenizer_postprocessor_t result;
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(
+      iree_make_cstring_view(json.c_str()), &result));
+  EXPECT_EQ(result.single.prefix_count, 2);
+  EXPECT_EQ(result.pair.infix_count, 2);
+  EXPECT_EQ(result.pair.suffix_count, 2);
+  EXPECT_EQ(result.pair.sequence_b_type_id, UINT8_MAX);
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_EQ(result.pair.token_ids[i], i % 2 == 0 ? 0 : INT32_MAX);
+    EXPECT_EQ(result.pair.type_ids[i], UINT8_MAX);
+  }
+  iree_tokenizer_postprocessor_deinitialize(&result);
+}
+
+TEST(PostprocessorJson, RejectsAmbiguousOrMistypedPieces) {
+  for (
+      const char* piece : {
+          R"({"Sequence":{"id":"A","type_id":0},"SpecialToken":{"id":"tag","type_id":1}})",
+          R"({"Sequence":{"id":"A","type_id":0,"type_id":1}})",
+          R"({"Sequence":{"id":"A","id":"B","type_id":0}})",
+          R"({"SpecialToken":{"id":1,"type_id":1}})",
+          R"({"Sequence":null})",
+          R"({"Sequence":{"id":"C","type_id":0}})",
+          "{}",
+          "false",
+      }) {
+    SCOPED_TRACE(piece);
+    std::string json = Template(piece, "", "[1]");
+    iree_tokenizer_postprocessor_t result;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_tokenizer_huggingface_parse_postprocessor(
+                              iree_make_cstring_view(json.c_str()), &result));
+    EXPECT_FALSE(result.has_pair);
+  }
+}
+
+TEST(PostprocessorJson, TemplatesRespectStreamingSequenceOrder) {
+  const std::string a = R"({"Sequence":{"id":"A","type_id":7}})";
+  const std::string b = R"({"Sequence":{"id":"B","type_id":8}})";
+  const std::string tag = R"({"SpecialToken":{"id":"tag","type_id":1}})";
+  for (const auto& json :
+       {Template(b, "", "[0]"), Template(a, b + "," + a, "[0]"),
+        Template(tag, "", "[0]"), Template("", a + "," + b, "[0]"),
+        Template(a, a + "," + tag, "[0]")}) {
+    SCOPED_TRACE(json);
+    iree_tokenizer_postprocessor_t result;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED,
+                          iree_tokenizer_huggingface_parse_postprocessor(
+                              iree_make_cstring_view(json.c_str()), &result));
+    EXPECT_FALSE(result.has_pair);
+  }
+  for (const auto& json : {Template(a + "," + a, "", "[0]"),
+                           Template(a, a + "," + b + "," + b, "[0]")}) {
+    iree_tokenizer_postprocessor_t result;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_tokenizer_huggingface_parse_postprocessor(
+                              iree_make_cstring_view(json.c_str()), &result));
+  }
+  std::string json = Template(a, "", "[0]");
+  iree_tokenizer_postprocessor_t result;
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(
+      iree_make_cstring_view(json.c_str()), &result));
+  EXPECT_TRUE(result.has_pair);
+  EXPECT_EQ(iree_tokenizer_postprocessor_template_total_count(&result.pair),
+            0u);
+  iree_tokenizer_postprocessor_deinitialize(&result);
+}
+
+TEST(PostprocessorJson, RejectsAmbiguousOrMistypedContainers) {
+  for (
+      const char* json : {
+          R"({"type":"BertProcessing","cls":["a",1],"sep":["s",0],"cls":["b",2]})",
+          R"({"type":"Sequence","processors":"[]"})",
+          R"({"type":"Sequence","processors":[null]})",
+          R"({"type":"TemplateProcessing","single":"[]","pair":[],"special_tokens":{}})",
+          R"({"type":"TemplateProcessing","single":[],"pair":"[]","special_tokens":{}})",
+          R"({"type":"TemplateProcessing","single":[],"pair":[],"special_tokens":"{}"})",
+      }) {
+    SCOPED_TRACE(json);
+    iree_tokenizer_postprocessor_t result;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_tokenizer_huggingface_parse_postprocessor(
+                              iree_make_cstring_view(json), &result));
+    EXPECT_FALSE(result.has_pair);
+  }
+}
+
 TEST(PostprocessorJson, TemplateProcessingMaxPiecesExceeded) {
   // A template that exceeds MAX_PIECES.
   iree_tokenizer_postprocessor_t pp;
@@ -399,6 +570,41 @@ TEST(PostprocessorJson, SequenceByteLevelPlusTemplate) {
       pp.flags, IREE_TOKENIZER_POSTPROCESSOR_FLAG_ADD_PREFIX_SPACE));
 
   iree_tokenizer_postprocessor_deinitialize(&pp);
+}
+
+TEST(PostprocessorJson, NestedSequenceRetainsFlagsAndTemplate) {
+  iree_tokenizer_postprocessor_t result;
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(IREE_SV(R"({
+    "type":"Sequence","processors":[
+      {"type":"Sequence","processors":[
+        {"type":"ByteLevel","trim_offsets":true,"add_prefix_space":false}
+      ]},
+      {"type":"BertProcessing","cls":["c",1],"sep":["s",2]}
+    ]
+  })"),
+                                                                &result));
+  EXPECT_EQ(result.flags, IREE_TOKENIZER_POSTPROCESSOR_FLAG_TRIM_OFFSETS);
+  EXPECT_TRUE(result.has_pair);
+  EXPECT_EQ(result.pair.token_ids[0], 1);
+  EXPECT_EQ(result.pair.token_ids[1], 2);
+  EXPECT_EQ(result.pair.token_ids[2], 2);
+  iree_tokenizer_postprocessor_deinitialize(&result);
+}
+
+TEST(PostprocessorJson, SequenceCannotDiscardAnotherTemplate) {
+  iree_tokenizer_postprocessor_t result;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_UNIMPLEMENTED,
+      iree_tokenizer_huggingface_parse_postprocessor(IREE_SV(R"({
+    "type":"Sequence","processors":[
+      {"type":"BertProcessing","cls":["c",1],"sep":["s",2]},
+      {"type":"Sequence","processors":[
+        {"type":"BertProcessing","cls":["c",3],"sep":["s",4]}
+      ]}
+    ]
+  })"),
+                                                     &result));
+  EXPECT_FALSE(result.has_pair);
 }
 
 TEST(PostprocessorJson, SequenceByteLevelOnly) {

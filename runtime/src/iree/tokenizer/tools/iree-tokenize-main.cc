@@ -48,8 +48,8 @@ class TokenWriter {
       offsets_.resize(count_ + capacity, {SIZE_MAX, SIZE_MAX});
     }
     if (FLAG_type_ids) {
-      // An inactive template leaves type IDs untouched. Initializing them to
-      // zero would look like a successful assignment to sequence A.
+      // Start with a nonzero value so a missing write of the default type ID
+      // is visible to the reference checker.
       type_ids_.resize(count_);
       type_ids_.resize(count_ + capacity, UINT8_MAX);
     }

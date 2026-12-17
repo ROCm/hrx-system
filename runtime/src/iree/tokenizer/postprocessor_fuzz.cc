@@ -7,7 +7,7 @@
 // Fuzz target for postprocessor template processing.
 //
 // Tests the postprocessor against adversarial template configurations:
-// - Varied prefix/infix/suffix counts (0-7 each, clamped to MAX_PIECES)
+// - Raw and bounded prefix/infix/suffix counts
 // - Adversarial token IDs in templates
 // - Type ID assignment to model tokens
 // - State machine transitions (PREFIX -> SEQUENCE_A -> SUFFIX -> DONE)
@@ -25,11 +25,21 @@
 #include "iree/tokenizer/types.h"
 
 // Parse a template from fuzz data. Returns bytes consumed.
-static size_t parse_template(const uint8_t* data, size_t size,
+static size_t parse_template(const uint8_t* data, size_t size, bool is_pair,
                              iree_tokenizer_postprocessor_template_t* out) {
   memset(out, 0, sizeof(*out));
   if (size < 5) {
     return 0;
+  }
+
+  // Exercise admission with raw phase counts as well as valid templates.
+  // Leave the ID arrays zeroed when the requested counts exceed storage.
+  if ((data[3] & 0x80) &&
+      data[0] + data[1] + data[2] > IREE_TOKENIZER_POSTPROCESSOR_MAX_PIECES) {
+    out->prefix_count = data[0];
+    out->suffix_count = data[1];
+    out->infix_count = data[2];
+    return 4;
   }
 
   // Byte 0: prefix_count (0-7, clamped to max).
@@ -38,10 +48,10 @@ static size_t parse_template(const uint8_t* data, size_t size,
   uint8_t remaining =
       IREE_TOKENIZER_POSTPROCESSOR_MAX_PIECES - out->prefix_count;
   out->suffix_count = (remaining > 0) ? (data[1] % (remaining + 1)) : 0;
-  // Byte 2: infix_count (0 to remaining capacity).
+  // Byte 2: pair infix_count (0 to remaining capacity).
   remaining = IREE_TOKENIZER_POSTPROCESSOR_MAX_PIECES - out->prefix_count -
               out->suffix_count;
-  out->infix_count = (remaining > 0) ? (data[2] % (remaining + 1)) : 0;
+  out->infix_count = is_pair ? (data[2] % (remaining + 1)) : 0;
 
   // Byte 3: sequence type IDs.
   out->sequence_a_type_id = data[3] & 0x0F;
@@ -84,7 +94,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   //===--------------------------------------------------------------------===//
 
   iree_tokenizer_postprocessor_template_t single_template;
-  size_t consumed = parse_template(data, size, &single_template);
+  size_t consumed =
+      parse_template(data, size, /*is_pair=*/false, &single_template);
   if (consumed == 0) {
     return 0;
   }
@@ -98,7 +109,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   iree_tokenizer_postprocessor_template_t pair_template;
   memset(&pair_template, 0, sizeof(pair_template));
   if (test_pair && size >= 5) {
-    consumed = parse_template(data, size, &pair_template);
+    consumed = parse_template(data, size, /*is_pair=*/true, &pair_template);
     data += consumed;
     size -= consumed;
   }

@@ -1023,7 +1023,6 @@ iree_status_t iree_tokenizer_encode_state_initialize(
   }
   if (iree_status_is_ok(status)) {
     // Set up postprocessor state if ADD_SPECIAL_TOKENS is requested.
-    // The initializer is a no-op when the template has no special tokens.
     if (iree_all_bits_set(flags,
                           IREE_TOKENIZER_ENCODE_FLAG_ADD_SPECIAL_TOKENS)) {
       iree_tokenizer_postprocessor_encode_state_initialize(

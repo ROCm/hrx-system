@@ -272,6 +272,21 @@ TEST(Postprocessor, AddPrefixSpaceStored) {
   iree_tokenizer_postprocessor_deinitialize(&pp);
 }
 
+TEST(Postprocessor, OnlyThePairCanEmitAnInfix) {
+  const auto with_infix = MakeTemplate({}, {17}, {});
+  iree_tokenizer_postprocessor_t result;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_tokenizer_postprocessor_initialize(
+                            &with_infix, nullptr,
+                            IREE_TOKENIZER_POSTPROCESSOR_FLAG_NONE, &result));
+  const iree_tokenizer_postprocessor_template_t single = {};
+  IREE_ASSERT_OK(iree_tokenizer_postprocessor_initialize(
+      &single, &with_infix, IREE_TOKENIZER_POSTPROCESSOR_FLAG_NONE, &result));
+  EXPECT_EQ(result.pair.infix_count, 1);
+  EXPECT_EQ(result.pair.token_ids[0], 17);
+  iree_tokenizer_postprocessor_deinitialize(&result);
+}
+
 TEST(Postprocessor, ValidateMaxPiecesExceeded) {
   // Build a template that exceeds MAX_PIECES (7).
   iree_tokenizer_postprocessor_template_t too_many = {
@@ -302,6 +317,63 @@ TEST(Postprocessor, ValidatePairMaxPiecesExceeded) {
   iree_status_t status = iree_tokenizer_postprocessor_initialize(
       &single, &pair_too_many, IREE_TOKENIZER_POSTPROCESSOR_FLAG_NONE, &pp);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
+}
+
+TEST(Postprocessor, RejectsCountsBeforeNarrowingOrReadingIds) {
+  const uint8_t counts[][3] = {
+      {255, 0, 2},   {0, 255, 1},   {1, 0, 255},     {128, 128, 7},
+      {255, 255, 2}, {255, 9, 255}, {255, 255, 255},
+  };
+  const iree_tokenizer_postprocessor_template_t empty = {};
+  for (const auto& c : counts) {
+    const iree_tokenizer_postprocessor_template_t invalid = {
+        .prefix_count = c[0],
+        .infix_count = c[1],
+        .suffix_count = c[2],
+    };
+    const int total = c[0] + c[1] + c[2];
+    SCOPED_TRACE(total);
+    EXPECT_EQ(iree_tokenizer_postprocessor_template_total_count(&invalid),
+              total);
+    iree_tokenizer_postprocessor_t result;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_tokenizer_postprocessor_initialize(
+                              &invalid, nullptr,
+                              IREE_TOKENIZER_POSTPROCESSOR_FLAG_NONE, &result));
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_postprocessor_initialize(
+            &empty, &invalid, IREE_TOKENIZER_POSTPROCESSOR_FLAG_NONE, &result));
+    EXPECT_FALSE(result.has_pair);
+  }
+}
+
+TEST(Postprocessor, ChecksOnlyEmittedIds) {
+  auto single = MakeTemplate({INT32_MAX}, {}, {0});
+  single.token_ids[2] = -1;  // Unused storage.
+  auto pair = MakeTemplate({0, 1}, {2, 3}, {4, 5, INT32_MAX});
+  iree_tokenizer_postprocessor_t result;
+  IREE_ASSERT_OK(iree_tokenizer_postprocessor_initialize(
+      &single, &pair, IREE_TOKENIZER_POSTPROCESSOR_FLAG_NONE, &result));
+  EXPECT_EQ(result.single.token_ids[0], INT32_MAX);
+  EXPECT_EQ(result.pair.token_ids[6], INT32_MAX);
+  iree_tokenizer_postprocessor_deinitialize(&result);
+
+  for (auto& id : pair.token_ids) {
+    auto saved_id = id;
+    id = -1;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_postprocessor_initialize(
+            &single, &pair, IREE_TOKENIZER_POSTPROCESSOR_FLAG_NONE, &result));
+    EXPECT_FALSE(result.has_pair);
+    id = saved_id;
+  }
+  single.token_ids[1] = INT32_MIN;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_tokenizer_postprocessor_initialize(
+          &single, nullptr, IREE_TOKENIZER_POSTPROCESSOR_FLAG_NONE, &result));
 }
 
 TEST(Postprocessor, DeinitializeZeros) {
@@ -352,8 +424,9 @@ TEST(PostprocessorEncodeState, InitializeEmptyTemplate) {
   auto pp = MakePostprocessor(empty);
   iree_tokenizer_postprocessor_encode_state_initialize(&pp, &empty, &state);
 
-  EXPECT_EQ(state.phase, IREE_TOKENIZER_POSTPROCESSOR_PHASE_IDLE);
-  EXPECT_EQ(state.active_template, nullptr);
+  EXPECT_EQ(state.phase, IREE_TOKENIZER_POSTPROCESSOR_PHASE_SEQUENCE_A);
+  EXPECT_EQ(state.active_template, &empty);
+  EXPECT_FALSE(iree_tokenizer_postprocessor_encode_state_has_pending(&state));
 }
 
 TEST(PostprocessorEncodeState, InitializeWithPrefix) {
