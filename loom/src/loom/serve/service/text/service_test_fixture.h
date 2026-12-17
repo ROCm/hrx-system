@@ -86,6 +86,14 @@ class SourceTextServiceTest : public ::testing::Test {
 
   void TearDown() override;
 
+  // Advances a registration with demand from its first turn. The caller owns
+  // the terminal model even on failure and can inspect it before release.
+  static iree_status_t LoadWithDemand(loom_runtime_device_t* device,
+                                      loom_runtime_pool_t* pool,
+                                      const loom_serve_text_options_t& options,
+                                      iree_allocator_t host_allocator,
+                                      loom_serve_text_model_t** out_model);
+
   // Mutates a copied provider while retaining the actual source-model ABI.
   static void EditNativeProvider(const std::string& source_path,
                                  const std::string& target_path,
