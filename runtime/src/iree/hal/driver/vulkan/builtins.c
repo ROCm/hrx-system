@@ -11,12 +11,10 @@
 #include "iree/hal/driver/vulkan/executable.h"
 
 typedef struct iree_hal_vulkan_fill_constants_t {
-  // Word-aligned physical address as two 32-bit components.
+  // Physical address of the first useful byte, low word first.
   uint32_t base[2];
   // Source bytes aligned to the containing word.
   uint32_t pattern;
-  // Offset of the first useful byte within that word.
-  uint32_t offset;
   // Number of useful bytes per row.
   uint32_t row_length;
   // Byte displacement between adjacent rows.
@@ -25,7 +23,7 @@ typedef struct iree_hal_vulkan_fill_constants_t {
   uint32_t slice_stride;
 } iree_hal_vulkan_fill_constants_t;
 
-static_assert(sizeof(iree_hal_vulkan_fill_constants_t) == 28 &&
+static_assert(sizeof(iree_hal_vulkan_fill_constants_t) == 24 &&
                   sizeof(iree_hal_vulkan_fill_constants_t) <=
                       IREE_HAL_VULKAN_BUILTIN_ARGUMENT_SIZE,
               "push constant layout must match fill.loom");
@@ -41,19 +39,8 @@ iree_status_t iree_hal_vulkan_builtins_initialize(
           IREE_HAL_VULKAN_BUILTIN_ARGUMENT_SIZE,
       &out_builtins->pipeline_layout));
 
-  // Device scope covers a queue family with vulkanMemoryModel disabled and
-  // the entire device when vulkanMemoryModelDeviceScope is enabled. In
-  // between, only QueueFamily is legal for the shared partial-word atomics.
-  const bool requires_queue_family_scope =
-      iree_any_bit_set(enabled_features.general,
-                       IREE_HAL_VULKAN_FEATURE_ENABLE_VULKAN_MEMORY_MODEL) &&
-      !iree_any_bit_set(
-          enabled_features.general,
-          IREE_HAL_VULKAN_FEATURE_ENABLE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE);
   iree_status_t status = iree_hal_vulkan_create_builtin_pipeline(
-      syms, logical_device, out_builtins->pipeline_layout,
-      requires_queue_family_scope ? IREE_SV("fill_queue_family.spv")
-                                  : IREE_SV("fill.spv"),
+      syms, logical_device, out_builtins->pipeline_layout, IREE_SV("fill.spv"),
       &out_builtins->fill);
   const iree_hal_atomic_capabilities_t capabilities =
       iree_hal_vulkan_atomic_capabilities(enabled_features);
@@ -154,17 +141,25 @@ uint32_t iree_hal_vulkan_expand_fill_pattern(const void* pattern,
   return word;
 }
 
-// Each dimension fits both the remaining span and the Vulkan minimum grid.
+// Put the first byte of the pattern at |origin| within an aligned word.
+// Native fills use buffer-relative offsets. Shader stores use device addresses.
+static uint32_t iree_hal_vulkan_align_pattern(uint32_t pattern,
+                                              uint64_t origin) {
+  const uint32_t shift = (uint32_t)(origin & 3u) * 8;
+  return (pattern << shift) | (pattern >> ((32 - shift) & 31));
+}
+
+// Bound the total grid even for rectangles with many short rows.
+#define IREE_HAL_VULKAN_FILL_MAX_WORKGROUPS 8192u
+
 // HAL admission bounds the full span, so the product cannot overflow.
 static uint64_t iree_hal_vulkan_fill_tile_count(uint64_t count, uint64_t stride,
                                                 uint64_t remaining) {
-  count = iree_min(count, UINT64_C(65535));
   return (count - 1) * stride <= remaining ? count : 1 + remaining / stride;
 }
 
-// The last byte of a tile fits in a signed 32-bit access-chain displacement,
-// including up to three bytes before the origin. Splitting columns at a word
-// multiple preserves the pattern phase. Y and Z fit the Vulkan minimum grid.
+// A tile fits signed 32-bit displacements from its first useful byte.
+// Splitting columns at a word multiple preserves the pattern phase.
 static iree_hal_fill_region_t iree_hal_vulkan_fill_tile(
     const iree_hal_fill_region_t* region) {
   const uint64_t capacity = INT32_MAX - 3;
@@ -172,15 +167,16 @@ static iree_hal_fill_region_t iree_hal_vulkan_fill_tile(
   tile.row_length = iree_min(region->row_length, capacity);
   if (region->row_count > 1) {
     tile.row_count = iree_hal_vulkan_fill_tile_count(
-        region->row_count, region->target_strides.row_stride,
-        capacity - tile.row_length);
+        iree_min(region->row_count, IREE_HAL_VULKAN_FILL_MAX_WORKGROUPS),
+        region->target_strides.row_stride, capacity - tile.row_length);
   }
   if (region->slice_count > 1) {
     const uint64_t slice_length = iree_hal_transfer_range_length(
         tile.row_length, tile.row_count, 1, &region->target_strides);
     tile.slice_count = iree_hal_vulkan_fill_tile_count(
-        region->slice_count, region->target_strides.slice_stride,
-        capacity - slice_length);
+        iree_min(region->slice_count,
+                 IREE_HAL_VULKAN_FILL_MAX_WORKGROUPS / tile.row_count),
+        region->target_strides.slice_stride, capacity - slice_length);
   }
   return tile;
 }
@@ -190,9 +186,8 @@ static void iree_hal_vulkan_dispatch_fill(
     VkPipelineLayout layout, VkDeviceAddress address, uint32_t pattern,
     const iree_hal_fill_region_t* tile) {
   const iree_hal_vulkan_fill_constants_t constants = {
-      .base = {(uint32_t)address & ~3u, (uint32_t)(address >> 32)},
+      .base = {(uint32_t)address, (uint32_t)(address >> 32)},
       .pattern = pattern,
-      .offset = (uint32_t)address & 3u,
       .row_length = (uint32_t)tile->row_length,
       .row_stride =
           tile->row_count > 1 ? (uint32_t)tile->target_strides.row_stride : 0,
@@ -204,10 +199,14 @@ static void iree_hal_vulkan_dispatch_fill(
                           VK_SHADER_STAGE_COMPUTE_BIT,
                           sizeof(iree_hal_vulkan_bda_dispatch_root_v1_t),
                           sizeof(constants), &constants);
-  // A row may start anywhere within its first word. Wide rows iterate with
-  // a grid stride in X. Each Y/Z invocation pair owns one row.
-  const uint32_t words = (constants.row_length + 6u) / 4u;
-  const uint32_t groups = iree_min((words + 63u) / 64u, 256u);
+  // The first group in X handles both edges. Each group writes 64 whole
+  // words per pass, striding over wide rows within the remaining grid budget.
+  const uint32_t words = iree_max(1u, constants.row_length / 4u);
+  uint32_t groups = iree_min((words + 63u) / 64u, 256u);
+  const uint32_t rows = (uint32_t)(tile->row_count * tile->slice_count);
+  if (groups * rows > IREE_HAL_VULKAN_FILL_MAX_WORKGROUPS) {
+    groups = IREE_HAL_VULKAN_FILL_MAX_WORKGROUPS / rows;
+  }
   iree_vkCmdDispatch(IREE_VULKAN_DEVICE(syms), command_buffer, groups,
                      (uint32_t)tile->row_count, (uint32_t)tile->slice_count);
 }
@@ -223,8 +222,8 @@ static void iree_hal_vulkan_record_fill_tiles(
     for (uint64_t y = 0; y < region->row_count; y += part.row_count) {
       part.row_count = iree_min(tile.row_count, region->row_count - y);
       const VkDeviceAddress row_address =
-          origin + (z ? z * region->target_strides.slice_stride : 0) +
-          (y ? y * region->target_strides.row_stride : 0);
+          origin + z * region->target_strides.slice_stride +
+          y * region->target_strides.row_stride;
       for (uint64_t x = 0; x < region->row_length; x += part.row_length) {
         part.row_length = iree_min(tile.row_length, region->row_length - x);
         iree_hal_vulkan_dispatch_fill(syms, command_buffer, layout,
@@ -287,12 +286,13 @@ static void iree_hal_vulkan_record_fill_row(
   if (range.body) {
     iree_vkCmdFillBuffer(IREE_VULKAN_DEVICE(syms), command_buffer,
                          target.handle, target.offset + range.head, range.body,
-                         pattern);
+                         iree_hal_vulkan_align_pattern(pattern, target.offset));
   }
   if (!range.head && !range.tail) {
     return;
   }
   if (!staging) {
+    pattern = iree_hal_vulkan_align_pattern(pattern, target.address);
     iree_vkCmdBindPipeline(IREE_VULKAN_DEVICE(syms), command_buffer,
                            VK_PIPELINE_BIND_POINT_COMPUTE, builtins->fill);
   }
@@ -319,20 +319,14 @@ void iree_hal_vulkan_builtins_record_fill(
     iree_hal_vulkan_resolved_buffer_t target, uint32_t pattern,
     const iree_hal_fill_region_t* region,
     const iree_hal_vulkan_resolved_buffer_t* staging) {
-  // A subspan may shift the origin within a word. Every used stride is a
-  // multiple of the pattern width, so one rotation works for all rows.
-  const uint32_t shift = (uint32_t)(target.offset & 3u) * 8;
-  pattern = (pattern << shift) | (pattern >> ((32 - shift) & 31));
-  if (iree_hal_transfer_range_is_linear(region->row_length, region->row_count,
-                                        region->slice_count,
-                                        &region->target_strides)) {
-    const VkDeviceSize length =
-        region->row_length * region->row_count * region->slice_count;
+  if (region->row_count == 1 && region->slice_count == 1) {
     iree_hal_vulkan_record_fill_row(syms, command_buffer, builtins, target,
-                                    length, pattern, staging);
+                                    region->row_length, pattern, staging);
     return;
   }
   if (!staging) {
+    // Every used stride is a multiple of the pattern width.
+    pattern = iree_hal_vulkan_align_pattern(pattern, target.address);
     iree_vkCmdBindPipeline(IREE_VULKAN_DEVICE(syms), command_buffer,
                            VK_PIPELINE_BIND_POINT_COMPUTE, builtins->fill);
     iree_hal_vulkan_record_fill_tiles(syms, command_buffer,
@@ -343,8 +337,8 @@ void iree_hal_vulkan_builtins_record_fill(
   for (uint64_t z = 0; z < region->slice_count; ++z) {
     for (uint64_t y = 0; y < region->row_count; ++y) {
       iree_hal_vulkan_resolved_buffer_t row = target;
-      row.offset += (z ? z * region->target_strides.slice_stride : 0) +
-                    (y ? y * region->target_strides.row_stride : 0);
+      row.offset += z * region->target_strides.slice_stride +
+                    y * region->target_strides.row_stride;
       iree_hal_vulkan_record_fill_row(syms, command_buffer, builtins, row,
                                       region->row_length, pattern, staging);
     }
@@ -356,7 +350,7 @@ void iree_hal_vulkan_builtins_record_update(
     const iree_hal_vulkan_builtins_t* builtins, VkCommandBuffer command_buffer,
     iree_hal_vulkan_resolved_buffer_t target, const uint8_t* source,
     VkDeviceSize length) {
-  const iree_hal_vulkan_word_range_t range =
+  iree_hal_vulkan_word_range_t range =
       iree_hal_vulkan_split_words(target.offset, length);
   if (range.body) {
     static_assert(IREE_HAL_COMMAND_BUFFER_MAX_UPDATE_SIZE <= 65536,
@@ -370,17 +364,24 @@ void iree_hal_vulkan_builtins_record_update(
   }
   iree_vkCmdBindPipeline(IREE_VULKAN_DEVICE(syms), command_buffer,
                          VK_PIPELINE_BIND_POINT_COMPUTE, builtins->fill);
+  // Up to four inline bytes fit in one dispatch even across a word boundary.
+  if (!range.body && length <= sizeof(uint32_t)) {
+    range.head = (uint32_t)length;
+    range.tail = 0;
+  }
   if (range.head) {
     uint32_t word = 0;
-    memcpy((uint8_t*)&word + (target.offset & 3u), source, range.head);
+    memcpy(&word, source, range.head);
+    word = iree_hal_vulkan_align_pattern(word, target.address);
     iree_hal_vulkan_record_fill_edge(syms, command_buffer, builtins, target, 0,
                                      range.head, word, NULL);
   }
   if (range.tail) {
+    const VkDeviceSize offset = length - range.tail;
     uint32_t word = 0;
-    memcpy(&word, source + length - range.tail, range.tail);
+    memcpy(&word, source + offset, range.tail);
+    word = iree_hal_vulkan_align_pattern(word, target.address + offset);
     iree_hal_vulkan_record_fill_edge(syms, command_buffer, builtins, target,
-                                     length - range.tail, range.tail, word,
-                                     NULL);
+                                     offset, range.tail, word, NULL);
   }
 }

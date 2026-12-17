@@ -67,7 +67,7 @@ needs neither Loom nor an external shader compiler.
 | --- | --- | --- |
 | `timestamp_resolve.loom` | `timestamp_resolve` | Scatter query results to the published destination addresses. |
 | `atomic.loom` | `atomic_32`, `atomic_64` | Wait on or update device memory. Both require the Vulkan memory model and device scope. The wide image also requires `shaderBufferInt64Atomics`. |
-| `fill.loom` | `fill`, `fill_queue_family` | Fill strided regions and patch partial words for fills and updates. Each device uses one image. |
+| `fill.loom` | `fill` | Fill strided regions and write the unaligned edges of fills and inline updates. |
 
 Each atomic image links one root, `@atomic_32` or `@atomic_64`, and exports
 it as `main`. The root fixes the types of the value and mask in the push
@@ -79,17 +79,26 @@ to borrow the query results and destination table for each batch. Each active
 invocation loads an address and a tick, then borrows exactly eight bytes at
 that address for the store. Both values stay in word pairs throughout.
 
-Timestamp and transfer programs work without `shaderInt64`. Partial transfer
-words use atomic compare-exchange to preserve neighboring bytes. An imported
-device can enable `vulkanMemoryModel` without `vulkanMemoryModelDeviceScope`.
-Only that combination uses `fill_queue_family`. In the other configurations
-the [Vulkan scope rules](https://docs.vulkan.org/spec/latest/chapters/shaders.html#shaders-scope-queue-family)
-allow `Device` scope, which covers the queue family when the memory model is
-disabled.
+Independent transfers may access different bytes of one word. Even atomic
+compare-exchange on the word would race with a native copy of a neighboring
+byte. The fill shader stores whole words inside each row and individual bytes
+at its edges. It never reads the destination or accesses padding. It takes
+the resolved byte address at replay, so the same commands can run with
+different subspan alignments. The shader uses 32-bit arithmetic and works
+with or without the Vulkan memory model.
+
+Linear fills and inline updates use native commands for the aligned
+interior. Transfer-only queues use native copies for unaligned edges.
+Buffer-to-buffer copies always use native byte ranges.
 
 With the driver enabled, the CPU tests validate each SPIR-V image and check
 the embedded capabilities, entry points, workgroup sizes, and push layouts.
 The driver CTS exercises the programs on a device.
+
+For validation, use a layer with the [SPIRV-Tools fix for narrow storage
+pointers](https://github.com/KhronosGroup/SPIRV-Tools/pull/7035), included
+in Vulkan SDK 1.4.370.0. Older validators may incorrectly require the
+`Int8` arithmetic capability for a pointer to a byte.
 
 ```bash
 iree-bazel-test --config=asan \

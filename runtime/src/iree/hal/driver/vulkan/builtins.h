@@ -24,7 +24,7 @@ extern "C" {
 struct iree_hal_vulkan_builtins_t {
   // Shared BDA layout with no descriptor sets.
   VkPipelineLayout pipeline_layout;
-  // Strided fills and partial-word patches for fills and updates.
+  // Strided fills and byte stores at the edges of fills and inline updates.
   VkPipeline fill;
   // Device-scope 32-bit memory operations, or VK_NULL_HANDLE.
   VkPipeline atomic_32;
@@ -53,9 +53,44 @@ void iree_hal_vulkan_builtins_record_copy_region(
 uint32_t iree_hal_vulkan_expand_fill_pattern(const void* pattern,
                                              iree_host_size_t pattern_length);
 
-// Records a fill of admitted geometry. Transfer-only queues pass |staging|,
+// Every row repeats the same pattern and ends on a pattern boundary. Fold
+// adjacent rows or interleaved slices into contiguous runs in either order.
+// Each pass eliminates one dimension without including any padding. Unused
+// strides are zero so every returned boundary participates in alignment.
+static inline iree_hal_fill_region_t iree_hal_vulkan_coalesce_fill_region(
+    const iree_hal_fill_region_t* region) {
+  iree_hal_fill_region_t runs = {
+      .row_length = region->row_length,
+      .row_count = region->row_count,
+      .slice_count = region->slice_count,
+      .target_strides =
+          {
+              .row_stride =
+                  region->row_count > 1 ? region->target_strides.row_stride : 0,
+              .slice_stride = region->slice_count > 1
+                                  ? region->target_strides.slice_stride
+                                  : 0,
+          },
+  };
+  for (int i = 0; i < 2; ++i) {
+    if (runs.target_strides.row_stride == runs.row_length) {
+      runs.row_length *= runs.row_count;
+      runs.row_count = 1;
+      runs.target_strides.row_stride = 0;
+    } else if (runs.target_strides.slice_stride == runs.row_length) {
+      runs.row_length *= runs.slice_count;
+      runs.slice_count = 1;
+      runs.target_strides.slice_stride = 0;
+    } else {
+      break;
+    }
+  }
+  return runs;
+}
+
+// Records a coalesced fill region. Transfer-only queues pass |staging|,
 // with two copies of |pattern| when any edge requires a byte copy. Compute
-// queues pass NULL and patch partial words through |target|'s device address.
+// queues pass NULL and store edge bytes through |target|'s device address.
 void iree_hal_vulkan_builtins_record_fill(
     const iree_hal_vulkan_device_syms_t* syms,
     const iree_hal_vulkan_builtins_t* builtins, VkCommandBuffer command_buffer,

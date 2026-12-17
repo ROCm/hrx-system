@@ -55,7 +55,7 @@ typedef struct iree_hal_vulkan_command_fill_buffer_t {
   iree_hal_buffer_ref_t target_ref;
 
   // Byte offset of repeated pattern data in the transfer staging buffer, or
-  // IREE_DEVICE_SIZE_MAX when this command uses compute edge patches.
+  // IREE_DEVICE_SIZE_MAX when a shader can store unaligned edges directly.
   iree_device_size_t staging_offset;
 
   // Four captured pattern bytes, repeated from the first byte of each row.
@@ -73,7 +73,7 @@ typedef struct iree_hal_vulkan_command_update_buffer_t {
   iree_hal_buffer_ref_t target_ref;
 
   // Byte offset of source data in the transfer staging buffer, or
-  // IREE_DEVICE_SIZE_MAX when this command uses native update commands.
+  // IREE_DEVICE_SIZE_MAX when this command records source bytes inline.
   iree_device_size_t staging_offset;
 
   // Number of bytes copied into source_data.
@@ -3012,9 +3012,9 @@ static iree_status_t iree_hal_vulkan_command_buffer_fill_buffer(
       iree_hal_vulkan_command_buffer_cast(base_command_buffer);
   IREE_RETURN_IF_ERROR(iree_hal_vulkan_command_buffer_validate_recording_state(
       command_buffer, IREE_SV("fill_buffer")));
-  const bool rectangular = !iree_hal_transfer_range_is_linear(
-      region->row_length, region->row_count, region->slice_count,
-      &region->target_strides);
+  const iree_hal_fill_region_t runs =
+      iree_hal_vulkan_coalesce_fill_region(region);
+  const bool rectangular = runs.row_count > 1 || runs.slice_count > 1;
   IREE_RETURN_IF_ERROR(iree_hal_vulkan_command_buffer_track_buffer_ref(
       command_buffer, target_ref));
   iree_host_size_t record_length = 0;
@@ -3022,7 +3022,7 @@ static iree_status_t iree_hal_vulkan_command_buffer_fill_buffer(
   IREE_RETURN_IF_ERROR(iree_hal_vulkan_command_buffer_ensure_command_capacity(
       command_buffer,
       sizeof(iree_hal_vulkan_command_fill_buffer_t) +
-          (rectangular ? sizeof(*region) : 0),
+          (rectangular ? sizeof(runs) : 0),
       &record_length, &payload_offset));
   iree_device_size_t staging_offset = IREE_DEVICE_SIZE_MAX;
   iree_device_size_t staging_length = command_buffer->transfer_staging_length;
@@ -3045,7 +3045,7 @@ static iree_status_t iree_hal_vulkan_command_buffer_fill_buffer(
       iree_hal_vulkan_expand_fill_pattern(pattern, pattern_length);
   fill_buffer->rectangular = rectangular;
   if (rectangular) {
-    memcpy(fill_buffer + 1, region, sizeof(*region));
+    memcpy(fill_buffer + 1, &runs, sizeof(runs));
   }
   command_buffer->transfer_staging_length = staging_length;
   command_buffer->has_binding_dependent_native_commands |= !target_ref.buffer;

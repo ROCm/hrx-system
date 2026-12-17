@@ -3171,7 +3171,8 @@ static iree_status_t iree_hal_vulkan_queue_record_transfer_fill(
   iree_hal_vulkan_resolved_buffer_t target;
   IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve(
       operation->fill.target_buffer, operation->fill.target_offset, &target));
-  const iree_hal_fill_region_t* region = operation->fill.region;
+  const iree_hal_fill_region_t runs =
+      iree_hal_vulkan_coalesce_fill_region(operation->fill.region);
   const uint32_t pattern = iree_hal_vulkan_expand_fill_pattern(
       operation->fill.pattern, operation->fill.pattern_length);
   const bool staged =
@@ -3180,17 +3181,9 @@ static iree_status_t iree_hal_vulkan_queue_record_transfer_fill(
   if (staged) {
     // The native fill handles whole words. Only prepare the scratch slot
     // when a transfer-only queue needs to copy bytes at a row boundary.
-    const uint64_t row_stride =
-        region->row_count > 1 ? region->target_strides.row_stride : 0;
-    const uint64_t slice_stride =
-        region->slice_count > 1 ? region->target_strides.slice_stride : 0;
-    const uint64_t boundaries =
-        iree_hal_transfer_range_is_linear(region->row_length, region->row_count,
-                                          region->slice_count,
-                                          &region->target_strides)
-            ? iree_hal_transfer_operation_length(operation)
-            : region->row_length | row_stride | slice_stride;
-    if ((target.offset | boundaries) & 3u) {
+    if ((target.offset | runs.row_length | runs.target_strides.row_stride |
+         runs.target_strides.slice_stride) &
+        3u) {
       const iree_hal_vulkan_queue_command_buffer_lease_t* lease =
           &submission->native_command_buffer_lease;
       IREE_RETURN_IF_ERROR(iree_hal_vulkan_buffer_resolve(
@@ -3203,7 +3196,7 @@ static iree_status_t iree_hal_vulkan_queue_record_transfer_fill(
   }
   iree_hal_vulkan_builtins_record_fill(
       &queue->syms, queue->builtins, submission->native_command_buffer, target,
-      pattern, region, staged ? &staging : NULL);
+      pattern, &runs, staged ? &staging : NULL);
   return iree_ok_status();
 }
 

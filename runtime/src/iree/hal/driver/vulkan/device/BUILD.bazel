@@ -27,13 +27,6 @@ loom_target_profile(
 )
 
 loom_target_profile(
-    name = "vulkan",
-    family = "spirv",
-    selector = "vulkan1.3+bda",
-    target_compatible_with = _VULKAN,
-)
-
-loom_target_profile(
     name = "device_atomics",
     family = "spirv",
     selector = "vulkan1.3+bda+device-atomics",
@@ -44,7 +37,6 @@ _IMAGES = {
     "atomic_32": ("atomic.loom", "@atomic_32", ":device_atomics"),
     "atomic_64": ("atomic.loom", "@atomic_64", ":device_atomics"),
     "fill": ("fill.loom", "@main", ":glsl450"),
-    "fill_queue_family": ("fill.loom", "@main", ":vulkan"),
     "timestamp_resolve": ("timestamp_resolve.loom", "@main", ":glsl450"),
 }
 
