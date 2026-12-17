@@ -38,7 +38,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "iree/base/assert.h"
+#include "iree/base/internal/decimal.h"
 
 //===----------------------------------------------------------------------===//
 // Portable math (no libm dependency)
@@ -726,18 +726,6 @@ typedef union {
   uint64_t bits;
 } iree_printf_double_bits_t;
 
-// Base-10 big integer used only while extracting exact floating-point digits.
-// The largest coefficient is (2^53-1)*5^1074, which has 767 decimal digits
-// and therefore fits in 86 base-1e9 limbs.
-#define IREE_PRINTF_BIGINT_BASE UINT32_C(1000000000)
-#define IREE_PRINTF_BIGINT_MAX_LIMBS 86
-typedef struct iree_printf_bigint_t {
-  // Little-endian base-1e9 digits of the nonnegative coefficient.
-  uint32_t limbs[IREE_PRINTF_BIGINT_MAX_LIMBS];
-  // Populated extent, including one limb for zero.
-  int limb_count;
-} iree_printf_bigint_t;
-
 typedef struct iree_printf_decimal_digits_t {
   // Rounded significant digits, with no leading zeros.
   uint64_t significand;
@@ -745,38 +733,12 @@ typedef struct iree_printf_decimal_digits_t {
   int exponent;
 } iree_printf_decimal_digits_t;
 
-static void iree_printf_bigint_initialize(uint64_t value,
-                                          iree_printf_bigint_t* out_value) {
-  out_value->limbs[0] = (uint32_t)(value % IREE_PRINTF_BIGINT_BASE);
-  out_value->limb_count = 1;
-  value /= IREE_PRINTF_BIGINT_BASE;
-  while (value != 0) {
-    IREE_ASSERT_LT(out_value->limb_count, IREE_PRINTF_BIGINT_MAX_LIMBS);
-    out_value->limbs[out_value->limb_count++] =
-        (uint32_t)(value % IREE_PRINTF_BIGINT_BASE);
-    value /= IREE_PRINTF_BIGINT_BASE;
-  }
-}
-
-static void iree_printf_bigint_multiply_small(iree_printf_bigint_t* value,
-                                              uint32_t multiplier) {
-  uint64_t carry = 0;
-  for (int i = 0; i < value->limb_count; ++i) {
-    const uint64_t product = (uint64_t)value->limbs[i] * multiplier + carry;
-    value->limbs[i] = (uint32_t)(product % IREE_PRINTF_BIGINT_BASE);
-    carry = product / IREE_PRINTF_BIGINT_BASE;
-  }
-  if (carry != 0) {
-    IREE_ASSERT_LT(value->limb_count, IREE_PRINTF_BIGINT_MAX_LIMBS);
-    value->limbs[value->limb_count++] = (uint32_t)carry;
-  }
-}
-
-static uint32_t iree_printf_bigint_divide_by_10(iree_printf_bigint_t* value) {
+static uint32_t iree_printf_coefficient_divide_by_10(
+    iree_decimal_coefficient_t* value) {
   uint64_t remainder = 0;
   for (int i = value->limb_count - 1; i >= 0; --i) {
     const uint64_t dividend =
-        remainder * IREE_PRINTF_BIGINT_BASE + value->limbs[i];
+        remainder * IREE_DECIMAL_LIMB_BASE + value->limbs[i];
     value->limbs[i] = (uint32_t)(dividend / 10);
     remainder = dividend % 10;
   }
@@ -786,23 +748,11 @@ static uint32_t iree_printf_bigint_divide_by_10(iree_printf_bigint_t* value) {
   return (uint32_t)remainder;
 }
 
-static int iree_printf_bigint_decimal_digit_count(
-    const iree_printf_bigint_t* value) {
-  IREE_ASSERT_GT(value->limb_count, 0);
-  IREE_ASSERT_LE(value->limb_count, IREE_PRINTF_BIGINT_MAX_LIMBS);
-  uint32_t leading_limb = value->limbs[value->limb_count - 1];
-  int leading_digit_count = 1;
-  while (leading_limb >= 10) {
-    leading_limb /= 10;
-    ++leading_digit_count;
-  }
-  return (value->limb_count - 1) * 9 + leading_digit_count;
-}
-
-static uint64_t iree_printf_bigint_to_u64(const iree_printf_bigint_t* value) {
+static uint64_t iree_printf_coefficient_to_u64(
+    const iree_decimal_coefficient_t* value) {
   uint64_t result = 0;
   for (int i = value->limb_count - 1; i >= 0; --i) {
-    result = result * IREE_PRINTF_BIGINT_BASE + value->limbs[i];
+    result = result * IREE_DECIMAL_LIMB_BASE + value->limbs[i];
   }
   return result;
 }
@@ -810,7 +760,7 @@ static uint64_t iree_printf_bigint_to_u64(const iree_printf_bigint_t* value) {
 // Converts a positive finite binary64 value to an exact integer coefficient
 // times 10^-scale. The returned scale is zero for integral input.
 static int iree_printf_extract_decimal_coefficient(
-    double value, iree_printf_bigint_t* out_coefficient) {
+    double value, iree_decimal_coefficient_t* out_coefficient) {
   iree_printf_double_bits_t representation = {.value = value};
   const int exponent_bits = (int)((representation.bits >> 52) & 0x7FF);
   uint64_t coefficient = representation.bits & UINT64_C(0x000FFFFFFFFFFFFF);
@@ -820,27 +770,8 @@ static int iree_printf_extract_decimal_coefficient(
     binary_exponent = exponent_bits - 1023 - 52;
   }
 
-  // Remove powers of two from the coefficient before constructing the exact
-  // decimal form. This reduces DBL_MIN from 1074 multiplications by five to
-  // 1022 and makes exact powers of two particularly cheap.
-  while ((coefficient & 1) == 0) {
-    coefficient >>= 1;
-    ++binary_exponent;
-  }
-
-  iree_printf_bigint_initialize(coefficient, out_coefficient);
-  int decimal_scale = 0;
-  if (binary_exponent >= 0) {
-    for (int i = 0; i < binary_exponent; ++i) {
-      iree_printf_bigint_multiply_small(out_coefficient, 2);
-    }
-  } else {
-    decimal_scale = -binary_exponent;
-    for (int i = 0; i < decimal_scale; ++i) {
-      iree_printf_bigint_multiply_small(out_coefficient, 5);
-    }
-  }
-  return decimal_scale;
+  return iree_decimal_expand_binary(coefficient, binary_exponent,
+                                    out_coefficient);
 }
 
 // Extracts |significant_digit_count| correctly-rounded decimal digits and the
@@ -848,13 +779,13 @@ static int iree_printf_extract_decimal_coefficient(
 // coefficient keeps serialization independent of floating-point scaling.
 static iree_printf_decimal_digits_t iree_printf_extract_significant_digits(
     double value, int significant_digit_count) {
-  iree_printf_bigint_t decimal_coefficient;
+  iree_decimal_coefficient_t decimal_coefficient;
   const int decimal_scale =
       iree_printf_extract_decimal_coefficient(value, &decimal_coefficient);
 
   iree_printf_decimal_digits_t result = {0};
   const int decimal_digit_count =
-      iree_printf_bigint_decimal_digit_count(&decimal_coefficient);
+      iree_decimal_digit_count(&decimal_coefficient);
   result.exponent = decimal_digit_count - decimal_scale - 1;
   const int discarded_digit_count =
       decimal_digit_count - significant_digit_count;
@@ -863,7 +794,7 @@ static iree_printf_decimal_digits_t iree_printf_extract_significant_digits(
   if (discarded_digit_count > 0) {
     for (int i = 0; i < discarded_digit_count; ++i) {
       const uint32_t discarded_digit =
-          iree_printf_bigint_divide_by_10(&decimal_coefficient);
+          iree_printf_coefficient_divide_by_10(&decimal_coefficient);
       if (i + 1 == discarded_digit_count) {
         round_digit = discarded_digit;
       } else {
@@ -872,7 +803,7 @@ static iree_printf_decimal_digits_t iree_printf_extract_significant_digits(
     }
   }
 
-  uint64_t significand = iree_printf_bigint_to_u64(&decimal_coefficient);
+  uint64_t significand = iree_printf_coefficient_to_u64(&decimal_coefficient);
   for (int i = discarded_digit_count; i < 0; ++i) {
     significand *= 10;
   }
@@ -1050,15 +981,14 @@ static int iree_printf_format_fixed(char* buffer, double value, int precision,
     // Fixed notation includes every integral digit, not just the 17 digits
     // sufficient for round-trip notation. These values have no binary
     // fractional bits, so their exact decimal coefficient needs no scaling.
-    iree_printf_bigint_t coefficient;
+    iree_decimal_coefficient_t coefficient;
     iree_printf_extract_decimal_coefficient(integral_part, &coefficient);
-    const int digit_count =
-        iree_printf_bigint_decimal_digit_count(&coefficient);
+    const int digit_count = iree_decimal_digit_count(&coefficient);
     int cursor = position + digit_count;
     while (cursor > position) {
       --cursor;
       buffer[cursor] =
-          '0' + (char)iree_printf_bigint_divide_by_10(&coefficient);
+          '0' + (char)iree_printf_coefficient_divide_by_10(&coefficient);
     }
     position += digit_count;
   }
