@@ -9,7 +9,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["tokenizers==0.23.3", "huggingface-hub>=1"]
 # ///
-r"""Compare token IDs and decoded text with Hugging Face tokenizers.
+r"""Compare token IDs, source spans, type IDs and text with Hugging Face tokenizers.
 
 Both libraries load the same tokenizer.json. In dev mode the reference
 calculates each expected result. In verify mode the corpus supplies it.
@@ -40,19 +40,21 @@ import shutil
 import tempfile
 import unicodedata
 from collections.abc import Iterator
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 
 import smoketest
 
 
-def tokenizer_file(model, directory):
+def tokenizer_file(model, asset, directory):
     """Retrieve the original JSON or convert a legacy vocabulary in directory."""
-    from huggingface_hub import hf_hub_download
+    if asset:
+        # Converting another vocabulary cannot reproduce a pinned file.
+        return smoketest.download_json(model, asset)
     from huggingface_hub.errors import RemoteEntryNotFoundError
 
     try:
-        return Path(hf_hub_download(repo_id=model, filename="tokenizer.json"))
+        return smoketest.download_json(model, {})
     except RemoteEntryNotFoundError:
         # Older repositories provide vocabulary files instead of tokenizer.json.
         try:
@@ -76,9 +78,56 @@ def load_reference(path):
     from tokenizers import Tokenizer
 
     tokenizer = Tokenizer.from_file(str(path))
-    # The native API processes independent inputs. Do not pad to batch length.
+    # The native API processes complete, independent inputs.
     tokenizer.no_padding()
+    tokenizer.no_truncation()
     return tokenizer
+
+
+def byte_offsets(entry, text):
+    """Translate HF's character spans in each sequence to source UTF-8 bytes."""
+    sequences = (text,) if isinstance(text, str) else text
+    positions = [
+        list(itertools.accumulate((len(c.encode()) for c in s), initial=0))
+        for s in sequences
+    ]
+    spans = []
+    # Use sequence_ids. A template can assign type ID 0 to *both* sequences.
+    for sequence, (start, end) in zip(entry.sequence_ids, entry.offsets, strict=True):
+        if sequence is None:
+            if start or end:
+                raise ValueError("reference span without a source sequence")
+            spans.append([0, 0])
+        else:
+            spans.append([positions[sequence][start], positions[sequence][end]])
+    return spans
+
+
+def reference_outputs(reference, options, inputs):
+    if options.decode_special is not None:
+        return [
+            {"text": text}
+            for text in reference.decode_batch(
+                inputs, skip_special_tokens=not options.decode_special
+            )
+        ]
+    # HF can suppress special spellings only. IREE also suppresses ordinary
+    # added tokens. Report differences under that policy without changing IDs.
+    reference.encode_special_tokens = not options.match_special
+    entries = reference.encode_batch(inputs, add_special_tokens=options.special)
+    if len(entries) != len(inputs):
+        raise ValueError(
+            f"reference returned {len(entries)} encodings for {len(inputs)} inputs"
+        )
+    outputs = []
+    for text, entry in zip(inputs, entries, strict=True):
+        output = {"ids": entry.ids}
+        if options.offsets:
+            output["offsets"] = byte_offsets(entry, text)
+        if options.type_ids:
+            output["type_ids"] = entry.type_ids
+        outputs.append(output)
+    return outputs
 
 
 def generator_custom_text() -> Iterator[str]:
@@ -254,14 +303,46 @@ def generate(name, seed, limit, tokenizer):
             yield form.format(x=x, y=y, l=left, r=right)
 
 
-def check_model(args, config, result):
+def save_failures(tests, failures):
+    """Append replayable cases, deduplicating by request and comparison policy."""
+
+    def requests(cases):
+        for options, group, inputs in smoketest.batches(cases):
+            for test, value in zip(group, inputs, strict=True):
+                key = tuple(value) if isinstance(value, list) else value
+                yield (options, key), test
+
+    existing = dict(requests(tests))
+    replay = []
+    for failure in failures:
+        test = {k: v for k, v in failure.items() if k not in ("expected", "actual")}
+        test.update({f"golden_{k}": v for k, v in failure["expected"].items()})
+        replay.append(test)
+    for key, test in requests(replay):
+        if key not in existing:
+            tests.append(test)
+            existing[key] = test
+        elif any(
+            existing[key].get(k) != v
+            for k, v in test.items()
+            if k.startswith("golden_")
+        ):
+            raise ValueError(
+                f"{existing[key]['name']} has a conflicting golden for {test['name']}"
+            )
+
+
+def check_model(args, corpus, result):
     """Check saved or generated cases, keeping the exact mismatch for replay."""
     name = result.model
+    config = corpus["models"][name]
+    asset = result.assets.get(name)
     with tempfile.TemporaryDirectory() as directory:
         if args.tokenizer_cache:
             path = smoketest.cached_json(args.tokenizer_cache, name)
         else:
-            path = tokenizer_file(name, directory)
+            path = tokenizer_file(name, asset, directory)
+        smoketest.check_asset(path, asset)
         if args.save_tokenizers:
             args.save_tokenizers.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, smoketest.cached_json(args.save_tokenizers, name))
@@ -278,46 +359,11 @@ def check_model(args, config, result):
         else:
             tests = config["tests"]
 
-        for field, special, group, inputs in smoketest.batches(tests):
-            encode = field == "input"
-            if reference is None:
-                expected = smoketest.goldens(group)
-            elif encode:
-                expected = [
-                    entry.ids
-                    for entry in reference.encode_batch(
-                        inputs, add_special_tokens=special
-                    )
-                ]
-            else:
-                expected = reference.decode_batch(inputs, skip_special_tokens=special)
-            # add_special_tokens selects the HF template. Literal added tokens
-            # still match in both libraries with template insertion disabled.
-            actual = smoketest.tokenize(
-                args.iree_tokenize,
-                path,
-                inputs,
-                special=special if encode else False,
-                decode_special=not encode and not special,
-            )
-            result.compare(group, expected, actual, args.verbose, args.update_goldens)
-
-        if args.fuzz_add_failures:
-            existing = {
-                t["input"]
-                for t in config["tests"]
-                if "input" in t and t.get("add_special_tokens", True)
-            }
-            for failure in result.failures:
-                if failure["input"] not in existing:
-                    config["tests"].append(
-                        {
-                            "name": failure["name"],
-                            "input": failure["input"],
-                            "golden_ids": failure["expected"]["ids"],
-                        }
-                    )
-                    existing.add(failure["input"])
+        smoketest.check_cases(
+            args, result, tests, {"": path}, partial(reference_outputs, reference)
+        )
+        if args.fuzz_add_failures and result.failures:
+            save_failures(config["tests"], result.failures)
 
 
 def main(argv=None):
@@ -353,7 +399,7 @@ def main(argv=None):
     parser.add_argument(
         "--fuzz-add-failures",
         action="store_true",
-        help="Save mismatches and reference IDs in the corpus",
+        help="Save mismatching inputs and reference outputs in the corpus",
     )
     args = parser.parse_args(argv)
     if args.update_model is not None:
@@ -371,7 +417,7 @@ def main(argv=None):
     corpus = smoketest.load_corpus(parser, args)
     models = [
         name
-        for name in corpus["models"]
+        for name in (corpus.get("assets", {}) if args.pinned else corpus["models"])
         if not name.startswith("tiktoken/")
         and (args.model is None or args.model.lower() in name.lower())
         and (args.update_model is None or args.update_model == name)

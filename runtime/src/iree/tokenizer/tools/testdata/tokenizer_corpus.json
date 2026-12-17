@@ -1,5 +1,56 @@
 {
   "version": 1,
+  "references": {
+    "tokenizers": "0.23.3",
+    "tiktoken": "0.12.0"
+  },
+  "assets": {
+    "Qwen/Qwen3-Embedding-0.6B": {
+      "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+      "sha256": "def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a"
+    },
+    "Qwen/Qwen3.8-27B": {
+      "revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+      "sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3"
+    },
+    "bert-base-uncased": {
+      "revision": "86b5e0934494bd15c9632b12f734a8a67f723594",
+      "sha256": "ce64fce797c24f68df90b40a3f74f579b336a493db14bd583fd520ea0d8c9a98"
+    },
+    "datalab-to/surya-ocr-2.5-gguf": {
+      "revision": "bb8e8dc4ee1dd3609bf31b3f738d70589ffb7ec2",
+      "sha256": "49753fd82a5800f975d18d301203450d42f1a46c2b0247343c93239f122684c1"
+    },
+    "google-t5/t5-small": {
+      "revision": "df1b051c49625cf57a3d0d8d3863ed4d13564fe4",
+      "sha256": "d2acde0d8d71dd30a711834b07781b9c89feaac33fd332f60507699282740066"
+    },
+    "gpt2": {
+      "revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+      "sha256": "8414cab924d8b9b33013f0d221c5862f365ee9be39c5c2bfae8a5a9e970478a6"
+    },
+    "kyutai/pocket-tts-without-voice-cloning": {
+      "filename": "languages/english/tokenizer.json",
+      "revision": "00eac05ed3d16bdc3f6b5d598874019c34a89214",
+      "sha256": "f498428e1eafee50492f7be13dc9bfafcfc12e508cd0eb1b01c92ecd5d8c6687"
+    },
+    "moonshine-ai/moonshine-streaming-tiny": {
+      "revision": "f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a",
+      "sha256": "28bbc54a47dfa33673affa26010f23ac452685b18c76e81451d9b3ea25a54d54"
+    },
+    "tiktoken/cl100k_base": {
+      "sha256": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+    },
+    "tiktoken/o200k_base": {
+      "sha256": "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
+    },
+    "tiktoken/p50k_base": {
+      "sha256": "94b5ca7dff4d00767bc256fdd1b27e5b17361d7b8a5f968547f9f23eb70d2069"
+    },
+    "tiktoken/r50k_base": {
+      "sha256": "306cd27f03c1a714eca7108e03d66b7dc042abe8c258b44c199a7ed9838dd930"
+    }
+  },
   "models": {
     "01-ai/Yi-34B": {
       "description": "Yi 34B - Large bilingual",
@@ -1966,6 +2017,58 @@
         }
       ]
     },
+    "Qwen/Qwen3-Embedding-0.6B": {
+      "description": "NFC and byte-level BPE with a shared type ID and final suffix",
+      "tests": [
+        {
+          "name": "nfc_digits_and_suffix",
+          "input": "é 123",
+          "golden_ids": [963, 220, 16, 17, 18, 151643],
+          "golden_type_ids": [0, 0, 0, 0, 0, 0]
+        },
+        {
+          "name": "pair_shared_type_id",
+          "input": "水",
+          "text_pair": "🌹",
+          "golden_ids": [52510, 144912, 151643],
+          "golden_offsets": [[0, 3], [0, 4], [0, 0]],
+          "golden_type_ids": [0, 0, 0]
+        },
+        {
+          "name": "literal_replacement_before_suffix",
+          "decode_ids": [5691, 151643],
+          "golden_text": "�"
+        }
+      ]
+    },
+    "Qwen/Qwen3.8-27B": {
+      "description": "NFC and byte-level BPE with ordinary and special added tokens",
+      "tests": [
+        {
+          "name": "control_and_ordinary_added_tokens",
+          "input": "<|im_start|><think>yes</think>",
+          "add_special_tokens": false,
+          "golden_ids": [248045, 248068, 9405, 248069]
+        },
+        {
+          "name": "keep_ordinary_added_tokens",
+          "decode_ids": [248045, 248068, 9405, 248069],
+          "golden_text": "<think>yes</think>"
+        },
+        {
+          "name": "literal_control_as_text",
+          "input": "<|im_start|>",
+          "match_special_tokens": false,
+          "golden_ids": [27, 91, 316, 4747, 91, 29]
+        },
+        {
+          "name": "combining_mark_and_digits",
+          "input": "x́a 123",
+          "golden_ids": [87, 52033, 64, 220, 16, 17, 18],
+          "golden_offsets": [[0, 1], [1, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 8]]
+        }
+      ]
+    },
     "Salesforce/blip-image-captioning-base": {
       "description": "BLIP Base - Image captioning",
       "tests": [
@@ -3198,6 +3301,35 @@
           "input": "​",
           "description": "Zero-width space (U+200B) must be stripped",
           "golden_ids": [101, 102]
+        },
+        {
+          "name": "pair_utf8",
+          "input": "world",
+          "text_pair": "🌹",
+          "golden_ids": [101, 2088, 102, 100, 102],
+          "golden_offsets": [[0, 0], [0, 5], [0, 0], [0, 4], [0, 0]],
+          "golden_type_ids": [0, 0, 0, 1, 1]
+        },
+        {
+          "name": "pair_empty_second",
+          "input": "a",
+          "text_pair": "",
+          "golden_ids": [101, 1037, 102, 102],
+          "golden_offsets": [[0, 0], [0, 1], [0, 0], [0, 0]],
+          "golden_type_ids": [0, 0, 0, 1]
+        },
+        {
+          "name": "literal_as_text_with_template",
+          "input": "[MASK]",
+          "match_special_tokens": false,
+          "golden_ids": [101, 1031, 7308, 1033, 102],
+          "golden_offsets": [[0, 0], [0, 1], [1, 5], [5, 6], [0, 0]],
+          "golden_type_ids": [0, 0, 0, 0, 0]
+        },
+        {
+          "name": "wordpiece_cleanup",
+          "decode_ids": [101, 2377, 2075, 999, 102],
+          "golden_text": "playing!"
         }
       ]
     },
@@ -3814,6 +3946,29 @@
           "input": "  multiple   spaces   and\ttabs\nand\nnewlines  ",
           "add_special_tokens": true,
           "golden_ids": [1, 259, 2999, 259, 8162, 259, 322, 12, 21175, 13, 392, 13, 1482, 9012, 259]
+        }
+      ]
+    },
+    "datalab-to/surya-ocr-2.5-gguf": {
+      "description": "WordLevel character splitting with raw and normalized added tokens",
+      "tests": [
+        {
+          "name": "character_pair",
+          "input": "A",
+          "text_pair": "水",
+          "golden_ids": [2001, 29636],
+          "golden_offsets": [[0, 1], [0, 3]],
+          "golden_type_ids": [0, 1]
+        },
+        {
+          "name": "normalized_and_raw_added_tokens",
+          "input": "aa126漢",
+          "golden_ids": [65425, 139, 30386]
+        },
+        {
+          "name": "fused_fragments",
+          "decode_ids": [65425, 139, 30386],
+          "golden_text": "aa126漢"
         }
       ]
     },
@@ -5161,6 +5316,19 @@
           "input": "  multiple   spaces   and\ttabs\nand\nnewlines  ",
           "add_special_tokens": true,
           "golden_ids": [1317, 4856, 11, 3808, 7, 11, 126, 6972, 1]
+        },
+        {
+          "name": "compatibility_and_pair_suffix",
+          "input": "Ⅳ",
+          "text_pair": "hello",
+          "golden_ids": [10869, 1, 21820, 1],
+          "golden_type_ids": [0, 0, 0, 0]
+        },
+        {
+          "name": "visible_pair_suffix",
+          "decode_ids": [10869, 1, 21820, 1],
+          "skip_special_tokens": false,
+          "golden_text": "IV</s> hello</s>"
         }
       ]
     },
@@ -6020,7 +6188,8 @@
           "name": "leading_space",
           "input": " hello world",
           "description": "GPT-2 byte-level treats leading space specially",
-          "golden_ids": [23748, 995]
+          "golden_ids": [23748, 995],
+          "golden_offsets": [[0, 6], [6, 12]]
         },
         {
           "name": "mixed_case",
@@ -6095,6 +6264,11 @@
           "name": "whitespace_variations",
           "input": "hello   world\ttab\nnewline",
           "golden_ids": [31373, 220, 220, 995, 197, 8658, 198, 3605, 1370]
+        },
+        {
+          "name": "nul_and_incomplete_utf8",
+          "decode_ids": [188, 127],
+          "golden_text": "\u0000�"
         }
       ]
     },
@@ -6666,6 +6840,26 @@
           "input": "  multiple   spaces   and\ttabs\nand\nnewlines  ",
           "add_special_tokens": true,
           "golden_ids": [101, 3674, 7258, 1998, 21628, 2015, 1998, 2047, 12735, 102]
+        }
+      ]
+    },
+    "kyutai/pocket-tts-without-voice-cloning": {
+      "description": "English Unigram with metaspace and byte fallback",
+      "tests": [
+        {
+          "name": "metaspace_and_fallback",
+          "input": "a 水",
+          "golden_ids": [267, 260, 234, 180, 184]
+        },
+        {
+          "name": "join_fallback_bytes",
+          "decode_ids": [267, 260, 234, 180, 184],
+          "golden_text": "a 水"
+        },
+        {
+          "name": "truncated_fallback",
+          "decode_ids": [234, 180],
+          "golden_text": "��"
         }
       ]
     },
@@ -7909,6 +8103,22 @@
           "name": "unicode",
           "input": "Héllo wörld! café résumé",
           "golden_ids": [101, 7592, 2088, 999, 7668, 13746, 102]
+        }
+      ]
+    },
+    "moonshine-ai/moonshine-streaming-tiny": {
+      "description": "Unsegmented BPE with byte fallback and a leading space stripped after fusion",
+      "tests": [
+        {
+          "name": "prepend_and_fallback",
+          "input": "  🦜",
+          "golden_ids": [1, 1678, 243, 162, 169, 159],
+          "golden_type_ids": [0, 0, 0, 0, 0, 0]
+        },
+        {
+          "name": "strip_one_space",
+          "decode_ids": [1, 1678, 243, 162, 169, 159],
+          "golden_text": "  🦜"
         }
       ]
     },
@@ -10655,6 +10865,16 @@
           "input": "hello<|endoftext|>world",
           "description": "Special token in middle of text (exercises special token matching and ID assignment)",
           "golden_ids": [15339, 100257, 14957]
+        },
+        {
+          "name": "infill",
+          "input": "<|fim_prefix|>A<|fim_middle|>B<|fim_suffix|>",
+          "golden_ids": [100258, 32, 100259, 33, 100260]
+        },
+        {
+          "name": "hidden_infill",
+          "decode_ids": [100258, 32, 100259, 33, 100260],
+          "golden_text": "AB"
         }
       ]
     },
@@ -10760,6 +10980,19 @@
           "input": "hello<|endoftext|>world",
           "description": "Special token in middle of text (exercises special token matching and ID assignment)",
           "golden_ids": [24912, 199999, 24169]
+        },
+        {
+          "name": "visible_end_of_prompt",
+          "decode_ids": [11976, 200018],
+          "skip_special_tokens": false,
+          "golden_text": "Go<|endofprompt|>"
+        },
+        {
+          "name": "ordinary_end_of_text",
+          "input": "<|endoftext|>",
+          "match_special_tokens": false,
+          "golden_ids": [27, 91, 419, 1440, 919, 91, 29],
+          "golden_offsets": [[0, 1], [1, 2], [2, 5], [5, 7], [7, 11], [11, 12], [12, 13]]
         }
       ]
     },
@@ -10865,6 +11098,23 @@
           "input": "hello<|endoftext|>world",
           "description": "Special token in middle of text (exercises special token matching and ID assignment)",
           "golden_ids": [31373, 50256, 6894]
+        },
+        {
+          "name": "utf8_byte_boundaries",
+          "input": "🌹",
+          "golden_ids": [8582, 234, 117],
+          "golden_offsets": [[0, 2], [2, 3], [3, 4]]
+        },
+        {
+          "name": "hidden_marker_joins_bytes",
+          "decode_ids": [127, 50256, 102],
+          "golden_text": "é"
+        },
+        {
+          "name": "visible_marker_breaks_utf8",
+          "decode_ids": [127, 50256, 102],
+          "skip_special_tokens": false,
+          "golden_text": "�<|endoftext|>�"
         }
       ]
     },
@@ -10970,6 +11220,11 @@
           "input": "hello<|endoftext|>world",
           "description": "Special token in middle of text (exercises special token matching and ID assignment)",
           "golden_ids": [31373, 50256, 6894]
+        },
+        {
+          "name": "code_indent",
+          "decode_ids": [50258, 2124, 198],
+          "golden_text": "    x\n"
         }
       ]
     }

@@ -28,9 +28,11 @@ To use it offline, put that file (gpt2.json for r50k_base) beside the
 .tiktoken file. The Hugging Face runner can save it with --save-tokenizers.
 """
 
+import itertools
 import os
 import tempfile
 import urllib.request
+from functools import partial
 from pathlib import Path
 
 import smoketest
@@ -47,7 +49,7 @@ CROSS_VALIDATION_HF_REPOS = {
 }
 
 
-def encoding_file(args, encoding):
+def encoding_file(args, encoding, asset):
     """Reuse the cached ranks or install a complete download atomically."""
     path = args.tokenizer_cache / f"{encoding}.tiktoken"
     if args.mode != "ci" and not path.is_file():
@@ -55,58 +57,72 @@ def encoding_file(args, encoding):
         with tempfile.TemporaryDirectory(dir=path.parent) as directory:
             temporary = Path(directory) / path.name
             urllib.request.urlretrieve(f"{ENCODING_URL}/{path.name}", temporary)
+            smoketest.check_asset(temporary, asset)
             temporary.replace(path)
+    else:
+        smoketest.check_asset(path, asset)
     return path
 
 
-def reference_outputs(encoding, field, special, inputs):
+def reference_outputs(encoding, options, inputs):
     """Apply the corpus policy for literal matching or decode filtering."""
     import tiktoken
 
     reference = tiktoken.get_encoding(encoding)
-    if field == "input":
-        # Tiktoken has no template. This flag controls matching in the input.
-        if special:
-            return [reference.encode(text, allowed_special="all") for text in inputs]
-        return [reference.encode_ordinary(text) for text in inputs]
+    if options.decode_special is None:
+        outputs = []
+        for text in inputs:
+            ids = (
+                reference.encode(text, allowed_special="all")
+                if options.match_special
+                else reference.encode_ordinary(text)
+            )
+            output = {"ids": ids}
+            if options.offsets:
+                # Ranked tokens partition the original bytes, even in the
+                # middle of a multi-byte code point.
+                pieces = reference.decode_tokens_bytes(ids)
+                if b"".join(pieces) != text.encode():
+                    raise ValueError(
+                        "reference token bytes do not reconstruct the input"
+                    )
+                positions = itertools.accumulate(map(len, pieces), initial=0)
+                output["offsets"] = [
+                    list(span) for span in itertools.pairwise(positions)
+                ]
+            outputs.append(output)
+        return outputs
 
     # Tiktoken decodes every ID, so implement skip_special_tokens by omitting
     # reserved IDs before joining the remaining token bytes.
-    if special:
+    if not options.decode_special:
         skip = {reference.encode_single_token(s) for s in reference.special_tokens_set}
         inputs = ([i for i in ids if i not in skip] for ids in inputs)
-    return [reference.decode(ids) for ids in inputs]
+    return [{"text": reference.decode(ids)} for ids in inputs]
 
 
-def check_encoding(args, config, result):
+def check_encoding(args, corpus, result):
     """Check the reference and, if requested, compare both IREE loaders."""
     encoding = result.model.removeprefix("tiktoken/")
+    if encoding not in CROSS_VALIDATION_HF_REPOS:
+        raise ValueError(f"unsupported ranked vocabulary {encoding}")
+    loaders = {"": encoding_file(args, encoding, result.assets.get(result.model))}
     if args.cross_validate:
         result.required *= 2
         repo = CROSS_VALIDATION_HF_REPOS[encoding]
-        if args.mode == "ci":
-            hf_path = smoketest.cached_json(args.tokenizer_cache, repo)
-        else:
-            from huggingface_hub import hf_hub_download
-
-            hf_path = Path(hf_hub_download(repo_id=repo, filename="tokenizer.json"))
-    path = encoding_file(args, encoding)
-    for field, special, group, inputs in smoketest.batches(config["tests"]):
-        expected = (
-            reference_outputs(encoding, field, special, inputs)
-            if args.mode == "dev"
-            else smoketest.goldens(group)
-        )
-        flags = (
-            {"special": False, "match_special": special}
-            if field == "input"
-            else {"decode_special": not special}
-        )
-        actual = smoketest.tokenize(args.iree_tokenize, path, inputs, **flags)
-        result.compare(group, expected, actual, args.verbose, args.update_goldens)
-        if args.cross_validate:
-            other = smoketest.tokenize(args.iree_tokenize, hf_path, inputs, **flags)
-            result.compare(group, actual, other, args.verbose, source=f"{repo}/")
+        asset = result.asset(corpus, repo, args.pinned)
+        hf_path = smoketest.cached_json(args.tokenizer_cache, repo)
+        if args.mode != "ci" and not hf_path.is_file():
+            hf_path = smoketest.download_json(repo, asset or {})
+        smoketest.check_asset(hf_path, asset)
+        loaders[f"{repo}/"] = hf_path
+    smoketest.check_cases(
+        args,
+        result,
+        corpus["models"][result.model]["tests"],
+        loaders,
+        partial(reference_outputs, encoding),
+    )
 
 
 def main(argv=None):
@@ -128,6 +144,10 @@ def main(argv=None):
     corpus = smoketest.load_corpus(parser, args)
     encodings = [args.encoding] if args.encoding else CROSS_VALIDATION_HF_REPOS
     models = [f"tiktoken/{name}" for name in encodings]
+    if args.pinned and not args.encoding:
+        models = [
+            name for name in corpus.get("assets", {}) if name.startswith("tiktoken/")
+        ]
     return smoketest.run(args, corpus, models, check_encoding)
 
 

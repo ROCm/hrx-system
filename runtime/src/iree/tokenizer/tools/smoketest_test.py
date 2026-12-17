@@ -5,12 +5,14 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import base64
+import hashlib
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import huggingface_smoketest
@@ -47,7 +49,12 @@ class SmokeTest(unittest.TestCase):
         self.write_corpus(
             "test",
             [
-                {"name": "drain", "input": "a" * 257, "golden_ids": [0] * 257},
+                {
+                    "name": "drain",
+                    "input": "a" * 257,
+                    "golden_ids": [0] * 257,
+                    "golden_offsets": [[i, i + 1] for i in range(257)],
+                },
                 {"name": "empty", "input": "", "golden_ids": []},
                 {
                     "name": "grow_and_finalize",
@@ -57,6 +64,120 @@ class SmokeTest(unittest.TestCase):
             ],
         )
         self.assertEqual(huggingface_smoketest.main(self.args + ["--mode=ci"]), 0)
+
+    def test_pair_metadata(self):
+        (self.directory / "test.json").write_bytes(PAIR.read_bytes())
+        # Two sequences can have the same type ID. Sequence B starts at
+        # byte 0, and all pieces of its first character share a source span.
+        entry = SimpleNamespace(
+            sequence_ids=[0, None, 1, 1], offsets=[(1, 2), (0, 0), (0, 1), (0, 1)]
+        )
+        self.assertEqual(
+            huggingface_smoketest.byte_offsets(entry, ("éa", "🌹")),
+            [[2, 3], [0, 0], [0, 4], [0, 4]],
+        )
+        pair = {
+            "name": "restart",
+            "input": "world",
+            "text_pair": "🌹",
+            "golden_ids": [101, 2088, 102, 100, 102],
+            "golden_type_ids": [0, 0, 0, 1, 1],
+            "golden_offsets": [[0, 0], [0, 5], [0, 0], [0, 4], [0, 0]],
+        }
+        # This pair must grow its output and emit the suffix for an empty B.
+        grow = {
+            "name": "empty_second",
+            "input": "a " * 256,
+            "text_pair": "",
+            "golden_ids": [101] + [1037] * 256 + [102, 102],
+        }
+        self.write_corpus("test", [pair, grow])
+        args = self.args + ["--mode=ci"]
+        self.assertEqual(huggingface_smoketest.main(args), 0)
+        pair["golden_offsets"][3] = [0, 1]
+        self.write_corpus("test", [pair])
+        self.assertEqual(huggingface_smoketest.main(args), 1)
+
+    def test_different_ids_with_identical_decoded_bytes_fail(self):
+        self.write_hf_model({"a": 0, "b": 1, "ab": 2})
+        self.write_corpus(
+            "test",
+            [
+                {"name": "missing_merge", "input": "ab", "golden_ids": [2]},
+                {"name": "split", "decode_ids": [0, 1], "golden_text": "ab"},
+                {"name": "merged", "decode_ids": [2], "golden_text": "ab"},
+            ],
+        )
+        report = self.directory / "report.json"
+        args = self.args + ["--mode=ci", f"--json-output={report}"]
+        self.assertEqual(huggingface_smoketest.main(args), 1)
+        output = json.loads(report.read_bytes())
+        self.assertEqual(output["summary"]["mismatches_by_output"], {"ids": 1})
+        (result,) = output["models"]
+        self.assertEqual(result["passed"], 2)
+        (failure,) = result["failures"]
+        self.assertEqual(failure["actual"], {"ids": [0, 1]})
+        self.assertEqual(failure["expected"], {"ids": [2]})
+
+    def test_generated_decodes_replay_reference_ids_and_visibility(self):
+        # The reference inserts and hides a BOS marker. The native vocabulary
+        # has the same token, but neither the template nor its special flag.
+        self.write_hf_model({"<s>": 0})
+        self.write_corpus("test", [])
+        args = self.args + [
+            "--decode-outputs",
+            "--fuzz",
+            "--fuzz-generators=custom_text",
+            "--fuzz-limit=1",
+            "--fuzz-add-failures",
+        ]
+        with patch.object(huggingface_smoketest, "load_reference") as reference:
+            reference.return_value.encode_batch.return_value = [
+                SimpleNamespace(ids=[0])
+            ]
+            reference.return_value.decode_batch.side_effect = (
+                lambda ids, skip_special_tokens: ["" if skip_special_tokens else "<s>"]
+            )
+            self.assertEqual(huggingface_smoketest.main(args), 1)
+        encode, decode = json.loads(self.corpus.read_bytes())["models"]["test"]["tests"]
+        self.assertEqual(encode["golden_ids"], [0])
+        self.assertEqual(decode["decode_ids"], [0])
+        self.assertTrue(decode["skip_special_tokens"])
+        self.assertEqual(decode["golden_text"], "")
+
+    def test_pinned_file_and_reference(self):
+        self.write_hf_model({"a": 0})
+        path = self.directory / "test.json"
+        data = path.read_bytes()
+        asset = {"revision": "1" * 40, "sha256": hashlib.sha256(data).hexdigest()}
+        case = {"name": "letter", "input": "a", "golden_ids": [0]}
+        self.corpus.write_text(
+            json.dumps(
+                {
+                    "references": {"tokenizers": "1.2.3"},
+                    "assets": {"test": asset},
+                    "models": {
+                        "test": {"tests": [case]},
+                        "unpinned": {"tests": []},
+                    },
+                }
+            )
+        )
+        report = self.directory / "report.json"
+        args = self.args + ["--pinned", f"--json-output={report}"]
+        self.assertEqual(huggingface_smoketest.main(args + ["--mode=ci"]), 0)
+        # Equivalent JSON is still a different asset.
+        path.write_bytes(data + b"\n")
+        self.assertEqual(huggingface_smoketest.main(args + ["--mode=ci"]), 1)
+        path.write_bytes(data)
+        before = self.corpus.read_bytes()
+        with patch.dict(sys.modules, tokenizers=SimpleNamespace(__version__="0.9")):
+            self.assertEqual(huggingface_smoketest.main(args + ["--update-goldens"]), 1)
+        self.assertIn(
+            "expected tokenizers==1.2.3",
+            json.loads(report.read_bytes())["models"][0]["error"],
+        )
+        self.assertEqual(self.corpus.read_bytes(), before)
 
     def test_tiktoken_special_matching_and_record_boundaries(self):
         # Byte ranks equal their byte values. Only the reserved ID can match
@@ -158,4 +279,5 @@ class SmokeTest(unittest.TestCase):
 if __name__ == "__main__":
     BINARY = Path(sys.argv.pop(1)).resolve()
     BENCHMARK = Path(sys.argv.pop(1)).resolve()
+    PAIR = Path(sys.argv.pop(1)).resolve()
     unittest.main()
