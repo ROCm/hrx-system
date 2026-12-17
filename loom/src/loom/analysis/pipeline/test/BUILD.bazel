@@ -12,6 +12,7 @@ loom_check_test_suite(
         "admissions.loom-test",
         "collective.loom-test",
         "continuations.loom-test",
+        "invocation_outputs.loom-test",
         "invocation_stability.loom-test",
         "invocation_storage.loom-test",
         "invocation_workers.loom-test",

@@ -191,3 +191,33 @@ check.scenario @shared_records {
   }
   check.return
 }
+
+// Two scratch buffers exchange roles at each join. With four writers
+// in one column, the next input can include records drained from SRAM.
+pipeline.def<kernel> public retain @repeated_scale() run(%first: buffer, %second: buffer) {
+  pipeline.serial {
+    pipeline.compose @scale(%first, %second) : (buffer, buffer)
+    pipeline.compose @scale(%second, %first) : (buffer, buffer)
+    pipeline.compose @scale(%first, %second) : (buffer, buffer)
+  }
+}
+
+func.def @repeated_reference(%first: buffer, %second: buffer) {
+  func.call @scale_reference(%first, %second) : (buffer, buffer)
+  func.call @scale_reference(%second, %first) : (buffer, buffer)
+  func.call @scale_reference(%first, %second) : (buffer, buffer)
+  func.return
+}
+
+check.scenario @reused_records {
+  check.requires<hal.target.family> {family = "amd.xdna.aie4"}
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %first = check.generate.iota offset(1.0) step(1.0) : tensor<4080xf32>
+    %second = check.generate.fill value(-13.0) : tensor<4080xf32>
+    check.compare<@repeated_scale, @repeated_reference>(%first, %second) : (tensor<4080xf32>, tensor<4080xf32>) -> () {
+      check.expect.bitwise actual(%first) expected(%first) : tensor<4080xf32>
+      check.expect.bitwise actual(%second) expected(%second) : tensor<4080xf32>
+    }
+  }
+  check.return
+}

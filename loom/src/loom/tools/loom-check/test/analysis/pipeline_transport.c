@@ -661,6 +661,14 @@ static iree_status_t loom_check_test_pipeline_transport_execute(
       return loom_check_test_pipeline_continuations(
           &invocations, workers, arena, &request->result->actual_output);
     }
+    if (phase_details) {
+      for (iree_host_size_t i = 0; i < invocations.worker_count; ++i) {
+        IREE_RETURN_IF_ERROR(loom_check_test_pipeline_transport_print(
+            module, &workers[i], i, input_addresses, phase_details, arena,
+            &request->result->actual_output));
+      }
+      return iree_ok_status();
+    }
     loom_check_test_pipeline_invocations_t state = {
         .module = module,
         .invocations = &invocations,
