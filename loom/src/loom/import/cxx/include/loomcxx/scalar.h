@@ -279,7 +279,7 @@ template <class Float> requires (__is_floating_point(Float))
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.subf")]] Float subf(Float lhs, Float rhs);
 
-// Tangent.
+// Tangent of an angle in radians.
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.tanf")]] Float tanf(Float input);
 
@@ -501,7 +501,7 @@ template <class Float> requires (__is_floating_point(Float))
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.subf", "afn")]] Float subf(Float lhs, Float rhs);
 
-// Tangent.
+// Tangent of an angle in radians.
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.tanf", "afn")]] Float tanf(Float input);
 

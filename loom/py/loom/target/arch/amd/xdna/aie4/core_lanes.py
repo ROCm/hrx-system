@@ -285,6 +285,50 @@ class LaneProgram:
         return self.op(name, f"vbroadcast.{width}.{bank}", word)
 
 
+def _word_products(descriptor):
+    def multiply(inputs, signs, wide):
+        program = LaneProgram(descriptor)
+        # VMAC_32x32, with independent sign bits on the two ports.
+        control = (signs[0] << 9) | (signs[1] << 8) | (3 << 3)
+        mode = program.literal("mode", "mov.rv8", control)
+        wrap = program.literal("wrap", "mov.vecsat", 0)
+        result = program.op(
+            _RESULT if wide else "product", "vmul.i", *inputs, mode, wrap
+        )
+        if not wide:
+            program.emits.append(EmitRegisterSlice(result, _RESULT))
+        return descriptor("vmul.i"), program.emits
+
+    def project(source, wide, high):
+        program = LaneProgram(descriptor)
+        parts = (
+            _split_pair(source, "input", program.emits) if wide else (source, source)
+        )
+        # T32_16x2_lo/hi separates the low and high words of 16 lanes.
+        mode = program.literal("unzip", "mov.rv8", 24 + high)
+        program.op(_RESULT, "vshuffle.x", *parts, mode)
+        return program.emits
+
+    def extend(signed, wide):
+        program = LaneProgram(descriptor)
+        shift = program.literal("shift", "mov.s", 0)
+        mode = program.literal("mode", "mov.ups", 1)
+        wrap = program.literal("wrap", "mov.sat", 0)
+        sign = "signed" if signed else "unsigned"
+        port = "" if wide else ".x"
+        program.op(
+            _RESULT,
+            f"vups.2x.{sign}{port}",
+            ValueRef.operand("input"),
+            shift,
+            mode,
+            wrap,
+        )
+        return program.emits
+
+    yield from word_pairs.packed_word_rules(multiply, project, extend=extend)
+
+
 def _packed_integer_dot(descriptor, bits, lhs_signed, rhs_signed, *, narrow):
     program = LaneProgram(descriptor)
 
@@ -1191,6 +1235,7 @@ def lane_rules(descriptor, payloads):
     )
     yield from _packed_bitcasts(descriptor, payloads)
     yield from _nibble_unpacks(descriptor)
+    yield from _word_products(descriptor)
     for bits, left, right in product((8, 4), (False, True), (False, True)):
         yield from dot_accumulator_rules(
             _packed_integer_dot(descriptor, bits, left, right, narrow=False)

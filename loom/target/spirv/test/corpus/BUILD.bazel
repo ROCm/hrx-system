@@ -102,6 +102,7 @@ _ADAPTER_ONLY_SCENARIOS = [
     "numeric/float/half_extrema.loom",
     "numeric/float/hyperbolic.loom",
     "numeric/float/inverse_trigonometry.loom",
+    "numeric/float/tangent.loom",
     "numeric/float/trigonometry.loom",
     "numeric/float/inverse_hyperbolic.loom",
     "numeric/float/inverse_hyperbolic_narrow.loom",

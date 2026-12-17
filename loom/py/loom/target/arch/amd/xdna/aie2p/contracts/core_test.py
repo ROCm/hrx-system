@@ -676,11 +676,13 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
         for rule in vector_minmax_rules
     )
 
-    vector_multiply_rules = [
-        rule for rule in rules if rule.source_op is vector.vector_muli
-    ]
-    assert len(vector_multiply_rules) == 1
-    vector_multiply = vector_multiply_rules[0]
+    halfwords = Vector("i16", minimum_static_elements=1, maximum_static_elements=32)
+    (vector_multiply,) = (
+        rule
+        for rule in rules
+        if rule.source_op is vector.vector_muli
+        and Guard.value_type("result", halfwords) in rule.guards
+    )
     assert vector_multiply.descriptor.key == (
         "amd.xdna.aie2p.narrow.trunc.signed.i16x32"
     )

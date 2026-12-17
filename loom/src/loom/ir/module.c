@@ -436,6 +436,17 @@ void loom_module_drop_op_summaries(loom_module_t* module, loom_op_t* op) {
   }
 }
 
+void loom_module_refine_op_read_spaces(loom_op_t* op,
+                                       loom_memory_space_mask_t spaces) {
+  const loom_memory_space_mask_t prior =
+      loom_op_read_memory_spaces(op, op->traits);
+  op->intrinsic_read_spaces = spaces;
+  const loom_memory_space_mask_t current =
+      loom_op_read_memory_spaces(op, op->traits);
+  loom_module_adjust_op_ancestor_summary_counts(
+      op, 0, 0, 0, 0, 0, 0, prior & ~current, current & ~prior, 0, 0);
+}
+
 void loom_module_update_op_direct_summaries(loom_module_t* module,
                                             loom_op_t* op,
                                             loom_trait_flags_t old_traits,

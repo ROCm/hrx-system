@@ -24,11 +24,13 @@ enum loom_aie4_math_rule_e {
   LOOM_AIE4_MATH_RULE_VECTOR_REMAINDER,
   LOOM_AIE4_MATH_RULE_INTEGRAL,
   LOOM_AIE4_MATH_RULE_ANGLE,
+  LOOM_AIE4_MATH_RULE_RADIANS,
 };
 #define LOOM_AIE4_MATH_SPAN(first_, count_) \
   {.rule_start = LOOM_AIE4_MATH_RULE_##first_, .rule_count = (count_)}
 static const loom_target_math_policy_rule_span_t
     kSpans[LOOM_TARGET_MATH_OP_COUNT] = {
+        [LOOM_TARGET_MATH_OP_TANF] = LOOM_AIE4_MATH_SPAN(RADIANS, 1),
         [LOOM_TARGET_MATH_OP_ASINF] = LOOM_AIE4_MATH_SPAN(ANGLE, 1),
         [LOOM_TARGET_MATH_OP_ACOSF] = LOOM_AIE4_MATH_SPAN(ANGLE, 1),
         [LOOM_TARGET_MATH_OP_ATANF] = LOOM_AIE4_MATH_SPAN(ANGLE, 1),
@@ -48,17 +50,18 @@ static const loom_target_math_policy_rule_span_t
 };
 #undef LOOM_AIE4_MATH_SPAN
 
-#define LOOM_AIE4_MATH_CONSTRAINTS(_)                          \
-  _(FLOAT_LE32, float_le32, "math.element.float_le32")         \
-  _(INVERSE_TRIGONOMETRY, inverse_trigonometry,                \
-    "math.recipe.inverse_trigonometry")                        \
-  _(SUPPORTED, supported, "math.op.supported")                 \
-  _(F32_PACKET, f32_packet, "math.shape.aie4_f32_arithmetic")  \
-  _(AFN, afn, "math.subnormal.afn")                            \
-  _(F32_SCALAR, f32_scalar, "math.shape.f32_scalar")           \
-  _(ROOT, root, "math.root.afn")                               \
-  _(QUOTIENT, quotient, "math.div.afn_arcp")                   \
-  _(REMAINDER_U32, remainder_u32, "math.recipe.remainder_u32") \
+#define LOOM_AIE4_MATH_CONSTRAINTS(_)                                      \
+  _(FLOAT_LE32, float_le32, "math.element.float_le32")                     \
+  _(FIXED_RADIANS_F32, fixed_radians_f32, "math.recipe.fixed_radians_f32") \
+  _(INVERSE_TRIGONOMETRY, inverse_trigonometry,                            \
+    "math.recipe.inverse_trigonometry")                                    \
+  _(SUPPORTED, supported, "math.op.supported")                             \
+  _(F32_PACKET, f32_packet, "math.shape.aie4_f32_arithmetic")              \
+  _(AFN, afn, "math.subnormal.afn")                                        \
+  _(F32_SCALAR, f32_scalar, "math.shape.f32_scalar")                       \
+  _(ROOT, root, "math.root.afn")                                           \
+  _(QUOTIENT, quotient, "math.div.afn_arcp")                               \
+  _(REMAINDER_U32, remainder_u32, "math.recipe.remainder_u32")             \
   _(ROUND_INTEGRAL, round_integral, "math.recipe.round_integral")
 
 enum loom_aie4_math_constraint_e {
@@ -103,15 +106,20 @@ static const loom_target_math_evaluation_t kEvaluations[] = {
 };
 
 static const loom_target_math_policy_rule_t kRules[] = {
+#define LOOM_AIE4_MATH_PACKET_RULE(recipe_)                                  \
+  {.match = {.element_types =                                                \
+                 LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32, \
+             .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,           \
+             .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY},                    \
+   .recipe = LOOM_TARGET_MATH_RECIPE_##recipe_,                              \
+   .evaluation = 1,                                                          \
+   .decision_constraint = LOOM_AIE4_MATH_##recipe_,                          \
+   .element_constraint = LOOM_AIE4_MATH_FLOAT_LE32}
     [LOOM_AIE4_MATH_RULE_ANGLE] =
-        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_FLOAT_LE16 |
-                                    LOOM_SCALAR_TYPE_SET_F32,
-                   .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
-                   .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY},
-         .recipe = LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY,
-         .evaluation = 1,
-         .decision_constraint = LOOM_AIE4_MATH_INVERSE_TRIGONOMETRY,
-         .element_constraint = LOOM_AIE4_MATH_FLOAT_LE32},
+        LOOM_AIE4_MATH_PACKET_RULE(INVERSE_TRIGONOMETRY),
+    [LOOM_AIE4_MATH_RULE_RADIANS] =
+        LOOM_AIE4_MATH_PACKET_RULE(FIXED_RADIANS_F32),
+#undef LOOM_AIE4_MATH_PACKET_RULE
     // Check arithmetic permissions on the logical shape. Packetization
     // splits wide vectors at the 32-lane limit of the native Y operations.
     [LOOM_AIE4_MATH_RULE_F32_ARITHMETIC] =

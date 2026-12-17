@@ -11,6 +11,7 @@
 #include "loom/format/bytecode/reader.h"
 #include "loom/ir/module.h"
 #include "loom/ops/func/ops.h"
+#include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/rewrite/materialize.h"
 #include "loom/rewrite/rewriter.h"
@@ -116,17 +117,21 @@ iree_status_t loom_math_source_clone_scalar(
   return status;
 }
 
-// The source operation returns one projection of a homogeneous scalar
-// signature. The scalar declaration owns the complete result list.
+// The scalar declaration owns the complete list of homogeneous results.
 static iree_status_t loom_math_elementwise_call(
     loom_builder_t* builder, loom_symbol_ref_t callee,
     const loom_value_id_t* operands, uint16_t operand_count, loom_type_t type,
     uint16_t result_count, loom_location_id_t location, loom_op_t** out_call) {
   const loom_type_t types[] = {type, type};
-  return loom_func_call_build(
+  IREE_RETURN_IF_ERROR(loom_func_call_build(
       builder, LOOM_FUNC_CALL_BUILD_FLAG_HAS_EFFECT_CONTRACT,
       LOOM_CALLABLE_EFFECT_CONTRACT_READONLY, 0, 0, callee, operands,
-      operand_count, types, result_count, NULL, 0, location, out_call);
+      operand_count, types, result_count, NULL, 0, location, out_call));
+  // These closed numerical functions and their vector adapters read at most
+  // immutable tables. They are published after boundary refinement.
+  loom_module_refine_op_read_spaces(
+      *out_call, 1u << LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT);
+  return iree_ok_status();
 }
 
 static iree_status_t loom_math_elementwise_vector_function(
@@ -205,7 +210,7 @@ iree_status_t loom_math_apply_elementwise(
     loom_module_t* module, loom_target_math_source_cache_t* functions,
     loom_builder_t* builder, loom_target_math_source_id_t definition,
     const loom_value_id_t* source_operands, uint16_t operand_count,
-    loom_type_t type, uint16_t lane_count, uint16_t projection,
+    loom_type_t type, uint16_t lane_count, loom_math_call_result_t result,
     loom_location_id_t location, iree_arena_allocator_t* arena,
     loom_value_id_t* out_value) {
   loom_value_id_t operands[3];
@@ -236,7 +241,21 @@ iree_status_t loom_math_apply_elementwise(
   IREE_RETURN_IF_ERROR(
       loom_math_elementwise_call(builder, callee, operands, operand_count,
                                  call_type, result_count, location, &call));
-  loom_value_id_t value = loom_op_results(call)[projection];
+  loom_value_id_t value;
+  if (result == LOOM_MATH_CALL_QUOTIENT) {
+    // Consume both outputs of one reduction before rounding the result or
+    // restoring the caller's shape.
+    loom_op_t* quotient = NULL;
+    IREE_RETURN_IF_ERROR(loom_builder_build_binary_op(
+        builder,
+        loom_type_is_vector(call_type) ? LOOM_OP_VECTOR_DIVF
+                                       : LOOM_OP_SCALAR_DIVF,
+        0, loom_op_results(call)[0], loom_op_results(call)[1], call_type,
+        location, &quotient));
+    value = loom_op_results(quotient)[0];
+  } else {
+    value = loom_op_results(call)[result];
+  }
   if (reshape) {
     loom_op_t* cast = NULL;
     IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(builder, value, call_type,
@@ -263,11 +282,17 @@ iree_status_t loom_math_materialize_elementwise(
   }
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
   loom_builder_set_before(&rewriter->builder, op);
+  const loom_math_call_result_t result =
+      binding->query.math_op == LOOM_TARGET_MATH_OP_TANF
+          ? LOOM_MATH_CALL_QUOTIENT
+      : binding->query.math_op == LOOM_TARGET_MATH_OP_COSF
+          ? LOOM_MATH_CALL_SECOND
+          : LOOM_MATH_CALL_FIRST;
   loom_value_id_t value;
   IREE_RETURN_IF_ERROR(loom_math_apply_elementwise(
       module, functions, &rewriter->builder, binding->definition, operands,
-      operand_count, binding->query.value_type, binding->lane_count,
-      binding->projection, location, pass->arena, &value));
+      operand_count, binding->query.value_type, binding->lane_count, result,
+      location, pass->arena, &value));
   IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
       rewriter, op, &value, 1, checkpoint));
   return loom_rewriter_replace_all_uses_and_erase(rewriter, op, &value, 1);

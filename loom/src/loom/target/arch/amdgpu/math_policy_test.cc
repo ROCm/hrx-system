@@ -312,10 +312,12 @@ TEST(MathPolicyTest, FullRangeRadians) {
   for (iree_host_size_t i = 0; i < registry.entry_count; ++i) {
     const auto& entry = registry.entries[i];
     SCOPED_TRACE(entry.contract_set_stable_id);
-    for (auto operation :
-         {LOOM_TARGET_MATH_OP_SINF, LOOM_TARGET_MATH_OP_COSF}) {
+    for (auto operation : {LOOM_TARGET_MATH_OP_SINF, LOOM_TARGET_MATH_OP_COSF,
+                           LOOM_TARGET_MATH_OP_TANF}) {
       for (loom_scalar_type_t element :
-           {LOOM_SCALAR_TYPE_F32, LOOM_SCALAR_TYPE_F64}) {
+           {LOOM_SCALAR_TYPE_F8E4M3, LOOM_SCALAR_TYPE_F8E5M2,
+            LOOM_SCALAR_TYPE_F16, LOOM_SCALAR_TYPE_BF16, LOOM_SCALAR_TYPE_F32,
+            LOOM_SCALAR_TYPE_F64}) {
         for (auto type :
              {loom_type_scalar(element),
               loom_type_shaped_1d(LOOM_TYPE_VECTOR, element, 4, 0)}) {
@@ -338,8 +340,15 @@ TEST(MathPolicyTest, FullRangeRadians) {
               };
               loom_target_math_policy_decision_t decision = {};
               loom_target_math_policy_query(entry.policy, &query, &decision);
+              if (element != LOOM_SCALAR_TYPE_F32 &&
+                  element != LOOM_SCALAR_TYPE_F64) {
+                EXPECT_EQ(decision.recipe,
+                          LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND);
+                continue;
+              }
               const bool native_approximation =
                   element == LOOM_SCALAR_TYPE_F32 &&
+                  operation != LOOM_TARGET_MATH_OP_TANF &&
                   (flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN);
               const auto expected =
                   !native_approximation

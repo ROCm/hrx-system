@@ -190,6 +190,71 @@ check.scenario @multiply_add_lane_values {
   check.return
 }
 
+// Each input independently determines the sign of its high halfword.
+// Preserve both halves of a mixed product and project the other products
+// with both shift kinds. Lane 7 of the partial packet must stay untouched.
+func.def @widening_products(%input: buffer, %wide: buffer, %words: buffer) {
+  %src, %dst64, %dst32 = buffer.assume.noalias %input, %wide, %words : buffer, buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %src[%base] : buffer -> view<32xi32>
+  %products = buffer.view %dst64[%base] : buffer -> view<56xi64>
+  %parts = buffer.view %dst32[%base] : buffer -> view<40xi32>
+  %lhs = vector.load %inputs[0] : view<32xi32> -> vector<16xi32>
+  %rhs = vector.load %inputs[16] : view<32xi32> -> vector<16xi32>
+  %lhs_signed = vector.extsi %lhs : vector<16xi32> to vector<16xi64>
+  %lhs_unsigned = vector.extui %lhs : vector<16xi32> to vector<16xi64>
+  %rhs_signed = vector.extsi %rhs : vector<16xi32> to vector<16xi64>
+  %rhs_unsigned = vector.extui %rhs : vector<16xi32> to vector<16xi64>
+  %signed_left = vector.muli %lhs_signed, %rhs_unsigned : vector<16xi64>
+  %signed_right = vector.muli %lhs_unsigned, %rhs_signed : vector<16xi64>
+  vector.store %signed_left, %products[0] : vector<16xi64>, view<56xi64>
+  vector.store %signed_right, %products[16] : vector<16xi64>, view<56xi64>
+  vector.store %rhs_unsigned, %products[32] : vector<16xi64>, view<56xi64>
+  %unsigned = vector.muli %lhs_unsigned, %rhs_unsigned : vector<16xi64>
+  %word_bits = vector.splati 32 : vector<16xi64>
+  %shifted = vector.shrui %unsigned, %word_bits : vector<16xi64>
+  %low = vector.trunci %unsigned : vector<16xi64> to vector<16xi32>
+  %high = vector.trunci %shifted : vector<16xi64> to vector<16xi32>
+  vector.store %low, %parts[0] : vector<16xi32>, view<40xi32>
+  vector.store %high, %parts[16] : vector<16xi32>, view<40xi32>
+  %tail_lhs = vector.load %inputs[0] : view<32xi32> -> vector<7xi32>
+  %tail_rhs = vector.load %inputs[16] : view<32xi32> -> vector<7xi32>
+  %tail_left = vector.extsi %tail_lhs : vector<7xi32> to vector<7xi64>
+  %tail_right = vector.extsi %tail_rhs : vector<7xi32> to vector<7xi64>
+  vector.store %tail_left, %products[48] : vector<7xi64>, view<56xi64>
+  %signed = vector.muli %tail_left, %tail_right : vector<7xi64>
+  %tail_word_bits = vector.splati 32 : vector<7xi64>
+  %tail_shifted = vector.shrsi %signed, %tail_word_bits : vector<7xi64>
+  %tail_high = vector.trunci %tail_shifted : vector<7xi64> to vector<7xi32>
+  vector.store %tail_high, %parts[32] : vector<7xi32>, view<40xi32>
+  func.return
+}
+
+func.def @product_boundaries(%input: buffer) {
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<32xi32>
+  %left = vector.constanti [-2147483648, -2147483648, 2147483647, -1, -1, 65535, -65537] : vector<7xi32>
+  %right = vector.constanti [-2147483648, 2147483647, -2147483648, -1, 1, -65537, 65535] : vector<7xi32>
+  vector.store %left, %inputs[0] : vector<7xi32>, view<32xi32>
+  vector.store %right, %inputs[16] : vector<7xi32>, view<32xi32>
+  func.return
+}
+
+check.scenario @widening_product_values {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<32xi32>
+    check.generate<@product_boundaries>(%input) : (tensor<32xi32>) -> ()
+    %wide = check.generate.fill value(0) : tensor<56xi64>
+    %words = check.generate.fill value(-123) : tensor<40xi32>
+    check.compare<@widening_products>(%input, %wide, %words) : (tensor<32xi32>, tensor<56xi64>, tensor<40xi32>) -> () {
+      check.expect.bitwise actual(%wide) expected(%wide) : tensor<56xi64>
+      check.expect.bitwise actual(%words) expected(%words) : tensor<40xi32>
+    }
+  }
+  check.return
+}
+
 // Runtime shift counts cross the word boundary, and a full-width divisor
 // can require a corrected quotient. Observe both the quotient and remainder.
 func.def @wide_arithmetic_lanes(%input: buffer, %output: buffer) {

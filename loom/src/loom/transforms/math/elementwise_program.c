@@ -630,13 +630,17 @@ iree_status_t loom_math_build_fixed_trigonometry(
   const bool cosine = math_op == LOOM_TARGET_MATH_OP_COSF ||
                       math_op == LOOM_TARGET_MATH_OP_COSTURNSF ||
                       math_op == LOOM_TARGET_MATH_OP_COSPIF;
-  const loom_math_program_t* program = radians ? &kRadianF32 : &kPeriodicF32;
+  const loom_math_program_t* program;
   loom_value_id_t values[kFixedF32ValueCapacity];
   values[0] = evaluation->input.accumulator;
-  if (radians) {
+  if (math_op == LOOM_TARGET_MATH_OP_TANF) {
+    program = &kTangentF32;
+  } else if (radians) {
+    program = &kRadianF32;
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_i32_constant(
         evaluation, cosine, &values[1]));
   } else {
+    program = &kPeriodicF32;
     const bool whole_turns = math_op == LOOM_TARGET_MATH_OP_SINTURNSF ||
                              math_op == LOOM_TARGET_MATH_OP_COSTURNSF;
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_i32_constant(

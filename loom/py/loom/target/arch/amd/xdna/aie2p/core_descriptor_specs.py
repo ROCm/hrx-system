@@ -1000,6 +1000,20 @@ _BASE_DESCRIPTOR_SPECS = (
         asm_mnemonic="vmul.i16x32",
     ),
     _DescriptorSpec(
+        "VMUL_vmul_cm_core_X_X",
+        f"{_TARGET_KEY}.multiply.i16x16.configured",
+        "integer.multiply.i16x16.configured",
+        storage_overrides=(("dst", "mBMs"),),
+        asm_mnemonic="vmul.i16x16",
+    ),
+    _DescriptorSpec(
+        "VMAC_vmul_cm_core_X_X",
+        f"{_TARGET_KEY}.accumulate.i16x16.configured",
+        "integer.accumulate.i16x16.configured",
+        storage_overrides=(("dst", "mBMs"), ("acc1", "mBMs")),
+        asm_mnemonic="vmac.i16x16",
+    ),
+    _DescriptorSpec(
         "VMUL_f_vmul_bf_vmul_bf_core_X_X",
         f"{_TARGET_KEY}.multiply.bf16x32.configured",
         "floating.multiply.bf16x32.configured",

@@ -18,9 +18,15 @@ static iree_status_t loom_math_require_packet_function(
     loom_op_t* op, const loom_math_legalize_recipe_context_t* context,
     loom_symbol_ref_t* out_symbol) {
   const loom_target_math_evaluation_t descriptor = context->decision.evaluation;
-  const loom_scalar_type_t element = context->query.element_type;
+  // Fixed-point radians use integer products at full reduction precision.
+  // Source formats and floating-point multipliers can share the same body.
+  const bool fixed =
+      context->decision.recipe == LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32;
+  const loom_scalar_type_t element =
+      fixed ? descriptor.accumulator_element_type : context->query.element_type;
   const loom_target_math_op_t math_op = context->query.math_op;
-  const bool split = descriptor.product_element_type == LOOM_SCALAR_TYPE_BF16;
+  const bool split =
+      !fixed && descriptor.product_element_type == LOOM_SCALAR_TYPE_BF16;
   // Domain zero holds scalar adapters, 1..3 native products and 4..6 split
   // products. Each domain holds (operation, physical width) keys.
   const uint8_t precision = element == LOOM_SCALAR_TYPE_F32    ? 2

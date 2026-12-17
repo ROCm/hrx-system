@@ -73,3 +73,28 @@ func.def public target(@gpu) @mixed(%single: vector<2xf32>, %wide: vector<2xf64>
 // ----
 CHECK: * = func.call readonly @__loom_math_1(%single) : (vector<2xf32>) -> (vector<2xf32>, vector<2xf32>)
 CHECK: * = func.call readonly @__loom_math_3(%wide) : (vector<2xf64>) -> (vector<2xf64>, vector<2xf64>)
+
+// ====
+
+// Both stores separate uses of one reduction. If any of the three calls
+// survives independently, the explicit and implicit quotients have different
+// operands. The otherwise identical calls to @ambient may see mutable state.
+// RUN: with-checks pass materialize-math-functions,cse
+amdgpu.target<gfx1151> @gpu
+
+func.decl readonly @ambient(%phase: f64) -> (f64)
+
+func.def public target(@gpu) @trig(%phase: f64, %out: view<2xf64>) -> (f64, f64, f64, f64) {
+  %before = func.call readonly @ambient(%phase) : (f64) -> (f64)
+  %sine = scalar.sinf %phase : f64
+  view.store %sine, %out[0] : f64, view<2xf64>
+  %cosine = scalar.cosf %phase : f64
+  view.store %cosine, %out[1] : f64, view<2xf64>
+  %quotient = scalar.divf %sine, %cosine : f64
+  %tangent = scalar.tanf %phase : f64
+  %after = func.call readonly @ambient(%phase) : (f64) -> (f64)
+  func.return %quotient, %tangent, %before, %after : f64, f64, f64, f64
+}
+
+// ----
+CHECK: func.return %quotient, %quotient, %before, %after : f64, f64, f64, f64

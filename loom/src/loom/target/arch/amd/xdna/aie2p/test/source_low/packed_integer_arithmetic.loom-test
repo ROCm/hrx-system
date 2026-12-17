@@ -235,3 +235,43 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @i16x4_cfg_arg_and
   %result = vband %selected, %mask
   return %result
 }
+
+// ====
+
+func.def @signed_unsigned_product_words(%lhs: vector<16xi32>, %rhs: vector<16xi32>) -> (vector<16xi32>, vector<16xi32>) {
+  %left = vector.extsi %lhs : vector<16xi32> to vector<16xi64>
+  %right = vector.extui %rhs : vector<16xi32> to vector<16xi64>
+  %product = vector.muli %left, %right : vector<16xi64>
+  %word_bits = vector.splati 32 : vector<16xi64>
+  %shifted = vector.shrsi %product, %word_bits : vector<16xi64>
+  %high = vector.trunci %shifted : vector<16xi64> to vector<16xi32>
+  %low = vector.trunci %product : vector<16xi64> to vector<16xi32>
+  func.return %low, %high : vector<16xi32>, vector<16xi32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @signed_unsigned_product_words(%lhs: reg<aie2p.vec256 x2>, %rhs: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) asm {
+  %15 = mov.short 2
+  %16 = mov.short 3
+  %17 = vshuffle %lhs, %lhs, %15
+  %18 = vshuffle %lhs, %lhs, %16
+  %19 = vshuffle %rhs, %rhs, %15
+  %20 = vshuffle %rhs, %rhs, %16
+  %21 = mov.short 602
+  %22 = vmul.i16x16 %18, %20, %21
+  %23 = mov.i32 1626
+  %24 = vmac.i16x16 %22, %18, %19, %23
+  %25 = mov.short 90
+  %26 = vmac.i16x16 %24, %17, %20, %25
+  %27 = mov.i32 1114
+  %28 = vmac.i16x16 %26, %17, %19, %27
+  %29 = slice %28[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  %30 = vmov.accumulator512.to.vector512 %29
+  %31 = slice %28[1] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  %32 = vmov.accumulator512.to.vector512 %31
+  %36 = mov.short 5
+  %high = vshuffle %30, %32, %36
+  %40 = mova.i32 4
+  %low = vshuffle %30, %32, %40
+  return %low, %high
+}

@@ -23,6 +23,29 @@ CHECK: %angle = func.call pure @__loom_math_1(%imaginary, %real) : (vector<16xf3
 
 // ====
 
+// Integer range reduction is independent of both the floating-point
+// multiplier and the source precision. Only the narrow caller rounds.
+// RUN: with-checks pass materialize-math-functions
+aie2p.target<core> @split
+
+aie4.target<core> @native
+
+func.def public target(@split) @narrow(%angles: vector<16xbf16>) -> (vector<16xbf16>) {
+  %result = vector.tanf<afn> %angles : vector<16xbf16>
+  func.return %result : vector<16xbf16>
+}
+
+func.def public target(@native) @wide(%phases: vector<16xf32>) -> (vector<16xf32>) {
+  %tangents = vector.tanf %phases : vector<16xf32>
+  func.return %tangents : vector<16xf32>
+}
+
+// ----
+CHECK: %tangents = func.call pure @__loom_math_0(%phases) : (vector<16xf32>) -> (vector<16xf32>)
+CHECK-NOT: * @__loom_math_1(*
+
+// ====
+
 // Empty vectors export no values and require no private body.
 // RUN: pass materialize-math-functions
 aie4.target<core> @core

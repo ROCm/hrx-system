@@ -28,8 +28,9 @@ TEST(MathPolicyTest, ElementaryFamilies) {
         LOOM_TARGET_MATH_OP_EXPM1F, LOOM_TARGET_MATH_OP_SILUF,
         LOOM_TARGET_MATH_OP_GELUF_TANH, LOOM_TARGET_MATH_OP_GELUF_LOGISTIC,
         LOOM_TARGET_MATH_OP_TANHF, LOOM_TARGET_MATH_OP_SINF,
-        LOOM_TARGET_MATH_OP_COSF, LOOM_TARGET_MATH_OP_ASINHF,
-        LOOM_TARGET_MATH_OP_ACOSHF, LOOM_TARGET_MATH_OP_ATANHF}) {
+        LOOM_TARGET_MATH_OP_COSF, LOOM_TARGET_MATH_OP_TANF,
+        LOOM_TARGET_MATH_OP_ASINHF, LOOM_TARGET_MATH_OP_ACOSHF,
+        LOOM_TARGET_MATH_OP_ATANHF}) {
     SCOPED_TRACE(operation);
     const auto activation_recipe =
         operation == LOOM_TARGET_MATH_OP_SILUF
@@ -46,7 +47,8 @@ TEST(MathPolicyTest, ElementaryFamilies) {
                          operation == LOOM_TARGET_MATH_OP_ACOSHF ||
                          operation == LOOM_TARGET_MATH_OP_ATANHF;
     const bool radians = operation == LOOM_TARGET_MATH_OP_SINF ||
-                         operation == LOOM_TARGET_MATH_OP_COSF;
+                         operation == LOOM_TARGET_MATH_OP_COSF ||
+                         operation == LOOM_TARGET_MATH_OP_TANF;
     for (auto element : {LOOM_SCALAR_TYPE_F8E4M3, LOOM_SCALAR_TYPE_F8E5M2,
                          LOOM_SCALAR_TYPE_F16, LOOM_SCALAR_TYPE_BF16,
                          LOOM_SCALAR_TYPE_F32, LOOM_SCALAR_TYPE_F64}) {

@@ -1,0 +1,222 @@
+// Binary32 tangent in radians. Keep the Q62 quadrant phase in two words.
+// Only full products need 64-bit lanes. Their upper and lower words can
+// be projected independently or shared on targets with widening multiplies.
+func.def inline @product(%x: i32, %y: i32) -> (i64) {
+  %a = scalar.extui %x : i32 to i64
+  %b = scalar.extui %y : i32 to i64
+  %full = scalar.muli %a, %b : i64
+  func.return %full : i64
+}
+
+func.def inline @upper_product(%x: i32, %y: i32) -> (i32) {
+  %full = func.call @product(%x, %y) : (i32, i32) -> (i64)
+  %width = scalar.constant 32 : i64
+  %upper = scalar.shrui %full, %width : i64
+  %word = scalar.trunci %upper : i64 to i32
+  func.return %word : i32
+}
+
+func.def inline @funnel(%upper: i32, %lower: i32, %left: i32, %right: i32) -> (i32) {
+  %bit = scalar.constant 1 : i32
+  %high = scalar.shli %upper, %left : i32
+  %half = scalar.shrui %lower, %bit : i32
+  %low = scalar.shrui %half, %right : i32
+  %word = scalar.ori %high, %low : i32
+  func.return %word : i32
+}
+
+// For t = u^2 in [0, 1/4], interpolate u*cot(pi*u/2) at the five roots
+// of T5(8t-1). Adjust by a multiple of T4(8t-1) to make the leading
+// coefficient -3/512. This costs at most 4.6e-11 in addition to the
+// interpolation error (<3.5e-9) and saves a widening product.
+func.def inline @scaled_cotangent(%u: i32) -> (i32) {
+  %square = func.call @upper_product(%u, %u) : (i32, i32) -> (i32)
+  %shift8 = scalar.constant 8 : i32
+  %shift9 = scalar.constant 9 : i32
+  %twice = scalar.shrui %square, %shift8 : i32
+  %once = scalar.shrui %square, %shift9 : i32
+  %term4 = scalar.addi %twice, %once : i32
+  // Unsigned Q32 coefficient magnitudes, rounded to nearest.
+  %k3 = scalar.constant 86085752 : i32
+  %p3 = scalar.addi %k3, %term4 : i32
+  %term3 = func.call @upper_product(%p3, %square) : (i32, i32) -> (i32)
+  %k2 = scalar.constant 369995760 : i32
+  %p2 = scalar.addi %k2, %term3 : i32
+  %term2 = func.call @upper_product(%p2, %square) : (i32, i32) -> (i32)
+  %k1 = scalar.constant -2046130093 : i32
+  %p1 = scalar.addi %k1, %term2 : i32
+  %term1 = func.call @upper_product(%p1, %square) : (i32, i32) -> (i32)
+  %k0 = scalar.constant -1560706206 : i32
+  %scaled = scalar.subi %k0, %term1 : i32
+  func.return %scaled : i32
+}
+
+// Q32 Newton iteration for r = 1/(4*d), d in [1/2, 1].
+func.def inline @refine(%d: i32, %r: i32) -> (i32) {
+  %dr = func.call @upper_product(%d, %r) : (i32, i32) -> (i32)
+  %half = scalar.constant -2147483648 : i32
+  %correction = scalar.subi %half, %dr : i32
+  %quarter = func.call @upper_product(%r, %correction) : (i32, i32) -> (i32)
+  %scale = scalar.constant 2 : i32
+  %next = scalar.shli %quarter, %scale : i32
+  func.return %next : i32
+}
+
+// u is the absolute distance in quadrants to the nearest zero or pole.
+// Divide u by the scaled cotangent at a zero, or invert the ratio at a
+// pole. Carry the exponent of u separately so the division has full
+// relative precision even for the binary32 angle closest to a pole.
+func.def inline @project(%bits: i32, %high: i32, %low: i32) -> (i32) {
+  %clear_mask = scalar.constant 0 : i32
+  %bit = scalar.constant 1 : i32
+  %quadrant_bits = scalar.constant 2 : i32
+  %half = scalar.constant 536870912 : i32
+  %unit = scalar.constant 1073741824 : i32
+  %rounded = scalar.addi %high, %half : i32
+  %parity = scalar.andi %rounded, %unit : i32
+  %pole = scalar.cmpi ne, %parity, %clear_mask : i32
+  %phase_sign = scalar.shli %high, %bit : i32
+  %signs = scalar.xori %phase_sign, %bits : i32
+  %sign_mask = scalar.constant -2147483648 : i32
+  %sign = scalar.andi %signs, %sign_mask : i32
+  %half_bit = scalar.andi %high, %half : i32
+  %reflect = scalar.cmpi ne, %half_bit, %clear_mask : i32
+  %invert_mask = scalar.constant -1 : i32
+  %mask = scf.select %reflect, %invert_mask, %clear_mask : i32
+  %reflected = scalar.xori %high, %mask : i32
+  %fraction_mask = scalar.constant 1073741823 : i32
+  %top = scalar.andi %reflected, %fraction_mask : i32
+  %tail = scalar.xori %low, %mask : i32
+  // The closest non-tiny binary32 input (0x6f79be45) is more than
+  // 1.10*2^-30 quadrants from an integer. The top word is nonzero and
+  // one's-complement reflection loses only one unit of 2^-62. Bound
+  // both shifts even on lanes whose final answer bypasses this path.
+  %bounded = scalar.ori %top, %bit : i32
+  %zeros = scalar.ctlzi %bounded : i32
+  %width = scalar.constant 32 : i32
+  %right = scalar.subi %width, %zeros : i32
+  %leading = scalar.shli %top, %zeros : i32
+  %trailing = scalar.shrui %tail, %right : i32
+  %normalized = scalar.ori %leading, %trailing : i32
+  %u = scalar.shli %top, %quadrant_bits : i32
+  %cot = func.call @scaled_cotangent(%u) : (i32) -> (i32)
+  %n = scf.select %pole, %cot, %normalized : i32
+  %d = scf.select %pole, %normalized, %cot : i32
+  // sqrt(3)-1-d/2 starts within 7.2% relative error. Each Newton
+  // step squares that error until Q32 multiplication limits precision.
+  %intercept = scalar.constant -1150833018 : i32
+  %half_d = scalar.shrui %d, %bit : i32
+  %seed = scalar.subi %intercept, %half_d : i32
+  %r1 = func.call @refine(%d, %seed) : (i32, i32) -> (i32)
+  %r2 = func.call @refine(%d, %r1) : (i32, i32) -> (i32)
+  %r3 = func.call @refine(%d, %r2) : (i32, i32) -> (i32)
+  %q = func.call @upper_product(%n, %r3) : (i32, i32) -> (i32)
+  %up = scalar.subi %zeros, %quadrant_bits : i32
+  %down = scalar.subi %quadrant_bits, %zeros : i32
+  %scale = scf.select %pole, %up, %down : i32
+  // q = n/(4*d) is in [1/8, 1/2]. Normalize by at most one bit
+  // and round to 24 bits. Adding the hidden bit restores the bias.
+  %upper = scalar.cmpi uge, %q, %unit : i32
+  %upper_bias = scalar.constant 126 : i32
+  %lower_bias = scalar.constant 125 : i32
+  %bias = scf.select %upper, %upper_bias, %lower_bias : i32
+  %exponent = scalar.addi %scale, %bias : i32
+  %half_q = scalar.shrui %q, %bit : i32
+  %head = scf.select %upper, %half_q, %q : i32
+  %rounding = scalar.constant 32 : i32
+  %biased = scalar.addi %head, %rounding : i32
+  %discard = scalar.constant 6 : i32
+  %mantissa = scalar.shrui %biased, %discard : i32
+  %fraction_bits = scalar.constant 23 : i32
+  %field = scalar.shli %exponent, %fraction_bits : i32
+  %absolute = scalar.addi %field, %mantissa : i32
+  %result = scalar.ori %absolute, %sign : i32
+  func.return %result : i32
+}
+
+// With 24-bit significand m and unbiased exponent e, the low 64 bits
+// of m * floor((2/pi) * 2^(e+71)) >> 32 give the Q62 quadrant phase.
+// Take the same 96-bit reciprocal window as radian_f32, aligned in
+// 32-bit words so even the per-lane variable shifts stay word-sized.
+func.def inline @tangent_f32(%angle: f32) -> (f32) {
+  %bits = scalar.bitcast %angle : f32 to i32
+  %positive = scalar.constant 2147483647 : i32
+  %magnitude = scalar.andi %bits, %positive : i32
+  %width = scalar.constant 23 : i32
+  %field = scalar.shrui %magnitude, %width : i32
+  %bias = scalar.constant 56 : i32
+  %position = scalar.subi %field, %bias : i32
+  %padding = scalar.constant 0 : i32
+  %word = scalar.constant 32 : i32
+  %pair = scalar.constant 64 : i32
+  %group = scalar.constant 128 : i32
+  %word_bit = scalar.andi %position, %word : i32
+  %pair_bit = scalar.andi %position, %pair : i32
+  %group_bit = scalar.andi %position, %group : i32
+  %odd = scalar.cmpi ne, %word_bit, %padding : i32
+  %second = scalar.cmpi ne, %pair_bit, %padding : i32
+  %last = scalar.cmpi ne, %group_bit, %padding : i32
+  // 2/pi = 0xa2f9836e 4e441529 fc2757d1 f534ddc0 db629599 3c439041 ...
+  // The largest exponent uses only the leading six ones of word g.
+  %a = scalar.constant -1560706194 : i32
+  %b = scalar.constant 1313084713 : i32
+  %c = scalar.constant -64530479 : i32
+  %d = scalar.constant -181084736 : i32
+  %e = scalar.constant -614296167 : i32
+  %f = scalar.constant 1011060801 : i32
+  %g = scalar.constant -1 : i32
+  %za = scf.select %odd, %a, %padding : i32
+  %ab = scf.select %odd, %b, %a : i32
+  %bc = scf.select %odd, %c, %b : i32
+  %cd = scf.select %odd, %d, %c : i32
+  %de = scf.select %odd, %e, %d : i32
+  %ef = scf.select %odd, %f, %e : i32
+  %fg = scf.select %odd, %g, %f : i32
+  %start3 = scf.select %second, %za, %padding : i32
+  %end3 = scf.select %second, %de, %bc : i32
+  %w3 = scf.select %last, %end3, %start3 : i32
+  %start2 = scf.select %second, %ab, %padding : i32
+  %end2 = scf.select %second, %ef, %cd : i32
+  %w2 = scf.select %last, %end2, %start2 : i32
+  %start1 = scf.select %second, %bc, %za : i32
+  %end1 = scf.select %second, %fg, %de : i32
+  %w1 = scf.select %last, %end1, %start1 : i32
+  %start0 = scf.select %second, %cd, %ab : i32
+  %end0 = scf.select %second, %g, %ef : i32
+  %w0 = scf.select %last, %end0, %start0 : i32
+  %mask = scalar.constant 31 : i32
+  %left = scalar.andi %position, %mask : i32
+  %right = scalar.xori %left, %mask : i32
+  %d0 = func.call @funnel(%w1, %w0, %left, %right) : (i32, i32, i32, i32) -> (i32)
+  %d1 = func.call @funnel(%w2, %w1, %left, %right) : (i32, i32, i32, i32) -> (i32)
+  %d2 = func.call @funnel(%w3, %w2, %left, %right) : (i32, i32, i32, i32) -> (i32)
+  %fraction_mask = scalar.constant 8388607 : i32
+  %hidden = scalar.constant 8388608 : i32
+  %fraction = scalar.andi %bits, %fraction_mask : i32
+  %m = scalar.ori %fraction, %hidden : i32
+  %carry = func.call @upper_product(%m, %d0) : (i32, i32) -> (i32)
+  %middle = func.call @product(%m, %d1) : (i32, i32) -> (i64)
+  %lo = scalar.trunci %middle : i64 to i32
+  %low = scalar.addi %lo, %carry : i32
+  %wrapped = scalar.cmpi ult, %low, %lo : i32
+  %bit = scalar.constant 1 : i32
+  %carry_bit = scf.select %wrapped, %bit, %padding : i32
+  %upper = func.call @product(%m, %d2) : (i32, i32) -> (i64)
+  %top = scalar.trunci %upper : i64 to i32
+  %word_bits = scalar.constant 32 : i64
+  %shifted = scalar.shrui %middle, %word_bits : i64
+  %hi = scalar.trunci %shifted : i64 to i32
+  %partial = scalar.addi %top, %hi : i32
+  %high = scalar.addi %partial, %carry_bit : i32
+  %result = func.call @project(%bits, %high, %low) : (i32, i32, i32) -> (i32)
+  // For |x| <= 2^-12 tangent rounds to x, including both signed zeros.
+  %threshold = scalar.constant 964689920 : i32
+  %tiny = scalar.cmpi ule, %magnitude, %threshold : i32
+  %finite = scf.select %tiny, %bits, %result : i32
+  %infinity = scalar.constant 2139095040 : i32
+  %is_finite = scalar.cmpi ult, %magnitude, %infinity : i32
+  %nan = scalar.constant 2143289344 : i32
+  %answer = scf.select %is_finite, %finite, %nan : i32
+  %value = scalar.bitcast %answer : i32 to f32
+  func.return %value : f32
+}

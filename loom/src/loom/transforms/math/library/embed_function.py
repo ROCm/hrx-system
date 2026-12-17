@@ -11,7 +11,43 @@ from pathlib import Path
 
 from loom.format.bytecode.writer import write_module
 from loom.format.source import load_module, source_ops
-from loom.ir import ScalarType, SymbolKind
+from loom.ir import Operation, ScalarType, SymbolKind
+
+
+def _verify_constant_reads(function: Operation) -> None:
+    """Proves the operand-independent read bound published on numerical calls."""
+    allowed = {
+        "func.def",
+        "func.return",
+        "scf.for",
+        "scf.if",
+        "scf.select",
+        "scf.yield",
+    }
+    allowed.update(
+        op.name
+        for op in source_ops()
+        if op.name.startswith(("scalar.", "index.")) and op.is_pure
+    )
+    constant_storage: set[int] = set()
+
+    def visit(op: Operation) -> None:
+        if op.name == "buffer.constant" or (
+            op.name == "buffer.view" and op.operands[0] in constant_storage
+        ):
+            constant_storage.update(op.results)
+        elif op.name == "view.load":
+            flags = op.attributes.get("memory_flags", "").split("|")
+            if op.operands[0] not in constant_storage or "volatile" in flags:
+                raise ValueError("math loads require nonvolatile constant storage")
+        elif op.name not in allowed:
+            raise ValueError(f"unproven effects of {op.name} in numerical function")
+        for region in op.regions:
+            for block in region.blocks:
+                for child in block.ops:
+                    visit(child)
+
+    visit(function)
 
 
 def main() -> None:
@@ -44,6 +80,7 @@ def main() -> None:
         parser.error(
             "the numerical function must match its homogeneous scalar signature"
         )
+    _verify_constant_reads(op)
     payload = write_module(module, op_decls=source_ops(), strip_debug=True)
     args.output.write_text(
         "".join(
