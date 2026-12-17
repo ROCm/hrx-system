@@ -1,5 +1,5 @@
 // Each table holds three operands and independently rounded results in the
-// source encoding. The scalar loop and four-lane loop read the same triples.
+// source encoding. Scalar and vector arithmetic read the same triples.
 //
 // Lanes 0..3 distinguish perturbed product midpoints from exact ties.
 // Lanes 4..7 cover cancellation, a product just below half an ulp of the
@@ -238,54 +238,71 @@ check.scenario @fused_rounding_f16 {
 // Even a binary64 sum loses the 2^-149 perturbation of these midpoints.
 func.def @triples_f32(%input: buffer, %expected: buffer) {
   %origin = index.constant 0 : offset
-  %operands = buffer.view %input[%origin] : buffer -> view<3x16xi32>
-  %results = buffer.view %expected[%origin] : buffer -> view<2x16xi32>
+  %operands = buffer.view %input[%origin] : buffer -> view<3x72xi32>
+  %results = buffer.view %expected[%origin] : buffer -> view<2x72xi32>
   %a = vector.constanti [1065353217, 1065353217, 1065353219, -1082130429, 1065353217, 1065353215, 2139095039, 2139095039, 1, 1, 8388608, 8388608, -2147483648, -2147483648, 1, 1065353217] : vector<16xi32>
   %b = vector.constanti [1069547520, 1069547520, 1069547520, 1069547520, 1065353215, 864026624, 1073741824, 1073741824, 1056964608, -1090519040, 1065353215, 1065353215, 1065353216, 1065353216, 1, 1065353217] : vector<16xi32>
   %c = vector.constanti [-2147483647, 0, 1, -2147483647, -1082130432, 1065353217, -8388609, 0, 1, 0, 0, -2139095040, -2147483648, 0, -1082130432, -1082130430] : vector<16xi32>
   %rounded = vector.constanti [1069547521, 1069547522, 1069547525, -1077936123, 864026622, 1065353217, 2139095039, 2139095040, 2, -2147483648, 8388608, -2147483648, -2147483648, 0, -1082130432, 679477248] : vector<16xi32>
-  vector.store %a, %operands[0, 0] : vector<16xi32>, view<3x16xi32>
-  vector.store %b, %operands[1, 0] : vector<16xi32>, view<3x16xi32>
-  vector.store %c, %operands[2, 0] : vector<16xi32>, view<3x16xi32>
-  vector.store %rounded, %results[0, 0] : vector<16xi32>, view<2x16xi32>
-  vector.store %rounded, %results[1, 0] : vector<16xi32>, view<2x16xi32>
+  // Use distinct groups and an eight-lane tail so a packet mixup is visible.
+  // Multiplying by one and adding -0 preserves both signs of zero.
+  %tail = vector.slice %rounded[8] : vector<16xi32> -> vector<8xi32>
+  %identities = vector.concat<0> %a, %b, %c, %tail : vector<16xi32>, vector<16xi32>, vector<16xi32>, vector<8xi32> -> vector<56xi32>
+  %identity_multiplier = vector.splati 1065353216 : vector<56xi32>
+  %identity_addend = vector.splati -2147483648 : vector<56xi32>
+  %factors = vector.concat<0> %a, %identities : vector<16xi32>, vector<56xi32> -> vector<72xi32>
+  %multipliers = vector.concat<0> %b, %identity_multiplier : vector<16xi32>, vector<56xi32> -> vector<72xi32>
+  %addends = vector.concat<0> %c, %identity_addend : vector<16xi32>, vector<56xi32> -> vector<72xi32>
+  %scalar_results = vector.concat<0> %rounded, %identities : vector<16xi32>, vector<56xi32> -> vector<72xi32>
+  %sign_mask = vector.splati -2147483648 : vector<72xi32>
+  %negated = vector.xori %scalar_results, %sign_mask : vector<72xi32>
+  vector.store %factors, %operands[0, 0] : vector<72xi32>, view<3x72xi32>
+  vector.store %multipliers, %operands[1, 0] : vector<72xi32>, view<3x72xi32>
+  vector.store %addends, %operands[2, 0] : vector<72xi32>, view<3x72xi32>
+  vector.store %scalar_results, %results[0, 0] : vector<72xi32>, view<2x72xi32>
+  vector.store %negated, %results[1, 0] : vector<72xi32>, view<2x72xi32>
   func.return
 }
 
 func.def @fused_f32(%source: buffer, %destination: buffer) {
   %input, %output = buffer.assume.noalias %source, %destination : buffer, buffer
   %origin = index.constant 0 : offset
-  %operands = buffer.view %input[%origin] : buffer -> view<3x16xf32>
-  %results = buffer.view %output[%origin] : buffer -> view<2x16xf32>
+  %operands = buffer.view %input[%origin] : buffer -> view<3x72xf32>
+  %results = buffer.view %output[%origin] : buffer -> view<2x72xf32>
   %begin = index.constant 0 : index
-  %end = index.constant 16 : index
+  %scalar_end = index.constant 60 : index
   %step = index.constant 1 : index
-  %packet = index.constant 4 : index
-  scf.for %i = [%begin to %end step %step] {
-    %a = view.load %operands[0, %i] : view<3x16xf32> -> f32
-    %b = view.load %operands[1, %i] : view<3x16xf32> -> f32
-    %c = view.load %operands[2, %i] : view<3x16xf32> -> f32
+  scf.for %i = [%begin to %scalar_end step %step] {
+    %a = view.load %operands[0, %i] : view<3x72xf32> -> f32
+    %b = view.load %operands[1, %i] : view<3x72xf32> -> f32
+    %c = view.load %operands[2, %i] : view<3x72xf32> -> f32
     %rounded = scalar.fmaf %a, %b, %c : f32
-    view.store %rounded, %results[0, %i] : f32, view<2x16xf32>
+    view.store %rounded, %results[0, %i] : f32, view<2x72xf32>
   }
-  scf.for %i = [%begin to %end step %packet] {
-    %a = vector.load %operands[0, %i] : view<3x16xf32> -> vector<4xf32>
-    %b = vector.load %operands[1, %i] : view<3x16xf32> -> vector<4xf32>
-    %c = vector.load %operands[2, %i] : view<3x16xf32> -> vector<4xf32>
-    %rounded = vector.fmaf %a, %b, %c : vector<4xf32>
-    vector.store %rounded, %results[1, %i] : vector<4xf32>, view<2x16xf32>
-  }
+  // The last 12 results can share one FMA even if the store splits into 8 + 4.
+  %suffix_a = vector.load %operands[0, %scalar_end] : view<3x72xf32> -> vector<12xf32>
+  %suffix_b = vector.load %operands[1, %scalar_end] : view<3x72xf32> -> vector<12xf32>
+  %suffix_c = vector.load %operands[2, %scalar_end] : view<3x72xf32> -> vector<12xf32>
+  %suffix = vector.fmaf %suffix_a, %suffix_b, %suffix_c : vector<12xf32>
+  vector.store %suffix, %results[0, %scalar_end] : vector<12xf32>, view<2x72xf32>
+  %factors = vector.load %operands[0, 0] : view<3x72xf32> -> vector<72xf32>
+  %multipliers = vector.load %operands[1, 0] : view<3x72xf32> -> vector<72xf32>
+  %addends = vector.load %operands[2, 0] : view<3x72xf32> -> vector<72xf32>
+  %fused = vector.fmaf %factors, %multipliers, %addends : vector<72xf32>
+  // A native consumer must still allow an expensive FMA to stream to the store.
+  %negated = vector.negf %fused : vector<72xf32>
+  vector.store %negated, %results[1, 0] : vector<72xf32>, view<2x72xf32>
   func.return
 }
 
 check.scenario @fused_rounding_f32 {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %input = check.generate.fill value(0) : tensor<3x16xi32>
-    %expected = check.generate.fill value(0) : tensor<2x16xi32>
-    check.generate<@triples_f32>(%input, %expected) : (tensor<3x16xi32>, tensor<2x16xi32>) -> ()
-    %output = check.generate.fill value(42) : tensor<2x16xi32>
-    check.compare<@fused_f32>(%input, %output) : (tensor<3x16xi32>, tensor<2x16xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%expected) : tensor<2x16xi32>
+    %input = check.generate.fill value(0) : tensor<3x72xi32>
+    %expected = check.generate.fill value(0) : tensor<2x72xi32>
+    check.generate<@triples_f32>(%input, %expected) : (tensor<3x72xi32>, tensor<2x72xi32>) -> ()
+    %output = check.generate.fill value(42) : tensor<2x72xi32>
+    check.compare<@fused_f32>(%input, %output) : (tensor<3x72xi32>, tensor<2x72xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<2x72xi32>
     }
   }
   check.return

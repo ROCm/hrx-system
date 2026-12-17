@@ -14,6 +14,7 @@
 #include "loom/ops/op_defs.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/target/contract.h"
+#include "loom/target/math_policy.h"
 #include "loom/transforms/vector/component_packet_rewrite.h"
 #include "loom/transforms/vector/packet_legalization.h"
 #include "loom/transforms/vector/packet_load.h"
@@ -507,6 +508,70 @@ static bool loom_vector_component_can_forward_alias(
   return partition.snapshot_lane_count != 0;
 }
 
+// An integer FMA expands into many word operations even for narrow inputs.
+// If neither the authored shape nor any projected shape selects native FMA,
+// a sole store can run the entire expression at the working lane width.
+static void loom_vector_component_select_fma_store(
+    loom_vector_component_plan_t* plan,
+    const loom_vector_component_record_t* record) {
+  const loom_target_math_policy_t* math = plan->context->math_policy;
+  if (!math || !math->table || !math->table->integer_fma_packet_lanes ||
+      record->lane_count <= math->table->integer_fma_packet_lanes ||
+      !record->packet_terminal ||
+      record->packet_terminal == LOOM_VECTOR_COMPONENT_SHARED_TERMINAL) {
+    return;
+  }
+  const loom_type_t type = loom_module_value_type(
+      plan->context->module, loom_op_const_results(record->op)[0]);
+  if (!loom_scalar_type_set_contains(math->table->integer_fma_types,
+                                     loom_type_element_type(type))) {
+    return;
+  }
+  const uint32_t index = record->packet_terminal - 1u;
+  loom_vector_component_record_t* terminal = &plan->records[index];
+  if (terminal->store_value == LOOM_VALUE_ID_INVALID ||
+      terminal->store_packet_lanes) {
+    return;
+  }
+  terminal->store_packet_lanes = math->table->integer_fma_packet_lanes;
+  terminal->next_member_index = plan->first_computation_store_index;
+  plan->first_computation_store_index = index;
+}
+
+// Resolve native packets before selecting a source-level partition. A
+// cheaper consumer might otherwise claim its own width and force the
+// expensive producer to materialize all lanes at once.
+static iree_status_t loom_vector_component_partition_stores(
+    loom_vector_component_plan_t* plan, uint32_t* out_rewritten_op_count) {
+  loom_target_legalization_context_t* context = plan->context;
+  uint32_t index = plan->first_computation_store_index;
+  while (index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
+    loom_vector_component_record_t* terminal = &plan->records[index];
+    index = terminal->next_member_index;
+    terminal->next_member_index = LOOM_VECTOR_COMPONENT_INDEX_INVALID;
+    const loom_value_t* value =
+        loom_module_value(context->module, terminal->store_value);
+    loom_op_t* store = loom_use_user_op(*loom_value_single_use(value));
+    const loom_type_t payload =
+        loom_module_value_type(context->module, terminal->store_value);
+    const uint16_t packet_bits =
+        terminal->store_packet_lanes *
+        loom_scalar_type_bitwidth(loom_type_element_type(payload));
+    bool changed;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_partition_computation_store(
+        context->rewriter, store, packet_bits, &context->read_motion_barriers,
+        &changed));
+    if (changed) {
+      ++*out_rewritten_op_count;
+      if (index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
+        IREE_RETURN_IF_ERROR(
+            loom_rewriter_propagate_value_facts(context->rewriter));
+      }
+    }
+  }
+  return iree_ok_status();
+}
+
 // Resolves projected packet contracts for one phase of demanded operations.
 static iree_status_t loom_vector_component_classify_candidates(
     loom_vector_component_plan_t* plan,
@@ -537,6 +602,10 @@ static iree_status_t loom_vector_component_classify_candidates(
     IREE_RETURN_IF_ERROR(loom_vector_packet_component_candidate_bits(
         plan->context, record->op, record->lane_count, &record->candidate_bits,
         &record->producer_closure_candidate_bits));
+    if (!authored_legal && !record->candidate_bits &&
+        loom_vector_fmaf_isa(record->op)) {
+      loom_vector_component_select_fma_store(plan, record);
+    }
   }
   return iree_ok_status();
 }
@@ -1755,6 +1824,7 @@ iree_status_t loom_vector_component_packet_legalize(
       .context = context,
       .callbacks = callbacks,
       .record_capacity = record_capacity,
+      .first_computation_store_index = LOOM_VECTOR_COMPONENT_INDEX_INVALID,
   };
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       context->arena, definition_count, sizeof(*plan->value_record_indices),
@@ -1784,6 +1854,15 @@ iree_status_t loom_vector_component_packet_legalize(
   loom_vector_component_classify_packet_terminal_ownership(plan);
   IREE_RETURN_IF_ERROR(loom_vector_component_classify_candidates(
       plan, LOOM_VECTOR_COMPONENT_CANDIDATE_SCOPE_REJECTED_ROOTS));
+  if (plan->first_computation_store_index !=
+      LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
+    IREE_RETURN_IF_ERROR(
+        loom_vector_component_partition_stores(plan, out_rewritten_op_count));
+    if (*out_rewritten_op_count) {
+      // The next worklist plans the new packets against fresh source facts.
+      return iree_ok_status();
+    }
+  }
   IREE_RETURN_IF_ERROR(loom_vector_component_mark_producer_closures(plan));
   loom_vector_component_propagate_producer_closures(plan);
   IREE_RETURN_IF_ERROR(
