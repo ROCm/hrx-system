@@ -40,13 +40,12 @@ IREE_FLAG(string, state_slab_bytes, "",
           "for fixed backing. Accepts byte counts or size strings such as "
           "64mib.");
 IREE_FLAG(string, memory_bytes, "",
-          "Shared elastic physical-backing budget; a nonzero limit "
-          "requires elastic backing. Single-device shortcut; use --devices "
-          "for named shared pools. Zero selects physical source capacity; a "
-          "nonzero budget can tighten it. Ordinary native buffers, host "
-          "snapshots, other host allocations, and driver overhead are outside "
-          "this budget. "
-          "Accepts byte counts or size strings such as 64gib.");
+          "Elastic pool budget in bytes. Zero uses the smallest reported "
+          "physical capacity or native allocation limit. A nonzero budget "
+          "requires elastic backing and can tighten that limit. Ordinary "
+          "native buffers, host snapshots, and driver overhead are outside "
+          "this budget. Accepts byte counts or size strings such as 64gib. "
+          "Use --devices for named pools.");
 IREE_FLAG(string, memory_prewarm_bytes, "",
           "Acquire reusable elastic state-page backing before serving, e.g. "
           "1gib. Rounded up to whole physical slabs within --memory_bytes. "

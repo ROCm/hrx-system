@@ -130,11 +130,11 @@ class TextStateTest : public ::testing::TestWithParam<uint32_t> {
   iree_status_t Allocate() {
     IREE_RETURN_IF_ERROR(loom_serve_text_storage_initialize(
         &types, results, 2, 17, 32, host_allocator, &state.storage));
-    loom_runtime_storage_acquisition_t* acquisition = nullptr;
+    loom_runtime_storage_load_t load = {};
     IREE_RETURN_IF_ERROR(loom_serve_text_state_allocate(
-        &state, device, storage_owner, execution, nullptr, &acquisition));
+        &state, device, storage_owner, execution, nullptr, &load));
     IREE_RETURN_IF_ERROR(loom_runtime_test_storage_await(
-        loom_runtime_pool_workspace(storage_owner), acquisition));
+        loom_runtime_pool_workspace(storage_owner), load.placement));
     return loom_serve_text_state_bind(&state);
   }
 

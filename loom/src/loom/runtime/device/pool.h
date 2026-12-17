@@ -61,8 +61,8 @@ typedef struct loom_runtime_pool_options_t {
   iree_device_size_t weight_slab_size;
   // Preferred sparse-state slab extent, in bytes.
   iree_device_size_t state_slab_size;
-  // Elastic physical-backing allowance in bytes; zero uses source capacity.
-  // An explicit allowance can tighten that capacity, not increase it.
+  // Elastic physical-backing allowance in bytes. Zero uses the smallest known
+  // source capacity or allocation limit. A nonzero allowance can tighten it.
   // Parameters, permanent buffers, sparse state, and workspace share it.
   uint64_t memory_limit;
   // Minimum reusable state-page backing to acquire at pool creation, in bytes.

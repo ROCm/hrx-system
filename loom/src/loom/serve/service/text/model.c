@@ -76,8 +76,8 @@ struct loom_serve_text_load_t {
   } control;
   // Independent tokenizer construction, joined before linking or retirement.
   loom_runtime_tokenizer_load_t* tokenizer_load;
-  // Permanent storage held through mapping completion or cancellation.
-  loom_runtime_storage_acquisition_t* acquisition;
+  // Joint device and host placement, including accepted work on cancellation.
+  loom_runtime_storage_load_t storage;
   // Terminal model outcome retained while accepted preparation work retires.
   iree_status_t terminal_status;
   // Joins worker/proactor final publication with the owner's next advance.
@@ -134,6 +134,10 @@ static void loom_serve_text_load_prepare_weights(loom_serve_text_load_t* load) {
   iree_status_t status = iree_ok_status();
   iree_host_size_t accepted = 0;
   for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
+    // Each just-bound plan already knows its complete cold root demand.
+    loom_runtime_memory_demand_add(
+        &load->storage.registration.weights,
+        loom_runtime_weights_missing_demand(model->parameters.plans[i]));
     status = loom_runtime_weights_prepare_async(
         model->parameters.plans[i], host, model->jit, model->command_mode,
         &load->options.sources, model->parameters.sources[i],
@@ -169,7 +173,8 @@ static iree_status_t loom_serve_text_load_prepare(
   const loom_runtime_memory_pool_t* memory =
       loom_runtime_pool_memory(model->pool);
   IREE_RETURN_IF_ERROR(loom_serve_text_source_initialize(
-      model->jit, options, memory ? loom_runtime_memory_pool_limit(memory) : 0,
+      model->jit, options,
+      memory ? loom_runtime_memory_pool_limit(memory) : UINT64_MAX,
       model->host_allocator, &model->source, &model->state.storage));
   model->state.cache.capacity = model->source.pool_capacity;
   model->state.checkpoints.capacity =
@@ -301,9 +306,11 @@ static iree_status_t loom_serve_text_load_storage(
           model->source.initial_device_bytes, activation, limit);
     }
   }
+  load->storage.observer =
+      (loom_runtime_wake_callback_t){load->event.wake, load->event.user_data};
   return loom_serve_text_state_allocate(
       &model->state, model->device_owner, model->pool, model->execution,
-      model->source.preparation, &load->acquisition);
+      model->source.preparation, &load->storage);
 }
 
 static iree_status_t loom_serve_text_load_activate(
@@ -335,10 +342,6 @@ static iree_status_t loom_serve_text_load_link(loom_serve_text_load_t* load) {
                         &model->row_records);
   iree_status_t status = iree_ok_status();
   IREE_RETURN_IF_ERROR(loom_serve_text_state_bind(&model->state));
-  IREE_RETURN_IF_ERROR(loom_runtime_storage_allocate_host(
-      model->source.preparation, loom_runtime_device_group(model->device_owner),
-      model->execution, &model->state.retirement, model->host_allocator,
-      &model->state.declared_storage));
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc_array(model->host_allocator, model->row_count,
                                   sizeof(*model->rows), (void**)&model->rows));
@@ -525,11 +528,11 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
   if (iree_status_is_ok(status) && load->cancelled) {
     status = iree_make_status(IREE_STATUS_CANCELLED, "model load cancelled");
   }
-  if (load->acquisition) {
+  if (loom_runtime_storage_load_is_pending(&load->storage)) {
     const bool cancel = !iree_status_is_ok(status);
-    status = iree_status_join(status, loom_runtime_storage_acquisition_advance(
-                                          &load->acquisition, cancel));
-    if (load->acquisition) {
+    status = iree_status_join(
+        status, loom_runtime_storage_load_advance(&load->storage, cancel));
+    if (loom_runtime_storage_load_is_pending(&load->storage)) {
       load->terminal_status = status;
       return iree_ok_status();
     }
@@ -600,7 +603,7 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
         // Placement is independent of compilation and tokenization. If it
         // completes inline, warmup can start on this same owner turn.
         status = loom_serve_text_load_storage(load);
-        submitted = load->acquisition != NULL;
+        submitted = loom_runtime_storage_load_is_pending(&load->storage);
         if (iree_status_is_ok(status) && !submitted) {
           status = loom_serve_text_load_activate(load, flags);
         }

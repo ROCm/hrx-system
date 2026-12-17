@@ -123,10 +123,9 @@ typedef struct loom_serve_text_options_t {
   // fits signed i64 for source bootstrap; source geometry must fit UINT32_MAX
   // physical pages before native page IDs are allocated.
   iree_host_size_t pool_capacity;
-  // Resident cache addressability from the shared elastic pool's physical
-  // capacity and optional budget, not currently free memory. Source page
-  // geometry converts this byte bound to token positions without committing
-  // backing. Nonzero is mutually exclusive with pool_capacity.
+  // Cache addressability from the elastic pool's native limits and optional
+  // budget. Source page geometry converts bytes to token positions without
+  // committing backing. Nonzero is mutually exclusive with pool_capacity.
   uint64_t cache_limit_bytes;
   // Maximum source-declared extent of any independently reserved cache root.
   // This is an address-space bound, independent of cache_limit_bytes' shared

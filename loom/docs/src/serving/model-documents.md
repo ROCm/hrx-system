@@ -378,36 +378,41 @@ fit an anchor plus every draft proposal. Each request can publish up to 16
 output tokens per scheduling turn. A device-fed continuation consumes the
 credit left by the first verification.
 
-Cache addressability is serving policy, not a model field. Fixed backing
-reserves one `context_capacity` shared across the model's resident rows.
-Elastic backing derives each model's addressable page count from the selected
-backing pool's physical capacity and the source-declared bytes per cache page.
-An explicit `memory_bytes` budget can tighten that bound. There is no fixed
-per-model token quota: a model can address the pages that could fill the shared
-pool, without committing them or allocating a page directory for the entire
-range. If the backend cannot report physical capacity, registration requires
-an explicit pool budget instead of inventing a default.
+The server sets cache addressability. Fixed backing reserves one
+`context_capacity` shared across the model's resident rows. An elastic pool
+uses the smallest reported physical capacity or native allocation limit of
+its backing source. For instance, a GPU may be able to allocate only part of
+system RAM. An explicit `memory_bytes` budget can tighten the bound. A source
+with no known bound requires an explicit budget.
 
-This bound uses total capacity, not a snapshot of currently free memory. The
-pool's `memory_bytes` policy separately bounds physical backing shared by every
-model, parameter bank, state allocation, and workspace using that pool. Source
-preparation validates its page geometry and native address arithmetic; native
-page IDs can address at most `UINT32_MAX` pages. Physical admission, not the
-logical address range, decides whether competing live demand fits. Offloaded
-histories release resident page IDs and do not consume that address space.
+Each model can address as many whole cache pages as fit within this ceiling
+and its virtual reservation limits, up to `UINT32_MAX` pages. The model
+declares the bytes per page. Reserving the address range neither commits the
+pages nor allocates a directory for the entire range. Offloaded histories
+release resident page IDs. Models share physical backing for parameters,
+state, and workspace within the pool. The ceiling is independent of current
+free memory and does not guarantee that competing demands will fit.
 
 In an elastic pool, text model preparation checks the size of persistent
 device buffers and the required initial ranges of sparse state. If those
 bytes alone exceed the pool limit, preparation fails before opening the
 declared parameter files. The pool must also have room for the model's
 weights and the temporary workspace needed to load them alongside that
-persistent storage. Host storage and unused cache pages are excluded.
+persistent storage. This early check excludes host storage and unused
+cache pages.
 
 Registration reserves the persistent buffers and initial ranges together
 before activating weights for a waiting request or an explicit warmup.
 Small buffers can share an existing slab. A new slab must fit in full
-alongside work the pool has already admitted. A registration that cannot
-fit fails with `RESOURCE_EXHAUSTED`. Other models can keep serving.
+alongside work the pool has already admitted. Before acquiring that backing,
+registration also checks declared host buffers and elastic pools in the
+same device group against each physical capacity or allocation limit they
+share. For text models, it includes the least additional backing known to
+be needed for cold weights after the persistent buffers take their slots.
+Those weights remain lazy and receive no credit for a future activation.
+Exceeding a bound fails registration with `RESOURCE_EXHAUSTED` and leaves
+other models serving. A successful check cannot guarantee a later native
+allocation or cover future workspace and cache growth.
 
 Two-epoch continuation requires nonzero draft depth. A source can impose tighter
 shape limits or reject unsupported drafting modes. Endpoint capacities are

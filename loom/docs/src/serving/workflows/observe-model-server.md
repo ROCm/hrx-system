@@ -474,7 +474,7 @@ independently of its consumer devices:
 | Field | What it counts |
 | --- | --- |
 | `storage` | Persistent allocator backing within `retained` when elastic. With fixed backing, the complete native total, including parameters, state, and workspace. |
-| `retained` | Shared elastic backing for parameters, permanent buffers, sparse mutable state, and workspace. It is `null` with fixed backing; elastic `limit_bytes` reports the selected physical capacity or a tighter explicit budget. |
+| `retained` | Shared elastic backing for parameters, permanent buffers, sparse mutable state, and workspace. It is `null` with fixed backing. Elastic `limit_bytes` reports the smallest known physical capacity, native allocation limit, or explicit pool budget. |
 | `workspace` | The workspace portion of `storage` (fixed) or `retained` (elastic), including reusable idle ranges. This is a breakdown, not an additional allocation. |
 
 `retained.committed_bytes` describes total managed elastic backing. With fixed

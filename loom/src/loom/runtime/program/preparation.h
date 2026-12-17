@@ -106,6 +106,9 @@ loom_runtime_preparation_request_storage(
 // Cold declarations in source ordinal order. NULL has no declarations.
 iree_host_size_t loom_runtime_preparation_storage_count(
     const loom_runtime_preparation_t* preparation);
+// Number of those declarations requiring CPU-cached host backing.
+iree_host_size_t loom_runtime_preparation_host_storage_count(
+    const loom_runtime_preparation_t* preparation);
 const loom_runtime_preparation_storage_t* loom_runtime_preparation_storage(
     const loom_runtime_preparation_t* preparation, iree_host_size_t ordinal);
 iree_host_size_t loom_runtime_preparation_feedback_count(

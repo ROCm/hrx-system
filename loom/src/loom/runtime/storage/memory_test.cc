@@ -67,7 +67,7 @@ TEST_F(MemoryTest, DefaultAdmissionUsesPhysicalBackingAndOptionalBudget) {
   EXPECT_EQ(loom_runtime_memory_pool_limit(pool), capacity);
 }
 
-TEST_F(MemoryTest, ExplicitBudgetControlsStartupWithUnknownPhysicalCapacity) {
+TEST_F(MemoryTest, StartupUsesAllKnownLimitsWhenPhysicalCapacityIsUnknown) {
   auto* queue = loom_runtime_device_transfer_queue(device);
   auto* hal_group = loom_runtime_device_group(device);
   iree_hal_pool_family_access_t family = {
@@ -91,17 +91,14 @@ TEST_F(MemoryTest, ExplicitBudgetControlsStartupWithUnknownPhysicalCapacity) {
                                                          kSlabSize, &geometry));
   EXPECT_GE(geometry.maximum_reservation_size, geometry.minimum_size);
   EXPECT_LE(geometry.maximum_reservation_size, capabilities.max_byte_length);
-  // Withhold only the optional native capacity fact. Real allocation, mapping,
-  // device transfers, and retirement still use the selected native provider.
+  // Vary only the capacity and limits reported by the selected native source.
   iree::hal::testing::DeferredBackingPool* supplied = nullptr;
   IREE_ASSERT_OK(
       iree::hal::testing::DeferredBackingPool::Create(source, &supplied));
   const std::unique_ptr<iree_hal_pool_t, decltype(&iree_hal_pool_release)>
       supplied_owner(supplied, iree_hal_pool_release);
-  supplied->report_physical_capacity = false;
-  iree_hal_pool_capabilities_t supplied_capabilities;
-  iree_hal_pool_query_capabilities(supplied, &supplied_capabilities);
-  ASSERT_EQ(supplied_capabilities.physical_capacity, 0u);
+  supplied->capabilities.physical_capacity = 0;
+  supplied->capabilities.allocation_limits = nullptr;
   loom_runtime_memory_pool_t* selected = nullptr;
   for (uint64_t budget : {uint64_t{0}, UINT64_MAX}) {
     IREE_EXPECT_STATUS_IS(
@@ -111,6 +108,34 @@ TEST_F(MemoryTest, ExplicitBudgetControlsStartupWithUnknownPhysicalCapacity) {
             {.limit_bytes = budget}, iree_allocator_system(), &selected));
     ASSERT_EQ(selected, nullptr);
   }
+  iree_hal_memory_limit_t limits[] = {
+      {{source, {1, 0}}, 3 * kSlabSize},
+      {{source, {2, 0}}, 2 * kSlabSize},
+  };
+  const iree_hal_pool_allocation_limits_t resources = {
+      .count = IREE_ARRAYSIZE(limits),
+      .values = limits,
+  };
+  supplied->capabilities.allocation_limits = &resources;
+  for (uint64_t budget : {uint64_t{0}, 4 * kSlabSize}) {
+    IREE_ASSERT_OK(loom_runtime_memory_pool_allocate(
+        hal_group, scope, supplied, queue, geometry, geometry,
+        {.limit_bytes = budget}, iree_allocator_system(), &selected));
+    EXPECT_EQ(loom_runtime_memory_pool_limit(selected), 2 * kSlabSize);
+    loom_runtime_memory_pool_free(selected);
+  }
+  // A known zero bound cannot be lifted by available RAM or a user budget.
+  supplied->capabilities.physical_capacity = 4 * kSlabSize;
+  limits[0].limit_bytes = 0;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      loom_runtime_memory_pool_allocate(
+          hal_group, scope, supplied, queue, geometry, geometry,
+          {.limit_bytes = kSlabSize, .prewarm_bytes = 1},
+          iree_allocator_system(), &selected));
+  ASSERT_EQ(selected, nullptr);
+  limits[0].limit_bytes = 3 * kSlabSize;
+  supplied->capabilities.physical_capacity = 0;
   // Fail one native acquisition after acceptance and let the sibling finish.
   // The caller gets the original error and can immediately retry creation.
   supplied->defer = true;
@@ -1030,10 +1055,9 @@ TEST_F(MemoryTest, WeightTailAndStateMappingsShareOnePhysicalParent) {
 }
 
 TEST_F(MemoryTest, IdleWeightExtentBecomesPackedStateParent) {
-  for (bool distinct_classes : {false, true}) {
-    SCOPED_TRACE(distinct_classes);
-    ASSERT_NO_FATAL_FAILURE(
-        UseBacking(false, kSlabSize, nullptr, distinct_classes));
+  for (uint64_t state_size : {kSlabSize, kSlabSize / 4}) {
+    SCOPED_TRACE(state_size);
+    ASSERT_NO_FATAL_FAILURE(UseBacking(false, kSlabSize, nullptr, state_size));
     const auto bulk = loom_runtime_pool_weight_geometry(storage_owner);
     const auto state = loom_runtime_pool_state_geometry(storage_owner);
     ASSERT_LT(state.mapping_size, bulk.mapping_size);
@@ -1079,8 +1103,8 @@ TEST_F(MemoryTest, WeightTailsShareBackingAtNativeMappingGranularity) {
   const auto state = loom_runtime_pool_state_geometry(storage_owner);
   ASSERT_LT(state.mapping_size, bulk.mapping_size);
   ASSERT_GE(state.backing_size, 2 * state.mapping_size);
-  ASSERT_NO_FATAL_FAILURE(UseBacking(false, state.backing_size, nullptr,
-                                     /*distinct_classes=*/true));
+  ASSERT_NO_FATAL_FAILURE(
+      UseBacking(false, state.backing_size, nullptr, state.backing_size));
   const uint64_t length = bulk.mapping_size + state.mapping_size - 1;
   IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(pool, bulk, length, 256,
                                                       &statistics[0], &first));

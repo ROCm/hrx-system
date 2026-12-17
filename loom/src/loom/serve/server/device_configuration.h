@@ -49,7 +49,7 @@ typedef struct loom_serve_device_configuration_t {
 // Optional root "wait_mode" is "active" (default) or "blocking", applied to
 // device-owned completion waits for every device. Requests remain asynchronous.
 // Pool defaults are automatic placement, elastic backing,
-// 1 GiB weight slabs, 64 MiB state slabs, source capacity, zero prewarm,
+// 1 GiB weight slabs, 64 MiB state slabs, native limits, zero prewarm,
 // and disabled expiry.
 // Byte counts accept integer JSON numbers or strings parsed by
 // iree_string_view_parse_device_size, such as "64gib". Idle durations remain

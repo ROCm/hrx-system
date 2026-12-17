@@ -101,7 +101,8 @@ pools use native storage commitment and free bytes. The sparkline and observed
 peak track changes in reusable backing. Workspace shows its retained bytes,
 lifetime reservation outcomes, and the increase in reservations since the
 first sample for this pool. Its backing overlaps the pool total.
-The elastic budget is the physical source capacity or a tighter explicit limit.
+The elastic budget is the smallest known physical capacity, native allocation
+limit, or explicit pool budget.
 Virtual reserved bytes are address extent, not committed RAM. Pending, releasing,
 abandoned, reusable, and atomic workspace samples do not form a disjoint
 partition. The UI does not infer a

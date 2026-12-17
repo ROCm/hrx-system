@@ -375,13 +375,13 @@ a promise that arbitrary slow clients leave connections free.
 
 Text cache addressability follows pool backing. Fixed backing reserves one
 model context shared across its rows. Elastic backing sizes its sparse address
-range from the selected pool's physical capacity, any tighter `memory_bytes`
-budget, and the model's declared cache bytes per page. Increasing addressability
-does not commit the corresponding cache or allocate its whole page directory.
-Physical admission uses the same ceiling across all models in the pool, whether
-it comes from the selected source or a tighter `memory_bytes` budget. Total
-addressability is not a promise that every model can fill it simultaneously.
-A backend reporting no physical capacity requires an explicit pool budget.
+range using the model's cache bytes per page and the pool's backing limit.
+This limit is the smallest reported physical capacity or native allocation
+limit, optionally reduced by `memory_bytes`. A source with no known bound
+requires an explicit pool budget. A reported allocation limit of zero permits
+no new backing. Increasing addressability does not commit the corresponding
+cache or allocate its whole page directory. All models in the pool share the
+same physical limit and may be unable to fill their caches simultaneously.
 
 Text admission reserves a request's completion high-water. Short contexts grow
 by blocks rather than eagerly reserving each row's maximum physical slab.
@@ -400,6 +400,17 @@ Permanent buffers remain charged while alive, including overlapping old and
 new allocations during resize. Host snapshots, other host allocations, and
 driver overhead need headroom when sizing the pool; `memory_bytes` is not a
 whole-device cap.
+
+At registration, text and finite models check new elastic storage and
+declared host buffers against the native resources shared by pools in the
+device group. For example, CPU and GPU allocations can share system RAM
+while only the GPU allocations count against a smaller driver allowance.
+Reusing mapped bytes costs nothing extra. Pending acquisitions, cached
+backing, and bytes awaiting native release still count. If a limit would
+be exceeded, the diagnostic gives the limit, existing charge, additional
+demand, and shortfall. This check depends on the resources the driver
+identifies. Fixed device allocations, memory held by other processes, and
+later growth can still cause an allocation to fail.
 
 Elastic pressure first reclaims idle allocator backing, then idle unpinned
 weights and eligible idle text history across models sharing the same pool.

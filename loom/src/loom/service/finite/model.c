@@ -635,10 +635,6 @@ static iree_status_t loom_service_finite_create_control(
 static iree_status_t loom_service_finite_model_bind_storage(
     loom_service_finite_model_t* model) {
   const iree_allocator_t allocator = model->host_allocator;
-  IREE_RETURN_IF_ERROR(loom_runtime_storage_allocate_host(
-      model->preparation, loom_runtime_device_group(model->owner),
-      model->execution, &model->storage_retirement, allocator,
-      &model->storage));
   const iree_host_size_t count = model->storage.count;
   const loom_runtime_preparation_request_storage_t request_storage =
       loom_runtime_preparation_request_storage(model->preparation);
@@ -687,15 +683,14 @@ static iree_status_t loom_service_finite_model_bind_storage(
 }
 
 static iree_status_t loom_service_finite_model_acquire_storage(
-    loom_service_finite_model_t* model,
-    loom_runtime_storage_acquisition_t** out_acquisition) {
+    loom_service_finite_model_t* model, loom_runtime_storage_load_t* load) {
   IREE_RETURN_IF_ERROR(loom_service_finite_check_layouts(model));
   IREE_RETURN_IF_ERROR(loom_runtime_device_create_execution(
       model->owner, model->pool, &model->execution));
   return loom_runtime_storage_initialize(
-      model->preparation, model->execution, model->pool,
-      &model->storage_retirement, (loom_runtime_storage_batch_t){0},
-      model->host_allocator, &model->storage, out_acquisition);
+      model->preparation, model->owner, model->execution, model->pool,
+      &model->storage_retirement, (loom_runtime_storage_batch_t){0}, load,
+      model->host_allocator, &model->storage);
 }
 
 static iree_status_t loom_service_finite_model_bind(
@@ -777,7 +772,7 @@ struct loom_service_finite_load_t {
   // Owner-only next phase; callbacks never make shared-state transitions.
   loom_service_finite_load_phase_t phase;
   // Permanent roots retained through backing completion or cancellation.
-  loom_runtime_storage_acquisition_t* acquisition;
+  loom_runtime_storage_load_t storage;
   // Next parameter domain during checkpoint preparation.
   uint32_t index;
   // Recording policy shared by consumer and weight preparation commands.
@@ -944,11 +939,11 @@ iree_status_t loom_service_finite_load_advance(
   if (iree_status_is_ok(status) && load->cancelled) {
     status = iree_make_status(IREE_STATUS_CANCELLED, "model load cancelled");
   }
-  if (load->acquisition) {
+  if (loom_runtime_storage_load_is_pending(&load->storage)) {
     const bool cancel = !iree_status_is_ok(status);
-    status = iree_status_join(status, loom_runtime_storage_acquisition_advance(
-                                          &load->acquisition, cancel));
-    if (load->acquisition) {
+    status = iree_status_join(
+        status, loom_runtime_storage_load_advance(&load->storage, cancel));
+    if (loom_runtime_storage_load_is_pending(&load->storage)) {
       load->terminal_status = status;
       return iree_ok_status();
     }
@@ -979,9 +974,11 @@ iree_status_t loom_service_finite_load_advance(
         submitted = iree_status_is_ok(status);
         break;
       case FINITE_LOAD_STORAGE:
-        status = loom_service_finite_model_acquire_storage(model,
-                                                           &load->acquisition);
-        submitted = load->acquisition != NULL;
+        load->storage.observer = (loom_runtime_wake_callback_t){
+            load->event.wake, load->event.user_data};
+        status =
+            loom_service_finite_model_acquire_storage(model, &load->storage);
+        submitted = loom_runtime_storage_load_is_pending(&load->storage);
         load->phase = FINITE_LOAD_BIND;
         break;
       case FINITE_LOAD_BIND:

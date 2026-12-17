@@ -77,9 +77,9 @@ typedef struct loom_serve_text_source_t {
 // caller-owned storage description. Control compilation is independent once
 // this returns. Both outputs retain partial ownership on failure and must be
 // deinitialized by their owners. No device memory, queue submission, or shared
-// pool mutation occurs. A nonzero elastic_limit_bytes bounds the initial
-// device storage before parameter sources are opened. Option views are
-// borrowed only through this call. Source state may retain copied inputs.
+// pool mutation occurs. elastic_limit_bytes bounds initial device storage
+// before parameter sources are opened. Use UINT64_MAX for fixed backing.
+// Source state may retain copies of option views borrowed through this call.
 // jit supplies the source grammar, model-local report, and immutable VM cache.
 iree_status_t loom_serve_text_source_initialize(
     loom_runtime_jit_t* jit, const loom_serve_text_options_t* options,

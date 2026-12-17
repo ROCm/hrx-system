@@ -11,6 +11,7 @@
 #include "loom/runtime/host/host.h"
 #include "loom/runtime/parameter/residency.h"
 #include "loom/runtime/program/jit.h"
+#include "loom/runtime/storage/allocation.h"
 #include "loom/runtime/storage/memory.h"
 #include "loom/runtime/wake.h"
 
@@ -171,6 +172,18 @@ loom_runtime_tokenizer_cache_t* loom_runtime_device_tokenizer_cache(
     const loom_runtime_device_t* device);
 iree_hal_device_group_t* loom_runtime_device_group(
     const loom_runtime_device_t* device);
+
+// Live native accounting inventory. Borrowed by the serialized owner until
+// group teardown, including while a placement waits for unrelated work.
+const loom_runtime_allocation_group_t* loom_runtime_device_allocation_group(
+    const loom_runtime_device_t* device);
+
+// Lazily selects CPU-cached host storage accessible by this device's dispatch
+// and transfer families. The source and its account outlive all models.
+iree_status_t loom_runtime_device_host_storage(
+    loom_runtime_device_t* device,
+    const loom_runtime_allocation_source_t** out_source);
+
 iree_hal_queue_t* loom_runtime_device_dispatch_queue(
     const loom_runtime_device_t* device);
 iree_hal_queue_t* loom_runtime_device_transfer_queue(
