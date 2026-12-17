@@ -141,6 +141,33 @@ TEST_F(ValueIOTest, RejectsAmbiguousOrMalformedScalarSpecs) {
               StatusIs(StatusCode::kInvalidArgument));
 }
 
+TEST_F(ValueIOTest, WholeIntegerLiterals) {
+  iree_tooling_value_t value = {};
+  IREE_ASSERT_OK(iree_tooling_value_spec_parse(IREE_SV("i32=010"), &value));
+  EXPECT_EQ(value.storage.i32, 10);
+  IREE_ASSERT_OK(iree_tooling_value_spec_parse(
+      IREE_SV("i64=-0x8000000000000000"), &value));
+  EXPECT_EQ(value.storage.i64, INT64_MIN);
+  std::string padded = "u64=" + std::string(1024, '0') + "18446744073709551615";
+  IREE_ASSERT_OK(iree_tooling_value_spec_parse(
+      iree_make_cstring_view(padded.c_str()), &value));
+  EXPECT_EQ(value.storage.u64, UINT64_MAX);
+  static const iree_string_view_t invalid[] = {
+      IREE_SVL("u32=+1"),
+      IREE_SVL("u64= -1"),
+      IREE_SVL("i32=4294967297"),
+      IREE_SVL("0x1\0junk"),
+      IREE_SVL("i64=9223372036854775808"),
+      IREE_SVL("u64=18446744073709551616"),
+      IREE_SVL("i32=123\0abc"),
+      IREE_SVL("u64=0xAB\0C"),
+      IREE_SVL("u32=")};
+  for (auto spec : invalid) {
+    EXPECT_THAT(Status(iree_tooling_value_spec_parse(spec, &value)),
+                StatusIs(StatusCode::kInvalidArgument));
+  }
+}
+
 TEST_F(ValueIOTest, WritesAbiWords) {
   iree_tooling_value_t value = {};
   uint32_t words[2] = {};
@@ -170,7 +197,11 @@ TEST_F(ValueIOTest, WritesAbiWords) {
   EXPECT_EQ(round_trip_f32, 3.5f);
 }
 
-// Both ordinary flags and typed kernel inputs consume the same numeric text.
+// Exercise ordinary flags and typed kernel inputs through their public parsers.
+IREE_FLAG(bool, scalar_bool, false, "Boolean flag.");
+IREE_FLAG(string, scalar_text, "", "String flag.");
+IREE_FLAG(int32_t, scalar_i32, 0, "Signed 32-bit integer.");
+IREE_FLAG(int64_t, scalar_i64, 0, "Signed 64-bit integer.");
 IREE_FLAG(float, scalar_f32, 0.0f, "Binary32 scalar.");
 IREE_FLAG(double, scalar_f64, 0.0, "Binary64 scalar.");
 
@@ -180,6 +211,63 @@ static Status ParseFlag(std::string argument) {
   char** argv = args;
   int argc = 2;
   return Status(iree_flags_parse(IREE_FLAGS_PARSE_MODE_DEFAULT, &argc, &argv));
+}
+
+TEST_F(ValueIOTest, IntegerFlagsRequireCompleteDecimalValues) {
+  IREE_ASSERT_OK(ParseFlag("--scalar_i32=+009"));
+  EXPECT_EQ(FLAG_scalar_i32, 9);
+  IREE_ASSERT_OK(ParseFlag("--scalar_i32=-2147483648"));
+  IREE_ASSERT_OK(ParseFlag("--scalar_i64=9223372036854775807"));
+  for (const char* spec :
+       {"i32", "i32=", "i32=2147483648", "i32=-2147483649", "i32=1.5",
+        "i32=0x10", "i64", "i64=144GiB", "i64=1 2", "i64=9223372036854775808",
+        "i64=-9223372036854775809"}) {
+    EXPECT_THAT(ParseFlag(std::string("--scalar_") + spec),
+                StatusIs(StatusCode::kInvalidArgument))
+        << spec;
+    EXPECT_EQ(FLAG_scalar_i32, INT32_MIN);
+    EXPECT_EQ(FLAG_scalar_i64, INT64_MAX);
+  }
+}
+
+TEST_F(ValueIOTest, BooleanFlagsRejectMisspelledValues) {
+  for (const char* spec :
+       {"--scalar_bool", "--scalar_bool=true", "--scalar_bool=1"}) {
+    IREE_ASSERT_OK(ParseFlag(spec));
+    EXPECT_TRUE(FLAG_scalar_bool);
+    EXPECT_THAT(ParseFlag("--scalar_bool=truu"),
+                StatusIs(StatusCode::kInvalidArgument));
+    EXPECT_TRUE(FLAG_scalar_bool);
+  }
+  for (const char* spec : {"--scalar_bool=false", "--scalar_bool=0"}) {
+    IREE_ASSERT_OK(ParseFlag(spec));
+    EXPECT_FALSE(FLAG_scalar_bool);
+    EXPECT_THAT(ParseFlag("--scalar_bool=2"),
+                StatusIs(StatusCode::kInvalidArgument));
+    EXPECT_FALSE(FLAG_scalar_bool);
+  }
+}
+
+TEST_F(ValueIOTest, FlagFileRejectsEmbeddedNul) {
+  IREE_ASSERT_OK(ParseFlag("--scalar_i64=7"));
+  const char file[] = "--scalar_i64=123\0suffix\n";
+  std::string path = CreateTempFileWithContents(
+      iree_make_const_byte_span(file, sizeof(file) - 1));
+  EXPECT_THAT(ParseFlag("--flagfile=" + path),
+              StatusIs(StatusCode::kInvalidArgument));
+  EXPECT_EQ(FLAG_scalar_i64, 7);
+}
+
+TEST_F(ValueIOTest, EmptyStringFlagsEndAtTheLineBoundary) {
+  for (const char* text :
+       {"--scalar_text\n--scalar_i32=1", "--scalar_text=\n--scalar_i32=1",
+        "--scalar_text=\"\"\n--scalar_i32=1"}) {
+    const std::string path = CreateTempFileWithContents(
+        iree_make_const_byte_span(text, strlen(text)));
+    IREE_ASSERT_OK(ParseFlag("--flagfile=" + path));
+    EXPECT_STREQ(FLAG_scalar_text, "");
+    EXPECT_EQ(FLAG_scalar_i32, 1);
+  }
 }
 
 template <typename T>

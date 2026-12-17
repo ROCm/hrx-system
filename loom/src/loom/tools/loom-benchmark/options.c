@@ -6,10 +6,7 @@
 
 #include "loom/tools/loom-benchmark/options.h"
 
-#include <errno.h>
 #include <inttypes.h>
-#include <limits.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "iree/base/tooling/flags.h"
@@ -639,32 +636,12 @@ iree_status_t loom_benchmark_parse_i32_flag(iree_string_view_t flag_name,
                                             void* storage,
                                             iree_string_view_t value) {
   loom_benchmark_i32_flag_t* flag = (loom_benchmark_i32_flag_t*)storage;
-  char* value_end = NULL;
-  int64_t parsed_value = 0;
-  if (!iree_string_view_is_empty(value)) {
-    errno = 0;
-    parsed_value = strtoll(value.data, &value_end, 10);
-    if (errno == ERANGE) {
-      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                              "flag '--%.*s' value '%.*s' is outside int64 "
-                              "range",
-                              (int)flag_name.size, flag_name.data,
-                              (int)value.size, value.data);
-    }
-    if (value_end != value.data + value.size) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "flag '--%.*s' must be an int32 value; got '%.*s'",
-          (int)flag_name.size, flag_name.data, (int)value.size, value.data);
-    }
+  if (!iree_string_view_atoi_int32_base(value, 10, &flag->value)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "flag '--%.*s' requires a signed 32-bit decimal integer",
+        (int)flag_name.size, flag_name.data);
   }
-  if (parsed_value < INT32_MIN || parsed_value > INT32_MAX) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "flag '--%.*s' value %" PRIi64
-                            " is outside int32 range",
-                            (int)flag_name.size, flag_name.data, parsed_value);
-  }
-  flag->value = (int32_t)parsed_value;
   flag->specified = true;
   return iree_ok_status();
 }
@@ -681,19 +658,7 @@ iree_status_t loom_benchmark_parse_bool_flag(iree_string_view_t flag_name,
                                              void* storage,
                                              iree_string_view_t value) {
   loom_benchmark_bool_flag_t* flag = (loom_benchmark_bool_flag_t*)storage;
-  if (iree_string_view_is_empty(value) ||
-      iree_string_view_equal(value, IREE_SV("true")) ||
-      iree_string_view_equal(value, IREE_SV("1"))) {
-    flag->value = true;
-  } else if (iree_string_view_equal(value, IREE_SV("false")) ||
-             iree_string_view_equal(value, IREE_SV("0"))) {
-    flag->value = false;
-  } else {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "flag '--%.*s' must be a bool value; got '%.*s'",
-                            (int)flag_name.size, flag_name.data,
-                            (int)value.size, value.data);
-  }
+  IREE_RETURN_IF_ERROR(iree_flag_parse_bool(flag_name, value, &flag->value));
   flag->specified = true;
   return iree_ok_status();
 }

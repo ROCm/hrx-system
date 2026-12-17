@@ -7,10 +7,10 @@
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "iree/base/api.h"
+#include "iree/base/checked_math.h"
 #include "iree/base/tooling/flags.h"
 
 IREE_FLAG(bool, test_bool, false, "A boolean value.");
@@ -21,20 +21,31 @@ IREE_FLAG(string, test_string, "some default", "A string\nvalue.");
 
 static iree_status_t parse_callback(iree_string_view_t flag_name, void* storage,
                                     iree_string_view_t value) {
-  int* count_ptr = (int*)storage;
-  if (strcmp(value.data, "FORCE_FAILURE") == 0) {
+  int32_t* count_ptr = (int32_t*)storage;
+  if (iree_string_view_equal(value, IREE_SV("FORCE_FAILURE"))) {
     return iree_make_status(IREE_STATUS_INTERNAL,
                             "callbacks can do verification");
   }
-  *count_ptr += atoi(value.data);
+  int32_t increment = 0;
+  if (!iree_string_view_atoi_int32_base(value, 10, &increment)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "expected a signed 32-bit decimal increment");
+  }
+  int32_t sum = 0;
+  if (!iree_checked_add_i32(*count_ptr, increment, &sum)) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "callback count overflow");
+  }
+  *count_ptr = sum;
   return iree_ok_status();
 }
 static void print_callback(iree_string_view_t flag_name, void* storage,
                            FILE* file) {
-  int* count_ptr = (int*)storage;
-  fprintf(file, "--%.*s=%d\n", (int)flag_name.size, flag_name.data, *count_ptr);
+  int32_t* count_ptr = (int32_t*)storage;
+  fprintf(file, "--%.*s=%" PRId32 "\n", (int)flag_name.size, flag_name.data,
+          *count_ptr);
 }
-static int callback_count = 0;
+static int32_t callback_count = 0;
 IREE_FLAG_CALLBACK(parse_callback, print_callback, &callback_count,
                    test_callback, "Callback!");
 
@@ -53,7 +64,7 @@ int main(int argc, char** argv) {
   memcpy(&float_bits, &FLAG_test_float, sizeof(float_bits));
   printf("FLAG[test_float] bits = 0x%08" PRIx32 "\n", float_bits);
   printf("FLAG[test_string] = %s\n", FLAG_test_string);
-  printf("FLAG[test_callback] = %d\n", callback_count);
+  printf("FLAG[test_callback] = %" PRId32 "\n", callback_count);
 
   iree_flag_string_list_t strings = FLAG_test_strings_list();
   printf("FLAG[test_strings] = %" PRIhsz ": ", strings.count);
