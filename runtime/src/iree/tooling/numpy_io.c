@@ -24,13 +24,26 @@
 //   padded with spaces (\x20) such that
 //   `len(magic string) + 2 + len(length) + HEADER_LEN` % 64 = 0
 
+// Check the file extent before allocating from an untrusted byte length.
+// A truncated array is distinct from EOF between two complete arrays.
+static iree_status_t iree_numpy_require_bytes(
+    iree_io_stream_t* stream, iree_io_stream_pos_t stream_length,
+    uint64_t length) {
+  iree_io_stream_pos_t offset = iree_io_stream_offset(stream);
+  if (offset > stream_length || length > (uint64_t)(stream_length - offset)) {
+    return iree_make_status(IREE_STATUS_DATA_LOSS, "truncated npy array");
+  }
+  return iree_ok_status();
+}
+
 // Reads the numpy file header string into an allocated |out_header_buffer|.
 // Upon successful return the |stream| will be positioned immediately at the
 // start of the file payload.
 // |out_header_buffer| must be freed by the caller with |host_allocator|.
 static iree_status_t iree_numpy_npy_read_header(
-    iree_io_stream_t* stream, iree_allocator_t host_allocator,
-    iree_host_size_t* out_header_length, char** out_header_buffer) {
+    iree_io_stream_t* stream, iree_io_stream_pos_t stream_length,
+    iree_allocator_t host_allocator, iree_host_size_t* out_header_length,
+    char** out_header_buffer) {
   IREE_ASSERT_ARGUMENT(stream);
   IREE_ASSERT_ARGUMENT(out_header_length);
   IREE_ASSERT_ARGUMENT(out_header_buffer);
@@ -45,6 +58,8 @@ static iree_status_t iree_numpy_npy_read_header(
     uint8_t version_minor;
   } header;
   static_assert(sizeof(header) == 8, "packing");
+  IREE_RETURN_IF_ERROR(
+      iree_numpy_require_bytes(stream, stream_length, sizeof(header)));
   IREE_RETURN_IF_ERROR(
       iree_io_stream_read(stream, sizeof(header), &header, NULL),
       "unable to read entire header prefix");
@@ -64,11 +79,9 @@ static iree_status_t iree_numpy_npy_read_header(
                             header.version_major, header.version_minor);
   }
 
-  // Read 2- or 4-byte header length.
-  // Have never seen a header actually needing 4-bytes (any reason to have one
-  // wouldn't matter here as we only need dtype and shape), but the v3.x format
-  // always uses 4-byte headers. numpy still saves in the v1.x 2-byte format for
-  // compatibility so we do the same.
+  // v1 uses a 16-bit length. v2 and v3 use a 32-bit length.
+  IREE_RETURN_IF_ERROR(iree_numpy_require_bytes(
+      stream, stream_length, header.version_major == 1 ? 2 : 4));
   iree_host_size_t header_length = 0;
   if (header.version_major == 1) {
     uint16_t header_length_u16 = 0;
@@ -86,8 +99,11 @@ static iree_status_t iree_numpy_npy_read_header(
     header_length = header_length_u32;
   }
 
-  // Allocate storage for the header string - the caller will need to free it.
-  // We could fscanf, but this way we can reuse all our string view utilities.
+  if (!header_length) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "empty npy header");
+  }
+  IREE_RETURN_IF_ERROR(
+      iree_numpy_require_bytes(stream, stream_length, header_length));
   char* header_buffer = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(host_allocator, header_length,
                                              (void**)&header_buffer));
@@ -123,71 +139,16 @@ static iree_status_t iree_numpy_npy_read_into_contents(
   return iree_ok_status();
 }
 
-// Scans for the next key: value pair in |dict|.
-// |dict| will be set to the remaining |dict| string after the key and value.
-static iree_status_t iree_numpy_consume_dict_key_value(
-    iree_string_view_t* dict, iree_string_view_t* out_key,
-    iree_string_view_t* out_value) {
-  // Split `'key':` from the remainder of the string.
-  if (iree_string_view_split(*dict, ':', out_key, dict) == -1) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "malformed header dict");
-  }
-  iree_string_view_consume_prefix(out_key, IREE_SV("'"));
-  iree_string_view_consume_suffix(out_key, IREE_SV("'"));
-
-  // Scan to the end of the value. As dict pairs are comma delimited and we
-  // have commas inside of the values we need to check for nesting.
-  // We should have something remaining like:
-  //   ` False, ...`
-  //   ` '|i4', ...`
-  //   ` (1,), ...`
-  //   ` (1, 2), ...`
-  // To make things simpler we just check for these cases.
-  *dict = iree_string_view_trim(*dict);
-  if (iree_string_view_consume_prefix(dict, IREE_SV("True"))) {
-    *out_value = IREE_SV("True");
-  } else if (iree_string_view_consume_prefix(dict, IREE_SV("False"))) {
-    *out_value = IREE_SV("False");
-  } else if (iree_string_view_consume_prefix(dict, IREE_SV("'"))) {
-    iree_string_view_split(*dict, '\'', out_value, dict);
-  } else if (iree_string_view_consume_prefix(dict, IREE_SV("("))) {
-    iree_string_view_split(*dict, ')', out_value, dict);
-  } else {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "malformed header dict");
-  }
-  *dict = iree_string_view_trim(*dict);
-  if (iree_string_view_is_empty(*dict)) {
-    return iree_ok_status();
-  }
-  if (!iree_string_view_consume_prefix(dict, IREE_SV(","))) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "malformed header dict");
-  }
-  *dict = iree_string_view_trim(*dict);
-  return iree_ok_status();
-}
-
-// Returns true if the byte order is little-endian (or :shrug:).
-// Consumes the prefix character if present.
-// https://numpy.org/doc/stable/reference/generated/numpy.dtype.byteorder.html
-static bool iree_numpy_consume_descr_byte_order(iree_string_view_t* descr) {
-  if (descr->size == 0) {
+// Consumes a quoted key or dtype descriptor from the Python literal header.
+// Supported keys and scalar dtypes never require an escape sequence.
+static bool iree_numpy_consume_string(iree_string_view_t* header,
+                                      iree_string_view_t* out_value) {
+  if (!header->size || (header->data[0] != '\'' && header->data[0] != '"')) {
     return false;
   }
-  char c = descr->data[0];
-  if (c == '|' || c == '=' || c == '<') {
-    // Little-endian (or native, which is little).
-    *descr = iree_string_view_remove_prefix(*descr, 1);
-    return true;
-  } else if (c == '>') {
-    // Big-endian.
-    return false;
-  } else {
-    // No byte order marker.
-    return true;
-  }
+  char quote = header->data[0];
+  return iree_string_view_split(iree_string_view_remove_prefix(*header, 1),
+                                quote, out_value, header) >= 0;
 }
 
 // Parses the |descr| string into an |out_element_type|.
@@ -195,11 +156,16 @@ static bool iree_numpy_consume_descr_byte_order(iree_string_view_t* descr) {
 // https://numpy.org/doc/stable/reference/arrays.dtypes.html
 static iree_status_t iree_numpy_descr_to_element_type(
     iree_string_view_t descr, iree_hal_element_type_t* out_element_type) {
-  // Check endianness prefix indicates little-endian (or default).
-  if (!iree_numpy_consume_descr_byte_order(&descr)) {
-    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                            "big-endian data type '%.*s' unsupported",
-                            (int)descr.size, descr.data);
+  if (descr.size) {
+    char order = descr.data[0];
+    if (order == '>') {
+      return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                              "big-endian npy data is unsupported");
+    }
+    // Byte-order independent, native, and little-endian descriptors.
+    if (order == '|' || order == '=' || order == '<') {
+      descr = iree_string_view_remove_prefix(descr, 1);
+    }
   }
   if (iree_string_view_is_empty(descr)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "descr missing kind");
@@ -238,9 +204,10 @@ static iree_status_t iree_numpy_descr_to_element_type(
                               "unsupported data type %c", kind);
   }
 
-  // Parse the byte width.
+  // The HAL stores the element bit width in an unsigned byte.
   uint32_t byte_width = 0;
-  if (!iree_string_view_atoi_uint32(descr, &byte_width)) {
+  if (!iree_string_view_atoi_uint32_base(descr, 10, &byte_width) ||
+      byte_width == 0 || byte_width > UINT8_MAX / 8) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "invalid descr byte width");
   }
@@ -250,45 +217,113 @@ static iree_status_t iree_numpy_descr_to_element_type(
   return iree_ok_status();
 }
 
-// Counts the number of dimensions in a |shape| string.
-// Examples:
-//   `` = 0
-//   `1,` = 1
-//   `2, 2, 1` = 3
-static iree_host_size_t iree_numpy_parse_shape_rank(iree_string_view_t shape) {
-  if (iree_string_view_is_empty(shape)) {
-    return 0;
-  }
-  // NOTE: possibility of trailing , because python.
-  iree_string_view_consume_suffix(&shape, IREE_SV(","));
-  iree_host_size_t rank = 1;
-  for (iree_host_size_t i = 0; i < shape.size; ++i) {
-    if (shape.data[i] == ',') {
-      ++rank;
+// Reads the contents of a Python shape tuple. A single dimension needs
+// a trailing comma. Additional dimensions may have a trailing comma.
+static iree_status_t iree_numpy_parse_shape(iree_string_view_t shape,
+                                            iree_host_size_t capacity,
+                                            iree_host_size_t* out_rank,
+                                            iree_hal_dim_t* out_shape) {
+  iree_status_t status = iree_ok_status();
+  iree_host_size_t rank = 0;
+  shape = iree_string_view_trim(shape);
+  while (!iree_string_view_is_empty(shape) && iree_status_is_ok(status)) {
+    iree_string_view_t field = iree_string_view_empty();
+    bool has_comma = iree_string_view_split(shape, ',', &field, &shape) >= 0;
+    uint64_t dimension = 0;
+    if (rank == capacity) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "npy shape rank exceeds %" PRIhsz, capacity);
+    } else if (rank == 0 && !has_comma) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "npy shape must be a tuple");
+    } else if (!iree_string_view_atoi_uint64_base(iree_string_view_trim(field),
+                                                  10, &dimension) ||
+               dimension > IREE_DEVICE_SIZE_MAX) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "invalid npy dimension %" PRIhsz, rank);
+    } else {
+      out_shape[rank++] = (iree_hal_dim_t)dimension;
     }
+    shape = iree_string_view_trim(shape);
   }
-  return rank;
+  *out_rank = rank;
+  return status;
 }
 
-// Parses shape dimensions from a |shape| string like `(2, 2, 1)`.
-// |shape_rank| must match that returned by iree_numpy_parse_shape_rank
-// and |out_shape| must have storage for at least as many elements.
-static iree_status_t iree_numpy_parse_shape_dims(iree_string_view_t shape,
-                                                 iree_host_size_t shape_rank,
-                                                 iree_hal_dim_t* out_shape) {
-  for (iree_host_size_t i = 0; i < shape_rank; ++i) {
-    iree_string_view_t dim_str;
-    iree_string_view_split(shape, ',', &dim_str, &shape);
-    dim_str = iree_string_view_trim(dim_str);
-    uint64_t dim = 0;
-    if (!iree_string_view_atoi_uint64(dim_str, &dim)) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "invalid dimension %" PRIhsz " value %.*s", i,
-                              (int)dim_str.size, dim_str.data);
-    }
-    out_shape[i] = (iree_hal_dim_t)dim;
+// The three fields may appear in any order. Keep the dtype string and
+// shape tuple as views into the header until their values are validated.
+static iree_status_t iree_numpy_parse_header(
+    iree_string_view_t header, iree_host_size_t shape_capacity,
+    iree_host_size_t* out_rank, iree_hal_dim_t* out_shape,
+    iree_hal_element_type_t* out_element_type) {
+  if (!iree_string_view_consume_prefix(&header, IREE_SV("{")) ||
+      !iree_string_view_consume_suffix(&header, IREE_SV("}"))) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "expected an npy header dictionary");
   }
-  return iree_ok_status();
+  iree_string_view_t descr = iree_string_view_empty();
+  iree_string_view_t shape = iree_string_view_empty();
+  bool has_order = false;
+  iree_status_t status = iree_ok_status();
+  header = iree_string_view_trim(header);
+  while (!iree_string_view_is_empty(header) && iree_status_is_ok(status)) {
+    iree_string_view_t key = iree_string_view_empty();
+    if (!iree_numpy_consume_string(&header, &key)) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "expected a quoted npy header key");
+      break;
+    }
+    header = iree_string_view_trim(header);
+    if (!iree_string_view_consume_prefix(&header, IREE_SV(":"))) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "expected colon after npy header key");
+      break;
+    }
+    header = iree_string_view_trim(header);
+    if (iree_string_view_equal(key, IREE_SV("descr")) && !descr.data) {
+      if (!iree_numpy_consume_string(&header, &descr)) {
+        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                  "expected a quoted npy dtype");
+      }
+    } else if (iree_string_view_equal(key, IREE_SV("shape")) && !shape.data) {
+      if (!iree_string_view_consume_prefix(&header, IREE_SV("(")) ||
+          iree_string_view_split(header, ')', &shape, &header) < 0) {
+        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                  "expected an npy shape tuple");
+      }
+    } else if (iree_string_view_equal(key, IREE_SV("fortran_order")) &&
+               !has_order) {
+      if (iree_string_view_consume_prefix(&header, IREE_SV("False"))) {
+        has_order = true;
+      } else if (iree_string_view_consume_prefix(&header, IREE_SV("True"))) {
+        status = iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                                  "fortran order arrays not supported");
+      } else {
+        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                  "expected a boolean npy fortran_order");
+      }
+    } else {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "unknown or duplicate npy header key");
+    }
+    header = iree_string_view_trim(header);
+    if (iree_status_is_ok(status) && !iree_string_view_is_empty(header) &&
+        !iree_string_view_consume_prefix(&header, IREE_SV(","))) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "missing comma between npy header fields");
+    }
+    header = iree_string_view_trim(header);
+  }
+  IREE_RETURN_IF_ERROR(status);
+  // Even an empty tuple provides a view into the header.
+  if (!descr.data || !has_order || !shape.data) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "npy header requires descr, fortran_order and shape");
+  }
+  IREE_RETURN_IF_ERROR(
+      iree_numpy_descr_to_element_type(descr, out_element_type));
+  return iree_numpy_parse_shape(shape, shape_capacity, out_rank, out_shape);
 }
 
 IREE_API_EXPORT iree_status_t iree_numpy_npy_load_ndarray(
@@ -302,11 +337,10 @@ IREE_API_EXPORT iree_status_t iree_numpy_npy_load_ndarray(
   IREE_TRACE_ZONE_BEGIN(z0);
   iree_allocator_t host_allocator = iree_hal_pool_host_allocator(pool);
 
-  // Quick check for EOF; if already there we can give a better error than
-  // if we failed trying to parse the header. Since npy files are often
-  // concatenated callers are likely to be using this in a loop and checking for
-  // this condition, even if it'd be better if they did it themselves.
-  if (iree_io_stream_is_eos(stream)) {
+  // EOF is valid between arrays. Check all parts of an array against this
+  // same file extent before allocating either the header or the payload.
+  const iree_io_stream_pos_t stream_length = iree_io_stream_length(stream);
+  if (iree_io_stream_offset(stream) == stream_length) {
     IREE_TRACE_ZONE_END(z0);
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE, "end-of-file");
   }
@@ -316,54 +350,24 @@ IREE_API_EXPORT iree_status_t iree_numpy_npy_load_ndarray(
   char* header_buffer = NULL;
   iree_host_size_t header_length = 0;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_numpy_npy_read_header(stream, host_allocator, &header_length,
-                                     &header_buffer));
+      z0, iree_numpy_npy_read_header(stream, stream_length, host_allocator,
+                                     &header_length, &header_buffer));
   iree_string_view_t header = iree_string_view_trim(
       iree_make_string_view(header_buffer, header_length));
 
-  // Parse the header.
-  // It look something like this:
-  //   {'descr': '|i1', 'fortran_order': False, 'shape': (2, 2, 1), }
-  // The spec says that although the keys should be sorted alphabetically that's
-  // not a requirement (yuck) and we have to handle out-of-order keys. There may
-  // also be keys we don't understand such as when what's saved is a pickled
-  // object. We implement a basic scanning parser here and try to deal with it.
-  iree_status_t status = iree_ok_status();
   iree_host_size_t shape_rank = 0;
   iree_hal_dim_t shape[128];
   iree_hal_element_type_t element_type = IREE_HAL_ELEMENT_TYPE_NONE;
-  iree_hal_encoding_type_t encoding_type = IREE_HAL_ENCODING_TYPE_OPAQUE;
-  iree_string_view_consume_prefix(&header, IREE_SV("{"));
-  iree_string_view_consume_suffix(&header, IREE_SV("}"));
-  while (!iree_string_view_is_empty(header)) {
-    // header => 'key': value{, header}
-    iree_string_view_t key, value;
-    status = iree_numpy_consume_dict_key_value(&header, &key, &value);
-    if (!iree_status_is_ok(status)) {
-      break;
-    }
-
-    if (iree_string_view_equal(key, IREE_SV("descr"))) {
-      status = iree_numpy_descr_to_element_type(value, &element_type);
-    } else if (iree_string_view_equal(key, IREE_SV("fortran_order"))) {
-      if (iree_string_view_equal(value, IREE_SV("False"))) {
-        encoding_type = IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR;
-      } else {
-        status = iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                                  "fortran order arrays not supported");
-      }
-    } else if (iree_string_view_equal(key, IREE_SV("shape"))) {
-      shape_rank = iree_numpy_parse_shape_rank(value);
-      if (shape_rank > IREE_ARRAYSIZE(shape)) {
-        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                  "shape rank %" PRIhsz
-                                  " too large; be reasonable please");
-      } else {
-        status = iree_numpy_parse_shape_dims(value, shape_rank, shape);
-      }
-    }
-    if (!iree_status_is_ok(status)) {
-      break;
+  const iree_hal_encoding_type_t encoding_type =
+      IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR;
+  iree_status_t status = iree_numpy_parse_header(
+      header, IREE_ARRAYSIZE(shape), &shape_rank, shape, &element_type);
+  if (iree_status_is_ok(status)) {
+    iree_device_size_t payload_length = 0;
+    status = iree_hal_buffer_compute_view_size(shape_rank, shape, element_type,
+                                               encoding_type, &payload_length);
+    if (iree_status_is_ok(status)) {
+      status = iree_numpy_require_bytes(stream, stream_length, payload_length);
     }
   }
 
@@ -391,6 +395,11 @@ static iree_status_t iree_numpy_npy_build_dtype(
       iree_hal_buffer_view_element_type(buffer_view);
   iree_hal_numerical_type_t numerical_type =
       iree_hal_element_numerical_type(element_type);
+  if (!iree_hal_element_bit_count(element_type) ||
+      !iree_hal_element_is_byte_aligned(element_type)) {
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "npy elements must occupy whole bytes");
+  }
   iree_host_size_t byte_count = iree_hal_element_dense_byte_count(element_type);
 
   // Always little-endian, but 1 byte elements don't apply.
@@ -504,8 +513,14 @@ static iree_status_t iree_numpy_npy_build_header(
 static iree_status_t iree_numpy_npy_write_header(
     iree_io_stream_t* stream, iree_numpy_npy_save_options_t options,
     iree_string_view_t header_dict) {
-  // v1 -> v2 if the header requires it; we don't but good to be conformant.
-  bool requires_v2 = header_dict.size > 65535;
+  // The payload starts on a 64-byte boundary. The last aligned offset
+  // encodable with N bits of header length is 2^N. Allow for the 10- or
+  // 12-byte prefix and the terminating newline before choosing a version.
+  if (header_dict.size > UINT32_MAX - 12u) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "npy header exceeds the 32-bit length field");
+  }
+  const bool requires_v2 = header_dict.size > UINT16_MAX - 10u;
 
   // Write the header.
   // We only use version 1 or 2 based on the header length for maximum
@@ -523,12 +538,11 @@ static iree_status_t iree_numpy_npy_write_header(
   IREE_RETURN_IF_ERROR(iree_io_stream_write(stream, sizeof(header), &header),
                        "failed to write header prefix");
 
-  // Pad out what we write to 64b.
-  // Note that this includes the header prefix, length, dict, and newline.
-  iree_host_size_t current_length =
-      sizeof(header) + (requires_v2 ? 4 : 2) + header_dict.size + /*\n*/ 1;
-  iree_host_size_t padded_length = iree_host_align(current_length, 64);
-  iree_host_size_t padding_length = padded_length - current_length;
+  // Reduce the dictionary length before aligning so the intermediate
+  // file offset need not fit in a host size.
+  iree_host_size_t unaligned =
+      sizeof(header) + (requires_v2 ? 4 : 2) + (header_dict.size % 64) + 1;
+  iree_host_size_t padding_length = iree_host_align(unaligned, 64) - unaligned;
 
   // Write header length.
   iree_host_size_t header_length = header_dict.size + padding_length + /*\n*/ 1;

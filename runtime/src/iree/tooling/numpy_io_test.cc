@@ -7,6 +7,7 @@
 #include "iree/tooling/numpy_io.h"
 
 #include <string>
+#include <vector>
 
 #include "iree/hal/memory/heap_pool.h"
 #include "iree/io/memory_stream.h"
@@ -192,6 +193,137 @@ TEST_F(NumpyIOTest, RejectMalformedHeaderWithoutDictSeparator) {
                   stream.get(), IREE_NUMPY_NPY_LOAD_OPTION_DEFAULT, pool_,
                   /*min_alignment=*/0, &buffer_view)),
               StatusIs(StatusCode::kInvalidArgument));
+}
+
+TEST_F(NumpyIOTest, InvalidWidthsAndDimensionsLeavePayloadUnread) {
+  const char* headers[] = {
+      "{'descr': '|V33', 'fortran_order': False, 'shape': (1,)}",
+      "{'descr': '|V32', 'fortran_order': False, 'shape': (1,)}",
+      "{'descr': '|u0', 'fortran_order': False, 'shape': (1,)}",
+      "{'descr': '|u4294967297', 'fortran_order': False, 'shape': (1,)}",
+      "{'descr': '|u1x', 'fortran_order': False, 'shape': (1,)}",
+      "{'descr': '|u0x1', 'fortran_order': False, 'shape': (1,)}",
+      "{'descr': '|u1', 'fortran_order': False, 'shape': (-1,)}",
+      "{'descr': '|u1', 'fortran_order': False, 'shape': (1.5,)}",
+      "{'descr': '|u1', 'fortran_order': False, 'shape': (1,,)}",
+      "{'descr': '|u1', 'fortran_order': False, 'shape': "
+      "(18446744073709551616,)}",
+      "{'descr': '|u1', 'fortran_order': False, 'shape': '1,'}",
+      "{'descr': '|u1', 'fortran_order': False, 'shape': (1,}",
+      "{'descr': '|u1', 'fortran_order': False, 'shape': (1)}",
+      "{'descr': '|u1', 'fortran_order': False, 'shape': (), 'shape': ()}",
+      "{'descr': '|u1', 'fortran_order': 'False', 'shape': ()}",
+      "{'fortran_order': False, 'shape': (), 'descr': '|u1}",
+      "{'fortran_order': False, 'shape': (), 'descr': ''}",
+      "{'descr': '|u1', 'shape': ()}",
+      "{'fortran_order': False, 'shape': ()}",
+      "{'descr': '|u1', 'fortran_order': False}"};
+  for (const char* header : headers) {
+    SCOPED_TRACE(header);
+    auto file = MakeNpyV1Bytes(header, {7});
+    auto stream = OpenInputBytes(file);
+    iree_hal_buffer_view_t* view = nullptr;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_numpy_npy_load_ndarray(
+            stream.get(), IREE_NUMPY_NPY_LOAD_OPTION_DEFAULT, pool_, 0, &view));
+    EXPECT_EQ(view, nullptr);
+    iree_hal_buffer_view_release(view);
+    EXPECT_EQ(iree_io_stream_offset(stream.get()), file.size() - 1);
+  }
+}
+
+TEST_F(NumpyIOTest, LargestByteWidthAndPaddedTuple) {
+  auto file = MakeNpyV1Bytes(
+      R"({"shape": ( 1, 1, ), "fortran_order": False, "descr": "|V31"})",
+      std::vector<uint8_t>(31, 7));
+  auto stream = OpenInputBytes(file);
+  iree_hal_buffer_view_t* view = nullptr;
+  IREE_ASSERT_OK(iree_numpy_npy_load_ndarray(
+      stream.get(), IREE_NUMPY_NPY_LOAD_OPTION_DEFAULT, pool_, 0, &view));
+  EXPECT_EQ(iree_hal_buffer_view_shape_rank(view), 2u);
+  EXPECT_EQ(iree_hal_buffer_view_element_size(view), 31u);
+  EXPECT_EQ(iree_hal_buffer_view_byte_length(view), 31u);
+  EXPECT_TRUE(iree_io_stream_is_eos(stream.get()));
+  iree_hal_buffer_view_release(view);
+}
+
+TEST_F(NumpyIOTest, TruncatedLengthFieldsAndPayload) {
+  // Short prefix, short length, and a v2 length exceeding the file.
+  std::vector<uint8_t> v2 = {0x93, 'N', 'U',  'M',  'P',  'Y',
+                             2,    0,   0xFF, 0xFF, 0xFF, 0xFF};
+  for (size_t length : {1u, 9u, 12u}) {
+    std::vector<uint8_t> file(v2.begin(), v2.begin() + length);
+    auto stream = OpenInputBytes(file);
+    iree_hal_buffer_view_t* view = nullptr;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_DATA_LOSS,
+        iree_numpy_npy_load_ndarray(
+            stream.get(), IREE_NUMPY_NPY_LOAD_OPTION_DEFAULT, pool_, 0, &view));
+    EXPECT_EQ(view, nullptr);
+  }
+  // The missing payload must be detected before requesting pool storage.
+  auto file = MakeNpyV1Bytes(
+      "{'descr': '|u1', 'fortran_order': False, 'shape': (268435456,)}", {7});
+  auto stream = OpenInputBytes(file);
+  iree_hal_buffer_view_t* view = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_DATA_LOSS,
+      iree_numpy_npy_load_ndarray(
+          stream.get(), IREE_NUMPY_NPY_LOAD_OPTION_DEFAULT, pool_, 0, &view));
+  EXPECT_EQ(view, nullptr);
+  EXPECT_EQ(iree_io_stream_offset(stream.get()), file.size() - 1);
+}
+
+TEST_F(NumpyIOTest, PackedElementsCannotBeSavedAsBytes) {
+  auto stream = OpenOutputFile("packed.npy");
+  const iree_hal_dim_t shape[] = {2};
+  iree_hal_buffer_view_t* view = nullptr;
+  IREE_ASSERT_OK(iree_hal_buffer_view_create_uninitialized(
+      pool_, 0, IREE_ARRAYSIZE(shape), shape, IREE_HAL_ELEMENT_TYPE_UINT_4,
+      IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR, &view));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED,
+                        iree_numpy_npy_save_ndarray(
+                            stream.get(), IREE_NUMPY_NPY_SAVE_OPTION_DEFAULT,
+                            view, iree_hal_pool_host_allocator(pool_)));
+  EXPECT_EQ(iree_io_stream_length(stream.get()), 0);
+  iree_hal_buffer_view_release(view);
+}
+
+TEST_F(NumpyIOTest, HeaderVersionIncludesPaddingAndNewline) {
+  // These dictionaries occupy 65525 and 65528 bytes. Both fit in a
+  // uint16_t, but only the first still fits when padded.
+  for (size_t rank : {21824u, 21825u}) {
+    auto stream = OpenOutputFile("large_header.npy");
+    std::vector<iree_hal_dim_t> shape(rank, 0);
+    iree_hal_buffer_view_t* view = nullptr;
+    IREE_ASSERT_OK(iree_hal_buffer_view_create_uninitialized(
+        pool_, 0, rank, shape.data(), IREE_HAL_ELEMENT_TYPE_UINT_8,
+        IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR, &view));
+    auto status = iree_numpy_npy_save_ndarray(
+        stream.get(), IREE_NUMPY_NPY_SAVE_OPTION_DEFAULT, view,
+        iree_hal_pool_host_allocator(pool_));
+    iree_hal_buffer_view_release(view);
+    IREE_ASSERT_OK(status);
+    IREE_ASSERT_OK(
+        iree_io_stream_seek(stream.get(), IREE_IO_STREAM_SEEK_SET, 6));
+    uint8_t version[2];
+    IREE_ASSERT_OK(iree_io_stream_read(stream.get(), 2, version, nullptr));
+    EXPECT_EQ(version[0], rank == 21824 ? 1 : 2);
+    uint32_t header_length = 0;
+    IREE_ASSERT_OK(iree_io_stream_read(stream.get(), version[0] == 1 ? 2 : 4,
+                                       &header_length, nullptr));
+    EXPECT_EQ(iree_io_stream_offset(stream.get()) + header_length,
+              iree_io_stream_length(stream.get()));
+    // The encoded rank exceeds the reader's shape storage.
+    IREE_ASSERT_OK(
+        iree_io_stream_seek(stream.get(), IREE_IO_STREAM_SEEK_SET, 0));
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_numpy_npy_load_ndarray(
+            stream.get(), IREE_NUMPY_NPY_LOAD_OPTION_DEFAULT, pool_, 0, &view));
+    EXPECT_EQ(view, nullptr);
+  }
 }
 
 // Tests loading multiple arrays from a concatenated file.
