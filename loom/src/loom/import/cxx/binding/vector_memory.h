@@ -22,7 +22,7 @@
 
 namespace loom::cxx_import {
 
-// One concrete contiguous vector memory specialization. Source declarations
+// One concrete vector memory specialization. Source declarations
 // retain their native footprint or semantic vector projection together with
 // the typed view contract, so calls only bind dependent result dimensions and
 // the already admitted full-rank origin to the corresponding High op.
@@ -35,6 +35,10 @@ class VectorMemoryIntrinsic {
     StoreMask,
     LoadExpand,
     StoreCompress,
+    Gather,
+    Scatter,
+    GatherMask,
+    ScatterMask,
   };
 
   // Validates the selected operation against the concrete specialization.
@@ -58,10 +62,11 @@ class VectorMemoryIntrinsic {
 
   bool is_load() const;
   bool has_mask() const;
+  bool has_offsets() const;
   loom_value_id_t build_mask(loom_value_id_t source, loom_builder_t* builder,
                              loom_location_id_t location) const;
 
-  // Selected contiguous vector memory operation.
+  // Selected vector memory operation.
   Operation operation_;
   // Admitted source or destination view.
   const ViewPartition* view_ = nullptr;
@@ -69,7 +74,7 @@ class VectorMemoryIntrinsic {
   loom_type_t vector_type_ = {};
   // Semantic vector result or operand; null for a native C++ vector.
   const VectorPartition* semantic_vector_ = nullptr;
-  // Result-dimension argument; absent for stores and static two-argument loads.
+  // Explicit dimensions for contiguous loads. Gathers bind from the offsets.
   std::optional<size_t> dimensions_index_;
   // Source integer mask carrier; unset for ordinary load/store.
   loom_type_t mask_type_ = {};

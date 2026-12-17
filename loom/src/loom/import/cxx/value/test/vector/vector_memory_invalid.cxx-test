@@ -128,3 +128,34 @@ using View = loom::type::view<loom::type::shape<16>, const float>;
 // ERROR@+1: LOWERING/059 "masked vector memory requires a native vector value"
 [[loom::op("vector.load.mask")]] Fragment invalid(
     View, loom::type::coordinates<1>, Mask, Fragment);
+
+// ====
+// High offsets are signed. An unsigned high bit cannot silently become
+// a negative displacement.
+#include <loomcxx/vector.h>
+using Values = float __attribute__((ext_vector_type(4)));
+using Offsets = unsigned __attribute__((ext_vector_type(4)));
+using View = loom::type::view<loom::type::shape<16>, const float>;
+// ERROR@+1: LOWERING/059 "vector memory offsets must have signed lanes"
+[[loom::op("vector.gather")]] Values invalid(
+    View, loom::type::coordinates<1>, Offsets);
+
+// ====
+// Equal element counts do not make differently shaped indices interchangeable.
+#include <loomcxx/vector.h>
+using Values = float __attribute__((ext_vector_type(4)));
+using Offsets = loom::type::vector<loom::type::shape<2, 2>, int>;
+using View = loom::type::view<loom::type::shape<16>, float>;
+// ERROR@+1: LOWERING/059 "vector memory offsets must match the value shape"
+[[loom::op("vector.scatter")]] void invalid(
+    Values, View, loom::type::coordinates<1>, Offsets);
+
+// ====
+// The mask cannot remove the view's volatile obligation.
+#include <loomcxx/vector.h>
+using Values = float __attribute__((ext_vector_type(4)));
+using Lanes = int __attribute__((ext_vector_type(4)));
+using View = loom::type::view<loom::type::shape<16>, volatile float>;
+// ERROR@+1: LOWERING/059 "indexed vector memory does not support volatile views"
+[[loom::op("vector.scatter.mask")]] void invalid(
+    Values, View, loom::type::coordinates<1>, Lanes, Lanes);
