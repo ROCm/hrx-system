@@ -192,61 +192,61 @@ func.def target(@core) @scaled_result(%sum: vector<64xi32>, %row: f32, %storage:
 
 // ----
 low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @scaled_result(%sum: reg<aie4.cm x2>, %row: reg<aie4.r>, %aligned: reg<aie4.p>) asm {
-  %32 = vbroadcast.32.y %row
-  %33 = load.y %aligned, 0
-  %34 = mov.rv8 794
-  %35 = vmul.f32 %32, %33, %34
-  %36 = vmov.dm.low %sum
-  %37 = mov.ups 0
-  %38 = mov.s 0
-  %39 = mov.sat 0
-  %40 = mov.rv8 520
-  %41 = mov.rv8 0
-  %42 = slice %36[0] : reg<aie4.x x2> -> reg<aie4.x>
-  %43 = slice %36[1] : reg<aie4.x x2> -> reg<aie4.x>
-  %44 = mov.rv8 26
-  %45 = vshuffle.x %42, %43, %44
-  %46 = mov.rv8 27
-  %47 = vshuffle.x %42, %43, %46
-  %48 = mov.rs8.long 1392574464
-  %49 = vups.2x.signed %47, %38, %37, %39
-  %50 = vadd.i32.r %49, %48, %40
-  %51 = mov.rs8.long 1392574592
-  %52 = vsub.f32.r %50, %51, %41
-  %53 = mov.rs8.long 1258291200
-  %54 = vups.2x.unsigned %45, %38, %37, %39
-  %55 = vadd.i32.r %54, %53, %40
-  %56 = vadd.f32 %52, %55, %41
-  %58 = vmul.f32 %35, %56, %34
-  %59 = mov.rnd 12
-  %60 = mov.fpconv 0
-  %61 = vfptrunc.bf16 %58, %59, %60
-  %62 = mov.srs 0
-  %63 = mov.sat 1
-  %64 = mov.s 16
-  %65 = vsrs.2x %58, %64, %59, %62, %63
-  %66 = vbor.x %61, %65
-  %67 = load.y %aligned, 128
-  %69 = vmul.f32 %32, %67, %34
-  %70 = vmov.dm.high %sum
-  %73 = mov.sat 0
-  %76 = slice %70[0] : reg<aie4.x x2> -> reg<aie4.x>
-  %77 = slice %70[1] : reg<aie4.x x2> -> reg<aie4.x>
-  %79 = vshuffle.x %76, %77, %44
-  %81 = vshuffle.x %76, %77, %46
-  %83 = vups.2x.signed %81, %38, %37, %73
-  %84 = vadd.i32.r %83, %48, %40
-  %86 = vsub.f32.r %84, %51, %41
-  %88 = vups.2x.unsigned %79, %38, %37, %73
-  %89 = vadd.i32.r %88, %53, %40
-  %90 = vadd.f32 %86, %89, %41
-  %92 = vmul.f32 %69, %90, %34
-  %95 = vfptrunc.bf16 %92, %59, %60
-  %97 = mov.sat 1
-  %99 = vsrs.2x %92, %64, %59, %62, %97
-  %100 = vbor.x %95, %99
-  store.x %66, %aligned, 0
-  store.x %100, %aligned, 64
+  %34 = vbroadcast.32.y %row
+  %35 = load.y %aligned, 0
+  %36 = mov.rv8 794
+  %37 = vmul.f32 %34, %35, %36
+  %38 = vmov.dm.low %sum
+  %39 = mov.ups 0
+  %40 = mov.s 0
+  %41 = mov.sat 0
+  %42 = mov.rv8 520
+  %43 = mov.rv8 0
+  %44 = slice %38[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %45 = slice %38[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %46 = mov.rv8 26
+  %47 = vshuffle.x %44, %45, %46
+  %48 = mov.rv8 27
+  %49 = vshuffle.x %44, %45, %48
+  %50 = mov.rs8.long 1392574464
+  %51 = vups.2x.signed %49, %40, %39, %41
+  %52 = vadd.i32.r %51, %50, %42
+  %53 = mov.rs8.long 1392574592
+  %54 = vsub.f32.r %52, %53, %43
+  %55 = mov.rs8.long 1258291200
+  %56 = vups.2x.unsigned %47, %40, %39, %41
+  %57 = vadd.i32.r %56, %55, %42
+  %58 = vadd.f32 %54, %57, %43
+  %60 = vmul.f32 %37, %58, %36
+  %61 = mov.rnd 12
+  %62 = mov.fpconv 0
+  %63 = vfptrunc.bf16 %60, %61, %62
+  %64 = mov.srs 0
+  %65 = mov.sat 1
+  %66 = mov.s 16
+  %67 = vsrs.2x %60, %66, %61, %64, %65
+  %68 = vbor.x %63, %67
+  %69 = load.y %aligned, 128
+  %71 = vmul.f32 %34, %69, %36
+  %72 = vmov.dm.high %sum
+  %75 = mov.sat 0
+  %78 = slice %72[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %79 = slice %72[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %81 = vshuffle.x %78, %79, %46
+  %83 = vshuffle.x %78, %79, %48
+  %85 = vups.2x.signed %83, %40, %39, %75
+  %86 = vadd.i32.r %85, %50, %42
+  %88 = vsub.f32.r %86, %53, %43
+  %90 = vups.2x.unsigned %81, %40, %39, %75
+  %91 = vadd.i32.r %90, %55, %42
+  %92 = vadd.f32 %88, %91, %43
+  %94 = vmul.f32 %71, %92, %36
+  %97 = vfptrunc.bf16 %94, %61, %62
+  %99 = mov.sat 1
+  %101 = vsrs.2x %94, %66, %61, %64, %99
+  %102 = vbor.x %97, %101
+  store.x %68, %aligned, 0
+  store.x %102, %aligned, 64
   return
 }
 
@@ -739,4 +739,55 @@ func.def @nearest_even(%value: f32) -> (f32) {
   %35 = scf.select %34, %30, %33 : i32
   %rounded = scalar.bitcast %35 : i32 to f32
   func.return %rounded : f32
+}
+
+// ====
+
+// A 64-lane F32 product has the same extent as a matrix accumulator.
+// Both a CM-aligned row and a row offset by one X keep their arithmetic
+// in vector packets and store the result without reassembling a DM.
+aie4.target<core> @core
+
+func.def target(@core) @square_rows(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 128} : buffer
+  %origin = index.constant 0 : offset
+  %rows = buffer.view %aligned[%origin] : buffer -> view<144xf32>
+  %first = vector.load %rows[0] : view<144xf32> -> vector<64xf32>
+  %a = vector.mulf<afn> %first, %first : vector<64xf32>
+  vector.store %a, %rows[0] : vector<64xf32>, view<144xf32>
+  %second = vector.load %rows[80] : view<144xf32> -> vector<64xf32>
+  %b = vector.mulf<afn> %second, %second : vector<64xf32>
+  vector.store %b, %rows[80] : vector<64xf32>, view<144xf32>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @square_rows(%aligned: reg<aie4.p>) asm {
+  %21 = load.y %aligned, 0
+  %22 = load.y %aligned, 128
+  %23 = mov.rv8 794
+  %24 = vmul.f32 %21, %21, %23
+  %26 = vmul.f32 %22, %22, %23
+  store.y %24, %aligned, 0
+  store.y %26, %aligned, 128
+  %27 = load.x %aligned, 320
+  %28 = load.x %aligned, 384
+  %29 = concat(%27, %28) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
+  %30 = mov.r.p %aligned
+  %31 = mov.r.long 448
+  %32 = add.p %30, %31
+  %33 = load.x %32, 0
+  %34 = load.x %32, 64
+  %35 = concat(%33, %34) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
+  %37 = vmul.f32 %29, %29, %23
+  %39 = vmul.f32 %35, %35, %23
+  %40 = slice %37[0] : reg<aie4.x x2> -> reg<aie4.x>
+  store.x %40, %aligned, 320
+  %41 = slice %37[1] : reg<aie4.x x2> -> reg<aie4.x>
+  store.x %41, %aligned, 384
+  %44 = slice %39[0] : reg<aie4.x x2> -> reg<aie4.x>
+  store.x %44, %32, 0
+  %45 = slice %39[1] : reg<aie4.x x2> -> reg<aie4.x>
+  store.x %45, %32, 64
+  return
 }

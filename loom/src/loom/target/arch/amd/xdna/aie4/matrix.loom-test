@@ -422,3 +422,86 @@ low.func.def target<amd.xdna.aie4.core>(@core) @frames(%base: reg<aie4.p>, %coun
 ^exit:
   return
 }
+
+// ====
+
+// RUN: emit source-low output=module
+
+aie4.target<core> @core
+
+// The same BF16 bank serves a fresh product and an FP32 continuation.
+func.def target(@core) @floating_columns(%input: buffer, %output: buffer) {
+  %a, %b = buffer.assume.alignment %input, %output {minimum_alignment = 128} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %m = index.constant 1 : index
+  %k = index.constant 32 : index
+  %n = index.constant 64 : index
+  %schema = encoding.define #encoding.bf16<payload_elements=2048, payload_packing=target_fragment, payload_registers=1024> : encoding<schema>
+  %source = buffer.view %a[%origin] : buffer -> view<2112xbf16>
+  %sums = buffer.view %b[%origin] : buffer -> view<128xf32>
+  %packed = vector.load %source[64] : view<2112xbf16> -> vector<2048xbf16>
+  %rhs = vector.fragment<rhs> %packed shape [%k, %n] using {schema = %schema : encoding<schema>} : vector<2048xbf16>
+  %first = vector.load %source[0] : view<2112xbf16> -> vector<32xbf16>
+  %second = vector.load %source[32] : view<2112xbf16> -> vector<32xbf16>
+  %lhs0 = vector.fragment<lhs> %first shape [%m, %k] : vector<32xbf16>
+  %lhs1 = vector.fragment<lhs> %second shape [%m, %k] : vector<32xbf16>
+  %seed = vector.splatf 0.0 : vector<64xf32>
+  %initial = vector.fragment<init> %seed shape [%m, %n] : vector<64xf32>
+  %sum0 = vector.mma %lhs0, %rhs, %initial : vector<32xbf16>, vector<2048xbf16>, vector<64xf32>
+  %sum1 = vector.mma %lhs1, %rhs, %sum0 : vector<32xbf16>, vector<2048xbf16>, vector<64xf32>
+  vector.store %sum1, %sums[64] : vector<64xf32>, view<128xf32>
+  func.return
+}
+
+// ----
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @floating_columns(%a: reg<aie4.p>, %b: reg<aie4.p>) asm {
+  %2 = mov.r.p %a
+  %3 = mov.r.long 128
+  %4 = add.p %2, %3
+  %5 = mov.i 0
+  %6 = mov.intmode 2
+  %7, %8, %9 = load.za %5, %4, %6, 128
+  %10, %11, %12 = load.za %7, %8, %6, 128
+  %13, %14, %15 = load.za %10, %11, %6, 128
+  %16, %17, %18 = load.za %13, %14, %6, 128
+  %19, %20, %21 = load.za %16, %17, %6, 128
+  %22, %23, %24 = load.za %19, %20, %6, 128
+  %25, %26, %27 = load.za %22, %23, %6, 128
+  %28, %29, %30 = load.za %25, %26, %6, 128
+  %31, %32, %33 = load.za %28, %29, %6, 128
+  %34, %35, %36 = load.za %31, %32, %6, 128
+  %37, %38, %39 = load.za %34, %35, %6, 128
+  %40, %41, %42 = load.za %37, %38, %6, 128
+  %43, %44, %45 = load.za %40, %41, %6, 128
+  %46, %47, %48 = load.za %43, %44, %6, 128
+  %49, %50, %51 = load.za %46, %47, %6, 128
+  %52, %53, %54 = load.za %49, %50, %6, 128
+  %55, %56, %57 = load.za %52, %53, %6, 128
+  %58, %59, %60 = load.za %55, %56, %6, 128
+  %61, %62, %63 = load.za %58, %59, %6, 128
+  %64, %65, %66 = load.za %61, %62, %6, 128
+  %67, %68, %69 = load.za %64, %65, %6, 128
+  %70, %71, %72 = load.za %67, %68, %6, 128
+  %73, %74, %75 = load.za %70, %71, %6, 128
+  %76, %77, %78 = load.za %73, %74, %6, 128
+  %79, %80, %81 = load.za %76, %77, %6, 128
+  %82, %83, %84 = load.za %79, %80, %6, 128
+  %85, %86, %87 = load.za %82, %83, %6, 128
+  %88, %89, %90 = load.za %85, %86, %6, 128
+  %91, %92, %93 = load.za %88, %89, %6, 128
+  %94, %95, %96 = load.za %91, %92, %6, 128
+  %97, %98, %99 = load.za %94, %95, %6, 128
+  %100, %101, %102 = load.za %97, %98, %6, 128
+  %rhs = activate.zb %102
+  %lhs0 = load.x %a, 0
+  %lhs1 = load.x %a, 64
+  %106 = mov.rv8 1
+  %sum0 = mmul.f %lhs0, %106, %rhs
+  %108 = mov.rv8 0
+  %sum1 = mmac.f %sum0, %lhs1, %108, %rhs
+  store.dm.low %sum1, %b, 256
+  store.dm.high %sum1, %b, 384
+  return
+}

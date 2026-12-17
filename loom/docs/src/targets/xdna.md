@@ -85,7 +85,7 @@ nonnegative and fits in 31 bits.
 The [bounds example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/scalar_conversion.loom)
 reads two packed fields and writes signed and unsigned bounds in place.
 
-## Integer matrix kernels
+## Matrix kernels
 
 For a kernel with one workgroup and one work item, Loom places the worker
 and stages its buffers in tile SRAM. A write that fully covers a write-only
@@ -122,12 +122,13 @@ because the two writable buffers occupy disjoint memory.
 For a projection with many input rows, prepare the weights in panels of 64
 consecutive columns. Each column occupies 64 bytes, with reduction index
 `k` varying fastest. A worker loads one panel from SRAM and multiplies
-successive rows against it. Each row produces 64 i32 sums.
+successive rows against it. Each row produces 64 sums.
 
-| Input format | Terms per product | Byte of weight `(k, n)` in the panel |
-| --- | ---: | --- |
-| `i8`, `u8` | 64 | `64*n + k` |
-| `i4`, `u4` | 128 | `64*n + floor(k/2)` |
+| Input format | Terms per product | First byte of weight `(k, n)` | Accumulator |
+| --- | ---: | --- | --- |
+| `bf16` | 32 | `64*n + 2*k` | `f32` |
+| `i8`, `u8` | 64 | `64*n + k` | `i32` |
+| `i4`, `u4` | 128 | `64*n + floor(k/2)` | `i32` |
 
 For 4-bit inputs, even terms occupy the low nibble of each byte in both
 operands. A schema describes the logical values in the stored bytes.
@@ -153,6 +154,25 @@ the loaded bank state, so a change requires another load. The
 [packed column example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_columns.loom)
 carries two accumulators across three panels and checks both byte and
 nibble products against a scalar reference.
+
+For BF16, each 4 KiB panel holds 2,048 weights in their original
+precision. Reduce 32 terms at a time. Here `%k` is the index constant
+32 and `%prior` holds the 64 FP32 sums from the previous step.
+
+```loom
+%schema = encoding.define #encoding.bf16<payload_elements=2048, payload_packing=target_fragment, payload_registers=1024> : encoding<schema>
+%packed = vector.load %panel[0] : view<2048xbf16> -> vector<2048xbf16>
+%weights = vector.fragment<rhs> %packed shape [%k, %n] using {schema = %schema : encoding<schema>} : vector<2048xbf16>
+%row = vector.fragment<lhs> %input shape [%unit, %k] : vector<32xbf16>
+%next = vector.mma %row, %weights, %prior : vector<32xbf16>, vector<2048xbf16>, vector<64xf32>
+```
+
+Keep `%next` in FP32 through the last panel. Use `vector.fptrunc` to
+round the completed row to BF16 in registers. The
+[BF16 projection](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/bf16_columns.loom)
+starts one row at zero and continues another from memory. The matrix
+unit reduces products in its native order. For arbitrary inputs,
+rounding can differ from a scalar loop that adds one term at a time.
 
 ### Scaling integer results
 

@@ -1,0 +1,89 @@
+// Two rows share each column panel. One starts at zero, the other extends
+// independent FP32 sums. The second panel changes both sets of inputs.
+func.def inline @extend(%step: index, %weights: buffer, %input: buffer, %first: vector<64xf32>, %second: vector<64xf32>) -> (vector<64xf32>, vector<64xf32>) {
+  %origin = index.constant 0 : offset
+  %m = index.constant 1 : index
+  %k = index.constant 32 : index
+  %n = index.constant 64 : index
+  %schema = encoding.define #encoding.bf16<payload_elements=2048, payload_packing=target_fragment, payload_registers=1024> : encoding<schema>
+  %panels = buffer.view %weights[%origin] : buffer -> view<2x2048xbf16>
+  %rows = buffer.view %input[%origin] : buffer -> view<2x2x32xbf16>
+  %data = vector.load %panels[%step, 0] : view<2x2048xbf16> -> vector<2048xbf16>
+  %panel = vector.fragment<rhs> %data shape [%k, %n] using {schema = %schema : encoding<schema>} : vector<2048xbf16>
+  %x = vector.load %rows[%step, 0, 0] : view<2x2x32xbf16> -> vector<32xbf16>
+  %y = vector.load %rows[%step, 1, 0] : view<2x2x32xbf16> -> vector<32xbf16>
+  %lhs0 = vector.fragment<lhs> %x shape [%m, %k] : vector<32xbf16>
+  %lhs1 = vector.fragment<lhs> %y shape [%m, %k] : vector<32xbf16>
+  %sum0 = vector.mma %lhs0, %panel, %first : vector<32xbf16>, vector<2048xbf16>, vector<64xf32>
+  %sum1 = vector.mma %lhs1, %panel, %second : vector<32xbf16>, vector<2048xbf16>, vector<64xf32>
+  func.return %sum0, %sum1 : vector<64xf32>, vector<64xf32>
+}
+
+kernel.def @project() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%weights_arg: buffer, %input_arg: buffer, %output_arg: buffer) {
+  %weights, %input, %output = buffer.assume.noalias %weights_arg, %input_arg, %output_arg : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %n = index.constant 64 : index
+  %results = buffer.view %output[%origin] : buffer -> view<128xf32>
+  %seed = vector.splatf 0.0 : vector<64xf32>
+  %seeds = vector.load %results[64] : view<128xf32> -> vector<64xf32>
+  %first = vector.fragment<init> %seed shape [%c1, %n] : vector<64xf32>
+  %second = vector.fragment<init> %seeds shape [%c1, %n] : vector<64xf32>
+  %a, %b = func.call @extend(%begin, %weights, %input, %first, %second) : (index, buffer, buffer, vector<64xf32>, vector<64xf32>) -> (vector<64xf32>, vector<64xf32>)
+  %c, %d = func.call @extend(%c1, %weights, %input, %a, %b) : (index, buffer, buffer, vector<64xf32>, vector<64xf32>) -> (vector<64xf32>, vector<64xf32>)
+  vector.store %c, %results[0] : vector<64xf32>, view<128xf32>
+  vector.store %d, %results[64] : vector<64xf32>, view<128xf32>
+  kernel.return
+}
+
+func.def @reference(%weights: buffer, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %row_count = index.constant 2 : index
+  %width = index.constant 32 : index
+  %count = index.constant 64 : index
+  %panels = buffer.view %weights[%origin] : buffer -> view<2x64x32xbf16>
+  %rows = buffer.view %input[%origin] : buffer -> view<2x2x32xbf16>
+  %results = buffer.view %output[%origin] : buffer -> view<2x64xf32>
+  %c0 = scalar.constant 0.0 : f32
+  scf.for %row = [%begin to %row_count step %c1] {
+    %first = index.cmp eq, %row, %begin : index
+    scf.for %col = [%begin to %count step %c1] {
+      %prior = view.load %results[%row, %col] : view<2x64xf32> -> f32
+      %seed = scf.select %first, %c0, %prior : f32
+      %sum = scf.for %i = [%begin to %count step %c1](%acc = %seed : f32) -> (f32) {
+        %step = index.div %i, %width : index
+        %term = index.rem %i, %width : index
+        %a = view.load %rows[%step, %row, %term] : view<2x2x32xbf16> -> bf16
+        %b = view.load %panels[%step, %col, %term] : view<2x64x32xbf16> -> bf16
+        %x = scalar.extf %a : bf16 to f32
+        %y = scalar.extf %b : bf16 to f32
+        %product = scalar.mulf %x, %y : f32
+        %next = scalar.addf %acc, %product : f32
+        scf.yield %next : f32
+      }
+      view.store %sum, %results[%row, %col] : f32, view<2x64xf32>
+    }
+  }
+  func.return
+}
+
+check.scenario @extend_both_rows {
+  check.requires<hal.target.family> {family = "amd.xdna.aie4"}
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // Each term and partial sum is exactly representable in FP32, including
+    // the low seed bit that would be lost by accumulating in BF16.
+    %weights = check.generate.iota offset(-32.0) step(0.015625) : tensor<4096xbf16>
+    %rows = check.generate.iota offset(-1.0) step(0.015625) : tensor<128xbf16>
+    %results = check.generate.iota offset(0.000244140625) step(0.015625) : tensor<128xf32>
+    check.compare<@project, @reference>(%weights, %rows, %results) : (tensor<4096xbf16>, tensor<128xbf16>, tensor<128xf32>) -> () {
+      check.expect.bitwise actual(%results) expected(%results) : tensor<128xf32>
+    }
+  }
+  check.return
+}

@@ -23,7 +23,8 @@ typedef enum loom_aie_matrix_numeric_mode_e {
   LOOM_AIE_MATRIX_NUMERIC_SU = 2,
   LOOM_AIE_MATRIX_NUMERIC_UU = 3,
   LOOM_AIE_MATRIX_NUMERIC_BFP = 4,
-  LOOM_AIE_MATRIX_NUMERIC_COUNT_ = 5,
+  LOOM_AIE_MATRIX_NUMERIC_BF16 = 5,
+  LOOM_AIE_MATRIX_NUMERIC_COUNT_ = 6,
 } loom_aie_matrix_numeric_mode_t;
 
 // Complete assignment of an implicit right-hand matrix operand.

@@ -441,9 +441,9 @@ def _transfers(operation: SourceMemoryOperation, address: _Address):
                 width // size,
                 address=address,
             )
-    # Dense byte panels fit in X. The 64-word integer accumulator occupies
-    # two CM units. Fragment transfers additionally require the compact layout.
-    yield from _transfer_rules(operation, ("i32",), 4, 64, address=address)
+    # Each matrix accumulator occupies two CM units. Fragment transfers
+    # additionally require the compact layout.
+    yield from _transfer_rules(operation, ("i32", "f32"), 4, 64, address=address)
     for element, size in (("i8", 1), ("i32", 4)):
         yield from _transfer_rules(
             operation,

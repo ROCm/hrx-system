@@ -100,13 +100,19 @@ static const loom_aie_matrix_rules_t kMatrix = {
             [LOOM_AIE_MATRIX_NUMERIC_SU] = LOOM_AIE4_INTEGER_PRODUCT,
             [LOOM_AIE_MATRIX_NUMERIC_UU] = LOOM_AIE4_INTEGER_PRODUCT,
             [LOOM_AIE_MATRIX_NUMERIC_BFP] = {UINT32_MAX, UINT32_MAX},
+            [LOOM_AIE_MATRIX_NUMERIC_BF16] =
+                {
+                    AIE4_CORE_DESCRIPTOR_REF_CORE_MMUL_F,
+                    AIE4_CORE_DESCRIPTOR_REF_CORE_MMAC_F,
+                },
         },
 };
 #undef LOOM_AIE4_INTEGER_PRODUCT
 
 static bool loom_aie4_is_matrix_accumulator(loom_scalar_type_t element,
                                             uint64_t lanes) {
-  return element == LOOM_SCALAR_TYPE_I32 && lanes == 64;
+  return lanes == 64 &&
+         (element == LOOM_SCALAR_TYPE_I32 || element == LOOM_SCALAR_TYPE_F32);
 }
 
 static uint16_t loom_aie4_vector_class(loom_type_t type, uint16_t* out_units) {
@@ -425,8 +431,9 @@ static const loom_low_lower_function_storage_mapping_t kStorage[] = {
      LOOM_LOW_LOWER_FUNCTION_STORAGE_SOURCE_SCALAR_VIEW},
 };
 
-// The matrix contract owns both halves of a CM transfer, including the
-// displacement range of the second half. Keep the two transfers together.
+// The integer matrix contract owns both halves of a CM transfer, including
+// the displacement range of the second half. F32 also admits independent Y
+// packets and goes through the shared store planner.
 static bool loom_aie4_match_vector_memory(
     const loom_target_legalizer_entry_t* entry,
     const loom_target_legalization_context_t* context, const loom_op_t* op) {
@@ -435,9 +442,8 @@ static bool loom_aie4_match_vector_memory(
                            ? loom_vector_store_value(op)
                            : loom_vector_load_result(op));
   return loom_type_rank(type) != 1 ||
-         !loom_aie4_is_matrix_accumulator(
-             loom_type_element_type(type),
-             loom_type_dim_static_size_at(type, 0));
+         loom_type_element_type(type) != LOOM_SCALAR_TYPE_I32 ||
+         loom_type_dim_static_size_at(type, 0) != 64;
 }
 
 // Four FP8 lanes fit with one division per lane. Binary16 carries a partial

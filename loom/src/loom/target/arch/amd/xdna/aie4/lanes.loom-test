@@ -475,3 +475,36 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @exchange_la
   %updated = vsel.32.y %input, %32, %33
   return %updated, %previous
 }
+
+// ====
+
+// Return a quarter-width row for scalar/vector math and round the full
+// FP32 matrix result on the way to a BF16 consumer.
+aie4.target<core> @core
+
+func.def target(@core) @narrow_panel(%value: vector<64xf32>) -> (vector<16xf32>, vector<64xbf16>) {
+  %tail = vector.slice %value[48] : vector<64xf32> -> vector<16xf32>
+  %rounded = vector.fptrunc %value : vector<64xf32> to vector<64xbf16>
+  func.return %tail, %rounded : vector<16xf32>, vector<64xbf16>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @narrow_panel(%value: reg<aie4.cm x2>) -> (reg<aie4.x x2>, reg<aie4.x x2>) asm {
+  %13 = vmov.dm.high %value
+  %14 = slice %13[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %tail = vmov.y.low %14
+  %16 = vmov.dm.low %value
+  %17 = mov.rnd 12
+  %18 = mov.fpconv 0
+  %19 = vfptrunc.bf16 %16, %17, %18
+  %20 = mov.srs 0
+  %21 = mov.sat 1
+  %22 = mov.s 16
+  %23 = vsrs.2x %16, %22, %17, %20, %21
+  %24 = vbor.x %19, %23
+  %28 = vfptrunc.bf16 %13, %17, %18
+  %32 = vsrs.2x %13, %22, %17, %20, %21
+  %33 = vbor.x %28, %32
+  %rounded = concat(%24, %33) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
+  return %tail, %rounded
+}
