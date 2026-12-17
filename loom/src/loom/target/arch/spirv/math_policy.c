@@ -13,19 +13,14 @@
 #define LOOM_SPIRV_MATH_CONSTRAINTS(_)                                       \
   _(RECIPE_EXTENDED_POWER, recipe_extended_power,                            \
     "math.recipe.extended_power")                                            \
-  _(ACTIVATION_AFN, activation_afn, "math.activation.afn")                   \
-  _(ACTIVATION_F32_EVALUATION, activation_f32_evaluation,                    \
-    "math.activation.f32_evaluation")                                        \
   _(ELEMENT_F16_F32_F64, element_f16_f32_f64, "math.element.f16_f32_f64")    \
   _(RECIPE_FP8_FINITE_ARITHMETIC, recipe_fp8_finite_arithmetic,              \
     "math.recipe.fp8_finite_arithmetic")                                     \
   _(RECIPE_FP8_QUOTIENT_F32, recipe_fp8_quotient_f32,                        \
     "math.recipe.fp8_quotient_f32")                                          \
   _(FP8_REQUIRES_INT8, fp8_requires_int8, "math.fp8.requires_int8")          \
-  _(INVERSE_HYPERBOLIC_AFN, inverse_hyperbolic_afn,                          \
-    "math.inverse_hyperbolic.afn")                                           \
-  _(INVERSE_HYPERBOLIC_F32_EVALUATION, inverse_hyperbolic_f32_evaluation,    \
-    "math.inverse_hyperbolic.f32_evaluation")                                \
+  _(RECIPE_RANGE_REDUCED_HYPERBOLIC, recipe_range_reduced_hyperbolic,        \
+    "math.recipe.range_reduced_hyperbolic")                                  \
   _(OP_NATIVE_ARITHMETIC, op_native_arithmetic, "math.op.native_arithmetic") \
   _(RECIPE_RANGE_REDUCED_EXPONENTIAL, recipe_range_reduced_exponential,      \
     "math.recipe.range_reduced_exponential")                                 \
@@ -294,7 +289,7 @@ static const loom_target_math_policy_direct_rule_t
       LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32,               \
       LOOM_SPIRV_MATH_EVALUATION_SOURCE_F32,                        \
       LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_INVERSE_HYPERBOLIC_F32,     \
-      LOOM_SPIRV_MATH_CONSTRAINT_INVERSE_HYPERBOLIC_AFN)
+      LOOM_SPIRV_MATH_CONSTRAINT_NONE)
         LOOM_SPIRV_MATH_INVERSE_RULE(ASINHF),
         LOOM_SPIRV_MATH_INVERSE_RULE(ACOSHF),
         LOOM_SPIRV_MATH_INVERSE_RULE(ATANHF),
@@ -307,7 +302,7 @@ static const loom_target_math_policy_direct_rule_t
             LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
             LOOM_SPIRV_MATH_EVALUATION_WIDENED_F32,
             LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_TANH_LOGISTIC_F32,
-            LOOM_SPIRV_MATH_CONSTRAINT_ACTIVATION_AFN),
+            LOOM_SPIRV_MATH_CONSTRAINT_NONE),
 };
 
 #undef LOOM_SPIRV_MATH_DIRECT_RULE
@@ -362,6 +357,8 @@ enum loom_spirv_math_rule_e {
   LOOM_SPIRV_MATH_RULE_ROUNDED_ROOT_F64,
   LOOM_SPIRV_MATH_RULE_ROUNDED_ROOT_NARROW,
   LOOM_SPIRV_MATH_RULE_INVERSE_NARROW,
+  LOOM_SPIRV_MATH_RULE_RANGE_REDUCED_HYPERBOLIC_F32,
+  LOOM_SPIRV_MATH_RULE_RANGE_REDUCED_HYPERBOLIC_F64,
   LOOM_SPIRV_MATH_RULE_TRIGONOMETRIC_NARROW,
   LOOM_SPIRV_MATH_RULE_FIXED_RADIANS_F32,
   LOOM_SPIRV_MATH_RULE_RADIANS_F32_WORD,
@@ -388,6 +385,7 @@ static const loom_target_math_policy_rule_t
         LOOM_SPIRV_MATH_F64_RECIPE_RULE(ERF, NONE),
         LOOM_SPIRV_MATH_F64_RECIPE_RULE(SCALED_ERFC, NONE),
         LOOM_SPIRV_MATH_F64_RECIPE_RULE(RANGE_REDUCED_ACTIVATION, NONE),
+        LOOM_SPIRV_MATH_F64_RECIPE_RULE(RANGE_REDUCED_HYPERBOLIC, NONE),
 #undef LOOM_SPIRV_MATH_F64_RECIPE_RULE
 #define LOOM_SPIRV_BF16_ROW(family)                                 \
   [LOOM_SPIRV_MATH_RULE_##family##_BF16] = {                        \
@@ -538,8 +536,16 @@ static const loom_target_math_policy_rule_t
                 .evaluation = LOOM_SPIRV_MATH_EVALUATION_WIDENED_F32,
                 .decision_constraint =
                     LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_INVERSE_HYPERBOLIC_F32,
-                .permission_constraint =
-                    LOOM_SPIRV_MATH_CONSTRAINT_INVERSE_HYPERBOLIC_AFN,
+            },
+        [LOOM_SPIRV_MATH_RULE_RANGE_REDUCED_HYPERBOLIC_F32] =
+            {
+                .match = {.element_types = LOOM_SCALAR_TYPE_SET_F32 |
+                                           LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
+                          .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL},
+                .recipe = LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC,
+                .evaluation = LOOM_SPIRV_MATH_EVALUATION_WIDENED_F32,
+                .decision_constraint =
+                    LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_RANGE_REDUCED_HYPERBOLIC,
             },
         [LOOM_SPIRV_MATH_RULE_TRIGONOMETRIC_NARROW] =
             {
@@ -633,16 +639,17 @@ static const loom_target_math_policy_rule_span_t
         LOOM_SPIRV_MATH_PERIODIC_SPAN(SINPIF),
         LOOM_SPIRV_MATH_PERIODIC_SPAN(COSPIF),
 #undef LOOM_SPIRV_MATH_PERIODIC_SPAN
-#define LOOM_SPIRV_MATH_INVERSE_SPAN(op_)             \
-  [LOOM_TARGET_MATH_OP_##op_] = LOOM_SPIRV_MATH_SPAN( \
-      LOOM_SPIRV_MATH_RULE_INVERSE_NARROW, 1,         \
-      LOOM_SPIRV_MATH_CONSTRAINT_INVERSE_HYPERBOLIC_F32_EVALUATION)
+#define LOOM_SPIRV_MATH_INVERSE_SPAN(op_)                          \
+  [LOOM_TARGET_MATH_OP_##op_] =                                    \
+      LOOM_SPIRV_MATH_SPAN(LOOM_SPIRV_MATH_RULE_INVERSE_NARROW, 3, \
+                           LOOM_SPIRV_MATH_CONSTRAINT_ELEMENT_F16_F32_F64)
         LOOM_SPIRV_MATH_INVERSE_SPAN(ASINHF),
         LOOM_SPIRV_MATH_INVERSE_SPAN(ACOSHF),
         LOOM_SPIRV_MATH_INVERSE_SPAN(ATANHF),
 #undef LOOM_SPIRV_MATH_INVERSE_SPAN
-        [LOOM_TARGET_MATH_OP_TANHF] = LOOM_SPIRV_MATH_SPAN(
-            0, 0, LOOM_SPIRV_MATH_CONSTRAINT_ACTIVATION_F32_EVALUATION),
+        [LOOM_TARGET_MATH_OP_TANHF] = LOOM_SPIRV_MATH_RANGE(
+            RANGE_REDUCED_HYPERBOLIC_F32, RANGE_REDUCED_HYPERBOLIC_F64,
+            ELEMENT_F16_F32_F64),
 };
 
 #undef LOOM_SPIRV_MATH_RANGE

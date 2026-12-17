@@ -27,6 +27,12 @@ iree_status_t loom_math_split_binade(loom_math_evaluation_t* evaluation,
                                      loom_math_evaluation_value_t* value,
                                      loom_value_id_t* out_exponent);
 
+// Converts a nonnegative count held in the IEEE exponent field into the
+// evaluation precision. The caller already removed the exponent bias.
+iree_status_t loom_math_build_exponent_count(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t field,
+    loom_math_evaluation_value_t* out_count);
+
 // Builds the signed real cube root in the selected arithmetic domain.
 iree_status_t loom_math_build_cube_root(
     loom_math_evaluation_t* evaluation,

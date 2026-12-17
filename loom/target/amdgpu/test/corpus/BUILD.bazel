@@ -264,7 +264,6 @@ loom_corpus_test(
             "kernel/subgroup/transport.loom:@subgroup_transport_address_5_values": "TARGET/002,AMDGPU/023",
             "memory/buffer/buffers.loom:@buffer_values": "TARGET/092",
             "memory/view/offset_recurrence.loom:@window_recurrence_values": "SUBRANGE/026",
-            "numeric/float/hyperbolic.loom:@ordinary_hyperbolic": "LOWERING/036",
             "numeric/vector/broadcast_arithmetic.loom:@broadcast_arithmetic_bf16_values": "TARGET/002",
         },
     },

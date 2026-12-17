@@ -13,9 +13,20 @@
 extern "C" {
 #endif
 
-// Evaluates the policy-selected asinh, acosh, or atanh recipe in f32 lanes.
+// Evaluates approximate asinh, acosh, or atanh in f32 lanes.
 // The evaluation owns source import/export, including narrow source formats.
 iree_status_t loom_math_build_inverse_hyperbolic(
+    loom_target_math_op_t math_op, loom_math_evaluation_t* evaluation,
+    loom_math_evaluation_value_t* out_value);
+
+// Returns P(t²) where 2 atanh(t/2) = t + t³ P(t²), |t| <= 2/3.
+iree_status_t loom_math_build_atanh_correction(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* square,
+    loom_math_evaluation_value_t* out_value);
+
+// Reduces the three inverse functions to a multiple of ln(2) and a
+// bounded atanh residual in binary32 or binary64.
+iree_status_t loom_math_build_reduced_inverse_hyperbolic(
     loom_target_math_op_t math_op, loom_math_evaluation_t* evaluation,
     loom_math_evaluation_value_t* out_value);
 

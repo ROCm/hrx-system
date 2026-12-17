@@ -32,12 +32,9 @@ static const loom_target_math_policy_feature_bits_t
   _(RECIPE_EXTENDED_POWER, recipe_extended_power,                            \
     "math.recipe.extended_power")                                            \
   _(BASIC_KEEP, basic_keep, "math.basic.keep")                               \
-  _(ELEMENT_F32, element_f32, "math.element.f32")                            \
   _(ELEMENT_NATIVE_FLOAT, element_native_float, "math.element.native_float") \
-  _(INVERSE_HYPERBOLIC_AFN, inverse_hyperbolic_afn,                          \
-    "math.inverse_hyperbolic.afn")                                           \
-  _(INVERSE_HYPERBOLIC_F32_EVALUATION, inverse_hyperbolic_f32_evaluation,    \
-    "math.inverse_hyperbolic.f32_evaluation")                                \
+  _(RECIPE_RANGE_REDUCED_HYPERBOLIC, recipe_range_reduced_hyperbolic,        \
+    "math.recipe.range_reduced_hyperbolic")                                  \
   _(OP_NATIVE_F32, op_native_f32, "math.op.native_f32")                      \
   _(OP_NATIVE_ROUNDING, op_native_rounding, "math.op.native_rounding")       \
   _(OP_NATIVE_ROUND_AFN, op_native_round_afn, "math.op.native_round_afn")    \
@@ -85,8 +82,7 @@ static const loom_target_math_policy_feature_bits_t
     "math.recipe.range_reduced_logarithm")                                   \
   _(RECIPE_REMAINDER_U32, recipe_remainder_u32, "math.recipe.remainder_u32") \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                          \
-    "math.recipe.widen_f32_round")                                           \
-  _(ACTIVATION_AFN, activation_afn, "math.activation.afn")
+    "math.recipe.widen_f32_round")
 
 enum loom_amdgpu_math_constraint_e {
   LOOM_AMDGPU_MATH_CONSTRAINT_NONE = 0,
@@ -226,9 +222,16 @@ static const loom_target_math_evaluation_t kAmdgpuMathEvaluations[] = {
   _(ROUND_REWRITE, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64, ALL,   \
     ANY, 0, 0, NONE, NONE, ROUND_AWAY, NONE, AFN, NONE, RECIPE_ROUND_AWAY,     \
     NONE)                                                                      \
-  _(INVERSE_HYPERBOLIC_WIDENED_F32, LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, \
-    0, 0, AFN, NONE, INVERSE_HYPERBOLIC_F32, ARCP, NONE, WIDENED_F32,          \
-    RECIPE_INVERSE_HYPERBOLIC_F32, INVERSE_HYPERBOLIC_AFN)
+  _(INVERSE_NARROW, LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, 0, 0, AFN,      \
+    NONE, INVERSE_HYPERBOLIC_F32, ARCP, NONE, WIDENED_F32,                     \
+    RECIPE_INVERSE_HYPERBOLIC_F32, NONE)                                       \
+  _(HYPERBOLIC_F32,                                                            \
+    LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, 0,   \
+    0, NONE, NONE, RANGE_REDUCED_HYPERBOLIC, NONE, NONE, WIDENED_F32,          \
+    RECIPE_RANGE_REDUCED_HYPERBOLIC, NONE)                                     \
+  _(HYPERBOLIC_F64, LOOM_SCALAR_TYPE_SET_F64, ALL, ANY, 0, 0, NONE, NONE,      \
+    RANGE_REDUCED_HYPERBOLIC, NONE, NONE, NONE,                                \
+    RECIPE_RANGE_REDUCED_HYPERBOLIC, NONE)
 
 enum loom_amdgpu_math_rule_e {
 #define LOOM_AMDGPU_MATH_RULE_ENUM(name, element_types, lane_domains, shape,  \
@@ -349,8 +352,7 @@ static const loom_target_math_policy_rule_t
   _(COSTURNSF, LOOM_SCALAR_TYPE_SET_F32, AFN, UNKNOWN, NONE, NONE,             \
     OP_NATIVE_F32, NONE)                                                       \
   _(TANHF, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16, AFN,    \
-    TANH_LOGISTIC_F32, ARCP_AFN, WIDENED_F32, RECIPE_TANH_LOGISTIC_F32,        \
-    ACTIVATION_AFN)                                                            \
+    TANH_LOGISTIC_F32, ARCP_AFN, WIDENED_F32, RECIPE_TANH_LOGISTIC_F32, NONE)  \
   _(POWF, LOOM_SCALAR_TYPE_SET_F32, AFN, POW_LOG2_EXP2_F32, NONE, NONE,        \
     RECIPE_POW_LOG2_EXP2_F32, NONE)                                            \
   _(CEILF, LOOM_AMDGPU_NATIVE_ROUND_TYPE_MASK, NONE, UNKNOWN, NONE, NONE,      \
@@ -370,11 +372,11 @@ static const loom_target_math_policy_rule_t
   _(EXP2F, LOOM_SCALAR_TYPE_SET_F32, AFN, UNKNOWN, NONE, NONE, OP_NATIVE_F32,  \
     NONE)                                                                      \
   _(ASINHF, LOOM_SCALAR_TYPE_SET_F32, AFN, INVERSE_HYPERBOLIC_F32, NONE,       \
-    SOURCE_F32, RECIPE_INVERSE_HYPERBOLIC_F32, INVERSE_HYPERBOLIC_AFN)         \
+    SOURCE_F32, RECIPE_INVERSE_HYPERBOLIC_F32, NONE)                           \
   _(ACOSHF, LOOM_SCALAR_TYPE_SET_F32, AFN, INVERSE_HYPERBOLIC_F32, NONE,       \
-    SOURCE_F32, RECIPE_INVERSE_HYPERBOLIC_F32, INVERSE_HYPERBOLIC_AFN)         \
+    SOURCE_F32, RECIPE_INVERSE_HYPERBOLIC_F32, NONE)                           \
   _(ATANHF, LOOM_SCALAR_TYPE_SET_F32, AFN, INVERSE_HYPERBOLIC_F32, ARCP,       \
-    SOURCE_F32, RECIPE_INVERSE_HYPERBOLIC_F32, INVERSE_HYPERBOLIC_AFN)
+    SOURCE_F32, RECIPE_INVERSE_HYPERBOLIC_F32, NONE)
 
 static const loom_target_math_policy_direct_rule_t
     kAmdgpuMathDirectRules[LOOM_TARGET_MATH_OP_COUNT] = {
@@ -403,7 +405,7 @@ static const loom_target_math_policy_direct_rule_t
 
 // Operations can share overlapping rule spans. Name both endpoints of
 // each range to catch accidental insertions when building the compiler.
-#define LOOM_AMDGPU_MATH_SPANS(EMPTY, SINGLE, RANGE)                     \
+#define LOOM_AMDGPU_MATH_SPANS(SINGLE, RANGE)                            \
   SINGLE(LOGISTICF, RANGE_REDUCED_ACTIVATION_F64, OP_SUPPORTED)          \
   SINGLE(SILUF, RANGE_REDUCED_ACTIVATION_F64, OP_SUPPORTED)              \
   SINGLE(SOFTPLUSF, RANGE_REDUCED_ACTIVATION_F64, OP_SUPPORTED)          \
@@ -433,7 +435,7 @@ static const loom_target_math_policy_direct_rule_t
   RANGE(SINPIF, WIDEN_NARROW, FOLDED_TURNS, 2, OP_SUPPORTED)             \
   RANGE(COSTURNSF, WIDEN_NARROW, FOLDED_TURNS, 2, OP_SUPPORTED)          \
   RANGE(COSPIF, WIDEN_NARROW, FOLDED_TURNS, 2, OP_SUPPORTED)             \
-  EMPTY(TANHF, ELEMENT_F32)                                              \
+  RANGE(TANHF, HYPERBOLIC_F32, HYPERBOLIC_F64, 2, OP_SUPPORTED)          \
   SINGLE(POWF, EXTENDED_POWER, OP_SUPPORTED)                             \
   SINGLE(CEILF, ROUNDING_NARROW, OP_SUPPORTED)                           \
   SINGLE(FLOORF, ROUNDING_NARROW, OP_SUPPORTED)                          \
@@ -446,20 +448,16 @@ static const loom_target_math_policy_direct_rule_t
   RANGE(EXPM1F, EXPONENTIAL, ROUNDING_NARROW, 2, OP_SUPPORTED)           \
   RANGE(SINHF, EXPONENTIAL, ROUNDING_NARROW, 2, OP_SUPPORTED)            \
   RANGE(COSHF, EXPONENTIAL, ROUNDING_NARROW, 2, OP_SUPPORTED)            \
-  SINGLE(ASINHF, INVERSE_HYPERBOLIC_WIDENED_F32,                         \
-         INVERSE_HYPERBOLIC_F32_EVALUATION)                              \
-  SINGLE(ACOSHF, INVERSE_HYPERBOLIC_WIDENED_F32,                         \
-         INVERSE_HYPERBOLIC_F32_EVALUATION)                              \
-  SINGLE(ATANHF, INVERSE_HYPERBOLIC_WIDENED_F32,                         \
-         INVERSE_HYPERBOLIC_F32_EVALUATION)
+  RANGE(ASINHF, INVERSE_NARROW, HYPERBOLIC_F64, 3, OP_SUPPORTED)         \
+  RANGE(ACOSHF, INVERSE_NARROW, HYPERBOLIC_F64, 3, OP_SUPPORTED)         \
+  RANGE(ATANHF, INVERSE_NARROW, HYPERBOLIC_F64, 3, OP_SUPPORTED)
 
 #define LOOM_AMDGPU_MATH_SKIP(...)
 #define LOOM_AMDGPU_MATH_CHECK_RANGE(op, first, last, count, fallback) \
   static_assert(LOOM_AMDGPU_MATH_RULE_##last ==                        \
                     LOOM_AMDGPU_MATH_RULE_##first + (count) - 1,       \
                 #op " requires contiguous rules from " #first " to " #last);
-LOOM_AMDGPU_MATH_SPANS(LOOM_AMDGPU_MATH_SKIP, LOOM_AMDGPU_MATH_SKIP,
-                       LOOM_AMDGPU_MATH_CHECK_RANGE)
+LOOM_AMDGPU_MATH_SPANS(LOOM_AMDGPU_MATH_SKIP, LOOM_AMDGPU_MATH_CHECK_RANGE)
 #undef LOOM_AMDGPU_MATH_CHECK_RANGE
 #undef LOOM_AMDGPU_MATH_SKIP
 
@@ -471,17 +469,13 @@ static const loom_target_math_policy_rule_span_t
       .rule_count = (count_),                                         \
       .fallback_constraint = LOOM_AMDGPU_MATH_CONSTRAINT_##fallback_, \
   },
-#define LOOM_AMDGPU_MATH_EMPTY(op, fallback) \
-  LOOM_AMDGPU_MATH_SPAN_ROW(op, 0, 0, fallback)
 #define LOOM_AMDGPU_MATH_SINGLE(op, rule, fallback) \
   LOOM_AMDGPU_MATH_SPAN_ROW(op, LOOM_AMDGPU_MATH_RULE_##rule, 1, fallback)
 #define LOOM_AMDGPU_MATH_RANGE(op, first, last, count, fallback) \
   LOOM_AMDGPU_MATH_SPAN_ROW(op, LOOM_AMDGPU_MATH_RULE_##first, count, fallback)
-        LOOM_AMDGPU_MATH_SPANS(LOOM_AMDGPU_MATH_EMPTY, LOOM_AMDGPU_MATH_SINGLE,
-                               LOOM_AMDGPU_MATH_RANGE)
+        LOOM_AMDGPU_MATH_SPANS(LOOM_AMDGPU_MATH_SINGLE, LOOM_AMDGPU_MATH_RANGE)
 #undef LOOM_AMDGPU_MATH_RANGE
 #undef LOOM_AMDGPU_MATH_SINGLE
-#undef LOOM_AMDGPU_MATH_EMPTY
 #undef LOOM_AMDGPU_MATH_SPAN_ROW
 };
 

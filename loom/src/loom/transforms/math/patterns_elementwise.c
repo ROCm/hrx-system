@@ -665,27 +665,12 @@ static iree_status_t loom_math_legalize_build_softplus_tail(
       0x1.969cb2p-3, -0x1.448ee2p-3, 0x1.d992bcp-4, -0x1.11708cp-4,
       0x1.9d455ap-6, -0x1.24b298p-8,
   };
-  // For binary64 use u = t/(1 + t/2) and log1p(t) = 2*atanh(u/2).
-  // Interpolate (2*atanh(u/2)/u - 1)/u^2 at ten Chebyshev roots
-  // in u^2 on [0, 4/9]. Relative error before rounding is below 1e-17.
-  // The change of variable halves the degree at the cost of one division.
-  static const double kBinary64[] = {
-      1.0,
-      0x1.5555555555555p-4,
-      0x1.999999999a3ddp-7,
-      0x1.24924923d44c6p-9,
-      0x1.c71c727143318p-12,
-      0x1.745cf0b0e03bdp-14,
-      0x1.3b18b294bebf9p-16,
-      0x1.10ac75dc602b1p-18,
-      0x1.eb905e8575054p-21,
-      0x1.687a6e7c95176p-23,
-      0x1.4b0a26c5f2af0p-24,
-  };
   const bool wide =
       loom_type_element_type(source->value_type) == LOOM_SCALAR_TYPE_F64;
-  loom_math_legalize_value_t linear = *t, argument = *t;
+  loom_math_legalize_value_t linear = *t, factor;
   if (wide) {
+    // u = t/(1 + t/2) gives log1p(t) = 2*atanh(u/2). The bounded
+    // atanh polynomial halves the degree at the cost of one division.
     loom_math_legalize_value_t one, half, denominator;
     IREE_RETURN_IF_ERROR(
         loom_math_evaluation_build_constant(source, 1.0, &one));
@@ -698,20 +683,22 @@ static iree_status_t loom_math_legalize_build_softplus_tail(
     // Keep u^2 normal throughout the polynomial. At u >= 2^-27 the
     // increment rounds away. Below that, the factor rounds to exactly one
     // either way and the final multiply still uses the original u.
-    loom_math_legalize_value_t increment, bounded;
+    loom_math_legalize_value_t increment, bounded, square, correction;
     IREE_RETURN_IF_ERROR(
         loom_math_evaluation_build_constant(source, 0x1p-81, &increment));
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
         source, LOOM_MATH_EVALUATION_BINARY_ADDF, &linear, &increment,
         &bounded));
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
-        source, LOOM_MATH_EVALUATION_BINARY_MULF, &bounded, &bounded,
-        &argument));
+        source, LOOM_MATH_EVALUATION_BINARY_MULF, &bounded, &bounded, &square));
+    IREE_RETURN_IF_ERROR(
+        loom_math_build_atanh_correction(source, &square, &correction));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+        source, &correction, &square, &one, &factor));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(
+        source, t, kBinary32, IREE_ARRAYSIZE(kBinary32), &factor));
   }
-  loom_math_legalize_value_t factor;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(
-      source, &argument, wide ? kBinary64 : kBinary32,
-      wide ? IREE_ARRAYSIZE(kBinary64) : IREE_ARRAYSIZE(kBinary32), &factor));
   return loom_math_evaluation_build_binary(
       source, LOOM_MATH_EVALUATION_BINARY_MULF, &linear, &factor, out_value);
 }
@@ -1086,6 +1073,15 @@ iree_status_t loom_math_legalize_build_evaluated_recipe(
     case LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32:
       return loom_math_build_inverse_hyperbolic(context->query.math_op, source,
                                                 out_value);
+    case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC:
+      // Each residual has deliberate rounding points. Individual
+      // multiply-add steps in the recipe admit contraction.
+      source->fastmath_flags = LOOM_TARGET_MATH_FASTMATH_FLAG_NONE;
+      if (context->query.math_op == LOOM_TARGET_MATH_OP_TANHF) {
+        return loom_math_build_reduced_tanh(source, out_value);
+      }
+      return loom_math_build_reduced_inverse_hyperbolic(context->query.math_op,
+                                                        source, out_value);
     case LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY:
       return loom_math_build_inverse_trigonometry(context->query.math_op,
                                                   source, out_value);
@@ -1397,6 +1393,7 @@ iree_status_t loom_math_legalize_build_elementwise_recipe(
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL:
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM:
     case LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32:
+    case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC:
     case LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY:
     case LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32:
     case LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32:

@@ -63,6 +63,7 @@ static loom_math_exponent_builder_t loom_math_exponent_builder(
   _(BITCAST, BITCAST, BITCAST, 1, 0)  \
   _(EXTSI, EXTSI, EXTSI, 1, 0)        \
   _(TRUNCI, TRUNCI, TRUNCI, 1, 0)     \
+  _(SITOFP, SITOFP, SITOFP, 1, 0)     \
   _(CTLZI, CTLZI, CTLZI, 1, 0)        \
   _(ADDI, ADDI, ADDI, 2, 0)           \
   _(MULI, MULI, MULI, 2, 0)           \
@@ -558,6 +559,32 @@ iree_status_t loom_math_split_binade(loom_math_evaluation_t* evaluation,
       loom_math_exponent_unary(&builder, LOOM_MATH_EXPONENT_BITCAST,
                                builder.float_type, fraction, &fraction));
   *value = loom_math_evaluation_value_from_id(fraction);
+  return iree_ok_status();
+}
+
+iree_status_t loom_math_build_exponent_count(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t field,
+    loom_math_evaluation_value_t* out_count) {
+  loom_math_exponent_builder_t builder = loom_math_exponent_builder(
+      evaluation->rewriter, evaluation->location, evaluation->value_type);
+  loom_value_id_t bits, shift, count;
+  IREE_RETURN_IF_ERROR(
+      loom_math_exponent_unary(&builder, LOOM_MATH_EXPONENT_BITCAST,
+                               builder.bits_type, field.accumulator, &bits));
+  IREE_RETURN_IF_ERROR(loom_math_exponent_constant(
+      &builder, builder.bits_type, builder.fraction_bits, &shift));
+  IREE_RETURN_IF_ERROR(
+      loom_math_exponent_binary(&builder, LOOM_MATH_EXPONENT_SHRUI,
+                                builder.bits_type, bits, shift, &count));
+  // Narrow before conversion to keep the binary64 path in SIMD lanes.
+  if (builder.fraction_bits == 52) {
+    IREE_RETURN_IF_ERROR(
+        loom_math_exponent_unary(&builder, LOOM_MATH_EXPONENT_TRUNCI,
+                                 builder.exponent_type, count, &count));
+  }
+  IREE_RETURN_IF_ERROR(loom_math_exponent_unary(
+      &builder, LOOM_MATH_EXPONENT_SITOFP, builder.float_type, count, &count));
+  *out_count = loom_math_evaluation_value_from_id(count);
   return iree_ok_status();
 }
 

@@ -1,8 +1,7 @@
 // Ordinary hyperbolic functions across every floating source format. The two
 // lanes have opposite signs; acosh shifts its inputs to straddle its domain.
 // Independent MPFR results are rounded into each source format by the oracle.
-// Scalar functions are covered by the source/linked-bytecode VM tests; this
-// scenario exercises lane-wise execution and narrow final rounding.
+// This scenario exercises lane-wise execution and narrow final rounding.
 
 func.def @hyperbolic_observations(%input: buffer, %output: buffer) {
   %origin = index.constant 0 : offset
@@ -110,8 +109,178 @@ check.scenario @ordinary_hyperbolic {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.fill value(0.5) : tensor<1xf64>
     %output = check.generate.fill value(-1.0) : tensor<6x12xf64>
+    %narrow = check.tensor.view %output offset(0) : tensor<6x12xf64> -> tensor<5x12xf64>
+    %wide = check.tensor.view %output offset(480) : tensor<6x12xf64> -> tensor<12xf64>
     check.compare<@hyperbolic_observations, @hyperbolic_oracle>(%input, %output) : (tensor<1xf64>, tensor<6x12xf64>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(1.1999999999999999e-07) nan(same) : tensor<6x12xf64>, tensor<6x12xf64>
+      check.expect.approximate actual(%narrow) expected(%narrow) atol(0.0) rtol(1.1920928955078125e-07) nan(same) : tensor<5x12xf64>, tensor<5x12xf64>
+      check.expect.approximate actual(%wide) expected(%wide) atol(0.0) rtol(2.2204460492503131e-16) nan(same) : tensor<12xf64>, tensor<12xf64>
+    }
+  }
+  check.return
+}
+
+// Each row contains four lanes of asinh, atanh, and acosh, followed by one
+// scalar input for each. Row zero tests exact limits and invalid inputs.
+// Row one straddles reduction boundaries and includes the largest finite
+// input, the last value below one, and a difficult acosh rounding near one.
+// Both ends of each directed MPFR interval round to the same F64 value.
+func.def @ordinary_inverse_f64_examples(%input: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %arguments = buffer.view %input[%origin] : buffer -> view<2x15xf64>
+  %reference = buffer.view %expected[%origin] : buffer -> view<2x15xf64>
+  %limits = vector.constantf [-0.0, -4.9406564584124654e-324, inf, -inf, -0.0, 4.9406564584124654e-324, 1.0, -1.0, 1.0, inf, -inf, 0.99999999999999989, nan, 1.0000000000000002, nan] : vector<15xf64>
+  %limit_results = vector.constantf [-0.0, -4.9406564584124654e-324, inf, -inf, -0.0, 4.9406564584124654e-324, inf, -inf, 0.0, inf, nan, nan, nan, nan, nan] : vector<15xf64>
+  %boundaries = vector.constantf [-0.62499999999999989, 0.625, -0.75, 1.7976931348623157e+308, 0.25, -0.25000000000000006, 0.50000000000000011, 0.99999999999999989, 1.1273211938876764, 1.1562499999999998, 1.15625, 1.7976931348623157e+308, 1.2500000000000002, -0.75, 1.0000000000000002] : vector<15xf64>
+  %rounded = vector.constantf [-0.59014368578195886, 0.59014368578195897, -0.69314718055994529, 710.47586007394398, 0.25541281188299536, -0.25541281188299542, 0.549306144334055, 18.714973875118524, 0.49941476270165464, 0.55198272331040532, 0.55198272331040565, 710.47586007394398, 1.047593012649259, -0.97295507452765662, 2.1073424255447014e-08] : vector<15xf64>
+  vector.store %limits, %arguments[0, 0] : vector<15xf64>, view<2x15xf64>
+  vector.store %limit_results, %reference[0, 0] : vector<15xf64>, view<2x15xf64>
+  vector.store %boundaries, %arguments[1, 0] : vector<15xf64>, view<2x15xf64>
+  vector.store %rounded, %reference[1, 0] : vector<15xf64>, view<2x15xf64>
+  func.return
+}
+
+func.def @ordinary_inverse_f64(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %arguments = buffer.view %input[%origin] : buffer -> view<2x15xf64>
+  %results = buffer.view %output[%origin] : buffer -> view<2x15xf64>
+  %begin = index.constant 0 : index
+  %end = index.constant 2 : index
+  %step = index.constant 1 : index
+  scf.for %row = [%begin to %end step %step] {
+    %x = vector.load %arguments[%row, 0] : view<2x15xf64> -> vector<4xf64>
+    %asinh = vector.asinhf %x : vector<4xf64>
+    vector.store %asinh, %results[%row, 0] : vector<4xf64>, view<2x15xf64>
+    %y = vector.load %arguments[%row, 4] : view<2x15xf64> -> vector<4xf64>
+    %atanh = vector.atanhf %y : vector<4xf64>
+    vector.store %atanh, %results[%row, 4] : vector<4xf64>, view<2x15xf64>
+    %z = vector.load %arguments[%row, 8] : view<2x15xf64> -> vector<4xf64>
+    %acosh = vector.acoshf %z : vector<4xf64>
+    vector.store %acosh, %results[%row, 8] : vector<4xf64>, view<2x15xf64>
+    %last_x = view.load %arguments[%row, 12] : view<2x15xf64> -> f64
+    %scalar_asinh = scalar.asinhf %last_x : f64
+    view.store %scalar_asinh, %results[%row, 12] : f64, view<2x15xf64>
+    %last_y = view.load %arguments[%row, 13] : view<2x15xf64> -> f64
+    %scalar_atanh = scalar.atanhf %last_y : f64
+    view.store %scalar_atanh, %results[%row, 13] : f64, view<2x15xf64>
+    %last_z = view.load %arguments[%row, 14] : view<2x15xf64> -> f64
+    %scalar_acosh = scalar.acoshf %last_z : f64
+    view.store %scalar_acosh, %results[%row, 14] : f64, view<2x15xf64>
+  }
+  func.return
+}
+
+check.scenario @inverse_f64_rounding {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<2x15xf64>
+    %expected = check.generate.fill value(0.0) : tensor<2x15xf64>
+    check.generate<@ordinary_inverse_f64_examples>(%input, %expected) : (tensor<2x15xf64>, tensor<2x15xf64>) -> ()
+    %output = check.generate.fill value(7.0) : tensor<2x15xf64>
+    %limits = check.tensor.view %output offset(0) : tensor<2x15xf64> -> tensor<10xf64>
+    %limit_reference = check.tensor.view %expected offset(0) : tensor<2x15xf64> -> tensor<10xf64>
+    %invalid = check.tensor.view %output offset(80) : tensor<2x15xf64> -> tensor<5xf64>
+    %invalid_reference = check.tensor.view %expected offset(80) : tensor<2x15xf64> -> tensor<5xf64>
+    %rounded = check.tensor.view %output offset(120) : tensor<2x15xf64> -> tensor<15xi64>
+    %rounded_reference = check.tensor.view %expected offset(120) : tensor<2x15xf64> -> tensor<15xi64>
+    check.compare<@ordinary_inverse_f64>(%input, %output) : (tensor<2x15xf64>, tensor<2x15xf64>) -> () {
+      check.expect.bitwise actual(%limits) expected(%limit_reference) : tensor<10xf64>
+      check.expect.approximate actual(%invalid) expected(%invalid_reference) atol(0.0) rtol(0.0) nan(same) : tensor<5xf64>, tensor<5xf64>
+      check.expect.close.signed actual(%rounded) expected(%rounded_reference) max_distance(1) : tensor<15xi64>, tensor<15xi64>
+    }
+  }
+  check.return
+}
+
+// The first five lanes test NaN, exact signed tiny values, and the limits.
+// The finite MPFR results include neighbors of a change of interval and
+// a scalar whose result approaches -1 without reaching it.
+func.def @tanh_f32_examples(%input: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %arguments = buffer.view %input[%origin] : buffer -> view<9xf32>
+  %reference = buffer.view %expected[%origin] : buffer -> view<9xf32>
+  %x = vector.constantf [nan, -0.0, -1.4012984643248171e-45, inf, -inf, 0.18137729167938232, -0.30325186252593994, 0.30325192213058472, -8.5] : vector<9xf32>
+  %y = vector.constantf [nan, -0.0, -1.4012984643248171e-45, 1.0, -1.0, 0.17941415309906006, -0.29428568482398987, 0.29428574442863464, -0.99999994039535522] : vector<9xf32>
+  vector.store %x, %arguments[0] : vector<9xf32>, view<9xf32>
+  vector.store %y, %reference[0] : vector<9xf32>, view<9xf32>
+  func.return
+}
+
+func.def @tanh_f32_values(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %arguments = buffer.view %input[%origin] : buffer -> view<9xf32>
+  %results = buffer.view %output[%origin] : buffer -> view<9xf32>
+  %x = vector.load %arguments[0] : view<9xf32> -> vector<8xf32>
+  %y = vector.tanhf %x : vector<8xf32>
+  vector.store %y, %results[0] : vector<8xf32>, view<9xf32>
+  %last = view.load %arguments[8] : view<9xf32> -> f32
+  %tail = scalar.tanhf %last : f32
+  view.store %tail, %results[8] : f32, view<9xf32>
+  func.return
+}
+
+check.scenario @tanh_f32_rounding {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<9xf32>
+    %expected = check.generate.fill value(0.0) : tensor<9xf32>
+    check.generate<@tanh_f32_examples>(%input, %expected) : (tensor<9xf32>, tensor<9xf32>) -> ()
+    %output = check.generate.fill value(7.0) : tensor<9xf32>
+    %invalid = check.tensor.view %output offset(0) : tensor<9xf32> -> tensor<1xf32>
+    %nan = check.tensor.view %expected offset(0) : tensor<9xf32> -> tensor<1xf32>
+    %limits = check.tensor.view %output offset(4) : tensor<9xf32> -> tensor<4xf32>
+    %limit_reference = check.tensor.view %expected offset(4) : tensor<9xf32> -> tensor<4xf32>
+    %rounded = check.tensor.view %output offset(20) : tensor<9xf32> -> tensor<4xi32>
+    %rounded_reference = check.tensor.view %expected offset(20) : tensor<9xf32> -> tensor<4xi32>
+    check.compare<@tanh_f32_values>(%input, %output) : (tensor<9xf32>, tensor<9xf32>) -> () {
+      check.expect.approximate actual(%invalid) expected(%nan) atol(0.0) rtol(0.0) nan(same) : tensor<1xf32>, tensor<1xf32>
+      check.expect.bitwise actual(%limits) expected(%limit_reference) : tensor<4xf32>
+      check.expect.close.signed actual(%rounded) expected(%rounded_reference) max_distance(1) : tensor<4xi32>, tensor<4xi32>
+    }
+  }
+  check.return
+}
+
+// The first five lanes test NaN, exact signed tiny values, and the limits.
+// The finite MPFR results include neighbors of a change of interval and
+// a scalar whose result approaches -1 without reaching it.
+func.def @tanh_f64_examples(%input: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %arguments = buffer.view %input[%origin] : buffer -> view<9xf64>
+  %reference = buffer.view %expected[%origin] : buffer -> view<9xf64>
+  %x = vector.constantf [nan, -0.0, -4.9406564584124654e-324, inf, -inf, 0.2015860904772605, -0.303251891494976, 0.30325189149497611, -18.5] : vector<9xf64>
+  %y = vector.constantf [nan, -0.0, -4.9406564584124654e-324, 1.0, -1.0, 0.1988991430300816, -0.2942857116071329, 0.29428571160713296, -0.99999999999999978] : vector<9xf64>
+  vector.store %x, %arguments[0] : vector<9xf64>, view<9xf64>
+  vector.store %y, %reference[0] : vector<9xf64>, view<9xf64>
+  func.return
+}
+
+func.def @tanh_f64_values(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %arguments = buffer.view %input[%origin] : buffer -> view<9xf64>
+  %results = buffer.view %output[%origin] : buffer -> view<9xf64>
+  %x = vector.load %arguments[0] : view<9xf64> -> vector<8xf64>
+  %y = vector.tanhf %x : vector<8xf64>
+  vector.store %y, %results[0] : vector<8xf64>, view<9xf64>
+  %last = view.load %arguments[8] : view<9xf64> -> f64
+  %tail = scalar.tanhf<afn> %last : f64
+  view.store %tail, %results[8] : f64, view<9xf64>
+  func.return
+}
+
+check.scenario @tanh_f64_rounding {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<9xf64>
+    %expected = check.generate.fill value(0.0) : tensor<9xf64>
+    check.generate<@tanh_f64_examples>(%input, %expected) : (tensor<9xf64>, tensor<9xf64>) -> ()
+    %output = check.generate.fill value(7.0) : tensor<9xf64>
+    %invalid = check.tensor.view %output offset(0) : tensor<9xf64> -> tensor<1xf64>
+    %nan = check.tensor.view %expected offset(0) : tensor<9xf64> -> tensor<1xf64>
+    %limits = check.tensor.view %output offset(8) : tensor<9xf64> -> tensor<4xf64>
+    %limit_reference = check.tensor.view %expected offset(8) : tensor<9xf64> -> tensor<4xf64>
+    %rounded = check.tensor.view %output offset(40) : tensor<9xf64> -> tensor<4xi64>
+    %rounded_reference = check.tensor.view %expected offset(40) : tensor<9xf64> -> tensor<4xi64>
+    check.compare<@tanh_f64_values>(%input, %output) : (tensor<9xf64>, tensor<9xf64>) -> () {
+      check.expect.approximate actual(%invalid) expected(%nan) atol(0.0) rtol(0.0) nan(same) : tensor<1xf64>, tensor<1xf64>
+      check.expect.bitwise actual(%limits) expected(%limit_reference) : tensor<4xf64>
+      check.expect.close.signed actual(%rounded) expected(%rounded_reference) max_distance(1) : tensor<4xi64>, tensor<4xi64>
     }
   }
   check.return
