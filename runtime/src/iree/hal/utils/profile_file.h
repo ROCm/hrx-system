@@ -128,7 +128,7 @@ typedef struct iree_hal_profile_file_record_t {
   iree_string_view_t content_type;
   // Record name string following |content_type|.
   iree_string_view_t name;
-  // Payload bytes following |name|.
+  // Payload bytes immediately following |name|, with no alignment guarantee.
   iree_const_byte_span_t payload;
 } iree_hal_profile_file_record_t;
 

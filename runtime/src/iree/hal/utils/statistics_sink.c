@@ -692,9 +692,10 @@ static bool iree_hal_profile_statistics_host_span_is_valid(
   return start_time_ns >= 0 && end_time_ns >= start_time_ns;
 }
 
+// |record| contains one complete record and may begin at any byte offset.
 typedef iree_status_t (*iree_hal_profile_statistics_fixed_record_fn_t)(
     iree_hal_profile_statistics_sink_t* sink,
-    const iree_hal_profile_chunk_metadata_t* metadata, const void* record);
+    const iree_hal_profile_chunk_metadata_t* metadata, const uint8_t* record);
 
 static iree_status_t iree_hal_profile_statistics_for_each_fixed_record(
     iree_hal_profile_statistics_sink_t* sink,
@@ -809,45 +810,45 @@ static iree_status_t iree_hal_profile_statistics_process_device_records(
 
 static iree_status_t iree_hal_profile_statistics_process_dispatch_event(
     iree_hal_profile_statistics_sink_t* sink,
-    const iree_hal_profile_chunk_metadata_t* metadata, const void* record) {
-  const iree_hal_profile_dispatch_event_t* event =
-      (const iree_hal_profile_dispatch_event_t*)record;
+    const iree_hal_profile_chunk_metadata_t* metadata, const uint8_t* record) {
+  iree_hal_profile_dispatch_event_t event;
+  memcpy(&event, record, sizeof(event));
   const bool has_timing =
-      event->start_tick != 0 && event->end_tick >= event->start_tick;
+      event.start_tick != 0 && event.end_tick >= event.start_tick;
 
   iree_status_t status = iree_ok_status();
-  if (event->executable_id != 0 && event->function_ordinal != UINT32_MAX) {
+  if (event.executable_id != 0 && event.function_ordinal != UINT32_MAX) {
     status = iree_hal_profile_statistics_sink_add_row_sample(
         sink, metadata->session_id,
         IREE_HAL_PROFILE_STATISTICS_ROW_TYPE_DISPATCH_FUNCTION,
         IREE_HAL_PROFILE_STATISTICS_TIME_DOMAIN_DEVICE_TICK,
         metadata->physical_device_ordinal, metadata->queue_ordinal,
-        /*event_type=*/0, event->executable_id, /*command_buffer_id=*/0,
-        event->function_ordinal, UINT32_MAX, has_timing, event->start_tick,
-        event->end_tick, /*operation_count=*/0, /*payload_bytes=*/0,
+        /*event_type=*/0, event.executable_id, /*command_buffer_id=*/0,
+        event.function_ordinal, UINT32_MAX, has_timing, event.start_tick,
+        event.end_tick, /*operation_count=*/0, /*payload_bytes=*/0,
         /*tile_count=*/0, /*tile_duration_sum_ns=*/0);
   }
-  if (iree_status_is_ok(status) && event->command_buffer_id != 0) {
+  if (iree_status_is_ok(status) && event.command_buffer_id != 0) {
     status = iree_hal_profile_statistics_sink_add_row_sample(
         sink, metadata->session_id,
         IREE_HAL_PROFILE_STATISTICS_ROW_TYPE_DISPATCH_COMMAND_BUFFER,
         IREE_HAL_PROFILE_STATISTICS_TIME_DOMAIN_DEVICE_TICK,
         metadata->physical_device_ordinal, metadata->queue_ordinal,
-        /*event_type=*/0, /*executable_id=*/0, event->command_buffer_id,
-        UINT32_MAX, UINT32_MAX, has_timing, event->start_tick, event->end_tick,
+        /*event_type=*/0, /*executable_id=*/0, event.command_buffer_id,
+        UINT32_MAX, UINT32_MAX, has_timing, event.start_tick, event.end_tick,
         /*operation_count=*/0, /*payload_bytes=*/0, /*tile_count=*/0,
         /*tile_duration_sum_ns=*/0);
   }
-  if (iree_status_is_ok(status) && event->command_buffer_id != 0 &&
-      event->command_index != UINT32_MAX) {
+  if (iree_status_is_ok(status) && event.command_buffer_id != 0 &&
+      event.command_index != UINT32_MAX) {
     status = iree_hal_profile_statistics_sink_add_row_sample(
         sink, metadata->session_id,
         IREE_HAL_PROFILE_STATISTICS_ROW_TYPE_DISPATCH_COMMAND_OPERATION,
         IREE_HAL_PROFILE_STATISTICS_TIME_DOMAIN_DEVICE_TICK,
         metadata->physical_device_ordinal, metadata->queue_ordinal,
-        /*event_type=*/0, event->executable_id, event->command_buffer_id,
-        event->function_ordinal, event->command_index, has_timing,
-        event->start_tick, event->end_tick, /*operation_count=*/0,
+        /*event_type=*/0, event.executable_id, event.command_buffer_id,
+        event.function_ordinal, event.command_index, has_timing,
+        event.start_tick, event.end_tick, /*operation_count=*/0,
         /*payload_bytes=*/0, /*tile_count=*/0, /*tile_duration_sum_ns=*/0);
   }
   return status;
@@ -855,126 +856,126 @@ static iree_status_t iree_hal_profile_statistics_process_dispatch_event(
 
 static iree_status_t iree_hal_profile_statistics_process_clock_correlation(
     iree_hal_profile_statistics_sink_t* sink,
-    const iree_hal_profile_chunk_metadata_t* metadata, const void* record) {
-  const iree_hal_profile_clock_correlation_record_t* clock_record =
-      (const iree_hal_profile_clock_correlation_record_t*)record;
+    const iree_hal_profile_chunk_metadata_t* metadata, const uint8_t* record) {
+  iree_hal_profile_clock_correlation_record_t clock_record;
+  memcpy(&clock_record, record, sizeof(clock_record));
   iree_hal_profile_statistics_device_t* device = NULL;
   IREE_RETURN_IF_ERROR(iree_hal_profile_statistics_sink_ensure_device(
-      sink, metadata->session_id, clock_record->physical_device_ordinal,
+      sink, metadata->session_id, clock_record.physical_device_ordinal,
       &device));
-  iree_hal_profile_statistics_device_record_clock_sample(device, clock_record);
+  iree_hal_profile_statistics_device_record_clock_sample(device, &clock_record);
   return iree_ok_status();
 }
 
 static iree_status_t iree_hal_profile_statistics_process_queue_device_event(
     iree_hal_profile_statistics_sink_t* sink,
-    const iree_hal_profile_chunk_metadata_t* metadata, const void* record) {
-  const iree_hal_profile_queue_device_event_t* event =
-      (const iree_hal_profile_queue_device_event_t*)record;
+    const iree_hal_profile_chunk_metadata_t* metadata, const uint8_t* record) {
+  iree_hal_profile_queue_device_event_t event;
+  memcpy(&event, record, sizeof(event));
   const bool has_timing =
-      event->start_tick != 0 && event->end_tick >= event->start_tick;
+      event.start_tick != 0 && event.end_tick >= event.start_tick;
   return iree_hal_profile_statistics_sink_add_row_sample(
       sink, metadata->session_id,
       IREE_HAL_PROFILE_STATISTICS_ROW_TYPE_QUEUE_DEVICE_OPERATION,
       IREE_HAL_PROFILE_STATISTICS_TIME_DOMAIN_DEVICE_TICK,
-      event->physical_device_ordinal, event->queue_ordinal, event->type,
-      /*executable_id=*/0, event->command_buffer_id, UINT32_MAX, UINT32_MAX,
-      has_timing, event->start_tick, event->end_tick, event->operation_count,
-      event->payload_length, /*tile_count=*/0, /*tile_duration_sum_ns=*/0);
+      event.physical_device_ordinal, event.queue_ordinal, event.type,
+      /*executable_id=*/0, event.command_buffer_id, UINT32_MAX, UINT32_MAX,
+      has_timing, event.start_tick, event.end_tick, event.operation_count,
+      event.payload_length, /*tile_count=*/0, /*tile_duration_sum_ns=*/0);
 }
 
 static iree_status_t iree_hal_profile_statistics_process_queue_event(
     iree_hal_profile_statistics_sink_t* sink,
-    const iree_hal_profile_chunk_metadata_t* metadata, const void* record) {
-  const iree_hal_profile_queue_event_t* event =
-      (const iree_hal_profile_queue_event_t*)record;
+    const iree_hal_profile_chunk_metadata_t* metadata, const uint8_t* record) {
+  iree_hal_profile_queue_event_t event;
+  memcpy(&event, record, sizeof(event));
   const bool has_timing = iree_hal_profile_statistics_host_span_is_valid(
-      event->host_time_ns, event->ready_host_time_ns);
+      event.host_time_ns, event.ready_host_time_ns);
   return iree_hal_profile_statistics_sink_add_row_sample(
       sink, metadata->session_id,
       IREE_HAL_PROFILE_STATISTICS_ROW_TYPE_QUEUE_HOST_OPERATION,
       IREE_HAL_PROFILE_STATISTICS_TIME_DOMAIN_IREE_HOST_TIME_NS,
-      event->physical_device_ordinal, event->queue_ordinal, event->type,
-      /*executable_id=*/0, event->command_buffer_id, UINT32_MAX, UINT32_MAX,
-      has_timing, has_timing ? (uint64_t)event->host_time_ns : 0,
-      has_timing ? (uint64_t)event->ready_host_time_ns : 0,
-      event->operation_count, event->payload_length, /*tile_count=*/0,
+      event.physical_device_ordinal, event.queue_ordinal, event.type,
+      /*executable_id=*/0, event.command_buffer_id, UINT32_MAX, UINT32_MAX,
+      has_timing, has_timing ? (uint64_t)event.host_time_ns : 0,
+      has_timing ? (uint64_t)event.ready_host_time_ns : 0,
+      event.operation_count, event.payload_length, /*tile_count=*/0,
       /*tile_duration_sum_ns=*/0);
 }
 
 static iree_status_t iree_hal_profile_statistics_process_host_execution_event(
     iree_hal_profile_statistics_sink_t* sink,
-    const iree_hal_profile_chunk_metadata_t* metadata, const void* record) {
-  const iree_hal_profile_host_execution_event_t* event =
-      (const iree_hal_profile_host_execution_event_t*)record;
+    const iree_hal_profile_chunk_metadata_t* metadata, const uint8_t* record) {
+  iree_hal_profile_host_execution_event_t event;
+  memcpy(&event, record, sizeof(event));
   const bool has_timing = iree_hal_profile_statistics_host_span_is_valid(
-      event->start_host_time_ns, event->end_host_time_ns);
+      event.start_host_time_ns, event.end_host_time_ns);
   const uint64_t start_time =
-      has_timing ? (uint64_t)event->start_host_time_ns : 0;
-  const uint64_t end_time = has_timing ? (uint64_t)event->end_host_time_ns : 0;
+      has_timing ? (uint64_t)event.start_host_time_ns : 0;
+  const uint64_t end_time = has_timing ? (uint64_t)event.end_host_time_ns : 0;
   const uint64_t tile_duration_sum_ns =
-      event->tile_duration_sum_ns >= 0 ? (uint64_t)event->tile_duration_sum_ns
-                                       : 0;
+      event.tile_duration_sum_ns >= 0 ? (uint64_t)event.tile_duration_sum_ns
+                                      : 0;
 
   iree_status_t status = iree_hal_profile_statistics_sink_add_row_sample(
       sink, metadata->session_id,
       IREE_HAL_PROFILE_STATISTICS_ROW_TYPE_HOST_EXECUTION_QUEUE_OPERATION,
       IREE_HAL_PROFILE_STATISTICS_TIME_DOMAIN_IREE_HOST_TIME_NS,
-      event->physical_device_ordinal, event->queue_ordinal, event->type,
-      /*executable_id=*/0, event->command_buffer_id, UINT32_MAX, UINT32_MAX,
-      has_timing, start_time, end_time, event->operation_count,
-      event->payload_length, event->tile_count, tile_duration_sum_ns);
-  if (iree_status_is_ok(status) && event->executable_id != 0 &&
-      event->function_ordinal != UINT32_MAX) {
+      event.physical_device_ordinal, event.queue_ordinal, event.type,
+      /*executable_id=*/0, event.command_buffer_id, UINT32_MAX, UINT32_MAX,
+      has_timing, start_time, end_time, event.operation_count,
+      event.payload_length, event.tile_count, tile_duration_sum_ns);
+  if (iree_status_is_ok(status) && event.executable_id != 0 &&
+      event.function_ordinal != UINT32_MAX) {
     status = iree_hal_profile_statistics_sink_add_row_sample(
         sink, metadata->session_id,
         IREE_HAL_PROFILE_STATISTICS_ROW_TYPE_HOST_EXECUTION_FUNCTION,
         IREE_HAL_PROFILE_STATISTICS_TIME_DOMAIN_IREE_HOST_TIME_NS,
-        event->physical_device_ordinal, event->queue_ordinal,
-        /*event_type=*/0, event->executable_id, /*command_buffer_id=*/0,
-        event->function_ordinal, UINT32_MAX, has_timing, start_time, end_time,
-        event->operation_count, event->payload_length, event->tile_count,
+        event.physical_device_ordinal, event.queue_ordinal,
+        /*event_type=*/0, event.executable_id, /*command_buffer_id=*/0,
+        event.function_ordinal, UINT32_MAX, has_timing, start_time, end_time,
+        event.operation_count, event.payload_length, event.tile_count,
         tile_duration_sum_ns);
   }
-  if (iree_status_is_ok(status) && event->command_buffer_id != 0) {
+  if (iree_status_is_ok(status) && event.command_buffer_id != 0) {
     status = iree_hal_profile_statistics_sink_add_row_sample(
         sink, metadata->session_id,
         IREE_HAL_PROFILE_STATISTICS_ROW_TYPE_HOST_EXECUTION_COMMAND_BUFFER,
         IREE_HAL_PROFILE_STATISTICS_TIME_DOMAIN_IREE_HOST_TIME_NS,
-        event->physical_device_ordinal, event->queue_ordinal,
-        /*event_type=*/0, /*executable_id=*/0, event->command_buffer_id,
+        event.physical_device_ordinal, event.queue_ordinal,
+        /*event_type=*/0, /*executable_id=*/0, event.command_buffer_id,
         UINT32_MAX, UINT32_MAX, has_timing, start_time, end_time,
-        event->operation_count, event->payload_length, event->tile_count,
+        event.operation_count, event.payload_length, event.tile_count,
         tile_duration_sum_ns);
   }
-  if (iree_status_is_ok(status) && event->command_buffer_id != 0 &&
-      event->command_index != UINT32_MAX) {
+  if (iree_status_is_ok(status) && event.command_buffer_id != 0 &&
+      event.command_index != UINT32_MAX) {
     status = iree_hal_profile_statistics_sink_add_row_sample(
         sink, metadata->session_id,
         IREE_HAL_PROFILE_STATISTICS_ROW_TYPE_HOST_EXECUTION_COMMAND_OPERATION,
         IREE_HAL_PROFILE_STATISTICS_TIME_DOMAIN_IREE_HOST_TIME_NS,
-        event->physical_device_ordinal, event->queue_ordinal,
-        /*event_type=*/0, event->executable_id, event->command_buffer_id,
-        event->function_ordinal, event->command_index, has_timing, start_time,
-        end_time, event->operation_count, event->payload_length,
-        event->tile_count, tile_duration_sum_ns);
+        event.physical_device_ordinal, event.queue_ordinal,
+        /*event_type=*/0, event.executable_id, event.command_buffer_id,
+        event.function_ordinal, event.command_index, has_timing, start_time,
+        end_time, event.operation_count, event.payload_length, event.tile_count,
+        tile_duration_sum_ns);
   }
   return status;
 }
 
 static iree_status_t iree_hal_profile_statistics_process_memory_event(
     iree_hal_profile_statistics_sink_t* sink,
-    const iree_hal_profile_chunk_metadata_t* metadata, const void* record) {
-  const iree_hal_profile_memory_event_t* event =
-      (const iree_hal_profile_memory_event_t*)record;
+    const iree_hal_profile_chunk_metadata_t* metadata, const uint8_t* record) {
+  iree_hal_profile_memory_event_t event;
+  memcpy(&event, record, sizeof(event));
   return iree_hal_profile_statistics_sink_add_row_sample(
       sink, metadata->session_id,
       IREE_HAL_PROFILE_STATISTICS_ROW_TYPE_MEMORY_LIFECYCLE,
       IREE_HAL_PROFILE_STATISTICS_TIME_DOMAIN_NONE,
-      event->physical_device_ordinal, event->queue_ordinal, event->type,
+      event.physical_device_ordinal, event.queue_ordinal, event.type,
       /*executable_id=*/0, /*command_buffer_id=*/0, UINT32_MAX, UINT32_MAX,
       /*has_timing=*/false, /*start_time=*/0, /*end_time=*/0,
-      /*operation_count=*/0, event->length, /*tile_count=*/0,
+      /*operation_count=*/0, event.length, /*tile_count=*/0,
       /*tile_duration_sum_ns=*/0);
 }
 

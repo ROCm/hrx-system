@@ -16,6 +16,8 @@ extern "C" {
 // Reads a profile bundle from |path| and writes a schema-versioned decoded
 // interchange export to |output_path|. Unlike command-local JSONL reports,
 // export rows use a stable |record_type| namespace for downstream tooling.
+// Device metrics retain their exact |value_bits|. A binary64 |value| is a
+// JSON number when finite and null for infinities and NaNs.
 iree_status_t iree_profile_export_file(iree_string_view_t path,
                                        iree_string_view_t format,
                                        iree_string_view_t output_path,

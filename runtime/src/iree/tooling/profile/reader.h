@@ -41,6 +41,8 @@ typedef struct iree_profile_file_record_callback_t {
   void* user_data;
 } iree_profile_file_record_callback_t;
 
+// Typed records borrow packed bytes. Neither the header nor the inline
+// payload is guaranteed to be naturally aligned.
 typedef struct iree_profile_typed_record_t {
   // Source chunk containing this typed record.
   const iree_hal_profile_file_record_t* chunk;
@@ -59,6 +61,12 @@ typedef struct iree_profile_typed_record_t {
   // Bytes after |record_length| through the end of the containing chunk.
   iree_const_byte_span_t following_payload;
 } iree_profile_typed_record_t;
+
+// Reads one slot from a counter sample with a validated value count.
+static inline uint64_t iree_profile_counter_sample_value(
+    const uint8_t* values, iree_host_size_t index) {
+  return iree_unaligned_load_le_u64(values + index * sizeof(uint64_t));
+}
 
 typedef struct iree_profile_typed_record_iterator_t {
   // Source chunk being iterated.

@@ -43,12 +43,8 @@ IREE_FLAG(string, rocm_library_path, "",
           "decode. Overrides IREE_HAL_AMDGPU_LIBAQLPROFILE_PATH and "
           "IREE_HAL_AMDGPU_LIBHSA_PATH.");
 
-int main(int argc, char** argv) {
-  IREE_TRACE_APP_ENTER();
-  IREE_TRACE_ZONE_BEGIN(z0);
-
+static iree_status_t iree_profile_run(int argc, char** argv) {
   iree_allocator_t host_allocator = iree_allocator_system();
-  int exit_code = EXIT_SUCCESS;
   const iree_profile_command_t* const commands[] = {
       iree_profile_summary_command(),  iree_profile_statistics_command(),
       iree_profile_explain_command(),  iree_profile_executable_command(),
@@ -65,10 +61,7 @@ int main(int argc, char** argv) {
   iree_flags_parse_checked(IREE_FLAGS_PARSE_MODE_DEFAULT, &argc, &argv);
   if (FLAG_agents_md) {
     iree_profile_print_agent_markdown(stdout);
-    fflush(stdout);
-    IREE_TRACE_ZONE_END(z0);
-    IREE_TRACE_APP_EXIT(exit_code);
-    return exit_code;
+    return iree_ok_status();
   }
 
   iree_string_view_t command_name = IREE_SV("cat");
@@ -124,7 +117,20 @@ int main(int argc, char** argv) {
     }
   }
 
-  fflush(stdout);
+  return status;
+}
+
+int main(int argc, char** argv) {
+  IREE_TRACE_APP_ENTER();
+  IREE_TRACE_ZONE_BEGIN(z0);
+
+  int exit_code = EXIT_SUCCESS;
+  iree_status_t status = iree_profile_run(argc, argv);
+  // The final flush can succeed even when an earlier buffered write failed.
+  if ((fflush(stdout) != 0 || ferror(stdout)) && iree_status_is_ok(status)) {
+    status = iree_make_status(IREE_STATUS_DATA_LOSS,
+                              "failed to write profile output to stdout");
+  }
   if (!iree_status_is_ok(status)) {
     iree_status_fprint(stderr, status);
     iree_status_free(status);

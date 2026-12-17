@@ -574,11 +574,8 @@ static iree_status_t iree_profile_counter_sum_value(
 
   double value_sum = 0.0;
   for (uint32_t i = 0; i < counter->record.sample_value_count; ++i) {
-    uint64_t raw_value = 0;
-    const iree_host_size_t value_offset =
-        ((iree_host_size_t)counter->record.sample_value_offset + i) *
-        sizeof(raw_value);
-    memcpy(&raw_value, sample_values + value_offset, sizeof(raw_value));
+    const uint64_t raw_value = iree_profile_counter_sample_value(
+        sample_values, counter->record.sample_value_offset + i);
     value_sum += (double)raw_value;
   }
   *out_value_sum = value_sum;
@@ -590,11 +587,8 @@ static void iree_profile_counter_print_sample_values_jsonl(
     FILE* file) {
   fputc('[', file);
   for (uint32_t i = 0; i < counter->record.sample_value_count; ++i) {
-    uint64_t raw_value = 0;
-    const iree_host_size_t value_offset =
-        ((iree_host_size_t)counter->record.sample_value_offset + i) *
-        sizeof(raw_value);
-    memcpy(&raw_value, sample_values + value_offset, sizeof(raw_value));
+    const uint64_t raw_value = iree_profile_counter_sample_value(
+        sample_values, counter->record.sample_value_offset + i);
     if (i != 0) {
       fputc(',', file);
     }
@@ -665,22 +659,22 @@ static void iree_profile_counter_print_sample_jsonl(
           sample->command_buffer_id, sample->command_index,
           sample->executable_id, sample->function_ordinal);
   iree_profile_fprint_json_string(file, key);
-  fprintf(file,
-          ",\"physical_device_ordinal\":%u,\"queue_ordinal\":%u"
-          ",\"stream_id\":%" PRIu64
-          ",\"flags\":%u"
-          ",\"device_tick_range_present\":%s"
-          ",\"device_tick_domain\":\"device_tick\""
-          ",\"start_tick\":%" PRIu64 ",\"end_tick\":%" PRIu64
-          ",\"duration_ticks\":%" PRIu64
-          ",\"device_tick_range_valid\":%s"
-          ",\"value\":%.3f"
-          ",\"values\":",
-          sample->physical_device_ordinal, sample->queue_ordinal,
-          sample->stream_id, sample->flags,
-          has_device_tick_range ? "true" : "false", sample->start_tick,
-          sample->end_tick, duration_ticks,
-          valid_device_tick_range ? "true" : "false", value_sum);
+  iree_profile_fprintf(file,
+                       ",\"physical_device_ordinal\":%u,\"queue_ordinal\":%u"
+                       ",\"stream_id\":%" PRIu64
+                       ",\"flags\":%u"
+                       ",\"device_tick_range_present\":%s"
+                       ",\"device_tick_domain\":\"device_tick\""
+                       ",\"start_tick\":%" PRIu64 ",\"end_tick\":%" PRIu64
+                       ",\"duration_ticks\":%" PRIu64
+                       ",\"device_tick_range_valid\":%s"
+                       ",\"value\":%.3f"
+                       ",\"values\":",
+                       sample->physical_device_ordinal, sample->queue_ordinal,
+                       sample->stream_id, sample->flags,
+                       has_device_tick_range ? "true" : "false",
+                       sample->start_tick, sample->end_tick, duration_ticks,
+                       valid_device_tick_range ? "true" : "false", value_sum);
   iree_profile_counter_print_sample_values_jsonl(counter, sample_values, file);
   fputs("}\n", file);
 }
@@ -1113,10 +1107,7 @@ static void iree_profile_counter_print_text_group(
           "  %.*s / %.*s.%.*s\n"
           "    session=%" PRIu64 " scope=%s device=%u queue=%u stream=%" PRIu64
           " command_buffer=%" PRIu64 " executable=%" PRIu64
-          " function=%u key=%.*s\n"
-          "    samples=%" PRIu64 " raw_values=%" PRIu64
-          " value[min/avg/stddev/max/total]=%.3f/%.3f/%.3f/%.3f/%.3f "
-          "unit=%s first_sample=%" PRIu64 " last_sample=%" PRIu64 "\n",
+          " function=%u key=%.*s\n",
           (int)counter_set->name.size, counter_set->name.data,
           (int)counter->block_name.size, counter->block_name.data,
           (int)counter->name.size, counter->name.data, aggregate->session_id,
@@ -1124,14 +1115,19 @@ static void iree_profile_counter_print_text_group(
           aggregate->physical_device_ordinal, aggregate->queue_ordinal,
           aggregate->stream_id, aggregate->command_buffer_id,
           aggregate->executable_id, aggregate->function_ordinal,
-          (int)row->key.size, row->key.data, aggregate->sample_count,
-          aggregate->raw_value_count,
-          aggregate->sample_count ? aggregate->minimum_value : 0.0,
-          aggregate->sample_count ? aggregate->mean_value : 0.0, row->stddev,
-          aggregate->sample_count ? aggregate->maximum_value : 0.0,
-          aggregate->total_value,
-          iree_profile_counter_unit_name(counter->record.unit),
-          aggregate->first_sample_id, aggregate->last_sample_id);
+          (int)row->key.size, row->key.data);
+  iree_profile_fprintf(
+      file,
+      "    samples=%" PRIu64 " raw_values=%" PRIu64
+      " value[min/avg/stddev/max/total]=%.3f/%.3f/%.3f/%.3f/%.3f "
+      "unit=%s first_sample=%" PRIu64 " last_sample=%" PRIu64 "\n",
+      aggregate->sample_count, aggregate->raw_value_count,
+      aggregate->sample_count ? aggregate->minimum_value : 0.0,
+      aggregate->sample_count ? aggregate->mean_value : 0.0, row->stddev,
+      aggregate->sample_count ? aggregate->maximum_value : 0.0,
+      aggregate->total_value,
+      iree_profile_counter_unit_name(counter->record.unit),
+      aggregate->first_sample_id, aggregate->last_sample_id);
 }
 
 static iree_status_t iree_profile_counter_print_text_groups(
@@ -1222,17 +1218,18 @@ static void iree_profile_counter_print_jsonl_group(
           aggregate->command_buffer_id, aggregate->executable_id,
           aggregate->function_ordinal);
   iree_profile_fprint_json_string(file, row->key);
-  fprintf(file,
-          ",\"samples\":%" PRIu64 ",\"raw_values\":%" PRIu64
-          ",\"min\":%.3f,\"avg\":%.3f,\"stddev\":%.3f"
-          ",\"max\":%.3f,\"sum\":%.3f"
-          ",\"first_sample_id\":%" PRIu64 ",\"last_sample_id\":%" PRIu64 "}\n",
-          aggregate->sample_count, aggregate->raw_value_count,
-          aggregate->sample_count ? aggregate->minimum_value : 0.0,
-          aggregate->sample_count ? aggregate->mean_value : 0.0, row->stddev,
-          aggregate->sample_count ? aggregate->maximum_value : 0.0,
-          aggregate->total_value, aggregate->first_sample_id,
-          aggregate->last_sample_id);
+  iree_profile_fprintf(
+      file,
+      ",\"samples\":%" PRIu64 ",\"raw_values\":%" PRIu64
+      ",\"min\":%.3f,\"avg\":%.3f,\"stddev\":%.3f"
+      ",\"max\":%.3f,\"sum\":%.3f"
+      ",\"first_sample_id\":%" PRIu64 ",\"last_sample_id\":%" PRIu64 "}\n",
+      aggregate->sample_count, aggregate->raw_value_count,
+      aggregate->sample_count ? aggregate->minimum_value : 0.0,
+      aggregate->sample_count ? aggregate->mean_value : 0.0, row->stddev,
+      aggregate->sample_count ? aggregate->maximum_value : 0.0,
+      aggregate->total_value, aggregate->first_sample_id,
+      aggregate->last_sample_id);
 }
 
 static iree_status_t iree_profile_counter_print_jsonl_groups(

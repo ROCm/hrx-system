@@ -7,6 +7,7 @@
 import argparse
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -56,9 +57,11 @@ def _run_checked(argv):
     return completed
 
 
-def _run_jsonl(argv):
-    completed = _run_checked(argv)
-    return [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
+def _parse_jsonl(lines):
+    def reject_constant(token):
+        raise ValueError(f"Invalid JSON number {token}")
+
+    return [json.loads(line, parse_constant=reject_constant) for line in lines]
 
 
 def _find_row(rows, row_type):
@@ -111,9 +114,44 @@ class IreeProfileCliTest(unittest.TestCase):
         return profile_path
 
     def _profile_jsonl(self, profile_path, command, *flags):
-        return _run_jsonl(
+        report = _run_checked(
             [self.iree_profile, "--format=jsonl", *flags, command, profile_path]
         )
+        return _parse_jsonl(report.stdout.splitlines())
+
+    def _export_jsonl(self, profile_path):
+        output_path = f"{profile_path}.jsonl"
+        _run_checked(
+            [
+                self.iree_profile,
+                "--format=ireeperf-jsonl",
+                f"--output={output_path}",
+                "export",
+                profile_path,
+            ]
+        )
+        with open(output_path, "r", encoding="utf-8") as file:
+            return _parse_jsonl(file)
+
+    def test_reports_fail_when_stdout_is_unwritable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile_path = self._create_profile(directory)
+            # A read-only handle rejects writes regardless of file permissions.
+            with open(profile_path, "rb") as read_only:
+                for args in (
+                    ["--format=jsonl", "summary"],
+                    ["--format=ireeperf-jsonl", "export"],
+                ):
+                    with self.subTest(args=args):
+                        result = subprocess.run(
+                            [self.iree_profile, *args, profile_path],
+                            stdout=read_only,
+                            stderr=subprocess.PIPE,
+                            text=True,
+                            check=False,
+                        )
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("DATA_LOSS", result.stderr)
 
     def test_report_commands_load_production_sink_bundle(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -124,6 +162,9 @@ class IreeProfileCliTest(unittest.TestCase):
             executable_rows = self._profile_jsonl(profile_path, "executable")
             dispatch_rows = self._profile_jsonl(profile_path, "dispatch")
             statistics_rows = self._profile_jsonl(profile_path, "statistics")
+            counter_rows = self._profile_jsonl(
+                profile_path, "counter", "--counter_samples"
+            )
 
         self.assertIn("summary", _row_type_set(summary_rows))
         self.assertIn("device_summary", _row_type_set(summary_rows))
@@ -141,6 +182,9 @@ class IreeProfileCliTest(unittest.TestCase):
         self.assertIn("host_dispatch_group", _row_type_set(dispatch_rows))
         self.assertIn("statistics_summary", _row_type_set(statistics_rows))
         self.assertIn("statistics_row", _row_type_set(statistics_rows))
+        counter_sample = _find_row(counter_rows, "counter_sample")
+        self.assertEqual(counter_sample["values"], [0x102030405, 17])
+        self.assertEqual(counter_sample["value"], 0x102030405 + 17)
 
     def test_producer_local_ids_are_scoped_to_their_session(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -159,18 +203,7 @@ class IreeProfileCliTest(unittest.TestCase):
             )
             statistics_rows = self._profile_jsonl(profile_path, "statistics")
 
-            output_path = os.path.join(directory, "sessions.ireeperf.jsonl")
-            _run_checked(
-                [
-                    self.iree_profile,
-                    "--format=ireeperf-jsonl",
-                    f"--output={output_path}",
-                    "export",
-                    profile_path,
-                ]
-            )
-            with open(output_path, "r", encoding="utf-8") as file:
-                export_rows = [json.loads(line) for line in file if line.strip()]
+            export_rows = self._export_jsonl(profile_path)
 
         device_rows = _find_rows(summary_rows, "device_summary")
         self.assertEqual({row["session_id"] for row in device_rows}, {1, 2})
@@ -321,18 +354,7 @@ class IreeProfileCliTest(unittest.TestCase):
             memory_rows = self._profile_jsonl(profile_path, "memory")
             statistics_rows = self._profile_jsonl(profile_path, "statistics")
 
-            output_path = os.path.join(directory, "unaligned.ireeperf.jsonl")
-            _run_checked(
-                [
-                    self.iree_profile,
-                    "--format=ireeperf-jsonl",
-                    f"--output={output_path}",
-                    "export",
-                    profile_path,
-                ]
-            )
-            with open(output_path, "r", encoding="utf-8") as file:
-                export_rows = [json.loads(line) for line in file if line.strip()]
+            export_rows = self._export_jsonl(profile_path)
 
         device_summary = _find_row(summary_rows, "device_summary")
         self.assertFalse(device_summary["clock_fit_available"])
@@ -405,18 +427,7 @@ class IreeProfileCliTest(unittest.TestCase):
     def test_export_ireeperf_jsonl_decodes_record_families(self):
         with tempfile.TemporaryDirectory() as directory:
             profile_path = self._create_profile(directory)
-            output_path = os.path.join(directory, "smoke.ireeperf.jsonl")
-            _run_checked(
-                [
-                    self.iree_profile,
-                    "--format=ireeperf-jsonl",
-                    f"--output={output_path}",
-                    "export",
-                    profile_path,
-                ]
-            )
-            with open(output_path, "r", encoding="utf-8") as file:
-                rows = [json.loads(line) for line in file if line.strip()]
+            rows = self._export_jsonl(profile_path)
 
         schema = _find_row(rows, "schema")
         self.assertEqual(schema["format"], "ireeperf-jsonl")
@@ -437,6 +448,9 @@ class IreeProfileCliTest(unittest.TestCase):
         self.assertEqual(relationship["source_type"], "queue_event")
         self.assertEqual(relationship["target_type"], "host_execution_event")
 
+        counter_sample = _find_row(rows, "counter_sample")
+        self.assertEqual(counter_sample["values"], [0x102030405, 17])
+
         metric_source = _find_row(rows, "device_metric_source")
         self.assertEqual(metric_source["device_class"], "gpu")
         self.assertEqual(metric_source["name"], "smoke.metrics")
@@ -447,10 +461,38 @@ class IreeProfileCliTest(unittest.TestCase):
         metric_sample = _find_row(rows, "device_metric_sample")
         self.assertEqual(metric_sample["host_time_domain"], "iree_host_time_ns")
         self.assertEqual(len(metric_sample["values"]), 2)
-        value_names = {value["name"] for value in metric_sample["values"]}
-        self.assertIn("activity.compute", value_names)
-        self.assertIn("smoke.source_specific", value_names)
-        self.assertTrue(all("value" in value for value in metric_sample["values"]))
+        self.assertEqual(
+            [(v["name"], v["value"]) for v in metric_sample["values"]],
+            [
+                ("activity.compute", 87500),
+                ("smoke.source_specific", 1.0000000000000002),
+            ],
+        )
+
+    def test_binary64_metric_values_round_trip_in_strict_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rows = self._export_jsonl(self._create_profile(directory))
+        values = [
+            sample["values"][1] for sample in _find_rows(rows, "device_metric_sample")
+        ]
+        finite = [0x3FF0000000000001, 0x8000000000000000, 1, 0x7FEFFFFFFFFFFFFF]
+        nonfinite = [
+            0x7FF0000000000000,
+            0xFFF0000000000000,
+            0x7FF0000000000042,
+            0xFFF8000000000017,
+        ]
+        self.assertEqual([v["value_bits"] for v in values], finite + nonfinite)
+        for metric in values:
+            bits = metric["value_bits"]
+            with self.subTest(bits=hex(bits)):
+                self.assertEqual(metric["value_kind"], "f64")
+                if bits in finite:
+                    self.assertEqual(
+                        struct.pack(">d", metric["value"]), struct.pack(">Q", bits)
+                    )
+                else:
+                    self.assertIsNone(metric["value"])
 
 
 if __name__ == "__main__":
