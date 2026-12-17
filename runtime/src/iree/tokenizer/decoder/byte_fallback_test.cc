@@ -446,8 +446,10 @@ TEST_F(ByteFallbackDecoderTest, InvalidPatternNotMatched) {
   // Tokens that look like byte patterns but aren't valid.
   TestWithAllBatchSizes(decoder(), {"<0x>"}, "<0x>",  // Too short.
                         /*expect_pending_after_process=*/false);
-  TestWithAllBatchSizes(decoder(), {"<0xGG>"}, "<0xGG>",  // Invalid hex.
-                        /*expect_pending_after_process=*/false);
+  for (const char* token : {"<0xGG>", "<0x0Z>", "<0x+1>", "<0x 1>", "<0x0x>"}) {
+    TestWithAllBatchSizes(decoder(), {token}, token,
+                          /*expect_pending_after_process=*/false);
+  }
   TestWithAllBatchSizes(decoder(), {"<0x123>"}, "<0x123>",  // Too long.
                         /*expect_pending_after_process=*/false);
   TestWithAllBatchSizes(decoder(), {"0xC3"}, "0xC3",  // Missing brackets.

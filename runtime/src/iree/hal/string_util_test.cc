@@ -561,6 +561,9 @@ TEST(ShapeStringUtilTest, ParseShape) {
   EXPECT_THAT(ParseShape("1"), IsOkAndHolds(Eq(Shape{1})));
   EXPECT_THAT(ParseShape("1x2"), IsOkAndHolds(Eq(Shape{1, 2})));
   EXPECT_THAT(ParseShape(" 1 x 2 "), IsOkAndHolds(Eq(Shape{1, 2})));
+  EXPECT_THAT(ParseShape("09 x 010"), IsOkAndHolds(Eq(Shape{9, 10})));
+  EXPECT_THAT(ParseShape(std::to_string(IREE_DEVICE_SIZE_MAX)),
+              IsOkAndHolds(Eq(Shape{IREE_DEVICE_SIZE_MAX})));
   EXPECT_THAT(ParseShape("1x2x3x4x5"), IsOkAndHolds(Eq(Shape{1, 2, 3, 4, 5})));
   EXPECT_THAT(ParseShape("1x2x3x4x5x6x7x8x9"),
               IsOkAndHolds(Eq(Shape{1, 2, 3, 4, 5, 6, 7, 8, 9})));
@@ -578,6 +581,10 @@ TEST(ShapeStringUtilTest, ParseShapeInvalid) {
   EXPECT_THAT(ParseShape("1xx2"), StatusIs(StatusCode::kInvalidArgument));
   EXPECT_THAT(ParseShape("1x2x"), StatusIs(StatusCode::kInvalidArgument));
   EXPECT_THAT(ParseShape("0x-1"), StatusIs(StatusCode::kInvalidArgument));
+  EXPECT_THAT(ParseShape("1x2z"), StatusIs(StatusCode::kInvalidArgument));
+  EXPECT_THAT(ParseShape("1x  x2"), StatusIs(StatusCode::kInvalidArgument));
+  EXPECT_THAT(ParseShape(std::to_string(IREE_DEVICE_SIZE_MAX) + "0"),
+              StatusIs(StatusCode::kInvalidArgument));
 }
 
 TEST(ShapeStringUtilTest, ScalarRequiresOnlyTheTerminator) {
@@ -605,6 +612,10 @@ TEST(ShapeStringUtilTest, FormatShape) {
 }
 
 TEST(ElementTypeStringUtilTest, ParseElementType) {
+  EXPECT_THAT(ParseElementType(" i01 "),
+              IsOkAndHolds(Eq(IREE_HAL_ELEMENT_TYPE_BOOL_8)));
+  EXPECT_THAT(ParseElementType(" ui08 "),
+              IsOkAndHolds(Eq(IREE_HAL_ELEMENT_TYPE_UINT_8)));
   EXPECT_THAT(ParseElementType("i1"),
               IsOkAndHolds(Eq(IREE_HAL_ELEMENT_TYPE_BOOL_8)));
   EXPECT_THAT(ParseElementType("i8"),
@@ -639,6 +650,12 @@ TEST(ElementTypeStringUtilTest, ParseElementType) {
 }
 
 TEST(ElementTypeStringUtilTest, ParseElementTypeInvalid) {
+  for (const char* invalid :
+       {"i0", "i256", "i4294967304", "f32a", "ui 8", "bf0x10", "i-1"}) {
+    EXPECT_THAT(ParseElementType(invalid),
+                StatusIs(StatusCode::kInvalidArgument))
+        << invalid;
+  }
   EXPECT_THAT(ParseElementType(""), StatusIs(StatusCode::kInvalidArgument));
   EXPECT_THAT(ParseElementType("1"), StatusIs(StatusCode::kInvalidArgument));
   EXPECT_THAT(ParseElementType("*1234"),

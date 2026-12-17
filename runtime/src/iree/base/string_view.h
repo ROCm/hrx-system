@@ -313,6 +313,13 @@ IREE_API_EXPORT iree_host_size_t iree_string_view_append_to_buffer(
     iree_string_view_t source_value, iree_string_view_t* target_value,
     char* buffer);
 
+// Parse the entire view as an integer in the destination type's range.
+// Signed readers allow a leading + or -. Unsigned readers accept neither.
+// Base 0 (the default) means decimal unless 0x or 0X selects hexadecimal.
+// Explicit bases 2 through 36 use case-insensitive ASCII digits. Base 16
+// also accepts the hexadecimal prefix. Leading zeros never select octal.
+// Whitespace, embedded NULs and trailing bytes are invalid. On failure,
+// |out_value| is unchanged.
 IREE_API_EXPORT bool iree_string_view_atoi_int32_base(iree_string_view_t value,
                                                       int base,
                                                       int32_t* out_value);

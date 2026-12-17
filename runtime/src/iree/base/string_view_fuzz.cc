@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <limits>
 
 #include "iree/base/api.h"
 
@@ -31,6 +32,41 @@ static const iree_bitfield_string_mapping_t kTestBitfieldMappings[] = {
     {0x10, IREE_SVL("MAPPABLE")},  // Bit 4.
     {0x20, IREE_SVL("COHERENT")},  // Bit 5.
 };
+
+// Parse the magnitude independently, then compare both success and the
+// destination bits. Conversion to uint64_t is defined even for INT64_MIN.
+template <typename Integer>
+static void iree_string_view_fuzz_check_integer(
+    iree_string_view_t input, int base,
+    bool (*parse)(iree_string_view_t, int, Integer*)) {
+  const char* begin = input.size ? input.data : "";
+  const char* end = begin + input.size;
+  bool negative = false;
+  if (std::numeric_limits<Integer>::is_signed && begin != end &&
+      (*begin == '-' || *begin == '+')) {
+    negative = *begin++ == '-';
+  }
+  int radix = base ? base : 10;
+  if ((base == 0 || base == 16) && end - begin >= 2 && begin[0] == '0' &&
+      (begin[1] == 'x' || begin[1] == 'X')) {
+    radix = 16;
+    begin += 2;
+  }
+  uint64_t magnitude = 0;
+  const auto reference = std::from_chars(begin, end, magnitude, radix);
+  const uint64_t limit =
+      static_cast<uint64_t>(std::numeric_limits<Integer>::max()) + negative;
+  const bool valid =
+      reference.ec == std::errc() && reference.ptr == end && magnitude <= limit;
+  Integer value = 42;
+  const bool parsed = parse(input, base, &value);
+  const uint64_t expected = valid ? (negative ? 0 - magnitude : magnitude) : 42;
+  if (parsed != valid || static_cast<uint64_t>(value) != expected) {
+    fprintf(stderr, "base %d integer conversion disagrees with reference\n",
+            base);
+    abort();
+  }
+}
 
 template <typename Float>
 static void iree_string_view_fuzz_check_float_reference(
@@ -214,36 +250,17 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   // Integer parsing (signed and unsigned, various bases)
   //===--------------------------------------------------------------------===//
 
-  {
-    int32_t value_i32 = 0;
-    (void)iree_string_view_atoi_int32(input, &value_i32);
-    (void)iree_string_view_atoi_int32_base(input, 10, &value_i32);
-    (void)iree_string_view_atoi_int32_base(input, 16, &value_i32);
-    (void)iree_string_view_atoi_int32_base(input, 2, &value_i32);
-  }
-
-  {
-    uint32_t value_u32 = 0;
-    (void)iree_string_view_atoi_uint32(input, &value_u32);
-    (void)iree_string_view_atoi_uint32_base(input, 10, &value_u32);
-    (void)iree_string_view_atoi_uint32_base(input, 16, &value_u32);
-    (void)iree_string_view_atoi_uint32_base(input, 2, &value_u32);
-  }
-
-  {
-    int64_t value_i64 = 0;
-    (void)iree_string_view_atoi_int64(input, &value_i64);
-    (void)iree_string_view_atoi_int64_base(input, 10, &value_i64);
-    (void)iree_string_view_atoi_int64_base(input, 16, &value_i64);
-    (void)iree_string_view_atoi_int64_base(input, 2, &value_i64);
-  }
-
-  {
-    uint64_t value_u64 = 0;
-    (void)iree_string_view_atoi_uint64(input, &value_u64);
-    (void)iree_string_view_atoi_uint64_base(input, 10, &value_u64);
-    (void)iree_string_view_atoi_uint64_base(input, 16, &value_u64);
-    (void)iree_string_view_atoi_uint64_base(input, 2, &value_u64);
+  // Vary the explicit base while always exercising both common radices
+  // and the default prefix rules.
+  for (int base : {0, 10, 16, 2 + (size ? data[size - 1] % 35 : 0)}) {
+    iree_string_view_fuzz_check_integer(input, base,
+                                        iree_string_view_atoi_int32_base);
+    iree_string_view_fuzz_check_integer(input, base,
+                                        iree_string_view_atoi_uint32_base);
+    iree_string_view_fuzz_check_integer(input, base,
+                                        iree_string_view_atoi_int64_base);
+    iree_string_view_fuzz_check_integer(input, base,
+                                        iree_string_view_atoi_uint64_base);
   }
 
   //===--------------------------------------------------------------------===//

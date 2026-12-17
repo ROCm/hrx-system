@@ -36,46 +36,28 @@ IREE_API_EXPORT iree_status_t iree_hal_parse_shape(
       ++shape_rank;
     }
   }
-  if (out_shape_rank) {
-    *out_shape_rank = shape_rank;
-  }
+  *out_shape_rank = shape_rank;
   if (shape_rank > shape_capacity) {
     // NOTE: fast return for capacity queries.
     return iree_status_from_code(IREE_STATUS_OUT_OF_RANGE);
   }
 
-  iree_host_size_t dim_index = 0;
-  iree_string_view_t lhs;
-  iree_string_view_t rhs = value;
-  while (iree_string_view_split(rhs, 'x', &lhs, &rhs) &&
-         !iree_string_view_is_empty(lhs)) {
-    iree_hal_dim_t dim_value = 0;
-    if (sizeof(iree_hal_dim_t) == 32) {
-      int32_t parsed_value = 0;
-      if (!iree_string_view_atoi_int32(lhs, &parsed_value) ||
-          parsed_value < 0) {
-        return iree_make_status(
-            IREE_STATUS_INVALID_ARGUMENT,
-            "shape[%" PRIhsz "] invalid value '%.*s' of '%.*s'", dim_index,
-            (int)lhs.size, lhs.data, (int)value.size, value.data);
-      }
-      dim_value = parsed_value;
-    } else {
-      int64_t parsed_value = 0;
-      if (!iree_string_view_atoi_int64(lhs, &parsed_value) ||
-          parsed_value < 0) {
-        return iree_make_status(
-            IREE_STATUS_INVALID_ARGUMENT,
-            "shape[%" PRIhsz "] invalid value '%.*s' of '%.*s'", dim_index,
-            (int)lhs.size, lhs.data, (int)value.size, value.data);
-      }
-      dim_value = parsed_value;
+  iree_string_view_t dimension = iree_string_view_empty();
+  iree_string_view_t remaining = value;
+  iree_host_size_t i = 0;
+  for (; i < shape_rank; ++i) {
+    iree_string_view_split(remaining, 'x', &dimension, &remaining);
+    dimension = iree_string_view_trim(dimension);
+    uint64_t size = 0;
+    if (!iree_string_view_atoi_uint64_base(dimension, 10, &size) ||
+        size > IREE_DEVICE_SIZE_MAX) {
+      break;
     }
-    out_shape[dim_index++] = dim_value;
+    out_shape[i] = (iree_hal_dim_t)size;
   }
-  if (dim_index != shape_rank) {
+  if (i != shape_rank) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "invalid shape specification: '%.*s'",
+                            "invalid shape[%" PRIhsz "] in '%.*s'", i,
                             (int)value.size, value.data);
   }
   return iree_ok_status();
@@ -142,13 +124,9 @@ IREE_API_EXPORT iree_status_t iree_hal_parse_element_type(
   IREE_ASSERT_ARGUMENT(out_element_type);
   *out_element_type = IREE_HAL_ELEMENT_TYPE_NONE;
 
-  iree_string_view_t str_value = value;
+  iree_string_view_t str_value = iree_string_view_trim(value);
   iree_hal_numerical_type_t numerical_type = IREE_HAL_NUMERICAL_TYPE_UNKNOWN;
-  if (iree_string_view_equal(str_value, IREE_SV("i1"))) {
-    numerical_type = IREE_HAL_NUMERICAL_TYPE_BOOLEAN;
-    *out_element_type = iree_hal_make_element_type(numerical_type, 8);
-    return iree_ok_status();
-  } else if (iree_string_view_consume_prefix(&str_value, IREE_SV("i"))) {
+  if (iree_string_view_consume_prefix(&str_value, IREE_SV("i"))) {
     numerical_type = IREE_HAL_NUMERICAL_TYPE_INTEGER;
   } else if (iree_string_view_consume_prefix(&str_value, IREE_SV("si"))) {
     numerical_type = IREE_HAL_NUMERICAL_TYPE_INTEGER_SIGNED;
@@ -185,14 +163,18 @@ IREE_API_EXPORT iree_status_t iree_hal_parse_element_type(
   }
 
   uint32_t bit_count = 0;
-  if (!iree_string_view_atoi_uint32(str_value, &bit_count) ||
-      bit_count > 0xFFu) {
+  if (!iree_string_view_atoi_uint32_base(str_value, 10, &bit_count) ||
+      bit_count == 0 || bit_count > 0xFFu) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "out of range bit count in '%.*s'", (int)value.size,
                             value.data);
   }
 
-  *out_element_type = iree_hal_make_element_type(numerical_type, bit_count);
+  if (numerical_type == IREE_HAL_NUMERICAL_TYPE_INTEGER && bit_count == 1) {
+    *out_element_type = IREE_HAL_ELEMENT_TYPE_BOOL_8;
+  } else {
+    *out_element_type = iree_hal_make_element_type(numerical_type, bit_count);
+  }
   return iree_ok_status();
 }
 

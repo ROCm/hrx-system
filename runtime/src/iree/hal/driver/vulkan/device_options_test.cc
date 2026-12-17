@@ -98,6 +98,25 @@ TEST(DeviceOptionsTest, RejectsInvalidNumericOption) {
                             &options, PairList(IREE_ARRAYSIZE(pairs), pairs)));
 }
 
+TEST(DeviceOptionsTest, RejectsPartialOrOutOfRangeUnsignedOptions) {
+  iree_hal_vulkan_device_options_t options;
+  iree_hal_vulkan_device_options_initialize(&options);
+  for (auto pair :
+       {iree_make_cstring_pair("cached_bda_replay_instances", "4294967297"),
+        iree_make_cstring_pair("cached_bda_replay_instances", "-1"),
+        iree_make_cstring_pair("retained_cached_bda_replay_instances", "1.5"),
+        iree_make_cstring_pair("cached_bda_replay_publication_bytes",
+                               "4MiB")}) {
+    IREE_EXPECT_STATUS_IS(
+        StatusCode::kInvalidArgument,
+        iree_hal_vulkan_device_options_parse(&options, PairList(1, &pair)));
+  }
+  EXPECT_EQ(options.max_cached_bda_replay_instances, 16u);
+  EXPECT_EQ(options.retained_cached_bda_replay_instances, 1u);
+  EXPECT_EQ(options.max_cached_bda_replay_publication_bytes,
+            64u * 1024u * 1024u);
+}
+
 TEST(DeviceOptionsTest, RejectsUnknownDeviceOptionFlags) {
   iree_hal_vulkan_device_options_t options;
   iree_hal_vulkan_device_options_initialize(&options);

@@ -24,8 +24,6 @@ static bool iree_bitfield_lookup_mapping(
   return false;
 }
 
-static inline bool iree_isdigit(char c) { return (unsigned)c - '0' < 10; }
-
 IREE_API_EXPORT iree_status_t iree_bitfield_parse(
     iree_string_view_t value, iree_host_size_t mapping_count,
     const iree_bitfield_string_mapping_t* mappings, uint32_t* out_value) {
@@ -47,13 +45,14 @@ IREE_API_EXPORT iree_status_t iree_bitfield_parse(
       continue;
     }
 
-    // If it starts with a number we try to parse it like one.
-    if (iree_isdigit(part.data[0])) {
-      uint32_t int_bits = 0;
-      if (iree_string_view_atoi_uint32(part, &int_bits)) {
-        bits_value |= int_bits;
-        continue;
-      }
+    // The formatter writes unmapped bits as hexadecimal with an h suffix.
+    iree_string_view_t number = part;
+    bool hex = iree_string_view_consume_suffix(&number, IREE_SV("h")) ||
+               iree_string_view_consume_suffix(&number, IREE_SV("H"));
+    uint32_t int_bits = 0;
+    if (iree_string_view_atoi_uint32_base(number, hex ? 16 : 0, &int_bits)) {
+      bits_value |= int_bits;
+      continue;
     }
 
     // Unknown bitfield value.
