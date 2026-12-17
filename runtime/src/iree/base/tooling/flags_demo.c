@@ -48,7 +48,10 @@ int main(int argc, char** argv) {
   printf("FLAG[test_bool] = %s\n", FLAG_test_bool ? "true" : "false");
   printf("FLAG[test_int32] = %" PRId32 "\n", FLAG_test_int32);
   printf("FLAG[test_int64] = %" PRId64 "\n", FLAG_test_int64);
-  printf("FLAG[test_float] = %g\n", FLAG_test_float);
+  // Show the stored bits here and the replayable decimal in the dump below.
+  uint32_t float_bits;
+  memcpy(&float_bits, &FLAG_test_float, sizeof(float_bits));
+  printf("FLAG[test_float] bits = 0x%08" PRIx32 "\n", float_bits);
   printf("FLAG[test_string] = %s\n", FLAG_test_string);
   printf("FLAG[test_callback] = %d\n", callback_count);
 

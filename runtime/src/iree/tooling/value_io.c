@@ -90,46 +90,6 @@ static bool iree_tooling_value_parse_uint64_range(iree_string_view_t literal,
   return true;
 }
 
-static bool iree_tooling_value_parse_float32(iree_string_view_t literal,
-                                             float* out_value) {
-  char buffer[64] = {0};
-  if (!iree_tooling_value_copy_to_cstring(literal, buffer,
-                                          IREE_ARRAYSIZE(buffer))) {
-    return false;
-  }
-  errno = 0;
-  char* end = NULL;
-  float parsed_value = strtof(buffer, &end);
-  if (buffer == end || *end != 0) {
-    return false;
-  }
-  if (errno == ERANGE) {
-    return false;
-  }
-  *out_value = parsed_value;
-  return true;
-}
-
-static bool iree_tooling_value_parse_float64(iree_string_view_t literal,
-                                             double* out_value) {
-  char buffer[128] = {0};
-  if (!iree_tooling_value_copy_to_cstring(literal, buffer,
-                                          IREE_ARRAYSIZE(buffer))) {
-    return false;
-  }
-  errno = 0;
-  char* end = NULL;
-  double parsed_value = strtod(buffer, &end);
-  if (buffer == end || *end != 0) {
-    return false;
-  }
-  if (errno == ERANGE) {
-    return false;
-  }
-  *out_value = parsed_value;
-  return true;
-}
-
 IREE_API_EXPORT iree_status_t iree_tooling_value_parse(
     iree_tooling_value_kind_t kind, iree_string_view_t literal,
     iree_tooling_value_t* out_value) {
@@ -174,20 +134,20 @@ IREE_API_EXPORT iree_status_t iree_tooling_value_parse(
       out_value->storage.u64 = parsed_value;
       return iree_ok_status();
     }
-    case IREE_TOOLING_VALUE_KIND_F32: {
-      float parsed_value = 0.0f;
-      if (!iree_tooling_value_parse_float32(literal, &parsed_value)) {
-        return iree_tooling_value_parse_failure(kind, literal);
-      }
-      out_value->storage.f32 = parsed_value;
-      return iree_ok_status();
-    }
+    case IREE_TOOLING_VALUE_KIND_F32:
     case IREE_TOOLING_VALUE_KIND_F64: {
-      double parsed_value = 0.0;
-      if (!iree_tooling_value_parse_float64(literal, &parsed_value)) {
-        return iree_tooling_value_parse_failure(kind, literal);
+      const bool narrow = kind == IREE_TOOLING_VALUE_KIND_F32;
+      const bool parsed = narrow ? iree_string_view_atof_in_range(
+                                       literal, &out_value->storage.f32)
+                                 : iree_string_view_atod_in_range(
+                                       literal, &out_value->storage.f64);
+      if (!parsed) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "invalid or out-of-range %s literal `%.*s` "
+                                "(hexadecimal floats require a p exponent)",
+                                narrow ? "f32" : "f64", (int)literal.size,
+                                literal.data);
       }
-      out_value->storage.f64 = parsed_value;
       return iree_ok_status();
     }
     default:

@@ -799,7 +799,7 @@ static bool iree_string_view_parse_nan(iree_string_view_t value,
 
 static bool iree_string_view_parse_float(iree_string_view_t value,
                                          iree_decimal_format_t format,
-                                         uint64_t* out_bits) {
+                                         bool require_range, void* out_value) {
   if (!value.data) {
     return false;
   }
@@ -816,6 +816,9 @@ static bool iree_string_view_parse_float(iree_string_view_t value,
       iree_make_string_view(value.data + offset, value.size - offset);
   const bool narrow = format == IREE_DECIMAL_BINARY32;
   const uint64_t sign = (uint64_t)negative << (narrow ? 31 : 63);
+  const uint64_t infinity =
+      narrow ? UINT64_C(0x7F800000) : UINT64_C(0x7FF0000000000000);
+  uint64_t bits;
   const char first = iree_tolower(magnitude.data[0]);
   if (first == '0' && magnitude.size >= 2 &&
       iree_tolower(magnitude.data[1]) == 'x') {
@@ -824,19 +827,19 @@ static bool iree_string_view_parse_float(iree_string_view_t value,
             iree_string_view_remove_prefix(magnitude, 2), &parsed)) {
       return false;
     }
-    *out_bits = sign | iree_hex_float_to_ieee_bits(&parsed, format);
-    return true;
-  }
-  if (first == 'i') {
+    bits = iree_hex_float_to_ieee_bits(&parsed, format);
+    if (require_range &&
+        (bits == infinity || (bits == 0 && parsed.total_bit_count != 0))) {
+      return false;
+    }
+    bits |= sign;
+  } else if (first == 'i') {
     if (!iree_string_view_equal_case(magnitude, IREE_SV("inf")) &&
         !iree_string_view_equal_case(magnitude, IREE_SV("infinity"))) {
       return false;
     }
-    *out_bits =
-        sign | (narrow ? UINT64_C(0x7F800000) : UINT64_C(0x7FF0000000000000));
-    return true;
-  }
-  if (first == 'n') {
+    bits = sign | infinity;
+  } else if (first == 'n') {
     uint64_t payload;
     if (!iree_string_view_parse_nan(magnitude, &payload)) {
       return false;
@@ -845,32 +848,47 @@ static bool iree_string_view_parse_float(iree_string_view_t value,
         narrow ? UINT64_C(0x7FC00000) : UINT64_C(0x7FF8000000000000);
     const uint64_t payload_mask =
         narrow ? UINT64_C(0x003FFFFF) : UINT64_C(0x0007FFFFFFFFFFFF);
-    *out_bits = sign | quiet_nan | (payload & payload_mask);
-    return true;
+    bits = sign | quiet_nan | (payload & payload_mask);
+  } else {
+    const iree_decimal_result_t result = iree_decimal_parse(
+        value.data, value.size, IREE_DECIMAL_SYNTAX_C, format, &bits);
+    if (result == IREE_DECIMAL_INVALID ||
+        (require_range && result != IREE_DECIMAL_OK)) {
+      return false;
+    }
   }
-  return iree_decimal_parse(value.data, value.size, IREE_DECIMAL_SYNTAX_C,
-                            format, out_bits) != IREE_DECIMAL_INVALID;
+
+  if (narrow) {
+    const uint32_t narrow_bits = (uint32_t)bits;
+    memcpy(out_value, &narrow_bits, sizeof(narrow_bits));
+  } else {
+    memcpy(out_value, &bits, sizeof(bits));
+  }
+  return true;
 }
 
 IREE_API_EXPORT bool iree_string_view_atof(iree_string_view_t value,
                                            float* out_value) {
-  uint64_t bits;
-  if (!iree_string_view_parse_float(value, IREE_DECIMAL_BINARY32, &bits)) {
-    return false;
-  }
-  const uint32_t narrow_bits = (uint32_t)bits;
-  memcpy(out_value, &narrow_bits, sizeof(*out_value));
-  return true;
+  return iree_string_view_parse_float(value, IREE_DECIMAL_BINARY32,
+                                      /*require_range=*/false, out_value);
 }
 
 IREE_API_EXPORT bool iree_string_view_atod(iree_string_view_t value,
                                            double* out_value) {
-  uint64_t bits;
-  if (!iree_string_view_parse_float(value, IREE_DECIMAL_BINARY64, &bits)) {
-    return false;
-  }
-  memcpy(out_value, &bits, sizeof(*out_value));
-  return true;
+  return iree_string_view_parse_float(value, IREE_DECIMAL_BINARY64,
+                                      /*require_range=*/false, out_value);
+}
+
+IREE_API_EXPORT bool iree_string_view_atof_in_range(iree_string_view_t value,
+                                                    float* out_value) {
+  return iree_string_view_parse_float(value, IREE_DECIMAL_BINARY32,
+                                      /*require_range=*/true, out_value);
+}
+
+IREE_API_EXPORT bool iree_string_view_atod_in_range(iree_string_view_t value,
+                                                    double* out_value) {
+  return iree_string_view_parse_float(value, IREE_DECIMAL_BINARY64,
+                                      /*require_range=*/true, out_value);
 }
 
 static bool iree_string_view_parse_hex_nibble(char c, uint8_t* out_b) {

@@ -350,6 +350,15 @@ IREE_API_EXPORT bool iree_string_view_atof(iree_string_view_t value,
 IREE_API_EXPORT bool iree_string_view_atod(iree_string_view_t value,
                                            double* out_value);
 
+// Same syntax and rounding as iree_string_view_atof and iree_string_view_atod.
+// Also returns false without modifying |out_value| if a finite nonzero input
+// rounds to zero or infinity. Subnormals, signed zero, and explicit infinities
+// and NaNs are valid.
+IREE_API_EXPORT bool iree_string_view_atof_in_range(iree_string_view_t value,
+                                                    float* out_value);
+IREE_API_EXPORT bool iree_string_view_atod_in_range(iree_string_view_t value,
+                                                    double* out_value);
+
 // Parses a |buffer_length|-byte hex byte string into |out_buffer|.
 // Ignores interior `-` characters and spaces as common in UUIDs.
 // Returns true if the entire buffer was successfully parsed.

@@ -134,11 +134,11 @@ typedef enum iree_flag_type_e {
   // 64-bit integer flag:
   //  --foo=123
   IREE_FLAG_TYPE_int64_t,
-  // 32-bit floating-point flag:
-  //  --foo=1.2
+  // Binary32 flag such as --foo=1.2 or --foo=0x1.8p0. Uses the syntax and
+  // range checks of iree_string_view_atof_in_range.
   IREE_FLAG_TYPE_float,
-  // 64-bit floating-point flag:
-  //  --foo=1.2
+  // Binary64 flag with the syntax and range checks of
+  // iree_string_view_atod_in_range.
   IREE_FLAG_TYPE_double,
   // String flag:
   //  --foo=abc
@@ -360,38 +360,22 @@ void iree_flags_set_usage(const char* program_name, const char* usage);
 void iree_flags_set_help_filter(iree_flag_help_filter_fn_t filter,
                                 void* user_data);
 
-// Parses flags from the given command line arguments.
-// All flag-style arguments ('--foo', '-f', etc) will be consumed and argc/argv
-// will be updated to contain only the program name (index 0) and any remaining
-// positional arguments.
-//
-// Returns 0 if all flags were parsed and execution should continue.
-// Returns >0 if execution should be cancelled such as when --help is used.
-// Returns <0 if parsing fails.
-//
-// Usage:
-//   int main(int argc, char** argv) {
-//     iree_status_t status = iree_flags_parse(&argc, &argv);
-//     if (!iree_status_is_ok(status)) { exit(1); }
-//     consume_positional_args(argc, argv);
-//     return 0;
-//   }
-//
-// Example:
-//   argc = 4, argv = ['program', 'abc', '--flag=2']
-// Results:
-//   argc = 2, argv = ['program', 'abc']
+// Parses registered --flags and removes consumed arguments from argc/argv.
+// Returns any error reported by a flag parser. Unrecognized flags are errors
+// unless IREE_FLAGS_PARSE_MODE_UNDEFINED_OK leaves them in the argument list.
+// --help prints usage and exits unless
+// IREE_FLAGS_PARSE_MODE_CONTINUE_AFTER_HELP is set.
 iree_status_t iree_flags_parse(iree_flags_parse_mode_t mode, int* argc,
                                char*** argv);
 
-// Parses flags as with iree_flags_parse but will use exit() or abort().
-// WARNING: this almost always what you want in a command line tool and *never*
-// what you want when embedded in a host process. You don't want to have a flag
-// typo and shut down your entire server/sandbox/Android app/etc.
+// Parses flags and exits the process on error. Embedded callers can use
+// iree_flags_parse with IREE_FLAGS_PARSE_MODE_CONTINUE_AFTER_HELP to retain
+// control of the process.
 void iree_flags_parse_checked(iree_flags_parse_mode_t mode, int* argc,
                               char*** argv);
 
-// Dumps all flags and their current values to the given |file|.
+// Dumps all flags and their current values to the given |file|. Floating-point
+// values use a period and enough significant digits to round-trip exactly.
 void iree_flags_dump(iree_flag_dump_mode_t mode, FILE* file);
 
 #ifdef __cplusplus

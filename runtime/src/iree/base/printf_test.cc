@@ -14,6 +14,7 @@
 #include <string>
 
 #include "iree/base/api.h"
+#include "iree/base/internal/fpu_state.h"
 #include "iree/testing/gtest.h"
 
 namespace {
@@ -494,6 +495,19 @@ TEST(Printf, FloatSubnormals) {
   ExpectMatchesLibc("%e", 2.2e-308);  // Just below DBL_MIN.
   ExpectMatchesLibc("%g", 5e-324);
   ExpectMatchesLibc("%f", 5e-324);
+}
+
+TEST(Printf, SignificantDigitsPreserveSubnormalsInFlushMode) {
+  // The two ends of the binary64 subnormal range, with opposite signs.
+  const double smallest = Float64FromBits(1);
+  const double largest_negative = Float64FromBits(UINT64_C(0x800FFFFFFFFFFFFF));
+  const iree_fpu_state_t saved =
+      iree_fpu_state_push(IREE_FPU_STATE_FLAG_FLUSH_DENORMALS_TO_ZERO);
+  const std::string general = Format("%.17g", smallest);
+  const std::string exponential = Format("%.16E", largest_negative);
+  iree_fpu_state_pop(saved);
+  EXPECT_EQ(general, "4.9406564584124654e-324");
+  EXPECT_EQ(exponential, "-2.2250738585072009E-308");
 }
 
 TEST(Printf, FloatExtremeValues) {

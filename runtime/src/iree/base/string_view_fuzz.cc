@@ -36,8 +36,9 @@ template <typename Float>
 static void iree_string_view_fuzz_check_float_reference(
     const char* text, size_t text_length, const char* reference_text,
     size_t reference_text_length, std::chars_format format, Float actual,
-    uint64_t sign_mask, uint64_t infinity_bits) {
-  Float reference = 0.0;
+    bool (*parse_in_range)(iree_string_view_t, Float*), uint64_t sign_mask,
+    uint64_t infinity_bits) {
+  Float reference = 42;
   const std::from_chars_result result =
       std::from_chars(reference_text, reference_text + reference_text_length,
                       reference, format);
@@ -45,6 +46,17 @@ static void iree_string_view_fuzz_check_float_reference(
     fprintf(stderr, "float reference consumed %td of %zu bytes for %.*s\n",
             result.ptr - reference_text, reference_text_length,
             (int)text_length, text);
+    abort();
+  }
+
+  // Both checked readers preserve the initial value on a range error.
+  Float checked = 42;
+  const bool in_range =
+      parse_in_range(iree_make_string_view(text, text_length), &checked);
+  if (in_range != (result.ec == std::errc()) ||
+      memcmp(&checked, &reference, sizeof(checked)) != 0) {
+    fprintf(stderr, "checked %zu-bit float mismatch for %.*s\n",
+            sizeof(Float) * 8, (int)text_length, text);
     abort();
   }
 
@@ -99,10 +111,12 @@ static void iree_string_view_fuzz_check_float(const char* text,
 
   iree_string_view_fuzz_check_float_reference(
       text, text_length, reference_text, reference_text_length, format,
-      actual_f32, UINT64_C(0x80000000), UINT64_C(0x7F800000));
+      actual_f32, iree_string_view_atof_in_range, UINT64_C(0x80000000),
+      UINT64_C(0x7F800000));
   iree_string_view_fuzz_check_float_reference(
       text, text_length, reference_text, reference_text_length, format,
-      actual_f64, UINT64_C(0x8000000000000000), UINT64_C(0x7FF0000000000000));
+      actual_f64, iree_string_view_atod_in_range, UINT64_C(0x8000000000000000),
+      UINT64_C(0x7FF0000000000000));
 }
 
 static void iree_string_view_fuzz_structured_hex_float(const uint8_t* data,
