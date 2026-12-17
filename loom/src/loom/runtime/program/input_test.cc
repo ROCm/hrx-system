@@ -254,6 +254,45 @@ TEST_P(InputTest, ComposedExpansionUsesOnlyRequestedPrefixCapacity) {
   }
 }
 
+TEST_P(InputTest, MeasurementPreservesAddedTokensAcrossRingBoundaries) {
+  LoadTokenizer(R"({"model":{"type":"BPE","vocab":{"x":0,"y":1,"z":2},
+                    "merges":[]},
+    "added_tokens":[
+      {"id":3,"content":"xy","single_word":false,"lstrip":false,
+       "rstrip":false,"normalized":true,"special":false},
+      {"id":4,"content":"xyz","single_word":false,"lstrip":false,
+       "rstrip":false,"normalized":true,"special":false}]})");
+  // Measurement uses a bounded mirrored ring. Split the last added token
+  // just after its shorter alternative, with a control on either side.
+  const int64_t boundary = IREE_TOKENIZER_TRANSFORM_BUFFER_MAX_SIZE / 2;
+  for (int64_t prefix = boundary - 3; prefix < boundary; ++prefix) {
+    SCOPED_TRACE(prefix);
+    const std::string text = std::string(prefix, 'z') + "xyz";
+    for (int64_t capacity : {int64_t{-1}, prefix + 2}) {
+      iree_vm_variant_t arguments[] = {
+          Text(iree_make_cstring_view(text.c_str())),
+          iree_vm_variant_from_i32(0), iree_vm_variant_from_i64(capacity)};
+      iree_vm_variant_t results[2] = {};
+      IREE_ASSERT_OK(Invoke(IREE_SV("tokens"),
+                            iree_vm_variant_span_from_array(arguments),
+                            iree_vm_variant_span_from_array(results)));
+      int64_t count = 0;
+      IREE_ASSERT_OK(iree_vm_i64_from_variant(results[1], &count));
+      EXPECT_EQ(count, prefix + 1);
+      if (capacity > 0) {
+        iree_vm_buffer_t* buffer = nullptr;
+        IREE_ASSERT_OK(iree_vm_buffer_ptr_from_variant_borrowed(
+            &types, results[0], &buffer));
+        iree_const_byte_span_t bytes = iree_const_byte_span_empty();
+        IREE_ASSERT_OK(iree_vm_buffer_map_read(buffer, prefix * 4, 4, &bytes));
+        EXPECT_EQ(iree_unaligned_load_le_u32(bytes.data), 4u);
+      }
+      iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+      iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
+    }
+  }
+}
+
 TEST_P(InputTest, IncompleteAndInvalidUtf8LeaveInvocationReusable) {
   LoadTokenizer(R"({"normalizer":{"type":"NFC"},
       "model":{"type":"BPE","vocab":{"a":0},"merges":[]}})");

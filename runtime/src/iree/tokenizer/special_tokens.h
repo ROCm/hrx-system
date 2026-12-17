@@ -50,13 +50,13 @@ extern "C" {
 // Flags controlling special token matching behavior.
 enum iree_tokenizer_special_token_flag_bits_e {
   IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE = 0u,
-  // Match only if preceded by whitespace or start of input.
+  // Absorb whitespace preceding a matched token.
   IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP = 1u << 0,
   // Strip trailing whitespace after the matched token (post-processing).
   // This is NOT a match condition — the token always matches regardless of
   // what follows. Matches HuggingFace AddedToken.rstrip semantics.
   IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_RSTRIP = 1u << 1,
-  // Match only whole words (both lstrip AND rstrip semantics + word boundary).
+  // Require a word boundary on both sides of the spelling.
   IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD = 1u << 2,
 };
 typedef uint8_t iree_tokenizer_special_token_flags_t;
@@ -106,7 +106,10 @@ typedef struct iree_tokenizer_special_tokens_t {
   // Level 2 index: bucket prefix and token range.
   iree_tokenizer_special_tokens_bucket_t
       buckets[IREE_TOKENIZER_SPECIAL_TOKENS_MAX_BUCKETS];
+  // Number of populated first-byte buckets.
   uint8_t bucket_count;
+  // Whether a match can affect text before the start of its spelling.
+  bool has_lstrip;
 
   // Single slab allocation containing
   // [ids][bstring_offsets][flags][bstring_data]. NULL if empty (no allocation
@@ -210,50 +213,32 @@ void iree_tokenizer_special_tokens_builder_deinitialize(
 // Matching
 //===----------------------------------------------------------------------===//
 
-// Result of a special token match attempt.
-typedef enum iree_tokenizer_special_tokens_match_result_e {
-  // No special token matches at position 0. The caller should pass the first
-  // byte through to the normalizer and retry matching at the next position.
-  IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH = 0,
+// First literal match in a view, before consuming surrounding whitespace.
+// Both matching stages use the same decision.
+typedef struct iree_tokenizer_special_token_match_t {
+  // Bytes ruled out as match starts. Equal to the input size if none remain.
+  iree_host_size_t offset;
+  // Table entry for a match or a viable continuation. Valid if offset < size.
+  uint16_t index;
+  // Whether the longest spelling at offset is fully determined.
+  bool complete;
+} iree_tokenizer_special_token_match_t;
 
-  // A special token fully matched. The match_length and token_id outputs
-  // contain the match details. The caller should emit the token and advance
-  // by match_length bytes.
-  IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED = 1,
+// Borrows one spelling for the lifetime of the immutable collection.
+static inline iree_string_view_t iree_tokenizer_special_tokens_content(
+    const iree_tokenizer_special_tokens_t* tokens, uint16_t index) {
+  const uint8_t* bstring = tokens->data.data + tokens->bstring_offsets[index];
+  return iree_make_string_view((const char*)bstring + 1, bstring[0]);
+}
 
-  // Input is a prefix of one or more special tokens but too short to determine
-  // if it's a complete match. The caller should buffer the input and provide
-  // more data. This only happens at chunk boundaries in streaming mode.
-  IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE = 2,
-} iree_tokenizer_special_tokens_match_result_t;
-
-// Forward declaration for streaming state (defined below).
-struct iree_tokenizer_special_tokens_encode_state_t;
-
-// Attempts to match a special token at the beginning of |input|.
-//
-// The |state| parameter tracks partial matches across calls. Initialize to zero
-// before the first call. When continuing after NEED_MORE, pass the same state.
-//
-// Returns:
-//   NO_MATCH: No token matches. Pass input[0] to normalizer, retry at input+1.
-//             If state->match_position > 0, use get_partial() to recover the
-//             bytes that were consumed before the mismatch.
-//   MATCHED: Token matched. *out_length = bytes consumed from THIS input.
-//   NEED_MORE: Partial match. Caller should consume input, provide more bytes.
-//
-// Streaming contract for NEED_MORE:
-//   - Caller consumes ALL of |input| (those bytes are now tracked in state)
-//   - Next call provides only new bytes (not the previously consumed ones)
-//   - state->match_position tracks total bytes matched so far
-//
-// This function implements longest-match semantics.
-iree_tokenizer_special_tokens_match_result_t
-iree_tokenizer_special_tokens_match(
-    const iree_tokenizer_special_tokens_t* special_tokens,
-    iree_string_view_t input,
-    struct iree_tokenizer_special_tokens_encode_state_t* state,
-    iree_host_size_t* out_length, iree_tokenizer_token_id_t* out_id);
+// Finds the leftmost, longest literal in |input|. An open span may end with
+// a viable prefix, even if a shorter spelling already matches. In that case
+// input[offset:] is an exact prefix of the returned entry. Present that suffix
+// again with more input, or with |span_complete| set at a logical boundary.
+// A completed span can only return a complete match or exhaust the input.
+iree_tokenizer_special_token_match_t iree_tokenizer_special_tokens_find(
+    const iree_tokenizer_special_tokens_t* tokens, iree_string_view_t input,
+    bool span_complete);
 
 // Returns the number of bytes at the start of |input| that cannot begin any
 // special token. These bytes can be safely passed to the normalizer without
@@ -272,7 +257,7 @@ iree_tokenizer_special_tokens_match(
 static inline iree_host_size_t iree_tokenizer_special_tokens_safe_prefix_length(
     const iree_tokenizer_special_tokens_t* special_tokens,
     iree_string_view_t input) {
-  if (special_tokens->count == 0) {
+  if (input.size == 0 || special_tokens->count == 0) {
     return input.size;
   }
 
@@ -280,6 +265,9 @@ static inline iree_host_size_t iree_tokenizer_special_tokens_safe_prefix_length(
   // byte. Use memchr which is SIMD-optimized (16-32 bytes per instruction).
   if (IREE_LIKELY(special_tokens->bucket_count == 1)) {
     uint8_t first_byte = special_tokens->buckets[0].prefix[0];
+    if ((uint8_t)input.data[0] == first_byte) {
+      return 0;
+    }
     const void* found = memchr(input.data, first_byte, input.size);
     return found ? (iree_host_size_t)((const char*)found - input.data)
                  : input.size;
@@ -294,100 +282,6 @@ static inline iree_host_size_t iree_tokenizer_special_tokens_safe_prefix_length(
     }
   }
   return input.size;
-}
-
-//===----------------------------------------------------------------------===//
-// Encode State (for streaming)
-//===----------------------------------------------------------------------===//
-
-// Per-encode state for special token matching in streaming mode.
-// Tracks partial matches that span chunk boundaries.
-//
-// No separate buffer is needed: when a partial match fails, the matched prefix
-// can be reconstructed from the specific token that was being matched.
-typedef struct iree_tokenizer_special_tokens_encode_state_t {
-  // Number of bytes matched so far in a partial match (0 = no partial).
-  uint16_t match_position;
-
-  // Index of the specific token we're partially matching. When NEED_MORE is
-  // returned, this identifies which token's content to use for reconstruction
-  // if the match ultimately fails. This is NOT just the first token in the
-  // bucket - different tokens in a bucket can have different content after
-  // the shared prefix.
-  uint16_t partial_token_index;
-
-  // Drain position: how many bytes of the partial match have been drained.
-  // Used during NO_MATCH recovery to emit bytes in correct order.
-  // When drain_position == match_position, draining is complete.
-  uint16_t drain_position;
-
-  // Previous byte before current position (for lstrip/single_word checks).
-  // 0 = start of input (no previous byte). Stored as value+1 so 0 is unset.
-  uint8_t prev_byte_plus_one;
-
-  // Flags of the last successfully matched token. Set when match() returns
-  // MATCHED. Callers use this for post-processing (e.g. rstrip whitespace
-  // consumption).
-  iree_tokenizer_special_token_flags_t matched_flags;
-
-  // True if this is the start of input (before any bytes have been processed).
-  bool at_start_of_input;
-} iree_tokenizer_special_tokens_encode_state_t;
-
-// Initializes encode state for a new encoding session.
-static inline void iree_tokenizer_special_tokens_encode_state_initialize(
-    iree_tokenizer_special_tokens_encode_state_t* out_state) {
-  out_state->match_position = 0;
-  out_state->partial_token_index = 0;
-  out_state->drain_position = 0;
-  out_state->prev_byte_plus_one = 0;  // No previous byte yet.
-  out_state->matched_flags = IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE;
-  out_state->at_start_of_input = true;
-}
-
-// Returns true if there is a partial match in progress.
-static inline bool iree_tokenizer_special_tokens_encode_state_has_partial(
-    const iree_tokenizer_special_tokens_encode_state_t* state) {
-  return state->match_position > 0;
-}
-
-// Updates the previous byte context after processing a byte.
-// Called by the tokenizer after passing a byte through (not a special token).
-static inline void iree_tokenizer_special_tokens_encode_state_update_prev_byte(
-    iree_tokenizer_special_tokens_encode_state_t* state, uint8_t byte) {
-  state->prev_byte_plus_one = byte + 1;
-  state->at_start_of_input = false;
-}
-
-// Returns true if the byte is a word boundary character (whitespace or punct).
-// Used for lstrip/rstrip/single_word checks.
-static inline bool iree_tokenizer_is_word_boundary_byte(uint8_t byte) {
-  // ASCII whitespace: space, tab, newline, carriage return, form feed, vtab.
-  if (byte <= 0x20) {
-    return true;  // Control chars and space.
-  }
-  // Common ASCII punctuation that serves as word boundaries.
-  // Note: This is intentionally simple - HuggingFace uses regex \w which is
-  // locale-dependent. We use a conservative ASCII-only definition.
-  return (byte >= 0x21 && byte <= 0x2F) ||  // !"#$%&'()*+,-./
-         (byte >= 0x3A && byte <= 0x40) ||  // :;<=>?@
-         (byte >= 0x5B && byte <= 0x60) ||  // [\]^_`
-         (byte >= 0x7B && byte <= 0x7E);    // {|}~
-}
-
-// Gets the partial match prefix bytes for reconstruction on match failure.
-// Returns the number of bytes written to |out_buffer|.
-// |out_buffer| must have at least |state->match_position| bytes available.
-// Only valid when has_partial() returns true.
-iree_host_size_t iree_tokenizer_special_tokens_encode_state_get_partial(
-    const iree_tokenizer_special_tokens_encode_state_t* state,
-    const iree_tokenizer_special_tokens_t* special_tokens, uint8_t* out_buffer);
-
-// Clears any partial match state.
-static inline void iree_tokenizer_special_tokens_encode_state_clear_partial(
-    iree_tokenizer_special_tokens_encode_state_t* state) {
-  state->match_position = 0;
-  state->drain_position = 0;
 }
 
 #ifdef __cplusplus

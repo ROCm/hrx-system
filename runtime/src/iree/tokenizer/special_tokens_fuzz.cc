@@ -4,212 +4,117 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Fuzz target for special token matching with adversarial inputs.
-//
-// Tests the special token matcher against:
-// - Arbitrary byte sequences that may partially match tokens
-// - Streaming continuation with varying chunk sizes
-// - Rapid match/no-match alternation
-// - Very long inputs
-// - Inputs that stress the bucket lookup and prefix matching
-//
-// See https://iree.dev/developers/debugging/fuzzing/ for build and run info.
+// Differential fuzzing of literal matching across arbitrary byte windows.
 
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
+
+#include <cstdlib>
 
 #include "iree/base/api.h"
 #include "iree/tokenizer/special_tokens.h"
 
-// Global special tokens collection built once at fuzzer startup.
-static iree_tokenizer_special_tokens_t g_special_tokens;
+// Marker families, accepting prefixes, and suffixes starting inside them.
+static const iree_string_view_t kSpellings[] = {
+    IREE_SVL("<|endoftext|>"),
+    IREE_SVL("<|startoftext|>"),
+    IREE_SVL("<|pad|>"),
+    IREE_SVL("<|im_start|>"),
+    IREE_SVL("<|im_end|>"),
+    IREE_SVL("[CLS]"),
+    IREE_SVL("[SEP]"),
+    IREE_SVL("[MASK]"),
+    IREE_SVL("[PAD]"),
+    IREE_SVL("[UNK]"),
+    IREE_SVL("<s>"),
+    IREE_SVL("</s>"),
+    IREE_SVL("<"),
+    IREE_SVL("a"),
+    IREE_SVL("ab"),
+    IREE_SVL("abc"),
+    IREE_SVL("abcde"),
+    IREE_SVL("bcd"),
+    IREE_SVL("cdef"),
+    IREE_SVL("é"),
+    IREE_SVL("é🙂"),
+    IREE_SVL("🙂a"),
+};
 
-// Build a special tokens collection with various patterns for fuzzing.
-static iree_status_t build_test_special_tokens(void) {
-  iree_tokenizer_special_tokens_builder_t builder;
-  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
-                                                   &builder);
-
-  // GPT-style tokens (start with '<').
-  IREE_RETURN_IF_ERROR(iree_tokenizer_special_tokens_builder_add(
-      &builder, IREE_SV("<|endoftext|>"), 50256,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  IREE_RETURN_IF_ERROR(iree_tokenizer_special_tokens_builder_add(
-      &builder, IREE_SV("<|startoftext|>"), 50257,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  IREE_RETURN_IF_ERROR(iree_tokenizer_special_tokens_builder_add(
-      &builder, IREE_SV("<|pad|>"), 50258,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  IREE_RETURN_IF_ERROR(iree_tokenizer_special_tokens_builder_add(
-      &builder, IREE_SV("<|im_start|>"), 50259,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  IREE_RETURN_IF_ERROR(iree_tokenizer_special_tokens_builder_add(
-      &builder, IREE_SV("<|im_end|>"), 50260,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-
-  // BERT-style tokens (start with '[').
-  IREE_RETURN_IF_ERROR(iree_tokenizer_special_tokens_builder_add(
-      &builder, IREE_SV("[CLS]"), 101, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  IREE_RETURN_IF_ERROR(iree_tokenizer_special_tokens_builder_add(
-      &builder, IREE_SV("[SEP]"), 102, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  IREE_RETURN_IF_ERROR(iree_tokenizer_special_tokens_builder_add(
-      &builder, IREE_SV("[MASK]"), 103,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  IREE_RETURN_IF_ERROR(iree_tokenizer_special_tokens_builder_add(
-      &builder, IREE_SV("[PAD]"), 0, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  IREE_RETURN_IF_ERROR(iree_tokenizer_special_tokens_builder_add(
-      &builder, IREE_SV("[UNK]"), 100, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-
-  // Llama-style tokens (also start with '<').
-  IREE_RETURN_IF_ERROR(iree_tokenizer_special_tokens_builder_add(
-      &builder, IREE_SV("<s>"), 1, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  IREE_RETURN_IF_ERROR(iree_tokenizer_special_tokens_builder_add(
-      &builder, IREE_SV("</s>"), 2, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-
-  // Short tokens that could cause greedy matching issues.
-  IREE_RETURN_IF_ERROR(iree_tokenizer_special_tokens_builder_add(
-      &builder, IREE_SV("<"), 200, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-
-  iree_status_t status = iree_tokenizer_special_tokens_builder_build(
-      &builder, iree_allocator_system(), &g_special_tokens);
-  iree_tokenizer_special_tokens_builder_deinitialize(&builder);
-  return status;
-}
+static iree_tokenizer_special_tokens_t g_tokens;
 
 extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
   (void)argc;
   (void)argv;
-  iree_status_t status = build_test_special_tokens();
-  if (!iree_status_is_ok(status)) {
-    iree_status_fprint(stderr, status);
-    iree_status_free(status);
-    return 1;
+  iree_tokenizer_special_tokens_builder_t builder;
+  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
+                                                   &builder);
+  for (size_t i = 0; i < IREE_ARRAYSIZE(kSpellings); ++i) {
+    IREE_CHECK_OK(iree_tokenizer_special_tokens_builder_add(
+        &builder, kSpellings[i], (iree_tokenizer_token_id_t)i,
+        IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
   }
+  IREE_CHECK_OK(iree_tokenizer_special_tokens_builder_build(
+      &builder, iree_allocator_system(), &g_tokens));
+  iree_tokenizer_special_tokens_builder_deinitialize(&builder);
   return 0;
 }
 
+// Use the original, unordered spellings as the oracle. Every released byte
+// must be safe, including bytes before a still-viable prefix.
+static size_t CheckWindow(iree_string_view_t input, bool final) {
+  auto match = iree_tokenizer_special_tokens_find(&g_tokens, input, final);
+  size_t position = 0;
+  int32_t longest = -1;
+  bool pending = false;
+  while (position < input.size) {
+    auto tail = iree_string_view_substr(input, position, IREE_HOST_SIZE_MAX);
+    for (size_t i = 0; i < IREE_ARRAYSIZE(kSpellings); ++i) {
+      auto spelling = kSpellings[i];
+      if (spelling.size <= tail.size) {
+        if (iree_string_view_starts_with(tail, spelling) &&
+            (longest < 0 || spelling.size > kSpellings[longest].size)) {
+          longest = (int32_t)i;
+        }
+      } else if (!final && iree_string_view_starts_with(spelling, tail)) {
+        pending = true;
+      }
+    }
+    if (longest >= 0 || pending) {
+      break;
+    }
+    ++position;
+  }
+  if (position != match.offset ||
+      (!pending && longest >= 0) != match.complete) {
+    std::abort();
+  }
+  if (match.complete) {
+    if (g_tokens.ids[match.index] != longest) {
+      std::abort();
+    }
+    position += kSpellings[longest].size;
+  } else if (pending) {
+    auto tail = iree_string_view_substr(input, position, IREE_HOST_SIZE_MAX);
+    auto spelling =
+        iree_tokenizer_special_tokens_content(&g_tokens, match.index);
+    if (spelling.size <= tail.size ||
+        !iree_string_view_starts_with(spelling, tail)) {
+      std::abort();
+    }
+  }
+  return position;
+}
+
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  if (size == 0) {
-    return 0;
-  }
-
-  iree_string_view_t input =
-      iree_make_string_view(reinterpret_cast<const char*>(data), size);
-
-  //===--------------------------------------------------------------------===//
-  // Test 1: One-shot matching at each position
-  //===--------------------------------------------------------------------===//
-
-  {
-    iree_tokenizer_special_tokens_encode_state_t state;
-    for (size_t i = 0; i < size; ++i) {
-      iree_tokenizer_special_tokens_encode_state_initialize(&state);
-      iree_host_size_t length = 0;
-      iree_tokenizer_token_id_t id = 0;
-      iree_string_view_t remaining =
-          iree_make_string_view(input.data + i, size - i);
-      iree_tokenizer_special_tokens_match(&g_special_tokens, remaining, &state,
-                                          &length, &id);
+  size_t position = 0;
+  size_t end = 0;
+  while (position < size) {
+    if (end < size) {
+      end += iree_min(size - end, 1u + data[end] % 16u);
     }
+    auto input = iree_make_string_view(
+        reinterpret_cast<const char*>(data + position), end - position);
+    position += CheckWindow(input, end == size);
   }
-
-  //===--------------------------------------------------------------------===//
-  // Test 2: Streaming with byte-by-byte input
-  //===--------------------------------------------------------------------===//
-
-  {
-    iree_tokenizer_special_tokens_encode_state_t state;
-    iree_tokenizer_special_tokens_encode_state_initialize(&state);
-
-    size_t offset = 0;
-    while (offset < size) {
-      iree_host_size_t length = 0;
-      iree_tokenizer_token_id_t id = 0;
-      iree_string_view_t chunk = iree_make_string_view(input.data + offset, 1);
-
-      auto result = iree_tokenizer_special_tokens_match(
-          &g_special_tokens, chunk, &state, &length, &id);
-
-      if (result == IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED) {
-        offset += length;
-        // State is cleared on match, start fresh.
-      } else if (result == IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE) {
-        offset += 1;  // Byte consumed, tracked in state.
-      } else {
-        // NO_MATCH: if we had a partial, drain it.
-        if (state.match_position > 0) {
-          uint8_t partial_buffer[256];
-          iree_tokenizer_special_tokens_encode_state_get_partial(
-              &state, &g_special_tokens, partial_buffer);
-          iree_tokenizer_special_tokens_encode_state_clear_partial(&state);
-          // Don't advance offset - retry this byte fresh.
-        } else {
-          offset += 1;  // Skip this byte.
-        }
-      }
-    }
-  }
-
-  //===--------------------------------------------------------------------===//
-  // Test 3: Streaming with varying chunk sizes (fuzz-derived)
-  //===--------------------------------------------------------------------===//
-
-  {
-    iree_tokenizer_special_tokens_encode_state_t state;
-    iree_tokenizer_special_tokens_encode_state_initialize(&state);
-
-    size_t offset = 0;
-    size_t iteration = 0;
-    while (offset < size) {
-      // Use input bytes to determine chunk size (1-16 bytes).
-      size_t chunk_size = (data[offset % size] % 16) + 1;
-      if (chunk_size > size - offset) {
-        chunk_size = size - offset;
-      }
-
-      iree_host_size_t length = 0;
-      iree_tokenizer_token_id_t id = 0;
-      iree_string_view_t chunk =
-          iree_make_string_view(input.data + offset, chunk_size);
-
-      auto result = iree_tokenizer_special_tokens_match(
-          &g_special_tokens, chunk, &state, &length, &id);
-
-      if (result == IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED) {
-        offset += length;
-      } else if (result == IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE) {
-        offset += chunk_size;
-      } else {
-        if (state.match_position > 0) {
-          uint8_t partial_buffer[256];
-          iree_tokenizer_special_tokens_encode_state_get_partial(
-              &state, &g_special_tokens, partial_buffer);
-          iree_tokenizer_special_tokens_encode_state_clear_partial(&state);
-        } else {
-          offset += 1;
-        }
-      }
-
-      // Prevent infinite loops.
-      if (++iteration > size * 2) {
-        break;
-      }
-    }
-  }
-
-  //===--------------------------------------------------------------------===//
-  // Test 4: safe_prefix_length scanning
-  //===--------------------------------------------------------------------===//
-
-  {
-    for (size_t i = 0; i < size; ++i) {
-      iree_string_view_t remaining =
-          iree_make_string_view(input.data + i, size - i);
-      iree_tokenizer_special_tokens_safe_prefix_length(&g_special_tokens,
-                                                       remaining);
-    }
-  }
-
   return 0;
 }

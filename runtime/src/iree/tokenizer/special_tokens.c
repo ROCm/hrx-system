@@ -373,6 +373,8 @@ iree_status_t iree_tokenizer_special_tokens_builder_build(
           &builder->entries[i];
       ids[i] = entry->id;
       flags[i] = entry->flags;
+      out_special_tokens->has_lstrip |= iree_any_bit_set(
+          entry->flags, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP);
       bstring_offsets[i] = (uint32_t)data_write_pos;  // O(1) lookup index.
       bstring_data[data_write_pos] = (uint8_t)entry->string_length;
       memcpy(&bstring_data[data_write_pos + 1],
@@ -405,252 +407,73 @@ iree_status_t iree_tokenizer_special_tokens_builder_build(
 // Matching
 //===----------------------------------------------------------------------===//
 
-// Gets pointer to the B-string at |token_index| in O(1) via precomputed
-// offsets. Returns pointer to length byte; content bytes follow immediately.
-static inline const uint8_t* iree_tokenizer_special_tokens_get_bstring(
-    const iree_tokenizer_special_tokens_t* special_tokens,
-    iree_host_size_t token_index) {
-  return special_tokens->data.data +
-         special_tokens->bstring_offsets[token_index];
+// SINGLE_WORD checks ASCII boundaries in the available view.
+static bool iree_tokenizer_is_word_boundary_byte(uint8_t byte) {
+  return byte <= 0x2F || (byte >= 0x3A && byte <= 0x40) ||
+         (byte >= 0x5B && byte <= 0x60) || (byte >= 0x7B && byte <= 0x7E);
 }
 
-// Checks if the token at |token_index| can match at the current position given
-// its flags and the surrounding context. Returns true if the match is allowed.
-//
-// |state| provides the previous byte context (for lstrip/single_word).
-// |next_byte| is the byte immediately after the match (0 if end of input).
-// |at_end| is true if the match ends at the end of the available input.
 static bool iree_tokenizer_special_tokens_flags_allow_match(
-    const iree_tokenizer_special_tokens_t* special_tokens,
-    iree_host_size_t token_index,
-    const iree_tokenizer_special_tokens_encode_state_t* state,
-    uint8_t next_byte, bool at_end) {
-  iree_tokenizer_special_token_flags_t flags =
-      special_tokens->flags[token_index];
-
-  // No flags = unconditional match.
-  if (flags == IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE) {
+    iree_tokenizer_special_token_flags_t flags, iree_string_view_t input,
+    iree_host_size_t start, iree_host_size_t end) {
+  if (!iree_any_bit_set(flags, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD)) {
     return true;
   }
-
-  // lstrip: Must be preceded by whitespace or start of input.
-  if (iree_any_bit_set(flags, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP)) {
-    if (!state->at_start_of_input && state->prev_byte_plus_one != 0) {
-      uint8_t prev_byte = state->prev_byte_plus_one - 1;
-      // lstrip specifically checks for whitespace, not general word boundaries.
-      bool prev_is_whitespace =
-          (prev_byte <= 0x20);  // Control chars and space.
-      if (!prev_is_whitespace) {
-        return false;
-      }
+  if (start > 0) {
+    // A trailing UTF-8 continuation byte does not identify the character.
+    uint8_t previous = (uint8_t)input.data[start - 1];
+    if (previous < 0x80 && !iree_tokenizer_is_word_boundary_byte(previous)) {
+      return false;
     }
   }
-
-  // single_word: Must be a complete word (word boundaries on both sides).
-  if (iree_any_bit_set(flags, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD)) {
-    // Check left boundary.
-    if (!state->at_start_of_input && state->prev_byte_plus_one != 0) {
-      uint8_t prev_byte = state->prev_byte_plus_one - 1;
-      if (!iree_tokenizer_is_word_boundary_byte(prev_byte)) {
-        return false;
-      }
-    }
-    // Check right boundary.
-    if (!at_end) {
-      if (!iree_tokenizer_is_word_boundary_byte(next_byte)) {
-        return false;
-      }
-    }
-  }
-
-  return true;
+  return end == input.size ||
+         iree_tokenizer_is_word_boundary_byte((uint8_t)input.data[end]);
 }
 
-iree_tokenizer_special_tokens_match_result_t
-iree_tokenizer_special_tokens_match(
-    const iree_tokenizer_special_tokens_t* special_tokens,
-    iree_string_view_t input,
-    iree_tokenizer_special_tokens_encode_state_t* state,
-    iree_host_size_t* out_length, iree_tokenizer_token_id_t* out_id) {
-  IREE_ASSERT_ARGUMENT(state);
-
-  if (special_tokens->count == 0 || input.size == 0) {
-    return IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH;
-  }
-
-  // Continuation path: resuming a partial match from previous NEED_MORE.
-  // |input| contains only NEW bytes; state->match_position tracks progress.
-  //
-  // Important: multiple tokens may share a prefix, so we must re-scan the
-  // bucket to find which token(s) still match at the current position.
-  // We can't just check the single token we happened to store - that would
-  // fail if e.g. we stored <|startoftext|> but the user is typing
-  // <|endoftext|>.
-  if (state->match_position > 0) {
-    // Get bucket from the stored token (all tokens in same bucket share
-    // prefix).
-    const uint8_t* stored_bstring = iree_tokenizer_special_tokens_get_bstring(
-        special_tokens, state->partial_token_index);
-    uint8_t first_byte = stored_bstring[1];  // First content byte after length.
-    uint8_t bucket_index = special_tokens->first_byte_to_bucket[first_byte];
+iree_tokenizer_special_token_match_t iree_tokenizer_special_tokens_find(
+    const iree_tokenizer_special_tokens_t* tokens, iree_string_view_t input,
+    bool span_complete) {
+  iree_host_size_t position = 0;
+  while (position < input.size) {
+    position += iree_tokenizer_special_tokens_safe_prefix_length(
+        tokens, iree_string_view_substr(input, position, IREE_HOST_SIZE_MAX));
+    if (position == input.size) {
+      break;
+    }
+    const uint8_t* bytes = (const uint8_t*)input.data + position;
+    iree_host_size_t remaining = input.size - position;
     const iree_tokenizer_special_tokens_bucket_t* bucket =
-        &special_tokens->buckets[bucket_index];
-
-    // Total bytes matched so far (including this input).
-    iree_host_size_t total_matched = state->match_position + input.size;
-
-    // Scan all tokens in bucket to find matches at current position.
-    uint16_t need_more_token_index = 0;
-    bool need_more = false;
-    for (uint16_t i = bucket->start; i < bucket->end; ++i) {
-      const uint8_t* bstring =
-          iree_tokenizer_special_tokens_get_bstring(special_tokens, i);
-      uint8_t token_length = bstring[0];
-      const uint8_t* token_content = bstring + 1;
-
-      // Skip tokens shorter than what we've already matched.
-      if (token_length <= state->match_position) {
-        continue;
-      }
-
-      // The stored candidate retains every byte already accepted. Other
-      // candidates in the bucket may have diverged before this position;
-      // matching only the new suffix would resurrect those rejected tokens.
-      if (memcmp(token_content, stored_bstring + 1, state->match_position) !=
-          0) {
-        continue;
-      }
-
-      // Check if new input matches token at the continuation position.
-      iree_host_size_t bytes_to_check =
-          iree_min(input.size, token_length - state->match_position);
-      if (memcmp(input.data, token_content + state->match_position,
-                 bytes_to_check) != 0) {
-        continue;  // This token doesn't match.
-      }
-
-      // Input matches this token so far.
-      if (total_matched >= token_length) {
-        // Complete match candidate. Check flags before accepting.
-        iree_host_size_t new_bytes_consumed =
-            token_length - state->match_position;
-        bool at_end = (new_bytes_consumed >= input.size);
-        uint8_t next_byte =
-            at_end ? 0 : (uint8_t)input.data[new_bytes_consumed];
-
-        if (iree_tokenizer_special_tokens_flags_allow_match(
-                special_tokens, i, state, next_byte, at_end)) {
-          // Match accepted!
-          *out_length = new_bytes_consumed;
-          *out_id = special_tokens->ids[i];
-          state->matched_flags = special_tokens->flags[i];
-          state->match_position = 0;
-          return IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED;
+        &tokens->buckets[tokens->first_byte_to_bucket[bytes[0]]];
+    // The first byte is known. Comparing a common prefix only pays off
+    // when it can reject multiple entries.
+    if (bucket->prefix_length == 1 || bucket->end - bucket->start == 1 ||
+        memcmp(bytes, bucket->prefix,
+               iree_min(remaining, bucket->prefix_length)) == 0) {
+      // Entries are ordered longest first. A viable longer spelling takes
+      // precedence over an exact shorter one until the span ends.
+      for (uint16_t i = bucket->start; i < bucket->end; ++i) {
+        iree_string_view_t content =
+            iree_tokenizer_special_tokens_content(tokens, i);
+        if (span_complete && content.size > remaining) {
+          continue;
         }
-        // Flags rejected this match - continue scanning for other tokens.
-        continue;
-      }
-
-      // Partial match - need more bytes.
-      if (!need_more) {
-        need_more = true;
-        need_more_token_index = i;
-      }
-    }
-
-    if (need_more) {
-      state->match_position = (uint16_t)total_matched;
-      state->partial_token_index = need_more_token_index;
-      return IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE;
-    }
-
-    // No token matched - keep match_position for get_partial() recovery.
-    return IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH;
-  }
-
-  // Fresh match: first byte lookup.
-  uint8_t bucket_index =
-      special_tokens->first_byte_to_bucket[(uint8_t)input.data[0]];
-  if (bucket_index == IREE_TOKENIZER_SPECIAL_TOKENS_NO_BUCKET) {
-    return IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH;
-  }
-
-  // Prefix check.
-  const iree_tokenizer_special_tokens_bucket_t* bucket =
-      &special_tokens->buckets[bucket_index];
-  if (input.size < bucket->prefix_length) {
-    if (memcmp(input.data, bucket->prefix, input.size) == 0) {
-      state->match_position = (uint16_t)input.size;
-      state->partial_token_index = bucket->start;
-      return IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE;
-    }
-    return IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH;
-  }
-  if (memcmp(input.data, bucket->prefix, bucket->prefix_length) != 0) {
-    return IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH;
-  }
-
-  // Scan bucket tokens (sorted by length descending).
-  uint16_t need_more_token_index = 0;
-  bool need_more = false;
-  for (uint16_t i = bucket->start; i < bucket->end; ++i) {
-    const uint8_t* bstring =
-        iree_tokenizer_special_tokens_get_bstring(special_tokens, i);
-    uint8_t token_length = bstring[0];
-    const uint8_t* token_content = bstring + 1;
-
-    if (token_length <= input.size) {
-      if (memcmp(input.data, token_content, token_length) == 0) {
-        // Content matches. Check flags before accepting.
-        bool at_end = (token_length >= input.size);
-        uint8_t next_byte = at_end ? 0 : (uint8_t)input.data[token_length];
-
-        if (iree_tokenizer_special_tokens_flags_allow_match(
-                special_tokens, i, state, next_byte, at_end)) {
-          *out_length = token_length;
-          *out_id = special_tokens->ids[i];
-          state->matched_flags = special_tokens->flags[i];
-          return IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED;
+        if (memcmp(bytes, content.data, iree_min(remaining, content.size)) ==
+            0) {
+          if (content.size <= remaining &&
+              !iree_tokenizer_special_tokens_flags_allow_match(
+                  tokens->flags[i], input, position, position + content.size)) {
+            continue;
+          }
+          return (iree_tokenizer_special_token_match_t){
+              .offset = position,
+              .index = i,
+              .complete = content.size <= remaining,
+          };
         }
-        // Flags rejected - continue scanning for other tokens.
-      }
-    } else if (memcmp(input.data, token_content, input.size) == 0) {
-      if (!need_more) {
-        need_more = true;
-        need_more_token_index = i;
       }
     }
+    // A later match can start anywhere in the rejected prefix.
+    ++position;
   }
-
-  if (need_more) {
-    state->match_position = (uint16_t)input.size;
-    state->partial_token_index = need_more_token_index;
-    return IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE;
-  }
-  return IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH;
-}
-
-//===----------------------------------------------------------------------===//
-// Encode State
-//===----------------------------------------------------------------------===//
-
-iree_host_size_t iree_tokenizer_special_tokens_encode_state_get_partial(
-    const iree_tokenizer_special_tokens_encode_state_t* state,
-    const iree_tokenizer_special_tokens_t* special_tokens,
-    uint8_t* out_buffer) {
-  if (state->match_position == 0) {
-    return 0;
-  }
-
-  // Get the specific token that was being matched. The match() function
-  // tracks which token caused NEED_MORE, so we use that exact token's
-  // content for reconstruction.
-  const uint8_t* bstring = iree_tokenizer_special_tokens_get_bstring(
-      special_tokens, state->partial_token_index);
-  const uint8_t* token_content = bstring + 1;
-
-  // Copy the matched portion of the token content.
-  memcpy(out_buffer, token_content, state->match_position);
-
-  return state->match_position;
+  return (iree_tokenizer_special_token_match_t){.offset = input.size};
 }
