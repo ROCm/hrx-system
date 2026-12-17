@@ -208,13 +208,18 @@ TEST(MathPolicyTest, ExponentialAndActivationFamilies) {
     SCOPED_TRACE(entry.contract_set_stable_id);
     for (auto operation :
          {LOOM_TARGET_MATH_OP_EXPF, LOOM_TARGET_MATH_OP_EXP2F,
-          LOOM_TARGET_MATH_OP_EXPM1F, LOOM_TARGET_MATH_OP_SILUF,
+          LOOM_TARGET_MATH_OP_EXPM1F, LOOM_TARGET_MATH_OP_LOGISTICF,
+          LOOM_TARGET_MATH_OP_SOFTPLUSF, LOOM_TARGET_MATH_OP_SILUF,
           LOOM_TARGET_MATH_OP_SINHF, LOOM_TARGET_MATH_OP_COSHF,
           LOOM_TARGET_MATH_OP_GELUF_TANH, LOOM_TARGET_MATH_OP_GELUF_LOGISTIC,
           LOOM_TARGET_MATH_OP_TANHF}) {
       SCOPED_TRACE(operation);
       const auto activation_recipe =
-          operation == LOOM_TARGET_MATH_OP_SILUF
+          operation == LOOM_TARGET_MATH_OP_LOGISTICF
+              ? LOOM_TARGET_MATH_RECIPE_LOGISTIC_EXP2_F32
+          : operation == LOOM_TARGET_MATH_OP_SOFTPLUSF
+              ? LOOM_TARGET_MATH_RECIPE_SOFTPLUS_EXP2_F32
+          : operation == LOOM_TARGET_MATH_OP_SILUF
               ? LOOM_TARGET_MATH_RECIPE_SILU_LOGISTIC_F32
           : operation == LOOM_TARGET_MATH_OP_GELUF_TANH
               ? LOOM_TARGET_MATH_RECIPE_GELU_TANH_F32

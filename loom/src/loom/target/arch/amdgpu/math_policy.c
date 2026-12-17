@@ -282,12 +282,14 @@ static const loom_target_math_policy_rule_t
 #define LOOM_AMDGPU_MATH_DIRECT_RULES(_)                                       \
   _(REMF, LOOM_SCALAR_TYPE_SET_FLOAT, NONE, REMAINDER_U32, NONE, NONE,         \
     RECIPE_REMAINDER_U32, NONE)                                                \
-  _(LOGISTICF, LOOM_SCALAR_TYPE_SET_F32, NONE, LOGISTIC_EXP2_F32, ARCP_AFN,    \
-    NONE, RECIPE_LOGISTIC_EXP2_F32, NONE)                                      \
+  _(LOGISTICF, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16,     \
+    NONE, LOGISTIC_EXP2_F32, ARCP_AFN, WIDENED_F32, RECIPE_LOGISTIC_EXP2_F32,  \
+    NONE)                                                                      \
   _(SILUF, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16, NONE,   \
     SILU_LOGISTIC_F32, ARCP_AFN, WIDENED_F32, RECIPE_SILU_LOGISTIC_F32, NONE)  \
-  _(SOFTPLUSF, LOOM_SCALAR_TYPE_SET_F32, NONE, SOFTPLUS_EXP2_F32, ARCP_AFN,    \
-    NONE, RECIPE_SOFTPLUS_EXP2_F32, NONE)                                      \
+  _(SOFTPLUSF, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16,     \
+    NONE, SOFTPLUS_EXP2_F32, ARCP_AFN, WIDENED_F32, RECIPE_SOFTPLUS_EXP2_F32,  \
+    NONE)                                                                      \
   _(EXPF, LOOM_SCALAR_TYPE_SET_F32, AFN, EXP_EXP2_F32, NONE, NONE,             \
     RECIPE_EXP_EXP2_F32, NONE)                                                 \
   _(ASINF, LOOM_SCALAR_TYPE_SET_F32, NONE, INVERSE_TRIGONOMETRY, ARCP_AFN,     \
