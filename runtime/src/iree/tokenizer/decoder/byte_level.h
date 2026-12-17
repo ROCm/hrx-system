@@ -21,21 +21,20 @@ extern "C" {
 // - Shifted range (0x100-0x143): Control chars, space, DEL, C1, NBSP, soft
 // hyphen
 // - Identity range (0x21-0x7E, 0xA1-0xAC, 0xAE-0xFF): Map to themselves
-// - Passthrough: Codepoints not in the 256-byte mapping (emoji, CJK, etc.)
 //
-// The decoder:
-// 1. Maps shifted/identity codepoints to their original byte values
-// 2. Passes through non-mapping codepoints unchanged
-// 3. Validates the resulting bytes as UTF-8 (lossy, invalid -> U+FFFD)
+// If every codepoint belongs to the alphabet, the token contributes the
+// mapped bytes. Otherwise it contributes its original UTF-8 spelling in
+// full, including any characters that also belong to the alphabet. The
+// concatenated stream replaces each maximal malformed UTF-8 subpart once.
 //
-// This is a SHRINKING decoder: identity/shifted codepoints (2 bytes UTF-8)
-// become single bytes, while passthrough stays the same size.
+// Reverse mapping shrinks valid mapped text. Invalid raw bytes may expand to
+// three-byte replacements. Short writes stop at character boundaries.
 iree_status_t iree_tokenizer_decoder_byte_level_allocate(
     iree_allocator_t allocator, iree_tokenizer_decoder_t** out_decoder);
 
-// Allocates the same byte mapping over a continuing UTF-8 text stream.
-// Input chunks end at scalar boundaries; mapped bytes retain their UTF-8
-// accumulation across calls. This is the ByteLevel operation after fusion.
+// Allocates the scalar mapping over a continuing stream after fusion. Input
+// chunks end at scalar boundaries and have no token boundaries. Unmapped
+// scalars pass through and mapped bytes accumulate across calls.
 iree_status_t iree_tokenizer_decoder_byte_level_allocate_text_transform(
     iree_allocator_t allocator, iree_tokenizer_normalizer_t** out_transform);
 

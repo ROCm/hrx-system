@@ -44,7 +44,10 @@ iree_runtime_cc_library(
     name = "fuzzing_util",
     testonly = True,
     srcs = ["fuzzing_util.c"],
-    hdrs = ["fuzzing_util.h"],
+    hdrs = [
+        "fuzzing_util.h",
+        "streaming_fuzz.h",
+    ],
     deps = [
         ":model_file",
         "//runtime/src/iree/base",

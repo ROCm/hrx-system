@@ -63,13 +63,22 @@ iree_runtime_cc_test(
 # Decoder Implementations (Token ID -> Text)
 #===------------------------------------------------------------------------===#
 
+# The predecoded ID loop and the spelling decoder consume the same byte stream.
+iree_runtime_cc_library(
+    name = "utf8",
+    srcs = ["utf8.c"],
+    hdrs = ["utf8.h"],
+    visibility = ["//runtime/src/iree/tokenizer:__pkg__"],
+    deps = ["//runtime/src/iree/base"],
+)
+
 iree_runtime_cc_library(
     name = "byte_fallback",
     srcs = ["byte_fallback.c"],
     hdrs = ["byte_fallback.h"],
     deps = [
+        ":utf8",
         "//runtime/src/iree/base",
-        "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer:decoder",
         "//runtime/src/iree/tokenizer:normalizer",
     ],
@@ -93,6 +102,7 @@ iree_runtime_cc_library(
     srcs = ["byte_level.c"],
     hdrs = ["byte_level.h"],
     deps = [
+        ":utf8",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer:byte_level_tables",
@@ -110,6 +120,7 @@ iree_runtime_cc_test(
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/tokenizer/normalizer:normalizer_test_util",
     ],
 )
 

@@ -16,14 +16,49 @@
 // Pre-decode Build
 //===----------------------------------------------------------------------===//
 
-// Decodes a single token through the decoder chain, returning its decoded bytes
-// in work_buffer[0..out_decoded_length). When after_first_token is true, a
-// prefix advances position-sensitive decoders before the requested token.
+// A leading continuation can complete the previous token ("ĳ" after "Ã"
+// forms Ñ). A pending prefix can consume bytes from the next token. Store
+// the mapped spelling in either case so the stream owns both decisions.
+// A literal token must keep the entire ordinary form, even if a mapped
+// character precedes or follows the one outside the byte alphabet.
+static iree_host_size_t iree_tokenizer_byte_level_raw_token(
+    iree_string_view_t token, bool pending, uint8_t* raw_bytes) {
+  iree_host_size_t position = 0;
+  iree_host_size_t count = 0;
+  while (position < token.size) {
+    uint32_t codepoint = iree_unicode_utf8_decode(token, &position);
+    int32_t byte = iree_tokenizer_byte_level_decode_byte(codepoint);
+    if (byte < 0 || (count == 0 && !pending && (byte & 0xC0) != 0x80)) {
+      count = 0;
+      break;
+    }
+    raw_bytes[count++] = (uint8_t)byte;
+  }
+  return count;
+}
+
+// Produces an ordinary or first-position form. For the ordinary form the
+// same decoder call produces text and classifies unfinished characters.
+// First-position forms only apply to complete text and omit both
+// |out_is_raw| and |reverse_map_buffer|.
 static iree_status_t iree_tokenizer_pre_decode_one_token(
     const iree_tokenizer_decoder_t* decoder, iree_string_view_t token_text,
     bool after_first_token, void* state_storage, char* work_buffer,
-    iree_host_size_t work_buffer_size, iree_host_size_t* out_decoded_length) {
+    iree_host_size_t work_buffer_size, uint8_t* reverse_map_buffer,
+    iree_host_size_t* out_decoded_length, bool* out_is_raw) {
   *out_decoded_length = 0;
+  if (out_is_raw) {
+    *out_is_raw = false;
+    if (iree_any_bit_set(
+            iree_tokenizer_decoder_capabilities(decoder),
+            IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS_EXCEPT_BYTE_TOKENS) &&
+        iree_tokenizer_decoder_byte_fallback_parse_byte_token(
+            token_text, (uint8_t*)work_buffer)) {
+      *out_decoded_length = 1;
+      *out_is_raw = true;
+      return iree_ok_status();
+    }
+  }
 
   // Initialize decoder state.
   iree_tokenizer_decoder_state_t* state = NULL;
@@ -69,8 +104,19 @@ static iree_status_t iree_tokenizer_pre_decode_one_token(
     total_written = written;
   }
 
-  // Finalize to flush any pending data (e.g., ByteLevel incomplete UTF-8).
-  if (iree_status_is_ok(status)) {
+  // Before finalization replaces a pending prefix, preserve the full
+  // raw spelling of any token whose edge depends on its neighbors.
+  iree_host_size_t raw_count = 0;
+  if (iree_status_is_ok(status) && reverse_map_buffer) {
+    raw_count = iree_tokenizer_byte_level_raw_token(
+        token_text, iree_tokenizer_decoder_state_has_pending(state),
+        reverse_map_buffer);
+  }
+  if (raw_count) {
+    *out_is_raw = true;
+    memcpy(work_buffer, reverse_map_buffer, raw_count);
+    total_written = raw_count;
+  } else if (iree_status_is_ok(status)) {
     iree_mutable_string_view_t finalize_output = iree_make_mutable_string_view(
         work_buffer + total_written, work_buffer_size - total_written);
     iree_host_size_t finalize_written = 0;
@@ -91,94 +137,6 @@ static iree_status_t iree_tokenizer_pre_decode_one_token(
   return status;
 }
 
-// Reverse-maps a ByteLevel token's text to raw bytes using the byte-level
-// tables. Each codepoint in the token text is mapped back to its original byte:
-//   - Shifted range (U+0100-U+0143): reverse lookup table
-//   - Identity range (U+0021-U+007E, U+00A1-U+00AC, U+00AE-U+00FF): codepoint
-//     value IS the byte
-//   - Passthrough: not a byte-level codepoint, skipped. In canonical ByteLevel
-//     vocabs (GPT-2, Llama, etc.) all tokens consist entirely of the 256
-//     byte-mapped chars, so passthrough never occurs. Custom vocabs mixing
-//     byte-mapped and non-byte-mapped chars in a single token are not
-//     supported.
-// Returns the number of raw bytes written to |out_bytes|.
-// |out_bytes| must be at least |token_text.size| bytes (max 1 byte per input
-// char, always <= input size since multi-byte UTF-8 codepoints map to 1 byte).
-static iree_host_size_t iree_tokenizer_byte_level_reverse_map_token(
-    iree_string_view_t token_text, uint8_t* out_bytes) {
-  iree_host_size_t write_count = 0;
-  iree_host_size_t pos = 0;
-  while (pos < token_text.size) {
-    uint32_t codepoint = iree_unicode_utf8_decode(token_text, &pos);
-    if (codepoint >= 0x100 && codepoint <= 0x143) {
-      out_bytes[write_count++] =
-          iree_tokenizer_byte_level_reverse_mapping[codepoint - 0x100];
-    } else if (iree_tokenizer_byte_level_is_identity(codepoint)) {
-      out_bytes[write_count++] = (uint8_t)codepoint;
-    }
-    // Passthrough codepoints (emoji, CJK, etc.) are skipped; they don't map
-    // to raw bytes.
-  }
-  return write_count;
-}
-
-// Checks if a ByteLevel token needs the cross-token byte accumulator at decode
-// time. Two checks are needed to cover both ends of a cross-token sequence:
-//
-//   Check 1 (fast, no decoder): Is the first raw byte a UTF-8 continuation
-//   byte (0x80-0xBF)? If so, this token could complete a preceding token's
-//   incomplete sequence. Example: "ĳ" → byte 0x91 (continuation). After "Ã"
-//   (byte 0xC3, a 2-byte lead), this 0x91 completes "Ñ". Pre-decoded alone,
-//   0x91 would become U+FFFD.
-//
-//   Check 2 (runs the decoder): Does the decoder have pending bytes after
-//   processing? If so, the token's last byte(s) start a multi-byte sequence
-//   that needs continuation from the next token. Example: "Ã" → byte 0xC3
-//   (2-byte lead). The decoder accumulates 0xC3 and waits for 1 more byte.
-//   has_pending returns true. Pre-decoded alone, 0xC3 would become U+FFFD.
-//   We must run the actual decoder here (not just check the raw byte) because
-//   multi-byte tokens can contain both complete and incomplete sequences —
-//   only the decoder knows what's left pending after processing all bytes.
-//
-// |reverse_map_buffer| must be at least |token_text.size| bytes.
-static iree_status_t iree_tokenizer_byte_level_token_needs_accumulator(
-    const iree_tokenizer_decoder_t* decoder, iree_string_view_t token_text,
-    void* state_storage, char* work_buffer, iree_host_size_t work_buffer_size,
-    uint8_t* reverse_map_buffer, bool* out_needs_accumulator) {
-  *out_needs_accumulator = false;
-  // Check 1: does the first mapped byte start with a continuation byte?
-  iree_host_size_t raw_count = iree_tokenizer_byte_level_reverse_map_token(
-      token_text, reverse_map_buffer);
-  if (raw_count > 0 && (reverse_map_buffer[0] & 0xC0) == 0x80) {
-    *out_needs_accumulator = true;
-    return iree_ok_status();
-  }
-
-  // Check 2: does processing leave pending bytes (incomplete sequence at end)?
-  iree_tokenizer_decoder_state_t* state = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_tokenizer_decoder_state_initialize(decoder, state_storage, &state));
-
-  iree_tokenizer_string_list_t token_list =
-      iree_tokenizer_make_string_list(&token_text, 1);
-  iree_mutable_string_view_t output =
-      iree_make_mutable_string_view(work_buffer, work_buffer_size);
-  iree_host_size_t consumed = 0;
-  iree_host_size_t written = 0;
-  iree_status_t status = iree_tokenizer_decoder_state_process(
-      state, token_list, output, &consumed, &written);
-  if (iree_status_is_ok(status) && consumed != 1) {
-    status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "byte-level output exceeds predecode capacity");
-  }
-  if (iree_status_is_ok(status)) {
-    *out_needs_accumulator = iree_tokenizer_decoder_state_has_pending(state);
-  }
-
-  iree_tokenizer_decoder_state_deinitialize(state);
-  return status;
-}
-
 // Builds the pre-decoded token string table. Called once at tokenizer
 // construction time. If the decoder supports pre-decode (STATELESS,
 // STATELESS_EXCEPT_BYTE_TOKENS, or STATELESS_EXCEPT_PARTIAL_UTF8 capability),
@@ -192,10 +150,9 @@ static iree_status_t iree_tokenizer_byte_level_token_needs_accumulator(
 // validates UTF-8 sequences, while non-byte tokens use the memcpy fast path.
 //
 // For STATELESS_EXCEPT_PARTIAL_UTF8 (ByteLevel models like GPT-2):
-// Each token is trial-decoded. If it leaves pending (incomplete UTF-8) bytes,
-// its reverse-mapped raw bytes are stored and a bit is set in the
-// partial_utf8_bitmap. At decode time, tokens with their bitmap bit set are
-// fed through the byte accumulator; normal tokens use the memcpy fast path.
+// A spelling starting with a continuation or ending in a partial UTF-8
+// character stores mapped bytes and sets a bit in the raw token bitmap.
+// Complete tokens use the memcpy fast path.
 iree_status_t iree_tokenizer_decode_table_initialize(
     const iree_tokenizer_decoder_t* decoder,
     const iree_tokenizer_vocab_t* vocab, iree_allocator_t allocator,
@@ -265,63 +222,6 @@ iree_status_t iree_tokenizer_decode_table_initialize(
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "decode table storage size overflow");
   }
-  // Detect byte token ID range for ByteFallback models.
-  // Byte tokens (<0x00> through <0xFF>) are nearly contiguous in SentencePiece
-  // vocabs but may have small gaps (e.g., Gemma puts a literal tab at ID 226
-  // inside its byte token range 217-472). We use a 256-bit bitmap to handle
-  // gaps efficiently at decode time.
-  int32_t byte_token_first_id = -1;
-  int32_t byte_token_last_id = -1;
-  uint8_t byte_token_bitmap[32];
-  memset(byte_token_bitmap, 0, sizeof(byte_token_bitmap));
-
-  if (has_byte_fallback) {
-    // Scan vocab to find all byte tokens.
-    int byte_token_count = 0;
-    for (iree_host_size_t id = 0; id < vocab_capacity; ++id) {
-      iree_string_view_t token_text =
-          iree_tokenizer_vocab_token_text(vocab, (int32_t)id);
-      uint8_t byte_value;
-      if (iree_tokenizer_decoder_byte_fallback_parse_byte_token(token_text,
-                                                                &byte_value)) {
-        if (byte_token_first_id < 0) {
-          byte_token_first_id = (int32_t)id;
-        }
-        byte_token_last_id = (int32_t)id;
-        ++byte_token_count;
-      }
-    }
-
-    if (byte_token_count > 0 && byte_token_count <= 256) {
-      // Verify the range fits in our 256-bit bitmap.
-      int32_t range_span = byte_token_last_id - byte_token_first_id + 1;
-      if (range_span > 256) {
-        return iree_make_status(
-            IREE_STATUS_INVALID_ARGUMENT,
-            "byte token ID range too wide: %d tokens spanning %" PRId32
-            " to %" PRId32 " (max span 256)",
-            byte_token_count, byte_token_first_id, byte_token_last_id);
-      }
-
-      // Build bitmap: re-scan to mark byte token positions.
-      for (iree_host_size_t id = (iree_host_size_t)byte_token_first_id;
-           id <= (iree_host_size_t)byte_token_last_id; ++id) {
-        iree_string_view_t token_text =
-            iree_tokenizer_vocab_token_text(vocab, (int32_t)id);
-        uint8_t byte_value;
-        if (iree_tokenizer_decoder_byte_fallback_parse_byte_token(
-                token_text, &byte_value)) {
-          int32_t bit_index = (int32_t)id - byte_token_first_id;
-          byte_token_bitmap[bit_index / 8] |= (1u << (bit_index % 8));
-        }
-      }
-    } else if (byte_token_count == 0) {
-      // No byte tokens found despite ByteFallback capability — the decoder
-      // will still function correctly, it just has nothing to accumulate.
-      // Treat as fully stateless since there are no byte tokens to handle.
-      has_byte_fallback = false;
-    }
-  }
 
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, (int64_t)vocab_capacity);
@@ -333,6 +233,9 @@ iree_status_t iree_tokenizer_decode_table_initialize(
   uint64_t total_data_size = 0;
   uint64_t first_data_size = 0;
   iree_host_size_t data_offset = 0;
+  uint32_t raw_first_id = 0;
+  uint32_t raw_id_span = 0;
+  uint8_t* raw_bitmap = NULL;
 
   if (iree_status_is_ok(status)) {
     void* state_storage = temp_storage;
@@ -354,44 +257,27 @@ iree_status_t iree_tokenizer_decode_table_initialize(
       iree_string_view_t token_text =
           iree_tokenizer_vocab_token_text(vocab, (int32_t)id);
 
-      // ByteFallback: byte tokens (<0xHH>) store 1 raw byte.
-      uint8_t byte_value;
-      if (has_byte_fallback &&
-          iree_tokenizer_decoder_byte_fallback_parse_byte_token(token_text,
-                                                                &byte_value)) {
-        total_data_size += 1;
+      iree_host_size_t decoded_length = 0;
+      bool is_raw = false;
+      status = iree_tokenizer_pre_decode_one_token(
+          decoder, token_text, position_sensitive, state_storage, work_buffer,
+          work_buffer_size, reverse_map_buffer, &decoded_length, &is_raw);
+      total_data_size += decoded_length;
+      if (is_raw) {
+        // Byte values can have multiple spellings and sparse IDs. Size the
+        // bitmap by the covered ID interval, independent of the alphabet.
+        if (!raw_id_span) {
+          raw_first_id = (uint32_t)id;
+        }
+        raw_id_span = (uint32_t)id - raw_first_id + 1;
         continue;
       }
-
-      // Partial UTF-8: check if token needs the cross-token accumulator.
-      if (has_partial_utf8 && token_text.size > 0) {
-        bool needs_accum = false;
-        status = iree_tokenizer_byte_level_token_needs_accumulator(
-            decoder, token_text, state_storage, work_buffer, work_buffer_size,
-            reverse_map_buffer, &needs_accum);
-        if (needs_accum) {
-          // Reverse-map the token to raw bytes; store those instead.
-          iree_host_size_t raw_count =
-              iree_tokenizer_byte_level_reverse_map_token(token_text,
-                                                          reverse_map_buffer);
-          total_data_size += raw_count;
-          continue;
-        }
-      }
-
-      iree_host_size_t decoded_length = 0;
-      if (iree_status_is_ok(status)) {
-        status = iree_tokenizer_pre_decode_one_token(
-            decoder, token_text, position_sensitive, state_storage, work_buffer,
-            work_buffer_size, &decoded_length);
-      }
-      total_data_size += decoded_length;
       maximum_token_length = iree_max(maximum_token_length, decoded_length);
       if (iree_status_is_ok(status) && position_sensitive) {
         iree_host_size_t first_length = 0;
         status = iree_tokenizer_pre_decode_one_token(
             decoder, token_text, false, state_storage, first_buffer,
-            work_buffer_size, &first_length);
+            work_buffer_size, NULL, &first_length, NULL);
         maximum_token_length = iree_max(maximum_token_length, first_length);
         if (first_length > decoded_length ||
             memcmp(first_buffer, work_buffer + decoded_length - first_length,
@@ -403,8 +289,7 @@ iree_status_t iree_tokenizer_decode_table_initialize(
 
     // Ordinary offsets remain contiguous. First forms alias their exact suffix
     // where possible; only distinct forms add bytes after the ordinary data.
-    iree_host_size_t bitmap_size =
-        has_partial_utf8 ? (vocab_capacity + 7) / 8 : 0;
+    const iree_host_size_t bitmap_size = (raw_id_span + 7u) / 8u;
     if (iree_status_is_ok(status)) {
       iree_host_size_t slab_size = 0;
       if (total_data_size + first_data_size > UINT32_MAX ||
@@ -422,7 +307,7 @@ iree_status_t iree_tokenizer_decode_table_initialize(
       }
     }
 
-    // Pass 2: populate data blob, offsets, and partial_utf8_bitmap.
+    // Pass 2: populate data blob, offsets, and raw token bitmap.
     if (iree_status_is_ok(status)) {
       uint32_t* offsets = (uint32_t*)slab;
       iree_tokenizer_decoded_span_t* first_tokens =
@@ -430,10 +315,9 @@ iree_status_t iree_tokenizer_decode_table_initialize(
               ? (iree_tokenizer_decoded_span_t*)((uint8_t*)slab + offsets_size)
               : NULL;
       uint8_t* data = (uint8_t*)slab + data_offset;
-      uint8_t* bitmap =
-          has_partial_utf8 ? data + total_data_size + first_data_size : NULL;
-      if (bitmap) {
-        memset(bitmap, 0, bitmap_size);
+      if (bitmap_size) {
+        raw_bitmap = data + total_data_size + first_data_size;
+        memset(raw_bitmap, 0, bitmap_size);
       }
       uint32_t data_position = 0;
       uint32_t first_position = (uint32_t)total_data_size;
@@ -451,54 +335,29 @@ iree_status_t iree_tokenizer_decode_table_initialize(
         iree_string_view_t token_text =
             iree_tokenizer_vocab_token_text(vocab, (int32_t)id);
 
-        // ByteFallback: byte tokens store the single raw byte value directly.
-        uint8_t byte_value;
-        if (has_byte_fallback &&
-            iree_tokenizer_decoder_byte_fallback_parse_byte_token(
-                token_text, &byte_value)) {
-          if (first_tokens) {
-            first_tokens[id] =
-                (iree_tokenizer_decoded_span_t){data_position, 1};
-          }
-          data[data_position] = byte_value;
-          data_position += 1;
-          continue;
-        }
-
-        // Partial UTF-8: check if token needs the cross-token accumulator.
-        if (has_partial_utf8 && token_text.size > 0) {
-          bool needs_accum = false;
-          status = iree_tokenizer_byte_level_token_needs_accumulator(
-              decoder, token_text, state_storage, work_buffer, work_buffer_size,
-              reverse_map_buffer, &needs_accum);
-          if (needs_accum) {
-            iree_host_size_t raw_count =
-                iree_tokenizer_byte_level_reverse_map_token(token_text,
-                                                            reverse_map_buffer);
-            memcpy(data + data_position, reverse_map_buffer, raw_count);
-            // Mark this token in the bitmap as needing the byte accumulator.
-            offsets[id] = data_position;
-            bitmap[id / 8] |= (1u << (id % 8));
-            data_position += (uint32_t)raw_count;
-            continue;
-          }
-        }
-
         iree_host_size_t decoded_length = 0;
-        if (iree_status_is_ok(status)) {
-          status = iree_tokenizer_pre_decode_one_token(
-              decoder, token_text, position_sensitive, state_storage,
-              work_buffer, work_buffer_size, &decoded_length);
-        }
+        bool is_raw = false;
+        status = iree_tokenizer_pre_decode_one_token(
+            decoder, token_text, position_sensitive, state_storage, work_buffer,
+            work_buffer_size, reverse_map_buffer, &decoded_length, &is_raw);
         if (iree_status_is_ok(status)) {
           memcpy(data + data_position, work_buffer, decoded_length);
           data_position += (uint32_t)decoded_length;
+        }
+        if (is_raw) {
+          const uint32_t bit = (uint32_t)id - raw_first_id;
+          raw_bitmap[bit / 8] |= 1u << (bit % 8);
+          if (first_tokens) {
+            first_tokens[id] = (iree_tokenizer_decoded_span_t){
+                offsets[id], (uint32_t)decoded_length};
+          }
+          continue;
         }
         if (iree_status_is_ok(status) && first_tokens) {
           iree_host_size_t first_length = 0;
           status = iree_tokenizer_pre_decode_one_token(
               decoder, token_text, false, state_storage, first_buffer,
-              work_buffer_size, &first_length);
+              work_buffer_size, NULL, &first_length, NULL);
           if (iree_status_is_ok(status)) {
             uint32_t first_offset;
             if (first_length <= decoded_length &&
@@ -531,15 +390,10 @@ iree_status_t iree_tokenizer_decode_table_initialize(
         position_sensitive
             ? (iree_tokenizer_decoded_span_t*)((uint8_t*)slab + offsets_size)
             : NULL;
-    out_table->partial_utf8_bitmap =
-        has_partial_utf8
-            ? (uint8_t*)slab + data_offset + total_data_size + first_data_size
-            : NULL;
-    out_table->needs_byte_accumulator = has_byte_fallback || has_partial_utf8;
-    out_table->byte_token_first_id = byte_token_first_id;
-    out_table->byte_token_last_id = byte_token_last_id;
-    memcpy(out_table->byte_token_bitmap, byte_token_bitmap,
-           sizeof(byte_token_bitmap));
+    out_table->is_byte_level = has_partial_utf8;
+    out_table->raw_first_id = raw_first_id;
+    out_table->raw_id_span = raw_id_span;
+    out_table->raw_bitmap = raw_bitmap;
   } else {
     iree_allocator_free(allocator, slab);
   }

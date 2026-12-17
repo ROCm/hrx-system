@@ -308,6 +308,19 @@ split on `\p{P}` uses the runtime's general Unicode categories.
 ByteLevel, ByteFallback, Metaspace, WordPiece (## strip), CTC, Replace, Strip,
 sequences of the above.
 
+ByteLevel maps a vocabulary spelling to bytes only if every character is in
+the byte alphabet. Otherwise the whole spelling is literal. A UTF-8 character
+can span several tokens. At end of input, an unfinished prefix such as
+`E2 97` produces one replacement character (`�`).
+
+ByteFallback preserves complete characters and replaces each invalid byte,
+as in [SentencePiece](https://github.com/google/sentencepiece/blob/v0.2.1/src/sentencepiece_processor.cc#L784-L808).
+For example, `<0x41><0xFF>` produces `A�`. The
+[Hugging Face batch decoder](https://github.com/huggingface/tokenizers/blob/v0.23.3/tokenizers/src/decoders/byte_fallback.rs#L22-L55)
+invalidates the entire run and produces `��`. Preserving the valid prefix
+lets the streaming API publish `A` immediately. Both byte decoders retain
+at most three bytes of an unfinished character.
+
 ### Post-processing
 
 Template-based special token insertion (BOS, EOS, CLS, SEP) with
@@ -876,6 +889,16 @@ the bytes `89 00` in hex exercise a reset with template insertion,
 an 8-byte starting ring, one-byte input chunks, and zero then one
 output slot. The final count excludes mutations rejected as invalid
 UTF-8. The other integration targets also exercise malformed input.
+
+The [decode target](tokenizer_decode_fuzz.cc) compares every streamed byte
+against the one-shot decode of independently supplied IDs, with special
+tokens both visible and hidden. Its input is a list of little-endian
+32-bit IDs. An optional trailing byte selects the chunk size (upper five
+bits plus one) and output space (lower three bits plus one). A second byte
+can enable empty feeds and zero initial output space (bit 0, on by default)
+or reduce each unsigned word modulo the vocabulary capacity (bit 1, off
+by default). With the built-in vocabulary, IDs 264 and 265 form `◀o`.
+Three bytes of output space split that text in the middle of the second ID.
 
 The launcher stores the corpus and crash artifacts under the user's cache
 directory or `IREE_FUZZ_CACHE`. Keep the model digest, environment, and

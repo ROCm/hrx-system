@@ -15,7 +15,8 @@
 extern "C" {
 #endif
 
-// Parses a token matching the `<0xHH>` pattern (where HH is a hex byte).
+// Parses a token matching `<0xHH>`. The two-character hexadecimal field
+// accepts either case of digit and an optional leading plus.
 // Returns true if the token matches, with the byte value in |out_byte|.
 bool iree_tokenizer_decoder_byte_fallback_parse_byte_token(
     iree_string_view_t token, uint8_t* out_byte);
@@ -29,10 +30,8 @@ bool iree_tokenizer_decoder_byte_fallback_parse_byte_token(
 // Example token sequence: ["Hello", "<0xC3>", "<0xA9>", "!"]
 //   -> "Helloé!" (where é is U+00E9, UTF-8 encoded as C3 A9)
 //
-// UTF-8 validation:
-// - Valid sequences (1-4 bytes) are emitted as-is
-// - Invalid bytes or malformed sequences emit U+FFFD per bad byte
-// - Incomplete sequences at stream end emit U+FFFD per remaining byte
+// Each malformed byte emits U+FFFD, including unfinished bytes at the end
+// of a run. A later error leaves earlier complete characters intact.
 iree_status_t iree_tokenizer_decoder_byte_fallback_allocate(
     iree_allocator_t allocator, iree_tokenizer_decoder_t** out_decoder);
 

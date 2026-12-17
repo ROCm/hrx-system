@@ -8,6 +8,7 @@
 
 #include "iree/base/internal/unicode.h"
 #include "iree/tokenizer/decoder.h"
+#include "iree/tokenizer/decoder/utf8.h"
 #include "iree/tokenizer/normalizer.h"
 #include "iree/tokenizer/tokenizer.h"
 #include "iree/tokenizer/tokenizer_instance.h"
@@ -33,22 +34,12 @@ struct iree_tokenizer_decode_state_t {
   // pre-decoded fast path to select the decoder's actual first-position form.
   bool is_first_token;
 
-  // Inline byte accumulator for hybrid pre-decoded path with ByteFallback
-  // or ByteLevel. Accumulates raw bytes from byte tokens (<0xHH>) or
-  // partial-UTF-8 ByteLevel tokens until a complete UTF-8 sequence is
-  // formed, then emits the validated bytes. Used when
-  // pre_decoded.needs_byte_accumulator is true.
-  uint8_t byte_fallback_pending[4];
-  // Number of raw bytes retained until their output has been accepted.
-  uint8_t byte_fallback_pending_count;
-  // Required UTF-8 length, or zero when pending bytes must emit replacements.
-  uint8_t byte_fallback_expected_length;
+  // Incomplete character or remaining replacements across raw token IDs.
+  iree_tokenizer_utf8_state_t stream;
 
-  // Resume position within a multi-byte ByteLevel token when the output
-  // buffer fills mid-token. Next feed call resumes from this byte offset.
-  // Zero means no partial token in progress.
+  // Next byte of an accepted raw token in the immutable slab.
   uint32_t partial_byte_token_offset;
-  // End of the partially emitted token's raw bytes in the predecoded slab.
+  // Exclusive end of that token. Zero when no token is retained.
   uint32_t partial_byte_token_end;
 
   // Pipeline stage state (points into state_storage).
@@ -277,6 +268,7 @@ iree_status_t iree_tokenizer_decode_state_initialize(
   state->tokenizer = tokenizer;
   state->flags = flags;
   state->is_first_token = true;
+  state->stream.replace_each_byte = !tokenizer->pre_decoded.is_byte_level;
   iree_status_t status = iree_ok_status();
   if (tokenizer->decoder && !tokenizer->pre_decoded.slab) {
     status = iree_tokenizer_decoder_state_initialize(
@@ -422,6 +414,15 @@ static inline bool iree_tokenizer_decode_id_in_range(
   return (uint32_t)id < (uint32_t)vocab_capacity;
 }
 
+// Unsigned subtraction also excludes IDs below the first bit. A table with
+// no raw tokens has a zero span and needs no bitmap lookup.
+static inline bool iree_tokenizer_decode_is_raw_token(
+    const iree_tokenizer_pre_decoded_t* table, iree_tokenizer_token_id_t id) {
+  const uint32_t bit = (uint32_t)id - table->raw_first_id;
+  return bit < table->raw_id_span &&
+         (table->raw_bitmap[bit / 8] & (1u << (bit % 8)));
+}
+
 // Handles the first token in a position-sensitive decode stream.
 // True authorizes the ordinary loop after a complete first form, or delegates
 // a raw first token to its byte accumulator. False preserves first-position
@@ -453,10 +454,7 @@ static bool iree_tokenizer_decode_pre_decoded_first_token(
     *out_tokens_consumed = i;
     // Raw bytes have the same form at every position. Preserve their token
     // ownership for the hybrid loop, including a lead byte producing no output.
-    if (table->needs_byte_accumulator && id >= table->byte_token_first_id &&
-        id <= table->byte_token_last_id &&
-        (table->byte_token_bitmap[(id - table->byte_token_first_id) / 8] &
-         (1u << ((id - table->byte_token_first_id) % 8)))) {
+    if (iree_tokenizer_decode_is_raw_token(table, id)) {
       return true;
     }
     const iree_tokenizer_decoded_span_t first = table->first_tokens[id];
@@ -474,143 +472,24 @@ static bool iree_tokenizer_decode_pre_decoded_first_token(
   return false;
 }
 
-// Flushes pending bytes from the inline byte accumulator as U+FFFD replacement
-// characters. Each pending byte becomes one replacement character (3 bytes).
-// Returns bytes written, or 0 if output buffer is too small.
-static iree_host_size_t iree_tokenizer_decode_flush_pending_as_replacement(
-    iree_tokenizer_decode_state_t* state, uint8_t* output,
-    iree_host_size_t position, iree_host_size_t output_capacity) {
-  iree_host_size_t written = 0;
-  while (state->byte_fallback_pending_count > 0) {
-    if (position + written + 3 > output_capacity) {
-      break;
-    }
-    int encoded_length = iree_unicode_utf8_encode(
-        IREE_UNICODE_REPLACEMENT_CHAR, (char*)(output + position + written));
-    if (encoded_length <= 0) {
-      break;
-    }
-    written += (iree_host_size_t)encoded_length;
-    // Shift pending bytes left.
-    for (uint8_t j = 0; j < state->byte_fallback_pending_count - 1; ++j) {
-      state->byte_fallback_pending[j] = state->byte_fallback_pending[j + 1];
-    }
-    state->byte_fallback_pending_count--;
+// Drains an accepted raw token before another ID or end-of-input.
+// Its first byte may be at offset zero. On a short write the slab cursor
+// retains the byte that still needs space, independent of the input ID list.
+static bool iree_tokenizer_decode_drain_raw_token(
+    iree_tokenizer_decode_state_t* state,
+    iree_mutable_string_view_t text_output, iree_host_size_t* position) {
+  const uint8_t* data = state->tokenizer->pre_decoded.data;
+  uint32_t offset = state->partial_byte_token_offset;
+  while (offset < state->partial_byte_token_end &&
+         iree_tokenizer_utf8_feed(&state->stream, data[offset], text_output,
+                                  position)) {
+    ++offset;
   }
-  if (state->byte_fallback_pending_count == 0) {
-    state->byte_fallback_expected_length = 0;
+  if (offset != state->partial_byte_token_end) {
+    state->partial_byte_token_offset = offset;
+    return false;
   }
-  return written;
-}
-
-// Feeds a single raw byte through the inline UTF-8 byte accumulator.
-// Returns true if the byte was successfully processed (output written or
-// buffered in pending). Returns false if the output buffer is full.
-// This is shared by both ByteFallback and partial-UTF8 decode paths.
-static bool iree_tokenizer_decode_feed_byte_to_accumulator(
-    iree_tokenizer_decode_state_t* state, uint8_t byte_value,
-    uint8_t* IREE_RESTRICT output, iree_host_size_t* total_written,
-    iree_host_size_t output_capacity) {
-  // Malformed bytes may still owe output after a previous credit boundary.
-  // Finish their replacements before accepting any subsequent input byte.
-  if (state->byte_fallback_pending_count > 0 &&
-      state->byte_fallback_expected_length == 0) {
-    *total_written += iree_tokenizer_decode_flush_pending_as_replacement(
-        state, output, *total_written, output_capacity);
-    if (state->byte_fallback_pending_count > 0) {
-      return false;
-    }
-  }
-  if (state->byte_fallback_pending_count == 0) {
-    // No pending bytes -- start a new UTF-8 sequence.
-    iree_host_size_t sequence_length =
-        iree_unicode_utf8_sequence_length(byte_value);
-
-    if (sequence_length == 1 && (byte_value & 0x80) == 0) {
-      // ASCII byte -- emit directly.
-      if (*total_written + 1 > output_capacity) {
-        return false;
-      }
-      output[(*total_written)++] = byte_value;
-      return true;
-    }
-
-    if (sequence_length == 1) {
-      // Invalid lead byte (continuation byte as lead) -- emit U+FFFD.
-      if (*total_written + 3 > output_capacity) {
-        return false;
-      }
-      int encoded_length = iree_unicode_utf8_encode(
-          IREE_UNICODE_REPLACEMENT_CHAR, (char*)(output + *total_written));
-      if (encoded_length > 0) {
-        *total_written += (iree_host_size_t)encoded_length;
-      }
-      return true;
-    }
-
-    // Multi-byte sequence -- start accumulating.
-    state->byte_fallback_pending[0] = byte_value;
-    state->byte_fallback_pending_count = 1;
-    state->byte_fallback_expected_length = (uint8_t)sequence_length;
-    return true;
-  }
-
-  // Have pending bytes -- expecting continuation.
-  if ((byte_value & 0xC0) != 0x80) {
-    // Not a continuation byte -- flush pending as replacements.
-    state->byte_fallback_expected_length = 0;
-    iree_host_size_t flushed =
-        iree_tokenizer_decode_flush_pending_as_replacement(
-            state, output, *total_written, output_capacity);
-    *total_written += flushed;
-    if (state->byte_fallback_pending_count > 0) {
-      return false;
-    }
-    // Re-process this byte as a new sequence start (recursive, max depth 1).
-    return iree_tokenizer_decode_feed_byte_to_accumulator(
-        state, byte_value, output, total_written, output_capacity);
-  }
-
-  // Valid continuation byte.
-  state->byte_fallback_pending[state->byte_fallback_pending_count++] =
-      byte_value;
-
-  if (state->byte_fallback_pending_count ==
-      state->byte_fallback_expected_length) {
-    // Sequence complete -- validate via utf8_decode.
-    iree_string_view_t pending =
-        iree_make_string_view((const char*)state->byte_fallback_pending,
-                              state->byte_fallback_pending_count);
-    iree_host_size_t decode_position = 0;
-    iree_unicode_utf8_decode(pending, &decode_position);
-
-    // Invalid UTF-8 consumes one byte. A literal U+FFFD consumes all three.
-    bool is_valid = decode_position == state->byte_fallback_pending_count;
-
-    if (is_valid) {
-      // Valid UTF-8 -- emit accumulated bytes.
-      if (*total_written + state->byte_fallback_pending_count >
-          output_capacity) {
-        // Buffer full -- undo last byte and stop.
-        state->byte_fallback_pending_count--;
-        return false;
-      }
-      memcpy(output + *total_written, state->byte_fallback_pending,
-             state->byte_fallback_pending_count);
-      *total_written += state->byte_fallback_pending_count;
-      state->byte_fallback_pending_count = 0;
-      state->byte_fallback_expected_length = 0;
-    } else {
-      // The complete malformed sequence is accepted into pending storage.
-      // Remaining replacements retain their identity across output exhaustion.
-      state->byte_fallback_expected_length = 0;
-      iree_host_size_t flushed =
-          iree_tokenizer_decode_flush_pending_as_replacement(
-              state, output, *total_written, output_capacity);
-      *total_written += flushed;
-    }
-  }
-
+  state->partial_byte_token_end = 0;
   return true;
 }
 
@@ -619,11 +498,8 @@ static bool iree_tokenizer_decode_feed_byte_to_accumulator(
 // handled by an inline UTF-8 accumulator that validates sequences and emits
 // raw bytes or U+FFFD replacement characters.
 //
-// Two detection modes:
-//   1. ByteFallback (has_partial_utf8 == false): byte tokens identified by
-//      contiguous ID range + bitmap. Each stores 1 raw byte.
-//   2. ByteLevel (has_partial_utf8 == true): byte tokens identified by
-//      partial_utf8_bitmap. Each stores N raw bytes (reverse-mapped).
+// The bitmap covers the raw token ID interval. ByteFallback contributes
+// one byte per marked ID, and ByteLevel contributes the mapped spelling.
 static iree_status_t
 iree_tokenizer_decode_state_feed_pre_decoded_with_byte_accumulator(
     iree_tokenizer_decode_state_t* state, iree_tokenizer_token_id_list_t tokens,
@@ -639,11 +515,7 @@ iree_tokenizer_decode_state_feed_pre_decoded_with_byte_accumulator(
       iree_tokenizer_vocab_capacity(tokenizer->vocab);
   const bool skip_special = iree_all_bits_set(
       state->flags, IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS);
-  const uint8_t* partial_utf8_bitmap = pre_decoded->partial_utf8_bitmap;
-  const bool use_partial_utf8_bitmap = (partial_utf8_bitmap != NULL);
-  const int32_t byte_first = pre_decoded->byte_token_first_id;
-  const int32_t byte_last = pre_decoded->byte_token_last_id;
-  const uint8_t* byte_bitmap = pre_decoded->byte_token_bitmap;
+  const bool is_byte_level = pre_decoded->is_byte_level;
 
   iree_host_size_t i = 0;
   iree_host_size_t total_written = 0;
@@ -658,35 +530,12 @@ iree_tokenizer_decode_state_feed_pre_decoded_with_byte_accumulator(
     }
   }
 
-  // Resume a partially-consumed multi-byte ByteLevel token from a previous
-  // feed call that stalled on output buffer full.
-  if (state->partial_byte_token_offset > 0) {
-    uint32_t b = state->partial_byte_token_offset;
-    uint32_t end = state->partial_byte_token_end;
-    bool resumed_ok = true;
-    for (; b < end; ++b) {
-      uint8_t byte_value = src_data[b];
-      if (!iree_tokenizer_decode_feed_byte_to_accumulator(
-              state, byte_value, output, &total_written, output_capacity)) {
-        state->partial_byte_token_offset = b;
-        resumed_ok = false;
-        break;
-      }
-    }
-    if (!resumed_ok) {
-      // Still stalled — report zero tokens consumed, text written so far.
-      *out_tokens_consumed = 0;
-      *out_text_length = total_written;
-      return iree_ok_status();
-    }
-    state->partial_byte_token_offset = 0;
-    state->partial_byte_token_end = 0;
-    state->is_first_token = false;
-    // The first token in this call was the partially-consumed one from last
-    // call. It's now fully processed — skip it in the main loop.
-    // Clamp to tokens.count in case the caller re-enters with an empty list
-    // (the resume consumed zero input tokens but processed pending bytes).
-    i = tokens.count > 0 ? 1 : 0;
+  if (state->partial_byte_token_end &&
+      !iree_tokenizer_decode_drain_raw_token(state, text_output,
+                                             &total_written)) {
+    *out_tokens_consumed = 0;
+    *out_text_length = total_written;
+    return iree_ok_status();
   }
 
   while (i < tokens.count) {
@@ -704,52 +553,31 @@ iree_tokenizer_decode_state_feed_pre_decoded_with_byte_accumulator(
       continue;
     }
 
-    // Determine if this token is a "byte token" that needs the accumulator.
-    // For partial_utf8 (ByteLevel): check partial_utf8_bitmap.
-    // For byte_fallback (ByteFallback): check ID range + bitmap.
-    bool is_byte_token;
-    if (use_partial_utf8_bitmap) {
-      is_byte_token = !!(partial_utf8_bitmap[id / 8u] & (1u << (id % 8u)));
-    } else {
-      is_byte_token = (id >= byte_first && id <= byte_last &&
-                       (byte_bitmap[(id - byte_first) / 8] &
-                        (1u << ((id - byte_first) % 8))));
-    }
-
-    if (is_byte_token) {
-      // Read raw byte(s) from pre-decoded table.
-      uint32_t start = offsets[id];
-      uint32_t end = offsets[id + 1];
-
-      // Feed each raw byte through the accumulator.
-      uint32_t b = start;
-      for (; b < end; ++b) {
-        uint8_t byte_value = src_data[b];
-        if (!iree_tokenizer_decode_feed_byte_to_accumulator(
-                state, byte_value, output, &total_written, output_capacity)) {
-          break;  // Output buffer full — b is the unconsumed byte.
-        }
-      }
-      if (b < end) {
-        // Output buffer full mid-token. Save resume position for next call.
-        state->partial_byte_token_offset = b;
-        state->partial_byte_token_end = end;
-        break;
-      }
-      // All bytes consumed — clear resume state, advance to next token.
-      state->partial_byte_token_offset = 0;
-      state->partial_byte_token_end = 0;
+    if (iree_tokenizer_decode_is_raw_token(pre_decoded, id)) {
+      // Accept the ID once. The immutable slab owns any bytes still to emit.
+      state->partial_byte_token_offset = offsets[id];
+      state->partial_byte_token_end = offsets[id + 1];
       state->is_first_token = false;
       ++i;
+      if (!iree_tokenizer_decode_drain_raw_token(state, text_output,
+                                                 &total_written)) {
+        break;
+      }
     } else {
       // Non-byte token: flush any pending byte accumulator first.
-      if (state->byte_fallback_pending_count > 0) {
-        state->byte_fallback_expected_length = 0;
-        iree_host_size_t flushed =
-            iree_tokenizer_decode_flush_pending_as_replacement(
-                state, output, total_written, output_capacity);
-        total_written += flushed;
-        if (state->byte_fallback_pending_count > 0) {
+      if (IREE_UNLIKELY(state->stream.pending_count)) {
+        // A hole in a sparse vocabulary is absent from the byte stream.
+        // An empty ByteLevel token also contributes no bytes.
+        if (offsets[id] == offsets[id + 1] &&
+            (is_byte_level ||
+             iree_any_bit_set(
+                 iree_tokenizer_vocab_token_attrs(tokenizer->vocab, id),
+                 IREE_TOKENIZER_TOKEN_ATTR_UNUSED))) {
+          ++i;
+          continue;
+        }
+        if (!iree_tokenizer_utf8_flush(&state->stream, text_output,
+                                       &total_written)) {
           break;
         }
       }
@@ -782,8 +610,7 @@ static iree_status_t iree_tokenizer_decode_state_feed_pre_decoded(
     iree_tokenizer_decode_state_t* state, iree_tokenizer_token_id_list_t tokens,
     iree_mutable_string_view_t text_output,
     iree_host_size_t* out_tokens_consumed, iree_host_size_t* out_text_length) {
-  // Dispatch to hybrid path when byte fallback is active.
-  if (state->tokenizer->pre_decoded.needs_byte_accumulator) {
+  if (state->tokenizer->pre_decoded.raw_bitmap) {
     return iree_tokenizer_decode_state_feed_pre_decoded_with_byte_accumulator(
         state, tokens, text_output, out_tokens_consumed, out_text_length);
   }
@@ -896,24 +723,22 @@ static iree_status_t iree_tokenizer_decode_state_finalize_tokens(
   IREE_ASSERT_ARGUMENT(out_text_length);
   *out_text_length = 0;
 
-  // Pre-decoded fast path: flush any pending byte accumulator.
+  // The retained token may complete a pending character. Finish that token
+  // before treating an incomplete prefix as the end of the byte stream.
   if (state->tokenizer->pre_decoded.slab) {
-    if (state->byte_fallback_pending_count > 0) {
-      iree_host_size_t flushed =
-          iree_tokenizer_decode_flush_pending_as_replacement(
-              state, (uint8_t*)text_output.data, 0, text_output.size);
-      *out_text_length = flushed;
-      // Defensive: if pending bytes remain after flush, the output buffer was
-      // too small for the replacement characters. Each pending byte emits one
-      // U+FFFD (3 bytes UTF-8). Reachable with byte_fallback decoders
-      // (SentencePiece) or ByteLevel decoders (GPT-2) when the last fed
-      // tokens form an incomplete UTF-8 sequence and the output buffer is
-      // very small (edge case).
-      if (state->byte_fallback_pending_count > 0) {
-        return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                "decode finalize: output buffer too small "
-                                "for pending byte fallback replacements");
-      }
+    if (state->partial_byte_token_end &&
+        !iree_tokenizer_decode_drain_raw_token(state, text_output,
+                                               out_text_length)) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "decode finalize: output buffer too small "
+                              "for retained token");
+    }
+    if (state->stream.pending_count &&
+        !iree_tokenizer_utf8_flush(&state->stream, text_output,
+                                   out_text_length)) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "decode finalize: output buffer too small "
+                              "for pending UTF-8 replacements");
     }
     return iree_ok_status();
   }
@@ -1027,7 +852,7 @@ static iree_status_t iree_tokenizer_decode_state_transform(
           status = iree_ok_status();
         }
       } else if (tokens.count || state->string_count ||
-                 state->partial_byte_token_offset) {
+                 state->partial_byte_token_end) {
         // Without new IDs, only queued strings or a partially emitted byte
         // token can produce more input for the text transform before EOF.
         status = iree_tokenizer_decode_state_feed_tokens(state, tokens, edge,

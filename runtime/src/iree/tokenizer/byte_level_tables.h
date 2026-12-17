@@ -214,4 +214,14 @@ static inline bool iree_tokenizer_byte_level_is_identity(uint32_t codepoint) {
          (codepoint >= 0xAE && codepoint <= 0xFF);    // Latin-1 subset
 }
 
+// Returns the original byte, or -1 for a codepoint outside the alphabet.
+static inline int32_t iree_tokenizer_byte_level_decode_byte(
+    uint32_t codepoint) {
+  if (codepoint >= 0x100 && codepoint <= 0x143) {
+    return iree_tokenizer_byte_level_reverse_mapping[codepoint - 0x100];
+  }
+  return iree_tokenizer_byte_level_is_identity(codepoint) ? (int32_t)codepoint
+                                                          : -1;
+}
+
 #endif  // IREE_TOKENIZER_UTIL_BYTE_LEVEL_TABLES_H_

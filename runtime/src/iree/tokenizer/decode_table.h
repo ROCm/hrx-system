@@ -27,15 +27,10 @@ typedef struct iree_tokenizer_decoded_span_t {
 // the decoder has STATELESS capability, eliminating runtime decoder work.
 //
 // Single slab: [offsets][first spans][ordinary bytes][distinct first bytes]
-//              [partial_utf8_bitmap]
-//   offsets: (vocab_capacity + 1) entries, prefix-sum style.
-//   data: flat blob of decoded byte strings.
-//   partial_utf8_bitmap: (vocab_capacity + 7) / 8 bytes (only for ByteLevel).
-// Token id's decoded bytes are at data[offsets[id] .. offsets[id+1]).
-//
-// For STATELESS_EXCEPT_PARTIAL_UTF8 (ByteLevel), partial_utf8_bitmap marks
-// tokens that need the byte accumulator at decode time. Offsets are pure byte
-// positions with no flag bits.
+//              [raw token bitmap]
+// Token id occupies data[offsets[id] .. offsets[id+1]). A set bit means
+// the span contains raw bytes that can form UTF-8 characters across IDs.
+// Ordinary spans are complete text. Offsets have no reserved flag bits.
 typedef struct iree_tokenizer_pre_decoded_t {
   // Combined allocation (NULL if not pre-decodable).
   void* slab;
@@ -48,29 +43,16 @@ typedef struct iree_tokenizer_pre_decoded_t {
   iree_tokenizer_decoded_span_t* first_tokens;
   // Largest complete token form (ordinary or first-position), in bytes.
   iree_host_size_t maximum_token_length;
-  // Enables raw UTF-8 accumulation for ByteFallback or partial ByteLevel
-  // tokens. Other tokens use their complete predecoded forms directly.
-  bool needs_byte_accumulator;
-  // Bitmap marking which tokens need the byte accumulator (ByteLevel only).
-  // Bit (id % 8) of byte (id / 8) is set for tokens requiring accumulation.
-  // Points after the data blob. NULL for decoders without partial ByteLevel.
-  uint8_t* partial_utf8_bitmap;
-  // Byte token ID range (inclusive). Byte tokens are nearly contiguous but
-  // may have small gaps (e.g., Gemma has a literal tab token at ID 226 in
-  // the middle of its byte token range 217-472). The bitmap below handles
-  // gaps. Decode-time fast rejection:
-  //   id >= byte_token_first_id && id <= byte_token_last_id
-  // Then bitmap check for gap handling:
-  //   byte_token_bitmap[(id - byte_token_first_id) / 8]
-  //     & (1u << ((id - byte_token_first_id) % 8))
-  // Used by ByteFallback; partial ByteLevel instead uses its bitmap above.
-  int32_t byte_token_first_id;
-  // Last token ID potentially containing a raw byte.
-  int32_t byte_token_last_id;
-  // Bitmap marking which IDs in [first_id, last_id] are byte tokens.
-  // Bit N corresponds to ID (byte_token_first_id + N).
-  // Max 256 byte tokens → 32 bytes.
-  uint8_t byte_token_bitmap[32];
+  // Raw ByteLevel spans may contain several bytes. ByteFallback spans
+  // contain exactly one byte recognized from a <0xHH> spelling.
+  bool is_byte_level;
+  // First vocabulary ID covered by the bitmap.
+  uint32_t raw_first_id;
+  // Number of slots covered, including gaps and aliases of the same byte.
+  // Gemma, for example, has a literal tab inside its byte-token interval.
+  uint32_t raw_id_span;
+  // Bit N selects ID raw_first_id + N. NULL if every span is complete text.
+  const uint8_t* raw_bitmap;
 } iree_tokenizer_pre_decoded_t;
 
 // Builds immutable token forms from the configured decoder and vocabulary.
