@@ -83,6 +83,7 @@ struct iree_tokenizer_normalizer_state_t {
 // - Caller controls batch size via output buffer capacity
 // - Accepted input and pending output remain owned by the state
 // - state_finalize() flushes remaining buffered data
+// - All views have backing pointers, even for empty ranges.
 struct iree_tokenizer_normalizer_vtable_t {
   void (*destroy)(iree_tokenizer_normalizer_t* normalizer);
   iree_status_t (*state_initialize)(
@@ -158,6 +159,15 @@ static inline iree_status_t iree_tokenizer_normalizer_state_process(
     iree_mutable_string_view_t output, iree_tokenizer_normalizer_flags_t flags,
     iree_host_size_t* IREE_RESTRICT out_consumed,
     iree_host_size_t* IREE_RESTRICT out_written) {
+  // Empty feeds can drain pending text and zero output credit may still
+  // allow input to be consumed. Dispatch both with valid cursor ranges.
+  // No bytes at the state address are accessible through an empty view.
+  if (input.size == 0) {
+    input.data = "";
+  }
+  if (output.size == 0) {
+    output.data = (char*)state;
+  }
   return state->normalizer->vtable->state_process(state, input, output, flags,
                                                   out_consumed, out_written);
 }
@@ -168,6 +178,9 @@ static inline iree_status_t iree_tokenizer_normalizer_state_process(
 static inline iree_status_t iree_tokenizer_normalizer_state_finalize(
     iree_tokenizer_normalizer_state_t* state, iree_mutable_string_view_t output,
     iree_host_size_t* IREE_RESTRICT out_written) {
+  if (output.size == 0) {
+    output.data = (char*)state;
+  }
   return state->normalizer->vtable->state_finalize(state, output, out_written);
 }
 
