@@ -544,9 +544,10 @@ static loom_type_t loom_vector_concat_type_with_static_axis_extent(
   return result_type;
 }
 
-static iree_status_t loom_vector_canonicalize_concat(loom_op_t* op,
-                                                     loom_rewriter_t* rewriter,
-                                                     bool* out_changed) {
+static iree_status_t loom_vector_simplify_concat(loom_op_t* op,
+                                                 loom_rewriter_t* rewriter,
+                                                 bool build_pairs,
+                                                 bool* out_changed) {
   *out_changed = false;
   loom_value_slice_t old_inputs = loom_vector_concat_inputs(op);
   if (old_inputs.count == 0) {
@@ -617,26 +618,13 @@ static iree_status_t loom_vector_canonicalize_concat(loom_op_t* op,
     return iree_ok_status();
   }
 
-  int64_t retained_extent_sum = 0;
-  if (retained_extents_are_static) {
-    for (iree_host_size_t i = 0; i < retained_count; ++i) {
-      loom_type_t input_type =
-          loom_module_value_type(rewriter->module, retained_inputs[i]);
-      int64_t input_extent =
-          loom_type_dim_static_size_at(input_type, (uint8_t)axis);
-      if (!iree_checked_add_i64(retained_extent_sum, input_extent,
-                                &retained_extent_sum)) {
-        return iree_ok_status();
-      }
-    }
+  build_pairs &= retained_count > 2 && retained_extents_are_static;
+  if (!build_pairs && !removed_empty_input) {
+    return iree_ok_status();
   }
-
   loom_builder_set_before(&rewriter->builder, op);
   loom_value_id_t value_checkpoint = loom_rewriter_value_checkpoint(rewriter);
-  if (retained_count == 2 || !retained_extents_are_static) {
-    if (!removed_empty_input) {
-      return iree_ok_status();
-    }
+  if (!build_pairs) {
     loom_op_t* replacement_op = NULL;
     IREE_RETURN_IF_ERROR(loom_vector_concat_build(
         &rewriter->builder, axis, retained_inputs, retained_count, result_type,
@@ -659,11 +647,16 @@ static iree_status_t loom_vector_canonicalize_concat(loom_op_t* op,
   loom_value_id_t* next_values = value_storage + retained_count;
   int64_t* current_extents = extent_storage;
   int64_t* next_extents = extent_storage + retained_count;
+  int64_t retained_extent_sum = 0;
   for (iree_host_size_t i = 0; i < retained_count; ++i) {
     current_values[i] = retained_inputs[i];
     current_extents[i] = loom_type_dim_static_size_at(
         loom_module_value_type(rewriter->module, retained_inputs[i]),
         (uint8_t)axis);
+    if (!iree_checked_add_i64(retained_extent_sum, current_extents[i],
+                              &retained_extent_sum)) {
+      return iree_ok_status();
+    }
   }
 
   iree_host_size_t current_count = retained_count;
@@ -2115,7 +2108,8 @@ static iree_status_t loom_vector_canonicalize_bitcast(loom_op_t* op,
   }
 
   loom_op_t* input_def = loom_rewriter_value_defining_op(rewriter, input);
-  if (input_def && loom_vector_from_elements_isa(input_def)) {
+  if (input_def && (loom_vector_from_elements_isa(input_def) ||
+                    loom_vector_insert_isa(input_def))) {
     return loom_vector_project_structure(op, rewriter, out_changed);
   }
   if (!input_def || !loom_vector_bitcast_isa(input_def)) {
@@ -2396,10 +2390,25 @@ iree_status_t loom_vector_constantf_canonicalize(loom_op_t* op,
                                                        value_checkpoint);
 }
 
+iree_status_t loom_vector_balance_concat(loom_op_t* op,
+                                         loom_rewriter_t* rewriter,
+                                         bool* out_changed) {
+  return loom_vector_simplify_concat(op, rewriter, /*build_pairs=*/true,
+                                     out_changed);
+}
+
 iree_status_t loom_vector_concat_canonicalize(loom_op_t* op,
                                               loom_rewriter_t* rewriter) {
+  // Keep the pieces of a matrix operand visible until the target selects
+  // how to construct its storage. Neither a whole-panel splat nor a tree of
+  // oversized register tuples describes a bank filled a piece at a time.
+  if (loom_vector_concat_constructs_rhs(rewriter->module, op)) {
+    bool changed;
+    return loom_vector_simplify_concat(op, rewriter, /*build_pairs=*/false,
+                                       &changed);
+  }
   return loom_vector_canonicalize_uniform_then(op, rewriter,
-                                               loom_vector_canonicalize_concat);
+                                               loom_vector_balance_concat);
 }
 
 iree_status_t loom_vector_slice_canonicalize(loom_op_t* op,

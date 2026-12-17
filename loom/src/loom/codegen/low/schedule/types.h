@@ -97,6 +97,8 @@ enum loom_low_schedule_node_flag_bits_e {
   LOOM_LOW_SCHEDULE_NODE_FLAG_SHORT_REGISTER_MOVE = 1u << 12,
   // Resource scheduling can choose an encoding-equivalent descriptor.
   LOOM_LOW_SCHEDULE_NODE_FLAG_ISSUE_ALTERNATIVES = 1u << 13,
+  // Writes part of a staging bank or supplies a constant for that write.
+  LOOM_LOW_SCHEDULE_NODE_FLAG_REGISTER_STAGE = 1u << 14,
 };
 typedef uint16_t loom_low_schedule_node_flags_t;
 
@@ -200,8 +202,8 @@ enum loom_low_schedule_flag_bits_e {
   LOOM_LOW_SCHEDULE_FLAG_HAS_LOWERED_SPILL_TRAFFIC = 1u << 8,
   // Reconciles private setup ownership after required-register exhaustion.
   LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_SETUP = 1u << 9,
-  // Select the earliest dependency-ready instruction in rescheduled blocks,
-  // still scoring it for issue timing and physical resource demand.
+  // Select in dependency-ready source order, completing incremental register
+  // staging eagerly. Still score issue timing and physical resource demand.
   LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER = 1u << 10,
   // Records whether each block fits its register budgets in source order.
   LOOM_LOW_SCHEDULE_FLAG_RETAIN_SOURCE_REGISTER_FIT = 1u << 11,

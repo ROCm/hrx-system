@@ -4,7 +4,8 @@ kernel.def @matrix_panel_reuse() {
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
 } launch(%input_arg: buffer, %output_arg: buffer) {
-  %input, %output = buffer.assume.alignment %input_arg, %output_arg {minimum_alignment = 64} : buffer, buffer
+  %independent_input, %independent_output = buffer.assume.noalias %input_arg, %output_arg : buffer, buffer
+  %input, %output = buffer.assume.alignment %independent_input, %independent_output {minimum_alignment = 64} : buffer, buffer
   %origin = index.constant 0 : offset
   %extent = index.constant 8 : index
   %unsigned = encoding.define #encoding.u8<payload_elements=64, payload_packing=target_fragment, payload_registers=16> : encoding<schema>
@@ -13,7 +14,20 @@ kernel.def @matrix_panel_reuse() {
   %left0 = vector.load %panels[0] : view<256xi8> -> vector<64xi8>
   %left1 = vector.load %panels[64] : view<256xi8> -> vector<64xi8>
   %right0 = vector.load %panels[128] : view<256xi8> -> vector<64xi8>
-  %right1 = vector.load %panels[192] : view<256xi8> -> vector<64xi8>
+  // The smaller 8 x 8 RHS fits in an ordinary vector register on both
+  // cores. Assemble it from a stream of two-row vectors.
+  %pieces = buffer.view %input[%origin] : buffer -> view<4x4x16xi8>
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %pairs = index.constant 4 : index
+  %ahead = index.constant 2 : index
+  %empty = vector.splati 0 : vector<4x16xi8>
+  %table = scf.for %i = [%begin to %pairs step %unit](%rows = %empty : vector<4x16xi8>) -> (vector<4x16xi8>) pipeline(%ahead) unroll {
+    %pair = vector.load %pieces[3, %i, 0] : view<4x4x16xi8> -> vector<16xi8>
+    %next = vector.insert %pair into %rows[%i] : vector<16xi8>, vector<4x16xi8>
+    scf.yield %next : vector<4x16xi8>
+  }
+  %right1 = vector.bitcast %table : vector<4x16xi8> to vector<64xi8>
   %a0 = vector.fragment<lhs> %left0 shape [%extent, %extent] : vector<64xi8>
   %a1 = vector.fragment<lhs> %left1 shape [%extent, %extent] using {schema = %unsigned : encoding<schema>} : vector<64xi8>
   %b0 = vector.fragment<rhs> %right0 shape [%extent, %extent] : vector<64xi8>

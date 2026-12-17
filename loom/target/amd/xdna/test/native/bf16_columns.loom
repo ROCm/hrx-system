@@ -1,3 +1,28 @@
+config.def @read_ahead = 2 : index
+
+// The first panel is already packed. The second is stored as corrections to
+// the first. Form its rows while filling the inactive weight bank.
+func.def inline @corrected(%weights: buffer, %ahead: index) -> (vector<2048xbf16>) {
+  %origin = index.constant 0 : offset
+  %parts = buffer.view %weights[%origin] : buffer -> view<2x32x64xbf16>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %end = index.constant 32 : index
+  %empty = vector.splatf 0.0 : vector<32x64xbf16>
+  %rows = scf.for %i = [%begin to %end step %step](%bank = %empty : vector<32x64xbf16>) -> (vector<32x64xbf16>) pipeline(%ahead) unroll {
+    %base = vector.load %parts[0, %i, 0] : view<2x32x64xbf16> -> vector<64xbf16>
+    %delta = vector.load %parts[1, %i, 0] : view<2x32x64xbf16> -> vector<64xbf16>
+    %x = vector.extf %base : vector<64xbf16> to vector<64xf32>
+    %y = vector.extf %delta : vector<64xbf16> to vector<64xf32>
+    %sum = vector.addf<afn> %x, %y : vector<64xf32>
+    %coefficients = vector.fptrunc %sum : vector<64xf32> to vector<64xbf16>
+    %next = vector.insert %coefficients into %bank[%i] : vector<64xbf16>, vector<32x64xbf16>
+    scf.yield %next : vector<32x64xbf16>
+  }
+  %data = vector.bitcast %rows : vector<32x64xbf16> to vector<2048xbf16>
+  func.return %data : vector<2048xbf16>
+}
+
 // Two rows share each column panel. One starts at zero, the other extends
 // independent FP32 sums. The second panel changes both sets of inputs.
 func.def inline @extend(%step: index, %weights: buffer, %input: buffer, %first: vector<64xf32>, %second: vector<64xf32>) -> (vector<64xf32>, vector<64xf32>) {
@@ -8,7 +33,15 @@ func.def inline @extend(%step: index, %weights: buffer, %input: buffer, %first: 
   %schema = encoding.define #encoding.bf16<payload_elements=2048, payload_packing=target_fragment, payload_registers=1024> : encoding<schema>
   %panels = buffer.view %weights[%origin] : buffer -> view<2x2048xbf16>
   %rows = buffer.view %input[%origin] : buffer -> view<2x2x32xbf16>
-  %data = vector.load %panels[%step, 0] : view<2x2048xbf16> -> vector<2048xbf16>
+  %second_panel = index.cmp eq, %step, %m : index
+  %data = scf.if %second_panel -> (vector<2048xbf16>) {
+    %ahead = config.get @read_ahead : index
+    %decoded = func.call @corrected(%weights, %ahead) : (buffer, index) -> (vector<2048xbf16>)
+    scf.yield %decoded : vector<2048xbf16>
+  } else {
+    %direct = vector.load %panels[0, 0] : view<2x2048xbf16> -> vector<2048xbf16>
+    scf.yield %direct : vector<2048xbf16>
+  }
   %panel = vector.fragment<rhs> %data shape [%k, %n] using {schema = %schema : encoding<schema>} : vector<2048xbf16>
   %x = vector.load %rows[%step, 0, 0] : view<2x2x32xbf16> -> vector<32xbf16>
   %y = vector.load %rows[%step, 1, 0] : view<2x2x32xbf16> -> vector<32xbf16>
@@ -60,7 +93,14 @@ func.def @reference(%weights: buffer, %input: buffer, %output: buffer) {
         %step = index.div %i, %width : index
         %term = index.rem %i, %width : index
         %a = view.load %rows[%step, %row, %term] : view<2x2x32xbf16> -> bf16
-        %b = view.load %panels[%step, %col, %term] : view<2x64x32xbf16> -> bf16
+        %base = view.load %panels[0, %col, %term] : view<2x64x32xbf16> -> bf16
+        %delta = view.load %panels[1, %col, %term] : view<2x64x32xbf16> -> bf16
+        %bf = scalar.extf %base : bf16 to f32
+        %df = scalar.extf %delta : bf16 to f32
+        %combined = scalar.addf %bf, %df : f32
+        %corrected = scalar.fptrunc %combined : f32 to bf16
+        %second = index.cmp eq, %step, %c1 : index
+        %b = scf.select %second, %corrected, %base : bf16
         %x = scalar.extf %a : bf16 to f32
         %y = scalar.extf %b : bf16 to f32
         %product = scalar.mulf %x, %y : f32

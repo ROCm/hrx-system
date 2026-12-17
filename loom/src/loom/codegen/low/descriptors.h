@@ -671,6 +671,9 @@ typedef uint32_t loom_low_instruction_class_flags_t;
 // Descriptor moves device memory directly to workgroup memory through a DMA
 // path that also advances a target vector issue stream.
 #define LOOM_LOW_INSTRUCTION_CLASS_FLAG_LDSDMA ((uint32_t)1u << 26)
+// Descriptor transfers a register payload into part of a staging bank.
+// Completing the transfer releases payload storage before the bank is full.
+#define LOOM_LOW_INSTRUCTION_CLASS_FLAG_REGISTER_STAGE ((uint32_t)1u << 27)
 
 typedef struct loom_low_reg_class_t {
   // String-pool reference for the stable register-class name, or

@@ -174,6 +174,68 @@ starts one row at zero and continues another from memory. The matrix
 unit reduces products in its native order. For arbitrary inputs,
 rounding can differ from a scalar loop that adds one term at a time.
 
+#### Compute a panel while filling the weight bank
+
+When weights need decoding, each worker can assemble the operand directly
+from the vectors it computes. Keep the compressed input in SRAM. In a
+fully unrolled loop, produce one 128-byte vector at a time and insert it
+at its position in the panel. For BF16, one such vector holds two columns
+of 32 terms. For signed and unsigned byte or nibble weights it holds 128
+packed bytes. The bank takes 32 of these vectors in column order.
+
+The [BF16 projection](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/bf16_columns.loom)
+uses the first panel directly. To build the second, it adds a correction
+to each coefficient in FP32, then rounds once to BF16. Its loop carries
+the shape of the whole panel.
+
+```loom
+%rows = scf.for %i = [%begin to %end step %step](%bank = %empty : vector<32x64xbf16>) -> (vector<32x64xbf16>) pipeline(%ahead) unroll {
+  %base = vector.load %parts[0, %i, 0] : view<2x32x64xbf16> -> vector<64xbf16>
+  %delta = vector.load %parts[1, %i, 0] : view<2x32x64xbf16> -> vector<64xbf16>
+  %x = vector.extf %base : vector<64xbf16> to vector<64xf32>
+  %y = vector.extf %delta : vector<64xbf16> to vector<64xf32>
+  %sum = vector.addf<afn> %x, %y : vector<64xf32>
+  %coefficients = vector.fptrunc %sum : vector<64xf32> to vector<64xbf16>
+  %next = vector.insert %coefficients into %bank[%i] : vector<64xbf16>, vector<32x64xbf16>
+  scf.yield %next : vector<32x64xbf16>
+}
+%data = vector.bitcast %rows : vector<32x64xbf16> to vector<2048xbf16>
+%weights = vector.fragment<rhs> %data shape [%k, %n] using {schema = %schema : encoding<schema>} : vector<2048xbf16>
+```
+
+Fill all the rows and give the flat payload one RHS consumer. A
+`vector.concat<0>` of the 32 pieces expresses the same construction.
+The worker can release each vector register after writing its piece to
+the inactive bank, ZA. One activation makes the completed matrix
+available in ZB for all the multiplies that use it. There is no
+intermediate buffer for the expanded panel. If a runtime branch chooses
+between prepacked and computed weights, attach the RHS interpretation
+inside each branch and yield the fragment. The
+[integer projection](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_columns.loom)
+uses this form.
+
+The caller passes `%ahead` as an index. It must be known when the
+worker is compiled. Depth one is the serial control. Larger depths
+let the worker fetch later inputs from SRAM while decoding the current
+pair of columns. The pipeline that brings pages from DRAM has its own
+buffering and synchronization. When the input and output buffers are
+disjoint, declare that with `buffer.assume.noalias` so the compiler
+can stage the input before the loop.
+
+```sh
+loom-test bf16_columns.loom --device=xdna --config=read_ahead=2
+loom-compile bf16_columns.loom --root=@project --target=amd.xdna.aie4:1x6 \
+  --config=read_ahead=2 --output=projection.xdna \
+  --compile-report=text-summary --compile-report-output=projection.txt
+```
+
+Compare worker time and `spill_traffic_lowerings` across depths.
+Extra rows in flight compete for the registers used by the decoder and
+accumulators. The final `spills` count can be zero even after allocation
+has inserted stores and reloads. See
+[tuning loop schedules](../workflows/tune-loop-schedules.md) for how to
+pass a depth per instantiation.
+
 ### Scaling integer results
 
 On both cores, `scalar.sitofp` and `vector.sitofp` convert signed `i8`,
