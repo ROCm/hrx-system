@@ -15,12 +15,19 @@ package(
 iree_runtime_cc_benchmark(
     name = "comprehensive_benchmark",
     srcs = ["comprehensive_benchmark.cc"],
+    # Exercise each shared benchmark body once on the small model's own text.
+    args = [
+        "--tokenizer_json=$(rootpath //runtime/src/iree/tokenizer/testdata:bpe_bytelevel_minimal.json)",
+        "--ascii_text=$(rootpath //runtime/src/iree/tokenizer/testdata:bpe_bytelevel_minimal.json)",
+        "--benchmark_filter=BM_ASCII_|BM_State",
+    ],
+    data = ["//runtime/src/iree/tokenizer/testdata:bpe_bytelevel_minimal.json"],
     deps = [
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/base/tooling:flags",
+        "//runtime/src/iree/io:file_handle",
         "//runtime/src/iree/tokenizer",
-        "//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
-        "//runtime/src/iree/tokenizer/format/tiktoken",
+        "//runtime/src/iree/tokenizer/testing:model_file",
     ],
 )
