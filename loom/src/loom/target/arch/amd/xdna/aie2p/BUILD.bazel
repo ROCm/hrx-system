@@ -136,12 +136,10 @@ loom_cc_library(
     srcs = [
         "legalization.c",
         "legalization_float.c",
-        "legalization_table.c",
     ],
     hdrs = [
         "legalization.h",
         "legalization_float.h",
-        "legalization_table.h",
     ],
     deps = [
         ":gather",
@@ -155,6 +153,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_decode",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_memory",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_scalarization",
+        "//loom/src/loom/target/arch/amd/xdna/aie:vector_table",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/descriptors:core",
         "//loom/src/loom/transforms/math:legalize",
         "//loom/src/loom/transforms/scalar:multiply_add",

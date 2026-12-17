@@ -9,6 +9,7 @@
 
 #include "iree/base/api.h"
 #include "loom/target/legalization.h"
+#include "loom/transforms/vector/packet_plan.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -71,17 +72,17 @@ iree_status_t loom_vector_packet_legalize_dynamic_slice(
     const loom_vector_packet_consumer_materializer_t* consumer_materializer,
     bool* out_rewritten);
 
-// Packetizes a rank-one table lookup over the common lane interval supported
-// by both its index and result element types. The table remains one captured
+// Packetizes a rank-one table lookup using the common index and result shape
+// from loom_vector_packet_table_lookup_shape. The table remains one captured
 // SSA value. Existing index values supply static slices while decomposable
 // index producers stream packet by packet. Shared index snapshots whose
 // direct packet fanout exceeds the static expansion bound are first reified
 // in private storage for independent consumer packetization. Returns false
-// through |out_rewritten| when neither carrier needs splitting or the packet
-// plan has no bounded representation.
+// through |out_rewritten| when the packet plan has no bounded representation.
 iree_status_t loom_vector_packet_legalize_table_lookup(
     loom_target_legalization_context_t* context, loom_op_t* op,
-    const loom_target_vector_packet_policy_t* policy, bool* out_rewritten);
+    const loom_target_vector_packet_policy_t* policy,
+    loom_vector_packet_shape_t shape, bool* out_rewritten);
 
 // Packetizes a dense vector load into target-admitted native widths and
 // concatenates the packets into the original logical vector. Returns false

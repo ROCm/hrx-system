@@ -24,6 +24,7 @@ from loom.target.contracts import (
     Scalar,
     SourceValueKind,
     TypePattern,
+    ValueProject,
     ValueRef,
     Vector,
 )
@@ -32,6 +33,34 @@ from loom.target.low_descriptors import Descriptor
 _RESULT = ValueRef.result("result")
 _SOURCE = ValueRef.operand("source")
 _INDEX = ValueRef.operand("indices")
+
+
+def table_broadcast_rule(
+    descriptor: Descriptor, elements: tuple[str, ...], lane_count: int
+) -> DescriptorRule:
+    """Broadcast one statically known table lane to the whole result packet."""
+    payload = Vector(
+        elements, minimum_static_elements=1, maximum_static_elements=lane_count
+    )
+    return DescriptorRule(
+        source_op=vector.vector_table_lookup,
+        descriptor=descriptor,
+        guards=(
+            Guard.value_type("table", payload),
+            Guard.value_type("result", payload),
+            Guard.value_exact_i64("indices"),
+            Guard.value_i64_range("indices", 0, lane_count - 1),
+        ),
+        emit=(
+            EmitDescriptorOp(
+                descriptor=descriptor,
+                operands={"s1": ValueRef.operand("table")},
+                results={"dst": ValueRef.result("result")},
+                immediates={"idx": ValueProject.exact_i64("indices")},
+                form=DescriptorEmitForm.OP,
+            ),
+        ),
+    )
 
 
 def nibble_unpack_guards(width: int, pair: bool) -> tuple[Guard, ...]:

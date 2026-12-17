@@ -16,6 +16,7 @@
 #include "loom/target/arch/amd/xdna/aie/vector_decode.h"
 #include "loom/target/arch/amd/xdna/aie/vector_memory.h"
 #include "loom/target/arch/amd/xdna/aie/vector_scalarization.h"
+#include "loom/target/arch/amd/xdna/aie/vector_table.h"
 #include "loom/target/arch/amd/xdna/aie4/core_contract.h"
 #include "loom/target/arch/amd/xdna/aie4/core_contract_lower_rules.h"
 #include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
@@ -450,6 +451,47 @@ static iree_status_t loom_aie4_legalize_remainder(
                                          out_result);
 }
 
+// Short f32 values occupy Y registers for floating arithmetic. Select their
+// raw words in X registers so each intermediate uses only the live half.
+static iree_status_t loom_aie4_legalize_f32_table(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  loom_rewriter_t* rewriter = context->rewriter;
+  loom_builder_t* builder = &rewriter->builder;
+  loom_builder_set_before(builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  const loom_value_id_t input = loom_vector_table_lookup_table(op);
+  const loom_type_t table = loom_module_value_type(context->module, input);
+  const loom_type_t result = loom_module_value_type(
+      context->module, loom_vector_table_lookup_result(op));
+  loom_type_t words = table;
+  words.header =
+      loom_type_make_header(LOOM_TYPE_VECTOR, LOOM_SCALAR_TYPE_I32,
+                            loom_type_rank(table), loom_type_flags(table));
+  loom_type_t packet = result;
+  packet.header =
+      loom_type_make_header(LOOM_TYPE_VECTOR, LOOM_SCALAR_TYPE_I32,
+                            loom_type_rank(result), loom_type_flags(result));
+  loom_op_t* bits = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(builder, input, table, words,
+                                                 op->location, &bits));
+  loom_op_t* lookup = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_table_lookup_build(
+      builder, loom_vector_bitcast_result(bits),
+      loom_vector_table_lookup_indices(op), packet, op->location, &lookup));
+  IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
+      builder, loom_vector_table_lookup_result(lookup), packet, result,
+      op->location, &bits));
+  const loom_value_id_t replacement = loom_vector_bitcast_result(bits);
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &replacement, 1, checkpoint));
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
+  out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
+  return iree_ok_status();
+}
+
 static const loom_target_legalizer_rule_t kCoreRules[] = {
     LOOM_MATH_ENCODED_EXTREMA_RULES(SCALAR, LOOM_SCALAR_TYPE_SET_FLOAT),
     LOOM_MATH_ENCODED_EXTREMA_RULES(VECTOR, LOOM_SCALAR_TYPE_SET_FLOAT),
@@ -457,6 +499,11 @@ static const loom_target_legalizer_rule_t kCoreRules[] = {
         LOOM_SCALAR_TYPE_SET_FLOAT, loom_math_match_extremum_reduction),
     {.root_kind = LOOM_OP_VECTOR_DECODE,
      .legalize = loom_aie_legalize_vector_decode},
+    {.root_kind = LOOM_OP_VECTOR_TABLE_LOOKUP,
+     .first_operand_element_types = LOOM_SCALAR_TYPE_SET_F32,
+     .legalize = loom_aie4_legalize_f32_table},
+    {.root_kind = LOOM_OP_VECTOR_TABLE_LOOKUP,
+     .legalize = loom_aie_legalize_vector_table_lookup},
     {.root_kind = LOOM_OP_VECTOR_REMF,
      .legalize = loom_aie4_legalize_remainder},
     LOOM_AIE_LANE_RULE(CTLZI, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD, arithmetic),

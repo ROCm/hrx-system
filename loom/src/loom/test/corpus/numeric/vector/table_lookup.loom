@@ -1,0 +1,125 @@
+// Decode every nibble pair with a 16-byte palette. A second lookup uses
+// the low nibble of each pair to select an FP32 coefficient. The scalar
+// reference copies the coefficient bits, including arbitrary NaN payloads.
+func.def @decode(%payload: buffer, %palette: buffer, %coefficients: buffer, %decoded: buffer, %selected: buffer) {
+  %a, %b, %c, %d, %e = buffer.assume.noalias %payload, %palette, %coefficients, %decoded, %selected : buffer, buffer, buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %packed = buffer.view %a[%origin] : buffer -> view<8x32xi8>
+  %levels = buffer.view %b[%origin] : buffer -> view<16xi8>
+  %scales = buffer.view %c[%origin] : buffer -> view<16xf32>
+  %values = buffer.view %d[%origin] : buffer -> view<8x64xi8>
+  %weights = buffer.view %e[%origin] : buffer -> view<8x32xf32>
+  %table = vector.load %levels[0] : view<16xi8> -> vector<16xi8>
+  %factors = vector.load %scales[0] : view<16xf32> -> vector<16xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 8 : index
+  %stride = index.constant 1 : index
+  %mask = vector.splati 15 : vector<32xi8>
+  scf.for %row = [%begin to %end step %stride] {
+    %bytes = vector.load %packed[%row, 0] : view<8x32xi8> -> vector<32xi8>
+    %indices = vector.bitunpacku<4> %bytes : vector<32xi8> -> vector<64xi8>
+    %result = vector.table.lookup %table[%indices] : vector<16xi8>, vector<64xi8> -> vector<64xi8>
+    vector.store %result, %values[%row, 0] : vector<64xi8>, view<8x64xi8>
+    %low = vector.andi %bytes, %mask : vector<32xi8>
+    %gain = vector.table.lookup %factors[%low] : vector<16xf32>, vector<32xi8> -> vector<32xf32>
+    vector.store %gain, %weights[%row, 0] : vector<32xf32>, view<8x32xf32>
+  }
+  func.return
+}
+
+func.def @reference(%payload: buffer, %palette: buffer, %coefficients: buffer, %decoded: buffer, %selected: buffer) {
+  %origin = index.constant 0 : offset
+  %packed = buffer.view %payload[%origin] : buffer -> view<256xi8>
+  %levels = buffer.view %palette[%origin] : buffer -> view<16xi8>
+  %scales = buffer.view %coefficients[%origin] : buffer -> view<16xi32>
+  %values = buffer.view %decoded[%origin] : buffer -> view<256x2xi8>
+  %weights = buffer.view %selected[%origin] : buffer -> view<256xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 256 : index
+  %stride = index.constant 1 : index
+  %mask = scalar.constant 15 : i32
+  %shift = scalar.constant 4 : i32
+  scf.for %i = [%begin to %end step %stride] {
+    %byte = view.load %packed[%i] : view<256xi8> -> i8
+    %bits = scalar.extui %byte : i8 to i32
+    %first = scalar.andi %bits, %mask : i32
+    %second = scalar.shrui %bits, %shift : i32
+    %low = index.cast %first : i32 to index
+    %high = index.cast %second : i32 to index
+    %l = view.load %levels[%low] : view<16xi8> -> i8
+    %h = view.load %levels[%high] : view<16xi8> -> i8
+    %gain = view.load %scales[%low] : view<16xi32> -> i32
+    view.store %l, %values[%i, 0] : i8, view<256x2xi8>
+    view.store %h, %values[%i, 1] : i8, view<256x2xi8>
+    view.store %gain, %weights[%i] : i32, view<256xi32>
+  }
+  func.return
+}
+
+check.scenario @packed_pair_lookups {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %bytes = check.generate.iota offset(-128) step(1) : tensor<256xi8>
+    %levels = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<16xi8>
+    %scales = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<16xi32>
+    %values = check.generate.fill value(0) : tensor<512xi8>
+    %weights = check.generate.fill value(0) : tensor<256xi32>
+    check.compare<@decode, @reference>(%bytes, %levels, %scales, %values, %weights) : (tensor<256xi8>, tensor<16xi8>, tensor<16xi32>, tensor<512xi8>, tensor<256xi32>) -> () {
+      check.expect.bitwise actual(%values) expected(%values) : tensor<512xi8>
+      check.expect.bitwise actual(%weights) expected(%weights) : tensor<256xi32>
+    }
+  }
+  check.return
+}
+
+// A 128-bit enable mask and 71 independent indices exercise both halves
+// of the mask. The odd result must keep lane order and leave byte 71 alone.
+func.def @filter(%payload: buffer, %flags: buffer, %enabled: buffer) {
+  %a, %b, %c = buffer.assume.noalias %payload, %flags, %enabled : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %indices = buffer.view %a[%origin] : buffer -> view<72xi8>
+  %table = buffer.view %b[%origin] : buffer -> view<128xi8>
+  %out = buffer.view %c[%origin] : buffer -> view<72xi8>
+  %bytes = vector.load %indices[0] : view<72xi8> -> vector<71xi8>
+  %mask = vector.splati 127 : vector<71xi8>
+  %codes = vector.andi %bytes, %mask : vector<71xi8>
+  %values = vector.load %table[0] : view<128xi8> -> vector<128xi8>
+  %disabled = vector.splati 0 : vector<128xi8>
+  %bits = vector.cmpi ne, %values, %disabled : vector<128xi8> -> vector<128xi1>
+  %selected = vector.table.lookup %bits[%codes] : vector<128xi1>, vector<71xi8> -> vector<71xi1>
+  %result = vector.extui %selected : vector<71xi1> to vector<71xi8>
+  vector.store %result, %out[0] : vector<71xi8>, view<72xi8>
+  func.return
+}
+
+func.def @filter_reference(%payload: buffer, %flags: buffer, %enabled: buffer) {
+  %origin = index.constant 0 : offset
+  %indices = buffer.view %payload[%origin] : buffer -> view<72xi8>
+  %table = buffer.view %flags[%origin] : buffer -> view<128xi8>
+  %out = buffer.view %enabled[%origin] : buffer -> view<72xi8>
+  %begin = index.constant 0 : index
+  %stride = index.constant 1 : index
+  %end = index.constant 71 : index
+  %mask = scalar.constant 127 : i8
+  scf.for %i = [%begin to %end step %stride] {
+    %value = view.load %indices[%i] : view<72xi8> -> i8
+    %code = scalar.andi %value, %mask : i8
+    %lane = index.cast %code : i8 to index
+    %bit = view.load %table[%lane] : view<128xi8> -> i8
+    view.store %bit, %out[%i] : i8, view<72xi8>
+  }
+  func.return
+}
+
+check.scenario @predicate_lookup {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %indices = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<72xi8>
+    %flags = check.generate.random.uniform seed(%seed) range(0 to 1) : tensor<128xi8>
+    %enabled = check.generate.fill value(2) : tensor<72xi8>
+    check.compare<@filter, @filter_reference>(%indices, %flags, %enabled) : (tensor<72xi8>, tensor<128xi8>, tensor<72xi8>) -> () {
+      check.expect.bitwise actual(%enabled) expected(%enabled) : tensor<72xi8>
+    }
+  }
+  check.return
+}

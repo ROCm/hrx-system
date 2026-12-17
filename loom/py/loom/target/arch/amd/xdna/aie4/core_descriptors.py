@@ -725,6 +725,18 @@ _OPERATIONS = (
     ),
     *(
         Operation(
+            f"vextbcst.{width}{suffix}",
+            f"VEXTBCST_{width}_vec_extract_broadcast_imm",
+            (Register("dst", "x", part),),
+            (Register("s1", "x", part),),
+            register_transfer=True,
+        )
+        for width, _, _, _ in _SCALAR_TRANSFERS
+        for suffix, part in (("", None), (".y.low", 0))
+        if part is None or width == 32
+    ),
+    *(
+        Operation(
             f"vextract.{width}{suffix}",
             f"VEXTRACT_{width}_vec_extract_{kind}_vaddSign0",
             (Register("dst", scalar_bank),),

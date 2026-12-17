@@ -19,6 +19,7 @@ from loom.target.arch.amd.xdna.aie.lanes import (
     extract_immediate,
     nibble_unpack_guards,
     pair_extracts,
+    table_broadcast_rule,
     view_extracts,
     view_inserts,
 )
@@ -1252,6 +1253,10 @@ def lane_rules(descriptor, payloads):
         lanes = 512 // width
         paired_stream = "f32" in elements
         packets = paired if paired_stream else ordinary
+        suffix = ".y.low" if paired_stream else ""
+        yield table_broadcast_rule(
+            descriptor(f"vextbcst.{width}{suffix}"), elements, lanes
+        )
         yield from packets.slices(elements, size, 2 * lanes)
         yield from packets.dynamic_slices(
             elements,

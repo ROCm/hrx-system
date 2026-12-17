@@ -558,3 +558,34 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @wrapping_wo
   %wrapped = vshuffle.x %10, %11, %7
   return %wrapped
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Each leaf of the selection tree broadcasts a single lane. FP32 arithmetic
+// uses a register pair even when only the low register carries live lanes.
+func.def target(@core) @broadcast_table_lanes(%bytes: vector<64xi8>, %halves: vector<32xbf16>, %words: vector<16xi32>, %floats: vector<16xf32>, %wide: vector<8xi64>) -> (vector<8xi8>, vector<8xbf16>, vector<8xi32>, vector<8xf32>, vector<8xi64>) {
+  %a = vector.splati 63 : vector<8xi8>
+  %b = vector.splati 31 : vector<8xi8>
+  %c = vector.splati 15 : vector<8xi8>
+  %d = vector.splati 7 : vector<8xi8>
+  %byte = vector.table.lookup %bytes[%a] : vector<64xi8>, vector<8xi8> -> vector<8xi8>
+  %half = vector.table.lookup %halves[%b] : vector<32xbf16>, vector<8xi8> -> vector<8xbf16>
+  %word = vector.table.lookup %words[%c] : vector<16xi32>, vector<8xi8> -> vector<8xi32>
+  %float = vector.table.lookup %floats[%c] : vector<16xf32>, vector<8xi8> -> vector<8xf32>
+  %last = vector.table.lookup %wide[%d] : vector<8xi64>, vector<8xi8> -> vector<8xi64>
+  func.return %byte, %half, %word, %float, %last : vector<8xi8>, vector<8xbf16>, vector<8xi32>, vector<8xf32>, vector<8xi64>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @broadcast_table_lanes(%bytes: reg<aie4.x>, %halves: reg<aie4.x>, %words: reg<aie4.x>, %floats: reg<aie4.x x2>, %wide: reg<aie4.x>) -> (reg<aie4.x>, reg<aie4.x>, reg<aie4.x>, reg<aie4.x x2>, reg<aie4.x>) asm {
+  %byte = vextbcst.8 %bytes, 63
+  %half = vextbcst.16 %halves, 31
+  %word = vextbcst.32 %words, 15
+  %float = vextbcst.32.y.low %floats, 15
+  %last = vextbcst.64 %wide, 7
+  return %byte, %half, %word, %float, %last
+}
