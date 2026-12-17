@@ -26,6 +26,18 @@ extern "C" {
 // Keep short runs of independent native transfers in one scheduling region.
 #define LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT 4u
 
+// Dynamic windows also materialize one constant/add pair for every packet
+// after the first. The wider bound covers a 64-lane predicate snapshot feeding
+// signed and unsigned 64-bit consumers while keeping malformed or enormous
+// aggregate types from expanding without limit.
+#define LOOM_VECTOR_PACKET_DYNAMIC_WINDOW_OP_LIMIT 384u
+
+static inline bool loom_vector_packet_private_staging_allowed(
+    const loom_target_vector_packet_policy_t* policy) {
+  return !iree_any_bit_set(
+      policy->flags, LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING);
+}
+
 typedef struct loom_vector_packet_shape_t {
   // Number of logical lanes in every vector carried by the producer graph.
   uint32_t lane_count;
@@ -335,10 +347,6 @@ iree_status_t loom_vector_packet_classify_memory_loads(
 bool loom_vector_packet_can_materialize(
     const loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape);
-
-bool loom_vector_packet_store_can_interleave(
-    const loom_vector_packetization_t* packetization,
-    const loom_vector_memory_footprint_t* store_footprint);
 
 #ifdef __cplusplus
 }  // extern "C"

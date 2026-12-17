@@ -24,6 +24,30 @@
 #include "loom/transforms/vector/packet_load.h"
 #include "loom/util/fact_vector_partition.h"
 
+iree_status_t loom_vector_packet_build_dynamic_slice(
+    loom_builder_t* builder, const loom_vector_packet_shape_t* shape,
+    loom_value_id_t origin, uint32_t chunk_index, loom_location_id_t location,
+    loom_vector_packet_slice_t* out_slice) {
+  const uint32_t offset = chunk_index * shape->chunk_lane_count;
+  if (offset) {
+    const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
+    loom_op_t* constant_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_index_constant_build(
+        builder, loom_attr_i64(offset), index_type, location, &constant_op));
+    loom_op_t* add_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_index_add_build(
+        builder, origin, loom_index_constant_result(constant_op), index_type,
+        location, &add_op));
+    origin = loom_index_add_result(add_op);
+  }
+  *out_slice = (loom_vector_packet_slice_t){
+      .dynamic_lane_offset = origin,
+      .lane_count =
+          iree_min(shape->lane_count - offset, shape->chunk_lane_count),
+  };
+  return iree_ok_status();
+}
+
 // Intersects a dynamic lane offset's retained facts with the source vector's
 // valid packet starts. Divisibility facts remove starts the offset cannot take,
 // keeping register-authored packet selection proportional to the actual loop

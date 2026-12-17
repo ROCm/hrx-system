@@ -9,7 +9,6 @@
 #include <string.h>
 
 #include "loom/analysis/motion.h"
-#include "loom/analysis/view_regions.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ir/scalar_type.h"
@@ -1976,82 +1975,6 @@ bool loom_vector_packet_can_materialize(
           packet_lane_count % shape->chunk_lane_count != 0) {
         return false;
       }
-    }
-  }
-  return true;
-}
-
-static bool loom_vector_packet_footprints_match(
-    const loom_vector_memory_footprint_t* left,
-    const loom_vector_memory_footprint_t* right) {
-  return left->view == right->view &&
-         loom_type_equal(left->vector_type, right->vector_type) &&
-         loom_attribute_equal(&left->static_indices, &right->static_indices) &&
-         left->dynamic_indices.count == right->dynamic_indices.count &&
-         (left->dynamic_indices.count == 0 ||
-          memcmp(left->dynamic_indices.values, right->dynamic_indices.values,
-                 left->dynamic_indices.count * sizeof(loom_value_id_t)) == 0);
-}
-
-static bool loom_vector_packet_views_are_nonconflicting(
-    const loom_target_legalization_context_t* context, loom_value_id_t left,
-    loom_value_id_t right) {
-  loom_value_fact_view_reference_t left_reference = {0};
-  loom_value_fact_view_reference_t right_reference = {0};
-  if (!loom_value_facts_query_view_reference(
-          &context->fact_table->context,
-          loom_value_fact_table_lookup(context->fact_table, left),
-          &left_reference) ||
-      !loom_value_facts_query_view_reference(
-          &context->fact_table->context,
-          loom_value_fact_table_lookup(context->fact_table, right),
-          &right_reference)) {
-    return false;
-  }
-  if (loom_value_fact_reference_origins_are_disjoint(left_reference.origin,
-                                                     right_reference.origin)) {
-    return true;
-  }
-  if (loom_value_fact_restrict_accesses_are_independent(
-          left_reference.restrict_access, right_reference.restrict_access)) {
-    return true;
-  }
-  if (left_reference.root_value_id == LOOM_VALUE_ID_INVALID ||
-      right_reference.root_value_id == LOOM_VALUE_ID_INVALID ||
-      left_reference.root_value_id == right_reference.root_value_id) {
-    return false;
-  }
-  return loom_view_memory_spaces_are_disjoint(left_reference.memory_space,
-                                              right_reference.memory_space) ||
-         (left_reference.alias_scope_id !=
-              LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
-          right_reference.alias_scope_id !=
-              LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
-          left_reference.alias_scope_id != right_reference.alias_scope_id);
-}
-
-bool loom_vector_packet_store_can_interleave(
-    const loom_vector_packetization_t* packetization,
-    const loom_vector_memory_footprint_t* store_footprint) {
-  for (uint32_t i = 0; i < packetization->value_count; ++i) {
-    const loom_vector_packetized_value_t* value = &packetization->values[i];
-    if (value->source_action != LOOM_VECTOR_PACKET_SOURCE_ACTION_MEMORY_LOAD) {
-      continue;
-    }
-    const loom_op_t* op = loom_value_def_op(
-        loom_module_value(packetization->context->module, value->source));
-
-    loom_vector_memory_footprint_t load_footprint = {0};
-    const bool footprint_described = loom_vector_memory_footprint_describe(
-        loom_vector_packet_fact_context(packetization->context),
-        packetization->context->module, op, &load_footprint);
-    IREE_ASSERT_TRUE(footprint_described);
-    if (!loom_vector_packet_footprints_match(&load_footprint,
-                                             store_footprint) &&
-        !loom_vector_packet_views_are_nonconflicting(packetization->context,
-                                                     load_footprint.view,
-                                                     store_footprint->view)) {
-      return false;
     }
   }
   return true;
