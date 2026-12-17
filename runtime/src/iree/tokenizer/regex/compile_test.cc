@@ -75,6 +75,22 @@ TEST(Compile, EmptyPatternFails) {
   EXPECT_EQ(pat.status_code(), IREE_STATUS_INVALID_ARGUMENT);
 }
 
+TEST(Compile, AllocationFailureHasDiagnosticAndNoStorage) {
+  IREE_ALLOCATOR_INLINE_STORAGE(storage, 64);
+  iree_tokenizer_regex_dfa_t dfa;
+  uint8_t* data = nullptr;
+  iree_tokenizer_regex_compile_error_t error;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_tokenizer_regex_compile_and_load(
+          IREE_SV("x+"), IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE,
+          iree_allocator_inline_arena(&storage.header), &dfa, &data, &error));
+  EXPECT_EQ(data, nullptr);
+  EXPECT_EQ(dfa.header, nullptr);
+  ASSERT_NE(error.message, nullptr);
+  EXPECT_STRNE(error.message, "");
+}
+
 TEST(Compile, UnbalancedParenthesis) {
   CompiledPattern pat("(abc");
   EXPECT_FALSE(pat.ok());
