@@ -74,8 +74,8 @@ typedef struct iree_tokenizer_postprocessor_template_t {
 static_assert(sizeof(iree_tokenizer_postprocessor_template_t) <= 64,
               "template must fit in one cache line");
 
-// Returns the total number of special tokens in the template.
-static inline uint8_t iree_tokenizer_postprocessor_template_total_count(
+// The sum must represent all three count bytes even before validation.
+static inline uint32_t iree_tokenizer_postprocessor_template_total_count(
     const iree_tokenizer_postprocessor_template_t* t) {
   return t->prefix_count + t->infix_count + t->suffix_count;
 }
@@ -128,7 +128,7 @@ static inline bool iree_tokenizer_postprocessor_supports_pair(
 // |single_template| is required and specifies the single-sequence template.
 // |pair_template| is optional (NULL if pair encoding is not supported).
 // |flags| controls offset trimming and prefix space behavior.
-// Validates that total piece counts do not exceed MAX_PIECES.
+// Validates the total piece count and nonnegative IDs of all occupied slots.
 // The postprocessor is caller-owned storage (stack or embedded in struct).
 iree_status_t iree_tokenizer_postprocessor_initialize(
     const iree_tokenizer_postprocessor_template_t* single_template,
@@ -188,7 +188,7 @@ static inline void iree_tokenizer_postprocessor_encode_state_initialize(
   memset(out_state, 0, sizeof(*out_state));
   // Cache flags for hot path access.
   out_state->flags = postprocessor->flags;
-  uint8_t total =
+  uint32_t total =
       iree_tokenizer_postprocessor_template_total_count(active_template);
   if (total > 0 || active_template->sequence_a_type_id != 0 ||
       active_template->sequence_b_type_id != 0) {

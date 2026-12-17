@@ -278,7 +278,7 @@ static iree_status_t iree_tokenizer_template_emit_special_token(
     int64_t id_value_int = 0;
     IREE_RETURN_IF_ERROR(iree_json_parse_int64(id_element, &id_value_int));
 
-    uint8_t total = iree_tokenizer_postprocessor_template_total_count(t);
+    uint32_t total = iree_tokenizer_postprocessor_template_total_count(t);
     if (total >= IREE_TOKENIZER_POSTPROCESSOR_MAX_PIECES) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,

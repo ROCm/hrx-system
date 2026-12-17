@@ -16,12 +16,22 @@
 static iree_status_t iree_tokenizer_postprocessor_validate_template(
     const iree_tokenizer_postprocessor_template_t* t,
     const char* template_name) {
-  uint8_t total = iree_tokenizer_postprocessor_template_total_count(t);
+  uint32_t total = iree_tokenizer_postprocessor_template_total_count(t);
   if (total > IREE_TOKENIZER_POSTPROCESSOR_MAX_PIECES) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "postprocessor %s template has %u total pieces (max %u)", template_name,
         (unsigned)total, (unsigned)IREE_TOKENIZER_POSTPROCESSOR_MAX_PIECES);
+  }
+  uint32_t i = 0;
+  while (i < total && t->token_ids[i] >= 0) {
+    ++i;
+  }
+  if (i < total) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "postprocessor %s token %u has negative ID %" PRId32, template_name,
+        (unsigned)i, t->token_ids[i]);
   }
   return iree_ok_status();
 }
@@ -41,7 +51,7 @@ iree_status_t iree_tokenizer_postprocessor_initialize(
   IREE_TRACE_ZONE_BEGIN(z0);
   memset(out_postprocessor, 0, sizeof(*out_postprocessor));
 
-  // Validate template sizes.
+  // Validate both templates before publishing either one.
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_tokenizer_postprocessor_validate_template(single_template,
                                                          "single"));

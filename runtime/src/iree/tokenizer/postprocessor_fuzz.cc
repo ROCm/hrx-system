@@ -32,6 +32,16 @@ static size_t parse_template(const uint8_t* data, size_t size,
     return 0;
   }
 
+  // Exercise admission with raw phase counts as well as valid templates.
+  // Leave the ID arrays zeroed when the requested counts exceed storage.
+  if ((data[3] & 0x80) &&
+      data[0] + data[1] + data[2] > IREE_TOKENIZER_POSTPROCESSOR_MAX_PIECES) {
+    out->prefix_count = data[0];
+    out->suffix_count = data[1];
+    out->infix_count = data[2];
+    return 4;
+  }
+
   // Byte 0: prefix_count (0-7, clamped to max).
   out->prefix_count = data[0] % (IREE_TOKENIZER_POSTPROCESSOR_MAX_PIECES + 1);
   // Byte 1: suffix_count (0 to remaining capacity).
