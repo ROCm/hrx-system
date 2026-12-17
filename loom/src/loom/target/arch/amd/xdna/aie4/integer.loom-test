@@ -475,3 +475,55 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @narrow_shif
   %unsigned = lshl.r %24, %27
   return %left, %signed, %unsigned
 }
+
+// ====
+
+// Each generated iteration replaces its own lane. Repeated operands read
+// that lane from the carried packet, and a uniform divisor stays scalar.
+// RUN: pass target-legalize{mode=final},canonicalize,cse,dce
+aie4.target<core> @core
+
+func.def target(@core) @square_words(%v: vector<16xi32>) -> (vector<16xi32>) {
+  %w = vector.muli %v, %v : vector<16xi32>
+  func.return %w : vector<16xi32>
+}
+
+func.def target(@core) @divmod(%v: vector<4xi64>) -> (vector<4xi64>, vector<4xi64>) {
+  %d = vector.splati 8 : vector<4xi64>
+  %q, %r = vector.divremui %v, %d : vector<4xi64>
+  func.return %q, %r : vector<4xi64>, vector<4xi64>
+}
+
+// ----
+aie4.target<core> @core
+
+func.def target(@core) @square_words(%v: vector<16xi32>) -> (vector<16xi32>) {
+  %9 = index.constant 0 : index
+  %10 = index.constant 1 : index
+  %11 = index.constant 16 : index
+  %w = scf.for %12 = [%9 to %11 step %10](%13 = %v : vector<16xi32>) -> (vector<16xi32>) {
+    %15 = vector.extract %13[%12] : vector<16xi32> -> i32
+    %17 = scalar.muli %15, %15 : i32
+    %18 = vector.insert %17 into %13[%12] : i32, vector<16xi32>
+    scf.yield %18 : vector<16xi32>
+  }
+  func.return %w : vector<16xi32>
+}
+
+func.def target(@core) @divmod(%v: vector<4xi64>) -> (vector<4xi64>, vector<4xi64>) {
+  %d = vector.splati 8 : vector<4xi64>
+  %19 = index.constant 0 : index
+  %20 = index.constant 1 : index
+  %21 = index.constant 4 : index
+  %q, %r = scf.for %22 = [%19 to %21 step %20](%23 = %v : vector<4xi64>, %24 = %d : vector<4xi64>) -> (vector<4xi64>, vector<4xi64>) {
+    %28 = vector.extract %23[%22] : vector<4xi64> -> i64
+    %37 = scalar.constant 3 : i64
+    %38 = scalar.shrui %28, %37 : i64
+    %35 = scalar.constant 7 : i64
+    %36 = scalar.andi %28, %35 : i64
+    %31 = vector.insert %38 into %23[%22] : i64, vector<4xi64>
+    %32 = vector.insert %36 into %24[%22] : i64, vector<4xi64>
+    scf.yield %31, %32 : vector<4xi64>, vector<4xi64>
+  }
+  func.return %q, %r : vector<4xi64>, vector<4xi64>
+}

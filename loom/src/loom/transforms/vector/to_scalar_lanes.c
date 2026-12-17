@@ -657,15 +657,18 @@ static iree_status_t loom_vector_to_scalar_build_mask_range_lane(
       loom_type_scalar(LOOM_SCALAR_TYPE_I1), out_lane);
 }
 
-iree_status_t loom_vector_to_scalar_build_literal_splat_lane(
-    loom_vector_to_scalar_state_t* state, loom_value_id_t* out_lane) {
+iree_status_t loom_vector_to_scalar_build_splat_lane(
+    loom_builder_t* builder, loom_op_t* op, loom_type_t lane_type,
+    loom_value_id_t* out_lane) {
+  if (loom_vector_splat_isa(op)) {
+    *out_lane = loom_vector_splat_scalar(op);
+    return iree_ok_status();
+  }
   const loom_attribute_t value =
-      loom_vector_splati_isa(state->op)
-          ? loom_attr_i64(loom_vector_splati_value(state->op))
-          : loom_attr_f64(loom_vector_splatf_value(state->op));
+      loom_vector_splati_isa(op) ? loom_attr_i64(loom_vector_splati_value(op))
+                                 : loom_attr_f64(loom_vector_splatf_value(op));
   return loom_vector_to_scalar_build_scalar_attr_constant(
-      &state->rewriter->builder, state->result_scalar_type, state->location,
-      value, out_lane);
+      builder, lane_type, op->location, value, out_lane);
 }
 
 iree_status_t loom_vector_to_scalar_build_poison_lane(
@@ -678,13 +681,12 @@ iree_status_t loom_vector_to_scalar_build_poison_lane(
   return iree_ok_status();
 }
 
-static iree_status_t loom_vector_to_scalar_build_generic_lane(
+iree_status_t loom_vector_to_scalar_build_generic_lanes(
     loom_vector_to_scalar_state_t* state,
-    loom_vector_to_scalar_index_list_t indices, loom_value_id_t* out_lane) {
-  loom_value_id_t lane_operands[4] = {0};
+    loom_vector_to_scalar_index_list_t indices, const loom_value_id_t* operands,
+    uint16_t result_count, loom_value_id_t* out_lanes) {
+  loom_value_id_t lane_operands[LOOM_VECTOR_TO_SCALAR_OPERAND_LIMIT];
   const uint16_t operand_count = state->op->operand_count;
-  IREE_ASSERT_LE(operand_count, IREE_ARRAYSIZE(lane_operands));
-  const loom_value_id_t* operands = loom_op_const_operands(state->op);
   for (uint16_t i = 0; i < operand_count; ++i) {
     IREE_RETURN_IF_ERROR(loom_vector_to_scalar_materialize_lane(
         state, operands[i], indices, &lane_operands[i]));
@@ -706,46 +708,34 @@ static iree_status_t loom_vector_to_scalar_build_generic_lane(
     }
     if (loom_type_equal(loom_module_value_type(state->rewriter->module, source),
                         state->result_scalar_type)) {
-      *out_lane = source;
+      *out_lanes = source;
       return iree_ok_status();
     }
   }
 
-  const loom_attribute_t* attrs = loom_op_attrs(state->op);
-  return loom_vector_to_scalar_build_generic_lane_op(
-      state, state->descriptor.lane_op_kind, state->op->instance_flags,
-      lane_operands, operand_count, attrs, state->op->attribute_count,
-      state->result_scalar_type, out_lane);
-}
-
-iree_status_t loom_vector_to_scalar_build_generic_lanes(
-    loom_vector_to_scalar_state_t* state,
-    loom_vector_to_scalar_index_list_t indices, uint16_t result_count,
-    loom_value_id_t* out_lanes) {
-  loom_vector_to_scalar_record_lane_materialized(state);
-  loom_value_id_t lane_operands[4] = {0};
-  const uint16_t operand_count = state->op->operand_count;
-  IREE_ASSERT_LE(operand_count, IREE_ARRAYSIZE(lane_operands));
-  const loom_value_id_t* operands = loom_op_const_operands(state->op);
-  for (uint16_t i = 0; i < operand_count; ++i) {
-    IREE_RETURN_IF_ERROR(loom_vector_to_scalar_materialize_lane(
-        state, operands[i], indices, &lane_operands[i]));
-  }
-
-  loom_type_t* result_types = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_arena_allocate_array(state->rewriter->arena, result_count,
-                                sizeof(*result_types), (void**)&result_types));
-  const loom_value_id_t* results = loom_op_const_results(state->op);
-  for (uint16_t i = 0; i < result_count; ++i) {
-    result_types[i] = loom_vector_to_scalar_lane_type(
-        loom_module_value_type(state->rewriter->module, results[i]));
+  loom_type_t* result_types = &state->result_scalar_type;
+  if (result_count > 1) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        state->rewriter->arena, result_count, sizeof(*result_types),
+        (void**)&result_types));
+    const loom_value_id_t* results = loom_op_const_results(state->op);
+    for (uint16_t i = 0; i < result_count; ++i) {
+      result_types[i] = loom_vector_to_scalar_lane_type(
+          loom_module_value_type(state->rewriter->module, results[i]));
+    }
   }
   return loom_vector_build_scalar_lane(
       &state->rewriter->builder, state->descriptor.lane_op_kind,
       state->op->instance_flags, lane_operands, operand_count,
       loom_op_attrs(state->op), state->op->attribute_count, result_types,
       result_count, state->location, out_lanes);
+}
+
+static iree_status_t loom_vector_to_scalar_build_generic_lane(
+    loom_vector_to_scalar_state_t* state,
+    loom_vector_to_scalar_index_list_t indices, loom_value_id_t* out_lane) {
+  return loom_vector_to_scalar_build_generic_lanes(
+      state, indices, loom_op_const_operands(state->op), 1, out_lane);
 }
 
 typedef iree_status_t (*loom_vector_to_scalar_lane_lowerer_t)(
@@ -1331,28 +1321,11 @@ iree_status_t loom_vector_to_scalar_try_materialize_def_lane(
     return loom_vector_to_scalar_try_literal_lane(
         state, value, def_op, vector_type, indices, out_materialized, out_lane);
   }
-  if (loom_vector_splat_isa(def_op)) {
-    *out_lane = loom_vector_splat_scalar(def_op);
+  if (loom_vector_splat_isa(def_op) || loom_vector_literal_splat_isa(def_op)) {
     *out_materialized = true;
-    return iree_ok_status();
-  }
-  if (loom_vector_literal_splat_isa(def_op)) {
-    loom_vector_to_scalar_state_t def_state = {
-        .pass = state->pass,
-        .statistics = state->statistics,
-        .rewriter = state->rewriter,
-        .op = def_op,
-        .value_checkpoint = state->value_checkpoint,
-        .vector_type = vector_type,
-        .result_scalar_type = loom_vector_to_scalar_lane_type(vector_type),
-        .matrix_fragment_layout = state->matrix_fragment_layout,
-        .rematerialization = state->rematerialization,
-        .location = def_op->location,
-    };
-    IREE_RETURN_IF_ERROR(
-        loom_vector_to_scalar_build_literal_splat_lane(&def_state, out_lane));
-    *out_materialized = true;
-    return iree_ok_status();
+    return loom_vector_to_scalar_build_splat_lane(
+        &state->rewriter->builder, def_op,
+        loom_vector_to_scalar_lane_type(vector_type), out_lane);
   }
   if (loom_vector_poison_isa(def_op)) {
     loom_vector_to_scalar_state_t def_state = {

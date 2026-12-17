@@ -115,12 +115,15 @@ iree_status_t loom_vector_to_scalar_build_lane(
     loom_vector_to_scalar_state_t* state,
     loom_vector_to_scalar_index_list_t indices, loom_value_id_t* out_lane);
 
+// The scalarization relation generator admits up to four fixed operands.
+#define LOOM_VECTOR_TO_SCALAR_OPERAND_LIMIT 4
+
 // Builds all scalar results of one mechanical vector lane program. Operand
 // lanes are materialized once and shared by every result.
 iree_status_t loom_vector_to_scalar_build_generic_lanes(
     loom_vector_to_scalar_state_t* state,
-    loom_vector_to_scalar_index_list_t indices, uint16_t result_count,
-    loom_value_id_t* out_lanes);
+    loom_vector_to_scalar_index_list_t indices, const loom_value_id_t* operands,
+    uint16_t result_count, loom_value_id_t* out_lanes);
 
 // Materializes one logical lane, reusing scalar operands for constructed
 // vectors and selecting between them when the lane indices are dynamic.
@@ -176,8 +179,10 @@ iree_status_t loom_vector_to_scalar_try_materialize_def_lane(
     loom_vector_to_scalar_index_list_t indices, bool* out_materialized,
     loom_value_id_t* out_lane);
 
-iree_status_t loom_vector_to_scalar_build_literal_splat_lane(
-    loom_vector_to_scalar_state_t* state, loom_value_id_t* out_lane);
+iree_status_t loom_vector_to_scalar_build_splat_lane(loom_builder_t* builder,
+                                                     loom_op_t* op,
+                                                     loom_type_t lane_type,
+                                                     loom_value_id_t* out_lane);
 
 iree_status_t loom_vector_to_scalar_build_poison_lane(
     loom_vector_to_scalar_state_t* state, loom_value_id_t* out_lane);
