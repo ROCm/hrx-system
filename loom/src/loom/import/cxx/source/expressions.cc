@@ -44,7 +44,9 @@ std::vector<cxx::ExpressionAST*> complete_default_arguments(
     cxx::TranslationUnit& unit, cxx::ScopeSymbol* scope,
     cxx::FunctionSymbol* function, std::vector<cxx::ExpressionAST*> arguments,
     cxx::SourceLocation location) {
-  if (arguments.size() >= function->parameters().size()) {
+  const auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
+  const size_t parameter_count = signature->parameterTypes().size();
+  if (arguments.size() >= parameter_count) {
     return arguments;
   }
   cxx::List<cxx::ExpressionAST*>* list = nullptr;
@@ -57,6 +59,7 @@ std::vector<cxx::ExpressionAST*> complete_default_arguments(
   checker.setScope(scope);
   checker.append_default_arguments(function, &list, location);
   arguments.clear();
+  arguments.reserve(parameter_count);
   for (auto* argument : cxx::ListView{list}) {
     arguments.push_back(argument);
   }
@@ -76,7 +79,9 @@ std::optional<ArrayCopyInitialization> array_copy_initialization(
     return std::nullopt;
   }
   ArrayCopyInitialization result{expression, constructor, {}};
-  if (result.constructor->parameters().size() > 1) {
+  const auto* signature =
+      cxx::type_cast<cxx::FunctionType>(constructor->type());
+  if (signature->parameterTypes().size() > 1) {
     // Selection belongs to array initialization in the frontend. Complete
     // only its omitted arguments, without repeating overload resolution.
     auto arguments =

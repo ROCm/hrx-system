@@ -217,13 +217,13 @@ std::vector<loom_predicate_t> FunctionContracts::bind(
     return {};
   }
 
-  const auto parameters = function->parameters();
   auto* function_type = cxx::type_cast<cxx::FunctionType>(function->type());
+  const auto& parameters = function_type->parameterTypes();
   std::vector<size_t> parameter_offsets(parameters.size());
   size_t component_count = 0;
   for (size_t ordinal = 0; ordinal < parameters.size(); ++ordinal) {
     parameter_offsets[ordinal] = component_count;
-    auto* type = types.unqualified_value(parameters[ordinal]->type());
+    auto* type = types.unqualified_value(parameters[ordinal]);
     if (signature == FunctionContractSignature::Kernel) {
       const auto* projection = types.kernel_record(type, owner);
       component_count += projection ? projection->types.size() : 1;
@@ -249,8 +249,7 @@ std::vector<loom_predicate_t> FunctionContracts::bind(
     const cxx::Type* root_type = nullptr;
     size_t component_offset = 0;
     if (value.root == RootKind::Parameter) {
-      root_type =
-          types.unqualified_value(parameters[value.parameter_ordinal]->type());
+      root_type = types.unqualified_value(parameters[value.parameter_ordinal]);
       component_offset = parameter_offsets[value.parameter_ordinal];
       if (types.unqualified_value(value.root_type) != root_type) {
         diagnostics_.reject(unit_, value.source,

@@ -869,6 +869,9 @@ class Translator final : private Initialization::Evaluation,
         }
       }
     }
+    if (current_function_.indirect_parameters.empty()) {
+      return returned;
+    }
     auto parameters = current_function_.source->symbol->parameters();
     for (const auto& parameter : current_function_.indirect_parameters) {
       if (parameter.abi == IndirectParameterABI::Value &&
@@ -3976,8 +3979,8 @@ class Translator final : private Initialization::Evaluation,
   };
 
   EvaluatedCallArgument evaluate_call_argument(
-      cxx::ExpressionAST* argument, cxx::ParameterSymbol* parameter,
-      const IndirectParameter* indirect, cxx::AST* owner) {
+      cxx::ExpressionAST* argument, const IndirectParameter* indirect,
+      cxx::AST* owner) {
     if (!indirect) {
       auto value = expression(argument);
       lifetimes_.adopt_temporary_result(argument);
@@ -5265,14 +5268,14 @@ class Translator final : private Initialization::Evaluation,
       std::optional<StorageProjection> destination = std::nullopt) {
     auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
     IREE_ASSERT(signature);
-    auto parameters = function->parameters();
+    const size_t parameter_count = signature->parameterTypes().size();
     auto receiver_abi = receiver ? receiver->abi : ImplicitObjectABI::None;
     auto callee = functions_.declare(function, call, receiver_abi);
     auto indirect_parameters = functions_.indirect_parameters(function);
     if (indirect_parameters.empty() &&
         !(receiver && receiver->target && receiver->target->selection())) {
       std::vector<loom_value_id_t> arguments;
-      for (size_t ordinal = 0; ordinal < parameters.size(); ++ordinal) {
+      for (size_t ordinal = 0; ordinal < parameter_count; ++ordinal) {
         auto* argument = source_arguments.next();
         IREE_ASSERT(argument);
         auto value = expression(argument);
@@ -5293,9 +5296,9 @@ class Translator final : private Initialization::Evaluation,
                               source, destination);
     }
     std::vector<EvaluatedCallArgument> evaluated_arguments;
-    evaluated_arguments.reserve(parameters.size());
+    evaluated_arguments.reserve(parameter_count);
     size_t indirect_index = 0;
-    for (size_t ordinal = 0; ordinal < parameters.size(); ++ordinal) {
+    for (size_t ordinal = 0; ordinal < parameter_count; ++ordinal) {
       const IndirectParameter* indirect = nullptr;
       if (indirect_index < indirect_parameters.size() &&
           indirect_parameters[indirect_index].ordinal == ordinal) {
@@ -5312,8 +5315,7 @@ class Translator final : private Initialization::Evaluation,
       } else {
         auto* argument = source_arguments.next();
         IREE_ASSERT(argument);
-        evaluated = evaluate_call_argument(argument, parameters[ordinal],
-                                           indirect, call);
+        evaluated = evaluate_call_argument(argument, indirect, call);
       }
       evaluated_arguments.push_back(std::move(evaluated));
     }
@@ -5402,10 +5404,10 @@ class Translator final : private Initialization::Evaluation,
     }
     auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
     IREE_ASSERT(signature);
-    auto parameters = function->parameters();
-    const size_t parameter_count =
-        call.argument_count + (call.has_postfix_dummy ? 1u : 0u);
-    IREE_ASSERT(parameters.size() == parameter_count);
+    const auto& parameters = signature->parameterTypes();
+    const size_t parameter_count = parameters.size();
+    IREE_ASSERT(parameter_count ==
+                call.argument_count + (call.has_postfix_dummy ? 1u : 0u));
 
     auto indirect_parameters = functions_.indirect_parameters(function);
     std::array<const IndirectParameter*, 3> indirect_by_ordinal = {};
@@ -5424,9 +5426,8 @@ class Translator final : private Initialization::Evaluation,
     auto evaluate_argument = [&](size_t ordinal) {
       IREE_ASSERT(ordinal < call.argument_count &&
                   !evaluated_arguments[ordinal]);
-      evaluated_arguments[ordinal] =
-          evaluate_call_argument(call.arguments[ordinal], parameters[ordinal],
-                                 indirect_by_ordinal[ordinal], expression);
+      evaluated_arguments[ordinal] = evaluate_call_argument(
+          call.arguments[ordinal], indirect_by_ordinal[ordinal], expression);
     };
 
     switch (call.evaluation_order) {
@@ -5455,7 +5456,7 @@ class Translator final : private Initialization::Evaluation,
     if (call.has_postfix_dummy) {
       const size_t ordinal = call.argument_count;
       IREE_ASSERT(!indirect_by_ordinal[ordinal]);
-      auto type = types_.get(parameters[ordinal]->type(), expression);
+      auto type = types_.get(parameters[ordinal], expression);
       IREE_ASSERT(loom_type_kind(type) == LOOM_TYPE_SCALAR);
       evaluated_arguments[ordinal] = EvaluatedCallArgument{
           .value = Value(scalars_.integer(0, loom_type_element_type(type),
@@ -6087,15 +6088,14 @@ class Translator final : private Initialization::Evaluation,
     // reachable-function discovery so constexpr-only helpers remain source
     // semantics rather than unsupported Loom call signatures.
     auto traits = unit_.typeTraits();
-    bool has_reference = traits.is_reference(signature->returnType());
-    for (auto* parameter : function->parameters()) {
-      if (traits.is_reference(parameter->type())) {
-        has_reference = true;
-        break;
-      }
+    if (!traits.is_arithmetic(expression->type) &&
+        !traits.is_enum(expression->type)) {
+      return std::nullopt;
     }
-    if (!has_reference || (!traits.is_arithmetic(expression->type) &&
-                           !traits.is_enum(expression->type))) {
+    if (!traits.is_reference(signature->returnType()) &&
+        std::ranges::none_of(
+            signature->parameterTypes(),
+            [&](const auto* type) { return traits.is_reference(type); })) {
       return std::nullopt;
     }
     cxx::ASTInterpreter interpreter(&unit_);

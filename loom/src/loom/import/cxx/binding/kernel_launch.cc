@@ -117,23 +117,21 @@ KernelLaunchIntrinsic KernelLaunchIntrinsic::resolve(
       }
       buffer_materializations[index] = 1;
     }
-    return KernelLaunchIntrinsic{kernel, /*configuration=*/nullptr, &projection,
+    return KernelLaunchIntrinsic{kernel, /*workload_configuration=*/nullptr,
+                                 &projection,
                                  std::move(buffer_materializations)};
   }
-  auto* configuration = launches.configuration_function(kernel);
+  auto* workload_configuration =
+      configuration_with_workloads(launches.configuration_function(kernel));
   const auto& parameters = signature->parameterTypes();
   const bool has_workload =
       !parameters.empty() && is_workload_type(types, parameters[0]);
-  const bool requires_workload =
-      configuration && !cxx::type_cast<cxx::FunctionType>(configuration->type())
-                            ->parameterTypes()
-                            .empty();
-  if (requires_workload && !has_workload) {
+  if (workload_configuration && !has_workload) {
     fail(
         "configured kernel launches require loom::kernel::workload(...) "
         "before the kernel arguments");
   }
-  if (!requires_workload && has_workload) {
+  if (!workload_configuration && has_workload) {
     fail(
         "loom::kernel::workload(...) requires a kernel configuration with "
         "workload parameters");
@@ -170,7 +168,8 @@ KernelLaunchIntrinsic KernelLaunchIntrinsic::resolve(
           "types");
     }
   }
-  return KernelLaunchIntrinsic{kernel, configuration, /*pipeline=*/nullptr,
+  return KernelLaunchIntrinsic{kernel, workload_configuration,
+                               /*pipeline=*/nullptr,
                                /*pipeline_buffer_materializations=*/{}};
 }
 

@@ -74,8 +74,8 @@ struct CheckIntrinsic {
   cxx::FunctionSymbol* oracle = nullptr;
   // Finite trial count selected by trial<Count>.
   int64_t trial_count = 0;
-  // Kernel-owned launch configuration, if one supplies this launch's geometry.
-  cxx::FunctionSymbol* configuration = nullptr;
+  // Selected kernel configuration when the check must supply workload operands.
+  cxx::FunctionSymbol* workload_configuration = nullptr;
 };
 
 }  // namespace loom::cxx_import

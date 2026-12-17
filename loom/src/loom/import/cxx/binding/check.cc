@@ -315,14 +315,15 @@ CheckIntrinsic CheckIntrinsic::resolve(
               cxx::TypeKind::kClass) {
         fail("check.compare requires a subject and a final comparison lambda");
       }
-      result.configuration = bind_configuration(result.subject);
+      auto* configuration = bind_configuration(result.subject);
       auto* oracle_configuration = bind_configuration(result.oracle);
-      if (oracle_configuration &&
-          oracle_configuration != result.configuration) {
+      if (oracle_configuration && oracle_configuration != configuration) {
         fail(
             "a configured check.compare oracle must use the target workload "
             "configuration");
       }
+      result.workload_configuration =
+          configuration_with_workloads(configuration);
       break;
     }
     case Operation::Invoke: {
@@ -330,7 +331,8 @@ CheckIntrinsic CheckIntrinsic::resolve(
       if (!returns_void || !result.subject) {
         fail("check.invoke requires a subject function template argument");
       }
-      result.configuration = bind_configuration(result.subject);
+      result.workload_configuration =
+          configuration_with_workloads(bind_configuration(result.subject));
       break;
     }
     case Operation::EntropyFork: {
@@ -369,7 +371,7 @@ bool CheckIntrinsic::equivalent(const CheckIntrinsic& other) const {
          expected_tensor == other.expected_tensor &&
          result_tensor == other.result_tensor && subject == other.subject &&
          oracle == other.oracle && trial_count == other.trial_count &&
-         configuration == other.configuration;
+         workload_configuration == other.workload_configuration;
 }
 
 }  // namespace loom::cxx_import

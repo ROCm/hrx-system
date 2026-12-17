@@ -45,7 +45,8 @@ struct KernelLaunchIntrinsic {
                                        cxx::AST* owner);
 
   bool equivalent(const KernelLaunchIntrinsic& other) const {
-    return kernel == other.kernel && configuration == other.configuration &&
+    return kernel == other.kernel &&
+           workload_configuration == other.workload_configuration &&
            pipeline == other.pipeline &&
            pipeline_buffer_materializations ==
                other.pipeline_buffer_materializations;
@@ -53,8 +54,8 @@ struct KernelLaunchIntrinsic {
 
   // Statically selected concrete kernel declaration.
   cxx::FunctionSymbol* kernel;
-  // Kernel-owned launch configuration, absent for fixed geometry.
-  cxx::FunctionSymbol* configuration;
+  // Selected kernel configuration when the caller supplies workload operands.
+  cxx::FunctionSymbol* workload_configuration;
   // Staged source/native signature for a kernel-scoped pipeline contract.
   const StagedSignatureProjection* pipeline;
   // Empty when every argument already matches the pipeline. Otherwise each

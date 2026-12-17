@@ -145,8 +145,9 @@ std::string_view private_operator_name(cxx::FunctionSymbol* function) {
   if (!operator_id) {
     return {};
   }
+  const auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
   const size_t operand_count =
-      function->parameters().size() +
+      signature->parameterTypes().size() +
       (function->isImplicitObjectMemberFunction() ? 1u : 0u);
   switch (operator_id->op()) {
     case cxx::TokenKind::T_PLUS:
@@ -1650,9 +1651,9 @@ void Functions::admit_reference_parameters(cxx::FunctionSymbol* symbol,
                         "value references require a function type");
   }
   auto traits = unit_.typeTraits();
+  const auto& parameters = signature->parameterTypes();
   if (!definition(symbol)) {
-    if (std::ranges::any_of(symbol->parameters(), [&](auto* parameter) {
-          auto* type = parameter->type();
+    if (std::ranges::any_of(parameters, [&](const auto* type) {
           return traits.is_class(type) && traits.is_non_trivial_for_calls(type);
         })) {
       diagnostics_.reject(unit_, source,
@@ -1667,9 +1668,7 @@ void Functions::admit_reference_parameters(cxx::FunctionSymbol* symbol,
   }
 
   bool has_runtime_reference = traits.is_reference(signature->returnType());
-  auto parameters = symbol->parameters();
-  for (size_t ordinal = 0; ordinal < parameters.size(); ++ordinal) {
-    auto* parameter_type = parameters[ordinal]->type();
+  for (auto* parameter_type : parameters) {
     if (!traits.is_reference(parameter_type)) {
       continue;
     }
@@ -1848,7 +1847,7 @@ BoundSignature Functions::bind_callable_signature(
   auto append_native = [&](loom_type_t type) {
     entries.push_back({nullptr, type});
   };
-  auto parameters = symbol->parameters();
+  const auto& parameters = signature->parameterTypes();
   auto indirect_parameters = this->indirect_parameters(symbol);
   auto receiver = implicit_object(instance, source);
   const bool result_storage = result_requires_storage(symbol);
@@ -1924,13 +1923,13 @@ BoundSignature Functions::bind_callable_signature(
   const auto parameter_contracts = parameter_contracts_.get(symbol);
   for (size_t ordinal = 0; ordinal < parameters.size(); ++ordinal) {
     const size_t first_argument = argument_count;
-    auto* parameter = parameters[ordinal];
+    const auto* parameter_type = parameters[ordinal];
     const bool is_indirect =
         indirect_parameter_index < indirect_parameters.size() &&
         indirect_parameters[indirect_parameter_index].ordinal == ordinal;
-    if (unit_.typeTraits().is_class(parameter->type()) &&
+    if (unit_.typeTraits().is_class(parameter_type) &&
         external_.contains(symbol->canonical()) &&
-        types.has_volatile_subobject(types.unqualified(parameter->type()))) {
+        types.has_volatile_subobject(types.unqualified(parameter_type))) {
       diagnostics_.reject(unit_, source,
                           "volatile object transport requires a source "
                           "function definition");
@@ -1956,7 +1955,7 @@ BoundSignature Functions::bind_callable_signature(
       }
     } else {
       auto* value_type =
-          !indirect ? types.unqualified(parameter->type())
+          !indirect ? types.unqualified(parameter_type)
           : indirect->abi == IndirectParameterABI::Storage
               ? unit_.typeTraits().add_pointer(indirect->object_type)
               : types.unqualified(indirect->object_type);
@@ -2057,9 +2056,7 @@ BoundSignature Functions::bind_callable_signature(
       const bool storage =
           indirect && indirect_abi != IndirectParameterABI::Value;
       const size_t count =
-          types
-              .partition(types.unqualified_value(parameters[ordinal]->type()),
-                         source)
+          types.partition(types.unqualified_value(parameters[ordinal]), source)
               .component_count;
       if (storage) {
         projected_predicate_identities.insert(

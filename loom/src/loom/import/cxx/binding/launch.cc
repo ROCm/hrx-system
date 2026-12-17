@@ -14,7 +14,7 @@
 #include <cxx/types.h>
 
 #include <span>
-#include <utility>
+#include <vector>
 
 #include "loom/import/cxx/source/attributes.h"
 #include "loom/import/cxx/source/error.h"
@@ -313,6 +313,16 @@ cxx::FunctionSymbol* LaunchContracts::configuration_function(
   return contract ? contract->configuration : nullptr;
 }
 
+cxx::FunctionSymbol* configuration_with_workloads(
+    cxx::FunctionSymbol* configuration) {
+  if (!configuration) {
+    return nullptr;
+  }
+  const auto* signature =
+      cxx::type_cast<cxx::FunctionType>(configuration->type());
+  return signature->parameterTypes().empty() ? nullptr : configuration;
+}
+
 LaunchConfiguration LaunchContracts::bind_configuration(
     cxx::FunctionSymbol* selected, cxx::AST* kernel, Types& types) {
   auto* function = selected->resolvedDefinition();
@@ -351,7 +361,8 @@ LaunchConfiguration LaunchContracts::bind_configuration(
                         "kernel configuration requires a fixed function "
                         "signature");
   }
-  std::vector<const cxx::Type*> workloads;
+  // A parameter declaration retains top-level cv even when the function
+  // type omits it. Check the declaration before lending the signature.
   for (auto* parameter : function->parameters()) {
     auto* parameter_type = types.unqualified(parameter->type());
     if (unit_.typeTraits().is_reference(parameter->type()) ||
@@ -362,7 +373,6 @@ LaunchConfiguration LaunchContracts::bind_configuration(
           "non-volatile value parameters");
     }
     types.partition(parameter_type, definition);
-    workloads.push_back(parameter_type);
   }
 
   auto* result_type = signature->returnType();
@@ -422,7 +432,7 @@ LaunchConfiguration LaunchContracts::bind_configuration(
       definition,
       body,
       result_type,
-      std::move(workloads),
+      signature->parameterTypes(),
       clustered ? LaunchConfigurationKind::Clustered
                 : LaunchConfigurationKind::Standard,
   };

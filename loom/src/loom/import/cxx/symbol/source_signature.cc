@@ -44,8 +44,10 @@ class CSourceSignatureBuilder {
       diagnostics_.reject(unit_, source_,
                           "C ABI functions require a nonvariadic signature");
     }
-    for (auto* parameter : function->parameters()) {
-      argument_roots_.push_back(AddRoot(parameter->type()));
+    const auto& parameters = signature->parameterTypes();
+    argument_roots_.reserve(parameters.size());
+    for (auto* parameter : parameters) {
+      argument_roots_.push_back(AddRoot(parameter));
     }
     if (!unit_.typeTraits().is_void(signature->returnType())) {
       result_roots_.push_back(AddRoot(signature->returnType()));
