@@ -700,7 +700,7 @@ typedef struct loom_serve_speech_parameter_binding_t {
 } loom_serve_speech_parameter_binding_t;
 
 static iree_status_t loom_serve_speech_bind_parameters(
-    loom_serve_speech_model_t* model) {
+    loom_serve_speech_model_t* model, loom_runtime_storage_load_t* load) {
   const iree_allocator_t host_allocator = model->host_allocator;
   iree_host_size_t binding_count = 0;
   for (uint32_t i = 0; i < model->stages.count; ++i) {
@@ -776,7 +776,7 @@ static iree_status_t loom_serve_speech_bind_parameters(
         loom_runtime_device_handle(model->owner),
         loom_runtime_device_transfer_queue(model->owner),
         loom_runtime_device_dispatch_queue(model->owner),
-        loom_runtime_pool_fixed_source(model->pool), NULL,
+        loom_runtime_pool_fixed_source(model->pool), &load->bindings,
         loom_runtime_pool_memory(model->pool),
         loom_runtime_pool_weight_geometry(model->pool), NULL,
         loom_runtime_pool_workspace(model->pool), 0, count, roots,
@@ -788,11 +788,11 @@ static iree_status_t loom_serve_speech_bind_parameters(
 }
 
 static iree_status_t loom_serve_speech_model_bind(
-    loom_serve_speech_model_t* model) {
+    loom_serve_speech_model_t* model, loom_runtime_storage_load_t* load) {
   IREE_RETURN_IF_ERROR(loom_serve_speech_check_layouts(model));
   IREE_RETURN_IF_ERROR(loom_runtime_device_create_execution(
       model->owner, model->pool, &model->execution));
-  return loom_serve_speech_bind_parameters(model);
+  return loom_serve_speech_bind_parameters(model, load);
 }
 
 static iree_status_t loom_serve_speech_model_link(
@@ -814,10 +814,6 @@ static iree_status_t loom_serve_speech_model_link(
           stage->parameters, &stage->command));
     }
   }
-  IREE_RETURN_IF_ERROR(loom_runtime_rows_allocate(
-      &model->state, model->owner, model->pool, model->execution,
-      model->request_capacity, model->input_capacity, model->stream_capacity,
-      model->conditioning_capacity, LOOM_SERVE_SPEECH_BUFFER_ALIGNMENT));
   IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
       host_allocator, model->request_capacity,
       sizeof(*model->batch.invocations), (void**)&model->batch.invocations));
@@ -858,6 +854,8 @@ struct loom_serve_speech_load_t {
   iree_status_t task_status;
   // Tokenizer construction overlaps control/native compilation and indexing.
   loom_runtime_tokenizer_load_t* tokenizer_load;
+  // Row and checkpoint roots acquired together before recording.
+  loom_runtime_storage_load_t storage;
   // Terminal outcome retained until tokenizer and backing ownership retire.
   iree_status_t terminal_status;
   // Completion publication shared with workers; owner consumes under mutex.
@@ -965,6 +963,7 @@ iree_status_t loom_serve_speech_load_allocate(
   load->command_mode = loom_runtime_device_command_mode(device);
   load->event.wake = wake;
   load->event.user_data = user_data;
+  load->storage.observer = (loom_runtime_wake_callback_t){wake, user_data};
   iree_slim_mutex_initialize(&load->event.mutex);
   loomc_task_initialize(&speech_load_vtable, &load->task);
   iree_status_t status = iree_allocator_malloc(
@@ -1003,6 +1002,10 @@ iree_status_t loom_serve_speech_load_advance(
   if (iree_status_is_ok(status) && load->cancelled) {
     status = iree_make_status(IREE_STATUS_CANCELLED, "model load cancelled");
   }
+  if (!loom_runtime_storage_load_advance(&load->storage, &status)) {
+    load->terminal_status = status;
+    return iree_ok_status();
+  }
   loom_serve_speech_model_t* model = load->model;
   loom_runtime_host_t* host = loom_runtime_device_host(model->owner);
   bool submitted = false;
@@ -1029,7 +1032,7 @@ iree_status_t loom_serve_speech_load_advance(
         submitted = iree_status_is_ok(status);
         break;
       case SPEECH_LOAD_BIND:
-        status = loom_serve_speech_model_bind(model);
+        status = loom_serve_speech_model_bind(model, &load->storage);
         load->phase = SPEECH_LOAD_WEIGHTS;
         break;
       case SPEECH_LOAD_WEIGHTS:
@@ -1046,6 +1049,12 @@ iree_status_t loom_serve_speech_load_advance(
               loom_serve_speech_load_complete, load);
           submitted = iree_status_is_ok(status);
         } else {
+          status = loom_runtime_rows_allocate(
+              &model->state, model->owner, model->pool, model->execution,
+              model->request_capacity, model->input_capacity,
+              model->stream_capacity, model->conditioning_capacity,
+              LOOM_SERVE_SPEECH_BUFFER_ALIGNMENT, &load->storage);
+          submitted = loom_runtime_storage_load_is_pending(&load->storage);
           load->phase = SPEECH_LOAD_LINK;
         }
         break;
@@ -1078,8 +1087,7 @@ iree_status_t loom_serve_speech_load_advance(
     return iree_ok_status();
   }
   if (!iree_status_is_ok(status)) {
-    // Binding may already have queued backing allocation. Failure of a later
-    // preparation step does not retire that accepted ownership.
+    // Partial recordings can retain published roots through native retirement.
     loom_serve_speech_model_retire(model, load->event.wake,
                                    load->event.user_data);
     if (!loom_serve_speech_model_is_retired(model)) {

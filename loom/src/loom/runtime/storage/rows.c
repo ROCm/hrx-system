@@ -6,6 +6,8 @@
 
 #include "loom/runtime/storage/rows.h"
 
+#include "loom/runtime/storage/native_batch.h"
+
 void loom_runtime_rows_initialize(iree_allocator_t host_allocator,
                                   loom_runtime_rows_t* out_state) {
   *out_state = (loom_runtime_rows_t){.host_allocator = host_allocator};
@@ -17,7 +19,7 @@ iree_status_t loom_runtime_rows_allocate(
     loom_runtime_pool_t* pool, loom_runtime_execution_t* execution,
     iree_host_size_t row_count, iree_device_size_t input_stride,
     iree_device_size_t stream_stride, iree_device_size_t conditioning_length,
-    iree_device_size_t alignment) {
+    iree_device_size_t alignment, loom_runtime_storage_load_t* load) {
   const iree_allocator_t host_allocator = state->host_allocator;
   state->pool = loom_runtime_pool_memory(pool);
   state->execution = execution;
@@ -30,28 +32,27 @@ iree_status_t loom_runtime_rows_allocate(
   state->strides[LOOM_RUNTIME_ROWS_INPUT] = input_stride;
   state->strides[LOOM_RUNTIME_ROWS_CONDITIONING] = conditioning_length;
   state->strides[LOOM_RUNTIME_ROWS_STREAM] = stream_stride;
-  iree_status_t status = iree_allocator_malloc_array(
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
       host_allocator, iree_bitmap_calculate_words(row_count),
-      sizeof(*state->rows.words), (void**)&state->rows.words);
-  if (iree_status_is_ok(status) && !state->pool) {
-    iree_hal_pool_reservation_request_t
-        requests[LOOM_RUNTIME_ROWS_BUFFER_COUNT];
-    for (iree_host_size_t i = 0; i < LOOM_RUNTIME_ROWS_BUFFER_COUNT; ++i) {
-      const iree_device_size_t length =
-          state->strides[i] *
-          (i == LOOM_RUNTIME_ROWS_CONDITIONING ? 1 : row_count);
-      requests[i] = iree_hal_make_pool_reservation_request(length, alignment);
-    }
-    status = loom_runtime_execution_alloca_from_pool(
-        execution, loom_runtime_pool_storage(pool),
-        LOOM_RUNTIME_ROWS_BUFFER_COUNT, requests, state->buffers);
+      sizeof(*state->rows.words), (void**)&state->rows.words));
+  if (!state->pool) {
+    const loom_runtime_native_batch_t rows = {
+        .source = loom_runtime_pool_fixed_source(pool),
+        .count = LOOM_RUNTIME_ROWS_BUFFER_COUNT,
+        .next = load->bindings,
+    };
+    IREE_RETURN_IF_ERROR(loom_runtime_native_acquisition_allocate(
+        &rows, &state->retirement, load->observer, host_allocator,
+        &load->native));
+    load->bindings = NULL;
   }
+  iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0;
        i < LOOM_RUNTIME_ROWS_BUFFER_COUNT && iree_status_is_ok(status); ++i) {
+    const iree_device_size_t length =
+        state->strides[i] *
+        (i == LOOM_RUNTIME_ROWS_CONDITIONING ? 1 : row_count);
     if (state->pool) {
-      const iree_device_size_t length =
-          state->strides[i] *
-          (i == LOOM_RUNTIME_ROWS_CONDITIONING ? 1 : row_count);
       status = loom_runtime_virtual_buffer_allocate(
           state->pool, loom_runtime_pool_state_geometry(pool), length,
           alignment, &state->statistics, &state->reservations[i]);
@@ -59,12 +60,19 @@ iree_status_t loom_runtime_rows_allocate(
         state->buffers[i] =
             loom_runtime_virtual_buffer_handle(state->reservations[i]);
         iree_hal_buffer_retain(state->buffers[i]);
+        status = loom_runtime_retirement_track(
+            &state->retirement, &state->buffers[i], host_allocator);
       }
+    } else {
+      loom_runtime_native_acquisition_set(
+          load->native, i,
+          iree_hal_make_pool_reservation_request(length, alignment),
+          &state->buffers[i]);
     }
-    if (iree_status_is_ok(status)) {
-      status = loom_runtime_retirement_track(
-          &state->retirement, &state->buffers[i], host_allocator);
-    }
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_runtime_storage_load_acquire_fixed(
+        load, loom_runtime_device_allocation_group(device), host_allocator);
   }
   return status;
 }

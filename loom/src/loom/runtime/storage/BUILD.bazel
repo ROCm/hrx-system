@@ -182,7 +182,9 @@ loom_cc_library(
     hdrs = ["rows.h"],
     visibility = ["//visibility:public"],
     deps = [
+        ":load",
         ":memory",
+        ":native_batch",
         "//loom/src/loom/runtime/device",
         "//loom/src/loom/runtime/execution",
         "//loom/src/loom/runtime/execution:retirement",

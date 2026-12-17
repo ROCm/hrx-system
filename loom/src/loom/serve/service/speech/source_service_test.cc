@@ -26,6 +26,7 @@
 #include "iree/testing/temp_file.h"
 #include "loom/runtime/storage/memory.h"
 #include "loom/runtime/testing/application.h"
+#include "loom/runtime/testing/device.h"
 #include "loom/runtime/testing/native_allocator.h"
 #include "loom/runtime/testing/worker_gate.h"
 #include "loom/serve/server/configuration.h"
@@ -108,24 +109,8 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
           {0.125f, 4.0f}));
     }
     if (NeedsStandaloneModel()) {
-      const iree_string_view_t providers[] = {
-          IREE_SVL("generate.loom"), IREE_SVL("variants/weights.loom")};
-      const loom_serve_speech_model_options_t options = {
-          .sources =
-              {
-                  .base_directory = iree_make_cstring_view(directory_.c_str()),
-                  .prepare = weighted ? IREE_SV("variants/prepare.loom")
-                                      : IREE_SV("prepare.loom"),
-                  .control = IREE_SV("control.loom"),
-                  .count = weighted ? 2u : 1u,
-                  .values = providers,
-              },
-          .asset_directory = iree_make_cstring_view(assets_.c_str()),
-      };
-      IREE_ASSERT_OK(loom_serve_speech_model_allocate(
-          loom_runtime_device_group_at(group_, 0),
-          loom_runtime_device_group_pool_at(group_, 0), &options, allocator_,
-          &model_));
+      IREE_ASSERT_OK(AllocateModel(loom_runtime_device_group_pool_at(group_, 0),
+                                   weighted, &model_));
       generator_ = loom_serve_speech_model_generator(model_);
       EXPECT_EQ(generator_.tokenizer != nullptr, weighted);
       EXPECT_EQ(generator_.format.sample_rate, 24000u);
@@ -134,6 +119,28 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
       EXPECT_EQ(generator_.request_capacity, 4u);
       EXPECT_EQ(generator_.batch_units, 4u);
     }
+  }
+
+  iree_status_t AllocateModel(loom_runtime_pool_t* pool, bool weighted,
+                              loom_serve_speech_model_t** out_model) {
+    const iree_string_view_t providers[] = {IREE_SVL("generate.loom"),
+                                            IREE_SVL("variants/weights.loom")};
+    const loom_serve_speech_model_options_t options = {
+        .sources =
+            {
+                .base_directory = iree_make_cstring_view(directory_.c_str()),
+                .prepare = weighted ? IREE_SV("variants/prepare.loom")
+                                    : IREE_SV("prepare.loom"),
+                .control = IREE_SV("control.loom"),
+                .count = weighted ? 2u : 1u,
+                .values = providers,
+            },
+        .asset_directory = weighted ? iree_make_cstring_view(assets_.c_str())
+                                    : iree_string_view_empty(),
+    };
+    return loom_serve_speech_model_allocate(
+        loom_runtime_device_group_at(group_, 0), pool, &options, allocator_,
+        out_model);
   }
 
   void TearDown() override {
@@ -487,6 +494,31 @@ TEST_P(SourceSpeechServiceTest, RowCapacityDenialLeavesParametersCold) {
         &peer_statistics, &buffer));
     peer.reset(buffer);
     IREE_ASSERT_OK(loom_runtime_virtual_buffer_commit(buffer, 0, peer_bytes));
+  } else {
+    // Fixed models own every row and checkpoint address from registration.
+    // Leave a second copy one byte short of the first model's native cost.
+    IREE_ASSERT_OK(loom_runtime_test_pool_trim_and_drain(storage_owner, 0));
+    const auto before = loom_runtime_pool_statistics(storage_owner).storage;
+    auto* budget = loom_runtime_pool_fixed_source(storage_owner)->budget;
+    const uint64_t cost = iree_hal_memory_budget_charged(budget);
+    ASSERT_GT(cost, 0u);
+    EXPECT_EQ(cost, before.bytes_committed);
+    iree_hal_memory_credit_t held;
+    ASSERT_TRUE(iree_hal_memory_budget_try_reserve(
+        budget, iree_hal_memory_budget_limit(budget) - 2 * cost + 1, &held));
+    loom_serve_speech_model_t* second = nullptr;
+    iree_status_t status = AllocateModel(storage_owner, GetParam(), &second);
+    iree_hal_memory_credit_return(&held);
+    IREE_ASSERT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
+    EXPECT_EQ(second, nullptr);
+    EXPECT_EQ(loom_runtime_pool_statistics(storage_owner).storage.reserve_count,
+              before.reserve_count);
+    EXPECT_EQ(iree_hal_memory_budget_charged(budget), cost);
+    EXPECT_EQ(loom_runtime_residency_activity(residency).activations, 0u);
+
+    IREE_ASSERT_OK(AllocateModel(storage_owner, GetParam(), &second));
+    EXPECT_EQ(iree_hal_memory_budget_charged(budget), 2 * cost);
+    IREE_ASSERT_OK(loom_serve_speech_model_free(second));
   }
   void* invocation = nullptr;
   IREE_ASSERT_OK(Prepare("positive", 3, &invocation));
@@ -524,21 +556,9 @@ TEST_P(SourceSpeechServiceTest,
   IREE_ASSERT_OK(Generate(warm, 3, &warm_samples, &warm_blocks));
 
   auto* device = loom_runtime_device_group_at(group_, 0);
-  const iree_string_view_t providers[] = {IREE_SVL("generate.loom")};
   auto* storage_owner = loom_runtime_device_group_pool_at(group_, 0);
-  const loom_serve_speech_model_options_t options = {
-      .sources =
-          {
-              .base_directory = iree_make_cstring_view(directory_.c_str()),
-              .prepare = IREE_SV("prepare.loom"),
-              .control = IREE_SV("control.loom"),
-              .count = IREE_ARRAYSIZE(providers),
-              .values = providers,
-          },
-  };
   loom_serve_speech_model_t* model = nullptr;
-  IREE_ASSERT_OK(loom_serve_speech_model_allocate(
-      device, storage_owner, &options, allocator_, &model));
+  IREE_ASSERT_OK(AllocateModel(storage_owner, false, &model));
   const auto release_model = [](loom_serve_speech_model_t* value) {
     IREE_EXPECT_OK(loom_serve_speech_model_free(value));
   };
