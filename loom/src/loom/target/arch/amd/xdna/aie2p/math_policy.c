@@ -17,6 +17,7 @@
     "math.recipe.inverse_trigonometry")                                       \
   _(RANGE_REDUCED_EXPONENTIAL, range_reduced_exponential,                     \
     "math.recipe.range_reduced_exponential")                                  \
+  _(CUBE_ROOT, cube_root, "math.recipe.cube_root")                            \
   _(ELEMENT_APPROXIMATE_ACTIVATION, element_approximate_activation,           \
     "math.element.aie2p_approximate_activation")                              \
   _(ELEMENT_F32, element_f32, "math.element.f32")                             \
@@ -177,6 +178,9 @@ static const loom_target_math_evaluation_t kAie2pMathEvaluations[] = {
   _(HYPERBOLIC, LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32,    \
     ALL, ANY, 0, 0, NONE, RANGE_REDUCED_EXPONENTIAL, PACKET,                   \
     RANGE_REDUCED_EXPONENTIAL, FLOAT_LE32, NONE, NONE)                         \
+  _(CUBE_ROOT, LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32,     \
+    ALL, ANY, 0, 0, NONE, CUBE_ROOT, PACKET, CUBE_ROOT, FLOAT_LE32, NONE,      \
+    NONE)                                                                      \
   _(POWER, LOOM_SCALAR_TYPE_SET_F32, ALL, ANY, 0, 0, NONE, EXTENDED_POWER,     \
     NONE, RECIPE_EXTENDED_POWER, ELEMENT_F32, NONE, NONE)                      \
   _(REMAINDER_U32, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16, \
@@ -343,6 +347,7 @@ static const loom_target_math_policy_rule_span_t
         [LOOM_TARGET_MATH_OP_ATAN2F] = LOOM_AIE2P_MATH_SPAN(ANGLE, 1),
         [LOOM_TARGET_MATH_OP_SINHF] = LOOM_AIE2P_MATH_SPAN(HYPERBOLIC, 1),
         [LOOM_TARGET_MATH_OP_COSHF] = LOOM_AIE2P_MATH_SPAN(HYPERBOLIC, 1),
+        [LOOM_TARGET_MATH_OP_CBRTF] = LOOM_AIE2P_MATH_SPAN(CUBE_ROOT, 1),
         [LOOM_TARGET_MATH_OP_POWF] = LOOM_AIE2P_MATH_SPAN(POWER, 1),
         [LOOM_TARGET_MATH_OP_REMF] = LOOM_AIE2P_MATH_SPAN(REMAINDER_U32, 3),
         [LOOM_TARGET_MATH_OP_EXP2F] = LOOM_AIE2P_MATH_SPAN(EXP2, 1),

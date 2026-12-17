@@ -244,6 +244,33 @@ static bool loom_vector_packet_component_has_carriers(
   return true;
 }
 
+// A scalar lane program can reuse its indexed inputs as accumulators when
+// all operands and results have the same type. Conversions need a contract
+// for the projected types.
+static bool loom_vector_packet_has_indexed_lanes(const loom_op_t* op) {
+  const loom_vector_scalarization_t* lane =
+      loom_vector_scalarization_lookup(op->kind);
+  return lane && lane->same_type_result_count;
+}
+
+// Keep a native prefix even when the last few lanes are below the target's
+// minimum profitable packet width. The suffix must fit one indexed carrier.
+static bool loom_vector_packet_can_index_tail(
+    const loom_target_legalization_context_t* context, const loom_op_t* op,
+    uint32_t tail_lane_count) {
+  const loom_target_vector_packet_policy_t* policy =
+      context->vector_packet_policy;
+  if (!policy->maximum_indexed_bit_count ||
+      !loom_vector_packet_has_indexed_lanes(op)) {
+    return false;
+  }
+  const loom_type_t type =
+      loom_module_value_type(context->module, loom_op_const_results(op)[0]);
+  const uint32_t bits = loom_vector_packet_element_bit_count(
+      policy, loom_type_element_type(type));
+  return tail_lane_count * bits <= policy->maximum_indexed_bit_count;
+}
+
 iree_status_t loom_vector_packet_component_candidate_bits(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     uint32_t source_lane_count, uint64_t* out_candidate_bits,
@@ -274,12 +301,18 @@ iree_status_t loom_vector_packet_component_candidate_bits(
           loom_target_contract_query_result_empty();
       IREE_RETURN_IF_ERROR(loom_vector_packet_component_query(
           context, op, source_lane_count, tail_lane_count, &tail_result));
-      if (tail_result.outcome != LOOM_TARGET_CONTRACT_QUERY_LEGAL ||
-          !loom_vector_packet_component_has_carriers(context, op,
+      if (tail_result.outcome == LOOM_TARGET_CONTRACT_QUERY_LEGAL) {
+        projection_flags |= tail_result.projection_flags;
+      } else if (tail_result.outcome !=
+                     LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED ||
+                 !loom_vector_packet_can_index_tail(context, op,
+                                                    tail_lane_count)) {
+        continue;
+      }
+      if (!loom_vector_packet_component_has_carriers(context, op,
                                                      tail_lane_count)) {
         continue;
       }
-      projection_flags |= tail_result.projection_flags;
     }
     *out_candidate_bits |= (uint64_t)1u << i;
     if (iree_any_bit_set(
@@ -1543,12 +1576,7 @@ static iree_status_t loom_vector_packet_select_decomposable_op_shape(
   if (require_native &&
       iree_any_bit_set(packetization->selection_flags,
                        LOOM_VECTOR_PACKET_SELECTION_FLAG_BOUNDED_LANES)) {
-    // A scalar lane program can reuse its indexed inputs as accumulators
-    // only when every operand and result shares their type. Keep conversion
-    // boundaries intact unless the projected operation is itself native.
-    const loom_vector_scalarization_t* lane =
-        loom_vector_scalarization_lookup(op->kind);
-    require_native = !lane || !lane->same_type_result_count;
+    require_native = !loom_vector_packet_has_indexed_lanes(op);
   }
   if (require_native ||
       iree_any_bit_set(packetization->selection_flags,

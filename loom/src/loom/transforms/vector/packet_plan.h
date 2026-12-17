@@ -210,7 +210,8 @@ bool loom_vector_packet_shape_has_source_carriers(
 
 // Returns target-native lane candidates for an operation whose vector operands
 // and results share a logical lane count. Scalar operands remain unchanged.
-// Both complete packets and the tail require legal contracts and carriers.
+// Complete packets require native contracts. Bounded indexed lane programs
+// can implement a same-type suffix. All pieces require source carriers.
 // |out_producer_closure_candidate_bits| identifies the subset whose target
 // contract requires packet-local producer provenance. The caller owns the
 // semantic decomposition (elementwise or adjusted coordinate construction).

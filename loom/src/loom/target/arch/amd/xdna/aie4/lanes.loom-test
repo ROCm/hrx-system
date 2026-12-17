@@ -537,3 +537,24 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @signed_unsi
   %low = vshuffle.x %18, %19, %24
   return %low, %high
 }
+
+// ====
+
+aie4.target<core> @core
+
+// Project the low words of the native product without an indexed loop.
+func.def target(@core) @wrapping_word_product(%lhs: vector<16xi32>, %rhs: vector<16xi32>) -> (vector<16xi32>) {
+  %wrapped = vector.muli %lhs, %rhs : vector<16xi32>
+  func.return %wrapped : vector<16xi32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @wrapping_word_product(%lhs: reg<aie4.x>, %rhs: reg<aie4.x>) -> (reg<aie4.x>) asm {
+  %7 = mov.rv8 24
+  %8 = mov.vecsat 0
+  %9 = vmul.i %lhs, %rhs, %7, %8
+  %10 = slice %9[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %11 = slice %9[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %wrapped = vshuffle.x %10, %11, %7
+  return %wrapped
+}

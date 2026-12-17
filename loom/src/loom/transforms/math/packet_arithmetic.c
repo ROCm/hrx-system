@@ -8,6 +8,7 @@
 
 #include "iree/base/internal/math.h"
 #include "loom/ops/scalar/ops.h"
+#include "loom/transforms/math/exponent.h"
 
 typedef loom_math_evaluation_value_t loom_math_value_t;
 
@@ -332,40 +333,6 @@ iree_status_t loom_math_packet_sqrt(loom_math_evaluation_t* evaluation,
   return iree_ok_status();
 }
 
-// Keep the exponent in units of a binary32 binade and return a significand
-// in [1, 2). For subnormals, the integer encoding counts units of 2^-149.
-// Adding it to the encoding of one and subtracting one in F32 gives the
-// same count in units of 2^-23. This exact subtraction never reads a
-// subnormal and the corrected exponent can be negative.
-static iree_status_t loom_math_packet_normalize(
-    loom_math_evaluation_t* evaluation, loom_math_value_t* value,
-    loom_value_id_t* out_exponent) {
-  const loom_type_t type = evaluation->value_type;
-  const loom_type_t integer = loom_math_packet_i32(evaluation);
-  loom_value_id_t bits, unit, unit_bits, minimum, offset, biased, fraction;
-  LOOM_VECTOR(bitcast, bits, value->accumulator, type, integer);
-  LOOM_VECTOR(splatf, unit, 1.0, type);
-  LOOM_VECTOR(bitcast, unit_bits, unit, type, integer);
-  LOOM_VECTOR(splati, minimum, 1 << 23, integer);
-  LOOM_VECTOR(splati, offset, 126 << 23, integer);
-  LOOM_VECTOR(addi, biased, 0, unit_bits, bits, integer);
-  LOOM_VECTOR(bitcast, fraction, biased, integer, type);
-  LOOM_VECTOR(subf, fraction, evaluation->fastmath_flags, fraction, unit, type);
-  LOOM_VECTOR(bitcast, biased, fraction, type, integer);
-  LOOM_VECTOR(subi, biased, 0, biased, offset, integer);
-  loom_value_id_t subnormal, exponent_mask, fraction_mask;
-  LOOM_COMPARE(LOOM_VECTOR_CMPI_PREDICATE_ULT, bits, minimum, subnormal);
-  LOOM_VECTOR(select, bits, subnormal, biased, bits, integer);
-  LOOM_VECTOR(splati, exponent_mask, -(1 << 23), integer);
-  LOOM_VECTOR(andi, *out_exponent, bits, exponent_mask, integer);
-  LOOM_VECTOR(splati, fraction_mask, (1 << 23) - 1, integer);
-  LOOM_VECTOR(andi, bits, bits, fraction_mask, integer);
-  LOOM_VECTOR(ori, bits, bits, unit_bits, integer);
-  LOOM_VECTOR(bitcast, fraction, bits, integer, type);
-  *value = loom_math_evaluation_value_from_id(fraction);
-  return iree_ok_status();
-}
-
 // Lower the exponent of a normal quotient. Below minimum normal, lift by
 // 2^24 and round on the grid at 2^-102. Removing that bias in the integer
 // domain yields the subnormal encoding, including a carry to minimum normal.
@@ -407,10 +374,10 @@ iree_status_t loom_math_packet_phase_ratio(loom_math_evaluation_t* evaluation,
   loom_math_value_t numerator = smaller, denominator = larger;
   loom_value_id_t numerator_exponent, denominator_exponent;
   if (wide_exponent) {
-    IREE_RETURN_IF_ERROR(loom_math_packet_normalize(evaluation, &numerator,
-                                                    &numerator_exponent));
-    IREE_RETURN_IF_ERROR(loom_math_packet_normalize(evaluation, &denominator,
-                                                    &denominator_exponent));
+    IREE_RETURN_IF_ERROR(
+        loom_math_split_binade(evaluation, &numerator, &numerator_exponent));
+    IREE_RETURN_IF_ERROR(loom_math_split_binade(evaluation, &denominator,
+                                                &denominator_exponent));
   }
   loom_math_value_t inverse, quotient;
   IREE_RETURN_IF_ERROR(

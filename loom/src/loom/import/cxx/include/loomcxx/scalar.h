@@ -57,7 +57,7 @@ template <class Float> requires (__is_floating_point(Float))
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.atanhf")]] Float atanhf(Float input);
 
-// Cube root.
+// Real cube root, preserving the sign of finite inputs and zero.
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.cbrtf")]] Float cbrtf(Float input);
 
@@ -329,7 +329,7 @@ template <class Float> requires (__is_floating_point(Float))
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.atanhf", "afn")]] Float atanhf(Float input);
 
-// Cube root.
+// Real cube root, preserving the sign of finite inputs and zero.
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.cbrtf", "afn")]] Float cbrtf(Float input);
 

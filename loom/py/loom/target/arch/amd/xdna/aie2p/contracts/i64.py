@@ -68,7 +68,14 @@ def _typed_guards(
     return tuple(Guard.value_type(field, type_pattern) for field in fields)
 
 
-def _word_multiply(inputs, signs, wide):
+def _project_parts(program, parts, high):
+    mode = program.constant("unzip", 4 + high)
+    program.operation(
+        None, "shuffle.x.configured", "dst", s1=parts[0], s2=parts[1], mod=mode
+    )
+
+
+def _word_multiply(inputs, signs, wide, *, low_word=False):
     program = PacketProgram(32)
     # T16_32x2_lo/hi collect the low and high halfwords on each port.
     modes = tuple(program.constant(f"unzip_{i}", 2 + i) for i in (0, 1))
@@ -88,8 +95,16 @@ def _word_multiply(inputs, signs, wide):
     ]
     # Only the high halves inherit the signs of the operands. Bit 10
     # shifts the previous accumulator by 16 before the multiply-add.
+    # The high-high term is a multiple of 2^32. A wrapping product
+    # starts with the two cross terms in the same place.
+    terms = ((1, 0), (0, 1), (0, 0))
+    if not low_word:
+        terms = ((1, 1), *terms)
     product = None
-    for left, right, shift in ((1, 1, 0), (1, 0, 1), (0, 1, 0), (0, 0, 1)):
+    place = sum(terms[0])
+    for left, right in terms:
+        shift = place - (left + right)
+        place = left + right
         control = vector_data_path_control(
             sign_x=bool(left and signs[0]),
             sign_y=bool(right and signs[1]),
@@ -123,7 +138,9 @@ def _word_multiply(inputs, signs, wide):
                 src=acc,
             )
         )
-    if wide:
+    if low_word:
+        _project_parts(program, parts, high=False)
+    elif wide:
         program.emits.append(
             EmitRegisterConcat(sources=parts, result=ValueRef.result("result"))
         )
@@ -139,10 +156,7 @@ def _word_project(source, wide, high):
             program.emits.append(
                 EmitRegisterSlice(source, part, unit_offset=i * 2, unit_count=2)
             )
-    mode = program.constant("unzip", 4 + high)
-    program.operation(
-        None, "shuffle.x.configured", "dst", s1=parts[0], s2=parts[1], mod=mode
-    )
+    _project_parts(program, parts, high)
     return program.emits
 
 
@@ -416,7 +430,9 @@ def _pair_splat_rule(
 
 
 AIE2P_I64_RULES = (
-    *word_pairs.packed_word_rules(_word_multiply, _word_project),
+    *word_pairs.packed_word_rules(
+        _word_multiply, _word_project, minimum_wrapping_lanes=5
+    ),
     *word_pairs.rules(
         move=_descriptor("amd.xdna.aie2p.constant.i32"),
         bit_and=_descriptor("amd.xdna.aie2p.and.i32"),

@@ -59,9 +59,10 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @narrow_accumulato
 
 // ====
 
-func.def @widen_partial_bf16(%input: vector<4xbf16>) -> (vector<4xf32>) {
-  %result = vector.extf %input : vector<4xbf16> to vector<4xf32>
-  func.return %result : vector<4xf32>
+// Logical rank leaves the partial packet in the same registers.
+func.def @widen_partial_bf16(%input: vector<2x2xbf16>) -> (vector<2x2xf32>) {
+  %result = vector.extf %input : vector<2x2xbf16> to vector<2x2xf32>
+  func.return %result : vector<2x2xf32>
 }
 
 // ----

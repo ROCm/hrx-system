@@ -195,3 +195,22 @@ func.def public target(@core) @overlap(%values: view<1026xf16>) {
   vector.store %angles, %values[2] : vector<1024xf16>, view<1026xf16>
   func.return
 }
+
+// ====
+
+// FP8 and F16 always widen to normal F32 magnitudes. BF16 needs the
+// full exponent reduction. Keep its short polynomial distinct from F32.
+// RUN: with-checks pass materialize-math-functions
+aie2p.target<core> @core
+
+func.def public target(@core) @cube_roots(%bytes: vector<16xf8E4M3>, %halves: vector<16xf16>, %brain: vector<16xbf16>, %single: vector<16xf32>) -> (vector<16xf8E4M3>, vector<16xf16>, vector<16xbf16>, vector<16xf32>) {
+  %byte_roots = vector.cbrtf %bytes : vector<16xf8E4M3>
+  %half_roots = vector.cbrtf<afn> %halves : vector<16xf16>
+  %brain_roots = vector.cbrtf %brain : vector<16xbf16>
+  %roots = vector.cbrtf %single : vector<16xf32>
+  func.return %byte_roots, %half_roots, %brain_roots, %roots : vector<16xf8E4M3>, vector<16xf16>, vector<16xbf16>, vector<16xf32>
+}
+
+// ----
+CHECK: %roots = func.call pure @__loom_math_2(%single) : (vector<16xf32>) -> (vector<16xf32>)
+CHECK-NOT: * @__loom_math_3(*

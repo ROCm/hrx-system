@@ -215,11 +215,13 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_TANH_RATIONAL_F32 = 44,
   // Reduce inverse angles to an octant or a complementary half-angle.
   LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY = 45,
+  // Divide the binary exponent into thirds and correct a centered significand.
+  LOOM_TARGET_MATH_RECIPE_CUBE_ROOT = 46,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
 #define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY + 1)
+  ((int)LOOM_TARGET_MATH_RECIPE_CUBE_ROOT + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX

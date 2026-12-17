@@ -33,6 +33,7 @@ loom_corpus_test(
             "numeric/conversion/float8_dequantization.loom",
             "numeric/conversion/payload_bitcasts.loom",
             "numeric/float/classification.loom",
+            "numeric/float/cube_root.loom",
             "numeric/float/decomposition.loom",
             "numeric/float/extrema.loom",
             "numeric/float/hyperbolic_pair.loom",

@@ -7,6 +7,7 @@
 """BF16 widening across vector and accumulator carriers."""
 
 from loom.dialect.vector import defs as vector
+from loom.target.arch.amd.xdna.aie2p.contracts.carrier import float_carrier_type
 from loom.target.arch.amd.xdna.aie2p.contracts.packet_program import PacketProgram
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import AIE2P_CORE_DESCRIPTOR_SET
 from loom.target.contracts import (
@@ -16,7 +17,6 @@ from loom.target.contracts import (
     EmitRegisterSlice,
     Guard,
     ValueRef,
-    Vector,
     descriptor_by_key,
 )
 
@@ -101,14 +101,10 @@ def _widen_rule(
         ),
         guards=(
             Guard.value_type(
-                "input",
-                Vector(
-                    "bf16", minimum_lanes=minimum_lanes, maximum_lanes=maximum_lanes
-                ),
+                "input", float_carrier_type("bf16", minimum_lanes, maximum_lanes)
             ),
             Guard.value_type(
-                "result",
-                Vector("f32", minimum_lanes=minimum_lanes, maximum_lanes=maximum_lanes),
+                "result", float_carrier_type("f32", minimum_lanes, maximum_lanes)
             ),
             *(
                 (
