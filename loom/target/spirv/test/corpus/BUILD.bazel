@@ -101,6 +101,7 @@ _ADAPTER_ONLY_SCENARIOS = [
     "numeric/float/power_f32.loom",
     "numeric/float/extrema.loom",
     "numeric/float/fused_arithmetic.loom",
+    "numeric/float/fused_rounding.loom",
     "numeric/float/half_extrema.loom",
     "numeric/float/hyperbolic.loom",
     "numeric/float/hyperbolic_pair.loom",
@@ -318,8 +319,6 @@ _ALL_PROFILE_XFAILS = {
     "numeric/matrix/epilogue.loom:@matrix_epilogue": "SPIRV/047,SPIRV/048",
     "numeric/matrix/epilogue.loom:@matrix_half_minimum": "SPIRV/047,SPIRV/048",
     "numeric/predicate/extract.loom:@predicate_extract": "TARGET/003",
-    "numeric/vector/broadcast_arithmetic.loom:@broadcast_arithmetic_bf16": "TARGET/002",
-    "numeric/vector/broadcast_arithmetic.loom:@broadcast_fma": "TARGET/003",
 }
 
 _EXTENDED_TYPES_XFAILS = {
@@ -341,7 +340,6 @@ _EXTENDED_TYPES_XFAILS = {
     "memory/storage/byte_banks.loom:@raw_byte_spaces": "TARGET/003",
     "memory/storage/workgroup.loom:@workgroup_packet_exchange": "TARGET/033",
     "numeric/matrix/publication.loom:@matrix_publication": "TARGET/098",
-    "numeric/vector/broadcast_arithmetic.loom:@broadcast_arithmetic_f16": "TARGET/003",
 }
 
 _NO_EXTENDED_TYPES_XFAILS = {
@@ -522,9 +520,6 @@ _SPIRV_EXECUTION_XFAILS = {
     "numeric/float/trigonometry_f64.loom:@radian_pair_f64_values": "LOWERING/036",
     "numeric/float/trigonometry_f64.loom:@radian_pair_f64_vector_values": "LOWERING/036",
     "numeric/matrix/nvfp4.loom:@nvfp4_matrix_values": "TARGET/031",
-    # BF16-capable profiles reject unsupported BF16 FMA; other devices reject
-    # the narrow carrier before arithmetic selection.
-    "numeric/vector/broadcast_arithmetic.loom:@broadcast_arithmetic_bf16_values": "TARGET/002,TARGET/003",
 }
 
 # Binary64 periodic results require Float64.
@@ -539,7 +534,6 @@ _PERIODIC_FLOAT64_XFAILS = {
 _SPIRV_EXECUTION_ALLOWED_FAILURES = _PERIODIC_FLOAT64_XFAILS | {
     "control/loop/carried_lane_liveness.loom:@loop_carried_extrema_values": "TARGET/003",
     "control/loop/carried_lane_liveness.loom:@loop_carried_lane_liveness_values": "TARGET/003",
-    "control/loop/vector_recurrence.loom:@wide_conditional_accumulation_values": "TARGET/003",
     "memory/address/dynamic_record_fields.loom:@atomic_record_field_values": "TARGET/003",
     "memory/atomic/float64.loom:@atomic_f64_random_values": "TARGET/002,TARGET/003",
     "memory/atomic/float64.loom:@atomic_f64_special_values": "TARGET/002,TARGET/003",
@@ -591,15 +585,17 @@ _SPIRV_EXECUTION_ALLOWED_FAILURES = _PERIODIC_FLOAT64_XFAILS | {
     # therefore differ from the reference while their ordinary-value scenarios
     # remain strict.
     "numeric/float/comparison.loom:@scalar_float_comparison_sources": "EXPECT/002",
+    # Required FMA uses integer arithmetic on the base profile. Only F16
+    # and F64 still require optional floating-point types.
     "numeric/float/fused_arithmetic.loom:@fma_f16_values": "TARGET/003",
-    "numeric/float/fused_arithmetic.loom:@fma_nan_f32_values": "TARGET/003",
     "numeric/float/fused_arithmetic.loom:@fma_nan_f64_values": "TARGET/003",
+    "numeric/float/fused_arithmetic.loom:@fused_rounding_f64": "TARGET/003",
+    "numeric/float/fused_rounding.loom:@fused_rounding_f16": "TARGET/003",
     "numeric/float/inverse_hyperbolic_narrow.loom:@inverse_bf16_values": "TARGET/003",
     "numeric/float/narrow_reduction.loom:@narrow_reduction_normal_values": "TARGET/003",
     "numeric/float/narrow_reduction.loom:@narrow_reduction_subnormal_values": "TARGET/003,EXPECT/002",
     "numeric/float/reciprocal.loom:@double_reciprocal_scalar_values": "EXPECT/002",
     "numeric/float/reciprocal.loom:@double_reciprocal_vector_values": "EXPECT/002",
-    "numeric/float/scalar_f32.loom:@scalar_f32_denormal_fma_values": "TARGET/003",
     "numeric/float/scalar_float64.loom:@scalar_float64_fma_random_values": "TARGET/003",
     "numeric/float/scalar_float64.loom:@scalar_float64_fma_special_values": "TARGET/003",
     "numeric/float/scalar_float64.loom:@scalar_float64_random_values": "EXPECT/002",
@@ -607,11 +603,8 @@ _SPIRV_EXECUTION_ALLOWED_FAILURES = _PERIODIC_FLOAT64_XFAILS | {
     "numeric/float/selectors.loom:@selector_f32_values": "TARGET/003",
     "numeric/float/selectors.loom:@selector_f64_values": "TARGET/003",
     "numeric/vector/broadcast_arithmetic.loom:@broadcast_arithmetic_f16_values": "TARGET/003",
-    "numeric/vector/broadcast_arithmetic.loom:@broadcast_fma_values": "TARGET/003",
     "numeric/vector/conversion.loom:@wide_bfloat_values": "TARGET/003",
-    "numeric/vector/f32.loom:@vector_bf16_origin_fma_values": "TARGET/003",
     "numeric/vector/f32.loom:@vector_bf16_origin_scale_values": "TARGET/003,EXPECT/002",
-    "numeric/vector/f32.loom:@vector_compensated_integer_product_values": "TARGET/003",
     # OpFDiv without DenormPreserve may flush a subnormal quotient to zero.
     "numeric/vector/f32.loom:@vector_f32_division_subnormal_ties": "EXPECT/002",
     "numeric/vector/float_comparison.loom:@vector_float_comparison_bf16_values": "TARGET/003,EXPECT/002",
@@ -619,10 +612,9 @@ _SPIRV_EXECUTION_ALLOWED_FAILURES = _PERIODIC_FLOAT64_XFAILS | {
     "numeric/vector/float_comparison.loom:@vector_float_comparison_f32_values": "EXPECT/002",
     "numeric/vector/float_comparison.loom:@vector_float_zero_comparison_bf16_subnormal_values": "EXPECT/002",
     "numeric/vector/float_comparison.loom:@vector_float_zero_comparison_f32_subnormal_values": "EXPECT/002",
+    # The lookup codes use 16-bit integer arithmetic.
     "numeric/vector/floating.loom:@bfloat_lookup_arithmetic_values": "TARGET/003",
-    "numeric/vector/floating.loom:@bfloat_pair_packet_values": "TARGET/003",
     "numeric/vector/packed/selection.loom:@packed_word_selects": "TARGET/003",
-    "numeric/vector/reductions.loom:@vector_bfloat_dot_reduction_values": "TARGET/003",
 }
 
 loom_corpus_build(

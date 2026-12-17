@@ -49,13 +49,6 @@ DUAL_WAVE_KERNEL_PROFILES = [
     "gfx12",
 ]
 
-NATIVE_PACKED_BF16_CAPABILITIES = [
-    "descriptor_set_rdna4_gfx125x_core",
-    "descriptor_set_rdna4_gfx1251_core",
-    "descriptor_set_gfx12_5_generic_core",
-    "descriptor_set_rdna4_gfx1250_a0_core",
-]
-
 # Descriptor key, capability, generator, storage, additional target contracts.
 DESCRIPTOR_SETS = [
     ("amdgpu.cdna3.core", "descriptor_set_cdna3_core", "cdna3", "cdna3", []),

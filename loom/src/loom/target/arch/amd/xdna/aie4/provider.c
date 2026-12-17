@@ -190,6 +190,8 @@ static const loom_target_math_policy_rule_t kRules[] = {
 };
 static const loom_target_math_policy_table_t kMathTable = {
     .operation_spans = kSpans,
+    .integer_fma_types =
+        LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32,
     .source_functions = kSourceFunctions,
     .evaluations = kEvaluations,
     .rules = kRules,

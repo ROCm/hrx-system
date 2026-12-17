@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Shared instruction programs for unary binary32 math and signed powers.
+// Shared straight-line instruction programs for scalar and vector math.
 
 #ifndef LOOM_TRANSFORMS_MATH_ELEMENTWISE_PROGRAM_H_
 #define LOOM_TRANSFORMS_MATH_ELEMENTWISE_PROGRAM_H_
@@ -37,6 +37,11 @@ iree_status_t loom_math_approximate_f32_build(
 iree_status_t loom_math_build_fixed_trigonometry(
     loom_target_math_op_t math_op, loom_math_evaluation_t* evaluation,
     loom_math_evaluation_value_t* out_value);
+
+// Composes a required single-rounding FMA after native contract selection.
+iree_status_t loom_math_build_fma(loom_math_evaluation_t* evaluation, bool wide,
+                                  const loom_value_id_t operands[3],
+                                  loom_value_id_t* out_value);
 
 // Optional target realization of a finite positive magnitude. The common
 // signed-power program still owns every endpoint, parity, and sign decision.

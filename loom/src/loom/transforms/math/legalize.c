@@ -26,6 +26,7 @@
 #include "loom/target/math_policy.h"
 #include "loom/target/pass_environment.h"
 #include "loom/target/reporting/report.h"
+#include "loom/transforms/math/elementwise_program.h"
 #include "loom/transforms/math/evaluation.h"
 #include "loom/transforms/math/exponent.h"
 #include "loom/transforms/math/narrow_arithmetic.h"
@@ -1160,10 +1161,82 @@ iree_status_t loom_math_legalize_encoded_extremum(
   return iree_ok_status();
 }
 
-// Keep exact sign/exponent operations and narrow arithmetic introduced by
+// Only query contracts that could need an FMA rewrite. Targets with native
+// F32 and F64 omit those types even when they need composition for FP8.
+static bool loom_math_matches_composed_fma(
+    const loom_target_legalizer_entry_t* entry,
+    const loom_target_legalization_context_t* context, const loom_op_t* op) {
+  (void)entry;
+  const loom_target_math_policy_t* policy = context->math_policy;
+  if (!policy || !policy->table) {
+    return false;
+  }
+  // A rejected vector shape can still be partitioned into native packets.
+  // Leave it intact through early legalization and boundary projection.
+  if (loom_vector_fmaf_isa(op) &&
+      context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
+      context->policy != LOOM_TARGET_LEGALIZATION_POLICY_REFERENCE_ONLY) {
+    return false;
+  }
+  const loom_type_t type =
+      loom_module_value_type(context->module, loom_op_const_operands(op)[0]);
+  return loom_scalar_type_set_contains(
+      policy->table->integer_fma_types | policy->table->wide_fma_types,
+      loom_type_element_type(type));
+}
+
+static iree_status_t loom_math_legalize_fma(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  (void)entry;
+  loom_rewriter_t* rewriter = context->rewriter;
+  const loom_type_t type =
+      loom_module_value_type(context->module, loom_op_results(op)[0]);
+  // A rejected single-lane packet has a scalar lane program. Give it the
+  // scalar contract (including native half FMA) before deciding to compose.
+  // With no vector contract the lane legalizer does not run.
+  if (context->contract_query_result->outcome ==
+          LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED &&
+      loom_type_rank(type) == 1 && loom_type_dim(type, 0) == 1) {
+    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT;
+    return iree_ok_status();
+  }
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  const loom_scalar_type_t element = loom_type_element_type(type);
+  const bool wide = loom_scalar_type_set_contains(
+      context->math_policy->table->wide_fma_types, element);
+  loom_math_evaluation_t evaluation = {
+      .rewriter = rewriter,
+      .value_type = type,
+      .location = op->location,
+  };
+  loom_value_id_t result;
+  IREE_RETURN_IF_ERROR(loom_math_build_fma(
+      &evaluation, wide, loom_op_const_operands(op), &result));
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &result, 1, checkpoint));
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &result, 1));
+  out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
+  return iree_ok_status();
+}
+
+// Keep required fusion, exact sign/exponent operations and arithmetic from
 // reference rewrites in the target fixed point. Native contracts remain
 // preferred, including packed BF16.
 static const loom_target_legalizer_rule_t kMathLegalizerRules[] = {
+    {
+        .root_kind = LOOM_OP_SCALAR_FMAF,
+        .match = loom_math_matches_composed_fma,
+        .legalize = loom_math_legalize_fma,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_FMAF,
+        .match = loom_math_matches_composed_fma,
+        .legalize = loom_math_legalize_fma,
+    },
     {
         .root_kind = LOOM_OP_SCALAR_LDEXPF,
         .first_operand_element_types = LOOM_SCALAR_TYPE_SET_FLOAT,

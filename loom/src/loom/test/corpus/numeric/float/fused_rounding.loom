@@ -1,0 +1,292 @@
+// Each table holds three operands and independently rounded results in the
+// source encoding. The scalar loop and four-lane loop read the same triples.
+//
+// Lanes 0..3 distinguish perturbed product midpoints from exact ties.
+// Lanes 4..7 cover cancellation, a product just below half an ulp of the
+// addend, an overflowing product rescued by cancellation, and overflow.
+// Lanes 8..11 straddle zero and the subnormal/normal boundary.
+// Lanes 12..15 cover signed zeros, a dominant addend, and the low product
+// bits remaining after cancellation of (1 + ulp)^2 - (1 + 2*ulp).
+
+// e4m3fn saturates at its largest finite magnitude on overflow.
+func.def @triples_e4m3(%input: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %operands = buffer.view %input[%origin] : buffer -> view<3x16xi8>
+  %results = buffer.view %expected[%origin] : buffer -> view<2x16xi8>
+  %a = vector.constanti [57, 57, 58, -70, 57, 55, 126, 126, 1, 1, 8, 8, -128, -128, 1, 57] : vector<16xi8>
+  %b = vector.constanti [60, 60, 58, 58, 55, 24, 64, 64, 48, -80, 55, 55, 56, 56, 1, 57] : vector<16xi8>
+  %c = vector.constanti [-127, 0, 1, -127, -72, 57, -2, 0, 1, 0, 0, -120, -128, 0, -72, -70] : vector<16xi8>
+  %rounded = vector.constanti [61, 62, 61, -67, 22, 57, 126, 126, 2, -128, 8, -128, -128, 0, -72, 8] : vector<16xi8>
+  vector.store %a, %operands[0, 0] : vector<16xi8>, view<3x16xi8>
+  vector.store %b, %operands[1, 0] : vector<16xi8>, view<3x16xi8>
+  vector.store %c, %operands[2, 0] : vector<16xi8>, view<3x16xi8>
+  vector.store %rounded, %results[0, 0] : vector<16xi8>, view<2x16xi8>
+  vector.store %rounded, %results[1, 0] : vector<16xi8>, view<2x16xi8>
+  func.return
+}
+
+func.def @fused_e4m3(%source: buffer, %destination: buffer) {
+  %input, %output = buffer.assume.noalias %source, %destination : buffer, buffer
+  %origin = index.constant 0 : offset
+  %operands = buffer.view %input[%origin] : buffer -> view<3x16xf8E4M3>
+  %results = buffer.view %output[%origin] : buffer -> view<2x16xf8E4M3>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  %packet = index.constant 4 : index
+  scf.for %i = [%begin to %end step %step] {
+    %a = view.load %operands[0, %i] : view<3x16xf8E4M3> -> f8E4M3
+    %b = view.load %operands[1, %i] : view<3x16xf8E4M3> -> f8E4M3
+    %c = view.load %operands[2, %i] : view<3x16xf8E4M3> -> f8E4M3
+    %rounded = scalar.fmaf %a, %b, %c : f8E4M3
+    view.store %rounded, %results[0, %i] : f8E4M3, view<2x16xf8E4M3>
+  }
+  scf.for %i = [%begin to %end step %packet] {
+    %a = vector.load %operands[0, %i] : view<3x16xf8E4M3> -> vector<4xf8E4M3>
+    %b = vector.load %operands[1, %i] : view<3x16xf8E4M3> -> vector<4xf8E4M3>
+    %c = vector.load %operands[2, %i] : view<3x16xf8E4M3> -> vector<4xf8E4M3>
+    %rounded = vector.fmaf %a, %b, %c : vector<4xf8E4M3>
+    vector.store %rounded, %results[1, %i] : vector<4xf8E4M3>, view<2x16xf8E4M3>
+  }
+  func.return
+}
+
+check.scenario @fused_rounding_e4m3 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<3x16xi8>
+    %expected = check.generate.fill value(0) : tensor<2x16xi8>
+    check.generate<@triples_e4m3>(%input, %expected) : (tensor<3x16xi8>, tensor<2x16xi8>) -> ()
+    %output = check.generate.fill value(42) : tensor<2x16xi8>
+    check.compare<@fused_e4m3>(%input, %output) : (tensor<3x16xi8>, tensor<2x16xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<2x16xi8>
+    }
+  }
+  check.return
+}
+
+// The first triple is -160 * 96 + 5 minimum subnormals. Rounding through
+// F32 loses the positive addend and chooses -16384 instead of -14336.
+func.def @triples_e5m2(%input: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %operands = buffer.view %input[%origin] : buffer -> view<3x16xi8>
+  %results = buffer.view %expected[%origin] : buffer -> view<2x16xi8>
+  %a = vector.constanti [-39, 61, 62, -66, 61, 59, 123, 123, 1, 1, 4, 4, -128, -128, 1, 61] : vector<16xi8>
+  %b = vector.constanti [86, 62, 62, 62, 59, 48, 64, 64, 56, -72, 59, 59, 60, 60, 1, 61] : vector<16xi8>
+  %c = vector.constanti [5, 0, 1, -127, -68, 61, -5, 0, 1, 0, 0, -124, -128, 0, -68, -66] : vector<16xi8>
+  %rounded = vector.constanti [-13, 64, 65, -63, 46, 61, 123, 124, 2, -128, 4, -128, -128, 0, -68, 44] : vector<16xi8>
+  vector.store %a, %operands[0, 0] : vector<16xi8>, view<3x16xi8>
+  vector.store %b, %operands[1, 0] : vector<16xi8>, view<3x16xi8>
+  vector.store %c, %operands[2, 0] : vector<16xi8>, view<3x16xi8>
+  vector.store %rounded, %results[0, 0] : vector<16xi8>, view<2x16xi8>
+  vector.store %rounded, %results[1, 0] : vector<16xi8>, view<2x16xi8>
+  func.return
+}
+
+func.def @fused_e5m2(%source: buffer, %destination: buffer) {
+  %input, %output = buffer.assume.noalias %source, %destination : buffer, buffer
+  %origin = index.constant 0 : offset
+  %operands = buffer.view %input[%origin] : buffer -> view<3x16xf8E5M2>
+  %results = buffer.view %output[%origin] : buffer -> view<2x16xf8E5M2>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  %packet = index.constant 4 : index
+  scf.for %i = [%begin to %end step %step] {
+    %a = view.load %operands[0, %i] : view<3x16xf8E5M2> -> f8E5M2
+    %b = view.load %operands[1, %i] : view<3x16xf8E5M2> -> f8E5M2
+    %c = view.load %operands[2, %i] : view<3x16xf8E5M2> -> f8E5M2
+    %rounded = scalar.fmaf %a, %b, %c : f8E5M2
+    view.store %rounded, %results[0, %i] : f8E5M2, view<2x16xf8E5M2>
+  }
+  scf.for %i = [%begin to %end step %packet] {
+    %a = vector.load %operands[0, %i] : view<3x16xf8E5M2> -> vector<4xf8E5M2>
+    %b = vector.load %operands[1, %i] : view<3x16xf8E5M2> -> vector<4xf8E5M2>
+    %c = vector.load %operands[2, %i] : view<3x16xf8E5M2> -> vector<4xf8E5M2>
+    %rounded = vector.fmaf %a, %b, %c : vector<4xf8E5M2>
+    vector.store %rounded, %results[1, %i] : vector<4xf8E5M2>, view<2x16xf8E5M2>
+  }
+  func.return
+}
+
+check.scenario @fused_rounding_e5m2 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<3x16xi8>
+    %expected = check.generate.fill value(0) : tensor<2x16xi8>
+    check.generate<@triples_e5m2>(%input, %expected) : (tensor<3x16xi8>, tensor<2x16xi8>) -> ()
+    %output = check.generate.fill value(42) : tensor<2x16xi8>
+    check.compare<@fused_e5m2>(%input, %output) : (tensor<3x16xi8>, tensor<2x16xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<2x16xi8>
+    }
+  }
+  check.return
+}
+
+// (1 + 2^-7) * 1.5 - 2^-30 rounds down to 1.5078125. With a zero
+// addend it rounds up. Lanes 2 and 3 perturb even ties by 2^-133.
+func.def @triples_bf16(%input: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %operands = buffer.view %input[%origin] : buffer -> view<3x16xi16>
+  %results = buffer.view %expected[%origin] : buffer -> view<2x16xi16>
+  %a = vector.constanti [16257, 16257, 16259, -16509, 16257, 16255, 32639, 32639, 1, 1, 128, 128, -32768, -32768, 1, 16257] : vector<16xi16>
+  %b = vector.constanti [16320, 16320, 16320, 16320, 16255, 15232, 16384, 16384, 16128, -16640, 16255, 16255, 16256, 16256, 1, 16257] : vector<16xi16>
+  %c = vector.constanti [-20352, 0, 1, -32767, -16512, 16257, -129, 0, 1, 0, 0, -32640, -32768, 0, -16512, -16510] : vector<16xi16>
+  %rounded = vector.constanti [16321, 16322, 16325, -16443, 15230, 16257, 32639, 32640, 2, -32768, 128, -32768, -32768, 0, -16512, 14464] : vector<16xi16>
+  vector.store %a, %operands[0, 0] : vector<16xi16>, view<3x16xi16>
+  vector.store %b, %operands[1, 0] : vector<16xi16>, view<3x16xi16>
+  vector.store %c, %operands[2, 0] : vector<16xi16>, view<3x16xi16>
+  vector.store %rounded, %results[0, 0] : vector<16xi16>, view<2x16xi16>
+  vector.store %rounded, %results[1, 0] : vector<16xi16>, view<2x16xi16>
+  func.return
+}
+
+func.def @fused_bf16(%source: buffer, %destination: buffer) {
+  %input, %output = buffer.assume.noalias %source, %destination : buffer, buffer
+  %origin = index.constant 0 : offset
+  %operands = buffer.view %input[%origin] : buffer -> view<3x16xbf16>
+  %results = buffer.view %output[%origin] : buffer -> view<2x16xbf16>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  %packet = index.constant 4 : index
+  scf.for %i = [%begin to %end step %step] {
+    %a = view.load %operands[0, %i] : view<3x16xbf16> -> bf16
+    %b = view.load %operands[1, %i] : view<3x16xbf16> -> bf16
+    %c = view.load %operands[2, %i] : view<3x16xbf16> -> bf16
+    %rounded = scalar.fmaf %a, %b, %c : bf16
+    view.store %rounded, %results[0, %i] : bf16, view<2x16xbf16>
+  }
+  scf.for %i = [%begin to %end step %packet] {
+    %a = vector.load %operands[0, %i] : view<3x16xbf16> -> vector<4xbf16>
+    %b = vector.load %operands[1, %i] : view<3x16xbf16> -> vector<4xbf16>
+    %c = vector.load %operands[2, %i] : view<3x16xbf16> -> vector<4xbf16>
+    %rounded = vector.fmaf %a, %b, %c : vector<4xbf16>
+    vector.store %rounded, %results[1, %i] : vector<4xbf16>, view<2x16xbf16>
+  }
+  func.return
+}
+
+check.scenario @fused_rounding_bf16 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<3x16xi16>
+    %expected = check.generate.fill value(0) : tensor<2x16xi16>
+    check.generate<@triples_bf16>(%input, %expected) : (tensor<3x16xi16>, tensor<2x16xi16>) -> ()
+    %output = check.generate.fill value(42) : tensor<2x16xi16>
+    check.compare<@fused_bf16>(%input, %output) : (tensor<3x16xi16>, tensor<2x16xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<2x16xi16>
+    }
+  }
+  check.return
+}
+
+// The first product is a binary16 midpoint. The minimum
+// binary16 subnormal is half a binary32 ulp there.
+func.def @triples_f16(%input: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %operands = buffer.view %input[%origin] : buffer -> view<3x16xi16>
+  %results = buffer.view %expected[%origin] : buffer -> view<2x16xi16>
+  %a = vector.constanti [15361, 15361, 15363, -17405, 15361, 15359, 31743, 31743, 1, 1, 1024, 1024, -32768, -32768, 1, 15361] : vector<16xi16>
+  %b = vector.constanti [15872, 15872, 15872, 15872, 15359, 4096, 16384, 16384, 14336, -18432, 15359, 15359, 15360, 15360, 1, 15361] : vector<16xi16>
+  %c = vector.constanti [-32767, 0, 1, -32767, -17408, 15361, -1025, 0, 1, 0, 0, -31744, -32768, 0, -17408, -17406] : vector<16xi16>
+  %rounded = vector.constanti [15873, 15874, 15877, -16891, 4094, 15361, 31743, 31744, 2, -32768, 1024, -32768, -32768, 0, -17408, 16] : vector<16xi16>
+  vector.store %a, %operands[0, 0] : vector<16xi16>, view<3x16xi16>
+  vector.store %b, %operands[1, 0] : vector<16xi16>, view<3x16xi16>
+  vector.store %c, %operands[2, 0] : vector<16xi16>, view<3x16xi16>
+  vector.store %rounded, %results[0, 0] : vector<16xi16>, view<2x16xi16>
+  vector.store %rounded, %results[1, 0] : vector<16xi16>, view<2x16xi16>
+  func.return
+}
+
+func.def @fused_f16(%source: buffer, %destination: buffer) {
+  %input, %output = buffer.assume.noalias %source, %destination : buffer, buffer
+  %origin = index.constant 0 : offset
+  %operands = buffer.view %input[%origin] : buffer -> view<3x16xf16>
+  %results = buffer.view %output[%origin] : buffer -> view<2x16xf16>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  %packet = index.constant 4 : index
+  scf.for %i = [%begin to %end step %step] {
+    %a = view.load %operands[0, %i] : view<3x16xf16> -> f16
+    %b = view.load %operands[1, %i] : view<3x16xf16> -> f16
+    %c = view.load %operands[2, %i] : view<3x16xf16> -> f16
+    %rounded = scalar.fmaf %a, %b, %c : f16
+    view.store %rounded, %results[0, %i] : f16, view<2x16xf16>
+  }
+  scf.for %i = [%begin to %end step %packet] {
+    %a = vector.load %operands[0, %i] : view<3x16xf16> -> vector<4xf16>
+    %b = vector.load %operands[1, %i] : view<3x16xf16> -> vector<4xf16>
+    %c = vector.load %operands[2, %i] : view<3x16xf16> -> vector<4xf16>
+    %rounded = vector.fmaf %a, %b, %c : vector<4xf16>
+    vector.store %rounded, %results[1, %i] : vector<4xf16>, view<2x16xf16>
+  }
+  func.return
+}
+
+check.scenario @fused_rounding_f16 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<3x16xi16>
+    %expected = check.generate.fill value(0) : tensor<2x16xi16>
+    check.generate<@triples_f16>(%input, %expected) : (tensor<3x16xi16>, tensor<2x16xi16>) -> ()
+    %output = check.generate.fill value(42) : tensor<2x16xi16>
+    check.compare<@fused_f16>(%input, %output) : (tensor<3x16xi16>, tensor<2x16xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<2x16xi16>
+    }
+  }
+  check.return
+}
+
+// Even a binary64 sum loses the 2^-149 perturbation of these midpoints.
+func.def @triples_f32(%input: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %operands = buffer.view %input[%origin] : buffer -> view<3x16xi32>
+  %results = buffer.view %expected[%origin] : buffer -> view<2x16xi32>
+  %a = vector.constanti [1065353217, 1065353217, 1065353219, -1082130429, 1065353217, 1065353215, 2139095039, 2139095039, 1, 1, 8388608, 8388608, -2147483648, -2147483648, 1, 1065353217] : vector<16xi32>
+  %b = vector.constanti [1069547520, 1069547520, 1069547520, 1069547520, 1065353215, 864026624, 1073741824, 1073741824, 1056964608, -1090519040, 1065353215, 1065353215, 1065353216, 1065353216, 1, 1065353217] : vector<16xi32>
+  %c = vector.constanti [-2147483647, 0, 1, -2147483647, -1082130432, 1065353217, -8388609, 0, 1, 0, 0, -2139095040, -2147483648, 0, -1082130432, -1082130430] : vector<16xi32>
+  %rounded = vector.constanti [1069547521, 1069547522, 1069547525, -1077936123, 864026622, 1065353217, 2139095039, 2139095040, 2, -2147483648, 8388608, -2147483648, -2147483648, 0, -1082130432, 679477248] : vector<16xi32>
+  vector.store %a, %operands[0, 0] : vector<16xi32>, view<3x16xi32>
+  vector.store %b, %operands[1, 0] : vector<16xi32>, view<3x16xi32>
+  vector.store %c, %operands[2, 0] : vector<16xi32>, view<3x16xi32>
+  vector.store %rounded, %results[0, 0] : vector<16xi32>, view<2x16xi32>
+  vector.store %rounded, %results[1, 0] : vector<16xi32>, view<2x16xi32>
+  func.return
+}
+
+func.def @fused_f32(%source: buffer, %destination: buffer) {
+  %input, %output = buffer.assume.noalias %source, %destination : buffer, buffer
+  %origin = index.constant 0 : offset
+  %operands = buffer.view %input[%origin] : buffer -> view<3x16xf32>
+  %results = buffer.view %output[%origin] : buffer -> view<2x16xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  %packet = index.constant 4 : index
+  scf.for %i = [%begin to %end step %step] {
+    %a = view.load %operands[0, %i] : view<3x16xf32> -> f32
+    %b = view.load %operands[1, %i] : view<3x16xf32> -> f32
+    %c = view.load %operands[2, %i] : view<3x16xf32> -> f32
+    %rounded = scalar.fmaf %a, %b, %c : f32
+    view.store %rounded, %results[0, %i] : f32, view<2x16xf32>
+  }
+  scf.for %i = [%begin to %end step %packet] {
+    %a = vector.load %operands[0, %i] : view<3x16xf32> -> vector<4xf32>
+    %b = vector.load %operands[1, %i] : view<3x16xf32> -> vector<4xf32>
+    %c = vector.load %operands[2, %i] : view<3x16xf32> -> vector<4xf32>
+    %rounded = vector.fmaf %a, %b, %c : vector<4xf32>
+    vector.store %rounded, %results[1, %i] : vector<4xf32>, view<2x16xf32>
+  }
+  func.return
+}
+
+check.scenario @fused_rounding_f32 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<3x16xi32>
+    %expected = check.generate.fill value(0) : tensor<2x16xi32>
+    check.generate<@triples_f32>(%input, %expected) : (tensor<3x16xi32>, tensor<2x16xi32>) -> ()
+    %output = check.generate.fill value(42) : tensor<2x16xi32>
+    check.compare<@fused_f32>(%input, %output) : (tensor<3x16xi32>, tensor<2x16xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<2x16xi32>
+    }
+  }
+  check.return
+}

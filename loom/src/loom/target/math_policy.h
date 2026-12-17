@@ -441,6 +441,11 @@ typedef struct loom_target_math_policy_table_t {
   const loom_target_math_policy_match_t* fma_forms;
   // Number of rows in |fma_forms|.
   uint16_t fma_form_count;
+  // Required FMA forms composed from integer lanes after native selection.
+  loom_scalar_type_set_t integer_fma_types;
+  // Required FMA forms composed in a wider floating-point format. Neither
+  // set authorizes contracting an ordinary multiply and add.
+  loom_scalar_type_set_t wide_fma_types;
   // One-based constraint ordinal reported for operations without a span.
   uint8_t default_constraint;
   // Source permissions required before ordered-rule and fallback queries.

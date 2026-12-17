@@ -129,6 +129,8 @@ typedef struct loom_target_legalization_context_t {
   loom_func_like_t function;
   // Borrowed immutable target facts selected for this function.
   const loom_target_facts_t* target_facts;
+  // Arithmetic policy shared by early rule matching and the active rewriter.
+  const struct loom_target_math_policy_t* math_policy;
   // Low descriptor set selected by the target bundle.
   const loom_low_descriptor_set_t* descriptor_set;
   // Target packet candidates selected for |descriptor_set|, or NULL.

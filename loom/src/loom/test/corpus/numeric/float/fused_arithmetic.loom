@@ -79,64 +79,14 @@ check.scenario @fma_f16_values {
 // from separately rounded multiply/add, and signed zero. The oracle receives
 // independent expected encodings instead of sharing floating arithmetic.
 func.def inline @scalar_fma_f16_case(%trial: index) -> (i16, i16, i16, i16) {
-  %a_bits, %b_bits, %c_bits, %expected_bits = scf.switch %trial -> (i16, i16, i16, i16) {
-    case 0 {
-      %a = scalar.constant 15872 : i16
-      %b = scalar.constant 16384 : i16
-      %c = scalar.constant -18432 : i16
-      %expected = scalar.constant 16640 : i16
-      scf.yield %a, %b, %c, %expected : i16, i16, i16, i16
-    }
-    case 1 {
-      %a = scalar.constant 1 : i16
-      %b = scalar.constant 15360 : i16
-      %c = scalar.constant 0 : i16
-      %expected = scalar.constant 1 : i16
-      scf.yield %a, %b, %c, %expected : i16, i16, i16, i16
-    }
-    case 2 {
-      %a = scalar.constant 31743 : i16
-      %b = scalar.constant 16384 : i16
-      %c = scalar.constant -1025 : i16
-      %expected = scalar.constant 31743 : i16
-      scf.yield %a, %b, %c, %expected : i16, i16, i16, i16
-    }
-    case 3 {
-      %a = scalar.constant 15360 : i16
-      %b = scalar.constant 15360 : i16
-      %c = scalar.constant 4096 : i16
-      %expected = scalar.constant 15360 : i16
-      scf.yield %a, %b, %c, %expected : i16, i16, i16, i16
-    }
-    case 4 {
-      %a = scalar.constant 15361 : i16
-      %b = scalar.constant 15360 : i16
-      %c = scalar.constant 4096 : i16
-      %expected = scalar.constant 15362 : i16
-      scf.yield %a, %b, %c, %expected : i16, i16, i16, i16
-    }
-    case 5 {
-      %a = scalar.constant 15361 : i16
-      %b = scalar.constant 15359 : i16
-      %c = scalar.constant -17408 : i16
-      %expected = scalar.constant 4094 : i16
-      scf.yield %a, %b, %c, %expected : i16, i16, i16, i16
-    }
-    case 6 {
-      %a = scalar.constant -32768 : i16
-      %b = scalar.constant 16384 : i16
-      %c = scalar.constant -32768 : i16
-      %expected = scalar.constant -32768 : i16
-      scf.yield %a, %b, %c, %expected : i16, i16, i16, i16
-    }
-    default {
-      %a = scalar.constant 1 : i16
-      %b = scalar.constant 14336 : i16
-      %c = scalar.constant 0 : i16
-      %expected = scalar.constant 0 : i16
-      scf.yield %a, %b, %c, %expected : i16, i16, i16, i16
-    }
-  }
+  %a = vector.constanti [15872, 1, 31743, 15360, 15361, 15361, -32768, 1] : vector<8xi16>
+  %b = vector.constanti [16384, 15360, 16384, 15360, 15360, 15359, 16384, 14336] : vector<8xi16>
+  %c = vector.constanti [-18432, 0, -1025, 4096, 4096, -17408, -32768, 0] : vector<8xi16>
+  %expected = vector.constanti [16640, 1, 31743, 15360, 15362, 4094, -32768, 0] : vector<8xi16>
+  %a_bits = vector.extract %a[%trial] : vector<8xi16> -> i16
+  %b_bits = vector.extract %b[%trial] : vector<8xi16> -> i16
+  %c_bits = vector.extract %c[%trial] : vector<8xi16> -> i16
+  %expected_bits = vector.extract %expected[%trial] : vector<8xi16> -> i16
   func.return %a_bits, %b_bits, %c_bits, %expected_bits : i16, i16, i16, i16
 }
 
@@ -280,6 +230,51 @@ check.scenario @fma_nan_f64_values {
     %output = check.generate.fill value(0) : tensor<24xi64>
     check.compare<@fma_nan_f64, @fma_nan_f64_reference>(%input, %finite, %output) : (tensor<4xi64>, tensor<4xf64>, tensor<24xi64>) -> () {
       check.expect.bitwise actual(%output) expected(%output) : tensor<24xi64>
+    }
+  }
+  check.return
+}
+
+// Independent binary64 triples. Opposite perturbations of odd and even
+// midpoints lead the table. The next two require the low product bits and
+// cancellation past overflow. The last four cover subnormal rounding,
+// signed underflow, a dominant addend, and (1 + 2^-52)^2 - (1 + 2^-51).
+func.def @triples_f64(%input: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %operands = buffer.view %input[%origin] : buffer -> view<3x8xi64>
+  %results = buffer.view %expected[%origin] : buffer -> view<8xi64>
+  %a = vector.constanti [4607182418800017409, 4607182418800017411, 4607182418800017409, 9218868437227405311, 1, 1, 1, 4607182418800017409] : vector<8xi64>
+  %b = vector.constanti [4609434218613702656, 4609434218613702656, 4607182418800017407, 4611686018427387904, 4602678819172646912, -4620693217682128896, 1, 4607182418800017409] : vector<8xi64>
+  %c = vector.constanti [-9223372036854775807, 1, -4616189618054758400, -4503599627370497, 1, 0, -4616189618054758400, -4616189618054758398] : vector<8xi64>
+  %rounded = vector.constanti [4609434218613702657, 4609434218613702661, 4368491638549381118, 9218868437227405311, 2, -9223372036854775808, -4616189618054758400, 4138808057553485824] : vector<8xi64>
+  vector.store %a, %operands[0, 0] : vector<8xi64>, view<3x8xi64>
+  vector.store %b, %operands[1, 0] : vector<8xi64>, view<3x8xi64>
+  vector.store %c, %operands[2, 0] : vector<8xi64>, view<3x8xi64>
+  vector.store %rounded, %results[0] : vector<8xi64>, view<8xi64>
+  func.return
+}
+
+func.def @fused_f64(%source: buffer, %destination: buffer) {
+  %input, %output = buffer.assume.noalias %source, %destination : buffer, buffer
+  %origin = index.constant 0 : offset
+  %operands = buffer.view %input[%origin] : buffer -> view<3x8xf64>
+  %results = buffer.view %output[%origin] : buffer -> view<8xf64>
+  %a = vector.load %operands[0, 0] : view<3x8xf64> -> vector<8xf64>
+  %b = vector.load %operands[1, 0] : view<3x8xf64> -> vector<8xf64>
+  %c = vector.load %operands[2, 0] : view<3x8xf64> -> vector<8xf64>
+  %rounded = vector.fmaf %a, %b, %c : vector<8xf64>
+  vector.store %rounded, %results[0] : vector<8xf64>, view<8xf64>
+  func.return
+}
+
+check.scenario @fused_rounding_f64 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<3x8xi64>
+    %expected = check.generate.fill value(0) : tensor<8xi64>
+    check.generate<@triples_f64>(%input, %expected) : (tensor<3x8xi64>, tensor<8xi64>) -> ()
+    %output = check.generate.fill value(42) : tensor<8xi64>
+    check.compare<@fused_f64>(%input, %output) : (tensor<3x8xi64>, tensor<8xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<8xi64>
     }
   }
   check.return
