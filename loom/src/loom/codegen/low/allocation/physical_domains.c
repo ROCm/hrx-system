@@ -423,7 +423,7 @@ static iree_status_t loom_low_physical_domains_build_preferences(
       // iree_host_size_t representation.
       const iree_host_size_t candidate_unit_count =
           (iree_host_size_t)reg_class->allocatable_count *
-          reg_class->physical_atomic_unit_count;
+          reg_class->storage.explicit_registers.atomic_unit_count;
       IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
           arena, candidate_unit_count,
           sizeof(*candidate_units_by_class[class_id]),
@@ -501,7 +501,7 @@ static iree_status_t loom_low_physical_domains_build_preferences(
             placement->tied_storage_origins_by_value_ordinal == NULL ||
                     placement->tied_storage_origins_by_value_ordinal[v] == v
                 ? descriptor_set->reg_classes[class_id]
-                      .physical_atomic_unit_count
+                      .storage.explicit_registers.atomic_unit_count
                 : 0,
         .domain = class_id,
         .registers = class_words[class_id],
@@ -874,7 +874,7 @@ static iree_status_t loom_low_physical_domains_build_preferences(
               const loom_low_reg_class_t* narrow_class =
                   &descriptor_set->reg_classes[narrow_class_id];
               const uint16_t candidate_units =
-                  narrow_class->physical_atomic_unit_count;
+                  narrow_class->storage.explicit_registers.atomic_unit_count;
               const uint64_t required_candidates =
                   peak_units / candidate_units +
                   (peak_units % candidate_units != 0);
@@ -969,8 +969,9 @@ static iree_status_t loom_low_physical_domains_build_preferences(
           const bool outside_affinity = (affinity_words[word] & bit) != 0;
           general_candidate_count += !narrower_candidate && !outside_affinity;
         }
-        const uint64_t general_units = (uint64_t)general_candidate_count *
-                                       reg_class->physical_atomic_unit_count;
+        const uint64_t general_units =
+            (uint64_t)general_candidate_count *
+            reg_class->storage.explicit_registers.atomic_unit_count;
         prefer_narrower_by_interval[interval_index] =
             peak_units > general_units;
         member = components[member].next;

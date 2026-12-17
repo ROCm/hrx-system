@@ -164,14 +164,17 @@ AIE4_CORE_REGISTER_BANKS = {
 # A singleton like the select input is a fixed physical constraint. Spilling
 # it would need that very same location to reload the value.
 _SPILL_VIEWS = {"r": ("r.32", "r.64"), "x": ("x", "y"), "cm": ("cm",)}
-AIE4_CORE_SPILL_VIEWS = {
-    layout.class_id: views
+_TRANSFER_BANKS = {
+    layout.class_id: carrier
     for bank, layout in _BANKS.items()
-    for carrier, views in _SPILL_VIEWS.items()
+    for carrier in _SPILL_VIEWS
     if bank not in _STATE_BANKS
     and len(layout.candidates) > 1
     and layout.unit_bits == _BANKS[carrier].unit_bits
     and set(layout.candidates) <= set(_BANKS[carrier].candidates)
+}
+AIE4_CORE_SPILL_VIEWS = {
+    class_id: _SPILL_VIEWS[carrier] for class_id, carrier in _TRANSFER_BANKS.items()
 }
 
 
@@ -1151,6 +1154,8 @@ def _lock_separations(
 
 def _reg_class(bank: str, layout: _RegisterBank) -> d.RegClass:
     views = AIE4_CORE_SPILL_VIEWS.get(layout.class_id)
+    # XOR and VBXOR cover a whole R or X without changing other state.
+    can_exchange = _TRANSFER_BANKS.get(layout.class_id) in ("r", "x")
     unit_bytes = layout.unit_bits // 8
     return d.RegClass(
         f"aie4.{bank}",
@@ -1162,6 +1167,7 @@ def _reg_class(bank: str, layout: _RegisterBank) -> d.RegClass:
         flags=(
             d.RegClassFlag.PHYSICAL,
             d.RegClassFlag.DEFERRED_SPILL if views else d.RegClassFlag.UNSPILLABLE,
+            *((d.RegClassFlag.COMPOSED_EXCHANGE,) if can_exchange else ()),
             *(
                 (
                     d.RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,

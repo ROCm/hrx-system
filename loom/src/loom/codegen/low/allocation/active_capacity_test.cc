@@ -35,12 +35,12 @@ class LowAllocationActiveCapacityTest : public ::testing::Test {
     iree_arena_block_pool_initialize(4096, iree_allocator_system(), &pool_);
     classes_[1].flags = LOOM_LOW_REG_CLASS_FLAG_PHYSICAL |
                         LOOM_LOW_REG_CLASS_FLAG_EXPLICIT_PHYSICAL_REGISTERS;
-    classes_[1].physical_atomic_unit_count = 2;
+    classes_[1].storage.explicit_registers.atomic_unit_count = 2;
     classes_[2].flags = classes_[1].flags;
-    classes_[2].physical_atomic_unit_count = 8;
+    classes_[2].storage.explicit_registers.atomic_unit_count = 8;
     // Unused classes do not contribute to the bound.
     classes_[3].flags = classes_[1].flags;
-    classes_[3].physical_atomic_unit_count = 64;
+    classes_[3].storage.explicit_registers.atomic_unit_count = 64;
   }
   void TearDown() override { iree_arena_block_pool_deinitialize(&pool_); }
 

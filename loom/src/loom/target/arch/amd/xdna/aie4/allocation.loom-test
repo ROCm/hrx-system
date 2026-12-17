@@ -1,3 +1,29 @@
+// Both banks are full at the join. Reverse each pair in place without
+// disturbing the values carried across the branch.
+// RUN: emit low-allocation-query @swap spill-count edge-moves
+
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @swap(%r: reg<aie4.r x30>, %a: reg<aie4.r>, %b: reg<aie4.r>, %x: reg<aie4.x x14>, %u: reg<aie4.x>, %v: reg<aie4.x>) -> (reg<aie4.r x30>, reg<aie4.r>, reg<aie4.r>, reg<aie4.x x14>, reg<aie4.x>, reg<aie4.x>) asm {
+  low.cond_br %a, ^forward, ^reverse : reg<aie4.r>
+^forward:
+  low.br ^join(%a: reg<aie4.r>, %b: reg<aie4.r>, %u: reg<aie4.x>, %v: reg<aie4.x>)
+^reverse:
+  low.br ^join(%b: reg<aie4.r>, %a: reg<aie4.r>, %v: reg<aie4.x>, %u: reg<aie4.x>)
+^join(%left: reg<aie4.r>, %right: reg<aie4.r>, %head: reg<aie4.x>, %tail: reg<aie4.x>):
+  return %r, %left, %right, %x, %head, %tail
+}
+
+// ----
+spills: 0
+payload edges: 2
+edge forward -> join: moves=0
+edge reverse -> join: moves=2
+move aie4.r:physical_register[1] <-> aie4.r:physical_register[0]
+move aie4.x:physical_register[45] <-> aie4.x:physical_register[44]
+
+// ====
+
 // Three X registers remain. Both register-only orders overflow when they
 // start scaling %x before %mask retires %y. Once the bank allows spills,
 // pricing source order must still be able to eliminate the traffic.

@@ -1048,13 +1048,12 @@ def validate_register_classes(
         if RegClassFlag.COMPOSED_EXCHANGE in register_class.flags:
             if (
                 RegClassFlag.PHYSICAL not in register_class.flags
-                or uses_explicit_physical_registers
                 or RegClassFlag.REFERENCE in register_class.flags
                 or RegClassFlag.EXCHANGE in register_class.flags
-                or not register_class.allocatable_count
+                or not (uses_explicit_physical_registers or register_class.allocatable_count)
                 or register_class.alias_set_id
             ):
-                raise ValueError(f"{description} composed exchange requires bounded disjoint linear physical units without native exchange")
+                raise ValueError(f"{description} composed exchange requires bounded disjoint physical units without native exchange")
         elif register_class.exchange_condition is not None:
             raise ValueError(f"{description} names an exchange condition without composed exchange")
         uses_contiguous_physical_register_candidates = RegClassFlag.CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES in register_class.flags

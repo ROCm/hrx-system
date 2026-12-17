@@ -238,7 +238,7 @@ typedef uint32_t loom_low_register_part_mask_t;
 // Architectural state selecting the active lanes of LANE_MASKED storage.
 // A state write can activate different lanes unless it only narrows the mask.
 #define LOOM_LOW_REG_CLASS_FLAG_EXECUTION_MASK ((uint16_t)1u << 9)
-// Disjoint linear units in this exact class admit a synchronous sequence of
+// Disjoint physical units in this exact class admit a synchronous sequence of
 // exchanges when no temporary is available. The target preserves all other
 // storage and restores any live exchange condition before the next transfer.
 #define LOOM_LOW_REG_CLASS_FLAG_COMPOSED_EXCHANGE ((uint16_t)1u << 10)
@@ -701,8 +701,8 @@ typedef struct loom_low_reg_class_t {
       // Dense one-based identity shared by classes with an identical physical
       // allocation domain, or zero when class-local.
       uint16_t pressure_set_id;
-      // Reserved; must be zero.
-      uint16_t reserved;
+      // Number of atomic storage units occupied by every candidate.
+      uint16_t atomic_unit_count;
     } explicit_registers;
   } storage;
   // First descriptor-set physical-register candidate ID. Explicit physical
@@ -733,13 +733,9 @@ typedef struct loom_low_reg_class_t {
   // alignment in the high nibble. Both describe byte alignment. Tuple slots
   // align for up to four units, clamped to these target-owned limits.
   uint8_t spill_alignment_log2;
-  union {
-    // EXPLICIT_PHYSICAL_REGISTERS: uniform atomic width of each candidate.
-    uint16_t physical_atomic_unit_count;
-    // COMPOSED_EXCHANGE: singleton physical class whose state the target may
-    // overwrite when dead, or LOOM_LOW_REG_CLASS_NONE.
-    uint16_t exchange_condition_class;
-  };
+  // COMPOSED_EXCHANGE: singleton physical class whose state the target may
+  // overwrite when dead, or LOOM_LOW_REG_CLASS_NONE.
+  uint16_t exchange_condition_class;
 } loom_low_reg_class_t;
 
 static_assert(sizeof(loom_low_reg_class_t) == 40,

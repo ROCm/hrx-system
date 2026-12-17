@@ -715,9 +715,7 @@ def test_compiler_emits_explicit_physical_register_candidates() -> None:
     assert ".allocatable_count = 2," in generated.source
     physical_class_source = generated.source.split(f".name_string_ref = {compiled.string_pool.ref('reg_test.phys')},", 1)[1].split("\n  }", 1)[0]
     # The pair occupies four atoms but is not a candidate of this class.
-    assert ".physical_atomic_unit_count = 2," in physical_class_source
-    linear_class_source = generated.source.split(f".name_string_ref = {compiled.string_pool.ref('reg_test.i32')},", 1)[1].split("\n  }", 1)[0]
-    assert ".physical_atomic_unit_count = 0," in linear_class_source
+    assert ".atomic_unit_count = 2," in physical_class_source
     assert "kTestLowCorePhysicalRegisterCandidates" in generated.source
     assert "kTestLowCorePhysicalRegisterAtomicUnits" in generated.source
 

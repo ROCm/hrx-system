@@ -54,7 +54,7 @@ TEST(LowPlacementTest, DefiningTransferPrecedesEarlierCollectedUses) {
     classes[i].allocatable_count = 1;
     classes[i].physical_register_candidate_start = i;
     classes[i].candidate_lookup = {i, i, 1};
-    classes[i].physical_atomic_unit_count = 1;
+    classes[i].storage.explicit_registers.atomic_unit_count = 1;
     registers[i].atomic_unit_start = i;
     registers[i].atomic_unit_count = 1;
     operands[i].role = LOOM_LOW_OPERAND_ROLE_OPERAND;

@@ -228,6 +228,18 @@ def test_composed_exchange_requires_disjoint_units_and_a_singleton_condition() -
         with pytest.raises(ValueError, match="singleton physical class"):
             validation.validate_register_classes("test", (words, *conditions))
 
+    # The explicit list may be sparse, but no two candidates can overlap.
+    explicit = replace(
+        words,
+        flags=(*words.flags, RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS),
+        allocatable_count=0,
+        physical_registers=("low", "high"),
+    )
+    low = PhysicalRegister("low", (0, 1))
+    validation.validate_register_classes("test", (explicit, condition), (low, PhysicalRegister("high", (4, 5))))
+    with pytest.raises(ValueError, match="overlap atomic storage unit"):
+        validation.validate_register_classes("test", (explicit, condition), (low, PhysicalRegister("high", (1, 2))))
+
 
 def test_physical_descriptor_set_rejects_unproven_register_ordinal_tuple() -> None:
     register_classes = _coindexed_register_classes(partner_candidates=("test.r3", "test.r2"))

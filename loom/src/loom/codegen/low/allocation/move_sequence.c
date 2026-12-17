@@ -690,7 +690,7 @@ static iree_status_t loom_low_move_sequence_emit_cycle(
     loom_low_move_sequence_deactivate_move(state, move_index);
   }
   if (temporary != NULL && temporary_location == NULL) {
-    // Distinct linear physical units occupy the descriptor's u16 namespace.
+    // Distinct physical units occupy the descriptor's u16 namespace.
     loom_low_move_t* first = &state->out_moves[cycle_start];
     first->composed_exchange_count = (uint16_t)(cycle_count - 1);
     first->preserve_condition = temporary->resolution ==
