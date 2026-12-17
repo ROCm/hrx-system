@@ -105,6 +105,7 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
     )
     for name in [
         "bf16_columns",
+        "register_panel",
         "row_normalization",
         "streamed_offsets",
     ]

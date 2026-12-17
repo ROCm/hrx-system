@@ -142,7 +142,7 @@ static iree_status_t loom_aie_spill_emit(
          part < recipe->piece_count && iree_status_is_ok(status); ++part) {
       const loom_aie_spill_piece_t* piece =
           &plan->set->pieces[recipe->piece_start + part];
-      if (traffic->defined_parts != 0 &&
+      if (traffic->defined_parts != 0 && piece->register_parts != 0 &&
           (traffic->defined_parts & piece->register_parts) == 0) {
         continue;
       }

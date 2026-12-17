@@ -113,7 +113,15 @@ static iree_status_t loom_aie4_scale_gather_indices(
                                    out_offsets);
 }
 
+static const uint32_t kPairedGatherLoads[] = {
+    AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X64_Y0,
+    AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X64_Y1,
+    AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X64_Y2,
+    AIE4_CORE_DESCRIPTOR_REF_CORE_VLDB_4X64_Y3,
+};
+
 static const loom_aie_gather_rules_t kGather = {
+    .paired_loads = kPairedGatherLoads,
     .bank_bytes = LOOM_AIE4_CORE_BANK_BYTES,
     .stripe_bytes = 64,
     .vector_units = 1,
@@ -209,6 +217,13 @@ static uint16_t loom_aie4_vector_class(loom_type_t type, uint16_t* out_units) {
   if (loom_aie4_is_matrix_accumulator(element, lanes)) {
     *out_units = kMatrix.accumulator_units;
     return kMatrix.accumulator_class;
+  }
+  // Low functions may return one active 4 KiB RHS bank. Its first
+  // vector.fragment assigns the numeric mode without moving the payload.
+  if ((element == LOOM_SCALAR_TYPE_BF16 && lanes == 2048) ||
+      (element == LOOM_SCALAR_TYPE_I8 && lanes == 4096)) {
+    *out_units = 1;
+    return AIE4_CORE_REG_CLASS_ID_AIE4_ZB;
   }
   if (lanes > 128 ||
       !loom_scalar_type_set_contains(

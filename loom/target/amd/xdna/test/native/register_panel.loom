@@ -1,0 +1,73 @@
+// Each line carries two different 32-term columns. Round the pair
+// directly into a Y and fill the inactive bank. The high-level product
+// consumes the activated bank without an intermediate matrix in SRAM.
+low.func.def inline target<amd.xdna.aie4.core> @fill_bank(%left: reg<aie4.x x2>, %right: reg<aie4.x x2>) -> (reg<aie4.zb>) asm {
+  %mode = mov.intmode 2
+  %even = mov.rnd 12
+  %saturation = mov.fpconv 0
+  %low = vfptrunc.bf16.y0 %left, %even, %saturation
+  %pair = vfptrunc.bf16.y1 %right, %even, %saturation, %low
+  %start = mov.i 0
+  %count = mov.r 32
+  low.br ^write(%start: reg<aie4.i>, %count: reg<aie4.r>)
+^write(%index: reg<aie4.i>, %remaining: reg<aie4.r>):
+  %next, %bank = stage.za %index, %pair, %mode
+  %tail = add.r.imm %remaining, -1
+  low.cond_br %tail, ^again, ^done : reg<aie4.r>
+^again:
+  low.br ^write(%next: reg<aie4.i>, %tail: reg<aie4.r>)
+^done:
+  %active = activate.zb %bank
+  return %active
+}
+
+kernel.def @multiply() {
+  %u = index.constant 1 : index
+  kernel.launch.config workgroups(%u, %u, %u) workgroup_size(%u, %u, %u) : index
+} launch(%source: buffer, %destination: buffer) {
+  %origin = index.constant 0 : offset
+  %m = index.constant 1 : index
+  %k = index.constant 32 : index
+  %n = index.constant 64 : index
+  %schema = encoding.define #encoding.bf16<payload_elements=2048, payload_packing=target_fragment, payload_registers=1024> : encoding<schema>
+  %coef = buffer.view %source[%origin] : buffer -> view<64xf32>
+  %result = buffer.view %destination[%origin] : buffer -> view<64xf32>
+  %left = vector.load %coef[0] : view<64xf32> -> vector<32xf32>
+  %right = vector.load %coef[32] : view<64xf32> -> vector<32xf32>
+  %data = low.invoke inline @fill_bank(%left, %right) : (vector<32xf32>, vector<32xf32>) -> (vector<2048xbf16>)
+  %panel = vector.fragment<rhs> %data shape [%k, %n] using {schema = %schema : encoding<schema>} : vector<2048xbf16>
+  %activation = vector.splatf 1.0 : vector<32xbf16>
+  %lhs = vector.fragment<lhs> %activation shape [%m, %k] : vector<32xbf16>
+  %seed = vector.splatf 0.0 : vector<64xf32>
+  %init = vector.fragment<init> %seed shape [%m, %n] : vector<64xf32>
+  %sum = vector.mma %lhs, %panel, %init : vector<32xbf16>, vector<2048xbf16>, vector<64xf32>
+  vector.store %sum, %result[0] : vector<64xf32>, view<64xf32>
+  kernel.return
+}
+
+func.def @column_sums(%source: buffer, %destination: buffer) {
+  %origin = index.constant 0 : offset
+  %result = buffer.view %destination[%origin] : buffer -> view<32x2xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 32 : index
+  %step = index.constant 1 : index
+  %left = scalar.constant -528.0 : f32
+  %right = scalar.constant 496.0 : f32
+  scf.for %pair = [%begin to %end step %step] {
+    view.store %left, %result[%pair, 0] : f32, view<32x2xf32>
+    view.store %right, %result[%pair, 1] : f32, view<32x2xf32>
+  }
+  func.return
+}
+
+check.scenario @adjacent_columns {
+  check.requires<hal.target.family> {family = "amd.xdna.aie4"}
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %columns = check.generate.iota offset(-32.0) step(1.0) : tensor<64xf32>
+    %result = check.generate.iota offset(0.0) step(1.0) : tensor<64xf32>
+    check.compare<@multiply, @column_sums>(%columns, %result) : (tensor<64xf32>, tensor<64xf32>) -> () {
+      check.expect.bitwise actual(%result) expected(%result) : tensor<64xf32>
+    }
+  }
+  check.return
+}

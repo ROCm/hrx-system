@@ -136,6 +136,7 @@ class GuardKind(Enum):
     VALUE_FLOAT_EQUALS = "value_float_equals"
     VALUE_STORAGE_ELEMENT_FORMAT = "value_storage_element_format"
     VALUE_STORAGE_OPERAND_SCHEMA = "value_storage_operand_schema"
+    VALUE_NO_STORAGE_SCHEMA = "value_no_storage_schema"
     VALUE_PACKED_INTEGER_PAYLOAD_FROM_LANES = "value_packed_integer_payload_from_lanes"
     VALUE_PACKED_INTEGER_LANES_FROM_PAYLOAD = "value_packed_integer_lanes_from_payload"
     VALUE_NO_USES = "value_no_uses"
@@ -918,6 +919,11 @@ class Guard:
         )
 
     @classmethod
+    def value_no_storage_schema(cls, field: str) -> Self:
+        """Match a raw payload before its first storage interpretation."""
+        return cls(kind=GuardKind.VALUE_NO_STORAGE_SCHEMA, field=field)
+
+    @classmethod
     def value_storage_operand_schema(
         cls,
         field: str,
@@ -1288,6 +1294,7 @@ class Guard:
         if self.kind in (
             GuardKind.VALUE_NO_USES,
             GuardKind.VALUE_LOOP_CARRIED,
+            GuardKind.VALUE_NO_STORAGE_SCHEMA,
             GuardKind.VALUE_NO_USES_AFTER,
         ):
             _require_value(source_op, self.field, subject)

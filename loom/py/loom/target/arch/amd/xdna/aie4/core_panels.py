@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Transfer prepared weight panels directly from SRAM to the matrix unit."""
+"""Bind SRAM and register-fed panels to the active AIE4 matrix bank."""
 
 from dataclasses import replace
 
@@ -42,9 +42,8 @@ def _schema(element, k):
     )
 
 
-def _panel_load(descriptor, address_pointer, mode, element, k):
+def _panel_load(descriptor, address_pointer, mode, element, k, payload, element_bytes):
     stage = descriptor("load.za")
-    carrier, element_bytes = ("bf16", 2) if element == "bf16" else ("i8", 1)
     lanes = _PANEL_BYTES // element_bytes
     memory = replace(
         indexed_memory(
@@ -116,19 +115,42 @@ def _panel_load(descriptor, address_pointer, mode, element, k):
                 ),
             ),
         ),
-        guards=access_guards(memory, Vector(carrier, lanes=lanes)),
+        guards=access_guards(memory, payload),
         emit=emits,
     )
 
 
 def panel_rules(descriptor, address_pointer):
-    # crIntMMode controls the sign extension stored in the four-bit planes.
-    for mode, element in enumerate(("u4", "i4", "u8", "i8")):
-        k = 2 * _COLUMN_BYTES if mode < 2 else _COLUMN_BYTES
-        yield _panel_load(descriptor, address_pointer, mode, element, k)
-    # Unsigned byte staging preserves all 16 bits. The floating multiply
-    # interprets each pair of bytes in the active bank as BF16.
-    yield _panel_load(descriptor, address_pointer, 2, "bf16", _COLUMN_BYTES // 2)
+    # Four-bit sign planes depend on crIntMMode. Staging BF16 in
+    # unsigned byte mode preserves both halves of each coefficient.
+    for mode, element, k in (
+        (0, "u4", 2 * _COLUMN_BYTES),
+        (1, "i4", 2 * _COLUMN_BYTES),
+        (2, "u8", _COLUMN_BYTES),
+        (3, "i8", _COLUMN_BYTES),
+        (2, "bf16", _COLUMN_BYTES // 2),
+    ):
+        carrier, element_bytes = ("bf16", 2) if element == "bf16" else ("i8", 1)
+        payload = Vector(carrier, lanes=_PANEL_BYTES // element_bytes)
+        yield _panel_load(
+            descriptor, address_pointer, mode, element, k, payload, element_bytes
+        )
+        # A Low producer can return an already activated bank. Attach
+        # its first interpretation without moving it through SRAM. The
+        # producer must stage and activate in the mode of this schema.
+        yield ValueAliasRule(
+            source_op=vector.vector_fragment,
+            source=ValueRef.operand("data"),
+            result=ValueRef.result("result"),
+            guards=(
+                Guard.enum_attr_equals("role", "rhs"),
+                Guard.value_i64_range("rows", k, k),
+                Guard.value_i64_range("columns", _COLUMNS, _COLUMNS),
+                Guard.value_type("data", payload),
+                Guard.value_storage_operand_schema("result", _schema(element, k)),
+                Guard.value_no_storage_schema("data"),
+            ),
+        )
 
     # Byte signedness changes only the multiply control. Four-bit sign
     # planes belong to the loaded state, so changing them requires a new load.

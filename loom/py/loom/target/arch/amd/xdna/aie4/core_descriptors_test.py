@@ -113,6 +113,17 @@ def test_cursor_updates_preserve_memory_direction_and_tie_the_pointer() -> None:
             assert op.operands[tie.rhs_operand_index].field_name == "ptr"
 
 
+def test_unpack_cursors_charge_the_packed_read_and_advance_in_place() -> None:
+    descriptors = {op.mnemonic: op for op in AIE4_CORE_DESCRIPTOR_SET.descriptors}
+    for ratio, bank in ((2, "x"), (2, "y"), (4, "y"), (8, "y")):
+        for sign in ("unsigned", "signed"):
+            op = descriptors[f"load.unpack.{ratio}x.{sign}.{bank}.post"]
+            (effect,) = op.effects
+            assert effect.kind is d.EffectKind.READ
+            assert effect.width_bits * ratio == 512 * op.operands[0].unit_count
+            assert d.Constraint(d.ConstraintKind.DESTRUCTIVE, 1, 2) in op.constraints
+
+
 def test_pressure_repair_can_recreate_literals_and_whole_register_transfers() -> None:
     descriptors = {op.mnemonic: op for op in AIE4_CORE_DESCRIPTOR_SET.descriptors}
     repeatable = d.ConstraintKind.REMATERIALIZABLE

@@ -60,6 +60,8 @@ typedef struct loom_aie_gather_rules_t {
                                  uint8_t shift, loom_value_id_t* out_offsets);
   // Windows for 16-, 32-, and 64-bit payloads.
   loom_aie_gather_width_t widths[3];
+  // Optional four tied loads assembling sixteen 64-bit results in one Y.
+  const uint32_t* paired_loads;
   // Symbol suffixes distinguishing the bank copies in a multi-target module.
   iree_string_view_t suffixes[2];
 } loom_aie_gather_rules_t;
