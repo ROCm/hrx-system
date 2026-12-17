@@ -210,6 +210,40 @@ IREE_API_EXPORT double iree_math_cosh_f64(double value) {
   return iree_math_f64_from_bits(IREE_MATH_F64_INFINITY);
 }
 
+// For |v| <= 1/2, evaluate atanh(v) as v + v^3 P(v^2). Interpolate P at
+// n Chebyshev roots on [0, 1/4]. Its integral int_0^1 t^2/(1-z*t^2) dt
+// bounds the interpolation error by 2*(4/3)^(1+n/2)/((2*n+3)*16^n),
+// below 0.43 and 0.09 unit roundoffs for n = 6 and 14 respectively.
+static float iree_math_atanh_tail_f32(float square) {
+  const float fourth = square * square;
+  float odd = 0x1.d5ce5cp-4f + fourth * 0x1.4298b2p-3f;
+  float even = 0x1.242056p-3f + fourth * 0x1.09f92cp-4f;
+  odd = 0x1.999c14p-3f + fourth * odd;
+  even = 0x1.555554p-2f + fourth * even;
+  return even + square * odd;
+}
+
+static double iree_math_atanh_tail_f64(double square) {
+  const double fourth = square * square;
+  double odd = 0x1.15aa7698edf42p-3 + fourth * 0x1.b016cba23eee4p-3;
+  double even = 0x1.92cc88a36f705p-7 - fourth * 0x1.27f230f3831a4p-3;
+  odd = 0x1.bdcd3cefa72cep-5 + fourth * odd;
+  even = 0x1.a6c53053bf30cp-5 + fourth * even;
+  odd = 0x1.e2c342108eb1fp-5 + fourth * odd;
+  even = 0x1.1108e26d64a6dp-4 + fourth * even;
+  odd = 0x1.3b1417e6e07dfp-4 + fourth * odd;
+  even = 0x1.745d1406b992ep-4 + fourth * even;
+  odd = 0x1.c71c71d6cc5d1p-4 + fourth * odd;
+  even = 0x1.249249247e911p-3 + fourth * even;
+  odd = 0x1.9999999999ad1p-3 + fourth * odd;
+  even = 0x1.5555555555555p-2 + fourth * even;
+  return even + square * odd;
+}
+
+// For 0 <= x <= 5/4, v = x/(1 + sqrt(1+x^2)) is below 1/2.
+// asinh(x) = 2*atanh(v) = x - v^2 * (x - 2v*P(v^2)).
+// x-2v is exact. Subtracting v^2 * ((x-2v) - x*v^2) changes the
+// sensitivity to rounding v from -x*v to x*v^3.
 IREE_API_EXPORT float iree_math_asinh_f32(float value) {
   const uint32_t bits = iree_math_f32_to_bits(value);
   const uint32_t magnitude = bits & IREE_MATH_F32_MAGNITUDE_MASK;
@@ -224,14 +258,18 @@ IREE_API_EXPORT float iree_math_asinh_f32(float value) {
   float result;
   if (magnitude > UINT32_C(0x4D800000)) {
     result = iree_math_log_f32(absolute) + 0x1.62e43p-1f;
-  } else if (magnitude > UINT32_C(0x40000000)) {
+  } else if (absolute > 1.25f) {
     result = iree_math_log_f32(
         2.0f * absolute +
         1.0f / (iree_math_sqrt_f32(value * value + 1.0f) + absolute));
   } else {
-    const float square = value * value;
-    result = iree_math_log1p_f32(
-        absolute + square / (1.0f + iree_math_sqrt_f32(1.0f + square)));
+    const float v =
+        absolute / (1.0f + iree_math_sqrt_f32(1.0f + value * value));
+    const float square = v * v;
+    const float twice = v + v;
+    const float residual = (absolute - twice) - absolute * square;
+    const float tail = twice * iree_math_atanh_tail_f32(square) - residual;
+    result = absolute - square * (absolute - tail);
   }
   return (bits & IREE_MATH_F32_SIGN_BIT) ? -result : result;
 }
@@ -251,18 +289,30 @@ IREE_API_EXPORT double iree_math_asinh_f64(double value) {
   double result;
   if (high > UINT32_C(0x41B00000)) {
     result = iree_math_log_f64(absolute) + 0x1.62e42fefa39efp-1;
-  } else if (high > UINT32_C(0x40000000)) {
+  } else if (absolute > 1.25) {
     result = iree_math_log_f64(
         2.0 * absolute +
         1.0 / (iree_math_sqrt_f64(value * value + 1.0) + absolute));
   } else {
-    const double square = value * value;
-    result = iree_math_log1p_f64(
-        absolute + square / (1.0 + iree_math_sqrt_f64(1.0 + square)));
+    const double v = absolute / (1.0 + iree_math_sqrt_f64(1.0 + value * value));
+    const double square = v * v;
+    const double twice = v + v;
+    const double residual = (absolute - twice) - absolute * square;
+    const double tail = twice * iree_math_atanh_tail_f64(square) - residual;
+    result = absolute - square * (absolute - tail);
   }
   return (bits & IREE_MATH_F64_SIGN_BIT) ? -result : result;
 }
 
+// On [1, 2], rounding the square root and adding x-1 before log1p can
+// cost two neighbors. Instead compute acosh(x)^2 = 2d - d^2 P(z), where
+// d = x-1 and z = 3/2-x are exact, and round the square root last.
+// Interpolate P at the n Chebyshev roots on [-1/2, 1/2]. P is a positive
+// mixture of 1/(1+s*d) with 0 <= s <= 1/2 and total weight 1/3, so the
+// interpolation error is at most (2/3)*(8*sqrt(1.5))^-n. With n = 8 or 17
+// and unit roundoff u, rounding the coefficients and the two Horner chains
+// keeps the absolute error in d^2 P below 1.61*u*d^2. Since acosh(x)^2 is
+// at least 5d/3, the relative error before rounding the root is below u.
 IREE_API_EXPORT float iree_math_acosh_f32(float value) {
   const uint32_t bits = iree_math_f32_to_bits(value);
   if (IREE_UNLIKELY(bits < UINT32_C(0x3F800000) ||
@@ -283,9 +333,16 @@ IREE_API_EXPORT float iree_math_acosh_f32(float value) {
         1.0f / (value + iree_math_sqrt_f32(value * value - 1.0f)));
   }
   const float difference = value - 1.0f;
-  return iree_math_log1p_f32(
-      difference +
-      iree_math_sqrt_f32(2.0f * difference + difference * difference));
+  const float offset = 1.5f - value;
+  const float square = offset * offset;
+  float odd = 0x1.09afa6p-11f + square * 0x1.f74384p-15f;
+  float even = 0x1.9e80aap-10f + square * 0x1.743f8ap-13f;
+  odd = 0x1.50ab12p-8f + square * odd;
+  even = 0x1.21384ep-6f + square * even;
+  odd = 0x1.0ff3b8p-4f + square * odd;
+  const float correction = 0x1.2e0acp-2f + offset * (odd + offset * even);
+  return iree_math_sqrt_f32(2.0f * difference -
+                            (difference * difference) * correction);
 }
 
 IREE_API_EXPORT double iree_math_acosh_f64(double value) {
@@ -294,8 +351,7 @@ IREE_API_EXPORT double iree_math_acosh_f64(double value) {
                     bits > IREE_MATH_F64_INFINITY)) {
     return iree_math_f64_canonical_nan();
   }
-  const uint32_t high = (uint32_t)(bits >> 32);
-  if (high >= UINT32_C(0x41B00000)) {
+  if (bits >= UINT64_C(0x41B0000000000000)) {
     return bits == IREE_MATH_F64_INFINITY
                ? value
                : iree_math_log_f64(value) + 0x1.62e42fefa39efp-1;
@@ -303,14 +359,31 @@ IREE_API_EXPORT double iree_math_acosh_f64(double value) {
   if (bits == UINT64_C(0x3FF0000000000000)) {
     return 0.0;
   }
-  if (high > UINT32_C(0x40000000)) {
+  if (bits > UINT64_C(0x4000000000000000)) {
     return iree_math_log_f64(
         2.0 * value - 1.0 / (value + iree_math_sqrt_f64(value * value - 1.0)));
   }
   const double difference = value - 1.0;
-  return iree_math_log1p_f64(
-      difference +
-      iree_math_sqrt_f64(2.0 * difference + difference * difference));
+  const double offset = 1.5 - value;
+  const double square = offset * offset;
+  double odd = 0x1.d39a0fd5dfd4fp-24 + square * 0x1.232547cd2b5fcp-26;
+  double even = 0x1.5444935bcc22cp-25 + square * 0x1.acde72f66297fp-28;
+  odd = 0x1.c6c271985e2a5p-21 + square * odd;
+  even = 0x1.4679f3c6ef352p-22 + square * even;
+  odd = 0x1.c516a3cb7ff57p-18 + square * odd;
+  even = 0x1.3f55682e21d42p-19 + square * even;
+  odd = 0x1.d9ad1346e4ee8p-15 + square * odd;
+  even = 0x1.4540d8d9dd69ap-16 + square * even;
+  odd = 0x1.09fa9cf941af2p-11 + square * odd;
+  even = 0x1.5f0758e4f543cp-13 + square * even;
+  odd = 0x1.50aa99fa0d5p-8 + square * odd;
+  even = 0x1.9eec29e99df49p-10 + square * even;
+  odd = 0x1.0ff3b836b90adp-4 + square * odd;
+  even = 0x1.2137f7fb6711cp-6 + square * even;
+  const double correction =
+      0x1.2e0abf2de0be4p-2 + offset * (odd + offset * even);
+  return iree_math_sqrt_f64(2.0 * difference -
+                            (difference * difference) * correction);
 }
 
 IREE_API_EXPORT float iree_math_atanh_f32(float value) {
@@ -325,11 +398,12 @@ IREE_API_EXPORT float iree_math_atanh_f32(float value) {
   if (magnitude < UINT32_C(0x31800000)) {
     return value;
   }
+  if (magnitude < UINT32_C(0x3F000000)) {
+    const float square = value * value;
+    return value + (value * square) * iree_math_atanh_tail_f32(square);
+  }
   const float absolute = iree_math_f32_from_bits(magnitude);
-  const float twice = absolute + absolute;
-  const float argument = magnitude < UINT32_C(0x3F000000)
-                             ? twice + twice * absolute / (1.0f - absolute)
-                             : twice / (1.0f - absolute);
+  const float argument = (absolute + absolute) / (1.0f - absolute);
   const float result = 0.5f * iree_math_log1p_f32(argument);
   return (bits & IREE_MATH_F32_SIGN_BIT) ? -result : result;
 }
@@ -346,11 +420,12 @@ IREE_API_EXPORT double iree_math_atanh_f64(double value) {
   if (magnitude < UINT64_C(0x3E30000000000000)) {
     return value;
   }
+  if (magnitude < UINT64_C(0x3FE0000000000000)) {
+    const double square = value * value;
+    return value + (value * square) * iree_math_atanh_tail_f64(square);
+  }
   const double absolute = iree_math_f64_from_bits(magnitude);
-  const double twice = absolute + absolute;
-  const double argument = magnitude < UINT64_C(0x3FE0000000000000)
-                              ? twice + twice * absolute / (1.0 - absolute)
-                              : twice / (1.0 - absolute);
+  const double argument = (absolute + absolute) / (1.0 - absolute);
   const double result = 0.5 * iree_math_log1p_f64(argument);
   return (bits & IREE_MATH_F64_SIGN_BIT) ? -result : result;
 }
