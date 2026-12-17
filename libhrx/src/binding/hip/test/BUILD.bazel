@@ -219,6 +219,7 @@ hrx_cc_test(
         "//libhrx/src/binding/hip:stream",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/cts/util:profile_test_util",
     ],
 )
 

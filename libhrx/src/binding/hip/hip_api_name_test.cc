@@ -51,6 +51,10 @@ class HipApiNameTest : public testing::Test {
 TEST_F(HipApiNameTest, ReturnsStableNamesForDefinedIds) {
   EXPECT_STREQ("__hipPopCallConfiguration", api_name_(1));
   EXPECT_STREQ("hipDrvMemDiscardAndPrefetchBatchAsync", api_name_(483));
+  EXPECT_STREQ("hipExtMemcpyBatchAsync", api_name_(492));
+  EXPECT_STREQ("hipMemcpy3DWithAttributesAsync", api_name_(493));
+  EXPECT_STREQ("hipMemcpyWithAttributesAsync", api_name_(494));
+  EXPECT_STREQ("hipArrayGetMemoryRequirements", api_name_(502));
 }
 
 TEST_F(HipApiNameTest, ReturnsUnknownForReservedAndOutOfRangeIds) {

@@ -478,6 +478,7 @@ hrx_cc_shared_library(
         "abi_stubs.c",
         "api.c",
         "api_metadata.c",
+        "copy.c",
         "library.c",
         "linker.c",
         "vmm.c",
@@ -485,6 +486,7 @@ hrx_cc_shared_library(
     hdrs = [
         "api.h",
         "binding_internal.h",
+        "copy.h",
         "error_state.h",
         "vmm.h",
     ],
@@ -547,6 +549,7 @@ hrx_cc_shared_library(
         "api.c",
         "api_metadata.c",
         "array_lease_test_hook.c",
+        "copy.c",
         "library.c",
         "linker.c",
         "vmm.c",
@@ -554,6 +557,7 @@ hrx_cc_shared_library(
     hdrs = [
         "api.h",
         "binding_internal.h",
+        "copy.h",
         "vmm.h",
     ],
     additional_linker_inputs = ["amdhip64.map"],

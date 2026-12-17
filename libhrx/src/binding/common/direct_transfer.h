@@ -7,6 +7,7 @@
 #ifndef IREE_HAL_STREAMING_DIRECT_TRANSFER_H_
 #define IREE_HAL_STREAMING_DIRECT_TRANSFER_H_
 
+#include "hrx_runtime.h"
 #include "iree/base/api.h"
 #include "iree/hal/api.h"
 
@@ -20,6 +21,14 @@ typedef struct iree_hal_streaming_stream_t iree_hal_streaming_stream_t;
 // Byte budget for captured uploads and batches using the shared primary queue.
 // Larger uncaptured batches prefer the context's compatible transfer queue.
 #define IREE_HAL_STREAMING_SMALL_TRANSFER_MAX_LENGTH (256 * 1024)
+
+// Accepts a caller-placed batch on a retained stream and execution context.
+// A preference yields to a producer's isolation reservation at acceptance.
+// |wait| joins this batch's completion, independent of later stream work.
+iree_status_t iree_hal_streaming_direct_transfer_selected(
+    iree_hal_streaming_context_t* context, iree_hal_streaming_stream_t* stream,
+    hrx_stream_queue_selection_t selection, iree_host_size_t operation_count,
+    const iree_hal_transfer_operation_t* operations, bool wait);
 
 // Submits uncaptured transfers after the stream's preceding work, preserving
 // explicit queue choices and execution leases, and publishing one new timeline

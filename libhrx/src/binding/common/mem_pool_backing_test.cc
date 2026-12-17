@@ -11,6 +11,7 @@
 
 #include "common/hrx_bridge.h"
 #include "common/mem_pool.h"
+#include "common/queue_pool.h"
 #include "iree/hal/memory/slab_cache.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -119,6 +120,58 @@ class MemPoolBackingTest : public ::testing::Test {
   // Borrowed execution device; each case separately owns its pool state.
   inline static hrx_device_t device_ = nullptr;
 };
+
+TEST_F(MemPoolBackingTest, CopyEngineRequiresGrantsOnBothOperands) {
+  auto ordinary_pool = CreatePool();
+  ASSERT_NE(nullptr, ordinary_pool);
+  auto ordinary = Allocate(ordinary_pool.get());
+  ASSERT_NE(nullptr, ordinary);
+
+  // The second pool grants transfers only to the primary queue family.
+  const iree_hal_pool_family_access_t primary = {
+      .family = iree_hal_device_queue_family(device_->hal_device, 0),
+      .usage = IREE_HAL_BUFFER_USAGE_TRANSFER,
+  };
+  const iree_hal_pool_scope_t scope = {.family_count = 1, .families = &primary};
+  iree_hal_slab_pool_options_t options;
+  iree_hal_slab_pool_options_initialize(&options);
+  iree_hal_pool_t* pool = nullptr;
+  IREE_ASSERT_OK(iree_hal_slab_pool_create(device_->hal_device_group, scope,
+                                           &options, iree_allocator_system(),
+                                           &pool));
+  std::unique_ptr<iree_hal_pool_t, decltype(&iree_hal_pool_release)> pool_owner(
+      pool, iree_hal_pool_release);
+  iree_hal_buffer_t* restricted = nullptr;
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      pool, iree_hal_make_pool_reservation_request(1024, 0),
+      iree_infinite_timeout(), &restricted));
+  std::unique_ptr<iree_hal_buffer_t, decltype(&iree_hal_buffer_release)>
+      buffer_owner(restricted, iree_hal_buffer_release);
+
+  iree_hal_streaming_queue_pool_t* queues = nullptr;
+  iree_hal_streaming_queue_lease_t lease = IREE_HAL_STREAMING_QUEUE_LEASE_EMPTY;
+  IREE_ASSERT_OK(iree_hal_streaming_queue_pool_create(
+      device_, 0, iree_allocator_system(), &queues));
+  iree_status_t status =
+      iree_hal_streaming_queue_pool_acquire(queues, nullptr, nullptr, &lease);
+  iree_hal_streaming_queue_pool_release(queues);
+  IREE_ASSERT_OK(status);
+  hrx_stream_queue_selection_t selection;
+  for (bool warm : {false, true}) {
+    SCOPED_TRACE(warm);
+    if (warm) {
+      IREE_EXPECT_OK(iree_hal_streaming_queue_lease_prefer_transfer(
+          &lease, nullptr, ordinary->hal_buffer, &selection));
+    }
+    IREE_EXPECT_OK(iree_hal_streaming_queue_lease_prefer_transfer(
+        &lease, restricted, ordinary->hal_buffer, &selection));
+    EXPECT_EQ(HRX_STREAM_QUEUE_FOLLOW, selection.mode);
+    IREE_EXPECT_OK(iree_hal_streaming_queue_lease_prefer_transfer(
+        &lease, ordinary->hal_buffer, restricted, &selection));
+    EXPECT_EQ(HRX_STREAM_QUEUE_FOLLOW, selection.mode);
+  }
+  iree_hal_streaming_queue_lease_release(&lease);
+}
 
 TEST_F(MemPoolBackingTest, LivePoolsReuseBackingAndKeepIndependentAccounting) {
   auto first = CreatePool();

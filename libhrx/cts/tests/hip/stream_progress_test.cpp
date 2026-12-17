@@ -25,6 +25,7 @@ enum class ProducerOperation {
   kFill3D,
   kUpload,
   kRegisteredUpload,
+  kPreferredUpload,
   kCopy,
   kUpload2D,
   kCopy2D,
@@ -188,11 +189,16 @@ TEST_P(HipStreamProgressTest, PublishesWithoutAnotherProducerCall) {
     ASSERT_EQ(hipSuccess, Resolve<decltype(&hipMemcpy)>("hipMemcpy")(
                               device_source_, source.data(), source.size(),
                               hipMemcpyHostToDevice));
-  } else if (operation == ProducerOperation::kRegisteredUpload) {
+  } else if (operation == ProducerOperation::kRegisteredUpload ||
+             operation == ProducerOperation::kPreferredUpload) {
     ASSERT_EQ(hipSuccess,
               Resolve<decltype(&hipHostAlloc)>("hipHostAlloc")(
                   &host_source_, source.size(), hipHostMallocDefault));
     std::memcpy(host_source_, source.data(), source.size());
+    if (operation == ProducerOperation::kPreferredUpload) {
+      ASSERT_EQ(hipSuccess, Resolve<decltype(&hipMalloc)>("hipMalloc")(
+                                &device_source_, sizeof(*signal_)));
+    }
   }
 
   // All setup that could synchronize the context precedes the unsatisfied
@@ -253,6 +259,28 @@ TEST_P(HipStreamProgressTest, PublishesWithoutAnotherProducerCall) {
                     signal_, host_source_ ? host_source_ : source.data(),
                     source.size(), hipMemcpyHostToDevice, producer_));
       break;
+    case ProducerOperation::kPreferredUpload: {
+      // The waiting stream must not park a dependent download in front of
+      // the independent upload and signal that satisfy its wait.
+      const auto copy = Resolve<decltype(&hipMemcpyWithAttributesAsync)>(
+          "hipMemcpyWithAttributesAsync");
+      hipMemcpyAttributes attr = {
+          .srcAccessOrder = hipMemcpySrcAccessOrderStream,
+          .flags = hipMemcpyFlagExtPreferCE,
+      };
+      auto* download = static_cast<uint32_t*>(host_source_) + 1;
+      *download = 0;
+      ASSERT_EQ(hipSuccess, copy(download, device_source_, sizeof(*signal_),
+                                 &attr, consumer_));
+      ASSERT_EQ(hipSuccess, Resolve<decltype(&hipEventRecord)>(
+                                "hipEventRecord")(completion_, consumer_));
+      ASSERT_EQ(hipSuccess, copy(device_source_, host_source_, sizeof(*signal_),
+                                 &attr, producer_));
+      ASSERT_EQ(hipSuccess,
+                Resolve<decltype(&hipStreamWriteValue32)>(
+                    "hipStreamWriteValue32")(producer_, signal_, expected_, 0));
+      break;
+    }
     case ProducerOperation::kCopy:
       ASSERT_EQ(hipSuccess,
                 Resolve<decltype(&hipMemcpyAsync)>("hipMemcpyAsync")(
@@ -271,6 +299,9 @@ TEST_P(HipStreamProgressTest, PublishesWithoutAnotherProducerCall) {
       break;
   }
   ASSERT_NO_FATAL_FAILURE(JoinConsumer());
+  if (operation == ProducerOperation::kPreferredUpload) {
+    EXPECT_EQ(expected_, static_cast<uint32_t*>(host_source_)[1]);
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -281,13 +312,24 @@ INSTANTIATE_TEST_SUITE_P(
                     ProducerOperation::kFill2D, ProducerOperation::kFill3D,
                     ProducerOperation::kUpload,
                     ProducerOperation::kRegisteredUpload,
+                    ProducerOperation::kPreferredUpload,
                     ProducerOperation::kCopy, ProducerOperation::kUpload2D,
                     ProducerOperation::kCopy2D),
     ([](const testing::TestParamInfo<ProducerOperation>& info) {
-      static constexpr const char* names[] = {
-          "Kernel", "KernelBurst", "Fill",   "Fill8",  "Fill16",
-          "Fill32", "Fill2D",      "Fill3D", "Upload", "RegisteredUpload",
-          "Copy",   "Upload2D",    "Copy2D"};
+      static constexpr const char* names[] = {"Kernel",
+                                              "KernelBurst",
+                                              "Fill",
+                                              "Fill8",
+                                              "Fill16",
+                                              "Fill32",
+                                              "Fill2D",
+                                              "Fill3D",
+                                              "Upload",
+                                              "RegisteredUpload",
+                                              "PreferredUpload",
+                                              "Copy",
+                                              "Upload2D",
+                                              "Copy2D"};
       return std::string(names[static_cast<size_t>(info.param)]);
     }));
 

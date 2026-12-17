@@ -16,6 +16,7 @@
 #include "binding/hip/api.h"
 #include "binding/hip/hip_dso_test_util.h"
 #include "binding/hip/stream.h"
+#include "iree/hal/cts/util/profile_test_util.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
@@ -343,6 +344,256 @@ TEST_F(HipMemoryInteropApiTest,
             copy_(output.data(), target, kLength, hipMemcpyDeviceToHost));
   EXPECT_EQ(initial_target, output);
   EXPECT_EQ(hipErrorOutOfMemory, get_last_error());
+}
+
+TEST_F(HipMemoryInteropApiTest, CopyPreferenceAppliesToOneTransfer) {
+  const auto create = dso_.Resolve<decltype(&hipStreamCreateWithFlags)>(
+      "hipStreamCreateWithFlags");
+  const auto copy = dso_.Resolve<decltype(&hipMemcpyWithAttributesAsync)>(
+      "hipMemcpyWithAttributesAsync");
+  const auto fill = dso_.Resolve<decltype(&hipMemsetAsync)>("hipMemsetAsync");
+  const auto batch =
+      dso_.Resolve<decltype(&hipExtMemcpyBatchAsync)>("hipExtMemcpyBatchAsync");
+  ASSERT_NE(create, nullptr);
+  ASSERT_NE(copy, nullptr);
+  ASSERT_NE(fill, nullptr);
+  ASSERT_NE(batch, nullptr);
+  ASSERT_EQ(hipSuccess, create(&copy_stream_, hipStreamNonBlocking));
+  ASSERT_EQ(hipSuccess, create(&callback_stream_, hipStreamNonBlocking));
+  ASSERT_EQ(hipSuccess,
+            allocate_host_(&host_memory_, 320, hipHostMallocDefault));
+  ASSERT_EQ(hipSuccess, allocate_(&device_memory_, 128));
+  auto* host = static_cast<uint8_t*>(host_memory_);
+  std::memset(host, 0xa5, 64);
+  std::memset(host + 64, 0xcc, 256);
+  auto* device = iree_hip_stream_handle_stream(copy_stream_)->context->device;
+  const auto* queues =
+      iree_hal_device_spec_queues(iree_hal_device_spec(device));
+  bool has_transfer_engine = false;
+  for (size_t i = 0; i < queues->family_count; ++i) {
+    const auto& family = queues->families[i];
+    has_transfer_engine |=
+        (family.role_flags & IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_TRANSFER) &&
+        !(family.role_flags & IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_DISPATCH) &&
+        (family.flags & IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION);
+  }
+
+  iree::hal::cts::TestProfileSink sink;
+  iree::hal::cts::TestProfileSinkInitialize(&sink);
+  iree::hal::cts::DeviceProfilingScope profile(device);
+  IREE_ASSERT_OK(profile.Begin(IREE_HAL_DEVICE_PROFILING_DATA_QUEUE_EVENTS,
+                               iree::hal::cts::TestProfileSinkAsBase(&sink)));
+  hipMemcpyAttributes attr = {
+      .srcAccessOrder = hipMemcpySrcAccessOrderStream,
+      .flags = hipMemcpyFlagExtPreferCE,
+  };
+  ASSERT_EQ(hipSuccess, copy(device_memory_, host, 63, &attr, copy_stream_));
+  ASSERT_EQ(hipSuccess, copy(static_cast<uint8_t*>(device_memory_) + 64, host,
+                             58, &attr, callback_stream_));
+  ASSERT_EQ(hipSuccess, fill(static_cast<uint8_t*>(device_memory_) + 63, 0, 1,
+                             copy_stream_));
+  attr.flags = hipMemcpyFlagDefault;
+  ASSERT_EQ(hipSuccess,
+            copy(host + 64, device_memory_, 64, &attr, copy_stream_));
+  attr.flags = hipMemcpyFlagPreferOverlapWithCompute;
+  ASSERT_EQ(hipSuccess,
+            copy(host + 64, device_memory_, 62, &attr, copy_stream_));
+
+  // The first attribute covers two copies. The explicit compute preference
+  // on the last copy takes precedence over the general overlap hint.
+  void* targets[] = {host + 128, host + 192, host + 256};
+  void* sources[] = {device_memory_, device_memory_, device_memory_};
+  size_t lengths[] = {59, 60, 61};
+  size_t starts[] = {0, 2};
+  hipExtMemcpyAttributes preferences[] = {
+      {
+          .srcAccessOrder = hipMemcpySrcAccessOrderStream,
+          .flags = hipMemcpyFlagExtPreferCE,
+      },
+      {
+          .srcAccessOrder = hipMemcpySrcAccessOrderStream,
+          .flags = hipMemcpyFlagExtPreferComputeEngine |
+                   hipMemcpyFlagPreferOverlapWithCompute,
+      },
+  };
+  ASSERT_EQ(hipSuccess,
+            batch(targets, sources, lengths, nullptr, nullptr, nullptr, 3,
+                  preferences, starts, 2, copy_stream_));
+  ASSERT_EQ(hipSuccess, synchronize_());
+  IREE_ASSERT_OK(profile.End());
+  EXPECT_EQ(0, std::memcmp(host, host + 64, 63));
+  EXPECT_EQ(0, host[127]);
+  for (size_t i = 0; i < 3; ++i) {
+    EXPECT_EQ(0, std::memcmp(host, targets[i], lengths[i]));
+    EXPECT_EQ(0xcc, static_cast<uint8_t*>(targets[i])[lengths[i]]);
+  }
+
+  // Distinct lengths identify copies without depending on the order in
+  // which the profile sink drains records from different physical queues.
+  std::array<uint32_t, 65> ordinals;
+  ordinals.fill(UINT32_MAX);
+  uint32_t fill_queue = UINT32_MAX;
+  for (const auto& event : sink.queue_events) {
+    if (event.type == IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_COPY) {
+      ASSERT_GE(event.payload_length, 58u);
+      ASSERT_LE(event.payload_length, 64u);
+      auto& ordinal = ordinals[event.payload_length];
+      EXPECT_EQ(UINT32_MAX, ordinal);
+      ordinal = event.queue_ordinal;
+    } else if (event.type == IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_EXECUTE ||
+               event.type == IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_FILL) {
+      fill_queue = event.queue_ordinal;
+    }
+  }
+  for (size_t length = 58; length <= 64; ++length) {
+    EXPECT_NE(ordinals[length], UINT32_MAX) << length;
+  }
+  const uint32_t preferred = ordinals[63];
+  const uint32_t ordinary = ordinals[64];
+  EXPECT_EQ(has_transfer_engine, preferred != ordinary);
+  EXPECT_EQ(preferred, ordinals[59]);
+  EXPECT_EQ(preferred, ordinals[60]);
+  EXPECT_EQ(ordinary, ordinals[61]);
+  EXPECT_EQ(preferred, ordinals[62]);
+  EXPECT_EQ(ordinary, fill_queue);
+  // Independent primaries must never enqueue their predecessors into the
+  // same transfer FIFO. Only streams sharing a primary share its copy queue.
+  const auto primary =
+      iree_hip_stream_handle_stream(copy_stream_)->queue_lease.slot_ordinal;
+  const auto other =
+      iree_hip_stream_handle_stream(callback_stream_)->queue_lease.slot_ordinal;
+  EXPECT_EQ(primary == other, preferred == ordinals[58]);
+}
+
+TEST_F(HipMemoryInteropApiTest, CopyBatchValidatesBeforeSubmittingAnyEntry) {
+  const auto batch =
+      dso_.Resolve<decltype(&hipMemcpyBatchAsync)>("hipMemcpyBatchAsync");
+  ASSERT_NE(batch, nullptr);
+  uint8_t source[] = {4, 5, 6};
+  uint8_t target[3] = {};
+  void* sources[] = {source, source + 1, source + 2};
+  void* targets[] = {target, target + 1, target + 2};
+  size_t sizes[] = {1, 1, 1};
+  hipMemcpyAttributes attrs[] = {
+      {.srcAccessOrder = hipMemcpySrcAccessOrderStream},
+      {.srcAccessOrder = hipMemcpySrcAccessOrderAny},
+  };
+  size_t starts[] = {0, 2};
+  size_t failure = 0;
+  const auto run = [&]() {
+    return batch(targets, sources, sizes, 3, attrs, starts, 2, &failure,
+                 nullptr);
+  };
+
+  for (size_t bad_start : {0u, 3u}) {
+    starts[1] = bad_start;
+    EXPECT_EQ(hipErrorInvalidValue, run());
+    EXPECT_EQ(SIZE_MAX, failure);
+  }
+  starts[1] = 2;
+  attrs[1].flags = hipMemcpyFlagExtPreferComputeEngine;
+  EXPECT_EQ(hipErrorInvalidValue, run());
+  EXPECT_EQ(SIZE_MAX, failure);
+  attrs[1].flags = hipMemcpyFlagDefault;
+
+  sizes[2] = 0;
+  EXPECT_EQ(hipErrorInvalidValue, run());
+  EXPECT_EQ(2u, failure);
+  sizes[2] = 1;
+  sources[2] = targets[2];
+  EXPECT_EQ(hipErrorInvalidValue, run());
+  EXPECT_EQ(2u, failure);
+  sources[2] = source + 2;
+  EXPECT_EQ(hipErrorInvalidValue,
+            batch(targets, sources, sizes, SIZE_MAX, nullptr, nullptr, 0,
+                  &failure, nullptr));
+  EXPECT_EQ(SIZE_MAX, failure);
+  for (uint8_t byte : target) {
+    EXPECT_EQ(0, byte);
+  }
+
+  ASSERT_EQ(hipSuccess, run());
+  EXPECT_EQ(SIZE_MAX, failure);
+  EXPECT_EQ(0, std::memcmp(source, target, sizeof(target)));
+}
+
+TEST_F(HipMemoryInteropApiTest, CopyOperationsCannotBeMistakenForHints) {
+  const auto batch =
+      dso_.Resolve<decltype(&hipExtMemcpyBatchAsync)>("hipExtMemcpyBatchAsync");
+  ASSERT_NE(batch, nullptr);
+  uint8_t source = 7;
+  uint8_t target = 0;
+  void* src = &source;
+  void* dst = &target;
+  size_t size = 1, reverse = 0, start = 0;
+  hipExtMemcpyAttributes attr = {.srcAccessOrder = hipMemcpySrcAccessOrderAny};
+  const auto run = [&](unsigned flags) {
+    attr.flags = flags;
+    return batch(&dst, &src, &size, &reverse, nullptr, nullptr, 1, &attr,
+                 &start, 1, nullptr);
+  };
+  for (auto op : {hipMemcpyFlagExtOpSwap, hipMemcpyFlagExtOpIndirectSrc,
+                  hipMemcpyFlagExtOpIndirectDst}) {
+    EXPECT_EQ(hipErrorNotSupported, run(op));
+  }
+  for (auto flags :
+       {hipMemcpyFlagExtPreferCE | hipMemcpyFlagExtPreferComputeEngine,
+        hipMemcpyFlagExtPreferLinear | hipMemcpyFlagExtPreferBroadcast,
+        hipMemcpyFlagExtOpSwap | hipMemcpyFlagExtOpIndirectDst,
+        hipMemcpyFlagExtPreferComputeEngine | hipMemcpyFlagExtOpIndirectSrc,
+        0x8000}) {
+    EXPECT_EQ(hipErrorInvalidValue, run(flags));
+  }
+  attr.reserved[7] = 1;
+  EXPECT_EQ(hipErrorInvalidValue, run(0));
+  attr.reserved[7] = 0;
+  reverse = 1;
+  EXPECT_EQ(hipErrorInvalidValue, run(0));
+  reverse = 0;
+  attr.srcAccessOrder = hipMemcpySrcAccessOrderInvalid;
+  EXPECT_EQ(hipErrorInvalidValue, run(0));
+  EXPECT_EQ(0, target);
+  attr.srcAccessOrder = hipMemcpySrcAccessOrderStream;
+  ASSERT_EQ(hipSuccess, run(hipMemcpyFlagExtPreferBroadcast));
+  EXPECT_EQ(source, target);
+}
+
+TEST_F(HipMemoryInteropApiTest, CopySourceLifetimeIsIndependentOfPlacement) {
+  const auto create = dso_.Resolve<decltype(&hipStreamCreateWithFlags)>(
+      "hipStreamCreateWithFlags");
+  const auto launch_callback =
+      dso_.Resolve<decltype(&hipLaunchHostFunc)>("hipLaunchHostFunc");
+  const auto copy = dso_.Resolve<decltype(&hipMemcpyWithAttributesAsync)>(
+      "hipMemcpyWithAttributesAsync");
+  ASSERT_NE(create, nullptr);
+  ASSERT_NE(launch_callback, nullptr);
+  ASSERT_NE(copy, nullptr);
+  ASSERT_EQ(hipSuccess, create(&copy_stream_, hipStreamNonBlocking));
+  ASSERT_EQ(hipSuccess, allocate_host_(&host_memory_, 2, hipHostMallocDefault));
+  ASSERT_EQ(hipSuccess, allocate_(&device_memory_, 2));
+  auto* host = static_cast<uint8_t*>(host_memory_);
+  auto* device = static_cast<uint8_t*>(device_memory_);
+  host[0] = 0;
+  host[1] = 0x5a;
+  callback_.initialize_size = 1;
+  ASSERT_EQ(hipSuccess, launch_callback(copy_stream_, HoldCallback, this));
+  callback_.entered.acquire();
+
+  hipMemcpyAttributes attr = {
+      .srcAccessOrder = hipMemcpySrcAccessOrderDuringApiCall,
+      .flags = hipMemcpyFlagExtPreferCE,
+  };
+  ASSERT_EQ(hipSuccess, copy(device + 1, host + 1, 1, &attr, copy_stream_));
+  host[1] = 0;
+  attr.srcAccessOrder = hipMemcpySrcAccessOrderStream;
+  ASSERT_EQ(hipSuccess, copy(device, host, 1, &attr, copy_stream_));
+  ReleaseCallback();
+  ASSERT_EQ(hipSuccess, synchronize_());
+  uint8_t result[2] = {};
+  ASSERT_EQ(hipSuccess,
+            copy_(result, device, sizeof(result), hipMemcpyDeviceToHost));
+  EXPECT_EQ(result[0], 0x7b);
+  EXPECT_EQ(result[1], 0x5a);
 }
 
 TEST_F(HipMemoryInteropApiTest, ObservationsAndDestructionRespectStreamScope) {

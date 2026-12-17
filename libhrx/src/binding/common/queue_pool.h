@@ -15,6 +15,7 @@ extern "C" {
 #endif
 
 typedef struct iree_hal_streaming_queue_pool_t iree_hal_streaming_queue_pool_t;
+typedef struct iree_hal_buffer_t iree_hal_buffer_t;
 
 // One stable logical-stream assignment in a device-generation queue pool.
 // Empty leases contain no pool reference and use UINT32_MAX as their ordinal.
@@ -68,6 +69,14 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
 // The queue identity remains stable until the lease is released.
 hrx_queue_t iree_hal_streaming_queue_lease_queue(
     const iree_hal_streaming_queue_lease_t* lease);
+
+// Resolves a per-copy preference to a transfer-only queue paired with this
+// primary. A NULL operand denotes a host pointer. The selection borrows the
+// queue through the lease. Call outside the stream lock and honor any newer
+// isolation reservation when accepting the copy.
+iree_status_t iree_hal_streaming_queue_lease_prefer_transfer(
+    const iree_hal_streaming_queue_lease_t* lease, iree_hal_buffer_t* source,
+    iree_hal_buffer_t* target, hrx_stream_queue_selection_t* out_selection);
 
 // Reserves the queue for a blocking submission if |lease| is its sole
 // possible user. Provisioned and cooperative queues can have other owners.

@@ -29,6 +29,7 @@
 #include "binding/hip/array_lifetime.h"
 #include "binding/hip/binding_internal.h"
 #include "binding/hip/blocking_printf_provider.h"
+#include "binding/hip/copy.h"
 #include "binding/hip/copy_endpoints.h"
 #include "binding/hip/copy_geometry.h"
 #include "binding/hip/device_properties.h"
@@ -240,13 +241,6 @@ struct hipArray_st {
   // Total allocation size in bytes.
   size_t allocation_size;
 };
-
-typedef struct iree_hip_memcpy3d_array_ownership_t {
-  // Source array retained while translated pointers are in use.
-  struct hipArray_st* src_array;
-  // Destination array retained while translated pointers are in use.
-  struct hipArray_st* dst_array;
-} iree_hip_memcpy3d_array_ownership_t;
 
 static iree_once_flag iree_hip_array_registry_mutex_once = IREE_ONCE_FLAG_INIT;
 static iree_slim_mutex_t iree_hip_array_registry_mutex;
@@ -1720,17 +1714,7 @@ static hipError_t iree_hip_resolve_per_thread_stream(
   return hipSuccess;
 }
 
-typedef struct iree_hip_resolved_stream_t {
-  // Explicit HIP stream handle retained for the API operation, or NULL for an
-  // implicit default or per-thread stream.
-  hipStream_t handle;
-  // Context retained for the duration of the API operation.
-  iree_hal_streaming_context_t* context;
-  // Stream retained for the duration of the API operation.
-  iree_hal_streaming_stream_t* stream;
-} iree_hip_resolved_stream_t;
-
-static void iree_hip_resolved_stream_release(
+void iree_hip_resolved_stream_release(
     iree_hip_resolved_stream_t* resolved_stream) {
   if (!resolved_stream) {
     return;
@@ -1745,7 +1729,7 @@ static void iree_hip_resolved_stream_release(
   memset(resolved_stream, 0, sizeof(*resolved_stream));
 }
 
-static hipError_t iree_hip_resolve_registered_stream(
+hipError_t iree_hip_resolve_registered_stream(
     hipStream_t stream, iree_hip_resolved_stream_t* out_resolved_stream) {
   IREE_ASSERT_ARGUMENT(out_resolved_stream);
   memset(out_resolved_stream, 0, sizeof(*out_resolved_stream));
@@ -7030,65 +7014,6 @@ static hipError_t iree_hip_validate_memcpy_kind(hipMemcpyKind kind) {
   }
 }
 
-// Consumes the frontend's checked endpoint facts. Pointer classification and
-// foreign-context ownership stay at admission; transfer execution performs no
-// pointer-table lookup and does not acquire allocation ownership.
-static iree_status_t iree_hip_memcpy_execute(
-    iree_hal_streaming_context_t* context,
-    const iree_hip_copy_endpoints_t* endpoints, void* dst, const void* src,
-    const iree_hal_transfer_region_t* region,
-    iree_hal_streaming_stream_t* stream, bool wait) {
-  const iree_hal_streaming_buffer_ref_t dst_ref = endpoints->target.reference;
-  const iree_hal_streaming_buffer_ref_t src_ref = endpoints->source.reference;
-  switch (endpoints->kind) {
-    case hipMemcpyHostToDevice:
-      return iree_hal_streaming_memcpy_host_to_device_resolved(
-          endpoints->target.context, context, dst_ref, src, src_ref, region,
-          stream, wait);
-    case hipMemcpyDeviceToHost:
-      return iree_hal_streaming_memcpy_device_to_host_resolved(
-          endpoints->source.context, context, dst, dst_ref, src_ref, region,
-          stream, wait);
-    case hipMemcpyDeviceToDevice:
-      if (wait &&
-          dst_ref.buffer->memory_kind ==
-              IREE_HAL_STREAMING_MEMORY_KIND_MANAGED &&
-          src_ref.buffer->memory_kind ==
-              IREE_HAL_STREAMING_MEMORY_KIND_MANAGED) {
-        return iree_hal_streaming_direct_transfer_host_and_wait(
-            stream, (const uint8_t*)src_ref.buffer->host_ptr + src_ref.offset,
-            (uint8_t*)dst_ref.buffer->host_ptr + dst_ref.offset, region);
-      }
-      if (endpoints->source.context != context ||
-          endpoints->target.context != context) {
-        const iree_hip_staged_copy_endpoint_t source = {
-            .context = endpoints->source.context,
-            .buffer = src_ref.buffer->buffer,
-            .offset = src_ref.offset,
-            .row_pitch = region->source_strides.row_stride,
-            .slice_pitch = region->source_strides.slice_stride,
-        };
-        const iree_hip_staged_copy_endpoint_t target = {
-            .context = endpoints->target.context,
-            .buffer = dst_ref.buffer->buffer,
-            .offset = dst_ref.offset,
-            .row_pitch = region->target_strides.row_stride,
-            .slice_pitch = region->target_strides.slice_stride,
-        };
-        return iree_hip_staged_copy_3d(stream, &target, &source,
-                                       region->row_length, region->row_count,
-                                       region->slice_count);
-      }
-      return iree_hal_streaming_memcpy_device_to_device_resolved(
-          context, dst_ref, src_ref, region, stream, wait);
-    case hipMemcpyHostToHost:
-      return iree_hal_streaming_direct_transfer_host_and_wait(stream, src, dst,
-                                                              region);
-    default:
-      IREE_CHECK_UNREACHABLE("copy direction is resolved at admission");
-  }
-}
-
 // A blocking memory operation can access storage allocated before a context
 // switch. Preserve the owner's legacy producers without joining independent
 // work. Explicit streams carry their own dependencies across the switch.
@@ -7130,67 +7055,6 @@ static hipError_t iree_hip_submit_memcpy(
     status = iree_hal_streaming_memory_flush(execution->stream);
   }
   return iree_status_to_hip_result(status);
-}
-
-typedef struct iree_hip_prepared_memcpy_t {
-  // Array owners held through graph construction or an edit.
-  iree_hip_memcpy3d_array_ownership_t arrays;
-  // Resolved endpoints, including temporary foreign-context references.
-  iree_hip_copy_endpoints_t endpoints;
-  // First destination byte, including the descriptor origin.
-  void* target;
-  // First source byte, including the descriptor origin.
-  const void* source;
-  // Checked offsets, spans, and strides for execution and staging.
-  iree_hip_copy_geometry_t geometry;
-} iree_hip_prepared_memcpy_t;
-
-static hipMemcpy3DParms iree_hip_memcpy_1d_params(void* target,
-                                                  const void* source,
-                                                  size_t length,
-                                                  hipMemcpyKind kind) {
-  return (hipMemcpy3DParms){
-      .srcPtr = {(void*)source, length, length, 1},
-      .dstPtr = {target, length, length, 1},
-      .extent = {length, 1, 1},
-      .kind = kind,
-  };
-}
-
-// Constructs the geometry of a checked contiguous range without parsing a
-// synthetic 3D descriptor or resolving either allocation again.
-static iree_hip_prepared_memcpy_t iree_hip_memcpy_contiguous(
-    void* target, const void* source, size_t length,
-    iree_hip_copy_endpoints_t endpoints) {
-  return (iree_hip_prepared_memcpy_t){
-      .endpoints = endpoints,
-      .target = target,
-      .source = source,
-      .geometry =
-          {
-              .extent = {length, 1, 1},
-              .length = length,
-              .source = {.span = length,
-                         .row_pitch = length,
-                         .slice_pitch = length},
-              .target = {.span = length,
-                         .row_pitch = length,
-                         .slice_pitch = length},
-          },
-  };
-}
-
-static iree_hal_transfer_region_t iree_hip_memcpy_region(
-    const iree_hip_copy_geometry_t* geometry) {
-  return (iree_hal_transfer_region_t){
-      .row_length = geometry->extent.width,
-      .row_count = geometry->extent.height,
-      .slice_count = geometry->extent.depth,
-      .source_strides = {geometry->source.row_pitch,
-                         geometry->source.slice_pitch},
-      .target_strides = {geometry->target.row_pitch,
-                         geometry->target.slice_pitch},
-  };
 }
 
 // Both direct and graph copies resolve the entire window from the supplied
@@ -7282,10 +7146,12 @@ static hipError_t iree_hip_graph_record_memcpy_node(
     hipGraphNode_t* out_node);
 
 typedef struct iree_hip_capture_memcpy3d_t {
-  // Copy parameters retained by the caller for the recording callback.
-  const hipMemcpy3DParms* params;
-  // Checked copy borrowed through this callback.
-  const iree_hip_prepared_memcpy_t* copy;
+  // Number of validated copies in this transaction.
+  size_t count;
+  // Checked copies borrowed through this callback.
+  const iree_hip_capture_copy_t* copies;
+  // Optional index of the entry that could not be recorded.
+  size_t* failure_index;
   // Exact HIP result produced while constructing the graph operation.
   hipError_t result;
 } iree_hip_capture_memcpy3d_t;
@@ -7301,9 +7167,16 @@ static iree_status_t iree_hip_capture_record_memcpy3d_node(
   // A graph created by stream capture is owned by the stream but is not a
   // public graph handle until capture ends. Record directly against that owned
   // graph instead of applying public-handle validation to an unpublished graph.
-  capture->result = iree_hip_graph_record_memcpy_node(
-      graph, (const hipGraphNode_t*)dependencies, dependency_count,
-      capture->params, capture->copy, &node);
+  for (size_t i = 0; i < capture->count && capture->result == hipSuccess; ++i) {
+    const iree_hip_capture_copy_t* entry = &capture->copies[i];
+    hipGraphNode_t previous = node;
+    capture->result = iree_hip_graph_record_memcpy_node(
+        graph, i == 0 ? (const hipGraphNode_t*)dependencies : &previous,
+        i == 0 ? dependency_count : 1, &entry->params, entry->copy, &node);
+    if (capture->result != hipSuccess && capture->failure_index) {
+      *capture->failure_index = i;
+    }
+  }
   if (capture->result != hipSuccess) {
     return iree_make_status(IREE_STATUS_ABORTED,
                             "captured memory copy construction failed");
@@ -7311,6 +7184,35 @@ static iree_status_t iree_hip_capture_record_memcpy3d_node(
 
   *out_terminal_node = (iree_hal_streaming_graph_node_t*)node;
   return iree_ok_status();
+}
+
+hipError_t iree_hip_capture_memcpy_nodes(iree_hal_streaming_stream_t* stream,
+                                         size_t count,
+                                         const iree_hip_capture_copy_t* copies,
+                                         size_t* failure_index,
+                                         bool* out_was_capturing) {
+  hipError_t result = hipSuccess;
+  for (size_t i = 0; i < count && result == hipSuccess; ++i) {
+    result = iree_hip_graph_validate_memcpy(stream->context, &copies[i].params,
+                                            copies[i].copy);
+    if (result != hipSuccess && failure_index) {
+      *failure_index = i;
+    }
+  }
+  if (result != hipSuccess) {
+    return result;
+  }
+  iree_hip_capture_memcpy3d_t capture = {
+      .count = count,
+      .copies = copies,
+      .failure_index = failure_index,
+      .result = hipSuccess,
+  };
+  iree_status_t status = iree_hal_streaming_capture_try_record_node(
+      stream, iree_hip_capture_record_memcpy3d_node, &capture,
+      out_was_capturing);
+  result = iree_status_to_hip_result(status);
+  return capture.result == hipSuccess ? result : capture.result;
 }
 
 static hipError_t iree_hip_capture_memcpy3d_node(
@@ -7333,22 +7235,9 @@ static hipError_t iree_hip_capture_memcpy3d_node(
     }
     copy = &prepared;
   }
-  hipError_t result =
-      iree_hip_graph_validate_memcpy(stream->context, params, copy);
-  if (result == hipSuccess) {
-    iree_hip_capture_memcpy3d_t capture = {
-        .params = params,
-        .copy = copy,
-        .result = hipSuccess,
-    };
-    iree_status_t status = iree_hal_streaming_capture_try_record_node(
-        stream, iree_hip_capture_record_memcpy3d_node, &capture,
-        out_was_capturing);
-    result = iree_status_to_hip_result(status);
-    if (capture.result != hipSuccess) {
-      result = capture.result;
-    }
-  }
+  const iree_hip_capture_copy_t entry = {.params = *params, .copy = copy};
+  hipError_t result = iree_hip_capture_memcpy_nodes(
+      stream, 1, &entry, /*failure_index=*/NULL, out_was_capturing);
   if (copy == &prepared) {
     iree_hip_copy_endpoints_deinitialize(stream->context, &prepared.endpoints);
   }
@@ -8547,6 +8436,48 @@ static hipError_t iree_hip_resolve_memcpy3d_array_params_retained(
     iree_hip_memcpy3d_array_ownership_release(out_ownership);
   }
   return result;
+}
+
+hipError_t iree_hip_prepare_owned_memcpy3d(
+    iree_hal_streaming_context_t* context, const hipMemcpy3DParms* params,
+    bool pitches_in_elements, iree_hip_prepared_memcpy_t* out_copy) {
+  hipMemcpy3DParms resolved;
+  iree_hip_memcpy3d_array_ownership_t arrays = {0};
+  hipError_t result = iree_hip_resolve_memcpy3d_array_params_retained(
+      params, &resolved, &arrays);
+  if (result != hipSuccess) {
+    return result;
+  }
+  // A pointer opposite an array steps in array elements in a batch. Array
+  // backing strides are already in bytes. Pointer pairs use byte elements.
+  const bool array_and_pointer =
+      (arrays.src_array != NULL) != (arrays.dst_array != NULL);
+  if (pitches_in_elements && array_and_pointer) {
+    struct hipArray_st* array =
+        arrays.src_array ? arrays.src_array : arrays.dst_array;
+    hipPitchedPtr* pointer =
+        arrays.src_array ? &resolved.dstPtr : &resolved.srcPtr;
+    if (!iree_host_size_checked_mul(pointer->pitch, array->element_size,
+                                    &pointer->pitch)) {
+      result = hipErrorInvalidValue;
+    }
+  }
+  if (result == hipSuccess) {
+    result = iree_hip_prepare_memcpy3d(context, &resolved, hipErrorInvalidValue,
+                                       out_copy);
+  }
+  if (result == hipSuccess) {
+    out_copy->arrays = arrays;
+  } else {
+    iree_hip_memcpy3d_array_ownership_release(&arrays);
+  }
+  return result;
+}
+
+void iree_hip_prepared_memcpy_deinitialize(
+    iree_hal_streaming_context_t* context, iree_hip_prepared_memcpy_t* copy) {
+  iree_hip_copy_endpoints_deinitialize(context, &copy->endpoints);
+  iree_hip_memcpy3d_array_ownership_release(&copy->arrays);
 }
 
 static hipError_t iree_hip_retain_2d_array_region(
@@ -17408,32 +17339,17 @@ HIPAPI hipError_t hipGraphAddKernelNode(hipGraphNode_t* pGraphNode,
   HIP_RETURN_ERROR(hipSuccess);
 }
 
-static void iree_hip_graph_deinitialize_memcpy(
-    iree_hal_streaming_context_t* context, iree_hip_prepared_memcpy_t* copy) {
-  iree_hip_copy_endpoints_deinitialize(context, &copy->endpoints);
-  iree_hip_memcpy3d_array_ownership_release(&copy->arrays);
-}
-
 static hipError_t iree_hip_graph_prepare_memcpy(
     iree_hal_streaming_context_t* context, const hipMemcpy3DParms* params,
     iree_hip_prepared_memcpy_t* out_copy) {
-  hipMemcpy3DParms resolved_params;
-  iree_hip_memcpy3d_array_ownership_t arrays = {0};
-  hipError_t result = iree_hip_resolve_memcpy3d_array_params_retained(
-      params, &resolved_params, &arrays);
+  hipError_t result = iree_hip_prepare_owned_memcpy3d(
+      context, params, /*pitches_in_elements=*/false, out_copy);
   if (result != hipSuccess) {
     return result;
   }
-  result = iree_hip_prepare_memcpy3d(context, &resolved_params,
-                                     hipErrorInvalidValue, out_copy);
-  if (result != hipSuccess) {
-    iree_hip_memcpy3d_array_ownership_release(&arrays);
-    return result;
-  }
-  out_copy->arrays = arrays;
   result = iree_hip_graph_validate_memcpy(context, params, out_copy);
   if (result != hipSuccess) {
-    iree_hip_graph_deinitialize_memcpy(context, out_copy);
+    iree_hip_prepared_memcpy_deinitialize(context, out_copy);
   }
   return result;
 }
@@ -17850,7 +17766,7 @@ HIPAPI hipError_t hipGraphAddMemcpyNode(hipGraphNode_t* pGraphNode,
     result = iree_hip_graph_record_memcpy_node(stream_graph, pDependencies,
                                                numDependencies, pCopyParams,
                                                &copy, pGraphNode);
-    iree_hip_graph_deinitialize_memcpy(stream_graph->context, &copy);
+    iree_hip_prepared_memcpy_deinitialize(stream_graph->context, &copy);
   }
   HIP_RETURN_ERROR(result);
 }
@@ -20390,7 +20306,7 @@ HIPAPI hipError_t hipGraphExecMemcpyNodeSetParams(hipGraphExec_t graphExec,
   if (result == hipSuccess) {
     result = iree_hip_graph_exec_replace_memcpy(exec, stream_node, params,
                                                 &copy, &edit);
-    iree_hip_graph_deinitialize_memcpy(stream_node->graph->context, &copy);
+    iree_hip_prepared_memcpy_deinitialize(stream_node->graph->context, &copy);
   } else if (result == hipErrorInvalidPitchValue) {
     result = hipErrorInvalidValue;
   }
@@ -21024,7 +20940,7 @@ HIPAPI hipError_t hipGraphMemcpyNodeSetParams(hipGraphNode_t node,
       result = iree_hip_graph_set_memcpy_node_params(stream_node, &description,
                                                      &copy, NULL);
     }
-    iree_hip_graph_deinitialize_memcpy(stream_node->graph->context, &copy);
+    iree_hip_prepared_memcpy_deinitialize(stream_node->graph->context, &copy);
   }
   if (result != hipSuccess) {
     HIP_RETURN_ERROR(result);

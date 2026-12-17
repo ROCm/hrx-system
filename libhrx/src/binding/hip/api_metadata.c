@@ -11,7 +11,7 @@
 // HIP profiler callback IDs are an ABI-defined sparse namespace. Defined
 // entries identify APIs independently of whether this runtime implements
 // them; reserved and unrecognized IDs have the stable name "unknown".
-// Mirrors the stable profiling IDs through HIP_API_ID_LAST=483 declared by
+// Mirrors the stable profiling IDs through HIP_API_ID_LAST=502 declared by
 // hip/amd_detail/hip_prof_str.h. Reserved IDs intentionally remain NULL.
 static const char* const iree_hip_api_name_table[] = {
     [1] = "__hipPopCallConfiguration",
@@ -484,6 +484,25 @@ static const char* const iree_hip_api_name_table[] = {
     [481] = "hipDrvMemDiscardBatchAsync",
     [482] = "hipMemDiscardAndPrefetchBatchAsync",
     [483] = "hipDrvMemDiscardAndPrefetchBatchAsync",
+    [484] = "hipMemGetDefaultMemPool",
+    [485] = "hipDeviceGetLuid",
+    [486] = "hipInitDevice",
+    [487] = "hipModuleEnumerateFunctions",
+    [488] = "hipDeviceFlushGPUDirectRDMAWrites",
+    [489] = "hipLibraryGetModule",
+    [490] = "hipKernelSetAttributeForDevice",
+    [491] = "hipKernelSetCacheConfig",
+    [492] = "hipExtMemcpyBatchAsync",
+    [493] = "hipMemcpy3DWithAttributesAsync",
+    [494] = "hipMemcpyWithAttributesAsync",
+    [495] = "hipArrayGetSparseProperties",
+    [496] = "hipGraphExecGetId",
+    [497] = "hipGraphGetId",
+    [498] = "hipGraphNodeGetLocalId",
+    [499] = "hipGraphNodeGetToolsId",
+    [500] = "hipDeviceGetExecAffinitySupport",
+    [501] = "hipArrayGetPlane",
+    [502] = "hipArrayGetMemoryRequirements",
 };
 
 HIPAPI const char* hipApiName(uint32_t id) {
