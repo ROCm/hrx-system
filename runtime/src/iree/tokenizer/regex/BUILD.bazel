@@ -130,5 +130,6 @@ iree_runtime_cc_fuzz(
         ":compile",
         ":exec",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:unicode",
     ],
 )

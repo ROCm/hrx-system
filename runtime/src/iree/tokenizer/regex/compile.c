@@ -161,7 +161,7 @@ iree_status_t iree_tokenizer_regex_compile(
   // it can only match empty strings (e.g., ^$).
   if (iree_status_is_ok(status) && dfa.states[0]->is_accepting &&
       dfa.states[0]->requires_end_anchor) {
-    bool has_transition = false;
+    bool has_transition = dfa.states[0]->range_count != 0;
     for (int byte = 0; byte < 256 && !has_transition; ++byte) {
       if (dfa.states[0]->transitions[byte] != UINT32_MAX) {
         has_transition = true;

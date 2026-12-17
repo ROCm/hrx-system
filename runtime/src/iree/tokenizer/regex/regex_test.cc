@@ -1100,6 +1100,17 @@ TEST(Regex, BothAnchorsFullMatch) {
   EXPECT_EQ(matches.size(), 0);
 }
 
+TEST(Regex, AnchoredRepetitionCanStartWithOnlyExactRanges) {
+  for (const std::string& atom :
+       {std::string("é"), std::string("α"), std::string("😀")}) {
+    CompiledPattern pattern("^" + atom + "*$");
+    ASSERT_TRUE(pattern.ok()) << pattern.error_message();
+    EXPECT_EQ(pattern.FindMatchTexts(atom + atom),
+              std::vector<std::string>{atom + atom});
+    EXPECT_TRUE(pattern.FindMatchTexts(atom + "a").empty());
+  }
+}
+
 TEST(Regex, StartAnchorWithQuantifier) {
   // ^a+ should match one or more 'a' at the start.
   CompiledPattern pat("^a+");

@@ -683,6 +683,19 @@ TEST(Compile, DfaValidates) {
   IREE_EXPECT_OK(validation);
 }
 
+TEST(Compile, ExactRangeCannotHideAnInvalidCategoryTransition) {
+  CompiledPattern pattern(R"([\u0080-\u00FF])");
+  ASSERT_TRUE(pattern.ok()) << pattern.error_message();
+  const auto* dfa = pattern.dfa();
+  const uint16_t start = dfa->header->start_state;
+  auto* row = const_cast<uint16_t*>(dfa->transitions) + start * 256;
+  // U+0080 takes the exact range, but other codepoints such as U+03B1
+  // still use the letter category at byte 0x80.
+  row[IREE_TOKENIZER_UTIL_REGEX_PSEUDO_LETTER] = dfa->header->num_states;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_DATA_LOSS,
+                        iree_tokenizer_regex_dfa_validate(dfa));
+}
+
 TEST(Compile, DfaUnicodeFlag) {
   CompiledPattern pat("\\p{L}+");
   ASSERT_TRUE(pat.ok()) << pat.error_message();
