@@ -401,6 +401,17 @@ new allocations during resize. Host snapshots, other host allocations, and
 driver overhead need headroom when sizing the pool; `memory_bytes` is not a
 whole-device cap.
 
+At registration, text and finite models check new elastic storage and
+declared host buffers against the native resources shared by pools in the
+device group. For example, CPU and GPU allocations can share system RAM
+while only the GPU allocations count against a smaller driver allowance.
+Reusing mapped bytes costs nothing extra. Pending acquisitions, cached
+backing, and bytes awaiting native release still count. If a limit would
+be exceeded, the diagnostic gives the limit, existing charge, additional
+demand, and shortfall. This check depends on the resources the driver
+identifies. Fixed device allocations, memory held by other processes, and
+later growth can still cause an allocation to fail.
+
 Elastic pressure first reclaims idle allocator backing, then idle unpinned
 weights and eligible idle text history across models sharing the same pool.
 Accepted work, prepared continuations, and explicit checkpoint references remain

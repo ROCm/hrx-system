@@ -9,6 +9,7 @@
 
 #include "iree/base/api.h"
 #include "iree/hal/api.h"
+#include "loom/runtime/storage/allocation.h"
 #include "loom/runtime/storage/memory_geometry.h"
 #include "loom/runtime/storage/statistics.h"
 #include "loom/runtime/wake.h"
@@ -83,6 +84,26 @@ iree_status_t loom_runtime_memory_pool_allocate(
     loom_runtime_memory_pool_t** out_pool);
 
 void loom_runtime_memory_pool_free(loom_runtime_memory_pool_t* pool);
+
+// Registers this source once, at pool creation. The group owns the pool
+// until all models and pending registrations have retired.
+void loom_runtime_memory_pool_register_source(
+    loom_runtime_memory_pool_t* pool, loom_runtime_allocation_group_t* group);
+
+// Additional obligations of a permanent model placement. The load owns this
+// record through admission or cancellation of an unsubmitted placement.
+typedef struct loom_runtime_memory_registration_t {
+  // All accounted native sources in the same sealed device group.
+  const loom_runtime_allocation_group_t* group;
+  // Optional fresh host storage privately funded alongside device backing.
+  loom_runtime_allocation_request_t* host;
+} loom_runtime_memory_registration_t;
+
+// Also called for fully reused placements and for host-only registrations.
+// |placed_bytes| is new, already charged and still unsubmitted device backing.
+iree_status_t loom_runtime_memory_admit_registration(
+    const loom_runtime_memory_pool_t* pool, uint64_t placed_bytes,
+    const loom_runtime_memory_registration_t* registration);
 
 loom_runtime_storage_statistics_t loom_runtime_memory_pool_statistics(
     loom_runtime_memory_pool_t* pool);
@@ -418,6 +439,8 @@ typedef struct loom_runtime_memory_commit_t {
   iree_host_size_t mapping_count;
   // Exact additional backing, excluding all already accepted ownership.
   loom_runtime_memory_demand_t demand;
+  // Optional joint check after permanent placement and before native work.
+  const loom_runtime_memory_registration_t* registration;
 } loom_runtime_memory_commit_t;
 
 // Selects missing mappings and retains their count/demand for one admission.
@@ -514,10 +537,10 @@ void loom_runtime_memory_operation_await(
 iree_status_t loom_runtime_memory_operation_query_status(
     const loom_runtime_memory_operation_t* operation);
 
-// Number of coalesced mapping changes after successful publication. These are
-// actual native edits, not requested ranges. NULL and reservation growth have
-// no changes: growth preserves existing backing in the replacement address
-// reservation. The operation retains this result until destruction.
+// Number of coalesced mapping edits attempted by a completed operation.
+// If acquisition failed before submission this is zero and the addresses
+// remain reusable. NULL and reservation growth have no edits to report.
+// The operation retains this result until destruction.
 iree_host_size_t loom_runtime_memory_operation_mapping_count(
     const loom_runtime_memory_operation_t* operation);
 

@@ -4,7 +4,9 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "loom/runtime/program/storage.h"
 #include "loom/runtime/storage/memory_test_fixture.h"
+#include "loom/runtime/storage/native_batch.h"
 
 namespace {
 
@@ -121,6 +123,94 @@ TEST_F(PermanentStorageTest, AdmitsActualParentGrowthTogether) {
   EXPECT_EQ(loom_runtime_virtual_pool_source_protected_bytes(source), 0u);
 }
 
+TEST_F(PermanentStorageTest, RegistrationFitsEverySharedNativeResource) {
+  // CPU storage also draws from RAM, but only the two GPU routes use the
+  // smaller driver allowance. Substitute these facts on a real source.
+  static const char domain = 0;
+  static const iree_hal_memory_limit_id_t ram = {&domain, {1, 0}};
+  static const iree_hal_memory_limit_t aperture = {{&domain, {2, 0}},
+                                                   2 * kSlabSize};
+  static const iree_hal_pool_allocation_limits_t gpu = {ram, 1, &aperture};
+  static const iree_hal_pool_allocation_limits_t cpu = {ram, 0, nullptr};
+  ASSERT_NO_FATAL_FAILURE(UseBacking(true, 0, nullptr, false, 0, &gpu));
+  ASSERT_NO_FATAL_FAILURE(CreateStorage());
+  constexpr uint64_t kPage = 4096;
+  constexpr uint64_t kRamBytes = 3 * kSlabSize + kPage;
+  loom_runtime_allocation_source_t host = {
+      .capacity = kRamBytes,
+      .limits = &gpu,
+  };
+  loom_runtime_allocation_source_t peer = {
+      .capacity = kRamBytes,
+      .limits = &cpu,
+      .next = &host,
+  };
+  IREE_ASSERT_OK(iree_hal_memory_budget_create(
+      aperture.limit_bytes, nullptr, iree_allocator_system(), &host.budget));
+  IREE_ASSERT_OK(iree_hal_memory_budget_create(
+      kRamBytes, nullptr, iree_allocator_system(), &peer.budget));
+  loom_runtime_allocation_group_t sources = {&peer};
+  loom_runtime_memory_pool_register_source(pool, &sources);
+  loom_runtime_allocation_request_t purchase = {
+      .source = &host,
+      .cost = kSlabSize,
+  };
+  const loom_runtime_memory_registration_t registration = {
+      .group = &sources,
+      .host = &purchase,
+  };
+  const auto request = iree_hal_make_pool_reservation_request(256, 256);
+  auto acquire = [&](iree_hal_buffer_t** target) {
+    loom_runtime_storage_acquisition_t* pending = nullptr;
+    const loom_runtime_storage_batch_t batch = {
+        .count = target ? 1u : 0u,
+        .requests = &request,
+        .targets = &target,
+        .registration = &registration,
+    };
+    IREE_RETURN_IF_ERROR(loom_runtime_residency_acquire_storage(
+        cache, &retirement, batch, &pending));
+    return loom_runtime_test_storage_await(virtual_workspace, pending);
+  };
+
+  // Exercise fresh device backing, a hole in the same mapped parent, and
+  // host storage alone. In each case a competitor can be one page short on
+  // just the driver limit, just RAM, or fit exactly under both.
+  iree_hal_buffer_t* roots[2] = {};
+  iree_hal_buffer_t** targets[] = {&roots[0], &roots[1], nullptr};
+  for (auto* target : targets) {
+    const auto before = loom_runtime_memory_pool_statistics(pool);
+    iree_hal_memory_credit_t held;
+    ASSERT_TRUE(iree_hal_memory_budget_try_reserve(host.budget, kPage, &held));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, acquire(target));
+    EXPECT_EQ(purchase.credit.budget, nullptr);
+    iree_hal_memory_credit_return(&held);
+    ASSERT_TRUE(iree_hal_memory_budget_try_reserve(
+        peer.budget, kSlabSize + 2 * kPage, &held));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, acquire(target));
+    EXPECT_EQ(purchase.credit.budget, nullptr);
+    const auto refused = loom_runtime_memory_pool_statistics(pool);
+    EXPECT_EQ(refused.reserved_bytes, before.reserved_bytes);
+    EXPECT_EQ(refused.peak_bytes, before.peak_bytes);
+
+    auto returned = iree_hal_memory_credit_split(&held, kPage);
+    iree_hal_memory_credit_return(&returned);
+    IREE_ASSERT_OK(acquire(target));
+    EXPECT_EQ(purchase.credit.byte_length, kSlabSize);
+    EXPECT_EQ(loom_runtime_memory_pool_retained_bytes(pool), kSlabSize);
+    iree_hal_memory_credit_return(&purchase.credit);
+    iree_hal_memory_credit_return(&held);
+  }
+  RoundTrip(roots[0], 0, 0x12345678);
+  RoundTrip(roots[1], 0, 0x87654321);
+  CheckRetained(roots[0], 0, 0x12345678);
+  iree_hal_buffer_release(roots[0]);
+  iree_hal_buffer_release(roots[1]);
+  loom_runtime_retirement_await(&retirement);
+  iree_hal_memory_budget_release(peer.budget);
+  iree_hal_memory_budget_release(host.budget);
+}
+
 TEST_F(PermanentStorageTest, WorkspacePromiseSurvivesRegistration) {
   ASSERT_NO_FATAL_FAILURE(UseBacking(false, kSlabSize, nullptr, false));
   ASSERT_NO_FATAL_FAILURE(CreateStorage());
@@ -191,12 +281,28 @@ TEST_F(PermanentStorageTest, CancelledPlacementProtectsHolesThroughMapping) {
   mapping_queue.observe_mappings = true;
   mapping_queue.gate_next_mapping = semaphore;
   const auto request = iree_hal_make_pool_reservation_request(256, 256);
+  const loom_runtime_allocation_source_t* host = nullptr;
+  IREE_ASSERT_OK(loom_runtime_device_host_storage(device, &host));
+  const uint64_t before = iree_hal_memory_budget_charged(host->budget);
+  loom_runtime_allocation_group_t sources = {host};
+  loom_runtime_memory_pool_register_source(pool, &sources);
+  loom_runtime_storage_load_t load = {};
+  load.registration.group = &sources;
+  iree_hal_buffer_t* host_buffer = nullptr;
+  IREE_ASSERT_OK(loom_runtime_native_batch_allocate(
+      host, 1, &retirement, {[](void*) { ADD_FAILURE(); }, nullptr},
+      iree_allocator_system(), &load.host));
+  loom_runtime_native_batch_set(load.host, 0, request, &host_buffer);
+  IREE_ASSERT_OK(
+      loom_runtime_native_batch_quote(load.host, &load.registration.host));
   iree_hal_buffer_t* buffers[3] = {};
   loom_runtime_storage_acquisition_t* pending[3] = {};
   for (size_t i = 0; i < IREE_ARRAYSIZE(pending); ++i) {
     auto* target = &buffers[i];
     IREE_ASSERT_OK(loom_runtime_residency_acquire_storage(
-        cache, &retirement, {1, &request, &target, 0, nullptr}, &pending[i]));
+        cache, &retirement,
+        {1, &request, &target, 0, nullptr, i ? nullptr : &load.registration},
+        &pending[i]));
     EXPECT_NE(pending[i], nullptr);
     EXPECT_EQ(buffers[i], nullptr);
     if (!i) {
@@ -205,11 +311,19 @@ TEST_F(PermanentStorageTest, CancelledPlacementProtectsHolesThroughMapping) {
   }
   IREE_ASSERT_OK(loom_runtime_storage_acquisition_advance(&pending[2], true));
   EXPECT_EQ(pending[2], nullptr);
-  IREE_ASSERT_OK(loom_runtime_storage_acquisition_advance(&pending[0], true));
-  EXPECT_NE(pending[0], nullptr);
+  // The cancelled registration owes a device completion, but a peer can
+  // immediately spend its unsubmitted host credit.
+  EXPECT_EQ(iree_hal_memory_budget_charged(host->budget),
+            before + load.registration.host->cost);
+  load.placement = pending[0];
+  IREE_ASSERT_OK(loom_runtime_storage_load_advance(&load, true));
+  EXPECT_NE(load.placement, nullptr);
+  EXPECT_EQ(load.host, nullptr);
+  EXPECT_EQ(host_buffer, nullptr);
+  EXPECT_EQ(iree_hal_memory_budget_charged(host->budget), before);
   gate.reset();
   IREE_ASSERT_OK(
-      loom_runtime_test_storage_await(virtual_workspace, pending[0]));
+      loom_runtime_test_storage_await(virtual_workspace, load.placement));
   EXPECT_EQ(buffers[0], nullptr);
   EXPECT_TRUE(loom_runtime_retirement_is_idle(&retirement));
   IREE_ASSERT_OK(

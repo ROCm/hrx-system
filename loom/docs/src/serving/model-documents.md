@@ -398,13 +398,17 @@ device buffers and the required initial ranges of sparse state. If those
 bytes alone exceed the pool limit, preparation fails before opening the
 declared parameter files. The pool must also have room for the model's
 weights and the temporary workspace needed to load them alongside that
-persistent storage. Host storage and unused cache pages are excluded.
+persistent storage. This early check excludes host storage and unused
+cache pages.
 
 Registration reserves the persistent buffers and initial ranges together
 before activating weights for a waiting request or an explicit warmup.
 Small buffers can share an existing slab. A new slab must fit in full
-alongside work the pool has already admitted. A registration that cannot
-fit fails with `RESOURCE_EXHAUSTED`. Other models can keep serving.
+alongside work the pool has already admitted. Before acquiring that backing,
+registration also checks declared host buffers and elastic pools in the
+same device group against each physical capacity or allocation limit they
+share. Exceeding a bound fails registration with `RESOURCE_EXHAUSTED`.
+Other models can keep serving.
 
 Two-epoch continuation requires nonzero draft depth. A source can impose tighter
 shape limits or reject unsupported drafting modes. Endpoint capacities are

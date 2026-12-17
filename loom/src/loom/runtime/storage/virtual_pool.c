@@ -126,6 +126,8 @@ struct loom_runtime_storage_acquisition_t {
   loom_runtime_storage_commit_fn_t commit;
   // Capacity owner borrowed through admission.
   void* user_data;
+  // Additional purchases and shared resource limits of this registration.
+  const loom_runtime_memory_registration_t* registration;
   // Number of logical roots to acquire together.
   iree_host_size_t count;
   // Source geometry in caller order.
@@ -1111,6 +1113,7 @@ iree_status_t loom_runtime_storage_acquisition_advance(
         &admission, &prepared);
     bool deferred = admission == LOOM_RUNTIME_MEMORY_ADMISSION_DEFERRED;
     if (iree_status_is_ok(status) && !deferred) {
+      prepared.registration = acquisition->registration;
       status = acquisition->commit(acquisition->user_data, &prepared, &deferred,
                                    &acquisition->operation);
     }
@@ -1119,6 +1122,11 @@ iree_status_t loom_runtime_storage_acquisition_advance(
     }
     loom_runtime_memory_operation_set_observer(
         acquisition->operation, loom_runtime_virtual_pool_wake, pool);
+  } else if (iree_status_is_ok(status) && !cancel &&
+             !acquisition->range_count && acquisition->registration) {
+    // TLSF found space in live parents. Only the other sources may grow.
+    status = loom_runtime_memory_admit_registration(pool->memory_pool, 0,
+                                                    acquisition->registration);
   }
   if (acquisition->operation) {
     if (!loom_runtime_memory_operation_is_complete(acquisition->operation)) {
@@ -1127,14 +1135,19 @@ iree_status_t loom_runtime_storage_acquisition_advance(
     status = iree_status_join(
         status,
         loom_runtime_memory_operation_query_status(acquisition->operation));
+    // Returning a reservation without a bind restores the empty address.
+    // Only a failed native edit requires preserving it for checked teardown.
+    const loom_runtime_virtual_pool_entry_state_t state =
+        iree_status_is_ok(status) ? VIRTUAL_POOL_ENTRY_ACQUIRED
+        : loom_runtime_memory_operation_mapping_count(acquisition->operation)
+            ? VIRTUAL_POOL_ENTRY_FAILED
+            : VIRTUAL_POOL_ENTRY_RESERVED;
     loom_runtime_memory_operation_free(acquisition->operation);
     iree_slim_mutex_lock(&pool->mutex);
     source->statistics.bytes_committed = source->memory.committed_bytes;
     for (iree_host_size_t i = 0; i < acquisition->entry_count; ++i) {
-      loom_runtime_virtual_pool_entry_set_state(
-          acquisition->slots[i].entry, iree_status_is_ok(status)
-                                           ? VIRTUAL_POOL_ENTRY_ACQUIRED
-                                           : VIRTUAL_POOL_ENTRY_FAILED);
+      loom_runtime_virtual_pool_entry_set_state(acquisition->slots[i].entry,
+                                                state);
     }
     iree_slim_mutex_unlock(&pool->mutex);
   }
@@ -1174,14 +1187,18 @@ iree_status_t loom_runtime_virtual_pool_acquire_storage(
   }
   const iree_host_size_t count = batch.count;
   const iree_host_size_t range_count = batch.range_count;
+  loom_runtime_virtual_pool_source_t* source =
+      (loom_runtime_virtual_pool_source_t*)base_source;
   if (!count && !range_count) {
+    if (batch.registration) {
+      IREE_RETURN_IF_ERROR(loom_runtime_memory_admit_registration(
+          source->owner->memory_pool, 0, batch.registration));
+    }
     if (out_admitted) {
       *out_admitted = true;
     }
     return iree_ok_status();
   }
-  loom_runtime_virtual_pool_source_t* source =
-      (loom_runtime_virtual_pool_source_t*)base_source;
   if (!source->storage) {
     IREE_RETURN_IF_ERROR(loom_runtime_virtual_storage_create(source));
   }
@@ -1215,6 +1232,7 @@ iree_status_t loom_runtime_virtual_pool_acquire_storage(
   acquisition->retirement = retirement;
   acquisition->commit = commit;
   acquisition->user_data = user_data;
+  acquisition->registration = batch.registration;
   acquisition->count = count;
   acquisition->requests =
       (iree_hal_pool_reservation_request_t*)(data + requests_offset);
@@ -1268,7 +1286,7 @@ static void loom_runtime_virtual_pool_finish_acquire(
   } else {
     loom_runtime_virtual_pool_restore(
         acquire->acquired_count, acquire->elements,
-        acquire->started && !iree_status_is_ok(status));
+        loom_runtime_memory_operation_mapping_count(acquire->operation) != 0);
     if (iree_status_is_ok(status)) {
       ++acquire->source->statistics.over_budget_count;
       memset(acquire->infos, 0, acquire->count * sizeof(*acquire->infos));
@@ -1279,6 +1297,7 @@ static void loom_runtime_virtual_pool_finish_acquire(
   }
   iree_slim_mutex_unlock(&pool->mutex);
   const iree_hal_pool_acquire_callback_t completion = acquire->completion;
+  loom_runtime_memory_operation_free(acquire->operation);
   iree_allocator_free(pool->host_allocator, acquire);
   completion.fn(completion.user_data, status, result);
 }
@@ -1345,8 +1364,6 @@ static void loom_runtime_virtual_pool_advance_acquisitions(
     }
     status = iree_status_join(
         status, loom_runtime_memory_operation_query_status(acquire->operation));
-    loom_runtime_memory_operation_free(acquire->operation);
-    acquire->operation = NULL;
     loom_runtime_virtual_pool_finish_acquire(pool, acquire, status, admitted);
     iree_slim_mutex_lock(&pool->mutex);
     acquire = pool->first;

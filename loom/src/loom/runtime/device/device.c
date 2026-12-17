@@ -24,6 +24,8 @@ struct loom_runtime_device_t {
   iree_hal_queue_t* transfer;
   // Queue owner shared by independently retained model executions.
   loom_runtime_execution_queues_t* execution_queues;
+  // Cached host storage for these queue families, initialized on first use.
+  loom_runtime_allocation_source_t host_storage;
   // Exact immutable source products shared by independent model instances.
   loom_runtime_jit_cache_t* jit_cache;
   // Application-selected recording policy, fixed before any model is prepared.
@@ -51,6 +53,8 @@ struct loom_runtime_device_group_t {
   loom_runtime_pool_t** pools;
   // Owned names and qualified consumer membership in pool inventory order.
   loom_runtime_pool_binding_t* pool_bindings;
+  // Independent native sources charged against shared group resources.
+  loom_runtime_allocation_group_t allocations;
   // Owned execution records, borrowed by model owners.
   loom_runtime_device_t devices[];
 };
@@ -264,6 +268,7 @@ iree_status_t loom_runtime_device_group_free(
   iree_allocator_free(group->host_allocator, group->pools);
   for (iree_host_size_t i = 0; i < group->device_count; ++i) {
     loom_runtime_device_t* device = &group->devices[i];
+    loom_runtime_allocation_source_deinitialize(&device->host_storage);
     loom_runtime_jit_cache_free(device->jit_cache);
     loom_runtime_execution_queues_release(device->execution_queues);
   }
@@ -433,6 +438,10 @@ iree_status_t loom_runtime_device_group_create_pool(
   }
   group->pool_bindings[group->pool_count] = binding;
   group->pools[group->pool_count++] = pool;
+  loom_runtime_memory_pool_t* memory = loom_runtime_pool_memory(pool);
+  if (memory) {
+    loom_runtime_memory_pool_register_source(memory, &group->allocations);
+  }
   *out_pool = pool;
   return iree_ok_status();
 }
@@ -505,6 +514,67 @@ loom_runtime_tokenizer_cache_t* loom_runtime_device_tokenizer_cache(
 iree_hal_device_group_t* loom_runtime_device_group(
     const loom_runtime_device_t* device) {
   return device->owner->handle;
+}
+
+const loom_runtime_allocation_group_t* loom_runtime_device_allocation_group(
+    const loom_runtime_device_t* device) {
+  return &device->owner->allocations;
+}
+
+iree_status_t loom_runtime_device_host_storage(
+    loom_runtime_device_t* device,
+    const loom_runtime_allocation_source_t** out_source) {
+  loom_runtime_allocation_source_t* source = &device->host_storage;
+  if (source->pool) {
+    *out_source = source;
+    return iree_ok_status();
+  }
+  *out_source = NULL;
+  const iree_hal_queue_family_t* dispatch =
+      iree_hal_queue_family(device->dispatch);
+  const iree_hal_queue_family_t* transfer =
+      iree_hal_queue_family(device->transfer);
+  const iree_hal_pool_family_access_t families[] = {
+      {.family = dispatch,
+       .usage = IREE_HAL_BUFFER_USAGE_STORAGE | IREE_HAL_BUFFER_USAGE_TRANSFER},
+      {.family = transfer, .usage = IREE_HAL_BUFFER_USAGE_TRANSFER},
+  };
+  const iree_hal_pool_scope_t scope = {
+      .family_count = dispatch == transfer ? 1 : 2,
+      .families = families,
+      .host = {.access =
+                   IREE_HAL_MEMORY_ACCESS_READ | IREE_HAL_MEMORY_ACCESS_WRITE,
+               .modes = IREE_HAL_MAPPING_MODE_SCOPED,
+               .properties = IREE_HAL_HOST_MEMORY_PROPERTY_READ_CACHED},
+  };
+  loom_runtime_device_group_t* group = device->owner;
+  iree_hal_slab_pool_options_t options;
+  iree_hal_slab_pool_options_initialize(&options);
+  options.trace_name = IREE_SV("source host storage");
+  iree_hal_pool_t* pool = NULL;
+  IREE_RETURN_IF_ERROR(iree_hal_slab_pool_create(group->handle, scope, &options,
+                                                 group->host_allocator, &pool));
+  iree_hal_pool_capabilities_t capabilities;
+  iree_hal_pool_query_capabilities(pool, &capabilities);
+  iree_status_t status;
+  if (iree_all_bits_set(capabilities.memory_type,
+                        IREE_HAL_MEMORY_TYPE_HOST_LOCAL)) {
+    status = loom_runtime_allocation_source_initialize(
+        pool, &capabilities, loom_runtime_allocation_limit(&capabilities),
+        group->host_allocator, source);
+  } else {
+    status = iree_make_status(
+        IREE_STATUS_UNAVAILABLE,
+        "model host storage requires cached host backing accessible by the "
+        "execution device");
+  }
+  iree_hal_pool_release(pool);
+  if (iree_status_is_ok(status)) {
+    source->next = group->allocations.sources;
+    group->allocations.sources = source;
+    *out_source = source;
+  }
+  return status;
 }
 
 iree_hal_queue_t* loom_runtime_device_dispatch_queue(

@@ -317,8 +317,8 @@ class MemoryTest : public ::testing::Test {
   }
 
   void UseBacking(bool deferred, uint64_t limit_bytes, iree_hal_queue_t* queue,
-                  bool distinct_classes = true,
-                  uint64_t state_mapping_size = 0) {
+                  bool distinct_classes = true, uint64_t state_mapping_size = 0,
+                  const iree_hal_pool_allocation_limits_t* limits = nullptr) {
     // Selection happens before this case allocates any reservations.
     loom_runtime_memory_pool_free(owned_pool);
     owned_pool = nullptr;
@@ -360,6 +360,9 @@ class MemoryTest : public ::testing::Test {
           backing, &deferred_backing);
       iree_hal_pool_release(backing);
       IREE_ASSERT_OK(status);
+      if (limits) {
+        deferred_backing->capabilities.allocation_limits = limits;
+      }
       backing = deferred_backing;
       iree_hal_pool_retain(backing);
     }

@@ -48,8 +48,7 @@ iree_status_t loom_serve_text_state_allocate(
     loom_serve_text_state_t* state, loom_runtime_device_t* device,
     loom_runtime_pool_t* pool, loom_runtime_execution_t* execution,
     const loom_runtime_preparation_t* preparation,
-    loom_runtime_storage_acquisition_t** out_acquisition) {
-  *out_acquisition = NULL;
+    loom_runtime_storage_load_t* load) {
   if (state->storage.carry_stride &&
       !iree_any_bit_set(state->flags, LOOM_SERVE_TEXT_STATE_FLAG_PACKED)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -145,8 +144,8 @@ iree_status_t loom_serve_text_state_allocate(
       .ranges = commitments,
   };
   return loom_runtime_storage_initialize(
-      preparation, execution, pool, &state->retirement, batch,
-      state->host_allocator, &state->declared_storage, out_acquisition);
+      preparation, device, execution, pool, &state->retirement, batch, load,
+      state->host_allocator, &state->declared_storage);
 }
 
 iree_status_t loom_serve_text_state_bind(loom_serve_text_state_t* state) {

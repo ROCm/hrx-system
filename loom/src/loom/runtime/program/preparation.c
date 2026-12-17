@@ -85,6 +85,8 @@ struct loom_runtime_preparation_t {
   struct {
     // Number of initialized source-visible root declarations.
     iree_host_size_t count;
+    // Subset requiring CPU-cached host storage.
+    iree_host_size_t host_count;
     // Allocated declaration capacity.
     iree_host_size_t capacity;
     // Owned declarations in source ordinal order.
@@ -233,6 +235,7 @@ void loom_runtime_preparation_module_recycle(
   preparation->request_storage =
       (loom_runtime_preparation_request_storage_t){0};
   preparation->storage.count = 0;
+  preparation->storage.host_count = 0;
   preparation->storage.capacity = 0;
   preparation->storage.values = NULL;
   preparation->feedback.count = 0;
@@ -786,11 +789,14 @@ static iree_status_t loom_runtime_preparation_add_storage(
     IREE_RETURN_IF_ERROR(loom_runtime_preparation_grow_array(
         preparation, *count, sizeof(*preparation->storage.values),
         &preparation->storage.capacity, (void**)&preparation->storage.values));
+    const bool host_local =
+        function == LOOM_RUNTIME_PREPARATION_FUNCTION_HOST_STORAGE;
+    preparation->storage.host_count += host_local;
     preparation->storage.values[*count] = (loom_runtime_preparation_storage_t){
         .byte_length = byte_length,
         .alignment = alignment,
-        .host_local =
-            function == LOOM_RUNTIME_PREPARATION_FUNCTION_HOST_STORAGE};
+        .host_local = host_local,
+    };
   }
   iree_vm_call_value_result_store(call, 0, (*count)++);
   return iree_ok_status();
@@ -1574,6 +1580,11 @@ iree_status_t loom_runtime_preparation_stage_check_parameters(
 iree_host_size_t loom_runtime_preparation_storage_count(
     const loom_runtime_preparation_t* preparation) {
   return preparation ? preparation->storage.count : 0;
+}
+
+iree_host_size_t loom_runtime_preparation_host_storage_count(
+    const loom_runtime_preparation_t* preparation) {
+  return preparation ? preparation->storage.host_count : 0;
 }
 
 const loom_runtime_preparation_storage_t* loom_runtime_preparation_storage(

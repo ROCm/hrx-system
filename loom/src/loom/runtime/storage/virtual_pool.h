@@ -62,6 +62,8 @@ typedef struct loom_runtime_storage_batch_t {
   iree_host_size_t range_count;
   // Private ranges whose backing must be ready before publication.
   const loom_runtime_memory_range_t* ranges;
+  // Registration obligations borrowed through completion, NULL for resizing.
+  const loom_runtime_memory_registration_t* registration;
 } loom_runtime_storage_batch_t;
 
 // The serialized capacity owner admits the exact placement together with

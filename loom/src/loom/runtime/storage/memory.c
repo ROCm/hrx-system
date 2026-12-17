@@ -26,10 +26,8 @@ struct loom_runtime_memory_pool_t {
   iree_async_semaphore_wait_context_t source_waits;
   // Borrowed sealed group outliving all source pools and virtual buffers.
   iree_hal_device_group_t* group;
-  // Retained mapping-source pool, used only by this physical budget.
-  iree_hal_pool_t* storage_pool;
-  // Physical admission survives logical return and unpublished native failure.
-  iree_hal_memory_budget_t* budget;
+  // Native mapping source and independent physical commitment account.
+  loom_runtime_allocation_source_t source;
   // Serialized parent/slot inventory; one HAL owner per native allocation.
   loom_runtime_backing_pages_t* pages;
   // Exact reusable whole-weight geometry.
@@ -256,12 +254,13 @@ uint64_t loom_runtime_memory_demand_total(loom_runtime_memory_demand_t demand) {
 // actual native retirement. Logical counters never authorize physical reuse.
 static void loom_runtime_memory_pool_observe_retirement(
     loom_runtime_memory_pool_t* pool) {
-  const uint64_t charged = iree_hal_memory_budget_charged(pool->budget);
-  const uint64_t abandoned = iree_hal_memory_budget_abandoned(pool->budget);
+  const uint64_t charged = iree_hal_memory_budget_charged(pool->source.budget);
+  const uint64_t abandoned =
+      iree_hal_memory_budget_abandoned(pool->source.budget);
   const uint64_t retained = loom_runtime_backing_pages_retained(pool->pages);
   // Observation only: source statistics never authorize admission or reuse.
   iree_hal_pool_stats_t native;
-  iree_hal_pool_query_stats(pool->storage_pool, &native);
+  iree_hal_pool_query_stats(pool->source.pool, &native);
   pool->statistics.peak_bytes =
       iree_max(pool->statistics.peak_bytes, native.bytes_committed);
   pool->statistics.abandoned_bytes = abandoned;
@@ -281,7 +280,7 @@ static uint64_t loom_runtime_memory_growth_cost(
 static uint64_t loom_runtime_memory_pool_projected_bytes(
     const loom_runtime_memory_pool_t* pool,
     loom_runtime_memory_demand_t additional) {
-  const uint64_t charged = iree_hal_memory_budget_charged(pool->budget);
+  const uint64_t charged = iree_hal_memory_budget_charged(pool->source.budget);
   const uint64_t growth = loom_runtime_memory_growth_cost(pool, additional);
   return growth > UINT64_MAX - charged ? UINT64_MAX : charged + growth;
 }
@@ -341,16 +340,9 @@ iree_status_t loom_runtime_memory_pool_allocate(
   *out_pool = NULL;
   iree_hal_pool_capabilities_t capabilities;
   iree_hal_pool_query_capabilities(storage_pool, &capabilities);
-  uint64_t limit_bytes = options.limit_bytes ? options.limit_bytes : UINT64_MAX;
-  if (capabilities.physical_capacity) {
-    limit_bytes = iree_min(limit_bytes, capabilities.physical_capacity);
-  }
-  const iree_hal_pool_allocation_limits_t* limits =
-      capabilities.allocation_limits;
-  if (limits) {
-    for (iree_host_size_t i = 0; i < limits->count; ++i) {
-      limit_bytes = iree_min(limit_bytes, limits->values[i].limit_bytes);
-    }
+  uint64_t limit_bytes = loom_runtime_allocation_limit(&capabilities);
+  if (options.limit_bytes) {
+    limit_bytes = iree_min(limit_bytes, options.limit_bytes);
   }
   if (limit_bytes == UINT64_MAX) {
     return iree_make_status(
@@ -365,8 +357,6 @@ iree_status_t loom_runtime_memory_pool_allocate(
   memset(pool, 0, sizeof(*pool));
   pool->host_allocator = host_allocator;
   pool->group = group;
-  pool->storage_pool = storage_pool;
-  iree_hal_pool_retain(storage_pool);
   pool->queue = queue;
   pool->scope = scope;
   pool->scope.families = (iree_hal_pool_family_access_t*)(pool + 1);
@@ -391,8 +381,8 @@ iree_status_t loom_runtime_memory_pool_allocate(
       iree_hal_make_pool_reservation_request(
           iree_device_align(state_geometry.backing_size, parent_granularity),
           iree_min(parent_granularity, capabilities.max_allocation_alignment));
-  iree_status_t status = iree_hal_memory_budget_create(
-      limit_bytes, storage_pool->notification, host_allocator, &pool->budget);
+  iree_status_t status = loom_runtime_allocation_source_initialize(
+      storage_pool, &capabilities, limit_bytes, host_allocator, &pool->source);
   if (iree_status_is_ok(status)) {
     status = loom_runtime_backing_pages_allocate(
         storage_pool,
@@ -405,8 +395,8 @@ iree_status_t loom_runtime_memory_pool_allocate(
                                          &pool->capacity_wait);
   }
   if (iree_status_is_ok(status) && options.prewarm_bytes) {
-    status = loom_runtime_backing_pages_prewarm(pool->pages, pool->budget,
-                                                options.prewarm_bytes);
+    status = loom_runtime_backing_pages_prewarm(
+        pool->pages, pool->source.budget, options.prewarm_bytes);
   }
   if (iree_status_is_ok(status)) {
     *out_pool = pool;
@@ -436,9 +426,22 @@ void loom_runtime_memory_pool_free(loom_runtime_memory_pool_t* pool) {
   iree_slim_mutex_deinitialize(&pool->capacity_mutex);
   iree_async_semaphore_wait_context_deinitialize(&pool->source_waits);
   loom_runtime_backing_pages_free(pool->pages);
-  iree_hal_memory_budget_release(pool->budget);
-  iree_hal_pool_release(pool->storage_pool);
+  loom_runtime_allocation_source_deinitialize(&pool->source);
   iree_allocator_free(pool->host_allocator, pool);
+}
+
+void loom_runtime_memory_pool_register_source(
+    loom_runtime_memory_pool_t* pool, loom_runtime_allocation_group_t* group) {
+  pool->source.next = group->sources;
+  group->sources = &pool->source;
+}
+
+iree_status_t loom_runtime_memory_admit_registration(
+    const loom_runtime_memory_pool_t* pool, uint64_t placed_bytes,
+    const loom_runtime_memory_registration_t* registration) {
+  return loom_runtime_allocation_admit(registration->group->sources,
+                                       pool ? &pool->source : NULL,
+                                       placed_bytes, registration->host);
 }
 
 loom_runtime_storage_statistics_t loom_runtime_memory_pool_statistics(
@@ -447,7 +450,7 @@ loom_runtime_storage_statistics_t loom_runtime_memory_pool_statistics(
   loom_runtime_memory_pool_observe_retirement(pool);
   loom_runtime_storage_statistics_t statistics = pool->statistics;
   iree_hal_pool_stats_t native;
-  iree_hal_pool_query_stats(pool->storage_pool, &native);
+  iree_hal_pool_query_stats(pool->source.pool, &native);
   statistics.committed_bytes = native.bytes_committed;
   statistics.cached_bytes = loom_runtime_backing_pages_cached(pool->pages);
   statistics.releasing_bytes += pool->retiring_bytes;
@@ -468,7 +471,7 @@ loom_runtime_storage_statistics_t loom_runtime_memory_pool_snapshot(
 
 uint64_t loom_runtime_memory_pool_retained_bytes(
     const loom_runtime_memory_pool_t* pool) {
-  return iree_hal_memory_budget_charged(pool->budget);
+  return iree_hal_memory_budget_charged(pool->source.budget);
 }
 
 static void loom_runtime_memory_pool_trim_cache(
@@ -680,7 +683,7 @@ iree_status_t loom_runtime_memory_pool_prepare_working_set(
     // No native return can satisfy this attempt. Report loss only when this
     // demand would otherwise fit; surviving capacity remains usable.
     return iree_status_annotate_f(
-        iree_hal_memory_budget_query_loss(pool->budget),
+        iree_hal_memory_budget_query_loss(pool->source.budget),
         "physical admission is blocked by %" PRIu64
         " bytes of abandoned backing within a %" PRIu64 " byte limit",
         pool->statistics.abandoned_bytes, pool->limit_bytes);
@@ -766,7 +769,7 @@ static iree_status_t loom_runtime_virtual_buffer_allocate_metadata(
         iree_hal_make_pool_reservation_request(geometry.mapping_size,
                                                geometry.granularity);
     status = iree_hal_slab_pool_query_allocation_cost(
-        pool->storage_pool, 1, &request, &buffer->regular_cost);
+        pool->source.pool, 1, &request, &buffer->regular_cost);
   }
   if (iree_status_is_ok(status) &&
       buffer->tail_kind == LOOM_RUNTIME_BACKING_DEDICATED) {
@@ -775,7 +778,7 @@ static iree_status_t loom_runtime_virtual_buffer_allocate_metadata(
             loom_runtime_memory_slab_length(buffer, count - 1),
             geometry.granularity);
     status = iree_hal_slab_pool_query_allocation_cost(
-        pool->storage_pool, 1, &request, &buffer->tail_cost);
+        pool->source.pool, 1, &request, &buffer->tail_cost);
   }
   if (iree_status_is_ok(status)) {
     *out_buffer = buffer;
@@ -803,7 +806,7 @@ iree_status_t loom_runtime_virtual_buffer_allocate(
   };
   iree_status_t status = iree_hal_virtual_buffer_create(
       pool->group, pool->scope,
-      (iree_hal_virtual_buffer_sources_t){1, &pool->storage_pool}, &options,
+      (iree_hal_virtual_buffer_sources_t){1, &pool->source.pool}, &options,
       pool->host_allocator, &buffer->handle);
   if (iree_status_is_ok(status)) {
     pool->statistics.reserved_bytes += buffer->byte_length;
@@ -854,7 +857,7 @@ iree_status_t loom_runtime_memory_arena_allocate(
     };
     status = iree_hal_virtual_buffer_create(
         pool->group, pool->scope,
-        (iree_hal_virtual_buffer_sources_t){1, &pool->storage_pool}, &options,
+        (iree_hal_virtual_buffer_sources_t){1, &pool->source.pool}, &options,
         pool->host_allocator, &arena->handle);
     if (!iree_status_is_ok(status)) {
       iree_hal_memory_tlsf_deinitialize(&arena->ranges);
@@ -1341,13 +1344,14 @@ static iree_status_t loom_runtime_memory_operation_allocate_mappings(
 
 static iree_status_t loom_runtime_memory_operation_prepare_backing(
     loom_runtime_memory_operation_t* operation,
-    loom_runtime_memory_demand_t additional) {
+    loom_runtime_memory_demand_t additional,
+    const loom_runtime_memory_registration_t* registration) {
   loom_runtime_memory_pool_t* pool = operation->pool;
   const uint64_t cost = loom_runtime_memory_growth_cost(pool, additional);
   // The serialized owner admitted this complete cohort before capture. Native
   // callbacks can only return capacity while it prepares the accepted work.
   const bool admitted = iree_hal_memory_budget_try_reserve(
-      pool->budget, cost, &operation->growth.credit);
+      pool->source.budget, cost, &operation->growth.credit);
   IREE_ASSERT(admitted);
   iree_status_t status = iree_ok_status();
   // Whole-parent reuse is assigned first, matching complete-cohort admission.
@@ -1420,6 +1424,9 @@ static iree_status_t loom_runtime_memory_operation_prepare_backing(
       loom_runtime_backing_plan_order_by_ordinal(&operation->plan);
     }
     status = loom_runtime_memory_operation_allocate_mappings(operation);
+  }
+  if (registration && iree_status_is_ok(status)) {
+    status = loom_runtime_memory_admit_registration(pool, cost, registration);
   }
   if (!iree_status_is_ok(status)) {
     for (iree_host_size_t i = 0; i < operation->plan.count; ++i) {
@@ -1636,7 +1643,7 @@ iree_status_t loom_runtime_virtual_buffer_grow_async(
   iree_hal_buffer_t* handle = NULL;
   iree_status_t status = iree_hal_virtual_buffer_create(
       pool->group, pool->scope,
-      (iree_hal_virtual_buffer_sources_t){1, &pool->storage_pool}, &options,
+      (iree_hal_virtual_buffer_sources_t){1, &pool->source.pool}, &options,
       pool->host_allocator, &handle);
   loom_runtime_memory_operation_t* operation = NULL;
   if (iree_status_is_ok(status)) {
@@ -1846,6 +1853,7 @@ iree_status_t loom_runtime_memory_pool_commit_prepared_async(
   *out_admission = LOOM_RUNTIME_MEMORY_ADMISSION_CAPACITY;
   *out_operation = NULL;
   const loom_runtime_memory_demand_t additional = commit->demand;
+  const loom_runtime_memory_registration_t* registration = commit->registration;
   loom_runtime_memory_demand_t demand = additional;
   loom_runtime_memory_demand_add(&demand, immediate);
   loom_runtime_memory_admission_t admission =
@@ -1870,9 +1878,15 @@ iree_status_t loom_runtime_memory_pool_commit_prepared_async(
     *out_operation = operation;
     loom_runtime_memory_operation_enqueue(
         pool, operation,
-        loom_runtime_memory_operation_prepare_backing(operation, additional));
-  } else if (iree_status_is_ok(status) && admitted && readiness) {
-    status = iree_hal_semaphore_signal(readiness, value, NULL);
+        loom_runtime_memory_operation_prepare_backing(operation, additional,
+                                                      registration));
+  } else if (iree_status_is_ok(status) && admitted) {
+    if (registration) {
+      status = loom_runtime_memory_admit_registration(pool, 0, registration);
+    }
+    if (iree_status_is_ok(status) && readiness) {
+      status = iree_hal_semaphore_signal(readiness, value, NULL);
+    }
   }
   if (iree_status_is_ok(status)) {
     *out_admission = admission;

@@ -36,12 +36,13 @@ class TextStateReservationTest
         host_allocator_, &source_, &state_.storage));
     IREE_ASSERT_OK(loom_runtime_device_create_execution(device_, storage_owner_,
                                                         &execution_));
-    loom_runtime_storage_acquisition_t* acquisition = nullptr;
-    IREE_ASSERT_OK(loom_serve_text_state_allocate(
-        &state_, device_, storage_owner_, execution_, source_.preparation,
-        &acquisition));
+    loom_runtime_storage_load_t load = {};
+    IREE_ASSERT_OK(loom_serve_text_state_allocate(&state_, device_,
+                                                  storage_owner_, execution_,
+                                                  source_.preparation, &load));
+    ASSERT_EQ(load.host, nullptr);
     IREE_ASSERT_OK(loom_runtime_test_storage_await(
-        loom_runtime_pool_workspace(storage_owner_), acquisition));
+        loom_runtime_pool_workspace(storage_owner_), load.placement));
     IREE_ASSERT_OK(loom_serve_text_state_bind(&state_));
     IREE_ASSERT_OK(loom_runtime_execution_drain(execution_));
   }

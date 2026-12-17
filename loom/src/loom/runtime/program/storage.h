@@ -20,6 +20,8 @@ extern "C" {
 
 typedef struct loom_runtime_preparation_t loom_runtime_preparation_t;
 typedef struct loom_runtime_pool_t loom_runtime_pool_t;
+typedef struct loom_runtime_device_t loom_runtime_device_t;
+typedef struct loom_runtime_native_batch_t loom_runtime_native_batch_t;
 
 // Stable source-owned roots, independent of the service's protocol buffers.
 // The service retires source consumers and these references before joining the
@@ -27,33 +29,43 @@ typedef struct loom_runtime_pool_t loom_runtime_pool_t;
 typedef struct loom_runtime_storage_t {
   // Number of initialized table entries in cold declaration order.
   iree_host_size_t count;
-  // Entries backed by the independent cached host source.
-  iree_host_size_t host_count;
   // Owned tracked roots; release clears entries without freeing the table.
   iree_hal_buffer_t** buffers;
-  // Optional native host source, retained through every declared root's use.
-  iree_hal_pool_t* host_pool;
 } loom_runtime_storage_t;
 
-// Acquires the protocol batch and all declared device roots on one source.
-// NULL preparation supplies no declarations. Advance any returned acquisition
-// through completion before using or retiring either set of roots. Partial
-// ownership on failure follows the normal release, join, deinitialize order.
+// Cold owner state. Initialize with the load's nonblocking notification
+// before calling storage_initialize and keep at a stable address until idle.
+typedef struct loom_runtime_storage_load_t {
+  // Consumer of asynchronous native completion.
+  loom_runtime_wake_callback_t observer;
+  // Shared resource check borrowed by the pending device placement.
+  loom_runtime_memory_registration_t registration;
+  // Assigned device ranges, held through admission and mapping.
+  loom_runtime_storage_acquisition_t* placement;
+  // Optional independent fixed host roots, held through native publication.
+  loom_runtime_native_batch_t* host;
+} loom_runtime_storage_load_t;
+
+static inline bool loom_runtime_storage_load_is_pending(
+    const loom_runtime_storage_load_t* load) {
+  return load->placement || load->host;
+}
+
+// Acquires the protocol and declared roots. NULL preparation supplies no
+// declarations. A pending load borrows the device, pool, retirement, and
+// output slots. Advance through completion before using or retiring roots.
+// Partial ownership follows the normal release, join, deinitialize order.
 iree_status_t loom_runtime_storage_initialize(
     const loom_runtime_preparation_t* preparation,
-    loom_runtime_execution_t* execution, loom_runtime_pool_t* pool,
-    loom_runtime_retirement_t* retirement, loom_runtime_storage_batch_t batch,
-    iree_allocator_t host_allocator, loom_runtime_storage_t* out_storage,
-    loom_runtime_storage_acquisition_t** out_acquisition);
+    loom_runtime_device_t* device, loom_runtime_execution_t* execution,
+    loom_runtime_pool_t* pool, loom_runtime_retirement_t* retirement,
+    loom_runtime_storage_batch_t batch, loom_runtime_storage_load_t* load,
+    iree_allocator_t host_allocator, loom_runtime_storage_t* out_storage);
 
-// After device admission, submits host roots on execution. Their cached
-// storage is accessible by its dispatch and transfer families. The group
-// outlives the independent host source.
-iree_status_t loom_runtime_storage_allocate_host(
-    const loom_runtime_preparation_t* preparation,
-    iree_hal_device_group_t* group, loom_runtime_execution_t* execution,
-    loom_runtime_retirement_t* retirement, iree_allocator_t host_allocator,
-    loom_runtime_storage_t* storage);
+// Progresses on owner wakes. Cancellation relinquishes unspent credit and
+// joins accepted work without waiting on another model's execution.
+iree_status_t loom_runtime_storage_load_advance(
+    loom_runtime_storage_load_t* load, bool cancel);
 
 // Submits and tracks roots on a fixed native source. The batch contains
 // no private mappings. Each accepted view is owned by its target slot.
