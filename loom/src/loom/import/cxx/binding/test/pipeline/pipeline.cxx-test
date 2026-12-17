@@ -265,6 +265,12 @@ pipeline.decl<kernel> @child(%13: i32) run(%14: buffer)
 
 #include <loomcxx/pipeline.h>
 
+// Redeclare the primary before composing two distinct concrete signatures.
+namespace loom::pipeline {
+template <auto Pipeline, class... Args>
+[[loom::op("pipeline.compose")]] void compose(Args... arguments);
+}
+
 template <unsigned N>
 using Rows = loom::type::channel<loom::type::tile<loom::type::shape<N>, float>>;
 

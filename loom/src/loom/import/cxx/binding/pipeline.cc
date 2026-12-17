@@ -7,11 +7,11 @@
 #include "loom/import/cxx/binding/pipeline.h"
 
 #include <cxx/const_value.h>
-#include <cxx/names.h>
 #include <cxx/symbols.h>
 #include <cxx/types.h>
 
 #include <memory>
+#include <optional>
 #include <variant>
 
 #include "loom/import/cxx/binding/index_expression.h"
@@ -19,18 +19,10 @@
 
 namespace loom::cxx_import {
 
-bool PipelineMemoryIntrinsic::supports(std::string_view name) {
-  return name == "pipeline.memory";
-}
-
-std::optional<PipelineMemoryIntrinsic> PipelineMemoryIntrinsic::resolve(
+PipelineMemoryIntrinsic PipelineMemoryIntrinsic::resolve(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
     cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
     cxx::AST* owner) {
-  if (attribute.arguments.empty() ||
-      !supports(attribute.arguments[0]->name())) {
-    return std::nullopt;
-  }
   auto fail = [&](const char* message) {
     diagnostics.reject(unit, owner, message);
   };
@@ -61,18 +53,10 @@ std::optional<PipelineMemoryIntrinsic> PipelineMemoryIntrinsic::resolve(
       static_cast<loom_value_fact_memory_space_t>(space->toUIntMax()), &result};
 }
 
-bool PipelineComposeIntrinsic::supports(std::string_view name) {
-  return name == "pipeline.compose";
-}
-
-std::optional<PipelineComposeIntrinsic> PipelineComposeIntrinsic::resolve(
+PipelineComposeIntrinsic PipelineComposeIntrinsic::resolve(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
     PipelineContracts& pipelines, cxx::FunctionSymbol* function,
     const cxx::Attribute& attribute, cxx::AST* owner) {
-  if (attribute.arguments.empty() ||
-      !supports(attribute.arguments[0]->name())) {
-    return std::nullopt;
-  }
   auto fail = [&](const char* message) {
     diagnostics.reject(unit, owner, message);
   };

@@ -163,19 +163,29 @@ class Intrinsics {
                            loom_location_id_t location);
 
  private:
+  enum class DeferredOperation : uint8_t {
+    Unclassified,
+    PipelineMemory,
+    PipelineCompose
+  };
+
+  // Shared type-independent admission result for ordinary declarations and
+  // template patterns. Source arguments remain available at specialization.
+  using Operation = std::variant<
+      DeferredOperation, ScalarOperation, ShapedIntrinsic::Operation,
+      VectorArithmeticIntrinsic::Operation, EncodingIntrinsic::Family,
+      NumericConversionIntrinsic::Operation>;
+
   struct TemplateBinding {
     // Immutable source binding interned by the owning translation unit.
     const cxx::Attribute* attribute;
-    // Type-independent semantics established at primary admission. Other
-    // bindings resolve their complete contract at concrete specialization.
-    std::variant<std::monostate, ScalarOperation, ShapedIntrinsic::Operation,
-                 VectorArithmeticIntrinsic::Operation,
-                 EncodingIntrinsic::Family,
-                 NumericConversionIntrinsic::Operation>
-        operation;
+    // Operation selected before the source types are concrete.
+    Operation operation;
   };
 
-  Binding resolve(cxx::FunctionSymbol* function,
+  Operation admit(cxx::FunctionSymbol* function,
+                  const cxx::Attribute& attribute, cxx::AST* owner);
+  Binding resolve(const Operation& operation, cxx::FunctionSymbol* function,
                   const cxx::Attribute& attribute, cxx::AST* owner);
   ScalarOperation resolve_scalar_operation(
       const loom_cxx_scalar_binding_t* scalar, const cxx::Attribute& attribute,

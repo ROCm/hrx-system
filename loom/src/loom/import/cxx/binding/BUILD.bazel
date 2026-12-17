@@ -747,6 +747,7 @@ loom_cc_library(
         "//loom/src/loom/import/cxx/symbol:names",
         "//loom/src/loom/import/cxx/value:types",
         "//loom/src/loom/ir",
+        "//loom/src/loom/ops/pipeline",
         "//third_party:cxx_parser",
     ],
 )

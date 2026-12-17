@@ -217,7 +217,7 @@ std::optional<ChannelIntrinsic> ChannelIntrinsic::resolve(
   }
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
   auto parameters = signature->parameterTypes();
-  auto operation_name = attribute.arguments[0]->name();
+  std::string_view operation_name = attribute.arguments[0]->name();
   if (signature->isVariadic()) {
     diagnostics.reject(
         unit, owner,

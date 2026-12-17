@@ -230,7 +230,7 @@ std::optional<uint8_t> float_comparison_predicate(std::string_view name) {
 std::optional<ShapedIntrinsic::Operation> ShapedIntrinsic::admit(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics,
     const cxx::Attribute& attribute, cxx::AST* owner) {
-  auto name = attribute.arguments[0]->name();
+  std::string_view name = attribute.arguments[0]->name();
   if (name == "vector.splat") {
     if (attribute.arguments.size() != 1) {
       diagnostics.reject(unit, owner, "vector splat has no semantic arguments");
@@ -377,7 +377,7 @@ std::optional<ShapedIntrinsic::Operation> ShapedIntrinsic::admit(
                          "dot4i accepts no semantic arguments or one "
                          "signedness argument: s8s8, u8s8, s8u8, or u8u8");
     }
-    auto kind = attribute.arguments[1]->name();
+    std::string_view kind = attribute.arguments[1]->name();
     if (kind == "s8s8") {
       return Dot4i{LOOM_VECTOR_DOT4I_KIND_S8S8};
     }

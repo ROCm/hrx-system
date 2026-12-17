@@ -394,3 +394,12 @@ namespace loomt = loom::type;
 template <typename... T>
 // ERROR@+1: LOWERING/059 "pipeline launch boundaries require a fixed parameter list"
 [[loom::pipeline]] void variable(T... values) {}
+
+// ====
+#include <loomcxx/pipeline.h>
+
+namespace loom::pipeline {
+template <auto Pipeline, class... Args>
+// ERROR@+1: LOWERING/059 "conflicting intrinsic template redeclarations"
+[[loom::op("pipeline.memory")]] void compose(Args... arguments);
+}

@@ -45,7 +45,7 @@ std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
     cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
     cxx::AST* owner) {
-  auto name = attribute.arguments[0]->name();
+  std::string_view name = attribute.arguments[0]->name();
   if (!supports(name)) {
     return std::nullopt;
   }
