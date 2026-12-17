@@ -361,6 +361,8 @@ loom_cc_library(
     name = "controller",
     srcs = [
         "controller.c",
+        "controller_page.c",
+        "controller_page.h",
         "shim.c",
         "shim.h",
     ],
