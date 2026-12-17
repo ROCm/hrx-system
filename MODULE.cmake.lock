@@ -523,10 +523,10 @@ set(IREE_DEP_SPIRV_HEADERS_VERSION "")
 set(IREE_DEP_SPIRV_HEADERS_DEV_DEPENDENCY "FALSE")
 set(IREE_DEP_SPIRV_HEADERS_SOURCE_URL "")
 set(IREE_DEP_SPIRV_HEADERS_URLS
-  "https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-1.4.357.0.tar.gz"
+  "https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-1.4.370.0.tar.gz"
 )
-set(IREE_DEP_SPIRV_HEADERS_SHA256 "4d703067a7e06331ccb37bdfed3f9b7879cc61969a2689ae95c95db34a47ff07")
-set(IREE_DEP_SPIRV_HEADERS_STRIP_PREFIX "SPIRV-Headers-vulkan-sdk-1.4.357.0")
+set(IREE_DEP_SPIRV_HEADERS_SHA256 "81774784df75dbb93a5eb0561e66e90f656bf412f5ddd232cce7360e13fe0263")
+set(IREE_DEP_SPIRV_HEADERS_STRIP_PREFIX "SPIRV-Headers-vulkan-sdk-1.4.370.0")
 set(IREE_DEP_SPIRV_HEADERS_BUILD_FILE "//build_tools/third_party/spirv_tools:spirv_headers.BUILD.bazel")
 set(IREE_DEP_SPIRV_HEADERS_PATCHES "")
 set(IREE_DEP_SPIRV_HEADERS_PATCH_ARGS "")
@@ -539,10 +539,10 @@ set(IREE_DEP_SPIRV_TOOLS_VERSION "")
 set(IREE_DEP_SPIRV_TOOLS_DEV_DEPENDENCY "FALSE")
 set(IREE_DEP_SPIRV_TOOLS_SOURCE_URL "")
 set(IREE_DEP_SPIRV_TOOLS_URLS
-  "https://github.com/KhronosGroup/SPIRV-Tools/archive/refs/tags/vulkan-sdk-1.4.357.0.tar.gz"
+  "https://github.com/KhronosGroup/SPIRV-Tools/archive/refs/tags/vulkan-sdk-1.4.370.0.tar.gz"
 )
-set(IREE_DEP_SPIRV_TOOLS_SHA256 "d31e7109b6ef3559067e53e520870eafed7c9534d00db9728814b6df03fa4a5e")
-set(IREE_DEP_SPIRV_TOOLS_STRIP_PREFIX "SPIRV-Tools-vulkan-sdk-1.4.357.0")
+set(IREE_DEP_SPIRV_TOOLS_SHA256 "0be17a836252c1337b9a9a77a77d3d9fcc7bf6f6c9b13b8c5106639b96a838a7")
+set(IREE_DEP_SPIRV_TOOLS_STRIP_PREFIX "SPIRV-Tools-vulkan-sdk-1.4.370.0")
 set(IREE_DEP_SPIRV_TOOLS_BUILD_FILE "//build_tools/third_party/spirv_tools:spirv_tools.BUILD.bazel")
 set(IREE_DEP_SPIRV_TOOLS_PATCHES "")
 set(IREE_DEP_SPIRV_TOOLS_PATCH_ARGS "")

@@ -33,13 +33,13 @@ class SpirvCoreGrammarRegistryTest(unittest.TestCase):
         self.assertEqual(grammar.revision, 7)
         self.assertEqual(len(grammar.printing_classes), 28)
         self.assertEqual(len(grammar.printing_classes_by_tag), 28)
-        self.assertEqual(len(grammar.instructions), 875)
-        self.assertEqual(len(grammar.instructions_by_name), 930)
-        self.assertEqual(len(grammar.instructions_by_opcode), 875)
-        self.assertEqual(sum(len(item.operands) for item in grammar.instructions), 3704)
+        self.assertEqual(len(grammar.instructions), 891)
+        self.assertEqual(len(grammar.instructions_by_name), 949)
+        self.assertEqual(len(grammar.instructions_by_opcode), 891)
+        self.assertEqual(sum(len(item.operands) for item in grammar.instructions), 3764)
         self.assertEqual(
             sum(item.provisional for item in grammar.instructions),
-            20,
+            29,
         )
         self.assertEqual(
             sum(item.last_version is not None for item in grammar.instructions),
@@ -57,25 +57,25 @@ class SpirvCoreGrammarRegistryTest(unittest.TestCase):
                 SpirvOperandCategory.COMPOSITE: 3,
             },
         )
-        self.assertEqual(len(enumerants), 1107)
+        self.assertEqual(len(enumerants), 1129)
         self.assertEqual(
             sum(len(kind.enumerants_by_name) for kind in grammar.operand_kinds),
-            1285,
+            1310,
         )
         self.assertEqual(
             sum(len(kind.enumerants_by_value) for kind in grammar.operand_kinds),
-            1107,
+            1129,
         )
         self.assertEqual(sum(len(item.parameters) for item in enumerants), 187)
-        self.assertEqual(sum(item.provisional for item in enumerants), 25)
+        self.assertEqual(sum(item.provisional for item in enumerants), 28)
         self.assertEqual(
             sum(item.last_version is not None for item in enumerants),
             1,
         )
-        self.assertEqual(len(grammar.referenced_extensions), 194)
-        self.assertEqual(len(grammar.capabilities_by_name), 353)
-        self.assertEqual(len(grammar.capability_direct_implications), 353)
-        self.assertEqual(len(grammar.capability_implication_closures), 353)
+        self.assertEqual(len(grammar.referenced_extensions), 204)
+        self.assertEqual(len(grammar.capabilities_by_name), 372)
+        self.assertEqual(len(grammar.capability_direct_implications), 372)
+        self.assertEqual(len(grammar.capability_implication_closures), 372)
 
         demote = grammar.instructions_by_name["OpDemoteToHelperInvocation"]
         self.assertIs(

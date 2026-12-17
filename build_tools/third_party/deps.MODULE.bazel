@@ -224,17 +224,17 @@ http_archive(
 http_archive(
     name = "spirv_headers",
     build_file = "//build_tools/third_party/spirv_tools:spirv_headers.BUILD.bazel",
-    sha256 = "4d703067a7e06331ccb37bdfed3f9b7879cc61969a2689ae95c95db34a47ff07",
-    strip_prefix = "SPIRV-Headers-vulkan-sdk-1.4.357.0",
-    url = "https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-1.4.357.0.tar.gz",
+    sha256 = "81774784df75dbb93a5eb0561e66e90f656bf412f5ddd232cce7360e13fe0263",
+    strip_prefix = "SPIRV-Headers-vulkan-sdk-1.4.370.0",
+    url = "https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-1.4.370.0.tar.gz",
 )
 
 http_archive(
     name = "spirv_tools",
     build_file = "//build_tools/third_party/spirv_tools:spirv_tools.BUILD.bazel",
-    sha256 = "d31e7109b6ef3559067e53e520870eafed7c9534d00db9728814b6df03fa4a5e",
-    strip_prefix = "SPIRV-Tools-vulkan-sdk-1.4.357.0",
-    url = "https://github.com/KhronosGroup/SPIRV-Tools/archive/refs/tags/vulkan-sdk-1.4.357.0.tar.gz",
+    sha256 = "0be17a836252c1337b9a9a77a77d3d9fcc7bf6f6c9b13b8c5106639b96a838a7",
+    strip_prefix = "SPIRV-Tools-vulkan-sdk-1.4.370.0",
+    url = "https://github.com/KhronosGroup/SPIRV-Tools/archive/refs/tags/vulkan-sdk-1.4.370.0.tar.gz",
 )
 
 http_archive(
