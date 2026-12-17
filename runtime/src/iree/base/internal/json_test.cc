@@ -1465,137 +1465,171 @@ TEST(JsonParseBoolTest, String) {
 }
 
 //===----------------------------------------------------------------------===//
-// Try Lookup Bool Tests
+// Scalar Field Lookup Tests
 //===----------------------------------------------------------------------===//
 
-TEST(JsonTryLookupBoolTest, TrueValue) {
-  bool value;
-  IREE_ASSERT_OK(iree_json_try_lookup_bool(IREE_SV("{\"key\": true}"),
-                                           IREE_SV("key"), false, &value));
-  EXPECT_TRUE(value);
+TEST(JsonScalarLookupTest, OnlyMissingAndNullSelectDefaults) {
+  const auto key = IREE_SV("k");
+  const std::pair<const char*, iree_status_code_t> cases[] = {
+      {"{}", IREE_STATUS_NOT_FOUND},
+      {R"({"other":1})", IREE_STATUS_NOT_FOUND},
+      {R"({"k":null})", IREE_STATUS_INVALID_ARGUMENT}};
+  for (const auto& [json, error] : cases) {
+    SCOPED_TRACE(json);
+    auto object = iree_make_cstring_view(json);
+    bool flag = false;
+    int64_t number = 17;
+    char storage[2];
+    auto buffer = iree_make_mutable_string_view(storage, sizeof(storage));
+    iree_host_size_t length = 0;
+    IREE_EXPECT_STATUS_IS(error, iree_json_lookup_bool(object, key, &flag));
+    IREE_EXPECT_STATUS_IS(error, iree_json_lookup_int64(object, key, &number));
+    IREE_EXPECT_STATUS_IS(
+        error, iree_json_lookup_string(object, key, buffer, &length));
+    for (bool fallback : {true, false}) {
+      IREE_ASSERT_OK(iree_json_try_lookup_bool(object, key, fallback, &flag));
+      EXPECT_EQ(flag, fallback);
+    }
+    IREE_ASSERT_OK(iree_json_try_lookup_int64(object, key, -1, &number));
+    EXPECT_EQ(number, -1);
+    IREE_ASSERT_OK(iree_json_try_lookup_string(object, key, IREE_SV("length"),
+                                               iree_mutable_string_view_empty(),
+                                               &length));
+    EXPECT_EQ(length, 6u);
+    // Defaults are already decoded.
+    IREE_ASSERT_OK(iree_json_try_lookup_string(object, key, IREE_SV("\\n"),
+                                               buffer, &length));
+    EXPECT_EQ(std::string(storage, length), "\\n");
+    IREE_ASSERT_OK(
+        iree_json_try_lookup_string(object, key, iree_string_view_empty(),
+                                    iree_mutable_string_view_empty(), &length));
+    EXPECT_EQ(length, 0u);
+  }
 }
 
-TEST(JsonTryLookupBoolTest, FalseValue) {
-  bool value;
-  IREE_ASSERT_OK(iree_json_try_lookup_bool(IREE_SV("{\"key\": false}"),
-                                           IREE_SV("key"), true, &value));
-  EXPECT_FALSE(value);
-}
-
-TEST(JsonTryLookupBoolTest, MissingKeyUsesDefault) {
-  bool value;
-  IREE_ASSERT_OK(iree_json_try_lookup_bool(IREE_SV("{\"other\": true}"),
-                                           IREE_SV("key"), true, &value));
-  EXPECT_TRUE(value);
-}
-
-TEST(JsonTryLookupBoolTest, MissingKeyUsesFalseDefault) {
-  bool value;
-  IREE_ASSERT_OK(iree_json_try_lookup_bool(IREE_SV("{\"other\": true}"),
-                                           IREE_SV("key"), false, &value));
-  EXPECT_FALSE(value);
-}
-
-TEST(JsonTryLookupBoolTest, NullValueUsesDefault) {
-  bool value;
-  IREE_ASSERT_OK(iree_json_try_lookup_bool(IREE_SV("{\"key\": null}"),
-                                           IREE_SV("key"), true, &value));
-  EXPECT_TRUE(value);
-}
-
-TEST(JsonTryLookupBoolTest, InvalidValueReturnsError) {
-  bool value;
-  // Note: JSON string values have quotes stripped by lookup, so "yes" becomes
-  // just "yes" which is not a valid boolean.
+TEST(JsonScalarLookupTest, BooleanAndIntegerValues) {
+  const auto key = IREE_SV("k");
+  for (bool expected : {false, true}) {
+    auto object =
+        expected ? IREE_SV(R"({"k":true})") : IREE_SV(R"({"k":false})");
+    bool value = !expected;
+    IREE_ASSERT_OK(iree_json_lookup_bool(object, key, &value));
+    EXPECT_EQ(value, expected);
+    IREE_ASSERT_OK(iree_json_try_lookup_bool(object, key, !expected, &value));
+    EXPECT_EQ(value, expected);
+    int64_t number = 42;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_json_try_lookup_int64(object, key, 0, &number));
+    EXPECT_EQ(number, 42);
+  }
+  const int64_t integers[] = {0, 123, -456, INT64_MIN, INT64_MAX};
+  for (int64_t expected : integers) {
+    std::string json = R"({"k":)" + std::to_string(expected) + "}";
+    auto object = iree_make_cstring_view(json.c_str());
+    int64_t value = 42;
+    IREE_ASSERT_OK(iree_json_lookup_int64(object, key, &value));
+    EXPECT_EQ(value, expected);
+    IREE_ASSERT_OK(iree_json_try_lookup_int64(object, key, 42, &value));
+    EXPECT_EQ(value, expected);
+    bool flag = true;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_json_try_lookup_bool(object, key, false, &flag));
+    EXPECT_TRUE(flag);
+  }
+  int64_t value = 42;
   IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      iree_json_try_lookup_bool(IREE_SV("{\"key\": \"yes\"}"), IREE_SV("key"),
-                                false, &value));
-}
-
-TEST(JsonTryLookupBoolTest, NumberValueReturnsError) {
-  bool value;
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      iree_json_try_lookup_bool(IREE_SV("{\"key\": 1}"), IREE_SV("key"), false,
-                                &value));
-}
-
-//===----------------------------------------------------------------------===//
-// Try Lookup Int64 Tests
-//===----------------------------------------------------------------------===//
-
-TEST(JsonTryLookupInt64Test, PositiveValue) {
-  int64_t value;
-  IREE_ASSERT_OK(iree_json_try_lookup_int64(IREE_SV("{\"key\": 123}"),
-                                            IREE_SV("key"), 0, &value));
-  EXPECT_EQ(value, 123);
-}
-
-TEST(JsonTryLookupInt64Test, NegativeValue) {
-  int64_t value;
-  IREE_ASSERT_OK(iree_json_try_lookup_int64(IREE_SV("{\"key\": -456}"),
-                                            IREE_SV("key"), 0, &value));
-  EXPECT_EQ(value, -456);
-}
-
-TEST(JsonTryLookupInt64Test, ZeroValue) {
-  int64_t value;
-  IREE_ASSERT_OK(iree_json_try_lookup_int64(IREE_SV("{\"key\": 0}"),
-                                            IREE_SV("key"), 999, &value));
-  EXPECT_EQ(value, 0);
-}
-
-TEST(JsonTryLookupInt64Test, MissingKeyUsesDefault) {
-  int64_t value;
-  IREE_ASSERT_OK(iree_json_try_lookup_int64(IREE_SV("{\"other\": 123}"),
-                                            IREE_SV("key"), 42, &value));
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_json_try_lookup_int64(IREE_SV(R"({"k":9223372036854775808})"), key,
+                                 0, &value));
   EXPECT_EQ(value, 42);
 }
 
-TEST(JsonTryLookupInt64Test, NullValueUsesDefault) {
-  int64_t value;
-  IREE_ASSERT_OK(iree_json_try_lookup_int64(IREE_SV("{\"key\": null}"),
-                                            IREE_SV("key"), 99, &value));
-  EXPECT_EQ(value, 99);
+TEST(JsonScalarLookupTest, RequiresMatchingTypes) {
+  const auto key = IREE_SV("k");
+  for (const char* token :
+       {R"("true")", R"("false")", R"("null")", R"("")", R"("123")",
+        R"("\u0031")", "[]", "{}", "3.14", "2e0"}) {
+    SCOPED_TRACE(token);
+    std::string json = std::string(R"({"k":)") + token + "}";
+    auto object = iree_make_cstring_view(json.c_str());
+    bool flag = true;
+    int64_t number = 42;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_json_lookup_bool(object, key, &flag));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_json_try_lookup_bool(object, key, false, &flag));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_json_lookup_int64(object, key, &number));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_json_try_lookup_int64(object, key, 0, &number));
+    EXPECT_TRUE(flag);
+    EXPECT_EQ(number, 42);
+  }
+  for (const char* token : {"true", "false", "123", "[]", "{}"}) {
+    SCOPED_TRACE(token);
+    std::string json = std::string(R"({"k":)") + token + "}";
+    auto object = iree_make_cstring_view(json.c_str());
+    char storage[16] = "unchanged";
+    auto buffer = iree_make_mutable_string_view(storage, sizeof(storage));
+    iree_host_size_t length = 9;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_json_lookup_string(object, key, buffer, &length));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_json_try_lookup_string(
+                              object, key, IREE_SV("other"), buffer, &length));
+    EXPECT_EQ(length, 9u);
+    EXPECT_STREQ(storage, "unchanged");
+  }
 }
 
-TEST(JsonTryLookupInt64Test, EmptyObjectUsesDefault) {
-  int64_t value;
-  IREE_ASSERT_OK(
-      iree_json_try_lookup_int64(IREE_SV("{}"), IREE_SV("key"), -1, &value));
-  EXPECT_EQ(value, -1);
-}
-
-TEST(JsonTryLookupInt64Test, FloatValueReturnsError) {
-  int64_t value;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        iree_json_try_lookup_int64(IREE_SV("{\"key\": 3.14}"),
-                                                   IREE_SV("key"), 0, &value));
-}
-
-TEST(JsonTryLookupInt64Test, NonNumericStringValueReturnsError) {
-  // Note: JSON strings have quotes stripped by lookup, so "123" becomes "123"
-  // which parses as a valid int. Use a truly non-numeric string.
-  int64_t value;
+TEST(JsonScalarLookupTest, EmptyLiteralAndEscapedStrings) {
+  auto json = IREE_SV(R"({"a":"","b":"null","c":"n\u0075ll","d":"1\n"})");
+  char storage[4];
+  auto buffer = iree_make_mutable_string_view(storage, sizeof(storage));
+  iree_host_size_t length = 0;
+  const std::pair<const char*, const char*> cases[] = {
+      {"a", ""}, {"b", "null"}, {"c", "null"}, {"d", "1\n"}};
+  for (const auto& [key, expected] : cases) {
+    auto field = iree_make_cstring_view(key);
+    IREE_ASSERT_OK(iree_json_lookup_string(json, field, buffer, &length));
+    EXPECT_EQ(std::string(storage, length), expected);
+    IREE_ASSERT_OK(iree_json_try_lookup_string(json, field, IREE_SV("no"),
+                                               buffer, &length));
+    EXPECT_EQ(std::string(storage, length), expected);
+  }
+  auto small = iree_make_mutable_string_view(storage, 1);
   IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      iree_json_try_lookup_int64(IREE_SV("{\"key\": \"hello\"}"),
-                                 IREE_SV("key"), 0, &value));
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_json_lookup_string(json, IREE_SV("c"), small, &length));
+  EXPECT_EQ(length, 4u);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_json_try_lookup_string(json, IREE_SV("missing"), IREE_SV("abcd"),
+                                  small, &length));
+  EXPECT_EQ(length, 4u);
 }
 
-TEST(JsonTryLookupInt64Test, LargePositiveValue) {
-  int64_t value;
-  IREE_ASSERT_OK(iree_json_try_lookup_int64(
-      IREE_SV("{\"key\": 9223372036854775807}"), IREE_SV("key"), 0, &value));
-  EXPECT_EQ(value, INT64_MAX);
-}
-
-TEST(JsonTryLookupInt64Test, LargeNegativeValue) {
-  int64_t value;
-  IREE_ASSERT_OK(iree_json_try_lookup_int64(
-      IREE_SV("{\"key\": -9223372036854775808}"), IREE_SV("key"), 0, &value));
-  EXPECT_EQ(value, INT64_MIN);
+TEST(JsonScalarLookupTest, EarlyExitRequiresCompleteValue) {
+  iree_string_view_t value;
+  for (const char* token : {"01", "false_extra", "null true", R"("a""b")",
+                            "[]{}", "\xEF\xBB\xBF\"1\""}) {
+    SCOPED_TRACE(token);
+    std::string object = std::string(R"({"k":)") + token + "}";
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_json_lookup_object_value(iree_make_cstring_view(object.c_str()),
+                                      IREE_SV("k"), &value));
+    std::string array = std::string("[") + token + "]";
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_json_array_get(iree_make_cstring_view(array.c_str()), 0, &value));
+  }
+  // Lookup stops at the first exact key and borrows the escaped spelling.
+  IREE_ASSERT_OK(iree_json_lookup_object_value(
+      IREE_SV(R"({"\u006b":0, "k": /* x */ "\u0031" /* y */, "k":2})"),
+      IREE_SV("k"), &value));
+  EXPECT_SV_EQ(value, IREE_SV(R"(\u0031)"));
 }
 
 //===----------------------------------------------------------------------===//
