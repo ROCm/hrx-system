@@ -71,6 +71,7 @@ class FabricHostNumaMemoryTest : public FabricVirtualBufferTest {
   }
 
   void RunPlacement(bool with_gpu);
+  void RemapTaskPages(const iree_hal_topology_node_t* node);
   void RoundTrip(iree_hal_pool_t* pool, iree_hal_buffer_t* buffer,
                  uint32_t node_id);
 
@@ -208,6 +209,99 @@ void FabricHostNumaMemoryTest::RunPlacement(bool with_gpu) {
   RecordProperty("numa_nodes", tested_nodes);
 }
 
+// Two Task devices share one set of host page tables. The GPU contributes
+// the placement-capable backend without becoming a consumer of the pages.
+void FabricHostNumaMemoryTest::RemapTaskPages(
+    const iree_hal_topology_node_t* node) {
+  std::array<iree_hal_device_t*, 2> devices = {cpu_, numa_cpus_.front()};
+  std::array<iree_hal_pool_family_access_t, 2> families = {};
+  for (size_t i = 0; i < devices.size(); ++i) {
+    families[i].family = iree_hal_device_queue_family(devices[i], 0);
+    families[i].usage = IREE_HAL_BUFFER_USAGE_TRANSFER;
+    families[i].interfaces = UINT64_C(1)
+                             << IREE_HAL_BUFFER_INTERFACE_MAPPING_SOURCE;
+  }
+  const iree_hal_pool_scope_t scope = {families.size(), families.data(), {}};
+  iree_hal_slab_pool_options_t options;
+  iree_hal_slab_pool_options_initialize(&options);
+  options.placement = {IREE_HAL_POOL_PLACEMENT_REQUIRED, node->ordinal};
+  Ref<iree_hal_pool_t> pool;
+  IREE_ASSERT_OK(iree_hal_slab_pool_create(group_, scope, &options, allocator_,
+                                           pool.out()));
+  for (auto& family : families) {
+    family.interfaces = 0;
+  }
+  auto* source = pool.get();
+  iree_hal_virtual_buffer_capabilities_t capabilities;
+  IREE_ASSERT_OK(iree_hal_virtual_buffer_query_capabilities(
+      group_, scope, {1, &source}, allocator_, &capabilities));
+  ASSERT_NE(capabilities.max_byte_length, 0u);
+  const auto unit = capabilities.reservation_granularity;
+  Ref<iree_hal_buffer_t> backing;
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      pool, iree_hal_make_pool_reservation_request(2 * unit, unit),
+      iree_infinite_timeout(), backing.out()));
+  const iree_hal_virtual_buffer_options_t reservation = {.byte_length = unit};
+  Ref<iree_hal_buffer_t> target;
+  IREE_ASSERT_OK(iree_hal_virtual_buffer_create(
+      group_, scope, {1, &source}, &reservation, allocator_, target.out()));
+  iree_hal_virtual_buffer_info_t info;
+  IREE_ASSERT_OK(iree_hal_virtual_buffer_query_info(target, &info));
+  EXPECT_EQ(info.projection_count, 1u);
+  iree_byte_span_t alias;
+  IREE_ASSERT_OK(iree_hal_buffer_native_host_span(target, 0, unit, &alias));
+
+  // Map through one CPU site. Each CPU writes a different physical page
+  // through the same address and waits for completion before the next update.
+  std::array<iree_hal_memory_mapping_t, 1> mappings = {};
+  auto& mapping = mappings.front();
+  mapping.target = target;
+  IREE_ASSERT_OK(iree_hal_device_group_resolve_memory_scope(
+      group_, {IREE_HAL_MEMORY_SITE_QUEUE, families[0].family},
+      &mapping.scope));
+  mapping.target_range = {0, unit};
+  mapping.source = backing;
+  mapping.access = IREE_HAL_MEMORY_ACCESS_ALL;
+  mapping.operation = IREE_HAL_MEMORY_MAPPING_OPERATION_BIND;
+  for (size_t i = 0; i < devices.size(); ++i) {
+    mapping.source_offset = i * unit;
+    IREE_ASSERT_OK(Map(mappings));
+    const uint8_t pattern = static_cast<uint8_t>(i + 1);
+    uint64_t filled = ++sequence_;
+    IREE_ASSERT_OK(iree_hal_queue_fill_linear(
+        iree_hal_device_queue(devices[i], 0, 0), {}, {1, &done_, &filled},
+        target, 0, unit, &pattern, sizeof(pattern), nullptr, 0));
+    IREE_ASSERT_OK(
+        iree_hal_semaphore_wait(done_, filled, iree_infinite_timeout(), 0));
+    int resident_node = -1;
+    ASSERT_EQ(syscall(SYS_get_mempolicy, &resident_node, nullptr, 0, alias.data,
+                      MPOL_F_NODE | MPOL_F_ADDR),
+              0)
+        << std::strerror(errno);
+    EXPECT_EQ(resident_node, static_cast<int>(node->local_ordinal));
+    mapping.previous_source = backing;
+    mapping.previous_source_offset = mapping.source_offset;
+    mapping.operation = IREE_HAL_MEMORY_MAPPING_OPERATION_REPLACE;
+  }
+  mapping.source = nullptr;
+  mapping.source_offset = 0;
+  mapping.access = 0;
+  mapping.operation = IREE_HAL_MEMORY_MAPPING_OPERATION_UNBIND;
+  IREE_ASSERT_OK(Map(mappings));
+
+  // Read the physical storage only after the virtual alias has been removed.
+  std::vector<uint8_t> result(2 * unit);
+  uint64_t downloaded = ++sequence_;
+  IREE_ASSERT_OK(iree_hal_queue_download_linear(
+      iree_hal_device_queue(cpu_, 0, 0), {}, {1, &done_, &downloaded}, backing,
+      0, result.data(), result.size(), nullptr));
+  IREE_ASSERT_OK(
+      iree_hal_semaphore_wait(done_, downloaded, iree_infinite_timeout(), 0));
+  for (size_t i = 0; i < result.size(); ++i) {
+    ASSERT_EQ(result[i], i < unit ? 1 : 2) << i;
+  }
+}
+
 void FabricHostNumaMemoryTest::RoundTrip(iree_hal_pool_t* pool,
                                          iree_hal_buffer_t* buffer,
                                          uint32_t node_id) {
@@ -310,6 +404,21 @@ void FabricHostNumaMemoryTest::RoundTrip(iree_hal_pool_t* pool,
 
 TEST_P(FabricHostNumaMemoryTest, CpuQueuesUseEachRequiredHostNode) {
   ASSERT_NO_FATAL_FAILURE(RunPlacement(/*with_gpu=*/false));
+}
+
+TEST_P(FabricHostNumaMemoryTest, TaskDevicesSharePlacedPagesAcrossReplacement) {
+  const auto* topology = iree_hal_device_group_topology(group_);
+  size_t count = 0;
+  for (uint32_t i = 0; i < topology->node_count; ++i) {
+    const auto* node = iree_hal_topology_node_at(topology, i);
+    if (node->kind != IREE_HAL_TOPOLOGY_NODE_KIND_HOST_NUMA) {
+      continue;
+    }
+    SCOPED_TRACE(node->local_ordinal);
+    ASSERT_NO_FATAL_FAILURE(RemapTaskPages(node));
+    ++count;
+  }
+  EXPECT_EQ(count, numa_cpus_.size());
 }
 
 TEST_P(FabricHostNumaMemoryTest, GpuSharingMatchesNativePlacementSupport) {

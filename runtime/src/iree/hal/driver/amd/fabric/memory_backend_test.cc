@@ -1450,23 +1450,25 @@ TEST_F(MemoryBackendTest, HostPlacementDoesNotChangeAutomaticSelection) {
   native_.AwaitEmpty();
 }
 
-TEST_F(MemoryBackendTest, CpuOnlyHostPlacementNeedsNoNativeAttachment) {
-  SetSystemLocalDevices(3);
+TEST_F(AmdFirstMemoryBackendTest, CpuOnlyHostPlacementNeedsNoNativeAttachment) {
   native_.host_placement_enabled = true;
+  // Offer private LOCAL storage first. SYSTEM also advertises locality to
+  // the idle accelerator, as XDNA does. Neither warrants an attachment.
+  backends_[0].native.storage_count = 2;
+  std::swap(storage_[0][0], storage_[0][1]);
   const auto* cpu_family = iree_hal_device_queue_family(cpu_device_, 0);
   const iree_hal_pool_family_access_t family = {
       .family = cpu_family,
       .usage = IREE_HAL_BUFFER_USAGE_TRANSFER,
   };
   iree_hal_pool_t* pool = nullptr;
-  // A private GPU attachment would qualify locality to a device outside
-  // the scope. Automatic placement should keep the zero-attachment route.
   IREE_ASSERT_OK(iree_hal_slab_pool_create(group_, {1, &family, {}},
                                            &pool_options_, allocator_, &pool));
   iree_hal_buffer_t* automatic = nullptr;
   IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
       pool, iree_hal_make_pool_reservation_request(64, 64),
       iree_infinite_timeout(), &automatic));
+  EXPECT_EQ(native_.created_scope, native_.scope());
   EXPECT_TRUE(native_.created_accesses.empty());
   iree_hal_buffer_release(automatic);
   iree_hal_pool_release(pool);
@@ -1499,8 +1501,8 @@ TEST_F(MemoryBackendTest, CpuOnlyHostPlacementNeedsNoNativeAttachment) {
   iree_hal_buffer_release(buffer);
   iree_hal_pool_release(pool);
   native_.AwaitEmpty();
-  EXPECT_EQ(native_.create_count, 1);
-  EXPECT_EQ(native_.destroy_count, 1);
+  EXPECT_EQ(native_.create_count, 2);
+  EXPECT_EQ(native_.destroy_count, 2);
 }
 
 TEST_F(MemoryBackendTest, HostRegistrationKeepsSourcePlacement) {

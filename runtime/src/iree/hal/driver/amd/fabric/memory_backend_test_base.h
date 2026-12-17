@@ -1142,9 +1142,7 @@ class MemoryBackendTest : public ::testing::Test {
 
     iree_hal_device_group_builder_t builder;
     iree_hal_device_group_builder_initialize(&builder, tracker_);
-    IREE_ASSERT_OK(
-        iree_hal_device_group_builder_add_device(&builder, cpu_device_));
-    for (iree_hal_device_t* device : devices_) {
+    for (iree_hal_device_t* device : GroupDevices()) {
       IREE_ASSERT_OK(
           iree_hal_device_group_builder_add_device(&builder, device));
     }
@@ -1154,6 +1152,11 @@ class MemoryBackendTest : public ::testing::Test {
       families_[i] = iree_hal_device_queue_family(devices_[i], 0);
       ASSERT_NE(families_[i], nullptr);
     }
+  }
+
+  // Group order determines which eligible slab factory serves a CPU scope.
+  virtual std::array<iree_hal_device_t*, 3> GroupDevices() const {
+    return {cpu_device_, devices_[0], devices_[1]};
   }
 
   void TearDown() override {
@@ -1376,7 +1379,7 @@ class MemoryBackendTest : public ::testing::Test {
   std::array<iree_hal_device_t*, 2> devices_ = {};
   // Canonical family identity for each mock device.
   std::array<const iree_hal_queue_family_t*, 2> families_ = {};
-  // Real CPU participant, ordered before native devices in the group.
+  // Real Task device participating in the same group as the native devices.
   iree_hal_device_t* cpu_device_ = nullptr;
   // Existing CPU workers available for native mapping and independent
   // execution.
@@ -1397,6 +1400,13 @@ class MemoryBackendTest : public ::testing::Test {
   iree_async_frontier_tracker_t* tracker_ = nullptr;
   // Sealed device group assigning memory scope identities.
   iree_hal_device_group_t* group_ = nullptr;
+};
+
+class AmdFirstMemoryBackendTest : public MemoryBackendTest {
+ protected:
+  std::array<iree_hal_device_t*, 3> GroupDevices() const override {
+    return {devices_[0], devices_[1], cpu_device_};
+  }
 };
 
 }  // namespace iree::hal::amd::fabric

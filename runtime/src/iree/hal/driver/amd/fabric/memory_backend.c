@@ -668,19 +668,22 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_emit_plan(
   memset(plan, 0, plan_size);
   plan->base.vtable = &iree_hal_amd_fabric_slab_pool_plan_vtable;
   // libamdf qualifies SYSTEM locality across the complete attachment set.
-  // A private owner serving CPU families alone must not raise this rank.
   if (profile && query->has_native_consumers &&
       native_placement.kind == AMDF_MEMORY_PLACEMENT_KIND_NONE &&
       iree_any_bit_set(profile->guaranteed_flags,
                        AMDF_MEMORY_FLAG_DEVICE_LOCAL)) {
     memory_type |= IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL;
   }
+  // Device locality benefits native consumers. For host access alone, prefer
+  // backing that needs no private owner attachment, even when storage is
+  // advertised as local to an idle accelerator.
+  const bool preferred_backing =
+      query->has_native_consumers
+          ? iree_all_bits_set(memory_type, IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL)
+          : query->access_count == 0;
   plan->base.info = (iree_hal_slab_pool_plan_info_t){
       .preference =
-          (preferred_host_added ? 1024 : 0) +
-          (iree_all_bits_set(memory_type, IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL)
-               ? 512
-               : 0),
+          (preferred_host_added ? 1024 : 0) + (preferred_backing ? 512 : 0),
       .placement = placement,
       .host = host,
   };
