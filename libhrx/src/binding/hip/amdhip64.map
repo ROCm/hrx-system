@@ -625,6 +625,11 @@ hip_7.14 {
     hipStreamGetDevResource;
 };
 
+hip_7.18 {
+  global:
+    hipMemcpyWithAttributesAsync;
+};
+
 HRX_0.1 {
   global:
     hipHALDeinit;

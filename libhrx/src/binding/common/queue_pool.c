@@ -11,6 +11,8 @@
 #include "common/hrx_bridge.h"
 #include "hrx_atomic.h"
 #include "iree/base/threading/mutex.h"
+#include "iree/hal/api.h"
+#include "libhrx/src/libhrx/queue.h"
 
 typedef enum iree_hal_streaming_queue_isolation_e {
   // Provisioned inventory and the cooperative singleton can have other users.
@@ -28,6 +30,9 @@ typedef enum iree_hal_streaming_queue_isolation_e {
 typedef struct iree_hal_streaming_queue_pool_slot_t {
   // Retained exact queue represented by this slot, or NULL while unused.
   hrx_queue_t queue;
+  // Owned transfer-only queue. Zero until requested, primary during
+  // acquisition.
+  iree_atomic_intptr_t transfer_queue;
   // Live assignments, including any terminal graph retirement hold.
   uint32_t live_lease_count;
   // Pool-locked state, also read by event recording for dependency provenance.
@@ -221,12 +226,22 @@ void iree_hal_streaming_queue_pool_retain(
   }
 }
 
+// No live lease or acquisition remains. Keep the copy queue's lifetime tied
+// to its exact primary even if the pool reuses the slot at another priority.
+static void iree_hal_streaming_queue_slot_clear(
+    iree_hal_streaming_queue_pool_slot_t* slot) {
+  IREE_ASSERT(slot->live_lease_count == 0);
+  hrx_queue_release((hrx_queue_t)iree_atomic_exchange(
+      &slot->transfer_queue, 0, iree_memory_order_relaxed));
+  hrx_queue_release(slot->queue);
+  slot->queue = NULL;
+}
+
 void iree_hal_streaming_queue_pool_release(
     iree_hal_streaming_queue_pool_t* pool) {
   if (pool && iree_atomic_ref_count_dec(&pool->ref_count) == 1) {
     for (uint32_t i = 0; i < pool->slot_count; ++i) {
-      IREE_ASSERT(pool->slots[i].live_lease_count == 0);
-      hrx_queue_release(pool->slots[i].queue);
+      iree_hal_streaming_queue_slot_clear(&pool->slots[i]);
     }
     iree_slim_mutex_deinitialize(&pool->mutex);
     iree_allocator_free(pool->host_allocator, pool);
@@ -404,9 +419,7 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
     iree_hal_streaming_queue_pool_slot_t* slot = &pool->slots[selected_ordinal];
     if (slot->queue) {
       IREE_ASSERT(selected_ordinal >= pool->provisioned_count);
-      IREE_ASSERT(slot->live_lease_count == 0);
-      hrx_queue_release(slot->queue);
-      slot->queue = NULL;
+      iree_hal_streaming_queue_slot_clear(slot);
     }
     hrx_queue_t queue = NULL;
     status = HRX_CALL(hrx_queue_acquire_with_flags(
@@ -448,6 +461,110 @@ hrx_queue_t iree_hal_streaming_queue_lease_queue(
   }
   IREE_ASSERT(lease->slot_ordinal < lease->pool->slot_count);
   return lease->pool->slots[lease->slot_ordinal].queue;
+}
+
+static bool iree_hal_streaming_queue_can_copy(
+    const iree_hal_queue_family_t* family, iree_hal_buffer_t* source,
+    iree_hal_buffer_t* target) {
+  return (!source ||
+          iree_all_bits_set(iree_hal_buffer_family_usage(source, family),
+                            IREE_HAL_BUFFER_USAGE_TRANSFER_SOURCE)) &&
+         (!target ||
+          iree_all_bits_set(iree_hal_buffer_family_usage(target, family),
+                            IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET));
+}
+
+// Only pair queues that can retain the requested scheduling class. Distinct
+// primaries must never put their predecessors into a common transfer FIFO.
+static const iree_hal_queue_family_t* iree_hal_streaming_find_transfer_family(
+    iree_hal_queue_t* primary, iree_hal_buffer_t* source,
+    iree_hal_buffer_t* target) {
+  if (iree_hal_queue_features(primary) ||
+      iree_hal_queue_execution_resources(primary).count) {
+    return NULL;
+  }
+  iree_hal_device_t* device =
+      iree_hal_queue_family_device(iree_hal_queue_family(primary));
+  const iree_hal_device_queue_spec_t* spec =
+      iree_hal_device_spec_queues(iree_hal_device_spec(device));
+  const iree_hal_queue_priority_t priority = iree_hal_queue_priority(primary);
+  for (iree_host_size_t i = 0; i < spec->family_count; ++i) {
+    const iree_hal_queue_family_spec_t* candidate = &spec->families[i];
+    if (!iree_any_bit_set(candidate->role_flags,
+                          IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_TRANSFER) ||
+        iree_any_bit_set(candidate->role_flags,
+                         IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_DISPATCH) ||
+        !iree_any_bit_set(
+            candidate->flags,
+            IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION) ||
+        candidate->provisioned_queue_count == candidate->maximum_queue_count) {
+      continue;
+    }
+    const iree_hal_queue_family_t* family =
+        iree_hal_device_queue_family(device, (uint32_t)i);
+    for (iree_host_size_t j = 0; j < candidate->priority_count; ++j) {
+      if (candidate->priorities[j] == priority &&
+          iree_hal_streaming_queue_can_copy(family, source, target)) {
+        return family;
+      }
+    }
+  }
+  return NULL;
+}
+
+iree_status_t iree_hal_streaming_queue_lease_prefer_transfer(
+    const iree_hal_streaming_queue_lease_t* lease, iree_hal_buffer_t* source,
+    iree_hal_buffer_t* target, hrx_stream_queue_selection_t* out_selection) {
+  *out_selection = hrx_stream_queue_follow();
+  iree_hal_streaming_queue_pool_t* pool = lease->pool;
+  iree_hal_streaming_queue_pool_slot_t* slot =
+      &pool->slots[lease->slot_ordinal];
+  if (iree_hal_streaming_queue_lease_is_isolated(lease)) {
+    iree_slim_mutex_lock(&pool->mutex);
+    const iree_hal_streaming_queue_isolation_t state =
+        iree_hal_streaming_queue_slot_reconcile_locked(slot);
+    iree_slim_mutex_unlock(&pool->mutex);
+    if (state >= IREE_HAL_STREAMING_QUEUE_RESERVED) {
+      return iree_ok_status();
+    }
+  }
+
+  intptr_t cached =
+      iree_atomic_load(&slot->transfer_queue, iree_memory_order_acquire);
+  if (!cached) {
+    iree_hal_queue_t* primary = slot->queue->hal_queue;
+    const iree_hal_queue_family_t* family =
+        iree_hal_streaming_find_transfer_family(primary, source, target);
+    if (!family) {
+      return iree_ok_status();
+    }
+
+    // Native construction can join callbacks. A concurrent submitter follows
+    // its primary while one lease acquires the companion outside all locks.
+    if (iree_atomic_compare_exchange_strong(
+            &slot->transfer_queue, &cached, (intptr_t)slot->queue,
+            iree_memory_order_acq_rel, iree_memory_order_acquire)) {
+      const hrx_queue_params_t params = {.priority =
+                                             iree_hal_queue_priority(primary)};
+      hrx_queue_t queue = NULL;
+      iree_status_t status = HRX_CALL(
+          hrx_queue_acquire(pool->device, iree_hal_queue_family_ordinal(family),
+                            &params, &queue));
+      iree_atomic_store(&slot->transfer_queue, (intptr_t)queue,
+                        iree_memory_order_release);
+      if (iree_status_is_ok(status)) {
+        *out_selection = hrx_stream_queue_prefer(queue);
+      }
+      return status;
+    }
+  }
+  hrx_queue_t queue = (hrx_queue_t)cached;
+  if (queue != slot->queue &&
+      iree_hal_streaming_queue_can_copy(iree_hal_queue_family(queue->hal_queue),
+                                        source, target)) {
+    *out_selection = hrx_stream_queue_prefer(queue);
+  }
+  return iree_ok_status();
 }
 
 bool iree_hal_streaming_queue_lease_try_isolate(
@@ -533,8 +650,7 @@ void iree_hal_streaming_queue_lease_release(
     if (state == IREE_HAL_STREAMING_QUEUE_TERMINAL) {
       hrx_semaphore_release(slot->retirement.semaphore);
       slot->retirement = (hrx_timeline_point_t){0};
-      hrx_queue_release(slot->queue);
-      slot->queue = NULL;
+      iree_hal_streaming_queue_slot_clear(slot);
     }
   }
   iree_slim_mutex_unlock(&pool->mutex);

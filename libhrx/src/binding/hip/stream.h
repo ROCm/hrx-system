@@ -20,6 +20,22 @@ extern "C" {
 typedef struct iree_hal_streaming_context_t iree_hal_streaming_context_t;
 typedef struct iree_hal_streaming_stream_t iree_hal_streaming_stream_t;
 
+typedef struct iree_hip_resolved_stream_t {
+  // Explicit HIP stream handle retained for the API operation, or NULL for an
+  // implicit default or per-thread stream.
+  hipStream_t handle;
+  // Context retained for the duration of the API operation.
+  iree_hal_streaming_context_t* context;
+  // Stream retained for the duration of the API operation.
+  iree_hal_streaming_stream_t* stream;
+} iree_hip_resolved_stream_t;
+
+// Resolves an explicit handle or the current thread's implicit stream.
+hipError_t iree_hip_resolve_registered_stream(
+    hipStream_t stream, iree_hip_resolved_stream_t* out_resolved_stream);
+void iree_hip_resolved_stream_release(
+    iree_hip_resolved_stream_t* resolved_stream);
+
 // Per-thread ABI aliases rewrite only the default sentinel. The receiving
 // entry point resolves the handle and owns the HIP call's error state.
 static inline hipStream_t iree_hip_spt_stream_or_explicit(hipStream_t stream) {

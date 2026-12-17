@@ -62,27 +62,6 @@ typedef struct hipFunctionLaunchParams_t hipFunctionLaunchParams;
 typedef struct hipGraphicsResource hipGraphicsResource;
 typedef hipGraphicsResource* hipGraphicsResource_t;
 typedef struct hipMemcpy3DPeerParms hipMemcpy3DPeerParms;
-typedef enum hipMemcpyFlags {
-  hipMemcpyFlagDefault = 0x0,
-  hipMemcpyFlagPreferOverlapWithCompute = 0x1,
-  hipMemcpyFlagExtPreferCE = 0x100,
-  hipMemcpyFlagExtOpSwap = 0x200,
-  hipMemcpyFlagExtOpIndirectSrc = 0x400,
-  hipMemcpyFlagExtOpIndirectDst = 0x800,
-} hipMemcpyFlags;
-typedef enum hipMemcpySrcAccessOrder {
-  hipMemcpySrcAccessOrderInvalid = 0x0,
-  hipMemcpySrcAccessOrderStream = 0x1,
-  hipMemcpySrcAccessOrderDuringApiCall = 0x2,
-  hipMemcpySrcAccessOrderAny = 0x3,
-  hipMemcpySrcAccessOrderMax = 0x7fffffff,
-} hipMemcpySrcAccessOrder;
-typedef struct hipMemcpyAttributes {
-  hipMemcpySrcAccessOrder srcAccessOrder;
-  hipMemLocation srcLocHint;
-  hipMemLocation dstLocHint;
-  unsigned int flags;
-} hipMemcpyAttributes;
 typedef enum hipMemcpy3DOperandType {
   hipMemcpyOperandTypePointer = 0x1,
   hipMemcpyOperandTypeArray = 0x2,

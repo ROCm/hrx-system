@@ -1336,6 +1336,37 @@ typedef struct hipMemLocation {
   int id;
 } hipMemLocation;
 
+typedef enum hipMemcpyFlags {
+  hipMemcpyFlagDefault = 0x0,
+  hipMemcpyFlagPreferOverlapWithCompute = 0x1,
+  hipMemcpyFlagExtPreferCE = 0x100,
+  hipMemcpyFlagExtOpSwap = 0x200,
+  hipMemcpyFlagExtOpIndirectSrc = 0x400,
+  hipMemcpyFlagExtOpIndirectDst = 0x800,
+} hipMemcpyFlags;
+
+typedef enum hipMemcpySrcAccessOrder {
+  hipMemcpySrcAccessOrderInvalid = 0x0,
+  // Read only after earlier stream operations complete.
+  hipMemcpySrcAccessOrderStream = 0x1,
+  // All source reads finish before this API call returns.
+  hipMemcpySrcAccessOrderDuringApiCall = 0x2,
+  // The source is ready now and remains readable through completion.
+  hipMemcpySrcAccessOrderAny = 0x3,
+  hipMemcpySrcAccessOrderMax = 0x7fffffff,
+} hipMemcpySrcAccessOrder;
+
+typedef struct hipMemcpyAttributes {
+  // Required source lifetime and ordering.
+  hipMemcpySrcAccessOrder srcAccessOrder;
+  // Advisory source locality.
+  hipMemLocation srcLocHint;
+  // Advisory target locality.
+  hipMemLocation dstLocHint;
+  // Operation and placement flags from hipMemcpyFlags.
+  unsigned int flags;
+} hipMemcpyAttributes;
+
 typedef struct hipMemPoolProps {
   hipMemAllocationType allocType;
   hipMemAllocationHandleType handleTypes;
@@ -1908,6 +1939,11 @@ HIPAPI hipError_t hipArrayGetInfo(hipChannelFormatDesc* desc, hipExtent* extent,
 // Memory transfers
 HIPAPI hipError_t hipMemcpy(void* dst, const void* src, size_t sizeBytes,
                             hipMemcpyKind kind);
+// Attributes apply only to this transfer. Engine hints preserve stream order.
+HIPAPI hipError_t hipMemcpyWithAttributesAsync(void* dst, const void* src,
+                                               size_t size,
+                                               hipMemcpyAttributes* attr,
+                                               hipStream_t stream);
 HIPAPI hipError_t hipMemcpyWithStream(void* dst, const void* src,
                                       size_t sizeBytes, hipMemcpyKind kind,
                                       hipStream_t stream);
