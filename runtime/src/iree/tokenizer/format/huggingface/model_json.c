@@ -7,6 +7,7 @@
 #include "iree/tokenizer/format/huggingface/model_json.h"
 
 #include <float.h>
+#include <math.h>
 
 #include "iree/base/internal/json.h"
 #include "iree/tokenizer/byte_level_tables.h"
@@ -38,13 +39,25 @@ static const iree_string_view_t kWordPieceAllowedKeys[] = {
     IREE_SVL("max_input_chars_per_word"),   // integer (default 100)
 };
 
-// Reference: tokenizers/src/models/unigram/serialization.rs
-static const iree_string_view_t kUnigramAllowedKeys[] = {
-    IREE_SVL("type"),           // "Unigram"
-    IREE_SVL("vocab"),          // [[token, score], ...]
-    IREE_SVL("unk_id"),         // integer|null (index in vocab array)
-    IREE_SVL("byte_fallback"),  // bool (default true for SentencePiece)
-};
+// Matches a named model field and rejects ambiguous duplicate declarations,
+// including fields whose first value was null.
+static iree_status_t iree_tokenizer_model_json_field_index(
+    const char* model_name, iree_string_view_t key,
+    const iree_string_view_t* names, iree_host_size_t count, bool* seen,
+    iree_host_size_t* out_index) {
+  iree_host_size_t i = 0;
+  while (i < count && !iree_string_view_equal(key, names[i])) {
+    ++i;
+  }
+  if (i == count || seen[i]) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "%s %s field '%.*s'",
+                            i == count ? "unknown" : "duplicate", model_name,
+                            (int)key.size, key.data);
+  }
+  seen[i] = true;
+  *out_index = i;
+  return iree_ok_status();
+}
 
 // Borrows unescaped source strings directly and reuses scratch for escaped
 // spellings. The result remains valid until the next call using this scratch.
@@ -414,22 +427,10 @@ static iree_status_t iree_tokenizer_bpe_field(void* user_data,
                                               iree_json_value_type_t type,
                                               iree_string_view_t value) {
   iree_tokenizer_bpe_fields_t* fields = (iree_tokenizer_bpe_fields_t*)user_data;
-  iree_host_size_t field = 0;
-  while (field < IREE_ARRAYSIZE(kBPEFieldNames) &&
-         !iree_string_view_equal(key, kBPEFieldNames[field])) {
-    ++field;
-  }
-  if (field == IREE_ARRAYSIZE(kBPEFieldNames)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "unknown BPE field '%.*s'", (int)key.size,
-                            key.data);
-  }
-  if (fields->seen[field]) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "duplicate BPE field '%.*s'", (int)key.size,
-                            key.data);
-  }
-  fields->seen[field] = true;
+  iree_host_size_t field;
+  IREE_RETURN_IF_ERROR(iree_tokenizer_model_json_field_index(
+      "BPE", key, kBPEFieldNames, IREE_ARRAYSIZE(kBPEFieldNames), fields->seen,
+      &field));
   switch ((iree_tokenizer_bpe_field_t)field) {
     case IREE_TOKENIZER_BPE_FIELD_TYPE:
       if (type != IREE_JSON_VALUE_TYPE_STRING ||
@@ -807,10 +808,84 @@ iree_status_t iree_tokenizer_huggingface_parse_wordpiece_model(
 // Unigram Model Parser
 //===----------------------------------------------------------------------===//
 
+// Reference: tokenizers/src/models/unigram/serialization.rs
+typedef enum iree_tokenizer_unigram_field_e {
+  IREE_TOKENIZER_UNIGRAM_FIELD_TYPE,
+  IREE_TOKENIZER_UNIGRAM_FIELD_VOCAB,
+  IREE_TOKENIZER_UNIGRAM_FIELD_UNK_ID,
+  IREE_TOKENIZER_UNIGRAM_FIELD_BYTE_FALLBACK,
+} iree_tokenizer_unigram_field_t;
+
+static const iree_string_view_t kUnigramFieldNames[] = {
+    [IREE_TOKENIZER_UNIGRAM_FIELD_TYPE] = IREE_SVL("type"),
+    [IREE_TOKENIZER_UNIGRAM_FIELD_VOCAB] = IREE_SVL("vocab"),
+    [IREE_TOKENIZER_UNIGRAM_FIELD_UNK_ID] = IREE_SVL("unk_id"),
+    [IREE_TOKENIZER_UNIGRAM_FIELD_BYTE_FALLBACK] = IREE_SVL("byte_fallback"),
+};
+
+typedef struct iree_tokenizer_unigram_fields_t {
+  // Presence is independent of the value, including explicit nulls.
+  bool seen[IREE_ARRAYSIZE(kUnigramFieldNames)];
+  // Borrowed array of scored tokens in token ID order.
+  iree_string_view_t vocab;
+  // Index into the original vocabulary, or -1 when disabled.
+  int64_t unknown_id;
+  // Model behavior specified by the optional byte_fallback field.
+  iree_tokenizer_unigram_flags_t flags;
+} iree_tokenizer_unigram_fields_t;
+
+static iree_status_t iree_tokenizer_unigram_field(void* user_data,
+                                                  iree_string_view_t key,
+                                                  iree_json_value_type_t type,
+                                                  iree_string_view_t value) {
+  iree_tokenizer_unigram_fields_t* fields = user_data;
+  iree_host_size_t field;
+  IREE_RETURN_IF_ERROR(iree_tokenizer_model_json_field_index(
+      "Unigram", key, kUnigramFieldNames, IREE_ARRAYSIZE(kUnigramFieldNames),
+      fields->seen, &field));
+  switch ((iree_tokenizer_unigram_field_t)field) {
+    case IREE_TOKENIZER_UNIGRAM_FIELD_TYPE:
+      if (type != IREE_JSON_VALUE_TYPE_STRING ||
+          !iree_string_view_equal(value, IREE_SV("Unigram"))) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "expected a Unigram model");
+      }
+      break;
+    case IREE_TOKENIZER_UNIGRAM_FIELD_VOCAB:
+      if (type != IREE_JSON_VALUE_TYPE_ARRAY) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "Unigram vocab must be an array");
+      }
+      fields->vocab = value;
+      break;
+    case IREE_TOKENIZER_UNIGRAM_FIELD_UNK_ID:
+      if (type == IREE_JSON_VALUE_TYPE_NULL) {
+        break;
+      }
+      if (type != IREE_JSON_VALUE_TYPE_NUMBER) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "Unigram unk_id must be an integer or null");
+      }
+      return iree_json_parse_int64(value, &fields->unknown_id);
+    case IREE_TOKENIZER_UNIGRAM_FIELD_BYTE_FALLBACK:
+      if (type == IREE_JSON_VALUE_TYPE_FALSE) {
+        fields->flags |= IREE_TOKENIZER_UNIGRAM_FLAG_NO_BYTE_FALLBACK;
+      } else if (type != IREE_JSON_VALUE_TYPE_TRUE &&
+                 type != IREE_JSON_VALUE_TYPE_NULL) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "expected a boolean for Unigram byte_fallback");
+      }
+      break;
+  }
+  return iree_ok_status();
+}
+
 // Context for Unigram vocab array enumeration.
 typedef struct iree_tokenizer_unigram_vocab_parse_context_t {
   // Borrowed destination for original model vocabulary entries.
   iree_tokenizer_vocab_builder_t* builder;
+  // Original model size before any added tokens extend the ID range.
+  iree_host_size_t token_count;
   // Smallest original model score, before added tokens extend the vocabulary.
   double minimum_score;
   // Borrowed reusable spelling storage owned by the model parser.
@@ -819,95 +894,74 @@ typedef struct iree_tokenizer_unigram_vocab_parse_context_t {
   iree_status_t status;
 } iree_tokenizer_unigram_vocab_parse_context_t;
 
-// Visitor callback for parsing Unigram vocab array elements.
-// Each element is [token_string, score] tuple.
+typedef struct iree_tokenizer_unigram_entry_t {
+  // Borrowed spelling inside the JSON string, potentially empty or escaped.
+  iree_string_view_t token;
+  // Borrowed score literal, empty until the second field is present.
+  iree_string_view_t score;
+} iree_tokenizer_unigram_entry_t;
+
+static iree_status_t iree_tokenizer_unigram_entry_field(
+    void* user_data, iree_host_size_t index, iree_json_value_type_t type,
+    iree_string_view_t value) {
+  iree_tokenizer_unigram_entry_t* fields = user_data;
+  if (index == 0 && type == IREE_JSON_VALUE_TYPE_STRING) {
+    fields->token = value;
+  } else if (index == 1 && type == IREE_JSON_VALUE_TYPE_NUMBER) {
+    fields->score = value;
+  } else {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "expected [string, number], invalid field %" PRIhsz,
+                            index);
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t iree_tokenizer_parse_unigram_entry(
+    iree_tokenizer_unigram_vocab_parse_context_t* context,
+    iree_json_value_type_t type, iree_string_view_t value) {
+  iree_tokenizer_unigram_entry_t fields = {0};
+  if (type == IREE_JSON_VALUE_TYPE_ARRAY) {
+    IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
+        value, iree_tokenizer_unigram_entry_field, &fields));
+  }
+  if (!fields.score.size) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "expected a [string, number] pair");
+  }
+
+  // Tiny scores may round to signed zero. Only finite binary64 scores
+  // participate in comparisons and the unknown-token penalty.
+  double score;
+  IREE_RETURN_IF_ERROR(iree_json_parse_double(fields.score, &score));
+  if (!isfinite(score)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "expected a finite Unigram score");
+  }
+  iree_string_view_t text;
+  IREE_RETURN_IF_ERROR(iree_tokenizer_model_json_unescape(
+      fields.token, context->scratch, &text));
+  if (score < context->minimum_score) {
+    context->minimum_score = score;
+  }
+  // Original tokens are appended in array order before any added tokens.
+  return iree_tokenizer_vocab_builder_add_token(context->builder, text, score,
+                                                IREE_TOKENIZER_TOKEN_ATTR_NONE);
+}
+
 static iree_status_t iree_tokenizer_unigram_vocab_entry_visitor(
     void* user_data, iree_host_size_t index, iree_json_value_type_t type,
     iree_string_view_t value) {
-  iree_tokenizer_unigram_vocab_parse_context_t* context =
-      (iree_tokenizer_unigram_vocab_parse_context_t*)user_data;
-
-  if (type != IREE_JSON_VALUE_TYPE_ARRAY) {
-    context->status =
-        iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                         "Unigram vocab entry at index %" PRIhsz
-                         " is not an array (expected [token, score])",
-                         index);
-    return iree_status_from_code(IREE_STATUS_CANCELLED);
-  }
-
-  // Get token string (element 0).
-  iree_string_view_t token_json = iree_string_view_empty();
-  iree_status_t status = iree_json_array_get(value, 0, &token_json);
+  iree_tokenizer_unigram_vocab_parse_context_t* context = user_data;
+  iree_status_t status =
+      iree_tokenizer_parse_unigram_entry(context, type, value);
   if (!iree_status_is_ok(status)) {
     context->status = iree_status_annotate_f(
-        status, "Unigram vocab entry at index %" PRIhsz " missing token",
-        index);
+        status, "Unigram vocab entry at index %" PRIhsz, index);
     return iree_status_from_code(IREE_STATUS_CANCELLED);
   }
-
-  // Unescape the token string.
-  iree_string_view_t token_text = iree_string_view_empty();
-  status = iree_tokenizer_model_json_unescape(token_json, context->scratch,
-                                              &token_text);
-  if (!iree_status_is_ok(status)) {
-    context->status = iree_status_annotate_f(
-        status, "Unigram vocab entry at index %" PRIhsz " unescape failed",
-        index);
-    return iree_status_from_code(IREE_STATUS_CANCELLED);
-  }
-
-  // Get score (element 1).
-  iree_string_view_t score_json = iree_string_view_empty();
-  status = iree_json_array_get(value, 1, &score_json);
-  if (!iree_status_is_ok(status)) {
-    context->status = iree_status_annotate_f(
-        status, "Unigram vocab entry at index %" PRIhsz " missing score",
-        index);
-    return iree_status_from_code(IREE_STATUS_CANCELLED);
-  }
-
-  // Preserve the serialized score precision through path selection.
-  double score_value = 0.0;
-  status = iree_json_parse_double(score_json, &score_value);
-  if (!iree_status_is_ok(status)) {
-    context->status = iree_status_annotate_f(
-        status, "Unigram vocab entry at index %" PRIhsz " invalid score",
-        index);
-    return iree_status_from_code(IREE_STATUS_CANCELLED);
-  }
-
-  if (score_value < context->minimum_score) {
-    context->minimum_score = score_value;
-  }
-
-  // Add token with index as ID and parsed score.
-  context->status = iree_tokenizer_vocab_builder_add_token_with_id(
-      context->builder, (int32_t)index, token_text, score_value,
-      IREE_TOKENIZER_TOKEN_ATTR_NONE);
-  return iree_status_is_ok(context->status)
-             ? iree_ok_status()
-             : iree_status_from_code(IREE_STATUS_CANCELLED);
-}
-
-// Parses Unigram vocab array into a vocab builder.
-static iree_status_t iree_tokenizer_parse_unigram_vocab_array(
-    iree_string_view_t vocab_json, iree_tokenizer_vocab_builder_t* builder,
-    iree_string_builder_t* scratch, double* out_minimum_score) {
-  iree_tokenizer_unigram_vocab_parse_context_t context = {
-      .builder = builder,
-      .minimum_score = DBL_MAX,
-      .scratch = scratch,
-  };
-
-  iree_status_t status = iree_json_enumerate_array_typed(
-      vocab_json, iree_tokenizer_unigram_vocab_entry_visitor, &context);
-  status = iree_status_join(context.status, status);
-
-  if (iree_status_is_ok(status)) {
-    *out_minimum_score = context.minimum_score;
-  }
-  return status;
+  context->token_count = index + 1;
+  return iree_ok_status();
 }
 
 iree_status_t iree_tokenizer_huggingface_parse_unigram_model(
@@ -921,100 +975,71 @@ iree_status_t iree_tokenizer_huggingface_parse_unigram_model(
   *out_vocab = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  // Validate allowed keys.
+  iree_tokenizer_unigram_fields_t fields = {
+      .unknown_id = IREE_TOKENIZER_TOKEN_ID_INVALID,
+  };
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0,
-      iree_json_validate_object_keys(model_json, kUnigramAllowedKeys,
-                                     IREE_ARRAYSIZE(kUnigramAllowedKeys)),
-      "in Unigram model object");
-
-  // Look up vocab array.
-  iree_string_view_t vocab_json = iree_string_view_empty();
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0,
-      iree_json_lookup_object_value(model_json, IREE_SV("vocab"), &vocab_json),
-      "Unigram model missing vocab");
-
-  // Parse unk_id (integer index into vocab array, or null/-1 for none).
-  int64_t unk_id_raw = -1;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_json_try_lookup_int64(model_json, IREE_SV("unk_id"), -1,
-                                     &unk_id_raw));
-  iree_tokenizer_token_id_t unk_token_id =
-      (unk_id_raw >= 0 && unk_id_raw <= INT32_MAX)
-          ? (iree_tokenizer_token_id_t)unk_id_raw
-          : IREE_TOKENIZER_TOKEN_ID_INVALID;
-
-  // Parse byte_fallback (default true for SentencePiece compatibility).
-  bool byte_fallback = true;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_json_try_lookup_bool(model_json, IREE_SV("byte_fallback"), true,
-                                    &byte_fallback));
-
-  // Resources that need cleanup.
-  iree_tokenizer_vocab_builder_t* builder = NULL;
-  iree_tokenizer_vocab_t* vocab = NULL;
-  iree_tokenizer_model_t* model = NULL;
-  iree_string_builder_t scratch;
-  iree_string_builder_initialize(allocator, &scratch);
-
-  // Estimate capacity and create builder.
-  iree_host_size_t capacity =
-      iree_tokenizer_huggingface_estimate_vocab_capacity(vocab_json.size);
-  iree_status_t status =
-      iree_tokenizer_vocab_builder_allocate(capacity, allocator, &builder);
-
-  double minimum_score = 0.0;
-  // Parse vocab array into builder.
-  if (iree_status_is_ok(status)) {
-    status = iree_tokenizer_parse_unigram_vocab_array(vocab_json, builder,
-                                                      &scratch, &minimum_score);
+      z0, iree_json_enumerate_object_typed(
+              model_json, iree_tokenizer_unigram_field, &fields));
+  if (!fields.vocab.data) {
+    IREE_RETURN_AND_END_ZONE(
+        z0,
+        iree_make_status(IREE_STATUS_NOT_FOUND, "Unigram model missing vocab"));
   }
 
+  iree_tokenizer_vocab_builder_t* builder = NULL;
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0,
+      iree_tokenizer_vocab_builder_allocate(
+          iree_tokenizer_huggingface_estimate_vocab_capacity(fields.vocab.size),
+          allocator, &builder));
+  iree_string_builder_t scratch;
+  iree_string_builder_initialize(allocator, &scratch);
+  iree_tokenizer_unigram_vocab_parse_context_t context = {
+      .builder = builder,
+      .minimum_score = DBL_MAX,
+      .scratch = &scratch,
+  };
+  iree_status_t status = iree_json_enumerate_array_typed(
+      fields.vocab, iree_tokenizer_unigram_vocab_entry_visitor, &context);
+  status = iree_status_join(context.status, status);
+  iree_string_builder_deinitialize(&scratch);
+
+  // The unknown ID indexes the original scored array. Added tokens may
+  // extend the ID range and leave unused slots in it.
+  if (iree_status_is_ok(status) &&
+      (fields.unknown_id < IREE_TOKENIZER_TOKEN_ID_INVALID ||
+       fields.unknown_id >= (int64_t)context.token_count)) {
+    status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "Unigram unk_id %" PRId64
+                              " is outside the original %" PRIhsz " tokens",
+                              fields.unknown_id, context.token_count);
+  }
   if (iree_status_is_ok(status)) {
     status = iree_tokenizer_apply_added_tokens(builder, added_tokens);
   }
-
-  // Set UNK special token if valid.
   if (iree_status_is_ok(status) &&
-      unk_token_id != IREE_TOKENIZER_TOKEN_ID_INVALID) {
+      fields.unknown_id != IREE_TOKENIZER_TOKEN_ID_INVALID) {
     status = iree_tokenizer_vocab_builder_set_special_token(
-        builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, (int32_t)unk_token_id);
+        builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, (int32_t)fields.unknown_id);
   }
-
-  // Build final vocab.
+  iree_tokenizer_vocab_t* vocab = NULL;
   if (iree_status_is_ok(status)) {
     status = iree_tokenizer_vocab_builder_build(builder, &vocab);
-    if (iree_status_is_ok(status)) {
-      builder = NULL;  // Consumed by build on success.
-    }
+  }
+  if (!iree_status_is_ok(status)) {
+    iree_tokenizer_vocab_builder_free(builder);
+    IREE_RETURN_AND_END_ZONE(z0, status);
   }
 
-  // Character-level unknown transitions use the original model's minimum score.
-  double unk_score = minimum_score - 10.0;
-
-  // Map flags.
-  iree_tokenizer_unigram_flags_t flags = IREE_TOKENIZER_UNIGRAM_FLAG_NONE;
-  if (!byte_fallback) {
-    flags |= IREE_TOKENIZER_UNIGRAM_FLAG_NO_BYTE_FALLBACK;
-  }
-
-  // Allocate Unigram model.
+  status = iree_tokenizer_unigram_model_allocate(
+      vocab, (iree_tokenizer_token_id_t)fields.unknown_id,
+      context.minimum_score - 10.0, fields.flags, allocator, out_model);
   if (iree_status_is_ok(status)) {
-    status = iree_tokenizer_unigram_model_allocate(
-        vocab, unk_token_id, unk_score, flags, allocator, &model);
-  }
-
-  if (iree_status_is_ok(status)) {
-    *out_model = model;
     *out_vocab = vocab;
   } else {
-    iree_tokenizer_model_free(model);
     iree_tokenizer_vocab_free(vocab);
-    iree_tokenizer_vocab_builder_free(builder);
   }
-
-  iree_string_builder_deinitialize(&scratch);
   IREE_TRACE_ZONE_END(z0);
   return status;
 }

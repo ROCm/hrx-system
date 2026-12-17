@@ -108,10 +108,10 @@ iree_status_t iree_tokenizer_huggingface_parse_wordpiece_model(
 // Parses a Unigram (SentencePiece) model section from HuggingFace
 // tokenizer.json.
 //
-// The Unigram model contains:
-//   - vocab: Array of [token_string, score] tuples
-//   - unk_id: Index of UNK token in vocab (default -1 for none)
-//   - byte_fallback: Whether to use <0xXX> tokens for unknowns (default true)
+// The Unigram model contains scored tokens in ID order. Each vocabulary
+// entry is a [string, number] pair with a finite binary64 score. The optional
+// unk_id indexes this original array. An omitted, null, or -1 index disables
+// the unknown token. Byte fallback for unknowns is enabled by default.
 //
 // Parses a Unigram model from |model_json| (the "model" section, not the full
 // file), using |added_tokens| for special token marking. On success,
