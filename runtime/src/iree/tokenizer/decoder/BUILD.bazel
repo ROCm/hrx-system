@@ -310,6 +310,7 @@ iree_runtime_cc_fuzz(
     deps = [
         ":byte_level",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:unicode",
     ],
 )
 

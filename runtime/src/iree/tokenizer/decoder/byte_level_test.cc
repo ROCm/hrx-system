@@ -595,5 +595,48 @@ TEST_F(ByteLevelDecoderTest, NotStateless) {
       << "ByteLevel should be STATELESS_EXCEPT_PARTIAL_UTF8 for pre-decode";
 }
 
+TEST_F(ByteLevelDecoderTest, CompleteSpellingNeedsNoLookaheadStorage) {
+  const std::string tail(IREE_TOKENIZER_BYTE_LEVEL_LOOKAHEAD - 1, 'x');
+  EXPECT_EQ(ProcessAndFinalize(decoder(), {"Ġ" + tail}, false), " " + tail);
+}
+
+TEST(ByteLevelTextTest, LastScalarCanMakeTheWholeStringLiteral) {
+  testing::ScopedNormalizer transform;
+  IREE_ASSERT_OK(iree_tokenizer_decoder_byte_level_allocate_text_transform(
+      iree_allocator_system(), transform.put()));
+  testing::TestWithAllChunkSizes(transform.get(), "aĠÃ©", "a é", true);
+  testing::TestWithAllChunkSizes(transform.get(), "aĠÃ©☺", "aĠÃ©☺", false);
+}
+
+TEST(ByteLevelTextTest, OnlyUndecidedBytesCountAgainstLookahead) {
+  testing::ScopedNormalizer transform;
+  IREE_ASSERT_OK(iree_tokenizer_decoder_byte_level_allocate_text_transform(
+      iree_allocator_system(), transform.put()));
+  const std::string marker = "Ġ";
+  const std::string tail(IREE_TOKENIZER_BYTE_LEVEL_LOOKAHEAD - marker.size(),
+                         'x');
+  const std::string full = marker + tail;
+  const std::string identity(IREE_TOKENIZER_BYTE_LEVEL_LOOKAHEAD + 1, 'y');
+  EXPECT_EQ(testing::ProcessAndFinalize(transform.get(), identity + full, true),
+            identity + " " + tail);
+  const std::string literal = full + "☺" + identity;
+  EXPECT_EQ(testing::ProcessChunkedAndFinalize(transform.get(), literal,
+                                               full.size(), false),
+            literal);
+
+  testing::ScopedNormalizerState state(transform.get());
+  iree_host_size_t consumed, written;
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+      state.get(), iree_make_string_view(full.data(), full.size()),
+      {nullptr, 0}, IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+  EXPECT_EQ(consumed, full.size());
+  EXPECT_EQ(written, 0u);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_tokenizer_normalizer_state_process(
+          state.get(), IREE_SV("x"), {nullptr, 0},
+          IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+}
+
 }  // namespace
 }  // namespace iree::tokenizer

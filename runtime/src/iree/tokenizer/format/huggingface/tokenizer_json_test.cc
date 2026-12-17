@@ -944,6 +944,8 @@ TEST_F(TokenizerJsonTest, FusedDecoderFamilyUsesOneLogicalString) {
     // Exact final UTF-8 output from the reference composition.
     const char* expected;
   };
+  constexpr char kByteLevel[] =
+      R"({"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false})";
   const Case cases[] = {
       {R"({"type":"Metaspace","replacement":"\u2581","prepend_scheme":"always"})",
        {1, 2},
@@ -976,15 +978,10 @@ TEST_F(TokenizerJsonTest, FusedDecoderFamilyUsesOneLogicalString) {
         {"type":"Strip","content":" ","start":1,"stop":0}]})",
        {6, 20},
        ""},
-      {R"({"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false})",
-       {10, 11},
-       "é"},
-      {R"({"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false})",
-       {10},
-       "�"},
-      {R"({"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false})",
-       {18, 19},
-       " Good day"},
+      {kByteLevel, {10, 11}, "é"},
+      {kByteLevel, {10}, "�"},
+      {kByteLevel, {18, 19}, " Good day"},
+      {kByteLevel, {18, 19, 1}, "ĠGoodĠday▁Good"},
   };
   const std::string prefix = R"({
     "model":{"type":"BPE","vocab":{

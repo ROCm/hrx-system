@@ -476,6 +476,21 @@ TEST_F(SequenceDecoderTest, MatchesSpanFragmentsOfOneString) {
   TestLimitedOutputCapacity(decoder.get(), tokens, expected, 1);
 }
 
+TEST_F(SequenceDecoderTest, ByteLevelResolvesEachByteRunSeparately) {
+  std::vector<ScopedDecoder> children(2);
+  IREE_ASSERT_OK(iree_tokenizer_decoder_byte_fallback_allocate(
+      iree_allocator_system(), children[0].put()));
+  IREE_ASSERT_OK(iree_tokenizer_decoder_byte_level_allocate(
+      iree_allocator_system(), children[1].put()));
+  auto decoder = CreateSequence(std::move(children));
+  // A literal space makes the first run "Ġ " literal. The second run
+  // maps "Ġ" to a space. The smiley belongs to a separate string.
+  const std::vector<std::string> tokens = {"<0xC4>", "<0xA0>", "<0x20>", "",
+                                           "<0xC4>", "<0xA0>", "☺"};
+  TestWithAllBatchSizes(decoder.get(), tokens, "Ġ  ☺", false);
+  TestLimitedOutputCapacity(decoder.get(), tokens, "Ġ  ☺", 3);
+}
+
 TEST_F(SequenceDecoderTest, StripsEachTransformedStringSeparately) {
   std::vector<ScopedDecoder> children(2);
   IREE_ASSERT_OK(iree_tokenizer_decoder_replace_allocate(
