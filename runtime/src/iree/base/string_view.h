@@ -268,7 +268,7 @@ static inline bool iree_string_view_starts_with_char(iree_string_view_t value,
 IREE_API_EXPORT bool iree_string_view_consume_suffix(iree_string_view_t* value,
                                                      iree_string_view_t suffix);
 
-// Removes leading and trailing whitespace.
+// Removes leading and trailing ASCII whitespace.
 IREE_API_EXPORT iree_string_view_t
 iree_string_view_trim(iree_string_view_t value);
 
@@ -336,14 +336,15 @@ IREE_API_EXPORT bool iree_string_view_atoi_uint64(iree_string_view_t value,
 
 // Parses a floating-point number from the entire trimmed |value|.
 //
-// Decimal values and special values use the C floating-point spelling. C99
-// hexadecimal values require a `0x` prefix and `p` binary exponent, such as
-// `-0x1.8p+2`. Hexadecimal values are rounded directly to the destination type
-// with round-to-nearest-even semantics. Overflow and underflow are successful
-// parses that produce the corresponding infinity or signed zero.
+// Accepts C decimal and special values and C99 hexadecimal values with a
+// `0x` prefix and `p` exponent, such as `-0x1.8p+2`. A numeric NaN tag
+// supplies the payload bits. Conversion is allocation-free, uses a period
+// regardless of locale, and rounds directly to the destination format with
+// ties to even. Overflow and underflow are successful parses that produce
+// the corresponding infinity or signed zero.
 //
 // Returns false without modifying |out_value| if |value| is empty, malformed,
-// contains trailing characters, or exceeds the bounded decimal parser storage.
+// or contains trailing characters.
 IREE_API_EXPORT bool iree_string_view_atof(iree_string_view_t value,
                                            float* out_value);
 IREE_API_EXPORT bool iree_string_view_atod(iree_string_view_t value,

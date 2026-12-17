@@ -6,6 +6,7 @@
 
 #include "iree/tokenizer/vocab/vocab_builder.h"
 
+#include <cstring>
 #include <string>
 
 #include "iree/testing/gtest.h"
@@ -93,21 +94,21 @@ TEST(VocabBuilderTest, MultipleTokens) {
 }
 
 TEST(VocabBuilderTest, ScoresSurviveGrowthAndSorting) {
-  // Exercise all-zero scores and the first nonzero score both within existing
-  // capacity and on a growth boundary. Explicit IDs also introduce sparse gaps.
+  // Cover implicit zeros, an explicit negative zero, and the first nonzero
+  // score both within existing capacity and on a growth boundary.
   for (bool explicit_ids : {false, true}) {
-    for (int score_position : {-1, 8, 32}) {
+    for (int score_position : {-1, 0, 8, 32}) {
       SCOPED_TRACE(explicit_ids);
       SCOPED_TRACE(score_position);
       constexpr int kCount = 35;
-      constexpr double kScore = -2.00000001;
+      const double explicit_score = score_position == 0 ? -0.0 : -2.00000001;
       iree_tokenizer_vocab_builder_t* builder = nullptr;
       IREE_ASSERT_OK(iree_tokenizer_vocab_builder_allocate(
           4, iree_allocator_system(), &builder));
       for (int i = 0; i < kCount; ++i) {
         std::string text = "token" + std::to_string(i);
         auto view = iree_make_string_view(text.data(), text.size());
-        double score = i == score_position ? kScore : 0.0;
+        double score = i == score_position ? explicit_score : 0.0;
         if (explicit_ids) {
           IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_with_id(
               builder, 2 * (kCount - i - 1), view, score,
@@ -125,8 +126,9 @@ TEST(VocabBuilderTest, ScoresSurviveGrowthAndSorting) {
         EXPECT_EQ(iree_tokenizer_vocab_lookup(
                       vocab, iree_make_string_view(text.data(), text.size())),
                   id);
-        EXPECT_EQ(iree_tokenizer_vocab_token_score(vocab, id),
-                  i == score_position ? kScore : 0.0);
+        const double score = iree_tokenizer_vocab_token_score(vocab, id);
+        const double expected = i == score_position ? explicit_score : 0.0;
+        EXPECT_EQ(std::memcmp(&score, &expected, sizeof(score)), 0) << id;
         if (explicit_ids && id > 0) {
           EXPECT_EQ(iree_tokenizer_vocab_token_score(vocab, id - 1), 0.0);
         }

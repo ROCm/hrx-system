@@ -7,7 +7,9 @@
 #include "iree/base/internal/json.h"
 
 #include <cstring>
+#include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "iree/testing/gtest.h"
@@ -94,25 +96,29 @@ TEST(JsonConsumeNumberTest, ScientificPositiveExp) {
 }
 
 TEST(JsonConsumeNumberTest, TrailingContent) {
-  iree_string_view_t str = IREE_SV("123, more");
+  iree_string_view_t str = IREE_SV("-1.25E+03, more");
   iree_string_view_t value;
   IREE_ASSERT_OK(iree_json_consume_number(&str, &value));
-  EXPECT_SV_EQ(value, IREE_SV("123"));
+  EXPECT_SV_EQ(value, IREE_SV("-1.25E+03"));
   EXPECT_SV_EQ(str, IREE_SV(", more"));
+
+  str = IREE_SV("01");
+  IREE_ASSERT_OK(iree_json_consume_number(&str, &value));
+  EXPECT_SV_EQ(value, IREE_SV("0"));
+  EXPECT_SV_EQ(str, IREE_SV("1"));
 }
 
-TEST(JsonConsumeNumberTest, Empty) {
-  iree_string_view_t str = IREE_SV("");
-  iree_string_view_t value;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        iree_json_consume_number(&str, &value));
-}
-
-TEST(JsonConsumeNumberTest, JustMinus) {
-  iree_string_view_t str = IREE_SV("-");
-  iree_string_view_t value;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        iree_json_consume_number(&str, &value));
+TEST(JsonConsumeNumberTest, MissingDigitsLeaveInputUntouched) {
+  for (const char* text :
+       {"", "-", "+1", "-.5", "0.", "1.e1", "1e", "1e+]", "1.5E--3"}) {
+    SCOPED_TRACE(text);
+    iree_string_view_t str = iree_make_cstring_view(text);
+    iree_string_view_t value = IREE_SV("unchanged");
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_json_consume_number(&str, &value));
+    EXPECT_SV_EQ(str, iree_make_cstring_view(text));
+    EXPECT_SV_EQ(value, IREE_SV("unchanged"));
+  }
 }
 
 //===----------------------------------------------------------------------===//
@@ -1350,34 +1356,78 @@ TEST(JsonParseUint64Test, Negative) {
                         iree_json_parse_uint64(IREE_SV("-1"), &value));
 }
 
-TEST(JsonParseDoubleTest, Integer) {
-  double value;
-  IREE_ASSERT_OK(iree_json_parse_double(IREE_SV("123"), &value));
-  EXPECT_DOUBLE_EQ(value, 123.0);
+TEST(JsonParseDoubleTest, RoundsEquivalentSpellingsIdentically) {
+  const struct {
+    // Complete JSON number.
+    const char* text;
+    // Nearest binary64 encoding, including the sign of zero.
+    double expected;
+  } cases[] = {
+      {"123", 123.0},
+      {"3.14", 3.14},
+      {"-2.5", -2.5},
+      {"1.5e10", 1.5e10},
+      {"1e-5", 1e-5},
+      {"-0.7", -0.7},
+      {"-7E-1", -0.7},
+      {"-0.000000000000000002", -2e-18},
+      {"-2e-18", -2e-18},
+      {"1000000000000000000", 1e18},
+      {"1e+18", 1e18},
+      {"18446744073709551616.0", 0x1p64},
+      {"-3.649247407913208", -3.649247407913208},
+      {"-3.9033992290496826", -3.9033992290496826},
+      {"-0.00e9999", -0.0},
+      {"5e-324", 0x1p-1074},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(test.text);
+    double value;
+    IREE_ASSERT_OK(
+        iree_json_parse_double(iree_make_cstring_view(test.text), &value));
+    EXPECT_EQ(std::memcmp(&value, &test.expected, sizeof(value)), 0);
+  }
 }
 
-TEST(JsonParseDoubleTest, Float) {
+TEST(JsonParseDoubleTest, RangePolicyPreservesZeroAndSubnormals) {
+  const double infinity = std::numeric_limits<double>::infinity();
+  for (const auto& [text, expected] :
+       {std::pair{"1.7976931348623159e308", infinity},
+        std::pair{"-1e999", -infinity}, std::pair{"2e-324", 0.0},
+        std::pair{"-1e-999", -0.0}}) {
+    SCOPED_TRACE(text);
+    double value = 42;
+    auto number = iree_make_cstring_view(text);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                          iree_json_parse_double_in_range(number, &value));
+    EXPECT_EQ(value, 42);
+    IREE_ASSERT_OK(iree_json_parse_double(number, &value));
+    EXPECT_EQ(std::memcmp(&value, &expected, sizeof(value)), 0);
+  }
   double value;
-  IREE_ASSERT_OK(iree_json_parse_double(IREE_SV("3.14"), &value));
-  EXPECT_NEAR(value, 3.14, 0.001);
+  IREE_ASSERT_OK(iree_json_parse_double_in_range(IREE_SV("-0e999"), &value));
+  const double negative_zero = -0.0;
+  EXPECT_EQ(std::memcmp(&value, &negative_zero, sizeof(value)), 0);
+  IREE_ASSERT_OK(iree_json_parse_double_in_range(IREE_SV("3e-324"), &value));
+  EXPECT_EQ(value, std::numeric_limits<double>::denorm_min());
 }
 
-TEST(JsonParseDoubleTest, Negative) {
-  double value;
-  IREE_ASSERT_OK(iree_json_parse_double(IREE_SV("-2.5"), &value));
-  EXPECT_DOUBLE_EQ(value, -2.5);
-}
-
-TEST(JsonParseDoubleTest, Scientific) {
-  double value;
-  IREE_ASSERT_OK(iree_json_parse_double(IREE_SV("1.5e10"), &value));
-  EXPECT_DOUBLE_EQ(value, 1.5e10);
-}
-
-TEST(JsonParseDoubleTest, NegativeExponent) {
-  double value;
-  IREE_ASSERT_OK(iree_json_parse_double(IREE_SV("1e-5"), &value));
-  EXPECT_DOUBLE_EQ(value, 1e-5);
+TEST(JsonParseDoubleTest, RequiresOneCompleteJsonNumber) {
+  for (const char* text :
+       {"", "-", "00", "-01.5", "+1", " 1", "1 ", ".5", "1.", "1.e1", "1e+",
+        "1e--5", "0,1", "0x1p2", "-NaN", "Inf", "1e999x"}) {
+    SCOPED_TRACE(text);
+    double value = 42;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_json_parse_double(iree_make_cstring_view(text), &value));
+    EXPECT_EQ(value, 42);
+  }
+  double value = 42;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_json_parse_double(iree_make_string_view("0\0e1", 4), &value));
+  EXPECT_EQ(value, 42);
 }
 
 //===----------------------------------------------------------------------===//

@@ -340,9 +340,15 @@ iree_status_t iree_json_parse_int64(iree_string_view_t value, int64_t* out);
 // Returns error for negative numbers, floats, or out-of-range values.
 iree_status_t iree_json_parse_uint64(iree_string_view_t value, uint64_t* out);
 
-// Parses a JSON number as a double-precision float.
-// Handles integers, decimals, and scientific notation.
+// Rounds one complete JSON number to binary64, nearest with ties to even.
+// Overflow and underflow yield signed infinity and signed zero, respectively.
+// Invalid syntax leaves |out| unchanged.
 iree_status_t iree_json_parse_double(iree_string_view_t value, double* out);
+
+// As above, but returns OUT_OF_RANGE if a nonzero number rounds to zero or
+// infinity. Subnormals and signed zero are valid. Errors leave |out| unchanged.
+iree_status_t iree_json_parse_double_in_range(iree_string_view_t value,
+                                              double* out);
 
 // Parses a JSON boolean ("true" or "false") to a bool.
 // Returns error for any other value including "null".

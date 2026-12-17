@@ -46,7 +46,7 @@ struct iree_tokenizer_vocab_builder_t {
   void* token_slab;
   // Slab token array in insertion order until sorting by explicit ID.
   iree_tokenizer_token_t* tokens;
-  // Slab score array, or NULL while all supplied scores are zero.
+  // Slab score array, or NULL while all supplied scores are positive zero.
   double* scores;
   // Number of initialized token entries.
   iree_host_size_t token_count;
@@ -140,7 +140,7 @@ static iree_status_t iree_tokenizer_vocab_builder_require_mutable_tokens(
 }
 
 // Ensures token arrays have capacity for at least |min_capacity| tokens.
-// Materializes scores only when needed; absent scores are implicitly zero.
+// Absent scores are implicitly positive zero.
 // Tokens and scores are stored in a single slab.
 // The optional ID index uses the same capacity as the token slab.
 static iree_status_t iree_tokenizer_vocab_builder_reserve_tokens(
@@ -382,9 +382,12 @@ iree_status_t iree_tokenizer_vocab_builder_add_token_with_id(
                             "vocabulary size limit exceeded");
   }
 
-  // Ensure capacity for one more token.
+  // Only positive zero has the same bits as an absent score. An explicit
+  // negative zero must survive regardless of where it appears in the input.
+  uint64_t score_bits;
+  memcpy(&score_bits, &score, sizeof(score_bits));
   IREE_RETURN_IF_ERROR(iree_tokenizer_vocab_builder_reserve_tokens(
-      builder, builder->token_count + 1, /*needs_scores=*/score != 0.0));
+      builder, builder->token_count + 1, /*needs_scores=*/score_bits != 0));
 
   // Ensure capacity for the string (always reserve at least 1 byte to avoid
   // NULL string_data when all tokens are empty strings).

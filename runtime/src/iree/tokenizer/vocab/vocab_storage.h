@@ -27,7 +27,7 @@ struct iree_tokenizer_vocab_t {
   void* token_slab;
   // Slab token array indexed by ID; sparse gap slots have ATTR_UNUSED set.
   iree_tokenizer_token_t* tokens;
-  // Slab score array indexed by ID, or NULL when every score is zero.
+  // Slab score array indexed by ID, or NULL when every score is positive zero.
   double* scores;
   // Actual number of tokens (excludes gaps).
   iree_host_size_t token_count;

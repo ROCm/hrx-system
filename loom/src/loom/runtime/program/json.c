@@ -218,39 +218,21 @@ static iree_status_t loom_runtime_json_parse_number(
   }
   iree_const_byte_span_t bytes = iree_const_byte_span_empty();
   IREE_RETURN_IF_ERROR(iree_vm_buffer_map_read(input, offset, length, &bytes));
-  iree_string_view_t cursor =
+  iree_string_view_t text =
       iree_make_string_view((const char*)bytes.data, bytes.data_length);
-  iree_string_view_t number;
-  IREE_RETURN_IF_ERROR(iree_json_consume_number(&cursor, &number));
-  if (cursor.size) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "trailing JSON number input");
-  }
   uint64_t bits = 0;
   if (floating_point) {
-    double value = 0;
-    if (!iree_string_view_atod(number, &value)) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "JSON number cannot be represented as F64");
-    }
-    if (!isfinite(value)) {
-      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                              "JSON number overflows F64");
-    }
-    if (value == 0.0) {
-      // A nonzero significand must not silently become a zero-valued policy,
-      // such as disabling sampling when a positive temperature underflows.
-      for (iree_host_size_t i = 0;
-           i < number.size && number.data[i] != 'e' && number.data[i] != 'E';
-           ++i) {
-        if (number.data[i] >= '1' && number.data[i] <= '9') {
-          return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                  "JSON number underflows F64");
-        }
-      }
-    }
+    // Rounding a nonzero request control to zero could disable sampling.
+    double value;
+    IREE_RETURN_IF_ERROR(iree_json_parse_double_in_range(text, &value));
     memcpy(&bits, &value, sizeof(bits));
   } else {
+    iree_string_view_t number;
+    IREE_RETURN_IF_ERROR(iree_json_consume_number(&text, &number));
+    if (text.size) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "trailing JSON number input");
+    }
     int64_t value = 0;
     IREE_RETURN_IF_ERROR(iree_json_parse_int64(number, &value));
     bits = (uint64_t)value;

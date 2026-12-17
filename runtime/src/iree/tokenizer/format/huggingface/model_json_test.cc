@@ -6,6 +6,8 @@
 
 #include "iree/tokenizer/format/huggingface/model_json.h"
 
+#include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -1045,6 +1047,103 @@ TEST_F(ModelJsonTest, AutoDetectUnigram) {
   EXPECT_NE(model_, nullptr);
   EXPECT_NE(vocab_, nullptr);
   EXPECT_EQ(iree_tokenizer_vocab_token_count(vocab_), 3u);
+}
+
+TEST_F(ModelJsonTest, UnigramPreservesFiniteScoreBits) {
+  const char* json = R"({
+    "type": "Unigram",
+    "unk_id": 0,
+    "vocab": [["<unk>", 0e999], ["", -0.0], ["tiny", -1e-999],
+              ["subnormal", 5e-324], ["largest", 1.7976931348623158e308],
+              ["null", -3.649247407913208]]
+  })";
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_model(
+      iree_make_cstring_view(json), &added_tokens_,
+      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_, &model_,
+      &vocab_));
+  const double scores[] = {0.0,
+                           -0.0,
+                           -0.0,
+                           std::numeric_limits<double>::denorm_min(),
+                           std::numeric_limits<double>::max(),
+                           -3.649247407913208};
+  ASSERT_EQ(iree_tokenizer_vocab_token_count(vocab_), IREE_ARRAYSIZE(scores));
+  for (size_t i = 0; i < IREE_ARRAYSIZE(scores); ++i) {
+    const double score =
+        iree_tokenizer_vocab_token_score(vocab_, static_cast<int32_t>(i));
+    EXPECT_EQ(std::memcmp(&score, &scores[i], sizeof(score)), 0) << i;
+  }
+  EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab_, IREE_SV("")), 1);
+  EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab_, IREE_SV("null")), 5);
+}
+
+TEST_F(ModelJsonTest, UnigramRequiresStringAndFiniteNumberPairs) {
+  for (const char* entry :
+       {R"(["a","-1"])", R"(["a",null])", R"(["a",true])", R"(["a",[1]])",
+        R"(["a",1e999])", R"(["a",-1e999])", R"(["a",1.7976931348623159e308])",
+        R"([7,1])", R"([null,1])", R"([false,1])", R"([{},1])", R"(["a",0,2])",
+        R"(["a"])", "[]", "null", R"("[]")"}) {
+    SCOPED_TRACE(entry);
+    const std::string json =
+        std::string(R"({"type":"Unigram","unk_id":0,"vocab":[["<unk>",0],)") +
+        entry + "]}";
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_huggingface_parse_model(
+            iree_make_string_view(json.data(), json.size()), &added_tokens_,
+            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_,
+            &model_, &vocab_));
+    ASSERT_EQ(model_, nullptr);
+    ASSERT_EQ(vocab_, nullptr);
+  }
+}
+
+TEST_F(ModelJsonTest, UnigramRequiresTypedUniqueFields) {
+  for (const char* json : {
+           R"({"type":"Unigram","vocab":"[]"})",
+           R"({"type":"Unigram","vocab":[],"vocab":[["a",0]]})",
+           R"({"type":"Unigram","unk_id":"0","vocab":[["a",0]]})",
+           R"({"type":"Unigram","unk_id":null,"unk_id":0,"vocab":[["a",0]]})",
+           R"({"type":"Unigram","byte_fallback":"true","vocab":[["a",0]]})",
+       }) {
+    SCOPED_TRACE(json);
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_huggingface_parse_model(
+            iree_make_cstring_view(json), nullptr,
+            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_,
+            &model_, &vocab_));
+    ASSERT_EQ(model_, nullptr);
+    ASSERT_EQ(vocab_, nullptr);
+  }
+  // Infer the model type from unk_id. The -1 sentinel disables unknowns.
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_model(
+      IREE_SV(R"({"vocab":[["a",0]],"unk_id":-1,"byte_fallback":null})"),
+      nullptr, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_,
+      &model_, &vocab_));
+  EXPECT_EQ(iree_tokenizer_vocab_special_ids(vocab_).unk, -1);
+}
+
+TEST_F(ModelJsonTest, UnigramUnknownIdMustNameAnOriginalToken) {
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens_json(
+      IREE_SV(R"({"added_tokens":[{"id":2,"content":"?","special":true,
+        "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}]})"),
+      allocator_, &added_tokens_));
+  // Only ID 0 belongs to the model. ID 1 is a hole and ID 2 is added-only.
+  for (const char* id : {"1", "2", "-2", "2147483648"}) {
+    SCOPED_TRACE(id);
+    const std::string json =
+        std::string(R"({"type":"Unigram","vocab":[["a",0]],"unk_id":)") + id +
+        "}";
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_OUT_OF_RANGE,
+        iree_tokenizer_huggingface_parse_model(
+            iree_make_string_view(json.data(), json.size()), &added_tokens_,
+            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_,
+            &model_, &vocab_));
+    ASSERT_EQ(model_, nullptr);
+    ASSERT_EQ(vocab_, nullptr);
+  }
 }
 
 TEST_F(ModelJsonTest, AutoDetectUnknownType) {

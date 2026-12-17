@@ -6,7 +6,6 @@
 
 #include "iree/base/string_view.h"
 
-#include <ctype.h>
 #include <errno.h>
 #include <float.h>
 #include <limits.h>
@@ -14,6 +13,7 @@
 #include <string.h>
 
 #include "iree/base/api.h"
+#include "iree/base/internal/decimal.h"
 
 static_assert(FLT_RADIX == 2 && sizeof(float) == sizeof(uint32_t) &&
                   FLT_MANT_DIG == 24 && FLT_MIN_EXP == -125 &&
@@ -29,7 +29,10 @@ static inline size_t iree_min_host_size(iree_host_size_t a,
   return a < b ? a : b;
 }
 
-// Here to ensure that we don't pull in locale-specific code:
+// ASCII classification independent of the process locale.
+static inline bool iree_isspace(char c) {
+  return c == ' ' || (c >= '\t' && c <= '\r');
+}
 static inline bool iree_isupper(char c) { return (unsigned)c - 'A' < 26; }
 static inline char iree_tolower(char c) {
   return iree_isupper(c) ? (c | 32) : c;
@@ -228,11 +231,11 @@ iree_string_view_trim(iree_string_view_t value) {
     return value;
   }
   iree_host_size_t start = 0;
-  while (start < value.size && isspace((unsigned char)value.data[start])) {
+  while (start < value.size && iree_isspace(value.data[start])) {
     ++start;
   }
   iree_host_size_t end = value.size;
-  while (end > start && isspace((unsigned char)value.data[end - 1])) {
+  while (end > start && iree_isspace(value.data[end - 1])) {
     --end;
   }
   return iree_make_string_view(value.data + start, end - start);
@@ -482,8 +485,6 @@ IREE_API_EXPORT bool iree_string_view_atoi_uint64(iree_string_view_t value,
 }
 
 typedef struct iree_hex_float_t {
-  // Sign bit parsed from the source spelling.
-  bool is_negative;
   // First up to 64 bits of the integer significand, most significant first.
   uint64_t prefix_bits;
   // Number of valid bits in |prefix_bits|.
@@ -556,18 +557,6 @@ static bool iree_string_view_parse_hex_float(iree_string_view_t value,
 #endif  // IREE_PTR_SIZE_64
 
   iree_host_size_t position = 0;
-  if (value.data[position] == '+' || value.data[position] == '-') {
-    out_parsed->is_negative = value.data[position] == '-';
-    if (++position == value.size) {
-      return false;
-    }
-  }
-  if (position + 2 > value.size || value.data[position] != '0' ||
-      iree_tolower(value.data[position + 1]) != 'x') {
-    return false;
-  }
-  position += 2;
-
   bool saw_digit = false;
   bool saw_nonzero_digit = false;
   bool saw_point = false;
@@ -704,23 +693,22 @@ static uint64_t iree_hex_float_round_right(const iree_hex_float_t* parsed,
 }
 
 static uint64_t iree_hex_float_to_ieee_bits(const iree_hex_float_t* parsed,
-                                            uint32_t precision,
-                                            int32_t minimum_exponent,
-                                            int32_t maximum_exponent,
-                                            int32_t exponent_bias,
-                                            uint32_t sign_bit_position) {
-  const uint64_t sign =
-      parsed->is_negative ? UINT64_C(1) << sign_bit_position : 0;
+                                            iree_decimal_format_t format) {
   if (parsed->total_bit_count == 0) {
-    return sign;
+    return 0;
   }
 
+  const bool narrow = format == IREE_DECIMAL_BINARY32;
+  const uint32_t precision = narrow ? FLT_MANT_DIG : DBL_MANT_DIG;
+  const int32_t minimum_exponent = (narrow ? FLT_MIN_EXP : DBL_MIN_EXP) - 1;
+  const int32_t maximum_exponent = (narrow ? FLT_MAX_EXP : DBL_MAX_EXP) - 1;
+  const int32_t exponent_bias = 1 - minimum_exponent;
   int64_t exponent = iree_saturating_add_int64(parsed->binary_exponent,
                                                parsed->total_bit_count - 1);
   const uint64_t infinity_exponent =
       (uint64_t)(maximum_exponent + exponent_bias + 1);
   if (exponent > maximum_exponent) {
-    return sign | (infinity_exponent << (precision - 1));
+    return infinity_exponent << (precision - 1);
   }
 
   if (exponent >= minimum_exponent) {
@@ -736,11 +724,11 @@ static uint64_t iree_hex_float_to_ieee_bits(const iree_hex_float_t* parsed,
     if (significand == (UINT64_C(1) << precision)) {
       significand >>= 1;
       if (++exponent > maximum_exponent) {
-        return sign | (infinity_exponent << (precision - 1));
+        return infinity_exponent << (precision - 1);
       }
     }
     const uint64_t fraction_mask = (UINT64_C(1) << (precision - 1)) - 1;
-    return sign | ((uint64_t)(exponent + exponent_bias) << (precision - 1)) |
+    return ((uint64_t)(exponent + exponent_bias) << (precision - 1)) |
            (significand & fraction_mask);
   }
 
@@ -758,89 +746,130 @@ static uint64_t iree_hex_float_to_ieee_bits(const iree_hex_float_t* parsed,
   } else {
     fraction = iree_hex_float_round_right(parsed, scaled_bit_count - precision);
   }
-  if (fraction == (UINT64_C(1) << (precision - 1))) {
-    return sign | (UINT64_C(1) << (precision - 1));
-  }
-  return sign | fraction;
+  // Carry from rounding encodes the smallest normal.
+  return fraction;
 }
 
-static bool iree_string_view_is_hex_float(iree_string_view_t value) {
-  iree_host_size_t position = 0;
-  if (value.size != 0 &&
-      (value.data[position] == '+' || value.data[position] == '-')) {
-    ++position;
+// C permits nan and nan(tag), where the optional tag contains ASCII letters,
+// digits, or underscores. Preserve the payload of an unsigned C integer tag.
+static bool iree_string_view_parse_nan(iree_string_view_t value,
+                                       uint64_t* out_payload) {
+  if (value.size < 3 || iree_tolower(value.data[0]) != 'n' ||
+      iree_tolower(value.data[1]) != 'a' ||
+      iree_tolower(value.data[2]) != 'n') {
+    return false;
   }
-  return position + 2 <= value.size && value.data[position] == '0' &&
-         iree_tolower(value.data[position + 1]) == 'x';
+  *out_payload = 0;
+  if (value.size == 3) {
+    return true;
+  }
+  if (value.data[3] != '(' || value.data[value.size - 1] != ')') {
+    return false;
+  }
+  iree_host_size_t position = 4;
+  const iree_host_size_t end = value.size - 1;
+  int radix = 10;
+  if (position < end && value.data[position] == '0') {
+    radix = 8;
+    if (position + 1 < end && iree_tolower(value.data[position + 1]) == 'x') {
+      position += 2;
+      radix = 16;
+    }
+  }
+  uint64_t payload = 0;
+  bool numeric = true;
+  for (; position < end; ++position) {
+    const char c = iree_tolower(value.data[position]);
+    const int digit = iree_hex_digit_value(c);
+    if (digit < 0 && !(c >= 'g' && c <= 'z') && c != '_') {
+      return false;
+    }
+    if (digit < 0 || digit >= radix) {
+      numeric = false;
+    }
+    if (numeric) {
+      payload = payload <= (UINT64_MAX - digit) / radix
+                    ? payload * radix + digit
+                    : UINT64_MAX;
+    }
+  }
+  *out_payload = numeric ? payload : 0;
+  return true;
+}
+
+static bool iree_string_view_parse_float(iree_string_view_t value,
+                                         iree_decimal_format_t format,
+                                         uint64_t* out_bits) {
+  if (!value.data) {
+    return false;
+  }
+  value = iree_string_view_trim(value);
+  if (iree_string_view_is_empty(value)) {
+    return false;
+  }
+  const bool negative = value.data[0] == '-';
+  const iree_host_size_t offset = negative || value.data[0] == '+' ? 1 : 0;
+  if (offset == value.size) {
+    return false;
+  }
+  const iree_string_view_t magnitude =
+      iree_make_string_view(value.data + offset, value.size - offset);
+  const bool narrow = format == IREE_DECIMAL_BINARY32;
+  const uint64_t sign = (uint64_t)negative << (narrow ? 31 : 63);
+  const char first = iree_tolower(magnitude.data[0]);
+  if (first == '0' && magnitude.size >= 2 &&
+      iree_tolower(magnitude.data[1]) == 'x') {
+    iree_hex_float_t parsed;
+    if (!iree_string_view_parse_hex_float(
+            iree_string_view_remove_prefix(magnitude, 2), &parsed)) {
+      return false;
+    }
+    *out_bits = sign | iree_hex_float_to_ieee_bits(&parsed, format);
+    return true;
+  }
+  if (first == 'i') {
+    if (!iree_string_view_equal_case(magnitude, IREE_SV("inf")) &&
+        !iree_string_view_equal_case(magnitude, IREE_SV("infinity"))) {
+      return false;
+    }
+    *out_bits =
+        sign | (narrow ? UINT64_C(0x7F800000) : UINT64_C(0x7FF0000000000000));
+    return true;
+  }
+  if (first == 'n') {
+    uint64_t payload;
+    if (!iree_string_view_parse_nan(magnitude, &payload)) {
+      return false;
+    }
+    const uint64_t quiet_nan =
+        narrow ? UINT64_C(0x7FC00000) : UINT64_C(0x7FF8000000000000);
+    const uint64_t payload_mask =
+        narrow ? UINT64_C(0x003FFFFF) : UINT64_C(0x0007FFFFFFFFFFFF);
+    *out_bits = sign | quiet_nan | (payload & payload_mask);
+    return true;
+  }
+  return iree_decimal_parse(value.data, value.size, IREE_DECIMAL_SYNTAX_C,
+                            format, out_bits) != IREE_DECIMAL_INVALID;
 }
 
 IREE_API_EXPORT bool iree_string_view_atof(iree_string_view_t value,
                                            float* out_value) {
-  value = iree_string_view_trim(value);
-  if (iree_string_view_is_hex_float(value)) {
-    iree_hex_float_t parsed;
-    if (!iree_string_view_parse_hex_float(value, &parsed)) {
-      return false;
-    }
-    const uint32_t bits = (uint32_t)iree_hex_float_to_ieee_bits(
-        &parsed, FLT_MANT_DIG, FLT_MIN_EXP - 1, FLT_MAX_EXP - 1,
-        2 - FLT_MIN_EXP, 31);
-    float parsed_value = 0.0f;
-    memcpy(&parsed_value, &bits, sizeof(parsed_value));
-    *out_value = parsed_value;
-    return true;
-  }
-
-  // Copy to scratch memory with a NUL terminator.
-  char temp[64] = {0};
-  if (iree_string_view_is_empty(value) || value.size >= IREE_ARRAYSIZE(temp)) {
+  uint64_t bits;
+  if (!iree_string_view_parse_float(value, IREE_DECIMAL_BINARY32, &bits)) {
     return false;
   }
-  memcpy(temp, value.data, value.size);
-
-  // Attempt to parse.
-  errno = 0;
-  char* end = NULL;
-  float parsed_value = strtof(temp, &end);
-  if (temp == end || end != temp + value.size) {
-    return false;
-  }
-  *out_value = parsed_value;
+  const uint32_t narrow_bits = (uint32_t)bits;
+  memcpy(out_value, &narrow_bits, sizeof(*out_value));
   return true;
 }
 
 IREE_API_EXPORT bool iree_string_view_atod(iree_string_view_t value,
                                            double* out_value) {
-  value = iree_string_view_trim(value);
-  if (iree_string_view_is_hex_float(value)) {
-    iree_hex_float_t parsed;
-    if (!iree_string_view_parse_hex_float(value, &parsed)) {
-      return false;
-    }
-    const uint64_t bits =
-        iree_hex_float_to_ieee_bits(&parsed, DBL_MANT_DIG, DBL_MIN_EXP - 1,
-                                    DBL_MAX_EXP - 1, 2 - DBL_MIN_EXP, 63);
-    double parsed_value = 0.0;
-    memcpy(&parsed_value, &bits, sizeof(parsed_value));
-    *out_value = parsed_value;
-    return true;
-  }
-
-  // Copy to scratch memory with a NUL terminator.
-  char temp[64] = {0};
-  if (iree_string_view_is_empty(value) || value.size >= IREE_ARRAYSIZE(temp)) {
+  uint64_t bits;
+  if (!iree_string_view_parse_float(value, IREE_DECIMAL_BINARY64, &bits)) {
     return false;
   }
-  memcpy(temp, value.data, value.size);
-
-  // Attempt to parse.
-  errno = 0;
-  char* end = NULL;
-  double parsed_value = strtod(temp, &end);
-  if (temp == end || end != temp + value.size) {
-    return false;
-  }
-  *out_value = parsed_value;
+  memcpy(out_value, &bits, sizeof(*out_value));
   return true;
 }
 

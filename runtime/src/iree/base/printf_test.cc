@@ -487,9 +487,7 @@ TEST(Printf, FloatNegativeZero) {
 }
 
 TEST(Printf, FloatSubnormals) {
-  // Subnormals have biased exponent 0 and require special handling in the
-  // log10 approximation and scaling paths (scale factors that would overflow
-  // double range). Test a range of subnormal values.
+  // Subnormals have no implicit leading significand bit.
   ExpectMatchesLibc("%e", 5e-324);    // Smallest subnormal (DBL_TRUE_MIN).
   ExpectMatchesLibc("%e", 1e-320);    // Small subnormal.
   ExpectMatchesLibc("%e", 1e-310);    // Near the normal/subnormal boundary.
@@ -519,6 +517,15 @@ TEST(Printf, FloatExtremeValues) {
   ExpectMatchesLibc("%.17g", DBL_MIN);
   ExpectMatchesLibc("%.17g", 5e-324);
   ExpectMatchesLibc("%.17g", 0x1.fffffep+127);
+}
+
+TEST(Printf, FloatBinaryScaling) {
+  // An odd significand exercises every partial power of two and five across
+  // several decimal limbs without cancellation of trailing binary zeros.
+  for (int exponent = -90; exponent <= 90; ++exponent) {
+    const double value = std::ldexp(9007199254740991.0, exponent);
+    ExpectMatchesLibc("%.16e", value);
+  }
 }
 
 TEST(Printf, FloatRoundingBoundary) {

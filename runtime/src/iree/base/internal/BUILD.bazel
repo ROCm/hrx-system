@@ -91,6 +91,16 @@ iree_runtime_cc_test(
 #===------------------------------------------------------------------------===#
 
 iree_runtime_cc_library(
+    name = "decimal",
+    srcs = ["decimal.c"],
+    hdrs = ["decimal.h"],
+    deps = [
+        ":internal",
+        "//runtime/src/iree/base:core_headers",
+    ],
+)
+
+iree_runtime_cc_library(
     name = "memory_copy",
     hdrs = ["memory_copy.h"],
     deps = ["//runtime/src/iree/base:core_headers"],
@@ -356,6 +366,7 @@ iree_runtime_cc_library(
     srcs = ["json.c"],
     hdrs = ["json.h"],
     deps = [
+        ":decimal",
         ":unicode",
         "//runtime/src/iree/base",
     ],

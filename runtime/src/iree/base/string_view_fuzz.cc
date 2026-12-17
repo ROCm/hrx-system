@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <algorithm>
 #include <charconv>
 
 #include "iree/base/api.h"
@@ -32,16 +33,16 @@ static const iree_bitfield_string_mapping_t kTestBitfieldMappings[] = {
 };
 
 template <typename Float>
-static void iree_string_view_fuzz_check_hex_float_reference(
+static void iree_string_view_fuzz_check_float_reference(
     const char* text, size_t text_length, const char* reference_text,
-    size_t reference_text_length, Float actual, uint64_t sign_mask,
-    uint64_t infinity_bits) {
+    size_t reference_text_length, std::chars_format format, Float actual,
+    uint64_t sign_mask, uint64_t infinity_bits) {
   Float reference = 0.0;
   const std::from_chars_result result =
       std::from_chars(reference_text, reference_text + reference_text_length,
-                      reference, std::chars_format::hex);
+                      reference, format);
   if (result.ptr != reference_text + reference_text_length) {
-    fprintf(stderr, "hex float reference consumed %td of %zu bytes for %.*s\n",
+    fprintf(stderr, "float reference consumed %td of %zu bytes for %.*s\n",
             result.ptr - reference_text, reference_text_length,
             (int)text_length, text);
     abort();
@@ -54,7 +55,7 @@ static void iree_string_view_fuzz_check_hex_float_reference(
     memcpy(&reference_bits, &reference, sizeof(reference));
     if (actual_bits != reference_bits) {
       fprintf(stderr,
-              "hex float %zu-bit mismatch for %.*s: actual=0x%016llx "
+              "float %zu-bit mismatch for %.*s: actual=0x%016llx "
               "reference=0x%016llx\n",
               sizeof(Float) * 8, (int)text_length, text,
               (unsigned long long)actual_bits,
@@ -65,7 +66,7 @@ static void iree_string_view_fuzz_check_hex_float_reference(
   }
 
   // std::from_chars leaves the output unchanged when the exact value is out
-  // of range. Valid hexadecimal inputs can only round to signed zero or
+  // of range. Valid inputs can only round to signed zero or
   // infinity in that case.
   if (result.ec == std::errc::result_out_of_range) {
     const bool expected_negative = reference_text[0] == '-';
@@ -77,9 +78,31 @@ static void iree_string_view_fuzz_check_hex_float_reference(
     }
   }
 
-  fprintf(stderr, "hex float reference rejected %.*s: error=%d\n",
-          (int)text_length, text, (int)result.ec);
+  fprintf(stderr, "float reference rejected %.*s: error=%d\n", (int)text_length,
+          text, (int)result.ec);
   abort();
+}
+
+static void iree_string_view_fuzz_check_float(const char* text,
+                                              size_t text_length,
+                                              const char* reference_text,
+                                              size_t reference_text_length,
+                                              std::chars_format format) {
+  const iree_string_view_t input =
+      iree_make_string_view(text, (iree_host_size_t)text_length);
+  float actual_f32 = 0.0f;
+  double actual_f64 = 0.0;
+  if (!iree_string_view_atof(input, &actual_f32) ||
+      !iree_string_view_atod(input, &actual_f64)) {
+    abort();
+  }
+
+  iree_string_view_fuzz_check_float_reference(
+      text, text_length, reference_text, reference_text_length, format,
+      actual_f32, UINT64_C(0x80000000), UINT64_C(0x7F800000));
+  iree_string_view_fuzz_check_float_reference(
+      text, text_length, reference_text, reference_text_length, format,
+      actual_f64, UINT64_C(0x8000000000000000), UINT64_C(0x7FF0000000000000));
 }
 
 static void iree_string_view_fuzz_structured_hex_float(const uint8_t* data,
@@ -122,15 +145,6 @@ static void iree_string_view_fuzz_structured_hex_float(const uint8_t* data,
   }
   text_length += (size_t)exponent_length;
 
-  const iree_string_view_t input =
-      iree_make_string_view(text, (iree_host_size_t)text_length);
-  float actual_f32 = 0.0f;
-  double actual_f64 = 0.0;
-  if (!iree_string_view_atof(input, &actual_f32) ||
-      !iree_string_view_atod(input, &actual_f64)) {
-    abort();
-  }
-
   // std::from_chars intentionally omits the 0x prefix for hexadecimal input.
   // Keep the sign, remove the prefix, and use its locale-independent parser as
   // an oracle instead of inheriting platform libc subnormal-rounding defects.
@@ -140,12 +154,42 @@ static void iree_string_view_fuzz_structured_hex_float(const uint8_t* data,
   memcpy(reference_text + sign_length, text + sign_length + 2,
          text_length - sign_length - 2);
   const size_t reference_text_length = text_length - 2;
-  iree_string_view_fuzz_check_hex_float_reference(
-      text, text_length, reference_text, reference_text_length, actual_f32,
-      UINT64_C(0x80000000), UINT64_C(0x7F800000));
-  iree_string_view_fuzz_check_hex_float_reference(
-      text, text_length, reference_text, reference_text_length, actual_f64,
-      UINT64_C(0x8000000000000000), UINT64_C(0x7FF0000000000000));
+  iree_string_view_fuzz_check_float(text, text_length, reference_text,
+                                    reference_text_length,
+                                    std::chars_format::hex);
+}
+
+// Vary the number of digits independently of the magnitude. Keeping the
+// leading power near the supported range also exercises long coefficients
+// whose exponent cancels their length.
+static void iree_string_view_fuzz_structured_decimal_float(const uint8_t* data,
+                                                           size_t size) {
+  if (size < 4) {
+    return;
+  }
+  const size_t digit_count = std::min<size_t>(size - 3, 1024);
+  const size_t point = data[0] % (digit_count + 1);
+  char text[1040];
+  size_t length = 0;
+  if (data[0] & 0x80) {
+    text[length++] = '-';
+  }
+  for (size_t i = 0; i < digit_count; ++i) {
+    if (i == point) {
+      text[length++] = '.';
+    }
+    text[length++] = '0' + data[3 + i] % 10;
+  }
+  const int leading_power = ((data[1] << 8) | data[2]) % 650 - 332;
+  const int exponent = leading_power - static_cast<int>(point) + 1;
+  const int suffix =
+      snprintf(text + length, sizeof(text) - length, "e%d", exponent);
+  if (suffix <= 0 || static_cast<size_t>(suffix) >= sizeof(text) - length) {
+    abort();
+  }
+  length += static_cast<size_t>(suffix);
+  iree_string_view_fuzz_check_float(text, length, text, length,
+                                    std::chars_format::general);
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
@@ -193,6 +237,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   //===--------------------------------------------------------------------===//
 
   iree_string_view_fuzz_structured_hex_float(data, size);
+  iree_string_view_fuzz_structured_decimal_float(data, size);
 
   {
     float value_f32 = 0.0f;
