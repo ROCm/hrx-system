@@ -306,6 +306,7 @@ loom_cc_test(
         "//runtime/config/hal:driver_task",
     ]),
     deps = [
+        ":load",
         ":memory",
         ":native_batch",
         "//loom/src/loom/runtime/device",

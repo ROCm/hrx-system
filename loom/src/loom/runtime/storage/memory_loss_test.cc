@@ -19,6 +19,7 @@
 #include "loom/runtime/device/device.h"
 #include "loom/runtime/execution/execution.h"
 #include "loom/runtime/host/host.h"
+#include "loom/runtime/storage/load.h"
 #include "loom/runtime/storage/memory.h"
 #include "loom/runtime/storage/native_batch.h"
 
@@ -478,17 +479,22 @@ TEST_F(FreshStorageTest, RejectionReturnsTailAndJoinsEarlierAcceptance) {
   iree_hal_buffer_t* outputs[3] = {};
   ASSERT_NO_FATAL_FAILURE(PrepareThree(outputs));
   other_->reject_next_acquisition = true;
-  IREE_ASSERT_OK(loom_runtime_native_acquisition_advance(&pending_, false));
-  ASSERT_NE(pending_, nullptr);
+  loom_runtime_storage_load_t load = {
+      .native = std::exchange(pending_, nullptr),
+  };
+  iree_status_t status = iree_ok_status();
+  ASSERT_FALSE(loom_runtime_storage_load_advance(&load, &status));
+  IREE_ASSERT_OK(status);
   EXPECT_EQ(iree_hal_memory_budget_charged(host_.budget), kSlabSize / 4);
   EXPECT_EQ(iree_hal_memory_budget_charged(fixed_.budget), 0u);
   EXPECT_EQ(wakes_, 0);
+  // Stopping the load during this join must preserve the provider's refusal.
+  status = iree_status_from_code(IREE_STATUS_CANCELLED);
+  EXPECT_FALSE(loom_runtime_storage_load_advance(&load, &status));
   deferred_->CompleteOne();
   EXPECT_EQ(wakes_, 1);
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_RESOURCE_EXHAUSTED,
-      loom_runtime_native_acquisition_advance(&pending_, true));
-  EXPECT_EQ(pending_, nullptr);
+  EXPECT_TRUE(loom_runtime_storage_load_advance(&load, &status));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
   for (auto* output : outputs) {
     EXPECT_EQ(output, nullptr);
   }

@@ -46,8 +46,9 @@ iree_status_t loom_runtime_storage_load_acquire_fixed(
     iree_allocator_t host_allocator);
 
 // Advances accepted work on the owner and returns true when idle. An error
-// in |status| cancels remaining work. The owner retains the joined status
-// across wakes and checks it before recording or retiring the roots.
+// in |status| stops further submission. Storage failure takes precedence
+// over CANCELLED. The owner retains the joined status across wakes and
+// checks it before recording or retiring the roots.
 bool loom_runtime_storage_load_advance(loom_runtime_storage_load_t* load,
                                        iree_status_t* status);
 

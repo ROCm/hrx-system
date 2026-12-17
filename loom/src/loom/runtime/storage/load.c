@@ -32,21 +32,29 @@ iree_status_t loom_runtime_storage_load_acquire_fixed(
 
 bool loom_runtime_storage_load_advance(loom_runtime_storage_load_t* load,
                                        iree_status_t* status) {
+  bool cancel = !iree_status_is_ok(*status);
+  iree_status_t completion = iree_ok_status();
   if (load->placement) {
-    const bool cancel = !iree_status_is_ok(*status);
-    *status = iree_status_join(
-        *status,
-        loom_runtime_storage_acquisition_advance(&load->placement, cancel));
+    completion =
+        loom_runtime_storage_acquisition_advance(&load->placement, cancel);
+    cancel |= !iree_status_is_ok(completion);
   }
-  const bool cancel = !iree_status_is_ok(*status);
   if (load->native && (cancel || !load->placement)) {
     // Cancellation stops admission retries. Return unspent native credit
     // even while an accepted device mapping is still retiring.
-    *status = iree_status_join(*status, loom_runtime_native_acquisition_advance(
-                                            &load->native, cancel));
+    completion = iree_status_join(
+        completion,
+        loom_runtime_native_acquisition_advance(&load->native, cancel));
     if (!load->native) {
       load->registration.fresh = (loom_runtime_allocation_requests_t){0};
     }
+  }
+  if (!iree_status_is_ok(completion)) {
+    // A provider can fail before cancellation and report it only after
+    // earlier accepted work retires. Preserve the actual failure code.
+    *status = iree_status_is_cancelled(*status)
+                  ? iree_status_join(completion, *status)
+                  : iree_status_join(*status, completion);
   }
   return !loom_runtime_storage_load_is_pending(load);
 }
