@@ -70,6 +70,7 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
     )
     for name in [
+        "core_links",
         "dma_columns",
         "dma_round_trip",
         "floating_arithmetic",

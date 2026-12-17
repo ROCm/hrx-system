@@ -87,6 +87,35 @@ enum {
   LOOM_AIE4_FIFO_LIMIT = LOOM_AIE4_CORE_LIMIT * LOOM_AIE4_CORE_STREAM_LIMIT,
 };
 
+typedef struct loom_aie4_core_ring_t {
+  // Compute iteration wrap and stride for the local slots.
+  uint32_t iteration;
+  // Local index of the free credit lock. The next lock counts ready records.
+  uint8_t free_lock;
+  // Initial free credits. Zero at an endpoint outside a compute tile.
+  uint8_t capacity;
+} loom_aie4_core_ring_t;
+
+typedef struct loom_aie4_core_usage_t {
+  // Placement of this member of the program group.
+  loom_xdna_tile_coordinate_t tile;
+  // Available SRAM below this worker's private footprint.
+  uint32_t resident_capacity;
+  // Used free and ready locks.
+  uint16_t locks;
+  // Occupied send and receive engines, respectively.
+  uint8_t channels[2];
+} loom_aie4_core_usage_t;
+
+// Selects a DMA iterator and reserves the direction and credit locks in the
+// worker's local SRAM. Returns an unmet requirement or an empty view.
+iree_string_view_t loom_aie4_plan_core_ring(const loom_xdna_tile_facts_t* tile,
+                                            loom_aie4_core_usage_t* usage,
+                                            uint32_t direction, uint32_t offset,
+                                            uint32_t length, uint32_t capacity,
+                                            uint32_t stride, uint32_t lock,
+                                            loom_aie4_core_ring_t* out_ring);
+
 typedef struct loom_aie4_shim_task_t {
   // Reach of the complete address traversal in bytes, including gaps.
   uint64_t span;

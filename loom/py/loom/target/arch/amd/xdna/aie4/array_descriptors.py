@@ -68,6 +68,12 @@ of the same group. A cross-column circuit turns on the receiving core's row.
 The source index counts FIFO instructions from zero in the enclosing program
 group. Each receiver supplies its own ring and locks.
 
+fifo.link connects two workers of the same program.group. It follows the
+last program.run and its binding FIFOs. Source and sink are zero-based
+indices of program.run in the group. Each end has its own local offset,
+slot stride, capacity and free/ready lock pair. The DMA carries records
+in order from the source ring to the sink ring.
+
 fifo.interleave and a later fifo.send combine two outputs in one column.
 Each producer publishes records of length bytes. The shim stores pairs, with
 the binding word dimensions applying to the entire 2 * length bytes. via_part
@@ -221,6 +227,21 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
         _operation("fifo.store.indexed", _RECORD, _INDEXED),
         _operation("fifo.load.segments", _RECORD, _SEGMENTS),
         _operation("fifo.store.segments", _RECORD, _SEGMENTS),
+        _operation(
+            "fifo.link",
+            ("source", "sink", "length"),
+            (
+                "records",
+                "source_offset",
+                "source_capacity",
+                "source_stride",
+                "source_lock",
+                "sink_offset",
+                "sink_capacity",
+                "sink_stride",
+                "sink_lock",
+            ),
+        ),
     ),
     requires_explicit_asm_surface=True,
 )
