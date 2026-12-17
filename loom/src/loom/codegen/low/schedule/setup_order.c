@@ -546,10 +546,17 @@ iree_status_t loom_low_schedule_setup_order_finish(
       // An order-only successor does not consume the produced value. Grouping
       // unrelated readers around their next state writer would retain all of
       // their inputs together instead of completing each private setup.
-      if (successor != value_successor || successor <= node_index ||
-          successor >= range_end ||
+      if (value_successor <= node_index || value_successor >= range_end ||
           !iree_any_bit_set(node->flags,
                             LOOM_LOW_SCHEDULE_NODE_FLAG_ORDERED_SETUP)) {
+        continue;
+      }
+      if (successor != value_successor) {
+        // Only a unique local SSA user with additional ordering edges
+        // could benefit from the successor implication proof.
+        state->available_repairs |=
+            LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_SETUP &
+            ~state->options->flags;
         continue;
       }
       const uint32_t completion = order->completion_nodes[successor];

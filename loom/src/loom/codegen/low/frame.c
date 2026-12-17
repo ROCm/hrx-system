@@ -1277,19 +1277,24 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
     }
     if (frame.allocation.error_count != 0) {
       const loom_low_allocation_failure_t* failure = &frame.allocation.failure;
-      const loom_value_id_t failed_value = failure->value_id;
       // A private producer can remain live across unrelated work when its
       // value consumer shares a later state or scope successor. Reconcile
       // those setup dependencies before cloning the failure frontier. This
       // transition is attempted once per materialized storage generation.
       if (!iree_any_bit_set(repair_options.schedule_flags,
                             LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_SETUP) &&
-          failed_value < rematerialization.per_user_values.bit_count &&
-          iree_bitmap_test(rematerialization.per_user_values, failed_value)) {
+          loom_low_rematerialization_is_private(&rematerialization,
+                                                failure->value_id)) {
         repair_options.schedule_flags |=
             LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_SETUP;
-        loom_low_emission_frame_advance_repair_iteration(statistics);
-        continue;
+        // Keep reconciliation enabled across subsequent rewrites. Only
+        // ambiguous setups or call intervals can change the current graph.
+        if (iree_any_bit_set(frame.schedule.available_repairs,
+                             LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_SETUP) ||
+            frame.schedule.call_node_count != 0) {
+          loom_low_emission_frame_advance_repair_iteration(statistics);
+          continue;
+        }
       }
       // Pressure priority is the last order tried for a resource-stall
       // request. Never cycle back to source priority from that repair.
@@ -1367,8 +1372,11 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
           // If that fails, price this issue order against source order.
           repair_options.schedule_strategy =
               LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL;
-          if (frame.schedule.available_repairs != 0) {
-            repair_options.schedule_flags |= frame.schedule.available_repairs;
+          if (iree_any_bit_set(
+                  frame.schedule.available_repairs,
+                  LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_TRANSFERS)) {
+            repair_options.schedule_flags |=
+                LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_TRANSFERS;
             loom_low_emission_frame_advance_repair_iteration(statistics);
             continue;
           }

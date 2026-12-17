@@ -69,6 +69,38 @@ low.func.def target<amd.xdna.aie4.core>(@core) @private_broadcast(%held: reg<aie
 }
 
 // ----
-repair: frames=6 rematerialized_operands=3
+repair: frames=5 rematerialized_operands=3
+spills: 0
+materialized traffic: stores=0 reloads=0
+
+// ====
+
+// The private %lo_mask and %hi_mask compete with a two-use broadcast.
+// Replaying %pattern alone would capture an unspillable R pair. Rebuild both
+// literal words at its uses to fit the three remaining X registers.
+// RUN: emit low-allocation-query @closed_broadcast strategy=resource-stall spill-free=compare-traffic repair-counts spill-count
+
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @closed_broadcast(%held: reg<aie4.x x13>, %x: reg<aie4.x>) -> (reg<aie4.x x13>, reg<aie4.x>) asm {
+  %low = mov.r.long 12345
+  %lo_mask = vbroadcast.32.x %low
+  %high = mov.r.long 12346
+  %hi_mask = vbroadcast.32.x %high
+  %even = mov.r.long 12347
+  %odd = mov.r.long 1048501
+  %pair = concat(%even, %odd) : (reg<aie4.r>, reg<aie4.r>) -> reg<aie4.r x2>
+  %pattern = vbroadcast.64.x %pair
+  %mask = vband.x %lo_mask, %hi_mask
+  %bits = vband.x %x, %pattern
+  %delta = vsub.32.x %bits, %x
+  %biased = vadd.32.x %pattern, %bits
+  %offset = vsub.32.x %delta, %mask
+  %result = vband.x %biased, %offset
+  return %held, %result
+}
+
+// ----
+repair: frames=7 rematerialized_operands=4
 spills: 0
 materialized traffic: stores=0 reloads=0
