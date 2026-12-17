@@ -14,10 +14,10 @@
 #include "loom/target/arch/amd/xdna/aie/vector_decode.h"
 #include "loom/target/arch/amd/xdna/aie/vector_memory.h"
 #include "loom/target/arch/amd/xdna/aie/vector_scalarization.h"
+#include "loom/target/arch/amd/xdna/aie/vector_table.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie2p/gather.h"
 #include "loom/target/arch/amd/xdna/aie2p/legalization_float.h"
-#include "loom/target/arch/amd/xdna/aie2p/legalization_table.h"
 #include "loom/target/arch/amd/xdna/aie2p/vector_carrier.h"
 #include "loom/transforms/math/legalize.h"
 #include "loom/transforms/scalar/multiply_add.h"
@@ -350,34 +350,6 @@ static iree_status_t loom_aie2p_legalize_vector_concat(
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie2p_legalize_table_lookup(
-    const loom_target_legalizer_entry_t* entry,
-    loom_target_legalization_context_t* context, loom_op_t* op,
-    loom_target_legalizer_result_t* out_result) {
-  (void)entry;
-  *out_result = (loom_target_legalizer_result_t){
-      .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
-  };
-
-  bool rewritten = false;
-  IREE_RETURN_IF_ERROR(loom_aie2p_table_lookup_rewrite(
-      context, op, context->vector_packet_policy, &rewritten));
-  if (!rewritten) {
-    IREE_RETURN_IF_ERROR(
-        loom_vector_static_shape_rewrite_op(context, op, &rewritten));
-  }
-  if (!rewritten &&
-      loom_target_legalization_op_has_source_vector_carriers(context, op) &&
-      !loom_aie2p_defer_scalarization(context, out_result)) {
-    IREE_RETURN_IF_ERROR(loom_vector_to_scalar_rewrite_op(
-        context->pass, context->rewriter, op, &rewritten));
-  }
-  if (rewritten) {
-    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
-  }
-  return iree_ok_status();
-}
-
 static iree_status_t loom_aie2p_legalize_table_quantize(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
@@ -661,7 +633,7 @@ static const loom_target_legalizer_rule_t kAie2pLegalizerRules[] = {
     },
     {
         .root_kind = LOOM_OP_VECTOR_TABLE_LOOKUP,
-        .legalize = loom_aie2p_legalize_table_lookup,
+        .legalize = loom_aie_legalize_vector_table_lookup,
     },
     {
         .root_kind = LOOM_OP_VECTOR_TABLE_QUANTIZE,
