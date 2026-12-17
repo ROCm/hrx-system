@@ -99,7 +99,9 @@ typedef struct loom_aie4_progress_t {
   iree_host_size_t count;
   // Completed admissions and credit sites within the current core block.
   iree_host_size_t within_block;
-  // Record slots by admission ordinal, or NULL when every FIFO is single-slot.
+  // Invocation channel by action ordinal, retained through worker cloning.
+  iree_host_size_t* channels;
+  // Static slots by core action or transport admission value, when needed.
   uint32_t* slots;
   // Local address and lock aperture. NULL for controller strands.
   const loom_xdna_address_window_t* window;

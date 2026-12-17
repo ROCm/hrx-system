@@ -485,12 +485,18 @@ pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
 }
 ```
 
-On AIE4, workers in one group can use a single compiled core program
-when the arguments are distinct streamed FIFOs with matching local
-addresses, slot strides, capacities, and locks. Rows 2 and 4 use
-three input slots. Row 3 needs different instructions to wrap after
-two slots. Each row has its own storage, credits, and DMA transfers.
-The same source runs on AIE2P, which inlines this channel call.
+On AIE4, calls to the same channel-only function can share a compiled
+core program. Rows 2 and 4 use three input slots. Row 3 needs different
+instructions to wrap after two slots. Each row has its own storage,
+credits, and DMA transfers. The same source runs on AIE2P, which
+inlines this channel call.
+
+A worker can also read a parameter block once and then stream many
+records. Different tiles can read different parameters from external
+memory. To share code, each static admission must select the same
+local slot and each stream must use the same local ring, locks, and
+credit counts. If an earlier read advanced just one tile to its next
+slot, Loom specializes that worker for the new address.
 
 When several AIE4 tiles need the same worker in a group, the controller
 pages contain one copy of its instructions. The controller writes each
