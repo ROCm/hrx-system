@@ -937,6 +937,40 @@ TEST(PairEncode, BertPairMultiWord) {
   }
 }
 
+TEST(PairEncode, SequenceOnlyTemplateWritesZeroTypeIds) {
+  iree_tokenizer_t* parsed = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(IREE_SV(R"({
+        "model":{"type":"BPE","vocab":{"a":0,"b":1},"merges":[]},
+        "post_processor":{
+          "type":"TemplateProcessing",
+          "single":[{"Sequence":{"id":"A","type_id":0}}],
+          "pair":[{"Sequence":{"id":"A","type_id":0}},
+                  {"Sequence":{"id":"B","type_id":0}}],
+          "special_tokens":{}
+        }
+      })"),
+                                                      iree_allocator_system(),
+                                                      &parsed));
+  TokenizerPtr tokenizer(parsed);
+  iree_tokenizer_token_id_t ids[2];
+  uint8_t types[2] = {23, 42};
+  iree_host_size_t count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_encode(
+      tokenizer.get(), IREE_SV("a"),
+      IREE_TOKENIZER_ENCODE_FLAG_ADD_SPECIAL_TOKENS,
+      iree_tokenizer_make_token_output(ids, nullptr, types, 2),
+      iree_allocator_system(), &count));
+  ASSERT_EQ(count, 1u);
+  EXPECT_EQ(ids[0], 0);
+  EXPECT_EQ(types[0], 0);
+  EXPECT_EQ(types[1], 42);
+
+  IREE_ASSERT_OK_AND_ASSIGN(
+      auto pair, EncodePair(tokenizer.get(), IREE_SV("a"), IREE_SV("b")));
+  EXPECT_EQ(pair.token_ids, (std::vector<iree_tokenizer_token_id_t>{0, 1}));
+  EXPECT_EQ(pair.type_ids, (std::vector<uint8_t>{0, 0}));
+}
+
 TEST(PairEncode, BatchMixedSingleAndPair) {
   // Batch with one single-sequence item and one pair item.
   IREE_ASSERT_OK_AND_ASSIGN(auto tokenizer,

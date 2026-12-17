@@ -409,8 +409,9 @@ TEST(PostprocessorEncodeState, InitializeEmptyTemplate) {
   auto pp = MakePostprocessor(empty);
   iree_tokenizer_postprocessor_encode_state_initialize(&pp, &empty, &state);
 
-  EXPECT_EQ(state.phase, IREE_TOKENIZER_POSTPROCESSOR_PHASE_IDLE);
-  EXPECT_EQ(state.active_template, nullptr);
+  EXPECT_EQ(state.phase, IREE_TOKENIZER_POSTPROCESSOR_PHASE_SEQUENCE_A);
+  EXPECT_EQ(state.active_template, &empty);
+  EXPECT_FALSE(iree_tokenizer_postprocessor_encode_state_has_pending(&state));
 }
 
 TEST(PostprocessorEncodeState, InitializeWithPrefix) {

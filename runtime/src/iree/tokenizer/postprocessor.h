@@ -111,7 +111,7 @@ typedef struct iree_tokenizer_postprocessor_t {
   // Template for pair-sequence encoding (zeroed if unsupported).
   // Valid only when |has_pair| is true. An explicit empty pair template is
   // meaningful: it encodes sequence A followed by sequence B without inserting
-  // special tokens or changing type IDs.
+  // special tokens and assigns type ID zero to both sequences.
   iree_tokenizer_postprocessor_template_t pair;
 
   // Behavioral flags (IREE_TOKENIZER_POSTPROCESSOR_FLAG_*).
@@ -177,9 +177,9 @@ typedef struct iree_tokenizer_postprocessor_encode_state_t {
   bool first_model_token_trimmed;
 } iree_tokenizer_postprocessor_encode_state_t;
 
-// Initializes encode state for a given postprocessor and template. If the
-// template has no special tokens and assigns no non-zero sequence type IDs, the
-// state remains IDLE (all operations are no-ops). The template pointer must
+// Enables emission and type ID assignment for |active_template|. Even an
+// empty template assigns type ID zero to sequence tokens. A zero-initialized
+// state is IDLE when postprocessing was not requested. The template must
 // remain valid for the lifetime of the encode state.
 static inline void iree_tokenizer_postprocessor_encode_state_initialize(
     const iree_tokenizer_postprocessor_t* postprocessor,
@@ -188,15 +188,10 @@ static inline void iree_tokenizer_postprocessor_encode_state_initialize(
   memset(out_state, 0, sizeof(*out_state));
   // Cache flags for hot path access.
   out_state->flags = postprocessor->flags;
-  uint32_t total =
-      iree_tokenizer_postprocessor_template_total_count(active_template);
-  if (total > 0 || active_template->sequence_a_type_id != 0 ||
-      active_template->sequence_b_type_id != 0) {
-    out_state->active_template = active_template;
-    out_state->phase = active_template->prefix_count > 0
-                           ? IREE_TOKENIZER_POSTPROCESSOR_PHASE_PREFIX
-                           : IREE_TOKENIZER_POSTPROCESSOR_PHASE_SEQUENCE_A;
-  }
+  out_state->active_template = active_template;
+  out_state->phase = active_template->prefix_count > 0
+                         ? IREE_TOKENIZER_POSTPROCESSOR_PHASE_PREFIX
+                         : IREE_TOKENIZER_POSTPROCESSOR_PHASE_SEQUENCE_A;
 }
 
 // Returns true if the postprocessor has pending tokens to emit (prefix, infix,
