@@ -1116,6 +1116,72 @@ TEST_F(BufferViewStringUtilTest, Parse) {
               IsOkAndHolds(Eq(std::vector<int16_t>{0, 1, 2, 3})));
 }
 
+TEST_F(BufferViewStringUtilTest, RejectsUnrepresentableShapeBeforeAllocation) {
+  const std::string shape = std::to_string(IREE_DEVICE_SIZE_MAX / 4 + 1);
+  EXPECT_THAT(BufferView::Parse(shape + "x4xi8", pool_),
+              StatusIs(StatusCode::kOutOfRange));
+  EXPECT_THAT(BufferView::Parse(shape + "xi32", pool_),
+              StatusIs(StatusCode::kOutOfRange));
+}
+
+TEST_F(BufferViewStringUtilTest, ChecksBackingLengthAndReshape) {
+  IREE_ASSERT_OK_AND_ASSIGN(auto view, BufferView::Parse("2x2xi8", pool_));
+  Buffer short_buffer;
+  IREE_ASSERT_OK(iree_hal_buffer_subspan(
+      view.buffer(), 1, 3, iree_allocator_system(), &short_buffer));
+  BufferView copy;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_hal_buffer_view_create_like(short_buffer, view,
+                                       iree_allocator_system(), &copy));
+  EXPECT_EQ(copy.get(), nullptr);
+  const iree_hal_dim_t oversized[] = {view.buffer().byte_length() + 1};
+  EXPECT_THAT(
+      BufferView::Create(view.buffer(), oversized, IREE_HAL_ELEMENT_TYPE_INT_8),
+      StatusIs(StatusCode::kOutOfRange));
+  const iree_hal_dim_t overflow[] = {IREE_DEVICE_SIZE_MAX / 4 + 2, 4};
+  EXPECT_THAT(
+      BufferView::Create(view.buffer(), overflow, IREE_HAL_ELEMENT_TYPE_INT_8),
+      StatusIs(StatusCode::kOutOfRange));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        iree_hal_buffer_view_reshape(view, overflow, 2));
+  EXPECT_EQ(view.shape(), (Shape{2, 2}));
+  const iree_hal_dim_t valid[] = {1, 4};
+  IREE_ASSERT_OK(iree_hal_buffer_view_reshape(view, valid, 2));
+  EXPECT_EQ(view.shape(), (Shape{1, 4}));
+  EXPECT_EQ(iree_hal_buffer_view_shape_dim(view, 2), 0u);
+
+  const iree_hal_dim_t packed_shape[] = {3};
+  IREE_ASSERT_OK_AND_ASSIGN(auto packed,
+                            BufferView::Create(view.buffer(), packed_shape,
+                                               IREE_HAL_ELEMENT_TYPE_INT_4));
+  EXPECT_EQ(iree_hal_buffer_view_byte_length(packed), 2u);
+  EXPECT_EQ(iree_hal_buffer_view_element_count(packed), 3u);
+  const iree_hal_dim_t same_bytes[] = {4};
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_hal_buffer_view_reshape(packed, same_bytes, 1));
+}
+
+TEST_F(BufferViewStringUtilTest, EmptyAndScalarShapes) {
+  const iree_hal_dim_t empty[] = {IREE_DEVICE_SIZE_MAX, 2, 0};
+  BufferView view;
+  IREE_ASSERT_OK(iree_hal_buffer_view_create_uninitialized(
+      pool_, 0, 3, empty, IREE_HAL_ELEMENT_TYPE_UINT_8,
+      IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR, &view));
+  EXPECT_EQ(iree_hal_buffer_view_byte_length(view), 0u);
+  EXPECT_EQ(view.element_count(), 0u);
+  const iree_hal_dim_t reshaped[] = {0, 1, 1};
+  IREE_ASSERT_OK(iree_hal_buffer_view_reshape(view, reshaped, 3));
+  EXPECT_EQ(view.shape(), (Shape{0, 1, 1}));
+
+  IREE_ASSERT_OK_AND_ASSIGN(
+      auto scalar,
+      BufferView::Create(view.buffer(), {}, IREE_HAL_ELEMENT_TYPE_INT_8));
+  EXPECT_EQ(scalar.element_count(), 1u);
+  EXPECT_EQ(iree_hal_buffer_view_shape_dim(scalar, 0), 0u);
+  IREE_ASSERT_OK(iree_hal_buffer_view_reshape(scalar, nullptr, 0));
+}
+
 TEST_F(BufferViewStringUtilTest, ParseInvalid) {
   // Incomplete.
   EXPECT_THAT(BufferView::Parse("", pool_),
