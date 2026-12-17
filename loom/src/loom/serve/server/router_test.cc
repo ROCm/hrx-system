@@ -13,6 +13,7 @@
 #include "loom/runtime/device/device.h"
 #include "loom/runtime/telemetry/stream.h"
 #include "loom/serve/dashboard/files.h"
+#include "loom/serve/server/http/response.h"
 #include "loom/serve/server/router_test_fixture.h"
 #include "loom/serve/service/reasoning.h"
 #include "loom/serve/transport/http/multipart.h"
@@ -287,14 +288,18 @@ TEST_P(HttpRouterTest,
   EXPECT_NE(resumed.Frame().find("\"event\":\"gap\""), std::string::npos);
   EXPECT_NE(slow.Frame().find("stream probe"), std::string::npos);
   EXPECT_NE(slow.Frame().find("\"event\":\"gap\""), std::string::npos);
-  EXPECT_EQ(Read(Send("GET", "/logz/stream", "", "Last-Event-ID: bad\r\n"))
-                .find("HTTP/1.1 400"),
-            0u);
-  EXPECT_EQ(Read(Send("GET", "/logz/stream", "",
-                      "Last-Event-ID: " + cursor +
-                          "\r\nX-Loom-Cursor: different\r\n"))
-                .find("HTTP/1.1 400"),
-            0u);
+  const auto malformed = RouteError(
+      "400 Bad Request",
+      StatusMessage("malformed telemetry cursor", "400 Bad Request"));
+  EXPECT_EQ(Read(Send("GET", "/logz", "", "X-Loom-Cursor: bad\r\n")),
+            malformed);
+  EXPECT_EQ(Read(Send("GET", "/logz/stream", "", "Last-Event-ID: bad\r\n")),
+            malformed);
+  EXPECT_EQ(
+      Read(Send(
+          "GET", "/logz/stream", "",
+          "Last-Event-ID: " + cursor + "\r\nX-Loom-Cursor: different\r\n")),
+      RouteError("400 Bad Request", "conflicting telemetry resume cursors"));
   EXPECT_EQ(Read(Send("GET", "/logz/stream", "", "X-Loom-Model: a\r\n"))
                 .find("HTTP/1.1 501"),
             0u);
@@ -328,7 +333,7 @@ TEST_P(HttpRouterTest, IdleObserverDoesNotProduceCompletionDrivenEmptyFrames) {
 TEST_P(HttpRouterTest, FinishedErrorResponseRetainsTransportUntilSent) {
   ObservationClient client;
   ASSERT_NO_FATAL_FAILURE(client.Open(server_, "Last-Event-ID: bad\r\n"));
-  client.WaitCredit(false);
+  ASSERT_NO_FATAL_FAILURE(client.WaitCredit(false));
   // A subsequent owner turn has finished the rejected request. Its response
   // still belongs to the transport because the client has not consumed it.
   EXPECT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
@@ -338,6 +343,38 @@ TEST_P(HttpRouterTest, FinishedErrorResponseRetainsTransportUntilSent) {
   owner_.join();
   EXPECT_FALSE(loom_serve_http_server_has_pending_responses(server_));
 }
+
+class HttpRouterRejectionTest : public HttpRouterTest {
+ protected:
+  void SetUp() override {
+    connection_capacity_ = 1;
+    holding_capacity_ = 0;
+    a_.accept = [](void*, loom_serve_http_claim_t* claim,
+                   loom_runtime_service_flags_t) {
+      const iree_status_t status =
+          iree_status_from_code(IREE_STATUS_FAILED_PRECONDITION);
+      char storage[128];
+      iree_string_builder_t scratch;
+      iree_string_builder_initialize_with_storage(storage, sizeof(storage),
+                                                  &scratch);
+      IREE_EXPECT_OK(loom_serve_http_response_reject(
+          claim, LOOM_SERVE_HTTP_STATUS_CONFLICT, iree_status_message(status),
+          &scratch));
+      iree_string_builder_deinitialize(&scratch);
+      iree_status_free(status);
+    };
+    HttpRouterTest::SetUp();
+  }
+};
+
+TEST_P(HttpRouterRejectionTest, CodeOnlyRejectionReleasesTheOnlySlot) {
+  EXPECT_EQ(Read(Send("POST", "/v1/test", R"({"model":"a"})")),
+            RouteError("409 Conflict", "409 Conflict"));
+  EXPECT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
+}
+
+INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterRejectionTest,
+                         ::testing::Values(1));
 
 TEST_P(HttpRouterTest, MetricsCopyHeldAndQueuedOwnershipWithEscapedLabels) {
   const int held = Send("POST", "/v1/test", R"({"model":"held"})");
@@ -883,15 +920,25 @@ TEST_P(HttpRouterTest, SameOriginBrowserLiveNeedsNoConfiguration) {
 }
 
 TEST_P(HttpRouterTest, CrossOriginBrowserLiveRequiresExplicitAdmission) {
-  EXPECT_EQ(Read(Send("GET", "/v1/observe", "",
-                      "Connection: Upgrade\r\nUpgrade: websocket\r\n"
-                      "Sec-WebSocket-Version: 13\r\n"
-                      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
-                      "Sec-WebSocket-Protocol: loom.observe.v1\r\n"
-                      "Origin: http://untrusted.example\r\n"))
-                .find("HTTP/1.1 403"),
-            0u);
+  EXPECT_EQ(
+      Read(Send("GET", "/v1/observe", "",
+                "Connection: Upgrade\r\nUpgrade: websocket\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Protocol: loom.observe.v1\r\n"
+                "Origin: http://untrusted.example\r\n")),
+      RouteError("403 Forbidden",
+                 StatusMessage("browser Origin is not an allowed server origin",
+                               "403 Forbidden")));
   EXPECT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
+}
+
+TEST_P(HttpRouterTest, IncompleteUpgradeReturnsAnOrdinaryHttpError) {
+  EXPECT_EQ(Read(Send("GET", "/v1/observe")),
+            RouteError("400 Bad Request",
+                       StatusMessage(
+                           "WebSocket requires Upgrade and Connection tokens",
+                           "400 Bad Request")));
 }
 
 class HttpRouterLiveOriginTest : public HttpRouterTest {
@@ -1004,14 +1051,16 @@ TEST_P(HttpRouterTest, UtilityRejectionsAndResetPeersPreserveTheOwner) {
   const auto pieces =
       Read(Send("POST", "/tokenize",
                 R"({"model":"a","content":"a","with_pieces":true})"));
-  EXPECT_EQ(pieces.find("HTTP/1.1 400"), 0u);
-  EXPECT_NE(pieces.find("raw token pieces are not supported"),
-            std::string::npos);
+  EXPECT_EQ(pieces,
+            RouteError("400 Bad Request",
+                       StatusMessage("raw token pieces are not supported",
+                                     "tokenization failed")));
   const auto missing =
       Read(Send("POST", "/detokenize", R"({"model":"a","tokens":[2]})"));
-  EXPECT_EQ(missing.find("HTTP/1.1 400"), 0u);
-  EXPECT_NE(missing.find("token ID 2 is not in the vocabulary"),
-            std::string::npos);
+  EXPECT_EQ(missing,
+            RouteError("400 Bad Request",
+                       StatusMessage("token ID 2 is not in the vocabulary",
+                                     "tokenization failed")));
   for (int i = 0; i < 8; ++i) {
     const int client = Send("POST", "/tokenize",
                             "{\"model\":\"a\",\"content\":\"" +
@@ -1193,7 +1242,12 @@ TEST_P(HttpRouterReasoningTest, DiscoveryUsesEachModelsDeclaration) {
 }
 
 TEST_P(HttpRouterTest, RejectsAmbiguousSelectorsWithoutInvokingModels) {
-  for (const auto* body : {"{}", R"({"model":null})", R"({"model":4})",
+  const auto required =
+      RouteError("400 Bad Request", "request requires a nonempty model string");
+  EXPECT_EQ(Read(Send("POST", "/v1/chat/completions", "{}")), required);
+  EXPECT_EQ(Read(Send("POST", "/tokenize", R"({"model":"","content":"a"})")),
+            required);
+  for (const auto* body : {R"({"model":null})", R"({"model":4})",
                            R"({"model":""})", R"({"model":"a","model":"b"})",
                            R"({"model":"a"} trailing)", R"({"model":"\q"})"}) {
     SCOPED_TRACE(body);
@@ -1217,11 +1271,25 @@ TEST_P(HttpRouterTest, RejectsAmbiguousSelectorsWithoutInvokingModels) {
 }
 
 TEST_P(HttpRouterTest, SelectorErrorsBelongToTheirCaller) {
+  // The decoded selector borrows router scratch. Its prefix is a real model.
+  const std::string selector =
+      R"(a\u0000caller-selector\"\\)" + std::string(2048, 'x');
   const auto reply =
-      Read(Send("POST", "/v1/test", R"({"model":"caller-selector"})"));
-  ASSERT_EQ(reply.find("HTTP/1.1 404"), 0u);
-  EXPECT_NE(reply.find("caller-selector"), std::string::npos);
-  EXPECT_NE(reply.find("model_not_found"), std::string::npos);
+      Read(Send("POST", "/v1/test", R"({"model":")" + selector + R"("})"));
+  ASSERT_EQ(reply.find("HTTP/1.1 404"), 0u) << reply;
+  EXPECT_NE(
+      reply.find(
+          R"("message":"model ')" + selector +
+          R"(' was not found. List available model IDs with GET /v1/models","code":"model_not_found")"),
+      std::string::npos)
+      << reply;
+
+  EXPECT_EQ(Read(Send("GET", "/v1/models/a%00suffix")),
+            RouteError("400 Bad Request", "model ID must not contain NUL"));
+  EXPECT_EQ(Read(Send("POST", "/tokenize", R"({"content":"a"})")),
+            RouteError("400 Bad Request",
+                       "multiple models are registered. "
+                       "Specify a model ID from GET /v1/models"));
 
   ObservationClient observer;
   ASSERT_NO_FATAL_FAILURE(observer.Open(server_));
@@ -1392,7 +1460,8 @@ class HttpRouterAllocationFailureTest : public HttpRouterTest {
     auto* fixture = static_cast<HttpRouterAllocationFailureTest*>(self);
     if ((command == IREE_ALLOCATOR_COMMAND_REALLOC &&
          fixture->fail_growth_.exchange(false)) ||
-        (command == IREE_ALLOCATOR_COMMAND_CALLOC &&
+        ((command == IREE_ALLOCATOR_COMMAND_CALLOC ||
+          command == IREE_ALLOCATOR_COMMAND_MALLOC) &&
          fixture->fail_allocation_.exchange(false))) {
       return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                               "router allocator detail");
@@ -1413,9 +1482,24 @@ class HttpRouterAllocationFailureTest : public HttpRouterTest {
   loom_runtime_host_t* host_ = nullptr;
   // Reject one output growth, leaving error delivery and later requests live.
   std::atomic<bool> fail_growth_{false};
-  // Refuse the initial live observation allocation after router startup.
+  // Refuse one router allocation after startup.
   std::atomic<bool> fail_allocation_{false};
 };
+
+TEST_P(HttpRouterAllocationFailureTest,
+       MissingModelKeepsItsCodeIfTheExplanationCannotBeAllocated) {
+  ASSERT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
+  fail_allocation_.store(true);
+  const auto reply = Read(Send("GET", "/v1/models/" + std::string(1024, 'x')));
+  ASSERT_EQ(reply.find("HTTP/1.1 404"), 0u) << reply;
+  EXPECT_NE(reply.find(R"("message":"NOT_FOUND","code":"model_not_found")"),
+            std::string::npos);
+  EXPECT_EQ(reply.find("router allocator detail"), std::string::npos);
+  const auto history = Read(Send("GET", "/logz"));
+  EXPECT_NE(history.find(R"("status":5)"), std::string::npos);
+  EXPECT_NE(history.find(R"("status":8)"), std::string::npos);
+  EXPECT_EQ(history.find("router allocator detail"), std::string::npos);
+}
 
 TEST_P(HttpRouterAllocationFailureTest,
        SelectorAndObservationFailuresKeepTheirCausesLocal) {

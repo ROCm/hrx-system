@@ -19,15 +19,16 @@ iree_status_t loom_serve_http_response_send(
     loom_serve_http_claim_t* claim, const loom_serve_http_response_head_t* head,
     iree_string_view_t body, bool* out_delivered);
 
-// Formats a JSON routing error in scratch and relinquishes the claim. Only
-// response allocation failure propagates to the serving owner.
+// Sends a JSON routing error with the public |explanation|, or the HTTP code
+// and reason phrase when empty. Consumes the claim even on framing failure.
 iree_status_t loom_serve_http_response_reject(loom_serve_http_claim_t* claim,
                                               loom_serve_http_status_t status,
-                                              iree_string_view_t message,
+                                              iree_string_view_t explanation,
                                               iree_string_builder_t* scratch);
 
-// Consumes the failure after sending the producer's explanation and recording
-// the code. The explanation may borrow the primary message of |status|.
+// Records the failure code and sends the public |explanation|, or the IREE
+// code name when empty. The explanation may borrow |status|. Consumes both
+// |status| and |claim| on every path.
 iree_status_t loom_serve_http_response_error(loom_serve_http_server_t* server,
                                              loom_serve_http_claim_t* claim,
                                              iree_status_t status,
@@ -41,8 +42,9 @@ iree_status_t loom_serve_http_response_management_error(
     loom_serve_http_server_t* server, loom_serve_http_claim_t* claim,
     iree_status_t status, iree_string_builder_t* scratch);
 
-// Sends a 404 with model_not_found when a named model cannot be found.
-// The name may borrow scratch. Other missing resources have their own errors.
+// Sends a 404 with model_not_found. The selector may borrow |scratch|. Long
+// explanations use its allocator. If the copy fails, attempts the code-only
+// reply and returns the failure.
 iree_status_t loom_serve_http_response_model_not_found(
     loom_serve_http_server_t* server, loom_serve_http_claim_t* claim,
     iree_string_view_t name, iree_string_builder_t* scratch);

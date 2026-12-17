@@ -475,16 +475,12 @@ static iree_status_t loom_serve_router_parse_selector(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "trailing request JSON");
   }
-  IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
-      object, loom_serve_router_model_visit, selector));
-  if (selector->model.data && !selector->model.size) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "request requires a nonempty model string");
-  }
-  return iree_ok_status();
+  return iree_json_enumerate_object_typed(object, loom_serve_router_model_visit,
+                                          selector);
 }
 
-// Returns a present selector in scratch. An omitted JSON field has NULL data.
+// Nonempty selectors borrow scratch. An empty JSON string borrows the
+// request, so only an omitted selector has NULL data.
 static iree_status_t loom_serve_router_read_model(
     const loom_serve_http_request_t* request, bool control,
     loom_serve_removal_t* removal, loom_serve_model_component_t* component,
@@ -498,7 +494,8 @@ static iree_status_t loom_serve_router_read_model(
     *out_explanation = iree_status_message(status);
     return status;
   }
-  if (!selector.model.data && !selector.model_part) {
+  if (!selector.model.size && !selector.model_part) {
+    *out_model = selector.model;
     return iree_ok_status();
   }
   iree_host_size_t length = selector.model_part
@@ -1149,7 +1146,7 @@ static iree_status_t loom_serve_router_decode_model_id(
   }
   if (invalid) {
     *out_explanation = iree_make_cstring_view(invalid);
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, invalid);
+    return iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
   }
   iree_string_builder_commit_append(scratch, length);
   *out_name = iree_string_builder_view(scratch);
@@ -1516,21 +1513,21 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
         request, model_control, unregister ? &removal : NULL,
         component_control ? &component : NULL, output, &name, &explanation);
     has_name = name.data != NULL;
-    if (iree_status_is_ok(status) && !has_name) {
+    if (iree_status_is_ok(status) && !name.size) {
       const iree_host_size_t count =
           loom_serve_registry_count(router->driver.registry);
-      if (!loom_serve_router_is_tokenization(path)) {
-        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                  "request requires a nonempty model string");
+      if (has_name || !loom_serve_router_is_tokenization(path)) {
+        status = iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
+        explanation = IREE_SV("request requires a nonempty model string");
       } else if (count == 0) {
-        status =
-            iree_make_status(IREE_STATUS_NOT_FOUND, "no models are registered");
+        status = iree_status_from_code(IREE_STATUS_NOT_FOUND);
+        explanation = IREE_SV("no models are registered");
       } else if (count > 1) {
-        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                  "multiple models are registered. Specify a "
-                                  "model ID from GET /v1/models");
+        status = iree_status_from_code(IREE_STATUS_INVALID_ARGUMENT);
+        explanation = IREE_SV(
+            "multiple models are registered. Specify a "
+            "model ID from GET /v1/models");
       }
-      explanation = iree_status_message(status);
     }
     if (!iree_status_is_ok(status)) {
       return loom_serve_http_response_error(router->server, claim, status,

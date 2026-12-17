@@ -120,9 +120,14 @@ class ObservationClient {
   }
 
   void WaitCredit(bool available) {
-    while (iree_net_carrier_state(peer_) != IREE_NET_CARRIER_STATE_ACTIVE ||
-           (iree_net_carrier_query_send_budget(peer_).slots != 0) !=
-               available) {
+    for (;;) {
+      const bool has_credit =
+          iree_net_carrier_query_send_budget(peer_).slots != 0;
+      // Open activates the peer. A retired peer will never regain credit.
+      ASSERT_EQ(iree_net_carrier_state(peer_), IREE_NET_CARRIER_STATE_ACTIVE);
+      if (has_credit == available) {
+        break;
+      }
       std::this_thread::yield();
     }
   }
@@ -296,6 +301,8 @@ struct loom_serve_test_model_service_t {
   const loom_service_telemetry_latency_t* latency = nullptr;
   // Immutable source facts configured before the service is published.
   loom_serve_reasoning_t reasoning = {};
+  // HTTP admission policy installed before the service is published.
+  decltype(loom_serve_http_service_t::accept) accept = Accept;
 
   static void SetObserver(void* self, loom_runtime_wake_callback_t observer) {
     auto* service = static_cast<loom_serve_test_model_service_t*>(self);
@@ -449,7 +456,7 @@ struct loom_serve_test_model_service_t {
     };
     return {.name = iree_make_cstring_view(name),
             .runtime = {.self = this, .vtable = &vtable},
-            .http = {.self = this, .endpoint = "/v1/test", .accept = Accept},
+            .http = {.self = this, .endpoint = "/v1/test", .accept = accept},
             .tokenizer = tokenizer,
             .kind = LOOM_SERVICE_KIND_EMBEDDING,
             .capabilities = {.reasoning = reasoning},
@@ -595,6 +602,23 @@ class HttpRouterTest : public ::testing::TestWithParam<int> {
     return Read(Send("POST", std::string("/v1/models/") + operation,
                      std::string("{\"model\":\"") + name + "\"}"));
   }
+  static constexpr const char* StatusMessage(const char* primary,
+                                             const char* without_annotations) {
+    return (IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS)
+               ? primary
+               : without_annotations;
+  }
+
+  // Expected complete response for a literal message with no JSON escapes.
+  static std::string RouteError(const char* status, const char* message) {
+    const std::string body = std::string(R"({"error":{"message":")") + message +
+                             R"(","type":"loom_route_error"}})";
+    return std::string("HTTP/1.1 ") + status +
+           "\r\nContent-Type: application/json\r\nContent-Length: " +
+           std::to_string(body.size()) +
+           "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + body;
+  }
+
   // Repeated drain is idempotent. Its copied response acknowledges the
   // serialized owner and observes admission without reading private state.
   std::string WaitHeld(const char* name, size_t count) {
