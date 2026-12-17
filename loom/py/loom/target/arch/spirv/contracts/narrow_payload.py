@@ -16,6 +16,7 @@ from loom.target.arch.spirv.contracts.descriptor_rule import (
     logical_core_descriptor,
 )
 from loom.target.arch.spirv.contracts.memory import (
+    TRANSFER_COORDINATES,
     source_memory_address_feature_guards,
     storage_buffer_address_materializer,
     storage_buffer_source_memory,
@@ -37,7 +38,6 @@ from loom.target.contracts import (
     EmitDescriptorOp,
     Guard,
     Scalar,
-    SourceMemoryAddressCoordinateType,
     SourceMemoryOperation,
     SourceMemoryProject,
     TypePattern,
@@ -102,7 +102,7 @@ def narrow_payload_memory_rules() -> tuple[DescriptorRule, ...]:
                 types,
                 "storage_buffer",
                 scalar,
-                storage_buffer_address_materializer(scalar),
+                storage_buffer_address_materializer(scalar, coordinate_type),
                 storage_buffer_source_memory,
                 (),
                 storage_payload_load_emits(scalar, bits, result),
@@ -112,6 +112,7 @@ def narrow_payload_memory_rules() -> tuple[DescriptorRule, ...]:
                 (("i16", *HALF_FLOAT_TYPES), STORAGE_BUFFER_HALFWORD),
                 (("i8", *BYTE_FLOAT_TYPES), STORAGE_BUFFER_BYTE),
             )
+            for coordinate_type in TRANSFER_COORDINATES
         ),
         *(
             (
@@ -124,10 +125,7 @@ def narrow_payload_memory_rules() -> tuple[DescriptorRule, ...]:
                 i16_to_word_emits(bits, result),
                 word_to_i16_emits(value, bits),
             )
-            for coordinate_type in (
-                SourceMemoryAddressCoordinateType.INDEX,
-                SourceMemoryAddressCoordinateType.OFFSET,
-            )
+            for coordinate_type in TRANSFER_COORDINATES
         ),
     )
     rules: list[DescriptorRule] = []

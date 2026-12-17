@@ -13,9 +13,49 @@ from loom.target.arch.spirv.contracts.logical_core import (
 from loom.target.contracts import (
     DescriptorRule,
     GuardKind,
+    SourceMemoryAddressCoordinateType,
     SourceMemoryOperation,
     Vector,
 )
+
+
+def test_every_native_transfer_has_bounded_and_wide_addressing() -> None:
+    seen = {}
+    for rule in SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT.cases:
+        if not isinstance(rule, DescriptorRule) or len(rule.emit) != 1:
+            continue
+        step = rule.emit[0]
+        memory = step.source_memory
+        if (
+            memory is None
+            or "global" not in memory.memory_spaces
+            or rule.source_op.name
+            not in ("view.load", "view.store", "vector.load", "vector.store")
+        ):
+            continue
+        address = step.source_memory_address_materializer
+        assert address is not None
+        packet = step.descriptor.key.rsplit(".", 1)[1]
+        key = (memory.operation.value, packet)
+        seen.setdefault(key, []).append(address.coordinate_type)
+        width = memory.element_byte_count * memory.vector_lane_count
+        if address.coordinate_type is SourceMemoryAddressCoordinateType.INDEX:
+            assert address.coordinate_unit_byte_count == width
+            assert -(2**31) <= width * address.coordinate_minimum < -(2**31) + width
+            assert 2**31 - width <= width * address.coordinate_maximum < 2**31
+        else:
+            assert address.coordinate_unit_byte_count == 1
+            assert address.coordinate_minimum == -(2**63)
+            assert address.coordinate_maximum == 2**63 - 1
+    assert seen == {
+        (op, shape + component): [
+            SourceMemoryAddressCoordinateType.INDEX,
+            SourceMemoryAddressCoordinateType.OFFSET,
+        ]
+        for op in ("load", "store")
+        for shape in ("", "v2", "v3", "v4")
+        for component in ("i8", "i16", "i32", "i64", "f16", "bf16", "f32", "f64")
+    }
 
 
 def test_constant_storage_is_readable_across_storage_memory_contracts() -> None:

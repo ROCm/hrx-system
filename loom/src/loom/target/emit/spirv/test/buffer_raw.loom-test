@@ -1,9 +1,9 @@
 // RUN: emit spirv-dis input=source-low control-flow=structured-low validate
 // REQUIRES: spirv-dis, spirv-val
 
-// Vulkan shader, physical buffers, and StorageBuffer8BitAccess, deliberately
-// without Int8.
-spirv.target<vulkan1_3> @target {contract_feature_bits = 134}
+// Physical storage with Int64 byte offsets and StorageBuffer8BitAccess.
+// The byte payload needs no Int8 arithmetic.
+spirv.target<vulkan1_3> @target {contract_feature_bits = 32902}
 
 func.def target(@target) @raw_byte_roundtrip(%source: buffer, %source_offset: offset, %target: buffer, %target_offset: offset) -> (i32) {
   %byte = buffer.load.i8.u %source[%source_offset]
@@ -33,56 +33,64 @@ func.def target(@target) @raw_byte_roundtrip(%source: buffer, %source_offset: of
                OpDecorate %_struct_6 Block
                OpDecorate %4 DescriptorSet 0
                OpDecorate %4 Binding 0
+               OpMemberDecorate %_struct_11 0 Offset 0
+               OpDecorate %_struct_11 Block
                OpDecorate %9 DescriptorSet 0
                OpDecorate %9 Binding 1
-               OpDecorate %10 DescriptorSet 0
-               OpDecorate %10 Binding 2
-               OpDecorate %11 DescriptorSet 0
-               OpDecorate %11 Binding 3
-               OpMemberDecorate %_struct_13 0 Offset 0
-               OpDecorate %_struct_13 Block
-               OpDecorate %12 DescriptorSet 0
-               OpDecorate %12 Binding 4
+               OpDecorate %14 DescriptorSet 0
+               OpDecorate %14 Binding 2
+               OpDecorate %15 DescriptorSet 0
+               OpDecorate %15 Binding 3
+               OpMemberDecorate %_struct_17 0 Offset 0
+               OpDecorate %_struct_17 Block
+               OpDecorate %16 DescriptorSet 0
+               OpDecorate %16 Binding 4
                OpDecorate %_ptr_PhysicalStorageBuffer_uchar ArrayStride 1
         %int = OpTypeInt 32 1
       %int_0 = OpConstant %int 0
-      %ulong = OpTypeInt 64 0
-  %_struct_6 = OpTypeStruct %ulong
+      %v2int = OpTypeVector %int 2
+  %_struct_6 = OpTypeStruct %v2int
 %_ptr_StorageBuffer__struct_6 = OpTypePointer StorageBuffer %_struct_6
-%_ptr_StorageBuffer_ulong = OpTypePointer StorageBuffer %ulong
+%_ptr_StorageBuffer_v2int = OpTypePointer StorageBuffer %v2int
           %4 = OpVariable %_ptr_StorageBuffer__struct_6 StorageBuffer
-          %9 = OpVariable %_ptr_StorageBuffer__struct_6 StorageBuffer
-         %10 = OpVariable %_ptr_StorageBuffer__struct_6 StorageBuffer
-         %11 = OpVariable %_ptr_StorageBuffer__struct_6 StorageBuffer
- %_struct_13 = OpTypeStruct %int
-%_ptr_StorageBuffer__struct_13 = OpTypePointer StorageBuffer %_struct_13
+      %ulong = OpTypeInt 64 0
+ %_struct_11 = OpTypeStruct %ulong
+%_ptr_StorageBuffer__struct_11 = OpTypePointer StorageBuffer %_struct_11
+%_ptr_StorageBuffer_ulong = OpTypePointer StorageBuffer %ulong
+          %9 = OpVariable %_ptr_StorageBuffer__struct_11 StorageBuffer
+         %14 = OpVariable %_ptr_StorageBuffer__struct_6 StorageBuffer
+         %15 = OpVariable %_ptr_StorageBuffer__struct_11 StorageBuffer
+ %_struct_17 = OpTypeStruct %int
+%_ptr_StorageBuffer__struct_17 = OpTypePointer StorageBuffer %_struct_17
 %_ptr_StorageBuffer_int = OpTypePointer StorageBuffer %int
-         %12 = OpVariable %_ptr_StorageBuffer__struct_13 StorageBuffer
+         %16 = OpVariable %_ptr_StorageBuffer__struct_17 StorageBuffer
        %void = OpTypeVoid
-         %17 = OpTypeFunction %void
+         %21 = OpTypeFunction %void
       %uchar = OpTypeInt 8 0
 %_ptr_PhysicalStorageBuffer_uchar = OpTypePointer PhysicalStorageBuffer %uchar
        %uint = OpTypeInt 32 0
-%raw_byte_roundtrip = OpFunction %void None %17
-         %18 = OpLabel
-         %19 = OpAccessChain %_ptr_StorageBuffer_ulong %4 %int_0
-     %source = OpLoad %ulong %19 Aligned 8
-         %21 = OpAccessChain %_ptr_StorageBuffer_ulong %9 %int_0
-%source_offset = OpLoad %ulong %21 Aligned 8
-         %23 = OpAccessChain %_ptr_StorageBuffer_ulong %10 %int_0
-     %target = OpLoad %ulong %23 Aligned 8
-         %25 = OpAccessChain %_ptr_StorageBuffer_ulong %11 %int_0
-%target_offset = OpLoad %ulong %25 Aligned 8
-         %27 = OpIAdd %ulong %source %source_offset
-         %30 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uchar %27
-         %31 = OpLoad %uchar %30 Aligned 1
-         %33 = OpUConvert %uint %31
-       %byte = OpBitcast %int %33
-         %35 = OpIAdd %ulong %target %target_offset
-         %36 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uchar %35
-         %37 = OpUConvert %uchar %byte
-               OpStore %36 %37 Aligned 1
-         %38 = OpAccessChain %_ptr_StorageBuffer_int %12 %int_0
-               OpStore %38 %byte Aligned 4
+%raw_byte_roundtrip = OpFunction %void None %21
+         %22 = OpLabel
+         %23 = OpAccessChain %_ptr_StorageBuffer_v2int %4 %int_0
+     %source = OpLoad %v2int %23 Aligned 8
+         %25 = OpAccessChain %_ptr_StorageBuffer_ulong %9 %int_0
+%source_offset = OpLoad %ulong %25 Aligned 8
+         %27 = OpAccessChain %_ptr_StorageBuffer_v2int %14 %int_0
+     %target = OpLoad %v2int %27 Aligned 8
+         %29 = OpAccessChain %_ptr_StorageBuffer_ulong %15 %int_0
+%target_offset = OpLoad %ulong %29 Aligned 8
+         %34 = OpBitcast %ulong %source
+         %35 = OpIAdd %ulong %34 %source_offset
+         %33 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uchar %35
+         %36 = OpLoad %uchar %33 Aligned 1
+         %38 = OpUConvert %uint %36
+       %byte = OpBitcast %int %38
+         %41 = OpBitcast %ulong %target
+         %42 = OpIAdd %ulong %41 %target_offset
+         %40 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uchar %42
+         %43 = OpUConvert %uchar %byte
+               OpStore %40 %43 Aligned 1
+         %44 = OpAccessChain %_ptr_StorageBuffer_int %16 %int_0
+               OpStore %44 %byte Aligned 4
                OpReturn
                OpFunctionEnd

@@ -11,11 +11,11 @@ func.def @observe_unused(%input: buffer) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @observe_unused(%aligned: reg<spirv.ptr.storage_buffer>) asm {
-  %7 = OpConstant.offset64 0
-  %8 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %7
+  %7 = OpConstant.i32 0 : reg<spirv.id : index>
+  %8 = OpPtrAccessChain.storage_buffer.i32.address_index %aligned, %7
   %first = OpLoad.storage_buffer.i32<volatile> %8
-  %10 = OpConstant.offset64 4
-  %11 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %10
+  %10 = OpConstant.i32 1 : reg<spirv.id : index>
+  %11 = OpPtrAccessChain.storage_buffer.i32.address_index %aligned, %10
   %second = OpLoad.storage_buffer.i32<volatile> %11
   return
 }
@@ -42,18 +42,18 @@ func.def @copy_pair(%input: buffer, %output: buffer, %offset: i64) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @copy_pair(%aligned: reg<spirv.ptr.storage_buffer>, %result: reg<spirv.ptr.storage_buffer>, %record: reg<spirv.id : i64>) asm {
-  %start = OpBitcast.i64.offset64 %record
-  %16 = OpPtrAccessChain.storage_buffer.i8.byte_offset %aligned, %start
+  %15 = OpSConvert.i64.i32 %record : reg<spirv.id>
+  %16 = OpPtrAccessChain.storage_buffer.i8.address_index %aligned, %15
   %first = OpLoad.storage_buffer.i8 %16 {alignment_log2 = 1}
-  %18 = OpConstant.offset64 1
-  %19 = OpIAdd.offset64 %start, %18
-  %20 = OpPtrAccessChain.storage_buffer.i8.byte_offset %aligned, %19
-  %second = OpLoad.storage_buffer.i8 %20
-  %22 = OpConstant.offset64 0
-  %23 = OpPtrAccessChain.storage_buffer.i8.byte_offset %result, %22
-  OpStore.storage_buffer.i8 %23, %second {alignment_log2 = 2}
-  %25 = OpPtrAccessChain.storage_buffer.i8.byte_offset %result, %18
-  OpStore.storage_buffer.i8 %25, %first
+  %19 = OpConstant.i32 1 : reg<spirv.id : index>
+  %20 = OpIAdd %15, %19 : reg<spirv.id>
+  %21 = OpPtrAccessChain.storage_buffer.i8.address_index %aligned, %20
+  %second = OpLoad.storage_buffer.i8 %21
+  %23 = OpConstant.i32 0 : reg<spirv.id : index>
+  %24 = OpPtrAccessChain.storage_buffer.i8.address_index %result, %23
+  OpStore.storage_buffer.i8 %24, %second {alignment_log2 = 2}
+  %26 = OpPtrAccessChain.storage_buffer.i8.address_index %result, %19
+  OpStore.storage_buffer.i8 %26, %first
   return
 }
 
@@ -75,51 +75,38 @@ func.def @observe_vector(%input: buffer, %output: buffer) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @observe_vector(%source_aligned: reg<spirv.ptr.storage_buffer>, %destination_aligned: reg<spirv.ptr.storage_buffer>) asm {
-  %23 = OpConstant.offset64 0
-  %24 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source_aligned, %23
-  %25 = OpLoad.storage_buffer.i32<volatile|non_temporal> %24
-  %26 = OpConstant.offset64 4
-  %27 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source_aligned, %26
-  %28 = OpLoad.storage_buffer.i32<volatile|non_temporal> %27
-  %29 = OpConstant.offset64 8
-  %30 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source_aligned, %29
-  %31 = OpLoad.storage_buffer.i32<volatile|non_temporal> %30
-  %32 = OpConstant.offset64 12
-  %33 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source_aligned, %32
-  %34 = OpLoad.storage_buffer.i32<volatile|non_temporal> %33
-  %35 = OpConstant.offset64 16
-  %36 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source_aligned, %35
-  %37 = OpLoad.storage_buffer.i32<volatile|non_temporal> %36
-  %40 = OpLoad.storage_buffer.i32<volatile> %24
-  %43 = OpLoad.storage_buffer.i32<volatile> %27
-  %46 = OpLoad.storage_buffer.i32<volatile> %30
-  %49 = OpLoad.storage_buffer.i32<volatile> %33
-  %52 = OpLoad.storage_buffer.i32<volatile> %36
-  %54 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination_aligned, %23
-  OpStore.storage_buffer.i32<volatile> %54, %25
-  %56 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination_aligned, %26
-  OpStore.storage_buffer.i32<volatile> %56, %28
-  %58 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination_aligned, %29
-  OpStore.storage_buffer.i32<volatile> %58, %31
-  %60 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination_aligned, %32
-  OpStore.storage_buffer.i32<volatile> %60, %34
-  %62 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination_aligned, %35
-  OpStore.storage_buffer.i32<volatile> %62, %37
-  %63 = OpConstant.offset64 20
-  %64 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination_aligned, %63
-  OpStore.storage_buffer.i32<volatile|non_temporal> %64, %40
-  %65 = OpConstant.offset64 24
-  %66 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination_aligned, %65
-  OpStore.storage_buffer.i32<volatile|non_temporal> %66, %43
-  %67 = OpConstant.offset64 28
-  %68 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination_aligned, %67
-  OpStore.storage_buffer.i32<volatile|non_temporal> %68, %46
-  %69 = OpConstant.offset64 32
-  %70 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination_aligned, %69
-  OpStore.storage_buffer.i32<volatile|non_temporal> %70, %49
-  %71 = OpConstant.offset64 36
-  %72 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination_aligned, %71
-  OpStore.storage_buffer.i32<volatile|non_temporal> %72, %52
+  %33 = OpConstant.i32 0 : reg<spirv.id : index>
+  %34 = OpPtrAccessChain.storage_buffer.i32.address_index %source_aligned, %33
+  %35 = OpLoad.storage_buffer.i32<volatile|non_temporal> %34
+  %36 = OpConstant.i32 1 : reg<spirv.id : index>
+  %37 = OpPtrAccessChain.storage_buffer.i32.address_index %source_aligned, %36
+  %38 = OpLoad.storage_buffer.i32<volatile|non_temporal> %37
+  %39 = OpConstant.i32 2 : reg<spirv.id : index>
+  %40 = OpPtrAccessChain.storage_buffer.i32.address_index %source_aligned, %39
+  %41 = OpLoad.storage_buffer.i32<volatile|non_temporal> %40
+  %42 = OpConstant.i32 3 : reg<spirv.id : index>
+  %43 = OpPtrAccessChain.storage_buffer.i32.address_index %source_aligned, %42
+  %44 = OpLoad.storage_buffer.i32<volatile|non_temporal> %43
+  %45 = OpConstant.i32 4 : reg<spirv.id : index>
+  %46 = OpPtrAccessChain.storage_buffer.i32.address_index %source_aligned, %45
+  %47 = OpLoad.storage_buffer.i32<volatile|non_temporal> %46
+  %50 = OpLoad.storage_buffer.i32<volatile> %34
+  %53 = OpLoad.storage_buffer.i32<volatile> %37
+  %56 = OpLoad.storage_buffer.i32<volatile> %40
+  %59 = OpLoad.storage_buffer.i32<volatile> %43
+  %62 = OpLoad.storage_buffer.i32<volatile> %46
+  %63 = OpCompositeConstruct.v4i32 %35, %38, %41, %44
+  %65 = OpPtrAccessChain.storage_buffer.v4i32.address_index %destination_aligned, %33
+  OpStore.storage_buffer.v4i32<volatile> %65, %63
+  %67 = OpPtrAccessChain.storage_buffer.i32.address_index %destination_aligned, %45
+  OpStore.storage_buffer.i32<volatile> %67, %47
+  %68 = OpCompositeConstruct.v4i32 %50, %53, %56, %59
+  %69 = OpConstant.offset64 20
+  %70 = OpPtrAccessChain.storage_buffer.v4i32.byte_offset %destination_aligned, %69
+  OpStore.storage_buffer.v4i32<volatile|non_temporal> %70, %68
+  %71 = OpConstant.i32 9 : reg<spirv.id : index>
+  %72 = OpPtrAccessChain.storage_buffer.i32.address_index %destination_aligned, %71
+  OpStore.storage_buffer.i32<volatile|non_temporal> %72, %62
   return
 }
 
@@ -138,14 +125,14 @@ func.def @observe_byte(%input: buffer, %output: buffer) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @observe_byte(%input: reg<spirv.ptr.storage_buffer>, %output: reg<spirv.ptr.storage_buffer>) asm {
-  %9 = OpConstant.offset64 0
-  %10 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %9
+  %9 = OpConstant.i32 0 : reg<spirv.id : index>
+  %10 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %9
   %first = OpLoad.storage_buffer.i8<volatile> %10
   %second = OpLoad.storage_buffer.i8<volatile> %10
-  %16 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %9
+  %16 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %9
   OpStore.storage_buffer.i8<volatile> %16, %first
-  %17 = OpConstant.offset64 1
-  %18 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %17
+  %17 = OpConstant.i32 1 : reg<spirv.id : index>
+  %18 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %17
   OpStore.storage_buffer.i8<volatile> %18, %second
   return
 }
@@ -190,25 +177,13 @@ func.def @volatile_overlapping_vector_rounding(%storage: buffer) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @volatile_overlapping_vector_rounding(%aligned: reg<spirv.ptr.storage_buffer>) asm {
-  %14 = OpConstant.offset64 0
-  %15 = OpPtrAccessChain.storage_buffer.f32.byte_offset %aligned, %14
-  %16 = OpLoad.storage_buffer.f32<volatile> %15
-  %17 = OpConstant.offset64 4
-  %18 = OpPtrAccessChain.storage_buffer.f32.byte_offset %aligned, %17
-  %19 = OpLoad.storage_buffer.f32<volatile> %18
-  %20 = OpConstant.offset64 8
-  %21 = OpPtrAccessChain.storage_buffer.f32.byte_offset %aligned, %20
-  %22 = OpLoad.storage_buffer.f32<volatile> %21
-  %value = OpCompositeConstruct.v3f32 %16, %19, %22
+  %7 = OpConstant.i32 0 : reg<spirv.id : index>
+  %8 = OpPtrAccessChain.storage_buffer.v3f32.address_index %aligned, %7
+  %value = OpLoad.storage_buffer.v3f32<volatile> %8 : reg<spirv.id : vector<3xf32>>
   %rounded = OpExtInst.GLSL.std.450.RoundEven.v3f32 %value
-  %25 = OpCompositeExtract.v3f32.f32 %rounded, 0
-  %26 = OpCompositeExtract.v3f32.f32 %rounded, 1
-  %27 = OpCompositeExtract.v3f32.f32 %rounded, 2
-  OpStore.storage_buffer.f32<volatile> %18, %25
-  OpStore.storage_buffer.f32<volatile> %21, %26
-  %32 = OpConstant.offset64 12
-  %33 = OpPtrAccessChain.storage_buffer.f32.byte_offset %aligned, %32
-  OpStore.storage_buffer.f32<volatile> %33, %27
+  %11 = OpConstant.offset64 4
+  %12 = OpPtrAccessChain.storage_buffer.v3f32.byte_offset %aligned, %11
+  OpStore.storage_buffer.v3f32<volatile> %12, %rounded
   return
 }
 

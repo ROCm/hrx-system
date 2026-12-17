@@ -56,13 +56,14 @@ func.def target(@target) @integer_atomic_probe(%value: i32, %buffer: buffer) {
 %_ptr_StorageBuffer__struct_5 = OpTypePointer StorageBuffer %_struct_5
 %_ptr_StorageBuffer_int = OpTypePointer StorageBuffer %int
           %4 = OpVariable %_ptr_StorageBuffer__struct_5 StorageBuffer
-      %ulong = OpTypeInt 64 0
- %_struct_10 = OpTypeStruct %ulong
+      %v2int = OpTypeVector %int 2
+ %_struct_10 = OpTypeStruct %v2int
 %_ptr_StorageBuffer__struct_10 = OpTypePointer StorageBuffer %_struct_10
-%_ptr_StorageBuffer_ulong = OpTypePointer StorageBuffer %ulong
+%_ptr_StorageBuffer_v2int = OpTypePointer StorageBuffer %v2int
           %8 = OpVariable %_ptr_StorageBuffer__struct_10 StorageBuffer
        %void = OpTypeVoid
          %14 = OpTypeFunction %void
+      %ulong = OpTypeInt 64 0
     %ulong_0 = OpConstant %ulong 0
 %_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
        %uint = OpTypeInt 32 0
@@ -78,19 +79,20 @@ func.def target(@target) @integer_atomic_probe(%value: i32, %buffer: buffer) {
          %15 = OpLabel
          %16 = OpAccessChain %_ptr_StorageBuffer_int %4 %int_0
       %value = OpLoad %int %16 Aligned 4
-         %18 = OpAccessChain %_ptr_StorageBuffer_ulong %8 %int_0
-    %aligned = OpLoad %ulong %18 Aligned 8
-         %21 = OpIAdd %ulong %aligned %ulong_0
-         %23 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %21
+         %18 = OpAccessChain %_ptr_StorageBuffer_v2int %8 %int_0
+    %aligned = OpLoad %v2int %18 Aligned 8
+         %24 = OpBitcast %ulong %aligned
+         %25 = OpIAdd %ulong %24 %ulong_0
+         %23 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %25
    %exchange = OpAtomicExchange %int %23 %uint_4 %uint_0 %value
-         %29 = OpAtomicIAdd %int %23 %uint_1 %uint_0 %value
-         %32 = OpAtomicISub %int %23 %uint_3 %uint_16450 %value
-         %35 = OpAtomicAnd %int %23 %uint_2 %uint_8260 %value
-         %37 = OpAtomicOr %int %23 %uint_1 %uint_24648 %value
-         %38 = OpAtomicXor %int %23 %uint_4 %uint_0 %value
-         %39 = OpAtomicSMin %int %23 %uint_3 %uint_16450 %value
-         %40 = OpAtomicSMax %int %23 %uint_2 %uint_8260 %value
-         %41 = OpAtomicUMin %int %23 %uint_1 %uint_24648 %value
+         %31 = OpAtomicIAdd %int %23 %uint_1 %uint_0 %value
+         %34 = OpAtomicISub %int %23 %uint_3 %uint_16450 %value
+         %37 = OpAtomicAnd %int %23 %uint_2 %uint_8260 %value
+         %39 = OpAtomicOr %int %23 %uint_1 %uint_24648 %value
+         %40 = OpAtomicXor %int %23 %uint_4 %uint_0 %value
+         %41 = OpAtomicSMin %int %23 %uint_3 %uint_16450 %value
+         %42 = OpAtomicSMax %int %23 %uint_2 %uint_8260 %value
+         %43 = OpAtomicUMin %int %23 %uint_1 %uint_24648 %value
         %old = OpAtomicUMax %int %23 %uint_3 %uint_16450 %value
       %prior = OpAtomicCompareExchange %int %23 %uint_2 %uint_24648 %uint_16450 %value %old
                OpReturn
@@ -335,13 +337,14 @@ func.def target(@f32_fallback_target) @f32_atomic_fallbacks(%value: f32, %buffer
 %_ptr_StorageBuffer__struct_6 = OpTypePointer StorageBuffer %_struct_6
 %_ptr_StorageBuffer_float = OpTypePointer StorageBuffer %float
           %4 = OpVariable %_ptr_StorageBuffer__struct_6 StorageBuffer
-      %ulong = OpTypeInt 64 0
- %_struct_11 = OpTypeStruct %ulong
+      %v2int = OpTypeVector %int 2
+ %_struct_11 = OpTypeStruct %v2int
 %_ptr_StorageBuffer__struct_11 = OpTypePointer StorageBuffer %_struct_11
-%_ptr_StorageBuffer_ulong = OpTypePointer StorageBuffer %ulong
+%_ptr_StorageBuffer_v2int = OpTypePointer StorageBuffer %v2int
           %9 = OpVariable %_ptr_StorageBuffer__struct_11 StorageBuffer
        %void = OpTypeVoid
          %15 = OpTypeFunction %void
+      %ulong = OpTypeInt 64 0
     %ulong_0 = OpConstant %ulong 0
 %_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
        %uint = OpTypeInt 32 0
@@ -357,142 +360,143 @@ func.def target(@f32_fallback_target) @f32_atomic_fallbacks(%value: f32, %buffer
          %16 = OpLabel
          %17 = OpAccessChain %_ptr_StorageBuffer_float %4 %int_0
       %value = OpLoad %float %17 Aligned 4
-         %19 = OpAccessChain %_ptr_StorageBuffer_ulong %9 %int_0
-    %aligned = OpLoad %ulong %19 Aligned 8
-         %22 = OpIAdd %ulong %aligned %ulong_0
-         %24 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %22
-         %28 = OpBitcast %int %value
-         %29 = OpAtomicLoad %int %24 %uint_2 %uint_0
-               OpBranch %30
-         %30 = OpLabel
-         %33 = OpPhi %int %29 %16 %34 %31
-         %35 = OpBitcast %float %33
-         %36 = OpFAdd %float %35 %value
-         %37 = OpBitcast %int %36
-         %34 = OpAtomicCompareExchange %int %24 %uint_2 %uint_0 %uint_0 %37 %33
-         %39 = OpIEqual %bool %34 %33
-               OpLoopMerge %32 %31 None
-               OpBranchConditional %39 %32 %31
-         %31 = OpLabel
-               OpBranch %30
+         %19 = OpAccessChain %_ptr_StorageBuffer_v2int %9 %int_0
+    %aligned = OpLoad %v2int %19 Aligned 8
+         %25 = OpBitcast %ulong %aligned
+         %26 = OpIAdd %ulong %25 %ulong_0
+         %24 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %26
+         %30 = OpBitcast %int %value
+         %31 = OpAtomicLoad %int %24 %uint_2 %uint_0
+               OpBranch %32
          %32 = OpLabel
-         %41 = OpBitcast %int %value
-         %42 = OpAtomicExchange %int %24 %uint_4 %uint_0 %41
-   %exchange = OpBitcast %float %42
-         %46 = OpBitcast %int %value
-         %47 = OpAtomicLoad %int %24 %uint_3 %uint_0
-               OpBranch %48
-         %48 = OpLabel
-         %51 = OpPhi %int %47 %32 %52 %49
-         %53 = OpBitcast %float %51
-         %54 = OpFAdd %float %53 %value
-         %55 = OpBitcast %int %54
-         %52 = OpAtomicCompareExchange %int %24 %uint_3 %uint_16450 %uint_0 %55 %51
-         %56 = OpIEqual %bool %52 %51
-               OpLoopMerge %50 %49 None
-               OpBranchConditional %56 %50 %49
-         %49 = OpLabel
-               OpBranch %48
+         %35 = OpPhi %int %31 %16 %36 %33
+         %37 = OpBitcast %float %35
+         %38 = OpFAdd %float %37 %value
+         %39 = OpBitcast %int %38
+         %36 = OpAtomicCompareExchange %int %24 %uint_2 %uint_0 %uint_0 %39 %35
+         %41 = OpIEqual %bool %36 %35
+               OpLoopMerge %34 %33 None
+               OpBranchConditional %41 %34 %33
+         %33 = OpLabel
+               OpBranch %32
+         %34 = OpLabel
+         %43 = OpBitcast %int %value
+         %44 = OpAtomicExchange %int %24 %uint_4 %uint_0 %43
+   %exchange = OpBitcast %float %44
+         %48 = OpBitcast %int %value
+         %49 = OpAtomicLoad %int %24 %uint_3 %uint_0
+               OpBranch %50
          %50 = OpLabel
-        %add = OpBitcast %float %52
-         %59 = OpBitcast %int %value
-         %60 = OpAtomicLoad %int %24 %uint_2 %uint_0
-               OpBranch %61
-         %61 = OpLabel
-         %64 = OpPhi %int %60 %50 %65 %62
-         %66 = OpBitcast %float %64
-         %67 = OpFOrdLessThan %bool %66 %value
-         %68 = OpSelect %int %67 %64 %59
-         %69 = OpFOrdEqual %bool %66 %value
-         %70 = OpBitwiseOr %int %64 %59
-         %71 = OpSelect %int %69 %70 %68
-         %72 = OpIsNan %bool %66
-         %73 = OpIsNan %bool %value
-         %74 = OpLogicalOr %bool %72 %73
-         %75 = OpSelect %int %72 %64 %59
-         %76 = OpSelect %int %74 %75 %71
-         %65 = OpAtomicCompareExchange %int %24 %uint_2 %uint_8260 %uint_0 %76 %64
-         %77 = OpIEqual %bool %65 %64
-               OpLoopMerge %63 %62 None
-               OpBranchConditional %77 %63 %62
-         %62 = OpLabel
-               OpBranch %61
+         %53 = OpPhi %int %49 %34 %54 %51
+         %55 = OpBitcast %float %53
+         %56 = OpFAdd %float %55 %value
+         %57 = OpBitcast %int %56
+         %54 = OpAtomicCompareExchange %int %24 %uint_3 %uint_16450 %uint_0 %57 %53
+         %58 = OpIEqual %bool %54 %53
+               OpLoopMerge %52 %51 None
+               OpBranchConditional %58 %52 %51
+         %51 = OpLabel
+               OpBranch %50
+         %52 = OpLabel
+        %add = OpBitcast %float %54
+         %61 = OpBitcast %int %value
+         %62 = OpAtomicLoad %int %24 %uint_2 %uint_0
+               OpBranch %63
          %63 = OpLabel
-    %minimum = OpBitcast %float %65
-         %80 = OpBitcast %int %value
-         %81 = OpAtomicLoad %int %24 %uint_2 %uint_0
-               OpBranch %82
-         %82 = OpLabel
-         %85 = OpPhi %int %81 %63 %86 %83
-         %87 = OpBitcast %float %85
-         %88 = OpFOrdGreaterThan %bool %87 %value
-         %89 = OpSelect %int %88 %85 %80
-         %90 = OpFOrdEqual %bool %87 %value
-         %91 = OpBitwiseAnd %int %85 %80
-         %92 = OpSelect %int %90 %91 %89
-         %93 = OpIsNan %bool %87
-         %94 = OpIsNan %bool %value
-         %95 = OpLogicalOr %bool %93 %94
-         %96 = OpSelect %int %93 %85 %80
-         %97 = OpSelect %int %95 %96 %92
-         %86 = OpAtomicCompareExchange %int %24 %uint_2 %uint_24648 %uint_0 %97 %85
-         %98 = OpIEqual %bool %86 %85
-               OpLoopMerge %84 %83 None
-               OpBranchConditional %98 %84 %83
-         %83 = OpLabel
-               OpBranch %82
+         %66 = OpPhi %int %62 %52 %67 %64
+         %68 = OpBitcast %float %66
+         %69 = OpFOrdLessThan %bool %68 %value
+         %70 = OpSelect %int %69 %66 %61
+         %71 = OpFOrdEqual %bool %68 %value
+         %72 = OpBitwiseOr %int %66 %61
+         %73 = OpSelect %int %71 %72 %70
+         %74 = OpIsNan %bool %68
+         %75 = OpIsNan %bool %value
+         %76 = OpLogicalOr %bool %74 %75
+         %77 = OpSelect %int %74 %66 %61
+         %78 = OpSelect %int %76 %77 %73
+         %67 = OpAtomicCompareExchange %int %24 %uint_2 %uint_8260 %uint_0 %78 %66
+         %79 = OpIEqual %bool %67 %66
+               OpLoopMerge %65 %64 None
+               OpBranchConditional %79 %65 %64
+         %64 = OpLabel
+               OpBranch %63
+         %65 = OpLabel
+    %minimum = OpBitcast %float %67
+         %82 = OpBitcast %int %value
+         %83 = OpAtomicLoad %int %24 %uint_2 %uint_0
+               OpBranch %84
          %84 = OpLabel
-    %maximum = OpBitcast %float %86
-        %100 = OpBitcast %int %value
-        %101 = OpAtomicLoad %int %24 %uint_2 %uint_0
-               OpBranch %102
-        %102 = OpLabel
-        %105 = OpPhi %int %101 %84 %106 %103
-        %107 = OpBitcast %float %105
-        %108 = OpFOrdLessThan %bool %107 %value
-        %109 = OpSelect %int %108 %105 %100
-        %110 = OpFOrdEqual %bool %107 %value
-        %111 = OpBitwiseOr %int %105 %100
-        %112 = OpSelect %int %110 %111 %109
-        %113 = OpIsNan %bool %107
-        %114 = OpIsNan %bool %value
-        %115 = OpSelect %int %113 %100 %112
-        %116 = OpSelect %int %114 %105 %115
-        %106 = OpAtomicCompareExchange %int %24 %uint_2 %uint_0 %uint_0 %116 %105
-        %117 = OpIEqual %bool %106 %105
-               OpLoopMerge %104 %103 None
-               OpBranchConditional %117 %104 %103
-        %103 = OpLabel
-               OpBranch %102
+         %87 = OpPhi %int %83 %65 %88 %85
+         %89 = OpBitcast %float %87
+         %90 = OpFOrdGreaterThan %bool %89 %value
+         %91 = OpSelect %int %90 %87 %82
+         %92 = OpFOrdEqual %bool %89 %value
+         %93 = OpBitwiseAnd %int %87 %82
+         %94 = OpSelect %int %92 %93 %91
+         %95 = OpIsNan %bool %89
+         %96 = OpIsNan %bool %value
+         %97 = OpLogicalOr %bool %95 %96
+         %98 = OpSelect %int %95 %87 %82
+         %99 = OpSelect %int %97 %98 %94
+         %88 = OpAtomicCompareExchange %int %24 %uint_2 %uint_24648 %uint_0 %99 %87
+        %100 = OpIEqual %bool %88 %87
+               OpLoopMerge %86 %85 None
+               OpBranchConditional %100 %86 %85
+         %85 = OpLabel
+               OpBranch %84
+         %86 = OpLabel
+    %maximum = OpBitcast %float %88
+        %102 = OpBitcast %int %value
+        %103 = OpAtomicLoad %int %24 %uint_2 %uint_0
+               OpBranch %104
         %104 = OpLabel
-     %minnum = OpBitcast %float %106
-        %119 = OpBitcast %int %value
-        %120 = OpAtomicLoad %int %24 %uint_2 %uint_0
-               OpBranch %121
-        %121 = OpLabel
-        %124 = OpPhi %int %120 %104 %125 %122
-        %126 = OpBitcast %float %124
-        %127 = OpFOrdGreaterThan %bool %126 %value
-        %128 = OpSelect %int %127 %124 %119
-        %129 = OpFOrdEqual %bool %126 %value
-        %130 = OpBitwiseAnd %int %124 %119
-        %131 = OpSelect %int %129 %130 %128
-        %132 = OpIsNan %bool %126
-        %133 = OpIsNan %bool %value
-        %134 = OpSelect %int %132 %119 %131
-        %135 = OpSelect %int %133 %124 %134
-        %125 = OpAtomicCompareExchange %int %24 %uint_2 %uint_16450 %uint_0 %135 %124
-        %136 = OpIEqual %bool %125 %124
-               OpLoopMerge %123 %122 None
-               OpBranchConditional %136 %123 %122
-        %122 = OpLabel
-               OpBranch %121
+        %107 = OpPhi %int %103 %86 %108 %105
+        %109 = OpBitcast %float %107
+        %110 = OpFOrdLessThan %bool %109 %value
+        %111 = OpSelect %int %110 %107 %102
+        %112 = OpFOrdEqual %bool %109 %value
+        %113 = OpBitwiseOr %int %107 %102
+        %114 = OpSelect %int %112 %113 %111
+        %115 = OpIsNan %bool %109
+        %116 = OpIsNan %bool %value
+        %117 = OpSelect %int %115 %102 %114
+        %118 = OpSelect %int %116 %107 %117
+        %108 = OpAtomicCompareExchange %int %24 %uint_2 %uint_0 %uint_0 %118 %107
+        %119 = OpIEqual %bool %108 %107
+               OpLoopMerge %106 %105 None
+               OpBranchConditional %119 %106 %105
+        %105 = OpLabel
+               OpBranch %104
+        %106 = OpLabel
+     %minnum = OpBitcast %float %108
+        %121 = OpBitcast %int %value
+        %122 = OpAtomicLoad %int %24 %uint_2 %uint_0
+               OpBranch %123
         %123 = OpLabel
-     %maxnum = OpBitcast %float %125
-        %138 = OpBitcast %int %value
-        %139 = OpBitcast %int %exchange
-        %140 = OpAtomicCompareExchange %int %24 %uint_2 %uint_24648 %uint_16450 %138 %139
-      %prior = OpBitcast %float %140
+        %126 = OpPhi %int %122 %106 %127 %124
+        %128 = OpBitcast %float %126
+        %129 = OpFOrdGreaterThan %bool %128 %value
+        %130 = OpSelect %int %129 %126 %121
+        %131 = OpFOrdEqual %bool %128 %value
+        %132 = OpBitwiseAnd %int %126 %121
+        %133 = OpSelect %int %131 %132 %130
+        %134 = OpIsNan %bool %128
+        %135 = OpIsNan %bool %value
+        %136 = OpSelect %int %134 %121 %133
+        %137 = OpSelect %int %135 %126 %136
+        %127 = OpAtomicCompareExchange %int %24 %uint_2 %uint_16450 %uint_0 %137 %126
+        %138 = OpIEqual %bool %127 %126
+               OpLoopMerge %125 %124 None
+               OpBranchConditional %138 %125 %124
+        %124 = OpLabel
+               OpBranch %123
+        %125 = OpLabel
+     %maxnum = OpBitcast %float %127
+        %140 = OpBitcast %int %value
+        %141 = OpBitcast %int %exchange
+        %142 = OpAtomicCompareExchange %int %24 %uint_2 %uint_24648 %uint_16450 %140 %141
+      %prior = OpBitcast %float %142
                OpReturn
                OpFunctionEnd
 
@@ -563,10 +567,10 @@ func.def target(@native_float_target) @native_float_atomics(%buffer: buffer) {
                OpDecorate %_ptr_PhysicalStorageBuffer_double ArrayStride 8
         %int = OpTypeInt 32 1
       %int_0 = OpConstant %int 0
-      %ulong = OpTypeInt 64 0
-  %_struct_6 = OpTypeStruct %ulong
+      %v2int = OpTypeVector %int 2
+  %_struct_6 = OpTypeStruct %v2int
 %_ptr_StorageBuffer__struct_6 = OpTypePointer StorageBuffer %_struct_6
-%_ptr_StorageBuffer_ulong = OpTypePointer StorageBuffer %ulong
+%_ptr_StorageBuffer_v2int = OpTypePointer StorageBuffer %v2int
           %4 = OpVariable %_ptr_StorageBuffer__struct_6 StorageBuffer
        %void = OpTypeVoid
          %10 = OpTypeFunction %void
@@ -576,6 +580,7 @@ func.def target(@native_float_target) @native_float_atomics(%buffer: buffer) {
     %value32 = OpConstant %float 2
      %double = OpTypeFloat 64
     %value64 = OpConstant %double 3
+      %ulong = OpTypeInt 64 0
     %ulong_0 = OpConstant %ulong 0
 %_ptr_PhysicalStorageBuffer_half = OpTypePointer PhysicalStorageBuffer %half
        %uint = OpTypeInt 32 0
@@ -588,21 +593,24 @@ func.def target(@native_float_target) @native_float_atomics(%buffer: buffer) {
 %_ptr_PhysicalStorageBuffer_double = OpTypePointer PhysicalStorageBuffer %double
 %native_float_atomics = OpFunction %void None %10
          %11 = OpLabel
-         %12 = OpAccessChain %_ptr_StorageBuffer_ulong %4 %int_0
-    %aligned = OpLoad %ulong %12 Aligned 8
-         %21 = OpIAdd %ulong %aligned %ulong_0
-         %23 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_half %21
+         %12 = OpAccessChain %_ptr_StorageBuffer_v2int %4 %int_0
+    %aligned = OpLoad %v2int %12 Aligned 8
+         %24 = OpBitcast %ulong %aligned
+         %25 = OpIAdd %ulong %24 %ulong_0
+         %23 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_half %25
  %exchange16 = OpAtomicExchange %half %23 %uint_2 %uint_0 %value16
-         %29 = OpAtomicFAddEXT %half %23 %uint_2 %uint_8260 %value16
+         %31 = OpAtomicFAddEXT %half %23 %uint_2 %uint_8260 %value16
       %add16 = OpAtomicFAddEXT %half %23 %uint_2 %uint_16450 %value16
-         %32 = OpIAdd %ulong %aligned %ulong_0
-         %34 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_float %32
- %exchange32 = OpAtomicExchange %float %34 %uint_2 %uint_0 %value32
-      %add32 = OpAtomicFAddEXT %float %34 %uint_2 %uint_24648 %value32
-         %38 = OpIAdd %ulong %aligned %ulong_0
-         %40 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_double %38
- %exchange64 = OpAtomicExchange %double %40 %uint_2 %uint_0 %value64
-      %add64 = OpAtomicFAddEXT %double %40 %uint_2 %uint_24648 %value64
+         %36 = OpBitcast %ulong %aligned
+         %37 = OpIAdd %ulong %36 %ulong_0
+         %35 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_float %37
+ %exchange32 = OpAtomicExchange %float %35 %uint_2 %uint_0 %value32
+      %add32 = OpAtomicFAddEXT %float %35 %uint_2 %uint_24648 %value32
+         %43 = OpBitcast %ulong %aligned
+         %44 = OpIAdd %ulong %43 %ulong_0
+         %42 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_double %44
+ %exchange64 = OpAtomicExchange %double %42 %uint_2 %uint_0 %value64
+      %add64 = OpAtomicFAddEXT %double %42 %uint_2 %uint_24648 %value64
                OpReturn
                OpFunctionEnd
 
@@ -723,15 +731,16 @@ func.def target(@f64_fallback_target) @f64_atomic_fallbacks(%buffer: buffer) {
                OpDecorate %_ptr_PhysicalStorageBuffer_long ArrayStride 8
         %int = OpTypeInt 32 1
       %int_0 = OpConstant %int 0
-      %ulong = OpTypeInt 64 0
-  %_struct_6 = OpTypeStruct %ulong
+      %v2int = OpTypeVector %int 2
+  %_struct_6 = OpTypeStruct %v2int
 %_ptr_StorageBuffer__struct_6 = OpTypePointer StorageBuffer %_struct_6
-%_ptr_StorageBuffer_ulong = OpTypePointer StorageBuffer %ulong
+%_ptr_StorageBuffer_v2int = OpTypePointer StorageBuffer %v2int
           %4 = OpVariable %_ptr_StorageBuffer__struct_6 StorageBuffer
        %void = OpTypeVoid
          %10 = OpTypeFunction %void
      %double = OpTypeFloat 64
       %value = OpConstant %double 1
+      %ulong = OpTypeInt 64 0
     %ulong_0 = OpConstant %ulong 0
        %long = OpTypeInt 64 1
 %_ptr_PhysicalStorageBuffer_long = OpTypePointer PhysicalStorageBuffer %long
@@ -746,126 +755,127 @@ func.def target(@f64_fallback_target) @f64_atomic_fallbacks(%buffer: buffer) {
  %uint_24648 = OpConstant %uint 24648
 %f64_atomic_fallbacks = OpFunction %void None %10
          %11 = OpLabel
-         %12 = OpAccessChain %_ptr_StorageBuffer_ulong %4 %int_0
-    %aligned = OpLoad %ulong %12 Aligned 8
-         %17 = OpIAdd %ulong %aligned %ulong_0
-         %20 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_long %17
-         %24 = OpBitcast %long %value
-         %25 = OpAtomicExchange %long %20 %uint_4 %uint_0 %24
-   %exchange = OpBitcast %double %25
-         %29 = OpBitcast %long %value
-         %30 = OpAtomicLoad %long %20 %uint_3 %uint_0
-               OpBranch %31
-         %31 = OpLabel
-         %34 = OpPhi %long %30 %11 %35 %32
-         %36 = OpBitcast %double %34
-         %37 = OpFAdd %double %36 %value
-         %38 = OpBitcast %long %37
-         %35 = OpAtomicCompareExchange %long %20 %uint_3 %uint_16450 %uint_0 %38 %34
-         %40 = OpIEqual %bool %35 %34
-               OpLoopMerge %33 %32 None
-               OpBranchConditional %40 %33 %32
-         %32 = OpLabel
-               OpBranch %31
+         %12 = OpAccessChain %_ptr_StorageBuffer_v2int %4 %int_0
+    %aligned = OpLoad %v2int %12 Aligned 8
+         %21 = OpBitcast %ulong %aligned
+         %22 = OpIAdd %ulong %21 %ulong_0
+         %20 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_long %22
+         %26 = OpBitcast %long %value
+         %27 = OpAtomicExchange %long %20 %uint_4 %uint_0 %26
+   %exchange = OpBitcast %double %27
+         %31 = OpBitcast %long %value
+         %32 = OpAtomicLoad %long %20 %uint_3 %uint_0
+               OpBranch %33
          %33 = OpLabel
-        %add = OpBitcast %double %35
-         %44 = OpBitcast %long %value
-         %45 = OpAtomicLoad %long %20 %uint_2 %uint_0
-               OpBranch %46
-         %46 = OpLabel
-         %49 = OpPhi %long %45 %33 %50 %47
-         %51 = OpBitcast %double %49
-         %52 = OpFOrdLessThan %bool %51 %value
-         %53 = OpSelect %long %52 %49 %44
-         %54 = OpFOrdEqual %bool %51 %value
-         %55 = OpBitwiseOr %long %49 %44
-         %56 = OpSelect %long %54 %55 %53
-         %57 = OpIsNan %bool %51
-         %58 = OpIsNan %bool %value
-         %59 = OpLogicalOr %bool %57 %58
-         %60 = OpSelect %long %57 %49 %44
-         %61 = OpSelect %long %59 %60 %56
-         %50 = OpAtomicCompareExchange %long %20 %uint_2 %uint_8260 %uint_0 %61 %49
-         %62 = OpIEqual %bool %50 %49
-               OpLoopMerge %48 %47 None
-               OpBranchConditional %62 %48 %47
-         %47 = OpLabel
-               OpBranch %46
+         %36 = OpPhi %long %32 %11 %37 %34
+         %38 = OpBitcast %double %36
+         %39 = OpFAdd %double %38 %value
+         %40 = OpBitcast %long %39
+         %37 = OpAtomicCompareExchange %long %20 %uint_3 %uint_16450 %uint_0 %40 %36
+         %42 = OpIEqual %bool %37 %36
+               OpLoopMerge %35 %34 None
+               OpBranchConditional %42 %35 %34
+         %34 = OpLabel
+               OpBranch %33
+         %35 = OpLabel
+        %add = OpBitcast %double %37
+         %46 = OpBitcast %long %value
+         %47 = OpAtomicLoad %long %20 %uint_2 %uint_0
+               OpBranch %48
          %48 = OpLabel
-         %64 = OpBitcast %long %value
-         %65 = OpAtomicLoad %long %20 %uint_2 %uint_0
-               OpBranch %66
-         %66 = OpLabel
-         %69 = OpPhi %long %65 %48 %70 %67
-         %71 = OpBitcast %double %69
-         %72 = OpFOrdGreaterThan %bool %71 %value
-         %73 = OpSelect %long %72 %69 %64
-         %74 = OpFOrdEqual %bool %71 %value
-         %75 = OpBitwiseAnd %long %69 %64
-         %76 = OpSelect %long %74 %75 %73
-         %77 = OpIsNan %bool %71
-         %78 = OpIsNan %bool %value
-         %79 = OpLogicalOr %bool %77 %78
-         %80 = OpSelect %long %77 %69 %64
-         %81 = OpSelect %long %79 %80 %76
-         %70 = OpAtomicCompareExchange %long %20 %uint_2 %uint_24648 %uint_0 %81 %69
-         %82 = OpIEqual %bool %70 %69
-               OpLoopMerge %68 %67 None
-               OpBranchConditional %82 %68 %67
-         %67 = OpLabel
-               OpBranch %66
+         %51 = OpPhi %long %47 %35 %52 %49
+         %53 = OpBitcast %double %51
+         %54 = OpFOrdLessThan %bool %53 %value
+         %55 = OpSelect %long %54 %51 %46
+         %56 = OpFOrdEqual %bool %53 %value
+         %57 = OpBitwiseOr %long %51 %46
+         %58 = OpSelect %long %56 %57 %55
+         %59 = OpIsNan %bool %53
+         %60 = OpIsNan %bool %value
+         %61 = OpLogicalOr %bool %59 %60
+         %62 = OpSelect %long %59 %51 %46
+         %63 = OpSelect %long %61 %62 %58
+         %52 = OpAtomicCompareExchange %long %20 %uint_2 %uint_8260 %uint_0 %63 %51
+         %64 = OpIEqual %bool %52 %51
+               OpLoopMerge %50 %49 None
+               OpBranchConditional %64 %50 %49
+         %49 = OpLabel
+               OpBranch %48
+         %50 = OpLabel
+         %66 = OpBitcast %long %value
+         %67 = OpAtomicLoad %long %20 %uint_2 %uint_0
+               OpBranch %68
          %68 = OpLabel
-    %maximum = OpBitcast %double %70
-         %84 = OpBitcast %long %value
-         %85 = OpAtomicLoad %long %20 %uint_2 %uint_0
-               OpBranch %86
-         %86 = OpLabel
-         %89 = OpPhi %long %85 %68 %90 %87
-         %91 = OpBitcast %double %89
-         %92 = OpFOrdLessThan %bool %91 %value
-         %93 = OpSelect %long %92 %89 %84
-         %94 = OpFOrdEqual %bool %91 %value
-         %95 = OpBitwiseOr %long %89 %84
-         %96 = OpSelect %long %94 %95 %93
-         %97 = OpIsNan %bool %91
-         %98 = OpIsNan %bool %value
-         %99 = OpSelect %long %97 %84 %96
-        %100 = OpSelect %long %98 %89 %99
-         %90 = OpAtomicCompareExchange %long %20 %uint_2 %uint_0 %uint_0 %100 %89
-        %101 = OpIEqual %bool %90 %89
-               OpLoopMerge %88 %87 None
-               OpBranchConditional %101 %88 %87
-         %87 = OpLabel
-               OpBranch %86
+         %71 = OpPhi %long %67 %50 %72 %69
+         %73 = OpBitcast %double %71
+         %74 = OpFOrdGreaterThan %bool %73 %value
+         %75 = OpSelect %long %74 %71 %66
+         %76 = OpFOrdEqual %bool %73 %value
+         %77 = OpBitwiseAnd %long %71 %66
+         %78 = OpSelect %long %76 %77 %75
+         %79 = OpIsNan %bool %73
+         %80 = OpIsNan %bool %value
+         %81 = OpLogicalOr %bool %79 %80
+         %82 = OpSelect %long %79 %71 %66
+         %83 = OpSelect %long %81 %82 %78
+         %72 = OpAtomicCompareExchange %long %20 %uint_2 %uint_24648 %uint_0 %83 %71
+         %84 = OpIEqual %bool %72 %71
+               OpLoopMerge %70 %69 None
+               OpBranchConditional %84 %70 %69
+         %69 = OpLabel
+               OpBranch %68
+         %70 = OpLabel
+    %maximum = OpBitcast %double %72
+         %86 = OpBitcast %long %value
+         %87 = OpAtomicLoad %long %20 %uint_2 %uint_0
+               OpBranch %88
          %88 = OpLabel
-     %minnum = OpBitcast %double %90
-        %103 = OpBitcast %long %value
-        %104 = OpAtomicLoad %long %20 %uint_2 %uint_0
-               OpBranch %105
-        %105 = OpLabel
-        %108 = OpPhi %long %104 %88 %109 %106
-        %110 = OpBitcast %double %108
-        %111 = OpFOrdGreaterThan %bool %110 %value
-        %112 = OpSelect %long %111 %108 %103
-        %113 = OpFOrdEqual %bool %110 %value
-        %114 = OpBitwiseAnd %long %108 %103
-        %115 = OpSelect %long %113 %114 %112
-        %116 = OpIsNan %bool %110
-        %117 = OpIsNan %bool %value
-        %118 = OpSelect %long %116 %103 %115
-        %119 = OpSelect %long %117 %108 %118
-        %109 = OpAtomicCompareExchange %long %20 %uint_2 %uint_16450 %uint_0 %119 %108
-        %120 = OpIEqual %bool %109 %108
-               OpLoopMerge %107 %106 None
-               OpBranchConditional %120 %107 %106
-        %106 = OpLabel
-               OpBranch %105
+         %91 = OpPhi %long %87 %70 %92 %89
+         %93 = OpBitcast %double %91
+         %94 = OpFOrdLessThan %bool %93 %value
+         %95 = OpSelect %long %94 %91 %86
+         %96 = OpFOrdEqual %bool %93 %value
+         %97 = OpBitwiseOr %long %91 %86
+         %98 = OpSelect %long %96 %97 %95
+         %99 = OpIsNan %bool %93
+        %100 = OpIsNan %bool %value
+        %101 = OpSelect %long %99 %86 %98
+        %102 = OpSelect %long %100 %91 %101
+         %92 = OpAtomicCompareExchange %long %20 %uint_2 %uint_0 %uint_0 %102 %91
+        %103 = OpIEqual %bool %92 %91
+               OpLoopMerge %90 %89 None
+               OpBranchConditional %103 %90 %89
+         %89 = OpLabel
+               OpBranch %88
+         %90 = OpLabel
+     %minnum = OpBitcast %double %92
+        %105 = OpBitcast %long %value
+        %106 = OpAtomicLoad %long %20 %uint_2 %uint_0
+               OpBranch %107
         %107 = OpLabel
-     %maxnum = OpBitcast %double %109
-        %122 = OpBitcast %long %value
-        %123 = OpBitcast %long %exchange
-        %124 = OpAtomicCompareExchange %long %20 %uint_2 %uint_24648 %uint_16450 %122 %123
-      %prior = OpBitcast %double %124
+        %110 = OpPhi %long %106 %90 %111 %108
+        %112 = OpBitcast %double %110
+        %113 = OpFOrdGreaterThan %bool %112 %value
+        %114 = OpSelect %long %113 %110 %105
+        %115 = OpFOrdEqual %bool %112 %value
+        %116 = OpBitwiseAnd %long %110 %105
+        %117 = OpSelect %long %115 %116 %114
+        %118 = OpIsNan %bool %112
+        %119 = OpIsNan %bool %value
+        %120 = OpSelect %long %118 %105 %117
+        %121 = OpSelect %long %119 %110 %120
+        %111 = OpAtomicCompareExchange %long %20 %uint_2 %uint_16450 %uint_0 %121 %110
+        %122 = OpIEqual %bool %111 %110
+               OpLoopMerge %109 %108 None
+               OpBranchConditional %122 %109 %108
+        %108 = OpLabel
+               OpBranch %107
+        %109 = OpLabel
+     %maxnum = OpBitcast %double %111
+        %124 = OpBitcast %long %value
+        %125 = OpBitcast %long %exchange
+        %126 = OpAtomicCompareExchange %long %20 %uint_2 %uint_24648 %uint_16450 %124 %125
+      %prior = OpBitcast %double %126
                OpReturn
                OpFunctionEnd
 
@@ -1029,13 +1039,14 @@ func.def target(@vector_atomic_target) @vector_atomic_forms(%value: i32, %expect
           %4 = OpVariable %_ptr_StorageBuffer__struct_5 StorageBuffer
           %8 = OpVariable %_ptr_StorageBuffer__struct_5 StorageBuffer
           %9 = OpVariable %_ptr_StorageBuffer__struct_5 StorageBuffer
-      %ulong = OpTypeInt 64 0
- %_struct_12 = OpTypeStruct %ulong
+      %v2int = OpTypeVector %int 2
+ %_struct_12 = OpTypeStruct %v2int
 %_ptr_StorageBuffer__struct_12 = OpTypePointer StorageBuffer %_struct_12
-%_ptr_StorageBuffer_ulong = OpTypePointer StorageBuffer %ulong
+%_ptr_StorageBuffer_v2int = OpTypePointer StorageBuffer %v2int
          %10 = OpVariable %_ptr_StorageBuffer__struct_12 StorageBuffer
        %void = OpTypeVoid
          %16 = OpTypeFunction %void
+      %ulong = OpTypeInt 64 0
     %ulong_0 = OpConstant %ulong 0
 %_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
        %uint = OpTypeInt 32 0
@@ -1052,19 +1063,20 @@ func.def target(@vector_atomic_target) @vector_atomic_forms(%value: i32, %expect
    %expected = OpLoad %int %20 Aligned 4
          %22 = OpAccessChain %_ptr_StorageBuffer_int %9 %int_0
 %replacement = OpLoad %int %22 Aligned 4
-         %24 = OpAccessChain %_ptr_StorageBuffer_ulong %10 %int_0
-    %aligned = OpLoad %ulong %24 Aligned 8
-         %27 = OpIAdd %ulong %aligned %ulong_0
-         %29 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %27
-         %33 = OpAtomicIAdd %int %29 %uint_2 %uint_0 %value
-         %34 = OpAtomicIAdd %int %29 %uint_2 %uint_0 %value
-         %36 = OpAtomicOr %int %29 %uint_2 %uint_8260 %value
-         %37 = OpAtomicOr %int %29 %uint_2 %uint_8260 %value
-         %39 = OpAtomicExchange %int %29 %uint_2 %uint_16450 %value
-         %40 = OpAtomicExchange %int %29 %uint_2 %uint_16450 %value
-         %42 = OpAtomicXor %int %29 %uint_2 %uint_24648 %value
-         %43 = OpAtomicXor %int %29 %uint_2 %uint_24648 %value
-         %44 = OpAtomicCompareExchange %int %29 %uint_2 %uint_24648 %uint_16450 %replacement %expected
-         %45 = OpAtomicCompareExchange %int %29 %uint_2 %uint_24648 %uint_16450 %replacement %expected
+         %24 = OpAccessChain %_ptr_StorageBuffer_v2int %10 %int_0
+    %aligned = OpLoad %v2int %24 Aligned 8
+         %30 = OpBitcast %ulong %aligned
+         %31 = OpIAdd %ulong %30 %ulong_0
+         %29 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %31
+         %35 = OpAtomicIAdd %int %29 %uint_2 %uint_0 %value
+         %36 = OpAtomicIAdd %int %29 %uint_2 %uint_0 %value
+         %38 = OpAtomicOr %int %29 %uint_2 %uint_8260 %value
+         %39 = OpAtomicOr %int %29 %uint_2 %uint_8260 %value
+         %41 = OpAtomicExchange %int %29 %uint_2 %uint_16450 %value
+         %42 = OpAtomicExchange %int %29 %uint_2 %uint_16450 %value
+         %44 = OpAtomicXor %int %29 %uint_2 %uint_24648 %value
+         %45 = OpAtomicXor %int %29 %uint_2 %uint_24648 %value
+         %46 = OpAtomicCompareExchange %int %29 %uint_2 %uint_24648 %uint_16450 %replacement %expected
+         %47 = OpAtomicCompareExchange %int %29 %uint_2 %uint_24648 %uint_16450 %replacement %expected
                OpReturn
                OpFunctionEnd

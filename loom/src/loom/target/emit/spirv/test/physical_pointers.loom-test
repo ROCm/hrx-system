@@ -39,14 +39,14 @@ low.kernel.def target<spirv.logical.core>(@target) workgroup_size(1, 1, 1) @indi
                OpDecorate %_ptr_PhysicalStorageBuffer_v2int ArrayStride 8
                OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
                OpDecorate %_arr_uint_uint_3 ArrayStride 4
-               OpDecorate %_struct_33 Block
-               OpMemberDecorate %_struct_33 0 Offset 0
-               OpMemberDecorate %_struct_33 1 Offset 8
-               OpMemberDecorate %_struct_33 2 Offset 16
-               OpMemberDecorate %_struct_33 3 Offset 20
-               OpMemberDecorate %_struct_33 4 Offset 24
-               OpMemberDecorate %_struct_33 5 Offset 28
-               OpMemberDecorate %_struct_33 6 Offset 32
+               OpDecorate %_struct_32 Block
+               OpMemberDecorate %_struct_32 0 Offset 0
+               OpMemberDecorate %_struct_32 1 Offset 8
+               OpMemberDecorate %_struct_32 2 Offset 16
+               OpMemberDecorate %_struct_32 3 Offset 20
+               OpMemberDecorate %_struct_32 4 Offset 24
+               OpMemberDecorate %_struct_32 5 Offset 28
+               OpMemberDecorate %_struct_32 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
         %int = OpTypeInt 32 1
@@ -59,12 +59,11 @@ low.kernel.def target<spirv.logical.core>(@target) workgroup_size(1, 1, 1) @indi
       %v2int = OpTypeVector %int 2
 %_ptr_PhysicalStorageBuffer_v2int = OpTypePointer PhysicalStorageBuffer %v2int
 %_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
-     %v2uint = OpTypeVector %uint 2
      %uint_3 = OpConstant %uint 3
 %_arr_uint_uint_3 = OpTypeArray %uint %uint_3
- %_struct_33 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint %_arr_uint_uint_3
-%_ptr_PushConstant__struct_33 = OpTypePointer PushConstant %_struct_33
-          %2 = OpVariable %_ptr_PushConstant__struct_33 PushConstant
+ %_struct_32 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_3
+%_ptr_PushConstant__struct_32 = OpTypePointer PushConstant %_struct_32
+          %2 = OpVariable %_ptr_PushConstant__struct_32 PushConstant
    %indirect = OpFunction %void None %4
           %5 = OpLabel
          %11 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
@@ -142,7 +141,7 @@ low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @publish_doubl
 %_ptr_PhysicalStorageBuffer_double = OpTypePointer PhysicalStorageBuffer %double
      %uint_4 = OpConstant %uint 4
 %_arr_uint_uint_4 = OpTypeArray %uint %uint_4
- %_struct_34 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint %_arr_uint_uint_4
+ %_struct_34 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_4
 %_ptr_PushConstant__struct_34 = OpTypePointer PushConstant %_struct_34
           %2 = OpVariable %_ptr_PushConstant__struct_34 PushConstant
 %publish_double = OpFunction %void None %4

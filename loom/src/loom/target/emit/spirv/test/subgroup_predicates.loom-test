@@ -24,7 +24,6 @@ kernel.def @subgroup_predicates() {
 // ----
                OpCapability Shader
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability GroupNonUniform
                OpCapability GroupNonUniformBallot
                OpCapability GroupNonUniformVote
@@ -50,32 +49,32 @@ kernel.def @subgroup_predicates() {
                OpModuleProcessed "iree.vulkan.bda.v1[subgroup_predicates].constant_length=0"
                OpModuleProcessed "iree.vulkan.bda.v1[subgroup_predicates].bindings=1"
                OpModuleProcessed "iree.vulkan.bda.parameters.v1[subgroup_predicates]=b0"
-               OpDecorate %_runtimearr_ulong ArrayStride 8
-               OpDecorate %_struct_11 Block
-               OpMemberDecorate %_struct_11 0 Offset 0
-               OpMemberDecorate %_struct_11 0 NonWritable
+               OpDecorate %_runtimearr_v2int ArrayStride 8
+               OpDecorate %_struct_12 Block
+               OpMemberDecorate %_struct_12 0 Offset 0
+               OpMemberDecorate %_struct_12 0 NonWritable
                OpDecorate %subgroup_local_invocation_id BuiltIn SubgroupLocalInvocationId
                OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
-               OpDecorate %_struct_52 Block
-               OpMemberDecorate %_struct_52 0 Offset 0
-               OpMemberDecorate %_struct_52 1 Offset 8
-               OpMemberDecorate %_struct_52 2 Offset 16
-               OpMemberDecorate %_struct_52 3 Offset 20
-               OpMemberDecorate %_struct_52 4 Offset 24
-               OpMemberDecorate %_struct_52 5 Offset 28
+               OpDecorate %_struct_49 Block
+               OpMemberDecorate %_struct_49 0 Offset 0
+               OpMemberDecorate %_struct_49 1 Offset 8
+               OpMemberDecorate %_struct_49 2 Offset 16
+               OpMemberDecorate %_struct_49 3 Offset 20
+               OpMemberDecorate %_struct_49 4 Offset 24
+               OpMemberDecorate %_struct_49 5 Offset 28
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
-      %ulong = OpTypeInt 64 0
-       %uint = OpTypeInt 32 0
-%_ptr_PushConstant_ulong = OpTypePointer PushConstant %ulong
-%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
-%_runtimearr_ulong = OpTypeRuntimeArray %ulong
- %_struct_11 = OpTypeStruct %_runtimearr_ulong
-%_ptr_PhysicalStorageBuffer__struct_11 = OpTypePointer PhysicalStorageBuffer %_struct_11
         %int = OpTypeInt 32 1
+      %v2int = OpTypeVector %int 2
+       %uint = OpTypeInt 32 0
+%_ptr_PushConstant_v2int = OpTypePointer PushConstant %v2int
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+%_runtimearr_v2int = OpTypeRuntimeArray %v2int
+ %_struct_12 = OpTypeStruct %_runtimearr_v2int
+%_ptr_PhysicalStorageBuffer__struct_12 = OpTypePointer PhysicalStorageBuffer %_struct_12
       %int_0 = OpConstant %int 0
       %int_2 = OpConstant %int 2
-%_ptr_PhysicalStorageBuffer_ulong = OpTypePointer PhysicalStorageBuffer %ulong
+%_ptr_PhysicalStorageBuffer_v2int = OpTypePointer PhysicalStorageBuffer %v2int
 %_ptr_Input_uint = OpTypePointer Input %uint
 %subgroup_local_invocation_id = OpVariable %_ptr_Input_uint Input
       %limit = OpConstant %int 16
@@ -85,20 +84,19 @@ kernel.def @subgroup_predicates() {
     %int_0_0 = OpConstant %int 0
        %true = OpConstantTrue %bool
      %v4uint = OpTypeVector %uint 4
-    %ulong_4 = OpConstant %ulong 4
 %_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
- %_struct_52 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint
-%_ptr_PushConstant__struct_52 = OpTypePointer PushConstant %_struct_52
-          %2 = OpVariable %_ptr_PushConstant__struct_52 PushConstant
+ %_struct_49 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint
+%_ptr_PushConstant__struct_49 = OpTypePointer PushConstant %_struct_49
+          %2 = OpVariable %_ptr_PushConstant__struct_49 PushConstant
 %subgroup_predicates = OpFunction %void None %4
           %5 = OpLabel
-         %16 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
-         %17 = OpLoad %ulong %16 Aligned 8
-         %18 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_11 %17
+         %16 = OpAccessChain %_ptr_PushConstant_v2int %2 %int_0
+         %17 = OpLoad %v2int %16 Aligned 8
+         %18 = OpBitcast %_ptr_PhysicalStorageBuffer__struct_12 %17
          %19 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
          %20 = OpLoad %uint %19 Aligned 4
-         %22 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %18 %int_0 %20
-     %output = OpLoad %ulong %22 Aligned 8
+         %22 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %18 %int_0 %20
+     %output = OpLoad %v2int %22 Aligned 8
          %26 = OpLoad %uint %subgroup_local_invocation_id
        %lane = OpBitcast %int %26
          %29 = OpBitcast %uint %lane
@@ -112,10 +110,8 @@ kernel.def @subgroup_predicates() {
          %43 = OpCompositeExtract %uint %42 0
      %active = OpBitcast %int %43
      %result = OpBitwiseXor %int %active %flag
-         %46 = OpSConvert %ulong %lane
-         %48 = OpIMul %ulong %46 %ulong_4
-         %49 = OpIAdd %ulong %output %48
-         %51 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %49
-               OpStore %51 %result Aligned 4
+         %48 = OpBitcast %_ptr_PhysicalStorageBuffer_int %output
+         %47 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_int %48 %lane
+               OpStore %47 %result Aligned 4
                OpReturn
                OpFunctionEnd

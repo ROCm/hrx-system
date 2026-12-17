@@ -49,10 +49,10 @@ func.def @store_narrow_bfloat(%input: f32, %output: buffer) {
 %_ptr_StorageBuffer__struct_6 = OpTypePointer StorageBuffer %_struct_6
 %_ptr_StorageBuffer_float = OpTypePointer StorageBuffer %float
           %4 = OpVariable %_ptr_StorageBuffer__struct_6 StorageBuffer
-      %ulong = OpTypeInt 64 0
- %_struct_11 = OpTypeStruct %ulong
+      %v2int = OpTypeVector %int 2
+ %_struct_11 = OpTypeStruct %v2int
 %_ptr_StorageBuffer__struct_11 = OpTypePointer StorageBuffer %_struct_11
-%_ptr_StorageBuffer_ulong = OpTypePointer StorageBuffer %ulong
+%_ptr_StorageBuffer_v2int = OpTypePointer StorageBuffer %v2int
           %9 = OpVariable %_ptr_StorageBuffer__struct_11 StorageBuffer
        %void = OpTypeVoid
          %15 = OpTypeFunction %void
@@ -65,14 +65,14 @@ func.def @store_narrow_bfloat(%input: f32, %output: buffer) {
      %int_64 = OpConstant %int 64
    %bfloat16 = OpTypeFloat 16 BFloat16KHR
  %v2bfloat16 = OpTypeVector %bfloat16 2
-    %ulong_0 = OpConstant %ulong 0
+    %int_0_0 = OpConstant %int 0
 %_ptr_PhysicalStorageBuffer_bfloat16 = OpTypePointer PhysicalStorageBuffer %bfloat16
 %store_narrow_bfloat = OpFunction %void None %15
          %16 = OpLabel
          %17 = OpAccessChain %_ptr_StorageBuffer_float %4 %int_0
       %input = OpLoad %float %17 Aligned 4
-         %19 = OpAccessChain %_ptr_StorageBuffer_ulong %9 %int_0
-     %output = OpLoad %ulong %19 Aligned 8
+         %19 = OpAccessChain %_ptr_StorageBuffer_v2int %9 %int_0
+     %output = OpLoad %v2int %19 Aligned 8
          %21 = OpBitcast %int %input
          %23 = OpShiftRightLogical %int %21 %int_16
          %25 = OpBitwiseAnd %int %23 %int_1
@@ -85,8 +85,8 @@ func.def @store_narrow_bfloat(%input: f32, %output: buffer) {
          %37 = OpSelect %int %34 %36 %29
          %40 = OpBitcast %v2bfloat16 %37
      %narrow = OpCompositeExtract %bfloat16 %40 0
-         %43 = OpIAdd %ulong %output %ulong_0
-         %45 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_bfloat16 %43
-               OpStore %45 %narrow Aligned 2
+         %45 = OpBitcast %_ptr_PhysicalStorageBuffer_bfloat16 %output
+         %44 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_bfloat16 %45 %int_0_0
+               OpStore %44 %narrow Aligned 2
                OpReturn
                OpFunctionEnd

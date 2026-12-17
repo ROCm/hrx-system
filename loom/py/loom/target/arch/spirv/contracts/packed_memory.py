@@ -19,6 +19,7 @@ from loom.target.arch.spirv.contracts.descriptor_rule import (
     vector_bitcast_emits,
 )
 from loom.target.arch.spirv.contracts.memory import (
+    TRANSFER_COORDINATES,
     source_memory_address_feature_guards,
     storage_buffer_address_materializer,
     storage_buffer_alignment_diagnostic,
@@ -43,6 +44,7 @@ from loom.target.contracts import (
     EmitDescriptorOp,
     Guard,
     Scalar,
+    SourceMemoryAddressCoordinateType,
     SourceMemoryOperation,
     SourceMemoryProject,
     SourceValueKind,
@@ -160,6 +162,7 @@ def _packed_rule(
     scalar: StorageBufferScalar,
     packet: StorageBufferVector,
     operation: SourceMemoryOperation,
+    coordinate: SourceMemoryAddressCoordinateType,
     *,
     bfloat_carrier: bool = False,
 ) -> DescriptorRule:
@@ -167,7 +170,7 @@ def _packed_rule(
     memory_descriptor = logical_core_descriptor(
         f"spirv.op_{'load' if is_load else 'store'}.storage_buffer.{packet.suffix}"
     )
-    address_materializer = storage_buffer_address_materializer(packet)
+    address_materializer = storage_buffer_address_materializer(packet, coordinate)
     alignment = packet.component.byte_width
     source_memory = replace(
         storage_buffer_source_memory(operation, scalar),
@@ -175,13 +178,6 @@ def _packed_rule(
         alignment_diagnostic=storage_buffer_alignment_diagnostic(alignment),
     )
     packet_count = scalar.byte_width // packet.byte_width
-    if packet_count > 1:
-        # Materialize the retained source address once. Each packet then adds
-        # its byte displacement and forms its own concrete vector pointer.
-        address_materializer = replace(
-            address_materializer,
-            address=logical_core_descriptor("spirv.op_iadd.storage_buffer.byte_offset"),
-        )
 
     def transfer(
         value: ValueRef, address: ValueRef, byte_offset: int = 0
@@ -223,34 +219,36 @@ def _packed_rule(
         word_values = []
         for part in range(packet_count):
             byte_offset = part * packet.byte_width
-            displacement = ValueRef.temporary(f"packet_displacement_{part}")
-            address = ValueRef.temporary(f"packet_address_{part}")
-            emits.extend(
-                (
-                    EmitDescriptorOp(
-                        descriptor=logical_core_descriptor(
-                            "spirv.op_constant.offset64"
+            address = ValueRef.source_memory_address()
+            if part:
+                # Advance the typed pointer by one packet. The first transfer
+                # uses the materialized address without a second displacement.
+                displacement = ValueRef.temporary("packet_index")
+                address = ValueRef.temporary("packet_address")
+                emits.extend(
+                    (
+                        EmitDescriptorOp(
+                            descriptor=logical_core_descriptor("spirv.op_constant.i32"),
+                            results={"dst": displacement},
+                            result_types={"dst": Scalar("i32")},
+                            immediates={"i32_value": part},
+                            form=DescriptorEmitForm.CONST,
                         ),
-                        results={"dst": displacement},
-                        result_types={"dst": DescriptorResultType()},
-                        immediates={"offset64_value": byte_offset},
-                        form=DescriptorEmitForm.CONST,
-                    ),
-                    emit_descriptor_op(
-                        descriptor=logical_core_descriptor(
-                            f"spirv.op_ptr_access_chain.storage_buffer.{packet.suffix}.byte_offset"
+                        emit_descriptor_op(
+                            descriptor=logical_core_descriptor(
+                                f"spirv.op_ptr_access_chain.storage_buffer.{packet.suffix}.element_index"
+                            ),
+                            operands={
+                                "lhs": ValueRef.source_memory_address(),
+                                "rhs": displacement,
+                            },
+                            results={"dst": address},
+                            result_types={"dst": DescriptorResultType()},
+                            source_memory=source_memory,
+                            source_memory_address_materializer=address_materializer,
                         ),
-                        operands={
-                            "base": ValueRef.source_memory_address(),
-                            "byte_offset": displacement,
-                        },
-                        results={"ptr": address},
-                        result_types={"ptr": DescriptorResultType()},
-                        source_memory=source_memory,
-                        source_memory_address_materializer=address_materializer,
-                    ),
+                    )
                 )
-            )
             packed = ValueRef.temporary(f"packed_value_{part}")
             word = ValueRef.temporary(f"word_{part}")
             word_values.append(word)
@@ -334,13 +332,20 @@ def packed_storage_buffer_rules() -> tuple[DescriptorRule, ...]:
                     SourceMemoryOperation.LOAD,
                     SourceMemoryOperation.STORE,
                 ):
-                    rules.append(_packed_rule(scalar, carrier, operation))
-                    if scalar.source_type == "bf16":
+                    for coordinate in TRANSFER_COORDINATES:
                         rules.append(
-                            _packed_rule(
-                                scalar, carrier, operation, bfloat_carrier=True
-                            )
+                            _packed_rule(scalar, carrier, operation, coordinate)
                         )
+                        if scalar.source_type == "bf16":
+                            rules.append(
+                                _packed_rule(
+                                    scalar,
+                                    carrier,
+                                    operation,
+                                    coordinate,
+                                    bfloat_carrier=True,
+                                )
+                            )
     return tuple(rules)
 
 
@@ -403,6 +408,7 @@ def _vector_storage_rule(
     lane_count: int,
     packet: StorageBufferScalar | StorageBufferVector,
     operation: SourceMemoryOperation,
+    coordinate: SourceMemoryAddressCoordinateType,
     *,
     bfloat_carrier: bool = False,
 ) -> DescriptorRule:
@@ -410,7 +416,7 @@ def _vector_storage_rule(
     descriptor = logical_core_descriptor(
         f"spirv.op_{operation.value}.storage_buffer.{packet.suffix}"
     )
-    address = storage_buffer_address_materializer(packet)
+    address = storage_buffer_address_materializer(packet, coordinate)
     # Each lane contributes its entire width. The address must satisfy the
     # component alignment, even when the packet contains several components.
     alignment = packet.minimum_alignment
@@ -483,17 +489,21 @@ def packed_vector_storage_rules() -> tuple[DescriptorRule, ...]:
                     SourceMemoryOperation.LOAD,
                     SourceMemoryOperation.STORE,
                 ):
-                    rules.append(
-                        _vector_storage_rule(scalar, lane_count, packet, operation)
-                    )
-                    if scalar.source_type == "bf16":
+                    for coordinate in TRANSFER_COORDINATES:
                         rules.append(
                             _vector_storage_rule(
-                                scalar,
-                                lane_count,
-                                packet,
-                                operation,
-                                bfloat_carrier=True,
+                                scalar, lane_count, packet, operation, coordinate
                             )
                         )
+                        if scalar.source_type == "bf16":
+                            rules.append(
+                                _vector_storage_rule(
+                                    scalar,
+                                    lane_count,
+                                    packet,
+                                    operation,
+                                    coordinate,
+                                    bfloat_carrier=True,
+                                )
+                            )
     return tuple(rules)

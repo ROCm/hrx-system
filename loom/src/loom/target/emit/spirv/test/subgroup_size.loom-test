@@ -36,20 +36,21 @@ low.kernel.def target<spirv.logical.core>(@wave64) abi_layout({signature = () ->
                OpModuleProcessed "iree.vulkan.bda.v1[entry64].constant_length=0"
                OpModuleProcessed "iree.vulkan.bda.v1[entry64].bindings=0"
                OpModuleProcessed "iree.vulkan.bda.parameters.v1[entry64]="
-               OpDecorate %_struct_10 Block
-               OpMemberDecorate %_struct_10 0 Offset 0
-               OpMemberDecorate %_struct_10 1 Offset 8
-               OpMemberDecorate %_struct_10 2 Offset 16
-               OpMemberDecorate %_struct_10 3 Offset 20
-               OpMemberDecorate %_struct_10 4 Offset 24
-               OpMemberDecorate %_struct_10 5 Offset 28
+               OpDecorate %_struct_11 Block
+               OpMemberDecorate %_struct_11 0 Offset 0
+               OpMemberDecorate %_struct_11 1 Offset 8
+               OpMemberDecorate %_struct_11 2 Offset 16
+               OpMemberDecorate %_struct_11 3 Offset 20
+               OpMemberDecorate %_struct_11 4 Offset 24
+               OpMemberDecorate %_struct_11 5 Offset 28
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
        %uint = OpTypeInt 32 0
-     %v2uint = OpTypeVector %uint 2
- %_struct_10 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint
-%_ptr_PushConstant__struct_10 = OpTypePointer PushConstant %_struct_10
-          %2 = OpVariable %_ptr_PushConstant__struct_10 PushConstant
+        %int = OpTypeInt 32 1
+      %v2int = OpTypeVector %int 2
+ %_struct_11 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint
+%_ptr_PushConstant__struct_11 = OpTypePointer PushConstant %_struct_11
+          %2 = OpVariable %_ptr_PushConstant__struct_11 PushConstant
     %entry32 = OpFunction %void None %4
           %5 = OpLabel
                OpReturn

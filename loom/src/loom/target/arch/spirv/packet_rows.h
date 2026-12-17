@@ -33,7 +33,8 @@ enum loom_spirv_packet_form_e {
   // Binary instruction whose result has the first operand's type. The row
   // owns both operand types, which need not match (OpVectorTimesScalar).
   LOOM_SPIRV_PACKET_FORM_BINARY_LHS_TYPE = 2,
-  LOOM_SPIRV_PACKET_FORM_PHYSICAL_STORAGE_BUFFER_BYTE_OFFSET = 3,
+  // Displace an untyped physical address by elements or by bytes.
+  LOOM_SPIRV_PACKET_FORM_PHYSICAL_ADDRESS = 3,
   LOOM_SPIRV_PACKET_FORM_LOAD_ALIGNED = 4,
   LOOM_SPIRV_PACKET_FORM_STORE_ALIGNED = 5,
   LOOM_SPIRV_PACKET_FORM_INTEGER_MUL_ADD = 6,

@@ -690,9 +690,16 @@ def _storage_buffer_rows_for_type(scalar: StorageBufferType) -> tuple[_PacketRow
             operand_types=(pointer_type, _scalar_value(STORAGE_BUFFER_ADDRESS_WORDS.component)),
         ),
         _PacketRow(
+            f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.address_index",
+            opcode="LOOM_SPIRV_OP_PTR_ACCESS_CHAIN",
+            form="LOOM_SPIRV_PACKET_FORM_PHYSICAL_ADDRESS",
+            result_type=pointer_type,
+            operand_types=(_storage_buffer_address_value(), _scalar_value(STORAGE_BUFFER_ADDRESS_WORDS.component)),
+        ),
+        _PacketRow(
             f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.byte_offset",
             opcode="LOOM_SPIRV_OP_CONVERT_U_TO_PTR",
-            form="LOOM_SPIRV_PACKET_FORM_PHYSICAL_STORAGE_BUFFER_BYTE_OFFSET",
+            form="LOOM_SPIRV_PACKET_FORM_PHYSICAL_ADDRESS",
             result_type=pointer_type,
             operand_types=(
                 _storage_buffer_address_value(),
@@ -1205,8 +1212,8 @@ def _coordinate_binary_rows() -> list[_PacketRow]:
         ),
         _PacketRow(
             "spirv.op_iadd.storage_buffer.byte_offset",
-            opcode="LOOM_SPIRV_OP_I_ADD",
-            form="LOOM_SPIRV_PACKET_FORM_BINARY_LHS_TYPE",
+            opcode="LOOM_SPIRV_OP_BITCAST",
+            form="LOOM_SPIRV_PACKET_FORM_PHYSICAL_ADDRESS",
             result_type=_storage_buffer_address_value(),
             operand_types=(_storage_buffer_address_value(), offset64_value),
         ),

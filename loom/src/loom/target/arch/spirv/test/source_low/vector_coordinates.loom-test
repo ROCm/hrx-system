@@ -51,15 +51,14 @@ func.def @index_coordinates(%base: index, %step: index, %output: buffer) {
 func.def @index_coordinates(%base: index, %step: index, %output: buffer) {
   %origin = index.constant 0 : offset
   %destination = buffer.view %output[%origin] : buffer -> view<3xi64>
-  %22 = index.add %base, %step : index
-  %23 = index.constant 2 : index
-  %27 = index.madd %step, %23, %base : index
-  %11 = index.cast %base : index to i64
-  %13 = index.cast %22 : index to i64
-  %15 = index.cast %27 : index to i64
-  view.store %11, %destination[0] : i64, view<3xi64>
-  view.store %13, %destination[1] : i64, view<3xi64>
-  view.store %15, %destination[2] : i64, view<3xi64>
+  %19 = index.add %base, %step : index
+  %20 = index.constant 2 : index
+  %24 = index.madd %step, %20, %base : index
+  %8 = index.cast %base : index to i64
+  %10 = index.cast %19 : index to i64
+  %12 = index.cast %24 : index to i64
+  %stored = vector.from_elements %8, %10, %12 : vector<3xi64>
+  vector.store %stored, %destination[0] : vector<3xi64>, view<3xi64>
   func.return
 }
 

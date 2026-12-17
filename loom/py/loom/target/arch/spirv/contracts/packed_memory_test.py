@@ -51,11 +51,11 @@ def test_packed_transfers_cover_every_scalar_alignment() -> None:
             assert "workgroup" not in memory.memory_spaces
         if len(transfers) == 2:
             displacements = [
-                step.immediates["offset64_value"]
+                step.immediates["i32_value"]
                 for step in rule.emit
-                if step.descriptor.key == "spirv.op_constant.offset64"
+                if step.descriptor.key == "spirv.op_constant.i32"
             ]
-            assert displacements == [0, 4]
+            assert displacements == [1]
 
     expected = {
         (scalar, operation, alignment)

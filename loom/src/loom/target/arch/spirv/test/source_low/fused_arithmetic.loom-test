@@ -76,44 +76,34 @@ kernel.def @wide() {
 low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffer) -> ()}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @wide() asm {
   %input = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
-  %25 = OpConstant.offset64 0
-  %26 = OpPtrAccessChain.storage_buffer.f32.byte_offset %input, %25
-  %27 = OpLoad.storage_buffer.f32 %26
-  %28 = OpConstant.offset64 4
-  %29 = OpPtrAccessChain.storage_buffer.f32.byte_offset %input, %28
-  %30 = OpLoad.storage_buffer.f32 %29
-  %31 = OpConstant.offset64 8
-  %32 = OpPtrAccessChain.storage_buffer.f32.byte_offset %input, %31
-  %33 = OpLoad.storage_buffer.f32 %32
-  %34 = OpConstant.offset64 12
-  %35 = OpPtrAccessChain.storage_buffer.f32.byte_offset %input, %34
-  %36 = OpLoad.storage_buffer.f32 %35
-  %37 = OpCompositeConstruct.v4f32 %27, %30, %33, %36
-  %38 = OpConstant.offset64 16
-  %39 = OpPtrAccessChain.storage_buffer.f32.byte_offset %input, %38
-  %40 = OpLoad.storage_buffer.f32 %39
-  %41 = OpFmaKHR.v4f32 %37, %37, %37 : reg<spirv.id>
-  %42 = OpFUnordNotEqual.v4f32 %41, %41 : reg<spirv.id>
-  %43 = OpConstant.f32 2143289344 : reg<spirv.id>
-  %44 = OpCompositeConstruct.v4f32 %43, %43, %43, %43 : reg<spirv.id>
-  %45 = OpSelect.v4f32 %42, %44, %41
-  %46 = OpFmaKHR.f32 %40, %40, %40 : reg<spirv.id>
-  %47 = OpFUnordNotEqual.f32 %46, %46 : reg<spirv.id>
-  %49 = OpSelect.f32 %47, %43, %46
-  %50 = OpCompositeExtract.v4f32.f32 %45, 0
-  %51 = OpCompositeExtract.v4f32.f32 %45, 1
-  %52 = OpCompositeExtract.v4f32.f32 %45, 2
-  %53 = OpCompositeExtract.v4f32.f32 %45, 3
-  %55 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %25
-  OpStore.storage_buffer.f32 %55, %50
-  %57 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %28
-  OpStore.storage_buffer.f32 %57, %51
-  %59 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %31
-  OpStore.storage_buffer.f32 %59, %52
-  %61 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %34
-  OpStore.storage_buffer.f32 %61, %53
-  %63 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %38
-  OpStore.storage_buffer.f32 %63, %49
+  %27 = OpConstant.i32 0 : reg<spirv.id : index>
+  %28 = OpPtrAccessChain.storage_buffer.f32.address_index %input, %27
+  %29 = OpLoad.storage_buffer.f32 %28
+  %30 = OpConstant.i32 1 : reg<spirv.id : index>
+  %31 = OpPtrAccessChain.storage_buffer.f32.address_index %input, %30
+  %32 = OpLoad.storage_buffer.f32 %31
+  %33 = OpConstant.i32 2 : reg<spirv.id : index>
+  %34 = OpPtrAccessChain.storage_buffer.f32.address_index %input, %33
+  %35 = OpLoad.storage_buffer.f32 %34
+  %36 = OpConstant.i32 3 : reg<spirv.id : index>
+  %37 = OpPtrAccessChain.storage_buffer.f32.address_index %input, %36
+  %38 = OpLoad.storage_buffer.f32 %37
+  %39 = OpConstant.i32 4 : reg<spirv.id : index>
+  %40 = OpPtrAccessChain.storage_buffer.f32.address_index %input, %39
+  %41 = OpLoad.storage_buffer.f32 %40
+  %42 = OpCompositeConstruct.v4f32 %29, %32, %35, %38
+  %43 = OpFmaKHR.v4f32 %42, %42, %42 : reg<spirv.id>
+  %44 = OpFUnordNotEqual.v4f32 %43, %43 : reg<spirv.id>
+  %45 = OpConstant.f32 2143289344 : reg<spirv.id>
+  %46 = OpCompositeConstruct.v4f32 %45, %45, %45, %45 : reg<spirv.id>
+  %47 = OpSelect.v4f32 %44, %46, %43
+  %48 = OpFmaKHR.f32 %41, %41, %41 : reg<spirv.id>
+  %49 = OpFUnordNotEqual.f32 %48, %48 : reg<spirv.id>
+  %51 = OpSelect.f32 %49, %45, %48
+  %53 = OpPtrAccessChain.storage_buffer.v4f32.address_index %output, %27
+  OpStore.storage_buffer.v4f32 %53, %47
+  %55 = OpPtrAccessChain.storage_buffer.f32.address_index %output, %39
+  OpStore.storage_buffer.f32 %55, %51
   return
 }
 

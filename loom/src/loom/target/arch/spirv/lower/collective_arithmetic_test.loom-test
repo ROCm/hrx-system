@@ -22,32 +22,26 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %input = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %item = OpLoadBuiltin.local_invocation_id.x
-  %13 = OpSConvert.i32.offset64 %item
-  %14 = OpConstant.offset64 2
-  %15 = OpIMul.offset64 %13, %14
-  %16 = OpPtrAccessChain.storage_buffer.f16.byte_offset %input, %15
-  %value = OpLoad.storage_buffer.f16 %16
-  %18 = OpConstant.i16 32767
-  %19 = OpConstant.i16 15
-  %20 = OpConstant.i16 31744
-  %21 = OpBitcast.f16.i16 %value
-  %22 = OpBitwiseAnd.i16 %21, %18
-  %23 = OpSGreaterThan.i16 %22, %20
-  %24 = OpShiftRightArithmetic.i16 %21, %19
-  %25 = OpBitwiseAnd.i16 %24, %18
-  %26 = OpBitwiseXor.i16 %21, %25
-  %27 = OpConstant.i16 -32768
-  %28 = OpSelect.i16 %23, %27, %26
-  %29 = OpGroupNonUniformSMin.clustered_reduce.i16 %28, 8
-  %30 = OpShiftRightArithmetic.i16 %29, %19
-  %31 = OpBitwiseAnd.i16 %30, %18
-  %32 = OpBitwiseXor.i16 %29, %31
-  %minimum = OpBitcast.i16.f16 %32
-  %34 = OpSConvert.i32.offset64 %item
-  %35 = OpConstant.offset64 2
-  %36 = OpIMul.offset64 %34, %35
-  %37 = OpPtrAccessChain.storage_buffer.f16.byte_offset %output, %36
-  OpStore.storage_buffer.f16 %37, %minimum
+  %13 = OpPtrAccessChain.storage_buffer.f16.address_index %input, %item
+  %value = OpLoad.storage_buffer.f16 %13
+  %15 = OpConstant.i16 32767
+  %16 = OpConstant.i16 15
+  %17 = OpConstant.i16 31744
+  %18 = OpBitcast.f16.i16 %value
+  %19 = OpBitwiseAnd.i16 %18, %15
+  %20 = OpSGreaterThan.i16 %19, %17
+  %21 = OpShiftRightArithmetic.i16 %18, %16
+  %22 = OpBitwiseAnd.i16 %21, %15
+  %23 = OpBitwiseXor.i16 %18, %22
+  %24 = OpConstant.i16 -32768
+  %25 = OpSelect.i16 %20, %24, %23
+  %26 = OpGroupNonUniformSMin.clustered_reduce.i16 %25, 8
+  %27 = OpShiftRightArithmetic.i16 %26, %16
+  %28 = OpBitwiseAnd.i16 %27, %15
+  %29 = OpBitwiseXor.i16 %26, %28
+  %minimum = OpBitcast.i16.f16 %29
+  %31 = OpPtrAccessChain.storage_buffer.f16.address_index %output, %item
+  OpStore.storage_buffer.f16 %31, %minimum
   return
 }
 
@@ -75,61 +69,35 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %input = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %item = OpLoadBuiltin.local_invocation_id.x
-  %38 = OpSConvert.i32.offset64 %item
-  %39 = OpConstant.offset64 24
-  %40 = OpIMul.offset64 %38, %39
-  %41 = OpPtrAccessChain.storage_buffer.f64.byte_offset %input, %40
-  %42 = OpLoad.storage_buffer.f64 %41
-  %46 = OpConstant.offset64 8
-  %47 = OpIAdd.offset64 %40, %46
-  %48 = OpPtrAccessChain.storage_buffer.f64.byte_offset %input, %47
-  %49 = OpLoad.storage_buffer.f64 %48
-  %53 = OpConstant.offset64 16
-  %54 = OpIAdd.offset64 %40, %53
-  %55 = OpPtrAccessChain.storage_buffer.f64.byte_offset %input, %54
-  %56 = OpLoad.storage_buffer.f64 %55
-  %value = OpCompositeConstruct.v3f64 %42, %49, %56
-  %58 = OpConstant.i64 9223372036854775807
-  %59 = OpCompositeConstruct.v3i64 %58, %58, %58
-  %60 = OpConstant.i64 63
-  %61 = OpCompositeConstruct.v3i64 %60, %60, %60
-  %62 = OpConstant.i64 9218868437227405312
-  %63 = OpCompositeConstruct.v3i64 %62, %62, %62
-  %64 = OpBitcast.v3f64.v3i64 %value
-  %65 = OpBitwiseAnd.v3i64 %64, %59
-  %66 = OpSGreaterThan.v3i64 %65, %63
-  %67 = OpShiftRightArithmetic.v3i64 %64, %61
-  %68 = OpBitwiseAnd.v3i64 %67, %59
-  %69 = OpBitwiseXor.v3i64 %64, %68
-  %70 = OpConstant.i64 -9223372036854775807
-  %71 = OpCompositeConstruct.v3i64 %70, %70, %70
-  %72 = OpSelect.v3i64 %66, %71, %69
-  %73 = OpGroupNonUniformSMax.exclusive_scan.v3i64 %72
-  %74 = OpConstant.i64 -9223372036854775808
-  %75 = OpCompositeConstruct.v3i64 %74, %74, %74
-  %76 = OpIEqual.v3i64 %73, %75
-  %77 = OpConstant.i64 -9218868437227405313
-  %78 = OpCompositeConstruct.v3i64 %77, %77, %77
-  %79 = OpSelect.v3i64 %76, %78, %73
-  %80 = OpShiftRightArithmetic.v3i64 %79, %61
-  %81 = OpBitwiseAnd.v3i64 %80, %59
-  %82 = OpBitwiseXor.v3i64 %79, %81
-  %maximum = OpBitcast.v3i64.v3f64 %82
-  %84 = OpCompositeExtract.v3f64.f64 %maximum, 0
-  %85 = OpCompositeExtract.v3f64.f64 %maximum, 1
-  %86 = OpCompositeExtract.v3f64.f64 %maximum, 2
-  %87 = OpSConvert.i32.offset64 %item
-  %88 = OpConstant.offset64 24
-  %89 = OpIMul.offset64 %87, %88
-  %90 = OpPtrAccessChain.storage_buffer.f64.byte_offset %output, %89
-  OpStore.storage_buffer.f64 %90, %84
-  %94 = OpConstant.offset64 8
-  %95 = OpIAdd.offset64 %89, %94
-  %96 = OpPtrAccessChain.storage_buffer.f64.byte_offset %output, %95
-  OpStore.storage_buffer.f64 %96, %85
-  %100 = OpConstant.offset64 16
-  %101 = OpIAdd.offset64 %89, %100
-  %102 = OpPtrAccessChain.storage_buffer.f64.byte_offset %output, %101
-  OpStore.storage_buffer.f64 %102, %86
+  %18 = OpPtrAccessChain.storage_buffer.v3f64.address_index %input, %item
+  %value = OpLoad.storage_buffer.v3f64 %18 : reg<spirv.id : vector<3xf64>>
+  %20 = OpConstant.i64 9223372036854775807
+  %21 = OpCompositeConstruct.v3i64 %20, %20, %20
+  %22 = OpConstant.i64 63
+  %23 = OpCompositeConstruct.v3i64 %22, %22, %22
+  %24 = OpConstant.i64 9218868437227405312
+  %25 = OpCompositeConstruct.v3i64 %24, %24, %24
+  %26 = OpBitcast.v3f64.v3i64 %value
+  %27 = OpBitwiseAnd.v3i64 %26, %21
+  %28 = OpSGreaterThan.v3i64 %27, %25
+  %29 = OpShiftRightArithmetic.v3i64 %26, %23
+  %30 = OpBitwiseAnd.v3i64 %29, %21
+  %31 = OpBitwiseXor.v3i64 %26, %30
+  %32 = OpConstant.i64 -9223372036854775807
+  %33 = OpCompositeConstruct.v3i64 %32, %32, %32
+  %34 = OpSelect.v3i64 %28, %33, %31
+  %35 = OpGroupNonUniformSMax.exclusive_scan.v3i64 %34
+  %36 = OpConstant.i64 -9223372036854775808
+  %37 = OpCompositeConstruct.v3i64 %36, %36, %36
+  %38 = OpIEqual.v3i64 %35, %37
+  %39 = OpConstant.i64 -9218868437227405313
+  %40 = OpCompositeConstruct.v3i64 %39, %39, %39
+  %41 = OpSelect.v3i64 %38, %40, %35
+  %42 = OpShiftRightArithmetic.v3i64 %41, %23
+  %43 = OpBitwiseAnd.v3i64 %42, %21
+  %44 = OpBitwiseXor.v3i64 %41, %43
+  %maximum = OpBitcast.v3i64.v3f64 %44
+  %46 = OpPtrAccessChain.storage_buffer.v3f64.address_index %output, %item
+  OpStore.storage_buffer.v3f64 %46, %maximum
   return
 }

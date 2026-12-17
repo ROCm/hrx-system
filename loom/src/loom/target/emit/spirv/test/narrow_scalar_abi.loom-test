@@ -39,10 +39,10 @@ low.kernel.def target<spirv.logical.core>(@target) workgroup_size(1, 1, 1) @abi_
       %int_6 = OpConstant %int 6
       %int_0 = OpConstant %int 0
      %v2half = OpTypeVector %half 2
-     %v2uint = OpTypeVector %uint 2
+      %v2int = OpTypeVector %int 2
      %uint_1 = OpConstant %uint 1
 %_arr_uint_uint_1 = OpTypeArray %uint %uint_1
- %_struct_20 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint %_arr_uint_uint_1
+ %_struct_20 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_1
 %_ptr_PushConstant__struct_20 = OpTypePointer PushConstant %_struct_20
           %2 = OpVariable %_ptr_PushConstant__struct_20 PushConstant
     %abi_f16 = OpFunction %void None %4
@@ -96,10 +96,10 @@ low.kernel.def target<spirv.logical.core>(@target) workgroup_size(1, 1, 1) @abi_
       %int_6 = OpConstant %int 6
       %int_0 = OpConstant %int 0
  %v2bfloat16 = OpTypeVector %bfloat16 2
-     %v2uint = OpTypeVector %uint 2
+      %v2int = OpTypeVector %int 2
      %uint_1 = OpConstant %uint 1
 %_arr_uint_uint_1 = OpTypeArray %uint %uint_1
- %_struct_20 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint %_arr_uint_uint_1
+ %_struct_20 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_1
 %_ptr_PushConstant__struct_20 = OpTypePointer PushConstant %_struct_20
           %2 = OpVariable %_ptr_PushConstant__struct_20 PushConstant
    %abi_bf16 = OpFunction %void None %4

@@ -29,7 +29,7 @@ typedef enum loom_spirv_value_class_e {
   LOOM_SPIRV_VALUE_CLASS_SCALAR = 1,
   // 64-bit byte offset used by address calculations.
   LOOM_SPIRV_VALUE_CLASS_OFFSET64 = 2,
-  // Raw 64-bit PhysicalStorageBuffer address before scalar pointer typing.
+  // PhysicalStorageBuffer address as low/high i32 words before pointer typing.
   LOOM_SPIRV_VALUE_CLASS_STORAGE_BUFFER_ADDRESS = 3,
   // PhysicalStorageBuffer pointer with a concrete scalar or vector pointee.
   LOOM_SPIRV_VALUE_CLASS_PTR_PHYSICAL_STORAGE_BUFFER = 4,

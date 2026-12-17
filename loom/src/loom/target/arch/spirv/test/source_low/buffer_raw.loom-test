@@ -1,7 +1,8 @@
 // RUN: emit source-low output=low control-flow=structured-low
 
-// Vulkan shader plus StorageBuffer8BitAccess, deliberately without Int8.
-spirv.target<vulkan1_3> @target {contract_feature_bits = 130}
+// Physical storage with Int64 byte offsets and StorageBuffer8BitAccess.
+// The byte payload needs no Int8 arithmetic.
+spirv.target<vulkan1_3> @target {contract_feature_bits = 32902}
 
 func.def target(@target) @raw_byte_roundtrip(%source: buffer, %source_offset: offset, %target: buffer, %target_offset: offset) -> (i32) {
   %byte = buffer.load.i8.u %source[%source_offset]

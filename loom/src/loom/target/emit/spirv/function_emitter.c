@@ -385,8 +385,20 @@ static iree_status_t loom_spirv_emit_scalar_constant_packet(
   const uint64_t literal = (uint64_t)loom_spirv_emit_packet_immediate(packet);
   const uint32_t low_word = (uint32_t)literal;
   const uint32_t high_word = (uint32_t)(literal >> 32);
-  if (loom_spirv_needs_runtime_high_word(result_type.scalar_type,
-                                         (int32_t)high_word)) {
+  if (result_type.value_class ==
+      LOOM_SPIRV_VALUE_CLASS_STORAGE_BUFFER_ADDRESS) {
+    uint32_t low_id = 0;
+    uint32_t high_id = 0;
+    IREE_RETURN_IF_ERROR(loom_spirv_emit_i32_constant(
+        state->type_context, (int32_t)low_word, &low_id));
+    IREE_RETURN_IF_ERROR(loom_spirv_emit_i32_constant(
+        state->type_context, (int32_t)high_word, &high_id));
+    const uint32_t operands[] = {type_id, result_id, low_id, high_id};
+    IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
+        loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_DECLARATION),
+        LOOM_SPIRV_OP_CONSTANT_COMPOSITE, operands, IREE_ARRAYSIZE(operands)));
+  } else if (loom_spirv_needs_runtime_high_word(result_type.scalar_type,
+                                                (int32_t)high_word)) {
     IREE_RETURN_IF_ERROR(loom_spirv_emit_split_integer_constant(
         state, type_id, result_id, low_word, high_word));
   } else {
@@ -745,6 +757,25 @@ static iree_status_t loom_spirv_emit_compare_same_type_packet(
   IREE_RETURN_IF_ERROR(loom_spirv_emit_prepare_packet_result(
       state, packet, result_type_id, loom_spirv_packet_row_result_type(row),
       &result_id));
+  if (operands[0].value_type.value_class ==
+      LOOM_SPIRV_VALUE_CLASS_STORAGE_BUFFER_ADDRESS) {
+    uint32_t mask_type_id = 0;
+    IREE_RETURN_IF_ERROR(loom_spirv_emit_type_vector(
+        state->type_context, result_type_id, 2, &mask_type_id));
+    uint32_t mask_id = 0;
+    IREE_RETURN_IF_ERROR(loom_spirv_module_emit_binary_result(
+        state->builder, row->opcode, mask_type_id, operands[0].id,
+        operands[1].id, &mask_id));
+    const uint32_t reduction[] = {result_type_id, result_id, mask_id};
+    IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
+        loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
+        row->opcode == LOOM_SPIRV_OP_I_EQUAL ? LOOM_SPIRV_OP_ALL
+                                             : LOOM_SPIRV_OP_ANY,
+        reduction, IREE_ARRAYSIZE(reduction)));
+    return loom_spirv_emit_define_packet_result(
+        state, packet, result_id, result_type_id,
+        loom_spirv_packet_row_result_type(row));
+  }
   const uint32_t instruction_operands[] = {
       result_type_id,
       result_id,
@@ -784,50 +815,54 @@ static iree_status_t loom_spirv_emit_select_packet(
       loom_spirv_packet_row_result_type(row));
 }
 
-static iree_status_t loom_spirv_emit_physical_storage_buffer_byte_offset_packet(
+// An element index has a proven signed 32-bit *byte* displacement. The
+// pointer supplies the stride. An arbitrary byte offset instead needs the
+// complete 64-bit add, including carries across the two address words.
+static iree_status_t loom_spirv_emit_physical_address_packet(
     loom_spirv_emit_state_t* state, const loom_low_descriptor_packet_t* packet,
     const loom_spirv_packet_row_t* row) {
   loom_spirv_module_value_ref_t operands[2] = {0};
   IREE_RETURN_IF_ERROR(
       loom_spirv_emit_load_packet_operands(state, packet, row, operands));
-  IREE_ASSERT_EQ(operands[0].value_type.value_class,
-                 LOOM_SPIRV_VALUE_CLASS_STORAGE_BUFFER_ADDRESS);
-  IREE_ASSERT_EQ(operands[0].type_id, operands[1].type_id);
-
-  // Storage-buffer coordinates are byte offsets. Add the offset to the raw
-  // address before selecting a pointee type so SPIR-V cannot scale it by the
-  // pointee size.
-  const uint32_t byte_address_id = loom_spirv_emit_allocate_id(state);
-  const uint32_t byte_address_operands[] = {
-      operands[0].type_id,
-      byte_address_id,
-      operands[0].id,
-      operands[1].id,
-  };
-  IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
-      loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
-      LOOM_SPIRV_OP_I_ADD, byte_address_operands,
-      IREE_ARRAYSIZE(byte_address_operands)));
-
+  const loom_spirv_value_type_t result_type =
+      loom_spirv_packet_row_result_type(row);
   uint32_t result_type_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_type_id_for_value_type(
-      state->type_context, loom_spirv_packet_row_result_type(row),
-      &result_type_id));
+      state->type_context, result_type, &result_type_id));
   uint32_t result_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_prepare_packet_result(
-      state, packet, result_type_id, loom_spirv_packet_row_result_type(row),
-      &result_id));
-  const uint32_t instruction_operands[] = {
-      result_type_id,
-      result_id,
-      byte_address_id,
-  };
-  IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
-      loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
-      row->opcode, instruction_operands, IREE_ARRAYSIZE(instruction_operands)));
-  return loom_spirv_emit_define_packet_result(
-      state, packet, result_id, result_type_id,
-      loom_spirv_packet_row_result_type(row));
+      state, packet, result_type_id, result_type, &result_id));
+  if (row->opcode == LOOM_SPIRV_OP_PTR_ACCESS_CHAIN) {
+    uint32_t pointer_id = 0;
+    IREE_RETURN_IF_ERROR(loom_spirv_module_emit_unary_result(
+        state->builder, LOOM_SPIRV_OP_BITCAST, result_type_id, operands[0].id,
+        &pointer_id));
+    const uint32_t arguments[] = {
+        result_type_id,
+        result_id,
+        pointer_id,
+        operands[1].id,
+    };
+    IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
+        loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
+        row->opcode, arguments, IREE_ARRAYSIZE(arguments)));
+  } else {
+    uint32_t base_id = 0;
+    IREE_RETURN_IF_ERROR(loom_spirv_module_emit_unary_result(
+        state->builder, LOOM_SPIRV_OP_BITCAST, operands[1].type_id,
+        operands[0].id, &base_id));
+    uint32_t address_id = 0;
+    IREE_RETURN_IF_ERROR(loom_spirv_module_emit_binary_result(
+        state->builder, LOOM_SPIRV_OP_I_ADD, operands[1].type_id, base_id,
+        operands[1].id, &address_id));
+    // Convert to a typed pointer at an access or back to words for transport.
+    const uint32_t arguments[] = {result_type_id, result_id, address_id};
+    IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
+        loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
+        row->opcode, arguments, IREE_ARRAYSIZE(arguments)));
+  }
+  return loom_spirv_emit_define_packet_result(state, packet, result_id,
+                                              result_type_id, result_type);
 }
 
 static iree_status_t loom_spirv_emit_access_chain_packet(
@@ -1257,9 +1292,8 @@ static iree_status_t loom_spirv_emit_descriptor_packet(
       return loom_spirv_emit_compare_same_type_packet(state, packet, row);
     case LOOM_SPIRV_PACKET_FORM_SELECT:
       return loom_spirv_emit_select_packet(state, packet, row);
-    case LOOM_SPIRV_PACKET_FORM_PHYSICAL_STORAGE_BUFFER_BYTE_OFFSET:
-      return loom_spirv_emit_physical_storage_buffer_byte_offset_packet(
-          state, packet, row);
+    case LOOM_SPIRV_PACKET_FORM_PHYSICAL_ADDRESS:
+      return loom_spirv_emit_physical_address_packet(state, packet, row);
     case LOOM_SPIRV_PACKET_FORM_ACCESS_CHAIN:
       return loom_spirv_emit_access_chain_packet(state, packet, row);
     case LOOM_SPIRV_PACKET_FORM_LOAD_ADDRESS_TABLE:

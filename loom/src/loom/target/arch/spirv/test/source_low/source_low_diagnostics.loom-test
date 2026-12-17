@@ -93,7 +93,7 @@ func.def target(@target) @storage_buffer_i32_requires_byte_storage_for_unknown_r
 
 // ====
 
-spirv.target<vulkan1_3> @hal_target_compact_matrix {abi = hal_kernel, contract_feature_bits = 2318}
+spirv.target<vulkan1_3> @hal_target_compact_matrix {abi = hal_kernel, contract_feature_bits = 35086}
 
 kernel.def target(@hal_target_compact_matrix) @cooperative_matrix_accepts_explicit_compact_layout() {
   %unit = index.constant 1 : index

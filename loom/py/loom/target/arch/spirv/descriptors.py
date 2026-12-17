@@ -1261,9 +1261,11 @@ def _ptr_access_chain_storage_buffer_descriptor(
             _ptr_storage_buffer_operand("base"),
             _offset64_operand("byte_offset"),
         ),
-        feature_mask_words=(scalar.storage_feature_bits,)
-        if scalar.storage_feature_bits
-        else (),
+        feature_mask_words=(
+            feature_bit_value("physical_storage_buffer")
+            | feature_bit_value("int64")
+            | scalar.storage_feature_bits,
+        ),
         asm_forms=_asm(results=("ptr",), operands=("base", "byte_offset")),
         schedule_class=_SCHEDULE_VARIABLE,
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
@@ -1374,21 +1376,24 @@ def _storage_buffer_descriptors() -> tuple[Descriptor, ...]:
                 feature_bits=address_features,
             )
         )
-        key = f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.element_index"
-        descriptors.append(
-            _binary_same_type_descriptor(
-                key=key,
-                mnemonic=f"OpPtrAccessChain.storage_buffer.{scalar.suffix}.element_index",
-                semantic_tag=key,
-                operands=(
-                    _ptr_storage_buffer_result("dst"),
-                    _ptr_storage_buffer_operand("lhs"),
-                    _id_operand("rhs"),
-                ),
-                result_value_type=None,
-                feature_bits=address_features,
+        # An element_index advances an already typed pointer. An
+        # address_index starts at the untyped address of a buffer root.
+        for base in ("element_index", "address_index"):
+            key = f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.{base}"
+            descriptors.append(
+                _binary_same_type_descriptor(
+                    key=key,
+                    mnemonic=f"OpPtrAccessChain.storage_buffer.{scalar.suffix}.{base}",
+                    semantic_tag=key,
+                    operands=(
+                        _ptr_storage_buffer_result("dst"),
+                        _ptr_storage_buffer_operand("lhs"),
+                        _id_operand("rhs"),
+                    ),
+                    result_value_type=None,
+                    feature_bits=address_features,
+                )
             )
-        )
         descriptors.append(_ptr_access_chain_storage_buffer_descriptor(scalar))
         descriptors.append(_load_storage_buffer_descriptor(scalar))
         descriptors.append(_store_storage_buffer_descriptor(scalar))
@@ -2254,6 +2259,7 @@ SPIRV_LOGICAL_CORE_DESCRIPTOR_SET = DescriptorSet(
             key="spirv.op_iadd.storage_buffer.byte_offset",
             mnemonic="OpIAdd.storage_buffer.byte_offset",
             semantic_tag="spirv.op_iadd.storage_buffer.byte_offset",
+            feature_bits=feature_bit_value("int64"),
             operands=(
                 _ptr_storage_buffer_result("dst"),
                 _ptr_storage_buffer_operand("lhs"),

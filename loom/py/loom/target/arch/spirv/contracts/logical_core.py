@@ -87,6 +87,12 @@ from loom.target.arch.spirv.contracts.memory import (
     STORAGE_BUFFER_MEMORY_SPACES as _STORAGE_BUFFER_MEMORY_SPACES,
 )
 from loom.target.arch.spirv.contracts.memory import (
+    TRANSFER_COORDINATES,
+    storage_buffer_alignment_diagnostic,
+    storage_payload_load_emits,
+    storage_payload_store_emit,
+)
+from loom.target.arch.spirv.contracts.memory import (
     WORKGROUP_MEMORY_SPACES as _WORKGROUP_MEMORY_SPACES,
 )
 from loom.target.arch.spirv.contracts.memory import (
@@ -103,10 +109,6 @@ from loom.target.arch.spirv.contracts.memory import (
 )
 from loom.target.arch.spirv.contracts.memory import (
     storage_element_format_guards as _storage_element_format_guards,
-)
-from loom.target.arch.spirv.contracts.memory import (
-    storage_payload_load_emits,
-    storage_payload_store_emit,
 )
 from loom.target.arch.spirv.contracts.memory import (
     workgroup_address_materializer as _workgroup_address_materializer,
@@ -184,10 +186,13 @@ from loom.target.arch.spirv.scalar_conversion import (
     ScalarConversion,
 )
 from loom.target.arch.spirv.scalar_memory import (
+    NATIVE_STORAGE_BUFFER_VECTORS,
     SOURCE_STORAGE_BUFFER_SCALARS,
     STORAGE_BUFFER_BYTE,
     STORAGE_BUFFER_SCALARS,
     StorageBufferScalar,
+    StorageBufferType,
+    StorageBufferVector,
     storage_buffer_scalar_by_suffix,
 )
 from loom.target.contracts import (
@@ -778,9 +783,10 @@ def _buffer_view_rule(
 
 
 def _buffer_compare_address_rules() -> tuple[DescriptorRule, ...]:
+    displacement = _descriptor("spirv.op_iadd.storage_buffer.byte_offset")
     addresses = tuple(
         EmitDescriptorOp(
-            descriptor=_descriptor("spirv.op_iadd.storage_buffer.byte_offset"),
+            descriptor=displacement,
             operands={
                 "lhs": ValueRef.operand(side),
                 "rhs": ValueRef.operand(
@@ -793,31 +799,43 @@ def _buffer_compare_address_rules() -> tuple[DescriptorRule, ...]:
         )
         for side in ("lhs", "rhs")
     )
-    return tuple(
-        DescriptorRule(
-            source_op=buffer.buffer_compare_address,
-            guards=(
-                Guard.enum_attr_equals("predicate", predicate),
-                *(
-                    Guard.value_memory_space(side, _STORAGE_BUFFER_MEMORY_SPACES)
-                    for side in ("lhs", "rhs")
-                ),
-            ),
-            emit=(
-                *addresses,
-                EmitDescriptorOp(
-                    descriptor=_descriptor(f"spirv.op_{suffix}.storage_buffer"),
-                    operands={
-                        "lhs": ValueRef.temporary("lhs_address"),
-                        "rhs": ValueRef.temporary("rhs_address"),
-                    },
-                    results={"dst": ValueRef.result("result")},
-                    form=DescriptorEmitForm.OP,
-                ),
+    rules = []
+    for predicate, suffix in (("eq", "iequal"), ("ne", "inotequal")):
+        guards = (
+            Guard.enum_attr_equals("predicate", predicate),
+            *(
+                Guard.value_memory_space(side, _STORAGE_BUFFER_MEMORY_SPACES)
+                for side in ("lhs", "rhs")
             ),
         )
-        for predicate, suffix in (("eq", "iequal"), ("ne", "inotequal"))
-    )
+        # Comparing roots requires no byte arithmetic or Int64 capability.
+        for at_root in (True, False):
+            offset_guards = (
+                (
+                    Guard.value_i64_range("lhs_offset", 0, 0),
+                    Guard.value_i64_range("rhs_offset", 0, 0),
+                )
+                if at_root
+                else _feature_guards(displacement)
+            )
+            compare = _descriptor_emit(
+                descriptor=_descriptor(f"spirv.op_{suffix}.storage_buffer"),
+                operands={
+                    side: ValueRef.operand(side)
+                    if at_root
+                    else ValueRef.temporary(f"{side}_address")
+                    for side in ("lhs", "rhs")
+                },
+                results={"dst": ValueRef.result("result")},
+            )
+            rules.append(
+                DescriptorRule(
+                    source_op=buffer.buffer_compare_address,
+                    guards=(*guards, *offset_guards),
+                    emit=(compare,) if at_root else (*addresses, compare),
+                )
+            )
+    return tuple(rules)
 
 
 def _raw_storage_buffer_byte_load_rule() -> DescriptorRule:
@@ -832,7 +850,7 @@ def _raw_storage_buffer_byte_load_rule() -> DescriptorRule:
         guards=(
             Guard.value_memory_space("source", _STORAGE_BUFFER_MEMORY_SPACES),
             Guard.value_type("result", _I32),
-            *_feature_guards(load_descriptor),
+            *_feature_guards(load_descriptor, address_descriptor),
         ),
         emit=(
             _descriptor_emit(
@@ -871,7 +889,7 @@ def _raw_storage_buffer_byte_store_rule() -> DescriptorRule:
         guards=(
             Guard.value_memory_space("target", _WRITABLE_STORAGE_BUFFER_MEMORY_SPACES),
             Guard.value_type("value", _I32),
-            *_feature_guards(store_descriptor),
+            *_feature_guards(store_descriptor, address_descriptor),
         ),
         emit=(
             _descriptor_emit(
@@ -902,7 +920,7 @@ def _raw_storage_buffer_byte_store_rule() -> DescriptorRule:
 def _storage_subview_rule(*, dynamic: bool) -> DescriptorRule:
     # Structural projections disappear through storage-demand analysis. Views
     # crossing a control boundary instead carry their complete byte address.
-    # The address remains an integer; loads/stores create typed BDA pointers.
+    # Loads and stores give the transported address its physical pointee type.
     descriptor = _descriptor("spirv.op_copy_object.storage_buffer")
     address_materializer = replace(
         _storage_buffer_address_materializer(STORAGE_BUFFER_BYTE),
@@ -963,70 +981,61 @@ def _float_integer_carrier(
     return float_type, integer_type, integer_storage_scalar
 
 
-def _view_load_rule(scalar: StorageBufferScalar) -> DescriptorRule:
-    scalar_type = Scalar(scalar.source_types)
-    view_type = View(scalar.source_types)
-    descriptor = _descriptor(f"spirv.op_load.storage_buffer.{scalar.suffix}")
-    address_materializer = _storage_buffer_address_materializer(scalar)
-    return DescriptorRule(
-        source_op=view.view_load,
-        descriptor=descriptor,
-        guards=(
-            Guard.value_type("view", view_type),
-            Guard.value_type("result", scalar_type),
-            *_source_memory_address_feature_guards(address_materializer),
-            *_feature_guards(descriptor),
-        ),
-        emit=(
-            _descriptor_emit(
-                descriptor=descriptor,
-                operands={"ptr": ValueRef.source_memory_address()},
-                results={"dst": ValueRef.result("result")},
+def _storage_transfer_rules(packet: StorageBufferType) -> tuple[DescriptorRule, ...]:
+    if isinstance(packet, StorageBufferVector):
+        scalar, lanes = packet.component, packet.lane_count
+        load, store = vector.vector_load, vector.vector_store
+        value_type: TypePattern = Vector(scalar.source_types, lanes=lanes)
+    else:
+        scalar, lanes = packet, 1
+        load, store = view.view_load, view.view_store
+        value_type = Scalar(scalar.source_types)
+    # At weak subword alignment the Vulkan emitter must access each lane
+    # separately. Leave those transfers to scalar legalization so it can
+    # also report the alignment required for a single physical operation.
+    alignment = max(
+        scalar.byte_width, min(4, 1 << (packet.byte_width - 1).bit_length())
+    )
+    rules = []
+    for coordinate in TRANSFER_COORDINATES:
+        address = _storage_buffer_address_materializer(packet, coordinate)
+        for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE):
+            is_load = operation is SourceMemoryOperation.LOAD
+            transfer = _descriptor(
+                f"spirv.op_{operation.value}.storage_buffer.{packet.suffix}"
+            )
+            footprint = replace(
+                _storage_buffer_source_memory(operation, scalar),
+                vector_lane_count=lanes,
+                minimum_alignment=alignment,
+                alignment_diagnostic=storage_buffer_alignment_diagnostic(alignment),
+            )
+            memory = _descriptor_emit(
+                descriptor=transfer,
+                operands={"ptr": ValueRef.source_memory_address()}
+                | ({} if is_load else {"value": ValueRef.operand("value")}),
+                results={"dst": ValueRef.result("result")} if is_load else None,
                 immediates={
                     "alignment_log2": SourceMemoryProject.minimum_alignment_log2()
                 },
-                source_memory=_storage_buffer_source_memory(
-                    SourceMemoryOperation.LOAD,
-                    scalar,
-                ),
-                source_memory_address_materializer=address_materializer,
-            ),
-        ),
-    )
-
-
-def _view_store_rule(scalar: StorageBufferScalar) -> DescriptorRule:
-    scalar_type = Scalar(scalar.source_types)
-    view_type = View(scalar.source_types)
-    descriptor = _descriptor(f"spirv.op_store.storage_buffer.{scalar.suffix}")
-    address_materializer = _storage_buffer_address_materializer(scalar)
-    return DescriptorRule(
-        source_op=view.view_store,
-        descriptor=descriptor,
-        guards=(
-            Guard.value_type("view", view_type),
-            Guard.value_type("value", scalar_type),
-            *_source_memory_address_feature_guards(address_materializer),
-            *_feature_guards(descriptor),
-        ),
-        emit=(
-            _descriptor_emit(
-                descriptor=descriptor,
-                operands={
-                    "ptr": ValueRef.source_memory_address(),
-                    "value": ValueRef.operand("value"),
-                },
-                immediates={
-                    "alignment_log2": SourceMemoryProject.minimum_alignment_log2()
-                },
-                source_memory=_storage_buffer_source_memory(
-                    SourceMemoryOperation.STORE,
-                    scalar,
-                ),
-                source_memory_address_materializer=address_materializer,
-            ),
-        ),
-    )
+                source_memory=footprint,
+                source_memory_address_materializer=address,
+            )
+            rules.append(
+                DescriptorRule(
+                    source_op=load if is_load else store,
+                    descriptor=transfer,
+                    guards=(
+                        Guard.value_type("view", View(scalar.source_types)),
+                        Guard.value_memory_space("view", _STORAGE_BUFFER_MEMORY_SPACES),
+                        Guard.value_type("result" if is_load else "value", value_type),
+                        *_source_memory_address_feature_guards(address),
+                        *_feature_guards(transfer),
+                    ),
+                    emit=(memory,),
+                )
+            )
+    return tuple(rules)
 
 
 def _view_load_workgroup_integer_carrier_rule(
@@ -1200,12 +1209,8 @@ def _storage_buffer_rules() -> tuple[ContractCase, ...]:
     for scalar in SOURCE_STORAGE_BUFFER_SCALARS:
         rules.append(_buffer_view_rule(scalar))
         rules.append(_workgroup_subview_rule(scalar))
-        rules.append(_view_load_rule(scalar))
-        rules.append(_view_store_rule(scalar))
-        for coordinate_type in (
-            SourceMemoryAddressCoordinateType.INDEX,
-            SourceMemoryAddressCoordinateType.OFFSET,
-        ):
+        rules.extend(_storage_transfer_rules(scalar))
+        for coordinate_type in TRANSFER_COORDINATES:
             rules.append(_view_load_workgroup_rule(scalar, coordinate_type))
             rules.append(_view_store_workgroup_rule(scalar, coordinate_type))
             if scalar.source_type in _FLOAT_ALU_TYPE_BY_SOURCE_TYPE:
@@ -1564,6 +1569,11 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *narrow_payload_memory_rules(),
         *packed_storage_buffer_rules(),
         *packed_vector_storage_rules(),
+        *(
+            rule
+            for packet in NATIVE_STORAGE_BUFFER_VECTORS
+            for rule in _storage_transfer_rules(packet)
+        ),
         # Memory spaces make these families disjoint. Ordinary device accesses
         # need not consider private-cell decompositions before their own rules.
         *private_memory_rules(),

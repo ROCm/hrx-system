@@ -24,8 +24,8 @@ kernel.def @uniform_products() {
 low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffer) -> ()}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @uniform_products() asm {
   %input = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
-  %13 = OpConstant.offset64 0
-  %14 = OpPtrAccessChain.storage_buffer.f32.byte_offset %input, %13
+  %13 = OpConstant.i32 0 : reg<spirv.id : index>
+  %14 = OpPtrAccessChain.storage_buffer.f32.address_index %input, %13
   %value = OpLoad.storage_buffer.f32 %14
   %16 = OpConstant.f32 0
   %17 = OpFOrdLessThan.f32 %value, %16
@@ -51,14 +51,14 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %37 = OpGroupNonUniformLogicalXor.exclusive_scan.bool %33
   %38 = OpFSub.f32 %32, %36
   %exclusive = OpSelect.f32 %37, %38, %36
-  %40 = OpConstant.offset64 0
-  %41 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %40
+  %40 = OpConstant.i32 0 : reg<spirv.id : index>
+  %41 = OpPtrAccessChain.storage_buffer.f32.address_index %output, %40
   OpStore.storage_buffer.f32 %41, %reduction
-  %42 = OpConstant.offset64 4
-  %43 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %42
+  %42 = OpConstant.i32 1 : reg<spirv.id : index>
+  %43 = OpPtrAccessChain.storage_buffer.f32.address_index %output, %42
   OpStore.storage_buffer.f32 %43, %inclusive
-  %44 = OpConstant.offset64 8
-  %45 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %44
+  %44 = OpConstant.i32 2 : reg<spirv.id : index>
+  %45 = OpPtrAccessChain.storage_buffer.f32.address_index %output, %44
   OpStore.storage_buffer.f32 %45, %exclusive
   return
 }
@@ -93,8 +93,8 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer) -> ()
   %14 = OpGroupNonUniformLogicalXor.clustered_reduce.bool %10, 8
   %15 = OpFSub.f16 %9, %13
   %product = OpSelect.f16 %14, %15, %13
-  %17 = OpConstant.offset64 0
-  %18 = OpPtrAccessChain.storage_buffer.f16.byte_offset %output, %17
+  %17 = OpConstant.i32 0 : reg<spirv.id : index>
+  %18 = OpPtrAccessChain.storage_buffer.f16.address_index %output, %17
   OpStore.storage_buffer.f16 %18, %product
   return
 }
@@ -157,14 +157,14 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (f32, f32, f32
   %first_result = OpCompositeExtract.v3f32.f32 %product, 0
   %second_result = OpCompositeExtract.v3f32.f32 %product, 1
   %third_result = OpCompositeExtract.v3f32.f32 %product, 2
-  %49 = OpConstant.offset64 0
-  %50 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %49
+  %49 = OpConstant.i32 0 : reg<spirv.id : index>
+  %50 = OpPtrAccessChain.storage_buffer.f32.address_index %output, %49
   OpStore.storage_buffer.f32 %50, %first_result
-  %51 = OpConstant.offset64 4
-  %52 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %51
+  %51 = OpConstant.i32 1 : reg<spirv.id : index>
+  %52 = OpPtrAccessChain.storage_buffer.f32.address_index %output, %51
   OpStore.storage_buffer.f32 %52, %second_result
-  %53 = OpConstant.offset64 8
-  %54 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %53
+  %53 = OpConstant.i32 2 : reg<spirv.id : index>
+  %54 = OpPtrAccessChain.storage_buffer.f32.address_index %output, %53
   OpStore.storage_buffer.f32 %54, %third_result
   return
 }
@@ -194,15 +194,12 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %input = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %lane = OpLoadBuiltin.subgroup_local_invocation_id
-  %13 = OpSConvert.i32.offset64 %lane
-  %14 = OpConstant.offset64 4
-  %15 = OpIMul.offset64 %13, %14
-  %16 = OpPtrAccessChain.storage_buffer.f32.byte_offset %input, %15
-  %value = OpLoad.storage_buffer.f32 %16
+  %13 = OpPtrAccessChain.storage_buffer.f32.address_index %input, %lane
+  %value = OpLoad.storage_buffer.f32 %13
   %product = OpGroupNonUniformFMul.inclusive_scan.f32 %value : reg<spirv.id>
-  %19 = OpConstant.offset64 0
-  %20 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %19
-  OpStore.storage_buffer.f32 %20, %product
+  %16 = OpConstant.i32 0 : reg<spirv.id : index>
+  %17 = OpPtrAccessChain.storage_buffer.f32.address_index %output, %16
+  OpStore.storage_buffer.f32 %17, %product
   return
 }
 
@@ -236,8 +233,8 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (f32, buffer) 
   %16 = OpGroupNonUniformLogicalXor.reduce.bool %12
   %17 = OpFSub.f32 %11, %15
   %result = OpSelect.f32 %16, %17, %15
-  %19 = OpConstant.offset64 0
-  %20 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %19
+  %19 = OpConstant.i32 0 : reg<spirv.id : index>
+  %20 = OpPtrAccessChain.storage_buffer.f32.address_index %output, %19
   OpStore.storage_buffer.f32 %20, %result
   return
 }
@@ -335,11 +332,11 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (f32, buffer) 
   OpControlBarrier.workgroup.workgroup.acq_rel
   %uniform_product = OpLoad.workgroup.f32 %44
   %varying_product = OpLoad.workgroup.f32 %45
-  %70 = OpConstant.offset64 0
-  %71 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %70
+  %70 = OpConstant.i32 0 : reg<spirv.id : index>
+  %71 = OpPtrAccessChain.storage_buffer.f32.address_index %output, %70
   OpStore.storage_buffer.f32 %71, %uniform_product
-  %72 = OpConstant.offset64 4
-  %73 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %72
+  %72 = OpConstant.i32 1 : reg<spirv.id : index>
+  %73 = OpPtrAccessChain.storage_buffer.f32.address_index %output, %72
   OpStore.storage_buffer.f32 %73, %varying_product
   return
 }

@@ -137,16 +137,16 @@ func.def @varying_predicate_casts(%input: buffer) -> (index, offset, i1) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @varying_predicate_casts(%input: reg<spirv.ptr.storage_buffer>) -> (reg<spirv.id : index>, reg<spirv.offset64>, reg<spirv.id : i1>) asm {
-  %17 = OpConstant.offset64 0
-  %18 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input, %17
+  %17 = OpConstant.i32 0 : reg<spirv.id : index>
+  %18 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %17
   %raw = OpLoad.storage_buffer.i32 %18
   %sign_boundary = OpConstant.i32 0
   %negative = OpSLessThan %raw, %sign_boundary
   %22 = OpConstant.i32 1 : reg<spirv.id : index>
-  %23 = OpConstant.i32 0 : reg<spirv.id : index>
-  %coordinate = OpSelect %negative, %22, %23 : reg<spirv.id : index>
+  %coordinate = OpSelect %negative, %22, %17 : reg<spirv.id : index>
   %25 = OpConstant.offset64 1
-  %byte_offset = OpSelect.offset64 %negative, %25, %17
+  %26 = OpConstant.offset64 0
+  %byte_offset = OpSelect.offset64 %negative, %25, %26
   %raw_coordinate = OpCopyObject.i32 %raw : reg<spirv.id : index>
   %30 = OpBitwiseAnd %raw_coordinate, %22
   %low_bit = OpIEqual %30, %22

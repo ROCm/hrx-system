@@ -46,14 +46,14 @@ low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @patch(%lo: re
                OpModuleProcessed "iree.vulkan.bda.v1[patch].bindings=0"
                OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
                OpDecorate %_arr_uint_uint_2 ArrayStride 4
-               OpDecorate %_struct_40 Block
-               OpMemberDecorate %_struct_40 0 Offset 0
-               OpMemberDecorate %_struct_40 1 Offset 8
-               OpMemberDecorate %_struct_40 2 Offset 16
-               OpMemberDecorate %_struct_40 3 Offset 20
-               OpMemberDecorate %_struct_40 4 Offset 24
-               OpMemberDecorate %_struct_40 5 Offset 28
-               OpMemberDecorate %_struct_40 6 Offset 32
+               OpDecorate %_struct_39 Block
+               OpMemberDecorate %_struct_39 0 Offset 0
+               OpMemberDecorate %_struct_39 1 Offset 8
+               OpMemberDecorate %_struct_39 2 Offset 16
+               OpMemberDecorate %_struct_39 3 Offset 20
+               OpMemberDecorate %_struct_39 4 Offset 24
+               OpMemberDecorate %_struct_39 5 Offset 28
+               OpMemberDecorate %_struct_39 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
         %int = OpTypeInt 32 1
@@ -75,12 +75,11 @@ low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @patch(%lo: re
 %_ptr_Workgroup_int = OpTypePointer Workgroup %int
  %uint_24904 = OpConstant %uint 24904
  %uint_16706 = OpConstant %uint 16706
-     %v2uint = OpTypeVector %uint 2
      %uint_2 = OpConstant %uint 2
 %_arr_uint_uint_2 = OpTypeArray %uint %uint_2
- %_struct_40 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint %_arr_uint_uint_2
-%_ptr_PushConstant__struct_40 = OpTypePointer PushConstant %_struct_40
-          %2 = OpVariable %_ptr_PushConstant__struct_40 PushConstant
+ %_struct_39 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_2
+%_ptr_PushConstant__struct_39 = OpTypePointer PushConstant %_struct_39
+          %2 = OpVariable %_ptr_PushConstant__struct_39 PushConstant
       %patch = OpFunction %void None %4
           %5 = OpLabel
          %11 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
@@ -145,14 +144,14 @@ low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @patch(%lo: re
                OpModuleProcessed "iree.vulkan.bda.v1[patch].bindings=0"
                OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
                OpDecorate %_arr_uint_uint_2 ArrayStride 4
-               OpDecorate %_struct_39 Block
-               OpMemberDecorate %_struct_39 0 Offset 0
-               OpMemberDecorate %_struct_39 1 Offset 8
-               OpMemberDecorate %_struct_39 2 Offset 16
-               OpMemberDecorate %_struct_39 3 Offset 20
-               OpMemberDecorate %_struct_39 4 Offset 24
-               OpMemberDecorate %_struct_39 5 Offset 28
-               OpMemberDecorate %_struct_39 6 Offset 32
+               OpDecorate %_struct_38 Block
+               OpMemberDecorate %_struct_38 0 Offset 0
+               OpMemberDecorate %_struct_38 1 Offset 8
+               OpMemberDecorate %_struct_38 2 Offset 16
+               OpMemberDecorate %_struct_38 3 Offset 20
+               OpMemberDecorate %_struct_38 4 Offset 24
+               OpMemberDecorate %_struct_38 5 Offset 28
+               OpMemberDecorate %_struct_38 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
         %int = OpTypeInt 32 1
@@ -173,12 +172,11 @@ low.kernel.def target<spirv.logical.core> workgroup_size(1, 1, 1) @patch(%lo: re
 %_ptr_Workgroup_int = OpTypePointer Workgroup %int
    %uint_328 = OpConstant %uint 328
    %uint_322 = OpConstant %uint 322
-     %v2uint = OpTypeVector %uint 2
      %uint_2 = OpConstant %uint 2
 %_arr_uint_uint_2 = OpTypeArray %uint %uint_2
- %_struct_39 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint %_arr_uint_uint_2
-%_ptr_PushConstant__struct_39 = OpTypePointer PushConstant %_struct_39
-          %2 = OpVariable %_ptr_PushConstant__struct_39 PushConstant
+ %_struct_38 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_2
+%_ptr_PushConstant__struct_38 = OpTypePointer PushConstant %_struct_38
+          %2 = OpVariable %_ptr_PushConstant__struct_38 PushConstant
       %patch = OpFunction %void None %4
           %5 = OpLabel
          %11 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0

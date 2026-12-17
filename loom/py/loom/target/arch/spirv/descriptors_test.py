@@ -90,7 +90,7 @@ from loom.target.arch.spirv.scalar_conversion import (
     LOW_SCALAR_CONVERSIONS,
 )
 from loom.target.arch.spirv.scalar_memory import (
-    PACKED_STORAGE_BUFFER_VECTORS,
+    NATIVE_STORAGE_BUFFER_VECTORS,
     STORAGE_BUFFER_BYTE_PAIR,
     STORAGE_BUFFER_SCALARS,
     STORAGE_BUFFER_TRANSFERS,
@@ -455,11 +455,12 @@ def _storage_payload_result_keys() -> set[str]:
             f"spirv.op_bitcast.v2i32.storage_buffer.{packet.suffix}",
             f"spirv.op_ptr_access_chain.storage_buffer.{packet.suffix}.byte_offset",
             f"spirv.op_ptr_access_chain.storage_buffer.{packet.suffix}.element_index",
+            f"spirv.op_ptr_access_chain.storage_buffer.{packet.suffix}.address_index",
         )
     }
     keys.update(
         f"spirv.op_load.storage_buffer.{packet.suffix}"
-        for packet in (*PACKED_STORAGE_BUFFER_VECTORS, STORAGE_BUFFER_BYTE_PAIR)
+        for packet in (*NATIVE_STORAGE_BUFFER_VECTORS, STORAGE_BUFFER_BYTE_PAIR)
     )
     keys.update(
         f"spirv.op_u_convert.storage_buffer.{source.suffix}.{target.suffix}"
@@ -716,13 +717,18 @@ def test_narrow_payloads_only_need_storage_capabilities_at_the_buffer_edge() -> 
         suffix = f"u{width}"
         storage = feature_bits_value((f"storage_buffer_{width}bit_access",))
         for key in (
-            f"spirv.op_ptr_access_chain.storage_buffer.{suffix}.byte_offset",
             f"spirv.op_load.storage_buffer.{suffix}",
             f"spirv.op_store.storage_buffer.{suffix}",
             f"spirv.op_u_convert.storage_buffer.{suffix}.u32",
             f"spirv.op_u_convert.storage_buffer.i32.{suffix}",
         ):
             assert descriptors[key].feature_mask_words == (storage,)
+        address = storage | feature_bits_value(("physical_storage_buffer",))
+        prefix = f"spirv.op_ptr_access_chain.storage_buffer.{suffix}."
+        assert descriptors[prefix + "address_index"].feature_mask_words == (address,)
+        assert descriptors[prefix + "byte_offset"].feature_mask_words == (
+            address | feature_bits_value(("int64",)),
+        )
         arithmetic = feature_bits_value((f"int{width}",))
         for key in (
             f"spirv.op_u_convert.{suffix}.u32",

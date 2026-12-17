@@ -1,4 +1,4 @@
-// RUN: with-checks emit spirv-dis target=spirv:vulkan1.3+bda input=source-low validate
+// RUN: emit spirv-dis target=spirv:vulkan1.3+bda input=source-low validate
 // REQUIRES: spirv-dis, spirv-val
 
 // Uniform launch arguments retain bit zero before selecting a value.
@@ -18,20 +18,114 @@ kernel.def @truncate_uniform() {
 }
 
 // ----
-CHECK: %bool = OpTypeBool
-CHECK: %int_1* = OpConstant %int 1
-CHECK: * = OpBitwiseAnd %int %value32 %int_1*
-CHECK: %predicate32 = OpIEqual %bool * %int_1*
-CHECK: %selected32 = OpSelect %int %predicate32 %true %false
-CHECK: %long_1 = OpConstant %long 1
-CHECK: * = OpBitwiseAnd %long %value64 %long_1
-CHECK: %predicate64 = OpIEqual %bool * %long_1
-CHECK: %selected64 = OpSelect %int %predicate64 %true %false
-CHECK-NOT: *OpINotEqual*
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability Int64
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpMemoryModel PhysicalStorageBuffer64 GLSL450
+               OpEntryPoint GLCompute %truncate_uniform "truncate_uniform"
+               OpExecutionMode %truncate_uniform LocalSize 1 1 1
+               OpName %truncate_uniform "truncate_uniform"
+               OpName %value32 "value32"
+               OpName %value64 "value64"
+               OpName %true "true"
+               OpName %false "false"
+               OpName %output "output"
+               OpName %predicate32 "predicate32"
+               OpName %selected32 "selected32"
+               OpName %predicate64 "predicate64"
+               OpName %selected64 "selected64"
+               OpModuleProcessed "iree.vulkan.bda.v1[truncate_uniform].root=0,32"
+               OpModuleProcessed "iree.vulkan.bda.v1[truncate_uniform].constant_offset=32"
+               OpModuleProcessed "iree.vulkan.bda.v1[truncate_uniform].constant_length=20"
+               OpModuleProcessed "iree.vulkan.bda.v1[truncate_uniform].bindings=1"
+               OpModuleProcessed "iree.vulkan.bda.parameters.v1[truncate_uniform]=c0,4;c4,8;c12,4;c16,4;b0"
+               OpDecorate %_runtimearr_v2int ArrayStride 8
+               OpDecorate %_struct_35 Block
+               OpMemberDecorate %_struct_35 0 Offset 0
+               OpMemberDecorate %_struct_35 0 NonWritable
+               OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
+               OpDecorate %_arr_uint_uint_5 ArrayStride 4
+               OpDecorate %_struct_63 Block
+               OpMemberDecorate %_struct_63 0 Offset 0
+               OpMemberDecorate %_struct_63 1 Offset 8
+               OpMemberDecorate %_struct_63 2 Offset 16
+               OpMemberDecorate %_struct_63 3 Offset 20
+               OpMemberDecorate %_struct_63 4 Offset 24
+               OpMemberDecorate %_struct_63 5 Offset 28
+               OpMemberDecorate %_struct_63 6 Offset 32
+       %void = OpTypeVoid
+          %4 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+       %uint = OpTypeInt 32 0
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+      %int_6 = OpConstant %int 6
+      %int_0 = OpConstant %int 0
+       %long = OpTypeInt 64 1
+      %int_1 = OpConstant %int 1
+      %int_2 = OpConstant %int 2
+     %v2uint = OpTypeVector %uint 2
+      %int_3 = OpConstant %int 3
+      %int_4 = OpConstant %int 4
+      %v2int = OpTypeVector %int 2
+%_ptr_PushConstant_v2int = OpTypePointer PushConstant %v2int
+%_runtimearr_v2int = OpTypeRuntimeArray %v2int
+ %_struct_35 = OpTypeStruct %_runtimearr_v2int
+%_ptr_PhysicalStorageBuffer__struct_35 = OpTypePointer PhysicalStorageBuffer %_struct_35
+%_ptr_PhysicalStorageBuffer_v2int = OpTypePointer PhysicalStorageBuffer %v2int
+    %int_1_0 = OpConstant %int 1
+       %bool = OpTypeBool
+    %int_0_0 = OpConstant %int 0
+%_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
+     %long_1 = OpConstant %long 1
+    %int_1_1 = OpConstant %int 1
+     %uint_5 = OpConstant %uint 5
+%_arr_uint_uint_5 = OpTypeArray %uint %uint_5
+ %_struct_63 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_5
+%_ptr_PushConstant__struct_63 = OpTypePointer PushConstant %_struct_63
+          %2 = OpVariable %_ptr_PushConstant__struct_63 PushConstant
+%truncate_uniform = OpFunction %void None %4
+          %5 = OpLabel
+         %11 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
+         %12 = OpLoad %uint %11 Aligned 4
+    %value32 = OpBitcast %int %12
+         %16 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_1
+         %17 = OpLoad %uint %16 Aligned 4
+         %19 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_2
+         %20 = OpLoad %uint %19 Aligned 4
+         %22 = OpCompositeConstruct %v2uint %17 %20
+    %value64 = OpBitcast %long %22
+         %25 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_3
+         %26 = OpLoad %uint %25 Aligned 4
+       %true = OpBitcast %int %26
+         %29 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_4
+         %30 = OpLoad %uint %29 Aligned 4
+      %false = OpBitcast %int %30
+         %37 = OpAccessChain %_ptr_PushConstant_v2int %2 %int_0
+         %38 = OpLoad %v2int %37 Aligned 8
+         %39 = OpBitcast %_ptr_PhysicalStorageBuffer__struct_35 %38
+         %40 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
+         %41 = OpLoad %uint %40 Aligned 4
+         %43 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %39 %int_0 %41
+     %output = OpLoad %v2int %43 Aligned 8
+         %46 = OpBitwiseAnd %int %value32 %int_1_0
+%predicate32 = OpIEqual %bool %46 %int_1_0
+ %selected32 = OpSelect %int %predicate32 %true %false
+         %53 = OpBitcast %_ptr_PhysicalStorageBuffer_int %output
+         %52 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_int %53 %int_0_0
+               OpStore %52 %selected32 Aligned 4
+         %55 = OpBitwiseAnd %long %value64 %long_1
+%predicate64 = OpIEqual %bool %55 %long_1
+ %selected64 = OpSelect %int %predicate64 %true %false
+         %60 = OpBitcast %_ptr_PhysicalStorageBuffer_int %output
+         %59 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_int %60 %int_1_1
+               OpStore %59 %selected64 Aligned 4
+               OpReturn
+               OpFunctionEnd
 
 // ====
 
-// RUN: with-checks emit spirv-dis target=spirv:vulkan1.3+bda+extended-types input=source-low validate
+// RUN: emit spirv-dis target=spirv:vulkan1.3+bda+extended-types input=source-low validate
 // Every workitem retains its own low bit, independent of the upper bits.
 kernel.def @truncate_lanes() {
   %unit = index.constant 1 : index
@@ -67,21 +161,165 @@ kernel.def @truncate_lanes() {
 }
 
 // ----
-CHECK: %bool = OpTypeBool
-CHECK: %char_1 = OpConstant %char 1
-CHECK: * = OpBitwiseAnd %char %value8 %char_1
-CHECK: %predicate8 = OpIEqual %bool * %char_1
-CHECK: %selected8 = OpSelect %int %predicate8 %true %false
-CHECK: %short_1 = OpConstant %short 1
-CHECK: * = OpBitwiseAnd %short %value16 %short_1
-CHECK: %predicate16 = OpIEqual %bool * %short_1
-CHECK: %selected16 = OpSelect %int %predicate16 %true %false
-CHECK: %int_1 = OpConstant %int 1
-CHECK: * = OpBitwiseAnd %int %value32 %int_1
-CHECK: %predicate32 = OpIEqual %bool * %int_1
-CHECK: %selected32 = OpSelect %int %predicate32 %true %false
-CHECK: %long_1 = OpConstant %long 1
-CHECK: * = OpBitwiseAnd %long %value64 %long_1
-CHECK: %predicate64 = OpIEqual %bool * %long_1
-CHECK: %selected64 = OpSelect %int %predicate64 %true %false
-CHECK-NOT: *OpINotEqual*
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability Int8
+               OpCapability Int16
+               OpCapability StorageBuffer8BitAccess
+               OpCapability StorageBuffer16BitAccess
+               OpCapability Int64
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpExtension "SPV_KHR_8bit_storage"
+               OpExtension "SPV_KHR_16bit_storage"
+               OpMemoryModel PhysicalStorageBuffer64 GLSL450
+               OpEntryPoint GLCompute %truncate_lanes "truncate_lanes" %local_invocation_id
+               OpExecutionMode %truncate_lanes LocalSize 64 1 1
+               OpName %truncate_lanes "truncate_lanes"
+               OpName %input8 "input8"
+               OpName %input16 "input16"
+               OpName %input32 "input32"
+               OpName %input64 "input64"
+               OpName %output "output"
+               OpName %local_invocation_id "local_invocation_id"
+               OpName %lane "lane"
+               OpName %true "true"
+               OpName %false "false"
+               OpName %value8 "value8"
+               OpName %predicate8 "predicate8"
+               OpName %selected8 "selected8"
+               OpName %value16 "value16"
+               OpName %predicate16 "predicate16"
+               OpName %selected16 "selected16"
+               OpName %value32 "value32"
+               OpName %predicate32 "predicate32"
+               OpName %selected32 "selected32"
+               OpName %value64 "value64"
+               OpName %predicate64 "predicate64"
+               OpName %selected64 "selected64"
+               OpModuleProcessed "iree.vulkan.bda.v1[truncate_lanes].root=0,32"
+               OpModuleProcessed "iree.vulkan.bda.v1[truncate_lanes].constant_offset=32"
+               OpModuleProcessed "iree.vulkan.bda.v1[truncate_lanes].constant_length=0"
+               OpModuleProcessed "iree.vulkan.bda.v1[truncate_lanes].bindings=5"
+               OpModuleProcessed "iree.vulkan.bda.parameters.v1[truncate_lanes]=b0;b1;b2;b3;b4"
+               OpDecorate %_runtimearr_v2int ArrayStride 8
+               OpDecorate %_struct_12 Block
+               OpMemberDecorate %_struct_12 0 Offset 0
+               OpMemberDecorate %_struct_12 0 NonWritable
+               OpDecorate %local_invocation_id BuiltIn LocalInvocationId
+               OpDecorate %_ptr_PhysicalStorageBuffer_char ArrayStride 1
+               OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
+               OpDecorate %_ptr_PhysicalStorageBuffer_short ArrayStride 2
+               OpDecorate %_ptr_PhysicalStorageBuffer_long ArrayStride 8
+               OpDecorate %_struct_99 Block
+               OpMemberDecorate %_struct_99 0 Offset 0
+               OpMemberDecorate %_struct_99 1 Offset 8
+               OpMemberDecorate %_struct_99 2 Offset 16
+               OpMemberDecorate %_struct_99 3 Offset 20
+               OpMemberDecorate %_struct_99 4 Offset 24
+               OpMemberDecorate %_struct_99 5 Offset 28
+       %void = OpTypeVoid
+          %4 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+      %v2int = OpTypeVector %int 2
+       %uint = OpTypeInt 32 0
+%_ptr_PushConstant_v2int = OpTypePointer PushConstant %v2int
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+%_runtimearr_v2int = OpTypeRuntimeArray %v2int
+ %_struct_12 = OpTypeStruct %_runtimearr_v2int
+%_ptr_PhysicalStorageBuffer__struct_12 = OpTypePointer PhysicalStorageBuffer %_struct_12
+      %int_0 = OpConstant %int 0
+      %int_2 = OpConstant %int 2
+%_ptr_PhysicalStorageBuffer_v2int = OpTypePointer PhysicalStorageBuffer %v2int
+     %uint_1 = OpConstant %uint 1
+     %uint_2 = OpConstant %uint 2
+     %uint_3 = OpConstant %uint 3
+     %uint_4 = OpConstant %uint 4
+     %v3uint = OpTypeVector %uint 3
+%_ptr_Input_v3uint = OpTypePointer Input %v3uint
+%local_invocation_id = OpVariable %_ptr_Input_v3uint Input
+       %true = OpConstant %int 37
+      %false = OpConstant %int -29
+       %char = OpTypeInt 8 1
+%_ptr_PhysicalStorageBuffer_char = OpTypePointer PhysicalStorageBuffer %char
+     %char_1 = OpConstant %char 1
+       %bool = OpTypeBool
+    %int_2_0 = OpConstant %int 2
+%_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
+      %short = OpTypeInt 16 1
+%_ptr_PhysicalStorageBuffer_short = OpTypePointer PhysicalStorageBuffer %short
+    %short_1 = OpConstant %short 1
+      %int_1 = OpConstant %int 1
+    %int_1_0 = OpConstant %int 1
+       %long = OpTypeInt 64 1
+%_ptr_PhysicalStorageBuffer_long = OpTypePointer PhysicalStorageBuffer %long
+     %long_1 = OpConstant %long 1
+      %int_3 = OpConstant %int 3
+ %_struct_99 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint
+%_ptr_PushConstant__struct_99 = OpTypePointer PushConstant %_struct_99
+          %2 = OpVariable %_ptr_PushConstant__struct_99 PushConstant
+%truncate_lanes = OpFunction %void None %4
+          %5 = OpLabel
+         %16 = OpAccessChain %_ptr_PushConstant_v2int %2 %int_0
+         %17 = OpLoad %v2int %16 Aligned 8
+         %18 = OpBitcast %_ptr_PhysicalStorageBuffer__struct_12 %17
+         %19 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
+         %20 = OpLoad %uint %19 Aligned 4
+         %22 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %18 %int_0 %20
+     %input8 = OpLoad %v2int %22 Aligned 8
+         %25 = OpIAdd %uint %20 %uint_1
+         %26 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %18 %int_0 %25
+    %input16 = OpLoad %v2int %26 Aligned 8
+         %29 = OpIAdd %uint %20 %uint_2
+         %30 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %18 %int_0 %29
+    %input32 = OpLoad %v2int %30 Aligned 8
+         %33 = OpIAdd %uint %20 %uint_3
+         %34 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %18 %int_0 %33
+    %input64 = OpLoad %v2int %34 Aligned 8
+         %37 = OpIAdd %uint %20 %uint_4
+         %38 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %18 %int_0 %37
+     %output = OpLoad %v2int %38 Aligned 8
+         %43 = OpLoad %v3uint %local_invocation_id
+         %44 = OpCompositeExtract %uint %43 0
+       %lane = OpBitcast %int %44
+         %51 = OpBitcast %_ptr_PhysicalStorageBuffer_char %input8
+         %50 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_char %51 %lane
+     %value8 = OpLoad %char %50 Aligned 1
+         %54 = OpBitwiseAnd %char %value8 %char_1
+ %predicate8 = OpIEqual %bool %54 %char_1
+  %selected8 = OpSelect %int %predicate8 %true %false
+         %59 = OpShiftLeftLogical %int %lane %int_2_0
+         %62 = OpBitcast %_ptr_PhysicalStorageBuffer_int %output
+         %61 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_int %62 %59
+               OpStore %61 %selected8 Aligned 4
+         %66 = OpBitcast %_ptr_PhysicalStorageBuffer_short %input16
+         %65 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_short %66 %lane
+    %value16 = OpLoad %short %65 Aligned 2
+         %69 = OpBitwiseAnd %short %value16 %short_1
+%predicate16 = OpIEqual %bool %69 %short_1
+ %selected16 = OpSelect %int %predicate16 %true %false
+         %73 = OpIAdd %int %59 %int_1
+         %75 = OpBitcast %_ptr_PhysicalStorageBuffer_int %output
+         %74 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_int %75 %73
+               OpStore %74 %selected16 Aligned 4
+         %77 = OpBitcast %_ptr_PhysicalStorageBuffer_int %input32
+         %76 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_int %77 %lane
+    %value32 = OpLoad %int %76 Aligned 4
+         %80 = OpBitwiseAnd %int %value32 %int_1_0
+%predicate32 = OpIEqual %bool %80 %int_1_0
+ %selected32 = OpSelect %int %predicate32 %true %false
+         %83 = OpIAdd %int %59 %int_2_0
+         %85 = OpBitcast %_ptr_PhysicalStorageBuffer_int %output
+         %84 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_int %85 %83
+               OpStore %84 %selected32 Aligned 4
+         %89 = OpBitcast %_ptr_PhysicalStorageBuffer_long %input64
+         %88 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_long %89 %lane
+    %value64 = OpLoad %long %88 Aligned 8
+         %92 = OpBitwiseAnd %long %value64 %long_1
+%predicate64 = OpIEqual %bool %92 %long_1
+ %selected64 = OpSelect %int %predicate64 %true %false
+         %96 = OpIAdd %int %59 %int_3
+         %98 = OpBitcast %_ptr_PhysicalStorageBuffer_int %output
+         %97 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_int %98 %96
+               OpStore %97 %selected64 Aligned 4
+               OpReturn
+               OpFunctionEnd

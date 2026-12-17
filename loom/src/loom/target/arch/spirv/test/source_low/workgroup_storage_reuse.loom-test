@@ -217,16 +217,15 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer) -> ()
     %31 = OpAccessChain.workgroup.i32.element_index %first_view, %first_workgroup
     OpStore.workgroup.i32 %31, %first_value
     %loaded = OpLoad.workgroup.i32 %31
-    %35 = OpConstant.offset64 0
-    %36 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %35
+    %36 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %first_workgroup
     OpStore.storage_buffer.i32 %36, %loaded
   } else {
     %second_view = storage_address %second : low.storage<workgroup> -> reg<spirv.ptr.workgroup.array.i32>
     %39 = OpAccessChain.workgroup.i32.element_index %second_view, %first_workgroup
     OpStore.workgroup.i32 %39, %second_value
     %loaded = OpLoad.workgroup.i32 %39
-    %43 = OpConstant.offset64 4
-    %44 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %43
+    %43 = OpConstant.i32 1 : reg<spirv.id : index>
+    %44 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %43
     OpStore.storage_buffer.i32 %44, %loaded
   }
   return
