@@ -4,15 +4,18 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Exercises cached token forms through complete and incremental tokenizer use.
+// Exercises cached and live token forms through the same public decode API.
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "iree/base/api.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/tokenizer/decoder/byte_fallback.h"
+#include "iree/tokenizer/decoder/byte_level.h"
 #include "iree/tokenizer/decoder/metaspace.h"
+#include "iree/tokenizer/decoder/replace.h"
 #include "iree/tokenizer/decoder/sequence.h"
 #include "iree/tokenizer/decoder/wordpiece.h"
 #include "iree/tokenizer/tokenizer.h"
@@ -21,7 +24,25 @@
 namespace iree::tokenizer {
 namespace {
 
-enum class DecoderKind { Metaspace, WordPiece, MetaspaceByteFallback };
+enum class DecoderKind {
+  Metaspace,
+  WordPiece,
+  MetaspaceByteFallback,
+  ByteFallbackMetaspace,
+};
+
+testing::TokenizerPtr BuildTokenizer(testing::ScopedVocabBuilder& vocabulary,
+                                     iree_tokenizer_decoder_t* decoder) {
+  auto vocab = vocabulary.Build();
+  testing::ScopedBuilder builder;
+  iree_tokenizer_builder_set_segmenter(builder.get(),
+                                       testing::CreateWhitespaceSegmenter());
+  iree_tokenizer_builder_set_model(
+      builder.get(), testing::CreateBPEModelIgnoreMerges(vocab.get()));
+  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
+  iree_tokenizer_builder_set_decoder(builder.get(), decoder);
+  return testing::TokenizerPtr(testing::BuildTokenizer(builder.get()));
+}
 
 testing::TokenizerPtr BuildTokenizer(DecoderKind kind) {
   testing::ScopedVocabBuilder vocabulary;
@@ -34,14 +55,8 @@ testing::TokenizerPtr BuildTokenizer(DecoderKind kind) {
                         i == 6 ? IREE_TOKENIZER_TOKEN_ATTR_SPECIAL
                                : IREE_TOKENIZER_TOKEN_ATTR_NONE);
   }
+  vocabulary.AddToken(20, "<0x▁C2>");
   vocabulary.AddToken(25, "last");
-  auto vocab = vocabulary.Build();
-  testing::ScopedBuilder builder;
-  iree_tokenizer_builder_set_segmenter(builder.get(),
-                                       testing::CreateWhitespaceSegmenter());
-  iree_tokenizer_builder_set_model(
-      builder.get(), testing::CreateBPEModelIgnoreMerges(vocab.get()));
-  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
   iree_tokenizer_decoder_t* decoder = nullptr;
   if (kind == DecoderKind::WordPiece) {
     IREE_CHECK_OK(iree_tokenizer_decoder_wordpiece_allocate(
@@ -51,18 +66,21 @@ testing::TokenizerPtr BuildTokenizer(DecoderKind kind) {
     IREE_CHECK_OK(iree_tokenizer_decoder_metaspace_allocate(
         0x2581, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
         iree_allocator_system(), &decoder));
-    if (kind == DecoderKind::MetaspaceByteFallback) {
+    if (kind == DecoderKind::MetaspaceByteFallback ||
+        kind == DecoderKind::ByteFallbackMetaspace) {
       iree_tokenizer_decoder_t* byte_fallback = nullptr;
       IREE_CHECK_OK(iree_tokenizer_decoder_byte_fallback_allocate(
           iree_allocator_system(), &byte_fallback));
       iree_tokenizer_decoder_t* children[] = {decoder, byte_fallback};
+      if (kind == DecoderKind::ByteFallbackMetaspace) {
+        std::swap(children[0], children[1]);
+      }
       IREE_CHECK_OK(iree_tokenizer_decoder_sequence_allocate(
           children, IREE_ARRAYSIZE(children), iree_allocator_system(),
           &decoder));
     }
   }
-  iree_tokenizer_builder_set_decoder(builder.get(), decoder);
-  return testing::TokenizerPtr(testing::BuildTokenizer(builder.get()));
+  return BuildTokenizer(vocabulary, decoder);
 }
 
 void CheckDecode(
@@ -161,6 +179,33 @@ TEST(DecodeTableTest, MissingVocabularySlotsDoNotConsumeFirstPosition) {
   CheckDecode(wordpiece.get(), {5, 24, 5}, "word word");
 }
 
+TEST(DecodeTableTest, LiveByteRunsDistinguishAbsentAndEmptyStrings) {
+  auto tokenizer = BuildTokenizer(DecoderKind::ByteFallbackMetaspace);
+  CheckDecode(tokenizer.get(), {-1, 24, 26, 2}, "a");
+  CheckDecode(tokenizer.get(), {8, 24, 6, 9, 2}, "³ a",
+              IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS);
+  CheckDecode(tokenizer.get(), {8, 0, 9, 2}, "�� a");
+  CheckDecode(tokenizer.get(), {0, 2}, " a");
+}
+
+TEST(DecodeTableTest, EmptyFeedDrainsAcceptedBytesBeforeEndOfStream) {
+  auto tokenizer = BuildTokenizer(DecoderKind::ByteFallbackMetaspace);
+  IREE_ASSERT_OK_AND_ASSIGN(
+      auto state, testing::DecodeStateStorage::Allocate(tokenizer.get(), 0));
+  const int32_t id = 5;  // "word"
+  char output[4];
+  iree_host_size_t consumed, written;
+  IREE_ASSERT_OK(iree_tokenizer_decode_state_feed(
+      state.state(), {1, &id}, {output, 1}, &consumed, &written));
+  ASSERT_EQ(consumed, 1u);
+  ASSERT_EQ(written, 1u);
+  IREE_ASSERT_OK(iree_tokenizer_decode_state_feed(
+      state.state(), {0, nullptr}, {output + 1, 3}, &consumed, &written));
+  EXPECT_EQ(consumed, 0u);
+  ASSERT_EQ(written, 3u);
+  EXPECT_EQ(std::string(output, 4), "word");
+}
+
 TEST(DecodeTableTest, FirstBytesUseUtf8Accumulator) {
   auto tokenizer = BuildTokenizer(DecoderKind::MetaspaceByteFallback);
   CheckDecode(tokenizer.get(), {8, 9, 2}, "³ a");
@@ -175,6 +220,34 @@ TEST(DecodeTableTest, FirstBytesUseUtf8Accumulator) {
   CheckDecode(tokenizer.get(), {10, 11, 2}, "�� a");
   CheckDecode(tokenizer.get(), {14, 11, 11, 11, 2}, "���� a");
   CheckDecode(tokenizer.get(), {17, 18, 19, 2}, "� a");
+}
+
+TEST(DecodeTableTest, FirstFormCanCreateAByteTag) {
+  auto tokenizer = BuildTokenizer(DecoderKind::MetaspaceByteFallback);
+  CheckDecode(tokenizer.get(), {20, 9, 20}, "³<0x C2>");
+  CheckDecode(tokenizer.get(), {0, 20}, "<0x C2>");
+}
+
+TEST(DecodeTableTest, FirstRawByteLevelFormWithoutOrdinaryRawTokens) {
+  testing::ScopedVocabBuilder vocabulary;
+  vocabulary.AddToken(0, "Ģm#");
+  vocabulary.AddToken(1, "<s>", IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
+  iree_tokenizer_decoder_t* stages[3];
+  IREE_ASSERT_OK(iree_tokenizer_decoder_metaspace_allocate(
+      '#', IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
+      iree_allocator_system(), &stages[0]));
+  IREE_ASSERT_OK(iree_tokenizer_decoder_replace_allocate(
+      IREE_SV("m"), IREE_SV("n"), iree_allocator_system(), &stages[1]));
+  IREE_ASSERT_OK(iree_tokenizer_decoder_byte_level_allocate(
+      iree_allocator_system(), &stages[2]));
+  iree_tokenizer_decoder_t* decoder = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_decoder_sequence_allocate(
+      stages, IREE_ARRAYSIZE(stages), iree_allocator_system(), &decoder));
+  auto tokenizer = BuildTokenizer(vocabulary, decoder);
+  // The first form maps to 0x80 and 'n'. The space in the second form
+  // forces ByteLevel to use the complete literal spelling.
+  CheckDecode(tokenizer.get(), {1, 0, 0}, "�nĢn ",
+              IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS);
 }
 
 }  // namespace

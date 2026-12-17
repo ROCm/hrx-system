@@ -111,8 +111,7 @@ static iree_status_t iree_tokenizer_decoder_join_state_process(
       break;
     }
 
-    // Copy token to output. Use memmove - source and destination may overlap
-    // when used in sequence decoder (same buffer for input and output).
+    // Commit the separator and complete spelling together.
     if (token.size > 0) {
       memmove(output.data + bytes_written + separator, token.data, token.size);
     }
@@ -143,6 +142,18 @@ static bool iree_tokenizer_decoder_join_state_has_pending(
   return false;
 }
 
+static void iree_tokenizer_decoder_join_predecode(
+    const iree_tokenizer_decoder_t* base_decoder, bool first,
+    iree_mutable_string_view_t scratch, iree_tokenizer_decoder_form_t* form) {
+  const iree_tokenizer_decoder_join_t* decoder =
+      (const iree_tokenizer_decoder_join_t*)base_decoder;
+  if (decoder->space_separated && !first) {
+    memmove(scratch.data + 1, form->bytes.data, form->bytes.size);
+    scratch.data[0] = ' ';
+    form->bytes = iree_make_string_view(scratch.data, form->bytes.size + 1);
+  }
+}
+
 static const iree_tokenizer_decoder_vtable_t
     iree_tokenizer_decoder_join_vtable = {
         .destroy = iree_tokenizer_decoder_join_destroy,
@@ -151,7 +162,8 @@ static const iree_tokenizer_decoder_vtable_t
         .state_process = iree_tokenizer_decoder_join_state_process,
         .state_finalize = iree_tokenizer_decoder_join_state_finalize,
         .state_has_pending = iree_tokenizer_decoder_join_state_has_pending,
-        .flags = IREE_TOKENIZER_DECODER_FLAG_SHRINKING,
+        .predecode = iree_tokenizer_decoder_join_predecode,
+        .state_step = iree_tokenizer_decoder_copy_fragment,
 };
 
 static const iree_tokenizer_decoder_vtable_t
@@ -162,5 +174,5 @@ static const iree_tokenizer_decoder_vtable_t
         .state_process = iree_tokenizer_decoder_join_state_process,
         .state_finalize = iree_tokenizer_decoder_join_state_finalize,
         .state_has_pending = iree_tokenizer_decoder_join_state_has_pending,
-        .flags = IREE_TOKENIZER_DECODER_FLAG_NONE,
+        .predecode = iree_tokenizer_decoder_join_predecode,
 };

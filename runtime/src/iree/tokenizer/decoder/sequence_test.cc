@@ -25,9 +25,9 @@
 namespace iree::tokenizer {
 namespace {
 
-using testing::ProcessAndFinalize;
 using testing::ScopedDecoder;
 using testing::ScopedDecoderState;
+using testing::TestLimitedOutputCapacity;
 using testing::TestWithAllBatchSizes;
 using testing::ToStringViews;
 
@@ -67,7 +67,7 @@ class SequenceDecoderTest : public ::testing::Test {
 //===----------------------------------------------------------------------===//
 
 TEST_F(SequenceDecoderTest, RejectsEmptySequence) {
-  // Empty sequence (0 children) is rejected - use NULL for passthrough.
+  // A concatenating Join represents an empty program.
   std::vector<iree_tokenizer_decoder_t*> children;
   iree_tokenizer_decoder_t* raw_decoder = nullptr;
   iree_status_t status = iree_tokenizer_decoder_sequence_allocate(
@@ -126,7 +126,7 @@ TEST_F(SequenceDecoderTest, OpaqueChildStateStorage) {
             return iree_ok_status();
           },
       .state_deinitialize = [](iree_tokenizer_decoder_state_t*) {},
-      .flags = IREE_TOKENIZER_DECODER_FLAG_SHRINKING,
+      .state_step = iree_tokenizer_decoder_copy_fragment,
   };
 
   for (size_t tail = 0; tail < iree_max_align_t; ++tail) {
@@ -153,7 +153,7 @@ TEST_F(SequenceDecoderTest, OpaqueChildStateStorage) {
 TEST_F(SequenceDecoderTest, RejectsStateSizeOverflowBeforeTakingOwnership) {
   const iree_tokenizer_decoder_vtable_t vtable = {
       .destroy = [](iree_tokenizer_decoder_t*) { ADD_FAILURE(); },
-      .flags = IREE_TOKENIZER_DECODER_FLAG_SHRINKING,
+      .state_step = iree_tokenizer_decoder_copy_fragment,
   };
   iree_tokenizer_decoder_t first, second;
   iree_tokenizer_decoder_initialize(&first, &vtable,
@@ -224,19 +224,10 @@ TEST_F(SequenceDecoderTest, RejectsExcessiveDepth) {
 }
 
 //===----------------------------------------------------------------------===//
-// Minimum 2 Children Required
-//===----------------------------------------------------------------------===//
-
-// Note: Empty and single-child sequences are rejected by the allocator.
-// The JSON parser handles those cases by returning NULL (empty) or unwrapping
-// (single child). These tests verify the allocator contract.
-
-//===----------------------------------------------------------------------===//
 // Two Decoders Chained
 //===----------------------------------------------------------------------===//
 
 TEST_F(SequenceDecoderTest, ByteFallbackThenMetaspace) {
-  // This is the real-world Mistral/TinyLlama decoder chain pattern.
   ScopedDecoder byte_fallback;
   IREE_ASSERT_OK(iree_tokenizer_decoder_byte_fallback_allocate(
       iree_allocator_system(), byte_fallback.put()));
@@ -252,9 +243,7 @@ TEST_F(SequenceDecoderTest, ByteFallbackThenMetaspace) {
   auto decoder = CreateSequence(std::move(children));
   ASSERT_NE(decoder.get(), nullptr);
 
-  // Input: byte tokens for ▁ (E2 96 81) followed by "Hello"
-  // ByteFallback: "<0xE2><0x96><0x81>Hello" -> "▁Hello" (8 bytes)
-  // Metaspace: "▁Hello" -> "Hello" (strips leading metaspace)
+  // The run is one string ("▁"). "Hello" is the next string.
   std::vector<std::string> tokens = {"<0xE2>", "<0x96>", "<0x81>", "Hello"};
   TestWithAllBatchSizes(decoder.get(), tokens, "Hello",
                         /*expect_pending_after_process=*/false);
@@ -333,7 +322,7 @@ TEST_F(SequenceDecoderTest, StreamingWithPendingFromFirstDecoder) {
       &strings_consumed, &bytes_written));
 
   EXPECT_EQ(strings_consumed, 3u);
-  // "▁Hello" after ByteFallback, then "Hello" after Metaspace strips ▁.
+  // The first logical string contained only the marker.
   EXPECT_EQ(bytes_written, 5u);
   EXPECT_EQ(std::string(output, bytes_written), "Hello");
 }
@@ -399,15 +388,13 @@ TEST_F(SequenceDecoderTest, ResumedFinalizationPreservesTransformOrder) {
       state.get(), {2, tokens}, {output, sizeof(output)}, &consumed, &written));
   EXPECT_EQ(consumed, 2u);
   EXPECT_EQ(written, 0u);
-  // Only one three-byte replacement fits. It must pass through both
-  // downstream transforms before publication, even when finalize runs
-  // out of space. Resume at the next replacement.
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
-                        iree_tokenizer_decoder_state_finalize(
-                            state.get(), {output, 3}, &written));
+  // The two malformed bytes each expand to U+FFFD. Each must then
+  // shrink to "?" and become "!" before reaching the one-byte output.
+  IREE_ASSERT_OK(iree_tokenizer_decoder_state_finalize(state.get(), {output, 1},
+                                                       &written));
   EXPECT_EQ(std::string(output, written), "!");
   EXPECT_TRUE(iree_tokenizer_decoder_state_has_pending(state.get()));
-  IREE_ASSERT_OK(iree_tokenizer_decoder_state_finalize(state.get(), {output, 3},
+  IREE_ASSERT_OK(iree_tokenizer_decoder_state_finalize(state.get(), {output, 1},
                                                        &written));
   EXPECT_EQ(std::string(output, written), "!");
   EXPECT_FALSE(iree_tokenizer_decoder_state_has_pending(state.get()));
@@ -449,199 +436,105 @@ TEST_F(SequenceDecoderTest, DownstreamPendingStateWaitsForUpstreamCompletion) {
 }
 
 //===----------------------------------------------------------------------===//
-// HuggingFace Compatibility
+// Logical string boundaries
 //===----------------------------------------------------------------------===//
 
-TEST_F(SequenceDecoderTest, HF_MistralPattern) {
-  // Mistral uses: Replace(▁→ ) → ByteFallback → Fuse → Strip
-  // We don't have Replace/Fuse/Strip yet, but ByteFallback → Metaspace
-  // approximates the core functionality.
-  ScopedDecoder byte_fallback;
+TEST_F(SequenceDecoderTest, FilteredStringsDoNotAdvanceMetaspace) {
+  std::vector<ScopedDecoder> children(3);
+  IREE_ASSERT_OK(iree_tokenizer_decoder_ctc_allocate(
+      IREE_SV("_"), IREE_SV("|"), false, iree_allocator_system(),
+      children[0].put()));
   IREE_ASSERT_OK(iree_tokenizer_decoder_byte_fallback_allocate(
-      iree_allocator_system(), byte_fallback.put()));
-
-  ScopedDecoder metaspace;
+      iree_allocator_system(), children[1].put()));
   IREE_ASSERT_OK(iree_tokenizer_decoder_metaspace_allocate(
-      0x2581, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
-      iree_allocator_system(), metaspace.put()));
-
-  std::vector<ScopedDecoder> children;
-  children.push_back(std::move(byte_fallback));
-  children.push_back(std::move(metaspace));
+      '#', IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
+      iree_allocator_system(), children[2].put()));
   auto decoder = CreateSequence(std::move(children));
-  ASSERT_NE(decoder.get(), nullptr);
-
-  // Simulated Mistral token sequence for "Hello World"
-  std::vector<std::string> tokens = {"<0xE2>", "<0x96>", "<0x81>", "Hello",
-                                     "<0xE2>", "<0x96>", "<0x81>", "World"};
-
-  std::string result =
-      ProcessAndFinalize(decoder.get(), tokens,
-                         /*expect_pending_after_process=*/false);
-  EXPECT_EQ(result, "Hello World");
+  // CTC filters "_" and "__" and deduplicates the repeated "a" tag.
+  // The byte run produces "a#b#" as one string. "#c" is the second.
+  std::vector<std::string> tokens = {"_",      "__",     "<0x61>", "<0x61>",
+                                     "<0x23>", "<0x62>", "<0x23>", "#c"};
+  TestWithAllBatchSizes(decoder.get(), tokens, "ab c",
+                        /*expect_pending_after_process=*/true);
+  TestLimitedOutputCapacity(decoder.get(), tokens, "ab c", 1);
 }
 
-//===----------------------------------------------------------------------===//
-// Memory Overlap Tests
-//===----------------------------------------------------------------------===//
-// These tests verify that the sequence decoder correctly handles overlapping
-// memory regions. The sequence decoder processes in-place where output of one
-// decoder is input to the next, using the same scratch buffer. This requires
-// memmove (not memcpy) in all decoders that copy from input to output.
-
-TEST_F(SequenceDecoderTest, OverlapReplaceShrinking) {
-  // Replace decoder shrinks data: "▁" (3 bytes) → " " (1 byte).
-  // This shifts all following data left, requiring memmove.
-  static const std::string kMetaspace = "\xE2\x96\x81";
-
-  ScopedDecoder replace;
-  IREE_ASSERT_OK(iree_tokenizer_decoder_replace_allocate(
-      iree_make_cstring_view(kMetaspace.c_str()), iree_make_cstring_view(" "),
-      iree_allocator_system(), replace.put()));
-
-  ScopedDecoder passthrough;
-  IREE_ASSERT_OK(iree_tokenizer_decoder_join_allocate(
-      IREE_TOKENIZER_DECODER_JOIN_CONCATENATE, iree_allocator_system(),
-      passthrough.put()));
-
-  std::vector<ScopedDecoder> children;
-  children.push_back(std::move(replace));
-  children.push_back(std::move(passthrough));
-  auto decoder = CreateSequence(std::move(children));
-  ASSERT_NE(decoder.get(), nullptr);
-
-  // Input: "Hello▁World▁Test" (20 bytes)
-  // After replace: "Hello World Test" (16 bytes)
-  // Passthrough just verifies no corruption.
-  std::vector<std::string> tokens = {"Hello" + kMetaspace + "World" +
-                                     kMetaspace + "Test"};
-
-  TestWithAllBatchSizes(decoder.get(), tokens, "Hello World Test",
-                        /*expect_pending_after_process=*/false);
-}
-
-TEST_F(SequenceDecoderTest, OverlapMultipleShrinkingDecoders) {
-  // Chain two shrinking decoders to stress test overlap handling.
-  static const std::string kMetaspace = "\xE2\x96\x81";
-
-  // First: Replace "▁" (3 bytes) → " " (1 byte).
-  ScopedDecoder replace;
-  IREE_ASSERT_OK(iree_tokenizer_decoder_replace_allocate(
-      iree_make_cstring_view(kMetaspace.c_str()), iree_make_cstring_view(" "),
-      iree_allocator_system(), replace.put()));
-
-  // Second: Strip leading " " from each token (removes 1 byte per space).
-  ScopedDecoder strip;
-  IREE_ASSERT_OK(iree_tokenizer_decoder_strip_allocate(
-      iree_make_cstring_view(" "), /*start_count=*/1, /*stop_count=*/0,
-      iree_allocator_system(), strip.put()));
-
-  std::vector<ScopedDecoder> children;
-  children.push_back(std::move(replace));
-  children.push_back(std::move(strip));
-  auto decoder = CreateSequence(std::move(children));
-  ASSERT_NE(decoder.get(), nullptr);
-
-  // Input: " ▁Hello" (has leading space + metaspace)
-  // After replace: "  Hello" (space + space + Hello)
-  // After strip (removes 1 leading space): " Hello"
-  // Note: strip only removes 1 occurrence per call, not all.
-  std::vector<std::string> tokens = {" " + kMetaspace + "Hello"};
-
-  TestWithAllBatchSizes(decoder.get(), tokens, " Hello",
-                        /*expect_pending_after_process=*/false);
-}
-
-TEST_F(SequenceDecoderTest, OverlapWithLargeDataReduction) {
-  // Replace a long pattern with a short one many times.
-  // This creates significant memory movement with overlap.
-  ScopedDecoder replace;
-  IREE_ASSERT_OK(iree_tokenizer_decoder_replace_allocate(
-      iree_make_cstring_view("XXXX"), iree_make_cstring_view("Y"),
-      iree_allocator_system(), replace.put()));
-
-  ScopedDecoder passthrough;
-  IREE_ASSERT_OK(iree_tokenizer_decoder_join_allocate(
-      IREE_TOKENIZER_DECODER_JOIN_CONCATENATE, iree_allocator_system(),
-      passthrough.put()));
-
-  std::vector<ScopedDecoder> children;
-  children.push_back(std::move(replace));
-  children.push_back(std::move(passthrough));
-  auto decoder = CreateSequence(std::move(children));
-  ASSERT_NE(decoder.get(), nullptr);
-
-  // Input: "XXXXAXXXXBXXXXCXXXXD" (20 bytes)
-  // After replace: "YAYBYCYD" (8 bytes)
-  // After passthrough: "YAYBYCYD" (unchanged)
-  std::vector<std::string> tokens = {"XXXXAXXXXBXXXXCXXXXD"};
-
-  TestWithAllBatchSizes(decoder.get(), tokens, "YAYBYCYD",
-                        /*expect_pending_after_process=*/false);
-}
-
-TEST_F(SequenceDecoderTest, OverlapPassthroughPreservesData) {
-  // Multiple passthrough decoders should preserve data exactly.
-  // This verifies that passthrough's memmove doesn't corrupt data.
-  ScopedDecoder pass1;
-  IREE_ASSERT_OK(iree_tokenizer_decoder_join_allocate(
-      IREE_TOKENIZER_DECODER_JOIN_CONCATENATE, iree_allocator_system(),
-      pass1.put()));
-
-  ScopedDecoder pass2;
-  IREE_ASSERT_OK(iree_tokenizer_decoder_join_allocate(
-      IREE_TOKENIZER_DECODER_JOIN_CONCATENATE, iree_allocator_system(),
-      pass2.put()));
-
-  ScopedDecoder pass3;
-  IREE_ASSERT_OK(iree_tokenizer_decoder_join_allocate(
-      IREE_TOKENIZER_DECODER_JOIN_CONCATENATE, iree_allocator_system(),
-      pass3.put()));
-
-  std::vector<ScopedDecoder> children;
-  children.push_back(std::move(pass1));
-  children.push_back(std::move(pass2));
-  children.push_back(std::move(pass3));
-  auto decoder = CreateSequence(std::move(children));
-  ASSERT_NE(decoder.get(), nullptr);
-
-  // Test with binary data that could expose corruption.
-  std::vector<std::string> tokens = {std::string("\x00\x01\x02\x03", 4),
-                                     "middle", std::string("\xFE\xFF", 2)};
-
-  std::string expected = std::string("\x00\x01\x02\x03", 4) + "middle" +
-                         std::string("\xFE\xFF", 2);
-  TestWithAllBatchSizes(decoder.get(), tokens, expected,
-                        /*expect_pending_after_process=*/false);
-}
-
-TEST_F(SequenceDecoderTest, OverlapByteFallbackAndReplace) {
-  // Real-world pattern: ByteFallback converts byte tokens, then Replace
-  // converts metaspace to space. Data shrinks twice.
-  ScopedDecoder byte_fallback;
+TEST_F(SequenceDecoderTest, MatchesSpanFragmentsOfOneString) {
+  std::vector<ScopedDecoder> children(2);
   IREE_ASSERT_OK(iree_tokenizer_decoder_byte_fallback_allocate(
-      iree_allocator_system(), byte_fallback.put()));
-
-  static const std::string kMetaspace = "\xE2\x96\x81";
-  ScopedDecoder replace;
+      iree_allocator_system(), children[0].put()));
   IREE_ASSERT_OK(iree_tokenizer_decoder_replace_allocate(
-      iree_make_cstring_view(kMetaspace.c_str()), iree_make_cstring_view(" "),
-      iree_allocator_system(), replace.put()));
-
-  std::vector<ScopedDecoder> children;
-  children.push_back(std::move(byte_fallback));
-  children.push_back(std::move(replace));
+      IREE_SV("ab"), IREE_SV("!"), iree_allocator_system(), children[1].put()));
   auto decoder = CreateSequence(std::move(children));
-  ASSERT_NE(decoder.get(), nullptr);
+  // Match inside a run and across a buffer split inside a long spelling.
+  // An empty literal ends a run. Adjacent literals cannot share a match.
+  const std::string prefix(63, 'x');
+  std::vector<std::string> tokens = {
+      "<0x61>", "<0x62>", "<0x61>", "", "<0x62>", "a", "b", prefix + "abab"};
+  const std::string expected = "!abab" + prefix + "!!";
+  TestWithAllBatchSizes(decoder.get(), tokens, expected, false);
+  TestLimitedOutputCapacity(decoder.get(), tokens, expected, 1);
+}
 
-  // Input: byte tokens for "▁" + "Hello" + byte tokens for "▁" + "World"
-  // ByteFallback: outputs "▁Hello▁World"
-  // Replace: outputs " Hello World"
-  std::vector<std::string> tokens = {"<0xE2>", "<0x96>", "<0x81>", "Hello",
-                                     "<0xE2>", "<0x96>", "<0x81>", "World"};
+TEST_F(SequenceDecoderTest, CTCLimitAppliesToTheGroupedString) {
+  std::vector<ScopedDecoder> children(2);
+  IREE_ASSERT_OK(iree_tokenizer_decoder_byte_fallback_allocate(
+      iree_allocator_system(), children[0].put()));
+  IREE_ASSERT_OK(iree_tokenizer_decoder_ctc_allocate(
+      IREE_SV("_"), IREE_SV("|"), false, iree_allocator_system(),
+      children[1].put()));
+  auto decoder = CreateSequence(std::move(children));
+  std::vector<std::string> run(IREE_TOKENIZER_DECODER_CTC_MAX_TOKEN_SIZE,
+                               "<0x61>");
+  EXPECT_EQ(testing::ProcessAndFinalize(decoder.get(), run, true),
+            std::string(run.size(), 'a'));
+  run.emplace_back("<0x62>");
+  auto tokens = ToStringViews(run);
+  ScopedDecoderState state(decoder.get());
+  iree_host_size_t consumed, written;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_tokenizer_decoder_state_process(
+                            state.get(), testing::MakeStringList(tokens),
+                            {nullptr, 0}, &consumed, &written));
+}
 
-  TestWithAllBatchSizes(decoder.get(), tokens, " Hello World",
-                        /*expect_pending_after_process=*/false);
+TEST_F(SequenceDecoderTest, ByteLevelResolvesEachByteRunSeparately) {
+  std::vector<ScopedDecoder> children(2);
+  IREE_ASSERT_OK(iree_tokenizer_decoder_byte_fallback_allocate(
+      iree_allocator_system(), children[0].put()));
+  IREE_ASSERT_OK(iree_tokenizer_decoder_byte_level_allocate(
+      iree_allocator_system(), children[1].put()));
+  auto decoder = CreateSequence(std::move(children));
+  // A literal space makes the first run "Ġ " literal. The second run
+  // maps "Ġ" to a space. The smiley belongs to a separate string.
+  const std::vector<std::string> tokens = {"<0xC4>", "<0xA0>", "<0x20>", "",
+                                           "<0xC4>", "<0xA0>", "☺"};
+  TestWithAllBatchSizes(decoder.get(), tokens, "Ġ  ☺", false);
+  TestLimitedOutputCapacity(decoder.get(), tokens, "Ġ  ☺", 3);
+}
+
+TEST_F(SequenceDecoderTest, StripsEachTransformedStringSeparately) {
+  std::vector<ScopedDecoder> children(2);
+  IREE_ASSERT_OK(iree_tokenizer_decoder_replace_allocate(
+      IREE_SV("▁"), IREE_SV(" "), iree_allocator_system(), children[0].put()));
+  IREE_ASSERT_OK(iree_tokenizer_decoder_strip_allocate(
+      IREE_SV(" "), /*start_count=*/1, /*stop_count=*/0,
+      iree_allocator_system(), children[1].put()));
+  auto decoder = CreateSequence(std::move(children));
+  TestWithAllBatchSizes(decoder.get(), {"▁a", "▁▁b", "▁c"}, "a bc", false);
+}
+
+TEST_F(SequenceDecoderTest, PassthroughPreservesBinaryData) {
+  std::vector<ScopedDecoder> children(3);
+  for (auto& child : children) {
+    IREE_ASSERT_OK(iree_tokenizer_decoder_join_allocate(
+        IREE_TOKENIZER_DECODER_JOIN_CONCATENATE, iree_allocator_system(),
+        child.put()));
+  }
+  auto decoder = CreateSequence(std::move(children));
+  const std::string bytes("\x00\x01\xFE\xFF", 4);
+  TestLimitedOutputCapacity(decoder.get(), {bytes, "", bytes}, bytes + bytes,
+                            1);
 }
 
 //===----------------------------------------------------------------------===//
@@ -675,8 +568,7 @@ TEST_F(SequenceDecoderTest, PartialUtf8PlusStatelessPromotion) {
 }
 
 TEST_F(SequenceDecoderTest, PartialUtf8PlusPositionSensitiveDegrades) {
-  // Sequence(ByteLevel, Metaspace) should degrade to NONE because
-  // POSITION_SENSITIVE + PARTIAL_UTF8 is unsupported.
+  // ByteLevel joins the entire input before Metaspace sees it.
   ScopedDecoder byte_level;
   IREE_ASSERT_OK(iree_tokenizer_decoder_byte_level_allocate(
       iree_allocator_system(), byte_level.put()));
@@ -695,12 +587,11 @@ TEST_F(SequenceDecoderTest, PartialUtf8PlusPositionSensitiveDegrades) {
   iree_tokenizer_decoder_capability_t caps =
       iree_tokenizer_decoder_capabilities(decoder.get());
   EXPECT_EQ(caps, IREE_TOKENIZER_DECODER_CAPABILITY_NONE)
-      << "PARTIAL_UTF8 + POSITION_SENSITIVE must degrade to NONE";
+      << "Metaspace acts on the joined text, including partial bytes";
 }
 
 TEST_F(SequenceDecoderTest, PartialUtf8PlusByteFallbackDegrades) {
-  // Sequence(ByteLevel, ByteFallback) should degrade to NONE because
-  // the two mechanisms use incompatible detection at decode time.
+  // ByteFallback must see the entire spelling produced by ByteLevel.
   ScopedDecoder byte_level;
   IREE_ASSERT_OK(iree_tokenizer_decoder_byte_level_allocate(
       iree_allocator_system(), byte_level.put()));

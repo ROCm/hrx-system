@@ -152,6 +152,7 @@ iree_runtime_cc_library(
     srcs = ["metaspace.c"],
     hdrs = ["metaspace.h"],
     deps = [
+        ":replace",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer:decoder",
@@ -309,6 +310,7 @@ iree_runtime_cc_fuzz(
     deps = [
         ":byte_level",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:unicode",
     ],
 )
 

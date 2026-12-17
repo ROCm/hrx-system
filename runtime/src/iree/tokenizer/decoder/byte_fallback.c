@@ -28,6 +28,10 @@ typedef struct iree_tokenizer_decoder_byte_fallback_state_t {
   iree_tokenizer_decoder_state_t base;
   // UTF-8 prefix shared by consecutive byte tokens.
   iree_tokenizer_utf8_state_t stream;
+  // A run of byte tags produces one logical output string.
+  bool in_run;
+  // A fragment already ruled out <0xHH> for the current input string.
+  bool literal;
 } iree_tokenizer_decoder_byte_fallback_state_t;
 
 static const iree_tokenizer_decoder_vtable_t
@@ -81,7 +85,7 @@ static void iree_tokenizer_decoder_byte_fallback_state_deinitialize(
 
 // Parses a token matching the `<0xHH>` pattern.
 // Returns true if the token matches, with the byte value in |out_byte|.
-bool iree_tokenizer_decoder_byte_fallback_parse_byte_token(
+static bool iree_tokenizer_decoder_byte_fallback_parse_byte_token(
     iree_string_view_t token, uint8_t* out_byte) {
   if (token.size != 6 || memcmp(token.data, "<0x", 3) != 0 ||
       token.data[5] != '>') {
@@ -95,42 +99,50 @@ bool iree_tokenizer_decoder_byte_fallback_parse_byte_token(
       iree_make_string_view(digits, sizeof(digits)), 1, out_byte);
 }
 
-static iree_status_t iree_tokenizer_decoder_byte_fallback_state_process(
-    iree_tokenizer_decoder_state_t* base_state,
-    iree_tokenizer_string_list_t token_strings,
-    iree_mutable_string_view_t output, iree_host_size_t* out_strings_consumed,
-    iree_host_size_t* out_bytes_written) {
+// A tag occupies exactly one complete input string. Short fragments remain
+// on the upstream edge until a string end or a seventh byte disambiguates
+// them. Each byte can emit immediately, but only a literal or EOF closes
+// the run. Reporting its end separately lets a consumer finish the run
+// before seeing the literal (which may itself be empty).
+static iree_status_t iree_tokenizer_decoder_byte_fallback_step(
+    iree_tokenizer_decoder_state_t* base_state, iree_string_view_t input,
+    iree_tokenizer_decoder_boundary_t boundary,
+    iree_mutable_string_view_t output, iree_tokenizer_decoder_step_t* step) {
   iree_tokenizer_decoder_byte_fallback_state_t* state =
       (iree_tokenizer_decoder_byte_fallback_state_t*)base_state;
-
-  iree_host_size_t strings_consumed = 0;
-  iree_host_size_t bytes_written = 0;
-  while (strings_consumed < token_strings.count) {
-    iree_string_view_t token = token_strings.values[strings_consumed];
-    uint8_t byte;
-    if (iree_tokenizer_decoder_byte_fallback_parse_byte_token(token, &byte)) {
-      if (!iree_tokenizer_utf8_feed(&state->stream, byte, output,
-                                    &bytes_written)) {
-        break;
-      }
-    } else {
-      // A literal ends the byte run. It remains caller-owned until both
-      // the pending replacements and the entire spelling have been emitted.
-      if (!iree_tokenizer_utf8_flush(&state->stream, output, &bytes_written) ||
-          token.size > output.size - bytes_written) {
-        break;
-      }
-      if (token.size) {
-        // A sequence decoder may compact tokens in place.
-        memmove(output.data + bytes_written, token.data, token.size);
-        bytes_written += token.size;
-      }
-    }
-    ++strings_consumed;
+  if (!state->literal && boundary == IREE_TOKENIZER_DECODER_CONTINUE &&
+      input.size <= 6) {
+    return iree_ok_status();
   }
-
-  *out_strings_consumed = strings_consumed;
-  *out_bytes_written = bytes_written;
+  uint8_t byte = 0;
+  if (!state->literal && boundary == IREE_TOKENIZER_DECODER_END_STRING &&
+      iree_tokenizer_decoder_byte_fallback_parse_byte_token(input, &byte)) {
+    if (iree_tokenizer_utf8_feed(&state->stream, byte, output,
+                                 &step->written)) {
+      state->in_run = true;
+      step->consumed = input.size;
+      step->consumed_end = true;
+    }
+  } else if (state->in_run) {
+    if (iree_tokenizer_utf8_flush(&state->stream, output, &step->written)) {
+      state->in_run = false;
+      step->emitted_end = true;
+      step->consumed_end = boundary == IREE_TOKENIZER_DECODER_END_STREAM;
+    }
+  } else if (boundary == IREE_TOKENIZER_DECODER_END_STREAM) {
+    step->consumed_end = true;
+  } else {
+    iree_host_size_t count = iree_min(input.size, output.size);
+    if (count) {
+      memcpy(output.data, input.data, count);
+    }
+    step->consumed = count;
+    step->written = count;
+    step->consumed_end =
+        count == input.size && boundary == IREE_TOKENIZER_DECODER_END_STRING;
+    step->emitted_end = step->consumed_end;
+    state->literal = !step->consumed_end;
+  }
   return iree_ok_status();
 }
 
@@ -155,6 +167,16 @@ static bool iree_tokenizer_decoder_byte_fallback_state_has_pending(
   return state->stream.pending_count != 0;
 }
 
+static void iree_tokenizer_decoder_byte_fallback_predecode(
+    const iree_tokenizer_decoder_t* base_decoder, bool first,
+    iree_mutable_string_view_t scratch, iree_tokenizer_decoder_form_t* form) {
+  if (iree_tokenizer_decoder_byte_fallback_parse_byte_token(
+          form->bytes, (uint8_t*)scratch.data)) {
+    form->bytes = iree_make_string_view(scratch.data, 1);
+    form->is_raw = true;
+  }
+}
+
 static const iree_tokenizer_decoder_vtable_t
     iree_tokenizer_decoder_byte_fallback_vtable = {
         .destroy = iree_tokenizer_decoder_byte_fallback_destroy,
@@ -162,11 +184,12 @@ static const iree_tokenizer_decoder_vtable_t
             iree_tokenizer_decoder_byte_fallback_state_initialize,
         .state_deinitialize =
             iree_tokenizer_decoder_byte_fallback_state_deinitialize,
-        .state_process = iree_tokenizer_decoder_byte_fallback_state_process,
+        .state_process = iree_tokenizer_decoder_process_strings,
         .state_finalize = iree_tokenizer_decoder_byte_fallback_state_finalize,
         .state_has_pending =
             iree_tokenizer_decoder_byte_fallback_state_has_pending,
-        .flags = IREE_TOKENIZER_DECODER_FLAG_SHRINKING,
+        .predecode = iree_tokenizer_decoder_byte_fallback_predecode,
+        .state_step = iree_tokenizer_decoder_byte_fallback_step,
 };
 
 //===----------------------------------------------------------------------===//

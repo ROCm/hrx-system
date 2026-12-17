@@ -132,18 +132,32 @@ ByteLevel alphabet. The normalizer sees the original text.
 
 ### Streaming Decode Pipeline
 
-Token IDs are looked up in the vocabulary and passed through token-local
-transforms such as ByteFallback, Metaspace, or WordPiece. When those transforms
-permit it, immutable predecoded vocabulary entries replace repeated decoding.
-First-position forms and byte-fallback state remain separate so incremental
-calls preserve the same text as one-shot decoding.
+Each vocabulary ID contributes a string. Absent IDs and skipped special tokens
+contribute nothing. An empty spelling still counts as a string. Decoder stages
+can remove strings (CTC), combine a run of byte tags into one string
+(ByteFallback), or transform each string independently (Replace, Metaspace).
+Each stage receives the string boundaries produced by the previous one, even
+across short writes.
 
-HuggingFace `Fuse` joins the logical token strings. Transforms after that boundary
-consume one continuing text stream: for example, `Replace(▁, " ")`,
+The tokenizer caches independent transforms in an immutable vocabulary table.
+A terminal byte decoder classifies each transformed spelling. The same ID can
+contribute different text or raw bytes at the start of a stream and in later
+positions. The stream accumulates raw bytes across IDs to complete UTF-8 scalars.
+
+Hugging Face `Fuse` joins the logical token strings. Transforms after that
+boundary consume one continuing text stream. For example, `Replace(▁, " ")`,
 `ByteFallback`, `Fuse`, `Strip(" ", 1, 0)` removes one leading space from the
 utterance while preserving spaces between words. ByteLevel also establishes a
 joined-string boundary. The native builder expresses the text stage with
 `iree_tokenizer_builder_set_decode_transform`.
+
+ByteLevel maps a complete string only if every character belongs to the GPT-2
+byte alphabet. For example, `Ġhello` maps to ` hello`, while `Ġhello☺` stays
+literal. After grouping or fusion the decoder may have to defer that decision.
+An ASCII prefix in the range `!` through `~` streams immediately. Up to 4 KiB
+of undecided UTF-8 fits in the caller's decode state. Exceeding that bound
+returns `IREE_STATUS_OUT_OF_RANGE`. Complete vocabulary spellings need no
+lookahead storage. Streaming decode never grows its storage.
 
 The token decoder retains accepted input, and a bounded byte buffer retains its
 output until the text transform accepts it. Finalization finishes the token

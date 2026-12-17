@@ -137,9 +137,9 @@ static iree_status_t iree_tokenizer_parse_decoder_replacement(
 //     "content": " "               // Replacement string
 //   }
 //
-// Only String patterns are supported. Regex patterns cannot be statically
-// verified as shrinking, which violates the zero-allocation in-place
-// transformation guarantee.
+// Token decoders accept literal, non-expanding substitutions. This bounds
+// the lookahead on a fragmented string and the space needed to cache a
+// transformed vocabulary spelling.
 static iree_status_t iree_tokenizer_parse_replace_decoder(
     iree_string_view_t decoder_value, iree_allocator_t allocator,
     iree_tokenizer_decoder_t** out_decoder) {

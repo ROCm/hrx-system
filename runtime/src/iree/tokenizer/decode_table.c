@@ -8,396 +8,185 @@
 
 #include <string.h>
 
-#include "iree/base/internal/unicode.h"
-#include "iree/tokenizer/byte_level_tables.h"
-#include "iree/tokenizer/decoder/byte_fallback.h"
-
-//===----------------------------------------------------------------------===//
-// Pre-decode Build
-//===----------------------------------------------------------------------===//
-
-// A leading continuation can complete the previous token ("ĳ" after "Ã"
-// forms Ñ). A pending prefix can consume bytes from the next token. Store
-// the mapped spelling in either case so the stream owns both decisions.
-// A literal token must keep the entire ordinary form, even if a mapped
-// character precedes or follows the one outside the byte alphabet.
-static iree_host_size_t iree_tokenizer_byte_level_raw_token(
-    iree_string_view_t token, bool pending, uint8_t* raw_bytes) {
-  iree_host_size_t position = 0;
-  iree_host_size_t count = 0;
-  while (position < token.size) {
-    uint32_t codepoint = iree_unicode_utf8_decode(token, &position);
-    int32_t byte = iree_tokenizer_byte_level_decode_byte(codepoint);
-    if (byte < 0 || (count == 0 && !pending && (byte & 0xC0) != 0x80)) {
-      count = 0;
-      break;
-    }
-    raw_bytes[count++] = (uint8_t)byte;
-  }
-  return count;
+// Maps one form starting at the vocabulary spelling. Intermediate slices
+// may borrow scratch. A terminal byte stage classifies the transformed
+// spelling, which can differ between first and ordinary positions.
+static iree_tokenizer_decoder_form_t iree_tokenizer_decode_table_form(
+    const iree_tokenizer_decoder_t* decoder, iree_string_view_t spelling,
+    bool first, iree_mutable_string_view_t scratch) {
+  iree_tokenizer_decoder_form_t form = {.bytes = spelling};
+  decoder->vtable->predecode(decoder, first, scratch, &form);
+  return form;
 }
 
-// Produces an ordinary or first-position form. For the ordinary form the
-// same decoder call produces text and classifies unfinished characters.
-// First-position forms only apply to complete text and omit both
-// |out_is_raw| and |reverse_map_buffer|.
-static iree_status_t iree_tokenizer_pre_decode_one_token(
-    const iree_tokenizer_decoder_t* decoder, iree_string_view_t token_text,
-    bool after_first_token, void* state_storage, char* work_buffer,
-    iree_host_size_t work_buffer_size, uint8_t* reverse_map_buffer,
-    iree_host_size_t* out_decoded_length, bool* out_is_raw) {
-  *out_decoded_length = 0;
-  if (out_is_raw) {
-    *out_is_raw = false;
-    if (iree_any_bit_set(
-            iree_tokenizer_decoder_capabilities(decoder),
-            IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS_EXCEPT_BYTE_TOKENS) &&
-        iree_tokenizer_decoder_byte_fallback_parse_byte_token(
-            token_text, (uint8_t*)work_buffer)) {
-      *out_decoded_length = 1;
-      *out_is_raw = true;
-      return iree_ok_status();
-    }
-  }
-
-  // Initialize decoder state.
-  iree_tokenizer_decoder_state_t* state = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_tokenizer_decoder_state_initialize(decoder, state_storage, &state));
-  iree_status_t status = iree_ok_status();
-
-  // For position-sensitive decoders, feed a dummy token to advance past
-  // first-token handling. This ensures we get the "rest" form (with leading
-  // space where applicable).
-  if (after_first_token) {
-    iree_string_view_t dummy = iree_make_cstring_view("a");
-    iree_tokenizer_string_list_t dummy_list =
-        iree_tokenizer_make_string_list(&dummy, 1);
-    iree_mutable_string_view_t discard_output =
-        iree_make_mutable_string_view(work_buffer, work_buffer_size);
-    iree_host_size_t consumed = 0;
-    iree_host_size_t written = 0;
-    status = iree_tokenizer_decoder_state_process(
-        state, dummy_list, discard_output, &consumed, &written);
-    if (iree_status_is_ok(status) && consumed != 1) {
-      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                "decoder prefix exceeds predecode capacity");
-    }
-  }
-
-  iree_host_size_t total_written = 0;
-
-  // Feed the real token.
-  if (iree_status_is_ok(status)) {
-    iree_tokenizer_string_list_t token_list =
-        iree_tokenizer_make_string_list(&token_text, 1);
-    iree_mutable_string_view_t output =
-        iree_make_mutable_string_view(work_buffer, work_buffer_size);
-    iree_host_size_t consumed = 0;
-    iree_host_size_t written = 0;
-    status = iree_tokenizer_decoder_state_process(state, token_list, output,
-                                                  &consumed, &written);
-    if (iree_status_is_ok(status) && consumed != 1) {
-      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                "token output exceeds predecode capacity");
-    }
-    total_written = written;
-  }
-
-  // Before finalization replaces a pending prefix, preserve the full
-  // raw spelling of any token whose edge depends on its neighbors.
-  iree_host_size_t raw_count = 0;
-  if (iree_status_is_ok(status) && reverse_map_buffer) {
-    raw_count = iree_tokenizer_byte_level_raw_token(
-        token_text, iree_tokenizer_decoder_state_has_pending(state),
-        reverse_map_buffer);
-  }
-  if (raw_count) {
-    *out_is_raw = true;
-    memcpy(work_buffer, reverse_map_buffer, raw_count);
-    total_written = raw_count;
-  } else if (iree_status_is_ok(status)) {
-    iree_mutable_string_view_t finalize_output = iree_make_mutable_string_view(
-        work_buffer + total_written, work_buffer_size - total_written);
-    iree_host_size_t finalize_written = 0;
-    status = iree_tokenizer_decoder_state_finalize(state, finalize_output,
-                                                   &finalize_written);
-    if (iree_status_is_ok(status) &&
-        iree_tokenizer_decoder_state_has_pending(state)) {
-      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                "decoder tail exceeds predecode capacity");
-    }
-    total_written += finalize_written;
-  }
-
-  iree_tokenizer_decoder_state_deinitialize(state);
-  if (iree_status_is_ok(status)) {
-    *out_decoded_length = total_written;
-  }
-  return status;
+// First forms often omit a separator and can share the ordinary suffix.
+// The comparison is over bytes (including NUL), independent of whether
+// either form will be interpreted as raw bytes.
+static bool iree_tokenizer_decode_table_shares_bytes(
+    iree_string_view_t ordinary, iree_string_view_t first) {
+  return first.size <= ordinary.size &&
+         memcmp(ordinary.data + ordinary.size - first.size, first.data,
+                first.size) == 0;
 }
 
-// Builds the pre-decoded token string table. Called once at tokenizer
-// construction time. If the decoder supports pre-decode (STATELESS,
-// STATELESS_EXCEPT_BYTE_TOKENS, or STATELESS_EXCEPT_PARTIAL_UTF8 capability),
-// this pre-computes decoded strings for all vocab tokens, enabling O(1)
-// memcpy-based decode at runtime.
-//
-// For STATELESS_EXCEPT_BYTE_TOKENS (ByteFallback models like Gemma):
-// Non-byte tokens are pre-decoded through the full chain as normal.
-// Byte tokens (<0xHH>) store their single raw byte value (1 byte each).
-// At decode time, byte tokens are handled by an inline accumulator that
-// validates UTF-8 sequences, while non-byte tokens use the memcpy fast path.
-//
-// For STATELESS_EXCEPT_PARTIAL_UTF8 (ByteLevel models like GPT-2):
-// A spelling starting with a continuation or ending in a partial UTF-8
-// character stores mapped bytes and sets a bit in the raw token bitmap.
-// Complete tokens use the memcpy fast path.
 iree_status_t iree_tokenizer_decode_table_initialize(
     const iree_tokenizer_decoder_t* decoder,
     const iree_tokenizer_vocab_t* vocab, iree_allocator_t allocator,
     iree_tokenizer_pre_decoded_t* out_table) {
   *out_table = (iree_tokenizer_pre_decoded_t){0};
-  if (!decoder || !vocab) {
+  if (!decoder || !vocab || !decoder->vtable->predecode ||
+      !decoder->capabilities) {
     return iree_ok_status();
   }
-
-  iree_tokenizer_decoder_capability_t capabilities =
-      iree_tokenizer_decoder_capabilities(decoder);
-
-  bool has_byte_fallback =
-      !!(capabilities &
-         IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS_EXCEPT_BYTE_TOKENS);
-  bool has_partial_utf8 =
-      !!(capabilities &
-         IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS_EXCEPT_PARTIAL_UTF8);
-  bool is_stateless =
-      !!(capabilities & IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS);
-
-  if (!is_stateless && !has_byte_fallback && !has_partial_utf8) {
-    return iree_ok_status();  // Not pre-decodable.
-  }
-
-  bool position_sensitive =
-      !!(capabilities & IREE_TOKENIZER_DECODER_CAPABILITY_POSITION_SENSITIVE);
-
-  iree_host_size_t vocab_capacity = iree_tokenizer_vocab_capacity(vocab);
-  if (vocab_capacity == 0) {
+  const iree_host_size_t capacity = iree_tokenizer_vocab_capacity(vocab);
+  if (!capacity) {
     return iree_ok_status();
   }
+  const bool positional =
+      iree_any_bit_set(decoder->capabilities,
+                       IREE_TOKENIZER_DECODER_CAPABILITY_POSITION_SENSITIVE);
+  const bool byte_level = iree_any_bit_set(
+      decoder->capabilities,
+      IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS_EXCEPT_PARTIAL_UTF8);
 
-  iree_host_size_t max_token_length =
-      iree_tokenizer_vocab_max_token_length(vocab);
-
-  // Invalid bytes can each expand to U+FFFD; WordPiece can add a separator.
-  // Both table offsets and token lengths have a 32-bit representation.
-  if (max_token_length > (UINT32_MAX - 4) / 3) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "decoded token exceeds table representation");
-  }
-  iree_host_size_t work_buffer_size = max_token_length * 3 + 4;
-  iree_host_size_t decoder_state_size =
-      iree_tokenizer_decoder_state_size(decoder);
-
-  // For partial_utf8: extra scratch space for reverse-mapped raw bytes.
-  iree_host_size_t reverse_map_buffer_size =
-      has_partial_utf8 ? max_token_length : 0;
-
-  // Allocate temporary working memory:
-  //   [state_storage][ordinary form][first form][reverse_map_buffer]
-  iree_host_size_t temp_size = decoder_state_size;
-  iree_host_size_t offsets_size = 0;
-  iree_host_size_t first_tokens_size = 0;
-  if (!iree_host_size_checked_add(temp_size, work_buffer_size, &temp_size) ||
-      (position_sensitive &&
-       !iree_host_size_checked_add(temp_size, work_buffer_size, &temp_size)) ||
-      !iree_host_size_checked_add(temp_size, reverse_map_buffer_size,
-                                  &temp_size) ||
-      !iree_host_size_checked_mul(vocab_capacity + 1, sizeof(uint32_t),
-                                  &offsets_size) ||
-      (position_sensitive &&
-       !iree_host_size_checked_mul(vocab_capacity,
-                                   sizeof(iree_tokenizer_decoded_span_t),
-                                   &first_tokens_size))) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "decode table storage size overflow");
-  }
-
+  // Vocabulary spellings have 16-bit lengths. Independent prefixes shrink
+  // in place. WordPiece and spaced Join can add a separator. ByteLevel
+  // needs a disjoint destination for UTF-8 repair (at most 3x).
+  const iree_host_size_t form_size =
+      (byte_level ? 4 : 1) * iree_tokenizer_vocab_max_token_length(vocab) + 1;
   IREE_TRACE_ZONE_BEGIN(z0);
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, (int64_t)vocab_capacity);
-  void* temp_storage = NULL;
-  void* slab = NULL;
-  iree_status_t status =
-      iree_allocator_malloc(allocator, temp_size, &temp_storage);
-  iree_host_size_t maximum_token_length = 0;
-  uint64_t total_data_size = 0;
-  uint64_t first_data_size = 0;
-  iree_host_size_t data_offset = 0;
-  uint32_t raw_first_id = 0;
-  uint32_t raw_id_span = 0;
-  uint8_t* raw_bitmap = NULL;
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, (int64_t)capacity);
+  char* scratch = NULL;
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, iree_allocator_malloc_uninitialized(
+              allocator, form_size * (positional ? 2 : 1), (void**)&scratch));
+  const iree_mutable_string_view_t ordinary_storage =
+      iree_make_mutable_string_view(scratch, form_size);
+  const iree_mutable_string_view_t first_storage =
+      iree_make_mutable_string_view(scratch + form_size,
+                                    positional ? form_size : 0);
 
-  if (iree_status_is_ok(status)) {
-    void* state_storage = temp_storage;
-    char* work_buffer = (char*)temp_storage + decoder_state_size;
-    char* first_buffer = work_buffer + work_buffer_size;
-    uint8_t* reverse_map_buffer =
-        has_partial_utf8
-            ? (uint8_t*)(first_buffer +
-                         (position_sensitive ? work_buffer_size : 0))
-            : NULL;
-
-    // Pass 1: compute total decoded size.
-    for (iree_host_size_t id = 0;
-         id < vocab_capacity && iree_status_is_ok(status); ++id) {
-      if (iree_any_bit_set(iree_tokenizer_vocab_token_attrs(vocab, (int32_t)id),
-                           IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
-        continue;
-      }
-      iree_string_view_t token_text =
-          iree_tokenizer_vocab_token_text(vocab, (int32_t)id);
-
-      iree_host_size_t decoded_length = 0;
-      bool is_raw = false;
-      status = iree_tokenizer_pre_decode_one_token(
-          decoder, token_text, position_sensitive, state_storage, work_buffer,
-          work_buffer_size, reverse_map_buffer, &decoded_length, &is_raw);
-      total_data_size += decoded_length;
-      if (is_raw) {
-        // Byte values can have multiple spellings and sparse IDs. Size the
-        // bitmap by the covered ID interval, independent of the alphabet.
-        if (!raw_id_span) {
-          raw_first_id = (uint32_t)id;
-        }
-        raw_id_span = (uint32_t)id - raw_first_id + 1;
-        continue;
-      }
-      maximum_token_length = iree_max(maximum_token_length, decoded_length);
-      if (iree_status_is_ok(status) && position_sensitive) {
-        iree_host_size_t first_length = 0;
-        status = iree_tokenizer_pre_decode_one_token(
-            decoder, token_text, false, state_storage, first_buffer,
-            work_buffer_size, NULL, &first_length, NULL);
-        maximum_token_length = iree_max(maximum_token_length, first_length);
-        if (first_length > decoded_length ||
-            memcmp(first_buffer, work_buffer + decoded_length - first_length,
-                   first_length) != 0) {
-          first_data_size += first_length;
-        }
-      }
+  // Measure the two byte ranges and the ID interval covered by the
+  // ordinary raw bitmap. A first-only raw form needs no bitmap entry.
+  uint64_t ordinary_size = 0;
+  uint64_t distinct_size = 0;
+  iree_tokenizer_pre_decoded_t table = {0};
+  table.is_byte_level = byte_level;
+  for (iree_host_size_t id = 0; id < capacity; ++id) {
+    iree_string_view_t spelling =
+        iree_tokenizer_vocab_token_text(vocab, (int32_t)id);
+    if (!spelling.data) {
+      continue;
     }
-
-    // Ordinary offsets remain contiguous. First forms alias their exact suffix
-    // where possible; only distinct forms add bytes after the ordinary data.
-    const iree_host_size_t bitmap_size = (raw_id_span + 7u) / 8u;
-    if (iree_status_is_ok(status)) {
-      iree_host_size_t slab_size = 0;
-      if (total_data_size + first_data_size > UINT32_MAX ||
-          !iree_host_size_checked_add(offsets_size, first_tokens_size,
-                                      &data_offset) ||
-          !iree_host_size_checked_add(
-              data_offset,
-              (iree_host_size_t)(total_data_size + first_data_size),
-              &slab_size) ||
-          !iree_host_size_checked_add(slab_size, bitmap_size, &slab_size)) {
-        status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                  "decoded vocabulary exceeds table capacity");
+    iree_tokenizer_decoder_form_t ordinary = iree_tokenizer_decode_table_form(
+        decoder, spelling, false, ordinary_storage);
+    ordinary_size += ordinary.bytes.size;
+    if (ordinary.is_raw) {
+      table.has_raw = true;
+      if (!table.raw_id_span) {
+        table.raw_first_id = (uint32_t)id;
+      }
+      table.raw_id_span = (uint32_t)id - table.raw_first_id + 1;
+    } else {
+      table.maximum_token_length =
+          iree_max(table.maximum_token_length, ordinary.bytes.size);
+    }
+    if (positional) {
+      iree_tokenizer_decoder_form_t first = iree_tokenizer_decode_table_form(
+          decoder, spelling, true, first_storage);
+      if (first.is_raw) {
+        table.has_raw = true;
       } else {
-        status = iree_allocator_malloc(allocator, slab_size, &slab);
+        table.maximum_token_length =
+            iree_max(table.maximum_token_length, first.bytes.size);
       }
-    }
-
-    // Pass 2: populate data blob, offsets, and raw token bitmap.
-    if (iree_status_is_ok(status)) {
-      uint32_t* offsets = (uint32_t*)slab;
-      iree_tokenizer_decoded_span_t* first_tokens =
-          position_sensitive
-              ? (iree_tokenizer_decoded_span_t*)((uint8_t*)slab + offsets_size)
-              : NULL;
-      uint8_t* data = (uint8_t*)slab + data_offset;
-      if (bitmap_size) {
-        raw_bitmap = data + total_data_size + first_data_size;
-        memset(raw_bitmap, 0, bitmap_size);
+      if (!iree_tokenizer_decode_table_shares_bytes(ordinary.bytes,
+                                                    first.bytes)) {
+        distinct_size += first.bytes.size;
       }
-      uint32_t data_position = 0;
-      uint32_t first_position = (uint32_t)total_data_size;
-      for (iree_host_size_t id = 0;
-           id < vocab_capacity && iree_status_is_ok(status); ++id) {
-        offsets[id] = data_position;
-        if (iree_any_bit_set(
-                iree_tokenizer_vocab_token_attrs(vocab, (int32_t)id),
-                IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
-          if (first_tokens) {
-            first_tokens[id] = (iree_tokenizer_decoded_span_t){0, 0};
-          }
-          continue;
-        }
-        iree_string_view_t token_text =
-            iree_tokenizer_vocab_token_text(vocab, (int32_t)id);
-
-        iree_host_size_t decoded_length = 0;
-        bool is_raw = false;
-        status = iree_tokenizer_pre_decode_one_token(
-            decoder, token_text, position_sensitive, state_storage, work_buffer,
-            work_buffer_size, reverse_map_buffer, &decoded_length, &is_raw);
-        if (iree_status_is_ok(status)) {
-          memcpy(data + data_position, work_buffer, decoded_length);
-          data_position += (uint32_t)decoded_length;
-        }
-        if (is_raw) {
-          const uint32_t bit = (uint32_t)id - raw_first_id;
-          raw_bitmap[bit / 8] |= 1u << (bit % 8);
-          if (first_tokens) {
-            first_tokens[id] = (iree_tokenizer_decoded_span_t){
-                offsets[id], (uint32_t)decoded_length};
-          }
-          continue;
-        }
-        if (iree_status_is_ok(status) && first_tokens) {
-          iree_host_size_t first_length = 0;
-          status = iree_tokenizer_pre_decode_one_token(
-              decoder, token_text, false, state_storage, first_buffer,
-              work_buffer_size, NULL, &first_length, NULL);
-          if (iree_status_is_ok(status)) {
-            uint32_t first_offset;
-            if (first_length <= decoded_length &&
-                memcmp(first_buffer,
-                       work_buffer + decoded_length - first_length,
-                       first_length) == 0) {
-              first_offset = data_position - (uint32_t)first_length;
-            } else {
-              first_offset = first_position;
-              memcpy(data + first_position, first_buffer, first_length);
-              first_position += (uint32_t)first_length;
-            }
-            first_tokens[id] = (iree_tokenizer_decoded_span_t){
-                first_offset, (uint32_t)first_length};
-          }
-        }
-      }
-      offsets[vocab_capacity] = data_position;
     }
   }
 
-  iree_allocator_free(allocator, temp_storage);
-
-  if (iree_status_is_ok(status)) {
-    out_table->maximum_token_length = maximum_token_length;
-    out_table->slab = slab;
-    out_table->offsets = (uint32_t*)slab;
-    out_table->data = (uint8_t*)slab + data_offset;
-    out_table->first_tokens =
-        position_sensitive
-            ? (iree_tokenizer_decoded_span_t*)((uint8_t*)slab + offsets_size)
-            : NULL;
-    out_table->is_byte_level = has_partial_utf8;
-    out_table->raw_first_id = raw_first_id;
-    out_table->raw_id_span = raw_id_span;
-    out_table->raw_bitmap = raw_bitmap;
+  // Offsets cover both data ranges. All per-ID lengths fit in 31 bits.
+  const iree_host_size_t bitmap_size = (table.raw_id_span + 7u) / 8u;
+  iree_host_size_t slab_size = 0;
+  iree_host_size_t first_offset = 0;
+  iree_host_size_t data_offset = 0;
+  iree_host_size_t bitmap_offset = 0;
+  iree_status_t status = iree_ok_status();
+  if (ordinary_size + distinct_size > UINT32_MAX) {
+    status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "decoded vocabulary exceeds table capacity");
   } else {
-    iree_allocator_free(allocator, slab);
+    status = IREE_STRUCT_LAYOUT(
+        0, &slab_size, IREE_STRUCT_FIELD_FAM(capacity + 1, uint32_t),
+        IREE_STRUCT_FIELD(positional ? capacity : 0,
+                          iree_tokenizer_decoded_span_t, &first_offset),
+        IREE_STRUCT_FIELD((iree_host_size_t)(ordinary_size + distinct_size),
+                          uint8_t, &data_offset),
+        IREE_STRUCT_FIELD(bitmap_size, uint8_t, &bitmap_offset));
   }
+  if (iree_status_is_ok(status)) {
+    status =
+        iree_allocator_malloc_uninitialized(allocator, slab_size, &table.slab);
+  }
+  if (iree_status_is_ok(status)) {
+    uint8_t* slab = (uint8_t*)table.slab;
+    table.offsets = (uint32_t*)slab;
+    if (positional) {
+      table.first_tokens =
+          (iree_tokenizer_decoded_span_t*)(slab + first_offset);
+    }
+    uint8_t* data = slab + data_offset;
+    table.data = data;
+    uint8_t* bitmap = slab + bitmap_offset;
+    if (bitmap_size) {
+      memset(bitmap, 0, bitmap_size);
+      table.raw_bitmap = bitmap;
+    }
 
+    // Populate both forms. Each ID contributes an offset, even a hole.
+    uint32_t position = 0;
+    uint32_t distinct_position = (uint32_t)ordinary_size;
+    for (iree_host_size_t id = 0; id < capacity; ++id) {
+      table.offsets[id] = position;
+      iree_string_view_t spelling =
+          iree_tokenizer_vocab_token_text(vocab, (int32_t)id);
+      if (!spelling.data) {
+        if (positional) {
+          table.first_tokens[id] = (iree_tokenizer_decoded_span_t){0};
+        }
+        continue;
+      }
+      iree_tokenizer_decoder_form_t ordinary = iree_tokenizer_decode_table_form(
+          decoder, spelling, false, ordinary_storage);
+      memcpy(data + position, ordinary.bytes.data, ordinary.bytes.size);
+      position += (uint32_t)ordinary.bytes.size;
+      if (ordinary.is_raw) {
+        const uint32_t bit = (uint32_t)id - table.raw_first_id;
+        bitmap[bit / 8] |= 1u << (bit % 8);
+      }
+      if (positional) {
+        iree_tokenizer_decoder_form_t first = iree_tokenizer_decode_table_form(
+            decoder, spelling, true, first_storage);
+        const uint32_t length = (uint32_t)first.bytes.size;
+        uint32_t offset;
+        if (iree_tokenizer_decode_table_shares_bytes(ordinary.bytes,
+                                                     first.bytes)) {
+          offset = position - length;
+        } else {
+          offset = distinct_position;
+          memcpy(data + offset, first.bytes.data, length);
+          distinct_position += length;
+        }
+        table.first_tokens[id] = (iree_tokenizer_decoded_span_t){
+            .offset = offset, .length = length, .is_raw = first.is_raw};
+      }
+    }
+    table.offsets[capacity] = position;
+    *out_table = table;
+  }
+  iree_allocator_free(allocator, scratch);
   IREE_TRACE_ZONE_END(z0);
   return status;
 }

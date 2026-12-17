@@ -15,20 +15,20 @@ extern "C" {
 #endif
 
 // Maximum content length supported by Strip decoder.
-// Empirical analysis of HuggingFace tokenizers shows all Strip decoders use
-// content=" " (1 byte). 8 bytes provides headroom for other patterns.
+// Common tokenizers use a single space. Eight bytes also cover multi-byte
+// patterns.
 #define IREE_TOKENIZER_DECODER_STRIP_MAX_CONTENT_LENGTH 8
 
-// Allocates a Strip decoder that removes leading/trailing characters.
+// Allocates a Strip decoder for individual logical strings.
 //
-// Strips up to |start_count| occurrences of |content| from the beginning of
-// the output, and up to |stop_count| from the end.
+// Strips up to |start_count| occurrences of |content| at the beginning
+// of each string. This includes a run of bytes from a preceding ByteFallback
+// stage, even when that run spans multiple calls.
 //
-// Note: |stop_count| > 0 requires buffering which is not yet supported. Pass 0
-// for streaming-compatible behavior.
+// |stop_count| > 0 returns UNIMPLEMENTED. Strip following Fuse uses the
+// continuing text normalizer, which also supports suffix stripping.
 //
-// Empirical analysis of HuggingFace tokenizers (2024-2026) shows all Strip
-// decoders use: content=" ", start=1, stop=0 (strip up to 1 leading space).
+// For example, content=" ", start=1, stop=0 strips one leading space.
 iree_status_t iree_tokenizer_decoder_strip_allocate(
     iree_string_view_t content, iree_host_size_t start_count,
     iree_host_size_t stop_count, iree_allocator_t allocator,

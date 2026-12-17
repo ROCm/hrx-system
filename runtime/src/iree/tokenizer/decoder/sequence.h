@@ -22,18 +22,16 @@ extern "C" {
 // The sequence processes tokens through each child decoder in order:
 //   tokens -> child[0] -> child[1] -> ... -> child[n-1] -> output
 //
-// All children must have IREE_TOKENIZER_DECODER_FLAG_SHRINKING set, enabling
-// zero-allocation in-place transformation. The |child_count| must be at most
-// IREE_TOKENIZER_DECODER_SEQUENCE_MAX_DEPTH.
-// Finalization drains children in order and passes each child's final bytes
-// through its downstream transforms before finalizing those consumers.
+// Each child must implement the string-fragment interface. Bounded edges
+// retain unaccepted bytes and string boundaries across short writes. End of
+// stream follows each child's last output string through all consumers.
 //
 // The sequence takes ownership of child decoders on successful allocation.
 // Child decoders are freed when the sequence is destroyed. On allocation
 // failure, the caller retains ownership of children.
 //
 // Returns IREE_STATUS_INVALID_ARGUMENT if |child_count| exceeds the maximum
-// depth or any child lacks the SHRINKING flag.
+// depth or any child lacks the fragment interface.
 iree_status_t iree_tokenizer_decoder_sequence_allocate(
     iree_tokenizer_decoder_t* const* children, iree_host_size_t child_count,
     iree_allocator_t allocator, iree_tokenizer_decoder_t** out_decoder);
