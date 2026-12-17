@@ -324,6 +324,7 @@ TEST_F(ReferenceTransferTest, CallResultRetainsStorageWithoutCalleeIdentity) {
       .maximum_byte_extent = loom_value_facts_exact_i64(256),
       .minimum_alignment = 64,
       .memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE,
+      .has_byte_bounds = true,
       .root_value_id = callee_buffer,
       .byte_origin_value_id = callee_buffer,
       .alias_scope_id = callee_buffer,
@@ -339,6 +340,7 @@ TEST_F(ReferenceTransferTest, CallResultRetainsStorageWithoutCalleeIdentity) {
   ASSERT_TRUE(
       loom_value_facts_query_buffer_reference(&facts_.context, facts, &result));
   EXPECT_EQ(result.maximum_byte_extent.range_hi, 256);
+  EXPECT_TRUE(result.has_byte_bounds);
   EXPECT_EQ(result.minimum_alignment, 64);
   EXPECT_EQ(result.memory_space, LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE);
   EXPECT_EQ(result.root_value_id, caller_result);

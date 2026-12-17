@@ -14,25 +14,17 @@
 #include "loom/util/fact_table.h"
 
 static loom_vector_memory_layout_kind_t loom_vector_memory_layout_kind(
-    loom_value_fact_address_layout_t layout) {
+    loom_value_fact_address_layout_t layout, uint8_t view_rank) {
   switch (layout.kind) {
     case LOOM_VALUE_FACT_ADDRESS_LAYOUT_DENSE:
       return LOOM_VECTOR_MEMORY_LAYOUT_DENSE;
     case LOOM_VALUE_FACT_ADDRESS_LAYOUT_STRIDED:
-      return LOOM_VECTOR_MEMORY_LAYOUT_STRIDED;
+      return layout.rank == view_rank ? LOOM_VECTOR_MEMORY_LAYOUT_STRIDED
+                                      : LOOM_VECTOR_MEMORY_LAYOUT_UNKNOWN;
     case LOOM_VALUE_FACT_ADDRESS_LAYOUT_UNKNOWN:
       return LOOM_VECTOR_MEMORY_LAYOUT_UNKNOWN;
   }
   return LOOM_VECTOR_MEMORY_LAYOUT_UNKNOWN;
-}
-
-static bool loom_vector_memory_query_layout(
-    const loom_fact_context_t* context, const loom_module_t* module,
-    loom_type_t view_type, loom_value_facts_t* stride_storage,
-    iree_host_size_t stride_capacity,
-    loom_value_fact_address_layout_t* out_layout) {
-  return loom_encoding_query_type_address_layout(
-      context, module, view_type, stride_storage, stride_capacity, out_layout);
 }
 
 bool loom_vector_memory_access_describe(
@@ -63,26 +55,6 @@ bool loom_vector_memory_access_describe(
     static_element_byte_count = element_bit_count / 8;
   }
 
-  loom_value_facts_t layout_strides[LOOM_ENCODING_ADDRESS_LAYOUT_MAX_RANK] = {
-      0};
-  loom_value_fact_address_layout_t layout_summary = {0};
-  (void)loom_vector_memory_query_layout(
-      context, module, view_type, layout_strides,
-      IREE_ARRAYSIZE(layout_strides), &layout_summary);
-  loom_value_fact_layout_origin_t layout_origin = {0};
-  bool layout_has_non_exact_stride = false;
-  if (layout_summary.kind == LOOM_VALUE_FACT_ADDRESS_LAYOUT_STRIDED &&
-      layout_summary.strides != NULL) {
-    for (uint8_t i = 0; i < layout_summary.rank; ++i) {
-      if (!loom_value_facts_is_exact(layout_summary.strides[i])) {
-        layout_has_non_exact_stride = true;
-        break;
-      }
-    }
-  }
-  if (context != NULL && layout_has_non_exact_stride) {
-    layout_origin = loom_encoding_query_type_layout_origin(context, view_type);
-  }
   *out_access = (loom_vector_memory_access_t){
       .view_type = view_type,
       .vector_type = vector_type,
@@ -91,15 +63,21 @@ bool loom_vector_memory_access_describe(
       .first_vector_axis = (uint8_t)(view_rank - vector_rank),
       .element_bit_count = element_bit_count,
       .static_element_byte_count = static_element_byte_count,
-      .layout_kind = loom_vector_memory_layout_kind(layout_summary),
-      .layout_summary = layout_summary,
-      .layout_origin = layout_origin,
   };
-  if (layout_summary.strides == layout_strides) {
-    for (uint8_t i = 0; i < layout_summary.rank; ++i) {
-      out_access->layout_strides[i] = layout_summary.strides[i];
+  (void)loom_encoding_query_type_address_layout(
+      context, module, view_type, out_access->layout_strides,
+      IREE_ARRAYSIZE(out_access->layout_strides), &out_access->layout_summary);
+  out_access->layout_kind =
+      loom_vector_memory_layout_kind(out_access->layout_summary, view_rank);
+  if (context && out_access->layout_kind == LOOM_VECTOR_MEMORY_LAYOUT_STRIDED) {
+    for (uint8_t axis = 0; axis < view_rank; ++axis) {
+      if (!loom_value_facts_is_exact(
+              out_access->layout_summary.strides[axis])) {
+        out_access->layout_origin =
+            loom_encoding_query_type_layout_origin(context, view_type);
+        break;
+      }
     }
-    out_access->layout_summary.strides = out_access->layout_strides;
   }
   return true;
 }
@@ -644,28 +622,4 @@ bool loom_vector_memory_access_static_lane_byte_offset(
   }
   return iree_checked_mul_i64(element_offset, access->static_element_byte_count,
                               out_byte_offset);
-}
-
-bool loom_vector_memory_access_linear_element_end_facts(
-    const loom_vector_memory_access_t* access,
-    const loom_value_facts_t* axis_exclusive_end_facts,
-    loom_value_facts_t* out_element_end_facts) {
-  loom_value_facts_t maximum_element_offset = loom_value_facts_exact_i64(0);
-  const loom_value_facts_t one = loom_value_facts_exact_i64(1);
-  for (uint8_t axis = 0; axis < access->view_rank; ++axis) {
-    int64_t stride = 0;
-    if (!loom_vector_memory_access_static_axis_stride(access, axis, &stride)) {
-      return false;
-    }
-    loom_value_facts_t maximum_index = loom_value_facts_unknown();
-    loom_value_facts_subi(&axis_exclusive_end_facts[axis], &one,
-                          &maximum_index);
-    const loom_value_facts_t stride_facts = loom_value_facts_exact_i64(stride);
-    loom_value_facts_t contribution = loom_value_facts_unknown();
-    loom_value_facts_muli(&maximum_index, &stride_facts, &contribution);
-    loom_value_facts_addi(&maximum_element_offset, &contribution,
-                          &maximum_element_offset);
-  }
-  loom_value_facts_addi(&maximum_element_offset, &one, out_element_end_facts);
-  return true;
 }

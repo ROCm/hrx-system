@@ -10,63 +10,83 @@
 #include "loom/error/parameter.h"
 #include "loom/ir/context.h"
 
-static iree_string_view_t loom_memory_root_bounds_op_name(
-    const loom_module_t* module, const loom_op_t* op) {
-  const loom_op_vtable_t* vtable = loom_op_vtable(module, op);
-  return vtable ? loom_op_vtable_name(vtable) : IREE_SV("<unknown>");
+bool loom_memory_root_bounds_query(
+    const loom_value_fact_table_t* fact_table,
+    const loom_vector_memory_footprint_t* footprint,
+    loom_memory_root_bounds_t* out_bounds) {
+  if (footprint->vector_access.static_element_byte_count <= 0 ||
+      iree_any_bit_set(loom_memory_access_flags(footprint->access),
+                       LOOM_MEMORY_ACCESS_FLAG_ROOT_IN_BOUNDS)) {
+    return false;
+  }
+  const loom_fact_context_t* context = &fact_table->context;
+  loom_value_fact_view_reference_t view_reference;
+  if (!loom_value_facts_query_view_reference(
+          context, loom_value_fact_table_lookup(fact_table, footprint->view),
+          &view_reference)) {
+    return false;
+  }
+  const loom_value_id_t byte_origin = loom_value_fact_reference_resolve(
+      view_reference.byte_origin_value_id, footprint->view);
+  loom_value_fact_buffer_reference_t root_reference;
+  if (!loom_value_facts_query_buffer_reference(
+          context, loom_value_fact_table_lookup(fact_table, byte_origin),
+          &root_reference) ||
+      !root_reference.has_byte_bounds) {
+    return false;
+  }
+  const loom_value_facts_t extent = root_reference.maximum_byte_extent;
+  out_bounds->byte_extent =
+      extent.range_hi < INT64_MAX || loom_value_facts_is_exact(extent)
+          ? extent.range_hi
+          : -1;
+  out_bounds->base_byte_offset = view_reference.base_byte_offset;
+  return true;
 }
 
-iree_status_t loom_memory_root_bounds_verify_exact_root(
-    const loom_module_t* module, const loom_value_fact_table_t* fact_table,
-    iree_diagnostic_emitter_t emitter, const loom_op_t* op,
-    loom_value_id_t view_value_id, int64_t static_element_byte_count,
-    loom_value_facts_t element_end_facts, bool* out_failed) {
-  *out_failed = false;
-  const loom_fact_context_t* context = &fact_table->context;
-  loom_value_fact_view_reference_t view_reference = {0};
-  if (!loom_value_facts_query_view_reference(
-          context, loom_value_fact_table_lookup(fact_table, view_value_id),
-          &view_reference)) {
-    return iree_ok_status();
+iree_status_t loom_memory_root_bounds_verify(
+    const loom_memory_root_bounds_t* bounds,
+    const loom_vector_memory_footprint_t* footprint,
+    loom_memory_element_bounds_t elements, iree_diagnostic_emitter_t emitter,
+    bool* out_failed) {
+  // Evaluate the endpoints independently. An unbounded end must not erase
+  // a finite lower bound or cause a signed displacement to wrap.
+  const int64_t width = footprint->vector_access.static_element_byte_count;
+  int64_t first = 0;
+  if (!iree_checked_mul_add_i64(bounds->base_byte_offset.range_lo,
+                                elements.first, width, &first)) {
+    first = INT64_MIN;
   }
-  loom_value_fact_buffer_reference_t root_reference = {0};
-  if (!loom_value_facts_query_buffer_reference(
-          context,
-          loom_value_fact_table_lookup(
-              fact_table,
-              loom_value_fact_reference_resolve(
-                  view_reference.byte_origin_value_id, view_value_id)),
-          &root_reference)) {
-    return iree_ok_status();
+  int64_t end = 0;
+  bool exceeds_extent = false;
+  if (bounds->byte_extent >= 0) {
+    int64_t element_end = 0;
+    if (!iree_checked_add_i64(elements.last, 1, &element_end) ||
+        !iree_checked_mul_add_i64(bounds->base_byte_offset.range_hi,
+                                  element_end, width, &end)) {
+      end = INT64_MAX;
+      exceeds_extent = true;
+    } else {
+      exceeds_extent = end > bounds->byte_extent;
+    }
   }
-
-  const loom_value_facts_t element_byte_count =
-      loom_value_facts_exact_i64(static_element_byte_count);
-  loom_value_facts_t view_byte_end = loom_value_facts_unknown();
-  loom_value_facts_muli(&element_end_facts, &element_byte_count,
-                        &view_byte_end);
-  loom_value_facts_t root_byte_end = loom_value_facts_unknown();
-  loom_value_facts_addi(&view_reference.base_byte_offset, &view_byte_end,
-                        &root_byte_end);
-  const loom_value_facts_t root_extent = root_reference.maximum_byte_extent;
-  if (loom_value_facts_is_float(root_byte_end) ||
-      loom_value_facts_is_float(root_extent) ||
-      !loom_value_facts_is_exact(root_extent) ||
-      root_byte_end.range_hi <= root_extent.range_hi) {
+  *out_failed = exceeds_extent || first < 0;
+  if (!*out_failed) {
     return iree_ok_status();
   }
 
-  *out_failed = true;
   loom_diagnostic_param_t params[] = {
-      loom_param_string(loom_memory_root_bounds_op_name(module, op)),
-      loom_param_i64(root_byte_end.range_hi),
-      loom_param_i64(root_extent.range_hi),
+      loom_param_string(loom_op_vtable_name(footprint->access.op_vtable)),
+      loom_param_i64(exceeds_extent ? end : first),
+      loom_param_i64(bounds->byte_extent),
   };
+  const loom_error_def_t* error =
+      exceeds_extent ? LOOM_ERR_SUBRANGE_026 : LOOM_ERR_SUBRANGE_029;
   loom_diagnostic_emission_t emission = {
-      .op = op,
-      .error = LOOM_ERR_SUBRANGE_026,
+      .op = footprint->access.op,
+      .error = error,
       .params = params,
-      .param_count = IREE_ARRAYSIZE(params),
+      .param_count = error->param_count,
   };
   return iree_diagnostic_emit(emitter, &emission);
 }

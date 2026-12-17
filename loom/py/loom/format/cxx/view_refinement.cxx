@@ -4,6 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <loomcxx/predicate.h>
 #include <loomcxx/view.h>
 
 namespace t = loom::type;
@@ -16,7 +17,9 @@ using Fixed = t::view<t::shape<3, 4>, const unsigned, Layout>;
   return loom::view::load(fixed, 2u, 3u);
 }
 
-unsigned retained_layout(unsigned stride, unsigned iterations) {
+// The last element, 2 * stride + 3, must fit in the 16-word array.
+unsigned retained_layout(unsigned stride, unsigned iterations)
+    [[loom::where(loom::predicate::range(stride, 0u, 6u))]] {
   const unsigned first[] = {10, 11, 12, 13, 14, 15, 16, 17,
                             18, 19, 20, 21, 22, 23, 24, 25};
   const unsigned second[] = {100, 101, 102, 103, 104, 105, 106, 107,

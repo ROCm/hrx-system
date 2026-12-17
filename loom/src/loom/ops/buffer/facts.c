@@ -109,6 +109,8 @@ static iree_status_t loom_buffer_meet_reference_extension(
       .memory_space = lhs_reference.memory_space == rhs_reference.memory_space
                           ? lhs_reference.memory_space
                           : LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN,
+      .has_byte_bounds =
+          lhs_reference.has_byte_bounds && rhs_reference.has_byte_bounds,
       .root_value_id =
           lhs_reference.root_value_id == rhs_reference.root_value_id
               ? lhs_reference.root_value_id
@@ -200,6 +202,7 @@ static iree_status_t loom_buffer_narrow_reference_extension(
   reference.maximum_byte_extent = loom_value_facts_narrow(
       LOOM_SCALAR_TYPE_OFFSET, reference.maximum_byte_extent,
       incoming.maximum_byte_extent);
+  reference.has_byte_bounds |= incoming.has_byte_bounds;
   if (reference.minimum_alignment == 1) {
     reference.minimum_alignment = incoming.minimum_alignment;
   }
@@ -232,6 +235,7 @@ iree_status_t loom_buffer_null_facts(loom_fact_context_t* context,
   loom_value_fact_buffer_reference_t reference =
       loom_buffer_default_reference(loom_buffer_null_result(op));
   reference.maximum_byte_extent = loom_value_facts_exact_i64(0);
+  reference.has_byte_bounds = true;
   reference.nullability = LOOM_VALUE_FACT_REFERENCE_NULLABILITY_NULL;
   return loom_value_facts_make_buffer_reference(context, reference,
                                                 &result_facts[0]);
@@ -298,6 +302,7 @@ iree_status_t loom_buffer_constant_facts(
                                ? (uint64_t)loom_buffer_constant_alignment(op)
                                : 1,
       .memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT,
+      .has_byte_bounds = true,
       .root_value_id = loom_buffer_constant_result(op),
       .byte_origin_value_id = loom_buffer_constant_result(op),
       .alias_scope_id = LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE,
@@ -320,6 +325,7 @@ static iree_status_t loom_buffer_allocation_facts(
       .maximum_byte_extent = byte_extent,
       .minimum_alignment = minimum_alignment,
       .memory_space = memory_space,
+      .has_byte_bounds = true,
       .root_value_id = result,
       .byte_origin_value_id = result,
       .alias_scope_id = result,

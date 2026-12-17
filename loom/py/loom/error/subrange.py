@@ -504,6 +504,25 @@ ERR_SUBRANGE_028 = ErrorDef(
     ),
 )
 
+# ERR_SUBRANGE_029: Memory access storage-root lower bound is not proven.
+ERR_SUBRANGE_029 = ErrorDef(
+    domain=ErrorDomain.SUBRANGE,
+    code=29,
+    severity=Severity.ERROR,
+    summary="Memory access storage-root lower bound is not proven.",
+    message=(
+        "{op_name} access may begin at byte {minimum_access_byte_offset}, "
+        "before the start of storage"
+    ),
+    params=(
+        ErrorParam("op_name", ParamKind.STRING),
+        ErrorParam("minimum_access_byte_offset", ParamKind.I64),
+    ),
+    fix_hint=(
+        "Prove that the view displacement and element offset sum to at least zero bytes"
+    ),
+)
+
 ALL_SUBRANGE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_SUBRANGE_001,
     ERR_SUBRANGE_002,
@@ -531,4 +550,5 @@ ALL_SUBRANGE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_SUBRANGE_026,
     ERR_SUBRANGE_027,
     ERR_SUBRANGE_028,
+    ERR_SUBRANGE_029,
 )
