@@ -124,11 +124,15 @@ TEST_F(MetaspaceDecoderAlwaysTest, SingleMetaspaceOnly) {
 // Basic Functionality
 //===----------------------------------------------------------------------===//
 
-TEST_F(MetaspaceDecoderAlwaysTest, ReplacesMetaspaceWithSpace) {
-  // "▁Hello▁World" -> " Hello World" but leading space stripped.
-  TestWithAllBatchSizes(decoder(),
-                        {kMetaspace + "Hello" + kMetaspace + "World"},
-                        "Hello World", /*expect_pending_after_process=*/false);
+TEST_F(MetaspaceDecoderAlwaysTest, RemovesEveryMarkerOfTheFirstString) {
+  const auto token = kMetaspace + "Hello" + kMetaspace + "World";
+  TestWithAllBatchSizes(decoder(), {token, token}, "HelloWorld Hello World",
+                        /*expect_pending_after_process=*/false);
+}
+
+TEST_F(MetaspaceDecoderAlwaysTest, EmptyFirstStringCounts) {
+  TestWithAllBatchSizes(decoder(), {"", kMetaspace + "Hello"}, " Hello",
+                        /*expect_pending_after_process=*/false);
 }
 
 TEST_F(MetaspaceDecoderAlwaysTest, MultipleTokens) {
@@ -139,13 +143,12 @@ TEST_F(MetaspaceDecoderAlwaysTest, MultipleTokens) {
 
 TEST_F(MetaspaceDecoderAlwaysTest, MetaspaceInMiddle) {
   TestWithAllBatchSizes(decoder(), {"Hello" + kMetaspace + "World"},
-                        "Hello World", /*expect_pending_after_process=*/false);
+                        "HelloWorld", /*expect_pending_after_process=*/false);
 }
 
 TEST_F(MetaspaceDecoderAlwaysTest, ConsecutiveMetaspaces) {
-  // Multiple metaspaces become multiple spaces (except first is stripped).
-  TestWithAllBatchSizes(decoder(), {kMetaspace + kMetaspace + "Hello"},
-                        " Hello",
+  const auto token = kMetaspace + kMetaspace + "Hello";
+  TestWithAllBatchSizes(decoder(), {token, token}, "Hello  Hello",
                         /*expect_pending_after_process=*/false);
 }
 
@@ -165,8 +168,8 @@ TEST_F(MetaspaceDecoderNeverTest, MultipleTokensNeverStrip) {
 }
 
 TEST_F(MetaspaceDecoderFirstTest, FirstStripsOnlyFirst) {
-  // FIRST: only the very first metaspace is stripped.
-  TestWithAllBatchSizes(decoder(), {kMetaspace + "Hello"}, "Hello",
+  // FIRST uses the same first-string rule as ALWAYS during decode.
+  TestWithAllBatchSizes(decoder(), {kMetaspace + "Hi" + kMetaspace}, "Hi",
                         /*expect_pending_after_process=*/false);
 }
 
@@ -177,7 +180,7 @@ TEST_F(MetaspaceDecoderFirstTest, SecondTokenNotStripped) {
 }
 
 TEST_F(MetaspaceDecoderFirstTest, NoLeadingMetaspace) {
-  // If first token doesn't start with metaspace, nothing special.
+  // The first string still counts when it contains no markers.
   TestWithAllBatchSizes(decoder(), {"Hello", kMetaspace + "World"},
                         "Hello World", /*expect_pending_after_process=*/false);
 }
@@ -188,7 +191,8 @@ TEST_F(MetaspaceDecoderFirstTest, NoLeadingMetaspace) {
 
 TEST_F(MetaspaceDecoderAlwaysTest, ResubmittedTokensResumeAfterPartialWrites) {
   const std::vector<std::string> tokens = {
-      kMetaspace + "héllo", kMetaspace + "世" + kMetaspace + "界"};
+      kMetaspace + "hé" + kMetaspace + "llo",
+      kMetaspace + "世" + kMetaspace + "界"};
   const auto views = ToStringViews(tokens);
   const std::string expected = "héllo 世 界";
   for (size_t window = 1; window <= expected.size(); ++window) {
@@ -287,7 +291,7 @@ TEST_F(MetaspaceDecoderAlwaysTest, MixedUtf8Content) {
   // UTF-8 content with metaspaces.
   TestWithAllBatchSizes(decoder(),
                         {kMetaspace + "café" + kMetaspace + "日本語"},
-                        "café 日本語", /*expect_pending_after_process=*/false);
+                        "café日本語", /*expect_pending_after_process=*/false);
 }
 
 TEST_F(MetaspaceDecoderAlwaysTest, OnlyMetaspaces) {

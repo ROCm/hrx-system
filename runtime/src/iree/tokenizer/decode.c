@@ -324,7 +324,7 @@ static iree_status_t iree_tokenizer_decode_state_pump(
   // Stage 1: Decoder - consume strings from buffer, produce text.
   iree_host_size_t pending_count =
       state->string_count - state->strings_consumed;
-  if (pending_count > 0) {
+  if (pending_count || !tokens->count) {
     iree_tokenizer_string_list_t pending_strings = {
         pending_count,
         &state->string_buffer[state->strings_consumed],
@@ -366,8 +366,11 @@ static iree_status_t iree_tokenizer_decode_state_pump(
                                            IREE_TOKENIZER_TOKEN_ATTR_SPECIAL)) {
         continue;
       }
-      state->string_buffer[state->string_count++] =
+      const iree_string_view_t spelling =
           iree_tokenizer_vocab_token_text(tokenizer->vocab, id);
+      if (spelling.data) {
+        state->string_buffer[state->string_count++] = spelling;
+      }
     }
     tokens->values += count;
     tokens->count -= count;
@@ -703,12 +706,13 @@ static iree_status_t iree_tokenizer_decode_state_feed_tokens(
   iree_host_size_t original_count = tokens.count;
   iree_host_size_t total_written = 0;
 
-  // Drain accepted strings even when all input IDs have been consumed.
-  bool made_progress = true;
-  while (made_progress && (tokens.count || state->string_count)) {
+  // An empty feed drains bytes retained between decoder stages without
+  // ending the current string or forcing an incomplete scalar to flush.
+  bool made_progress;
+  do {
     IREE_RETURN_IF_ERROR(iree_tokenizer_decode_state_pump(
         state, &tokens, &text_output, &total_written, &made_progress));
-  }
+  } while (made_progress && (tokens.count || state->string_count));
 
   *out_tokens_consumed = original_count - tokens.count;
   *out_text_length = total_written;
@@ -851,10 +855,9 @@ static iree_status_t iree_tokenizer_decode_state_transform(
           iree_status_ignore(status);
           status = iree_ok_status();
         }
-      } else if (tokens.count || state->string_count ||
+      } else if (tokens.count || state->decoder_state ||
                  state->partial_byte_token_end) {
-        // Without new IDs, only queued strings or a partially emitted byte
-        // token can produce more input for the text transform before EOF.
+        // A live pipeline can own output after accepting its last string.
         status = iree_tokenizer_decode_state_feed_tokens(state, tokens, edge,
                                                          &consumed, &written);
         if (consumed) {

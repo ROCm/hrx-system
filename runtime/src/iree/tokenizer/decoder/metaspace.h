@@ -16,11 +16,11 @@ extern "C" {
 
 // Prepend scheme for Metaspace decoder.
 typedef enum iree_tokenizer_decoder_metaspace_prepend_scheme_e {
-  // Remove one leading marker at the start of the stream.
+  // Remove every marker in the first logical string.
   IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS = 0,
   // Replace every marker with a space, including in the first token.
   IREE_TOKENIZER_DECODER_METASPACE_PREPEND_NEVER = 1,
-  // Use the same leading-marker rule as ALWAYS.
+  // Use the same first-string rule as ALWAYS.
   IREE_TOKENIZER_DECODER_METASPACE_PREPEND_FIRST = 2,
 } iree_tokenizer_decoder_metaspace_prepend_scheme_t;
 
@@ -28,7 +28,7 @@ typedef enum iree_tokenizer_decoder_metaspace_prepend_scheme_e {
 //
 // |replacement_codepoint| is the metaspace character to replace with space.
 //   Pass U+2581 for the SentencePiece marker. U+0000 is a literal marker.
-// |prepend_scheme| determines how to decode a leading marker.
+// |prepend_scheme| determines how to decode markers in the first string.
 iree_status_t iree_tokenizer_decoder_metaspace_allocate(
     uint32_t replacement_codepoint,
     iree_tokenizer_decoder_metaspace_prepend_scheme_t prepend_scheme,

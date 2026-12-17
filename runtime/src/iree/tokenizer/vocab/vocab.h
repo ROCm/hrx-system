@@ -41,8 +41,9 @@ typedef struct iree_tokenizer_vocab_t iree_tokenizer_vocab_t;
 int32_t iree_tokenizer_vocab_lookup(const iree_tokenizer_vocab_t* vocab,
                                     iree_string_view_t text);
 
-// Returns the text for a token ID.
-// Returns an empty string view if token_id is out of range.
+// Returns the spelling of a token, including a non-NULL view for a token
+// with an empty spelling. A missing ID (gap or out of range) returns NULL
+// data and zero length.
 iree_string_view_t iree_tokenizer_vocab_token_text(
     const iree_tokenizer_vocab_t* vocab, int32_t token_id);
 

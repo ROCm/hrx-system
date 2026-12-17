@@ -23,15 +23,25 @@ typedef struct iree_tokenizer_decoder_byte_level_t {
   iree_allocator_t allocator;
 } iree_tokenizer_decoder_byte_level_t;
 
+// Only a fragmented input string needs lookahead. A complete token can
+// decide the alphabet over its entire borrowed spelling without scratch.
+#define IREE_TOKENIZER_BYTE_LEVEL_LOOKAHEAD 4096
+
+typedef enum iree_tokenizer_byte_level_mode_e {
+  IREE_TOKENIZER_BYTE_LEVEL_UNDECIDED,
+  IREE_TOKENIZER_BYTE_LEVEL_MAPPED,
+  IREE_TOKENIZER_BYTE_LEVEL_LITERAL,
+} iree_tokenizer_byte_level_mode_t;
+
 typedef struct iree_tokenizer_decoder_byte_level_state_t {
   // Token decoder interface and immutable configuration back-pointer.
   iree_tokenizer_decoder_state_t base;
-  // Resume point within the first unconsumed token.
-  iree_host_size_t resume_position;
-  // Byte accumulation independent of vocabulary token boundaries.
+  // Byte accumulation across all input strings.
   iree_tokenizer_utf8_state_t stream;
-  // Whole-token mapping decision, retained when resuming a short write.
-  bool literal;
+  // Nonidentity prefix already checked on the retained input edge.
+  uint16_t examined;
+  // Whole-string alphabet decision, retained until the string ends.
+  iree_tokenizer_byte_level_mode_t mode;
 } iree_tokenizer_decoder_byte_level_state_t;
 
 static const iree_tokenizer_decoder_vtable_t
@@ -58,6 +68,8 @@ iree_status_t iree_tokenizer_decoder_byte_level_allocate(
       &decoder->base, &iree_tokenizer_decoder_byte_level_vtable,
       sizeof(iree_tokenizer_decoder_byte_level_state_t),
       IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS_EXCEPT_PARTIAL_UTF8);
+  decoder->base.input_capacity = IREE_TOKENIZER_BYTE_LEVEL_LOOKAHEAD +
+                                 IREE_TOKENIZER_DECODER_MIN_BUFFER_SIZE;
   decoder->allocator = allocator;
 
   *out_decoder = &decoder->base;
@@ -119,25 +131,11 @@ static bool iree_tokenizer_byte_level_process_ascii_run(
     ++run_length;
   }
 
-  // Sequence decoders can compact a spelling in place. After a two-byte
-  // character maps to one byte, the following ASCII run overlaps itself.
-  memmove(output.data + *write_position, token.data + *read_position,
-          run_length);
+  memcpy(output.data + *write_position, token.data + *read_position,
+         run_length);
   *write_position += run_length;
   *read_position += run_length;
   return true;
-}
-
-// A single out-of-alphabet character makes the complete token literal,
-// including any preceding characters that look like mapped bytes.
-static bool iree_tokenizer_byte_level_is_literal(iree_string_view_t token) {
-  iree_host_size_t position = 0;
-  bool literal = false;
-  while (position < token.size && !literal) {
-    uint32_t codepoint = iree_unicode_utf8_decode(token, &position);
-    literal = iree_tokenizer_byte_level_decode_byte(codepoint) < 0;
-  }
-  return literal;
 }
 
 // Processes a spelling or a chunk of an already joined stream.
@@ -191,14 +189,12 @@ static bool iree_tokenizer_byte_level_process_token(
         memcpy(output.data + *write_position, kUtf8ReplacementChar, 3);
         *write_position += 3;
       } else {
-        // Valid passthrough codepoint - copy original UTF-8 bytes.
-        // Use memmove - source and destination may overlap when used in
-        // sequence decoder (same buffer for input and output).
+        // Valid literal character. Preserve the original UTF-8 bytes.
         if (*write_position + codepoint_bytes > output.size) {
           return false;  // Buffer full.
         }
-        memmove(output.data + *write_position, token.data + *read_position,
-                codepoint_bytes);
+        memcpy(output.data + *write_position, token.data + *read_position,
+               codepoint_bytes);
         *write_position += codepoint_bytes;
       }
     }
@@ -211,39 +207,72 @@ static bool iree_tokenizer_byte_level_process_token(
 // Process Implementation
 //===----------------------------------------------------------------------===//
 
-static iree_status_t iree_tokenizer_decoder_byte_level_state_process(
-    iree_tokenizer_decoder_state_t* base_state,
-    iree_tokenizer_string_list_t token_strings,
-    iree_mutable_string_view_t output, iree_host_size_t* out_strings_consumed,
-    iree_host_size_t* out_bytes_written) {
+// A late out-of-alphabet scalar makes the whole string literal. Printable
+// ASCII is identical either way and can always stream. Retain the undecided
+// suffix on the input edge and examine each new scalar just once.
+static iree_status_t iree_tokenizer_decoder_byte_level_step(
+    iree_tokenizer_decoder_state_t* base_state, iree_string_view_t input,
+    iree_tokenizer_decoder_boundary_t boundary,
+    iree_mutable_string_view_t output, iree_tokenizer_decoder_step_t* step) {
   iree_tokenizer_decoder_byte_level_state_t* state =
       (iree_tokenizer_decoder_byte_level_state_t*)base_state;
-
-  iree_host_size_t strings_consumed = 0;
-  iree_host_size_t write_position = 0;
-
-  for (iree_host_size_t i = 0; i < token_strings.count; ++i) {
-    iree_string_view_t token = token_strings.values[i];
-    iree_host_size_t read_position = (i == 0) ? state->resume_position : 0;
-
-    if (!read_position) {
-      state->literal = iree_tokenizer_byte_level_is_literal(token);
-    }
-    bool token_consumed = iree_tokenizer_byte_level_process_token(
-        &state->stream, token, state->literal, &read_position, output,
-        &write_position);
-
-    if (!token_consumed) {
-      // Buffer full mid-token - save position for resume.
-      state->resume_position = read_position;
-      break;
-    }
-    state->resume_position = 0;
-    strings_consumed++;
+  if (boundary == IREE_TOKENIZER_DECODER_END_STREAM) {
+    step->consumed_end =
+        iree_tokenizer_utf8_flush(&state->stream, output, &step->written);
+    // ByteLevel produces one joined string, including for an empty stream.
+    step->emitted_end = step->consumed_end;
+    return iree_ok_status();
   }
-
-  *out_strings_consumed = strings_consumed;
-  *out_bytes_written = write_position;
+  bool complete = boundary == IREE_TOKENIZER_DECODER_END_STRING;
+  if (!complete) {
+    input.size -=
+        iree_unicode_utf8_incomplete_tail_length(input.data, input.size);
+  }
+  if (state->mode == IREE_TOKENIZER_BYTE_LEVEL_UNDECIDED) {
+    iree_host_size_t position = state->examined;
+    if (!complete && !position) {
+      while (position < input.size && (uint8_t)input.data[position] >= 0x21 &&
+             (uint8_t)input.data[position] <= 0x7E) {
+        ++position;
+      }
+      if (position) {
+        input.size = position;
+        iree_tokenizer_byte_level_process_token(&state->stream, input, false,
+                                                &step->consumed, output,
+                                                &step->written);
+        return iree_ok_status();
+      }
+    }
+    while (position < input.size) {
+      uint32_t codepoint = iree_unicode_utf8_decode(input, &position);
+      if (iree_tokenizer_byte_level_decode_byte(codepoint) < 0) {
+        state->mode = IREE_TOKENIZER_BYTE_LEVEL_LITERAL;
+        break;
+      }
+    }
+    if (state->mode == IREE_TOKENIZER_BYTE_LEVEL_UNDECIDED) {
+      if (!complete) {
+        if (position > IREE_TOKENIZER_BYTE_LEVEL_LOOKAHEAD) {
+          return iree_make_status(
+              IREE_STATUS_RESOURCE_EXHAUSTED,
+              "ByteLevel alphabet still undecided after %d bytes of one "
+              "logical string",
+              IREE_TOKENIZER_BYTE_LEVEL_LOOKAHEAD);
+        }
+        state->examined = (uint16_t)position;
+        return iree_ok_status();
+      }
+      state->mode = IREE_TOKENIZER_BYTE_LEVEL_MAPPED;
+    }
+  }
+  bool consumed = iree_tokenizer_byte_level_process_token(
+      &state->stream, input, state->mode == IREE_TOKENIZER_BYTE_LEVEL_LITERAL,
+      &step->consumed, output, &step->written);
+  if (consumed && complete) {
+    step->consumed_end = true;
+    state->mode = IREE_TOKENIZER_BYTE_LEVEL_UNDECIDED;
+    state->examined = 0;
+  }
   return iree_ok_status();
 }
 
@@ -277,11 +306,11 @@ static const iree_tokenizer_decoder_vtable_t
         .state_initialize = iree_tokenizer_decoder_byte_level_state_initialize,
         .state_deinitialize =
             iree_tokenizer_decoder_byte_level_state_deinitialize,
-        .state_process = iree_tokenizer_decoder_byte_level_state_process,
+        .state_process = iree_tokenizer_decoder_process_strings,
         .state_finalize = iree_tokenizer_decoder_byte_level_state_finalize,
         .state_has_pending =
             iree_tokenizer_decoder_byte_level_state_has_pending,
-        .flags = IREE_TOKENIZER_DECODER_FLAG_SHRINKING,
+        .state_step = iree_tokenizer_decoder_byte_level_step,
 };
 
 //===----------------------------------------------------------------------===//

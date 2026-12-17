@@ -18,12 +18,18 @@ extern "C" {
 // with |content| in decoded token strings.
 //
 // The pattern must not be empty and must be at least as long as the content
-// (shrinking only). This enables zero-allocation in-place transformation.
+// (shrinking only). A complete spelling can be compacted in place.
 // Real HuggingFace configs use patterns like "▁" (3 bytes) -> " " (1 byte).
 //
 // Returns IREE_STATUS_INVALID_ARGUMENT if pattern is empty or expanding.
 iree_status_t iree_tokenizer_decoder_replace_allocate(
     iree_string_view_t pattern, iree_string_view_t content,
+    iree_allocator_t allocator, iree_tokenizer_decoder_t** out_decoder);
+
+// A positional substitution deletes matches in the first logical string
+// when |omit_first| is true. Used for Metaspace prepend schemes.
+iree_status_t iree_tokenizer_decoder_replace_allocate_positional(
+    iree_string_view_t pattern, iree_string_view_t content, bool omit_first,
     iree_allocator_t allocator, iree_tokenizer_decoder_t** out_decoder);
 
 #ifdef __cplusplus

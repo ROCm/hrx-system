@@ -111,8 +111,7 @@ static iree_status_t iree_tokenizer_decoder_join_state_process(
       break;
     }
 
-    // Copy token to output. Use memmove - source and destination may overlap
-    // when used in sequence decoder (same buffer for input and output).
+    // Commit the separator and complete spelling together.
     if (token.size > 0) {
       memmove(output.data + bytes_written + separator, token.data, token.size);
     }
@@ -151,7 +150,7 @@ static const iree_tokenizer_decoder_vtable_t
         .state_process = iree_tokenizer_decoder_join_state_process,
         .state_finalize = iree_tokenizer_decoder_join_state_finalize,
         .state_has_pending = iree_tokenizer_decoder_join_state_has_pending,
-        .flags = IREE_TOKENIZER_DECODER_FLAG_SHRINKING,
+        .state_step = iree_tokenizer_decoder_copy_fragment,
 };
 
 static const iree_tokenizer_decoder_vtable_t
@@ -162,5 +161,4 @@ static const iree_tokenizer_decoder_vtable_t
         .state_process = iree_tokenizer_decoder_join_state_process,
         .state_finalize = iree_tokenizer_decoder_join_state_finalize,
         .state_has_pending = iree_tokenizer_decoder_join_state_has_pending,
-        .flags = IREE_TOKENIZER_DECODER_FLAG_NONE,
 };

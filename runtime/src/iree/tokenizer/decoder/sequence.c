@@ -26,13 +26,26 @@ typedef struct iree_tokenizer_decoder_sequence_t {
       child_state_offsets[IREE_TOKENIZER_DECODER_SEQUENCE_MAX_DEPTH];
 } iree_tokenizer_decoder_sequence_t;
 
+typedef struct iree_tokenizer_decoder_edge_t {
+  // Region of caller-owned state storing a suffix of one logical string.
+  char* data;
+  // Start of the suffix retained by the consumer.
+  uint16_t read;
+  // End of the bytes appended by the producer.
+  uint16_t write;
+  // The last byte ends the string. Can also mark an empty string.
+  bool ends_string;
+} iree_tokenizer_decoder_edge_t;
+
 typedef struct iree_tokenizer_decoder_sequence_state_t {
   // Streaming decoder prefix.
   iree_tokenizer_decoder_state_t base;
-  // Number of child states stored after this sequence prefix.
+  // Number of successfully initialized children, including during rollback.
   iree_host_size_t child_count;
-  // First child whose final output has not completely passed downstream.
+  // First child that has yet to accept end-of-stream.
   iree_host_size_t finalize_child;
+  // One retained edge between each pair of children.
+  iree_tokenizer_decoder_edge_t edges[];
 } iree_tokenizer_decoder_sequence_state_t;
 
 static const iree_tokenizer_decoder_vtable_t
@@ -61,18 +74,17 @@ iree_status_t iree_tokenizer_decoder_sequence_allocate(
         IREE_TOKENIZER_DECODER_SEQUENCE_MAX_DEPTH);
   }
 
-  // Validate all children are shrinking.
+  // A batched text sink cannot report logical string boundaries.
   for (iree_host_size_t i = 0; i < child_count; ++i) {
     if (!children[i]) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "sequence child %" PRIhsz " is NULL", i);
     }
-    if (!iree_any_bit_set(children[i]->vtable->flags,
-                          IREE_TOKENIZER_DECODER_FLAG_SHRINKING)) {
+    if (!children[i]->vtable->state_step) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
           "sequence child %" PRIhsz
-          " lacks SHRINKING flag; only shrinking decoders are supported",
+          " does not support composition of logical strings",
           i);
     }
   }
@@ -84,62 +96,25 @@ iree_status_t iree_tokenizer_decoder_sequence_allocate(
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_allocator_malloc(allocator, sizeof(*decoder), (void**)&decoder));
 
-  // Compute capabilities from children:
-  //   STATELESS = intersection (all children must be stateless).
-  //   STATELESS_EXCEPT_BYTE_TOKENS = promoted from any child that has it,
-  //     provided all other children are STATELESS. At most one child may have
-  //     this capability (ByteFallback); if any child has NONE, the result is
-  //     NONE.
-  //   STATELESS_EXCEPT_PARTIAL_UTF8 = same promotion rule as BYTE_TOKENS.
-  //   POSITION_SENSITIVE = union (any child position-sensitive).
+  // All prefix stages must preserve one independent spelling per ID.
+  // A terminal byte decoder can carry UTF-8 across IDs. Any subsequent
+  // transform needs the grouped output and must stay live.
   iree_tokenizer_decoder_capability_t capabilities =
       IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS;
   for (iree_host_size_t i = 0; i < child_count; ++i) {
-    iree_tokenizer_decoder_capability_t child_capabilities =
-        children[i]->capabilities;
-    if (iree_any_bit_set(child_capabilities,
-                         IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS)) {
-      // Fully stateless child — compatible with everything.
-    } else if (
-        iree_any_bit_set(
-            child_capabilities,
-            IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS_EXCEPT_BYTE_TOKENS)) {
-      // Promote sequence to STATELESS_EXCEPT_BYTE_TOKENS. Incompatible with
-      // PARTIAL_UTF8 (different decode-time dispatch mechanisms).
-      if (iree_any_bit_set(
-              capabilities,
-              IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS_EXCEPT_PARTIAL_UTF8)) {
-        capabilities = IREE_TOKENIZER_DECODER_CAPABILITY_NONE;
-        break;
-      }
-      capabilities &= ~IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS;
-      capabilities |=
-          IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS_EXCEPT_BYTE_TOKENS;
-    } else if (
-        iree_any_bit_set(
-            child_capabilities,
-            IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS_EXCEPT_PARTIAL_UTF8)) {
-      // Promote sequence to STATELESS_EXCEPT_PARTIAL_UTF8 (ByteLevel).
-      // Incompatible with BYTE_TOKENS.
-      if (iree_any_bit_set(
-              capabilities,
-              IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS_EXCEPT_BYTE_TOKENS)) {
-        capabilities = IREE_TOKENIZER_DECODER_CAPABILITY_NONE;
-        break;
-      }
-      capabilities &= ~IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS;
-      capabilities |=
-          IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS_EXCEPT_PARTIAL_UTF8;
-    } else {
-      // Child has NONE — entire sequence is not pre-decodable.
+    const iree_tokenizer_decoder_t* child = children[i];
+    if (child->vtable->state_step == iree_tokenizer_decoder_copy_fragment) {
+      continue;  // Identity.
+    }
+    if (!iree_any_bit_set(capabilities,
+                          IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS) ||
+        child->capabilities == IREE_TOKENIZER_DECODER_CAPABILITY_NONE) {
       capabilities = IREE_TOKENIZER_DECODER_CAPABILITY_NONE;
       break;
     }
-    if (iree_any_bit_set(
-            child_capabilities,
-            IREE_TOKENIZER_DECODER_CAPABILITY_POSITION_SENSITIVE)) {
-      capabilities |= IREE_TOKENIZER_DECODER_CAPABILITY_POSITION_SENSITIVE;
-    }
+    capabilities =
+        child->capabilities |
+        (capabilities & IREE_TOKENIZER_DECODER_CAPABILITY_POSITION_SENSITIVE);
   }
 
   // Reverse-mapping raw ByteLevel token text cannot retain a composed
@@ -154,17 +129,23 @@ iree_status_t iree_tokenizer_decoder_sequence_allocate(
 
   // Each child's byte extent may include a variable-sized tail. Derive
   // its aligned offset and the total allocation size in the same pass.
+  iree_host_size_t edge_bytes = 0;
   iree_struct_field_t fields[IREE_TOKENIZER_DECODER_SEQUENCE_MAX_DEPTH];
   for (iree_host_size_t i = 0; i < child_count; ++i) {
     decoder->children[i] = children[i];
+    if (i) {
+      edge_bytes += children[i]->input_capacity;
+    }
     fields[i] = (iree_struct_field_t)IREE_STRUCT_FIELD_ALIGNED(
         iree_tokenizer_decoder_state_size(children[i]), uint8_t,
         iree_max_align_t, &decoder->child_state_offsets[i]);
   }
   iree_host_size_t state_size = 0;
   iree_status_t status = iree_struct_layout_calculate(
-      sizeof(iree_tokenizer_decoder_sequence_state_t), fields, child_count,
-      &state_size);
+      sizeof(iree_tokenizer_decoder_sequence_state_t) +
+          (child_count - 1) * sizeof(iree_tokenizer_decoder_edge_t) +
+          edge_bytes,
+      fields, child_count, &state_size);
   if (!iree_status_is_ok(status)) {
     iree_allocator_free(allocator, decoder);
     IREE_RETURN_AND_END_ZONE(z0, status);
@@ -173,6 +154,7 @@ iree_status_t iree_tokenizer_decoder_sequence_allocate(
   iree_tokenizer_decoder_initialize(&decoder->base,
                                     &iree_tokenizer_decoder_sequence_vtable,
                                     state_size, capabilities);
+  decoder->base.input_capacity = children[0]->input_capacity;
   decoder->allocator = allocator;
   decoder->child_count = child_count;
   *out_decoder = &decoder->base;
@@ -206,20 +188,33 @@ static iree_status_t iree_tokenizer_decoder_sequence_state_initialize(
   iree_tokenizer_decoder_sequence_state_t* state =
       (iree_tokenizer_decoder_sequence_state_t*)storage;
 
-  memset(state, 0, sizeof(*state));
+  iree_host_size_t prefix_size =
+      sizeof(*state) + (decoder->child_count - 1) * sizeof(state->edges[0]);
+  memset(state, 0, prefix_size);
+  char* edge_data = (char*)storage + prefix_size;
   state->base.decoder = base_decoder;
-  state->child_count = decoder->child_count;
-
-  // Initialize each child state in the contiguous storage.
-  for (iree_host_size_t i = 0; i < decoder->child_count; ++i) {
+  *out_state = NULL;
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0;
+       i < decoder->child_count && iree_status_is_ok(status); ++i) {
+    if (i) {
+      state->edges[i - 1].data = edge_data;
+      edge_data += decoder->children[i]->input_capacity;
+    }
     void* child_storage = (uint8_t*)storage + decoder->child_state_offsets[i];
     iree_tokenizer_decoder_state_t* child_state = NULL;
-    IREE_RETURN_IF_ERROR(iree_tokenizer_decoder_state_initialize(
-        decoder->children[i], child_storage, &child_state));
+    status = iree_tokenizer_decoder_state_initialize(
+        decoder->children[i], child_storage, &child_state);
+    if (iree_status_is_ok(status)) {
+      ++state->child_count;
+    }
   }
-
-  *out_state = &state->base;
-  return iree_ok_status();
+  if (iree_status_is_ok(status)) {
+    *out_state = &state->base;
+  } else {
+    iree_tokenizer_decoder_state_deinitialize(&state->base);
+  }
+  return status;
 }
 
 static void iree_tokenizer_decoder_sequence_state_deinitialize(
@@ -246,103 +241,101 @@ iree_tokenizer_decoder_sequence_get_child_state(
                                            decoder->child_state_offsets[i]);
 }
 
-static iree_status_t iree_tokenizer_decoder_sequence_state_process(
-    iree_tokenizer_decoder_state_t* base_state,
-    iree_tokenizer_string_list_t token_strings,
-    iree_mutable_string_view_t output, iree_host_size_t* out_strings_consumed,
-    iree_host_size_t* out_bytes_written) {
+// Pump each consumer before its producer. An unresolved suffix can grow
+// on the edge until the consumer has enough lookahead. An end marker holds
+// back the next string and EOF until the consumer accepts it.
+static iree_status_t iree_tokenizer_decoder_sequence_step(
+    iree_tokenizer_decoder_state_t* base_state, iree_string_view_t input,
+    iree_tokenizer_decoder_boundary_t boundary,
+    iree_mutable_string_view_t output, iree_tokenizer_decoder_step_t* step) {
   iree_tokenizer_decoder_sequence_state_t* state =
       (iree_tokenizer_decoder_sequence_state_t*)base_state;
   const iree_tokenizer_decoder_sequence_t* decoder =
       (const iree_tokenizer_decoder_sequence_t*)base_state->decoder;
-
-  IREE_ASSERT(decoder->child_count >= 2);
-
-  // Step 1: First decoder processes full token batch -> output buffer.
-  iree_tokenizer_decoder_state_t* first_state =
-      iree_tokenizer_decoder_sequence_get_child_state(state, decoder, 0);
-  iree_host_size_t consumed = 0;
-  iree_host_size_t written = 0;
-  IREE_RETURN_IF_ERROR(iree_tokenizer_decoder_state_process(
-      first_state, token_strings, output, &consumed, &written));
-
-  // Step 2: Subsequent decoders transform output buffer in-place.
-  // Each sees the ENTIRE previous output as a single string.
-  for (iree_host_size_t i = 1; i < decoder->child_count; ++i) {
-    iree_tokenizer_decoder_state_t* child_state =
-        iree_tokenizer_decoder_sequence_get_child_state(state, decoder, i);
-
-    // View current output as single-string input.
-    iree_string_view_t intermediate =
-        iree_make_string_view(output.data, written);
-    iree_tokenizer_string_list_t input = {1, &intermediate};
-
-    // Transform in-place. Since all decoders are shrinking, new_written <=
-    // written.
-    iree_host_size_t dummy_consumed = 0;
-    iree_host_size_t new_written = 0;
-    IREE_RETURN_IF_ERROR(iree_tokenizer_decoder_state_process(
-        child_state, input, output, &dummy_consumed, &new_written));
-    written = new_written;
-  }
-
-  *out_strings_consumed = consumed;  // From first decoder only.
-  *out_bytes_written = written;
-  return iree_ok_status();
-}
-
-static iree_status_t iree_tokenizer_decoder_sequence_state_finalize(
-    iree_tokenizer_decoder_state_t* base_state,
-    iree_mutable_string_view_t output, iree_host_size_t* out_written) {
-  iree_tokenizer_decoder_sequence_state_t* state =
-      (iree_tokenizer_decoder_sequence_state_t*)base_state;
-  const iree_tokenizer_decoder_sequence_t* decoder =
-      (const iree_tokenizer_decoder_sequence_t*)base_state->decoder;
-
-  *out_written = 0;
   iree_status_t status = iree_ok_status();
-  bool made_progress = true;
-  while (iree_status_is_ok(status) && made_progress &&
-         state->finalize_child < decoder->child_count) {
-    iree_tokenizer_decoder_state_t* child_state =
-        iree_tokenizer_decoder_sequence_get_child_state(state, decoder,
-                                                        state->finalize_child);
-    iree_host_size_t written = 0;
-    status =
-        iree_tokenizer_decoder_state_finalize(child_state, output, &written);
-    const bool upstream_pending =
-        iree_tokenizer_decoder_state_has_pending(child_state);
-    made_progress = written > 0 || !upstream_pending;
-    if (written && iree_status_is_resource_exhausted(status)) {
-      // An exhausted child can still have emitted a valid prefix. Transform
-      // it before returning any bytes; shrinking may free credit to resume.
-      iree_status_ignore(status);
-      status = iree_ok_status();
-    }
+  bool progress = true;
+  while (iree_status_is_ok(status) && progress && !step->emitted_end) {
+    progress = false;
+    for (iree_host_size_t n = state->child_count;
+         n > state->finalize_child && iree_status_is_ok(status); --n) {
+      iree_host_size_t i = n - 1;
+      iree_tokenizer_decoder_edge_t* source = i ? &state->edges[i - 1] : NULL;
+      iree_tokenizer_decoder_edge_t* target =
+          n < state->child_count ? &state->edges[i] : NULL;
+      if (target && target->ends_string) {
+        continue;
+      }
 
-    // Final bytes have the same downstream consumers as ordinary bytes.
-    // Shrinking stages transform the emitted span in place before any later
-    // child is allowed to finish its own stream.
-    for (iree_host_size_t i = state->finalize_child + 1;
-         i < decoder->child_count && written && iree_status_is_ok(status);
-         ++i) {
-      iree_tokenizer_decoder_state_t* downstream_state =
+      iree_string_view_t bytes = input;
+      iree_tokenizer_decoder_boundary_t end = boundary;
+      if (source) {
+        bytes = iree_make_string_view(source->data + source->read,
+                                      source->write - source->read);
+        end = source->ends_string          ? IREE_TOKENIZER_DECODER_END_STRING
+              : i == state->finalize_child ? IREE_TOKENIZER_DECODER_END_STREAM
+                                           : IREE_TOKENIZER_DECODER_CONTINUE;
+      }
+      iree_mutable_string_view_t destination = output;
+      if (target) {
+        // Compact only to make room for the producer. Draining a long
+        // completed string a byte at a time never moves the remaining bytes.
+        const uint16_t capacity = decoder->children[n]->input_capacity;
+        if (target->read &&
+            capacity - target->write < IREE_TOKENIZER_DECODER_MIN_BUFFER_SIZE) {
+          target->write -= target->read;
+          memmove(target->data, target->data + target->read, target->write);
+          target->read = 0;
+        }
+        destination = iree_make_mutable_string_view(
+            target->data + target->write, capacity - target->write);
+      }
+      iree_tokenizer_decoder_state_t* child =
           iree_tokenizer_decoder_sequence_get_child_state(state, decoder, i);
-      const iree_string_view_t intermediate =
-          iree_make_string_view(output.data, written);
-      const iree_tokenizer_string_list_t input = {1, &intermediate};
-      iree_host_size_t consumed = 0;
-      iree_host_size_t transformed = 0;
-      status = iree_tokenizer_decoder_state_process(
-          downstream_state, input, output, &consumed, &transformed);
-      written = transformed;
+      iree_tokenizer_decoder_step_t result = {0};
+      status = child->decoder->vtable->state_step(child, bytes, end,
+                                                  destination, &result);
+      if (source) {
+        source->read += (uint16_t)result.consumed;
+        if (source->read == source->write) {
+          source->read = source->write = 0;
+        }
+        if (result.consumed_end) {
+          source->ends_string = false;
+        }
+      } else {
+        if (result.consumed) {
+          input.data += result.consumed;
+          input.size -= result.consumed;
+          step->consumed += result.consumed;
+        }
+        if (result.consumed_end && end == IREE_TOKENIZER_DECODER_END_STRING) {
+          step->consumed_end = true;
+          boundary = IREE_TOKENIZER_DECODER_CONTINUE;
+        }
+      }
+      if (result.consumed_end && end == IREE_TOKENIZER_DECODER_END_STREAM) {
+        ++state->finalize_child;
+      }
+      if (target) {
+        target->write += (uint16_t)result.written;
+        target->ends_string = result.emitted_end;
+      } else {
+        if (result.written) {
+          output.data += result.written;
+          output.size -= result.written;
+          step->written += result.written;
+        }
+        step->emitted_end = result.emitted_end;
+        if (step->emitted_end) {
+          break;
+        }
+      }
+      progress |= result.consumed || result.written || result.consumed_end ||
+                  result.emitted_end;
     }
-    output.data += written;
-    output.size -= written;
-    *out_written += written;
-    if (iree_status_is_ok(status) && !upstream_pending) {
-      ++state->finalize_child;
-    }
+  }
+  if (boundary == IREE_TOKENIZER_DECODER_END_STREAM) {
+    step->consumed_end = state->finalize_child == state->child_count;
   }
   return status;
 }
@@ -354,8 +347,11 @@ static bool iree_tokenizer_decoder_sequence_state_has_pending(
   const iree_tokenizer_decoder_sequence_t* decoder =
       (const iree_tokenizer_decoder_sequence_t*)base_state->decoder;
 
-  // Any child with pending data means the sequence has pending data.
+  // Accepted fragments can outlive the child that produced them.
   for (iree_host_size_t i = 0; i < decoder->child_count; ++i) {
+    if (i && (state->edges[i - 1].write || state->edges[i - 1].ends_string)) {
+      return true;
+    }
     const iree_tokenizer_decoder_state_t* child_state =
         (const iree_tokenizer_decoder_state_t*)((const uint8_t*)state +
                                                 decoder
@@ -373,8 +369,8 @@ static const iree_tokenizer_decoder_vtable_t
         .state_initialize = iree_tokenizer_decoder_sequence_state_initialize,
         .state_deinitialize =
             iree_tokenizer_decoder_sequence_state_deinitialize,
-        .state_process = iree_tokenizer_decoder_sequence_state_process,
-        .state_finalize = iree_tokenizer_decoder_sequence_state_finalize,
+        .state_process = iree_tokenizer_decoder_process_strings,
+        .state_finalize = iree_tokenizer_decoder_finalize_strings,
         .state_has_pending = iree_tokenizer_decoder_sequence_state_has_pending,
-        .flags = IREE_TOKENIZER_DECODER_FLAG_SHRINKING,
+        .state_step = iree_tokenizer_decoder_sequence_step,
 };

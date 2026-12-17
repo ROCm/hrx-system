@@ -40,7 +40,6 @@ typedef struct iree_tokenizer_decoder_wordpiece_state_t {
   bool is_first_token;
   // Per-token state (reset when token fully consumed).
   iree_tokenizer_decoder_wordpiece_phase_t phase;
-  iree_host_size_t copy_position;
 } iree_tokenizer_decoder_wordpiece_state_t;
 
 static const iree_tokenizer_decoder_vtable_t
@@ -114,7 +113,7 @@ static iree_status_t iree_tokenizer_decoder_wordpiece_state_initialize(
   // Initialize per-stream state.
   state->is_first_token = true;
   state->phase = IREE_TOKENIZER_DECODER_WORDPIECE_PHASE_TOKEN_START;
-  state->copy_position = 0;
+  state->base.token_offset = 0;
 
   *out_state = &state->base;
   return iree_ok_status();
@@ -203,21 +202,21 @@ static bool iree_tokenizer_decoder_wordpiece_process_token(
 
     // Transition to COPY_BYTES phase.
     state->phase = IREE_TOKENIZER_DECODER_WORDPIECE_PHASE_COPY_BYTES;
-    state->copy_position = effective_start;
+    state->base.token_offset = effective_start;
   }
 
   // Phase 2: COPY_BYTES - Copy remaining token bytes.
-  while (state->copy_position < token.size) {
+  while (state->base.token_offset < token.size) {
     if (*write_position >= output.size) {
-      return false;  // Buffer full, will resume at copy_position.
+      return false;  // Buffer full, will resume at token_offset.
     }
-    output.data[(*write_position)++] = token.data[state->copy_position++];
+    output.data[(*write_position)++] = token.data[state->base.token_offset++];
   }
 
   // Token fully consumed - reset for next token.
   state->is_first_token = false;
   state->phase = IREE_TOKENIZER_DECODER_WORDPIECE_PHASE_TOKEN_START;
-  state->copy_position = 0;
+  state->base.token_offset = 0;
   return true;
 }
 
@@ -275,6 +274,4 @@ static const iree_tokenizer_decoder_vtable_t
         .state_process = iree_tokenizer_decoder_wordpiece_state_process,
         .state_finalize = iree_tokenizer_decoder_wordpiece_state_finalize,
         .state_has_pending = iree_tokenizer_decoder_wordpiece_state_has_pending,
-        // No SHRINKING flag — WordPiece can expand output (space prepend).
-        .flags = 0,
 };

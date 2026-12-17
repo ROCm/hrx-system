@@ -57,18 +57,29 @@ static inline iree_tokenizer_string_list_t iree_tokenizer_string_list_empty(
 }
 
 //===----------------------------------------------------------------------===//
-// Decoder Flags
+// String boundaries inside a sequence
 //===----------------------------------------------------------------------===//
 
-// Flags declaring decoder transformation properties.
-// Used by Sequence decoder to validate children at construction time.
-typedef uint32_t iree_tokenizer_decoder_flags_t;
-enum iree_tokenizer_decoder_flags_e {
-  IREE_TOKENIZER_DECODER_FLAG_NONE = 0,
-  // Output byte count is always <= input byte count.
-  // Enables zero-allocation in-place transformation in Sequence decoder.
-  IREE_TOKENIZER_DECODER_FLAG_SHRINKING = 1u << 0,
-};
+// Follows the offered bytes. An empty fragment can still end a string.
+// Stream end is offered separately, after the last string is accepted.
+typedef enum iree_tokenizer_decoder_boundary_e {
+  IREE_TOKENIZER_DECODER_CONTINUE,
+  IREE_TOKENIZER_DECODER_END_STRING,
+  IREE_TOKENIZER_DECODER_END_STREAM,
+} iree_tokenizer_decoder_boundary_t;
+
+// One step can consume an input string without emitting one (CTC), join
+// strings (byte runs), or end a run before accepting the next string.
+typedef struct iree_tokenizer_decoder_step_t {
+  // Bytes accepted from the offered fragment.
+  iree_host_size_t consumed;
+  // Bytes appended to the current output string.
+  iree_host_size_t written;
+  // Accepted the boundary following all input bytes.
+  bool consumed_end;
+  // The last output byte, if any, ends one logical string.
+  bool emitted_end;
+} iree_tokenizer_decoder_step_t;
 
 //===----------------------------------------------------------------------===//
 // Decoder Capabilities (for pre-decode optimization)
@@ -117,13 +128,20 @@ struct iree_tokenizer_decoder_t {
   const iree_tokenizer_decoder_vtable_t* vtable;  // Must be at offset 0.
   // Size of state struct, cached at creation.
   iree_host_size_t state_size;
-  iree_tokenizer_decoder_capability_t capabilities;  // Pre-decode properties.
+  // Which transformations commute with per-vocabulary-ID lookup.
+  iree_tokenizer_decoder_capability_t capabilities;
+  // Incoming fragment buffer size in bytes, including room for lookahead
+  // and one complete scalar. Only used by a preceding sequence stage.
+  uint16_t input_capacity;
 };
 
 // Base streaming state structure. All concrete state types embed this at
 // offset 0. The decoder back-pointer enables vtable dispatch from state.
 struct iree_tokenizer_decoder_state_t {
+  // Immutable decoder implementing this stream.
   const iree_tokenizer_decoder_t* decoder;
+  // First unaccepted byte of the token resubmitted to the batch interface.
+  iree_host_size_t token_offset;
 };
 
 //===----------------------------------------------------------------------===//
@@ -152,8 +170,34 @@ struct iree_tokenizer_decoder_vtable_t {
                                   iree_mutable_string_view_t output,
                                   iree_host_size_t* out_written);
   bool (*state_has_pending)(const iree_tokenizer_decoder_state_t* state);
-  iree_tokenizer_decoder_flags_t flags;
+  // Optional composition interface. The caller initializes *step to zero
+  // and retains unaccepted bytes and boundaries until the next step. Output
+  // never aliases input. A short fragment can be extended for lookahead.
+  iree_status_t (*state_step)(iree_tokenizer_decoder_state_t* state,
+                              iree_string_view_t input,
+                              iree_tokenizer_decoder_boundary_t boundary,
+                              iree_mutable_string_view_t output,
+                              iree_tokenizer_decoder_step_t* step);
 };
+
+// Copies the remaining bytes of a fragment. Propagates a string boundary
+// even if a prefix transform consumed all of the input.
+iree_status_t iree_tokenizer_decoder_copy_fragment(
+    iree_tokenizer_decoder_state_t* state, iree_string_view_t input,
+    iree_tokenizer_decoder_boundary_t boundary,
+    iree_mutable_string_view_t output, iree_tokenizer_decoder_step_t* step);
+
+// Batch adapter for decoders implemented in terms of string fragments.
+iree_status_t iree_tokenizer_decoder_process_strings(
+    iree_tokenizer_decoder_state_t* state,
+    iree_tokenizer_string_list_t token_strings,
+    iree_mutable_string_view_t output, iree_host_size_t* out_strings_consumed,
+    iree_host_size_t* out_bytes_written);
+
+// Finishes the stream, including remaining output strings of a sequence.
+iree_status_t iree_tokenizer_decoder_finalize_strings(
+    iree_tokenizer_decoder_state_t* state, iree_mutable_string_view_t output,
+    iree_host_size_t* out_written);
 
 //===----------------------------------------------------------------------===//
 // Decoder Public API

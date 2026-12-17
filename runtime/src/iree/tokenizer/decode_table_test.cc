@@ -4,8 +4,9 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Exercises cached token forms through complete and incremental tokenizer use.
+// Exercises cached and live token forms through the same public decode API.
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "iree/base/api.h"
@@ -21,7 +22,12 @@
 namespace iree::tokenizer {
 namespace {
 
-enum class DecoderKind { Metaspace, WordPiece, MetaspaceByteFallback };
+enum class DecoderKind {
+  Metaspace,
+  WordPiece,
+  MetaspaceByteFallback,
+  ByteFallbackMetaspace,
+};
 
 testing::TokenizerPtr BuildTokenizer(DecoderKind kind) {
   testing::ScopedVocabBuilder vocabulary;
@@ -51,11 +57,15 @@ testing::TokenizerPtr BuildTokenizer(DecoderKind kind) {
     IREE_CHECK_OK(iree_tokenizer_decoder_metaspace_allocate(
         0x2581, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
         iree_allocator_system(), &decoder));
-    if (kind == DecoderKind::MetaspaceByteFallback) {
+    if (kind == DecoderKind::MetaspaceByteFallback ||
+        kind == DecoderKind::ByteFallbackMetaspace) {
       iree_tokenizer_decoder_t* byte_fallback = nullptr;
       IREE_CHECK_OK(iree_tokenizer_decoder_byte_fallback_allocate(
           iree_allocator_system(), &byte_fallback));
       iree_tokenizer_decoder_t* children[] = {decoder, byte_fallback};
+      if (kind == DecoderKind::ByteFallbackMetaspace) {
+        std::swap(children[0], children[1]);
+      }
       IREE_CHECK_OK(iree_tokenizer_decoder_sequence_allocate(
           children, IREE_ARRAYSIZE(children), iree_allocator_system(),
           &decoder));
@@ -159,6 +169,33 @@ TEST(DecodeTableTest, MissingVocabularySlotsDoNotConsumeFirstPosition) {
   auto wordpiece = BuildTokenizer(DecoderKind::WordPiece);
   CheckDecode(wordpiece.get(), {24, 4}, "##ing");
   CheckDecode(wordpiece.get(), {5, 24, 5}, "word word");
+}
+
+TEST(DecodeTableTest, LiveByteRunsDistinguishAbsentAndEmptyStrings) {
+  auto tokenizer = BuildTokenizer(DecoderKind::ByteFallbackMetaspace);
+  CheckDecode(tokenizer.get(), {-1, 24, 26, 2}, "a");
+  CheckDecode(tokenizer.get(), {8, 24, 6, 9, 2}, "³ a",
+              IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS);
+  CheckDecode(tokenizer.get(), {8, 0, 9, 2}, "�� a");
+  CheckDecode(tokenizer.get(), {0, 2}, " a");
+}
+
+TEST(DecodeTableTest, EmptyFeedDrainsAcceptedBytesBeforeEndOfStream) {
+  auto tokenizer = BuildTokenizer(DecoderKind::ByteFallbackMetaspace);
+  IREE_ASSERT_OK_AND_ASSIGN(
+      auto state, testing::DecodeStateStorage::Allocate(tokenizer.get(), 0));
+  const int32_t id = 5;  // "word"
+  char output[4];
+  iree_host_size_t consumed, written;
+  IREE_ASSERT_OK(iree_tokenizer_decode_state_feed(
+      state.state(), {1, &id}, {output, 1}, &consumed, &written));
+  ASSERT_EQ(consumed, 1u);
+  ASSERT_EQ(written, 1u);
+  IREE_ASSERT_OK(iree_tokenizer_decode_state_feed(
+      state.state(), {0, nullptr}, {output + 1, 3}, &consumed, &written));
+  EXPECT_EQ(consumed, 0u);
+  ASSERT_EQ(written, 3u);
+  EXPECT_EQ(std::string(output, 4), "word");
 }
 
 TEST(DecodeTableTest, FirstBytesUseUtf8Accumulator) {

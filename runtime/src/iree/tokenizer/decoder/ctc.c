@@ -251,6 +251,8 @@ iree_status_t iree_tokenizer_decoder_ctc_allocate(
                                     &iree_tokenizer_decoder_ctc_vtable,
                                     sizeof(iree_tokenizer_decoder_ctc_state_t),
                                     IREE_TOKENIZER_DECODER_CAPABILITY_NONE);
+  decoder->base.input_capacity = IREE_TOKENIZER_DECODER_CTC_MAX_TOKEN_SIZE +
+                                 IREE_TOKENIZER_DECODER_MIN_BUFFER_SIZE;
   decoder->allocator = allocator;
 
   memcpy(decoder->pad_token, pad_token.data, pad_token.size);
@@ -304,97 +306,49 @@ static void iree_tokenizer_decoder_ctc_state_deinitialize(
 // Processing
 //===----------------------------------------------------------------------===//
 
-static iree_status_t iree_tokenizer_decoder_ctc_state_process(
-    iree_tokenizer_decoder_state_t* base_state,
-    iree_tokenizer_string_list_t token_strings,
-    iree_mutable_string_view_t output, iree_host_size_t* out_strings_consumed,
-    iree_host_size_t* out_bytes_written) {
-  iree_tokenizer_decoder_ctc_state_t* state =
-      (iree_tokenizer_decoder_ctc_state_t*)base_state;
-
-  iree_host_size_t strings_consumed = 0;
-  iree_host_size_t bytes_written = 0;
-
-  // Drain any pending output from previous call.
-  if (state->pending_length > state->pending_written) {
-    bytes_written += iree_tokenizer_decoder_ctc_drain_pending(state, &output);
-    if (state->pending_length > state->pending_written) {
-      *out_strings_consumed = 0;
-      *out_bytes_written = bytes_written;
-      return iree_ok_status();
-    }
-  }
-
-  for (iree_host_size_t i = 0; i < token_strings.count; ++i) {
-    iree_string_view_t token = token_strings.values[i];
-
-    if (token.size > IREE_TOKENIZER_DECODER_CTC_MAX_TOKEN_SIZE) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "token exceeds max size %" PRIhsz, token.size);
-    }
-
-    // Check for dedup.
-    if (state->prev_token_length > 0 &&
-        state->prev_token_length == token.size &&
-        memcmp(state->prev_token, token.data, token.size) == 0) {
-      strings_consumed++;
-      continue;
-    }
-
-    // Different token - emit prev_token first.
-    bytes_written += iree_tokenizer_decoder_ctc_emit_prev_token(state, &output);
-
-    // Empty and pad tokens end a run without starting another.
-    if (token.size != 0 &&
-        (token.size != state->pad_token_length ||
-         memcmp(token.data, state->pad_token, token.size) != 0)) {
-      memcpy(state->prev_token, token.data, token.size);
-      state->prev_token_length = token.size;
-    }
-
-    strings_consumed++;
-
-    // If emit buffered data in pending, stop to let caller drain.
-    if (state->pending_length > 0) {
-      break;
-    }
-  }
-
-  *out_strings_consumed = strings_consumed;
-  *out_bytes_written = bytes_written;
-  return iree_ok_status();
-}
-
-static iree_status_t iree_tokenizer_decoder_ctc_state_finalize(
-    iree_tokenizer_decoder_state_t* base_state,
-    iree_mutable_string_view_t output, iree_host_size_t* out_written) {
-  iree_tokenizer_decoder_ctc_state_t* state =
-      (iree_tokenizer_decoder_ctc_state_t*)base_state;
-
-  iree_host_size_t bytes_written = 0;
-
-  // Drain pending output.
-  if (state->pending_length > state->pending_written) {
-    bytes_written += iree_tokenizer_decoder_ctc_drain_pending(state, &output);
-    if (state->pending_length > state->pending_written) {
-      *out_written = bytes_written;
-      return iree_ok_status();
-    }
-  }
-
-  // Emit final prev_token.
-  bytes_written += iree_tokenizer_decoder_ctc_emit_prev_token(state, &output);
-
-  *out_written = bytes_written;
-  return iree_ok_status();
-}
-
 static bool iree_tokenizer_decoder_ctc_state_has_pending(
     const iree_tokenizer_decoder_state_t* base_state) {
   const iree_tokenizer_decoder_ctc_state_t* state =
       (const iree_tokenizer_decoder_ctc_state_t*)base_state;
   return (state->pending_length > state->pending_written) ||
          (state->prev_token_length > 0);
+}
+
+// Deduplication compares complete input strings. A filtered or duplicate
+// input contributes no downstream boundary. A short write of the previous
+// token retains its end until the final byte is drained.
+static iree_status_t iree_tokenizer_decoder_ctc_step(
+    iree_tokenizer_decoder_state_t* base_state, iree_string_view_t input,
+    iree_tokenizer_decoder_boundary_t boundary,
+    iree_mutable_string_view_t output, iree_tokenizer_decoder_step_t* step) {
+  iree_tokenizer_decoder_ctc_state_t* state =
+      (iree_tokenizer_decoder_ctc_state_t*)base_state;
+  if (state->pending_length) {
+    step->written = iree_tokenizer_decoder_ctc_drain_pending(state, &output);
+  } else if (boundary == IREE_TOKENIZER_DECODER_END_STREAM) {
+    step->written = iree_tokenizer_decoder_ctc_emit_prev_token(state, &output);
+    step->consumed_end = !state->pending_length;
+  } else if (input.size > IREE_TOKENIZER_DECODER_CTC_MAX_TOKEN_SIZE) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "CTC token exceeds %d bytes",
+                            IREE_TOKENIZER_DECODER_CTC_MAX_TOKEN_SIZE);
+  } else if (boundary == IREE_TOKENIZER_DECODER_END_STRING) {
+    step->consumed = input.size;
+    step->consumed_end = true;
+    if (input.size && input.size == state->prev_token_length &&
+        memcmp(input.data, state->prev_token, input.size) == 0) {
+      return iree_ok_status();
+    }
+    step->written = iree_tokenizer_decoder_ctc_emit_prev_token(state, &output);
+    // Empty and pad strings end a run without starting another.
+    if (input.size && (input.size != state->pad_token_length ||
+                       memcmp(input.data, state->pad_token, input.size) != 0)) {
+      memcpy(state->prev_token, input.data, input.size);
+      state->prev_token_length = input.size;
+    }
+  }
+  step->emitted_end = step->written && !state->pending_length;
+  return iree_ok_status();
 }
 
 //===----------------------------------------------------------------------===//
@@ -406,8 +360,8 @@ static const iree_tokenizer_decoder_vtable_t iree_tokenizer_decoder_ctc_vtable =
         .destroy = iree_tokenizer_decoder_ctc_destroy,
         .state_initialize = iree_tokenizer_decoder_ctc_state_initialize,
         .state_deinitialize = iree_tokenizer_decoder_ctc_state_deinitialize,
-        .state_process = iree_tokenizer_decoder_ctc_state_process,
-        .state_finalize = iree_tokenizer_decoder_ctc_state_finalize,
+        .state_process = iree_tokenizer_decoder_process_strings,
+        .state_finalize = iree_tokenizer_decoder_finalize_strings,
         .state_has_pending = iree_tokenizer_decoder_ctc_state_has_pending,
-        .flags = IREE_TOKENIZER_DECODER_FLAG_SHRINKING,
+        .state_step = iree_tokenizer_decoder_ctc_step,
 };
