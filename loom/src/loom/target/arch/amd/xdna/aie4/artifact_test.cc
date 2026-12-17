@@ -1580,6 +1580,47 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   EXPECT_EQ(field.maximum_value, (UINT64_C(1) << 57) - kSpan);
 }
 
+// The largest segment must fit at every selected origin. Concatenation
+// occurs on the stream, so the binding need only cover one such span.
+TEST_F(ControllerTest, BindsEverySegmentAtTheSameWideOrigin) {
+  const std::string source = std::string(kTarget) + R"(@segments() asm {
+  program.run @tile, 0, 2
+  fifo.load.segments 0, 4294967296, 0, 16 {binding_stride = 16, capacity = 16, free_lock = 0, period = 2, records = 16, tile_stride = 16, value_column = 1, value_row = 3, value_offset = 8, value_maximum = 4294967292, value_stride = 8}
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  %take = mov.r.long -16
+  acq %take, 49
+  %give = mov.r.long 16
+  rel %give, 48
+  return
+}
+)";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
+  bool emitted = false;
+  IREE_ASSERT_OK(
+      Compile(module.get(), {}, nullptr, iree_allocator_system(), &emitted));
+  ASSERT_TRUE(emitted);
+  const auto target = iree_hal_amd_xdna_image_target_aie4(3, 6);
+  IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
+      artifact_.contents, &target, iree_allocator_system(), &image_));
+  const auto* tables = iree_hal_amd_xdna_image_tables(image_);
+  const auto& entry = tables->entries[0];
+  ASSERT_EQ(entry.binding_count, 1u);
+  ASSERT_EQ(entry.dynamic_relocation_count, 8u);
+  constexpr uint64_t kOrigin = UINT64_C(1) << 32;
+  constexpr uint64_t kSpan = kOrigin - 4 + 32;
+  EXPECT_EQ(tables->bindings[entry.first_binding].minimum_byte_length,
+            kOrigin + kSpan);
+  for (uint32_t i = 0; i < entry.dynamic_relocation_count; ++i) {
+    const auto& field = tables->relocations[entry.first_dynamic_relocation + i];
+    EXPECT_EQ(field.addend, static_cast<int64_t>(kOrigin));
+    EXPECT_EQ(field.maximum_value, (UINT64_C(1) << 57) - kSpan);
+  }
+}
+
 TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
   const std::string run = "program.run @tile, 0, 2\n";
   const auto load = [](uint32_t free_lock, uint32_t slots = 2,
@@ -1617,6 +1658,12 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
   };
   const std::string pair = "program.group 2\n" + run;
   const std::string next = "program.run @tile, 0, 3\n";
+  const std::string segments =
+      run +
+      "fifo.load.segments 0, 0, 0, 16 {capacity = 2, free_lock = 0, "
+      "period = 2, tile_stride = 16, binding_stride = 16, "
+      "value_column = 1, value_row = 2, value_maximum = 1024, "
+      "value_stride = 8, ";
   const std::string receive =
       "fifo.receive 0, 0 {capacity = 1, free_lock = 0, tile_stride = 16}\n";
   const std::string interleave =
@@ -1651,6 +1698,13 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            run + indexed(2, 2),           // Split word.
            run + indexed(2, 128 * 1024),  // Outside compute SRAM.
            run + indexed(2, 0, (UINT64_C(1) << 57) - 32),
+           segments + "records = 34, value_offset = 0}\n",
+           segments + "records = 8, value_offset = 131048}\n",
+           segments + "records = 8, value_offset = 0, words_stride = 8}\n",
+           segments + "records = 8, value_offset = 0, words_offset = 4, "
+                      "words_stride = 2}\n",
+           segments + "records = 8, value_offset = 0, words_offset = 131052, "
+                      "words_stride = 8}\n",
            window + "window_stride = 64, word_d0_wrap = 2, word_d1_step = 8}\n",
            window + "window_count = 3, window_periods = 2}\n",
            window +

@@ -234,7 +234,8 @@ static const loom_xdna_tile_facts_t kTiles[] = {
              .wrap_bits = 12,
              .iteration_bits = 6,
              .transfer_length_granularity = 4,
-             .buffer_descriptor_count = 32,
+             .buffer_descriptor_count =
+                 LOOM_AIE4_SHIM_POOLS * LOOM_AIE4_SHIM_POOL_SLOTS,
              .feature_bits = LOOM_XDNA_DMA_FEATURE_UNIT_INNER_STEP |
                              LOOM_XDNA_DMA_FEATURE_LITERAL_STEP}},
     {.kind = LOOM_XDNA_TILE_KIND_MEMORY,

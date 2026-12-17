@@ -1,0 +1,52 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#ifndef LOOM_TARGET_ARCH_AMD_XDNA_AIE4_SHIM_H_
+#define LOOM_TARGET_ARCH_AMD_XDNA_AIE4_SHIM_H_
+
+#include "loom/ir/module.h"
+#include "loom/target/arch/amd/xdna/aie4/layout.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Resident data read by the controller when installing a shim task.
+typedef struct loom_aie4_shim_index_t {
+  // Array address of a displacement word, zero for a fixed binding origin.
+  uint32_t offset_address;
+  // Distance between successive displacement words.
+  uint32_t offset_stride;
+  // Array address of the first segment length, zero for full segments.
+  uint32_t words_address;
+  // Distance between successive length words.
+  uint32_t words_stride;
+  // Descriptors in a shim chain. Zero for ordinary traversals.
+  uint8_t segments;
+} loom_aie4_shim_index_t;
+
+// Converts an explicit Low traversal into native address dimensions. Returns
+// the unmet target requirement or an empty view on success.
+iree_string_view_t loom_aie4_plan_shim(
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_xdna_dma_facts_t* shim, uint64_t external, uint32_t length,
+    uint32_t period, uint32_t stride, uint64_t records,
+    loom_aie4_shim_task_t* task, uint64_t* out_replays);
+
+// Resolves the displacement fields for an indexed FIFO. For a list each
+// period gets its own descriptor, optionally shortened by a resident count.
+// The binding span includes the largest possible displacement.
+iree_string_view_t loom_aie4_plan_index(
+    const loom_xdna_array_family_t* family, const loom_op_t* op,
+    const loom_xdna_dma_facts_t* shim, uint64_t external, uint32_t length,
+    uint32_t period, uint32_t stride, uint64_t records, bool segmented,
+    loom_aie4_shim_task_t* task, loom_aie4_shim_index_t* index);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif
+
+#endif  // LOOM_TARGET_ARCH_AMD_XDNA_AIE4_SHIM_H_

@@ -86,6 +86,7 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "matrix_tile_update",
         "packed_float_remainder",
         "scalar_conversion",
+        "segmented_streams",
         "serial_streams",
         "source_owned_accumulation",
         "vector_lanes",

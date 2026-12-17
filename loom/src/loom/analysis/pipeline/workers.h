@@ -175,7 +175,8 @@ typedef struct loom_pipeline_transport_phase_t {
   const loom_channel_plan_action_t* completion;
   // Canonical movement site executed throughout this sequence.
   const loom_kernel_async_transfer_t* transfer;
-  // Number of completed transfers within each enclosing lifetime.
+  // Number of completed transfers within each enclosing lifetime, or the
+  // upper bound when an indexed transport retains a loaded limit.
   uint64_t transfers;
   // Inner period in records. Zero denotes an affine prefix with a captured
   // length and no address wrap. A fixed period divides the executed count.
@@ -196,9 +197,19 @@ typedef struct loom_pipeline_transport_phase_t {
   uint16_t scope;
 } loom_pipeline_transport_phase_t;
 
-// A scalar load from an immutable record supplies the byte displacement
-// for a complete FIFO transfer. Targets unable to source the displacement
-// in hardware keep the instruction worker, including the original load.
+// A field of a scalar or regularly spaced entries in one borrowed record.
+typedef struct loom_pipeline_transport_field_t {
+  // Byte location of the first value within the borrowed record.
+  int64_t offset;
+  // Distance between successive loads of this field, in bytes.
+  int64_t stride;
+  // Scalar width in bytes. Zero denotes an absent field.
+  uint32_t width;
+} loom_pipeline_transport_field_t;
+
+// Each displacement starts a FIFO traversal. A second field can supply its
+// exclusive loop bound. Targets without a hardware realization execute the
+// transfer worker, including its original loads.
 typedef struct loom_pipeline_indexed_transport_t {
   // Record progression relative to the loaded displacement.
   loom_pipeline_transport_phase_t phase;
@@ -206,10 +217,14 @@ typedef struct loom_pipeline_indexed_transport_t {
   const loom_channel_plan_action_t* acquisition;
   // Scalar load supplying the displacement before the first record.
   const loom_op_t* load;
-  // Byte location of the integer within the borrowed record.
-  int64_t byte_offset;
-  // Width of the loaded integer in bytes.
-  int64_t byte_length;
+  // Byte displacement of each independent traversal.
+  loom_pipeline_transport_field_t displacement;
+  // Optional loaded upper bound of the innermost counted loop.
+  loom_pipeline_transport_field_t limit;
+  // Units in the loaded bound consumed by one FIFO record.
+  uint64_t step;
+  // Exact number of displacement fields visited by the worker.
+  uint64_t segments;
   // Inclusive lower bound on the displacement in the address expression.
   int64_t minimum;
   // Inclusive upper bound on the displacement in the address expression.
