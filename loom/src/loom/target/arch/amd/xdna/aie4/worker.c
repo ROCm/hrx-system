@@ -18,6 +18,7 @@
 #include "loom/target/arch/amd/xdna/aie/bundle.h"
 #include "loom/target/arch/amd/xdna/aie/instruction.h"
 #include "loom/target/arch/amd/xdna/aie/loop_issue.h"
+#include "loom/target/arch/amd/xdna/aie/program_capacity.h"
 #include "loom/target/arch/amd/xdna/aie/spill.h"
 #include "loom/target/arch/amd/xdna/aie4/call_abi.h"
 #include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
@@ -1164,9 +1165,8 @@ static iree_status_t loom_aie4_layout_function(
       return loom_aie4_layout_function(request, function, frame, memory, false,
                                        frame_arena, native);
     }
-    return loom_aie4_bad_worker(
-        request, function,
-        IREE_SV("a worker that fits in tile program memory"));
+    return loom_aie_report_program_overflow(
+        request->module, function, size, capacity, request->diagnostic_emitter);
   }
   native->blocks = blocks;
   native->block_count = block_count;
@@ -1543,15 +1543,15 @@ static iree_status_t loom_aie4_emit_linked_worker(
         return iree_ok_status();
       }
     }
+    // At most UINT16_MAX functions of at most 32 KiB each fit in this sum.
     for (uint16_t i = 0; i < count; ++i) {
-      if (link->functions[i].length > memory->program_capacity - length) {
-        return loom_aie4_bad_worker(
-            request, run,
-            IREE_SV(
-                "a worker and its helpers that fit in tile program memory"));
-      }
       link->functions[i].address = length;
       length += link->functions[i].length;
+    }
+    if (length > memory->program_capacity) {
+      return loom_aie_report_program_overflow(
+          request->module, request->module->symbols.entries[symbol].defining_op,
+          length, memory->program_capacity, request->diagnostic_emitter);
     }
   } else {
     IREE_RETURN_IF_ERROR(loom_aie4_prepare_function(request, sources, run,

@@ -16,10 +16,10 @@
 #include "loom/codegen/low/schedule/diagnostics.h"
 #include "loom/codegen/low/schedule/run.h"
 #include "loom/ops/low/ops.h"
+#include "loom/target/arch/amd/xdna/aie/program_capacity.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/configuration_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/configuration_report.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/configuration_storage.h"
-#include "loom/target/arch/amd/xdna/aie2p/emit/program_capacity.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/program_catalog.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/program_compile.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/program_replacement.h"
@@ -1144,11 +1144,10 @@ static iree_status_t loom_aie2p_configuration_place_workers(
         if (provisional) {
           return iree_ok_status();
         }
-        bool admitted = false;
-        IREE_RETURN_IF_ERROR(loom_aie2p_program_capacity_admit(
+        IREE_RETURN_IF_ERROR(loom_aie_report_program_overflow(
             request->module, load->source->function_op,
             program->contribution.realization.code.byte_length,
-            request->diagnostic_emitter, &admitted));
+            facts->memory.program_capacity, request->diagnostic_emitter));
         ++plan->error_count;
         return iree_ok_status();
       }
@@ -1199,11 +1198,10 @@ static iree_status_t loom_aie2p_configuration_place_workers(
       }
       if (program_layout->byte_length > facts->memory.program_capacity) {
         if (!provisional) {
-          bool admitted = false;
-          IREE_RETURN_IF_ERROR(loom_aie2p_program_capacity_admit(
+          IREE_RETURN_IF_ERROR(loom_aie_report_program_overflow(
               request->module, load->source->function_op,
-              program_layout->byte_length, request->diagnostic_emitter,
-              &admitted));
+              program_layout->byte_length, facts->memory.program_capacity,
+              request->diagnostic_emitter));
           ++plan->error_count;
         }
         return iree_ok_status();

@@ -10,11 +10,12 @@
 #include "loom/codegen/low/frame.h"
 #include "loom/error/error_catalog.h"
 #include "loom/ops/low/ops.h"
+#include "loom/target/arch/amd/xdna/aie/program_capacity.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/low_registry.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/bundle_plan.h"
-#include "loom/target/arch/amd/xdna/aie2p/emit/program_capacity.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/spill.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/stack_frame.h"
+#include "loom/target/arch/amd/xdna/aie2p/machine/machine.h"
 #include "loom/target/reporting/low.h"
 
 // Uses the scheduler's retained call inventory. A call-bearing frame is
@@ -218,17 +219,18 @@ iree_status_t loom_aie2p_leaf_compile(
     loom_target_compile_report_record_emission_breakdown(
         options->compile_report, &emission_breakdown);
   }
-  bool capacity_admitted = false;
-  if (iree_status_is_ok(status) && program_planned) {
-    status = loom_aie2p_program_capacity_admit(
+  if (iree_status_is_ok(status) && program_planned &&
+      program_plan.encoded_byte_length > LOOM_AIE2P_CORE_PROGRAM_MEMORY_SIZE) {
+    program_planned = false;
+    status = loom_aie_report_program_overflow(
         module, function_op, program_plan.encoded_byte_length,
-        options->diagnostic_emitter, &capacity_admitted);
+        LOOM_AIE2P_CORE_PROGRAM_MEMORY_SIZE, options->diagnostic_emitter);
   }
-  if (iree_status_is_ok(status) && program_planned && capacity_admitted) {
+  if (iree_status_is_ok(status) && program_planned) {
     status =
         loom_aie2p_leaf_object_emit(&program_plan, arena, out_contribution);
   }
-  if (iree_status_is_ok(status) && program_planned && capacity_admitted) {
+  if (iree_status_is_ok(status) && program_planned) {
     out_contribution->issue = issue;
     *out_compiled = true;
   }

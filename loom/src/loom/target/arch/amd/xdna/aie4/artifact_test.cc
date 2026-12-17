@@ -1440,6 +1440,52 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   }
 }
 
+// Each call and its delay slots span one aligned fetch. The entry tail and
+// empty helper take one fetch each. Exercise the last usable group, then
+// overflow first in the linked helper and finally in the entry alone.
+TEST_F(ControllerTest, KeepsLinkedCodeBelowTheInstructionFetchReserve) {
+  constexpr uint32_t kCodeBytes = 0x7f00;
+  constexpr uint32_t kCalls = kCodeBytes / LOOM_AIE4_FETCH_BYTES - 2;
+  std::string source = std::string(kTarget) + R"(@execute() asm {
+  program.run @tile, 0, 2
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) @helper() asm {
+  return
+}
+low.func.def target<amd.xdna.aie4.core>(@core) @tile() asm {
+)";
+  for (uint32_t i = 0; i < kCalls; ++i) {
+    source += "  low.func.call @helper() : ()\n";
+  }
+  for (uint32_t extra = 0; extra < 3; ++extra) {
+    SCOPED_TRACE(extra);
+    const std::string program = source + "  return\n}\n";
+    ModulePtr module;
+    IREE_ASSERT_OK(
+        ParseModule(iree_make_cstring_view(program.c_str()), &module));
+    DiagnosticEmissionCapture capture;
+    bool emitted = false;
+    IREE_ASSERT_OK(Compile(module.get(), capture.emitter(), nullptr,
+                           iree_allocator_system(), &emitted));
+    if (extra == 0) {
+      ASSERT_TRUE(emitted);
+      loom_target_emit_artifact_release(&artifact_);
+    } else {
+      EXPECT_FALSE(emitted);
+      ASSERT_EQ(capture.emissions.size(), 1u);
+      const auto& rejection = capture.emissions.front();
+      EXPECT_EQ(rejection.error, LOOM_ERR_XDNA_058);
+      EXPECT_EQ(rejection.string_params, std::vector<std::string>{"tile"});
+      EXPECT_EQ(rejection.u64_params,
+                (std::vector<uint64_t>{kCodeBytes + LOOM_AIE4_FETCH_BYTES,
+                                       kCodeBytes}));
+    }
+    source += "  low.func.call @helper() : ()\n";
+  }
+}
+
 // Each reachable helper has one statically placed frame. A recursive helper
 // would overwrite its own saved link and private storage on its second entry.
 TEST_F(ControllerTest, DiagnosesRecursiveHelperAtItsDefinition) {

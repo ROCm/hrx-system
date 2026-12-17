@@ -205,6 +205,8 @@ static const loom_xdna_dma_channel_t kChannels[] = {
 enum {
   AIE4_LOCAL_ADDRESS = 0xe0000,
   AIE4_LOCAL_CAPACITY = LOOM_AIE4_CORE_BANK_BYTES * LOOM_AIE4_CORE_BANK_COUNT,
+  // A core executing near the top of PM can fault on instruction fetch.
+  AIE4_PROGRAM_CAPACITY = 32 * 1024 - 256,
 };
 
 static const loom_xdna_address_window_t kWindows[] = {
@@ -271,7 +273,7 @@ static const loom_xdna_tile_facts_t kTiles[] = {
                 .bank_count = LOOM_AIE4_CORE_BANK_COUNT,
                 .vector_alignment = 64,
                 .accumulator_alignment = 128,
-                .program_capacity = 32 * 1024,
+                .program_capacity = AIE4_PROGRAM_CAPACITY,
                 .program_configuration_offset = 0x80000},
      .dma = {.stream_port = LOOM_XDNA_STREAM_PORT_DMA,
              .channel_counts = {LOOM_AIE4_CORE_SENDERS,
