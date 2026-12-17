@@ -1102,8 +1102,14 @@ static void loom_runtime_memory_operation_complete(
   operation->keep_backing = operation->releasing
                                 ? !iree_status_is_ok(operation->mapping_status)
                                 : first_ok;
-  iree_status_t status =
-      iree_status_join(operation->source_status, operation->mapping_status);
+  iree_status_t status = operation->source_status;
+  if (!first_ok && !operation->relocation) {
+    // No bind was submitted. Its semaphore forwarded the acquisition failure
+    // to dependent mappings, so its result only repeats the source status.
+    iree_status_free(operation->mapping_status);
+  } else {
+    status = iree_status_join(status, operation->mapping_status);
+  }
   operation->source_status = operation->mapping_status = iree_ok_status();
   operation->invalidates_backing =
       !iree_status_is_ok(status) && (operation->releasing || first_ok);

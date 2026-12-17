@@ -81,8 +81,9 @@ class RetainingProvider : public iree_hal_slab_provider_t {
     if (self->fail_construction_.exchange(false)) {
       *out_release_info = self->Abandon(*out_slab);
       *out_slab = {};
-      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "construction failed after acquiring backing");
+      return iree_make_status(
+          IREE_STATUS_RESOURCE_EXHAUSTED,
+          "construction failed after acquiring %" PRIdsz " bytes", length);
     }
     return iree_ok_status();
   }
@@ -343,9 +344,11 @@ class MemoryLossTest : public ::testing::Test {
   }
 
   void ExpectLoss(iree_status_t status) {
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
     const std::string text = iree::Status::ToString(status);
-    EXPECT_NE(text.find("native section release"), std::string::npos);
-    EXPECT_NE(text.find("physical admission"), std::string::npos);
+    EXPECT_NE(text.find(std::to_string(kSlabSize)), std::string::npos);
+    EXPECT_NE(text.find(std::to_string(3 * kSlabSize)), std::string::npos);
+#endif  // IREE_STATUS_FEATURE_ANNOTATIONS
     IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL, status);
   }
 
@@ -411,9 +414,14 @@ TEST_F(MemoryLossTest, AcceptedWaitEndsWithoutSpendingLostCapacity) {
 
 TEST_F(MemoryLossTest, FailedConstructionChargesLossWithoutLogicalReturns) {
   provider_->FailNextConstruction();
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_RESOURCE_EXHAUSTED,
-      loom_runtime_virtual_buffer_commit(buffers_[0], 0, kSlabSize));
+  auto status = loom_runtime_virtual_buffer_commit(buffers_[0], 0, kSlabSize);
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+  const std::string diagnostic = iree::Status::ToString(status);
+  const std::string size = std::to_string(kSlabSize);
+  EXPECT_NE(diagnostic.find(size), std::string::npos);
+  EXPECT_EQ(diagnostic.find(size), diagnostic.rfind(size));
+#endif  // IREE_STATUS_FEATURE_ANNOTATIONS
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
   IREE_ASSERT_OK(loom_runtime_memory_pool_await(pool_));
   const auto failed = loom_runtime_memory_pool_statistics(pool_);
   EXPECT_EQ(failed.committed_bytes, kSlabSize);
