@@ -75,6 +75,22 @@ TEST(Compile, EmptyPatternFails) {
   EXPECT_EQ(pat.status_code(), IREE_STATUS_INVALID_ARGUMENT);
 }
 
+TEST(Compile, AllocationFailureHasDiagnosticAndNoStorage) {
+  IREE_ALLOCATOR_INLINE_STORAGE(storage, 64);
+  iree_tokenizer_regex_dfa_t dfa;
+  uint8_t* data = nullptr;
+  iree_tokenizer_regex_compile_error_t error;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_tokenizer_regex_compile_and_load(
+          IREE_SV("x+"), IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE,
+          iree_allocator_inline_arena(&storage.header), &dfa, &data, &error));
+  EXPECT_EQ(data, nullptr);
+  EXPECT_EQ(dfa.header, nullptr);
+  ASSERT_NE(error.message, nullptr);
+  EXPECT_STRNE(error.message, "");
+}
+
 TEST(Compile, UnbalancedParenthesis) {
   CompiledPattern pat("(abc");
   EXPECT_FALSE(pat.ok());
@@ -233,10 +249,49 @@ TEST(Compile, TrackedAlternationCapacity) {
     if (count == 64) {
       ASSERT_TRUE(compiled.ok()) << compiled.error_message();
       const auto* dfa = compiled.dfa();
-      EXPECT_EQ(dfa->alive_branches[dfa->header->start_state], UINT64_MAX);
+      EXPECT_EQ(iree_tokenizer_regex_branch_mask(dfa->alive_branches,
+                                                 dfa->header->start_state),
+                UINT64_MAX);
     } else {
       EXPECT_EQ(compiled.status_code(), IREE_STATUS_RESOURCE_EXHAUSTED);
     }
+  }
+}
+
+TEST(Compile, PackedV2TablesAfterLookahead) {
+  // Exercise both parities and the second bitmap word. The final range
+  // transition enters the state that requires the end anchor.
+  for (size_t length : {1u, 2u, 62u, 63u}) {
+    SCOPED_TRACE(length);
+    std::string pattern = "b(?!x)|" + std::string(length, 'a') + "[一-龥]$";
+    CompiledPattern compiled(pattern.c_str());
+    ASSERT_TRUE(compiled.ok()) << compiled.error_message();
+    const auto* dfa = compiled.dfa();
+    ASSERT_EQ(dfa->header->version, 2);
+    size_t states = dfa->header->num_states;
+    ASSERT_EQ(states, length + 3);
+    ASSERT_EQ(dfa->num_ranges, 1);
+
+    const auto* bytes = reinterpret_cast<const uint8_t*>(dfa->header);
+    size_t bitmap_size = 8 * ((states + 63) / 64);
+    size_t anchors = 16 + 512 * states + bitmap_size + 4 * states;
+    size_t branches = anchors + 2 * bitmap_size;
+    size_t ranges = branches + 16 * states;
+    EXPECT_EQ(dfa->start_anchor_bitmap, bytes + anchors);
+    EXPECT_EQ(dfa->end_anchor_bitmap, bytes + anchors + bitmap_size);
+    EXPECT_EQ(reinterpret_cast<const uint8_t*>(dfa->alive_branches),
+              bytes + branches);
+    ASSERT_EQ(reinterpret_cast<const uint8_t*>(dfa->accepting_branches),
+              bytes + branches + 8 * states);
+    ASSERT_EQ(reinterpret_cast<const uint8_t*>(dfa->ranges),
+              bytes + ranges + 4);
+
+    uint16_t accept = dfa->ranges[0].target_state;
+    ASSERT_EQ(accept, states - 1);
+    EXPECT_TRUE(
+        iree_tokenizer_regex_requires_anchor(dfa->end_anchor_bitmap, accept));
+    EXPECT_EQ(iree_tokenizer_regex_branch_mask(dfa->accepting_branches, accept),
+              2u);
   }
 }
 
@@ -601,10 +656,8 @@ TEST(Compile, StartAnchorSetsDfaFlag) {
 
   // Check that start state requires start anchor.
   uint16_t start_state = pat.dfa()->header->start_state;
-  bool start_requires_anchor =
-      (pat.dfa()->start_anchor_bitmap[start_state / 64] &
-       (1ULL << (start_state % 64))) != 0;
-  EXPECT_TRUE(start_requires_anchor)
+  EXPECT_TRUE(iree_tokenizer_regex_requires_anchor(
+      pat.dfa()->start_anchor_bitmap, start_state))
       << "Start state should require start anchor for ^abc";
 }
 
@@ -784,22 +837,6 @@ TEST(Parse, NullOutAstReturnsError) {
 // an accept state is reachable via both anchored ($) and unanchored paths.
 //===----------------------------------------------------------------------===//
 
-// Helper to check if a state is in the end_anchor_bitmap.
-bool IsInEndAnchorBitmap(const iree_tokenizer_regex_dfa_t* dfa,
-                         uint16_t state_id) {
-  if (!dfa->end_anchor_bitmap) {
-    return false;
-  }
-  return (dfa->end_anchor_bitmap[state_id / 64] & (1ULL << (state_id % 64))) !=
-         0;
-}
-
-// Helper to check if a state is accepting.
-bool IsAccepting(const iree_tokenizer_regex_dfa_t* dfa, uint16_t state_id) {
-  return (dfa->accepting_bitmap[state_id / 64] & (1ULL << (state_id % 64))) !=
-         0;
-}
-
 TEST(Compile, EndAnchorBitmapOptionalAnchor) {
   // Pattern: a$|a - accept state reachable via anchored and unanchored paths.
   // The accept state should NOT require end anchor (unanchored path exists).
@@ -816,8 +853,9 @@ TEST(Compile, EndAnchorBitmapOptionalAnchor) {
   // If HAS_ANCHORS is set for some reason, verify no accepts are in bitmap.
   if (pat.dfa()->end_anchor_bitmap) {
     for (uint16_t i = 0; i < pat.dfa()->header->num_states; ++i) {
-      if (IsAccepting(pat.dfa(), i)) {
-        EXPECT_FALSE(IsInEndAnchorBitmap(pat.dfa(), i))
+      if (iree_tokenizer_regex_dfa_is_accepting(pat.dfa(), i)) {
+        EXPECT_FALSE(iree_tokenizer_regex_requires_anchor(
+            pat.dfa()->end_anchor_bitmap, i))
             << "Accepting state " << i
             << " should NOT require end anchor for pattern 'a$|a' "
             << "(reachable via unanchored path)";
@@ -838,8 +876,9 @@ TEST(Compile, EndAnchorBitmapOptionalAnchorReversed) {
 
   if (pat.dfa()->end_anchor_bitmap) {
     for (uint16_t i = 0; i < pat.dfa()->header->num_states; ++i) {
-      if (IsAccepting(pat.dfa(), i)) {
-        EXPECT_FALSE(IsInEndAnchorBitmap(pat.dfa(), i))
+      if (iree_tokenizer_regex_dfa_is_accepting(pat.dfa(), i)) {
+        EXPECT_FALSE(iree_tokenizer_regex_requires_anchor(
+            pat.dfa()->end_anchor_bitmap, i))
             << "Accepting state " << i
             << " should NOT require end anchor for pattern 'a|a$'";
       }
@@ -859,9 +898,10 @@ TEST(Compile, EndAnchorBitmapAllAnchored) {
   // All accepting states should require end anchor.
   bool found_accepting = false;
   for (uint16_t i = 0; i < pat.dfa()->header->num_states; ++i) {
-    if (IsAccepting(pat.dfa(), i)) {
+    if (iree_tokenizer_regex_dfa_is_accepting(pat.dfa(), i)) {
       found_accepting = true;
-      EXPECT_TRUE(IsInEndAnchorBitmap(pat.dfa(), i))
+      EXPECT_TRUE(
+          iree_tokenizer_regex_requires_anchor(pat.dfa()->end_anchor_bitmap, i))
           << "Accepting state " << i
           << " SHOULD require end anchor for pattern 'a$|b$' "
           << "(all paths go through $)";
@@ -883,8 +923,9 @@ TEST(Compile, EndAnchorBitmapTransitive) {
 
   if (pat.dfa()->end_anchor_bitmap) {
     for (uint16_t i = 0; i < pat.dfa()->header->num_states; ++i) {
-      if (IsAccepting(pat.dfa(), i)) {
-        EXPECT_FALSE(IsInEndAnchorBitmap(pat.dfa(), i))
+      if (iree_tokenizer_regex_dfa_is_accepting(pat.dfa(), i)) {
+        EXPECT_FALSE(iree_tokenizer_regex_requires_anchor(
+            pat.dfa()->end_anchor_bitmap, i))
             << "Accepting state " << i
             << " should NOT require end anchor for pattern 'ab$|ab'";
       }

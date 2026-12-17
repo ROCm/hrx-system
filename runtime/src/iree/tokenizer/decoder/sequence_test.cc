@@ -107,6 +107,69 @@ TEST_F(SequenceDecoderTest, CreateWithMultipleChildren) {
   EXPECT_NE(decoder.get(), nullptr);
 }
 
+// The sequence sees only the byte size of an extension's state. The first
+// child's scratch tail can have any length without changing the alignment
+// promised to the second child.
+TEST_F(SequenceDecoderTest, OpaqueChildStateStorage) {
+  const iree_tokenizer_decoder_vtable_t vtable = {
+      .destroy = [](iree_tokenizer_decoder_t*) {},
+      .state_initialize =
+          [](const iree_tokenizer_decoder_t* decoder, void* storage,
+             iree_tokenizer_decoder_state_t** out_state) {
+            if (!iree_host_ptr_has_alignment(storage, iree_max_align_t)) {
+              return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                      "unaligned child state");
+            }
+            memset(storage, 0, decoder->state_size);
+            *out_state = static_cast<iree_tokenizer_decoder_state_t*>(storage);
+            (*out_state)->decoder = decoder;
+            return iree_ok_status();
+          },
+      .state_deinitialize = [](iree_tokenizer_decoder_state_t*) {},
+      .flags = IREE_TOKENIZER_DECODER_FLAG_SHRINKING,
+  };
+
+  for (size_t tail = 0; tail < iree_max_align_t; ++tail) {
+    SCOPED_TRACE(tail);
+    iree_tokenizer_decoder_t children[2];
+    for (auto& child : children) {
+      iree_tokenizer_decoder_initialize(
+          &child, &vtable, sizeof(iree_tokenizer_decoder_state_t) + tail,
+          IREE_TOKENIZER_DECODER_CAPABILITY_NONE);
+    }
+    iree_tokenizer_decoder_t* pointers[] = {&children[0], &children[1]};
+    ScopedDecoder sequence;
+    IREE_ASSERT_OK(iree_tokenizer_decoder_sequence_allocate(
+        pointers, 2, iree_allocator_system(), sequence.put()));
+    std::vector<uint8_t> storage(
+        iree_tokenizer_decoder_state_size(sequence.get()));
+    iree_tokenizer_decoder_state_t* state = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_decoder_state_initialize(
+        sequence.get(), storage.data(), &state));
+    iree_tokenizer_decoder_state_deinitialize(state);
+  }
+}
+
+TEST_F(SequenceDecoderTest, RejectsStateSizeOverflowBeforeTakingOwnership) {
+  const iree_tokenizer_decoder_vtable_t vtable = {
+      .destroy = [](iree_tokenizer_decoder_t*) { ADD_FAILURE(); },
+      .flags = IREE_TOKENIZER_DECODER_FLAG_SHRINKING,
+  };
+  iree_tokenizer_decoder_t first, second;
+  iree_tokenizer_decoder_initialize(&first, &vtable,
+                                    sizeof(iree_tokenizer_decoder_state_t),
+                                    IREE_TOKENIZER_DECODER_CAPABILITY_NONE);
+  iree_tokenizer_decoder_initialize(&second, &vtable, IREE_HOST_SIZE_MAX,
+                                    IREE_TOKENIZER_DECODER_CAPABILITY_NONE);
+  iree_tokenizer_decoder_t* children[] = {&first, &second};
+  ScopedDecoder decoder;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_tokenizer_decoder_sequence_allocate(
+          children, 2, iree_allocator_system(), decoder.put()));
+  EXPECT_EQ(decoder.get(), nullptr);
+}
+
 TEST_F(SequenceDecoderTest, StateSizeIncludesChildren) {
   ScopedDecoder passthrough1;
   IREE_ASSERT_OK(iree_tokenizer_decoder_join_allocate(

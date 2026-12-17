@@ -172,6 +172,9 @@ iree_status_t iree_tokenizer_regex_dfa_load(
 
   memset(out_dfa, 0, sizeof(*out_dfa));
 
+  if (!data.data) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "DFA data is NULL");
+  }
   // Validate minimum size for header.
   if (data.data_length < sizeof(iree_tokenizer_regex_dfa_header_t)) {
     return iree_make_status(
@@ -296,10 +299,10 @@ iree_status_t iree_tokenizer_regex_dfa_load(
 
   if (header->flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_ANCHORS) {
     CHECK_DFA_BOUNDS(bitmap_size, "start_anchor_bitmap");
-    out_dfa->start_anchor_bitmap = (const uint64_t*)ptr;
+    out_dfa->start_anchor_bitmap = ptr;
     ptr += bitmap_size;
     CHECK_DFA_BOUNDS(bitmap_size, "end_anchor_bitmap");
-    out_dfa->end_anchor_bitmap = (const uint64_t*)ptr;
+    out_dfa->end_anchor_bitmap = ptr;
     ptr += bitmap_size;
   } else {
     out_dfa->start_anchor_bitmap = NULL;
@@ -307,13 +310,14 @@ iree_status_t iree_tokenizer_regex_dfa_load(
   }
 
   if (header->flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_BRANCHES) {
-    iree_host_size_t branches_size =
-        (iree_host_size_t)header->num_states * sizeof(uint64_t);
+    iree_host_size_t branches_size = (iree_host_size_t)header->num_states *
+                                     sizeof(iree_tokenizer_regex_branch_mask_t);
     CHECK_DFA_BOUNDS(branches_size, "alive_branches");
-    out_dfa->alive_branches = (const uint64_t*)ptr;
+    out_dfa->alive_branches = (const iree_tokenizer_regex_branch_mask_t*)ptr;
     ptr += branches_size;
     CHECK_DFA_BOUNDS(branches_size, "accepting_branches");
-    out_dfa->accepting_branches = (const uint64_t*)ptr;
+    out_dfa->accepting_branches =
+        (const iree_tokenizer_regex_branch_mask_t*)ptr;
     ptr += branches_size;
   } else {
     out_dfa->alive_branches = NULL;
@@ -351,10 +355,6 @@ iree_status_t iree_tokenizer_regex_dfa_load(
   return iree_tokenizer_regex_dfa_validate(out_dfa);
 }
 
-// Forward declaration for use in validation.
-static inline bool iree_tokenizer_regex_requires_end_anchor(
-    const iree_tokenizer_regex_dfa_t* dfa, uint16_t state);
-
 iree_status_t iree_tokenizer_regex_dfa_validate(
     const iree_tokenizer_regex_dfa_t* dfa) {
   if (!dfa || !dfa->header) {
@@ -389,8 +389,8 @@ iree_status_t iree_tokenizer_regex_dfa_validate(
   // must also have transitions from start, otherwise it can only match empty
   // (e.g., ^$ has accepting start with end anchor but no transitions).
   if (iree_tokenizer_regex_dfa_is_accepting(dfa, dfa->header->start_state)) {
-    bool has_end_anchor =
-        iree_tokenizer_regex_requires_end_anchor(dfa, dfa->header->start_state);
+    bool has_end_anchor = iree_tokenizer_regex_requires_anchor(
+        dfa->end_anchor_bitmap, dfa->header->start_state);
     if (!has_end_anchor) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
@@ -453,7 +453,8 @@ iree_status_t iree_tokenizer_regex_dfa_validate(
           type >= IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CHAR_WITH_FALLBACK) {
         uint8_t branch = dfa->lookahead[state].fallback_branch;
         if (branch >= 64 ||
-            !(dfa->accepting_branches[state] & (1ULL << branch))) {
+            !(iree_tokenizer_regex_branch_mask(dfa->accepting_branches, state) &
+              (1ULL << branch))) {
           return iree_make_status(
               IREE_STATUS_DATA_LOSS,
               "fallback branch %u does not accept at state %u", branch, state);
@@ -577,16 +578,13 @@ iree_status_t iree_tokenizer_regex_stride_allocate(
       boring &=
           (dfa->lookahead[s].type == IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE);
     }
-    if (dfa->start_anchor_bitmap) {
-      boring &= (dfa->start_anchor_bitmap[s / 64] & (1ULL << (s % 64))) == 0;
-    }
-    if (dfa->end_anchor_bitmap) {
-      boring &= (dfa->end_anchor_bitmap[s / 64] & (1ULL << (s % 64))) == 0;
-    }
+    boring &=
+        !iree_tokenizer_regex_requires_anchor(dfa->start_anchor_bitmap, s);
+    boring &= !iree_tokenizer_regex_requires_anchor(dfa->end_anchor_bitmap, s);
     if (dfa->alive_branches) {
-      // A state is boring for branch purposes only if all branches are still
-      // alive (no branch has died, so no commit check can trigger).
-      boring &= (dfa->alive_branches[s / 64] == ~0ULL);
+      // A skipped transition must never make a pending match committable.
+      boring &= iree_tokenizer_regex_branch_mask(dfa->alive_branches, s) ==
+                UINT64_MAX;
     }
     if (boring) {
       boring_bitmap[s / 8] |= (uint8_t)(1 << (s % 8));
@@ -784,31 +782,6 @@ static inline bool iree_tokenizer_regex_has_lookahead(
 }
 
 //===----------------------------------------------------------------------===//
-// Anchor Checking
-//===----------------------------------------------------------------------===//
-
-// Returns true if the given state requires start anchor (^ pattern).
-// A state with start anchor can only be reached if matching starts at position
-// 0.
-static inline bool iree_tokenizer_regex_requires_start_anchor(
-    const iree_tokenizer_regex_dfa_t* dfa, uint16_t state) {
-  if (!dfa->start_anchor_bitmap) {
-    return false;
-  }
-  return (dfa->start_anchor_bitmap[state / 64] & (1ULL << (state % 64))) != 0;
-}
-
-// Returns true if the given accepting state requires end anchor ($ pattern).
-// A state with end anchor only produces a valid match at end of input.
-static inline bool iree_tokenizer_regex_requires_end_anchor(
-    const iree_tokenizer_regex_dfa_t* dfa, uint16_t state) {
-  if (!dfa->end_anchor_bitmap) {
-    return false;
-  }
-  return (dfa->end_anchor_bitmap[state / 64] & (1ULL << (state % 64))) != 0;
-}
-
-//===----------------------------------------------------------------------===//
 // Branch-Aware Execution Helpers (PCRE-compatible alternation)
 //===----------------------------------------------------------------------===//
 
@@ -828,7 +801,8 @@ static inline void iree_tokenizer_regex_record_candidate(
     return;
   }
 
-  uint64_t accepting = dfa->accepting_branches[dfa_state];
+  uint64_t accepting =
+      iree_tokenizer_regex_branch_mask(dfa->accepting_branches, dfa_state);
   if (!accepting) {
     return;
   }
@@ -852,7 +826,8 @@ static inline bool iree_tokenizer_regex_can_commit_candidate(
     const iree_tokenizer_regex_dfa_t* dfa,
     const iree_tokenizer_regex_exec_state_t* state) {
   if (state->best_branch_idx < 64) {
-    uint64_t alive = dfa->alive_branches[state->dfa_state];
+    uint64_t alive =
+        iree_tokenizer_regex_branch_mask(dfa->alive_branches, state->dfa_state);
     uint64_t higher_priority_mask = (1ULL << state->best_branch_idx) - 1;
     uint64_t best_branch_mask = 1ULL << state->best_branch_idx;
     return (alive & (higher_priority_mask | best_branch_mask)) == 0;
@@ -961,7 +936,8 @@ static inline void iree_tokenizer_regex_evaluate_accepting_state(
       // At boundary - defer lookahead to next chunk or finalize.
       iree_tokenizer_regex_defer_lookahead(state, accepting_state, accept_pos);
     }
-  } else if (iree_tokenizer_regex_requires_end_anchor(dfa, accepting_state)) {
+  } else if (iree_tokenizer_regex_requires_anchor(dfa->end_anchor_bitmap,
+                                                  accepting_state)) {
     // End anchor state: defer acceptance until finalize confirms end of input.
   } else {
     // No lookahead or end anchor - accept unconditionally.
@@ -1148,8 +1124,8 @@ static iree_status_t iree_tokenizer_regex_scan(
   // Check for start anchor constraint: if the pattern has a start anchor (^),
   // we can only start matching at position 0. If we're in a later chunk
   // (base_offset > 0) and haven't started a match yet, no match is possible.
-  const bool requires_start =
-      iree_tokenizer_regex_requires_start_anchor(dfa, dfa->header->start_state);
+  const bool requires_start = iree_tokenizer_regex_requires_anchor(
+      dfa->start_anchor_bitmap, dfa->header->start_state);
   if (requires_start && base_offset > 0 && !state->in_match) {
     // Start anchor required but we're past position 0 with no match - skip.
     return iree_ok_status();
@@ -1331,7 +1307,8 @@ static iree_status_t iree_tokenizer_regex_scan(
     // If the accepting state requires start anchor, only accept if match
     // started at position 0 (otherwise ^a in ^a|b would match 'a' anywhere).
     if (iree_tokenizer_regex_dfa_is_accepting(dfa, next_state) &&
-        (!iree_tokenizer_regex_requires_start_anchor(dfa, next_state) ||
+        (!iree_tokenizer_regex_requires_anchor(dfa->start_anchor_bitmap,
+                                               next_state) ||
          state->match_start == 0)) {
       iree_host_size_t abs_end = base_offset + position;
       iree_tokenizer_regex_evaluate_accepting_state(dfa, state, next_state,
@@ -1387,8 +1364,8 @@ iree_status_t iree_tokenizer_regex_exec_finalize(
                                            state->rewind_buffer_length);
   }
   const iree_host_size_t tail_start = total_length - available_tail.size;
-  const bool requires_start =
-      iree_tokenizer_regex_requires_start_anchor(dfa, dfa->header->start_state);
+  const bool requires_start = iree_tokenizer_regex_requires_anchor(
+      dfa->start_anchor_bitmap, dfa->header->start_state);
   while (state->in_match) {
     // No following character means negative lookahead passes. An end anchor
     // also becomes valid, even if a lower-priority alternative accepted sooner.
@@ -1403,7 +1380,8 @@ iree_status_t iree_tokenizer_regex_exec_finalize(
       state->pending_lookahead = false;
     }
     if (iree_tokenizer_regex_dfa_is_accepting(dfa, state->dfa_state) &&
-        iree_tokenizer_regex_requires_end_anchor(dfa, state->dfa_state)) {
+        iree_tokenizer_regex_requires_anchor(dfa->end_anchor_bitmap,
+                                             state->dfa_state)) {
       state->last_accept = total_length;
       state->has_accept = true;
       iree_tokenizer_regex_record_candidate(dfa, state, state->dfa_state,

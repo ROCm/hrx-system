@@ -133,6 +133,27 @@ TEST(SpanNormalizerTest, DrainsDelayedAndExpandingChildBeforeRestart) {
   }
 }
 
+TEST(SpanNormalizerTest, CompositionsRejectUnrepresentableStateSizes) {
+  const iree_tokenizer_normalizer_vtable_t vtable = {
+      .destroy = [](iree_tokenizer_normalizer_t*) { ADD_FAILURE(); },
+  };
+  iree_tokenizer_normalizer_t oversized;
+  iree_tokenizer_normalizer_initialize(&oversized, &vtable, IREE_HOST_SIZE_MAX);
+  iree_tokenizer_normalizer_t* result = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        iree_tokenizer_normalizer_span_allocate(
+                            &oversized, iree_allocator_system(), &result));
+  ASSERT_EQ(result, nullptr);
+
+  auto nested = Sequence(Prepend(IREE_SV("_")), Prepend(IREE_SV("+")));
+  iree_tokenizer_normalizer_t* children[] = {nested.get(), &oversized};
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        iree_tokenizer_normalizer_sequence_allocate(
+                            children, 2, iree_allocator_system(), &result));
+  ASSERT_EQ(result, nullptr);
+  EXPECT_EQ(ProcessAndFinalize(nested.get(), "a", false), "+_a");
+}
+
 TEST(SpanNormalizerTest, FailedAllocationPreservesChildOwnership) {
   auto child = Prepend(IREE_SV("_"));
   iree_tokenizer_normalizer_t* normalizer = nullptr;

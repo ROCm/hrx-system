@@ -855,8 +855,7 @@ iree_status_t iree_tokenizer_parse_tiktoken(
       status = iree_status_annotate_f(
           status,
           "failed to compile tiktoken regex pattern at position %zu: %s",
-          compile_error.position,
-          compile_error.message ? compile_error.message : "(unknown)");
+          compile_error.position, compile_error.message);
     } else {
       // ISOLATED behavior: regex matches become segments (same as GPT-2).
       status = iree_tokenizer_segmenter_split_allocate(

@@ -120,11 +120,15 @@ iree_status_t iree_tokenizer_normalizer_replace_allocate(
   IREE_ASSERT_ARGUMENT(out_normalizer);
   *out_normalizer = NULL;
 
-  // Validate pattern.
-  if (pattern.size == 0) {
+  if (pattern.size == 0 || !pattern.data) {
     IREE_RETURN_AND_END_ZONE(
         z0, iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                              "replace normalizer requires non-empty pattern"));
+  }
+  if (content.size > 0 && !content.data) {
+    IREE_RETURN_AND_END_ZONE(
+        z0, iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                             "non-empty replace content requires data"));
   }
   if (pattern.size > IREE_TOKENIZER_REPLACE_MAX_PATTERN) {
     IREE_RETURN_AND_END_ZONE(
@@ -172,7 +176,9 @@ iree_status_t iree_tokenizer_normalizer_replace_allocate(
   // Copy pattern and content to trailing storage.
   uint8_t* trailing_data = (uint8_t*)(normalizer + 1);
   memcpy(trailing_data, pattern.data, pattern.size);
-  memcpy(trailing_data + pattern.size, content.data, content.size);
+  if (content.size > 0) {
+    memcpy(trailing_data + pattern.size, content.data, content.size);
+  }
 
   *out_normalizer = &normalizer->base;
   IREE_TRACE_ZONE_END(z0);
@@ -474,6 +480,10 @@ static iree_status_t iree_tokenizer_replace_multi_state_process(
       continue;
     }
 
+    // Only more input or finalization can resolve a matching prefix.
+    if (in_ptr == in_end) {
+      break;
+    }
     iree_host_size_t accepted =
         iree_min((iree_host_size_t)(pattern_length - state->overlap_length),
                  (iree_host_size_t)(in_end - in_ptr));

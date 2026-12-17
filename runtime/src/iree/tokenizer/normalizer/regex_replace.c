@@ -72,12 +72,10 @@ iree_status_t iree_tokenizer_normalizer_regex_replace_allocate(
   IREE_ASSERT_ARGUMENT(out_normalizer);
   *out_normalizer = NULL;
 
-  // Validate inputs before any allocations.
-  if (pattern.size == 0) {
+  if (content.size > 0 && !content.data) {
     IREE_RETURN_AND_END_ZONE(
         z0, iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                             "regex replace normalizer requires non-empty "
-                             "pattern"));
+                             "non-empty regex replace content requires data"));
   }
   if (content.size > IREE_TOKENIZER_REGEX_REPLACE_MAX_CONTENT) {
     IREE_RETURN_AND_END_ZONE(
@@ -105,7 +103,7 @@ iree_status_t iree_tokenizer_normalizer_regex_replace_allocate(
   iree_status_t status = iree_tokenizer_regex_compile_and_load(
       pattern, IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, allocator, &dfa,
       &dfa_data, &compile_error);
-  if (!iree_status_is_ok(status) && compile_error.message[0] != '\0') {
+  if (!iree_status_is_ok(status)) {
     status =
         iree_status_annotate_f(status, "regex compile error at %zu: %s",
                                compile_error.position, compile_error.message);

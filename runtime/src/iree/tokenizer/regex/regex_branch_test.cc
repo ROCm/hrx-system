@@ -109,6 +109,30 @@ TEST_F(RegexBranches, GreedyContinuationThroughNonAcceptingStates) {
   CheckAllBoundaries("\u00a0\n\u2003\n  x", {"\u00a0\n\u2003\n", " ", " "});
 }
 
+TEST_F(RegexBranches, StrideCommitsWhenTheWinningBranchDies) {
+  // All 64 branches are alive at the start. After 'ab', only the lower
+  // priority branch ab+c can continue. Skipping that state would delay the
+  // match of 'a' until its endpoint is no longer available for replay.
+  std::string pattern = "a(?!x)|ab+c";
+  for (int i = 2; i < 64; ++i) {
+    pattern += "|z" + std::to_string(i) + "!";
+  }
+  ASSERT_NO_FATAL_FAILURE(Compile(pattern.c_str()));
+  std::string text =
+      "a" + std::string(2 * IREE_TOKENIZER_UTIL_REGEX_REWIND_BUFFER_SIZE, 'b') +
+      "z63!";
+  Check(text, {"a", "z63!"}, 0, false);
+  Check(text, {"a", "z63!"}, 1, false);
+  Check(text, {"a", "z63!"}, 1, true);
+}
+
+TEST_F(RegexBranches, PackedStartAnchorAfterLookahead) {
+  ASSERT_NO_FATAL_FAILURE(Compile("^a(?!x)"));
+  CheckAllBoundaries("a a", {"a"});
+  CheckAllBoundaries("ax a", {});
+  CheckAllBoundaries("ba", {});
+}
+
 TEST_F(RegexBranches, EarlierLookaheadWinsWhenItPasses) {
   ASSERT_NO_FATAL_FAILURE(Compile(R"(\s+(?!\S)|\s*[\r\n]+|\s+)"));
   CheckAllBoundaries(" \n    \n    x", {" \n    \n   ", " "});

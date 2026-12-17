@@ -345,6 +345,36 @@ TEST_F(TokenizerJsonTest, UnigramReferencePaths) {
   }
 }
 
+TEST_F(TokenizerJsonTest, UnigramSegmentsAcrossMaximumPieceLengths) {
+  // The longest piece determines the lengths of the model's node pool,
+  // frontier and byte buffers. Cover every residue of the stage alignment.
+  for (size_t length = 4; length < 4 + iree_max_align_t; ++length) {
+    SCOPED_TRACE(length);
+    std::string piece(length, 'a');
+    std::string json =
+        R"({"pre_tokenizer":{"type":"WhitespaceSplit"},
+            "model":{"type":"Unigram","unk_id":0,"vocab":[
+            ["?",-10],["a",-3],[")" +
+        piece + R"(",-2]]}})";
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+        iree_make_cstring_view(json.c_str()), allocator_, &tokenizer));
+    std::unique_ptr<iree_tokenizer_t, decltype(&iree_tokenizer_free)> owner(
+        tokenizer, iree_tokenizer_free);
+    std::string text = piece + " a " + piece;
+    int32_t ids[3];
+    iree_host_size_t count = 0;
+    IREE_ASSERT_OK(
+        iree_tokenizer_encode(tokenizer, iree_make_cstring_view(text.c_str()),
+                              IREE_TOKENIZER_ENCODE_FLAG_NONE,
+                              iree_tokenizer_make_token_output(
+                                  ids, nullptr, nullptr, IREE_ARRAYSIZE(ids)),
+                              allocator_, &count));
+    ASSERT_EQ(count, 3u);
+    EXPECT_THAT(ids, ::testing::ElementsAre(2, 1, 2));
+  }
+}
+
 TEST_F(TokenizerJsonTest, CannotInferTypeError) {
   // No type field and cannot infer from structure.
   iree_string_view_t json = IREE_SV(R"({

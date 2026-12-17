@@ -13,9 +13,13 @@
 //===----------------------------------------------------------------------===//
 
 typedef struct iree_tokenizer_decoder_sequence_t {
+  // Immutable sequence interface.
   iree_tokenizer_decoder_t base;
+  // Allocator owning the sequence.
   iree_allocator_t allocator;
+  // Number of decoders applied in order.
   iree_host_size_t child_count;
+  // Decoders owned by the sequence.
   iree_tokenizer_decoder_t* children[IREE_TOKENIZER_DECODER_SEQUENCE_MAX_DEPTH];
   // Cached state offsets for fast child state lookup.
   iree_host_size_t
@@ -29,8 +33,6 @@ typedef struct iree_tokenizer_decoder_sequence_state_t {
   iree_host_size_t child_count;
   // First child whose final output has not completely passed downstream.
   iree_host_size_t finalize_child;
-  // Child states stored contiguously after this struct.
-  // Access via: (uint8_t*)state + state->child_state_offsets[i]
 } iree_tokenizer_decoder_sequence_state_t;
 
 static const iree_tokenizer_decoder_vtable_t
@@ -76,13 +78,6 @@ iree_status_t iree_tokenizer_decoder_sequence_allocate(
   }
 
   IREE_TRACE_ZONE_BEGIN(z0);
-
-  // Calculate total state size: base state + all child states.
-  iree_host_size_t total_state_size =
-      sizeof(iree_tokenizer_decoder_sequence_state_t);
-  for (iree_host_size_t i = 0; i < child_count; ++i) {
-    total_state_size += iree_tokenizer_decoder_state_size(children[i]);
-  }
 
   // Allocate decoder.
   iree_tokenizer_decoder_sequence_t* decoder = NULL;
@@ -157,20 +152,29 @@ iree_status_t iree_tokenizer_decoder_sequence_allocate(
     capabilities = IREE_TOKENIZER_DECODER_CAPABILITY_NONE;
   }
 
-  iree_tokenizer_decoder_initialize(&decoder->base,
-                                    &iree_tokenizer_decoder_sequence_vtable,
-                                    total_state_size, capabilities);
-  decoder->allocator = allocator;
-  decoder->child_count = child_count;
-
-  // Copy child pointers and calculate state offsets.
-  iree_host_size_t offset = sizeof(iree_tokenizer_decoder_sequence_state_t);
+  // Each child's byte extent may include a variable-sized tail. Derive
+  // its aligned offset and the total allocation size in the same pass.
+  iree_struct_field_t fields[IREE_TOKENIZER_DECODER_SEQUENCE_MAX_DEPTH];
   for (iree_host_size_t i = 0; i < child_count; ++i) {
     decoder->children[i] = children[i];
-    decoder->child_state_offsets[i] = offset;
-    offset += iree_tokenizer_decoder_state_size(children[i]);
+    fields[i] = (iree_struct_field_t)IREE_STRUCT_FIELD_ALIGNED(
+        iree_tokenizer_decoder_state_size(children[i]), uint8_t,
+        iree_max_align_t, &decoder->child_state_offsets[i]);
+  }
+  iree_host_size_t state_size = 0;
+  iree_status_t status = iree_struct_layout_calculate(
+      sizeof(iree_tokenizer_decoder_sequence_state_t), fields, child_count,
+      &state_size);
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(allocator, decoder);
+    IREE_RETURN_AND_END_ZONE(z0, status);
   }
 
+  iree_tokenizer_decoder_initialize(&decoder->base,
+                                    &iree_tokenizer_decoder_sequence_vtable,
+                                    state_size, capabilities);
+  decoder->allocator = allocator;
+  decoder->child_count = child_count;
   *out_decoder = &decoder->base;
   IREE_TRACE_ZONE_END(z0);
   return iree_ok_status();

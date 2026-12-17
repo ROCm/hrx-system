@@ -99,11 +99,11 @@ typedef uint32_t iree_tokenizer_regex_compile_flags_t;
 // Detailed error information from compilation.
 // Provides position information for error reporting/highlighting.
 typedef struct iree_tokenizer_regex_compile_error_t {
-  // Byte offset in pattern where error occurred.
+  // Byte offset in the pattern (0 if the failure has no source location).
   iree_host_size_t position;
   // Span of problematic text (0 if unknown).
   iree_host_size_t length;
-  // Static error message (not allocated).
+  // Non-empty static message on failure, NULL on success.
   const char* message;
 } iree_tokenizer_regex_compile_error_t;
 

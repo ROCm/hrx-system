@@ -46,12 +46,21 @@ TEST_F(ReplaceDecoderTest, CreateAndDestroy) {
   EXPECT_NE(decoder.get(), nullptr);
 }
 
-TEST_F(ReplaceDecoderTest, RejectsEmptyPattern) {
+TEST_F(ReplaceDecoderTest, RejectsEmptyPatternAndMalformedViews) {
   iree_tokenizer_decoder_t* decoder = nullptr;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        iree_tokenizer_decoder_replace_allocate(
-                            iree_string_view_empty(), IREE_SV("x"),
-                            iree_allocator_system(), &decoder));
+  const auto missing = iree_make_string_view(nullptr, 1);
+  for (auto pattern : {iree_string_view_empty(), IREE_SV(""), missing}) {
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_decoder_replace_allocate(
+            pattern, IREE_SV("x"), iree_allocator_system(), &decoder));
+    EXPECT_EQ(decoder, nullptr);
+  }
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_tokenizer_decoder_replace_allocate(
+          IREE_SV("x"), missing, iree_allocator_system(), &decoder));
+  EXPECT_EQ(decoder, nullptr);
 }
 
 TEST_F(ReplaceDecoderTest, RejectsExpandingPattern) {

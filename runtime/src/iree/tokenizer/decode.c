@@ -55,10 +55,6 @@ struct iree_tokenizer_decode_state_t {
   // NULL when using the pre-decoded fast path.
   iree_tokenizer_decoder_state_t* decoder_state;
 
-  // String buffer for batching vocab lookups (points into state_storage).
-  // Filled from vocab lookup, consumed by decoder.
-  // NULL when using the pre-decoded fast path.
-  iree_string_view_t* string_buffer;
   // Number of token strings currently retained in the lookup batch.
   iree_host_size_t string_count;
   // Prefix of the lookup batch accepted by the decoder.
@@ -74,6 +70,8 @@ struct iree_tokenizer_decode_state_t {
   iree_host_size_t transform_write;
   // Finalization frontier; feed never advances it.
   iree_tokenizer_decode_phase_t phase;
+  // Batch of string_batch_size lookup slots, omitted on the pre-decoded path.
+  iree_string_view_t string_buffer[];
 };
 
 iree_status_t iree_tokenizer_decode(const iree_tokenizer_t* tokenizer,
@@ -220,12 +218,12 @@ iree_status_t iree_tokenizer_decode_batch(
 // Streaming Decode
 //===----------------------------------------------------------------------===//
 
-iree_status_t iree_tokenizer_decode_state_calculate_size(
-    const iree_tokenizer_t* tokenizer, iree_host_size_t* out_size) {
-  IREE_ASSERT_ARGUMENT(tokenizer);
-  IREE_ASSERT_ARGUMENT(out_size);
-  *out_size = 0;
-
+// The lookup batch precedes opaque stage states, which may end on any byte.
+static iree_status_t iree_tokenizer_decode_state_layout(
+    const iree_tokenizer_t* tokenizer, iree_host_size_t* out_size,
+    iree_host_size_t* out_decoder_offset,
+    iree_host_size_t* out_transform_offset,
+    iree_host_size_t* out_buffer_offset) {
   const bool predecoded = tokenizer->pre_decoded.slab != NULL;
   iree_host_size_t decoder_size =
       !predecoded && tokenizer->decoder
@@ -237,51 +235,41 @@ iree_status_t iree_tokenizer_decode_state_calculate_size(
           : 0;
   return IREE_STRUCT_LAYOUT(
       sizeof(iree_tokenizer_decode_state_t), out_size,
-      IREE_STRUCT_FIELD_ALIGNED(decoder_size, uint8_t, iree_max_align_t, NULL),
-      IREE_STRUCT_FIELD(predecoded ? 0 : tokenizer->string_batch_size,
-                        iree_string_view_t, NULL),
+      IREE_STRUCT_FIELD_FAM(predecoded ? 0 : tokenizer->string_batch_size,
+                            iree_string_view_t),
+      IREE_STRUCT_FIELD_ALIGNED(decoder_size, uint8_t, iree_max_align_t,
+                                out_decoder_offset),
       IREE_STRUCT_FIELD_ALIGNED(transform_size, uint8_t, iree_max_align_t,
-                                NULL),
-      IREE_STRUCT_FIELD(tokenizer->decode_transform_capacity, char, NULL));
+                                out_transform_offset),
+      IREE_STRUCT_FIELD(tokenizer->decode_transform_capacity, char,
+                        out_buffer_offset));
+}
+
+iree_status_t iree_tokenizer_decode_state_calculate_size(
+    const iree_tokenizer_t* tokenizer, iree_host_size_t* out_size) {
+  IREE_ASSERT_ARGUMENT(tokenizer);
+  IREE_ASSERT_ARGUMENT(out_size);
+  *out_size = 0;
+  return iree_tokenizer_decode_state_layout(tokenizer, out_size, NULL, NULL,
+                                            NULL);
 }
 
 iree_status_t iree_tokenizer_decode_state_initialize(
     const iree_tokenizer_t* tokenizer, iree_tokenizer_decode_flags_t flags,
     iree_byte_span_t state_storage, iree_tokenizer_decode_state_t** out_state) {
   IREE_ASSERT_ARGUMENT(tokenizer);
-  IREE_ASSERT_ARGUMENT(state_storage.data);
   IREE_ASSERT_ARGUMENT(out_state);
   *out_state = NULL;
-  const bool predecoded = tokenizer->pre_decoded.slab != NULL;
-  iree_host_size_t decoder_size =
-      !predecoded && tokenizer->decoder
-          ? iree_tokenizer_decoder_state_size(tokenizer->decoder)
-          : 0;
-  iree_host_size_t transform_size =
-      tokenizer->decode_transform
-          ? iree_tokenizer_normalizer_state_size(tokenizer->decode_transform)
-          : 0;
+
   iree_host_size_t total_size = 0;
   iree_host_size_t decoder_offset = 0;
-  iree_host_size_t strings_offset = 0;
   iree_host_size_t transform_offset = 0;
   iree_host_size_t buffer_offset = 0;
-  IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
-      sizeof(iree_tokenizer_decode_state_t), &total_size,
-      IREE_STRUCT_FIELD_ALIGNED(decoder_size, uint8_t, iree_max_align_t,
-                                &decoder_offset),
-      IREE_STRUCT_FIELD(predecoded ? 0 : tokenizer->string_batch_size,
-                        iree_string_view_t, &strings_offset),
-      IREE_STRUCT_FIELD_ALIGNED(transform_size, uint8_t, iree_max_align_t,
-                                &transform_offset),
-      IREE_STRUCT_FIELD(tokenizer->decode_transform_capacity, char,
-                        &buffer_offset)));
-  if (state_storage.data_length < total_size) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "state_storage too small: need %" PRIhsz
-                            " bytes, got %" PRIhsz,
-                            total_size, state_storage.data_length);
-  }
+  IREE_RETURN_IF_ERROR(iree_tokenizer_decode_state_layout(
+      tokenizer, &total_size, &decoder_offset, &transform_offset,
+      &buffer_offset));
+  IREE_RETURN_IF_ERROR(
+      iree_tokenizer_validate_state_storage(state_storage, total_size));
 
   uint8_t* base = state_storage.data;
   iree_tokenizer_decode_state_t* state = (iree_tokenizer_decode_state_t*)base;
@@ -289,14 +277,12 @@ iree_status_t iree_tokenizer_decode_state_initialize(
   state->tokenizer = tokenizer;
   state->flags = flags;
   state->is_first_token = true;
-  state->string_buffer =
-      predecoded ? NULL : (iree_string_view_t*)(base + strings_offset);
   iree_status_t status = iree_ok_status();
-  if (decoder_size) {
+  if (tokenizer->decoder && !tokenizer->pre_decoded.slab) {
     status = iree_tokenizer_decoder_state_initialize(
         tokenizer->decoder, base + decoder_offset, &state->decoder_state);
   }
-  if (iree_status_is_ok(status) && transform_size) {
+  if (iree_status_is_ok(status) && tokenizer->decode_transform) {
     state->transform_buffer = (char*)base + buffer_offset;
     status = iree_tokenizer_normalizer_state_initialize(
         tokenizer->decode_transform, base + transform_offset,
@@ -380,26 +366,20 @@ static iree_status_t iree_tokenizer_decode_state_pump(
   if (buffer_available > 0 && tokens->count > 0) {
     const bool skip_special = iree_all_bits_set(
         state->flags, IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS);
-    iree_host_size_t max_scan =
-        buffer_available < tokens->count ? buffer_available : tokens->count;
-    iree_host_size_t consumed = 0;
-    for (iree_host_size_t i = 0; i < max_scan; ++i) {
+    const iree_host_size_t count = iree_min(buffer_available, tokens->count);
+    for (iree_host_size_t i = 0; i < count; ++i) {
       iree_tokenizer_token_id_t id = tokens->values[i];
       if (skip_special && iree_any_bit_set(iree_tokenizer_vocab_token_attrs(
                                                tokenizer->vocab, id),
                                            IREE_TOKENIZER_TOKEN_ATTR_SPECIAL)) {
-        ++consumed;
         continue;
       }
       state->string_buffer[state->string_count++] =
           iree_tokenizer_vocab_token_text(tokenizer->vocab, id);
-      ++consumed;
     }
-    tokens->values += consumed;
-    tokens->count -= consumed;
-    if (consumed > 0) {
-      *out_made_progress = true;
-    }
+    tokens->values += count;
+    tokens->count -= count;
+    *out_made_progress = true;
   }
 
   return iree_ok_status();
@@ -435,6 +415,13 @@ static inline void iree_tokenizer_copy_short(uint8_t* IREE_RESTRICT dst,
   }
 }
 
+// Vocabularies contain at most INT32_MAX slots. Negative IDs convert to
+// values above that bound, so one comparison guards both ends of the table.
+static inline bool iree_tokenizer_decode_id_in_range(
+    iree_tokenizer_token_id_t id, iree_host_size_t vocab_capacity) {
+  return (uint32_t)id < (uint32_t)vocab_capacity;
+}
+
 // Handles the first token in a position-sensitive decode stream.
 // True authorizes the ordinary loop after a complete first form, or delegates
 // a raw first token to its byte accumulator. False preserves first-position
@@ -453,7 +440,7 @@ static bool iree_tokenizer_decode_pre_decoded_first_token(
       state->flags, IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS);
   for (iree_host_size_t i = 0; i < tokens.count; ++i) {
     iree_tokenizer_token_id_t id = tokens.values[i];
-    if (IREE_UNLIKELY(id < 0 || (iree_host_size_t)id >= vocab_capacity)) {
+    if (IREE_UNLIKELY(!iree_tokenizer_decode_id_in_range(id, vocab_capacity))) {
       continue;
     }
     const iree_tokenizer_token_attr_t attributes =
@@ -705,7 +692,7 @@ iree_tokenizer_decode_state_feed_pre_decoded_with_byte_accumulator(
   while (i < tokens.count) {
     iree_tokenizer_token_id_t id = tokens.values[i];
 
-    if (IREE_UNLIKELY(id < 0 || (iree_host_size_t)id >= vocab_capacity)) {
+    if (IREE_UNLIKELY(!iree_tokenizer_decode_id_in_range(id, vocab_capacity))) {
       ++i;
       continue;
     }
@@ -722,7 +709,7 @@ iree_tokenizer_decode_state_feed_pre_decoded_with_byte_accumulator(
     // For byte_fallback (ByteFallback): check ID range + bitmap.
     bool is_byte_token;
     if (use_partial_utf8_bitmap) {
-      is_byte_token = !!(partial_utf8_bitmap[id / 8] & (1u << (id % 8)));
+      is_byte_token = !!(partial_utf8_bitmap[id / 8u] & (1u << (id % 8u)));
     } else {
       is_byte_token = (id >= byte_first && id <= byte_last &&
                        (byte_bitmap[(id - byte_first) / 8] &
@@ -831,7 +818,7 @@ static iree_status_t iree_tokenizer_decode_state_feed_pre_decoded(
     iree_tokenizer_token_id_t id = tokens.values[i];
     ++i;
 
-    if (IREE_UNLIKELY(id < 0 || (iree_host_size_t)id >= vocab_capacity)) {
+    if (IREE_UNLIKELY(!iree_tokenizer_decode_id_in_range(id, vocab_capacity))) {
       continue;
     }
 
@@ -889,9 +876,9 @@ static iree_status_t iree_tokenizer_decode_state_feed_tokens(
   iree_host_size_t original_count = tokens.count;
   iree_host_size_t total_written = 0;
 
-  // Pump until no progress (input exhausted or output full).
+  // Drain accepted strings even when all input IDs have been consumed.
   bool made_progress = true;
-  while (made_progress) {
+  while (made_progress && (tokens.count || state->string_count)) {
     IREE_RETURN_IF_ERROR(iree_tokenizer_decode_state_pump(
         state, &tokens, &text_output, &total_written, &made_progress));
   }
@@ -1039,7 +1026,10 @@ static iree_status_t iree_tokenizer_decode_state_transform(
           iree_status_ignore(status);
           status = iree_ok_status();
         }
-      } else {
+      } else if (tokens.count || state->string_count ||
+                 state->partial_byte_token_offset) {
+        // Without new IDs, only queued strings or a partially emitted byte
+        // token can produce more input for the text transform before EOF.
         status = iree_tokenizer_decode_state_feed_tokens(state, tokens, edge,
                                                          &consumed, &written);
         if (consumed) {

@@ -67,8 +67,6 @@ typedef struct iree_tokenizer_unigram_model_t {
   iree_host_size_t frontier_capacity;
   // State slab offset of future-end node indices.
   iree_host_size_t frontier_offset;
-  // State slab offset of the inline node pool.
-  iree_host_size_t nodes_offset;
   // State slab offset of retained input suffix storage (twice lookahead).
   iree_host_size_t suffix_offset;
   // State slab offset of inline fused-unknown storage (lookahead bytes).
@@ -118,6 +116,8 @@ typedef struct iree_tokenizer_unigram_state_t {
   iree_tokenizer_token_id_t unknown_token;
   // Whether the run is closed and its output representation has been selected.
   bool unknown_ready;
+  // Initial path nodes, followed by uint32_t indices and byte buffers.
+  iree_tokenizer_unigram_node_t inline_nodes[];
 } iree_tokenizer_unigram_state_t;
 
 static const iree_tokenizer_model_vtable_t iree_tokenizer_unigram_model_vtable;
@@ -131,13 +131,6 @@ static uint32_t* iree_tokenizer_unigram_frontier(
     iree_tokenizer_unigram_state_t* state) {
   return (uint32_t*)((uint8_t*)state +
                      iree_tokenizer_unigram_model(state)->frontier_offset);
-}
-
-static iree_tokenizer_unigram_node_t* iree_tokenizer_unigram_inline_nodes(
-    iree_tokenizer_unigram_state_t* state) {
-  return (iree_tokenizer_unigram_node_t*)((uint8_t*)state +
-                                          iree_tokenizer_unigram_model(state)
-                                              ->nodes_offset);
 }
 
 static uint8_t* iree_tokenizer_unigram_suffix(
@@ -184,7 +177,7 @@ static void iree_tokenizer_unigram_state_initialize(
   memset(state, 0, sizeof(*state));
   state->base.model = base_model;
   state->workspace_allocator = workspace_allocator;
-  state->nodes = iree_tokenizer_unigram_inline_nodes(state);
+  state->nodes = state->inline_nodes;
   state->node_capacity = iree_tokenizer_unigram_model(state)->frontier_capacity;
   state->unknown_bytes = iree_tokenizer_unigram_inline_unknown(state);
   state->unknown_capacity = iree_tokenizer_unigram_model(state)->lookahead;
@@ -196,7 +189,7 @@ static void iree_tokenizer_unigram_state_deinitialize(
     iree_tokenizer_model_state_t* base_state) {
   iree_tokenizer_unigram_state_t* state =
       (iree_tokenizer_unigram_state_t*)base_state;
-  if (state->nodes != iree_tokenizer_unigram_inline_nodes(state)) {
+  if (state->nodes != state->inline_nodes) {
     iree_allocator_free(state->workspace_allocator, state->nodes);
   }
   if (state->unknown_bytes != iree_tokenizer_unigram_inline_unknown(state)) {
@@ -240,7 +233,7 @@ static iree_status_t iree_tokenizer_unigram_allocate_node(
     iree_host_size_t capacity = state->node_capacity > UINT32_MAX / 2
                                     ? UINT32_MAX
                                     : state->node_capacity * 2;
-    if (state->nodes == iree_tokenizer_unigram_inline_nodes(state)) {
+    if (state->nodes == state->inline_nodes) {
       iree_tokenizer_unigram_node_t* nodes = NULL;
       IREE_RETURN_IF_ERROR(iree_allocator_malloc_array_uninitialized(
           state->workspace_allocator, capacity, sizeof(*nodes),
@@ -753,14 +746,13 @@ iree_status_t iree_tokenizer_unigram_model_allocate(
                (iree_host_size_t)IREE_UNICODE_UTF8_MAX_BYTE_LENGTH);
   iree_host_size_t frontier_capacity = lookahead + 1;
   iree_host_size_t state_size = 0;
-  iree_host_size_t frontier_offset = 0, nodes_offset = 0;
+  iree_host_size_t frontier_offset = 0;
   iree_host_size_t suffix_offset = 0, unknown_offset = 0;
   IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
       sizeof(iree_tokenizer_unigram_state_t), &state_size,
+      IREE_STRUCT_FIELD_FAM(frontier_capacity, iree_tokenizer_unigram_node_t),
       IREE_STRUCT_FIELD(frontier_capacity, uint32_t, &frontier_offset),
-      IREE_STRUCT_FIELD(frontier_capacity, iree_tokenizer_unigram_node_t,
-                        &nodes_offset),
-      IREE_STRUCT_FIELD(lookahead * 2, uint8_t, &suffix_offset),
+      IREE_STRUCT_ARRAY_FIELD(lookahead, 2, uint8_t, &suffix_offset),
       IREE_STRUCT_FIELD(lookahead, uint8_t, &unknown_offset)));
   iree_tokenizer_unigram_model_t* model = NULL;
   IREE_RETURN_IF_ERROR(
@@ -773,7 +765,6 @@ iree_status_t iree_tokenizer_unigram_model_allocate(
   model->lookahead = lookahead;
   model->frontier_capacity = frontier_capacity;
   model->frontier_offset = frontier_offset;
-  model->nodes_offset = nodes_offset;
   model->suffix_offset = suffix_offset;
   model->unknown_offset = unknown_offset;
   for (int byte = 0; byte < 256; ++byte) {

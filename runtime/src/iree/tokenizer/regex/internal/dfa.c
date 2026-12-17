@@ -1327,7 +1327,8 @@ iree_status_t iree_tokenizer_regex_dfa_serialize(
       IREE_STRUCT_ARRAY_FIELD(anchor_bitmap_count, bitmap_qwords, uint64_t,
                               &anchor_bitmaps_offset),
       // Branches (optional): 2 arrays of num_states each.
-      IREE_STRUCT_ARRAY_FIELD(branch_array_count, num_states, uint64_t,
+      IREE_STRUCT_ARRAY_FIELD(branch_array_count, num_states,
+                              iree_tokenizer_regex_branch_mask_t,
                               &branches_offset),
       // Range header (optional): num_ranges + reserved.
       IREE_STRUCT_FIELD(range_header_count, uint32_t, &range_header_offset),
@@ -1400,43 +1401,32 @@ iree_status_t iree_tokenizer_regex_dfa_serialize(
     }
   }
 
-  // Write anchor bitmaps (if any).
+  // Anchor and branch tables follow the packed four-byte lookahead entries.
   if (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_ANCHORS) {
-    // Start anchor bitmap: states that require match to start at position 0.
-    uint64_t* start_anchor_bitmap = (uint64_t*)(data + anchor_bitmaps_offset);
-    for (uint32_t state_idx = 0; state_idx < dfa->state_count; ++state_idx) {
-      if (dfa->states[state_idx]->requires_start_anchor) {
-        start_anchor_bitmap[state_idx / 64] |= (1ULL << (state_idx % 64));
+    uint8_t* start_anchor_bitmap = data + anchor_bitmaps_offset;
+    uint8_t* end_anchor_bitmap =
+        start_anchor_bitmap + bitmap_qwords * sizeof(uint64_t);
+    for (uint32_t i = 0; i < num_states; ++i) {
+      const iree_tokenizer_regex_dfa_state_t* state = dfa->states[i];
+      if (state->requires_start_anchor) {
+        start_anchor_bitmap[i / 8] |= (uint8_t)(1u << (i % 8));
       }
-    }
-
-    // End anchor bitmap: accepting states that require match at end of input.
-    // Follows immediately after start anchor bitmap.
-    uint64_t* end_anchor_bitmap = (uint64_t*)(data + anchor_bitmaps_offset +
-                                              bitmap_qwords * sizeof(uint64_t));
-    for (uint32_t state_idx = 0; state_idx < dfa->state_count; ++state_idx) {
-      if (dfa->states[state_idx]->requires_end_anchor) {
-        end_anchor_bitmap[state_idx / 64] |= (1ULL << (state_idx % 64));
+      if (state->requires_end_anchor) {
+        end_anchor_bitmap[i / 8] |= (uint8_t)(1u << (i % 8));
       }
     }
   }
 
-  // Write branch tracking arrays (if any).
   if (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_BRANCHES) {
-    // Write alive_branches array (one uint64_t per state).
-    uint64_t* alive_branches = (uint64_t*)(data + branches_offset);
-    for (uint32_t state_idx = 0; state_idx < dfa->state_count; ++state_idx) {
-      alive_branches[state_idx] = dfa->states[state_idx]->alive_branches;
-    }
-
-    // Write accepting_branches array (one uint64_t per state).
-    // Follows immediately after alive_branches.
-    uint64_t* accepting_branches =
-        (uint64_t*)(data + branches_offset +
-                    (iree_host_size_t)num_states * sizeof(uint64_t));
-    for (uint32_t state_idx = 0; state_idx < dfa->state_count; ++state_idx) {
-      accepting_branches[state_idx] =
-          dfa->states[state_idx]->accepting_branches;
+    iree_tokenizer_regex_branch_mask_t* alive_branches =
+        (iree_tokenizer_regex_branch_mask_t*)(data + branches_offset);
+    iree_tokenizer_regex_branch_mask_t* accepting_branches =
+        alive_branches + num_states;
+    for (uint32_t i = 0; i < num_states; ++i) {
+      const iree_tokenizer_regex_dfa_state_t* state = dfa->states[i];
+      iree_unaligned_store_le_u64(alive_branches[i], state->alive_branches);
+      iree_unaligned_store_le_u64(accepting_branches[i],
+                                  state->accepting_branches);
     }
   }
 

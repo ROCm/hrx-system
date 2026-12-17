@@ -82,14 +82,14 @@ iree_status_t iree_tokenizer_regex_compile(
     out_error->message = NULL;
   }
 
-  // Reject empty patterns (would create empty-match-everywhere DFA).
-  if (pattern.size == 0) {
+  if (pattern.size == 0 || !pattern.data) {
+    const char* message = pattern.size == 0 ? "empty pattern not allowed"
+                                            : "non-empty pattern requires data";
     if (out_error) {
-      out_error->position = 0;
-      out_error->message = "empty pattern not allowed";
+      out_error->message = message;
     }
     IREE_RETURN_AND_END_ZONE(
-        z0, iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "empty pattern"));
+        z0, iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "%s", message));
   }
 
   // Arena for all temporary allocations (AST, NFA, DFA construction).
@@ -108,7 +108,9 @@ iree_status_t iree_tokenizer_regex_compile(
   if (!iree_status_is_ok(status) && out_error) {
     out_error->position = parse_error.position;
     out_error->length = parse_error.length;
-    out_error->message = parse_error.message;
+    // An arena allocation can fail without a syntax diagnostic.
+    out_error->message =
+        parse_error.message ? parse_error.message : "AST construction failed";
   }
 
   // Apply global case-insensitive flag if set.
@@ -133,7 +135,7 @@ iree_status_t iree_tokenizer_regex_compile(
   if (iree_status_is_ok(status)) {
     status = iree_tokenizer_regex_dfa_build(&nfa, &arena, &dfa);
     if (!iree_status_is_ok(status) && out_error) {
-      out_error->message = "DFA construction failed (state limit?)";
+      out_error->message = "DFA construction failed";
     }
   }
 
@@ -214,6 +216,10 @@ iree_status_t iree_tokenizer_regex_compile_and_load(
   iree_status_t status = iree_tokenizer_regex_dfa_load(
       iree_make_const_byte_span(dfa_data, dfa_size), out_dfa);
   if (!iree_status_is_ok(status)) {
+    if (out_error) {
+      out_error->message = "DFA loading failed";
+    }
+    memset(out_dfa, 0, sizeof(*out_dfa));
     iree_allocator_free(allocator, dfa_data);
     return status;
   }

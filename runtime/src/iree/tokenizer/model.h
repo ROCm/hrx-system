@@ -165,7 +165,8 @@ static inline iree_host_size_t iree_tokenizer_model_state_size(
 }
 
 // Initializes streaming state in caller-provided storage.
-// |storage| must be at least iree_tokenizer_model_state_size() bytes.
+// |storage| must have iree_max_align_t alignment and contain at least
+// iree_tokenizer_model_state_size() bytes.
 // Initialization allocates nothing. Encoding may grow retained workspace
 // through |workspace_allocator|, which must remain valid until deinitialize. A
 // null or bounded allocator rejects growth when inline storage is insufficient.
