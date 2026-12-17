@@ -170,8 +170,9 @@ static iree_status_t loom_math_build_atan(loom_math_evaluation_t* evaluation,
   LOOM_UNARY(ABSF, evaluation->input, magnitude);
   LOOM_CONSTANT(1.0, unit);
   if (loom_math_is_callable_packet(evaluation)) {
-    IREE_RETURN_IF_ERROR(
-        loom_math_packet_reciprocal(evaluation, magnitude, &reciprocal));
+    IREE_RETURN_IF_ERROR(loom_math_packet_reciprocal(
+        evaluation, magnitude, LOOM_MATH_PACKET_RECIPROCAL_ZERO_TAIL,
+        &reciprocal));
   } else {
     LOOM_BINARY(DIVF, unit, magnitude, reciprocal);
   }

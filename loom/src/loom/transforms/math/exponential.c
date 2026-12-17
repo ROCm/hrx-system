@@ -95,6 +95,13 @@ iree_status_t loom_math_exponential_correction(
       loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
   int count;
   const double* coefficients = loom_math_exponential_coefficients(wide, &count);
+  if (loom_math_packet_uses_split_products(evaluation) &&
+      loom_type_element_type(evaluation->source_result_type) !=
+          LOOM_SCALAR_TYPE_F32) {
+    // On the reduced interval the sixth-order term contributes less
+    // than 2.5e-6 to exp(r), below the precision of a two-part product.
+    count = 4;
+  }
   loom_math_exponential_value_t polynomial;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(
       evaluation, residual, coefficients, count, &polynomial));

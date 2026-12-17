@@ -205,6 +205,7 @@ loom_corpus_test(
             "numeric/float/hyperbolic_pair.loom",
             "numeric/float/hyperbolic_pair_f64.loom",
             "numeric/float/error_functions.loom",
+            "numeric/float/error_functions_f64.loom",
             "numeric/float/inverse_trigonometry.loom",
             "numeric/float/tangent.loom",
             "numeric/float/trigonometry.loom",

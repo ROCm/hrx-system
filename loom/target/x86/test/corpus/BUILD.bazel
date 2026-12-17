@@ -65,6 +65,7 @@ loom_corpus_test(
             "numeric/float/cube_root.loom",
             "numeric/float/decomposition.loom",
             "numeric/float/error_functions.loom",
+            "numeric/float/error_functions_f64.loom",
             "numeric/float/exponent.loom",
             "numeric/float/exponential.loom",
             "numeric/float/extrema.loom",

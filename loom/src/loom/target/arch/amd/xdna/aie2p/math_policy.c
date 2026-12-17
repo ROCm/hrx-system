@@ -18,12 +18,13 @@
   _(RANGE_REDUCED_EXPONENTIAL, range_reduced_exponential,                     \
     "math.recipe.range_reduced_exponential")                                  \
   _(CUBE_ROOT, cube_root, "math.recipe.cube_root")                            \
+  _(ERF, erf, "math.recipe.erf")                                              \
+  _(SCALED_ERFC, scaled_erfc, "math.recipe.scaled_erfc")                      \
   _(ELEMENT_APPROXIMATE_ACTIVATION, element_approximate_activation,           \
     "math.element.aie2p_approximate_activation")                              \
   _(ELEMENT_F32, element_f32, "math.element.f32")                             \
   _(EXP_EXACT_F32, exp_exact_f32, "math.exp.exact_f32")                       \
   _(EXP2_EXACT_F32, exp2_exact_f32, "math.exp2.exact_f32")                    \
-  _(GELU_ERF_EXACT, gelu_erf_exact, "math.gelu.erf.exact")                    \
   _(GELU_LOGISTIC_EXACT, gelu_logistic_exact, "math.gelu.logistic.exact")     \
   _(GELU_TANH_EXACT, gelu_tanh_exact, "math.gelu.tanh.exact")                 \
   _(LOGISTIC_EXACT, logistic_exact, "math.logistic.exact")                    \
@@ -43,8 +44,6 @@
   _(OP_PROMOTE_VECTOR_F32X64, op_promote_vector_f32x64,                       \
     "math.op.promote_vector_f32x64")                                          \
   _(OP_SUPPORTED, op_supported, "math.op.supported")                          \
-  _(RECIPE_GELU_ERF_GROUPED_PRODUCT, recipe_gelu_erf_grouped_product,         \
-    "math.recipe.gelu_erf_grouped_product")                                   \
   _(RECIPE_GELU_LOGISTIC_GROUPED_PRODUCT,                                     \
     recipe_gelu_logistic_grouped_product,                                     \
     "math.recipe.gelu_logistic_grouped_product")                              \
@@ -168,19 +167,17 @@ static const loom_target_math_evaluation_t kAie2pMathEvaluations[] = {
   (LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16 | \
    LOOM_SCALAR_TYPE_SET_F32)
 
+#define LOOM_AIE2P_MATH_PACKET_RULE(_, name_, recipe_)                      \
+  _(name_, LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32, ALL, \
+    ANY, 0, 0, NONE, recipe_, PACKET, recipe_, FLOAT_LE32, NONE, NONE)
+
 #define LOOM_AIE2P_MATH_RULES(_)                                               \
-  _(RADIANS, LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32, ALL,  \
-    ANY, 0, 0, NONE, FIXED_RADIANS_F32, PACKET, FIXED_RADIANS_F32, FLOAT_LE32, \
-    NONE, NONE)                                                                \
-  _(ANGLE, LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32, ALL,    \
-    ANY, 0, 0, NONE, INVERSE_TRIGONOMETRY, PACKET, INVERSE_TRIGONOMETRY,       \
-    FLOAT_LE32, NONE, NONE)                                                    \
-  _(HYPERBOLIC, LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32,    \
-    ALL, ANY, 0, 0, NONE, RANGE_REDUCED_EXPONENTIAL, PACKET,                   \
-    RANGE_REDUCED_EXPONENTIAL, FLOAT_LE32, NONE, NONE)                         \
-  _(CUBE_ROOT, LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32,     \
-    ALL, ANY, 0, 0, NONE, CUBE_ROOT, PACKET, CUBE_ROOT, FLOAT_LE32, NONE,      \
-    NONE)                                                                      \
+  LOOM_AIE2P_MATH_PACKET_RULE(_, RADIANS, FIXED_RADIANS_F32)                   \
+  LOOM_AIE2P_MATH_PACKET_RULE(_, ANGLE, INVERSE_TRIGONOMETRY)                  \
+  LOOM_AIE2P_MATH_PACKET_RULE(_, HYPERBOLIC, RANGE_REDUCED_EXPONENTIAL)        \
+  LOOM_AIE2P_MATH_PACKET_RULE(_, CUBE_ROOT, CUBE_ROOT)                         \
+  LOOM_AIE2P_MATH_PACKET_RULE(_, ERF, ERF)                                     \
+  LOOM_AIE2P_MATH_PACKET_RULE(_, SCALED_ERFC, SCALED_ERFC)                     \
   _(POWER, LOOM_SCALAR_TYPE_SET_F32, ALL, ANY, 0, 0, NONE, EXTENDED_POWER,     \
     NONE, RECIPE_EXTENDED_POWER, ELEMENT_F32, NONE, NONE)                      \
   _(REMAINDER_U32, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16, \
@@ -202,14 +199,6 @@ static const loom_target_math_evaluation_t kAie2pMathEvaluations[] = {
   _(RSQRT, LOOM_SCALAR_TYPE_SET_F32, SCALAR, RANK_ONE, 1, 1, AFN, UNKNOWN,     \
     NONE, OP_NATIVE_APPROXIMATE_RSQRT_F32, ELEMENT_F32, SHAPE_SCALAR_F32_ROOT, \
     ROOT_RSQRT_EXACT_F32)                                                      \
-  _(GELU_ERF_OTHER, LOOM_AIE2P_APPROXIMATE_ACTIVATION_OTHER_ELEMENT_TYPES,     \
-    ALL, STATIC_ELEMENTS, 1, 16, AFN, GELU_TANH_F32, GROUPED_PRODUCT,          \
-    RECIPE_GELU_ERF_GROUPED_PRODUCT, ELEMENT_APPROXIMATE_ACTIVATION,           \
-    SHAPE_APPROXIMATE_ACTIVATION_PACKET, GELU_ERF_EXACT)                       \
-  _(GELU_ERF_BF16, LOOM_SCALAR_TYPE_SET_BF16, ALL, STATIC_ELEMENTS, 1, 16,     \
-    AFN, GELU_TANH_F32, GROUPED_PRODUCT_BF16, RECIPE_GELU_ERF_GROUPED_PRODUCT, \
-    ELEMENT_APPROXIMATE_ACTIVATION, SHAPE_APPROXIMATE_ACTIVATION_PACKET,       \
-    GELU_ERF_EXACT)                                                            \
   _(GELU_TANH_OTHER, LOOM_AIE2P_APPROXIMATE_ACTIVATION_OTHER_ELEMENT_TYPES,    \
     ALL, STATIC_ELEMENTS, 1, 16, AFN, GELU_TANH_F32, GROUPED_PRODUCT,          \
     RECIPE_GELU_TANH_GROUPED_PRODUCT, ELEMENT_APPROXIMATE_ACTIVATION,          \
@@ -329,6 +318,7 @@ static const loom_target_math_policy_rule_t
 };
 
 #undef LOOM_AIE2P_MATH_RULES
+#undef LOOM_AIE2P_MATH_PACKET_RULE
 #undef LOOM_AIE2P_APPROXIMATE_ACTIVATION_OTHER_ELEMENT_TYPES
 
 #define LOOM_AIE2P_MATH_SPAN(first_, count_)                          \
@@ -348,13 +338,14 @@ static const loom_target_math_policy_rule_span_t
         [LOOM_TARGET_MATH_OP_SINHF] = LOOM_AIE2P_MATH_SPAN(HYPERBOLIC, 1),
         [LOOM_TARGET_MATH_OP_COSHF] = LOOM_AIE2P_MATH_SPAN(HYPERBOLIC, 1),
         [LOOM_TARGET_MATH_OP_CBRTF] = LOOM_AIE2P_MATH_SPAN(CUBE_ROOT, 1),
+        [LOOM_TARGET_MATH_OP_ERFF] = LOOM_AIE2P_MATH_SPAN(ERF, 1),
+        [LOOM_TARGET_MATH_OP_ERFCF] = LOOM_AIE2P_MATH_SPAN(SCALED_ERFC, 1),
+        [LOOM_TARGET_MATH_OP_GELUF_ERF] = LOOM_AIE2P_MATH_SPAN(SCALED_ERFC, 1),
         [LOOM_TARGET_MATH_OP_POWF] = LOOM_AIE2P_MATH_SPAN(POWER, 1),
         [LOOM_TARGET_MATH_OP_REMF] = LOOM_AIE2P_MATH_SPAN(REMAINDER_U32, 3),
         [LOOM_TARGET_MATH_OP_EXP2F] = LOOM_AIE2P_MATH_SPAN(EXP2, 1),
         [LOOM_TARGET_MATH_OP_SQRTF] = LOOM_AIE2P_MATH_SPAN(SQRT, 2),
         [LOOM_TARGET_MATH_OP_RSQRTF] = LOOM_AIE2P_MATH_SPAN(RSQRT, 1),
-        [LOOM_TARGET_MATH_OP_GELUF_ERF] =
-            LOOM_AIE2P_MATH_SPAN(GELU_ERF_OTHER, 2),
         [LOOM_TARGET_MATH_OP_GELUF_TANH] =
             LOOM_AIE2P_MATH_SPAN(GELU_TANH_OTHER, 2),
         [LOOM_TARGET_MATH_OP_GELUF_LOGISTIC] =

@@ -1286,7 +1286,7 @@ iree_status_t loom_scalar_atanhf_facts(
     const loom_value_facts_t* operand_facts,
     loom_value_facts_t* result_facts);
 
-// LOOM_OP_SCALAR_ERFF: Error function (used in GeLU activation).
+// LOOM_OP_SCALAR_ERFF: Gaussian error function.
 // %result = scalar.erff %input : f32
 LOOM_DEFINE_ISA(loom_scalar_erff_isa, LOOM_OP_SCALAR_ERFF)
 LOOM_DEFINE_OPERAND(loom_scalar_erff_input, 0)
@@ -1302,7 +1302,7 @@ iree_status_t loom_scalar_erff_facts(
     const loom_value_facts_t* operand_facts,
     loom_value_facts_t* result_facts);
 
-// LOOM_OP_SCALAR_ERFCF: Complementary error function: 1 - erf(x).
+// LOOM_OP_SCALAR_ERFCF: Complementary error function, including tails where erf(x) rounds to one.
 // %result = scalar.erfcf %input : f32
 LOOM_DEFINE_ISA(loom_scalar_erfcf_isa, LOOM_OP_SCALAR_ERFCF)
 LOOM_DEFINE_OPERAND(loom_scalar_erfcf_input, 0)

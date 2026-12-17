@@ -250,11 +250,10 @@ static iree_status_t loom_math_packet_scalar_primitive(
 
 // The reflected binary32 encoding seeds the reciprocal within 5.1% on
 // normal binades. Each Newton step squares its relative error. Two steps
-// suffice for narrow significands. The phase division refines the quotient
-// directly in its last step, so only the unary F32 reciprocal needs three.
-static iree_status_t loom_math_packet_inverse(
-    loom_math_evaluation_t* evaluation, loom_math_value_t input, bool bounded,
-    loom_math_value_t* out_result) {
+// suffice for narrow significands or a subsequent quotient correction.
+iree_status_t loom_math_packet_reciprocal(
+    loom_math_evaluation_t* evaluation, loom_math_value_t input,
+    loom_math_packet_reciprocal_mode_t mode, loom_math_value_t* out_result) {
   if (loom_math_packet_uses_split_products(evaluation)) {
     return loom_math_packet_scalar_primitive(evaluation, true, input,
                                              out_result);
@@ -269,14 +268,16 @@ static iree_status_t loom_math_packet_inverse(
   LOOM_VECTOR(bitcast, inverse, seed, integer, type);
   LOOM_VECTOR(negf, negative, 0, input.accumulator, type);
   LOOM_VECTOR(splatf, unit, 1.0, type);
-  const int steps =
-      loom_math_packet_full_precision(evaluation) && !bounded ? 3 : 2;
+  const int steps = loom_math_packet_full_precision(evaluation) &&
+                            mode != LOOM_MATH_PACKET_RECIPROCAL_QUOTIENT
+                        ? 3
+                        : 2;
   for (int i = 0; i < steps; ++i) {
     loom_value_id_t error;
     LOOM_VECTOR(fmaf, error, flags, negative, inverse, unit, type);
     LOOM_VECTOR(fmaf, inverse, flags, inverse, error, inverse, type);
   }
-  if (!bounded) {
+  if (mode == LOOM_MATH_PACKET_RECIPROCAL_ZERO_TAIL) {
     // Only unary atan can have such a large divisor. Its angle already
     // rounds to pi/2 before the seed leaves the normal range.
     loom_value_id_t limit, large, zero;
@@ -287,12 +288,6 @@ static iree_status_t loom_math_packet_inverse(
   }
   *out_result = loom_math_evaluation_value_from_id(inverse);
   return iree_ok_status();
-}
-
-iree_status_t loom_math_packet_reciprocal(loom_math_evaluation_t* evaluation,
-                                          loom_math_value_t input,
-                                          loom_math_value_t* out_result) {
-  return loom_math_packet_inverse(evaluation, input, false, out_result);
 }
 
 iree_status_t loom_math_packet_sqrt(loom_math_evaluation_t* evaluation,
@@ -335,26 +330,26 @@ iree_status_t loom_math_packet_sqrt(loom_math_evaluation_t* evaluation,
   return iree_ok_status();
 }
 
-// Lower the exponent of a normal quotient. Below minimum normal, lift by
+// Adjust the exponent of a normal magnitude. Below minimum normal, lift by
 // 2^24 and round on the grid at 2^-102. Removing that bias in the integer
 // domain yields the subnormal encoding, including a carry to minimum normal.
-static iree_status_t loom_math_packet_scale_ratio(
-    loom_math_evaluation_t* evaluation, loom_value_id_t numerator_exponent,
-    loom_value_id_t denominator_exponent, loom_value_id_t* ratio) {
+static iree_status_t loom_math_packet_apply_decrement(
+    loom_math_evaluation_t* evaluation, loom_value_id_t value,
+    loom_value_id_t decrement, loom_math_value_t* out_result) {
   const loom_type_t type = evaluation->value_type;
   const loom_type_t integer = loom_math_packet_i32(evaluation);
-  loom_value_id_t bits, difference, lift, zero, lifted, bias, sum, bias_bits;
-  LOOM_VECTOR(bitcast, bits, *ratio, type, integer);
-  LOOM_VECTOR(subi, difference, 0, denominator_exponent, numerator_exponent,
-              integer);
-  LOOM_VECTOR(subi, bits, 0, bits, difference, integer);
+  loom_value_id_t bits, lift, zero, lifted, bias, sum, bias_bits;
+  LOOM_VECTOR(bitcast, bits, value, type, integer);
+  LOOM_VECTOR(subi, bits, 0, bits, decrement, integer);
   LOOM_VECTOR(splati, lift, 24 << 23, integer);
   LOOM_VECTOR(splati, zero, 0, integer);
   LOOM_VECTOR(addi, lifted, 0, bits, lift, integer);
   LOOM_VECTOR(maxsi, lifted, zero, lifted, integer);
   LOOM_VECTOR(bitcast, sum, lifted, integer, type);
   LOOM_VECTOR(splatf, bias, 0x1p-102, type);
-  LOOM_VECTOR(addf, sum, evaluation->fastmath_flags, sum, bias, type);
+  // Unselected lanes are integer encodings outside the subnormal grid.
+  const uint8_t flags = evaluation->fastmath_flags & ~LOOM_MATH_PACKET_FINITE;
+  LOOM_VECTOR(addf, sum, flags, sum, bias, type);
   LOOM_VECTOR(bitcast, lifted, sum, type, integer);
   LOOM_VECTOR(bitcast, bias_bits, bias, type, integer);
   LOOM_VECTOR(subi, lifted, 0, lifted, bias_bits, integer);
@@ -362,7 +357,8 @@ static iree_status_t loom_math_packet_scale_ratio(
   LOOM_VECTOR(splati, minimum, 1 << 23, integer);
   LOOM_COMPARE(LOOM_VECTOR_CMPI_PREDICATE_SLT, bits, minimum, tiny);
   LOOM_VECTOR(select, bits, tiny, lifted, bits, integer);
-  LOOM_VECTOR(bitcast, *ratio, bits, integer, type);
+  LOOM_VECTOR(bitcast, value, bits, integer, type);
+  *out_result = loom_math_evaluation_value_from_id(value);
   return iree_ok_status();
 }
 
@@ -382,8 +378,8 @@ iree_status_t loom_math_packet_phase_ratio(loom_math_evaluation_t* evaluation,
                                                 &denominator_exponent));
   }
   loom_math_value_t inverse, quotient;
-  IREE_RETURN_IF_ERROR(
-      loom_math_packet_inverse(evaluation, denominator, true, &inverse));
+  IREE_RETURN_IF_ERROR(loom_math_packet_reciprocal(
+      evaluation, denominator, LOOM_MATH_PACKET_RECIPROCAL_QUOTIENT, &inverse));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
       evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, &numerator, &inverse,
       &quotient));
@@ -397,9 +393,65 @@ iree_status_t loom_math_packet_phase_ratio(loom_math_evaluation_t* evaluation,
     LOOM_VECTOR(fmaf, ratio, flags, residual, inverse.accumulator, ratio, type);
   }
   if (wide_exponent) {
-    IREE_RETURN_IF_ERROR(loom_math_packet_scale_ratio(
-        evaluation, numerator_exponent, denominator_exponent, &ratio));
+    loom_value_id_t decrement;
+    LOOM_VECTOR(subi, decrement, 0, denominator_exponent, numerator_exponent,
+                loom_math_packet_i32(evaluation));
+    return loom_math_packet_apply_decrement(evaluation, ratio, decrement,
+                                            out_result);
   }
   *out_result = loom_math_evaluation_value_from_id(ratio);
+  return iree_ok_status();
+}
+
+iree_status_t loom_math_packet_correct_magnitude(
+    loom_math_evaluation_t* evaluation, loom_math_value_t x,
+    loom_math_value_t correction, loom_math_value_t* out_result) {
+  // The subnormal lift is only meaningful in the first binade. Keep its
+  // unselected subtraction outside the proof for the bounded polynomial.
+  const uint8_t flags = evaluation->fastmath_flags;
+  evaluation->fastmath_flags &= ~LOOM_MATH_PACKET_FINITE;
+  loom_value_id_t exponent;
+  IREE_RETURN_IF_ERROR(loom_math_split_binade(evaluation, &x, &exponent));
+  evaluation->fastmath_flags = flags;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+      evaluation, &correction, &x, &x, &x));
+  const loom_type_t integer = loom_math_packet_i32(evaluation);
+  loom_value_id_t bias, decrement;
+  LOOM_VECTOR(splati, bias, 127 << 23, integer);
+  LOOM_VECTOR(subi, decrement, 0, bias, exponent, integer);
+  return loom_math_packet_apply_decrement(evaluation, x.accumulator, decrement,
+                                          out_result);
+}
+
+iree_status_t loom_math_packet_scale_down(loom_math_evaluation_t* evaluation,
+                                          loom_math_value_t x,
+                                          loom_math_value_t grid,
+                                          loom_math_value_t* out_result) {
+  const loom_type_t integer = loom_math_packet_i32(evaluation);
+  loom_value_id_t bits, shift, decrement;
+  LOOM_VECTOR(bitcast, bits, grid.accumulator, evaluation->value_type, integer);
+  LOOM_VECTOR(splati, shift, 23, integer);
+  LOOM_VECTOR(shli, decrement, 0, bits, shift, integer);
+  return loom_math_packet_apply_decrement(evaluation, x.accumulator, decrement,
+                                          out_result);
+}
+
+iree_status_t loom_math_packet_half_magnitude(
+    loom_math_evaluation_t* evaluation, loom_math_value_t x,
+    loom_value_id_t round_down, loom_math_value_t* out_result) {
+  const loom_type_t integer = loom_math_packet_i32(evaluation);
+  loom_value_id_t bits, one, ceiling, rounded, unit, lowered, result;
+  LOOM_VECTOR(bitcast, bits, x.accumulator, evaluation->value_type, integer);
+  LOOM_VECTOR(splati, one, 1, integer);
+  LOOM_VECTOR(addi, ceiling, 0, bits, one, integer);
+  LOOM_VECTOR(select, rounded, round_down, bits, ceiling, integer);
+  LOOM_VECTOR(shrui, rounded, rounded, one, integer);
+  // b-2^23 >= b/2 once b >= 2^24. Above the first normal binade
+  // decrementing the exponent gives the exact half.
+  LOOM_VECTOR(splati, unit, 1 << 23, integer);
+  LOOM_VECTOR(subi, lowered, 0, bits, unit, integer);
+  LOOM_VECTOR(maxsi, bits, rounded, lowered, integer);
+  LOOM_VECTOR(bitcast, result, bits, integer, evaluation->value_type);
+  *out_result = loom_math_evaluation_value_from_id(result);
   return iree_ok_status();
 }

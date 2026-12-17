@@ -108,11 +108,11 @@ template <class Integer> requires (__is_integral(Integer) && !__is_same(Integer,
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.divf")]] Float divf(Float lhs, Float rhs);
 
-// Complementary error function: 1 - erf(x).
+// Complementary error function, including tails where erf(x) rounds to one.
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.erfcf")]] Float erfcf(Float input);
 
-// Error function (used in GeLU activation).
+// Gaussian error function.
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.erff")]] Float erff(Float input);
 
@@ -368,11 +368,11 @@ template <class Float> requires (__is_floating_point(Float))
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.divf", "afn")]] Float divf(Float lhs, Float rhs);
 
-// Complementary error function: 1 - erf(x).
+// Complementary error function, including tails where erf(x) rounds to one.
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.erfcf", "afn")]] Float erfcf(Float input);
 
-// Error function (used in GeLU activation).
+// Gaussian error function.
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.erff", "afn")]] Float erff(Float input);
 

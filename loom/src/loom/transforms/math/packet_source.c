@@ -34,6 +34,13 @@ static iree_status_t loom_math_require_packet_function(
     // regardless of which source type first requested it.
     element = split && element != LOOM_SCALAR_TYPE_F32 ? LOOM_SCALAR_TYPE_BF16
                                                        : LOOM_SCALAR_TYPE_F32;
+  } else if ((context->decision.recipe == LOOM_TARGET_MATH_RECIPE_ERF ||
+              context->decision.recipe ==
+                  LOOM_TARGET_MATH_RECIPE_SCALED_ERFC) &&
+             element != LOOM_SCALAR_TYPE_F32) {
+    // Error functions reconstruct small outputs over the full exponent
+    // range. All narrow callers share the shorter interpolation.
+    element = LOOM_SCALAR_TYPE_BF16;
   }
   // Domain zero holds scalar adapters, 1..3 native products and 4..6 split
   // products. Each domain holds (operation, physical width) keys.
