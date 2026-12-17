@@ -26,14 +26,15 @@ enum iree_tokenizer_bert_normalizer_flag_bits_e {
   IREE_TOKENIZER_BERT_NORMALIZER_FLAG_NONE = 0,
 
   // clean_text: Remove control characters and normalize whitespace.
-  //   - Removes: null (U+0000), replacement char (U+FFFD), and control chars
-  //   - Control chars use is_other() (Cc/Cf/Cn/Co) EXCEPT \t, \n, \r
-  //   - Maps all whitespace to standard space ' '
+  //   - Filters U+FFFD and BERT's assigned control, format and private-use
+  //     characters, including NUL but excluding tab, LF and CR.
+  //   - Preserves unassigned codepoints.
+  //   - Maps remaining whitespace to ASCII space.
   IREE_TOKENIZER_BERT_NORMALIZER_FLAG_CLEAN_TEXT = 1u << 0,
 
   // handle_chinese_chars: Add spaces around CJK ideographs.
   //   - Inserts space before AND after each CJK character
-  //   - Uses HuggingFace's CJK ranges (see is_chinese_char in bert.rs)
+  //   - Uses iree_unicode_is_han, including all of CJK Extension E
   //   - Does not affect Japanese hiragana/katakana or Korean hangul
   IREE_TOKENIZER_BERT_NORMALIZER_FLAG_HANDLE_CHINESE_CHARS = 1u << 1,
 
@@ -65,10 +66,9 @@ enum iree_tokenizer_bert_normalizer_flag_bits_e {
 
 // Allocates a BERT normalizer with the specified configuration flags.
 //
-// The BERT normalizer combines multiple transformations in a single pass,
-// matching HuggingFace's BertNormalizer behavior exactly. Transformations
-// are applied in order: clean_text → handle_chinese_chars → strip_accents →
-// lowercase.
+// The BERT normalizer combines multiple transformations in a single pass.
+// As in Hugging Face's BertNormalizer, the order is clean_text →
+// handle_chinese_chars → strip_accents → lowercase.
 //
 // Example usage:
 //   // Standard BERT (cased model, no lowercasing or accent stripping):

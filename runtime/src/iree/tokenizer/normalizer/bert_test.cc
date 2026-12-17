@@ -158,6 +158,24 @@ TEST_F(BertCleanTextTest, CarriageReturnToSpace) {
                         /*expect_pending_after_process=*/false);
 }
 
+TEST_F(BertCleanTextTest, FiltersControlsBeforeMappingWhitespace) {
+  // Vertical tab, form feed and U+0085 have both properties.
+  TestWithAllChunkSizes(normalizer(),
+                        "a\v\f\xC2\x85"
+                        "b",
+                        "ab", false);
+}
+
+TEST_F(BertCleanTextTest, PreservesUnassignedCharacters) {
+  // U+0378 and U+FFFF survive. U+08E2 was assigned after BERT's format
+  // character set, whereas U+0600 and the private-use U+E000 are filtered.
+  const std::string input = "\u0378\u0600\u08E2\uE000\uFFFF";
+  TestWithAllChunkSizes(normalizer(), input, "\u0378\u08E2\uFFFF", false);
+  auto unfiltered =
+      CreateBertNormalizer(IREE_TOKENIZER_BERT_NORMALIZER_FLAG_NONE);
+  EXPECT_EQ(ProcessAndFinalize(unfiltered.get(), input, false), input);
+}
+
 TEST_F(BertCleanTextTest, ControlCharactersRemoved) {
   // Control characters (not \t, \n, \r) should be removed.
   // U+0001 (Start of Heading): 0x01
