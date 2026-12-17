@@ -194,10 +194,15 @@ static void loom_serve_text_source_reset_candidate(
   memset(storage, 0, sizeof(*storage));
 }
 
+// Automatic cache sizing prices the whole declaration. The initial elastic
+// device footprint is a subset of those checked extents, before alignment or
+// allocator rounding.
 static iree_status_t loom_serve_text_storage_declared_bytes(
     const loom_serve_text_storage_t* storage,
-    const loom_runtime_preparation_t* preparation, uint64_t* out_bytes) {
+    const loom_runtime_preparation_t* preparation, uint64_t* out_bytes,
+    uint64_t* out_initial_device_bytes) {
   *out_bytes = 0;
+  *out_initial_device_bytes = 0;
   for (iree_host_size_t i = 0; i < LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT;
        ++i) {
     if (!iree_checked_add_u64(*out_bytes, storage->allocations[i].length,
@@ -205,16 +210,20 @@ static iree_status_t loom_serve_text_storage_declared_bytes(
       return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                               "source storage size exceeds byte accounting");
     }
+    *out_initial_device_bytes +=
+        loom_serve_text_storage_initial_bytes(storage, i);
   }
   const iree_host_size_t count =
       loom_runtime_preparation_storage_count(preparation);
   for (iree_host_size_t i = 0; i < count; ++i) {
-    if (!iree_checked_add_u64(
-            *out_bytes,
-            loom_runtime_preparation_storage(preparation, i)->byte_length,
-            out_bytes)) {
+    const loom_runtime_preparation_storage_t* root =
+        loom_runtime_preparation_storage(preparation, i);
+    if (!iree_checked_add_u64(*out_bytes, root->byte_length, out_bytes)) {
       return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                               "source storage size exceeds byte accounting");
+    }
+    if (!root->host_local) {
+      *out_initial_device_bytes += root->byte_length;
     }
   }
   return iree_ok_status();
@@ -388,7 +397,7 @@ static iree_status_t loom_serve_text_source_evaluate_cache(
   sizing->page_bytes = storage->page_bytes;
   uint64_t bytes = 0;
   IREE_RETURN_IF_ERROR(loom_serve_text_storage_declared_bytes(
-      storage, source->preparation, &bytes));
+      storage, source->preparation, &bytes, &source->initial_device_bytes));
   uint64_t checkpoint_bytes = 0;
   // Retain the full-context map bound in cold cache sizing. Materializing maps
   // only for live endpoints reduces initial commitment without spending those
@@ -438,7 +447,8 @@ static iree_status_t loom_serve_text_source_resolve_verification_stops(
 
 iree_status_t loom_serve_text_source_initialize(
     loom_runtime_jit_t* jit, const loom_serve_text_options_t* options,
-    iree_allocator_t host_allocator, loom_serve_text_source_t* out_source,
+    uint64_t elastic_limit_bytes, iree_allocator_t host_allocator,
+    loom_serve_text_source_t* out_source,
     loom_serve_text_storage_t* out_storage) {
   memset(out_source, 0, sizeof(*out_source));
   memset(out_storage, 0, sizeof(*out_storage));
@@ -501,6 +511,14 @@ iree_status_t loom_serve_text_source_initialize(
   }
   iree_vm_module_release(sizing.module);
   IREE_RETURN_IF_ERROR(status);
+  if (elastic_limit_bytes &&
+      out_source->initial_device_bytes > elastic_limit_bytes) {
+    return iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "permanent model storage needs at least %" PRIu64
+        " device bytes in a pool limited to %" PRIu64 " bytes",
+        out_source->initial_device_bytes, elastic_limit_bytes);
+  }
   out_source->pool_capacity = sizing.pool_capacity;
   const loom_model_file_list_t* paths = NULL;
   const uint32_t source_count =

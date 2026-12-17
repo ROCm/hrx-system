@@ -18,12 +18,14 @@
 #include "loom/runtime/execution/execution.h"
 #include "loom/runtime/execution/workspace.h"
 #include "loom/runtime/host/host.h"
+#include "loom/runtime/parameter/residency.h"
 #include "loom/runtime/parameter/weights.h"
 #include "loom/runtime/program/jit.h"
 #include "loom/runtime/program/module.h"
 #include "loom/runtime/program/preparation.h"
 #include "loom/runtime/program/stage_set.h"
 #include "loom/runtime/program/tokenizer_load.h"
+#include "loom/runtime/storage/memory.h"
 #include "loom/serve/service/text/control.h"
 #include "loom/serve/service/text/epoch_plan.h"
 #include "loom/serve/service/text/epoch_upload.h"
@@ -165,9 +167,11 @@ static iree_status_t loom_serve_text_load_prepare(
   IREE_RETURN_IF_ERROR(loom_runtime_device_create_jit(
       model->device_owner, &options->sources, &options->kernel_sanitizer,
       &model->compilation, &model->jit));
+  const loom_runtime_memory_pool_t* memory =
+      loom_runtime_pool_memory(model->pool);
   IREE_RETURN_IF_ERROR(loom_serve_text_source_initialize(
-      model->jit, options, model->host_allocator, &model->source,
-      &model->state.storage));
+      model->jit, options, memory ? loom_runtime_memory_pool_limit(memory) : 0,
+      model->host_allocator, &model->source, &model->state.storage));
   model->state.cache.capacity = model->source.pool_capacity;
   model->state.checkpoints.capacity =
       (uint32_t)model->source.cache.checkpoint_capacity;
@@ -270,6 +274,31 @@ static iree_status_t loom_serve_text_load_bind(loom_serve_text_model_t* model) {
   return loom_runtime_residency_group_allocate(
       loom_runtime_pool_residency_cache(model->pool), model->parameters.count,
       model->parameters.plans, model->host_allocator, &model->parameter_group);
+}
+
+static iree_status_t loom_serve_text_load_residency(
+    loom_serve_text_model_t* model) {
+  IREE_RETURN_IF_ERROR(loom_runtime_residency_allocate(
+      loom_runtime_pool_residency_cache(model->pool), model->execution, 1,
+      &model->parameter_group, model->host_allocator, &model->residency));
+  const loom_runtime_memory_pool_t* memory =
+      loom_runtime_pool_memory(model->pool);
+  if (memory) {
+    // Even an idle registration must allow cold activation while its
+    // permanent device storage is live. Each part already fits on its own.
+    const uint64_t limit = loom_runtime_memory_pool_limit(memory);
+    const uint64_t activation =
+        loom_runtime_residency_activation_footprint(model->residency);
+    if (model->source.initial_device_bytes > limit - activation) {
+      return iree_make_status(
+          IREE_STATUS_RESOURCE_EXHAUSTED,
+          "permanent model storage (at least %" PRIu64
+          " bytes) and parameter activation (%" PRIu64
+          " bytes) exceed the serving memory limit of %" PRIu64 " bytes",
+          model->source.initial_device_bytes, activation, limit);
+    }
+  }
+  return iree_ok_status();
 }
 
 static iree_status_t loom_serve_text_load_activate(
@@ -569,9 +598,7 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
         // Source preparation defines captured-input lane storage. Register
         // the complete cold working set before optional activation, while
         // device compilation and tokenization can still be running.
-        status = loom_runtime_residency_allocate(
-            loom_runtime_pool_residency_cache(model->pool), model->execution, 1,
-            &model->parameter_group, model->host_allocator, &model->residency);
+        status = loom_serve_text_load_residency(model);
         if (iree_status_is_ok(status)) {
           status = loom_serve_text_load_activate(load, flags);
         }

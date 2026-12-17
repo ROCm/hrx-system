@@ -29,7 +29,7 @@ typedef struct loom_runtime_jit_t loom_runtime_jit_t;
 // Private construction may run on a shared worker; the model retains this
 // representation and its descriptor tables through all warm program consumers.
 typedef struct loom_serve_text_source_t {
-  // Coherent source contract selected before compilation and tokenizer work.
+  // Service contract selected before control and stage compilation.
   loom_serve_text_mode_t mode;
   // Allocation policy for source-owned metadata and bytecode.
   iree_allocator_t host_allocator;
@@ -67,6 +67,8 @@ typedef struct loom_serve_text_source_t {
   iree_host_size_t shared_stage_count;
   // Source-resolved cache addressability in token positions.
   iree_host_size_t pool_capacity;
+  // Minimum permanent device bytes for the initial elastic pool layout.
+  uint64_t initial_device_bytes;
   // Resolved service caches and exact cold storage sizing evidence.
   loom_serve_text_cache_selection_t cache;
 } loom_serve_text_source_t;
@@ -75,12 +77,14 @@ typedef struct loom_serve_text_source_t {
 // caller-owned storage description. Control compilation is independent once
 // this returns. Both outputs retain partial ownership on failure and must be
 // deinitialized by their owners. No device memory, queue submission, or shared
-// pool mutation occurs. Option views are borrowed only through this call;
-// source-returned state may retain its own copied inputs.
+// pool mutation occurs. A nonzero elastic_limit_bytes bounds the initial
+// device storage before parameter sources are opened. Option views are
+// borrowed only through this call. Source state may retain copied inputs.
 // jit supplies the source grammar, model-local report, and immutable VM cache.
 iree_status_t loom_serve_text_source_initialize(
     loom_runtime_jit_t* jit, const loom_serve_text_options_t* options,
-    iree_allocator_t host_allocator, loom_serve_text_source_t* out_source,
+    uint64_t elastic_limit_bytes, iree_allocator_t host_allocator,
+    loom_serve_text_source_t* out_source,
     loom_serve_text_storage_t* out_storage);
 
 // Compiles control bytecode after source initialization. Native compilation and

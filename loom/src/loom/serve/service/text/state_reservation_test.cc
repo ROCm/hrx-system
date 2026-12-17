@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "loom/runtime/device/device.h"
+#include "loom/runtime/storage/memory.h"
 #include "loom/runtime/testing/device.h"
 #include "loom/runtime/testing/native_allocator.h"
 #include "loom/serve/service/text/service_test_fixture.h"
@@ -28,8 +29,10 @@ class TextStateReservationTest
     IREE_ASSERT_OK(loom_runtime_device_create_jit(device_, &options.sources,
                                                   &options.kernel_sanitizer,
                                                   &compilation_, &jit_));
+    const auto* memory = loom_runtime_pool_memory(storage_owner_);
     IREE_ASSERT_OK(loom_serve_text_source_initialize(
-        jit_, &options, host_allocator_, &source_, &state_.storage));
+        jit_, &options, memory ? loom_runtime_memory_pool_limit(memory) : 0,
+        host_allocator_, &source_, &state_.storage));
     IREE_ASSERT_OK(loom_runtime_device_create_execution(device_, storage_owner_,
                                                         &execution_));
     loom_runtime_storage_acquisition_t* acquisition = nullptr;

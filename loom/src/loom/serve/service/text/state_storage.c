@@ -92,7 +92,6 @@ iree_status_t loom_serve_text_state_allocate(
     const loom_serve_text_allocation_t* record = &state->storage.allocations[i];
     const iree_device_size_t length = record->length;
     const iree_device_size_t alignment = record->alignment;
-    const iree_device_size_t clear_length = record->clear_length;
     // Carry belongs to the source's retained state, not the drafting policy.
     // Speculative feedback and optional draft cache roots still require
     // drafting.
@@ -122,10 +121,12 @@ iree_status_t loom_serve_text_state_allocate(
           *allocation =
               loom_runtime_virtual_buffer_handle(state->memory.buffers[i]);
           iree_hal_buffer_retain(*allocation);
-          if (clear_length && i != 1) {
-            state->memory.private_lengths[i] = clear_length;
+          const iree_device_size_t private_length =
+              loom_serve_text_storage_initial_bytes(&state->storage, i);
+          if (private_length) {
+            state->memory.private_lengths[i] = private_length;
             commitments[commitment_count++] = (loom_runtime_memory_range_t){
-                state->memory.buffers[i], 0, clear_length};
+                state->memory.buffers[i], 0, private_length};
           }
         }
       } else {
@@ -171,10 +172,11 @@ iree_status_t loom_serve_text_state_bind(loom_serve_text_state_t* state) {
       status = loom_runtime_retirement_track(&state->retirement, allocation,
                                              state->host_allocator);
     }
-    // Elastic row slots are initialized by row admission.
+    // Clear only the prefix backed at registration for a sparse root.
     const iree_device_size_t length =
-        state->storage.allocations[i].clear_length;
-    if (length && !(i == 1 && state->memory.buffers[i])) {
+        state->memory.buffers[i] ? state->memory.private_lengths[i]
+                                 : state->storage.allocations[i].clear_length;
+    if (length) {
       transfers_regions[transfer_count].fill = (iree_hal_fill_region_t){
           .row_length = length, .row_count = 1, .slice_count = 1};
       transfers[transfer_count] = (iree_hal_transfer_operation_t){
