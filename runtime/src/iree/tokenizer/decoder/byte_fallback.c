@@ -473,8 +473,10 @@ static iree_host_size_t iree_tokenizer_byte_fallback_text_drain(
     iree_mutable_string_view_t output) {
   const iree_host_size_t count =
       iree_min(output.size, state->prefix_length - state->prefix_position);
-  memcpy(output.data, state->prefix + state->prefix_position, count);
-  state->prefix_position += (uint8_t)count;
+  if (count > 0) {
+    memcpy(output.data, state->prefix + state->prefix_position, count);
+    state->prefix_position += (uint8_t)count;
+  }
   return count;
 }
 
@@ -492,19 +494,22 @@ static iree_status_t iree_tokenizer_byte_fallback_text_process(
   if (!state->literal) {
     const iree_host_size_t count =
         iree_min(input.size, sizeof(state->prefix) - state->prefix_length);
-    memcpy(state->prefix + state->prefix_length, input.data, count);
-    state->prefix_length += (uint8_t)count;
-    *out_consumed = count;
-    input = iree_string_view_substr(input, count, IREE_HOST_SIZE_MAX);
-    if (input.size == 0) {
+    if (count > 0) {
+      memcpy(state->prefix + state->prefix_length, input.data, count);
+      state->prefix_length += (uint8_t)count;
+      *out_consumed = count;
+    }
+    if (count == input.size) {
       return iree_ok_status();
     }
+    input = iree_string_view_substr(input, count, IREE_HOST_SIZE_MAX);
     state->literal = true;
   }
   *out_written = iree_tokenizer_byte_fallback_text_drain(state, output);
-  if (state->prefix_position == state->prefix_length) {
-    const iree_host_size_t count =
-        iree_min(input.size, output.size - *out_written);
+  // Spare output space implies the entire prefix has drained.
+  const iree_host_size_t count =
+      iree_min(input.size, output.size - *out_written);
+  if (count > 0) {
     memcpy(output.data + *out_written, input.data, count);
     *out_written += count;
     *out_consumed += count;

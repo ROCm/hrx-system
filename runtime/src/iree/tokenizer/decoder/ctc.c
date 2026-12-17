@@ -359,9 +359,10 @@ static iree_status_t iree_tokenizer_decoder_ctc_state_process(
     bytes_written += iree_tokenizer_decoder_ctc_emit_prev_token(state, &output);
 
     // Update prev_token with current.
-    if (token.size == state->pad_token_length &&
-        memcmp(token.data, state->pad_token, token.size) == 0) {
-      // Pad token - resets dedup state.
+    if (token.size == 0 ||
+        (token.size == state->pad_token_length &&
+         memcmp(token.data, state->pad_token, token.size) == 0)) {
+      // Empty and pad tokens separate runs of identical tokens.
       state->prev_token_length = 0;
     } else {
       memcpy(state->prev_token, token.data, token.size);

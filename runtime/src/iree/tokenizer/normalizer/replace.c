@@ -480,6 +480,10 @@ static iree_status_t iree_tokenizer_replace_multi_state_process(
       continue;
     }
 
+    // Only more input or finalization can resolve a matching prefix.
+    if (in_ptr == in_end) {
+      break;
+    }
     iree_host_size_t accepted =
         iree_min((iree_host_size_t)(pattern_length - state->overlap_length),
                  (iree_host_size_t)(in_end - in_ptr));

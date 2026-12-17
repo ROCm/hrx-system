@@ -139,7 +139,7 @@ static iree_status_t iree_tokenizer_decoder_strip_state_process(
     // Each token is processed independently (per HuggingFace semantics).
     iree_host_size_t stripped = 0;
     while (stripped < start_count &&
-           token_position + content_length <= token.size) {
+           content_length <= token.size - token_position) {
       if (memcmp(token.data + token_position, content, content_length) == 0) {
         token_position += content_length;
         ++stripped;
@@ -149,26 +149,17 @@ static iree_status_t iree_tokenizer_decoder_strip_state_process(
       }
     }
 
-    // Copy remaining token to output.
-    // SAFETY: token_position <= token.size is guaranteed by the while loop
-    // condition above (token_position + content_length <= token.size) and
-    // content_length >= 1 (validated at construction time). The subtraction
-    // cannot underflow.
-    iree_host_size_t remaining = token.size - token_position;
-    // SAFETY: bytes_written <= output.size is maintained because we only
-    // increment bytes_written by remaining after checking remaining <=
-    // available.
-    iree_host_size_t available = output.size - bytes_written;
-    if (remaining > available) {
-      // Buffer full - cannot fit remainder.
+    // A fully stripped token can be consumed even with no output space.
+    const iree_host_size_t remaining = token.size - token_position;
+    if (remaining > output.size - bytes_written) {
       break;
     }
-
-    // Use memmove - source and destination may overlap when used in sequence
-    // decoder (same buffer for input and output).
-    memmove(output.data + bytes_written, token.data + token_position,
-            remaining);
-    bytes_written += remaining;
+    if (remaining > 0) {
+      // Sequence decoders may use the same buffer for input and output.
+      memmove(output.data + bytes_written, token.data + token_position,
+              remaining);
+      bytes_written += remaining;
+    }
     ++strings_consumed;
   }
 

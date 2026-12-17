@@ -73,6 +73,28 @@ TEST_F(StripDecoderTest, ZeroCapacityOutput) {
   TestZeroCapacityOutput(decoder(), {" Hello"});
 }
 
+TEST_F(StripDecoderTest, ConsumesEmptyAndFullyStrippedTokensWithoutOutput) {
+  ScopedDecoderState state(decoder());
+  const iree_string_view_t tokens[] = {iree_string_view_empty(), IREE_SV(" "),
+                                       IREE_SV(" x")};
+  iree_host_size_t consumed = 0;
+  iree_host_size_t written = 0;
+  IREE_ASSERT_OK(iree_tokenizer_decoder_state_process(
+      state.get(),
+      iree_tokenizer_make_string_list(tokens, IREE_ARRAYSIZE(tokens)),
+      iree_mutable_string_view_empty(), &consumed, &written));
+  ASSERT_EQ(consumed, 2u);
+  EXPECT_EQ(written, 0u);
+
+  char byte = 0;
+  IREE_ASSERT_OK(iree_tokenizer_decoder_state_process(
+      state.get(), iree_tokenizer_make_string_list(tokens + consumed, 1),
+      iree_make_mutable_string_view(&byte, 1), &consumed, &written));
+  EXPECT_EQ(consumed, 1u);
+  EXPECT_EQ(written, 1u);
+  EXPECT_EQ(byte, 'x');
+}
+
 //===----------------------------------------------------------------------===//
 // Edge Cases
 //===----------------------------------------------------------------------===//

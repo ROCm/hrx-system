@@ -63,7 +63,9 @@ inline std::vector<iree_string_view_t> ToStringViews(
   std::vector<iree_string_view_t> views;
   views.reserve(strings.size());
   for (const auto& s : strings) {
-    views.push_back(iree_make_string_view(s.data(), s.size()));
+    // Exercise views with no underlying storage for empty tokens.
+    views.push_back(s.empty() ? iree_string_view_empty()
+                              : iree_make_string_view(s.data(), s.size()));
   }
   return views;
 }

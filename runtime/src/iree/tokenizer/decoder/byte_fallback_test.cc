@@ -14,6 +14,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/tokenizer/decoder/decoder_test_util.h"
+#include "iree/tokenizer/normalizer/normalizer_test_util.h"
 
 namespace iree::tokenizer {
 namespace {
@@ -477,6 +478,59 @@ TEST_F(ByteFallbackDecoderTest, HF_ChineseWithByteFallback) {
   std::vector<std::string> tokens = {"<0xE4>", "<0xB8>", "<0xAD>"};
   TestWithAllBatchSizes(decoder(), tokens, "中",
                         /*expect_pending_after_process=*/false);
+}
+
+TEST(ByteFallbackTextTest, EmptyFeedDoesNotDecideAPossibleByteToken) {
+  testing::ScopedNormalizer transform;
+  IREE_ASSERT_OK(iree_tokenizer_decoder_byte_fallback_allocate_text_transform(
+      iree_allocator_system(), transform.put()));
+  const auto no_output = iree_mutable_string_view_empty();
+  for (bool append : {false, true}) {
+    testing::ScopedNormalizerState state(transform.get());
+    iree_host_size_t consumed = 0;
+    iree_host_size_t written = 0;
+    IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+        state.get(), IREE_SV("<0x41>"), no_output,
+        IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+    ASSERT_EQ(consumed, 6u);
+    ASSERT_EQ(written, 0u);
+    IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+        state.get(), iree_string_view_empty(), no_output,
+        IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+    ASSERT_EQ(consumed, 0u);
+    ASSERT_EQ(written, 0u);
+    EXPECT_TRUE(iree_tokenizer_normalizer_state_has_pending(state.get()));
+
+    char buffer[7];
+    auto output = iree_make_mutable_string_view(buffer, sizeof(buffer));
+    if (append) {
+      // A seventh byte makes the entire prefix literal. It remains with
+      // the caller until the prefix drains and the byte fits.
+      IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+          state.get(), IREE_SV("!"), no_output,
+          IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+      ASSERT_EQ(consumed, 0u);
+      ASSERT_EQ(written, 0u);
+      IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+          state.get(), IREE_SV("!"), output,
+          IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+      EXPECT_EQ(consumed, 1u);
+      EXPECT_EQ(std::string(buffer, written), "<0x41>!");
+      IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+          state.get(), iree_string_view_empty(), no_output,
+          IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+      EXPECT_EQ(written, 0u);
+    }
+    IREE_ASSERT_OK(iree_tokenizer_normalizer_state_finalize(
+        state.get(), no_output, &written));
+    EXPECT_EQ(written, 0u);
+    EXPECT_EQ(iree_tokenizer_normalizer_state_has_pending(state.get()),
+              !append);
+    IREE_ASSERT_OK(iree_tokenizer_normalizer_state_finalize(state.get(), output,
+                                                            &written));
+    EXPECT_EQ(std::string(buffer, written), append ? "" : "A");
+    EXPECT_FALSE(iree_tokenizer_normalizer_state_has_pending(state.get()));
+  }
 }
 
 }  // namespace

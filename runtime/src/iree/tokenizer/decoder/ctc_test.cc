@@ -223,6 +223,11 @@ TEST_F(CTCDecoderTest, PadBreaksDedup) {
                         /*expect_pending_after_process=*/true);
 }
 
+TEST_F(CTCDecoderTest, EmptyTokenBreaksDedup) {
+  TestWithAllBatchSizes(decoder(), {"l", "", "", "l"}, "ll",
+                        /*expect_pending_after_process=*/true);
+}
+
 TEST_F(CTCDecoderTest, ConsecutivePads) {
   // Multiple consecutive pads are removed (deduped then filtered).
   // Last token is pad which clears prev_token, so has_pending=false.

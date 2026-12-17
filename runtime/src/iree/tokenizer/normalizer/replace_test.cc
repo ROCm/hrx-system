@@ -580,6 +580,17 @@ TEST_F(ReplaceNormalizerTest, SplitPattern_1_2) {
       IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
   result.append(output, written);
 
+  // An empty feed can release the literal 'a' but must keep 'X' until
+  // either continuation or end of input resolves the possible match.
+  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+      state.get(), iree_string_view_empty(),
+      iree_make_mutable_string_view(output, sizeof(output)),
+      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+  EXPECT_EQ(consumed, 0u);
+  result.append(output, written);
+  EXPECT_EQ(result, "a");
+  EXPECT_TRUE(iree_tokenizer_normalizer_state_has_pending(state.get()));
+
   // Process chunk 2: "YZb"
   IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
       state.get(), IREE_SV("YZb"),
