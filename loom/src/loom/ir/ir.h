@@ -782,10 +782,9 @@ enum loom_trait_bits_e {
   LOOM_TRAIT_CONSTANT_LIKE = 1u << 5,
   // Op applies independently to each vector lane.
   LOOM_TRAIT_ELEMENTWISE = 1u << 6,
-  // Op does not need to observe a whole vector as one value; vector operands
-  // and its result have the same lane shape and may be split into matching
-  // lane intervals and cloned per interval without changing semantics. Element
-  // types may differ between operands and the result.
+  // Vector operands and results share one lane shape. The op may be cloned
+  // once per matching interval. Results have the same type as each other,
+  // though operand element types may differ.
   LOOM_TRAIT_DECOMPOSABLE = 1u << 7,
   // Op defines an unqualified identity in the flat module symbol table and is
   // valid only as a direct child of the module body. The printer omits the LHS

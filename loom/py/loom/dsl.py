@@ -1343,7 +1343,7 @@ ELEMENTWISE = Trait("Elementwise")
 # The operation can be rebuilt over any contiguous lane interval without
 # observing the authored vector shape or absolute lane ordinals. Vector
 # operands contribute the same lane interval and scalar operands are invariant
-# captures. The operation must be pure and have one vector result.
+# captures. The operation must be pure and its vector results share a type.
 DECOMPOSABLE = Trait("Decomposable")
 # Op defines an unqualified identity in the flat module symbol table and is
 # therefore valid only as a direct child of the module body.

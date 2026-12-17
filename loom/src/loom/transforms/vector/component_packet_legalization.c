@@ -1968,17 +1968,21 @@ static iree_status_t loom_vector_component_prepare_memory_roots(
       plan->context->vector_packet_policy;
   const loom_vector_component_record_t* terminal =
       &plan->records[component->last_member_index];
+  // A multi-input root can keep two entire sets of operand packets live.
+  // When the two sets exceed one transfer group and the result outgrows
+  // an indexed carrier, give the store first claim on the expression. A
+  // unary root can consume its inputs in a single straight-line sequence.
   if (policy->maximum_indexed_bit_count && terminal->packet_terminal_owned &&
-      component->packet_count > LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT &&
-      plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER) {
+      plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
+      component->packet_count > LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT / 2 &&
+      plan->records[component->first_member_index].op->operand_count > 1) {
     const loom_type_t type = loom_module_value_type(
         plan->context->module, loom_op_const_results(terminal->op)[0]);
     const uint32_t bits = loom_vector_packet_element_bit_count(
         policy, loom_type_element_type(type));
     if ((uint64_t)component->lane_count * bits >
         policy->maximum_indexed_bit_count) {
-      // Give the terminal a chance to stream one packet at a time. Final
-      // legalization can still expand a native component when an intervening
+      // Final legalization can still expand the component if an intervening
       // write or another consumer requires a snapshot.
       return iree_ok_status();
     }

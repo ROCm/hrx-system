@@ -86,6 +86,8 @@ enum loom_vector_packet_source_action_e {
   LOOM_VECTOR_PACKET_SOURCE_ACTION_SPLAT = 4,
   // Forwards the input packet of a shape-only bitcast.
   LOOM_VECTOR_PACKET_SOURCE_ACTION_RESHAPE = 5,
+  // Already materialized with the first result of the same operation.
+  LOOM_VECTOR_PACKET_SOURCE_ACTION_ADDITIONAL_RESULT = 6,
   // Clones a pure producer with packet operands and result types.
   LOOM_VECTOR_PACKET_SOURCE_ACTION_OPERATION = UINT8_MAX,
 };
@@ -175,8 +177,9 @@ typedef struct loom_vector_packetization_t {
   uint32_t value_count;
   // Number of allocated value entries.
   uint32_t value_capacity;
-  // Whether selection retained streamed or captured decomposable computation.
-  bool contains_vector_computation;
+  // Zero for transfers alone, one for independent computations, and the
+  // largest number of jointly produced results for a streamed tuple.
+  uint16_t maximum_result_count;
   // Whether the selected packets reinterpret individual lane payloads.
   bool contains_lane_bitcast;
   // Whether private storage can address every selected snapshot lane.
@@ -343,6 +346,12 @@ bool loom_vector_packet_shared_snapshot_requires_staging(
 iree_status_t loom_vector_packet_classify_memory_loads(
     loom_vector_packetization_t* packetization, const loom_op_t* root_op,
     bool allow_streaming);
+
+// After load classification, proves that a tuple and its consumers can run
+// exactly once per interval without retaining another copy of the computation.
+bool loom_vector_packet_tuple_is_exclusive(
+    loom_vector_packetization_t* packetization, const loom_op_t* store,
+    const loom_op_t* sibling_store);
 
 bool loom_vector_packet_can_materialize(
     const loom_vector_packetization_t* packetization,

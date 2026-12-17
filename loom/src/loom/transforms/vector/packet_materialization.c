@@ -557,7 +557,9 @@ static iree_status_t loom_vector_packet_materialize_simple_op(
     IREE_ASSERT(operand->packet.vector != LOOM_VALUE_ID_INVALID);
     loom_op_operands(packet_op)[operand_index] = operand->packet.vector;
   }
-  packetized_value->packet.vector = loom_op_const_results(packet_op)[0];
+  for (uint16_t i = 0; i < op->result_count; ++i) {
+    packetized_value[i].packet.vector = loom_op_const_results(packet_op)[i];
+  }
   return loom_builder_finalize_op(builder, packet_op);
 }
 
@@ -797,6 +799,10 @@ static iree_status_t loom_vector_packet_materialize_value(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_slice_t* slice,
     loom_vector_packetized_value_t* packetized_value) {
+  if (packetized_value->source_action ==
+      LOOM_VECTOR_PACKET_SOURCE_ACTION_ADDITIONAL_RESULT) {
+    return iree_ok_status();
+  }
   loom_target_legalization_record_component_packet_materialization(
       packetization->context);
   loom_vector_packet_reset_value(packetized_value);
@@ -1950,6 +1956,10 @@ iree_status_t loom_vector_packet_erase_dead_sources(
   for (uint32_t i = packetization->value_count; i > 0; --i) {
     const loom_vector_packetized_value_t* packetized_value =
         &packetization->values[i - 1];
+    if (packetized_value->source_action ==
+        LOOM_VECTOR_PACKET_SOURCE_ACTION_ADDITIONAL_RESULT) {
+      continue;
+    }
     const loom_value_t* value = loom_module_value(
         packetization->context->module, packetized_value->source);
     if (value == NULL || loom_value_is_block_arg(value)) {

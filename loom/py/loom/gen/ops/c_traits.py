@@ -171,9 +171,11 @@ def _same_shape_constraint_covers(op: Op, field_names: set[str]) -> bool:
 def _has_decomposable_structure(op: Op) -> bool:
     if not op.is_pure or any(_has_trait(op, trait_name) for trait_name in _DECOMPOSABLE_FORBIDDEN_TRAITS):
         return False
-    if len(op.results) != 1 or op.regions or op.successors:
+    if not op.results or op.regions or op.successors:
         return False
-    if op.results[0].type_constraint not in _VECTOR_TYPE_CONSTRAINTS:
+    if any(result.type_constraint not in _VECTOR_TYPE_CONSTRAINTS for result in op.results):
+        return False
+    if len(op.results) > 1 and not _same_type_constraint_covers(op, {result.name for result in op.results}):
         return False
     if any(getattr(result, "tied_to", None) for result in op.results):
         return False
@@ -189,7 +191,7 @@ def _is_explicit_vector_decomposable(op: Op) -> bool:
 
     if not _has_decomposable_structure(op):
         return False
-    vector_field_names = {op.results[0].name}
+    vector_field_names = {result.name for result in op.results}
     for operand in op.operands:
         if operand.type_constraint in _VECTOR_TYPE_CONSTRAINTS:
             vector_field_names.add(operand.name)
@@ -221,7 +223,7 @@ def trait_flags(op: Op) -> str:
     if has_explicit_decomposable and not _is_explicit_vector_decomposable(op):
         raise ValueError(
             f"Op '{op.name}': Decomposable requires an effect-free "
-            "rematerializable op with one vector result, fixed scalar captures "
+            "rematerializable op with same-typed vector results, fixed scalar captures "
             "or shape-preserving vector operands, and no regions, successors, "
             "optional operands, variadic fields, or tied results"
         )

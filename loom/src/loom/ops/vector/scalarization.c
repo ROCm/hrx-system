@@ -12,12 +12,12 @@
 
 #define LOOM_VECTOR_SCALARIZATION_OP_INDEX(op_kind) \
   ((uint8_t)((op_kind) & 0xFFu))
-#define LOOM_VECTOR_SCALARIZATION_ROW(vector_op, scalar_op,            \
-                                      seed_operand_index_, same_type_) \
-  [LOOM_VECTOR_SCALARIZATION_OP_INDEX(vector_op)] = {                  \
-      .lane_op_kind = (scalar_op),                                     \
-      .seed_operand_index = (seed_operand_index_),                     \
-      .same_type = (same_type_),                                       \
+#define LOOM_VECTOR_SCALARIZATION_ROW(                                  \
+    vector_op, scalar_op, seed_operand_index_, same_type_result_count_) \
+  [LOOM_VECTOR_SCALARIZATION_OP_INDEX(vector_op)] = {                   \
+      .lane_op_kind = (scalar_op),                                      \
+      .seed_operand_index = (seed_operand_index_),                      \
+      .same_type_result_count = (same_type_result_count_),              \
   },
 
 const loom_vector_scalarization_t

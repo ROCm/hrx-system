@@ -50,6 +50,19 @@ def test_decomposition_requires_shape_preservation_through_results() -> None:
             assert _is_shape_preserving_elementwise_vector_decomposable(op) == covers_result
 
 
+def test_decomposable_tuples_require_a_common_result_type() -> None:
+    for relation in (SameShape, SameType):
+        op = Op(
+            "test.pair",
+            group=Dialect("test"),
+            operands=[Operand("input", VECTOR)],
+            results=[Result("first", VECTOR), Result("second", VECTOR)],
+            constraints=[relation("input", "first", "second")],
+            traits=[ELEMENTWISE],
+        )
+        assert ("LOOM_TRAIT_DECOMPOSABLE" in trait_flags(op)) == (relation is SameType)
+
+
 def test_explicit_decomposition_accepts_shape_preserving_ops() -> None:
     op = Op(
         "test.elementwise",

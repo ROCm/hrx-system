@@ -907,7 +907,8 @@ bool loom_vector_to_scalar_can_materialize_def_lane(
     }
 
     loom_vector_to_scalar_descriptor_t descriptor = {0};
-    if (!loom_vector_to_scalar_resolve_descriptor(def_op->kind, &descriptor) ||
+    if (def_op->result_count != 1 ||
+        !loom_vector_to_scalar_resolve_descriptor(def_op->kind, &descriptor) ||
         descriptor.lane_kind != LOOM_VECTOR_TO_SCALAR_LANE_GENERIC ||
         !iree_all_bits_set(traits, LOOM_TRAIT_DECOMPOSABLE)) {
       return false;
