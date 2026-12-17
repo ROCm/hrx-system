@@ -548,7 +548,7 @@ TEST(BPEEndOfWordSuffixTest, OnlyLastTokenGetsSuffix) {
   EXPECT_EQ(tokens[2], 3);
 }
 
-TEST(BPEEndOfWordSuffixTest, SingleByteInput) {
+TEST(BPEEndOfWordSuffixTest, ClearingSuffixRestoresBareAtom) {
   ScopedVocabBuilder builder;
   builder.AddToken(0, "x");
   builder.AddToken(1, "x</w>");
@@ -559,13 +559,18 @@ TEST(BPEEndOfWordSuffixTest, SingleByteInput) {
       vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE, iree_allocator_system(),
       &raw_model));
   auto model = ScopedModel(raw_model);
-  IREE_ASSERT_OK(iree_tokenizer_bpe_model_set_end_of_word_suffix(
-      model.get(), iree_make_cstring_view("</w>")));
+  for (auto empty : {iree_string_view_empty(), IREE_SV("")}) {
+    IREE_ASSERT_OK(iree_tokenizer_bpe_model_set_end_of_word_suffix(
+        model.get(), IREE_SV("</w>")));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_tokenizer_bpe_model_set_end_of_word_suffix(
+                              model.get(), iree_make_string_view(nullptr, 1)));
+    TestEncode(model.get(), "x", {1}, /*expect_pending_after_encode=*/false);
 
-  auto tokens = EncodeAndFinalize(model.get(), "x",
-                                  /*expect_pending_after_encode=*/false);
-  ASSERT_EQ(tokens.size(), 1u);
-  EXPECT_EQ(tokens[0], 1);
+    IREE_ASSERT_OK(
+        iree_tokenizer_bpe_model_set_end_of_word_suffix(model.get(), empty));
+    TestEncode(model.get(), "x", {0}, /*expect_pending_after_encode=*/false);
+  }
 }
 
 TEST(BPEEndOfWordSuffixTest, LongerSequenceMultipleMerges) {

@@ -49,9 +49,13 @@ iree_status_t iree_tokenizer_decoder_replace_allocate(
   IREE_ASSERT_ARGUMENT(out_decoder);
   *out_decoder = NULL;
 
-  if (pattern.size == 0) {
+  if (pattern.size == 0 || !pattern.data) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "Replace pattern must not be empty");
+  }
+  if (content.size > 0 && !content.data) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "non-empty replace content requires data");
   }
   if (pattern.size < content.size) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -80,7 +84,9 @@ iree_status_t iree_tokenizer_decoder_replace_allocate(
 
   memcpy(decoder->pattern, pattern.data, pattern.size);
   decoder->pattern_length = pattern.size;
-  memcpy(decoder->content, content.data, content.size);
+  if (content.size > 0) {
+    memcpy(decoder->content, content.data, content.size);
+  }
   decoder->content_length = content.size;
 
   *out_decoder = &decoder->base;

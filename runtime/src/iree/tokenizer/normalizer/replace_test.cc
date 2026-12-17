@@ -54,13 +54,21 @@ TEST_F(ReplaceNormalizerTest, CreateAndDestroy) {
   EXPECT_NE(normalizer.get(), nullptr);
 }
 
-TEST_F(ReplaceNormalizerTest, EmptyPatternFails) {
-  iree_tokenizer_normalizer_t* raw_normalizer = nullptr;
-  iree_status_t status = iree_tokenizer_normalizer_replace_allocate(
-      iree_string_view_empty(), IREE_SV("X"), iree_allocator_system(),
-      &raw_normalizer);
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
-  EXPECT_EQ(raw_normalizer, nullptr);
+TEST_F(ReplaceNormalizerTest, RejectsEmptyPatternAndMalformedViews) {
+  iree_tokenizer_normalizer_t* normalizer = nullptr;
+  const auto missing = iree_make_string_view(nullptr, 1);
+  for (auto pattern : {iree_string_view_empty(), IREE_SV(""), missing}) {
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_normalizer_replace_allocate(
+            pattern, IREE_SV("x"), iree_allocator_system(), &normalizer));
+    EXPECT_EQ(normalizer, nullptr);
+  }
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_tokenizer_normalizer_replace_allocate(
+          IREE_SV("x"), missing, iree_allocator_system(), &normalizer));
+  EXPECT_EQ(normalizer, nullptr);
 }
 
 TEST_F(ReplaceNormalizerTest, EmptyContentAllowed) {

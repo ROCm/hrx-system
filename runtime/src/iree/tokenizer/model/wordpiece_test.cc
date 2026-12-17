@@ -402,18 +402,28 @@ TEST_F(WordPieceModelTest, LimitedOutputCapacityMultiSegment) {
 // Custom Prefix
 //===----------------------------------------------------------------------===//
 
-TEST_F(WordPieceModelTest, EmptyPrefix) {
-  // Some models use empty prefix (non-standard but allowed).
+TEST_F(WordPieceModelTest, EmptyPrefixUsesBareContinuation) {
   ScopedVocabBuilder builder;
-  builder.AddToken(0, "hel");
-  builder.AddToken(1, "lo");
+  builder.AddToken(0, "caf");
+  builder.AddToken(1, "é");
   builder.AddToken(2, "[UNK]");
   builder.SetSpecialToken(IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 2);
-
-  CreateModel(builder, IREE_SV(""));
-
-  TestEncode(model(), "hello", {0, 1},
-             /*expect_pending_after_encode=*/false);
+  ScopedVocab vocab(builder.Build());
+  iree_tokenizer_model_t* raw_model = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_tokenizer_wordpiece_model_allocate(
+                            vocab.get(), iree_make_string_view(nullptr, 1), 100,
+                            IREE_TOKENIZER_WORDPIECE_FLAG_NONE,
+                            iree_allocator_system(), &raw_model));
+  ASSERT_EQ(raw_model, nullptr);
+  for (auto prefix : {iree_string_view_empty(), IREE_SV("")}) {
+    IREE_ASSERT_OK(iree_tokenizer_wordpiece_model_allocate(
+        vocab.get(), prefix, 100, IREE_TOKENIZER_WORDPIECE_FLAG_NONE,
+        iree_allocator_system(), &raw_model));
+    ScopedModel model(raw_model);
+    TestEncode(model.get(), "café", {0, 1},
+               /*expect_pending_after_encode=*/false);
+  }
 }
 
 TEST_F(WordPieceModelTest, LongerPrefix) {

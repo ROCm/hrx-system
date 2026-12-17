@@ -266,6 +266,12 @@ iree_status_t iree_tokenizer_wordpiece_model_allocate(
   IREE_ASSERT_ARGUMENT(out_model);
   *out_model = NULL;
 
+  if (continuing_subword_prefix.size > 0 && !continuing_subword_prefix.data) {
+    IREE_RETURN_AND_END_ZONE(
+        z0,
+        iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                         "non-empty continuing_subword_prefix requires data"));
+  }
   if (continuing_subword_prefix.size >
       sizeof(
           ((iree_tokenizer_wordpiece_model_t*)0)->continuing_subword_prefix)) {
@@ -315,9 +321,10 @@ iree_status_t iree_tokenizer_wordpiece_model_allocate(
   model->max_input_chars_per_word = max_input_chars_per_word;
   model->pending_tokens_offset = pending_tokens_offset;
 
-  // Store prefix.
-  memcpy(model->continuing_subword_prefix, continuing_subword_prefix.data,
-         continuing_subword_prefix.size);
+  if (continuing_subword_prefix.size > 0) {
+    memcpy(model->continuing_subword_prefix, continuing_subword_prefix.data,
+           continuing_subword_prefix.size);
+  }
   model->continuing_subword_prefix_length = continuing_subword_prefix.size;
 
   iree_tokenizer_model_initialize(&model->base,
